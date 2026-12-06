@@ -1125,6 +1125,17 @@ pub fn pose_record_matrix(r: &mercs2_core::PoseRecord) -> [f32; 16] {
     [m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, r.pos[0], r.pos[1], r.pos[2], 1.0]
 }
 
+/// The ModelName complete's FiredFromWeapon test (`0x006696A7`..`0x006696E5`; gate G35, `gate_data/weapons/g35_modelname_fired.tsv`):
+/// `pp` is the key's ProjectilePhysics row as `(FiredFromWeapon, +0x24)`, `None` without a row; `row_flags` is its RuntimeProjectile
+/// row's `+0x9C`, `None` without one. True when the complete ends at `0x00669A42`: a fired row (`+0x20` nonzero, `+0x24` 0) with
+/// no RuntimeProjectile row or one with `0x400`. Any other row falls through to the ModelName path at `0x006696EB`.
+pub(crate) fn fired_round_ends_model_name(pp: Option<(u32, u32)>, row_flags: Option<u32>) -> bool {
+    match pp {
+        Some((fired, plus24)) if fired != 0 && plus24 == 0 => row_flags.is_none_or(|f| f & 0x400 != 0),
+        _ => false,
+    }
+}
+
 /// Which hardpoint lookup [`find_transforms`] is: the two differ only for an instance whose root node index `+0x2A4`
 /// is above 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4545,12 +4556,54 @@ impl StreamingWorld {
         self.guids.borrow_mut().or_scene_bits(key, byte_1a, word_18)
     }
 
+    /// The round spawns the fire pass asked for this step ([`crate::round_host::RoundRequest`]), each through the spawn worker with
+    /// the key its request minted: `FUN_006746D0(mgr, template, &xf, &key, 0, 0)` (`0x00531986`), flags 0 as
+    /// [`Self::spawn_unit`]. Run after the step's tick, with the ECS world lent ([`Self::lend`]). A worker that removes its
+    /// entity (the hibernation test) is an error: the fire pass has already answered the key.
+    pub(crate) fn execute_round_spawns(&mut self, world: &mut mercs2_core::World, requests: &[crate::round_host::RoundRequest]) -> Result<(), String> {
+        if requests.is_empty() {
+            return Ok(());
+        }
+        self.lend(world, |sw| {
+            for r in requests {
+                let got = sw.spawn_worker_keyed(SpawnWorker::Unit, r.key, r.template, r.xf.pos, r.xf.quat, 0)?;
+                if got != Some(r.key) {
+                    return Err(format!(
+                        "round 0x{:08X} (template 0x{:08X}): its spawn worker removed it (the hibernation test), though the fire pass answered its key",
+                        r.key, r.template
+                    ));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// `key`'s HibernationControl row by key (`0x017BD178`; the templates' rows, which a round reads through its template).
+    pub(crate) fn hibernation_control(&self, key: u32) -> Option<mercs2_formats::hibernation_control::HibernationControl> {
+        self.templates.hibernation.get(&key).copied()
+    }
+
+    /// `FUN_004F8DA0(key, 0, 1, 1)` (`0x00531B7E`): a pooled round relaunched is activated. The same call as the spawn
+    /// worker's own activation ([`Self::on_unit_spawned`] is the population's).
+    pub(crate) fn activate_round(&mut self, key: u32) -> Result<(), String> {
+        self.activate_spawned(key, false, true)
+    }
+
     /// The two spawn workers' shared course ([`Self::spawn_unit`], [`Self::spawn_ambient`]).
     fn spawn_worker(&mut self, worker: SpawnWorker, template: u32, pos: [f32; 3], quat: [f32; 4], flags: u32) -> Result<Option<u32>, String> {
         if !self.templates.keys.contains(&template) {
             return Err(format!("spawn: 0x{template:08X} is not a worldentity template"));
         }
         let key = self.guids.borrow_mut().mint_runtime();
+        self.spawn_worker_keyed(worker, key, template, pos, quat, flags)
+    }
+
+    /// [`Self::spawn_worker`] with its key taken already: the fire pass mints a round's key when it asks for the round
+    /// ([`crate::round_host::RoundRequest`]), and [`Self::execute_round_spawns`] runs the worker with it after the step's tick.
+    fn spawn_worker_keyed(&mut self, worker: SpawnWorker, key: u32, template: u32, pos: [f32; 3], quat: [f32; 4], flags: u32) -> Result<Option<u32>, String> {
+        if !self.templates.keys.contains(&template) {
+            return Err(format!("spawn: 0x{template:08X} is not a worldentity template"));
+        }
         let non_static = match worker {
             SpawnWorker::Unit => flags & 1 != 0 || self.templates.net_category.get(&template).copied().unwrap_or(0) & (1 << 9) != 0,
             SpawnWorker::Ambient => flags & 1 != 0,
@@ -5960,9 +6013,11 @@ impl StreamingWorld {
     /// The ModelName listener's complete `0x6696A0` (listener 4 of the activation array), its RuntimeSceneObject part,
     /// from the bytes (`handoff/parity/ws-weapons34/d_6696a0.asm`):
     /// 1. `0x6696A7`–`0x6696E5`: an entity whose ProjectilePhysics row has `+0x24` 0 and `+0x20` (`FiredFromWeapon`)
-    ///    set goes on only with a RuntimeProjectile row (`0x017BED48`) whose `+0x9C` lacks `0x400`. NOT PORTED: no
-    ///    round activates through the stream (the round spawn is the round host's named error), so such an entity
-    ///    here is an error. The rows read are the template's (`o.parent`); a placed entity's own row is not read.
+    ///    set goes on only with a RuntimeProjectile row (`0x017BED48`) whose `+0x9C` lacks `0x400`, else it ends at
+    ///    `0x669A42`. `+0x24` is past the record (its layout ends at `+0x20`, catalog 101), read as 0. The port's rounds
+    ///    never have such a row: at a round's activation by its spawn worker the row does not exist yet (the round is
+    ///    registered after the worker, `0x00532DE0`), and once registered it has `0x400` (`round_spawn::register`, which
+    ///    the relaunch keeps). So a FiredFromWeapon entity's complete ends here. The rows read are the template's (`o.parent`).
     /// 2. `0x6696EB`–`0x66974C`: its ModelName (own, else its template's, [`PlacedObject::model`]): none or 0, nothing.
     /// 3. `0x669752`–`0x669761`: a record whose `+0x34` is set already, nothing.
     /// 4. `0x669767`–`0x6697BD`: with a `TinyGeometryObject` row, a tiny node becomes `+0x34` (`FUN_00649CB0`) and the
@@ -5989,11 +6044,11 @@ impl StreamingWorld {
     /// child's record is then the link solve's to write ([`crate::link_tree::solve`], `0x4FCAAB`..`0x4FCAF1`).
     pub fn model_name_complete(&mut self, key: u32) -> Result<(), String> {
         let o = *self.catalog.get(key).ok_or_else(|| format!("0x006696A0(0x{key:08X}): not a catalogued entity"))?;
-        if self.templates.weapons.projectile_physics.get(&o.parent).is_some_and(|p| p.fired_from_weapon != 0) {
-            return Err(format!(
-                "0x006696C1: 0x{key:08X} (template 0x{:08X}) has a ProjectilePhysics row with FiredFromWeapon set: the ModelName complete's RuntimeProjectile test (0x017BED48 +0x9C & 0x400) is not ported",
-                o.parent
-            ));
+        // `+0x24` read as 0 (catalog 101). The RuntimeProjectile row the test reads is absent at the activation a spawn worker makes
+        // (the round is registered after its worker) or registered with `0x400` (`round_spawn::register`): no row is passed.
+        let pp = self.templates.weapons.projectile_physics.get(&o.parent).map(|p| (p.fired_from_weapon, 0));
+        if fired_round_ends_model_name(pp, None) {
+            return Ok(());
         }
         let Some(model) = o.model.filter(|&m| m != 0) else { return Ok(()) };
         if self.guids.borrow().runtime_scene(key).is_some_and(|r| r.render_object != 0) {
@@ -6945,8 +7000,17 @@ impl StreamingWorld {
         let Some(inst) = instance else { return Ok(None) };
         let table = self.skeleton_table(inst.model)?;
         let nodes = self.resource_node_array(inst.model)?;
-        find_transforms(lookup, hash, Some(InstancePose { records: &inst.pose, root_node: inst.root_node, table: &table }), Some(&nodes))
-            .map_err(|e| format!("0x{key:08X} (model 0x{:08X}): {e}", inst.model))
+        let found = find_transforms(lookup, hash, Some(InstancePose { records: &inst.pose, root_node: inst.root_node, table: &table }), Some(&nodes))
+            .map_err(|e| format!("0x{key:08X} (model 0x{:08X}): {e}", inst.model))?;
+        // FindTransforms' `if elem: out = out x world(elem)` (`0x2467440`, `hardpoint_family.md` §D): the hardpoint's matrix
+        // carried into the world by the record's own frame. `world` is built as [`pose_record_matrix`] builds a record's
+        // (INFERRED: the same rotation-and-position matrix the record's frame gives; the exe's FUN_008247D0 not decoded here).
+        if lookup == HardpointLookup::FindTransforms {
+            let frame = self.guids.borrow().runtime_scene(key).map(|r| (r.pos, r.quat)).ok_or_else(|| format!("0x{key:08X}: its model instance has no RuntimeSceneObject record"))?;
+            let world = pose_record_matrix(&mercs2_core::PoseRecord { pos: frame.0, counter: 0, quat: frame.1 });
+            return Ok(found.map(|m| mercs2_core::d3dx::matrix_multiply(&m, &world)));
+        }
+        Ok(found)
     }
 
     /// The controllers and clips `key`'s records give it as its activation completes
@@ -9002,8 +9066,20 @@ mod stream_collision_tests {
                     q.push(*r);
                 }
                 let roster = players.borrow();
-                let mut reported = std::collections::BTreeSet::new();
-                let mut host = crate::round_host::EngineRoundHost { guids: &guids, queue: &mut q, templates: None, deleting: false, stream: Some(&sw), players: Some(&roster), reported: &mut reported };
+                let reported = std::cell::RefCell::new(std::collections::BTreeSet::new());
+                let (mut requests, mut fakes, weapons) = (Vec::new(), std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+                let mut host = crate::round_host::EngineRoundHost {
+                    guids: &guids,
+                    queue: &mut q,
+                    templates: None,
+                    deleting: false,
+                    stream: Some(&sw),
+                    players: Some(&roster),
+                    reported: &reported,
+                    requests: &mut requests,
+                    fakes: &mut fakes,
+                    weapons: &weapons,
+                };
                 let (mut table, mut spawn) = (ProjectileTable::default(), RoundSpawn::default());
                 consume(&mut ecs.borrow_mut(), &mut table, &mut spawn, &mut host).unwrap_or_else(|e| panic!("{e}"));
                 assert_eq!(q.drain(0), None, "the consumer took every record");
@@ -9152,6 +9228,59 @@ mod stream_collision_tests {
             let tris = load_authored_collision(&mut w, hall).expect("the hall has a complete authored collider");
             assert_eq!(tris.len(), 3328 + 393 + 302 + 29);
         }
+    }
+}
+
+#[cfg(test)]
+mod model_name_fired_tests {
+    use super::fired_round_ends_model_name;
+
+    /// `(FiredFromWeapon, +0x24)` from a G35 row's `fired=<n> plus24=<n>`; `None` for `none`.
+    fn parse_pp(s: &str) -> Option<(u32, u32)> {
+        (s != "none").then(|| (field(s, "fired="), field(s, "plus24=")))
+    }
+    /// The RuntimeProjectile `+0x9C` from a G35 row's `flags=<n>`; `None` for `absent`.
+    fn parse_rp(s: &str) -> Option<u32> {
+        (s != "absent").then(|| field(s, "flags="))
+    }
+    fn field(s: &str, key: &str) -> u32 {
+        let v = s.split(' ').find_map(|t| t.strip_prefix(key)).unwrap_or_else(|| panic!("{s}: no {key}"));
+        u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("{s}: {e}"))
+    }
+    /// The G35 rows: `(name, pp, rp, ends at 0x00669A42)`, the exe's answers.
+    fn g35_rows() -> Vec<(String, Option<(u32, u32)>, Option<u32>, bool)> {
+        let rows = include_str!("../../mercs2_combat/gate_data/weapons/g35_modelname_fired.tsv");
+        let rows: Vec<_> = rows
+            .lines()
+            .filter(|l| l.starts_with("b\t"))
+            .map(|l| {
+                let c: Vec<&str> = l.split('\t').collect();
+                (c[1].to_string(), parse_pp(c[3]), parse_rp(c[4]), c[5] == "end")
+            })
+            .collect();
+        assert_eq!(rows.len(), 4, "the four G35 rows");
+        rows
+    }
+
+    /// The rule answers the exe for every G35 row (`0x006696A7`..`0x006696E5` run from the MM capture's bytes).
+    #[test]
+    fn the_rule_answers_the_exe_for_every_g35_row() {
+        for (name, pp, rp, ends) in g35_rows() {
+            assert_eq!(fired_round_ends_model_name(pp, rp), ends, "{name}: pp {pp:?}, rp {rp:?}");
+        }
+    }
+
+    /// Negative control: a rule that ignores the RuntimeProjectile row (every fired row ends) disagrees with the exe on the
+    /// registered row whose `0x400` the G35 run clears, so the table above discriminates the row test.
+    #[test]
+    fn a_rule_without_the_row_test_disagrees_with_the_exe_on_one_row() {
+        let naive = |pp: Option<(u32, u32)>| matches!(pp, Some((f, p)) if f != 0 && p == 0);
+        let wrong: Vec<String> = g35_rows()
+            .into_iter()
+            .filter(|(_, pp, rp, ends)| naive(*pp) != *ends && fired_round_ends_model_name(*pp, *rp) == *ends)
+            .map(|(n, ..)| n)
+            .collect();
+        assert_eq!(wrong, ["live round, 0x400 cleared".to_string()], "the row test is what the exe does on this row");
     }
 }
 
