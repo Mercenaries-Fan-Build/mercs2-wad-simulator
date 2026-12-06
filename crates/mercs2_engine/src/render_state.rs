@@ -247,9 +247,9 @@ pub fn fade_range(first: f32, radius: f32) -> (f32, f32) {
 }
 
 /// The wake radius `FUN_00466A00` / `FUN_00665DC0` read: `f32(u16 RuntimeSceneObject+0x22) ·
-/// [0x179C7E8]`, the grid row's r14 and the grid's scale.
-pub fn wake_radius(r14: u16, grid_scale: f32) -> f32 {
-    f32::from(r14) * grid_scale
+/// [0x179C7E8]`, the record's word and the grid's scale.
+pub fn wake_radius(word: u16, grid_scale: f32) -> f32 {
+    f32::from(word) * grid_scale
 }
 
 /// `FUN_00665DC0` for an object whose SceneObject `+0x1B` bit 6 is set (the Transform reader sets
