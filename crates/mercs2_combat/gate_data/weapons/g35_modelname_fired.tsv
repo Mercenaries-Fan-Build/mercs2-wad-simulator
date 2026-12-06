@@ -1,0 +1,5 @@
+kind	name	key	pp	rp	outcome	outside_writes
+b	fired template, no round	0x8000AF92	fired=0x1 plus24=0x0	absent	end	0
+b	live round, registered	0x40049F9B	fired=0x1 plus24=0x0	flags=0x17c2c83	end	0
+b	live round, 0x400 cleared	0x40049F9B	fired=0x1 plus24=0x0	flags=0x17c2883	model	0
+b	gun template (negative control)	0x80007212	none	absent	model	0
