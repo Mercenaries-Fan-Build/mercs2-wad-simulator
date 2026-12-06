@@ -402,19 +402,10 @@ pub fn apply_human_ops(
                         let c = controller.take().ok_or_else(|| format!("idx42 (0x667CB0): human 0x{guid:08X}'s complete queued no HumanAnimationControllerNEW"))?;
                         let held = ecs.get::<&crate::combat::components::RuntimeInventory>(entity).ok().map(|inv| inv.equipped_primary);
                         idx42.push((guid, held));
-                        let human = crate::spawn::Idx42Human { physics: &physics, orientation: rotation.to_array() };
-                        crate::spawn::human_animation_complete(ecs, &mut game.transition_queue, entity, *c, human, created, agents)?;
-                        // The complete's table install (0x667DF7..0x667E14): +0x0C the acquired table, +0x18 / +0x1C its
-                        // records for the HumanStateMachine's own pair. DEPARTURE: retail installs before the controller's
-                        // build (0x667F4C..); the port after it (INFERRED: nothing the port's build runs reads +0x0C / +0x18 /
-                        // +0x1C; once the setter 0x68CC00 runs its lookup at 0x667F25, the install goes before it).
+                        // The acquired table goes in as +0x0C before the setter (0x667DF7 / 0x667F10).
                         let table = state_table.take().ok_or_else(|| format!("idx42: human 0x{guid:08X}'s HumanStateTable was taken twice"))?;
-                        let (s, a) = {
-                            let h = ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("idx42 (0x667DF7): human 0x{guid:08X}'s HumanStateMachine: {e}"))?;
-                            (h.stance, h.action)
-                        };
-                        ecs.insert_one(entity, mercs2_player::state_table::HsmRecords::install(table, s, a))
-                            .map_err(|e| format!("idx42 (0x667DF7): human 0x{guid:08X}'s entity {entity:?}: {e}"))
+                        let human = crate::spawn::Idx42Human { physics: &physics, orientation: rotation.to_array(), table };
+                        crate::spawn::human_animation_complete(ecs, &mut game.transition_queue, entity, *c, human, created, agents)
                     }
                     LISTENER_EQUIPMENT_LINK => crate::combat::inventory::equipment_link_complete(ecs, entity).map_err(|e| format!("0x{guid:08X}: {e}")),
                     _ => Err(format!("human 0x{guid:08X}: listener {i} reached the drain's ported arms")),
@@ -434,6 +425,11 @@ pub fn apply_human_ops(
             // already ([`crate::runtime::GameRuntime::tick_population`] removed its actor).
             HavokOp::RemoveHuman { entity } if !ecs.contains(entity) => {}
             HavokOp::RemoveHuman { entity } => {
+                // The HumanAnimationSystem deactivate 0x6686F0's HumanStateMachine part (0x6681C0 at 0x6687FC).
+                let key = ecs.get::<&crate::spawn::HumanAnimationControllerNEW>(entity).ok().map(|c| c.guid);
+                if let Some(guid) = key {
+                    crate::spawn::hsm_deactivate(ecs, &mut game.ai_ring, entity, guid)?;
+                }
                 if let Ok(c) = ecs.get::<&crate::spawn::HumanAnimationControllerNEW>(entity) {
                     if let Some(crate::spawn::StanceNode::Soldier(p)) = &c.node {
                         println!(
