@@ -431,6 +431,12 @@ pub trait FlightCalls {
     fn bounds(&mut self, world: &mut World, entity: Entity, guid: u32) -> Result<(), String>;
     fn step(&mut self, world: &mut World, entity: Entity, guid: u32, dt: f32) -> Result<(), String>;
     fn destroy(&mut self, world: &mut World, table: &mut ProjectileTable, entity: Entity, guid: u32) -> Result<(), String>;
+    /// A round whose [`check`](Self::check) stopped it (a hit that stops). The exe removes it when the hit consumer's kill
+    /// reaches it (`FUN_005234F0` step 8, [`crate::round_spawn::kill`]); the hit consumer is not ported, so the engine's
+    /// flight removes it here (STAND-IN, the hit-resolve part's to replace). Answers whether it removed the round.
+    fn stopped(&mut self, _world: &mut World, _table: &mut ProjectileTable, _entity: Entity, _guid: u32) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 fn record(world: &World, e: Entity, guid: u32) -> Result<RuntimeProjectile, String> {
@@ -483,6 +489,11 @@ pub fn schedule(world: &mut World, table: &mut ProjectileTable, parity: &mut u8,
             let acc = record(world, e, guid)?.dt_acc;
             calls.step(world, e, guid, acc)?;
             set_record(world, e, guid, |r| r.dt_acc = 0.0)?;
+        }
+        // A hit that stops (`check` answers true with the round inside the world: `bounds` cleared PF_OUT); a round out of the
+        // world is destroyed next frame, as before.
+        if finished && record(world, e, guid)?.flags & PF_OUT == 0 && calls.stopped(world, table, e, guid)? {
+            continue;
         }
         if !finished && record(world, e, guid)?.flags & PF_OUT != 0 {
             calls.destroy(world, table, e, guid)?;
@@ -675,6 +686,9 @@ pub struct FlightState {
     pub hits: Vec<HitMessage>,
     /// The round spawn's pool and counters ([`crate::round_spawn::spawn_round`]).
     pub spawn: crate::round_spawn::RoundSpawn,
+    /// The new rounds the fire pass asked for this step, whose rows [`crate::round_spawn::finish_pending_rounds`] builds
+    /// once their spawn workers have run.
+    pub pending: Vec<crate::round_spawn::PendingRound>,
 }
 
 /// `[0x00BEB658]`: the water level with no watermap.
@@ -1012,18 +1026,16 @@ pub fn water_hit(
     }
 }
 
-/// `FUN_0051CFF0` pass C (`0x0051D156`): every queued [`HitMessage`] goes to the hit consumer
-/// `FUN_00525CE0`, which is not ported: a queued message is an error.
+/// `FUN_0051CFF0` pass C (`0x0051D156`): every queued [`HitMessage`] goes to the hit consumer `FUN_00525CE0`, which is not
+/// ported: one `[unported]` line per message, and the pass goes on (the round is already removed or kept by its own check).
 pub fn hit_pass(hits: &[HitMessage]) -> Result<(), String> {
-    match hits.first() {
-        None => Ok(()),
-        Some(m) => Err(format!(
-            "FUN_0051CFF0 0x0051D156: {} hit message(s) queued (the first from round 0x{:08X} on surface 0x{:08X}); the hit consumer FUN_00525CE0 is not ported",
-            hits.len(),
-            m.round,
-            m.surface_key
-        )),
+    for m in hits {
+        println!(
+            "[unported] FUN_0051CFF0 0x0051D156 -> FUN_00525CE0: the hit consumer is not ported; round 0x{:08X} hit 0x{:08X} (surface 0x{:08X}, body 0x{:08X}) is not resolved",
+            m.round, m.hit, m.surface_key, m.body
+        );
     }
+    Ok(())
 }
 
 /// The schedule's callees as the game runs them.
@@ -1075,10 +1087,15 @@ impl FlightCalls for Flight<'_> {
                 RayResult::Stale => Ok(None),
                 RayResult::Miss => Ok(Some(HitOutcome::Miss)),
                 RayResult::Water(w) => Ok(Some(water_hit(rec, guid, &w, key, physics.as_ref(), matrix, hits))),
-                RayResult::Object(h) => Err(format!(
-                    "FUN_005305E0 0x00530A03: the hit on 0x{:08X} (FUN_00407CD0, FUN_00530410, 0x0051DA70, surface key 0x00631FB0, the cells, the hit message) is not ported",
-                    h.owner_guid
-                )),
+                // The body hit's continuation is not ported (FUN_00407CD0, FUN_00530410, 0x0051DA70, the surface key 0x00631FB0,
+                // the cells, the hit message): one line, and the round stops there (STAND-IN, the hit-resolve part's to replace).
+                RayResult::Object(h) => {
+                    println!(
+                        "[unported] FUN_005305E0 0x00530A03: the body hit on 0x{:08X} by round 0x{guid:08X} (FUN_00407CD0, FUN_00530410, 0x0051DA70, surface key 0x00631FB0, the cells, the hit message) is not ported: the round stops",
+                        h.owner_guid
+                    );
+                    Ok(Some(HitOutcome::Stop))
+                }
             },
             scene,
         )
@@ -1101,6 +1118,11 @@ impl FlightCalls for Flight<'_> {
     /// `0x00532910`: [`crate::round_spawn::destroy_round`] with the spawn's pool and the host.
     fn destroy(&mut self, world: &mut World, table: &mut ProjectileTable, _e: Entity, guid: u32) -> Result<(), String> {
         crate::round_spawn::destroy_round(world, table, self.spawn, &mut *self.host, guid).map_err(|e| format!("projectile 0x{guid:08X}: {e}"))
+    }
+    /// The stopped round's removal: [`destroy`](Self::destroy) (the kill's step 8, `0x00524847`), stand-in for the hit consumer.
+    fn stopped(&mut self, world: &mut World, table: &mut ProjectileTable, e: Entity, guid: u32) -> Result<bool, String> {
+        self.destroy(world, table, e, guid)?;
+        Ok(true)
     }
 }
 
@@ -1229,11 +1251,13 @@ pub(crate) mod tests {
         pub(crate) templates: std::collections::BTreeMap<u32, u32>,
         pub(crate) damage_key: std::collections::BTreeMap<u32, u32>,
         pub(crate) physics: std::collections::BTreeMap<u32, ProjectilePhysics>,
+        /// The guids the destroy queued (`queue_delete`), in order.
+        pub(crate) queued: Vec<u32>,
     }
 
     impl<'s, S: SceneHost> SceneOnly<'s, S> {
         pub(crate) fn new(scene: &'s mut S) -> Self {
-            SceneOnly { scene, templates: Default::default(), damage_key: Default::default(), physics: Default::default() }
+            SceneOnly { scene, templates: Default::default(), damage_key: Default::default(), physics: Default::default(), queued: Vec::new() }
         }
     }
 
@@ -1351,8 +1375,8 @@ pub(crate) mod tests {
         fn instance_free(&mut self, _: u32) -> Result<(), String> {
             panic!("{NO_ROUND_CALL}")
         }
-        fn queue_delete(&mut self, _: u32) {
-            panic!("{NO_ROUND_CALL}")
+        fn queue_delete(&mut self, guid: u32) {
+            self.queued.push(guid);
         }
         fn delete_queue(&mut self) -> &mut DeleteQueue {
             panic!("{NO_ROUND_CALL}")
@@ -1361,7 +1385,7 @@ pub(crate) mod tests {
             panic!("{NO_ROUND_CALL}")
         }
         fn row_removed(&mut self, _: u32, _: i16) -> Result<(), String> {
-            panic!("{NO_ROUND_CALL}")
+            Ok(())
         }
         fn unmark_sound(&mut self, _: u32) -> Result<(), String> {
             panic!("{NO_ROUND_CALL}")
@@ -2031,7 +2055,10 @@ pub(crate) mod tests {
     /// One frame of one round through [`projectile_pass`] on generation 7's two flushed slots (slot 1 no hit,
     /// slot 2 a body) and no watermap, its SceneObject at the origin. Also the SetTransform calls the test host
     /// saw.
-    fn pass_one(ray: u32) -> (Result<u32, String>, RuntimeProjectile, Vec<(u32, WeaponFrame)>) {
+    /// One pass over one round: the pass's answer, the round's record if it still exists, and the pose writes.
+    type PassOne = (Result<u32, String>, Option<RuntimeProjectile>, Vec<(u32, WeaponFrame)>);
+
+    fn pass_one(ray: u32) -> PassOne {
         let mut state = FlightState::default();
         state.jobs.generation = 7;
         state.jobs.submit(request(1.0, 0, 0));
@@ -2047,26 +2074,27 @@ pub(crate) mod tests {
         let mut scenes = Scenes::default();
         scenes.so.insert(0x4000_0001, [0, 0, 0, 0, 32000 << 16]);
         let got = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state, &mut SceneOnly::new(&mut scenes));
-        let rec = *world.get::<&RuntimeProjectile>(e).unwrap();
+        let rec = world.get::<&RuntimeProjectile>(e).ok().map(|r| *r);
         (got, rec, scenes.sets)
     }
 
     /// A stale handle is not finished and the round steps on; a miss in play goes through the
     /// render-transform write (a round without `0x2000`: SetTransform with the record's pose, counter 1)
-    /// and steps on; a body hit reaches the object path, not ported: refused by name, with `+0x60` already
-    /// cleared. (The engine host's refusals of a round without its rows are `mercs2_engine::round_host`'s.)
+    /// and steps on; a body hit reaches the object path, not ported: one `[unported]` line, and the round stops and is
+    /// removed. (The engine host's refusals of a round without its rows are `mercs2_engine::round_host`'s.)
     #[test]
     fn a_resolved_ray_reaches_the_render_write_and_stops_at_a_body_hit() {
         let (got, rec, sets) = pass_one(0x0006_0001);
         assert_eq!((got, sets.len()), (Ok(1), 0));
-        assert_eq!(rec.ray, 0x0008_0001, "the step submitted the next ray");
+        assert_eq!(rec.map(|r| r.ray), Some(0x0008_0001), "the step submitted the next ray");
         let (got, rec, sets) = pass_one(0x0007_0001);
         assert_eq!(got, Ok(1));
         assert_eq!(sets, vec![(0x4000_0001, WeaponFrame { pos: [0.0; 3], stamp: 1, quat: [0.0, 0.0, 0.0, 1.0] })]);
-        assert_eq!(rec.ray, 0x0008_0001, "the step after the check submitted the next ray");
+        assert_eq!(rec.map(|r| r.ray), Some(0x0008_0001), "the step after the check submitted the next ray");
+        // A body hit is one `[unported]` line and a stop: the round is destroyed (its RuntimeProjectile row goes).
         let (got, rec, _) = pass_one(0x0007_0002);
-        assert!(got.as_ref().unwrap_err().contains("0x00530A03") && got.as_ref().unwrap_err().contains("0x40000007"), "{got:?}");
-        assert_eq!((rec.ray, rec.flags & PF_WATER), (0, 0));
+        assert_eq!(got, Ok(0), "the body hit's line is reported, the stopped round is not counted, the pass goes on");
+        assert!(rec.is_none(), "the stopped round is removed");
     }
 
     /// [`pose_fetch`] without a tracer: both poses are the SceneObject frame, the first counter
@@ -2191,8 +2219,8 @@ pub(crate) mod tests {
         let m = hits[0];
         assert_eq!((m.round, m.damage_key, m.surface_key, m.amount, m.no_decal), (0x4000_0001, 0x19FC_10AC, WaterHit::SURFACE_KEY, 9.0, true));
         assert_eq!(flags & PF_WATER, PF_WATER);
-        let err = hit_pass(&hits).unwrap_err();
-        assert!(err.contains("FUN_00525CE0") && err.contains("0x40000001"), "{err}");
+        // the consumer is not ported: one `[unported]` line for the message, and the pass goes on
+        assert_eq!(hit_pass(&hits), Ok(()));
         assert_eq!(hit_pass(&[]), Ok(()));
     }
 
