@@ -118,10 +118,13 @@ pub fn ai_listener_complete(
 
 /// What a transition to the full agent builds it from ([`crate::ai::AgentBuild`]): the game's random
 /// state (`GameScriptHost::game_rng`) and the world's answers for a GUID, read from the ECS world as it
-/// stands when the transition runs.
+/// stands when the transition runs; and, for the HumanAnimationSystem complete, the soldier node's builder
+/// ([`crate::spawn::SoldierBuilder`]: the streaming world's pool, lookup cache and reads, borrowed when it runs). A
+/// drain without one refuses an Upright soldier's complete.
 pub struct AgentWorld<'a> {
     pub rng: &'a mut mercs2_core::random::Lcg,
     pub inputs_of: &'a dyn Fn(&mercs2_core::World, u32) -> Result<crate::ai::AgentInputs, String>,
+    pub soldier: Option<&'a mut crate::spawn::SoldierBuilder<'a>>,
 }
 
 /// The world's answers for the agent constructor of `guid` ([`crate::ai::AgentInputs`]): the transform
@@ -393,7 +396,7 @@ pub fn apply_human_ops(
                         let c = controller.take().ok_or_else(|| format!("idx42 (0x667CB0): human 0x{guid:08X}'s complete queued no HumanAnimationControllerNEW"))?;
                         let held = ecs.get::<&crate::combat::components::RuntimeInventory>(entity).ok().map(|inv| inv.equipped_primary);
                         idx42.push((guid, held));
-                        crate::spawn::human_animation_complete(ecs, entity, *c, &physics, rotation.to_array(), r, agents.rng)
+                        crate::spawn::human_animation_complete(ecs, entity, *c, &physics, rotation.to_array(), r, agents)
                     }
                     LISTENER_EQUIPMENT_LINK => crate::combat::inventory::equipment_link_complete(ecs, entity).map_err(|e| format!("0x{guid:08X}: {e}")),
                     _ => Err(format!("human 0x{guid:08X}: listener {i} reached the drain's ported arms")),
@@ -413,6 +416,14 @@ pub fn apply_human_ops(
             // already ([`crate::runtime::GameRuntime::tick_population`] removed its actor).
             HavokOp::RemoveHuman { entity } if !ecs.contains(entity) => {}
             HavokOp::RemoveHuman { entity } => {
+                if let Ok(c) = ecs.get::<&crate::spawn::HumanAnimationControllerNEW>(entity) {
+                    if let Some(crate::spawn::StanceNode::Soldier(p)) = &c.node {
+                        println!(
+                            "[unported] human 0x{:08X}: its soldier node (pool wrapper {}) goes with the entity; the soldier pool's release 0x68C070 (reached from the HumanAnimationSystem deactivate 0x6686F0, path not read) is not ported (stream anim); the pool's used list keeps the wrapper",
+                            c.guid, p.wrapper
+                        );
+                    }
+                }
                 remove_human(ecs, game, world, entity)?;
                 if !crate::game_world::carries_records(ecs, entity) {
                     ecs.despawn(entity).map_err(|e| format!("human entity {entity:?}: {e}"))?;
