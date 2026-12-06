@@ -64,12 +64,12 @@ const CIV_BUSINESS_B: u32 = 0x8000_819E;
 
 /// A population human is built from its template's records, as gate G1 (the 46 live humans of the
 /// mid-mission capture against `we-template`) reads them: RuntimeHealth max = cur = the template's
-/// `Health` word 0 (OC Soldier 125, Civ Business B 40), the HumanStateMachine in `(Upright, Idle)`,
-/// the animation identity `{Gender, CharacterName}` (`{0, 0}`; `{Male, Civilian}`), its `ModelName`
-/// model, and the raw `Association`.
+/// `Health` word 0 (OC Soldier 125, Civ Business B 40), the animation identity `{Gender, CharacterName}` (`{0, 0}`;
+/// `{Male, Civilian}`), its `ModelName` model, and the raw `Association`; no HumanStateMachine before idx42 creates it
+/// (`0x667E18`).
 #[test]
 fn population_humans_spawn_their_template_records() {
-    use mercs2_engine::spawn::{spawn_character, HumanTemplate, DEFAULT_ACTION, DEFAULT_STANCE};
+    use mercs2_engine::spawn::{spawn_character, HumanTemplate};
     use mercs2_formats::hash::pandemic_hash_m2;
     let mut assets = assets();
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
@@ -85,8 +85,7 @@ fn population_humans_spawn_their_template_records() {
         let mut world = mercs2_core::World::new();
         let e = spawn_character(&mut world, &human, model, mercs2_core::Transform::IDENTITY);
         assert_eq!(*world.get::<&mercs2_core::Health>(e).unwrap(), mercs2_core::Health { cur: health, max: health });
-        let st = *world.get::<&mercs2_core::HumanState>(e).unwrap();
-        assert_eq!((st.stance, st.action), (DEFAULT_STANCE, DEFAULT_ACTION));
+        assert!(world.get::<&mercs2_core::HumanState>(e).is_err(), "0x{template:08X}: idx42 creates the HumanStateMachine");
         assert_eq!(world.get::<&mercs2_engine::ai::AiFaction>(e).ok().map(|f| f.0), association);
     }
 }
@@ -94,13 +93,25 @@ fn population_humans_spawn_their_template_records() {
 /// A runtime spawn of a template with an `EquipmentLink` record (the OC Soldier's, `mercs2_probe
 /// we-template --class EquipmentLink`) completes inside the call, and the EquipmentLink listener's complete
 /// The human-op drain of one queued complete ([`mercs2_engine::locomotion::apply_human_ops`]) on `game` (whose transition
-/// queue takes idx42's setter records) and a Havok world, AI manager and seat map of its own: every human on foot, no
-/// agent inputs, the soldier nodes built by `soldier`.
+/// queue takes idx42's setter records) and a Havok world, AI manager and seat map of its own: every human on foot with no
+/// RiderLink row (idx42 creates it Upright / Idle), no agent inputs, the soldier nodes built by `soldier`.
 fn drain(
     ecs: &std::cell::RefCell<mercs2_core::World>,
     game: &mut mercs2_engine::havok::HavokGame,
     ops: Vec<mercs2_engine::game_world::HavokOp>,
     soldier: &mut mercs2_engine::spawn::SoldierBuilder<'_>,
+) -> mercs2_engine::locomotion::HumanOpCounts {
+    let no_row = |_: u32| Ok(mercs2_engine::spawn::hsm_creation(None, &|_| false, mercs2_engine::spawn::CARRIED, false));
+    drain_with(ecs, game, ops, soldier, &no_row)
+}
+
+/// [`drain`] with idx42's HumanStateMachine creation read by `hsm_of`.
+fn drain_with(
+    ecs: &std::cell::RefCell<mercs2_core::World>,
+    game: &mut mercs2_engine::havok::HavokGame,
+    ops: Vec<mercs2_engine::game_world::HavokOp>,
+    soldier: &mut mercs2_engine::spawn::SoldierBuilder<'_>,
+    hsm_of: &dyn Fn(u32) -> Result<(u32, u32), String>,
 ) -> mercs2_engine::locomotion::HumanOpCounts {
     use mercs2_engine::locomotion::{apply_human_ops, AgentWorld, Riding};
     let mut world = mercs2_engine::physics::hkp::HavokWorld::default();
@@ -115,7 +126,7 @@ fn drain(
         ops,
         &mut |_| Ok(Riding::OnFoot),
         &|_| Ok(None),
-        &mut AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: Some(soldier) },
+        &mut AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: Some(soldier), hsm_of: Some(hsm_of) },
     )
     .unwrap_or_else(|e| panic!("{e}"))
 }
@@ -231,6 +242,116 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     let boat =sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().entity_of(boat), None, "no listener of the boat's made an entity");
     assert!(sw.take_human_ops().is_empty(), "the boat queued no human complete");
+}
+
+/// A seated rider the spawn worker makes gets its HumanStateMachine at idx42 from its RiderLink row (`0x667E32`): the
+/// ambient vehicle of the save-1 boot (template `0x8000AC45`, the ambient creator's spawn there) spawned in range has its
+/// SeatLink loop make its riders; each rider activated reaches the drain with a RiderLink row of the spawn worker's
+/// ([`mercs2_engine::game_world::StreamingWorld::hsm_creation`]), and idx42 creates its machine InVehicle / Idle and
+/// builds no node (no soldier node drawn from the pool, no civilian node). Negative control: the same completes with idx42
+/// reading no RiderLink row are Upright and build a stance node (the car's rider `0x800082FF` is a civilian: its
+/// CivLandMovement).
+#[test]
+fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
+    use mercs2_engine::game_world::HavokOp;
+    use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+    use std::{cell::RefCell, rc::Rc};
+    const CAR: u32 = 0x8000_AC45;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    let pos = [2694.94, -31.72, -86.02];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let car = sw.spawn(CAR, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    assert_eq!(guids.borrow().state(car), Some(2), "activated inside the call");
+    assert!(sw.take_human_ops().is_empty(), "the car's complete queued no human complete");
+    // its seats (SeatLink rows under the car) and their riders (RiderLink rows under each seat)
+    let riders: Vec<u32> = sw.seat_links().attached_under(car).into_iter().flat_map(|seat| sw.rider_links().attached_under(seat)).collect();
+    assert!(!riders.is_empty(), "the SeatLink loop's Rider arm made the car's riders");
+    // the port does not wake a rider with its seat (the RiderLink add's wake 0x538DF3 is not ported): each rider is
+    // activated here as the population's OnUnitSpawned activates a unit (0x4E1A79)
+    for &r in &riders {
+        assert_eq!(guids.borrow().state(r), Some(0), "0x{r:08X} asleep");
+        sw.on_unit_spawned(r).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let ops = sw.take_human_ops();
+    let woke: Vec<u32> = ops
+        .iter()
+        .filter_map(|op| match op {
+            HavokOp::ActivateHuman { guid, .. } => Some(*guid),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(woke, riders, "each rider's complete reached the drain");
+    let mut created = HashMap::new();
+    for &r in &riders {
+        assert_eq!(sw.rider_links().record_of(r).map(|rec| rec.words), Some([0; 3]), "0x{r:08X}: the SeatLink Rider arm's row");
+        created.insert(r, sw.hsm_creation(r, false).unwrap_or_else(|e| panic!("{e}")));
+    }
+    let copy = |ops: &[HavokOp]| -> Vec<HavokOp> {
+        ops.iter()
+            .map(|op| match op {
+                HavokOp::ActivateHuman { guid, template, physics, position, rotation, ai_record, listeners, controller, .. } => HavokOp::ActivateHuman {
+                    entity: ecs.borrow_mut().spawn(()),
+                    guid: *guid,
+                    template: *template,
+                    physics: *physics,
+                    position: *position,
+                    rotation: *rotation,
+                    ai_record: *ai_record,
+                    listeners: listeners.clone(),
+                    controller: controller.clone(),
+                },
+                _ => panic!("a body op among the human ops"),
+            })
+            .collect()
+    };
+    // negative control first, on copies on entities of their own: no RiderLink row read → Upright, a soldier node each
+    let negative = copy(&ops);
+    let entities: Vec<mercs2_core::Entity> = negative
+        .iter()
+        .map(|op| match op {
+            HavokOp::ActivateHuman { entity, .. } => *entity,
+            _ => unreachable!("copied above"),
+        })
+        .collect();
+    let mut pool = mercs2_engine::anim::soldier::SoldierPool::new().unwrap_or_else(|e| panic!("{e}"));
+    drain(&ecs, &mut mercs2_engine::havok::HavokGame::default(), negative, &mut |_, _, _, _| pool.fetch());
+    for &e in &entities {
+        let ecs = ecs.borrow();
+        let st = *ecs.get::<&mercs2_core::HumanState>(e).expect("idx42 created it");
+        assert_eq!(st.stance, mercs2_engine::spawn::DEFAULT_STANCE, "negative control: read without the row, Upright");
+        let c = ecs.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).expect("idx42's controller");
+        assert!(c.node.is_some() && c.track.is_some(), "negative control: Upright builds a stance node (the civilian's CivLandMovement)");
+    }
+    let mut fetched = 0;
+    let n = drain_with(
+        &ecs,
+        &mut mercs2_engine::havok::HavokGame::default(),
+        ops,
+        &mut |_, _, _, _| {
+            fetched += 1;
+            Err("a seated rider's idx42 drew a soldier node".to_string())
+        },
+        &|g| created.get(&g).copied().ok_or_else(|| format!("0x{g:08X} is not a rider of the car")),
+    );
+    assert_eq!((n.activated, fetched), (riders.len(), 0));
+    for &r in &riders {
+        let e = guids.borrow().entity_of(r).expect("bound");
+        let ecs = ecs.borrow();
+        let st = *ecs.get::<&mercs2_core::HumanState>(e).expect("idx42 created it");
+        assert_eq!((st.stance, st.action), (STANCE_IN_VEHICLE, mercs2_engine::spawn::DEFAULT_ACTION), "0x{r:08X}");
+        let c = ecs.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).expect("idx42's controller");
+        assert!(c.node.is_none() && c.track.is_none(), "0x{r:08X}: InVehicle builds no node");
+    }
 }
 
 /// The hero a save load spawns (`MrxPlayer.CreatePlayerCharacter` → `Pg.Spawn("mattias", …)`, template `0x80000003`) holds
