@@ -5279,6 +5279,16 @@ pub struct CarBuilt {
     pub template: mercs2_formats::car_physics::CarPhysics,
 }
 
+/// A placed car entity whose car could not be built (`game_world.rs`'s car arm: one of the templates with no model
+/// or no model ASET, or any other build error), with the reason: boarding it is refused (`wake_vehicle`), and a
+/// command to it is an error naming the reason ([`HavokGame::car_command`], from what [`HavokGame::sync_cars`]
+/// records). A runtime spawn that cannot be built is an error at the spawn instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarUnbuilt {
+    pub guid: u32,
+    pub why: String,
+}
+
 /// A car entity in the world ([`HavokGame::sync_cars`]): its owner's guid, and link 0's body's place in the
 /// entity's frame when it went in (translation, rotation), by which the entity follows the body.
 #[derive(Clone, Copy, Debug)]
@@ -5464,6 +5474,8 @@ pub struct HavokGame {
     car_contacts: std::sync::Arc<std::sync::Mutex<CarContactShared>>,
     /// The car entities [`Self::sync_cars`] put in the world.
     car_entities: HashMap<Entity, CarEntity>,
+    /// The placed cars that could not be built ([`CarUnbuilt`]), by guid, as [`Self::sync_cars`] last found them.
+    unbuilt_cars: std::collections::BTreeMap<u32, String>,
     /// The link events of the queue `0x11CA560` waiting for the pump's link-event arm ([`Self::pump_link_events`]),
     /// in their order ([`Self::post_seat_events`]).
     link_events: Vec<LinkEvent>,
@@ -5993,8 +6005,15 @@ impl HavokGame {
     ///    ([`Self::remove_car`], `0x42F340`).
     ///
     /// The teardowns come first: a car entity respawned with the same guid before the step (a hibernate and a wake
-    /// between two steps) finds its owner's old car gone.
+    /// between two steps) finds its owner's old car gone. The entities carrying a [`CarUnbuilt`] are recorded, each
+    /// with its reason, for [`Self::car_command`]; two of one guid are an error.
     pub fn sync_cars(&mut self, ecs: &mut World, world: &mut HavokWorld) -> Result<(), String> {
+        self.unbuilt_cars.clear();
+        for u in ecs.query::<&CarUnbuilt>().iter() {
+            if self.unbuilt_cars.insert(u.guid, u.why.clone()).is_some() {
+                return Err(format!("two car entities of guid 0x{:08X} could not be built", u.guid));
+            }
+        }
         let mut gone: Vec<CarEntity> = self.car_entities.iter().filter(|(&e, _)| !ecs.contains(e) || ecs.get::<&mercs2_vehicle::components::Vehicle>(e).is_err()).map(|(_, &c)| c).collect();
         gone.sort_by_key(|c| c.guid);
         for c in gone {
@@ -6238,10 +6257,14 @@ impl HavokGame {
     /// The car owner's command slot `0x437300` (vtable [`CAR_OWNER`] `+0x138`) on car `guid` with a command of
     /// hash `hash` and value `value`: nothing when the owner has no actor (`+0x158` null, `0x437316`); else the
     /// actor's words by [`CarActor::command`], with whether link 0's body is in an island marked active
-    /// (`0x8DD630`), and the wake it asks for by [`HavokWorld::activate`] (`0x8DDA50`). Errors: a guid that is no
-    /// car in the world; command `0x262E1E47` ([`CarCommand::upright`]), whose body moves are not ported (the
-    /// actor's words and the wake are done first, as the exe's head runs before it).
+    /// (`0x8DD630`), and the wake it asks for by [`HavokWorld::activate`] (`0x8DDA50`). Errors: a placed car that
+    /// could not be built ([`CarUnbuilt`], naming its reason); a guid that is no car in the world; command
+    /// `0x262E1E47` ([`CarCommand::upright`]), whose body moves are not ported (the actor's words and the wake are
+    /// done first, as the exe's head runs before it).
     pub fn car_command(&mut self, world: &mut HavokWorld, guid: u32, hash: u32, value: f32) -> Result<(), String> {
+        if let Some(why) = self.unbuilt_cars.get(&guid) {
+            return Err(format!("the command slot 0x437300 on car 0x{guid:08X}, whose car could not be built: {why}"));
+        }
         let car = self.cars.get_mut(&guid).ok_or_else(|| format!("the command slot 0x437300 on car 0x{guid:08X}, which is not in the world"))?;
         let Some(actor) = car.actor.as_mut() else {
             return Ok(());
@@ -6456,6 +6479,17 @@ pub fn substeps(t: f32) -> u32 {
 ///
 /// A unit's entity is placed by its owner from [`HavokGame::unit_transforms`].
 pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32) -> Result<(), String> {
+    // DEPARTURE (step 28): the syncs run before the pump, where retail's owners exist from their build and its pump
+    // comes first. Only the substeps' contact listeners push pit records, and the step's second pump drains them, so
+    // none waits here; one that did would reach the pump after `sync_cars`' teardowns, so it is an error.
+    let waiting = game.pit_records();
+    if let Some(r) = waiting.first() {
+        return Err(format!(
+            "havok::step: {} pit record(s) of queue 0x12359B0 wait at the step's start (the first for owner 0x{:08X}): the syncs run before the pump 0x404930 only because none can",
+            waiting.len(),
+            r.guid
+        ));
+    }
     game.sync_boats(ecs, world)?;
     game.sync_cars(ecs, world)?;
     game.pump_pits(world)?;
@@ -7304,9 +7338,10 @@ mod tests {
     /// it (the opening boat's driver seat `0x8000A01D`, word 0x1021) has its phantom out of the world
     /// with three references (the new-game capture: phantom `+0x08` = 0, no cached agents) and is
     /// seated; a seat template without the record leaves the physics on (`0x66A381`). Exit turns it
-    /// on, entry into a seat without the bit turns it off, a move between seats whose bits differ
-    /// follows the new seat (into the 4-seat car's driver seat `0x800063DC`, word 0x1521, the
-    /// mid-mission capture's seated hero, whose phantom is in the world); a seat change without
+    /// on, entry into a seat without the bit turns it off, a move between seats (`Vehicle.Enter` from a
+    /// seat: the exit, then the entry, `0x539FF0`) follows the new seat (into the 4-seat car's driver seat
+    /// `0x800063DC`, word 0x1521, the mid-mission capture's seated hero, whose phantom is in the world),
+    /// and between two seats without the bit the phantom goes in and out again; a seat change without
     /// SeatParameters is an error. On foot, the proxy follows the entity; the destruction takes the
     /// phantom out and deletes it.
     #[test]
@@ -7336,6 +7371,10 @@ mod tests {
         assert_eq!(state(&r), (true, true, true, 4, 1), "a vulnerable seat keeps the physics");
         change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::Seated(Some(car)), Riding::Seated(Some(driver))).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(state(&r), (true, false, false, 3, 0));
+        change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::Seated(Some(driver)), Riding::Seated(Some(driver))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(state(&r), (true, false, false, 3, 0), "out of one shut seat into another: the exit's add, the entry's remove");
+        change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::OnFoot, Riding::Seated(Some(driver))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(state(&r), (true, false, false, 3, 0), "seated again in the seat it holds: no exit");
         change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::Seated(Some(driver)), Riding::Seated(Some(car))).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(state(&r), (true, true, true, 4, 1));
         let refused = change_seat(&mut r.ecs, &mut r.game, &mut r.world, e, Riding::Seated(Some(car)), Riding::Seated(None)).unwrap_err();
@@ -13892,6 +13931,55 @@ mod retail {
         r.game.remove_car(&mut r.world, GUID).unwrap_or_else(|e| panic!("{e}"));
         assert!(!r.game.links.walker().contains(&body) && !r.game.links.owners().contains(&GUID), "the teardown takes the car off both lists");
         assert!(r.world.world_phantoms().is_empty(), "the teardown's phantom off");
+    }
+
+    /// A placed car that could not be built ([`CarUnbuilt`] on its entity): [`HavokGame::sync_cars`] records it, and a
+    /// ring command to it ([`HavokGame::car_command`]) is an error naming the build's reason, not the generic "not in
+    /// the world"; once its entity is gone the record goes with it and the command is the generic error. Two
+    /// entities of one guid are an error at the sync.
+    #[test]
+    fn a_command_to_a_car_that_could_not_be_built_names_the_reason() {
+        const UNBUILT: u32 = 0x4000_7001;
+        let why = "model 0x225EE70A: no model ASET for 0x225EE70A".to_string();
+        let mut r = Rig::default();
+        let mut ecs = World::new();
+        let e = ecs.spawn((CarUnbuilt { guid: UNBUILT, why: why.clone() },));
+        r.game.sync_cars(&mut ecs, &mut r.world).unwrap_or_else(|e| panic!("{e}"));
+        let err = r.game.car_command(&mut r.world, UNBUILT, CAR_COMMAND_THROTTLE, 1.0).expect_err("an unbuilt car");
+        assert!(err.contains("0x437300") && err.contains("could not be built") && err.contains(&why), "{err}");
+        ecs.despawn(e).expect("spawned above");
+        r.game.sync_cars(&mut ecs, &mut r.world).unwrap_or_else(|e| panic!("{e}"));
+        let err = r.game.car_command(&mut r.world, UNBUILT, CAR_COMMAND_THROTTLE, 1.0).expect_err("no such car");
+        assert!(err.contains("not in the world"), "{err}");
+        ecs.spawn((CarUnbuilt { guid: UNBUILT, why: why.clone() },));
+        ecs.spawn((CarUnbuilt { guid: UNBUILT, why },));
+        let err = r.game.sync_cars(&mut ecs, &mut r.world).expect_err("two of one guid");
+        assert!(err.contains("0x40007001"), "{err}");
+    }
+
+    /// The step's sync-before-pump order holds because no pit record waits at a step's start: a step with nothing
+    /// queued runs, and leaves the queue empty; a record left in the queue `0x12359B0` before a step (which only the
+    /// substeps' listeners push, and the step's second pump drains) stops the step at its start, before any sync,
+    /// naming the owner.
+    #[test]
+    fn no_pit_record_waits_at_the_steps_start() {
+        struct Dry;
+        impl BuoyancyWater for Dry {
+            fn full(&self, _: [f32; 3]) -> Option<f32> {
+                None
+            }
+            fn first(&self, _: [f32; 3]) -> Option<f32> {
+                None
+            }
+        }
+        let mut r = Rig::default();
+        let mut ecs = World::new();
+        step(&mut r.world, &mut r.game, &mut ecs, &Dry, 1.0 / 30.0).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.game.pit_records().is_empty(), "the step's pumps leave no pit record");
+        CarContactShared::lock(&r.game.car_contacts).pits.push(CarPitRecord { guid: 0x4000_7002, hash: CAR_PIT_MESSAGE, offset: [0.0; 3] });
+        let err = step(&mut r.world, &mut r.game, &mut ecs, &Dry, 1.0 / 30.0).expect_err("a record waits at the start");
+        assert!(err.contains("0x12359B0") && err.contains("0x40007002"), "{err}");
+        assert_eq!(r.game.pit_records().len(), 1, "the step stopped before its pump");
     }
 
     /// A runtime ([`crate::runtime::GameRuntime`]) with the terrain cell of the dry flat spot
