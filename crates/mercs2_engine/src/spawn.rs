@@ -316,7 +316,7 @@ pub struct ControllerUpdate {
 }
 
 /// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
-pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 8] = [
+pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 9] = [
     (0x0068_A8C0, "the ActionTable update (the action node +0xA0, its top track +0x8C, the action row +0xA4)", "anim"),
     (0x0073_9630, "CivLandMovement Update: its per-frame reads (CivFrame) are not wired", "anim"),
     (0x0073_5DC0, "the pose snapshot's capture of the controller's pose (Evaluate is not wired)", "anim"),
@@ -324,7 +324,16 @@ pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 8] = [
     (0x0074_3E60, "the fidget sampler's new clip draw (0x7440C0 -> 0x743E60, 0x745860, SetRate): the sampler keeps its clip", "anim"),
     (0x0067_BE70, "the clip-event queue's consumer: the soldier samplers' clip events are queued and dropped", "unassigned"),
     (0x0069_4320, "the foot-placement selection over BoneControllerRuntime records: the soldier node's Foot Placement sees the bit clear", "anim"),
-    (0x0042_7DD0, "the human physics actor's +0x184 state: the soldier node reads 0, the activation's value (0x42567C)", "physics"),
+    (
+        0x0042_7DD0,
+        "the actor's start-ramp state +0x184 (0x427DD0, ported for the hero as mercs2_player's PlayerController::start_ramp) is not routed to the actor: the soldier node reads 0, the activation's value (0x42567C)",
+        "anim / player",
+    ),
+    (
+        0x0042_44A0,
+        "the actor's proxy velocity (vtable +0x4C), heading +0x160 and surface velocity +0x3EC: nothing moves the character proxy after activation, so the soldier node reads the activation's zeros and stays stationary",
+        "physics / player",
+    ),
 ];
 
 impl HumanAnimationControllerNEW {
@@ -979,19 +988,15 @@ pub fn update_human_controllers(
             Some(item) => world.thrown(ecs, item)?,
             None => false,
         };
-        let frame = ControllerFrame {
-            primary,
-            thrown,
-            health: ecs.get::<&mercs2_core::Health>(entity).ok().map(|h| h.cur),
-            stance: ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("0x6899D6: human 0x{guid:08X}'s HumanStateMachine: {e}"))?.stance,
-        };
+        let hsm = *ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("0x6899D6: human 0x{guid:08X}'s HumanStateMachine: {e}"))?;
+        let frame = ControllerFrame { primary, thrown, health: ecs.get::<&mercs2_core::Health>(entity).ok().map(|h| h.cur), stance: hsm.stance };
         let mut rt = ecs.get::<&mut mercs2_core::RtHuman>(entity).map_err(|e| format!("0x689A65: human 0x{guid:08X} has no RTHuman record ({e}); the exe reads [0x30] of a null record"))?;
         let orientation = world.orientation(guid);
         let speeds = if c.civ { Some(world.speeds(guid)?) } else { None };
         // The soldier node's reads (0x73CC40): the relation 0xDF9A44's row is the human's controller, whose +0x3C is the
         // HumanStateMachine and [+8] its action (both captures: row object = the controller, vtable 0xBCDA90); the physics
         // actor (0x17BF888 record, vtable +0xE0 = 0x63EF20 answers 1 for the human actor class 0xBA8D90).
-        let action = ecs.get::<&mercs2_core::HumanState>(entity).map(|h| h.action).unwrap_or(0);
+        let action = hsm.action;
         let actor = ecs.get::<&crate::physics::hkp::character::HumanPhysicsActor>(entity).ok().map(|a| {
             let (v, s, h) = (a.linear_velocity(), a.surface_velocity(), a.heading());
             mercs2_anim::soldier_update::SoldierActor { velocity: [v.x, v.y, v.z], surface: [s.x, s.y, s.z], heading: [h.x, h.y, h.z], w184: 0 }
@@ -1012,7 +1017,7 @@ pub fn update_human_controllers(
                 };
                 let mut queue = mercs2_anim::graph::ClipEventQueue::new();
                 let r = node.update(dt, &frame, rt, rng, &mut queue)?;
-                node_unported.extend([0x0069_4320, 0x0042_7DD0]);
+                node_unported.extend([0x0069_4320, 0x0042_7DD0, 0x0042_44A0]);
                 if !r.events.is_empty() {
                     node_unported.push(0x0042_3D10);
                 }
