@@ -10,7 +10,8 @@
 //! from the mid-mission capture (test `kind_lists_capture`): the eleven ambient vehicles of kind list 1 sit on lanes of
 //! type 0 and the five humans of kind list 0 on lanes of type 1; the vehicle calls are the
 //! ones `density_update` makes for `[0xED55C8]`, the demand it nets against the vehicle count `[0x17610C4]`. The spawn
-//! `0x50AEC0` (it builds the entity) and the lists' fill (under `FUN_00503020`) are not ported.
+//! `0x50AEC0` is [`crate::spawn::spawn`] (gate P18); it works on the request frame [`AmbientSpawn`], which carries over from
+//! one lane of a candidate to the next as the placer leaves it.
 //!
 //! State: the group cursor `[0x198D90C]` ([`RoutePlacer::cursor`]; only `0x5090D3` / `0x5090EE` address it, scan of
 //! every section of the unpacked exe) and the game LCG `[0xDFCBAC]`; gate P7 checks that a call writes nothing else.
@@ -259,30 +260,42 @@ pub fn people_lane(lanes: &[u32; 16]) -> i32 {
     (0..4).find(|&i| lanes[4 * i as usize] == 1).unwrap_or(-1)
 }
 
-/// The request `0x508D90` hands the spawn `0x50AEC0` (`eax` = its frame at `esp+0x28`, five stack words). Only the
-/// words the placer and the lookup write are carried; `esp+0x28..0x53` and the road struct's `+8` are not written in
-/// this frame.
+/// The request `0x508D90` hands the spawn `0x50AEC0` (`eax` = its frame at `esp+0x28`, five stack words): the frame the
+/// placer writes once per candidate (`0x508EA4..0x508EE6`, then the lookup and the bounds) and the spawn
+/// ([`crate::spawn::spawn`]) reads and writes, carried over to the candidate's next lane. The road struct's `+8` is written by
+/// nobody.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AmbientSpawn {
     /// Stack word 0: 5 (flag `0x10`), 3 (flag 8), 0 (flag 1), else 1.
     pub kind: u32,
     /// Stack words 1..4: vehicles `(0, 1, 45 or 80, 1)`, people `(1, 0, 35, n)` (floats as bits).
     pub args: [u32; 4],
+    /// `esp+0x28..+0x30` (frame `+0..+8`): the transform's point the spawn writes (`0x50A3D0`, the group).
+    pub pos: [f32; 3],
+    /// `esp+0x34` (`+0xC`): the transform's counter. The placer never writes it: retail's first read is of stack its
+    /// frame left (catalog #93); the port starts it at 0 for each placer call ([`place`]). Nothing outside the spawn
+    /// reads it (the spawn worker's `0x673070` reads `+0..+8` and `+0x10..+0x1C` of the frame).
+    pub counter: u32,
+    /// `esp+0x38..+0x44` (`+0x10..+0x1C`): the transform's quaternion (`0x50A3D0`).
+    pub quat: [f32; 4],
+    /// `esp+0x48..+0x50` (`+0x20..+0x28`): the initial velocity (`0x508CE0`).
+    pub velocity: [f32; 3],
     /// `esp+0x54`: the place along the road, clamped into `[gate / length, 1 - gate / length]`.
     pub t: f32,
-    /// `esp+0x58`: 0.
-    pub w58: u32,
+    /// `esp+0x58` (`+0x30`): 0.0; the spawn's lane frame writes the lane's middle across the road (`0x50A1F4`).
+    pub w58: f32,
     /// `esp+0x5C`: vehicles `(0.5 - u) * 0.5`, people `u` (`u` a unit draw).
     pub spread: f32,
-    /// `esp+0x60`: 15.0.
+    /// `esp+0x60` (`+0x38`): 15.0; the spawn writes its reach (stack word 3).
     pub w60: f32,
-    /// `esp+0x64`: 0.
+    /// `esp+0x64` (`+0x3C`): 0; the spawn's unit choice writes the unit.
     pub w64: u32,
     /// `esp+0x68`: the road.
     pub road: u32,
     /// `esp+0x6C`: the lane, negated on the side below 0.
     pub lane: i32,
-    /// `esp+0x70..0x73`: 0, 1, the group cursor's bit 0 (vehicles 0), 0.
+    /// `esp+0x70..0x73` (`+0x48..+0x4B`): 0, 1, the group cursor's bit 0 (vehicles 0), 0; the spawn writes `+0x48` (the
+    /// initial velocity ran) and `+0x4B` (the people list was chosen).
     pub bytes: [u8; 4],
     /// `esp+0x74`: the lookup's struct.
     pub road_view: RoadView,
@@ -292,15 +305,38 @@ pub struct AmbientSpawn {
     pub mask: [u8; 4],
     pub lo: [f32; 4],
     pub hi: [f32; 4],
-    /// `esp+0xC4`: the side (vehicles: the candidate's, negated by flag 2; people: from the cursor's bit 1).
+    /// `esp+0xC4` (`+0x9C`): the side (vehicles: the candidate's, negated by flag 2; people: from the cursor's bit 1);
+    /// the spawn may rewrite it for lane 0 (`0x50AEF9`), and the candidate's next lane takes its sign from it
+    /// (`0x5090C7`).
     pub side: i32,
     /// `esp+0xC8`: the lane index.
     pub lane_index: i32,
+    /// `esp+0xCC..+0xD4` (`+0xA4..+0xAC`): the direction the spawn's lane frame writes.
+    pub forward: [f32; 3],
+    /// `esp+0xD8..+0xE0` (`+0xB0..+0xB8`): the point the spawn's lane frame writes.
+    pub point: [f32; 3],
 }
 
-/// The spawn `0x50AEC0` (ret `0x14`): true when it placed.
+/// The frame words the placer never writes, carried from one candidate to the next within a call.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Unwritten {
+    pos: [f32; 3],
+    counter: u32,
+    quat: [f32; 4],
+    velocity: [f32; 3],
+    forward: [f32; 3],
+    point: [f32; 3],
+}
+
+impl Unwritten {
+    fn of(s: &AmbientSpawn) -> Unwritten {
+        Unwritten { pos: s.pos, counter: s.counter, quat: s.quat, velocity: s.velocity, forward: s.forward, point: s.point }
+    }
+}
+
+/// The spawn `0x50AEC0` (ret `0x14`) on the frame, with the game LCG: true when it placed (a non-zero key).
 pub trait AmbientSpawner {
-    fn spawn(&mut self, s: &AmbientSpawn) -> Result<bool, String>;
+    fn spawn(&mut self, s: &mut AmbientSpawn, rng: &mut Lcg) -> Result<bool, String>;
 }
 
 /// The placer over the route lists, with its two seams and the group cursor `[0x198D90C]`.
@@ -353,6 +389,9 @@ pub fn place(
         u32::from(!b12)
     };
     let mut placed = 0i32;
+    // the frame words the placer never writes (`esp+0x28..+0x53`, `+0xCC..+0xE3`): they carry from one candidate's
+    // spawns to the next; 0 at the call (retail: its stack, read first by the spawn's counter only, catalog #93)
+    let mut carry = Unwritten::default();
     for c in route_candidates(list, req.reach)? {
         if placed >= req.count {
             return Ok(placed);
@@ -379,8 +418,12 @@ pub fn place(
         let mut s = AmbientSpawn {
             kind,
             args: [0; 4],
+            pos: carry.pos,
+            counter: carry.counter,
+            quat: carry.quat,
+            velocity: carry.velocity,
             t,
-            w58: 0,
+            w58: 0.0,
             spread: 0.0,
             w60: REQUEST_15,
             w64: 0,
@@ -394,15 +437,21 @@ pub fn place(
             hi,
             side,
             lane_index: 0,
+            forward: carry.forward,
+            point: carry.point,
         };
         if req.individual {
             let mut lane = vehicle_lane(&view.lanes, 0);
             while lane >= 0 {
                 s.lane_index = lane;
-                s.lane = if side < 0 { lane.wrapping_neg() } else { lane };
+                // the first lane's sign is the candidate's side (`0x509009`), a later one's `+0x9C` as the spawn left
+                // it (`0x5090C7`); the frame starts with the candidate's side, so both read `s.side`
+                s.lane = if s.side < 0 { lane.wrapping_neg() } else { lane };
                 s.spread = sse::mul(sse::sub(HALF, rng.next_unit()), HALF);
                 s.args = [0, 1, float.to_bits(), 1];
-                if spawner.spawn(&s)? {
+                let made = spawner.spawn(&mut s, rng)?;
+                carry = Unwritten::of(&s);
+                if made {
                     placed += 1;
                     if placed >= req.count {
                         return Ok(placed);
@@ -425,7 +474,9 @@ pub fn place(
             s.lane = if gside < 0 { -lane } else { lane };
             let n = (rng.next_draw() % 2) as i32 + 1;
             s.args = [1, 0, PEOPLE_FLOAT.to_bits(), n as u32];
-            if spawner.spawn(&s)? {
+            let made = spawner.spawn(&mut s, rng)?;
+            carry = Unwritten::of(&s);
+            if made {
                 placed += n;
                 if placed >= req.count {
                     return Ok(placed);
