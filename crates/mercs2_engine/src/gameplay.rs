@@ -62,6 +62,11 @@ pub struct GameplaySystems {
     stream: Option<Rc<RefCell<crate::game_world::StreamingWorld>>>,
     /// The worldentity's weapon and ammo templates ([`Self::set_weapon_templates`]); `None` until the level loads.
     templates: Option<crate::combat::WeaponTemplates>,
+    /// Camera owner 0's record the reticle rays are cast from ([`Self::set_reticle_camera`]); `None` while the port's
+    /// tool camera, which has no record, is the view.
+    reticle_camera: Option<crate::player_reticle::ReticleCamera>,
+    /// The unported parts of PlayerReticleUpdate already reported, by address (one `[unported]` line each).
+    reticle_reported: std::collections::BTreeSet<u32>,
 }
 
 /// Which of [`GameplaySystems`]' control rings a vehicle class's records travel on.
@@ -106,6 +111,8 @@ impl GameplaySystems {
             delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
             stream: None,
             templates: None,
+            reticle_camera: None,
+            reticle_reported: std::collections::BTreeSet::new(),
         }
     }
 
@@ -119,6 +126,62 @@ impl GameplaySystems {
     /// [`crate::round_host::EngineRoundHost`]).
     pub fn attach_stream(&mut self, stream: Rc<RefCell<crate::game_world::StreamingWorld>>) {
         self.stream = Some(stream);
+    }
+
+    /// The camera record the next [`Self::tick`]'s reticle rays read: camera owner 0's as the last camera update left
+    /// it. Retail's roster tick A runs before its frame's camera update (`0x4C9861` before `0x4C998A`), so it reads
+    /// the previous frame's; the port updates its camera before the gameplay tick, so the last update is this frame's,
+    /// the same one in sequence. `None` for the port's tool camera.
+    pub fn set_reticle_camera(&mut self, camera: Option<crate::player_reticle::ReticleCamera>) {
+        self.reticle_camera = camera;
+    }
+
+    /// Roster tick A's PlayerReticleUpdate (`0x006A0A56`, [`crate::player_reticle::update`]) for each player with a
+    /// character (`0x006A077B`), its rays on the weapons' job queue. The unported target part each tick reaches is
+    /// reported once.
+    fn reticle_pass(&mut self, world: &World, player: &mut mercs2_player::PlayerWorld, links: &mercs2_core::RuntimePhysicalLinks) -> Result<(), String> {
+        for p in player.roster.iter_mut() {
+            if p.character == 0 {
+                continue;
+            }
+            let character = u32::try_from(p.character).map_err(|_| format!("PlayerReticleUpdate: the character 0x{:X} is no 32-bit key", p.character))?;
+            let Some(camera) = self.reticle_camera else {
+                if self.reticle_reported.insert(0x006A_27FC) {
+                    println!("[port] PlayerReticleUpdate 0x006A27FC: the view is the port's tool camera, which has no camera owner record: no reticle ray is cast while it is");
+                }
+                continue;
+            };
+            let ignore = links.owner_of(character).filter(|&o| o != 0).unwrap_or(character);
+            let (position, vehicle_weapon) = {
+                let guids = self.guids.borrow();
+                let row = guids.scene(ignore).map(|r| r.pos).zip(guids.scene_rotation(ignore));
+                let position = crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(ignore), row).map(|f| f.pos);
+                let weapon = guids
+                    .entity_of(character)
+                    .and_then(|e| world.get::<&crate::combat::components::RuntimeInventory>(e).ok().and_then(|i| i.equipped_vehicle))
+                    .map(|w| guids.key_of(w).ok_or_else(|| format!("PlayerReticleUpdate: the vehicle weapon {w:?} of 0x{character:08X} has no key")))
+                    .transpose()?
+                    .unwrap_or(0);
+                (position, weapon)
+            };
+            let reads = crate::player_reticle::ReticleReads { viewport: p.viewport, remote: p.remote, camera, ignore, position, vehicle_weapon };
+            let tick = crate::player_reticle::update(&mut p.reticle, &mut self.weapons.flight.jobs, &reads)?;
+            if tick.hit_object != 0 && self.reticle_reported.insert(0x006A_26D4) {
+                println!(
+                    "[unported] PlayerReticleUpdate 0x006A26D4..0x006A2790: the reticle ray hit 0x{:08X}; its part (0x00638740, 0x00649F00, 0x00433690, 0x0041D3C0, 0x00690D10) and the target under the reticle (+0x11C, +0x120; stream hud) are not ported: +0x11C is left as it was",
+                    tick.hit_object
+                );
+            }
+            if let Some(d) = tick.acquisition {
+                if self.reticle_reported.insert(0x006A_2C30) {
+                    println!(
+                        "[unported] PlayerReticleUpdate 0x006A2AD8..0x006A2C21: the screen-space acquisition FUN_006A2C30(player 0x{:X}, {d}) and the grapple target FUN_006A2420 (+0x15C, +0x160; stream hud) are not ported: they answer nothing",
+                        p.guid
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Install the worldentity's weapon and ammo templates ([`crate::combat::WeaponTemplates::read`]), the rows the
@@ -209,7 +272,6 @@ impl GameplaySystems {
         water: &crate::water_sim::Waterline,
         dt: f32,
     ) {
-        let phys: &dyn PhysicsQuery = &self.physics;
         // Player roster passes A and B — `FUN_0062E810` (@0x004C9861) and `FUN_0062E7B0` (@0x004C9900),
         // both opening `mov eax,[0x00DF9BA8]` (the `Players` live count) and iterating by dense index
         // with `dt`. They precede the vehicle-control pump `FUN_00532F80` (@0x004C990C) in
@@ -223,6 +285,9 @@ impl GameplaySystems {
         // given a resolver that finds nothing here; the boundary-death condition it reports is consumed
         // by the game layer, which owns the respawn path.
         mercs2_player::player_roster_system(world, player, |_| None, dt);
+        // Roster tick A's PlayerReticleUpdate (`0x006A0A56`): the last reticle ray's answer, this frame's submitted.
+        self.reticle_pass(world, player, frame.links).unwrap_or_else(|e| panic!("[weapons] {e}"));
+        let phys: &dyn PhysicsQuery = &self.physics;
         // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers; a car's go to its
         // owner's slot `0x437300` from the runtime ([`Self::take_car_commands`]).
         let [car, boat, heli] = &mut self.rings;
@@ -302,9 +367,10 @@ impl GameplaySystems {
 
     /// Cast this frame's world-ray requests of the rounds in flight through `rays` (the flush `0x00408AD0`
     /// at `0x004C9BCC`, [`crate::combat::projectile::RayJobs::flush`]); the rounds read the results on
-    /// their next check frame. The ignore lists expand through the frame's RuntimePhysicalLink relation.
+    /// their next check frame. The ignore lists expand through the frame's RuntimePhysicalLink relation and
+    /// PhysicsActor rows.
     pub fn flush_rays(&mut self, rays: &dyn mercs2_core::WorldRayQuery, frame: &crate::combat::GameplayFrame) -> Result<(), String> {
-        self.weapons.flight.jobs.flush(rays, frame.links)
+        self.weapons.flight.jobs.flush(rays, frame.links, frame.actors)
     }
 }
 
@@ -421,7 +487,7 @@ pub mod death_ragdoll {
 pub(crate) fn test_frame() -> crate::combat::GameplayFrame<'static> {
     static NO_LINKS: mercs2_core::RuntimePhysicalLinks = mercs2_core::RuntimePhysicalLinks::new();
     let g = mercs2_physics::hkp::HavokWorld::default().world.gravity;
-    crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &NO_LINKS }
+    crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &NO_LINKS, actors: &crate::combat::NoPhysicsActorRows }
 }
 
 #[cfg(test)]
