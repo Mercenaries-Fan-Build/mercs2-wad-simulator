@@ -3230,8 +3230,10 @@ impl Mercs2Game {
         let Some(stream) = self.stream.clone() else { return };
         let host = self.script_host.borrow();
         let links = host.physical_links();
-        let seated = host.seated();
         let characters = host.player().roster.all_characters();
+        let seats = mercs2_engine::havok::ScriptSeats::of_stream(&stream.borrow())
+            .with_characters(&characters)
+            .unwrap_or_else(|e| panic!("[population] {e}"));
         let hero = host.local_character().map(|c| u32::try_from(c).expect("a character's key is 32 bits")).unwrap_or(0);
         let hero_ragdoll = self.player.entity.and_then(|e| self.death_ragdolls.get(&e)).map(|ar| crate::ambient::ragdoll_velocity(&ar.rd));
         let rng = host.game_rng();
@@ -3243,8 +3245,7 @@ impl Mercs2Game {
         let left_vehicles = self.ambient.driver.vehicles.iter().filter(|&&v| v != 0).map(|&v| (v, stream.borrow().scene_static_byte(v))).collect();
         let driver = crate::ambient::GameDriver {
             links: &links,
-            seated: &seated,
-            characters: &characters,
+            seats: &seats,
             hero,
             hero_velocity: self.player.velocity.to_array(),
             hero_ragdoll,
