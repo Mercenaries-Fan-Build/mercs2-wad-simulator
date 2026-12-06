@@ -85,20 +85,8 @@ pub fn update(
     record[W_FLAGS] & 7 != 0
 }
 
-/// A weapon's `WeaponUI` row (container `0x17BCA48`, 24 bytes).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WeaponUi {
-    /// `+0x00`: the id pushed as `uNewCurrentGun` / `uNewCurrentExplosive`.
-    pub id: u32,
-    /// `+0x04`: `uReticleTexture`.
-    pub texture: u32,
-    /// `+0x08`: 1 = "straight (bottom)", any other value "curved".
-    pub health_type: u32,
-    /// `+0x0C`: 1 = "Homing", 3 = "Laser", 4 = "None", any other value "Normal".
-    pub reticle_type: u32,
-    /// `+0x14 != 0`.
-    pub crosshair: bool,
-}
+/// A weapon's `WeaponUI` row (container `0x17BCA48`), read from the templates by `mercs2_combat`.
+pub use crate::combat::stats::WeaponUi;
 
 /// What the push reads besides the record: the `WeaponUI` and `HomingWeapon` (container `0x17BE618`,
 /// `+0x00` the type) rows by weapon guid, and whether the owner has a player record (`0x423DC0`).
