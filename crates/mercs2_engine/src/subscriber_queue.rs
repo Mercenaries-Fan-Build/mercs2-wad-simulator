@@ -499,15 +499,17 @@ impl LinkEvent {
 ///   (called at `0x5FAADC`) pops one;
 /// - bit 8: the object `0xD8A430` (vtable `0xBB3724`; handle `+0x18` `[0xD8A448]`, subscribed by its slot `+0x14`
 ///   `0x513880` at `0x5138A8`); its reader is moved code (`0x2479FA8`, 0x100 a pop) handing each event to `0x514470`;
+/// - bit 9: the player's current state. In both captures it is the vehicle state (vtable `0xBCE838`, handle `+0xC`,
+///   subscribed by its slot `+0x10` `0x6AABC0`, unsubscribed by `+0x14` `0x6AAC10`; its reader, slot `+0xC`
+///   `0x6AAD10`, pops one: `mov ecx, 1` at `0x6AAD2D`). The on-foot state (vtable `0xBCE788`) holds its handle at
+///   `+0x1C` (`0x6AA5B0` subscribes, `0x6AA690` unsubscribes; its reader `0x6AA7C0` pops `ebx + 1` at `0x6AA7F5`).
+///   That the states swap the bit as the hero gets in and out is INFERRED from those slots; the port has no player
+///   states, so it holds the bit as one subscriber for whichever state retail would hold;
 /// - bit 10: handle `[0xED9C70]` (subscribed at `0x58B595` when 0; the damage queue's bit 4's object block); its
 ///   reader `0x58AACA` pops one.
 ///
-/// Retail's bit 9 is the player's current state: in both captures the vehicle state (vtable `0xBCE838`, `+0xC`,
-/// subscribed by its slot `+0x10` `0x6AABC0`, unsubscribed by `+0x14` `0x6AAC10`, read by `+0xC` `0x6AAD10`); the
-/// on-foot state (vtable `0xBCE788`) holds its handle at `+0x1C` (`0x6AA5B0` / `0x6AA690`, reader `0x6AA7C0`). The
-/// port has no player states yet, so it does not register one: its mask is `0x03FF` and the reader of retail's bit 10
-/// holds bit 9.
-pub const LINK_SUBSCRIBERS: [Subscriber; 10] = [
+/// Registered in bit order, the port's mask is retail's `0x07FF` and each subscriber sits at its retail bit.
+pub const LINK_SUBSCRIBERS: [Subscriber; 11] = [
     Subscriber { bit: 0, reader: 0x40_4930, name: "the physics pump's link-event arm", stream: "vehicles", per_pop: 1 },
     Subscriber { bit: 1, reader: 0x5E_B560, name: "the event system's listeners", stream: "vehicles", per_pop: 0x38 },
     Subscriber { bit: 2, reader: 0x53_2F80, name: "the seat pump", stream: "vehicles", per_pop: 0x10 },
@@ -517,6 +519,7 @@ pub const LINK_SUBSCRIBERS: [Subscriber; 10] = [
     Subscriber { bit: 6, reader: 0x51_D2EF, name: "the object 0x1532FB0's reader", stream: "vehicles", per_pop: 0x80 },
     Subscriber { bit: 7, reader: 0x5F_DA10, name: "the AI's event reader", stream: "ai", per_pop: 1 },
     Subscriber { bit: 8, reader: 0x51_4470, name: "the object 0xD8A430's reader", stream: "unassigned", per_pop: 0x100 },
+    Subscriber { bit: 9, reader: 0x6A_AD10, name: "the player's current state (vehicle state 0x6AAD10, on foot 0x6AA7C0)", stream: "vehicles", per_pop: 1 },
     Subscriber { bit: 10, reader: 0x58_AACA, name: "[0xED9C70]'s reader", stream: "vehicles", per_pop: 1 },
 ];
 
@@ -524,20 +527,22 @@ pub const LINK_SUBSCRIBERS: [Subscriber; 10] = [
 pub const LINK_PHYSICS_PUMP: usize = 0;
 /// [`LINK_SUBSCRIBERS`]' index of the seat pump.
 pub const LINK_SEAT_PUMP: usize = 2;
+/// [`LINK_SUBSCRIBERS`]' index of the player's current state (bit 9).
+pub const LINK_PLAYER_STATE: usize = 9;
 
 /// The link-event queue with the subscribers the port registers ([`LINK_SUBSCRIBERS`], in that order), their
 /// handles, and how many events each logging subscriber has taken since the game began.
 pub struct LinkQueueGame {
     pub queue: LinkQueue,
-    pub handles: [u32; 10],
-    pub taken: [usize; 10],
+    pub handles: [u32; 11],
+    pub taken: [usize; 11],
 }
 
 impl Default for LinkQueueGame {
     fn default() -> Self {
         let mut queue = LinkQueue::default();
         let handles = LINK_SUBSCRIBERS.map(|_| queue.subscribe());
-        LinkQueueGame { queue, handles, taken: [0; 10] }
+        LinkQueueGame { queue, handles, taken: [0; 11] }
     }
 }
 
@@ -571,8 +576,8 @@ impl LinkQueueGame {
     /// the event's kind, object, `+0x14` and `+0x18` words, and nothing else follows from it. The readers' places in
     /// the frame are not read; the port runs them after the Havok step's second pump (DEPARTURE, listed in the
     /// support inventory). Answers the events each subscriber popped.
-    pub fn drain_unported(&mut self) -> Result<[usize; 10], String> {
-        let mut taken = [0usize; 10];
+    pub fn drain_unported(&mut self) -> Result<[usize; 11], String> {
+        let mut taken = [0usize; 11];
         for (i, s) in LINK_SUBSCRIBERS.iter().enumerate() {
             if i == LINK_PHYSICS_PUMP || i == LINK_SEAT_PUMP {
                 continue;
@@ -983,19 +988,22 @@ mod tests {
         assert_eq!(link_run(LinkVariant::NoCompact).first(), Some(&11));
     }
 
-    /// The port's ten link subscribers take bits 0..9 (mask `0x03FF`: retail's `0x07FF` less the player's state); an
-    /// event reaches all ten; the logging drain takes it for the eight unported ones, and it stays for the two ported
-    /// pumps until each pops it. The stand-in seat travels with the slot through a compaction. A full queue drops the
-    /// newest event.
+    /// The port's eleven link subscribers take bits 0..10, each its retail bit, so the mask is the `0x07FF` all five
+    /// captures hold (`handoff/parity/ws-vehicles33/q_state.txt`); an event reaches all eleven; the logging drain
+    /// takes it for the nine unported ones, and it stays for the two ported pumps until each pops it. The stand-in
+    /// seat travels with the slot through a compaction. A full queue drops the newest event.
     #[test]
     fn the_link_queue_holds_an_event_until_every_subscriber_takes_it() {
         let mut g = LinkQueueGame::default();
-        assert_eq!(g.queue.mask, 0x03FF);
-        assert_eq!(g.handles, std::array::from_fn(|k| !(k as u32)));
+        assert_eq!(g.queue.mask, 0x07FF);
+        for (i, s) in LINK_SUBSCRIBERS.iter().enumerate() {
+            assert_eq!(!g.handles[i], u32::from(s.bit), "{} holds its retail bit", s.name);
+        }
+        assert_eq!(LINK_SUBSCRIBERS[LINK_PLAYER_STATE].reader, 0x6A_AD10);
         let first = LinkEvent { kind: 7, object: 1, stand_in_seat: Some((0x000B_378F, "d".to_string())), ..LinkEvent::default() };
         let second = LinkEvent { kind: 3, object: 2, stand_in_seat: Some((0x000B_378F, "p1".to_string())), ..LinkEvent::default() };
         assert!(g.post(&first) && g.post(&second));
-        assert_eq!(g.drain_unported().unwrap_or_else(|e| panic!("{e}")), [0, 2, 0, 2, 2, 2, 2, 2, 2, 2]);
+        assert_eq!(g.drain_unported().unwrap_or_else(|e| panic!("{e}")), [0, 2, 0, 2, 2, 2, 2, 2, 2, 2, 2]);
         assert_eq!(g.queue.count, 2, "both still wait for the two pumps");
         assert_eq!(g.pop(LINK_PHYSICS_PUMP, 1).unwrap_or_else(|e| panic!("{e}")), vec![first.clone()]);
         assert_eq!(g.pop(LINK_SEAT_PUMP, 1).unwrap_or_else(|e| panic!("{e}")), vec![first]);
