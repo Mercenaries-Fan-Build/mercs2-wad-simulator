@@ -2031,6 +2031,11 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     fn io_busy(&mut self) -> bool {
         self.sw.assets.as_ref().is_some_and(|a| !a.pending.is_empty())
     }
+
+    /// The row's `+0x18` bit 14, read and cleared ([`mercs2_core::GuidMap::take_priority`]).
+    fn take_priority(&mut self, key: u32) -> Result<bool, String> {
+        self.sw.guids.borrow_mut().take_priority(key)
+    }
 }
 
 /// The weapon owner's relations as the streaming world holds them, for a pending owner the WeaponTrigger
@@ -3045,6 +3050,27 @@ impl StreamingWorld {
     /// The SeatLink relation `0xDF8188` ([`Self::spawn_seats`] writes it).
     pub fn seat_links(&self) -> &mercs2_core::SeatLinks {
         &self.seat_links
+    }
+
+    /// The `(Stance, Action)` idx42 creates `human`'s HumanStateMachine in when it has none ([`crate::spawn::hsm_creation`],
+    /// `0x667E18..0x667EE5`), from what it reads when the complete runs:
+    /// - the human's RiderLink row, by its rider index (`0x648D80` on `0xDF8458`, `0x667E32`). The port's RiderLink rows
+    ///   live in two homes: the spawn worker's ([`Self::rider_links`], the RiderLink and SeatLink loops), and the script
+    ///   host's seat map for `Vehicle.Enter`'s (`host_seated`), whose immediate seat link writes the record's `+8` entrance
+    ///   as 0 ([`Self::seat_complete`]), so its record reads `(0, 0, 0)`;
+    /// - the entrance's EntranceParameters `+0x18` bit 2 (`bLadder`, `0x667E79..0x667E87`; [`Self::entrance_parameters`]);
+    /// - the Carryable row ([`crate::spawn::CARRIED`]) and the SceneObject row's `+0x1A` bit 0 (`0x667ED8`,
+    ///   [`mercs2_core::GuidMap::scene_bits`]). The row is read with no null test (`0x667ED3`): a human without one is an
+    ///   error naming the read.
+    pub fn hsm_creation(&self, human: u32, host_seated: bool) -> Result<(u32, u32), String> {
+        let rider = match self.rider_links.record_of(human) {
+            Some(r) => Some(r.words),
+            None if host_seated => Some([0; 3]),
+            None => None,
+        };
+        let bits = self.guids.borrow().scene_bits(human).ok_or_else(|| format!("0x00667ED8: idx42 of 0x{human:08X} reads +0x1A of a null SceneObject row"))?;
+        let ladder = |entrance: u32| self.entrance_parameters(entrance).is_some_and(|p| p.flags & 4 != 0);
+        Ok(crate::spawn::hsm_creation(rider, &ladder, crate::spawn::CARRIED, bits.byte_1a & mercs2_core::SCENE_1A_DEAD != 0))
     }
 
     /// Share the script host's player concern: its roster is the Players relation (`0x00DF9BE0`, index 2 of
@@ -4070,8 +4096,15 @@ impl StreamingWorld {
     /// and no placed entity carries EntranceParameters (INFERRED: the template records are the class's only rows
     /// the port reads).
     fn has_entrance_parameters(&self, key: u32) -> bool {
+        self.entrance_parameters(key).is_some()
+    }
+
+    /// `key`'s EntranceParameters record as [`Self::has_entrance_parameters`] finds it: its own row, else its SceneObject
+    /// template's.
+    fn entrance_parameters(&self, key: u32) -> Option<mercs2_formats::entrance_link::EntranceParameters> {
         let template = self.guids.borrow().scene(key).map(|r| r.template);
-        self.templates.entrance_parameters.contains_key(&key) || template.is_some_and(|t| self.templates.entrance_parameters.contains_key(&t))
+        let p = &self.templates.entrance_parameters;
+        p.get(&key).or_else(|| template.and_then(|t| p.get(&t))).copied()
     }
 
     /// `FUN_00677310(&0xDF9110, key)`: every RuntimePhysicalLink row whose attached key is `key`
@@ -4422,6 +4455,12 @@ impl StreamingWorld {
     pub fn spawn_ambient(&mut self, template: u32, pos: [f32; 3], quat: [f32; 4], flags: u32) -> Result<u32, String> {
         self.spawn_worker(SpawnWorker::Ambient, template, pos, quat, flags)?
             .ok_or_else(|| format!("0x2485F30: the spawn of template 0x{template:08X} dropped its key, which this worker never does"))
+    }
+
+    /// The ambient creator's write of `key`'s SceneObject row after the spawn worker (`0x50ACAE..0x50ACC6`): `+0x1A |=
+    /// byte_1a`, `+0x18 |= word_18` ([`mercs2_core::GuidMap::or_scene_bits`]); `Ok(false)` without a row.
+    pub fn or_scene_bits(&mut self, key: u32, byte_1a: u8, word_18: u16) -> Result<bool, String> {
+        self.guids.borrow_mut().or_scene_bits(key, byte_1a, word_18)
     }
 
     /// The two spawn workers' shared course ([`Self::spawn_unit`], [`Self::spawn_ambient`]).
@@ -5400,11 +5439,17 @@ impl StreamingWorld {
             for c in host.dequeue.drain(..) {
                 queue.remove(c);
             }
+            let mut enqueued = Ok(());
             if result.is_ok() && root_state == 2 && !queue.contains(child) {
-                queue.enqueue(child, false, false, true);
+                // `0x5183B2` → `0x4F8380` (al 1, cl 0): the record's priority bit from the child's row `+0x18` bit 14
+                match self.guids.borrow_mut().take_priority(child) {
+                    Ok(priority) => queue.enqueue(child, priority, false, true),
+                    Err(e) => enqueued = Err(e),
+                }
             }
             self.queue = queue;
             result?;
+            enqueued?;
         }
         if root_state == 1 && child_state != 2 {
             self.queue.unready(root);
