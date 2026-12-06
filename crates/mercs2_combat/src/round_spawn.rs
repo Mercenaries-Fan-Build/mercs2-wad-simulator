@@ -673,13 +673,13 @@ fn template_row<T, H: RoundHost + ?Sized>(host: &H, guid: u32, row: impl Fn(u32)
 
 /// [`template_row`] on the ModelName container (`[+0x08]` = 0 in both captures). The spawn then reads
 /// the row's word, or `[0x00DF6C84]` = 0 for no row (`0x005318F0`).
-fn model_name(host: &impl RoundHost, guid: u32) -> Result<u32, String> {
+fn model_name(host: &(impl RoundHost + ?Sized), guid: u32) -> Result<u32, String> {
     Ok(template_row(host, guid, |g| host.model_name_row(g))?.unwrap_or(0))
 }
 
 /// `FUN_006499F0(it, 0x00DF6D88, 1, 1)` (`0x0053185B`–`0x00531876`): the PhysicalLink iterator, falling
 /// back once to the template for a guid above 0 (`0x00649AE8`–`0x00649B20`).
-fn physical_link(host: &impl RoundHost, guid: u32) -> Result<bool, String> {
+fn physical_link(host: &(impl RoundHost + ?Sized), guid: u32) -> Result<bool, String> {
     if host.physical_link_row(guid)? {
         return Ok(true);
     }
@@ -832,7 +832,7 @@ fn follow_links<H: SceneHost + ?Sized>(host: &mut H, guid: u32, flags: u32, link
 ///   generation `+0x48` goes up by 1 (not held: the port's rows are hecs components) and, through the slot
 ///   `[0x0244FE40]` (`0x0055153E` in both captures: `cmp byte [0x00CFB58A], 0`, back to `0x00532E07`), the row
 ///   is reported with the container's own id `[+0x04]` = [`RUNTIME_PROJECTILE_ID`] ([`RoundHost::row_added`]).
-fn register(world: &mut World, state: &mut FlightState, host: &mut impl RoundHost, key: u32, params: &RoundParams) -> Result<(), String> {
+fn register(world: &mut World, state: &mut FlightState, host: &mut (impl RoundHost + ?Sized), key: u32, params: &RoundParams) -> Result<(), String> {
     let pp = resolve(&*host, key, |g| host.projectile_physics_row(g))?;
     let hc = resolve(&*host, key, |g| host.hibernation_row(g))?;
     let (Some(pp), Some(hc)) = (pp, hc) else { return Ok(()) };
@@ -874,7 +874,7 @@ fn register(world: &mut World, state: &mut FlightState, host: &mut impl RoundHos
 
 
 /// `FUN_00434F10`: the SceneObject's frame (`FUN_00434F80`), its counter the read word, or 1 for 0, plus 1.
-fn scene_pose(host: &impl RoundHost, guid: u32) -> Result<WeaponFrame, String> {
+fn scene_pose(host: &(impl RoundHost + ?Sized), guid: u32) -> Result<WeaponFrame, String> {
     let mut f = host.scene_frame(guid)?;
     f.stamp = f.stamp.max(1).wrapping_add(1);
     Ok(f)
@@ -894,7 +894,7 @@ fn normalise(v: [f32; 3]) -> [f32; 3] {
 /// Insert `row` on the round's entity, as `FUN_0064A600` inserts into its container: a row the round did
 /// not have is new, and a new row is reported ([`RoundHost::row_added`]). The container's `+0x30`
 /// counter the exe raises with it (`0x00532787`, `0x005327D2`) is not held.
-fn insert_row<T: hecs::Component>(world: &mut World, host: &mut impl RoundHost, e: hecs::Entity, key: u32, id: i16, row: T) -> Result<(), String> {
+fn insert_row<T: hecs::Component>(world: &mut World, host: &mut (impl RoundHost + ?Sized), e: hecs::Entity, key: u32, id: i16, row: T) -> Result<(), String> {
     let new = world.get::<&T>(e).is_err();
     world.insert_one(e, row).map_err(|_| format!("round 0x{key:08X}: its entity {e:?} is gone"))?;
     if new {
@@ -941,7 +941,7 @@ fn insert_row<T: hecs::Component>(world: &mut World, host: &mut impl RoundHost, 
 pub fn init_round(
     world: &mut World,
     state: &mut FlightState,
-    host: &mut impl RoundHost,
+    host: &mut (impl RoundHost + ?Sized),
     links: &RuntimePhysicalLinks,
     water: &mut impl FnMut([f32; 3], u8) -> (bool, Option<f32>),
     key: u32,
@@ -1108,7 +1108,7 @@ pub fn init_round(
 ///    - it is activated unless its SceneObject's `+0x18 & 0x3000` reads `0x2000` at `0x00531B64`;
 ///    - its sound effect is marked.
 /// 7. `init` (`FUN_00531CC0`, [`init_round`]) finishes the record, and the key is returned.
-pub fn spawn_round<H: RoundHost>(
+pub fn spawn_round<H: RoundHost + ?Sized>(
     world: &mut World,
     state: &mut FlightState,
     host: &mut H,
