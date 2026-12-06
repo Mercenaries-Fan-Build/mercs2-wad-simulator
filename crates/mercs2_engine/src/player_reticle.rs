@@ -70,7 +70,9 @@ pub struct ReticleReads {
     pub viewport: i32,
     /// `player+0x58`: a remote player.
     pub remote: bool,
-    pub camera: ReticleCamera,
+    /// `None` while the view is one of the port's tool cameras, which have no record: the ray is not cast
+    /// ([`ReticleTick::no_camera`]).
+    pub camera: Option<ReticleCamera>,
     /// The character's RuntimePhysicalLink owner, else the character (`0x00648D80` on `0x00DF9160`,
     /// `0x006A2A67`..`0x006A2A98`): the ray's ignore key and the object the start is measured to.
     pub ignore: u32,
@@ -88,6 +90,8 @@ pub struct ReticleTick {
     pub hit_object: u32,
     /// The start distance handed to the acquisition `FUN_006A2C30(player, d)` (`0x006A2AD8`), when the ray was submitted.
     pub acquisition: Option<f32>,
+    /// The last ray was read but no ray was cast: the view is a port tool camera with no camera owner record.
+    pub no_camera: bool,
 }
 
 /// `cvttss2si`.
@@ -156,7 +160,10 @@ pub fn update(r: &mut mercs2_player::ReticleState, jobs: &mut RayJobs, reads: &R
         r.target = 0;
         return Ok(tick);
     }
-    let camera = &reads.camera;
+    let Some(camera) = &reads.camera else {
+        tick.no_camera = true;
+        return Ok(tick);
+    };
     let s = r.scale;
     let i = cvtt(TABLE / TWO_PI * (camera.fov * FOV_SHARE) * s + HALF);
     let t = ONE / s / cosine(i) * mercs2_core::sine::sine(i as u32);
@@ -273,7 +280,7 @@ mod gate {
         let args: Vec<u32> = if c[22] == "-" { Vec::new() } else { c[22].split(',').map(hex).collect() };
         let ignore = args.get(2).copied().unwrap_or(hex(c[2]));
         let position = (c[12] != "-").then(|| v3(c[12]));
-        let reads = ReticleReads { viewport: c[3].parse().unwrap(), remote: false, camera, ignore, position, vehicle_weapon: 0 };
+        let reads = ReticleReads { viewport: c[3].parse().unwrap(), remote: false, camera: Some(camera), ignore, position, vehicle_weapon: 0 };
         let before = jobs.requests().len();
         let tick = update(&mut r, &mut jobs, &reads).unwrap_or_else(|e| panic!("{e}"));
         let mut request = (jobs.requests().len() > before).then(|| *jobs.requests().last().unwrap());
