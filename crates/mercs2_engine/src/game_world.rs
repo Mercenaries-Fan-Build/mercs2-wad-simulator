@@ -5232,6 +5232,15 @@ impl StreamingWorld {
         crate::population::label_mode(self.templates.labels.get(&template).map(Vec::as_slice).unwrap_or(&[])).0
     }
 
+    /// `0x649440(0xDF8108, label, key)` (the despawn walk's `0x5021F6`): `key` has `label` among its `Label` rows (the
+    /// iterator `0x6499F0`: own rows, then its template's). A placed or spawned entity's own `Label` rows are not
+    /// loaded: its template's stand for them (INFERRED, as in [`Self::vehicle_mode`]; the creator's own row
+    /// "disposable" `0xF956736B` is not modelled).
+    pub fn has_label(&self, key: u32, label: u32) -> bool {
+        let template = self.guids.borrow().scene(key).map_or(0, |r| r.template);
+        self.templates.labels.get(&template).is_some_and(|l| l.contains(&label))
+    }
+
     /// The `SceneObject` row's byte `+0x1A` as the ambient driver's head reads it (`0x5033CE`, `test byte [eax+0x1A], 4`):
     /// `None` for a key with no row; else bit 2, the non-static flag `0x673070` writes (`(arg4 & 1) << 2`, `0x6730A4`),
     /// from the catalog's static flag; the byte's other bits are not modelled (the head tests only bit 2). An error for
