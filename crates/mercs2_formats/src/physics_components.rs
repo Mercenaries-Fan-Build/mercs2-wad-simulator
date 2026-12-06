@@ -38,6 +38,9 @@ pub const DEFAULT_ACTIVATOR: &str = "PhysicsDefaultActivator";
 pub const BUILDING_PHYSICS: &str = "_BuildingPhysics";
 /// The `PhysicsPropertyCrashable` component class.
 pub const CRASHABLE: &str = "PhysicsPropertyCrashable";
+/// The `PhysicsPropertyUncrushable` component class (container `0x17BC098`): only whether an entity (or its
+/// template) carries a row is read, by the owner's vtable `+0xB4` `0x433820` (`0x5857E0` at `0x433835`).
+pub const UNCRUSHABLE: &str = "PhysicsPropertyUncrushable";
 
 /// The data classes of the physics components whose Activate builds an owner (the component method
 /// vtables from `0xBCC79C`, spec §3.8; each owner constructor reads the row of the class named with a
