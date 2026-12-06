@@ -635,7 +635,7 @@ impl LandMovement {
         if self.refs() == 0 {
             return Err(format!("0x6895D0: soldier node of 0x{:08X} drops a reference at count 0 (word +0x08 0x{:04X})", self.guid, self.word_08));
         }
-        self.word_08 = (self.word_08 & 0xFFF8) - 8 | (self.word_08 & 7);
+        self.word_08 = ((self.word_08 & 0xFFF8) - 8) | (self.word_08 & 7);
         Ok(self.refs())
     }
 
