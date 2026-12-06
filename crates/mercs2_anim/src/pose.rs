@@ -689,20 +689,30 @@ pub fn quat_from_rotation(r: &[[f32; 4]; 3]) -> [f32; 4] {
     q
 }
 
-/// STAND-IN for the skeleton builder (the writer of resource `+0x9C`, not read): the reference-pose record (local,
-/// `hkQsTransform`, 0x30 bytes, the skeleton's `+0x14`) of one skeleton bone, from the bone's HIER node local matrix
-/// `m` (row-major, row vectors): translation `(m30, m31, m32, 0)`, scale `(1, 1, 1, 0)`, rotation the conjugate
-/// `(-x, -y, -z, w)` of [`quat_from_rotation`] of the matrix whose columns are HIER's first three columns. The
-/// conjugate and `0x88D4F0` are the port's choice, not a read of the builder. Measured on the 5012 bones of the 452
-/// live skeletons (330 models) of the five captures (`handoff/parity/ws-weapons39/t6_probe53.log`): parents,
-/// counts, translation and scale match every bone, and the rotation matches word for word on 4104 bones (the
-/// identity's `-0` / `+0` pattern included); on the other 908 one to four lanes are 1 to 3 ulps off.
+/// The reference-pose record (local, `hkQsTransform`, 0x30 bytes, the skeleton's `+0x14`) the model's HIER chunk
+/// handler `0x470F90` (the chunk dispatcher `[0x245EAD4]` = `0x2462170`, case `HIER` at `0x2462300`) writes for one
+/// skeleton bone (`0x4716DF..0x47187A`), from the bone's HIER node local matrix `m` (row-major, row vectors):
+/// `0x825B90` (`eax` = `m`) gives the translation and the rotation; scale `(1, 1, 1, 0)` (`[0xB9B664]`, `0x471844`),
+/// translation `w` = 0 (`0x47183F`).
+///
+/// `0x825B90`: each of rows 0–2 has its length `0x401740` (`fld; fsqrt`, stored as a float) of an SSE sum of
+/// squares, `(x² + y²) + z²` for rows 0 and 1 and `(z² + y²) + x²` for row 2 (`0x825C11..0x825C39`); a copy of the
+/// matrix (`0x835E80`) has each of those rows times `1.0 / length` (`divss`, then `mulss`); the rotation is
+/// `0x8231D0` of that copy ([`mercs2_core::d3dx::matrix_to_quaternion`]) and the translation its row 3.
 pub fn skeleton_reference_local(m: &[f32; 16]) -> BonePose {
-    let cols = [0, 1, 2].map(|c| [m[c], m[4 + c], m[8 + c], 0.0]);
-    let q = quat_from_rotation(&cols);
+    let root = |s: f32| (f64::from(s).sqrt()) as f32;
+    let sq = |i: usize| m[i] * m[i];
+    let lengths = [root((sq(0) + sq(1)) + sq(2)), root((sq(4) + sq(5)) + sq(6)), root((sq(10) + sq(9)) + sq(8))];
+    let mut n = *m;
+    for (r, len) in lengths.into_iter().enumerate() {
+        let inv = 1.0 / len;
+        for c in 0..3 {
+            n[4 * r + c] *= inv;
+        }
+    }
     BonePose {
-        translation: [m[12], m[13], m[14], 0.0],
-        rotation: [-q[0], -q[1], -q[2], q[3]],
+        translation: [n[12], n[13], n[14], 0.0],
+        rotation: mercs2_core::d3dx::matrix_to_quaternion(&n),
         scale: [1.0, 1.0, 1.0, 0.0],
     }
 }
