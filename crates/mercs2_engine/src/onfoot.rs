@@ -350,7 +350,7 @@ impl OnFootMapper {
             } else if firing::dry_fire_test(weapon, Some(&rw), w.host())? {
                 if rec.pressed(PRIMARY_ATTACK) || self.dry_fire_latch {
                     self.dry_fire_latch = false;
-                    w.report(0x0051_F4F0, "the dry fire FUN_0051F4F0 (a SecuROM VM slot; weapons stream)");
+                    firing::dry_fire(weapon, w.host())?;
                 }
                 stance = Some(Stance::Aim);
                 w.report(0x0069_DA44, "the dry-fire event 0x4997B44A (0x004B7AB0, 0x004F10D0; no stream assigned)");
@@ -619,8 +619,10 @@ mod tests {
         assert_eq!(m.map(&record(&[], 0), c, DT, &mut w).unwrap().locomotion.stance, None, "+0x1D 1: no post");
     }
 
-    /// An empty gun with no reserve dry-fires: the stance-2 post (`0x69DA20`), the dry fire on the press (reported, a VM
-    /// slot) and the event (reported); a gun that can reload asks Reload (reported, a VM entry).
+    /// An empty gun with no reserve dry-fires: the stance-2 post (`0x69DA20`) and the dry fire on the press
+    /// (`firing::dry_fire`, `{weapon, 0x12EBCA98, 0, 0}`), then the event 0x4997B44A (reported); a gun that can reload
+    /// asks Reload (reported, a VM entry). The latch (set by a CanFire frame, `0x69D8E1`) dry-fires on a held frame
+    /// without a press, once.
     #[test]
     fn an_empty_gun_dry_fires_and_a_short_clip_reloads() {
         let p = hero();
@@ -630,7 +632,18 @@ mod tests {
         w.rw.reserve = 0;
         let out = m.map(&record(&[FIRE], 0), holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
         assert_eq!(out.locomotion.stance, Some(Stance::Aim));
-        assert_eq!(w.reports, [0x0051_F4F0, 0x0069_DA44]);
+        assert_eq!(w.posts, [[GUN, firing::EVENT_DRY_FIRE, 0, 0]], "the dry fire on the press");
+        assert_eq!(w.reports, [0x0069_DA44]);
+        let mut w = armed();
+        w.rw.clip = 0;
+        w.rw.reserve = 0;
+        m.dry_fire_latch = true;
+        let held = record(&[FIRE], record(&[FIRE], 0).held);
+        m.map(&held, holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
+        assert_eq!(w.posts, [[GUN, firing::EVENT_DRY_FIRE, 0, 0]], "the latch dry-fires on a held frame");
+        assert!(!m.dry_fire_latch);
+        m.map(&held, holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
+        assert_eq!(w.posts.len(), 1, "a held frame with the latch clear posts nothing");
         let mut w = armed();
         w.rw.clip = 0;
         m.map(&record(&[FIRE], 0), holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
