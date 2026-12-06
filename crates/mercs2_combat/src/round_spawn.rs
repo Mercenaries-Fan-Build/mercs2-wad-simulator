@@ -696,7 +696,7 @@ fn physical_link(host: &(impl RoundHost + ?Sized), guid: u32) -> Result<bool, St
 /// signalling NaN keeping its payload (the x87 load's defined behaviour with the invalid exception masked;
 /// gated by G25's pose 5, both signs, through `FUN_0052FCF0`'s and `FUN_005300E0`'s copies run from the
 /// bytes); the rotation is copied by `movq`; the counter becomes `max(dst, src) + 1`.
-pub(crate) fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
+pub fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
     let stamp = dst.stamp.max(src.stamp).wrapping_add(1);
     dst.pos = src.pos.map(x87);
     dst.quat = src.quat;
@@ -704,7 +704,7 @@ pub(crate) fn copy_frame(dst: &mut WeaponFrame, src: &WeaponFrame) {
 }
 
 /// A single through `fld dword` / `fstp dword`: a signalling NaN comes out quiet.
-fn x87(v: f32) -> f32 {
+pub fn x87(v: f32) -> f32 {
     let b = v.to_bits();
     if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 {
         f32::from_bits(b | 0x0040_0000)
@@ -1117,6 +1117,35 @@ pub fn spawn_round<H: RoundHost + ?Sized>(
     params: &mut RoundParams,
     init: impl FnOnce(&mut World, &mut FlightState, &mut H, u32, &RoundParams) -> Result<(), String>,
 ) -> Result<u32, String> {
+    let begun = begin_round(state, host, template, xf, params)?;
+    if begun.key == 0 {
+        return Ok(0);
+    }
+    finish_round(world, state, host, begun, xf, params, init)
+}
+
+/// What [`begin_round`] answers: the round's key (0: none), and whether the round is the pool's, taken back and relaunched
+/// in place by [`finish_round`], rather than a new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BegunRound {
+    pub key: u32,
+    pub reused: bool,
+}
+
+/// A new round whose spawn worker has been asked for: its key is minted, and [`finish_pending_rounds`] builds its rows once
+/// the worker has run (the engine's timing departure: the fire pass answers the key in the step it is asked for).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingRound {
+    pub key: u32,
+    pub xf: WeaponFrame,
+    pub params: RoundParams,
+}
+
+/// `FUN_00531850` steps 1 to 4 (see [`spawn_round`]): the template's reads, the limits, the pool take or the spawn
+/// worker's key ([`RoundHost::spawn`]), the counters and the flags write-back. No SceneObject row is read here: a new
+/// round's row is the spawn worker's, which the caller runs before [`finish_round`].
+pub fn begin_round<H: RoundHost + ?Sized>(state: &mut FlightState, host: &mut H, template: u32, xf: &WeaponFrame, params: &mut RoundParams) -> Result<BegunRound, String> {
+    let none = BegunRound { key: 0, reused: false };
     let linked = physical_link(host, template)?;
     let prop = resolve(&*host, template, |g| host.prop_physics_row(g).map(|b| b.then_some(())))?.is_some();
     let pooled = !linked && !prop && params.flags & 2 != 0;
@@ -1126,7 +1155,7 @@ pub fn spawn_round<H: RoundHost + ?Sized>(
     if params.flags & 2 != 0 && params.player == 0 {
         let full = if pooled { state.spawn.pooled >= POOLED_CAP } else { !prop && state.spawn.unpooled >= UNPOOLED_CAP };
         if full {
-            return Ok(0);
+            return Ok(none);
         }
     }
     let model = params.flags & 4 != 0;
@@ -1142,7 +1171,7 @@ pub fn spawn_round<H: RoundHost + ?Sized>(
     } else {
         key = host.spawn(template, xf)?;
         if key == 0 {
-            return Ok(0);
+            return Ok(none);
         }
         pooled && state.spawn.pool.add(template, model, key)
     };
@@ -1159,6 +1188,22 @@ pub fn spawn_round<H: RoundHost + ?Sized>(
         | (u32::from(prop) << 4)
         | (u32::from(linked) << 3);
     params.template = template;
+    Ok(BegunRound { key, reused })
+}
+
+/// `FUN_00531850` steps 5 to 7 (see [`spawn_round`]) for the round `key` that [`begin_round`] answered: its SceneObject row
+/// must exist (0: none, no round is registered); a new round is registered, a pooled one is relaunched at `xf`; then
+/// [`init_round`]'s `init` finishes its record. Answers the key.
+pub fn finish_round<H: RoundHost + ?Sized>(
+    world: &mut World,
+    state: &mut FlightState,
+    host: &mut H,
+    begun: BegunRound,
+    xf: &WeaponFrame,
+    params: &RoundParams,
+    init: impl FnOnce(&mut World, &mut FlightState, &mut H, u32, &RoundParams) -> Result<(), String>,
+) -> Result<u32, String> {
+    let BegunRound { key, reused } = begun;
     if host.scene_object(key)?.is_none() {
         return Ok(0);
     }
@@ -1182,6 +1227,26 @@ pub fn spawn_round<H: RoundHost + ?Sized>(
     }
     init(world, state, host, key, params)?;
     Ok(key)
+}
+
+/// [`finish_round`] (new rounds, `reused` false) for every round the fire pass left in [`FlightState::pending`], in the
+/// order they were asked; the spawn workers have run by now. A round without its SceneObject row is an error: the fire
+/// pass already answered its key, so its worker's answer (0) cannot be taken back.
+pub fn finish_pending_rounds<H: RoundHost + ?Sized>(
+    world: &mut World,
+    state: &mut FlightState,
+    host: &mut H,
+    mut init: impl FnMut(&mut World, &mut FlightState, &mut H, u32, &RoundParams) -> Result<(), String>,
+) -> Result<Vec<u32>, String> {
+    let mut keys = Vec::new();
+    for p in std::mem::take(&mut state.pending) {
+        let key = finish_round(world, state, host, BegunRound { key: p.key, reused: false }, &p.xf, &p.params, |w, s, h, k, pr| init(w, s, h, k, pr))?;
+        if key == 0 {
+            return Err(format!("round 0x{:08X}: no SceneObject row after its spawn worker, though the fire pass answered its key", p.key));
+        }
+        keys.push(key);
+    }
+    Ok(keys)
 }
 
 /// `0x00532910` (`jmp [0x0245DB7C]`; the mid-mission capture's slot holds the x86 body `0x004723C0`), the key in
