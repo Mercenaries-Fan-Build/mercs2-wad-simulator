@@ -165,10 +165,102 @@ pub fn template_seats(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<Seat>>, Stri
     Ok(out)
 }
 
-/// Every template's `RiderLink` rows, by template key: each row's second key (the rider unit), one row per second
-/// key as the container `0xDF8408` keeps them (the reader `0x63B6B0` adds each record under its second key,
-/// [`WorldEntity::link_rows`]), in the order the rows were added. The spawn worker's RiderLink loop (`0x673B3D`)
-/// spawns a rider for each negative one.
-pub fn template_rider_links(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<u32>>, String> {
-    Ok(we.link_rows("RiderLink", SubKey::Secondary)?.into_iter().map(|(k, rows)| (k, rows.into_iter().map(|r| r.secondary).collect())).collect())
+/// One add the archive's container load makes to a two-key link container for a template record: `FUN_00649180(c,
+/// owner, attached, sub_key, record)`, in the reader's order ([`WorldEntity::link_adds`]). The container keeps one
+/// row per (owner, sub-key): a later add with the same pair rewrites the row's record and keeps its attached key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSeed {
+    pub owner: u32,
+    /// The record's keyed first word.
+    pub attached: u32,
+    pub sub_key: u32,
+    /// The container's record: the class's record after its keyed first word.
+    pub record: Vec<u32>,
+}
+
+fn link_seeds(we: &WorldEntity, class: &str, sub: SubKey, words: usize) -> Result<Vec<LinkSeed>, String> {
+    let mut out = Vec::new();
+    for a in we.link_adds(class, sub)? {
+        if !a.group.keyed {
+            return Err(format!("{class}: a group of {} records not keyed by the attached template", a.group.records.len()));
+        }
+        if a.record.len() != 4 * (1 + words) {
+            return Err(format!("{class}: owner 0x{:08X}: a record of {} bytes, not the key and {words} words", a.owner, a.record.len()));
+        }
+        let record = a.record[4..].as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
+        out.push(LinkSeed { owner: a.owner, attached: a.secondary, sub_key: a.sub_key, record });
+    }
+    Ok(out)
+}
+
+/// The `RiderLink` container `0xDF8408`'s template adds (the reader `0x63B6B0`: its second key twice, the container
+/// having a second index, `[0xDF8410]` bit 1): owner the template, attached and sub-key the rider unit, the 12-byte
+/// record. The spawn worker's RiderLink loop (`0x673B3D`) walks a template's rows and spawns a rider for each negative
+/// one.
+pub fn template_rider_link_seeds(we: &WorldEntity) -> Result<Vec<LinkSeed>, String> {
+    link_seeds(we, "RiderLink", SubKey::Secondary, 3)
+}
+
+/// The `SeatLink` container `0xDF8188`'s template adds (the reader `0x63B490`): owner the vehicle template, attached
+/// the seat template, sub-key the `NAME`, the record `HardPoint`, `NAME`.
+pub fn template_seat_link_seeds(we: &WorldEntity) -> Result<Vec<LinkSeed>, String> {
+    link_seeds(we, CLASS, SubKey::Word(2), 2)
+}
+
+/// The `Rider` component class (container `0xDF8388`, `+4` `0x00820091`, flags `0x01`: one key index and a sub-key,
+/// stride 8, first grow `0x400`; name hash `0x03F7D697` = `pandemic_hash_m2("Rider")`).
+pub const RIDER_CLASS: &str = "Rider";
+
+/// One `Rider` row: the seat it names (a `SeatLink` `NAME`, the row's sub-key, word 0) and the rider unit it spawns
+/// there (word 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rider {
+    pub seat: u32,
+    pub rider: u32,
+}
+
+fn rider_of(b: &[u8]) -> Result<Rider, String> {
+    match b {
+        [a0, a1, a2, a3, b0, b1, b2, b3] => Ok(Rider { seat: u32::from_le_bytes([*a0, *a1, *a2, *a3]), rider: u32::from_le_bytes([*b0, *b1, *b2, *b3]) }),
+        _ => Err(format!("{RIDER_CLASS}: a record of {} bytes, not a seat NAME and a rider unit", b.len())),
+    }
+}
+
+/// Every template's `Rider` rows, by template key, one per seat `NAME` (the reader `0x63B670` adds each record under
+/// its word 0, [`WorldEntity::link_rows`]), in the order the rows were added. The SeatLink loop's lookup `0x649440`
+/// finds the row naming a seat.
+pub fn template_riders(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<Rider>>, String> {
+    if let Some(c) = we.groups_of(RIDER_CLASS).find(|c| c.keyed) {
+        return Err(format!("{RIDER_CLASS}: a keyed group of {} records (the reader 0x63B670 takes the record's word 0 as its sub-key)", c.records.len()));
+    }
+    we.link_rows(RIDER_CLASS, SubKey::Word(0))?
+        .into_iter()
+        .map(|(k, rows)| Ok((k, rows.into_iter().map(|r| rider_of(r.record)).collect::<Result<Vec<_>, String>>()?)))
+        .collect()
+}
+
+/// Every placed entity's own `Rider` rows in a decompressed placement block, in record order, by entity key (the
+/// captures' container holds such rows: 47 of the mid-mission capture's 961 are placed keys'). A chunk that does not
+/// divide into `[u32 key][8-byte record]` is an error.
+pub fn placed_riders(block: &[u8]) -> Result<std::collections::HashMap<u32, Vec<Rider>>, String> {
+    let mut out: std::collections::HashMap<u32, Vec<Rider>> = std::collections::HashMap::new();
+    for c in crate::placement::comp_inventory(block) {
+        if c.info_name.as_deref() != Some(RIDER_CLASS) {
+            continue;
+        }
+        let (Some(off), Some(size)) = (c.data_off, c.data_size) else { continue };
+        let data = block.get(off..off + size).ok_or_else(|| format!("{RIDER_CLASS}: {size} data bytes at {off} run past the block"))?;
+        if data.len() % 12 != 0 {
+            return Err(format!("{RIDER_CLASS}: {} data bytes are not whole 12-byte records", data.len()));
+        }
+        for r in data.as_chunks::<12>().0 {
+            let rows = out.entry(u32::from_le_bytes([r[0], r[1], r[2], r[3]])).or_default();
+            let rider = rider_of(&r[4..])?;
+            match rows.iter_mut().find(|o| o.seat == rider.seat) {
+                Some(o) => *o = rider,
+                None => rows.push(rider),
+            }
+        }
+    }
+    Ok(out)
 }
