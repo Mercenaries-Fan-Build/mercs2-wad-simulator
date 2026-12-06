@@ -128,6 +128,12 @@ pub struct LinkOwner {
     pub type_id: i32,
     /// `u8 [owner + 0x15]`: a set byte keeps the sunk record from being sent (`0x4591B0`).
     pub flag_15: bool,
+    /// Whether the `PhysicsPropertyUncrushable` lookup `0x5857E0(0x17BC098, owner + 0x10)` answers a row (the
+    /// entity's own, else its template's), as the owner's vtable `+0xB4` (`0x433820`) asks it; read at the owner's
+    /// build from the entity's components, which do not change in the owner's life. `None` for an owner whose
+    /// lookup the port does not make (a human's phantom link, which the car's forward cast stops at before the
+    /// owner's call).
+    pub uncrushable: Option<bool>,
 }
 
 /// The game's link on the action's body, found through the body's property `0x2001`
