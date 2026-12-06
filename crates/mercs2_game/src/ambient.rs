@@ -114,6 +114,9 @@ pub struct GameDriver<'a> {
     pub hero_ragdoll: bool,
     /// The vehicle the hero's `RuntimePhysicalLink` owner names, read before the frame borrows the streaming world.
     pub hero_vehicle: Option<HeroVehicle>,
+    /// The vehicles the driver's words `[0x198D8EC + 4p]` hold, with their `SceneObject` byte `+0x1A`
+    /// ([`StreamingWorld::scene_static_byte`]): the head reads it when the player has left one.
+    pub left_vehicles: Vec<(u32, Result<Option<u8>, String>)>,
     pub havok_game: &'a mercs2_engine::havok::HavokGame,
     pub havok: &'a mercs2_engine::physics::hkp::HavokWorld,
     pub water: &'a mercs2_engine::water_sim::WaterWorld,
@@ -139,7 +142,10 @@ impl DriverSource for GameDriver<'_> {
         Ok(false)
     }
     fn scene_flags(&self, key: u32) -> Result<Option<u8>, String> {
-        Err(format!("0x5033CE: SceneObject +0x1A of 0x{key:08X}: mercs2_core::SceneRow does not hold the byte (core seam, main)"))
+        match self.left_vehicles.iter().find(|(k, _)| *k == key) {
+            Some((_, flags)) => flags.clone(),
+            None => Err(format!("0x5033CE: 0x{key:08X} is not a vehicle the frame read the SceneObject byte of")),
+        }
     }
     fn disposable(&self, key: u32) -> Result<bool, String> {
         self.reports.once(0x0064_9440, || format!("the Label container 0xDF8108 (\"disposable\" 0xF956736B) is not ported (first: 0x{key:08X}): no label"));
