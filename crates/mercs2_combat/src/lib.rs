@@ -120,6 +120,10 @@ impl WeaponSystem {
     /// `self.impacts`. Drain them with [`WeaponSystem::take_impacts`] after the tick. `physics` is the
     /// [`PhysicsQuery`] seam for the hitscan stand-in and the explosion pass; `frame` is what the round
     /// pass reads from the rest of the game, the waterline its water test reads and its host ([`RoundPass`]).
+    ///
+    /// The fire ticks of `fire` ([`firing::fire_pass`], the head `FUN_0051CF40` at `0x0051D009`) run first, their rounds
+    /// spawned through `rounds`' host ([`round_spawn::spawn_round`] with [`round_spawn::init_round`]); the weapons
+    /// ticked are returned for the caller's report.
     pub fn tick(
         &mut self,
         world: &mut World,
@@ -127,13 +131,25 @@ impl WeaponSystem {
         bus: &mut EventBus,
         physics: Option<&dyn PhysicsQuery>,
         rounds: RoundPass<'_>,
-    ) -> Result<(), String> {
-        // FUN_005329E0 runs at the head of FUN_0051CFF0 (0x0051D037).
+        mut fire: firing::FirePass<'_>,
+    ) -> Result<Vec<firing::FireTicked>, String> {
+        let mut ticked = Vec::new();
+        {
+            let (flight, host, links, water) = (&mut self.flight, &mut *rounds.host, rounds.frame.links, rounds.water);
+            let mut spawn = |w: &mut World, template: u32, xf: &components::WeaponFrame, p: &mut round_spawn::RoundParams| {
+                round_spawn::spawn_round(w, flight, host, template, xf, p, |w, s, h, k, p| {
+                    round_spawn::init_round(w, s, h, links, &mut |pos, f| water.query_480440(pos, f), k, p)
+                })
+            };
+            firing::fire_pass(world, dt, &mut fire, &mut spawn, &mut ticked)?;
+        }
+        // FUN_005329E0 runs at the head of FUN_0051CFF0 (0x0051D037), after the head's fire ticks (0x0051D009).
         projectile::projectile_pass(world, dt, rounds.frame, rounds.water, &self.material.matrix, &mut self.flight, rounds.host)?;
         Self::run(world, dt, bus, physics, &mut self.impacts)?;
         // Pass C drains the hit ring at 0x0051D156, after the homing driver (0x0051D055) and FUN_0052C730
         // (0x0051D064).
-        projectile::hit_pass(&self.flight.hits)
+        projectile::hit_pass(&self.flight.hits)?;
+        Ok(ticked)
     }
 
     /// Drain and return this frame's accumulated impacts (drain-then-clear); the buffer is left empty
@@ -191,14 +207,73 @@ mod tests {
 
     static NO_LINKS: mercs2_core::RuntimePhysicalLinks = mercs2_core::RuntimePhysicalLinks::new();
 
-    /// [`WeaponSystem::tick`] with no watermap and no round in the table, so the round pass's host is never
-    /// asked.
+    /// A fire host no test here asks: these worlds hold no RuntimeWeapon row.
+    struct Unasked;
+
+    impl firing::FireHost for Unasked {
+        fn weapon_record(&self, w: u32) -> Result<Option<firing::WeaponRecord>, String> {
+            Err(format!("0x{w:08X}: unasked"))
+        }
+        fn weapon_node(&mut self, w: u32, _h: u32) -> Result<Option<[f32; 16]>, String> {
+            Err(format!("0x{w:08X}: unasked"))
+        }
+        fn owner_actor(&mut self, o: u32) -> Result<bool, String> {
+            Err(format!("0x{o:08X}: unasked"))
+        }
+        fn owner_node(&mut self, o: u32, _h: u32) -> Result<Option<[f32; 16]>, String> {
+            Err(format!("0x{o:08X}: unasked"))
+        }
+        fn ordnance_guard(&self) -> u32 {
+            panic!("unasked")
+        }
+        fn current_players(&self) -> Result<u32, String> {
+            Err("unasked".to_string())
+        }
+        fn damage_key(&self, t: u32) -> Result<Option<u32>, String> {
+            Err(format!("0x{t:08X}: unasked"))
+        }
+        fn post_weapon_event(&mut self, _r: [u32; 4]) -> Result<(), String> {
+            Err("unasked".to_string())
+        }
+        fn post_owner(&mut self, _r: [u32; 3]) -> Result<(), String> {
+            Err("unasked".to_string())
+        }
+        fn post_fire_stance(&mut self, _r: [u32; 4], _b: u8) -> Result<(), String> {
+            Err("unasked".to_string())
+        }
+        fn post_aim_wait(&mut self, _r: [u32; 7]) -> Result<(), String> {
+            Err("unasked".to_string())
+        }
+        fn post_camera(&mut self, _r: [u32; 9]) -> Result<(), String> {
+            Err("unasked".to_string())
+        }
+        fn fire_animation(&mut self, _c: u32, _o: u32) -> Result<(), String> {
+            Err("unasked".to_string())
+        }
+        fn homing_launched(&mut self, _o: u32, _w: u32, _r: u32) -> Result<(), String> {
+            Err("unasked".to_string())
+        }
+        fn alternating_fire(&self, w: u32) -> Result<Option<[u32; 2]>, String> {
+            Err(format!("0x{w:08X}: unasked"))
+        }
+        fn infinite_ammo(&self, o: u32) -> Result<bool, String> {
+            Err(format!("0x{o:08X}: unasked"))
+        }
+        fn projectile_base(&self, w: u32) -> Result<Option<(u16, u16)>, String> {
+            Err(format!("0x{w:08X}: unasked"))
+        }
+    }
+
+    /// [`WeaponSystem::tick`] with no watermap, no round in the table and no RuntimeWeapon row, so neither the round
+    /// pass's host nor the fire host is asked.
     fn tick(sys: &mut WeaponSystem, world: &mut World, bus: &mut EventBus, phys: &dyn PhysicsQuery) -> Result<(), String> {
         let water = mercs2_water::WaterWorld::new();
         let (f, wl) = (frame(), water.waterline());
         let mut scenes = crate::projectile::tests::Scenes::default();
         let host = &mut crate::projectile::tests::SceneOnly::new(&mut scenes);
-        sys.tick(world, 1.0 / 60.0, bus, Some(phys), RoundPass { frame: &f, water: &wl, host })
+        let mut rng = mercs2_core::random::Lcg::game();
+        let fire = firing::FirePass { weapons: &[], entity_of: &|_| None, key_of: &|_| None, host: &mut Unasked, rng: &mut rng };
+        sys.tick(world, 1.0 / 60.0, bus, Some(phys), RoundPass { frame: &f, water: &wl, host }, fire).map(|t| assert!(t.is_empty()))
     }
 
     fn frame() -> GameplayFrame<'static> {
