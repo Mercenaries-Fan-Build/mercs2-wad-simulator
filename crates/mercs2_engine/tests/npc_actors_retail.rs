@@ -487,9 +487,13 @@ fn a_given_weapon_leaves_the_havok_world_and_stays_out() {
 /// the hero holding them, and asks the hero's model hardpoint lookup `0x688770` for each: this script host's hero has
 /// no RuntimeSceneObject record (no model instance), so each answers 0, as the new-game run with the hero's `+0x30`
 /// zeroed did (`run_holster_attach.py`, no_model); the attach then inserts the identity record at hardpoint 0 under
-/// the hero, whose add listener `0x5182C0` reads the link root's SceneObject row, which this hero lacks: the stop.
+/// the hero (the hero has a SceneObject row: `FUN_006F8EF0`'s GetTransform needs one, else nothing is applied) and
+/// sets bit 0 of the Carbine's render node `+0x10` (`0x52721E`: `0x0294` → `0x0295`, as run_holster_attach's
+/// no_model run gives); the hand-ready `FUN_005272E0` then attaches it with its Equipment row (weapon hardpoint 0,
+/// the hero's `0xF450ED0D`), which rewrites the hero's row of it to the hand record run_holster_attach's hand_carbine
+/// gives, and the binding answers the apply's true.
 #[test]
-fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
+fn set_all_weapons_gives_an_awake_carbine_and_hangs_it_at_hardpoint_0() {
     use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon};
     use mercs2_engine::script::EngineHost;
     use mercs2_engine::script_host::GameScriptHost;
@@ -519,19 +523,141 @@ fn set_all_weapons_gives_an_awake_carbine_and_stops_at_the_attach() {
         assert_eq!(unit_ops(&mut s, carbine), "IC");
     }
     let hero = host.borrow().hero_key();
+    guids.borrow_mut().set_scene(hero as u32, mercs2_core::SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
     let ch = ecs.borrow_mut().spawn((RuntimeInventory::default(),));
     host.borrow().bind_entity(hero, ch);
-    let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        host.borrow_mut().inventory_set_weapons(hero, vec![u64::from(carbine)]);
-    }))
-    .expect_err("the loadout stops at the attach");
-    let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(msg.contains("0x005183B7") && msg.contains(&format!("the link root 0x{hero:08X}")) && msg.contains("has no SceneObject row"), "{msg}");
+    let ro = guids.borrow().runtime_scene(carbine).expect("the Carbine's activation made its record").render_object;
+    assert_eq!(guids.borrow().render_node(ro).map(|n| n.flags), Some(0x0294), "the constructor's +0x10");
+    assert!(host.borrow_mut().inventory_set_weapons(hero, vec![u64::from(carbine)]), "the loadout applied");
+    assert_eq!(guids.borrow().render_node(ro).map(|n| n.flags), Some(0x0295), "the mark 0x52721E");
+    let r = *host.borrow().physical_links().borrow().record(hero as u32, carbine).expect("the hero's row of the Carbine");
+    assert_eq!(
+        (r.hardpoint, r.position, r.rotation, r.serial),
+        (0xF450_ED0D, [0.0; 3], [0.0, 0.0, 0.0, 1.0], 2),
+        "the hand-ready FUN_005272E0's attach with the Equipment row: the hand record (run_holster_attach hand_carbine, FILL 0)"
+    );
     assert_eq!(unit_ops(&mut sw.borrow_mut(), carbine), "Rc", "the give's notify took the Carbine out");
     let e = guids.borrow().entity_of(carbine).expect("bound");
     let player = u32::try_from(host.borrow().player().roster.get(0).expect("slot 0").guid).expect("32-bit");
     let row = ecs.borrow().get::<&RuntimeWeapon>(e).map(|r| *r).expect("the WPB row");
     assert_eq!((row.owner, row.player), (hero as u32, player), "the owner applied to the row");
+}
+
+/// `Human.Inventory.SetAllWeapons` with the startup Carbine's TEMPLATE key `0x80007212` (`vzacon001.lua:69`):
+/// `FUN_006F8EF0` reads the character's transform (`0x665AF0`) and spawns the template there through the spawn worker
+/// with flags 1 (`0x6F8F40..0x6F8F54`), then hands the new key to the apply. A hero without a SceneObject row or
+/// RuntimeSceneObject record has no transform: nothing is spawned or applied and the binding answers false
+/// (`0x6F8F1F`). With a row, the Carbine is spawned at the hero's position (its RuntimeSceneObject record, made by its
+/// activation inside the spawn), given (its RuntimeWeapon owner the hero), hung at hardpoint 0 (the hero has no model
+/// instance, so no dock answers), its render node marked (`0x52721E`), and the binding answers the apply's true.
+#[test]
+fn set_all_weapons_spawns_a_template_key_at_the_characters_transform() {
+    use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon};
+    use mercs2_engine::script::EngineHost;
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    const CARBINE: u32 = 0x8000_7212;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let guids = host.borrow().guids();
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    host.borrow_mut().attach_world(ecs.clone());
+    let sw = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    host.borrow_mut().attach_stream(sw.clone());
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let hero = host.borrow().hero_key();
+    let ch = ecs.borrow_mut().spawn((RuntimeInventory::default(),));
+    host.borrow().bind_entity(hero, ch);
+    let links = host.borrow().physical_links();
+
+    // No transform: no spawn, no apply, false.
+    assert!(!host.borrow_mut().inventory_set_weapons(hero, vec![u64::from(CARBINE)]));
+    assert!(links.borrow().attached_under(hero as u32).is_empty(), "nothing hung under the hero");
+    assert!(guids.borrow().entity_of(0x4000_0002).is_none(), "no key was spawned");
+
+    guids.borrow_mut().set_scene(hero as u32, mercs2_core::SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+    assert!(host.borrow_mut().inventory_set_weapons(hero, vec![u64::from(CARBINE)]), "the loadout applied");
+    let under = links.borrow().attached_under(hero as u32);
+    let [carbine] = under[..] else { panic!("one key hung under the hero: {under:08X?}") };
+    assert_eq!(guids.borrow().scene(carbine).map(|r| r.template), Some(CARBINE), "the spawned key's template");
+    let rso = *guids.borrow().runtime_scene(carbine).expect("the Carbine's activation made its record");
+    assert_eq!(rso.pos, pos, "spawned at the hero's transform");
+    assert_eq!(guids.borrow().render_node(rso.render_object).map(|n| n.flags), Some(0x0295), "the mark 0x52721E");
+    let e = guids.borrow().entity_of(carbine).expect("bound");
+    assert_eq!(ecs.borrow().get::<&RuntimeWeapon>(e).map(|r| r.owner).ok(), Some(hero as u32), "given to the hero");
+}
+
+/// The `GuiWeaponEquippedUpdate` checker on the hero `SetAllWeapons` armed with the startup Carbine and Grenade
+/// templates (`vzacon001.lua:69`): the update `0x5F00C0` sees the new primary and secondary, and the push `0x5F01F0`
+/// reads their `WeaponUI` rows through `FUN_005857E0` (`0x5F0234`, `0x5F04D5`) and their `HomingWeapon` rows
+/// (`0x5F0349`): a runtime spawn's are its template's. The rows are the ones the exe's `FUN_005857E0` answers for the
+/// new-game Carbine `0x40005256` and Grenade `0x40005258` run from the bytes (`handoff/parity/ws-weapons41/
+/// explore_hud.txt`: WeaponUI `0E5422C8 9F3E7371 0 0 0 1` and `B8B97569 9F3E7371 0 0 0 1`, no HomingWeapon row).
+#[test]
+fn the_equipped_hud_push_reads_the_spawned_weapons_template_rows() {
+    use mercs2_engine::combat::components::RuntimeInventory;
+    use mercs2_engine::script::{EngineHost, GuiArg, GuiField, GuiTick, EQUIPPED_INITIAL};
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    const CARBINE: u32 = 0x8000_7212;
+    const GRENADE: u32 = 0x8000_2331;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let guids = host.borrow().guids();
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    host.borrow_mut().attach_world(ecs.clone());
+    let sw = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    host.borrow_mut().attach_stream(sw.clone());
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let hero = host.borrow().hero_key();
+    let ch = ecs.borrow_mut().spawn((RuntimeInventory::default(),));
+    host.borrow().bind_entity(hero, ch);
+    guids.borrow_mut().set_scene(hero as u32, mercs2_core::SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+    assert!(host.borrow_mut().inventory_set_weapons(hero, vec![u64::from(CARBINE), u64::from(GRENADE)]), "the loadout applied");
+    let under = host.borrow().physical_links().borrow().attached_under(hero as u32);
+    let template = |k: u32| guids.borrow().scene(k).map(|r| r.template);
+    let carbine = *under.iter().find(|&&k| template(k) == Some(CARBINE)).unwrap_or_else(|| panic!("the Carbine under the hero: {under:08X?}"));
+    let grenade = *under.iter().find(|&&k| template(k) == Some(GRENADE)).unwrap_or_else(|| panic!("the Grenade under the hero: {under:08X?}"));
+    let owner = host.borrow().player().roster.get(0).expect("slot 0").guid;
+    let mut record = EQUIPPED_INITIAL.to_vec();
+    record[1] = u32::try_from(hero).expect("32-bit");
+    let tick = host.borrow().gui_equipped_tick(&mut record).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(tick, GuiTick::Post, "the new primary and secondary post");
+    let payload = host.borrow().gui_equipped_payload(owner, &record).unwrap_or_else(|e| panic!("{e}"));
+    let want = vec![GuiArg::Record(vec![
+        ("uNewCurrentGun", GuiField::Handle(0x0E54_22C8)),
+        ("sReticleType", GuiField::Str("Normal")),
+        ("sReticleHealthType", GuiField::Str("curved")),
+        ("uReticleTexture", GuiField::Handle(0x9F3E_7371)),
+        ("bReticleCrosshair", GuiField::Bool(true)),
+        ("uNewCurrentGunGuid", GuiField::Handle(carbine)),
+        ("uNewCurrentExplosive", GuiField::Handle(0xB8B9_7569)),
+    ])];
+    assert_eq!(payload, want, "Carbine 0x{carbine:08X}, Grenade 0x{grenade:08X}");
+    // The realisation's fade range (`0x669854`–`0x66989A`, in the ModelName complete the spawn runs) reads the
+    // RuntimeSceneObject record's `+0x22` (`FUN_00665DC0`, `0x665E21`), which the complete wrote while the Grenade
+    // was its own link root (`HibernationControl` Distance 125: 150). The new-game capture's Grenade render object
+    // holds `+0x1B0` / `+0x1B4` = `0x42FEDC4F` / `0x419BEA2C` from its `+0x90` `0x3DA7FB34` and that word
+    // (`n12_distance/B_faderange.tsv`; the record there now holds 300: a later setter call rewrote it).
+    let word = guids.borrow().runtime_scene(grenade).expect("the Grenade's complete made its record").wake_radius;
+    let fade = mercs2_engine::render_state::fade_range(mercs2_engine::render_state::wake_radius(word, 1.0), f32::from_bits(0x3DA7_FB34));
+    assert_eq!((fade.0.to_bits(), fade.1.to_bits()), (0x42FE_DC4F, 0x419B_EA2C), "the Grenade's fade range from its record's +0x22 ({word})");
 }
 
 /// `Human.Inventory.SetAllWeapons` with an awake Grenade (`0x80002331`, no EquipmentDock row) alone: the give runs,
