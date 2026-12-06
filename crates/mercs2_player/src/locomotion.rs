@@ -105,6 +105,10 @@ const BUOYANCY_RATE: f32 = 4.0; // m/s vertical ease toward the waterline
 /// Clip playback follows the speed over the playing clip's root speed within this range.
 const FOOT_SYNC: (f32, f32) = (0.8, 1.2);
 
+/// The action kind 3 hands the HumanStateMachine setter `0x68CC00` (`push 0xB4DA003B` at `0x426F42`; the Idle action of the
+/// NPC-actors notes, `blend_graph.md` §2.1b).
+const SETTER_ACTION: u32 = 0xB4DA_003B;
+
 /// The stance bits of the character (`RTHuman+0x3C` & 3), which the mapper posts as kind 3.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stance {
@@ -525,20 +529,22 @@ impl PlayerController {
     /// Kind 3 of `FUN_00426D90` (`0x426F06..0x426F51`): with an RTHuman record, its `+0x3C` bits 0–1 take the posted stance
     /// (`(+0x3C & 0xFFFC) | (rec+0x14 & 3)`); then, when the HumanStateMachine's action is AimedScan on or off (`0x53AC2C09`,
     /// `0x3A054530`), the setter `0x68CC00(stance, Idle)`, which is not ported (stream anim): one line, and the update goes
-    /// on as if it did nothing.
-    fn post_stance(&mut self, world: &mut World, stance: Stance) {
-        let Some(e) = self.entity else { return };
+    /// on as if it did nothing. Answers the setter call it reached, `(stance, action)`. Gated by gate A13 (the exe's
+    /// `0x426D90` on the captured heroes' actors).
+    fn post_stance(&mut self, world: &mut World, stance: Stance) -> Option<(u32, u32)> {
+        let e = self.entity?;
         if let Ok(mut rt) = world.get::<&mut RtHuman>(e) {
             rt.flags_3c = (rt.flags_3c & 0xFFFC) | stance.bits();
         }
-        if let Ok(hs) = world.get::<&HumanState>(e) {
-            if hs.action == 0x53AC_2C09 || hs.action == 0x3A05_4530 {
-                println!(
-                    "[unported] 0x426F48: the HumanStateMachine setter 0x68CC00(0x{:08X}, Idle) for the action 0x{:08X} (stream anim); kind 3 goes on",
-                    hs.stance, hs.action
-                );
-            }
+        let hs = world.get::<&HumanState>(e).ok()?;
+        if hs.action == 0x53AC_2C09 || hs.action == 0x3A05_4530 {
+            println!(
+                "[unported] 0x426F48: the HumanStateMachine setter 0x68CC00(0x{:08X}, Idle) for the action 0x{:08X} (stream anim); kind 3 goes on",
+                hs.stance, hs.action
+            );
+            return Some((hs.stance, SETTER_ACTION));
         }
+        None
     }
 
     /// Put the character at `pos`: its entity's `Transform`, which the next [`update`](Self::update)
@@ -959,6 +965,83 @@ mod tests {
             p.update(&mut world, LocomotionInput { move_dir: Vec3::Z, sprint: true, ..LocomotionInput::default() }, &q, STEP_DT);
         }
         assert!(!p.sprint, "no RTHuman record: the sprint gate shuts");
+    }
+
+    /// Gate A13 (`npc_actors/gates/a13_stance_view_emu.py`, sha256 `a145000d…eab3e89e`): the exe's mapper `0x426D90` with a kind-3
+    /// record and the sprint gate's stance test `0x42BA86..0x42BAC9`, run from the bytes on the clean-load and Mattias heroes'
+    /// actors (`gate_data/a13/a13_clean.tsv` sha256 `107592b1…193aad34`, `a13_mattias.tsv` `466a95f8…8ab1b183`). For each stance
+    /// the port posts (0 and 2) the word after and the setter call equal the exe's, with and without a record and with the
+    /// action AimedScan on, off or Idle; the sprint byte after the gate equals the exe's for bits 0 and 2 and without a record.
+    /// The exe writes bits 1 and 3 as given (`& 3`) and its gate clears the sprint for them; the port's view holds those as an
+    /// error (no mapper kind posts them, [`Stance::of_bits`]). Negative controls: a write that does not mask the word, and a
+    /// gate that tests bit 1 only, each differ from a row.
+    #[test]
+    fn the_stance_view_matches_gate_a13() {
+        fn hex(s: &str) -> u32 {
+            u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap()
+        }
+        for name in ["clean", "mattias"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("gate_data/a13/a13_{name}.tsv"));
+            let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let rows: Vec<Vec<&str>> = text.lines().filter(|l| !l.starts_with('#') && !l.starts_with("kind\t")).map(|l| l.split('\t').collect()).collect();
+            let hero: Vec<u32> = rows.iter().find(|r| r[0] == "hero").unwrap()[3].split(',').map(hex).collect();
+            let mut maps = 0;
+            for r in rows.iter().filter(|r| r[0] == "map") {
+                let v: Vec<&str> = r[3].split(',').collect();
+                let (stance, action, before, after) = (hex(v[0]), hex(v[1]), hex(v[2]) as u16, hex(v[3]) as u16);
+                let want_call = if v[4] == "-" { None } else { Some((hex(v[4]), hex(v[5]))) };
+                if r[1] == "s0" {
+                    assert_ne!(before | stance as u16, after, "{name}: the negative control, a write that keeps the old bits, is seen");
+                }
+                let Ok(s) = Stance::of_bits(stance as u16) else {
+                    assert_eq!(after, (before & 0xFFFC) | stance as u16, "{name} {}: the exe writes bits {stance} as given", r[1]);
+                    continue;
+                };
+                let mut world = World::new();
+                let with_record = !r[1].starts_with("no_record");
+                let e = if with_record { spawn_player(&mut world, Vec3::ZERO) } else { world.spawn((Transform::from_translation(Vec3::ZERO), AnimState::playing(CLIPS.idle))) };
+                world.insert_one(e, HumanState { stance: hero[4], action, ..HumanState::default() }).unwrap();
+                if with_record {
+                    world.get::<&mut RtHuman>(e).unwrap().flags_3c = before;
+                }
+                let mut p = controller(Vec3::ZERO, e);
+                let call = p.post_stance(&mut world, s);
+                assert_eq!(call, want_call, "{name} {}: the setter 0x68CC00", r[1]);
+                let got = world.get::<&RtHuman>(e).map(|rt| rt.flags_3c).unwrap_or(before);
+                assert_eq!(got, after, "{name} {}: RTHuman +0x3C", r[1]);
+                maps += 1;
+            }
+            assert_eq!(maps, 6, "{name}: s0, s2, AimedScan on / off, both RTHuman-less rows");
+            let mut sprints = 0;
+            for r in rows.iter().filter(|r| r[0] == "sprint") {
+                let v: Vec<&str> = r[3].split(',').collect();
+                let after = hex(v[2]) != 0;
+                if v[0] != "-" && Stance::of_bits(hex(v[0]) as u16).is_err() {
+                    assert!(!after, "{name} {}: the exe shuts the gate for bits {}", r[1], v[0]);
+                    // the negative control: a gate testing bit 1 alone would keep bits 1
+                    if hex(v[0]) == 1 {
+                        assert_ne!(hex(v[0]) & 2 == 0, after, "{name}: a bit-1-only gate is seen");
+                    }
+                    continue;
+                }
+                let mut world = World::new();
+                let e = if v[0] == "-" { world.spawn((Transform::from_translation(Vec3::ZERO), AnimState::playing(CLIPS.idle))) } else { spawn_player(&mut world, Vec3::ZERO) };
+                if v[0] != "-" {
+                    world.get::<&mut RtHuman>(e).unwrap().flags_3c = hex(v[0]) as u16;
+                }
+                let mut p = controller(Vec3::ZERO, e);
+                // every other condition of the gate holds: a long move, the sprint stamp past its delay
+                p.move_vec = Vec3::Z;
+                p.clock = 10.0;
+                p.sprint_stamp = 0.0;
+                p.sprint = true;
+                let stance = p.stance(&world).unwrap();
+                p.sprint_gate(Gait::Run, STEP_DT, stance);
+                assert_eq!(p.sprint, after, "{name} {}: the sprint byte +0x15D", r[1]);
+                sprints += 1;
+            }
+            assert_eq!(sprints, 3, "{name}: bits 0, 2 and no record");
+        }
     }
 
     /// Let go after running: two frames' stop, then the skid carries the run speed down to 0 over a
