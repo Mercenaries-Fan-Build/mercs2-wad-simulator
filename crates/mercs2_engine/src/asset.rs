@@ -1009,8 +1009,20 @@ mod tests {
             gm.borrow_mut().set_scene(0x4000_0001, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_AF92, state: 2 });
             gm.borrow_mut().set_scene(0x4000_0002, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
             let mut q = mercs2_core::delete_queue::DeleteQueue::default();
-            let mut reported = std::collections::BTreeSet::new();
-            let host = crate::round_host::EngineRoundHost { guids: &gm, queue: &mut q, templates: Some(&t), deleting: false, stream: None, players: None, reported: &mut reported };
+            let reported = std::cell::RefCell::new(std::collections::BTreeSet::new());
+            let (mut requests, mut fakes, weapons) = (Vec::new(), std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+            let host = crate::round_host::EngineRoundHost {
+                guids: &gm,
+                queue: &mut q,
+                templates: Some(&t),
+                deleting: false,
+                stream: None,
+                players: None,
+                reported: &reported,
+                requests: &mut requests,
+                fakes: &mut fakes,
+                weapons: &weapons,
+            };
             let p = resolve(&host, 0x4000_0001, |g| host.projectile_physics_row(g)).unwrap().expect("the bullet's ProjectilePhysics");
             let f = |v: f32| v.to_bits();
             let words = [
