@@ -3,7 +3,7 @@
 //! emulator ([`p1_density_update_emu.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/population_spawner/gates/p1_density_update_emu.py))
 //! on `20261103_new-game-first-mission-start.dmp` and `20261021_chris-jacobs-mid-mission.dmp`, over 200-frame sweeps
 //! and constructed cases (player modes 0 / 2 / 7 / 8, the flag both ways, `band` and `range` at their bounds and NaN,
-//! a NaN crowd value, vehicles off, a surplus, a deficit past 10, two and three players, the trickle cursor wrapping).
+//! a NaN crowd value, `[0xED27B4]` set (case `vehicles_off`, which drops the people demand), a surplus, a deficit past 10, two and three players, the trickle cursor wrapping).
 //!
 //! The table (`gate_data/p1_density_update.tsv`, numbers only) holds each case's inputs and state before frame 0, every
 //! call the exe made to the placer `FUN_00508D90` (site, list slot, count, flags, float, `xmm4`, the byte, the game LCG at
@@ -93,15 +93,15 @@ fn cases() -> Vec<Case> {
                     inputs: DensityInputs {
                         players: 0,
                         focus: 0,
-                        desired_people: [0; 3],
                         desired_vehicles: [0; 3],
-                        live_people: 0,
+                        desired_people: [0; 3],
                         live_vehicles: 0,
+                        live_people: 0,
                         mode: [0; 3],
                         range: [0.0; 3],
                         band: [0.0; 3],
                         crowd: 0.0,
-                        vehicles_off: 0,
+                        people_off: 0,
                         dt: 0.0,
                     },
                     state: DensityState::default(),
@@ -119,15 +119,16 @@ fn cases() -> Vec<Case> {
                 c.inputs = DensityInputs {
                     players: dec(&f[0]),
                     focus: dec(&f[1]),
-                    desired_people: ints(2),
-                    desired_vehicles: ints(5),
-                    live_people: dec(&f[8]),
-                    live_vehicles: dec(&f[9]),
+                    // the table's columns: [0xED55C8 + 4i], [0xED55B0 + 4i], [0x17610C4], [0x175D8B0]
+                    desired_vehicles: ints(2),
+                    desired_people: ints(5),
+                    live_vehicles: dec(&f[8]),
+                    live_people: dec(&f[9]),
                     mode: ints(10),
                     range: floats(13),
                     band: floats(16),
                     crowd: f32::from_bits(hex(&f[19])),
-                    vehicles_off: dec(&f[20]),
+                    people_off: dec(&f[20]),
                     dt: f32::from_bits(hex(&f[21])),
                 };
                 for (i, w) in words.iter_mut().enumerate() {
@@ -197,12 +198,12 @@ fn density_update_matches_the_exe() {
     assert_eq!(total_calls, 3066, "the table's placer calls");
 }
 
-/// The new-game frame as the exe ran it, its own placer included: two people and two vehicles wanted, none live, the
+/// The new-game frame as the exe ran it, its own placer included: two vehicles and two people wanted, none live, the
 /// flag set (2 < 10, 2 < 5), player mode 6, so `0x509C50` asks five times and the trickle four, all from empty lists.
 #[test]
 fn the_new_game_frame_asks_and_places_nothing() {
     let c = cases().into_iter().find(|c| c.name == "ng_real").expect("case ng_real");
-    assert_eq!((c.inputs.desired_people[0], c.inputs.desired_vehicles[0], c.inputs.live_people, c.inputs.mode[0]), (2, 2, 0, 6));
+    assert_eq!((c.inputs.desired_vehicles[0], c.inputs.desired_people[0], c.inputs.live_vehicles, c.inputs.mode[0]), (2, 2, 0, 6));
     let sites: Vec<u32> = c.calls.iter().map(|k| k.req.site).collect();
     assert_eq!(sites, [0x509DA1, 0x509DC4, 0x509E14, 0x509E61, 0x509EBA, 0x509576, 0x509576, 0x509576, 0x509576]);
     assert!(c.calls.iter().all(|k| k.ret == 0));
