@@ -7487,19 +7487,27 @@ mod tests {
     /// The activation window's drain (`crate::locomotion::apply_human_ops`): an activation makes the
     /// actor and runs the Ai complete; a labelled rider whose vehicle has no links stays pending until
     /// the sweep (`crate::locomotion::retry_pending_agents`) finds the vehicle with its links; a removal
-    /// takes the phantom out and despawns the entity; a body op is refused, and so is a human that reaches its activation
-    /// without its animation controller (idx42).
+    /// takes the phantom out and despawns the entity; a body op is refused, and so is a human whose complete queued its
+    /// HumanAnimationSystem listener without the controller that listener builds (idx42).
     #[test]
     fn the_human_drain_activates_defers_and_removes() {
         use crate::locomotion::{apply_human_ops, retry_pending_agents, Riding, SeatedIn};
         let mut r = Rig::default();
         let mut ai = crate::ai::AiWorld::new();
-        // what every human carries into its activation: its controller and its transform
-        let human = |ecs: &mut mercs2_core::World, guid| {
-            ecs.spawn((crate::spawn::HumanAnimationControllerNEW::spawned(guid, false, None), mercs2_core::Transform::IDENTITY))
-        };
+        let human = |ecs: &mut mercs2_core::World, _guid: u32| ecs.spawn((mercs2_core::Transform::IDENTITY,));
         let (a, b) = (human(&mut r.ecs, 0x4004_B451), human(&mut r.ecs, 0x4004_B452));
-        let op = |entity, guid| crate::game_world::HavokOp::ActivateHuman { entity, guid, physics: mattias(), position: Vec3::ZERO, ai_record: Some(1) };
+        // a soldier's listeners from _HumanPhysics' on: _HumanPhysics, Ai, HumanAnimationSystem
+        let op = |entity, guid| crate::game_world::HavokOp::ActivateHuman {
+            entity,
+            guid,
+            template: 0,
+            physics: mattias(),
+            position: Vec3::ZERO,
+            rotation: mercs2_core::glam::Quat::IDENTITY,
+            ai_record: Some(1),
+            listeners: vec![16, 21, 42],
+            controller: Some(Box::new(crate::spawn::HumanAnimationControllerNEW::spawned(guid, false, None))),
+        };
         let seat = |guid: u32| Ok(if guid == 0x4004_B452 { Some(SeatedIn { vehicle: 5, vehicle_label: true }) } else { None });
         let mut rng = mercs2_core::random::Lcg::game();
         let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None });
@@ -7543,7 +7551,11 @@ mod tests {
         let refused = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![crate::game_world::HavokOp::Remove(9)], &mut |_| Ok(Riding::OnFoot), &seat, &mut aw);
         assert!(refused.unwrap_err().contains("body op reached the human drain"));
         let bare = r.ecs.spawn(());
-        let e = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op(bare, 0x4004_B454)], &mut |_| Ok(Riding::OnFoot), &seat, &mut aw)
+        let mut no_controller = op(bare, 0x4004_B454);
+        if let crate::game_world::HavokOp::ActivateHuman { controller, .. } = &mut no_controller {
+            *controller = None;
+        }
+        let e = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![no_controller], &mut |_| Ok(Riding::OnFoot), &seat, &mut aw)
             .unwrap_err();
         assert!(e.starts_with("idx42 (0x667CB0):"), "{e}");
     }
@@ -7569,8 +7581,19 @@ mod tests {
         let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None });
         let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world };
         let no_seat = |_: u32| Ok(None);
-        let visual = |ecs: &mut mercs2_core::World, guid| ecs.spawn((crate::spawn::HumanAnimationControllerNEW::spawned(guid, false, None), mercs2_core::Transform::IDENTITY));
-        let activate = |entity, guid| HavokOp::ActivateHuman { entity, guid, physics: mattias(), position: Vec3::ZERO, ai_record: None };
+        let visual = |ecs: &mut mercs2_core::World, _guid: u32| ecs.spawn((mercs2_core::Transform::IDENTITY,));
+        // the hero's listeners from _HumanPhysics' on, but EquipmentLink's (the record is made by hand below)
+        let activate = |entity, guid| HavokOp::ActivateHuman {
+            entity,
+            guid,
+            template: 0,
+            physics: mattias(),
+            position: Vec3::ZERO,
+            rotation: mercs2_core::glam::Quat::IDENTITY,
+            ai_record: None,
+            listeners: vec![16, 42],
+            controller: Some(Box::new(crate::spawn::HumanAnimationControllerNEW::spawned(guid, false, None))),
+        };
         let locked = RuntimeInventory { flags: InventoryFlags(InventoryFlags::LOCKED), ..RuntimeInventory::default() };
 
         // The EquipmentLink complete made the record entity before any visual; the visual joins it.
