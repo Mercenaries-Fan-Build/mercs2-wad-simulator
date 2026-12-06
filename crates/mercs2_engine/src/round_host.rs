@@ -5,13 +5,18 @@
 //! or `None`.
 //!
 //! [`GameplaySystems`](crate::gameplay::GameplaySystems) builds one each fixed step from the borrows it holds.
+//!
+//! The engine's [`FireHost`] ([`EngineFireHost`], the fire path's calls outside `mercs2_combat`) lives here too: the
+//! weapons' second host, used by the on-foot mapper's weapon section and the weapon driver's fire ticks.
 
 use std::cell::{Ref, RefCell, RefMut};
+use std::collections::BTreeSet;
 
 use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord};
 use mercs2_core::GuidMap;
 
 use crate::combat::components::WeaponFrame;
+use crate::combat::firing::{FireHost, WeaponRecord};
 use crate::combat::round_spawn::{FakeProjectileRow, FlightNoise, KillHost, KillRecord, RoundHost, SceneHost, SceneObjectRow, SceneRecord};
 use crate::combat::{ControllerVelocity, ProjectilePhysics, WeaponTemplates};
 use crate::game_world::StreamingWorld;
@@ -19,7 +24,8 @@ use crate::game_world::StreamingWorld;
 /// The engine's rounds host for one step.
 pub struct EngineRoundHost<'a> {
     /// The SceneObject rows `0x017C02D8` and RuntimeSceneObject records `0x00DF9C90`, borrowed per call: the delete
-    /// queue's consumer destroys streamed keys through [`Self::stream`], which shares the map.
+    /// queue's consumer destroys streamed keys through [`Self::stream`], which shares the map (the fire host's
+    /// hardpoint lookups borrow the same map between the round spawn's calls).
     pub guids: &'a RefCell<GuidMap>,
     /// The deferred delete queue `0x016E9778`, kept across steps by its owner.
     pub queue: &'a mut DeleteQueue,
@@ -33,6 +39,8 @@ pub struct EngineRoundHost<'a> {
     /// The player roster (the Players container `0x00DF9B90` and relation `0x00DF9BE0`) the delete check reads: the
     /// fixed step's player world; `None` without one, where the check answers an error.
     pub players: Option<&'a mercs2_player::PlayerWorld>,
+    /// The unheld containers the round spawn has reported, by address (one `[unported]` line each).
+    pub reported: &'a mut BTreeSet<u32>,
 }
 
 /// An `Err` for a read or write of `what`, whose exe container the engine does not hold.
@@ -54,6 +62,13 @@ impl EngineRoundHost<'_> {
     fn stream(&self, guid: u32, what: &str) -> Result<RefMut<'_, StreamingWorld>, String> {
         let s = self.stream.ok_or_else(|| unheld(guid, &format!("{what} (no streaming world is attached)")))?;
         s.try_borrow_mut().map_err(|_| format!("0x{guid:08X}: {what}: the streaming world is borrowed"))
+    }
+
+    /// One `[unported]` line for the round spawn reaching `what` at `address` (user rule 2026-12-05).
+    fn report(&mut self, address: u32, template: u32, what: &str) {
+        if self.reported.insert(address) {
+            println!("[unported] FUN_00531850 0x{address:08X}: {what} (template 0x{template:08X}; weapons stream) is not held by the engine: it answers nothing");
+        }
     }
 }
 
@@ -124,14 +139,18 @@ impl SceneHost for EngineRoundHost<'_> {
 }
 
 impl RoundHost for EngineRoundHost<'_> {
-    fn physical_link_row(&self, guid: u32) -> Result<bool, String> {
-        Err(unheld(guid, "the PhysicalLink container 0x00DF6D88"))
+    /// The round spawn's PhysicalLink read (`0x0053185B`): the container `0x00DF6D88` the spawn reads is not held here;
+    /// UNPORTED, answered as no row (the round spawn's own reads, reported by [`Self::spawn`]).
+    fn physical_link_row(&self, _guid: u32) -> Result<bool, String> {
+        Ok(false)
     }
-    fn prop_physics_row(&self, guid: u32) -> Result<bool, String> {
-        Err(unheld(guid, "the _PropPhysics container 0x017BC138"))
+    /// The round spawn's `_PropPhysics` read: the container `0x017BC138` is not held here; UNPORTED, no row.
+    fn prop_physics_row(&self, _guid: u32) -> Result<bool, String> {
+        Ok(false)
     }
-    fn model_name_row(&self, guid: u32) -> Result<Option<u32>, String> {
-        Err(unheld(guid, "the ModelName container 0x00DF6C08"))
+    /// The round spawn's ModelName read: the container `0x00DF6C08` is not held here; UNPORTED, no row.
+    fn model_name_row(&self, _guid: u32) -> Result<Option<u32>, String> {
+        Ok(None)
     }
     /// The worldentity's ProjectilePhysics rows (`0x017BCB88`) by key ([`WeaponTemplates::projectile_physics`]).
     fn projectile_physics_row(&self, guid: u32) -> Result<Option<ProjectilePhysics>, String> {
@@ -156,8 +175,17 @@ impl RoundHost for EngineRoundHost<'_> {
     fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String> {
         Ok(self.gm()?.scene(guid).map(|r| SceneObjectRow { template: r.template, state: u16::from(r.state) << 12 }))
     }
+    /// The spawn worker `FUN_006746D0` for a round (`0x00531986`): UNPORTED here (the engine's spawn worker lives on the
+    /// streaming world, which the rounds' host does not reach), reported once with the round spawn's reads of
+    /// PhysicalLink `0x00DF6D88`, `_PropPhysics` `0x017BC138` and ModelName `0x00DF6C08`, which answered no row; it makes
+    /// no round (0), so the spawn answers 0.
     fn spawn(&mut self, template: u32, _xf: &WeaponFrame) -> Result<u32, String> {
-        Err(unheld(template, "the spawn worker FUN_006746D0 for a round"))
+        self.report(
+            0x0053_1986,
+            template,
+            "the spawn worker FUN_006746D0 for a round, and the template's PhysicalLink 0x00DF6D88 / _PropPhysics 0x017BC138 / ModelName 0x00DF6C08 rows (read as none)",
+        );
+        Ok(0)
     }
     fn place(&mut self, guid: u32, _xf: &WeaponFrame) -> Result<(), String> {
         Err(unheld(guid, "a relaunched round's place (FUN_00520ED0 -> FUN_004FD6E0)"))
@@ -325,13 +353,155 @@ impl KillHost for EngineRoundHost<'_> {
     }
 }
 
+/// `[0x00D1475C]`: 1 in the static file and both captures (`Airstrike.SpawnOrdnance` clears it around its spawn; the port
+/// does not port that clear).
+const ORDNANCE_GUARD: u32 = 1;
+/// The RuntimeSceneObject `+0x20` byte the round loop tests for the muzzle effects (`0x0051EB80`): `0x04` for both
+/// captured weapons G3 runs (MM Assault Rifle, NG Carbine). STAND-IN (inventory row 26): the GuidMap does not hold the
+/// byte and its writer is not read; the captures' value is answered for every weapon with a record.
+const RECORD_BYTE_20: u8 = 0x04;
+
+/// The engine's [`FireHost`]: the weapon's records and hardpoints from the GuidMap and the streaming world, the template
+/// rows, snapshots of the ECS rows the fire path tests (taken by the caller before the pass), and the posts, which it
+/// collects for the caller (the weapon event queue `0x01271990` and the camera message ring `0x011C2B68` are the
+/// script host's). The posts no stream has ported are reported once each (user rule 2026-12-05) and do nothing.
+pub struct EngineFireHost<'a> {
+    pub guids: &'a RefCell<GuidMap>,
+    /// The streaming world, whose model instances answer the hardpoints; `None` without one (a lookup is then an error).
+    pub stream: Option<&'a RefCell<crate::game_world::StreamingWorld>>,
+    pub templates: Option<&'a WeaponTemplates>,
+    /// The keys whose PhysicsActor row (`0x017BF888`) holds a human character proxy, the object whose vtable `+0xE0`
+    /// answers 1 (INFERRED from the on-foot mapper's same test on the hero, `0x0069C1C5`).
+    pub actors: &'a BTreeSet<u32>,
+    /// The keys with a CheatInfiniteAmmo row (`0x00DF9B10`).
+    pub infinite: &'a BTreeSet<u32>,
+    /// The weapons whose RuntimeWeaponProjectile `+0x50` has `0x2000` (linked / alternating).
+    pub linked: &'a BTreeSet<u32>,
+    /// `FUN_006CDAC0`: the joined players.
+    pub players: u32,
+    /// The weapon events posted (`FUN_00520DB0`), in order.
+    pub events: &'a mut Vec<[u32; 4]>,
+    /// The camera messages posted (`FUN_004BDC60`), in order.
+    pub camera: &'a mut Vec<[u32; 9]>,
+    /// The addresses already reported.
+    pub reported: &'a RefCell<BTreeSet<u32>>,
+}
+
+impl EngineFireHost<'_> {
+    fn report(&self, address: u32, what: &str) {
+        if self.reported.borrow_mut().insert(address) {
+            println!("[unported] fire path 0x{address:08X}: {what}: it does nothing");
+        }
+    }
+
+    fn hardpoint(&self, key: u32, hash: u32, at: &str) -> Result<Option<[f32; 16]>, String> {
+        let stream = self.stream.ok_or_else(|| format!("{at}: 0x{key:08X}'s hardpoint 0x{hash:08X}: no streaming world holds the model instances"))?;
+        let mut s = stream.try_borrow_mut().map_err(|_| format!("{at}: the streaming world is borrowed during the fire path"))?;
+        s.instance_hardpoint(crate::game_world::HardpointLookup::FindTransforms, key, hash).map_err(|e| format!("{at}: {e}"))
+    }
+}
+
+impl FireHost for EngineFireHost<'_> {
+    /// The weapon's RuntimeSceneObject record ([`GuidMap::runtime_scene`]), its `+0x20` the captures' ([`RECORD_BYTE_20`]).
+    fn weapon_record(&self, weapon: u32) -> Result<Option<WeaponRecord>, String> {
+        let guids = self.guids.try_borrow().map_err(|_| "the fire host: the GuidMap is borrowed mutably".to_string())?;
+        Ok(guids.runtime_scene(weapon).map(|_| WeaponRecord { byte_20: RECORD_BYTE_20 }))
+    }
+    /// `0x00688770` on the weapon's model instance: [`crate::game_world::StreamingWorld::instance_hardpoint`].
+    fn weapon_node(&mut self, weapon: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
+        self.hardpoint(weapon, hash, "FUN_0051A4A0")
+    }
+    fn owner_actor(&mut self, owner: u32) -> Result<bool, String> {
+        Ok(self.actors.contains(&owner))
+    }
+    /// `0x00521350` then `0x00688770`: the owner's model instance's hardpoint (INFERRED: `0x00521350` answers the
+    /// PhysicsActor object's model instance, the owner's own).
+    fn owner_node(&mut self, owner: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
+        self.hardpoint(owner, hash, "FUN_0051A740 0x0051ABDE")
+    }
+    fn ordnance_guard(&self) -> u32 {
+        ORDNANCE_GUARD
+    }
+    fn current_players(&self) -> Result<u32, String> {
+        Ok(self.players)
+    }
+    fn damage_key(&self, template: u32) -> Result<Option<u32>, String> {
+        let t = self.templates.ok_or_else(|| format!("0x{template:08X}: the DamageKey rows: the weapon templates are not loaded"))?;
+        Ok(t.damage_key.get(&template).copied())
+    }
+    fn post_weapon_event(&mut self, record: [u32; 4]) -> Result<(), String> {
+        self.events.push(record);
+        Ok(())
+    }
+    fn post_owner(&mut self, record: [u32; 3]) -> Result<(), String> {
+        self.report(0x0042_3D10, &format!("the 3-word owner post FUN_00423D10 (id 0x{:08X}; its queue's readers not ported, no stream assigned)", record[1]));
+        Ok(())
+    }
+    fn post_fire_stance(&mut self, _record: [u32; 4], _byte: u8) -> Result<(), String> {
+        self.report(0x004F_2280, "the owner's fire-stance post FUN_004F2280 (anim stream)");
+        Ok(())
+    }
+    fn post_aim_wait(&mut self, _record: [u32; 7]) -> Result<(), String> {
+        self.report(0x0052_0C70, "the aim-wait ring FUN_00520C70 (0x0126A528; its reader not ported, anim stream)");
+        Ok(())
+    }
+    fn post_camera(&mut self, record: [u32; 9]) -> Result<(), String> {
+        self.camera.push(record);
+        Ok(())
+    }
+    fn fire_animation(&mut self, _class: u32, _owner: u32) -> Result<(), String> {
+        self.report(0x0058_9560, "the owner's fire animation select FUN_00589560 (anim stream)");
+        Ok(())
+    }
+    fn homing_launched(&mut self, _owner: u32, _weapon: u32, _round: u32) -> Result<(), String> {
+        self.report(0x0052_D120, "HomingLaunched FUN_0052D120 (weapons stream, homing)");
+        Ok(())
+    }
+    /// RuntimeAlternatingFire (`0x017BECA8`): none of the 53 human-held RuntimeWeaponProjectile rows of the five captures
+    /// has a row, and every row (3) is a weapon whose `+0x50` has `0x2000` (PROVEN, `handoff/parity/ws-weapons48/
+    /// census.txt`); the container's builder is not read. A weapon without `0x2000` has no row; one with it reaching
+    /// this read is reported and answered as no row (the unread builder; vehicle / linked guns).
+    fn alternating_fire(&self, weapon: u32) -> Result<Option<[u32; 2]>, String> {
+        if self.linked.contains(&weapon) {
+            self.report(0x0051_E1A7, "CanFire's RuntimeAlternatingFire 0x017BECA8 read of a linked weapon (RWP +0x50 & 0x2000; the container's builder not read; vehicles stream): no row");
+        }
+        Ok(None)
+    }
+    fn infinite_ammo(&self, owner: u32) -> Result<bool, String> {
+        Ok(self.infinite.contains(&owner))
+    }
+    /// WeaponProjectileBase (`0x017BC778`): the weapon's own row, else its SceneObject template's.
+    fn projectile_base(&self, weapon: u32) -> Result<Option<(u16, u16)>, String> {
+        let t = self.templates.ok_or_else(|| format!("0x{weapon:08X}: WeaponProjectileBase: the weapon templates are not loaded"))?;
+        let row = match t.projectile_base.get(&weapon) {
+            Some(r) => Some(r),
+            None => {
+                let template = self.guids.try_borrow().map_err(|_| "the fire host: the GuidMap is borrowed mutably".to_string())?.scene(weapon).map_or(0, |r| r.template);
+                t.projectile_base.get(&template)
+            }
+        };
+        Ok(row.map(|r| (r.clip_size, r.max_ammo_reserve)))
+    }
+}
+
+/// The snapshots [`EngineFireHost`] answers from, taken from the ECS world: the keys whose entity has a human physics
+/// actor, the keys with CheatInfiniteAmmo, and the linked weapons (RWP `+0x50 & 0x2000`).
+pub fn fire_snapshots(world: &mercs2_core::World, guids: &GuidMap) -> (BTreeSet<u32>, BTreeSet<u32>, BTreeSet<u32>) {
+    use crate::combat::components::{RuntimeWeaponProjectile, RWP_LINKED};
+    let keys = |es: Vec<mercs2_core::Entity>| es.into_iter().filter_map(|e| guids.key_of(e)).collect::<BTreeSet<u32>>();
+    let actors = keys(world.query::<(mercs2_core::Entity, &crate::physics::hkp::character::HumanPhysicsActor)>().iter().map(|(e, _)| e).collect());
+    let infinite = keys(world.query::<(mercs2_core::Entity, &crate::combat::CheatInfiniteAmmo)>().iter().map(|(e, _)| e).collect());
+    let linked = keys(world.query::<(mercs2_core::Entity, &RuntimeWeaponProjectile)>().iter().filter(|(_, p)| p.flags & RWP_LINKED != 0).map(|(e, _)| e).collect());
+    (actors, infinite, linked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use mercs2_core::{RuntimeSceneObject, SceneRow};
 
-    fn host<'a>(guids: &'a RefCell<GuidMap>, queue: &'a mut DeleteQueue) -> EngineRoundHost<'a> {
-        EngineRoundHost { guids, queue, templates: None, deleting: false, stream: None, players: None }
+    fn host<'a>(guids: &'a RefCell<GuidMap>, queue: &'a mut DeleteQueue, reported: &'a mut BTreeSet<u32>) -> EngineRoundHost<'a> {
+        EngineRoundHost { guids, queue, templates: None, deleting: false, stream: None, players: None, reported }
     }
 
     /// The scene reads answer from the GuidMap: the SceneObject frame (stored i16s, word 1), the state bits,
@@ -340,9 +510,9 @@ mod tests {
     /// through a record that is not there is an error.
     #[test]
     fn the_scene_reads_answer_from_the_guid_map() {
-        let (gm, mut q) = (RefCell::new(GuidMap::new()), DeleteQueue::default());
+        let (gm, mut q, mut rep) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), BTreeSet::new());
         gm.borrow_mut().set_scene(7, SceneRow { pos: [1.0, 2.0, 3.0], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_0042, state: 2 });
-        let mut h = host(&gm, &mut q);
+        let mut h = host(&gm, &mut q, &mut rep);
         assert_eq!(h.scene_frame(7), Ok(WeaponFrame { pos: [1.0, 2.0, 3.0], stamp: 1, quat: [0.0, 0.0, 0.0, 1.0] }));
         assert_eq!(h.scene_object(7), Ok(Some(SceneObjectRow { template: 0x8000_0042, state: 0x2000 })));
         assert_eq!(h.scene_object(8), Ok(None));
@@ -379,7 +549,7 @@ mod tests {
         use crate::combat::components::{RuntimeProjectile, PF_EVERY_FRAME, PF_LAUNCHED, PF_REGISTERED};
         use crate::combat::projectile::{projectile_pass, FlightState};
         let run = |row: bool| {
-            let (gm, mut q) = (RefCell::new(GuidMap::new()), DeleteQueue::default());
+            let (gm, mut q, mut rep) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), BTreeSet::new());
             if row {
                 gm.borrow_mut().set_scene(0x4000_0001, SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
             }
@@ -408,7 +578,7 @@ mod tests {
             let water = crate::water_sim::WaterWorld::new();
             let matrix = crate::combat::ModifierMatrix::new();
             let templates = WeaponTemplates::default();
-            let mut h = host(&gm, &mut q);
+            let mut h = host(&gm, &mut q, &mut rep);
             h.templates = Some(&templates);
             let got = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state, &mut h);
             let ray = world.get::<&RuntimeProjectile>(e).unwrap().ray;
@@ -428,8 +598,8 @@ mod tests {
     /// named error; template rows wait for the templates.
     #[test]
     fn the_host_queues_and_names_what_it_does_not_hold() {
-        let (gm, mut q) = (RefCell::new(GuidMap::new()), DeleteQueue::default());
-        let mut h = host(&gm, &mut q);
+        let (gm, mut q, mut rep) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), BTreeSet::new());
+        let mut h = host(&gm, &mut q, &mut rep);
         h.queue_delete(0x4000_0001);
         assert_eq!(h.delete_queue().drain(0), Some(DeleteRecord { guid: 0x4000_0001, bytes: [0; 4] }));
         assert_eq!(h.row_added(1, -1), Ok(()));
@@ -449,5 +619,9 @@ mod tests {
         let t = WeaponTemplates::default();
         h.templates = Some(&t);
         assert_eq!(h.projectile_physics_row(1), Ok(None));
+        // the round spawn's unheld reads answer no row and its spawn worker no round; the spawn is reported once
+        assert_eq!((h.physical_link_row(1), h.prop_physics_row(1), h.model_name_row(1)), (Ok(false), Ok(false), Ok(None)));
+        assert_eq!(h.spawn(0x8000_0001, &WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] }), Ok(0));
+        assert!(h.reported.contains(&0x0053_1986));
     }
 }
