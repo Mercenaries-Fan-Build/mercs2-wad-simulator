@@ -422,6 +422,9 @@ pub trait RoundHost: SceneHost {
     fn controller_velocity_row(&self, guid: u32) -> Result<Option<ControllerVelocity>, String>;
     /// `guid`'s own DamageKey row (`0x017BDF38`): the `DamageKeyEnum` value hash.
     fn damage_key_row(&self, guid: u32) -> Result<Option<u32>, String>;
+    /// `guid`'s own ModifierKey row 0 (container `0x00DF8690`, read by `0x00649440` with `ecx` = 0): the
+    /// `ModifierKeyEnum` value hash, the struck object's surface key of a body hit (`0x00631FB0`, `0x00530B6B`).
+    fn modifier_key_row(&self, guid: u32) -> Result<Option<u32>, String>;
     /// `guid`'s SceneObject.
     fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String>;
     /// The spawn worker `FUN_006746D0([0x01176108], template, xf, &key, 0, 0)` (`0x00531986`): the new
@@ -1609,6 +1612,9 @@ mod tests {
         fn damage_key_row(&self, _guid: u32) -> Result<Option<u32>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
+        fn modifier_key_row(&self, _guid: u32) -> Result<Option<u32>, String> {
+            panic!("G22 runs FUN_00531850 only")
+        }
         fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String> {
             Ok(self.scenes.get(&guid).copied())
         }
@@ -2143,6 +2149,9 @@ mod tests {
         fn damage_key_row(&self, _guid: u32) -> Result<Option<u32>, String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
+        fn modifier_key_row(&self, _guid: u32) -> Result<Option<u32>, String> {
+            panic!("G23 runs FUN_00531CC0 only")
+        }
         fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String> {
             if let Some(&template) = self.templates.get(&guid) {
                 return Ok(Some(SceneObjectRow { template, state: 0 }));
@@ -2574,6 +2583,9 @@ mod tests {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn damage_key_row(&self, _guid: u32) -> Result<Option<u32>, String> {
+            panic!("G24 runs the pool tick and the destroy only")
+        }
+        fn modifier_key_row(&self, _guid: u32) -> Result<Option<u32>, String> {
             panic!("G24 runs the pool tick and the destroy only")
         }
         fn scene_object(&self, _guid: u32) -> Result<Option<SceneObjectRow>, String> {
