@@ -300,7 +300,7 @@ const LOOKUP_COLUMNS: [&str; 10] = [
     "MaxTimeScale",
 ];
 /// How many leading columns `FUN_00743CD0` scores (`push 7` to the query `FUN_0067CF20`).
-const LOOKUP_SCORED: usize = 7;
+pub const LOOKUP_SCORED: usize = 7;
 /// The column a candidate must match or leave at the default (`PrimaryEquipmentClass`; the loader
 /// sets table `+0x54 = 3` for the AnimationLookup, `FUN_0067C780`).
 const LOOKUP_FILTER: usize = 3;
@@ -611,10 +611,15 @@ impl AnimSelector {
     ///
     /// `None` when no row survives — retail then plays its placeholder `0x9D886544`.
     pub fn query(&self, handle: u32, key: &LookupKey) -> Option<LookupRow> {
-        let d = self.lookup.defaults();
+        self.query_cells(handle, &self.key_cells(key))
+    }
+
+    /// The seven key cells the key builder `0x743B20` writes for `key` (rule 1 of [`Self::query`]): a copy of the
+    /// defaults row's first seven cells (`0x0055BFE0`) with every set [`LookupKey`] cell written over it; cell 0 (the
+    /// handle) is left as the defaults row holds it, each lookup writes its own.
+    pub fn key_cells(&self, key: &LookupKey) -> [u32; LOOKUP_SCORED] {
         let mut k = [0u32; LOOKUP_SCORED];
-        k.copy_from_slice(&d[..LOOKUP_SCORED]);
-        k[0] = handle;
+        k.copy_from_slice(&self.lookup.defaults()[..LOOKUP_SCORED]);
         for (c, v) in [
             (1, Some(key.gender).filter(|v| *v != 0)),
             (2, Some(key.character).filter(|v| *v != 0)),
@@ -627,6 +632,16 @@ impl AnimSelector {
                 k[c] = v;
             }
         }
+        k
+    }
+
+    /// `0x743CD0`'s query past its key, on key cells as given (the soldier lookup cache passes the cells its rewrite
+    /// `0x740C10` left, `mercs2_anim::soldier::LookupCache::rewrite`): `handle` written into cell 0, then rules 2–5 of
+    /// [`Self::query`], the character check against the given cells.
+    pub fn query_cells(&self, handle: u32, cells: &[u32; LOOKUP_SCORED]) -> Option<LookupRow> {
+        let d = self.lookup.defaults();
+        let mut k = *cells;
+        k[0] = handle;
         let r = pick(&self.lookup, &k, LOOKUP_INDEXING)?;
         if r[COL_CHARACTER] != k[COL_CHARACTER] && r[COL_CHARACTER] != d[COL_CHARACTER] {
             return None;
