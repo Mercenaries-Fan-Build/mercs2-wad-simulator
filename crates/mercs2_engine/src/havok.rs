@@ -5675,9 +5675,10 @@ pub struct HavokGame {
     car_entities: HashMap<Entity, CarEntity>,
     /// The placed cars that could not be built ([`CarUnbuilt`]), by guid, as [`Self::sync_cars`] last found them.
     unbuilt_cars: std::collections::BTreeMap<u32, String>,
-    /// The link events of the queue `0x11CA560` waiting for the pump's link-event arm ([`Self::pump_link_events`]),
-    /// in their order ([`Self::post_seat_events`]).
-    link_events: Vec<LinkEvent>,
+    /// The link-event queue `0x11CA560` with the subscribers the port registers ([`crate::damage_queue::LinkQueueGame`]):
+    /// the seat path posts into it ([`Self::post_seat_events`]); the pump's link-event arm ([`Self::pump_link_events`])
+    /// and the seat pump ([`crate::riding::seat_pump`]) pop their own events; [`step`] drains the logging ones.
+    pub link_queue: crate::damage_queue::LinkQueueGame,
     /// Part of the [`ScriptSeats`] **STAND-IN**: the seats (vehicle, seat code) a rider left, which keep a row of
     /// rider 0 ([`ScriptSeats::with_vacated`]) until a rider takes them again.
     pub vacated_seats: Vec<(u32, String)>,
@@ -5689,22 +5690,7 @@ pub struct HavokGame {
     pub damage_queue: crate::damage_queue::DamageQueueGame,
 }
 
-/// At most this many events wait in the queue `0x11CA560`: its poster `0x4239F0` drops an event posted to a full
-/// queue (`0x423A1F`).
-pub const LINK_EVENT_QUEUE_SLOTS: usize = 100;
-
-/// One 0x24-byte event of the queue `0x11CA560` as the pump's link-event arm and the slot `0x433430` read it: the
-/// kind (`+0x0C`), the object (`+0x10`) and the seat (`+0x18`). The seat is the [`ScriptSeats`] stand-in's
-/// (vehicle, seat code), where retail's kinds 3 and 7 both carry the seat object's guid (the rider's RiderLink owner,
-/// [`HavokGame::post_seat_events`]). The posters' other words (the position
-/// `[0x11766F0..F8]` at `+0x00`, `+0x14`, `+0x1C`, the bytes `+0x20` / `+0x21`) have no reader in the arm.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LinkEvent {
-    pub kind: u32,
-    pub object: u32,
-    pub vehicle: u32,
-    pub seat: String,
-}
+pub use crate::damage_queue::LinkEvent;
 
 impl HavokGame {
     /// The system-group counter, shared with whoever builds bodies for this world.
@@ -6333,8 +6319,9 @@ impl HavokGame {
     }
 
     /// The link events one seat change of the port's seat path posts through `0x4239F0` to the queue `0x11CA560`
-    /// ([`LinkEvent`], at most [`LINK_EVENT_QUEUE_SLOTS`] waiting: the rest dropped, `0x423A1F`), in the order the
-    /// exe posts them. The port seats a rider as the immediate seat `0x539FF0` does
+    /// ([`Self::post_link_event`]), in the order the exe posts them. Each carries the rider in `+0x10` and its seat as
+    /// the [`ScriptSeats`] stand-in's (vehicle, seat code) ([`LinkEvent::stand_in_seat`]; `+0x18` / `+0x1C` 0: the
+    /// port has no seat objects); the posters' other words, which no ported reader reads, are 0. The port seats a rider as the immediate seat `0x539FF0` does
     /// (`crate::game_world::StreamingWorld::seat_change`; DEPARTURE: `Vehicle.Enter`'s `bImmediate` false takes the
     /// animated branch `0x535CC0` → the entrance enter `0x538FE0` in retail, `0x5E81F1`, which is not ported), so:
     /// - a rider that leaves its seat or takes another goes through the leave `0x53C2C0` first, which posts kind 7
@@ -6371,7 +6358,7 @@ impl HavokGame {
         if change.from != change.to {
             if let Some((vehicle, seat)) = &change.from {
                 let vehicle = key(*vehicle)?;
-                self.post_link_event(LinkEvent { kind: 7, object: rider, vehicle, seat: seat.clone() });
+                self.post_link_event(&LinkEvent { kind: 7, object: rider, stand_in_seat: Some((vehicle, seat.clone())), ..LinkEvent::default() });
                 if !self.vacated_seats.iter().any(|(v, s)| *v == vehicle && s == seat) {
                     self.vacated_seats.push((vehicle, seat.clone()));
                 }
@@ -6380,56 +6367,72 @@ impl HavokGame {
         if let Some((vehicle, seat)) = &change.to {
             let vehicle = key(*vehicle)?;
             self.vacated_seats.retain(|(v, s)| !(*v == vehicle && s == seat));
-            self.post_link_event(LinkEvent { kind: 3, object: rider, vehicle, seat: seat.clone() });
+            self.post_link_event(&LinkEvent { kind: 3, object: rider, stand_in_seat: Some((vehicle, seat.clone())), ..LinkEvent::default() });
         }
         Ok(())
     }
 
-    /// `0x4239F0`'s push: the event at the queue's end, dropped when [`LINK_EVENT_QUEUE_SLOTS`] wait (`0x423A1F`).
-    fn post_link_event(&mut self, event: LinkEvent) {
-        if self.link_events.len() < LINK_EVENT_QUEUE_SLOTS {
-            self.link_events.push(event);
-        }
+    /// The poster `0x4239F0`: `event` into the link-event queue `0x11CA560` for every subscriber registered
+    /// ([`crate::damage_queue::LinkQueueGame::post`]); dropped when the queue holds
+    /// [`crate::damage_queue::LINK_CAPACITY`] (`0x423A1F`) or its gate byte is set. Answers whether it went in.
+    pub fn post_link_event(&mut self, event: &LinkEvent) -> bool {
+        self.link_queue.post(event)
     }
 
-    /// The link events waiting in the queue `0x11CA560`, in order.
+    /// The events in the link-event queue `0x11CA560`, in order (each until every subscriber has taken it).
     pub fn link_events(&self) -> &[LinkEvent] {
-        &self.link_events
+        self.link_queue.events()
     }
 
     /// The pump `0x404930`'s link-event arm (`0x4052BA`–`0x405532`, after the pit arm; [`step`] runs the pump at
-    /// both of the frame's places, [`Self::pump_pits`]): each event in order (`0x406540(ecx = 1)`) by its seat's
-    /// vehicle (the seat's `SeatLink` row, index 2 `0xDF81D8`; the stand-in seat names its vehicle), that vehicle's
-    /// owner in the owner map `0x17BF888`, then the owner's slot `+0xE8` (`0x405515`), which every owner class holds
-    /// as `0x433430` ([`Self::link_event`]) with the seat as the frame's seats name it ([`ScriptSeats::seat_of`]).
+    /// both of the frame's places, [`Self::pump_pits`]): its events one pop at a time (`0x406540(ecx = 1)` with its
+    /// handle `[mgr + 0x23F0]`, until a pop answers 0, `0x4052D5` / `0x405532`), each by its seat's vehicle, that
+    /// vehicle's owner in the owner map `0x17BF888`, then the owner's slot `+0xE8` (`0x405515`), which every owner
+    /// class holds as `0x433430` ([`Self::link_event`]) with the seat as the frame's seats name it
+    /// ([`ScriptSeats::seat_of`]).
+    ///
+    /// The seat's vehicle: `+0x18`'s `SeatLink` row (index 2, `0xDF81D8`; `0x4052E0`–`0x40534E`), else 0. An event
+    /// whose seat is the stand-in's ([`LinkEvent::stand_in_seat`]) names its vehicle. An event with `+0x18` 0 (the
+    /// player's use, kind 0, `0x69D24D`) is dropped as retail drops it (PROVEN on all five captures,
+    /// `handoff/parity/ws-vehicles33/seat0_probe.txt`): SeatLink has no row of seat 0, so the vehicle is 0; the owner
+    /// map's flag word `[0x17BF890]` is 8 (bit 3, its hashed arm `0x405369`), whose probe of key 0 ends on an empty
+    /// slot, so the owner is 0 (`0x4053E0`) and the arm takes the next event (`0x4054C3` → `0x405517`, no
+    /// `0x6654B0`).
     ///
     /// Errors, where the port cannot answer as retail would:
-    /// - a vehicle without an owner record in the port: retail's map miss goes to `0x6654B0` (the vehicle's
-    ///   SceneObject `+0x14` template) and the map again, then the next event; the port keeps owners only for
-    ///   what it builds, so its miss is not known to be retail's (main's ruling, 2026-12-05);
+    /// - a non-zero `+0x18` with no stand-in seat: the port holds no `SeatLink` rows;
+    /// - a vehicle without an owner record in the port: retail's hashed arm goes to the next event on a miss, but the
+    ///   port keeps owners only for what it builds, so its miss is not known to be retail's (main's ruling,
+    ///   2026-12-05);
     /// - an owner of class 1 (the human, `+0xE0` = `0x63EF20`): the arm swaps it for its PhysicsActorRagdoll
     ///   record (`0x5857E0(0x17BF928, vehicle)`, byte `+0x130`), which the port does not hold;
     /// - no seats in the frame's inputs, or a seat the frame's seats do not hold.
     pub fn pump_link_events(&mut self) -> Result<(), String> {
-        for e in std::mem::take(&mut self.link_events) {
-            let first = *self.links.owner_links(e.vehicle).first().ok_or_else(|| {
+        use crate::damage_queue::LINK_PHYSICS_PUMP;
+        while let Some(e) = self.link_queue.pop(LINK_PHYSICS_PUMP, 1)?.pop() {
+            let (vehicle, code) = match e.stand_in_seat {
+                Some(s) => s,
+                None if e.seat == 0 => continue,
+                None => return Err(format!("the pump 0x404930: a kind-{} event's seat 0x{:08X} needs its SeatLink row (index 2, 0xDF81D8), which the port does not hold", e.kind, e.seat)),
+            };
+            let first = *self.links.owner_links(vehicle).first().ok_or_else(|| {
                 format!(
-                    "the pump 0x404930: a kind-{} event's seat '{}' is in vehicle 0x{:08X}, which has no owner record in the port (the owner map 0x17BF888 misses; its fallback 0x6654B0 is not answered for an owner the port does not build)",
-                    e.kind, e.seat, e.vehicle
+                    "the pump 0x404930: a kind-{} event's seat '{code}' is in vehicle 0x{vehicle:08X}, which has no owner record in the port (the owner map 0x17BF888 misses; the port does not build every owner retail's map holds)",
+                    e.kind
                 )
             })?;
             let owner = self.links.get_handle(first).expect("an owner's list holds only linked objects").owner;
             if owner.type_id == HUMAN_TYPE {
-                return Err(format!("the pump 0x404930: vehicle 0x{:08X}'s owner is a human (class 1): its PhysicsActorRagdoll swap 0x5857E0(0x17BF928) is not held by the port", e.vehicle));
+                return Err(format!("the pump 0x404930: vehicle 0x{vehicle:08X}'s owner is a human (class 1): its PhysicsActorRagdoll swap 0x5857E0(0x17BF928) is not held by the port"));
             }
             let seat = self
                 .car_inputs
                 .seats
                 .as_ref()
-                .ok_or_else(|| format!("the pump 0x404930: a kind-{} event for 0x{:08X} needs the frame's seats (HavokGame::car_inputs), which the frame has not supplied", e.kind, e.vehicle))?
-                .seat_of(e.vehicle, &e.seat)
-                .ok_or_else(|| format!("the pump 0x404930: vehicle 0x{:08X}'s seat '{}' is not in the frame's seats", e.vehicle, e.seat))?;
-            self.link_event(e.vehicle, e.kind, e.object, seat)?;
+                .ok_or_else(|| format!("the pump 0x404930: a kind-{} event for 0x{vehicle:08X} needs the frame's seats (HavokGame::car_inputs), which the frame has not supplied", e.kind))?
+                .seat_of(vehicle, &code)
+                .ok_or_else(|| format!("the pump 0x404930: vehicle 0x{vehicle:08X}'s seat '{code}' is not in the frame's seats"))?;
+            self.link_event(vehicle, e.kind, e.object, seat)?;
         }
         Ok(())
     }
@@ -6777,7 +6780,8 @@ pub fn substeps(t: f32) -> u32 {
 ///    [`CarActor::apply_action`]) or a boat's, and any other is an error;
 /// 6. the owner updates after the substeps (`0x4039A0` → `0x403BF0`, [`HavokGame::owner_updates`]), then the
 ///    pump's two arms again (`0x4C9C5B`), then the damage queue's subscribers
-///    ([`crate::damage_queue::DamageQueueGame::drain_unported`]: their places in retail's frame are not read);
+///    ([`crate::damage_queue::DamageQueueGame::drain_unported`]: their places in retail's frame are not read), then
+///    the link-event queue's logging subscribers ([`crate::damage_queue::LinkQueueGame::drain_unported`], the same);
 /// 7. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`), and each car entity's
 ///    ([`HavokGame::car_transforms`]).
 ///
@@ -6820,6 +6824,7 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
     game.pump_link_events()?;
     game.pump_owner_messages(world)?;
     game.damage_queue.drain_unported()?;
+    game.link_queue.drain_unported()?;
     mercs2_vehicle::boat_transform_system(ecs, world);
     game.car_transforms(ecs, world);
     Ok(())
@@ -8581,8 +8586,9 @@ mod tests {
     /// `0x53C5A3`); its seat keeps a row of rider 0, and the pump clears `+0x40`; on that row the driver lookup
     /// `0x5362E0` answers no driver and the slot answers false. Taking the seat again drops the row.
     /// Controls: without the vacated row the kind-7 event's seat is not in the frame's seats (an error, `+0x40`
-    /// left set); an event for a vehicle with no owner record is the owner map's named error; the 101st waiting
-    /// event is dropped.
+    /// left set); an event for a vehicle with no owner record is the owner map's named error; with the queue full
+    /// (its other subscribers are not drained here) the next post is dropped. The player's use (kind 0, seat 0) is
+    /// dropped at the pump; a seat word without a stand-in is the named SeatLink error.
     #[test]
     fn the_pump_hands_the_seat_paths_events_to_the_owner() {
         use crate::script_host::SeatChange;
@@ -8599,14 +8605,17 @@ mod tests {
         let sat = vec![(u64::from(HERO), BOAT, "d".to_string())];
         let enter = SeatChange { rider: u64::from(HERO), from: None, to: Some((BOAT, "d".to_string())) };
         let exit = SeatChange { rider: u64::from(HERO), from: Some((BOAT, "d".to_string())), to: None };
+        use crate::damage_queue::LINK_PHYSICS_PUMP;
+        let event = |kind: u32| LinkEvent { kind, object: HERO, stand_in_seat: Some((boat, "d".to_string())), ..LinkEvent::default() };
         r.game.post_seat_events(&enter).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(r.game.link_events(), &[LinkEvent { kind: 3, object: HERO, vehicle: boat, seat: "d".to_string() }], "the seat complete's kind 3");
+        assert_eq!(r.game.link_events(), &[event(3)], "the seat complete's kind 3");
         seats(&mut r, &sat, true);
         r.game.pump_link_events().unwrap_or_else(|e| panic!("{e}"));
-        assert!(r.game.link_events().is_empty(), "the pump takes every event");
+        assert_eq!(r.game.link_queue.waiting(LINK_PHYSICS_PUMP), 0, "the pump takes every event of its own");
+        assert_eq!(r.game.link_events(), &[event(3)], "the event waits for the queue's other subscribers");
         assert_eq!(r.game.links.owner_flag_40(boat), Some(true), "the hero at the boat's driver seat");
         r.game.post_seat_events(&exit).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(r.game.link_events(), &[LinkEvent { kind: 7, object: HERO, vehicle: boat, seat: "d".to_string() }], "the leave's kind 7");
+        assert_eq!(r.game.link_events().last(), Some(&event(7)), "the leave's kind 7");
         assert_eq!(r.game.vacated_seats, vec![(boat, "d".to_string())]);
         seats(&mut r, &[], false);
         let e = r.game.pump_link_events().expect_err("the seat is gone without its vacated row");
@@ -8628,10 +8637,20 @@ mod tests {
         r.game.post_seat_events(&SeatChange { rider: u64::from(HERO), from: None, to: Some((0x000F_0002, "d".to_string())) }).unwrap_or_else(|e| panic!("{e}"));
         let e = r.game.pump_link_events().expect_err("no owner of that vehicle");
         assert!(e.contains("0x17BF888") && e.contains("0x000F0002"), "{e}");
-        for _ in 0..=LINK_EVENT_QUEUE_SLOTS {
+        for _ in 0..=crate::damage_queue::LINK_CAPACITY {
             r.game.post_seat_events(&enter).unwrap_or_else(|e| panic!("{e}"));
         }
-        assert_eq!(r.game.link_events().len(), LINK_EVENT_QUEUE_SLOTS, "the poster drops an event posted to a full queue");
+        assert_eq!(r.game.link_events().len(), crate::damage_queue::LINK_CAPACITY, "the poster drops an event posted to a full queue");
+        assert!(!r.game.post_link_event(&event(3)), "full");
+        // The player's use (kind 0, `+0x18` 0: `0x69D24D`) reaches the pump and is dropped there as retail drops it;
+        // a seat word with no stand-in is the SeatLink rows the port does not hold.
+        let mut r = Rig::default();
+        assert!(r.game.post_link_event(&LinkEvent { kind: 0, object: HERO, target: 0x4004_9FBE, ..LinkEvent::default() }));
+        r.game.pump_link_events().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.game.link_queue.waiting(LINK_PHYSICS_PUMP), 0, "dropped");
+        assert!(r.game.post_link_event(&LinkEvent { kind: 3, object: HERO, seat: 0x4004_9FC6, ..LinkEvent::default() }));
+        let e = r.game.pump_link_events().expect_err("no SeatLink rows");
+        assert!(e.contains("0xDF81D8") && e.contains("0x40049FC6"), "{e}");
     }
 
     /// A struck link's owner calls and the pump's owner-message arm through the game's links
@@ -8718,9 +8737,9 @@ mod tests {
         assert!(quiet(LinkOwner { uncrushable: None, ..link.owner }).expect_err("no Uncrushable answer").contains("0x433820"));
         // A full damage queue drops the newest message (`0x40619F`), as retail.
         r.game.damage_queue.queue.count = crate::damage_queue::CAPACITY as i32;
-        let pending = r.game.damage_queue.queue.pending;
+        let pending = r.game.damage_queue.queue.pending.clone();
         r.game.owner_strike(&link).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!((r.game.damage_queue.queue.count, r.game.damage_queue.queue.pending), (crate::damage_queue::CAPACITY as i32, pending), "dropped");
+        assert_eq!((r.game.damage_queue.queue.count, r.game.damage_queue.queue.pending.clone()), (crate::damage_queue::CAPACITY as i32, pending), "dropped");
     }
 }
 
@@ -14765,7 +14784,7 @@ mod retail {
             let q = &rt.havok_game.damage_queue;
             strikes.push(q.taken[3]);
             assert!(rt.havok_game.owner_messages().is_empty(), "frame {k}: the step's pump took every owner message");
-            assert_eq!((q.queue.count, q.queue.pending), (0, [0; 8]), "frame {k}: the subscribers drained the damage queue");
+            assert_eq!((q.queue.count, q.queue.pending.clone()), (0, vec![0; 8]), "frame {k}: the subscribers drained the damage queue");
             assert!(q.taken.iter().all(|&n| n == q.taken[3]), "frame {k}: each of the five subscribers took every message: {:?}", q.taken);
             for slot in &q.queue.slots[..q.taken[3] - before] {
                 let d = DamageMessage::from_slot(slot);
