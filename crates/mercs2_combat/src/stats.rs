@@ -115,6 +115,31 @@ fn read_class<T: Copy>(
     Ok(out)
 }
 
+/// The first record of `class` each template holds, by template key. A template can hold several records of a
+/// class (`ModifierKey` does: `weapon_fields.tsv`'s `record` column, 0-based in data order); the exe's row
+/// fetch `0x00649440` with `ecx` = 0 takes the row labelled 0, which is record 0, so the later records are not
+/// read here (INFERRED: the label is the record's ordinal, from the captured `(0, key)` pairs).
+fn read_class_first<T: Copy>(
+    we: &WorldEntity,
+    class: &'static str,
+    build: impl Fn(&Fields) -> Result<T, String>,
+) -> Result<BTreeMap<u32, T>, String> {
+    let mut out = BTreeMap::new();
+    for c in we.groups_of(class) {
+        for r in &c.records {
+            let Payload::Fixed(b) = &r.payload else {
+                return Err(format!("{class}: a record of keys {:08X?} is not fixed-size", r.keys));
+            };
+            let f = Fields { class, keys: &r.keys, values: c.schema.read_payload(b), schema: &c.schema };
+            let v = build(&f)?;
+            for &k in &r.keys {
+                out.entry(k).or_insert(v);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// `WeaponProjectileBase` (container `0x017BC778`, stride 0x28; schema writer `FUN_0065CA70`): the
 /// gun's firing record. Offsets are the exe record's.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -358,6 +383,9 @@ pub struct WeaponTemplates {
     pub controller_velocity: BTreeMap<u32, ControllerVelocity>,
     /// `DamageKey.DamageKey`: the `DamageKeyEnum` value hash (the damage matrix column key).
     pub damage_key: BTreeMap<u32, u32>,
+    /// `ModifierKey.ModifierKey`: the `ModifierKeyEnum` value hash of the template (the matrix row key of a body
+    /// hit's surface: the struck object's ModifierKey row, `0x00530B6B` `0x00631FB0`). Car is `pandemic_hash_m2("Car")`.
+    pub modifier_key: BTreeMap<u32, u32>,
 }
 
 impl WeaponTemplates {
@@ -401,6 +429,7 @@ impl WeaponTemplates {
                 })
             })?,
             damage_key: read_class(we, "DamageKey", |f| f.word("DamageKey"))?,
+            modifier_key: read_class_first(we, "ModifierKey", |f| f.word("ModifierKey"))?,
         })
     }
 }
@@ -818,6 +847,11 @@ mod retail {
         let v = t.controller_velocity[&0x8000_AF92];
         assert_eq!((v.velocity, v.max_velocity, v.human_boost), (42.5, 300.0, 8.0));
         assert_eq!(t.damage_key[&0x8000_AF92], pandemic_hash_m2("Bullet"));
+        assert_eq!(pandemic_hash_m2("Car"), 0xCE27_C791, "the Car surface key the exe's 0x00631FB0 returns (ws-weapons55)");
+        assert_eq!(t.modifier_key[&0x8000_6385], pandemic_hash_m2("Car"), "Offroad Motorcycle (AL) (Driver): a car");
+        assert_eq!(t.modifier_key[&0x8000_6E3C], pandemic_hash_m2("Human"), "Allied Soldier: a human (the negative control)");
+        assert_eq!(t.modifier_key[&0x8000_74C2], pandemic_hash_m2("WeakPointTank"), "M1A2 (Full): record 0 (its record 1 is Tank)");
+        assert!(!t.modifier_key.contains_key(&0x4000_0001), "a runtime key has no template row");
         assert_eq!(t.projectile_base.len(), 277, "template keys with a WeaponProjectileBase record");
     }
 
