@@ -177,6 +177,15 @@ pub struct LayerRecord {
 /// **STAND-IN** for that config read (listed in the support inventory).
 pub const RELOAD_SKIPS_CLEAN_LAYERS: bool = true;
 
+/// One `Flags` row (container `0x00DF6D08`, stride 32, `+4` id `-1`, flags 0): a key's component signature, bit `i` the
+/// component whose container id is `i` (bit `i & 63` of the qword `i >> 6`, `0x665610..0x66562D`), which is the
+/// `flgt` index of the class for every id below the `flgt` count (ws-anim6, all five captures). Words little-endian.
+pub type Signature = [u32; 8];
+
+/// `[0xCFB58A]`: a container's insert reports a new row's owner to `FUN_00665590` (`0x649344`, `0x532787`); 1 in the
+/// image and in all five captures (its writers not read).
+pub const SIGNATURE_ON_INSERT: bool = true;
+
 /// A layer operation the streaming executor performs (`Pg.LoadLayer` / `UnloadLayer` / `ReloadLayer`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerOp {
@@ -217,6 +226,9 @@ pub struct GuidMap {
     moved: Vec<u32>,
     /// Every SetTransform the physics listener `0x434EA0` hears, in write order, until drained.
     writes: Vec<TransformWrite>,
+    /// The `Flags` rows `0x00DF6D08` the port holds: the templates' (their worldentity `flgs` records), and the rows
+    /// [`Self::signature_add`] made.
+    signatures: HashMap<u32, Signature>,
 }
 
 impl Default for GuidMap {
@@ -246,7 +258,60 @@ impl GuidMap {
             landing_zones: HashMap::new(),
             moved: Vec::new(),
             writes: Vec::new(),
+            signatures: HashMap::new(),
         }
+    }
+
+    /// Give `key` its `Flags` row with `bits` set: a template's worldentity `flgs` record, the row the archive's
+    /// container load writes for it.
+    pub fn set_signature(&mut self, key: u32, bits: &[u16]) {
+        let mut s: Signature = [0; 8];
+        for &b in bits {
+            s[usize::from(b >> 5)] |= 1 << (b & 31);
+        }
+        self.signatures.insert(key, s);
+    }
+
+    /// `FUN_006496B0` on `0x00DF6D08`: `key`'s own `Flags` row, else (for a key above 0, `0x6496C5`; a template never
+    /// falls back) its SceneObject row's template's (`+0x14`); `None` when neither holds one.
+    ///
+    /// **STAND-IN** for a placed key: the port does not load a layer's own `flgs` rows, so a placed key answers its
+    /// template's row until [`Self::signature_add`] gives it one (listed in the support inventory).
+    pub fn signature(&self, key: u32) -> Option<Signature> {
+        if let Some(s) = self.signatures.get(&key) {
+            return Some(*s);
+        }
+        if (key as i32) <= 0 {
+            return None;
+        }
+        let template = self.scene.get(&key)?.template;
+        self.signatures.get(&template).copied()
+    }
+
+    /// The bits set in `key`'s signature ([`Self::signature`]), ascending; empty without a row.
+    pub fn signature_bits(&self, key: u32) -> Vec<u16> {
+        let Some(s) = self.signature(key) else { return Vec::new() };
+        (0u16..256).filter(|&b| s[usize::from(b >> 5)] & (1 << (b & 31)) != 0).collect()
+    }
+
+    /// `FUN_00665590(key, id)`: a negative id returns at once (`0x6655A1`). Otherwise the row [`Self::signature`]
+    /// answers (a zeroed one when there is none, `0x6655EC`) has the id's bit tested; set already, nothing changes
+    /// (`0x66566D`); else a copy with the bit set becomes `key`'s own row (`FUN_00649180(&0xDF6D08, key, 0, 0, &row)`,
+    /// `0x66563E` / `0x6656B5`; the container's id is `-1`, so that insert reports nothing). An id of 256 or more ORs a
+    /// qword past the 32-byte copy on the stack (`0x665615`): a hard error naming it.
+    pub fn signature_add(&mut self, key: u32, id: i16) -> Result<(), String> {
+        let Ok(bit) = u16::try_from(id) else { return Ok(()) };
+        if bit >= 256 {
+            return Err(format!("0x00665615: FUN_00665590(0x{key:08X}, {id}) ORs a bit past the 32-byte Flags row on the stack"));
+        }
+        let mut s = self.signature(key).unwrap_or([0; 8]);
+        let (w, m) = (usize::from(bit >> 5), 1u32 << (bit & 31));
+        if s[w] & m != 0 {
+            return Ok(());
+        }
+        s[w] |= m;
+        self.signatures.insert(key, s);
+        Ok(())
     }
 
     /// A layer request ([`docs/reverse_engineer/layer_load_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/layer_load_code_map.md) §2–3). Returns false when it is
@@ -653,6 +718,7 @@ impl GuidMap {
             self.nodes.remove(&r.render_object);
         }
         self.moved.retain(|&k| k != key);
+        self.signatures.remove(&key);
         self.runtime_layer.remove(&key);
         self.landing_zones.remove(&key);
         if let Some(hs) = self.names_of.remove(&key) {
@@ -953,6 +1019,42 @@ mod tests {
         let mut gm = GuidMap::new();
         assert_eq!(gm.set_render_object(KEY, 5, || Err("no radius".into())), Err("no radius".into()));
         assert_eq!(gm.runtime_scene(KEY), None);
+    }
+
+    /// `FUN_00665590` on the mid-mission capture's rows (`handoff/parity/ws-vehicles37/ent_*.txt`, `mercs2_probe
+    /// dump-entity`): the seat `0x40049387` (template `0x8000A3E8`, whose `Flags` row lacks RiderLink's id 146) holds
+    /// its template's row with bit 146 added, the bit its rider's RiderLink row gave it; the car `0x40049FBC` (template
+    /// `0x800063D8`) gets SeatLink's 152 from its seats' rows, which its template's row holds already, so the add makes
+    /// no row. Also: a negative id is nothing, a template does not fall back, a removed key loses its row, and an id
+    /// past the row is an error.
+    #[test]
+    fn signature_add_copies_the_answered_row_and_sets_the_bit() {
+        let flags = |bytes: [u8; 32]| -> Signature { std::array::from_fn(|i| u32::from_le_bytes([bytes[4 * i], bytes[4 * i + 1], bytes[4 * i + 2], bytes[4 * i + 3]])) };
+        let bits = |s: Signature| -> Vec<u16> { (0u16..256).filter(|&b| s[usize::from(b >> 5)] & (1 << (b & 31)) != 0).collect() };
+        let seat_template = flags([0, 0, 0, 0, 0, 0, 9, 0, 0, 1, 0x80, 0, 4, 1, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let seat_own = flags([0, 0, 0, 0, 0, 0, 9, 0, 0, 1, 0x80, 0, 4, 1, 0, 0, 0, 0, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let car_template = flags([
+            0, 0x28, 0x2C, 0x20, 0x0A, 0, 0x90, 0x9A, 0x60, 0xC0, 0xC0, 2, 4, 0x81, 0x49, 0x34, 0, 0, 0, 0x81, 2, 0x8A, 0xD0, 1, 0x80, 1, 0, 0, 0, 0, 0, 0,
+        ]);
+        let mut gm = GuidMap::new();
+        gm.set_signature(0x8000_A3E8, &bits(seat_template));
+        gm.set_signature(0x8000_63D8, &bits(car_template));
+        gm.set_scene(0x4004_9387, SceneRow { template: 0x8000_A3E8, ..row(0) });
+        gm.set_scene(0x4004_9FBC, SceneRow { template: 0x8000_63D8, ..row(0) });
+        assert_eq!(gm.signature(0x4004_9387), Some(seat_template), "no own row: the template's");
+        gm.signature_add(0x4004_9387, 0x92).unwrap();
+        assert_eq!(gm.signature(0x4004_9387), Some(seat_own), "the captured seat row");
+        assert_eq!(gm.signature(0x8000_A3E8), Some(seat_template), "the template's row is untouched");
+        gm.signature_add(0x4004_9FBC, 0x98).unwrap();
+        assert!(!gm.signatures.contains_key(&0x4004_9FBC), "a bit the answered row holds makes no row");
+        gm.signature_add(0x4004_9FBC, -1).unwrap();
+        assert!(!gm.signatures.contains_key(&0x4004_9FBC));
+        gm.signature_add(0x8000_0001, 5).unwrap();
+        assert_eq!(gm.signature_bits(0x8000_0001), vec![5], "no row: a zeroed one with the bit");
+        assert_eq!(gm.signature(0x8000_0002), None, "a template never falls back");
+        assert!(gm.signature_add(0x4004_9387, 256).unwrap_err().contains("0x00665615"));
+        gm.remove(0x4004_9387);
+        assert_eq!(gm.signature(0x4004_9387), None);
     }
 
     /// Handles name one instance or node each, never 0, and a removed key drops its record's.
