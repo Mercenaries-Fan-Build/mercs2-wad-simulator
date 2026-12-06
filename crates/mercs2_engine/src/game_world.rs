@@ -5250,6 +5250,18 @@ impl StreamingWorld {
         Ok(taken)
     }
 
+    /// The `SceneObject` row's byte `+0x1A` as the ambient driver's head reads it (`0x5033CE`, `test byte [eax+0x1A], 4`):
+    /// `None` for a key with no row; else bit 2, the non-static flag `0x673070` writes (`(arg4 & 1) << 2`, `0x6730A4`),
+    /// from the catalog's static flag; the byte's other bits are not modelled (the head tests only bit 2). An error for
+    /// a row with no catalog entry.
+    pub fn scene_static_byte(&self, key: u32) -> Result<Option<u8>, String> {
+        if self.guids.borrow().scene(key).is_none() {
+            return Ok(None);
+        }
+        let o = self.catalog.get(key).ok_or_else(|| format!("0x5033CE: 0x{key:08X} has a SceneObject row and no catalog entry"))?;
+        Ok(Some(if o.is_static { 0 } else { 4 }))
+    }
+
     /// The region pool and the `LineRegion` view the junction build `0x4DE3C0` reads (the route fill's `0x4DEC10`).
     pub fn regions_and_lines(&self) -> (&crate::population::RegionPool, LineRegionView<'_>) {
         (&self.regions, LineRegionView { records: &self.line_records, assets: &self.line_assets })
