@@ -594,7 +594,7 @@ impl HumanAnimationControllerNEW {
             if snap.refs() == 0 || snap.outputs == 0 {
                 return Err(format!("0x736950: human 0x{:08X}'s pose snapshot drops a reference at word 0x{:04X}, {} outputs", self.guid, snap.word_08, snap.outputs));
             }
-            snap.word_08 = (snap.word_08 & 0xFFF8) - 8 | (snap.word_08 & 7);
+            snap.word_08 = ((snap.word_08 & 0xFFF8) - 8) | (snap.word_08 & 7);
             snap.outputs -= 1;
             if snap.refs() == 0 && snap.word_08 & 4 == 0 {
                 self.snapshot = None;
@@ -1090,25 +1090,26 @@ mod tests {
         };
         let mut flags = 0xFFFF_u16;
 
-        let mut soldier = HumanAnimationControllerNEW::spawned(0x4004_08AA, false, None);
-        let mut reads = DispatchReads { speeds: Some(speeds), orientation: Some(q), rng: &mut rng, soldier: &mut build };
-        soldier.activate(DEFAULT_STANCE, &mut reads, &mut flags).unwrap();
-        assert_eq!(flags, 0x7EFF, "0x689BAF clears bits 8 and 15");
-        assert!(matches!(&soldier.node, Some(StanceNode::Soldier(p)) if p.wrapper == 0), "the pool's free-list head");
-        let t = &soldier.top.slots()[soldier.track.unwrap()];
-        assert_eq!((t.progress, t.rate, t.eased, t.weight, t.flags), (0.0, 5.0, 0.0, 1.0, 0x28));
-        assert_eq!(reads.rng.state, 7, "the dispatch draws nothing itself");
+        {
+            let mut soldier = HumanAnimationControllerNEW::spawned(0x4004_08AA, false, None);
+            let mut reads = DispatchReads { speeds: Some(speeds), orientation: Some(q), rng: &mut rng, soldier: &mut build };
+            soldier.activate(DEFAULT_STANCE, &mut reads, &mut flags).unwrap();
+            assert_eq!(flags, 0x7EFF, "0x689BAF clears bits 8 and 15");
+            assert!(matches!(&soldier.node, Some(StanceNode::Soldier(p)) if p.wrapper == 0), "the pool's free-list head");
+            let t = &soldier.top.slots()[soldier.track.unwrap()];
+            assert_eq!((t.progress, t.rate, t.eased, t.weight, t.flags), (0.0, 5.0, 0.0, 1.0, 0x28));
+            assert_eq!(reads.rng.state, 7, "the dispatch draws nothing itself");
 
-        let mut rider = HumanAnimationControllerNEW::spawned(0x4004_B452, true, None);
-        rider.activate(STANCE_IN_VEHICLE, &mut reads, &mut flags).unwrap();
-        assert!(rider.node.is_none() && rider.track.is_none() && rider.top.active().is_empty());
-        assert_eq!(reads.rng.state, 7);
+            let mut rider = HumanAnimationControllerNEW::spawned(0x4004_B452, true, None);
+            rider.activate(STANCE_IN_VEHICLE, &mut reads, &mut flags).unwrap();
+            assert!(rider.node.is_none() && rider.track.is_none() && rider.top.active().is_empty());
+            assert_eq!(reads.rng.state, 7);
 
-        let e = soldier.activate(0x614D_B965, &mut reads, &mut flags).unwrap_err();
-        assert!(e.starts_with("0x00689CE5:"), "{e}");
-        let e = HumanAnimationControllerNEW::spawned(1, true, None).activate(DEFAULT_STANCE, &mut reads, &mut flags).unwrap_err();
-        assert!(e.contains("without its civ node's reads"), "{e}");
-        drop(reads);
+            let e = soldier.activate(0x614D_B965, &mut reads, &mut flags).unwrap_err();
+            assert!(e.starts_with("0x00689CE5:"), "{e}");
+            let e = HumanAnimationControllerNEW::spawned(1, true, None).activate(DEFAULT_STANCE, &mut reads, &mut flags).unwrap_err();
+            assert!(e.contains("without its civ node's reads"), "{e}");
+        }
         assert_eq!(built, 1, "only the Upright soldier's dispatch builds a soldier node");
     }
 
@@ -1134,10 +1135,11 @@ mod tests {
         use mercs2_core::random::Lcg;
         let mut rng = Lcg::new(7);
         let fetch = std::cell::RefCell::new(&mut *pool);
-        let mut build = |_: &mut Lcg, _: &mut u16| fetch.borrow_mut().fetch();
-        let mut reads = DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build };
-        let out = c.update(dt, frame, rt, &mut reads).unwrap();
-        drop(reads);
+        let out = {
+            let mut build = |_: &mut Lcg, _: &mut u16| fetch.borrow_mut().fetch();
+            let mut reads = DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build };
+            c.update(dt, frame, rt, &mut reads).unwrap()
+        };
         let released: Vec<u32> = out.released.iter().map(|p| p.wrapper).collect();
         for p in out.released {
             fetch.borrow_mut().release(p).unwrap();
