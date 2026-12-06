@@ -5478,9 +5478,8 @@ pub const LINK_EVENT_QUEUE_SLOTS: usize = 100;
 
 /// One 0x24-byte event of the queue `0x11CA560` as the pump's link-event arm and the slot `0x433430` read it: the
 /// kind (`+0x0C`), the object (`+0x10`) and the seat (`+0x18`). The seat is the [`ScriptSeats`] stand-in's
-/// (vehicle, seat code). Retail's kind 7 carries the seat object's guid there (the rider's RiderLink owner), but the
-/// seat complete's kind 3 carries the rider's RuntimePhysicalLink owner, which is the vehicle itself: see
-/// [`HavokGame::post_seat_events`] for what retail's pump then does with it. The posters' other words (the position
+/// (vehicle, seat code), where retail's kinds 3 and 7 both carry the seat object's guid (the rider's RiderLink owner,
+/// [`HavokGame::post_seat_events`]). The posters' other words (the position
 /// `[0x11766F0..F8]` at `+0x00`, `+0x14`, `+0x1C`, the bytes `+0x20` / `+0x21`) have no reader in the arm.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkEvent {
@@ -6110,14 +6109,17 @@ impl HavokGame {
     /// The link events one seat change of the port's seat path posts through `0x4239F0` to the queue `0x11CA560`
     /// ([`LinkEvent`], at most [`LINK_EVENT_QUEUE_SLOTS`] waiting: the rest dropped, `0x423A1F`), in the order the
     /// exe posts them. The port seats a rider as the immediate seat `0x539FF0` does
-    /// (`crate::game_world::StreamingWorld::seat_change`), so:
+    /// (`crate::game_world::StreamingWorld::seat_change`; DEPARTURE: `Vehicle.Enter`'s `bImmediate` false takes the
+    /// animated branch `0x535CC0` → the entrance enter `0x538FE0` in retail, `0x5E81F1`, which is not ported), so:
     /// - a rider that leaves its seat or takes another goes through the leave `0x53C2C0` first, which posts kind 7
     ///   at `0x53C5A3` with the rider (`+0x10`) and its seat (`+0x18`, `+0x1C`): the post is skipped only when the
     ///   byte `[[0x1175CDC] + 0x62]` is set (stored `0x53C3F9`, tested `0x53C56C`), which is 0 in all five captures
     ///   (`handoff/parity/ws-vehicles28/leave_flag.txt`). The seat it left keeps a row of rider 0
     ///   ([`Self::vacated_seats`]);
     /// - a rider seated goes through the seat complete `0x53A460`, which posts kind 3 at `0x53A703` with the rider
-    ///   and, as `+0x18`, `[esp+0x10]`, the rider's RuntimePhysicalLink owner, unless `0x53A2E0(eax = rider)` answers
+    ///   and, as `+0x18`, `[esp+0x10]` (`0x53A6DD` → `0x53A713`): the rider's RiderLink owner, the seat (stored
+    ///   `0x53A565` / `0x53A580`; `[esp+0xC]` is the RuntimePhysicalLink owner, and the slots do not drift:
+    ///   `0x648D80` is `ret 4`, `0x649180` `ret 0x14`). The post is skipped when `0x53A2E0(eax = rider)` answers
     ///   non-zero (`0x53A6C0`–`0x53A6C7`). That guard (SecuROM slot `[0x245E484]` = `0x32E0000` in all five
     ///   captures, `slot53a2e0.txt`, `d32e0000_parts.txt`) reads the rider's RiderLink row (`0x648D80` on `0xDF8458`)
     ///   and its record's `+8`, the entrance, in EntranceParameters (`0x5857E0` on `0x17BD858`): no record answers
@@ -6125,13 +6127,11 @@ impl HavokGame {
     ///   EntranceParameters has no record of key 0 (`handoff/parity/ws-weapons37/explore_ep_*.txt`), so for every
     ///   seat the port makes the guard answers 0 and the event is posted.
     ///
-    /// **Contradicted by the new-game capture (open question for main):** there the hero's RuntimePhysicalLink owner is
-    /// the boat `0x000B378F` itself, which has no SeatLink row; the pump's own probe (`0x4052E0`–`0x40534E`) then
-    /// gives `ebx` 0, the owner map misses and `0x6654B0(0)` answers 0, so retail's pump drops the seat complete's
-    /// kind 3 (`0x405475` → `0x405517`). The kind 7's seat, the RiderLink owner `0x400052AB`, finds the boat's owner
-    /// (`handoff/parity/ws-vehicles28/kind3_seat.txt`). This port posts kind 3 with the seat's (vehicle, seat code),
-    /// which the pump delivers, so here the event retail drops sets the owner's `+0x40`. Who sets the captures'
-    /// `+0x40` = 1 in retail is not read.
+    /// This kind 3 is what sets a player-driven vehicle owner's `+0x40` in retail (PROVEN on both captures,
+    /// `handoff/parity/ws-vehicles29/kind3_post.py` → `kind3_post_{NG,MM}.txt`, the exe's own code): the guard answers
+    /// 0 for the new-game hero `0x40004E98` and the mid-mission hero `0x40005398`; their seats `0x400052AB` /
+    /// `0x40049FC6` give the boat `0x000B378F` / the car `0x40049FBC` through the pump's SeatLink probe and then the
+    /// owner; `0x433430` on that event writes `+0x40` = 1 from either start, the captures' value.
     ///
     /// Not posted by the port: kind 7 at `0x67520E` (seat 0, one per object of a list its function collects first,
     /// `0x6751E0`–`0x67523E`; that function is not read and the port has no caller of it)
@@ -8220,9 +8220,9 @@ mod tests {
 
     /// The pump's link-event arm over the seat path's posts ([`HavokGame::post_seat_events`],
     /// [`HavokGame::pump_link_events`]): the hero seated at a boat-class owner's `"d"` seat posts kind 3 (the seat
-    /// complete `0x53A703`), which the pump hands that owner's `0x433430`: `+0x40` set. This is the port's route, which
-    /// the new-game capture contradicts: retail's pump drops that kind 3 ([`HavokGame::post_seat_events`]), and what
-    /// writes the opening boat's `+0x40` = 1 there is not read. The hero's exit posts kind 7 (the leave
+    /// complete `0x53A703`, whose `+0x18` is the seat), which the pump hands that owner's `0x433430`: `+0x40` set, as
+    /// retail sets the opening boat's on the new-game capture (`handoff/parity/ws-vehicles29/kind3_post_NG.txt`,
+    /// [`HavokGame::post_seat_events`]). The hero's exit posts kind 7 (the leave
     /// `0x53C5A3`); its seat keeps a row of rider 0, and the pump clears `+0x40`; on that row the driver lookup
     /// `0x5362E0` answers no driver and the slot answers false. Taking the seat again drops the row.
     /// Controls: without the vacated row the kind-7 event's seat is not in the frame's seats (an error, `+0x40`
