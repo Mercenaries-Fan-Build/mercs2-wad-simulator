@@ -65,9 +65,10 @@ w.trigger_down = true;
 world.spawn((w,));
 
 // What the tick reads from the rest of the game: the Havok world's gravity, the hibernation viewers,
-// the RuntimePhysicalLink relation, and the waterline the rounds' water test reads.
+// the RuntimePhysicalLink relation, the PhysicsActor rows the rays' ignore lists keep attached objects by,
+// and the waterline the rounds' water test reads.
 let links = mercs2_core::RuntimePhysicalLinks::new();
-let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links };
+let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links, actors: &mercs2_combat::NoPhysicsActorRows };
 let water = mercs2_water::WaterWorld::new();
 let mut sys = WeaponSystem::default();
 for _ in 0..600 {
