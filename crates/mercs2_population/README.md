@@ -43,7 +43,10 @@ then the roads reached through the junctions at each end, breadth first through 
 0x80 entries, ordered by where each starts. It reads the junctions' `RtRoadIntersection` rows through the
 `Junctions` trait (`JunctionRows` over `RoadIntersections`); a junction the container lacks is built
 (`regions::build_intersection`, the exe's `0x4DE3C0`) and inserted (`RoadIntersections::insert`,
-`0x64A600` with its grow), gate P11. Its callers in `FUN_00503020` and `FUN_005049B0` are not ported, so
+`0x64A600` with its grow), gate P11. `RoadIntersections` is `ComponentMap<RoadArms>`: the component map
+that the `RtPopMembership` map `0x17BFA80` shares, with its remove (`ComponentMap::remove`, `0x64A0D0` =
+`0x621C40`: the slot emptied, then the run after it placed again), gate P15
+(`tests/component_map_gate.rs`) on both captures' maps. Its callers in `FUN_00503020` and `FUN_005049B0` are not ported, so
 `PopulationWorld::tick` does not call `density_update` yet. The road `FUN_00503020` fills list `p` from is
 the active road nearest player `p`: `RoadTable::nearest` (`0x4DF0C0`, each road's entry box grown by the
 radius, its lookup and lane types) with `PathSpline::nearest` (`0x461540`, the nearest of the path's points
