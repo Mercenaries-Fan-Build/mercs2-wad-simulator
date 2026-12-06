@@ -174,7 +174,7 @@ fn road_region_tail_matches_the_exe() {
                         keys: vec![NO_KEY; n],
                         multiplier: hex(&f[3]),
                         flags: hex(&f[4]),
-                        arms: vec![RoadArms::default(); n],
+                        rows: vec![RoadArms::default(); n],
                         ..RoadIntersections::new()
                     };
                 }
@@ -182,7 +182,7 @@ fn road_region_tail_matches_the_exe() {
                     let s: usize = dec(&f[2]);
                     c.roads.keys[s] = hex(&f[3]);
                     let w = |j: usize| hex(&f[4 + j]);
-                    c.roads.arms[s] = RoadArms {
+                    c.roads.rows[s] = RoadArms {
                         points: std::array::from_fn(|a| std::array::from_fn(|x| f32::from_bits(w(3 * a + x)))),
                         enabled: std::array::from_fn(|a| w(18 + a)),
                         regions: std::array::from_fn(|a| w(24 + a)),
@@ -221,7 +221,7 @@ fn road_region_tail_matches_the_exe() {
                 i += 1;
             }
             let n = c.name.clone();
-            let before: Vec<[u32; 6]> = c.roads.arms.iter().map(|a| a.regions).collect();
+            let before: Vec<[u32; 6]> = c.roads.rows.iter().map(|a| a.regions).collect();
             let queue_before = c.queue.clone();
             let mut dp = [0i32; 3];
             let mut dv = [0i32; 3];
@@ -236,7 +236,7 @@ fn road_region_tail_matches_the_exe() {
             if changed && live > mercs2_population::ROAD_QUEUE {
                 overflowed = true;
             }
-            for (s, a) in c.roads.arms.iter().enumerate() {
+            for (s, a) in c.roads.rows.iter().enumerate() {
                 let want = ex.arms.iter().find(|e| e.0 == s).map(|e| e.1).unwrap_or(before[s]);
                 assert_eq!(a.regions, want, "{n} step {k}: key slot {s} +0x94..+0xAB");
             }
@@ -272,15 +272,15 @@ fn a_missing_key_without_bit_3_is_an_error() {
         keys: vec![NO_KEY; 4],
         multiplier: 0x9E37_79B9,
         flags: 0x10,
-        arms: vec![RoadArms::default(); 4],
+        rows: vec![RoadArms::default(); 4],
         ..RoadIntersections::new()
     };
     let k = (0u32..).find(|k| 0x9E37_79B9u32.wrapping_mul(*k) % 4 == 2).expect("a key");
     roads.keys[2] = k;
-    roads.arms[2].enabled[0] = 1;
+    roads.rows[2].enabled[0] = 1;
     let mut q = vec![k];
     assert_eq!(road_region_tail(false, &mut q, &mut roads, &pool, &world), Ok(vec![2]));
-    assert_eq!(roads.arms[2].regions[0], NO_KEY);
+    assert_eq!(roads.rows[2].regions[0], NO_KEY);
     let mut q = vec![0x1234_5678];
     let e = road_region_tail(false, &mut q, &mut roads, &pool, &world).expect_err("bit 3 clear, key missing");
     assert!(e.contains("0x2460EBF"), "{e}");
