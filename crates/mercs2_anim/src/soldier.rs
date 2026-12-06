@@ -355,19 +355,6 @@ impl LookupCache {
     }
 }
 
-/// `0x743CD0` for one handle as the cache fill calls it: the row the query keeps (`None` when none survives, or when the
-/// winner's `CharacterName` is neither the key's nor the default) answers the "no clip" lookup with no draw (`0x743D08`,
-/// `0x743D1E`); a row draws twice from the game LCG and picks one of its clips (`0x743D25..0x743D70`). A row with an empty
-/// list is an error: the exe divides by its zero count (`div edi` at `0x743D53`).
-pub fn row_lookup(row: Option<&LookupRow>, rng: &mut Lcg) -> Result<ClipLookup, String> {
-    let Some(row) = row else { return Ok(ClipLookup::NONE) };
-    if row.clips.is_empty() {
-        return Err(format!("0x743D53: AnimationLookup row of handle 0x{:08X} lists no clip; the exe divides by its zero count", row.handle));
-    }
-    let (clip, min, max) = crate::graph::pick_row_clip(row, rng.next_draw());
-    Ok(ClipLookup { clip, min, max })
-}
-
 /// What Init `0x73B550` reads of the world.
 #[derive(Clone, Debug)]
 pub struct SoldierInit<'a> {
@@ -522,7 +509,7 @@ impl LandMovement {
     ///    `+0x15F0` = 0; the guid; `+0x15F1` = `is_player`;
     /// 2. the lookups: [`LookupCache::fetch`] under the rewritten key's [`LookupCache::record_key`], a miss filled by
     ///    `query` (the AnimationLookup row a handle's query keeps under the rewritten key, `0x743CD0` past its key) in
-    ///    [`LOOKUP_ORDER`], drawing from `rng` ([`row_lookup`]);
+    ///    [`LOOKUP_ORDER`], drawing from `rng` ([`crate::graph::row_lookup`]);
     /// 3. the 39 [`BINDINGS`] (`0x744050`); `+0x15F2` = every one bound a clip other than the "no clip" one;
     /// 4. the masks of MoveAim's tracks 0, 2, 3 ([`MASK_D09420`], [`MASK_D09600`]); Hand Fixup's Init with the byte 0 when
     ///    the class is bare or [`CLASS_D48C7D34`], else `0x24`; the root fixup's and Foot Placement's Inits;
@@ -558,7 +545,7 @@ impl LandMovement {
             let mut out = [ClipLookup::NONE; 29];
             for (slot, &word) in LOOKUP_ORDER.iter().enumerate() {
                 let handle = input.handles[word];
-                out[slot] = row_lookup(query(handle, &key).as_ref(), rng)?;
+                out[slot] = crate::graph::row_lookup(query(handle, &key).as_ref(), rng)?;
             }
             Ok(out)
         })?;
