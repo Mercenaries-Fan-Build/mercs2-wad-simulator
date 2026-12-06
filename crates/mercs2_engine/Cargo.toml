@@ -172,6 +172,10 @@ name = "civ_build_retail"
 required-features = ["retail"]
 
 [[test]]
+name = "civ_palette_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "vehicle_mode_retail"
 required-features = ["retail"]
 
