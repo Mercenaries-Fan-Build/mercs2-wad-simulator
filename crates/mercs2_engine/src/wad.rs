@@ -681,6 +681,49 @@ pub fn extract_container_typed(
     Err(format!("chunk type 0x{chunk_type:08X} name 0x{name_hash:08X} not found in blocks {blocks:?}"))
 }
 
+/// [`extract_container_typed`] for every name of `names` at once: one pass over the ASET rows and each block
+/// decompressed once. A name the archive does not carry, or whose blocks hold no chunk of that type, is absent from
+/// the answer.
+pub fn extract_containers_typed(
+    wad: &mut Wad,
+    names: &std::collections::HashSet<u32>,
+    chunk_type: u32,
+) -> Result<std::collections::HashMap<u32, Vec<u8>>, String> {
+    use std::collections::HashMap;
+    let mut order: HashMap<u32, Vec<u16>> = HashMap::new();
+    for primary in [true, false] {
+        for e in wad.archive.aset.iter().filter(|e| e.is_primary() == primary && names.contains(&e.asset_hash)) {
+            let blocks = order.entry(e.asset_hash).or_default();
+            if !blocks.contains(&e.block_index()) {
+                blocks.push(e.block_index());
+            }
+        }
+    }
+    let mut blocks: Vec<u16> = order.values().flatten().copied().collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    let mut chunks: HashMap<(u16, u32), Vec<u8>> = HashMap::new();
+    for block in blocks {
+        let dec = cached_block(wad, block)?;
+        let (count, entries) = mercs2_formats::ucfx::parse_block_entry_table(&dec);
+        let mut pos = 4 + count as usize * 16;
+        for e in &entries {
+            let end = pos + e.chunk_size as usize;
+            if e.type_hash == chunk_type && names.contains(&e.name_hash) && end <= dec.len() {
+                chunks.entry((block, e.name_hash)).or_insert_with(|| dec[pos..end].to_vec());
+            }
+            pos = end;
+        }
+    }
+    let mut out = HashMap::new();
+    for (name, blocks) in order {
+        if let Some(c) = blocks.iter().find_map(|&b| chunks.remove(&(b, name))) {
+            out.insert(name, c);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(all(test, feature = "retail"))]
 mod typed_retail_tests {
     /// `italian` in the retail `Italian.wad` is a music state map and a script (block 24) and the
