@@ -90,27 +90,48 @@ impl WeaponStatsStandIn {
 /// captures, so `FUN_005857E0` answers the key's own row only. Every builder writes `+0x00` and `+0x0C` the
 /// vector `[0x011766F0]` (0, 0, 0 in the new-game capture), `+0x18..+0x20` 0 and the `+0x24` word; each leaves
 /// stack residue in some bytes (catalog 68: run from the bytes under two stack fills, notes
-/// `weapons_damage/gates/run_weapon_owner.py`), which the port takes as 0. `+0x28` (WeaponThrown: the float
-/// `[0x00DFDB5C]`, -1.0; WeaponProjectileBase: 0) and `+0x2C` are not held, as no ported code reads them. The
-/// fields held:
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `weapons_damage/gates/run_weapon_owner.py`), which the port takes as 0. The fields held (the fire path's,
+/// [`crate::firing::fire_tick`], from `+0x00` to `+0x32`):
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RuntimeWeapon {
+    /// `+0x00`: the aim target, the vector `[0x011766F0]` from every builder; the aim-target write
+    /// `FUN_0051FE70` sets it with `+0x26` bit `0x20`.
+    pub aim_target: [f32; 3],
+    /// `+0x0C`: the aim direction, `[0x011766F0]` from every builder; the fire tick writes it
+    /// (`0x0051AAA4`).
+    pub aim_dir: [f32; 3],
     /// `+0x18`: the owner character's key, written by `FUN_0051FEE0` (`0x0051FF52`; the chain's `0x005201F3`);
     /// 0 from the builders.
     pub owner: u32,
     /// `+0x1C`: the owner's player, the Players relation's owner of the character (`FUN_0051FEE0`,
     /// `0x0051FF55`); 0 from the builders.
     pub player: u32,
-    /// `+0x24` (word): the reserve rounds the HUD ammo checker `FUN_005EE1E0` reads; 1 from WeaponTrigger's
+    /// `+0x20`: the key of the last round the round loop spawned (`0x0051EA16`); 0 from every builder
+    /// and after a trigger release (`0x0051E130`).
+    pub last_round: u32,
+    /// `+0x24` (word): the reserve magazines the HUD ammo checker `FUN_005EE1E0` reads; 1 from WeaponTrigger's
     /// builder (`0x00667167`), 0 from the other two (`0x00666F91`, `0x00671D39`).
     pub reserve: u16,
     /// `+0x26`: WeaponTrigger `(stale & 0xC2) | 2` (`0x006670F6` / `0x00667163`); WeaponThrown `(stale & 0xC1) | 1`
     /// (`0x00666F17` / `0x00666F87`); WeaponProjectileBase `(stale & 0xC0) | (SpecialCaseType & 3) << 2`
     /// (`FUN_00671CB0`, `0x00671D08..0x00671D29`). The stale bits are taken as 0. `0x527DEC` clears bit 4.
+    /// Bits 0–1 the type (0 gun, 1 thrown, 2 trigger), 2–3 the special case, `0x10` the trigger held,
+    /// `0x20` the aim target changed.
     pub flags: u8,
+    /// `+0x28`: a gun's linked (parent) weapon key; WeaponProjectileBase's builder writes 0 (`0x00671D26`),
+    /// WeaponThrown's the float `[0x00DFDB5C]` (-1.0, `0x00666F8B`) as its bits, WeaponTrigger's builder
+    /// leaves stack residue (taken as 0).
+    pub parent: u32,
+    /// `+0x2C`: a gun's fire delay, seconds; WeaponProjectileBase's builder writes 0.0 (`0x00671D2C`), the
+    /// other two leave stack residue (taken as 0; WeaponThrown clears the low two bits, `0x00666F33`).
+    pub fire_delay: f32,
     /// `+0x30` (word): the clip rounds the HUD ammo checker reads; WeaponProjectileBase's `iClipSize` (`+0x1C`,
     /// `0x00671D3D`); never written by the other two builders (stack residue, taken as 0).
     pub clip: u16,
+    /// `+0x32`: `0x01` reloading, `0x02` waiting for aim, `0x04` trigger pressed this frame, `0x08` fire-single
+    /// latch, `0x10` needs reload, `0x20` magazine dropped. WeaponProjectileBase's builder keeps only the stale
+    /// bits 6–7 (`and 0xC0`, `0x00671D35`), the other two write nothing (taken as 0).
+    pub state: u8,
 }
 
 /// A frame as the fire path passes it (`FUN_0051A4A0` writes one, `FUN_0051E2B0` reads and writes
