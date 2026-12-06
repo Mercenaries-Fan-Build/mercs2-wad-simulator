@@ -412,6 +412,7 @@ impl SoldierPool {
         for wrapper in 0..Self::WARM_UP as u32 {
             let mut node = LandMovement::new(0)?;
             node.pooled = true;
+            node.word_08 |= 4;
             free.push_back(PooledNode { wrapper, node: Box::new(node) });
         }
         Ok(SoldierPool { free, used: Vec::new(), next_wrapper: Self::WARM_UP as u32 })
@@ -451,6 +452,7 @@ impl SoldierPool {
             None => {
                 let mut node = LandMovement::new(0)?;
                 node.pooled = true;
+                node.word_08 |= 4;
                 let wrapper = self.next_wrapper;
                 self.next_wrapper = wrapper.wrapping_add(1);
                 self.used.push((wrapper, true));
@@ -461,14 +463,15 @@ impl SoldierPool {
     }
 
     /// `0x68C070(node)` (eax = the pool): the node's reference count (word `+0x08` bits 3–15) dropped to 0 — bit 2, set by
-    /// every pool build, keeps it from being deleted (`0x68C07A..0x68C0C3`; the port holds no word `+0x08`); the used list
+    /// every pool build, keeps it from being deleted (`0x68C07A..0x68C0C3`); the used list
     /// walked for its wrapper (`0x68C0CF..0x68C0EF`), the used count down one, the wrapper unlinked. A wrapper whose `+0x20`
     /// is set (built on demand) is destroyed with its node (vtable `+4` with 1, `0x84ACD0`; `0x68C0F6..0x68C137`); a warm-up
     /// one goes to the free list's tail, the node keeping every word (`0x68C14A..0x68C17A`).
     ///
     /// A node no used wrapper holds is an error: the walk ends with no wrapper and `0x68C0F1` reads `[0+0x20]`, an access
     /// violation in retail (retail-defect catalog #91).
-    pub fn release(&mut self, p: PooledNode) -> Result<(), String> {
+    pub fn release(&mut self, mut p: PooledNode) -> Result<(), String> {
+        p.node.word_08 &= 7;
         let i = self.used.iter().position(|u| u.0 == p.wrapper).ok_or_else(|| {
             format!("0x68C0F1: the soldier pool releases wrapper {} that its used list does not hold; the exe reads [0x20]", p.wrapper)
         })?;
@@ -561,6 +564,9 @@ pub struct LandMovement {
     /// `+0x1600`: the soldier pool hands this node out (`0x248B98B` writes 1 after the constructor's 0); the controller build
     /// reads it at `0x689DFD`.
     pub pooled: bool,
+    /// The word `+0x08`: bits 0–2 node flags (bit 2: a node whose count drops to 0 is not deleted, which every pool build
+    /// sets), bits 3–15 the reference count ([`Self::refs`]). The constructor writes `0x000B` (`0x73A15F`).
+    pub word_08: u16,
     /// `+0x30`: the locomotion mode (2 stationary; Init's).
     pub mode: i32,
     /// `+0x38`: the stationary mode's sub-state (0 idle; Init's, `0x73F13A`).
@@ -605,11 +611,32 @@ impl LandMovement {
             global_srt: GlobalSrt::new(0),
             foot: FootPlacement::constructed(),
             pooled: false,
+            word_08: 0x000B,
             mode: 0,
             idle_state: 0,
             f: [0.0; FIELDS],
             b: [0; 8],
         })
+    }
+
+    /// The reference count, word `+0x08` bits 3–15.
+    pub fn refs(&self) -> u16 {
+        self.word_08 >> 3
+    }
+
+    /// One more reference: a port connected to the node (`0x7369E0` adds two and drops one, `0x7369E0..0x736A5B`).
+    pub fn hold(&mut self) {
+        self.word_08 = (self.word_08 & 0xFFF8).wrapping_add(8) | (self.word_08 & 7);
+    }
+
+    /// One reference less (`0x6895D0`, and `0x736950` when a port lets go): the count after. The exe's 16-bit count wraps from 0
+    /// to `0x1FFF` and the node is then never released; that is an error here.
+    pub fn drop_ref(&mut self) -> Result<u16, String> {
+        if self.refs() == 0 {
+            return Err(format!("0x6895D0: soldier node of 0x{:08X} drops a reference at count 0 (word +0x08 0x{:04X})", self.guid, self.word_08));
+        }
+        self.word_08 = (self.word_08 & 0xFFF8) - 8 | (self.word_08 & 7);
+        Ok(self.refs())
     }
 
     /// The float word at node offset `off` (`+0x1564..=+0x15E8`).
@@ -629,7 +656,8 @@ impl LandMovement {
     /// Init `0x73B550(guid, skeleton, table)` on a node as the pool handed it out: a fresh one, or one that still holds its
     /// last owner's state (Init leaves every word it does not write as it was). In the exe's order:
     ///
-    /// 1. the flags clear (`+0x1C &= 0x87`, word `+8`: graph plumbing the port does not hold); `+0x158C` = 1.0, `+0x15C8` =
+    /// 1. the flags clear (`+0x1C &= 0x87`, graph plumbing the port does not hold), the word `+0x08` = its bits 0–2 and a
+    ///    count of 1 (`0x73B567..0x73B57A`); `+0x158C` = 1.0, `+0x15C8` =
     ///    100.0, `+0x1564`, `+0x1588`, `+0x1590`, `+0x15C4`, `+0x15CC..+0x15D8` = 0; bytes `+0x15EC`, `+0x15ED`, `+0x15EF`,
     ///    `+0x15F0` = 0; the guid; `+0x15F1` = `is_player`;
     /// 2. the lookups: [`LookupCache::fetch`] under the rewritten key's [`LookupCache::record_key`], a miss filled by
@@ -652,6 +680,7 @@ impl LandMovement {
         Q: FnMut(u32, &[u32; 7]) -> Option<LookupRow>,
         F: FnMut(u32) -> Option<AnimAsset>,
     {
+        self.word_08 = (self.word_08 & 7) | 8;
         for (off, v) in [(0x158C, 1.0), (0x1564, 0.0), (0x1588, 0.0), (0x1590, 0.0), (0x15C4, 0.0), (0x15C8, 100.0)] {
             self.set_field(off, v);
         }
