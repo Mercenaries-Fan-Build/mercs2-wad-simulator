@@ -3307,7 +3307,12 @@ impl StreamingWorld {
             let Ok(model) = world.get::<&mercs2_core::ModelRef>(e).map(|m| m.model) else { continue };
             // Retail gives the range in the ModelName complete (`0x669854`), the call that makes the key's
             // RuntimeSceneObject record: an adopted key whose complete has not run yet (no record) waits for it,
-            // even when another entity of its model has brought the LOD fields already.
+            // even when another entity of its model has brought the LOD fields already. Retail's order: the fade
+            // read `FUN_00665DC0` has two calls, `0x669864` in the ModelName complete `0x6696A0` and `0x66D782` in
+            // LightObject's `0x66D630`, and no pointer to it is in the image or any of the five captures; each
+            // follows that complete's `FUN_00649CB0` on the same key (`0x6697E8`, `0x66D76D`), which makes the
+            // record when there is none, so `0x665E21` never reads through a null record. In the port only
+            // `model_name_complete` makes a record (`set_render_object` / `set_model_instance`).
             let completed = self.guids.borrow().runtime_scene(key).is_some();
             if completed && scene.has_model_lod(self.scope, model) && scene.entity_fade_copy(self.scope, e).is_none() {
                 self.gate_fade(scene, key, e, model)?;
