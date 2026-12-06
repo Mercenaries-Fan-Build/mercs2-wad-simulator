@@ -322,8 +322,8 @@ fn template_seats_read_by_name() {
     let all = template_seats(&we).unwrap_or_else(|e| panic!("{e}"));
     // `mercs2_probe we-template --class SeatParameters`: the front-left passenger seat `0x8000A01E`'s
     // first word is 0x120 (bIsRiderVulnerable set), the boarding seats' 0x1004 and the driver's 0x1021.
-    let passenger = SeatFlags { driver: false, gunner: false, cargo: false, player_usable: false, rider_vulnerable: true };
-    let boarding = Some(SeatFlags { cargo: true, player_usable: true, rider_vulnerable: false, ..passenger });
+    let passenger = SeatFlags { driver: false, gunner: false, cargo: false, player_usable: false, rider_vulnerable: true, word: 0x120 };
+    let boarding = Some(SeatFlags { cargo: true, player_usable: true, rider_vulnerable: false, word: 0x1004, ..passenger });
     assert_eq!(
         all[&0x8000_6A22],
         [
@@ -334,7 +334,7 @@ fn template_seats_read_by_name() {
                 template: 0x8000_A01D,
                 hard_point: 0xD6EB_E292,
                 name: 0xF8B8_325F,
-                flags: Some(SeatFlags { driver: true, player_usable: true, rider_vulnerable: false, ..passenger }),
+                flags: Some(SeatFlags { driver: true, player_usable: true, rider_vulnerable: false, word: 0x1021, ..passenger }),
                 controller: Some("ControllerBoat"),
             },
         ]
