@@ -427,6 +427,30 @@ pub fn surface_height(src: &dyn DriverSource, p: [f32; 3]) -> Result<f32, String
     Ok(if w > g.h { w } else { g.h })
 }
 
+/// `FUN_004F20D0` = `[0x245F2BC]` = `FUN_02465370` (gate P23) over the `Label` values its iterator `0x6499F0(0xDF8108,
+/// 1, 1)` / `0x649A80` hands it in order (the vehicle's own rows, then its template's): `0x45847B03` → 6, `0x6EF7DE1B`
+/// → 8, `0x800DC82E` → 7, `0x9CDBD62D` → 3, `0x655C39E6` → 4 (the VM helper `0x1A54030` with descriptor `0x2457960`
+/// entered at `0x2465558`, P23: 4 whatever mode was taken before, under both cpuid sets), each at once;
+/// `0x2B8D1FDF` → 1 when nothing was taken yet, `0xC686AE99` → 5, `0xCE27C791` → 2 unless 5 was taken (the walk goes
+/// on); the end: what was taken (0 for none). With the number of labels read.
+pub fn label_mode(labels: &[u32]) -> (i32, usize) {
+    let mut taken = 0;
+    for (i, &label) in labels.iter().enumerate() {
+        match label {
+            0x4584_7B03 => return (6, i + 1),
+            0x6EF7_DE1B => return (8, i + 1),
+            0x800D_C82E => return (7, i + 1),
+            0x9CDB_D62D => return (3, i + 1),
+            0x655C_39E6 => return (4, i + 1),
+            0x2B8D_1FDF if taken == 0 => taken = 1,
+            0xC686_AE99 => taken = 5,
+            0xCE27_C791 if taken != 5 => taken = 2,
+            _ => {}
+        }
+    }
+    (taken, labels.len())
+}
+
 /// `FUN_00503D90` (`eax` = the mode of player 0 when the head took it as driving, else 0; stdcall `[esp+0x4C]`):
 /// `[0xED27B8]`. Modes 3 and 5: 1; 6: 2; 7 and 8: 0; others (4 and outside 3..8, the jump table `0x503E00`): by the
 /// word, 1: 4, 2: 5, else 3.
