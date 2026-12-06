@@ -1663,6 +1663,18 @@ pub fn load_streaming_world_data(
 /// The scene and ECS world a step presents entities in; `None` for a headless step.
 type Presentation<'a> = Option<(&'a mut crate::scene::Scene, &'a mut mercs2_core::World)>;
 
+/// One seat change of the immediate seat or the immediate exit ([`StreamingWorld::immediate_seat`],
+/// [`StreamingWorld::immediate_exit`]): the rider, the seat it left and the seat it took (each `None` for on foot),
+/// and the link events the change posts through `0x4239F0`, in order. The drain ([`crate::riding::drain_seat_changes`])
+/// posts them and moves the rider's physics actor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeatChange {
+    pub rider: u32,
+    pub from: Option<u32>,
+    pub to: Option<u32>,
+    pub posts: Vec<crate::subscriber_queue::LinkEvent>,
+}
+
 /// One activation listener record (`[0xED3D20 + 4i]`: `{+0 vtable, +4 name hash, +8 signature bit}`) with its vtable's
 /// complete slot (`+0x18`), the row the complete `0x4F7C50` calls for an entity whose signature has the bit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2662,6 +2674,13 @@ pub struct StreamingWorld {
     /// The `Rider` container `0xDF8388`'s rows of placed keys, from their layers' records
     /// ([`mercs2_formats::seat_link::placed_riders`]); the templates' rows are [`TemplateRecords::riders`].
     placed_riders: std::collections::HashMap<u32, Vec<mercs2_formats::seat_link::Rider>>,
+    /// Every seat template the vehicle templates' `SeatLink` records name, by its key ([`TemplateRecords::seats`]): its
+    /// `SeatParameters` record (the container `0x17BD808`'s rows the port holds, [`Self::seat_flags`]) and its
+    /// controller record ([`Self::seat_template`]).
+    seat_templates: std::collections::HashMap<u32, mercs2_formats::seat_link::Seat>,
+    /// The seat changes the immediate seat and the immediate exit made ([`Self::immediate_seat`],
+    /// [`Self::immediate_exit`]), each with the link events it posts, for the drain ([`Self::take_seat_changes`]).
+    seat_changes: Vec<SeatChange>,
     /// The script host's player concern ([`Self::attach_players`]): its roster is the Players relation
     /// (`0x00DF9BE0`) a weapon's pending owner resolves through at the weapon's complete. `None` until
     /// attached: a pending owner other than 0 is then an error.
@@ -2948,6 +2967,7 @@ impl StreamingWorld {
         for s in &templates.seat_link_seeds {
             seat_links.insert(s.owner, s.attached, s.sub_key, mercs2_core::SeatLinkRecord { hardpoint: s.record[0], name: s.record[1] });
         }
+        let seat_templates = templates.seats.values().flatten().map(|s| (s.template, s.clone())).collect();
         StreamingWorld {
             scope,
             wad,
@@ -2963,6 +2983,8 @@ impl StreamingWorld {
             rider_links,
             seat_links,
             placed_riders: std::collections::HashMap::new(),
+            seat_templates,
+            seat_changes: Vec::new(),
             players: None,
             resource_nodes: std::collections::HashMap::new(),
             machine_stand_ins: std::collections::HashSet::new(),
@@ -4923,9 +4945,15 @@ impl StreamingWorld {
 
     /// `FUN_00649180(&0xDF8408, owner, attached, sub_key, &record)` with what it runs for a new row: `FUN_00665590(owner,
     /// 0x92)` under `[0xCFB58A]` (`0x649344..0x649363`, [`mercs2_core::GuidMap::signature_add`]), then the container's
-    /// one listener (`+0x78` the object `0x198E1C0`, vtable `0xBB3854`: `+4` `0x5182C0`, `+8` `0x8C1FA0` (`ret 0x10`),
-    /// `+0xC` `0x5181E0`) on the add ([`Self::grid_link_added`]). A row the owner already had under `sub_key` takes
-    /// the record and calls `+8`: nothing.
+    /// add listeners (its vtable `0xBC0008` `+0x58` = `0x640870`: from the list head `+0x74`, each object's `+4` with
+    /// (owner, attached, sub-key, record), the next object at its `+4`), in the mid-mission and new-game captures
+    /// (`handoff/parity/ws-vehicles40/riderlink_listeners.txt`):
+    /// - the object `0x198E1C0` (vtable `0xBB3854`: `+4` `0x5182C0`, `+8` `0x8C1FA0` (`ret 0x10`), `+0xC` `0x5181E0`)
+    ///   ([`Self::grid_link_added`]), whose `+4` is the next object `0xDF57D0`;
+    /// - the object `0xDF57D0` (vtable `0xBB3A90`: `+4` `0x538DB0`, `+8` and `+0xC` `0x8C1FA0`), the last (its `+4` 0)
+    ///   ([`Self::rider_wake`]).
+    ///
+    /// A row the owner already had under `sub_key` takes the record and calls `+8`: nothing.
     fn rider_link_insert(&mut self, owner: u32, attached: u32, sub_key: u32, record: mercs2_core::RiderLinkRecord) -> Result<(), String> {
         use mercs2_core::LinkContainerRecord;
         if !self.rider_links.insert(owner, attached, sub_key, record) {
@@ -4934,7 +4962,22 @@ impl StreamingWorld {
         if mercs2_core::SIGNATURE_ON_INSERT {
             self.guids.borrow_mut().signature_add(owner, mercs2_core::RiderLinkRecord::ID)?;
         }
-        self.grid_link_added(owner, attached)
+        self.grid_link_added(owner, attached)?;
+        self.rider_wake(owner, attached)
+    }
+
+    /// The RiderLink add listener `0x538DB0(seat, rider, sub-key, record)` (`ret 0x10`): both keys' SceneObject rows
+    /// (`0x5857E0` on `0x17C02D8`); with both, a seat whose `+0x18 & 0x3000` is not 0 (waking or awake) and a rider whose
+    /// is 0 (asleep) wakes the rider, `FUN_004F8DA0(rider, 0, 1, 1)` (`0x538DF3`), as the RuntimePhysicalLink listener
+    /// `0x4FD510` wakes a child under an awake owner.
+    fn rider_wake(&mut self, seat: u32, rider: u32) -> Result<(), String> {
+        let state = |sw: &Self, k: u32| sw.guids.borrow().scene(k).map(|r| r.state);
+        if let (Some(s), Some(0)) = (state(self, seat), state(self, rider)) {
+            if s != 0 {
+                self.activate_spawned(rider, false, true)?;
+            }
+        }
+        Ok(())
     }
 
     /// `FUN_00649180(&0xDF8188, owner, attached, sub_key, &record)`, as [`Self::rider_link_insert`]: `FUN_00665590(owner,
@@ -5229,32 +5272,325 @@ impl StreamingWorld {
         done
     }
 
-    /// A rider seated in `vehicle`'s seat of type `kind`: the seat link `FUN_00534A50(rider, seat)`'s
-    /// RuntimePhysicalLink row (`0x534B81`), under the seat's SeatLink owner (the vehicle) with the rider as child
-    /// and sub-key, the record `{seat's SeatLink hardpoint, rider, 0, serial, (0, 0, 0, 1)}`
-    /// (`0x534B14`..`0x534B7D`). The serial is the word `[esp+0x44]` + 1 (`0x534B1C`), which the SecuROM split
-    /// at the head (`[0x245550C]` → `0x024B6C10`) leaves: run from the bytes on the new-game capture
-    /// (`handoff/parity/ws-weapons35/explore_*.txt`, FILL 0 and 0xA5A5A5A5) it is the boat's key + 1 under both
-    /// fills, with the row already there; the port takes the vehicle's key + 1. The seat is the vehicle's
-    /// template's `SeatLink` record of type `kind` (as [`crate::riding::riding_of`] reads it). The rest of
-    /// `FUN_00534A50` (the RiderLink row `0x534A97`, the PhysicsActor bytes `+0x224`/`+0x225`) is not ported here.
-    pub fn seat_link(&mut self, rider: u32, vehicle: u32, kind: &str) -> Result<(), String> {
-        let template = self
-            .guids
-            .borrow()
-            .scene(vehicle)
-            .map(|r| r.template)
-            .ok_or_else(|| format!("0x00534A50: 0x{rider:08X} is seated in 0x{vehicle:08X}, which has no SceneObject row"))?;
+    /// `FUN_005857E0(&0x17BD808, seat)`: the seat's `SeatParameters` record. The container's flag word `[0x17BD810]` is 0
+    /// in the mid-mission and new-game captures (`handoff/parity/ws-vehicles40/reads2.txt`), so bit 3 is clear and the
+    /// lookup is the slow one (`0x649C00`): the key's own row, else its SceneObject template's. The port holds the
+    /// templates' records only ([`Self::seat_template`]; INFERRED that no placed seat carries a row of its own: only
+    /// the COMP loaders write the container).
+    pub fn seat_flags(&self, seat: u32) -> Option<mercs2_formats::seat_link::SeatFlags> {
+        self.seat_template(seat)?.flags
+    }
+
+    /// The seat template's records a seat object answers: its own key's when it is a template, else its SceneObject
+    /// template's.
+    pub fn seat_template(&self, seat: u32) -> Option<&mercs2_formats::seat_link::Seat> {
+        if let Some(s) = self.seat_templates.get(&seat) {
+            return Some(s);
+        }
+        let template = self.guids.borrow().scene(seat).map(|r| r.template)?;
+        self.seat_templates.get(&template)
+    }
+
+    /// The seat `rider` sits in: the owner of the first RiderLink row index 2 finds for it (`FUN_00648D80` on
+    /// `0xDF8458`, then `[0xDF844C + [0xDF846C + b·4]·4]`), as `Object.InSeat` / `Vehicle.GetSeatFromRider` (one function
+    /// on PC, `0x5CD9F0`) and the immediate seat (`0x53A111..0x53A131`) read it. `None` without a row or with an owner
+    /// of 0.
+    pub fn seat_of_rider(&self, rider: u32) -> Option<u32> {
+        self.rider_links.owner_of(rider).filter(|&s| s != 0)
+    }
+
+    /// The vehicle `seat` is in: the owner of the first SeatLink row index 2 finds for it (`0xDF81D8`; the immediate
+    /// seat's `0x53A019..0x53A03D`, the seat link's `0x534A9C..0x534ACA`), 0 without one (`0x53A022`, `0x534AAE`).
+    pub fn seat_vehicle(&self, seat: u32) -> u32 {
+        self.seat_links.owner_of(seat).unwrap_or(0)
+    }
+
+    /// The riders in `vehicle`'s seats, as (rider, seat): its own SeatLink rows in the cursor's order (`0x6499F0(0xDF8188,
+    /// vehicle, 0, 1)`, climb byte 0), each seat's RiderLink rows in theirs (index 1, climb byte 0); a row of rider 0 is
+    /// none.
+    pub fn riders_in(&self, vehicle: u32) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        for seat in self.seat_links.attached_under(vehicle) {
+            out.extend(self.rider_links.attached_under(seat).into_iter().filter(|&r| r != 0).map(|r| (r, seat)));
+        }
+        out
+    }
+
+    /// Every rider in a seat of a vehicle, as (rider, vehicle, seat), in the RiderLink rows' dense order: each row whose
+    /// owner is a key (not a template's row: a template key is negative) with a rider other than 0, its seat's vehicle
+    /// by [`Self::seat_vehicle`].
+    pub fn seated(&self) -> Vec<(u32, u32, u32)> {
+        self.rider_links
+            .rows()
+            .filter(|&(seat, rider, _)| (seat as i32) > 0 && rider != 0)
+            .map(|(seat, rider, _)| (rider, self.seat_vehicle(seat), seat))
+            .collect()
+    }
+
+    /// The port's name of a seat's kind, the type character `Vehicle.Enter` / `Vehicle.GetSeatByType` select it with
+    /// ([`Self::seat_by_type`]): `"d"` with bit 0 of its `SeatParameters` word, else `"g"` with bit 1, else `"c"` with
+    /// bit 2, else `"p"`, in the precedence of the Xbox 360 classifier `FUN_8229D688` (bits 31 / 30 / 29 there: the
+    /// mirrored word, `boat/seat_type.md` §2, INFERRED). Port code reads it (the Use stand-in, the camera, the HUD); the
+    /// scripts read seats by key. A seat without `SeatParameters` is an error.
+    pub fn seat_code(&self, seat: u32) -> Result<&'static str, String> {
+        let f = self.seat_flags(seat).ok_or_else(|| format!("seat 0x{seat:08X} has no SeatParameters record"))?;
+        Ok(if f.word & 1 != 0 {
+            "d"
+        } else if f.word & 2 != 0 {
+            "g"
+        } else if f.word & 4 != 0 {
+            "c"
+        } else {
+            "p"
+        })
+    }
+
+    /// `Vehicle.Enter`'s and `Vehicle.GetSeatByType`'s seat of `vehicle` for the type string `kind` (`0x5E8060`,
+    /// `0x5E72D0`): its first character lower-cased (`tolower`, `0x5E815D`; an empty string is `"d"`, `0x5E8122`:
+    /// `[0xBB23E8]` = `"d"`) through the byte table `0x5E8238` (`c` 0, `d` 1, `g` 2, `p` 3, the rest 4) and the jump table
+    /// `0x5E8224`: `c` → `0x536A90`, `d` → `0x5361A0`, `g` → `0x536950`, `p` → `0x536BD0`, any other → nil (`0x5E81B5`).
+    /// Each finder is `jmp [slot]` (`[0x245E2E0]`, `[0x245E2F0]`, `[0x245964C]`, `[0x245F458]`: `0x028EC000`,
+    /// `0x028ED000`, `0x024E92D0`, `0x024F1880` in all five captures, `handoff/parity/ws-vehicles40/finder_slots.txt`),
+    /// called with the bool 0 (`push 0`):
+    /// - `d` (`0x028ED000`) and `c` (`0x028EC000`), moved code read from the new-game capture's bytes
+    ///   (`vm_28ED000_NG.txt`, `vm_28EC000_NG.txt`), PROVEN: a cursor `0x6499F0(&0xDF8188, vehicle, 0, 1)` (climb byte 0:
+    ///   the vehicle's own seats) in its order; with the bool 0 neither the free test `0x536640` nor `0x5366A0` is
+    ///   asked; the seat's `SeatParameters` record (`[0x17BD810]` bit 3 clear: `0x649C00`, [`Self::seat_flags`]); the
+    ///   first whose word has `test byte [record], 1` (`d`) / `4` (`c`) set (`0x28ED10F`, `0x28EC10F`). A seat without
+    ///   the record is passed over. None: 0;
+    /// - `g` and `p` are SecuROM VM bytecode (`vm_24E92D0_NG.txt`, `vm_24F1880_NG.txt`), not read: the port takes the Xbox
+    ///   360 twins' tests in the PC bit order (`FUN_8229CF68` bit 1, `FUN_8229D218` none of bits 0..2; `boat/seat_type.md`
+    ///   §2, INFERRED) over the same walk.
+    pub fn seat_by_type(&self, vehicle: u32, kind: &str) -> Option<u32> {
+        let c = kind.bytes().next().unwrap_or(b'd').to_ascii_lowercase();
+        let test = |w: u32| match c {
+            b'd' => w & 1 != 0,
+            b'c' => w & 4 != 0,
+            b'g' => w & 2 != 0,
+            b'p' => w & 7 == 0,
+            _ => false,
+        };
+        if !matches!(c, b'c' | b'd' | b'g' | b'p') {
+            return None;
+        }
+        self.seat_links.attached_under(vehicle).into_iter().find(|&s| self.seat_flags(s).is_some_and(|f| test(f.word)))
+    }
+
+    /// `FUN_006657F0(esi = key)`: whether `key` lives. Its RuntimeHealth row (`0x5857E0` on `0x17BEF78`; the port's
+    /// [`mercs2_core::Health`] on the key's entity) answers `+4 >= [0xB97EEC]` (0.01; `comiss; jb`, an unordered
+    /// compare answers false, `0x665805..0x665814`). Without one, its template's (`0x6654B0`) `Health` row (`0x17BBF58`;
+    /// [`TemplateRecords::health`]) with `+0` below 0.01 answers false (`0x66582E..0x665839`: `ja`); else the
+    /// SceneObject row's `+0x1A` bit 0 clear (`0x66584B..0x665854`), no row false. The port's rows hold no `+0x1A` on
+    /// this branch (the dead latch is `mercs2_core::SceneBits`, ws-density25's request 251): read as clear.
+    fn alive(&mut self, key: u32) -> Result<bool, String> {
+        let entity = self.guids.borrow().entity_of(key);
+        if let Some(e) = entity {
+            let cur = self.with_ecs(&format!("FUN_006657F0 (0x{key:08X})"), |_, world| Ok(world.get::<&mercs2_core::Health>(e).ok().map(|h| h.cur)))?;
+            if let Some(cur) = cur {
+                return Ok(cur >= 0.01);
+            }
+        }
+        let row = self.guids.borrow().scene(key).copied();
+        if let Some(h) = row.and_then(|r| self.templates.health.get(&r.template)) {
+            if 0.01 > *h {
+                return Ok(false);
+            }
+        }
+        Ok(row.is_some())
+    }
+
+    /// `FUN_005366A0(seat)` (split `0x40E3C9` → `0x5366B8`, `esi` = `[0x245D5E8]`): whether a rider of another seat of
+    /// the seat's vehicle is bound for it. The seat's vehicle by its SeatLink row (index 2, the arrays `0xDF81EC` /
+    /// `0xDF81CC` at `0x5366C5..0x5366D3`; 0 without one); the vehicle's own SeatLink rows (`0x6499F0(&0xDF8188, vehicle,
+    /// 0, 1)`), and for each seat its FIRST RiderLink row (an inline cursor on `0xDF8408`, climb byte 0, stepped once,
+    /// `0x53677D`): a record whose `+8` is `seat` answers true (`0x5367C1..0x5367C7`); none false.
+    fn seat_bound_for(&self, seat: u32) -> bool {
+        let vehicle = self.seat_vehicle(seat);
+        self.seat_links.attached_under(vehicle).into_iter().any(|s| self.rider_links.records_under(s).first().is_some_and(|r| r.words[2] == seat))
+    }
+
+    /// The seat link `FUN_00534A50(rider, seat)` with `eax` = `ecx` = 0, as the immediate seat calls it (`0x53A147..0x53A14D`).
+    /// Its head is a SecuROM split (`jmp [0x245550C]` = `0x0042CE0C` in the mid-mission and new-game captures,
+    /// `handoff/parity/ws-vehicles40/finder_slots.txt`), which loads `edx` = `[[0x245AC78] - [0x24727B9] - 1]` =
+    /// `[0xDF8410]` (both captures: `0x8847D85A - 0x87685449 - 1`; `reads2.txt`, `head534a50_NG.txt`), the RiderLink
+    /// container's flags (3), and returns to `0x534A5F`:
+    /// - `0x649180(&0xDF8408, seat, rider, rider, &{0, eax, ecx})` (`0x534A97`; flags bit 1 set: attached and sub-key the
+    ///   rider) with its listeners ([`Self::rider_link_insert`]): the record `{0, 0, 0}`;
+    /// - the seat's SeatLink row (index 2): its owner, the vehicle (0 without one), and its record's `+0` (the
+    ///   `HardPoint`, `0x534B6E`); then `0x649180(&0xDF9110, vehicle, rider, rider, &{HardPoint, rider, 0, 0, 0, serial,
+    ///   0, 0, 0, 1.0})` (`0x534B81`, [`Self::physical_link_insert`]). The serial is the word `[esp+0x44]` + 1
+    ///   (`0x534B1C`): run from the bytes on the new-game capture (`handoff/parity/ws-weapons35/explore_*.txt`, FILL 0
+    ///   and 0xA5A5A5A5) it is the boat's key + 1 under both fills; the port takes the vehicle's key + 1. A seat with no
+    ///   SeatLink row reads its record through 0 (`0x534AE0` → `0x534B6E`): retail faults there, the port stops
+    ///   (retail defect catalog 100);
+    /// - the rider's owner (`0x17BF888`) of class 1: its PhysicsActor's `+0x224` / `+0x225` = 1 (`0x534BAD`): the drain's
+    ///   [`crate::locomotion::change_seat`], from the seat change this makes;
+    /// - `[[0xED3B0C] + 4]` bit 1 (`0x534BB9..0x534BC2`; `[0xED3B0C]` = `0x01533058` and its `+4` byte 3 in the
+    ///   mid-mission and new-game captures, `reads3.txt`, `reads4.txt`: set) → `0x4E6270(esi = [0xED3B0C] + 0x1C08, edi
+    ///   = rider)` (`0x534BCA`): a walk of that object's 0x24-byte entries (first index from the split `[0x245000C]`, next
+    ///   `+0xB40[i]`) that marks the rider's entry (`+0` the rider, `+0x20` 0 → 1, `+0x14` 0.0). No port system holds
+    ///   that object: REPORTED, one line, nothing marked.
+    fn seat_link(&mut self, rider: u32, seat: u32) -> Result<(), String> {
+        self.rider_link_insert(seat, rider, rider, mercs2_core::RiderLinkRecord { words: [0, 0, 0] })?;
+        let vehicle = self.seat_vehicle(seat);
         let hardpoint = self
-            .templates
-            .seats
-            .get(&template)
-            .and_then(|s| mercs2_formats::seat_link::seat_of_type(s, kind))
-            .map(|s| s.hard_point)
-            .ok_or_else(|| format!("0x00534A50: 0x{rider:08X} is seated in 0x{vehicle:08X}, whose template 0x{template:08X} has no seat of type {kind:?}"))?;
-        let record =
-            mercs2_core::LinkRecord { hardpoint, child: rider, position: [0.0; 3], serial: vehicle.wrapping_add(1), rotation: [0.0, 0.0, 0.0, 1.0] };
-        self.physical_link_insert(vehicle, rider, rider, record)
+            .seat_links
+            .record_of(seat)
+            .map(|r| r.hardpoint)
+            .ok_or_else(|| format!("0x00534B6E: seat 0x{seat:08X} has no SeatLink row, so FUN_00534A50 reads its record through 0 (0x534AE0)"))?;
+        let record = mercs2_core::LinkRecord { hardpoint, child: rider, position: [0.0; 3], serial: vehicle.wrapping_add(1), rotation: [0.0, 0.0, 0.0, 1.0] };
+        self.physical_link_insert(vehicle, rider, rider, record)?;
+        println!(
+            "[riding] LOG: 0x00534BCA FUN_004E6270 the rider's entry of the list at [0xED3B0C] + 0x1C08 (no stream assigned, not ported) for rider 0x{rider:08X}: nothing marked"
+        );
+        Ok(())
+    }
+
+    /// The unlink `FUN_00534BE0(rider, seat)` (`0x53C3D4`, in the leave `0x53C2C0` of the immediate exit `0x53AD30`):
+    /// - a cursor `0x6499F0(&0xDF8408, seat, 0, 1)` (`0x534BEF..0x534BFD`, keyed by `[esp+8]`, the seat): every row whose
+    ///   attached key is the rider (`0x534C21`) erased in place (`0x648DE0`, `0x649530`; the cursor's step set to 0,
+    ///   `0x534C35`) with the container's remove listeners: `0x5181E0` (the object `0x198E1C0`, `+0xC`), then `0x8C1FA0`
+    ///   (`ret`, the object `0xDF57D0`) ([`Self::physical_link_removed`]);
+    /// - then the RuntimePhysicalLink rows under the rider's RuntimePhysicalLink owner (index 2, `0x53C39A..0x53C3BE`;
+    ///   owner 0 when it has none, `0x53C3AC`) whose attached key is the rider (`0x534C7B..0x534D30`), each with the
+    ///   remove listeners ([`Self::physical_link_remove`]). Run from the bytes on the new-game capture
+    ///   (`handoff/parity/ws-weapons36/explore_{unlink,leave}_*.txt`, FILL 0 and 0xA5A5A5A5): the boat's row of the hero
+    ///   is gone after the walk (`0x534D32`), and the walk writes no other RuntimePhysicalLink row.
+    ///
+    /// The rest of the unlink (the PhysicsActor after `0x534D32`) is the drain's [`crate::locomotion::change_seat`].
+    fn unlink(&mut self, rider: u32, seat: u32) -> Result<(), String> {
+        while self.rider_links.remove(seat, rider)? {
+            self.physical_link_removed(seat, rider);
+        }
+        if let Some(links) = self.links.clone() {
+            let owner = links.borrow().owner_of(rider).unwrap_or(0);
+            while self.physical_link_remove(owner, rider)? {}
+        }
+        Ok(())
+    }
+
+    /// The immediate seat `FUN_00539FF0(eax = rider, seat, 0, 0)` (`Vehicle.Enter`'s and `Vehicle.EnterBySeatGuid`'s
+    /// `bImmediate` arm, `0x5E81D8`, `0x5E83C6`, with their fifth argument 0; the RiderLink listener's complete
+    /// `0x66BF70`, `0x66BFA2`). Answers what it answers in `al`:
+    /// 1. `FUN_006657F0(rider)` ([`Self::alive`]) false → false (`0x53A00A`);
+    /// 2. the seat's vehicle (split `0x4F2A11` → `0x53A019`: index 2 of SeatLink, 0 without a row), `FUN_006657F0(vehicle)`
+    ///    false → false (`0x53A04C`);
+    /// 3. the third argument 0: no hijack (`0x53A067` → `0x53A081`; `0x6CD880` is not asked);
+    /// 4. the seat's rider, its first RiderLink row (`0x648D80` on index 1 `0xDF843C`, attached `[0xDF8468]`): one other
+    ///    than `rider` goes to `FUN_00538F00` (`0x53A0BD`, `jmp [0x245F900]`: VM, `0x02469CD0` in the mid-mission capture,
+    ///    `0x024F1860` in the new-game one, `reads2.txt`; not read): the port stops there with an error naming it. None
+    ///    (or `rider` itself): [`Self::seat_bound_for`] true → false (`0x53A10B`);
+    /// 5. a seat of the rider's own other than `seat` ([`Self::seat_of_rider`], `0x53A111..0x53A13A`) is left first: the
+    ///    immediate exit `0x53AD30(rider, 1)` ([`Self::immediate_exit`]);
+    /// 6. the seat link ([`Self::seat_link`], `0x53A14D`);
+    /// 7. no hijack (`0x53A15A` → `0x53A1FA`): with a HumanStateMachine record of the rider (`0x520EF0` on `0xDF9990`,
+    ///    `[rec]` not 0; the port's [`mercs2_core::HumanState`] on its entity), the entrance argument 0 makes the seat's
+    ///    entrance `0x535CC0(rider, seat, 0)` (`0x53A21A`, `jmp [0x245E500]`, not read): REPORTED, taken as 0; then the
+    ///    message `{rider, 0xD7DFD0BE, 0}` (no EntranceParameters record of entrance 0, `0x53A249`) through the AI message
+    ///    ring post `0x423D10` (`0x53A262`): REPORTED;
+    /// 8. the link event `{[0x11766F0..F8], kind 2, rider, entrance, seat, 0, byte the third argument (0), 0}` through
+    ///    `0x4239F0` (`0x53A267..0x53A2C0`);
+    /// 9. the seat complete `0x53A460(rider, 0, 0)` (`0x53A2CA`): its RuntimePhysicalLink rewrite
+    ///    ([`Self::seat_complete`]), then the kind-3 event `{[0x11766F0..F8], 3, rider, 0, seat, …}` (`0x53A703`; its
+    ///    guard `0x53A2E0` answers 0 for a RiderLink record whose `+8` is 0, as the seat link writes it:
+    ///    [`crate::havok::HavokGame::post_link_event`]'s callers, `handoff/parity/ws-vehicles29/kind3_post_*.txt`);
+    /// 10. true.
+    ///
+    /// The events and the actor's seat go into one [`SeatChange`] for the drain ([`Self::take_seat_changes`]); an exit
+    /// in step 5 queues its own first.
+    pub fn immediate_seat(&mut self, rider: u32, seat: u32) -> Result<bool, String> {
+        if !self.alive(rider)? {
+            return Ok(false);
+        }
+        let vehicle = self.seat_vehicle(seat);
+        if !self.alive(vehicle)? {
+            return Ok(false);
+        }
+        let occupant = self.rider_links.first_attached_under(seat).unwrap_or(0);
+        if occupant != 0 && occupant != rider {
+            return Err(format!(
+                "0x0053A0BD: seat 0x{seat:08X} holds 0x{occupant:08X}, so the immediate seat of 0x{rider:08X} asks FUN_00538F00 (VM slot [0x245F900], not read; vehicles stream)"
+            ));
+        }
+        if self.seat_bound_for(seat) {
+            return Ok(false);
+        }
+        if let Some(old) = self.seat_of_rider(rider).filter(|&s| s != seat) {
+            self.exit_seat(rider, old)?;
+        }
+        self.seat_link(rider, seat)?;
+        if self.has_state_machine(rider)? {
+            println!(
+                "[riding] LOG: 0x0053A21A FUN_00535CC0 the seat's entrance (VM slot [0x245E500], vehicles stream, not ported) for rider 0x{rider:08X} seat 0x{seat:08X}: taken as 0"
+            );
+            println!(
+                "[riding] LOG: 0x0053A262 FUN_00423D10 the AI message ring post {{0x{rider:08X}, 0xD7DFD0BE, 0}} (ai stream, not ported)"
+            );
+        }
+        let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
+        let mut posts = vec![crate::subscriber_queue::LinkEvent { position, kind: 2, object: rider, target: 0, seat, ..Default::default() }];
+        self.seat_complete(rider)?;
+        posts.push(crate::subscriber_queue::LinkEvent { position, kind: 3, object: rider, seat, ..Default::default() });
+        self.seat_changes.push(SeatChange { rider, from: None, to: Some(seat), posts });
+        Ok(true)
+    }
+
+    /// Whether `rider` has a HumanStateMachine record (`0x520EF0` on `0xDF9990`): the port's
+    /// [`mercs2_core::HumanState`] on its entity (made at the human's spawn on this branch; ws-density25's request 251
+    /// makes it in the HumanAnimationSystem complete, as retail does).
+    fn has_state_machine(&mut self, rider: u32) -> Result<bool, String> {
+        let entity = self.guids.borrow().entity_of(rider);
+        let Some(e) = entity else { return Ok(false) };
+        self.with_ecs(&format!("0x00520EF0 (0xDF9990, 0x{rider:08X})"), |_, world| Ok(world.get::<&mercs2_core::HumanState>(e).is_ok()))
+    }
+
+    /// `Vehicle.Exit(rider)`: the immediate exit `FUN_0053AD30` of the seat the rider sits in ([`Self::seat_of_rider`]):
+    /// false when it sits in none. Its leave `0x53C2C0` (`0x53AE84`) unlinks the rider ([`Self::unlink`], `0x53C3D4`) and
+    /// posts kind 7 at `0x53C5A3` with the rider (`+0x10`) and its seat (`+0x18`, `+0x1C`): the post is skipped only
+    /// when the byte `[[0x1175CDC] + 0x62]` is set (stored `0x53C3F9`, tested `0x53C56C`), 0 in all five captures
+    /// (`handoff/parity/ws-vehicles28/leave_flag.txt`). The rest of `0x53AD30` (its exit animation and placement) is not
+    /// read.
+    pub fn immediate_exit(&mut self, rider: u32) -> Result<bool, String> {
+        match self.seat_of_rider(rider) {
+            Some(seat) => self.exit_seat(rider, seat).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// The leave of [`Self::immediate_exit`] from `seat`, with its [`SeatChange`].
+    fn exit_seat(&mut self, rider: u32, seat: u32) -> Result<(), String> {
+        self.unlink(rider, seat)?;
+        let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
+        let posts = vec![crate::subscriber_queue::LinkEvent { position, kind: 7, object: rider, seat, word_1c: seat, ..Default::default() }];
+        self.seat_changes.push(SeatChange { rider, from: Some(seat), to: None, posts });
+        Ok(())
+    }
+
+    /// `Vehicle.Enter(vehicle, rider, kind)` with `bImmediate` true and its fifth argument 0: the seat
+    /// [`Self::seat_by_type`] finds, then [`Self::immediate_seat`] (`0x5E81D8`). `None` when no seat is found: the
+    /// binding answers nil (`0x5E81B5` → `0x4B2A50`). DEPARTURE: with `bImmediate` false retail takes the seat's entrance
+    /// `0x535CC0` and the animated entrance enter `0x538FE0` (`0x5E81F1..0x5E8208`), not ported; the port seats at once.
+    pub fn vehicle_enter(&mut self, vehicle: u32, rider: u32, kind: &str) -> Result<Option<bool>, String> {
+        match self.seat_by_type(vehicle, kind) {
+            Some(seat) => self.immediate_seat(rider, seat).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// The seat changes [`Self::immediate_seat`] / [`Self::immediate_exit`] made since the last drain, in their order.
+    pub fn take_seat_changes(&mut self) -> Vec<SeatChange> {
+        std::mem::take(&mut self.seat_changes)
+    }
+
+    /// Where `rider` is, as its physics actor and its stance read it: on foot without a seat; else seated, with its
+    /// seat's `SeatParameters` record ([`Self::seat_flags`]; `None` for a seat without one), as the `_HumanPhysics`
+    /// complete reads it (`0x66A343..0x66A390`: the rider's RiderLink row, index 2 `0xDF8458`, its owner's
+    /// `SeatParameters`) and the HumanStateMachine's creation (`0x667E03`: a RiderLink row of the rider).
+    pub fn riding_of(&self, rider: u32) -> crate::locomotion::Riding {
+        match self.seat_of_rider(rider) {
+            Some(seat) => crate::locomotion::Riding::Seated(self.seat_flags(seat)),
+            None => crate::locomotion::Riding::OnFoot,
+        }
     }
 
     /// The seat complete `FUN_0053A460(rider, 0, 0)`'s rewrite of the rider's RuntimePhysicalLink row, which the
@@ -5276,8 +5612,9 @@ impl StreamingWorld {
     /// rewrite (`complete_ladder_*.txt`).
     ///
     /// The rest of `FUN_0053A460` (the RiderLink record's `+0`/`+4`, the hijack and SeatParameters branches,
-    /// `0x5345C0`, `0x526510`, the events, the solves of `0x53A840`, `0x5349D0`, `0x537C70`) is not ported here.
-    pub fn seat_complete(&mut self, rider: u32) -> Result<(), String> {
+    /// `0x5345C0`, `0x526510`, the solves of `0x53A840`, `0x5349D0`, `0x537C70`) is not ported here; its kind-3 event
+    /// is [`Self::immediate_seat`]'s.
+    fn seat_complete(&mut self, rider: u32) -> Result<(), String> {
         let links = self
             .links
             .clone()
@@ -5292,40 +5629,6 @@ impl StreamingWorld {
         };
         let copy = seat_complete_record(&record);
         self.physical_link_insert(owner, rider, copy.child, copy)
-    }
-
-    /// The RuntimePhysicalLink side of one seat change the scripts made, in retail's order:
-    /// - a rider that leaves its seat, or takes another seat (the immediate seat `FUN_00539FF0` exits a rider
-    ///   whose RiderLink owner is set and is not the new seat, `0x53A111..0x53A13F`, before its seat link), goes
-    ///   through the immediate exit `FUN_0053AD30`'s leave `FUN_0053C2C0` (`0x53AE84`), whose unlink
-    ///   `FUN_00534BE0` (`0x53C3D4`) erases, after the rider's RiderLink rows, every row under the rider's
-    ///   RuntimePhysicalLink owner (index 2, `0x53C39A..0x53C3BE`; owner 0 when it has none, `0x53C3AC`) whose
-    ///   attached key is the rider (`0x534CF3..0x534D30`), each erase with the remove listeners
-    ///   ([`Self::physical_link_remove`]). Run from the bytes on the new-game capture
-    ///   (`handoff/parity/ws-weapons36/explore_{unlink,leave}_*.txt`, FILL 0 and 0xA5A5A5A5): the boat's row of
-    ///   the hero is gone after the walk (`0x534D32`), and the walk writes no other RuntimePhysicalLink row;
-    /// - a rider seated gets [`Self::seat_link`] (`0x53A14D`), then the seat complete's rewrite of its row
-    ///   ([`Self::seat_complete`], `0x53A2CA`); one seated again in the seat it holds is not exited first
-    ///   (`0x53A13A`), and its row is written again.
-    ///
-    /// The rest of the leave and the unlink (the RiderLink rows, which the port keeps in the script host's seat
-    /// map; the PhysicsActor after `0x534D32`) is not ported here.
-    pub fn seat_change(&mut self, change: &crate::script_host::SeatChange) -> Result<(), String> {
-        let key = |g: u64| u32::try_from(g).map_err(|_| format!("seat change of 0x{:X}: 0x{g:X} is not an entity key", change.rider));
-        let rider = key(change.rider)?;
-        if change.from.is_some() && change.from != change.to {
-            if let Some(links) = self.links.clone() {
-                let owner = links.borrow().owner_of(rider).unwrap_or(0);
-                while self.physical_link_remove(owner, rider)? {}
-            }
-        }
-        match &change.to {
-            Some((vehicle, kind)) => {
-                self.seat_link(rider, key(*vehicle)?, kind)?;
-                self.seat_complete(rider)
-            }
-            None => Ok(()),
-        }
     }
 
     /// `FUN_00674660(template, &xf, 0)` (VM slot `0x2459CB0` → `0x02485F30`), a link child's spawn: the next
