@@ -524,8 +524,9 @@ pub trait RoundHost: SceneHost {
     /// for `[0x01176068]` ids (236..250 in the mid-mission capture), has its bit set in `guid`'s `0x00DF6D08` row, through
     /// the table `0x00EDBAC8` (vtable `+0x1C`), each remove clearing its bit as [`RoundHost::row_removed`] does.
     /// Returns those ids; 236 is RuntimeProjectile (`0x017BED48`), whose row is this crate's. That the record's
-    /// `+7 & 0xF == 0` path (`0x006748E5`) reaches the sweep is read from the bytes, not run.
-    fn delete_notify(&mut self, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<Vec<i16>, String>;
+    /// `+7 & 0xF == 0` path (`0x006748E5`) reaches the sweep is read from the bytes, not run. `world` is the ECS
+    /// world the destroyed key's records live in (the destroy's link walks erase a holder's carry edges there).
+    fn delete_notify(&mut self, world: &mut World, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<Vec<i16>, String>;
     /// `FUN_004F2C70` (`jmp [0x0245F61C]`, `0x006B1C90` in both captures) with `esi` = the record: it appends the
     /// record to the queue `0x017117E0` (count `0x01711798`, tags `0x017317E0`), under the same tag scheme as
     /// `0x016E9778`.
@@ -595,7 +596,7 @@ pub fn delete_record(
             }
         }
     }
-    if host.delete_notify(guid, b7, b4, b6, b5)?.contains(&RUNTIME_PROJECTILE_ID) {
+    if host.delete_notify(world, guid, b7, b4, b6, b5)?.contains(&RUNTIME_PROJECTILE_ID) {
         if let Some(e) = round_entity(table, spawn, guid) {
             if table.entity(guid) == Some(e) {
                 table.remove(guid);
@@ -1629,7 +1630,7 @@ mod tests {
         fn set_deleting(&mut self, _on: bool) {
             panic!("G22 runs FUN_00531850 only")
         }
-        fn delete_notify(&mut self, _guid: u32, _b7: u8, _b4: u8, _b6: u8, _b5: u8) -> Result<Vec<i16>, String> {
+        fn delete_notify(&mut self, _world: &mut World, _guid: u32, _b7: u8, _b4: u8, _b6: u8, _b5: u8) -> Result<Vec<i16>, String> {
             panic!("G22 runs FUN_00531850 only")
         }
         fn queue_freed(&mut self, _record: &DeleteRecord) -> Result<(), String> {
@@ -2151,7 +2152,7 @@ mod tests {
         fn set_deleting(&mut self, _on: bool) {
             panic!("G23 runs FUN_00531CC0 only")
         }
-        fn delete_notify(&mut self, _guid: u32, _b7: u8, _b4: u8, _b6: u8, _b5: u8) -> Result<Vec<i16>, String> {
+        fn delete_notify(&mut self, _world: &mut World, _guid: u32, _b7: u8, _b4: u8, _b6: u8, _b5: u8) -> Result<Vec<i16>, String> {
             panic!("G23 runs FUN_00531CC0 only")
         }
         fn queue_freed(&mut self, _record: &DeleteRecord) -> Result<(), String> {
@@ -2588,7 +2589,7 @@ mod tests {
         fn set_deleting(&mut self, on: bool) {
             self.deleting = on;
         }
-        fn delete_notify(&mut self, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<Vec<i16>, String> {
+        fn delete_notify(&mut self, _world: &mut World, guid: u32, b7: u8, b4: u8, b6: u8, b5: u8) -> Result<Vec<i16>, String> {
             let ecx = self.g27.expect("only G27 reaches FUN_006748C0");
             self.calls.push(format!("N:0x{ecx:08X}:0x{guid:08X}:0x{b7:08X}:0x{b4:08X}:0x{b6:08X}:0x{b5:08X}"));
             Ok(self.notified.clone())
