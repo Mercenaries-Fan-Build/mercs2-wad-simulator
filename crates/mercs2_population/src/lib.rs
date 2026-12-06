@@ -65,6 +65,7 @@ pub mod anchors;
 pub mod components;
 pub mod death;
 pub mod density;
+pub mod despawn;
 pub mod driver;
 pub mod lists;
 pub mod membership;
@@ -91,6 +92,10 @@ pub use death::{DeathQueue, PendingDeath, DEATH_BUDGET_PER_FRAME, DEATH_DISTANCE
 pub use density::{
     decay_spawn_history, density_update, kind_list_count, sparse_flag, traffic_allows, AmbientPlacer, DensityInputs, DensityState, PlaceRequest,
     KIND_LISTS, KIND_LIST_STRIDE, PEOPLE_KIND, VEHICLE_KIND,
+};
+pub use despawn::{
+    despawn_tick, despawn_walk, may_despawn, DespawnInputs, DespawnSource, SpawnedList, SpawnedUnits, LABEL_KEEP, SPAWNED_SLOTS, WALK_DESPAWNS,
+    WALK_GONE, WALK_STEP,
 };
 pub use driver::{
     ambient_driver, label_mode, level_word, player_head, player_roads, quaternion_forward, ring_point, surface_height, turn_point, DriverCarry,
