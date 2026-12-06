@@ -969,6 +969,23 @@ impl HkaPose {
     }
 }
 
+/// `0x68FC30`'s per-record update, one instance record per bone (`ws-anim13`, `d_68fc30_tail2.asm`): the record's position
+/// `+0..+8` takes the model record's translation, its quaternion `+0x10..+0x1C` the model record's rotation, and its counter
+/// `+0xC` gains 2, the two `+1` adds at `0x68FCB7` and `0x68FCDB` with `ebx = 1` (`0x68FC48`). The counter wraps as the
+/// exe's `add` does. The four-bone group body is read; the single-bone tail loop (`0x68FE4B..`) is taken as the same
+/// per-record body (INFERRED). Errors when the record and model counts differ.
+pub fn pose_record_update(records: &mut [mercs2_core::PoseRecord], model: &[BonePose]) -> Result<(), String> {
+    if records.len() != model.len() {
+        return Err(format!("0x68FC30: {} instance records for {} model records", records.len(), model.len()));
+    }
+    for (r, m) in records.iter_mut().zip(model) {
+        r.pos = [m.translation[0], m.translation[1], m.translation[2]];
+        r.quat = m.rotation;
+        r.counter = r.counter.wrapping_add(2);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1016,5 +1033,95 @@ mod tests {
         let n = (mid.rotation.iter().map(|c| c * c).sum::<f32>()).sqrt();
         assert!((n - 1.0).abs() < 1e-5, "blended quat stays unit");
         assert!(mid.rotation[3] > a.rotation[3] && mid.rotation[3] < b.rotation[3], "w between endpoints");
+    }
+
+    /// Three bones with distinct translations and rotations, and the instance records they update, whose counters start at
+    /// 0, 5 and `u32::MAX - 1` (the last wraps).
+    fn record_fixture() -> (Vec<mercs2_core::PoseRecord>, Vec<BonePose>) {
+        let bone = |t: [f32; 3], q: [f32; 4]| BonePose { translation: [t[0], t[1], t[2], 9.0], rotation: q, scale: [1.0; 4] };
+        let model = vec![
+            bone([1.0, 2.0, 3.0], [0.1, 0.2, 0.3, 0.9]),
+            bone([4.0, 5.0, 6.0], [0.4, 0.5, 0.6, 0.8]),
+            bone([7.0, 8.0, 9.0], [0.7, 0.6, 0.5, 0.4]),
+        ];
+        let rec = |counter: u32| mercs2_core::PoseRecord { pos: [0.0; 3], counter, quat: [0.0; 4] };
+        (vec![rec(0), rec(5), rec(u32::MAX - 1)], model)
+    }
+
+    /// The records after one `0x68FC30` run, written out by hand from the asm reading: record i takes model i's translation
+    /// and rotation; counters 0 + 2, 5 + 2 and `u32::MAX - 1` + 2 (wraps to 0).
+    fn expected_after_one_run() -> Vec<mercs2_core::PoseRecord> {
+        vec![
+            mercs2_core::PoseRecord { pos: [1.0, 2.0, 3.0], counter: 2, quat: [0.1, 0.2, 0.3, 0.9] },
+            mercs2_core::PoseRecord { pos: [4.0, 5.0, 6.0], counter: 7, quat: [0.4, 0.5, 0.6, 0.8] },
+            mercs2_core::PoseRecord { pos: [7.0, 8.0, 9.0], counter: 0, quat: [0.7, 0.6, 0.5, 0.4] },
+        ]
+    }
+
+    type RecordUpdate = fn(&mut [mercs2_core::PoseRecord], &[BonePose]) -> Result<(), String>;
+
+    /// Runs `update` on the fixture and compares the records with [`expected_after_one_run`]; an error names the first
+    /// record that differs.
+    fn check_one_run(update: RecordUpdate) -> Result<(), String> {
+        let (mut records, model) = record_fixture();
+        update(&mut records, &model)?;
+        for (i, (got, want)) in records.iter().zip(expected_after_one_run()).enumerate() {
+            if *got != want {
+                return Err(format!("record {i}: got {got:?}, want {want:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Negative control: the counter gains 1 (one of the two adds only).
+    fn control_counter_plus_one(records: &mut [mercs2_core::PoseRecord], model: &[BonePose]) -> Result<(), String> {
+        for (r, m) in records.iter_mut().zip(model) {
+            r.pos = [m.translation[0], m.translation[1], m.translation[2]];
+            r.quat = m.rotation;
+            r.counter = r.counter.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Negative control: record i takes the model record of bone i + 1 (the copy shifted by one bone).
+    fn control_shifted_copy(records: &mut [mercs2_core::PoseRecord], model: &[BonePose]) -> Result<(), String> {
+        for i in 0..records.len() {
+            let m = &model[(i + 1) % model.len()];
+            records[i].pos = [m.translation[0], m.translation[1], m.translation[2]];
+            records[i].quat = m.rotation;
+            records[i].counter = records[i].counter.wrapping_add(2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pose_record_update_is_the_0x68fc30_contract() {
+        check_one_run(pose_record_update).unwrap_or_else(|e| panic!("0x68FC30 per-record update: {e}"));
+    }
+
+    #[test]
+    fn counter_plus_one_once_is_rejected() {
+        assert!(check_one_run(control_counter_plus_one).is_err(), "control: counter +1 must not pass the 0x68FC30 contract");
+    }
+
+    #[test]
+    fn shifted_copy_by_one_bone_is_rejected() {
+        assert!(check_one_run(control_shifted_copy).is_err(), "control: a copy shifted by one bone must not pass the 0x68FC30 contract");
+    }
+
+    #[test]
+    fn counter_advances_two_per_run() {
+        let (mut records, model) = record_fixture();
+        for _ in 0..3 {
+            pose_record_update(&mut records, &model).unwrap();
+        }
+        let counters: Vec<u32> = records.iter().map(|r| r.counter).collect();
+        assert_eq!(counters, vec![6, 11, 4], "three runs add 2 each: 0 + 6, 5 + 6, (u32::MAX - 1) + 6 wrapping to 4");
+    }
+
+    #[test]
+    fn record_and_model_counts_must_match() {
+        let (mut records, model) = record_fixture();
+        assert!(pose_record_update(&mut records[..2], &model).is_err(), "two records for three bones must be an error");
     }
 }
