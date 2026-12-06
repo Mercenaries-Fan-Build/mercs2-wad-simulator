@@ -6,6 +6,12 @@
 //! count, the six flag bytes `+0x1C`..`+0x21` and the ragdoll hash `+0x24`; the hero's current records; each holder's
 //! pointer array sorted by name hash. Negative controls: each wrong reading of the handler the gate must refuse.
 //!
+//! The TRNS records (ws-anim11): the generator reads every action record's `+0x14` array (`{event, stance, action,
+//! +0x0C}`, 0x10 bytes each, in allocation order) with each record's position in the `+0x00` pointer array, requires the
+//! two captures' to be the same, and writes the sha256 of those lines (`# trns-sha256`) with Upright / Idle's and
+//! InVehicle / Idle's lines in full. The gate builds the same lines from the parsed table (a record's position being its
+//! event's rank among the action's events, the binary search `0x24726B0` the lookup `0x68D1E0` reaches) and compares.
+//!
 //! Game-gated: built by the `retail` feature, reads the `vz.wad` named by the repo-root `.mercs2-local.toml`, and fails
 //! when it is absent.
 
@@ -43,6 +49,9 @@ fn rows() -> (Vec<Row>, Vec<Hero>) {
     let mut rows = Vec::new();
     let mut heroes = Vec::new();
     for line in table.lines().skip(1) {
+        if line.starts_with("# trns") {
+            continue;
+        }
         if let Some(h) = line.strip_prefix("# hero ") {
             let f: Vec<&str> = h.split(' ').collect();
             assert_eq!(f.len(), 9, "{line}");
@@ -137,6 +146,130 @@ fn the_shipped_table_is_the_captures_state_records() {
     let h = mercs2_formats::hash::pandemic_hash_m2;
     let idle = t.action(t.find(h("Upright"), h("Idle")).unwrap()).unwrap();
     assert_eq!(bytes(idle), [1, 1, 1, 1, 0, 1]);
+}
+
+/// The TRNS lines as the generator writes them, built from `t`: one per action holding any, `# trns si ai` then each
+/// record in the chunks' order as `pos:EVENT.STANCE.ACTION.WORD0C`, `pos` from `position`.
+fn trns_lines(t: &HumanStateTable, position: &dyn Fn(&[u32], usize) -> usize, word: &dyn Fn(&mercs2_player::state_table::Transition) -> [u32; 4]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (si, s) in t.stances.iter().enumerate() {
+        for (ai, a) in s.actions.iter().enumerate() {
+            if a.trns.is_empty() {
+                continue;
+            }
+            let events: Vec<u32> = a.trns.iter().map(|x| x.event).collect();
+            let recs: Vec<String> = a
+                .trns
+                .iter()
+                .enumerate()
+                .map(|(k, x)| {
+                    let w = word(x);
+                    format!("{}:{:08X}.{:08X}.{:08X}.{:08X}", position(&events, k), w[0], w[1], w[2], w[3])
+                })
+                .collect();
+            out.push(format!("# trns {si} {ai} {}", recs.join(" ")));
+        }
+    }
+    out
+}
+
+fn digest(lines: &[String]) -> String {
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    mercs2_quartermaster::build::sha256_hex(text.as_bytes())
+}
+
+/// The TRNS records: the parsed table's equal the captures' (by the generator's sha256 and the two lines in full), and
+/// every record names a stance and an action the table holds (so the handler `0x2475180`'s Find misses, which write a
+/// null record, are not reached by a shipped event). Negative controls: positions in the chunks' order, the stance and
+/// action words swapped, a `+0x0C` of 1, each give another digest.
+#[test]
+fn the_shipped_trns_records_are_the_captures() {
+    let t = shipped();
+    let table = include_str!("../gate_data/weapons/g32_state_records.tsv");
+    let head: Vec<&str> = table.lines().find_map(|l| l.strip_prefix("# trns-sha256 ")).expect("the digest line").split(' ').collect();
+    assert_eq!((head[1], head[3], &head[5..]), ("lines", "records", &["captures", "MM", "NG"][..]), "{head:?}");
+    let full: Vec<&str> = table.lines().filter(|l| l.starts_with("# trns ")).collect();
+    let rank = |events: &[u32], k: usize| events.iter().filter(|&&e| e < events[k]).count();
+    let real = |x: &mercs2_player::state_table::Transition| [x.event, x.stance, x.action, 0];
+    let ours = trns_lines(&t, &rank, &real);
+    assert_eq!(ours.len().to_string(), head[2], "actions holding TRNS records");
+    let records: usize = t.stances.iter().flat_map(|s| &s.actions).map(|a| a.trns.len()).sum();
+    assert_eq!(records.to_string(), head[4], "TRNS records");
+    assert_eq!(digest(&ours), head[0], "the TRNS records against the captures'");
+    for line in &full {
+        assert!(ours.iter().any(|l| l == line), "the line in full: {line}");
+    }
+    assert_eq!(full.len(), 2);
+    // Every TRNS target resolves in the table.
+    for s in &t.stances {
+        for a in &s.actions {
+            for x in &a.trns {
+                assert!(t.find(x.stance, x.action).is_some(), "0x{:08X} / 0x{:08X}: TRNS 0x{:08X} -> 0x{:08X} / 0x{:08X} is not in the table", s.name, a.name, x.event, x.stance, x.action);
+            }
+        }
+    }
+    // Upright / Idle's EnterVehicleImmediate goes to InVehicle / Idle; MountLadderImmediate to OnLadder / Idle.
+    let h = mercs2_formats::hash::pandemic_hash_m2;
+    let idle = t.action(t.find(h("Upright"), h("Idle")).unwrap()).unwrap();
+    assert_eq!(idle.transition(h("EnterVehicleImmediate")).map(|x| (x.stance, x.action)), Some((h("InVehicle"), h("Idle"))));
+    assert_eq!(idle.transition(h("MountLadderImmediate")).map(|x| (x.stance, x.action)), Some((h("OnLadder"), h("Idle"))));
+    // Negative controls.
+    let chunk_order = |_: &[u32], k: usize| k;
+    assert_ne!(digest(&trns_lines(&t, &chunk_order, &real)), head[0], "positions in the chunks' order pass");
+    let swapped = |x: &mercs2_player::state_table::Transition| [x.event, x.action, x.stance, 0];
+    assert_ne!(digest(&trns_lines(&t, &rank, &swapped)), head[0], "stance and action swapped pass");
+    let one = |x: &mercs2_player::state_table::Transition| [x.event, x.stance, x.action, 1];
+    assert_ne!(digest(&trns_lines(&t, &rank, &one)), head[0], "+0x0C of 1 passes");
+}
+
+/// Gate A15: the HumanStateMachine's event handler `0x2475180` ([`mercs2_engine::spawn::hsm_event`]) against the exe's
+/// own bytes run on the mid-mission capture's hero set to Upright / Idle (`gate_data/hsm_event/rows_MM.tsv`, notes
+/// `npc_actors/gates/a15_hsm_event_emu.py`, the SecuROM VM run): for each event the HumanStateMachine's `+0x04` /
+/// `+0x08`, its `+0x18` / `+0x1C` records (indices in the chunks' order, gate G32) and the record posted to the
+/// transition queue, or none. The exe's `+0x10` stamp is written exactly when the action changes (a column the port does
+/// not model, checked here as that rule). Negative controls: the action read from the TRNS `+0x04`, a post on every
+/// event that has a TRNS, the setter's `+0x14` of 0, a stamp on every stance change.
+#[test]
+fn the_event_handler_is_the_exes() {
+    use mercs2_engine::spawn::hsm_event;
+    use mercs2_engine::subscriber_queue::{StateTransition, TransitionQueueGame};
+    let t = std::sync::Arc::new(shipped());
+    let h = mercs2_formats::hash::pandemic_hash_m2;
+    let start = t.find(h("Upright"), h("Idle")).unwrap();
+    let rows: Vec<Vec<&str>> = include_str!("../gate_data/hsm_event/rows_MM.tsv").lines().skip(1).map(|l| l.split('\t').collect()).collect();
+    assert_eq!(rows.len(), 7);
+    let mut stamp_on_stance = 0;
+    let mut post_on_trns = 0;
+    let mut swapped = 0;
+    for r in &rows {
+        let event = hex(r[1]);
+        let mut w = mercs2_core::World::new();
+        let state = mercs2_core::HumanState { stance: h("Upright"), action: h("Idle"), ..mercs2_core::HumanState::default() };
+        let e = w.spawn((state, HsmRecords { table: Some(t.clone()), current: Some(start) }));
+        let mut q = TransitionQueueGame::default();
+        hsm_event(&w, &mut q, e, [0x4000_5398, event, 0]).unwrap_or_else(|err| panic!("{}: {err}", r[0]));
+        let st = *w.get::<&mercs2_core::HumanState>(e).unwrap();
+        let at = w.get::<&HsmRecords>(e).unwrap().current.unwrap();
+        assert_eq!((st.stance, st.action), (hex(r[2]), hex(r[3])), "{}: +0x04 / +0x08", r[0]);
+        assert_eq!((at.stance, at.action), (r[5].parse().unwrap(), r[6].parse().unwrap()), "{}: +0x18 / +0x1C", r[0]);
+        assert_eq!(q.queue.count.to_string(), r[7], "{}: posted", r[0]);
+        if q.queue.count == 1 {
+            let s = q.queue.slots[0];
+            let words: Vec<u32> = r[8].split('.').map(hex).collect();
+            assert_eq!(s, StateTransition { guid: words[0], stance: words[1], action: words[2], old_stance: words[3], old_action: words[4], word_14: words[5] }, "{}: the record", r[0]);
+            assert_ne!(s.word_14, 0, "{}: the setter's +0x14 of 0 passes", r[0]);
+        }
+        // The exe's stamp: the action changed.
+        let action_changed = st.action != h("Idle");
+        assert_eq!(r[4] == "1", action_changed, "{}: +0x10", r[0]);
+        let trns = t.action(start).unwrap().transition(event);
+        stamp_on_stance += usize::from((st.stance != h("Upright")) != (r[4] == "1"));
+        post_on_trns += usize::from(trns.is_some() && r[7] == "0");
+        swapped += usize::from(trns.is_some_and(|x| x.stance != hex(r[3]) && r[7] == "1"));
+    }
+    assert!(stamp_on_stance > 0, "a stamp on every stance change passes");
+    assert!(post_on_trns > 0, "a post on every event with a TRNS passes");
+    assert!(swapped > 0, "the action read from the TRNS +0x04 passes");
 }
 
 /// Negative controls: each wrong reading of `0x0068C770` gives records the captures refute.
