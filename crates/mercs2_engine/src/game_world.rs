@@ -936,6 +936,24 @@ pub fn load_named_clips(w: &mut wad::Wad, hier: &[u32], wants: &[u32]) -> Result
 /// port's sampleTracks has no answer for it), a root track past the animation's tracks, and an event string of
 /// `0x100` bytes or more (it would overrun `0x825DC0`'s buffer).
 pub fn load_clip_asset(w: &mut wad::Wad, name_hash: u32) -> Result<mercs2_anim::graph::AnimAsset, String> {
+    load_clip(w, name_hash).map(|(asset, _)| asset)
+}
+
+/// `model`'s civilian skeleton read from the archive ([`crate::spawn::CivSkeleton`]): the skeleton-flag prefix's bone hashes
+/// (the table of [`mercs2_anim::graph::BoneTable::of_skeleton`] is built from them), the parents and reference pose
+/// ([`model_skeleton_reference`]), and the rig of the model's skin (read as [`GameWorld::ensure_model_anim`] reads it).
+pub fn civ_skeleton_of(w: &mut wad::Wad, model: u32) -> Result<crate::spawn::CivSkeleton, String> {
+    let lods = wad::extract_model_lods(w, model)?;
+    let hashes = mercs2_formats::render_node::skeleton_bones(&lods[0].container).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+    let bones = mercs2_anim::graph::BoneTable::of_skeleton(&hashes).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+    let (parents, reference) = model_skeleton_reference(&lods[0].container).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+    let m = crate::model::Model::load(w, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+    let (_, _, _, stats) = m.flatten();
+    crate::spawn::CivSkeleton::new(hashes, parents, reference, stats.skin_data().rig, &bones).map_err(|e| format!("model 0x{model:08X}: {e}"))
+}
+
+/// [`load_clip_asset`]'s asset with the decoded animation it binds (the asset's animation object, which `sampleTracks` reads).
+pub fn load_clip(w: &mut wad::Wad, name_hash: u32) -> Result<(mercs2_anim::graph::AnimAsset, std::sync::Arc<mercs2_formats::anim::AnimClip>), String> {
     use mercs2_anim::graph::{AnimAsset, ClipEvent, SamplerClip};
     use mercs2_formats::anim_container::{classify, parse_container, parse_evnt, trnm_bone_hashes, trnm_root_track, AnimContainerKind};
     use mercs2_formats::hash::pandemic_hash_m2;
@@ -981,7 +999,8 @@ pub fn load_clip_asset(w: &mut wad::Wad, name_hash: u32) -> Result<mercs2_anim::
             (f64::from(sq).sqrt() / f64::from(anim.duration)) as f32
         }
     };
-    Ok(AnimAsset { kind: 2, clip: SamplerClip { hash: name_hash, duration: anim.duration, root_speed, events, track_bones } })
+    let asset = AnimAsset { kind: 2, clip: SamplerClip { hash: name_hash, duration: anim.duration, root_speed, events, track_bones } };
+    Ok((asset, std::sync::Arc::new(anim)))
 }
 
 /// A model's skeleton parents and reference pose, as [`model_skeleton_reference`] answers them.
@@ -1035,7 +1054,8 @@ pub fn model_skeleton_reference(container: &[u8]) -> Result<(Vec<i16>, Vec<mercs
 /// words the constructor leaves unwritten (retail-defect catalog #79). The init's float slots (resource `+0x74` /
 /// `+0x78` into `[inst + 8]`, `0x6902A1`..`0x690311`) are not ported: nothing in the port reads them.
 ///
-/// The per-frame pose job `FUN_00695D10` is the NPC animation stream's (not ported): the records keep the init pose.
+/// The per-frame pose job `FUN_00695D10` is the NPC animation stream's: a civilian's records are updated each frame by
+/// `update_human_controllers` (its `civ_step`, from its init records); the other models' records keep the init pose.
 pub fn model_instance_init(parents: Vec<i16>, reference: &[mercs2_anim::graph::BonePose]) -> Result<Vec<mercs2_core::PoseRecord>, String> {
     let mut pose = mercs2_anim::HkaPose::from_local(parents, reference)?;
     Ok(pose
@@ -2776,6 +2796,8 @@ pub struct StreamingWorld {
     /// Each model's skeleton parents and reference pose ([`model_skeleton_reference`]), read once per model hash for
     /// the instances the ModelName complete makes.
     skeleton_references: std::collections::HashMap<u32, std::sync::Arc<(Vec<i16>, Vec<mercs2_anim::graph::BonePose>)>>,
+    /// Each model's civilian skeleton ([`Self::civ_skeleton`]), read once per model hash.
+    civ_skeletons: std::collections::HashMap<u32, std::sync::Arc<crate::spawn::CivSkeleton>>,
     /// The soldier pool and lookup cache ([`crate::spawn::SoldierNodes`]), built at the first soldier node
     /// ([`Self::soldier_node`]).
     soldier_nodes: Option<crate::spawn::SoldierNodes>,
@@ -3044,6 +3066,7 @@ impl StreamingWorld {
             game_rng: None,
             skeletons: std::collections::HashMap::new(),
             skeleton_references: std::collections::HashMap::new(),
+            civ_skeletons: std::collections::HashMap::new(),
             soldier_nodes: None,
             clip_assets: std::collections::HashMap::new(),
             resource_flags: std::collections::HashMap::new(),
@@ -6691,7 +6714,10 @@ impl StreamingWorld {
         // A placed entity of a character template: the rig-match stand-in below. Every other entity
         // plays what its own records name ([`PropRuntime`]), or nothing.
         let (anim, runtime) = if o.archetype == crate::spawn::Archetype::Character {
-            (self.stand_in_character_anim(model), None)
+            // A civilian's pose is its controller's (`update_human_controllers`): no stand-in clip plays it.
+            let civ = self.templates.labels.get(&o.parent).is_some_and(|l| l.contains(&crate::spawn::LABEL_CIV));
+            let anim = if civ { AnimState::default() } else { self.stand_in_character_anim(model) };
+            (anim, None)
         } else {
             (AnimState::default(), self.prop_runtime(key, model)?)
         };
@@ -6758,11 +6784,12 @@ impl StreamingWorld {
             return Ok(HumanAnimationControllerNEW::spawned(key, false, None));
         }
         let bones = self.skeleton_table(model)?;
+        let skeleton = self.civ_skeleton(model)?;
         let identity = self.templates.animation_sets.get(&template).copied();
         let lookup_key = mercs2_formats::anim_select::LookupKey::of_human(identity, None, |_| None);
         let selector = self.templates.animation_lookup.as_ref().ok_or("the template records were read without the AnimationLookup")?;
         let wad = &mut self.wad;
-        let inputs = CivInputs::read(selector, &lookup_key, CIV_HANDLES, bones, |clip| load_clip_asset(wad, clip))?;
+        let inputs = CivInputs::read(selector, &lookup_key, CIV_HANDLES, bones, skeleton, |clip| load_clip(wad, clip))?;
         Ok(HumanAnimationControllerNEW::spawned(key, true, Some(inputs)))
     }
 
@@ -6777,6 +6804,17 @@ impl StreamingWorld {
         let b = std::sync::Arc::new(mercs2_anim::graph::BoneTable::of_skeleton(&hashes).map_err(|e| format!("model 0x{model:08X}: {e}"))?);
         self.skeletons.insert(model, std::sync::Arc::clone(&b));
         Ok(b)
+    }
+
+    /// `model`'s civilian skeleton ([`crate::spawn::CivSkeleton`]): its bone hashes in skeleton order, parents, reference
+    /// pose and rig (the animation store's), read once per model hash.
+    fn civ_skeleton(&mut self, model: u32) -> Result<std::sync::Arc<crate::spawn::CivSkeleton>, String> {
+        if let Some(s) = self.civ_skeletons.get(&model) {
+            return Ok(std::sync::Arc::clone(s));
+        }
+        let s = std::sync::Arc::new(civ_skeleton_of(&mut self.wad, model)?);
+        self.civ_skeletons.insert(model, std::sync::Arc::clone(&s));
+        Ok(s)
     }
 
     /// `model`'s skeleton parents and reference pose ([`model_skeleton_reference`]), read from the archive once per model.
@@ -7151,7 +7189,8 @@ impl StreamingWorld {
     /// into its `SkinPalette` and `NodeMatrices`, then advances its controllers and clip controls by
     /// `sim_dt`.
     /// Then each layer-placed Character entity that plays a stand-in clip
-    /// ([`Self::stand_in_character_anim`]) advances it and poses it in place.
+    /// ([`Self::stand_in_character_anim`]) advances it and poses it in place; a civilian is skipped, its palette being its
+    /// controller's pose.
     pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) -> Result<(), String> {
         use mercs2_core::{AnimState, ModelRef, NodeMatrices, SkinPalette};
         for (rt, palette, nodes, mref, destructible) in
@@ -7171,10 +7210,14 @@ impl StreamingWorld {
             nodes.mats = posed.nodes;
             rt.advance(sim_dt, ma, &|node| mercs2_anim::bone_controllers::door_model_state(entity, machine.as_ref(), &template, node, moved))?;
         }
-        for (state, palette, mref) in world
-            .query::<(&mut AnimState, &mut SkinPalette, &ModelRef)>()
+        for (state, palette, mref, controller) in world
+            .query::<(&mut AnimState, &mut SkinPalette, &ModelRef, Option<&crate::spawn::HumanAnimationControllerNEW>)>()
             .iter()
         {
+            // A civilian's palette is written by its controller's pose (`update_human_controllers`, `civ_step`): one writer.
+            if controller.is_some_and(|c| c.civ) {
+                continue;
+            }
             if !state.playing {
                 continue;
             }
