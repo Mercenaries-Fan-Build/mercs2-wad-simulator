@@ -27,6 +27,7 @@
 //! | [`graph`] | The node graph's core: [`graph::Blend`] tracks, fades and evaluation ([`graph::BonePose`] / [`graph::PoseRef`] are the poses it passes), the [`graph::GlobalSrt`] root fixup, the [`graph::Sampler`], the [`graph::ClipEventQueue`], the playback-rate draw. |
 //! | [`civ`] | [`civ::CivLandMovement`]: the civilian stance node and its per-frame update (`0x739630`). |
 //! | [`soldier`] | [`soldier::LandMovement`]: the soldier stance node (`0xBD2FE0`, the hero on foot), its graph, constructor (`0x73A130`) and Init (`0x73B550`), the lookup cache [`soldier::LookupCache`] (`0x740880`) and Hand Fixup's Init (`0x748750`). |
+//! | [`soldier_update`] | The soldier node's per-frame Update `0x73CC40` (`LandMovement::update`): its modes, turns in place, fidgets, aim state and aim pose (the RTHuman `+0x3C` aim bit `0x20`, `0x74054E`). |
 //! | [`foot_placement`] | [`foot_placement::FootPlacement`]: the Foot Placement node's state and Update `0x744FD0`. |
 //! | [`foot_select`] | The per-frame pass over every `BoneControllerRuntime` record: which get the foot-placement bit ([`foot_select::RecordFacts::outcome`], `FUN_006945C0`'s candidate decision, and [`foot_select::select`], `FUN_00694320`'s list and top-N), the update cadence and the records the update job runs for ([`foot_select::frame`], `FUN_00694D80`), and the jobs' wall-clock skip ([`foot_select::AnimCpuCap`]). |
 //! | [`pose`] | [`BoneRig`] and the `hkQsTransform` math (`bind_qs`/`model_poses`/`skin_palette`/`havok_palette*`/`qs_blend`/`clip_root_speed`); the exe's [`HkaPose`] (`0x8793F0`, `0x8783B0`, `0x879E60`) and quaternion routines (`0x423F80`, `0x423EB0`, `0x88D400`, `0x88EC30`, `0x87C1C0`, `0x886040`). |
@@ -59,6 +60,7 @@ pub mod pose;
 pub mod ragdoll;
 pub mod select;
 pub mod soldier;
+pub mod soldier_update;
 
 pub use controller::{
     animation_system, sample_controller_palette, AnimAssets, AnimController, HumanAnimationSet,
