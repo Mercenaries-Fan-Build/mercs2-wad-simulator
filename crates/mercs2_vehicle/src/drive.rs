@@ -390,28 +390,6 @@ pub trait VehicleActor {
     fn apply_action(&self, sim: &mut DriveSim<'_>, dt: f32);
 }
 
-/// `CarPhysicsV2` — actor C (`applyAction FUN_0044db60`). Ackermann front-wheel steering through the
-/// steered-wheel lateral friction; rear-wheel drive with the torque-falloff engine.
-pub struct CarActor;
-
-impl VehicleActor for CarActor {
-    fn class_name(&self) -> &'static str {
-        "CarPhysicsV2"
-    }
-    fn apply_action(&self, sim: &mut DriveSim<'_>, dt: f32) {
-        sim.pre_step();
-        sim.raycast_wheels();
-        sim.ground_state();
-        sim.suspension(dt);
-        // `turn` is the drive object's `+0x28`, positive right: a positive angle turns the steered
-        // wheels' side axis (+X, the model's left) toward +Z, so they roll toward −X.
-        let steer_angle = sim.ctrl.turn.clamp(-1.0, 1.0) * sim.tuning.max_steer;
-        sim.lateral_friction(steer_angle, dt);
-        sim.forward_drive(dt);
-        sim.integrate(dt);
-    }
-}
-
 /// `TankPhysics` — actor G (`applyAction FUN_00454d80`). Shares the raycast/suspension/friction
 /// machinery (6 track-contact raycasts round-robin) but steers by **track differential**: a direct
 /// yaw impulse proportional to the turn input (turns in place), and no Ackermann steer angle.
