@@ -16,7 +16,15 @@ use mercs2_core::PhysicsQuery;
 
 use mercs2_core::random::Lcg;
 
-use crate::components::{HomingState, RuntimeWeaponProjectile, WeaponFrame, WeaponStatsStandIn};
+use mercs2_core::d3dx::{look_at, matrix_to_quaternion, normalize};
+use mercs2_core::RtHuman;
+
+use crate::components::{
+    HomingState, RuntimeWeapon, RuntimeWeaponProjectile, WeaponFrame, WeaponStatsStandIn, RWP_AUTOMATIC, RWP_HIDE_MAGAZINE, RWP_HUMAN_HELD,
+    RWP_LINKED, RWP_SCENE_OBJECT,
+};
+use crate::projectile::forward;
+use crate::round_spawn::{copy_frame, RoundParams};
 use mercs2_core::Human;
 use crate::events::WEAPON_EVENT;
 use crate::impact::Impact;
@@ -138,6 +146,544 @@ pub fn shot_cone(rwp: &mut RuntimeWeaponProjectile, rng: &mut Lcg, muzzle: &Weap
     if let Some(s) = rwp.scatter {
         rwp.scatter_cur = s.per_shot + rwp.scatter_cur;
     }
+}
+
+/// `[0x00DFDB5C]` = -1.0: the aim distance the tick passes to TriggerRelease (`0x0051AED8`) and the fourth word
+/// of its aim-wait post (`0x0051A970`).
+pub const RELEASE_AIM: f32 = -1.0;
+/// `0xBA8CA3A8` (`0x0051ABD9`): the owner's model node the tick measures the aim angle from.
+pub const OWNER_AIM_NODE: u32 = 0xBA8C_A3A8;
+/// The weapon event `FUN_0051E550` posts after a shot (`0x0051EA6C`): `{weapon, 0x2C49ADC9, AmmoTemplate, owner}`.
+pub const EVENT_FIRED: u32 = 0x2C49_ADC9;
+/// The weapon event TriggerRelease posts when the trigger was held (`0x0051E117`): `{weapon, 0x603E7B14, 0, owner}`.
+pub const EVENT_TRIGGER_RELEASED: u32 = 0x603E_7B14;
+/// `FUN_0051EEE0`'s post to the owner (`0x0051EF6C`): `{owner, 0xD3D137BC, 1.0, 2.0}` and the byte 1.
+pub const EVENT_FIRE_STANCE: u32 = 0xD3D1_37BC;
+/// TriggerRelease's post to the owner with the fire delay run out (`0x0051E0D3`): `{owner, 0x169D67C0, 0}`.
+pub const EVENT_FIRE_STOPPED: u32 = 0x169D_67C0;
+/// The camera message of a player's shot (`0x0051EB4C`), `FUN_004BDC60`.
+pub const CAMERA_SHOT: u32 = 0xD2E2_00D7;
+/// `[0x00DFCB9C]` = (0, 1, 0): the up the round loop's look-at frame takes (`0x0051E8A1`).
+const UP: [f32; 3] = [0.0, 1.0, 0.0];
+/// `[0x00BEB6AC]` = -π/4 and `[0x00BEACD8]` = π/4: the tick's clamp of the aim angle (`0x0051AC7C`–`0x0051AC96`).
+const AIM_ANGLE_MIN: f32 = f32::from_bits(0xBF49_0FDB);
+const AIM_ANGLE_MAX: f32 = f32::from_bits(0x3F49_0FDB);
+
+/// The `RuntimeInventory` (`0x017BF3D8`) words of the weapon owner's record the fire path reads and writes, as
+/// keys (0 = none). The caller looks the record up by the owner (`0x0051A7B7`, `0x0051DFD2`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InventoryWords {
+    /// `+0x00`: the equipped primary.
+    pub primary: u32,
+    /// `+0x08`: the vehicle weapon.
+    pub vehicle: u32,
+    /// `+0x20`: the weapon whose trigger is held or whose reload runs (TriggerPress `0x00694248` sets it,
+    /// TriggerRelease clears it).
+    pub in_use: u32,
+    /// `+0x24`: the pending equip action.
+    pub equip_action: u32,
+    /// `+0x2C`: the flags (`0x02` swap and `0x04` draw in flight, which stop the tick; `0x08` weapons disabled,
+    /// which stops a release).
+    pub flags: u32,
+}
+
+/// The weapon's RuntimeSceneObject record (`0x00DF9C90`) as the RuntimeWeaponProjectile's handle `+0x00`
+/// finds it (`FUN_004350E0`; the record's key is the weapon's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponRecord {
+    /// The record's frame (`+0x00` position, `+0x0C` counter, `+0x10` rotation), which `FUN_0051A4A0` copies
+    /// for a weapon with RWP flag `0x10` and no hard point answer (`0x0051A54D`).
+    pub frame: WeaponFrame,
+    /// `+0x20`: bit 0 gates the muzzle effects (`0x0051EB80`).
+    pub byte_20: u8,
+}
+
+/// The records one weapon's fire path reads and writes: the weapon's [`RuntimeWeapon`] and
+/// [`RuntimeWeaponProjectile`], and its owner's RuntimeInventory and RTHuman (`0x017BF9C8`) records. The caller
+/// looks each up by key (`FUN_005857E0`); `None` is a lookup that found no row.
+pub struct FireRecords<'a> {
+    pub weapon: &'a mut RuntimeWeapon,
+    pub rwp: Option<&'a mut RuntimeWeaponProjectile>,
+    pub inventory: Option<&'a mut InventoryWords>,
+    pub rt_human: Option<&'a mut RtHuman>,
+}
+
+/// The round spawn `FUN_00531850` as the round loop calls it (`0x0051E9F7`): the AmmoTemplate (`eax`), the shot
+/// frame and the parameter record; the round's key back (0: none). The engine passes
+/// [`crate::round_spawn::spawn_round`].
+pub type SpawnRound<'s> = dyn FnMut(u32, &WeaponFrame, &mut RoundParams) -> Result<u32, String> + 's;
+
+/// What the fire path calls outside this crate: lookups of other records and the posts it makes, each the exe's
+/// call named on its method.
+pub trait FireHost {
+    /// `FUN_004350E0` on the RuntimeWeaponProjectile's handle `+0x00`: the weapon's RuntimeSceneObject record.
+    fn weapon_record(&self, weapon: u32) -> Result<Option<WeaponRecord>, String>;
+    /// `0x00688770` on the model instance of the weapon's RuntimeSceneObject record (`+0x30`): the node `hash`'s
+    /// matrix, D3D row-major, when the lookup answers above 0.
+    fn weapon_node(&mut self, weapon: u32, hash: u32) -> Result<Option<[f32; 16]>, String>;
+    /// GetTransform `FUN_00665AF0` (edi = `guid`, esi = `out`), `FUN_0051A4A0`'s fallback (`0x0051A5AF`).
+    fn get_transform(&mut self, guid: u32, out: &mut WeaponFrame) -> Result<(), String>;
+    /// The owner's PhysicsActor row (`0x017BF888`, `0x0051A8D0`): whether it holds an object whose vtable `+0xE0`
+    /// answers 1 (`0x0051A8EE`).
+    fn owner_actor(&mut self, owner: u32) -> Result<bool, String>;
+    /// `0x00521350` on that object, then `0x00688770` on what it answers (`0x0051ABC0`–`0x0051ABDE`): the owner's
+    /// node `hash`'s matrix, when the lookup answers above 0.
+    fn owner_node(&mut self, owner: u32, hash: u32) -> Result<Option<[f32; 16]>, String>;
+    /// `FUN_004E0BD0(owner)` (the table `0x00DF8458`), which the tick reads for a weapon with no player.
+    fn ai_aim(&mut self, owner: u32) -> Result<u32, String>;
+    /// `[0x00D1475C]`, which CanFireNow `FUN_0051A710` needs to be 1 (`0x0051A731`).
+    fn ordnance_guard(&self) -> u32;
+    /// `FUN_006CDAC0`: the count of joined players (`0x0051E6C4`).
+    fn current_players(&self) -> Result<u32, String>;
+    /// The DamageKey row (`0x017BDF38`) of `template` (`0x0051EFB4`).
+    fn damage_key(&self, template: u32) -> Result<Option<u32>, String>;
+    /// `0x00520EF0` on CheatInfiniteAmmo `0x00DF9B10` (`0x0051AF0F`).
+    fn infinite_ammo(&mut self, owner: u32) -> Result<bool, String>;
+    /// `FUN_00520DB0`: the weapon event queue `0x01271990`.
+    fn post_weapon_event(&mut self, record: [u32; 4]) -> Result<(), String>;
+    /// `FUN_00423D10`: the 3-word post (`0x0051E0DF`).
+    fn post_owner(&mut self, record: [u32; 3]) -> Result<(), String>;
+    /// `FUN_004F2280`: the 4-word post and its byte (`0x0051EF7F`).
+    fn post_fire_stance(&mut self, record: [u32; 4], byte: u8) -> Result<(), String>;
+    /// `FUN_00520C70`: the ring `0x0126A528` (`0x0051A9A8`).
+    fn post_aim_wait(&mut self, record: [u32; 7]) -> Result<(), String>;
+    /// `FUN_004BDC60`: the camera message ring (`0x0051EB77`).
+    fn post_camera(&mut self, record: [u32; 9]) -> Result<(), String>;
+    /// `FUN_00589560` (`eax` = the ammo class, the owner): the owner's fire animation select (`0x0051EFF3`).
+    fn fire_animation(&mut self, class: u32, owner: u32) -> Result<(), String>;
+    /// `FUN_0052D120(owner, weapon, round)`: HomingLaunched (`0x0051EA0E`).
+    fn homing_launched(&mut self, owner: u32, weapon: u32, round: u32) -> Result<(), String>;
+}
+
+/// CanFireNow `FUN_0051A710` (`eax` = the RuntimeWeapon): a clip above 0 (`cvtsi2ss` of the word), a fire delay
+/// not above 0 (`comiss`, so a NaN passes) and `guard` ([`FireHost::ordnance_guard`]) 1.
+pub fn can_fire_now(rw: &RuntimeWeapon, guard: u32) -> bool {
+    f32::from(rw.clip) > 0.0 && rw.fire_delay.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) && guard == 1
+}
+
+/// `FUN_0051A4A0(out, guid, hash)` (`eax` = the RuntimeWeaponProjectile): the muzzle frame. `hash` 0 takes the
+/// RWP's hard point (`+0x34`). With a hard point, the weapon's record's model answers the node
+/// ([`FireHost::weapon_node`]): its row 3 the position, counter 1, `FUN_008231D0` the rotation, copied into `out`
+/// (`FUN_00824790`). Otherwise RWP flag `0x10` copies the record's frame (`0x0051A551`), and without it `out` gets
+/// counter + 1, the identity, position 0 and GetTransform (`0x0051A56A`–`0x0051A5AF`). A hard point or flag `0x10`
+/// on a weapon without a record is retail's null read (`0x0051A4E9`, `0x0051A551`; retail defect catalog 86), an
+/// error.
+pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u32, hash: u32, out: &mut WeaponFrame, host: &mut H) -> Result<(), String> {
+    let record = host.weapon_record(guid)?;
+    let hash = if hash != 0 { hash } else { rwp.hard_point };
+    if hash != 0 {
+        if record.is_none() {
+            return Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A4E9 reads the model instance of a RuntimeSceneObject record the weapon does not have, which retail reads through null"));
+        }
+        if let Some(m) = host.weapon_node(guid, hash)? {
+            let node = WeaponFrame { pos: [m[12], m[13], m[14]], stamp: 1, quat: matrix_to_quaternion(&m) };
+            copy_frame(out, &node);
+            return Ok(());
+        }
+    }
+    if rwp.flags & RWP_SCENE_OBJECT != 0 {
+        let r = record.ok_or_else(|| format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A551 copies the frame of a RuntimeSceneObject record the weapon does not have, which retail reads through null"))?;
+        copy_frame(out, &r.frame);
+        return Ok(());
+    }
+    out.stamp = out.stamp.wrapping_add(1);
+    out.quat = [0.0, 0.0, 0.0, 1.0];
+    out.pos = [0.0; 3];
+    host.get_transform(guid, out)
+}
+
+/// The per-frame fire tick `FUN_0051A740(rw, guid, dt)`, which the weapon driver's head `FUN_0051CF40` calls for
+/// every RuntimeWeapon. For a gun (type 0) with an owner:
+/// 1. The weapon wants to fire with the trigger held (`+0x26` bit `0x10`) or a wait-for-aim / fire-single latch
+///    (`+0x32 & 0x0A`). The pressed-this-frame bit goes; the delay loses `dt`, and stops at 0 unless it wants to fire.
+/// 2. The owner's inventory (when it has one) must have no equip pending and no swap or draw in flight, and its
+///    weapon in use, else its vehicle weapon, else its primary, must be this weapon or its linked weapon.
+/// 3. With no RWP: nothing. A linked weapon (`+0x28`) with an aim cone above 0 copies its parent's aim
+///    (`0x0051A850`–`0x0051A8A4`): an error by name, not ported; with a cone not above 0 it does nothing.
+/// 4. A human-held weapon (RWP flag `0x08`) whose owner has an RTHuman record and a PhysicsActor answering 1 keeps the
+///    human path: with the delay run out and `+0x32 & 0x30` and not reloading it posts the aim-wait record
+///    `{weapon, 2, 0, -1.0, 0, 0, 0}` (`FUN_00520C70`), and it clears wait-for-aim. Otherwise it takes the other path.
+/// 5. The scatter decays ([`scatter_decay`]).
+/// 6. With the aim target changed (`+0x26` bit `0x20`) or wanting to fire, and the aim allowed (human path: RTHuman
+///    `+0x3C & 3` is 2, or no player and `FUN_004E0BD0` answers; other path: a cone above 0), the change bit goes, the
+///    muzzle is taken ([`muzzle_frame`]) and the aim direction is the normalised target − muzzle. On the human path
+///    the owner's node `0xBA8CA3A8` then gives RTHuman `+0x1C` the angle `asin(normalise(target − node).y)`, clamped
+///    to ±π/4.
+/// 7. Not wanting to fire: done. On the human path the shot needs the aim direction within the cone of the muzzle's
+///    forward and, for a player, RTHuman `+0x3C & 0x20`; else wait-for-aim takes `(+0x3C & 3) == 2`, a negative
+///    delay goes to 0 and the tick ends.
+/// 8. CanFireNow ([`can_fire_now`]), then [`fire`] with the muzzle of step 6 when it was taken. A fire-single latch
+///    is cleared and the trigger released ([`trigger_release`] with -1.0). On the human path an empty clip with
+///    reserve, or with CheatInfiniteAmmo, sets needs-reload; anything else clears it.
+///
+/// The muzzle frame (`[esp+0x34]`) is written only by step 6. When step 6 does not run on the human path, step 7
+/// reads the frame from the stack where the call left nothing (`0x0051AD42`); the port takes it as zeros, which no
+/// forward of passes the cone (retail defect catalog 83). Not ported, each an error by name: the laser special case
+/// (type bits `0x0C`), the flare (`0x08`) aim, the RTHuman `+0x28` / `+0x2C` aim offset (`0x0051AB74`), the
+/// alternating fire of a weapon off the human path (`0x0051AE07`) and RWP flag `0x400` (`0x0051AE59`).
+pub fn fire_tick<H: FireHost + ?Sized>(
+    rec: FireRecords<'_>,
+    guid: u32,
+    dt: f32,
+    rng: &mut Lcg,
+    host: &mut H,
+    spawn: &mut SpawnRound<'_>,
+) -> Result<(), String> {
+    let FireRecords { weapon: rw, rwp, inventory, rt_human } = rec;
+    if rw.flags & 3 != 0 || rw.owner == 0 {
+        return Ok(());
+    }
+    let wants = rw.flags & 0x10 != 0 || rw.state & 0x0A != 0;
+    rw.state &= 0xFB;
+    rw.fire_delay -= dt;
+    if !wants && 0.0 > rw.fire_delay {
+        rw.fire_delay = 0.0;
+    }
+    if let Some(inv) = inventory.as_deref() {
+        if inv.equip_action != 0 || inv.flags & 6 != 0 {
+            return Ok(());
+        }
+        let slot = if inv.in_use != 0 {
+            inv.in_use
+        } else if inv.vehicle != 0 {
+            inv.vehicle
+        } else if inv.primary != 0 && inv.primary == guid {
+            inv.primary
+        } else {
+            return Ok(());
+        };
+        if guid != slot && (rw.parent == 0 || rw.parent != slot) {
+            return Ok(());
+        }
+    }
+    let Some(rwp) = rwp else { return Ok(()) };
+    let cone = if rw.player != 0 { rwp.cone_player } else { rwp.cone_ai };
+    if rw.parent != 0 {
+        if cone > 0.0 {
+            return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051A850: the linked weapon 0x{:08X}'s aim copy is not ported", rw.parent));
+        }
+        return Ok(());
+    }
+    let mut human = rwp.flags & RWP_HUMAN_HELD != 0;
+    if human {
+        let actor = host.owner_actor(rw.owner)?;
+        if rt_human.is_none() || !actor {
+            human = false;
+        } else {
+            if rw.flags & 0x0C == 0x0C && rw.flags & 0x10 == 0 {
+                return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051A92C: the laser special case is not ported"));
+            }
+            if 0.0 >= rw.fire_delay && rw.state & 0x30 != 0 && rw.state & 1 == 0 {
+                host.post_aim_wait([guid, 2, 0, RELEASE_AIM.to_bits(), 0, 0, 0])?;
+            }
+            rw.state &= 0xFD;
+        }
+    }
+    let aim_mode = rt_human.as_deref().is_some_and(|r| r.flags_3e & 1 != 0);
+    scatter_decay(rwp, dt, rw.flags & 0x10 != 0, rw.player != 0, aim_mode);
+    let changed = rw.flags & 0x20 != 0 || wants;
+    let rth3c = rt_human.as_deref().map_or(0, |r| r.flags_3c as u8);
+    let allowed = if human { rth3c & 3 == 2 || (rw.player == 0 && host.ai_aim(rw.owner)? != 0) } else { cone > 0.0 };
+    let mut muzzle = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
+    let mut have_muzzle = false;
+    if changed && allowed {
+        rw.flags &= 0xDF;
+        muzzle_frame(rwp, guid, 0, &mut muzzle, host)?;
+        let d = [rw.aim_target[0] - muzzle.pos[0], rw.aim_target[1] - muzzle.pos[1], rw.aim_target[2] - muzzle.pos[2]];
+        rw.aim_dir = normalize(d);
+        have_muzzle = true;
+        if human {
+            if rw.flags & 0x0C == 0x08 {
+                return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AAD0: the flare's aim is not ported"));
+            }
+            let rth = rt_human.ok_or_else(|| format!("weapon 0x{guid:08X}: the human path lost its RTHuman record"))?;
+            if rth.words_18[4] != 0.0 || rth.words_18[5] != 0.0 {
+                return Err(format!(
+                    "weapon 0x{guid:08X}: FUN_0051A740 0x0051AB74..0x0051ABB9: the owner's RTHuman +0x28 / +0x2C aim offset ({}, {}) is not ported",
+                    rth.words_18[4], rth.words_18[5]
+                ));
+            }
+            if let Some(m) = host.owner_node(rw.owner, OWNER_AIM_NODE)? {
+                let v = [rw.aim_target[0] - m[12], rw.aim_target[1] - m[13], rw.aim_target[2] - m[14]];
+                let a = (f64::from(normalize(v)[1])).asin() as f32;
+                // `comiss min, a; ja` then `comiss a, max; jbe`: a NaN stays.
+                rth.words_18[1] = a.clamp(AIM_ANGLE_MIN, AIM_ANGLE_MAX);
+            }
+        }
+    }
+    if !wants {
+        return Ok(());
+    }
+    if rw.flags & 0x0C == 0x0C {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051ACD8: the laser special case is not ported"));
+    }
+    if human {
+        let f = forward(muzzle.quat);
+        let dot = (rw.aim_dir[2] * f[2] + rw.aim_dir[1] * f[1]) + rw.aim_dir[0] * f[0];
+        let in_cone = dot > cone;
+        let go = if rw.player == 0 && host.ai_aim(rw.owner)? != 0 { in_cone } else { in_cone && rth3c & 0x20 != 0 };
+        if !go {
+            rw.state = (rw.state & 0xFD) | if rth3c & 3 == 2 { 2 } else { 0 };
+            if 0.0 > rw.fire_delay {
+                rw.fire_delay = 0.0;
+            }
+            return Ok(());
+        }
+    }
+    if !human && rwp.flags & RWP_LINKED != 0 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AE07: the alternating fire (RuntimeAlternatingFire 0x017BECA8) is not ported"));
+    }
+    if !can_fire_now(rw, host.ordnance_guard()) {
+        return Ok(());
+    }
+    if rwp.flags & 0x0400 != 0 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AE59: RWP flag 0x400 (the 0x772B0B2F lookup) is not ported"));
+    }
+    fire(rw, Some(&mut *rwp), guid, have_muzzle.then_some(muzzle), rng, host, spawn)?;
+    if rw.state & 8 != 0 {
+        rw.state &= 0xF7;
+        let records = FireRecords { weapon: &mut *rw, rwp: Some(&mut *rwp), inventory, rt_human: None };
+        trigger_release(records, guid, RELEASE_AIM, false, host)?;
+    }
+    if human {
+        let need = if rw.clip > 0 {
+            false
+        } else if rw.reserve > 0 {
+            true
+        } else {
+            host.infinite_ammo(rw.owner)?
+        };
+        rw.state = (rw.state & 0xEF) | if need { 0x10 } else { 0 };
+    }
+    Ok(())
+}
+
+/// `FUN_0051EEE0(guid, rw, rwp, muzzle)` (prologue `jmp [0x02455B5C]`, which the captures resolve to `0x004A0556`:
+/// `sub esp, 0x94; jmp 0x0051EEEC`): a gun with no RWP, and the laser special case, answer false. A weapon with an
+/// owner posts `{owner, 0xD3D137BC, 1.0, 2.0}` and 1 ([`FireHost::post_fire_stance`]) and selects the owner's fire
+/// animation by its ammo class ([`FireHost::fire_animation`]: thrown 3, trigger 4, a gun by its AmmoTemplate's
+/// DamageKey: `0x7F010E06` 1, `0xB7F083AA` / `0x5434C7ED` 2, anything else 0). A gun then fires its rounds
+/// ([`fire_rounds`]). Thrown (`0x0051F087`) and trigger (`0x0051F019`) weapons are errors by name, not ported.
+pub fn fire<H: FireHost + ?Sized>(
+    rw: &mut RuntimeWeapon,
+    rwp: Option<&mut RuntimeWeaponProjectile>,
+    guid: u32,
+    muzzle: Option<WeaponFrame>,
+    rng: &mut Lcg,
+    host: &mut H,
+    spawn: &mut SpawnRound<'_>,
+) -> Result<bool, String> {
+    if guid == 0 || (rw.flags & 3 == 0 && rwp.is_none()) || rw.flags & 0x0C == 0x0C {
+        return Ok(false);
+    }
+    if rw.owner != 0 {
+        host.post_fire_stance([rw.owner, EVENT_FIRE_STANCE, 1.0f32.to_bits(), 2.0f32.to_bits()], 1)?;
+        let class = match rw.flags & 3 {
+            1 => 3,
+            2 => 4,
+            _ => match rwp.as_deref() {
+                None => return Ok(false),
+                Some(r) => match host.damage_key(r.ammo_template)? {
+                    Some(0x7F01_0E06) => 1,
+                    Some(0xB7F0_83AA | 0x5434_C7ED) => 2,
+                    _ => 0,
+                },
+            },
+        };
+        host.fire_animation(class, rw.owner)?;
+    }
+    match rw.flags & 3 {
+        0 => {
+            let rwp = rwp.ok_or_else(|| format!("weapon 0x{guid:08X}: FUN_0051EEE0 lost its RWP"))?;
+            fire_rounds(rw, rwp, guid, muzzle, rng, host, spawn)
+        }
+        1 => Err(format!("weapon 0x{guid:08X}: FUN_0051EEE0 0x0051F087: the thrown weapon's fire is not ported")),
+        2 => Err(format!("weapon 0x{guid:08X}: FUN_0051EEE0 0x0051F019: the trigger weapon's fire is not ported")),
+        _ => Ok(false),
+    }
+}
+
+/// `FUN_0051E550(guid, rw, rwp, muzzle, 0)`, the round loop of a human-held gun (RWP flag `0x08`):
+/// 1. A fire delay above 0, or a weapon without its RuntimeSceneObject record, answers false.
+/// 2. The base frame is `muzzle` (copied, `FUN_00824790`) or [`muzzle_frame`].
+/// 3. With an aim cone above 0 (the special case not the flare): the shot frame looks along the aim direction from the
+///    base's position (`FUN_005211A0`, up (0, 1, 0)); the base becomes its row 3, counter 1 and its rotation
+///    (`FUN_008244D0`), and the shot frame is the base copied over the look-at matrix's bytes (`FUN_00824790`, so its
+///    counter is `max(bits of m[3], 1) + 1`).
+/// 4. The parameter record ([`RoundParams`]): overshoot and speed 0, shooter and owner the weapon's owner, the weapon,
+///    the player; flags bit 1 set and bit 0 FireFromReticle (RWP flag `0x80`).
+/// 5. While CanFireNow ([`can_fire_now`]): the tracer bit (flags `0x4`) is set on the hold's first round and on every
+///    `iTracerRound`-th; the first round of a hold zeroes the delay; the overshoot is `max(0, −0 − delay)`; the clip
+///    loses one and the hold count gains one; then `iBulletsPerShot` times (at least once) the cone
+///    ([`shot_cone`]) and the spawn, a round's key going to HomingLaunched and `+0x20`. The delay gains the interval.
+///    A weapon that is not Automatic (RWP flag `0x20`) stops after one round. The record carries from round to round,
+///    with what the spawn wrote into it.
+/// 6. After a round: the weapon event `{weapon, 0x2C49ADC9, AmmoTemplate, owner}`, and a player's camera message
+///    `{player, 0, 0xD2E200D7, 1.0, 0, 0, 0, 0, 0}`. True.
+///
+/// The record's `+0x18` and the flags' bits 8–31 are stack residue retail never writes (`0x0051E8E4`–`0x0051E8F8`);
+/// the port takes them as 0 (retail defect catalog 84). A hold count at or above an `iTracerRound` of 0 divides by 0
+/// (`idiv` at `0x0051E966`, a crash in retail, catalog 85): an error. Not ported, each an error by name: a weapon not human-held
+/// (the linked / alternating head `0x0051E573`, the aim correction `0x0051E79E`, the recoil `0x0051EA87`), the barrel
+/// cycle (`0x0051E678`), more than one joined player (`0x0051E6D5`), the copied shot frame of a cone not above 0
+/// (`0x0051E8D1`), the muzzle effects (`0x0051EB99`) and the magazine hide (`0x0051ED10`).
+pub fn fire_rounds<H: FireHost + ?Sized>(
+    rw: &mut RuntimeWeapon,
+    rwp: &mut RuntimeWeaponProjectile,
+    guid: u32,
+    muzzle: Option<WeaponFrame>,
+    rng: &mut Lcg,
+    host: &mut H,
+    spawn: &mut SpawnRound<'_>,
+) -> Result<bool, String> {
+    if rwp.flags & RWP_HUMAN_HELD == 0 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051E573: the round loop of a weapon not human-held is not ported"));
+    }
+    if rw.fire_delay > 0.0 {
+        return Ok(false);
+    }
+    let Some(record) = host.weapon_record(guid)? else { return Ok(false) };
+    if rwp.barrel_cycle != 0xFF {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051E678: the barrel cycle is not ported"));
+    }
+    let mut base = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
+    match muzzle {
+        Some(m) => copy_frame(&mut base, &m),
+        None => muzzle_frame(rwp, guid, rwp.hard_point, &mut base, host)?,
+    }
+    let players = host.current_players()?;
+    if players > 1 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051E6D5: the shot with {players} joined players is not ported"));
+    }
+    let cone = if rw.player != 0 { rwp.cone_player } else { rwp.cone_ai };
+    if 0.0 >= cone || rw.flags & 0x0C == 0x08 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051E8D1: the shot frame copied from the muzzle is not ported"));
+    }
+    let m = look_at(rw.aim_dir, UP, base.pos);
+    base = WeaponFrame { pos: [m[12], m[13], m[14]], stamp: 1, quat: matrix_to_quaternion(&m) };
+    let mut shot = WeaponFrame { pos: [0.0; 3], stamp: m[3].to_bits(), quat: [0.0; 4] };
+    copy_frame(&mut shot, &base);
+    let mut params = RoundParams {
+        overshoot: 0.0,
+        speed: 0.0,
+        shooter: rw.owner,
+        owner: rw.owner,
+        weapon: guid,
+        player: rw.player,
+        template: 0,
+        flags: 2 | u32::from((rwp.flags >> 7) & 1),
+    };
+    let mut fired = false;
+    while can_fire_now(rw, host.ordnance_guard()) {
+        let held = rwp.rounds_this_hold;
+        let tracer = if held == 0 {
+            true
+        } else if held < rwp.tracer_round {
+            false
+        } else if rwp.tracer_round == 0 {
+            return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051E966: the tracer test divides by an iTracerRound of 0, a crash in retail"));
+        } else {
+            held.is_multiple_of(rwp.tracer_round)
+        };
+        params.flags = (params.flags & !4) | (u32::from(tracer) << 2);
+        if held == 0 {
+            rw.fire_delay = 0.0;
+        }
+        let o = -0.0f32 - rw.fire_delay;
+        params.overshoot = if 0.0 > o { 0.0 } else { o };
+        rw.clip = rw.clip.wrapping_sub(1);
+        rwp.rounds_this_hold = held.wrapping_add(1);
+        let mut n = i32::from(rwp.bullets_per_shot);
+        loop {
+            shot_cone(rwp, rng, &shot, &mut base);
+            let round = spawn(rwp.ammo_template, &base, &mut params)?;
+            if round != 0 {
+                host.homing_launched(rw.owner, guid, round)?;
+                rw.last_round = round;
+                fired = true;
+            }
+            n -= 1;
+            if n <= 0 {
+                break;
+            }
+        }
+        rw.fire_delay += rwp.interval;
+        if rwp.flags & RWP_AUTOMATIC == 0 {
+            break;
+        }
+    }
+    if fired {
+        host.post_weapon_event([guid, EVENT_FIRED, rwp.ammo_template, rw.owner])?;
+        if rw.player != 0 {
+            host.post_camera([rw.player, 0, CAMERA_SHOT, 1.0f32.to_bits(), 0, 0, 0, 0, 0])?;
+        }
+        if record.byte_20 & 1 != 0 && rwp.flags & 0x0300 != 0 {
+            return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051EB99: the muzzle effects are not ported"));
+        }
+        if rwp.flags & RWP_HIDE_MAGAZINE != 0 && rwp.first_magazine != 0xFF {
+            return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051ED10: the magazine hide is not ported"));
+        }
+    }
+    Ok(true)
+}
+
+/// TriggerRelease `FUN_0051DFA0(guid, aim, instant)` on a gun: false when the owner's inventory holds another weapon
+/// in use or has weapons disabled (`+0x2C & 8`), or the fire-single latch is set. A trigger pressed this frame, or a
+/// player's weapon waiting for aim and not reloading, latches fire-single (a tap still fires one round). Otherwise
+/// the inventory's weapon in use goes (unless reloading), an owner with the delay run out gets `{owner, 0x169D67C0, 0}`
+/// ([`FireHost::post_owner`]), the hold count is 0 and wait-for-aim goes. Then a held trigger posts
+/// `{weapon, 0x603E7B14, 0, owner}`, the held bit goes, `+0x20` is 0, and true. `aim` and `instant` are read by the
+/// thrown branch only (`0x0051E040`), which is an error by name, not ported, as is the trigger branch
+/// (`0x0051E00C`); the laser's weapon in use is cleared as the bytes do (`0x0051E0AB`).
+pub fn trigger_release<H: FireHost + ?Sized>(rec: FireRecords<'_>, guid: u32, aim: f32, instant: bool, host: &mut H) -> Result<bool, String> {
+    let FireRecords { weapon: rw, rwp, mut inventory, .. } = rec;
+    if let Some(inv) = inventory.as_deref() {
+        if inv.in_use != guid || inv.flags & 8 != 0 {
+            return Ok(false);
+        }
+    }
+    match rw.flags & 3 {
+        0 => {
+            let s = rw.state;
+            if s & 8 != 0 {
+                return Ok(false);
+            }
+            let latch = s & 4 != 0 || (rw.player != 0 && s & 2 != 0 && s & 1 == 0);
+            let mut stop = !latch;
+            if latch {
+                match inventory.as_deref_mut() {
+                    Some(inv) if rw.flags & 0x0C == 0x0C => {
+                        inv.in_use = 0;
+                        stop = true;
+                    }
+                    _ => rw.state = s | 8,
+                }
+            }
+            if stop {
+                if rw.state & 1 == 0 {
+                    if let Some(inv) = inventory {
+                        inv.in_use = 0;
+                    }
+                }
+                if rw.owner != 0 && 0.0 >= rw.fire_delay {
+                    host.post_owner([rw.owner, EVENT_FIRE_STOPPED, 0])?;
+                }
+                if let Some(r) = rwp {
+                    r.rounds_this_hold = 0;
+                }
+                rw.state &= 0xFD;
+            }
+        }
+        1 => return Err(format!("weapon 0x{guid:08X}: FUN_0051DFA0({aim}, {instant}) 0x0051E040: the thrown weapon's release is not ported")),
+        2 => return Err(format!("weapon 0x{guid:08X}: FUN_0051DFA0 0x0051E00C: the trigger weapon's release is not ported")),
+        _ => {}
+    }
+    if rw.flags & 0x10 != 0 {
+        host.post_weapon_event([guid, EVENT_TRIGGER_RELEASED, 0, rw.owner])?;
+    }
+    rw.flags &= 0xEF;
+    rw.last_round = 0;
+    Ok(true)
 }
 
 /// Advance every [`WeaponStatsStandIn`] one fixed step: cool down the fire timer, run reloads, and — when
@@ -630,5 +1176,351 @@ mod tests {
         weapon_firing_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&WorldWall), &mut impacts).unwrap();
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].kind, ImpactKind::Bullet);
+    }
+
+    /// One weapon of the G3 table: its records as the capture holds them (the `#` line's bytes), the node stub's
+    /// matrices and the aim targets.
+    struct G3Weapon {
+        guid: u32,
+        rw: RuntimeWeapon,
+        rwp: RuntimeWeaponProjectile,
+        inv: InventoryWords,
+        rth: RtHuman,
+        lcg: u32,
+        record_20: u8,
+        damage_key: u32,
+        nodes: Vec<u32>,
+        targets: [[f32; 3]; 2],
+    }
+
+    fn bytes(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or_else(|e| panic!("{s}: {e}"))).collect()
+    }
+    fn le32(b: &[u8], o: usize) -> u32 {
+        u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+    fn lef(b: &[u8], o: usize) -> f32 {
+        f32::from_bits(le32(b, o))
+    }
+    fn le16(b: &[u8], o: usize) -> u16 {
+        u16::from_le_bytes([b[o], b[o + 1]])
+    }
+    fn hexes(s: &str, line: &str) -> Vec<u32> {
+        s.split(',').map(|v| hex(v, line)).collect()
+    }
+    fn mat(words: &[u32]) -> [f32; 16] {
+        std::array::from_fn(|i| f32::from_bits(words[i]))
+    }
+
+    fn g3_weapon(line: &str, scatter: &[(String, RuntimeWeaponProjectile)]) -> (String, G3Weapon) {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        // The record addresses come first (`rw=0x…`), their bytes last (`rw=<hex>`): the last match is taken.
+        let field = |key: &str| w.iter().rev().find_map(|t| t.strip_prefix(key)).unwrap_or_else(|| panic!("{line}: no {key}"));
+        let rw = bytes(field("rw="));
+        let p = bytes(field("rwp="));
+        let h = bytes(field("rth="));
+        let i = bytes(field("inv="));
+        let v3 = |b: &[u8], o: usize| [lef(b, o), lef(b, o + 4), lef(b, o + 8)];
+        let weapon = RuntimeWeapon {
+            aim_target: v3(&rw, 0x00),
+            aim_dir: v3(&rw, 0x0C),
+            owner: le32(&rw, 0x18),
+            player: le32(&rw, 0x1C),
+            last_round: le32(&rw, 0x20),
+            reserve: le16(&rw, 0x24),
+            flags: rw[0x26],
+            parent: le32(&rw, 0x28),
+            fire_delay: lef(&rw, 0x2C),
+            clip: le16(&rw, 0x30),
+            state: rw[0x32],
+        };
+        let rwp = RuntimeWeaponProjectile {
+            scatter: gate_weapon(scatter, w[1], line).scatter,
+            ammo_template: le32(&p, 0x30),
+            hard_point: le32(&p, 0x34),
+            interval: lef(&p, 0x3C),
+            cone_player: lef(&p, 0x40),
+            cone_ai: lef(&p, 0x44),
+            scatter_cur: lef(&p, 0x48),
+            magazine: le32(&p, 0x4C),
+            flags: le16(&p, 0x50),
+            rounds_this_hold: p[0x52],
+            tracer_round: p[0x53],
+            bullets_per_shot: p[0x54],
+            barrel_cycle: p[0x55],
+            barrel_count: p[0x56],
+            first_magazine: p[0x57],
+            physical_recoil: lef(&p, 0x58),
+            aim_cap_player: lef(&p, 0x5C),
+            aim_cap_ai: lef(&p, 0x60),
+        };
+        let rth = RtHuman {
+            facing: Vec3::from(v3(&h, 0x00)),
+            facing_0c: Vec3::from(v3(&h, 0x0C)),
+            words_18: std::array::from_fn(|k| lef(&h, 0x18 + 4 * k)),
+            flags_3c: le16(&h, 0x3C),
+            flags_3e: le16(&h, 0x3E),
+            words_40: [0; 2],
+        };
+        let inv = InventoryWords { primary: le32(&i, 0x00), vehicle: le32(&i, 0x08), in_use: le32(&i, 0x20), equip_action: le32(&i, 0x24), flags: le32(&i, 0x2C) };
+        let t = |k: &str| {
+            let v = hexes(field(k), line);
+            [f32::from_bits(v[0]), f32::from_bits(v[1]), f32::from_bits(v[2])]
+        };
+        let g = G3Weapon {
+            guid: hex(field("guid="), line),
+            rw: weapon,
+            rwp,
+            inv,
+            rth,
+            lcg: hex(field("lcg="), line),
+            record_20: hex(field("rso20="), line) as u8,
+            damage_key: hex(field("dkey="), line),
+            nodes: hexes(field("nodes="), line),
+            targets: [t("target_in="), t("target_out=")],
+        };
+        (w[1].to_string(), g)
+    }
+
+    /// The G3 test host: the node stub's matrices, the capture's record byte and DamageKey, and every call recorded
+    /// as the table's `c` columns print it, into the list the spawn records into too (one call order).
+    struct G3Host<'a> {
+        muzzle_nodes: Vec<u32>,
+        muzzle: [f32; 16],
+        owner: [f32; 16],
+        record_20: u8,
+        ammo: u32,
+        damage_key: u32,
+        calls: &'a std::cell::RefCell<Vec<String>>,
+    }
+
+    impl G3Host<'_> {
+        fn rec(&mut self, addr: u32, words: &[u32]) {
+            let w: Vec<String> = words.iter().map(|v| format!("0x{v:08X}")).collect();
+            self.calls.borrow_mut().push(format!("c\t0x{addr:08X}\t{}", w.join("\t")));
+        }
+    }
+
+    impl FireHost for G3Host<'_> {
+        fn weapon_record(&self, _weapon: u32) -> Result<Option<WeaponRecord>, String> {
+            Ok(Some(WeaponRecord { frame: WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] }, byte_20: self.record_20 }))
+        }
+        fn weapon_node(&mut self, _weapon: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
+            if self.muzzle_nodes.contains(&hash) {
+                Ok(Some(self.muzzle))
+            } else {
+                Err(format!("0x00688770: node 0x{hash:08X} is not one the gate answers"))
+            }
+        }
+        fn get_transform(&mut self, guid: u32, _out: &mut WeaponFrame) -> Result<(), String> {
+            Err(format!("GetTransform 0x{guid:08X}: not reached in G3"))
+        }
+        fn owner_actor(&mut self, _owner: u32) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn owner_node(&mut self, _owner: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
+            if hash == OWNER_AIM_NODE {
+                Ok(Some(self.owner))
+            } else {
+                Err(format!("0x00688770: owner node 0x{hash:08X} is not one the gate answers"))
+            }
+        }
+        fn ai_aim(&mut self, owner: u32) -> Result<u32, String> {
+            Err(format!("FUN_004E0BD0(0x{owner:08X}): not reached for a player's weapon"))
+        }
+        fn ordnance_guard(&self) -> u32 {
+            1
+        }
+        fn current_players(&self) -> Result<u32, String> {
+            Ok(1)
+        }
+        fn damage_key(&self, template: u32) -> Result<Option<u32>, String> {
+            if template == self.ammo {
+                Ok(Some(self.damage_key))
+            } else {
+                Err(format!("DamageKey of 0x{template:08X}: not the weapon's AmmoTemplate"))
+            }
+        }
+        fn infinite_ammo(&mut self, owner: u32) -> Result<bool, String> {
+            Err(format!("0x00520EF0(0x{owner:08X}): not reached in G3"))
+        }
+        fn post_weapon_event(&mut self, r: [u32; 4]) -> Result<(), String> {
+            self.rec(0x0052_0DB0, &r);
+            Ok(())
+        }
+        fn post_owner(&mut self, r: [u32; 3]) -> Result<(), String> {
+            self.rec(0x0042_3D10, &r);
+            Ok(())
+        }
+        fn post_fire_stance(&mut self, r: [u32; 4], byte: u8) -> Result<(), String> {
+            self.rec(0x004F_2280, &[r[0], r[1], r[2], r[3], u32::from(byte)]);
+            Ok(())
+        }
+        fn post_aim_wait(&mut self, r: [u32; 7]) -> Result<(), String> {
+            self.rec(0x0052_0C70, &r);
+            Ok(())
+        }
+        fn post_camera(&mut self, r: [u32; 9]) -> Result<(), String> {
+            self.rec(0x004B_DC60, &r);
+            Ok(())
+        }
+        fn fire_animation(&mut self, class: u32, owner: u32) -> Result<(), String> {
+            self.rec(0x0058_9560, &[class, owner]);
+            Ok(())
+        }
+        fn homing_launched(&mut self, owner: u32, weapon: u32, round: u32) -> Result<(), String> {
+            self.rec(0x0052_D120, &[owner, weapon, round]);
+            Ok(())
+        }
+    }
+
+    /// One frame of a G3 run: its `f` row's input and values, and its `s` / `c` rows in call order.
+    #[derive(Default)]
+    struct G3Frame {
+        input: String,
+        values: Vec<String>,
+        calls: Vec<(usize, String)>,
+    }
+
+    /// Gate G3: the fire tick [`fire_tick`] (`FUN_0051A740`) with [`fire`] (`FUN_0051EEE0`), the round loop
+    /// [`fire_rounds`] (`FUN_0051E550`), the muzzle [`muzzle_frame`] (`FUN_0051A4A0`) and [`trigger_release`]
+    /// (`FUN_0051DFA0`), against the exe's bytes run on the MM Assault Rifle and the NG Carbine (generator
+    /// `weapons_damage/gates/gen_g3_fire_schedule.py` in the notes repo) over dt × RTHuman `+0x3C` × aim in / out of the
+    /// cone × hold / tap, frame by frame: the RuntimeWeapon, RWP, RTHuman and inventory words after each tick, every
+    /// call to the round spawn (its AmmoTemplate, shot frame and parameter record) and every post, in order, bit for
+    /// bit. A row's press is TriggerPress's writes for a gun (`+0x32 |= 4`, `+0x26 |= 0x10`, inventory `+0x20` = the
+    /// weapon), as the generator makes them.
+    #[test]
+    fn the_fire_tick_matches_fun_0051a740() {
+        let table = include_str!("../gate_data/weapons/g3_fire_schedule.tsv");
+        let scatter = gate_weapons();
+        let mut weapons: Vec<(String, G3Weapon)> = Vec::new();
+        let (mut muzzle, mut owner) = (None, None);
+        let mut groups: Vec<(String, Vec<G3Frame>)> = Vec::new();
+        for line in table.lines().skip(1) {
+            if let Some(rest) = line.strip_prefix("# node_muzzle ") {
+                muzzle = Some(mat(&hexes(rest, line)));
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("# node_owner ") {
+                let (h, m) = rest.split_once(' ').unwrap_or_else(|| panic!("{line}"));
+                assert_eq!(hex(h, line), OWNER_AIM_NODE, "{line}");
+                owner = Some(mat(&hexes(m, line)));
+                continue;
+            }
+            if line.starts_with("# AR ") || line.starts_with("# Carbine ") {
+                weapons.push(g3_weapon(line, &scatter));
+                continue;
+            }
+            if line.starts_with('#') {
+                continue;
+            }
+            let c: Vec<&str> = line.split('\t').collect();
+            let key = c[1..6].join("\t");
+            if groups.last().is_none_or(|(k, _)| *k != key) {
+                groups.push((key.clone(), Vec::new()));
+            }
+            let frames = &mut groups.last_mut().expect("pushed").1;
+            let fr: usize = c[6].parse().unwrap_or_else(|e| panic!("{line}: {e}"));
+            if frames.len() <= fr {
+                frames.resize_with(fr + 1, G3Frame::default);
+            }
+            let f = &mut frames[fr];
+            match c[0] {
+                "f" => {
+                    f.input = c[7].to_string();
+                    f.values = c[8..].iter().map(|s| s.to_string()).collect();
+                }
+                "s" => f.calls.push((c[7].parse().unwrap_or_else(|e| panic!("{line}: {e}")), format!("s\t{}", c[8..].join("\t")))),
+                "c" => f.calls.push((c[7].parse().unwrap_or_else(|e| panic!("{line}: {e}")), format!("c\t{}", c[8..].join("\t")))),
+                other => panic!("{line}: row kind {other}"),
+            }
+        }
+        let (muzzle, owner) = (muzzle.expect("# node_muzzle"), owner.expect("# node_owner"));
+        assert_eq!(weapons.len(), 2, "two weapons");
+        let (mut frames_run, mut spawns, mut posts) = (0, 0, 0);
+        for (key, frames) in &groups {
+            let k: Vec<&str> = key.split('\t').collect();
+            let (_, w) = weapons.iter().find(|(n, _)| n == k[0]).unwrap_or_else(|| panic!("{key}: unknown weapon"));
+            let dt = hexf(k[1], key);
+            let r3c = hex(k[2], key) as u16;
+            let mut rw = w.rw;
+            let mut rwp = w.rwp;
+            let mut inv = w.inv;
+            let mut rth = w.rth;
+            rth.flags_3c = (rth.flags_3c & 0xFF00) | r3c;
+            rw.aim_target = w.targets[usize::from(k[3] == "out")];
+            rw.flags |= 0x20;
+            if k[4] == "tap" {
+                rw.fire_delay = 0.75f32 * rwp.interval;
+            }
+            let mut rng = Lcg::new(w.lcg);
+            let log = std::cell::RefCell::new(Vec::<String>::new());
+            let mut host = G3Host {
+                muzzle_nodes: w.nodes.iter().copied().filter(|&h| h != OWNER_AIM_NODE).collect(),
+                muzzle,
+                owner,
+                record_20: w.record_20,
+                ammo: rwp.ammo_template,
+                damage_key: w.damage_key,
+                calls: &log,
+            };
+            let mut nround = 0u32;
+            for (fr, f) in frames.iter().enumerate() {
+                let at = format!("{key} frame {fr}");
+                assert!(!f.values.is_empty(), "{at}: no f row");
+                if f.input.contains("press") {
+                    assert!(rw.flags & 0x10 == 0 && inv.in_use == 0 && inv.flags & 0x1C == 0 && rw.state & 8 == 0, "{at}: the press's preconditions");
+                    rw.state |= 4;
+                    rw.flags |= 0x10;
+                    inv.in_use = w.guid;
+                }
+                if f.input.contains("release") {
+                    let recs = FireRecords { weapon: &mut rw, rwp: Some(&mut rwp), inventory: Some(&mut inv), rt_human: Some(&mut rth) };
+                    trigger_release(recs, w.guid, RELEASE_AIM, false, &mut host).unwrap_or_else(|e| panic!("{at}: {e}"));
+                }
+                let mut spawn = |template: u32, frame: &WeaponFrame, p: &mut RoundParams| -> Result<u32, String> {
+                    let words: Vec<u32> = [template]
+                        .into_iter()
+                        .chain(frame.pos.iter().map(|v| v.to_bits()))
+                        .chain([frame.stamp])
+                        .chain(frame.quat.iter().map(|v| v.to_bits()))
+                        .chain([p.overshoot.to_bits(), p.speed.to_bits(), p.shooter, p.owner, p.weapon, p.player, p.template, p.flags])
+                        .collect();
+                    let w: Vec<String> = words.iter().map(|v| format!("0x{v:08X}")).collect();
+                    log.borrow_mut().push(format!("s\t{}", w.join("\t")));
+                    nround += 1;
+                    Ok(0x7E00_0000 + nround)
+                };
+                let recs = FireRecords { weapon: &mut rw, rwp: Some(&mut rwp), inventory: Some(&mut inv), rt_human: Some(&mut rth) };
+                fire_tick(recs, w.guid, dt, &mut rng, &mut host, &mut spawn).unwrap_or_else(|e| panic!("{at}: {e}"));
+                let got = std::mem::take(&mut *log.borrow_mut());
+                let mut want = f.calls.clone();
+                want.sort_by_key(|(k, _)| *k);
+                let want: Vec<String> = want.into_iter().map(|(_, s)| s).collect();
+                assert_eq!(got, want, "{at}: the spawn calls and posts, in order");
+                spawns += got.iter().filter(|s| s.starts_with('s')).count();
+                posts += got.iter().filter(|s| s.starts_with('c')).count();
+                let values = [
+                    format!("0x{:08X}", rw.fire_delay.to_bits()),
+                    rw.clip.to_string(),
+                    rw.reserve.to_string(),
+                    format!("0x{:02X}", rw.flags),
+                    format!("0x{:02X}", rw.state),
+                    format!("0x{:08X}", rwp.scatter_cur.to_bits()),
+                    rwp.rounds_this_hold.to_string(),
+                    format!("0x{:08X}", rng.state),
+                    format!("0x{:08X}", rth.words_18[1].to_bits()),
+                    format!("0x{:08X}", inv.in_use),
+                    format!("0x{:08X}", rw.last_round),
+                    format!("0x{:08X}", rw.aim_dir[0].to_bits()),
+                    format!("0x{:08X}", rw.aim_dir[1].to_bits()),
+                    format!("0x{:08X}", rw.aim_dir[2].to_bits()),
+                ];
+                assert_eq!(values.to_vec(), f.values, "{at}: the records after the tick");
+                frames_run += 1;
+            }
+        }
+        assert_eq!((frames_run, spawns, posts), (2914, 177, 969), "G3 rows");
     }
 }
