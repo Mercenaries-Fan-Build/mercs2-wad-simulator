@@ -663,6 +663,11 @@ pub const RUNTIME_INVENTORY_CONTAINER: u32 = 0x017B_F3D8;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Equipment {
     pub class: EquipmentType,
+    /// `+0x04` `EquipmentClass`: the animation class the AnimationLookup key builder (`0x743BAA`) and the soldier node's
+    /// Init (`0x73BBED`) read off a held item (`rifle` `0xD0459A41`, …).
+    pub equipment_class: u32,
+    /// `+0x08` `EquipmentName`: the key builder's name cell (`0x743BB9`).
+    pub equipment_name: u32,
     /// `+0x0C` `EquipLocalHardpoint`: the item's own node the hand attach (`FUN_00527030` without a dock,
     /// `0x5270C5`) looks up on the item's model; 0 gives the identity transform.
     pub local_hardpoint: u32,
