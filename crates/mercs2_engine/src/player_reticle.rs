@@ -229,8 +229,12 @@ mod gate {
 
     /// The port's answer to a row: aim, origin, direction, the submitted request, the acquisition distance, `+0x11C`.
     type Answer = ([u32; 3], [u32; 3], [u32; 3], Option<RayRequest>, Option<u32>, u64);
+    /// A row's camera as a control mutates it.
+    type CameraOf<'a> = &'a dyn Fn(&ReticleCamera) -> ReticleCamera;
+    /// A control's start distance from the reads, the origin and the direction (`None`: the port's).
+    type StartOf<'a> = &'a dyn Fn(&ReticleReads, [f32; 3], [f32; 3]) -> Option<f32>;
 
-    fn port(row: &Row, camera_of: &dyn Fn(&ReticleCamera) -> ReticleCamera, start: &dyn Fn(&ReticleReads, [f32; 3], [f32; 3]) -> Option<f32>) -> Answer {
+    fn port(row: &Row, camera_of: CameraOf, start: StartOf) -> Answer {
         let c = &row.c;
         let mut jobs = RayJobs::default();
         let mut r = mercs2_player::ReticleState {
@@ -304,7 +308,7 @@ mod gate {
     }
 
     /// Replay every row; returns (rows, rows that differ).
-    fn replay(camera_of: &dyn Fn(&ReticleCamera) -> ReticleCamera, start: &dyn Fn(&ReticleReads, [f32; 3], [f32; 3]) -> Option<f32>) -> (usize, Vec<String>) {
+    fn replay(camera_of: CameraOf, start: StartOf) -> (usize, Vec<String>) {
         let mut bad = Vec::new();
         let rows = rows();
         for (i, row) in rows.iter().enumerate() {
