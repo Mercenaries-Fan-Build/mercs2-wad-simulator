@@ -80,6 +80,8 @@ pub struct Ambient {
     /// `[0x1175D7C]` = `0x14B7EA0`: the spawned keys `0x4E8EB0` keeps (list B) with list A, the key set and the
     /// despawn walk's cursor `[0x198D8E8]`.
     pub spawned: SpawnedUnits,
+    /// The keys the despawn walk has sent to the delete queue (for its line, printed once per key).
+    pub queued: BTreeSet<u32>,
     /// `0xED55B0` / `0xED55C8`: the desired people / vehicles per player the region select `0x4D60E0` writes.
     pub desired_people: [i32; MAX_PLAYERS],
     pub desired_vehicles: [i32; MAX_PLAYERS],
@@ -100,6 +102,7 @@ impl Ambient {
             density: DensityState::default(),
             spawn: SpawnState::default(),
             spawned: SpawnedUnits::default(),
+            queued: BTreeSet::new(),
             desired_people: [0; MAX_PLAYERS],
             desired_vehicles: [0; MAX_PLAYERS],
         }
@@ -262,6 +265,9 @@ struct GameDespawn<'a, 'b> {
     src: &'a StreamRoads<'b>,
     sw: &'a StreamingWorld,
     reports: &'a Reports,
+    /// The keys already sent to the delete queue: the line is printed once per key (the consumer is unported, so a
+    /// queued unit stays and the walk queues it again).
+    queued: &'a mut BTreeSet<u32>,
 }
 
 impl DespawnSource for GameDespawn<'_, '_> {
@@ -280,7 +286,9 @@ impl DespawnSource for GameDespawn<'_, '_> {
         self.reports.once(0x004F_2A90, || {
             format!("the delete queue's consumer 0x4F2BB0 -> 0x4F2A90 for a streamed unit (engine) is not ported (first: 0x{key:08X} from the despawn walk 0x5020E0): it stays")
         });
-        println!("[population] despawn 0x{key:08X} (0x4F30D0)");
+        if self.queued.insert(key) {
+            println!("[population] despawn 0x{key:08X} queued (0x4F30D0; the unit stays)");
+        }
         Ok(())
     }
 }
@@ -478,7 +486,10 @@ impl Ambient {
         // 0x502280: the flags and look-ahead points as the driver left them; [0x1175D70] as the last frame's density
         // update wrote it (0x5051A0 runs after this)
         let dinp = DespawnInputs { views, eyes: anchors.region.eye, look_ahead, turned, sparse: self.density.sparse };
-        let mut gone = GameDespawn { anchors, src: &src, sw: &*f.sw, reports };
+        reports.once(0x0050_21A3, || {
+            "the despawn object's key set +0x1028 and list A +0x10 ([0x1175D7C]; their writers, code indexing off [0x1175D7C] at 0x5436xx..0x550Exx, are not read; population stream): empty, so every key reads the miss value 0 (no mode 3)".into()
+        });
+        let mut gone = GameDespawn { anchors, src: &src, sw: &*f.sw, reports, queued: &mut self.queued };
         despawn_tick(&mut self.spawned, &dinp, &mut gone).map_err(|e| format!("0x502280: {e}"))?;
         // 0x5051A0
         let dinp = DensityInputs {
