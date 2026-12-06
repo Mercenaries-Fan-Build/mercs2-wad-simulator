@@ -62,6 +62,7 @@ pub mod anchors;
 pub mod components;
 pub mod death;
 pub mod density;
+pub mod driver;
 pub mod lists;
 pub mod placer;
 pub mod regions;
@@ -82,6 +83,7 @@ pub use death::{DeathQueue, PendingDeath, DEATH_BUDGET_PER_FRAME, DEATH_DISTANCE
 pub use density::{
     decay_spawn_history, density_update, traffic_allows, AmbientPlacer, DensityInputs, DensityState, PlaceRequest,
 };
+pub use driver::{player_roads, quaternion_forward, DriverCarry, Membership, PlayerFrame, PlayerRoads, FILLED_LISTS, FILL_RANGE};
 pub use lists::{KeySet, ListRecord, ListTable, PopulationLists, UnitAssets, UnitRecord};
 pub use placer::{
     lane_bounds, lane_select, road_lane, route_candidates, sidewalk_lane, AmbientSpawn, AmbientSpawner, Candidate, LaneSelect,
