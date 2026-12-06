@@ -207,6 +207,18 @@ pub fn template_seat_link_seeds(we: &WorldEntity) -> Result<Vec<LinkSeed>, Strin
     link_seeds(we, CLASS, SubKey::Word(2), 2)
 }
 
+/// The `EquipmentLink` component class (version 0x80, 16 bytes: the keyed `0x54704554` the weapon template, `NAME`,
+/// `DockHardpoint`, the byte `bIsEquipped`).
+pub const EQUIPMENT_LINK_CLASS: &str = "EquipmentLink";
+
+/// The `EquipmentLink` container `0xDF7A08`'s template adds (flags `0x03`, `+4` id `0x4B`, stride 12; the captures hold
+/// only these rows, 585 in the mid-mission and new-game captures alike): owner the template, attached the weapon
+/// template, sub-key the `NAME` (word 1), the 12-byte record `NAME`, `DockHardpoint`, `bIsEquipped`. The spawn worker's
+/// EquipmentLink loop (`0x673DF7`) walks a template's rows and spawns a weapon for each negative one.
+pub fn template_equipment_link_seeds(we: &WorldEntity) -> Result<Vec<LinkSeed>, String> {
+    link_seeds(we, EQUIPMENT_LINK_CLASS, SubKey::Word(1), 3)
+}
+
 /// The `Rider` component class (container `0xDF8388`, `+4` `0x00820091`, flags `0x01`: one key index and a sub-key,
 /// stride 8, first grow `0x400`; name hash `0x03F7D697` = `pandemic_hash_m2("Rider")`).
 pub const RIDER_CLASS: &str = "Rider";
