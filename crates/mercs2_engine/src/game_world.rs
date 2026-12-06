@@ -5222,32 +5222,14 @@ impl StreamingWorld {
         self.active_roads = r.active;
     }
 
-    /// `FUN_004F20D0` (`eax` = vehicle; `[0x245F2BC]` = `FUN_02465370`, read from the bytes `0x2465370..0x2465615`): the
-    /// ambient driver's mode of a vehicle from its `Label` rows (`0x6499F0(0xDF8108, 1, 1)`: own rows, then its
-    /// template's), in order: `0x45847B03` → 6, `0x6EF7DE1B` → 8, `0x800DC82E` → 7, `0x9CDBD62D` → 3 (each at once);
-    /// `0x2B8D1FDF` → 1 when nothing was taken yet, `0xC686AE99` → 5, `0xCE27C791` → 2 unless 5 was taken (the walk goes
-    /// on); the end → what was taken (0 for none). `0x655C39E6` returns the SecuROM helper `0x1A54030`'s answer
-    /// (descriptor `0x2457960`, not read): an error. A placed entity's own `Label` rows are not loaded: its template's
-    /// stand for them (INFERRED, as for the Civ flag).
-    pub fn vehicle_mode(&self, vehicle: u32) -> Result<i32, String> {
+    /// `FUN_004F20D0` (`eax` = vehicle; `[0x245F2BC]` = `FUN_02465370`): the ambient driver's mode of a vehicle from its
+    /// `Label` rows (`0x6499F0(0xDF8108, 1, 1)`: own rows, then its template's) through
+    /// [`crate::population::label_mode`] (gate P23). A placed entity's own `Label` rows are not loaded: its template's
+    /// stand for them (INFERRED, as for the Civ flag; the new-game capture's `0x000B378F` reads exactly its template
+    /// `0x80006A22`'s four, P23's walk of both keys; a creator spawn's own row "disposable" `0xF956736B` is no mode).
+    pub fn vehicle_mode(&self, vehicle: u32) -> i32 {
         let template = self.guids.borrow().scene(vehicle).map_or(0, |r| r.template);
-        let mut taken = 0;
-        for &label in self.templates.labels.get(&template).map(Vec::as_slice).unwrap_or(&[]) {
-            match label {
-                0x4584_7B03 => return Ok(6),
-                0x6EF7_DE1B => return Ok(8),
-                0x800D_C82E => return Ok(7),
-                0x9CDB_D62D => return Ok(3),
-                0x655C_39E6 => {
-                    return Err(format!("0x2465558: vehicle 0x{vehicle:08X}'s label 0x655C39E6 returns the SecuROM helper 0x1A54030's answer (descriptor 0x2457960), not read"))
-                }
-                0x2B8D_1FDF if taken == 0 => taken = 1,
-                0xC686_AE99 => taken = 5,
-                0xCE27_C791 if taken != 5 => taken = 2,
-                _ => {}
-            }
-        }
-        Ok(taken)
+        crate::population::label_mode(self.templates.labels.get(&template).map(Vec::as_slice).unwrap_or(&[])).0
     }
 
     /// The `SceneObject` row's byte `+0x1A` as the ambient driver's head reads it (`0x5033CE`, `test byte [eax+0x1A], 4`):
