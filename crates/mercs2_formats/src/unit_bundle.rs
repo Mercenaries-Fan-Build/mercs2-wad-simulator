@@ -96,22 +96,32 @@ fn fixed<'a>(c: &Component, p: &'a Payload, keys: &[u32], min: usize) -> Result<
     }
 }
 
+/// The words of each template's `HumanAnimationSystem` record (container `0x17BCCC8`, `0x34` bytes): `+0` its
+/// `animationtable`, `+4` its `HumanStateTable`, `+8` its `facefxactor`, …, `+0x28` / `+0x2C` / `+0x30` what the soldier
+/// node's Init `0x73B550` reads (node `+0x1598` / `+0x159C` / `+0x15A0`). An error for a record of another shape or a key
+/// with two records.
+pub fn human_animation_system_records(we: &WorldEntity) -> Result<BTreeMap<u32, [u32; 13]>, String> {
+    let mut out = BTreeMap::new();
+    for c in we.groups_of("HumanAnimationSystem") {
+        for r in &c.records {
+            let b = fixed(c, &r.payload, &r.keys, 0x34)?;
+            let words: [u32; 13] = std::array::from_fn(|i| word(b, i));
+            for &k in &r.keys {
+                if out.insert(k, words).is_some() {
+                    return Err(format!("HumanAnimationSystem: unit 0x{k:08X} has two records"));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 impl BundleSource {
     /// Read the records from the template container. An error for a record of another shape or a unit with two
     /// `HumanAnimationSystem` records.
     pub fn from_worldentity(we: &WorldEntity) -> Result<BundleSource, String> {
         let models = template_model_names(we)?;
-        let mut animation = BTreeMap::new();
-        for c in we.groups_of("HumanAnimationSystem") {
-            for r in &c.records {
-                let b = fixed(c, &r.payload, &r.keys, 0x34)?;
-                for &k in &r.keys {
-                    if animation.insert(k, [word(b, 0), word(b, 1), word(b, 2)]).is_some() {
-                        return Err(format!("HumanAnimationSystem: unit 0x{k:08X} has two records"));
-                    }
-                }
-            }
-        }
+        let animation = human_animation_system_records(we)?.into_iter().map(|(k, w)| (k, [w[0], w[1], w[2]])).collect();
         let mut links: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for ((class, secondary), sub) in LINK_CLASSES.into_iter().zip(LINK_SUB_KEYS) {
             // the rows the class's container keeps ([`WorldEntity::link_rows`]; see the module docs)
