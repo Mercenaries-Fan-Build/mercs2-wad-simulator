@@ -300,7 +300,8 @@ fn the_idx42_build_equals_the_exe_on_the_four_civilians() {
 
         let mut c = HumanAnimationControllerNEW::spawned(guid, civ, Some(inputs));
         let mut rng = Lcg::new(seed);
-        c.activate(stance, speeds, orientation, &mut rng).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let mut no_soldier = |_: &mut Lcg| Err("gate A6's humans carry the Civ label: no soldier node".to_string());
+        c.activate(stance, speeds, orientation, &mut rng, &mut no_soldier).unwrap_or_else(|e| panic!("{what}: {e}"));
 
         // the LCG: the state after the build, and after each lookup
         assert_eq!(rng.state, run.lcg, "{what}: LCG after the build");
