@@ -17,9 +17,8 @@ const OWNER: u32 = 0x7000_0010;
 
 /// Defined words the port does not hold, with the reason.
 const UNMODELLED: &[(u32, &str)] = &[
-    // GlobalSRT +0x4C: `add [eax+0x4C], 1` (0x7443CF) on unzeroed memory (catalog #88), the w lane after the saved translation
-    // x y z; nothing in the port reads it.
-    (0x1464 + 0x4C, "GlobalSRT +0x4C counter"),
+    // (GlobalSRT +0x4C, Foot +0x50 and Hand Fixup +0xF0 / +0x19C are `add [x], 1` on unzeroed memory, catalog #88: the
+    // four-fill run defines none of their bits, so the gate holds them with mask 0.)
     // Foot Placement +0x68 / +0x6C: the two leg solvers (0x9EF650 objects), null from the constructor (0x744BF5); Init
     // 0x744C20 releases any old ones and builds them (0x744E68, 0x744F1C). The port keeps the solvers' bones
     // (`FootPlacement::leg_bones`) and builds `ik::FootPlacementIkSolver` from them.
