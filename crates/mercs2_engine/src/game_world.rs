@@ -3574,9 +3574,12 @@ impl StreamingWorld {
     /// A layer's `OnLoad` (`0x45E5F0`): instantiate its container — every placed entity into the
     /// catalog and the hibernation grid (asleep), its SceneObject row, its names into the name index,
     /// its LandingZone rows, its population regions and its lights; a dynamic layer's entities get its
-    /// RuntimeLayerId — then status 2. A layer the archive does not carry fails (status 3). A reload
-    /// re-reads the container over the entities already placed (whether retail destroys them first is
-    /// UNPROVEN); a key already registered keeps its grid entry.
+    /// RuntimeLayerId — then status 2. A layer the archive does not carry fails (status 3). A reload reaches
+    /// here only for a dirty layer ([`mercs2_core::LayerRecord::dirty`]; a clean one is not re-read, `0x5A2779`) and
+    /// re-reads the container over the entities still placed: `OnLoad` `0x45E5F0` destroys nothing before
+    /// `0x654940`, and the re-read `0x8741A0` calls each resource's slot `+0x1C`, `0x848E30` (`ret 4`) on a layer;
+    /// whether the archive's re-read runs the layer's `Unload` (slot `+0x2C`, `0x45E4E0`) before `OnLoad` is not
+    /// read. A key already registered keeps its grid entry.
     fn load_layer(&mut self, layer: u32) -> Result<(), String> {
         use mercs2_formats::hash::pandemic_hash_m2;
         let Some(c) = layer_container(&mut self.wad, layer)? else {
@@ -3629,7 +3632,9 @@ impl StreamingWorld {
         let gm = &mut *self.guids.borrow_mut();
         let rec = gm.layer_mut(layer);
         rec.status = 2;
+        // `0x45E655`: `+0x18 &= 0xF5`, the reload and dirty bits.
         rec.reloading = false;
+        rec.dirty = false;
         rec.keys = keys;
         Ok(())
     }
@@ -7554,6 +7559,51 @@ mod terrain_texture_tests {
                 assert!(rec.keys.iter().all(|&k| gm.scene(k).is_some()), "{name}: a SceneObject row per entity");
             }
             assert_eq!(gm.layer(requested).unwrap().keys.len(), 3013, "vz_amazon_base entities");
+        }
+
+        /// `Pg.ReloadLayer` on a dynamic layer nothing has dirtied is not re-read (`0x5A2779`, `[0xCFE0F2]` = 1): its
+        /// placed keys' link loops do not run again, so no key is minted and the RuntimePhysicalLink and
+        /// RuntimeEntranceLink rows are as they were, and the request answers true. Control: once one of its placed
+        /// keys is destroyed (the SceneObject remove listener `0x671B20` marks the layer dirty), the reload re-reads
+        /// the container and its link loops mint children again.
+        #[test]
+        fn a_reload_of_a_clean_layer_runs_no_link_loop() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
+            let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
+            let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            let links = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+
+            let layer = pandemic_hash_m2("vz_state_pmccon001");
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, true);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let keys = guids.borrow().layer(layer).expect("loaded").keys.clone();
+            assert!(!keys.is_empty(), "the layer places entities");
+            let (rpl, rel) = (links.borrow().clone(), sw.entrance_links.clone());
+            let next = guids.borrow_mut().mint_runtime();
+
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false));
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(guids.borrow_mut().mint_runtime(), next + 1, "a clean reload mints no key");
+            assert!(*links.borrow() == rpl && sw.entrance_links == rel, "a clean reload leaves every link row as it was");
+            assert_eq!(guids.borrow().layer_request_status(mercs2_core::LayerOp::Reload, layer), Some(true));
+
+            // Control: a destroyed placed key dirties the layer; the reload re-reads it.
+            let victim = *keys.iter().find(|&&k| guids.borrow().scene(k).is_some()).expect("a placed key with a row");
+            sw.destroy(victim).unwrap_or_else(|e| panic!("{e}"));
+            assert!(guids.borrow().layer(layer).unwrap().dirty, "0x671B20 marked the layer");
+            assert!(guids.borrow_mut().request_layer(mercs2_core::LayerOp::Reload, layer, false));
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let after = guids.borrow_mut().mint_runtime();
+            assert!(after > next + 2, "the dirty reload re-ran the link loops (next key 0x{after:08X} after 0x{next:08X})");
+            let r = guids.borrow().layer(layer).cloned().unwrap();
+            assert_eq!((r.status, r.reloading, r.dirty), (2, false, false), "OnLoad cleared bits 1 and 3");
         }
 
         /// The population region of `vz_state_staging_oildepot`'s `PopulationDensity` entity
