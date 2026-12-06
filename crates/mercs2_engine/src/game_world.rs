@@ -984,6 +984,27 @@ pub fn load_clip_asset(w: &mut wad::Wad, name_hash: u32) -> Result<mercs2_anim::
     Ok(AnimAsset { kind: 2, clip: SamplerClip { hash: name_hash, duration: anim.duration, root_speed, events, track_bones } })
 }
 
+/// A model's skeleton parents and reference pose, as [`model_skeleton_reference`] answers them.
+pub type SkeletonReference = (Vec<i16>, Vec<mercs2_anim::graph::BonePose>);
+
+/// The clip asset `clip` as the resource find `0x874150` answers a soldier node's bind (`0x744050`), cached in `assets`:
+/// a clip in no animgroup of the archive is a resource the find cannot return (`None`; the sampler stays unbound and
+/// Init's `+0x15F2` says so); one the archive holds is built by [`load_clip_asset`], and its failure to load is an error.
+/// The port answers from the whole archive; retail's find answers only resident resources (an animgroup not streamed in
+/// is not found), which the port does not model.
+pub fn soldier_clip(
+    w: &mut wad::Wad,
+    assets: &mut std::collections::HashMap<u32, Option<mercs2_anim::graph::AnimAsset>>,
+    clip: u32,
+) -> Result<Option<mercs2_anim::graph::AnimAsset>, String> {
+    if let Some(a) = assets.get(&clip) {
+        return Ok(a.clone());
+    }
+    let a = if clip_index(w).clips.iter().any(|c| c.name_hash == clip) { Some(load_clip_asset(w, clip)?) } else { None };
+    assets.insert(clip, a.clone());
+    Ok(a)
+}
+
 /// A model's skeleton (`[resource + 0x9C]`) as the instance init reads it: the parent index of each bone (`+4`, -1 for
 /// a root) and its reference pose (`+0x14`), one bone per HIER node of the skeleton-flag prefix
 /// ([`mercs2_formats::render_node::skeleton_bones`]), each record [`mercs2_anim::pose::skeleton_reference_local`] of
@@ -2686,6 +2707,12 @@ pub struct StreamingWorld {
     /// Each model's skeleton parents and reference pose ([`model_skeleton_reference`]), read once per model hash for
     /// the instances the ModelName complete makes.
     skeleton_references: std::collections::HashMap<u32, std::sync::Arc<(Vec<i16>, Vec<mercs2_anim::graph::BonePose>)>>,
+    /// The soldier pool and lookup cache ([`crate::spawn::SoldierNodes`]), built at the first soldier node
+    /// ([`Self::soldier_node`]).
+    soldier_nodes: Option<crate::spawn::SoldierNodes>,
+    /// The clip assets the soldier nodes' Inits found (the resource find `0x874150`): `None` for a clip in no animgroup of
+    /// the archive ([`soldier_clip`]).
+    clip_assets: std::collections::HashMap<u32, Option<mercs2_anim::graph::AnimAsset>>,
     /// Each model's resource `+0x18` dword (its `INFO` `+0x1C`, [`mercs2_formats::model_cubeize::ModelHeader::flags`]),
     /// read once per model hash for the render nodes the ModelName complete makes.
     resource_flags: std::collections::HashMap<u32, u32>,
@@ -2851,6 +2878,8 @@ impl StreamingWorld {
             model_machines: std::collections::HashMap::new(),
             skeletons: std::collections::HashMap::new(),
             skeleton_references: std::collections::HashMap::new(),
+            soldier_nodes: None,
+            clip_assets: std::collections::HashMap::new(),
             resource_flags: std::collections::HashMap::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
@@ -5184,6 +5213,72 @@ impl StreamingWorld {
         Ok(b)
     }
 
+    /// `model`'s skeleton parents and reference pose ([`model_skeleton_reference`]), read from the archive once per model.
+    fn skeleton_reference(&mut self, model: u32) -> Result<std::sync::Arc<SkeletonReference>, String> {
+        if let Some(s) = self.skeleton_references.get(&model) {
+            return Ok(std::sync::Arc::clone(s));
+        }
+        let lods = wad::extract_model_lods(&mut self.wad, model)?;
+        let s = std::sync::Arc::new(model_skeleton_reference(&lods[0].container).map_err(|e| format!("model 0x{model:08X}: {e}"))?);
+        self.skeleton_references.insert(model, std::sync::Arc::clone(&s));
+        Ok(s)
+    }
+
+    /// The soldier node of the human `at` ([`crate::spawn::SoldierBuilder`], what the human-op drain's builder runs): its
+    /// reads at call time ([`crate::spawn::SoldierInputs::read`]) — the model's skeleton table and reference pose, its
+    /// template's `HumanAnimationSet`, `_HumanPhysics` and HumanAnimationSystem records, its RuntimeInventory in `ecs`
+    /// ([`crate::spawn::inventory_reads`]), `is_player` — and [`crate::spawn::build_soldier_node`] over this world's soldier
+    /// pool and lookup cache (built at the first call) and its clip assets ([`soldier_clip`]). A human without a
+    /// SceneObject row, a ModelName, or one of those template records is an error, and so is a clip the archive holds that
+    /// does not load.
+    pub fn soldier_node(
+        &mut self,
+        ecs: &mercs2_core::World,
+        at: crate::spawn::SoldierAt,
+        is_player: bool,
+        rng: &mut mercs2_core::random::Lcg,
+        rt_flags: &mut u16,
+    ) -> Result<mercs2_anim::soldier::PooledNode, String> {
+        let guid = at.guid;
+        let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
+        let model = self.catalog.get(guid).and_then(|o| o.model).ok_or_else(|| format!("human 0x{guid:08X}: no ModelName"))?;
+        let physics = *self.templates.humans.get(&template).ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no _HumanPhysics record"))?;
+        let animation_system = *self
+            .templates
+            .animation_systems
+            .get(&template)
+            .ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no HumanAnimationSystem record"))?;
+        let selector = std::sync::Arc::clone(self.templates.animation_lookup.as_ref().ok_or("the template records were read without the AnimationLookup")?);
+        let bones = self.skeleton_table(model)?;
+        let reference = self.skeleton_reference(model)?;
+        let inputs = crate::spawn::SoldierInputs::read(
+            &selector,
+            guid,
+            at.orientation,
+            crate::spawn::SoldierSkeleton { bones: &bones, reference: &reference.1 },
+            crate::spawn::SoldierTemplate { identity: self.templates.animation_sets.get(&template).copied(), physics: &physics, animation_system },
+            crate::spawn::inventory_reads(ecs, at.entity),
+            is_player,
+        );
+        if self.soldier_nodes.is_none() {
+            self.soldier_nodes = Some(crate::spawn::SoldierNodes::new()?);
+        }
+        let nodes = self.soldier_nodes.as_mut().expect("built above");
+        let (wad, assets) = (&mut self.wad, &mut self.clip_assets);
+        let mut failed = None;
+        let find = |clip| {
+            soldier_clip(wad, assets, clip).unwrap_or_else(|e| {
+                failed.get_or_insert(e);
+                None
+            })
+        };
+        let node = crate::spawn::build_soldier_node(nodes, &selector, &inputs, find, rng, rt_flags)?;
+        match failed {
+            Some(e) => Err(format!("0x73B550 (human 0x{guid:08X}): {e}")),
+            None => Ok(node),
+        }
+    }
+
     /// `model`'s resource node array ([`model_resource_nodes`]), read from the archive once per model.
     fn resource_node_array(&mut self, model: u32) -> Result<std::sync::Arc<Vec<ResourceNode>>, String> {
         if let Some(n) = self.resource_nodes.get(&model) {
@@ -6245,7 +6340,7 @@ mod stream_collision_tests {
         use mercs2_core::{ModelRef, Transform};
         const KEY: u32 = 0x4000_5256;
         let (mut guids, mut world) = (mercs2_core::GuidMap::new(), mercs2_core::World::new());
-        let row = Equipment { class: EquipmentType::Secondary, local_hardpoint: 0, remote_hardpoint: 0 };
+        let row = Equipment { class: EquipmentType::Secondary, equipment_class: 0, equipment_name: 0, local_hardpoint: 0, remote_hardpoint: 0 };
         let e = world.spawn((row,));
         guids.bind(KEY, e);
         let built = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }));
