@@ -447,6 +447,8 @@ pub struct TemplateRecords {
     /// `PhysicsPropertyCrashable` (container `0xDF7408`): a template's rows in the records' order, which the
     /// property writer `0x432060` looks up by row name ([`crate::havok::crash_properties`]).
     pub crashable: std::collections::BTreeMap<u32, Vec<mercs2_formats::physics_components::Crashable>>,
+    /// The road classes' template rows ([`RoadRows`]), which a placed road falls back to (`0x649C00`).
+    pub road_rows: RoadRows,
 }
 
 impl TemplateRecords {
@@ -660,6 +662,7 @@ impl TemplateRecords {
             entrance_parameters: mercs2_formats::entrance_link::template_entrance_parameters(we)?,
             rider_links: mercs2_formats::seat_link::template_rider_links(we)?,
             crashable: mercs2_formats::physics_components::template_crashable(we)?,
+            road_rows: RoadRows::from_worldentity(we)?,
         })
     }
 }
@@ -1244,6 +1247,69 @@ pub fn load_schema_components(block: &[u8]) -> (mercs2_core::ComponentRegistry, 
     }
     stats.classes = reg.len();
     (reg, stats)
+}
+
+/// The road classes the population reads through [`crate::population::RoadSource`], with their component names.
+pub const ROAD_CLASSES: [(&str, crate::population::RoadContainer); 4] = [
+    ("Road", crate::population::RoadContainer::Road),
+    ("LaneData", crate::population::RoadContainer::LaneData),
+    ("LaneZeroDirection", crate::population::RoadContainer::LaneZeroDirection),
+    ("PopulationDynamicRoad", crate::population::RoadContainer::PopulationDynamicRoad),
+];
+
+/// The rows of the road classes ([`ROAD_CLASSES`]) by key, each the record's words as its container holds them
+/// (`Road` 0x17BD8F8, `LaneData` 0x17BD998, `LaneZeroDirection` 0x17BD9E8, `PopulationDynamicRoad` 0x17BDB78; the
+/// retail test `road_rows_come_from_the_layers` holds them equal to the mid-mission capture's).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RoadRows {
+    pub rows: std::collections::HashMap<(crate::population::RoadContainer, u32), Vec<u32>>,
+}
+
+impl RoadRows {
+    /// Every road-class record of `block` (a decompressed world block or a layer container), later records over
+    /// earlier ones of the same key (the containers' set-or-overwrite). A row whose width is not its class's
+    /// ([`crate::population::RoadContainer::words`]) is an error.
+    pub fn from_block(block: &[u8]) -> Result<RoadRows, String> {
+        let mut out = RoadRows::default();
+        for (class, c) in ROAD_CLASSES {
+            for (k, words) in mercs2_formats::placement::component_rows(block, class)? {
+                if words.len() != c.words() {
+                    return Err(format!("{class} row of 0x{k:08X}: {} words, not {}", words.len(), c.words()));
+                }
+                out.rows.insert((c, k), words);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The template records of the road classes. A key with two records of one class, or a payload that is not the
+    /// class's words, is an error.
+    pub fn from_worldentity(we: &mercs2_formats::worldentity::WorldEntity) -> Result<RoadRows, String> {
+        use mercs2_formats::worldentity::Payload;
+        let mut out = RoadRows::default();
+        for (class, c) in ROAD_CLASSES {
+            for g in we.groups_of(class) {
+                for r in &g.records {
+                    let Payload::Fixed(b) = &r.payload else { return Err(format!("{class}: payload {:?} is not words", r.payload)) };
+                    if b.len() != 4 * c.words() {
+                        return Err(format!("{class}: a template payload of {} bytes, not {}", b.len(), 4 * c.words()));
+                    }
+                    let words: Vec<u32> = b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+                    for &k in &r.keys {
+                        if out.rows.insert((c, k), words.clone()).is_some() {
+                            return Err(format!("template 0x{k:08X}: two {class} records"));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The row of class `c` for `key`, if this set holds one.
+    pub fn get(&self, c: crate::population::RoadContainer, key: u32) -> Option<&[u32]> {
+        self.rows.get(&(c, key)).map(|v| v.as_slice())
+    }
 }
 
 /// One entity's `PopulationDensity` record in a placement block or layer container, with what the population region
@@ -1851,6 +1917,187 @@ pub(crate) mod schema_wire_tests {
                 "{records} PopulationDensity records in {} layer blocks ({repeats} repeats of the nine keys, all equal); the capture's nine regions all match",
                 blocks.len()
             );
+        }
+
+        /// The road rows the engine reads ([`RoadRows`]: the layers' records, the worldentity's for templates) equal the
+        /// mid-mission capture's (`own` rows of gates P8 and P19, read from its containers `0x17BD8F8` / `0x17BD998` /
+        /// `0x17BD9E8` / `0x17BDB78`); the `path` assets the archive gives for them equal the capture's resident
+        /// assets (P8's `path` rows: the points the loader `0x460E30` copied); and on those rows the activation
+        /// `0x506620` ([`crate::population::RoadTable::activate`]) adds the same roads as the exe in every single-road
+        /// case of gate P19 (its templates and transforms from P19's `key` rows), the capture's 68 active roads among
+        /// them.
+        #[test]
+        fn road_rows_come_from_the_layers() {
+            use crate::population::{ActiveRoads, PathSpline, RoadContainer, RoadSource, RoadTable};
+            use std::collections::{HashMap, HashSet};
+            let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("{s:?}: {e}"));
+            let container = |s: &str| match s {
+                "road" => RoadContainer::Road,
+                "lanes" => RoadContainer::LaneData,
+                "lzd" => RoadContainer::LaneZeroDirection,
+                "pdr" => RoadContainer::PopulationDynamicRoad,
+                _ => panic!("container {s:?}"),
+            };
+            let table = |name: &str| -> String {
+                let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mercs2_population/gate_data").join(name);
+                std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+            };
+            let (p8, p19) = (table("p8_road_lookup.tsv"), table("p19_road_activate.tsv"));
+            let rows = |t: &str| -> Vec<Vec<String>> {
+                t.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|l| l.split('\t').map(str::to_string).collect()).collect()
+            };
+            let (p8, p19) = (rows(&p8), rows(&p19));
+
+            let mut w = open_vz_wad();
+            // every block that carries a layer container (ASET type 9, [`layer_container`])
+            let blocks: Vec<(u16, String)> = {
+                let (archive, _) = crate::wad::archive_and_file(&mut w);
+                let mut b: Vec<u16> = archive.aset.iter().filter(|e| e.type_id == 9).map(|e| e.block_index()).collect();
+                b.sort_unstable();
+                b.dedup();
+                b.into_iter().map(|i| (i, archive.paths.get(usize::from(i)).cloned().unwrap_or_default())).collect()
+            };
+            // every distinct row each (class, key) has across the layer blocks, with the first block that holds it
+            let mut layer_rows: HashMap<(RoadContainer, u32), Vec<(Vec<u32>, String)>> = HashMap::new();
+            for (block, path) in &blocks {
+                let data = crate::wad::decompress_block_index(&mut w, *block).unwrap_or_else(|e| panic!("{path}: {e}"));
+                for (ck, words) in RoadRows::from_block(&data).unwrap_or_else(|e| panic!("{path}: {e}")).rows {
+                    let seen = layer_rows.entry(ck).or_default();
+                    if !seen.iter().any(|(r, _)| *r == words) {
+                        seen.push((words, path.clone()));
+                    }
+                }
+            }
+            let mut assets = crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap_or_else(|e| panic!("{e}"));
+            let we = assets
+                .ecs_container(mercs2_formats::worldentity::WORLDENTITY_TYPE_HASH, mercs2_formats::worldentity::RETAIL_WORLDENTITY_NAME_HASH)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .unwrap_or_else(|| panic!("worldentity: in no open wad"));
+            let we = mercs2_formats::worldentity::WorldEntity::parse(&we).unwrap_or_else(|e| panic!("worldentity: {e}"));
+            let templates = RoadRows::from_worldentity(&we).unwrap_or_else(|e| panic!("{e}"));
+
+            // the capture's own rows against the engine's: a placed key's from the layers (one distinct row), a
+            // template's from the worldentity
+            // Two kinds of capture row no layer gives, both written at run time by a system the port does not have
+            // (INFERRED: the PopulationDynamicRoad begin `0x508620`, listener 2, whose signature bit 135 the capture's
+            // `0x1031FC`, `0x121E95` and `0x8AB9C` carry and the plain road `0x121DD2` does not; `mercs2_probe
+            // dump-entity`): a `Road` row made for the key (word 0 the key itself, word 1 0, both ends runtime keys),
+            // and a placed road's end word (2 or 3) rewired to a runtime key. Every other word must be the layers'.
+            let runtime = |v: u32| (0x4000_0000..0x8000_0000).contains(&v);
+            let mut own = RoadRows::default();
+            let (mut compared, mut made, mut rewired) = (0, HashSet::new(), HashSet::new());
+            for r in p8.iter().chain(p19.iter()).filter(|r| r[0] == "own") {
+                let (c, k) = (container(&r[1]), hex(&r[2]));
+                let want: Vec<u32> = r[3..].iter().map(|s| hex(s)).collect();
+                let got = if k >= 0x8000_0000 {
+                    templates.get(c, k).map(<[u32]>::to_vec).unwrap_or_else(|| panic!("{} 0x{k:08X}: the worldentity holds no template row", r[1]))
+                } else {
+                    let Some(found) = layer_rows.get(&(c, k)) else {
+                        assert!(
+                            c == RoadContainer::Road && want[0] == k && want[1] == 0 && runtime(want[2]) && runtime(want[3]),
+                            "{} 0x{k:08X}: no layer block holds its row {want:08X?}, and it is not a row made at run time",
+                            r[1]
+                        );
+                        made.insert(k);
+                        continue;
+                    };
+                    assert_eq!(found.len(), 1, "{} 0x{k:08X}: the layer blocks hold {} different rows ({:?})", r[1], found.len(), found.iter().map(|f| &f.1).collect::<Vec<_>>());
+                    found[0].0.clone()
+                };
+                for (i, (&g, &v)) in got.iter().zip(&want).enumerate() {
+                    if g != v {
+                        assert!(
+                            c == RoadContainer::Road && (i == 2 || i == 3) && runtime(v),
+                            "{} 0x{k:08X} word {i}: the engine's 0x{g:08X} against the capture's 0x{v:08X} ({got:08X?} / {want:08X?})",
+                            r[1]
+                        );
+                        rewired.insert(k);
+                    }
+                }
+                own.rows.insert((c, k), got);
+                compared += 1;
+            }
+            println!("rows made at run time (no layer row): {:08X?}", { let mut m: Vec<_> = made.iter().collect(); m.sort(); m });
+            println!("ends rewired to runtime keys: {:08X?}", { let mut m: Vec<_> = rewired.iter().collect(); m.sort(); m });
+
+            // the path assets: the archive's points against the capture's resident asset's
+            let mut want_paths: HashMap<u32, Vec<u32>> = HashMap::new();
+            for r in p8.iter().filter(|r| r[0] == "path") {
+                want_paths.insert(hex(&r[1]), r[4..].iter().map(|s| hex(s)).collect());
+            }
+            let names: HashSet<u32> = want_paths.keys().copied().collect();
+            let got_paths = crate::wad::extract_containers_typed(&mut w, &names, mercs2_formats::types::TYPE_HASH_PATH).unwrap_or_else(|e| panic!("{e}"));
+            let mut runtime_paths = 0;
+            for (name, want) in &want_paths {
+                if made.contains(name) {
+                    // a row made at run time names a path after its own key: one made at run time too
+                    assert!(!got_paths.contains_key(name), "path 0x{name:08X}: named by a row made at run time, yet the archive carries it");
+                    runtime_paths += 1;
+                    continue;
+                }
+                let c = got_paths.get(name).unwrap_or_else(|| panic!("path 0x{name:08X}: the archive does not carry it"));
+                let body = mercs2_formats::ucfx::extract_chunk_body(c, b"data").unwrap_or_else(|| panic!("path 0x{name:08X}: no data chunk"));
+                let pts = mercs2_formats::path::points(&body).unwrap_or_else(|e| panic!("path 0x{name:08X}: {e}"));
+                let got: Vec<u32> = pts.iter().flatten().map(|v| v.to_bits()).collect();
+                assert_eq!(&got, want, "path 0x{name:08X}: the archive's points against the capture's asset");
+            }
+
+            // the activation on the engine's rows, each single-road case of P19 from an empty table
+            struct Src<'a> {
+                own: &'a RoadRows,
+                templates: &'a RoadRows,
+                template_of: HashMap<u32, u32>,
+                transforms: HashMap<u32, ([f32; 3], [f32; 4])>,
+            }
+            impl RoadSource for Src<'_> {
+                fn own_row(&self, c: RoadContainer, key: u32) -> Option<&[u32]> {
+                    self.own.get(c, key).or_else(|| self.templates.get(c, key))
+                }
+                fn template_of(&self, key: u32) -> u32 {
+                    self.template_of.get(&key).copied().unwrap_or(0)
+                }
+                fn transform(&self, key: u32) -> Option<([f32; 3], [f32; 4])> {
+                    self.transforms.get(&key).copied()
+                }
+                fn path(&self, _name: u32) -> Option<&PathSpline> {
+                    None
+                }
+            }
+            let mut src = Src { own: &own, templates: &templates, template_of: HashMap::new(), transforms: HashMap::new() };
+            for r in p19.iter().filter(|r| r[0] == "key") {
+                let k = hex(&r[1]);
+                src.template_of.insert(k, hex(&r[2]));
+                if r[3] == "1" {
+                    let v: Vec<f32> = r[4..11].iter().map(|s| f32::from_bits(hex(s))).collect();
+                    src.transforms.insert(k, ([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6]]));
+                }
+            }
+            let (mut decided, mut added, mut unmade) = (0, 0, 0);
+            for (i, r) in p19.iter().enumerate().filter(|(_, r)| r[0] == "case" && r[1].starts_with('k')) {
+                let (call, after) = (&p19[i + 1], &p19[i + 2]);
+                assert_eq!((call[0].as_str(), after[0].as_str()), ("call", "after"), "{}: row layout", r[1]);
+                let key = hex(&call[2]);
+                let (mut t, mut active) = (RoadTable::new(), ActiveRoads::default());
+                t.activate(&src, &mut active, key).unwrap_or_else(|e| panic!("0x{key:08X}: {e}"));
+                if made.contains(&key) {
+                    // no row on the engine's side: nothing, where the exe acted on the row made at run time
+                    assert!(active.list().is_empty(), "0x{key:08X}: the engine has no Road row for it");
+                    unmade += 1;
+                    continue;
+                }
+                assert_eq!(active.list().len().to_string(), after[2], "0x{key:08X}: added on the engine's rows");
+                decided += 1;
+                added += active.list().len();
+            }
+            println!(
+                "{compared} capture rows equal the engine's ({} layer blocks, {} template rows; {} made at run time, {} with rewired ends); {} paths equal ({runtime_paths} made at run time); {decided} activations ({added} added) as the exe, {unmade} on rows made at run time",
+                blocks.len(),
+                templates.rows.len(),
+                made.len(),
+                rewired.len(),
+                want_paths.len()
+            );
+            assert!(compared > 0 && decided > 0 && added > 0 && !want_paths.is_empty());
         }
 
         /// No `lineregion` asset is named by two entities, in one layer block or across them: the
