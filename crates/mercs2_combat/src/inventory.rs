@@ -875,11 +875,15 @@ pub fn set_all_weapons<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H,
 ///    in 76 of its 78 records, the new-game capture's one record `0x1FFDC7C0`). The port writes 0 there.
 /// 2. A record (`0x6672AD`): flags `&= !7` on the low byte, `+0x00..+0x24` zero, and `+0x28` = 1 when
 ///    the record is locked (`+0x2C & 8`), else 3 (`0x6672B1..0x6672E5`).
-/// 3. Then the walk of the holder's `0xDF9510` children (`FUN_006499F0`, `0x6672F6`: `FUN_0052A3B0` /
-///    `FUN_0052A1B0` per edge, the RuntimeSceneObject `+0x10` mark) and `FUN_00527E70` ([`rebuild_slots`]).
-///    The walk is not ported: a holder that carries anything is an error naming it. With nothing carried,
-///    `FUN_00527E70` writes zero over slots that are zero already (`+0x00/+0x04/+0x0C/+0x10/+0x14`, the
-///    Xbox body `0x8228EB50`).
+/// 3. Then the walk of the holder's `0xDF9510` children (`FUN_006499F0`, `0x6672F6..0x6673B8`) and `FUN_00527E70`
+///    ([`rebuild_slots`], `0x6673E9`). Per edge the walk calls, for an edge with bit 0 (`0x66734B`),
+///    `FUN_0052A3B0(holder, weapon, edge)` and, when that answers 0, clears bit 0 (`0x667366`) and calls
+///    `FUN_0052A1B0(holder, edge)`; for an edge without it, `FUN_0052A1B0(holder, edge)` and, with the local byte
+///    `[esp+0x13]`, the weapon's render object's `+0x10` mark (`0x6673A3`). **LOG**: `FUN_0052A3B0` /
+///    `FUN_0052A1B0` are the weapons stream's and not ported, and the walk's branches follow their answers, so a
+///    holder that carries anything gets one stderr line naming the walk and its children, and the edges stay as they
+///    are; `FUN_00527E70` then runs. With nothing carried, `FUN_00527E70` writes zero over slots that are zero
+///    already (`+0x00/+0x04/+0x0C/+0x10/+0x14`, the Xbox body `0x8228EB50`).
 pub fn equipment_link_complete(world: &mut World, holder: Entity) -> Result<(), String> {
     let reset = world.get::<&mut RuntimeInventory>(holder).map(|mut inv| {
         let flags = inv.flags.0 & !7;
@@ -894,13 +898,39 @@ pub fn equipment_link_complete(world: &mut World, holder: Entity) -> Result<(), 
             .insert_one(holder, RuntimeInventory::default())
             .map_err(|_| format!("FUN_00667210: the holder {holder:?} is not in the world"))?;
     }
-    if let Some((w, _)) = carried(world, holder).first() {
-        return Err(format!(
-            "FUN_00667210 0x6672F6: {holder:?} carries {w:?}; the walk of its 0xDF9510 children (FUN_0052A3B0 / \
-             FUN_0052A1B0, the RuntimeSceneObject +0x10 mark) is not ported"
-        ));
+    let children = carried(world, holder);
+    if !children.is_empty() {
+        let edges: Vec<(Entity, u32)> = children.iter().map(|(w, e)| (*w, e.flags)).collect();
+        eprintln!(
+            "[inventory] LOG: FUN_00667210 0x6672F6 the walk of {holder:?}'s 0xDF9510 children (FUN_0052A3B0 / FUN_0052A1B0, \
+             weapons stream, not ported): {} edges (weapon, flags) {edges:?} stay as they are",
+            edges.len()
+        );
     }
+    rebuild_slots(world, holder);
     Ok(())
+}
+
+/// `FUN_00649180(&0xDF9510, holder, weapon, weapon, &{weapon, hardpoint, flags})`: the carry edge
+/// ([`CarriedBy`], the one store of `RuntimeEquipmentLink`). The container (flags `0x0B`, `+4` id `0xFFFF`, no listener:
+/// its `+0x74` is 0 in the mid-mission and new-game captures) keeps one row per (owner, sub-key); the sub-key is the
+/// weapon, so a weapon already under `holder` has its record (`hardpoint`, `flags`) rewritten and keeps its place in
+/// the carry order; a new edge goes last. The store holds one holder per weapon: a weapon carried by another holder is
+/// an error naming it (the container would hold both rows; no ported caller makes the second).
+pub fn equipment_link_insert(world: &mut World, holder: Entity, weapon: Entity, hardpoint: u32, flags: u32) -> Result<(), String> {
+    let seq = match world.get::<&CarriedBy>(weapon).ok().map(|e| *e) {
+        Some(e) if e.holder == holder => e.seq,
+        Some(e) => {
+            return Err(format!(
+                "FUN_00649180 (0xDF9510, {holder:?}, {weapon:?}): the weapon is carried by {:?} too; CarriedBy holds one holder per weapon",
+                e.holder
+            ))
+        }
+        None => next_seq(world, holder),
+    };
+    world
+        .insert_one(weapon, CarriedBy { holder, flags, seq, hardpoint })
+        .map_err(|_| format!("FUN_00649180 (0xDF9510, {holder:?}, {weapon:?}): the weapon is not in the world"))
 }
 
 /// `Human.Inventory.DestroyAllWeapons(uChar)` `0x005BF630` — queue every carried weapon for destruction.
@@ -1805,14 +1835,34 @@ mod tests {
         }
     }
 
-    /// A holder that carries a weapon needs the children walk and `FUN_00527E70`, which are not ported.
+    /// A holder that carries weapons: the children walk is logged and changes no edge, then `FUN_00527E70` rebuilds the
+    /// slots from the edges (the equipped primary from the edge with bit 0, the other primary into `+0x0C`).
     #[test]
-    fn the_equipment_link_complete_refuses_a_holder_that_carries() {
+    fn the_equipment_link_complete_logs_the_walk_and_rebuilds_the_slots() {
         let mut w = World::new();
         let h = human(&mut w);
-        let g = weapon(&mut w, EquipmentType::Primary);
-        assert!(ok(give(&mut w, &mut TestHost::default(), h, g)));
-        let e = equipment_link_complete(&mut w, h).expect_err("the walk is not ported");
-        assert!(e.contains("0x6672F6"), "{e}");
+        let (g, s) = (weapon(&mut w, EquipmentType::Primary), weapon(&mut w, EquipmentType::Primary));
+        equipment_link_insert(&mut w, h, g, 0, CarriedBy::EQUIPPED).unwrap_or_else(|e| panic!("{e}"));
+        equipment_link_insert(&mut w, h, s, 0, 0).unwrap_or_else(|e| panic!("{e}"));
+        let before = carried(&w, h);
+        equipment_link_complete(&mut w, h).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(carried(&w, h), before, "the edges stay");
+        let inv = (*w.get::<&RuntimeInventory>(h).expect("the record")).clone();
+        assert_eq!((inv.equipped_primary, inv.last_primary), (Some(g), Some(s)));
+    }
+
+    /// The carry insert: a new edge goes last; the same weapon under the same holder keeps its place and takes the new
+    /// record; a weapon another holder carries is an error.
+    #[test]
+    fn the_carry_insert_keeps_one_row_per_weapon() {
+        let mut w = World::new();
+        let (h, other) = (human(&mut w), human(&mut w));
+        let (a, b) = (weapon(&mut w, EquipmentType::Primary), weapon(&mut w, EquipmentType::Secondary));
+        equipment_link_insert(&mut w, h, a, 7, 1).unwrap_or_else(|e| panic!("{e}"));
+        equipment_link_insert(&mut w, h, b, 0, 0).unwrap_or_else(|e| panic!("{e}"));
+        equipment_link_insert(&mut w, h, a, 9, 0).unwrap_or_else(|e| panic!("{e}"));
+        let edges: Vec<(Entity, u32, u32)> = carried(&w, h).into_iter().map(|(x, e)| (x, e.hardpoint, e.flags)).collect();
+        assert_eq!(edges, vec![(a, 9, 0), (b, 0, 0)]);
+        assert!(equipment_link_insert(&mut w, other, a, 0, 0).unwrap_err().contains("0xDF9510"));
     }
 }
