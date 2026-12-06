@@ -37,6 +37,31 @@ pub struct SceneRow {
     pub state: u8,
 }
 
+/// The SceneObject row's `+0x1A` bit 0: the dead latch the HumanAnimationSystem complete tests (`0x667ED8`, `test byte
+/// [eax+0x1a], 1`: the HumanStateMachine's action becomes `0x5B50C577`) and the Ai complete reads.
+pub const SCENE_1A_DEAD: u8 = 1;
+/// The SceneObject row's `+0x1A` bit 1: set by the ambient creator (`0x50ACBC`, `or byte [eax+0x1a], 2`) and by
+/// `Pg.Spawn` (`0x5D5FDC`); the row copy `0x665A42..0x665A4F` carries it. No `.text` `test` of it was found (the
+/// `+0x1A` tests in `handoff/parity/ws-density25/rd_test1a.txt` are of bits 0, 2, 3 and the nibbles).
+pub const SCENE_1A_SPAWNED: u8 = 2;
+/// The SceneObject row's `+0x18` bit 14: the priority-activation bit. The ambient creator sets it (`0x50ACC0`, `or word
+/// [eax+0x18], 0x4000`); the pending queue's enqueue `0x4F8380` → `0x2478860` copies it into the record's flag bit 1
+/// and clears it (`0x24788D7..0x24788F0`, [`GuidMap::take_priority`]).
+pub const SCENE_18_PRIORITY: u16 = 0x4000;
+
+/// The SceneObject row bits the port holds beside [`SceneRow`], by key, as the row's i16 rotation is held: those
+/// without another home. The row's `+0x1A` bit 2 (non-static) is the catalog's static flag (`PlacedObject::is_static`
+/// in `mercs2_engine`), bit 3 (removed) the streaming world's removed set, `+0x18` bits 0..11 the grid's block and bits
+/// 12..13 [`SceneRow::state`]. A new row starts with none set (the spawn worker `0x673070` writes `+0x1A` = bit 2 only,
+/// `+0x18` = `0x0FFF`); a row replaced by [`GuidMap::set_scene`] keeps them, as a SetTransform does; a removal drops them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneBits {
+    /// `+0x1A` bits 0 and 1 ([`SCENE_1A_DEAD`], [`SCENE_1A_SPAWNED`]).
+    pub byte_1a: u8,
+    /// `+0x18` bit 14 ([`SCENE_18_PRIORITY`]).
+    pub word_18: u16,
+}
+
 /// One SetTransform (`0x6658B0`) of a live row, as the SceneObject container's set `0x63D9C0` hands
 /// it to the physics listener `0x434EA0`: the key and the row as stored, its quaternion as i16s
 /// ([`crate::hibernation::scene_object_quat`]).
@@ -204,6 +229,8 @@ pub struct GuidMap {
     /// Each live row's rotation as the exe stores it (`+0x0C`–`+0x12`, cvtt(q × 32000) as i16), beside
     /// [`SceneRow::quat`]'s float.
     rot: HashMap<u32, [i16; 4]>,
+    /// Each live row's [`SceneBits`] that are set; a row without an entry has none.
+    bits: HashMap<u32, SceneBits>,
     /// The RuntimeSceneObject records `0x00DF9C90`, by key.
     runtime_scene: HashMap<u32, RuntimeSceneObject>,
     /// The model instances and render nodes the records' `+0x30` / `+0x34` hold, by handle.
@@ -244,6 +271,7 @@ impl GuidMap {
             names_of: HashMap::new(),
             scene: HashMap::new(),
             rot: HashMap::new(),
+            bits: HashMap::new(),
             runtime_scene: HashMap::new(),
             instances: HashMap::new(),
             nodes: HashMap::new(),
@@ -483,6 +511,41 @@ impl GuidMap {
     /// `key`'s SceneObject row, if live.
     pub fn scene(&self, key: u32) -> Option<&SceneRow> {
         self.scene.get(&key)
+    }
+
+    /// `key`'s [`SceneBits`]; `None` without a row.
+    pub fn scene_bits(&self, key: u32) -> Option<SceneBits> {
+        self.scene.contains_key(&key).then(|| self.bits.get(&key).copied().unwrap_or_default())
+    }
+
+    /// OR `byte_1a` into `key`'s row `+0x1A` and `word_18` into its `+0x18` (the ambient creator's `0x50ACBC..0x50ACC6`).
+    /// `Ok(false)` without a row (the creator's `je 0x50AC84` at `0x50ACBA`: it creates nothing more and answers 0). A bit
+    /// outside [`SceneBits`] is an error: it has its own home (see there).
+    pub fn or_scene_bits(&mut self, key: u32, byte_1a: u8, word_18: u16) -> Result<bool, String> {
+        if byte_1a & !(SCENE_1A_DEAD | SCENE_1A_SPAWNED) != 0 || word_18 & !SCENE_18_PRIORITY != 0 {
+            return Err(format!("SceneObject 0x{key:08X}: +0x1A |= 0x{byte_1a:02X}, +0x18 |= 0x{word_18:04X} reach bits SceneBits does not hold"));
+        }
+        if !self.scene.contains_key(&key) {
+            return Ok(false);
+        }
+        let b = self.bits.entry(key).or_default();
+        b.byte_1a |= byte_1a;
+        b.word_18 |= word_18;
+        Ok(true)
+    }
+
+    /// The enqueue's read of `key`'s `+0x18` bit 14 (`0x24788D7`: `mov dx, [eax+0x18]; shr dx, 0xe`, into the record's
+    /// flag bit 1), then its clear (`0x24788F0`: `and word [eax+0x18], 0xbfff`). The enqueue reads the row `0x5857E0`
+    /// answers with no null test, so a key without a row is an error naming the read.
+    pub fn take_priority(&mut self, key: u32) -> Result<bool, String> {
+        if !self.scene.contains_key(&key) {
+            return Err(format!("0x024788D7: the pending enqueue of 0x{key:08X} reads +0x18 of a null SceneObject row"));
+        }
+        Ok(self.bits.get_mut(&key).is_some_and(|b| {
+            let set = b.word_18 & SCENE_18_PRIORITY != 0;
+            b.word_18 &= !SCENE_18_PRIORITY;
+            set
+        }))
     }
 
     /// `key`'s stored rotation, the i16s at `+0x0C`–`+0x12`; `None` without a row.
@@ -735,6 +798,7 @@ impl GuidMap {
             }
         }
         self.rot.remove(&key);
+        self.bits.remove(&key);
         if let Some(r) = self.runtime_scene.remove(&key) {
             self.instances.remove(&r.model_instance);
             self.nodes.remove(&r.render_object);
@@ -770,6 +834,31 @@ mod tests {
 
     fn row(state: u8) -> SceneRow {
         SceneRow { pos: [1.0, 2.0, 3.0], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_4385, state }
+    }
+
+    /// The ambient creator's bits (`0x50ACBC..0x50ACC6`) go on a live row and stay across a row replace; the enqueue's
+    /// read of `+0x18` bit 14 answers it once and clears it (`0x24788D7..0x24788F0`); a removal drops them; no row: the
+    /// creator answers false and the enqueue's read is an error; a bit with another home is refused.
+    #[test]
+    fn scene_bits_live_with_the_row() {
+        let mut gm = GuidMap::new();
+        assert_eq!(gm.or_scene_bits(7, SCENE_1A_SPAWNED, SCENE_18_PRIORITY), Ok(false), "no row: 0x50ACBA's je");
+        assert!(gm.take_priority(7).is_err(), "0x24788D7 reads a null row");
+        assert_eq!(gm.scene_bits(7), None);
+        gm.set_scene(7, row(0));
+        assert_eq!(gm.scene_bits(7), Some(SceneBits::default()), "a new row has none");
+        assert_eq!(gm.take_priority(7), Ok(false));
+        assert_eq!(gm.or_scene_bits(7, SCENE_1A_SPAWNED, SCENE_18_PRIORITY), Ok(true));
+        gm.set_scene(7, SceneRow { pos: [9.0; 3], ..row(2) });
+        assert_eq!(gm.scene_bits(7), Some(SceneBits { byte_1a: SCENE_1A_SPAWNED, word_18: SCENE_18_PRIORITY }), "kept on replace");
+        assert_eq!(gm.take_priority(7), Ok(true));
+        assert_eq!(gm.take_priority(7), Ok(false), "cleared by the read");
+        assert_eq!(gm.scene_bits(7), Some(SceneBits { byte_1a: SCENE_1A_SPAWNED, word_18: 0 }));
+        assert!(gm.or_scene_bits(7, 4, 0).is_err(), "+0x1A bit 2 is the catalog's");
+        assert!(gm.or_scene_bits(7, 0, 0x1000).is_err(), "+0x18 bit 12 is the state's");
+        gm.remove(7);
+        gm.set_scene(7, row(0));
+        assert_eq!(gm.scene_bits(7), Some(SceneBits::default()), "a removal dropped them");
     }
 
     /// The earliest registration of a name wins; a removed key frees its names.
