@@ -67,6 +67,18 @@ pub struct GameplaySystems {
     reticle_camera: Option<crate::player_reticle::ReticleCamera>,
     /// The unported parts of PlayerReticleUpdate already reported, by address (one `[unported]` line each).
     reticle_reported: std::collections::BTreeSet<u32>,
+    /// The streaming world whose model instances answer the fire path's hardpoints, and the game's random state
+    /// `DAT_00DFCBAC` its shot cones draw from ([`Self::set_fire_reads`]).
+    fire_stream: Option<Rc<RefCell<crate::game_world::StreamingWorld>>>,
+    fire_rng: Option<Rc<RefCell<mercs2_core::random::Lcg>>>,
+    /// The fire path's and the round spawn's unported hand-offs already reported, by address.
+    fire_reported: RefCell<std::collections::BTreeSet<u32>>,
+    round_reported: std::collections::BTreeSet<u32>,
+    /// The weapons the fire pass has ticked at least once (one `[weapons] fire tick` line each).
+    fire_ticked: std::collections::BTreeSet<u32>,
+    /// The weapon events and camera messages the fire pass posted since the last [`Self::take_fire_posts`].
+    fire_events: Vec<[u32; 4]>,
+    fire_camera: Vec<[u32; 9]>,
 }
 
 /// Which of [`GameplaySystems`]' control rings a vehicle class's records travel on.
@@ -113,6 +125,13 @@ impl GameplaySystems {
             templates: None,
             reticle_camera: None,
             reticle_reported: std::collections::BTreeSet::new(),
+            fire_stream: None,
+            fire_rng: None,
+            fire_reported: RefCell::new(std::collections::BTreeSet::new()),
+            round_reported: std::collections::BTreeSet::new(),
+            fire_ticked: std::collections::BTreeSet::new(),
+            fire_events: Vec::new(),
+            fire_camera: Vec::new(),
         }
     }
 
@@ -128,6 +147,115 @@ impl GameplaySystems {
         self.stream = Some(stream);
     }
 
+    /// What the fire pass reads outside the bundle: the streaming world (its model instances answer the hardpoints) and
+    /// the game's random state `DAT_00DFCBAC` (the script host's, one per game).
+    pub fn set_fire_reads(&mut self, stream: Option<Rc<RefCell<crate::game_world::StreamingWorld>>>, rng: Rc<RefCell<mercs2_core::random::Lcg>>) {
+        self.fire_stream = stream;
+        self.fire_rng = Some(rng);
+    }
+
+    /// The weapon events (`FUN_00520DB0`, for the queue `0x01271990`) and camera messages (`FUN_004BDC60`, for the ring
+    /// `0x011C2B68`) the fire pass posted since the last take, in order; the caller posts them to the script host's queue
+    /// and ring.
+    pub fn take_fire_posts(&mut self) -> (Vec<[u32; 4]>, Vec<[u32; 9]>) {
+        (std::mem::take(&mut self.fire_events), std::mem::take(&mut self.fire_camera))
+    }
+
+    /// Run `f` with the engine's fire host ([`crate::round_host::EngineFireHost`]) over `world`'s rows as they stand
+    /// ([`crate::round_host::fire_snapshots`]) and `players` joined players; its posts join the bundle's
+    /// ([`Self::take_fire_posts`]). The on-foot mapper's weapon section calls the fire path through it.
+    pub fn with_fire_host<T>(&mut self, world: &World, players: u32, f: impl FnOnce(&mut crate::round_host::EngineFireHost<'_>) -> T) -> T {
+        let (actors, infinite, linked) = crate::round_host::fire_snapshots(world, &self.guids.borrow());
+        let stream = self.fire_stream.clone();
+        let mut host = crate::round_host::EngineFireHost {
+            guids: &self.guids,
+            stream: stream.as_deref(),
+            templates: self.templates.as_ref(),
+            actors: &actors,
+            infinite: &infinite,
+            linked: &linked,
+            players,
+            events: &mut self.fire_events,
+            camera: &mut self.fire_camera,
+            reported: &self.fire_reported,
+        };
+        f(&mut host)
+    }
+
+    /// The weapon driver's head `FUN_0051CF40` with the round pass after it (`FUN_0051CFF0`): the fire pass over every
+    /// RuntimeWeapon row, by key (DEPARTURE: retail walks the container's dense order, which the port does not keep), then
+    /// [`crate::combat::WeaponSystem::tick`]. One `[weapons] fire tick` line per weapon the first time it is ticked (its
+    /// owner and the owner's stance), one `[unported]` line per hand-off address the ticks reach. The delete queue's
+    /// consumer is [`Self::consume_deletes`]. `FUN_006CDAC0`'s joined players (those whose `+0x30` is not -1) are
+    /// counted from `player`'s roster.
+    fn weapon_pass(&mut self, world: &mut World, player: &mercs2_player::PlayerWorld, frame: &crate::combat::GameplayFrame, water: &crate::water_sim::Waterline, dt: f32) -> Result<(), String> {
+        let players = player.roster.iter().filter(|p| p.viewport != -1).count() as u32;
+        let mut weapons: Vec<(mercs2_core::Entity, u32)> = {
+            let guids = self.guids.borrow();
+            world
+                .query::<(mercs2_core::Entity, &crate::combat::components::RuntimeWeapon)>()
+                .iter()
+                .map(|(e, _)| guids.key_of(e).map(|k| (e, k)).ok_or_else(|| format!("FUN_0051CF40: the RuntimeWeapon row of {e:?} has no key")))
+                .collect::<Result<_, _>>()?
+        };
+        weapons.sort_by_key(|&(_, k)| k);
+        let (actors, infinite, linked) = crate::round_host::fire_snapshots(world, &self.guids.borrow());
+        let rng = match (&self.fire_rng, weapons.is_empty()) {
+            (Some(r), _) => Some(Rc::clone(r)),
+            (None, true) => None,
+            (None, false) => return Err("FUN_0051CF40: the fire pass has weapons and no game random state (GameplaySystems::set_fire_reads)".to_string()),
+        };
+        // With no weapon nothing draws: a world without one passes a state no tick reads.
+        let mut idle = mercs2_core::random::Lcg::game();
+        let mut rng_ref = rng.as_ref().map(|r| r.borrow_mut());
+        let rng_mut: &mut mercs2_core::random::Lcg = match rng_ref.as_deref_mut() {
+            Some(r) => r,
+            None => &mut idle,
+        };
+        let stream = self.fire_stream.clone();
+        let mut host = crate::round_host::EngineFireHost {
+            guids: &self.guids,
+            stream: stream.as_deref(),
+            templates: self.templates.as_ref(),
+            actors: &actors,
+            infinite: &infinite,
+            linked: &linked,
+            players,
+            events: &mut self.fire_events,
+            camera: &mut self.fire_camera,
+            reported: &self.fire_reported,
+        };
+        let guids = &self.guids;
+        let entity_of = |k: u32| guids.borrow().entity_of(k);
+        let key_of = |e: mercs2_core::Entity| guids.borrow().key_of(e);
+        let fire = crate::combat::firing::FirePass { weapons: &weapons, entity_of: &entity_of, key_of: &key_of, host: &mut host, rng: rng_mut };
+        let phys: &dyn PhysicsQuery = &self.physics;
+        let mut queue = self.delete_queue.try_borrow_mut().map_err(|_| "the delete queue 0x016E9778 is borrowed during the weapon tick".to_string())?;
+        let mut rounds_host = crate::round_host::EngineRoundHost {
+            guids: &self.guids,
+            queue: &mut queue,
+            templates: self.templates.as_ref(),
+            deleting: false,
+            stream: self.stream.as_deref(),
+            players: Some(player),
+            reported: &mut self.round_reported,
+        };
+        let rounds = crate::combat::RoundPass { frame, water, host: &mut rounds_host };
+        let ticked = self.weapons.tick(world, dt, &mut self.bus, Some(phys), rounds, fire)?;
+        for t in ticked {
+            if self.fire_ticked.insert(t.weapon) {
+                let stance = t.stance.map_or("no RTHuman".to_string(), |s| s.to_string());
+                println!("[weapons] fire tick weapon 0x{:08X} owner 0x{:08X} stance {stance}", t.weapon, t.owner);
+            }
+            if let Some(u) = t.unported {
+                if self.fire_reported.borrow_mut().insert(u.address) {
+                    println!("[unported] FUN_0051A740 0x{:08X}: {} (weapon 0x{:08X}, owner 0x{:08X}): the tick ends there", u.address, u.what, t.weapon, t.owner);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The camera record the next [`Self::tick`]'s reticle rays read: camera owner 0's as the last camera update left
     /// it. Retail's roster tick A runs before its frame's camera update (`0x4C9861` before `0x4C998A`), so it reads
     /// the previous frame's; the port updates its camera before the gameplay tick, so the last update is this frame's,
@@ -139,7 +267,7 @@ impl GameplaySystems {
     /// Roster tick A's PlayerReticleUpdate (`0x006A0A56`, [`crate::player_reticle::update`]) for each player with a
     /// character (`0x006A077B`), its rays on the weapons' job queue. The unported target part each tick reaches is
     /// reported once.
-    fn reticle_pass(&mut self, world: &World, player: &mut mercs2_player::PlayerWorld, links: &mercs2_core::RuntimePhysicalLinks) -> Result<(), String> {
+    fn reticle_pass(&mut self, world: &World, player: &mut mercs2_player::PlayerWorld, links: &mercs2_core::RuntimePhysicalLinks, dt: f32) -> Result<(), String> {
         for p in player.roster.iter_mut() {
             if p.character == 0 {
                 continue;
@@ -159,24 +287,40 @@ impl GameplaySystems {
                     .unwrap_or(0);
                 (position, weapon)
             };
-            let reads = crate::player_reticle::ReticleReads { viewport: p.viewport, remote: p.remote, camera, ignore, position, vehicle_weapon };
+            // FUN_006A2C30, the screen-space acquisition, is not ported: it answers no object (reported below).
+            let reads = crate::player_reticle::ReticleReads {
+                viewport: p.viewport,
+                remote: p.remote,
+                camera,
+                ignore,
+                position,
+                vehicle_weapon,
+                seated: p.control_source != 0,
+                acquired: 0,
+                dt,
+            };
             let tick = crate::player_reticle::update(&mut p.reticle, &mut self.weapons.flight.jobs, &reads)?;
             if tick.no_camera && self.reticle_reported.insert(0x006A_27FC) {
                 println!("[port] PlayerReticleUpdate 0x006A27FC: the view is the port's tool camera, which has no camera owner record: the last reticle ray is read, no new one is cast while it is");
             }
-            if tick.hit_object != 0 && self.reticle_reported.insert(0x006A_26D4) {
+            if tick.hit_object != 0 && self.reticle_reported.insert(0x006A_270D) {
                 println!(
-                    "[unported] PlayerReticleUpdate 0x006A26D4..0x006A2790: the reticle ray hit 0x{:08X}; its part (0x00638740, 0x00649F00, 0x00433690, 0x0041D3C0, 0x00690D10) and the target under the reticle (+0x11C, +0x120; stream hud) are not ported: +0x11C is left as it was",
+                    "[unported] PlayerReticleUpdate 0x006A270D..0x006A2786: the reticle ray hit 0x{:08X}; the part under the reticle (0x00638740, 0x00649F00, the PhysicsActor answering 6, 0x00433690, 0x0041D3C0, 0x00690D10; stream weapons) is not ported: +0x120 stays the 0 written at 0x006A2703",
                     tick.hit_object
                 );
             }
             if let Some(d) = tick.acquisition {
                 if self.reticle_reported.insert(0x006A_2C30) {
                     println!(
-                        "[unported] PlayerReticleUpdate 0x006A2AD8..0x006A2C21: the screen-space acquisition FUN_006A2C30(player 0x{:X}, {d}) and the grapple target FUN_006A2420 (+0x15C, +0x160; stream hud) are not ported: they answer nothing",
+                        "[unported] PlayerReticleUpdate 0x006A2AD8: the screen-space acquisition FUN_006A2C30(player 0x{:X}, {d}) (stream weapons) is not ported: it answers no object",
                         p.guid
                     );
                 }
+            }
+            if tick.grapple && self.reticle_reported.insert(0x006A_2B39) {
+                println!(
+                    "[unported] PlayerReticleUpdate 0x006A2B39..0x006A2BD2: the grapple target of character 0x{character:08X} (GrappleParameters 0x017BE848, PhysicsActor +0x2F4 / +0x224, FUN_006A2420; no stream assigned) is not held: taken as no GrappleParameters row, +0x15C and +0x160 cleared (0x006A2C00)"
+                );
             }
         }
         Ok(())
@@ -284,7 +428,7 @@ impl GameplaySystems {
         // by the game layer, which owns the respawn path.
         mercs2_player::player_roster_system(world, player, |_| None, dt);
         // Roster tick A's PlayerReticleUpdate (`0x006A0A56`): the last reticle ray's answer, this frame's submitted.
-        self.reticle_pass(world, player, frame.links).unwrap_or_else(|e| panic!("[weapons] {e}"));
+        self.reticle_pass(world, player, frame.links, dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
         let phys: &dyn PhysicsQuery = &self.physics;
         // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers; a car's go to its
         // owner's slot `0x437300` from the runtime ([`Self::take_car_commands`]).
@@ -296,19 +440,7 @@ impl GameplaySystems {
         crate::vehicle::drive_step_system(world, phys, &self.lut, dt);
         // Instance tick (not the static `update`) so the impact channel accumulates for draining. The rounds'
         // host is built from the shared GuidMap (borrowed per call) for this step and lends the delete queue it keeps.
-        {
-            let mut queue = self.delete_queue.try_borrow_mut().unwrap_or_else(|_| panic!("[weapons] the delete queue 0x016E9778 is borrowed during the weapon tick"));
-            let mut host = crate::round_host::EngineRoundHost {
-                guids: &self.guids,
-                queue: &mut queue,
-                templates: self.templates.as_ref(),
-                deleting: false,
-                stream: self.stream.as_deref(),
-                players: Some(&*player),
-            };
-            let rounds = crate::combat::RoundPass { frame, water, host: &mut host };
-            self.weapons.tick(world, dt, &mut self.bus, Some(phys), rounds).unwrap_or_else(|e| panic!("[weapons] {e}"));
-        }
+        self.weapon_pass(world, &*player, frame, water, dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
         // Death ragdolls: the weapon/damage pass above lowers `Health` and (on a lethal blast, in
         // `detonate_explosion`) flags the victim with `combat::Ragdoll` carrying its blast-seed velocity.
         // The faithful **constrained multi-body** ragdoll is snapped onto the victim's posed skeleton and
@@ -344,6 +476,7 @@ impl GameplaySystems {
             deleting: false,
             stream: self.stream.as_deref(),
             players: Some(player),
+            reported: &mut self.round_reported,
         };
         let flight = &mut self.weapons.flight;
         crate::combat::round_spawn::consume(world, &mut flight.table, &mut flight.spawn, &mut host)
