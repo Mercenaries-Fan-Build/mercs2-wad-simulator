@@ -71,7 +71,7 @@ pub use components::{
     RuntimeExplosion, RuntimeFlightNoise, RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile,
     WeaponStatsStandIn, WeaponVisibility,
 };
-pub use projectile::GameplayFrame;
+pub use projectile::{GameplayFrame, NoPhysicsActorRows, PhysicsActorRows};
 pub use damage::{
     Bounds, DamageKey, DamageScale, ExplosionSize, Invulnerable, MaterialParams, ModifierMatrix, NodeHealth,
     PendingBlastVictim, UnportedTable,
@@ -202,7 +202,7 @@ mod tests {
     }
 
     fn frame() -> GameplayFrame<'static> {
-        GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &NO_LINKS }
+        GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &NO_LINKS, actors: &NoPhysicsActorRows }
     }
 
     /// The full `WeaponSystem` tick drives the lock FSM to a lock on the target, and the locked shot is
