@@ -857,6 +857,7 @@ fn drain_human_ops(
             let is_player = host.player().roster.iter().any(|p| p.character == u64::from(at.guid));
             stream.borrow_mut().soldier_node(ecs, at, is_player, rng, rt_flags)
         };
+        let hsm_of = |guid: u32| stream.borrow().hsm_creation(guid, host.seat_of(u64::from(guid)).is_some());
         mercs2_engine::locomotion::apply_human_ops(
             &mut world.borrow_mut(),
             &mut rt.havok_game,
@@ -865,7 +866,7 @@ fn drain_human_ops(
             ops,
             &mut |guid| mercs2_engine::riding::riding_of(&guids, stream.borrow().template_seats(), host.seat_of(u64::from(guid))),
             &|guid| mercs2_engine::riding::seated_in(&host, guid),
-            &mut mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: Some(&mut soldier) },
+            &mut mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: Some(&mut soldier), hsm_of: Some(&hsm_of) },
         )
         .unwrap_or_else(|e| panic!("[npc] {e}"))
     };
@@ -3699,7 +3700,7 @@ impl Mercs2Game {
             mercs2_engine::locomotion::agent_inputs(ecs, &guids, &s.borrow(), &host, guid)
         };
         // the retry builds agents only: no HumanAnimationSystem complete runs in it
-        let mut agents = mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: None };
+        let mut agents = mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: None, hsm_of: None };
         mercs2_engine::locomotion::retry_pending_agents(&world.borrow(), &rt.havok_game, &mut rt.ai.borrow_mut(), &|guid| guids.entity_of(guid), &|guid| mercs2_engine::riding::seated_in(&host, guid), &mut agents)
             .unwrap_or_else(|e| panic!("[npc] {e}"));
     }
