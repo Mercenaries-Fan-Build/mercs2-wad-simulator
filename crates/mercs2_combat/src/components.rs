@@ -759,11 +759,3 @@ impl CarriedBy {
 
 /// The carry-relation container global.
 pub const CARRY_RELATION_CONTAINER: u32 = 0x00DF_9510;
-
-/// `PendingDestroy` — a weapon queued for destruction by `SetAllWeapons`/`DestroyAllWeapons`.
-///
-/// **The destroy is a deferred queue push, not a synchronous reap** (§4.9), and that deferral is what
-/// makes the shipped snapshot-restore pattern legal: `mrxplayer.lua:661-724` destroys a loadout and
-/// re-applies captured GUIDs, which a synchronous reap would invalidate mid-sequence.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PendingDestroy;
