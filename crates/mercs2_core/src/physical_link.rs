@@ -516,6 +516,12 @@ impl<R: LinkContainerRecord> LinkRelation<R> {
         self.attached.probe(attached, None).map(|b| &self.records[self.attached.slots[b] as usize])
     }
 
+    /// Every row as (owner, attached key, record), in dense order (`+0x44`, `+0x60` and the record pages by the dense
+    /// index): what a reader that wants all of a relation's rows walks, as the views of who sits where do.
+    pub fn rows(&self) -> impl Iterator<Item = (u32, u32, &R)> + '_ {
+        self.owners.keys.iter().zip(&self.attached.keys).zip(&self.records).map(|((&o, &a), r)| (o, a, r))
+    }
+
     /// The record of the (owner, sub-key) row.
     pub fn record(&self, owner: u32, sub_key: u32) -> Option<&R> {
         self.owner_buckets(owner)
