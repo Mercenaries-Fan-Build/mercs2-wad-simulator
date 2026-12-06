@@ -3269,6 +3269,8 @@ impl Mercs2Game {
             };
             let links = host.physical_links();
             let links = links.borrow();
+            // The cars' seats and player table: the seat map and the object the gameplay camera follows.
+            self.runtime.car_frame(host.seated(), host.hero_seat().map(|(v, _)| v).or_else(|| host.local_character()));
             let frame = self.runtime.frame(viewers, &links);
             self.runtime.tick(&mut ctx.world.borrow_mut(), &mut host.player_mut(), &frame, ctx.time.fixed_dt);
             // After the weapon driver (`0x004C9A1D`), as `FUN_004C9740` runs PgSoundPlayer::Update
