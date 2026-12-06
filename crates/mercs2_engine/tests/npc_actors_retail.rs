@@ -212,7 +212,13 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     assert!(holds_a_soldier_node(&ecs, e), "the soldier's idx42 built its LandMovement node through the streaming world");
     assert_eq!(*ecs.borrow().get::<&RuntimeInventory>(e).expect("its record"), RuntimeInventory::default());
     assert_eq!(n.unported, [(soldier, OC_SOLDIER, 29), (soldier, OC_SOLDIER, 85), (soldier, OC_SOLDIER, 89)]);
-    let boat = sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    {
+        let w = ecs.borrow();
+        let r = w.get::<&mercs2_player::state_table::HsmRecords>(e).expect("idx42's HumanStateMachine records");
+        let a = r.current_action().expect("the soldier's current action record");
+        assert_eq!((a.name, a.byte(0x1E).unwrap()), (mercs2_formats::hash::pandemic_hash_m2("Idle"), 1), "Upright / Idle");
+    }
+    let boat =sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().entity_of(boat), None, "no listener of the boat's made an entity");
     assert!(sw.take_human_ops().is_empty(), "the boat queued no human complete");
 }
@@ -254,6 +260,16 @@ fn the_heros_complete_finds_no_inventory_at_idx42() {
     assert_eq!(*ecs.borrow().get::<&RuntimeInventory>(e).expect("EquipmentLink's record"), RuntimeInventory::default());
     let listeners: Vec<u8> = n.unported.iter().map(|&(_, _, i)| i).collect();
     assert_eq!(listeners, [29, 48, 49, 85, 89]);
+    // idx42's table install (0x667DF7..): the on-foot hero's current record is Upright / Idle, whose +0x1D and +0x1E
+    // (the on-foot mapper's reads, 0x0069CBAA / 0x0069C245) are 1 (gate G32).
+    let h = mercs2_formats::hash::pandemic_hash_m2;
+    let ecs = ecs.borrow();
+    let records = ecs.get::<&mercs2_player::state_table::HsmRecords>(e).expect("idx42's HumanStateMachine records");
+    let t = records.table.as_deref().expect("the hero's HumanStateTable");
+    let at = records.current.expect("the hero's current records");
+    assert_eq!((t.stances[at.stance].name, records.current_action().map(|a| a.name)), (h("Upright"), Some(h("Idle"))));
+    let idle = records.current_action().unwrap();
+    assert_eq!((idle.byte(0x1D).unwrap(), idle.byte(0x1E).unwrap()), (1, 1));
 }
 
 /// A runtime spawn answers its template's `Equipment` row (`FUN_005857E0` slow path `FUN_00649C00` through
