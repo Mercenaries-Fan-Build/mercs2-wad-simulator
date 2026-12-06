@@ -704,6 +704,14 @@ impl AnimSelector {
         self.lookup.data_rows().filter(|r| r[0] == handle).map(|r| self.lookup_row(r)).collect()
     }
 
+    /// The values the soldier lookup cache's key set (`0x17CF828`) is filled from, in the order `FUN_00740D50` walks
+    /// them: every AnimationLookup data row (table `+0x38`, stride `0xC`, `+0x1C` rows), cells 1–4 (`Gender`,
+    /// `CharacterName`, `PrimaryEquipmentClass`, `PrimaryEquipmentName`: `[[row+4]+4]` .. `+0x10`, `0x740DB7..0x740EE7`),
+    /// each cell equal to [`NONE_SENTINEL`] skipped (`0x740DC0`). Repeats and zeros are kept: the set's insert drops them.
+    pub fn lookup_key_cells(&self) -> Vec<u32> {
+        self.lookup.data_rows().flat_map(|r| r[1..=4].iter().copied()).filter(|&v| v != NONE_SENTINEL).collect()
+    }
+
     /// Every AnimationLookup data row, all handles and characters, in table order.
     pub fn all_lookup_rows(&self) -> Vec<LookupRow> {
         self.lookup.data_rows().map(|r| self.lookup_row(r)).collect()
