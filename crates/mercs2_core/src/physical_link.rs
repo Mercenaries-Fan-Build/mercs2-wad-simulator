@@ -314,6 +314,37 @@ impl<R: LinkContainerRecord> LinkRelation<R> {
         }
     }
 
+    /// The owner walk the destroy `FUN_006748C0` erases as it goes (`0x674BE6..0x674CA1` on `0xDF9110`): the
+    /// cursor `FUN_006499F0(c, owner, 0, 1)` probes index 1 for `owner` from the home bucket (`from` = `None`); after
+    /// each erase the destroy sets the cursor's step `+0x10` to 0 (`0x674C8E`), so `FUN_00649A80` probes again from
+    /// the bucket it stood on (`from` = that bucket). Answers the row's index-1 bucket and its attached key (`+0x60`).
+    pub fn row_under_from(&self, owner: u32, from: Option<usize>) -> Option<(usize, u32)> {
+        self.owners.probe(owner, from).map(|b| (b, self.attached.keys[self.owners.slots[b] as usize]))
+    }
+
+    /// `FUN_00648DE0(index 1, dense)` + `FUN_00649530` on the row at index-1 bucket `b` (the destroy's erase,
+    /// `0x674C7E` / `0x674C84`): answers the erased row's (owner, attached key).
+    pub fn erase_row(&mut self, b: usize) -> Result<(u32, u32), String> {
+        let dense = *self.owners.slots.get(b).filter(|&&d| d != EMPTY).ok_or_else(|| format!("0x00649530: bucket {b} holds no row"))? as usize;
+        let at = self.owners.bucket_of(dense)?;
+        let row = (self.owners.keys[dense], self.attached.keys[dense]);
+        self.erase(at)?;
+        Ok(row)
+    }
+
+    /// One round of `FUN_00677310(c, key)` (`jmp [0x245DEC8]` = `0x004E5300` in all five captures): a cursor on
+    /// index 2 (`lea edi,[ebp+0x50]`, `0x4E5310`) for `attached` from its home bucket, its first row erased
+    /// (`0x648DE0` on index 1, `0x649530`), then the cursor opened again (`jmp 0x4E5310`), until none is left
+    /// (`0x4E53A8`). Answers the erased row's owner, `None` when `attached` is under no owner.
+    pub fn erase_first_attached(&mut self, attached: u32) -> Result<Option<u32>, String> {
+        let Some(b2) = self.attached.probe(attached, None) else { return Ok(None) };
+        let dense = self.attached.slots[b2] as usize;
+        let owner = self.owners.keys[dense];
+        let at = self.owners.bucket_of(dense)?;
+        self.erase(at)?;
+        Ok(Some(owner))
+    }
+
     /// The attached keys under `owner` in the exe cursor's order, as `Object.GetAttachedObjects`
     /// (`0x005D1520`) pushes them. The cursor's sub-key dedupe never skips here: insert keeps
     /// (owner, sub-key) unique.
@@ -492,6 +523,51 @@ mod tests {
         assert!(l.remove(10, 500).unwrap());
         assert_eq!((l.owner_of(500), l.record_of(500).map(|r| r.hardpoint)), (Some(11), Some(0x22)));
         assert!(l.record_of(600).is_none());
+    }
+
+    /// The destroy's walk-and-erase under one owner: probing again from the bucket it stood on after each erase
+    /// (the cursor step 0, `0x674C8E`) takes every row of the owner, in cluster order, and none of another owner's.
+    /// Negative control: stepping on to the next bucket after an erase (step 1) misses the row the erase moved
+    /// into the bucket it stood on.
+    #[test]
+    fn the_destroy_walk_erases_every_row_under_the_owner() {
+        let walk = |step: usize| {
+            let mut l = RuntimePhysicalLinks::new();
+            l.insert(1, 1, 1, rec(1));
+            let ks = colliding_keys(&l, 3);
+            l.insert(ks[1], 100, 100, rec(100));
+            l.insert(ks[2], 200, 200, rec(200));
+            l.insert(ks[1], 101, 101, rec(101));
+            l.insert(ks[1], 102, 102, rec(102));
+            let mut seen = Vec::new();
+            let mut at = None;
+            while let Some((b, a)) = l.row_under_from(ks[1], at) {
+                seen.push(a);
+                assert_eq!(l.erase_row(b).unwrap(), (ks[1], a));
+                at = Some(if step == 0 { b } else { l.owners.next(b) });
+            }
+            (seen, l.attached_under(ks[1]), l.attached_under(ks[2]))
+        };
+        let (seen, left, other) = walk(0);
+        assert_eq!((seen, left, other), (vec![100, 101, 102], vec![], vec![200]));
+        let (seen, left, _) = walk(1);
+        assert_ne!(left, Vec::<u32>::new(), "step 1 leaves a row: {seen:?}");
+    }
+
+    /// `FUN_00677310`'s rounds take every row whose attached key is the key, under any owner, and no row the key
+    /// owns.
+    #[test]
+    fn erasing_by_attached_key_leaves_the_keys_own_rows() {
+        let mut l = RuntimePhysicalLinks::new();
+        l.insert(10, 500, 7, LinkRecord::attached_at(0x11, 500));
+        l.insert(11, 500, 8, LinkRecord::attached_at(0x22, 500));
+        l.insert(500, 600, 600, rec(600));
+        assert_eq!(l.erase_first_attached(500).unwrap(), Some(10));
+        assert_eq!(l.erase_first_attached(500).unwrap(), Some(11));
+        assert_eq!(l.erase_first_attached(500).unwrap(), None);
+        assert_eq!((l.len(), l.attached_under(500)), (1, vec![600]));
+        assert_eq!(l.erase_first_attached(600).unwrap(), Some(500));
+        assert!(l.is_empty() && l.erase_first_attached(600).unwrap().is_none());
     }
 
     #[test]
