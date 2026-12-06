@@ -750,3 +750,42 @@ fn soldier_init_clears_the_aim_bit_0x20() {
     kept.rt |= 0x20;
     assert_ne!(u32::from(kept.rt), rth[1] & 0xFFFF);
 }
+
+/// The key set `0x17CF828` built from the shipped AnimationLookup by `0x740D50`'s walk ([`LookupCache::of_lookup`]) equals the
+/// mid-mission capture's, slot for slot (the gate's `set` rows: the 33 values and where the probe put them; every other slot
+/// empty). Negative control: the rows walked last to first put the values in other slots.
+///
+/// Game-gated, built by the `retail` feature: reads the `vz.wad` named by the repo-root `.mercs2-local.toml` and fails if it
+/// is absent (run with `cargo xtask retail-test`).
+#[cfg(feature = "retail")]
+#[test]
+fn the_key_set_from_the_shipped_lookup_equals_the_capture() {
+    use mercs2_anim::soldier::KEY_SET_SLOTS;
+    use mercs2_formats::anim_select::{AnimSelector, ANIMLOOKUP};
+    use mercs2_formats::ffcs::load_ffcs_archive;
+    use mercs2_formats::sges::decompress_block;
+
+    let path = mercs2_formats::game_paths::local_config_vz_wad(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{e}"));
+    let mut f = std::fs::File::open(&path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let size = f.metadata().unwrap().len();
+    let arch = load_ffcs_archive(&mut f, size).expect("ffcs archive");
+    let rows: Vec<_> = arch.aset.iter().filter(|a| a.asset_hash == ANIMLOOKUP).collect();
+    assert_eq!(rows.len(), 1, "one ASET row for the AnimationLookup in {}", path.display());
+    assert!(rows[0].is_single_block());
+    let dec = decompress_block(&mut f, &arch.indx, rows[0].block_index()).unwrap_or_else(|e| panic!("{e}"));
+    let selector = AnimSelector::from_resident_block(&dec).unwrap().expect("the block carries the AnimationLookup");
+
+    let g = Gate::load(TABLE);
+    let mut captured = [0u32; KEY_SET_SLOTS];
+    for r in g.rows.iter().filter(|r| r[0] == "set") {
+        captured[r[3].parse::<usize>().unwrap()] = hex(&r[4]);
+    }
+    assert_eq!(captured.iter().filter(|&&v| v != 0).count(), 33);
+    let cache = LookupCache::of_lookup(&selector).unwrap();
+    assert_eq!(cache.key_values.len(), 33);
+    assert_eq!(cache.key_set_slots(), captured, "the key set 0x17CF828");
+
+    let mut reversed = selector.lookup_key_cells();
+    reversed.reverse();
+    assert_ne!(LookupCache::new(reversed).unwrap().key_set_slots(), captured, "the walk's order shows in the slots");
+}
