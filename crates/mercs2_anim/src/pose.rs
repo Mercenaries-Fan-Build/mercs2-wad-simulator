@@ -336,6 +336,90 @@ pub fn quat_axis_angle(axis: [f32; 4], angle: f32) -> [f32; 4] {
     [st(ld(axis[0]) * ld(s)), st(ld(axis[1]) * ld(s)), st(ld(axis[2]) * ld(s)), c]
 }
 
+/// `[0xB12A60]` / `[0xB12A58]`: the doubles `∓0.001f` the swing tests the rotated axis's cosine against.
+const SWING_NEAR: f64 = 0.001_000_000_047_497_451_3;
+
+/// `0x88DA90` (`this` = `p`, argument `v`): the shortest rotation taking the direction `v` to `p` applied to `v`, written
+/// over `p`. The rotated vector is `2 * (v (w² - 0.5) + (v·p) p + w (p × v))`, every partial stored as a float; with `c` its
+/// dot with `v`: `c - 1 > -0.001` (not below or equal, `0x88DBC6`) gives the identity; `1 + c < 0.001` gives a turn of π
+/// (`[0xB11F78]`) about the axis [`quat_perpendicular`] picks, unnormalised (`0x88DBFE..0x88DC9C`); otherwise the axis
+/// `v × u` scaled by `1 / sqrt(|v × u|²)` (0 when the square is 0, `0x88DD26`) turned by `acos(c)` (`0x41F110`: `acos` when
+/// `|c| < 1`, else 0 for `c > 0` and π otherwise) through [`quat_axis_angle`].
+pub fn quat_swing(p: [f32; 4], v: [f32; 4]) -> [f32; 4] {
+    let w = ld(p[3]);
+    let t = ld(st(w * w - HALF));
+    let a = [st(ld(v[0]) * t), st(ld(v[1]) * t), st(t * ld(v[2]))];
+    let d = ld(st((ld(v[1]) * ld(p[1]) + ld(v[0]) * ld(p[0])) + ld(v[2]) * ld(p[2])));
+    let a = [st(ld(p[0]) * d + ld(a[0])), st(ld(p[1]) * d + ld(a[1])), st(d * ld(p[2]) + ld(a[2]))];
+    let c = [
+        st(ld(v[2]) * ld(p[1]) - ld(v[1]) * ld(p[2])),
+        st(ld(p[2]) * ld(v[0]) - ld(v[2]) * ld(p[0])),
+        st(ld(v[1]) * ld(p[0]) - ld(p[1]) * ld(v[0])),
+    ];
+    let b = [st(ld(c[0]) * w + ld(a[0])), st(ld(c[1]) * w + ld(a[1])), st(w * ld(c[2]) + ld(a[2]))];
+    let u = [st(ld(b[0]) + ld(b[0])), st(ld(b[1]) + ld(b[1])), st(ld(b[2]) + ld(b[2]))];
+    let cos = ld(st((ld(v[1]) * ld(u[1]) + ld(v[0]) * ld(u[0])) + ld(v[2]) * ld(u[2])));
+    // `fcomp` of c - 1 against -0.001, `test ah, 0x41; jne`: on to the turn when below, equal or unordered
+    if !(cos - 1.0 <= -SWING_NEAR || (cos - 1.0).is_nan()) {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    // `fcomp` of 1 + c against 0.001, `test ah, 5; jp`: the general turn unless strictly below (unordered included)
+    if 1.0 + cos < SWING_NEAR {
+        let (ax, ay, az) = (v[0].abs(), v[1].abs(), v[2].abs());
+        let (min, i, j) = if ax > ay { (ay, 1usize, 0usize) } else { (ax, 0usize, 1usize) };
+        let k = if min > az { i } else { 2usize };
+        let mut axis = [0.0f32; 4];
+        axis[j] = v[k];
+        axis[k] = -v[j];
+        return quat_axis_angle(axis, std::f32::consts::PI);
+    }
+    let theta = if cos.abs() < 1.0 {
+        st(cos.acos())
+    } else if cos > 0.0 {
+        0.0
+    } else {
+        f32::from_bits(0x4049_0FDB)
+    };
+    let e = [
+        st(ld(v[1]) * ld(u[2]) - ld(v[2]) * ld(u[1])),
+        st(ld(v[2]) * ld(u[0]) - ld(v[0]) * ld(u[2])),
+        st(ld(u[1]) * ld(v[0]) - ld(u[0]) * ld(v[1])),
+    ];
+    let (e0, e1, e2) = (ld(e[0]), ld(e[1]), ld(e[2]));
+    let n = st((e1 * e1 + e0 * e0) + e2 * e2);
+    let inv = if n == 0.0 { 0.0 } else { st(1.0 / ld(st(ld(n).sqrt()))) };
+    let s = ld(inv);
+    quat_axis_angle([st(s * e0), st(s * e1), st(s * e2), st(s * 0.0)], theta)
+}
+
+/// `0x41F090`: the rotation angle of a quaternion, `2 acos(|w|)` with `|w|` stored as a float and the CRT's double
+/// `acos` (`__libm_sse2_acos`, `cvtsd2ss`); 0 when `|w| ≥ 1` (`0x41F0C7`: the `> 0` branch keeps the zeroed `xmm0`).
+pub fn quat_angle(q: [f32; 4]) -> f32 {
+    let a = q[3].abs();
+    // `fcomip` of |a| against 1.0, `jb`: below, or unordered
+    if a < 1.0 || a.is_nan() {
+        let r = f64::from(a).acos() as f32;
+        r + r
+    } else {
+        0.0
+    }
+}
+
+/// `0x88DDA0(q, axis, out quaternion, out angle)`: the signed angle of `q`'s twist about `axis`. The swing of `axis` by
+/// `q` ([`quat_swing`]) is undone, `r = conj(swing) * q` (`0x423F80`), and the angle is [`quat_angle`] of `r`, negated when
+/// `(axis · r.xyz) * r.w < 0` (the dot stored as a float; `fcomp` against 0.0, `test ah, 5; jp`).
+pub fn quat_twist_angle(q: [f32; 4], axis: [f32; 4]) -> f32 {
+    let s = quat_swing(q, axis);
+    let r = quat_set_mul([-s[0], -s[1], -s[2], s[3]], q);
+    let angle = quat_angle(r);
+    let dot = st((ld(axis[1]) * ld(r[1]) + ld(axis[0]) * ld(r[0])) + ld(axis[2]) * ld(r[2]));
+    if ld(dot) * ld(r[3]) < 0.0 {
+        -angle
+    } else {
+        angle
+    }
+}
+
 /// The rotation matrix `D3DXMatrixRotationQuaternion(D3DXQuaternionNormalize(q))` as the exe builds it before
 /// `D3DXVec3TransformNormal` (the imports `0x96BC7C`, `0x96BC82`, `0x96BC76`).
 fn d3dx_rotation(q: [f32; 4]) -> [f32; 16] {
