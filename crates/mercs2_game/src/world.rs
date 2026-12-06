@@ -3651,7 +3651,8 @@ impl Mercs2Game {
             let rng = host.game_rng();
             let mut rng = rng.borrow_mut();
             let mut reads = ControllerReads { stream, guids: &self.guids, host: &host };
-            mercs2_engine::spawn::update_human_controllers(&world.borrow(), dt, &mut rng, &mut reads).unwrap_or_else(|e| panic!("[anim] {e}"))
+            mercs2_engine::spawn::update_human_controllers(&world.borrow(), &mut self.runtime.havok_game.transition_queue, dt, &mut rng, &mut reads)
+                .unwrap_or_else(|e| panic!("[anim] {e}"))
         };
         for p in &passes {
             for &stance in &p.dispatched {
