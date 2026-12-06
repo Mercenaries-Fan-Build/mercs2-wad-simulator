@@ -3245,7 +3245,11 @@ impl StreamingWorld {
         for key in keys {
             let Some(e) = self.guids.borrow().entity_of(key) else { continue };
             let Ok(model) = world.get::<&mercs2_core::ModelRef>(e).map(|m| m.model) else { continue };
-            if scene.has_model_lod(self.scope, model) && scene.entity_fade_copy(self.scope, e).is_none() {
+            // Retail gives the range in the ModelName complete (`0x669854`), the call that makes the key's
+            // RuntimeSceneObject record: an adopted key whose complete has not run yet (no record) waits for it,
+            // even when another entity of its model has brought the LOD fields already.
+            let completed = self.guids.borrow().runtime_scene(key).is_some();
+            if completed && scene.has_model_lod(self.scope, model) && scene.entity_fade_copy(self.scope, e).is_none() {
                 self.gate_fade(scene, key, e, model)?;
             }
         }
@@ -3530,26 +3534,31 @@ impl StreamingWorld {
         let inventory = mercs2_formats::placement::light_inventory(&c);
         self.layer_lights.insert(layer, (placed_lights_to_gpu(&inventory), placed_spot_lights_to_gpu(&inventory)));
         self.lights_dirty = true;
+        let own_links = mercs2_formats::physical_link::placed_physical_links(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
 
+        {
+            let gm = &mut *self.guids.borrow_mut();
+            let dynamic = gm.layer(layer).is_some_and(|r| r.dynamic);
+            for &k in &keys {
+                let o = *self.catalog.get(k).expect("add_block returned a catalogued key");
+                if !self.grid.contains(k) {
+                    self.grid.insert(&o.registration(), false);
+                }
+                let state = gm.state(k).unwrap_or(0);
+                gm.set_scene(k, mercs2_core::SceneRow { pos: o.pos, quat: o.quat, template: o.parent, state });
+                if dynamic {
+                    gm.set_runtime_layer(k, layer);
+                }
+            }
+            for (k, raw) in names {
+                gm.register_name(pandemic_hash_m2(&raw), k);
+            }
+            for p in pads {
+                gm.set_landing_zone(p.key, p.zone, p.slot);
+            }
+        }
+        self.instance_placed_links(&keys, &own_links)?;
         let gm = &mut *self.guids.borrow_mut();
-        let dynamic = gm.layer(layer).is_some_and(|r| r.dynamic);
-        for &k in &keys {
-            let o = *self.catalog.get(k).expect("add_block returned a catalogued key");
-            if !self.grid.contains(k) {
-                self.grid.insert(&o.registration(), false);
-            }
-            let state = gm.state(k).unwrap_or(0);
-            gm.set_scene(k, mercs2_core::SceneRow { pos: o.pos, quat: o.quat, template: o.parent, state });
-            if dynamic {
-                gm.set_runtime_layer(k, layer);
-            }
-        }
-        for (k, raw) in names {
-            gm.register_name(pandemic_hash_m2(&raw), k);
-        }
-        for p in pads {
-            gm.set_landing_zone(p.key, p.zone, p.slot);
-        }
         let rec = gm.layer_mut(layer);
         rec.status = 2;
         rec.reloading = false;
@@ -3969,8 +3978,7 @@ impl StreamingWorld {
             self.guids.borrow_mut().remove(key);
             return Ok(None);
         }
-        self.spawn_links(key, template, pos, quat)?;
-        self.spawn_entrances(key, template, pos, quat)?;
+        self.link_loops(key, template, &[], pos, quat, template)?;
         self.bind_equipment(key, template)?;
         if mask == 0 {
             return Ok(Some(key));
@@ -4158,29 +4166,105 @@ impl StreamingWorld {
         Ok(())
     }
 
-    /// `FUN_00673070`'s PhysicalLink loop (`0x6731B4..0x6733A3`) for the new key `owner` of `template`: the
-    /// cursor `FUN_006499F0(&0xDF6D88, 1, 1)` walks the key's own rows, then its SceneObject template's
-    /// (`0x649AF5..0x649B20`; a template key, negative, does not hop again), skipping a sub-key it has seen
-    /// (`0x649B3E..0x649B67`). A runtime key has no rows of its own (INFERRED: only the COMP loaders fill
-    /// the container), so the walk is the template's rows ([`crate::worldutil::TemplateRecords::physical_links`]). Per row:
+    /// The level load's link instancing for the placed keys of one layer container (`FUN_00654940`
+    /// `0x655580..0x655961`), in the container's key order: a key whose SceneObject row names a template (`+0x14`,
+    /// `0x655705`) goes through `FUN_00673070(key, template, &xf, 0)` (`0x655789`) with `xf` its row's transform
+    /// (`0x434F80`); a key without one takes the default-HibernationControl arm (`0x655793..0x655943`, the port's grid
+    /// insert in [`Self::load_layer`]). On its existing-row path (`0x67309E..0x6730C1`) `FUN_00673070` sets the row's
+    /// `+0x14` to the template (the port's row holds it already) and `+0x1A` bit 2 from `arg4` (0: no change; the port's
+    /// row holds no `+0x1A`), then its link gate passes: `[0xCFC157]` is 1 here (the image's byte and both captures';
+    /// its writers are the template spawn `0x49B20F` and the spawn worker `0x674778`, which clear it just before their
+    /// own call, and `0x673186`, which sets it again inside that call), so the loops run ([`Self::link_loops`]) with the
+    /// key's own PhysicalLink rows first (`own`, the container's records) and the serial's start 0: the stack word
+    /// `[esp+0x50]` this path never writes (retail defect catalog 64, the captures holding a code address there).
+    /// A key without a SceneObject row is retail's read through a null row (`0x655703` → `0x655705`): an error.
+    /// After the walk the link-tree table is flushed (`0x655969` → `0x4FD080`, [`Self::link_flush`]), so the roots
+    /// the new rows posted never wait for the frame's pass: one layer posts at most a few hundred roots, the whole
+    /// `layers_static` block more than the table holds.
+    fn instance_placed_links(&mut self, keys: &[u32], own: &std::collections::HashMap<u32, Vec<mercs2_formats::physical_link::PhysicalLink>>) -> Result<(), String> {
+        for &k in keys {
+            let row = self.guids.borrow().scene(k).copied().ok_or_else(|| format!("0x00655705: placed key 0x{k:08X} has no SceneObject row (retail reads through a null row)"))?;
+            if row.template == 0 {
+                continue;
+            }
+            let own_rows = own.get(&k).map(Vec::as_slice).unwrap_or(&[]);
+            self.link_loops(k, row.template, own_rows, row.pos, row.quat, 0)?;
+        }
+        self.link_flush()
+    }
+
+    /// `FUN_00673070`'s loops past its link gate (`0x6731B4..0x674592`) for `owner` of `template` at the transform
+    /// `pos` / `quat`, in its order: PhysicalLink ([`Self::spawn_links`], `own` its own rows and `serial` its serial's
+    /// start), ConstraintLink (`0x6733D6..0x673753`, no rows: no worldentity class `ConstraintLink`), EntranceLink
+    /// ([`Self::spawn_entrances`]), RiderLink (`0x673B3D..0x673DC7`, [`Self::report_rider_links`]). The
+    /// EquipmentLink loop (`0xDF7A08` → `0xDF9510` + RPL, `0x673DF7..0x674146`) and the SeatLink loop (`0xDF8188`,
+    /// `0x674173..0x67458A`) that follow are not ported (the vehicles stream's next part, with the RiderLink and
+    /// SeatLink relations).
+    fn link_loops(&mut self, owner: u32, template: u32, own: &[mercs2_formats::physical_link::PhysicalLink], pos: [f32; 3], quat: [f32; 4], serial: u32) -> Result<(), String> {
+        self.spawn_links(owner, template, own, pos, quat, serial)?;
+        self.spawn_entrances(owner, template, pos, quat)?;
+        self.report_rider_links(owner, template);
+        Ok(())
+    }
+
+    /// `FUN_00673070`'s RiderLink loop (`0x673B3D..0x673DC7`): the cursor `0x6499F0(&0xDF8408, template, 1, 1)` walks
+    /// the template's RiderLink rows (keyed by `arg2`, the template, at `0x673B45`); for each whose attached key is
+    /// negative it takes the next key (`[mgr+0x10]++`, `0x673BD8`), spawns the rider `FUN_00673070(new, rider, &xf,
+    /// 0)` (`0x673BE6`), clears the new row's `+0x1B` bits 6/7, calls `0x6745A0` and inserts the RiderLink row
+    /// `0x649180(&0xDF8408, owner, new, new, record)` (`0x673DB3`; sub-key 0 when the container has no second key).
+    /// NOT PORTED (main's ruling, 2026-12-06: the RiderLink / SeatLink relations are the next part): one report line
+    /// per row it would spawn, and no key is taken.
+    fn report_rider_links(&self, owner: u32, template: u32) {
+        for &rider in self.templates.rider_links.get(&template).map(Vec::as_slice).unwrap_or(&[]) {
+            if (rider as i32) < 0 {
+                eprintln!(
+                    "[spawn] LOG: 0x673BE6 the RiderLink loop (vehicles stream, not ported) would spawn rider 0x{rider:08X} for 0x{owner:08X} of 0x{template:08X}"
+                );
+            }
+        }
+    }
+
+    /// `FUN_00673070`'s PhysicalLink loop (`0x6731B4..0x6733A3`) for `owner` of `template`: the cursor
+    /// `FUN_006499F0(&0xDF6D88, owner, 1, 1)` walks the key's own rows (`own`, a placed key's records in its layer
+    /// container; a runtime key has none, INFERRED: only the COMP loaders fill the container), then its SceneObject
+    /// template's (`0x649AF5..0x649B20`: a key that is not positive does not hop) ([`crate::worldutil::TemplateRecords::physical_links`]),
+    /// skipping a sub-key (`NAME`) it has seen (`0x649B29..0x649B67`). The container keeps one own row per `NAME` (a
+    /// later record rewrites the row's record and keeps its child, as [`mercs2_formats::physical_link::template_physical_links`]).
+    /// Per row:
     /// - a child template (negative) is spawned by `FUN_00674660` at the owner's transform (`0x6731FF`,
     ///   [`Self::spawn_link_child`]); a non-negative child is taken as it is;
     /// - the record copies the row (`+0` HardPoint, `+4` NAME, `+8` position, `+0x18` quaternion) with
     ///   `+0x14` = `max_u(serial, row +0x14) + 1`, the serial running on from the previous row's and starting
-    ///   at the SceneObject row's template on this new-row path (`0x67311A`, `0x67327F..0x67328B`);
+    ///   at `serial`: the SceneObject row's template on the new-row path (`0x67311A`, `0x67327F..0x67328B`), 0 on the
+    ///   level load's existing-row path (catalog 64, [`Self::instance_placed_links`]);
     /// - `FUN_00649180(&0xDF9110, owner, child, NAME, &record)` (`0x67338E`) with its listeners
     ///   ([`Self::physical_link_insert`]).
     ///
     /// Gated from the bytes (notes `weapons_damage/gates/run_physical_link_loop.py new`: the new-game Carbine
-    /// template's child is key + 1, record `00000000 C26AD8AB 0 0 0 80007213 0 0 0 3F800000`). The existing-row
-    /// path (`0x67309E`, the level load's) reads the serial's start from stack never written (catalog 64); no
-    /// port caller takes it.
-    fn spawn_links(&mut self, owner: u32, template: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
-        let Some(rows) = self.templates.physical_links.get(&template).cloned() else { return Ok(()) };
+    /// template's child is key + 1, record `00000000 C26AD8AB 0 0 0 80007213 0 0 0 3F800000`) and on the captures'
+    /// placed vehicles (`a_placed_vehicle_links_as_the_level_load_does`).
+    fn spawn_links(&mut self, owner: u32, template: u32, own: &[mercs2_formats::physical_link::PhysicalLink], pos: [f32; 3], quat: [f32; 4], mut serial: u32) -> Result<(), String> {
+        let mut rows: Vec<mercs2_formats::physical_link::PhysicalLink> = Vec::new();
+        for r in own {
+            match rows.iter_mut().find(|o| o.name == r.name) {
+                Some(o) => *o = mercs2_formats::physical_link::PhysicalLink { child: o.child, ..*r },
+                None => rows.push(*r),
+            }
+        }
+        let seen = rows.len();
+        if (owner as i32) > 0 {
+            for r in self.templates.physical_links.get(&template).map(Vec::as_slice).unwrap_or(&[]) {
+                if !rows[..seen].iter().any(|o| o.name == r.name) {
+                    rows.push(*r);
+                }
+            }
+        }
+        if rows.is_empty() {
+            return Ok(());
+        }
         if self.links.is_none() {
             return Err(format!("spawn 0x{owner:08X} of 0x{template:08X}: its PhysicalLink rows need the RuntimePhysicalLink relation attached"));
         }
-        let mut serial = template;
         for row in rows {
             let child = if (row.child as i32) < 0 { self.spawn_link_child(row.child, pos, quat)? } else { row.child };
             serial = serial.max(row.serial).wrapping_add(1);
@@ -4194,7 +4278,9 @@ impl StreamingWorld {
     /// PhysicalLink loop (and its ConstraintLink loop `0x6733D6..0x673753` on `0xDF8C10`, which no shipped template
     /// reaches: no worldentity class `ConstraintLink`, container count 0 in both captures). The cursor
     /// `FUN_006499F0(&0xDF8208, 1, 1)` walks the template's rows ([`crate::worldutil::TemplateRecords::entrance_links`],
-    /// as [`Self::spawn_links`] walks PhysicalLink's). Per row:
+    /// as [`Self::spawn_links`] walks PhysicalLink's); a key's own rows would come first, and there are none: every
+    /// row of `0xDF8208` in both captures is a template's (3718 of 3718, `handoff/parity/ws-vehicles35/pool_EL_*.txt`),
+    /// so a placed key at the level load ([`Self::instance_placed_links`]) walks its template's too. Per row:
     /// - a child template that is not negative skips the row (`jge 0x673AF9` at `0x673817`; 15 shipped rows name 0);
     /// - the next key (`[mgr+0x10]++`, `0x67384C`..`0x673854`) is spawned from the child template at the owner's
     ///   transform, `FUN_00673070(key, child, &xf, 0)` (`0x67385D`; [`Self::spawn_link_child`], which takes the key
@@ -4323,10 +4409,26 @@ impl StreamingWorld {
     ///   place, no listener and no re-cell, as `0x4FCA4F`..`0x4FCAA4`), the record's position, rotation and
     ///   counter, and the child entity's `Transform`.
     pub fn link_pass(&mut self, world: &mut mercs2_core::World) -> Result<(), String> {
+        self.link_solve(Some(world), false)
+    }
+
+    /// The level load's flush of the link-tree table ([`crate::link_tree::LinkTree::flush`], `0x4FD080` at
+    /// `0x655969`), after a container's link instancing ([`Self::instance_placed_links`]): the roots without a
+    /// RuntimePhysicalLink owner solved as the pass solves them, the table emptied. A child bound to an entity (whose
+    /// `Transform` the port draws it at) is moved in the ECS world attached to the streaming world; with none
+    /// attached, or that world borrowed by the caller, such a child is an error.
+    fn link_flush(&mut self) -> Result<(), String> {
+        let ecs = self.world.clone();
+        let mut guard = ecs.as_ref().and_then(|w| w.try_borrow_mut().ok());
+        self.link_solve(guard.as_deref_mut(), true)
+    }
+
+    /// The pass ([`Self::link_pass`]) or the level load's flush ([`Self::link_flush`]).
+    fn link_solve(&mut self, world: Option<&mut mercs2_core::World>, flush: bool) -> Result<(), String> {
         struct LinkSolve<'a> {
             sw: &'a mut StreamingWorld,
             links: &'a mercs2_core::RuntimePhysicalLinks,
-            world: &'a mut mercs2_core::World,
+            world: Option<&'a mut mercs2_core::World>,
         }
         impl crate::link_tree::LinkHost for LinkSolve<'_> {
             fn children(&self, root: u32, cap: usize) -> Result<Vec<(u32, mercs2_core::LinkRecord)>, String> {
@@ -4363,7 +4465,11 @@ impl StreamingWorld {
                     r.stamp = r.stamp.max(frame.counter).wrapping_add(1);
                 }
                 if let Some(e) = guids.entity_of(child) {
-                    if let Ok(mut t) = self.world.get::<&mut mercs2_core::Transform>(e) {
+                    let world = self
+                        .world
+                        .as_deref_mut()
+                        .ok_or_else(|| format!("0x004FD080: the level load's flush moves link child 0x{child:08X}, bound to an entity, with no World to move it in"))?;
+                    if let Ok(mut t) = world.get::<&mut mercs2_core::Transform>(e) {
                         t.translation = mercs2_core::glam::Vec3::from_array(frame.pos);
                         t.rotation = mercs2_core::glam::Quat::from_array(frame.quat);
                     }
@@ -4380,7 +4486,12 @@ impl StreamingWorld {
         let links = links.try_borrow().map_err(|_| "the link-tree pass: the RuntimePhysicalLink relation is borrowed".to_string())?;
         let mut tree = std::mem::take(&mut self.link_tree);
         let mut host = LinkSolve { sw: self, links: &links, world };
-        let done = tree.pass(&mut host);
+        let done = if flush {
+            let owned = |root: u32| links.owner_of(root).is_some_and(|o| o != 0);
+            tree.flush(&mut host, owned)
+        } else {
+            tree.pass(&mut host)
+        };
         self.link_tree = tree;
         done
     }
@@ -4502,8 +4613,7 @@ impl StreamingWorld {
         let o = self.catalog.add_spawn(key, template, pos, quat, true, false, &self.templates)?;
         self.guids.borrow_mut().set_scene(key, mercs2_core::SceneRow { pos, quat, template, state: 0 });
         self.grid.insert(&o.registration(), false);
-        self.spawn_links(key, template, pos, quat)?;
-        self.spawn_entrances(key, template, pos, quat)?;
+        self.link_loops(key, template, &[], pos, quat, template)?;
         self.bind_equipment(key, template)?;
         Ok(key)
     }
@@ -6815,6 +6925,168 @@ mod stream_collision_tests {
             assert_eq!(sw.entrance_links().attached_under(key).len(), negative);
         }
 
+        /// The placed-link gate's mistakes, each a change to what the captured rows are taken to say.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum PlacedControl {
+            Exact,
+            /// The serial starts from the template key (the new-row path), not 0.
+            NewRowSerial,
+            /// The template's PhysicalLink rows come before the key's own.
+            OwnAfterTemplate,
+            /// The entrances are minted before the PhysicalLink children.
+            EntrancesFirst,
+        }
+
+        /// The level load's links (`FUN_00654940` `0x655789` → `FUN_00673070`'s existing-row path) on placed
+        /// vehicles and props against the captures' rows: the new-game boat `0x000B378F` (`gate_data/entrance_links/
+        /// rows.tsv`, layer `0x43DC30EE`) and, from the mid-mission capture (`placed_rows.tsv`), the car `0x00126C0D`
+        /// (layer `0x63A19C9F`), and the `layers_static` keys `0x001284CC` (entrances only), `0x00118963` (its own
+        /// PhysicalLink row to a placed key, then its template's) and `0x000E5FB2` (its own row, then entrances). Each
+        /// is loaded here with its layer. Placed attached keys are compared as they are; runtime ones as offsets from
+        /// the owner's first runtime child. Each captured RuntimePhysicalLink and RuntimeEntranceLink row must be the
+        /// port's row under the same (owner, sub-key), record word for word (serials from the first one: the
+        /// PhysicalLink chain starts from the unwritten `[esp+0x50]` in retail, catalog 64, 0 in the port, so its first
+        /// serial is 1; the entrances' from `[esp+0x84]`, catalog 92, so 2), with its child's SceneObject template the
+        /// captured one, out of the grid; and the port holds no other row under the owner. Negative controls, each
+        /// pinned to the first row it breaks: the new-row serial start, the template's rows first, entrances first.
+        #[test]
+        fn a_placed_vehicle_links_as_the_level_load_does() {
+            use std::{cell::RefCell, rc::Rc};
+            struct Row {
+                capture: String,
+                rel: bool,
+                owner: u32,
+                attached: u32,
+                sub: u32,
+                words: Vec<u32>,
+                template: u32,
+            }
+            let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+            let parse = |t: &str| -> Vec<Row> {
+                t.lines()
+                    .filter(|l| !l.starts_with('#'))
+                    .map(|l| {
+                        let c: Vec<&str> = l.split('\t').collect();
+                        assert_eq!(c.len(), 7, "{l}");
+                        Row { capture: c[0].to_string(), rel: c[1] == "REL", owner: hex(c[2]), attached: hex(c[3]), sub: hex(c[4]), words: c[5].split(' ').map(hex).collect(), template: hex(c[6]) }
+                    })
+                    .collect()
+            };
+            let mut rows: Vec<Row> = parse(include_str!("../gate_data/entrance_links/rows.tsv")).into_iter().filter(|r| r.capture == "NG").collect();
+            rows.extend(parse(include_str!("../gate_data/entrance_links/placed_rows.tsv")));
+            assert_eq!(rows.len(), 19 + 18);
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            let static_layer = *sw.static_block_layers.first().expect("a layers_static layer");
+            for layer in [static_layer, 0x43DC_30EE, 0x63A1_9C9F] {
+                guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, layer, false);
+                sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(guids.borrow().layer(layer).map(|r| r.status), Some(2), "layer 0x{layer:08X} loaded");
+                // The flush `0x4FD080` left the table as every capture holds it: count 0 (`[0x1175D58]`).
+                assert!(sw.link_tree.posted().is_empty(), "layer 0x{layer:08X}: the level load left posted roots");
+                if layer == static_layer {
+                    // Control: the block's link roots are more than the table holds, so without the flush between
+                    // layers the load would stop at `0x4FC2ED` (retail defect catalog 66).
+                    let l = links.borrow();
+                    let roots: std::collections::BTreeSet<u32> = sw
+                        .static_block_layers
+                        .iter()
+                        .flat_map(|&s| guids.borrow().layer(s).map(|r| r.keys.clone()).unwrap_or_default())
+                        .filter(|&k| !l.attached_under(k).is_empty() && l.owner_of(k).is_none())
+                        .collect();
+                    assert!(roots.len() > crate::link_tree::TABLE_ROOTS, "{} roots", roots.len());
+                }
+            }
+            let owners: Vec<u32> = rows.iter().fold(Vec::new(), |mut v, r| {
+                if !v.contains(&r.owner) {
+                    v.push(r.owner);
+                }
+                v
+            });
+            for &o in &owners {
+                let mine: Vec<&Row> = rows.iter().filter(|r| r.owner == o).collect();
+                assert_eq!(links.borrow().attached_under(o).len(), mine.iter().filter(|r| !r.rel).count(), "0x{o:08X}: no other RuntimePhysicalLink row");
+                assert_eq!(sw.entrance_links().attached_under(o).len(), mine.iter().filter(|r| r.rel).count(), "0x{o:08X}: no other RuntimeEntranceLink row");
+            }
+            let runtime = |k: u32| k >= 0x4000_0000;
+            let check = |control: PlacedControl| -> Option<usize> {
+                for &o in &owners {
+                    let template = guids.borrow().scene(o).map(|s| s.template).expect("the owner's row");
+                    let mine: Vec<(usize, &Row)> = rows.iter().enumerate().filter(|(_, r)| r.owner == o).collect();
+                    let entrances: Vec<u32> = mine.iter().filter(|(_, r)| r.rel).map(|(_, r)| r.attached).collect();
+                    let mut cap_rt: Vec<u32> = mine.iter().filter(|(_, r)| !r.rel && runtime(r.attached)).map(|(_, r)| r.attached).collect();
+                    cap_rt.sort_unstable();
+                    let port_first = links.borrow().attached_under(o).into_iter().filter(|&k| runtime(k)).min();
+                    let pl_runtime = cap_rt.iter().filter(|a| !entrances.contains(a)).count() as u32;
+                    let to_port = |a: u32| -> u32 {
+                        if !runtime(a) {
+                            return a;
+                        }
+                        let first = port_first.expect("a runtime child in the port");
+                        let i = a - cap_rt[0];
+                        match (control, entrances.contains(&a)) {
+                            (PlacedControl::EntrancesFirst, true) => first + (i - pl_runtime),
+                            (PlacedControl::EntrancesFirst, false) => first + entrances.len() as u32 + i,
+                            _ => first + i,
+                        }
+                    };
+                    // The PhysicalLink rows in the captured serial order, and in the control's.
+                    let mut pl: Vec<&Row> = mine.iter().filter(|(_, r)| !r.rel && !entrances.contains(&r.attached)).map(|(_, r)| *r).collect();
+                    pl.sort_by_key(|r| r.words[5]);
+                    let mut pl_order: Vec<u32> = pl.iter().map(|r| r.attached).collect();
+                    if control == PlacedControl::OwnAfterTemplate {
+                        pl_order.sort_by_key(|&a| !runtime(a));
+                    }
+                    let first_entrance_serial = mine.iter().filter(|(_, r)| !r.rel && entrances.contains(&r.attached)).map(|(_, r)| r.words[5]).min();
+                    for (index, r) in &mine {
+                        let child = to_port(r.attached);
+                        let sub = if r.sub == r.attached { child } else { r.sub };
+                        let mut want: Vec<u32> = r.words.iter().map(|&w| if w == r.attached { child } else { w }).collect();
+                        let got: Option<Vec<u32>> = if r.rel {
+                            let owner = sw.entrance_links().owner_of(child);
+                            sw.entrance_links().record(o, sub).filter(|_| owner == Some(o)).map(|e| vec![e.hardpoint, e.name])
+                        } else {
+                            let l = links.borrow();
+                            l.record(o, sub).filter(|_| l.owner_of(child) == Some(o)).map(|e| {
+                                let p = e.position.map(f32::to_bits);
+                                let q = e.rotation.map(f32::to_bits);
+                                vec![e.hardpoint, e.child, p[0], p[1], p[2], e.serial, q[0], q[1], q[2], q[3]]
+                            })
+                        };
+                        if !r.rel {
+                            if entrances.contains(&r.attached) {
+                                want[5] = r.words[5] - first_entrance_serial.expect("an entrance row") + 2;
+                            } else {
+                                let rank = pl_order.iter().position(|&a| a == r.attached).expect("a PhysicalLink row") as u32;
+                                let start = if control == PlacedControl::NewRowSerial { template } else { 0 };
+                                want[5] = start.wrapping_add(1).wrapping_add(rank);
+                            }
+                        }
+                        let t = guids.borrow().scene(child).map(|s| s.template);
+                        if got.as_ref() != Some(&want) || t != Some(r.template) || sw.in_grid(child) {
+                            return Some(*index);
+                        }
+                    }
+                }
+                None
+            };
+            assert_eq!(check(PlacedControl::Exact), None, "every captured row");
+            assert_eq!(check(PlacedControl::NewRowSerial), Some(0));
+            assert_eq!(check(PlacedControl::OwnAfterTemplate), Some(30));
+            assert_eq!(check(PlacedControl::EntrancesFirst), Some(0));
+            // The RiderLink loop's input (reported, not ported): the templates' rows as both captures hold them in
+            // `0xDF8408`, 38 template-owned, 36 naming a rider template (`handoff/parity/ws-vehicles35/rl_census.txt`).
+            let riders: Vec<u32> = sw.templates.rider_links.values().flatten().copied().collect();
+            assert_eq!((riders.len(), riders.iter().filter(|&&r| (r as i32) < 0).count()), (38, 36));
+        }
+
         /// The destroy `FUN_006748C0` on a spawned car (`0x800063D8`: one PhysicalLink child, five entrances), hung
         /// under a Carbine as `Object.Attach` would: every RuntimePhysicalLink and RuntimeEntranceLink row naming the
         /// car, its child or an entrance goes, the PhysicalLink child is destroyed with it (`0x675276`), the entrances
@@ -7065,6 +7337,7 @@ mod terrain_texture_tests {
             let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
             let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
             let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
 
             let requested = pandemic_hash_m2("vz_amazon_base");
             assert_eq!(requested, 0x0D15_77C0);
@@ -7103,6 +7376,7 @@ mod terrain_texture_tests {
             let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
             let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
             let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
 
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, pandemic_hash_m2("vz_state_staging_oildepot"), false);
             sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
