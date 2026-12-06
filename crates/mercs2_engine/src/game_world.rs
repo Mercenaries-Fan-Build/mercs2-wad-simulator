@@ -2806,20 +2806,28 @@ pub struct StreamingWorld {
     road_table: crate::population::RoadTable,
     /// The active roads `0xDCF030` / `0x175B8A8` the Road activation adds to and its deactivate takes from.
     active_roads: crate::population::ActiveRoads,
-    /// `Net.IsClient` (`[0xDFBD77]`), which the Road deactivate reads. **Stand-in** (inventory row 24): it holds the
-    /// script host's default `Net` state's answer (not a client) until a caller feeds it through
-    /// [`Self::set_net_client`]; nothing does yet, so a `Net.Start` as a client does not reach it.
-    net_client: bool,
+    /// The script host's `Net` state ([`Self::attach_net`]): `[0xDFBD77]` for the Road deactivate and the population.
+    net: Option<std::rc::Rc<std::cell::RefCell<crate::script_host::NetState>>>,
+}
+
+/// Which spawn worker a runtime spawn goes through: `0x6746D0` (`Pg.Spawn`, the simple spawners) or `0x2485F30` (the
+/// ambient creator `0x50AC70`'s `0x674660`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpawnWorker {
+    Unit,
+    Ambient,
 }
 
 /// The road rows, templates, transforms and resident `path` assets the population reads
 /// ([`crate::population::RoadSource`]): a key's own row from the layers, a template's from the worldentity; the
 /// template is the SceneObject row's (`0x6654B0`, 0 for a key without one); the transform is GetTransform
 /// `0x665AF0` (the RuntimeSceneObject record, else the SceneObject row, [`crate::link_tree::LinkFrame::get_transform`]).
+/// The GUID map is borrowed per read, so a spawn may write a row while the population holds this view (the ambient
+/// creator inside the placer, [`AmbientRoads`]).
 pub struct StreamRoads<'a> {
     own: &'a crate::worldutil::RoadRows,
     templates: &'a crate::worldutil::RoadRows,
-    guids: std::cell::Ref<'a, mercs2_core::GuidMap>,
+    guids: &'a std::cell::RefCell<mercs2_core::GuidMap>,
     paths: &'a std::collections::HashMap<u32, crate::population::PathSpline>,
 }
 
@@ -2828,19 +2836,38 @@ impl crate::population::RoadSource for StreamRoads<'_> {
         self.own.get(c, key).or_else(|| self.templates.get(c, key))
     }
     fn template_of(&self, key: u32) -> u32 {
-        self.guids.scene(key).map_or(0, |r| r.template)
+        self.guids.borrow().scene(key).map_or(0, |r| r.template)
     }
     fn transform(&self, key: u32) -> Option<([f32; 3], [f32; 4])> {
-        let row = self.guids.scene(key).map(|r| r.pos).zip(self.guids.scene_rotation(key));
-        crate::link_tree::LinkFrame::get_transform(self.guids.runtime_scene(key), row).map(|f| (f.pos, f.quat))
+        let guids = self.guids.borrow();
+        let row = guids.scene(key).map(|r| r.pos).zip(guids.scene_rotation(key));
+        crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(key), row).map(|f| (f.pos, f.quat))
     }
     fn path(&self, name: u32) -> Option<&crate::population::PathSpline> {
         self.paths.get(&name)
     }
 }
 
+/// The streaming world's roads, moved out for the population's tick ([`StreamingWorld::take_ambient_roads`]).
+pub struct AmbientRoads {
+    own: crate::worldutil::RoadRows,
+    templates: crate::worldutil::RoadRows,
+    paths: std::collections::HashMap<u32, crate::population::PathSpline>,
+    table: crate::population::RoadTable,
+    active: crate::population::ActiveRoads,
+    guids: std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>,
+}
+
+impl AmbientRoads {
+    /// The road table and the active roads with the view the population reads them through.
+    pub fn split(&mut self) -> (&mut crate::population::RoadTable, &mut crate::population::ActiveRoads, StreamRoads<'_>) {
+        let src = StreamRoads { own: &self.own, templates: &self.templates, guids: &self.guids, paths: &self.paths };
+        (&mut self.table, &mut self.active, src)
+    }
+}
+
 /// The regions' view of the `LineRegion` records and the loaded `lineregion` assets.
-struct LineRegionView<'a> {
+pub struct LineRegionView<'a> {
     records: &'a std::collections::HashMap<u32, u32>,
     assets: &'a std::collections::HashMap<u32, mercs2_formats::lineregion::LineShape>,
 }
@@ -2953,7 +2980,7 @@ impl StreamingWorld {
             road_paths: std::collections::HashMap::new(),
             road_table: crate::population::RoadTable::new(),
             active_roads: crate::population::ActiveRoads::default(),
-            net_client: crate::script_host::NetState::default().mode == crate::script_host::NetMode::Client,
+            net: None,
         }
     }
 
@@ -4043,17 +4070,36 @@ impl StreamingWorld {
     ///
     /// An error for a key that is not a worldentity template.
     pub fn spawn_unit(&mut self, template: u32, pos: [f32; 3], quat: [f32; 4], flags: u32) -> Result<Option<u32>, String> {
+        self.spawn_worker(SpawnWorker::Unit, template, pos, quat, flags)
+    }
+
+    /// The ambient creator's spawn worker `0x674660` → `[0x2459CB0]` = `FUN_02485F30(mgr, template, &xf, flags)`
+    /// (`0x50ACA3`, flags 5): [`Self::spawn_unit`]'s course with three differences read from the bytes
+    /// (`0x2485F30..0x2485FBA`): `0x673070` gets `flags & 1` alone (no NetCategoryInfo test); the grid insert computes no
+    /// viewer mask (`[0x1175DD4]` stays 0, which `0x673176` left, so `0x516CA6` skips the mask and the entity goes in
+    /// asleep) and nothing removes it (`0x67316F`: `[0xCFC157]` is 1, the image's value, which only `0x674778` and
+    /// `0x49B20F` clear right before a `0x673070` that sets it again at `0x673186`); no activation (`0x4F8DA0`): the
+    /// hibernation grid wakes it when a viewer comes in range. The key, always kept.
+    pub fn spawn_ambient(&mut self, template: u32, pos: [f32; 3], quat: [f32; 4], flags: u32) -> Result<u32, String> {
+        self.spawn_worker(SpawnWorker::Ambient, template, pos, quat, flags)?
+            .ok_or_else(|| format!("0x2485F30: the spawn of template 0x{template:08X} dropped its key, which this worker never does"))
+    }
+
+    /// The two spawn workers' shared course ([`Self::spawn_unit`], [`Self::spawn_ambient`]).
+    fn spawn_worker(&mut self, worker: SpawnWorker, template: u32, pos: [f32; 3], quat: [f32; 4], flags: u32) -> Result<Option<u32>, String> {
         if !self.templates.keys.contains(&template) {
             return Err(format!("spawn: 0x{template:08X} is not a worldentity template"));
         }
         let key = self.guids.borrow_mut().mint_runtime();
-        let nci = self.templates.net_category.get(&template).copied().unwrap_or(0);
-        let non_static = flags & 1 != 0 || nci & (1 << 9) != 0;
+        let non_static = match worker {
+            SpawnWorker::Unit => flags & 1 != 0 || self.templates.net_category.get(&template).copied().unwrap_or(0) & (1 << 9) != 0,
+            SpawnWorker::Ambient => flags & 1 != 0,
+        };
         let fade_in = flags & 4 != 0;
         let o = self.catalog.add_spawn(key, template, pos, quat, !non_static, fade_in, &self.templates)?;
         self.guids.borrow_mut().set_scene(key, mercs2_core::SceneRow { pos, quat, template, state: 0 });
-        let mask = self.grid.insert(&o.registration(), true) & 0x0F;
-        if mask == 0 && o.hibernation.is_some_and(|h| h.flags) {
+        let mask = self.grid.insert(&o.registration(), worker == SpawnWorker::Unit) & 0x0F;
+        if worker == SpawnWorker::Unit && mask == 0 && o.hibernation.is_some_and(|h| h.flags) {
             self.grid.remove(key);
             self.catalog.remove(&[key]);
             self.guids.borrow_mut().remove(key);
@@ -4061,7 +4107,7 @@ impl StreamingWorld {
         }
         self.link_loops(key, template, &[], pos, quat, template)?;
         self.bind_equipment(key, template)?;
-        if mask == 0 {
+        if worker == SpawnWorker::Ambient || mask == 0 {
             return Ok(Some(key));
         }
         let deferred = flags & 8 != 0;
@@ -5143,18 +5189,88 @@ impl StreamingWorld {
 
     /// The roads as the population reads them ([`StreamRoads`]).
     pub fn roads(&self) -> StreamRoads<'_> {
-        StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: self.guids.borrow(), paths: &self.road_paths }
+        StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: &self.guids, paths: &self.road_paths }
     }
 
     /// The road table and the active roads, with the source they read, for the population's driver and placer.
     pub fn road_state(&mut self) -> (&mut crate::population::RoadTable, &mut crate::population::ActiveRoads, StreamRoads<'_>) {
-        let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: self.guids.borrow(), paths: &self.road_paths };
+        let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: &self.guids, paths: &self.road_paths };
         (&mut self.road_table, &mut self.active_roads, src)
     }
 
-    /// `Net.IsClient` (`[0xDFBD77]`) as the script host's `Net` state answers it, which the Road deactivate reads.
-    pub fn set_net_client(&mut self, client: bool) {
-        self.net_client = client;
+    /// The roads moved out of the streaming world for the population's tick, so the ambient creator can spawn through
+    /// `&mut self` while the driver, the placer and the spawn hold their view ([`AmbientRoads`]); give them back with
+    /// [`Self::restore_ambient_roads`]. Nothing the spawn worker `0x2485F30` runs reads them ([`Self::spawn_ambient`]
+    /// activates nothing; its link loops spawn without the Road listener).
+    pub fn take_ambient_roads(&mut self) -> AmbientRoads {
+        AmbientRoads {
+            own: std::mem::take(&mut self.road_rows),
+            templates: std::mem::take(&mut self.templates.road_rows),
+            paths: std::mem::take(&mut self.road_paths),
+            table: std::mem::replace(&mut self.road_table, crate::population::RoadTable::new()),
+            active: std::mem::take(&mut self.active_roads),
+            guids: self.guids.clone(),
+        }
+    }
+
+    /// Put back what [`Self::take_ambient_roads`] took.
+    pub fn restore_ambient_roads(&mut self, r: AmbientRoads) {
+        self.road_rows = r.own;
+        self.templates.road_rows = r.templates;
+        self.road_paths = r.paths;
+        self.road_table = r.table;
+        self.active_roads = r.active;
+    }
+
+    /// `FUN_004F20D0` (`eax` = vehicle; `[0x245F2BC]` = `FUN_02465370`, read from the bytes `0x2465370..0x2465615`): the
+    /// ambient driver's mode of a vehicle from its `Label` rows (`0x6499F0(0xDF8108, 1, 1)`: own rows, then its
+    /// template's), in order: `0x45847B03` → 6, `0x6EF7DE1B` → 8, `0x800DC82E` → 7, `0x9CDBD62D` → 3 (each at once);
+    /// `0x2B8D1FDF` → 1 when nothing was taken yet, `0xC686AE99` → 5, `0xCE27C791` → 2 unless 5 was taken (the walk goes
+    /// on); the end → what was taken (0 for none). `0x655C39E6` returns the SecuROM helper `0x1A54030`'s answer
+    /// (descriptor `0x2457960`, not read): an error. A placed entity's own `Label` rows are not loaded: its template's
+    /// stand for them (INFERRED, as for the Civ flag).
+    pub fn vehicle_mode(&self, vehicle: u32) -> Result<i32, String> {
+        let template = self.guids.borrow().scene(vehicle).map_or(0, |r| r.template);
+        let mut taken = 0;
+        for &label in self.templates.labels.get(&template).map(Vec::as_slice).unwrap_or(&[]) {
+            match label {
+                0x4584_7B03 => return Ok(6),
+                0x6EF7_DE1B => return Ok(8),
+                0x800D_C82E => return Ok(7),
+                0x9CDB_D62D => return Ok(3),
+                0x655C_39E6 => {
+                    return Err(format!("0x2465558: vehicle 0x{vehicle:08X}'s label 0x655C39E6 returns the SecuROM helper 0x1A54030's answer (descriptor 0x2457960), not read"))
+                }
+                0x2B8D_1FDF if taken == 0 => taken = 1,
+                0xC686_AE99 => taken = 5,
+                0xCE27_C791 if taken != 5 => taken = 2,
+                _ => {}
+            }
+        }
+        Ok(taken)
+    }
+
+    /// The region pool and the `LineRegion` view the junction build `0x4DE3C0` reads (the route fill's `0x4DEC10`).
+    pub fn regions_and_lines(&self) -> (&crate::population::RegionPool, LineRegionView<'_>) {
+        (&self.regions, LineRegionView { records: &self.line_records, assets: &self.line_assets })
+    }
+
+    /// `FUN_004D5FB0` at `point` ([`crate::population::RegionPool::region_at`] on x and z): the region's two list
+    /// references `+0x2C` (vehicles) / `+0x30` (people), `None` without a region.
+    pub fn region_lists_at(&self, point: [f32; 3]) -> Option<[u32; 2]> {
+        let lines = LineRegionView { records: &self.line_records, assets: &self.line_assets };
+        self.regions.region_at(point[0], point[2], &lines).map(|i| self.regions.slots[i].refs)
+    }
+
+    /// Share the script host's `Net` state ([`crate::script_host::GameScriptHost::attach_stream`]).
+    pub fn attach_net(&mut self, net: std::rc::Rc<std::cell::RefCell<crate::script_host::NetState>>) {
+        self.net = Some(net);
+    }
+
+    /// `[0xDFBD77]`: the script host's `Net` state is a client. An error before a script host attached its state.
+    pub fn net_client(&self) -> Result<bool, String> {
+        let net = self.net.as_ref().ok_or("[0xDFBD77]: no script host attached its Net state to the streaming world")?;
+        Ok(net.borrow().mode == crate::script_host::NetMode::Client)
     }
 
     /// The `path` assets `rows`' `Road` rows name (word 0; 0 names none) that are not resident yet, read from the
@@ -5190,7 +5306,7 @@ impl StreamingWorld {
     /// `0x506620` ([`crate::population::RoadTable::activate`]). The `PopulationDynamicRoad` begin `0x66B5F0`
     /// (listener 2, `0x508620`) is not ported: it logs.
     fn road_begin(&mut self, key: u32) -> Result<(), String> {
-        let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: self.guids.borrow(), paths: &self.road_paths };
+        let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: &self.guids, paths: &self.road_paths };
         if crate::population::component_row(&src, crate::population::RoadContainer::PopulationDynamicRoad, key).is_some() && self.unported_listeners.insert(0x0050_8620) {
             println!("[unported] 0x00508620: the PopulationDynamicRoad begin (population stream) of 0x{key:08X} is not ported; the activation goes on");
         }
@@ -5210,12 +5326,18 @@ impl StreamingWorld {
     /// reference count, [`Self::load_road_paths`]). The `PopulationDynamicRoad` deactivate `0x66B600` (`0x5086C0`) is
     /// not ported: it logs.
     fn road_deactivate(&mut self, key: u32) -> Result<(), String> {
-        let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: self.guids.borrow(), paths: &self.road_paths };
+        let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: &self.guids, paths: &self.road_paths };
         if crate::population::component_row(&src, crate::population::RoadContainer::PopulationDynamicRoad, key).is_some() && self.unported_listeners.insert(0x0050_86C0) {
             println!("[unported] 0x005086C0: the PopulationDynamicRoad deactivate (population stream) of 0x{key:08X} is not ported; the deactivation goes on");
         }
+        // `0x67BB40` does nothing for a key with no `Road` row whatever `[0xDFBD77]` holds: the Net state is read only
+        // for a key with one
+        if crate::population::component_row(&src, crate::population::RoadContainer::Road, key).is_none() {
+            return Ok(());
+        }
         let before = self.active_roads.index().len();
-        self.road_table.deactivate(&src, &mut self.active_roads, key, self.net_client).map_err(|e| format!("0x{key:08X}: {e}"))?;
+        let client = self.net_client()?;
+        self.road_table.deactivate(&src, &mut self.active_roads, key, client).map_err(|e| format!("0x{key:08X}: {e}"))?;
         if self.active_roads.index().len() != before {
             println!("[roads] deactivate 0x{key:08X}: active {} (table {})", self.active_roads.list().len(), self.road_table.len());
         }
