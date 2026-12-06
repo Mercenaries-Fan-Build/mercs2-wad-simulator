@@ -3083,6 +3083,24 @@ impl Mercs2Game {
         } else {
             mercs2_engine::app::CameraProjection::Record(record)
         };
+        // Camera owner 0's record as PlayerReticleUpdate reads it (`[0x011761B0] + 0x20`): the world matrix's rows 1-3
+        // (the view's inverse, as the population anchors take it) and the record's near `+0x50` and fov `+0x58`
+        // (INFERRED: the per-view record `FUN_004665E0` assembles is the entry the reticle reads). The tool cameras
+        // have no record.
+        let reticle_camera = match &projection {
+            mercs2_engine::app::CameraProjection::Record(r) => {
+                let world = view.inverse();
+                Some(mercs2_engine::player_reticle::ReticleCamera {
+                    up: world.y_axis.truncate().to_array(),
+                    forward: world.z_axis.truncate().to_array(),
+                    position: world.w_axis.truncate().to_array(),
+                    near: r.near,
+                    fov: r.fov,
+                })
+            }
+            mercs2_engine::app::CameraProjection::Perspective { .. } => None,
+        };
+        self.runtime.gameplay.set_reticle_camera(reticle_camera);
         // The audio listener is the rendered camera's world matrix (`FUN_00608AA0` reads the camera
         // owner's): the inverse of the view, D3D row-major.
         self.audio.borrow_mut().update_listener(Some(&view.inverse().to_cols_array()), dt);
@@ -3422,7 +3440,9 @@ impl Mercs2Game {
                 let links = links.borrow();
                 // The cars' seats and player table: the seat map and the object the gameplay camera follows.
                 self.runtime.car_frame(host.seated(), host.hero_seat().map(|(v, _)| v).or_else(|| host.local_character()));
-                let frame = self.runtime.frame(viewers, &links);
+                let actors = mercs2_engine::runtime::AwakeActorRows(self.guids.clone());
+                let mut frame = self.runtime.frame(viewers, &links);
+                frame.actors = &actors;
                 self.runtime.tick(&mut ctx.world.borrow_mut(), &mut host.player_mut(), &frame, ctx.time.fixed_dt);
             }
             // The delete queue's consumer (`0x004C9B7D`) after the weapon driver, its frame's relation borrow gone.
