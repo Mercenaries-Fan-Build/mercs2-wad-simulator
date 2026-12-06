@@ -154,11 +154,27 @@ pub struct LayerRecord {
     pub reloading: bool,
     /// `+0x18` bit2: loaded as a static layer.
     pub statik: bool,
+    /// `+0x18` bit3, dirty: an entity of the layer went. Set by the SceneObject container's remove listener
+    /// `0x671B20` (object `0x19C60E4`, vtable `0xBCD21C` `+0xC`, on the list `[0x17C0324]`) for a key without bit
+    /// `0x40000000` whose RuntimeLayerId row (`0x17BF478`) names a layer record (`0x45E3F0`), which the destroy
+    /// `0x6748C0` reaches through its SceneObject erase `0x67580F` while the RuntimeLayerId row still stands
+    /// (erased after it, `0x675814..0x675866`) ([`GuidMap::remove`]). Also set by the kill path `0x5235C1` and by the
+    /// RuntimeSceneObject remove listener `0x671C00` (SceneObject `+0x1A` & 9), neither ported. Cleared with bit 1
+    /// by `OnLoad` (`0x45E655`).
+    pub dirty: bool,
+    /// The last reload request found the layer clean and was not re-read: the request tracker's slot of type 4
+    /// (`0x5A278C`), which the poll answers true at once (`0x5A2B77..0x5A2BA6`, the status not read).
+    pub reload_skipped: bool,
     /// The reference count `Pg.LoadLayer` adds to and `Pg.UnloadLayer` releases.
     pub refs: u16,
     /// The keys its container placed.
     pub keys: Vec<u32>,
 }
+
+/// `[0xCFE0F2]`: a reload of a layer that is not dirty is not re-read (`0x5A2779`). The image holds 1 and so do all
+/// five captures; its one writer `0x4C39C1` sets it from the config key of hash `0x9075F719` when that key is given
+/// (`0x826820` / `0x826990`), whose name is not cracked, so the port reads no key for it and holds the image's 1.
+pub const RELOAD_SKIPS_CLEAN_LAYERS: bool = true;
 
 /// A layer operation the streaming executor performs (`Pg.LoadLayer` / `UnloadLayer` / `ReloadLayer`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,7 +254,10 @@ impl GuidMap {
     /// - Unload is refused for a layer that is not dynamic unless static layers are being torn down
     ///   (`0x5D4F37`); it releases a reference and queues the unload when none remain.
     /// - Reload is refused for a layer that is not dynamic; a missing or unreferenced record becomes a
-    ///   load (`0x5A2590`), otherwise the reload is marked in flight and queued.
+    ///   load (`0x5A2590`), otherwise the reload is marked in flight (`Pg.ReloadLayer`'s `0x5D50A3`) and, when
+    ///   the layer is dirty or [`RELOAD_SKIPS_CLEAN_LAYERS`] is off, queued (`0x8741A0`, the re-read); a clean
+    ///   layer is not re-read and the request answers true at the next poll (`0x5A278C`, type 4), with bit 1
+    ///   left set until a later `OnLoad` clears it.
     pub fn request_layer(&mut self, op: LayerOp, layer: u32, dynamic: bool) -> bool {
         match op {
             LayerOp::Load => {
@@ -272,7 +291,10 @@ impl GuidMap {
                     return self.request_layer(LayerOp::Load, layer, true);
                 }
                 r.reloading = true;
-                self.layer_ops.push((LayerOp::Reload, layer));
+                r.reload_skipped = RELOAD_SKIPS_CLEAN_LAYERS && !r.dirty;
+                if !r.reload_skipped {
+                    self.layer_ops.push((LayerOp::Reload, layer));
+                }
             }
         }
         true
@@ -282,11 +304,13 @@ impl GuidMap {
     /// `None` while pending.
     /// - Load: at status 2 or 4 (true) or 3 (false).
     /// - Unload: true once the record is gone or unreferenced; false while another holder references it.
-    /// - Reload: at status 2 or 4 with the reload no longer in flight (true), or 3 (false).
+    /// - Reload: at status 2 or 4 with the reload no longer in flight (true), or 3 (false); a reload that found
+    ///   the layer clean ([`LayerRecord::reload_skipped`]) answers true.
     pub fn layer_request_status(&self, op: LayerOp, layer: u32) -> Option<bool> {
         let r = self.layers.get(&layer);
         match op {
             LayerOp::Unload => Some(r.is_none_or(|r| r.refs == 0)),
+            LayerOp::Reload if r.is_some_and(|r| r.reload_skipped) => Some(true),
             LayerOp::Load | LayerOp::Reload => {
                 let r = r?;
                 match r.status {
@@ -610,9 +634,16 @@ impl GuidMap {
         self.key_of.get(&e).copied()
     }
 
-    /// Remove `key` entirely: its row, its names, its layer link and its entity link.
+    /// Remove `key` entirely: its row, its names, its layer link and its entity link. The SceneObject row goes
+    /// first, and its remove listener `0x671B20` marks the layer its RuntimeLayerId row names dirty
+    /// ([`LayerRecord::dirty`]) for a key without bit `0x40000000`, before that row goes (`0x67580F`, then
+    /// `0x675814..0x675866`).
     pub fn remove(&mut self, key: u32) {
-        self.scene.remove(&key);
+        if self.scene.remove(&key).is_some() && key & 0x4000_0000 == 0 {
+            if let Some(r) = self.runtime_layer.get(&key).and_then(|l| self.layers.get_mut(l)) {
+                r.dirty = true;
+            }
+        }
         self.rot.remove(&key);
         if let Some(r) = self.runtime_scene.remove(&key) {
             self.instances.remove(&r.model_instance);
@@ -704,6 +735,7 @@ mod tests {
         assert!(gm.request_layer(LayerOp::Unload, 5, false));
         assert!(gm.take_layer_ops().is_empty(), "one reference remains: nothing to unload");
         assert_eq!(gm.layer_request_status(LayerOp::Unload, 5), Some(false));
+        gm.layer_mut(5).dirty = true;
         assert!(gm.request_layer(LayerOp::Reload, 5, false));
         assert_eq!(gm.layer_request_status(LayerOp::Reload, 5), None, "in flight");
         gm.layer_mut(5).reloading = false;
@@ -714,6 +746,40 @@ mod tests {
         gm.layer_mut(5).status = 0;
         assert!(gm.request_layer(LayerOp::Reload, 5, false), "unreferenced: becomes a load");
         assert_eq!(gm.take_layer_ops(), vec![(LayerOp::Load, 5)]);
+    }
+
+    /// `0x5A2779`: a reload of a layer nothing marked dirty is not re-read: no operation is queued, the reload bit is
+    /// set (`0x5D50A3`) and the request answers true at once. Removing a placed key of the layer marks it dirty (the
+    /// SceneObject remove listener `0x671B20`), and the next reload is queued and waits for `OnLoad`. Negative
+    /// controls: a runtime key (bit `0x40000000`) and a key without a SceneObject row mark nothing.
+    #[test]
+    fn a_clean_layer_is_not_reread_and_a_removed_key_dirties_it() {
+        let mut gm = GuidMap::new();
+        gm.request_layer(LayerOp::Load, 5, true);
+        gm.layer_mut(5).status = 2;
+        gm.take_layer_ops();
+        for k in [0x0001_0000, 0x4000_0001] {
+            gm.set_scene(k, row(0));
+            gm.set_runtime_layer(k, 5);
+        }
+        gm.set_runtime_layer(0x0001_0002, 5);
+
+        assert!(gm.request_layer(LayerOp::Reload, 5, false));
+        assert!(gm.take_layer_ops().is_empty(), "clean: not re-read");
+        let r = gm.layer(5).unwrap();
+        assert_eq!((r.reloading, r.reload_skipped, r.dirty), (true, true, false));
+        assert_eq!(gm.layer_request_status(LayerOp::Reload, 5), Some(true), "type 4 answers true at once");
+
+        gm.remove(0x4000_0001);
+        gm.remove(0x0001_0002);
+        assert!(!gm.layer(5).unwrap().dirty, "a runtime key and a key with no SceneObject row mark nothing");
+        gm.remove(0x0001_0000);
+        assert!(gm.layer(5).unwrap().dirty, "a placed key's SceneObject erase marks its layer");
+        assert_eq!(gm.runtime_layer(0x0001_0000), None, "its RuntimeLayerId row goes after");
+
+        assert!(gm.request_layer(LayerOp::Reload, 5, false));
+        assert_eq!(gm.take_layer_ops(), vec![(LayerOp::Reload, 5)], "dirty: re-read");
+        assert_eq!(gm.layer_request_status(LayerOp::Reload, 5), None, "waits for OnLoad");
     }
 
     /// SetTransform writes a live row and queues its re-cell once per key; a key without a row, or one
