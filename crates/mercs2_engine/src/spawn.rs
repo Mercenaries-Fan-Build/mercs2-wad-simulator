@@ -564,10 +564,11 @@ mod tests {
         assert_eq!(shoot_at(&mut world, npc), ImpactKind::Blood, "a person bleeds");
     }
 
-    /// A default vehicle carries the drive system's components, and throttled it is driven forward by
-    /// the wired `GameplaySystems::tick` — the entity a vehicle template's spawn activation builds.
+    /// A default vehicle carries the drive system's components — the entity a vehicle template's spawn
+    /// activation builds — and a throttled default car is not moved by the wired `GameplaySystems::tick`:
+    /// a car's drive is the Havok world's (`crate::havok::HavokGame::sync_cars`), not the stand-in's.
     #[test]
-    fn default_vehicle_drives_through_gameplay_tick() {
+    fn default_car_is_not_driven_by_gameplay_tick() {
         use crate::gameplay::GameplaySystems;
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -595,6 +596,6 @@ mod tests {
             gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &crate::gameplay::test_frame(), &crate::water_sim::WaterWorld::new().waterline(), 1.0 / 60.0);
         }
         let z1 = world.get::<&Transform>(car).unwrap().translation.z;
-        assert!((z1 - z0).abs() > 1.0, "throttled vehicle should drive; dz = {}", z1 - z0);
+        assert_eq!(z1, z0, "the stand-in drive does not move a car");
     }
 }
