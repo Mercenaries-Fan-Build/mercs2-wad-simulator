@@ -7507,6 +7507,7 @@ mod tests {
             ai_record: Some(1),
             listeners: vec![16, 21, 42],
             controller: Some(Box::new(crate::spawn::HumanAnimationControllerNEW::spawned(guid, false, None))),
+            state_table: None,
         };
         let seat = |guid: u32| Ok(if guid == 0x4004_B452 { Some(SeatedIn { vehicle: 5, vehicle_label: true }) } else { None });
         let mut rng = mercs2_core::random::Lcg::game();
@@ -7597,6 +7598,7 @@ mod tests {
             ai_record: None,
             listeners: vec![16, 42],
             controller: Some(Box::new(crate::spawn::HumanAnimationControllerNEW::spawned(guid, false, None))),
+            state_table: None,
         };
         let locked = RuntimeInventory { flags: InventoryFlags(InventoryFlags::LOCKED), ..RuntimeInventory::default() };
 
