@@ -43,10 +43,10 @@
 //! | --- | --- |
 //! | [`death`] | [`DeathQueue`] / [`PendingDeath`], [`DEATH_BUDGET_PER_FRAME`] (20/frame), [`DEATH_DISTANCE_SQ_TABLE`] (9 squared radii). |
 //! | [`anchors`] | [`local_anchors`] / [`look_ahead`] / [`flat_forward`] / [`LocalView`]: `FUN_00503E20`'s local-player anchors (gate P3), [`LOOK_AHEAD_LINKED`] 15, [`LOOK_AHEAD`] 5. |
-//! | [`density`] | [`density_update`] / [`DensityInputs`] / [`DensityState`] / [`AmbientPlacer`] / [`PlaceRequest`], [`decay_spawn_history`], [`traffic_allows`]. |
+//! | [`density`] | [`density_update`] / [`DensityInputs`] / [`DensityState`] / [`AmbientPlacer`] / [`PlaceRequest`], [`decay_spawn_history`], [`traffic_allows`]; the kind lists [`KIND_LISTS`] ([`PEOPLE_KIND`] 0, [`VEHICLE_KIND`] 1, [`kind_list_count`]; test `kind_lists_capture`). |
 //! | [`driver`] | [`player_roads`] (the per-player section `0x503603..0x503CA7` of the ambient driver `FUN_00503020`, gate P14) over [`PlayerFrame`] and [`DriverCarry`] → [`PlayerRoads`]: the words `0xED557C` / `0xED558C` / `0xED562C` / `0xED563C`, the [`Membership`] call and the fill's [`RouteRequest`]; [`quaternion_forward`]. The head, the `RtPopMembership` calls and the tail are not ported. |
 //! | [`lists`] | [`PopulationLists`] / [`ListTable`] / [`ListRecord`] / [`UnitRecord`] / [`KeySet`] / [`UnitAssets`]: the list table `FUN_004E8510`, the loaded-list acquire `0x4E90E0` / release `0x248BD20` and the unit records (gate P4; not yet called by the tick). |
-//! | [`placer`] | [`RoutePlacer`] (the placer `FUN_00508D90`, gate P7) over [`RouteList`] / [`RouteEntry`]: [`route_candidates`] `0x4DFF10`, [`lane_bounds`] `0x4DF3B0`, [`lane_select`] `0x502650` (gate P13), [`sidewalk_lane`] `0x500090`, [`road_lane`] `0x500100`; seams [`RoadLookup`] (`0x4DF720`) and [`AmbientSpawner`] (`0x50AEC0`, [`AmbientSpawn`]); not yet called by the tick (the lists' fill under `FUN_00503020` is not ported). |
+//! | [`placer`] | [`RoutePlacer`] (the placer `FUN_00508D90`, gate P7) over [`RouteList`] / [`RouteEntry`]: [`route_candidates`] `0x4DFF10`, [`lane_bounds`] `0x4DF3B0`, [`lane_select`] `0x502650` (gate P13), [`vehicle_lane`] `0x500090`, [`people_lane`] `0x500100`; seams [`RoadLookup`] (`0x4DF720`) and [`AmbientSpawner`] (`0x50AEC0`, [`AmbientSpawn`]); not yet called by the tick (the lists' fill under `FUN_00503020` is not ported). |
 //! | [`roads`] | [`RoadTable`] (the runtime road table `0x1794908`, a [`KeyTable`], entries [`RoadEntry`] built by `FUN_00506220`) with the road lookup `FUN_004DF720` ([`RoadTable::lookup`], [`TableLookup`] the placer's [`RoadLookup`], gate P8) and the `Road` deactivate `FUN_0067BB40` ([`RoadTable::deactivate`]: the release `0x633100` and [`ActiveRoads`] `0x602CD0`, gate P9; not yet called by the engine) over [`RoadSource`] ([`RoadContainer`] rows through [`component_row`], `0x649C00`'s template fallback), and [`PathSpline`] (a `path` asset's arc lengths, `0x460F50` / `0x463896`); the nearest road `FUN_004DF0C0` ([`RoadTable::nearest`] → [`NearestRoad`]) with the path's nearest point `FUN_00461540` ([`PathSpline::nearest`] → [`PathNearest`]), gate P12; the road frame `FUN_004DC990` ([`PathSpline::frame`] → [`PathFrame`]) with the locate `0x461470` and the Hermite evaluate `0x41BED0`, gate P13. |
 //! | [`routes`] | [`fill_route`] (the route list fill `FUN_004DFCC0`, gate P10) for a [`RouteRequest`]: the entry add `0x4DF820`, the junction walk `0x4DF8F0` (ring [`RING_SLOTS`], visited table [`VISITED_SLOTS`]) and the order sort `0x4E08F0` / `0x4E0A20`, over [`RoadLookup`] and [`Junctions`] ([`JunctionRows`]: [`RoadIntersections`], [`build_intersection`]); its caller `0x503ADA`'s request is [`player_roads`]'s fill; `0x504BF7` is not ported. |
 //! | [`regions`] | [`RegionPool`] / [`Region`] / [`RegionInputs`] / [`RegionFrame`] / [`RegionOp`] / [`LineRegions`], [`REGION_POOL`] 128, [`DEFAULT_DESIRED`] 2; the pass's tail `0x2460C77` [`road_region_tail`] / [`arm_regions`] over [`RoadIntersections`] / [`RoadArms`] (gate P6), [`ROAD_QUEUE`] 256, [`ROAD_DRAIN`] 10; the `RtRoadIntersection` build `0x4DE3C0` [`build_intersection`] with its link pass `0x4DE270` [`link_levels`] over [`IntersectionLinks`], and the container's insert `0x64A600` with its grow [`ComponentMap::insert`] (gate P11), the generic component map [`ComponentMap`] (`RoadIntersections` = its `RoadArms` rows; `RtPopMembership`'s map `0x17BFA80` shares it) with its remove `0x64A0D0` [`ComponentMap::remove`] (gate P15). |
@@ -83,12 +83,13 @@ pub use components::{
 };
 pub use death::{DeathQueue, PendingDeath, DEATH_BUDGET_PER_FRAME, DEATH_DISTANCE_SQ_TABLE};
 pub use density::{
-    decay_spawn_history, density_update, traffic_allows, AmbientPlacer, DensityInputs, DensityState, PlaceRequest,
+    decay_spawn_history, density_update, kind_list_count, traffic_allows, AmbientPlacer, DensityInputs, DensityState, PlaceRequest,
+    KIND_LISTS, KIND_LIST_STRIDE, PEOPLE_KIND, VEHICLE_KIND,
 };
 pub use driver::{player_roads, quaternion_forward, DriverCarry, Membership, PlayerFrame, PlayerRoads, FILLED_LISTS, FILL_RANGE};
 pub use lists::{KeySet, ListRecord, ListTable, PopulationLists, UnitAssets, UnitRecord};
 pub use placer::{
-    lane_bounds, lane_select, road_lane, route_candidates, sidewalk_lane, AmbientSpawn, AmbientSpawner, Candidate, LaneSelect,
+    lane_bounds, lane_select, people_lane, route_candidates, vehicle_lane, AmbientSpawn, AmbientSpawner, Candidate, LaneSelect,
     RoadLookup, RoadView, RouteEntry, RouteList, RoutePlacer, ROUTE_CAP,
 };
 pub use regions::{
