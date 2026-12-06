@@ -1380,22 +1380,31 @@ impl GameScriptHost {
     /// The table the `GuiWeaponEquippedUpdate` handlers are posted (`0x5F01F0`,
     /// [`crate::gui_equipped::push`]) for `owner`'s registration record.
     ///
-    /// The port holds no `WeaponUI` rows (container `0x17BCA48`: reticle type, texture, crosshair) or
-    /// `HomingWeapon` rows for its weapons, so a non-zero weapon in a slot the update changed stops with
-    /// a hard error rather than take the exe's "no row" branch, which would tell the HUD a gun with no
-    /// reticle was drawn. A weapon of 0 (nothing carried) needs none. The Stinger reticle's size
-    /// (`0x5F0378..0x5F04C2`) is unread and stops the same way.
+    /// The `WeaponUI` (container `0x17BCA48`: reticle type, texture, crosshair) and `HomingWeapon` rows of the
+    /// weapons in the slots the update changed come from the streaming world
+    /// ([`crate::game_world::StreamingWorld::weapon_hud_rows`]); a weapon of 0 (nothing carried) reads none. The
+    /// Stinger reticle's size (`0x5F0378..0x5F04C2`) is unread and stops with a hard error.
     pub fn gui_equipped_payload(&self, owner: u64, record: &[u32]) -> Result<Vec<mercs2_script::GuiArg>, String> {
         let flags = record[6];
+        let (mut ui, mut homing) = (Vec::new(), Vec::new());
         for (bit, word) in [(1, crate::gui_equipped::W_PRIMARY), (4, crate::gui_equipped::W_SECONDARY)] {
-            if flags & bit != 0 && record[word] != 0 {
-                return Err(format!(
-                    "GuiWeaponEquippedUpdate: weapon {:#x} has a WeaponUI / HomingWeapon row in the exe (containers 0x17BCA48, 0x17BE618) that the port does not load",
-                    record[word]
-                ));
+            let weapon = record[word];
+            if flags & bit == 0 || weapon == 0 {
+                continue;
             }
+            let stream = self
+                .stream
+                .as_ref()
+                .ok_or_else(|| format!("GuiWeaponEquippedUpdate: weapon {weapon:#x}'s WeaponUI / HomingWeapon rows are the streaming world's, and none is attached"))?;
+            let (u, h) = stream
+                .try_borrow()
+                .map_err(|_| format!("GuiWeaponEquippedUpdate: weapon {weapon:#x}: the streaming world is borrowed"))?
+                .weapon_hud_rows(weapon)
+                .map_err(|e| format!("GuiWeaponEquippedUpdate: {e}"))?;
+            ui.extend(u.map(|u| (weapon, u)));
+            homing.extend(h.map(|h| (weapon, h)));
         }
-        let rows = crate::gui_equipped::PushRows { ui: Vec::new(), homing: Vec::new(), player: self.player.borrow().roster.by_guid(owner).is_some() };
+        let rows = crate::gui_equipped::PushRows { ui, homing, player: self.player.borrow().roster.by_guid(owner).is_some() };
         match crate::gui_equipped::push(record, &rows) {
             Ok(fields) => Ok(vec![mercs2_script::GuiArg::Record(fields)]),
             Err(_) => Err("GuiWeaponEquippedUpdate: the Stinger reticle's size (0x5F0378..0x5F04C2: 0x491040, 0x5EFD70, 0x96BCA0) is not ported".to_string()),
@@ -2154,24 +2163,66 @@ impl EngineHost for GameScriptHost {
         let (Some(world), Some(ch)) = (self.world.clone(), self.entity_of(character)) else {
             return false;
         };
-        // STAND-IN: FUN_006F8EF0 spawns each negative (template) key through the spawn worker at the
-        // character's transform (0x6F8F40..0x6F8F54) and hands the instances to FUN_005283F0; the spawn is
-        // not ported, so a template key has no entity here and is dropped (listed in the support inventory).
-        let ws: Vec<Entity> = weapons.iter().filter_map(|&g| self.entity_of(g)).collect();
-        let mut wd = world.borrow_mut();
-        // The buckets (0x5BF316..0x5BF33C): a weapon without an Equipment row is passed over; type 0 fills
-        // the primary bucket while it has room, everything else the secondary one; both are 4 wide and only
-        // the first two of each reach FUN_006F8EF0 (0x5BF396..0x5BF3A4).
+        let fail = |e: String| -> ! { panic!("[inventory] SetAllWeapons(0x{character:X}): {e}") };
+        // The buckets (0x5BF310..0x5BF35E): each key's Equipment row (FUN_005857E0 on 0x017BCDB8, 0x5BF31B): an
+        // instance key's is its entity's Equipment component (bound at its spawn or visual); a template key's
+        // (bit 31 set) the template's own row. A key without a row is passed over (an instance key without an
+        // entity included); TYPE 0 (`[row] == 0`, 0x5BF324) fills the primary bucket while it has room, everything
+        // else the secondary one; both are 4 wide and only the first two of each reach FUN_006F8EF0
+        // (0x5BF396..0x5BF3A4).
         let (mut p, mut s) = (Vec::new(), Vec::new());
-        for w in ws {
-            let Some(class) = wd.get::<&mercs2_combat::components::Equipment>(w).ok().map(|e| e.class) else { continue };
-            if class == mercs2_combat::components::EquipmentType::Primary && p.len() < 4 {
-                p.push(w);
-            } else if s.len() < 4 {
-                s.push(w);
+        for &g in &weapons {
+            let key = u32::try_from(g).unwrap_or_else(|_| fail(format!("0x5BF310: the weapon 0x{g:X} is not a 32-bit key")));
+            let primary = if key & 0x8000_0000 != 0 {
+                let stream = self
+                    .stream
+                    .as_ref()
+                    .unwrap_or_else(|| fail(format!("0x5BF31B: the template 0x{key:08X}'s Equipment row is the streaming world's, and none is attached")));
+                let row = stream.try_borrow().unwrap_or_else(|_| fail("0x5BF31B: the streaming world is borrowed".to_string())).template_equipment(key);
+                row.map(|r| r.equipment_type == 0)
+            } else {
+                self.entity_of(g)
+                    .and_then(|e| world.borrow().get::<&mercs2_combat::components::Equipment>(e).ok().map(|e| e.class == mercs2_combat::components::EquipmentType::Primary))
+            };
+            match primary {
+                Some(true) if p.len() < 4 => p.push(key),
+                Some(_) if s.len() < 4 => s.push(key),
+                _ => {}
             }
         }
-        let slots = [p.first().copied(), p.get(1).copied(), s.first().copied(), s.get(1).copied()];
+        let keys = [p.first(), p.get(1), s.first(), s.get(1)].map(|k| k.copied().unwrap_or(0));
+        // FUN_006F8EF0 (0x6F8EF0..0x6F8F90): the character's GetTransform 0x665AF0 (its RuntimeSceneObject record,
+        // else its SceneObject row); none returns at once (0x6F8F1F: no spawn, no apply, `al` 0). Else each key: 0
+        // stays 0, a positive key is handed on, a negative (template) key is spawned through the spawn worker
+        // FUN_006746D0([0x1176108], template, &xf, &out, 1, 0) at that transform (0x6F8F40..0x6F8F54; a spawn
+        // that makes nothing leaves 0), then the four go to FUN_005283F0. The port spawns here, before the
+        // binding's dismount (0x5BF374) and destroy (FUN_00528170), which the exe runs first: a spawned weapon has no
+        // carry edge or mount for them to act on.
+        let frame = {
+            let guids = self.guids.borrow();
+            let ck = u32::try_from(character).unwrap_or_else(|_| fail(format!("0x6F8F18: the character 0x{character:X} is not a 32-bit key")));
+            let row = guids.scene(ck).map(|r| r.pos).zip(guids.scene_rotation(ck));
+            crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(ck), row)
+        };
+        let slots = frame.map(|f| {
+            keys.map(|k| match k {
+                0 => None,
+                k if k & 0x8000_0000 == 0 => self.entity_of(u64::from(k)),
+                template => {
+                    let stream = self.stream.clone().unwrap_or_else(|| fail(format!("0x6F8F54: spawning the template 0x{template:08X} needs the streaming world, and none is attached")));
+                    let spawned = stream
+                        .try_borrow_mut()
+                        .unwrap_or_else(|_| fail(format!("0x6F8F54: spawning the template 0x{template:08X}: the streaming world is borrowed")))
+                        .spawn_unit(template, f.pos, f.quat, 1)
+                        .unwrap_or_else(|e| fail(format!("0x6F8F54: spawning the template 0x{template:08X}: {e}")));
+                    spawned.map(|key| {
+                        self.entity_of(u64::from(key))
+                            .unwrap_or_else(|| fail(format!("0x6F8F59: the spawn of 0x{template:08X} made 0x{key:08X}, which has no entity (its Equipment row binds one)")))
+                    })
+                }
+            })
+        });
+        let mut wd = world.borrow_mut();
         let (guids, links, players, stream) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone());
         let players = players.borrow();
         let mut host = ScriptLoadout {
@@ -4283,6 +4334,8 @@ mod tests {
             }
             (ch, rifle, carbine, pistol)
         };
+        // FUN_006F8EF0 applies only with the character's transform (0x6F8F1F): its SceneObject row.
+        host.borrow().guids.borrow_mut().set_scene(0x1000, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
         host.borrow_mut().attach_world(world.clone());
 
         // `SetAllWeapons` returns a BOOLEAN (it pushed nothing before): FUN_006F8EF0's, which is
@@ -4374,6 +4427,9 @@ mod tests {
                 }
                 host.borrow().bind_entity(character, ch);
                 host.borrow().bind_entity(0x10, rifle);
+                // FUN_006F8EF0 applies only with the character's transform (0x6F8F1F): its SceneObject row.
+                let key = u32::try_from(character).expect("32-bit key");
+                host.borrow().guids.borrow_mut().set_scene(key, mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
                 rifle
             };
             host.borrow_mut().attach_world(world.clone());
@@ -5604,6 +5660,56 @@ mod tests {
             assert_eq!(got, want, "the same rows, the same number of times");
             }
 
+            // G1's `+0x130` against the same capture (`g1/new_game_image_textures.tsv`): every Image widget holds the
+            // texture hash `SetImageTexture` (`0x005B7110` -> `0x006B8800`) stored, a layout's name hashed by
+            // `Hash_String` or a handle the HUD posted (slot 57's `explosives_grenade_2` 0xB8B97569 is no layout's
+            // name: the Grenade's WeaponUI TEXTURE, a light userdata). Slots 6..28 are compared as a set (the
+            // loader's order, as above); every other slot one to one.
+            {
+                let h = host.borrow();
+                let tree = h.widgets_ref();
+                let rows = |s: &str| -> Vec<(usize, u32)> {
+                    s.lines()
+                        .filter(|l| !l.starts_with('#') && !l.starts_with("slot\t"))
+                        .map(|l| {
+                            let r: Vec<&str> = l.split('\t').collect();
+                            (r[0].parse().unwrap(), u32::from_str_radix(r[1], 16).unwrap())
+                        })
+                        .collect()
+                };
+                let want = rows(include_str!("../../mercs2_ui/tests/g1/new_game_image_textures.tsv"));
+                let got: Vec<(usize, u32)> = tree
+                    .iter()
+                    .filter(|(_, w)| w.kind == crate::widgets::WidgetKind::Image)
+                    .map(|(slot, w)| (slot as usize, w.image.as_ref().unwrap_or_else(|| panic!("Image widget {slot} has no image data")).texture))
+                    .collect();
+                let outside = |v: &[(usize, u32)]| -> Vec<(usize, u32)> { v.iter().copied().filter(|(s, _)| !(6..=28).contains(s)).collect() };
+                let inside = |v: &[(usize, u32)]| -> Vec<u32> {
+                    let mut t: Vec<u32> = v.iter().filter(|(s, _)| (6..=28).contains(s)).map(|&(_, t)| t).collect();
+                    t.sort();
+                    t
+                };
+                assert_eq!(inside(&got), inside(&want), "slots 6..28's Image textures as a set");
+                let (got_o, want_o) = (outside(&got), outside(&want));
+                assert_eq!(got_o.iter().map(|r| r.0).collect::<Vec<_>>(), want_o.iter().map(|r| r.0).collect::<Vec<_>>(), "the same Image slots");
+                // The two that differ are written by layout event handlers after the boot (both are in
+                // `HUD_STATE_SLOTS`): 57, the explosive icon, holds the Grenade's WeaponUI TEXTURE
+                // `explosives_grenade_2` (`MrxGuiHudAmmoCountersNew` on `GuiWeaponEquippedUpdate`'s
+                // `uNewCurrentExplosive`) where the boot leaves the layout's `explosives_grenade_1`; 101 holds
+                // `HUD_vehicle_armor_1` (`MrxGuiHudHealthCounter`, the hero seated on the boat) where the boot
+                // leaves `global_gui_hud02`.
+                const TEXTURE_AFTER_BOOT: &[(usize, u32, u32)] = &[(57, 0x96B2_841E, 0xB8B9_7569), (101, 0x60CD_8D84, 0x804F_D319)];
+                let differing: Vec<(usize, u32, u32)> = got_o.iter().zip(&want_o).filter(|(g, w)| g != w).map(|(g, w)| (g.0, g.1, w.1)).collect();
+                println!(
+                    "[image textures] {} Image widgets compared with the capture's +0x130: {} equal, {} written after the boot",
+                    got.len(),
+                    got.len() - differing.len(),
+                    differing.len()
+                );
+                assert_eq!(differing, TEXTURE_AFTER_BOOT, "the Image slots whose texture differs from the capture's (slot, port, capture)");
+                assert!(TEXTURE_AFTER_BOOT.iter().all(|r| HUD_STATE_SLOTS.contains(&r.0)));
+            }
+
             // The widget pass's quads (`crate::widget_pass::quads`) against the same capture: every Image
             // and Sprite the pass lists carries its widget's rect and colour, and on every slot whose
             // state the boot leaves as the capture holds it (all but `HUD_STATE_SLOTS`) the rect is the
@@ -5633,10 +5739,10 @@ mod tests {
                 let mut assets = crate::asset::AssetSource::discover(&vz, &[]).unwrap_or_else(|e| panic!("{e}"));
                 let mut cache = crate::widget_pass::FontCache::default();
                 let all = crate::widget_pass::quads(tree, 2, &mut crate::widget_pass::AssetFonts(&mut assets, &mut cache)).expect("the boot's quads");
-                let glyphs = all.iter().filter(|q| matches!(q.texture, Some(crate::widget_pass::TextureKey::Hash(_)))).count();
+                let is_text = |q: &crate::widget_pass::WidgetQuad| tree.get(q.widget).map(|w| w.kind) == Some(crate::widgets::WidgetKind::Text);
+                let glyphs = all.iter().filter(|q| is_text(q)).count();
                 assert!(glyphs > 0, "the HUD's counters are drawn as glyph quads");
-                let quads: Vec<crate::widget_pass::WidgetQuad> =
-                    all.into_iter().filter(|q| !matches!(q.texture, Some(crate::widget_pass::TextureKey::Hash(_)))).collect();
+                let quads: Vec<crate::widget_pass::WidgetQuad> = all.into_iter().filter(|q| !is_text(q)).collect();
                 let items: Vec<crate::widgets::DrawItem> = (0..2)
                     .flat_map(|vp| tree.draw_items(vp))
                     .filter(|i| matches!(i.kind, crate::widgets::WidgetKind::Image | crate::widgets::WidgetKind::Sprite))
@@ -5644,7 +5750,7 @@ mod tests {
                 assert_eq!(quads.len(), items.len(), "one quad per Image or Sprite the pass lists");
                 let (mut compared, mut rect_compared) = (0, 0);
                 for (q, i) in quads.iter().zip(&items) {
-                    assert_eq!((q.rect, q.color), (i.rect, i.color), "widget {}'s quad", i.handle);
+                    assert_eq!((q.widget, q.rect, q.color), (i.handle, i.rect, i.color), "widget {}'s quad", i.handle);
                     let slot = i.handle as usize;
                     // The rects the capture holds moved after the boot: the reticle (30..47) sits where
                     // aiming put it, the ammo and health counters (56..62, 74..82, 96..100) are
