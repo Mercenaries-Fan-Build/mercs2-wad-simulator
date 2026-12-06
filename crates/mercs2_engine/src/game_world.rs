@@ -3768,15 +3768,97 @@ impl StreamingWorld {
     /// destroy of a seat's rider passes `{rider, 0, 0, 0, 0}`, `0x674422..0x674436`), so `FUN_006748C0(key, 0, 0, 0,
     /// b5)` ([`Self::destroy_entity`]).
     fn destroy_request(&mut self, key: u32, b5: bool) -> Result<(), String> {
-        if self.guids.borrow().scene(key).is_none() {
+        if !self.delete_id_row(key) {
             return Ok(());
         }
+        self.delete_deactivate(key);
+        self.destroy_entity(key, b5)
+    }
+
+    /// `FUN_004F2980` (`jmp [0x0245DC54]`, `0x00471D40` in both captures; `eax` = `guid`, the delete record's bytes `+4`,
+    /// `+6`, `+5` as three cdecl words of which only the low bytes are read), the delete queue consumer's gate
+    /// (`0x004F2AC3`):
+    /// - a negative key (a template): false (`0x00471D51`);
+    /// - a placed key (not 0, bits 30..31 clear, `0x00471D57..0x00471D5F`) calls `0x006B2EC0` and with its answer and
+    ///   `b5` 0 refuses (`0x00471D73..0x00471D7C`): not ported, an error naming it (no ported producer queues a placed
+    ///   key); key 0 (`0x6CD880`'s Players relation row of a player with no character answers it) is an error too;
+    /// - `[0x00DFBD77]` set (`0x00471D7E`; 0 in both captures and in a single-player game) takes the net-key test
+    ///   (`0x006B2E80`, `b4`): not taken;
+    /// - the key's own Players container (`0xDF9B90`) row (`0x006CD820` → `0x004F2200` in both captures: `0x6496B0` on
+    ///   `0xDF9B90`, its first dword, the player object, tested against 0; no row reads the default row `0xDF9C0C`,
+    ///   0), or the key being a player's character (`0x006CD880`: the Players relation `0xDF9BE0` row naming it, whose
+    ///   player's `+0x20` is it; [`crate::script_host`]'s `players_relation_owner`), refuses unless `b6` (`0x00471DED..0x00471E0E`);
+    /// - else true (`0x00471E13`).
+    ///
+    /// `players` is the roster (the Players container and relation); the fixed step's consumer has it as the frame's
+    /// player world. Gate: `handoff/parity/ws-vehicles39/gen_delete_check.py` on the new-game capture's bytes
+    /// (`dc_NG.txt`): the hero 0x40004E98 and the player 0x40000014 refuse except with `b6`, the Carbine 0x40005256
+    /// passes with every word, the template 0x80001234 refuses with every word.
+    pub(crate) fn delete_check(players: &mercs2_player::PlayerWorld, guid: u32, b4: u8, b6: u8, b5: u8) -> Result<bool, String> {
+        if (guid as i32) < 0 {
+            return Ok(false);
+        }
+        if guid == 0 || guid & 0xC000_0000 == 0 {
+            return Err(format!("0x00471D40: the delete check of key 0x{guid:08X} (words {b4}, {b6}, {b5}) takes the placed-key test 0x006B2EC0 or the Players relation row of key 0, not ported"));
+        }
+        let player = players.roster.by_guid(u64::from(guid)).is_some() || crate::script_host::players_relation_owner(players, guid)? != 0;
+        Ok(!player || b6 != 0)
+    }
+
+    /// The delete consumer's id row test (`0x6496B0` on the Flags container `0xDF6D08`, `0x004F2AD3..0x004F2B14`): the
+    /// port stands the key's SceneObject row in for it, as [`Self::destroy`] does.
+    pub(crate) fn delete_id_row(&self, key: u32) -> bool {
+        self.guids.borrow().scene(key).is_some()
+    }
+
+    /// `FUN_004F6AB0(key)` as the port holds it (`0x004F2B68`, the record's `+7` bit 7 clear): an entity that is not
+    /// asleep goes to state 0 and leaves its population region. Answers the ids its sweep (`0x004F6B92..0x004F6BF2`)
+    /// removes: those of `key`'s `Flags` bits among `[0x01176060]` .. + `[0x01176064]` (215..235 in both captures).
+    pub(crate) fn delete_deactivate(&mut self, key: u32) -> Vec<i16> {
+        let ids = self.flag_ids(key, 215..=235);
         if self.state(key) != 0 {
             self.guids.borrow_mut().set_state(key, 0);
             self.road_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             self.population_density_deactivate(key);
         }
-        self.destroy_entity(key, b5)
+        ids
+    }
+
+    /// `FUN_006748C0` on `[0x01176108]` with the delete record (`0x004F2B8A`): the record's `+7` low nibble 0 is
+    /// [`Self::destroy_entity`] with `b5` as `erase_as_attached`, its records written into `world` ([`Self::lend`]);
+    /// any other low nibble (`0x006748E5`) is not ported, an error. Answers the ids its second sweep
+    /// (`0x0067588F..0x006758EE`) removes: those of `key`'s `Flags` bits among 236..250 (`[0x01176060]` + 21, for
+    /// `[0x01176068]` ids, in the mid-mission capture), read before the destroy takes the row.
+    pub(crate) fn delete_notify(&mut self, world: &mut mercs2_core::World, key: u32, b7: u8, b5: u8) -> Result<Vec<i16>, String> {
+        if b7 & 0xF != 0 {
+            return Err(format!("0x006748E5: FUN_006748C0(0x{key:08X}) with the record's +7 = 0x{b7:02X}, whose low nibble path is not ported"));
+        }
+        let ids = self.flag_ids(key, 236..=250);
+        self.lend(world, |sw| sw.destroy_entity(key, b5 != 0))?;
+        Ok(ids)
+    }
+
+    /// The ids in `range` whose bit `key`'s `Flags` row (`0xDF6D08`, [`mercs2_core::GuidMap::signature_bits`]) has set.
+    fn flag_ids(&self, key: u32, range: std::ops::RangeInclusive<u16>) -> Vec<i16> {
+        self.guids.borrow().signature_bits(key).into_iter().filter(|b| range.contains(b)).map(|b| b as i16).collect()
+    }
+
+    /// The RuntimePhysicalLink erase through the container's vtable `+0x70` (`0x006445C0(owner, sub_key)`,
+    /// [`mercs2_core::LinkRelation::erase_sub_key`]) with the container's remove listener `0x5181E0`
+    /// ([`Self::physical_link_removed`]) for the row it erased.
+    pub(crate) fn physical_link_erase(&mut self, owner: u32, sub_key: u32) -> Result<(), String> {
+        let links = self
+            .links
+            .clone()
+            .ok_or_else(|| format!("0x006445C0 (0xDF9110, 0x{owner:08X}, 0x{sub_key:08X}): no RuntimePhysicalLink relation is attached"))?;
+        let erased = links
+            .try_borrow_mut()
+            .map_err(|_| format!("0x006445C0 (0xDF9110, 0x{owner:08X}, 0x{sub_key:08X}): the RuntimePhysicalLink relation is borrowed"))?
+            .erase_sub_key(owner, sub_key)?;
+        if let Some(attached) = erased {
+            self.physical_link_removed(owner, attached);
+        }
+        Ok(())
     }
 
     /// `FUN_006748C0(key, 0, b4, b6, b5)`'s link side, the request's `+7` low nibble 0 (`0x674BBC`), with `b5` =
@@ -4039,12 +4121,15 @@ impl StreamingWorld {
         }
         // A visual's despawn reads the entity's catalog record, so the record goes with the visual. A key destroyed
         // twice in one step (a weapon the destroy lists twice, `FUN_006748C0`) queues its visual once.
+        // A key with no visual whose bodies a headless step put in ([`Self::physics_headless`]) takes them out now, as
+        // the visual's despawn does for one with a visual.
         if self.prop_ents.contains_key(&key) {
             if !self.destroyed_visuals.contains(&key) {
                 self.destroyed_visuals.push(key);
             }
         } else {
             self.catalog.remove(&[key]);
+            self.havok_remove(prop_key(key));
         }
     }
 
@@ -8349,6 +8434,91 @@ mod stream_collision_tests {
                 assert!(guids.borrow().scene(k).is_none() && links.borrow().owner_of(k).is_none(), "0x{k:08X} keeps a row");
             }
             assert!(ecs.borrow().get::<&crate::combat::components::CarriedBy>(first_weapon).is_err(), "no edge names the soldier");
+        }
+
+        /// The delete queue's consumer (`FUN_004F2BB0` → `FUN_004F2A90`, [`crate::combat::round_spawn::consume`]) on the
+        /// records the destroy-all `FUN_00528170` queues (`{weapon, 0}`), through the engine's rounds host and the
+        /// streaming world: each weapon of a spawned soldier (`0x80004381`: +1 with its child +2, and +3) passes the
+        /// check (`0x00471D40`: a runtime key no Players row names), is deactivated and destroyed (`FUN_006748C0(w, 0, 0,
+        /// 0, 0)`), and leaves no SceneObject row, Flags row, key binding, carry edge, RuntimePhysicalLink row or Havok
+        /// unit; the release's second record for the first weapon finds no id row and changes nothing. The holder stays.
+        ///
+        /// Negative controls (the check's branches, `gen_delete_check.py` on the new-game capture): the record of the
+        /// player's character (`0x6CD880`: refused with `+6` 0) and a template key's (refused) destroy nothing, and the
+        /// character's record with `+6` 1 passes.
+        #[test]
+        fn a_queued_weapon_leaves_no_entity_key_or_havok_unit_behind() {
+            use crate::combat::projectile::ProjectileTable;
+            use crate::combat::round_spawn::{consume, RoundSpawn};
+            use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord};
+            use std::{cell::RefCell, rc::Rc};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            // The player's own key kept apart from the spawned keys (a Players container row refuses its key too).
+            let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001)));
+            sw.attach_players(players.clone());
+            let pos = [2349.77, -33.96, 1492.03];
+            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let soldier = sw.spawn_unit(0x8000_4381, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            sw.physics_headless().unwrap_or_else(|e| panic!("{e}"));
+            let _ = sw.take_havok_ops();
+            let (w1, child, w3) = (soldier + 1, soldier + 2, soldier + 3);
+            let held: Vec<u32> = [w1, child, w3].into_iter().filter(|&k| sw.havok_held.contains(&prop_key(k))).collect();
+            assert!(!held.is_empty(), "a weapon holds Havok bodies before its destroy");
+            let entities: Vec<mercs2_core::Entity> = [w1, w3].iter().map(|&k| guids.borrow().entity_of(k).expect("a weapon's entity")).collect();
+            let holder = guids.borrow().entity_of(soldier).expect("the soldier's entity");
+            assert_eq!(crate::combat::inventory::carried(&ecs.borrow(), holder).len(), 2);
+            let sw = Rc::new(RefCell::new(sw));
+            let run = |records: &[DeleteRecord]| {
+                let mut q = DeleteQueue::default();
+                for r in records {
+                    q.push(*r);
+                }
+                let roster = players.borrow();
+                let mut host = crate::round_host::EngineRoundHost { guids: &guids, queue: &mut q, templates: None, deleting: false, stream: Some(&sw), players: Some(&roster) };
+                let (mut table, mut spawn) = (ProjectileTable::default(), RoundSpawn::default());
+                consume(&mut ecs.borrow_mut(), &mut table, &mut spawn, &mut host).unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(q.drain(0), None, "the consumer took every record");
+            };
+            let rec = |guid: u32, b6: u8| DeleteRecord { guid, bytes: [0, 0, b6, 0] };
+
+            // Controls first: the player's character and a template are refused by the check.
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(soldier);
+            run(&[rec(soldier, 0), rec(0x8000_4381, 0)]);
+            assert!(guids.borrow().scene(soldier).is_some() && guids.borrow().scene(w1).is_some(), "control: refused, nothing destroyed");
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = 0;
+
+            run(&[rec(w1, 0), rec(w1, 0), rec(w3, 0)]);
+            for k in [w1, child, w3] {
+                let gm = guids.borrow();
+                assert!(gm.scene(k).is_none() && gm.signature(k).is_none() && gm.entity_of(k).is_none(), "0x{k:08X} keeps a row or its binding");
+                assert!(links.borrow().owner_of(k).is_none(), "0x{k:08X} keeps a RuntimePhysicalLink row");
+                assert!(!sw.borrow().havok_held.contains(&prop_key(k)), "0x{k:08X} keeps its Havok unit");
+            }
+            let removed: Vec<u64> = sw.borrow_mut().take_havok_ops().into_iter().filter_map(|op| match op {
+                HavokOp::Remove(u) => Some(u),
+                _ => None,
+            }).collect();
+            assert_eq!(removed, held.iter().map(|&k| prop_key(k)).collect::<Vec<_>>(), "each unit the weapons held leaves the Havok world once");
+            for e in entities {
+                assert!(ecs.borrow().get::<&crate::combat::components::CarriedBy>(e).is_err(), "no edge names the soldier");
+                assert!(sw.borrow().destroyed_records.contains(&e), "the weapon's entity goes at the next presented step");
+            }
+            assert!(crate::combat::inventory::carried(&ecs.borrow(), holder).is_empty());
+            assert!(guids.borrow().scene(soldier).is_some(), "the holder stays");
+
+            // The character's record with `+6` set passes the check: the soldier goes.
+            players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(soldier);
+            run(&[rec(soldier, 1)]);
+            assert!(guids.borrow().scene(soldier).is_none(), "+6 set: the check passes");
         }
 
         /// A placed entity `Object.Attach` hangs under an awake runtime spawn leaves the grid (`0x5182C0`) and
