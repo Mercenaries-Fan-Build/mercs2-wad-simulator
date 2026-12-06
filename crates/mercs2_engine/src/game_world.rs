@@ -8528,7 +8528,8 @@ mod stream_collision_tests {
                     q.push(*r);
                 }
                 let roster = players.borrow();
-                let mut host = crate::round_host::EngineRoundHost { guids: &guids, queue: &mut q, templates: None, deleting: false, stream: Some(&sw), players: Some(&roster) };
+                let mut reported = std::collections::BTreeSet::new();
+                let mut host = crate::round_host::EngineRoundHost { guids: &guids, queue: &mut q, templates: None, deleting: false, stream: Some(&sw), players: Some(&roster), reported: &mut reported };
                 let (mut table, mut spawn) = (ProjectileTable::default(), RoundSpawn::default());
                 consume(&mut ecs.borrow_mut(), &mut table, &mut spawn, &mut host).unwrap_or_else(|e| panic!("{e}"));
                 assert_eq!(q.drain(0), None, "the consumer took every record");
