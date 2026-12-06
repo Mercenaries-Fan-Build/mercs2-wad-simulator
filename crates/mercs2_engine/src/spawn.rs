@@ -270,6 +270,11 @@ const SPRING_TIME: f32 = f32::from_bits(0x3DCC_CCCD);
 const SPRING_C3: f32 = f32::from_bits(0x3E70_A3D7);
 const SPRING_C2: f32 = f32::from_bits(0x3EF5_C28F);
 
+/// The soldier node's Update `0x73CC40` (its vtable `+0x40`) as the controller's graph update reaches it, on the human's
+/// RTHuman record with the game LCG ([`update_human_controllers`] runs
+/// [`mercs2_anim::soldier::LandMovement::update`] with the world's reads).
+pub type NodeUpdate<'a> = dyn FnMut(&mut mercs2_anim::soldier::LandMovement, &mut mercs2_core::RtHuman, &mut mercs2_core::random::Lcg) -> Result<(), String> + 'a;
+
 /// What the stance dispatch `0x689B90` reads of the world when it builds a node.
 pub struct DispatchReads<'a> {
     /// The `_HumanPhysics` upright walk, jog and run speeds (`+0x20`, `+0x24`, `+0x28`), which only the civilian Init
@@ -311,11 +316,15 @@ pub struct ControllerUpdate {
 }
 
 /// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
-pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 4] = [
+pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 8] = [
     (0x0068_A8C0, "the ActionTable update (the action node +0xA0, its top track +0x8C, the action row +0xA4)", "anim"),
-    (0x0073_CC40, "LandMovement Update (vtable +0x40 of 0xBD2FE0)", "anim"),
     (0x0073_9630, "CivLandMovement Update: its per-frame reads (CivFrame) are not wired", "anim"),
     (0x0073_5DC0, "the pose snapshot's capture of the controller's pose (Evaluate is not wired)", "anim"),
+    (0x0042_3D10, "the human state machine's event post: the soldier node's posts (0xAADA50DB) reach no state machine", "anim (HSM part)"),
+    (0x0074_3E60, "the fidget sampler's new clip draw (0x7440C0 -> 0x743E60, 0x745860, SetRate): the sampler keeps its clip", "anim"),
+    (0x0067_BE70, "the clip-event queue's consumer: the soldier samplers' clip events are queued and dropped", "unassigned"),
+    (0x0069_4320, "the foot-placement selection over BoneControllerRuntime records: the soldier node's Foot Placement sees the bit clear", "anim"),
+    (0x0042_7DD0, "the human physics actor's +0x184 state: the soldier node reads 0, the activation's value (0x42567C)", "physics"),
 ];
 
 impl HumanAnimationControllerNEW {
@@ -506,7 +515,8 @@ impl HumanAnimationControllerNEW {
     /// 4. the ActionTable update `0x68A8C0` (not run: listed in `unported`);
     /// 5. the RTHuman `+0x30` / `+0x34` spring (`0x689A47..0x689AC8`, SSE single precision): `w = 2 / 0.1`, `k = w·dt`,
     ///    `d = ((k·0.235 + 0.48)·k + 1)·k + 1`, `t = (x·w + v)·dt`, `v = (v − t·w) / d`, `x = (t + x) / d`;
-    /// 6. the graph update (`0x736B30`, `0x736A80` on the Result `+0x90`): each top-track source in active order (a stance
+    /// 6. the graph update (`0x736B30`, `0x736A80` on the Result `+0x90`): each top-track source in active order (a soldier
+    ///    node's Update `0x73CC40` through `node_update`, the current node and the ones a stance change let go alike; a civilian
     ///    node's Update is listed in `unported`; the snapshot's does nothing), then the top Blend's Update `0x7386A0`, whose
     ///    released tracks let go of their sources ([`Self::detach`]); the Result's Update `0x848E30` does nothing;
     /// 7. with a track at `+0x88` whose `w·e` is below 1.0, RTHuman `+0x3C` loses bit `0x20` (`0x689AEB..0x689B0C`);
@@ -518,7 +528,14 @@ impl HumanAnimationControllerNEW {
     /// 10. the release walk `0x68B6B0` = `[0x2458F7C]` = `0x6320B0` (every capture read) with 0: each `+0x74` node whose count
     ///     is 0, in list order, unlinked (`+0x80` − 1) and handed to the pool's release `0x68C070` (returned in
     ///     [`ControllerUpdate::released`] for the caller's pool).
-    pub fn update(&mut self, dt: f32, frame: &ControllerFrame, rt: &mut mercs2_core::RtHuman, reads: &mut DispatchReads<'_>) -> Result<ControllerUpdate, String> {
+    pub fn update(
+        &mut self,
+        dt: f32,
+        frame: &ControllerFrame,
+        rt: &mut mercs2_core::RtHuman,
+        reads: &mut DispatchReads<'_>,
+        node_update: &mut NodeUpdate<'_>,
+    ) -> Result<ControllerUpdate, String> {
         let mut out = ControllerUpdate::default();
         let mut fired = false;
         if frame.primary != self.primary_item && !frame.thrown && frame.health.is_none_or(|cur| cur > REBUILD_HEALTH) {
@@ -549,16 +566,23 @@ impl HumanAnimationControllerNEW {
         rt.words_18[7] = (v - t * w) * inv;
         rt.words_18[6] = (t + x) * inv;
 
+        let mut sources = Vec::with_capacity(self.top.active().len());
         for &slot in self.top.active() {
-            let source = self.top.slots()[slot].source.ok_or_else(|| format!("0x736A80: human 0x{:08X}'s top track {slot} has no source", self.guid))?;
+            sources.push(self.top.slots()[slot].source.ok_or_else(|| format!("0x736A80: human 0x{:08X}'s top track {slot} has no source", self.guid))?);
+        }
+        for source in sources {
             if source == SNAPSHOT_SOURCE {
                 continue;
             }
-            let soldier = match &self.node {
-                Some(n) if source == self.node_source => matches!(n, StanceNode::Soldier(_)),
-                _ => self.released.iter().any(|(s, _)| *s == source),
+            let node = match &mut self.node {
+                Some(StanceNode::Soldier(p)) if source == self.node_source => Some(&mut p.node),
+                Some(_) if source == self.node_source => None,
+                _ => self.released.iter_mut().find(|(s, _)| *s == source).map(|(_, p)| &mut p.node),
             };
-            out.unported.push(if soldier { 0x0073_CC40 } else { 0x0073_9630 });
+            match node {
+                Some(n) => node_update(n, rt, reads.rng).map_err(|e| format!("0x73CC40 (human 0x{:08X}): {e}", self.guid))?,
+                None => out.unported.push(0x0073_9630),
+            }
         }
         for source in self.top.update(dt) {
             self.detach(source)?;
@@ -964,15 +988,51 @@ pub fn update_human_controllers(
         let mut rt = ecs.get::<&mut mercs2_core::RtHuman>(entity).map_err(|e| format!("0x689A65: human 0x{guid:08X} has no RTHuman record ({e}); the exe reads [0x30] of a null record"))?;
         let orientation = world.orientation(guid);
         let speeds = if c.civ { Some(world.speeds(guid)?) } else { None };
+        // The soldier node's reads (0x73CC40): the relation 0xDF9A44's row is the human's controller, whose +0x3C is the
+        // HumanStateMachine and [+8] its action (both captures: row object = the controller, vtable 0xBCDA90); the physics
+        // actor (0x17BF888 record, vtable +0xE0 = 0x63EF20 answers 1 for the human actor class 0xBA8D90).
+        let action = ecs.get::<&mercs2_core::HumanState>(entity).map(|h| h.action).unwrap_or(0);
+        let actor = ecs.get::<&crate::physics::hkp::character::HumanPhysicsActor>(entity).ok().map(|a| {
+            let (v, s, h) = (a.linear_velocity(), a.surface_velocity(), a.heading());
+            mercs2_anim::soldier_update::SoldierActor { velocity: [v.x, v.y, v.z], surface: [s.x, s.y, s.z], heading: [h.x, h.y, h.z], w184: 0 }
+        });
+        let mut node_unported = Vec::new();
         let update = {
             let mut build = |rng: &mut mercs2_core::random::Lcg, flags: &mut u16| {
                 let orientation = orientation.ok_or_else(|| format!("0x73B550: soldier 0x{guid:08X}: 0x665AF0 answers no transform"))?;
                 world.soldier(ecs, SoldierAt { entity, guid, orientation }, rng, flags)
             };
+            let mut node_update = |node: &mut mercs2_anim::soldier::LandMovement, rt: &mut mercs2_core::RtHuman, rng: &mut mercs2_core::random::Lcg| {
+                let orientation = orientation.ok_or_else(|| format!("0x73D840: soldier 0x{guid:08X}: 0x665AF0 answers no transform"))?;
+                let frame = mercs2_anim::soldier_update::SoldierFrame {
+                    relation_hash: action,
+                    actor,
+                    transform: mercs2_anim::foot_placement::EntityTransform { position: [0.0; 3], stamp: 0, orientation },
+                    foot_selected: false,
+                };
+                let mut queue = mercs2_anim::graph::ClipEventQueue::new();
+                let r = node.update(dt, &frame, rt, rng, &mut queue)?;
+                node_unported.extend([0x0069_4320, 0x0042_7DD0]);
+                if !r.events.is_empty() {
+                    node_unported.push(0x0042_3D10);
+                }
+                if !r.redraws.is_empty() {
+                    node_unported.push(0x0074_3E60);
+                }
+                if !queue.entries().is_empty() {
+                    node_unported.push(0x0067_BE70);
+                }
+                Ok(())
+            };
             let mut reads = DispatchReads { speeds, orientation, rng: &mut *rng, soldier: &mut build };
-            c.update(dt, &frame, &mut rt, &mut reads).map_err(|e| format!("0x689980 (human 0x{guid:08X}): {e}"))?
+            c.update(dt, &frame, &mut rt, &mut reads, &mut node_update).map_err(|e| format!("0x689980 (human 0x{guid:08X}): {e}"))?
         };
-        let ControllerUpdate { dispatched, released, unported } = update;
+        let ControllerUpdate { dispatched, released, mut unported } = update;
+        for a in node_unported {
+            if !unported.contains(&a) {
+                unported.push(a);
+            }
+        }
         let mut released_wrappers = Vec::with_capacity(released.len());
         for p in released {
             released_wrappers.push(p.wrapper);
@@ -1138,7 +1198,10 @@ mod tests {
         let out = {
             let mut build = |_: &mut Lcg, _: &mut u16| fetch.borrow_mut().fetch();
             let mut reads = DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build };
-            c.update(dt, frame, rt, &mut reads).unwrap()
+            // the pool's nodes here hold no clips: the node's Update 0x73CC40 is not run, as gate A11's emulator stubs it
+            // (gate A12, mercs2_anim's soldier_update_gates, runs it)
+            let mut node_update = |_: &mut mercs2_anim::soldier::LandMovement, _: &mut mercs2_core::RtHuman, _: &mut Lcg| Ok(());
+            c.update(dt, frame, rt, &mut reads, &mut node_update).unwrap()
         };
         let released: Vec<u32> = out.released.iter().map(|p| p.wrapper).collect();
         for p in out.released {
