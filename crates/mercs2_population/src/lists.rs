@@ -62,6 +62,13 @@ pub const WORKING_SET: usize = 3;
 pub const STATE_INLINE: u32 = 2;
 /// `+0x04` of a started long list (`0x247BFCB`).
 pub const STATE_LONG: u32 = 1;
+/// `[0x2460010]`: the second state the draw `0x6C6C40` takes. 0 in the image and in the new-game and 7 % captures, 2 in
+/// the others; the draw's SecuROM first-call stub `0x24EBF00` (`[0x245F34C]` before its first call) writes it 2 before
+/// it first runs the body (`handoff/parity/ws-density23/fc_draw.py` on the new-game capture, both cpuid sets), so the
+/// body always reads 2.
+pub const DRAW_STATE: u32 = 2;
+/// The most units the draw collects (`0x6C6CE4`: `cmp esi, 0x40; jge`).
+pub const DRAW_UNITS: usize = 0x40;
 /// `[0xB9B664]`: the progress at which a long list's working set takes its next turn (1.0).
 pub const TURN_PROGRESS: f32 = 1.0;
 /// `[0xB9854C]`: the most of a frame's `dt` the progress takes (0.2).
@@ -606,6 +613,53 @@ impl PopulationLists {
             i += 1;
         }
         Ok(())
+    }
+
+    /// The draw `FUN_004E86E0` (`eax` = the list key; the spawn's unit choice `0x24858B0` calls it): the list
+    /// `0x4E8510` (built when the table lacks it; none: 0), the loaded record of the key (`0x8242B0` on `0x16E49A0`; a key
+    /// not in the set reads `[0x16E480C]`, which nothing writes: 0), then `0x4EA100` → `[0x245F34C]` = `0x6C6C40`:
+    /// - a record whose state `+4` is neither 1 nor [`DRAW_STATE`] draws nothing (0);
+    /// - the units from the first non-negative weight `+0x20` up to `+0x1C` whose status byte (inline at `+0x28 + i` for
+    ///   state 2, else in the array `[+0x28]`) is 2 or 3, at most 64, each weighted `max(w, 1)`; none: 0;
+    /// - `r` = the game LCG's draw `% Σ` (its first step's increment from the VM helper `0x1A53CE0`, descriptor
+    ///   `0x2457A06`, the second `0x3C6EF35F`); the first unit whose weight brings the remainder to 0 or below, else the
+    ///   last one taken.
+    pub fn draw(&mut self, key: u32, entries: &BTreeMap<u32, Vec<UnitListEntry>>, rng: &mut Lcg) -> Result<u32, String> {
+        let Some(li) = self.table.find_or_build(key, entries)? else { return Ok(0) };
+        let Some(id) = self.loaded.get(key) else { return Ok(0) };
+        let r = self.records[id].as_ref().ok_or_else(|| format!("0x4E8717: loaded list 0x{key:08X} names a freed record"))?;
+        if r.state != STATE_LONG && r.state != DRAW_STATE {
+            return Ok(0);
+        }
+        let (first, units) = (r.first, r.units);
+        let list = self.table.list(li);
+        let mut taken: Vec<(u32, u32)> = Vec::new();
+        let mut sum = 0u32;
+        for i in first..units {
+            let b = self.status_byte(id, i, "0x6C6CB0")?;
+            if b != 2 && b != 3 {
+                continue;
+            }
+            let ix = usize::try_from(i).map_err(|_| format!("0x6C6CBE: list 0x{key:08X} unit index {i}"))?;
+            let unit = *list.units.get(ix).ok_or_else(|| format!("0x6C6CBE: list 0x{key:08X} has no unit {i}"))?;
+            let w = (*list.weights.get(ix).ok_or_else(|| format!("0x6C6CC8: list 0x{key:08X} has no weight {i}"))?).max(1) as u32;
+            taken.push((unit, w));
+            sum = sum.wrapping_add(w);
+            if taken.len() >= DRAW_UNITS {
+                break;
+            }
+        }
+        if taken.is_empty() {
+            return Ok(0);
+        }
+        let mut rem = (rng.next_draw() % sum) as i32;
+        for &(unit, w) in &taken {
+            rem = rem.wrapping_sub(w as i32);
+            if rem <= 0 {
+                return Ok(unit);
+            }
+        }
+        Ok(taken.last().expect("not empty").0)
     }
 
     /// A status byte of a started list: an inline list's at `+0x28 + i`, a long list's in its array `[+0x28]`.
