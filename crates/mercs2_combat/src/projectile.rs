@@ -431,12 +431,6 @@ pub trait FlightCalls {
     fn bounds(&mut self, world: &mut World, entity: Entity, guid: u32) -> Result<(), String>;
     fn step(&mut self, world: &mut World, entity: Entity, guid: u32, dt: f32) -> Result<(), String>;
     fn destroy(&mut self, world: &mut World, table: &mut ProjectileTable, entity: Entity, guid: u32) -> Result<(), String>;
-    /// A round whose [`check`](Self::check) stopped it (a hit that stops). The exe removes it when the hit consumer's kill
-    /// reaches it (`FUN_005234F0` step 8, [`crate::round_spawn::kill`]); the hit consumer is not ported, so the engine's
-    /// flight removes it here (STAND-IN, the hit-resolve part's to replace). Answers whether it removed the round.
-    fn stopped(&mut self, _world: &mut World, _table: &mut ProjectileTable, _entity: Entity, _guid: u32) -> Result<bool, String> {
-        Ok(false)
-    }
 }
 
 fn record(world: &World, e: Entity, guid: u32) -> Result<RuntimeProjectile, String> {
@@ -490,11 +484,9 @@ pub fn schedule(world: &mut World, table: &mut ProjectileTable, parity: &mut u8,
             calls.step(world, e, guid, acc)?;
             set_record(world, e, guid, |r| r.dt_acc = 0.0)?;
         }
-        // A hit that stops (`check` answers true with the round inside the world: `bounds` cleared PF_OUT); a round out of the
-        // world is destroyed next frame, as before.
-        if finished && record(world, e, guid)?.flags & PF_OUT == 0 && calls.stopped(world, table, e, guid)? {
-            continue;
-        }
+        // A finished round (a hit that stops, or a round out of the world) is not destroyed here: the exe's schedule
+        // destroys only a round that is not finished and has PF_OUT (`0x00532B55`). A stopped round is stepped again
+        // the next frame, its cast handle having been cleared by its resolve (`0x00530640`).
         if !finished && record(world, e, guid)?.flags & PF_OUT != 0 {
             calls.destroy(world, table, e, guid)?;
             continue;
@@ -1118,11 +1110,6 @@ impl FlightCalls for Flight<'_> {
     /// `0x00532910`: [`crate::round_spawn::destroy_round`] with the spawn's pool and the host.
     fn destroy(&mut self, world: &mut World, table: &mut ProjectileTable, _e: Entity, guid: u32) -> Result<(), String> {
         crate::round_spawn::destroy_round(world, table, self.spawn, &mut *self.host, guid).map_err(|e| format!("projectile 0x{guid:08X}: {e}"))
-    }
-    /// The stopped round's removal: [`destroy`](Self::destroy) (the kill's step 8, `0x00524847`), stand-in for the hit consumer.
-    fn stopped(&mut self, world: &mut World, table: &mut ProjectileTable, e: Entity, guid: u32) -> Result<bool, String> {
-        self.destroy(world, table, e, guid)?;
-        Ok(true)
     }
 }
 
@@ -2091,10 +2078,13 @@ pub(crate) mod tests {
         assert_eq!(got, Ok(1));
         assert_eq!(sets, vec![(0x4000_0001, WeaponFrame { pos: [0.0; 3], stamp: 1, quat: [0.0, 0.0, 0.0, 1.0] })]);
         assert_eq!(rec.map(|r| r.ray), Some(0x0008_0001), "the step after the check submitted the next ray");
-        // A body hit is one `[unported]` line and a stop: the round is destroyed (its RuntimeProjectile row goes).
-        let (got, rec, _) = pass_one(0x0007_0002);
-        assert_eq!(got, Ok(0), "the body hit's line is reported, the stopped round is not counted, the pass goes on");
-        assert!(rec.is_none(), "the stopped round is removed");
+        // A body hit is one `[unported]` line and a stop: the round is finished, so the schedule counts it and does not
+        // step it this frame; it is not destroyed (`0x00532B55`), and its cast handle is cleared by the resolve (`0x00530640`).
+        let (got, rec, sets) = pass_one(0x0007_0002);
+        assert_eq!(got, Ok(1), "the stopped round is finished and kept: counted, the pass goes on");
+        assert_eq!(rec.map(|r| r.ray), Some(0), "the resolve cleared the cast handle; no step this frame");
+        assert_eq!(sets.len(), 1, "the render write (0x00530FF0) runs before the stop verdict is read");
+        assert!(rec.is_some(), "the stopped round is not removed");
     }
 
     /// [`pose_fetch`] without a tracer: both poses are the SceneObject frame, the first counter
