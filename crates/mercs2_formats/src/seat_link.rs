@@ -83,6 +83,10 @@ pub struct SeatFlags {
     /// phantom in the Havok world, while seated (`test dword [record], 0x100` at `0x53A592`,
     /// `0x535103`, `0x540FCE`, `0x66A383`).
     pub rider_vulnerable: bool,
+    /// The record's first word as it sits in the record (little-endian), the bits above among the others:
+    /// what the exe's readers test with a mask (`test byte [record], 1` in the seat finder `0x028ED000`,
+    /// `0x5857E0` on `0x17BD808` then word 0 in the driver lookup `0x5362E0`).
+    pub word: u32,
 }
 
 /// A fixed-size record's fields, `(field-name hash, value)` in schema order.
@@ -108,12 +112,18 @@ pub fn template_seat_flags(we: &WorldEntity) -> Result<BTreeMap<u32, SeatFlags>,
         for r in &c.records {
             let values = fields(c, &r.payload, &r.keys)?;
             let bit = |name: &str| word(PARAMETERS_CLASS, &r.keys, &values, pandemic_hash_m2(name), name).map(|v| v != 0);
+            let first = match &r.payload {
+                Payload::Fixed(bytes) => bytes.get(..4),
+                _ => None,
+            }
+            .ok_or_else(|| format!("{PARAMETERS_CLASS}: keys {:08X?}: the record has no first word", r.keys))?;
             let flags = SeatFlags {
                 driver: bit("bIsDriverSeat")?,
                 gunner: bit("bIsGunnerSeat")?,
                 cargo: bit("bIsCargoSeat")?,
                 player_usable: bit("bCanPlayerUse")?,
                 rider_vulnerable: bit("bIsRiderVulnerable")?,
+                word: u32::from_le_bytes([first[0], first[1], first[2], first[3]]),
             };
             for &k in &r.keys {
                 if out.insert(k, flags).is_some() {
