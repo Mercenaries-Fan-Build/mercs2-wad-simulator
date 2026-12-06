@@ -450,7 +450,7 @@ fn cosine(index: i32) -> f32 {
 
 /// The heading of a view block's two midpoints (`0x5049EC..0x504A91`, `0x504C48..0x504D8B`): `y = -0.0 - dx`; 0 when
 /// `dz` and `y` both equal 0 (`ucomiss`, `lahf; test ah, 0x44`: a NaN calls it), else `atan2(y, dz)`.
-fn view_heading(dx: f32, dz: f32) -> f32 {
+pub(crate) fn view_heading(dx: f32, dz: f32) -> f32 {
     let y = sse::sub(NEG_ZERO, dx);
     if dz == 0.0 && y == 0.0 {
         0.0
@@ -460,7 +460,7 @@ fn view_heading(dx: f32, dz: f32) -> f32 {
 }
 
 /// `w + (to - w) · 0.5` (`subss`, `mulss`, `addss` in that order).
-fn mid(w: f32, to: f32) -> f32 {
+pub(crate) fn mid(w: f32, to: f32) -> f32 {
     sse::add(w, sse::mul(sse::sub(to, w), HALF))
 }
 
