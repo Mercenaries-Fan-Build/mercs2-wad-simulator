@@ -565,6 +565,9 @@ impl TemplateRecords {
         for (k, v) in pc::template_building_physics(we)? {
             physics.entry(k).or_default().building = Some(v);
         }
+        for k in keys_of(pc::UNCRUSHABLE) {
+            physics.entry(k).or_default().uncrushable = true;
+        }
         use crate::combat::inventory::WeaponListener;
         let mut weapon_listeners: BTreeMap<u32, Vec<WeaponListener>> = BTreeMap::new();
         for (k, row) in crate::combat::stats::read_projectile_base(we)? {
@@ -649,6 +652,11 @@ pub struct EntityPhysics {
     pub default_activate: Option<u8>,
     /// `_BuildingPhysics`.
     pub building: Option<mercs2_formats::physics_components::BuildingPhysics>,
+    /// `PhysicsPropertyUncrushable`: the entity or its template carries a row, which is all the lookup
+    /// `0x5857E0(0x17BC098, guid)` of the owner's vtable `+0xB4` (`0x433820`) asks (the container's flag word
+    /// `[0x17BC0A0]` has bit 3 clear, 0 in both captures: a miss of the entity's own row falls back to its
+    /// template).
+    pub uncrushable: bool,
 }
 
 impl EntityPhysics {
@@ -663,6 +671,7 @@ impl EntityPhysics {
             gravity_scale: self.gravity_scale.or(t.gravity_scale),
             default_activate: self.default_activate.or(t.default_activate),
             building: self.building.or(t.building),
+            uncrushable: self.uncrushable || t.uncrushable,
         }
     }
 
@@ -885,6 +894,7 @@ impl PlacedCatalog {
         let own_building = pc::placed_building_physics(block)?;
         let mut own_records = mercs2_formats::bone_controllers::placed_own_records(block)?;
         let mut own_crashable = pc::placed_crashable(block)?;
+        let own_uncrushable = component_keys(block, pc::UNCRUSHABLE)?;
         let own_health = mercs2_formats::health::placed_health(block)?;
         let own_equipment = crate::combat::stats::read_placed_equipment(block)?;
         let ents = placed_entities(block)?;
@@ -904,6 +914,7 @@ impl PlacedCatalog {
                 gravity_scale: own_gravity.get(&e.key).copied(),
                 default_activate: own_activator.get(&e.key).copied(),
                 building: own_building.get(&e.key).copied(),
+                uncrushable: own_uncrushable.contains(&e.key),
             };
             let own_hibernation = own_hib.get(&e.key).copied();
             // A `Model` of 0 is no model: the ModelName activation requests nothing for it (`0x669633`).
