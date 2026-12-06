@@ -138,7 +138,7 @@ fn the_seated_hero_sits_where_the_capture_holds_him() {
 }
 
 /// The seat's RuntimePhysicalLink row comes and goes with the seat, through the game's route (`Vehicle.Enter` /
-/// `Vehicle.Exit` → `GameScriptHost::take_seat_changes` → `StreamingWorld::seat_change`):
+/// `Vehicle.Exit` → `StreamingWorld::immediate_seat` / `immediate_exit`, inside the binding):
 /// - in the Speed Boat's driver seat, the boat holds the rider's row: the seat's SeatLink hardpoint, the rider,
 ///   no offset, identity, and the serial the seat link writes (the boat's key + 1, `0x534B14`..`0x534B81`)
 ///   after the seat complete's rewrite (`max_u(s, 1) + 2`, `FUN_0053A460` at `0x53A2CA`); the add listener
@@ -186,11 +186,8 @@ fn the_seat_row_comes_and_goes_with_the_seat() {
         mercs2_formats::seat_link::seat_of_type(&seats.template_seats()[&SPEED_BOAT], kind).unwrap_or_else(|| panic!("the Speed Boat has no seat {kind:?}")).hard_point
     };
     let drain = || {
-        let changes = host.borrow_mut().take_seat_changes();
+        let changes = sw.borrow_mut().take_seat_changes();
         assert!(!changes.is_empty(), "the script changed a seat");
-        for c in &changes {
-            sw.borrow_mut().seat_change(c).unwrap_or_else(|e| panic!("{e}"));
-        }
     };
     let row = || links.borrow().record(boat, rider).copied();
     // A pass over the boat (its row posted as its SetTransform's listener `0x4FD400` posts it), the rider's row
@@ -234,8 +231,9 @@ fn the_seat_row_comes_and_goes_with_the_seat() {
 /// `0x53AE84` → the unlink `0x534BE0`); the hero placed beside the boat (`PlayerController::place`); then a pass
 /// over the boat (its SetTransform heard, then the link-tree pass). The hero stays where he was placed.
 ///
-/// Control: the order the loop had before (placed first, the changes drained at the next Lua entry after the pass):
-/// the pass puts him back at the seat.
+/// Control: placed beside the boat while still seated, the pass puts him back at the seat. (The unseat's rows go
+/// inside `Vehicle.Exit` now, as the immediate exit erases them within its call; the drain only posts and moves the
+/// actor, so the loop's earlier order no longer differs.)
 #[test]
 fn the_use_exit_leaves_the_hero_where_it_places_him() {
     use mercs2_engine::script::{EngineHost, Guid, ScriptHost};
@@ -299,14 +297,14 @@ fn the_use_exit_leaves_the_hero_where_it_places_him() {
     assert_eq!(links.borrow().record(boat, hero), None, "the unseat erased the row");
     assert_eq!(hero_at(), beside, "the pass leaves the hero where the exit placed him");
 
-    // Control: the loop's earlier order.
+    // Control: placed beside the boat while still seated, the pass puts him back at the seat.
     sh.exec("assert(Vehicle.Enter(uBoat, uHero, \"d\"))", "@enter again").unwrap_or_else(|e| panic!("{e}"));
     drain();
     pass();
-    assert!(host.borrow_mut().vehicle_exit(u64::from(hero)), "the seated hero leaves");
     player.place(&mut ecs.borrow_mut(), beside);
     pass();
-    assert_ne!(hero_at(), beside, "placed before the unseat, the pass puts him back at the seat");
+    assert_ne!(hero_at(), beside, "placed while seated, the pass puts him back at the seat");
+    assert!(host.borrow_mut().vehicle_exit(u64::from(hero)), "the seated hero leaves");
     drain();
 }
 
