@@ -1022,6 +1022,7 @@ mod tests {
                 requests: &mut requests,
                 fakes: &mut fakes,
                 weapons: &weapons,
+                listener: None,
             };
             let p = resolve(&host, 0x4000_0001, |g| host.projectile_physics_row(g)).unwrap().expect("the bullet's ProjectilePhysics");
             let f = |v: f32| v.to_bits();
