@@ -810,6 +810,23 @@ pub fn resolve(
     })
 }
 
+/// The `ModifierKeyEnum` `Car` value (`pandemic_hash_m2("Car")`, gated by the stats test): the surface key the exe's
+/// `0x00631FB0` returns for a car's guid (ws-weapons55, the VM run offline with `esi` = the car's guid).
+pub const SURFACE_KEY_CAR: u32 = 0xCE27_C791;
+
+/// The car body hit's verdict (`FUN_005305E0` `0x00530BBF`–`0x00530C05`): the matrix cell (surface, DamageKey) above
+/// 0 stops the round, else it passes through with the struck guid and the hit point. The matrix call takes the
+/// surface in `esi` (`0x00530BEC`, the row: `FUN_00632360`'s ModifierKey) and the DamageKey as its stack argument
+/// (`0x00530BE6`); the cell starts at 0 (`0x00530BC5`) and the test is against `0.0` (`0x00B9B690`).
+pub fn car_body_verdict(matrix: &ModifierMatrix, damage_key: u32, hit: &WorldRayHit) -> HitOutcome {
+    let m = matrix.cell(SURFACE_KEY_CAR, damage_key).unwrap_or(0.0);
+    if m > 0.0 {
+        HitOutcome::Stop
+    } else {
+        HitOutcome::PassThrough { guid: hit.owner_guid, pos: hit.point.to_array() }
+    }
+}
+
 /// What `FUN_005305E0` hands `FUN_00530FA0` (its out bytes `*hit` and `*stop`, the hit guid and position
 /// it writes only for a hit that does not stop).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -845,13 +862,13 @@ pub fn check<H: SceneHost + ?Sized>(
     rec: &mut RuntimeProjectile,
     guid: u32,
     viewers: &[Option<Viewer>; MAX_VIEWERS],
-    resolve: impl FnOnce(&mut RuntimeProjectile) -> Result<Option<HitOutcome>, String>,
+    resolve: impl FnOnce(&mut RuntimeProjectile, &H) -> Result<Option<HitOutcome>, String>,
     scene: &mut H,
 ) -> Result<bool, String> {
     if rec.ray == 0 {
         return Ok(false);
     }
-    let Some(outcome) = resolve(rec)? else { return Ok(false) };
+    let Some(outcome) = resolve(rec, &*scene)? else { return Ok(false) };
     if !bounds(rec, viewers) {
         return Ok(true);
     }
@@ -1068,25 +1085,34 @@ impl FlightCalls for Flight<'_> {
         let named = |e: String| format!("projectile 0x{guid:08X}: {e}");
         let key = resolve_row(host, guid, |g| host.damage_key_row(g)).map_err(named)?.map(DamageKeyComponent);
         let physics = resolve_row(host, guid, |g| host.projectile_physics_row(g)).map_err(named)?;
-        let scene: &mut dyn SceneHost = &mut *self.host;
+        let scene: &mut dyn RoundHost = &mut *self.host;
         let hits = &mut *self.hits;
         let mut r = world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?;
         check(
             &mut r,
             guid,
             &viewers,
-            |rec| match resolve(rec, jobs, level, &mut |p, flag| water.query_480440(p, flag))? {
+            |rec, rh| match resolve(rec, jobs, level, &mut |p, flag| water.query_480440(p, flag))? {
                 RayResult::Stale => Ok(None),
                 RayResult::Miss => Ok(Some(HitOutcome::Miss)),
                 RayResult::Water(w) => Ok(Some(water_hit(rec, guid, &w, key, physics.as_ref(), matrix, hits))),
-                // The body hit's continuation is not ported (FUN_00407CD0, FUN_00530410, 0x0051DA70, the surface key 0x00631FB0,
-                // the cells, the hit message): one line, and the round stops there (STAND-IN, the hit-resolve part's to replace).
                 RayResult::Object(h) => {
+                    // The struck object's surface: its ModifierKey row 0, own else its template's (`0x00649440`, then the
+                    // surface key `0x00631FB0` the body path reads at `0x00530B6B`).
+                    let surface = resolve_row(rh, h.owner_guid, |g| rh.modifier_key_row(g)).map_err(|e| format!("projectile 0x{guid:08X}: {e}"))?;
+                    if surface != Some(SURFACE_KEY_CAR) {
+                        // A human or unknown class keeps the stand-in: its continuation is not ported, and the round stops.
+                        println!(
+                            "[unported] FUN_005305E0 0x00530A03: the body hit on 0x{:08X} by round 0x{guid:08X} (surface {surface:08X?}, not a car: the human verdict and FUN_00407CD0, FUN_00530410, 0x0051DA70, the cells, the hit message) is not ported: the round stops (STAND-IN)",
+                            h.owner_guid
+                        );
+                        return Ok(Some(HitOutcome::Stop));
+                    }
                     println!(
-                        "[unported] FUN_005305E0 0x00530A03: the body hit on 0x{:08X} by round 0x{guid:08X} (FUN_00407CD0, FUN_00530410, 0x0051DA70, surface key 0x00631FB0, the cells, the hit message) is not ported: the round stops",
+                        "[unported] FUN_005305E0 0x00530E30 / 0x00530BBF: the car body's VM calls 0x632050 and 0x6320A0 and the continuation after the verdict (0x00530C05-0x00530F8C: the damage, the hit message) are not ported; the verdict is ported (round 0x{guid:08X} hit 0x{:08X})",
                         h.owner_guid
                     );
-                    Ok(Some(HitOutcome::Stop))
+                    Ok(Some(car_body_verdict(matrix, key.map_or(DEFAULT_DAMAGE_KEY, |k| k.0), &h)))
                 }
             },
             scene,
@@ -1237,6 +1263,7 @@ pub(crate) mod tests {
         /// Each guid's SceneObject `+0x14` template (a guid absent has no SceneObject).
         pub(crate) templates: std::collections::BTreeMap<u32, u32>,
         pub(crate) damage_key: std::collections::BTreeMap<u32, u32>,
+        pub(crate) modifier_key: std::collections::BTreeMap<u32, u32>,
         pub(crate) physics: std::collections::BTreeMap<u32, ProjectilePhysics>,
         /// The guids the destroy queued (`queue_delete`), in order.
         pub(crate) queued: Vec<u32>,
@@ -1244,7 +1271,7 @@ pub(crate) mod tests {
 
     impl<'s, S: SceneHost> SceneOnly<'s, S> {
         pub(crate) fn new(scene: &'s mut S) -> Self {
-            SceneOnly { scene, templates: Default::default(), damage_key: Default::default(), physics: Default::default(), queued: Vec::new() }
+            SceneOnly { scene, templates: Default::default(), damage_key: Default::default(), modifier_key: Default::default(), physics: Default::default(), queued: Vec::new() }
         }
     }
 
@@ -1283,6 +1310,9 @@ pub(crate) mod tests {
     impl<S: SceneHost> RoundHost for SceneOnly<'_, S> {
         fn damage_key_row(&self, guid: u32) -> Result<Option<u32>, String> {
             Ok(self.damage_key.get(&guid).copied())
+        }
+        fn modifier_key_row(&self, guid: u32) -> Result<Option<u32>, String> {
+            Ok(self.modifier_key.get(&guid).copied())
         }
         fn physical_link_row(&self, _: u32) -> Result<bool, String> {
             panic!("{NO_ROUND_CALL}")
@@ -2634,7 +2664,7 @@ pub(crate) mod tests {
                 &mut rec,
                 0x4004_9F9B,
                 &[None; MAX_VIEWERS],
-                |r| {
+                |r, _| {
                     calls_cell.borrow_mut().push("R");
                     r.ray = 0;
                     Ok(outcome)
@@ -2793,7 +2823,7 @@ pub(crate) mod tests {
         let mut rec = RuntimeProjectile { flags: PF_TRACER | PF_HALF_RATE, ray: 1, ..round(0) };
         let mut host = Scenes::default();
         host.so.insert(0x4000_0001, [0; 5]);
-        let err = check(&mut rec, 0x4000_0001, &[None; MAX_VIEWERS], |_| Ok(Some(HitOutcome::Miss)), &mut host).unwrap_err();
+        let err = check(&mut rec, 0x4000_0001, &[None; MAX_VIEWERS], |_, _| Ok(Some(HitOutcome::Miss)), &mut host).unwrap_err();
         assert!(err.contains("0x00530114") && err.contains("no RuntimeFakeProjectile row"), "the render reads the row first: {err}");
     }
 
@@ -2887,7 +2917,7 @@ pub(crate) mod tests {
                     rec,
                     guid,
                     &[None; MAX_VIEWERS],
-                    |r| {
+                    |r, _| {
                         r.ray = 0;
                         Ok(Some(outcome))
                     },
@@ -2948,5 +2978,44 @@ pub(crate) mod tests {
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].kind, ImpactKind::Explosion);
         assert_eq!(impacts[0].normal, Vec3::Y);
+    }
+
+    /// The car body verdict ([`car_body_verdict`]) against the G18 matrix: for every DamageKey column, the car row's
+    /// `full` cell above 0 stops the round and the rest pass through with the struck guid and point. The expected
+    /// values are read from the G18 rows directly (the gate's own table, not `cell`), and both outcomes must occur.
+    #[test]
+    fn a_car_body_hit_stops_or_passes_by_the_car_row_of_the_matrix() {
+        let t = crate::damage::tests::g18_table();
+        let m = crate::damage::tests::g18_matrix(&t);
+        let car = 0x4004_9FBC;
+        let hit = WorldRayHit {
+            point: Vec3::new(1.0, 2.0, 3.0),
+            normal: Vec3::Y,
+            fraction: 0.5,
+            owner_guid: car,
+            owner_kind: 2,
+            owner_flag_15: false,
+            link_index: 0,
+            surface: [0, 0],
+            surface_flag: 0,
+            shape_keys: [0; 8],
+        };
+        let (mut stops, mut passes) = (0usize, 0usize);
+        for &dk in &t.col_keys {
+            let want = t.rows.iter().find(|x| x.0 == "full" && x.1 == SURFACE_KEY_CAR && x.2 == dk).map(|x| f32::from_bits(x.3));
+            let want = want.unwrap_or_else(|| panic!("G18 has no full row for the Car row and column 0x{dk:08X}"));
+            let got = car_body_verdict(&m, dk, &hit);
+            if want > 0.0 {
+                stops += 1;
+                assert_eq!(got, HitOutcome::Stop, "column 0x{dk:08X}: the Car cell {want} stops");
+            } else {
+                passes += 1;
+                assert_eq!(got, HitOutcome::PassThrough { guid: car, pos: [1.0, 2.0, 3.0] }, "column 0x{dk:08X}: the Car cell {want} passes");
+            }
+        }
+        assert!(stops > 0 && passes > 0, "the verdict must be decided both ways across the columns (stops {stops}, passes {passes})");
+        let unknown_column = car_body_verdict(&m, 0x4000_0001, &hit);
+        let index_zero = f32::from_bits(t.rows.iter().find(|x| x.0 == "full" && x.1 == SURFACE_KEY_CAR && x.2 == t.col_keys[0]).map(|x| x.3).unwrap_or(0));
+        assert_eq!(unknown_column == HitOutcome::Stop, index_zero > 0.0, "an unknown DamageKey resolves to column 0 (the exe's first-match search)");
     }
 }
