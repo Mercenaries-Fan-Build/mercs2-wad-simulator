@@ -5693,6 +5693,10 @@ pub struct HavokGame {
     /// the HumanStateMachine setter `0x68CC00` posts into it ([`crate::spawn::hsm_set_state`]), and the controller pass
     /// drains it ([`crate::spawn::drain_transitions`]).
     pub transition_queue: crate::subscriber_queue::TransitionQueueGame,
+    /// The AI message ring `0x12476F0` with retail's six subscribers ([`crate::subscriber_queue::AiRingGame`]): the
+    /// instant seat posts into it ([`crate::riding::drain_seat_changes`]), and the HumanStateMachine's event reader
+    /// takes its messages after the seat pump ([`crate::spawn::hsm_ring_reader`]).
+    pub ai_ring: crate::subscriber_queue::AiRingGame,
 }
 
 pub use crate::subscriber_queue::LinkEvent;
