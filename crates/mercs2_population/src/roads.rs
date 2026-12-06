@@ -9,7 +9,9 @@
 //! A table entry goes back to the pool when its road deactivates ([`RoadTable::deactivate`], `0x67BB40`, gate P9): the
 //! `Road` class handler (vtable `0xBCCE08` in the activation listener array `0xED3D20`, minted at `0x670AE0`) has
 //! deactivate `+0x1C` = `0x66C400` → `0x5066B0` = `[0x245F3E8]` = `0x67BB40`, which releases the entry (`0x633100`)
-//! and takes the road out of the active roads ([`ActiveRoads`], `0x602CD0`) the list fill walks.
+//! and takes the road out of the active roads ([`ActiveRoads`], `0x602CD0`) the list fill walks. Its begin `0x66C470`
+//! ends in the activation `0x506620` ([`RoadTable::activate`], gate P19), which adds the road to them (`0x56F060`) and
+//! builds its entry.
 //!
 //! The lists' fill finds the road nearest each player with [`RoadTable::nearest`] (`0x4DF0C0`, the walk of the active
 //! roads) and [`PathSpline::nearest`] (`0x461540`, the nearest point of a road's path), gate P12.
@@ -60,6 +62,10 @@ pub enum RoadContainer {
     /// `Health` `0x17BBF58`: 2 words (stride 8); the build reads word 0 of a link child's row as a float
     /// (`0x4DEB8D`). Its flags `[0x17BBF60]` are 0 in both captures: the template fallback (inline at `0x4DEA7B`).
     Health,
+    /// `PopulationDynamicRoad` `0x17BDB78`: 3 words (stride 12, the u16 `[0x17BDB9C]`); the road activation
+    /// [`RoadTable::activate`] asks only whether a row exists (`0x50664F`). Its flags `[0x17BDB80]` are 0 in both
+    /// captures: the template fallback.
+    PopulationDynamicRoad,
 }
 
 impl RoadContainer {
@@ -71,6 +77,7 @@ impl RoadContainer {
             RoadContainer::LaneZeroDirection => 1,
             RoadContainer::RoadIntersection => 31,
             RoadContainer::Health => 2,
+            RoadContainer::PopulationDynamicRoad => 3,
         }
     }
 }
@@ -800,6 +807,30 @@ impl RoadTable {
         }
         self.release(key)?;
         active.remove(key)
+    }
+
+    /// `FUN_00506620` (`esi` = key), the activation the `Road` handler's begin `0x66C470` ends with (`0x66C4DE`, on
+    /// every path after the `Road` row test, whether or not the `path` asset came back): the `Road` row (`0x5857E0` on
+    /// `[0x245D96C]` = `0x17BD8F8`, through the template; none: nothing); when its words 2 and 3 (the end keys) are
+    /// each 0 or -1 (`0x506633..0x506646`), a `PopulationDynamicRoad` row is needed (`0x50664F`; none: nothing); the
+    /// `LaneData` row (none: nothing); when all four lanes' types are 2 or 3 (`0x506668..0x506699`), nothing; else
+    /// the road joins the active roads (`0x50A0D0` = `0x56F060`, [`ActiveRoads::add`]) and its table entry is built
+    /// (the tail jump to `0x506220`).
+    pub fn activate(&mut self, src: &dyn RoadSource, active: &mut ActiveRoads, key: u32) -> Result<(), String> {
+        let Some(road) = component_row(src, RoadContainer::Road, key) else { return Ok(()) };
+        let road: [u32; 10] = road.try_into().map_err(|_| format!("0x506630: the Road row of 0x{key:08X} has {} words, not 10", road.len()))?;
+        let no_end = |w: u32| w == 0 || w == u32::MAX;
+        if no_end(road[2]) && no_end(road[3]) && component_row(src, RoadContainer::PopulationDynamicRoad, key).is_none() {
+            return Ok(());
+        }
+        let Some(lanes) = component_row(src, RoadContainer::LaneData, key) else { return Ok(()) };
+        let lanes: [u32; 16] = lanes.try_into().map_err(|_| format!("0x506668: the LaneData row of 0x{key:08X} has {} words, not 16", lanes.len()))?;
+        if [0, 4, 8, 12].iter().all(|&w| lanes[w] == 2 || lanes[w] == 3) {
+            return Ok(());
+        }
+        active.add(key)?;
+        self.entry_of(src, key)?;
+        Ok(())
     }
 
     /// `FUN_004DF720` (`= 0x247C5E0`; stdcall out, key): `None` when it answers false. Key 0: false at once
