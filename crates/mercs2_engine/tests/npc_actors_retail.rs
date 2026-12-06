@@ -188,7 +188,7 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     assert_eq!(rso.pos, pos, "at the spawn");
     // the negative control first, on a copy of the queued complete with EquipmentLink's moved before idx42
     let old_order = match &ops[0] {
-        HavokOp::ActivateHuman { guid, template, physics, position, rotation, ai_record, controller, .. } => HavokOp::ActivateHuman {
+        HavokOp::ActivateHuman { guid, template, physics, position, rotation, ai_record, controller, state_table, .. } => HavokOp::ActivateHuman {
             entity: ecs.borrow_mut().spawn(()),
             guid: *guid ^ 0x0F00_0000,
             template: *template,
@@ -198,6 +198,7 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
             ai_record: *ai_record,
             listeners: vec![81, 16, 21, 42],
             controller: controller.clone(),
+            state_table: state_table.clone(),
         },
         _ => unreachable!("matched above"),
     };
