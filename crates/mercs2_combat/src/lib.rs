@@ -67,7 +67,7 @@ pub mod round_spawn;
 pub mod stats;
 
 pub use components::{
-    CarriedBy, CheatInfiniteAmmo, DamageKeyComponent, Equipment, EquipmentType, HomingState, InventoryFlags, PendingDestroy,
+    CarriedBy, CheatInfiniteAmmo, DamageKeyComponent, Equipment, EquipmentType, HomingState, InventoryFlags,
     RuntimeExplosion, RuntimeFlightNoise, RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile,
     WeaponStatsStandIn, WeaponVisibility,
 };
