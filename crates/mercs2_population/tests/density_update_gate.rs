@@ -3,7 +3,7 @@
 //! emulator ([`p1_density_update_emu.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/population_spawner/gates/p1_density_update_emu.py))
 //! on `20261103_new-game-first-mission-start.dmp` and `20261021_chris-jacobs-mid-mission.dmp`, over 200-frame sweeps
 //! and constructed cases (player modes 0 / 2 / 7 / 8, the flag both ways, `band` and `range` at their bounds and NaN,
-//! a NaN crowd value, `[0xED27B4]` set (case `vehicles_off`, which drops the people demand), a surplus, a deficit past 10, two and three players, the trickle cursor wrapping).
+//! a NaN crowd value, `[0xED27B4]` set (case `people_off`, which drops the people demand), a surplus, a deficit past 10, two and three players, the trickle cursor wrapping).
 //!
 //! The table (`gate_data/p1_density_update.tsv`, numbers only) holds each case's inputs and state before frame 0, every
 //! call the exe made to the placer `FUN_00508D90` (site, list slot, count, flags, float, `xmm4`, the byte, the game LCG at
