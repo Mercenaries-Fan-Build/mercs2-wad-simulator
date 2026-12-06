@@ -58,6 +58,10 @@ pub struct EngineRoundHost<'a> {
     pub fakes: &'a mut BTreeMap<u32, FakeProjectileRow>,
     /// The RuntimeWeapon rows (`0x017BEC08`) as the step's fire pass sees them: key → (owner, player) keys.
     pub weapons: &'a BTreeMap<u32, (u32, u32)>,
+    /// The delete listener table's population entry `FUN_00501ED0` (the game's `mercs2_population::unit_deleted` over its
+    /// ambient population), which [`RoundHost::delete_listeners`] calls with the record's key; `None` where no consumer
+    /// runs (the weapon tick's host), where the call is an error.
+    pub listener: Option<&'a mut dyn FnMut(u32) -> Result<(), String>>,
 }
 
 /// An `Err` for a read or write of `what`, whose exe container the engine does not hold.
@@ -324,13 +328,18 @@ impl RoundHost for EngineRoundHost<'_> {
         Ok(s.delete_id_row(guid))
     }
     /// The delete listener table `0x00DCEB80` (`[0x00DCEBC4]` = 4 in both captures: `0x006B7720`, `0x006C4EB0`,
-    /// `0x00540460`, `0x00501ED0`), none of them ported: one line naming them and the key, and the consumer goes on as
-    /// it would after listeners that did nothing.
+    /// `0x00540460`, `0x00501ED0`), called in that order: the first three are not ported (one line naming them and the
+    /// key, the consumer going on as it would after listeners that did nothing); the fourth, the population's
+    /// `0x00501ED0`, is [`Self::listener`].
     fn delete_listeners(&mut self, guid: u32) -> Result<(), String> {
         eprintln!(
-            "[delete] LOG: FUN_004F2A90 0x004F2B44 the delete listeners 0x00DCEB80 (0x006B7720, 0x006C4EB0, 0x00540460, 0x00501ED0; not ported, owner unassigned) of 0x{guid:08X}: none run"
+            "[delete] LOG: FUN_004F2A90 0x004F2B44 the delete listeners 0x00DCEB80 0x006B7720, 0x006C4EB0, 0x00540460 (not ported, owner unassigned) of 0x{guid:08X}: none run"
         );
-        Ok(())
+        let listener = self
+            .listener
+            .as_mut()
+            .ok_or_else(|| format!("0x{guid:08X}: the delete listener 0x00501ED0 (the population's) is not attached to this host"))?;
+        listener(guid).map_err(|e| format!("0x00501ED0 (0x{guid:08X}): {e}"))
     }
     fn set_deleting(&mut self, on: bool) {
         self.deleting = on;
@@ -561,7 +570,7 @@ mod tests {
         fakes: &'a mut BTreeMap<u32, FakeProjectileRow>,
         weapons: &'a BTreeMap<u32, (u32, u32)>,
     ) -> EngineRoundHost<'a> {
-        EngineRoundHost { guids, queue, templates: None, deleting: false, stream: None, players: None, reported, requests, fakes, weapons }
+        EngineRoundHost { guids, queue, templates: None, deleting: false, stream: None, players: None, reported, requests, fakes, weapons, listener: None }
     }
 
     /// The scene reads answer from the GuidMap: the SceneObject frame (stored i16s, word 1), the state bits,
