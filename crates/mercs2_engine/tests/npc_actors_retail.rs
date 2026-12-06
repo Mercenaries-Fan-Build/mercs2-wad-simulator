@@ -193,8 +193,7 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     }
     assert!(ecs.borrow().get::<&RuntimeInventory>(e).is_err(), "no queued listener has run");
     // the drain runs before the visual: the Ai complete's agent reads GetTransform's answer, the RuntimeSceneObject record
-    let host = mercs2_engine::script_host::GameScriptHost::new("vz");
-    let inputs = mercs2_engine::locomotion::agent_inputs(&ecs.borrow(), &guids.borrow(), &sw, &host, soldier).unwrap_or_else(|e| panic!("{e}"));
+    let inputs = mercs2_engine::locomotion::agent_inputs(&ecs.borrow(), &guids.borrow(), &sw, soldier).unwrap_or_else(|e| panic!("{e}"));
     let rso = *guids.borrow().runtime_scene(soldier).expect("ModelName's record");
     let t = inputs.transform.expect("the agent's transform without a visual");
     assert_eq!((t.pos.to_array(), t.quat), (rso.pos, rso.quat), "GetTransform 0x665AF0: the RuntimeSceneObject record");
