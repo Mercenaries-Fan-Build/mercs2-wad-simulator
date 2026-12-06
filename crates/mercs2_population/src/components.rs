@@ -188,17 +188,55 @@ impl Default for SocialUse {
     }
 }
 
-/// `RtPopMembership` (`0x8c8e5490`, stride 0x14) — **runtime** population-group membership of an NPC
-/// (which living-world group it belongs to). No static field template — the 0x14-byte record is filled
-/// at runtime by the living-world manager (ecs doc "Runtime / networked components"); carried as an
-/// opaque group id + the raw record width so the reimpl can round-trip it without inventing a body.
+/// `RtPopMembership` (`0x8c8e5490`, stride 0x14): where an ambient member (a person, a vehicle, a powered gate) is on
+/// the road network. No static field template; the consumer [`crate::membership`] writes the record, `0x504760`
+/// building it on its stack (`[esp+0x10]` after its prologue) and inserting it under the member's key
+/// (container `0x17BFA68`, map `0x17BFA80`).
 pub const RT_POP_MEMBERSHIP_HASH: u32 = 0x8c8e_5490;
 pub const RT_POP_MEMBERSHIP_STRIDE: usize = 0x14;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RtPopMembership {
-    /// The runtime population group this NPC is a member of (server/living-world assigned).
-    pub group: u32,
+    /// `+0`: the road.
+    pub road: u32,
+    /// `+4`: where along it (`movss`; the make's update rewrites it).
+    pub t: f32,
+    /// `+8`: the distance across it (through `fld` / `fstp` in `0x504680`, so a signalling NaN arrives quiet).
+    pub side: f32,
+    /// `+0xC`: the lane (the low byte of the lane argument; compared as `movsx`).
+    pub lane: i8,
+    /// `+0xD`: the second lane argument's low byte.
+    pub lane2: i8,
+    /// `+0xE`: the direction (1 / -1; 0 becomes `(lane > 0) ? 1 : -1`).
+    pub direction: i8,
+    /// `+0xF`: the kind, the index of the kind list the member is in ([`crate::density::PEOPLE_KIND`] 0,
+    /// [`crate::density::VEHICLE_KIND`] 1; 2 the powered gates of the mid-mission capture).
+    pub kind: u8,
+    /// `+0x10`: the last argument (0 from every `0x503020` call).
+    pub last: u32,
+}
+
+impl RtPopMembership {
+    /// The record's five words as the map holds them.
+    pub fn words(&self) -> [u32; 5] {
+        let b = [self.lane as u8, self.lane2 as u8, self.direction as u8, self.kind];
+        [self.road, self.t.to_bits(), self.side.to_bits(), u32::from_le_bytes(b), self.last]
+    }
+
+    /// The record of five words (the inverse of [`RtPopMembership::words`]).
+    pub fn from_words(w: &[u32; 5]) -> RtPopMembership {
+        let b = w[3].to_le_bytes();
+        RtPopMembership {
+            road: w[0],
+            t: f32::from_bits(w[1]),
+            side: f32::from_bits(w[2]),
+            lane: b[0] as i8,
+            lane2: b[1] as i8,
+            direction: b[2] as i8,
+            kind: b[3],
+            last: w[4],
+        }
+    }
 }
 
 /// `RuntimeTravelGroup` (`0x5f187fa4`, stride 0x08) — **runtime** traveling-NPC group. Runtime-filled
