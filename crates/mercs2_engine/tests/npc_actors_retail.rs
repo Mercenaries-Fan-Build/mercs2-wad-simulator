@@ -174,6 +174,8 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    // the kit model's load draws its mixer's lists from the game LCG (0x02F90000)
+    sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
     let pos = [2305.8, -33.7, 1516.1];
     // A viewer at the spawn, so the spawn is in range and activates inside the call.
     sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
@@ -267,6 +269,8 @@ fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
     let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
     let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    // the rider's kit model's load draws its mixer's lists from the game LCG (0x02F90000)
+    sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
     let pos = [2694.94, -31.72, -86.02];
     sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
     let car = sw.spawn(CAR, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
@@ -1315,6 +1319,85 @@ fn g3b_the_outfit_shuffle_equals_the_exe() {
         }
     }
     assert!(missing.is_empty(), "run lengths the table does not hold: {missing:?}");
+}
+
+/// Gate G3c, the MIXR loader's post-step `0x02F90000`: `g3c_lists.tsv` holds the exe's own
+/// bytes run in the notes emulator
+/// ([`g3c_outfit_lists_emu.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/gates/g3c_outfit_lists_emu.py))
+/// on constructed mixers from several LCG states: each slot's stored list and `DAT_00DFCBAC` after.
+/// [`store_outfit_lists`] over `mercs2_core::random::Lcg` gives the same lists and the same state, through the shuffle
+/// `FUN_004603A0` for a slot of several runs and the permutation `FUN_004602C0` for one run or none.
+///
+/// Then every MIXR kit of the base `vz.wad`: each profile's outfits pass the spawn loop `0x004D03F3`'s states
+/// ([`Mixr::outfit_node_states`] holds no error for a shipped kit), and its selector builds.
+#[test]
+fn g3c_the_outfit_list_post_step_equals_the_exe() {
+    use mercs2_core::random::Lcg;
+    use mercs2_formats::mixr::{store_outfit_lists, Mixr};
+    let (mut permuted, mut shuffled) = (0, 0);
+    for r in rows("g3c_lists.tsv") {
+        let mut slots: Vec<(Vec<u32>, Vec<usize>)> = Vec::new();
+        for (s, enc) in r.s("slots").split(';').enumerate() {
+            let (count, runs) = enc.split_once('/').unwrap_or_else(|| panic!("line {}: slot {enc:?}", r.line));
+            let count: u32 = count.parse().unwrap_or_else(|e| panic!("line {}: {e}", r.line));
+            let lens: Vec<usize> = match runs {
+                "-" => Vec::new(),
+                l => l.split(',').map(|x| x.parse().unwrap_or_else(|e| panic!("line {}: {e}", r.line))).collect(),
+            };
+            let mut starts = Vec::new();
+            let mut at = 0;
+            for &n in &lens {
+                starts.push(at);
+                at += n;
+            }
+            match (count, lens.len()) {
+                (0, _) => {}
+                (_, 0 | 1) => permuted += 1,
+                _ => shuffled += 1,
+            }
+            slots.push(((0..count).map(|i| 0x10000 * s as u32 + i).collect(), starts));
+        }
+        let mut lcg = Lcg::new(r.hex("lcg_before"));
+        let got = store_outfit_lists(&mut || lcg.next_draw(), &slots).unwrap_or_else(|e| panic!("line {}: {e}", r.line));
+        let want: Vec<Vec<u32>> = r
+            .s("lists")
+            .split(';')
+            .enumerate()
+            .map(|(s, l)| match l {
+                "-" => Vec::new(),
+                l => l.split(',').map(|x| 0x10000 * s as u32 + x.parse::<u32>().unwrap_or_else(|e| panic!("line {}: {e}", r.line))).collect(),
+            })
+            .collect();
+        assert_eq!(got, want, "line {}: the stored lists", r.line);
+        assert_eq!(lcg.state, r.hex("lcg_after"), "line {}: DAT_00DFCBAC after the post-step", r.line);
+    }
+    println!("[g3c] slots permuted {permuted}, shuffled {shuffled}");
+    assert!(permuted > 0 && shuffled > 0, "both paths of 0x2F9007B");
+
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut base = AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut base).unwrap_or_else(|e| panic!("{e}"));
+    let models: std::collections::BTreeSet<u32> = templates.models.values().copied().collect();
+    let mut kits = 0;
+    for model in models {
+        let Ok(c) = base.extract_container(model) else { continue };
+        let Some(mixr) = Mixr::find(&c).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}")) else { continue };
+        let hier = mercs2_formats::orchestrator::parse_hier(&c);
+        let sm = mercs2_formats::orchestrator::parse_state_machine(&c).unwrap_or_else(|| panic!("kit 0x{model:08X} has no state machine"));
+        for p in 0..mixr.profiles.len() {
+            for o in mixr.outfits(p) {
+                mixr.outfit_node_states(&sm, &hier, o).unwrap_or_else(|e| panic!("kit 0x{model:08X} profile {p}: {e}"));
+            }
+        }
+        mixr.outfit_node_states(&sm, &hier, u32::MAX).unwrap_or_else(|e| panic!("kit 0x{model:08X}, every part: {e}"));
+        let mut lcg = Lcg::game();
+        mixr.selector(&mut || lcg.next_draw()).unwrap_or_else(|e| panic!("kit 0x{model:08X}: {e}"));
+        kits += 1;
+    }
+    println!("[g3c] {kits} MIXR kits worn by templates");
+    assert!(kits > 0);
 }
 
 /// Gate G5, the AnimationLookup query: for every clip node of every live Upright human, the row the
