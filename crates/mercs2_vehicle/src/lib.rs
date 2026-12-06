@@ -28,9 +28,11 @@
 //! [`pump_boat_heli_ring`]) FIRST, then [`drive_step_system`] — that is where the pump
 //! (`FUN_00532f80`) sits relative to the drive step in the master tick.
 //!
-//! Simulated today: [`VehicleClass::Car`] / [`VehicleClass::Bike`] ([`CarActor`]) and
-//! [`VehicleClass::Tank`] ([`TankActor`]). Boat / Helicopter / Jet are recognised for command-ring
-//! routing and camera-mode selection; their `applyAction` sims land in a later pass (`DEFERRED.md`).
+//! Simulated here: [`VehicleClass::Tank`] ([`TankActor`]). A car's and a bike's actor is the Havok
+//! world's action (`mercs2_engine::havok`), which takes the car ring's records for it
+//! ([`pump_car_ring`] hands them back); the boat's actor is the Havok world's too ([`boat`]).
+//! Helicopter / Jet are recognised for command-ring routing and camera-mode selection; their
+//! `applyAction` sims land in a later pass (`DEFERRED.md`).
 //!
 //! Wheel raycasts are grounded on `mercs2_core::PhysicsQuery`; this crate never
 //! depends on `mercs2_physics`.
@@ -62,7 +64,7 @@ pub use components::{
     CameraPresets, ChassisBody, Dormant, Seat, SeatKind, SeatNode, Seating, Seats, Vehicle, VehicleClass, VehicleControls,
     VehicleRuntime, VehicleTuning, Wheel, WheelSet, DEFAULT_VEHICLE_HEALTH,
 };
-pub use drive::{CarActor, DriveSim, TankActor, VehicleActor};
+pub use drive::{DriveSim, TankActor, VehicleActor};
 pub use hijack::{HijackFsm, HijackState, TurretAim};
 pub use lut::DonutLut;
 pub use system::{boat_action_system, boat_place_system, boat_pre_step_system, boat_transform_system, boat_wake_system, drive_step_system, pump_boat_heli_ring, pump_car_ring, pump_helicopter_ring};
@@ -144,98 +146,46 @@ mod tests {
         );
     }
 
-    // ---- Deliverable 5, test 3: wheel ray finds ground and suspends the body ----
+    /// A car is no vehicle the drive step moves: its actor is the Havok world's. Throttled, steered and
+    /// moving, it stays where it is through a second of steps; a tank with the same controls moves (the
+    /// control). Its ring records come back from the pump for the car owner's slot, and its controls take
+    /// them too; a tank's record does not come back.
     #[test]
-    fn wheel_ray_grounds_and_suspends() {
+    fn a_car_is_not_stepped_and_its_records_come_back() {
         let mut world = World::new();
-        let e = spawn_test_car(&mut world, 0x1000, 0.85);
+        let car = spawn_test_car(&mut world, 0x1000, 0.85);
+        let tank = lua_surface::spawn_vehicle(
+            &mut world,
+            Transform::from_translation(Vec3::new(10.0, 0.85, 0.0)),
+            Vehicle::new(VehicleClass::Tank, 0x1001),
+            ChassisBody::new(30_000.0),
+            VehicleControls::default(),
+            car_wheels(),
+            VehicleTuning::tank_default(),
+            VehicleRuntime::new(),
+            lua_surface::default_car_seating(),
+        );
+        for e in [car, tank] {
+            let mut c = world.get::<&mut VehicleControls>(e).unwrap();
+            c.accel = 1.0;
+            c.turn = 0.8;
+        }
+        world.get::<&mut ChassisBody>(car).unwrap().linvel = Vec3::new(0.0, 0.0, 10.0);
+        let at = |w: &World, e| *w.get::<&Transform>(e).unwrap();
+        let (car0, tank0) = (at(&world, car), at(&world, tank));
         let ground = FlatGround { y: 0.0 };
         let lut = DonutLut::new();
-        for _ in 0..240 {
+        for _ in 0..60 {
             drive_step_system(&mut world, &ground, &lut, 1.0 / 60.0);
         }
-        let ws = world.get::<&WheelSet>(e).unwrap();
-        assert!(ws.0.iter().all(|w| w.contact), "all wheels should contact");
-        let t = world.get::<&Transform>(e).unwrap();
-        assert!(
-            t.translation.y > 0.2 && t.translation.y < 1.2,
-            "chassis should rest on its suspension, got y={}",
-            t.translation.y
-        );
-    }
-
-    // ---- Deliverable 5, test 1: car accelerates toward MaxSpeed and clamps ----
-    #[test]
-    fn car_accelerates_and_clamps_to_max_speed() {
-        let mut world = World::new();
-        let e = spawn_test_car(&mut world, 0x2000, 0.8);
-        world.get::<&mut VehicleControls>(e).unwrap().accel = 1.0;
-        let ground = FlatGround { y: 0.0 };
-        let lut = DonutLut::new();
-
-        let vmax = VehicleTuning::default().max_speed;
-        let mut prev = 0.0f32;
-        let mut rose = false;
-        for i in 0..900 {
-            drive_step_system(&mut world, &ground, &lut, 1.0 / 60.0);
-            let v = world.get::<&VehicleRuntime>(e).unwrap().fwd_speed;
-            assert!(v <= vmax * 1.02, "step {i}: speed {v} exceeded MaxSpeed {vmax}");
-            if i < 120 && v > prev {
-                rose = true;
-            }
-            prev = v;
-        }
-        assert!(rose, "car should accelerate from rest");
-        let v = world.get::<&VehicleRuntime>(e).unwrap().fwd_speed;
-        assert!(
-            v > vmax * 0.5,
-            "car should approach MaxSpeed under full throttle, got {v} / {vmax}"
-        );
-    }
-
-    // ---- Deliverable 5, test 2: steering turns the car via the sine LUT ----
-    #[test]
-    fn steering_turns_via_lut() {
-        let mut world = World::new();
-        let e = spawn_test_car(&mut world, 0x3000, 0.8);
-        world.get::<&mut ChassisBody>(e).unwrap().linvel = Vec3::new(0.0, 0.0, 10.0);
-        world.get::<&mut VehicleControls>(e).unwrap().turn = -0.8;
-        let ground = FlatGround { y: 0.0 };
-        let lut = DonutLut::new();
-
-        let heading0 = (world.get::<&Transform>(e).unwrap().rotation * Vec3::Z).x;
-        for _ in 0..180 {
-            drive_step_system(&mut world, &ground, &lut, 1.0 / 60.0);
-        }
-        let heading1 = (world.get::<&Transform>(e).unwrap().rotation * Vec3::Z).x;
-        assert!(
-            (heading1 - heading0).abs() > 0.05,
-            "steering should change heading (fwd.x {heading0} -> {heading1})"
-        );
-    }
-
-    // Opposite steer should turn the other way (LUT sign symmetry).
-    #[test]
-    fn opposite_steer_turns_other_way() {
-        let turn_dir = |steer: f32| {
-            let mut world = World::new();
-            let e = spawn_test_car(&mut world, 0x3100, 0.8);
-            world.get::<&mut ChassisBody>(e).unwrap().linvel = Vec3::new(0.0, 0.0, 10.0);
-            world.get::<&mut VehicleControls>(e).unwrap().turn = steer;
-            let ground = FlatGround { y: 0.0 };
-            let lut = DonutLut::new();
-            for _ in 0..120 {
-                drive_step_system(&mut world, &ground, &lut, 1.0 / 60.0);
-            }
-            let x = (world.get::<&Transform>(e).unwrap().rotation * Vec3::Z).x;
-            x
-        };
-        let left = turn_dir(-0.8);
-        let right = turn_dir(0.8);
-        assert!(
-            left.signum() != right.signum() && left.abs() > 0.02 && right.abs() > 0.02,
-            "left ({left}) and right ({right}) steer should yaw opposite ways"
-        );
+        assert_eq!(at(&world, car), car0, "the drive step leaves the car where it was");
+        assert_ne!(at(&world, tank), tank0, "the drive step moves the tank");
+        let mut ring = CommandRing::car();
+        let channel = ring.subscribe().unwrap();
+        let (to_car, to_tank) = (CommandRecord::new(0x1000, cmd::TURN, 0.25), CommandRecord::new(0x1001, cmd::TURN, 0.5));
+        assert!(ring.enqueue(to_car) && ring.enqueue(to_tank));
+        assert_eq!(pump_car_ring(&mut world, &mut ring, channel).unwrap(), vec![to_car], "only the car's record comes back");
+        assert_eq!((world.get::<&VehicleControls>(car).unwrap().turn, world.get::<&VehicleControls>(tank).unwrap().turn), (-0.25, -0.5));
     }
 
     // ---- Deliverable 5, test 4: a HandleCommand routes a Turn command ----
@@ -260,73 +210,6 @@ mod tests {
         let turn = world.get::<&VehicleControls>(e).unwrap().turn;
         assert!((turn - -0.25).abs() < 1e-6, "turn routed to vehicle = {turn}");
         assert!(ring.is_empty());
-    }
-
-    /// The player's left, keyboard A with W, through the car mapper, the ring and the handler, yaws
-    /// the car toward +X: its left (the side of a seat node `hp_seat_fl`), the left of the screen
-    /// under the render's mirror. Right yaws it toward −X.
-    #[test]
-    fn stick_left_steers_the_car_left() {
-        use crate::controls::{action, map_car, InputRecord, PAD_LEN, VEHICLE_MASK};
-        let heading = |turn_key: usize| {
-            let mut world = World::new();
-            let e = spawn_test_car(&mut world, 0x5100, 0.8);
-            world.get::<&mut ChassisBody>(e).unwrap().linvel = Vec3::new(0.0, 0.0, 10.0);
-            let mut keys = [false; 25];
-            keys[action::FORWARD] = true;
-            keys[turn_key] = true;
-            let rec = InputRecord::new([0; PAD_LEN], keys, [0.0, 0.0], 0.18, VEHICLE_MASK, 0);
-            let mut ring = CommandRing::car();
-            let channel = ring.subscribe().unwrap();
-            for r in map_car(&rec, 0x5100, 1, false).commands {
-                assert!(ring.enqueue(r));
-            }
-            pump_car_ring(&mut world, &mut ring, channel).unwrap();
-            let ground = FlatGround { y: 0.0 };
-            let lut = DonutLut::new();
-            for _ in 0..120 {
-                drive_step_system(&mut world, &ground, &lut, 1.0 / 60.0);
-            }
-            let forward = world.get::<&Transform>(e).unwrap().rotation * Vec3::Z;
-            forward
-        };
-        let left = heading(action::MOVE_LEFT);
-        assert!(left.x > 0.05, "left turns toward +X: {left:?}");
-        let right = heading(action::MOVE_RIGHT);
-        assert!(right.x < -0.05, "right turns toward -X: {right:?}");
-    }
-
-    /// S held from rest brakes, the regime turns to reverse, and the same key drives the car
-    /// backward; W then brakes it, the regime turns back, and W drives it forward.
-    #[test]
-    fn the_reverse_key_brakes_then_reverses() {
-        use crate::controls::{action, map_car, InputRecord, PAD_LEN, VEHICLE_MASK};
-        let mut world = World::new();
-        let e = spawn_test_car(&mut world, 0x5200, 0.8);
-        let ground = FlatGround { y: 0.0 };
-        let lut = DonutLut::new();
-        let mut ring = CommandRing::car();
-        let channel = ring.subscribe().unwrap();
-        let mut drive = |world: &mut World, key: usize, frames: usize| {
-            for _ in 0..frames {
-                let mut keys = [false; 25];
-                keys[key] = true;
-                let rec = InputRecord::new([0; PAD_LEN], keys, [0.0, 0.0], 0.18, VEHICLE_MASK, 0);
-                for r in map_car(&rec, 0x5200, 1, false).commands {
-                    assert!(ring.enqueue(r));
-                }
-                pump_car_ring(world, &mut ring, channel).unwrap();
-                drive_step_system(world, &ground, &lut, 1.0 / 60.0);
-            }
-        };
-        drive(&mut world, action::BACKWARD, 120);
-        assert!(world.get::<&VehicleRuntime>(e).unwrap().reverse);
-        let v = world.get::<&VehicleRuntime>(e).unwrap().fwd_speed;
-        assert!(v < -1.0, "S drives it backward: {v}");
-        drive(&mut world, action::FORWARD, 240);
-        assert!(!world.get::<&VehicleRuntime>(e).unwrap().reverse);
-        let v = world.get::<&VehicleRuntime>(e).unwrap().fwd_speed;
-        assert!(v > 1.0, "W drives it forward again: {v}");
     }
 
     // The broadcast ring shows every command once to every subscriber.
