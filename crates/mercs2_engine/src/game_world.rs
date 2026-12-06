@@ -9247,8 +9247,10 @@ mod model_name_fired_tests {
         let v = s.split(' ').find_map(|t| t.strip_prefix(key)).unwrap_or_else(|| panic!("{s}: no {key}"));
         u32::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("{s}: {e}"))
     }
-    /// The G35 rows: `(name, pp, rp, ends at 0x00669A42)`, the exe's answers.
-    fn g35_rows() -> Vec<(String, Option<(u32, u32)>, Option<u32>, bool)> {
+    /// One G35 row: `(name, pp, rp, ends at 0x00669A42)`, the exe's answer.
+    type G35Row = (String, Option<(u32, u32)>, Option<u32>, bool);
+
+    fn g35_rows() -> Vec<G35Row> {
         let rows = include_str!("../../mercs2_combat/gate_data/weapons/g35_modelname_fired.tsv");
         let rows: Vec<_> = rows
             .lines()
