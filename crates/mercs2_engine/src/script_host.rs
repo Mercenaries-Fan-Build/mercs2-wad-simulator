@@ -285,6 +285,9 @@ pub struct GameScriptHost {
     /// Seat changes in the order the bindings made them, for the riders' physics actors
     /// ([`GameScriptHost::take_seat_changes`]).
     seat_changes: Vec<SeatChange>,
+    /// The characters whose reticle has reached the unported seated-reticle cast (`0x5EF519`,
+    /// [`crate::gui_reticle::Tick::vehicle_cast`]): its `[unported]` line is written once per character.
+    reticle_casts_reported: RefCell<std::collections::BTreeSet<u32>>,
 }
 
 /// One seat change a `Vehicle.*` binding made: the rider, the `(vehicle, seat code)` it left and the
@@ -862,6 +865,7 @@ impl GameScriptHost {
             seats: std::collections::HashMap::new(),
             pending_seat_events: Vec::new(),
             seat_changes: Vec::new(),
+            reticle_casts_reported: RefCell::new(std::collections::BTreeSet::new()),
         }
     }
 
@@ -1384,9 +1388,15 @@ impl GameScriptHost {
             _ => Weapon::None,
         };
         match reticle::step(record, facts.as_ref(), dt, 1, &TargetHealth::Absent, &weapon) {
-            Ok(true) => Ok(GuiTick::Post),
-            Ok(false) => Ok(GuiTick::Idle),
-            Err(Unported::VehicleCast) => Err("GuiReticleUpdate: the seated reticle's muzzle cast and screen projection (0x5EF519..0x5EF6A6: 0x4159B0, 0x6A38A0, 0x46A5D0) are not ported".to_string()),
+            Ok(tick) => {
+                if tick.vehicle_cast && self.reticle_casts_reported.borrow_mut().insert(record[1]) {
+                    println!(
+                        "[unported] GuiReticleUpdate 0x5EF519..0x5EF6A6: the seated reticle's muzzle cast and screen projection (0x4159B0, 0x6A38A0, 0x46A5D0; no stream assigned) for character 0x{:08X} (player 0x{owner:X}); the record's screen position is left as it was and the tick goes on at 0x5EF6A8",
+                        record[1]
+                    );
+                }
+                Ok(if tick.posts { GuiTick::Post } else { GuiTick::Idle })
+            }
             Err(Unported::NoScatterRow) => Err("GuiReticleUpdate: FUN_0051DD80 reads a WeaponScatter row the held weapon lacks (0x51DDD8): a fault in retail".to_string()),
         }
     }
