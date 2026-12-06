@@ -4099,12 +4099,11 @@ impl StreamingWorld {
         self.entrance_parameters(key).is_some()
     }
 
-    /// `key`'s EntranceParameters record as [`Self::has_entrance_parameters`] finds it: its own row, else its SceneObject
-    /// template's.
-    fn entrance_parameters(&self, key: u32) -> Option<mercs2_formats::entrance_link::EntranceParameters> {
+    /// `key`'s EntranceParameters record as [`Self::has_entrance_parameters`] finds it (`0x5857E0` on `0x17BD858`): its
+    /// own row, else its SceneObject template's; `None` when neither holds one.
+    pub fn entrance_parameters(&self, key: u32) -> Option<mercs2_formats::entrance_link::EntranceParameters> {
         let template = self.guids.borrow().scene(key).map(|r| r.template);
-        let p = &self.templates.entrance_parameters;
-        p.get(&key).or_else(|| template.and_then(|t| p.get(&t))).copied()
+        self.templates.entrance_parameters.get(&key).or_else(|| template.and_then(|t| self.templates.entrance_parameters.get(&t))).copied()
     }
 
     /// `FUN_00677310(&0xDF9110, key)`: every RuntimePhysicalLink row whose attached key is `key`
