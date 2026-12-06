@@ -4,7 +4,7 @@
 //! ([`a6_civ_build_emu.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/gates/a6_civ_build_emu.py)).
 //! The exe's run reads the capture's own AnimationLookup, records and resident clip assets; the port's reads the retail
 //! `vz.wad` (the template's `Label`, `HumanAnimationSet` and `_HumanPhysics` records, the AnimationLookup, the model's
-//! skeleton and [`mercs2_engine::game_world::load_clip_asset`]).
+//! skeleton and [`mercs2_engine::game_world::load_clip`]).
 //!
 //! `gate_data/npc_actors/a6_civ_build.tsv`, numbers only. Per civilian and case: the controller (Civ flag, the node, the top
 //! track's progress, rate, eased weight, weight and flags), every modelled word of the 0x344-byte node (samplers: time, rate,
@@ -21,7 +21,7 @@
 use mercs2_anim::civ::CivLandMovement;
 use mercs2_anim::graph::{binding_rate, BoneTable};
 use mercs2_core::random::{Lcg, LCG_ADD, LCG_MUL};
-use mercs2_engine::game_world::load_clip_asset;
+use mercs2_engine::game_world::{civ_skeleton_of, load_clip};
 use mercs2_engine::spawn::{CivInputs, HumanAnimationControllerNEW, StanceNode, CIV_HANDLES, DEFAULT_STANCE, LABEL_CIV};
 use mercs2_engine::wad;
 use mercs2_formats::anim_select::{LookupKey, LookupRow};
@@ -222,8 +222,9 @@ fn every_civ_template_reads_its_civ_node_inputs() {
         let result = (|| -> Result<(), String> {
             let hashes = mercs2_formats::render_node::skeleton_bones(&lods[0].container)?;
             let bones = Arc::new(BoneTable::of_skeleton(&hashes)?);
+            let skeleton = Arc::new(civ_skeleton_of(&mut w, model)?);
             let key = LookupKey::of_human(templates.animation_sets.get(&template).copied(), None, |_| None);
-            let inputs = CivInputs::read(selector, &key, CIV_HANDLES, bones, |clip| load_clip_asset(&mut w, clip))?;
+            let inputs = CivInputs::read(selector, &key, CIV_HANDLES, bones, skeleton, |clip| load_clip(&mut w, clip))?;
             if inputs.rows.iter().any(Option::is_none) {
                 return Err(format!("a handle without a row: {:?}", inputs.rows.iter().map(Option::is_some).collect::<Vec<_>>()));
             }
@@ -287,7 +288,8 @@ fn the_idx42_build_equals_the_exe_on_the_four_civilians() {
         if case.starts_with("live") {
             assert_eq!(lookup_key.character, character, "{what}: the key's CharacterName against the exe's record");
         }
-        let inputs = CivInputs::read(selector, &lookup_key, handles, bones, |clip| load_clip_asset(&mut w, clip)).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let skeleton = Arc::new(civ_skeleton_of(&mut w, model).unwrap_or_else(|e| panic!("{what}: {e}")));
+        let inputs = CivInputs::read(selector, &lookup_key, handles, bones, skeleton, |clip| load_clip(&mut w, clip)).unwrap_or_else(|e| panic!("{what}: {e}"));
         for (i, row) in inputs.rows.iter().enumerate() {
             if let Some(r) = row {
                 assert_eq!(r.character, selector.shared_character(), "{what}: S{i}'s row is a shared one (0x743D1E's rejection is not exercised)");
