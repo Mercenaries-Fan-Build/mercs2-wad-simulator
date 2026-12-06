@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use mercs2_core::glam::{Mat4, Quat, Vec3};
-use mercs2_core::{AnimState, Entity, ModelRef, SkinPalette, Transform, World};
+use mercs2_core::{AnimState, Entity, ModelRef, SkinPalette, Transform};
 use mercs2_engine::game_world::*;
 use mercs2_engine::mesh::Vertex;
 use mercs2_engine::render::*;
@@ -29,7 +29,7 @@ use winit::keyboard::KeyCode;
 //   W7 relocation: the engine mechanism this file used to hand-roll now lives in its owning crate —
 //   `build_placement_markers` / `mesh_collision_tris` / `HeightMap::to_physics_heightmap` in
 //   `worldutil`, `load_watermap` in `asset`, the clip resolvers in
-//   `game_world`, `animate_assetstore` in `scene`, and `attach_to_bone` in `pose`. This file keeps
+//   `game_world`, and `animate_assetstore` in `scene`. This file keeps
 //   Mercs2 boot policy + orchestration.
 // ---------------------------------------------------------------------------
 
@@ -145,9 +145,6 @@ struct SceneData {
     /// The animation tables and every template's animation identity: what the hero's clips in a
     /// seat are resolved from in play.
     anim: mercs2_engine::game_world::HumanAnimData,
-    /// The held-weapon model (global_weapon_ak47) + the hero rig's `bone_rhand` index it attaches to.
-    weapon: Option<LoadedModel>,
-    weapon_hand_bone: Option<usize>,
     cells: Vec<(LoadedModel, [f32; 3])>,
     /// Merged placement-marker mesh (one model + one static entity), when `--placements` is set.
     placements: Option<LoadedModel>,
@@ -203,46 +200,6 @@ const DEFAULT_PROP_HEALTH: f32 = 250.0;
 const PLAYER_EYE_HEIGHT: f32 = 1.6;
 const PLAYER_WEAPON_RANGE: f32 = 300.0;
 const PLAYER_FIRE_INTERVAL: f32 = 0.1;
-
-/// Place the held-weapon entity at the hero's right hand for this frame: sample the hero's current
-/// clip pose, take the `hand_bone`'s model-space matrix, and compose `player_world · hand · grip` into
-/// the weapon's `Transform`. The hero's fit is identity (set at load) and the weapon's fit is too, so
-/// the model→world chains line up. `GRIP` seats the gun in the palm (barrel forward) — a first-pass
-/// offset tunable against the running game.
-fn update_held_weapon(
-    world: &mut World,
-    store: &AssetStore,
-    player_e: Entity,
-    weapon_e: Entity,
-    player_model: u32,
-    hand_bone: usize,
-) {
-    use mercs2_core::glam::{Mat4, Vec3};
-    // Grip transform in the hand-bone frame (tunable, first-pass). NOTE: the AK itself is a HARDCODED
-    // stand-in (see load_world_data) — the real held weapon should come from the hero's inventory, and in
-    // the PMC safe zone the hero is unarmed. Calibrating this grip is deferred until that's wired.
-    let grip = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2) * Mat4::from_translation(Vec3::new(0.05, 0.0, 0.0));
-    let (ppos, prot, clip, time) = {
-        let Ok(t) = world.get::<&Transform>(player_e) else { return };
-        let Ok(a) = world.get::<&AnimState>(player_e) else { return };
-        (t.translation, t.rotation, a.clip, a.time)
-    };
-    let Some(ma) = store.models.get(&player_model) else { return };
-    let Some(ca) = ma.clips.get(&clip).or_else(|| ma.clips.values().next()) else { return };
-    let sample = ca.clip.sample_local(time);
-    // Sample the hand-bone model matrix and compose `player_world · hand · grip` in the engine
-    // (`pose::attach_to_bone`); decompose + write the weapon Transform here (the ECS glue).
-    let player_world = Mat4::from_translation(ppos) * Mat4::from_quat(prot);
-    let weapon_world = pose::attach_to_bone(
-        &ma.rig, &sample, &ca.track_to_hier, ca.num_transform_tracks, hand_bone, player_world, grip,
-    );
-    let (scale, rot, trans) = weapon_world.to_scale_rotation_translation();
-    if let Ok(mut wt) = world.get::<&mut Transform>(weapon_e) {
-        wt.translation = trans;
-        wt.rotation = rot;
-        wt.scale = if scale.is_finite() { scale } else { Vec3::ONE };
-    }
-}
 
 pub(crate) fn load_world_data(
     wadpath: &str,
@@ -324,10 +281,6 @@ pub(crate) fn load_world_data(
     );
 
     let mut player_swim_clip: Option<u32> = None;
-    // Held weapon: NOT loaded here (see the player-load block below) — the equipped weapon comes from
-    // the hero's inventory, and in the PMC safe zone the hero is unarmed. These stay `None`.
-    let weapon: Option<LoadedModel> = None;
-    let weapon_hand_bone: Option<usize> = None;
     let mut player_loaded = None;
     for name in player_models {
         let hash = name
@@ -359,13 +312,6 @@ pub(crate) fn load_world_data(
             let names = ["idle", "walk", "run", "swim"];
             player_swim_clip = (swim_clip != 0).then_some(swim_clip);
 
-            // Held weapon: NOT loaded here. There is no weapon-to-hand mapping in the exe that hands the
-            // hero a fixed gun — the equipped weapon is the hero's INVENTORY (`Human.Inventory`
-            // GetPrimaryWeapon/SetAllWeapons), populated by the loadout Lua / the save's inventory, and in
-            // the PMC safe zone the hero is UNARMED. So `weapon` stays `None` until that inventory is
-            // wired; the attachment mechanism (`update_held_weapon`) activates only when a real weapon is
-            // equipped. (Was a hardcoded `global_weapon_ak47` stand-in — removed: nothing in the
-            // disassembly asks for it.)
             let mut clips: Vec<ClipAnim> = Vec::new();
             for (found, (&h, name)) in load_clips_for_rig(assets.base_mut(), &hier, &wanted)
                 .into_iter()
@@ -543,7 +489,7 @@ pub(crate) fn load_world_data(
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, weapon, weapon_hand_bone, cells, placements, pmc_models, props, hmap, watermap, material_params, weapon_templates, effects, fx_atlas, particle_fx, glow_cards };
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, cells, placements, pmc_models, props, hmap, watermap, material_params, weapon_templates, effects, fx_atlas, particle_fx, glow_cards };
     Ok(WorldData { streaming, population_block: ls, population, atmosphere, scene })
 }
 
@@ -1097,9 +1043,8 @@ pub struct Mercs2Game {
     /// The water time the water node draws with, set each frame from the sim's water clock.
     water_clock: mercs2_engine::water::WaterClock,
     fire_cooldown: f32,
-    weapon_entity: Option<Entity>,
-    weapon_hand_bone: usize,
-    weapon_player_model: u32,
+    /// Whether the raycast fire stand-in has printed its `[stand-in]` line.
+    fire_stand_in_said: bool,
     game_start: std::time::Instant,
     mouse_dbg_frames: u32,
     /// The live-bridge server (see [`crate::bridge_host`]), if the REPL port was free at boot. `update` drains
@@ -1266,9 +1211,7 @@ impl Mercs2Game {
             watermap: None,
             water_clock: mercs2_engine::water::WaterClock::default(),
             fire_cooldown: 0.0,
-            weapon_entity: None,
-            weapon_hand_bone: 0,
-            weapon_player_model: 0,
+            fire_stand_in_said: false,
             game_start: std::time::Instant::now(),
             mouse_dbg_frames: 0,
             // Start the live-bridge server (see `bridge_host`). `None` if the port is busy (the retail
@@ -2351,20 +2294,6 @@ impl Mercs2Game {
                 ctx.world.borrow_mut().spawn((nt, ModelRef { model: p.hash }, npc_anim, SkinPalette { mats: npc_bind }));
                 println!("[test-world] NPC placed at ({:.1},{:.1},{:.1}) facing the hero", npc_pos.x, npc_pos.y, npc_pos.z);
             }
-            // Held weapon on the hero's right-hand bone.
-            if let (Some(mut wm), Some(hb)) = (data.weapon, data.weapon_hand_bone) {
-                wm.skin.center = [0.0, 0.0, 0.0];
-                wm.skin.scale = 1.0;
-                scene.load_model(scope, wm.hash, &wm.verts, &wm.indices, &wm.draws, &wm.textures, &wm.skin);
-                self.weapon_entity = Some(ctx.world.borrow_mut().spawn((
-                    Transform::from_translation(self.player.pos),
-                    ModelRef { model: wm.hash },
-                    SkinPalette { mats: scene.model_rest_palette(scope, wm.hash) },
-                )));
-                self.weapon_hand_bone = hb;
-                self.weapon_player_model = p.hash;
-                println!("[world] held weapon 0x{:08X} on bone_rhand (rig idx {hb})", wm.hash);
-            }
         }
 
 
@@ -2831,12 +2760,15 @@ impl Mercs2Game {
                     // The on-foot mapper (`FUN_0069C100`): the move on the camera's flattened look, the
                     // sprint, jump, crouch and aim-stance records, and the camera's look records.
                     let aim_mode = self.script_host.borrow().player().roster.local().is_some_and(|p| p.aim_mode != 0);
+                    // The weapon the hero holds: its `RuntimeInventory`'s primary (`FUN_00527500`), the
+                    // Carbine `SetAllWeapons` gave it, placed in its hand by the link solve.
+                    let holding = self.player.entity.is_some_and(|pe| mercs2_engine::combat::inventory::primary_weapon(&ctx.world.borrow(), pe).is_some());
                     let frame = self.onfoot.map(
                         &record,
                         mercs2_engine::onfoot::OnFootContext {
                             player: &self.player,
                             look: camera.forward(),
-                            armed: self.weapon_entity.is_some() && !self.player.swim.is_swimming(),
+                            armed: holding && !self.player.swim.is_swimming(),
                             aim_mode,
                             time_for_aim_state: self.time_for_aim_state,
                         },
@@ -2895,8 +2827,14 @@ impl Mercs2Game {
                     // equipped weapon's `Weapon.*` fire through its `wpn_*` stats). Gated on actually holding a
                     // weapon, so with no equipped gun (e.g. the unarmed PMC) there is no fire.
                     self.fire_cooldown = (self.fire_cooldown - dt).max(0.0);
-                    let can_fire = self.weapon_entity.is_some() && !self.player.swim.is_swimming();
+                    let can_fire = holding && !self.player.swim.is_swimming();
                     if can_fire && input_on && inp.held(Action::PrimaryAttack) && self.fire_cooldown <= 0.0 {
+                        if !self.fire_stand_in_said {
+                            self.fire_stand_in_said = true;
+                            println!(
+                                "[stand-in] player fire: a raycast of {PLAYER_WEAPON_RANGE} m every {PLAYER_FIRE_INTERVAL} s from the eye, not the held weapon's Weapon.* fire (the round spawn through the fire command is not wired)"
+                            );
+                        }
                         self.fire_cooldown = PLAYER_FIRE_INTERVAL;
                         let aim = human_view.forward;
                         let eye = self.player.pos + Vec3::Y * PLAYER_EYE_HEIGHT;
@@ -3544,10 +3482,6 @@ impl Mercs2Game {
         ctx.scene.stage_front_layers(&layers);
         // Pump the software mixer at wall-clock rate.
         self.audio.borrow_mut().pump(ctx.dt);
-        // Held weapon follows the hero's right-hand bone (after the anim schedule posed the hero).
-        if let (Some(we), Some(pe)) = (self.weapon_entity, self.player.entity) {
-            update_held_weapon(&mut ctx.world.borrow_mut(), &self.store.borrow(), pe, we, self.weapon_player_model, self.weapon_hand_bone);
-        }
         // Combat impact FX: explosion → fireball, bullet → dust puff (blood is decal-only).
         for imp in self.runtime.take_render_impacts() {
             let desc = match imp.kind {
