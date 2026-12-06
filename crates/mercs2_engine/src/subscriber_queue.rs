@@ -710,8 +710,8 @@ pub const TRANSITION_SUBSCRIBERS: [Subscriber; 8] = [
 pub const TRANSITION_ANIM: usize = 5;
 
 /// The transition queue with retail's subscribers, registered in their order ([`TRANSITION_SUBSCRIBERS`]), their
-/// handles, and how many records each logging subscriber has taken since the game began. The ECS holds one, on an
-/// entity of its own, made by the first post ([`crate::spawn::hsm_set_state`]).
+/// handles, and how many records each logging subscriber has taken since the game began. The game holds one, beside
+/// the link and damage queues ([`crate::havok::HavokGame::transition_queue`]).
 pub struct TransitionQueueGame {
     pub queue: TransitionQueue,
     pub handles: [u32; 8],
