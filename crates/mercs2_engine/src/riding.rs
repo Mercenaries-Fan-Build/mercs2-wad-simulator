@@ -207,7 +207,7 @@ pub enum SeatArm {
 /// (`0x4C9C5B`); the port runs it after the whole Havok step (DEPARTURE, listed in the support inventory: no
 /// ported reader of the queue sees the other's work, as each takes its own copy of an event).
 pub fn seat_pump(game: &mut crate::havok::HavokGame, world: &World, guids: &GuidMap) -> Result<usize, String> {
-    use crate::damage_queue::{LINK_SEAT_PUMP, LINK_SUBSCRIBERS};
+    use crate::subscriber_queue::{LINK_SEAT_PUMP, LINK_SUBSCRIBERS};
     let mut taken = 0;
     loop {
         let events = game.link_queue.pop(LINK_SEAT_PUMP, LINK_SUBSCRIBERS[LINK_SEAT_PUMP].per_pop)?;
@@ -240,7 +240,7 @@ pub fn seat_pump(game: &mut crate::havok::HavokGame, world: &World, guids: &Guid
 /// stream's: the entrance enter, its animated route), `0x53A9F0`, `0x540990`, `0x5358F0`, and kind 0x10's RiderLink
 /// record (the [`crate::havok::ScriptSeats`] stand-in holds no RiderLink records): one stderr line each, naming the
 /// address, the stream and the event; nothing else follows.
-pub fn seat_link_event(world: &World, guids: &GuidMap, e: &crate::damage_queue::LinkEvent) -> SeatArm {
+pub fn seat_link_event(world: &World, guids: &GuidMap, e: &crate::subscriber_queue::LinkEvent) -> SeatArm {
     let log = |address: u32, what: &str, stream: &str| {
         eprintln!(
             "[link-queue] LOG: the seat pump 0x53F110 kind 0x{:X} reaches 0x{address:06X} ({what}, {stream} stream, not ported): object 0x{:08X} target 0x{:08X} seat 0x{:08X}",
@@ -494,7 +494,7 @@ mod tests {
     /// own copy of each event, sixteen a pop, and leaves the others' copies.
     #[test]
     fn the_seat_pump_switches_on_the_events_kind() {
-        use crate::damage_queue::{LinkEvent, LINK_PHYSICS_PUMP, LINK_SEAT_PUMP};
+        use crate::subscriber_queue::{LinkEvent, LINK_PHYSICS_PUMP, LINK_SEAT_PUMP};
         const HERO: u32 = 0x4000_5398;
         let mut world = World::new();
         let mut guids = GuidMap::new();
