@@ -3243,6 +3243,18 @@ impl Mercs2Game {
             crate::ambient::HeroVehicle { key, mode: sw.vehicle_mode(key), linvel }
         });
         let left_vehicles = self.ambient.driver.vehicles.iter().filter(|&&v| v != 0).map(|&v| (v, stream.borrow().scene_static_byte(v))).collect();
+        // the road members' chassis velocities (`ChassisBody::linvel`, the body's `+0x1A0`), which the vehicle-ahead
+        // query 0x551C60 reads through each member's actor (0x432740, vtable +0x4C = 0x430400)
+        let member_velocities: std::collections::BTreeMap<u32, [f32; 3]> = {
+            let sw = stream.borrow();
+            self.ambient
+                .members
+                .path_members
+                .rows
+                .iter()
+                .filter_map(|&(_, key)| Some((key, sw.entity_of_key(key).and_then(|e| world.get::<&mercs2_engine::vehicle::ChassisBody>(e).ok().map(|c| c.linvel.to_array()))?)))
+                .collect()
+        };
         let driver = crate::ambient::GameDriver {
             links: &links,
             seats: &seats,
@@ -3266,6 +3278,7 @@ impl Mercs2Game {
             catalog: &mut population.units,
             driver: &driver,
             links: &links,
+            member_velocities: &member_velocities,
             rng: &mut rng.borrow_mut(),
             is_client: client,
             net_enabled,
@@ -3558,6 +3571,8 @@ impl Mercs2Game {
         // render slot 1's projection as `FUN_00858F30` builds it from the gameplay camera's record (the full-screen slot)
         let viewport = mercs2_engine::projection::Viewport::full_screen(ctx.scene.size.width, ctx.scene.size.height);
         let projection = self.population_record.map(|r| mercs2_engine::projection::build(&viewport, Some(&r)));
+        // 0x502542..0x50256F: the 10 Hz counter and the cell grid's step, before the client branch (0x502599)
+        self.ambient.tick_head(ctx.time.fixed_dt, &self.population_reports).unwrap_or_else(|e| panic!("[population] {e}"));
         let anchors = self.population_lists_and_anchors(ctx.time.fixed_dt, projection);
         // The tick's gated block (`0x5025F6..0x50263D`) runs when `dt` > 0 (`comiss; jae`: a NaN runs it too) and
         // `[0x1175D41]` is 0 (no `waitforstreaming`, `GameScriptHost::streaming_wait`); a client returned at `0x5025A2`.
