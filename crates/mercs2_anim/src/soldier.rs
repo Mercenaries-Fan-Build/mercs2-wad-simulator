@@ -266,7 +266,7 @@ pub const MASK_D09600: [(u32, f32); 48] = [
 /// The records of the lookup cache (`0xF79528 + 0x168 k`, `k < 64`, linked by `0x740960`).
 pub const CACHE_RECORDS: usize = 64;
 /// The slots of the key-value set `0x17CF828` (`0x740D50`, probed `% 0x80`).
-const KEY_SET_SLOTS: usize = 0x80;
+pub const KEY_SET_SLOTS: usize = 0x80;
 
 /// One lookup-cache record (`0x168` bytes): its key (`+8`) and the 29 lookups `0x7409B0` filled it with, in
 /// [`LOOKUP_ORDER`] (`+0xC + 0xC i`: clip, min, max).
@@ -314,6 +314,26 @@ impl LookupCache {
             order: (0..CACHE_RECORDS).collect(),
             key_values,
         })
+    }
+
+    /// [`Self::new`] from the shipped AnimationLookup: `0x740D50`'s walk of its rows' cells 1–4
+    /// ([`mercs2_formats::anim_select::AnimSelector::lookup_key_cells`]).
+    pub fn of_lookup(selector: &mercs2_formats::anim_select::AnimSelector) -> Result<LookupCache, String> {
+        LookupCache::new(selector.lookup_key_cells())
+    }
+
+    /// The key set's 128 slots as `0x740D50` leaves them (`0x17CF828`): each value at the first empty slot from
+    /// `value & 0x7F` on, in insertion order (`0x740DE7..0x740E10`); an empty slot holds 0.
+    pub fn key_set_slots(&self) -> [u32; KEY_SET_SLOTS] {
+        let mut slots = [0u32; KEY_SET_SLOTS];
+        for &v in &self.key_values {
+            let mut s = (v & 0x7F) as usize;
+            while slots[s] != 0 {
+                s = (s + 1) & 0x7F;
+            }
+            slots[s] = v;
+        }
+        slots
     }
 
     /// `0x740C10`'s rewrite (after the key builder `0x743B20`): each of the key's cells 1–4 that is not in the key set
