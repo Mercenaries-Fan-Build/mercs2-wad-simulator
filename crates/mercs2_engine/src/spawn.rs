@@ -316,7 +316,7 @@ pub struct ControllerUpdate {
 }
 
 /// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
-pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 13] = [
+pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 15] = [
     (0x0068_A057, "the transition record's old action 0x502CD7E4: the event post 0x4F2280 of 0x689FF0 (its consumer is not read)", "unassigned"),
     (0x0068_A1DE, "the transition record's new action's event post 0x4F2280 (0x689FF0's action switch; its consumer is not read)", "unassigned"),
     (0x0068_A11C, "the transition record's actions 0x03CAA640 / 0x3EB62604 / 0x9DFC6A70: the physics actor's vtable +0x8C call with the controller's +0xBC (+0xBC not modelled)", "physics / anim"),
@@ -334,13 +334,23 @@ pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 13] = [
     (0x0069_4320, "the foot-placement selection over BoneControllerRuntime records: the soldier node's Foot Placement sees the bit clear", "anim"),
     (
         0x0042_7DD0,
-        "the actor's start-ramp state +0x184 (0x427DD0, ported for the hero as mercs2_player's PlayerController::start_ramp) is not routed to the actor: the soldier node reads 0, the activation's value (0x42567C)",
-        "anim / player",
+        "a human's start-ramp state +0x184 (0x427DD0, in the move 0x428C70), ported for the player only (mercs2_player's PlayerController): this human's soldier node reads 0, the activation's value (0x42567C)",
+        "player / physics",
     ),
     (
         0x0042_44A0,
-        "the actor's proxy velocity (vtable +0x4C), heading +0x160 and surface velocity +0x3EC: nothing moves the character proxy after activation, so the soldier node reads the activation's zeros and stays stationary",
-        "physics / player",
+        "a human's proxy velocity (vtable +0x4C), which the move 0x428C70 sets, ported for the player only (mercs2_player's PlayerController): this human's proxy keeps the activation's zero velocity, so its soldier node stays stationary",
+        "player / physics",
+    ),
+    (
+        0x0042_A2F0,
+        "the actor's heading +0x160 (0x42A2F0, called by the move 0x428C70 at 0x428D8A) is not ported: the soldier node reads the activation's zeros, so a player's node takes its move direction from its own +0x1574 / +0x157C",
+        "ground",
+    ),
+    (
+        0x0042_8380,
+        "the actor's surface velocity +0x3EC (the checkSupport wrapper 0x428380) is not ported: the soldier node reads the activation's zeros",
+        "ground",
     ),
 ];
 
@@ -898,9 +908,19 @@ pub fn build_soldier_node(
     Ok(p)
 }
 
+/// What the HumanAnimationSystem complete ([`human_animation_complete`]) reads of the human it completes.
+#[derive(Clone, Copy)]
+pub struct Idx42Human<'a> {
+    /// The human's `_HumanPhysics` record.
+    pub physics: &'a mercs2_formats::human_physics::HumanPhysics,
+    /// Its transform's rotation when the complete ran (`0x665AF0`).
+    pub orientation: [f32; 4],
+    /// Where it rides.
+    pub riding: crate::locomotion::Riding,
+}
+
 /// The HumanAnimationSystem listener's complete (idx42, `0x6686C0` → `0x667CB0`), its RTHuman and controller parts, for the
-/// human `entity` whose `_HumanPhysics` record is `physics`, riding as `riding`, whose transform's rotation when its
-/// complete ran (`0x665AF0`) is `orientation`:
+/// human `entity` whose `_HumanPhysics` record, riding and transform's rotation are `human`'s:
 ///
 /// - the RTHuman record (`0x6680AC`, the upsert `0x64A600`: written whether or not one exists) at its creation values
 ///   ([`mercs2_core::RtHuman::at_creation`]); the Carryable lookup (`0x667D83`) finds nothing for a human here (no template
@@ -922,11 +942,10 @@ pub fn human_animation_complete(
     queue: &mut crate::subscriber_queue::TransitionQueueGame,
     entity: Entity,
     mut controller: HumanAnimationControllerNEW,
-    physics: &mercs2_formats::human_physics::HumanPhysics,
-    orientation: [f32; 4],
-    riding: crate::locomotion::Riding,
+    human: Idx42Human<'_>,
     agents: &mut crate::locomotion::AgentWorld<'_>,
 ) -> Result<(), String> {
+    let Idx42Human { physics, orientation, riding } = human;
     let guid = controller.guid;
     let q = mercs2_core::glam::Quat::from_array(orientation);
     ecs.insert_one(entity, mercs2_core::RtHuman::at_creation(Some(q), false))
@@ -1077,6 +1096,20 @@ pub trait ControllerWorld {
     fn soldier(&mut self, ecs: &World, at: SoldierAt, rng: &mut mercs2_core::random::Lcg, rt_flags: &mut u16) -> Result<mercs2_anim::soldier::PooledNode, String>;
     /// The soldier pool's release `0x68C070`.
     fn release(&mut self, node: mercs2_anim::soldier::PooledNode) -> Result<(), String>;
+    /// What the on-foot move `0x428C70` last wrote of `guid`'s physics actor when `guid` is the human the port's on-foot
+    /// locomotion drives (the player, mercs2_player's `PlayerController`); `None` for every other human.
+    fn player_motion(&self, guid: u32) -> Option<PlayerMotion>;
+}
+
+/// The player's physics-actor fields the move `0x428C70` writes and the soldier node reads (`0x73CC40`), as the port's
+/// on-foot locomotion holds them ([`ControllerWorld::player_motion`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerMotion {
+    /// The character proxy's velocity (proxy `+0x10`, read by the actor's vtable `+0x4C` `0x4244A0`): the velocity the
+    /// character state machine (`hkpCharacterContext::update` `0x94D420`) left this frame.
+    pub velocity: [f32; 3],
+    /// The start ramp's state `+0x184` (`0x427DD0`: 0 idle, 1 starting, 2 moving, 3 stopping).
+    pub start_state: u32,
 }
 
 /// The transition records waiting in `queue` for the animation system first ([`drain_transitions`], as `0x694D80` runs
@@ -1084,8 +1117,10 @@ pub trait ControllerWorld {
 /// human holding a controller, in entity order, with `dt`, drawing from the game LCG `rng`: each human's [`ControllerFrame`] read from `ecs`
 /// when its Update runs (RuntimeInventory `+0x00`, RuntimeHealth cur as [`mercs2_core::Health`], the HumanStateMachine's
 /// stance as [`mercs2_core::HumanState`]); the RTHuman record, which the Update reads unconditionally (`0x689A65`), an
-/// error when missing; each released soldier node handed to `world`'s pool release. Answers what each human's Update did
-/// ([`ControllerPass`]).
+/// error when missing; each released soldier node handed to `world`'s pool release. The soldier node's physics actor is
+/// the human's [`crate::physics::hkp::character::HumanPhysicsActor`] (heading `+0x160`, surface velocity `+0x3EC`), with
+/// the player's proxy velocity and `+0x184` from `world`'s [`ControllerWorld::player_motion`]. Answers what each human's
+/// Update did ([`ControllerPass`]).
 ///
 /// DEPARTURE: retail runs the Update from the animation update job `0x695B00` (through `0x685AA0`) for the
 /// BoneControllerRuntime records the cadence pass selects (`mercs2_anim::foot_select::frame`), with each record's `+0x6C`
@@ -1118,9 +1153,16 @@ pub fn update_human_controllers(
         // HumanStateMachine and [+8] its action (both captures: row object = the controller, vtable 0xBCDA90); the physics
         // actor (0x17BF888 record, vtable +0xE0 = 0x63EF20 answers 1 for the human actor class 0xBA8D90).
         let action = hsm.action;
+        // The player's proxy velocity and +0x184 are the port's on-foot move's (0x428C70, mercs2_player); another human's
+        // move is not ported, so its proxy holds the activation's zero velocity and its +0x184 the activation's 0.
+        let motion = world.player_motion(guid);
         let actor = ecs.get::<&crate::physics::hkp::character::HumanPhysicsActor>(entity).ok().map(|a| {
             let (v, s, h) = (a.linear_velocity(), a.surface_velocity(), a.heading());
-            mercs2_anim::soldier_update::SoldierActor { velocity: [v.x, v.y, v.z], surface: [s.x, s.y, s.z], heading: [h.x, h.y, h.z], w184: 0 }
+            let (velocity, w184) = match motion {
+                Some(m) => (m.velocity, m.start_state),
+                None => ([v.x, v.y, v.z], 0),
+            };
+            mercs2_anim::soldier_update::SoldierActor { velocity, surface: [s.x, s.y, s.z], heading: [h.x, h.y, h.z], w184 }
         });
         let mut node_unported = Vec::new();
         let update = {
@@ -1138,7 +1180,10 @@ pub fn update_human_controllers(
                 };
                 let mut queue = mercs2_anim::graph::ClipEventQueue::new();
                 let r = node.update(dt, &frame, rt, rng, &mut queue)?;
-                node_unported.extend([0x0069_4320, 0x0042_7DD0, 0x0042_44A0]);
+                node_unported.extend([0x0069_4320, 0x0042_A2F0, 0x0042_8380]);
+                if motion.is_none() {
+                    node_unported.extend([0x0042_7DD0, 0x0042_44A0]);
+                }
                 if !r.events.is_empty() {
                     node_unported.push(0x0042_3D10);
                 }
