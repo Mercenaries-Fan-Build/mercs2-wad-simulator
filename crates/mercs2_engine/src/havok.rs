@@ -5572,7 +5572,6 @@ impl ScriptSeats {
 
     /// A view of hand-made rows, for tests: each (vehicle, seat, `SeatParameters` word, riders as (rider, record word
     /// 0)) in order.
-    #[cfg(test)]
     pub fn of_rows(rows: &[SeatViewRow], characters: &[u32]) -> ScriptSeats {
         let mut view = ScriptSeats { characters: characters.to_vec(), ..ScriptSeats::default() };
         for (vehicle, seat, word, riders) in rows {
@@ -5589,7 +5588,6 @@ impl ScriptSeats {
 
 /// One hand-made seat row of [`ScriptSeats::of_rows`]: (vehicle, seat, `SeatParameters` word, riders as (rider, record
 /// word 0)).
-#[cfg(test)]
 pub type SeatViewRow = (u32, u32, Option<u32>, Vec<(u32, u32)>);
 
 impl CarSeatLinks for ScriptSeats {
