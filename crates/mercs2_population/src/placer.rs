@@ -215,6 +215,36 @@ pub fn lane_bounds(lanes: &[u32; 16]) -> ([u8; 4], [f32; 4], [f32; 4]) {
     (mask, lo, hi)
 }
 
+/// What `FUN_00502650` answers: the lane `x` lies in and the direction, or none with the last distance it wrote.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaneSelect {
+    /// `*lane` and `*direction` (cdecl args 3 and 4) when the answer is true.
+    pub hit: Option<(i32, i32)>,
+    /// `*outside` (arg 5): `x - hi` of the last lane present that did not hold `x`, `None` when none was written.
+    pub outside: Option<f32>,
+}
+
+/// `FUN_00502650` (cdecl side byte, along, &lo, &lane, &direction, &outside; `eax` = &hi, `edi` = the `LaneData` row,
+/// `xmm0` = x): per lane 0..3 present (type not 3), in order: `x` below its low bound (`comiss; jb`, so a NaN too) or
+/// above its high bound writes `*outside` = x - high and goes on; else it is the lane: `*lane` = the index, negated
+/// when the side byte is set, `*direction` = 1 when `along` is at least 0.0, else -1 (`jb`, so a NaN gives -1); true.
+/// No lane: false.
+pub fn lane_select(lanes: &[u32; 16], lo: &[f32; 4], hi: &[f32; 4], x: f32, negative: bool, along: f32) -> LaneSelect {
+    let mut outside = None;
+    for i in 0..4 {
+        if lanes[4 * i] == 3 {
+            continue;
+        }
+        if x >= lo[i] && hi[i] >= x {
+            let lane = if negative { -(i as i32) } else { i as i32 };
+            let direction = if along >= 0.0 { 1 } else { -1 };
+            return LaneSelect { hit: Some((lane, direction)), outside };
+        }
+        outside = Some(sse::sub(x, hi[i]));
+    }
+    LaneSelect { hit: None, outside }
+}
+
 /// `FUN_00500090` (`eax` = the first lane to try): the first lane from there whose type is 0, or -1.
 pub fn sidewalk_lane(lanes: &[u32; 16], from: i32) -> i32 {
     (from.max(0)..4).find(|&i| lanes[4 * i as usize] == 0).unwrap_or(-1)
