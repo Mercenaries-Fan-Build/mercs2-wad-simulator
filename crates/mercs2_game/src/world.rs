@@ -846,7 +846,7 @@ fn drain_human_ops(
         let guids = guids.borrow();
         let rng = host.game_rng();
         let mut rng = rng.borrow_mut();
-        let inputs_of = |ecs: &mercs2_core::World, guid| mercs2_engine::locomotion::agent_inputs(ecs, &guids, &stream.borrow(), &host, guid);
+        let inputs_of = |ecs: &mercs2_core::World, guid| mercs2_engine::locomotion::agent_inputs(ecs, &guids, &stream.borrow(), guid);
         let mut soldier = |ecs: &mercs2_core::World, at: mercs2_engine::spawn::SoldierAt, rng: &mut mercs2_core::random::Lcg, rt_flags: &mut u16| {
             let is_player = host.player().roster.iter().any(|p| p.character == u64::from(at.guid));
             stream.borrow_mut().soldier_node(ecs, at, is_player, rng, rt_flags)
@@ -858,7 +858,7 @@ fn drain_human_ops(
             &mut rt.havok,
             &mut rt.ai.borrow_mut(),
             ops,
-            &mut |guid| mercs2_engine::riding::riding_of(&guids, stream.borrow().template_seats(), host.seat_of(u64::from(guid))),
+            &mut |guid| Ok(stream.borrow().riding_of(guid)),
             &|guid| mercs2_engine::riding::seated_in(&host, guid),
             &mut mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: Some(&mut soldier), hsm_of: Some(&hsm_of) },
         )
@@ -2403,8 +2403,7 @@ impl Mercs2Game {
                 assert_eq!(physics, data.player_physics, "[havok] the hero's row template carries another _HumanPhysics record than its named template");
                 // The hero's listeners from `_HumanPhysics`' on (its physics actor, its animation controller, its
                 // `RuntimeInventory`) ran in its activation's complete, as every human's do, when the boot drained them.
-                let riding = mercs2_engine::riding::riding_of(&self.guids.borrow(), stream.borrow().template_seats(), self.script_host.borrow().hero_seat())
-                    .unwrap_or_else(|e| panic!("[havok] the hero's seat: {e}"));
+                let riding = stream.borrow().riding_of(guid);
                 let phantom = ctx.world.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(pe).ok().map(|a| a.phantom());
                 let cheat = ctx.world.borrow().get::<&mercs2_engine::combat::CheatInfiniteAmmo>(pe).is_ok();
                 match phantom {
@@ -3371,7 +3370,13 @@ impl Mercs2Game {
         // follows the seated vehicle).
         let viewer = self.player.pos.to_array();
         // A dynamic layer's unload spares the player-controlled entity: the vehicle the hero rides.
-        let seated = self.script_host.borrow().seated();
+        // The vehicles a rider that is not asleep sits in: the seat relations also hold the default riders of parked
+        // vehicles (the spawn worker's `Rider` arm), asleep until their seats wake, which do not move a vehicle.
+        let seated: Vec<u32> = {
+            let guids = self.guids.borrow();
+            let awake = |rider: u64| u32::try_from(rider).ok().and_then(|r| guids.state(r)).is_some_and(|s| s != 0);
+            self.script_host.borrow().seated().into_iter().filter(|(r, _, _)| awake(*r)).filter_map(|(_, v, _)| u32::try_from(v).ok()).collect()
+        };
         let ridden = self.script_host.borrow().hero_seat().and_then(|(vehicle, _)| u32::try_from(vehicle).ok());
         if let Some(sw) = &self.stream {
             adopt_possessed(&self.script_host.borrow(), sw);
@@ -3383,7 +3388,7 @@ impl Mercs2Game {
                 let mut w = ctx.world.borrow_mut();
                 sw.step(&mut *ctx.scene, &mut w, viewer, &|k| Some(k) == ridden).unwrap_or_else(|e| panic!("[stream] {e}"));
                 // A vehicle somebody sits in moves.
-                for key in seated.iter().filter_map(|(_, vehicle, _)| u32::try_from(*vehicle).ok()) {
+                for &key in &seated {
                     sw.wake_vehicle(key, &mut w).unwrap_or_else(|e| panic!("[riding] {e}"));
                 }
             }
@@ -3475,8 +3480,10 @@ impl Mercs2Game {
             {
                 let links = host.physical_links();
                 let links = links.borrow();
-                // The cars' seats and player table: the seat map and the object the gameplay camera follows.
-                self.runtime.car_frame(host.seated(), host.hero_seat().map(|(v, _)| v).or_else(|| host.local_character()));
+                // The cars' seats and player table: the frame's view of the seat relations (none without a streaming
+                // world) and the object the gameplay camera follows.
+                let seats = self.stream.as_ref().map_or_else(mercs2_engine::havok::ScriptSeats::default, |sw| mercs2_engine::havok::ScriptSeats::of_stream(&sw.borrow()));
+                self.runtime.car_frame(seats, host.hero_seat().map(|(v, _)| v).or_else(|| host.local_character()));
                 let actors = mercs2_engine::runtime::AwakeActorRows(self.guids.clone());
                 let mut frame = self.runtime.frame(viewers, &links);
                 frame.actors = &actors;
@@ -3708,10 +3715,10 @@ impl Mercs2Game {
         self.apply_seat_changes(ctx.world);
     }
 
-    /// The seat changes the scripts made since the last call, drained by
-    /// `mercs2_engine::riding::drain_seat_changes`. Called after every Lua entry of the loop (the
+    /// The seat changes the scripts made since the last call (their link events and the riders' physics actors),
+    /// drained by `mercs2_engine::riding::drain_seat_changes`. Called after every Lua entry of the loop (the
     /// mission pump and the game states above, the live bridge in `frame_update`) and before the
-    /// hero's activation reads the seat map. The seats are the templates' of the streaming world the
+    /// hero's activation reads its seat. The seats are the RiderLink / SeatLink relations of the streaming world the
     /// boot attached to the script host, which the interior boot keeps there too.
     fn apply_seat_changes(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
         mercs2_engine::riding::drain_seat_changes(&self.script_host, world, &self.guids, &mut self.runtime.havok_game, &mut self.runtime.havok)
@@ -3769,7 +3776,7 @@ impl Mercs2Game {
         let mut rng = rng.borrow_mut();
         let inputs_of = |ecs: &mercs2_core::World, guid| {
             let s = stream.as_ref().ok_or_else(|| format!("the agent of 0x{guid:08X} is built with no streaming world attached"))?;
-            mercs2_engine::locomotion::agent_inputs(ecs, &guids, &s.borrow(), &host, guid)
+            mercs2_engine::locomotion::agent_inputs(ecs, &guids, &s.borrow(), guid)
         };
         // the retry builds agents only: no HumanAnimationSystem complete runs in it
         let mut agents = mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: None, hsm_of: None };
