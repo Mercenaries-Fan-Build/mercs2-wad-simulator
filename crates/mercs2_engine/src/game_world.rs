@@ -9068,6 +9068,8 @@ mod stream_collision_tests {
                 let roster = players.borrow();
                 let reported = std::cell::RefCell::new(std::collections::BTreeSet::new());
                 let (mut requests, mut fakes, weapons) = (Vec::new(), std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+                // The population's listener 0x501ED0: no weapon is a population unit.
+                let mut listen = |_: u32| -> Result<(), String> { Ok(()) };
                 let mut host = crate::round_host::EngineRoundHost {
                     guids: &guids,
                     queue: &mut q,
@@ -9079,6 +9081,7 @@ mod stream_collision_tests {
                     requests: &mut requests,
                     fakes: &mut fakes,
                     weapons: &weapons,
+                    listener: Some(&mut listen),
                 };
                 let (mut table, mut spawn) = (ProjectileTable::default(), RoundSpawn::default());
                 consume(&mut ecs.borrow_mut(), &mut table, &mut spawn, &mut host).unwrap_or_else(|e| panic!("{e}"));
@@ -9115,6 +9118,155 @@ mod stream_collision_tests {
             players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(soldier);
             run(&[rec(soldier, 1)]);
             assert!(guids.borrow().scene(soldier).is_none(), "+6 set: the check passes");
+        }
+
+        /// The ambient population's despawn through the one delete queue: the walk `0x502280` queues a unit the focus
+        /// left (`0x4F30D0`), the consumer `0x4F2BB0` → `0x4F2A90` calls its listener `0x501ED0`
+        /// ([`crate::population::unit_deleted`]), which takes it out of list B and its `RtPopMembership` row. Two spawned
+        /// people and a car (the creator's spawn worker, flags 5) wake at the focus; the focus moves 500 m off: the first
+        /// walk queues two (the walk's limit, `0x50213B`) and the consumer leaves neither a SceneObject row, a key binding
+        /// nor a RuntimePhysicalLink row; the third, kept by the limit, goes at the next walk. Controls: at the focus
+        /// nothing is queued; the third unit keeps its row and its list entries until its walk.
+        ///
+        /// Not covered here: a unit's entity and its Havok owner. Both are made only by a presented step (`sync_visual` →
+        /// `spawn_visual`, which needs a [`crate::scene::Scene`]; `step_headless` passes none and clears the pending
+        /// visuals), so a headless run never has them to remove.
+        #[test]
+        fn a_despawned_unit_leaves_its_row_links_and_population_rows_behind() {
+            use crate::combat::projectile::ProjectileTable;
+            use crate::combat::round_spawn::{consume, RoundSpawn};
+            use crate::population::{
+                despawn_tick, unit_deleted, ComponentMap, DespawnInputs, DespawnSource, MemberAt, MembershipEnv, PopMembership, SpawnedUnits, LABEL_KEEP,
+            };
+            use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord};
+            use std::{cell::RefCell, rc::Rc};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
+            let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4FFF_0001)));
+            sw.attach_players(players.clone());
+            let focus = [2349.77f32, -33.96, 1492.03];
+            sw.step_headless(focus, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            // two "Civ Casual (female)" people and a car, as the creator spawns them (0x50ACA3, flags 5)
+            let spawned: Vec<u32> = [(0x8000_6E45u32, [3.0f32, 0.0, 2.0]), (0x8000_6E45, [5.0, 0.0, -2.0]), (0x8000_AC49, [-12.0, 0.0, 6.0])]
+                .into_iter()
+                .map(|(t, d)| sw.spawn_ambient(t, [focus[0] + d[0], focus[1] + d[1], focus[2] + d[2]], [0.0, 0.0, 0.0, 1.0], 5).unwrap_or_else(|e| panic!("{e}")))
+                .collect();
+            for _ in 0..4 {
+                sw.step_headless(focus, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            }
+            for &k in &spawned {
+                assert_ne!(sw.state(k), 0, "0x{k:08X} woke at the focus");
+            }
+            let car = spawned[2];
+
+            let mut units = SpawnedUnits::default();
+            let mut map = ComponentMap::new();
+            map.flags = 0x28;
+            let mut members = PopMembership::new(map, 0xF0);
+            {
+                let mut roads = sw.take_ambient_roads();
+                let (table, _, src) = roads.split();
+                let mut env = MembershipEnv { roads: table, src: &src, is_client: false, notify: true };
+                for (i, &k) in spawned.iter().enumerate() {
+                    units.push(k);
+                    let at = MemberAt { road: 0, lane: 1, lane2: 1, t: 0.5, side: 0.0, kind: u8::from(i < 2), last: 0, direction: 1 };
+                    members.make(&mut env, k, &at, &mut Vec::new()).unwrap_or_else(|e| panic!("{e}"));
+                }
+                sw.restore_ambient_roads(roads);
+            }
+            let sw = Rc::new(RefCell::new(sw));
+            let queue = RefCell::new(DeleteQueue::default());
+
+            struct Walk<'a> {
+                guids: &'a RefCell<mercs2_core::GuidMap>,
+                sw: &'a RefCell<StreamingWorld>,
+                queue: &'a RefCell<DeleteQueue>,
+            }
+            impl DespawnSource for Walk<'_> {
+                fn transform(&mut self, key: u32) -> Result<Option<[f32; 3]>, String> {
+                    Ok(self.guids.borrow().scene(key).map(|s| s.pos))
+                }
+                fn labelled(&mut self, key: u32) -> Result<bool, String> {
+                    Ok(self.sw.borrow().has_label(key, LABEL_KEEP))
+                }
+                fn out_of_view(&mut self, _: [f32; 4]) -> Result<bool, String> {
+                    Ok(true)
+                }
+                fn delete(&mut self, key: u32) -> Result<(), String> {
+                    self.queue.borrow_mut().push(DeleteRecord { guid: key, bytes: [0; 4] });
+                    Ok(())
+                }
+            }
+            let inputs = |at: [f32; 3]| DespawnInputs { views: 1, eyes: [at; 3], look_ahead: [at; 3], turned: [0; 3], sparse: false };
+            let walk = |units: &mut SpawnedUnits, at: [f32; 3]| -> Vec<u32> {
+                let mut w = Walk { guids: &guids, sw: &sw, queue: &queue };
+                despawn_tick(units, &inputs(at), &mut w).unwrap_or_else(|e| panic!("{e}"))
+            };
+            let consume_all = |units: &mut SpawnedUnits, members: &mut PopMembership| {
+                let roster = players.borrow();
+                let mut q = queue.borrow_mut();
+                let reported = RefCell::new(std::collections::BTreeSet::new());
+                let (mut requests, mut fakes, weapons) = (Vec::new(), std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+                let mut listen = |key: u32| -> Result<(), String> {
+                    let mut s = sw.try_borrow_mut().map_err(|_| "the streaming world is borrowed".to_string())?;
+                    let mut roads = s.take_ambient_roads();
+                    let done = {
+                        let (table, _, src) = roads.split();
+                        let mut env = MembershipEnv { roads: table, src: &src, is_client: false, notify: true };
+                        unit_deleted(units, members, &mut env, key, &mut Vec::new())
+                    };
+                    s.restore_ambient_roads(roads);
+                    done
+                };
+                let mut host = crate::round_host::EngineRoundHost {
+                    guids: &guids,
+                    queue: &mut q,
+                    templates: None,
+                    deleting: false,
+                    stream: Some(&sw),
+                    players: Some(&roster),
+                    reported: &reported,
+                    requests: &mut requests,
+                    fakes: &mut fakes,
+                    weapons: &weapons,
+                    listener: Some(&mut listen),
+                };
+                let (mut table, mut spawn) = (ProjectileTable::default(), RoundSpawn::default());
+                consume(&mut ecs.borrow_mut(), &mut table, &mut spawn, &mut host).unwrap_or_else(|e| panic!("{e}"));
+            };
+            let gone = |k: u32| {
+                let gm = guids.borrow();
+                assert!(gm.scene(k).is_none() && gm.signature(k).is_none() && gm.entity_of(k).is_none(), "0x{k:08X} keeps a row or its binding");
+                assert!(links.borrow().owner_of(k).is_none(), "0x{k:08X} keeps a RuntimePhysicalLink row");
+            };
+
+            // control: at the focus every unit is near a view
+            assert_eq!(walk(&mut units, focus), Vec::<u32>::new());
+            let away = [focus[0] + 500.0, focus[1], focus[2]];
+            let first = walk(&mut units, away);
+            assert_eq!(first, spawned[..2].to_vec(), "two despawns per walk");
+            consume_all(&mut units, &mut members);
+            for &k in &first {
+                gone(k);
+                assert!(members.row(k).unwrap_or_else(|e| panic!("{e}")).is_none(), "0x{k:08X} keeps its RtPopMembership row");
+            }
+            assert_eq!(units.b, vec![car], "0x501ED0 took the two out of list B");
+            assert!(guids.borrow().scene(car).is_some(), "control: the third stays");
+            assert!(members.row(car).unwrap_or_else(|e| panic!("{e}")).is_some());
+
+            // the limit freed: the next walk queues the third
+            assert_eq!(walk(&mut units, away), vec![car]);
+            consume_all(&mut units, &mut members);
+            gone(car);
+            assert!(units.b.is_empty() && members.map.count == 0, "the population holds none of them");
         }
 
         /// A placed entity `Object.Attach` hangs under an awake runtime spawn leaves the grid (`0x5182C0`) and
