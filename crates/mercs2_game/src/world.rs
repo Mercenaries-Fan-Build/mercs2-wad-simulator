@@ -3182,6 +3182,7 @@ impl Mercs2Game {
             let linvel = sw.entity_of_key(key).and_then(|e| world.get::<&mercs2_engine::vehicle::ChassisBody>(e).ok().map(|c| c.linvel.to_array()));
             crate::ambient::HeroVehicle { key, mode: sw.vehicle_mode(key), linvel }
         });
+        let left_vehicles = self.ambient.driver.vehicles.iter().filter(|&&v| v != 0).map(|&v| (v, stream.borrow().scene_static_byte(v))).collect();
         let driver = crate::ambient::GameDriver {
             links: &links,
             seated: &seated,
@@ -3190,6 +3191,7 @@ impl Mercs2Game {
             hero_velocity: self.player.velocity.to_array(),
             hero_ragdoll,
             hero_vehicle,
+            left_vehicles,
             havok_game: &self.runtime.havok_game,
             havok: &self.runtime.havok,
             water: &self.runtime.water,
