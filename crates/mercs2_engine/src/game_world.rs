@@ -1642,6 +1642,151 @@ pub fn load_streaming_world_data(
 /// The scene and ECS world a step presents entities in; `None` for a headless step.
 type Presentation<'a> = Option<(&'a mut crate::scene::Scene, &'a mut mercs2_core::World)>;
 
+/// One activation listener record (`[0xED3D20 + 4i]`: `{+0 vtable, +4 name hash, +8 signature bit}`) with its vtable's
+/// complete slot (`+0x18`), the row the complete `0x4F7C50` calls for an entity whose signature has the bit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActivationListener {
+    pub vtable: u32,
+    pub name: u32,
+    pub bit: u32,
+    pub complete: u32,
+}
+
+/// The activation listener array in index order, as every capture holds it (`[0x1175D44]` = 99 rows; the five v1.0
+/// captures agree, `mercs2_probe` `the_activation_listener_array_is_the_ports_table`). The complete `0x4F7C50` runs the
+/// rows in this order (`0x4F8103..0x4F815D`), each whose bit the entity's signature has; a complete of
+/// [`DEFAULT_COMPLETE`] does nothing.
+pub const ACTIVATION_LISTENERS: &[ActivationListener] = &[
+    ActivationListener { vtable: 0x00BC_D1D4, name: 0x964B_EBAA, bit: 239, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CA84, name: 0x7D8A_24A9, bit: 163, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CB5C, name: 0xFFC5_BAA5, bit: 135, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_C9AC, name: 0xE18A_FD65, bit: 87, complete: 0x0066_AA90 },
+    ActivationListener { vtable: 0x00BC_C7B4, name: 0x5CF8_1991, bit: 111, complete: 0x0066_96A0 },
+    ActivationListener { vtable: 0x00BC_CCE8, name: 0x045C_F1FB, bit: 150, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_CD0C, name: 0x78CF_19B9, bit: 63, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_CD30, name: 0x31F5_92F4, bit: 14, complete: 0x0066_BCA0 },
+    ActivationListener { vtable: 0x00BC_CE2C, name: 0xAB92_C697, bit: 212, complete: 0x0066_C500 },
+    ActivationListener { vtable: 0x00BC_C7D8, name: 0xB039_43A2, bit: 207, complete: 0x0066_9AF0 },
+    ActivationListener { vtable: 0x00BC_C7FC, name: 0x3E1E_F7C4, bit: 202, complete: 0x0066_9BF0 },
+    ActivationListener { vtable: 0x00BC_C820, name: 0xD05C_F17D, bit: 197, complete: 0x0066_9DB0 },
+    ActivationListener { vtable: 0x00BC_C844, name: 0xD1DE_7E4D, bit: 199, complete: 0x0066_9EB0 },
+    ActivationListener { vtable: 0x00BC_C868, name: 0x537E_1C8F, bit: 208, complete: 0x0066_9FB0 },
+    ActivationListener { vtable: 0x00BC_C88C, name: 0x493E_1D4E, bit: 203, complete: 0x0066_A0C0 },
+    ActivationListener { vtable: 0x00BC_C8B0, name: 0xC0AE_F1E0, bit: 206, complete: 0x0066_A1C0 },
+    ActivationListener { vtable: 0x00BC_C8D4, name: 0x7379_0892, bit: 205, complete: 0x0066_A2C0 },
+    ActivationListener { vtable: 0x00BC_C8F8, name: 0x75C7_0083, bit: 198, complete: 0x0066_A430 },
+    ActivationListener { vtable: 0x00BC_C940, name: 0x9C6B_3368, bit: 196, complete: 0x0066_A620 },
+    ActivationListener { vtable: 0x00BC_C9F4, name: 0x8602_E37D, bit: 131, complete: 0x0066_AC60 },
+    ActivationListener { vtable: 0x00BC_CC34, name: 0xBE65_FDD0, bit: 8, complete: 0x0066_BA10 },
+    ActivationListener { vtable: 0x00BC_CBC8, name: 0xFB31_F1EF, bit: 0, complete: 0x0066_B710 },
+    ActivationListener { vtable: 0x00BC_CC58, name: 0xE737_5904, bit: 52, complete: 0x0066_BAA0 },
+    ActivationListener { vtable: 0x00BC_CCA0, name: 0xDF65_33DE, bit: 7, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_C468, name: 0xEB50_5C8B, bit: 189, complete: 0x0066_6220 },
+    ActivationListener { vtable: 0x00BC_C48C, name: 0x2487_0CFF, bit: 193, complete: 0x0066_6F00 },
+    ActivationListener { vtable: 0x00BC_C4B0, name: 0xC526_A637, bit: 194, complete: 0x0066_70E0 },
+    ActivationListener { vtable: 0x00BC_CCC4, name: 0x25A7_9C5B, bit: 48, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CBEC, name: 0x7E6B_F93D, bit: 157, complete: 0x0066_B870 },
+    ActivationListener { vtable: 0x00BC_CC10, name: 0x0640_8D71, bit: 171, complete: 0x0066_B950 },
+    ActivationListener { vtable: 0x00BC_C540, name: 0xD61C_71B4, bit: 50, complete: 0x0066_7A70 },
+    ActivationListener { vtable: 0x00BC_C564, name: 0x412D_1576, bit: 31, complete: 0x0066_7B00 },
+    ActivationListener { vtable: 0x00BC_C748, name: 0x1A4D_B6ED, bit: 90, complete: 0x0066_9190 },
+    ActivationListener { vtable: 0x00BC_C790, name: 0xE81B_2874, bit: 88, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_C76C, name: 0xB9EA_3B32, bit: 89, complete: 0x0066_9280 },
+    ActivationListener { vtable: 0x00BC_C91C, name: 0x1BB0_A5BE, bit: 44, complete: 0x0066_A550 },
+    ActivationListener { vtable: 0x00BC_C964, name: 0x70D0_5913, bit: 71, complete: 0x0066_A830 },
+    ActivationListener { vtable: 0x00BC_C988, name: 0xA2D3_AE72, bit: 153, complete: 0x0066_A9D0 },
+    ActivationListener { vtable: 0x00BC_C9D0, name: 0x11E6_C283, bit: 140, complete: 0x0066_AAE0 },
+    ActivationListener { vtable: 0x00BC_CA18, name: 0xFB35_CD6F, bit: 179, complete: 0x0066_AD60 },
+    ActivationListener { vtable: 0x00BC_CA3C, name: 0xF740_44BA, bit: 77, complete: 0x0066_AE30 },
+    ActivationListener { vtable: 0x00BC_CA60, name: 0xE18A_FD65, bit: 87, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_C598, name: 0x27A3_C8A9, bit: 92, complete: 0x0066_86C0 },
+    ActivationListener { vtable: 0x00BC_C5BC, name: 0x35E0_9A35, bit: 182, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_C5E0, name: 0x0121_2327, bit: 180, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_C604, name: 0xD7AA_0796, bit: 18, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_C628, name: 0x530F_1DF9, bit: 20, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_C64C, name: 0xA2B8_C2AF, bit: 16, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_C670, name: 0x64E7_D6F9, bit: 21, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_C694, name: 0x6956_7E62, bit: 22, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_C6B8, name: 0xF328_AA09, bit: 15, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_C6DC, name: 0x5A24_921A, bit: 23, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_C700, name: 0x1AFA_ED2A, bit: 19, complete: 0x0066_8A30 },
+    ActivationListener { vtable: 0x00BC_C724, name: 0x4E2B_6C54, bit: 10, complete: 0x0066_8F60 },
+    ActivationListener { vtable: 0x00BC_CDC0, name: 0x0121_2327, bit: 180, complete: 0x0066_BFC0 },
+    ActivationListener { vtable: 0x00BC_CD54, name: 0x4CA3_FD52, bit: 165, complete: 0x0066_BEB0 },
+    ActivationListener { vtable: 0x00BC_CD78, name: 0x6691_B221, bit: 37, complete: 0x0066_BF10 },
+    ActivationListener { vtable: 0x00BC_CE08, name: 0xEA0F_3AA3, bit: 147, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CE50, name: 0x7DA4_BD48, bit: 251, complete: 0x0066_C8C0 },
+    ActivationListener { vtable: 0x00BC_CE74, name: 0x6C82_EBE5, bit: 213, complete: 0x0066_CAC0 },
+    ActivationListener { vtable: 0x00BC_CE98, name: 0x2D8D_2435, bit: 209, complete: 0x0066_D370 },
+    ActivationListener { vtable: 0x00BC_CEBC, name: 0x97E8_EE92, bit: 132, complete: 0x0066_D630 },
+    ActivationListener { vtable: 0x00BC_CEE0, name: 0xBD53_49F7, bit: 102, complete: 0x0066_D860 },
+    ActivationListener { vtable: 0x00BC_CF04, name: 0x9F3E_BFBA, bit: 82, complete: 0x0066_D8F0 },
+    ActivationListener { vtable: 0x00BC_D000, name: 0x2A8A_1456, bit: 178, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_D024, name: 0x60A1_3E3E, bit: 141, complete: 0x0066_E350 },
+    ActivationListener { vtable: 0x00BC_D048, name: 0x20E8_9C9D, bit: 66, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_D06C, name: 0x60E3_D029, bit: 151, complete: 0x0066_E4A0 },
+    ActivationListener { vtable: 0x00BC_D090, name: 0x2C9F_B394, bit: 38, complete: 0x0066_E580 },
+    ActivationListener { vtable: 0x00BC_D0B4, name: 0x37C1_2455, bit: 95, complete: 0x0066_E650 },
+    ActivationListener { vtable: 0x00BC_CFDC, name: 0x4EC1_1797, bit: 57, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CB38, name: 0x0089_1D0A, bit: 138, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CAA8, name: 0x6FA2_F9D4, bit: 134, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CAF0, name: 0x5439_77F7, bit: 56, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CB14, name: 0x6FD0_48F4, bit: 211, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CB80, name: 0xFC59_23AF, bit: 156, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CBA4, name: 0x3227_50EC, bit: 136, complete: 0x0066_B670 },
+    ActivationListener { vtable: 0x00BC_CD9C, name: 0x8C8A_5803, bit: 146, complete: 0x0066_BF70 },
+    ActivationListener { vtable: 0x00BC_CC7C, name: 0x6726_7CC1, bit: 80, complete: 0x0066_BBB0 },
+    ActivationListener { vtable: 0x00BA_A918, name: 0x6310_807F, bit: 103, complete: 0x0045_E680 },
+    ActivationListener { vtable: 0x00BA_AA14, name: 0xBCFE_6314, bit: 210, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_C4D4, name: 0x094E_7D13, bit: 75, complete: 0x0066_7210 },
+    ActivationListener { vtable: 0x00BC_C4F8, name: 0x87F3_C810, bit: 186, complete: 0x0066_7400 },
+    ActivationListener { vtable: 0x00BC_C51C, name: 0x0CAE_3C35, bit: 51, complete: 0x0066_7880 },
+    ActivationListener { vtable: 0x00BC_CF28, name: 0xBC1F_685D, bit: 162, complete: 0x0066_DA50 },
+    ActivationListener { vtable: 0x00BC_CF4C, name: 0xB409_54F5, bit: 159, complete: 0x0066_DAF0 },
+    ActivationListener { vtable: 0x00BC_CF70, name: 0x514C_AD3A, bit: 158, complete: 0x0066_DD00 },
+    ActivationListener { vtable: 0x00BC_CF94, name: 0xB52A_3A81, bit: 114, complete: 0x0066_DD80 },
+    ActivationListener { vtable: 0x00BC_CFB8, name: 0x79DC_BE56, bit: 113, complete: 0x0066_DE80 },
+    ActivationListener { vtable: 0x00BC_CDE4, name: 0xD815_12A1, bit: 120, complete: 0x0066_C2D0 },
+    ActivationListener { vtable: 0x00BC_D144, name: 0xC163_F6F8, bit: 184, complete: 0x0066_EBF0 },
+    ActivationListener { vtable: 0x00BC_D0D8, name: 0x059B_95B9, bit: 144, complete: 0x0066_E810 },
+    ActivationListener { vtable: 0x00BC_D0FC, name: 0x9ADD_960B, bit: 164, complete: 0x0066_E9B0 },
+    ActivationListener { vtable: 0x00BC_D120, name: 0x96D1_8CFE, bit: 69, complete: 0x0066_EAC0 },
+    ActivationListener { vtable: 0x00BC_D168, name: 0x52DF_AE51, bit: 67, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_D18C, name: 0x7E5F_1839, bit: 84, complete: 0x0066_EE80 },
+    ActivationListener { vtable: 0x00BC_D1B0, name: 0xCE91_973D, bit: 250, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_CACC, name: 0x9788_C501, bit: 166, complete: 0x0084_8E30 },
+    ActivationListener { vtable: 0x00BC_D1F8, name: 0xB8D2_B506, bit: 12, complete: 0x0066_F2E0 },
+];
+
+/// The listeners' default complete `0x848E30` (`ret 4`).
+pub const DEFAULT_COMPLETE: u32 = 0x0084_8E30;
+
+/// The listener indices of a human's complete the port runs ([`ACTIVATION_LISTENERS`]): HibernationControl's (state 2,
+/// `0x66AA90`), ModelName's (`0x6696A0`, [`StreamingWorld`]'s `model_name_complete`), `_HumanPhysics`' (`0x66A2C0`,
+/// [`crate::locomotion::activate_human`]), Ai's (`0x66B710`, [`crate::locomotion::ai_listener_complete`]),
+/// HumanAnimationSystem's (`0x6686C0`, [`crate::spawn::human_animation_complete`]) and EquipmentLink's (`0x667210`,
+/// [`crate::combat::inventory::equipment_link_complete`]).
+pub const LISTENER_HIBERNATION_CONTROL: u8 = 3;
+/// See [`LISTENER_HIBERNATION_CONTROL`].
+pub const LISTENER_MODEL_NAME: u8 = 4;
+/// See [`LISTENER_HIBERNATION_CONTROL`].
+pub const LISTENER_HUMAN_PHYSICS: u8 = 16;
+/// See [`LISTENER_HIBERNATION_CONTROL`].
+pub const LISTENER_AI: u8 = 21;
+/// See [`LISTENER_HIBERNATION_CONTROL`].
+pub const LISTENER_HUMAN_ANIMATION_SYSTEM: u8 = 42;
+/// See [`LISTENER_HIBERNATION_CONTROL`].
+pub const LISTENER_EQUIPMENT_LINK: u8 = 81;
+
+/// The listeners in a signature whose classes are `classes` (worldentity component class names), in the complete's
+/// order: each row of [`ACTIVATION_LISTENERS`] whose name is `pandemic_hash_m2` of one of the classes. INFERRED: a
+/// template's signature bit is set where it carries a record of the listener's class (the Flags record `0xDF6D08` is
+/// not a worldentity class; the EquipmentLink row's precedent, [`crate::worldutil::TemplateRecords::equipment_links`]).
+pub fn listeners_of_classes<'a>(classes: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
+    let names: std::collections::BTreeSet<u32> = classes.into_iter().map(mercs2_formats::hash::pandemic_hash_m2).collect();
+    (0..ACTIVATION_LISTENERS.len()).filter(|&i| names.contains(&ACTIVATION_LISTENERS[i].name)).map(|i| i as u8).collect()
+}
+
 /// A placed entity's activation side ([`mercs2_core::activation::ActivationHost`]) over the streaming
 /// executor: begin requests its model, `CanActivate` is that model resident, complete spawns it. A
 /// headless activation (no presentation) loads and spawns nothing: an asset the archive carries counts
@@ -1722,13 +1867,15 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     }
 
     /// Waking → awake, link children first (`0x4F7CB9`, each a no-op unless waking); then the listeners in the
-    /// activation array's order: the ModelName complete (4) makes the RuntimeSceneObject record
-    /// ([`StreamingWorld::model_name_complete`]), the weapon listeners' completes (24..26) make the `RuntimeWeapon`
-    /// ([`StreamingWorld::weapon_listeners_complete`]), the `LineRegion` complete (79) places its asset
-    /// ([`StreamingWorld::line_region_complete`]) and the EquipmentLink complete (81) makes the record
-    /// ([`StreamingWorld::equipment_link_complete`]); then, as retail's complete calls
-    /// SetTransform after the listeners (`0x4F8171`), the grid entry is re-celled with the render node the
-    /// ModelName listener made.
+    /// activation array's order (`0x4F8114..0x4F815D`): the HibernationControl complete (3) sets state 2, the ModelName
+    /// complete (4) makes the RuntimeSceneObject record ([`StreamingWorld::model_name_complete`]). A runtime human goes
+    /// on with its own listeners ([`StreamingWorld::human_complete`]): those from `_HumanPhysics`' (16) on are queued as
+    /// one [`HavokOp::ActivateHuman`], run in the array's order by the human-op drain. Any other entity: the weapon
+    /// listeners' completes (24..26) make the `RuntimeWeapon` ([`StreamingWorld::weapon_listeners_complete`]), the
+    /// `LineRegion` complete (79) places its asset ([`StreamingWorld::line_region_complete`]) and the EquipmentLink
+    /// complete (81) makes the record ([`StreamingWorld::equipment_link_complete`]). Then, as retail's complete calls
+    /// SetTransform after the listeners (`0x4F8171`), the grid entry is re-celled with the render node the ModelName
+    /// listener made.
     ///
     /// A link child this headless complete wakes has its visual follow at the next presented step, as the
     /// caller queues the entity's own ([`StreamingWorld::activate_spawned`]); a presented complete builds it in
@@ -1746,6 +1893,28 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
         }
         self.sw.guids.borrow_mut().set_state(key, 2);
         self.sw.model_name_complete(key)?;
+        if let Some(listeners) = self.sw.human_listeners(key) {
+            let op = match &mut self.present {
+                Some((_, world)) => self.sw.human_complete(key, &listeners, world)?,
+                None => {
+                    let world = self
+                        .sw
+                        .world
+                        .clone()
+                        .ok_or_else(|| format!("0x{key:08X}: the human's complete ran headless with no ECS world attached"))?;
+                    let mut world = world
+                        .try_borrow_mut()
+                        .map_err(|_| format!("0x{key:08X}: the human's complete ran while the ECS world is borrowed"))?;
+                    self.sw.human_complete(key, &listeners, &mut world)?
+                }
+            };
+            self.sw.human_ops.push(op);
+            self.sw.recell(key)?;
+            return match &mut self.present {
+                Some((scene, world)) => self.sw.sync_visual(key, scene, world),
+                None => Ok(()),
+            };
+        }
         if !self.sw.weapon_listeners(key).is_empty() {
             match &mut self.present {
                 Some((_, world)) => self.sw.weapon_listeners_complete(key, world)?,
@@ -1790,12 +1959,14 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     /// at `0x4F6B77`): the ModelName deactivate (4) clears the RuntimeSceneObject record
     /// ([`StreamingWorld::model_name_deactivate`]), the weapon listeners' deactivates (listeners 24..26: the weapon's `RuntimeWeapon` and
     /// `RuntimeOwnerGuid` rows go, [`crate::combat::inventory::weapon_listener_deactivate`]) and the
-    /// `PopulationDensity` region remove ([`StreamingWorld::population_density_deactivate`]). Then each link
+    /// `PopulationDensity` region remove ([`StreamingWorld::population_density_deactivate`]); a human's listeners its
+    /// complete queued and no drain has run yet go ([`StreamingWorld::drop_pending_human_complete`]). Then each link
     /// child is deactivated whatever the entity's state (`0x4F6C8F`), a child not asleep leaving the pending
     /// queue first.
     fn deactivate(&mut self, key: u32) {
         if self.sw.state(key) != 0 {
             self.sw.guids.borrow_mut().set_state(key, 0);
+            self.sw.drop_pending_human_complete(key);
             self.sw.model_name_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             if !self.sw.weapon_listeners(key).is_empty() {
                 match &mut self.present {
@@ -2065,18 +2236,29 @@ pub enum HavokOp {
     /// (`crate::havok::HavokGame::insert_owner`).
     InsertOwner(u64, crate::havok::UnitBuild, (mercs2_core::glam::Vec3, mercs2_core::glam::Quat)),
     Remove(u64),
-    /// A human's activation: the `_HumanPhysics` complete (`0x66A2C0` -> `HumanPhysics::Activate`
-    /// `0x4255C0`, [`crate::locomotion::activate_human`]) and then the Ai complete (`0x66B710`,
-    /// [`crate::locomotion::ai_listener_complete`]) with `ai_record` the Ai record's word 0 (`None`
-    /// without a record). Human ops are drained by [`StreamingWorld::take_human_ops`] in the exe's
-    /// activation window (`0x4C9970`..`0x4C998F`), not with the body ops. The seat is read at the drain,
-    /// as the complete reads the rider's RiderLink record when it runs (`0x66A343`).
+    /// A human's complete from its `_HumanPhysics` listener on ([`StreamingWorld`]'s complete ran the listeners before
+    /// it): `listeners`, the rest of the human's signature in the array's order ([`ACTIVATION_LISTENERS`]), each run in
+    /// turn by [`crate::locomotion::apply_human_ops`]: `_HumanPhysics`' (`0x66A2C0` -> `HumanPhysics::Activate`
+    /// `0x4255C0`, [`crate::locomotion::activate_human`]), Ai's (`0x66B710`,
+    /// [`crate::locomotion::ai_listener_complete`], with `ai_record` the Ai record's word 0, `None` without a
+    /// record), HumanAnimationSystem's (`0x6686C0`, [`crate::spawn::human_animation_complete`], which builds
+    /// `controller`) and EquipmentLink's (`0x667210`, [`crate::combat::inventory::equipment_link_complete`]); any other
+    /// with a complete of its own is logged as unported. `template` is the SceneObject row's, `position` and `rotation`
+    /// its transform when the complete ran (`0x665AF0`'s answer, which `0x4255C0` and the controller's build read).
+    /// Human ops are drained by [`StreamingWorld::take_human_ops`], not with the body ops. Departure: the exe runs these
+    /// listeners inside the complete; the port runs them at the next drain of the human ops (each one after the stream
+    /// step or the activation that queued it), so the complete's re-cell and its visual come before them. The seat is
+    /// read at the drain, as the complete reads the rider's RiderLink record when it runs (`0x66A343`).
     ActivateHuman {
         entity: mercs2_core::Entity,
         guid: u32,
+        template: u32,
         physics: mercs2_formats::human_physics::HumanPhysics,
         position: mercs2_core::glam::Vec3,
+        rotation: mercs2_core::glam::Quat,
         ai_record: Option<i32>,
+        listeners: Vec<u8>,
+        controller: Option<Box<crate::spawn::HumanAnimationControllerNEW>>,
     },
     /// A human's destruction: its physics actor out of the Havok world
     /// ([`crate::locomotion::remove_human`]), then the entity despawned unless it carries records
@@ -2546,6 +2728,8 @@ pub struct StreamingWorld {
     /// The human activations and removals of this step, drained by
     /// [`take_human_ops`](Self::take_human_ops).
     human_ops: Vec<HavokOp>,
+    /// The unported listener completes a human's complete has reached ([`Self::human_complete`]), each logged once.
+    unported_listeners: std::collections::BTreeSet<u32>,
     /// The units whose fixed bodies are in the Havok world.
     havok_held: std::collections::HashSet<u64>,
     /// The keys whose PhysicsActor (`0x017BF888`) a give took out of the Havok world
@@ -2677,6 +2861,7 @@ impl StreamingWorld {
             havok_models: std::collections::HashMap::new(),
             havok_ops: Vec::new(),
             human_ops: Vec::new(),
+            unported_listeners: std::collections::BTreeSet::new(),
             havok_held: std::collections::HashSet::new(),
             actors_out: std::collections::HashSet::new(),
             group_counter,
@@ -2802,21 +2987,86 @@ impl StreamingWorld {
         std::mem::take(&mut self.human_ops)
     }
 
-    /// The activation ([`HavokOp::ActivateHuman`]) of the human entity `entity` of GUID `guid` standing
-    /// at `position`, from the template its SceneObject row names: that template's `_HumanPhysics`
-    /// record and its `Ai` word 0. A GUID without a row, or a template without the record, is an error.
-    pub fn human_activation(&self, entity: mercs2_core::Entity, guid: u32, position: mercs2_core::glam::Vec3) -> Result<HavokOp, String> {
+    /// The `_HumanPhysics` record of the template the SceneObject row of `guid` names. A GUID without a row, or a
+    /// template without the record, is an error.
+    pub fn human_physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String> {
         let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
-        let physics = *self.templates.humans.get(&template).ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no _HumanPhysics record"))?;
-        Ok(HavokOp::ActivateHuman { entity, guid, physics, position, ai_record: self.templates.ai_words.get(&template).copied() })
+        self.templates.humans.get(&template).copied().ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no _HumanPhysics record"))
     }
 
-    /// The `HumanAnimationControllerNEW` of the human of GUID `guid` drawn with `model`, from the template its SceneObject row
-    /// names ([`Self::human_animation_controller`]): what a human the boot builds (the hero) carries into its activation, as
-    /// the exe builds every human's controller at idx42. A GUID without a row is an error.
-    pub fn human_controller(&mut self, guid: u32, model: u32) -> Result<crate::spawn::HumanAnimationControllerNEW, String> {
-        let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
-        self.human_animation_controller(guid, template, model)
+    /// The listeners of `key`'s complete when it is a runtime spawn of a human template (one with a `_HumanPhysics`
+    /// record, [`crate::worldutil::TemplateRecords::human_listeners`]), in the array's order; `None` for any other key. A
+    /// placed entity of a character template draws as a prop ([`Self::spawn_visual`]) and takes the other path.
+    fn human_listeners(&self, key: u32) -> Option<Vec<u8>> {
+        let o = self.catalog.get(key).filter(|o| o.runtime && o.archetype == crate::spawn::Archetype::Character)?;
+        self.templates.human_listeners.get(&o.parent).cloned()
+    }
+
+    /// A runtime human's complete past its ModelName listener: `listeners` ([`Self::human_listeners`]) up to
+    /// `_HumanPhysics`' were run by the caller (HibernationControl's state 2, ModelName's record); any other before it
+    /// with a complete of its own is logged once as unported. The rest go into the returned [`HavokOp::ActivateHuman`],
+    /// on the entity bound to the key (a new one bound there when none is, which the visual joins and which keeps the
+    /// records past it, [`take_records`]), with the template's `_HumanPhysics` record, its Ai word 0, the SceneObject
+    /// row's transform and, for a signature with HumanAnimationSystem, the controller that listener builds
+    /// ([`Self::human_animation_controller`]). A listener the streaming world runs for other entities (the weapon
+    /// listeners, LineRegion) among them is an error: the port runs those in this complete, before the human's.
+    fn human_complete(&mut self, key: u32, listeners: &[u8], world: &mut mercs2_core::World) -> Result<HavokOp, String> {
+        use mercs2_core::glam::{Quat, Vec3};
+        let o = *self.catalog.get(key).ok_or_else(|| format!("human 0x{key:08X}: not in the catalog"))?;
+        let row = self.guids.borrow().scene(key).copied().ok_or_else(|| format!("human 0x{key:08X} has no SceneObject row"))?;
+        let template = row.template;
+        let physics = *self.templates.humans.get(&template).ok_or_else(|| format!("human 0x{key:08X}: template 0x{template:08X} has no _HumanPhysics record"))?;
+        let (before, from_physics): (Vec<u8>, Vec<u8>) = listeners.iter().partition(|&&i| i < LISTENER_HUMAN_PHYSICS);
+        for i in before {
+            let l = ACTIVATION_LISTENERS[usize::from(i)];
+            if i != LISTENER_HIBERNATION_CONTROL && i != LISTENER_MODEL_NAME && l.complete != DEFAULT_COMPLETE && self.unported_listeners.insert(l.complete) {
+                println!(
+                    "[unported] human 0x{key:08X} (template 0x{template:08X}): activation listener {i} (name 0x{:08X}) complete 0x{:08X} is not ported (no stream assigned); the complete goes on",
+                    l.name, l.complete
+                );
+            }
+        }
+        const STREAM_RUN: [u32; 4] = [0x0066_6220, 0x0066_6F00, 0x0066_70E0, 0x0045_E680];
+        if let Some(&i) = from_physics.iter().find(|&&i| STREAM_RUN.contains(&ACTIVATION_LISTENERS[usize::from(i)].complete)) {
+            return Err(format!(
+                "human 0x{key:08X} (template 0x{template:08X}): listener {i} (complete 0x{:08X}) follows _HumanPhysics' in its signature; the streaming world runs it before the human's listeners",
+                ACTIVATION_LISTENERS[usize::from(i)].complete
+            ));
+        }
+        let controller = if from_physics.contains(&LISTENER_HUMAN_ANIMATION_SYSTEM) {
+            let model = o.model.ok_or_else(|| format!("human 0x{key:08X}: no ModelName"))?;
+            Some(Box::new(self.human_animation_controller(key, o.parent, model).map_err(|e| format!("human 0x{key:08X}: {e}"))?))
+        } else {
+            None
+        };
+        let bound = self.guids.borrow().entity_of(key).filter(|&e| world.contains(e));
+        let entity = match bound {
+            Some(e) => e,
+            None => {
+                let e = world.spawn(());
+                self.guids.borrow_mut().bind(key, e);
+                e
+            }
+        };
+        Ok(HavokOp::ActivateHuman {
+            entity,
+            guid: key,
+            template,
+            physics,
+            position: Vec3::from(row.pos),
+            rotation: Quat::from_array(row.quat),
+            ai_record: self.templates.ai_words.get(&template).copied(),
+            listeners: from_physics,
+            controller,
+        })
+    }
+
+    /// A deactivation of `key` before the human-op drain ran its complete's queued listeners: the queued
+    /// [`HavokOp::ActivateHuman`] of the entity bound to it goes. Departure: the exe ran them inside the complete, so its
+    /// deactivate finds the human's records (its `RuntimeInventory` among them, which outlives the deactivate).
+    fn drop_pending_human_complete(&mut self, key: u32) {
+        let Some(e) = self.guids.borrow().entity_of(key) else { return };
+        self.human_ops.retain(|op| !matches!(op, HavokOp::ActivateHuman { entity, .. } if *entity == e));
     }
 
     /// The `Anchor` record the agent constructor reads for `guid` (`FUN_822D7310`; own else template,
@@ -4779,14 +5029,10 @@ impl StreamingWorld {
                 let e = crate::spawn::spawn_character(world, &human, model, t);
                 let e = self.onto_bound(world, key, e)?;
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
-                let controller = self.human_animation_controller(key, o.parent, model).map_err(|e| format!("spawned human 0x{key:08X}: {e}"))?;
-                world.insert_one(e, controller).map_err(|e| format!("spawned human 0x{key:08X}: {e}"))?;
                 self.attach_seats(world, e, o.parent, model);
                 self.gate_visual(scene, key, e, model)?;
                 self.bind_visual(key, model, e);
-                // The activation's completes run in the activation window ([`Self::take_human_ops`]).
-                let op = self.human_activation(e, key, t.translation)?;
-                self.human_ops.push(op);
+                // The human's listeners from `_HumanPhysics`' on were queued by its complete ([`Self::human_complete`]).
                 return Ok(());
             }
             (crate::spawn::Archetype::Vehicle(class), runtime) => {
@@ -5170,8 +5416,8 @@ impl StreamingWorld {
             dec_model_ref(&mut self.model_refs, mr, (scene, self.scope));
         }
         // A human's physics actor leaves the Havok world in the drain ([`release_human`]). A human
-        // whose activation has not been drained yet leaves the queue unactivated (INFERRED: the exe's
-        // queue removal on a deactivation before the drain is not read).
+        // whose activation has not been drained yet leaves the queue unactivated (departure:
+        // [`Self::drop_pending_human_complete`]).
         if let Ok(actor) = world.remove_one::<mercs2_physics::hkp::character::HumanPhysicsActor>(e) {
             release_human(&mut self.human_ops, &mut self.guids.borrow_mut(), world, key, e, actor);
         } else {
