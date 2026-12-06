@@ -84,8 +84,8 @@ pub use density::{
 };
 pub use lists::{KeySet, ListRecord, ListTable, PopulationLists, UnitAssets, UnitRecord};
 pub use placer::{
-    lane_bounds, road_lane, route_candidates, sidewalk_lane, AmbientSpawn, AmbientSpawner, Candidate, RoadLookup, RoadView,
-    RouteEntry, RouteList, RoutePlacer, ROUTE_CAP,
+    lane_bounds, lane_select, road_lane, route_candidates, sidewalk_lane, AmbientSpawn, AmbientSpawner, Candidate, LaneSelect,
+    RoadLookup, RoadView, RouteEntry, RouteList, RoutePlacer, ROUTE_CAP,
 };
 pub use regions::{
     arm_regions, build_intersection, link_levels, road_region_tail, IntersectionLinks, LineRegions, Region, RegionFrame,
@@ -93,7 +93,7 @@ pub use regions::{
     ROAD_DRAIN, ROAD_QUEUE,
 };
 pub use roads::{
-    component_row, ActiveRoads, KeyTable, NearestRoad, PathNearest, PathSpline, RoadContainer, RoadEntry, RoadSource,
+    component_row, ActiveRoads, KeyTable, NearestRoad, PathFrame, PathNearest, PathSpline, RoadContainer, RoadEntry, RoadSource,
     RoadTable, TableLookup, ACTIVE_ROADS_CAP, NEAREST_POINTS, ROAD_FREE_CAP, ROAD_POOL, ROAD_TABLE_SLOTS,
 };
 pub use routes::{fill_route, JunctionRows, Junctions, RouteRequest, JUNCTION_ROADS, RING_SLOTS, VISITED_SLOTS};
