@@ -1,0 +1,476 @@
+//! New file (one reason): the ambient population's frame inside the population tick `FUN_00502510` — the driver
+//! `0x503020`, `0x502280`, the density `0x5051A0` with its placer and spawn, the creator `0x50AC70`, `0x50AC20` — wired
+//! over the engine's seams, too large for the fixed step in `world.rs`.
+//!
+//! The population crate holds the ported functions; this holds their state across frames and answers their seams from
+//! the game. Systems nobody has ported yet are reported once each (`[unported] 0x…`: the address, the system, its owning
+//! stream, the inputs) and the caller goes on as if that system did nothing (BRIEF, user 2026-12-05).
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+use mercs2_core::random::Lcg;
+use mercs2_engine::game_world::{AmbientRoads, StreamRoads, StreamingWorld};
+use mercs2_engine::population::density::{LIST_SLOTS, MAX_PLAYERS};
+use mercs2_engine::population::{
+    ambient_driver, density_update, fill_route, sparse_flag, spawn, AmbientSpawn, AmbientSpawner, Anchors, ComponentMap, DensityInputs,
+    DensityState, DriverEvent, DriverInputs, DriverSource, DriverState, DriverWorld, IntersectionLinks, JunctionRows, MemberAt,
+    MembershipEnv, MembershipEvent, PopMembership, RoadIntersections, RoadLookup, RoadTable, RoadView, RouteList, RoutePlacer, SpawnArgs,
+    SpawnInputs, SpawnSource, SpawnState, TableLookup, UnitCatalog, PEOPLE_KIND, VEHICLE_KIND,
+};
+use mercs2_engine::physics::hkp::ground::GroundAnswer;
+
+/// `[0x17BFA6C]`: the `RtPopMembership` container's type word, the ECS notifies' argument (0xF0 in both captures; the
+/// type registration that assigns it is not read).
+const MEMBERSHIP_TYPE: i16 = 0xF0;
+/// `[0x17BFA70]` and the map's rows per page and first grow, as the mid-mission capture's `RtPopMembership` map holds
+/// them (flags 0x28, pages of 0x20); the container's constructor is not read (INFERRED).
+const MEMBERSHIP_FLAGS: u32 = 0x28;
+const MEMBERSHIP_PAGE: usize = 0x20;
+/// `[0x14B8EC4]`: the spawned list's cap (`0x500E14` writes 0x200; the image's value too).
+const SPAWNED_CAP: usize = 0x200;
+/// The creator's flags to the spawn worker (`0x50AC9F`: `push 5`).
+const CREATE_FLAGS: u32 = 5;
+/// `[0xCFB58A]`: the ECS notifies run (1 in the image and both captures; only `0x674761` clears it, around a call).
+const NOTIFY: bool = true;
+/// STAND-IN: the kind a vehicle's actor answers ([`GameDriver::physics_actor`]); any kind but 1 reads the same.
+const VEHICLE_ACTOR_KIND: u32 = 0;
+
+/// The unported systems reported so far, by address.
+#[derive(Default)]
+pub struct Reports(RefCell<BTreeSet<u32>>);
+
+impl Reports {
+    /// One line the first time `addr` is reached.
+    pub fn once(&self, addr: u32, line: impl FnOnce() -> String) {
+        if self.0.borrow_mut().insert(addr) {
+            println!("[unported] 0x{addr:08X}: {}", line());
+        }
+    }
+}
+
+/// The ambient population's words across frames.
+pub struct Ambient {
+    /// `FUN_00503020`'s words (`0x198D8EC`, `0xED558C`.., the heights, the ring and turn angles).
+    pub driver: DriverState,
+    /// The `RtPopMembership` container `0x17BFA68` with its kind lists and `RtPathMember` rows.
+    pub members: PopMembership,
+    /// The route lists `0x17965B8 + 0x1218 L`.
+    pub routes: [RouteList; LIST_SLOTS],
+    /// `[0x198D90C]`: the placer's group cursor.
+    pub cursor: i32,
+    /// `[0x1175D70]` and `0x198D910..0x198D9C3`.
+    pub density: DensityState,
+    /// `[0x198D9C4]`.
+    pub spawn: SpawnState,
+    /// `[0x1175D7C]` = `0x14B7EA0`: the spawned keys `0x4E8EB0` keeps (`+0x81C`, count `+0x1020`, cap `+0x1024`).
+    pub spawned: Vec<u32>,
+    /// `0xED55B0` / `0xED55C8`: the desired people / vehicles per player the region select `0x4D60E0` writes.
+    pub desired_people: [i32; MAX_PLAYERS],
+    pub desired_vehicles: [i32; MAX_PLAYERS],
+}
+
+impl Ambient {
+    /// The load image's state: every word zero (past `.data`'s raw size), the membership container empty.
+    pub fn new() -> Ambient {
+        let mut map = ComponentMap::new();
+        map.flags = MEMBERSHIP_FLAGS;
+        map.page = MEMBERSHIP_PAGE;
+        map.initial = MEMBERSHIP_PAGE;
+        Ambient {
+            driver: DriverState::default(),
+            members: PopMembership::new(map, MEMBERSHIP_TYPE),
+            routes: std::array::from_fn(|_| RouteList::default()),
+            cursor: 0,
+            density: DensityState::default(),
+            spawn: SpawnState::default(),
+            spawned: Vec::new(),
+            desired_people: [0; MAX_PLAYERS],
+            desired_vehicles: [0; MAX_PLAYERS],
+        }
+    }
+}
+
+/// The hero's vehicle as the driver's head reads it.
+pub struct HeroVehicle {
+    pub key: u32,
+    /// `0x4F20D0` ([`StreamingWorld::vehicle_mode`]).
+    pub mode: Result<i32, String>,
+    /// Its chassis body's linear velocity (`ChassisBody::linvel`, the body's `+0x1A0`), `None` without one.
+    pub linvel: Option<[f32; 3]>,
+}
+
+/// What the driver reads of the game ([`DriverSource`]).
+pub struct GameDriver<'a> {
+    /// The RuntimePhysicalLink relation, borrowed per read: the creator's spawn worker writes it inside the frame.
+    pub links: &'a RefCell<mercs2_core::RuntimePhysicalLinks>,
+    /// The script host's seat rows (rider, vehicle, code) and the players' characters, for the driver lookup
+    /// `0x5362E0` (the vehicles stream's `ScriptSeats`).
+    pub seated: &'a [(u64, u64, String)],
+    pub characters: &'a [u64],
+    /// The hero, its velocity (`PlayerController::velocity`) and whether its death ragdoll runs.
+    pub hero: u32,
+    pub hero_velocity: [f32; 3],
+    pub hero_ragdoll: bool,
+    /// The vehicle the hero's `RuntimePhysicalLink` owner names, read before the frame borrows the streaming world.
+    pub hero_vehicle: Option<HeroVehicle>,
+    pub havok_game: &'a mercs2_engine::havok::HavokGame,
+    pub havok: &'a mercs2_engine::physics::hkp::HavokWorld,
+    pub water: &'a mercs2_engine::water_sim::WaterWorld,
+    pub reports: &'a Reports,
+}
+
+impl DriverSource for GameDriver<'_> {
+    fn link_owner(&self, key: u32) -> Result<u32, String> {
+        Ok(self.links.borrow().owner_of(key).unwrap_or(0))
+    }
+    fn driver(&self, vehicle: u32) -> Result<u32, String> {
+        let mut seats = mercs2_engine::havok::ScriptSeats::new(self.seated, self.characters)?;
+        Ok(mercs2_engine::havok::car_driver(vehicle, &mut seats))
+    }
+    fn vehicle_mode(&self, vehicle: u32) -> Result<i32, String> {
+        match &self.hero_vehicle {
+            Some(h) if h.key == vehicle => h.mode.clone(),
+            _ => Err(format!("0x4F20D0: vehicle 0x{vehicle:08X} is not the hero's link owner, the one the frame read")),
+        }
+    }
+    fn disposer_on(&self) -> Result<bool, String> {
+        self.reports.once(0x004E_6110, || "the disposer [[0xED3B0C]+4] bit 1 (population stream, 0x4E6110 / 0x4E6270) is not ported: off".into());
+        Ok(false)
+    }
+    fn scene_flags(&self, key: u32) -> Result<Option<u8>, String> {
+        Err(format!("0x5033CE: SceneObject +0x1A of 0x{key:08X}: mercs2_core::SceneRow does not hold the byte (core seam, main)"))
+    }
+    fn disposable(&self, key: u32) -> Result<bool, String> {
+        self.reports.once(0x0064_9440, || format!("the Label container 0xDF8108 (\"disposable\" 0xF956736B) is not ported (first: 0x{key:08X}): no label"));
+        Ok(false)
+    }
+    fn physics_actor(&self, key: u32) -> Result<Option<u32>, String> {
+        // the on-foot hero's PhysicsActor answers vtable +0xE0 = 1 (the new-game capture, P17 case ng_onfoot); the
+        // engine models no other key's actor
+        if key == self.hero {
+            return Ok(Some(1));
+        }
+        if self.hero_vehicle.as_ref().is_some_and(|h| h.key == key && h.linvel.is_some()) {
+            // STAND-IN (inventory row 24): the vehicle actor's vtable +0xE0 kind is not modelled; the head only tests
+            // it against 1 (the ragdoll kind, 0x503589), which the captures' vehicle actors are not (2 and 0xA, P17)
+            self.reports.once(0x0050_3589, || format!("the vehicle actor's kind (vtable +0xE0, physics) is not modelled (first: 0x{key:08X}): taken as not 1"));
+            return Ok(Some(VEHICLE_ACTOR_KIND));
+        }
+        Err(format!("0x503520: the PhysicsActor of 0x{key:08X} (not the hero nor its vehicle) is not modelled by the engine"))
+    }
+    fn ragdoll_active(&self, key: u32) -> Result<bool, String> {
+        if key == self.hero {
+            return Ok(self.hero_ragdoll);
+        }
+        Err(format!("0x503597: the PhysicsActorRagdoll of 0x{key:08X} (not the hero) is not modelled by the engine"))
+    }
+    fn velocity(&self, key: u32, ragdoll: bool) -> Result<[f32; 3], String> {
+        if key == self.hero && !ragdoll {
+            return Ok(self.hero_velocity);
+        }
+        // the hero's vehicle: its chassis body's linear velocity (INFERRED: the actor's vtable +0x4C answers its rigid
+        // body's)
+        if let (false, Some(HeroVehicle { key: k, linvel: Some(v), .. })) = (ragdoll, &self.hero_vehicle) {
+            if *k == key {
+                return Ok(*v);
+            }
+        }
+        Err(format!("0x5035C5: the velocity of 0x{key:08X} (ragdoll {ragdoll}) is not modelled by the engine"))
+    }
+    fn ground(&self, x: f32, z: f32) -> Result<GroundAnswer, String> {
+        self.havok_game.ground(self.havok, x, z)
+    }
+    fn water(&self, point: [f32; 3], flag: u8) -> Result<(bool, Option<f32>), String> {
+        Ok(self.water.waterline().query_480440(point, flag))
+    }
+}
+
+/// The junction build's rows outside the population: the `RoadIntersectionHint` relation `0xDF8490` is not ported (no
+/// rows, reported); the link children are the `RuntimePhysicalLink` relation's.
+struct GameLinks<'a> {
+    links: &'a RefCell<mercs2_core::RuntimePhysicalLinks>,
+    reports: &'a Reports,
+}
+
+impl IntersectionLinks for GameLinks<'_> {
+    fn hints(&self, key: u32) -> Vec<[u32; 7]> {
+        self.reports.once(0x0064_9A80, || format!("the RoadIntersectionHint relation 0xDF8490 (population stream) is not ported (first: junction 0x{key:08X}): no hint rows"));
+        Vec::new()
+    }
+    fn links(&self, key: u32) -> Vec<u32> {
+        self.links.borrow().attached_under(key)
+    }
+}
+
+/// The road lookup `0x4DF720` over the table the creator's membership make also writes.
+struct SharedLookup<'a, 'b> {
+    table: &'a RefCell<&'b mut RoadTable>,
+    src: &'a StreamRoads<'a>,
+}
+
+impl RoadLookup for SharedLookup<'_, '_> {
+    fn lookup(&mut self, road: u32) -> Result<Option<RoadView>, String> {
+        self.table.borrow_mut().lookup(self.src, road)
+    }
+}
+
+/// The spawn's seams answered from the game.
+struct GameSpawnSource<'a, 'b> {
+    anchors: &'a Anchors,
+    members: &'a mut PopMembership,
+    table: &'a RefCell<&'b mut RoadTable>,
+    src: &'a StreamRoads<'a>,
+    sw: &'a mut StreamingWorld,
+    catalog: &'a mut UnitCatalog,
+    spawned: &'a mut Vec<u32>,
+    reports: &'a Reports,
+    is_client: bool,
+    net_enabled: bool,
+}
+
+impl SpawnSource for GameSpawnSource<'_, '_> {
+    fn members_near(&mut self, point: [f32; 3], lane: i32, _side: i32, road: u32, max: f32) -> Result<u32, String> {
+        // 0x50AF67: the max count 1 (`push 1`)
+        self.members.members_near(self.src, point, lane, road, max, 1)
+    }
+    fn out_of_view(&mut self, sphere: [f32; 4]) -> Result<bool, String> {
+        Ok(self.anchors.out_of_view(sphere))
+    }
+    fn vehicle_ahead(&mut self, point: [f32; 3], lane: i32, direction: i32, t: f32, road: u32) -> Result<Option<(f32, f32)>, String> {
+        self.reports.once(0x0055_1C60, || {
+            format!("the vehicle ahead (population stream, next part) is not ported (first: road 0x{road:08X} lane {lane} direction {direction} t {t} at {point:?}): none")
+        });
+        Ok(None)
+    }
+    fn cell_blocked(&mut self, point: [f32; 3]) -> Result<bool, String> {
+        self.reports.once(0x004E_0650, || format!("the cell grid [0xDCEC30] (population stream, next part) is not ported (first: {point:?}): not taken"));
+        Ok(false)
+    }
+    fn box_blocked(&mut self, min: [f32; 3], max: [f32; 3]) -> Result<bool, String> {
+        self.reports.once(0x0040_42B0, || format!("the world AABB query (physics) is not ported (first: {min:?}..{max:?}): no hit"));
+        Ok(false)
+    }
+    fn region_lists(&mut self, point: [f32; 3]) -> Result<Option<[u32; 2]>, String> {
+        Ok(self.sw.region_lists_at(point))
+    }
+    fn draw_unit(&mut self, list: u32, rng: &mut Lcg) -> Result<u32, String> {
+        self.catalog.draw(list, rng)
+    }
+    fn create(&mut self, s: &AmbientSpawn) -> Result<u32, String> {
+        create(self, s)
+    }
+}
+
+/// The creator `FUN_0050AC70` (stack &frame, `ret 4`): a client creates nothing; the unit `+0x3C` must be a template
+/// key (negative); the spawn worker `0x674660` = `0x2485F30` with flags 5 ([`StreamingWorld::spawn_ambient`]); the
+/// `SceneObject` bits, the "disposable" label and the `InitialVelocity` row (reported, unported); the membership make
+/// `0x504680`; `0x501580` and the people rows (reported); with `[0xDFBD74]` the net registration `0x6B2E60` (reported);
+/// the spawned list `0x4E8EB0`. The key.
+fn create(c: &mut GameSpawnSource, s: &AmbientSpawn) -> Result<u32, String> {
+    if c.is_client {
+        return Ok(0);
+    }
+    if s.w64 as i32 >= 0 {
+        return Ok(0);
+    }
+    let key = c.sw.spawn_ambient(s.w64, s.pos, s.quat, CREATE_FLAGS).map_err(|e| format!("0x50ACA3: {e}"))?;
+    c.reports.once(0x0050_ACBC, || "SceneObject +0x1A |= 2, +0x18 |= 0x4000: mercs2_core::SceneRow does not hold those bits (core seam, main)".into());
+    c.reports.once(0x0050_ACE0, || format!("the Label container 0xDF8108 (\"disposable\" 0xF956736B) is not ported (first: 0x{key:08X}): no label"));
+    if s.bytes[0] != 0 {
+        c.reports.once(0x0050_AD4F, || format!("the InitialVelocity component 0x17BBFF8 (population stream) is not ported (first: 0x{key:08X} velocity {:?}): no row", s.velocity));
+    }
+    let direction = if s.bytes[2] != 0 { s.side.wrapping_neg() } else { s.side };
+    let at = MemberAt { road: s.road, lane: s.lane, lane2: s.lane, t: s.t, side: s.w58, kind: u8::from(s.bytes[3] == 0), last: 0, direction };
+    let mut out = Vec::new();
+    {
+        let mut table = c.table.borrow_mut();
+        let mut env = MembershipEnv { roads: &mut table, src: c.src, is_client: c.is_client, notify: NOTIFY };
+        c.members.make(&mut env, key, &at, &mut out).map_err(|e| format!("0x50AD88: {e}"))?;
+    }
+    report_membership(c.reports, &out);
+    c.reports.once(0x0050_1580, || format!("0x501580 (the component 0x17BFA30 insert through [0x244FDF0], population stream) is not ported (first: 0x{key:08X})"));
+    if s.bytes[3] != 0 {
+        c.reports.once(0x0050_ADA1, || format!("the people rows 0x17BE168 / 0x17BC868 / 0x17BD1C8 (0x58F200, 0x58F960; population stream) are not ported (first: 0x{key:08X} unit 0x{:08X})", s.w64));
+    }
+    if c.net_enabled {
+        c.reports.once(0x006B_2E60, || format!("the net registration 0x6B2E60 (online stream) is not ported (first: 0x{key:08X})"));
+    }
+    if c.spawned.len() < SPAWNED_CAP {
+        c.spawned.push(key);
+    }
+    println!(
+        "[population] spawn {} template 0x{:08X} key 0x{key:08X} at ({:.2}, {:.2}, {:.2}) road 0x{:08X} lane {}",
+        if s.bytes[3] != 0 { "person" } else { "vehicle" },
+        s.w64,
+        s.pos[0],
+        s.pos[1],
+        s.pos[2],
+        s.road,
+        s.lane
+    );
+    Ok(key)
+}
+
+/// The membership consumer's hand-offs: the ECS notifies are unported (reported once); the `RtPathMember` calls are
+/// kept in the population's own rows.
+fn report_membership(reports: &Reports, events: &[MembershipEvent]) {
+    for e in events {
+        match *e {
+            MembershipEvent::Added { member, type_word } => {
+                reports.once(0x0066_5590, || format!("the ECS add notify (ECS, unported) of 0x{member:08X} type {type_word}"));
+            }
+            MembershipEvent::Removed { member, type_word } => {
+                reports.once(0x0066_56D0, || format!("the ECS remove notify (ECS, unported) of 0x{member:08X} type {type_word}"));
+            }
+            MembershipEvent::PathInsert { .. } | MembershipEvent::PathErase { .. } => {}
+        }
+    }
+}
+
+/// The placer's spawn `0x50AEC0` over the game's seams.
+struct GameSpawner<'a, 'b> {
+    inputs: SpawnInputs,
+    state: &'a mut SpawnState,
+    src: &'a StreamRoads<'a>,
+    source: GameSpawnSource<'a, 'b>,
+}
+
+impl AmbientSpawner for GameSpawner<'_, '_> {
+    fn spawn(&mut self, s: &mut AmbientSpawn, rng: &mut Lcg) -> Result<bool, String> {
+        let args = SpawnArgs::of(s);
+        Ok(spawn(s, &args, &self.inputs, self.state, self.src, &mut self.source, rng)? != 0)
+    }
+}
+
+/// What the frame reads besides the population's own state.
+pub struct AmbientFrame<'a> {
+    pub anchors: &'a Anchors,
+    pub dt: f32,
+    pub sw: &'a mut StreamingWorld,
+    pub junctions: &'a mut RoadIntersections,
+    pub catalog: &'a mut UnitCatalog,
+    pub driver: &'a GameDriver<'a>,
+    pub links: &'a RefCell<mercs2_core::RuntimePhysicalLinks>,
+    pub rng: &'a mut Lcg,
+    /// `[0xDFBD77]` and `[0xDFBD74]`.
+    pub is_client: bool,
+    pub net_enabled: bool,
+    pub reports: &'a Reports,
+}
+
+impl Ambient {
+    /// The population tick's block after the region select (`0x502629..0x50263D`): the driver `0x503020` (its route
+    /// fills, look-aheads, membership calls and hand-offs in order), `0x502280` (reported), the density `0x5051A0`
+    /// through the placer and the spawn, `0x50AC20` → `0x4F2990` (reported).
+    pub fn tick(&mut self, mut f: AmbientFrame) -> Result<(), String> {
+        let mut roads = f.sw.take_ambient_roads();
+        let out = self.tick_with(&mut roads, &mut f);
+        f.sw.restore_ambient_roads(roads);
+        out
+    }
+
+    fn tick_with(&mut self, roads: &mut AmbientRoads, f: &mut AmbientFrame) -> Result<(), String> {
+        let (table, active, src) = roads.split();
+        let anchors = f.anchors;
+        let reports = f.reports;
+        // 0x503020
+        let views = anchors.views();
+        let inp = DriverInputs {
+            players: anchors.players,
+            views,
+            keys: anchors.keys,
+            positions: anchors.positions,
+            eyes: anchors.region.eye,
+            view_blocks: std::array::from_fn(|n| anchors.view_words(n)),
+        };
+        let frame = {
+            let mut w = DriverWorld { roads: &mut *table, road_src: &src, active, members: &mut self.members, src: f.driver, is_client: f.is_client, notify: NOTIFY };
+            ambient_driver(&mut self.driver, &inp, &mut w).map_err(|e| format!("0x503020: {e}"))?
+        };
+        let mut look_ahead = anchors.region.look_ahead;
+        let mut turned = [0u32; MAX_PLAYERS];
+        for ev in &frame.events {
+            match *ev {
+                DriverEvent::Clear(l) => {
+                    let list = self.routes.get_mut(l).ok_or_else(|| format!("0x503020: route list {l} past {LIST_SLOTS}"))?;
+                    list.entries.clear();
+                    list.order.clear();
+                }
+                DriverEvent::Fill(l, req) => {
+                    let list = self.routes.get_mut(l).ok_or_else(|| format!("0x4DFCC0: route list {l} past {LIST_SLOTS}"))?;
+                    let (pool, lines) = f.sw.regions_and_lines();
+                    let game_links = GameLinks { links: f.links, reports };
+                    let mut jr = JunctionRows { rows: &mut *f.junctions, source: &src, links: &game_links, pool, lines: &lines, added: Vec::new() };
+                    let mut lookup = TableLookup { table: &mut *table, source: &src };
+                    fill_route(list, &mut lookup, &mut jr, f.is_client, req).map_err(|e| format!("0x4DFCC0: {e}"))?;
+                    for key in jr.added {
+                        reports.once(0x0066_5590, || format!("the ECS add notify (ECS, unported) of junction 0x{key:08X}"));
+                    }
+                }
+                DriverEvent::Turned { player, look_ahead: p } => {
+                    look_ahead[player] = p;
+                    turned[player] = 1;
+                }
+                DriverEvent::Membership(m) => report_membership(reports, &[m]),
+                DriverEvent::DisposerRemove { vehicle } | DriverEvent::DisposerAdd { vehicle } => {
+                    reports.once(0x004E_6110, || format!("the disposer 0x4E6110 / 0x4E6270 (population stream) is not ported (first: 0x{vehicle:08X})"));
+                }
+                DriverEvent::InitialVelocityRemove { vehicle, .. } => {
+                    reports.once(0x0050_346E, || format!("the InitialVelocity component 0x17BC010 (population stream) is not ported (first removal: 0x{vehicle:08X})"));
+                }
+            }
+        }
+        // 0x502280
+        let spawned = self.spawned.len();
+        reports.once(0x0050_2280, || format!("the spawned list's walk 0x502280 -> 0x5020E0 (population stream, next part) is not ported ({spawned} spawned): nothing despawns"));
+        // 0x5051A0
+        let dinp = DensityInputs {
+            players: anchors.players as i32,
+            focus: views as i32,
+            desired_vehicles: self.desired_vehicles,
+            desired_people: self.desired_people,
+            live_vehicles: self.members.lists[VEHICLE_KIND].count as i32,
+            live_people: self.members.lists[PEOPLE_KIND].count as i32,
+            mode: self.driver.mode,
+            range: self.driver.heights,
+            band: self.driver.speed_along,
+            crowd: self.driver.height_min,
+            people_off: 0,
+            dt: f.dt,
+        };
+        reports.once(0x00ED_27B4, || "[0xED27B4] (the people-off word; writers 0x4D7558, 0x4D925A.. not ported): 0, the image's and both captures' value".into());
+        let sinp = SpawnInputs {
+            views,
+            eyes: anchors.region.eye,
+            look_ahead,
+            turned,
+            view_angle: anchors.view_angle,
+            flag: u32::from(sparse_flag(&dinp)),
+            camera_test: false,
+            camera: [0.0; 3],
+            grid: true,
+            alternate_create: false,
+        };
+        let table = RefCell::new(table);
+        let mut lookup = SharedLookup { table: &table, src: &src };
+        let source = GameSpawnSource {
+            anchors,
+            members: &mut self.members,
+            table: &table,
+            src: &src,
+            sw: &mut *f.sw,
+            catalog: &mut *f.catalog,
+            spawned: &mut self.spawned,
+            reports,
+            is_client: f.is_client,
+            net_enabled: f.net_enabled,
+        };
+        let mut spawner = GameSpawner { inputs: sinp, state: &mut self.spawn, src: &src, source };
+        let mut placer = RoutePlacer { lists: &self.routes, cursor: &mut self.cursor, roads: &mut lookup, spawner: &mut spawner };
+        density_update(&dinp, &mut self.density, f.rng, &mut placer).map_err(|e| format!("0x5051A0: {e}"))?;
+        // 0x50AC20 -> [0x245F110] = 0x4F2990
+        reports.once(0x004F_2990, || "0x50AC20 -> 0x4F2990 (population stream, next part) is not ported".into());
+        Ok(())
+    }
+}
