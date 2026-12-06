@@ -77,7 +77,9 @@ pub struct ReticleState {
 }
 
 impl Default for ReticleState {
-    /// The constructor's values (`FUN_0069FE20`).
+    /// The constructor's values (`FUN_0069FE20`): `+0x118`, `+0x174` and `+0x4F0` as its stores write them. `target`,
+    /// `aim`, `origin` and `direction` are 0, INFERRED: the constructor does not store them, and the range of its
+    /// `0x009EE8D8` call (`0x0069FEBC`) is not read.
     fn default() -> Self {
         ReticleState {
             offset_y: f32::from_bits(0x3E80_0000),
