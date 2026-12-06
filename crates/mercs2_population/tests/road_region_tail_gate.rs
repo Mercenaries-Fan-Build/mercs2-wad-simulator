@@ -208,7 +208,7 @@ fn road_region_tail_matches_the_exe() {
                 match f[0].as_str() {
                     "out" => {
                         ex.changed = dec::<u8>(&f[3]) != 0;
-                        // dp0..dp2 = [0xED55C8 + 4p] (vehicles), dv0..dv2 = [0xED55B0 + 4p] (people)
+                        // veh0..veh2 = [0xED55C8 + 4p] (vehicles), ppl0..ppl2 = [0xED55B0 + 4p] (people)
                         ex.vehicles = [dec(&f[4]), dec(&f[5]), dec(&f[6])];
                         ex.people = [dec(&f[7]), dec(&f[8]), dec(&f[9])];
                     }
