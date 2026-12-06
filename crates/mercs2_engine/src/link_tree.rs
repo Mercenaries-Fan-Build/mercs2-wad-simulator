@@ -142,6 +142,27 @@ impl LinkTree {
         }
         Ok(())
     }
+
+    /// The flush `0x4FD080` (`jmp [0x2458CD0]` = `0x02474DF0` in MM and NG; Xbox 360 `FUN_8225DFA8`) the level load
+    /// calls once a container's post-pass is done (`FUN_00654940` `0x655969`): for each posted slot in slot order whose
+    /// root has no RuntimePhysicalLink owner (`owned` false: index 2 finds no row for it, or the row's owner is 0,
+    /// `0x2474E86..0x2474EEE`), `0x4FCC90(root, frame, 1)` (`jmp [0x245E654]` = `0x0050D240` in MM and NG; Xbox 360
+    /// `FUN_8225DC50`): the pass's resets (`0x50D282..0x50D294`), the root's children (`FUN_004FD600` with `0x100`) and
+    /// the solve over them, as the pass's job runs them; then every key leaves the slot index (`0x592010`) and the
+    /// count is 0. So the level load never leaves posted roots for the frame's pass.
+    pub fn flush(&mut self, host: &mut impl LinkHost, owned: impl Fn(u32) -> bool) -> Result<(), String> {
+        let keys = std::mem::take(&mut self.keys);
+        for (slot, &root) in keys.iter().enumerate() {
+            if owned(root) {
+                continue;
+            }
+            let children = host.children(root, ROOT_CHILDREN)?;
+            if !children.is_empty() {
+                solve(host, root, &self.frames[slot], &children)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// `D3DXMatrixRotationQuaternion(D3DXQuaternionNormalize(q))` with the row-3 translation `t` and `[15]` = 1.0
