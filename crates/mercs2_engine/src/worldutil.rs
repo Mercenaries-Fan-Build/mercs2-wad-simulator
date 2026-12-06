@@ -455,6 +455,9 @@ pub struct TemplateRecords {
     /// `SeatLink` (container `0xDF8188`): the templates' adds in the archive's order
     /// ([`mercs2_formats::seat_link::template_seat_link_seeds`]), which seed the streaming world's relation.
     pub seat_link_seeds: Vec<mercs2_formats::seat_link::LinkSeed>,
+    /// `EquipmentLink` (container `0xDF7A08`): the templates' adds in the archive's order
+    /// ([`mercs2_formats::seat_link::template_equipment_link_seeds`]); one template's rows: [`Self::equipment_link_rows`].
+    pub equipment_link_seeds: Vec<mercs2_formats::seat_link::LinkSeed>,
     /// `Rider` (container `0xDF8388`): a template's rows ([`mercs2_formats::seat_link::template_riders`]).
     pub riders: std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Rider>>,
     /// Every `flgs` record (the `Flags` container `0xDF6D08`'s template rows): its set bits, by key.
@@ -692,11 +695,30 @@ impl TemplateRecords {
             entrance_parameters: mercs2_formats::entrance_link::template_entrance_parameters(we)?,
             rider_link_seeds: mercs2_formats::seat_link::template_rider_link_seeds(we)?,
             seat_link_seeds: mercs2_formats::seat_link::template_seat_link_seeds(we)?,
+            equipment_link_seeds: mercs2_formats::seat_link::template_equipment_link_seeds(we)?,
             riders: mercs2_formats::seat_link::template_riders(we)?,
             signatures: we.flags.iter().map(|f| (f.key, f.bits.clone())).collect(),
             crashable: mercs2_formats::physics_components::template_crashable(we)?,
             road_rows: RoadRows::from_worldentity(we)?,
         })
+    }
+
+    /// `template`'s rows of the `EquipmentLink` container `0xDF7A08` as the world load leaves them: its adds
+    /// ([`Self::equipment_link_seeds`]) folded as `FUN_00649180` folds them (one row per sub-key, the `NAME`; a later add
+    /// rewrites the record and keeps the first attached key), in dense order. The spawn worker's cursor on the template
+    /// (`0x673DF7..0x673E64`, climb byte 1 from a template key, which never climbs) walks them in that order: on both
+    /// captures every one of the 247 owners' walks is its dense order (`handoff/parity/ws-vehicles38/el_walk_order.txt`),
+    /// and the rows the archive's adds fold to are the captured rows (test
+    /// `the_equipment_link_seeds_are_the_captures_template_rows`).
+    pub fn equipment_link_rows(&self, template: u32) -> Vec<mercs2_formats::seat_link::LinkSeed> {
+        let mut rows: Vec<mercs2_formats::seat_link::LinkSeed> = Vec::new();
+        for s in self.equipment_link_seeds.iter().filter(|s| s.owner == template) {
+            match rows.iter_mut().find(|r| r.sub_key == s.sub_key) {
+                Some(r) => r.record.clone_from(&s.record),
+                None => rows.push(s.clone()),
+            }
+        }
+        rows
     }
 }
 
