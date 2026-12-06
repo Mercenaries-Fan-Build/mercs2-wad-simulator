@@ -119,7 +119,7 @@ pub struct RigidBody {
     pub(crate) references: u16,
     /// `+0x74` the world object's properties (count `+0x78`, capacity `+0x7C`), in array order: written by
     /// addProperty `0x8DC7A0` ([`Self::add_property`]) and setProperty `0x8DC8B0` ([`Self::set_property`]),
-    /// read by `0x407BC0` ([`Self::property`]) and `0x40E910` ([`Self::has_property`]). The game's link
+    /// taken out by removeProperty `0x8DC800` ([`Self::remove_property`]), read by `0x407BC0` ([`Self::property`]) and `0x40E910` ([`Self::has_property`]). The game's link
     /// (key `0x2001`) is not held here: the engine keeps the links by body.
     pub properties: Vec<EntityProperty>,
 }
@@ -191,6 +191,16 @@ impl RigidBody {
     pub fn set_property(&mut self, key: u32, value: u64) {
         if let Some(p) = self.properties.iter_mut().find(|p| p.key == key) {
             p.value = value;
+        }
+    }
+
+    /// hkpWorldObject::removeProperty `0x8DC800(out, key)` (`ret 8`): the first entry of `key` taken out and its
+    /// value answered, the entries after it moved down one in their order (`0x8DC870`–`0x8DC896`); without one
+    /// the array is left alone and the answer is 0 (`0x8DC826`).
+    pub fn remove_property(&mut self, key: u32) -> u64 {
+        match self.properties.iter().position(|p| p.key == key) {
+            Some(i) => self.properties.remove(i).value,
+            None => 0,
         }
     }
 
@@ -301,9 +311,9 @@ mod tests {
         RigidBody::new(motion, Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: 0.3, restitution: 0.0 }, uid, 0)
     }
 
-    /// The property array as `0x8DC7A0` / `0x8DC8B0` / `0x407BC0` / `0x40E910` keep it: addProperty appends a key
-    /// once and leaves a present key's value alone; setProperty changes a present key and adds none; a missing key
-    /// reads 0 and is not there.
+    /// The property array as `0x8DC7A0` / `0x8DC8B0` / `0x407BC0` / `0x40E910` / `0x8DC800` keep it: addProperty
+    /// appends a key once and leaves a present key's value alone; setProperty changes a present key and adds none; a
+    /// missing key reads 0 and is not there; removeProperty takes the key out and keeps the others' order.
     #[test]
     fn properties_add_once_and_set_only_what_is_there() {
         let mut b = body(1);
@@ -316,6 +326,11 @@ mod tests {
         assert_eq!(b.properties, vec![EntityProperty { key: 0x2003, value: 7 }, EntityProperty { key: 0x2007, value: 9 }], "addProperty keeps the first value");
         b.set_property(0x2003, 0x1_0000_0002);
         assert_eq!((b.property(0x2003), b.property(0x2007), b.has_property(0x2007), b.property(0x2001)), (0x1_0000_0002, 9, true, 0));
+        b.add_property(0x200A, 3);
+        assert_eq!(b.remove_property(0x2001), 0, "removeProperty of a missing key answers 0");
+        assert_eq!(b.properties.len(), 3, "and leaves the array alone");
+        assert_eq!(b.remove_property(0x2003), 0x1_0000_0002);
+        assert_eq!(b.properties, vec![EntityProperty { key: 0x2007, value: 9 }, EntityProperty { key: 0x200A, value: 3 }], "the later entries move down in their order");
     }
 
     /// The motion constructor leaves a body that never samples; switching spatial deactivation on
