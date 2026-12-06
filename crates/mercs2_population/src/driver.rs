@@ -3,18 +3,18 @@
 //!
 //! Ported so far: the per-player section `0x503603..0x503CA7` after the head ([`player_roads`], gate P14): the road
 //! nearest the player, where the player stands across it, the lane, the route list fill's request and the
-//! `RtPopMembership` call it makes, which [`Membership`] carries to its consumer.
+//! `RtPopMembership` call it makes, which [`Membership`] carries to its consumer [`crate::PopMembership::apply`]
+//! (`0x504680` / `0x504720` and the 7 / 8 path's inline removal `0x503AE4..0x503CA7`, gate P16).
 //!
 //! Not ported (hard errors or absent, by address):
 //! - the head `0x503020..0x503603`: the `RtPopMembership` removals of the player and its vehicle, the link parent
 //!   (`0xDF9160`), the physical object (`0x17BF8A0`) and its velocity (`+0x4C`), the mode (`0x4F20D0` / the frame's
 //!   `+0x28`); [`PlayerFrame`] takes what it leaves;
-//! - the `RtPopMembership` calls themselves (`0x504680` → `0x504688` / `0x504720` / `0x504760` with `0x5060F0`,
-//!   `0x506030`, `0x5006A0`, `0x5001E0`, `0x5E0580`) and the 7 / 8 path's inline removal (`0x503AE4..0x503CA7`);
 //! - the tail `0x503CBE..` (`0x503D90` with the frame's `+0x4C` / `+0x58`, `0x503CF0`, `0x505160`, `0x504910`).
 
 use mercs2_physics::hkp::{sse, x87};
 
+use crate::density::{PEOPLE_KIND, VEHICLE_KIND};
 use crate::placer::{lane_bounds, lane_select};
 use crate::roads::{ActiveRoads, RoadSource, RoadTable};
 use crate::routes::RouteRequest;
@@ -76,13 +76,15 @@ impl Default for DriverCarry {
     }
 }
 
-/// The `RtPopMembership` call the section makes for a player, in its order (the consumer is not ported).
+/// The `RtPopMembership` call the section makes for a player, in its order; [`crate::PopMembership::apply`] runs it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Membership {
-    /// `0x504680` (cdecl road, lane, lane, t, side, riding, 0; `eax` = member, `edi` = direction): riding
-    /// (`0x503A19`): the vehicle, the lane's direction and 1; else (`0x503A4A`) the player, 1 for a negative lane and
-    /// -1 otherwise, and 0. `t` is the nearest road's (unclamped), `side` the distance across the road.
-    Make { member: u32, road: u32, lane: i32, t: f32, side: f32, riding: bool, direction: i32 },
+    /// `0x504680` (cdecl road, lane, lane, t, side, kind, 0; `eax` = member, `edi` = direction): riding
+    /// (`0x503A19`): the vehicle, the lane's direction and kind 1 ([`VEHICLE_KIND`], `push 1` at `0x5039FD`); else
+    /// (`0x503A4A`) the player, 1 for a negative lane and -1 otherwise, and kind 0 ([`PEOPLE_KIND`], `push 0` at
+    /// `0x503A25`). `t` is the nearest road's (unclamped), `side` the distance across the road. `kind` is the row's
+    /// `+0xF` and the index of the kind list `0x504760` adds the member to.
+    Make { member: u32, road: u32, lane: i32, t: f32, side: f32, kind: u8, direction: i32 },
     /// No lane (`0x503A54`): when the player has an `RtPopMembership` row (`0x5857E0` on `0x17BFA68`), `0x504720`
     /// (`esi` = the player). The row test is the consumer's.
     Leave { member: u32 },
@@ -190,9 +192,10 @@ pub fn player_roads(
     let direction = match sel.hit {
         Some((lane, dr)) => {
             out.memberships.push(if f.riding {
-                Membership::Make { member: f.vehicle, road, lane, t, side, riding: true, direction: dr }
+                Membership::Make { member: f.vehicle, road, lane, t, side, kind: VEHICLE_KIND as u8, direction: dr }
             } else {
-                Membership::Make { member: f.key, road, lane, t, side, riding: false, direction: if lane < 0 { 1 } else { -1 } }
+                let direction = if lane < 0 { 1 } else { -1 };
+                Membership::Make { member: f.key, road, lane, t, side, kind: PEOPLE_KIND as u8, direction }
             });
             dr
         }
