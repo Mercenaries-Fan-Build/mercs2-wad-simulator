@@ -20,7 +20,8 @@ pub const STALL_DEACTIVATE: u32 = 0x800;
 /// Pending-record flags (`0x2478860`): `A3 << 4 | A2 << 3 | priority << 1`, built over the stack byte `[esp+8]`, which is
 /// never written first; its bits 5..7 survive into the record (`and cl, 0xe6` at `0x24788AB`; bits 1 and 2 are
 /// rewritten at `0x24788E3..0x24788F6`). The pump (`0x4F85FC..0x4F8D92`) tests only bits 0, 1 and 4 of the record's byte
-/// (`0x4F8770`, `0x4F8968`, `0x4F8B79..0x4F8B93`), so the port holds them as 0 and no read of them is undefined.
+/// (`0x4F8770`, `0x4F8968`, `0x4F8B79..0x4F8B93`); the port holds them as 0 (the uninitialised read: retail-defect
+/// catalog 97).
 pub mod flags {
     /// `CanActivate` has succeeded.
     pub const READY: u8 = 1;
