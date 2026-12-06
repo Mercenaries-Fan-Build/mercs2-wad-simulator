@@ -22,24 +22,24 @@ use crate::graph::{
     ADVANCE_LOOP, TRACK_FADING_IN,
 };
 
-const NEG_ZERO: f32 = -0.0;
-const PI: f32 = f32::from_bits(0x4049_0FDB);
+pub(crate) const NEG_ZERO: f32 = -0.0;
+pub(crate) const PI: f32 = f32::from_bits(0x4049_0FDB);
 /// `[0x17D40B8]`: `1 / 2π` as a float.
 const INV_TWO_PI: f32 = f32::from_bits(0x3E22_F983);
 /// `[0xDFCB90]`: `2π` as a float.
 const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
 /// `[0xBA9050]`: the squared-speed threshold of the mode switch.
-const MOVING_SPEED_SQ: f32 = f32::from_bits(0x3C23_D70B);
+pub(crate) const MOVING_SPEED_SQ: f32 = f32::from_bits(0x3C23_D70B);
 /// `[0xB977F8]`.
-const EPSILON: f32 = f32::from_bits(0x38D1_B717);
+pub(crate) const EPSILON: f32 = f32::from_bits(0x38D1_B717);
 /// `[0xDFC128] * [0xBEB2C0]`: the heading's turn limit, radians per second (`0.0174533 * 720`).
-const TURN_LIMIT: f32 = f32::from_bits(0x3C8E_FA35) * f32::from_bits(0x4434_0000);
+pub(crate) const TURN_LIMIT: f32 = f32::from_bits(0x3C8E_FA35) * f32::from_bits(0x4434_0000);
 /// `[0xBEAC00]`: the fade rate of the stance tracks.
-const FADE_RATE: f32 = f32::from_bits(0x4055_5555);
+pub(crate) const FADE_RATE: f32 = f32::from_bits(0x4055_5555);
 /// `[0xB9B688]`: the fade time of a band change, seconds.
-const BAND_FADE: f32 = f32::from_bits(0x3E99_999A);
+pub(crate) const BAND_FADE: f32 = f32::from_bits(0x3E99_999A);
 /// `[0xBEAAB8]`: the root bone's Y offset.
-const ROOT_OFFSET: f32 = -0.06;
+pub(crate) const ROOT_OFFSET: f32 = -0.06;
 const LEAN_MIN_SPEED: f32 = 1.5;
 const LEAN_MIN_RATE: f32 = f32::from_bits(0x3DCC_CCCD);
 const LEAN_HOLD: f32 = 0.25;
@@ -57,7 +57,7 @@ fn atan2(y: f32, x: f32) -> f32 {
 
 /// The exe's guarded form: 0 when both arguments compare equal to zero (the `ucomiss` pairs at
 /// `0x739660`, `0x739750`, `0x73936E`), else `atan2`.
-fn atan2_zero_guard(y: f32, x: f32) -> f32 {
+pub(crate) fn atan2_zero_guard(y: f32, x: f32) -> f32 {
     if x == 0.0 && y == 0.0 {
         0.0
     } else {
@@ -66,9 +66,14 @@ fn atan2_zero_guard(y: f32, x: f32) -> f32 {
 }
 
 /// `x - floor((x + π) * (1/2π)) * 2π`: the x87 tail `fmul [2π]; fsubr x` at 53 bits, stored as a float.
-fn wrap(x: f32) -> f32 {
+pub(crate) fn wrap(x: f32) -> f32 {
+    wrap64(x) as f32
+}
+
+/// [`wrap`] before its store: the x87 result in `st0` (`0x822CB0` returns it there).
+pub(crate) fn wrap64(x: f32) -> f64 {
     let t = (x + PI) * INV_TWO_PI;
-    (f64::from(x) - f64::from(t).floor() * f64::from(TWO_PI)) as f32
+    f64::from(x) - f64::from(t).floor() * f64::from(TWO_PI)
 }
 
 /// `0x739C00`: 0 below the first threshold, 1 below the second, else 2.
@@ -394,74 +399,12 @@ impl CivLandMovement {
 
     /// `0x7392E0`: the lean angle from the move direction's turn rate, with a 0.25 s hold before it eases in.
     fn lean_update(&mut self, speed: f32, vdir: &[f32; 3], dt: f32) {
-        let mut turning = false;
-        let mut target = 0.0f32;
-        let mut tail = true;
-        if speed >= LEAN_MIN_SPEED {
-            let a = atan2_zero_guard(NEG_ZERO - vdir[0], vdir[2]);
-            let b = atan2_zero_guard(NEG_ZERO - self.direction[0], self.direction[2]);
-            let delta = (NEG_ZERO - a) - (NEG_ZERO - b);
-            let rate = if dt > 0.0 {
-                let t = (delta + PI) * INV_TWO_PI;
-                ((f64::from(delta) - f64::from(t).floor() * f64::from(TWO_PI)) / f64::from(dt)) as f32
-            } else {
-                0.0
-            };
-            if rate.abs() >= LEAN_MIN_RATE {
-                turning = true;
-                let sign = if 0.0 > rate { -1.0f32 } else { 1.0f32 };
-                let wanted = NEG_ZERO - sign;
-                if LEAN_HOLD > self.lean_hold {
-                    if self.lean_hold == 0.0 {
-                        self.lean_target = wanted;
-                    }
-                    if wanted != self.lean_target {
-                        self.lean_hold = 0.0;
-                    } else {
-                        self.lean_hold += dt;
-                    }
-                }
-                if self.lean_hold >= LEAN_HOLD && wanted != 0.0 {
-                    target = wanted;
-                }
-            }
-        }
-        if target == 0.0 {
-            // 0x7394A9: nothing to ease toward
-            if self.lean == 0.0 {
-                if !turning {
-                    self.lean_hold = 0.0;
-                }
-                tail = false;
-            }
-        }
-        if !tail {
-            return;
-        }
-        let approach = if target == 0.0 { LEAN_APPROACH_STILL } else { LEAN_APPROACH_TURN };
-        let s = self.lean_state;
-        let step = approach * dt;
-        let next = if target > s {
-            let s2 = s + step;
-            if s2 > target {
-                target
-            } else {
-                s2
-            }
-        } else if s > target {
-            let s2 = s - step;
-            if target > s2 {
-                target
-            } else {
-                s2
-            }
-        } else {
-            s
-        };
-        self.lean_state = next;
-        let mag = next.abs();
-        let sign = if 0.0 > next { -1.0f32 } else { 1.0f32 };
-        self.lean = (((mag * -2.0 + 3.0) * sign) * mag) * mag * LEAN_MAX;
+        let mut lean = Lean { lean: self.lean, state: self.lean_state, target: self.lean_target, hold: self.lean_hold };
+        lean.step(speed >= LEAN_MIN_SPEED, [vdir[0], vdir[2]], [self.direction[0], self.direction[2]], dt);
+        self.lean = lean.lean;
+        self.lean_state = lean.state;
+        self.lean_target = lean.target;
+        self.lean_hold = lean.hold;
     }
 
     /// `0x73A000`: T0, T1 and T2 fade out.
@@ -527,5 +470,94 @@ impl CivLandMovement {
             self.samplers[i].set_local_time(dur * phase)?;
         }
         Ok(())
+    }
+}
+
+/// The lean of a stance node: the civilian's `0x7392E0` (`+0x32C..+0x338`) and the soldier's `0x73C850`
+/// (`+0x15CC..+0x15D8`) run the same steps on their own four words.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Lean {
+    /// The lean angle written to the root fixup.
+    pub lean: f32,
+    /// The eased lean state in `[-1, 1]`.
+    pub state: f32,
+    /// The turn direction the hold timer counts.
+    pub target: f32,
+    /// How long the turn has held.
+    pub hold: f32,
+}
+
+impl Lean {
+    /// One step. `active` is the civilian's `speed >= 1.5` and the soldier's "not aiming and speed >= 1.5" (`0x73C85F`,
+    /// `0x73C871`); `dir` and `prev` are the move direction's x and z now and last frame.
+    pub(crate) fn step(&mut self, active: bool, dir: [f32; 2], prev: [f32; 2], dt: f32) {
+        let mut turning = false;
+        let mut target = 0.0f32;
+        let mut tail = true;
+        if active {
+            let a = atan2_zero_guard(NEG_ZERO - dir[0], dir[1]);
+            let b = atan2_zero_guard(NEG_ZERO - prev[0], prev[1]);
+            let delta = (NEG_ZERO - a) - (NEG_ZERO - b);
+            let rate = if dt > 0.0 {
+                let t = (delta + PI) * INV_TWO_PI;
+                ((f64::from(delta) - f64::from(t).floor() * f64::from(TWO_PI)) / f64::from(dt)) as f32
+            } else {
+                0.0
+            };
+            if rate.abs() >= LEAN_MIN_RATE {
+                turning = true;
+                let sign = if 0.0 > rate { -1.0f32 } else { 1.0f32 };
+                let wanted = NEG_ZERO - sign;
+                if LEAN_HOLD > self.hold {
+                    if self.hold == 0.0 {
+                        self.target = wanted;
+                    }
+                    if wanted != self.target {
+                        self.hold = 0.0;
+                    } else {
+                        self.hold += dt;
+                    }
+                }
+                if self.hold >= LEAN_HOLD && wanted != 0.0 {
+                    target = wanted;
+                }
+            }
+        }
+        if target == 0.0 {
+            // 0x7394A9 / 0x73CA22: nothing to ease toward
+            if self.lean == 0.0 {
+                if !turning {
+                    self.hold = 0.0;
+                }
+                tail = false;
+            }
+        }
+        if !tail {
+            return;
+        }
+        let approach = if target == 0.0 { LEAN_APPROACH_STILL } else { LEAN_APPROACH_TURN };
+        let s = self.state;
+        let step = approach * dt;
+        let next = if target > s {
+            let s2 = s + step;
+            if s2 > target {
+                target
+            } else {
+                s2
+            }
+        } else if s > target {
+            let s2 = s - step;
+            if target > s2 {
+                target
+            } else {
+                s2
+            }
+        } else {
+            s
+        };
+        self.state = next;
+        let mag = next.abs();
+        let sign = if 0.0 > next { -1.0f32 } else { 1.0f32 };
+        self.lean = (((mag * -2.0 + 3.0) * sign) * mag) * mag * LEAN_MAX;
     }
 }
