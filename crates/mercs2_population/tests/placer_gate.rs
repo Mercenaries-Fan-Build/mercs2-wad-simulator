@@ -78,7 +78,7 @@ impl RoadLookup for Looks<'_> {
 fn request_words(s: &AmbientSpawn) -> Vec<u32> {
     let mut w = vec![
         s.t.to_bits(),
-        s.w58,
+        s.w58.to_bits(),
         s.spread.to_bits(),
         s.w60.to_bits(),
         s.w64,
@@ -96,7 +96,7 @@ fn request_words(s: &AmbientSpawn) -> Vec<u32> {
 }
 
 impl AmbientSpawner for Spawns<'_> {
-    fn spawn(&mut self, s: &AmbientSpawn) -> Result<bool, String> {
+    fn spawn(&mut self, s: &mut AmbientSpawn, _rng: &mut Lcg) -> Result<bool, String> {
         let mut me = self.0.borrow_mut();
         let want = me.spawns.pop_front().ok_or_else(|| format!("{}: an extra spawn {s:?}", me.at))?;
         let mut args = [s.kind; 5];
