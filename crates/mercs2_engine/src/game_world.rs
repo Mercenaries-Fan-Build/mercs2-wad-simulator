@@ -5566,17 +5566,6 @@ impl StreamingWorld {
         Ok(())
     }
 
-    /// `Vehicle.Enter(vehicle, rider, kind)` with `bImmediate` true and its fifth argument 0: the seat
-    /// [`Self::seat_by_type`] finds, then [`Self::immediate_seat`] (`0x5E81D8`). `None` when no seat is found: the
-    /// binding answers nil (`0x5E81B5` → `0x4B2A50`). DEPARTURE: with `bImmediate` false retail takes the seat's entrance
-    /// `0x535CC0` and the animated entrance enter `0x538FE0` (`0x5E81F1..0x5E8208`), not ported; the port seats at once.
-    pub fn vehicle_enter(&mut self, vehicle: u32, rider: u32, kind: &str) -> Result<Option<bool>, String> {
-        match self.seat_by_type(vehicle, kind) {
-            Some(seat) => self.immediate_seat(rider, seat).map(Some),
-            None => Ok(None),
-        }
-    }
-
     /// The seat changes [`Self::immediate_seat`] / [`Self::immediate_exit`] made since the last drain, in their order.
     pub fn take_seat_changes(&mut self) -> Vec<SeatChange> {
         std::mem::take(&mut self.seat_changes)
