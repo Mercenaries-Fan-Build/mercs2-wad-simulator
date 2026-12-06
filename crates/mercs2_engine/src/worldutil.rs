@@ -407,6 +407,9 @@ pub struct TemplateRecords {
     /// ([`crate::game_world::listeners_of_signature`] of its `flgs` record, the `Flags` record the complete reads; a human
     /// without one is an error).
     pub human_listeners: std::collections::BTreeMap<u32, Vec<u8>>,
+    /// `HumanAnimationSystem` (container `0x17BCCC8`): each template's record words `+0x28`, `+0x2C`, `+0x30` as floats,
+    /// what the soldier node's Init `0x73B550` reads ([`mercs2_formats::unit_bundle::human_animation_system_records`]).
+    pub animation_systems: std::collections::BTreeMap<u32, [f32; 3]>,
     /// The weapon listeners of each template with a `WeaponProjectileBase`, `WeaponThrown` or `WeaponTrigger`
     /// record (signature bits 189, 193, 194; listeners 24, 25, 26 of the activation array, in that order): each
     /// complete makes the `RuntimeWeapon` and each deactivate drops it
@@ -639,6 +642,10 @@ impl TemplateRecords {
                     Ok((k, crate::game_world::listeners_of_signature(&f.bits)))
                 })
                 .collect::<Result<_, String>>()?,
+            animation_systems: mercs2_formats::unit_bundle::human_animation_system_records(we)?
+                .into_iter()
+                .map(|(k, w)| (k, [f32::from_bits(w[10]), f32::from_bits(w[11]), f32::from_bits(w[12])]))
+                .collect(),
             weapon_listeners,
             equipment: crate::combat::stats::read_equipment(we)?,
             equipment_docks: crate::combat::stats::read_equipment_docks(we)?,
