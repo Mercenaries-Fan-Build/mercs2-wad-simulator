@@ -446,6 +446,9 @@ pub fn apply_human_ops(
             HavokOp::Insert(unit, ..) | HavokOp::InsertOwner(unit, ..) | HavokOp::Remove(unit) => {
                 return Err(format!("unit 0x{unit:X}: a body op reached the human drain; body ops are drained with take_havok_ops"));
             }
+            HavokOp::LinkEvent(event) => {
+                return Err(format!("a link event (kind {}, object 0x{:08X}) reached the human drain; it is drained with take_havok_ops", event.kind, event.object));
+            }
         }
     }
     Ok(n)
