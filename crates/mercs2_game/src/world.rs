@@ -2534,6 +2534,14 @@ impl Mercs2Game {
                 self.use_prev = inp.held(Action::Use);
                 let hero = self.script_host.borrow().local_character();
                 let seated = self.script_host.borrow().hero_seat().map(|(vehicle, kind)| (vehicle, kind.to_string()));
+                // **STAND-IN** for the player's Use (listed in docs/modernization/engine_support_inventory.md):
+                // the nearest vehicle within 4 m, its "d" seat at once, and the exit 2.5 m along its first
+                // column are invented. Retail's enter is the player tick's entrance list `0x6A8200`, the on-foot
+                // use query `0x69BE60` (`0x69BC60`, `0x5333C0`), the Use arm `0x69D24D` posting kind 0 to the
+                // link-event queue `0x11CA560`, and the seat pump's entrance enter `0x538FE0` (an animated route
+                // for a human); its exit is the vehicle mappers' update `0x697790` (`0x5359F0`, the splice
+                // `0x6979A3`). Notes: vehicle_bodies README §2.10.13. It stays until that chain seats and unseats
+                // the hero in a headless Use test, then goes in one change (main's ruling, 2026-12-06).
                 if let (true, Some(hero)) = (use_edge, hero) {
                     match &seated {
                         // Enter: the nearest vehicle within reach (4 m) whose driver's seat the player
