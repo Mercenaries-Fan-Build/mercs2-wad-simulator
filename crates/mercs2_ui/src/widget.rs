@@ -32,7 +32,9 @@ pub enum WidgetKind {
 /// `Image` widget data.
 #[derive(Clone, Debug)]
 pub struct ImageData {
-    pub texture: String,
+    /// `+0x130`: the texture's name hash, as `0x006B8800` (`[0x0245984C]`, called by `SetImageTexture` `0x005B7110`)
+    /// stores it; 0 is the nil texture.
+    pub texture: u32,
     /// `+0x150`, in radians (`SetImageRotation` `0x005B7210` multiplies degrees by `[0x00BEAB18]`).
     pub rotation: f32,
     /// `+0x140..+0x14C`, `(u0, v0, u1, v1)`; (0, 0, 1, 1) from the ctor.
@@ -51,7 +53,7 @@ pub struct ImageData {
 impl Default for ImageData {
     fn default() -> Self {
         ImageData {
-            texture: String::new(),
+            texture: 0,
             rotation: 0.0,
             tex_coords: [0.0, 0.0, 1.0, 1.0],
             tiling: false,
