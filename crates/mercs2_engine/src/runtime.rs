@@ -204,7 +204,8 @@ impl GameRuntime {
     /// The cars' frame inputs ([`crate::havok::CarFrameInputs`]): the clock `[0xDFBD84]` the snapshot `0x6CECF0`
     /// publishes, `f32([session + 0x20] / [0x1751874])` (`0x6CEE42`–`0x6CEE47`); with [`Self::car_frame`]'s rows
     /// (taken: one frame's), the player table (entry 0 the followed object) and the seats over the seat rows with
-    /// the players' characters (each `Players` record's `+0x20`, the roster's). Without them only the clock. A
+    /// the players' characters (each `Players` record's `+0x20`, the roster's) and the seats riders left
+    /// ([`crate::havok::HavokGame::vacated_seats`]). Without them only the clock. A
     /// followed object or character past 32 bits, or the stand-in's refusals ([`crate::havok::ScriptSeats::new`]),
     /// are errors.
     fn car_inputs(&mut self, player: &mercs2_player::PlayerWorld) -> Result<crate::havok::CarFrameInputs, String> {
@@ -216,7 +217,7 @@ impl GameRuntime {
         if let Some(f) = followed {
             players[0] = Some(u32::try_from(f).map_err(|_| format!("the camera follows 0x{f:X}, which is no 32-bit guid"))?);
         }
-        let seats = crate::havok::ScriptSeats::new(&seated, &player.roster.all_characters())?;
+        let seats = crate::havok::ScriptSeats::new(&seated, &player.roster.all_characters())?.with_vacated(&self.havok_game.vacated_seats);
         Ok(crate::havok::CarFrameInputs { clock, players: Some(players), seats: Some(seats) })
     }
 
