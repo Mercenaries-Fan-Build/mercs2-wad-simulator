@@ -168,13 +168,10 @@ impl RoundHost for EngineRoundHost<'_> {
     fn random_vector(&mut self) -> Result<[f32; 3], String> {
         Err(unheld(0, "the random vector FUN_006C2000"))
     }
-    /// `FUN_00665590`: a negative id returns at once (`0x006655A1`); any other sets its bit in the id bitset
-    /// `0x00DF6D08`.
+    /// `FUN_00665590`: a negative id returns at once (`0x006655A1`); any other sets its bit in `guid`'s `Flags` row
+    /// `0x00DF6D08` ([`GuidMap::signature_add`]).
     fn row_added(&mut self, guid: u32, id: i16) -> Result<(), String> {
-        if id < 0 {
-            return Ok(());
-        }
-        Err(unheld(guid, &format!("the id bitset 0x00DF6D08 (id {id})")))
+        self.guids.signature_add(guid, id)
     }
     fn weapon_row(&self, weapon: u32) -> Result<Option<(u32, u32)>, String> {
         Err(unheld(weapon, "the RuntimeWeapon container 0x017BEC08"))
@@ -388,8 +385,9 @@ mod tests {
         assert_ne!(ray, 0, "the step submitted its ray");
     }
 
-    /// The queue the host lends is the one the producer and drain use; a negative id needs no bitset row, any
-    /// other id and every unheld container is a named error; template rows wait for the templates.
+    /// The queue the host lends is the one the producer and drain use; a negative id sets nothing, any other id sets
+    /// its bit in the guid's `Flags` row (`FUN_00665590`); every unheld container is a named error; template rows wait
+    /// for the templates.
     #[test]
     fn the_host_queues_and_names_what_it_does_not_hold() {
         let (mut gm, mut q) = (GuidMap::new(), DeleteQueue::default());
@@ -397,7 +395,9 @@ mod tests {
         h.queue_delete(0x4000_0001);
         assert_eq!(h.delete_queue().drain(0), Some(DeleteRecord { guid: 0x4000_0001, bytes: [0; 4] }));
         assert_eq!(h.row_added(1, -1), Ok(()));
-        assert!(h.row_added(1, 236).unwrap_err().contains("0x00DF6D08"));
+        assert_eq!(h.guids.signature(1), None, "a negative id makes no row");
+        assert_eq!(h.row_added(1, 236), Ok(()));
+        assert_eq!(h.guids.signature_bits(1), vec![236]);
         assert!(h.fake_row(1).unwrap_err().contains("0x017BED98"));
         assert!(h.kill_human(1).unwrap_err().contains("FUN_00521700"));
         assert!(h.kill_other(1).unwrap_err().contains("0x00524864"));
