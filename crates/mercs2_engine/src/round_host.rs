@@ -188,6 +188,10 @@ impl RoundHost for EngineRoundHost<'_> {
     fn damage_key_row(&self, guid: u32) -> Result<Option<u32>, String> {
         Ok(self.templates(guid, "the DamageKey container 0x017BDF38")?.damage_key.get(&guid).copied())
     }
+    /// The worldentity's ModifierKey row 0 (`0x00DF8690`) by key ([`WeaponTemplates::modifier_key`]).
+    fn modifier_key_row(&self, guid: u32) -> Result<Option<u32>, String> {
+        Ok(self.templates(guid, "the ModifierKey container 0x00DF8690")?.modifier_key.get(&guid).copied())
+    }
     /// `guid`'s HibernationControl row (`0x017BD178`), its Distance: the templates' rows by key ([`StreamingWorld::hibernation_control`]);
     /// a runtime key has none, so the round's read goes on to its template (`resolve`).
     fn hibernation_row(&self, guid: u32) -> Result<Option<u16>, String> {
