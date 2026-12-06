@@ -100,7 +100,7 @@ fn port_of(g: &Gate, case: &str) -> Port {
     let used = g.list("used", case, 0);
     assert_eq!(used.iter().map(|u| u.0).collect::<Vec<_>>(), vec![current], "{}: the capture's used list is the hero's node", g.name);
     let free = g.list("free", case, 0);
-    let mut pool = SoldierPool::with_lists(free.iter().map(|&(n, w)| node(n, w, 0)).collect(), vec![(current, false)], 0x7000_0000);
+    let pool = SoldierPool::with_lists(free.iter().map(|&(n, w)| node(n, w, 0)).collect(), vec![(current, false)], 0x7000_0000);
     // the controller as captured: built with the capture's node (the dispatch's hold makes its count the capture's), then its
     // one top track's fade as captured
     let mut ctrl = HumanAnimationControllerNEW::spawned(guid, false, None);
