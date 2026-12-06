@@ -10,6 +10,8 @@
 //! list: the constructor `0x73A130` builds the node), each with the cache as captured (`hit`) and with every record's key
 //! zeroed (`miss`: 29 lookups `0x743CD0` draw from the game LCG in `0x7409B0`'s order); the hero also with no inventory
 //! record (`bare`) and with the class `0xD48C7D34` (`d48c`). `gate_data/a9/a9_soldier_init.tsv` (sha256 `9af71477…9e5151bb83b7`).
+//! A constructed case, the hero with RTHuman `+0x3C` bit `0x20` set before the build (`recycled_hit_aim`, the generator run
+//! with `--only 40005398 --cases recycled_hit_aim`): `gate_data/a9/a9_soldier_init_aim.tsv` (sha256 `6ceb34a5…e4ffc3a`).
 //!
 //! Per case: every node word the port models equals the exe's under the mask; every word Init changed (recycled) or the
 //! build defined (fresh) is modelled, node plumbing, or [`UNMODELLED`]; the blend track arrays and the three MoveAim masks;
@@ -25,6 +27,11 @@ use mercs2_anim::soldier::{
 };
 use mercs2_core::random::Lcg;
 use mercs2_formats::anim_select::LookupRow;
+
+/// The 34 cases of the capture.
+const TABLE: &str = "a9_soldier_init.tsv";
+/// The hero's constructed case `recycled_hit_aim` alone (`--only 40005398 --cases recycled_hit_aim`).
+const AIM_TABLE: &str = "a9_soldier_init_aim.tsv";
 
 const CACHE_FIRST: u32 = 0xF7_9528;
 const CACHE_STRIDE: u32 = 0x168;
@@ -69,8 +76,8 @@ struct Gate {
 }
 
 impl Gate {
-    fn load() -> Gate {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gate_data/a9/a9_soldier_init.tsv");
+    fn load(name: &str) -> Gate {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gate_data/a9").join(name);
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let rows = text.lines().filter(|l| !l.starts_with('#') && !l.starts_with("kind\t")).map(|l| l.split('\t').map(str::to_string).collect()).collect();
         Gate { rows }
@@ -543,7 +550,7 @@ fn run(g: &Gate, key: &str, case: &str, tamper: &dyn Fn(&mut LandMovement)) -> R
     let mut rng = Lcg::new(lcg[0]);
     // the gate's word is after the whole 0x689790: the stance dispatch first clears bits 8 and 15 (`and word [eax+0x3C],
     // 0x7EFF` at 0x689BAF, mercs2_engine spawn.rs `human_animation_complete`), then Init clears 0x20 (0x7405C2). No captured
-    // human holds 0x20 before, so the case words do not tell Init's clear from none (the record before / after rows show it).
+    // human holds 0x20 before; the constructed case `recycled_hit_aim` (a9_soldier_init_aim.tsv) sets it first.
     let mut rt = (rth[0] as u16) & 0x7EFF;
     let mut queried = Vec::new();
     node.init(
@@ -686,7 +693,7 @@ fn check(g: &Gate, key: &str, case: &str) -> Result<(usize, usize), String> {
 
 #[test]
 fn soldier_init_matches_fun_0073b550_on_every_case() {
-    let g = Gate::load();
+    let g = Gate::load(TABLE);
     let cases = g.cases();
     assert_eq!(cases.len(), 34, "13 humans x 2 recycled cases, 3 x 2 fresh, the hero's two constructed cases");
     let mut errors = Vec::new();
@@ -703,7 +710,7 @@ fn soldier_init_matches_fun_0073b550_on_every_case() {
 /// hit to the head: the cache order then differs from the exe's.
 #[test]
 fn the_gate_rejects_a_hit_taken_as_a_miss() {
-    let g = Gate::load();
+    let g = Gate::load(TABLE);
     let (key, case) = ("0x400408AA", "recycled_hit");
     let record = hex(g.one("keyw", key, case)[4].split(';').nth(2).unwrap());
     let mut cache = cache_from(&g, "hit");
@@ -720,9 +727,26 @@ fn the_gate_rejects_a_hit_taken_as_a_miss() {
 /// Negative control: a fresh node in place of the recycled one (the last owner's state dropped) fails the recycled case.
 #[test]
 fn the_gate_rejects_a_fresh_node_for_a_recycled_one() {
-    let g = Gate::load();
+    let g = Gate::load(TABLE);
     let (key, case) = ("0x400408AA", "recycled_hit");
     let run = run(&g, key, case, &|n| *n = LandMovement::new(0).unwrap()).unwrap();
     let (wrong, _) = compare(&g, case, &run);
     assert!(!wrong.is_empty(), "a fresh node passes the recycled case");
+}
+
+/// The constructed case: the hero's RTHuman `+0x3C` holds the aim bit `0x20` before the build (the generator sets it; no
+/// captured human holds it), and the exe's word after has it clear (`0x740560`, `and word [eax+0x3C], 0xFFDF` at
+/// `0x7405C2`). The whole case is checked as the captured ones are; a port that left the bit set would differ.
+#[test]
+fn soldier_init_clears_the_aim_bit_0x20() {
+    let g = Gate::load(AIM_TABLE);
+    let (key, case) = ("0x40005398", "recycled_hit_aim");
+    assert_eq!(g.cases(), vec![(key.to_string(), case.to_string())]);
+    let rth: Vec<u32> = g.one("rth", key, case)[4].split(',').map(hex).collect();
+    assert_eq!((rth[0] & 0x20, rth[1] & 0x20), (0x20, 0), "the exe's word holds the bit before and not after");
+    check(&g, key, case).unwrap();
+    // negative control: the bit kept through Init is not the exe's word
+    let mut kept = run(&g, key, case, &|_| {}).unwrap();
+    kept.rt |= 0x20;
+    assert_ne!(u32::from(kept.rt), rth[1] & 0xFFFF);
 }
