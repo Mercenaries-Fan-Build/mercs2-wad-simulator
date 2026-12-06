@@ -208,10 +208,10 @@ impl RayJobs {
     /// `FUN_00409560` writes 0. The results replace the last generation's, the requests are emptied and the
     /// generation advances. The builder shares one list between equal consecutive requests (`0x0040B210`:
     /// `+0x1C`, `+0x20`, `+0x29`, `+0x2A` equal), which gives every request the list it would build itself.
-    pub fn flush(&mut self, rays: &dyn WorldRayQuery, links: &RuntimePhysicalLinks) -> Result<(), String> {
+    pub fn flush(&mut self, rays: &dyn WorldRayQuery, links: &RuntimePhysicalLinks, actors: &dyn PhysicsActorRows) -> Result<(), String> {
         let mut results = Vec::with_capacity(self.requests.len());
         for (slot, r) in self.requests.iter().enumerate() {
-            let ignore = ignore_list(r, links)?;
+            let ignore = ignore_list(r, links, actors)?;
             let ray = WorldRay { from: Vec3::from(r.from), to: Vec3::from(r.to), layer_mask: r.mask, ignore: &ignore, any_hit: false };
             results.push(rays.cast_ray(&ray).map_err(|e| format!("0x004093E0: ray slot {slot} of generation {}: {e}", self.generation))?);
         }
@@ -243,24 +243,50 @@ impl RayJobs {
 /// A request's ignore list as the builder `0x0040AA80` (pc-v11 `0x024E6480`) fills it: empty, then the guid
 /// `+0x1C` when it is not 0, alone when the flag `+0x29` is 0. With the flag set the guid is expanded by
 /// `0x0062E540` (PS3 `FUN_001BC448` → `FUN_001BC298`): itself, then each object attached under it in
-/// RuntimePhysicalLink `0x00DF9110` (in its walk order, [`RuntimePhysicalLinks::attached_under`]) that has a
-/// PhysicsActor `0x017BF888` row, at most 64. An object with nothing attached under it is the list alone.
-/// The port has no PhysicsActor container (a game link is not the same set: G17 finds 400 low-res terrain
-/// objects, vtable `0x00BA99B8`, with a row and no link in the new-game capture), so an attached object is
-/// an error.
-fn ignore_list(r: &RayRequest, links: &RuntimePhysicalLinks) -> Result<Vec<u32>, String> {
+/// RuntimePhysicalLink `0x00DF9110` (in its walk order, [`RuntimePhysicalLinks::attached_under`]) that holds a
+/// PhysicsActor `0x017BF888` row with an object (`FUN_0010B408`, [`PhysicsActorRows`]). The list holds at most 64
+/// keys, itself counted: one more makes the expander answer -1 (PS3 `0x001BC3C0`), whose use by the builder is not
+/// read, an error here. An object with nothing attached under it is the list alone. The heroes of both captures
+/// carry their weapons attached under them, each with a row (`handoff/parity/ws-weapons47/hero_links.txt`).
+fn ignore_list(r: &RayRequest, links: &RuntimePhysicalLinks, actors: &dyn PhysicsActorRows) -> Result<Vec<u32>, String> {
     if r.ignore == 0 {
         return Ok(Vec::new());
     }
     if r.ignore_flag == 0 {
         return Ok(vec![r.ignore]);
     }
-    match links.attached_under(r.ignore).first() {
-        None => Ok(vec![r.ignore]),
-        Some(child) => Err(format!(
-            "0x0062E540: 0x{child:08X} is attached under 0x{:08X} in RuntimePhysicalLink 0x00DF9110; whether it has a PhysicsActor 0x017BF888 row (FUN_0010B408) is not known to the port",
-            r.ignore
-        )),
+    let mut list = vec![r.ignore];
+    for child in links.attached_under(r.ignore) {
+        if child == 0 || !actors.holds_actor(child)? {
+            continue;
+        }
+        if list.len() >= IGNORE_CAP {
+            return Err(format!(
+                "0x0062E540: more than {IGNORE_CAP} keys in the ignore list of 0x{:08X} (the expander answers -1, PS3 0x001BC3C0; the builder's use of it is not read)",
+                r.ignore
+            ));
+        }
+        list.push(child);
+    }
+    Ok(list)
+}
+
+/// The ignore list's capacity (`0x0040AA80`'s buffer as the expander is given it, 64 keys).
+const IGNORE_CAP: usize = 64;
+
+/// Whether a key holds a PhysicsActor (`0x017BF888`) row with an object (PS3 `FUN_0010B408`), which the ray ignore
+/// list's expander asks of each attached object ([`ignore_list`]). An answer the port cannot give is an error.
+pub trait PhysicsActorRows: std::fmt::Debug {
+    fn holds_actor(&self, key: u32) -> Result<bool, String>;
+}
+
+/// The answer of a world with no PhysicsActor rows known to the port (no streaming world): every question is an error.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoPhysicsActorRows;
+
+impl PhysicsActorRows for NoPhysicsActorRows {
+    fn holds_actor(&self, key: u32) -> Result<bool, String> {
+        Err(format!("0x0062E540: whether 0x{key:08X} holds a PhysicsActor 0x017BF888 row (FUN_0010B408): no world that knows the rows is attached"))
     }
 }
 
@@ -618,7 +644,7 @@ pub fn step<H: SceneHost + ?Sized>(
 }
 
 /// What the weapon tick reads from the rest of the game each frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct GameplayFrame<'a> {
     /// The Havok world's gravity, `[[[0x0117504C]+0x23C]+0x10]`.
     pub gravity: [f32; 3],
@@ -626,6 +652,8 @@ pub struct GameplayFrame<'a> {
     pub viewers: [Option<Viewer>; MAX_VIEWERS],
     /// The RuntimePhysicalLink relation `0x00DF9110` the rays' ignore lists expand through.
     pub links: &'a RuntimePhysicalLinks,
+    /// The PhysicsActor rows the ignore lists' expansion keeps attached objects by ([`PhysicsActorRows`]).
+    pub actors: &'a dyn PhysicsActorRows,
 }
 
 /// The projectile pass's own state across frames.
@@ -1840,7 +1868,7 @@ pub(crate) mod tests {
         assert_eq!(jobs.submit(request(1.0, 0x4000_0001, 0)), 0x0007_0001);
         assert_eq!(jobs.submit(request(2.0, 0, 0)), 0x0007_0002);
         let world = Recorded { asked: Default::default() };
-        jobs.flush(&world, &RuntimePhysicalLinks::new()).unwrap();
+        jobs.flush(&world, &RuntimePhysicalLinks::new(), &NoPhysicsActorRows).unwrap();
         let asked = world.asked.borrow();
         assert_eq!(
             *asked,
@@ -1862,9 +1890,19 @@ pub(crate) mod tests {
         assert!(jobs.slot(0x0007_0003).is_err(), "slot 3 was not filled");
     }
 
-    /// An expanded guid (flag 1) with nothing attached under it is the list alone; one with an attached
-    /// object needs the PhysicsActor filter, which the port does not hold: the flush refuses it and keeps
-    /// the queue.
+    /// The PhysicsActor rows of a test world: the keys listed hold one.
+    #[derive(Debug)]
+    struct Actors(Vec<u32>);
+
+    impl PhysicsActorRows for Actors {
+        fn holds_actor(&self, key: u32) -> Result<bool, String> {
+            Ok(self.0.contains(&key))
+        }
+    }
+
+    /// An expanded guid (flag 1) with nothing attached under it is the list alone; the objects attached under it
+    /// follow it, in walk order, when they hold a PhysicsActor row; a world that cannot answer refuses the flush and
+    /// keeps the queue.
     #[test]
     fn flush_expands_through_the_relation() {
         let mut jobs = RayJobs::default();
@@ -1872,15 +1910,38 @@ pub(crate) mod tests {
         let world = Recorded { asked: Default::default() };
         let mut links = RuntimePhysicalLinks::new();
         links.insert(0x4000_0009, 0x4000_000A, 0x4000_000A, mercs2_core::LinkRecord::attached_at(0, 0x4000_000A));
-        jobs.flush(&world, &links).unwrap();
+        links.insert(0x4000_0009, 0x4000_000B, 0x4000_000B, mercs2_core::LinkRecord::attached_at(0, 0x4000_000B));
+        links.insert(0x4000_0009, 0x4000_000C, 0x4000_000C, mercs2_core::LinkRecord::attached_at(0, 0x4000_000C));
+        jobs.flush(&world, &links, &NoPhysicsActorRows).unwrap();
         assert_eq!(world.asked.borrow()[0].3, vec![0x4000_0001]);
 
         jobs.submit(request(1.0, 0x4000_0009, 1));
         let world = Recorded { asked: Default::default() };
-        let err = jobs.flush(&world, &links).unwrap_err();
-        assert!(err.contains("0x0062E540") && err.contains("0x4000000A") && err.contains("0x017BF888"), "{err}");
+        jobs.flush(&world, &links, &Actors(vec![0x4000_000A, 0x4000_000C])).unwrap();
+        let walk = links.attached_under(0x4000_0009);
+        let kept: Vec<u32> = walk.iter().copied().filter(|k| *k != 0x4000_000B).collect();
+        assert_eq!(world.asked.borrow()[0].3, [vec![0x4000_0009], kept].concat(), "itself, then the rows' holders in walk order");
+
+        jobs.submit(request(1.0, 0x4000_0009, 1));
+        let world = Recorded { asked: Default::default() };
+        let err = jobs.flush(&world, &links, &NoPhysicsActorRows).unwrap_err();
+        assert!(err.contains("0x0062E540") && err.contains("0x017BF888"), "{err}");
         assert!(world.asked.borrow().is_empty());
-        assert_eq!((jobs.requests().len(), jobs.generation()), (1, 1));
+        assert_eq!((jobs.requests().len(), jobs.generation()), (1, 2));
+    }
+
+    /// 64 keys fit, itself counted; a 65th makes the expander answer -1: an error.
+    #[test]
+    fn the_ignore_list_holds_64_keys() {
+        let mut links = RuntimePhysicalLinks::new();
+        for k in 0..64u32 {
+            links.insert(0x4000_0009, 0x4100_0000 + k, 0x4100_0000 + k, mercs2_core::LinkRecord::attached_at(0, 0x4100_0000 + k));
+        }
+        let all = Actors((0..64u32).map(|k| 0x4100_0000 + k).collect());
+        let some = Actors((0..63u32).map(|k| 0x4100_0000 + k).collect());
+        let r = request(1.0, 0x4000_0009, 1);
+        assert_eq!(ignore_list(&r, &links, &some).unwrap().len(), 64);
+        assert!(ignore_list(&r, &links, &all).unwrap_err().contains("more than 64"));
     }
 
     fn round(ray: u32) -> RuntimeProjectile {
@@ -1975,12 +2036,12 @@ pub(crate) mod tests {
         state.jobs.generation = 7;
         state.jobs.submit(request(1.0, 0, 0));
         state.jobs.submit(request(2.0, 0, 0));
-        state.jobs.flush(&Recorded { asked: Default::default() }, &RuntimePhysicalLinks::new()).unwrap();
+        state.jobs.flush(&Recorded { asked: Default::default() }, &RuntimePhysicalLinks::new(), &NoPhysicsActorRows).unwrap();
         let mut world = World::new();
         let e = world.spawn((round(ray),));
         state.table.insert(0x4000_0001, e);
         let links = RuntimePhysicalLinks::new();
-        let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links };
+        let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links, actors: &NoPhysicsActorRows };
         let water = mercs2_water::WaterWorld::new();
         let matrix = ModifierMatrix::new();
         let mut scenes = Scenes::default();
@@ -2038,7 +2099,7 @@ pub(crate) mod tests {
         let mut jobs = RayJobs { generation: 3, ..Default::default() };
         let r = RayRequest { from: [0.0, 4.0, 0.0], to: [0.0, -4.0, 0.0], mask: BULLET_MASK, ignore: 0, ignore_flag: 1, tag: 0 };
         let handle = jobs.submit(r);
-        jobs.flush(&Recorded { asked: Default::default() }, &RuntimePhysicalLinks::new()).unwrap();
+        jobs.flush(&Recorded { asked: Default::default() }, &RuntimePhysicalLinks::new(), &NoPhysicsActorRows).unwrap();
         let mut rec = round(handle);
         let got = resolve(&mut rec, &jobs, 0.0, &mut |p, flag| {
             assert_eq!((p, flag), ([0.0, -4.0, 0.0], 1));
@@ -2054,7 +2115,7 @@ pub(crate) mod tests {
     fn water_check(rows: impl FnOnce(&mut SceneOnly<'_, Scenes>)) -> (Result<bool, String>, Vec<HitMessage>, usize, u32) {
         let mut jobs = RayJobs { generation: 3, ..Default::default() };
         let handle = jobs.submit(RayRequest { from: [8.0, 4.0, 8.0], to: [8.0, -4.0, 8.0], mask: BULLET_MASK, ignore: 0, ignore_flag: 1, tag: 0 });
-        jobs.flush(&Recorded { asked: Default::default() }, &RuntimePhysicalLinks::new()).unwrap();
+        jobs.flush(&Recorded { asked: Default::default() }, &RuntimePhysicalLinks::new(), &NoPhysicsActorRows).unwrap();
         let mut ww = mercs2_water::WaterWorld::new();
         ww.set_watermap(mercs2_water::Watermap::uniform(4, 8.0, 0.0, true));
         let water = ww.waterline();
@@ -2063,7 +2124,7 @@ pub(crate) mod tests {
         let mut world = World::new();
         let e = world.spawn((round(handle),));
         let links = RuntimePhysicalLinks::new();
-        let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links };
+        let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links, actors: &NoPhysicsActorRows };
         let mut hits = Vec::new();
         let (mut scenes, mut spawn) = (Scenes::default(), crate::round_spawn::RoundSpawn::default());
         scenes.so.insert(0x4000_0001, [0, 0, 0, 0, 32000 << 16]);
