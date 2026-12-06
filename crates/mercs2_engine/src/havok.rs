@@ -5916,7 +5916,15 @@ impl HavokGame {
     ///    off (a placed vehicle stands dormant until a rider is seated: `game_world.rs` `wake_vehicle`); a car whose
     ///    entity is gone, or no longer carries its [`Vehicle`](mercs2_vehicle::components::Vehicle), is torn down
     ///    ([`Self::remove_car`], `0x42F340`).
+    ///
+    /// The teardowns come first: a car entity respawned with the same guid before the step (a hibernate and a wake
+    /// between two steps) finds its owner's old car gone.
     pub fn sync_cars(&mut self, ecs: &mut World, world: &mut HavokWorld) -> Result<(), String> {
+        let mut gone: Vec<CarEntity> = self.car_entities.iter().filter(|(&e, _)| !ecs.contains(e) || ecs.get::<&mercs2_vehicle::components::Vehicle>(e).is_err()).map(|(_, &c)| c).collect();
+        gone.sort_by_key(|c| c.guid);
+        for c in gone {
+            self.remove_car(world, c.guid)?;
+        }
         let built: Vec<Entity> = ecs.query::<(Entity, &CarBuilt)>().iter().map(|(e, _)| e).collect();
         for e in built {
             let at = ecs.get::<&mercs2_core::Transform>(e).map(|t| (t.translation, t.rotation)).map_err(|_| format!("car entity {e:?} carries no Transform: where its body stands in its frame is not known"))?;
@@ -5932,19 +5940,12 @@ impl HavokGame {
         let mut known: Vec<(Entity, CarEntity)> = self.car_entities.iter().map(|(&e, &c)| (e, c)).collect();
         known.sort_by_key(|k| k.1.guid);
         for (e, c) in known {
-            match present.get(&e) {
-                Some(&on) => {
-                    for b in self.cars[&c.guid].bodies.clone() {
-                        if on {
-                            self.physics_on(world, b);
-                        } else {
-                            self.physics_off(world, b);
-                        }
-                    }
-                }
-                None => {
-                    self.car_entities.remove(&e);
-                    self.remove_car(world, c.guid)?;
+            let on = *present.get(&e).expect("the teardowns above took every car whose entity has no Vehicle");
+            for b in self.cars[&c.guid].bodies.clone() {
+                if on {
+                    self.physics_on(world, b);
+                } else {
+                    self.physics_off(world, b);
                 }
             }
         }
@@ -13719,13 +13720,16 @@ mod retail {
     /// hand-over to the owner's slot `0x437300` after the step). The motion is printed every half second.
     ///
     /// Asserted: the clock is the published session clock (0, then `f32(f32(1/60 · 60) / 60)`); the owner update took
-    /// the player's arm (`+0x15C` clear: the hero drives and the table's entry 0 is the car); the throttle carries the
-    /// car more than 5 m along its third column and the car entity follows link 0's body; the stand-in drive left
-    /// the car alone (its `ChassisBody` still at rest). The owner's `+0x40` stays clear: the event pump's link-event
-    /// arm (`0x404930`, the posts `0x53A703` / `0x53C5A3` / `0x67520E` / `0x5410C0`) is not ported, so the car takes
-    /// the AI drive. Then, with `+0x40` set by the slot `0x433430` itself ([`HavokGame::link_event`], the event the
-    /// seat complete `0x53A703` would post), the throttle drives it until the forward cast `0x44CE10` (speed across
-    /// the up axis 10 m/s) reaches the unported shape-cast core: the frame stops with the error naming `0x414CD0`.
+    /// the player's arm (`+0x15C` clear: the hero drives and the table's entry 0 is the car); a second and a half of
+    /// throttle carries the car more than 5 m along its third column, on its wheels, and the car entity follows link
+    /// 0's body; the stand-in drive left the car alone (its `ChassisBody` still at rest). The owner's `+0x40` stays
+    /// clear: the event pump's link-event arm (`0x404930`, the posts `0x53A703` / `0x53C5A3` / `0x67520E` / `0x5410C0`)
+    /// is not ported, so the car takes the AI drive. Then a fresh car, idle two seconds, gets `+0x40` from the slot
+    /// `0x433430` itself ([`HavokGame::link_event`], the event the seat complete `0x53A703` would post) before any
+    /// throttle, and the player's drive takes it, logged every ten frames and every frame above 8 m/s across the up
+    /// axis, until the forward cast `0x44CE10` (10 m/s) reaches the unported shape-cast core: the frame stops with the
+    /// error naming `0x414CD0` in the frame after the first frame to end at 10 m/s or more (the one before it below),
+    /// on its wheels.
     /// Controls: a frame without [`crate::runtime::GameRuntime::car_frame`] stops at the owner update's seats; with
     /// the camera following nothing the owner update takes the AI's arm (`+0x15C` set).
     #[test]
@@ -13773,22 +13777,69 @@ mod retail {
         assert!(rest.y > spot.y - 0.5 && rest.y < spot.y + 1.5, "on the ground at {rest:?} over {}", spot.y);
         let entity_rest = entity_at(&ecs);
         let dir = Vec3::from_slice(&rt.havok.motion(body).rotation[2][..3]);
-        run(&mut rt, &mut ecs, &mut player, 180, "throttle", Some((CAR_COMMAND_THROTTLE, 1.0)));
+        run(&mut rt, &mut ecs, &mut player, 90, "throttle", Some((CAR_COMMAND_THROTTLE, 1.0)));
         let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
         let moved = flat(place(&rt) - rest);
         let along = moved.dot(flat(dir).normalize());
         println!("[car-runtime] throttle: {along:.2} m along its third column; entity moved {:?}", entity_at(&ecs) - entity_rest);
         assert!(along > 5.0, "{along} m along");
         assert!(((entity_at(&ecs) - entity_rest) - (place(&rt) - rest)).length() < 1e-3, "the entity follows link 0's body");
+        let on_wheels = |rt: &crate::runtime::GameRuntime| {
+            let a = rt.havok_game.car(GUID).expect("the car").actor.as_ref().expect("the actor");
+            (car_contacts(&a.wheels) as usize == a.wheels.len(), rt.havok.motion(body).rotation[1][1])
+        };
+        let (down, up_y) = on_wheels(&rt);
+        assert!(down && up_y > 0.5, "on its wheels after the AI's throttle: all down {down}, up.y {up_y}");
         assert_eq!(ecs.get::<&mercs2_vehicle::components::ChassisBody>(e).expect("the default set").linvel, Vec3::ZERO, "the stand-in drive left the car alone");
         assert_eq!(rt.havok_game.links.owner_flag_40(GUID), Some(false), "no link event: the AI drive");
-        // The event the seat complete `0x53A703` posts for the hero, handed to the slot directly (the pump is not ported).
+        // The player's drive, on a fresh car: idle, then the event the seat complete `0x53A703` posts for the hero,
+        // handed to the slot directly (the pump is not ported), then the throttle through the ring.
+        let (mut rt, mut ecs, mut player, _, _) = driven_car_runtime();
+        for _ in 0..120 {
+            sit(&mut rt);
+            runtime_frame(&mut rt, &mut ecs, &mut player);
+        }
+        let body = rt.havok_game.car(GUID).expect("the car").bodies[0];
         rt.havok_game.link_event(GUID, 3, HERO, 0).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(rt.havok_game.links.owner_flag_40(GUID), Some(true), "the hero in the driver seat");
-        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut rt, &mut ecs, &mut player, 1200, "player", Some((CAR_COMMAND_THROTTLE, 1.0)))));
+        // The speed across the up axis (the forward cast's `s`, `0x44CE10`), and whether the car is on its wheels.
+        let across = |rt: &crate::runtime::GameRuntime| {
+            let m = rt.havok.motion(body);
+            let u = Vec3::from_slice(&m.rotation[1][..3]);
+            let v = m.linear_velocity();
+            (v - u * v.dot(u)).length()
+        };
+        let mut last = (0.0f32, false, 0.0f32, 0usize);
+        let mut before = 0.0f32;
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for k in 0..1200 {
+                rt.gameplay.post_controls(mercs2_vehicle::components::VehicleClass::Car, &[mercs2_vehicle::CommandRecord::new(GUID, CAR_COMMAND_THROTTLE, 1.0)]).unwrap_or_else(|e| panic!("{e}"));
+                sit(&mut rt);
+                runtime_frame(&mut rt, &mut ecs, &mut player);
+                let s = across(&rt);
+                let a = rt.havok_game.car(GUID).expect("the car").actor.as_ref().expect("the actor");
+                let (down, up_y) = (car_contacts(&a.wheels) as usize == a.wheels.len(), rt.havok.motion(body).rotation[1][1]);
+                before = last.0;
+                last = (s, down, up_y, k + 1);
+                if k % 10 == 9 || s > 8.0 {
+                    println!(
+                        "[car-runtime] player {:>4}: at {:?} speed across up {:.3} m/s km/h {:.2} gear {} wheels down {down} up.y {up_y:.3}",
+                        k + 1,
+                        Vec3::from_slice(&rt.havok.motion(body).translation[..3]),
+                        s,
+                        a.speed_kmh,
+                        a.gearbox.gear
+                    );
+                }
+            }
+        }));
         let msg = stopped.expect_err("the forward cast stops the frame at 10 m/s").downcast::<String>().map(|s| *s).unwrap_or_default();
-        println!("[car-runtime] stopped: {msg}");
+        println!("[car-runtime] stopped after frame {}: {msg}", last.3);
         assert!(msg.contains("0x414CD0"), "{msg}");
+        // The cast reads the velocity the previous frame's step left (the walker's wheel casts run before the world's
+        // step), so the frame before the stop ended at 10 m/s or more and the one before it below.
+        assert!(before < 10.0 && last.0 >= 10.0, "the last two frames before the stop: {before} then {} m/s across the up axis", last.0);
+        assert!(last.1 && last.2 > 0.5, "on its wheels before the stop: all down {}, up.y {}", last.1, last.2);
         // Control: no seats or player table for the frame.
         let (mut rt, mut ecs, mut player, _, _) = driven_car_runtime();
         let missing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -13806,6 +13857,33 @@ mod retail {
             runtime_frame(&mut rt, &mut ecs, &mut player);
         }
         assert!(rt.havok_game.car(GUID).expect("the car").ai_record, "no player in the table: the AI's arm");
+    }
+
+    /// [`HavokGame::sync_cars`] tears down a car whose entity went before it puts in the car built for an entity of
+    /// the same guid, so a car hibernated and woken again between two steps (a new entity, the same owner guid) goes
+    /// back in: the frame runs, the new entity's build is taken and its car is in the world.
+    #[test]
+    fn a_car_respawned_between_steps_goes_back_in() {
+        const GUID: u32 = 0x4004_9FBC;
+        const HERO: u32 = 0x4000_5398;
+        let (mut rt, mut ecs, mut player, e, _) = driven_car_runtime();
+        let (_, mut other, _, e2, _) = driven_car_runtime();
+        let rebuilt = other.remove_one::<CarBuilt>(e2).expect("the second runtime's build");
+        let sit = |rt: &mut crate::runtime::GameRuntime| rt.car_frame(vec![(u64::from(HERO), u64::from(GUID), "d".to_string())], Some(u64::from(GUID)));
+        for _ in 0..2 {
+            sit(&mut rt);
+            runtime_frame(&mut rt, &mut ecs, &mut player);
+        }
+        assert!(rt.havok_game.car(GUID).is_some(), "the first entity's car");
+        let t = *ecs.get::<&mercs2_core::Transform>(e).expect("the car entity");
+        ecs.despawn(e).expect("the car entity");
+        let e3 = crate::spawn::spawn_default_vehicle(&mut ecs, mercs2_vehicle::components::VehicleClass::Car, GUID, t);
+        ecs.insert_one(e3, rebuilt).expect("the new car entity");
+        sit(&mut rt);
+        runtime_frame(&mut rt, &mut ecs, &mut player);
+        assert!(ecs.get::<&CarBuilt>(e3).is_err(), "the new entity's build went in");
+        assert!(rt.havok_game.car(GUID).is_some(), "the new entity's car");
+        assert_eq!(rt.havok_game.car_entities.len(), 1, "one car entity: the old one's car was torn down");
     }
 
     // ---- N11: the ground query and the shape ray cast through the port's own terrain cells ----------
