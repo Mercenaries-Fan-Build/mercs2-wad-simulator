@@ -911,6 +911,18 @@ pub(crate) struct LinkRow<'a> {
     pub record: &'a [u8],
 }
 
+/// One add of a link class's reader ([`WorldEntity::link_adds`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LinkAdd<'a> {
+    pub owner: u32,
+    /// The record's secondary key (its first word when the group is keyed, else 0).
+    pub secondary: u32,
+    pub sub_key: u32,
+    pub group: &'a Component,
+    /// The whole record, the keyed first word included.
+    pub record: &'a [u8],
+}
+
 impl WorldEntity {
     /// Parse a container. Strict: anything [`Self::write`] would not reproduce is an error. A
     /// compact container fails here: it takes [`Self::parse_compact`], or
@@ -1039,6 +1051,26 @@ impl WorldEntity {
     pub(crate) fn link_rows<'a>(&'a self, class: &'a str, sub: SubKey) -> Res<std::collections::BTreeMap<u32, Vec<LinkRow<'a>>>> {
         let mut out: std::collections::BTreeMap<u32, Vec<LinkRow<'a>>> = std::collections::BTreeMap::new();
         let mut subs: std::collections::BTreeMap<u32, Vec<u32>> = std::collections::BTreeMap::new();
+        for a in self.link_adds(class, sub)? {
+            let rows = out.entry(a.owner).or_default();
+            let keys = subs.entry(a.owner).or_default();
+            match keys.iter().position(|&s| s == a.sub_key) {
+                Some(i) => rows[i] = LinkRow { group: a.group, record: a.record, ..rows[i] },
+                None => {
+                    keys.push(a.sub_key);
+                    rows.push(LinkRow { secondary: a.secondary, group: a.group, record: a.record });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The adds `FUN_00649180` the class's reader makes for the container's template records, in the order it makes
+    /// them: group by group, record by record, each record once per key it lists ([`Self::link_rows`] folds them into
+    /// rows). The live container's rows follow this order (the captures' RiderLink and SeatLink containers hold their
+    /// template rows first, dense in this order).
+    pub(crate) fn link_adds<'a>(&'a self, class: &'a str, sub: SubKey) -> Res<Vec<LinkAdd<'a>>> {
+        let mut out = Vec::new();
         for c in self.groups_of(class) {
             for r in &c.records {
                 let Payload::Fixed(b) = &r.payload else {
@@ -1054,16 +1086,8 @@ impl WorldEntity {
                     SubKey::Word(i) => word(i)?,
                     SubKey::Secondary => secondary,
                 };
-                for &k in &r.keys {
-                    let rows = out.entry(k).or_default();
-                    let keys = subs.entry(k).or_default();
-                    match keys.iter().position(|&s| s == sub_key) {
-                        Some(i) => rows[i] = LinkRow { group: c, record: b, ..rows[i] },
-                        None => {
-                            keys.push(sub_key);
-                            rows.push(LinkRow { secondary, group: c, record: b });
-                        }
-                    }
+                for &owner in &r.keys {
+                    out.push(LinkAdd { owner, secondary, sub_key, group: c, record: b });
                 }
             }
         }
