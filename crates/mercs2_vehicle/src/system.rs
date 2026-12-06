@@ -8,17 +8,19 @@
 use mercs2_core::PhysicsQuery;
 use mercs2_core::{Transform, World};
 
-use crate::command::{handle_command, CommandRing};
+use crate::command::{handle_command, CommandRecord, CommandRing};
 use crate::components::{
     ChassisBody, Vehicle, VehicleControls, VehicleRuntime, VehicleTuning, WheelSet,
 };
-use crate::drive::{CarActor, DriveSim, TankActor, VehicleActor};
+use crate::drive::{DriveSim, TankActor, VehicleActor};
 use crate::lut::DonutLut;
 
 /// Advance every simulated vehicle one fixed step. Iterates entities carrying the full drive
 /// component set and dispatches by [`Vehicle::class`] to the matching actor (`applyAction`). Wheel
 /// rays are grounded on `phys` (the `PhysicsQuery` seam). A [`Dormant`](crate::components::Dormant)
-/// vehicle is not stepped.
+/// vehicle is not stepped, and neither is a car or a bike: its actor is the Havok world's action
+/// (`mercs2_engine::havok`, applyAction `0x44DB60`), its commands the car owner's slot `0x437300`
+/// ([`pump_car_ring`] hands them over).
 pub fn drive_step_system(world: &mut World, phys: &dyn PhysicsQuery, lut: &DonutLut, dt: f32) {
     for (veh, xform, body, ctrl, wheels, tuning, rt) in world
         .query::<(
@@ -34,12 +36,10 @@ pub fn drive_step_system(world: &mut World, phys: &dyn PhysicsQuery, lut: &Donut
         .iter()
     {
         let actor: &dyn VehicleActor = match veh.class {
-            crate::components::VehicleClass::Car | crate::components::VehicleClass::Bike => {
-                &CarActor
-            }
             crate::components::VehicleClass::Tank => &TankActor,
-            // A boat's actor is the Havok world's action ([`boat_action_system`]); a helicopter and
-            // a jet have no step here, and their controls are still routed by the pump.
+            // A car's and a boat's actor are the Havok world's actions ([`boat_action_system`] for the
+            // boat's); a helicopter and a jet have no step here, and their controls are still routed by
+            // the pump.
             _ => continue,
         };
         let mut sim = DriveSim {
@@ -129,8 +129,13 @@ pub fn boat_transform_system(world: &mut World, physics: &mercs2_physics::hkp::H
 /// [`VehicleControls`] via the per-class `HandleCommand` switch (`FUN_00532f80` → `FUN_00437300`/…).
 /// Records whose target handle matches no vehicle are dropped (as the exe does). The car handler
 /// reads the car's regime from its [`VehicleRuntime`]; a car-ring vehicle without one is an error.
-fn pump_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<(), String> {
+/// The records whose target is a car or a bike are also handed back, in order, for the car owner's
+/// slot `0x437300` (the drive object a car's [`VehicleControls`] stood in for); its controls still
+/// take them, for the seated rider's steering, which stands in for the ring's other subscriber
+/// `0x5402B0`.
+fn pump_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<Vec<CommandRecord>, String> {
     let records = ring.drain_channel(channel);
+    let mut cars = Vec::new();
     for rec in records {
         for (veh, ctrl, rt) in world.query::<(&Vehicle, &mut VehicleControls, Option<&VehicleRuntime>)>().iter() {
             if veh.handle != rec.target {
@@ -145,22 +150,34 @@ fn pump_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<(
                 (false, _) => false,
             };
             handle_command(veh.class, ctrl, reverse, &rec);
+            if matches!(veh.class, crate::components::VehicleClass::Car | crate::components::VehicleClass::Bike) {
+                cars.push(rec);
+            }
         }
     }
-    Ok(())
+    Ok(cars)
 }
 
-/// Pump the car/tank control ring (`0x011C0230`) for the drive model's subscriber channel.
-pub fn pump_car_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<(), String> {
+/// Pump the car/tank control ring (`0x011C0230`) for the drive model's subscriber channel: the records
+/// whose target is a car or a bike come back for the car owner's slot `0x437300`, in order.
+pub fn pump_car_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<Vec<CommandRecord>, String> {
     pump_ring(world, ring, channel)
+}
+
+/// The rings a car's record is not read off: one that comes is an error naming the ring.
+fn no_car_records(ring: &str, cars: Vec<CommandRecord>) -> Result<(), String> {
+    match cars.first() {
+        None => Ok(()),
+        Some(rec) => Err(format!("car 0x{:08X} is sent command 0x{:08X} on the {ring} ring: what its owner's slot does with a record from that ring is not read", rec.target, rec.id)),
+    }
 }
 
 /// Pump the boat control ring (`0x011C2478`).
 pub fn pump_boat_heli_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<(), String> {
-    pump_ring(world, ring, channel)
+    no_car_records("boat", pump_ring(world, ring, channel)?)
 }
 
 /// Pump the helicopter control ring (`0x011BF450`).
 pub fn pump_helicopter_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<(), String> {
-    pump_ring(world, ring, channel)
+    no_car_records("helicopter", pump_ring(world, ring, channel)?)
 }
