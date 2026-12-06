@@ -3451,7 +3451,7 @@ impl StreamingWorld {
                     }
                 }
                 LayerOp::Reload => self.load_layer(layer)?,
-                LayerOp::Unload => self.unload_layer(layer, exempt),
+                LayerOp::Unload => self.unload_layer(layer, exempt)?,
             }
         }
         Ok(())
@@ -3560,29 +3560,148 @@ impl StreamingWorld {
     /// A layer's `Unload` (`0x45E4E0`, Xbox `FUN_821AE540`): a dynamic layer destroys every entity whose
     /// RuntimeLayerId is this layer, except `exempt` ones, and drops its lights; then status 0. A
     /// static layer's entities stay.
-    fn unload_layer(&mut self, layer: u32, exempt: &dyn Fn(u32) -> bool) {
+    fn unload_layer(&mut self, layer: u32, exempt: &dyn Fn(u32) -> bool) -> Result<(), String> {
         let dynamic = self.guids.borrow().layer(layer).is_some_and(|r| r.dynamic);
         if dynamic {
             let mut keys = self.guids.borrow().keys_of_runtime_layer(layer);
             keys.sort_unstable();
             for k in keys.into_iter().filter(|&k| !exempt(k)) {
-                self.destroy(k);
+                self.destroy(k)?;
             }
             if self.layer_lights.remove(&layer).is_some() {
                 self.lights_dirty = true;
             }
         }
         self.guids.borrow_mut().layer_mut(layer).status = 0;
+        Ok(())
     }
 
-    /// Destroy a placed entity (`FUN_82255FF0`): deactivate it (its visual goes in the next step), then
-    /// drop it from the activation queue, the grid, the catalog and the registry (its row, names, layer
-    /// link, LandingZone row).
-    fn destroy(&mut self, key: u32) {
+    /// Destroy an entity (`FUN_004F2A90`, Xbox 360 `FUN_82255FF0`) with the layer unload's request (Xbox 360
+    /// `FUN_821AE540`: `+4` 0, `+5` 1, `+6` 0, `+7` 0): deactivate it (`0x4F2B68`, the request's `+7` bit 7 clear;
+    /// its visual goes in the next step), then `FUN_006748C0(key, 0, 0, 0, 1)` ([`Self::destroy_entity`]). The
+    /// gate `FUN_004F2980` (a SecuROM split; Xbox 360 `FUN_82255EC0`: net keys, a container row and the request's
+    /// `+4..+6`) and the `0xDCEB80` destroy listeners (`0x4F2B1C..0x4F2B56`) are not ported. A key `0x6496B0` finds
+    /// no Flags row for (`0xDF6D08`, `0x4F2AE2`) is not destroyed; the port stands its SceneObject row in for that
+    /// row (INFERRED: `0x6496B0`'s fallback to the template's row goes through the SceneObject row, so a key an
+    /// earlier destroy took, a link child, answers none).
+    fn destroy(&mut self, key: u32) -> Result<(), String> {
+        if self.guids.borrow().scene(key).is_none() {
+            return Ok(());
+        }
         if self.state(key) != 0 {
             self.guids.borrow_mut().set_state(key, 0);
             self.population_density_deactivate(key);
         }
+        self.destroy_entity(key, true)
+    }
+
+    /// `FUN_006748C0(key, 0, b4, b6, b5)`'s link side, the request's `+7` low nibble 0 (`0x674BBC`), with `b5` =
+    /// `erase_as_attached`:
+    /// - the RuntimePhysicalLink rows the key owns, walked and erased as they go (`0x674BE6..0x674CA1`,
+    ///   [`mercs2_core::LinkRelation::row_under_from`]), each erase with the remove listener `0x5181E0`
+    ///   ([`Self::physical_link_removed`]): a child that is not positive is passed over; an entrance (a child with
+    ///   an EntranceParameters record, `0x5857E0` on `0x17BD858`, whose flags word 0 sends it to the slow path
+    ///   `0x649C00`: its own row, else its SceneObject template's) loses its SceneObject and Flags rows (`0x674C3F`,
+    ///   `0x674C53`: [`Self::remove_entity_rows`]) and every RuntimeEntranceLink row naming it as attached
+    ///   (`0x677310(0xDF9210, entrance)` at `0x674C56`), before its RuntimePhysicalLink row goes; any other child is
+    ///   listed (`0x674C66`);
+    /// - the SeatLink / RiderLink walk (`0x674CD3..0x674FCA`, which also lists the riders and posts link-event kind 7
+    ///   for each player rider, `0x6751E0..0x67523E`) and the RuntimeEquipmentLink walk (`0x674FF4..0x6750BD`): not
+    ///   ported, the port holding no such rows (LOG); the RuntimeConstraintLink walk (`0x6750E5..0x6751AC`) has no
+    ///   rows (no worldentity class `ConstraintLink`, count 0 in both captures);
+    /// - each listed child destroyed the same way, `FUN_006748C0(child, 0, b4, b6, b5)` (`0x675276`): no
+    ///   deactivation and no `0x4F2980` gate of its own (the gate is not ported);
+    /// - the key's own rows ([`Self::remove_entity_rows`]; the SceneObject erase is `0x67580F`);
+    /// - every RuntimePhysicalLink row naming the key as attached (`0x677310(0xDF9110, key)`, `0x675D2F`), and, with
+    ///   `b5`, every RuntimeEntranceLink row naming it (`0x675D6B`); the RiderLink, RuntimeEquipmentLink,
+    ///   RuntimeConstraintLink and SeatLink erases between them (`0x675D3A`, `0x675D45`, `0x675D5A`, `0x675D65`) find
+    ///   no rows in the port.
+    ///
+    /// So a destroyed vehicle leaves no link row naming it or its entrances.
+    fn destroy_entity(&mut self, key: u32, erase_as_attached: bool) -> Result<(), String> {
+        let mut doomed = Vec::new();
+        if let Some(links) = self.links.clone() {
+            let mut at = None;
+            loop {
+                let row = links
+                    .try_borrow()
+                    .map_err(|_| format!("0x006748C0 (0x{key:08X}): the RuntimePhysicalLink relation is borrowed"))?
+                    .row_under_from(key, at);
+                let Some((b, child)) = row else { break };
+                if (child as i32) > 0 {
+                    if self.has_entrance_parameters(child) {
+                        self.remove_entity_rows(child);
+                        self.erase_entrance_rows_naming(child)?;
+                    } else {
+                        doomed.push(child);
+                    }
+                }
+                let (owner, attached) = links
+                    .try_borrow_mut()
+                    .map_err(|_| format!("0x006748C0 (0x{key:08X}): the RuntimePhysicalLink relation is borrowed"))?
+                    .erase_row(b)?;
+                self.physical_link_removed(owner, attached);
+                at = Some(b);
+            }
+        }
+        let template = self.guids.borrow().scene(key).map(|r| r.template);
+        if let Some(seats) = template.and_then(|t| self.templates.seats.get(&t)).filter(|s| !s.is_empty()) {
+            eprintln!(
+                "[destroy] LOG: 0x674CD3 the SeatLink / RiderLink walk (riders destroyed, kind-7 posts 0x6751E0; vehicles stream, not ported: no SeatLink rows) for 0x{key:08X} of 0x{:08X}, {} template seats",
+                template.unwrap_or(0),
+                seats.len()
+            );
+        }
+        if self.has_equipment_link(key) {
+            eprintln!("[destroy] LOG: 0x674FF4 the RuntimeEquipmentLink 0xDF9510 walk (vehicles stream, not ported: no rows) for 0x{key:08X}");
+        }
+        for child in doomed {
+            self.destroy_entity(child, erase_as_attached)?;
+        }
+        self.remove_entity_rows(key);
+        self.erase_physical_rows_naming(key)?;
+        if erase_as_attached {
+            self.erase_entrance_rows_naming(key)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `key` answers an EntranceParameters record (`0x5857E0` on `0x17BD858`; its flags word `[0x17BD860]`
+    /// is 0 in both captures, so the slow path `0x649C00`: its own row, else, through `0x6654B0`, its SceneObject
+    /// template's). The port holds template records only: a key's own row is written by the COMP loaders alone,
+    /// and no placed entity carries EntranceParameters (INFERRED: the template records are the class's only rows
+    /// the port reads).
+    fn has_entrance_parameters(&self, key: u32) -> bool {
+        let template = self.guids.borrow().scene(key).map(|r| r.template);
+        self.templates.entrance_parameters.contains_key(&key) || template.is_some_and(|t| self.templates.entrance_parameters.contains_key(&t))
+    }
+
+    /// `FUN_00677310(&0xDF9110, key)`: every RuntimePhysicalLink row whose attached key is `key`
+    /// ([`mercs2_core::LinkRelation::erase_first_attached`]), each with the remove listener `0x5181E0`.
+    fn erase_physical_rows_naming(&mut self, key: u32) -> Result<(), String> {
+        let Some(links) = self.links.clone() else { return Ok(()) };
+        loop {
+            let owner = links
+                .try_borrow_mut()
+                .map_err(|_| format!("0x00677310 (0xDF9110, 0x{key:08X}): the RuntimePhysicalLink relation is borrowed"))?
+                .erase_first_attached(key)?;
+            let Some(owner) = owner else { return Ok(()) };
+            self.physical_link_removed(owner, key);
+        }
+    }
+
+    /// `FUN_00677310(&0xDF9210, key)`: every RuntimeEntranceLink row whose attached key is `key`, each with the
+    /// container's one remove listener `0x5181E0` (its `+0x74` list: `0x198E1B0`, slot `+0xC`).
+    fn erase_entrance_rows_naming(&mut self, key: u32) -> Result<(), String> {
+        while let Some(owner) = self.entrance_links.erase_first_attached(key)? {
+            self.physical_link_removed(owner, key);
+        }
+        Ok(())
+    }
+
+    /// The port's removal of an entity's own rows: drop it from the activation queue, the grid, the catalog and
+    /// the registry (its SceneObject row, names, layer link, LandingZone row); its visual goes in the next step.
+    fn remove_entity_rows(&mut self, key: u32) {
         self.density_records.remove(&key);
         self.line_records.remove(&key);
         self.queue.remove(key);
@@ -3729,7 +3848,7 @@ impl StreamingWorld {
                         }
                         (false, Some(e)) => {
                             if let Some(key) = e.key {
-                                self.destroy(key);
+                                self.destroy(key)?;
                             }
                             s.entities.remove(&i);
                             s.dirty |= e.shown;
@@ -6694,6 +6813,63 @@ mod stream_collision_tests {
             let pos = [2349.77, -33.96, 1492.03];
             let key = sw.spawn_unit(UH1, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
             assert_eq!(sw.entrance_links().attached_under(key).len(), negative);
+        }
+
+        /// The destroy `FUN_006748C0` on a spawned car (`0x800063D8`: one PhysicalLink child, five entrances), hung
+        /// under a Carbine as `Object.Attach` would: every RuntimePhysicalLink and RuntimeEntranceLink row naming the
+        /// car, its child or an entrance goes, the PhysicalLink child is destroyed with it (`0x675276`), the entrances
+        /// lose their rows (`0x674C3F..0x674C5B`), and the Carbine's own rows stay. Controls: an entrance destroyed
+        /// alone with the request's `+5` clear keeps the RuntimeEntranceLink row naming it (`0x675D52`) and loses it
+        /// with `+5` set; destroying the Carbine's magazine child leaves the car's rows alone.
+        #[test]
+        fn a_destroyed_car_leaves_no_link_row_naming_its_keys() {
+            use std::{cell::RefCell, rc::Rc};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            let pos = [2349.77, -33.96, 1492.03];
+            sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let spawn = |sw: &mut StreamingWorld, t: u32| sw.spawn_unit(t, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            let carbine = spawn(&mut sw, 0x8000_7212);
+            let car = spawn(&mut sw, 0x8000_63D8);
+            sw.physical_link_insert(carbine, car, car, mercs2_core::LinkRecord::attached_at(0, car)).unwrap_or_else(|e| panic!("{e}"));
+            let entrances = sw.entrance_links().attached_under(car);
+            let children = links.borrow().attached_under(car);
+            assert_eq!((entrances.len(), children.len()), (5, 6), "the car's rows: {children:08X?}");
+            let names = |sw: &StreamingWorld, k: u32| {
+                let l = links.borrow();
+                l.owner_of(k).is_some() || !l.attached_under(k).is_empty() || sw.entrance_links().owner_of(k).is_some() || !sw.entrance_links().attached_under(k).is_empty()
+            };
+
+            // Control: the Carbine's magazine child goes, the car's rows stay.
+            let magazine = carbine + 1;
+            sw.destroy(magazine).unwrap_or_else(|e| panic!("{e}"));
+            assert!(!names(&sw, magazine) && guids.borrow().scene(magazine).is_none());
+            assert_eq!((sw.entrance_links().attached_under(car), links.borrow().attached_under(car)), (entrances.clone(), children.clone()));
+
+            // Control, on a second car: an entrance destroyed alone, the request's `+5` clear, keeps the row naming it
+            // as attached.
+            let other = spawn(&mut sw, 0x8000_63D8);
+            let (first, second) = (sw.entrance_links().attached_under(other)[0], sw.entrance_links().attached_under(other)[1]);
+            sw.destroy_entity(first, false).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(sw.entrance_links().owner_of(first), Some(other), "+5 clear: 0x675D52 skips the RuntimeEntranceLink erase");
+            assert_eq!(links.borrow().owner_of(first), None, "0x675D2F erases the RuntimePhysicalLink row naming it");
+            sw.destroy_entity(second, true).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(sw.entrance_links().owner_of(second), None, "+5 set: 0x675D6B erases it");
+
+            sw.destroy(car).unwrap_or_else(|e| panic!("{e}"));
+            for k in std::iter::once(car).chain(children.iter().copied()).chain(entrances.iter().copied()) {
+                assert!(!names(&sw, k), "0x{k:08X} is named by a link row");
+                assert!(guids.borrow().scene(k).is_none() && !sw.in_grid(k), "0x{k:08X} keeps its SceneObject row or grid entry");
+            }
+            assert!(links.borrow().attached_under(carbine).is_empty(), "the Carbine's row to the car went (0x677310(0xDF9110, car))");
+            assert!(guids.borrow().scene(carbine).is_some(), "the Carbine stays");
         }
 
         /// A placed entity `Object.Attach` hangs under an awake runtime spawn leaves the grid (`0x5182C0`) and
