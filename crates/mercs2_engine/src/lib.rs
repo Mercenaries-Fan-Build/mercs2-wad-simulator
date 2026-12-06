@@ -55,6 +55,7 @@ pub mod atmosphere_regions;
 pub mod camera;
 pub mod camera_shake;
 pub mod controls;
+pub mod damage_queue;
 pub mod destruction;
 pub mod diag;
 pub mod facecast;
