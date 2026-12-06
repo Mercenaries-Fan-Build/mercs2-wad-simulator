@@ -393,6 +393,63 @@ pub fn shuffle_outfit_list(draw: &mut dyn FnMut() -> u32, runs: &[usize], list: 
     }
 }
 
+/// `FUN_004602C0(ecx = count, src, dst)`: a plain permutation of one outfit list with the game LCG. The index table
+/// `perm[i] = i` (`0x4602F0`), then per element `i` in order `j = draw() % count` and `perm[i]`, `perm[j]` swap
+/// (`0x460310..0x46034F`, two steps of `DAT_00DFCBAC` per element, written back at `0x460351`); then `dst[perm[i]] =
+/// src[i]` (`0x460370..0x460384`): a scatter, not a gather.
+///
+/// The count is clamped to 0x400 (`0x4602D5`): a longer list would leave the rest of `dst` (fresh allocator memory) unwritten,
+/// which is an error here, not a value.
+pub fn permute_outfit_list(draw: &mut dyn FnMut() -> u32, list: &[u32]) -> Result<Vec<u32>, String> {
+    let n = list.len();
+    if n > 0x400 {
+        return Err(format!("0x004602D5: an outfit list of {n} entries; the permutation covers 1024 and leaves the rest of the list unwritten"));
+    }
+    let mut perm: Vec<usize> = (0..n).collect();
+    for i in 0..n {
+        let j = (draw() as usize) % n;
+        perm.swap(i, j);
+    }
+    let mut out = vec![0u32; n];
+    for (i, &at) in perm.iter().enumerate() {
+        out[at] = list[i];
+    }
+    Ok(out)
+}
+
+/// The MIXR loader's post-step `0x02F90000` (plain x86 in `.securom`, `edi` = the mixer), which stores each slot's outfit
+/// list in its final order. `slots` is, slot 0 first, each slot's list as the builder made it and its run table (the
+/// starts [`Mixr::outfit_runs`] gives). Per slot in order (`0x2F90003..0x2F900E1`): an empty list stays empty and draws
+/// nothing; a run table of more than one run (`[table + 0x80] > 1`, `0x2F9007B`) takes the shuffle
+/// [`shuffle_outfit_list`] (`FUN_004603A0`), else the permutation [`permute_outfit_list`] (`FUN_004602C0`). Gate G3c runs
+/// the post-step from the bytes on constructed mixers.
+pub fn store_outfit_lists(draw: &mut dyn FnMut() -> u32, slots: &[(Vec<u32>, Vec<usize>)]) -> Result<Vec<Vec<u32>>, String> {
+    let mut out = Vec::with_capacity(slots.len());
+    for (list, runs) in slots {
+        out.push(if list.is_empty() {
+            Vec::new()
+        } else if runs.len() > 1 {
+            shuffle_outfit_list(draw, runs, list)?
+        } else {
+            permute_outfit_list(draw, list)?
+        });
+    }
+    Ok(out)
+}
+
+impl Mixr {
+    /// The mixer's selector as its model resource leaves the loader: slot 0 empty, slot `1 + p` profile `p`'s outfits
+    /// ([`Self::outfits`], the builder `0x6A1BF0` / `FUN_00460710`) stored by the post-step [`store_outfit_lists`] with
+    /// `draw`, the game LCG; every cursor at 0.
+    pub fn selector(&self, draw: &mut dyn FnMut() -> u32) -> Result<OutfitSelector, String> {
+        let mut slots = vec![(Vec::new(), Vec::new())];
+        for p in 0..self.profiles.len() {
+            slots.push((self.outfits(p), self.outfit_runs(p)));
+        }
+        Ok(OutfitSelector::from_lists(store_outfit_lists(draw, &slots)?))
+    }
+}
+
 /// One pick of an outfit ([`Mixr::outfit_picks`]): `part`, from the exclusion class whose pivot is
 /// `slot` (the part the enumerator collected the class around).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -847,6 +904,34 @@ mod tests {
         let mut draw = || 0u32;
         assert!(shuffle_outfit_list(&mut draw, &[], &[1]).is_err());
         assert!(shuffle_outfit_list(&mut draw, &[0, 2], &[1]).unwrap_err().contains("run 0"));
+    }
+
+    /// Hand-worked: draws 2, 0, 2 over three outfits swap perm 0<->2 ([2, 1, 0]), 1<->0 ([1, 2, 0]), 2<->2; then
+    /// dst[perm[i]] = src[i] scatters 10 to 1, 20 to 2, 30 to 0.
+    #[test]
+    fn permute_outfit_list_swaps_then_scatters() {
+        let mut draws = [2u32, 0, 2].into_iter();
+        let mut draw = || draws.next().expect("one draw per outfit");
+        assert_eq!(permute_outfit_list(&mut draw, &[10, 20, 30]).unwrap(), vec![30, 10, 20]);
+        assert!(draws.next().is_none(), "3 outfits, 3 draws");
+        let mut none = || -> u32 { panic!("an empty list draws nothing") };
+        assert!(permute_outfit_list(&mut none, &[]).unwrap().is_empty());
+        assert!(permute_outfit_list(&mut || 0, &[0; 0x401]).unwrap_err().contains("0x004602D5"));
+    }
+
+    /// The post-step's dispatch: an empty slot draws nothing, one run (or none) permutes, several runs shuffle.
+    #[test]
+    fn store_outfit_lists_picks_the_permutation_or_the_shuffle_per_slot() {
+        let mut n = 0u32;
+        let mut draw = || {
+            n += 1;
+            0
+        };
+        let slots = vec![(vec![], vec![]), (vec![1, 2], vec![0]), (vec![3, 4, 5], vec![0, 1]), (vec![6], vec![])];
+        let out = store_outfit_lists(&mut draw, &slots).unwrap();
+        // draw 0 everywhere: the permutation leaves [1, 2] (swap 0<->0, 1<->0 -> perm [1, 0], scatter 1 to 1, 2 to 0)
+        assert_eq!(out, vec![vec![], vec![2, 1], shuffle_outfit_list(&mut || 0, &[0, 1], &[3, 4, 5]).unwrap(), vec![6]]);
+        assert_eq!(n, 6, "one draw per stored outfit");
     }
 
     #[test]
