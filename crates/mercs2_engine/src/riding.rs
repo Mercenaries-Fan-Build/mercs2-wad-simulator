@@ -207,7 +207,9 @@ pub const EVENT_MOUNT_LADDER_IMMEDIATE: u32 = 0x9E74_E20B;
 /// entrance is `0x535CC0`'s. **STAND-IN** (inventory row 20): `0x535CC0` is not ported; the vehicle's entrances (its
 /// RuntimeEntranceLink rows, [`crate::game_world::StreamingWorld::entrance_links`]) are read, and when they agree on
 /// `bLadder` that is the answer whichever one it picks; a vehicle with none is taken as `0x535CC0` answering 0 (no
-/// record: EnterVehicleImmediate; INFERRED). Entrances that disagree are an error naming `0x535CC0`.
+/// record: EnterVehicleImmediate; INFERRED). Entrances that disagree (57 shipped vehicle templates mix ladder and other
+/// entrances: guntrucks, boats, destroyers) **LOG** one line naming `0x535CC0` (unported, stream vehicles) and post as
+/// `0x535CC0` answering 0 would: EnterVehicleImmediate.
 pub fn instant_seat_message(
     change: &crate::script_host::SeatChange,
     stream: &crate::game_world::StreamingWorld,
@@ -224,12 +226,16 @@ pub fn instant_seat_message(
     }
     let ladders: std::collections::BTreeSet<bool> =
         stream.entrance_links().attached_under(vehicle).into_iter().map(|k| stream.entrance_parameters(k).is_some_and(|p| p.flags & 4 != 0)).collect();
-    if ladders.len() > 1 {
-        return Err(format!(
-            "the instant seat 0x539FF0: rider 0x{rider:08X} into seat '{seat}' of 0x{vehicle:08X}, whose entrances differ in bLadder: the entrance 0x535CC0 picks (not ported) decides the event"
-        ));
-    }
-    let event = if ladders.contains(&true) { EVENT_MOUNT_LADDER_IMMEDIATE } else { EVENT_ENTER_VEHICLE_IMMEDIATE };
+    let event = if ladders.len() > 1 {
+        eprintln!(
+            "[unported] 0x535CC0: rider 0x{rider:08X} into seat '{seat}' of 0x{vehicle:08X}, whose entrances differ in bLadder: the entrance pick (stream vehicles) is not ported; the instant seat goes on as with no entrance (EnterVehicleImmediate)"
+        );
+        EVENT_ENTER_VEHICLE_IMMEDIATE
+    } else if ladders.contains(&true) {
+        EVENT_MOUNT_LADDER_IMMEDIATE
+    } else {
+        EVENT_ENTER_VEHICLE_IMMEDIATE
+    };
     game.ai_ring.post([rider, event, 0]);
     Ok(())
 }
