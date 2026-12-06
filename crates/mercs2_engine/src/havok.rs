@@ -5686,7 +5686,8 @@ pub struct HavokGame {
     /// `0x405538` ([`Self::pump_owner_messages`]).
     owner_messages: Vec<OwnerMessage>,
     /// The damage queue `0x1194470` with retail's five subscribers ([`crate::subscriber_queue`]): the owners' `+0xB4`
-    /// post their [`DamageMessage`]s into it, and [`step`] drains it after its second pump.
+    /// post their [`DamageMessage`]s into it, and [`step`] drains it where the master tick reaches its readers
+    /// ([`crate::subscriber_queue::FRAME_READERS`]).
     pub damage_queue: crate::subscriber_queue::DamageQueueGame,
 }
 
@@ -6760,6 +6761,9 @@ pub fn substeps(t: f32) -> u32 {
 
 /// The frame's physics, of the game's frame time `dt`, on the water of `around`:
 ///
+/// 0. the player tick's reader of the link-event queue (bit 9, the player's current state,
+///    [`crate::subscriber_queue::LinkQueueGame::drain_reader`], **LOG**): the master tick runs the player tick
+///    (`0x4C9861` → `0x62E810` → `0x6A0770`) before the physics (`0x4C987B` / `0x4C988F`);
 /// 1. the boats against the world ([`HavokGame::sync_boats`]), then the cars ([`HavokGame::sync_cars`]): the
 ///    port's owners come into being here, where retail's exist from their build, so this goes before the pump
 ///    `0x404930` (`0x403675`, before the flush `0x403694`): its pit arm ([`HavokGame::pump_pits`]), then its
@@ -6778,15 +6782,27 @@ pub fn substeps(t: f32) -> u32 {
 ///    two waterline queries; what it sends the game goes to its link's fraction and to
 ///    [`HavokGame::buoyancy_events`]), a gravity scaler, a car actor (applyAction `0x44DB60`,
 ///    [`CarActor::apply_action`]) or a boat's, and any other is an error;
-/// 6. the owner updates after the substeps (`0x4039A0` → `0x403BF0`, [`HavokGame::owner_updates`]), then the
-///    pump's two arms again (`0x4C9C5B`), then the damage queue's subscribers
-///    ([`crate::subscriber_queue::DamageQueueGame::drain_unported`]: their places in retail's frame are not read), then
-///    the link-event queue's logging subscribers ([`crate::subscriber_queue::LinkQueueGame::drain_unported`], the same);
-/// 7. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`), and each car entity's
-///    ([`HavokGame::car_transforms`]).
+/// 6. the owner updates after the substeps (`0x4C98AA`: `0x4039A0` → `0x403BF0`, [`HavokGame::owner_updates`]);
+/// 7. `seat_pump`: what the master tick runs next that the port's caller holds, the seat pump `0x532F80`
+///    (`0x4C990C`; the runtime's: [`crate::riding::seat_pump`] and the rings' records to the cars' slot
+///    `0x437300`, the pump's later loops); a test with no seat path passes one that does nothing;
+/// 8. the logging readers of the damage queue and the link-event queue the master tick reaches before the
+///    physics pump's second call, in its order ([`crate::subscriber_queue::drain_frame_readers`],
+///    [`crate::subscriber_queue::FRAME_READERS`]: `0x4C9939` to `0x4C9C18`);
+/// 9. the pump's arms again (`0x4C9C5B`);
+/// 10. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`), and each car entity's
+///     ([`HavokGame::car_transforms`]).
 ///
 /// A unit's entity is placed by its owner from [`HavokGame::unit_transforms`].
-pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32) -> Result<(), String> {
+pub fn step<W: BuoyancyWater>(
+    world: &mut HavokWorld,
+    game: &mut HavokGame,
+    ecs: &mut World,
+    around: &W,
+    dt: f32,
+    seat_pump: &mut dyn FnMut(&mut HavokWorld, &mut HavokGame, &World) -> Result<(), String>,
+) -> Result<(), String> {
+    game.link_queue.drain_reader(crate::subscriber_queue::LINK_PLAYER_STATE)?;
     // DEPARTURE (step 28): the syncs run before the pump, where retail's owners exist from their build and its pump
     // comes first. Only the substeps' contact listeners push pit records, and the step's second pump drains them, so
     // none waits here; one that did would reach the pump after `sync_cars`' teardowns, so it is an error.
@@ -6820,11 +6836,11 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
         substep(world, game, ecs, around, sub, index == 0)?;
     }
     game.owner_updates(world, dt)?;
+    seat_pump(world, game, ecs)?;
+    crate::subscriber_queue::drain_frame_readers(&mut game.damage_queue, &mut game.link_queue)?;
     game.pump_pits(world)?;
     game.pump_link_events()?;
     game.pump_owner_messages(world)?;
-    game.damage_queue.drain_unported()?;
-    game.link_queue.drain_unported()?;
     mercs2_vehicle::boat_transform_system(ecs, world);
     game.car_transforms(ecs, world);
     Ok(())
@@ -6916,7 +6932,7 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
 /// then calls the physics stepper `FUN_004036F0(world, T)` (`0x4C988F`). So the clock has the frame's
 /// time before the boats' pre-step and the Havok step read it, once per frame.
 ///
-/// `around` makes the step's water ([`step`]) from the water once its clock is advanced.
+/// `around` makes the step's water ([`step`]) from the water once its clock is advanced; `seat_pump` is the step's.
 pub fn frame<'a, W: BuoyancyWater + 'a>(
     world: &mut HavokWorld,
     game: &mut HavokGame,
@@ -6924,10 +6940,11 @@ pub fn frame<'a, W: BuoyancyWater + 'a>(
     water: &'a mut crate::water_sim::WaterWorld,
     around: impl FnOnce(&'a crate::water_sim::WaterWorld) -> W,
     dt: f32,
+    seat_pump: &mut dyn FnMut(&mut HavokWorld, &mut HavokGame, &World) -> Result<(), String>,
 ) -> Result<(), String> {
     water.advance_waterline_clock(dt);
     let water: &'a crate::water_sim::WaterWorld = water;
-    step(world, game, ecs, &around(water), dt)
+    step(world, game, ecs, &around(water), dt, seat_pump)
 }
 
 /// A Havok world with its game side and an ECS world, stepped as the runtime steps them.
@@ -7009,9 +7026,9 @@ mod rig {
             self.game.unit_bodies(unit).expect("the unit was inserted").to_vec()
         }
 
-        /// One physics step ([`step`]) on a world that has no water clock to advance.
+        /// One physics step ([`step`]) on a world that has no water clock to advance and no seat path.
         pub fn step<W: BuoyancyWater>(&mut self, around: &W) {
-            step(&mut self.world, &mut self.game, &mut self.ecs, around, STEP).unwrap_or_else(|e| panic!("{e}"));
+            step(&mut self.world, &mut self.game, &mut self.ecs, around, STEP, &mut |_, _, _| Ok(())).unwrap_or_else(|e| panic!("{e}"));
         }
 
         /// The island `body` is in.
@@ -7026,7 +7043,7 @@ mod rig {
         /// One frame in the runtime's order ([`frame`]): `water`'s clock, then the physics step on the
         /// water `around` makes of it.
         pub fn frame_on<'a, W: BuoyancyWater + 'a>(&mut self, water: &'a mut crate::water_sim::WaterWorld, around: impl FnOnce(&'a crate::water_sim::WaterWorld) -> W) {
-            frame(&mut self.world, &mut self.game, &mut self.ecs, water, around, STEP).unwrap_or_else(|e| panic!("{e}"));
+            frame(&mut self.world, &mut self.game, &mut self.ecs, water, around, STEP, &mut |_, _, _| Ok(())).unwrap_or_else(|e| panic!("{e}"));
         }
 
         /// [`Self::frame_on`] with the water's two queries.
@@ -7130,7 +7147,7 @@ mod tests {
             let mut r = Rig::default();
             let e = r.unit(1, vec![cube(Vec3::new(0.0, 10.0, 0.0), Vec3::new(0.0, -1.0, 0.0))], ORIGIN)[0];
             for &t in frames {
-                step(&mut r.world, &mut r.game, &mut r.ecs, &Dry, t).unwrap_or_else(|e| panic!("{e}"));
+                step(&mut r.world, &mut r.game, &mut r.ecs, &Dry, t, &mut |_, _, _| Ok(())).unwrap_or_else(|e| panic!("{e}"));
             }
             let (at, turn) = r.world.motion(e).transform();
             (at.to_array().map(f32::to_bits), turn.to_array().map(f32::to_bits), r.world.world.current_psi_time.to_bits())
@@ -14522,16 +14539,16 @@ mod retail {
         }
         let mut r = Rig::default();
         let mut ecs = World::new();
-        step(&mut r.world, &mut r.game, &mut ecs, &Dry, 1.0 / 30.0).unwrap_or_else(|e| panic!("{e}"));
+        step(&mut r.world, &mut r.game, &mut ecs, &Dry, 1.0 / 30.0, &mut |_, _, _| Ok(())).unwrap_or_else(|e| panic!("{e}"));
         assert!(r.game.pit_records().is_empty(), "the step's pumps leave no pit record");
         CarContactShared::lock(&r.game.car_contacts).pits.push(CarPitRecord { guid: 0x4000_7002, hash: CAR_PIT_MESSAGE, offset: [0.0; 3] });
-        let err = step(&mut r.world, &mut r.game, &mut ecs, &Dry, 1.0 / 30.0).expect_err("a record waits at the start");
+        let err = step(&mut r.world, &mut r.game, &mut ecs, &Dry, 1.0 / 30.0, &mut |_, _, _| Ok(())).expect_err("a record waits at the start");
         assert!(err.contains("0x12359B0") && err.contains("0x40007002"), "{err}");
         assert_eq!(r.game.pit_records().len(), 1, "the step stopped before its pump");
         // The same for an owner message of the queue 0x1235E80 (the substeps' forward casts post them).
         CarContactShared::lock(&r.game.car_contacts).pits.records.clear();
         r.game.post_owner_message(OwnerMessage { kind: 0, guid: 0x0007_0001, serial: 1, key: PROPERTY_CRASH_ENERGY });
-        let err = step(&mut r.world, &mut r.game, &mut ecs, &Dry, 1.0 / 30.0).expect_err("a message waits at the start");
+        let err = step(&mut r.world, &mut r.game, &mut ecs, &Dry, 1.0 / 30.0, &mut |_, _, _| Ok(())).expect_err("a message waits at the start");
         assert!(err.contains("0x1235E80") && err.contains("0x00070001"), "{err}");
         assert_eq!(r.game.owner_messages().len(), 1, "the step stopped before its pump");
     }
