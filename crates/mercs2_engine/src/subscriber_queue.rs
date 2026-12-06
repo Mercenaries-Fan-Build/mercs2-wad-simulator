@@ -416,8 +416,7 @@ impl Layout for Link {
     }
     /// Every move of the queue's (the post `0x423A28`–`0x423A6E`, the pop `0x4065F9`–`0x406639`, the compactor
     /// `0x40729A`–`0x4072D3`): `+0x00`, `+0x04`, `+0x08` through the x87 ([`x87_f32_copy`]); `+0x0C`..`+0x1C` moved;
-    /// the bytes `+0x20`, `+0x21`; `+0x22` / `+0x23` keep the destination's. The [`LinkEvent::stand_in_seat`] the
-    /// port's seat path names its seat by travels with the slot.
+    /// the bytes `+0x20`, `+0x21`; `+0x22` / `+0x23` keep the destination's.
     fn copy(dst: &mut LinkEvent, src: &LinkEvent) {
         for (d, s) in dst.position.iter_mut().zip(src.position) {
             *d = x87_f32_copy(s);
@@ -429,7 +428,6 @@ impl Layout for Link {
         dst.word_1c = src.word_1c;
         dst.bytes_20[0] = src.bytes_20[0];
         dst.bytes_20[1] = src.bytes_20[1];
-        dst.stand_in_seat.clone_from(&src.stand_in_seat);
     }
 }
 
@@ -456,14 +454,10 @@ pub struct LinkEvent {
     /// `+0x20`..`+0x23`: the bytes `+0x20` and `+0x21` (read by kind 4's arm, `0x53F193`); the queue's moves never
     /// write `+0x22` / `+0x23`.
     pub bytes_20: [u8; 4],
-    /// Part of the [`crate::havok::ScriptSeats`] **STAND-IN**: the (vehicle, seat code) the port's seat path names the
-    /// seat by, where retail's `+0x18` holds the seat object's guid (the port has no seat objects). `None` on events
-    /// that carry their seat in `+0x18`.
-    pub stand_in_seat: Option<(u32, String)>,
 }
 
 impl LinkEvent {
-    /// The event of `bytes` (the gate's 0x24-byte form), with no stand-in seat.
+    /// The event of `bytes` (the gate's 0x24-byte form).
     pub fn from_bytes(bytes: &[u8; 0x24]) -> LinkEvent {
         let w = |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
         LinkEvent {
@@ -474,11 +468,10 @@ impl LinkEvent {
             seat: w(0x18),
             word_1c: w(0x1C),
             bytes_20: [bytes[0x20], bytes[0x21], bytes[0x22], bytes[0x23]],
-            stand_in_seat: None,
         }
     }
 
-    /// The event's 0x24 bytes (its stand-in seat left out).
+    /// The event's 0x24 bytes.
     pub fn to_bytes(&self) -> [u8; 0x24] {
         let mut b = [0u8; 0x24];
         for (k, v) in [self.position[0], self.position[1], self.position[2], self.kind, self.object, self.target, self.seat, self.word_1c].iter().enumerate() {
@@ -1353,8 +1346,8 @@ mod tests {
 
     /// The port's eleven link subscribers take bits 0..10, each its retail bit, so the mask is the `0x07FF` all five
     /// captures hold (`handoff/parity/ws-vehicles33/q_state.txt`); an event reaches all eleven; the logging drain
-    /// takes it for the nine unported ones, and it stays for the two ported pumps until each pops it. The stand-in
-    /// seat travels with the slot through a compaction. A full queue drops the newest event.
+    /// takes it for the nine unported ones, and it stays for the two ported pumps until each pops it. The seat words
+    /// travel with the slot through a compaction. A full queue drops the newest event.
     #[test]
     fn the_link_queue_holds_an_event_until_every_subscriber_takes_it() {
         let mut g = LinkQueueGame::default();
@@ -1363,8 +1356,8 @@ mod tests {
             assert_eq!(!g.handles[i], u32::from(s.bit), "{} holds its retail bit", s.name);
         }
         assert_eq!(LINK_SUBSCRIBERS[LINK_PLAYER_STATE].reader, 0x6A_AD10);
-        let first = LinkEvent { kind: 7, object: 1, stand_in_seat: Some((0x000B_378F, "d".to_string())), ..LinkEvent::default() };
-        let second = LinkEvent { kind: 3, object: 2, stand_in_seat: Some((0x000B_378F, "p1".to_string())), ..LinkEvent::default() };
+        let first = LinkEvent { kind: 7, object: 1, seat: 0x4000_52AB, word_1c: 0x4000_52AB, ..LinkEvent::default() };
+        let second = LinkEvent { kind: 3, object: 2, seat: 0x4000_52AC, ..LinkEvent::default() };
         assert!(g.post(&first) && g.post(&second));
         assert_eq!(g.drain_reader(LINK_PLAYER_STATE).unwrap_or_else(|e| panic!("{e}")), 2, "the player tick's reader");
         drain_frame_readers(&mut DamageQueueGame::default(), &mut g).unwrap_or_else(|e| panic!("{e}"));
@@ -1374,7 +1367,7 @@ mod tests {
         assert_eq!(g.pop(LINK_PHYSICS_PUMP, 1).unwrap_or_else(|e| panic!("{e}")), vec![first.clone()]);
         assert_eq!(g.pop(LINK_SEAT_PUMP, 1).unwrap_or_else(|e| panic!("{e}")), vec![first]);
         assert_eq!(g.queue.count, 1, "the first slot emptied and the compactor moved the second down");
-        assert_eq!(g.events(), std::slice::from_ref(&second), "its stand-in seat moved with it");
+        assert_eq!(g.events(), std::slice::from_ref(&second), "its seat moved with it");
         assert_eq!(g.pop(LINK_SEAT_PUMP, 0x10).unwrap_or_else(|e| panic!("{e}")), vec![second.clone()]);
         assert_eq!((g.waiting(LINK_PHYSICS_PUMP), g.waiting(LINK_SEAT_PUMP)), (1, 0));
         assert_eq!(g.pop(LINK_PHYSICS_PUMP, 1).unwrap_or_else(|e| panic!("{e}")), vec![second.clone()]);
