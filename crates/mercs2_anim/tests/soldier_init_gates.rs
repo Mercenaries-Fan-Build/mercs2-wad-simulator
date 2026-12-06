@@ -9,7 +9,7 @@
 //! Cases: `recycled` (the pool's free-list head, which still holds its last owner's state) and `fresh` (an empty free
 //! list: the constructor `0x73A130` builds the node), each with the cache as captured (`hit`) and with every record's key
 //! zeroed (`miss`: 29 lookups `0x743CD0` draw from the game LCG in `0x7409B0`'s order); the hero also with no inventory
-//! record (`bare`) and with the class `0xD48C7D34` (`d48c`). `gate_data/a9/a9_soldier_init.tsv` (sha256 `9af71477…5e5151bb83b7`).
+//! record (`bare`) and with the class `0xD48C7D34` (`d48c`). `gate_data/a9/a9_soldier_init.tsv` (sha256 `9af71477…9e5151bb83b7`).
 //!
 //! Per case: every node word the port models equals the exe's under the mask; every word Init changed (recycled) or the
 //! build defined (fresh) is modelled, node plumbing, or [`UNMODELLED`]; the blend track arrays and the three MoveAim masks;
