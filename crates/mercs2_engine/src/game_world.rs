@@ -2888,7 +2888,8 @@ impl StreamingWorld {
     /// every node draws.
     ///
     /// An instance of a model loaded with its whole LOD chain also gets its fade range at realisation
-    /// (`0x669854`–`0x66989A`): the wake radius is its grid row's r14 times the grid scale, and what
+    /// (`0x669854`–`0x66989A`): the wake radius is its RuntimeSceneObject record's `+0x22` times the grid scale
+    /// (`0x665E21`), and what
     /// `FUN_00665DC0` gives from it — for a placed entity, whose SceneObject `+0x1B` bit 6 the
     /// Transform reader sets, the nearest viewer's distance clamped to `[0.5·R, R]`; for a runtime
     /// spawn, R.
@@ -2920,8 +2921,15 @@ impl StreamingWorld {
     fn gate_fade(&mut self, scene: &mut crate::scene::Scene, key: u32, e: mercs2_core::Entity, model: u32) -> Result<(), String> {
         if scene.has_model_lod(self.scope, model) {
             let o = self.catalog.get(key).copied().ok_or_else(|| format!("0x{key:08X}: drawn, but not catalogued"))?;
-            let row = self.grid.entry(key).ok_or_else(|| format!("0x{key:08X}: drawn, but not in the hibernation grid"))?;
-            let wake = crate::render_state::wake_radius(row.r14, self.grid.scale().k);
+            // `FUN_00665DC0` reads the key's RuntimeSceneObject record (`0x6496B0` on `0xDF9C90`); with none it
+            // reads `+0x22` through a null record (`0x665E21`).
+            let word = self
+                .guids
+                .borrow()
+                .runtime_scene(key)
+                .map(|r| r.wake_radius)
+                .ok_or_else(|| format!("0x{key:08X}: drawn without a RuntimeSceneObject record, whose +0x22 FUN_00665DC0 reads at 0x00665E21 (a null read in the exe)"))?;
+            let wake = crate::render_state::wake_radius(word, self.grid.scale().k);
             let first = crate::render_state::realisation_radius(wake, !o.runtime, self.grid.nearest_viewer(o.pos));
             scene.set_entity_fade(self.scope, e, model, wake, first)?;
         }
@@ -3666,6 +3674,32 @@ impl StreamingWorld {
         world
             .insert_one(e, row.component())
             .map_err(|_| format!("spawn 0x{key:08X}: its entity {e:?} is not in the world"))
+    }
+
+    /// `FUN_005857E0(eax = template, ecx = 0x017BCDB8)` on a template key: the template's own `Equipment` row (the
+    /// COMP loaders write the templates' rows; the new-game Carbine template `0x80007212` has TYPE 0), `None` for a
+    /// template without one.
+    pub(crate) fn template_equipment(&self, template: u32) -> Option<crate::combat::stats::EquipmentRecord> {
+        self.templates.equipment.get(&template).copied()
+    }
+
+    /// `FUN_005857E0` on `WeaponUI` `0x17BCA48` and `HomingWeapon` `0x17BE618` for the weapon `key`, as the
+    /// `GuiWeaponEquippedUpdate` push `0x5F01F0` calls it (`0x5F0234`, `0x5F0349`, `0x5F04D5`): its own row, else
+    /// its SceneObject template's (`+0x14`). Only the COMP loaders write the containers, so a runtime spawn has no
+    /// own rows: its template's. A key a layer placed may have own rows, which the port does not read: an error
+    /// naming them. No SceneObject row: an error.
+    pub(crate) fn weapon_hud_rows(&self, key: u32) -> Result<(Option<crate::combat::stats::WeaponUi>, Option<u32>), String> {
+        let object = self.catalog.get(key).ok_or_else(|| format!("0x{key:08X}: FUN_005857E0 (WeaponUI 0x17BCA48) on a key the catalog does not hold"))?;
+        if !object.runtime {
+            return Err(format!("0x{key:08X}: FUN_005857E0 reads a placed key's own WeaponUI / HomingWeapon rows first; the placement blocks' rows of those classes are not read"));
+        }
+        let template = self
+            .guids
+            .borrow()
+            .scene(key)
+            .map(|r| r.template)
+            .ok_or_else(|| format!("0x{key:08X}: FUN_005857E0 (WeaponUI 0x17BCA48) needs its SceneObject row's template (+0x14)"))?;
+        Ok((self.templates.weapon_ui.get(&template).copied(), self.templates.homing_weapon.get(&template).copied()))
     }
 
     /// The dock pick's cursor over `key`'s `EquipmentDock` rows (container `0x00DF7988`, `FUN_006499F0(.., 1, 1)`
