@@ -84,7 +84,7 @@ fn the_activation_gates_records_are_the_wads() {
 
 /// A script that spawns a vehicle and seats a rider in it within one Lua entry (`Pg.Spawn` then
 /// `Vehicle.Enter`): the vehicle has a SceneObject row but no entity when the frame loop drains the
-/// seat changes, and the rider's physics actor takes each seat from the vehicle's template. The
+/// seat changes, and the rider's physics actor takes each seat object's `SeatParameters`. The
 /// Speed Boat's driver seat (`0x8000A01D`, `SeatParameters` 0x1021) takes the phantom out of the
 /// world; the R90's (`0x800063DC`, 0x1521) keeps it in, so moving from the one to the other turns
 /// the physics on (the immediate seat `0x539FF0`'s exit first, `0x535103`), and getting out of the R90
@@ -105,7 +105,7 @@ fn a_vehicle_spawned_and_entered_in_one_pump_seats_its_rider() {
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
     let guids = host.borrow().guids();
     let streamed = Rc::new(RefCell::new(mercs2_core::World::new()));
-    let sw = data.into_streaming_world(guids.clone(), Some(streamed), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = data.into_streaming_world(guids.clone(), Some(streamed.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
     let sw = Rc::new(RefCell::new(sw));
     host.borrow_mut().attach_stream(sw.clone());
     let at = [100.0f32, 0.0, 100.0];
@@ -113,24 +113,28 @@ fn a_vehicle_spawned_and_entered_in_one_pump_seats_its_rider() {
     let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
     sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
 
-    // The rider: a human activated on foot.
-    let (mut ecs, mut game, mut havok) = (mercs2_core::World::new(), mercs2_engine::havok::HavokGame::default(), mercs2_engine::physics::hkp::HavokWorld::default());
-    let rider_key = 0x000B_0001u32;
-    let rider = ecs.spawn((mercs2_core::Transform::IDENTITY,));
+    // The rider: the hero "Chris" spawned by `Pg.Spawn` (a key with its SceneObject row, which the immediate seat's
+    // `0x6657F0` asks for), its entity in the streamed world, its physics actor activated on foot.
+    let (mut game, mut havok) = (mercs2_engine::havok::HavokGame::default(), mercs2_engine::physics::hkp::HavokWorld::default());
+    let rider_key = {
+        let g: Guid = sh.eval(&format!("return Pg.Spawn(\"Chris\", {}, {}, {})", at[0], at[1], at[2])).unwrap_or_else(|e| panic!("Chris: {e}"));
+        u32::try_from(g.raw()).unwrap_or_else(|_| panic!("Chris: no entity key"))
+    };
+    let rider = streamed.borrow_mut().spawn((mercs2_core::Transform::IDENTITY,));
     guids.borrow_mut().bind(rider_key, rider);
-    activate_human(&mut ecs, &mut game, &mut havok, rider, rider_key, &chris, mercs2_core::glam::Vec3::from(at), Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
-    let phantom = ecs.get::<&HumanPhysicsActor>(rider).expect("activated").phantom();
+    activate_human(&mut streamed.borrow_mut(), &mut game, &mut havok, rider, rider_key, &chris, mercs2_core::glam::Vec3::from(at), Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+    let phantom = streamed.borrow().get::<&HumanPhysicsActor>(rider).expect("activated").phantom();
     sh.lua().globals().set("uRider", Guid(u64::from(rider_key))).unwrap_or_else(|e| panic!("{e}"));
 
-    let mut drain = |ecs: &mut mercs2_core::World, spawned: Option<(u32, u32)>| {
+    let mut drain = |spawned: Option<(u32, u32)>| {
         if let Some((vehicle, template)) = spawned {
             let g = guids.borrow();
             assert_eq!(g.scene(vehicle).map(|r| r.template), Some(template), "the spawn's SceneObject row");
             assert!(g.entity_of(vehicle).is_none(), "0x{vehicle:08X} has no entity at the drain");
         }
-        let changes = host.borrow_mut().take_seat_changes();
+        let changes = sw.borrow_mut().take_seat_changes();
         assert!(!changes.is_empty(), "the script changed a seat");
-        mercs2_engine::riding::apply_seat_changes(ecs, &guids.borrow(), sw.borrow().template_seats(), &mut game, &mut havok, &changes)
+        mercs2_engine::riding::apply_seat_changes(&mut streamed.borrow_mut(), &guids.borrow(), &sw.borrow(), &mut game, &mut havok, &changes)
             .unwrap_or_else(|e| panic!("{e}"));
         havok.phantom(phantom).in_world()
     };
@@ -147,12 +151,12 @@ fn a_vehicle_spawned_and_entered_in_one_pump_seats_its_rider() {
         assert_eq!((driver(boat), driver(car)), (Some((0x8000_A01D, Some(false))), Some((0x8000_63DC, Some(true)))));
     }
     let b = spawn_and_enter("Speed Boat");
-    assert!(!drain(&mut ecs, Some((b, boat))), "the boat's driver seat takes the phantom out");
+    assert!(!drain(Some((b, boat))), "the boat's driver seat takes the phantom out");
     let c = spawn_and_enter("R90");
-    assert!(drain(&mut ecs, Some((c, car))), "the R90's driver seat puts it back");
+    assert!(drain(Some((c, car))), "the R90's driver seat puts it back");
     sh.exec("assert(Vehicle.Exit(uRider))", "@exit").unwrap_or_else(|e| panic!("{e}"));
-    assert!(drain(&mut ecs, None), "out of the R90 it stays");
-    assert!(!ecs.get::<&HumanPhysicsActor>(rider).expect("activated").seated);
+    assert!(drain(None), "out of the R90 it stays");
+    assert!(!streamed.borrow().get::<&HumanPhysicsActor>(rider).expect("activated").seated);
 }
 
 /// The camera's hit shake scales its kick by `[ControllerPlayer + 4]` (`0x5857E0` on the pool `0x17BCEF8`; the
