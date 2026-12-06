@@ -244,6 +244,121 @@ pub trait FireHost {
     fn fire_animation(&mut self, class: u32, owner: u32) -> Result<(), String>;
     /// `FUN_0052D120(owner, weapon, round)`: HomingLaunched (`0x0051EA0E`).
     fn homing_launched(&mut self, owner: u32, weapon: u32, round: u32) -> Result<(), String>;
+    /// The weapon's RuntimeAlternatingFire row (`[0x0245D748]` = `0x017BECA8` in both captures, CanFire `0x0051E1A7`):
+    /// its words `+0x04` and `+0x08`, none without a row.
+    fn alternating_fire(&self, weapon: u32) -> Result<Option<[u32; 2]>, String>;
+}
+
+/// TriggerPress's post when the owner's fire lock is on (`0x006940EF`): `{weapon, 0x1958AD94, 0, owner}`.
+pub const EVENT_FIRE_LOCKED: u32 = 0x1958_AD94;
+/// TriggerPress's post when the trigger goes down (`0x0069425E`): `{weapon, 0x3A0AB2EF, 0, owner}`.
+pub const EVENT_TRIGGER_PRESSED: u32 = 0x3A0A_B2EF;
+
+/// TriggerPress `0x0051DE30(guid, flag)` (`jmp [0x0245E6FC]`, which the mid-mission capture resolves to the body
+/// `0x00694080`), on a weapon whose RuntimeWeapon row the caller found (no row answers false, `0x006940A6`):
+/// 1. A trigger already held (`+0x26 & 0x10`) answers false.
+/// 2. With an owner inventory (`[0x0245FD74]` = `0x017BF3D8`, looked up by `+0x18`): a weapon in use (`+0x20`), a draw in
+///    flight (`+0x2C & 4`) or weapons disabled (`& 8`) answer false; the fire lock (`& 0x10`) posts
+///    `{weapon, 0x1958AD94, 0, owner}` and answers false.
+/// 3. A gun with the fire-single latch (`+0x32 & 8`) answers false; otherwise it sets pressed-this-frame (`+0x32 |= 4`)
+///    and, unless its RuntimeWeaponProjectile has flag `0x40` (iRoundsPerReload 0), clears needs-reload (`&= 0xEF`,
+///    `0x0069423E`; the row is found through a SecuROM VM fragment and read with no null test: a gun without one is
+///    retail's null read, an error here, retail defect catalog 95).
+/// 4. The trigger is held (`+0x26 |= 0x10`), the inventory's weapon in use is this one, and
+///    `{weapon, 0x3A0AB2EF, 0, owner}` is posted ([`FireHost::post_weapon_event`]). True.
+///
+/// The thrown (`0x0069416F`) and trigger (`0x0069413C`) weapons' branches are errors by name, not ported; `flag` is read
+/// by the thrown branch only. Type 3 answers false (`0x0069413A`). Gate G31.
+pub fn trigger_press<H: FireHost + ?Sized>(rec: FireRecords<'_>, guid: u32, flag: bool, host: &mut H) -> Result<bool, String> {
+    let FireRecords { weapon: rw, rwp, inventory, .. } = rec;
+    if rw.flags & 0x10 != 0 {
+        return Ok(false);
+    }
+    if let Some(inv) = inventory.as_deref() {
+        if inv.in_use != 0 || inv.flags & 4 != 0 || inv.flags & 8 != 0 {
+            return Ok(false);
+        }
+        if inv.flags & 0x10 != 0 {
+            host.post_weapon_event([guid, EVENT_FIRE_LOCKED, 0, rw.owner])?;
+            return Ok(false);
+        }
+    }
+    match rw.flags & 3 {
+        0 => {
+            if rw.state & 8 != 0 {
+                return Ok(false);
+            }
+            rw.state |= 4;
+            let rwp = rwp.ok_or_else(|| {
+                format!("weapon 0x{guid:08X}: TriggerPress 0x0069423E reads the RuntimeWeaponProjectile +0x50 of a gun that has none, which retail reads through null")
+            })?;
+            if rwp.flags & 0x40 == 0 {
+                rw.state &= 0xEF;
+            }
+        }
+        1 => return Err(format!("weapon 0x{guid:08X}: TriggerPress(flag {flag}) 0x0069416F: the thrown weapon's press is not ported")),
+        2 => return Err(format!("weapon 0x{guid:08X}: TriggerPress 0x0069413C: the trigger weapon's press is not ported")),
+        _ => return Ok(false),
+    }
+    rw.flags |= 0x10;
+    if let Some(inv) = inventory {
+        inv.in_use = guid;
+    }
+    host.post_weapon_event([guid, EVENT_TRIGGER_PRESSED, 0, rw.owner])?;
+    Ok(true)
+}
+
+/// CanFire `0x0051E190(guid)` on the weapon's RuntimeWeapon row (`None`: no row, false), for a gun:
+/// 1. guid 0 answers false. A RuntimeAlternatingFire row whose `+0x04` and `+0x08` differ resolves the alternate
+///    weapon (relation `0x00DF9160`, RuntimePhysicalLink `0x00DF9110`, `0x0051E1B8`): an error by name, not ported.
+/// 2. A clip not above 0 (`cvtsi2ss`), a fire delay above 0 (`comiss`, so a NaN passes) or the magazine dropped
+///    (`+0x32 & 0x20`) answers false.
+/// 3. The owner's inventory, when it has one: weapons disabled (`+0x2C & 8`), a draw in flight (`& 4`) or another weapon in
+///    use (`+0x20`) answer false. True.
+///
+/// The thrown (`0x0051E216`), trigger (`0x0051E244`) and type-3 (`0x0051E214`) weapons are errors by name (G31 runs guns
+/// only).
+pub fn can_fire<H: FireHost + ?Sized>(guid: u32, rw: Option<&RuntimeWeapon>, inventory: Option<&InventoryWords>, host: &H) -> Result<bool, String> {
+    if guid == 0 {
+        return Ok(false);
+    }
+    if let Some([a, b]) = host.alternating_fire(guid)? {
+        if a != b {
+            return Err(format!("weapon 0x{guid:08X}: CanFire 0x0051E1B8: the alternating weapon's resolve (relation 0x00DF9160, RuntimePhysicalLink 0x00DF9110) is not ported"));
+        }
+    }
+    let Some(rw) = rw else { return Ok(false) };
+    match rw.flags & 3 {
+        0 => {
+            if 0.0 >= f32::from(rw.clip) || rw.fire_delay > 0.0 || rw.state & 0x20 != 0 {
+                return Ok(false);
+            }
+        }
+        1 => return Err(format!("weapon 0x{guid:08X}: CanFire 0x0051E216: the thrown weapon's test is not ported")),
+        2 => return Err(format!("weapon 0x{guid:08X}: CanFire 0x0051E244: the trigger weapon's test is not ported")),
+        _ => return Err(format!("weapon 0x{guid:08X}: CanFire 0x0051E214: the type-3 weapon's test is not ported")),
+    }
+    if let Some(inv) = inventory {
+        if inv.flags & 8 != 0 || inv.flags & 4 != 0 || (inv.in_use != 0 && inv.in_use != guid) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `0x0051FE70` (eax = guid, esi = the point): the aim target. guid 0 or no RuntimeWeapon row answers false. The
+/// aim-changed bit (`+0x26 & 0x20`) is set when it was set or when any word of the point is not equal (`ucomiss`: an
+/// unordered compare counts as changed, `-0.0` equals `0.0`), else cleared; `+0x00..+0x08` take the point through x87
+/// `fld` / `fstp` (a signalling NaN is stored quiet). True. Gate G31.
+pub fn set_aim_target(guid: u32, rw: Option<&mut RuntimeWeapon>, point: [f32; 3]) -> bool {
+    if guid == 0 {
+        return false;
+    }
+    let Some(rw) = rw else { return false };
+    let changed = rw.flags & 0x20 != 0 || (0..3).any(|k| rw.aim_target[k] != point[k]);
+    rw.flags = (rw.flags & !0x20) | (u8::from(changed) << 5);
+    rw.aim_target = point.map(|v| (f64::from(v)) as f32);
+    true
 }
 
 /// CanFireNow `FUN_0051A710` (`eax` = the RuntimeWeapon): a clip above 0 (`cvtsi2ss` of the word), a fire delay
@@ -1353,6 +1468,9 @@ mod tests {
             self.rec(0x0052_D120, &[owner, weapon, round]);
             Ok(())
         }
+        fn alternating_fire(&self, weapon: u32) -> Result<Option<[u32; 2]>, String> {
+            Err(format!("0x{weapon:08X}: the fire tick does not read RuntimeAlternatingFire"))
+        }
     }
 
     /// One frame of a G3 run: its `f` row's input and values, and its `s` / `c` rows in call order.
@@ -1503,5 +1621,170 @@ mod tests {
             }
         }
         assert_eq!((frames_run, spawns, posts), (2914, 177, 969), "G3 rows");
+    }
+
+    /// The G31 host: the weapon-event posts recorded as the table prints them; no RuntimeAlternatingFire row (the
+    /// generator checks the two weapons have none); nothing else is asked.
+    #[derive(Default)]
+    struct G31Host {
+        posts: Vec<String>,
+    }
+
+    impl FireHost for G31Host {
+        fn weapon_record(&self, w: u32) -> Result<Option<WeaponRecord>, String> {
+            Err(format!("G31 does not answer 0x{w:08X}'s record"))
+        }
+        fn weapon_node(&mut self, w: u32, _hash: u32) -> Result<Option<[f32; 16]>, String> {
+            Err(format!("G31 does not answer 0x{w:08X}'s nodes"))
+        }
+        fn owner_actor(&mut self, o: u32) -> Result<bool, String> {
+            Err(format!("G31 does not answer 0x{o:08X}'s actor"))
+        }
+        fn owner_node(&mut self, o: u32, _hash: u32) -> Result<Option<[f32; 16]>, String> {
+            Err(format!("G31 does not answer 0x{o:08X}'s nodes"))
+        }
+        fn ordnance_guard(&self) -> u32 {
+            panic!("G31 does not read the ordnance guard")
+        }
+        fn current_players(&self) -> Result<u32, String> {
+            Err("G31 does not count players".to_string())
+        }
+        fn damage_key(&self, t: u32) -> Result<Option<u32>, String> {
+            Err(format!("G31 does not answer 0x{t:08X}'s DamageKey"))
+        }
+        fn post_weapon_event(&mut self, r: [u32; 4]) -> Result<(), String> {
+            let w: Vec<String> = r.iter().map(|v| format!("0x{v:08X}")).collect();
+            self.posts.push(format!("0x00520DB0:{}", w.join(",")));
+            Ok(())
+        }
+        fn post_owner(&mut self, _r: [u32; 3]) -> Result<(), String> {
+            Err("G31 does not post to the owner".to_string())
+        }
+        fn post_fire_stance(&mut self, _r: [u32; 4], _b: u8) -> Result<(), String> {
+            Err("G31 does not post the fire stance".to_string())
+        }
+        fn post_aim_wait(&mut self, _r: [u32; 7]) -> Result<(), String> {
+            Err("G31 does not post the aim wait".to_string())
+        }
+        fn post_camera(&mut self, _r: [u32; 9]) -> Result<(), String> {
+            Err("G31 does not post to the camera".to_string())
+        }
+        fn fire_animation(&mut self, _c: u32, _o: u32) -> Result<(), String> {
+            Err("G31 does not select a fire animation".to_string())
+        }
+        fn homing_launched(&mut self, _o: u32, _w: u32, _r: u32) -> Result<(), String> {
+            Err("G31 does not launch".to_string())
+        }
+        fn alternating_fire(&self, _weapon: u32) -> Result<Option<[u32; 2]>, String> {
+            Ok(None)
+        }
+    }
+
+    /// The key G31 moves a weapon's owner to for its rows without an inventory, and its weapon key with no
+    /// RuntimeWeapon row (the generator checks both have none in either capture).
+    const G31_NO_INV_OWNER: u32 = 0x7FFF_FF01;
+    const G31_NO_RW: u32 = 0x7FFF_FF03;
+
+    /// Gate G31: [`trigger_press`] (`0x0051DE30` → `0x00694080`), [`can_fire`] (`0x0051E190`) and [`set_aim_target`]
+    /// (`0x0051FE70`) against the exe's bytes run on the MM Assault Rifle and the NG Carbine (generator
+    /// `weapons_damage/gates/gen_g31_trigger_press.py` in the notes repo): every row's answer, the RuntimeWeapon bytes,
+    /// the inventory's weapon in use and the posts, bit for bit.
+    #[test]
+    fn the_mapper_weapon_calls_match_the_bytes() {
+        let table = include_str!("../gate_data/weapons/g31_trigger_press.tsv");
+        let mut weapons: Vec<(String, u32, RuntimeWeapon, RuntimeWeaponProjectile, InventoryWords)> = Vec::new();
+        let (mut np, mut nc, mut na) = (0, 0, 0);
+        for line in table.lines().skip(1) {
+            if line.starts_with("# AR ") || line.starts_with("# Carbine ") {
+                let w: Vec<&str> = line.split_whitespace().collect();
+                let field = |key: &str| w.iter().rev().find_map(|t| t.strip_prefix(key)).unwrap_or_else(|| panic!("{line}: no {key}"));
+                let rw = bytes(field("rw="));
+                let p = bytes(field("rwp="));
+                let i = bytes(field("inv="));
+                let v3 = |b: &[u8], o: usize| [lef(b, o), lef(b, o + 4), lef(b, o + 8)];
+                let weapon = RuntimeWeapon {
+                    aim_target: v3(&rw, 0x00),
+                    aim_dir: v3(&rw, 0x0C),
+                    owner: le32(&rw, 0x18),
+                    player: le32(&rw, 0x1C),
+                    last_round: le32(&rw, 0x20),
+                    reserve: le16(&rw, 0x24),
+                    flags: rw[0x26],
+                    parent: le32(&rw, 0x28),
+                    fire_delay: lef(&rw, 0x2C),
+                    clip: le16(&rw, 0x30),
+                    state: rw[0x32],
+                };
+                let rwp = RuntimeWeaponProjectile { flags: le16(&p, 0x50), ..Default::default() };
+                let inv = InventoryWords { primary: le32(&i, 0x00), vehicle: le32(&i, 0x08), in_use: le32(&i, 0x20), equip_action: le32(&i, 0x24), flags: le32(&i, 0x2C) };
+                weapons.push((w[1].to_string(), hex(field("guid="), line), weapon, rwp, inv));
+                continue;
+            }
+            if line.starts_with('#') {
+                continue;
+            }
+            let c: Vec<&str> = line.split('\t').collect();
+            let (_, guid, base, base_rwp, base_inv) = weapons.iter().find(|(n, ..)| n == c[1]).unwrap_or_else(|| panic!("{line}: unknown weapon"));
+            let (guid, mut rw, mut rwp, mut inv) = (*guid, *base, *base_rwp, *base_inv);
+            match c[0] {
+                "p" => {
+                    rw.flags = hex(c[2], line) as u8;
+                    rw.state = hex(c[3], line) as u8;
+                    inv.in_use = hex(c[4], line);
+                    inv.flags = hex(c[5], line);
+                    rwp.flags = hex(c[6], line) as u16;
+                    let has_inv = c[7] == "1";
+                    if !has_inv {
+                        rw.owner = G31_NO_INV_OWNER;
+                    }
+                    let mut host = G31Host::default();
+                    let recs = FireRecords { weapon: &mut rw, rwp: Some(&mut rwp), inventory: has_inv.then_some(&mut inv), rt_human: None };
+                    let al = trigger_press(recs, guid, c[8] == "1", &mut host).unwrap_or_else(|e| panic!("{line}: {e}"));
+                    let posts = if host.posts.is_empty() { "-".to_string() } else { host.posts.join(";") };
+                    let got = [u8::from(al).to_string(), format!("0x{:02X}", rw.flags), format!("0x{:02X}", rw.state), format!("0x{:08X}", inv.in_use), posts];
+                    assert_eq!(got.to_vec(), c[9..14].to_vec(), "{line}");
+                    np += 1;
+                }
+                "c" => {
+                    let g = match c[2] {
+                        "own" => guid,
+                        "none" => G31_NO_RW,
+                        "zero" => 0,
+                        o => panic!("{line}: {o}"),
+                    };
+                    rw.clip = c[3].parse().unwrap_or_else(|e| panic!("{line}: {e}"));
+                    rw.fire_delay = hexf(c[4], line);
+                    rw.state = hex(c[5], line) as u8;
+                    inv.in_use = hex(c[6], line);
+                    inv.flags = hex(c[7], line);
+                    let has_inv = c[8] == "1";
+                    let row = (g == guid).then_some(&rw);
+                    let al = can_fire(g, row, has_inv.then_some(&inv), &G31Host::default()).unwrap_or_else(|e| panic!("{line}: {e}"));
+                    assert_eq!(u8::from(al).to_string(), c[9], "{line}");
+                    nc += 1;
+                }
+                "a" => {
+                    let g = match c[2] {
+                        "own" => guid,
+                        "none" => G31_NO_RW,
+                        "zero" => 0,
+                        o => panic!("{line}: {o}"),
+                    };
+                    rw.flags = hex(c[3], line) as u8;
+                    rw.aim_target = [hexf(c[4], line), hexf(c[5], line), hexf(c[6], line)];
+                    let point = [hexf(c[7], line), hexf(c[8], line), hexf(c[9], line)];
+                    let al = set_aim_target(g, (g == guid).then_some(&mut rw), point);
+                    let got = [u8::from(al).to_string(), format!("0x{:02X}", rw.flags)]
+                        .into_iter()
+                        .chain(rw.aim_target.iter().map(|v| format!("0x{:08X}", v.to_bits())))
+                        .collect::<Vec<_>>();
+                    assert_eq!(got, c[10..15].to_vec(), "{line}");
+                    na += 1;
+                }
+                other => panic!("{line}: row kind {other}"),
+            }
+        }
+        assert_eq!(weapons.len(), 2, "two weapons");
+        assert_eq!((np, nc, na), (4608, 10800, 216), "G31 rows");
     }
 }
