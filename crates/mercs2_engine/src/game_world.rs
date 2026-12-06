@@ -2283,6 +2283,8 @@ pub enum HavokOp {
         ai_record: Option<i32>,
         listeners: Vec<u8>,
         controller: Option<Box<crate::spawn::HumanAnimationControllerNEW>>,
+        /// The HumanStateTable the HumanAnimationSystem complete installs ([`crate::worldutil::TemplateRecords::state_tables`]).
+        state_table: Option<std::sync::Arc<mercs2_player::state_table::HumanStateTable>>,
     },
     /// A human's destruction: its physics actor out of the Havok world
     /// ([`crate::locomotion::remove_human`]), then the entity despawned unless it carries records
@@ -3179,11 +3181,14 @@ impl StreamingWorld {
                 ACTIVATION_LISTENERS[usize::from(i)].complete
             ));
         }
-        let controller = if from_physics.contains(&LISTENER_HUMAN_ANIMATION_SYSTEM) {
+        let (controller, state_table) = if from_physics.contains(&LISTENER_HUMAN_ANIMATION_SYSTEM) {
             let model = o.model.ok_or_else(|| format!("human 0x{key:08X}: no ModelName"))?;
-            Some(Box::new(self.human_animation_controller(key, o.parent, model).map_err(|e| format!("human 0x{key:08X}: {e}"))?))
+            let table = self.templates.state_tables.get(&template).cloned().ok_or_else(|| {
+                format!("human 0x{key:08X}: template 0x{template:08X}'s HumanStateTable was not read (TemplateRecords::load reads them)")
+            })?;
+            (Some(Box::new(self.human_animation_controller(key, o.parent, model).map_err(|e| format!("human 0x{key:08X}: {e}"))?)), table)
         } else {
-            None
+            (None, None)
         };
         let bound = self.guids.borrow().entity_of(key).filter(|&e| world.contains(e));
         let entity = match bound {
@@ -3211,6 +3216,7 @@ impl StreamingWorld {
             ai_record: self.templates.ai_words.get(&template).copied(),
             listeners: from_physics,
             controller,
+            state_table,
         })
     }
 
@@ -4232,7 +4238,14 @@ impl StreamingWorld {
     /// the one bound to it, or a new one bound to it here (as [`Self::equipment_link_complete`]), which the
     /// visual joins and which keeps the row past the visual ([`take_records`]) until a deactivate drops it.
     /// WeaponProjectileBase's complete `0x00666220` goes on to build the weapon's RuntimeWeaponProjectile
-    /// (`0x006662B3..`): STAND-IN, not ported (listed in the support inventory).
+    /// (`0x006662B3..`, [`crate::combat::components::RuntimeWeaponProjectile::build`]) from its records (own, else its
+    /// catalog parent's), with `+0x4C` the key `0x00538E40(0x00DF9110, weapon, 0xC26AD8AB)` answers at `0x006662C7`: the
+    /// child of the weapon's RuntimePhysicalLink row whose sub-key is the magazine link's NAME (the port's two writers
+    /// key a row by its record's `+4`, [`mercs2_core::LinkRecord`]; the lookup's body is a SecuROM slot, INFERRED from
+    /// its arguments and the captured `+0x4C`). A template whose build reaches a branch the port does not run
+    /// ([`crate::combat::components::RuntimeWeaponProjectile::unported_branch`]) LOGs one line per template and gets no
+    /// row (the fire tick then does nothing for it, `0x0051A836`). The magazine object's writes (`0x00666466..`, the
+    /// `0x00DF9C88` record's `+0x10 |= 1`, `+0x19C = 1.0`) are not modelled: one line.
     fn weapon_listeners_complete(&mut self, key: u32, world: &mut mercs2_core::World) -> Result<(), String> {
         let listeners = self.weapon_listeners(key);
         if listeners.is_empty() {
@@ -4252,6 +4265,31 @@ impl StreamingWorld {
         let host = StreamOwners { links: links.as_deref(), players: players.as_deref() };
         for l in listeners {
             crate::combat::inventory::weapon_listener_complete(world, &host, e, key, l).map_err(|err| format!("0x{key:08X}: {err}"))?;
+            if let crate::combat::inventory::WeaponListener::ProjectileBase { .. } = l {
+                use crate::combat::components::RuntimeWeaponProjectile;
+                const MAGAZINE_LINK: u32 = 0xC26A_D8AB;
+                let t = &self.templates.weapons;
+                let template = if t.projectile_base.contains_key(&key) {
+                    key
+                } else {
+                    self.catalog.get(key).map(|o| o.parent).ok_or_else(|| format!("0x{key:08X}: 0x00666239 on a key the catalog does not hold"))?
+                };
+                if let Some(why) = RuntimeWeaponProjectile::unported_branch(t, template) {
+                    if self.unported_listeners.insert(template) {
+                        println!("[unported] weapon 0x{key:08X}: {why} (stream weapons); no RuntimeWeaponProjectile, the complete goes on");
+                    }
+                    continue;
+                }
+                let magazine = match links.as_deref() {
+                    Some(l) => l.attached_under(key).into_iter().zip(l.records_under(key)).find(|(_, r)| r.child == MAGAZINE_LINK).map_or(0, |(a, _)| a),
+                    None => return Err(format!("0x{key:08X}: 0x006662C7 needs the RuntimePhysicalLink relation, not attached to the streaming world")),
+                };
+                let rwp = RuntimeWeaponProjectile::build(t, template, magazine).map_err(|err| format!("0x{key:08X}: {err}"))?;
+                if magazine != 0 && self.unported_listeners.insert(0x0066_6466) {
+                    println!("[unported] weapon 0x{key:08X}: FUN_00666220 0x00666466..0x0066647C writes its magazine 0x{magazine:08X}'s object (0x00DF9C88 record: +0x10 |= 1, +0x19C = 1.0), not modelled (stream weapons)");
+                }
+                world.insert_one(e, rwp).map_err(|_| format!("0x{key:08X}: 0x006662B3: its entity {e:?} is not in the world"))?;
+            }
         }
         Ok(())
     }
@@ -4322,6 +4360,22 @@ impl StreamingWorld {
             .map(|r| r.template)
             .ok_or_else(|| format!("0x{key:08X}: FUN_005857E0 (WeaponUI 0x17BCA48) needs its SceneObject row's template (+0x14)"))?;
         Ok((self.templates.weapon_ui.get(&template).copied(), self.templates.homing_weapon.get(&template).copied()))
+    }
+
+    /// `FUN_005857E0` on `WeaponScatter` `0x17BC7C8` for the weapon `key`, as `GuiReticleUpdate`'s producer calls it
+    /// (`0x5EF6AA`): its own row, else its SceneObject template's (`+0x14`), as [`Self::weapon_hud_rows`] reads its rows.
+    pub(crate) fn weapon_scatter_row(&self, key: u32) -> Result<Option<crate::combat::WeaponScatter>, String> {
+        let object = self.catalog.get(key).ok_or_else(|| format!("0x{key:08X}: FUN_005857E0 (WeaponScatter 0x17BC7C8) on a key the catalog does not hold"))?;
+        if !object.runtime {
+            return Err(format!("0x{key:08X}: FUN_005857E0 reads a placed key's own WeaponScatter row first; the placement blocks' rows of that class are not read"));
+        }
+        let template = self
+            .guids
+            .borrow()
+            .scene(key)
+            .map(|r| r.template)
+            .ok_or_else(|| format!("0x{key:08X}: FUN_005857E0 (WeaponScatter 0x17BC7C8) needs its SceneObject row's template (+0x14)"))?;
+        Ok(self.templates.weapons.scatter.get(&template).copied())
     }
 
     /// The dock pick's cursor over `key`'s `EquipmentDock` rows (container `0x00DF7988`, `FUN_006499F0(.., 1, 1)`
