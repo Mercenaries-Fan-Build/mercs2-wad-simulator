@@ -67,6 +67,17 @@ the turning players' look-ahead and fill `0x504C10` and the ring point `0x5049B0
 systems comes through `DriverSource`; what it hands them comes back as `DriverEvent`s. Nothing calls
 `ambient_driver` yet.
 
+`spawn` is the placer's callee `FUN_0050AEC0` (gate P18, `tests/spawn_gate.rs`, the placer run with the spawn
+unhooked on the mid-mission capture's route lists): on the placer's request frame `AmbientSpawn` (written once
+per route candidate, carried from one lane to the next and between candidates), the lane frame `0x50A170` /
+`0x462350`, the transform `0x50A3D0`, the placement `0x50A7A0` (distance, rise, the view test by kind), the
+initial velocity `0x50A9F0` / `0x508CE0`, the anchors `0x501F20`, the eyes `0x505D20`, the box `0x50A4A0`, the
+unit choice `0x24858B0` (the region's people or vehicle list, the draw) and the group of people around the
+point (`[0x198D9C4]`, `0x40DF10` / `0x40DE80`). Its callees outside this port come through `SpawnSource` (the
+lane spacing `0x5518C0`, the view test `0x4B3C10`, the vehicle ahead `0x551C60`, the cell grid `0x4E0650`, the
+world box `0x4042B0`, the region `0x4D5FB0`, the draw `0x4E86E0`, the creator `0x50AC70`). Nothing calls
+`spawn` yet.
+
 `membership` is that call's consumer, the `RtPopMembership` container `0x17BFA68` (`PopMembership`, gate P16,
 `tests/membership_gate.rs`, run on the mid-mission capture): the make `0x504680`, the add `0x504760`, the
 leave `0x504720` (which `0x503020`'s modes 7 / 8 make inline for a member with a row: one removal), over the
