@@ -69,6 +69,7 @@ pub mod pda;
 pub mod possession;
 pub mod profile;
 pub mod roster;
+pub mod state_table;
 pub mod system;
 
 pub use boundary::{Boundary, BoundarySet, NetAuthority};
