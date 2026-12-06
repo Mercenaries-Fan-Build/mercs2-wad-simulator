@@ -987,9 +987,9 @@ pub fn load_clip_asset(w: &mut wad::Wad, name_hash: u32) -> Result<mercs2_anim::
 /// A model's skeleton (`[resource + 0x9C]`) as the instance init reads it: the parent index of each bone (`+4`, -1 for
 /// a root) and its reference pose (`+0x14`), one bone per HIER node of the skeleton-flag prefix
 /// ([`mercs2_formats::render_node::skeleton_bones`]), each record [`mercs2_anim::pose::skeleton_reference_local`] of
-/// the node's local matrix. A STAND-IN: the builder (the writer of resource `+0x9C`) is not read, and the rotations
-/// are not the exe's on every bone (1 to 3 ulps off on 908 of the 5012 live bones of the five captures, see
-/// [`mercs2_anim::pose::skeleton_reference_local`]); parents, counts, translations and scales match every live bone.
+/// the node's local matrix: the build of the HIER chunk handler `0x470F90` (`0x4716DF..0x47187A`). Gated by
+/// `mercs2_probe`'s `every_live_skeleton_is_the_ports_reference_pose`: parents, counts and every reference-pose word
+/// of the 5012 live bones of the five captures.
 pub fn model_skeleton_reference(container: &[u8]) -> Result<(Vec<i16>, Vec<mercs2_anim::graph::BonePose>), String> {
     let n = mercs2_formats::render_node::skeleton_bones(container)?.len();
     let hier = mercs2_formats::orchestrator::parse_hier(container);
@@ -4319,7 +4319,7 @@ impl StreamingWorld {
                 let pose = model_instance_init(parents, &reference).map_err(|e| format!("0x00690190 (model 0x{model:08X}): {e}"))?;
                 if self.machine_stand_ins.insert((model, "FUN_00695D10")) {
                     println!(
-                        "[stand-in] model 0x{model:08X} (first 0x{key:08X}): the instance's pose records hold the init 0x00690190's pose (the per-frame pose job FUN_00695D10 is not ported) from a reference pose derived from HIER (the skeleton builder is not read)"
+                        "[stand-in] model 0x{model:08X} (first 0x{key:08X}): the instance's pose records hold the init 0x00690190's pose (the per-frame pose job FUN_00695D10 is not ported)"
                     );
                 }
                 let i = guids.new_model_instance(mercs2_core::ModelInstance { model, pose, root_node: 0 });
