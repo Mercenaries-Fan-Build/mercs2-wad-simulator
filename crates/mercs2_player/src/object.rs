@@ -50,17 +50,45 @@ pub struct BoundaryState {
     pub in_warning_zone: bool,
 }
 
-/// The reticle hit block (`player+0x11C`/`+0x124`/`+0x12C`), read by `GetTargetUnderReticle`
-/// `FUN_005DD6B0`.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The reticle block PlayerReticleUpdate `FUN_006A2620` keeps (`player+0x118`..`+0x174`, `+0x4F0`); read by
+/// `GetTargetUnderReticle` `FUN_005DD6B0` (`+0x124`..`+0x12C`, then `+0x11C`).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReticleState {
+    /// `+0x118` — the reticle's height on the screen the aim ray is tilted by. The constructor `FUN_0069FE20` writes
+    /// `[0xBBC7EC]` = 0.25 (`0x006A0010`); its other writer, `FUN_006A1CD0` (`0x006A1D59` from a state's vtable `+0x40`,
+    /// `0x006A1D77` the same 0.25 when no state answers), walks the player's state list, which the port does not hold:
+    /// the port keeps the constructor's value (both captures hold 0.25).
+    pub offset_y: f32,
     /// `+0x11C` — GUID of the object under the reticle, `0` for none. Confidence **H**.
     pub target: u64,
-    /// `+0x124` — first word of the hit payload, pushed to Lua as the 2nd return. Confidence **M**
-    /// (position is read; meaning is positional).
-    pub payload: f32,
-    /// `+0x12C` — third word (`0x005DD771 mov ecx,[eax+0x12c]`). Confidence **M**.
-    pub payload2: f32,
+    /// `+0x124`..`+0x12C` — the aim point: the reticle ray's hit point, or its end point on a miss, a frame late
+    /// (`0x006A26DA`, `0x006A2796`); the on-foot mapper hands it to the held weapon (`0x0069D968`).
+    pub aim: [f32; 3],
+    /// `+0x130`..`+0x138` — the reticle ray's origin, the camera's position (`0x006A299F`).
+    pub origin: [f32; 3],
+    /// `+0x13C`..`+0x144` — the reticle ray's direction, unit (`0x006A2A01`).
+    pub direction: [f32; 3],
+    /// `+0x174` — the reticle ray's job handle, 0 for none (`0x006A2AD2`).
+    pub ray: u32,
+    /// `+0x4F0` — the scale the aim ray's tilt angle takes. The constructor writes `[0xBEB48C]` (`0x3FE3D70A`, 1.78,
+    /// `0x006A01CA`) and then, for a joined local player with a view table, the viewport's aspect (`0x006A024B`); it
+    /// sets `+0x30` = -1 just before (`0x0069FFE0`), so that branch never runs there (both captures hold `0x3FE3D70A`).
+    pub scale: f32,
+}
+
+impl Default for ReticleState {
+    /// The constructor's values (`FUN_0069FE20`).
+    fn default() -> Self {
+        ReticleState {
+            offset_y: f32::from_bits(0x3E80_0000),
+            target: 0,
+            aim: [0.0; 3],
+            origin: [0.0; 3],
+            direction: [0.0; 3],
+            ray: 0,
+            scale: f32::from_bits(0x3FE3_D70A),
+        }
+    }
 }
 
 /// The PDA-map-mode sub-object at `player+0x1A8`. Its own fields (`+0x30/34/38/3C/40/44/48/49`) live on
