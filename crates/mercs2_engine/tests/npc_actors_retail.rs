@@ -1355,10 +1355,10 @@ fn the_wired_soldier_inputs_are_gate_a9s_hero_rows() {
     assert_ne!(s.physics.map(f32::to_bits).to_vec(), words("phys"), "OC Soldier's _HumanPhysics words are not the hero's");
 }
 
-/// The controller pass's reads of a streaming world for [`aim_bit_through_the_per_frame_pass`] (as `mercs2_game`'s world does):
-/// no item is held, so the WeaponThrown read is never asked.
+/// The controller pass's reads of a streaming world for [`aim_bit_through_the_per_frame_pass`] (as `mercs2_game`'s world does).
 struct PassReads<'a> {
     sw: &'a mut mercs2_engine::game_world::StreamingWorld,
+    guids: &'a std::cell::RefCell<mercs2_core::GuidMap>,
 }
 
 impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
@@ -1369,7 +1369,8 @@ impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
         self.sw.human_speeds(guid)
     }
     fn thrown(&self, _: &mercs2_core::World, item: mercs2_core::Entity) -> Result<bool, String> {
-        Err(format!("the hero of this test holds no item; the pass asked about {item:?}"))
+        let key = self.guids.borrow().key_of(item).ok_or_else(|| format!("0x6899AA: the primary item {item:?} has no key"))?;
+        Ok(self.sw.has_weapon_thrown(key))
     }
     fn soldier(&mut self, ecs: &mercs2_core::World, at: mercs2_engine::spawn::SoldierAt, rng: &mut mercs2_core::random::Lcg, rt: &mut u16) -> Result<mercs2_engine::anim::soldier::PooledNode, String> {
         self.sw.soldier_node(ecs, at, true, rng, rt)
@@ -1380,12 +1381,14 @@ impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
 }
 
 /// The aim bit through the real per-frame path: the hero a save load spawns (`mattias`, on foot, a player) gets its soldier
-/// node at idx42 from the streaming world's Init, then [`mercs2_engine::spawn::update_human_controllers`] runs every frame
-/// (dt 1/30): the controller Update `0x689980`, which runs the node's Update `0x73CC40`. With RTHuman `+0x3C` stance bits 2
-/// (the player controller's aim, `0x426D90` case 3) the aim track `+0x11A8` fades in at 5/s and the bit `0x20` is set by
-/// `0x74054E` in the frame after its weight reaches exactly 1.0 (gate A12's `aim2` case: the seventh frame); with the stance
-/// dropped to 0 `0x740560` clears it in that frame. Dropping stance 2 to 1 keeps it (gate A12's `aim2_to_1`: `0x740130` sets
-/// it again before the track's fade-out runs). Negative control: stance 1 alone never sets it.
+/// node at idx42 from the streaming world's Init (bare: no RuntimeInventory yet), then [`mercs2_engine::spawn::update_human_controllers`]
+/// runs every frame (dt 1/30): the controller Update `0x689980`, which runs the node's Update `0x73CC40`. The hero then takes
+/// its startup Carbine (`0x80007212`) as its primary item: the next Update rebuilds the node Upright (trigger 1, `0x6899DE`;
+/// Init with the rifle's class) and releases the bare one; the new top track fades in over 0.2 s, and `0x689B0C` clears the
+/// bit while it is under 1.0. With RTHuman `+0x3C` stance bits 2 (the player controller's aim, `0x426D90` kind 3) the aim
+/// track `+0x11A8` fades in at 5/s and the bit `0x20` is set by `0x74054E` in the frame after its weight reaches exactly 1.0
+/// (gate A12's `aim2` case: the seventh frame); with the stance dropped to 0 `0x740560` clears it in that frame. Dropping
+/// stance 2 to 1 keeps it and 1 to 0 leaves it (gate A12's `aim2_to_1_to_0`). Negative control: stance 1 alone never sets it.
 #[test]
 fn aim_bit_through_the_per_frame_pass() {
     use std::{cell::RefCell, rc::Rc};
@@ -1410,23 +1413,42 @@ fn aim_bit_through_the_per_frame_pass() {
     assert!(holds_a_soldier_node(&ecs, e), "idx42 built the hero's LandMovement node");
     assert!(ecs.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(e).is_ok(), "the hero's physics actor (0x17BF888)");
 
+    let pass = |sw: &mut mercs2_engine::game_world::StreamingWorld, rng: &mut mercs2_core::random::Lcg, s: u16| {
+        {
+            let w = ecs.borrow();
+            let mut rt = w.get::<&mut mercs2_core::RtHuman>(e).expect("idx42's RTHuman record");
+            rt.flags_3c = (rt.flags_3c & 0xFFFC) | s;
+        }
+        let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), 1.0 / 30.0, rng, &mut PassReads { sw, guids: &guids }).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(passes.len(), 1);
+        passes.into_iter().next().unwrap()
+    };
     let run = |sw: &mut mercs2_engine::game_world::StreamingWorld, rng: &mut mercs2_core::random::Lcg, stances: &[u16]| -> Vec<bool> {
         let mut bits = Vec::new();
         for &s in stances {
-            {
-                let w = ecs.borrow();
-                let mut rt = w.get::<&mut mercs2_core::RtHuman>(e).expect("idx42's RTHuman record");
-                rt.flags_3c = (rt.flags_3c & 0xFFFC) | s;
-            }
-            let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), 1.0 / 30.0, rng, &mut PassReads { sw }).unwrap_or_else(|e| panic!("{e}"));
-            assert_eq!(passes.len(), 1);
-            assert!(passes[0].dispatched.is_empty() && passes[0].released_wrappers.is_empty(), "no rebuild: {:?}", passes[0]);
+            let p = pass(sw, rng, s);
+            assert!(p.dispatched.is_empty() && p.released_wrappers.is_empty(), "no rebuild: {p:?}");
             bits.push(ecs.borrow().get::<&mercs2_core::RtHuman>(e).unwrap().flags_3c & 0x20 != 0);
         }
         bits
     };
     let mut rng = mercs2_core::random::Lcg::game();
-    // the controller's own track fades in over 0.2 s after idx42 (0x689B0C clears the bit while it is under 1.0)
+    let settle = run(&mut sw, &mut rng, &[0; 10]);
+    assert!(settle.iter().all(|&b| !b), "not aiming: {settle:?}");
+    // the startup Carbine becomes the primary item: the next Update rebuilds the node with the rifle's class
+    let carbine = sw.spawn_unit(0x8000_7212, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let item = guids.borrow().entity_of(carbine).expect("the Carbine's entity");
+    ecs.borrow().get::<&mut mercs2_engine::combat::components::RuntimeInventory>(e).expect("EquipmentLink's record").equipped_primary = Some(item);
+    let p = pass(&mut sw, &mut rng, 0);
+    assert_eq!(p.dispatched, [mercs2_engine::spawn::DEFAULT_STANCE], "the primary item's arrival rebuilds Upright (0x6899DE)");
+    assert_eq!(p.released_wrappers.len(), 1, "the bare node goes back to the pool in the same Update");
+    {
+        let w = ecs.borrow();
+        let c = w.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap();
+        let Some(mercs2_engine::spawn::StanceNode::Soldier(n)) = &c.node else { panic!("the rebuilt soldier node") };
+        assert_eq!(n.node.hand_fixup.b_e0, 0x24, "Init took the rifle's class (Hand Fixup byte 0x24)");
+    }
+    // the new top track fades in over 0.2 s: aiming during it, 0x689B0C clears the bit each frame the track is under 1.0
     let settle = run(&mut sw, &mut rng, &[0; 10]);
     assert!(settle.iter().all(|&b| !b), "not aiming: {settle:?}");
     let aim = run(&mut sw, &mut rng, &[2; 9]);
