@@ -1045,4 +1045,86 @@ mod retail_tests {
         }
         assert_eq!(repeated.into_iter().collect::<Vec<_>>(), [0x89D8_DE72], "the models whose skeleton repeats a hash");
     }
+
+    /// The activation listener array the complete `0x4F7C50` walks in index order (`0x4F8103..0x4F815D`: `[0xED3D20 + 4i]`
+    /// for `i < [0x1175D44]`, each record `{+0 vtable, +4 name hash, +8 signature bit}`, its complete the vtable's `+0x18`),
+    /// in every capture, row for row against the port's [`mercs2_engine::game_world::ACTIVATION_LISTENERS`]: the count, and
+    /// each row's vtable, name hash, signature bit and complete slot. The human listeners the port runs are among them at
+    /// the exe's indices (`_HumanPhysics` 16, `Ai` 21, `HumanAnimationSystem` 42, `EquipmentLink` 81, their names hashed by
+    /// `pandemic_hash_m2`). Negative control: the port's order before the listener-ordered complete (EquipmentLink's
+    /// complete before `_HumanPhysics`', `Ai`'s and `HumanAnimationSystem`'s) is not the array's order.
+    #[test]
+    fn the_activation_listener_array_is_the_ports_table() {
+        use mercs2_engine::game_world::{ActivationListener, ACTIVATION_LISTENERS};
+        use mercs2_formats::hash::pandemic_hash_m2;
+        let start = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
+        for name in CAPTURES {
+            let cap = Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
+            let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
+            let count = mem.u32(0x0117_5D44).unwrap();
+            let rows: Vec<ActivationListener> = (0..count)
+                .map(|i| {
+                    let rec = mem.u32(0x00ED_3D20 + 4 * i).unwrap();
+                    let vtable = mem.u32(rec).unwrap();
+                    ActivationListener { vtable, name: mem.u32(rec + 4).unwrap(), bit: mem.u32(rec + 8).unwrap(), complete: mem.u32(vtable + 0x18).unwrap() }
+                })
+                .collect();
+            if rows != ACTIVATION_LISTENERS {
+                for r in &rows {
+                    eprintln!(
+                        "    ActivationListener {{ vtable: 0x{:04X}_{:04X}, name: 0x{:04X}_{:04X}, bit: {}, complete: 0x{:04X}_{:04X} }},",
+                        r.vtable >> 16,
+                        r.vtable & 0xFFFF,
+                        r.name >> 16,
+                        r.name & 0xFFFF,
+                        r.bit,
+                        r.complete >> 16,
+                        r.complete & 0xFFFF
+                    );
+                }
+            }
+            assert_eq!(rows, ACTIVATION_LISTENERS, "{name}: the listener array ({count} rows)");
+        }
+        let index = |class: &str| ACTIVATION_LISTENERS.iter().position(|l| l.name == pandemic_hash_m2(class)).unwrap_or_else(|| panic!("no listener {class}"));
+        let human = ["_HumanPhysics", "Ai", "HumanAnimationSystem", "EquipmentLink"].map(index);
+        assert_eq!(human, [16, 21, 42, 81], "the human listeners' indices");
+        let old_port_order = ["EquipmentLink", "_HumanPhysics", "Ai", "HumanAnimationSystem"].map(index);
+        assert!(!old_port_order.is_sorted(), "negative control: the old port order is not the array's");
+    }
+
+    /// What the soldier node's Init reads of the hero's `RuntimeInventory` (`0x73BBC6..0x73BBED`: `+0`, then that item's
+    /// Equipment `+4`), in the captures: the on-foot heroes (clean-load `0x40005398`, Mattias `0x4005F65F`; the heroes of
+    /// `handoff/parity/ws-anim3/hero_node_probe.txt`) hold `+0` = 0 with their primary in `+0xC` (the last-equipped
+    /// primary) and the flags byte `+0x2C` locked (bit 3, every loadout mutator's gate); Init then keeps the default class
+    /// `0xD20EC345` (`0x73BBDD`), as it does for no record (`0x73BBD7`), which a hero's HumanAnimationSystem complete
+    /// finds (the EquipmentLink complete comes after it). The in-vehicle heroes (mid-mission `0x40005398`, new game
+    /// `0x40004E98`) hold their primary at `+0`, unlocked.
+    #[test]
+    fn the_on_foot_heroes_hold_no_equipped_primary() {
+        let start = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
+        for (name, hero, on_foot) in [
+            (CAPTURES[2], 0x4000_5398u32, true),
+            (CAPTURES[3], 0x4005_F65F, true),
+            (CAPTURES[1], 0x4000_5398, false),
+            (CAPTURES[4], 0x4000_4E98, false),
+        ] {
+            let cap = Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
+            let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
+            let c = mem.container_named("RuntimeInventory").unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(c.stride, 0x30, "{name}: the record size");
+            let rec = mem.records(&c).unwrap_or_else(|e| panic!("{name}: {e}")).into_iter().find(|r| r.key == hero).unwrap_or_else(|| panic!("{name}: hero 0x{hero:08X} has no record"));
+            let [primary, last_primary, flags] = [0, 0xC, 0x2C].map(|o| mem.u32(rec.va + o).unwrap());
+            eprintln!("{name}: hero 0x{hero:08X} RuntimeInventory 0x{:08X}: +0 0x{primary:08X} +0xC 0x{last_primary:08X} +0x2C 0x{flags:08X}", rec.va);
+            if on_foot {
+                assert_eq!(primary, 0, "{name}: an on-foot hero's +0");
+                assert_ne!(last_primary, 0, "{name}: its primary is the last-equipped one");
+                assert_eq!(flags & 8, 8, "{name}: locked");
+            } else {
+                assert_ne!(primary, 0, "{name}: an in-vehicle hero's +0 (the negative control)");
+                assert_eq!(flags & 8, 0, "{name}: unlocked");
+            }
+        }
+    }
 }
