@@ -2806,7 +2806,9 @@ pub struct StreamingWorld {
     road_table: crate::population::RoadTable,
     /// The active roads `0xDCF030` / `0x175B8A8` the Road activation adds to and its deactivate takes from.
     active_roads: crate::population::ActiveRoads,
-    /// `Net.IsClient` (`[0xDFBD77]`), as the script host's `Net` state answers it ([`Self::set_net_client`]).
+    /// `Net.IsClient` (`[0xDFBD77]`), which the Road deactivate reads. **Stand-in** (inventory row 24): it holds the
+    /// script host's default `Net` state's answer (not a client) until a caller feeds it through
+    /// [`Self::set_net_client`]; nothing does yet, so a `Net.Start` as a client does not reach it.
     net_client: bool,
 }
 
