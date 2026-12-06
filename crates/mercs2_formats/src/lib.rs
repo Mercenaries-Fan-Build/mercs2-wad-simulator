@@ -134,6 +134,7 @@ pub mod crc32;
 pub mod dlc_input;
 pub mod dlc_mount;
 pub mod dlc_stfs;
+pub mod entrance_link;
 pub mod exe_image;
 pub mod donor;
 pub mod facefx;
