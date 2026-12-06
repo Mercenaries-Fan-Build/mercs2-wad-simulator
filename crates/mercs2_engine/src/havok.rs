@@ -2021,18 +2021,46 @@ pub trait CarForwardCast {
     fn cast(&mut self, query: &CarForwardCastQuery) -> Result<Option<CarForwardHit>, String>;
 }
 
-/// The game's [`CarForwardCast`] today: the world shape cast (`0x414CD0` → `0x415390` → `0x4150E0` →
-/// `hkpWorldLinearCaster::linearCast` `0x416810` → castAabb → the agents' linearCast through `0x8BF1B0` →
-/// the collector `0x412EC0` and the record `0x414610`) is not ported (the worldcast stream's shape-cast
-/// seam), so a cast is an error naming it.
-pub struct UnportedForwardCast;
+/// The game's [`CarForwardCast`]: the world shape cast [`WorldShapeCasts`] (`0x414CD0` → `0x415390` → `0x4150E0` →
+/// `hkpWorldLinearCaster::linearCast` `0x416810` → the agents' linearCast through `0x8BF1B0` → the collector
+/// `0x412EC0` and the record `0x414610`) over `world` and the game's `links`, with the arguments `0x44CE10` passes
+/// (`0x44D02C`–`0x44D133`): the sphere of the query's radius from its start, the quaternion (0, 0, 0, 1), to its end,
+/// the query's filter info, no ignore keys and the any-hit byte 0 (the closest hit). A hit's record names the
+/// struck rigid body (`ShapeCastHit::body`, the record's `+0x20`), whose properties `0x2003` / `0x2007` are read
+/// as `0x407BC0` answers them (the first entry of the key, else 0; the low dword as an f32), and the owner of its
+/// `0x2001` link (`+0x18`): owner guid 0 is [`CarForwardHitLink::Ownerless`]. A hit root without its link is
+/// already the seam's error (`0x412F1C`, retail-defect catalog #80), so [`CarForwardHitLink::None`] never comes
+/// from here. A struck phantom is an error: `0x407BC0` would read the phantom's properties, which the port's
+/// phantoms do not hold.
+pub struct WorldForwardCast<'a> {
+    pub world: &'a HavokWorld,
+    pub links: &'a Links,
+}
 
-impl CarForwardCast for UnportedForwardCast {
+impl CarForwardCast for WorldForwardCast<'_> {
     fn cast(&mut self, query: &CarForwardCastQuery) -> Result<Option<CarForwardHit>, String> {
-        Err(format!(
-            "the car's forward cast 0x44CE10 casts a sphere of radius {} from {:?} to {:?} (filter 0x{:X}) through the game shape cast 0x414CD0 (hkpWorldLinearCaster 0x416810): not ported",
-            query.radius, query.start, query.end, query.filter
-        ))
+        let cast = WorldShapeCast {
+            shape: CastShape::Sphere { radius: query.radius },
+            position: Vec3::from(query.start),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            end: Vec3::from(query.end),
+            layer_mask: query.filter,
+            ignore: &[],
+            any_hit: false,
+        };
+        let Some(hit) = (WorldShapeCasts { world: self.world, links: self.links }).shape_cast(&cast)? else {
+            return Ok(None);
+        };
+        let body = hit.body.ok_or_else(|| {
+            format!("the car's forward cast 0x44CE10 hit a phantom of owner 0x{:08X}: 0x407BC0 reads its properties 0x2003 / 0x2007, which the port's phantoms do not hold", hit.owner_guid)
+        })?;
+        let b = &self.world.entities.bodies[body];
+        let property = |key: u32| f32::from_bits(b.property(key) as u32);
+        Ok(Some(CarForwardHit {
+            property_2003: property(PROPERTY_CRASH_ENERGY),
+            property_2007: property(PROPERTY_CRASH_MASS),
+            link: if hit.owner_guid == 0 { CarForwardHitLink::Ownerless } else { CarForwardHitLink::Owner(hit.owner_guid) },
+        }))
     }
 }
 
@@ -3126,13 +3154,14 @@ impl CarActor {
     ///    names (`0x44DA93`–`0x44DAA4`). Without one nothing is cast and nothing changes.
     /// 3. After a cast (`0x44DAB1`): the index + 1, 0 once it equals the wheel count, and −1 when any
     ///    wheel's [`CarActorWheel::hit_guid`] is 0 (`0x44DAE2`, `0x44DB2D`).
-    /// 4. With the owner's `+0x40` set, the forward cast `0x44CE10(actor, dt)` (`0x44DB50`,
-    ///    [`CarActor::forward_cast`]) through `forward`.
+    /// 4. With the owner's `+0x40` set, the forward cast `0x44CE10(actor, dt)` (`0x44DB50`): every return of
+    ///    the schedule after a cast or without one reaches it, and it is the schedule's last call, so the caller
+    ///    runs it after this answers `Ok` ([`CarActor::after_casts`]), once the phantom's world is free to read.
     ///
     /// An index the round robin reaches past the wheels (a car without wheels: step 1 leaves the index 0,
     /// and the next cast reads the actor's first wheel slot, which the ctor never filled) is a retail read
     /// of an unwritten pointer (`0x44DA9C`): an error (retail-defect catalog #57).
-    pub fn wheel_casts<H: Copy + std::fmt::Debug>(&mut self, body: &mercs2_physics::hkp::RigidBody, owner_flag_40: bool, rays: &mut CarRays<H>, forward: &mut dyn CarForwardCast, dt: f32, first: bool) -> Result<(), String> {
+    pub fn wheel_casts<H: Copy + std::fmt::Debug>(&mut self, body: &mercs2_physics::hkp::RigidBody, owner_flag_40: bool, rays: &mut CarRays<H>, dt: f32, first: bool) -> Result<(), String> {
         use mercs2_physics::hkp::sse::{add, mul};
         let n = self.wheels.len();
         if owner_flag_40 || self.cast_index == -1 {
@@ -3148,7 +3177,7 @@ impl CarActor {
                 cast = self.wheels[1..].iter().any(|w| cos > add(add(mul(w.normal[2], w0[2]), mul(w.normal[1], w0[1])), mul(w.normal[0], w0[0])));
             }
             if !cast {
-                return Self::after_casts(body, owner_flag_40, rays, forward, dt);
+                return Ok(());
             }
             let k = usize::try_from(self.cast_index).ok().filter(|&k| k < n).ok_or_else(|| {
                 format!("the wheel cast schedule 0x44D9B0 casts wheel {} of {n}: the actor's wheel slot at 0x44DA9C was never written (retail-defect catalog #57)", self.cast_index)
@@ -3162,17 +3191,17 @@ impl CarActor {
         if self.wheels.iter().any(|w| w.hit_guid == 0) {
             self.cast_index = -1;
         }
-        Self::after_casts(body, owner_flag_40, rays, forward, dt)
+        Ok(())
     }
 
-    /// `0x44D9B0`'s tail (`0x44DB37`–`0x44DB50`): with the owner's `+0x40` set, the forward cast `0x44CE10(actor,
-    /// dt)` ([`CarActor::forward_cast`]) on the body and the main link's shape (the actor's body `+0x260` is link 0's,
-    /// the main link's: [`HavokGame::insert_car`]).
-    fn after_casts<H>(body: &mercs2_physics::hkp::RigidBody, owner_flag_40: bool, rays: &CarRays<H>, forward: &mut dyn CarForwardCast, dt: f32) -> Result<(), String> {
+    /// `0x44D9B0`'s tail (`0x44DB37`–`0x44DB50`), after [`Self::wheel_casts`]: with the owner's `+0x40` set, the
+    /// forward cast `0x44CE10(actor, dt)` ([`CarActor::forward_cast`]) on the body and the main link's shape (the
+    /// actor's body `+0x260` is link 0's, the main link's: [`HavokGame::insert_car`]).
+    fn after_casts(body: &mercs2_physics::hkp::RigidBody, owner_flag_40: bool, main_link: Option<CarMainLink>, forward: &mut dyn CarForwardCast, dt: f32) -> Result<(), String> {
         if !owner_flag_40 {
             return Ok(());
         }
-        let link = rays.main_link.ok_or("the forward cast 0x44CE10 reads the actor's body shape: the port's main link is missing")?;
+        let link = main_link.ok_or("the forward cast 0x44CE10 reads the actor's body shape: the port's main link is missing")?;
         Self::forward_cast(body, link.shape, dt, forward).map(|_| ())
     }
 
@@ -5054,12 +5083,12 @@ impl WorldBoxQuery for WorldBoxes<'_> {
 /// The game's world shape cast over the runtime's Havok world and its game side, as the consumers ask it through
 /// [`WorldShapeCastQuery`] (`0x414CD0` as `0x44CE10` calls it; `mercs2_physics::hkp::shape_cast` through
 /// [`HavokWorld::shape_cast`], gated by its G10b): the sphere cast with the game cast collector `0x416E70`, each
-/// struck object's `0x2001` link and owner from [`HavokGame::links`] (a handle without a link is the error
-/// `0x412F1C`; no port object holds property `0x2005`, which the captures' census shows on none), and the
+/// struck object's `0x2001` link and owner from the game's links ([`HavokGame::links`]; a handle without a link is
+/// the error `0x412F1C`; no port object holds property `0x2005`, which the captures' census shows on none), and the
 /// captured agent config. The box (`0x414E80`) and capsule (`0x6373E0`) casts are not ported.
 pub struct WorldShapeCasts<'a> {
     pub world: &'a HavokWorld,
-    pub game: &'a HavokGame,
+    pub links: &'a Links,
 }
 
 impl WorldShapeCastQuery for WorldShapeCasts<'_> {
@@ -5071,10 +5100,10 @@ impl WorldShapeCastQuery for WorldShapeCasts<'_> {
         };
         let sphere = Convex::Sphere(SphereShape { radius });
         let cast = HkpShapeCast { shape: &sphere, position: c.position.to_array(), rotation: c.rotation, end: c.end.to_array(), layer_mask: c.layer_mask };
-        let owner = |h: BroadphaseHandle| self.game.links.get_handle(h).map_or(CastOwner::NoLink, |l| CastOwner::Link(Some(l.owner.guid)));
+        let owner = |h: BroadphaseHandle| self.links.get_handle(h).map_or(CastOwner::NoLink, |l| CastOwner::Link(Some(l.owner.guid)));
         let mut collector = GameCastCollector::new(c.ignore, c.any_hit, &owner, false);
         let Some(hit) = self.world.shape_cast(&cast, &AgentConfig::opening_level(), &mut collector)? else { return Ok(None) };
-        let link = self.game.links.get_handle(hit.root).ok_or_else(|| format!("0x414663: the hit's root {:?} has no game link", hit.root))?;
+        let link = self.links.get_handle(hit.root).ok_or_else(|| format!("0x414663: the hit's root {:?} has no game link", hit.root))?;
         Ok(Some(ShapeCastHit {
             normal: Vec3::from(hit.normal),
             point: Vec3::from(hit.point),
@@ -6113,7 +6142,8 @@ impl HavokGame {
 
     /// The car actor's slot 9, the wheel casts `0x44D9B0` ([`CarActor::wheel_casts`]), of car `guid` as the
     /// substep walker calls it: on link 0's body as the world holds it, its owner's `+0x40`, the game's world
-    /// and links ([`CarRayHavok`]) with the main link (`0x42C040`: link 0's body's shape and transform).
+    /// and links ([`CarRayHavok`]) with the main link (`0x42C040`: link 0's body's shape and transform); then its
+    /// tail, the forward cast through the game's world shape cast ([`WorldForwardCast`]).
     fn car_wheel_casts(&mut self, world: &mut HavokWorld, guid: u32, dt: f32, first: bool) -> Result<(), String> {
         let HavokGame { cars, links, .. } = self;
         let car = cars.get_mut(&guid).unwrap_or_else(|| panic!("the walker reaches car 0x{guid:08X}'s actor, which is not in the world"));
@@ -6126,9 +6156,8 @@ impl HavokGame {
         let shape = world.narrowphase.body(b0).shape.clone();
         let main_link = Some(CarMainLink { shape: &shape, transform: body_transform(&body) });
         let flag_40 = links.owner_flag_40(guid).ok_or_else(|| format!("car 0x{guid:08X} has no owner record in the links"))?;
-        actor
-            .wheel_casts(&body, flag_40, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world, links } }, &mut UnportedForwardCast, dt, first)
-            .map_err(|e| format!("car 0x{guid:08X}: {e}"))
+        actor.wheel_casts(&body, flag_40, &mut CarRays { owner: &mut car.owner, main_link, world: &mut CarRayHavok { world: &mut *world, links: &mut *links } }, dt, first).map_err(|e| format!("car 0x{guid:08X}: {e}"))?;
+        CarActor::after_casts(&body, flag_40, main_link, &mut WorldForwardCast { world, links }, dt).map_err(|e| format!("car 0x{guid:08X}: {e}"))
     }
 
     /// The substep walker `0x416AD0(dt, first)` (from the substep `0x413F90` at `0x41405E`, before the world's
@@ -9818,19 +9847,10 @@ mod retail {
             .collect()
     }
 
-    /// The forward cast's game shape cast as the wheel-cast gates stand in for it: the exe runs stop at the
-    /// forward cast's call `0x44DB50`, so whatever the forward cast does after is not these gates' (its own gate is
-    /// `the_mid_mission_cars_forward_cast_is_the_exes`); a miss changes nothing, as the forward cast writes nothing.
-    struct ForwardMisses;
-
-    impl CarForwardCast for ForwardMisses {
-        fn cast(&mut self, _: &CarForwardCastQuery) -> Result<Option<CarForwardHit>, String> {
-            Ok(None)
-        }
-    }
-
     /// The row's stop as the rows table words it (0 none, 1 `0x44CE10`, 2 the crush `0x412710`): a run that
-    /// returns with the owner's `+0x40` set has called the forward cast `0x44CE10` at the schedule's tail.
+    /// returns with the owner's `+0x40` set reaches the forward cast `0x44CE10` at the schedule's tail, where the
+    /// exe runs stop ([`CarActor::after_casts`] is not run here; the forward cast's own gate is
+    /// `the_mid_mission_cars_forward_cast_is_the_exes`).
     fn cast_stop(r: &Result<(), String>, flag40: bool) -> String {
         match r {
             Ok(()) if flag40 => "1".to_string(),
@@ -9845,7 +9865,7 @@ mod retail {
     fn cast_run(s: &mut CastState, links: &CastLinks, casts: std::collections::VecDeque<(Vec<u32>, Vec<CastAdd>)>, dt: f32, first: bool) -> (String, String, String, Vec<String>) {
         let mut rw = CastReplayWorld { world: &mut s.world, listener: mercs2_physics::hkp::NoListener, replay: std::cell::RefCell::new(CastReplay { casts, differ: Vec::new() }), links };
         let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
-        let r = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut rw }, &mut ForwardMisses, dt, first);
+        let r = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut rw }, dt, first);
         let mut replay = rw.replay.into_inner();
         let stop = cast_stop(&r, s.flag40);
         if !replay.casts.is_empty() {
@@ -10166,7 +10186,7 @@ mod retail {
         let mut owner = CarRayOwner { phantom: Some(p), ..s.owner };
         let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
         let mut rec = RecordedCasts { havok: CarRayHavok { world: &mut cw.world, links: &mut cw.game.links }, roots: &cw.roots, casts: std::cell::RefCell::new(Vec::new()), links };
-        let result = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut owner, main_link, world: &mut rec }, &mut ForwardMisses, f32::from_bits(hex(&r["dt"])), first);
+        let result = s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut owner, main_link, world: &mut rec }, f32::from_bits(hex(&r["dt"])), first);
         let casts = rec.casts.into_inner();
         if raw {
             cw.world.store_aabb_phantom_box(p, &held);
@@ -10976,7 +10996,7 @@ mod retail {
         let run = |s: &mut CastState| {
             let main_link = Some(CarMainLink { shape: &s.root, transform: body_transform(&s.body) });
             let mut links = Links::default();
-            s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut NoRoots(CarRayHavok { world: &mut s.world, links: &mut links }) }, &mut ForwardMisses, dt, false)
+            s.actor.wheel_casts(&s.body, s.flag40, &mut CarRays { owner: &mut s.owner, main_link, world: &mut NoRoots(CarRayHavok { world: &mut s.world, links: &mut links }) }, dt, false)
         };
         let all = |s: &mut CastState| s.actor.cast_index = -1;
 
@@ -11019,7 +11039,7 @@ mod retail {
         owner.phantom_on(&mut world, main_link, &mut NoListener).unwrap_or_else(|e| panic!("{e}"));
         let mut links = Links::default();
         let mut cast = |actor: &mut CarActor, first: bool| {
-            actor.wheel_casts(body, false, &mut CarRays { owner: &mut owner, main_link, world: &mut NoRoots(CarRayHavok { world: &mut world, links: &mut links }) }, &mut ForwardMisses, dt, first)
+            actor.wheel_casts(body, false, &mut CarRays { owner: &mut owner, main_link, world: &mut NoRoots(CarRayHavok { world: &mut world, links: &mut links }) }, dt, first)
         };
         cast(&mut actor, false).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(actor.cast_index, 0, "the index after casting no wheel");
@@ -13727,11 +13747,12 @@ mod retail {
     /// is not ported, so the car takes the AI drive. Then a fresh car, idle two seconds, gets `+0x40` from the slot
     /// `0x433430` itself ([`HavokGame::link_event`], the event the seat complete `0x53A703` would post) before any
     /// throttle, and the player's drive takes it, logged every ten frames and every frame above 8 m/s across the up
-    /// axis, until the forward cast `0x44CE10` (10 m/s) reaches the unported shape-cast core: the frame stops with the
-    /// error naming `0x414CD0` in the frame after the first frame to end at 10 m/s or more (the one before it below),
-    /// on its wheels.
-    /// Controls: a frame without [`crate::runtime::GameRuntime::car_frame`] stops at the owner update's seats; with
-    /// the camera following nothing the owner update takes the AI's arm (`+0x15C` set).
+    /// axis, past 10 m/s, where the forward cast `0x44CE10` casts through the game's world shape cast
+    /// ([`WorldForwardCast`]): a second above 10 m/s on its wheels, and the cast on open ground answers a miss.
+    /// Controls: a crashable fixed block put on the car's path is struck by the forward cast, which stops the frame
+    /// at the owner's unported `+0xB0` (`0x433770`) naming the block's owner; a frame without
+    /// [`crate::runtime::GameRuntime::car_frame`] stops at the owner update's seats; with the camera following nothing
+    /// the owner update takes the AI's arm (`+0x15C` set).
     #[test]
     fn a_spawned_car_drives_through_the_runtime_frame() {
         const GUID: u32 = 0x4004_9FBC;
@@ -13809,21 +13830,20 @@ mod retail {
             let v = m.linear_velocity();
             (v - u * v.dot(u)).length()
         };
-        let mut last = (0.0f32, false, 0.0f32, 0usize);
-        let mut before = 0.0f32;
-        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            for k in 0..1200 {
+        // The player's throttle for `frames` frames through the ring; each frame's speed across the up axis, whether
+        // all wheels are down and the up column's y, logged every ten frames and every frame above 8 m/s.
+        let drive = |rt: &mut crate::runtime::GameRuntime, ecs: &mut World, player: &mut mercs2_player::PlayerWorld, frames: usize, label: &str| {
+            let mut rows = Vec::with_capacity(frames);
+            for k in 0..frames {
                 rt.gameplay.post_controls(mercs2_vehicle::components::VehicleClass::Car, &[mercs2_vehicle::CommandRecord::new(GUID, CAR_COMMAND_THROTTLE, 1.0)]).unwrap_or_else(|e| panic!("{e}"));
-                sit(&mut rt);
-                runtime_frame(&mut rt, &mut ecs, &mut player);
-                let s = across(&rt);
+                sit(rt);
+                runtime_frame(rt, ecs, player);
+                let s = across(rt);
                 let a = rt.havok_game.car(GUID).expect("the car").actor.as_ref().expect("the actor");
                 let (down, up_y) = (car_contacts(&a.wheels) as usize == a.wheels.len(), rt.havok.motion(body).rotation[1][1]);
-                before = last.0;
-                last = (s, down, up_y, k + 1);
                 if k % 10 == 9 || s > 8.0 {
                     println!(
-                        "[car-runtime] player {:>4}: at {:?} speed across up {:.3} m/s km/h {:.2} gear {} wheels down {down} up.y {up_y:.3}",
+                        "[car-runtime] {label} {:>4}: at {:?} speed across up {:.3} m/s km/h {:.2} gear {} wheels down {down} up.y {up_y:.3}",
                         k + 1,
                         Vec3::from_slice(&rt.havok.motion(body).translation[..3]),
                         s,
@@ -13831,15 +13851,48 @@ mod retail {
                         a.gearbox.gear
                     );
                 }
+                rows.push((s, down, up_y));
             }
-        }));
-        let msg = stopped.expect_err("the forward cast stops the frame at 10 m/s").downcast::<String>().map(|s| *s).unwrap_or_default();
-        println!("[car-runtime] stopped after frame {}: {msg}", last.3);
-        assert!(msg.contains("0x414CD0"), "{msg}");
-        // The cast reads the velocity the previous frame's step left (the walker's wheel casts run before the world's
-        // step), so the frame before the stop ended at 10 m/s or more and the one before it below.
-        assert!(before < 10.0 && last.0 >= 10.0, "the last two frames before the stop: {before} then {} m/s across the up axis", last.0);
-        assert!(last.1 && last.2 > 0.5, "on its wheels before the stop: all down {}, up.y {}", last.1, last.2);
+            rows
+        };
+        // Up to 10 m/s, then a second more: from the frame after the first to end at 10 m/s the forward cast
+        // `0x44CE10` casts through the game's world shape cast every substep (it reads the velocity the previous
+        // frame's step left), over the terrain cell (layer 1, outside the mask `0x364D8`: never struck) and open
+        // ground, and returns without a call.
+        let rows = drive(&mut rt, &mut ecs, &mut player, 1200, "player");
+        let first = rows.iter().position(|r| r.0 >= 10.0).expect("the player's drive reaches 10 m/s across the up axis within 20 s");
+        let fast = drive(&mut rt, &mut ecs, &mut player, 60, "player>10");
+        assert!(fast.iter().all(|r| r.0 >= 10.0 && r.1 && r.2 > 0.5), "a second above 10 m/s on its wheels after frame {}: {fast:?}", first + 1);
+        let shape = rt.havok.narrowphase.body(body).shape.clone();
+        let exit = CarActor::forward_cast(&rt.havok.entities.bodies[body], &shape, STEP, &mut WorldForwardCast { world: &rt.havok, links: &rt.havok_game.links }).unwrap_or_else(|e| panic!("{e}"));
+        println!("[car-runtime] above 10 m/s from frame {}; the forward cast now: {exit:?}", first + 1);
+        assert_eq!(exit, CarForwardExit::Miss, "open ground: the sphere strikes nothing the mask passes");
+        // Control: a fixed block on the car's path 1 m past its front, owned by a static owner and carrying the
+        // crash energy 1000.0 (`0x2003`) and no crash mass (`0x2007`): the sphere strikes it before the car does,
+        // ½·m·s² is far above 1000 and the mass above 0, so the cast calls the owner's `+0xB0`, which is not ported.
+        use super::rig::{fixed_block, rig_owner};
+        const BLOCK: u32 = 0x0007_0001;
+        let m = rt.havok.motion(body);
+        let p = Vec3::from_slice(&m.translation[..3]);
+        let ahead = flat(m.linear_velocity()).normalize();
+        let half_length = {
+            let b = shape.get_aabb(&mercs2_physics::hkp::body::IDENTITY_TRANSFORM, 0.0);
+            (b.max[2] - b.min[2]) * 0.5
+        };
+        let c = p + ahead * (half_length + 1.0 + 0.5);
+        // A fixed body on layer 0 whose shape is a hull with plane equations (createConvexGeometry `0x906AD0` and
+        // the ctor `0x8BBAF0`, as the game builds its hulls), so the wheel casts' rays can cross it.
+        let (lo, hi) = (c - Vec3::new(0.5, 1.5, 0.5), c + Vec3::new(0.5, 1.5, 0.5));
+        let corners: Vec<[f32; 4]> = (0..8).map(|i| [if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }, 0.0]).collect();
+        let mut block = fixed_block(lo, hi);
+        block.shape = RootShape::Convex(mercs2_physics::hkp::shape::Convex::Vertices(mercs2_physics::hkp::geometry::convex_vertices_shape(&corners, 0.0).unwrap_or_else(|e| panic!("{e}"))));
+        rt.havok_game.insert_unit(&mut rt.havok, u64::from(BLOCK), rig_owner(u64::from(BLOCK), STATIC_OWNER), vec![block], (Vec3::ZERO, Quat::IDENTITY)).unwrap_or_else(|e| panic!("{e}"));
+        let b = rt.havok_game.unit_bodies(u64::from(BLOCK)).expect("the block")[0];
+        rt.havok.entities.bodies[b].add_property(PROPERTY_CRASH_ENERGY, u64::from(1000.0f32.to_bits()));
+        let rammed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive(&mut rt, &mut ecs, &mut player, 30, "ram")));
+        let msg = rammed.expect_err("the forward cast strikes the crashable block").downcast::<String>().map(|s| *s).unwrap_or_default();
+        println!("[car-runtime] the ram: {msg}");
+        assert!(msg.contains("hit owner 0x00070001") && msg.contains("0x433770"), "{msg}");
         // Control: no seats or player table for the frame.
         let (mut rt, mut ecs, mut player, _, _) = driven_car_runtime();
         let missing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
