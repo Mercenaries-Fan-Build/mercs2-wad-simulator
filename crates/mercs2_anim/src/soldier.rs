@@ -8,8 +8,8 @@
 //! notes emulator, `gates/a8_soldier_ctor_emu.py`, equal to the new-game capture's 28 never-owned pool nodes on every
 //! defined bit) and `tests/soldier_init_gates.rs` (gate A9: `0x689790` → `0x689B90` → the pool → Init run in the notes
 //! emulator on the mid-mission capture's twelve live soldiers and its hero, on a recycled and a fresh node, with the
-//! cache hitting and missing, `gates/a9_soldier_init_emu.py`). Not ported yet: Update `0x73CC40`, Evaluate, the Subtract
-//! (`0xBD3520`) node and Hand Fixup's Evaluate.
+//! cache hitting and missing, `gates/a9_soldier_init_emu.py`). The per-frame Update `0x73CC40` is [`crate::soldier_update`].
+//! Not ported yet: Evaluate, the Subtract (`0xBD3520`) node and Hand Fixup's Evaluate.
 //!
 //! The graph: 39 samplers feed ten blends; two Subtract nodes take the aim pose relative to its reference; the blend
 //! "MoveAim" (`+0x11B8`) mixes movement, loose movement, aim and the no-aim additive; Hand Fixup, the blend "PostIK", the
@@ -148,6 +148,10 @@ pub struct HandFixup {
     pub q_1a0: [f32; 4],
     /// `+0x1B0`, `+0x1B1`: 0.
     pub b_1b0: [u8; 2],
+    /// Input port 1 (`+0x30`, vtable `+0x10` = `0x7460F0`): the node feeding it, by node offset. The constructor connects the
+    /// mid sweep ([`HAND_FIXUP`]); the aim entries connect it again (`0x7400B0`) or connect the sampler `+0x104C`
+    /// (`0x7405E0`) through `0x7369E0`. Init leaves it as it was.
+    pub in1: u32,
 }
 
 impl HandFixup {
@@ -168,6 +172,7 @@ impl HandFixup {
             counter_19c: 1,
             q_1a0: [0.0, 0.0, 0.0, 1.0],
             b_1b0: [0; 2],
+            in1: HAND_FIXUP.1[1],
         }
     }
 
@@ -516,8 +521,6 @@ pub struct SoldierInit<'a> {
 pub const CLASS_D48C7D34: u32 = 0xD48C_7D34;
 /// `[0xDFC144]`: degrees to radians.
 const DEG: f32 = f32::from_bits(0x3C8E_FA35);
-/// `[0xBEAC00]`: the stance tracks' fade rate.
-const FADE_RATE: f32 = f32::from_bits(0x4055_5555);
 /// `[0xB9B700]`: the aim tracks' fade rate.
 const AIM_FADE_RATE: f32 = 5.0;
 /// `[0xB977CC]`: the fidget delay's scale, seconds.
@@ -542,9 +545,9 @@ const RESET_OUT: [u32; 30] = [
 ];
 const RESET_IN: [u32; 2] = [0x11A4, 0x11B4];
 /// `0x73E420` (the moving mode's leave): these fade out at [`FADE_RATE`].
-const LEAVE_MOVE: [u32; 17] = [0x380, 0x384, 0x388, 0x6E8, 0x6EC, 0x6F0, 0x9B0, 0x9B4, 0x9B8, 0x9BC, 0xB80, 0xD44, 0xF08, 0xB8C, 0xD50, 0xF14, 0x1198];
+pub(crate) const LEAVE_MOVE: [u32; 17] = [0x380, 0x384, 0x388, 0x6E8, 0x6EC, 0x6F0, 0x9B0, 0x9B4, 0x9B8, 0x9BC, 0xB80, 0xD44, 0xF08, 0xB8C, 0xD50, 0xF14, 0x1198];
 /// `0x73EFB0` (the stationary mode's enter): these fade in at [`FADE_RATE`].
-const ENTER_IDLE: [u32; 10] = [0x398, 0x700, 0x9C0, 0xB84, 0xB88, 0xD48, 0xD4C, 0xF0C, 0xF10, 0x1198];
+pub(crate) const ENTER_IDLE: [u32; 10] = [0x398, 0x700, 0x9C0, 0xB84, 0xB88, 0xD48, 0xD4C, 0xF0C, 0xF10, 0x1198];
 
 /// The soldier node.
 #[derive(Clone, Debug, PartialEq)]
@@ -567,8 +570,10 @@ pub struct LandMovement {
     /// The word `+0x08`: bits 0–2 node flags (bit 2: a node whose count drops to 0 is not deleted, which every pool build
     /// sets), bits 3–15 the reference count ([`Self::refs`]). The constructor writes `0x000B` (`0x73A15F`).
     pub word_08: u16,
-    /// `+0x30`: the locomotion mode (2 stationary; Init's).
+    /// `+0x30`: the locomotion mode (0 moving, 1 moving with the body turned against the move, 2 stationary; Init's 2).
     pub mode: i32,
+    /// `+0x34`: the speed band of the moving modes (vtable `+0x5C` = `0x73D940`); neither the constructor nor Init writes it.
+    pub band: i32,
     /// `+0x38`: the stationary mode's sub-state (0 idle; Init's, `0x73F13A`).
     pub idle_state: i32,
     /// `+0x1564..=+0x15E8`: the node's float words, by offset ([`Self::field`]). The ones Init writes are named in
@@ -613,6 +618,7 @@ impl LandMovement {
             pooled: false,
             word_08: 0x000B,
             mode: 0,
+            band: 0,
             idle_state: 0,
             f: [0.0; FIELDS],
             b: [0; 8],
@@ -644,13 +650,27 @@ impl LandMovement {
         self.f[((off - FIELDS_BASE) / 4) as usize]
     }
 
-    fn set_field(&mut self, off: u32, v: f32) {
+    pub(crate) fn set_field(&mut self, off: u32, v: f32) {
         self.f[((off - FIELDS_BASE) / 4) as usize] = v;
     }
 
-    fn track(&mut self, word: u32) -> Result<&mut crate::graph::Track, String> {
+    pub(crate) fn track(&mut self, word: u32) -> Result<&mut crate::graph::Track, String> {
         let (b, s) = track_at(word)?;
         Ok(&mut self.blends[b].slots_mut()[s])
+    }
+
+    /// The track the node word `word` holds ([`track_fields`]).
+    pub fn track_of(&self, word: u32) -> Result<&crate::graph::Track, String> {
+        let (b, s) = track_at(word)?;
+        Ok(&self.blends[b].slots()[s])
+    }
+
+    /// `0x73C760`: the fidget delays. Two steps of the game LCG give a float in `[1, 2)` (`0x538E2F` loads the state,
+    /// `0x73C766..0x73C798`); `+0x1590` = `((f - 1.0) + 1.0) * 15.0`, `+0x1594` = 3.0.
+    pub(crate) fn fidget_delays(&mut self, rng: &mut Lcg) {
+        let u = rng.next_unit();
+        self.set_field(0x1590, (u + 1.0) * FIDGET_SCALE);
+        self.set_field(0x1594, 3.0);
     }
 
     /// Init `0x73B550(guid, skeleton, table)` on a node as the pool handed it out: a fresh one, or one that still holds its
@@ -768,33 +788,14 @@ impl LandMovement {
         self.set_field(0x159C, a2c * DEG);
         self.set_field(0x15A0, a30);
 
-        for w in LEAVE_MOVE {
-            self.track(w)?.start_fade_out(FADE_RATE);
-        }
-        // 0x740800
-        self.track(0x11A0)?.start_fade_out(AIM_FADE_RATE);
-        self.track(0x11A4)?.start_fade_in(AIM_FADE_RATE);
-        self.track(0x11B4)?.start_fade_in(AIM_FADE_RATE);
-        // 0x740560
-        self.track(0x11A8)?.start_fade_out(AIM_FADE_RATE);
-        self.track(0x11B0)?.start_fade_out(AIM_FADE_RATE);
-        *rt_flags &= !0x20;
-        self.set_field(0x158C, 1.0);
+        self.leave_move()?;
+        self.aim_off()?;
+        self.aim_leave_state2(rt_flags)?;
         // 0x73C1BC..0x73C213
         self.track(0x11AC)?.start_fade_out(AIM_FADE_RATE);
         self.track(0x11B0)?.start_fade_out(AIM_FADE_RATE);
         // 0x73EFB0 with edi = 0
-        for w in ENTER_IDLE {
-            self.track(w)?.start_fade_in(FADE_RATE);
-        }
-        // 0x73C760: the two-step draw's float in [1, 2) less 1.0, plus 1.0, times 15; then 3.0
-        let u = rng.next_unit();
-        self.set_field(0x1590, (u + 1.0) * FIDGET_SCALE);
-        self.set_field(0x1594, 3.0);
-        self.idle_state = 0;
-        self.set_field(0x15A8, 0.0);
-        self.set_field(0x15BC, heading);
-        self.set_field(0x15C0, heading);
+        self.enter_idle(None, rng)?;
 
         self.set_field(0x15DC, 2.0);
         self.set_field(0x15E0, if d48c { 0.0 } else { 1.0 });
