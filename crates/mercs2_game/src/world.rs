@@ -2730,10 +2730,13 @@ impl Mercs2Game {
                                 self.car_camera = Some((vehicle, kind.clone(), mercs2_engine::vehicle::camera::CarCamera::new(preset, hero)));
                             }
                             let xf = *w.get::<&Transform>(e).unwrap_or_else(|_| panic!("[camera] vehicle 0x{:08X} has no Transform", v.handle));
-                            let velocity = match (w.get::<&mercs2_engine::vehicle::boat_havok::BoatHavok>(e), w.get::<&mercs2_engine::vehicle::ChassisBody>(e)) {
-                                (Ok(boat), _) => self.runtime.havok.motion(boat.body).linear_velocity(),
-                                (Err(_), Ok(body)) => body.linvel,
-                                _ => panic!("[camera] vehicle 0x{:08X} has neither a boat body nor a chassis", v.handle),
+                            // A car's velocity and wheels are its Havok car's: link 0's body and the actor's wheels.
+                            let havok_car = self.runtime.havok_game.car(v.handle);
+                            let velocity = match (w.get::<&mercs2_engine::vehicle::boat_havok::BoatHavok>(e), havok_car, w.get::<&mercs2_engine::vehicle::ChassisBody>(e)) {
+                                (Ok(boat), _, _) => self.runtime.havok.motion(boat.body).linear_velocity(),
+                                (Err(_), Some(car), _) => self.runtime.havok.motion(car.bodies[0]).linear_velocity(),
+                                (Err(_), None, Ok(body)) => body.linvel,
+                                _ => panic!("[camera] vehicle 0x{:08X} has neither a boat body, a car nor a chassis", v.handle),
                             };
                             let c = *w.get::<&VehicleControls>(e).unwrap_or_else(|_| panic!("[camera] vehicle 0x{:08X} has no controls", v.handle));
                             // The camera's reverse timer reads the drive's steering: a car's `+0x28`;
@@ -2743,7 +2746,10 @@ impl Mercs2Game {
                             for r in &looks {
                                 cam.message(r, self.bindings.joy_invert);
                             }
-                            let wheels = w.get::<&mercs2_engine::vehicle::WheelSet>(e).ok().map(|s| s.0.len());
+                            let wheels = match havok_car {
+                                Some(car) => car.actor.as_ref().map(|a| a.wheels.len()),
+                                None => w.get::<&mercs2_engine::vehicle::WheelSet>(e).ok().map(|s| s.0.len()),
+                            };
                             let actor = mercs2_engine::vehicle::camera::PitchSource::of(v.class, wheels).unwrap_or_else(|err| panic!("[camera] vehicle 0x{:08X}: {err}", v.handle));
                             let state = mercs2_engine::vehicle::camera::CarCameraVehicle { position: xf.translation, rotation: xf.rotation, velocity, steer, actor };
                             let car_view = cam.update(&state, dt);
