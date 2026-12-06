@@ -136,6 +136,9 @@ pub fn drain_seat_changes(
         return Ok(0);
     }
     for c in &changes {
+        for m in &c.ring {
+            game.ai_ring.post(*m);
+        }
         for e in &c.posts {
             game.post_link_event(e);
         }
@@ -148,54 +151,6 @@ pub fn drain_seat_changes(
 pub const EVENT_ENTER_VEHICLE_IMMEDIATE: u32 = 0xD7DF_D0BE;
 /// `pandemic_hash_m2("MountLadderImmediate")`, its event for an entrance with `bLadder` (`0x53A242`).
 pub const EVENT_MOUNT_LADDER_IMMEDIATE: u32 = 0x9E74_E20B;
-
-/// The instant seat `0x539FF0`'s message to the rider's HumanStateMachine, after its seat change `0x534A50`
-/// (`0x53A14D`): when the rider has one (`0x520EF0` on `0xDF9990` at `0x53A201`, row and object; here its
-/// [`mercs2_core::HumanState`]), `{rider, event, 0}` posted to the AI message ring (`0x423D10` at `0x53A262`,
-/// [`crate::havok::HavokGame::ai_ring`]), whose HumanStateMachine reader takes it after the seat pump
-/// ([`crate::spawn::hsm_ring_reader`]). The event is [`EVENT_MOUNT_LADDER_IMMEDIATE`] when the entrance's
-/// EntranceParameters record (`0x5857E0` on `0x17BD858`) has `+0x18` bit 2 (`bLadder`, `0x53A23E`), else
-/// [`EVENT_ENTER_VEHICLE_IMMEDIATE`] (also for no record, `0x53A23C`). Only a change that takes a seat posts; the
-/// hijack arm (`0x53A15A`, which returns before the message) is not a seat change the port makes.
-///
-/// The entrance: the record of the call's entrance argument (`[esp+0x1C]`, `0x53A063`), else that of the entrance
-/// `0x535CC0(rider, seat, 0)` picks when the argument is 0 (`0x53A20F..0x53A235`). The port's seat path passes no
-/// entrance (its seat link writes the entrance 0, `0x534A79`), and EntranceParameters holds no record of key 0, so the
-/// entrance is `0x535CC0`'s. **STAND-IN** (inventory row 20): `0x535CC0` is not ported; the vehicle's entrances (its
-/// RuntimeEntranceLink rows, [`crate::game_world::StreamingWorld::entrance_links`]) are read, and when they agree on
-/// `bLadder` that is the answer whichever one it picks; a vehicle with none is taken as `0x535CC0` answering 0 (no
-/// record: EnterVehicleImmediate; INFERRED). Entrances that disagree (57 shipped vehicle templates mix ladder and other
-/// entrances: guntrucks, boats, destroyers) **LOG** one line naming `0x535CC0` (unported, stream vehicles) and post as
-/// `0x535CC0` answering 0 would: EnterVehicleImmediate.
-pub fn instant_seat_message(
-    change: &crate::script_host::SeatChange,
-    stream: &crate::game_world::StreamingWorld,
-    world: &World,
-    guids: &GuidMap,
-    game: &mut crate::havok::HavokGame,
-) -> Result<(), String> {
-    let Some((vehicle, seat)) = &change.to else { return Ok(()) };
-    let Ok(rider) = u32::try_from(change.rider) else { return Err(format!("the instant seat 0x539FF0: rider 0x{:X} is not an entity key", change.rider)) };
-    let Ok(vehicle) = u32::try_from(*vehicle) else { return Err(format!("the instant seat 0x539FF0: vehicle 0x{vehicle:X} is not an entity key")) };
-    let has_hsm = guids.entity_of(rider).is_some_and(|e| world.get::<&mercs2_core::HumanState>(e).is_ok());
-    if !has_hsm {
-        return Ok(());
-    }
-    let ladders: std::collections::BTreeSet<bool> =
-        stream.entrance_links().attached_under(vehicle).into_iter().map(|k| stream.entrance_parameters(k).is_some_and(|p| p.flags & 4 != 0)).collect();
-    let event = if ladders.len() > 1 {
-        eprintln!(
-            "[unported] 0x535CC0: rider 0x{rider:08X} into seat '{seat}' of 0x{vehicle:08X}, whose entrances differ in bLadder: the entrance pick (stream vehicles) is not ported; the instant seat goes on as with no entrance (EnterVehicleImmediate)"
-        );
-        EVENT_ENTER_VEHICLE_IMMEDIATE
-    } else if ladders.contains(&true) {
-        EVENT_MOUNT_LADDER_IMMEDIATE
-    } else {
-        EVENT_ENTER_VEHICLE_IMMEDIATE
-    };
-    game.ai_ring.post([rider, event, 0]);
-    Ok(())
-}
 
 /// What the seat pump's switch `0x53F110` did with one link event ([`seat_link_event`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
