@@ -963,8 +963,6 @@ struct SceneFx {
     particle_fx: Vec<(mercs2_engine::particles::EmitterDesc, [f32; 3])>,
 }
 
-/// How long one `settle` call works before it hands the frame back to the loading screen.
-const SETTLE_SLICE: std::time::Duration = std::time::Duration::from_millis(12);
 
 /// How long the boot may have nothing to do before the scripts have dropped the loading screen. Their
 /// longest wait with nothing happening is a 2 s poll (`wifvzatmosphere.lua` `SetupBoundaryEvents`); a
@@ -1231,12 +1229,14 @@ impl Mercs2Game {
         } else {
             println!("[audio] no output device — running headless (silent)");
         }
-        let runtime = mercs2_engine::runtime::GameRuntime::new(
+        let mut runtime = mercs2_engine::runtime::GameRuntime::new(
             audio.clone(),
             script_host.borrow().ai_world(),
             script_host.borrow().population_world(),
             script_host.borrow().guids(),
         );
+        // One delete queue `0x016E9778`: the loadout bindings write it, the frame's consumer drains it.
+        runtime.gameplay.attach_delete_queue(script_host.borrow().delete_queue());
         let view_distance = mercs2_engine::projection::view_distance(&wadpath).unwrap_or_else(|e| {
             eprintln!("mercs2_game: {e}");
             std::process::exit(1);
@@ -1813,6 +1813,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
         let (stream_terrain, stream) = streaming.into_streaming_world(self.guids.clone(), Some(ctx.world.clone()), self.runtime.havok_game.system_groups(), ctx.scope);
         let stream = Rc::new(RefCell::new(stream));
         self.script_host.borrow_mut().attach_stream(stream.clone());
+        self.runtime.gameplay.attach_stream(stream.clone());
         if !interior_only {
             scene.load_model(
                 scope,
@@ -1874,8 +1875,6 @@ impl mercs2_engine::app::Game for Mercs2Game {
     fn settle(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> mercs2_engine::app::Settle {
         use mercs2_engine::app::Settle;
         self.world_shot(ctx);
-        let since = std::time::Instant::now();
-        let spent = || since.elapsed() >= SETTLE_SLICE;
         match self.settling.take() {
             None => Settle::Done,
             Some(Settling::Boot { mut flow, scene: scene_data, stream, interior_only, frames, mut idle_since }) => {
@@ -1987,10 +1986,13 @@ impl mercs2_engine::app::Game for Mercs2Game {
                 // clears until the hibernation grid has settled and no activation is pending, so the
                 // surroundings are awake and the hero has streamed collision under them the instant
                 // control starts. Exterior boots only (`self.stream` is `None` for the interior boot).
+                // One grid pass a frame, as retail's frame update `FUN_004C9740` calls the grid `FUN_004F8460`
+                // once: the activation queue's stall breaker counts passes (`0x4F8CF8` / `0x4F8D2E`), so more
+                // passes a frame would drop a blocked entity sooner than retail does (steps == frames below).
                 if let Some(stream) = &self.stream {
                     adopt_possessed(&self.script_host.borrow(), stream);
                     let viewer = self.player.pos.to_array();
-                    let settled = loop {
+                    let settled = {
                         let ops = {
                             let mut sw = stream.borrow_mut();
                             sw.step(&mut *ctx.scene, &mut ctx.world.borrow_mut(), viewer, &|_| false).unwrap_or_else(|e| panic!("[stream] {e}"));
@@ -2006,12 +2008,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                         // The rest of the completes the step's activations ran.
                         drain_human_ops(&self.script_host, &self.guids, &mut self.runtime, ctx.world, stream, ops, &mut self.unported_listeners);
                         steps += 1;
-                        if stream.borrow().settled() {
-                            break true;
-                        }
-                        if spent() {
-                            break false;
-                        }
+                        stream.borrow().settled()
                     };
                     if !settled {
                         self.settling = Some(Settling::Prewarm { fx, steps, frames });
@@ -3419,12 +3416,19 @@ impl Mercs2Game {
                 Some(sw) => sw.borrow().hibernation_viewers(),
                 None => [None; mercs2_core::hibernation::MAX_VIEWERS],
             };
-            let links = host.physical_links();
-            let links = links.borrow();
-            // The cars' seats and player table: the seat map and the object the gameplay camera follows.
-            self.runtime.car_frame(host.seated(), host.hero_seat().map(|(v, _)| v).or_else(|| host.local_character()));
-            let frame = self.runtime.frame(viewers, &links);
-            self.runtime.tick(&mut ctx.world.borrow_mut(), &mut host.player_mut(), &frame, ctx.time.fixed_dt);
+            {
+                let links = host.physical_links();
+                let links = links.borrow();
+                // The cars' seats and player table: the seat map and the object the gameplay camera follows.
+                self.runtime.car_frame(host.seated(), host.hero_seat().map(|(v, _)| v).or_else(|| host.local_character()));
+                let frame = self.runtime.frame(viewers, &links);
+                self.runtime.tick(&mut ctx.world.borrow_mut(), &mut host.player_mut(), &frame, ctx.time.fixed_dt);
+            }
+            // The delete queue's consumer (`0x004C9B7D`) after the weapon driver, its frame's relation borrow gone.
+            self.runtime
+                .gameplay
+                .consume_deletes(&mut ctx.world.borrow_mut(), &host.player())
+                .unwrap_or_else(|e| panic!("[delete] {e}"));
             // After the weapon driver (`0x004C9A1D`), as `FUN_004C9740` runs PgSoundPlayer::Update
             // (`0x004C9C0A`): the emitters follow their objects (`FUN_006034B0`), then the audio tick.
             host.update_sound_emitters(ctx.time.fixed_dt);
