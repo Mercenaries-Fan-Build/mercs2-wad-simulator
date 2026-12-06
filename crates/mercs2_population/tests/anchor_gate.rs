@@ -103,8 +103,8 @@ fn local_anchors_match_the_exe() {
                     assert_eq!(got.region.look_ahead[p].map(f32::to_bits), c.map(f32::to_bits), "{name}: look-ahead {p}");
                     assert_eq!(got.region.use_look_ahead[p], hex(&r[22 + p]), "{name}: flag {p}");
                     let want = block(&r[V_COL + VIEW_BLOCK_WORDS * p..]);
-                    for j in 0..VIEW_BLOCK_WORDS {
-                        assert_eq!(got.blocks[p][j], want[j], "{name}: view {p} block word {j} (+0x{:X})", 4 * j);
+                    for (j, (g, w)) in got.blocks[p].iter().zip(want.iter()).enumerate() {
+                        assert_eq!(g, w, "{name}: view {p} block word {j} (+0x{:X})", 4 * j);
                     }
                     let angle = hex(&r[W_COL + p]);
                     assert_eq!(got.view_angle[p].to_bits(), angle, "{name}: view angle {p}");
