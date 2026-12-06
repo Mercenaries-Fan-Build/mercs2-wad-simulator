@@ -1924,8 +1924,10 @@ pub(crate) mod schema_wire_tests {
         /// `0x17BD9E8` / `0x17BDB78`); the `path` assets the archive gives for them equal the capture's resident
         /// assets (P8's `path` rows: the points the loader `0x460E30` copied); and on those rows the activation
         /// `0x506620` ([`crate::population::RoadTable::activate`]) adds the same roads as the exe in every single-road
-        /// case of gate P19 (its templates and transforms from P19's `key` rows), the capture's 68 active roads among
-        /// them.
+        /// case of gate P19, the capture's 68 active roads among them, with each placed key's template and transform as
+        /// the engine makes them (the layers' Transform record through a SceneObject row and GetTransform's row path),
+        /// which equal P19's `key` rows (0x6654B0 / 0x665AF0 on the capture) bit for bit. Every path a layer `Road` row
+        /// names is carried by the archive and parses as the layer load reads it.
         #[test]
         fn road_rows_come_from_the_layers() {
             use crate::population::{ActiveRoads, PathSpline, RoadContainer, RoadSource, RoadTable};
@@ -1957,8 +1959,11 @@ pub(crate) mod schema_wire_tests {
                 b.dedup();
                 b.into_iter().map(|i| (i, archive.paths.get(usize::from(i)).cloned().unwrap_or_default())).collect()
             };
-            // every distinct row each (class, key) has across the layer blocks, with the first block that holds it
+            // every distinct row each (class, key) has across the layer blocks, with the first block that holds it; and
+            // every distinct placement (Transform: position, rotation, parent) each key has, what `load_layer` puts in
+            // its SceneObject row
             let mut layer_rows: HashMap<(RoadContainer, u32), Vec<(Vec<u32>, String)>> = HashMap::new();
+            let mut placements: HashMap<u32, Vec<([u32; 3], [u32; 4], u32)>> = HashMap::new();
             for (block, path) in &blocks {
                 let data = crate::wad::decompress_block_index(&mut w, *block).unwrap_or_else(|e| panic!("{path}: {e}"));
                 for (ck, words) in RoadRows::from_block(&data).unwrap_or_else(|e| panic!("{path}: {e}")).rows {
@@ -1967,7 +1972,28 @@ pub(crate) mod schema_wire_tests {
                         seen.push((words, path.clone()));
                     }
                 }
+                for e in mercs2_formats::placement::placed_entities(&data).unwrap_or_else(|e| panic!("{path}: {e}")) {
+                    let p = (e.pos.map(f32::to_bits), e.quat.map(f32::to_bits), e.parent);
+                    let seen = placements.entry(e.key).or_default();
+                    if !seen.contains(&p) {
+                        seen.push(p);
+                    }
+                }
             }
+            // every path a layer Road row names (word 0, not 0): the archive's asset parses the way the engine's layer
+            // load reads it (`StreamingWorld::load_road_paths`), so no shipped layer stops the load
+            let named: HashSet<u32> = layer_rows
+                .iter()
+                .filter(|((c, _), _)| *c == RoadContainer::Road)
+                .flat_map(|(_, rows)| rows.iter().map(|(r, _)| r[0]))
+                .filter(|&n| n != 0)
+                .collect();
+            let carried = crate::wad::extract_containers_typed(&mut w, &named, mercs2_formats::types::TYPE_HASH_PATH).unwrap_or_else(|e| panic!("{e}"));
+            for (name, c) in &carried {
+                let body = mercs2_formats::ucfx::extract_chunk_body(c, b"data").unwrap_or_else(|| panic!("path 0x{name:08X}: no data chunk"));
+                mercs2_formats::path::points(&body).unwrap_or_else(|e| panic!("path 0x{name:08X}: {e}"));
+            }
+            println!("{} paths named by layer Road rows, {} carried by the archive, all parse", named.len(), carried.len());
             let mut assets = crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap_or_else(|e| panic!("{e}"));
             let we = assets
                 .ecs_container(mercs2_formats::worldentity::WORLDENTITY_TYPE_HASH, mercs2_formats::worldentity::RETAIL_WORLDENTITY_NAME_HASH)
@@ -2063,15 +2089,39 @@ pub(crate) mod schema_wire_tests {
                     None
                 }
             }
+            // the engine's template and transform of each key, as `load_layer` and `StreamRoads` make them: the layers'
+            // Transform record into a SceneObject row (`GuidMap::set_scene`), read back through GetTransform's row path
+            // (`LinkFrame::get_transform` with no RuntimeSceneObject record); against P19's `key` rows (0x6654B0 and
+            // 0x665AF0 on the capture)
             let mut src = Src { own: &own, templates: &templates, template_of: HashMap::new(), transforms: HashMap::new() };
+            let (mut same_t, mut other_t) = (0, Vec::new());
             for r in p19.iter().filter(|r| r[0] == "key") {
                 let k = hex(&r[1]);
-                src.template_of.insert(k, hex(&r[2]));
-                if r[3] == "1" {
-                    let v: Vec<f32> = r[4..11].iter().map(|s| f32::from_bits(hex(s))).collect();
-                    src.transforms.insert(k, ([v[0], v[1], v[2]], [v[3], v[4], v[5], v[6]]));
+                if k >= 0x8000_0000 {
+                    assert_eq!((hex(&r[2]), r[3].as_str()), (0, "0"), "template key 0x{k:08X}: the capture gives it a template or a transform");
+                    continue;
+                }
+                let p = placements.get(&k).unwrap_or_else(|| panic!("0x{k:08X}: no layer places it"));
+                assert_eq!(p.len(), 1, "0x{k:08X}: the layers place it {} different ways", p.len());
+                let (pos, quat, parent) = (p[0].0.map(f32::from_bits), p[0].1.map(f32::from_bits), p[0].2);
+                assert_eq!(parent, hex(&r[2]), "0x{k:08X}: the engine's template (Transform.Parent) against 0x6654B0's");
+                src.template_of.insert(k, parent);
+                let mut guids = mercs2_core::GuidMap::new();
+                guids.set_scene(k, mercs2_core::SceneRow { pos, quat, template: parent, state: 0 });
+                let row = guids.scene(k).map(|s| s.pos).zip(guids.scene_rotation(k));
+                let f = crate::link_tree::LinkFrame::get_transform(None, row).unwrap_or_else(|| panic!("0x{k:08X}: no transform"));
+                src.transforms.insert(k, (f.pos, f.quat));
+                assert_eq!(r[3], "1", "0x{k:08X}: placed, yet 0x665AF0 gives the capture no transform");
+                let want: Vec<u32> = r[4..11].iter().map(|s| hex(s)).collect();
+                let got: Vec<u32> = f.pos.iter().chain(f.quat.iter()).map(|v| v.to_bits()).collect();
+                if got == want {
+                    same_t += 1;
+                } else {
+                    other_t.push(format!("0x{k:08X} engine {got:08X?} capture {want:08X?}"));
                 }
             }
+            assert!(other_t.is_empty(), "the engine's transforms against 0x665AF0's: {other_t:#?}");
+            println!("transforms: {same_t} equal the capture's 0x665AF0");
             let (mut decided, mut added, mut unmade) = (0, 0, 0);
             for (i, r) in p19.iter().enumerate().filter(|(_, r)| r[0] == "case" && r[1].starts_with('k')) {
                 let (call, after) = (&p19[i + 1], &p19[i + 2]);
