@@ -943,12 +943,15 @@ pub fn build_soldier_node(
 }
 
 /// What the HumanAnimationSystem complete ([`human_animation_complete`]) reads of the human it completes.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Idx42Human<'a> {
     /// The human's `_HumanPhysics` record.
     pub physics: &'a mercs2_formats::human_physics::HumanPhysics,
     /// Its transform's rotation when the complete ran (`0x665AF0`).
     pub orientation: [f32; 4],
+    /// The HumanStateTable the complete acquired (`0x667D12`), `None` when the acquire answered 0: the
+    /// HumanStateMachine's `+0x0C`.
+    pub table: Option<std::sync::Arc<mercs2_player::state_table::HumanStateTable>>,
 }
 
 /// The HumanAnimationSystem listener's complete (idx42, `0x6686C0` → `0x667CB0`), its RTHuman and controller parts, for the
@@ -959,8 +962,11 @@ pub struct Idx42Human<'a> {
 ///   ([`CARRIED`]);
 /// - the HumanStateMachine: a human that has one (`0x6496B0` on `0xDF9990`, `0x667DAD`) keeps its `(Stance, Action)`; a
 ///   human without one gets one in `created` (`0x667E18..0x667F25`, [`hsm_creation`]: Upright / Idle, InVehicle or
-///   OnLadder for a rider); the setter `0x68CC00` ([`hsm_set_state`]) then runs with the machine's own pair
-///   (`0x667F25` / `0x667E03`), posting to `queue`; the stance dispatched is the machine's; the stance
+///   OnLadder for a rider); its `+0x0C` is the acquired table (`human.table`; an existing one's at `0x667DF7`, a new one's at `0x667F10`, both
+///   before the setter: [`mercs2_player::state_table::HsmRecords`]); the setter `0x68CC00` ([`hsm_set_state`], posting to
+///   `queue`) then runs with the machine's own pair: always for a new HumanStateMachine (`0x667F25`), and for an
+///   existing one only with a table (`0x667E03`): with none its `+0x18` / `+0x1C` are nulled (`0x667E0D`) and nothing
+///   is posted; the stance dispatched is the machine's; the stance
 ///   dispatch first clears the RTHuman `+0x3C` bits 8 and 15 (`and word [eax+0x3C],
 ///   0x7EFF` at `0x689BAF`); `controller` (the `0x689620` object, spawned with what its build reads of the world) is built
 ///   ([`HumanAnimationControllerNEW::activate`]), an Upright soldier's node by `agents`' soldier builder
@@ -979,7 +985,7 @@ pub fn human_animation_complete(
     created: (u32, u32),
     agents: &mut crate::locomotion::AgentWorld<'_>,
 ) -> Result<(), String> {
-    let Idx42Human { physics, orientation, .. } = human;
+    let Idx42Human { physics, orientation, table } = human;
     let guid = controller.guid;
     let q = mercs2_core::glam::Quat::from_array(orientation);
     ecs.insert_one(entity, mercs2_core::RtHuman::at_creation(Some(q), CARRIED))
@@ -988,6 +994,7 @@ pub fn human_animation_complete(
     // The HumanStateMachine a human has keeps its (Stance, Action) (`0x667DAD`); one without gets one in `created`
     // (`0x667E18..0x667F25`, [`hsm_creation`]). The stance dispatched is the machine's.
     let held = ecs.get::<&mercs2_core::HumanState>(entity).ok().map(|h| h.stance);
+    let existing = held.is_some();
     let stance = match held {
         Some(stance) => stance,
         None => {
@@ -997,13 +1004,26 @@ pub fn human_animation_complete(
             stance
         }
     };
-    // Both arms of 0x667CB0 call the setter with the HumanStateMachine's own pair: a new one after writing it (0x667F25),
-    // an existing one with its table (0x667E03). The record {guid, s, a, s, a, 0} reaches the controller at the next pass.
-    let (s, a) = {
-        let h = ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("idx42: human 0x{guid:08X}'s HumanStateMachine: {e}"))?;
-        (h.stance, h.action)
-    };
-    hsm_set_state(ecs, queue, entity, guid, s, a).map_err(|e| format!("idx42 (0x667F25): {e}"))?;
+    // +0x0C the acquired table, before the setter (0x667DF7 / 0x667F10); an existing HumanStateMachine keeps its +0x18 /
+    // +0x1C until the setter or 0x667E0D writes them, a new one has none written yet.
+    let no_table = table.is_none();
+    let installed = ecs.get::<&mut mercs2_player::state_table::HsmRecords>(entity).map(|mut r| r.table = table.clone()).is_ok();
+    if !installed {
+        ecs.insert_one(entity, mercs2_player::state_table::HsmRecords { table, current: None })
+            .map_err(|e| format!("idx42 (0x667DF7): human 0x{guid:08X}'s entity {entity:?}: {e}"))?;
+    }
+    if existing && no_table {
+        // 0x667DF9 -> 0x667E0D: +0x18 / +0x1C = 0, no setter call.
+        ecs.get::<&mut mercs2_player::state_table::HsmRecords>(entity).map_err(|e| format!("idx42 (0x667E0D): human 0x{guid:08X}: {e}"))?.current = None;
+    } else {
+        // The setter with the HumanStateMachine's own pair: a new one after writing it (0x667F25), an existing one with its
+        // table (0x667E03). The record {guid, s, a, s, a, 0} reaches the controller at the next pass.
+        let (s, a) = {
+            let h = ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("idx42: human 0x{guid:08X}'s HumanStateMachine: {e}"))?;
+            (h.stance, h.action)
+        };
+        hsm_set_state(ecs, queue, entity, guid, s, a).map_err(|e| format!("idx42 (0x667F25): {e}"))?;
+    }
     let mut flags = ecs.get::<&mercs2_core::RtHuman>(entity).map_err(|e| format!("idx42: human 0x{guid:08X}'s RTHuman: {e}"))?.flags_3c;
     {
         let world: &World = ecs;
@@ -1045,22 +1065,23 @@ pub fn human_animation_complete(
 /// The setter's unported parts, each announced once a process ([`hsm_set_state`]).
 static SETTER_ANNOUNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The HumanStateMachine setter `0x68CC00` (`jmp [0x245E1D8]` → `0x31C0000`; `edi` the HumanStateMachine,
-/// `ret 8`; code map §2.2) on the human `entity` keyed `guid` (the HumanStateMachine's `+0x00`), with `stance` and
-/// `action`: the record `{guid, stance, action, old stance, old action, 0}` staged from the HumanStateMachine's `+0x04` /
-/// `+0x08` (`0x31C0089..0x31C00B1`) and posted to the transition queue `queue`
+/// The HumanStateMachine setter `0x68CC00` (`jmp [0x245E1D8]` → `0x31C0000`, read from the mid-mission and new-game
+/// captures' bytes; `edi` the HumanStateMachine, `ret 8`; code map §2.2) on the human `entity` keyed `guid` (the
+/// HumanStateMachine's `+0x00`), with `stance` and `action`: first the records, `+0x0C` the table and its two-level Find
+/// `0x68D270` (`0x31C001B`, `0x31C006E`; [`mercs2_player::state_table::HsmRecords::set_records`]): a null table or a miss
+/// at either level answers false with nothing posted or written (`0x31C000B` / `0x31C004F` / `0x31C005C` / `0x31C007E` /
+/// `0x31C008B` → `0x31C010A`). Found: the record `{guid, stance, action, old stance, old action, 0}` staged from the
+/// HumanStateMachine's `+0x04` / `+0x08` (`0x31C008D..0x31C00B1`) and posted to the transition queue `queue`
 /// ([`crate::subscriber_queue::TransitionQueueGame::post`], `0x68CF20` at `0x31C00B9`; the game's is
-/// [`crate::havok::HavokGame::transition_queue`]), then `+0x04` / `+0x08` = `stance` / `action` (`0x31C00D9`,
-/// `0x31C00DC`). Answers true (`0x31C00FF`).
+/// [`crate::havok::HavokGame::transition_queue`]), then `+0x18` / `+0x1C` the found records (`0x31C00D3`, `0x31C00D6`)
+/// and `+0x04` / `+0x08` = `stance` / `action` (`0x31C00D9`, `0x31C00DC`). Answers true (`0x31C00FF`).
 ///
-/// **STAND-IN** (inventory row 20): the HumanStateTable walk before the post (`+0x0C` the table, the two-level Find
-/// `0x68D270`, a SecuROM VM call; a null table or a miss at either level answers false with nothing posted or written,
-/// `0x31C010A`) is not ported: every pair is taken as declared. Not modelled: the resolved SINF / AINF records `+0x18` /
-/// `+0x1C` (`0x31C00D3`, `0x31C00D6`; the record table is the weapons stream's port), the notify call `0x01A53D80`
-/// (`0x31C00E2`, unread) and the stamp `+0x10` ← `[0xDCBAD4]` (`0x31C00F7`). The first call of a process LOGs one line
-/// naming them. An entity with no HumanStateMachine is an error (the exe's callers hold one in `edi`).
+/// Not modelled: the SecuROM VM call at `0x31C00E2` (`0x6BE45B87 ^ [0x245FC80]`, unread) and the stamp `+0x10` ←
+/// `[0xDCBAD4]` (`0x31C00F7`), whose readers are not ported. The first call of a process that reaches them LOGs one line
+/// naming them. An entity with no HumanStateMachine, or with no `+0x0C` / `+0x18` / `+0x1C` component, is an error (the
+/// exe's callers hold one in `edi`).
 pub fn hsm_set_state(
-    ecs: &mut World,
+    ecs: &World,
     queue: &mut crate::subscriber_queue::TransitionQueueGame,
     entity: Entity,
     guid: u32,
@@ -1071,16 +1092,156 @@ pub fn hsm_set_state(
         let h = ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("0x68CC00: human 0x{guid:08X} has no HumanStateMachine ({e})"))?;
         (h.stance, h.action)
     };
+    let found = ecs
+        .get::<&mut mercs2_player::state_table::HsmRecords>(entity)
+        .map_err(|e| format!("0x31C0000: human 0x{guid:08X}'s HumanStateMachine has no +0x0C / +0x18 / +0x1C ({e})"))?
+        .set_records(stance, action);
+    if !found {
+        return Ok(false);
+    }
     if !SETTER_ANNOUNCED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        eprintln!(
-            "[unported] 0x68CC00: the HumanStateTable Find 0x68D270 (stream weapons: the state records) is not run, so every (stance, action) is taken as declared; the SINF / AINF records +0x18 / +0x1C, the notify 0x01A53D80 and the stamp +0x10 are not modelled (stream anim); the setter goes on"
-        );
+        eprintln!("[unported] 0x68CC00: the SecuROM VM call at 0x31C00E2 and the stamp +0x10 <- [0xDCBAD4] (0x31C00F7) are not modelled (stream anim: no ported reader); the setter goes on");
     }
     let record = crate::subscriber_queue::StateTransition { guid, stance, action, old_stance, old_action, word_14: 0 };
     queue.post(&record);
     let mut h = ecs.get::<&mut mercs2_core::HumanState>(entity).map_err(|e| format!("0x31C00D9: human 0x{guid:08X}: {e}"))?;
     h.stance = stance;
     h.action = action;
+    Ok(true)
+}
+
+/// The event `[0x24603A8]` the HumanStateMachine's event handler hands to `0x4B2DE0` (`0x24751C0`; `0x65D4B5AE` in the
+/// mid-mission and new-game captures).
+pub const HSM_EVENT_4B2DE0: u32 = 0x65D4_B5AE;
+/// The message the HumanAnimationSystem deactivate posts for a human whose HumanStateMachine it removes (`0x6682D9`).
+pub const HSM_REMOVED_MESSAGE: u32 = 0xD6F0_4A29;
+
+/// The handler's unported parts, each announced once a process ([`hsm_event`]).
+static HANDLER_ANNOUNCED: [std::sync::atomic::AtomicBool; 2] = [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
+
+fn announce_once(k: usize, line: &str) {
+    if !HANDLER_ANNOUNCED[k].swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("{line}");
+    }
+}
+
+/// The HumanStateMachine's event reader, moved code `0x2474FD0` (`0x4F90C0` → `jmp [0x2458CE0]`, the same word in the
+/// mid-mission and new-game captures; the master tick calls it at `0x4C9916`, after the seat pump at `0x4C990C`): its
+/// messages from the AI message ring `ring` (pop `0x4CEBA0` of at most 0x10 at `0x2475001` / `0x2475151`, handle
+/// `[0xD6CC04]`, [`crate::subscriber_queue::AI_RING_HSM`]) until a pop answers 0 (`0x2475160`), each in order to its
+/// guid's HumanStateMachine (container `0xDF9990`, the inline hash probe `0x2475019..0x2475081`; `entity_of` the guid's
+/// entity, holding [`mercs2_core::HumanState`]): found, the handler `0x68CD10` (`jmp [0x2458D04]` = `0x2475180`,
+/// [`hsm_event`]) posting to `queue`. A guid without one is passed over: the reader's fallback through the guid's
+/// template (`0x6654B0`, then `0x6496B0`) runs only when bit 3 of `[0xDF9998]` is clear (`0x247508D..0x2475093`), and it
+/// is set (`8`) in both captures. The SecuROM counter at the entry (`dec [0x24F3363 + 0x15DC]`, its zero arm
+/// `0x6021F2`) touches no game state. Answers the messages it took.
+///
+/// DEPARTURE: a human `spawn_character` built holds a HumanStateMachine before its activation; retail's is made at
+/// idx42 ([`human_animation_complete`]). Its messages reach the handler, which returns on its null `+0x0C`.
+pub fn hsm_ring_reader(
+    ecs: &World,
+    ring: &mut crate::subscriber_queue::AiRingGame,
+    queue: &mut crate::subscriber_queue::TransitionQueueGame,
+    entity_of: &dyn Fn(u32) -> Option<Entity>,
+) -> Result<usize, String> {
+    use crate::subscriber_queue::{AI_RING_HSM, AI_RING_SUBSCRIBERS};
+    let mut taken = 0;
+    loop {
+        let messages = ring.pop(AI_RING_HSM, AI_RING_SUBSCRIBERS[AI_RING_HSM].per_pop)?;
+        if messages.is_empty() {
+            return Ok(taken);
+        }
+        for m in &messages {
+            let Some(entity) = entity_of(m[0]).filter(|&e| ecs.get::<&mercs2_core::HumanState>(e).is_ok()) else { continue };
+            hsm_event(ecs, queue, entity, *m)?;
+        }
+        taken += messages.len();
+    }
+}
+
+/// The HumanStateMachine's event handler `0x2475180` (`ret 4`; `eax` the HumanStateMachine, the argument the message
+/// `{guid, event, arg}`) on the human `entity`:
+/// - a null `+0x0C` (no table, or no [`mercs2_player::state_table::HsmRecords`] yet): nothing (`0x247518D`);
+/// - the event `message[1]` looked up in the current action record `+0x1C` (`0x68D1E0`,
+///   [`mercs2_player::state_table::ActionRecord::transition`]); the event [`HSM_EVENT_4B2DE0`] also calls
+///   `0x4B2DE0([0xE90AFC], guid)` (`0x24751C0..0x24751DB`; **LOG**, unassigned stream); no TRNS record: nothing
+///   (`0x24751FC`);
+/// - a TRNS stance other than the current stance record's name (`0x2475208`): `+0x18` the table's Find of it
+///   (`0x2475211..0x247523C`) and `+0x04` = the stance; when the TRNS action differs from the old `+0x1C`'s name
+///   (`0x2475245`) the SecuROM VM call `0x1A53F50` and the stamp `+0x10` (`0x2475264`); then `+0x1C` the Find of the
+///   action in the new stance record and `+0x08` = the action (`0x247526C..0x24752AD`), and the post;
+/// - the same stance: the same action posts nothing (`0x24752D2`); another: `+0x1C` the Find of it in the stance record
+///   (`0x24752D8..0x24752FF`), the SecuROM VM call `0x1A551C0` and the stamp (`0x2475306..0x247531A`), `+0x08` = the
+///   action, and the post;
+/// - the post (`0x2475348`, `0x68CF20`): `{guid, +0x04, action, old +0x04, old +0x08, event}` to `queue`.
+///
+/// The VM calls and the stamp are not modelled (no ported reader; **LOG** once). Errors: `+0x0C` set with `+0x1C` null
+/// (retail dereferences it, `0x247519A`), and a Find miss, which writes a null record and goes on (`0x2475230`,
+/// `0x2475290`, `0x24752F3`): every TRNS record of the shipped table names a stance and an action the table holds
+/// (gate G32), so no shipped event reaches them.
+pub fn hsm_event(ecs: &World, queue: &mut crate::subscriber_queue::TransitionQueueGame, entity: Entity, message: crate::subscriber_queue::AiMessage) -> Result<(), String> {
+    let [guid, event, _] = message;
+    let Ok(mut records) = ecs.get::<&mut mercs2_player::state_table::HsmRecords>(entity) else { return Ok(()) };
+    let Some(table) = records.table.clone() else { return Ok(()) };
+    let at = records.current.ok_or_else(|| format!("0x247519A: human 0x{guid:08X}'s HumanStateMachine holds a table and a null +0x1C, which the event lookup 0x68D1E0 dereferences"))?;
+    if event == HSM_EVENT_4B2DE0 {
+        eprintln!("[unported] 0x24751DB: human 0x{guid:08X}'s event 0x{event:08X} calls 0x4B2DE0([0xE90AFC], 0x{guid:08X}) (unassigned stream); the handler goes on");
+    }
+    let current = table.action(at).ok_or_else(|| format!("0x24751A5: human 0x{guid:08X}'s +0x1C is not a record of its table"))?;
+    let Some(t) = current.transition(event).copied() else { return Ok(()) };
+    let (old_stance, old_action) = {
+        let h = ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("0x24751EE: human 0x{guid:08X}: {e}"))?;
+        (h.stance, h.action)
+    };
+    let stance_name = table.stances[at.stance].name;
+    let miss = |what: &str, addr: u32| format!("0x{addr:08X}: human 0x{guid:08X}'s event 0x{event:08X} goes to {what}, which its table does not hold (the Find's miss writes a null record)");
+    let new_at = if t.stance != stance_name {
+        let s = table.stances.iter().position(|r| r.name == t.stance).ok_or_else(|| miss(&format!("stance 0x{:08X}", t.stance), 0x0247_5230))?;
+        if t.action != current.name {
+            announce_once(0, "[unported] 0x2475264: the SecuROM VM call 0x1A53F50 and the stamp +0x10 <- [0xDCBAD4] of the HumanStateMachine's event handler are not modelled (stream anim: no ported reader); the handler goes on");
+        }
+        let a = table.stances[s].actions.iter().position(|r| r.name == t.action).ok_or_else(|| miss(&format!("action 0x{:08X}", t.action), 0x0247_5290))?;
+        mercs2_player::state_table::RecordAt { stance: s, action: a }
+    } else {
+        if t.action == current.name {
+            return Ok(());
+        }
+        let a = table.stances[at.stance].actions.iter().position(|r| r.name == t.action).ok_or_else(|| miss(&format!("action 0x{:08X}", t.action), 0x0247_52F3))?;
+        announce_once(1, "[unported] 0x2475306: the SecuROM VM call 0x1A551C0 and the stamp +0x10 <- [0xDCBAD4] of the HumanStateMachine's event handler are not modelled (stream anim: no ported reader); the handler goes on");
+        mercs2_player::state_table::RecordAt { stance: at.stance, action: a }
+    };
+    records.current = Some(new_at);
+    drop(records);
+    let stance = {
+        let mut h = ecs.get::<&mut mercs2_core::HumanState>(entity).map_err(|e| format!("0x247523F: human 0x{guid:08X}: {e}"))?;
+        // +0x04 is written on the stance arm only (0x247523F); the post reads +0x04 either way (0x24752A2 / 0x247531D).
+        if new_at.stance != at.stance {
+            h.stance = t.stance;
+        }
+        h.action = t.action;
+        h.stance
+    };
+    queue.post(&crate::subscriber_queue::StateTransition { guid, stance, action: t.action, old_stance, old_action, word_14: event });
+    Ok(())
+}
+
+/// The HumanAnimationSystem deactivate `0x6686F0`'s HumanStateMachine part, `0x6681C0` (called at `0x6687FC`, `edi` the
+/// guid): the human's row in `0xDF9990` found, its `+0x0C` / `+0x18` / `+0x1C` nulled (`0x6682B2..0x6682B8`), the object
+/// freed (`0x6682BB`), the row removed (`[0xDF9990]` vtable `+0x64`, `0x6682CF`), and the message `{guid,`
+/// [`HSM_REMOVED_MESSAGE`]`, 0}` posted to the AI message ring `ring` (`0x6682E5`); no row: nothing
+/// (`0x66827A` / `0x6682AC`). The port's HumanStateMachine is the entity's [`mercs2_core::HumanState`] with its
+/// [`mercs2_player::state_table::HsmRecords`]: both are taken off. Answers whether a row was removed. `0x6681C0`'s
+/// other rows (RTHuman `0x17BF9C8` with its `0x532DE0` arm, the `0xDF9A10` row) are not this part.
+pub fn hsm_deactivate(ecs: &mut World, ring: &mut crate::subscriber_queue::AiRingGame, entity: Entity, guid: u32) -> Result<bool, String> {
+    if ecs.get::<&mercs2_core::HumanState>(entity).is_err() {
+        return Ok(false);
+    }
+    ecs.remove_one::<mercs2_core::HumanState>(entity).map_err(|e| format!("0x6682CF: human 0x{guid:08X}: {e}"))?;
+    // A HumanStateMachine made before idx42's install (spawn_character's) holds no +0x0C record component.
+    if ecs.get::<&mercs2_player::state_table::HsmRecords>(entity).is_ok() {
+        ecs.remove_one::<mercs2_player::state_table::HsmRecords>(entity).map_err(|e| format!("0x6682B2: human 0x{guid:08X}: {e}"))?;
+    }
+    ring.post([guid, HSM_REMOVED_MESSAGE, 0]);
     Ok(true)
 }
 
@@ -1506,6 +1667,40 @@ mod tests {
     /// the drain `+0xB0` is 0 (the setter does not reach the controller itself); the same pair again on a node that bound
     /// every clip sets nothing; a record for a guid with no controller reaches nothing; Knockdown's action arm answers its
     /// post `0x68A1DE`, Idle's none.
+    /// A two-stance HumanStateTable: Upright {Idle (EnterVehicleImmediate → InVehicle / Idle, Crouch → Upright /
+    /// Knockdown, Complete → Upright / Idle), Knockdown}, InVehicle {Idle (Complete → InVehicle / Idle)}; names hashed.
+    fn hsm_table() -> std::sync::Arc<mercs2_player::state_table::HumanStateTable> {
+        use mercs2_player::state_table::{ActionRecord, HumanStateTable, StanceRecord, Transition};
+        use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+        let h = mercs2_formats::hash::pandemic_hash_m2;
+        let action = |name: u32, trns: Vec<Transition>| ActionRecord { name, transitions: trns.len() as u16, trns, flags: [true; 5], flag_21: true, ragdoll: 0 };
+        let t = |event: &str, stance: u32, action: u32| Transition { event: h(event), stance, action };
+        std::sync::Arc::new(HumanStateTable {
+            stances: vec![
+                StanceRecord {
+                    name: DEFAULT_STANCE,
+                    actions: vec![
+                        action(
+                            DEFAULT_ACTION,
+                            vec![
+                                t("EnterVehicleImmediate", STANCE_IN_VEHICLE, DEFAULT_ACTION),
+                                t("Crouch", DEFAULT_STANCE, 0x9C9F_3F13),
+                                t("Complete", DEFAULT_STANCE, DEFAULT_ACTION),
+                            ],
+                        ),
+                        action(0x9C9F_3F13, vec![]),
+                    ],
+                },
+                StanceRecord { name: STANCE_IN_VEHICLE, actions: vec![action(DEFAULT_ACTION, vec![t("Complete", STANCE_IN_VEHICLE, DEFAULT_ACTION)])] },
+            ],
+        })
+    }
+
+    /// The HumanStateMachine records of `hsm_table` for `(stance, action)`, as idx42 installs them and its setter fills them.
+    fn hsm_records(stance: u32, action: u32) -> mercs2_player::state_table::HsmRecords {
+        mercs2_player::state_table::HsmRecords::install(Some(hsm_table()), stance, action)
+    }
+
     #[test]
     fn the_setter_reaches_the_controller_through_the_queue() {
         use crate::subscriber_queue::{TransitionQueueGame, TRANSITION_ANIM};
@@ -1517,8 +1712,9 @@ mod tests {
         let guid = c.guid;
         let mut w = World::new();
         let mut q = TransitionQueueGame::default();
-        let e = w.spawn((mercs2_core::HumanState { stance: DEFAULT_STANCE, action: DEFAULT_ACTION, ..mercs2_core::HumanState::default() }, c));
-        assert!(hsm_set_state(&mut w, &mut q, e, guid, STANCE_IN_VEHICLE, DEFAULT_ACTION).unwrap());
+        let state = mercs2_core::HumanState { stance: DEFAULT_STANCE, action: DEFAULT_ACTION, ..mercs2_core::HumanState::default() };
+        let e = w.spawn((state, hsm_records(DEFAULT_STANCE, DEFAULT_ACTION), c));
+        assert!(hsm_set_state(&w, &mut q, e, guid, STANCE_IN_VEHICLE, DEFAULT_ACTION).unwrap());
         let st = *w.get::<&mercs2_core::HumanState>(e).unwrap();
         assert_eq!((st.stance, st.action), (STANCE_IN_VEHICLE, DEFAULT_ACTION));
         assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, 0, "not before the drain");
@@ -1533,24 +1729,137 @@ mod tests {
         assert_eq!((q.queue.count, q.taken[TRANSITION_ANIM], q.taken[0]), (0, 1, 1), "every subscriber took it");
         // The same pair on a node that bound every clip: nothing.
         w.get::<&mut HumanAnimationControllerNEW>(e).unwrap().pending_stance = 0;
-        assert!(hsm_set_state(&mut w, &mut q, e, guid, STANCE_IN_VEHICLE, DEFAULT_ACTION).unwrap());
+        assert!(hsm_set_state(&w, &mut q, e, guid, STANCE_IN_VEHICLE, DEFAULT_ACTION).unwrap());
         drain_transitions(&w, &mut q).unwrap();
         assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, 0);
         // Knockdown's arm; a guid with no controller.
-        assert!(hsm_set_state(&mut w, &mut q, e, guid, DEFAULT_STANCE, 0x9C9F_3F13).unwrap());
-        let other = w.spawn((mercs2_core::HumanState::default(),));
-        assert!(hsm_set_state(&mut w, &mut q, other, 0x4000_0099, DEFAULT_STANCE, DEFAULT_ACTION).unwrap());
+        assert!(hsm_set_state(&w, &mut q, e, guid, DEFAULT_STANCE, 0x9C9F_3F13).unwrap());
+        let other = w.spawn((mercs2_core::HumanState::default(), hsm_records(DEFAULT_STANCE, DEFAULT_ACTION)));
+        assert!(hsm_set_state(&w, &mut q, other, 0x4000_0099, DEFAULT_STANCE, DEFAULT_ACTION).unwrap());
         let delivered = drain_transitions(&w, &mut q).unwrap();
         assert_eq!(delivered[&guid], vec![0x0068_A1DE, 0x0069_1CE0]);
         assert!(!delivered.contains_key(&0x4000_0099));
         assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, DEFAULT_STANCE, "InVehicle -> Upright sets +0xB0");
         let bare = w.spawn(());
-        assert!(hsm_set_state(&mut w, &mut q, bare, 1, DEFAULT_STANCE, DEFAULT_ACTION).expect_err("no HumanStateMachine").contains("0x68CC00"));
+        assert!(hsm_set_state(&w, &mut q, bare, 1, DEFAULT_STANCE, DEFAULT_ACTION).expect_err("no HumanStateMachine").contains("0x68CC00"));
         assert_eq!(q.queue.count, 0, "the refused call posts nothing");
         assert_eq!(w.query::<&TransitionQueueGame>().iter().count(), 0, "no queue entity in the ECS");
         for (a, ..) in UNPORTED_IN_UPDATE {
             assert_eq!(UNPORTED_IN_UPDATE.iter().filter(|u| u.0 == a).count(), 1, "0x{a:08X} once");
         }
+    }
+
+    /// The setter's records part first (`0x31C0000..0x31C008B`): a pair the table lacks, or a null table, answers false
+    /// and posts and writes nothing (`0x31C010A`); a found pair moves `+0x18` / `+0x1C` with `+0x04` / `+0x08`.
+    #[test]
+    fn the_setter_answers_false_where_the_table_has_no_records() {
+        use crate::subscriber_queue::TransitionQueueGame;
+        use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+        use mercs2_player::state_table::{HsmRecords, RecordAt};
+        let mut w = World::new();
+        let mut q = TransitionQueueGame::default();
+        let state = mercs2_core::HumanState { stance: DEFAULT_STANCE, action: DEFAULT_ACTION, ..mercs2_core::HumanState::default() };
+        let e = w.spawn((state, hsm_records(DEFAULT_STANCE, DEFAULT_ACTION)));
+        let swim = mercs2_formats::hash::pandemic_hash_m2("Swim");
+        assert!(!hsm_set_state(&w, &mut q, e, 7, swim, DEFAULT_ACTION).unwrap(), "a stance the table lacks");
+        assert!(!hsm_set_state(&w, &mut q, e, 7, STANCE_IN_VEHICLE, 0x9C9F_3F13).unwrap(), "an action its stance lacks");
+        assert_eq!(q.queue.count, 0, "nothing posted");
+        let st = *w.get::<&mercs2_core::HumanState>(e).unwrap();
+        assert_eq!((st.stance, st.action), (DEFAULT_STANCE, DEFAULT_ACTION), "+0x04 / +0x08 kept");
+        assert_eq!(w.get::<&HsmRecords>(e).unwrap().current, Some(RecordAt { stance: 0, action: 0 }), "+0x18 / +0x1C kept");
+        assert!(hsm_set_state(&w, &mut q, e, 7, STANCE_IN_VEHICLE, DEFAULT_ACTION).unwrap());
+        assert_eq!((w.get::<&HsmRecords>(e).unwrap().current, q.queue.count), (Some(RecordAt { stance: 1, action: 0 }), 1));
+        let none = w.spawn((state, HsmRecords::default()));
+        assert!(!hsm_set_state(&w, &mut q, none, 8, DEFAULT_STANCE, DEFAULT_ACTION).unwrap(), "a null +0x0C");
+        assert_eq!(q.queue.count, 1);
+        let bare = w.spawn((state,));
+        assert!(hsm_set_state(&w, &mut q, bare, 9, DEFAULT_STANCE, DEFAULT_ACTION).unwrap_err().contains("0x31C0000"));
+    }
+
+    /// The instant seat's message through the AI message ring: the reader `0x2474FD0` takes it after the seat pump, the
+    /// handler `0x2475180` finds EnterVehicleImmediate in Upright / Idle's TRNS, writes InVehicle / Idle and posts
+    /// `{guid, InVehicle, Idle, Upright, Idle, event}`, which the controller pass hands the soldier controller
+    /// (`+0xB0` = InVehicle). Negative controls: an event with no TRNS, Complete back to the same pair and a human with a
+    /// null `+0x0C` post nothing; Crouch (same stance, another action) posts with the stance kept; a guid with no
+    /// HumanStateMachine is passed over; the message stays for the five logging subscribers until they drain; a table
+    /// with a null `+0x1C` is an error.
+    #[test]
+    fn the_instant_seat_message_takes_the_human_in_vehicle() {
+        use crate::riding::EVENT_ENTER_VEHICLE_IMMEDIATE;
+        use crate::subscriber_queue::{AiRingGame, StateTransition, TransitionQueueGame, AI_RING_HSM};
+        use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+        use mercs2_player::state_table::{HsmRecords, RecordAt};
+        let h = mercs2_formats::hash::pandemic_hash_m2;
+        let (mut c, _pool, _rt, _) = built_soldier();
+        // A node that bound every clip: an Upright record sets nothing on the controller.
+        if let Some(StanceNode::Soldier(p)) = &mut c.node {
+            p.node.b[6] = 1;
+        }
+        let guid = c.guid;
+        let mut w = World::new();
+        let mut ring = AiRingGame::default();
+        let mut q = TransitionQueueGame::default();
+        let state = mercs2_core::HumanState { stance: DEFAULT_STANCE, action: DEFAULT_ACTION, ..mercs2_core::HumanState::default() };
+        let e = w.spawn((state, hsm_records(DEFAULT_STANCE, DEFAULT_ACTION), c));
+        let bare = w.spawn((state, HsmRecords::default()));
+        let keys = [(guid, e), (0x4000_0077, bare)];
+        let entity_of = |k: u32| keys.iter().find(|(g, _)| *g == k).map(|(_, e)| *e);
+        // No TRNS for Jump; Complete from Upright / Idle goes back to Upright / Idle; a null +0x0C; an unknown guid.
+        for m in [[guid, h("Jump"), 0], [guid, h("Complete"), 0], [0x4000_0077, EVENT_ENTER_VEHICLE_IMMEDIATE, 0], [0x4000_0055, EVENT_ENTER_VEHICLE_IMMEDIATE, 0]] {
+            assert!(ring.post(m));
+        }
+        assert_eq!(hsm_ring_reader(&w, &mut ring, &mut q, &entity_of).unwrap(), 4);
+        assert_eq!(q.queue.count, 0, "nothing posted");
+        assert_eq!(*w.get::<&mercs2_core::HumanState>(bare).unwrap(), state);
+        assert_eq!(ring.ring.len(), 4, "the five logging subscribers still hold them");
+        ring.drain_logging_readers().unwrap();
+        assert!(ring.ring.is_empty());
+        // Crouch: the same stance, another action.
+        assert!(ring.post([guid, h("Crouch"), 0]));
+        hsm_ring_reader(&w, &mut ring, &mut q, &entity_of).unwrap();
+        assert_eq!(q.queue.slots[0], StateTransition { guid, stance: DEFAULT_STANCE, action: 0x9C9F_3F13, old_stance: DEFAULT_STANCE, old_action: DEFAULT_ACTION, word_14: h("Crouch") });
+        assert_eq!(w.get::<&HsmRecords>(e).unwrap().current, Some(RecordAt { stance: 0, action: 1 }));
+        // Back to Upright / Idle with the setter, then the instant seat's message.
+        hsm_set_state(&w, &mut q, e, guid, DEFAULT_STANCE, DEFAULT_ACTION).unwrap();
+        drain_transitions(&w, &mut q).unwrap();
+        assert!(ring.post([guid, EVENT_ENTER_VEHICLE_IMMEDIATE, 0]));
+        assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, 0, "not before the reader");
+        assert_eq!(hsm_ring_reader(&w, &mut ring, &mut q, &entity_of).unwrap(), 1);
+        assert_eq!(ring.taken[AI_RING_HSM], 0, "taken counts the logging readers only");
+        let st = *w.get::<&mercs2_core::HumanState>(e).unwrap();
+        assert_eq!((st.stance, st.action), (STANCE_IN_VEHICLE, DEFAULT_ACTION));
+        assert_eq!(w.get::<&HsmRecords>(e).unwrap().current, Some(RecordAt { stance: 1, action: 0 }));
+        assert_eq!(
+            q.queue.slots[0],
+            StateTransition { guid, stance: STANCE_IN_VEHICLE, action: DEFAULT_ACTION, old_stance: DEFAULT_STANCE, old_action: DEFAULT_ACTION, word_14: EVENT_ENTER_VEHICLE_IMMEDIATE }
+        );
+        drain_transitions(&w, &mut q).unwrap();
+        assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, STANCE_IN_VEHICLE, "the controller pass delivers it");
+        // A table with a null +0x1C.
+        let broken = w.spawn((state, HsmRecords { table: Some(hsm_table()), current: None }));
+        let err = hsm_event(&w, &mut q, broken, [9, EVENT_ENTER_VEHICLE_IMMEDIATE, 0]).unwrap_err();
+        assert!(err.contains("0x247519A"), "{err}");
+    }
+
+    /// The HumanAnimationSystem deactivate's `0x6681C0`: the HumanStateMachine row goes (its `HumanState` and records)
+    /// and `{guid, 0xD6F04A29, 0}` is posted; the reader then passes that guid over. Negative control: a human with no
+    /// HumanStateMachine posts nothing.
+    #[test]
+    fn the_deactivate_removes_the_state_machine_and_posts() {
+        use crate::subscriber_queue::{AiRingGame, TransitionQueueGame};
+        use mercs2_player::state_table::HsmRecords;
+        let mut w = World::new();
+        let mut ring = AiRingGame::default();
+        let state = mercs2_core::HumanState { stance: DEFAULT_STANCE, action: DEFAULT_ACTION, ..mercs2_core::HumanState::default() };
+        let e = w.spawn((state, hsm_records(DEFAULT_STANCE, DEFAULT_ACTION)));
+        assert!(hsm_deactivate(&mut w, &mut ring, e, 0x4000_0001).unwrap());
+        assert!(w.get::<&mercs2_core::HumanState>(e).is_err() && w.get::<&HsmRecords>(e).is_err());
+        assert_eq!(ring.ring.records().iter().map(|(m, _)| *m).collect::<Vec<_>>(), vec![[0x4000_0001, HSM_REMOVED_MESSAGE, 0]]);
+        assert!(!hsm_deactivate(&mut w, &mut ring, e, 0x4000_0001).unwrap());
+        assert_eq!(ring.ring.len(), 1, "no second post");
+        let mut q = TransitionQueueGame::default();
+        assert_eq!(hsm_ring_reader(&w, &mut ring, &mut q, &|_| Some(e)).unwrap(), 1);
+        assert_eq!(q.queue.count, 0);
     }
 
     /// Cross-system: a vehicle is damageable. Bullets lower its pool and a big enough hit destroys it —
