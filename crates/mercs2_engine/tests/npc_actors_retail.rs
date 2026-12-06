@@ -1354,3 +1354,97 @@ fn the_wired_soldier_inputs_are_gate_a9s_hero_rows() {
     );
     assert_ne!(s.physics.map(f32::to_bits).to_vec(), words("phys"), "OC Soldier's _HumanPhysics words are not the hero's");
 }
+
+/// The controller pass's reads of a streaming world for [`aim_bit_through_the_per_frame_pass`] (as `mercs2_game`'s world does):
+/// no item is held, so the WeaponThrown read is never asked.
+struct PassReads<'a> {
+    sw: &'a mut mercs2_engine::game_world::StreamingWorld,
+}
+
+impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
+    fn orientation(&self, guid: u32) -> Option<[f32; 4]> {
+        self.sw.get_transform_orientation(guid)
+    }
+    fn speeds(&self, guid: u32) -> Result<[f32; 3], String> {
+        self.sw.human_speeds(guid)
+    }
+    fn thrown(&self, _: &mercs2_core::World, item: mercs2_core::Entity) -> Result<bool, String> {
+        Err(format!("the hero of this test holds no item; the pass asked about {item:?}"))
+    }
+    fn soldier(&mut self, ecs: &mercs2_core::World, at: mercs2_engine::spawn::SoldierAt, rng: &mut mercs2_core::random::Lcg, rt: &mut u16) -> Result<mercs2_engine::anim::soldier::PooledNode, String> {
+        self.sw.soldier_node(ecs, at, true, rng, rt)
+    }
+    fn release(&mut self, node: mercs2_engine::anim::soldier::PooledNode) -> Result<(), String> {
+        self.sw.release_soldier_node(node)
+    }
+}
+
+/// The aim bit through the real per-frame path: the hero a save load spawns (`mattias`, on foot, a player) gets its soldier
+/// node at idx42 from the streaming world's Init, then [`mercs2_engine::spawn::update_human_controllers`] runs every frame
+/// (dt 1/30): the controller Update `0x689980`, which runs the node's Update `0x73CC40`. With RTHuman `+0x3C` stance bits 2
+/// (the player controller's aim, `0x426D90` case 3) the aim track `+0x11A8` fades in at 5/s and the bit `0x20` is set by
+/// `0x74054E` in the frame after its weight reaches exactly 1.0 (gate A12's `aim2` case: the seventh frame); with the stance
+/// dropped to 0 `0x740560` clears it in that frame. Dropping stance 2 to 1 keeps it (gate A12's `aim2_to_1`: `0x740130` sets
+/// it again before the track's fade-out runs). Negative control: stance 1 alone never sets it.
+#[test]
+fn aim_bit_through_the_per_frame_pass() {
+    use std::{cell::RefCell, rc::Rc};
+    const MATTIAS: u32 = 0x8000_0003;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let ops = sw.take_human_ops();
+    drain(&ecs, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
+    let e = guids.borrow().entity_of(hero).expect("bound");
+    assert!(holds_a_soldier_node(&ecs, e), "idx42 built the hero's LandMovement node");
+    assert!(ecs.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(e).is_ok(), "the hero's physics actor (0x17BF888)");
+
+    let run = |sw: &mut mercs2_engine::game_world::StreamingWorld, rng: &mut mercs2_core::random::Lcg, stances: &[u16]| -> Vec<bool> {
+        let mut bits = Vec::new();
+        for &s in stances {
+            {
+                let w = ecs.borrow();
+                let mut rt = w.get::<&mut mercs2_core::RtHuman>(e).expect("idx42's RTHuman record");
+                rt.flags_3c = (rt.flags_3c & 0xFFFC) | s;
+            }
+            let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), 1.0 / 30.0, rng, &mut PassReads { sw }).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(passes.len(), 1);
+            assert!(passes[0].dispatched.is_empty() && passes[0].released_wrappers.is_empty(), "no rebuild: {:?}", passes[0]);
+            bits.push(ecs.borrow().get::<&mercs2_core::RtHuman>(e).unwrap().flags_3c & 0x20 != 0);
+        }
+        bits
+    };
+    let mut rng = mercs2_core::random::Lcg::game();
+    // the controller's own track fades in over 0.2 s after idx42 (0x689B0C clears the bit while it is under 1.0)
+    let settle = run(&mut sw, &mut rng, &[0; 10]);
+    assert!(settle.iter().all(|&b| !b), "not aiming: {settle:?}");
+    let aim = run(&mut sw, &mut rng, &[2; 9]);
+    assert_eq!(aim, [false, false, false, false, false, false, true, true, true], "stance 2: set in the seventh frame and kept");
+    let drop = run(&mut sw, &mut rng, &[0; 3]);
+    assert_eq!(drop, [false, false, false], "stance 0: cleared in the frame it drops (0x740560)");
+    let again = run(&mut sw, &mut rng, &[2; 12]);
+    assert!(again[again.len() - 1], "stance 2 again sets it");
+    let to1 = run(&mut sw, &mut rng, &[1; 4]);
+    assert_eq!(to1, [true, true, true, true], "stance 2 to 1 keeps it (0x740560 clears, 0x740130 sets again)");
+    // stance 1 to 0: the aim leave of state 1 is 0x7406F0, which does not touch the bit, and 0x740130 no longer sets it
+    // (+0x15EC is 0): the bit stays, as the exe's bytes leave it (no other writer clears it in the node)
+    let drop = run(&mut sw, &mut rng, &[0; 2]);
+    assert_eq!(drop, [true, true], "stance 1 to 0 leaves the bit set (0x7406F0)");
+    let fresh = run(&mut sw, &mut rng, &[2; 1]);
+    assert_eq!(fresh, [true], "stance 2 from 0: 0x740750 / 0x7400B0, the bit was never cleared");
+    let clear = run(&mut sw, &mut rng, &[0; 1]);
+    assert_eq!(clear, [false], "stance 2 to 0: 0x740560 clears it");
+    let only1 = run(&mut sw, &mut rng, &[1; 12]);
+    assert!(only1.iter().all(|&b| !b), "negative control: stance 1 alone never sets it: {only1:?}");
+}
