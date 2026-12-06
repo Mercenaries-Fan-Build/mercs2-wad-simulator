@@ -245,6 +245,25 @@ fn aim_cone(angle_deg: f32, human_held: bool) -> f32 {
 }
 
 impl RuntimeWeaponProjectile {
+    /// The branch of `FUN_00666220` [`Self::build`] does not run for the template `key`, named by its exe range:
+    /// no `Equipment` record (the vehicle / mounted path), a `WeaponRecoilVehicle.ControllerName`, SpecialCaseType 3.
+    /// `None` when the build runs whole.
+    pub fn unported_branch(t: &crate::stats::WeaponTemplates, key: u32) -> Option<String> {
+        if !t.equipment.contains_key(&key) {
+            return Some(format!("template 0x{key:08X}: no Equipment record; FUN_00666220's non-human-held path (0x00666318-0x0066661A) is not ported"));
+        }
+        if let Some(r) = t.recoil_vehicle.get(&key).filter(|r| r.controller_name != 0) {
+            return Some(format!(
+                "template 0x{key:08X}: WeaponRecoilVehicle.ControllerName 0x{:08X}; FUN_00666220 0x0066665F-0x006666EE is not ported",
+                r.controller_name
+            ));
+        }
+        if t.projectile_base.get(&key).is_some_and(|w| w.special_case_type == 3) {
+            return Some(format!("template 0x{key:08X}: SpecialCaseType 3 (laser); FUN_00666220's laser object (0x0066698D-) is not ported"));
+        }
+        None
+    }
+
     /// `FUN_00666220`: the firing state of the weapon template `key`, for a weapon held by a human (the
     /// template has an `Equipment` record, flag `0x08` at `0x006662F3`, and with it flag `0x10`,
     /// `0x0066635C`). `magazine` is the `0x00DF9110` relation lookup at `0x006662C7`: the key of the
@@ -263,19 +282,8 @@ impl RuntimeWeaponProjectile {
     /// `FUN_00519250` (`and 0xD800`) nor by this function.
     pub fn build(t: &crate::stats::WeaponTemplates, key: u32, magazine: u32) -> Result<Self, String> {
         let wpb = t.projectile_base.get(&key).ok_or_else(|| format!("template 0x{key:08X} has no WeaponProjectileBase"))?;
-        if !t.equipment.contains_key(&key) {
-            return Err(format!("template 0x{key:08X}: no Equipment record; FUN_00666220's non-human-held path is not ported"));
-        }
-        if let Some(r) = t.recoil_vehicle.get(&key) {
-            if r.controller_name != 0 {
-                return Err(format!(
-                    "template 0x{key:08X}: WeaponRecoilVehicle.ControllerName 0x{:08X}; FUN_00666220 0x0066665F-0x006666EE is not ported",
-                    r.controller_name
-                ));
-            }
-        }
-        if wpb.special_case_type == 3 {
-            return Err(format!("template 0x{key:08X}: SpecialCaseType 3 (laser); FUN_00666220's laser object is not ported"));
+        if let Some(e) = Self::unported_branch(t, key) {
+            return Err(e);
         }
         if !(wpb.rate_of_fire > 0.0) {
             return Err(format!("template 0x{key:08X}: RateOfFire {} is not above 0", wpb.rate_of_fire));
