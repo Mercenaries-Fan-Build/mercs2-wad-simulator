@@ -186,6 +186,86 @@ pub fn drain_seat_changes(
     Ok(changes.len())
 }
 
+/// What the seat pump's switch `0x53F110` did with one link event ([`seat_link_event`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeatArm {
+    /// A kind no arm takes (the table `0x53F288`'s index 5, or above 0x10: `0x53F26A`), or kind 0 with no RTHuman
+    /// record for the object (`0x53F140`) or one whose `+0x3C` holds bit `0x1000` or `0x40` (`0x53F16C`, `0x53F174`).
+    Nothing,
+    /// An arm whose callee is not ported: it LOGGED one line and did nothing else.
+    Logged(u32),
+}
+
+/// The seat pump `0x532F80`'s first loop (called from the master tick at `0x4C990C`): its link events from the
+/// queue `0x11CA560`, sixteen a pop (`0x532F94`, handle `[0xD6CB70]`) until a pop answers 0 (`0x532FD7`), each to
+/// the switch `0x53F110` ([`seat_link_event`]) in order. The pump's other loops (`0x4CEBA0` → `0x53F400`, `0x4B2230`
+/// → `0x53F6A0`, the car / boat rings `0x40EA90` / `0x40EC20`, `0x406780` → `0x53F2A0`) are other queues: the rings'
+/// are the port's [`crate::gameplay::GameplaySystems`] pump, the rest are not ported. `world` and `guids` answer the
+/// RTHuman lookups. Answers the events it took.
+///
+/// The master tick runs it after the owner updates (`0x4C98AA`) and before the physics pump's second call
+/// (`0x4C9C5B`); the port runs it after the whole Havok step (DEPARTURE, listed in the support inventory: no
+/// ported reader of the queue sees the other's work, as each takes its own copy of an event).
+pub fn seat_pump(game: &mut crate::havok::HavokGame, world: &World, guids: &GuidMap) -> Result<usize, String> {
+    use crate::damage_queue::{LINK_SEAT_PUMP, LINK_SUBSCRIBERS};
+    let mut taken = 0;
+    loop {
+        let events = game.link_queue.pop(LINK_SEAT_PUMP, LINK_SUBSCRIBERS[LINK_SEAT_PUMP].per_pop)?;
+        if events.is_empty() {
+            return Ok(taken);
+        }
+        for e in &events {
+            seat_link_event(world, guids, e);
+        }
+        taken += events.len();
+    }
+}
+
+/// The seat pump's switch `0x53F110` on one link event (`eax` the event): on the kind (`+0x0C`), by the byte table
+/// `0x53F288` and the jump table `0x53F270` (read from the bytes: kind 0 → `0x53F131`, 4 → `0x53F190`, 8 →
+/// `0x53F1C0`, 0xC → `0x53F1D8`, 0x10 → `0x53F24C`; every other kind up to 0x10 → `0x53F26A`, above 0x10 the same by
+/// `ja` at `0x53F11D`):
+/// - kind 0 (the player's use of an entrance, `0x69D24D`): the object's (`+0x10`) RTHuman record (`0x5857E0` on
+///   `0x17BF9C8`: the port's [`mercs2_core::RtHuman`] on the object's entity): none → nothing (`0x53F140`); `+0x3C` bit
+///   `0x800` → `0x540690(object, +0x14)` (`0x53F159`); bit `0x1000` or bit `0x40` → nothing; else the entrance enter
+///   `0x538FE0(object, +0x14)` (`0x53F182`);
+/// - kind 4: `0x53A9F0(object, (i8) +0x21, &{+0x00, +0x04, +0x08})` (`0x53F1B2`);
+/// - kind 8: `0x540990(object, +0x18, 0)` (`0x53F1CA`, the transfer to a seat);
+/// - kind 0xC: `0x5358F0(+0x18)` with `eax` the object; when it answers false, a kind-0xD event {the position
+///   `[0x11766F0..F8]`, the object, `+0x14`, 0, 0, bytes 0} through the poster `0x4239F0` (`0x53F1DF`–`0x53F241`);
+/// - kind 0x10: the object's RiderLink record (`0x538E00` on `0xDF8408`): its `+4` 0xA becomes 0xF (`0x53F24C`–
+///   `0x53F263`).
+///
+/// **LOG** (each callee unported, or a record the port does not hold): `0x540690` (unassigned), `0x538FE0` (this
+/// stream's: the entrance enter, its animated route), `0x53A9F0`, `0x540990`, `0x5358F0`, and kind 0x10's RiderLink
+/// record (the [`crate::havok::ScriptSeats`] stand-in holds no RiderLink records): one stderr line each, naming the
+/// address, the stream and the event; nothing else follows.
+pub fn seat_link_event(world: &World, guids: &GuidMap, e: &crate::damage_queue::LinkEvent) -> SeatArm {
+    let log = |address: u32, what: &str, stream: &str| {
+        eprintln!(
+            "[link-queue] LOG: the seat pump 0x53F110 kind 0x{:X} reaches 0x{address:06X} ({what}, {stream} stream, not ported): object 0x{:08X} target 0x{:08X} seat 0x{:08X}",
+            e.kind, e.object, e.target, e.seat
+        );
+        SeatArm::Logged(address)
+    };
+    match e.kind {
+        0 => {
+            let flags = guids.entity_of(e.object).and_then(|entity| world.get::<&mercs2_core::RtHuman>(entity).ok().map(|r| r.flags_3c));
+            match flags {
+                None => SeatArm::Nothing,
+                Some(f) if f & 0x800 != 0 => log(0x54_0690, "the RTHuman +0x3C bit 0x800 arm", "unassigned"),
+                Some(f) if f & 0x1000 != 0 || f & 0x40 != 0 => SeatArm::Nothing,
+                Some(_) => log(0x53_8FE0, "the entrance enter", "vehicles"),
+            }
+        }
+        4 => log(0x53_A9F0, "kind 4's callee", "unassigned"),
+        8 => log(0x54_0990, "the transfer to a seat", "vehicles"),
+        0xC => log(0x53_58F0, "kind 0xC's test and its kind-0xD post", "unassigned"),
+        0x10 => log(0x53_8E00, "the RiderLink record's +4 0xA -> 0xF (no RiderLink records: the ScriptSeats stand-in)", "vehicles"),
+        _ => SeatArm::Nothing,
+    }
+}
+
 /// A driver's steering state: what each Turn command (`0x3483DBF1`) posts to its vehicle's driver
 /// (`FUN_005402B0` on the car ring, `FUN_00540370` on the boat ring → `FUN_00535590`). Each state
 /// plays its own looping clip; `Zero` is the `InVehicle` stance's `Idle`.
@@ -406,5 +486,41 @@ mod tests {
         scene_follows_vehicles(&world, &mut guids);
         assert_eq!(guids.take_moved(), vec![7]);
         assert_eq!(guids.scene(7).unwrap().pos, [5.0, 0.0, 0.0]);
+    }
+
+    /// The seat pump `0x532F80` over the link-event queue and its switch `0x53F110`: kind 0 by the object's RTHuman
+    /// `+0x3C` (none → nothing; `0x800` → `0x540690`; `0x1000` / `0x40` → nothing; else the entrance enter
+    /// `0x538FE0`); kinds 4 / 8 / 0xC / 0x10 to their callees; kinds 3 / 7 and 0x11 to nothing. The pump takes its
+    /// own copy of each event, sixteen a pop, and leaves the others' copies.
+    #[test]
+    fn the_seat_pump_switches_on_the_events_kind() {
+        use crate::damage_queue::{LinkEvent, LINK_PHYSICS_PUMP, LINK_SEAT_PUMP};
+        const HERO: u32 = 0x4000_5398;
+        let mut world = World::new();
+        let mut guids = GuidMap::new();
+        let hero = world.spawn((mercs2_core::RtHuman::at_creation(None, false),));
+        guids.bind(HERO, hero);
+        let use_of = |object: u32| LinkEvent { kind: 0, object, target: 0x4004_9FBE, ..LinkEvent::default() };
+        let flags = |f: u16| {
+            world.get::<&mut mercs2_core::RtHuman>(hero).unwrap().flags_3c = f;
+            seat_link_event(&world, &guids, &use_of(HERO))
+        };
+        assert_eq!(flags(0), SeatArm::Logged(0x53_8FE0), "the entrance enter");
+        assert_eq!(flags(0x80), SeatArm::Logged(0x53_8FE0), "the carried bit 7 is no test of the arm");
+        assert_eq!(flags(0x800), SeatArm::Logged(0x54_0690));
+        assert_eq!(flags(0x1000), SeatArm::Nothing);
+        assert_eq!(flags(0x40), SeatArm::Nothing);
+        assert_eq!(flags(0x840), SeatArm::Logged(0x54_0690), "0x800 is tested first");
+        assert_eq!(seat_link_event(&world, &guids, &use_of(0x4000_0001)), SeatArm::Nothing, "no RTHuman record");
+        let kind = |k: u32| seat_link_event(&world, &guids, &LinkEvent { kind: k, object: HERO, ..LinkEvent::default() });
+        assert_eq!([4, 8, 0xC, 0x10].map(kind), [0x53_A9F0, 0x54_0990, 0x53_58F0, 0x53_8E00].map(SeatArm::Logged));
+        assert_eq!([1, 2, 3, 5, 7, 0xB, 0xF, 0x11, 0xFFFF_FFFF].map(kind), [SeatArm::Nothing; 9]);
+        let mut game = crate::havok::HavokGame::default();
+        for k in 0..20 {
+            assert!(game.post_link_event(&LinkEvent { kind: 3, object: k, ..LinkEvent::default() }));
+        }
+        assert_eq!(seat_pump(&mut game, &world, &guids).unwrap_or_else(|e| panic!("{e}")), 20);
+        assert_eq!((game.link_queue.waiting(LINK_SEAT_PUMP), game.link_queue.waiting(LINK_PHYSICS_PUMP)), (0, 20));
+        assert_eq!(seat_pump(&mut game, &world, &guids).unwrap_or_else(|e| panic!("{e}")), 0);
     }
 }
