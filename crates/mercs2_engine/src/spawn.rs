@@ -88,38 +88,72 @@ impl HumanTemplate {
 pub const DEFAULT_STANCE: u32 = 0x12C0_7B18;
 /// See [`DEFAULT_STANCE`].
 pub const DEFAULT_ACTION: u32 = 0xB4DA_003B;
+/// `OnLadder`: `0x5E2CD838 + 0xC467B4F2` (`0x667E97..0x667E9C`), a rider whose RiderLink entrance is a ladder.
+pub const STANCE_ON_LADDER: u32 = 0x2294_8D2A;
+/// `Subdued` (`0x67EAAA1B`, `0x667EB6` / `0x667EC4`): the stance, or with InVehicle the action, of a carried human.
+pub const SUBDUED: u32 = 0x67EA_AA1B;
+/// `DEAD` (`0x5B50C577`, `0x667EDE`): the action of a human whose SceneObject `+0x1A` bit 0 is set.
+pub const ACTION_DEAD: u32 = 0x5B50_C577;
+
+/// What the Carryable lookup `FUN_00667CB0` makes (`0x667D83`, own-else-template) finds for a human the port builds:
+/// nothing. No worldentity template carries the class (`mercs2_probe we-template --class Carryable`: "no component
+/// class"), and its one creator is the HumanAnimationSystem deactivate saving a carried object (`0x668206`), which runs
+/// on a human that already existed.
+pub const CARRIED: bool = false;
+
+/// The `(Stance, Action)` idx42 creates a human's HumanStateMachine in when the human has none (`FUN_00667CB0`,
+/// `0x667E18..0x667EE5`):
+/// - Upright, Idle ([`DEFAULT_STANCE`], [`DEFAULT_ACTION`]);
+/// - with a RiderLink row for the human (`0x648D80` on the riders' index `0xDF8458`, `0x667E32`; `rider` its record's three
+///   words): InVehicle, or OnLadder when the record's `+8` entrance is non-zero, its `+4` is not 3 and `ladder(entrance)`,
+///   the entrance's EntranceParameters `+0x18` bit 2 (`bLadder`, `0x667E6C..0x667E8B`);
+/// - `carried` (the `0x17BE758` row with a non-zero `+0`, `0x667D8A..0x667DA2`): an InVehicle human's action becomes
+///   [`SUBDUED`], any other's stance does (`0x667EA5..0x667ECB`);
+/// - `dead` (SceneObject `+0x1A` bit 0, `0x667ED8`): the action becomes [`ACTION_DEAD`].
+pub fn hsm_creation(rider: Option<[u32; 3]>, ladder: &dyn Fn(u32) -> bool, carried: bool, dead: bool) -> (u32, u32) {
+    use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+    let mut stance = DEFAULT_STANCE;
+    let mut action = DEFAULT_ACTION;
+    if let Some(w) = rider {
+        stance = if w[2] != 0 && w[1] != 3 && ladder(w[2]) { STANCE_ON_LADDER } else { STANCE_IN_VEHICLE };
+    }
+    if carried {
+        if stance == STANCE_IN_VEHICLE {
+            action = SUBDUED;
+        } else {
+            stance = SUBDUED;
+        }
+    }
+    if dead {
+        action = ACTION_DEAD;
+    }
+    (stance, action)
+}
 
 /// Build the human an activation completes, the human listeners' completes in listener-index order
 /// ([`docs/reverse_engineer/npc_actors/activation.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/activation.md) §1.4):
 /// - idx4 ModelName `0x6696A0`: the model (`ModelRef`), and RuntimeHealth with max = cur = the
 ///   template's `Health` word 0;
-/// - idx42 HumanAnimationSystem `0x6686C0` → `FUN_00667CB0`: the HumanStateMachine in
-///   `(Upright, Idle)` ([`DEFAULT_STANCE`], [`DEFAULT_ACTION`]), the RTHuman record
+/// - idx42 HumanAnimationSystem `0x6686C0` → `FUN_00667CB0`: the RTHuman record
 ///   ([`mercs2_core::RtHuman::at_creation`] from the spawn rotation) and the animation controller
 ///   (`HumanAnimationSet` with the template's `{Gender, CharacterName}`, `AnimController`).
 ///
 /// Not built here: idx16 `_HumanPhysics` (the body, `ws-ground`'s actor), idx21 Ai / idx29 Stimulus
 /// (the template's AI records, `ws-ai`'s decode), idx81 EquipmentLink / idx85 SoundEffect / idx89
-/// ObjectScript; the HumanStateMachine's RiderLink / Carryable / dead-latch overrides (`0x667E03..`)
-/// need the link children the spawn worker makes, which no spawn makes yet. The `Association` goes on
-/// raw as `AiFaction`. Deliberately **not** `PlayerControlled`: retail possession is applied on
-/// *attach* (`FUN_006A4060` writes the character GUID to `player+0x20` at `0x006A422E`), never here.
+/// ObjectScript, and the HumanStateMachine: idx42 creates it when the human has none, in the state its RiderLink
+/// row and its SceneObject row give ([`hsm_creation`], [`human_animation_complete`]), so it is not made before.
+/// The `Association` goes on raw as `AiFaction`. Deliberately **not** `PlayerControlled`: retail possession is
+/// applied on *attach* (`FUN_006A4060` writes the character GUID to `player+0x20` at `0x006A422E`), never here.
 pub fn spawn_character(world: &mut World, human: &HumanTemplate, model: u32, transform: Transform) -> Entity {
     use crate::anim::{AnimController, HumanAnimationSet};
-    use mercs2_core::{Health, Human, HumanState, RtHuman};
+    use mercs2_core::{Health, Human, RtHuman};
 
-    // The Carryable lookup `FUN_00667CB0` makes (`0x667D83`, own-else-template) finds nothing for a
-    // human built here: no worldentity template carries the class (`mercs2_probe we-template --class
-    // Carryable`: "no component class"), and its one creator is the HumanAnimationSystem deactivate
-    // saving a carried object (`0x668206`), which runs on a human that already existed.
-    let carried = false;
     let e = world.spawn((
         transform,
         mercs2_core::ModelRef { model },
         Health::new(human.health),
         Human,
-        HumanState { stance: DEFAULT_STANCE, action: DEFAULT_ACTION, ..HumanState::default() },
-        RtHuman::at_creation(Some(transform.rotation), carried),
+        RtHuman::at_creation(Some(transform.rotation), CARRIED),
         HumanAnimationSet::new(human.identity.gender, human.identity.character),
         AnimController::default(),
     ));
@@ -920,14 +954,15 @@ pub struct Idx42Human<'a> {
 }
 
 /// The HumanAnimationSystem listener's complete (idx42, `0x6686C0` → `0x667CB0`), its RTHuman and controller parts, for the
-/// human `entity` whose `_HumanPhysics` record, riding and transform's rotation are `human`'s:
+/// human `entity` whose `_HumanPhysics` record and transform's rotation when its complete ran (`0x665AF0`) are `human`'s:
 ///
 /// - the RTHuman record (`0x6680AC`, the upsert `0x64A600`: written whether or not one exists) at its creation values
-///   ([`mercs2_core::RtHuman::at_creation`]); the Carryable lookup (`0x667D83`) finds nothing for a human here (no template
-///   carries the class, [`spawn_character`]), so it is not carried;
-/// - the stance is the one the HumanStateMachine is created in (`0x667E26`: Upright; a rider's own RiderLink makes it
-///   InVehicle, `0x667E03..`), and a human without a HumanStateMachine gets one in that stance, action Idle; the setter
-///   then runs with its own pair (`0x667F25` / `0x667E03`, [`hsm_set_state`]), posting to `queue`; the stance
+///   ([`mercs2_core::RtHuman::at_creation`]); the Carryable lookup (`0x667D83`) finds nothing for a human here
+///   ([`CARRIED`]);
+/// - the HumanStateMachine: a human that has one (`0x6496B0` on `0xDF9990`, `0x667DAD`) keeps its `(Stance, Action)`; a
+///   human without one gets one in `created` (`0x667E18..0x667F25`, [`hsm_creation`]: Upright / Idle, InVehicle or
+///   OnLadder for a rider); the setter `0x68CC00` ([`hsm_set_state`]) then runs with the machine's own pair
+///   (`0x667F25` / `0x667E03`), posting to `queue`; the stance dispatched is the machine's; the stance
 ///   dispatch first clears the RTHuman `+0x3C` bits 8 and 15 (`and word [eax+0x3C],
 ///   0x7EFF` at `0x689BAF`); `controller` (the `0x689620` object, spawned with what its build reads of the world) is built
 ///   ([`HumanAnimationControllerNEW::activate`]), an Upright soldier's node by `agents`' soldier builder
@@ -943,24 +978,27 @@ pub fn human_animation_complete(
     entity: Entity,
     mut controller: HumanAnimationControllerNEW,
     human: Idx42Human<'_>,
+    created: (u32, u32),
     agents: &mut crate::locomotion::AgentWorld<'_>,
 ) -> Result<(), String> {
-    let Idx42Human { physics, orientation, riding } = human;
+    let Idx42Human { physics, orientation, .. } = human;
     let guid = controller.guid;
     let q = mercs2_core::glam::Quat::from_array(orientation);
-    ecs.insert_one(entity, mercs2_core::RtHuman::at_creation(Some(q), false))
+    ecs.insert_one(entity, mercs2_core::RtHuman::at_creation(Some(q), CARRIED))
         .map_err(|e| format!("idx42 (0x6680AC): human 0x{guid:08X}'s entity {entity:?}: {e}"))?;
-    let stance = match riding {
-        crate::locomotion::Riding::OnFoot => DEFAULT_STANCE,
-        crate::locomotion::Riding::Seated(_) => mercs2_formats::anim_select::STANCE_IN_VEHICLE,
-    };
     let speeds = [physics.upright_walk_speed, physics.upright_jog_speed, physics.upright_run_speed];
-    // The HumanStateMachine is created here when the human has none (`0x667CB0`; [`DEFAULT_STANCE`]): in the stance the
-    // dispatch builds for, action Idle. A human `spawn_character` built holds one already.
-    if ecs.get::<&mercs2_core::HumanState>(entity).is_err() {
-        ecs.insert_one(entity, mercs2_core::HumanState { stance, action: DEFAULT_ACTION, ..mercs2_core::HumanState::default() })
-            .map_err(|e| format!("idx42 (0x667CB0): human 0x{guid:08X}'s HumanStateMachine: {e}"))?;
-    }
+    // The HumanStateMachine a human has keeps its (Stance, Action) (`0x667DAD`); one without gets one in `created`
+    // (`0x667E18..0x667F25`, [`hsm_creation`]). The stance dispatched is the machine's.
+    let held = ecs.get::<&mercs2_core::HumanState>(entity).ok().map(|h| h.stance);
+    let stance = match held {
+        Some(stance) => stance,
+        None => {
+            let (stance, action) = created;
+            ecs.insert_one(entity, mercs2_core::HumanState { stance, action, ..mercs2_core::HumanState::default() })
+                .map_err(|e| format!("idx42 (0x667CB0): human 0x{guid:08X}'s HumanStateMachine: {e}"))?;
+            stance
+        }
+    };
     // Both arms of 0x667CB0 call the setter with the HumanStateMachine's own pair: a new one after writing it (0x667F25),
     // an existing one with its table (0x667E03). The record {guid, s, a, s, a, 0} reaches the controller at the next pass.
     let (s, a) = {
@@ -1251,9 +1289,9 @@ mod tests {
     }
 
     /// A human template becomes what its activation's listeners build from its records: RuntimeHealth
-    /// at the template's Health, the HumanStateMachine in `(Upright, Idle)`, the animation identity
-    /// `{Gender, CharacterName}`, the model, and the raw `Association` as its faction — and nothing the
-    /// records do not give (no AI component without its decode, no ragdoll at spawn).
+    /// at the template's Health, the animation identity `{Gender, CharacterName}`, the model, and the raw
+    /// `Association` as its faction — and nothing the records do not give (no AI component without its decode, no
+    /// ragdoll at spawn, no HumanStateMachine before idx42 creates it at `0x667E18`).
     #[test]
     fn a_human_template_spawns_its_records() {
         use crate::ai::{AiFaction, Perception};
@@ -1263,8 +1301,7 @@ mod tests {
         let mut world = World::new();
         let npc = spawn_character(&mut world, &oc_soldier(), 0x0D0B_8CF5, Transform::from_translation(Vec3::new(3.0, 0.0, 4.0)));
         assert_eq!(*world.get::<&Health>(npc).unwrap(), Health { cur: 125.0, max: 125.0 });
-        let st = *world.get::<&HumanState>(npc).unwrap();
-        assert_eq!((st.stance, st.action), (DEFAULT_STANCE, DEFAULT_ACTION));
+        assert!(world.get::<&HumanState>(npc).is_err(), "idx42 creates the HumanStateMachine (0x667E18), not the spawn");
         let set = *world.get::<&HumanAnimationSet>(npc).unwrap();
         assert_eq!((set.gender, set.character), (0, 0));
         assert!(world.get::<&AnimController>(npc).is_ok());
@@ -1277,25 +1314,48 @@ mod tests {
         assert!(world.get::<&crate::combat::Ragdollable>(npc).is_err(), "no ragdoll at spawn");
     }
 
-    /// The default state's two hashes are the names the exe's constants carry.
+    /// The default state's two hashes are the names the exe's constants carry, and so are the creation's others.
     #[test]
     fn the_default_state_is_upright_idle() {
         use mercs2_formats::hash::pandemic_hash_m2;
         assert_eq!(DEFAULT_STANCE, pandemic_hash_m2("Upright"));
         assert_eq!(DEFAULT_ACTION, pandemic_hash_m2("Idle"));
+        assert_eq!(STANCE_ON_LADDER, pandemic_hash_m2("OnLadder"));
+        assert_eq!(STANCE_ON_LADDER, mercs2_formats::anim_select::STANCE_IN_VEHICLE.wrapping_add(0xC467_B4F2), "0x667E97..0x667E9C");
+        assert_eq!(SUBDUED, pandemic_hash_m2("Subdued"));
+        assert_eq!(ACTION_DEAD, pandemic_hash_m2("DEAD"));
+    }
+
+    /// idx42's creation state (`0x667E18..0x667EE5`) for each branch: no RiderLink row → Upright / Idle; a row → InVehicle,
+    /// OnLadder only with a non-zero entrance, `+4` not 3 and the entrance's bLadder; carried → Subdued (the stance, or an
+    /// InVehicle human's action); dead → DEAD. Negative controls: a ladder entrance with `+4` = 3, a zero entrance, an
+    /// entrance without bLadder all stay InVehicle.
+    #[test]
+    fn the_hsm_creation_follows_the_rider_row() {
+        use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+        const LADDER: u32 = 0x4000_52A4;
+        let ladder = |e: u32| e == LADDER;
+        assert_eq!(hsm_creation(None, &ladder, false, false), (DEFAULT_STANCE, DEFAULT_ACTION));
+        assert_eq!(hsm_creation(Some([0; 3]), &ladder, false, false), (STANCE_IN_VEHICLE, DEFAULT_ACTION), "the SeatLink Rider arm's zeros");
+        assert_eq!(hsm_creation(Some([0, 0, LADDER]), &ladder, false, false), (STANCE_ON_LADDER, DEFAULT_ACTION));
+        assert_eq!(hsm_creation(Some([0, 3, LADDER]), &ladder, false, false), (STANCE_IN_VEHICLE, DEFAULT_ACTION), "+4 = 3 skips the test");
+        assert_eq!(hsm_creation(Some([0, 0, 0x4000_52A5]), &ladder, false, false), (STANCE_IN_VEHICLE, DEFAULT_ACTION), "no bLadder");
+        assert_eq!(hsm_creation(None, &ladder, true, false), (SUBDUED, DEFAULT_ACTION));
+        assert_eq!(hsm_creation(Some([0; 3]), &ladder, true, false), (STANCE_IN_VEHICLE, SUBDUED));
+        assert_eq!(hsm_creation(Some([0, 0, LADDER]), &ladder, true, true), (SUBDUED, ACTION_DEAD), "carried OnLadder: the stance");
+        assert_eq!(hsm_creation(None, &ladder, false, true), (DEFAULT_STANCE, ACTION_DEAD));
     }
 
     /// A spawned character is a **person** but not possessed: retail possession is applied on attach
     /// (`FUN_006A4060` writes the character GUID to `player+0x20`), never at spawn.
     #[test]
     fn character_spawns_as_a_human_but_unpossessed() {
-        use mercs2_core::{HumanState, PlayerControlled};
+        use mercs2_core::PlayerControlled;
 
         let mut world = World::new();
         let npc = spawn_character(&mut world, &oc_soldier(), 1, Transform::IDENTITY);
 
         assert!(world.get::<&mercs2_core::Human>(npc).is_ok(), "a spawned character is a person");
-        assert!(world.get::<&HumanState>(npc).unwrap().can_fire(), "spawns armed and unlocked");
         assert!(
             world.get::<&PlayerControlled>(npc).is_err(),
             "possession is applied on attach, not at spawn"
