@@ -9,7 +9,8 @@
 //! `+0xB0`, `+0xB4`, the `+0x74` list, every active top track (slot, source, progress, rate, eased, weight, flags), the node words
 //! `+0x08`, the snapshot's word and outputs, the pool's free and used lists with each node's word `+0x08`, and RTHuman `+0x30`,
 //! `+0x34`, `+0x3C`, bit for bit. The exe's stubbed calls (the ActionTable update `0x68A8C0`, the node Update `0x73CC40`, the
-//! snapshot capture `0x735DC0`) are the ones the port lists as unported, in the same cases.
+//! snapshot capture `0x735DC0`) are the ones the port lists as unported or, for `0x73CC40`, hands to the `node_update` this
+//! gate stubs the same way (gate A12 runs the node's Update), in the same cases.
 //!
 //! The soldier builder hands out the pool's head with the two words of Init `0x73B550` this gate reads (word `+0x08` = its bits
 //! 0–2 and a count of 1, `0x73B57A`; RTHuman `+0x3C` bit `0x20` cleared, `0x7405C2`); the rest of Init is gate A9's.
@@ -159,11 +160,21 @@ fn update(p: &mut Port, frame: &ControllerFrame, dt: f32) -> Vec<u32> {
         *flags &= !0x20;
         Ok(n)
     };
-    let out = p.ctrl.update(dt, frame, &mut p.rt, &mut DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build }).unwrap();
+    let mut node_updates = 0;
+    let mut node_update = |_: &mut LandMovement, _: &mut mercs2_core::RtHuman, _: &mut mercs2_core::random::Lcg| {
+        node_updates += 1;
+        Ok(())
+    };
+    let out = p
+        .ctrl
+        .update(dt, frame, &mut p.rt, &mut DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build }, &mut node_update)
+        .unwrap();
     for n in out.released {
         pool.borrow_mut().release(n).unwrap();
     }
-    out.unported
+    let mut reached = out.unported;
+    reached.extend(std::iter::repeat_n(0x0073_CC40, node_updates));
+    reached
 }
 
 /// The port's state against the exe's after Update `pass`: a list of the differences.
