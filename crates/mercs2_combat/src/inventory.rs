@@ -1017,7 +1017,7 @@ mod tests {
         world.spawn((RuntimeInventory::default(), HumanState::default()))
     }
     fn weapon(world: &mut World, class: EquipmentType) -> Entity {
-        world.spawn((Equipment { class, local_hardpoint: 0, remote_hardpoint: 0 },))
+        world.spawn((Equipment { class, equipment_class: 0, equipment_name: 0, local_hardpoint: 0, remote_hardpoint: 0 },))
     }
 
     /// A [`LoadoutHost`] for unit tests: the calls that only notify are recorded and answer `Ok`; the ones
@@ -1169,7 +1169,7 @@ mod tests {
         const C4: u32 = 0x4000_5259;
         let mut w = World::new();
         let h = w.spawn((RuntimeInventory::default(),));
-        let carbine = w.spawn((Equipment { class: EquipmentType::Primary, local_hardpoint: 0, remote_hardpoint: RHAND },));
+        let carbine = w.spawn((Equipment { class: EquipmentType::Primary, equipment_class: 0, equipment_name: 0, local_hardpoint: 0, remote_hardpoint: RHAND },));
         let grenade = weapon(&mut w, EquipmentType::Secondary);
         let c4 = weapon(&mut w, EquipmentType::Secondary);
         let keys = [(carbine, CARBINE), (grenade, GRENADE), (c4, C4)];
@@ -1267,7 +1267,7 @@ mod tests {
             let mut w = World::new();
             let h = w.spawn((RuntimeInventory::default(),));
             let e = if run.carbine {
-                w.spawn((Equipment { class: EquipmentType::Primary, local_hardpoint: 0, remote_hardpoint: RHAND },))
+                w.spawn((Equipment { class: EquipmentType::Primary, equipment_class: 0, equipment_name: 0, local_hardpoint: 0, remote_hardpoint: RHAND },))
             } else {
                 weapon(&mut w, EquipmentType::Secondary)
             };
