@@ -2429,6 +2429,9 @@ pub struct StreamingWorld {
     /// worker's link loop adds to it and activation walks its children. `None` until attached: a spawn whose
     /// template has PhysicalLink rows is then an error.
     links: Option<std::rc::Rc<std::cell::RefCell<mercs2_core::RuntimePhysicalLinks>>>,
+    /// The RuntimeEntranceLink relation `0xDF9210`: vehicle → entrance object rows, which the spawn worker's
+    /// EntranceLink loop adds ([`Self::spawn_entrances`]).
+    entrance_links: mercs2_core::RuntimeEntranceLinks,
     /// The script host's player concern ([`Self::attach_players`]): its roster is the Players relation
     /// (`0x00DF9BE0`) a weapon's pending owner resolves through at the weapon's complete. `None` until
     /// attached: a pending owner other than 0 is then an error.
@@ -2630,6 +2633,7 @@ impl StreamingWorld {
             guids,
             world,
             links: None,
+            entrance_links: mercs2_core::RuntimeEntranceLinks::new(),
             players: None,
             resource_nodes: std::collections::HashMap::new(),
             machine_stand_ins: std::collections::HashSet::new(),
@@ -2694,6 +2698,11 @@ impl StreamingWorld {
     /// the spawn worker's link loop adds its rows there, and activation walks its children.
     pub fn attach_links(&mut self, links: std::rc::Rc<std::cell::RefCell<mercs2_core::RuntimePhysicalLinks>>) {
         self.links = Some(links);
+    }
+
+    /// The RuntimeEntranceLink relation `0xDF9210` ([`Self::spawn_entrances`] writes it).
+    pub fn entrance_links(&self) -> &mercs2_core::RuntimeEntranceLinks {
+        &self.entrance_links
     }
 
     /// Share the script host's player concern: its roster is the Players relation (`0x00DF9BE0`, index 2 of
@@ -3531,7 +3540,8 @@ impl StreamingWorld {
     /// - out of every viewer's range with the template's `HibernationControl` Flags set, the entity is
     ///   removed again and the spawn returns `None`;
     /// - otherwise `FUN_00673070`'s link gate (`0x67316F..0x6731B4`) lets its loops run: the PhysicalLink
-    ///   children are spawned and linked ([`Self::spawn_links`]);
+    ///   children are spawned and linked ([`Self::spawn_links`]), then the entrances ([`Self::spawn_entrances`]);
+    ///   its RiderLink loop (`0x673B3D`, riders spawned on `0xDF8408`) is not ported;
     /// - a kept key answers its template's `Equipment` row from here on ([`Self::bind_equipment`]);
     /// - in range, it activates now, `FUN_004F8DA0(key, flags bit 3, 1, !bit 3)` (`0x67488C..0x6748A0`),
     ///   its link children with it ([`Activator`]); its visual follows at the next presented step.
@@ -3555,6 +3565,7 @@ impl StreamingWorld {
             return Ok(None);
         }
         self.spawn_links(key, template, pos, quat)?;
+        self.spawn_entrances(key, template, pos, quat)?;
         self.bind_equipment(key, template)?;
         if mask == 0 {
             return Ok(Some(key));
@@ -3770,6 +3781,53 @@ impl StreamingWorld {
             serial = serial.max(row.serial).wrapping_add(1);
             let record = mercs2_core::LinkRecord { hardpoint: row.hard_point, child: row.name, position: row.pos, serial, rotation: row.quat };
             self.physical_link_insert(owner, child, row.name, record)?;
+        }
+        Ok(())
+    }
+
+    /// `FUN_00673070`'s EntranceLink loop (`0x673786..0x673B09`) for the new key `owner` of `template`, after its
+    /// PhysicalLink loop (and its ConstraintLink loop `0x6733D6..0x673753` on `0xDF8C10`, which no shipped template
+    /// reaches: no worldentity class `ConstraintLink`, container count 0 in both captures). The cursor
+    /// `FUN_006499F0(&0xDF8208, 1, 1)` walks the template's rows ([`crate::worldutil::TemplateRecords::entrance_links`],
+    /// as [`Self::spawn_links`] walks PhysicalLink's). Per row:
+    /// - a child template that is not negative skips the row (`jge 0x673AF9` at `0x673817`; 15 shipped rows name 0);
+    /// - the next key (`[mgr+0x10]++`, `0x67384C`..`0x673854`) is spawned from the child template at the owner's
+    ///   transform, `FUN_00673070(key, child, &xf, 0)` (`0x67385D`; [`Self::spawn_link_child`], which takes the key
+    ///   and makes the same call);
+    /// - the new key's SceneObject row loses `+0x1B` bits 6/7 (`0x6739F5`) and `FUN_006745A0` copies a template
+    ///   record's bits into its `+0x1A` / `+0x1B` (`0x6739F9`; its container is a SecuROM split, `0x50A09C`): NOT
+    ///   PORTED, as on the other spawn paths (the port's SceneObject row holds no `+0x1A` / `+0x1B`);
+    /// - `FUN_00649180(&0xDF9210, owner, key, NAME, &{HardPoint, NAME})` (`0x673A5B`), the RuntimeEntranceLink
+    ///   row, whose one add listener is `0x5182C0` ([`Self::grid_link_added`]: the entrance leaves the grid);
+    /// - `FUN_00649180(&0xDF9110, owner, key, key, &record)` (`0x673AEE`), the RuntimePhysicalLink row
+    ///   ([`Self::physical_link_insert`]), the record `{HardPoint, key, 0, 0, 0, serial, 0, 0, 0, 1.0}`
+    ///   (`0x673A60`..`0x673AE1`) with `serial = max_u(s, s + 1) + 1` and `s` the previous entrance's serial.
+    ///
+    /// The first entrance's `s` is `[esp+0x84]`, which nothing in `FUN_00673070`'s frame writes before
+    /// `0x673A6A` (`handoff/parity/ws-vehicles34/slot84.txt`): uninitialised stack (the captures hold `0x447A0000`
+    /// under the mid-mission car `0x40049FBC`, `0xBF70DB5C` under the new-game boat `0x000B378F`), taken as 0
+    /// (retail defect catalog #92): the entrances' serials are 2, 4, 6, ...
+    ///
+    /// Gated on the captures' rows (test `a_spawned_car_spawns_its_entrances_as_the_exe_does`).
+    fn spawn_entrances(&mut self, owner: u32, template: u32, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+        let Some(rows) = self.templates.entrance_links.get(&template).cloned() else { return Ok(()) };
+        if self.links.is_none() {
+            return Err(format!("spawn 0x{owner:08X} of 0x{template:08X}: its EntranceLink rows need the RuntimePhysicalLink relation attached"));
+        }
+        let mut serial: u32 = 0;
+        for row in rows {
+            if (row.child as i32) >= 0 {
+                continue;
+            }
+            let child = self.spawn_link_child(row.child, pos, quat)?;
+            let added = self.entrance_links.record(owner, row.name).is_none();
+            self.entrance_links.insert(owner, child, row.name, mercs2_core::EntranceLinkRecord { hardpoint: row.hard_point, name: row.name });
+            if added {
+                self.grid_link_added(owner, child)?;
+            }
+            serial = serial.max(serial.wrapping_add(1)).wrapping_add(1);
+            let record = mercs2_core::LinkRecord { hardpoint: row.hard_point, child, position: [0.0; 3], serial, rotation: [0.0, 0.0, 0.0, 1.0] };
+            self.physical_link_insert(owner, child, child, record)?;
         }
         Ok(())
     }
@@ -4040,6 +4098,7 @@ impl StreamingWorld {
         self.guids.borrow_mut().set_scene(key, mercs2_core::SceneRow { pos, quat, template, state: 0 });
         self.grid.insert(&o.registration(), false);
         self.spawn_links(key, template, pos, quat)?;
+        self.spawn_entrances(key, template, pos, quat)?;
         self.bind_equipment(key, template)?;
         Ok(key)
     }
@@ -4090,6 +4149,15 @@ impl StreamingWorld {
             self.activate_spawned(child, false, true)?;
         }
         self.link_post_root(owner)?;
+        self.grid_link_added(owner, child)
+    }
+
+    /// The add listener `0x5182C0` on a new (`owner`, `child`) row of a link container: the RuntimePhysicalLink
+    /// container's second ([`Self::physical_link_added`]) and the RuntimeEntranceLink container's only one (its
+    /// `+0x74` list in both captures: the object `0x198E1B0`, vtable `0xBB3864`, slot `+4` `0x5182C0`, `+8`
+    /// `0x8C1FA0`, `+0xC` `0x5181E0`). What it does: [`Self::physical_link_added`].
+    fn grid_link_added(&mut self, owner: u32, child: u32) -> Result<(), String> {
+        let state = |sw: &Self, k: u32| sw.guids.borrow().scene(k).map(|r| r.state);
         if (owner as i32) < 0 || (child as i32) < 0 || state(self, child).is_none() || !self.grid.contains(child) {
             return Ok(());
         }
@@ -6125,6 +6193,159 @@ mod stream_collision_tests {
             sw.link_pass(&mut ecs.borrow_mut()).unwrap_or_else(|e| panic!("{e}"));
             assert!(sw.link_tree.posted().is_empty());
             assert_eq!(guids.borrow().scene(child).unwrap().pos, pos, "the pass puts the child at its root's frame");
+        }
+
+        /// The entrance gate's mistakes, each a change to what the captured rows are taken to say.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum EntranceControl {
+            Exact,
+            /// The entrance serial advances by 1, not `max_u(s, s + 1) + 1`.
+            SerialStepOne,
+            /// The RuntimeEntranceLink row's sub-key is the entrance key, not its `NAME`.
+            SubKeyIsChild,
+            /// The entrances are minted before the PhysicalLink children.
+            EntrancesFirst,
+        }
+
+        /// The spawn worker `FUN_00673070`'s link loops on a spawned vehicle against the captures' rows
+        /// (`gate_data/entrance_links/rows.tsv`): the mid-mission car `0x40049FBC` (template `0x800063D8`) and the
+        /// new-game boat `0x000B378F` (template `0x80006A22`), each spawned here with `spawn_unit`. Keys are
+        /// compared as offsets: the captured children are the vehicle's next keys in row order, the PhysicalLink
+        /// children first, then the entrances, so the port's are its key + 1, + 2, ... Each captured
+        /// RuntimePhysicalLink and RuntimeEntranceLink row must be the port's row under the same (owner, sub-key),
+        /// record word for word, with its child's SceneObject template the captured one, out of the grid; and the
+        /// port holds no other row under the vehicle. The entrances' serials are compared from the first one, which
+        /// is the uninitialised `[esp+0x84]` + 2 in retail (catalog #92) and 2 in the port; the boat's PhysicalLink
+        /// serials are not compared (the captured boat was placed, the level load's path, catalog 64; the port's
+        /// runtime spawn takes the new-row path, gated on the car). Negative controls, each pinned to the first row
+        /// it breaks: a serial step of 1 (row 2), the entrance row keyed by its child (row 6), entrances minted
+        /// first (row 0).
+        #[test]
+        fn a_spawned_car_spawns_its_entrances_as_the_exe_does() {
+            use std::{cell::RefCell, rc::Rc};
+            struct Row {
+                capture: String,
+                rel: bool,
+                owner: u32,
+                attached: u32,
+                sub: u32,
+                words: Vec<u32>,
+                template: u32,
+            }
+            let hex = |s: &str| u32::from_str_radix(s, 16).unwrap_or_else(|e| panic!("{s}: {e}"));
+            let rows: Vec<Row> = include_str!("../gate_data/entrance_links/rows.tsv")
+                .lines()
+                .filter(|l| !l.starts_with('#'))
+                .map(|l| {
+                    let c: Vec<&str> = l.split('\t').collect();
+                    assert_eq!(c.len(), 7, "{l}");
+                    Row {
+                        capture: c[0].to_string(),
+                        rel: c[1] == "REL",
+                        owner: hex(c[2]),
+                        attached: hex(c[3]),
+                        sub: hex(c[4]),
+                        words: c[5].split(' ').map(hex).collect(),
+                        template: hex(c[6]),
+                    }
+                })
+                .collect();
+            assert_eq!(rows.len(), 30);
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            let mut spawned = Vec::new();
+            for (capture, template, pos) in [("MM", 0x8000_63D8u32, [2349.77f32, -33.96, 1492.03]), ("NG", 0x8000_6A22, [-1726.97, -36.36, 2068.79])] {
+                sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+                let key = sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+                assert!(sw.in_grid(key), "{capture}: the vehicle itself stays in the grid");
+                let mine: Vec<&Row> = rows.iter().filter(|r| r.capture == capture).collect();
+                assert!(mine.iter().all(|r| r.owner == mine[0].owner), "{capture}: one vehicle's rows");
+                assert_eq!(links.borrow().attached_under(key).len(), mine.iter().filter(|r| !r.rel).count(), "{capture}: no other RuntimePhysicalLink row");
+                assert_eq!(sw.entrance_links().attached_under(key).len(), mine.iter().filter(|r| r.rel).count(), "{capture}: no other RuntimeEntranceLink row");
+                spawned.push((capture, key));
+            }
+            // The first failing row (its index in the table) under a control, or none.
+            let check = |control: EntranceControl| -> Option<usize> {
+                for (capture, key) in &spawned {
+                    let mine: Vec<(usize, &Row)> = rows.iter().enumerate().filter(|(_, r)| r.capture == *capture).collect();
+                    let first_child = mine.iter().map(|(_, r)| r.attached).min().expect("rows");
+                    let entrances: Vec<u32> = mine.iter().filter(|(_, r)| r.rel).map(|(_, r)| r.attached).collect();
+                    let first_entrance = *entrances.iter().min().expect("entrances");
+                    let first_serial = mine.iter().find(|(_, r)| !r.rel && r.attached == first_entrance).map(|(_, r)| r.words[5]).expect("its row");
+                    let pl_children = mine.iter().filter(|(_, r)| !r.rel && !entrances.contains(&r.attached)).count() as u32;
+                    let to_port = |a: u32| {
+                        let i = a - first_child;
+                        if control == EntranceControl::EntrancesFirst {
+                            if entrances.contains(&a) {
+                                key + 1 + (i - pl_children)
+                            } else {
+                                key + 1 + entrances.len() as u32 + i
+                            }
+                        } else {
+                            key + 1 + i
+                        }
+                    };
+                    for (index, r) in &mine {
+                        let child = to_port(r.attached);
+                        let entrance = entrances.contains(&r.attached);
+                        let mut sub = if r.sub == r.attached { child } else { r.sub };
+                        if r.rel && control == EntranceControl::SubKeyIsChild {
+                            sub = child;
+                        }
+                        let mut want: Vec<u32> = r.words.iter().map(|&w| if w == r.attached { child } else { w }).collect();
+                        let got: Option<Vec<u32>> = if r.rel {
+                            let owner = sw.entrance_links().owner_of(child);
+                            sw.entrance_links().record(*key, sub).filter(|_| owner == Some(*key)).map(|e| vec![e.hardpoint, e.name])
+                        } else {
+                            let l = links.borrow();
+                            l.record(*key, sub).filter(|_| l.owner_of(child) == Some(*key)).map(|e| {
+                                let p = e.position.map(f32::to_bits);
+                                let q = e.rotation.map(f32::to_bits);
+                                vec![e.hardpoint, e.child, p[0], p[1], p[2], e.serial, q[0], q[1], q[2], q[3]]
+                            })
+                        };
+                        let mut got = got;
+                        if !r.rel {
+                            if entrance {
+                                let step = r.attached - first_entrance;
+                                want[5] = if control == EntranceControl::SerialStepOne { 2 + step } else { r.words[5] - first_serial + 2 };
+                            } else if *capture == "NG" {
+                                if let Some(g) = got.as_mut() {
+                                    g[5] = want[5];
+                                }
+                            }
+                        }
+                        let template = guids.borrow().scene(child).map(|s| s.template);
+                        if got.as_ref() != Some(&want) || template != Some(r.template) || sw.in_grid(child) {
+                            return Some(*index);
+                        }
+                    }
+                }
+                None
+            };
+            assert_eq!(check(EntranceControl::Exact), None, "every captured row");
+            assert_eq!(check(EntranceControl::SerialStepOne), Some(2));
+            assert_eq!(check(EntranceControl::SubKeyIsChild), Some(6));
+            assert_eq!(check(EntranceControl::EntrancesFirst), Some(0));
+            let (_, car) = spawned[0];
+            let first = links.borrow().record(car, car + 2).map(|r| r.serial);
+            assert_eq!(first, Some(2), "the first entrance's serial: the unwritten [esp+0x84] taken as 0, + 2");
+            // A row whose child is not negative is skipped (`0x673817`): `UH1 Transport (PMC) (Extraction)` names 0
+            // twice.
+            const UH1: u32 = 0x8000_8686;
+            let uh1_rows = sw.templates.entrance_links.get(&UH1).cloned().expect("the UH1's EntranceLink rows");
+            let negative = uh1_rows.iter().filter(|r| (r.child as i32) < 0).count();
+            assert_eq!(uh1_rows.len() - negative, 2, "{uh1_rows:08X?}");
+            let pos = [2349.77, -33.96, 1492.03];
+            let key = sw.spawn_unit(UH1, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            assert_eq!(sw.entrance_links().attached_under(key).len(), negative);
         }
 
         /// A placed entity `Object.Attach` hangs under an awake runtime spawn leaves the grid (`0x5182C0`) and
