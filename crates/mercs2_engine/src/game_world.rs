@@ -4418,8 +4418,8 @@ impl StreamingWorld {
         }
     }
 
-    /// The region select `FUN_004D60E0` (`0x502624`) on the anchors `inp`, writing each player's desired people /
-    /// vehicles, then its pass's tail `0x2460C77` over `roads` and the queue `0xED2360`
+    /// The region select `FUN_004D60E0` (`0x502624`) on the anchors `inp`, writing each player's desired people
+    /// (`[0xED55B0 + 4p]`) / vehicles (`[0xED55C8 + 4p]`), then its pass's tail `0x2460C77` over `roads` and the queue `0xED2360`
     /// ([`crate::population::road_region_tail`]). The reference calls are in the returned frame's `ops`.
     pub fn select_regions(
         &mut self,
@@ -6370,7 +6370,7 @@ mod terrain_texture_tests {
             assert!(done, "the activation completes headless");
             assert_eq!((sw.regions.free.len(), sw.regions.pending.len(), sw.regions.active.len()), (127, 1, 0));
             let r = sw.regions.slots[sw.regions.pending[0]];
-            assert_eq!((r.owner, r.people, r.vehicles, r.refs, r.priority, r.state), (OWNER, 4, 1, [0x8000_9CFF, 0x8000_8387], 0x32, crate::population::regions::STATE_INIT));
+            assert_eq!((r.owner, r.vehicles, r.people, r.refs, r.priority, r.state), (OWNER, 4, 1, [0x8000_9CFF, 0x8000_8387], 0x32, crate::population::regions::STATE_INIT));
             let shape = sw.line_assets.get(&LINE).expect("the begin loaded the lineregion");
             assert!(shape.placed, "the complete placed it");
             assert_eq!([shape.min_x.to_bits(), shape.min_z.to_bits(), shape.max_x.to_bits(), shape.max_z.to_bits()], RECT, "the capture's rect");
