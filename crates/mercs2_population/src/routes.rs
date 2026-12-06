@@ -76,16 +76,16 @@ impl Junctions for JunctionRows<'_> {
         if key == NO_KEY {
             return Ok(None);
         }
-        Ok(self.rows.find(key)?.map(|s| self.rows.arms[s].enabled))
+        Ok(self.rows.find(key)?.map(|s| self.rows.rows[s].enabled))
     }
 
     /// [`build_intersection`] (`0x4DE3C0`, false without a `RoadIntersection` row), then
-    /// [`RoadIntersections::insert`] (`0x64A600`); when the insert added the key (`[0x17BFE44]` changed, `0x4DFA70`),
-    /// [`RoadIntersections::built`] + 1 and the key goes on [`JunctionRows::added`].
+    /// [`crate::ComponentMap::insert`] (`0x64A600`); when the insert added the key (`[0x17BFE44]` changed,
+    /// `0x4DFA70`), [`crate::ComponentMap::revision`] (`[0x17BFE70]`) + 1 and the key goes on [`JunctionRows::added`].
     fn build(&mut self, key: u32) -> Result<bool, String> {
         let Some(el) = build_intersection(self.source, self.links, self.pool, self.lines, key)? else { return Ok(false) };
         if self.rows.insert(key, el)? {
-            self.rows.built = self.rows.built.wrapping_add(1);
+            self.rows.revision = self.rows.revision.wrapping_add(1);
             self.added.push(key);
         }
         Ok(true)
