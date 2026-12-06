@@ -279,7 +279,7 @@ pub fn remove_human(
 }
 
 /// What one drain of human ops did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HumanOpCounts {
     /// Humans activated.
     pub activated: usize,
@@ -289,21 +289,72 @@ pub struct HumanOpCounts {
     pub pending: usize,
     /// Humans removed.
     pub removed: usize,
+    /// Per human whose HumanAnimationSystem complete ran, its GUID and the `RuntimeInventory` it found then: `None`
+    /// without a record, else the record's equipped primary (`+0`), what the controller's soldier node Init reads
+    /// (`0x73BBC6..0x73BBDD`: no record and `+0` = 0 both keep the default class `0xD20EC345`).
+    pub idx42_inventory: Vec<(u32, Option<Option<mercs2_core::Entity>>)>,
+    /// The unported listeners the activations' completes went past, `(guid, template, listener)` in the order reached
+    /// ([`run_human_listeners`]); the caller logs them ([`log_unported_listener`]).
+    pub unported: Vec<(u32, u32, u8)>,
 }
 
-/// One drain of the human ops ([`crate::game_world::StreamingWorld::take_human_ops`]), in order, in the
-/// activation window (`FUN_004F8460` at `0x4C998F`, after the population update `0x4C9970`). An
-/// activation runs the completes in the exe's listener order: `_HumanPhysics` (idx16,
-/// [`activate_human`]), `Ai` (idx21, [`ai_listener_complete`]), then the HumanAnimationSystem's
-/// controller (idx42, [`crate::spawn::human_animation_complete`]; idx29 Stimulus between them is not
-/// ported), with the human's seat read when the
-/// drain runs: `riding_of(guid)` for the actor, `seated_in(guid)` for the readiness. STAND-IN: the
-/// dead latch the Ai complete reads (SceneObject `+0x1A` bit 0) is not held by the port's rows; a human
-/// in its activation is passed as not dead. A removal
-/// takes the human's actor out of the Havok world ([`remove_human`]) and despawns the entity, unless it
-/// carries records, which stay bound under the same handle
-/// ([`crate::game_world::release_human`]). A body op
-/// here is an error: body ops are drained with the streamer's Havok deltas.
+/// The listener-order run of one human's complete from `_HumanPhysics`' listener on, as its
+/// [`crate::game_world::HavokOp::ActivateHuman`] holds them: each listener in `listeners` in turn
+/// ([`crate::game_world::ACTIVATION_LISTENERS`]' order, `0x4F8114..0x4F815D`), `run` called with each ported one
+/// (`_HumanPhysics` 16, Ai 21, HumanAnimationSystem 42, EquipmentLink 81), a default complete (`0x848E30`, `ret 4`)
+/// skipped as the exe's does nothing, and any other, an unported system the complete goes past, returned in the order
+/// reached. A listener index past the array is an error.
+pub fn run_human_listeners(guid: u32, listeners: &[u8], mut run: impl FnMut(u8) -> Result<(), String>) -> Result<Vec<u8>, String> {
+    use crate::game_world::{
+        ACTIVATION_LISTENERS, DEFAULT_COMPLETE, LISTENER_AI, LISTENER_EQUIPMENT_LINK, LISTENER_HUMAN_ANIMATION_SYSTEM, LISTENER_HUMAN_PHYSICS,
+    };
+    let mut unported = Vec::new();
+    for &i in listeners {
+        let l = ACTIVATION_LISTENERS
+            .get(usize::from(i))
+            .ok_or_else(|| format!("human 0x{guid:08X}: listener {i} is past the activation array's {} rows", ACTIVATION_LISTENERS.len()))?;
+        match i {
+            LISTENER_HUMAN_PHYSICS | LISTENER_AI | LISTENER_HUMAN_ANIMATION_SYSTEM | LISTENER_EQUIPMENT_LINK => run(i)?,
+            _ if l.complete == DEFAULT_COMPLETE => {}
+            _ => unported.push(i),
+        }
+    }
+    Ok(unported)
+}
+
+/// The log line of an unported listener a human's complete went past ([`HumanOpCounts::unported`]), once per complete
+/// address in `logged`: the listener, its complete, the system and the stream that owns it, and the human it was first
+/// reached for. The complete goes on as the caller would see that system doing nothing.
+pub fn log_unported_listener(guid: u32, template: u32, listener: u8, logged: &mut std::collections::BTreeSet<u32>) {
+    let l = crate::game_world::ACTIVATION_LISTENERS[usize::from(listener)];
+    if !logged.insert(l.complete) {
+        return;
+    }
+    let system = match l.complete {
+        0x0066_B950 => "the Stimulus complete (walks Pickup 0xDF7908, FUN_00588C80, FUN_0042F310); stream ai",
+        0x0066_8A30 => "a bone controller's complete, FUN_006682F0 (BoneControllerRuntime / MaterialControllerRuntime, each when absent); stream anim",
+        0x0066_DAF0 => "the SoundEffect complete (RuntimeSoundEffect, add 0x66DC23); stream audio",
+        0x0066_C2D0 => "the ObjectScript complete (the script's OnActivate); no stream assigned",
+        _ => "no stream assigned",
+    };
+    println!(
+        "[unported] human 0x{guid:08X} (template 0x{template:08X}): activation listener {listener} (name 0x{:08X}) complete 0x{:08X}: {system}; the complete goes on",
+        l.name, l.complete
+    );
+}
+
+/// One drain of the human ops ([`crate::game_world::StreamingWorld::take_human_ops`]), in order. Each drain runs after
+/// the stream step or the activation that queued its ops: in play, in the activation window (`FUN_004F8460` at
+/// `0x4C998F`, after the population update `0x4C9970`). An activation runs the rest of the human's complete in the
+/// exe's listener order ([`run_human_listeners`]): `_HumanPhysics` (idx16, [`activate_human`]), `Ai` (idx21,
+/// [`ai_listener_complete`]), the HumanAnimationSystem's controller (idx42, [`crate::spawn::human_animation_complete`])
+/// and EquipmentLink (idx81, [`crate::combat::inventory::equipment_link_complete`], the `RuntimeInventory`), with the
+/// human's seat read when the drain runs: `riding_of(guid)` for the actor and the stance, `seated_in(guid)` for the
+/// readiness. STAND-IN: the dead latch the Ai complete reads (SceneObject `+0x1A` bit 0) is not held by the port's rows;
+/// a human in its activation is passed as not dead. A removal takes the human's actor out of the Havok world
+/// ([`remove_human`]) and despawns the entity, unless it carries records, which stay bound under the same handle
+/// ([`crate::game_world::release_human`]). A body op here is an error: body ops are drained with the streamer's Havok
+/// deltas.
 pub fn apply_human_ops(
     ecs: &mut mercs2_core::World,
     game: &mut crate::havok::HavokGame,
@@ -314,18 +365,38 @@ pub fn apply_human_ops(
     seated_in: &dyn Fn(u32) -> Result<Option<SeatedIn>, String>,
     agents: &mut AgentWorld,
 ) -> Result<HumanOpCounts, String> {
-    use crate::game_world::HavokOp;
+    use crate::game_world::{HavokOp, LISTENER_AI, LISTENER_EQUIPMENT_LINK, LISTENER_HUMAN_ANIMATION_SYSTEM, LISTENER_HUMAN_PHYSICS};
     let mut n = HumanOpCounts::default();
     for op in ops {
         match op {
-            HavokOp::ActivateHuman { entity, guid, physics, position, ai_record } => {
-                let riding = riding_of(guid)?;
-                activate_human(ecs, game, world, entity, guid, &physics, position, riding)?;
-                ai_listener_complete(ecs, game, world, ai, entity, guid, ai_record, false, seated_in(guid)?, agents)?;
-                crate::spawn::human_animation_complete(ecs, entity, &physics, riding, agents.rng)?;
+            HavokOp::ActivateHuman { entity, guid, template, physics, position, rotation, ai_record, listeners, controller } => {
+                let mut controller = controller;
+                let mut riding = None;
+                let idx42 = &mut n.idx42_inventory;
+                let unported = run_human_listeners(guid, &listeners, |i| match i {
+                    LISTENER_HUMAN_PHYSICS => {
+                        let r = riding_of(guid)?;
+                        riding = Some(r);
+                        activate_human(ecs, game, world, entity, guid, &physics, position, r)
+                    }
+                    LISTENER_AI => ai_listener_complete(ecs, game, world, ai, entity, guid, ai_record, false, seated_in(guid)?, agents),
+                    LISTENER_HUMAN_ANIMATION_SYSTEM => {
+                        let r = match riding {
+                            Some(r) => r,
+                            None => riding_of(guid)?,
+                        };
+                        let c = controller.take().ok_or_else(|| format!("idx42 (0x667CB0): human 0x{guid:08X}'s complete queued no HumanAnimationControllerNEW"))?;
+                        let held = ecs.get::<&crate::combat::components::RuntimeInventory>(entity).ok().map(|inv| inv.equipped_primary);
+                        idx42.push((guid, held));
+                        crate::spawn::human_animation_complete(ecs, entity, *c, &physics, rotation.to_array(), r, agents.rng)
+                    }
+                    LISTENER_EQUIPMENT_LINK => crate::combat::inventory::equipment_link_complete(ecs, entity).map_err(|e| format!("0x{guid:08X}: {e}")),
+                    _ => Err(format!("human 0x{guid:08X}: listener {i} reached the drain's ported arms")),
+                })?;
+                n.unported.extend(unported.into_iter().map(|i| (guid, template, i)));
                 n.activated += 1;
                 if ai_record.is_some_and(|w| w > 0) {
-                    if matches!(riding, Riding::Seated(_)) {
+                    if matches!(riding, Some(Riding::Seated(_))) {
                         n.seated_with_ai += 1;
                     }
                     if ai.state_record(guid).is_some_and(|r| r.phase() == crate::ai::state_record::PHASE_PENDING) {
@@ -588,6 +659,58 @@ impl LocomotionQuery for SceneLocomotion<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The exe's order of a complete: ascending in the activation array (`0x4F8114..0x4F815D` walks `[0xED3D20 + 4i]`
+    /// from 0 up).
+    fn in_array_order(calls: &[u8]) -> bool {
+        calls.windows(2).all(|w| w[0] < w[1])
+    }
+
+    /// The listener sets of the mid-mission capture's humans (`npc_actors/activation.md` §1.2, PROVEN from their Flags
+    /// records): a soldier's classes give its 10 listeners and the hero's (no Ai, `BoneCtrlStrapOn`) its 10, through the
+    /// listeners' name hashes ([`crate::game_world::listeners_of_classes`]); classes no listener names (`Label`, `Health`)
+    /// give none.
+    #[test]
+    fn the_capture_humans_classes_give_their_listener_sets() {
+        use crate::game_world::listeners_of_classes;
+        let soldier = [
+            "HibernationControl",
+            "ModelName",
+            "_HumanPhysics",
+            "Ai",
+            "Stimulus",
+            "HumanAnimationSystem",
+            "EquipmentLink",
+            "SoundEffect",
+            "ObjectScript",
+            "Label",
+            "Health",
+        ];
+        assert_eq!(listeners_of_classes(soldier), [3, 4, 16, 21, 29, 41, 42, 81, 85, 89]);
+        let hero = ["HibernationControl", "ModelName", "_HumanPhysics", "Stimulus", "HumanAnimationSystem", "BoneCtrlStrapOn", "EquipmentLink", "SoundEffect", "ObjectScript"];
+        assert_eq!(listeners_of_classes(hero), [3, 4, 16, 29, 41, 42, 48, 81, 85, 89]);
+    }
+
+    /// A soldier's complete from `_HumanPhysics`' listener on calls the ported listeners in the array's order
+    /// (`_HumanPhysics` 16, Ai 21, HumanAnimationSystem 42, EquipmentLink 81), skips the default complete (HibernationControl's
+    /// second, 41, `0x848E30`) and hands back the unported ones it went past (Stimulus 29, SoundEffect 85, ObjectScript 89),
+    /// in order. Negative control: the order the port ran before the listener-ordered complete (EquipmentLink's complete in
+    /// the streaming world's, then the drain's 16, 21, 42) is not the array's order, by the same check.
+    #[test]
+    fn a_soldiers_complete_calls_its_listeners_in_the_arrays_order() {
+        let mut calls = Vec::new();
+        let unported = run_human_listeners(0x4000_0001, &[16, 21, 29, 41, 42, 81, 85, 89], |i| {
+            calls.push(i);
+            Ok(())
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(calls, [16, 21, 42, 81]);
+        assert!(in_array_order(&calls));
+        assert_eq!(unported, [29, 85, 89]);
+        let old_port = [81, 16, 21, 42];
+        assert!(!in_array_order(&old_port), "negative control: the old order passes the check");
+        assert!(run_human_listeners(0x4000_0001, &[99], |_| Ok(())).is_err(), "a listener past the array");
+    }
 
     /// A flat floor of unit triangles at `y`, spanning the origin.
     fn floor(y: f32) -> Vec<[Vec3; 3]> {
