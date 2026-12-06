@@ -266,6 +266,9 @@ impl GameRuntime {
                 crate::game_world::HavokOp::Insert(unit, owner, bodies, at) => self.havok_game.insert_unit(&mut self.havok, unit, owner, bodies, at)?,
                 crate::game_world::HavokOp::InsertOwner(unit, build, at) => self.havok_game.insert_owner(&mut self.havok, unit, build, at)?,
                 crate::game_world::HavokOp::Remove(unit) => self.havok_game.remove_unit(&mut self.havok, unit)?,
+                crate::game_world::HavokOp::LinkEvent(event) => {
+                    self.havok_game.post_link_event(&event);
+                }
                 crate::game_world::HavokOp::ActivateHuman { guid, .. } => {
                     return Err(format!("human 0x{guid:08X}: an activation reached the body drain; human ops are drained with take_human_ops"));
                 }
