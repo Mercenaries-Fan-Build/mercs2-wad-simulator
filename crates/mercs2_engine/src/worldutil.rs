@@ -441,9 +441,16 @@ pub struct TemplateRecords {
     /// `EntranceParameters` (container `0x17BD858`): an entrance template's record
     /// ([`mercs2_formats::entrance_link::template_entrance_parameters`]).
     pub entrance_parameters: std::collections::BTreeMap<u32, mercs2_formats::entrance_link::EntranceParameters>,
-    /// `RiderLink` (container `0xDF8408`): a template's rows' rider units, in the order the spawn worker's RiderLink
-    /// cursor walks one owner's rows ([`mercs2_formats::seat_link::template_rider_links`]).
-    pub rider_links: std::collections::BTreeMap<u32, Vec<u32>>,
+    /// `RiderLink` (container `0xDF8408`): the templates' adds in the archive's order
+    /// ([`mercs2_formats::seat_link::template_rider_link_seeds`]), which seed the streaming world's relation.
+    pub rider_link_seeds: Vec<mercs2_formats::seat_link::LinkSeed>,
+    /// `SeatLink` (container `0xDF8188`): the templates' adds in the archive's order
+    /// ([`mercs2_formats::seat_link::template_seat_link_seeds`]), which seed the streaming world's relation.
+    pub seat_link_seeds: Vec<mercs2_formats::seat_link::LinkSeed>,
+    /// `Rider` (container `0xDF8388`): a template's rows ([`mercs2_formats::seat_link::template_riders`]).
+    pub riders: std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Rider>>,
+    /// Every `flgs` record (the `Flags` container `0xDF6D08`'s template rows): its set bits, by key.
+    pub signatures: std::collections::BTreeMap<u32, Vec<u16>>,
     /// `PhysicsPropertyCrashable` (container `0xDF7408`): a template's rows in the records' order, which the
     /// property writer `0x432060` looks up by row name ([`crate::havok::crash_properties`]).
     pub crashable: std::collections::BTreeMap<u32, Vec<mercs2_formats::physics_components::Crashable>>,
@@ -660,7 +667,10 @@ impl TemplateRecords {
             physical_links: mercs2_formats::physical_link::template_physical_links(we)?,
             entrance_links: mercs2_formats::entrance_link::template_entrance_links(we)?,
             entrance_parameters: mercs2_formats::entrance_link::template_entrance_parameters(we)?,
-            rider_links: mercs2_formats::seat_link::template_rider_links(we)?,
+            rider_link_seeds: mercs2_formats::seat_link::template_rider_link_seeds(we)?,
+            seat_link_seeds: mercs2_formats::seat_link::template_seat_link_seeds(we)?,
+            riders: mercs2_formats::seat_link::template_riders(we)?,
+            signatures: we.flags.iter().map(|f| (f.key, f.bits.clone())).collect(),
             crashable: mercs2_formats::physics_components::template_crashable(we)?,
             road_rows: RoadRows::from_worldentity(we)?,
         })
