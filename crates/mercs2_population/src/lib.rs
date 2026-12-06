@@ -41,7 +41,7 @@
 //! | Module | Owns |
 //! | --- | --- |
 //! | [`death`] | [`DeathQueue`] / [`PendingDeath`], [`DEATH_BUDGET_PER_FRAME`] (20/frame), [`DEATH_DISTANCE_SQ_TABLE`] (9 squared radii). |
-//! | [`anchors`] | [`local_anchors`] / [`look_ahead`] / [`flat_forward`] / [`LocalView`]: `FUN_00503E20`'s local-player anchors (gate P3), [`LOOK_AHEAD_LINKED`] 15, [`LOOK_AHEAD`] 5. |
+//! | [`anchors`] | [`local_anchors`] / [`look_ahead`] / [`flat_forward`] / [`LocalView`] → [`Anchors`]: `FUN_00503E20`'s local-player anchors, positions, GUIDs, view blocks (`0x504400`) and view angles ([`view_angle`]) (gate P3), [`LOOK_AHEAD_LINKED`] 15, [`LOOK_AHEAD`] 5, [`VIEW_BLOCK_WORDS`]; the view test `0x53D550` ([`Anchors::out_of_view`]) with the frustum test `0x8575D0` ([`sphere_in_block`]). |
 //! | [`density`] | [`density_update`] / [`DensityInputs`] / [`DensityState`] / [`AmbientPlacer`] / [`PlaceRequest`], [`decay_spawn_history`], [`traffic_allows`]; the kind lists [`KIND_LISTS`] ([`PEOPLE_KIND`] 0, [`VEHICLE_KIND`] 1, [`kind_list_count`]; test `kind_lists_capture`). |
 //! | [`driver`] | [`ambient_driver`] (the ambient driver `FUN_00503020` whole, gate P17) over [`DriverState`] / [`DriverInputs`] / [`DriverWorld`] ([`DriverSource`]: the link owner, the driver lookup `0x5362E0`, the vehicle mode `0x4F20D0`, the disposer, `SceneObject` / `Label` rows, the physics objects, the ground and waterline queries) → [`DriverFrame`] ([`DriverEvent`]s in the exe's order); its head [`player_head`], the per-player section [`player_roads`] (gate P14) over [`PlayerFrame`] and [`DriverCarry`] → [`PlayerRoads`] with the [`Membership`] call (run by [`PopMembership::apply`]), and the tail: [`level_word`] `0x503D90`, [`surface_height`] `0x504880`, [`turn_point`] `0x504C10`, [`ring_point`] `0x5049B0`; [`quaternion_forward`]. Not yet called by the tick. |
 //! | [`lists`] | [`PopulationLists`] / [`ListTable`] / [`ListRecord`] / [`UnitRecord`] / [`KeySet`] / [`UnitAssets`]: the list table `FUN_004E8510`, the loaded-list acquire `0x4E90E0` / release `0x248BD20` and the unit records (gate P4; not yet called by the tick). |
@@ -78,7 +78,10 @@ pub mod spawn;
 pub mod spawner;
 pub mod units;
 
-pub use anchors::{flat_forward, local_anchors, look_ahead, LocalView, LOOK_AHEAD, LOOK_AHEAD_LINKED};
+pub use anchors::{
+    flat_forward, local_anchors, look_ahead, sphere_in_block, view_angle, Anchors, LocalView, CORNER_WORD, LOOK_AHEAD, LOOK_AHEAD_LINKED,
+    VIEW_BLOCK_WORDS,
+};
 pub use components::{
     DynamicRoadType, FlowControlType, NeedType, PopulationDensity, PopulationDynamicRoad,
     PopulationFlow, RtPopMembership, RuntimeTravelGroup, SkirmishSpawnList, SkirmishZone, SocialUse,
