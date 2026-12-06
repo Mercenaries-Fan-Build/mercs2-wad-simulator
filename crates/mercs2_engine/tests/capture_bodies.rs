@@ -112,6 +112,8 @@ pub fn run(name: &str) -> CaptureRun {
     let (_, mut world) = data.into_streaming_world(guids.clone(), Some(ecs), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
     // The level load's link loops (`0x655789` → `FUN_00673070`) write the RuntimePhysicalLink relation.
     world.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    // A kit model's load draws its mixer's lists from the game LCG (`0x02F90000`).
+    world.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
     let viewer = table.viewer.map(f32::from_bits);
     let mut settled = false;
     for _ in 0..MAX_STEPS {
