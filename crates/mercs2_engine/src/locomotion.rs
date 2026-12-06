@@ -214,27 +214,34 @@ pub(crate) fn ai_listener_physics_groups(
     game.set_human_layer_and_group(world, &actor, None, Some(group))
 }
 
-/// A human's seat changes from `from` to `to` (each [`Riding`]): the seat entry `FUN_0053A478`, the
-/// seat exit `FUN_00534BE0` and the seat-to-seat move `FUN_00540B28` as they treat the rider's
-/// physics actor, for an entity that has one (each first finds the rider's PhysicsActor of kind 1 and
-/// does nothing without it). Each reads the seat's `SeatParameters` record, which must exist (a seat
+/// One seat change of `Vehicle.Enter` / `Vehicle.Exit` as it treats the rider's physics actor, for an
+/// entity that has one (each arm first finds the rider's PhysicsActor of kind 1 and does nothing without
+/// it): `left` is the seat the rider is exited from first ([`Riding::OnFoot`] when none), `taken` the seat
+/// it is seated in ([`Riding::OnFoot`] when none). This is the immediate seat `FUN_00539FF0`'s one path
+/// (`Vehicle.Enter`'s binding `0x5E8060` with `bImmediate` set, `0x5E81D8`): a rider whose RiderLink owner
+/// is set and is not the new seat goes through the immediate exit first (`0x53A111..0x53A13F`), one
+/// seated again in the seat it holds does not (`0x53A13A`), then the seat complete; `Vehicle.Exit` is the
+/// immediate exit alone. The caller passes `left` accordingly, as
+/// [`StreamingWorld::seat_change`](crate::game_world::StreamingWorld::seat_change) does for the links.
+/// The seat-to-seat move `FUN_00540B28` (its `bIsRiderVulnerable` toggle `0x540FC6`..`0x54107B`) is
+/// `Vehicle.TransferToSeat`'s (`0x540990` → `0x540B10`) and the rider states' (`0x5354A0`, `0x53F400`),
+/// not `Vehicle.Enter`'s. Each arm reads its seat's `SeatParameters` record, which must exist (a seat
 /// template without it is an error, where the exe reads through a null record).
 ///
-/// - Entry (`0x53A592`..`0x53A5C8`): the physics goes off when the seat lacks
-///   `bIsRiderVulnerable`; the actor is seated (the RiderLink add `FUN_00534A50`, `0x534BAD`).
-/// - Exit (`0x534FDD`..`0x535113`): the actor is no longer seated, then the physics goes on when the
-///   seat lacks `bIsRiderVulnerable`. The exe keeps `+0x224` set when the rider's RTHuman record
-///   (container `0x17BF9C8`) has bit `0x200` and not bit `0x400` of its word `+0x3C`; the port holds
-///   no RTHuman flags, and that bit's writer is not read, so the exit always clears it.
-/// - Seat to seat (`0x540FC6`..`0x54107B`): when the two seats' `bIsRiderVulnerable` differ, the
-///   physics goes on for a vulnerable new seat and off otherwise.
+/// - Exit (`0x534FDD`..`0x535113`, in the leave's unlink `FUN_00534BE0`): the actor is no longer seated,
+///   then the physics goes on when the seat lacks `bIsRiderVulnerable`. The exe keeps `+0x224` set when
+///   the rider's RTHuman record (container `0x17BF9C8`) has bit `0x200` and not bit `0x400` of its word
+///   `+0x3C`; the port holds no RTHuman flags, and that bit's writer is not read, so the exit always
+///   clears it.
+/// - Entry (the seat complete `FUN_0053A460`, `0x53A592`..`0x53A5C8`): the physics goes off when the seat
+///   lacks `bIsRiderVulnerable`; the actor is seated (the RiderLink add `FUN_00534A50`, `0x534BAD`).
 pub fn change_seat(
     ecs: &mut mercs2_core::World,
     game: &mut crate::havok::HavokGame,
     world: &mut mercs2_physics::hkp::HavokWorld,
     entity: mercs2_core::Entity,
-    from: Riding,
-    to: Riding,
+    left: Riding,
+    taken: Riding,
 ) -> Result<(), String> {
     use mercs2_physics::hkp::character::HumanPhysicsActor;
     let Ok(mut actor) = ecs.get::<&mut HumanPhysicsActor>(entity) else { return Ok(()) };
@@ -242,30 +249,17 @@ pub fn change_seat(
         seat.map(|s| s.rider_vulnerable).ok_or_else(|| format!("{at}: the seat's template has no SeatParameters record"))
     };
     let p = actor.phantom();
-    match (from, to) {
-        (Riding::OnFoot, Riding::OnFoot) => {}
-        (Riding::OnFoot, Riding::Seated(seat)) => {
-            if !vulnerable(seat, "0x53A592")? {
-                game.phantom_physics_off(world, p)?;
-            }
-            actor.seated = true;
+    if let Riding::Seated(seat) = left {
+        actor.seated = false;
+        if !vulnerable(seat, "0x535103")? {
+            game.phantom_physics_on(world, p)?;
         }
-        (Riding::Seated(seat), Riding::OnFoot) => {
-            actor.seated = false;
-            if !vulnerable(seat, "0x535103")? {
-                game.phantom_physics_on(world, p)?;
-            }
+    }
+    if let Riding::Seated(seat) = taken {
+        if !vulnerable(seat, "0x53A592")? {
+            game.phantom_physics_off(world, p)?;
         }
-        (Riding::Seated(old), Riding::Seated(new)) => {
-            let (was, is) = (vulnerable(old, "0x540FCC")?, vulnerable(new, "0x540FCC")?);
-            if was != is {
-                if is {
-                    game.phantom_physics_on(world, p)?;
-                } else {
-                    game.phantom_physics_off(world, p)?;
-                }
-            }
-        }
+        actor.seated = true;
     }
     Ok(())
 }
