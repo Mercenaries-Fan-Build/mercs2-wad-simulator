@@ -889,11 +889,13 @@ fn drain_human_ops(
 }
 
 /// The controller pass's world ([`mercs2_engine::spawn::ControllerWorld`]): the streaming world's reads, soldier pool and
-/// builder, the GUID map for the items' keys, and the script host's roster for the Players test (as [`drain_human_ops`]).
+/// builder, the GUID map for the items' keys, the script host's roster for the Players test (as [`drain_human_ops`]),
+/// and the hero's key with what its on-foot move last wrote of its physics actor.
 struct ControllerReads<'a> {
     stream: &'a RefCell<StreamingWorld>,
     guids: &'a RefCell<mercs2_core::GuidMap>,
     host: &'a mercs2_engine::script_host::GameScriptHost,
+    player: Option<(u32, mercs2_engine::spawn::PlayerMotion)>,
 }
 
 impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
@@ -923,6 +925,10 @@ impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
 
     fn release(&mut self, node: mercs2_engine::anim::soldier::PooledNode) -> Result<(), String> {
         self.stream.borrow_mut().release_soldier_node(node)
+    }
+
+    fn player_motion(&self, guid: u32) -> Option<mercs2_engine::spawn::PlayerMotion> {
+        self.player.filter(|(key, _)| *key == guid).map(|(_, m)| m)
     }
 }
 
@@ -3650,7 +3656,11 @@ impl Mercs2Game {
             let host = self.script_host.borrow();
             let rng = host.game_rng();
             let mut rng = rng.borrow_mut();
-            let mut reads = ControllerReads { stream, guids: &self.guids, host: &host };
+            // The hero's on-foot move (`0x428C70`, `self.player`): its proxy velocity and start-ramp state +0x184.
+            let player = self.player.entity.and_then(|e| self.guids.borrow().key_of(e)).map(|key| {
+                (key, mercs2_engine::spawn::PlayerMotion { velocity: self.player.velocity.to_array(), start_state: self.player.start_state() })
+            });
+            let mut reads = ControllerReads { stream, guids: &self.guids, host: &host, player };
             mercs2_engine::spawn::update_human_controllers(&world.borrow(), &mut self.runtime.havok_game.transition_queue, dt, &mut rng, &mut reads)
                 .unwrap_or_else(|e| panic!("[anim] {e}"))
         };
