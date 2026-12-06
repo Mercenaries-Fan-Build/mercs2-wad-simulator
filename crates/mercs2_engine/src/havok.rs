@@ -2080,7 +2080,7 @@ const ZERO_VECTOR_11766F0: [f32; 3] = [0.0; 3];
 impl DamageMessage {
     /// The message's 64 bytes as `0x407B20` leaves them for the post: `+0x15` (catalog #89's byte), `+0x16`, `+0x17`
     /// and bits 6..31 of `+0x3C` 0 here, which the queue's copy `0x4070C0` does not carry but for `+0x15`.
-    pub fn to_slot(&self) -> crate::damage_queue::Slot {
+    pub fn to_slot(&self) -> crate::subscriber_queue::Slot {
         let mut s = [0u8; 64];
         let mut put = |o: usize, w: u32| s[o..o + 4].copy_from_slice(&w.to_le_bytes());
         put(0x00, self.guid);
@@ -2100,7 +2100,7 @@ impl DamageMessage {
     }
 
     /// A queue slot read back as the message's fields (`+0x14`'s low byte, `+0x3C`'s bits 0..5).
-    pub fn from_slot(s: &crate::damage_queue::Slot) -> DamageMessage {
+    pub fn from_slot(s: &crate::subscriber_queue::Slot) -> DamageMessage {
         let w = |o: usize| u32::from_le_bytes([s[o], s[o + 1], s[o + 2], s[o + 3]]);
         DamageMessage {
             guid: w(0x00),
@@ -5675,22 +5675,22 @@ pub struct HavokGame {
     car_entities: HashMap<Entity, CarEntity>,
     /// The placed cars that could not be built ([`CarUnbuilt`]), by guid, as [`Self::sync_cars`] last found them.
     unbuilt_cars: std::collections::BTreeMap<u32, String>,
-    /// The link-event queue `0x11CA560` with the subscribers the port registers ([`crate::damage_queue::LinkQueueGame`]):
+    /// The link-event queue `0x11CA560` with the subscribers the port registers ([`crate::subscriber_queue::LinkQueueGame`]):
     /// the seat path posts into it ([`Self::post_seat_events`]); the pump's link-event arm ([`Self::pump_link_events`])
     /// and the seat pump ([`crate::riding::seat_pump`]) pop their own events; [`step`] drains the logging ones.
-    pub link_queue: crate::damage_queue::LinkQueueGame,
+    pub link_queue: crate::subscriber_queue::LinkQueueGame,
     /// Part of the [`ScriptSeats`] **STAND-IN**: the seats (vehicle, seat code) a rider left, which keep a row of
     /// rider 0 ([`ScriptSeats::with_vacated`]) until a rider takes them again.
     pub vacated_seats: Vec<(u32, String)>,
     /// The owner message queue `0x1235E80` ([`OwnerMessage`]), in post order, waiting for the pump's arm
     /// `0x405538` ([`Self::pump_owner_messages`]).
     owner_messages: Vec<OwnerMessage>,
-    /// The damage queue `0x1194470` with retail's five subscribers ([`crate::damage_queue`]): the owners' `+0xB4`
+    /// The damage queue `0x1194470` with retail's five subscribers ([`crate::subscriber_queue`]): the owners' `+0xB4`
     /// post their [`DamageMessage`]s into it, and [`step`] drains it after its second pump.
-    pub damage_queue: crate::damage_queue::DamageQueueGame,
+    pub damage_queue: crate::subscriber_queue::DamageQueueGame,
 }
 
-pub use crate::damage_queue::LinkEvent;
+pub use crate::subscriber_queue::LinkEvent;
 
 impl HavokGame {
     /// The system-group counter, shared with whoever builds bodies for this world.
@@ -6373,8 +6373,8 @@ impl HavokGame {
     }
 
     /// The poster `0x4239F0`: `event` into the link-event queue `0x11CA560` for every subscriber registered
-    /// ([`crate::damage_queue::LinkQueueGame::post`]); dropped when the queue holds
-    /// [`crate::damage_queue::LINK_CAPACITY`] (`0x423A1F`) or its gate byte is set. Answers whether it went in.
+    /// ([`crate::subscriber_queue::LinkQueueGame::post`]); dropped when the queue holds
+    /// [`crate::subscriber_queue::LINK_CAPACITY`] (`0x423A1F`) or its gate byte is set. Answers whether it went in.
     pub fn post_link_event(&mut self, event: &LinkEvent) -> bool {
         self.link_queue.post(event)
     }
@@ -6408,7 +6408,7 @@ impl HavokGame {
     ///   record (`0x5857E0(0x17BF928, vehicle)`, byte `+0x130`), which the port does not hold;
     /// - no seats in the frame's inputs, or a seat the frame's seats do not hold.
     pub fn pump_link_events(&mut self) -> Result<(), String> {
-        use crate::damage_queue::LINK_PHYSICS_PUMP;
+        use crate::subscriber_queue::LINK_PHYSICS_PUMP;
         while let Some(e) = self.link_queue.pop(LINK_PHYSICS_PUMP, 1)?.pop() {
             let (vehicle, code) = match e.stand_in_seat {
                 Some(s) => s,
@@ -6462,7 +6462,7 @@ impl HavokGame {
         }
     }
 
-    /// The post `0x406170` ([`crate::damage_queue::DamageQueue::post`]): nothing while the gate byte `[0x11A4870]`
+    /// The post `0x406170` ([`crate::subscriber_queue::DamageQueue::post`]): nothing while the gate byte `[0x11A4870]`
     /// is set, the message dropped with the queue full (`0x40619F`), else copied in for the subscribers of the mask
     /// `[0x119444C]`.
     fn post_damage_message(&mut self, d: DamageMessage) -> Result<(), String> {
@@ -6780,8 +6780,8 @@ pub fn substeps(t: f32) -> u32 {
 ///    [`CarActor::apply_action`]) or a boat's, and any other is an error;
 /// 6. the owner updates after the substeps (`0x4039A0` → `0x403BF0`, [`HavokGame::owner_updates`]), then the
 ///    pump's two arms again (`0x4C9C5B`), then the damage queue's subscribers
-///    ([`crate::damage_queue::DamageQueueGame::drain_unported`]: their places in retail's frame are not read), then
-///    the link-event queue's logging subscribers ([`crate::damage_queue::LinkQueueGame::drain_unported`], the same);
+///    ([`crate::subscriber_queue::DamageQueueGame::drain_unported`]: their places in retail's frame are not read), then
+///    the link-event queue's logging subscribers ([`crate::subscriber_queue::LinkQueueGame::drain_unported`], the same);
 /// 7. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`), and each car entity's
 ///    ([`HavokGame::car_transforms`]).
 ///
@@ -8605,7 +8605,7 @@ mod tests {
         let sat = vec![(u64::from(HERO), BOAT, "d".to_string())];
         let enter = SeatChange { rider: u64::from(HERO), from: None, to: Some((BOAT, "d".to_string())) };
         let exit = SeatChange { rider: u64::from(HERO), from: Some((BOAT, "d".to_string())), to: None };
-        use crate::damage_queue::LINK_PHYSICS_PUMP;
+        use crate::subscriber_queue::LINK_PHYSICS_PUMP;
         let event = |kind: u32| LinkEvent { kind, object: HERO, stand_in_seat: Some((boat, "d".to_string())), ..LinkEvent::default() };
         r.game.post_seat_events(&enter).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(r.game.link_events(), &[event(3)], "the seat complete's kind 3");
@@ -8637,10 +8637,10 @@ mod tests {
         r.game.post_seat_events(&SeatChange { rider: u64::from(HERO), from: None, to: Some((0x000F_0002, "d".to_string())) }).unwrap_or_else(|e| panic!("{e}"));
         let e = r.game.pump_link_events().expect_err("no owner of that vehicle");
         assert!(e.contains("0x17BF888") && e.contains("0x000F0002"), "{e}");
-        for _ in 0..=crate::damage_queue::LINK_CAPACITY {
+        for _ in 0..=crate::subscriber_queue::LINK_CAPACITY {
             r.game.post_seat_events(&enter).unwrap_or_else(|e| panic!("{e}"));
         }
-        assert_eq!(r.game.link_events().len(), crate::damage_queue::LINK_CAPACITY, "the poster drops an event posted to a full queue");
+        assert_eq!(r.game.link_events().len(), crate::subscriber_queue::LINK_CAPACITY, "the poster drops an event posted to a full queue");
         assert!(!r.game.post_link_event(&event(3)), "full");
         // The player's use (kind 0, `+0x18` 0: `0x69D24D`) reaches the pump and is dropped there as retail drops it;
         // a seat word with no stand-in is the SeatLink rows the port does not hold.
@@ -8736,10 +8736,10 @@ mod tests {
         assert_eq!(quiet(LinkOwner { flag_15: true, ..link.owner }), Ok(None), "an owner with +0x15 set");
         assert!(quiet(LinkOwner { uncrushable: None, ..link.owner }).expect_err("no Uncrushable answer").contains("0x433820"));
         // A full damage queue drops the newest message (`0x40619F`), as retail.
-        r.game.damage_queue.queue.count = crate::damage_queue::CAPACITY as i32;
+        r.game.damage_queue.queue.count = crate::subscriber_queue::CAPACITY as i32;
         let pending = r.game.damage_queue.queue.pending.clone();
         r.game.owner_strike(&link).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!((r.game.damage_queue.queue.count, r.game.damage_queue.queue.pending.clone()), (crate::damage_queue::CAPACITY as i32, pending), "dropped");
+        assert_eq!((r.game.damage_queue.queue.count, r.game.damage_queue.queue.pending.clone()), (crate::subscriber_queue::CAPACITY as i32, pending), "dropped");
     }
 }
 
@@ -11551,7 +11551,7 @@ mod retail {
     /// words (`+0x14`'s low byte: its high byte is the cast record's uninitialised byte, the exe run's marker 0x5A,
     /// retail-defect catalog #89) and the object's entries after, bit for bit. Variants: `full80` (the owner queue
     /// holds [`OWNER_MESSAGE_CAPACITY`]: the messages are dropped), `full400` (the damage queue holds
-    /// [`crate::damage_queue::CAPACITY`]: the damage message is dropped), `uncrush` (Uncrushable answers a row), `flag15` (owner `+0x15` set),
+    /// [`crate::subscriber_queue::CAPACITY`]: the damage message is dropped), `uncrush` (Uncrushable answers a row), `flag15` (owner `+0x15` set),
     /// `serial_miss` (each message's serial with bit 31 flipped, no link's). Controls (pinned): the Uncrushable
     /// answer ignored, `+0x15` ignored, the two keys posted in the other order.
     #[test]
@@ -11582,7 +11582,7 @@ mod retail {
                 game.owner_messages = vec![OwnerMessage { kind: 0, guid: 0, serial: 0, key: 0 }; OWNER_MESSAGE_CAPACITY];
             }
             if variant == "full400" {
-                game.damage_queue.queue.count = crate::damage_queue::CAPACITY as i32;
+                game.damage_queue.queue.count = crate::subscriber_queue::CAPACITY as i32;
             }
             let (held, damaged) = (game.owner_messages.len(), game.damage_queue.queue.count);
             if let Err(e) = game.owner_strike(&link) {
