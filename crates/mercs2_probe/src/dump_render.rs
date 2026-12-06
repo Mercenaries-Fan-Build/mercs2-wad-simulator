@@ -591,21 +591,27 @@ mod retail_tests {
     }
 
     /// Every live model instance's skeleton (`[[inst] + 4]`) in the five captures against the port's
-    /// [`mercs2_engine::game_world::model_skeleton_reference`] of its model: the bone count, each bone's parent, and
-    /// each reference-pose record's translation and scale words. The rotation words are NOT compared: the port's
-    /// rotation is a stand-in for the unread skeleton builder and differs by 1 to 3 ulps on 908 of the 5012 live
-    /// bones (`handoff/parity/ws-weapons39/t6_ana.txt`; the support inventory, row 26); the count of bones whose
-    /// rotation differs is printed.
+    /// [`mercs2_engine::game_world::model_skeleton_reference`] of its model (the HIER chunk handler `0x470F90`'s
+    /// build, `0x825B90` per bone): the bone count, each bone's parent, and each reference-pose record's translation,
+    /// rotation and scale words. Among them the mid-mission hero's skeleton `0x1F341DD0` (p0 `0x1F235F18`, gate A9's
+    /// Init skeleton argument), whose Hand Fixup bones' rotations gate A9 reads. Negative control: the rotation the
+    /// port held before the builder was read (the conjugate of `0x88D4F0` on HIER's columns) differs on some bone.
     #[test]
-    fn every_live_skeleton_has_the_ports_parents_counts_translation_and_scale() {
+    fn every_live_skeleton_is_the_ports_reference_pose() {
         let start = Path::new(env!("CARGO_MANIFEST_DIR"));
         let wad_path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
         let mut w = mercs2_engine::wad::open(&wad_path.to_string_lossy()).unwrap_or_else(|e| panic!("{e}"));
         let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
         let words = |v: &[f32; 4]| v.map(f32::to_bits);
         let mut ports = std::collections::HashMap::new();
-        let (mut skeletons, mut bones, mut rotation_differs) = (0usize, 0usize, 0usize);
+        let (mut skeletons, mut bones, mut old_differs) = (0usize, 0usize, 0usize);
         let mut models = std::collections::BTreeSet::new();
+        let mut hero = false;
+        // the rotation the port held before 0x470F90 was read: the conjugate of 0x88D4F0 on the matrix of HIER's columns
+        let old_rotation = |m: &[f32; 16]| {
+            let q = mercs2_engine::anim::pose::quat_from_rotation(&[0, 1, 2].map(|c| [m[c], m[4 + c], m[8 + c], 0.0]));
+            [-q[0], -q[1], -q[2], q[3]]
+        };
         for name in CAPTURES {
             let cap = Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
             let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
@@ -624,29 +630,36 @@ mod retail_tests {
                 let model = mem.u32(mem.u32(p0 + 8).unwrap() + 4).unwrap();
                 let what = format!("{name} key 0x{:08X} model 0x{model:08X} skeleton 0x{skel:08X}", r.key);
                 let (par, reference) = captured_skeleton(&mem, skel);
-                let (want_par, want_ref) = ports
+                let ((want_par, want_ref), old) = ports
                     .entry(model)
                     .or_insert_with(|| {
                         let lods = mercs2_engine::wad::extract_model_lods(&mut w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
-                        mercs2_engine::game_world::model_skeleton_reference(&lods[0].container).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"))
+                        let c = &lods[0].container;
+                        let port = mercs2_engine::game_world::model_skeleton_reference(c).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+                        let old: Vec<[f32; 4]> = mercs2_formats::orchestrator::parse_hier(c)[..port.1.len()].iter().map(|h| old_rotation(&h.local)).collect();
+                        (port, old)
                     })
                     .clone();
                 assert_eq!(reference.len(), want_ref.len(), "{what}: bones");
                 assert_eq!(par, want_par, "{what}: parents");
                 for (b, (got, want)) in reference.iter().zip(&want_ref).enumerate() {
                     assert_eq!(words(&got.translation), words(&want.translation), "{what}: bone {b} translation");
+                    assert_eq!(words(&got.rotation), words(&want.rotation), "{what}: bone {b} rotation");
                     assert_eq!(words(&got.scale), words(&want.scale), "{what}: bone {b} scale");
-                    if words(&got.rotation) != words(&want.rotation) {
-                        rotation_differs += 1;
+                    if words(&got.rotation) != words(&old[b]) {
+                        old_differs += 1;
                     }
                 }
+                hero |= name == CAPTURES[1] && p0 == 0x1F23_5F18 && skel == 0x1F34_1DD0;
                 skeletons += 1;
                 bones += reference.len();
                 models.insert(model);
             }
         }
-        eprintln!("{skeletons} live skeletons of {} models, {bones} bones; rotation words differ on {rotation_differs} (not compared)", models.len());
+        eprintln!("{skeletons} live skeletons of {} models, {bones} bones equal; the old rotation differs on {old_differs}", models.len());
         assert!(models.contains(&0x0BBA_3066) && models.contains(&0xA250_FA25), "the new-game hero and Carbine were compared");
+        assert!(hero, "the mid-mission hero's skeleton (gate A9's) was compared");
+        assert!(old_differs > 0, "negative control: the old rotation passes");
     }
 
     /// GATE G30 (`weapons_damage/gates/gen_g30_find_transforms.py`, the exe's bytes under FILL 0 and 0xA5A5A5A5):
