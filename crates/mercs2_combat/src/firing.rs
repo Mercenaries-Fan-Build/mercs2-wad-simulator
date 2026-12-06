@@ -21,7 +21,7 @@ use mercs2_core::RtHuman;
 
 use crate::components::{
     HomingState, RuntimeWeapon, RuntimeWeaponProjectile, WeaponFrame, WeaponStatsStandIn, RWP_AUTOMATIC, RWP_HIDE_MAGAZINE, RWP_HUMAN_HELD,
-    RWP_LINKED, RWP_SCENE_OBJECT,
+    RWP_SCENE_OBJECT,
 };
 use crate::projectile::forward;
 use crate::round_spawn::{copy_frame, RoundParams};
@@ -191,9 +191,6 @@ pub struct InventoryWords {
 /// finds it (`FUN_004350E0`; the record's key is the weapon's).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeaponRecord {
-    /// The record's frame (`+0x00` position, `+0x0C` counter, `+0x10` rotation), which `FUN_0051A4A0` copies
-    /// for a weapon with RWP flag `0x10` and no hard point answer (`0x0051A54D`).
-    pub frame: WeaponFrame,
     /// `+0x20`: bit 0 gates the muzzle effects (`0x0051EB80`).
     pub byte_20: u8,
 }
@@ -221,24 +218,18 @@ pub trait FireHost {
     /// `0x00688770` on the model instance of the weapon's RuntimeSceneObject record (`+0x30`): the node `hash`'s
     /// matrix, D3D row-major, when the lookup answers above 0.
     fn weapon_node(&mut self, weapon: u32, hash: u32) -> Result<Option<[f32; 16]>, String>;
-    /// GetTransform `FUN_00665AF0` (edi = `guid`, esi = `out`), `FUN_0051A4A0`'s fallback (`0x0051A5AF`).
-    fn get_transform(&mut self, guid: u32, out: &mut WeaponFrame) -> Result<(), String>;
     /// The owner's PhysicsActor row (`0x017BF888`, `0x0051A8D0`): whether it holds an object whose vtable `+0xE0`
     /// answers 1 (`0x0051A8EE`).
     fn owner_actor(&mut self, owner: u32) -> Result<bool, String>;
     /// `0x00521350` on that object, then `0x00688770` on what it answers (`0x0051ABC0`–`0x0051ABDE`): the owner's
     /// node `hash`'s matrix, when the lookup answers above 0.
     fn owner_node(&mut self, owner: u32, hash: u32) -> Result<Option<[f32; 16]>, String>;
-    /// `FUN_004E0BD0(owner)` (the table `0x00DF8458`), which the tick reads for a weapon with no player.
-    fn ai_aim(&mut self, owner: u32) -> Result<u32, String>;
     /// `[0x00D1475C]`, which CanFireNow `FUN_0051A710` needs to be 1 (`0x0051A731`).
     fn ordnance_guard(&self) -> u32;
     /// `FUN_006CDAC0`: the count of joined players (`0x0051E6C4`).
     fn current_players(&self) -> Result<u32, String>;
     /// The DamageKey row (`0x017BDF38`) of `template` (`0x0051EFB4`).
     fn damage_key(&self, template: u32) -> Result<Option<u32>, String>;
-    /// `0x00520EF0` on CheatInfiniteAmmo `0x00DF9B10` (`0x0051AF0F`).
-    fn infinite_ammo(&mut self, owner: u32) -> Result<bool, String>;
     /// `FUN_00520DB0`: the weapon event queue `0x01271990`.
     fn post_weapon_event(&mut self, record: [u32; 4]) -> Result<(), String>;
     /// `FUN_00423D10`: the 3-word post (`0x0051E0DF`).
@@ -264,10 +255,10 @@ pub fn can_fire_now(rw: &RuntimeWeapon, guard: u32) -> bool {
 /// `FUN_0051A4A0(out, guid, hash)` (`eax` = the RuntimeWeaponProjectile): the muzzle frame. `hash` 0 takes the
 /// RWP's hard point (`+0x34`). With a hard point, the weapon's record's model answers the node
 /// ([`FireHost::weapon_node`]): its row 3 the position, counter 1, `FUN_008231D0` the rotation, copied into `out`
-/// (`FUN_00824790`). Otherwise RWP flag `0x10` copies the record's frame (`0x0051A551`), and without it `out` gets
-/// counter + 1, the identity, position 0 and GetTransform (`0x0051A56A`–`0x0051A5AF`). A hard point or flag `0x10`
-/// on a weapon without a record is retail's null read (`0x0051A4E9`, `0x0051A551`; retail defect catalog 86), an
-/// error.
+/// (`FUN_00824790`). A hard point or flag `0x10` on a weapon without a record is retail's null read (`0x0051A4E9`,
+/// `0x0051A551`; retail defect catalog 86), an error. Not ported (G3 never reaches them), each an error by name: the
+/// copy of the record's frame under RWP flag `0x10` when the hard point is not answered (`0x0051A547`), and without
+/// the flag the identity frame and GetTransform `FUN_00665AF0` (`0x0051A55F`–`0x0051A5AF`).
 pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u32, hash: u32, out: &mut WeaponFrame, host: &mut H) -> Result<(), String> {
     let record = host.weapon_record(guid)?;
     let hash = if hash != 0 { hash } else { rwp.hard_point };
@@ -282,14 +273,12 @@ pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u
         }
     }
     if rwp.flags & RWP_SCENE_OBJECT != 0 {
-        let r = record.ok_or_else(|| format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A551 copies the frame of a RuntimeSceneObject record the weapon does not have, which retail reads through null"))?;
-        copy_frame(out, &r.frame);
-        return Ok(());
+        if record.is_none() {
+            return Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A551 copies the frame of a RuntimeSceneObject record the weapon does not have, which retail reads through null"));
+        }
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A547: the muzzle from the weapon's record frame (hard point 0x{hash:08X} not answered) is not ported"));
     }
-    out.stamp = out.stamp.wrapping_add(1);
-    out.quat = [0.0, 0.0, 0.0, 1.0];
-    out.pos = [0.0; 3];
-    host.get_transform(guid, out)
+    Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A55F: the muzzle from GetTransform FUN_00665AF0 is not ported"))
 }
 
 /// The per-frame fire tick `FUN_0051A740(rw, guid, dt)`, which the weapon driver's head `FUN_0051CF40` calls for
@@ -300,27 +289,27 @@ pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u
 ///    weapon in use, else its vehicle weapon, else its primary, must be this weapon or its linked weapon.
 /// 3. With no RWP: nothing. A linked weapon (`+0x28`) with an aim cone above 0 copies its parent's aim
 ///    (`0x0051A850`–`0x0051A8A4`): an error by name, not ported; with a cone not above 0 it does nothing.
-/// 4. A human-held weapon (RWP flag `0x08`) whose owner has an RTHuman record and a PhysicsActor answering 1 keeps the
-///    human path: with the delay run out and `+0x32 & 0x30` and not reloading it posts the aim-wait record
-///    `{weapon, 2, 0, -1.0, 0, 0, 0}` (`FUN_00520C70`), and it clears wait-for-aim. Otherwise it takes the other path.
+/// 4. The human path: a human-held weapon (RWP flag `0x08`) whose owner has an RTHuman record and a PhysicsActor
+///    answering 1. With the delay run out and `+0x32 & 0x30` and not reloading it posts the aim-wait record
+///    `{weapon, 2, 0, -1.0, 0, 0, 0}` (`FUN_00520C70`), and it clears wait-for-aim.
 /// 5. The scatter decays ([`scatter_decay`]).
-/// 6. With the aim target changed (`+0x26` bit `0x20`) or wanting to fire, and the aim allowed (human path: RTHuman
-///    `+0x3C & 3` is 2, or no player and `FUN_004E0BD0` answers; other path: a cone above 0), the change bit goes, the
-///    muzzle is taken ([`muzzle_frame`]) and the aim direction is the normalised target − muzzle. On the human path
-///    the owner's node `0xBA8CA3A8` then gives RTHuman `+0x1C` the angle `asin(normalise(target − node).y)`, clamped
-///    to ±π/4.
-/// 7. Not wanting to fire: done. On the human path the shot needs the aim direction within the cone of the muzzle's
-///    forward and, for a player, RTHuman `+0x3C & 0x20`; else wait-for-aim takes `(+0x3C & 3) == 2`, a negative
-///    delay goes to 0 and the tick ends.
+/// 6. With the aim target changed (`+0x26` bit `0x20`) or wanting to fire, and the aim allowed (RTHuman `+0x3C & 3`
+///    is 2), the change bit goes, the muzzle is taken ([`muzzle_frame`]) and the aim direction is the normalised
+///    target − muzzle. The owner's node `0xBA8CA3A8` then gives RTHuman `+0x1C` the angle
+///    `asin(normalise(target − node).y)`, clamped to ±π/4.
+/// 7. Not wanting to fire: done. A player's shot needs the aim direction within the cone of the muzzle's forward and
+///    RTHuman `+0x3C & 0x20`; else wait-for-aim takes `(+0x3C & 3) == 2`, a negative delay goes to 0 and the tick ends.
 /// 8. CanFireNow ([`can_fire_now`]), then [`fire`] with the muzzle of step 6 when it was taken. A fire-single latch
-///    is cleared and the trigger released ([`trigger_release`] with -1.0). On the human path an empty clip with
-///    reserve, or with CheatInfiniteAmmo, sets needs-reload; anything else clears it.
+///    is cleared and the trigger released ([`trigger_release`] with -1.0). An empty clip with reserve sets
+///    needs-reload; a clip above 0 clears it.
 ///
-/// The muzzle frame (`[esp+0x34]`) is written only by step 6. When step 6 does not run on the human path, step 7
-/// reads the frame from the stack where the call left nothing (`0x0051AD42`); the port takes it as zeros, which no
-/// forward of passes the cone (retail defect catalog 83). Not ported, each an error by name: the laser special case
-/// (type bits `0x0C`), the flare (`0x08`) aim, the RTHuman `+0x28` / `+0x2C` aim offset (`0x0051AB74`), the
-/// alternating fire of a weapon off the human path (`0x0051AE07`) and RWP flag `0x400` (`0x0051AE59`).
+/// The muzzle frame (`[esp+0x34]`) is written only by step 6. When step 6 does not run, step 7 reads the frame from
+/// the stack where the call left nothing (`0x0051AD42`); the port takes it as zeros, which no forward of passes the
+/// cone (retail defect catalog 83). Not ported (G3 runs only a player's human-held gun), each an error by name: a
+/// weapon not human-held (`0x0051A8B6`) or off the human path (`0x0051A906`), a weapon with no player
+/// (`FUN_004E0BD0`, `0x0051AA20`, `0x0051AD8B`), the laser special case (type bits `0x0C`), the flare (`0x08`) aim,
+/// the RTHuman `+0x28` / `+0x2C` aim offset (`0x0051AB74`), RWP flag `0x400` (`0x0051AE59`) and the needs-reload test
+/// of an empty weapon with no reserve (CheatInfiniteAmmo, `0x0051AF07`).
 pub fn fire_tick<H: FireHost + ?Sized>(
     rec: FireRecords<'_>,
     guid: u32,
@@ -364,26 +353,31 @@ pub fn fire_tick<H: FireHost + ?Sized>(
         }
         return Ok(());
     }
-    let mut human = rwp.flags & RWP_HUMAN_HELD != 0;
-    if human {
-        let actor = host.owner_actor(rw.owner)?;
-        if rt_human.is_none() || !actor {
-            human = false;
-        } else {
-            if rw.flags & 0x0C == 0x0C && rw.flags & 0x10 == 0 {
-                return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051A92C: the laser special case is not ported"));
-            }
-            if 0.0 >= rw.fire_delay && rw.state & 0x30 != 0 && rw.state & 1 == 0 {
-                host.post_aim_wait([guid, 2, 0, RELEASE_AIM.to_bits(), 0, 0, 0])?;
-            }
-            rw.state &= 0xFD;
-        }
+    if rwp.flags & RWP_HUMAN_HELD == 0 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051A8B6: the tick of a weapon not human-held is not ported"));
     }
+    let actor = host.owner_actor(rw.owner)?;
+    if rt_human.is_none() || !actor {
+        return Err(format!(
+            "weapon 0x{guid:08X}: FUN_0051A740 0x0051A906: the tick of a human-held weapon whose owner 0x{:08X} has no RTHuman record or no PhysicsActor answering 1 is not ported",
+            rw.owner
+        ));
+    }
+    if rw.flags & 0x0C == 0x0C && rw.flags & 0x10 == 0 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051A92C: the laser special case is not ported"));
+    }
+    if 0.0 >= rw.fire_delay && rw.state & 0x30 != 0 && rw.state & 1 == 0 {
+        host.post_aim_wait([guid, 2, 0, RELEASE_AIM.to_bits(), 0, 0, 0])?;
+    }
+    rw.state &= 0xFD;
     let aim_mode = rt_human.as_deref().is_some_and(|r| r.flags_3e & 1 != 0);
     scatter_decay(rwp, dt, rw.flags & 0x10 != 0, rw.player != 0, aim_mode);
     let changed = rw.flags & 0x20 != 0 || wants;
     let rth3c = rt_human.as_deref().map_or(0, |r| r.flags_3c as u8);
-    let allowed = if human { rth3c & 3 == 2 || (rw.player == 0 && host.ai_aim(rw.owner)? != 0) } else { cone > 0.0 };
+    let allowed = rth3c & 3 == 2;
+    if !allowed && rw.player == 0 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AA20: the aim of a weapon with no player (FUN_004E0BD0) is not ported"));
+    }
     let mut muzzle = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
     let mut have_muzzle = false;
     if changed && allowed {
@@ -392,23 +386,21 @@ pub fn fire_tick<H: FireHost + ?Sized>(
         let d = [rw.aim_target[0] - muzzle.pos[0], rw.aim_target[1] - muzzle.pos[1], rw.aim_target[2] - muzzle.pos[2]];
         rw.aim_dir = normalize(d);
         have_muzzle = true;
-        if human {
-            if rw.flags & 0x0C == 0x08 {
-                return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AAD0: the flare's aim is not ported"));
-            }
-            let rth = rt_human.ok_or_else(|| format!("weapon 0x{guid:08X}: the human path lost its RTHuman record"))?;
-            if rth.words_18[4] != 0.0 || rth.words_18[5] != 0.0 {
-                return Err(format!(
-                    "weapon 0x{guid:08X}: FUN_0051A740 0x0051AB74..0x0051ABB9: the owner's RTHuman +0x28 / +0x2C aim offset ({}, {}) is not ported",
-                    rth.words_18[4], rth.words_18[5]
-                ));
-            }
-            if let Some(m) = host.owner_node(rw.owner, OWNER_AIM_NODE)? {
-                let v = [rw.aim_target[0] - m[12], rw.aim_target[1] - m[13], rw.aim_target[2] - m[14]];
-                let a = (f64::from(normalize(v)[1])).asin() as f32;
-                // `comiss min, a; ja` then `comiss a, max; jbe`: a NaN stays.
-                rth.words_18[1] = a.clamp(AIM_ANGLE_MIN, AIM_ANGLE_MAX);
-            }
+        if rw.flags & 0x0C == 0x08 {
+            return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AAD0: the flare's aim is not ported"));
+        }
+        let rth = rt_human.ok_or_else(|| format!("weapon 0x{guid:08X}: the human path lost its RTHuman record"))?;
+        if rth.words_18[4] != 0.0 || rth.words_18[5] != 0.0 {
+            return Err(format!(
+                "weapon 0x{guid:08X}: FUN_0051A740 0x0051AB74..0x0051ABB9: the owner's RTHuman +0x28 / +0x2C aim offset ({}, {}) is not ported",
+                rth.words_18[4], rth.words_18[5]
+            ));
+        }
+        if let Some(m) = host.owner_node(rw.owner, OWNER_AIM_NODE)? {
+            let v = [rw.aim_target[0] - m[12], rw.aim_target[1] - m[13], rw.aim_target[2] - m[14]];
+            let a = (f64::from(normalize(v)[1])).asin() as f32;
+            // `comiss min, a; ja` then `comiss a, max; jbe`: a NaN stays.
+            rth.words_18[1] = a.clamp(AIM_ANGLE_MIN, AIM_ANGLE_MAX);
         }
     }
     if !wants {
@@ -417,21 +409,19 @@ pub fn fire_tick<H: FireHost + ?Sized>(
     if rw.flags & 0x0C == 0x0C {
         return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051ACD8: the laser special case is not ported"));
     }
-    if human {
-        let f = forward(muzzle.quat);
-        let dot = (rw.aim_dir[2] * f[2] + rw.aim_dir[1] * f[1]) + rw.aim_dir[0] * f[0];
-        let in_cone = dot > cone;
-        let go = if rw.player == 0 && host.ai_aim(rw.owner)? != 0 { in_cone } else { in_cone && rth3c & 0x20 != 0 };
-        if !go {
-            rw.state = (rw.state & 0xFD) | if rth3c & 3 == 2 { 2 } else { 0 };
-            if 0.0 > rw.fire_delay {
-                rw.fire_delay = 0.0;
-            }
-            return Ok(());
-        }
+    let f = forward(muzzle.quat);
+    let dot = (rw.aim_dir[2] * f[2] + rw.aim_dir[1] * f[1]) + rw.aim_dir[0] * f[0];
+    let in_cone = dot > cone;
+    if rw.player == 0 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AD8B: the shot test of a weapon with no player (FUN_004E0BD0) is not ported"));
     }
-    if !human && rwp.flags & RWP_LINKED != 0 {
-        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AE07: the alternating fire (RuntimeAlternatingFire 0x017BECA8) is not ported"));
+    // A player's weapon: in the cone and RTHuman `+0x3C & 0x20` (`0x0051AD97`..`0x0051ADA6`).
+    if !(in_cone && rth3c & 0x20 != 0) {
+        rw.state = (rw.state & 0xFD) | if rth3c & 3 == 2 { 2 } else { 0 };
+        if 0.0 > rw.fire_delay {
+            rw.fire_delay = 0.0;
+        }
+        return Ok(());
     }
     if !can_fire_now(rw, host.ordnance_guard()) {
         return Ok(());
@@ -445,16 +435,16 @@ pub fn fire_tick<H: FireHost + ?Sized>(
         let records = FireRecords { weapon: &mut *rw, rwp: Some(&mut *rwp), inventory, rt_human: None };
         trigger_release(records, guid, RELEASE_AIM, false, host)?;
     }
-    if human {
-        let need = if rw.clip > 0 {
-            false
-        } else if rw.reserve > 0 {
-            true
-        } else {
-            host.infinite_ammo(rw.owner)?
-        };
-        rw.state = (rw.state & 0xEF) | if need { 0x10 } else { 0 };
-    }
+    let need = if rw.clip > 0 {
+        false
+    } else if rw.reserve > 0 {
+        true
+    } else {
+        return Err(format!(
+            "weapon 0x{guid:08X}: FUN_0051A740 0x0051AF07: the needs-reload test of an empty weapon with no reserve (CheatInfiniteAmmo 0x00DF9B10) is not ported"
+        ));
+    };
+    rw.state = (rw.state & 0xEF) | if need { 0x10 } else { 0 };
     Ok(())
 }
 
@@ -1303,7 +1293,7 @@ mod tests {
 
     impl FireHost for G3Host<'_> {
         fn weapon_record(&self, _weapon: u32) -> Result<Option<WeaponRecord>, String> {
-            Ok(Some(WeaponRecord { frame: WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] }, byte_20: self.record_20 }))
+            Ok(Some(WeaponRecord { byte_20: self.record_20 }))
         }
         fn weapon_node(&mut self, _weapon: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
             if self.muzzle_nodes.contains(&hash) {
@@ -1311,9 +1301,6 @@ mod tests {
             } else {
                 Err(format!("0x00688770: node 0x{hash:08X} is not one the gate answers"))
             }
-        }
-        fn get_transform(&mut self, guid: u32, _out: &mut WeaponFrame) -> Result<(), String> {
-            Err(format!("GetTransform 0x{guid:08X}: not reached in G3"))
         }
         fn owner_actor(&mut self, _owner: u32) -> Result<bool, String> {
             Ok(true)
@@ -1324,9 +1311,6 @@ mod tests {
             } else {
                 Err(format!("0x00688770: owner node 0x{hash:08X} is not one the gate answers"))
             }
-        }
-        fn ai_aim(&mut self, owner: u32) -> Result<u32, String> {
-            Err(format!("FUN_004E0BD0(0x{owner:08X}): not reached for a player's weapon"))
         }
         fn ordnance_guard(&self) -> u32 {
             1
@@ -1340,9 +1324,6 @@ mod tests {
             } else {
                 Err(format!("DamageKey of 0x{template:08X}: not the weapon's AmmoTemplate"))
             }
-        }
-        fn infinite_ammo(&mut self, owner: u32) -> Result<bool, String> {
-            Err(format!("0x00520EF0(0x{owner:08X}): not reached in G3"))
         }
         fn post_weapon_event(&mut self, r: [u32; 4]) -> Result<(), String> {
             self.rec(0x0052_0DB0, &r);
