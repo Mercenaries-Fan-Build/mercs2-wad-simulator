@@ -217,7 +217,7 @@ fn pmc_sites_resolve_in_every_reference_build() {
 }
 
 /// `(site, v1.0 VA, v1.1 VA)`, read with objdump.
-const PROFILER_EXPECTED: [(mercs2_formats::profiler_sites::Site, u32, u32); 14] = [
+const PROFILER_EXPECTED: [(mercs2_formats::profiler_sites::Site, u32, u32); 17] = [
     (mercs2_formats::profiler_sites::Site::RunFrame, 0x630ef0, 0x630e10),
     (mercs2_formats::profiler_sites::Site::BindDevice, 0x749060, 0x749270),
     (mercs2_formats::profiler_sites::Site::JobRegister, 0x84b230, 0x84b4a0),
@@ -232,6 +232,9 @@ const PROFILER_EXPECTED: [(mercs2_formats::profiler_sites::Site, u32, u32); 14] 
     (mercs2_formats::profiler_sites::Site::CopyVec3, 0x401780, 0x4017b0),
     (mercs2_formats::profiler_sites::Site::FxStep, 0x876840, 0x876a90),
     (mercs2_formats::profiler_sites::Site::FxManagerInit, 0x489cd0, 0x489da0),
+    (mercs2_formats::profiler_sites::Site::ThreadAttach, 0x4132a0, 0x413340),
+    (mercs2_formats::profiler_sites::Site::RayJobsArm, 0x408c11, 0x408cb1),
+    (mercs2_formats::profiler_sites::Site::PoseJob, 0x46a320, 0x46a380),
 ];
 
 #[test]
@@ -286,6 +289,35 @@ fn profiler_sites_resolve_in_every_reference_build() {
         // `mov [0x158346c], eax` in the FX manager's initialiser, read with objdump; the dumps hold the live
         // particle count there.
         assert_eq!(s.fx_live_count(), if v11 { 0x158246c } else { 0x158346c }, "{id} FX live count");
+        // `mov ecx, [memory manager]` and `mov edx, [arena index]` in the thread attach and
+        // `mov edx, [monitor index]` in its monitor attach (`0x88DE80`, v1.1 `0x88E0D0`), read with radare2.
+        assert_eq!(
+            s.thread_memory(),
+            mercs2_formats::profiler_sites::ThreadMemory {
+                attach: if v11 { 0x413340 } else { 0x4132a0 },
+                memory_manager: if v11 { 0xdfd788 } else { 0xdfe788 },
+                arena_index: if v11 { 0xdfd750 } else { 0xdfe750 },
+                monitor_index: if v11 { 0xdfd754 } else { 0xdfe754 },
+            },
+            "{id} thread memory"
+        );
+        // The ray submit's `lea [edi+table]` pair, `mov eax, [edi+0x20008]` and the counter stores, read with
+        // radare2; the same in both code versions.
+        assert_eq!(
+            s.ray_jobs(),
+            mercs2_formats::profiler_sites::RayJobs { count: 0x20008, counter: 0x5c8b0, table: 0x32060, table_end: 0x54060 },
+            "{id} ray jobs"
+        );
+        // The pose job handler's three array operands, read with radare2.
+        assert_eq!(
+            s.pose_job(),
+            if v11 {
+                mercs2_formats::profiler_sites::PoseJob { objects: 0xe8a280, records: 0xe8b220, outputs: 0x127bec0 }
+            } else {
+                mercs2_formats::profiler_sites::PoseJob { objects: 0xe8b280, records: 0xe8c220, outputs: 0x127cec0 }
+            },
+            "{id} pose job"
+        );
     }
 }
 
