@@ -1043,6 +1043,74 @@ mod tests {
             assert_eq!(resolve(&host, 0x4000_0002, |g| host.damage_key_row(g)), Ok(None));
         }
 
+        /// Gate for a car body hit's surface through the engine's host (`resolve` on `modifier_key_row`, own row
+        /// else the SceneObject template's) and its verdict against the shipped ModifierKey matrix (`MaterialParams`,
+        /// type 1). A runtime key whose SceneObject names the Offroad Motorcycle (`0x80006385`, a car: record 0
+        /// `Car`) has the surface `Car`, so [`car_body_verdict`] decides it by the matrix's Car-row cell for the
+        /// Carbine bullet's DamageKey (`0x74FD1BA9`, the test above); a runtime key naming the Allied Soldier
+        /// (`0x80006E3C`, `Human`) is not a car and keeps the stand-in; a key naming no template has no surface.
+        #[test]
+        fn a_car_body_hit_resolves_its_surface_and_stops_or_passes_by_the_matrix() {
+            use crate::combat::projectile::{car_body_verdict, HitOutcome, SURFACE_KEY_CAR};
+            use crate::combat::round_spawn::{resolve, RoundHost};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut src = AssetSource::open(&path, &[]).expect("mount vz.wad");
+            let t = src.load_weapon_templates().unwrap_or_else(|e| panic!("{e}"));
+            let params = src.load_material_params().unwrap_or_else(|e| panic!("{e}"));
+            let m = &params.matrix;
+            let gm = std::cell::RefCell::new(mercs2_core::GuidMap::new());
+            let scene = |template| mercs2_core::SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template, state: 2 };
+            gm.borrow_mut().set_scene(0x4000_0001, scene(0x8000_AF92));
+            gm.borrow_mut().set_scene(0x4000_0003, scene(0x8000_6385));
+            gm.borrow_mut().set_scene(0x4000_0004, scene(0x8000_6E3C));
+            gm.borrow_mut().set_scene(0x4000_0002, scene(0));
+            let mut q = mercs2_core::delete_queue::DeleteQueue::default();
+            let reported = std::cell::RefCell::new(std::collections::BTreeSet::new());
+            let (mut requests, mut fakes, weapons) = (Vec::new(), std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+            let host = crate::round_host::EngineRoundHost {
+                guids: &gm,
+                queue: &mut q,
+                templates: Some(&t),
+                deleting: false,
+                stream: None,
+                players: None,
+                reported: &reported,
+                requests: &mut requests,
+                fakes: &mut fakes,
+                weapons: &weapons,
+            };
+            let damage = resolve(&host, 0x4000_0001, |g| host.damage_key_row(g)).unwrap().expect("the Carbine bullet's DamageKey");
+            assert_eq!(damage, 0x74FD_1BA9, "the captured DamageKey 0x21582D5C");
+            assert_eq!(resolve(&host, 0x4000_0002, |g| host.modifier_key_row(g)), Ok(None), "a key naming no template has no surface");
+            let human = resolve(&host, 0x4000_0004, |g| host.modifier_key_row(g)).unwrap().expect("the Allied Soldier's ModifierKey");
+            assert_eq!(human, mercs2_formats::hash::pandemic_hash_m2("Human"), "the Allied Soldier is a human, not a car");
+            assert_ne!(human, SURFACE_KEY_CAR);
+            let car = resolve(&host, 0x4000_0003, |g| host.modifier_key_row(g)).unwrap().expect("the Offroad Motorcycle's ModifierKey");
+            assert_eq!(car, SURFACE_KEY_CAR, "the Offroad Motorcycle's record 0 is Car");
+            let hit = mercs2_core::WorldRayHit {
+                point: glam::Vec3::new(1.0, 2.0, 3.0),
+                normal: glam::Vec3::Y,
+                fraction: 0.5,
+                owner_guid: 0x4000_0003,
+                owner_kind: 2,
+                owner_flag_15: false,
+                link_index: 0,
+                surface: [0, 0],
+                surface_flag: 0,
+                shape_keys: [0; 8],
+            };
+            let verdict = car_body_verdict(m, damage, &hit);
+            let cell = m.cell(SURFACE_KEY_CAR, damage).expect("the matrix has the Car row");
+            match verdict {
+                HitOutcome::Stop => assert!(cell > 0.0, "Stop only where the Car row's Bullet cell ({cell}) is above 0"),
+                HitOutcome::PassThrough { guid, pos } => {
+                    assert!(cell <= 0.0, "a pass-through only where the Car row's Bullet cell ({cell}) is not above 0");
+                    assert_eq!((guid, pos), (0x4000_0003, [1.0, 2.0, 3.0]));
+                }
+                HitOutcome::Miss => panic!("a body hit is never a miss"),
+            }
+        }
+
         /// `discover` (the sibling `<level>-patch.wad`) and `open` (a named overlay). The level is a
         /// copy of the install's `Loading.wad` in a scratch folder; the patch beside it is not an FFCS
         /// archive.
