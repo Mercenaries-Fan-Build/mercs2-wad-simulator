@@ -58,9 +58,19 @@ derivative `0x41BED0`, the direction and the flat across vector through the entr
 ports `FUN_00503020`'s per-player section `0x503603..0x503CA7` (`player_roads`, gate P14,
 `tests/player_roads_gate.rs`, run from the head's own frame on the mid-mission capture): the words
 `0xED557C` / `0xED558C` / `0xED562C` / `0xED563C`, the frame's carried forward vector and `+0x4C`, the
-`RtPopMembership` call it makes (`Membership`, whose consumer `0x504680` / `0x504720` / the 7 / 8 inline
-removal is not ported) and the fill request of list `p`. The head and the tail of `0x503020` are not
-ported; nothing calls `player_roads` yet.
+`RtPopMembership` call it makes (`Membership`) and the fill request of list `p`. The head and the tail of
+`0x503020` are not ported; nothing calls `player_roads` yet.
+
+`membership` is that call's consumer, the `RtPopMembership` container `0x17BFA68` (`PopMembership`, gate P16,
+`tests/membership_gate.rs`, run on the mid-mission capture): the make `0x504680`, the add `0x504760`, the
+leave `0x504720` (which `0x503020`'s modes 7 / 8 make inline for a member with a row: one removal), over the
+map `0x17BFA80` (`ComponentMap` of `RtPopMembership` rows), the four kind lists `0x175D8B0 + 0x3814·k`
+(`KindList`: a 0x500-slot `KeyTable` and an array capped at 0x400; the remove `0x5006A0`, the add
+`0x5001E0`), the road entries' counters `+0x40..+0x8B` (`0x5060F0` adds, `0x506030` takes off) and the
+`RtPathMember` records (`PathMembers`). The SecuROM slot `[0x246028C]` the counters' add compares a lane's
+type with is written 1 by that function's first call through its stub (`PopMembership::type_one`). The
+ECS notifies (`0x665590`, `0x6656D0`) come back as `MembershipEvent`s for the caller to log. Nothing calls
+the consumer yet.
 
 `regions` supplies the desired counts `density_update` reads: `RegionPool`, the exe's 128 population
 region slots and their free / pending / active lists. A `PopulationDensity` entity going live adds a
