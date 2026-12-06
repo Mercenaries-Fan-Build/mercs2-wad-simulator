@@ -93,7 +93,7 @@ pub use density::{
     KIND_LISTS, KIND_LIST_STRIDE, PEOPLE_KIND, VEHICLE_KIND,
 };
 pub use driver::{
-    ambient_driver, level_word, player_head, player_roads, quaternion_forward, ring_point, surface_height, turn_point, DriverCarry,
+    ambient_driver, label_mode, level_word, player_head, player_roads, quaternion_forward, ring_point, surface_height, turn_point, DriverCarry,
     DriverEvent, DriverFrame, DriverInputs, DriverSource, DriverState, DriverWorld, Membership, PlayerFrame, PlayerRoads,
     FILLED_LISTS, FILL_RANGE, RING_ANGLES, VIEW_WORDS,
 };
