@@ -47,6 +47,9 @@ pub struct GameplaySystems {
     /// each with the drive model's subscriber channel. The control mappers post to them; the pump
     /// applies them before the drive step.
     rings: [(crate::vehicle::CommandRing, u8); 3],
+    /// The car ring's records whose target is a car, which the pump handed back for the car owner's slot
+    /// `0x437300` (`crate::havok::HavokGame::car_command`); drained by [`Self::take_car_commands`].
+    car_commands: Vec<crate::vehicle::CommandRecord>,
     /// The entity-key world, shared with the script host ([`crate::script_host::GameScriptHost::guids`]): the
     /// SceneObject rows and RuntimeSceneObject records the rounds' host reads and writes.
     guids: Rc<RefCell<mercs2_core::GuidMap>>,
@@ -89,6 +92,7 @@ impl GameplaySystems {
                 subscribed(crate::vehicle::CommandRing::boat_heli()),
                 subscribed(crate::vehicle::CommandRing::helicopter()),
             ],
+            car_commands: Vec::new(),
             guids,
             delete_queue: mercs2_core::delete_queue::DeleteQueue::default(),
             templates: None,
@@ -111,6 +115,11 @@ impl GameplaySystems {
             }
         }
         Ok(())
+    }
+
+    /// The car ring's records for cars since the last call, in order ([`Self::car_commands`]).
+    pub fn take_car_commands(&mut self) -> Vec<crate::vehicle::CommandRecord> {
+        std::mem::take(&mut self.car_commands)
     }
 
     /// The per-model destruction store, for a loader to populate as models come in
@@ -192,9 +201,11 @@ impl GameplaySystems {
         // given a resolver that finds nothing here; the boundary-death condition it reports is consumed
         // by the game layer, which owns the respawn path.
         mercs2_player::player_roster_system(world, player, |_| None, dt);
-        // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers.
+        // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers; a car's go to its
+        // owner's slot `0x437300` from the runtime ([`Self::take_car_commands`]).
         let [car, boat, heli] = &mut self.rings;
-        crate::vehicle::pump_car_ring(world, &mut car.0, car.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
+        let cars = crate::vehicle::pump_car_ring(world, &mut car.0, car.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
+        self.car_commands.extend(cars);
         crate::vehicle::pump_boat_heli_ring(world, &mut boat.0, boat.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         crate::vehicle::drive_step_system(world, phys, &self.lut, dt);
@@ -379,7 +390,7 @@ pub(crate) fn test_frame() -> crate::combat::GameplayFrame<'static> {
 mod tests {
     use super::*;
 
-    /// The wired vehicle system **acts**: a throttled car spawned into the World moves forward when
+    /// The wired vehicle system **acts**: a throttled tank (a car's drive is the Havok world's) spawned into the World moves forward when
     /// driven purely through `GameplaySystems::tick` (which runs `drive_step_system` over the shared
     /// `StaticCollision`). This is the end-to-end proof that the engine→system→entity edge is live —
     /// spawn a fleet entity, tick the bundle, the entity moves. (Spawns are Lua/population-driven at
@@ -471,7 +482,7 @@ mod tests {
         let car = spawn_vehicle(
             &mut world,
             Transform::from_translation(Vec3::new(0.0, 0.85, 0.0)),
-            Vehicle::new(VehicleClass::Car, 0x1000),
+            Vehicle::new(VehicleClass::Tank, 0x1000),
             ChassisBody::new(1200.0),
             ctrl,
             WheelSet(vec![
@@ -492,7 +503,7 @@ mod tests {
         let z1 = world.get::<&Transform>(car).unwrap().translation.z;
         assert!(
             (z1 - z0).abs() > 1.0,
-            "throttled car should move via the wired drive system; dz = {}",
+            "throttled tank should move via the wired drive system; dz = {}",
             z1 - z0
         );
     }
