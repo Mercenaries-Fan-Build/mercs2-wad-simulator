@@ -68,7 +68,7 @@ pub struct Flown {
 
 /// The forward axis of a quaternion as the exe writes it: `s = 2 / (((x² + y²) + z²) + w²)`,
 /// `(y·(w·s) + x·(z·s), y·(z·s) − x·(w·s), (w·(w·s) + z·(z·s)) − 1)`.
-pub(crate) fn forward(q: [f32; 4]) -> [f32; 3] {
+pub fn forward(q: [f32; 4]) -> [f32; 3] {
     let [qx, qy, qz, qw] = q;
     let s = TWO / (((qx * qx + qy * qy) + qz * qz) + qw * qw);
     let (zs, ws) = (qz * s, qw * s);
