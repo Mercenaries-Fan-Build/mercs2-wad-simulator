@@ -5689,6 +5689,10 @@ pub struct HavokGame {
     /// post their [`DamageMessage`]s into it, and [`step`] drains it where the master tick reaches its readers
     /// ([`crate::subscriber_queue::FRAME_READERS`]).
     pub damage_queue: crate::subscriber_queue::DamageQueueGame,
+    /// The transition queue `0x122ECE8` with retail's eight subscribers ([`crate::subscriber_queue::TransitionQueueGame`]):
+    /// the HumanStateMachine setter `0x68CC00` posts into it ([`crate::spawn::hsm_set_state`]), and the controller pass
+    /// drains it ([`crate::spawn::drain_transitions`]).
+    pub transition_queue: crate::subscriber_queue::TransitionQueueGame,
 }
 
 pub use crate::subscriber_queue::LinkEvent;
