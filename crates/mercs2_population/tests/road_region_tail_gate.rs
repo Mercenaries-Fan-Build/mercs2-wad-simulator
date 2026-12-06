@@ -84,8 +84,8 @@ struct Case {
 #[derive(Default)]
 struct Expect {
     changed: bool,
-    people: [i32; 3],
     vehicles: [i32; 3],
+    people: [i32; 3],
     done: Vec<usize>,
     arms: Vec<(usize, [u32; 6])>,
     slots: Vec<(u32, [u32; 18])>,
@@ -208,8 +208,9 @@ fn road_region_tail_matches_the_exe() {
                 match f[0].as_str() {
                     "out" => {
                         ex.changed = dec::<u8>(&f[3]) != 0;
-                        ex.people = [dec(&f[4]), dec(&f[5]), dec(&f[6])];
-                        ex.vehicles = [dec(&f[7]), dec(&f[8]), dec(&f[9])];
+                        // dp0..dp2 = [0xED55C8 + 4p] (vehicles), dv0..dv2 = [0xED55B0 + 4p] (people)
+                        ex.vehicles = [dec(&f[4]), dec(&f[5]), dec(&f[6])];
+                        ex.people = [dec(&f[7]), dec(&f[8]), dec(&f[9])];
                     }
                     "done" => ex.done = f[3..].iter().map(|s| dec(s)).collect(),
                     "arms" => ex.arms.push((dec(&f[3]), std::array::from_fn(|j| hex(&f[4 + j])))),
@@ -223,12 +224,12 @@ fn road_region_tail_matches_the_exe() {
             let n = c.name.clone();
             let before: Vec<[u32; 6]> = c.roads.rows.iter().map(|a| a.regions).collect();
             let queue_before = c.queue.clone();
-            let mut dp = [0i32; 3];
-            let mut dv = [0i32; 3];
-            let fr = c.pool.region_select(&c.inp, &c.world, &mut dp, &mut dv).unwrap_or_else(|e| panic!("{n} step {k}: {e}"));
+            let mut people = [0i32; 3];
+            let mut vehicles = [0i32; 3];
+            let fr = c.pool.region_select(&c.inp, &c.world, &mut people, &mut vehicles).unwrap_or_else(|e| panic!("{n} step {k}: {e}"));
             let changed = fr.changed.unwrap_or_else(|| panic!("{n} step {k}: the pass did not run"));
             assert_eq!(changed, ex.changed, "{n} step {k}: the pass's changed flag");
-            assert_eq!((dp, dv), (ex.people, ex.vehicles), "{n} step {k}: desired counts");
+            assert_eq!((vehicles, people), (ex.vehicles, ex.people), "{n} step {k}: desired counts");
             let done = road_region_tail(changed, &mut c.queue, &mut c.roads, &c.pool, &c.world)
                 .unwrap_or_else(|e| panic!("{n} step {k}: {e}"));
             assert_eq!(done, ex.done, "{n} step {k}: the slots 0x4DEC10 ran on, in order");
