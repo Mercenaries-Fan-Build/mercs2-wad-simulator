@@ -87,7 +87,8 @@ fn the_activation_gates_records_are_the_wads() {
 /// seat changes, and the rider's physics actor takes each seat from the vehicle's template. The
 /// Speed Boat's driver seat (`0x8000A01D`, `SeatParameters` 0x1021) takes the phantom out of the
 /// world; the R90's (`0x800063DC`, 0x1521) keeps it in, so moving from the one to the other turns
-/// the physics on (`0x540FC6`), and getting out of the R90 leaves it on.
+/// the physics on (the immediate seat `0x539FF0`'s exit first, `0x535103`), and getting out of the R90
+/// leaves it on.
 #[test]
 fn a_vehicle_spawned_and_entered_in_one_pump_seats_its_rider() {
     use mercs2_engine::locomotion::{activate_human, Riding};
