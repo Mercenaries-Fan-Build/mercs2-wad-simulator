@@ -208,6 +208,12 @@ impl GameRuntime {
             for rec in gameplay.take_car_commands() {
                 game.car_command(havok, rec.target, rec.id, rec.payload)?;
             }
+            // The HumanStateMachine's event reader (0x4F90C0 at 0x4C9916, after the seat pump), then the AI message
+            // ring's logging readers (DEPARTURE: all here, not at their own places in the frame; they only log).
+            let g = guids.borrow();
+            let crate::havok::HavokGame { ai_ring, transition_queue, .. } = game;
+            crate::spawn::hsm_ring_reader(world, ai_ring, transition_queue, &|k| g.entity_of(k)).map_err(|e| format!("[anim] {e}"))?;
+            ai_ring.drain_logging_readers()?;
             Ok(())
         };
         crate::havok::step(&mut self.havok, &mut self.havok_game, world, &crate::riding::Waters { water: &self.water }, dt, &mut seat_pump).unwrap_or_else(|e| panic!("[havok] {e}"));
