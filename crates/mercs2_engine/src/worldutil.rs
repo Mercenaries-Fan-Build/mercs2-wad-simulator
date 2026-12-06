@@ -404,7 +404,8 @@ pub struct TemplateRecords {
     /// complete `FUN_00667210` makes the `RuntimeInventory` (vtable `0xBCC4D4`, registered at `0x671411`).
     pub equipment_links: std::collections::BTreeSet<u32>,
     /// The activation listeners of each human template (one with a `_HumanPhysics` record), in the complete's order
-    /// ([`crate::game_world::listeners_of_classes`] of the classes it carries a record of).
+    /// ([`crate::game_world::listeners_of_signature`] of its `flgs` record, the `Flags` record the complete reads; a human
+    /// without one is an error).
     pub human_listeners: std::collections::BTreeMap<u32, Vec<u8>>,
     /// The weapon listeners of each template with a `WeaponProjectileBase`, `WeaponThrown` or `WeaponTrigger`
     /// record (signature bits 189, 193, 194; listeners 24, 25, 26 of the activation array, in that order): each
@@ -633,8 +634,11 @@ impl TemplateRecords {
             human_listeners: classes
                 .iter()
                 .filter(|(_, cls)| cls.contains(&"_HumanPhysics"))
-                .map(|(&k, cls)| (k, crate::game_world::listeners_of_classes(cls.iter().copied())))
-                .collect(),
+                .map(|(&k, _)| {
+                    let f = we.flags.iter().find(|f| f.key == k).ok_or_else(|| format!("human template 0x{k:08X} has no flgs record"))?;
+                    Ok((k, crate::game_world::listeners_of_signature(&f.bits)))
+                })
+                .collect::<Result<_, String>>()?,
             weapon_listeners,
             equipment: crate::combat::stats::read_equipment(we)?,
             equipment_docks: crate::combat::stats::read_equipment_docks(we)?,
