@@ -403,6 +403,9 @@ pub struct TemplateRecords {
     /// Templates with an `EquipmentLink` record: the signature bit (word `[0xDF7A0C]`) of the listener whose
     /// complete `FUN_00667210` makes the `RuntimeInventory` (vtable `0xBCC4D4`, registered at `0x671411`).
     pub equipment_links: std::collections::BTreeSet<u32>,
+    /// The activation listeners of each human template (one with a `_HumanPhysics` record), in the complete's order
+    /// ([`crate::game_world::listeners_of_classes`] of the classes it carries a record of).
+    pub human_listeners: std::collections::BTreeMap<u32, Vec<u8>>,
     /// The weapon listeners of each template with a `WeaponProjectileBase`, `WeaponThrown` or `WeaponTrigger`
     /// record (signature bits 189, 193, 194; listeners 24, 25, 26 of the activation array, in that order): each
     /// complete makes the `RuntimeWeapon` and each deactivate drops it
@@ -627,6 +630,11 @@ impl TemplateRecords {
             labels,
             animation_lookup: None,
             equipment_links: keys_of("EquipmentLink"),
+            human_listeners: classes
+                .iter()
+                .filter(|(_, cls)| cls.contains(&"_HumanPhysics"))
+                .map(|(&k, cls)| (k, crate::game_world::listeners_of_classes(cls.iter().copied())))
+                .collect(),
             weapon_listeners,
             equipment: crate::combat::stats::read_equipment(we)?,
             equipment_docks: crate::combat::stats::read_equipment_docks(we)?,
