@@ -192,19 +192,19 @@ fn inputs(rows: &[Vec<&str>]) -> Inputs {
                     keys: vec![NO_KEY; n],
                     multiplier: hex(r[2]),
                     flags: hex(r[3]),
-                    arms: vec![RoadArms::default(); n],
+                    rows: vec![RoadArms::default(); n],
                     count: r[4].parse().unwrap(),
                     changes: r[5].parse().unwrap(),
                     page: r[6].parse().unwrap(),
                     initial: r[7].parse().unwrap(),
-                    built: r[8].parse().unwrap(),
+                    revision: r[8].parse().unwrap(),
                 });
             }
             "rtis" => {
                 let j = j.as_mut().expect("rtic before rtis");
                 let s: usize = r[1].parse().unwrap();
                 j.keys[s] = hex(r[2]);
-                j.arms[s] = RoadArms::from_words(&element(&r[3..]));
+                j.rows[s] = RoadArms::from_words(&element(&r[3..]));
             }
             "hint" => d.hints.entry(hex(r[1])).or_default().push(std::array::from_fn(|i| hex(r[2 + i]))),
             "line" => {
@@ -344,7 +344,7 @@ fn the_route_fill_matches_the_exe() {
         types.extend(c.notify.iter().map(|n| n.1));
         drop(rows);
         assert_eq!(
-            vec![junctions.count, junctions.keys.len(), junctions.changes as usize, junctions.built as usize],
+            vec![junctions.count, junctions.keys.len(), junctions.changes as usize, junctions.revision as usize],
             c.rtd,
             "{}: the container's count, slots, changes and builds",
             c.name
@@ -354,9 +354,9 @@ fn the_route_fill_matches_the_exe() {
             .filter(|&s| {
                 let k = junctions.keys[s];
                 k != NO_KEY
-                    && (grew || (k, junctions.arms[s].words()) != (inp.junctions.keys[s], inp.junctions.arms[s].words()))
+                    && (grew || (k, junctions.rows[s].words()) != (inp.junctions.keys[s], inp.junctions.rows[s].words()))
             })
-            .map(|s| (s, junctions.keys[s], junctions.arms[s].words()))
+            .map(|s| (s, junctions.keys[s], junctions.rows[s].words()))
             .collect();
         assert_eq!(changed.len(), c.rtk.len(), "{}: the container's changed slots", c.name);
         for (g, w) in changed.iter().zip(&c.rtk) {
