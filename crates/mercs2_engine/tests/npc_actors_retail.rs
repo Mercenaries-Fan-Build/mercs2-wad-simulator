@@ -94,8 +94,12 @@ fn population_humans_spawn_their_template_records() {
 /// A runtime spawn of a template with an `EquipmentLink` record (the OC Soldier's, `mercs2_probe
 /// we-template --class EquipmentLink`) completes inside the call, and the EquipmentLink listener's complete
 /// The human-op drain of one queued complete ([`mercs2_engine::locomotion::apply_human_ops`]) on a Havok world, AI
-/// manager and seat map of its own: every human on foot, no agent inputs.
-fn drain(ecs: &std::cell::RefCell<mercs2_core::World>, ops: Vec<mercs2_engine::game_world::HavokOp>) -> mercs2_engine::locomotion::HumanOpCounts {
+/// manager and seat map of its own: every human on foot, no agent inputs, the soldier nodes built by `soldier`.
+fn drain(
+    ecs: &std::cell::RefCell<mercs2_core::World>,
+    ops: Vec<mercs2_engine::game_world::HavokOp>,
+    soldier: &mut mercs2_engine::spawn::SoldierBuilder<'_>,
+) -> mercs2_engine::locomotion::HumanOpCounts {
     use mercs2_engine::locomotion::{apply_human_ops, AgentWorld, Riding};
     let mut game = mercs2_engine::havok::HavokGame::default();
     let mut world = mercs2_engine::physics::hkp::HavokWorld::default();
@@ -110,9 +114,22 @@ fn drain(ecs: &std::cell::RefCell<mercs2_core::World>, ops: Vec<mercs2_engine::g
         ops,
         &mut |_| Ok(Riding::OnFoot),
         &|_| Ok(None),
-        &mut AgentWorld { rng: &mut rng, inputs_of: &no_world },
+        &mut AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: Some(soldier) },
     )
     .unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The wired soldier node of `sw` ([`mercs2_engine::game_world::StreamingWorld::soldier_node`]) for a drain, the human not a
+/// player.
+fn wired(sw: &mut mercs2_engine::game_world::StreamingWorld) -> impl FnMut(&mercs2_core::World, mercs2_engine::spawn::SoldierAt, &mut mercs2_core::random::Lcg, &mut u16) -> Result<mercs2_engine::anim::soldier::PooledNode, String> + '_ {
+    move |ecs, at, rng, rt| sw.soldier_node(ecs, at, false, rng, rt)
+}
+
+/// The `[npc] idx42 … LandMovement built` node of the human on `e`: its controller holds the soldier node.
+fn holds_a_soldier_node(ecs: &std::cell::RefCell<mercs2_core::World>, e: mercs2_core::Entity) -> bool {
+    let ecs = ecs.borrow();
+    let c = ecs.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).expect("idx42's controller");
+    matches!(&c.node, Some(mercs2_engine::spawn::StanceNode::Soldier(p)) if p.node.guid == c.guid)
 }
 
 /// A spawned soldier's complete runs its listeners in the activation array's order (`0x4F8114..0x4F815D`), across the
@@ -184,11 +201,14 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
         },
         _ => unreachable!("matched above"),
     };
-    let n = drain(&ecs, vec![old_order]);
+    // (the copy's guid has no SceneObject row, so its soldier node comes from a pool of its own, no Init: the order is the check)
+    let mut pool = mercs2_engine::anim::soldier::SoldierPool::new().unwrap_or_else(|e| panic!("{e}"));
+    let n = drain(&ecs, vec![old_order], &mut |_, _, _, _| pool.fetch());
     assert_eq!(n.idx42_inventory.len(), 1);
     assert_eq!(n.idx42_inventory[0].1, Some(None), "negative control: idx42 after EquipmentLink finds the record");
-    let n = drain(&ecs, std::mem::take(&mut ops));
+    let n = drain(&ecs, std::mem::take(&mut ops), &mut wired(&mut sw));
     assert_eq!(n.idx42_inventory, [(soldier, None)], "idx42 finds no RuntimeInventory: EquipmentLink's complete comes after");
+    assert!(holds_a_soldier_node(&ecs, e), "the soldier's idx42 built its LandMovement node through the streaming world");
     assert_eq!(*ecs.borrow().get::<&RuntimeInventory>(e).expect("its record"), RuntimeInventory::default());
     assert_eq!(n.unported, [(soldier, OC_SOLDIER, 29), (soldier, OC_SOLDIER, 85), (soldier, OC_SOLDIER, 89)]);
     let boat = sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
@@ -225,9 +245,11 @@ fn the_heros_complete_finds_no_inventory_at_idx42() {
     sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
     let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().state(hero), Some(2), "activated inside the call");
-    let n = drain(&ecs, sw.take_human_ops());
+    let ops = sw.take_human_ops();
+    let n = drain(&ecs, ops, &mut wired(&mut sw));
     assert_eq!(n.idx42_inventory, [(hero, None)], "idx42 finds no RuntimeInventory");
     let e = guids.borrow().entity_of(hero).expect("bound");
+    assert!(holds_a_soldier_node(&ecs, e), "the hero's idx42 built its LandMovement node through the streaming world");
     assert_eq!(*ecs.borrow().get::<&RuntimeInventory>(e).expect("EquipmentLink's record"), RuntimeInventory::default());
     let listeners: Vec<u8> = n.unported.iter().map(|&(_, _, i)| i).collect();
     assert_eq!(listeners, [29, 48, 49, 85, 89]);
@@ -250,6 +272,8 @@ fn a_spawned_weapon_answers_its_template_equipment_row() {
     let path = path.to_str().expect("UTF-8 path").to_string();
     let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    // the rows' animation class and name (+0x04, +0x08), as the template catalog reads them
+    let words: std::collections::BTreeMap<u32, (u32, u32)> = templates.equipment.iter().map(|(&k, r)| (k, (r.equipment_class, r.equipment_name))).collect();
     let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
         .unwrap_or_else(|e| panic!("{e}"));
     let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
@@ -266,7 +290,8 @@ fn a_spawned_weapon_answers_its_template_equipment_row() {
         let key = sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
         assert_eq!(guids.borrow().scene(key).map(|r| r.template), Some(template), "SceneObject +0x14");
         let e = guids.borrow().entity_of(key).unwrap_or_else(|| panic!("0x{template:08X}: no entity bound to 0x{key:08X}"));
-        let want = Equipment { class, local_hardpoint: 0, remote_hardpoint: remote };
+        let (equipment_class, equipment_name) = words[&template];
+        let want = Equipment { class, equipment_class, equipment_name, local_hardpoint: 0, remote_hardpoint: remote };
         assert_eq!(ecs.borrow().get::<&Equipment>(e).ok().map(|q| *q), Some(want), "0x{template:08X}");
     }
     let boat = sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
@@ -1188,4 +1213,144 @@ fn g5_every_upright_slot_resolves_to_the_captured_clip() {
     }
     println!("[g5] {} slots: {exact} one-clip rows matched exactly, {member} multi-clip rows by membership, {} failed", slots.len(), failures.len());
     assert!(failures.is_empty(), "{} of {} slots differ:\n{}", failures.len(), slots.len(), failures.join("\n"));
+}
+
+/// The inputs the wired soldier node's Init reads ([`mercs2_engine::spawn::SoldierInputs::read`], what
+/// `StreamingWorld::soldier_node` assembles at the HumanAnimationSystem complete) for gate A9's hero (the mid-mission
+/// capture's `0x40005398`: template `0x800075E7`, model `0x39F47E08`, skeleton argument `0x1F235F18`;
+/// `mercs2_anim/gate_data/a9/a9_soldier_init.tsv`), from vz.wad, against A9's rows, so A9 gates the wired Init:
+/// - the `_HumanPhysics` words (`phys`) and the HumanAnimationSystem `+0x28`/`+0x2C`/`+0x30` (`rec28`), word for word;
+/// - the skeleton: bone count (`skel`), the bone table's answers (`bone`), every reference rotation (`refq`);
+/// - (a) no RuntimeInventory, what a first activation finds (`npc_actors/activation.md` §1.4a): the key `0x743B20` builds,
+///   its rewrite `0x740C10` and record key `0x7408C0` equal `keyw … recycled_hit_bare`, the class the default;
+/// - (b) a RuntimeInventory whose primary item's `Equipment` holds the capture's rifle words (the extended combat
+///   component, A9's `keyw` cells 3 and 4): the key equals `keyw … recycled_miss`, the class the rifle's, and each of the
+///   29 queries on the rewritten cells (`AnimSelector::query_cells`) equals the `look` row 0x743CD0 answered, and each
+///   listed clip an A9 case bound has its `atype` row's asset kind (`soldier_clip`).
+///
+/// Negative controls: (a)'s key is not (b)'s; OC Soldier's `_HumanPhysics` words are not A9's hero's.
+#[test]
+fn the_wired_soldier_inputs_are_gate_a9s_hero_rows() {
+    use mercs2_engine::anim::soldier::{LookupCache, HANDLE_TABLE};
+    use mercs2_engine::combat::components::{Equipment, EquipmentType, RuntimeInventory};
+    use mercs2_engine::spawn::{inventory_reads, SoldierInputs, SoldierSkeleton, SoldierTemplate};
+    const CHRIS: u32 = 0x8000_75E7;
+    const HERO: &str = "0x40005398";
+    const SKELETON: &str = "0x1F235F18";
+    let table = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mercs2_anim/gate_data/a9/a9_soldier_init.tsv");
+    let text = std::fs::read_to_string(&table).unwrap_or_else(|e| panic!("{}: {e}", table.display()));
+    let rows: Vec<Vec<&str>> = text.lines().filter(|l| !l.starts_with('#') && !l.starts_with("kind\t")).map(|l| l.split('\t').collect()).collect();
+    let of = |kind: &str, key: &str, case: &str| -> Vec<&Vec<&str>> { rows.iter().filter(|r| r[0] == kind && r[1] == key && r[2] == case).collect() };
+    let hex = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or_else(|e| panic!("{s:?}: {e}"));
+    let keyw = |case: &str| -> ([u32; 7], [u32; 7], u32) {
+        let r = of("keyw", HERO, case);
+        assert_eq!(r.len(), 1, "keyw {case}");
+        let parts: Vec<&str> = r[0][4].split(';').collect();
+        let cells = |s: &str| -> [u32; 7] { s.split(',').map(hex).collect::<Vec<_>>().try_into().expect("seven cells") };
+        (cells(parts[0]), cells(parts[1]), hex(parts[2]))
+    };
+
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let selector = templates.animation_lookup.as_ref().expect("load reads the AnimationLookup");
+    let model = templates.models[&CHRIS];
+    assert_eq!(model, 0x39F4_7E08, "Chris's model");
+    let mut w = mercs2_engine::wad::open(&path).unwrap_or_else(|e| panic!("{e}"));
+    let lods = mercs2_engine::wad::extract_model_lods(&mut w, model).unwrap_or_else(|e| panic!("{e}"));
+    let hashes = mercs2_formats::render_node::skeleton_bones(&lods[0].container).unwrap_or_else(|e| panic!("{e}"));
+    let bones = std::sync::Arc::new(mercs2_engine::anim::graph::BoneTable::of_skeleton(&hashes).unwrap_or_else(|e| panic!("{e}")));
+    let (_, reference) = mercs2_engine::game_world::model_skeleton_reference(&lods[0].container).unwrap_or_else(|e| panic!("{e}"));
+    let physics = templates.humans[&CHRIS];
+    let template = SoldierTemplate { identity: templates.animation_sets.get(&CHRIS).copied(), physics: &physics, animation_system: templates.animation_systems[&CHRIS] };
+    let skeleton = SoldierSkeleton { bones: &bones, reference: &reference };
+    let q = [0.0, 0.0, 0.0, 1.0];
+    let mut ecs = mercs2_core::World::new();
+
+    // (a) no RuntimeInventory
+    let bare = ecs.spawn(());
+    let a = SoldierInputs::read(selector, 0x4000_5398, q, skeleton, template, inventory_reads(&ecs, bare), true);
+    let words = |kind: &str| -> Vec<u32> {
+        let m: std::collections::BTreeMap<u32, u32> = of(kind, HERO, "-").iter().map(|r| (hex(r[3]), hex(r[4]))).collect();
+        m.into_values().collect()
+    };
+    assert_eq!(a.physics.map(f32::to_bits).to_vec(), words("phys"), "_HumanPhysics +0x20 +0x24 +0x28 +0x2C +0x40 +0x44 +0x54");
+    assert_eq!(a.animation_system.map(f32::to_bits).to_vec(), words("rec28"), "HumanAnimationSystem +0x28 +0x2C +0x30");
+    let skel: Vec<&str> = of("skel", SKELETON, "-")[0][4].split(',').collect();
+    assert_eq!(a.bone_count, skel[2].parse::<usize>().unwrap(), "the bone count");
+    let refq = of("refq", SKELETON, "-");
+    assert_eq!(refq.len(), a.bone_count, "a refq row per bone");
+    for r in refq {
+        let b: usize = r[3].parse().unwrap();
+        let want: Vec<u32> = r[4].split(',').map(hex).collect();
+        assert_eq!(a.reference_rotations[b].map(f32::to_bits).to_vec(), want, "bone {b}'s reference rotation");
+    }
+    // the capture's table slot for slot (an empty slot holds hash 0), and its missing value
+    let (slot_hashes, slot_values): (Vec<u32>, Vec<u32>) = of("bone", SKELETON, "-")[0][4]
+        .split(',')
+        .map(|p| {
+            let (h, v) = p.split_once(':').expect("hash:value");
+            (hex(h), hex(v))
+        })
+        .unzip();
+    let captured = mercs2_engine::anim::graph::BoneTable::new(slot_hashes, slot_values, hex(skel[1])).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(*a.bones, captured, "the skeleton's bone table, slot for slot");
+    let cache = LookupCache::of_lookup(selector).unwrap_or_else(|e| panic!("{e}"));
+    let (built, rewritten, record) = keyw("recycled_hit_bare");
+    assert_eq!((a.key, a.primary_class), (built, mercs2_formats::anim_select::EQUIPMENT_BARE), "(a) the built key and class");
+    assert_eq!(cache.rewrite(a.key), rewritten, "(a) the rewrite");
+    assert_eq!(LookupCache::record_key(&rewritten, HANDLE_TABLE), record, "(a) the record key");
+
+    // (b) the rifle as the primary item
+    let (built, rewritten, record) = keyw("recycled_miss");
+    let rifle = ecs.spawn((Equipment { class: EquipmentType::Primary, equipment_class: built[3], equipment_name: built[4], local_hardpoint: 0, remote_hardpoint: 0 },));
+    let hero = ecs.spawn((RuntimeInventory { equipped_primary: Some(rifle), ..RuntimeInventory::default() },));
+    let b = SoldierInputs::read(selector, 0x4000_5398, q, skeleton, template, inventory_reads(&ecs, hero), true);
+    assert_eq!((b.key, b.primary_class), (built, built[3]), "(b) the built key and class");
+    assert_eq!(cache.rewrite(b.key), rewritten, "(b) the rewrite");
+    assert_eq!(LookupCache::record_key(&rewritten, HANDLE_TABLE), record, "(b) the record key");
+    let atype: HashMap<u32, u16> = rows.iter().filter(|r| r[0] == "atype").map(|r| (hex(r[3]), u16::from_str_radix(r[4], 16).unwrap())).collect();
+    let mut clip_assets = HashMap::new();
+    // A9's atype rows are the assets its cases bound (a9_soldier_init_emu.py: "each bound asset's type word"); a row's
+    // clip no case drew has none
+    let (mut compared, mut unbound) = (0usize, Vec::new());
+    let looks = of("look", HERO, "recycled_miss");
+    assert_eq!(looks.len(), 29, "the 29 lookups of a miss");
+    for r in looks {
+        let v: Vec<&str> = r[4].split(',').collect();
+        let handle = hex(v[0]);
+        let port = selector.query_cells(handle, &rewritten);
+        assert_eq!(port.is_some(), v[6] == "1", "handle 0x{handle:08X}: a row");
+        let Some(row) = port else { continue };
+        let clips: Vec<u32> = v[10..].iter().map(|c| hex(c)).collect();
+        assert_eq!(clips.len(), v[7].parse::<usize>().unwrap());
+        assert_eq!((row.clips.clone(), row.min_time_scale.to_bits(), row.max_time_scale.to_bits()), (clips.clone(), hex(v[8]), hex(v[9])), "handle 0x{handle:08X}: the row");
+        for clip in clips {
+            let kind = mercs2_engine::game_world::soldier_clip(&mut w, &mut clip_assets, clip).unwrap_or_else(|e| panic!("{e}")).map(|x| x.kind);
+            match atype.get(&clip) {
+                Some(&t) => {
+                    assert_eq!(kind, Some(t), "clip 0x{clip:08X}: the asset kind");
+                    compared += 1;
+                }
+                None => unbound.push((clip, kind)),
+            }
+        }
+    }
+
+    println!("[a9] {compared} bound clips' kinds equal; clips no A9 case drew (clip, the port's kind): {unbound:08X?}");
+    assert_eq!(unbound, [(0xD687_7C4A, Some(2))], "the one clip of the 29 rows no A9 case drew: the second of handle 0x700D4DE0's two");
+    // negative controls
+    assert_ne!(a.key, b.key, "the bare key is not the rifle's");
+    let s = SoldierInputs::read(
+        selector,
+        0x4000_5398,
+        q,
+        skeleton,
+        SoldierTemplate { identity: None, physics: &templates.humans[&OC_SOLDIER], animation_system: templates.animation_systems[&OC_SOLDIER] },
+        inventory_reads(&ecs, bare),
+        true,
+    );
+    assert_ne!(s.physics.map(f32::to_bits).to_vec(), words("phys"), "OC Soldier's _HumanPhysics words are not the hero's");
 }
