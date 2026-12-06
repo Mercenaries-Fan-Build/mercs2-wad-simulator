@@ -2131,7 +2131,8 @@ fn the_gun_fires_through_the_runtime_tick() {
         sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
         let hero = sw.spawn(MATTIAS, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
         let ops = sw.take_human_ops();
-        drain(&ecs, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
+        let mut game = mercs2_engine::havok::HavokGame::default();
+        drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
         let e = guids.borrow().entity_of(hero).expect("bound");
         let carbine = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
         let item = guids.borrow().entity_of(carbine).expect("the Carbine's entity");
@@ -2158,9 +2159,9 @@ fn the_gun_fires_through_the_runtime_tick() {
         let mut player_world = mercs2_engine::player::PlayerWorld::new();
         player_world.roster = mercs2_engine::player::PlayerRoster::single_player(u64::from(PLAYER));
         player_world.roster.by_guid_mut(u64::from(PLAYER)).expect("the joined player").character = u64::from(hero);
-        let controllers = || {
+        let mut controllers = || {
             let mut s = sw.borrow_mut();
-            mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), DT, &mut rng.borrow_mut(), &mut PassReads { sw: &mut s, guids: &guids }).unwrap_or_else(|e| panic!("{e}"));
+            mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, DT, &mut rng.borrow_mut(), &mut PassReads { sw: &mut s, guids: &guids, player: None }).unwrap_or_else(|e| panic!("{e}"));
         };
         // the rebuild with the rifle's class, then its top track's fade
         for _ in 0..12 {
