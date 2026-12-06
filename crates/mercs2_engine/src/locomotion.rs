@@ -119,13 +119,19 @@ pub fn ai_listener_complete(
 /// What a transition to the full agent builds it from ([`crate::ai::AgentBuild`]): the game's random
 /// state (`GameScriptHost::game_rng`) and the world's answers for a GUID, read from the ECS world as it
 /// stands when the transition runs; and, for the HumanAnimationSystem complete, the soldier node's builder
-/// ([`crate::spawn::SoldierBuilder`]: the streaming world's pool, lookup cache and reads, borrowed when it runs). A
-/// drain without one refuses an Upright soldier's complete.
+/// ([`crate::spawn::SoldierBuilder`]: the streaming world's pool, lookup cache and reads, borrowed when it runs) and the
+/// `(Stance, Action)` it creates a human's HumanStateMachine in when the human has none (`hsm_of`, read when the complete
+/// runs: [`crate::game_world::StreamingWorld::hsm_creation`]). A drain without the builder refuses an Upright soldier's
+/// complete; one without `hsm_of` refuses any HumanAnimationSystem complete.
 pub struct AgentWorld<'a> {
     pub rng: &'a mut mercs2_core::random::Lcg,
     pub inputs_of: &'a dyn Fn(&mercs2_core::World, u32) -> Result<crate::ai::AgentInputs, String>,
     pub soldier: Option<&'a mut crate::spawn::SoldierBuilder<'a>>,
+    pub hsm_of: Option<&'a HsmCreationRead<'a>>,
 }
+
+/// The read of the `(Stance, Action)` idx42 creates a human's HumanStateMachine in ([`AgentWorld::hsm_of`]).
+pub type HsmCreationRead<'a> = dyn Fn(u32) -> Result<(u32, u32), String> + 'a;
 
 /// The world's answers for the agent constructor of `guid` ([`crate::ai::AgentInputs`]): the transform
 /// `FUN_823F8370` reads (the entity's `Transform`; for a key whose entity has none, a human whose complete the
@@ -357,7 +363,8 @@ pub fn log_unported_listener(guid: u32, template: u32, listener: u8, logged: &mu
 /// exe's listener order ([`run_human_listeners`]): `_HumanPhysics` (idx16, [`activate_human`]), `Ai` (idx21,
 /// [`ai_listener_complete`]), the HumanAnimationSystem's controller (idx42, [`crate::spawn::human_animation_complete`])
 /// and EquipmentLink (idx81, [`crate::combat::inventory::equipment_link_complete`], the `RuntimeInventory`), with the
-/// human's seat read when the drain runs: `riding_of(guid)` for the actor and the stance, `seated_in(guid)` for the
+/// human's seat read when the drain runs: `riding_of(guid)` for the actor, the agents' `hsm_of(guid)` for the
+/// HumanStateMachine idx42 creates ([`AgentWorld`]), `seated_in(guid)` for the
 /// readiness. STAND-IN: the dead latch the Ai complete reads (SceneObject `+0x1A` bit 0) is not held by the port's rows;
 /// a human in its activation is passed as not dead. A removal takes the human's actor out of the Havok world
 /// ([`remove_human`]) and despawns the entity, unless it carries records, which stay bound under the same handle
@@ -390,15 +397,13 @@ pub fn apply_human_ops(
                     }
                     LISTENER_AI => ai_listener_complete(ecs, game, world, ai, entity, guid, ai_record, false, seated_in(guid)?, agents),
                     LISTENER_HUMAN_ANIMATION_SYSTEM => {
-                        let r = match riding {
-                            Some(r) => r,
-                            None => riding_of(guid)?,
-                        };
+                        let hsm_of = agents.hsm_of.ok_or_else(|| format!("idx42 (0x667E18): human 0x{guid:08X}'s complete and no HumanStateMachine creation read attached to the drain"))?;
+                        let created = hsm_of(guid)?;
                         let c = controller.take().ok_or_else(|| format!("idx42 (0x667CB0): human 0x{guid:08X}'s complete queued no HumanAnimationControllerNEW"))?;
                         let held = ecs.get::<&crate::combat::components::RuntimeInventory>(entity).ok().map(|inv| inv.equipped_primary);
                         idx42.push((guid, held));
-                        let human = crate::spawn::Idx42Human { physics: &physics, orientation: rotation.to_array(), riding: r };
-                        crate::spawn::human_animation_complete(ecs, &mut game.transition_queue, entity, *c, human, agents)?;
+                        let human = crate::spawn::Idx42Human { physics: &physics, orientation: rotation.to_array() };
+                        crate::spawn::human_animation_complete(ecs, &mut game.transition_queue, entity, *c, human, created, agents)?;
                         // The complete's table install (0x667DF7..0x667E14): +0x0C the acquired table, +0x18 / +0x1C its
                         // records for the HumanStateMachine's own pair. DEPARTURE: retail installs before the controller's
                         // build (0x667F4C..); the port after it (INFERRED: nothing the port's build runs reads +0x0C / +0x18 /

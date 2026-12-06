@@ -949,8 +949,6 @@ pub struct Idx42Human<'a> {
     pub physics: &'a mercs2_formats::human_physics::HumanPhysics,
     /// Its transform's rotation when the complete ran (`0x665AF0`).
     pub orientation: [f32; 4],
-    /// Where it rides.
-    pub riding: crate::locomotion::Riding,
 }
 
 /// The HumanAnimationSystem listener's complete (idx42, `0x6686C0` → `0x667CB0`), its RTHuman and controller parts, for the
