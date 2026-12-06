@@ -153,8 +153,8 @@ pub fn apply_seat_changes(
             continue;
         }
         let side = |s: &Option<(u64, String)>| riding_of(guids, templates, s.as_ref().map(|(v, k)| (*v, k.as_str())));
-        let (from, to) = (side(&c.from)?, side(&c.to)?);
-        crate::locomotion::change_seat(world, game, havok, e, from, to)?;
+        let left = if c.from != c.to { side(&c.from)? } else { crate::locomotion::Riding::OnFoot };
+        crate::locomotion::change_seat(world, game, havok, e, left, side(&c.to)?)?;
     }
     Ok(())
 }
