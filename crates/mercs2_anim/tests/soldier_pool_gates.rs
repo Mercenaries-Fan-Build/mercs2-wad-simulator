@@ -26,6 +26,7 @@ struct Entry {
     wrapper: u32,
     node: u32,
     byte20: u32,
+    word08: u16,
     owner: u32,
 }
 
@@ -56,16 +57,17 @@ impl Gate {
             .map(|(i, r)| {
                 assert_eq!(r[2], i.to_string(), "{kind} {case}: rows in list order");
                 let w: Vec<u32> = r[3].split(',').map(hex).collect();
-                Entry { wrapper: w[0], node: w[1], byte20: w[2], owner: w[4] }
+                Entry { wrapper: w[0], node: w[1], byte20: w[2], word08: w[3] as u16, owner: w[4] }
             })
             .collect()
     }
 }
 
-/// The node a capture entry holds, as far as the pool's behaviour reads it: its owner (`+0x2C`), and pooled.
+/// The node a capture entry holds, as far as the pool's behaviour reads it: its owner (`+0x2C`), its word `+0x08`, and pooled.
 fn node_of(e: &Entry) -> PooledNode {
     let mut n = LandMovement::new(0).unwrap();
     n.guid = e.owner;
+    n.word_08 = e.word08;
     n.pooled = true;
     PooledNode { wrapper: e.wrapper, node: Box::new(n) }
 }
@@ -86,6 +88,11 @@ fn check_lists(g: &Gate, case: &str, pool: &SoldierPool) {
     assert_eq!(pool.free_wrappers(), free.iter().map(|e| e.wrapper).collect::<Vec<_>>(), "{case}: the free list");
     assert_eq!(pool.used_wrappers(), used.iter().map(|e| e.wrapper).collect::<Vec<_>>(), "{case}: the used list");
     assert_eq!(pool.free_nodes().map(|n| n.guid).collect::<Vec<_>>(), free.iter().map(|e| e.owner).collect::<Vec<_>>(), "{case}: owners");
+    assert_eq!(
+        pool.free_nodes().map(|n| n.word_08).collect::<Vec<_>>(),
+        free.iter().map(|e| e.word08).collect::<Vec<_>>(),
+        "{case}: each free node's word +0x08 (a released node's count goes to 0)"
+    );
     let count: Vec<u32> = g.rows("count", case)[0][3].split(',').map(hex).collect();
     assert_eq!((free.len() as u32, used.len() as u32), (count[0], count[1]), "{case}: the counts +0x0C / +0x1C");
 }
@@ -102,8 +109,12 @@ fn the_capture_pool_holds_the_warm_up() {
     assert!(p.free_nodes().all(|n| n.pooled && *n == {
         let mut c = LandMovement::new(0).unwrap();
         c.pooled = true;
+        c.word_08 |= 4;
         c
     }));
+    // The new-game capture's 28 never-owned pool nodes hold word +0x08 = 0x000F (ws-anim1 a8_pool.txt): the constructor's
+    // 0x000B with the pool's bit 2.
+    assert!(p.free_nodes().all(|n| n.word_08 == 0x000F && n.refs() == 1));
 }
 
 #[test]
