@@ -908,6 +908,7 @@ impl GameScriptHost {
         stream.borrow_mut().attach_links(self.links.clone());
         stream.borrow_mut().attach_players(self.player.clone());
         stream.borrow_mut().attach_net(self.net.clone());
+        stream.borrow_mut().attach_rng(self.game_rng.clone());
         self.stream = Some(stream);
     }
 
