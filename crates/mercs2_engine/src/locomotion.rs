@@ -175,9 +175,10 @@ pub struct SeatedIn {
 ///   is then the vehicle's actor existing with links. Otherwise B holds.
 ///
 /// The port's seat is its vehicle and seat code (no seat object), so `seat` carries the vehicle
-/// directly. A vehicle's actor with links is its owner's link list in the Havok world. Cars have no
-/// Havok body (their drive models stand in for `_CarPhysicsV2`), so a labelled rider of a car is not
-/// ready and its request stays pending; boats have theirs.
+/// directly. A vehicle's actor with links is its owner's link list in the Havok world: a boat's and a
+/// built car's (`crate::havok::HavokGame::sync_cars`, from the step after its spawn); a vehicle the port
+/// builds no links for (a tank, a helicopter, a car that could not be built) leaves a labelled rider
+/// not ready, its request pending.
 pub fn ai_agent_readiness(
     ecs: &mercs2_core::World,
     game: &crate::havok::HavokGame,
