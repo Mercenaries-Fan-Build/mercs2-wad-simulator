@@ -351,6 +351,12 @@ impl PlayerController {
         self.air_time
     }
 
+    /// `PA+0x184`: the start ramp's state (`start_ramp`, `FUN_00427DD0`): 0 idle, 1 starting, 2 moving, 3
+    /// stopping. The soldier node reads it (`0x73D13E`: 1 holds the node stationary).
+    pub fn start_state(&self) -> u32 {
+        u32::from(self.start_state)
+    }
+
     /// The mapper's jump gate (`0x69D50C`–`0x69D53A`): `max(JumpGraceSeconds − 0.25, 0)` (`[0xDFD6B0]`)
     /// above the air time — supported, or within that grace of leaving support.
     pub fn may_jump(&self) -> bool {
