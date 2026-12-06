@@ -18,8 +18,8 @@
 //! - the `PopulationDynamicRoad` deactivate (`0x66B600` → `0x5086C0` → `0x508720`), the other caller of `0x5066B0`.
 //! - the SecuROM helper `0x1A53CE0` the lookup adds to `out+0x20` on the `LaneZeroDirection` path
 //!   ([`RoadView::word_20`] errors there).
-//! - the lane counters `+0x40..+0x8B` of an entry (written by `0x506030` and its callers, the spawn's part); an entry
-//!   is built with them 0.
+//!
+//! The counters `+0x40..+0x8B` of an entry are the `RtPopMembership` consumer's ([`crate::membership`], gate P16).
 
 use mercs2_core::d3dx;
 use mercs2_physics::hkp::{sse, x87};
@@ -408,9 +408,10 @@ pub struct NearestRoad {
 pub struct RoadEntry {
     /// `+0..+0x3F`: the road's world matrix (D3D row-major, row 3 the position and 1.0; `0x835E80` copies it).
     pub matrix: [f32; 16],
-    /// `+0x40..+0x8B`: the lane counters `0x506030` adjusts (by lane: `+0x40` / `+0x44` for the two lane kinds
-    /// `0x4DF280` answers, `+0x58 + 4 lane` for lanes 0..3, `+0x48 - 4 (lane + 3)`-wise below -3); 0 when built
-    /// (`memset` `0x50629F`); their writers are the spawn's part.
+    /// `+0x40..+0x8B`: the counters the `RtPopMembership` consumer keeps ([`crate::membership`]: `0x5060F0` adds,
+    /// `0x506030` takes off): `+0x40` / `+0x44` the members on lanes of type 0 / 1 (`0x4DF280`), `+0x4C..+0x54` lanes
+    /// -1..-3 (`+4(0x12 - lane)`, below -3 as -3), `+0x58..+0x64` lanes 0..3 (above 3 as 3); `+0x48` and
+    /// `+0x68..+0x88` are not written by them. 0 when built (`memset` `0x50629F`).
     pub counters: [u32; 19],
     /// `+0x8C..+0x98`: the road's box on the ground, min x, min z, max x, max z.
     pub bounds: [f32; 4],
@@ -492,11 +493,15 @@ fn build_entry(src: &dyn RoadSource, key: u32, pos: [f32; 3], q: [f32; 4]) -> Ro
     RoadEntry { matrix, counters: [0; 19], bounds, w9c: 0 }
 }
 
-/// The population's 0x400-slot key tables: open addressing over u32 keys (0 empty) with linear probing, a value per
-/// slot and a count. The runtime road table (keys `0x1794908`, values `0x1793908`, count `[0x1793900]`) and the active
-/// roads' index (the struct `0x175B8A8`: count `+0`, values `+8`, keys `+0x1008`) share the layout and the code:
-/// probe `0x8242B0`, insert `0x50B390` / `0x4CC4B0`, remove `0x2487E30` / `0x6A5500`. A probe that misses reads the
-/// table's miss value (`[0x1793904]`, `[0x175B8AC]`: 0 in the exe image and never written).
+/// The population's key tables: open addressing over u32 keys (0 empty) with linear probing modulo the slot count, a
+/// value per slot and a count. The runtime road table (keys `0x1794908`, values `0x1793908`, count `[0x1793900]`) and
+/// the active roads' index (the struct `0x175B8A8`: count `+0`, values `+8`, keys `+0x1008`) take 0x400 slots: probe
+/// `0x8242B0`, insert `0x50B390` / `0x4CC4B0`, remove `0x2487E30` / `0x6A5500`, which step with `& 0x3FF`. The four
+/// `RtPopMembership` kind lists' tables (count `+0`, values `+8`, keys `+0x1408`) take 0x500 slots (probe size
+/// `[0x245FFD4]` = 0x500): insert `0x50B2F0` = `0x5FD4A0` (slot `key % 0x500`, `mul 0xCCCCCCCD; shr 0xA`, then
+/// `(s + 1) % 0x500`, `div`), remove `0x50B550` = `0x62E630` (from `(slot + 1) % 0x500`, `idiv` of a non-negative
+/// slot). `% n` equals `& (n - 1)` for the power-of-two tables, so one stepping serves all of them. A probe that misses
+/// reads the table's miss value (`[0x1793904]`, `[0x175B8AC]`: 0 in the exe image and never written).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyTable<V> {
     keys: Vec<u32>,
@@ -517,22 +522,27 @@ impl<V: Copy + Default> KeyTable<V> {
         KeyTable { keys: vec![0; ROAD_TABLE_SLOTS], values: vec![V::default(); ROAD_TABLE_SLOTS], count: 0 }
     }
 
-    /// An empty table of `slots` slots (a power of two): the route list fill's visited table (`+0xA10` of a list:
-    /// count `+0`, values `+8`, keys `+0x408`) probes with 0x100 (`push 0x100` at `0x4DF859`) and inserts from
-    /// `key & 0xFF` (`0x632250`).
+    /// An empty table of `slots` slots: the route list fill's visited table (`+0xA10` of a list: count `+0`, values
+    /// `+8`, keys `+0x408`) probes with 0x100 (`push 0x100` at `0x4DF859`) and inserts from `key & 0xFF`
+    /// (`0x632250`); a kind list's table takes 0x500 (`crate::membership::KIND_TABLE_SLOTS`).
     pub fn with_slots(slots: usize) -> Result<KeyTable<V>, String> {
-        if !slots.is_power_of_two() {
-            return Err(format!("a key table's slots are a power of two, not 0x{slots:X}"));
+        if slots == 0 {
+            return Err("a key table has at least one slot".to_string());
         }
         Ok(KeyTable { keys: vec![0; slots], values: vec![V::default(); slots], count: 0 })
     }
 
-    /// A table as a capture holds it: its 0x400 slots (key, value) and its count word.
+    /// A table as a capture holds it: its slots (key, value) and its count word.
     pub fn from_slots(slots: &[(u32, V)], count: usize) -> Result<KeyTable<V>, String> {
-        if slots.len() != ROAD_TABLE_SLOTS {
-            return Err(format!("a key table has 0x{ROAD_TABLE_SLOTS:X} slots, not 0x{:X}", slots.len()));
+        if slots.is_empty() {
+            return Err("a key table has at least one slot".to_string());
         }
         Ok(KeyTable { keys: slots.iter().map(|s| s.0).collect(), values: slots.iter().map(|s| s.1).collect(), count })
+    }
+
+    /// The slots.
+    pub fn slots(&self) -> usize {
+        self.keys.len()
     }
 
     /// The count word: incremented by each insert, decremented by each slot a remove clears.
@@ -549,8 +559,8 @@ impl<V: Copy + Default> KeyTable<V> {
         (self.keys[i], self.values[i])
     }
 
-    /// `FUN_008242B0` with the table's slots (0x400, or 0x100 for [`KeyTable::with_slots`]; `ecx` = key, `esi` = the
-    /// keys): key 0 misses (`0x8242B9`); else linear from `key % slots` to the end, then from 0
+    /// `FUN_008242B0` with the table's slots (0x400, 0x500 or 0x100; `ecx` = key, `esi` = the keys): key 0 misses
+    /// (`0x8242B9`); else linear from `key % slots` (unsigned `div`, `0x8242C3`) to the end, then from 0
     /// (`0x82435F..0x824390`), a 0 slot ends it.
     pub fn probe(&self, key: u32) -> Option<usize> {
         if key == 0 {
@@ -566,17 +576,20 @@ impl<V: Copy + Default> KeyTable<V> {
         self.probe(key).map(|s| self.values[s])
     }
 
-    /// `FUN_0050B390` / `FUN_004CC4B0` (`ecx` / `edx` = key, the value by pointer), and `FUN_00632250` for a 0x100-slot
-    /// table: the first 0 slot from `key & (slots - 1)`, key and value written, the count incremented. Retail loops for
-    /// ever on a table with no 0 slot; the port stops.
+    /// `FUN_0050B390` / `FUN_004CC4B0` (`ecx` / `edx` = key, the value by pointer), `FUN_00632250` for a 0x100-slot
+    /// table and `0x5FD4A0` (`ecx` = the table, `esi` = key) for a 0x500-slot one: the first 0 slot from
+    /// `key % slots` (unsigned), stepping `(s + 1) % slots`, key and value written, the count incremented. Retail loops
+    /// for ever on a table with no 0 slot; the port stops.
     pub fn insert(&mut self, key: u32, value: V) -> Result<(), String> {
         if self.keys.iter().all(|&k| k != 0) {
-            return Err(format!("0x50B390 / 0x4CC4B0 / 0x632250: inserting 0x{key:08X} into a key table with no free slot (retail loops for ever)"));
+            return Err(format!(
+                "0x50B390 / 0x4CC4B0 / 0x632250 / 0x5FD4A0: inserting 0x{key:08X} into a key table with no free slot (retail loops for ever)"
+            ));
         }
-        let mask = self.keys.len() - 1;
-        let mut s = key as usize & mask;
+        let n = self.keys.len();
+        let mut s = key as usize % n;
         while self.keys[s] != 0 {
-            s = (s + 1) & mask;
+            s = (s + 1) % n;
         }
         self.keys[s] = key;
         self.values[s] = value;
@@ -584,22 +597,23 @@ impl<V: Copy + Default> KeyTable<V> {
         Ok(())
     }
 
-    /// `0x2487E30` (`= [0x2459E1C]`, behind `0x50B5E0`) / `FUN_006A5500` (`= [0x245F7F4]`, behind `0x592010`), `ecx` =
-    /// key: false for key 0 or a miss; else the key's slot cleared and the count decremented, then each key of the run
-    /// that follows it (to the next 0 slot, wrapping) cleared, the count decremented, and inserted again with its value
-    /// (`0x50B390` / `0x4CC4B0`); true.
+    /// `0x2487E30` (`= [0x2459E1C]`, behind `0x50B5E0`) / `FUN_006A5500` (`= [0x245F7F4]`, behind `0x592010`) and, for
+    /// a kind list's table, `0x62E630` (`= [0x245F270]`, behind `0x50B550`; `edi` = the table), `ecx` = key: false for
+    /// key 0 or a miss; else the key's slot cleared and the count decremented, then each key of the run that follows it
+    /// (from `(slot + 1) % slots` to the next 0 slot) cleared, the count decremented, and inserted again with its value
+    /// (`0x50B390` / `0x4CC4B0` / `0x50B2F0`); true.
     pub fn remove(&mut self, key: u32) -> Result<bool, String> {
         let Some(s) = self.probe(key) else { return Ok(false) };
-        let mask = self.keys.len() - 1;
+        let n = self.keys.len();
         self.keys[s] = 0;
         self.count -= 1;
-        let mut i = (s + 1) & mask;
+        let mut i = (s + 1) % n;
         while self.keys[i] != 0 {
             let (k, v) = (self.keys[i], self.values[i]);
             self.keys[i] = 0;
             self.count -= 1;
             self.insert(k, v)?;
-            i = (i + 1) & mask;
+            i = (i + 1) % n;
         }
         Ok(true)
     }
@@ -697,6 +711,9 @@ impl RoadTable {
         if free.len() > ROAD_FREE_CAP {
             return Err(format!("{} free entries past the cap 0x{ROAD_FREE_CAP:X}", free.len()));
         }
+        if slots.len() != ROAD_TABLE_SLOTS {
+            return Err(format!("the road table has 0x{ROAD_TABLE_SLOTS:X} slots, not 0x{:X}", slots.len()));
+        }
         Ok(RoadTable { table: KeyTable::from_slots(slots, count)?, pool, free })
     }
 
@@ -741,6 +758,18 @@ impl RoadTable {
         self.pool[i] = build_entry(src, key, pos, q);
         self.table.insert(key, i)?;
         Ok(Some(i))
+    }
+
+    /// The entry of `key` for writing its counters, as `0x506030` finds it: the probe only (`0x506045`; a miss reads
+    /// `[0x1793904]` = 0: none).
+    pub fn entry_mut(&mut self, key: u32) -> Option<&mut RoadEntry> {
+        self.table.get(key).map(|i| &mut self.pool[i])
+    }
+
+    /// The entry of `key` for writing its counters, as `0x5060F0` finds it: the probe, then `0x506220`'s build when
+    /// it is missing (`0x247012E`); `None` when there is none built either.
+    pub fn entry_built_mut(&mut self, src: &dyn RoadSource, key: u32) -> Result<Option<&mut RoadEntry>, String> {
+        Ok(self.entry_of(src, key)?.map(|i| &mut self.pool[i]))
     }
 
     /// `FUN_00633100` (`= [0x2459A2C]`, behind `0x5061E0`; `ecx` = key): when the table holds the key, its entry is
@@ -919,6 +948,22 @@ mod tests {
         assert_eq!((t.slot(1), t.slot(2), t.slot(3), t.len()), ((0x801, 2), (0x002, 3), (0, 3), 2));
         assert_eq!((t.get(0x801), t.get(0x002)), (Some(2), Some(3)));
         assert!(!t.remove(0x401).unwrap() && !t.remove(0).unwrap());
+    }
+
+    /// A 0x500-slot table (a kind list's, `0x5FD4A0` / `0x62E630`) starts at `key % 0x500` and wraps from slot 0x4FF
+    /// to 0 (`(s + 1) % 0x500`), where a mask of 0x4FF would land elsewhere.
+    #[test]
+    fn a_0x500_slot_table_steps_modulo() {
+        let mut t: KeyTable<u32> = KeyTable::with_slots(0x500).unwrap();
+        // 0x4FF and 0x13FF start at slot 0x4FF (0x13FF % 0x500), so 0x13FF wraps to slot 0; 0x9FE starts at 0x4FE
+        for (k, v) in [(0x4FF, 1), (0x13FF, 2), (0x9FE, 3)] {
+            t.insert(k, v).unwrap();
+        }
+        assert_eq!((t.slot(0x4FF), t.slot(0), t.slot(0x4FE)), ((0x4FF, 1), (0x13FF, 2), (0x9FE, 3)));
+        assert_eq!(t.probe(0x13FF), Some(0));
+        assert!(t.remove(0x4FF).unwrap());
+        assert_eq!((t.slot(0x4FF), t.slot(0), t.len()), ((0x13FF, 2), (0, 2), 2));
+        assert_eq!(t.get(0x13FF), Some(2));
     }
 
     /// The deactivate releases only a road with a `Road` row whose entry's first two counters are 0, and not on a
