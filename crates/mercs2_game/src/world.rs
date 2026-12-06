@@ -830,15 +830,17 @@ fn adopt_possessed(host: &mercs2_engine::script_host::GameScriptHost, stream: &R
 }
 
 /// One drain of the human ops `ops` the streaming world `stream` queued ([`mercs2_engine::locomotion::apply_human_ops`]),
-/// each rider's seat read from the script host's seat map now; then the drain's line, the unported listeners its
-/// completes went past (each logged once, `logged`), and, for the character the local player possesses, what its
-/// HumanAnimationSystem complete found of its `RuntimeInventory`.
+/// each rider's seat read from the script host's seat map now, the streaming world borrowed by each read as it runs (the
+/// soldier node's build, [`StreamingWorld::soldier_node`], borrows it mutably; its Players test is the guid among the
+/// roster's characters); then the drain's line, the unported listeners its completes went past (each logged once,
+/// `logged`), and, for the character the local player possesses, what its HumanAnimationSystem complete found of its
+/// `RuntimeInventory`.
 fn drain_human_ops(
     host: &RefCell<mercs2_engine::script_host::GameScriptHost>,
     guids: &RefCell<mercs2_core::GuidMap>,
     rt: &mut mercs2_engine::runtime::GameRuntime,
     world: &RefCell<mercs2_core::World>,
-    stream: &StreamingWorld,
+    stream: &RefCell<StreamingWorld>,
     ops: Vec<HavokOp>,
     logged: &mut std::collections::BTreeSet<u32>,
 ) {
@@ -850,16 +852,20 @@ fn drain_human_ops(
         let guids = guids.borrow();
         let rng = host.game_rng();
         let mut rng = rng.borrow_mut();
-        let inputs_of = |ecs: &mercs2_core::World, guid| mercs2_engine::locomotion::agent_inputs(ecs, &guids, stream, &host, guid);
+        let inputs_of = |ecs: &mercs2_core::World, guid| mercs2_engine::locomotion::agent_inputs(ecs, &guids, &stream.borrow(), &host, guid);
+        let mut soldier = |ecs: &mercs2_core::World, at: mercs2_engine::spawn::SoldierAt, rng: &mut mercs2_core::random::Lcg, rt_flags: &mut u16| {
+            let is_player = host.player().roster.iter().any(|p| p.character == u64::from(at.guid));
+            stream.borrow_mut().soldier_node(ecs, at, is_player, rng, rt_flags)
+        };
         mercs2_engine::locomotion::apply_human_ops(
             &mut world.borrow_mut(),
             &mut rt.havok_game,
             &mut rt.havok,
             &mut rt.ai.borrow_mut(),
             ops,
-            &mut |guid| mercs2_engine::riding::riding_of(&guids, stream.template_seats(), host.seat_of(u64::from(guid))),
+            &mut |guid| mercs2_engine::riding::riding_of(&guids, stream.borrow().template_seats(), host.seat_of(u64::from(guid))),
             &|guid| mercs2_engine::riding::seated_in(&host, guid),
-            &mut mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of },
+            &mut mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: Some(&mut soldier) },
         )
         .unwrap_or_else(|e| panic!("[npc] {e}"))
     };
@@ -1848,7 +1854,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                         mercs2_engine::riding::drain_seat_changes(&host, &world, &guids, &mut runtime.havok_game, &mut runtime.havok)
                             .unwrap_or_else(|e| panic!("[riding] {e}"));
                         let ops = stream.borrow_mut().take_human_ops();
-                        drain_human_ops(&host, &guids, runtime, &world, &stream.borrow(), ops, logged);
+                        drain_human_ops(&host, &guids, runtime, &world, &stream, ops, logged);
                         settled
                     };
                     let now = std::time::Instant::now();
@@ -1923,24 +1929,26 @@ impl mercs2_engine::app::Game for Mercs2Game {
                 // clears until the hibernation grid has settled and no activation is pending, so the
                 // surroundings are awake and the hero has streamed collision under them the instant
                 // control starts. Exterior boots only (`self.stream` is `None` for the interior boot).
-                if let Some(sw) = &self.stream {
-                    adopt_possessed(&self.script_host.borrow(), sw);
-                    let mut sw = sw.borrow_mut();
+                if let Some(stream) = &self.stream {
+                    adopt_possessed(&self.script_host.borrow(), stream);
                     let viewer = self.player.pos.to_array();
                     let settled = loop {
-                        sw.step(&mut *ctx.scene, &mut ctx.world.borrow_mut(), viewer, &|_| false).unwrap_or_else(|e| panic!("[stream] {e}"));
-                        // The link-tree pass after the grid step, as each frame `FUN_004C9740` runs it
-                        // (`0x4C998F`, then `0x4C9A10`): the roots the step's activations posted are solved.
-                        sw.link_pass(&mut ctx.world.borrow_mut()).unwrap_or_else(|e| panic!("[riding] {e}"));
-                        // Each pre-warm step's Havok deltas go to the add queue, which the enqueue
-                        // flushes when it is full and the first physics step otherwise; a unit that
-                        // wakes and hibernates before its flush has its pending add cancelled.
-                        self.runtime.apply_havok_ops(sw.take_havok_ops()).unwrap_or_else(|e| panic!("[havok] {e}"));
+                        let ops = {
+                            let mut sw = stream.borrow_mut();
+                            sw.step(&mut *ctx.scene, &mut ctx.world.borrow_mut(), viewer, &|_| false).unwrap_or_else(|e| panic!("[stream] {e}"));
+                            // The link-tree pass after the grid step, as each frame `FUN_004C9740` runs it
+                            // (`0x4C998F`, then `0x4C9A10`): the roots the step's activations posted are solved.
+                            sw.link_pass(&mut ctx.world.borrow_mut()).unwrap_or_else(|e| panic!("[riding] {e}"));
+                            // Each pre-warm step's Havok deltas go to the add queue, which the enqueue
+                            // flushes when it is full and the first physics step otherwise; a unit that
+                            // wakes and hibernates before its flush has its pending add cancelled.
+                            self.runtime.apply_havok_ops(sw.take_havok_ops()).unwrap_or_else(|e| panic!("[havok] {e}"));
+                            sw.take_human_ops()
+                        };
                         // The rest of the completes the step's activations ran.
-                        let ops = sw.take_human_ops();
-                        drain_human_ops(&self.script_host, &self.guids, &mut self.runtime, ctx.world, &sw, ops, &mut self.unported_listeners);
+                        drain_human_ops(&self.script_host, &self.guids, &mut self.runtime, ctx.world, stream, ops, &mut self.unported_listeners);
                         steps += 1;
-                        if sw.settled() {
+                        if stream.borrow().settled() {
                             break true;
                         }
                         if spent() {
@@ -1948,11 +1956,10 @@ impl mercs2_engine::app::Game for Mercs2Game {
                         }
                     };
                     if !settled {
-                        drop(sw);
                         self.settling = Some(Settling::Prewarm { fx, steps, frames });
                         return Settle::Loading;
                     }
-                    println!("[world] streaming pre-warm: {} entities awake around spawn after {steps} steps over {frames} frames", sw.stats().awake);
+                    println!("[world] streaming pre-warm: {} entities awake around spawn after {steps} steps over {frames} frames", stream.borrow().stats().awake);
                 }
                 self.begin_play(ctx, fx);
                 Settle::Done
@@ -3374,7 +3381,7 @@ impl Mercs2Game {
         // completes; then the AI manager's retry of pending full-agent requests.
         if let Some(sw) = self.stream.clone() {
             let ops = sw.borrow_mut().take_human_ops();
-            self.apply_human_ops(ctx.world, &sw.borrow(), ops);
+            self.apply_human_ops(ctx.world, &sw, ops);
             self.retry_pending_agents(ctx.world);
         }
         // Death → constrained multi-body ragdoll (W6). The weapon/damage pass inside `runtime.tick`
@@ -3493,7 +3500,7 @@ impl Mercs2Game {
 
     /// One drain of human activations and removals ([`drain_human_ops`]) over this game's script host, GUID map and
     /// runtime, the human ops `stream` queued.
-    fn apply_human_ops(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &mercs2_engine::game_world::StreamingWorld, ops: Vec<mercs2_engine::game_world::HavokOp>) {
+    fn apply_human_ops(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, ops: Vec<mercs2_engine::game_world::HavokOp>) {
         drain_human_ops(&self.script_host, &self.guids, &mut self.runtime, world, stream, ops, &mut self.unported_listeners);
     }
 
@@ -3510,7 +3517,8 @@ impl Mercs2Game {
             let s = stream.as_ref().ok_or_else(|| format!("the agent of 0x{guid:08X} is built with no streaming world attached"))?;
             mercs2_engine::locomotion::agent_inputs(ecs, &guids, &s.borrow(), &host, guid)
         };
-        let mut agents = mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of };
+        // the retry builds agents only: no HumanAnimationSystem complete runs in it
+        let mut agents = mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: None };
         mercs2_engine::locomotion::retry_pending_agents(&world.borrow(), &rt.havok_game, &mut rt.ai.borrow_mut(), &|guid| guids.entity_of(guid), &|guid| mercs2_engine::riding::seated_in(&host, guid), &mut agents)
             .unwrap_or_else(|e| panic!("[npc] {e}"));
     }
