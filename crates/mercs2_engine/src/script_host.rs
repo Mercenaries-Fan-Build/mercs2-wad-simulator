@@ -196,6 +196,10 @@ pub struct GameScriptHost {
     weapon_events: WeaponEventQueue,
     /// Whether the `[stand-in]` line for the first post the full queue dropped has been printed.
     weapon_events_full_logged: bool,
+    /// The engine's deferred delete queue `0x016E9778`: the loadout bindings' destroy-all (`FUN_00528170`) and release
+    /// (`FUN_00527380`) push their records here; the gameplay bundle's consumer drains it
+    /// ([`crate::gameplay::GameplaySystems::attach_delete_queue`]).
+    delete_queue: Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>>,
     /// Objects currently on fire (`Graphics.FuelTrail.Ignite`/`Extinguish`).
     burning: std::collections::HashSet<u64>,
     /// Per-object health `(current, max)` (`Object.*Health`, `SendDamage`, `Kill`/`Revive`).
@@ -585,6 +589,8 @@ struct ScriptLoadout<'a> {
     /// The streaming world: its PhysicsActor rows answer the give's physics notify, its catalog the dock rows,
     /// and its insert runs the RuntimePhysicalLink add listeners.
     stream: Option<&'a RefCell<crate::game_world::StreamingWorld>>,
+    /// The deferred delete queue `0x016E9778` ([`GameScriptHost::delete_queue`]).
+    delete_queue: &'a RefCell<mercs2_core::delete_queue::DeleteQueue>,
 }
 
 impl ScriptLoadout<'_> {
@@ -697,8 +703,13 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     fn pick_weapon(&mut self, character: Entity, a: u32, b: u32, c: Option<Entity>) -> Result<Option<Entity>, String> {
         Err(format!("FUN_00526F30({character:?}; {a}, {b}, {c:?}) (VM slot 0x245F860) is not ported"))
     }
+    /// `FUN_00527670(character, weapon)` (`0x527B29` in `FUN_00527A90`): the weapons stream's holster, not ported. It
+    /// reports one line and returns as a holster that did nothing would: the weapon stays equipped until the select's
+    /// own `+0x00` write (`0x527B42`).
     fn holster(&mut self, character: Entity, weapon: Entity) -> Result<(), String> {
-        Err(format!("the holster FUN_00527670({character:?}, {weapon:?}) is not ported"))
+        let (c, w) = (self.key_of(character)?, self.key_of(weapon)?);
+        eprintln!("[inventory] LOG: FUN_00527670 holster (weapons stream, not ported) of 0x{w:08X} by 0x{c:08X} at 0x527B29: nothing holstered");
+        Ok(())
     }
     fn can_stow(&mut self, character: Entity, weapon: Entity) -> Result<bool, String> {
         Err(format!("FUN_00527230({weapon:?}; {character:?}) (VM slot 0x245E3E0) is not ported"))
@@ -708,6 +719,33 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     }
     fn dismount(&mut self, mounted: Entity) -> Result<(), String> {
         Err(format!("the dismount FUN_0051DFA0({mounted:?}, [0xDFDB5C], 0) at 0x5BF374 is not ported"))
+    }
+    /// `FUN_00519C50` and the VM prelude before it (`0x0061A954..0x0061A977`): the weapons stream's weapon-event
+    /// dispatch, not ported. One line naming it and its inputs; the detach goes on as after a dispatch that did nothing.
+    fn weapon_reaction(&mut self, hash: u32, character: Entity, weapon: Entity) -> Result<(), String> {
+        let (c, w) = (self.key_of(character)?, self.key_of(weapon)?);
+        eprintln!(
+            "[inventory] LOG: FUN_00519C50 at 0x0061A977 (weapons stream, not ported; with its VM prelude 0x01A53CE0 / 0x0245785D): eax 0x{hash:08X}, (0x{c:08X}, 0, 0x{w:08X}, 0): nothing dispatched"
+        );
+        Ok(())
+    }
+    /// `0x006445C0` on `0xDF9110` through the streaming world ([`crate::game_world::StreamingWorld::physical_link_erase`]).
+    fn link_erase(&mut self, character: Entity, weapon: Entity) -> Result<(), String> {
+        let (owner, child) = (self.key_of(character)?, self.key_of(weapon)?);
+        let stream = self
+            .stream
+            .ok_or_else(|| format!("0x00527424: 0x006445C0(0xDF9110, 0x{owner:08X}, 0x{child:08X}) runs the remove listener, which needs the streaming world, and none is attached"))?;
+        let mut stream = stream
+            .try_borrow_mut()
+            .map_err(|_| format!("0x00527424: 0x006445C0(0xDF9110, 0x{owner:08X}, 0x{child:08X}): the streaming world is borrowed"))?;
+        stream.physical_link_erase(owner, child)
+    }
+    /// `FUN_004F30D0` with `{weapon, 0}` ([`mercs2_core::delete_queue::DeleteQueue::push`]).
+    fn queue_delete(&mut self, weapon: Entity) -> Result<(), String> {
+        let guid = self.key_of(weapon)?;
+        let mut queue = self.delete_queue.try_borrow_mut().map_err(|_| format!("FUN_004F30D0 (0x{guid:08X}): the delete queue 0x016E9778 is borrowed"))?;
+        queue.push(mercs2_core::delete_queue::DeleteRecord { guid, bytes: [0; 4] });
+        Ok(())
     }
 }
 
@@ -787,6 +825,7 @@ impl GameScriptHost {
             weapons: HashMap::new(),
             weapon_events: WeaponEventQueue::new(),
             weapon_events_full_logged: false,
+            delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
             burning: std::collections::HashSet::new(),
             health: HashMap::new(),
             regions: HashMap::new(),
@@ -888,6 +927,11 @@ impl GameScriptHost {
     /// The world's entity-key registry, for the streaming executor and the frame loop to share.
     pub fn guids(&self) -> Rc<RefCell<GuidMap>> {
         self.guids.clone()
+    }
+
+    /// The deferred delete queue `0x016E9778` the loadout bindings write, for the gameplay bundle's consumer to share.
+    pub fn delete_queue(&self) -> Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>> {
+        self.delete_queue.clone()
     }
 
     /// The RuntimePhysicalLink relation `0x00DF9110`, for its other writers and the gameplay frame.
@@ -2237,7 +2281,7 @@ impl EngineHost for GameScriptHost {
             })
         });
         let mut wd = world.borrow_mut();
-        let (guids, links, players, stream) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone());
+        let (guids, links, players, stream, queue) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone(), self.delete_queue.clone());
         let players = players.borrow();
         let mut host = ScriptLoadout {
             guids: &guids,
@@ -2246,6 +2290,7 @@ impl EngineHost for GameScriptHost {
             players: &players,
             links: &links,
             stream: stream.as_deref(),
+            delete_queue: &queue,
         };
         mercs2_combat::inventory::set_all_weapons(&mut wd, &mut host, ch, slots)
             .unwrap_or_else(|e| panic!("[inventory] SetAllWeapons(0x{character:X}): {e}"))
@@ -2290,7 +2335,7 @@ impl EngineHost for GameScriptHost {
             return false;
         };
         let mut wd = world.borrow_mut();
-        let (guids, links, players, stream) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone());
+        let (guids, links, players, stream, queue) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone(), self.delete_queue.clone());
         let players = players.borrow();
         let mut host = ScriptLoadout {
             guids: &guids,
@@ -2299,6 +2344,7 @@ impl EngineHost for GameScriptHost {
             players: &players,
             links: &links,
             stream: stream.as_deref(),
+            delete_queue: &queue,
         };
         mercs2_combat::inventory::equip(&mut wd, &mut host, ch, w)
             .unwrap_or_else(|e| panic!("[inventory] EquipWeapon(0x{character:X}, 0x{weapon:X}): {e}"))
@@ -2316,9 +2362,21 @@ impl EngineHost for GameScriptHost {
         let (Some(world), Some(ch)) = (self.world.clone(), self.entity_of(character)) else {
             return;
         };
-        // Queues only — the reap runs from the frame pump, so a script that destroys and re-applies
-        // within one frame still sees valid handles.
-        mercs2_combat::inventory::destroy_all_weapons(&mut world.borrow_mut(), ch);
+        // `FUN_00528170` (`0x005BF630`): each weapon detached and queued; the delete queue's consumer destroys them.
+        let mut wd = world.borrow_mut();
+        let (guids, links, players, stream, queue) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone(), self.delete_queue.clone());
+        let players = players.borrow();
+        let mut host = ScriptLoadout {
+            guids: &guids,
+            events: &mut self.weapon_events,
+            full_logged: &mut self.weapon_events_full_logged,
+            players: &players,
+            links: &links,
+            stream: stream.as_deref(),
+            delete_queue: &queue,
+        };
+        mercs2_combat::inventory::destroy_all_weapons(&mut wd, &mut host, ch)
+            .unwrap_or_else(|e| panic!("[inventory] DestroyAllWeapons(0x{character:X}): {e}"));
     }
     fn inventory_reload_all(&mut self, character: u64, arg2: Option<bool>) -> Option<bool> {
         let (Some(world), Some(ch)) = (self.world.clone(), self.entity_of(character)) else {
@@ -3542,6 +3600,7 @@ mod tests {
             gm.insert_runtime_scene(0x4000_0010, record);
         }
         let roster = players.borrow();
+        let queue = sh.delete_queue.clone();
         let host = ScriptLoadout {
             guids: &guids,
             events: &mut sh.weapon_events,
@@ -3549,6 +3608,7 @@ mod tests {
             players: &roster,
             links: &links,
             stream: None,
+            delete_queue: &queue,
         };
         assert_eq!(host.render_object(with), Ok(Some(0x55)));
         assert_eq!(host.render_object(without), Ok(None), "no record: 0");
