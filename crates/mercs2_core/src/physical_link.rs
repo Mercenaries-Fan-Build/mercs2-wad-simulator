@@ -20,7 +20,9 @@
 //!
 //! The `RuntimeEntranceLink` container `0x00DF9210` is the same class (descriptor flags `0x0B`, the same
 //! multiplier and page, stride 8, its first grow `0x100`), so both are [`LinkRelation`]s, each with its own
-//! record ([`LinkContainerRecord`]).
+//! record ([`LinkContainerRecord`]). So are `RiderLink` `0x00DF8408` and `SeatLink` `0x00DF8188` (flags `0x03`:
+//! bit 3, which `FUN_00649180` does not test, clear), whose `+4` low word is a component id: a new row's insert
+//! reports it for the owner (`FUN_00665590`, [`LinkContainerRecord::ID`]).
 
 /// `[desc+0x28]` = `[index+0xC]` = `0x9E3779B9`: the bucket hash multiplier (the same in `0xDF9110` and
 /// `0xDF9210`, both captures).
@@ -171,14 +173,20 @@ impl KeyIndex {
     }
 }
 
-/// The record of one two-key link container and the container's first grow (`[desc+0x0C]`).
+/// The record of one two-key link container, the container's first grow (`[desc+0x0C]`) and its id (the `+4` low
+/// word).
 pub trait LinkContainerRecord: Clone {
     const FIRST_CAPACITY: usize;
+    /// `[desc+4]`'s low word, read as a signed word by the insert (`0x64934D..0x649354`): a new row's owner is
+    /// reported to `FUN_00665590(owner, id)` when it is not negative and `[0xCFB58A]` is set
+    /// ([`crate::GuidMap::signature_add`]); `-1` (`0xFFFF`) for a container whose rows report nothing.
+    const ID: i16;
 }
 
-/// `0xDF9110`'s `[desc+0x0C]` = `0x5900`.
+/// `0xDF9110`'s `[desc+0x0C]` = `0x5900`; `[desc+4]` = `0x00DBFFFF`.
 impl LinkContainerRecord for LinkRecord {
     const FIRST_CAPACITY: usize = 0x5900;
+    const ID: i16 = -1;
 }
 
 /// One 8-byte `RuntimeEntranceLink` row (`0xDF9210`, stride 8): the template's `EntranceLink` row, `HardPoint`
@@ -190,10 +198,71 @@ pub struct EntranceLinkRecord {
     pub name: u32,
 }
 
-/// `0xDF9210`'s `[desc+0x0C]` = `0x100` (mid-mission and new-game captures).
+/// `0xDF9210`'s `[desc+0x0C]` = `0x100` (mid-mission and new-game captures); `[desc+4]` = `0x00DDFFFF`.
 impl LinkContainerRecord for EntranceLinkRecord {
     const FIRST_CAPACITY: usize = 0x100;
+    const ID: i16 = -1;
 }
+
+/// One 12-byte `RiderLink` row (`0xDF8408`, stride 12). The template rows' records are the class's record after its
+/// keyed first word (the rider), zero in every template row of both captures; the spawn worker's RiderLink loop copies
+/// the template row's (`0x673D5D..0x673D90`) and its SeatLink loop's `Rider` arm inserts zeros (`0x6744A5..0x6744B4`).
+/// `Vehicle.Enter`'s add (`0x534A50`, not ported) writes the entrance into the third word (the new-game hero's row
+/// `0, 0, 0x400052A4`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RiderLinkRecord {
+    pub words: [u32; 3],
+}
+
+/// `0xDF8408`'s `[desc+0x0C]` = `0x400`; `[desc+4]` = `0x00830092`: RiderLink's id `0x92` (146) (all five captures).
+impl LinkContainerRecord for RiderLinkRecord {
+    const FIRST_CAPACITY: usize = 0x400;
+    const ID: i16 = 0x92;
+}
+
+/// One 8-byte `SeatLink` row (`0xDF8188`, stride 8): the template's `SeatLink` record after its keyed first word (the
+/// seat template), `HardPoint` then `NAME`; the row's sub-key is the `NAME` (`0x674536`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SeatLinkRecord {
+    pub hardpoint: u32,
+    pub name: u32,
+}
+
+/// `0xDF8188`'s `[desc+0x0C]` = `0x3400`; `[desc+4]` = `0x007C0098`: SeatLink's id `0x98` (152) (all five captures).
+impl LinkContainerRecord for SeatLinkRecord {
+    const FIRST_CAPACITY: usize = 0x3400;
+    const ID: i16 = 0x98;
+}
+
+/// A cursor over one key's rows of a [`LinkRelation`], as `FUN_006499F0(c, key, climb, 1)` opens it and `FUN_00649A80`
+/// steps it ([`LinkRelation::open`], [`LinkRelation::advance`]). It holds the index-1 bucket it stands on, not the
+/// row, so rows the walk's own inserts add, or a grow that re-places the buckets, are met as the exe's cursor meets
+/// them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkCursor {
+    /// `+8`: the key it probes for, the SceneObject template's after a climb.
+    key: u32,
+    /// `+4`: the bucket; `None` once the walk ended (`-1`).
+    bucket: Option<usize>,
+    /// `+0x14`: the climb byte.
+    climb: bool,
+    /// `+0x1C`: the sub-keys the walk has yielded (`0x649B41..0x649B7B`, added by `0x649970`).
+    seen: Vec<u32>,
+}
+
+impl LinkCursor {
+    /// The index-1 bucket of the row the cursor stands on, `None` past the last.
+    pub fn bucket(&self) -> Option<usize> {
+        self.bucket
+    }
+}
+
+/// The `RiderLink` relation `0xDF8408`: seat → rider rows (index 2 the riders, `0xDF8458`), sub-key the rider.
+pub type RiderLinks = LinkRelation<RiderLinkRecord>;
+
+/// The `SeatLink` relation `0xDF8188`: vehicle → seat rows (index 2 the seats, `0xDF81D8`), sub-key the seat's `NAME`.
+/// The templates' rows (the seat templates as attached keys) live in the same container.
+pub type SeatLinks = LinkRelation<SeatLinkRecord>;
 
 /// One of the engine's two-key link containers (see the module doc), with its record `R`.
 #[derive(Clone, Debug, PartialEq)]
@@ -267,14 +336,17 @@ impl<R: LinkContainerRecord> LinkRelation<R> {
         out
     }
 
-    /// `FUN_00649180(&0xDF9110, owner, attached, sub_key, record)`.
-    pub fn insert(&mut self, owner: u32, attached: u32, sub_key: u32, record: R) {
+    /// `FUN_00649180(&container, owner, attached, sub_key, record)`. Answers whether a row was added: the caller then
+    /// runs what the insert runs for a new row, `FUN_00665590(owner, R::ID)` when `[0xCFB58A]` is set
+    /// (`0x649344..0x649363`; [`crate::GuidMap::signature_add`]) and the container's add listeners (`+0x58`,
+    /// `0x649366`); a row the owner already had under `sub_key` gets the record and its listeners' `+8`.
+    pub fn insert(&mut self, owner: u32, attached: u32, sub_key: u32, record: R) -> bool {
         let found = self.owner_buckets(owner).into_iter().find(|&b| self.sub_keys[self.owners.slots[b] as usize] == sub_key);
         if let Some(b) = found {
             let dense = self.owners.slots[b] as usize;
             self.records[dense] = record;
             self.sub_keys[dense] = sub_key;
-            return;
+            return false;
         }
         if self.capacity == 0 {
             self.grow(R::FIRST_CAPACITY);
@@ -291,6 +363,66 @@ impl<R: LinkContainerRecord> LinkRelation<R> {
         self.owners.keys.push(owner);
         self.attached.place(attached, dense);
         self.attached.keys.push(attached);
+        true
+    }
+
+    /// `FUN_006499F0(c, key, climb, 1)`: a cursor on index 1 for `key` (`+8` = `+0xC` = `key`, `+4` = -1, step 0),
+    /// stepped once ([`Self::advance`]) onto `key`'s first row. `template_of` is the SceneObject row's template
+    /// (`FUN_005857E0` on `0x17C02D8`, `+0x14`) a climb reads.
+    pub fn open(&self, key: u32, climb: bool, template_of: &dyn Fn(u32) -> Option<u32>) -> LinkCursor {
+        let mut c = LinkCursor { key, bucket: None, climb, seen: Vec::new() };
+        self.step(&mut c, None, template_of);
+        c
+    }
+
+    /// `FUN_00649A80`: from the bucket after the cursor's (step 1; past the last bucket, from bucket 0), the next bucket
+    /// of the cursor's key before an empty one (`0x648D80`). With none and the climb byte set, a key above 0 hops to
+    /// its SceneObject template (none, or a template of 0, ends the walk) and probes from that key's home
+    /// (`0x649AF5..0x649B20`); a template key (negative) never hops. A row whose sub-key the walk has yielded is passed
+    /// over (`0x649B67` → `0x649A90`). A cursor past its last row stays there (callers do not step it again).
+    pub fn advance(&self, c: &mut LinkCursor, template_of: &dyn Fn(u32) -> Option<u32>) {
+        if let Some(b) = c.bucket {
+            self.step(c, Some(self.owners.next(b)), template_of);
+        }
+    }
+
+    fn step(&self, c: &mut LinkCursor, mut from: Option<usize>, template_of: &dyn Fn(u32) -> Option<u32>) {
+        loop {
+            let mut b = self.owners.probe(c.key, from);
+            if b.is_none() && c.climb && (c.key as i32) > 0 {
+                if let Some(t) = template_of(c.key).filter(|&t| t != 0) {
+                    c.key = t;
+                    b = self.owners.probe(t, None);
+                }
+            }
+            let Some(at) = b else {
+                c.bucket = None;
+                return;
+            };
+            let sub = self.sub_keys[self.owners.slots[at] as usize];
+            if c.seen.contains(&sub) {
+                from = Some(self.owners.next(at));
+                continue;
+            }
+            c.seen.push(sub);
+            c.bucket = Some(at);
+            return;
+        }
+    }
+
+    /// The row at index-1 bucket `b` as the exe reads it there: its attached key (`[+0x60 + dense·4]`), its sub-key
+    /// and its record. `None` for an empty bucket, which the spawn loops would read through (dense `-1`): only a grow
+    /// inside their walk leaves one under the cursor.
+    pub fn row_at(&self, b: usize) -> Option<(u32, u32, &R)> {
+        let dense = usize::try_from(*self.owners.slots.get(b)?).ok()?;
+        Some((self.attached.keys[dense], self.sub_keys[dense], &self.records[dense]))
+    }
+
+    /// The attached key of `owner`'s first row, probed on index 1 from its home bucket (`FUN_00648D80`, eax = -1),
+    /// as the SeatLink loop reads a seat's rider (`0x6743F2..0x674413`) and the RiderLink listener's complete
+    /// `0x66BF70` does.
+    pub fn first_attached_under(&self, owner: u32) -> Option<u32> {
+        self.owners.probe(owner, None).map(|b| self.attached.keys[self.owners.slots[b] as usize])
     }
 
     /// `FUN_00649530` on the index-1 bucket `b`.
@@ -510,6 +642,200 @@ mod tests {
     #[test]
     fn g16_walks_and_owner_reads_match_the_exe_on_the_mid_mission_capture() {
         g16(include_str!("../gate_data/physical_link/g16_physical_link_MM.tsv"));
+    }
+
+    /// A capture table's relation, its walks (owner, dense rows) and its row count.
+    type CaptureTable<R> = (LinkRelation<R>, Vec<(u32, Vec<usize>)>, usize);
+
+    /// A flags-`0x03` container as a capture holds it (`vehicle_bodies/gate/rider_seat_links.py`): its header line, the
+    /// rows in dense order with their records (`rec` builds one from its words), both indexes' buckets, and the walks the
+    /// exe's cursor (`FUN_006499F0(c, 0, 1)` + `FUN_00649A80`, no climb) yields under each owner.
+    fn capture_table<R: LinkContainerRecord>(table: &str, rec: impl Fn(&[u32]) -> R) -> CaptureTable<R> {
+        let mut l = LinkRelation::<R>::new();
+        let mut walks = Vec::new();
+        let mut header = None;
+        for line in table.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            match f[0] {
+                s if s.starts_with("# capture") => {
+                    let w: Vec<&str> = s.split(' ').collect();
+                    assert_eq!(i16::from_str_radix(w[6], 16).unwrap(), R::ID, "{s}: the container's id");
+                    assert_eq!(w[8], "3", "{s}: flags");
+                    l.capacity = w[12].parse().unwrap();
+                    assert_eq!(l.capacity, R::FIRST_CAPACITY, "{s}: never grown past its first capacity");
+                    let buckets: usize = w[14].parse().unwrap();
+                    l.owners.slots = vec![EMPTY; buckets];
+                    l.attached.slots = vec![EMPTY; buckets];
+                    header = Some(w[10].parse::<usize>().unwrap());
+                }
+                s if s.starts_with('#') => {}
+                "r" => {
+                    let (o, a) = (hex(f[1]), hex(f[2]));
+                    l.owners.keys.push(o);
+                    l.attached.keys.push(a);
+                    l.sub_keys.push(if f[3] == "=" { a } else { hex(f[3]) });
+                    let words: Vec<u32> = f[4].split(',').map(hex).collect();
+                    l.records.push(rec(&words));
+                }
+                "1" => l.owners.slots[f[1].parse::<usize>().unwrap()] = f[2].parse().unwrap(),
+                "2" => l.attached.slots[f[1].parse::<usize>().unwrap()] = f[2].parse().unwrap(),
+                "w" => walks.push((hex(f[1]), f.get(2).map_or(Vec::new(), |d| d.split(',').map(|x| x.parse::<usize>().unwrap()).collect()))),
+                k => panic!("capture table: unknown row kind {k}"),
+            }
+        }
+        let count = header.expect("a capture header");
+        assert_eq!(l.len(), count, "rows");
+        assert_eq!(l.buckets(), (l.capacity as f32 * BUCKETS_PER_ROW) as usize, "the capture's bucket count is the rehash rule's");
+        (l, walks, count)
+    }
+
+    /// The dense rows [`LinkRelation::open`] + [`LinkRelation::advance`] yield under `owner` with no climb.
+    fn cursor_rows<R: LinkContainerRecord>(l: &LinkRelation<R>, owner: u32) -> Vec<usize> {
+        let mut c = l.open(owner, false, &|_| None);
+        let mut out = Vec::new();
+        while let Some(b) = c.bucket() {
+            out.push(l.owners.slots[b] as usize);
+            l.advance(&mut c, &|_| None);
+        }
+        out
+    }
+
+    /// The RiderLink `0xDF8408` and SeatLink `0xDF8188` containers as the mid-mission and new-game captures hold them:
+    /// the cursor yields, under every owner, the dense rows the exe's own cursor yields there, and every row is found
+    /// again by its (owner, sub-key). Negative control: the rows in dense order (what an insertion-ordered store would
+    /// walk) differ from the exe's walk under some owners (counts pinned).
+    fn rider_seat_gate<R: LinkContainerRecord + PartialEq + std::fmt::Debug>(table: &str, rec: impl Fn(&[u32]) -> R, dense_order_misses: usize) {
+        let (l, walks, count) = capture_table(table, rec);
+        assert!(!walks.is_empty());
+        let mut misses = 0;
+        let mut walked = 0;
+        for (owner, want) in &walks {
+            assert_eq!(&cursor_rows(&l, *owner), want, "walk under 0x{owner:08X}");
+            assert_eq!(l.owner_buckets(*owner).iter().map(|&b| l.owners.slots[b] as usize).collect::<Vec<_>>(), *want, "rows under 0x{owner:08X}");
+            let dense: Vec<usize> = (0..l.len()).filter(|&d| l.owners.keys[d] == *owner).collect();
+            misses += usize::from(dense != *want);
+            walked += want.len();
+        }
+        assert_eq!(walked, count, "the walks cover every row");
+        for d in 0..l.len() {
+            let (o, s) = (l.owners.keys[d], l.sub_keys[d]);
+            assert_eq!(l.record(o, s), Some(&l.records[d]), "row {d} by (owner, sub-key)");
+        }
+        assert_eq!(misses, dense_order_misses, "control: owners whose rows in dense order are not the exe's walk");
+    }
+
+    fn rider_record(w: &[u32]) -> RiderLinkRecord {
+        RiderLinkRecord { words: [w[0], w[1], w[2]] }
+    }
+
+    fn seat_record(w: &[u32]) -> SeatLinkRecord {
+        SeatLinkRecord { hardpoint: w[0], name: w[1] }
+    }
+
+    #[test]
+    fn the_rider_link_container_walks_as_the_exe_on_the_mid_mission_capture() {
+        rider_seat_gate(include_str!("../gate_data/rider_seat_link/rl_MM.tsv"), rider_record, 0);
+    }
+
+    #[test]
+    fn the_rider_link_container_walks_as_the_exe_on_the_new_game_capture() {
+        rider_seat_gate(include_str!("../gate_data/rider_seat_link/rl_NG.tsv"), rider_record, 0);
+    }
+
+    #[test]
+    fn the_seat_link_container_walks_as_the_exe_on_the_mid_mission_capture() {
+        rider_seat_gate(include_str!("../gate_data/rider_seat_link/sl_MM.tsv"), seat_record, 109);
+    }
+
+    #[test]
+    fn the_seat_link_container_walks_as_the_exe_on_the_new_game_capture() {
+        rider_seat_gate(include_str!("../gate_data/rider_seat_link/sl_NG.tsv"), seat_record, 0);
+    }
+
+    /// The template rows sit first in both containers (RiderLink 38, SeatLink 3422 rows, both captures alike), as the
+    /// world load added them: re-inserted alone into an empty container in dense order, each lands in the index-1 and
+    /// index-2 buckets the capture holds it in. Negative control: the same rows inserted in reverse order land
+    /// elsewhere (counts pinned).
+    fn template_prefix_gate<R: LinkContainerRecord + PartialEq + std::fmt::Debug>(table: &str, rec: impl Fn(&[u32]) -> R, templates: usize, reversed_misplaced: usize) {
+        let (l, _, _) = capture_table(table, rec);
+        let prefix = (0..l.len()).take_while(|&d| l.owners.keys[d] & 0x8000_0000 != 0).count();
+        assert_eq!(prefix, templates, "template-owned rows first");
+        let replay = |order: &[usize]| -> usize {
+            let mut s = LinkRelation::<R>::new();
+            for &d in order {
+                assert!(s.insert(l.owners.keys[d], l.attached.keys[d], l.sub_keys[d], l.records[d].clone()));
+            }
+            order
+                .iter()
+                .enumerate()
+                .filter(|&(sd, &d)| s.owners.bucket_of(sd).unwrap() != l.owners.bucket_of(d).unwrap() || s.attached.bucket_of(sd).unwrap() != l.attached.bucket_of(d).unwrap())
+                .count()
+        };
+        let dense: Vec<usize> = (0..prefix).collect();
+        assert_eq!(replay(&dense), 0, "every template row in its captured buckets");
+        let reversed: Vec<usize> = dense.iter().rev().copied().collect();
+        assert_eq!(replay(&reversed), reversed_misplaced, "control: reverse order");
+    }
+
+    #[test]
+    fn the_template_rider_links_sit_where_the_world_load_put_them() {
+        template_prefix_gate(include_str!("../gate_data/rider_seat_link/rl_MM.tsv"), rider_record, 38, 32);
+        template_prefix_gate(include_str!("../gate_data/rider_seat_link/rl_NG.tsv"), rider_record, 38, 32);
+    }
+
+    #[test]
+    fn the_template_seat_links_sit_where_the_world_load_put_them() {
+        template_prefix_gate(include_str!("../gate_data/rider_seat_link/sl_MM.tsv"), seat_record, 3422, 3402);
+        template_prefix_gate(include_str!("../gate_data/rider_seat_link/sl_NG.tsv"), seat_record, 3422, 3402);
+    }
+
+    /// The cursor's climb and its sub-key dedupe (`0x649AF5..0x649B7B`): a key's own rows, then (its own exhausted)
+    /// its SceneObject template's, each sub-key once, so a template row whose sub-key an own row already took is passed
+    /// over; a template key does not climb; a key with no template ends after its own rows. Control: without the climb
+    /// byte only the own rows.
+    #[test]
+    fn the_cursor_climbs_to_the_template_and_yields_each_sub_key_once() {
+        let mut l = SeatLinks::new();
+        let (owner, template) = (0x4000_0010u32, 0x8000_1234u32);
+        for (s, n) in [(0x8000_0001u32, 1u32), (0x8000_0002, 2), (0x8000_0003, 3)] {
+            l.insert(template, s, n, SeatLinkRecord { hardpoint: 0, name: n });
+        }
+        l.insert(owner, 0x4000_0011, 2, SeatLinkRecord { hardpoint: 9, name: 2 });
+        let walk = |l: &SeatLinks, key: u32, climb: bool, tmpl: Option<u32>| {
+            let of = move |k: u32| if k == owner { tmpl } else { None };
+            let mut c = l.open(key, climb, &of);
+            let mut out = Vec::new();
+            while let Some(b) = c.bucket() {
+                out.push(l.row_at(b).map(|(a, s, _)| (a, s)).unwrap());
+                l.advance(&mut c, &of);
+            }
+            out
+        };
+        let mut got = walk(&l, owner, true, Some(template));
+        assert_eq!(got.remove(0), (0x4000_0011, 2), "the own row first");
+        got.sort_unstable();
+        assert_eq!(got, vec![(0x8000_0001, 1), (0x8000_0003, 3)], "then the template's, sub-key 2 passed over");
+        assert_eq!(walk(&l, owner, false, Some(template)), vec![(0x4000_0011, 2)], "control: no climb");
+        assert_eq!(walk(&l, owner, true, None), vec![(0x4000_0011, 2)], "no template: the own rows");
+        assert_eq!(walk(&l, template, true, Some(owner)).len(), 3, "a template key does not climb");
+        assert_eq!(l.first_attached_under(owner), Some(0x4000_0011));
+        assert_eq!(l.first_attached_under(0x4000_0099), None);
+    }
+
+    /// A row a walk's own insert adds under the walked key is met by the walk when it lands ahead of the cursor, as the
+    /// exe's lazy cursor meets it; the insert answers whether it added a row (an existing (owner, sub-key) is not).
+    #[test]
+    fn the_cursor_meets_rows_added_ahead_of_it() {
+        let mut l = RiderLinks::new();
+        assert!(l.insert(10, 100, 100, RiderLinkRecord::default()));
+        assert!(!l.insert(10, 101, 100, RiderLinkRecord { words: [1, 2, 3] }), "the same (owner, sub-key) is no new row");
+        let c = l.open(10, false, &|_| None);
+        let b = c.bucket().unwrap();
+        l.insert(10, 102, 102, RiderLinkRecord::default());
+        let mut c2 = c.clone();
+        l.advance(&mut c2, &|_| None);
+        assert_eq!(c2.bucket().and_then(|b| l.row_at(b)).map(|r| r.0), Some(102));
+        assert_eq!(l.row_at(b).map(|r| (r.0, *r.2)), Some((100, RiderLinkRecord { words: [1, 2, 3] })));
     }
 
     /// `record_of` reads the row `owner_of` reads: an attached key under two owners answers the first row index
