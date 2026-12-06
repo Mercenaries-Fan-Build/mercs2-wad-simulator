@@ -3175,7 +3175,7 @@ impl Mercs2Game {
         let seated = host.seated();
         let characters = host.player().roster.all_characters();
         let hero = host.local_character().map(|c| u32::try_from(c).expect("a character's key is 32 bits")).unwrap_or(0);
-        let hero_ragdoll = self.player.entity.is_some_and(|e| self.death_ragdolls.contains_key(&e));
+        let hero_ragdoll = self.player.entity.and_then(|e| self.death_ragdolls.get(&e)).map(|ar| crate::ambient::ragdoll_velocity(&ar.rd));
         let rng = host.game_rng();
         let hero_vehicle = links.borrow().owner_of(hero).filter(|&v| v != 0).map(|key| {
             let sw = stream.borrow();
