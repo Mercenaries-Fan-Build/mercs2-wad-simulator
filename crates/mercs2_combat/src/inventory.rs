@@ -859,19 +859,24 @@ pub fn rebuild_slots(world: &mut World, holder: Entity) {
 /// instances `FUN_006F8EF0` hands `FUN_005283F0`: a record with `+0x20` dismounts it (`0x5BF374`,
 /// [`LoadoutHost::dismount`]); every carried weapon is queued for destruction (`FUN_00528170`, `0x5BF391`);
 /// the loadout is applied ([`apply_loadout`]); the slots are rebuilt ([`rebuild_slots`], `0x5BF3B1`). Answers
-/// the apply's boolean, which the cfunc pushes.
+/// the apply's boolean, which the cfunc pushes (`0x5BF3AE`). `slots` is `None` when `FUN_006F8EF0`'s
+/// GetTransform of the character fails (`0x6F8F1F`): it returns that `al` (0) without spawning or applying, and the
+/// rebuild still runs.
 ///
 /// The destroy is a **deferred queue push**, not a synchronous reap (§4.9): the old instance GUIDs stay
 /// resolvable until [`drain_pending_destroy`] runs, which is what makes the shipped
 /// snapshot-then-restore pattern legal. Note `SetAllWeapons` itself is **not** gated — [`apply_loadout`]
 /// is, one call deeper.
-pub fn set_all_weapons<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, slots: [Option<Entity>; 4]) -> Result<bool, String> {
+pub fn set_all_weapons<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, slots: Option<[Option<Entity>; 4]>) -> Result<bool, String> {
     let mounted = world.get::<&RuntimeInventory>(holder).ok().and_then(|i| i.weapon_in_use);
     if let Some(m) = mounted {
         host.dismount(m)?;
     }
     destroy_all_weapons(world, holder);
-    let applied = apply_loadout(world, host, holder, slots)?;
+    let applied = match slots {
+        Some(slots) => apply_loadout(world, host, holder, slots)?,
+        None => false,
+    };
     rebuild_slots(world, holder);
     Ok(applied)
 }
@@ -1186,7 +1191,7 @@ mod tests {
         let mut host = ng_host(carbine);
         host.render = vec![(carbine, 0x100), (grenade, 0x200), (c4, 0x300)];
         // `SetAllWeapons`' buckets: P = {Carbine}, S = {Grenade, C4} (Equipment TYPE 0 / 1 / 1).
-        assert!(ok(set_all_weapons(&mut w, &mut host, h, [Some(carbine), None, Some(grenade), Some(c4)])));
+        assert!(ok(set_all_weapons(&mut w, &mut host, h, Some([Some(carbine), None, Some(grenade), Some(c4)]))));
 
         let inv = w.get::<&RuntimeInventory>(h).unwrap();
         assert_eq!(record_dwords(&inv, &keys), [CARBINE, GRENADE, 0, 0, C4, 0, 0, 0, 0, 0], "+0x00..+0x24");
@@ -1567,12 +1572,12 @@ mod tests {
 
         // Locked first, then apply: the loadout is rejected one call deeper.
         set_weapons_enabled(&mut w, h, false);
-        assert!(!ok(set_all_weapons(&mut w, &mut host, h, [Some(rifle), None, None, None])), "locked: apply_loadout refuses");
+        assert!(!ok(set_all_weapons(&mut w, &mut host, h, Some([Some(rifle), None, None, None]))), "locked: apply_loadout refuses");
         assert_eq!(primary_weapon(&w, h), None);
 
         // Unlock, apply, then lock: the loadout stands.
         set_weapons_enabled(&mut w, h, true);
-        assert!(ok(set_all_weapons(&mut w, &mut host, h, [Some(rifle), None, None, None])));
+        assert!(ok(set_all_weapons(&mut w, &mut host, h, Some([Some(rifle), None, None, None]))));
         set_weapons_enabled(&mut w, h, false);
         assert_eq!(
             w.get::<&RuntimeInventory>(h).unwrap().last_primary,
@@ -1661,6 +1666,17 @@ mod tests {
         assert!(get_all(&w, h, false).contains(&a), "and only when arg 2 is true");
     }
 
+    /// `FUN_006F8EF0`'s GetTransform of the character fails (`0x6F8F1F`): no apply, `al` 0 pushed, no host call.
+    #[test]
+    fn without_the_characters_transform_set_all_weapons_applies_nothing() {
+        let mut w = World::new();
+        let h = human(&mut w);
+        let mut host = TestHost::default();
+        assert!(!ok(set_all_weapons(&mut w, &mut host, h, None)));
+        assert_eq!(primary_weapon(&w, h), None);
+        assert!(host.calls.is_empty(), "{:?}", host.calls);
+    }
+
     /// Dropping the equipped primary still yields a weapon from `GetPrimaryWeapon` — via the **getter's
     /// fallback to `+0x0C`**, not via a promotion write in `Drop`. Retail leaves `+0x0C` intact.
     #[test]
@@ -1669,7 +1685,7 @@ mod tests {
         let h = human(&mut w);
         let (a, b) = (weapon(&mut w, EquipmentType::Primary), weapon(&mut w, EquipmentType::Primary));
         // `P0` equipped, `P1` holstered; the rebuild (`0x5BF3B1`) puts the holstered one in `+0x0C`.
-        ok(set_all_weapons(&mut w, &mut TestHost::default(), h, [Some(b), Some(a), None, None]));
+        ok(set_all_weapons(&mut w, &mut TestHost::default(), h, Some([Some(b), Some(a), None, None])));
         assert_eq!(primary_weapon(&w, h), Some(b), "the last drawn is equipped");
 
         assert!(drop_weapon(&mut w, h, b));
