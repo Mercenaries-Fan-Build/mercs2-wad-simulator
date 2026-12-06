@@ -179,6 +179,10 @@ impl GameRuntime {
         // Boats float on this runtime's water and query the ground through the Havok world's terrain
         // cells; their bodies and the awake units' are the Havok world's.
         crate::havok::step(&mut self.havok, &mut self.havok_game, world, &crate::riding::Waters { water: &self.water }, dt).unwrap_or_else(|e| panic!("[havok] {e}"));
+        // The seat pump `0x532F80`'s link events (`0x4C990C`; DEPARTURE: retail runs it before the physics pump's
+        // second call, the port after the whole step).
+        let guids = self.gameplay.guids().clone();
+        crate::riding::seat_pump(&mut self.havok_game, world, &guids.borrow()).unwrap_or_else(|e| panic!("[riding] {e}"));
         // The cars' commands of this frame's pump, to their owners' slot `0x437300`: the master tick `0x4C9740`
         // runs the pump `0x532F80` (`0x4C990C`) after the physics stepper (`0x4C988F`) and the owner updates
         // (`0x4C98AA`), so a command reaches the next frame's step.
