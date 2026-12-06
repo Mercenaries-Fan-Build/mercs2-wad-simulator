@@ -188,19 +188,6 @@ impl CivInputs {
     }
 }
 
-/// `0x743CD0`'s answer for one handle: with no surviving row the "no clip" lookup and no draw (`0x743D08`, `0x743D1E`);
-/// with one, two steps of the game LCG pick a clip of the row's list ([`mercs2_anim::graph::pick_row_clip`]). A row
-/// with an empty list is an error: the exe divides by its zero count (`div edi` at `0x743D53`).
-fn civ_lookup(row: Option<&mercs2_formats::anim_select::LookupRow>, rng: &mut mercs2_core::random::Lcg) -> Result<mercs2_anim::graph::ClipLookup, String> {
-    use mercs2_anim::graph::ClipLookup;
-    let Some(row) = row else { return Ok(ClipLookup::NONE) };
-    if row.clips.is_empty() {
-        return Err(format!("0x743D53: AnimationLookup row of handle 0x{:08X} lists no clip; the exe divides by its zero count", row.handle));
-    }
-    let (clip, min, max) = mercs2_anim::graph::pick_row_clip(row, rng.next_draw());
-    Ok(ClipLookup { clip, min, max })
-}
-
 /// The stance locomotion node a controller holds at `+0x94`.
 #[derive(Clone, Debug)]
 pub enum StanceNode {
@@ -298,7 +285,7 @@ impl HumanAnimationControllerNEW {
         let inputs = self.civ_inputs.as_ref().ok_or_else(|| format!("human 0x{:08X} carries the Civ label and was spawned without its civ node's reads", self.guid))?;
         let mut lookups = [mercs2_anim::graph::ClipLookup::NONE; 4];
         for (l, row) in lookups.iter_mut().zip(&inputs.rows) {
-            *l = civ_lookup(row.as_ref(), rng)?;
+            *l = mercs2_anim::graph::row_lookup(row.as_ref(), rng)?;
         }
         let mut node = CivLandMovement::new(0)?;
         let input = CivInit {
@@ -457,33 +444,6 @@ mod tests {
         assert!(e.starts_with("0x00689CE5:"), "{e}");
         let e = HumanAnimationControllerNEW::spawned(1, true, None).activate(DEFAULT_STANCE, speeds, q, &mut rng).unwrap_err();
         assert!(e.contains("without its civ node's reads"), "{e}");
-    }
-
-    /// `0x743CD0`: no row, no draw; a row draws twice; a row with an empty clip list is the exe's divide by zero.
-    #[test]
-    fn a_civ_lookup_draws_twice_per_row_and_refuses_an_empty_list() {
-        use mercs2_core::random::Lcg;
-        let row = |clips: Vec<u32>| mercs2_formats::anim_select::LookupRow {
-            handle: 0xF71C_4238,
-            character: 0,
-            gender: 0,
-            primary_equipment_class: 0,
-            primary_equipment_name: 0,
-            in_use_equipment_class: 0,
-            in_use_equipment_name: 0,
-            clips,
-            min_time_scale: 0.9,
-            max_time_scale: 1.0,
-        };
-        let mut rng = Lcg::new(1);
-        assert_eq!(civ_lookup(None, &mut rng).unwrap(), mercs2_anim::graph::ClipLookup::NONE);
-        assert_eq!(rng.state, 1);
-        let mut twice = Lcg::new(1);
-        let d = twice.next_draw();
-        let got = civ_lookup(Some(&row(vec![10, 11, 12])), &mut rng).unwrap();
-        assert_eq!((got.clip, got.min, got.max, rng.state), ([10, 11, 12][(d % 3) as usize], 0.9, 1.0, twice.state));
-        let e = civ_lookup(Some(&row(Vec::new())), &mut rng).unwrap_err();
-        assert!(e.starts_with("0x743D53:"), "{e}");
     }
 
     /// Cross-system: a vehicle is damageable. Bullets lower its pool and a big enough hit destroys it —
