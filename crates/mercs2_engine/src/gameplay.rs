@@ -73,12 +73,26 @@ pub struct GameplaySystems {
     fire_rng: Option<Rc<RefCell<mercs2_core::random::Lcg>>>,
     /// The fire path's and the round spawn's unported hand-offs already reported, by address.
     fire_reported: RefCell<std::collections::BTreeSet<u32>>,
-    round_reported: std::collections::BTreeSet<u32>,
+    round_reported: RefCell<std::collections::BTreeSet<u32>>,
+    /// The rounds the fire pass asked for in this step, run by the spawn workers after the tick ([`Self::weapon_pass`]).
+    round_requests: Vec<crate::round_host::RoundRequest>,
+    /// The RuntimeFakeProjectile container `0x017BED98` (the rounds' tracer rows), kept across steps.
+    fake_rows: std::collections::BTreeMap<u32, crate::combat::round_spawn::FakeProjectileRow>,
     /// The weapons the fire pass has ticked at least once (one `[weapons] fire tick` line each).
     fire_ticked: std::collections::BTreeSet<u32>,
     /// The weapon events and camera messages the fire pass posted since the last [`Self::take_fire_posts`].
     fire_events: Vec<[u32; 4]>,
     fire_camera: Vec<[u32; 9]>,
+}
+
+/// The RuntimeWeapon rows (`0x017BEC08`) as the round spawn's weapon read sees them ([`crate::round_host::EngineRoundHost::weapons`]):
+/// each weapon's key → (owner, player) keys. A row whose entity has no key is an error (the fire pass's own walk names it).
+fn weapon_owner_rows(world: &World, guids: &mercs2_core::GuidMap) -> std::collections::BTreeMap<u32, (u32, u32)> {
+    world
+        .query::<(mercs2_core::Entity, &crate::combat::components::RuntimeWeapon)>()
+        .iter()
+        .filter_map(|(e, rw)| guids.key_of(e).map(|k| (k, (rw.owner, rw.player))))
+        .collect()
 }
 
 /// Which of [`GameplaySystems`]' control rings a vehicle class's records travel on.
@@ -128,7 +142,9 @@ impl GameplaySystems {
             fire_stream: None,
             fire_rng: None,
             fire_reported: RefCell::new(std::collections::BTreeSet::new()),
-            round_reported: std::collections::BTreeSet::new(),
+            round_reported: RefCell::new(std::collections::BTreeSet::new()),
+            round_requests: Vec::new(),
+            fake_rows: std::collections::BTreeMap::new(),
             fire_ticked: std::collections::BTreeSet::new(),
             fire_events: Vec::new(),
             fire_camera: Vec::new(),
@@ -159,6 +175,11 @@ impl GameplaySystems {
     /// and ring.
     pub fn take_fire_posts(&mut self) -> (Vec<[u32; 4]>, Vec<[u32; 9]>) {
         (std::mem::take(&mut self.fire_events), std::mem::take(&mut self.fire_camera))
+    }
+
+    /// The projectile pass's state: the rounds in flight (`0x017BED48`), the round pool and its counters.
+    pub fn flight(&self) -> &crate::combat::projectile::FlightState {
+        &self.weapons.flight
     }
 
     /// Run `f` with the engine's fire host ([`crate::round_host::EngineFireHost`]) over `world`'s rows as they stand
@@ -200,6 +221,7 @@ impl GameplaySystems {
         };
         weapons.sort_by_key(|&(_, k)| k);
         let (actors, infinite, linked) = crate::round_host::fire_snapshots(world, &self.guids.borrow());
+        let weapon_owners = weapon_owner_rows(world, &self.guids.borrow());
         let rng = match (&self.fire_rng, weapons.is_empty()) {
             (Some(r), _) => Some(Rc::clone(r)),
             (None, true) => None,
@@ -238,10 +260,37 @@ impl GameplaySystems {
             deleting: false,
             stream: self.stream.as_deref(),
             players: Some(player),
-            reported: &mut self.round_reported,
+            reported: &self.round_reported,
+            requests: &mut self.round_requests,
+            fakes: &mut self.fake_rows,
+            weapons: &weapon_owners,
         };
         let rounds = crate::combat::RoundPass { frame, water, host: &mut rounds_host };
         let ticked = self.weapons.tick(world, dt, &mut self.bus, Some(phys), rounds, fire)?;
+        // The round spawns the tick asked for: their spawn workers run now, the ECS world lent to the streaming world, and
+        // then each round's rows are built (the timing departure of inventory row 26: the key was answered in the tick).
+        let requests = std::mem::take(&mut self.round_requests);
+        if !requests.is_empty() {
+            let stream = self.stream.as_ref().ok_or_else(|| "the round spawn asked for rounds with no streaming world attached (attach_stream)".to_string())?;
+            stream.try_borrow_mut().map_err(|_| "the round spawn's workers: the streaming world is borrowed".to_string())?.execute_round_spawns(world, &requests)?;
+        }
+        let mut finish_host = crate::round_host::EngineRoundHost {
+            guids: &self.guids,
+            queue: &mut queue,
+            templates: self.templates.as_ref(),
+            deleting: false,
+            stream: self.stream.as_deref(),
+            players: Some(player),
+            reported: &self.round_reported,
+            requests: &mut self.round_requests,
+            fakes: &mut self.fake_rows,
+            weapons: &weapon_owners,
+        };
+        let finish = crate::combat::RoundPass { frame, water, host: &mut finish_host };
+        self.weapons.finish_rounds(world, finish)?;
+        if !self.round_requests.is_empty() {
+            return Err("the round rows' finish asked for a round: no spawn runs in it".to_string());
+        }
         for t in ticked {
             if self.fire_ticked.insert(t.weapon) {
                 let stance = t.stance.map_or("no RTHuman".to_string(), |s| s.to_string());
@@ -469,6 +518,7 @@ impl GameplaySystems {
     /// of [`Self::tick`] are the port's, their exe positions relative to `0x004C9B7D` unread.
     pub fn consume_deletes(&mut self, world: &mut World, player: &mercs2_player::PlayerWorld) -> Result<(), String> {
         let mut queue = self.delete_queue.try_borrow_mut().map_err(|_| "the delete queue 0x016E9778 is borrowed at its consumer".to_string())?;
+        let weapon_owners = weapon_owner_rows(world, &self.guids.borrow());
         let mut host = crate::round_host::EngineRoundHost {
             guids: &self.guids,
             queue: &mut queue,
@@ -476,7 +526,10 @@ impl GameplaySystems {
             deleting: false,
             stream: self.stream.as_deref(),
             players: Some(player),
-            reported: &mut self.round_reported,
+            reported: &self.round_reported,
+            requests: &mut self.round_requests,
+            fakes: &mut self.fake_rows,
+            weapons: &weapon_owners,
         };
         let flight = &mut self.weapons.flight;
         crate::combat::round_spawn::consume(world, &mut flight.table, &mut flight.spawn, &mut host)
