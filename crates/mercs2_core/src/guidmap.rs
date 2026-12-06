@@ -314,6 +314,28 @@ impl GuidMap {
         Ok(())
     }
 
+    /// `FUN_006656D0(eax = id, key)` (cdecl, one argument): a negative id returns at once (`0x6656E0`). Otherwise the
+    /// row [`Self::signature`] answers (`FUN_006496B0` on `0xDF6D08`, `0x6656EF`) is read; none returns (`0x6656F6`),
+    /// and so does a row whose id bit is clear (`0x665756`). A set bit: a copy of the row with the bit cleared becomes
+    /// `key`'s own row (`FUN_00649180(&0xDF6D08, key, 0, 0, &copy)`, `0x6657C4`), so a bit `key` takes from its
+    /// template's row leaves the template's row alone and gives `key` a row of its own. An id of 256 or more reads the
+    /// qword `id >> 6` past the 32-byte row (`0x665749`) and, when it tests set, clears it past the 32-byte copy on the
+    /// stack (`0x6657AD`): a hard error naming it, as [`Self::signature_add`]'s.
+    pub fn signature_remove(&mut self, key: u32, id: i16) -> Result<(), String> {
+        let Ok(bit) = u16::try_from(id) else { return Ok(()) };
+        let Some(mut s) = self.signature(key) else { return Ok(()) };
+        if bit >= 256 {
+            return Err(format!("0x00665749: FUN_006656D0(0x{key:08X}, {id}) reads a qword past the 32-byte Flags row"));
+        }
+        let (w, m) = (usize::from(bit >> 5), 1u32 << (bit & 31));
+        if s[w] & m == 0 {
+            return Ok(());
+        }
+        s[w] &= !m;
+        self.signatures.insert(key, s);
+        Ok(())
+    }
+
     /// A layer request ([`docs/reverse_engineer/layer_load_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/layer_load_code_map.md) §2–3). Returns false when it is
     /// refused (retail pushes nil and tracks nothing).
     /// - Load adds a reference, marks the record dynamic or static, and queues the load.
@@ -1055,6 +1077,34 @@ mod tests {
         assert!(gm.signature_add(0x4004_9387, 256).unwrap_err().contains("0x00665615"));
         gm.remove(0x4004_9387);
         assert_eq!(gm.signature(0x4004_9387), None);
+    }
+
+    /// `FUN_006656D0` (bytes `0x6656D0..0x6657CF`): a bit a key takes from its template's row gives the key a row of its
+    /// own without it, the template's row untouched; a clear bit makes no row; a key with no row, or one whose
+    /// SceneObject row is gone (the fallback reads the template through it), is nothing; a negative id is nothing; an id
+    /// past the row is an error. Negative control: clearing the bit in the template's row (no own row made) would
+    /// change the template's answer, which the test pins unchanged.
+    #[test]
+    fn signature_remove_copies_the_answered_row_and_clears_the_bit() {
+        let mut gm = GuidMap::new();
+        gm.set_signature(0x8000_A3E8, &[3, 146, 249]);
+        gm.set_scene(0x4004_9387, SceneRow { template: 0x8000_A3E8, ..row(0) });
+        gm.signature_remove(0x4004_9387, 7).unwrap();
+        assert!(!gm.signatures.contains_key(&0x4004_9387), "a clear bit makes no row");
+        gm.signature_remove(0x4004_9387, 249).unwrap();
+        assert_eq!(gm.signature_bits(0x4004_9387), vec![3, 146], "the key's own row without 249");
+        assert_eq!(gm.signature_bits(0x8000_A3E8), vec![3, 146, 249], "the template's row is untouched");
+        gm.signature_remove(0x4004_9387, -1).unwrap();
+        assert_eq!(gm.signature_bits(0x4004_9387), vec![3, 146]);
+        gm.signature_remove(0x4004_9387, 146).unwrap();
+        assert_eq!(gm.signature_bits(0x4004_9387), vec![3], "an own row loses the bit in place");
+        assert!(gm.signature_remove(0x4004_9387, 256).unwrap_err().contains("0x00665749"));
+        gm.signature_remove(0x4000_0001, 3).unwrap();
+        assert_eq!(gm.signature(0x4000_0001), None, "no row: nothing");
+        gm.set_scene(0x4004_9388, SceneRow { template: 0x8000_A3E8, ..row(0) });
+        gm.remove(0x4004_9388);
+        gm.signature_remove(0x4004_9388, 249).unwrap();
+        assert_eq!(gm.signature(0x4004_9388), None, "a removed key's fallback finds no template: nothing");
     }
 
     /// Handles name one instance or node each, never 0, and a removed key drops its record's.
