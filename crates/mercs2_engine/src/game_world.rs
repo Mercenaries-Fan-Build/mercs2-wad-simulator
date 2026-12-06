@@ -3788,7 +3788,9 @@ impl StreamingWorld {
     ///   RuntimeEquipmentLink and RuntimeConstraintLink erases between them (`0x675D45`, `0x675D5A`) find no rows in
     ///   the port.
     ///
-    /// So a destroyed vehicle leaves no link row naming it or its entrances.
+    /// So a destroyed vehicle leaves no RuntimePhysicalLink or RuntimeEntranceLink row naming it or its entrances. Until
+    /// the SeatLink / RiderLink walk is ported, its SeatLink rows, its seats and their RiderLink rows and riders stay
+    /// (and [`Self::link_root`] of such a seat answers the destroyed vehicle's key through its SeatLink row).
     fn destroy_entity(&mut self, key: u32, erase_as_attached: bool) -> Result<(), String> {
         let mut doomed = Vec::new();
         if let Some(links) = self.links.clone() {
