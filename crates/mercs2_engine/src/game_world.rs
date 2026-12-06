@@ -1778,13 +1778,13 @@ pub const LISTENER_HUMAN_ANIMATION_SYSTEM: u8 = 42;
 /// See [`LISTENER_HIBERNATION_CONTROL`].
 pub const LISTENER_EQUIPMENT_LINK: u8 = 81;
 
-/// The listeners in a signature whose classes are `classes` (worldentity component class names), in the complete's
-/// order: each row of [`ACTIVATION_LISTENERS`] whose name is `pandemic_hash_m2` of one of the classes. INFERRED: a
-/// template's signature bit is set where it carries a record of the listener's class (the Flags record `0xDF6D08` is
-/// not a worldentity class; the EquipmentLink row's precedent, [`crate::worldutil::TemplateRecords::equipment_links`]).
-pub fn listeners_of_classes<'a>(classes: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
-    let names: std::collections::BTreeSet<u32> = classes.into_iter().map(mercs2_formats::hash::pandemic_hash_m2).collect();
-    (0..ACTIVATION_LISTENERS.len()).filter(|&i| names.contains(&ACTIVATION_LISTENERS[i].name)).map(|i| i as u8).collect()
+/// The listeners the complete runs for an entity whose `Flags` record (`0xDF6D08`) has the bits `bits` set, in the
+/// complete's order: each row of [`ACTIVATION_LISTENERS`] whose signature bit (`rec+8`) is among them (the walk
+/// `0x4F8136..0x4F813D`). A bit is a container's id (its `+4`, set by `FUN_00665590` when the container adds a record of
+/// the key); a template's record is its worldentity `flgs` record (PROVEN against every capture, `mercs2_probe`
+/// `every_humans_signature_is_its_templates_flgs_record`).
+pub fn listeners_of_signature(bits: &[u16]) -> Vec<u8> {
+    (0..ACTIVATION_LISTENERS.len()).filter(|&i| bits.iter().any(|&b| u32::from(b) == ACTIVATION_LISTENERS[i].bit)).map(|i| i as u8).collect()
 }
 
 /// A placed entity's activation side ([`mercs2_core::activation::ActivationHost`]) over the streaming
