@@ -5242,12 +5242,32 @@ impl CarHavok {
     }
 }
 
-/// What the cars' step reads from outside the physics, which the frame supplies (the runtime does not yet:
-/// the cars' switch-on wires it). A car's step that needs one the frame has not given is an error naming it.
+/// A car entity's build, waiting for [`HavokGame::sync_cars`] to put it in the world: what the car owner's build
+/// slot `0x436CC0` made ([`car`], with the bodies' crash properties written, [`built_crash_properties`]) and the
+/// `_CarPhysicsV2` record it was built from.
+pub struct CarBuilt {
+    pub build: CarBuild,
+    pub template: mercs2_formats::car_physics::CarPhysics,
+}
+
+/// A car entity in the world ([`HavokGame::sync_cars`]): its owner's guid, and link 0's body's place in the
+/// entity's frame when it went in (translation, rotation), by which the entity follows the body.
+#[derive(Clone, Copy, Debug)]
+struct CarEntity {
+    guid: u32,
+    offset: Vec3,
+    turn: Quat,
+}
+
+/// What the cars' step reads from outside the physics, which the frame supplies (`GameRuntime::car_frame`
+/// and `GameRuntime::tick`). A car's step that needs one the frame has not given is an error naming it.
 #[derive(Default)]
 pub struct CarFrameInputs {
-    /// `[0xDFBD84]`: the clock the player's drive reads (the session snapshot `0x6CECF0` publishes it each
-    /// tick; in a single-player game the time at `[0x1175D34] + 0x18`, INFERRED from the decomp).
+    /// `[0xDFBD84]`: the clock the player's drive reads (`0x44A970`'s sine-table term), which the session snapshot
+    /// `0x6CECF0` publishes each tick. A single-player game's session is mode 2 (`[session + 0xC]`, all five
+    /// captures), so the clock is `[session + 0x20] / [0x1751874]` (60.0; `0x6CEE42`–`0x6CEE47`), published before
+    /// the session's `+0x20` advances by `f32(dt · 60)` (PROVEN bit for bit on all five captures,
+    /// `handoff/parity/ws-vehicles27/clock3.txt`).
     pub clock: Option<f32>,
     /// The player table `[0x11761B0] + 0x200`: each entry's `+0x20`, `None` for a null entry (the owner
     /// update's player test, [`CarBuild::owner_update`]).
@@ -5390,6 +5410,8 @@ pub struct HavokGame {
     pub car_inputs: CarFrameInputs,
     /// What the cars' contact listeners share: the partners' owners and the pit queue `0x12359B0`.
     car_contacts: std::sync::Arc<std::sync::Mutex<CarContactShared>>,
+    /// The car entities [`Self::sync_cars`] put in the world.
+    car_entities: HashMap<Entity, CarEntity>,
 }
 
 impl HavokGame {
@@ -5836,6 +5858,16 @@ impl HavokGame {
     /// A guid already in the world, a body without a shape (no collidable), or a buoyancy list that is not one
     /// action per body is an error.
     pub fn insert_car(&mut self, world: &mut HavokWorld, build: CarBuild, template: mercs2_formats::car_physics::CarPhysics) -> Result<(), String> {
+        let guid = build.owner.guid;
+        self.put_car(world, build, template)?;
+        for e in self.cars[&guid].bodies.clone() {
+            self.physics_on(world, e);
+        }
+        Ok(())
+    }
+
+    /// Step 1 of [`Self::insert_car`]: the links, the actions and the car, with the owner's physics off.
+    fn put_car(&mut self, world: &mut HavokWorld, build: CarBuild, template: mercs2_formats::car_physics::CarPhysics) -> Result<(), String> {
         let CarBuild { bodies, groups, buoyancy, owner, wake_on_add, actor, ai_record, .. } = build;
         let guid = owner.guid;
         if self.cars.contains_key(&guid) {
@@ -5869,12 +5901,71 @@ impl HavokGame {
             handles.push(e);
         }
         let contacts = contacts.unwrap_or_else(|| CarContacts::new(CarContactListener { owner_flag_40: false, pit_attack: 0.0, points: 0 }, self.car_contacts.clone()));
-        let car = CarHavok { template, bodies: handles.clone(), actor, owner: CarRayOwner::new(guid, groups[0]), ai_record, contacts };
+        let car = CarHavok { template, bodies: handles, actor, owner: CarRayOwner::new(guid, groups[0]), ai_record, contacts };
         self.cars.insert(guid, car);
-        for e in handles {
-            self.physics_on(world, e);
+        Ok(())
+    }
+
+    /// The cars of `ecs` against the world, as [`Self::sync_boats`] does the boats:
+    ///
+    /// 1. A car entity built since the last call (it carries its [`CarBuilt`]) becomes the car owner's links in the
+    ///    world ([`Self::insert_car`]'s first step, physics off), and the entity follows link 0's body from then on
+    ///    ([`Self::car_transforms`]); an entity without a `Transform` is an error naming it.
+    /// 2. In the order of the owners' guids: a car whose entity is not
+    ///    [`Dormant`](mercs2_vehicle::components::Dormant) has its owner's physics on for each link, a dormant one
+    ///    off (a placed vehicle stands dormant until a rider is seated: `game_world.rs` `wake_vehicle`); a car whose
+    ///    entity is gone, or no longer carries its [`Vehicle`](mercs2_vehicle::components::Vehicle), is torn down
+    ///    ([`Self::remove_car`], `0x42F340`).
+    pub fn sync_cars(&mut self, ecs: &mut World, world: &mut HavokWorld) -> Result<(), String> {
+        let built: Vec<Entity> = ecs.query::<(Entity, &CarBuilt)>().iter().map(|(e, _)| e).collect();
+        for e in built {
+            let at = ecs.get::<&mercs2_core::Transform>(e).map(|t| (t.translation, t.rotation)).map_err(|_| format!("car entity {e:?} carries no Transform: where its body stands in its frame is not known"))?;
+            let CarBuilt { build, template } = ecs.remove_one::<CarBuilt>(e).expect("the query found the entity's build");
+            let guid = build.owner.guid;
+            self.put_car(world, build, template)?;
+            let (p, q) = world.motion(self.cars[&guid].bodies[0]).transform();
+            let inverse = at.1.inverse();
+            self.car_entities.insert(e, CarEntity { guid, offset: inverse * (p - at.0), turn: inverse * q });
+        }
+        let present: HashMap<Entity, bool> =
+            ecs.query::<(Entity, &mercs2_vehicle::components::Vehicle, Option<&mercs2_vehicle::components::Dormant>)>().iter().map(|(e, _, dormant)| (e, dormant.is_none())).collect();
+        let mut known: Vec<(Entity, CarEntity)> = self.car_entities.iter().map(|(&e, &c)| (e, c)).collect();
+        known.sort_by_key(|k| k.1.guid);
+        for (e, c) in known {
+            match present.get(&e) {
+                Some(&on) => {
+                    for b in self.cars[&c.guid].bodies.clone() {
+                        if on {
+                            self.physics_on(world, b);
+                        } else {
+                            self.physics_off(world, b);
+                        }
+                    }
+                }
+                None => {
+                    self.car_entities.remove(&e);
+                    self.remove_car(world, c.guid)?;
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Each car entity that is not [`Dormant`](mercs2_vehicle::components::Dormant) and whose link 0's body is in
+    /// the world placed where that body puts it (the body's place in the entity's frame is the one it went in with,
+    /// [`Self::sync_cars`]).
+    pub fn car_transforms(&self, ecs: &mut World, world: &HavokWorld) {
+        for (&e, c) in &self.car_entities {
+            let body = self.cars[&c.guid].bodies[0];
+            if !world.entities.bodies[body].in_world() || ecs.get::<&mercs2_vehicle::components::Dormant>(e).is_ok() {
+                continue;
+            }
+            let Ok(mut t) = ecs.get::<&mut mercs2_core::Transform>(e) else { continue };
+            let (p, q) = world.motion(body).transform();
+            let rotation = q * c.turn.inverse();
+            t.translation = p - rotation * c.offset;
+            t.rotation = rotation;
+        }
     }
 
     /// The car owner `guid`'s teardown `0x42F340`: each link's teardown in link order (the owner's physics
@@ -5883,6 +5974,7 @@ impl HavokGame {
     /// (`0x42F407`, with its last link). A car that is not in the world is an error.
     pub fn remove_car(&mut self, world: &mut HavokWorld, guid: u32) -> Result<(), String> {
         let mut car = self.cars.remove(&guid).ok_or_else(|| format!("car 0x{guid:08X} is taken out of the Havok world without being in it"))?;
+        self.car_entities.retain(|_, c| c.guid != guid);
         for e in car.bodies {
             self.physics_off(world, e);
             if let Some(link) = self.links.remove_body(e) {
@@ -6162,7 +6254,7 @@ pub fn substeps(t: f32) -> u32 {
 
 /// The frame's physics, of the game's frame time `dt`, on the water of `around`:
 ///
-/// 1. the boats against the world ([`HavokGame::sync_boats`]);
+/// 1. the boats against the world ([`HavokGame::sync_boats`]), then the cars ([`HavokGame::sync_cars`]);
 /// 2. the wake the boat's command handler asks for (`mercs2_vehicle::boat_wake_system`: the handler
 ///    runs in the game layer's pump, before this step);
 /// 3. each boat's body placed where its entity is (`mercs2_vehicle::boat_place_system`);
@@ -6177,12 +6269,14 @@ pub fn substeps(t: f32) -> u32 {
 ///    [`HavokGame::buoyancy_events`]), a gravity scaler, a car actor (applyAction `0x44DB60`,
 ///    [`CarActor::apply_action`]) or a boat's, and any other is an error;
 /// 6. the owner updates after the substeps (`0x4039A0` → `0x403BF0`, [`HavokGame::owner_updates`]);
-/// 7. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`).
+/// 7. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`), and each car entity's
+///    ([`HavokGame::car_transforms`]).
 ///
 /// A unit's entity is placed by its owner from [`HavokGame::unit_transforms`].
 pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32) -> Result<(), String> {
     game.pump_pits(world)?;
     game.sync_boats(ecs, world)?;
+    game.sync_cars(ecs, world)?;
     mercs2_vehicle::boat_wake_system(ecs, world);
     mercs2_vehicle::boat_place_system(ecs, world);
     game.flush(world);
@@ -6194,6 +6288,7 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
     game.owner_updates(world, dt)?;
     game.pump_pits(world)?;
     mercs2_vehicle::boat_transform_system(ecs, world);
+    game.car_transforms(ecs, world);
     Ok(())
 }
 
@@ -13561,6 +13656,156 @@ mod retail {
         r.game.remove_car(&mut r.world, GUID).unwrap_or_else(|e| panic!("{e}"));
         assert!(!r.game.links.walker().contains(&body) && !r.game.links.owners().contains(&GUID), "the teardown takes the car off both lists");
         assert!(r.world.world_phantoms().is_empty(), "the teardown's phantom off");
+    }
+
+    /// A runtime ([`crate::runtime::GameRuntime`]) with the terrain cell of the dry flat spot
+    /// `a_car_driven_by_commands_moves_through_the_havok_step` drives on, the level's water, the mid-mission
+    /// player's car (`0x40049FBC`, template `0x800063D8`) as the streamer spawns a car (the default vehicle set,
+    /// its build as a [`CarBuilt`] built by [`car`] with its crash properties) 1 m over the spot, and the hero
+    /// `0x40005398` the roster's one player's character. Its world, the car's entity and link 0's body once the
+    /// step put the car in.
+    fn driven_car_runtime() -> (crate::runtime::GameRuntime, World, mercs2_player::PlayerWorld, Entity, Vec3) {
+        const GUID: u32 = 0x4004_9FBC;
+        const TEMPLATE: u32 = 0x8000_63D8;
+        const HERO: u32 = 0x4000_5398;
+        let mut w = open_vz_wad();
+        let water = level_water();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let start = captured_at().0;
+        let mut placed = tiles();
+        placed.sort_by(|a, b| Vec3::from(a.pos).distance(start).total_cmp(&Vec3::from(b.pos).distance(start)));
+        let (tile, model, spot) = placed
+            .into_iter()
+            .take(16)
+            .find_map(|t| {
+                let m = tile_model(&mut w, t.terrainmesh_hash);
+                dry_flat_spot(&m, &t, &water).map(|s| (t, m, s))
+            })
+            .expect("a dry flat spot among the 16 tiles nearest the opening boat");
+        let mut counter = 4;
+        let (bodies, _) = tile_bodies(&model, &tile, &mut counter);
+        let mut r = Rig::default();
+        r.terrain(1, bodies, (Vec3::from(tile.pos), Quat::from_array(tile.quat)));
+        let audio = Rc::new(RefCell::new(crate::audio::AudioEngine::default()));
+        let mut rt = crate::runtime::GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
+        rt.havok = std::mem::take(&mut r.world);
+        rt.havok_game = std::mem::take(&mut r.game);
+        rt.water = water;
+        let template = &templates.cars[&TEMPLATE];
+        let m = unit(&mut w, templates.models[&TEMPLATE]);
+        let physics = templates.physics.get(&TEMPLATE).copied().unwrap_or_default();
+        let at = spot + Vec3::new(0.0, 1.0, 0.0);
+        let mut build = car(template.records(), &m, GUID, &physics, entity_matrix(at.to_array(), [0.0, 0.0, 0.0, 1.0]), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}"));
+        built_crash_properties(&m.physics, &mut build.bodies, &[]).unwrap_or_else(|e| panic!("{e}"));
+        let mut ecs = World::new();
+        let e = crate::spawn::spawn_default_vehicle(&mut ecs, mercs2_vehicle::components::VehicleClass::Car, GUID, mercs2_core::Transform::from_translation(at));
+        ecs.insert_one(e, CarBuilt { build, template: template.physics }).expect("the car entity");
+        let mut player = mercs2_player::PlayerWorld::single_player(0x4000_0001);
+        player.roster.get_mut(0).expect("the one player").character = u64::from(HERO);
+        (rt, ecs, player, e, spot)
+    }
+
+    /// One runtime frame ([`crate::runtime::GameRuntime::tick`]) with no hibernation viewer and no physical link.
+    fn runtime_frame(rt: &mut crate::runtime::GameRuntime, ecs: &mut World, player: &mut mercs2_player::PlayerWorld) {
+        let links = mercs2_core::RuntimePhysicalLinks::new();
+        let frame = rt.frame([None; mercs2_core::hibernation::MAX_VIEWERS], &links);
+        rt.tick(ecs, player, &frame, STEP);
+    }
+
+    /// The car through the game's own frame ([`crate::runtime::GameRuntime::tick`]): the step puts the spawned car's
+    /// build in the world ([`HavokGame::sync_cars`]), the frame's inputs come from [`crate::runtime::GameRuntime::car_frame`]
+    /// (the hero `"d"` in the car, the camera following the car) and the roster, and the throttle and the brake go
+    /// through the car control ring ([`crate::gameplay::GameplaySystems::post_controls`], the pump, the runtime's
+    /// hand-over to the owner's slot `0x437300` after the step). The motion is printed every half second.
+    ///
+    /// Asserted: the clock is the published session clock (0, then `f32(f32(1/60 · 60) / 60)`); the owner update took
+    /// the player's arm (`+0x15C` clear: the hero drives and the table's entry 0 is the car); the throttle carries the
+    /// car more than 5 m along its third column and the car entity follows link 0's body; the stand-in drive left
+    /// the car alone (its `ChassisBody` still at rest). The owner's `+0x40` stays clear: the event pump's link-event
+    /// arm (`0x404930`, the posts `0x53A703` / `0x53C5A3` / `0x67520E` / `0x5410C0`) is not ported, so the car takes
+    /// the AI drive. Then, with `+0x40` set by the slot `0x433430` itself ([`HavokGame::link_event`], the event the
+    /// seat complete `0x53A703` would post), the throttle drives it until the forward cast `0x44CE10` (speed across
+    /// the up axis 10 m/s) reaches the unported shape-cast core: the frame stops with the error naming `0x414CD0`.
+    /// Controls: a frame without [`crate::runtime::GameRuntime::car_frame`] stops at the owner update's seats; with
+    /// the camera following nothing the owner update takes the AI's arm (`+0x15C` set).
+    #[test]
+    fn a_spawned_car_drives_through_the_runtime_frame() {
+        const GUID: u32 = 0x4004_9FBC;
+        const HERO: u32 = 0x4000_5398;
+        let (mut rt, mut ecs, mut player, e, spot) = driven_car_runtime();
+        let sit = |rt: &mut crate::runtime::GameRuntime| rt.car_frame(vec![(u64::from(HERO), u64::from(GUID), "d".to_string())], Some(u64::from(GUID)));
+        sit(&mut rt);
+        runtime_frame(&mut rt, &mut ecs, &mut player);
+        assert_eq!(rt.havok_game.car_inputs.clock, Some(0.0), "the first frame publishes the session clock at its start");
+        let body = rt.havok_game.car(GUID).expect("the step put the car in the world").bodies[0];
+        sit(&mut rt);
+        runtime_frame(&mut rt, &mut ecs, &mut player);
+        assert_eq!(rt.havok_game.car_inputs.clock, Some((STEP * 60.0) / 60.0), "the clock one frame on");
+        let place = |rt: &crate::runtime::GameRuntime| Vec3::from_slice(&rt.havok.motion(body).translation[..3]);
+        let entity_at = |ecs: &World| ecs.get::<&mercs2_core::Transform>(e).expect("the car entity").translation;
+        let run = |rt: &mut crate::runtime::GameRuntime, ecs: &mut World, player: &mut mercs2_player::PlayerWorld, frames: usize, label: &str, control: Option<(u32, f32)>| {
+            for k in 0..frames {
+                if let Some((id, payload)) = control {
+                    rt.gameplay.post_controls(mercs2_vehicle::components::VehicleClass::Car, &[mercs2_vehicle::CommandRecord::new(GUID, id, payload)]).unwrap_or_else(|e| panic!("{e}"));
+                }
+                sit(rt);
+                runtime_frame(rt, ecs, player);
+                if k % 30 == 29 {
+                    let a = rt.havok_game.car(GUID).expect("the car").actor.as_ref().expect("the actor");
+                    let v = rt.havok.motion(body).linear_velocity();
+                    println!(
+                        "[car-runtime] {label} {:>3}: at {:?} entity {:?} v {:?} |v| {:.2} km/h {:.2} gear {} +0x40 {:?}",
+                        k + 1,
+                        place(rt),
+                        entity_at(ecs),
+                        v,
+                        v.length(),
+                        a.speed_kmh,
+                        a.gearbox.gear,
+                        rt.havok_game.links.owner_flag_40(GUID)
+                    );
+                }
+            }
+        };
+        run(&mut rt, &mut ecs, &mut player, 118, "idle", None);
+        assert!(!rt.havok_game.car(GUID).expect("the car").ai_record, "the owner update's player arm: the hero drives and the camera follows the car");
+        let rest = place(&rt);
+        assert!(rest.y > spot.y - 0.5 && rest.y < spot.y + 1.5, "on the ground at {rest:?} over {}", spot.y);
+        let entity_rest = entity_at(&ecs);
+        let dir = Vec3::from_slice(&rt.havok.motion(body).rotation[2][..3]);
+        run(&mut rt, &mut ecs, &mut player, 180, "throttle", Some((CAR_COMMAND_THROTTLE, 1.0)));
+        let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
+        let moved = flat(place(&rt) - rest);
+        let along = moved.dot(flat(dir).normalize());
+        println!("[car-runtime] throttle: {along:.2} m along its third column; entity moved {:?}", entity_at(&ecs) - entity_rest);
+        assert!(along > 5.0, "{along} m along");
+        assert!(((entity_at(&ecs) - entity_rest) - (place(&rt) - rest)).length() < 1e-3, "the entity follows link 0's body");
+        assert_eq!(ecs.get::<&mercs2_vehicle::components::ChassisBody>(e).expect("the default set").linvel, Vec3::ZERO, "the stand-in drive left the car alone");
+        assert_eq!(rt.havok_game.links.owner_flag_40(GUID), Some(false), "no link event: the AI drive");
+        // The event the seat complete `0x53A703` posts for the hero, handed to the slot directly (the pump is not ported).
+        rt.havok_game.link_event(GUID, 3, HERO, 0).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(rt.havok_game.links.owner_flag_40(GUID), Some(true), "the hero in the driver seat");
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut rt, &mut ecs, &mut player, 1200, "player", Some((CAR_COMMAND_THROTTLE, 1.0)))));
+        let msg = stopped.expect_err("the forward cast stops the frame at 10 m/s").downcast::<String>().map(|s| *s).unwrap_or_default();
+        println!("[car-runtime] stopped: {msg}");
+        assert!(msg.contains("0x414CD0"), "{msg}");
+        // Control: no seats or player table for the frame.
+        let (mut rt, mut ecs, mut player, _, _) = driven_car_runtime();
+        let missing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for _ in 0..2 {
+                runtime_frame(&mut rt, &mut ecs, &mut player);
+            }
+        }));
+        let msg = missing.expect_err("a car's owner update without the frame's seats").downcast::<String>().map(|s| *s).unwrap_or_default();
+        assert!(msg.contains("0x5362E0") && msg.contains("has not supplied"), "{msg}");
+        // Control: the hero drives but the camera follows nothing, so the table holds no player and the owner
+        // update takes the AI's arm.
+        let (mut rt, mut ecs, mut player, _, _) = driven_car_runtime();
+        for _ in 0..30 {
+            rt.car_frame(vec![(u64::from(HERO), u64::from(GUID), "d".to_string())], None);
+            runtime_frame(&mut rt, &mut ecs, &mut player);
+        }
+        assert!(rt.havok_game.car(GUID).expect("the car").ai_record, "no player in the table: the AI's arm");
     }
 
     // ---- N11: the ground query and the shape ray cast through the port's own terrain cells ----------
