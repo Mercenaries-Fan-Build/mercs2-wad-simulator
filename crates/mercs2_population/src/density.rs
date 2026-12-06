@@ -206,14 +206,9 @@ pub fn density_update(
     if inp.focus > MAX_PLAYERS as i32 {
         return Err(format!("0x50969C: {} players index past the three-wide timers at 0x198D940", inp.focus));
     }
-    let mut vehicles = inp.desired_vehicles[0];
-    let mut people = inp.desired_people[0];
-    for i in 1..inp.players.max(1) as usize {
-        vehicles = vehicles.max(inp.desired_vehicles[i]);
-        people = people.max(inp.desired_people[i]);
-    }
+    let (mut vehicles, mut people) = desired(inp);
     let mode0 = inp.mode[0];
-    st.sparse = is_special(mode0) || (vehicles < 10 && people < 5) || !above(10.0, inp.crowd);
+    st.sparse = sparse_flag(inp);
     if inp.people_off != 0 {
         people = 0;
     } else if !st.sparse && mode0 != 0 {
@@ -234,6 +229,24 @@ pub fn density_update(
         people_walk(inp, st, rng, placer, people.min(2), people_trickle)?;
     }
     Ok(())
+}
+
+/// The largest desired vehicles and people over `[0x1175D8C]` players (at least player 0's, `0x5051BE..0x5051EB`).
+fn desired(inp: &DensityInputs) -> (i32, i32) {
+    let mut vehicles = inp.desired_vehicles[0];
+    let mut people = inp.desired_people[0];
+    for i in 1..inp.players.max(1) as usize {
+        vehicles = vehicles.max(inp.desired_vehicles[i]);
+        people = people.max(inp.desired_people[i]);
+    }
+    (vehicles, people)
+}
+
+/// The flag `[0x1175D70]` `0x5051A0` writes first (`0x5051EF..0x50522A`) and the spawn then reads (its `0x501F20`
+/// bands): player 0's mode 7 or 8, or fewer than 10 desired vehicles and 5 people, or `!(10.0 > crowd)`.
+pub fn sparse_flag(inp: &DensityInputs) -> bool {
+    let (vehicles, people) = desired(inp);
+    is_special(inp.mode[0]) || (vehicles < 10 && people < 5) || !above(10.0, inp.crowd)
 }
 
 fn is_special(mode: i32) -> bool {
