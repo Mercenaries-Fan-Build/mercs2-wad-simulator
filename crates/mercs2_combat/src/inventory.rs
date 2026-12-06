@@ -261,12 +261,12 @@ pub enum WeaponListener {
 impl WeaponListener {
     /// The record the listener's complete inserts, its stack residue taken as 0 (catalog 68).
     pub fn record(self) -> RuntimeWeapon {
-        let base = RuntimeWeapon { owner: 0, player: 0, reserve: 0, flags: 0, clip: 0 };
+        let base = RuntimeWeapon::default();
         match self {
             WeaponListener::ProjectileBase { special_case_type, clip_size } => {
                 RuntimeWeapon { flags: ((special_case_type & 3) << 2) as u8, clip: clip_size, ..base }
             }
-            WeaponListener::Thrown => RuntimeWeapon { flags: 1, ..base },
+            WeaponListener::Thrown => RuntimeWeapon { flags: 1, parent: (-1.0f32).to_bits(), ..base },
             WeaponListener::Trigger => RuntimeWeapon { reserve: 1, flags: 2, ..base },
         }
     }
@@ -1388,7 +1388,7 @@ mod tests {
         assert_eq!(host.calls, want);
         let row = |e: Entity| *w.get::<&RuntimeWeapon>(e).unwrap();
         for (e, flags) in [(c, 0x12), (g, 0x02), (x, 0x12)] {
-            assert_eq!(row(e), RuntimeWeapon { owner: key(h), player: 0x77, reserve: 1, flags, clip: 0 }, "{e:?}");
+            assert_eq!(row(e), RuntimeWeapon { owner: key(h), player: 0x77, reserve: 1, flags, ..RuntimeWeapon::default() }, "{e:?}");
             assert!(w.get::<&RuntimeOwnerGuid>(e).is_err(), "no pending owner on {e:?}");
         }
     }
@@ -1422,10 +1422,10 @@ mod tests {
         };
         let host = TestHost { players: vec![(HERO, PLAYER)], parents: vec![(0x4000_5256, HERO), (0x4000_5257, 0x4000_5256)], ..TestHost::default() };
         let row = |w: &World, e: Entity| w.get::<&RuntimeWeapon>(e).ok().map(|r| *r);
-        let rw = |owner, player, reserve, flags, clip| Some(RuntimeWeapon { owner, player, reserve, flags, clip });
+        let rw = |owner, player, reserve, flags, clip| Some(RuntimeWeapon { owner, player, reserve, flags, clip, ..RuntimeWeapon::default() });
 
         // owner_row
-        w.insert_one(carbine, RuntimeWeapon { owner: 0, player: 0, reserve: 0x0F, flags: 0, clip: 0x1E }).unwrap();
+        w.insert_one(carbine, RuntimeWeapon { reserve: 0x0F, clip: 0x1E, ..RuntimeWeapon::default() }).unwrap();
         ok(set_owner(&mut w, &host, carbine, k(carbine), HERO));
         assert_eq!(row(&w, carbine), rw(HERO, PLAYER, 0x0F, 0, 0x1E));
         assert!(w.get::<&RuntimeOwnerGuid>(carbine).is_err());
@@ -1461,9 +1461,9 @@ mod tests {
         assert!(w.get::<&RuntimeOwnerGuid>(fresh).is_err());
 
         // thrown_complete over the Grenade's row, thrown_deactivate
-        w.insert_one(grenade, RuntimeWeapon { owner: HERO, player: PLAYER, reserve: 0, flags: 0xC1, clip: 0 }).unwrap();
+        w.insert_one(grenade, RuntimeWeapon { owner: HERO, player: PLAYER, flags: 0xC1, ..RuntimeWeapon::default() }).unwrap();
         ok(weapon_listener_complete(&mut w, &host, grenade, k(grenade), WeaponListener::Thrown));
-        assert_eq!(row(&w, grenade), rw(0, 0, 0, 1, 0));
+        assert_eq!(row(&w, grenade), rw(0, 0, 0, 1, 0).map(|r| RuntimeWeapon { parent: (-1.0f32).to_bits(), ..r }), "+0x28 the float -1.0 (0x00666F8B)");
         weapon_listener_deactivate(&mut w, grenade, WeaponListener::Thrown);
         assert!(row(&w, grenade).is_none() && w.get::<&RuntimeOwnerGuid>(grenade).is_err());
 
