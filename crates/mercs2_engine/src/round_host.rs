@@ -404,7 +404,7 @@ mod tests {
             let mut state = FlightState::default();
             state.table.insert(0x4000_0001, e);
             let links = mercs2_core::RuntimePhysicalLinks::new();
-            let frame = crate::combat::GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &links };
+            let frame = crate::combat::GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &links, actors: &crate::combat::NoPhysicsActorRows };
             let water = crate::water_sim::WaterWorld::new();
             let matrix = crate::combat::ModifierMatrix::new();
             let templates = WeaponTemplates::default();
