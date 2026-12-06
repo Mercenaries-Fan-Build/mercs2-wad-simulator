@@ -57,8 +57,8 @@ pub use components::{RtHuman, RT_HUMAN_FLAGS_3E_LIVE};
 /// state, the key ↔ ECS-entity link and the runtime key counter.
 pub mod guidmap;
 pub use guidmap::{
-    GuidMap, LayerOp, LayerRecord, ModelInstance, PoseRecord, RenderNode, RenderNodeClass, RuntimeSceneObject, SceneRow, Signature, TransformWrite, RUNTIME_KEY_BASE,
-    SIGNATURE_ON_INSERT,
+    GuidMap, LayerOp, LayerRecord, ModelInstance, PoseRecord, RenderNode, RenderNodeClass, RuntimeSceneObject, SceneBits, SceneRow, Signature, TransformWrite, RUNTIME_KEY_BASE,
+    SCENE_18_PRIORITY, SCENE_1A_DEAD, SCENE_1A_SPAWNED, SIGNATURE_ON_INSERT,
 };
 
 /// The `RuntimePhysicalLink` relation `0x00DF9110` (see `physical_link.rs`): owner → attached rows in the
