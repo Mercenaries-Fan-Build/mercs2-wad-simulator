@@ -160,7 +160,7 @@ impl Case {
         let n = &self.name;
         let out = self.pending_out.take().expect("an out row");
         let want = |i: usize| dec::<i32>(&out[i]);
-        // the out row's dp0..dp2 are [0xED55C8 + 4p] (vehicles), dv0..dv2 [0xED55B0 + 4p] (people)
+        // the out row's veh0..veh2 are [0xED55C8 + 4p] (vehicles), ppl0..ppl2 [0xED55B0 + 4p] (people)
         assert_eq!(self.vehicles, [want(5), want(6), want(7)], "{n} step {k}: desired vehicles");
         assert_eq!(self.people, [want(8), want(9), want(10)], "{n} step {k}: desired people");
         assert_eq!(self.pool.high_water, [want(11), want(12), want(13)], "{n} step {k}: high-water marks");
@@ -227,7 +227,7 @@ fn region_select_matches_the_exe() {
                 c.inp.look_ahead = anchors(&f[6..15]);
                 c.inp.eye = anchors(&f[15..24]);
                 c.high_water = [dec(&f[24]), dec(&f[25]), dec(&f[26])];
-                // dp0..dp2 = [0xED55C8 + 4p] (vehicles), dv0..dv2 = [0xED55B0 + 4p] (people)
+                // veh0..veh2 = [0xED55C8 + 4p] (vehicles), ppl0..ppl2 = [0xED55B0 + 4p] (people)
                 c.vehicles = [dec(&f[27]), dec(&f[28]), dec(&f[29])];
                 c.people = [dec(&f[30]), dec(&f[31]), dec(&f[32])];
             }
