@@ -6,10 +6,13 @@
 //! the route. The placer takes the entries whose range holds the key (`xmm4`), turns each into a road and a place along
 //! it ([`route_candidates`]), keeps those heading the way the flags ask, looks the road up ([`RoadLookup`], the
 //! seam for `0x4DF720`, ported in [`crate::roads`]), and asks the spawn `0x50AEC0` ([`AmbientSpawner`], the seam) for a
-//! person on each sidewalk lane or a group of vehicles on the first road lane. The spawn `0x50AEC0` (it builds the
-//! entity) and the lists' fill (under `FUN_00503020`) are not ported.
+//! vehicle on each lane of type 0 or a group of one or two people on the first lane of type 1. Which is which is read
+//! from the mid-mission capture (test `kind_lists_capture`): the eleven ambient vehicles of kind list 1 sit on lanes of
+//! type 0 and the five humans of kind list 0 on lanes of type 1; the vehicle calls are the
+//! ones `density_update` makes for `[0xED55C8]`, the demand it nets against the vehicle count `[0x17610C4]`. The spawn
+//! `0x50AEC0` (it builds the entity) and the lists' fill (under `FUN_00503020`) are not ported.
 //!
-//! State: the vehicle cursor `[0x198D90C]` ([`RoutePlacer::cursor`]; only `0x5090D3` / `0x5090EE` address it, scan of
+//! State: the group cursor `[0x198D90C]` ([`RoutePlacer::cursor`]; only `0x5090D3` / `0x5090EE` address it, scan of
 //! every section of the unpacked exe) and the game LCG `[0xDFCBAC]`; gate P7 checks that a call writes nothing else.
 
 use mercs2_core::random::Lcg;
@@ -23,17 +26,17 @@ pub const ROUTE_CAP: usize = 0x80;
 
 /// `[0xB977F8]` = 1e-4: the shortest stretch of the route's first road `0x4DFF10` places on.
 const MIN_STRETCH: f32 = f32::from_bits(0x38D1_B717);
-/// `[0xD1E430]` = 45.0 and `[0xB9B714]` = 80.0: the float the people spawn passes, by the flags (`0x508E0E..0x508E32`).
+/// `[0xD1E430]` = 45.0 and `[0xB9B714]` = 80.0: the float the vehicle spawn passes, by the flags (`0x508E0E..0x508E32`).
 const NEAR: f32 = 45.0;
 const FAR: f32 = 80.0;
 /// `[0xB977CC]` = 15.0: the request word `+0x38` (`0x508E9C`).
 const REQUEST_15: f32 = 15.0;
 /// `[0xB92874]` = 2.0: the gate float's factor against the path length (`0x508F79`).
 const GATE_FACTOR: f32 = 2.0;
-/// `[0xBBB99C]` = 0.5: half a lane's width (`0x4DF3D5`) and the people spread (`0x50902E`).
+/// `[0xBBB99C]` = 0.5: half a lane's width (`0x4DF3D5`) and the vehicle spread (`0x50902E`).
 const HALF: f32 = 0.5;
-/// `[0xBEAD10]` = 35.0: the float the vehicle spawn passes (`0x509180`).
-const VEHICLE_FLOAT: f32 = 35.0;
+/// `[0xBEAD10]` = 35.0: the float the people spawn passes (`0x509180`).
+const PEOPLE_FLOAT: f32 = 35.0;
 
 /// One entry of a route list (16 bytes at `+0x10 + 0x10 i`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,13 +248,14 @@ pub fn lane_select(lanes: &[u32; 16], lo: &[f32; 4], hi: &[f32; 4], x: f32, nega
     LaneSelect { hit: None, outside }
 }
 
-/// `FUN_00500090` (`eax` = the first lane to try): the first lane from there whose type is 0, or -1.
-pub fn sidewalk_lane(lanes: &[u32; 16], from: i32) -> i32 {
+/// `FUN_00500090` (`eax` = the first lane to try): the first lane from there whose type is 0 (the lanes the capture's
+/// ambient vehicles sit on), or -1.
+pub fn vehicle_lane(lanes: &[u32; 16], from: i32) -> i32 {
     (from.max(0)..4).find(|&i| lanes[4 * i as usize] == 0).unwrap_or(-1)
 }
 
-/// `FUN_00500100`: the first lane whose type is 1, or -1.
-pub fn road_lane(lanes: &[u32; 16]) -> i32 {
+/// `FUN_00500100`: the first lane whose type is 1 (the lanes the capture's ambient humans sit on), or -1.
+pub fn people_lane(lanes: &[u32; 16]) -> i32 {
     (0..4).find(|&i| lanes[4 * i as usize] == 1).unwrap_or(-1)
 }
 
@@ -262,13 +266,13 @@ pub fn road_lane(lanes: &[u32; 16]) -> i32 {
 pub struct AmbientSpawn {
     /// Stack word 0: 5 (flag `0x10`), 3 (flag 8), 0 (flag 1), else 1.
     pub kind: u32,
-    /// Stack words 1..4: people `(0, 1, 45 or 80, 1)`, vehicles `(1, 0, 35, n)` (floats as bits).
+    /// Stack words 1..4: vehicles `(0, 1, 45 or 80, 1)`, people `(1, 0, 35, n)` (floats as bits).
     pub args: [u32; 4],
     /// `esp+0x54`: the place along the road, clamped into `[gate / length, 1 - gate / length]`.
     pub t: f32,
     /// `esp+0x58`: 0.
     pub w58: u32,
-    /// `esp+0x5C`: people `(0.5 - u) * 0.5`, vehicles `u` (`u` a unit draw).
+    /// `esp+0x5C`: vehicles `(0.5 - u) * 0.5`, people `u` (`u` a unit draw).
     pub spread: f32,
     /// `esp+0x60`: 15.0.
     pub w60: f32,
@@ -278,7 +282,7 @@ pub struct AmbientSpawn {
     pub road: u32,
     /// `esp+0x6C`: the lane, negated on the side below 0.
     pub lane: i32,
-    /// `esp+0x70..0x73`: 0, 1, the vehicle cursor's bit 0 (people 0), 0.
+    /// `esp+0x70..0x73`: 0, 1, the group cursor's bit 0 (vehicles 0), 0.
     pub bytes: [u8; 4],
     /// `esp+0x74`: the lookup's struct.
     pub road_view: RoadView,
@@ -288,7 +292,7 @@ pub struct AmbientSpawn {
     pub mask: [u8; 4],
     pub lo: [f32; 4],
     pub hi: [f32; 4],
-    /// `esp+0xC4`: the side (people: the candidate's, negated by flag 2; vehicles: from the cursor's bit 1).
+    /// `esp+0xC4`: the side (vehicles: the candidate's, negated by flag 2; people: from the cursor's bit 1).
     pub side: i32,
     /// `esp+0xC8`: the lane index.
     pub lane_index: i32,
@@ -299,7 +303,7 @@ pub trait AmbientSpawner {
     fn spawn(&mut self, s: &AmbientSpawn) -> Result<bool, String>;
 }
 
-/// The placer over the route lists, with its two seams and the vehicle cursor `[0x198D90C]`.
+/// The placer over the route lists, with its two seams and the group cursor `[0x198D90C]`.
 pub struct RoutePlacer<'a> {
     pub lists: &'a [RouteList; LIST_SLOTS],
     /// `[0x198D90C]`: 0 at load (zero fill past `.data`'s raw size), 4 in the mid-mission capture.
@@ -316,7 +320,7 @@ impl AmbientPlacer for RoutePlacer<'_> {
 }
 
 /// `FUN_00508D90`: place up to `req.count` along `list` and return how many were placed; 0 when the list is empty
-/// (`0x508DA6`), and 0 also when a vehicle candidate's road has no road lane (`0x509162` → `0x508DA6`), whatever was
+/// (`0x508DA6`), and 0 also when a people candidate's road has no lane of type 1 (`0x509162` → `0x508DA6`), whatever was
 /// placed before it in this call (retail defect #62).
 pub fn place(
     list: &RouteList,
@@ -392,7 +396,7 @@ pub fn place(
             lane_index: 0,
         };
         if req.individual {
-            let mut lane = sidewalk_lane(&view.lanes, 0);
+            let mut lane = vehicle_lane(&view.lanes, 0);
             while lane >= 0 {
                 s.lane_index = lane;
                 s.lane = if side < 0 { lane.wrapping_neg() } else { lane };
@@ -404,23 +408,23 @@ pub fn place(
                         return Ok(placed);
                     }
                 }
-                lane = sidewalk_lane(&view.lanes, lane + 1);
+                lane = vehicle_lane(&view.lanes, lane + 1);
             }
         } else {
             let cur = if *cursor >= 4 { 0 } else { *cursor };
             s.bytes[2] = u8::from(cur & 1 != 0);
-            let vside = if cur & 2 != 0 { 1 } else { -1 };
+            let gside = if cur & 2 != 0 { 1 } else { -1 };
             *cursor = cur.wrapping_add(1);
             s.spread = rng.next_unit();
-            s.side = vside;
-            let lane = road_lane(&view.lanes);
+            s.side = gside;
+            let lane = people_lane(&view.lanes);
             if lane < 0 {
                 return Ok(0);
             }
             s.lane_index = lane;
-            s.lane = if vside < 0 { -lane } else { lane };
+            s.lane = if gside < 0 { -lane } else { lane };
             let n = (rng.next_draw() % 2) as i32 + 1;
-            s.args = [1, 0, VEHICLE_FLOAT.to_bits(), n as u32];
+            s.args = [1, 0, PEOPLE_FLOAT.to_bits(), n as u32];
             if spawner.spawn(&s)? {
                 placed += n;
                 if placed >= req.count {
