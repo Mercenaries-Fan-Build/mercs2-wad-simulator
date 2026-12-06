@@ -59,6 +59,7 @@ use std::path::{Path, PathBuf};
 
 use mercs2_formats::save;
 
+mod ambient; // GAME ambient population frame: driver, density, placer, spawn, creator over the engine's seams
 mod bridge_host; // Serve the live-bridge REPL protocol from the reimpl engine
 mod hero; // GAME character identity: 3 heroes + wardrobe outfit lists (_tCharacterMap/_tOutfits)
 mod menu; // GAME shell menu: main menu + save browser (native ChangeShellState reimpl)
