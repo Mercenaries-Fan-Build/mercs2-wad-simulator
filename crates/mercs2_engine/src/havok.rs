@@ -2044,9 +2044,6 @@ const CRUSH_DAMAGE: u32 = 0x4974_2400;
 /// The shape cast record's `+0x24` (`0x414610`: the words 0xFFFF, 0xEEEE at `0x414634`–`0x41463B`), which the
 /// forward cast passes the owner's calls (`0x44D1FA`) and `+0xB4` copies to its message's `+0x10`.
 const CAST_RECORD_24: u32 = 0xEEEE_FFFF;
-/// The capacity of the damage queue `0x1194470` (`cmp eax, 0x400` at `0x40619A`).
-pub const DAMAGE_MESSAGE_CAPACITY: usize = 0x400;
-
 /// The 0x40-byte message the owner's `+0xB4` builds with `0x407B20` (`ret 0x24`; its nine words, last pushed
 /// first: the guid, the link's index, the record's `+0x24` and `+0x28`, 0, 1, 0, 0, `0x11766F0`; `cl` 0, `edi`
 /// `0x11766F0`) and posts through `0x406170` into the damage queue `0x1194470`, as far as `0x4070C0` copies it
@@ -2079,6 +2076,46 @@ pub struct DamageMessage {
 
 /// The vector `[0x11766F0]`..`[0x11766F8]` the owner's `+0xB4` hands `0x407B20` twice (0 in both captures).
 const ZERO_VECTOR_11766F0: [f32; 3] = [0.0; 3];
+
+impl DamageMessage {
+    /// The message's 64 bytes as `0x407B20` leaves them for the post: `+0x15` (catalog #89's byte), `+0x16`, `+0x17`
+    /// and bits 6..31 of `+0x3C` 0 here, which the queue's copy `0x4070C0` does not carry but for `+0x15`.
+    pub fn to_slot(&self) -> crate::damage_queue::Slot {
+        let mut s = [0u8; 64];
+        let mut put = |o: usize, w: u32| s[o..o + 4].copy_from_slice(&w.to_le_bytes());
+        put(0x00, self.guid);
+        put(0x04, self.word_04);
+        put(0x08, self.amount.to_bits());
+        put(0x0C, self.link_index);
+        put(0x10, self.record_24);
+        put(0x14, u32::from(self.record_28));
+        for (k, w) in self.words_18.iter().enumerate() {
+            put(0x18 + 4 * k, *w);
+        }
+        for (k, v) in self.vector_24.iter().chain(&self.vector_30).enumerate() {
+            put(0x24 + 4 * k, v.to_bits());
+        }
+        put(0x3C, u32::from(self.bits));
+        s
+    }
+
+    /// A queue slot read back as the message's fields (`+0x14`'s low byte, `+0x3C`'s bits 0..5).
+    pub fn from_slot(s: &crate::damage_queue::Slot) -> DamageMessage {
+        let w = |o: usize| u32::from_le_bytes([s[o], s[o + 1], s[o + 2], s[o + 3]]);
+        DamageMessage {
+            guid: w(0x00),
+            word_04: w(0x04),
+            amount: f32::from_bits(w(0x08)),
+            link_index: w(0x0C),
+            record_24: w(0x10),
+            record_28: s[0x14],
+            words_18: [w(0x18), w(0x1C), w(0x20)],
+            vector_24: [w(0x24), w(0x28), w(0x2C)].map(f32::from_bits),
+            vector_30: [w(0x30), w(0x34), w(0x38)].map(f32::from_bits),
+            bits: s[0x3C] & 0x3F,
+        }
+    }
+}
 
 /// The owner's vtable `+0xB4`, `0x433820(ecx = owner; the same words as +0xB0)` (`ret 0x1C`; all 15 owner vtables):
 /// nothing when `0x5857E0(0x17BC098, owner + 0x10)` answers a `PhysicsPropertyUncrushable` row (`0x43383C`) or
@@ -5647,11 +5684,9 @@ pub struct HavokGame {
     /// The owner message queue `0x1235E80` ([`OwnerMessage`]), in post order, waiting for the pump's arm
     /// `0x405538` ([`Self::pump_owner_messages`]).
     owner_messages: Vec<OwnerMessage>,
-    /// **STAND-IN** for the damage queue `0x1194470`'s readers: the [`DamageMessage`]s the owners' `+0xB4` posts,
-    /// held. Its five subscribers (mask `[0x119444C]` = `0x1F` in both captures; registered at `0x501103`,
-    /// `0x520270`, `0x5EAEC1`, …, read through the queue's readers around `0x59DFE6` / `0x5A0997`) are not ported,
-    /// so nothing takes a message out ([`Self::damage_messages`]).
-    damage_messages: Vec<DamageMessage>,
+    /// The damage queue `0x1194470` with retail's five subscribers ([`crate::damage_queue`]): the owners' `+0xB4`
+    /// post their [`DamageMessage`]s into it, and [`step`] drains it after its second pump.
+    pub damage_queue: crate::damage_queue::DamageQueueGame,
 }
 
 /// At most this many events wait in the queue `0x11CA560`: its poster `0x4239F0` drops an event posted to a full
@@ -6424,33 +6459,12 @@ impl HavokGame {
         }
     }
 
-    /// The post `0x406170` (SecuROM slot `[0x244FEA8]` → `0x4B6C01` in the mid-mission capture: `cmp byte
-    /// [0x11A4870], 0`, then `0x406177`): nothing while `[0x11A4870]` is set (0 in the capture), the message dropped
-    /// with the queue full ([`DAMAGE_MESSAGE_CAPACITY`], `0x40619F`), else copied in (`0x4070C0`) for the
-    /// subscribers of the mask `[0x119444C]`. **STAND-IN**: the message is held ([`Self::damage_messages`]) and
-    /// reported, since the readers are not ported; a full queue is an error, because retail's readers would have
-    /// drained it.
+    /// The post `0x406170` ([`crate::damage_queue::DamageQueue::post`]): nothing while the gate byte `[0x11A4870]`
+    /// is set, the message dropped with the queue full (`0x40619F`), else copied in for the subscribers of the mask
+    /// `[0x119444C]`.
     fn post_damage_message(&mut self, d: DamageMessage) -> Result<(), String> {
-        if self.damage_messages.len() >= DAMAGE_MESSAGE_CAPACITY {
-            return Err(format!(
-                "the damage queue 0x1194470 holds {DAMAGE_MESSAGE_CAPACITY} messages: its readers (the subscribers of [0x119444C]) are not ported, so the port's stand-in never empties it (owner 0x{:08X})",
-                d.guid
-            ));
-        }
-        eprintln!(
-            "[havok] STAND-IN: damage message {} for owner 0x{:08X} (link {}, amount {}) posted to the queue 0x1194470, whose readers are not ported",
-            self.damage_messages.len(),
-            d.guid,
-            d.link_index,
-            d.amount
-        );
-        self.damage_messages.push(d);
+        self.damage_queue.queue.post(&d.to_slot());
         Ok(())
-    }
-
-    /// The [`DamageMessage`]s the owners' `+0xB4` posted, in post order (the stand-in's queue).
-    pub fn damage_messages(&self) -> &[DamageMessage] {
-        &self.damage_messages
     }
 
     /// The owner messages waiting for the pump's arm, in post order.
@@ -6762,7 +6776,8 @@ pub fn substeps(t: f32) -> u32 {
 ///    [`HavokGame::buoyancy_events`]), a gravity scaler, a car actor (applyAction `0x44DB60`,
 ///    [`CarActor::apply_action`]) or a boat's, and any other is an error;
 /// 6. the owner updates after the substeps (`0x4039A0` → `0x403BF0`, [`HavokGame::owner_updates`]), then the
-///    pump's two arms again (`0x4C9C5B`);
+///    pump's two arms again (`0x4C9C5B`), then the damage queue's subscribers
+///    ([`crate::damage_queue::DamageQueueGame::drain_unported`]: their places in retail's frame are not read);
 /// 7. each boat entity's transform from its body (`mercs2_vehicle::boat_transform_system`), and each car entity's
 ///    ([`HavokGame::car_transforms`]).
 ///
@@ -6804,6 +6819,7 @@ pub fn step<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs:
     game.pump_pits(world)?;
     game.pump_link_events()?;
     game.pump_owner_messages(world)?;
+    game.damage_queue.drain_unported()?;
     mercs2_vehicle::boat_transform_system(ecs, world);
     game.car_transforms(ecs, world);
     Ok(())
@@ -8662,8 +8678,9 @@ mod tests {
             &[OwnerMessage { kind: 0, guid, serial: link.serial, key: PROPERTY_CRASH_ENERGY }, OwnerMessage { kind: 0, guid, serial: link.serial, key: PROPERTY_CRASH_MASS }],
             "+0xB0: 0x2003 then 0x2007"
         );
-        assert_eq!(r.game.damage_messages().len(), 1, "+0xB4: one damage message");
-        let d = r.game.damage_messages()[0];
+        assert_eq!(r.game.damage_queue.queue.count, 1, "+0xB4: one damage message");
+        assert_eq!(r.game.damage_queue.queue.pending, [1, 1, 1, 1, 1, 0, 0, 0], "for each of the five subscribers");
+        let d = DamageMessage::from_slot(&r.game.damage_queue.queue.slots[0]);
         assert_eq!((d.guid, d.link_index, d.amount, d.record_24, d.bits), (guid, 1, 1_000_000.0, 0xEEEE_FFFF, 1));
         r.game.pump_owner_messages(&mut r.world).unwrap_or_else(|e| panic!("{e}"));
         assert!(r.game.owner_messages().is_empty(), "the arm takes every message");
@@ -8699,9 +8716,11 @@ mod tests {
         assert_eq!(quiet(LinkOwner { uncrushable: Some(true), ..link.owner }), Ok(None), "an Uncrushable owner");
         assert_eq!(quiet(LinkOwner { flag_15: true, ..link.owner }), Ok(None), "an owner with +0x15 set");
         assert!(quiet(LinkOwner { uncrushable: None, ..link.owner }).expect_err("no Uncrushable answer").contains("0x433820"));
-        r.game.damage_messages = vec![d; DAMAGE_MESSAGE_CAPACITY];
-        let e = r.game.owner_strike(&link).expect_err("the stand-in's queue is full");
-        assert!(e.contains("0x1194470"), "{e}");
+        // A full damage queue drops the newest message (`0x40619F`), as retail.
+        r.game.damage_queue.queue.count = crate::damage_queue::CAPACITY as i32;
+        let pending = r.game.damage_queue.queue.pending;
+        r.game.owner_strike(&link).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((r.game.damage_queue.queue.count, r.game.damage_queue.queue.pending), (crate::damage_queue::CAPACITY as i32, pending), "dropped");
     }
 }
 
@@ -11512,8 +11531,8 @@ mod retail {
     /// [`owner_message_take_property`] when its serial is the link's: the owner messages, the damage message's
     /// words (`+0x14`'s low byte: its high byte is the cast record's uninitialised byte, the exe run's marker 0x5A,
     /// retail-defect catalog #89) and the object's entries after, bit for bit. Variants: `full80` (the owner queue
-    /// holds [`OWNER_MESSAGE_CAPACITY`]: the messages are dropped), `full400` (retail drops the damage message; the
-    /// port's stand-in errs, its DEPARTURE), `uncrush` (Uncrushable answers a row), `flag15` (owner `+0x15` set),
+    /// holds [`OWNER_MESSAGE_CAPACITY`]: the messages are dropped), `full400` (the damage queue holds
+    /// [`crate::damage_queue::CAPACITY`]: the damage message is dropped), `uncrush` (Uncrushable answers a row), `flag15` (owner `+0x15` set),
     /// `serial_miss` (each message's serial with bit 31 flipped, no link's). Controls (pinned): the Uncrushable
     /// answer ignored, `+0x15` ignored, the two keys posted in the other order.
     #[test]
@@ -11544,14 +11563,11 @@ mod retail {
                 game.owner_messages = vec![OwnerMessage { kind: 0, guid: 0, serial: 0, key: 0 }; OWNER_MESSAGE_CAPACITY];
             }
             if variant == "full400" {
-                game.damage_messages = vec![owner_damage_message(&CarStruckLink { owner: LinkOwner { uncrushable: Some(false), flag_15: false, ..owner }, ..link }).expect("a damage message").expect("posted"); DAMAGE_MESSAGE_CAPACITY];
+                game.damage_queue.queue.count = crate::damage_queue::CAPACITY as i32;
             }
-            let (held, damaged) = (game.owner_messages.len(), game.damage_messages.len());
-            let want_err = variant == "full400" && owner_damage_message(&link).expect("an answer").is_some();
-            match (game.owner_strike(&link), want_err) {
-                (Err(e), true) if e.contains("0x1194470") => {}
-                (Ok(()), false) => {}
-                (s, _) => differ.push(format!("0x{guid:08X} {variant}: the strike answered {s:?}")),
+            let (held, damaged) = (game.owner_messages.len(), game.damage_queue.queue.count);
+            if let Err(e) = game.owner_strike(&link) {
+                differ.push(format!("0x{guid:08X} {variant}: the strike answered {e}"));
             }
             let posts: Vec<OwnerMessage> = game.owner_messages[held..].to_vec();
             let got = posts.iter().map(|m| format!("{:08X}:{:08X}:{:08X}:{:08X}", m.kind, m.guid, m.serial, m.key)).collect::<Vec<_>>().join(";");
@@ -11559,7 +11575,7 @@ mod retail {
             if got != want_posts {
                 differ.push(format!("0x{guid:08X} {variant}: posts {got:?}, the exe's {want_posts:?}"));
             }
-            let damage = game.damage_messages[damaged..].first().map(damage_words);
+            let damage = (game.damage_queue.queue.count > damaged).then(|| damage_words(&DamageMessage::from_slot(&game.damage_queue.queue.slots[damaged as usize])));
             let want_damage = (r["damage"] != "-").then(|| r["damage"].split(',').map(hex).collect::<Vec<u32>>());
             match (&damage, &want_damage) {
                 (Some(g), Some(w)) => {
@@ -14508,9 +14524,12 @@ mod retail {
     /// `0x40005398` the roster's one player's character. Its world, the car's entity and link 0's body once the
     /// step put the car in.
     fn driven_car_runtime() -> (crate::runtime::GameRuntime, World, mercs2_player::PlayerWorld, Entity, Vec3) {
-        const GUID: u32 = 0x4004_9FBC;
+        driven_car_runtime_of(0x4004_9FBC, 0x4000_5398)
+    }
+
+    /// [`driven_car_runtime`] with the car's owner guid `guid` and the roster's character `hero`.
+    fn driven_car_runtime_of(guid: u32, hero: u32) -> (crate::runtime::GameRuntime, World, mercs2_player::PlayerWorld, Entity, Vec3) {
         const TEMPLATE: u32 = 0x8000_63D8;
-        const HERO: u32 = 0x4000_5398;
         let mut w = open_vz_wad();
         let water = level_water();
         let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
@@ -14538,13 +14557,13 @@ mod retail {
         let m = unit(&mut w, templates.models[&TEMPLATE]);
         let physics = templates.physics.get(&TEMPLATE).copied().unwrap_or_default();
         let at = spot + Vec3::new(0.0, 1.0, 0.0);
-        let mut build = car(template.records(), &m, GUID, &physics, entity_matrix(at.to_array(), [0.0, 0.0, 0.0, 1.0]), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}"));
+        let mut build = car(template.records(), &m, guid, &physics, entity_matrix(at.to_array(), [0.0, 0.0, 0.0, 1.0]), m.enable_bits(&m.intact), groups(None, &mut counter)).unwrap_or_else(|e| panic!("{e}"));
         built_crash_properties(&m.physics, &mut build.bodies, &[]).unwrap_or_else(|e| panic!("{e}"));
         let mut ecs = World::new();
-        let e = crate::spawn::spawn_default_vehicle(&mut ecs, mercs2_vehicle::components::VehicleClass::Car, GUID, mercs2_core::Transform::from_translation(at));
+        let e = crate::spawn::spawn_default_vehicle(&mut ecs, mercs2_vehicle::components::VehicleClass::Car, guid, mercs2_core::Transform::from_translation(at));
         ecs.insert_one(e, CarBuilt { build, template: template.physics }).expect("the car entity");
         let mut player = mercs2_player::PlayerWorld::single_player(0x4000_0001);
-        player.roster.get_mut(0).expect("the one player").character = u64::from(HERO);
+        player.roster.get_mut(0).expect("the one player").character = u64::from(hero);
         (rt, ecs, player, e, spot)
     }
 
@@ -14739,17 +14758,20 @@ mod retail {
         let mut strikes = Vec::new();
         for k in 0..30 {
             drive(&mut rt, &mut ecs, &mut player, 1, "ram");
-            strikes.push(rt.havok_game.damage_messages().len());
+            let q = &rt.havok_game.damage_queue;
+            strikes.push(q.taken[3]);
             assert!(rt.havok_game.owner_messages().is_empty(), "frame {k}: the step's pump took every owner message");
+            assert_eq!((q.queue.count, q.queue.pending), (0, [0; 8]), "frame {k}: the subscribers drained the damage queue");
+            assert!(q.taken.iter().all(|&n| n == q.taken[3]), "frame {k}: each of the five subscribers took every message: {:?}", q.taken);
         }
         println!("[car-runtime] the ram: damage messages after each frame {strikes:?}");
         let first = strikes.iter().position(|&n| n > 0).expect("the forward cast strikes the crashable block");
         assert!(strikes[first..].iter().all(|&n| n == strikes[first]), "the strikes stop once the pump took 0x2003 off: {strikes:?}");
         assert!(!rt.havok.entities.bodies[b].has_property(PROPERTY_CRASH_ENERGY), "the owner's +0xE4 took 0x2003 off the block");
+        // The last message the subscribers took is the struck block's (the queue keeps a drained slot's bytes).
         let link = rt.havok_game.links.link_index(BroadphaseHandle::Entity(b)).unwrap_or_else(|e| panic!("{e}"));
-        for d in rt.havok_game.damage_messages() {
-            assert_eq!((d.guid, d.link_index, d.amount, d.record_24, d.record_28, d.bits), (BLOCK, link, 1_000_000.0, 0xEEEE_FFFF, 0, 1), "the damage message 0x433820 posts");
-        }
+        let d = DamageMessage::from_slot(&rt.havok_game.damage_queue.queue.slots[0]);
+        assert_eq!((d.guid, d.link_index, d.amount, d.record_24, d.record_28, d.bits), (BLOCK, link, 1_000_000.0, 0xEEEE_FFFF, 0, 1), "the damage message 0x433820 posts");
         // Control: no seats or player table for the frame.
         let (mut rt, mut ecs, mut player, _, _) = driven_car_runtime();
         let missing = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -14767,6 +14789,99 @@ mod retail {
             runtime_frame(&mut rt, &mut ecs, &mut player);
         }
         assert!(rt.havok_game.car(GUID).expect("the car").ai_record, "no player in the table: the AI's arm");
+    }
+
+    /// The headless drive: `Vehicle.Enter(car, hero, "d", true)` run by Lua in a
+    /// [`crate::script_host::GameScriptHost`] attached to a streaming world (the car spawned from the mid-mission
+    /// player's car template `0x800063D8`, the hero from `"Chris"`, by `Pg.Spawn`), the seat changes drained as the
+    /// game loop drains them ([`crate::riding::drain_seat_changes`], `Mercs2Game::apply_seat_changes`) into a runtime
+    /// whose Havok world holds that car (its [`CarBuilt`] inserted as [`driven_car_runtime`] does: harness setup, as
+    /// the game builds it only in the presented step), each frame's seats from the host as the loop takes them
+    /// (`car_frame(host.seated(), the hero's vehicle or the hero)`), the throttle through the car ring, then
+    /// `Vehicle.Exit(hero)` drained the same way.
+    ///
+    /// Asserted: a frame between the binding and its drain leaves the owner's `+0x40` clear (nothing posted); after
+    /// the drain the next frame's pump hands the seat complete's kind 3 to `0x433430`, which sets it; the player's
+    /// drive reaches 10 m/s across the up axis within the 1200 frames it drives (the run of
+    /// `a_spawned_car_drives_through_the_runtime_frame`: down the slope from the spot, where some wheels leave the
+    /// ground for a few frames, onto open ground), then holds it a second on its wheels; after the exit's drain the
+    /// leave's kind 7 clears it.
+    #[test]
+    fn a_hero_seated_by_vehicle_enter_drives_and_gets_out() {
+        use crate::script::{Guid, ScriptHost};
+        const TEMPLATE: u32 = 0x8000_63D8;
+        let path = vz_wad_path();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"))).unwrap_or_else(|e| panic!("{e}"));
+        let data = crate::game_world::load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+        let host = Rc::new(RefCell::new(crate::script_host::GameScriptHost::new("vz")));
+        let guids = host.borrow().guids();
+        let world = Rc::new(RefCell::new(World::new()));
+        let sw = Rc::new(RefCell::new(data.into_streaming_world(guids.clone(), Some(world.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new()).1));
+        host.borrow_mut().attach_stream(sw.clone());
+        let at = [100.0f32, 0.0, 100.0];
+        sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
+        sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
+        sh.lua().globals().set("uTemplate", Guid(u64::from(TEMPLATE))).unwrap_or_else(|e| panic!("{e}"));
+        let spawn = |what: &str, x: f32| -> u32 {
+            let g: Guid = sh.eval(&format!("return Pg.Spawn({what}, {x}, {}, {})", at[1], at[2])).unwrap_or_else(|e| panic!("{what}: {e}"));
+            u32::try_from(g.raw()).unwrap_or_else(|_| panic!("{what}: no entity key"))
+        };
+        let car_key = spawn("uTemplate", at[0]);
+        let hero = spawn("\"Chris\"", at[0] + 10.0);
+        assert_eq!(guids.borrow().scene(car_key).map(|r| r.template), Some(TEMPLATE));
+        sh.lua().globals().set("uCar", Guid(u64::from(car_key))).unwrap_or_else(|e| panic!("{e}"));
+        sh.lua().globals().set("uHero", Guid(u64::from(hero))).unwrap_or_else(|e| panic!("{e}"));
+        let (mut rt, mut ecs, mut player, _, _) = driven_car_runtime_of(car_key, hero);
+        // One frame as the loop runs it: the seats from the host, the followed object the hero's vehicle or the hero.
+        let frame = |rt: &mut crate::runtime::GameRuntime, ecs: &mut World, player: &mut mercs2_player::PlayerWorld| {
+            let (seated, followed) = {
+                let h = host.borrow();
+                (h.seated(), h.seat_of(u64::from(hero)).map(|(v, _)| v).or(Some(u64::from(hero))))
+            };
+            rt.car_frame(seated, followed);
+            runtime_frame(rt, ecs, player);
+        };
+        let drain = |rt: &mut crate::runtime::GameRuntime| crate::riding::drain_seat_changes(&host, &world, &guids, &mut rt.havok_game, &mut rt.havok).unwrap_or_else(|e| panic!("{e}"));
+        for _ in 0..120 {
+            frame(&mut rt, &mut ecs, &mut player);
+        }
+        assert_eq!(rt.havok_game.links.owner_flag_40(car_key), Some(false), "idle, nobody seated");
+        sh.exec("assert(Vehicle.Enter(uCar, uHero, \"d\", true))", "@enter").unwrap_or_else(|e| panic!("{e}"));
+        frame(&mut rt, &mut ecs, &mut player);
+        assert_eq!(rt.havok_game.links.owner_flag_40(car_key), Some(false), "the binding alone posts nothing");
+        assert_eq!(drain(&mut rt), 1, "the enter's seat change");
+        frame(&mut rt, &mut ecs, &mut player);
+        assert_eq!(rt.havok_game.links.owner_flag_40(car_key), Some(true), "the pump hands the seat complete's kind 3 to 0x433430");
+        let body = rt.havok_game.car(car_key).expect("the car").bodies[0];
+        let across = |rt: &crate::runtime::GameRuntime| {
+            let m = rt.havok.motion(body);
+            let u = Vec3::from_slice(&m.rotation[1][..3]);
+            let v = m.linear_velocity();
+            (v - u * v.dot(u)).length()
+        };
+        let throttle = |rt: &mut crate::runtime::GameRuntime, ecs: &mut World, player: &mut mercs2_player::PlayerWorld| {
+            rt.gameplay.post_controls(mercs2_vehicle::components::VehicleClass::Car, &[mercs2_vehicle::CommandRecord::new(car_key, CAR_COMMAND_THROTTLE, 1.0)]).unwrap_or_else(|e| panic!("{e}"));
+            frame(rt, ecs, player);
+            let a = rt.havok_game.car(car_key).expect("the car").actor.as_ref().expect("the actor");
+            (across(rt), car_contacts(&a.wheels) as usize == a.wheels.len(), rt.havok.motion(body).rotation[1][1])
+        };
+        let mut reached = None;
+        for k in 0..1200 {
+            let (s, _, _) = throttle(&mut rt, &mut ecs, &mut player);
+            if s >= 10.0 && reached.is_none() {
+                reached = Some(k + 1);
+            }
+        }
+        let reached = reached.expect("the player's drive reaches 10 m/s across the up axis within 20 s");
+        let fast: Vec<(f32, bool, f32)> = (0..60).map(|_| throttle(&mut rt, &mut ecs, &mut player)).collect();
+        println!("[drive] 10 m/s at frame {reached}; then {:?}", fast.iter().step_by(10).collect::<Vec<_>>());
+        assert!(fast.iter().all(|r| r.0 >= 10.0 && r.1 && r.2 > 0.5), "a second above 10 m/s on its wheels: {fast:?}");
+        assert_eq!(rt.havok_game.links.owner_flag_40(car_key), Some(true), "still the player's drive");
+        sh.exec("assert(Vehicle.Exit(uHero))", "@exit").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(drain(&mut rt), 1, "the exit's seat change");
+        frame(&mut rt, &mut ecs, &mut player);
+        assert_eq!(rt.havok_game.links.owner_flag_40(car_key), Some(false), "the pump hands the leave's kind 7 to 0x433430");
     }
 
     /// [`HavokGame::sync_cars`] tears down a car whose entity went before it puts in the car built for an entity of
