@@ -2050,6 +2050,25 @@ impl Mercs2Game {
     /// near and fov, the chase camera's pitch, and under the eye the waterline (`FUN_00480440` flag 1
     /// at y = −1000, the surface height with the wave records) and the watermap cell the water mesh
     /// draws there (its Layer-0 height and wet byte).
+    /// `[civ-palette]` (ws-anim14): one line per civilian, the largest difference, over every matrix element, between its
+    /// `SkinPalette` and its model's rest palette.
+    fn print_civ_palettes(&self, ctx: &mercs2_engine::app::Ctx) {
+        let world = ctx.world.borrow();
+        for (controller, palette, model) in world.query::<(&mercs2_engine::spawn::HumanAnimationControllerNEW, &mercs2_core::SkinPalette, &mercs2_core::ModelRef)>().iter() {
+            if !controller.civ {
+                continue;
+            }
+            let rest = ctx.scene.model_rest_palette(ctx.scope, model.model);
+            let worst = palette
+                .mats
+                .iter()
+                .zip(&rest)
+                .flat_map(|(a, b)| (0..4).flat_map(move |r| (0..4).map(move |c| (a[r][c] - b[r][c]).abs())))
+                .fold(0f32, f32::max);
+            println!("[civ-palette] civilian 0x{:08X} model 0x{:08X}: max |palette - rest| {worst:.6}", controller.guid, model.model);
+        }
+    }
+
     fn print_shot_view(&self) {
         let Some((view, near, fov)) = self.shot_view else {
             println!("[world] shot view: no camera built yet");
@@ -2092,6 +2111,7 @@ impl Mercs2Game {
                 .unwrap_or_else(|e| panic!("--world-shot {}: {e}", path.display()));
             println!("[world] --world-shot: wrote {}", path.display());
             self.print_shot_view();
+            self.print_civ_palettes(ctx);
         }
         let (since_setup, since_play) = (self.world_clock.elapsed().as_secs_f32(), self.play_clock.map(|t| t.elapsed().as_secs_f32()));
         let due = self.world_shots.iter().position(|(from_play, at, _)| match from_play {
