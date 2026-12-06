@@ -129,6 +129,34 @@ impl Track {
         self.rate = rate;
     }
 
+    /// `0x7381D0(skeleton, table)` (`eax` = the track): the per-bone weight mask from a `{bone hash, weight}` table (zero
+    /// hash ends it). A mask smaller than the skeleton's `bone_count` (`[[skeleton+4]+0x10]`) is freed (`0x7381F2`, then the
+    /// SecuROM forwarder `0x5484D3` clears `+0x18`); a missing one is allocated at `bone_count` entries, the count kept in
+    /// the 16-bit word `+0x1C` (`0x73820A`), so a larger mask a track already holds stays, with its larger count. The first
+    /// `bone_count` entries are set to 0.0 (`0x738290` with `fldz`), then each table entry whose hash the skeleton's table
+    /// finds (`0x8242B0`, else `+0x24`) at a non-negative value takes its weight. The exe writes `mask[value]` with no bound
+    /// check: a value past the mask is a heap overrun, an error here.
+    pub fn set_bone_mask(&mut self, bone_count: usize, table: &[(u32, f32)], bones: &BoneTable) -> Result<(), String> {
+        if matches!(&self.mask, Some(m) if m.len() < bone_count) {
+            self.mask = None;
+        }
+        let mask = self.mask.get_or_insert_with(|| vec![0.0; bone_count & 0xFFFF]);
+        if mask.len() < bone_count {
+            return Err(format!("0x738300: a {bone_count}-bone mask in an allocation of {} entries (the count word is 16 bits)", mask.len()));
+        }
+        mask[..bone_count].fill(0.0);
+        for &(hash, weight) in table {
+            let value = bones.lookup(hash);
+            if (value as i32) < 0 {
+                continue;
+            }
+            let len = mask.len();
+            let slot = mask.get_mut(value as usize).ok_or_else(|| format!("0x73826F: bone 0x{hash:08X} -> {value} writes past a mask of {len} entries"))?;
+            *slot = weight;
+        }
+        Ok(())
+    }
+
     /// `0x7383C0` (fade out). The progress flips (`p := 1 - p`) when a fade in was running, so the
     /// eased weight continues from where it was.
     pub fn fade_out(&mut self, duration: f32) {
@@ -473,20 +501,32 @@ pub struct GlobalSrt {
     pub saved_translation: [f32; 3],
     /// `+0x50`: the bone's rotation x y z w before the last [`GlobalSrt::apply`].
     pub saved_rotation: [f32; 4],
+    /// `+0x4C`: a counter the constructor `0x744390` adds 1 to on unzeroed memory (retail-defect catalog #88; held as the
+    /// zeroed memory's 1) and Init `0x744460` moves to one past `max(counter, 0x3F800001)` (the bit pattern of 1.0 plus 1,
+    /// `0x7444B2..0x74450C`). Nothing the port runs reads it.
+    pub counter: u32,
 }
 
 impl GlobalSrt {
-    /// `0x744460` for the resolved bone: yaw, lean and offset 0, the saved transform identity.
+    /// The node for the resolved bone: yaw, lean and offset 0, the saved transform identity, the counter as the
+    /// constructor leaves zeroed memory.
     pub fn new(bone: usize) -> GlobalSrt {
-        GlobalSrt { bone, yaw: 0.0, lean: 0.0, y_offset: 0.0, saved_translation: [0.0; 3], saved_rotation: [0.0, 0.0, 0.0, 1.0] }
+        GlobalSrt { bone, yaw: 0.0, lean: 0.0, y_offset: 0.0, saved_translation: [0.0; 3], saved_rotation: [0.0, 0.0, 0.0, 1.0], counter: 1 }
     }
 
     /// The hash of the bone `0x744460` looks up (`[0x245D88C]`, loaded at `0x51DC88`): `pandemic_hash_m2("GlobalSRT")`.
     pub const BONE_HASH: u32 = 0xCBC1_EB51;
 
-    /// `0x744460`: the node's bone is the skeleton's `GlobalSRT` entry; yaw, lean and offset 0.
-    pub fn init(bones: &BoneTable) -> GlobalSrt {
-        GlobalSrt::new(bones.lookup(Self::BONE_HASH) as usize)
+    /// `0x744460`: the node's bone is the skeleton's `GlobalSRT` entry; yaw, lean and offset 0, the saved transform identity,
+    /// the counter one past `max(counter, 0x3F800001)`.
+    pub fn init(&mut self, bones: &BoneTable) {
+        self.bone = bones.lookup(Self::BONE_HASH) as usize;
+        self.yaw = 0.0;
+        self.lean = 0.0;
+        self.y_offset = 0.0;
+        self.saved_translation = [0.0; 3];
+        self.saved_rotation = [0.0, 0.0, 0.0, 1.0];
+        self.counter = self.counter.max(1.0f32.to_bits() + 1).wrapping_add(1);
     }
 
     /// `0x744120`: records the bone's current translation and rotation, then replaces the bone with
@@ -648,8 +688,7 @@ impl Sampler {
     /// and a bone without a track follows the mode in the low two bits of `+0x40` (`0x745370..0x74541F`): 1 zeroes all twelve lanes, 2 takes the
     /// rest record, 3 the reference pose's bone. Mode 0 leaves the pooled buffer as it was, which has no content to port: an error.
     ///
-    /// The map is built once; [`Sampler::bind`] rebuilds it when the clip changes after that (`SetAsset 0x745860` calls `0x745900` when
-    /// `+0x3C` is set).
+    /// The map is built at the first evaluation after a [`Sampler::bind`], which clears `+0x3C` (`0x4F2531`).
     pub fn evaluate<F>(&mut self, reference: &SamplerReference, sample_tracks: F) -> Result<PoseRef, String>
     where
         F: FnOnce(f32) -> Result<Vec<BonePose>, String>,
@@ -692,22 +731,21 @@ impl Sampler {
     }
 
     /// `0x744050` (`eax` = `handle`, `ecx` = `guid`): bind the sampler to the clip a lookup resolved. The wrapped bit
-    /// clears and the owner and handle are stored; with a non-zero handle the asset of [`resolve_asset`] is set
-    /// (`SetAsset 0x745860`) and the rate set (`SetRate 0x745640`). Returns whether the sampler then holds a clip
-    /// other than the "no clip" one.
+    /// clears, the skeleton flag `+0x3C` clears (the SecuROM forwarder `0x4F2531`, so the next evaluation keeps the
+    /// skeleton's hashes again and rebuilds the track map), and the owner and handle are stored; with a non-zero handle
+    /// the asset of [`resolve_asset`] is set (`SetAsset 0x745860`, whose track-map rebuild `0x7458A2` then never runs) and
+    /// the rate set (`SetRate 0x745640`). Returns whether the sampler then holds a clip other than the "no clip" one.
     pub fn bind<F>(&mut self, guid: u32, handle: u32, lookup: &ClipLookup, find: F) -> bool
     where
         F: FnMut(u32) -> Option<AnimAsset>,
     {
         self.flags &= !SAMPLER_WRAPPED;
+        self.bones = None;
         self.owner = guid;
         self.handle = handle;
         if handle != 0 {
             let (asset, rate) = resolve_asset(guid, lookup, find);
             self.clip = asset.map(|a| a.clip);
-            if self.bones.is_some() && self.clip.is_some() {
-                self.build_track_map().expect("the clip and the skeleton are both set here");
-            }
             self.set_rate(rate);
         }
         matches!(&self.clip, Some(c) if c.hash != NO_CLIP)
