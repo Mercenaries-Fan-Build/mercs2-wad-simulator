@@ -37,7 +37,7 @@ use std::f32::consts::{PI, TAU};
 
 use mercs2_core::glam::{Quat, Vec3};
 use mercs2_core::retention::smooth_vec3;
-use mercs2_core::{AnimState, Entity, LocomotionQuery, SwimConfig, SwimState, Transform, World};
+use mercs2_core::{AnimState, Entity, HumanState, LocomotionQuery, RtHuman, SwimConfig, SwimState, Transform, World};
 use mercs2_formats::human_physics::HumanPhysics;
 
 /// The character's on-foot locomotion clips, resolved from its template's animation identity and
@@ -114,6 +114,26 @@ pub enum Stance {
     /// 2: the aim stance (`ControllerPlayer.TimeForAimState` names it): the body turns to the aim at
     /// once and the sprint gate is shut.
     Aim,
+}
+
+impl Stance {
+    /// The bits kind 3 writes into `RTHuman+0x3C` bits 0–1.
+    pub fn bits(self) -> u16 {
+        match self {
+            Stance::Neutral => 0,
+            Stance::Aim => 2,
+        }
+    }
+
+    /// The stance `RTHuman+0x3C` bits 0–1 hold. Only kind 3 writes them (`0x426F2A`), from what the mapper posts (0 or 2):
+    /// 1 or 3 is an error.
+    pub fn of_bits(bits: u16) -> Result<Stance, String> {
+        match bits & 3 {
+            0 => Ok(Stance::Neutral),
+            2 => Ok(Stance::Aim),
+            b => Err(format!("RTHuman +0x3C stance bits {b}: only kind 3 writes them, and the mapper posts 0 or 2")),
+        }
+    }
 }
 
 /// The gait `FUN_00427B80` picks (`RTHuman+0x3C` bits 2–4 carry it to the animation side).
@@ -219,8 +239,6 @@ pub struct PlayerController {
     pub state: CharacterState,
     /// The gait of the last update.
     pub gait: Gait,
-    /// The stance bits.
-    pub stance: Stance,
     /// The capsule mode the ground state runs (`OnGround+0x18`): crouched or not.
     pub crouched: bool,
     /// `PA+0x140`, `PA+0x228`, `PA+0x14C`: the move vector, the velocity direction, the facing target.
@@ -292,7 +310,6 @@ impl PlayerController {
             physics: None,
             state: CharacterState::OnGround,
             gait: Gait::Still,
-            stance: Stance::Neutral,
             crouched: false,
             move_vec: Vec3::ZERO,
             direction: Vec3::Z,
@@ -377,12 +394,13 @@ impl PlayerController {
     }
 
     /// `FUN_0042B9C0`: the sprint flag stays only while the move is long enough (or the ramp still
-    /// runs), more than a second has passed since the sprint stamp, and the stance is neutral; the
-    /// ramp vector follows the move while sprinting, else falls to zero.
-    fn sprint_gate(&mut self, gait: Gait, dt: f32) {
+    /// runs), more than a second has passed since the sprint stamp, and the character's RTHuman record
+    /// holds stance bits 0 (`0x42BAAE..0x42BABC`: no record clears it too); the ramp vector follows the
+    /// move while sprinting, else falls to zero.
+    fn sprint_gate(&mut self, gait: Gait, dt: f32, stance: Option<Stance>) {
         let keep = (self.move_vec.length_squared() > SPRINT_MOVE_SQUARED || self.ramp.length() > EPSILON)
             && self.clock - self.sprint_stamp > SPRINT_DELAY
-            && self.stance == Stance::Neutral;
+            && stance == Some(Stance::Neutral);
         if !keep {
             self.sprint = false;
         }
@@ -424,8 +442,8 @@ impl PlayerController {
     /// (and a new streak's start). Let go after a streak longer than 0.25 s, the speed stays 0 for
     /// 0.05 s, then the skid returns the run fraction (the sprint fraction if sprinting then) and
     /// `(1 − p)` of it as `p` runs to 1 over 0.25 s, along the last direction. Any speed ends it.
-    fn skid(&mut self, speed: f32, run: f32, sprint: f32, dt: f32) -> f32 {
-        let neutral = self.stance == Stance::Neutral;
+    fn skid(&mut self, speed: f32, run: f32, sprint: f32, dt: f32, stance: Option<Stance>) -> f32 {
+        let neutral = stance == Some(Stance::Neutral);
         if !neutral {
             self.skid = None;
         }
@@ -469,14 +487,14 @@ impl PlayerController {
     /// remaining angle changes sign) gains `a·dt` toward the target — 50 rad/s², 10 while the start ramp
     /// rises, 10000 in the aim stance — up to `MaxRotationSpeed` (0.8 rad/s in the air), and the facing
     /// steps by it without passing the target, on the sine table's 8192 steps.
-    fn turn(&mut self, dt: f32) {
+    fn turn(&mut self, dt: f32, stance: Option<Stance>) {
         let current = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
         let target = self.facing_target;
-        if target.dot(current) > TURN_DONE || (self.gait == Gait::Still && self.stance == Stance::Neutral) {
+        if target.dot(current) > TURN_DONE || (self.gait == Gait::Still && stance == Some(Stance::Neutral)) {
             self.omega = 0.0;
             return;
         }
-        let a = if self.stance == Stance::Aim {
+        let a = if stance == Some(Stance::Aim) {
             TURN_ACCELERATION_AIM
         } else if self.start_state == 1 {
             TURN_ACCELERATION_STARTING
@@ -493,6 +511,34 @@ impl PlayerController {
         let step = if (self.omega * dt).abs() > delta.abs() { delta } else { self.omega * dt };
         let index = (wrap(self.yaw + step) * FACING_STEPS / TAU + 0.5) as i32;
         self.yaw = wrap((index & 0x1FFF) as f32 * TAU / FACING_STEPS);
+    }
+
+    /// The character's stance: a view of its RTHuman record's `+0x3C` bits 0–1 (the one place it is held); `None` without
+    /// an entity or a record. Bits 1 or 3 are an error ([`Stance::of_bits`]).
+    pub fn stance(&self, world: &World) -> Result<Option<Stance>, String> {
+        match self.entity.and_then(|e| world.get::<&RtHuman>(e).ok()) {
+            Some(rt) => Stance::of_bits(rt.flags_3c).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Kind 3 of `FUN_00426D90` (`0x426F06..0x426F51`): with an RTHuman record, its `+0x3C` bits 0–1 take the posted stance
+    /// (`(+0x3C & 0xFFFC) | (rec+0x14 & 3)`); then, when the HumanStateMachine's action is AimedScan on or off (`0x53AC2C09`,
+    /// `0x3A054530`), the setter `0x68CC00(stance, Idle)`, which is not ported (stream anim): one line, and the update goes
+    /// on as if it did nothing.
+    fn post_stance(&mut self, world: &mut World, stance: Stance) {
+        let Some(e) = self.entity else { return };
+        if let Ok(mut rt) = world.get::<&mut RtHuman>(e) {
+            rt.flags_3c = (rt.flags_3c & 0xFFFC) | stance.bits();
+        }
+        if let Ok(hs) = world.get::<&HumanState>(e) {
+            if hs.action == 0x53AC_2C09 || hs.action == 0x3A05_4530 {
+                println!(
+                    "[unported] 0x426F48: the HumanStateMachine setter 0x68CC00(0x{:08X}, Idle) for the action 0x{:08X} (stream anim); kind 3 goes on",
+                    hs.stance, hs.action
+                );
+            }
+        }
     }
 
     /// Put the character at `pos`: its entity's `Transform`, which the next [`update`](Self::update)
@@ -536,10 +582,11 @@ impl PlayerController {
             self.sprint = true;
         }
         if let Some(s) = input.stance {
-            self.stance = s;
+            self.post_stance(world, s);
         }
+        let stance = self.stance(world).unwrap_or_else(|e| panic!("[player] {e}"));
         let aim = Vec3::new(input.aim.x, 0.0, input.aim.z);
-        if self.stance == Stance::Aim && aim.length_squared() > EPSILON * EPSILON {
+        if stance == Some(Stance::Aim) && aim.length_squared() > EPSILON * EPSILON {
             self.facing_target = aim.normalize();
         } else if self.move_vec.length_squared() > FACING_MOVE_SQUARED {
             self.facing_target = self.move_vec.normalize();
@@ -555,10 +602,10 @@ impl PlayerController {
         }
         let (gait, fraction) = self.gait_of(self.move_vec.length());
         self.gait = gait;
-        self.sprint_gate(gait, dt);
+        self.sprint_gate(gait, dt, stance);
         let fraction = self.start_ramp(fraction, dt);
         let (s, _) = self.fractions();
-        let fraction = self.skid(fraction, s[2], s[3], dt);
+        let fraction = self.skid(fraction, s[2], s[3], dt, stance);
 
         // --- 5. The character state machine. ---
         let height = if self.crouched { physics.proxy_capsule_crouch_height } else { physics.proxy_capsule_height };
@@ -649,7 +696,7 @@ impl PlayerController {
         if airborne {
             self.air_time += dt;
         }
-        self.turn(dt);
+        self.turn(dt, stance);
 
         let Some(e) = self.entity else { return };
         let clips = self.clips.expect("PlayerController::update: the avatar's locomotion clips were never resolved");
@@ -776,8 +823,9 @@ mod tests {
     /// Synthetic clip hashes standing in for a resolved locomotion set.
     const CLIPS: LocomotionClips = LocomotionClips { idle: 0x1D1E, walk: 0x3A1C, run: 0x2B2B };
 
+    /// The hero's entity: its transform, animation state and the RTHuman record its activation's idx42 writes.
     fn spawn_player(world: &mut World, pos: Vec3) -> Entity {
-        world.spawn((Transform::from_translation(pos), AnimState::playing(CLIPS.idle)))
+        world.spawn((Transform::from_translation(pos), AnimState::playing(CLIPS.idle), RtHuman::at_creation(None, false)))
     }
 
     /// A controller at `pos` driving `e`, with Mattias's record and the synthetic clips (walk clip
@@ -884,6 +932,33 @@ mod tests {
         }
         assert!(!p.sprint);
         assert!((horizontal_speed(&p) - 5.5).abs() < 1e-3, "{}", horizontal_speed(&p));
+    }
+
+    /// The stance is a view of RTHuman `+0x3C` bits 0–1: kind 3 writes them and keeps the word's other bits
+    /// (`0x426F1E..0x426F2A`), the view reads them back; a character without the record holds no stance, and its sprint gate
+    /// shuts (`0x42BAB6`). Negative control: the word's bits 1 or 3 alone are no stance the mapper posts.
+    #[test]
+    fn the_stance_is_a_view_of_the_rthuman_bits() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        world.get::<&mut RtHuman>(e).unwrap().flags_3c = 0x8021;
+        let mut p = controller(Vec3::ZERO, e);
+        let q = flat_floor(0.0);
+        assert!(p.stance(&world).is_err(), "bits 1: no stance the mapper posts");
+        p.update(&mut world, LocomotionInput { stance: Some(Stance::Aim), ..LocomotionInput::default() }, &q, STEP_DT);
+        assert_eq!(world.get::<&RtHuman>(e).unwrap().flags_3c, 0x8022);
+        assert_eq!(p.stance(&world), Ok(Some(Stance::Aim)));
+        p.update(&mut world, LocomotionInput { stance: Some(Stance::Neutral), ..LocomotionInput::default() }, &q, STEP_DT);
+        assert_eq!(world.get::<&RtHuman>(e).unwrap().flags_3c, 0x8020);
+        assert_eq!(p.stance(&world), Ok(Some(Stance::Neutral)));
+
+        let bare = world.spawn((Transform::from_translation(Vec3::ZERO), AnimState::playing(CLIPS.idle)));
+        let mut p = controller(Vec3::ZERO, bare);
+        assert_eq!(p.stance(&world), Ok(None));
+        for _ in 0..120 {
+            p.update(&mut world, LocomotionInput { move_dir: Vec3::Z, sprint: true, ..LocomotionInput::default() }, &q, STEP_DT);
+        }
+        assert!(!p.sprint, "no RTHuman record: the sprint gate shuts");
     }
 
     /// Let go after running: two frames' stop, then the skid carries the run speed down to 0 over a
