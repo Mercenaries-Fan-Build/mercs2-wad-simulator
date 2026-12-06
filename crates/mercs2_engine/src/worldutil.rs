@@ -410,6 +410,14 @@ pub struct TemplateRecords {
     /// `HumanAnimationSystem` (container `0x17BCCC8`): each template's record words `+0x28`, `+0x2C`, `+0x30` as floats,
     /// what the soldier node's Init `0x73B550` reads ([`mercs2_formats::unit_bundle::human_animation_system_records`]).
     pub animation_systems: std::collections::BTreeMap<u32, [f32; 3]>,
+    /// The HumanStateTable each template's `HumanAnimationSystem` record names (word `+4`), which its complete acquires
+    /// (`0x00667D12`..`0x00667D39`, the typed acquire `0x00874150` of type `0xECE70371`) and installs at the
+    /// HumanStateMachine's `+0x0C` ([`mercs2_player::state_table::HsmRecords::install`]): `None` where no open wad holds
+    /// it (the acquire answers 0). Read by [`Self::load`]; empty from [`Self::from_worldentity`].
+    pub state_tables: std::collections::BTreeMap<u32, Option<std::sync::Arc<mercs2_player::state_table::HumanStateTable>>>,
+    /// The weapon and ammo templates' records ([`crate::combat::WeaponTemplates::read`]) the WeaponProjectileBase
+    /// complete builds a RuntimeWeaponProjectile from ([`crate::combat::components::RuntimeWeaponProjectile::build`]).
+    pub weapons: crate::combat::WeaponTemplates,
     /// The weapon listeners of each template with a `WeaponProjectileBase`, `WeaponThrown` or `WeaponTrigger`
     /// record (signature bits 189, 193, 194; listeners 24, 25, 26 of the activation array, in that order): each
     /// complete makes the `RuntimeWeapon` and each deactivate drops it
@@ -466,8 +474,21 @@ impl TemplateRecords {
         let we = assets
             .ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?
             .ok_or("worldentity 0x50075B3B: in no open wad")?;
-        let mut records = Self::from_worldentity(&WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?)?;
-        let lookup = assets.resolve(TYPE_ANIMTABLE, ANIMLOOKUP)?.ok_or("AnimationLookup 0xE00B080C: in no open wad")?;
+        let we = WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?;
+        let mut records = Self::from_worldentity(&we)?;
+        let mut tables = std::collections::BTreeMap::new();
+        for (template, w) in mercs2_formats::unit_bundle::human_animation_system_records(&we)? {
+            if !tables.contains_key(&w[1]) {
+                let c = assets.resolve(mercs2_player::state_table::TYPE_HUMAN_STATE_TABLE, w[1])?;
+                let t = c
+                    .map(|c| mercs2_player::state_table::HumanStateTable::parse(&c).map(std::sync::Arc::new))
+                    .transpose()
+                    .map_err(|e| format!("HumanStateTable 0x{:08X}: {e}", w[1]))?;
+                tables.insert(w[1], t);
+            }
+            records.state_tables.insert(template, tables[&w[1]].clone());
+        }
+        let lookup =assets.resolve(TYPE_ANIMTABLE, ANIMLOOKUP)?.ok_or("AnimationLookup 0xE00B080C: in no open wad")?;
         let actions = assets.resolve(TYPE_ANIMTABLE, ACTIONTABLE)?.ok_or("ActionTable 0x6802C321: in no open wad")?;
         let vehicle_lookup = assets
             .resolve(TYPE_ANIMTABLE, VEHICLE_LOOKUP)?
@@ -658,6 +679,8 @@ impl TemplateRecords {
                 .into_iter()
                 .map(|(k, w)| (k, [f32::from_bits(w[10]), f32::from_bits(w[11]), f32::from_bits(w[12])]))
                 .collect(),
+            state_tables: std::collections::BTreeMap::new(),
+            weapons: crate::combat::WeaponTemplates::read(we)?,
             weapon_listeners,
             equipment: crate::combat::stats::read_equipment(we)?,
             equipment_docks: crate::combat::stats::read_equipment_docks(we)?,
