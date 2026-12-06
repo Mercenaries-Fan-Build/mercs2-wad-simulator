@@ -411,6 +411,19 @@ pub fn view_frustum(projection: &Projection, camera_to_world: &[f32; 16]) -> Res
     })
 }
 
+/// The slot's frustum record `S+0x38..+0x14B` as words, the block the population's `0x504400` copies (the
+/// `0x856ED0` call at `0x8593F2` builds into `S+0x38`): near `S+0x38`, far `+0x3C`, `1 / near` `+0x40` (`0x85915D`), the
+/// eight corners, the six view-space normals, the six plane distances and the six world-space normals.
+pub fn slot_record(projection: &Projection, frustum: &Frustum) -> [u32; 0x45] {
+    let mut w = Vec::with_capacity(0x45);
+    w.extend([projection.near, projection.far, projection.inv_near]);
+    w.extend(frustum.corners.iter().flatten());
+    w.extend(frustum.view_normals.iter().flatten());
+    w.extend(frustum.plane_d);
+    w.extend(frustum.world_normals.iter().flatten());
+    std::array::from_fn(|i| w[i].to_bits())
+}
+
 /// The billboard trees' far plane `c1` (render distance §D): the frustum record's far plane that
 /// `0x856ED0` builds into the slot from its camera-to-world `S+0xAE0` (`camera_to_world`, D3D
 /// row-major) and far `S+0x3C` — the normal −forward (the forward row's sign bits flipped) and
