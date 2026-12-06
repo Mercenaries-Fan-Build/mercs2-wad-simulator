@@ -299,7 +299,7 @@ fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
     let copy = |ops: &[HavokOp]| -> Vec<HavokOp> {
         ops.iter()
             .map(|op| match op {
-                HavokOp::ActivateHuman { guid, template, physics, position, rotation, ai_record, listeners, controller, .. } => HavokOp::ActivateHuman {
+                HavokOp::ActivateHuman { guid, template, physics, position, rotation, ai_record, listeners, controller, state_table, .. } => HavokOp::ActivateHuman {
                     entity: ecs.borrow_mut().spawn(()),
                     guid: *guid,
                     template: *template,
@@ -309,6 +309,7 @@ fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
                     ai_record: *ai_record,
                     listeners: listeners.clone(),
                     controller: controller.clone(),
+                    state_table: state_table.clone(),
                 },
                 _ => panic!("a body op among the human ops"),
             })
