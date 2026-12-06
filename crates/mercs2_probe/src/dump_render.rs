@@ -1127,4 +1127,125 @@ mod retail_tests {
             }
         }
     }
+
+    /// The set bits of a captured `Flags` record (32 bytes, bit `b` = byte `b >> 3` bit `b & 7`).
+    fn signature_bits(mem: &crate::dump::Mem<'_>, va: u32) -> Vec<u16> {
+        let bytes = mem.read(va, 32).unwrap();
+        (0..256u16).filter(|&b| bytes[usize::from(b >> 3)] >> (b & 7) & 1 == 1).collect()
+    }
+
+    /// How an entity's activation signature is built, against every capture's `Flags` container (`0xDF6D08`; the complete's
+    /// walk tests a listener's bit `rec+8` in the record `FUN_006496B0` answers, `0x4F8136..0x4F813D`):
+    ///
+    /// - a bit is a container's id, the i16 at the container's `+4`, which the insert `FUN_00649180` hands the bit setter
+    ///   `FUN_00665590` when its hook flag `[0xCFB58A]` is set (`0x649344..0x64935E`). Every container whose id is below the
+    ///   `flgt` class count (215) is the class `flgt[id]` names, and every listener's bit below it names its own class
+    ///   (`flgt[bit]` hashes to the listener's name); listeners 0, 58 and 96 test runtime ids (239, 251, 250).
+    /// - a template's record is its vz.wad `flgs` record (the loader's `flgs` arm), plus the ids of containers that hold a
+    ///   record of the template's key beyond it (printed per capture; HibernationControl, id 87, the most common: that
+    ///   insert's site is not read).
+    /// - a live human (an `RTHuman` record) is answered by its own record, else its SceneObject template's (`+0x14`,
+    ///   `0x665584`): the template's record plus, below 215, the ids of containers holding a record of the human
+    ///   (`FUN_00665590` copies the template's record when the human has none, then ORs the id; id 5 on some soldiers),
+    ///   and runtime ids from 215 on (the bulk containers `0xEDBAC8[k]`, id `[0x1176060] + k`, not in the two container
+    ///   arrays; their setter is not read here). None of those ids is a listener's bit, so the listeners a human's complete runs are its
+    ///   template's, [`mercs2_engine::worldutil::TemplateRecords::human_listeners`] (the template `mattias` `0x80000003`
+    ///   with 48 BoneCtrlStrapOn and 49 BoneCtrlTentacle, the Mattias capture's and the new game's hero).
+    ///
+    /// Negative control: Chris's template `0x800075E7` (the other captures' hero) gives no listener 49.
+    #[test]
+    fn every_humans_signature_is_its_templates_flgs_record() {
+        use mercs2_engine::game_world::ACTIVATION_LISTENERS;
+        use mercs2_formats::hash::pandemic_hash_m2;
+        use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
+        let start = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let wad_path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+        let mut assets = mercs2_engine::asset::AssetSource::discover(&wad_path.to_string_lossy(), &[]).unwrap_or_else(|e| panic!("{e}"));
+        let we = assets
+            .ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_else(|| panic!("no worldentity"));
+        let we = WorldEntity::parse(&we).unwrap_or_else(|e| panic!("{e}"));
+        let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+        let classes = we.flag_table.classes.len();
+        assert_eq!(classes, 215, "flgt's class count, [0x1176060]");
+        let listener_bits: std::collections::BTreeSet<u16> = ACTIVATION_LISTENERS.iter().map(|l| l.bit as u16).collect();
+        for (i, l) in ACTIVATION_LISTENERS.iter().enumerate() {
+            match we.flag_table.classes.get(l.bit as usize) {
+                Some(class) => assert_eq!(pandemic_hash_m2(class), l.name, "listener {i}: bit {} is flgt's {class}", l.bit),
+                None => assert!([0, 58, 96].contains(&i), "listener {i}: bit {} is past flgt", l.bit),
+            }
+        }
+        let baked: std::collections::HashMap<u32, Vec<u16>> = we.flags.iter().map(|f| (f.key, f.bits.clone())).collect();
+        let dir = mercs2_formats::game_paths::local_config_memory_dumps_dir(start).unwrap_or_else(|e| panic!("{e}")).join("updated-chris-exports");
+        let listeners_of = |bits: &[u16]| -> Vec<u8> {
+            (0..ACTIVATION_LISTENERS.len()).filter(|&i| bits.contains(&(ACTIVATION_LISTENERS[i].bit as u16))).map(|i| i as u8).collect()
+        };
+        let subset = |a: &[u16], b: &[u16]| a.iter().all(|x| b.contains(x));
+        let mut tentacle = Vec::new();
+        for name in CAPTURES {
+            let cap = Capture::open(&dir.join(name)).unwrap_or_else(|e| panic!("{e}"));
+            let mem = cap.mem().unwrap_or_else(|e| panic!("{e}"));
+            // key -> the ids of the containers holding a record of it
+            let mut held: std::collections::HashMap<u32, std::collections::BTreeSet<u16>> = std::collections::HashMap::new();
+            let mut named = 0;
+            for c in mem.containers().unwrap_or_else(|e| panic!("{name}: {e}")) {
+                let id = mem.u16(c.va + 4).unwrap() as i16;
+                let Ok(id) = u16::try_from(id) else { continue };
+                if usize::from(id) < classes {
+                    assert_eq!(pandemic_hash_m2(&c.name), pandemic_hash_m2(&we.flag_table.classes[usize::from(id)]), "{name}: container {} has id {id}", c.name);
+                    named += 1;
+                }
+                for r in mem.records(&c).unwrap_or_else(|e| panic!("{name}: {}: {e}", c.name)) {
+                    held.entry(r.key).or_default().insert(id);
+                }
+            }
+            let fc = mem.container_named("Flags").unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(mem.u32(fc.va + 8).unwrap() & 8, 0, "{name}: Flags +8 bit 3 (no inherit) clear: FUN_006496B0 falls back to the template");
+            let flags: std::collections::HashMap<u32, Vec<u16>> =
+                mem.records(&fc).unwrap_or_else(|e| panic!("{name}: {e}")).into_iter().map(|r| (r.key, signature_bits(&mem, r.va))).collect();
+            let sc = mem.container_named("SceneObject").unwrap_or_else(|e| panic!("{name}: {e}"));
+            let scene: std::collections::HashMap<u32, u32> =
+                mem.records(&sc).unwrap_or_else(|e| panic!("{name}: {e}")).into_iter().map(|r| (r.key, mem.u32(r.va + 0x14).unwrap())).collect();
+            // (bits beyond the flgs record, has a flgs record) -> templates
+            let mut beyond: std::collections::BTreeMap<(Vec<u16>, bool), usize> = std::collections::BTreeMap::new();
+            for (&k, bits) in flags.iter().filter(|(k, _)| **k & 0x8000_0000 != 0) {
+                let b = baked.get(&k).cloned().unwrap_or_default();
+                assert!(subset(&b, bits), "{name}: template 0x{k:08X} {bits:?} lacks a bit of its flgs record {b:?}");
+                let extra: Vec<u16> = bits.iter().copied().filter(|x| !b.contains(x)).collect();
+                let ids = held.get(&k).cloned().unwrap_or_default();
+                assert!(extra.iter().all(|x| ids.contains(x)), "{name}: template 0x{k:08X}: bits {extra:?} beyond its flgs record; its containers' ids {ids:?}");
+                *beyond.entry((extra, baked.contains_key(&k))).or_default() += 1;
+            }
+            let rth = mem.container_named("RTHuman").unwrap_or_else(|e| panic!("{name}: {e}"));
+            let humans = mem.records(&rth).unwrap_or_else(|e| panic!("{name}: {e}"));
+            for r in &humans {
+                let h = r.key;
+                let t = *scene.get(&h).unwrap_or_else(|| panic!("{name}: human 0x{h:08X} has no SceneObject row"));
+                let tb = flags.get(&t).unwrap_or_else(|| panic!("{name}: human 0x{h:08X}'s template 0x{t:08X} has no Flags record"));
+                let resolved = flags.get(&h).unwrap_or(tb);
+                assert!(subset(tb, resolved), "{name}: human 0x{h:08X} {resolved:?} lacks a bit of its template's {tb:?}");
+                let extra: Vec<u16> = resolved.iter().copied().filter(|x| !tb.contains(x)).collect();
+                let ids = held.get(&h).cloned().unwrap_or_default();
+                assert!(
+                    extra.iter().all(|x| usize::from(*x) >= classes || ids.contains(x)),
+                    "{name}: human 0x{h:08X}: bits {extra:?} beyond its template's; its containers' ids {ids:?}"
+                );
+                assert!(extra.iter().all(|x| !listener_bits.contains(x)), "{name}: human 0x{h:08X}: its own bits {extra:?} include a listener's");
+                let got = listeners_of(resolved);
+                assert_eq!(templates.human_listeners.get(&t), Some(&got), "{name}: human 0x{h:08X} (template 0x{t:08X}): the listeners its record gives");
+                if got.contains(&49) {
+                    tentacle.push((h, t));
+                }
+            }
+            eprintln!("{name}: {named} containers with a flgt id; {} humans' listeners are their templates'", humans.len());
+            for ((extra, has_flgs), n) in &beyond {
+                eprintln!("  {n} templates {} hold the bits {extra:?} beyond it", if *has_flgs { "with a flgs record" } else { "without a flgs record" });
+            }
+        }
+        assert_eq!(tentacle, [(0x4005_F65F, 0x8000_0003), (0x4000_4E98, 0x8000_0003)], "the humans with listener 49: the mattias heroes");
+        let (chris, mattias) = (&templates.human_listeners[&0x8000_75E7], &templates.human_listeners[&0x8000_0003]);
+        assert!(!chris.contains(&49) && chris.contains(&48), "negative control: Chris's template {chris:?}");
+        assert_ne!(chris, mattias);
+    }
 }
