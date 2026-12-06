@@ -1,6 +1,6 @@
 //! Gate P11: the `RtRoadIntersection` build `FUN_004DE3C0` ([`build_intersection`], with the link pass `0x4DE270`
 //! [`link_levels`] and the region update `0x4DEC10`) and the container insert `FUN_0064A600` with its grow
-//! ([`RoadIntersections::insert`]), against the exe's bytes run in the notes emulator
+//! ([`mercs2_population::ComponentMap::insert`]), against the exe's bytes run in the notes emulator
 //! ([`p11_intersection_build_emu.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/population_spawner/gates/p11_intersection_build_emu.py))
 //! on `20261021_chris-jacobs-mid-mission.dmp` and `20261103_new-game-first-mission-start.dmp`.
 //!
@@ -296,17 +296,17 @@ fn the_insert_and_its_grow_match_the_exe() {
         keys: vec![NO_KEY; slots],
         multiplier: hex(&r[5]),
         flags: hex(&r[6]),
-        arms: vec![RoadArms::default(); slots],
+        rows: vec![RoadArms::default(); slots],
         count: dec(&r[1]),
         changes: dec(&r[2]),
         page: dec(&r[3]),
         initial: dec(&r[4]),
-        built: 0,
+        revision: 0,
     };
     let held: HashMap<usize, [u32; ROAD_ARMS_WORDS]> = c.stored.iter().map(|&(s, _, w)| (s, w)).collect();
     for &(s, k) in &c.ins.held {
         t.keys[s] = k;
-        t.arms[s] = RoadArms::from_words(&held[&s]);
+        t.rows[s] = RoadArms::from_words(&held[&s]);
     }
     let built: HashMap<u32, [u32; ROAD_ARMS_WORDS]> = c.builds.iter().filter(|b| b.1 != 0).map(|&(k, _, w)| (k, w)).collect();
     let mut grew = 0usize;
@@ -331,7 +331,7 @@ fn the_insert_and_its_grow_match_the_exe() {
     }
     assert_eq!((grew, found), (1, 1), "one grow and one held key");
     let got: Vec<(usize, [u32; ROAD_ARMS_WORDS])> =
-        t.keys.iter().enumerate().filter(|(_, &k)| k != NO_KEY).map(|(s, _)| (s, t.arms[s].words())).collect();
+        t.keys.iter().enumerate().filter(|(_, &k)| k != NO_KEY).map(|(s, _)| (s, t.rows[s].words())).collect();
     assert_eq!(got.len(), c.ins.elements.len(), "elements after the last insert");
     for ((s, g), (es, ew)) in got.iter().zip(&c.ins.elements) {
         assert_eq!((s, g), (es, ew), "the element of slot {es} after the last insert");
