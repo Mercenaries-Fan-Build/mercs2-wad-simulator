@@ -216,71 +216,400 @@ pub struct HumanAnimationControllerNEW {
     pub track: Option<usize>,
     /// `+0x94`.
     pub node: Option<StanceNode>,
+    /// The top-track source number of [`Self::node`] (the port names each stance node the controller builds by a number,
+    /// from 0; [`SNAPSHOT_SOURCE`] is the pose snapshot).
+    pub node_source: u32,
+    /// The number the next stance node takes.
+    next_source: u32,
+    /// `+0x74` (count `+0x80`): the pooled soldier nodes a stance change let go (linked through their `+0x15F4`,
+    /// `0x689DFD..0x689E27`), each with its top-track source number, waiting for the release walk `0x6320B0`.
+    pub released: Vec<(u32, mercs2_anim::soldier::PooledNode)>,
+    /// Civilian nodes a stance change let go whose top track has not let go of them yet (the exe deletes such a node when
+    /// its count reaches 0, `0x7369C5`).
+    old_civ: Vec<(u32, Box<mercs2_anim::civ::CivLandMovement>)>,
+    /// `+0x9C`: the pose snapshot ([`PoseSnapshot`]).
+    pub snapshot: Option<PoseSnapshot>,
+    /// `+0xB0`: the stance a stance-change record asked for (`0x689FF0`), dispatched at the next Update.
+    pub pending_stance: u32,
+    /// `+0xB4`: the RuntimeInventory primary item the last item rebuild saw (`0x6899E5`); 0 from the constructor.
+    pub primary_item: Option<Entity>,
+    /// `+0x34` non-zero: the build `0x689790` ran (`0x689852`).
+    pub built: bool,
     /// The civilian node's reads; `None` for a human without the Civ label.
     pub civ_inputs: Option<CivInputs>,
 }
 
+/// The pose snapshot a stance change builds at controller `+0x9C` (`0x68B720`: `0x30` bytes, vtable `0xBD2CD8`, kind `0x12`):
+/// the pose the controller showed when its stance node changed (`0x735DC0`), faded out on a top track of its own. It has no
+/// inputs (vtable `+0x0C` = `0x6D5640`) and its Update (vtable `+0x40` = `0x848E30`, `ret 4`) does nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoseSnapshot {
+    /// The word `+0x08`: `0x000B` from the build (`0x68B75A`), a count of 1 with bit 2 clear, so it is deleted at count 0.
+    pub word_08: u16,
+    /// `+0x1C` bits 0–2: the top tracks it feeds (`0x7369E0` adds one, `0x736950` takes one; at 4, `0x68B788` adds none).
+    pub outputs: u8,
+}
+
+impl PoseSnapshot {
+    /// Its reference count, word `+0x08` bits 3–15.
+    pub fn refs(&self) -> u16 {
+        self.word_08 >> 3
+    }
+}
+
+/// The top-track source number of the pose snapshot ([`PoseSnapshot`]).
+pub const SNAPSHOT_SOURCE: u32 = u32::MAX;
+
+/// `[0xB97EEC]` = 0.01: a human whose RuntimeHealth cur is not above it keeps its stance node when its primary item changes
+/// (`comiss` / `jbe` at `0x6899CD`, so a NaN keeps it too).
+const REBUILD_HEALTH: f32 = f32::from_bits(0x3C23_D70A);
+/// `[0xDFD6AC]` = 0.1, the RTHuman `+0x30` spring's time (the exe file's `.data` and every capture read; `0x689A4F` is its
+/// one reference in the image).
+const SPRING_TIME: f32 = f32::from_bits(0x3DCC_CCCD);
+/// `[0xBEAB08]` = 0.235 and `[0xBEAB04]` = 0.48: the spring's decay polynomial.
+const SPRING_C3: f32 = f32::from_bits(0x3E70_A3D7);
+const SPRING_C2: f32 = f32::from_bits(0x3EF5_C28F);
+
+/// What the stance dispatch `0x689B90` reads of the world when it builds a node.
+pub struct DispatchReads<'a> {
+    /// The `_HumanPhysics` upright walk, jog and run speeds (`+0x20`, `+0x24`, `+0x28`), which only the civilian Init
+    /// `0x738E00` reads (`None` for a human without the Civ label: nothing reads them).
+    pub speeds: Option<[f32; 3]>,
+    /// The orientation of `0x665AF0`'s answer, which the civilian Init reads (the soldier builder carries its own); `None`
+    /// when it answers no transform, an error at a civilian build.
+    pub orientation: Option<[f32; 4]>,
+    /// The game LCG.
+    pub rng: &'a mut mercs2_core::random::Lcg,
+    /// The soldier node: `0x68BFB0` and Init `0x73B550`, on the RTHuman `+0x3C` word ([`SoldierBuilder`]).
+    pub soldier: &'a mut dyn FnMut(&mut mercs2_core::random::Lcg, &mut u16) -> Result<mercs2_anim::soldier::PooledNode, String>,
+}
+
+/// What the controller Update `0x689980` reads of the world for one human, read when it runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControllerFrame {
+    /// The RuntimeInventory (`0x17BF3D8`) primary item `+0x00`; `None` without a record or with the slot empty.
+    pub primary: Option<Entity>,
+    /// The primary item has a WeaponThrown record (`0x17BC9A8`). That container's flag word `+8` has bit 3 clear, so
+    /// `0x5857E0` takes its slow path `0x649C00`, which answers the key's own record else its template's (object entity
+    /// core code map §4.5; population spawner notes, `0x649C00` read).
+    pub thrown: bool,
+    /// RuntimeHealth (`0x17BEF78`) cur `+0x04`; `None` without a record.
+    pub health: Option<f32>,
+    /// The HumanStateMachine's stance `[[+0x3C]+4]`.
+    pub stance: u32,
+}
+
+/// What one controller Update did.
+#[derive(Debug, Default)]
+pub struct ControllerUpdate {
+    /// The stance of each dispatch it ran (`0x6899DE`, `0x6899FB`).
+    pub dispatched: Vec<u32>,
+    /// The soldier nodes the release walk `0x6320B0` handed to the pool's release `0x68C070`, in walk order.
+    pub released: Vec<mercs2_anim::soldier::PooledNode>,
+    /// Code the Update reached that is not run here, by address ([`UNPORTED_IN_UPDATE`] names each).
+    pub unported: Vec<u32>,
+}
+
+/// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
+pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 4] = [
+    (0x0068_A8C0, "the ActionTable update (the action node +0xA0, its top track +0x8C, the action row +0xA4)", "anim"),
+    (0x0073_CC40, "LandMovement Update (vtable +0x40 of 0xBD2FE0)", "anim"),
+    (0x0073_9630, "CivLandMovement Update: its per-frame reads (CivFrame) are not wired", "anim"),
+    (0x0073_5DC0, "the pose snapshot's capture of the controller's pose (Evaluate is not wired)", "anim"),
+];
+
 impl HumanAnimationControllerNEW {
     /// The controller of the human `guid` as spawned: nothing built yet.
     pub fn spawned(guid: u32, civ: bool, civ_inputs: Option<CivInputs>) -> HumanAnimationControllerNEW {
-        HumanAnimationControllerNEW { guid, civ, top: mercs2_anim::graph::Blend::new(10, 0), track: None, node: None, civ_inputs }
+        HumanAnimationControllerNEW {
+            guid,
+            civ,
+            top: mercs2_anim::graph::Blend::new(10, 0),
+            track: None,
+            node: None,
+            node_source: 0,
+            next_source: 0,
+            released: Vec::new(),
+            old_civ: Vec::new(),
+            snapshot: None,
+            pending_stance: 0,
+            primary_item: None,
+            built: false,
+            civ_inputs,
+        }
     }
 
-    /// `0x689790`'s build from the top Blend on (`0x68986F..0x689969`) for a human in `stance`, whose `_HumanPhysics` upright
-    /// walk, jog and run speeds (`+0x20`, `+0x24`, `+0x28`) are `speeds` and whose orientation (`0x665AF0`) is
-    /// `orientation`, drawing from the game LCG `rng`:
-    ///
-    /// - the top Blend and the Result it feeds, no track (`+0x88` = 0, `0x6898A5`);
-    /// - the stance dispatch `0x689B90`: Upright (`0x12C07B18`) with the Civ flag builds `CivLandMovement` (ctor
-    ///   `0x738A60`, Init `0x738E00` through the vtable `+0x50` with [`CIV_HANDLES`], `0x689C67..0x689CA6`); Upright without
-    ///   it the soldier node `soldier` builds from the pool ([`StanceNode::Soldier`], [`build_soldier_node`],
-    ///   `0x689CB3..0x689CDC`); InVehicle (`0x5E2CD838`) and any stance the dispatcher does not list build nothing
-    ///   (`0x689C20`, `0x689C1A`); the four `0x1610`-byte classes are an error naming their branch;
-    /// - with a node, a track of weight 1.0 on the top Blend (`0x738500`) fed by it, reset (flag 8 clear, rate 0, progress
-    ///   1, eased 0) and faded in over [`UPRIGHT_TRACK_FADE`] (`0x689E3D..0x689F05`).
+    /// `0x689790`'s build from the top Blend on (`0x68986F..0x689969`) for a human in `stance`: the top Blend and the Result it
+    /// feeds, no track (`+0x88` = 0, `0x6898A5`), `+0x34` set, then the stance dispatch ([`Self::dispatch`]) over `reads`, on
+    /// the RTHuman `+0x3C` word `rt_flags`.
     ///
     /// Not done here: the label walk (read at spawn into [`Self::civ`]); the BoneControllerRuntime record's `+0x49` write
-    /// (`0x689E6E`), whose record `0x6682F0` creates later in the same activation (`0x6686DF`), so none exists yet; the
-    /// RTHuman flag write `0x689BAF` ([`human_animation_complete`]). STAND-IN, unported: the event `0x416C2F99` that
-    /// `0x689964` posts (`0x4F2280`, `{guid, 0x416C2F99, 1.0, -1.0, 1}`; its consumer is not read).
-    pub fn activate(
-        &mut self,
-        stance: u32,
-        speeds: [f32; 3],
-        orientation: [f32; 4],
-        rng: &mut mercs2_core::random::Lcg,
-        soldier: &mut dyn FnMut(&mut mercs2_core::random::Lcg) -> Result<mercs2_anim::soldier::PooledNode, String>,
-    ) -> Result<(), String> {
-        use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+    /// (`0x689E6E`), whose record `0x6682F0` creates later in the same activation (`0x6686DF`), so none exists yet. STAND-IN,
+    /// unported: the event `0x416C2F99` that `0x689964` posts (`0x4F2280`, `{guid, 0x416C2F99, 1.0, -1.0, 1}`; its consumer is
+    /// not read).
+    pub fn activate(&mut self, stance: u32, reads: &mut DispatchReads<'_>, rt_flags: &mut u16) -> Result<Vec<u32>, String> {
         self.top = mercs2_anim::graph::Blend::new(10, 0);
         self.track = None;
         self.node = None;
+        self.built = true;
+        let mut unported = Vec::new();
+        self.dispatch(stance, reads, rt_flags, &mut unported)?;
+        Ok(unported)
+    }
+
+    /// The stance dispatch `0x689B90(ctrl, stance)` on the RTHuman `+0x3C` word `rt_flags`:
+    ///
+    /// - `rt_flags` loses bits 8 and 15 (`and word [eax+0x3C], 0x7EFF` at `0x689BAF`);
+    /// - the new node: Upright (`0x12C07B18`) with the Civ flag builds `CivLandMovement` (ctor `0x738A60`, Init `0x738E00`
+    ///   through the vtable `+0x50` with [`CIV_HANDLES`], `0x689C67..0x689CA6`); Upright without it the soldier node `reads`'
+    ///   builder hands out ([`StanceNode::Soldier`], `0x689CB3..0x689CDC`); InVehicle (`0x5E2CD838`) builds nothing and makes
+    ///   the fade time 0 (`0x689C20`); any stance the dispatcher does not list builds nothing (`0x689C1A`) and keeps the fade
+    ///   time [`UPRIGHT_TRACK_FADE`] (`0x689BED`); the four `0x1610`-byte classes are an error naming their branch;
+    /// - with a track at `+0x88` (`0x689D8B..0x689E35`): that track is cut (release flag on, fading-in off, rate 0, progress
+    ///   1, eased 0) and `+0x88` cleared; the pose snapshot takes a top track ([`Self::snapshot_track`], `0x68B720`); the old
+    ///   node drops a reference (`0x6895D0`); a pooled soldier node (`+0x1600`) goes on the `+0x74` list ([`Self::released`]);
+    ///   `+0x94` and `+0x98` are cleared;
+    /// - with a new node (`0x689E3D..0x689F0B`): a track of weight 1.0 on the top Blend (`0x738500`) fed by it (`0x7369E0`: a
+    ///   soldier node holds one more reference), reset (flag 8 clear, rate 0, progress 1, eased 0) and faded in over the fade
+    ///   time; `+0x94` = `+0x98` = the node.
+    pub fn dispatch(&mut self, stance: u32, reads: &mut DispatchReads<'_>, rt_flags: &mut u16, unported: &mut Vec<u32>) -> Result<(), String> {
+        use mercs2_anim::graph::{TRACK_FADING_IN, TRACK_RELEASE};
+        use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+        *rt_flags &= 0x7EFF;
         if let Some(&(_, branch, vtable)) = STANCES_1610.iter().find(|(s, ..)| *s == stance) {
             return Err(format!(
                 "0x{branch:08X}: human 0x{:08X} in stance 0x{stance:08X} gets the 0x1610-byte node of vtable 0x{vtable:08X}, which is not ported",
                 self.guid
             ));
         }
+        let mut fade = UPRIGHT_TRACK_FADE;
         let node = match stance {
-            DEFAULT_STANCE if self.civ => Some(StanceNode::Civ(self.civ_node(speeds, orientation, rng)?)),
-            DEFAULT_STANCE => Some(StanceNode::Soldier(soldier(rng)?)),
-            STANCE_IN_VEHICLE => None,
+            DEFAULT_STANCE if self.civ => {
+                let guid = self.guid;
+                let speeds = reads.speeds.ok_or_else(|| format!("0x738E00: civilian 0x{guid:08X}'s build read no _HumanPhysics speeds"))?;
+                let orientation = reads.orientation.ok_or_else(|| format!("0x738E00: civilian 0x{guid:08X}: 0x665AF0 answers no transform"))?;
+                Some(StanceNode::Civ(self.civ_node(speeds, orientation, reads.rng)?))
+            }
+            DEFAULT_STANCE => Some(StanceNode::Soldier((reads.soldier)(reads.rng, rt_flags)?)),
+            STANCE_IN_VEHICLE => {
+                fade = 0.0;
+                None
+            }
             _ => None,
         };
-        if node.is_some() {
-            let slot = self.top.add_track(1.0)?;
+        if let Some(slot) = self.track.take() {
             let t = &mut self.top.slots_mut()[slot];
-            // fed by the stance node (`0x7369E0` at `0x689E78`), the top Blend's one input: source 0
-            t.source = Some(0);
-            t.flags &= !mercs2_anim::graph::TRACK_FADING_IN;
+            t.flags |= TRACK_RELEASE;
+            t.flags &= !TRACK_FADING_IN;
             t.rate = 0.0;
             t.progress = 1.0;
             t.eased = 0.0;
-            t.fade_in(UPRIGHT_TRACK_FADE);
-            self.track = Some(slot);
+            self.snapshot_track(fade, unported)?;
+            let source = self.node_source;
+            match self.node.take() {
+                Some(StanceNode::Soldier(mut p)) => {
+                    p.node.drop_ref()?;
+                    if !p.node.pooled {
+                        return Err(format!("0x689DFD: human 0x{:08X}'s soldier node (wrapper {}) is not pooled; the port builds none such", self.guid, p.wrapper));
+                    }
+                    self.released.push((source, p));
+                }
+                Some(StanceNode::Civ(n)) => self.old_civ.push((source, n)),
+                None => return Err(format!("0x689DE6: human 0x{:08X}'s controller holds a stance track (+0x88) and no node (+0x94)", self.guid)),
+            }
         }
-        self.node = node;
+        if let Some(node) = node {
+            let source = self.next_source;
+            self.next_source += 1;
+            let slot = self.top.add_track(1.0)?;
+            let node = match node {
+                StanceNode::Soldier(mut p) => {
+                    p.node.hold();
+                    StanceNode::Soldier(p)
+                }
+                civ => civ,
+            };
+            let t = &mut self.top.slots_mut()[slot];
+            t.source = Some(source);
+            t.flags &= !TRACK_FADING_IN;
+            t.rate = 0.0;
+            t.progress = 1.0;
+            t.eased = 0.0;
+            t.fade_in(fade);
+            self.track = Some(slot);
+            self.node = Some(node);
+            self.node_source = source;
+        }
         Ok(())
+    }
+
+    /// `0x68B720(ctrl, top, skeleton, fade, 0, 0)`: the pose snapshot `+0x9C`, built when there is none (word `+0x08` =
+    /// `0x000B`, no outputs); with fewer than 4 outputs, its capture of the controller's pose (`0x735DC0`, not run: listed in
+    /// `unported`) and a top track of weight 1.0 fed by it (`0x738500`, `0x7369E0`) that fades out over `fade` (flag 8 off,
+    /// release on; under [`mercs2_anim::graph::WEIGHT_EPSILON`] at once: progress 1, rate 0, eased 0; else progress
+    /// `1 - (1 - p)` of the new track's 1 and rate `1 / fade`, `0x68B831..0x68B89E`). The `0x6895B0` test and the mask of
+    /// `0x68B8A1..` need the call's fourth and fifth arguments, which the dispatch passes as 0.
+    fn snapshot_track(&mut self, fade: f32, unported: &mut Vec<u32>) -> Result<(), String> {
+        use mercs2_anim::graph::{TRACK_FADING_IN, TRACK_RELEASE, WEIGHT_EPSILON};
+        let snap = self.snapshot.get_or_insert(PoseSnapshot { word_08: 0x000B, outputs: 0 });
+        if snap.outputs >= 4 {
+            return Ok(());
+        }
+        unported.push(0x0073_5DC0);
+        snap.word_08 = (snap.word_08 & 0xFFF8).wrapping_add(8) | (snap.word_08 & 7);
+        snap.outputs += 1;
+        let slot = self.top.add_track(1.0)?;
+        let t = &mut self.top.slots_mut()[slot];
+        t.source = Some(SNAPSHOT_SOURCE);
+        let mut flags = t.flags;
+        if flags & TRACK_FADING_IN == 0 {
+            t.progress = 1.0 - t.progress;
+        }
+        flags |= TRACK_FADING_IN;
+        t.flags = flags;
+        t.rate = 1.0;
+        if WEIGHT_EPSILON > fade {
+            t.rate = 0.0;
+            t.progress = 1.0;
+            t.eased = 0.0;
+        } else {
+            t.progress = 1.0 - t.progress;
+            t.rate = 1.0 / fade;
+        }
+        t.flags = (flags & !TRACK_FADING_IN) | TRACK_RELEASE;
+        Ok(())
+    }
+
+    /// The stance-change record's part of the controller's vtable slot 13 `0x689FF0(record)` (`0x689FFB..0x68A018`): with the
+    /// record's new stance `+0x04` other than its old `+0x0C`, or equal to it while the `+0x98` node is a soldier node that
+    /// did not bind every clip (`+0x15F2` = 0), `+0xB0` = the new stance. The rest of the slot (the event `0x4F2280` for the
+    /// new action `0x502CD7E4`, the action switch from `0x68A05C`) is not ported. Nothing in the port delivers the record yet:
+    /// the HumanStateMachine setter `0x68CC00` → `0x68CF20` → the queue `0x122ECE8` → the drain `0x696D00` is the next part.
+    pub fn stance_record(&mut self, new_stance: u32, old_stance: u32) {
+        let unbound = match &self.node {
+            Some(StanceNode::Soldier(p)) => p.node.b[6] == 0,
+            _ => false,
+        };
+        if new_stance != old_stance || unbound {
+            self.pending_stance = new_stance;
+        }
+    }
+
+    /// The controller Update `0x689980(dt, guid)` (vtable `+0x08`), on the human's RTHuman record `rt`:
+    ///
+    /// 1. the primary item rebuild (`0x6899A0..0x6899E5`): when `frame`'s primary item differs from `+0xB4`, the item has no
+    ///    WeaponThrown record, and the human has no RuntimeHealth record or its cur is above 0.01, the dispatch for the
+    ///    HumanStateMachine's stance ([`Self::dispatch`]) and `+0xB4` = the item;
+    /// 2. the stance record (`0x6899EB..0x689A00`): with `+0xB0` set, its dispatch unless step 1 ran, then `+0xB0` = 0;
+    /// 3. with `+0x34` clear the Update ends (`0x689A16`); the HumanAnimationSystem record (`0x17BCCC8`) is the listener's own,
+    ///    present on every human whose controller was built (INFERRED);
+    /// 4. the ActionTable update `0x68A8C0` (not run: listed in `unported`);
+    /// 5. the RTHuman `+0x30` / `+0x34` spring (`0x689A47..0x689AC8`, SSE single precision): `w = 2 / 0.1`, `k = w·dt`,
+    ///    `d = ((k·0.235 + 0.48)·k + 1)·k + 1`, `t = (x·w + v)·dt`, `v = (v − t·w) / d`, `x = (t + x) / d`;
+    /// 6. the graph update (`0x736B30`, `0x736A80` on the Result `+0x90`): each top-track source in active order (a stance
+    ///    node's Update is listed in `unported`; the snapshot's does nothing), then the top Blend's Update `0x7386A0`, whose
+    ///    released tracks let go of their sources ([`Self::detach`]); the Result's Update `0x848E30` does nothing;
+    /// 7. with a track at `+0x88` whose `w·e` is below 1.0, RTHuman `+0x3C` loses bit `0x20` (`0x689AEB..0x689B0C`);
+    /// 8. `0x68B250` = `[0x245F160]` = `0x417660` (every capture read): true when the action row `+0xA4`'s `+0x2C` is
+    ///    `[0x245FFA8]` or `0x14BD1BBD`, or `+0xC1` is set. Only the ActionTable update writes either, so it answers false here
+    ///    and `+0xAC` is not written;
+    /// 9. a snapshot whose count is 1 (no track feeds from it) drops it, which deletes it (its bit 2 is clear), and `+0x9C` = 0
+    ///    (`0x689B4A..0x689B68`);
+    /// 10. the release walk `0x68B6B0` = `[0x2458F7C]` = `0x6320B0` (every capture read) with 0: each `+0x74` node whose count
+    ///     is 0, in list order, unlinked (`+0x80` − 1) and handed to the pool's release `0x68C070` (returned in
+    ///     [`ControllerUpdate::released`] for the caller's pool).
+    pub fn update(&mut self, dt: f32, frame: &ControllerFrame, rt: &mut mercs2_core::RtHuman, reads: &mut DispatchReads<'_>) -> Result<ControllerUpdate, String> {
+        let mut out = ControllerUpdate::default();
+        let mut fired = false;
+        if frame.primary != self.primary_item && !frame.thrown && frame.health.is_none_or(|cur| cur > REBUILD_HEALTH) {
+            self.dispatch(frame.stance, reads, &mut rt.flags_3c, &mut out.unported)?;
+            out.dispatched.push(frame.stance);
+            fired = true;
+            self.primary_item = frame.primary;
+        }
+        if self.pending_stance != 0 {
+            if !fired {
+                let stance = self.pending_stance;
+                self.dispatch(stance, reads, &mut rt.flags_3c, &mut out.unported)?;
+                out.dispatched.push(stance);
+            }
+            self.pending_stance = 0;
+        }
+        if !self.built {
+            return Ok(out);
+        }
+        out.unported.push(0x0068_A8C0);
+
+        let w = 2.0 / SPRING_TIME;
+        let k = w * dt;
+        let d = ((k * SPRING_C3 + SPRING_C2) * k + 1.0) * k + 1.0;
+        let inv = 1.0 / d;
+        let (x, v) = (rt.words_18[6], rt.words_18[7]);
+        let t = (x * w + v) * dt;
+        rt.words_18[7] = (v - t * w) * inv;
+        rt.words_18[6] = (t + x) * inv;
+
+        for &slot in self.top.active() {
+            let source = self.top.slots()[slot].source.ok_or_else(|| format!("0x736A80: human 0x{:08X}'s top track {slot} has no source", self.guid))?;
+            if source == SNAPSHOT_SOURCE {
+                continue;
+            }
+            let soldier = match &self.node {
+                Some(n) if source == self.node_source => matches!(n, StanceNode::Soldier(_)),
+                _ => self.released.iter().any(|(s, _)| *s == source),
+            };
+            out.unported.push(if soldier { 0x0073_CC40 } else { 0x0073_9630 });
+        }
+        for source in self.top.update(dt) {
+            self.detach(source)?;
+        }
+
+        if let Some(slot) = self.track {
+            let t = &self.top.slots()[slot];
+            if 1.0 > t.weight * t.eased {
+                rt.flags_3c &= 0xFFDF;
+            }
+        }
+
+        if self.snapshot.is_some_and(|s| s.word_08 & 0xFFF8 == 8) {
+            self.snapshot = None;
+        }
+
+        let mut i = 0;
+        while i < self.released.len() {
+            if self.released[i].1.node.refs() != 0 {
+                i += 1;
+                continue;
+            }
+            out.released.push(self.released.remove(i).1);
+        }
+        Ok(out)
+    }
+
+    /// A top track released its source `source` (`0x7387A0` → `0x736950`): the node drops a reference (a soldier node on
+    /// the `+0x74` list stays there for the release walk; a civilian node at 0 is deleted; the snapshot loses the output).
+    fn detach(&mut self, source: u32) -> Result<(), String> {
+        if source == SNAPSHOT_SOURCE {
+            let snap = self.snapshot.as_mut().ok_or_else(|| format!("0x736950: human 0x{:08X}'s top track let go of a pose snapshot it does not hold", self.guid))?;
+            if snap.refs() == 0 || snap.outputs == 0 {
+                return Err(format!("0x736950: human 0x{:08X}'s pose snapshot drops a reference at word 0x{:04X}, {} outputs", self.guid, snap.word_08, snap.outputs));
+            }
+            snap.word_08 = (snap.word_08 & 0xFFF8) - 8 | (snap.word_08 & 7);
+            snap.outputs -= 1;
+            if snap.refs() == 0 && snap.word_08 & 4 == 0 {
+                self.snapshot = None;
+            }
+            return Ok(());
+        }
+        if let Some((_, p)) = self.released.iter_mut().find(|(s, _)| *s == source) {
+            p.node.drop_ref()?;
+            return Ok(());
+        }
+        if let Some(i) = self.old_civ.iter().position(|(s, _)| *s == source) {
+            self.old_civ.remove(i);
+            return Ok(());
+        }
+        Err(format!("0x7387A0: human 0x{:08X}'s top Blend released a track fed by source {source}, which the controller does not hold", self.guid))
     }
 
     /// The civilian node: the constructor `0x738A60` and Init `0x738E00`, its four lookups `0x743CD0` drawing from `rng` in
@@ -512,7 +841,8 @@ pub fn build_soldier_node(
 ///   ([`mercs2_core::RtHuman::at_creation`]); the Carryable lookup (`0x667D83`) finds nothing for a human here (no template
 ///   carries the class, [`spawn_character`]), so it is not carried;
 /// - the stance is the one the HumanStateMachine is created in (`0x667E26`: Upright; a rider's own RiderLink makes it
-///   InVehicle, `0x667E03..`); the stance dispatch first clears the RTHuman `+0x3C` bits 8 and 15 (`and word [eax+0x3C],
+///   InVehicle, `0x667E03..`), and a human without a HumanStateMachine gets one in that stance, action Idle; the stance
+///   dispatch first clears the RTHuman `+0x3C` bits 8 and 15 (`and word [eax+0x3C],
 ///   0x7EFF` at `0x689BAF`); `controller` (the `0x689620` object, spawned with what its build reads of the world) is built
 ///   ([`HumanAnimationControllerNEW::activate`]), an Upright soldier's node by `agents`' soldier builder
 ///   ([`crate::locomotion::AgentWorld::soldier`]; Init clears the `+0x3C` bit `0x20`), drawing from `agents`' LCG, and
@@ -539,15 +869,26 @@ pub fn human_animation_complete(
         crate::locomotion::Riding::Seated(_) => mercs2_formats::anim_select::STANCE_IN_VEHICLE,
     };
     let speeds = [physics.upright_walk_speed, physics.upright_jog_speed, physics.upright_run_speed];
-    let mut flags = ecs.get::<&mercs2_core::RtHuman>(entity).map_err(|e| format!("idx42: human 0x{guid:08X}'s RTHuman: {e}"))?.flags_3c & 0x7EFF;
+    // The HumanStateMachine is created here when the human has none (`0x667CB0`; [`DEFAULT_STANCE`]): in the stance the
+    // dispatch builds for, action Idle. A human `spawn_character` built holds one already.
+    if ecs.get::<&mercs2_core::HumanState>(entity).is_err() {
+        ecs.insert_one(entity, mercs2_core::HumanState { stance, action: DEFAULT_ACTION, ..mercs2_core::HumanState::default() })
+            .map_err(|e| format!("idx42 (0x667CB0): human 0x{guid:08X}'s HumanStateMachine: {e}"))?;
+    }
+    let mut flags = ecs.get::<&mercs2_core::RtHuman>(entity).map_err(|e| format!("idx42: human 0x{guid:08X}'s RTHuman: {e}"))?.flags_3c;
     {
         let world: &World = ecs;
         let soldier = &mut agents.soldier;
-        let mut build = |rng: &mut mercs2_core::random::Lcg| match soldier.as_deref_mut() {
-            Some(s) => s(world, SoldierAt { entity, guid, orientation }, rng, &mut flags),
+        let mut build = |rng: &mut mercs2_core::random::Lcg, flags: &mut u16| match soldier.as_deref_mut() {
+            Some(s) => s(world, SoldierAt { entity, guid, orientation }, rng, flags),
             None => Err(format!("idx42 (0x689CB3): Upright soldier 0x{guid:08X} and no soldier-node builder attached to the drain")),
         };
-        controller.activate(stance, speeds, orientation, agents.rng, &mut build)?;
+        let mut reads = DispatchReads { speeds: Some(speeds), orientation: Some(orientation), rng: agents.rng, soldier: &mut build };
+        // The snapshot's capture (0x735DC0) needs a +0x88 track, which a controller being built does not hold.
+        let unported = controller.activate(stance, &mut reads, &mut flags)?;
+        if !unported.is_empty() {
+            return Err(format!("idx42: human 0x{guid:08X}'s build reached {unported:08X?}, which a first dispatch cannot reach"));
+        }
     }
     let lcg = agents.rng.state;
     match &controller.node {
@@ -570,6 +911,86 @@ pub fn human_animation_complete(
         .map_err(|e| format!("idx42 (0x667CB0): human 0x{guid:08X}'s entity {entity:?}: {e}"))?;
     ecs.get::<&mut mercs2_core::RtHuman>(entity).map_err(|e| format!("idx42: human 0x{guid:08X}'s RTHuman: {e}"))?.flags_3c = flags;
     Ok(())
+}
+
+/// What the per-frame controller pass ([`update_human_controllers`]) reads of the world beyond the ECS, and the soldier pool
+/// it builds from and releases to.
+pub trait ControllerWorld {
+    /// GetTransform `0x665AF0`'s orientation for `guid`; `None` when it answers no transform.
+    fn orientation(&self, guid: u32) -> Option<[f32; 4]>;
+    /// The `_HumanPhysics` upright walk, jog and run speeds of `guid`'s template.
+    fn speeds(&self, guid: u32) -> Result<[f32; 3], String>;
+    /// `item` has a WeaponThrown record, its own else its template's ([`ControllerFrame::thrown`]).
+    fn thrown(&self, ecs: &World, item: Entity) -> Result<bool, String>;
+    /// The soldier node builder ([`SoldierBuilder`]).
+    fn soldier(&mut self, ecs: &World, at: SoldierAt, rng: &mut mercs2_core::random::Lcg, rt_flags: &mut u16) -> Result<mercs2_anim::soldier::PooledNode, String>;
+    /// The soldier pool's release `0x68C070`.
+    fn release(&mut self, node: mercs2_anim::soldier::PooledNode) -> Result<(), String>;
+}
+
+/// One run of the controller Update `0x689980` ([`HumanAnimationControllerNEW::update`]) for every human holding a
+/// controller, in entity order, with `dt`, drawing from the game LCG `rng`: each human's [`ControllerFrame`] read from `ecs`
+/// when its Update runs (RuntimeInventory `+0x00`, RuntimeHealth cur as [`mercs2_core::Health`], the HumanStateMachine's
+/// stance as [`mercs2_core::HumanState`]); the RTHuman record, which the Update reads unconditionally (`0x689A65`), an
+/// error when missing; each released soldier node handed to `world`'s pool release. Answers what each human's Update did
+/// ([`ControllerPass`]).
+///
+/// DEPARTURE: retail runs the Update from the animation update job `0x695B00` (through `0x685AA0`) for the
+/// BoneControllerRuntime records the cadence pass selects (`mercs2_anim::foot_select::frame`), with each record's `+0x6C`
+/// time; the port has no BoneControllerRuntime records (listener 48's `0x6682F0` is not ported), so every controller runs
+/// every frame with the frame's `dt`.
+pub fn update_human_controllers(
+    ecs: &World,
+    dt: f32,
+    rng: &mut mercs2_core::random::Lcg,
+    world: &mut dyn ControllerWorld,
+) -> Result<Vec<ControllerPass>, String> {
+    let entities: Vec<Entity> = ecs.query::<(Entity, &HumanAnimationControllerNEW)>().iter().map(|(e, _)| e).collect();
+    let mut out = Vec::with_capacity(entities.len());
+    for entity in entities {
+        let mut c = ecs.get::<&mut HumanAnimationControllerNEW>(entity).map_err(|e| format!("0x689980: {entity:?}: {e}"))?;
+        let guid = c.guid;
+        let primary = ecs.get::<&crate::combat::components::RuntimeInventory>(entity).ok().and_then(|inv| inv.equipped_primary);
+        let thrown = match primary {
+            Some(item) => world.thrown(ecs, item)?,
+            None => false,
+        };
+        let frame = ControllerFrame {
+            primary,
+            thrown,
+            health: ecs.get::<&mercs2_core::Health>(entity).ok().map(|h| h.cur),
+            stance: ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("0x6899D6: human 0x{guid:08X}'s HumanStateMachine: {e}"))?.stance,
+        };
+        let mut rt = ecs.get::<&mut mercs2_core::RtHuman>(entity).map_err(|e| format!("0x689A65: human 0x{guid:08X} has no RTHuman record ({e}); the exe reads [0x30] of a null record"))?;
+        let orientation = world.orientation(guid);
+        let speeds = if c.civ { Some(world.speeds(guid)?) } else { None };
+        let update = {
+            let mut build = |rng: &mut mercs2_core::random::Lcg, flags: &mut u16| {
+                let orientation = orientation.ok_or_else(|| format!("0x73B550: soldier 0x{guid:08X}: 0x665AF0 answers no transform"))?;
+                world.soldier(ecs, SoldierAt { entity, guid, orientation }, rng, flags)
+            };
+            let mut reads = DispatchReads { speeds, orientation, rng: &mut *rng, soldier: &mut build };
+            c.update(dt, &frame, &mut rt, &mut reads).map_err(|e| format!("0x689980 (human 0x{guid:08X}): {e}"))?
+        };
+        let ControllerUpdate { dispatched, released, unported } = update;
+        let mut released_wrappers = Vec::with_capacity(released.len());
+        for p in released {
+            released_wrappers.push(p.wrapper);
+            world.release(p).map_err(|e| format!("0x6320B0 (human 0x{guid:08X}): {e}"))?;
+        }
+        out.push(ControllerPass { guid, dispatched, released_wrappers, unported });
+    }
+    Ok(out)
+}
+
+/// What [`update_human_controllers`] did for one human: its guid, the stance of each dispatch, the pool wrappers its
+/// release walk handed back (the nodes are the pool's again), and the unported code its Update reached.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ControllerPass {
+    pub guid: u32,
+    pub dispatched: Vec<u32>,
+    pub released_wrappers: Vec<u32>,
+    pub unported: Vec<u32>,
 }
 
 /// A standard 4-wheel car layout (front steered/unpowered, rear powered) — the hardpoints
@@ -663,28 +1084,126 @@ mod tests {
         let mut rng = Lcg::new(7);
         let mut pool = mercs2_anim::soldier::SoldierPool::new().unwrap();
         let mut built = 0;
-        let mut build = |_: &mut Lcg| {
+        let mut build = |_: &mut Lcg, _: &mut u16| {
             built += 1;
             pool.fetch()
         };
+        let mut flags = 0xFFFF_u16;
 
         let mut soldier = HumanAnimationControllerNEW::spawned(0x4004_08AA, false, None);
-        soldier.activate(DEFAULT_STANCE, speeds, q, &mut rng, &mut build).unwrap();
+        let mut reads = DispatchReads { speeds: Some(speeds), orientation: Some(q), rng: &mut rng, soldier: &mut build };
+        soldier.activate(DEFAULT_STANCE, &mut reads, &mut flags).unwrap();
+        assert_eq!(flags, 0x7EFF, "0x689BAF clears bits 8 and 15");
         assert!(matches!(&soldier.node, Some(StanceNode::Soldier(p)) if p.wrapper == 0), "the pool's free-list head");
         let t = &soldier.top.slots()[soldier.track.unwrap()];
         assert_eq!((t.progress, t.rate, t.eased, t.weight, t.flags), (0.0, 5.0, 0.0, 1.0, 0x28));
-        assert_eq!(rng.state, 7, "the dispatch draws nothing itself");
+        assert_eq!(reads.rng.state, 7, "the dispatch draws nothing itself");
 
         let mut rider = HumanAnimationControllerNEW::spawned(0x4004_B452, true, None);
-        rider.activate(STANCE_IN_VEHICLE, speeds, q, &mut rng, &mut build).unwrap();
+        rider.activate(STANCE_IN_VEHICLE, &mut reads, &mut flags).unwrap();
         assert!(rider.node.is_none() && rider.track.is_none() && rider.top.active().is_empty());
-        assert_eq!(rng.state, 7);
+        assert_eq!(reads.rng.state, 7);
 
-        let e = soldier.activate(0x614D_B965, speeds, q, &mut rng, &mut build).unwrap_err();
+        let e = soldier.activate(0x614D_B965, &mut reads, &mut flags).unwrap_err();
         assert!(e.starts_with("0x00689CE5:"), "{e}");
-        let e = HumanAnimationControllerNEW::spawned(1, true, None).activate(DEFAULT_STANCE, speeds, q, &mut rng, &mut build).unwrap_err();
+        let e = HumanAnimationControllerNEW::spawned(1, true, None).activate(DEFAULT_STANCE, &mut reads, &mut flags).unwrap_err();
         assert!(e.contains("without its civ node's reads"), "{e}");
+        drop(reads);
         assert_eq!(built, 1, "only the Upright soldier's dispatch builds a soldier node");
+    }
+
+    /// A soldier controller built Upright from a pool (Init not run: the builder hands the node as the pool does), on an
+    /// RTHuman with bit 0x20 set, and the item entity its RuntimeInventory primary will hold.
+    fn built_soldier() -> (HumanAnimationControllerNEW, mercs2_anim::soldier::SoldierPool, mercs2_core::RtHuman, Entity) {
+        use mercs2_core::random::Lcg;
+        let mut pool = mercs2_anim::soldier::SoldierPool::new().unwrap();
+        let mut c = HumanAnimationControllerNEW::spawned(0x4000_0003, false, None);
+        let mut rng = Lcg::new(7);
+        let mut rt = mercs2_core::RtHuman::at_creation(None, false);
+        let mut build = |_: &mut Lcg, _: &mut u16| pool.fetch();
+        let mut reads = DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build };
+        assert!(c.activate(DEFAULT_STANCE, &mut reads, &mut rt.flags_3c).unwrap().is_empty());
+        rt.flags_3c |= 0x20;
+        let mut w = World::new();
+        let item = w.spawn(());
+        (c, pool, rt, item)
+    }
+
+    /// One controller Update over `pool`: the released nodes go back to it; answers what the Update did.
+    fn step(c: &mut HumanAnimationControllerNEW, pool: &mut mercs2_anim::soldier::SoldierPool, rt: &mut mercs2_core::RtHuman, frame: &ControllerFrame, dt: f32) -> (Vec<u32>, Vec<u32>) {
+        use mercs2_core::random::Lcg;
+        let mut rng = Lcg::new(7);
+        let fetch = std::cell::RefCell::new(&mut *pool);
+        let mut build = |_: &mut Lcg, _: &mut u16| fetch.borrow_mut().fetch();
+        let mut reads = DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build };
+        let out = c.update(dt, frame, rt, &mut reads).unwrap();
+        drop(reads);
+        let released: Vec<u32> = out.released.iter().map(|p| p.wrapper).collect();
+        for p in out.released {
+            fetch.borrow_mut().release(p).unwrap();
+        }
+        (out.dispatched, released)
+    }
+
+    /// The controller Update `0x689980`'s item rebuild (`0x6899A0..0x6899E5`) and release walk (`0x6320B0`): a new primary
+    /// item rebuilds Upright from the pool's head; the old node's track is cut and released by the top Blend in the same
+    /// Update, so its count reaches 0 and the walk hands it to the pool's tail; the pose snapshot takes a track fading out
+    /// over 0.2 s; the new track fading in clears RTHuman bit 0x20 (`0x689B0C`). Negative controls: RuntimeHealth cur of
+    /// exactly 0.01, a NaN cur, and a WeaponThrown item rebuild nothing (and so keep `+0xB4`).
+    #[test]
+    fn a_new_primary_item_rebuilds_the_node_and_releases_the_old_one() {
+        let (mut c, mut pool, mut rt, item) = built_soldier();
+        let frame = ControllerFrame { primary: Some(item), thrown: false, health: Some(100.0), stance: DEFAULT_STANCE };
+        for (health, thrown, what) in [(Some(0.01), false, "cur 0.01"), (Some(f32::NAN), false, "cur NaN"), (Some(100.0), true, "a thrown item")] {
+            let mut c2 = c.clone();
+            let mut pool2 = pool.clone();
+            let mut rt2 = rt;
+            let (dispatched, released) = step(&mut c2, &mut pool2, &mut rt2, &ControllerFrame { health, thrown, ..frame }, 1.0 / 30.0);
+            assert!(dispatched.is_empty() && released.is_empty(), "{what}: no rebuild");
+            assert_eq!(c2.primary_item, None, "{what}: +0xB4 kept");
+        }
+        let (dispatched, released) = step(&mut c, &mut pool, &mut rt, &frame, 1.0 / 30.0);
+        assert_eq!(dispatched, vec![DEFAULT_STANCE]);
+        assert_eq!(released, vec![0], "the old node (wrapper 0) released in the same Update");
+        assert_eq!(c.primary_item, Some(item));
+        assert!(matches!(&c.node, Some(StanceNode::Soldier(p)) if p.wrapper == 1 && p.node.refs() == 2), "the next head, held by Init and its track");
+        assert!(c.released.is_empty());
+        let free = pool.free_wrappers();
+        assert_eq!((free.first(), free.last()), (Some(&2), Some(&0)), "fetch from the head, release to the tail");
+        let snap = c.snapshot.expect("the pose snapshot");
+        assert_eq!((snap.refs(), snap.outputs), (2, 1));
+        let tracks: Vec<_> = c.top.active().iter().map(|&s| c.top.slots()[s].clone()).collect();
+        assert_eq!(tracks.len(), 2, "the snapshot's and the new node's");
+        assert_eq!(rt.flags_3c & 0x20, 0, "0x689B0C: the new track's w*e is below 1.0");
+        // the snapshot fades out over 0.2 s, then the Update drops it
+        let (dispatched, released) = step(&mut c, &mut pool, &mut rt, &frame, 0.25);
+        assert!(dispatched.is_empty() && released.is_empty());
+        assert_eq!(c.snapshot, None, "count back to 1: dropped and deleted, +0x9C = 0");
+        assert_eq!(c.top.active().len(), 1);
+    }
+
+    /// The stance record (`0x689FF0` → `+0xB0`) of InVehicle: the next Update dispatches it (fade time 0): no node, the old
+    /// node and the snapshot's track both cut at once, so the node goes back to the pool and the snapshot is dropped in that
+    /// Update; `+0xB0` is cleared. A record with the same stance and a node that bound every clip sets nothing.
+    #[test]
+    fn an_in_vehicle_record_releases_the_node_at_the_next_update() {
+        use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+        let (mut c, mut pool, mut rt, _) = built_soldier();
+        if let Some(StanceNode::Soldier(p)) = &mut c.node {
+            p.node.b[6] = 1;
+        }
+        c.stance_record(DEFAULT_STANCE, DEFAULT_STANCE);
+        assert_eq!(c.pending_stance, 0, "same stance, every clip bound");
+        c.stance_record(STANCE_IN_VEHICLE, DEFAULT_STANCE);
+        assert_eq!(c.pending_stance, STANCE_IN_VEHICLE);
+        let frame = ControllerFrame { primary: None, thrown: false, health: Some(100.0), stance: STANCE_IN_VEHICLE };
+        let (dispatched, released) = step(&mut c, &mut pool, &mut rt, &frame, 1.0 / 30.0);
+        assert_eq!(dispatched, vec![STANCE_IN_VEHICLE]);
+        assert_eq!(released, vec![0]);
+        assert!(c.node.is_none() && c.track.is_none() && c.top.active().is_empty() && c.snapshot.is_none());
+        assert_eq!(c.pending_stance, 0);
+        assert_eq!(pool.free_wrappers().last(), Some(&0));
+        assert_eq!(pool.free_nodes().last().map(|n| n.word_08), Some(0x0007), "count 0 in the free list, as the captures' free nodes");
     }
 
     /// Cross-system: a vehicle is damageable. Bullets lower its pool and a big enough hit destroys it —
