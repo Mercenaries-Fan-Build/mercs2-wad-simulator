@@ -271,7 +271,7 @@ impl LandMovement {
         let guid = self.guid;
         let facing = heading(rt.facing.x, rt.facing.z);
         let actor = frame.actor.ok_or_else(|| {
-            format!("0x73CD9F: soldier 0x{guid:08X} has no human physics actor (0x17BF888 record answering vtable +0xE0 == 1); the exe reads [0x3F4]")
+            format!("0x73CD9F: soldier 0x{guid:08X} has no human physics actor (0x17BF888 record answering vtable +0xE0 == 1); the exe reads [0x3F4] (retail-defect catalog #94)")
         })?;
         if self.b[4] != 0 {
             let r = [rt.facing.x, rt.facing.y, rt.facing.z];
