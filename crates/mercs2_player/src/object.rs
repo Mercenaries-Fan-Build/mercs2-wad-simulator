@@ -61,6 +61,13 @@ pub struct ReticleState {
     pub offset_y: f32,
     /// `+0x11C` — GUID of the object under the reticle, `0` for none. Confidence **H**.
     pub target: u64,
+    /// `+0x120` — the part of the target under the reticle: 0 when a ray hit is read (`0x006A2703`) or the acquisition
+    /// answers another object (`0x006A2AE9`); the hit part's answer (`0x006A2780`).
+    pub part: u32,
+    /// `+0x15C` — the grapple target (`0x006A2C15`), 0 when its time runs out or no grapple is possible.
+    pub grapple: u32,
+    /// `+0x160` — the grapple target's time left, seconds, lowered by `dt` each update (`0x006A2AF3`).
+    pub grapple_time: f32,
     /// `+0x124`..`+0x12C` — the aim point: the reticle ray's hit point, or its end point on a miss, a frame late
     /// (`0x006A26DA`, `0x006A2796`); the on-foot mapper hands it to the held weapon (`0x0069D968`).
     pub aim: [f32; 3],
@@ -78,12 +85,15 @@ pub struct ReticleState {
 
 impl Default for ReticleState {
     /// The constructor's values (`FUN_0069FE20`): `+0x118`, `+0x174` and `+0x4F0` as its stores write them. `target`,
-    /// `aim`, `origin` and `direction` are 0, INFERRED: the constructor does not store them, and the range of its
-    /// `0x009EE8D8` call (`0x0069FEBC`) is not read.
+    /// `part`, `grapple`, `grapple_time`, `aim`, `origin` and `direction` are 0, INFERRED: the constructor does not store
+    /// them, and the range of its `0x009EE8D8` call (`0x0069FEBC`) is not read.
     fn default() -> Self {
         ReticleState {
             offset_y: f32::from_bits(0x3E80_0000),
             target: 0,
+            part: 0,
+            grapple: 0,
+            grapple_time: 0.0,
             aim: [0.0; 3],
             origin: [0.0; 3],
             direction: [0.0; 3],
