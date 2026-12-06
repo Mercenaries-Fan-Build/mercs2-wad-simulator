@@ -236,11 +236,13 @@ impl EquipmentRecord {
         }
     }
 
-    /// The row as the carried item's [`crate::components::Equipment`]: the slot class and the hand attach's
-    /// two hardpoints (`+0x0C`, `+0x10`).
+    /// The row as the carried item's [`crate::components::Equipment`]: the slot class, the animation class and
+    /// name (`+0x04`, `+0x08`) and the hand attach's two hardpoints (`+0x0C`, `+0x10`).
     pub fn component(&self) -> crate::components::Equipment {
         crate::components::Equipment {
             class: self.slot_class(),
+            equipment_class: self.equipment_class,
+            equipment_name: self.equipment_name,
             local_hardpoint: self.equip_local_hardpoint,
             remote_hardpoint: self.equip_remote_hardpoint,
         }
