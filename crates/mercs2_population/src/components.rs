@@ -89,11 +89,11 @@ pub const POPULATION_DENSITY_POOL: (u32, u32) = (128, 64);
 /// region ([`crate::regions`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PopulationDensity {
-    /// `+0x00`: the desired people a player inside the region gets (region `+0x24`, written to `[0xED55C8 + 4p]` by
-    /// the region select `0x4D60E0`).
-    pub people: i32,
-    /// `+0x04`: the desired vehicles (region `+0x28`, `[0xED55B0 + 4p]`).
+    /// `+0x00`: the desired vehicles a player inside the region gets (region `+0x24`, written to `[0xED55C8 + 4p]` by
+    /// the region select `0x4D60E0`; [`crate::density::DensityInputs::desired_vehicles`]).
     pub vehicles: i32,
+    /// `+0x04`: the desired people (region `+0x28`, `[0xED55B0 + 4p]`).
+    pub people: i32,
     /// `+0x08` / `+0x0C`: two name references (region `+0x2C` / `+0x30`). The region acquires each non-zero one through
     /// `0x4E90E0` when it first becomes active (`+0x30` first) and releases them when it leaves the active list. Both
     /// in `{-1, 0, 0x80008386, 0x80008387}` marks the region unnamed (region `+0x45`, the wider 200 m margin).
@@ -111,8 +111,8 @@ impl PopulationDensity {
     /// The record from its seven words (`+0x14` through [`TrafficControl::from_raw`]).
     pub fn from_words(w: &[u32; 7]) -> PopulationDensity {
         PopulationDensity {
-            people: w[0] as i32,
-            vehicles: w[1] as i32,
+            vehicles: w[0] as i32,
+            people: w[1] as i32,
             refs: [w[2], w[3]],
             priority: w[4] as i32,
             traffic: TrafficControl::from_raw(w[5] as i32),
@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(PopulationDensity::default().traffic, TrafficControl::Default);
         assert_eq!(PopulationDensity::default().refs, [0; 2]);
         let r = PopulationDensity::from_words(&[6, 10, 0x8000_A48D, 0x8000_9CFD, 100, 4, 7]);
-        assert_eq!((r.people, r.vehicles, r.refs, r.priority, r.traffic, r.faction), (6, 10, [0x8000_A48D, 0x8000_9CFD], 100, TrafficControl::BanFaction, 7));
+        assert_eq!((r.vehicles, r.people, r.refs, r.priority, r.traffic, r.faction), (6, 10, [0x8000_A48D, 0x8000_9CFD], 100, TrafficControl::BanFaction, 7));
         assert_eq!(PopulationDynamicRoad::default().road_type, DynamicRoadType::Overpass);
         assert_eq!(PopulationFlow::default().flow_type, FlowControlType::StopSign);
         assert_eq!(SkirmishSpawnList::default().slots, [0; 6]);
