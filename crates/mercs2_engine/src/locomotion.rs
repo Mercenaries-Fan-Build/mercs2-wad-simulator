@@ -672,28 +672,17 @@ mod tests {
     }
 
     /// The listener sets of the mid-mission capture's humans (`npc_actors/activation.md` §1.2, PROVEN from their Flags
-    /// records): a soldier's classes give its 10 listeners and the hero's (no Ai, `BoneCtrlStrapOn`) its 10, through the
-    /// listeners' name hashes ([`crate::game_world::listeners_of_classes`]); classes no listener names (`Label`, `Health`)
-    /// give none.
+    /// records) from their signature bits ([`crate::game_world::listeners_of_signature`]): a soldier's (HibernationControl
+    /// 87, ModelName 111, `_HumanPhysics` 205, Ai 0, Stimulus 171, HumanAnimationSystem 92, EquipmentLink 75, SoundEffect
+    /// 159, ObjectScript 120) give its 10 listeners, HibernationControl's bit both of its listeners (3, 41); the hero's (no
+    /// Ai, BoneCtrlStrapOn 21) its 10; bits no listener tests (the runtime ids 221, 222 the capture's soldiers hold) none.
     #[test]
-    fn the_capture_humans_classes_give_their_listener_sets() {
-        use crate::game_world::listeners_of_classes;
-        let soldier = [
-            "HibernationControl",
-            "ModelName",
-            "_HumanPhysics",
-            "Ai",
-            "Stimulus",
-            "HumanAnimationSystem",
-            "EquipmentLink",
-            "SoundEffect",
-            "ObjectScript",
-            "Label",
-            "Health",
-        ];
-        assert_eq!(listeners_of_classes(soldier), [3, 4, 16, 21, 29, 41, 42, 81, 85, 89]);
-        let hero = ["HibernationControl", "ModelName", "_HumanPhysics", "Stimulus", "HumanAnimationSystem", "BoneCtrlStrapOn", "EquipmentLink", "SoundEffect", "ObjectScript"];
-        assert_eq!(listeners_of_classes(hero), [3, 4, 16, 29, 41, 42, 48, 81, 85, 89]);
+    fn the_capture_humans_signatures_give_their_listener_sets() {
+        use crate::game_world::listeners_of_signature;
+        let soldier = [87, 111, 205, 0, 171, 92, 75, 159, 120, 221, 222];
+        assert_eq!(listeners_of_signature(&soldier), [3, 4, 16, 21, 29, 41, 42, 81, 85, 89]);
+        let hero = [87, 111, 205, 171, 92, 21, 75, 159, 120];
+        assert_eq!(listeners_of_signature(&hero), [3, 4, 16, 29, 41, 42, 48, 81, 85, 89]);
     }
 
     /// A soldier's complete from `_HumanPhysics`' listener on calls the ported listeners in the array's order
