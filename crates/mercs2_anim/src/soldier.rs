@@ -2,10 +2,14 @@
 //! without the Civ label gets, the hero on foot among them (`blend_graph.md` §2 of the NPC-actors notes,
 //! <https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/npc_actors/blend_graph.md>).
 //!
-//! Ported from the exe's bytes: the constructor `0x73A130` ([`LandMovement::new`]). Gated by `tests/soldier_ctor_gates.rs`
-//! against `0x73A130` run in the notes emulator (`gates/a8_soldier_ctor_emu.py`), whose output the new-game capture's 28
-//! never-owned pool nodes equal on every bit the constructor defines. Not ported yet: Init `0x73B550`, Update `0x73CC40`,
-//! Evaluate, the Subtract (`0xBD3520`) and Hand Fixup (`0xBD3580`) nodes' Init and Evaluate.
+//! Ported from the exe's bytes: the constructor `0x73A130` ([`LandMovement::new`]), Init `0x73B550` ([`LandMovement::init`])
+//! with the lookup cache `0x740880` ([`LookupCache`]), the masks `0x7381D0`, Hand Fixup's Init `0x748750`
+//! ([`HandFixup::init`]) and the mode entries Init runs. Gated by `tests/soldier_ctor_gates.rs` (gate A8: `0x73A130` in the
+//! notes emulator, `gates/a8_soldier_ctor_emu.py`, equal to the new-game capture's 28 never-owned pool nodes on every
+//! defined bit) and `tests/soldier_init_gates.rs` (gate A9: `0x689790` → `0x689B90` → the pool → Init run in the notes
+//! emulator on the mid-mission capture's twelve live soldiers and its hero, on a recycled and a fresh node, with the
+//! cache hitting and missing, `gates/a9_soldier_init_emu.py`). Not ported yet: Update `0x73CC40`, Evaluate, the Subtract
+//! (`0xBD3520`) node and Hand Fixup's Evaluate.
 //!
 //! The graph: 39 samplers feed ten blends; two Subtract nodes take the aim pose relative to its reference; the blend
 //! "MoveAim" (`+0x11B8`) mixes movement, loose movement, aim and the no-aim additive; Hand Fixup, the blend "PostIK", the
@@ -13,8 +17,10 @@
 //! source is the offset of the node feeding it. The node keeps the address of each of its blend tracks in its own words
 //! ([`TRACK_FIELDS`]: `+0x11A8` is the MoveAim track fed by the aim blend, whose full weight the aim bit `0x74054E` tests).
 
-use crate::foot_placement::FootPlacement;
-use crate::graph::{Blend, GlobalSrt, Sampler};
+use crate::foot_placement::{EntityTransform, FootPlacement};
+use crate::graph::{AnimAsset, Blend, BoneTable, ClipLookup, GlobalSrt, Sampler, TRACK_FADING_IN};
+use mercs2_core::random::Lcg;
+use mercs2_formats::anim_select::{LookupRow, EQUIPMENT_BARE, NONE_SENTINEL};
 
 /// The node's size in bytes (`0x84AC20(0x1610, 1)` at `0x248B957`).
 pub const NODE_SIZE: u32 = 0x1610;
@@ -110,11 +116,19 @@ pub struct HandFixupBlock {
     pub v30: [f32; 4],
 }
 
-/// The Hand Fixup node's state as `0x7484D0` constructs it (`0x7484D0..0x748723`).
+/// The Hand Fixup node's state as `0x7484D0` constructs it (`0x7484D0..0x748723`) and Init `0x748750` sets it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HandFixup {
-    /// `+0x48`, `+0x4C`: 0.
+    /// `+0x38..+0x44`: the skeleton table's values (`0x8242B0`, else `+0x24`) of the bones [`HAND_FIXUP_BONES`]; Init only
+    /// (the constructor leaves them as the allocator handed them out: held as 0).
+    pub bones_38: [u32; 4],
+    /// `+0x48`, `+0x4C`: 0 (the constructor; Init writes its `eax` / `ecx`, both 0 from `0x73BC5C`).
     pub w48: [u32; 2],
+    /// `+0x50`, `+0x54`: `0xE68BCD4D`, `0xA99F98B3` (Init, `0x748B62`).
+    pub w50: [u32; 2],
+    /// `+0x58`, `+0x5C`: the reference pose's twist about x ([`crate::pose::quat_twist_angle`]) of bone `+0x40` minus that
+    /// of bone `+0x38`, and of bone `+0x44` minus bone `+0x3C` (Init `0x748A5C..0x748B5D`).
+    pub twist: [f32; 2],
     /// `+0x60` and `+0xA0`.
     pub blocks: [HandFixupBlock; 2],
     /// `+0xE0`: 0.
@@ -141,7 +155,10 @@ impl HandFixup {
     pub fn constructed() -> HandFixup {
         let block = HandFixupBlock { bones: [0xFFFF; 3], v10: [0.0; 4], f20: -1.0, v24: [1.0; 3], v30: [0.0; 4] };
         HandFixup {
+            bones_38: [0; 4],
             w48: [0; 2],
+            w50: [0; 2],
+            twist: [0.0; 2],
             blocks: [block.clone(), block],
             b_e0: 0,
             v_e4: [0.0; 3],
@@ -153,7 +170,266 @@ impl HandFixup {
             b_1b0: [0; 2],
         }
     }
+
+    /// Init `0x748750(skeleton, byte)` (`eax` = `ecx` = 0 from the soldier Init): the flags clear (`+0x1C &= 0x87`), `+0x48`
+    /// / `+0x4C` = 0, `+0xE0` = `byte`, `+0xE4..` zero and `+0xF4` the identity, `+0x19C` + 1, `+0x190..` zero and `+0x1A0`
+    /// the identity, `+0x1B0` / `+0x1B1` = 0; the four bones [`HAND_FIXUP_BONES`] into `+0x38..+0x44`; each block's bones
+    /// (block 0 `+0x60`: [`HAND_FIXUP_BLOCK_BONES`]`[0]` and the low word of `+0x38`; block 1 `+0xA0`: `[1]` and `+0x3C`)
+    /// with `(0, 0, 1, 0)` at `+0x10`, -1.0 at `+0x20` and 1.0 at `+0x24..+0x2C`; the two reference twists; `+0x50` / `+0x54`.
+    ///
+    /// `+0xF0` becomes one past `max(+0xF0, junk + 1)`, `junk` a stack slot (`[esp+0x24]`, read at `0x74876E`) nothing in the
+    /// frame writes first (retail-defect catalog #90): held as 0. `reference_rotations` is the skeleton's reference pose
+    /// rotations (`[[skeleton+4]+0x14] + 0x30 i + 0x10`); a bone value past it is an error naming the read (`0x748A58`: the
+    /// exe reads whatever lies there, the missing value `0xFFFFFFFF` included).
+    pub fn init(&mut self, byte: u8, bones: &BoneTable, reference_rotations: &[[f32; 4]]) -> Result<(), String> {
+        const JUNK: u32 = 0;
+        self.w48 = [0, 0];
+        self.b_e0 = byte;
+        self.counter_f0 = self.counter_f0.max(JUNK.wrapping_add(1)).wrapping_add(1);
+        self.q_f4 = [0.0, 0.0, 0.0, 1.0];
+        self.v_e4 = [0.0; 3];
+        self.counter_19c = self.counter_19c.wrapping_add(1);
+        self.q_1a0 = [0.0, 0.0, 0.0, 1.0];
+        self.v_190 = [0.0; 3];
+        self.b_1b0 = [0, 0];
+        self.bones_38 = HAND_FIXUP_BONES.map(|h| bones.lookup(h));
+        for (i, block) in self.blocks.iter_mut().enumerate() {
+            let [a, b] = HAND_FIXUP_BLOCK_BONES[i];
+            block.bones = [bones.lookup(a) as u16, bones.lookup(b) as u16, self.bones_38[i] as u16];
+            block.v10 = [0.0, 0.0, 1.0, 0.0];
+            block.f20 = -1.0;
+            block.v24 = [1.0; 3];
+        }
+        let twist = |value: u32| -> Result<f32, String> {
+            let q = reference_rotations.get(value as usize).ok_or_else(|| {
+                format!("0x748A58: Hand Fixup bone value {value} past the {}-bone reference pose", reference_rotations.len())
+            })?;
+            Ok(crate::pose::quat_twist_angle(*q, [1.0, 0.0, 0.0, 0.0]))
+        };
+        let [b38, b3c, b40, b44] = self.bones_38;
+        let (t38, t40) = (twist(b38)?, twist(b40)?);
+        let (t3c, t44) = (twist(b3c)?, twist(b44)?);
+        self.twist = [t40 - t38, t44 - t3c];
+        self.w50 = [0xE68B_CD4D, 0xA99F_98B3];
+        Ok(())
+    }
 }
+
+/// The bones Hand Fixup's Init looks up into `+0x38`, `+0x3C`, `+0x40`, `+0x44` (`0x74884C`, `0x748874`, `0x74889C`,
+/// `0x7488C4`).
+pub const HAND_FIXUP_BONES: [u32; 4] = [0xEB6F_1B2D, 0xD34F_7713, 0x0371_9EEF, 0x328C_1F25];
+/// The two other bones of each Hand Fixup block (`0x7488EC`, `0x74891E`; `0x748984`, `0x7489B9`).
+pub const HAND_FIXUP_BLOCK_BONES: [[u32; 2]; 2] = [[0xB2C9_CE63, 0xBEFC_09A2], [0x20F6_35D9, 0x23F6_F598]];
+
+/// The handle table the dispatcher passes the soldier node's Init (`0xCFFE58`, `0x689CD4`): 29 AnimationLookup handles
+/// (bytes equal in the unpacked exe's `.data` and the captures).
+pub const HANDLES: [u32; 29] = [
+    0xE20D_8D5B, 0x5F0C_D0E3, 0x93C5_DE3A, 0x8ECE_17D0, 0x6114_9BC1, 0x13DE_8D5D, 0x9F4E_B947, 0x5CC7_7D41, 0xF71C_4238, 0xB99A_D3B3,
+    0x695F_945A, 0x5AAC_9B8D, 0x2403_F715, 0x700D_4DE0, 0x0E10_BE02, 0x168D_8989, 0xF341_CF84, 0xB332_94EB, 0xEFD7_0F0A, 0x63F6_BAD5,
+    0x0C11_CEA4, 0x8D9E_02A7, 0x69F3_3658, 0xE180_EA54, 0xB1CB_F7AD, 0x59EC_84C6, 0xB011_E74F, 0xDAF1_C53A, 0x3024_FD38,
+];
+/// The address of [`HANDLES`], which the lookup cache key takes (`0x7408C9`).
+pub const HANDLE_TABLE: u32 = 0x00CF_FE58;
+
+/// The handle word each lookup-cache slot holds, in the order `0x7409B0` fills them (and so draws the game LCG): slot `i`
+/// at record `+0xC + 0xC i` is the lookup of `handles[LOOKUP_ORDER[i]]`.
+pub const LOOKUP_ORDER: [usize; 29] = [0, 1, 2, 3, 4, 5, 6, 27, 28, 7, 8, 9, 10, 11, 13, 12, 14, 15, 17, 16, 18, 19, 21, 20, 23, 24, 26, 25, 22];
+
+/// Init's sampler bindings `0x744050` in call order (`0x73B669..0x73BACE`): the sampler's node offset and the cache slot
+/// whose lookup it takes (the handle is that slot's, [`LOOKUP_ORDER`]). The reference bank `+0x3A4..` reuses bank A's
+/// slots, and `+0x109C` reuses slot 10 (`[esp+0x10]` = record `+0x84`, `0x73B87B`).
+pub const BINDINGS: [(u32, usize); 39] = [
+    (0x3C, 0), (0x12C, 1), (0x8C, 2), (0x17C, 3), (0xDC, 4), (0x1CC, 5), (0x21C, 6), (0x26C, 7), (0x2BC, 8),
+    (0x3A4, 0), (0x494, 1), (0x3F4, 2), (0x4E4, 3), (0x444, 4), (0x534, 5), (0x584, 6), (0x5D4, 7), (0x624, 8),
+    (0x70C, 9), (0x75C, 10), (0x7AC, 11), (0x7FC, 12), (0x84C, 13), (0x8EC, 14), (0x89C, 15), (0x9CC, 16), (0xA1C, 17),
+    (0xA6C, 18), (0xABC, 19), (0xB90, 20), (0xBE0, 21), (0xC30, 22), (0xC80, 23), (0xD54, 24), (0xDA4, 25), (0xDF4, 26),
+    (0xE44, 27), (0x104C, 28), (0x109C, 10),
+];
+
+/// The weight table of the MoveAim track `+0x11A0` (`0xD09420`, `0x73BC1C`): ten `{bone hash, weight}` pairs.
+pub const MASK_D09420: [(u32, f32); 10] = [
+    (0xFAEF_B386, 1.0), (0x24C5_009C, 1.0), (0x7685_3D12, 1.0), (0xA76C_9842, 1.0), (0x1226_F58D, 1.0),
+    (0x901F_6D22, 1.0), (0xC229_9AC4, 1.0), (0x0163_705C, 1.0), (0x3120_671B, 1.0), (0x9723_4644, 1.0),
+];
+/// The weight table of the MoveAim tracks `+0x11A8` and `+0x11AC` (`0xD09600`, `0x73BC34`, `0x73BC45`): 48 pairs.
+pub const MASK_D09600: [(u32, f32); 48] = [
+    (0x5CA4_9BD8, 1.0), (0x66A2_6CFF, 1.0), (0x4C77_33ED, 1.0), (0xA6EF_DD4F, 1.0), (0xC187_105B, 1.0), (0x705C_4508, 1.0),
+    (0xA3A5_094A, 1.0), (0xB2C9_CE63, 1.0), (0xBEFC_09A2, 1.0), (0x0371_9EEF, 1.0), (0xEB6F_1B2D, 1.0), (0xFA76_1573, 1.0),
+    (0xCA00_61A5, 1.0), (0x67F9_0B9A, 1.0), (0x49FB_1AF7, 1.0), (0xA622_1FBB, 1.0), (0x8C24_3564, 1.0), (0xA626_9CE9, 1.0),
+    (0x7F5D_343E, 1.0), (0x2164_EF09, 1.0), (0x0762_8784, 1.0), (0x1CE7_3684, 1.0), (0xB6E4_575B, 1.0), (0x94E1_E33E, 1.0),
+    (0x0CC7_1F3F, 1.0), (0x02C9_4E18, 1.0), (0x2CCB_CECD, 1.0), (0xBA8C_A3A8, 1.0), (0x20F6_35D9, 1.0), (0x23F6_F598, 1.0),
+    (0x328C_1F25, 1.0), (0xD34F_7713, 1.0), (0xF450_ED0D, 1.0), (0x248E_1087, 1.0), (0xFA90_0D00, 1.0), (0x2492_8DB5, 1.0),
+    (0xE1BB_4731, 1.0), (0x5FB3_BEC6, 1.0), (0x81B6_32E3, 1.0), (0x8DEF_BC44, 1.0), (0x27EC_DD1B, 1.0), (0x05EA_68FE, 1.0),
+    (0x54C6_C05E, 1.0), (0x76CD_B1A9, 1.0), (0x5CCB_4A24, 1.0), (0x163F_93BD, 1.0), (0x9438_0B52, 1.0), (0xB63A_7F6F, 1.0),
+];
+
+/// The records of the lookup cache (`0xF79528 + 0x168 k`, `k < 64`, linked by `0x740960`).
+pub const CACHE_RECORDS: usize = 64;
+/// The slots of the key-value set `0x17CF828` (`0x740D50`, probed `% 0x80`).
+const KEY_SET_SLOTS: usize = 0x80;
+
+/// One lookup-cache record (`0x168` bytes): its key (`+8`) and the 29 lookups `0x7409B0` filled it with, in
+/// [`LOOKUP_ORDER`] (`+0xC + 0xC i`: clip, min, max).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CacheRecord {
+    pub key: u32,
+    pub lookups: [ClipLookup; 29],
+}
+
+/// The soldier-class lookup cache behind `0x740880`: 64 records in most-recently-used order (head `0x1176264`, tail
+/// `0x1176268`; `0x740D10` moves a hit to the head, `0x740CD0` takes the tail for a miss), found by key through the
+/// open-addressed table `0x17CF408` / `0x17CF208`, and the set of key values `0x17CF828` the key's cells are checked
+/// against. A key of 0 is never found (`0x8242B0` answers -1 for 0, `0x8242B9`) and never enters the table (`0x740F60`
+/// writes 0 into an empty slot), so it misses every time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LookupCache {
+    /// Record `k` is the one at `0xF79528 + 0x168 k`.
+    pub records: Vec<CacheRecord>,
+    /// Record indices from the head (most recently used) to the tail.
+    pub order: Vec<usize>,
+    /// The values `0x740D50` put in the key set, in insertion order (none zero or [`NONE_SENTINEL`]).
+    pub key_values: Vec<u32>,
+}
+
+impl LookupCache {
+    /// `0x740960`, run by the first `0x740C10` (flag `0x117619B`): the records linked in address order with key 0 (their
+    /// lookups `.bss` zero), and the key set filled by `0x740D50` from `values`, the AnimationLookup's (`0xE00B080C`) cells
+    /// 1–4 (`Gender`, `CharacterName`, `PrimaryEquipmentClass`, `PrimaryEquipmentName`) row by row: [`NONE_SENTINEL`] skipped
+    /// (`0x740DC0`), a value already present not added again; 0 is inserted into an empty slot, which leaves it empty. The
+    /// set's 128 slots full is an error: the insert's probe `0x740E00` then never ends.
+    pub fn new(values: impl IntoIterator<Item = u32>) -> Result<LookupCache, String> {
+        let mut key_values = Vec::new();
+        for v in values {
+            if v == NONE_SENTINEL || v == 0 || key_values.contains(&v) {
+                continue;
+            }
+            if key_values.len() == KEY_SET_SLOTS {
+                return Err(format!("0x740E00: the key set 0x17CF828 is full ({KEY_SET_SLOTS} values); inserting 0x{v:08X} never ends"));
+            }
+            key_values.push(v);
+        }
+        let zero = ClipLookup { clip: 0, min: 0.0, max: 0.0 };
+        Ok(LookupCache {
+            records: vec![CacheRecord { key: 0, lookups: [zero; 29] }; CACHE_RECORDS],
+            order: (0..CACHE_RECORDS).collect(),
+            key_values,
+        })
+    }
+
+    /// `0x740C10`'s rewrite (after the key builder `0x743B20`): each of the key's cells 1–4 that is not in the key set
+    /// (`0x8242B0` on `0x17CF828`, 0 included) becomes [`NONE_SENTINEL`] (`0x740C54`, `0x740C77`, `0x740C9A`, `0x740CBF`).
+    pub fn rewrite(&self, key: [u32; 7]) -> [u32; 7] {
+        let mut k = key;
+        for c in &mut k[1..5] {
+            if *c == 0 || !self.key_values.contains(c) {
+                *c = NONE_SENTINEL;
+            }
+        }
+        k
+    }
+
+    /// `0x7408B3..0x7408CB`: the record key of a rewritten key for the handle table at `table`, cells 4 ^ 3 ^ 2 ^ 1 ^ the
+    /// table's address.
+    pub fn record_key(key: &[u32; 7], table: u32) -> u32 {
+        key[4] ^ key[3] ^ key[2] ^ key[1] ^ table
+    }
+
+    /// `0x740880(guid, table)` past the key: the record holding `key`, moved to the head (`0x740D10`); else the tail
+    /// record, its old key dropped from the table (`0x740FA0`), moved to the head, refilled by `fill` (`0x7409B0`) and
+    /// entered under `key` (`0x740F60`). Returns the record's lookups.
+    pub fn fetch<F>(&mut self, key: u32, fill: F) -> Result<[ClipLookup; 29], String>
+    where
+        F: FnOnce() -> Result<[ClipLookup; 29], String>,
+    {
+        let at = if key == 0 { None } else { self.order.iter().position(|&r| self.records[r].key == key) };
+        let rec = match at {
+            Some(i) => self.order.remove(i),
+            None => {
+                let r = self.order.pop().ok_or("the lookup cache holds no record")?;
+                self.records[r] = CacheRecord { key, lookups: fill()? };
+                r
+            }
+        };
+        self.order.insert(0, rec);
+        Ok(self.records[rec].lookups)
+    }
+}
+
+/// `0x743CD0` for one handle as the cache fill calls it: the row the query keeps (`None` when none survives, or when the
+/// winner's `CharacterName` is neither the key's nor the default) answers the "no clip" lookup with no draw (`0x743D08`,
+/// `0x743D1E`); a row draws twice from the game LCG and picks one of its clips (`0x743D25..0x743D70`). A row with an empty
+/// list is an error: the exe divides by its zero count (`div edi` at `0x743D53`).
+pub fn row_lookup(row: Option<&LookupRow>, rng: &mut Lcg) -> Result<ClipLookup, String> {
+    let Some(row) = row else { return Ok(ClipLookup::NONE) };
+    if row.clips.is_empty() {
+        return Err(format!("0x743D53: AnimationLookup row of handle 0x{:08X} lists no clip; the exe divides by its zero count", row.handle));
+    }
+    let (clip, min, max) = crate::graph::pick_row_clip(row, rng.next_draw());
+    Ok(ClipLookup { clip, min, max })
+}
+
+/// What Init `0x73B550` reads of the world.
+#[derive(Clone, Debug)]
+pub struct SoldierInit<'a> {
+    /// The entity guid (`+0x2C`).
+    pub guid: u32,
+    /// The skeleton's bone table (the Init argument `[[0x649F00(guid)]]`, `0x689CC2`).
+    pub bones: &'a BoneTable,
+    /// The skeleton's bone count `[[skeleton+4]+0x10]` (the masks' length, `0x7381E3`).
+    pub bone_count: usize,
+    /// The skeleton's reference pose rotations (Hand Fixup's Init).
+    pub reference_rotations: &'a [[f32; 4]],
+    /// The handle table ([`HANDLES`] for this class) and its address ([`HANDLE_TABLE`]).
+    pub handles: &'a [u32; 29],
+    pub table: u32,
+    /// The AnimationLookup key `0x743B20` builds for the entity (cells 0–6; cell 0 is the handle, written per lookup).
+    pub key: [u32; 7],
+    /// The guid is in the Players relation `0xDF9BE0` (`0x648D80`, `0x73B5FE`): `+0x15F1`.
+    pub is_player: bool,
+    /// The equipment class `0x73BBC3` reads: the `0x17BCDB8` record `+4` of the RuntimeInventory's (`0x17BF3D8`) primary
+    /// item; [`EQUIPMENT_BARE`] without a record or item.
+    pub primary_class: u32,
+    /// `FUN_00665AF0` of the entity (only the orientation is read).
+    pub transform: EntityTransform,
+    /// The `_HumanPhysics` record (`0x17BC228`): words `+0x20`, `+0x24`, `+0x28`, `+0x2C`, `+0x40`, `+0x44`, `+0x54`.
+    pub physics: [f32; 7],
+    /// The HumanAnimationSystem record (`0x17BCCC8`) `+0x28`, `+0x2C`, `+0x30`.
+    pub animation_system: [f32; 3],
+}
+
+/// The class `0x73BBF0` compares the primary equipment class with.
+pub const CLASS_D48C7D34: u32 = 0xD48C_7D34;
+/// `[0xDFC144]`: degrees to radians.
+const DEG: f32 = f32::from_bits(0x3C8E_FA35);
+/// `[0xBEAC00]`: the stance tracks' fade rate.
+const FADE_RATE: f32 = f32::from_bits(0x4055_5555);
+/// `[0xB9B700]`: the aim tracks' fade rate.
+const AIM_FADE_RATE: f32 = 5.0;
+/// `[0xB977CC]`: the fidget delay's scale, seconds.
+const FIDGET_SCALE: f32 = 15.0;
+/// The first word of [`LandMovement::f`].
+pub const FIELDS_BASE: u32 = 0x1564;
+/// The node's float words `+0x1564..=+0x15E8`.
+pub const FIELDS: usize = 34;
+
+/// The track the node word `word` holds ([`track_fields`]): its blend index and slot.
+fn track_at(word: u32) -> Result<(usize, usize), String> {
+    let (_, blend, slot) = track_fields().into_iter().find(|f| f.0 == word).ok_or_else(|| format!("node word +0x{word:X} holds no track"))?;
+    let b = BLENDS.iter().position(|s| s.offset == blend).expect("track_fields names BLENDS");
+    Ok((b, slot))
+}
+
+/// The tracks Init resets faded out (flag 8 clear, rate 0, progress 1, eased 0), `0x73BC87..0x73BF7B`, then faded in
+/// (flag 8 set, rate 0, progress 1, eased 1) `0x73BF80..0x73BFAD`, then out again (`+0x11B0`, `0x73BFB2`).
+const RESET_OUT: [u32; 30] = [
+    0x380, 0x384, 0x388, 0x6E8, 0x6EC, 0x6F0, 0x9B0, 0x9B4, 0x9B8, 0x9BC, 0x9C4, 0x9C8, 0xB80, 0xD44, 0xF08, 0x38C, 0x390, 0x394, 0x6F4,
+    0x6F8, 0x6FC, 0xB88, 0xB8C, 0xD4C, 0xD50, 0xF10, 0xF14, 0x11A0, 0x11A8, 0x11AC,
+];
+const RESET_IN: [u32; 2] = [0x11A4, 0x11B4];
+/// `0x73E420` (the moving mode's leave): these fade out at [`FADE_RATE`].
+const LEAVE_MOVE: [u32; 17] = [0x380, 0x384, 0x388, 0x6E8, 0x6EC, 0x6F0, 0x9B0, 0x9B4, 0x9B8, 0x9BC, 0xB80, 0xD44, 0xF08, 0xB8C, 0xD50, 0xF14, 0x1198];
+/// `0x73EFB0` (the stationary mode's enter): these fade in at [`FADE_RATE`].
+const ENTER_IDLE: [u32; 10] = [0x398, 0x700, 0x9C0, 0xB84, 0xB88, 0xD48, 0xD4C, 0xF0C, 0xF10, 0x1198];
 
 /// The soldier node.
 #[derive(Clone, Debug, PartialEq)]
@@ -173,6 +449,16 @@ pub struct LandMovement {
     /// `+0x1600`: the soldier pool hands this node out (`0x248B98B` writes 1 after the constructor's 0); the controller build
     /// reads it at `0x689DFD`.
     pub pooled: bool,
+    /// `+0x30`: the locomotion mode (2 stationary; Init's).
+    pub mode: i32,
+    /// `+0x38`: the stationary mode's sub-state (0 idle; Init's, `0x73F13A`).
+    pub idle_state: i32,
+    /// `+0x1564..=+0x15E8`: the node's float words, by offset ([`Self::field`]). The ones Init writes are named in
+    /// [`LandMovement::init`]; their meaning is read with Update `0x73CC40`.
+    pub f: [f32; FIELDS],
+    /// `+0x15EC..+0x15F3`: the node's bytes (`+0x15EC` aiming, `+0x15ED` aim state 2, `+0x15F1` the guid is a player,
+    /// `+0x15F2` every sampler bound a clip).
+    pub b: [u8; 8],
 }
 
 impl LandMovement {
@@ -207,7 +493,172 @@ impl LandMovement {
             global_srt: GlobalSrt::new(0),
             foot: FootPlacement::constructed(),
             pooled: false,
+            mode: 0,
+            idle_state: 0,
+            f: [0.0; FIELDS],
+            b: [0; 8],
         })
+    }
+
+    /// The float word at node offset `off` (`+0x1564..=+0x15E8`).
+    pub fn field(&self, off: u32) -> f32 {
+        self.f[((off - FIELDS_BASE) / 4) as usize]
+    }
+
+    fn set_field(&mut self, off: u32, v: f32) {
+        self.f[((off - FIELDS_BASE) / 4) as usize] = v;
+    }
+
+    fn track(&mut self, word: u32) -> Result<&mut crate::graph::Track, String> {
+        let (b, s) = track_at(word)?;
+        Ok(&mut self.blends[b].slots_mut()[s])
+    }
+
+    /// Init `0x73B550(guid, skeleton, table)` on a node as the pool handed it out: a fresh one, or one that still holds its
+    /// last owner's state (Init leaves every word it does not write as it was). In the exe's order:
+    ///
+    /// 1. the flags clear (`+0x1C &= 0x87`, word `+8`: graph plumbing the port does not hold); `+0x158C` = 1.0, `+0x15C8` =
+    ///    100.0, `+0x1564`, `+0x1588`, `+0x1590`, `+0x15C4`, `+0x15CC..+0x15D8` = 0; bytes `+0x15EC`, `+0x15ED`, `+0x15EF`,
+    ///    `+0x15F0` = 0; the guid; `+0x15F1` = `is_player`;
+    /// 2. the lookups: [`LookupCache::fetch`] under the rewritten key's [`LookupCache::record_key`], a miss filled by
+    ///    `query` (the AnimationLookup row a handle's query keeps under the rewritten key, `0x743CD0` past its key) in
+    ///    [`LOOKUP_ORDER`], drawing from `rng` ([`row_lookup`]);
+    /// 3. the 39 [`BINDINGS`] (`0x744050`); `+0x15F2` = every one bound a clip other than the "no clip" one;
+    /// 4. the masks of MoveAim's tracks 0, 2, 3 ([`MASK_D09420`], [`MASK_D09600`]); Hand Fixup's Init with the byte 0 when
+    ///    the class is bare or [`CLASS_D48C7D34`], else `0x24`; the root fixup's and Foot Placement's Inits;
+    /// 5. the track resets, the mode stationary (`+0x30` = 2, `+0x38` = 0), `+0x1568` and `+0x1574` the orientation's
+    ///    axis, `+0x1580` = 0, `+0x1584` and `+0x15E8` its heading (`0x823BC0`); `+0x15A4` = physics `+0x54` in radians,
+    ///    `+0x15A8` = 0, the thresholds `+0x15AC..+0x15B8` (vtable `+0x54` = `0x73CBB0`); `+0x1598` / `+0x159C` the
+    ///    HumanAnimationSystem record's `+0x28` / `+0x2C` in radians, `+0x15A0` its `+0x30`;
+    /// 6. the moving mode's leave `0x73E420`, the aim's leave `0x740800`, `0x740560` (RTHuman `+0x3C` loses bit 0x20 through
+    ///    `rt_flags`, `+0x158C` = 1.0), MoveAim track 3 and PostIK track 0 fade out (`0x73C1BC..0x73C213`), the stationary
+    ///    mode's enter `0x73EFB0` (with no target, `edi` = 0: its fades, the fidget delays of `0x73C760` drawing twice from
+    ///    `rng`, `+0x38` = 0, `+0x15A8` = 0, `+0x15BC` = `+0x15C0` = the heading; vtable `+0x58` is `0x848E30`, `ret 4`);
+    /// 7. `+0x15DC` = 2.0, `+0x15E0` = 0.0 for [`CLASS_D48C7D34`] else 1.0, `+0x15E4` = 0.5.
+    pub fn init<Q, F>(&mut self, input: &SoldierInit, cache: &mut LookupCache, mut query: Q, mut find: F, rng: &mut Lcg, rt_flags: &mut u16) -> Result<(), String>
+    where
+        Q: FnMut(u32, &[u32; 7]) -> Option<LookupRow>,
+        F: FnMut(u32) -> Option<AnimAsset>,
+    {
+        for (off, v) in [(0x158C, 1.0), (0x1564, 0.0), (0x1588, 0.0), (0x1590, 0.0), (0x15C4, 0.0), (0x15C8, 100.0)] {
+            self.set_field(off, v);
+        }
+        for off in [0x15CC, 0x15D0, 0x15D4, 0x15D8] {
+            self.set_field(off, 0.0);
+        }
+        for i in [0usize, 1, 3, 4] {
+            self.b[i] = 0;
+        }
+        self.guid = input.guid;
+        self.b[5] = u8::from(input.is_player);
+
+        let key = cache.rewrite(input.key);
+        let record = LookupCache::record_key(&key, input.table);
+        let lookups = cache.fetch(record, || {
+            let mut out = [ClipLookup::NONE; 29];
+            for (slot, &word) in LOOKUP_ORDER.iter().enumerate() {
+                let handle = input.handles[word];
+                out[slot] = row_lookup(query(handle, &key).as_ref(), rng)?;
+            }
+            Ok(out)
+        })?;
+
+        let mut bound = true;
+        for (sampler, slot) in BINDINGS {
+            let i = SAMPLERS.iter().position(|&s| s == sampler).expect("BINDINGS names SAMPLERS");
+            let handle = input.handles[LOOKUP_ORDER[slot]];
+            bound &= self.samplers[i].bind(input.guid, handle, &lookups[slot], &mut find);
+        }
+        self.b[6] = u8::from(bound);
+
+        let d48c = input.primary_class == CLASS_D48C7D34;
+        let byte = if input.primary_class == EQUIPMENT_BARE || d48c { 0 } else { 0x24 };
+        self.track(0x11A0)?.set_bone_mask(input.bone_count, &MASK_D09420, input.bones)?;
+        self.track(0x11A8)?.set_bone_mask(input.bone_count, &MASK_D09600, input.bones)?;
+        self.track(0x11AC)?.set_bone_mask(input.bone_count, &MASK_D09600, input.bones)?;
+        self.hand_fixup.init(byte, input.bones, input.reference_rotations)?;
+        self.global_srt.init(input.bones);
+        self.foot.init(input.bones, input.guid);
+
+        for w in RESET_OUT {
+            let t = self.track(w)?;
+            t.flags &= !TRACK_FADING_IN;
+            t.rate = 0.0;
+            t.progress = 1.0;
+            t.eased = 0.0;
+        }
+        for w in RESET_IN {
+            let t = self.track(w)?;
+            t.flags |= TRACK_FADING_IN;
+            t.rate = 0.0;
+            t.progress = 1.0;
+            t.eased = 1.0;
+        }
+        {
+            let t = self.track(0x11B0)?;
+            t.flags &= !TRACK_FADING_IN;
+            t.rate = 0.0;
+            t.progress = 1.0;
+            t.eased = 0.0;
+        }
+
+        let q = input.transform.orientation;
+        let axis = crate::civ::orientation_axis(q);
+        self.mode = 2;
+        self.idle_state = 0;
+        for (k, v) in axis.into_iter().enumerate() {
+            self.set_field(0x1568 + 4 * k as u32, v);
+            self.set_field(0x1574 + 4 * k as u32, v);
+        }
+        let heading = crate::civ::orientation_heading(q);
+        self.set_field(0x1584, heading);
+        self.set_field(0x15E8, heading);
+        self.set_field(0x1580, 0.0);
+        let [p20, p24, p28, p2c, p40, p44, p54] = input.physics;
+        self.set_field(0x15A4, p54 * DEG);
+        self.set_field(0x15A8, 0.0);
+        // vtable +0x54 = 0x73CBB0
+        self.set_field(0x15B8, (p44 + p40) * 0.5);
+        self.set_field(0x15AC, (p20 + p24) * 0.5);
+        self.set_field(0x15B0, (p24 + p28) * 0.5);
+        self.set_field(0x15B4, if p2c > p28 { (p28 + p2c) * 0.5 } else { f32::MAX });
+        let [a28, a2c, a30] = input.animation_system;
+        self.set_field(0x1598, a28 * DEG);
+        self.set_field(0x159C, a2c * DEG);
+        self.set_field(0x15A0, a30);
+
+        for w in LEAVE_MOVE {
+            self.track(w)?.start_fade_out(FADE_RATE);
+        }
+        // 0x740800
+        self.track(0x11A0)?.start_fade_out(AIM_FADE_RATE);
+        self.track(0x11A4)?.start_fade_in(AIM_FADE_RATE);
+        self.track(0x11B4)?.start_fade_in(AIM_FADE_RATE);
+        // 0x740560
+        self.track(0x11A8)?.start_fade_out(AIM_FADE_RATE);
+        self.track(0x11B0)?.start_fade_out(AIM_FADE_RATE);
+        *rt_flags &= !0x20;
+        self.set_field(0x158C, 1.0);
+        // 0x73C1BC..0x73C213
+        self.track(0x11AC)?.start_fade_out(AIM_FADE_RATE);
+        self.track(0x11B0)?.start_fade_out(AIM_FADE_RATE);
+        // 0x73EFB0 with edi = 0
+        for w in ENTER_IDLE {
+            self.track(w)?.start_fade_in(FADE_RATE);
+        }
+        // 0x73C760: the two-step draw's float in [1, 2) less 1.0, plus 1.0, times 15; then 3.0
+        let u = rng.next_unit();
+        self.set_field(0x1590, (u + 1.0) * FIDGET_SCALE);
+        self.set_field(0x1594, 3.0);
+        self.idle_state = 0;
+        self.set_field(0x15A8, 0.0);
+        self.set_field(0x15BC, heading);
+        self.set_field(0x15C0, heading);
+
+        self.set_field(0x15DC, 2.0);
+        self.set_field(0x15E0, if d48c { 0.0 } else { 1.0 });
+        self.set_field(0x15E4, 0.5);
+        Ok(())
     }
 
     /// The blend at node offset `offset`.
