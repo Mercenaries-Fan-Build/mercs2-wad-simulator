@@ -10,9 +10,10 @@
 //! weapons' second host, used by the on-foot mapper's weapon section and the weapon driver's fire ticks.
 
 use std::cell::{Ref, RefCell, RefMut};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord};
+use mercs2_core::guidmap::SCENE_1A_SPAWNED;
 use mercs2_core::GuidMap;
 
 use crate::combat::components::WeaponFrame;
@@ -20,6 +21,16 @@ use crate::combat::firing::{FireHost, WeaponRecord};
 use crate::combat::round_spawn::{FakeProjectileRow, FlightNoise, KillHost, KillRecord, RoundHost, SceneHost, SceneObjectRow, SceneRecord};
 use crate::combat::{ControllerVelocity, ProjectilePhysics, WeaponTemplates};
 use crate::game_world::StreamingWorld;
+
+/// A round the fire pass asked for: its template (the AmmoTemplate), its key (minted when it was asked, as the spawn worker
+/// mints it, `[mgr+0x10]++`) and the shot frame. The engine runs the spawn worker with them after the step's tick
+/// ([`StreamingWorld::execute_round_spawns`]), then builds the round's rows ([`crate::combat::WeaponSystem::finish_rounds`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoundRequest {
+    pub key: u32,
+    pub template: u32,
+    pub xf: WeaponFrame,
+}
 
 /// The engine's rounds host for one step.
 pub struct EngineRoundHost<'a> {
@@ -40,7 +51,13 @@ pub struct EngineRoundHost<'a> {
     /// fixed step's player world; `None` without one, where the check answers an error.
     pub players: Option<&'a mercs2_player::PlayerWorld>,
     /// The unheld containers the round spawn has reported, by address (one `[unported]` line each).
-    pub reported: &'a mut BTreeSet<u32>,
+    pub reported: &'a RefCell<BTreeSet<u32>>,
+    /// The rounds the fire pass asked for this step ([`RoundRequest`]); [`RoundHost::spawn`] appends to it.
+    pub requests: &'a mut Vec<RoundRequest>,
+    /// The RuntimeFakeProjectile container `0x017BED98` (the tracer rows), kept across steps by its owner.
+    pub fakes: &'a mut BTreeMap<u32, FakeProjectileRow>,
+    /// The RuntimeWeapon rows (`0x017BEC08`) as the step's fire pass sees them: key → (owner, player) keys.
+    pub weapons: &'a BTreeMap<u32, (u32, u32)>,
 }
 
 /// An `Err` for a read or write of `what`, whose exe container the engine does not hold.
@@ -64,10 +81,10 @@ impl EngineRoundHost<'_> {
         s.try_borrow_mut().map_err(|_| format!("0x{guid:08X}: {what}: the streaming world is borrowed"))
     }
 
-    /// One `[unported]` line for the round spawn reaching `what` at `address` (user rule 2026-12-05).
-    fn report(&mut self, address: u32, template: u32, what: &str) {
-        if self.reported.insert(address) {
-            println!("[unported] FUN_00531850 0x{address:08X}: {what} (template 0x{template:08X}; weapons stream) is not held by the engine: it answers nothing");
+    /// One `[unported]` line for the round spawn reaching `what` at `address`, once per address (user rule 2026-12-05).
+    fn report(&self, address: u32, what: &str) {
+        if self.reported.borrow_mut().insert(address) {
+            println!("[unported] FUN_00531850 0x{address:08X}: {what}: the engine answers nothing");
         }
     }
 }
@@ -127,29 +144,36 @@ impl SceneHost for EngineRoundHost<'_> {
         Ok(())
     }
 
+    /// RuntimeFakeProjectile `0x017BED98` ([`Self::fakes`]): the row `guid` has, if any.
     fn fake_row(&self, guid: u32) -> Result<Option<FakeProjectileRow>, String> {
-        Err(unheld(guid, "the RuntimeFakeProjectile container 0x017BED98"))
+        Ok(self.fakes.get(&guid).copied())
     }
-    fn set_fake_row(&mut self, guid: u32, _row: &FakeProjectileRow) -> Result<bool, String> {
-        Err(unheld(guid, "the RuntimeFakeProjectile container 0x017BED98"))
+    /// `FUN_0064A600` on the container: a row new to `guid` is true, a row it has is overwritten.
+    fn set_fake_row(&mut self, guid: u32, row: &FakeProjectileRow) -> Result<bool, String> {
+        Ok(self.fakes.insert(guid, *row).is_none())
     }
+    /// `0x005E0580`: `guid`'s row goes; none stays absent.
     fn remove_fake_row(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "the RuntimeFakeProjectile container 0x017BED98"))
+        self.fakes.remove(&guid);
+        Ok(())
     }
 }
 
 impl RoundHost for EngineRoundHost<'_> {
-    /// The round spawn's PhysicalLink read (`0x0053185B`): the container `0x00DF6D88` the spawn reads is not held here;
-    /// UNPORTED, answered as no row (the round spawn's own reads, reported by [`Self::spawn`]).
+    /// The round spawn's PhysicalLink read (`0x0053186A`, `FUN_006499F0` on `0x00DF6D88`): the container is not held here;
+    /// STAND-IN, answered as no row, reported once (inventory row 26).
     fn physical_link_row(&self, _guid: u32) -> Result<bool, String> {
+        self.report(0x0053_186A, "the round's PhysicalLink read (container 0x00DF6D88, not held: no row answered)");
         Ok(false)
     }
-    /// The round spawn's `_PropPhysics` read: the container `0x017BC138` is not held here; UNPORTED, no row.
+    /// The round spawn's `_PropPhysics` read (`0x00531882`, container `0x017BC138`): not held; STAND-IN, no row, reported once.
     fn prop_physics_row(&self, _guid: u32) -> Result<bool, String> {
+        self.report(0x0053_1882, "the round's _PropPhysics read (container 0x017BC138, not held: no row answered)");
         Ok(false)
     }
-    /// The round spawn's ModelName read: the container `0x00DF6C08` is not held here; UNPORTED, no row.
+    /// The round spawn's ModelName read (`0x005318B5`, container `0x00DF6C08`): not held; STAND-IN, no row, reported once.
     fn model_name_row(&self, _guid: u32) -> Result<Option<u32>, String> {
+        self.report(0x0053_18B5, "the round's ModelName read (container 0x00DF6C08, not held: no row answered)");
         Ok(None)
     }
     /// The worldentity's ProjectilePhysics rows (`0x017BCB88`) by key ([`WeaponTemplates::projectile_physics`]).
@@ -160,11 +184,18 @@ impl RoundHost for EngineRoundHost<'_> {
     fn damage_key_row(&self, guid: u32) -> Result<Option<u32>, String> {
         Ok(self.templates(guid, "the DamageKey container 0x017BDF38")?.damage_key.get(&guid).copied())
     }
+    /// `guid`'s HibernationControl row (`0x017BD178`), its Distance: the templates' rows by key ([`StreamingWorld::hibernation_control`]);
+    /// a runtime key has none, so the round's read goes on to its template (`resolve`).
     fn hibernation_row(&self, guid: u32) -> Result<Option<u16>, String> {
-        Err(unheld(guid, "the HibernationControl container 0x017BD178"))
+        let s = self.stream.ok_or_else(|| unheld(guid, "the HibernationControl container 0x017BD178 (no streaming world is attached)"))?;
+        let s = s.try_borrow().map_err(|_| format!("0x{guid:08X}: the HibernationControl rows: the streaming world is mutably borrowed"))?;
+        Ok(s.hibernation_control(guid).map(|h| h.distance))
     }
-    fn flight_noise_row(&self, guid: u32) -> Result<Option<FlightNoise>, String> {
-        Err(unheld(guid, "the FlightNoise container 0x017BCBD8"))
+    /// The FlightNoise container `0x017BCBD8` is not loaded by the engine (STAND-IN, inventory row 26): the captured rounds
+    /// have no flight noise row (MM, G24 / G26: flag `0x20` clear), and the answer for the rest is none, reported once.
+    fn flight_noise_row(&self, _guid: u32) -> Result<Option<FlightNoise>, String> {
+        self.report(0x0052_FB80, "the FlightNoise row read (container 0x017BCBD8, not loaded: none answered)");
+        Ok(None)
     }
     /// The worldentity's ControllerVelocity rows (`0x017BCB38`) by key ([`WeaponTemplates::controller_velocity`]).
     fn controller_velocity_row(&self, guid: u32) -> Result<Option<ControllerVelocity>, String> {
@@ -175,29 +206,46 @@ impl RoundHost for EngineRoundHost<'_> {
     fn scene_object(&self, guid: u32) -> Result<Option<SceneObjectRow>, String> {
         Ok(self.gm()?.scene(guid).map(|r| SceneObjectRow { template: r.template, state: u16::from(r.state) << 12 }))
     }
-    /// The spawn worker `FUN_006746D0` for a round (`0x00531986`): UNPORTED here (the engine's spawn worker lives on the
-    /// streaming world, which the rounds' host does not reach), reported once with the round spawn's reads of
-    /// PhysicalLink `0x00DF6D88`, `_PropPhysics` `0x017BC138` and ModelName `0x00DF6C08`, which answered no row; it makes
-    /// no round (0), so the spawn answers 0.
-    fn spawn(&mut self, template: u32, _xf: &WeaponFrame) -> Result<u32, String> {
-        self.report(
-            0x0053_1986,
-            template,
-            "the spawn worker FUN_006746D0 for a round, and the template's PhysicalLink 0x00DF6D88 / _PropPhysics 0x017BC138 / ModelName 0x00DF6C08 rows (read as none)",
-        );
-        Ok(0)
+    /// The spawn worker `FUN_006746D0([0x01176108], template, xf, &key, 0, 0)` (`0x00531986`): the key is minted now the way
+    /// the worker takes it (`[mgr+0x10]++`, `0x006746F6`) and the request recorded; the engine runs the worker with it after
+    /// the step's tick, and then the round's rows are built ([`StreamingWorld::execute_round_spawns`]). The timing departure
+    /// is inventory row 26's.
+    fn spawn(&mut self, template: u32, xf: &WeaponFrame) -> Result<u32, String> {
+        let key = self.gm_mut()?.mint_runtime();
+        self.requests.push(RoundRequest { key, template, xf: *xf });
+        Ok(key)
     }
-    fn place(&mut self, guid: u32, _xf: &WeaponFrame) -> Result<(), String> {
-        Err(unheld(guid, "a relaunched round's place (FUN_00520ED0 -> FUN_004FD6E0)"))
+    /// The relaunch's place (`0x00531B30`–`0x00531B5B`): the SceneObject's transform (`FUN_004FD6E0`, the row's position x87-
+    /// quiet and its rotation as the row holds it, [`mercs2_core::hibernation::scene_object_quat`]), then the RuntimeSceneObject
+    /// record's frame (`FUN_00824790`, [`copy_frame`]) when its handle resolves.
+    fn place(&mut self, guid: u32, xf: &WeaponFrame) -> Result<(), String> {
+        let pos = xf.pos.map(crate::combat::round_spawn::x87);
+        if !self.gm_mut()?.write_scene_row(guid, pos, mercs2_core::hibernation::scene_object_quat(xf.quat)) {
+            return Err(format!("0x{guid:08X}: a relaunched round's place on a guid with no SceneObject row"));
+        }
+        if let Some(record) = self.scene_record(guid)? {
+            let mut frame = record.frame;
+            crate::combat::round_spawn::copy_frame(&mut frame, xf);
+            self.set_scene_record(guid, &frame)?;
+        }
+        Ok(())
     }
+    /// `FUN_004F8DA0(guid, 0, 1, 1)` (`0x00531B7E`): [`StreamingWorld::activate_round`].
     fn activate(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "a relaunched round's activation FUN_004F8DA0(guid, 0, 1, 1)"))
+        self.stream(guid, "a relaunched round's activation FUN_004F8DA0(guid, 0, 1, 1)")?.activate_round(guid)
     }
-    fn mark_sound(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "the RuntimeSoundEffect container 0x017BF068"))
+    /// RuntimeSoundEffect `0x017BF068` is not loaded by the engine (STAND-IN, inventory row 26): the captured pool keys have no
+    /// row (`round_spawn`'s G24 reads), so the mark is answered as no row, reported once.
+    fn mark_sound(&mut self, _guid: u32) -> Result<(), String> {
+        self.report(0x0053_1B9C, "the RuntimeSoundEffect mark (container 0x017BF068, not loaded: no row answered)");
+        Ok(())
     }
+    /// `0x00531CEE`: SceneObject `+0x1A |= 2` ([`SCENE_1A_SPAWNED`]); the spawn has made the row.
     fn mark_scene(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "the SceneObject +0x1A byte (0x00531CEE)"))
+        if !self.gm_mut()?.or_scene_bits(guid, SCENE_1A_SPAWNED, 0)? {
+            return Err(format!("0x{guid:08X}: the SceneObject +0x1A |= 2 (0x00531CEE) on a guid with no row"));
+        }
+        Ok(())
     }
     fn model_test(&mut self, guid: u32) -> Result<(bool, bool), String> {
         Err(unheld(guid, "the model test FUN_0052F390"))
@@ -208,8 +256,10 @@ impl RoundHost for EngineRoundHost<'_> {
     fn set_body_velocity(&mut self, guid: u32, _v: [f32; 3]) -> Result<bool, String> {
         Err(unheld(guid, "the physics object FUN_00432740"))
     }
+    /// The Players record's aim (`+0x124`) and origin (`+0x130`): the roster's object for `player` ([`ReticleState`]).
     fn player_aim(&self, player: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
-        Err(unheld(player, "the Players container 0x00DF9B90"))
+        let p = self.players.ok_or_else(|| unheld(player, "the Players container 0x00DF9B90 (no roster)"))?;
+        Ok(p.roster.by_guid(u64::from(player)).map(|o| (o.reticle.aim, o.reticle.origin)))
     }
     fn owner_stance(&mut self, guid: u32) -> Result<Option<u32>, String> {
         Err(unheld(guid, "the physics object FUN_00432740 +0x414"))
@@ -222,8 +272,9 @@ impl RoundHost for EngineRoundHost<'_> {
     fn row_added(&mut self, guid: u32, id: i16) -> Result<(), String> {
         self.gm_mut()?.signature_add(guid, id)
     }
+    /// The RuntimeWeapon row's owner and player ([`Self::weapons`], the rows of this step's fire pass).
     fn weapon_row(&self, weapon: u32) -> Result<Option<(u32, u32)>, String> {
-        Err(unheld(weapon, "the RuntimeWeapon container 0x017BEC08"))
+        Ok(self.weapons.get(&weapon).copied())
     }
     fn association_row(&self, guid: u32) -> Result<Option<u32>, String> {
         Err(unheld(guid, "the Association container 0x00DF7F88"))
@@ -256,8 +307,10 @@ impl RoundHost for EngineRoundHost<'_> {
     fn row_removed(&mut self, guid: u32, id: i16) -> Result<(), String> {
         self.gm_mut()?.signature_remove(guid, id)
     }
-    fn unmark_sound(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "the RuntimeSoundEffect container 0x017BF068"))
+    /// RuntimeSoundEffect's clear (`0x004724C9`): none held, as [`Self::mark_sound`] (reported once).
+    fn unmark_sound(&mut self, _guid: u32) -> Result<(), String> {
+        self.report(0x0047_24C9, "the RuntimeSoundEffect clear (container 0x017BF068, not loaded: no row answered)");
+        Ok(())
     }
     /// `FUN_004F2980` ([`StreamingWorld::delete_check`]) on the step's roster.
     fn delete_check(&mut self, guid: u32, b4: u8, b6: u8, b5: u8) -> Result<bool, String> {
@@ -500,8 +553,15 @@ mod tests {
     use super::*;
     use mercs2_core::{RuntimeSceneObject, SceneRow};
 
-    fn host<'a>(guids: &'a RefCell<GuidMap>, queue: &'a mut DeleteQueue, reported: &'a mut BTreeSet<u32>) -> EngineRoundHost<'a> {
-        EngineRoundHost { guids, queue, templates: None, deleting: false, stream: None, players: None, reported }
+    fn host<'a>(
+        guids: &'a RefCell<GuidMap>,
+        queue: &'a mut DeleteQueue,
+        reported: &'a RefCell<BTreeSet<u32>>,
+        requests: &'a mut Vec<RoundRequest>,
+        fakes: &'a mut BTreeMap<u32, FakeProjectileRow>,
+        weapons: &'a BTreeMap<u32, (u32, u32)>,
+    ) -> EngineRoundHost<'a> {
+        EngineRoundHost { guids, queue, templates: None, deleting: false, stream: None, players: None, reported, requests, fakes, weapons }
     }
 
     /// The scene reads answer from the GuidMap: the SceneObject frame (stored i16s, word 1), the state bits,
@@ -510,9 +570,9 @@ mod tests {
     /// through a record that is not there is an error.
     #[test]
     fn the_scene_reads_answer_from_the_guid_map() {
-        let (gm, mut q, mut rep) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), BTreeSet::new());
+        let (gm, mut q, rep, mut reqs, mut fakes, weapons) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), RefCell::new(BTreeSet::new()), Vec::new(), BTreeMap::new(), BTreeMap::new());
         gm.borrow_mut().set_scene(7, SceneRow { pos: [1.0, 2.0, 3.0], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_0042, state: 2 });
-        let mut h = host(&gm, &mut q, &mut rep);
+        let mut h = host(&gm, &mut q, &rep, &mut reqs, &mut fakes, &weapons);
         assert_eq!(h.scene_frame(7), Ok(WeaponFrame { pos: [1.0, 2.0, 3.0], stamp: 1, quat: [0.0, 0.0, 0.0, 1.0] }));
         assert_eq!(h.scene_object(7), Ok(Some(SceneObjectRow { template: 0x8000_0042, state: 0x2000 })));
         assert_eq!(h.scene_object(8), Ok(None));
@@ -549,7 +609,7 @@ mod tests {
         use crate::combat::components::{RuntimeProjectile, PF_EVERY_FRAME, PF_LAUNCHED, PF_REGISTERED};
         use crate::combat::projectile::{projectile_pass, FlightState};
         let run = |row: bool| {
-            let (gm, mut q, mut rep) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), BTreeSet::new());
+            let (gm, mut q, rep, mut reqs, mut fakes, weapons) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), RefCell::new(BTreeSet::new()), Vec::new(), BTreeMap::new(), BTreeMap::new());
             if row {
                 gm.borrow_mut().set_scene(0x4000_0001, SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
             }
@@ -578,7 +638,7 @@ mod tests {
             let water = crate::water_sim::WaterWorld::new();
             let matrix = crate::combat::ModifierMatrix::new();
             let templates = WeaponTemplates::default();
-            let mut h = host(&gm, &mut q, &mut rep);
+            let mut h = host(&gm, &mut q, &rep, &mut reqs, &mut fakes, &weapons);
             h.templates = Some(&templates);
             let got = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state, &mut h);
             let ray = world.get::<&RuntimeProjectile>(e).unwrap().ray;
@@ -598,8 +658,8 @@ mod tests {
     /// named error; template rows wait for the templates.
     #[test]
     fn the_host_queues_and_names_what_it_does_not_hold() {
-        let (gm, mut q, mut rep) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), BTreeSet::new());
-        let mut h = host(&gm, &mut q, &mut rep);
+        let (gm, mut q, rep, mut reqs, mut fakes, weapons) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), RefCell::new(BTreeSet::new()), Vec::new(), BTreeMap::new(), BTreeMap::new());
+        let mut h = host(&gm, &mut q, &rep, &mut reqs, &mut fakes, &weapons);
         h.queue_delete(0x4000_0001);
         assert_eq!(h.delete_queue().drain(0), Some(DeleteRecord { guid: 0x4000_0001, bytes: [0; 4] }));
         assert_eq!(h.row_added(1, -1), Ok(()));
@@ -612,39 +672,64 @@ mod tests {
         assert_eq!(h.guids.borrow().signature_bits(1), Vec::<u16>::new(), "FUN_006656D0 clears the bit");
         assert!(h.delete_check(0x4000_0001, 0, 0, 0).unwrap_err().contains("no roster"));
         assert!(h.id_row(0x4000_0001).unwrap_err().contains("no streaming world"));
-        assert!(h.fake_row(1).unwrap_err().contains("0x017BED98"));
+        assert_eq!(h.fake_row(1), Ok(None), "the RuntimeFakeProjectile container holds no row for 1");
         assert!(h.kill_human(1).unwrap_err().contains("FUN_00521700"));
         assert!(h.kill_other(1).unwrap_err().contains("0x00524864"));
         assert!(h.projectile_physics_row(1).unwrap_err().contains("not loaded"));
         let t = WeaponTemplates::default();
         h.templates = Some(&t);
         assert_eq!(h.projectile_physics_row(1), Ok(None));
-        // the round spawn's unheld reads answer no row and its spawn worker no round; the spawn is reported once
+        // the round spawn's unloaded reads answer no row, each reported once; the spawn mints a key and records its request
         assert_eq!((h.physical_link_row(1), h.prop_physics_row(1), h.model_name_row(1)), (Ok(false), Ok(false), Ok(None)));
-        assert_eq!(h.spawn(0x8000_0001, &WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] }), Ok(0));
-        assert!(h.reported.contains(&0x0053_1986));
+        assert!(h.reported.borrow().contains(&0x0053_186A) && h.reported.borrow().contains(&0x0053_1882) && h.reported.borrow().contains(&0x0053_18B5));
+        let xf = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
+        let key = h.spawn(0x8000_0001, &xf).unwrap();
+        assert_ne!(key, 0, "the key is minted, not answered as none");
+        assert_eq!(h.requests.as_slice(), &[RoundRequest { key, template: 0x8000_0001, xf }]);
+    }
+
+    /// The round containers the host holds now answer from their rows: RuntimeFakeProjectile (a new row is true, an overwrite
+    /// false, a removal leaves none, `FUN_0064A600` / `0x005E0580`), the step's RuntimeWeapon owners (`0x017BEC08`), and the
+    /// Players record's aim and origin (`+0x124`, `+0x130`) once a roster is attached.
+    #[test]
+    fn the_round_containers_the_host_holds_answer_from_their_rows() {
+        let (gm, mut q, rep, mut reqs, mut fakes) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), RefCell::new(BTreeSet::new()), Vec::new(), BTreeMap::new());
+        let mut weapons = BTreeMap::new();
+        weapons.insert(0x4000_0005, (0x4000_0004, 0x4000_0014));
+        let frame = WeaponFrame { pos: [1.0; 3], stamp: 1, quat: [0.0, 0.0, 0.0, 1.0] };
+        let row = FakeProjectileRow { range: 3.0, placed: frame, recorded: frame };
+        let mut h = host(&gm, &mut q, &rep, &mut reqs, &mut fakes, &weapons);
+        assert_eq!(h.set_fake_row(7, &row), Ok(true), "a new row");
+        assert_eq!(h.set_fake_row(7, &row), Ok(false), "a row it has is overwritten");
+        assert_eq!(h.fake_row(7), Ok(Some(row)));
+        assert_eq!(h.remove_fake_row(7), Ok(()));
+        assert_eq!(h.fake_row(7), Ok(None), "the removal leaves none");
+        assert_eq!(h.weapon_row(0x4000_0005), Ok(Some((0x4000_0004, 0x4000_0014))));
+        assert_eq!(h.weapon_row(0x4000_0006), Ok(None), "not a RuntimeWeapon of this step");
+        assert!(h.player_aim(0x4000_0014).unwrap_err().contains("no roster"));
+        assert!(h.hibernation_row(7).unwrap_err().contains("no streaming world"));
     }
 
     /// A player's round through the crate's round spawn `FUN_00531850` on the engine host, as the fire pass's closure calls
     /// it: the template's PhysicalLink / `_PropPhysics` / ModelName reads answer no row, the poolable round finds the pool
-    /// empty, the spawn worker is reported and makes none, so the spawn answers 0 and leaves the pool and counters as
-    /// they were, with no RuntimeProjectile registered.
+    /// empty and its key is minted and recorded for the spawn worker; with no worker run there is no SceneObject row, so the
+    /// spawn answers 0 and no RuntimeProjectile is registered.
     #[test]
-    fn a_players_round_through_the_engine_host_is_reported_and_none() {
+    fn a_players_round_through_the_engine_host_waits_for_its_worker() {
         use crate::combat::projectile::FlightState;
         use crate::combat::round_spawn::{init_round, spawn_round, RoundParams};
-        let (gm, mut q, mut rep) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), BTreeSet::new());
+        let (gm, mut q, rep, mut reqs, mut fakes, weapons) = (RefCell::new(GuidMap::new()), DeleteQueue::default(), RefCell::new(BTreeSet::new()), Vec::new(), BTreeMap::new(), BTreeMap::new());
         let t = WeaponTemplates::default();
-        let mut h = host(&gm, &mut q, &mut rep);
+        let mut h = host(&gm, &mut q, &rep, &mut reqs, &mut fakes, &weapons);
         h.templates = Some(&t);
         let (mut world, mut state) = (mercs2_core::World::new(), FlightState::default());
         let links = mercs2_core::RuntimePhysicalLinks::new();
         let mut params = RoundParams { shooter: 0x4000_4E98, owner: 0x4000_4E98, weapon: 0x4000_5256, player: 0x4000_0014, flags: 2, ..RoundParams::default() };
         let frame = WeaponFrame { pos: [1.0, 2.0, 3.0], stamp: 3, quat: [0.0, 0.0, 0.0, 1.0] };
         let got = spawn_round(&mut world, &mut state, &mut h, 0x8000_569F, &frame, &mut params, |w, s, h, k, p| init_round(w, s, h, &links, &mut |_, _| (false, None), k, p));
-        assert_eq!(got, Ok(0));
-        assert!(h.reported.contains(&0x0053_1986), "the spawn worker reported");
-        assert_eq!((state.spawn.pooled, state.spawn.unpooled), (0, 0));
+        assert_eq!(got, Ok(0), "no SceneObject row yet: the spawn worker has not run, so the round is not registered");
+        assert_eq!(h.requests.len(), 1, "the spawn asked its worker for one round, with the key it minted");
+        assert_eq!((state.spawn.pooled, state.spawn.unpooled), (1, 0), "the poolable round is counted as the exe counts it at step 4");
         assert_eq!(world.query::<&crate::combat::components::RuntimeProjectile>().iter().count(), 0, "no round registered");
     }
 }
