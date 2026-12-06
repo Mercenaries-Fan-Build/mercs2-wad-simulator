@@ -72,6 +72,11 @@ fn ring_of(class: crate::vehicle::VehicleClass) -> Option<usize> {
 }
 
 impl GameplaySystems {
+    /// The entity-key world shared with the script host.
+    pub(crate) fn guids(&self) -> &Rc<RefCell<mercs2_core::GuidMap>> {
+        &self.guids
+    }
+
     /// Build the bundle sharing `audio` with the script host (so cues + mixing hit one engine) and `guids`, the
     /// script host's entity-key world.
     pub fn new(audio: Rc<RefCell<AudioEngine>>, guids: Rc<RefCell<mercs2_core::GuidMap>>) -> Self {
