@@ -149,7 +149,7 @@ fn the_player_section_matches_the_exe() {
                             lane: w[6].parse().unwrap(),
                             t: f(w[7]),
                             side: f(w[8]),
-                            riding: w[9] != "0",
+                            kind: w[9].parse().unwrap(),
                             direction: w[10].parse().unwrap(),
                         },
                         "leave" => Membership::Leave { member: hex(w[4]) },
@@ -178,8 +178,8 @@ fn the_player_section_matches_the_exe() {
                 r[2]
             );
             let bits = |m: &Membership| match *m {
-                Membership::Make { member, road, lane, t, side, riding, direction } => {
-                    format!("make {member:08X} {road:08X} {lane} {:08X} {:08X} {riding} {direction}", t.to_bits(), side.to_bits())
+                Membership::Make { member, road, lane, t, side, kind, direction } => {
+                    format!("make {member:08X} {road:08X} {lane} {:08X} {:08X} {kind} {direction}", t.to_bits(), side.to_bits())
                 }
                 other => format!("{other:?}"),
             };
