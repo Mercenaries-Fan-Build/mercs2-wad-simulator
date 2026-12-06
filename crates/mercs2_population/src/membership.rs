@@ -307,6 +307,41 @@ impl PopMembership {
         Ok(())
     }
 
+    /// `FUN_005518C0` (cdecl point, lane, direction, road, &positions, &distances, &sides, max, count; `eax` = &along;
+    /// plain `ret`), as the spawn calls it (`0x50AF67`), gate P20: the `RtPathMember` rows of `road` (the cursor
+    /// `0x6499F0` / `0x649A80` on `0xDF9810`; a member 0 is skipped, `0x551946`) whose [`PopMembership::row`] has road
+    /// `road` (`+0`) and lane `lane` (`+0xC`, `movsx`), whose transform `0x665AF0` ([`RoadSource::transform`]) exists,
+    /// and whose distance to `point` — the x87 root `0x401740` of `(dz² + dy²) + dx²`, member less point — is below
+    /// `max` (`fld max; fcomip; jbe`: equal or unordered is not); each one counted, and the walk stops when the count
+    /// reaches `count` (signed `jge` after the add, so a count of 0 or less stops at the first). The count does not
+    /// depend on the walk's order. For each counted member the exe also writes the caller's arrays (position,
+    /// distance, the side flag `+0xE` against `direction` when `&sides` is not 0, the speed along the road through
+    /// `0x432740` and the actor's vcall `+0x4C`); the spawn passes locals it never reads, so the port answers the
+    /// count only and does not take `direction`.
+    pub fn members_near(&self, src: &dyn RoadSource, point: [f32; 3], lane: i32, road: u32, max: f32, count: i32) -> Result<u32, String> {
+        use mercs2_physics::hkp::{sse, x87};
+        let mut n: i32 = 0;
+        for &(r, member) in &self.path_members.rows {
+            if r != road || member == 0 {
+                continue;
+            }
+            let Some(row) = self.row(member)? else { continue };
+            if row.road != road || i32::from(row.lane) != lane {
+                continue;
+            }
+            let Some((at, _)) = src.transform(member) else { continue };
+            let d = [sse::sub(at[0], point[0]), sse::sub(at[1], point[1]), sse::sub(at[2], point[2])];
+            let sum = sse::add(sse::add(sse::mul(d[2], d[2]), sse::mul(d[1], d[1])), sse::mul(d[0], d[0]));
+            if x87::ld(max) > x87::fsqrt(sum) {
+                n += 1;
+                if n >= count {
+                    break;
+                }
+            }
+        }
+        Ok(n as u32)
+    }
+
     /// `FUN_005006A0` = `[0x245F3C8]` = `0x56AFE0` (cdecl member): [`KindList::remove`] on each of the four lists.
     pub fn remove_kinds(&mut self, member: u32) -> Result<(), String> {
         for l in &mut self.lists {
