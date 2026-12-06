@@ -1532,8 +1532,9 @@ impl mercs2_core::LocomotionQuery for FlatFloor {
 /// state `+0x184` ([`mercs2_engine::spawn::ControllerWorld::player_motion`]). The node's mode (`+0x30`): stationary (2) with
 /// no move; a full walk input holds it stationary while the start ramp starts (`+0x184` = 1, `0x73D13E`: the first two
 /// frames, though the second already moves faster than the node's threshold), then the moving mode (0, not aiming) from the
-/// third; let go, the velocity decays and the node is stationary again. Negative controls: no input keeps it stationary;
-/// the same walk with the motion not routed (the pass before this part: the actor's activation zeros) never leaves it.
+/// third; let go, the velocity decays and the node is stationary again. Controls: no input keeps it stationary; the same
+/// walk with `+0x184` read as 0 moves in its second frame (so the hold is `0x73D13E`'s, not a one-frame lag); the same walk
+/// with the motion not routed (the pass before this part: the actor's activation zeros) never leaves it.
 #[test]
 fn a_walk_leaves_the_stationary_mode_through_the_per_frame_pass() {
     use mercs2_core::glam::Vec3;
@@ -1566,12 +1567,12 @@ fn a_walk_leaves_the_stationary_mode_through_the_per_frame_pass() {
     let floor = FlatFloor(pos[1]);
     let mut scratch = mercs2_core::World::new();
     let mut rng = mercs2_core::random::Lcg::game();
-    // One frame: the move with `walk`, then the pass with its motion routed (`routed`) or not; answers the node's mode, the
-    // start state and the squared horizontal speed the node read.
-    let mut frame = |sw: &mut mercs2_engine::game_world::StreamingWorld, player: &mut mercs2_engine::player::PlayerController, walk: bool, routed: bool| {
+    // One frame: the move with `walk`, then the pass with its motion routed (`routed`) or not, its start state replaced by
+    // `start` when given; answers the node's mode, the start state the node read and the squared horizontal speed.
+    let mut frame = |sw: &mut mercs2_engine::game_world::StreamingWorld, player: &mut mercs2_engine::player::PlayerController, walk: bool, routed: bool, start: Option<u32>| {
         let input = mercs2_engine::player::LocomotionInput { move_dir: if walk { Vec3::Z } else { Vec3::ZERO }, ..Default::default() };
         player.update(&mut scratch, input, &floor, 1.0 / 30.0);
-        let motion = mercs2_engine::spawn::PlayerMotion { velocity: player.velocity.to_array(), start_state: player.start_state() };
+        let motion = mercs2_engine::spawn::PlayerMotion { velocity: player.velocity.to_array(), start_state: start.unwrap_or(player.start_state()) };
         let reads_player = routed.then_some((hero, motion));
         let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, 1.0 / 30.0, &mut rng, &mut PassReads { sw, guids: &guids, player: reads_player })
             .unwrap_or_else(|e| panic!("{e}"));
@@ -1586,19 +1587,28 @@ fn a_walk_leaves_the_stationary_mode_through_the_per_frame_pass() {
         (n.node.mode, motion.start_state, v.x * v.x + v.z * v.z)
     };
 
-    let idle: Vec<_> = (0..10).map(|_| frame(&mut sw, &mut player, false, true)).collect();
+    let idle: Vec<_> = (0..10).map(|_| frame(&mut sw, &mut player, false, true, None)).collect();
     assert!(idle.iter().all(|f| f.0 == 2 && f.1 == 0), "negative control: no input stays stationary: {idle:?}");
-    let walk: Vec<_> = (0..12).map(|_| frame(&mut sw, &mut player, true, true)).collect();
+    let walk: Vec<_> = (0..12).map(|_| frame(&mut sw, &mut player, true, true, None)).collect();
     assert_eq!(walk[0].1, 1, "the start ramp starts (0x427DD0)");
     assert_eq!(walk[1].1, 1, "still starting at 0.067 s");
     assert!(walk[1].2 > THRESHOLD_SQ, "the second frame already moves past the node's threshold: {:?}", walk[1]);
     assert_eq!((walk[0].0, walk[1].0), (2, 2), "+0x184 = 1 holds the node stationary (0x73D13E)");
     assert!(walk[2..].iter().all(|f| f.1 == 2 && f.0 == 0), "moving: the node's moving mode from the third frame: {walk:?}");
-    let stop: Vec<_> = (0..20).map(|_| frame(&mut sw, &mut player, false, true)).collect();
+    let stop: Vec<_> = (0..20).map(|_| frame(&mut sw, &mut player, false, true, None)).collect();
     assert_eq!(stop.last().map(|f| f.0), Some(2), "let go: stationary again: {stop:?}");
+    assert_eq!(player.start_state(), 0, "the ramp is idle again after the 0.25 s stop hold");
+
+    // Control for the hold: the same walk with +0x184 read as 0: the second frame, as fast as the held one above, is moving.
+    let unheld: Vec<_> = (0..2).map(|_| frame(&mut sw, &mut player, true, true, Some(0))).collect();
+    assert_eq!(player.start_state(), 1, "the move's own ramp is starting");
+    assert!(unheld[1].2 > THRESHOLD_SQ, "past the threshold: {unheld:?}");
+    assert_eq!(unheld[1].0, 0, "without +0x184 = 1 the node moves in the second frame: the hold is 0x73D13E's, not a lag: {unheld:?}");
+    let stop: Vec<_> = (0..20).map(|_| frame(&mut sw, &mut player, false, true, None)).collect();
+    assert_eq!(stop.last().map(|f| f.0), Some(2), "stationary again: {stop:?}");
 
     // Negative control: the same walk, the motion not routed (the actor's activation zeros): never leaves the stationary mode.
-    let unrouted: Vec<_> = (0..12).map(|_| frame(&mut sw, &mut player, true, false)).collect();
+    let unrouted: Vec<_> = (0..12).map(|_| frame(&mut sw, &mut player, true, false, None)).collect();
     assert!(unrouted.iter().any(|f| f.2 > THRESHOLD_SQ), "the move itself moves: {unrouted:?}");
     assert!(unrouted.iter().all(|f| f.0 == 2), "unrouted: stationary throughout: {unrouted:?}");
 }
