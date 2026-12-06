@@ -54,8 +54,12 @@ pub struct GameplaySystems {
     /// SceneObject rows and RuntimeSceneObject records the rounds' host reads and writes.
     guids: Rc<RefCell<mercs2_core::GuidMap>>,
     /// The deferred delete queue `0x016E9778`, which each step's rounds host lends out
-    /// ([`crate::round_host::EngineRoundHost`]).
-    delete_queue: mercs2_core::delete_queue::DeleteQueue,
+    /// ([`crate::round_host::EngineRoundHost`]); the script host's loadout bindings push into the same queue
+    /// ([`Self::attach_delete_queue`]).
+    delete_queue: Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>>,
+    /// The streaming world, whose keys the delete queue's consumer destroys ([`Self::attach_stream`]); `None` in a
+    /// world without one, whose consumer answers an error for a streamed key's record.
+    stream: Option<Rc<RefCell<crate::game_world::StreamingWorld>>>,
     /// The worldentity's weapon and ammo templates ([`Self::set_weapon_templates`]); `None` until the level loads.
     templates: Option<crate::combat::WeaponTemplates>,
 }
@@ -99,9 +103,22 @@ impl GameplaySystems {
             ],
             car_commands: Vec::new(),
             guids,
-            delete_queue: mercs2_core::delete_queue::DeleteQueue::default(),
+            delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
+            stream: None,
             templates: None,
         }
+    }
+
+    /// Share `queue` as the deferred delete queue `0x016E9778`: the engine's one queue, which the script host's
+    /// loadout bindings write ([`crate::script_host::GameScriptHost::delete_queue`]) and this bundle's consumer drains.
+    pub fn attach_delete_queue(&mut self, queue: Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>>) {
+        self.delete_queue = queue;
+    }
+
+    /// The streaming world whose keys the delete queue's consumer destroys (`FUN_004F2A90` through
+    /// [`crate::round_host::EngineRoundHost`]).
+    pub fn attach_stream(&mut self, stream: Rc<RefCell<crate::game_world::StreamingWorld>>) {
+        self.stream = Some(stream);
     }
 
     /// Install the worldentity's weapon and ammo templates ([`crate::combat::WeaponTemplates::read`]), the rows the
@@ -215,20 +232,19 @@ impl GameplaySystems {
         crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         crate::vehicle::drive_step_system(world, phys, &self.lut, dt);
         // Instance tick (not the static `update`) so the impact channel accumulates for draining. The rounds'
-        // host is built from the shared GuidMap for this step and lends the delete queue it keeps.
+        // host is built from the shared GuidMap (borrowed per call) for this step and lends the delete queue it keeps.
         {
-            let mut guids = self.guids.try_borrow_mut().unwrap_or_else(|_| panic!("[weapons] the GuidMap is borrowed during the weapon tick"));
-            let mut host = crate::round_host::EngineRoundHost { guids: &mut guids, queue: &mut self.delete_queue, templates: self.templates.as_ref(), deleting: false };
+            let mut queue = self.delete_queue.try_borrow_mut().unwrap_or_else(|_| panic!("[weapons] the delete queue 0x016E9778 is borrowed during the weapon tick"));
+            let mut host = crate::round_host::EngineRoundHost {
+                guids: &self.guids,
+                queue: &mut queue,
+                templates: self.templates.as_ref(),
+                deleting: false,
+                stream: self.stream.as_deref(),
+                players: Some(&*player),
+            };
             let rounds = crate::combat::RoundPass { frame, water, host: &mut host };
             self.weapons.tick(world, dt, &mut self.bus, Some(phys), rounds).unwrap_or_else(|e| panic!("[weapons] {e}"));
-            // The delete queue's consumer FUN_004F2BB0 (0x004C9B7D) runs after the weapon driver (0x004C9A1D) in
-            // FUN_004C9740. PgSound::Update (0x004C9B78) comes between them in the exe; the port runs it after this
-            // tick (`tick_audio`), so here the consumer runs before it: whether PgSound::Update reads anything
-            // the consumer changes is unread. The
-            // destruction pass and the pending-weapon drain below are the port's, their exe position relative to
-            // 0x004C9B7D unread.
-            let flight = &mut self.weapons.flight;
-            crate::combat::round_spawn::consume(world, &mut flight.table, &mut flight.spawn, &mut host).unwrap_or_else(|e| panic!("[weapons] {e}"));
         }
         // Death ragdolls: the weapon/damage pass above lowers `Health` and (on a lethal blast, in
         // `detonate_explosion`) flags the victim with `combat::Ragdoll` carrying its blast-seed velocity.
@@ -245,12 +261,29 @@ impl GameplaySystems {
             mercs2_destruction::destruction_system(world, &self.destruction, mercs2_destruction::DamageBands::default())
                 .unwrap_or_else(|e| panic!("destruction: {e}")),
         );
-        // Reap the deferred weapon-destroy queue **after** everything above, so a script that destroys
-        // and re-applies a loadout inside one frame still sees valid handles — the shipped
-        // snapshot-restore pattern (`mrxplayer.lua:661-724`) depends on that deferral. A weapon
-        // re-attached in the meantime is cancelled rather than reaped.
-        mercs2_combat::inventory::drain_pending_destroy(world);
         self.bus.dispatch_all();
+    }
+
+    /// The delete queue's consumer `FUN_004F2BB0` (`0x004C9B7D`), which `FUN_004C9740` calls after the weapon driver
+    /// (`0x004C9A1D`, [`Self::tick`]) and PgSound::Update (`0x004C9B78`) and before PgSoundPlayer::Update (`0x004C9C0A`):
+    /// each record through `FUN_004F2A90` ([`crate::combat::round_spawn::consume`]) on the rounds' host, which destroys
+    /// the streamed keys the records name through the streaming world (the weapons `SetAllWeapons` /
+    /// `DestroyAllWeapons` queued, `FUN_00528170`). Called by the frame loop once the tick's frame (its borrow of the
+    /// RuntimePhysicalLink relation) is gone, since the destroy `FUN_006748C0` erases rows there; `player` is the step's
+    /// player world, the roster the check `FUN_004F2980` reads. The destruction pass and the event dispatch at the end
+    /// of [`Self::tick`] are the port's, their exe positions relative to `0x004C9B7D` unread.
+    pub fn consume_deletes(&mut self, world: &mut World, player: &mercs2_player::PlayerWorld) -> Result<(), String> {
+        let mut queue = self.delete_queue.try_borrow_mut().map_err(|_| "the delete queue 0x016E9778 is borrowed at its consumer".to_string())?;
+        let mut host = crate::round_host::EngineRoundHost {
+            guids: &self.guids,
+            queue: &mut queue,
+            templates: self.templates.as_ref(),
+            deleting: false,
+            stream: self.stream.as_deref(),
+            players: Some(player),
+        };
+        let flight = &mut self.weapons.flight;
+        crate::combat::round_spawn::consume(world, &mut flight.table, &mut flight.spawn, &mut host)
     }
 
     /// Advance the shared audio engine one fixed step: PgSound::Update (`0x004C9B78`) and
