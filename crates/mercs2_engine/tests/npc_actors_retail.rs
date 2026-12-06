@@ -436,7 +436,7 @@ fn a_spawned_weapon_answers_its_template_equipment_row() {
     let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
     let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
     // the rows' animation class and name (+0x04, +0x08), as the template catalog reads them
-    let words: std::collections::BTreeMap<u32, (u32, u32)> = templates.equipment.iter().map(|(&k, r)| (k, (r.equipment_class, r.equipment_name))).collect();
+    let words: std::collections::BTreeMap<u32, (u32, u32)> = templates.weapons.equipment.iter().map(|(&k, r)| (k, (r.equipment_class, r.equipment_name))).collect();
     let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
         .unwrap_or_else(|e| panic!("{e}"));
     let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
