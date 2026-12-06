@@ -3257,6 +3257,7 @@ impl Mercs2Game {
         let hero = host.local_character().map(|c| u32::try_from(c).expect("a character's key is 32 bits")).unwrap_or(0);
         let hero_ragdoll = self.player.entity.and_then(|e| self.death_ragdolls.get(&e)).map(|ar| crate::ambient::ragdoll_velocity(&ar.rd));
         let rng = host.game_rng();
+        let delete_queue = host.delete_queue();
         let hero_vehicle = links.borrow().owner_of(hero).filter(|&v| v != 0).map(|key| {
             let sw = stream.borrow();
             let linvel = sw.entity_of_key(key).and_then(|e| world.get::<&mercs2_engine::vehicle::ChassisBody>(e).ok().map(|c| c.linvel.to_array()));
@@ -3299,6 +3300,7 @@ impl Mercs2Game {
             driver: &driver,
             links: &links,
             member_velocities: &member_velocities,
+            delete_queue: &delete_queue,
             rng: &mut rng.borrow_mut(),
             is_client: client,
             net_enabled,
@@ -3538,16 +3540,7 @@ impl Mercs2Game {
                     key: c[8],
                 });
             }
-            // The delete queue's consumer (`0x004C9B7D`) after the weapon driver, its frame's relation borrow gone.
-            self.runtime
-                .gameplay
-                .consume_deletes(&mut ctx.world.borrow_mut(), &host.player())
-                .unwrap_or_else(|e| panic!("[delete] {e}"));
-            // After the weapon driver (`0x004C9A1D`), as `FUN_004C9740` runs PgSoundPlayer::Update
-            // (`0x004C9C0A`): the emitters follow their objects (`FUN_006034B0`), then the audio tick.
-            host.update_sound_emitters(ctx.time.fixed_dt);
         }
-        self.runtime.gameplay.tick_audio(ctx.time.fixed_dt);
         // A streamed unit's entity follows its body in the Havok world. A unit whose body moved it
         // this step takes its SceneObject row with it (SetTransform, which queues the grid re-cell),
         // and the triangle copy the hero, the camera, wheel rays and bullets collide with is placed
@@ -3738,6 +3731,28 @@ impl Mercs2Game {
         // Persistent mission-Lua: advance the event/timer system. Its `Pg.Spawn`s register in the
         // streamer inside the call; their entities follow at its next step.
         mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.fixed_dt);
+        // The delete queue's consumer (`0x004C9B7D`) where `FUN_004C9740` runs it: after the population update
+        // (`0x4C9970`) and the scripts' pump (`0x4C99A9`), so what they queued this step goes this step. The weapon driver
+        // (`0x4C9A1D`) runs in the tick above, before the population (departure). The listener table's population entry
+        // `0x501ED0` is the ambient population's.
+        {
+            let host = self.script_host.borrow();
+            let (ambient, stream, reports) = (&mut self.ambient, &self.stream, &self.population_reports);
+            let client = host.net().borrow().mode == mercs2_engine::script_host::NetMode::Client;
+            let mut listener = |key: u32| -> Result<(), String> {
+                let sw = stream.as_ref().ok_or_else(|| format!("0x501ED0 (0x{key:08X}): no streaming world holds the population's roads"))?;
+                let mut sw = sw.try_borrow_mut().map_err(|_| format!("0x501ED0 (0x{key:08X}): the streaming world is borrowed"))?;
+                ambient.unit_deleted(key, &mut sw, client, reports)
+            };
+            self.runtime
+                .gameplay
+                .consume_deletes(&mut ctx.world.borrow_mut(), &host.player(), &mut listener)
+                .unwrap_or_else(|e| panic!("[delete] {e}"));
+            // PgSoundPlayer::Update (`0x004C9C0A`) after the consumer: the emitters follow their objects
+            // (`FUN_006034B0`), then the audio tick.
+            host.update_sound_emitters(ctx.time.fixed_dt);
+        }
+        self.runtime.gameplay.tick_audio(ctx.time.fixed_dt);
         // The game states the scripts asked for this tick (`Sys.RequestGameState`): without their
         // change events `MrxState` never leaves a state it entered during play.
         let world_settled = self.stream.as_ref().is_none_or(|s| s.borrow().settled());
