@@ -41,7 +41,7 @@ use hecs::Entity;
 use mercs2_core::{HumanState, LinkRecord, World};
 
 use crate::components::{
-    CarriedBy, Equipment, EquipmentType, InventoryFlags, PendingDestroy, RuntimeInventory, RuntimeOwnerGuid, RuntimeWeapon,
+    CarriedBy, Equipment, EquipmentType, InventoryFlags, RuntimeInventory, RuntimeOwnerGuid, RuntimeWeapon,
 };
 use crate::stats::EquipmentDock;
 
@@ -102,6 +102,12 @@ fn equipment_type(world: &World, weapon: Entity) -> Option<EquipmentType> {
 pub const EVENT_GIVEN: u32 = 0x8602_E37D;
 /// The weapon event the hand-ready `FUN_005272E0` posts (Xbox `0x8228DCF8`: `local_40[1] = 0x78B68F3B`).
 pub const EVENT_READIED: u32 = 0x78B6_8F3B;
+/// The weapon event the release `FUN_00527380` posts when a weapon leaves its carrier (`0x5273BA`).
+pub const EVENT_RELEASED: u32 = 0xB59D_FC52;
+/// The word the detach `0x0061A8E0`'s VM prelude (wrapper `0x01A53CE0`, descriptor `0x0245785D`) leaves in `eax` for
+/// `FUN_00519C50`: run from the mid-mission and new-game captures' bytes (`handoff/parity/ws-vehicles39/da_*.txt`);
+/// the Xbox twin `0x8228EEF8` passes the same word as `FUN_8227E8E0`'s second argument.
+pub const REACTION_RELEASED: u32 = 0x08E6_C18E;
 
 /// The two relations the weapon owner [`set_owner`] (`FUN_0051FEE0`) reads outside the ECS world.
 pub trait OwnerHost {
@@ -166,6 +172,15 @@ pub trait LoadoutHost: OwnerHost {
     fn detonator_link(&mut self, weapon: Option<Entity>) -> Result<bool, String>;
     /// `0x5BF374`: `FUN_0051DFA0(mounted, [0xDFDB5C], 0)` as `SetAllWeapons` calls it, ungated.
     fn dismount(&mut self, mounted: Entity) -> Result<(), String>;
+    /// `FUN_00519C50(eax = hash; character, 0, weapon, 0)` (cdecl, `0x0061A977`): the weapon-event dispatch the
+    /// detach calls with [`REACTION_RELEASED`].
+    fn weapon_reaction(&mut self, hash: u32, character: Entity, weapon: Entity) -> Result<(), String>;
+    /// The RuntimePhysicalLink `0xDF9110` erase through the container's vtable `+0x70` (`0x006445C0(owner, sub_key)`,
+    /// `0x00527424`): the row under `character` whose sub-key is `weapon`, with the container's remove listener.
+    fn link_erase(&mut self, character: Entity, weapon: Entity) -> Result<(), String>;
+    /// `FUN_004F30D0` with `{weapon, 0, 0, 0, 0}` (the destroy-all's `0x02487A2A..0x02487A4B`; the release's
+    /// `FUN_004F2A00(weapon, 0)` at `0x0052742E` builds the same record): the deferred delete queue `0x016E9778`.
+    fn queue_delete(&mut self, weapon: Entity) -> Result<(), String>;
 }
 
 /// The record of `holder` and the gate the gated loadout functions open with: none or locked (`+0x2C & 8`)
@@ -217,7 +232,11 @@ pub fn give<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: En
 /// - the weapon's RuntimePhysicalLink parent, [`OwnerHost::link_parent`]: 0 or the character itself ends the call
 ///   (`0x0051FF89..0x0051FF93`). Any other parent walks the WeaponCoupling `0x00DF7E08` chain
 ///   (`0x0051FF99..0x005201FE`: the parent's coupled weapons by RuntimePhysicalLink sub-key, each given the same
-///   owner), which is not ported: an error naming it.
+///   owner), which is not ported (weapons stream): one stderr line naming it and its inputs, and the call returns as
+///   the chain would when the parent has no WeaponCoupling row (`0x00520018`). The release (`FUN_00527380`) reaches it
+///   with character 0 while the weapon still hangs under its carrier; run from both captures' bytes the release goes
+///   on past it to its erases for every hero weapon (`handoff/parity/ws-vehicles39/da_*.txt`); what the chain writes
+///   there is not read.
 ///
 /// Gated from the bytes on the new-game capture (notes `weapons_damage/gates/run_weapon_owner.py`).
 pub fn set_owner<H: OwnerHost + ?Sized>(world: &mut World, host: &H, weapon: Entity, weapon_key: u32, character: u32) -> Result<(), String> {
@@ -239,9 +258,10 @@ pub fn set_owner<H: OwnerHost + ?Sized>(world: &mut World, host: &H, weapon: Ent
     if parent == character || parent == 0 {
         return Ok(());
     }
-    Err(format!(
-        "0x0051FF99: the weapon 0x{weapon_key:08X} hangs under 0x{parent:08X}, not its new owner 0x{character:08X}: FUN_0051FEE0's WeaponCoupling 0x00DF7E08 chain is not ported"
-    ))
+    eprintln!(
+        "[inventory] LOG: FUN_0051FEE0 0x0051FF99 WeaponCoupling 0x00DF7E08 chain (weapons stream, not ported): weapon 0x{weapon_key:08X} under 0x{parent:08X}, owner 0x{character:08X}; no coupled weapon given the owner"
+    );
+    Ok(())
 }
 
 /// The three activation listeners that make a weapon's [`RuntimeWeapon`] (listeners 24..26 of the activation
@@ -842,22 +862,22 @@ pub fn rebuild_slots(world: &mut World, holder: Entity) {
 
 /// `Human.Inventory.SetAllWeapons(uChar, …)` `0x005BF160` after its argument buckets, given the four
 /// instances `FUN_006F8EF0` hands `FUN_005283F0`: a record with `+0x20` dismounts it (`0x5BF374`,
-/// [`LoadoutHost::dismount`]); every carried weapon is queued for destruction (`FUN_00528170`, `0x5BF391`);
-/// the loadout is applied ([`apply_loadout`]); the slots are rebuilt ([`rebuild_slots`], `0x5BF3B1`). Answers
-/// the apply's boolean, which the cfunc pushes (`0x5BF3AE`). `slots` is `None` when `FUN_006F8EF0`'s
-/// GetTransform of the character fails (`0x6F8F1F`): it returns that `al` (0) without spawning or applying, and the
-/// rebuild still runs.
+/// [`LoadoutHost::dismount`]); every carried weapon is detached and queued for destruction ([`destroy_all_weapons`],
+/// `FUN_00528170` at `0x5BF391`); the loadout is applied ([`apply_loadout`]); the slots are rebuilt ([`rebuild_slots`],
+/// `0x5BF3B1`). Answers the apply's boolean, which the cfunc pushes (`0x5BF3AE`). `slots` is `None` when
+/// `FUN_006F8EF0`'s GetTransform of the character fails (`0x6F8F1F`): it returns that `al` (0) without spawning or
+/// applying, and the rebuild still runs.
 ///
-/// The destroy is a **deferred queue push**, not a synchronous reap (§4.9): the old instance GUIDs stay
-/// resolvable until [`drain_pending_destroy`] runs, which is what makes the shipped
-/// snapshot-then-restore pattern legal. Note `SetAllWeapons` itself is **not** gated — [`apply_loadout`]
-/// is, one call deeper.
+/// The destroy is a **deferred queue push**: the old instances stay until the delete queue's consumer
+/// (`FUN_004F2BB0`, `0x004C9B7D`) takes their records. A weapon the apply gives back meanwhile (the shipped
+/// snapshot-then-restore, `GetAllWeapons` → `SetAllWeapons`) is still queued, and the consumer destroys it then.
+/// Note `SetAllWeapons` itself is **not** gated — [`apply_loadout`] is, one call deeper.
 pub fn set_all_weapons<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, slots: Option<[Option<Entity>; 4]>) -> Result<bool, String> {
     let mounted = world.get::<&RuntimeInventory>(holder).ok().and_then(|i| i.weapon_in_use);
     if let Some(m) = mounted {
         host.dismount(m)?;
     }
-    destroy_all_weapons(world, holder);
+    destroy_all_weapons(world, host, holder)?;
     let applied = match slots {
         Some(slots) => apply_loadout(world, host, holder, slots)?,
         None => false,
@@ -933,40 +953,88 @@ pub fn equipment_link_insert(world: &mut World, holder: Entity, weapon: Entity, 
         .map_err(|_| format!("FUN_00649180 (0xDF9510, {holder:?}, {weapon:?}): the weapon is not in the world"))
 }
 
-/// `Human.Inventory.DestroyAllWeapons(uChar)` `0x005BF630` — queue every carried weapon for destruction.
-/// Retail pushes **nothing** from this cfunc.
-pub fn destroy_all_weapons(world: &mut World, holder: Entity) {
+/// `FUN_00528170(character)` (`jmp [0x02459DE8]`, the body `.securom 0x02487980` in both captures): the
+/// destroy-all `Human.Inventory.DestroyAllWeapons` (`0x005BF630`) and `SetAllWeapons` (`0x005BF391`) call. A
+/// snapshot of the weapons `holder` carries (the `0xDF9510` cursor `FUN_006499F0(.., 0, 1)`, `0x02487994..0x024879FA`),
+/// then for each, in that order, the detach [`detach`] (`FUN_005280A0`, `0x02487A11`) and, when it answers true, the
+/// record `{weapon, 0, 0, 0, 0}` into the delete queue ([`LoadoutHost::queue_delete`], `0x02487A4B`). Answers 1
+/// (`0x02487AB0`), which neither caller reads.
+///
+/// Gate: `handoff/parity/ws-vehicles39/gen_destroy_all.py` runs it from the mid-mission and new-game captures'
+/// bytes (`da_MM.txt`, `da_NG.txt`). Departure: the snapshot takes the carry order where the exe's cursor walks index
+/// 1's buckets (step 38: equal on every new-game owner, differing on 156 of the mid-mission capture's owners after
+/// erases); the order decides only the order of the queue's records.
+pub fn destroy_all_weapons<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity) -> Result<(), String> {
     let held: Vec<Entity> = carried(world, holder).into_iter().map(|(w, _)| w).collect();
     for w in held {
-        let _ = world.remove_one::<CarriedBy>(w);
-        let _ = world.insert_one(w, PendingDestroy);
+        if detach(world, host, holder, w)? {
+            host.queue_delete(w)?;
+        }
     }
-    // ⚠ The record is deliberately **left alone**. §4.9 consequence 2: "It never touches
-    // `RuntimeInventory`. There is no `mov ecx,0x17BF3D8` … It does not clear
-    // `+0x00/+0x04/+0x0C/+0x10/+0x14`." Since the destroy is deferred, retail's slots keep pointing at
-    // instances that are still live until the reap — and an earlier revision here zeroed the whole
-    // record, which closed exactly the window the shipped snapshot-restore pattern needs.
+    Ok(())
 }
 
-/// Reap the deferred destroy queue. Called once per frame by the engine, **after** the script pump, so
-/// a script that destroys and re-applies within one frame still sees valid handles.
-///
-/// Returns the despawned entities. A weapon that was re-attached in the meantime is **cancelled**, not
-/// reaped — that is the snapshot-restore path.
-pub fn drain_pending_destroy(world: &mut World) -> Vec<Entity> {
-    let queued: Vec<Entity> = world.query::<(Entity, &PendingDestroy)>().iter().map(|(e, _)| e).collect();
-    let mut reaped = Vec::new();
-    for e in queued {
-        if world.get::<&CarriedBy>(e).is_ok() {
-            // Re-attached before the reap: cancel.
-            let _ = world.remove_one::<PendingDestroy>(e);
-            continue;
-        }
-        if world.despawn(e).is_ok() {
-            reaped.push(e);
-        }
+/// `FUN_005280A0(eax = weapon; character)` (`jmp [0x0245F1C4]`, `0x0061A8E0` in both captures), the detach the
+/// destroy-all and the drop `FUN_00528250` call per weapon:
+/// 1. no `RuntimeInventory` record for `holder` (`0x5857E0` on `0x17BF3D8`, `0x0061A914`) or a locked one
+///    (`+0x2C & 8`, `0x0061A918`): false, nothing changed;
+/// 2. the first slot of `+0x00`, `+0x0C`, `+0x04`, `+0x10`, `+0x14` that holds `weapon` is cleared (`0x0061A91E..0x0061A949`),
+///    and `+0x20` too when it holds it (`0x0061A94C`);
+/// 3. [`LoadoutHost::weapon_reaction`] with [`REACTION_RELEASED`] (`0x0061A954..0x0061A977`);
+/// 4. the release [`release`] (`FUN_00527380`, `0x0061A993`), whose answer is not read;
+/// 5. true (`0x0061A9A9`).
+pub fn detach<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity) -> Result<bool, String> {
+    let Ok(mut inv) = world.get::<&RuntimeInventory>(holder).map(|i| (*i).clone()) else { return Ok(false) };
+    if !gate(&inv) {
+        return Ok(false);
     }
-    reaped
+    let w = Some(weapon);
+    if inv.equipped_primary == w {
+        inv.equipped_primary = None;
+    } else if inv.last_primary == w {
+        inv.last_primary = None;
+    } else if inv.equipped_secondary == w {
+        inv.equipped_secondary = None;
+    } else if inv.last_secondary == w {
+        inv.last_secondary = None;
+    } else if inv.last_last_secondary == w {
+        inv.last_last_secondary = None;
+    }
+    if inv.weapon_in_use == w {
+        inv.weapon_in_use = None;
+    }
+    store(world, holder, inv)?;
+    host.weapon_reaction(REACTION_RELEASED, holder, weapon)?;
+    release(world, host, holder, weapon)?;
+    Ok(true)
+}
+
+/// `FUN_00527380(character)` with `edi` = the weapon, the release:
+/// 1. no Equipment row for `weapon` (`0x5857E0` on `0x17BCDB8`, `0x005273AC`): false;
+/// 2. the weapon event `{weapon, `[`EVENT_RELEASED`]`, 0, character}` (`FUN_00520DB0`, `0x005273CE`);
+/// 3. the owner [`set_owner`]`(weapon, 0)` (`FUN_0051FEE0`, `0x005273D6`);
+/// 4. an Equipment TYPE of 1 (`0x005273E4`) with a carry edge (`FUN_00649440` on `0xDF9510`, `0x005273F1`) takes that
+///    edge's flags bit 1 (`0x005273FA..0x005273FF`); TYPE 1 is [`EquipmentType::Secondary`], `EquipmentTypeEnum`'s
+///    only other member (a modded TYPE above 1, which the exe's `== 1` test refuses, reads as Secondary here too);
+/// 5. the carry edge (`0xDF9510`, no listener) and the RuntimePhysicalLink row ([`LoadoutHost::link_erase`]) under
+///    `holder` are erased through each container's vtable `+0x70` (`0x006445C0`, `0x00527412` / `0x00527424`);
+/// 6. with that bit, `FUN_004F2A00(weapon, 0)` ([`LoadoutHost::queue_delete`], `0x0052742E`);
+/// 7. true.
+pub fn release<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity) -> Result<bool, String> {
+    let Some(class) = equipment_type(world, weapon) else { return Ok(false) };
+    host.weapon_event(weapon, EVENT_RELEASED, holder)?;
+    let key = host.key_of(weapon)?;
+    set_owner(world, &*host, weapon, key, 0)?;
+    let edge = find_edge(world, weapon, holder);
+    let queue = class == EquipmentType::Secondary && edge.is_some_and(|e| e.flags >> 1 & 1 != 0);
+    if edge.is_some() {
+        world.remove_one::<CarriedBy>(weapon).map_err(|e| format!("0x00527412 (0xDF9510, {holder:?}, {weapon:?}): {e}"))?;
+    }
+    host.link_erase(holder, weapon)?;
+    if queue {
+        host.queue_delete(weapon)?;
+    }
+    Ok(true)
 }
 
 /// `Human.Inventory.ReloadAll(uChar, bSomething)` `0x005BF6B0`.
@@ -1148,6 +1216,19 @@ mod tests {
         }
         fn dismount(&mut self, mounted: Entity) -> Result<(), String> {
             Err(format!("unexpected dismount({mounted:?})"))
+        }
+        fn weapon_reaction(&mut self, hash: u32, character: Entity, weapon: Entity) -> Result<(), String> {
+            self.calls.push(format!("reaction 0x{hash:08X} {character:?} {weapon:?}"));
+            Ok(())
+        }
+        fn link_erase(&mut self, character: Entity, weapon: Entity) -> Result<(), String> {
+            self.calls.push(format!("erase {character:?} {weapon:?}"));
+            self.links.retain(|(o, w, _)| !(*o == character && *w == weapon));
+            Ok(())
+        }
+        fn queue_delete(&mut self, weapon: Entity) -> Result<(), String> {
+            self.calls.push(format!("queue {weapon:?}"));
+            Ok(())
         }
     }
 
@@ -1416,7 +1497,7 @@ mod tests {
     /// - owner_row: the Carbine's row (+0x18 / +0x1C zeroed), owner the hero, its link parent: hero / player;
     /// - owner_unposs: owner 0x40005257 (no Players row): +0x18 = 0x40005257, +0x1C = 0, and the parent (the hero)
     ///   is another key, so the call enters the WeaponCoupling chain (0x00649440 called with the hero): the
-    ///   port's error;
+    ///   port's report;
     /// - owner_stash / owner_zero: no row: the pending owner is the hero / 0, no row is made;
     /// - complete (WeaponTrigger 0x006670E0): a key with no rows gets `+0x18..+0x20` 0, `+0x24` word 1, `+0x26` 2
     ///   (FILL 0; 0x82 under 0xA5);
@@ -1445,9 +1526,8 @@ mod tests {
         assert_eq!(row(&w, carbine), rw(HERO, PLAYER, 0x0F, 0, 0x1E));
         assert!(w.get::<&RuntimeOwnerGuid>(carbine).is_err());
 
-        // owner_unposs: the row is written before the chain is met
-        let err = set_owner(&mut w, &host, carbine, k(carbine), 0x4000_5257).unwrap_err();
-        assert!(err.contains("0x0051FF99") && err.contains("0x00DF7E08"), "{err}");
+        // owner_unposs: the row is written before the chain is met; the chain reports and the call returns
+        ok(set_owner(&mut w, &host, carbine, k(carbine), 0x4000_5257));
         assert_eq!(row(&w, carbine), rw(0x4000_5257, 0, 0x0F, 0, 0x1E));
 
         // owner_stash, owner_zero
@@ -1601,28 +1681,103 @@ mod tests {
         );
     }
 
-    /// Destroy is **deferred**: the handles stay valid until the reap, and a re-attach cancels it. This
-    /// is what makes `mrxplayer`'s snapshot-restore legal.
+    /// GATE (`handoff/parity/ws-vehicles39/gen_destroy_all.py`, `FUN_00528170` run from the new-game capture's bytes,
+    /// `da_NG.txt` sha256 f1c04255…; the mid-mission capture's hero `da_MM.txt` 9e5cfe2f… has the same shape over four
+    /// weapons): the hero 0x40004E98 with the Carbine 0x40005256 in `+0x00`, the Grenade 0x40005258 in `+0x04` and
+    /// the C4 0x40005259 in `+0x10`, edges in that order. Per weapon, in snapshot order: the detach's `FUN_00519C50`
+    /// (`eax` 0x08E6C18E; hero, 0, weapon, 0), the release's event `{weapon, 0xB59DFC52, 0, hero}`, the owner
+    /// `(weapon, 0)`, the erases `0xDF9510` then `0xDF9110` `(hero, weapon)`, the detach answering 1, then the record
+    /// `{weapon, 0}` into `FUN_004F30D0`; after, `+0x00..+0x24` are all 0 and `+0x28` / `+0x2C` unchanged. Every weapon
+    /// stays in the world (the delete queue's consumer destroys it), and nothing cancels its record: a weapon given back
+    /// before the consumer runs is still queued (the shipped snapshot-then-restore).
+    ///
+    /// Negative controls (the exe's branches, same run): a holder with no record (the mid-mission soldiers 0x00133BE2,
+    /// 0x400000BC) answers 0 for every weapon and queues nothing; a locked record (`+0x2C & 8`, `0x0061A918`) the same;
+    /// a reversed snapshot order gives a different call list.
     #[test]
-    fn destroy_is_deferred_and_a_reattach_cancels_it() {
+    fn destroy_all_detaches_and_queues_each_weapon_as_the_exe_does() {
         let mut w = World::new();
         let h = human(&mut w);
-        let rifle = weapon(&mut w, EquipmentType::Primary);
+        let carbine = weapon(&mut w, EquipmentType::Primary);
+        let grenade = weapon(&mut w, EquipmentType::Secondary);
+        let c4 = weapon(&mut w, EquipmentType::Secondary);
+        let weapons = [carbine, grenade, c4];
+        let setup = |w: &mut World, locked: bool| {
+            for (i, (&g, flags)) in weapons.iter().zip([1, 1, 0]).enumerate() {
+                w.insert_one(g, CarriedBy { holder: h, flags, seq: i as u32, hardpoint: 0 }).unwrap();
+            }
+            let mut inv = w.get::<&mut RuntimeInventory>(h).unwrap();
+            *inv = RuntimeInventory { equipped_primary: Some(carbine), equipped_secondary: Some(grenade), last_secondary: Some(c4), ..RuntimeInventory::default() };
+            inv.weapon_visibility = WeaponVisibility(1);
+            if locked {
+                inv.flags.0 |= InventoryFlags::LOCKED;
+            }
+        };
+        let expect = |order: &[Entity]| -> Vec<String> {
+            order
+                .iter()
+                .flat_map(|&g| {
+                    [
+                        format!("reaction 0x08E6C18E {h:?} {g:?}"),
+                        format!("event {g:?} 0xB59DFC52 {h:?}"),
+                        format!("erase {h:?} {g:?}"),
+                        format!("queue {g:?}"),
+                    ]
+                })
+                .collect()
+        };
+
+        setup(&mut w, false);
         let mut host = TestHost::default();
-        ok(apply_loadout(&mut w, &mut host, h, [Some(rifle), None, None, None]));
+        ok(destroy_all_weapons(&mut w, &mut host, h));
+        assert_eq!(host.calls, expect(&weapons));
+        assert_ne!(host.calls, expect(&[c4, grenade, carbine]), "control: the reversed snapshot");
+        let inv = (*w.get::<&RuntimeInventory>(h).unwrap()).clone();
+        assert_eq!(record_dwords(&inv, &[]), [0; 10]);
+        assert_eq!(inv.weapon_visibility, WeaponVisibility(1));
+        for g in weapons {
+            assert!(w.contains(g), "the consumer destroys it, not the destroy-all");
+            assert!(w.get::<&CarriedBy>(g).is_err(), "0x00527412 erased its edge");
+            assert_eq!(w.get::<&RuntimeOwnerGuid>(g).map(|o| o.0).ok(), Some(0), "FUN_0051FEE0(weapon, 0) on a weapon without a row");
+        }
 
-        destroy_all_weapons(&mut w, h);
-        assert!(w.contains(rifle), "still resolvable — the reap has not run");
+        // The snapshot-then-restore: given back before the consumer, the Carbine's record stays queued.
+        assert!(ok(give(&mut w, &mut host, h, carbine)));
+        assert_eq!(host.calls.iter().filter(|c| **c == format!("queue {carbine:?}")).count(), 1, "nothing takes the record back");
 
-        // Snapshot-restore: hand it back before the reap.
-        assert!(ok(give(&mut w, &mut host, h, rifle)));
-        assert!(drain_pending_destroy(&mut w).is_empty(), "re-attached, so cancelled");
-        assert!(w.contains(rifle));
+        // Negative controls: a locked record and no record queue nothing.
+        for g in weapons {
+            let _ = w.remove_one::<CarriedBy>(g);
+        }
+        setup(&mut w, true);
+        let mut host = TestHost::default();
+        ok(destroy_all_weapons(&mut w, &mut host, h));
+        assert!(host.calls.is_empty(), "locked: {:?}", host.calls);
+        assert_eq!(primary_weapon(&w, h), Some(carbine), "a locked record keeps its slots");
+        w.remove_one::<RuntimeInventory>(h).unwrap();
+        ok(destroy_all_weapons(&mut w, &mut host, h));
+        assert!(host.calls.is_empty(), "no record: {:?}", host.calls);
+        assert_eq!(carried(&w, h).len(), 3, "no record: every edge stays");
+    }
 
-        // Left alone, it is reaped.
-        destroy_all_weapons(&mut w, h);
-        assert_eq!(drain_pending_destroy(&mut w), vec![rifle]);
-        assert!(!w.contains(rifle));
+    /// The release `FUN_00527380` queues a TYPE-1 weapon whose edge has bit 1 itself (`0x005273E4..0x0052742E`), so
+    /// the destroy-all's record follows a second one; a primary with that bit, or a secondary without it, is queued
+    /// once. Each record's consumer pass finds the key's rows gone the second time (`FUN_004F2A90`'s id row test).
+    #[test]
+    fn the_release_queues_a_flagged_secondary_itself() {
+        let mut w = World::new();
+        let h = human(&mut w);
+        let (flagged, plain, primary) = (weapon(&mut w, EquipmentType::Secondary), weapon(&mut w, EquipmentType::Secondary), weapon(&mut w, EquipmentType::Primary));
+        for (i, (g, flags)) in [(flagged, 2), (plain, 1), (primary, 2)].into_iter().enumerate() {
+            w.insert_one(g, CarriedBy { holder: h, flags, seq: i as u32, hardpoint: 0 }).unwrap();
+        }
+        let mut host = TestHost::default();
+        ok(destroy_all_weapons(&mut w, &mut host, h));
+        let queued: Vec<&String> = host.calls.iter().filter(|c| c.starts_with("queue")).collect();
+        assert_eq!(
+            queued,
+            [format!("queue {flagged:?}"), format!("queue {flagged:?}"), format!("queue {plain:?}"), format!("queue {primary:?}")].iter().collect::<Vec<_>>()
+        );
     }
 
     /// `GetAllWeapons` is **equipped-first** and capped per class. The ordering is what `mrxplayer`
