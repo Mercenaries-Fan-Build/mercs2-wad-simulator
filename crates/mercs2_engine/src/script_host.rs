@@ -288,6 +288,9 @@ pub struct GameScriptHost {
     /// The characters whose reticle has reached the unported seated-reticle cast (`0x5EF519`,
     /// [`crate::gui_reticle::Tick::vehicle_cast`]): its `[unported]` line is written once per character.
     reticle_casts_reported: RefCell<std::collections::BTreeSet<u32>>,
+    /// Whether a reticle has had a target under it (`player+0x11C` above 0), whose relation and health reads are not
+    /// ported: its `[unported]` line is written once.
+    reticle_target_reported: std::cell::Cell<bool>,
 }
 
 /// One seat change a `Vehicle.*` binding made: the rider, the `(vehicle, seat code)` it left and the
@@ -866,6 +869,7 @@ impl GameScriptHost {
             pending_seat_events: Vec::new(),
             seat_changes: Vec::new(),
             reticle_casts_reported: RefCell::new(std::collections::BTreeSet::new()),
+            reticle_target_reported: std::cell::Cell::new(false),
         }
     }
 
@@ -1356,15 +1360,19 @@ impl GameScriptHost {
             viewport: p.viewport,
             remote: p.remote,
             target: p.reticle.target as u32 as i32,
-            part: 0,
+            part: p.reticle.part,
             seated,
         });
-        if let Some(f) = &facts {
-            if f.viewport != -1 && !f.remote && f.target > 0 {
-                return Err(format!(
-                    "GuiReticleUpdate: player+0x11C = {:#x}: the target's relation (FUN_006C0A40), Health and RuntimeHealth records and the part under the reticle are not ported",
-                    f.target
-                ));
+        // A target under the reticle (`+0x11C` above 0, ordinary play): its relation `FUN_006C0A40` (faction stream) and
+        // its Health `0x17BBF58` / RuntimeHealth `0x17BEF78` records (vehicles stream's KillHost work) are not read here.
+        // UNPORTED, reported once (user rule 2026-12-05): the update runs as with the tier this host passes for no target
+        // and no Health record.
+        if let Some(f) = facts.as_ref().filter(|f| f.viewport != -1 && !f.remote && f.target > 0) {
+            if !self.reticle_target_reported.replace(true) {
+                println!(
+                    "[unported] GuiReticleUpdate FUN_005EF140 (0x5EF24A..0x5EF42F): player+0x11C = {:#x} (+0x120 {:#x}): the target's relation FUN_006C0A40 (faction stream) and its Health 0x17BBF58 / RuntimeHealth 0x17BEF78 records (vehicles stream) are not read: tier 1 and no Health record are passed",
+                    f.target, f.part
+                );
             }
         }
         let weapon = match (self.world.as_ref(), self.entity_of(character)) {
@@ -1513,6 +1521,16 @@ impl GameScriptHost {
     /// The `Graphics.Camera.SetNearFar` / `RestoreNearFar` calls since the last take, in order.
     pub fn take_near_far(&mut self) -> Vec<NearFarCall> {
         std::mem::take(&mut self.near_far)
+    }
+
+    /// `FUN_00520DB0` from the fire path: the record `{weapon, hash, word, owner}` to the weapon event queue `0x01271990`. A
+    /// full queue (`0x520DDF`) drops the record, as retail does; the first drop prints a `[stand-in]` line, as the loadout's
+    /// posts do (the port's queue fills only because no reader is subscribed).
+    pub fn post_weapon_event(&mut self, rec: [u32; 4]) {
+        if self.weapon_events.post(rec) == mercs2_core::broadcast::Posted::Full && !self.weapon_events_full_logged {
+            self.weapon_events_full_logged = true;
+            println!("[stand-in] weapon event queue 0x01271990 full (0x400 records, no reader ported): dropped {rec:08X?}");
+        }
     }
 
     /// `0x4BDC60`: appends a camera message to the ring; a full ring ([`crate::camera_shake::RING_CAP`]) drops it.
