@@ -1837,9 +1837,10 @@ impl Activator<'_> {
     }
 
     /// The begin walk `0x4F7210`: nothing for an entity whose state is not 0, children included
-    /// (`0x4F7237`); else the begin listeners (slot `+0xC`, `0x4F72D2`): the `PopulationDensity` region add
-    /// and the `LineRegion` asset request ([`StreamingWorld::population_density_begin`],
-    /// [`StreamingWorld::line_region_begin`]), both whatever the other answers; a missing asset writes the
+    /// (`0x4F7237`); else the begin listeners (slot `+0xC`, `0x4F72D2`) in the array's order: the `Road` activation
+    /// (57), the `PopulationDensity` region add (72) and the `LineRegion` asset request (79)
+    /// ([`StreamingWorld::road_begin`], [`StreamingWorld::population_density_begin`],
+    /// [`StreamingWorld::line_region_begin`]), each whatever the others answer; a missing asset writes the
     /// entity to the latch `0xED3B18`. Then each link child's begin walk (`0x4F738F`), which writes the
     /// latch the same way, so a child's missing asset leaves the latch naming the child.
     fn begin_tree(&mut self, key: u32, latch: &mut Option<u32>) -> Result<(), String> {
@@ -1847,6 +1848,7 @@ impl Activator<'_> {
             return Ok(());
         }
         self.sw.guids.borrow_mut().set_state(key, 1);
+        self.sw.road_begin(key)?;
         self.sw.population_density_begin(key)?;
         let line = self.sw.line_region_begin(key)?;
         if !(self.sw.assets_present(key) && line) {
@@ -1979,8 +1981,8 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     /// The deactivate listeners run only for an entity whose state is not 0 (`0x4F6B1D`, slot `+0x1C`
     /// at `0x4F6B77`): the ModelName deactivate (4) clears the RuntimeSceneObject record
     /// ([`StreamingWorld::model_name_deactivate`]), the weapon listeners' deactivates (listeners 24..26: the weapon's `RuntimeWeapon` and
-    /// `RuntimeOwnerGuid` rows go, [`crate::combat::inventory::weapon_listener_deactivate`]) and the
-    /// `PopulationDensity` region remove ([`StreamingWorld::population_density_deactivate`]); a human's listeners its
+    /// `RuntimeOwnerGuid` rows go, [`crate::combat::inventory::weapon_listener_deactivate`]), the `Road` deactivate (57,
+    /// [`StreamingWorld::road_deactivate`]) and the `PopulationDensity` region remove (72) ([`StreamingWorld::population_density_deactivate`]); a human's listeners its
     /// complete queued and no drain has run yet go ([`StreamingWorld::drop_pending_human_complete`]). Then each link
     /// child is deactivated whatever the entity's state (`0x4F6C8F`), a child not asleep leaving the pending
     /// queue first.
@@ -2003,6 +2005,7 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
                     }
                 }
             }
+            self.sw.road_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             self.sw.population_density_deactivate(key);
             // A PhysicsActor a give took out of the world goes with the deactivation, as the port's bodies of
             // the key do (`despawn_visual`); a later activation's actor starts in the world (INFERRED: the
@@ -2793,6 +2796,45 @@ pub struct StreamingWorld {
     regions: crate::population::RegionPool,
     /// The reference releases the deactivates made, for the population lists ([`Self::take_region_ops`]).
     region_ops: Vec<crate::population::RegionOp>,
+    // --- the roads (`mercs2_population::roads`) ---
+    /// The loaded entities' road-class rows ([`crate::worldutil::RoadRows`]), set or overwritten by each layer load,
+    /// dropped when the entity is destroyed.
+    road_rows: crate::worldutil::RoadRows,
+    /// The resident `path` assets the loaded `Road` rows name, by name hash ([`Self::load_road_paths`]).
+    road_paths: std::collections::HashMap<u32, crate::population::PathSpline>,
+    /// The runtime road table `0x1794908` and its pool.
+    road_table: crate::population::RoadTable,
+    /// The active roads `0xDCF030` / `0x175B8A8` the Road activation adds to and its deactivate takes from.
+    active_roads: crate::population::ActiveRoads,
+    /// `Net.IsClient` (`[0xDFBD77]`), as the script host's `Net` state answers it ([`Self::set_net_client`]).
+    net_client: bool,
+}
+
+/// The road rows, templates, transforms and resident `path` assets the population reads
+/// ([`crate::population::RoadSource`]): a key's own row from the layers, a template's from the worldentity; the
+/// template is the SceneObject row's (`0x6654B0`, 0 for a key without one); the transform is GetTransform
+/// `0x665AF0` (the RuntimeSceneObject record, else the SceneObject row, [`crate::link_tree::LinkFrame::get_transform`]).
+pub struct StreamRoads<'a> {
+    own: &'a crate::worldutil::RoadRows,
+    templates: &'a crate::worldutil::RoadRows,
+    guids: std::cell::Ref<'a, mercs2_core::GuidMap>,
+    paths: &'a std::collections::HashMap<u32, crate::population::PathSpline>,
+}
+
+impl crate::population::RoadSource for StreamRoads<'_> {
+    fn own_row(&self, c: crate::population::RoadContainer, key: u32) -> Option<&[u32]> {
+        self.own.get(c, key).or_else(|| self.templates.get(c, key))
+    }
+    fn template_of(&self, key: u32) -> u32 {
+        self.guids.scene(key).map_or(0, |r| r.template)
+    }
+    fn transform(&self, key: u32) -> Option<([f32; 3], [f32; 4])> {
+        let row = self.guids.scene(key).map(|r| r.pos).zip(self.guids.scene_rotation(key));
+        crate::link_tree::LinkFrame::get_transform(self.guids.runtime_scene(key), row).map(|f| (f.pos, f.quat))
+    }
+    fn path(&self, name: u32) -> Option<&crate::population::PathSpline> {
+        self.paths.get(&name)
+    }
 }
 
 /// The regions' view of the `LineRegion` records and the loaded `lineregion` assets.
@@ -2905,6 +2947,11 @@ impl StreamingWorld {
             line_assets: std::collections::HashMap::new(),
             regions: crate::population::RegionPool::new(),
             region_ops: Vec::new(),
+            road_rows: crate::worldutil::RoadRows::default(),
+            road_paths: std::collections::HashMap::new(),
+            road_table: crate::population::RoadTable::new(),
+            active_roads: crate::population::ActiveRoads::default(),
+            net_client: crate::script_host::NetState::default().mode == crate::script_host::NetMode::Client,
         }
     }
 
@@ -3542,6 +3589,9 @@ impl StreamingWorld {
         for (k, asset) in mercs2_formats::placement::component_words(&c, "LineRegion").map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
             self.line_records.insert(k, asset);
         }
+        let roads = crate::worldutil::RoadRows::from_block(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
+        self.load_road_paths(&roads).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
+        self.road_rows.rows.extend(roads.rows);
         let inventory = mercs2_formats::placement::light_inventory(&c);
         self.layer_lights.insert(layer, (placed_lights_to_gpu(&inventory), placed_spot_lights_to_gpu(&inventory)));
         self.lights_dirty = true;
@@ -3610,6 +3660,7 @@ impl StreamingWorld {
         }
         if self.state(key) != 0 {
             self.guids.borrow_mut().set_state(key, 0);
+            self.road_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             self.population_density_deactivate(key);
         }
         self.destroy_entity(key, true)
@@ -3724,6 +3775,13 @@ impl StreamingWorld {
     fn remove_entity_rows(&mut self, key: u32) {
         self.density_records.remove(&key);
         self.line_records.remove(&key);
+        for (_, c) in crate::worldutil::ROAD_CLASSES {
+            if let Some(row) = self.road_rows.rows.remove(&(c, key)) {
+                if c == crate::population::RoadContainer::Road && !self.road_rows.rows.iter().any(|((rc, _), w)| *rc == c && w[0] == row[0]) {
+                    self.road_paths.remove(&row[0]);
+                }
+            }
+        }
         self.queue.remove(key);
         self.grid.remove(key);
         self.removed.remove(&key);
@@ -5069,6 +5127,87 @@ impl StreamingWorld {
             "[regions] remove 0x{key:08X}; free {} pending {} active {}",
             self.regions.free.len(), self.regions.pending.len(), self.regions.active.len()
         );
+    }
+
+    /// The roads as the population reads them ([`StreamRoads`]).
+    pub fn roads(&self) -> StreamRoads<'_> {
+        StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: self.guids.borrow(), paths: &self.road_paths }
+    }
+
+    /// The road table and the active roads, with the source they read, for the population's driver and placer.
+    pub fn road_state(&mut self) -> (&mut crate::population::RoadTable, &mut crate::population::ActiveRoads, StreamRoads<'_>) {
+        let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: self.guids.borrow(), paths: &self.road_paths };
+        (&mut self.road_table, &mut self.active_roads, src)
+    }
+
+    /// `Net.IsClient` (`[0xDFBD77]`) as the script host's `Net` state answers it, which the Road deactivate reads.
+    pub fn set_net_client(&mut self, client: bool) {
+        self.net_client = client;
+    }
+
+    /// The `path` assets `rows`' `Road` rows name (word 0; 0 names none) that are not resident yet, read from the
+    /// archive (type `0xBCFE6314`, its `data` chunk, [`crate::population::PathSpline::new`] as the loader `0x460F50`).
+    /// A name the archive does not carry stays out: its lookup answers false (`0x441810`). Departure (INFERRED from
+    /// the mid-mission capture): retail's residency is the asset manager's, and that capture holds the path of every
+    /// placed `Road` row resident (3623 assets for 3623 placed roads, 68 of them active), so the port makes a layer's
+    /// paths resident with its rows; the Road begin's request (`0x873F20`) and its deactivate's release (`0x873F80`)
+    /// only count references on them.
+    fn load_road_paths(&mut self, rows: &crate::worldutil::RoadRows) -> Result<(), String> {
+        let names: std::collections::HashSet<u32> = rows
+            .rows
+            .iter()
+            .filter(|((c, _), _)| *c == crate::population::RoadContainer::Road)
+            .map(|(_, w)| w[0])
+            .filter(|&n| n != 0 && !self.road_paths.contains_key(&n))
+            .collect();
+        if names.is_empty() {
+            return Ok(());
+        }
+        for (name, c) in wad::extract_containers_typed(&mut self.wad, &names, mercs2_formats::types::TYPE_HASH_PATH)? {
+            let body = mercs2_formats::ucfx::extract_chunk_body(&c, b"data").ok_or_else(|| format!("path 0x{name:08X}: no data chunk"))?;
+            let points = mercs2_formats::path::points(&body).map_err(|e| format!("path 0x{name:08X}: {e}"))?;
+            self.road_paths.insert(name, crate::population::PathSpline::new(points));
+        }
+        Ok(())
+    }
+
+    /// The `Road` handler's begin `0x66C470` (vtable `0xBCCE08` slot `+0xC`, listener 57 of
+    /// [`ACTIVATION_LISTENERS`]): with a `Road` row (own or its template's), the `path` asset's request (`0x873F20`,
+    /// a reference on the resident asset, [`Self::load_road_paths`]; a missing asset only probes `0xDF6B88` with
+    /// `0x6496B0`, whose answer is dropped, so the begin never cancels the activation), then the activation
+    /// `0x506620` ([`crate::population::RoadTable::activate`]). The `PopulationDynamicRoad` begin `0x66B5F0`
+    /// (listener 2, `0x508620`) is not ported: it logs.
+    fn road_begin(&mut self, key: u32) -> Result<(), String> {
+        let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: self.guids.borrow(), paths: &self.road_paths };
+        if crate::population::component_row(&src, crate::population::RoadContainer::PopulationDynamicRoad, key).is_some() && self.unported_listeners.insert(0x0050_8620) {
+            println!("[unported] 0x00508620: the PopulationDynamicRoad begin (population stream) of 0x{key:08X} is not ported; the activation goes on");
+        }
+        if crate::population::component_row(&src, crate::population::RoadContainer::Road, key).is_none() {
+            return Ok(());
+        }
+        let before = self.active_roads.index().len();
+        self.road_table.activate(&src, &mut self.active_roads, key).map_err(|e| format!("0x{key:08X}: {e}"))?;
+        if self.active_roads.index().len() != before {
+            println!("[roads] activate 0x{key:08X}: active {} (table {})", self.active_roads.list().len(), self.road_table.len());
+        }
+        Ok(())
+    }
+
+    /// The `Road` handler's deactivate `0x66C400` (slot `+0x1C`): with a `Road` row, `0x5066B0` = `0x67BB40`
+    /// ([`crate::population::RoadTable::deactivate`]), then the `path` asset's release (`0x874150` / `0x873F80`, a
+    /// reference count, [`Self::load_road_paths`]). The `PopulationDynamicRoad` deactivate `0x66B600` (`0x5086C0`) is
+    /// not ported: it logs.
+    fn road_deactivate(&mut self, key: u32) -> Result<(), String> {
+        let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: self.guids.borrow(), paths: &self.road_paths };
+        if crate::population::component_row(&src, crate::population::RoadContainer::PopulationDynamicRoad, key).is_some() && self.unported_listeners.insert(0x0050_86C0) {
+            println!("[unported] 0x005086C0: the PopulationDynamicRoad deactivate (population stream) of 0x{key:08X} is not ported; the deactivation goes on");
+        }
+        let before = self.active_roads.index().len();
+        self.road_table.deactivate(&src, &mut self.active_roads, key, self.net_client).map_err(|e| format!("0x{key:08X}: {e}"))?;
+        if self.active_roads.index().len() != before {
+            println!("[roads] deactivate 0x{key:08X}: active {} (table {})", self.active_roads.list().len(), self.road_table.len());
+        }
+        Ok(())
     }
 
     /// The `LineRegion` begin `0x45E6B0` (vtable `0xBAA918` slot `+0xC`): an entity whose record names
