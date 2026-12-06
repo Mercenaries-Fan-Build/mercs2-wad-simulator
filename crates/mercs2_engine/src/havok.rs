@@ -2075,7 +2075,7 @@ pub struct DamageMessage {
 }
 
 /// The vector `[0x11766F0]`..`[0x11766F8]` the owner's `+0xB4` hands `0x407B20` twice (0 in both captures).
-const ZERO_VECTOR_11766F0: [f32; 3] = [0.0; 3];
+pub(crate) const ZERO_VECTOR_11766F0: [f32; 3] = [0.0; 3];
 
 impl DamageMessage {
     /// The message's 64 bytes as `0x407B20` leaves them for the post: `+0x15` (catalog #89's byte), `+0x16`, `+0x17`
