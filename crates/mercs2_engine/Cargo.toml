@@ -132,6 +132,10 @@ name = "unit_bundle_retail"
 required-features = ["retail"]
 
 [[test]]
+name = "state_records_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "gate_invariant_probe"
 required-features = ["retail"]
 
