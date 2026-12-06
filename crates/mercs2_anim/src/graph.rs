@@ -54,11 +54,18 @@ pub fn binding_rate(guid: u32, clip: u32, min: f32, max: f32) -> f32 {
     }
 }
 
-/// `FUN_00743CD0`'s pick from the surviving lookup row: one clip of the row's list by the game
-/// LCG's integer draw, and the row's rate range (`0x743D25..0x743D70`). `draw` is
-/// `mercs2_core::random::Lcg::next_draw` of the game's one stream.
-pub fn pick_row_clip(row: &LookupRow, draw: u32) -> (u32, f32, f32) {
-    (row.clip_at(draw), row.min_time_scale, row.max_time_scale)
+/// `FUN_00743CD0` for one handle past its key, the one lookup both stance nodes' Inits make (the civilian node's four, the
+/// soldier cache fill's 29): the row the query keeps (`None` when none survives, or when the winner's `CharacterName` is
+/// neither the key's nor the default) answers [`ClipLookup::NONE`] with no draw (`0x743D08`, `0x743D1E`); a row draws
+/// two steps of the game LCG `rng` (`mercs2_core::random::Lcg::next_draw`, the game's one stream) and picks one clip of
+/// its list, with the row's rate range (`0x743D25..0x743D70`). A row with an empty list is an error: the exe divides by
+/// its zero count (`div edi` at `0x743D53`).
+pub fn row_lookup(row: Option<&LookupRow>, rng: &mut mercs2_core::random::Lcg) -> Result<ClipLookup, String> {
+    let Some(row) = row else { return Ok(ClipLookup::NONE) };
+    if row.clips.is_empty() {
+        return Err(format!("0x743D53: AnimationLookup row of handle 0x{:08X} lists no clip; the exe divides by its zero count", row.handle));
+    }
+    Ok(ClipLookup { clip: row.clip_at(rng.next_draw()), min: row.min_time_scale, max: row.max_time_scale })
 }
 
 /// One track of a blend node (`0x24` bytes).
@@ -980,5 +987,32 @@ mod tests {
         assert_eq!(t.hashes.iter().filter(|&&h| h != 0).count(), 2, "the later bone is not inserted");
         assert!(!t.values.iter().zip(&t.hashes).any(|(&v, &h)| h != 0 && v == 2), "no slot holds bone 2");
         assert!(BoneTable::of_skeleton(&[5, 0]).unwrap_err().contains("bone 1 has the hash 0"));
+    }
+
+    /// `0x743CD0`: no row, no draw; a row draws twice; a row with an empty clip list is the exe's divide by zero.
+    #[test]
+    fn a_row_lookup_draws_twice_per_row_and_refuses_an_empty_list() {
+        use mercs2_core::random::Lcg;
+        let row = |clips: Vec<u32>| LookupRow {
+            handle: 0xF71C_4238,
+            character: 0,
+            gender: 0,
+            primary_equipment_class: 0,
+            primary_equipment_name: 0,
+            in_use_equipment_class: 0,
+            in_use_equipment_name: 0,
+            clips,
+            min_time_scale: 0.9,
+            max_time_scale: 1.0,
+        };
+        let mut rng = Lcg::new(1);
+        assert_eq!(row_lookup(None, &mut rng).unwrap(), ClipLookup::NONE);
+        assert_eq!(rng.state, 1);
+        let mut twice = Lcg::new(1);
+        let d = twice.next_draw();
+        let got = row_lookup(Some(&row(vec![10, 11, 12])), &mut rng).unwrap();
+        assert_eq!((got.clip, got.min, got.max, rng.state), ([10, 11, 12][(d % 3) as usize], 0.9, 1.0, twice.state));
+        let e = row_lookup(Some(&row(Vec::new())), &mut rng).unwrap_err();
+        assert!(e.starts_with("0x743D53:"), "{e}");
     }
 }
