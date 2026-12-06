@@ -32,7 +32,13 @@ struct Row {
     ragdoll: u32,
 }
 
-fn rows() -> (Vec<Row>, Vec<(String, u32, u32, usize, usize)>) {
+/// A `# hero` row: the capture, the human's stance and action, the stance and action records' indices.
+type Hero = (String, u32, u32, usize, usize);
+
+/// One record as the gate compares it: `(stance, stance pos, action, action pos, trns, bytes, ragdoll)`.
+type Flat = (u32, usize, u32, usize, u16, [u8; 6], u32);
+
+fn rows() -> (Vec<Row>, Vec<Hero>) {
     let table = include_str!("../gate_data/weapons/g32_state_records.tsv");
     let mut rows = Vec::new();
     let mut heroes = Vec::new();
@@ -84,7 +90,7 @@ fn bytes(a: &ActionRecord) -> [u8; 6] {
 
 /// The table's records as `(stance, stance pos, action, action pos, trns, bytes, ragdoll)` in the rows' order, the
 /// positions being each name's rank among its holder's names (the sorted pointer arrays).
-fn flatten(t: &HumanStateTable) -> Vec<(u32, usize, u32, usize, u16, [u8; 6], u32)> {
+fn flatten(t: &HumanStateTable) -> Vec<Flat> {
     let rank = |names: &[u32], n: u32| names.iter().filter(|&&m| m < n).count();
     let snames: Vec<u32> = t.stances.iter().map(|s| s.name).collect();
     let mut out = Vec::new();
@@ -97,7 +103,7 @@ fn flatten(t: &HumanStateTable) -> Vec<(u32, usize, u32, usize, u16, [u8; 6], u3
     out
 }
 
-fn captured(rows: &[Row], capture: &str) -> Vec<(u32, usize, u32, usize, u16, [u8; 6], u32)> {
+fn captured(rows: &[Row], capture: &str) -> Vec<Flat> {
     let mut last = (0usize, 0usize);
     let mut out = Vec::new();
     for (k, r) in rows.iter().filter(|r| r.capture == capture).enumerate() {
