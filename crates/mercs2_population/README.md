@@ -22,13 +22,13 @@ code map records for `PgSysPopulation::Update` (PC `FUN_00502510`):
 3. **Spawn-queue drain** — the queued requests are pulled out for the caller's spawn resolver.
 
 `density` supplies the ambient half: `density_update`, the exe's `DensityUpdate` (`FUN_005051A0`)
-with its people / vehicle batch (at most 10 a frame) and trickle (at most 2) dispatchers, their
+with its vehicle / people batch (at most 10 a frame) and trickle (at most 2) dispatchers, their
 timers and draws, down to the call of the placer `FUN_00508D90` (the `AmbientPlacer` seam); the
 `>>1 & 0x7f7f7f7f` per-byte spawn-history decay; and the `TrafficControlEnum` gate
 (`Default` / `NoTraffic` / `NoVehicles` / `NoPeds` / `BanFaction` / `SingleFaction`) that decides
 whether a given faction channel may spawn in a zone. `placer` is that placer (`RoutePlacer`, gate P7):
-the route scan `0x4DFF10`, the lane bounds and pickers, one person per sidewalk lane or a group of one
-or two vehicles on the first road lane, over two seams, the road lookup `0x4DF720` (`RoadLookup`) and
+the route scan `0x4DFF10`, the lane bounds and pickers, one vehicle per lane of type 0 or a group of one
+or two people on the first lane of type 1, over two seams, the road lookup `0x4DF720` (`RoadLookup`) and
 the spawn `0x50AEC0` (`AmbientSpawner`, not ported). `roads` ports the lookup (`RoadTable::lookup`,
 gate P8; `TableLookup` is the placer's `RoadLookup`): the runtime road table `0x1794908` and the entry
 `0x506220` builds (the road's matrix and its box on the ground), the `Road` / `LaneData` /
@@ -68,7 +68,7 @@ region (`add`, the component activate `0x66B3A0` -> `0x2478250`), going to sleep
 (`remove`, `0x66B3C0` -> `0x2465E50`); `region_select` is `FUN_004D60E0`: the list pass `0x2460960`
 (a region whose widened rect holds a player's anchor becomes active), then per player the
 highest-priority active region whose `LineRegion` polygon holds the anchor, the smaller edge margin
-breaking ties, gives its people / vehicles, or 2 / 2 when none does. Nothing calls it per frame yet,
+breaking ties, gives its vehicles / people, or 2 / 2 when none does. Nothing calls it per frame yet,
 and the host does not add regions on activation yet. It also holds the `RtRoadIntersection` container
 (`RoadIntersections`, `0x17BFE28`) and its element (`RoadArms`, 0xC4 bytes): the build `0x4DE3C0`
 (`build_intersection`: each arm matched by name, its road, heading and point, the turn masks from the
@@ -194,12 +194,12 @@ impl AmbientPlacer for Placer {
 
 let inputs = DensityInputs {
     players: 1, focus: 1,
-    desired_people: [2, 0, 0], desired_vehicles: [2, 0, 0], live_people: 0, live_vehicles: 0,
-    mode: [6, 0, 0], range: [0.0; 3], band: [0.0; 3], crowd: 0.0, vehicles_off: 0, dt: 1.0 / 60.0,
+    desired_vehicles: [2, 0, 0], desired_people: [2, 0, 0], live_vehicles: 0, live_people: 0,
+    mode: [6, 0, 0], range: [0.0; 3], band: [0.0; 3], crowd: 0.0, people_off: 0, dt: 1.0 / 60.0,
 };
 let mut state = DensityState::default();
 density_update(&inputs, &mut state, &mut Lcg::game(), &mut Placer).unwrap(); // no timer has fired yet
-assert!(state.sparse); // 2 people < 10 and 2 vehicles < 5 set [0x1175D70]
+assert!(state.sparse); // 2 vehicles < 10 and 2 people < 5 set [0x1175D70]
 ```
 
 ## Modules
@@ -208,8 +208,8 @@ assert!(state.sparse); // 2 people < 10 and 2 vehicles < 5 set [0x1175D70]
 | --- | --- |
 | (crate root) | `PopulationWorld` — the host-owned bundle (`deaths` / `spawners` / `units`), the `tick` fan-out, the `take_requests` / `take_retired` drains, `tweak_attached_spawners`, and `SPAWN_EVENT_HASH`. |
 | `death` | `DeathQueue` / `PendingDeath` + `DEATH_BUDGET_PER_FRAME` (20) and `DEATH_DISTANCE_SQ_TABLE` (9 squared radii) — the round-robin, distance-gated retirement of aged-out bodies. |
-| `density` | `density_update` / `DensityInputs` / `DensityState` / `AmbientPlacer` / `PlaceRequest` — `DensityUpdate` `FUN_005051A0` down to its placer — plus `decay_spawn_history` and `traffic_allows`. |
-| `placer` | `RoutePlacer` / `RouteList` / `RouteEntry` / `Candidate` / `RoadView` / `AmbientSpawn` + the seams `RoadLookup` / `AmbientSpawner`, `route_candidates` / `lane_bounds` / `sidewalk_lane` / `road_lane`, `ROUTE_CAP` 0x80 — the placer `FUN_00508D90`. |
+| `density` | `density_update` / `DensityInputs` / `DensityState` / `AmbientPlacer` / `PlaceRequest` — `DensityUpdate` `FUN_005051A0` down to its placer — plus `decay_spawn_history` and `traffic_allows`; the kind lists `KIND_LISTS` / `KIND_LIST_STRIDE` / `PEOPLE_KIND` 0 / `VEHICLE_KIND` 1 / `kind_list_count`, pinned to the mid-mission capture's members by `tests/kind_lists_capture.rs`. |
+| `placer` | `RoutePlacer` / `RouteList` / `RouteEntry` / `Candidate` / `RoadView` / `AmbientSpawn` + the seams `RoadLookup` / `AmbientSpawner`, `route_candidates` / `lane_bounds` / `vehicle_lane` / `people_lane`, `ROUTE_CAP` 0x80 — the placer `FUN_00508D90`. |
 | `roads` | `RoadTable` / `RoadEntry` / `TableLookup` + `RoadSource` / `RoadContainer` / `component_row`, `PathSpline`, `ROAD_TABLE_SLOTS` / `ROAD_POOL` 0x400 — the road lookup `FUN_004DF720` and the runtime road table `0x1794908`. |
 | `routes` | `fill_route` / `RouteRequest` + the seam `Junctions` (`JunctionRows`: the container, the build's sources, and the keys a build added for the caller's `0x665590`), `RING_SLOTS` 0x80, `VISITED_SLOTS` 0x100, `JUNCTION_ROADS` 6 — the route list fill `FUN_004DFCC0`. |
 | `regions` | `RegionPool` / `Region` / `RegionInputs` / `RegionFrame` / `RegionOp` / `LineRegions` + `REGION_POOL` 128, `DEFAULT_DESIRED` 2 — the population regions and the region select `FUN_004D60E0`; `RoadIntersections` / `RoadArms` / `IntersectionLinks`, `build_intersection` / `link_levels`, `ARM_NAMES` — the `RtRoadIntersection` container, its build `0x4DE3C0` and insert `0x64A600`. |
@@ -227,7 +227,7 @@ assert!(state.sparse); // 2 people < 10 and 2 vehicles < 5 set [0x1175D70]
 * **Confirm-live items are flagged in the source, not smoothed over.**
   * The death distance table's numeric constants were read on **Xbox** (`FUN_8235efc0`); the PC gate
     uses the same distance-select logic but the values were not read out on PC (§10.4).
-* **`PopulationDensity` is the seven words the region init `0x4D6300` reads**: people, vehicles, two
+* **`PopulationDensity` is the seven words the region init `0x4D6300` reads**: vehicles, people, two
   name references, priority, traffic control, faction. `SkirmishSpawnList::slots` is six raw ints — the
   engine mechanism picks *a slot*, the *meaning* is content-authored data.
 * **A region's `+0x3C` is unknown where it needs the faction hash `0x4DEE00`** (`Region::mask` `None`);
@@ -240,6 +240,10 @@ assert!(state.sparse); // 2 people < 10 and 2 vehicles < 5 set [0x1175D70]
 * **`PopulationSimpleSpawner` is a class-manager, not a flat descriptor** — which is why it never
   appeared in the 231-class registry TSVs.
 * The 7 and 8 the density dispatchers test are the per-player mode `[0xED558C + 4p]`, not faction types:
-  those players take `FUN_00509700` in the people batch and are skipped by the trickle.
+  those players take `FUN_00509700` in the vehicle batch and are skipped by the vehicle trickle.
+* **Which count is people and which vehicles is read from the members, not the code.** Kind list 0
+  (`[0x175D8B0]`) holds the mid-mission capture's five ambient humans, kind list 1 (`[0x17610C4]`) its
+  twelve vehicles; `0x5051A0` nets `[0xED55C8]` against `[0x17610C4]`, so `0xED55C8`, the batch
+  `0x509680` and the placer's lane-0 path are the vehicles' (`tests/kind_lists_capture.rs`).
 </content>
 </invoke>
