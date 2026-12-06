@@ -40,6 +40,7 @@
 //!
 //! | Module | Owns |
 //! | --- | --- |
+//! | [`cell_grid`] | [`CellGrid`] (the cell grid `[0xDCEC30]`: the start `0x5013CF`, the cell `0x4E0650`, the nine cells `0x4E0550`, the raise `0x4E06E0`, the writer `0x028D2000`, the decay `0x4E0510`, the tick's step `0x502547`) with [`GridTunables`], and the 10 Hz counter [`TenHz`] `0x4DF000` (gate P25). |
 //! | [`death`] | [`DeathQueue`] / [`PendingDeath`], [`DEATH_BUDGET_PER_FRAME`] (20/frame), [`DEATH_DISTANCE_SQ_TABLE`] (9 squared radii). |
 //! | [`anchors`] | [`local_anchors`] / [`look_ahead`] / [`flat_forward`] / [`LocalView`] → [`Anchors`]: `FUN_00503E20`'s local-player anchors, positions, GUIDs, view blocks (`0x504400`) and view angles ([`view_angle`]) (gate P3), [`LOOK_AHEAD_LINKED`] 15, [`LOOK_AHEAD`] 5, [`VIEW_BLOCK_WORDS`]; the view test `0x53D550` ([`Anchors::out_of_view`]) with the frustum test `0x8575D0` ([`sphere_in_block`]). |
 //! | [`density`] | [`density_update`] / [`DensityInputs`] / [`DensityState`] / [`AmbientPlacer`] / [`PlaceRequest`], [`decay_spawn_history`], [`traffic_allows`]; the kind lists [`KIND_LISTS`] ([`PEOPLE_KIND`] 0, [`VEHICLE_KIND`] 1, [`kind_list_count`]; test `kind_lists_capture`). |
@@ -62,6 +63,7 @@
 
 pub mod adjust;
 pub mod anchors;
+pub mod cell_grid;
 pub mod components;
 pub mod death;
 pub mod density;
@@ -83,6 +85,7 @@ pub use anchors::{
     flat_forward, local_anchors, look_ahead, sphere_in_block, view_angle, Anchors, LocalView, CORNER_WORD, LOOK_AHEAD, LOOK_AHEAD_LINKED,
     VIEW_BLOCK_WORDS,
 };
+pub use cell_grid::{floor_to_int, CellGrid, GridTunables, TenHz, CELLS, CELLS_PER_SIDE, DECAY_DWORDS, WRITE_RAISE};
 pub use components::{
     DynamicRoadType, FlowControlType, NeedType, PopulationDensity, PopulationDynamicRoad,
     PopulationFlow, RtPopMembership, RuntimeTravelGroup, SkirmishSpawnList, SkirmishZone, SocialUse,
@@ -104,7 +107,7 @@ pub use driver::{
 };
 pub use lists::{KeySet, ListRecord, ListTable, PopulationLists, UnitAssets, UnitRecord};
 pub use membership::{
-    lane_counter, lane_type, KindList, MemberAt, MembershipEnv, MembershipEvent, PathMembers, PopMembership, KIND_COUNT, KIND_LIST_CAP,
+    lane_counter, lane_type, AheadAnswer, AheadQuery, KindList, MemberAt, MembershipEnv, MembershipEvent, PathMembers, PopMembership, KIND_COUNT, KIND_LIST_CAP,
     KIND_TABLE_SLOTS, VM_TYPE0_ADD,
 };
 pub use placer::{
