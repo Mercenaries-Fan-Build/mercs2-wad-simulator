@@ -33,9 +33,8 @@
 //!
 //! The ambient-density half ([`density_update`]) and the region select that feeds it
 //! ([`RegionPool::region_select`]) are ported but **not ticked**: the placer `FUN_00508D90` reads the lists
-//! `FUN_00503020` fills, of which the per-player section is ported ([`driver`]) with the `RtPopMembership` consumer its
-//! calls reach ([`membership`]; its head and its tail are not), and regions join the pool when their entity goes live,
-//! which the host does not drive yet.
+//! `FUN_00503020` fills, which is ported whole ([`driver`]) with the `RtPopMembership` consumer its calls reach
+//! ([`membership`]), and regions join the pool when their entity goes live, which the host does not drive yet.
 //!
 //! # Module map
 //!
@@ -44,7 +43,7 @@
 //! | [`death`] | [`DeathQueue`] / [`PendingDeath`], [`DEATH_BUDGET_PER_FRAME`] (20/frame), [`DEATH_DISTANCE_SQ_TABLE`] (9 squared radii). |
 //! | [`anchors`] | [`local_anchors`] / [`look_ahead`] / [`flat_forward`] / [`LocalView`]: `FUN_00503E20`'s local-player anchors (gate P3), [`LOOK_AHEAD_LINKED`] 15, [`LOOK_AHEAD`] 5. |
 //! | [`density`] | [`density_update`] / [`DensityInputs`] / [`DensityState`] / [`AmbientPlacer`] / [`PlaceRequest`], [`decay_spawn_history`], [`traffic_allows`]; the kind lists [`KIND_LISTS`] ([`PEOPLE_KIND`] 0, [`VEHICLE_KIND`] 1, [`kind_list_count`]; test `kind_lists_capture`). |
-//! | [`driver`] | [`player_roads`] (the per-player section `0x503603..0x503CA7` of the ambient driver `FUN_00503020`, gate P14) over [`PlayerFrame`] and [`DriverCarry`] → [`PlayerRoads`]: the words `0xED557C` / `0xED558C` / `0xED562C` / `0xED563C`, the [`Membership`] call (run by [`PopMembership::apply`]) and the fill's [`RouteRequest`]; [`quaternion_forward`]. The head and the tail are not ported. |
+//! | [`driver`] | [`ambient_driver`] (the ambient driver `FUN_00503020` whole, gate P17) over [`DriverState`] / [`DriverInputs`] / [`DriverWorld`] ([`DriverSource`]: the link owner, the driver lookup `0x5362E0`, the vehicle mode `0x4F20D0`, the disposer, `SceneObject` / `Label` rows, the physics objects, the ground and waterline queries) → [`DriverFrame`] ([`DriverEvent`]s in the exe's order); its head [`player_head`], the per-player section [`player_roads`] (gate P14) over [`PlayerFrame`] and [`DriverCarry`] → [`PlayerRoads`] with the [`Membership`] call (run by [`PopMembership::apply`]), and the tail: [`level_word`] `0x503D90`, [`surface_height`] `0x504880`, [`turn_point`] `0x504C10`, [`ring_point`] `0x5049B0`; [`quaternion_forward`]. Not yet called by the tick. |
 //! | [`lists`] | [`PopulationLists`] / [`ListTable`] / [`ListRecord`] / [`UnitRecord`] / [`KeySet`] / [`UnitAssets`]: the list table `FUN_004E8510`, the loaded-list acquire `0x4E90E0` / release `0x248BD20` and the unit records (gate P4; not yet called by the tick). |
 //! | [`membership`] | [`PopMembership`] (the `RtPopMembership` container `0x17BFA68`, its map of [`RtPopMembership`] rows): the make `FUN_00504680` / the add `FUN_00504760` ([`MemberAt`]) / the leave `FUN_00504720` and the 7 / 8 removal, the driver's [`Membership`] ([`PopMembership::apply`]); the four kind lists [`KindList`] (`0x5006A0`, `0x5001E0`; [`KIND_TABLE_SLOTS`] 0x500, [`KIND_LIST_CAP`] 0x400); the road counters (`0x5060F0` / `0x506030`, [`lane_type`] `0x4DF280`, [`lane_counter`]); the `RtPathMember` records [`PathMembers`]; the ECS notifies as [`MembershipEvent`]s (gate P16). |
 //! | [`placer`] | [`RoutePlacer`] (the placer `FUN_00508D90`, gate P7) over [`RouteList`] / [`RouteEntry`]: [`route_candidates`] `0x4DFF10`, [`lane_bounds`] `0x4DF3B0`, [`lane_select`] `0x502650` (gate P13), [`vehicle_lane`] `0x500090`, [`people_lane`] `0x500100`; seams [`RoadLookup`] (`0x4DF720`) and [`AmbientSpawner`] (`0x50AEC0`, [`AmbientSpawn`]); not yet called by the tick (the lists' fill under `FUN_00503020` is not ported). |
@@ -88,7 +87,11 @@ pub use density::{
     decay_spawn_history, density_update, kind_list_count, traffic_allows, AmbientPlacer, DensityInputs, DensityState, PlaceRequest,
     KIND_LISTS, KIND_LIST_STRIDE, PEOPLE_KIND, VEHICLE_KIND,
 };
-pub use driver::{player_roads, quaternion_forward, DriverCarry, Membership, PlayerFrame, PlayerRoads, FILLED_LISTS, FILL_RANGE};
+pub use driver::{
+    ambient_driver, level_word, player_head, player_roads, quaternion_forward, ring_point, surface_height, turn_point, DriverCarry,
+    DriverEvent, DriverFrame, DriverInputs, DriverSource, DriverState, DriverWorld, Membership, PlayerFrame, PlayerRoads,
+    FILLED_LISTS, FILL_RANGE, RING_ANGLES, VIEW_WORDS,
+};
 pub use lists::{KeySet, ListRecord, ListTable, PopulationLists, UnitAssets, UnitRecord};
 pub use membership::{
     lane_counter, lane_type, KindList, MemberAt, MembershipEnv, MembershipEvent, PathMembers, PopMembership, KIND_COUNT, KIND_LIST_CAP,
