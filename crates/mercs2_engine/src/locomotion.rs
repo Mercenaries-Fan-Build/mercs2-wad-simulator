@@ -143,7 +143,6 @@ pub fn agent_inputs(
     ecs: &mercs2_core::World,
     guids: &mercs2_core::GuidMap,
     stream: &crate::game_world::StreamingWorld,
-    host: &crate::script_host::GameScriptHost,
     guid: u32,
 ) -> Result<crate::ai::AgentInputs, String> {
     let transform_of = |g: u32| {
@@ -154,7 +153,7 @@ pub fn agent_inputs(
         let f = crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(g), row)?;
         Some(crate::ai::nav::EntityTransform { pos: Vec3::from(f.pos), quat: f.quat })
     };
-    let seat = crate::riding::seat_controller(guids, stream.template_seats(), host.seat_of(u64::from(guid)))?.map(|(vehicle, controller)| crate::ai::RiderSeat {
+    let seat = crate::riding::seat_controller(stream, guid)?.map(|(vehicle, controller)| crate::ai::RiderSeat {
         vehicle,
         controller,
         vehicle_anchor: stream.anchor_record(vehicle),
@@ -236,7 +235,7 @@ pub(crate) fn ai_listener_physics_groups(
 /// is set and is not the new seat goes through the immediate exit first (`0x53A111..0x53A13F`), one
 /// seated again in the seat it holds does not (`0x53A13A`), then the seat complete; `Vehicle.Exit` is the
 /// immediate exit alone. The caller passes `left` accordingly, as
-/// [`StreamingWorld::seat_change`](crate::game_world::StreamingWorld::seat_change) does for the links.
+/// [`StreamingWorld::immediate_seat`](crate::game_world::StreamingWorld::immediate_seat) does for the links.
 /// The seat-to-seat move `FUN_00540B28` (its `bIsRiderVulnerable` toggle `0x540FC6`..`0x54107B`) is
 /// `Vehicle.TransferToSeat`'s (`0x540990` → `0x540B10`) and the rider states' (`0x5354A0`, `0x53F400`),
 /// not `Vehicle.Enter`'s. Each arm reads its seat's `SeatParameters` record, which must exist (a seat
