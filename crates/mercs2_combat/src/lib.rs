@@ -136,10 +136,20 @@ impl WeaponSystem {
         let mut ticked = Vec::new();
         {
             let (flight, host, links, water) = (&mut self.flight, &mut *rounds.host, rounds.frame.links, rounds.water);
+            // A new round is asked of its spawn worker and its key answered now; its rows wait for [`Self::finish_rounds`]
+            // (the worker runs after the step's tick). A pooled round taken back is relaunched here, its rows kept.
             let mut spawn = |w: &mut World, template: u32, xf: &components::WeaponFrame, p: &mut round_spawn::RoundParams| {
-                round_spawn::spawn_round(w, flight, host, template, xf, p, |w, s, h, k, p| {
-                    round_spawn::init_round(w, s, h, links, &mut |pos, f| water.query_480440(pos, f), k, p)
-                })
+                let begun = round_spawn::begin_round(&mut *flight, &mut *host, template, xf, p)?;
+                if begun.key == 0 {
+                    return Ok(0);
+                }
+                if begun.reused {
+                    return round_spawn::finish_round(w, &mut *flight, &mut *host, begun, xf, p, |w, s, h, k, p| {
+                        round_spawn::init_round(w, s, h, links, &mut |pos, f| water.query_480440(pos, f), k, p)
+                    });
+                }
+                flight.pending.push(round_spawn::PendingRound { key: begun.key, xf: *xf, params: *p });
+                Ok(begun.key)
             };
             firing::fire_pass(world, dt, &mut fire, &mut spawn, &mut ticked)?;
         }
@@ -150,6 +160,16 @@ impl WeaponSystem {
         // (0x0051D064).
         projectile::hit_pass(&self.flight.hits)?;
         Ok(ticked)
+    }
+
+    /// The rows of the rounds [`Self::tick`]'s fire pass asked for, once the caller has run their spawn workers: each is
+    /// registered and initialised as [`round_spawn::spawn_round`] would have made it ([`round_spawn::finish_pending_rounds`]).
+    /// Answers the keys finished. `rounds` is the frame's [`RoundPass`], as [`Self::tick`] took it.
+    pub fn finish_rounds(&mut self, world: &mut World, rounds: RoundPass<'_>) -> Result<Vec<u32>, String> {
+        let (links, water) = (rounds.frame.links, rounds.water);
+        round_spawn::finish_pending_rounds(world, &mut self.flight, &mut *rounds.host, |w, s, h, k, p| {
+            round_spawn::init_round(w, s, h, links, &mut |pos, f| water.query_480440(pos, f), k, p)
+        })
     }
 
     /// Drain and return this frame's accumulated impacts (drain-then-clear); the buffer is left empty
