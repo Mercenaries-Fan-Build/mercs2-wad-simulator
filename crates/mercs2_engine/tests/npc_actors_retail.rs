@@ -1858,6 +1858,16 @@ fn a_walk_leaves_the_stationary_mode_through_the_per_frame_pass() {
 /// What one frame of [`the_gun_fires_through_the_per_frame_pass`] left: the trigger held (`+0x26 & 0x10`), the RTHuman aim bit
 /// (`+0x3C & 0x20`) the fire tick read, the rounds the spawn was asked for, and the gun's (delay bits, clip, flags, state & 0x3F,
 /// rounds this hold).
+/// The projectile pass's state after a run: the rounds in the table, the launched rows, the pool counters, the farthest flight.
+#[derive(Debug)]
+struct FlightSummary {
+    rows: usize,
+    launched: usize,
+    pooled: i32,
+    unpooled: i32,
+    travelled: f32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct FireFrame {
     trigger: bool,
@@ -2107,6 +2117,8 @@ fn the_gun_fires_through_the_runtime_tick() {
     use std::{cell::RefCell, rc::Rc};
     const MATTIAS: u32 = 0x8000_0003;
     const CARBINE: u32 = 0x8000_7212;
+    /// The Carbine's AmmoTemplate (the rounds' template, `rwp.ammo_template`: the fired event's third word).
+    const ROUND_TEMPLATE: u32 = 0x8000_AF92;
     const PLAYER: u32 = 0x4000_0014;
     const DT: f32 = 1.0 / 30.0;
     let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2116,8 +2128,9 @@ fn the_gun_fires_through_the_runtime_tick() {
 
     // (the gun's records each frame, the clip at the start, the weapon events drained, the camera posts drained, the
     // Carbine's and the hero's keys)
-    type RunOut = (Vec<FireFrame>, u16, Vec<[u32; 4]>, usize, (u32, u32));
-    let mut run = |stance0: bool, frames: usize, empty: bool| -> RunOut {
+    type RunOut = (Vec<FireFrame>, u16, Vec<[u32; 4]>, usize, (u32, u32), FlightSummary);
+    // `release_after`: the trigger is held for the frames before it and released from it on
+    let mut run = |stance0: bool, frames: usize, empty: bool, release_after: usize| -> RunOut {
         let weapon_templates = assets.load_weapon_templates().unwrap_or_else(|e| panic!("{e}"));
         let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
         let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
@@ -2156,6 +2169,7 @@ fn the_gun_fires_through_the_runtime_tick() {
         let rng = Rc::new(RefCell::new(mercs2_core::random::Lcg::game()));
         rt.gameplay.set_weapon_templates(weapon_templates);
         rt.gameplay.set_fire_reads(Some(sw.clone()), rng.clone());
+        rt.gameplay.attach_stream(sw.clone());
         let mut player_world = mercs2_engine::player::PlayerWorld::new();
         player_world.roster = mercs2_engine::player::PlayerRoster::single_player(u64::from(PLAYER));
         player_world.roster.by_guid_mut(u64::from(PLAYER)).expect("the joined player").character = u64::from(hero);
@@ -2179,6 +2193,12 @@ fn the_gun_fires_through_the_runtime_tick() {
         rt.gameplay.with_fire_host(&ecs.borrow(), 1, |h| firing::muzzle_frame(&rwp, carbine, 0, &mut muzzle, h)).unwrap_or_else(|e| panic!("{e}"));
         let f = mercs2_engine::combat::projectile::forward(muzzle.quat);
         let aim_point: [f32; 3] = std::array::from_fn(|k| muzzle.pos[k] + 50.0 * f[k]);
+        // The Players record's reticle block (`+0x124` aim, `+0x130` origin) the round's aim converge reads: the tool camera
+        // casts no reticle ray, so the test sets the block as the reticle update would (the ray's end, the muzzle).
+        {
+            let p = player_world.roster.by_guid_mut(u64::from(PLAYER)).expect("the joined player");
+            (p.reticle.aim, p.reticle.origin) = (aim_point, muzzle.pos);
+        }
         let (early_events, early_camera) = rt.gameplay.take_fire_posts();
         assert!(early_events.is_empty() && early_camera.is_empty(), "the muzzle lookup posts nothing");
 
@@ -2189,7 +2209,7 @@ fn the_gun_fires_through_the_runtime_tick() {
         let (mut out, mut posts, mut camera_posts) = (Vec::new(), Vec::new(), 0usize);
         for fr in 0..frames {
             let mut keys = [false; 25];
-            keys[4] = true;
+            keys[4] = fr < release_after;
             let rec = mercs2_engine::vehicle::controls::InputRecord::new([0; mercs2_engine::vehicle::controls::PAD_LEN], keys, [0.0, 0.0], 0.18, ON_FOOT_MASK, held);
             held = rec.held;
             let (stance, state_record, inventory) = {
@@ -2266,7 +2286,14 @@ fn the_gun_fires_through_the_runtime_tick() {
             let rounds = u32::from(clip_before.wrapping_sub(rw.clip));
             out.push(FireFrame { trigger: rw.flags & 0x10 != 0, aim_bit, rounds, gun: (rw.fire_delay.to_bits(), rw.clip, rw.flags, rw.state & 0x3F, rwp.rounds_this_hold) });
         }
-        (out, clip0, posts, camera_posts, (carbine, hero))
+        let flight = {
+            let w = ecs.borrow();
+            let f = rt.gameplay.flight();
+            let travelled = w.query::<&mercs2_engine::combat::RuntimeProjectile>().iter().map(|r| r.travelled).fold(0.0f32, f32::max);
+            let launched = w.query::<&mercs2_engine::combat::RuntimeProjectile>().iter().filter(|r| r.flags & mercs2_engine::combat::components::PF_LAUNCHED != 0).count();
+            FlightSummary { rows: f.table.len(), launched, pooled: f.spawn.pooled, unpooled: f.spawn.unpooled, travelled }
+        };
+        (out, clip0, posts, camera_posts, (carbine, hero), flight)
     };
 
     let g3: Vec<(u32, u16, u8, u8, u8)> = include_str!("../../mercs2_combat/gate_data/weapons/g3_fire_schedule.tsv")
@@ -2280,7 +2307,9 @@ fn the_gun_fires_through_the_runtime_tick() {
         .collect();
     assert_eq!(g3.len(), 104, "G3's Carbine 1/30 hold group");
 
-    let (hold, clip0, posts, camera_posts, keys) = run(false, 40, false);
+    let (hold_all, clip0, posts, camera_posts, keys, flight) = run(false, 40, false, usize::MAX);
+    let hold = &hold_all[..];
+    println!("[fire] flight after 40 frames: {flight:?}");
     assert!(!hold[0].trigger && hold[1].trigger, "the trigger goes down on the second held frame: {:?}", &hold[..2]);
     for (fr, f) in hold.iter().enumerate() {
         assert!(f.rounds == 0 || f.aim_bit, "frame {fr}: a round before the aim bit 0x20 (0x51ADA2): {f:?}");
@@ -2293,17 +2322,30 @@ fn the_gun_fires_through_the_runtime_tick() {
     assert_eq!(asked, u32::from(g3[n - 1].4), "the rounds asked for are G3's hold count");
     assert_eq!(u32::from(clip0) - u32::from(hold[hold.len() - 1].gun.1), asked, "the clip falls by the rounds asked for");
     let (carbine, hero) = keys;
-    assert_eq!(posts, [[carbine, firing::EVENT_TRIGGER_PRESSED, 0, hero]], "the mapper's TriggerPress is the one post drained");
-    assert_eq!(camera_posts, 0, "no round with a key, so no camera shot");
+    // The press, then one fired event per frame that asked for rounds (`FUN_0051E550` posts after a round with a key), each
+    // with the AmmoTemplate, and one camera shot per such frame (the player's).
+    let fired_frames = hold.iter().filter(|f| f.rounds > 0).count();
+    assert_eq!(posts[0], [carbine, firing::EVENT_TRIGGER_PRESSED, 0, hero], "the mapper's TriggerPress is the first post drained");
+    assert_eq!(posts.len(), 1 + fired_frames, "one fired event per frame that fired");
+    assert!(posts[1..].iter().all(|p| *p == [carbine, firing::EVENT_FIRED, ROUND_TEMPLATE, hero]), "the fired events: {posts:08X?}");
+    assert_eq!(camera_posts, fired_frames, "the player's shot: one camera message per fired frame");
+    // the rounds fly (rows launched, the farthest one's distance) …
+    assert!(flight.launched > 0 && flight.travelled > 0.0, "the rounds fly after the hold: {flight:?}");
+    assert!(flight.rows >= flight.launched, "a flying round has its row: {flight:?}");
+    assert_eq!((flight.pooled, flight.unpooled), (flight.launched as i32, 0), "every flying round is a counted pooled round (the Carbine's rounds are poolable)");
+    // … and are removed: released from the trigger after 40 frames, the flight is empty once they have left the world box
+    // (`FUN_00530340` sets `PF_OUT`; the schedule destroys the round the frame after, `FUN_00532910`)
+    let (_, _, _, _, _, after) = run(false, 440, false, 40);
+    assert_eq!(after.launched, 0, "every round leaves the flight after the trigger came up: {after:?}");
     println!("[fire] runtime tick: first round on frame {first}; {n} frames equal G3's Carbine rows; {asked} rounds asked; posts {posts:08X?}");
 
     // negative: the stance held at 0
-    let (still, clip_still, _, _, _) = run(true, 30, false);
+    let (still, clip_still, _, _, _, _) = run(true, 30, false, usize::MAX);
     assert!(still.iter().all(|f| f.rounds == 0), "stance 0 held: no round");
     assert_eq!(still[still.len() - 1].gun.1, clip_still, "stance 0 held: the clip stays full");
 
     // an empty gun (clip and reserve 0) held: no round, and the press's dry fire is the one post drained through the tick
-    let (dry, _, dry_posts, dry_camera, dry_keys) = run(false, 30, true);
+    let (dry, _, dry_posts, dry_camera, dry_keys, _) = run(false, 30, true, usize::MAX);
     assert!(dry.iter().all(|f| f.rounds == 0), "an empty gun fires no round");
     assert_eq!(dry_keys, keys, "the same Carbine and hero");
     assert_eq!(dry_posts, [[keys.0, firing::EVENT_DRY_FIRE, 0, 0]], "the dry fire on the press is the one post drained");
