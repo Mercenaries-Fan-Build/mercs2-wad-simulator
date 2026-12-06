@@ -711,6 +711,33 @@ fn set_widget_fullscreen_reads_the_first_letter() {
     assert_eq!(r.len(), 1, "a table is neither a boolean nor a string");
 }
 
+/// `_GuiInternal.SetImageTexture` (`0x005B7110`) stores a hash at the widget's `+0x130` (`0x006B8800`): a
+/// string's `Hash_String` (`0x0059FB00`), a number's as its `%.14g` text (`0x00634470`), a light userdata's own
+/// value (`0x005AE130` -> `0x005A0000`), 0 for an empty string, nil or any other type.
+#[test]
+fn set_image_texture_holds_a_name_hash_or_a_handle() {
+    use mercs2_formats::hash::pandemic_hash_m2;
+    use mercs2_luac::rt::{LightUserData, Value};
+    let (sh, h) = setup();
+    let id: i64 = sh.eval("return _GuiInternal.CreateImageWidget()").unwrap();
+    sh.lua().globals().set("uCarbineIcon", Value::LightUserData(LightUserData(0x0E54_22C8usize as *mut std::ffi::c_void))).unwrap();
+    for (arg, want) in [
+        ("\"global_gui_hud02\"", pandemic_hash_m2("global_gui_hud02")),
+        ("uCarbineIcon", 0x0E54_22C8),
+        ("0", pandemic_hash_m2("0")),
+        ("1.5", pandemic_hash_m2("1.5")),
+        ("\"\"", 0),
+        ("\"Global_GUI_HUD02\"", pandemic_hash_m2("global_gui_hud02")),
+        ("true", 0),
+        ("uCarbineIcon", 0x0E54_22C8),
+        ("nil", 0),
+        ("{}", 0),
+    ] {
+        sh.exec(&format!("_GuiInternal.SetImageTexture({id}, {arg})"), "@texture").unwrap();
+        assert_eq!(h.borrow().hud.get(id as u64).unwrap().image.as_ref().unwrap().texture, want, "after {arg}");
+    }
+}
+
 /// `_GuiInternal.SetTextJustification` (`0x005B83E0`) stores l 0, r 1, c 2 from the lower-cased first
 /// letter; a widget that is not Text, or an unknown id, answers nil, as does `GetTextJustification`
 /// (`0x005B84F0`).
