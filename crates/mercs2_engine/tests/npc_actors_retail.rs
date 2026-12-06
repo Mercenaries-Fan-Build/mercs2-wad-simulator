@@ -181,8 +181,10 @@ fn a_spawned_weapon_has_its_runtime_weapon_until_it_deactivates() {
     use std::{cell::RefCell, rc::Rc};
     const DETONATOR: u32 = 0x8000_5FD5;
     const MAGAZINE: u32 = 0x8000_844E;
-    let rw = |reserve, flags, clip| RuntimeWeapon { owner: 0, player: 0, reserve, flags, clip };
-    let weapons = [(0x8000_7212u32, rw(0, 0, 30)), (0x8000_2331, rw(0, 1, 0)), (0x8000_5FD3, rw(0, 1, 0)), (DETONATOR, rw(1, 2, 0))];
+    let rw = |reserve, flags, clip| RuntimeWeapon { reserve, flags, clip, ..RuntimeWeapon::default() };
+    // WeaponThrown's builder writes `+0x28` the float `[0x00DFDB5C]`, -1.0 (`0x00666F8B`).
+    let thrown = RuntimeWeapon { parent: (-1.0f32).to_bits(), ..rw(0, 1, 0) };
+    let weapons = [(0x8000_7212u32, rw(0, 0, 30)), (0x8000_2331, thrown), (0x8000_5FD3, thrown), (DETONATOR, rw(1, 2, 0))];
     let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
     let path = path.to_str().expect("UTF-8 path").to_string();
@@ -382,12 +384,12 @@ fn a_pending_weapon_owner_resolves_through_the_shared_roster_at_activation() {
     let (row, pending) = pending_owner_at_a_later_activation(Some(&host), possess).unwrap_or_else(|e| panic!("{e}"));
     let player = u32::try_from(host.borrow().player().roster.get(0).expect("slot 0").guid).expect("a 32-bit key");
     assert_ne!(player, 0);
-    assert_eq!(row, RuntimeWeapon { owner: HERO, player, reserve: 0, flags: 0, clip: 30 });
+    assert_eq!(row, RuntimeWeapon { owner: HERO, player, clip: 30, ..RuntimeWeapon::default() });
     assert!(!pending, "the complete erased the pending owner");
     // An owner the roster's player does not possess: no Players row, `+0x1C` 0 (`wpb_stash_unposs`).
     let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
     let (row, pending) = pending_owner_at_a_later_activation(Some(&host), || 0x4000_5257).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(row, RuntimeWeapon { owner: 0x4000_5257, player: 0, reserve: 0, flags: 0, clip: 30 });
+    assert_eq!(row, RuntimeWeapon { owner: 0x4000_5257, clip: 30, ..RuntimeWeapon::default() });
     assert!(!pending);
 }
 
