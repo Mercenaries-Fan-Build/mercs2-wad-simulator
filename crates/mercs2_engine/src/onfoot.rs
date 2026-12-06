@@ -61,6 +61,8 @@ const CROUCH_MOVE_LOCK: f32 = 0.25;
 pub struct OnFootContext<'a> {
     /// The hero's physics actor.
     pub player: &'a PlayerController,
+    /// The hero's stance, its RTHuman `+0x3C` bits 0–1 ([`PlayerController::stance`]); `None` without the record.
+    pub stance: Option<Stance>,
     /// The rendered camera's look direction: the move's basis, and the aim.
     pub look: Vec3,
     /// The hero holds a weapon that fires.
@@ -110,7 +112,7 @@ impl OnFootMapper {
 
         // The aim stance's end.
         let mut stance = None;
-        if ctx.player.stance == Stance::Aim && self.aim_stamp.is_none_or(|at| self.clock - at > ctx.time_for_aim_state as f64) {
+        if ctx.stance == Some(Stance::Aim) && self.aim_stamp.is_none_or(|at| self.clock - at > ctx.time_for_aim_state as f64) {
             stance = Some(Stance::Neutral);
         }
 
@@ -227,7 +229,7 @@ mod tests {
     }
 
     fn ctx(player: &PlayerController) -> OnFootContext<'_> {
-        OnFootContext { player, look: Vec3::Z, armed: true, aim_mode: true, time_for_aim_state: 2.0 }
+        OnFootContext { player, stance: Some(Stance::Neutral), look: Vec3::Z, armed: true, aim_mode: true, time_for_aim_state: 2.0 }
     }
 
     const DT: f32 = 1.0 / 60.0;
