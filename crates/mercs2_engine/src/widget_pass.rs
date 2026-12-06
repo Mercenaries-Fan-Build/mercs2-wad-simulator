@@ -27,8 +27,10 @@ use wgpu::util::DeviceExt;
 
 use crate::widgets::{DrawItem, TextData, WidgetKind, WidgetTree};
 
-/// The texture a quad samples: an Image or Sprite names it, a font page is known by its hash only
-/// (`Mtrl_Parse` builds `{hash, 0xF011157A}`, `docs/reverse_engineer/eighth_language_wiring.md` §10.2).
+/// The texture a quad samples: an Image holds its texture's hash (`+0x130`, `SetImageTexture` `0x005B7110`), a font
+/// page is known by its hash only (`Mtrl_Parse` builds `{hash, 0xF011157A}`,
+/// `docs/reverse_engineer/eighth_language_wiring.md` §10.2); a Sprite names it (`SetSpriteTexture` `0x005BB850`
+/// is not read: the port keeps the name it is given).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TextureKey {
     Name(String),
@@ -64,6 +66,8 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>, @loc
 /// One widget's quad: what `0x006179A0` is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WidgetQuad {
+    /// The handle of the widget the quad draws (a Text widget draws one quad per glyph).
+    pub widget: u64,
     /// The texture; `None` is the nil texture (handle 0).
     pub texture: Option<TextureKey>,
     /// The corrected rect `[x1, y1, x2, y2]`, in pixels of the target.
@@ -194,6 +198,7 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
         let page = *font.pages.get(g.page as usize).ok_or_else(|| format!("font 0x{hash:08X}: glyph U+{:04X} names page {} of {}", g.code, g.page, font.pages.len()))?;
         let u = |v: u16| v as f32 / 65535.0;
         out.push(WidgetQuad {
+            widget: item.handle,
             texture: Some(TextureKey::Hash(page)),
             rect: [pen, top, pen + adv, top + g.height as f32 * y_scale],
             uv: [u(g.u0), u(g.v0), u(g.u1), u(g.v1)],
@@ -226,16 +231,17 @@ pub fn quads(tree: &WidgetTree, viewports: i32, fonts: &mut dyn FontSource) -> R
                     if i.tiling {
                         return Err(format!("Image widget {} is tiled: the tiled draw 0x0061E6B0 is not ported", item.handle));
                     }
-                    (&i.texture, i.tex_coords, i.rotation)
+                    ((i.texture != 0).then_some(TextureKey::Hash(i.texture)), i.tex_coords, i.rotation)
                 }
                 WidgetKind::Sprite => {
                     let s = w.sprite.as_ref().ok_or_else(|| format!("Sprite widget {} has no sprite data", item.handle))?;
-                    (&s.texture, sprite_uv(s.frame, s.frame_size, s.texture_size), s.rotation)
+                    ((!s.texture.is_empty()).then(|| TextureKey::Name(s.texture.clone())), sprite_uv(s.frame, s.frame_size, s.texture_size), s.rotation)
                 }
                 _ => continue,
             };
             out.push(WidgetQuad {
-                texture: (!texture.is_empty()).then(|| TextureKey::Name(texture.clone())),
+                widget: item.handle,
+                texture,
                 rect: item.rect,
                 uv,
                 color: item.color,
@@ -476,7 +482,7 @@ mod tests {
     }
 
     fn quad(rect: [f32; 4], rotation: f32, aspect: f32) -> WidgetQuad {
-        WidgetQuad { texture: None, rect, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], rotation, aspect }
+        WidgetQuad { widget: 0, texture: None, rect, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], rotation, aspect }
     }
 
     #[test]
@@ -548,7 +554,7 @@ mod tests {
             w.color = [0.5, 0.25, 1.0, 0.75];
             w.visible = true;
         }
-        t.get_mut(a).unwrap().image.as_mut().unwrap().texture = "global_gui_hud02".into();
+        t.get_mut(a).unwrap().image.as_mut().unwrap().texture = 0x0E54_22C8;
         t.get_mut(a).unwrap().image.as_mut().unwrap().tex_coords = [0.1, 0.2, 0.3, 0.4];
         let s = t.get_mut(b).unwrap().sprite.as_mut().unwrap();
         s.texture = "global_gui_reticle_laser".into();
@@ -556,7 +562,8 @@ mod tests {
         s.texture_size = [512.0, 256.0];
         let got = quads(&t, 2, &mut NoFonts).unwrap();
         assert_eq!(got.len(), 3, "an empty Text draws nothing: {got:?}");
-        assert_eq!(got[0].texture, Some(TextureKey::Name("global_gui_hud02".into())));
+        assert_eq!(got.iter().map(|q| q.widget).collect::<Vec<_>>(), [a, b, none], "each quad names its widget");
+        assert_eq!(got[0].texture, Some(TextureKey::Hash(0x0E54_22C8)), "an Image's texture is the hash it holds");
         assert_eq!((got[0].rect, got[0].uv, got[0].color), ([0.0, 0.0, 10.0, 10.0], [0.1, 0.2, 0.3, 0.4], [0.5, 0.25, 1.0, 0.75]));
         assert_eq!(got[1].texture, Some(TextureKey::Name("global_gui_reticle_laser".into())));
         assert_eq!(got[2].texture, None, "an Image with no texture is the nil texture");
