@@ -145,12 +145,7 @@ impl GameplaySystems {
                 continue;
             }
             let character = u32::try_from(p.character).map_err(|_| format!("PlayerReticleUpdate: the character 0x{:X} is no 32-bit key", p.character))?;
-            let Some(camera) = self.reticle_camera else {
-                if self.reticle_reported.insert(0x006A_27FC) {
-                    println!("[port] PlayerReticleUpdate 0x006A27FC: the view is the port's tool camera, which has no camera owner record: no reticle ray is cast while it is");
-                }
-                continue;
-            };
+            let camera = self.reticle_camera;
             let ignore = links.owner_of(character).filter(|&o| o != 0).unwrap_or(character);
             let (position, vehicle_weapon) = {
                 let guids = self.guids.borrow();
@@ -166,6 +161,9 @@ impl GameplaySystems {
             };
             let reads = crate::player_reticle::ReticleReads { viewport: p.viewport, remote: p.remote, camera, ignore, position, vehicle_weapon };
             let tick = crate::player_reticle::update(&mut p.reticle, &mut self.weapons.flight.jobs, &reads)?;
+            if tick.no_camera && self.reticle_reported.insert(0x006A_27FC) {
+                println!("[port] PlayerReticleUpdate 0x006A27FC: the view is the port's tool camera, which has no camera owner record: the last reticle ray is read, no new one is cast while it is");
+            }
             if tick.hit_object != 0 && self.reticle_reported.insert(0x006A_26D4) {
                 println!(
                     "[unported] PlayerReticleUpdate 0x006A26D4..0x006A2790: the reticle ray hit 0x{:08X}; its part (0x00638740, 0x00649F00, 0x00433690, 0x0041D3C0, 0x00690D10) and the target under the reticle (+0x11C, +0x120; stream hud) are not ported: +0x11C is left as it was",
