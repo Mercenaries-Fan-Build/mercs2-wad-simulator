@@ -33,8 +33,24 @@ const SPAWNED_CAP: usize = 0x200;
 const CREATE_FLAGS: u32 = 5;
 /// `[0xCFB58A]`: the ECS notifies run (1 in the image and both captures; only `0x674761` clears it, around a call).
 const NOTIFY: bool = true;
-/// STAND-IN: the kind a vehicle's actor answers ([`GameDriver::physics_actor`]); any kind but 1 reads the same.
+/// The on-foot hero's `PhysicsActor` kind: its vtable `0xBA8D90` (both captures' humans) `+0xE0` = `0x63EF20`, `mov
+/// eax, 1; ret`.
+const HUMAN_ACTOR_KIND: u32 = 1;
+/// STAND-IN: the kind a vehicle's actor answers ([`GameDriver::physics_actor`]): the captures' vehicle actors answer 0xA
+/// (vtable `0xBA9200`, `+0xE0` = `0x68EAE0`, `mov eax, 0xA`) and 2 (vtable `0xBA94A0`, `+0xE0` = `0x646200`, `mov eax,
+/// 2`); the port does not know a vehicle's actor class. The head tests the kind only against 1 (`0x50358B`), which
+/// neither is.
 const VEHICLE_ACTOR_KIND: u32 = 0;
+
+/// The velocity `FUN_00430400` (`ret 4`) answers for an actor with bodies, the vtable `+0x4C` of the
+/// `PhysicsActorRagdoll` object (`0xBA9E00`, the new-game capture's row of `0x40004E98`) and of both captures' vehicle
+/// actors: with its body count `[+0x50]` ≤ 0, (0, 0, 0) (`0x430480`); else body 0 (`[+0x4C]`, once more dereferenced
+/// when `[+0x54]` ≠ 0) and its rigid body `+0x38`: null → `[0xB132F0]` = (0, 0, 0); else the rigid body's linear
+/// velocity `+0x1A0..+0x1A8`. The engine's death ragdoll: its body 0 (`Bone_Hips`, the root) stands for retail's body 0
+/// (INFERRED: retail's body order is not read); its velocity is the XPBD solver's, a stand-in for Havok's.
+pub fn ragdoll_velocity(rd: &mercs2_engine::physics::ragdoll::Ragdoll) -> [f32; 3] {
+    rd.bodies.first().map_or([0.0; 3], |b| b.lin_vel.to_array())
+}
 
 /// The unported systems reported so far, by address.
 #[derive(Default)]
@@ -95,8 +111,9 @@ impl Ambient {
 pub struct HeroVehicle {
     pub key: u32,
     /// `0x4F20D0` ([`StreamingWorld::vehicle_mode`]).
-    pub mode: Result<i32, String>,
-    /// Its chassis body's linear velocity (`ChassisBody::linvel`, the body's `+0x1A0`), `None` without one.
+    pub mode: i32,
+    /// Its chassis body's linear velocity (`ChassisBody::linvel`, the body's `+0x1A0`, which `0x430400` reads), `None`
+    /// for a vehicle whose body the engine does not model.
     pub linvel: Option<[f32; 3]>,
 }
 
@@ -108,10 +125,11 @@ pub struct GameDriver<'a> {
     /// `0x5362E0` (the vehicles stream's `ScriptSeats`).
     pub seated: &'a [(u64, u64, String)],
     pub characters: &'a [u64],
-    /// The hero, its velocity (`PlayerController::velocity`) and whether its death ragdoll runs.
+    /// The hero, its velocity (`PlayerController::velocity`) and, while its death ragdoll runs (the
+    /// `PhysicsActorRagdoll` object whose byte `+0x130` is set), that ragdoll's [`ragdoll_velocity`].
     pub hero: u32,
     pub hero_velocity: [f32; 3],
-    pub hero_ragdoll: bool,
+    pub hero_ragdoll: Option<[f32; 3]>,
     /// The vehicle the hero's `RuntimePhysicalLink` owner names, read before the frame borrows the streaming world.
     pub hero_vehicle: Option<HeroVehicle>,
     /// The vehicles the driver's words `[0x198D8EC + 4p]` hold, with their `SceneObject` byte `+0x1A`
@@ -133,7 +151,7 @@ impl DriverSource for GameDriver<'_> {
     }
     fn vehicle_mode(&self, vehicle: u32) -> Result<i32, String> {
         match &self.hero_vehicle {
-            Some(h) if h.key == vehicle => h.mode.clone(),
+            Some(h) if h.key == vehicle => Ok(h.mode),
             _ => Err(format!("0x4F20D0: vehicle 0x{vehicle:08X} is not the hero's link owner, the one the frame read")),
         }
     }
@@ -152,37 +170,41 @@ impl DriverSource for GameDriver<'_> {
         Ok(false)
     }
     fn physics_actor(&self, key: u32) -> Result<Option<u32>, String> {
-        // the on-foot hero's PhysicsActor answers vtable +0xE0 = 1 (the new-game capture, P17 case ng_onfoot); the
-        // engine models no other key's actor
         if key == self.hero {
-            return Ok(Some(1));
+            return Ok(Some(HUMAN_ACTOR_KIND));
         }
-        if self.hero_vehicle.as_ref().is_some_and(|h| h.key == key && h.linvel.is_some()) {
-            // STAND-IN (inventory row 24): the vehicle actor's vtable +0xE0 kind is not modelled; the head only tests
-            // it against 1 (the ragdoll kind, 0x503589), which the captures' vehicle actors are not (2 and 0xA, P17)
-            self.reports.once(0x0050_3589, || format!("the vehicle actor's kind (vtable +0xE0, physics) is not modelled (first: 0x{key:08X}): taken as not 1"));
+        if self.hero_vehicle.as_ref().is_some_and(|h| h.key == key) {
+            // every vehicle the captures' runs of 0x503020 read has an actor (P17: kinds 2 and 0xA)
+            self.reports.once(0x0050_3589, || format!("the vehicle actor's kind (vtable +0xE0; vehicles stream) is not modelled (first: 0x{key:08X}): taken as not 1"));
             return Ok(Some(VEHICLE_ACTOR_KIND));
         }
         Err(format!("0x503520: the PhysicsActor of 0x{key:08X} (not the hero nor its vehicle) is not modelled by the engine"))
     }
     fn ragdoll_active(&self, key: u32) -> Result<bool, String> {
         if key == self.hero {
-            return Ok(self.hero_ragdoll);
+            return Ok(self.hero_ragdoll.is_some());
         }
         Err(format!("0x503597: the PhysicsActorRagdoll of 0x{key:08X} (not the hero) is not modelled by the engine"))
     }
     fn velocity(&self, key: u32, ragdoll: bool) -> Result<[f32; 3], String> {
-        if key == self.hero && !ragdoll {
-            return Ok(self.hero_velocity);
+        if key == self.hero {
+            return match (ragdoll, self.hero_ragdoll) {
+                (false, _) => Ok(self.hero_velocity),
+                (true, Some(v)) => Ok(v),
+                (true, None) => Err(format!("0x5035C5: the head took 0x{key:08X}'s ragdoll, which this frame did not read")),
+            };
         }
-        // the hero's vehicle: its chassis body's linear velocity (INFERRED: the actor's vtable +0x4C answers its rigid
-        // body's)
-        if let (false, Some(HeroVehicle { key: k, linvel: Some(v), .. })) = (ragdoll, &self.hero_vehicle) {
-            if *k == key {
-                return Ok(*v);
-            }
+        match &self.hero_vehicle {
+            Some(h) if h.key == key && !ragdoll => Ok(h.linvel.unwrap_or_else(|| {
+                // the engine models no body for this vehicle (vehicles stream): 0x430400's answer for an actor
+                // without one, (0, 0, 0) (0x430480 / [0xB132F0])
+                self.reports.once(0x0043_0400, || {
+                    format!("the vehicle's physics body (vehicles stream) is not modelled (first: 0x{key:08X}): 0x430400 answers the no-body velocity (0, 0, 0)")
+                });
+                [0.0; 3]
+            })),
+            _ => Err(format!("0x5035C5: the velocity of 0x{key:08X} (ragdoll {ragdoll}) is not modelled by the engine")),
         }
-        Err(format!("0x5035C5: the velocity of 0x{key:08X} (ragdoll {ragdoll}) is not modelled by the engine"))
     }
     fn ground(&self, x: f32, z: f32) -> Result<GroundAnswer, String> {
         self.havok_game.ground(self.havok, x, z)
@@ -478,5 +500,149 @@ impl Ambient {
         // 0x50AC20 -> [0x245F110] = 0x4F2990
         reports.once(0x004F_2990, || "0x50AC20 -> 0x4F2990 (population stream, next part) is not ported".into());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The driver `0x503020` over [`GameDriver`]'s answers in the play situations that used to stop the population
+    //! tick: the hero's death ragdoll, the hero driving a vehicle the engine models no body for, and a vehicle whose
+    //! `Label` rows hold `0x655C39E6`. Each runs the whole driver and must come through.
+
+    use super::*;
+    use mercs2_engine::population::{ActiveRoads, PathSpline, RoadContainer, RoadSource, RoadTable};
+
+    const HERO: u32 = 0x0000_1234;
+    const CAR: u32 = 0x4000_0051;
+
+    /// No roads, no transforms: the driver's road reads all answer none.
+    struct NoRoads;
+
+    impl RoadSource for NoRoads {
+        fn own_row(&self, _: RoadContainer, _: u32) -> Option<&[u32]> {
+            None
+        }
+        fn template_of(&self, _: u32) -> u32 {
+            0
+        }
+        fn transform(&self, _: u32) -> Option<([f32; 3], [f32; 4])> {
+            None
+        }
+        fn path(&self, _: u32) -> Option<&PathSpline> {
+            None
+        }
+    }
+
+    /// One player (the hero, at the origin, its view block all zero) through the whole driver with `driver`'s answers.
+    fn run(driver: &GameDriver) -> Result<DriverState, String> {
+        let inp = DriverInputs {
+            players: 1,
+            views: 1,
+            keys: [HERO, 0, 0],
+            positions: [[0.0; 3]; MAX_PLAYERS],
+            eyes: [[0.0; 3]; MAX_PLAYERS],
+            view_blocks: [[0.0; mercs2_engine::population::VIEW_WORDS]; MAX_PLAYERS],
+        };
+        let mut st = DriverState::default();
+        let mut table = RoadTable::new();
+        let active = ActiveRoads::default();
+        let mut members = Ambient::new().members;
+        let mut w = DriverWorld { roads: &mut table, road_src: &NoRoads, active: &active, members: &mut members, src: driver, is_client: false, notify: NOTIFY };
+        ambient_driver(&mut st, &inp, &mut w)?;
+        Ok(st)
+    }
+
+    struct World {
+        links: RefCell<mercs2_core::RuntimePhysicalLinks>,
+        havok_game: mercs2_engine::havok::HavokGame,
+        havok: mercs2_engine::physics::hkp::HavokWorld,
+        water: mercs2_engine::water_sim::WaterWorld,
+        reports: Reports,
+        seated: Vec<(u64, u64, String)>,
+        characters: Vec<u64>,
+    }
+
+    impl World {
+        /// With `driving`, the hero sits in [`CAR`]'s driver seat (its `RuntimePhysicalLink` owner).
+        fn new(driving: bool) -> World {
+            let mut links = mercs2_core::RuntimePhysicalLinks::new();
+            let mut seated = Vec::new();
+            if driving {
+                links.insert(CAR, HERO, 0, mercs2_core::LinkRecord::attached_at(0, HERO));
+                seated.push((u64::from(HERO), u64::from(CAR), "d".to_string()));
+            }
+            World {
+                links: RefCell::new(links),
+                havok_game: Default::default(),
+                havok: Default::default(),
+                water: Default::default(),
+                reports: Reports::default(),
+                seated,
+                characters: vec![u64::from(HERO)],
+            }
+        }
+
+        fn driver(&self, hero_ragdoll: Option<[f32; 3]>, hero_vehicle: Option<HeroVehicle>) -> GameDriver<'_> {
+            GameDriver {
+                links: &self.links,
+                seated: &self.seated,
+                characters: &self.characters,
+                hero: HERO,
+                hero_velocity: [0.5, 0.0, -0.5],
+                hero_ragdoll,
+                hero_vehicle,
+                left_vehicles: Vec::new(),
+                havok_game: &self.havok_game,
+                havok: &self.havok,
+                water: &self.water,
+                reports: &self.reports,
+            }
+        }
+    }
+
+    #[test]
+    fn a_ragdolling_hero_reads_its_ragdolls_velocity() {
+        let w = World::new(false);
+        let st = run(&w.driver(Some([1.0, -2.0, 3.0]), None)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(st.velocity[0], [1.0, -2.0, 3.0]);
+        let st = run(&w.driver(None, None)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(st.velocity[0], [0.5, 0.0, -0.5], "on foot: the hero's own velocity");
+    }
+
+    #[test]
+    fn the_engines_death_ragdoll_answers_its_root_body() {
+        let def = mercs2_engine::physics::ragdoll::RagdollDef::human();
+        let seeds: Vec<_> = (0..def.len())
+            .map(|i| mercs2_engine::physics::ragdoll::BodySeed {
+                velocity: mercs2_core::glam::Vec3::new(i as f32, 1.0, 2.0),
+                ..mercs2_engine::physics::ragdoll::BodySeed::at(mercs2_core::glam::Vec3::ZERO, mercs2_core::glam::Quat::IDENTITY)
+            })
+            .collect();
+        let rd = mercs2_engine::physics::ragdoll::Ragdoll::spawn(&def, &seeds);
+        assert_eq!(ragdoll_velocity(&rd), [0.0, 1.0, 2.0]);
+        let empty = mercs2_engine::physics::ragdoll::Ragdoll::spawn(&mercs2_engine::physics::ragdoll::RagdollDef { bodies: Vec::new() }, &[]);
+        assert_eq!(ragdoll_velocity(&empty), [0.0; 3], "no bodies: 0x430480");
+    }
+
+    #[test]
+    fn a_vehicle_without_a_modelled_body_answers_no_velocity_and_reports() {
+        let w = World::new(true);
+        let car = HeroVehicle { key: CAR, mode: 6, linvel: None };
+        let st = run(&w.driver(None, Some(car))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((st.vehicles[0], st.velocity[0]), (CAR, [0.0; 3]));
+        assert!(w.reports.0.borrow().contains(&0x0043_0400), "the no-body answer is reported");
+        let car = HeroVehicle { key: CAR, mode: 6, linvel: Some([4.0, 0.0, 1.0]) };
+        let st = run(&w.driver(None, Some(car))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(st.velocity[0], [4.0, 0.0, 1.0], "with a chassis body: its velocity");
+    }
+
+    #[test]
+    fn a_vehicle_labelled_0x655c39e6_drives_in_mode_4() {
+        let w = World::new(true);
+        let mode = mercs2_engine::population::label_mode(&[0x02C6_FE82, 0x655C_39E6]).0;
+        assert_eq!(mode, 4);
+        let car = HeroVehicle { key: CAR, mode, linvel: Some([0.0; 3]) };
+        let st = run(&w.driver(None, Some(car))).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((st.vehicles[0], st.mode[0]), (CAR, 4));
     }
 }
