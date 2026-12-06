@@ -19,6 +19,9 @@
 //! | [`Site::CopyVec3`] | `0x00401780` | three floats from `[ECX]` to `[EAX]` (`FUN_00401780`), each `fld dword [ecx+k]; fstp dword [eax+k]` in order `k = 0, 4, 8`, then `ret`. Through the x87 stack, so a signaling NaN arrives quieted. It writes no general-purpose or XMM register |
 //! | [`Site::FxStep`] | `0x00876840` | the FX physics per-particle step (`FUN_00876840`), called once per live particle by `FUN_00877F10` with `ECX` = the per-CPU scratch and five stack arguments (particle, instance, emitter definition, `dt`, curve table) that the caller pops. Its prologue is matched |
 //! | [`Site::FxManagerInit`] | `0x00489CD0` | the FX manager's initialiser: it zeroes the manager's fields, stores its vtable at the manager, and returns the manager's address (`mov eax, imm32; ret`). Read, not detoured: its operands name the manager and its live-particle count at `+0x2C` ([`ProfilerSites::fx_live_count`]) |
+//! | [`Site::ThreadAttach`] | `0x004132A0` | `void __cdecl (void)`: gives the calling thread its own Havok thread memory. It allocates and constructs an `hkThreadMemory` on the memory manager, attaches it (`0x00891080`: `TlsSetValue` of the arena index, then `0x0088DE80`: a monitor buffer from the arena, `TlsSetValue` of the monitor index), and gives the arena a 256 KB stack area. The game calls it on the main thread only. Called by the profiler on each of its job workers; the arena and monitor TLS-index globals are read out of it and its two callees ([`ProfilerSites::thread_memory`]) |
+//! | [`Site::RayJobsArm`] | `0x00408C11` | Inside the ray-cast submit (`FUN_00408AD0`, manager in `EDI`): prepares the two per-ray hit tables (`+0x32060`, then `+0x54060`), then sets the ray jobs' completion counter (`+0x5C8B0`) to 0 and its expected count (`+0x5C8B4`) to the ray count (`+0x20008`). Read, not detoured: its operands name those offsets ([`ProfilerSites::ray_jobs`]) |
+//! | [`Site::PoseJob`] | `0x0046A320` | A jobtype handler, `void __cdecl (int i)`: calls `objects[i]->vtbl[+0x24](&records[i], &outputs[i])` with 16-byte records and 32-byte outputs. Read, not detoured: its operands name the three arrays ([`ProfilerSites::pose_job`]) |
 //!
 //! Nothing that writes the display list, the sidecar or the matrix table checks its capacity
 //! (`docs/reverse_engineer/render_frame_stores.md`).
@@ -48,6 +51,9 @@ pub enum Site {
     CopyVec3,
     FxStep,
     FxManagerInit,
+    ThreadAttach,
+    RayJobsArm,
+    PoseJob,
 }
 
 /// The Pimp per-CPU control block's size.
@@ -200,7 +206,7 @@ const BIND_RENDER_SYSTEM_AT: usize = 35;
 const BIND_DEVICE_FIELD_AT: usize = 45;
 
 impl Site {
-    pub const ALL: [Site; 14] = [
+    pub const ALL: [Site; 17] = [
         Site::RunFrame,
         Site::BindDevice,
         Site::JobRegister,
@@ -215,6 +221,9 @@ impl Site {
         Site::CopyVec3,
         Site::FxStep,
         Site::FxManagerInit,
+        Site::ThreadAttach,
+        Site::RayJobsArm,
+        Site::PoseJob,
     ];
 
     pub fn name(self) -> &'static str {
@@ -233,6 +242,9 @@ impl Site {
             Site::CopyVec3 => "CopyVec3",
             Site::FxStep => "FxStep",
             Site::FxManagerInit => "FxManagerInit",
+            Site::ThreadAttach => "ThreadAttach",
+            Site::RayJobsArm => "RayJobsArm",
+            Site::PoseJob => "PoseJob",
         }
     }
 
@@ -340,8 +352,110 @@ impl Site {
                  a3 ?? ?? ?? ?? c7 05 ?? ?? ?? ?? ?? ?? ?? ?? f3 0f 11 05 ?? ?? ?? ?? f3 0f 11 05 ?? ?? ?? ?? \
                  c7 05 ?? ?? ?? ?? ?? ?? ?? ?? b8 ?? ?? ?? ?? c3"
             }
+            // cmp byte [a],0; push esi; mov esi,0x10; jne +2; xor esi,esi; push 0x10; push 0x330;
+            // call [aligned alloc]; add esp,8; test eax,eax; je +0x13; mov ecx,[memory manager]; push esi;
+            // push ecx; mov ecx,eax; call <ctor>; mov esi,eax; jmp +2; xor esi,esi; push esi; call <attach>;
+            // mov edx,[arena index]; add esp,4; push edx; call [TlsGetValue]; push 1; push 0x40000; mov ecx,eax;
+            // call <chunk>; mov edx,[esi]; push 0x40000; push eax; mov eax,[edx+8]; mov ecx,esi; call eax;
+            // pop esi; ret
+            Site::ThreadAttach => {
+                "80 3d ?? ?? ?? ?? 00 56 be 10 00 00 00 75 02 33 f6 6a 10 68 30 03 00 00 ff 15 ?? ?? ?? ?? \
+                 83 c4 08 85 c0 74 13 8b 0d ?? ?? ?? ?? 56 51 8b c8 e8 ?? ?? ?? ?? 8b f0 eb 02 33 f6 \
+                 56 e8 ?? ?? ?? ?? 8b 15 ?? ?? ?? ?? 83 c4 04 52 ff 15 ?? ?? ?? ?? 6a 01 68 00 00 04 00 8b c8 \
+                 e8 ?? ?? ?? ?? 8b 16 68 00 00 04 00 50 8b 42 08 8b ce ff d0 5e c3"
+            }
+            // push ebx; lea eax,[edi+table]; push eax; push edi; mov [edi+a],ebp; call <prepare>; push 1;
+            // lea ecx,[edi+second table]; push ecx; push edi; call <prepare>; mov edx,[world];
+            // mov eax,[edx+0x23c]; add dword [eax+0x84],1; mov eax,[edi+ray count]; push 0x60;
+            // mov [edi+counter],ebx; mov [edi+expected],eax
+            Site::RayJobsArm => {
+                "53 8d 87 ?? ?? ?? ?? 50 57 89 af ?? ?? ?? ?? e8 ?? ?? ?? ?? 6a 01 8d 8f ?? ?? ?? ?? 51 57 \
+                 e8 ?? ?? ?? ?? 8b 15 ?? ?? ?? ?? 8b 82 3c 02 00 00 83 80 84 00 00 00 01 8b 87 ?? ?? ?? ?? \
+                 6a 60 89 9f ?? ?? ?? ?? 89 87 ?? ?? ?? ??"
+            }
+            // mov eax,[esp+4]; mov ecx,[eax*4+objects]; mov edx,[ecx]; push esi; mov esi,eax; shl esi,5;
+            // shl eax,4; add esi,outputs; add eax,records; push esi; push eax; mov eax,[edx+0x24]; call eax;
+            // pop esi; ret
+            Site::PoseJob => {
+                "8b 44 24 04 8b 0c 85 ?? ?? ?? ?? 8b 11 56 8b f0 c1 e6 05 c1 e0 04 81 c6 ?? ?? ?? ?? \
+                 05 ?? ?? ?? ?? 56 50 8b 42 24 ff d0 5e c3"
+            }
         }
     }
+}
+
+/// [`Site::ThreadAttach`]'s callee `0x00891080`: `mov eax,[esp+4]; push eax; call <set thread memory>;
+/// add esp,4; call <monitor attach>; xor eax,eax; ret`.
+const ATTACH_BODY: &str = "8b 44 24 04 50 e8 ?? ?? ?? ?? 83 c4 04 e8 ?? ?? ?? ?? 33 c0 c3";
+/// The attach's callee `0x0088DE80`, up to its `TlsSetValue`: `mov eax,[arena index]; push ebx; push esi;
+/// push eax; call [TlsGetValue]; mov esi,[eax+0x50]; xor ebx,ebx; cmp esi,ebx; je +0xb; add dword
+/// [eax+0x54],-1; mov ecx,[esi]; mov [eax+0x50],ecx; jmp +0xb; push 3; mov ecx,eax; call <new buffer>;
+/// mov esi,eax; mov edx,[monitor index]; push esi; push edx; call [TlsSetValue]`.
+const MONITOR_ATTACH: &str = "a1 ?? ?? ?? ?? 53 56 50 ff 15 ?? ?? ?? ?? 8b 70 50 33 db 3b f3 74 0b 83 40 54 ff 8b 0e 89 48 50 \
+                              eb 0b 6a 03 8b c8 e8 ?? ?? ?? ?? 8b f0 8b 15 ?? ?? ?? ?? 56 52 ff 15";
+/// Offsets in [`Site::ThreadAttach`] of the memory manager global (`mov ecx, [manager]`), the attach's
+/// `call rel32` and the arena index global (`mov edx, [index]`).
+const THREAD_MEMORY_MANAGER_AT: usize = 39;
+const THREAD_ATTACH_CALL_AT: usize = 59;
+const THREAD_ARENA_INDEX_AT: usize = 66;
+/// Offset in [`ATTACH_BODY`] of the monitor attach's `call rel32`.
+const ATTACH_MONITOR_CALL_AT: usize = 13;
+/// Offsets in [`MONITOR_ATTACH`] of the arena index global (`mov eax, [index]`) and the monitor index
+/// global (`mov edx, [index]`).
+const MONITOR_ARENA_INDEX_AT: usize = 1;
+const MONITOR_INDEX_AT: usize = 47;
+/// Offsets in [`Site::RayJobsArm`] of the first hit table (`lea eax, [edi+table]`), the second
+/// (`lea ecx, [edi+table]`), the ray count read (`mov eax, [edi+count]`), the counter store
+/// (`mov [edi+counter], ebx`) and the expected-count store (`mov [edi+expected], eax`).
+const RAY_TABLE_AT: usize = 3;
+const RAY_NEXT_TABLE_AT: usize = 24;
+const RAY_COUNT_AT: usize = 56;
+const RAY_COUNTER_AT: usize = 64;
+const RAY_EXPECTED_AT: usize = 70;
+/// Offsets in [`Site::PoseJob`] of the object array (`mov ecx, [eax*4+objects]`), the outputs
+/// (`add esi, outputs`) and the records (`add eax, records`).
+const POSE_OBJECTS_AT: usize = 7;
+const POSE_OUTPUTS_AT: usize = 24;
+const POSE_RECORDS_AT: usize = 29;
+
+/// The per-thread Havok memory: the function that attaches it to the calling thread, and the globals
+/// holding the TLS indices it sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThreadMemory {
+    /// [`Site::ThreadAttach`].
+    pub attach: u32,
+    /// The memory manager the arena is built on: the attach needs it non-null (set once by Havok's init).
+    pub memory_manager: u32,
+    /// The global holding the arena's (`hkThreadMemory`) TLS index.
+    pub arena_index: u32,
+    /// The global holding the monitor buffer's TLS index.
+    pub monitor_index: u32,
+}
+
+/// The ray jobs' fields in their manager, as offsets from the manager (the submit's `EDI`). The ray jobs'
+/// completion counter is the fence every ray job carries, so a job names its manager:
+/// `manager = fence - counter`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RayJobs {
+    /// The ray count (`i32`): each ray takes the next index, and an index at the tables' capacity is refused.
+    pub count: u32,
+    /// The ray jobs' completion counter; the expected count follows it.
+    pub counter: u32,
+    /// The per-ray hit table each ray job points at, one record per ray index.
+    pub table: u32,
+    /// Where that table ends: the second hit table, which the submit prepares next.
+    pub table_end: u32,
+}
+
+/// The pose job's arrays, indexed by the job's argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoseJob {
+    /// The objects, 4 bytes each.
+    pub objects: u32,
+    /// The 16-byte input records.
+    pub records: u32,
+    /// The 32-byte outputs.
+    pub outputs: u32,
 }
 
 /// Where every site was found, and the globals read out of them.
@@ -353,6 +467,9 @@ pub struct ProfilerSites {
     cells_change: CellsChangeRing,
     frame_stores: FrameStores,
     fx_live_count: u32,
+    thread_memory: ThreadMemory,
+    ray_jobs: RayJobs,
+    pose_job: PoseJob,
 }
 
 /// The FX manager's live-particle count field (`i32`), from its base.
@@ -392,6 +509,18 @@ impl ProfilerSites {
     pub fn fx_live_count(&self) -> u32 {
         self.fx_live_count
     }
+
+    pub fn thread_memory(&self) -> ThreadMemory {
+        self.thread_memory
+    }
+
+    pub fn ray_jobs(&self) -> RayJobs {
+        self.ray_jobs
+    }
+
+    pub fn pose_job(&self) -> PoseJob {
+        self.pose_job
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -411,6 +540,12 @@ pub enum ProfilerSitesError {
     FrameStores { site: u32, why: String },
     /// [`Site::FxManagerInit`]'s operands do not name one manager and its count.
     FxManager { site: u32, why: String },
+    /// [`Site::ThreadAttach`]'s callees or operands do not name one arena index and one monitor index.
+    ThreadAttach { site: u32, why: String },
+    /// [`Site::RayJobsArm`]'s operands do not name a counter, its expected count and a table before the next.
+    RayJobs { site: u32, why: String },
+    /// [`Site::PoseJob`]'s arrays are not in the image.
+    PoseJob { site: u32, why: String },
 }
 
 impl std::fmt::Display for ProfilerSitesError {
@@ -428,6 +563,9 @@ impl std::fmt::Display for ProfilerSitesError {
             ProfilerSitesError::CellsChangeRing { site, why } => write!(f, "CellsChangeRing at {site:#x} is inconsistent: {why}"),
             ProfilerSitesError::FrameStores { site, why } => write!(f, "the frame-store sites at {site:#x} are inconsistent: {why}"),
             ProfilerSitesError::FxManager { site, why } => write!(f, "FxManagerInit at {site:#x} is inconsistent: {why}"),
+            ProfilerSitesError::ThreadAttach { site, why } => write!(f, "ThreadAttach at {site:#x} is inconsistent: {why}"),
+            ProfilerSitesError::RayJobs { site, why } => write!(f, "RayJobsArm at {site:#x} is inconsistent: {why}"),
+            ProfilerSitesError::PoseJob { site, why } => write!(f, "PoseJob at {site:#x} is inconsistent: {why}"),
         }
     }
 }
@@ -520,7 +658,83 @@ pub fn resolve(img: &Image) -> Result<ProfilerSites, ProfilerSitesError> {
     let frame_stores = frame_stores(img, text.va, text.bytes, &va)?;
     let init = va[Site::FxManagerInit as usize];
     let fx_live_count = fx_live_count(img, init, &text.bytes[(init - text.va) as usize..])?;
-    Ok(ProfilerSites { va, render_system, jobs, cells_change, frame_stores, fx_live_count })
+    let thread_memory = thread_memory(img, text.va, text.bytes, va[Site::ThreadAttach as usize])?;
+    let arm = va[Site::RayJobsArm as usize];
+    let ray_jobs = ray_jobs(arm, &text.bytes[(arm - text.va) as usize..])?;
+    let pose = va[Site::PoseJob as usize];
+    let pose_job = pose_job(img, pose, &text.bytes[(pose - text.va) as usize..])?;
+    Ok(ProfilerSites { va, render_system, jobs, cells_change, frame_stores, fx_live_count, thread_memory, ray_jobs, pose_job })
+}
+
+/// The target of the `call rel32` at `at` in `.text` (`text` starts at `text_va`).
+fn call_target(text_va: u32, text: &[u8], at: u32) -> Option<u32> {
+    let off = at.checked_sub(text_va)? as usize;
+    if *text.get(off)? != 0xe8 {
+        return None;
+    }
+    let rel = i32::from_le_bytes(text.get(off + 1..off + 5)?.try_into().ok()?);
+    Some(at.wrapping_add(5).wrapping_add(rel as u32))
+}
+
+/// The TLS-index globals out of [`Site::ThreadAttach`] at `site` and the two callees it reaches: the attach
+/// ([`ATTACH_BODY`]) and its monitor attach ([`MONITOR_ATTACH`]). The site and the monitor attach must read
+/// the same arena index.
+fn thread_memory(img: &Image, text_va: u32, text: &[u8], site: u32) -> Result<ThreadMemory, ProfilerSitesError> {
+    let bad = |why: String| ProfilerSitesError::ThreadAttach { site, why };
+    let follow = |call_at: u32, body: &str, what: &str| -> Result<u32, ProfilerSitesError> {
+        let to = call_target(text_va, text, call_at).ok_or_else(|| bad(format!("no call rel32 at {call_at:#x}")))?;
+        let p = Pattern::parse(body).expect("built-in pattern parses");
+        let at = to.checked_sub(text_va).map(|o| o as usize);
+        if !at.is_some_and(|o| p.matches_at(text, o)) {
+            return Err(bad(format!("calls {to:#x} at {call_at:#x}, which is not {what}")));
+        }
+        Ok(to)
+    };
+    let attach = follow(site + THREAD_ATTACH_CALL_AT as u32, ATTACH_BODY, "the thread-memory attach")?;
+    let monitor = follow(attach + ATTACH_MONITOR_CALL_AT as u32, MONITOR_ATTACH, "the monitor attach")?;
+    let b = |at: u32| u32_at(text, (at - text_va) as usize);
+    let arena_index = b(site + THREAD_ARENA_INDEX_AT as u32);
+    let monitor_arena = b(monitor + MONITOR_ARENA_INDEX_AT as u32);
+    if monitor_arena != arena_index {
+        return Err(bad(format!("reads the arena index at {arena_index:#x}, but its monitor attach {monitor:#x} reads it at {monitor_arena:#x}")));
+    }
+    let monitor_index = b(monitor + MONITOR_INDEX_AT as u32);
+    if monitor_index == arena_index {
+        return Err(bad(format!("the monitor index and the arena index are both at {arena_index:#x}")));
+    }
+    let memory_manager = b(site + THREAD_MEMORY_MANAGER_AT as u32);
+    for (what, va) in [("the arena index", arena_index), ("the monitor index", monitor_index), ("the memory manager", memory_manager)] {
+        if img.u32_at(va).is_none() {
+            return Err(bad(format!("{what} {va:#x} is not in the image")));
+        }
+    }
+    Ok(ThreadMemory { attach: site, memory_manager, arena_index, monitor_index })
+}
+
+/// The ray jobs' offsets out of [`Site::RayJobsArm`] at `site` (`b` is its bytes): the expected count is
+/// stored right after the counter, and the ray jobs' hit table ends where the second one starts.
+fn ray_jobs(site: u32, b: &[u8]) -> Result<RayJobs, ProfilerSitesError> {
+    let bad = |why: String| ProfilerSitesError::RayJobs { site, why };
+    let (table, table_end) = (u32_at(b, RAY_TABLE_AT), u32_at(b, RAY_NEXT_TABLE_AT));
+    let (count, counter, expected) = (u32_at(b, RAY_COUNT_AT), u32_at(b, RAY_COUNTER_AT), u32_at(b, RAY_EXPECTED_AT));
+    if expected != counter.wrapping_add(4) {
+        return Err(bad(format!("stores the expected count at +{expected:#x}, not right after the counter at +{counter:#x}")));
+    }
+    if table_end <= table {
+        return Err(bad(format!("the second hit table +{table_end:#x} does not follow the first +{table:#x}")));
+    }
+    Ok(RayJobs { count, counter, table, table_end })
+}
+
+/// The pose job's arrays out of [`Site::PoseJob`] at `site` (`b` is its bytes).
+fn pose_job(img: &Image, site: u32, b: &[u8]) -> Result<PoseJob, ProfilerSitesError> {
+    let j = PoseJob { objects: u32_at(b, POSE_OBJECTS_AT), records: u32_at(b, POSE_RECORDS_AT), outputs: u32_at(b, POSE_OUTPUTS_AT) };
+    for (what, va) in [("objects", j.objects), ("records", j.records), ("outputs", j.outputs)] {
+        if img.u32_at(va).is_none() {
+            return Err(ProfilerSitesError::PoseJob { site, why: format!("the {what} {va:#x} are not in the image") });
+        }
+    }
+    Ok(j)
 }
 
 /// The live-particle count's address out of [`Site::FxManagerInit`] at `site` (`b` is its bytes): the
@@ -767,6 +981,27 @@ mod tests {
         assert_eq!(init[FX_PUBLISHED_AT - 6..FX_PUBLISHED_AT - 4], ["c7", "05"]);
         assert_eq!(init[FX_RETURNED_AT - 1], "b8");
         assert_eq!(init[FX_RETURNED_AT + 4], "c3");
+        let attach: Vec<&str> = Site::ThreadAttach.pattern().split_whitespace().collect();
+        assert_eq!(attach[THREAD_MEMORY_MANAGER_AT - 2..THREAD_MEMORY_MANAGER_AT], ["8b", "0d"]);
+        assert_eq!(attach[THREAD_ATTACH_CALL_AT], "e8");
+        assert_eq!(attach[THREAD_ARENA_INDEX_AT - 2..THREAD_ARENA_INDEX_AT], ["8b", "15"]);
+        assert_eq!(attach.last(), Some(&"c3"));
+        let body: Vec<&str> = ATTACH_BODY.split_whitespace().collect();
+        assert_eq!(body[ATTACH_MONITOR_CALL_AT], "e8");
+        let monitor: Vec<&str> = MONITOR_ATTACH.split_whitespace().collect();
+        assert_eq!(monitor[MONITOR_ARENA_INDEX_AT - 1], "a1");
+        assert_eq!(monitor[MONITOR_INDEX_AT - 2..MONITOR_INDEX_AT], ["8b", "15"]);
+        let arm: Vec<&str> = Site::RayJobsArm.pattern().split_whitespace().collect();
+        assert_eq!(arm.len(), RAY_EXPECTED_AT + 4);
+        assert_eq!(arm[RAY_TABLE_AT - 2..RAY_TABLE_AT], ["8d", "87"]);
+        assert_eq!(arm[RAY_NEXT_TABLE_AT - 2..RAY_NEXT_TABLE_AT], ["8d", "8f"]);
+        assert_eq!(arm[RAY_COUNT_AT - 2..RAY_COUNT_AT], ["8b", "87"]);
+        assert_eq!(arm[RAY_COUNTER_AT - 2..RAY_COUNTER_AT], ["89", "9f"]);
+        assert_eq!(arm[RAY_EXPECTED_AT - 2..RAY_EXPECTED_AT], ["89", "87"]);
+        let pose: Vec<&str> = Site::PoseJob.pattern().split_whitespace().collect();
+        assert_eq!(pose[POSE_OBJECTS_AT - 3..POSE_OBJECTS_AT], ["8b", "0c", "85"]);
+        assert_eq!(pose[POSE_OUTPUTS_AT - 2..POSE_OUTPUTS_AT], ["81", "c6"]);
+        assert_eq!(pose[POSE_RECORDS_AT - 1], "05");
     }
 
     /// Where the frame-store sites sit in the synthetic `.text`.
@@ -808,6 +1043,73 @@ mod tests {
         draw_program: u32,
         /// The [`Site::FxManagerInit`] bytes ([`fx_init`]).
         fx_init: Vec<u8>,
+        /// The thread attach, its attach callee and that one's monitor attach ([`ATTACH_AT`]).
+        attach: Vec<u8>,
+        attach_body: Vec<u8>,
+        monitor: Vec<u8>,
+        /// The [`Site::RayJobsArm`] bytes ([`ray_arm`]).
+        ray_arm: Vec<u8>,
+        /// The [`Site::PoseJob`] bytes ([`pose_job_bytes`]).
+        pose: Vec<u8>,
+    }
+
+    /// Where the thread attach, its callee and the monitor attach sit in the synthetic `.text`, and the ray
+    /// arm and the pose job.
+    const ATTACH_AT: usize = 0x1D00;
+    const ATTACH_BODY_AT: usize = 0x1D80;
+    const MONITOR_AT: usize = 0x1DA0;
+    const RAY_ARM_AT: usize = 0x1E00;
+    const POSE_AT: usize = 0x1E80;
+
+    /// A `call rel32` operand at `at` in `b`, whose bytes sit at `b_at` in `.text`, reaching `to`.
+    fn put_call(b: &mut [u8], b_at: usize, at: usize, to: usize) {
+        let rel = (to as i64 - (b_at + at + 5) as i64) as i32;
+        b[at + 1..at + 5].copy_from_slice(&rel.to_le_bytes());
+    }
+
+    /// The [`Site::ThreadAttach`] bytes: reads the arena index at `arena`, calls `attach_to`.
+    fn thread_attach(arena: u32, attach_to: usize) -> Vec<u8> {
+        let mut b = concrete(Site::ThreadAttach, 0x21);
+        put(&mut b, THREAD_MEMORY_MANAGER_AT, 0x403208);
+        put(&mut b, THREAD_ARENA_INDEX_AT, arena);
+        put_call(&mut b, ATTACH_AT, THREAD_ATTACH_CALL_AT, attach_to);
+        b
+    }
+
+    /// The [`ATTACH_BODY`] bytes, calling `monitor_to`.
+    fn attach_body(monitor_to: usize) -> Vec<u8> {
+        let mut b: Vec<u8> = ATTACH_BODY.split_whitespace().map(|t| if t == "??" { 0x31 } else { u8::from_str_radix(t, 16).unwrap() }).collect();
+        put_call(&mut b, ATTACH_BODY_AT, ATTACH_MONITOR_CALL_AT, monitor_to);
+        b
+    }
+
+    /// The [`MONITOR_ATTACH`] bytes reading the arena index at `arena` and the monitor index at `monitor`.
+    fn monitor_attach(arena: u32, monitor: u32) -> Vec<u8> {
+        let mut b: Vec<u8> = MONITOR_ATTACH.split_whitespace().map(|t| if t == "??" { 0x32 } else { u8::from_str_radix(t, 16).unwrap() }).collect();
+        put(&mut b, MONITOR_ARENA_INDEX_AT, arena);
+        put(&mut b, MONITOR_INDEX_AT, monitor);
+        b
+    }
+
+    /// The [`Site::RayJobsArm`] bytes: hit tables at `table` and `next`, counter at `counter`, expected
+    /// count at `expected`.
+    fn ray_arm(table: u32, next: u32, counter: u32, expected: u32) -> Vec<u8> {
+        let mut b = concrete(Site::RayJobsArm, 0x23);
+        put(&mut b, RAY_TABLE_AT, table);
+        put(&mut b, RAY_NEXT_TABLE_AT, next);
+        put(&mut b, RAY_COUNT_AT, 0x20008);
+        put(&mut b, RAY_COUNTER_AT, counter);
+        put(&mut b, RAY_EXPECTED_AT, expected);
+        b
+    }
+
+    /// The [`Site::PoseJob`] bytes naming `objects`, `records` and `outputs`.
+    fn pose_job_bytes(objects: u32, records: u32, outputs: u32) -> Vec<u8> {
+        let mut b = concrete(Site::PoseJob, 0x24);
+        put(&mut b, POSE_OBJECTS_AT, objects);
+        put(&mut b, POSE_RECORDS_AT, records);
+        put(&mut b, POSE_OUTPUTS_AT, outputs);
+        b
     }
 
     /// The [`Site::FxManagerInit`] bytes: returns `mgr`, stores the vtable at `vtable_at`, publishes
@@ -847,6 +1149,11 @@ mod tests {
             draw_class_read: 0x403060,
             draw_program: 0x40305c,
             fx_init: fx_init(0x403100, 0x40312c, 0x403100, 0x403100),
+            attach: thread_attach(0x403200, ATTACH_BODY_AT),
+            attach_body: attach_body(MONITOR_AT),
+            monitor: monitor_attach(0x403200, 0x403204),
+            ray_arm: ray_arm(0x32060, 0x54060, 0x5c8b0, 0x5c8b4),
+            pose: pose_job_bytes(0x403300, 0x403340, 0x403380),
         }
     }
 
@@ -974,6 +1281,10 @@ mod tests {
         text.extend(concrete(Site::FxStep, 0));
         text.resize(0x1C00, 0xcc);
         text.extend(s.fx_init.clone());
+        for (at, bytes) in [(ATTACH_AT, &s.attach), (ATTACH_BODY_AT, &s.attach_body), (MONITOR_AT, &s.monitor), (RAY_ARM_AT, &s.ray_arm), (POSE_AT, &s.pose)] {
+            text.resize(at, 0xcc);
+            text.extend(bytes.iter().copied());
+        }
         // `.frame` holds both parities of the packet array (0x1400000) and of the matrix table (0x1570000), clear
         // of the addresses the other tests use as outside the image.
         synth::pe(0x400000, &[(".text", 0x1000, text), (".data", 0x3000, vec![0; 0x400]), (".frame", 0x1000000, vec![0; 0x300000])])
@@ -1012,6 +1323,12 @@ mod tests {
         assert_eq!(s.va(Site::FxStep), 0x402b40);
         assert_eq!(s.va(Site::FxManagerInit), 0x402c00);
         assert_eq!(s.fx_live_count(), 0x40312c);
+        assert_eq!(s.va(Site::ThreadAttach), 0x402d00);
+        assert_eq!(s.thread_memory(), ThreadMemory { attach: 0x402d00, memory_manager: 0x403208, arena_index: 0x403200, monitor_index: 0x403204 });
+        assert_eq!(s.va(Site::RayJobsArm), 0x402e00);
+        assert_eq!(s.ray_jobs(), RayJobs { count: 0x20008, counter: 0x5c8b0, table: 0x32060, table_end: 0x54060 });
+        assert_eq!(s.va(Site::PoseJob), 0x402e80);
+        assert_eq!(s.pose_job(), PoseJob { objects: 0x403300, records: 0x403340, outputs: 0x403380 });
         assert_eq!(
             s.frame_stores(),
             FrameStores {
@@ -1094,6 +1411,30 @@ mod tests {
         assert!(e.contains("zeroes 0x403128, not the count"), "{e}");
         let e = check(fx_init(0x900000, 0x90002c, 0x900000, 0x900000));
         assert!(e.contains("the count 0x90002c is not in the image"), "{e}");
+    }
+
+    #[test]
+    fn the_routing_sites_must_name_consistent_operands() {
+        let check = |s: Stores| {
+            let file = image_with_stores(0x403004, 0x403008, job_register(0x403010, 0x40304c, 0x403178), job_wait(0x403040), cells_ring(0x403020), &s);
+            resolve(&Image::from_file(&file).unwrap()).unwrap_err().to_string()
+        };
+        let e = check(Stores { attach: thread_attach(0x403200, ATTACH_BODY_AT + 4), ..stores() });
+        assert!(e.contains("calls 0x402d84 at 0x402d3b, which is not the thread-memory attach"), "{e}");
+        let e = check(Stores { attach_body: attach_body(MONITOR_AT + 1), ..stores() });
+        assert!(e.contains("which is not the monitor attach"), "{e}");
+        let e = check(Stores { monitor: monitor_attach(0x403208, 0x403204), ..stores() });
+        assert!(e.contains("reads the arena index at 0x403200, but its monitor attach 0x402da0 reads it at 0x403208"), "{e}");
+        let e = check(Stores { monitor: monitor_attach(0x403200, 0x403200), ..stores() });
+        assert!(e.contains("both at 0x403200"), "{e}");
+        let e = check(Stores { attach: thread_attach(0x900000, ATTACH_BODY_AT), monitor: monitor_attach(0x900000, 0x403204), ..stores() });
+        assert!(e.contains("the arena index 0x900000 is not in the image"), "{e}");
+        let e = check(Stores { ray_arm: ray_arm(0x32060, 0x54060, 0x5c8b0, 0x5c8b8), ..stores() });
+        assert!(e.contains("stores the expected count at +0x5c8b8, not right after the counter at +0x5c8b0"), "{e}");
+        let e = check(Stores { ray_arm: ray_arm(0x54060, 0x32060, 0x5c8b0, 0x5c8b4), ..stores() });
+        assert!(e.contains("does not follow the first"), "{e}");
+        let e = check(Stores { pose: pose_job_bytes(0x403300, 0x900000, 0x403380), ..stores() });
+        assert!(e.contains("the records 0x900000 are not in the image"), "{e}");
     }
 
     #[test]
@@ -1180,7 +1521,10 @@ mod tests {
                 (Site::SqrtF32, 0),
                 (Site::CopyVec3, 0),
                 (Site::FxStep, 0),
-                (Site::FxManagerInit, 0)
+                (Site::FxManagerInit, 0),
+                (Site::ThreadAttach, 0),
+                (Site::RayJobsArm, 0),
+                (Site::PoseJob, 0)
             ])
         );
         assert!(e.to_string().contains("RunFrame=0 match(es)"), "{e}");
@@ -1208,7 +1552,10 @@ mod tests {
                 (Site::SqrtF32, 1),
                 (Site::CopyVec3, 1),
                 (Site::FxStep, 1),
-                (Site::FxManagerInit, 1)
+                (Site::FxManagerInit, 1),
+                (Site::ThreadAttach, 1),
+                (Site::RayJobsArm, 1),
+                (Site::PoseJob, 1)
             ])
         );
     }
