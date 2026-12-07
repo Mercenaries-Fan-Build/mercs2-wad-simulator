@@ -160,14 +160,14 @@ fn negative_controls_are_rejected() {
     }
 }
 
-/// Flag bytes with a block bit outside the IK main body (0x01, 0x02, 0x08, 0x10, 0x40) are hard errors naming the block, not a
-/// bare-path result: those blocks are not ported. The byte 0x24 (the rifle class) takes the IK main body (flag 0x04) and then
-/// its sub-block (flag 0x20), which is not ported: a hard error too. Byte 0x04 alone runs the IK main body (gate A19,
-/// `tests/hand_fixup_ik_gates.rs`). The byte 0x20 has no block of its own and takes the bare path (INFERRED from the jump table).
+/// Flag bytes with a block bit outside the IK path (0x01, 0x02, 0x08, 0x10, 0x40, and 0x44 through its 0x40 bit) are hard errors
+/// naming the block, not a bare-path result: those blocks are not ported. The bytes 0x04 and 0x24 run the IK main body and,
+/// for 0x24, its sub-block (gates A19 and the rifle gate, `tests/hand_fixup_ik_gates.rs`). The byte 0x20 has no block of its
+/// own and takes the bare path (INFERRED from the jump table).
 #[test]
 fn block_bytes_are_hard_errors() {
     let c = &load()[0].1;
-    for byte in [0x01u8, 0x02, 0x08, 0x10, 0x24, 0x40, 0x44] {
+    for byte in [0x01u8, 0x02, 0x08, 0x10, 0x40, 0x44] {
         let mut h = node(c);
         h.b_e0 = byte;
         let err = h.evaluate(&c.parents, &c.in0, &c.in1).expect_err("a block byte is not ported");
