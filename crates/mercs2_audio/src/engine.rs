@@ -43,7 +43,7 @@ use crate::select::{self, PalRng, STATE_INIT};
 use crate::soundbank::{CueBody, GroupForm, Soundbank, SoundbankError};
 use crate::spatial::{ListenerSet, Listener};
 use crate::stream::{StreamError, StreamTable, StreamedPcm, AUDIO_DIR};
-use crate::vo::{VoManager, VoPriority};
+use crate::vo::{VoCue, VoEnd, VoLine, VoManager, VoPriority};
 use crate::voice::{VoiceId, VoicePool, VoiceRequest};
 use crate::wave::{DecodedClip, WaveError, Wavebank};
 
@@ -1504,60 +1504,56 @@ impl AudioEngine {
 
     // ---- VO.* ------------------------------------------------------------------------------------
 
-    /// `VO.Cue(speaker, cue, priority)` (`FUN_005e9de0` → `thunk_FUN_028da000`).
-    /// Arbitrates by priority; on accept, allocates a `vo`-category voice.
-    pub fn vo_cue(
-        &mut self,
-        speaker: u32,
-        cue: u32,
-        priority: VoPriority,
-        subtitles: bool,
-        source: Option<Box<dyn SampleSource>>,
-    ) -> bool {
-        if !self.vo.cue(speaker, cue, priority, subtitles) {
-            return false;
+    /// `VO.Cue(speaker, cue, …)` with the cue's `m2` hash: arbitrate the line in the [`VoManager`]; on
+    /// accept, start the cue through [`cue_sound`](Self::cue_sound), the same path every sound cue takes,
+    /// so the line plays the wave its sound data routes the cue to. A cue the sound data does not hold
+    /// is accepted and ends as [`VoEnd::Cancel`] at the next [`vo_take_ended`](Self::vo_take_ended).
+    /// A pre-empted line's playback is stopped.
+    pub fn vo_cue(&mut self, speaker: u64, cue: u32, priority: VoPriority, subtitles: bool, net: bool) -> VoCue {
+        let accepted = self.vo.cue(speaker, cue, priority, subtitles, net);
+        if matches!(accepted, VoCue::Rejected) {
+            return accepted;
         }
-        // Route the VO line through the voice pool in the `vo` category (high priority).
-        let req = VoiceRequest {
-            cue_guid: cue,
-            priority: 200 + priority as u8,
-            category: category_id("vo") as u8,
-            gain: 1.0,
-            looping: false,
-            positional: false,
-            start_delay: 0.0,
-        };
-        if let Some(id) = self.pool.acquire(&req) {
-            self.vo.set_active_voice(id);
-            if let Some(src) = source {
-                self.mixer.attach(id, src);
+        if let VoCue::Accepted { displaced: Some(old), .. } = &accepted {
+            if let Some(h) = old.playback {
+                self.stop_sound(h);
             }
         }
-        true
-    }
-    /// `VO.CueWithoutSubtitles`.
-    pub fn vo_cue_without_subtitles(
-        &mut self,
-        speaker: u32,
-        cue: u32,
-        priority: VoPriority,
-        source: Option<Box<dyn SampleSource>>,
-    ) -> bool {
-        self.vo_cue(speaker, cue, priority, false, source)
-    }
-    /// `VO.Cancel(cue)` (`FUN_005150d0`).
-    pub fn vo_cancel(&mut self, cue: u32) {
-        if let Some(v) = self.vo.cancel(cue) {
-            self.pool.stop(v, false);
-            self.mixer.detach(v);
+        match self.cue_sound(cue, None) {
+            Ok(handle) => self.vo.set_active_playback(handle),
+            Err(e) => println!("[vo] cue 0x{cue:08X} has no playable sound data ({e:?}); the line ends as cancelled"),
         }
+        accepted
     }
-    /// `VO.CancelAll`.
-    pub fn vo_cancel_all(&mut self) {
-        if let Some(v) = self.vo.cancel_all() {
-            self.pool.stop(v, false);
-            self.mixer.detach(v);
+    /// `VO.Cancel(speaker, cue)`: the active line matching [`VoManager::cancel`] stops its playback.
+    /// Returns the line that was cancelled.
+    pub fn vo_cancel(&mut self, speaker: u64, cue: u32) -> Option<VoLine> {
+        let line = self.vo.cancel(speaker, cue)?;
+        if let Some(h) = line.playback {
+            self.stop_sound(h);
         }
+        Some(line)
+    }
+    /// `VO.CancelAll`: stop the active line's playback. Returns the line that was cancelled.
+    pub fn vo_cancel_all(&mut self) -> Option<VoLine> {
+        let line = self.vo.cancel_all()?;
+        if let Some(h) = line.playback {
+            self.stop_sound(h);
+        }
+        Some(line)
+    }
+    /// The active line's end, once its playback is done (or at once when it has none): removes the
+    /// line and returns its id with how it ended. `None` while the line still plays.
+    pub fn vo_take_ended(&mut self) -> Option<(u32, VoEnd)> {
+        let line = self.vo.active()?;
+        let end = match line.playback {
+            None => VoEnd::Cancel,
+            Some(h) if self.cue_is_playing(h) => return None,
+            Some(_) => VoEnd::Complete,
+        };
+        let id = line.id;
+        self.vo.clear_active();
+        Some((id, end))
     }
     /// `VO.Pause` / `VO.Unpause`.
     pub fn vo_set_paused(&mut self, paused: bool) {
