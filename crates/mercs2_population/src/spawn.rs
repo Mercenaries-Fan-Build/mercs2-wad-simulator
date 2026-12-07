@@ -446,7 +446,7 @@ pub fn turn_about_y(v: [f32; 3], angle: f32) -> [f32; 3] {
 /// `FUN_0050AEC0`: the spawn (module docs). Returns the created key, or 0.
 pub fn spawn(s: &mut AmbientSpawn, args: &SpawnArgs, inp: &SpawnInputs, st: &mut SpawnState, roads: &dyn RoadSource, src: &mut dyn SpawnSource, rng: &mut Lcg) -> Result<u32, String> {
     if s.bytes[3] == 0 && s.lane == 0 {
-        s.side = match s.road_view.word_20()? {
+        s.side = match s.road_view.word_20() {
             0 => s.side,
             2 => -1,
             _ => 1,
