@@ -9,8 +9,9 @@
 //! defined bit) and `tests/soldier_init_gates.rs` (gate A9: `0x689790` → `0x689B90` → the pool → Init run in the notes
 //! emulator on the mid-mission capture's twelve live soldiers and its hero, on a recycled and a fresh node, with the
 //! cache hitting and missing, `gates/a9_soldier_init_emu.py`). The per-frame Update `0x73CC40` is [`crate::soldier_update`].
-//! Not ported yet: the soldier node's Evaluate, and Hand Fixup's Evaluate past its bare path (the flag-byte-clear path of
-//! `0x746110` is [`HandFixup::evaluate`]; its IK blocks are listed there). The Subtract (`0xBD3520`) node is [`crate::graph::Subtract`].
+//! Not ported yet: the soldier node's Evaluate, and Hand Fixup's Evaluate blocks other than the bare path and the IK main body
+//! (`0x746110`, [`HandFixup::evaluate`], flag bytes 0x00 and 0x04; its other blocks and the 0x20 sub-block are listed there).
+//! The Subtract (`0xBD3520`) node is [`crate::graph::Subtract`].
 //!
 //! The graph: 39 samplers feed ten blends; two Subtract nodes take the aim pose relative to its reference; the blend
 //! "MoveAim" (`+0x11B8`) mixes movement, loose movement, aim and the no-aim additive; Hand Fixup, the blend "PostIK", the
@@ -20,7 +21,8 @@
 
 use crate::foot_placement::{EntityTransform, FootPlacement};
 use crate::graph::{AnimAsset, Blend, BonePose, BoneTable, ClipLookup, GlobalSrt, PoseRef, Sampler, TRACK_FADING_IN};
-use crate::pose::HkaPose;
+use crate::ik::{solve_two_joints, TwoJointsSetup};
+use crate::pose::{quat_set_mul, HkaPose};
 use mercs2_core::random::Lcg;
 use std::rc::Rc;
 use mercs2_formats::anim_select::{LookupRow, EQUIPMENT_BARE, NONE_SENTINEL};
@@ -222,28 +224,27 @@ impl HandFixup {
         Ok(())
     }
 
-    /// The flag-byte bits `0x746110` tests (`[this+0xE0]`): `0x40` at `0x7461F9` and `0x747E41`, `0x01` at `0x746520`, `0x02` at
-    /// `0x7469A4`, `0x08` at `0x746D92`, `0x10` at `0x747185`, `0x04` at `0x74757D`. A byte with none of them takes the bare path.
-    const BLOCK_BITS: u8 = 0x40 | 0x01 | 0x02 | 0x08 | 0x10 | 0x04;
+    /// The flag-byte bits that route `0x746110` into a block this port does not run: `0x40` (`0x746206..0x74651F`, and
+    /// `0x747E4E..0x748357` after the IK block), `0x01` (`0x74652D..0x7469A3`), `0x02` (`0x7469B1..0x746D91`), `0x08`
+    /// (`0x746D9F..0x747184`), `0x10` (`0x747192..0x74757C`). Bits `0x04` and `0x20` are the rifle path ([`Self::evaluate`]).
+    const BLOCK_BITS: u8 = 0x40 | 0x01 | 0x02 | 0x08 | 0x10;
+    /// Flag bit `0x04` (`0x74757D`): the IK main body `0x747592..0x747CF5`.
+    const IK_BIT: u8 = 0x04;
+    /// Flag bit `0x20` on the `0x04` path (`0x747CF5`): the sub-block `0x747CFC..0x747E40`, which calls `0x879560` (not ported).
+    const IK_SUB_BIT: u8 = 0x20;
 
-    /// `0x746110 Evaluate` on the bare path: the flag byte has none of [`Self::BLOCK_BITS`], so every test falls through to the
-    /// tail `0x748358..0x7484CD`. The prefix builds pose A (`O = [esp+0x38]`) from port 0's records with the constructor
-    /// `0x8793F0` (`HkaPose::from_local`: local records copied, every flags word `MODEL_DIRTY`); pose B (port 1) is built the
-    /// same way and read only by the IK block, which is not ported. The tail takes each bone's local record when the bone's
-    /// flags bit `0x1` (`LOCAL_DIRTY`) is clear (`0x748394` → `0x74840E`, `0x41F2C0` copy). The exe then writes the output
-    /// to `*[this+0xC]` (`0x748431`) and runs `0x5921C0` on `this+0x190`: counter `+0x19C` + 1, `v_190` = 0, `q_1a0` = identity.
+    /// `0x746110 Evaluate`. The prefix builds pose A (`O = [esp+0x38]`, port 0's records) and pose B (`O = [esp+0x138]`, port 1's)
+    /// with the constructor `0x8793F0` ([`HkaPose::from_local`]: local records copied, every flags word `MODEL_DIRTY`). Flag
+    /// byte `0x04` runs the IK main body ([`Self::ik_main`]): it reads pose B, writes block 0's target and rotates pose A's
+    /// bone `b1`. The tail ([`hand_fixup_out`], `0x748358..0x7484CD`) then builds the output from pose A, and the exe's
+    /// `0x5921C0` on `this+0x190` advances the counter `+0x19C`, zeroes `v_190` and sets `q_1a0` to the identity.
     ///
-    /// The exe reads the parent array only for bones whose `LOCAL_DIRTY` is set; `from_local` checks the parents ahead of the
-    /// tail, each parent before its child (INFERRED: the exe's `0x8783B0` walk assumes it; not checked by a gate).
+    /// Errors (hard, not stand-ins): a byte with a block bit outside the `0x04` path ([`Self::BLOCK_BITS`]); a byte with
+    /// `0x04` and `0x20` (the sub-block `0x747CFC..0x747E40` needs `0x879560`, not ported).
     ///
-    /// Errors (hard, not stand-ins): a byte with a block bit, whose block bodies are not ported (`0x746206..0x74651F` (0x40),
-    /// `0x74652D..0x7469A3` (0x01), `0x7469B1..0x746D91` (0x02), `0x746D9F..0x747184` (0x08), `0x747192..0x74757C` (0x10),
-    /// `0x747595..0x747E40` (0x04, the two-joint solve `0x886240` at `0x747CA4`), `0x747E4E..0x748357` (0x40)); and a bone
-    /// whose `LOCAL_DIRTY` is set, the branch `0x7483A2..0x7483FF` the bare path never reaches.
-    ///
-    /// Gate A17 (`gates/a17_hand_fixup_emu.py`, `tests/hand_fixup_gates.rs`): bit-equal on bytes 0x00 and 0x80 with constructed
-    /// poses of 1, 3, 12 and 60 bones; the counter, `v_190` and `q_1a0` as the exe leaves them.
-    pub fn evaluate(&mut self, parents: &[i16], input0: &[BonePose]) -> Result<PoseRef, String> {
+    /// Gates: A17 (`tests/hand_fixup_gates.rs`, the bare path on constructed poses, bytes 0x00 and 0x80) and the IK main body
+    /// on the mid-mission capture's live hand-fixup nodes (`tests/hand_fixup_ik_gates.rs`).
+    pub fn evaluate(&mut self, parents: &[i16], input0: &[BonePose], input1: &[BonePose]) -> Result<PoseRef, String> {
         if self.b_e0 & Self::BLOCK_BITS != 0 {
             return Err(format!(
                 "0x746110 Hand Fixup Evaluate with flag byte 0x{:02X}: its block (bits 0x{:02X} of [this+0xE0]) is not ported",
@@ -251,19 +252,166 @@ impl HandFixup {
                 self.b_e0 & Self::BLOCK_BITS
             ));
         }
-        let pose = HkaPose::from_local(parents.to_vec(), input0)?;
-        let mut out = Vec::with_capacity(input0.len());
-        for (b, &flags) in pose.flags.iter().enumerate() {
-            if flags & HkaPose::LOCAL_DIRTY != 0 {
-                return Err(format!("0x746110 Hand Fixup bone {b} has LOCAL_DIRTY set: the branch 0x7483A2..0x7483FF is not ported"));
-            }
-            out.push(pose.local[b]);
+        if self.b_e0 & Self::IK_BIT != 0 && self.b_e0 & Self::IK_SUB_BIT != 0 {
+            return Err(format!(
+                "0x746110 Hand Fixup Evaluate with flag byte 0x{:02X}: the sub-block 0x747CFC..0x747E40 (bit 0x20 on the 0x04 path) is not ported; it calls 0x879560, which is not ported",
+                self.b_e0
+            ));
         }
+        let mut a = HkaPose::from_local(parents.to_vec(), input0)?;
+        let mut b = HkaPose::from_local(parents.to_vec(), input1)?;
+        if self.b_e0 & Self::IK_BIT != 0 {
+            self.ik_main(&mut a, &mut b)?;
+        }
+        let out = hand_fixup_out(&mut a)?;
         self.counter_19c = self.counter_19c.wrapping_add(1);
         self.v_190 = [0.0; 3];
         self.q_1a0 = [0.0, 0.0, 0.0, 1.0];
         Ok(Rc::new(out))
     }
+
+    /// The IK main body `0x747592..0x747CF5` (flag bit `0x04`), transliterated operation by operation from the listing
+    /// (`handoff/parity/ws-anim17/ik_body.txt`): single-precision SSE with the asm's operand order and grouping. Pose B's model
+    /// records of `b1 = [this+0x38]` (`rb1`) and `b2 = [this+0x3C]` (`rb2`) give block 0's target `[this+0x90..0x9C]` and the
+    /// quaternion `q2` that pose A's record of `b1` takes after the two-joint solve `0x886240` (`0x747CA4`).
+    ///
+    /// Stack-slot identity (the asm's `esp` moves with every push, so the offsets name values, not raw frame slots):
+    /// `[esp+0xA0..0xAC]` is the first product's operand, `[esp+0xD0..0xDC]` its result (`0x423F80` at `0x747A05`),
+    /// `[esp+0xC0..0xCC]` the four corrected lanes `tx0..tx3`, `[esp+0x90..0x9C]` the target, `[esp+0xA0..0xAC]` again as the
+    /// second product's result (`0x747C4D`), read back as `q2` at `0x747CBB`. The scale products the body stores at
+    /// `[esp+0x70..0x7C]`, `[esp+0xB0..0xBC]` and `[esp+0xE0..0xEC]` are read by no later instruction of the block's `0x04`
+    /// path, so they are not modelled.
+    fn ik_main(&mut self, a: &mut HkaPose, b: &mut HkaPose) -> Result<(), String> {
+        let b1 = self.bones_38[0] as usize;
+        let b2 = self.bones_38[1] as usize;
+        // The FP constants: `0xBEAA2C` = -0.0, `0xBBB99C` = 0.5, `0xB9B690` = 0.0, `0xB92874` = 2.0, `0xB9B664` = 1.0 (read from the exe).
+        const CA: f32 = -0.0;
+        const HALF: f32 = 0.5;
+        const ZERO: f32 = 0.0;
+        const TWO: f32 = 2.0;
+
+        // Pose B's records: `0x8783B0` where the record's MODEL_DIRTY bit is set (`0x7475A0`, `0x7475D2`).
+        let rb1 = b.bone_model(b1)?;
+        let rb2 = b.bone_model(b2)?;
+
+        // Block of `rb2` (`0x747601..0x74768F` and the lane sums to `0x7476B7..0x747773`).
+        let [t0, t1, t2, t3] = rb2.translation;
+        let [qx, qy, qz, w] = rb2.rotation;
+        let hw = w * w - HALF;
+        let (st0, st1, st2, st3) = (t0 * hw, t1 * hw, t2 * hw, t3 * hw);
+        let dot = ((qz * t2) + (qy * t1)) + (qx * t0);
+        let lane0p = (qx * dot) + st0;
+        let lane1p = (qy * dot) + st1;
+        let lane2p = (qz * dot) + st2;
+        let lane3p = (w * dot) + st3;
+        let cx = (qz * t1) - (qy * t2);
+        let cy = (qx * t2) - (t0 * qz);
+        let cz = (t0 * qy) - (qx * t1);
+        let l0 = ((cx * w) + lane0p) * TWO;
+        let l1 = ((w * cy) + lane1p) * TWO;
+        let l2 = ((w * cz) + lane2p) * TWO;
+        let l3 = ((w * ZERO) + lane3p) * TWO;
+        let (tp0, tp1, tp2, tp3) = (CA - l0, CA - l1, CA - l2, CA - l3);
+
+        // Block of `rb1` against the same `hw` (`0x747792..0x747A03`): the first product's operand `qa` and the lanes `tx`.
+        let [u0, u1, u2, u3] = rb1.translation;
+        let qa0 = CA - qx;
+        let qa1 = CA - qy;
+        let qa2 = CA - qz;
+        let (s0, s1, s2, s3) = (u0 * hw, u1 * hw, u2 * hw, u3 * hw);
+        let dd = ((qa2 * u2) + (qa1 * u1)) + (qa0 * u0);
+        let p0 = (qa0 * dd) + s0;
+        let p1 = (qa1 * dd) + s1;
+        let p2 = (qa2 * dd) + s2;
+        let p3 = (w * dd) + s3;
+        let cz1 = (qa1 * u2) - (qa2 * u1);
+        let cy1 = (qa2 * u0) - (qa0 * u2);
+        let cz2 = (qa0 * u1) - (qa1 * u0);
+        let lb0 = (w * cz1) + p0;
+        let lb1 = (w * cy1) + p1;
+        let lb2 = (w * cz2) + p2;
+        let lb3 = (w * ZERO) + p3;
+        let tx0 = (lb0 * TWO) + tp0;
+        let tx1 = (lb1 * TWO) + tp1;
+        let tx2 = (lb2 * TWO) + tp2;
+        let tx3 = (lb3 * TWO) + tp3;
+        // `0x423F80(qa, rb1.q)` at `0x747A05`.
+        let q1 = quat_set_mul([qa0, qa1, qa2, w], rb1.rotation);
+
+        // Pose A's record of `b2` (`0x747A15..0x747A9F`): `0x8783B0` where its MODEL_DIRTY bit is set.
+        let ra2 = a.bone_model(b2)?;
+        let [aqx, aqy, aqz, aw] = ra2.rotation;
+        let [at0, at1, at2, at3] = ra2.translation;
+        let hwa = aw * aw - HALF;
+        let (sa0, sa1, sa2, sa3) = (hwa * tx0, hwa * tx1, hwa * tx2, hwa * tx3);
+        let dota = ((aqy * tx1) + (aqz * tx2)) + (aqx * tx0);
+        let lane3a = (aw * dota) + sa3;
+        let lane2a = (aqz * dota) + sa2;
+        let lane1a = (aqy * dota) + sa1;
+        let lane0a = (aqx * dota) + sa0;
+        let cax = (aqy * tx2) - (aqz * tx1);
+        let cay = (aqz * tx0) - (aqx * tx2);
+        let caz = (aqx * tx1) - (aqy * tx0);
+        let ta0 = (((cax * aw) + lane0a) * TWO) + at0;
+        let ta1 = at1 + (((aw * cay) + lane1a) * TWO);
+        let ta2 = at2 + (((aw * caz) + lane2a) * TWO);
+        let ta3 = at3 + (((aw * ZERO) + lane3a) * TWO);
+        // `0x423F80(A.q_b2, q1)` at `0x747C4D`: the rotation written to pose A's `b1` after the solve.
+        let q2 = quat_set_mul(ra2.rotation, q1);
+
+        // Block 0's target (`0x747C5B..0x747C9C`), the two-joint solve on pose A (`0x747CA4`), then the rotation write
+        // through `0x879E60(b1, propagate)` (`0x747CA9..0x747CF0`).
+        self.blocks[0].v30 = [ta0, ta1, ta2, ta3];
+        let setup = self.blocks[0].two_joints_setup();
+        solve_two_joints(&setup, a)?;
+        a.access_bone_model_space(b1, true)?.rotation = q2;
+        Ok(())
+    }
+}
+
+impl HandFixupBlock {
+    /// Block `+0x60` / `+0xA0` read as the solver's setup record (`0x886240`'s argument, `[this+0x60]`): the bones at `+0..+4`,
+    /// the hinge axis `+0x10`, the cosine clamps `+0x20` / `+0x24`, the gains `+0x28` / `+0x2C` and the target `+0x30`.
+    pub fn two_joints_setup(&self) -> TwoJointsSetup {
+        TwoJointsSetup {
+            first: self.bones[0] as usize,
+            second: self.bones[1] as usize,
+            end: self.bones[2] as usize,
+            hinge_axis: self.v10,
+            cos_lower: self.f20,
+            cos_upper: self.v24[0],
+            first_gain: self.v24[1],
+            second_gain: self.v24[2],
+            end_target: self.v30,
+        }
+    }
+}
+
+/// The Hand Fixup epilogue's bone loop (`0x748390..0x74842B`, the output copy `0x74840E`). A bone whose LOCAL_DIRTY bit is
+/// clear takes its local record. A bone whose bit is set takes its model record as its local record when it is a root
+/// (`0x7483EF`), else `parent⁻¹ * model` (`0x440B50`, the SSE inverse compose), after the parent's model record is brought
+/// up to date by `0x8783B0` when the parent's MODEL_DIRTY bit is set (`0x7483C5`). Every LOCAL_DIRTY bone then loses bit 0
+/// (`0x7483FF`). The output is the local records in bone order.
+fn hand_fixup_out(a: &mut HkaPose) -> Result<Vec<BonePose>, String> {
+    let n = a.flags.len();
+    let mut out = Vec::with_capacity(n);
+    for b in 0..n {
+        if a.flags[b] & HkaPose::LOCAL_DIRTY != 0 {
+            let p = a.parents[b];
+            if p == -1 {
+                a.local[b] = a.model[b];
+            } else {
+                let p = p as usize;
+                if a.flags[p] & HkaPose::MODEL_DIRTY != 0 {
+                    a.calculate_bone_model_space(p)?;
+                }
+                a.local[b] = crate::pose::qs_set_mul_inverse_mul_sse(&a.model[p], &a.model[b]);
+            }
+            a.flags[b] &= !HkaPose::LOCAL_DIRTY;
+        }
+        out.push(a.local[b]);
+    }
+    Ok(out)
 }
 
 /// The bones Hand Fixup's Init looks up into `+0x38`, `+0x3C`, `+0x40`, `+0x44` (`0x74884C`, `0x748874`, `0x74889C`,
