@@ -321,8 +321,8 @@ pub struct HumanAnimationControllerNEW {
     pub built: bool,
     /// The civilian node's reads; `None` for a human without the Civ label.
     pub civ_inputs: Option<CivInputs>,
-    /// The instance records of a civilian's model ([`mercs2_anim::pose::pose_record_update`] runs on them each frame, from
-    /// [`CivInputs::skeleton`]'s init records on the first frame). Empty until the first civilian pose.
+    /// The instance records of a civilian's or a soldier-node human's model ([`mercs2_anim::pose::pose_record_update`] runs on
+    /// them each frame, from the skeleton's init records on the first frame). Empty until the first pose.
     pub civ_records: Vec<mercs2_core::PoseRecord>,
 }
 
@@ -406,7 +406,7 @@ pub struct ControllerUpdate {
 }
 
 /// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
-pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 16] = [
+pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 23] = [
     (0x0068_A057, "the transition record's old action 0x502CD7E4: the event post 0x4F2280 of 0x689FF0 (its consumer is not read)", "unassigned"),
     (0x0068_A1DE, "the transition record's new action's event post 0x4F2280 (0x689FF0's action switch; its consumer is not read)", "unassigned"),
     (0x0068_A11C, "the transition record's actions 0x03CAA640 / 0x3EB62604 / 0x9DFC6A70: the physics actor's vtable +0x8C call with the controller's +0xBC (+0xBC not modelled)", "physics / anim"),
@@ -417,8 +417,15 @@ pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 16] = [
     ),
     (0x0068_A8C0, "the ActionTable update (the action node +0xA0, its top track +0x8C, the action row +0xA4)", "anim"),
     (0x0073_9630, "CivLandMovement Update of a civilian node a stance change let go: not run (only the current civilian node's Update runs, with its CivFrame reads)", "anim"),
-    (0x0073_8980, "STAND-IN: the Result root's Evaluate 0x738980 (-> 0x736880, not ported): a civilian's pose is its node's own Evaluate; a civilian in a pose-snapshot fade keeps its palette", "anim"),
+    (0x0073_8980, "STAND-IN: the Result root's Evaluate 0x738980 (-> 0x736880, not ported): a civilian's or a soldier-node human's pose is its node's own Evaluate; a human in a pose-snapshot fade keeps its palette", "anim"),
     (0x0073_5DC0, "the pose snapshot's capture of the controller's pose (Evaluate is not wired)", "anim"),
+    (0x0073_7423, "the blend's additive second pass 0x737423..0x73817F (a weighted mode 1 or 2 track: the soldier graph's Subtract tracks): not ported; the palette keeps its previous value", "anim"),
+    (0x0074_6206, "Hand Fixup flag byte 0x40 block 0x746206..0x74651F (0x879560 and the 0x40 tail): not ported; the palette keeps its previous value", "anim"),
+    (0x0074_652D, "Hand Fixup flag byte 0x01 block 0x74652D..0x7469A3 (two-joint solve 0x886240): not ported; the palette keeps its previous value", "anim"),
+    (0x0074_69B1, "Hand Fixup flag byte 0x02 block 0x7469B1..0x746D91: not ported; the palette keeps its previous value", "anim"),
+    (0x0074_6D9F, "Hand Fixup flag byte 0x08 block 0x746D9F..0x747184 (touches +0x1B0): not ported; the palette keeps its previous value", "anim"),
+    (0x0074_7192, "Hand Fixup flag byte 0x10 block 0x747192..0x74757C (touches +0x1B1): not ported; the palette keeps its previous value", "anim"),
+    (0x0074_45B5, "Foot Placement's enabled path, the leg solver 0x9EFD00 (0x7445B5): not ported; the palette keeps its previous value", "anim"),
     (0x0042_3D10, "the human state machine's event post: the soldier node's posts (0xAADA50DB) reach no state machine", "anim (HSM part)"),
     (0x0074_3E60, "the fidget sampler's new clip draw (0x7440C0 -> 0x743E60, 0x745860, SetRate): the sampler keeps its clip", "anim"),
     (0x0067_BE70, "the clip-event queue's consumer: the soldier samplers' clip events are queued and dropped", "unassigned"),
@@ -1360,6 +1367,11 @@ pub trait ControllerWorld {
     /// What the on-foot move `0x428C70` last wrote of `guid`'s physics actor when `guid` is the human the port's on-foot
     /// locomotion drives (the player, mercs2_player's `PlayerController`); `None` for every other human.
     fn player_motion(&self, guid: u32) -> Option<PlayerMotion>;
+    /// The skeleton of `guid`'s model ([`CivSkeleton`]): the soldier node's pose is evaluated and skinned on it.
+    fn skeleton(&mut self, guid: u32) -> Result<std::sync::Arc<CivSkeleton>, String>;
+    /// The decoded animation of clip `clip`, which the soldier node's samplers bind at Init (`None` for a clip the archive
+    /// does not hold).
+    fn clip_anim(&self, clip: u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>>;
 }
 
 /// The player's physics-actor fields the move `0x428C70` writes and the soldier node reads (`0x73CC40`), as the port's
@@ -1460,7 +1472,19 @@ pub fn update_human_controllers(
             c.update(dt, &frame, &mut rt, &mut reads, &mut node_update).map_err(|e| format!("0x689980 (human 0x{guid:08X}): {e}"))?
         };
         let ControllerUpdate { dispatched, released, mut unported, civ_update } = update;
-        let mut civ_unported = Vec::new();
+        let mut stance_unported = Vec::new();
+        if matches!(c.node, Some(StanceNode::Soldier(_))) {
+            let sk = world.skeleton(guid).map_err(|e| format!("0x6899D6 (human 0x{guid:08X}): {e}"))?;
+            let mut soldier_unported = Vec::new();
+            let palette = soldier_step(&mut c, &sk, &|clip| world.clip_anim(clip), &mut soldier_unported)
+                .map_err(|e| format!("0x68A4B0 (human 0x{guid:08X}): {e}"))?;
+            if let Some(mats) = palette {
+                ecs.get::<&mut mercs2_core::SkinPalette>(entity)
+                    .map_err(|e| format!("0x68A4B0: soldier 0x{guid:08X} has no SkinPalette ({e})"))?
+                    .mats = mats;
+            }
+            stance_unported.extend(soldier_unported);
+        }
         if civ_update {
             let physics = ecs
                 .get::<&crate::physics::hkp::character::HumanPhysicsActor>(entity)
@@ -1468,7 +1492,7 @@ pub fn update_human_controllers(
             let orientation = orientation.ok_or_else(|| format!("0x739630: civilian 0x{guid:08X}: 0x665AF0 answers no transform"))?;
             let (v, s, h) = (physics.linear_velocity(), physics.surface_velocity(), physics.heading());
             let actor = CivActorReads { velocity: [v.x, v.y, v.z], surface: [s.x, s.y, s.z], heading: [h.x, h.y, h.z] };
-            let palette = civ_step(&mut c, dt, [rt.facing.x, rt.facing.z], &actor, orientation, &mut civ_unported)
+            let palette = civ_step(&mut c, dt, [rt.facing.x, rt.facing.z], &actor, orientation, &mut stance_unported)
                 .map_err(|e| format!("0x739630 (human 0x{guid:08X}): {e}"))?;
             if let Some(mats) = palette {
                 ecs.get::<&mut mercs2_core::SkinPalette>(entity)
@@ -1476,7 +1500,7 @@ pub fn update_human_controllers(
                     .mats = mats;
             }
         }
-        for a in delivered.remove(&guid).unwrap_or_default().into_iter().chain(node_unported).chain(civ_unported) {
+        for a in delivered.remove(&guid).unwrap_or_default().into_iter().chain(node_unported).chain(stance_unported) {
             if !unported.contains(&a) {
                 unported.push(a);
             }
@@ -1552,6 +1576,53 @@ pub fn civ_step(
         Ok(anim.sample_local(t).iter().map(bone_pose_of_qs).collect())
     })?;
 
+    Ok(Some(civ_palette_of(sk, civ_records, pose.as_slice())?))
+}
+
+/// The soldier node's share of one controller Update: the pose its Result `0x73A0E0` gives ([`LandMovement::evaluate`], the
+/// samplers' clips read through `clips`), then the same slot-5 sequence and palette as a civilian ([`civ_palette_of`]) on the
+/// controller's instance records. The node's Update already ran in the controller's Update.
+///
+/// STAND-IN: the controller's Result root `0x738980` (→ `0x736880`, not ported) is replaced by its node's own Evaluate, under
+/// the same guard as [`civ_step`]: the top track alone at weight 1 with no pose snapshot. Otherwise `0x738980` is listed and
+/// the records and the palette keep their previous values (`None`).
+///
+/// A block of the exe's graph the port does not run is listed in `unported` (its entry address) and answers `None`, so the
+/// palette keeps its previous value (the user's rule: log and continue). Any other failure is an error.
+pub fn soldier_step(
+    c: &mut HumanAnimationControllerNEW,
+    sk: &CivSkeleton,
+    clips: &dyn Fn(u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>>,
+    unported: &mut Vec<u32>,
+) -> Result<Option<Vec<[[f32; 4]; 4]>>, String> {
+    let guid = c.guid;
+    let HumanAnimationControllerNEW { node, civ_records, snapshot, top, track, node_source, .. } = c;
+    let Some(StanceNode::Soldier(p)) = node.as_mut() else {
+        return Err(format!("soldier 0x{guid:08X}: its stance node is not a soldier node"));
+    };
+    let track = track.ok_or_else(|| format!("soldier 0x{guid:08X}: its stance node holds no top track"))?;
+    let slot = &top.slots()[track];
+    let alone = top.active() == [track] && slot.weight * slot.eased == 1.0 && slot.source == Some(*node_source);
+    if snapshot.is_some() || !alone {
+        unported.push(0x0073_8980);
+        return Ok(None);
+    }
+
+    let clip_hashes: Vec<Option<u32>> = p.node.samplers.iter().map(|s| s.clip.as_ref().map(|k| k.hash)).collect();
+    let reference = mercs2_anim::graph::SamplerReference { bone_hashes: &sk.bone_hashes, pose: &sk.reference };
+    let evaluated = p.node.evaluate(&reference, &sk.parents, |i, t| {
+        let hash = clip_hashes.get(i).copied().flatten().ok_or_else(|| format!("soldier 0x{guid:08X}: sampler {i} has no clip to sample"))?;
+        let anim = clips(hash).ok_or_else(|| format!("soldier 0x{guid:08X}: clip 0x{hash:08X} has no decoded animation"))?;
+        Ok(anim.sample_local(t).iter().map(bone_pose_of_qs).collect())
+    });
+    let pose = match evaluated {
+        Ok(out) => out.pose,
+        Err(mercs2_anim::soldier::SoldierEvalError::Unported(addr)) => {
+            unported.push(addr);
+            return Ok(None);
+        }
+        Err(mercs2_anim::soldier::SoldierEvalError::Fatal(e)) => return Err(format!("soldier 0x{guid:08X}: {e}")),
+    };
     Ok(Some(civ_palette_of(sk, civ_records, pose.as_slice())?))
 }
 
