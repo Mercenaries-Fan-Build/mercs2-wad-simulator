@@ -432,6 +432,76 @@ impl Blend {
     }
 }
 
+/// The Subtract node (vtable `0xBD3520`, slot 2 Evaluate `0x7459F0`, 1615 bytes): the delta of its two inputs. Port 0 (`+0x28`)
+/// is the minuend, port 1 (`+0x30`) the subtrahend; the rotation is `in0 * conj(in1)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Subtract;
+
+impl Subtract {
+    /// `0x7459F0` on two poses of the same bone count: each bone through [`subtract_bone`]. The exe takes the count from the
+    /// evaluation context's skeleton (`[[ctx+4]+0x10]`), so two poses of different counts are an error. The exe writes the
+    /// result over port 0's buffer and releases port 1's to the pool; the port returns a new pose, and the pool's buffers are
+    /// not modelled.
+    pub fn evaluate(&self, input0: &[BonePose], input1: &[BonePose]) -> Result<PoseRef, String> {
+        if input0.len() != input1.len() {
+            return Err(format!("subtract of a {}-bone pose and a {}-bone pose", input0.len(), input1.len()));
+        }
+        Ok(Rc::new(input0.iter().zip(input1).map(|(a, b)| subtract_bone(a, b)).collect()))
+    }
+}
+
+/// One bone of `0x7459F0`'s loop (`0x745A68..0x746009`), in the exe's operation order (`a` is port 0's bone, `b` port 1's).
+/// The constants are `DAT_00B92874` = 2.0, `DAT_00BBB99C` = 0.5, `DAT_00B9B664` = 1.0, `DAT_00BEAA2C` = -0.0 (the negations are
+/// `-0.0 - x`, not `0 - x`) and `DAT_00B9B690` = 0.0. With `k = w*w - 0.5` (of the minuend's `w` for the translation):
+/// `kb = bw*bw - 0.5` is the subtrahend's (`fVar24`), `ka = aw*aw - 0.5` the minuend's (`fVar30`, after the exe reuses the
+/// register). The scale of the minuend is multiplied by `1 / s` of the subtrahend, per lane (`0x745C48..0x745C6C`), and its
+/// lane 3 by `0.0`. The rotation is `a * conj(b)`, unnormalised.
+fn subtract_bone(a: &BonePose, b: &BonePose) -> BonePose {
+    const TWO: f32 = 2.0;
+    const HALF: f32 = 0.5;
+    const ONE: f32 = 1.0;
+    const NEG_ZERO: f32 = -0.0;
+    const ZERO: f32 = 0.0;
+    let [b0, b1, b2, b3] = b.translation;
+    let [bx, by, bz, bw] = b.rotation;
+    let [bs0, bs1, bs2, _] = b.scale;
+    let [a0, a1, a2, a3] = a.translation;
+    let [ax, ay, az, aw] = a.rotation;
+    let [as0, as1, as2, as3] = a.scale;
+
+    // Operand grouping as the exe's SSE sequence adds the terms (`a + (b + c)` where the decompiler prints `a + b + c`).
+    let kb = bw * bw - HALF;
+    let fb27 = (b2 * bz + b0 * bx) + b1 * by;
+    let f35 = NEG_ZERO - ((bx * b2 - b0 * bz) * bw + (by * fb27 + b1 * kb)) * TWO;
+    let f33 = NEG_ZERO - ((b1 * bz - b2 * by) * bw + (bx * fb27 + b0 * kb)) * TWO;
+    let f25 = NEG_ZERO - ((b0 * by - bx * b1) * bw + (bz * fb27 + b2 * kb)) * TWO;
+    let f34 = NEG_ZERO - (bw * ZERO + (bw * fb27 + b3 * kb)) * TWO;
+    let f21 = NEG_ZERO - bx;
+    let f26 = NEG_ZERO - by;
+    let f31 = NEG_ZERO - bz;
+    let f28 = ONE / bs0;
+    let f29 = ONE / bs1;
+    let f22 = ONE / bs2;
+
+    let ka = aw * aw - HALF;
+    let fv32 = (az * f25 + ax * f33) + f35 * ay;
+    let t0 = a0 + ((ay * f25 - az * f35) * aw + (ax * fv32 + ka * f33)) * TWO;
+    let t1 = a1 + ((az * f33 - ax * f25) * aw + (ay * fv32 + f35 * ka)) * TWO;
+    let t2 = ((ax * f35 - ay * f33) * aw + (az * fv32 + f25 * ka)) * TWO + a2;
+    let t3 = a3 + (aw * ZERO + (aw * fv32 + f34 * ka)) * TWO;
+
+    let r0 = ax * bw + (f21 * aw + (f31 * ay - az * f26));
+    let r1 = bw * ay + (f26 * aw + (az * f21 - ax * f31));
+    let r2 = az * bw + (f31 * aw + (ax * f26 - f21 * ay));
+    let r3 = aw * bw - ((ax * f21 + az * f31) + f26 * ay);
+
+    BonePose {
+        translation: [t0, t1, t2, t3],
+        rotation: [r0, r1, r2, r3],
+        scale: [as0 * f28, f29 * as1, as2 * f22, as3 * ZERO],
+    }
+}
+
 /// The skeleton's bone-hash table the node inits read (`+0x14` slot count, `+0x20` slot hashes, `+0x1C` the value of
 /// each slot, `+0x24` the value of a hash that is not in the table), probed with `FUN_008242B0`
 /// ([`mercs2_formats::shader_registry::pool_find`]).
