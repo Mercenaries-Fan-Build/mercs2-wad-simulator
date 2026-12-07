@@ -452,9 +452,8 @@ impl Subtract {
 
 /// One bone of `0x7459F0`'s loop (`0x745A68..0x746009`), in the exe's operation order (`a` is port 0's bone, `b` port 1's).
 /// The constants are `DAT_00B92874` = 2.0, `DAT_00BBB99C` = 0.5, `DAT_00B9B664` = 1.0, `DAT_00BEAA2C` = -0.0 (the negations are
-/// `-0.0 - x`, not `0 - x`) and `DAT_00B9B690` = 0.0. With `k = w*w - 0.5` (of the minuend's `w` for the translation):
-/// `kb = bw*bw - 0.5` is the subtrahend's (`fVar24`), `ka = aw*aw - 0.5` the minuend's (`fVar30`, after the exe reuses the
-/// register). The scale of the minuend is multiplied by `1 / s` of the subtrahend, per lane (`0x745C48..0x745C6C`), and its
+/// `-0.0 - x`, not `0 - x`) and `DAT_00B9B690` = 0.0. `kb = bw*bw - 0.5` is built from the subtrahend's rotation, `ka = aw*aw - 0.5`
+/// from the minuend's. The scale of the minuend is multiplied by `1 / s` of the subtrahend per lane (`0x745C48..0x745C6C`), and its
 /// lane 3 by `0.0`. The rotation is `a * conj(b)`, unnormalised.
 fn subtract_bone(a: &BonePose, b: &BonePose) -> BonePose {
     const TWO: f32 = 2.0;
