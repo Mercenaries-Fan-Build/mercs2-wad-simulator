@@ -1061,8 +1061,9 @@ pub fn model_skeleton_reference(container: &[u8]) -> Result<(Vec<i16>, Vec<mercs
 /// words the constructor leaves unwritten (retail-defect catalog #79). The init's float slots (resource `+0x74` /
 /// `+0x78` into `[inst + 8]`, `0x6902A1`..`0x690311`) are not ported: nothing in the port reads them.
 ///
-/// The per-frame pose job `FUN_00695D10` is the NPC animation stream's: a civilian's records are updated each frame by
-/// `update_human_controllers` (its `civ_step`, from its init records); the other models' records keep the init pose.
+/// The per-frame pose job `FUN_00695D10` writes a human's records (`P = [edi+0x78]`, the instance's records) each frame: a
+/// civilian's or a soldier node's are written by `update_human_controllers` (`civ_step` / `soldier_step` on this instance).
+/// The other models' records keep the init pose.
 pub fn model_instance_init(parents: Vec<i16>, reference: &[mercs2_anim::graph::BonePose]) -> Result<Vec<mercs2_core::PoseRecord>, String> {
     let mut pose = mercs2_anim::HkaPose::from_local(parents, reference)?;
     Ok(pose
@@ -6105,7 +6106,7 @@ impl StreamingWorld {
                 let pose = model_instance_init(parents, &reference).map_err(|e| format!("0x00690190 (model 0x{model:08X}): {e}"))?;
                 if self.machine_stand_ins.insert((model, "FUN_00695D10")) {
                     println!(
-                        "[stand-in] model 0x{model:08X} (first 0x{key:08X}): the instance's pose records hold the init 0x00690190's pose (the per-frame pose job FUN_00695D10 is not ported)"
+                        "[stand-in] model 0x{model:08X} (first 0x{key:08X}): the instance's pose records hold the init 0x00690190's pose; only a human's records are written each frame (by its controller, the pose job FUN_00695D10's slot-5 sequence), so a non-human model keeps this pose"
                     );
                 }
                 let i = guids.new_model_instance(mercs2_core::ModelInstance { model, pose, root_node: 0 });
@@ -7009,9 +7010,9 @@ impl StreamingWorld {
     /// instance's resource giving the skeleton table and the node array. A key without a record, or a record without
     /// an instance, passes `p`, `p0` and the resource as 0: the answer is 0 (`0x2467501`: no resource).
     ///
-    /// STAND-IN (inventory row 26): the instance's pose records hold the init `0x690190`'s pose, so a hardpoint's
-    /// matrix is the one at rest where retail's follows the pose job `FUN_00695D10`; whether a hardpoint is found
-    /// does not depend on the records.
+    /// The records are the instance's own: a human's are written each frame by its controller ([`crate::spawn::instance_pose_records`]),
+    /// as the pose job `FUN_00695D10` writes `P = [edi+0x78]`; a non-human model's keep the init `0x690190`'s pose (STAND-IN,
+    /// logged once per model at [`Self::model_name_complete`]). Whether a hardpoint is found does not depend on the records.
     pub fn instance_hardpoint(&mut self, lookup: HardpointLookup, key: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
         let instance = {
             let guids = self.guids.borrow();
