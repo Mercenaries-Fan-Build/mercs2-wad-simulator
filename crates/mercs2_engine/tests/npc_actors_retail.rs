@@ -1640,6 +1640,9 @@ impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
     fn skeleton(&mut self, guid: u32) -> Result<std::sync::Arc<mercs2_engine::spawn::CivSkeleton>, String> {
         self.sw.soldier_skeleton(guid)
     }
+    fn pose_records(&self, guid: u32) -> Result<std::cell::RefMut<'_, Vec<mercs2_core::PoseRecord>>, String> {
+        mercs2_engine::spawn::instance_pose_records(self.guids, guid)
+    }
     fn clip_anim(&self, clip: u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>> {
         self.sw.soldier_clip_anim(clip)
     }
