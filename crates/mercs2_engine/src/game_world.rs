@@ -1014,12 +1014,19 @@ pub type SkeletonReference = (Vec<i16>, Vec<mercs2_anim::graph::BonePose>);
 pub fn soldier_clip(
     w: &mut wad::Wad,
     assets: &mut std::collections::HashMap<u32, Option<mercs2_anim::graph::AnimAsset>>,
+    anims: &mut std::collections::HashMap<u32, std::sync::Arc<mercs2_formats::anim::AnimClip>>,
     clip: u32,
 ) -> Result<Option<mercs2_anim::graph::AnimAsset>, String> {
     if let Some(a) = assets.get(&clip) {
         return Ok(a.clone());
     }
-    let a = if clip_index(w).clips.iter().any(|c| c.name_hash == clip) { Some(load_clip_asset(w, clip)?) } else { None };
+    let a = if clip_index(w).clips.iter().any(|c| c.name_hash == clip) {
+        let (asset, anim) = load_clip(w, clip)?;
+        anims.insert(clip, anim);
+        Some(asset)
+    } else {
+        None
+    };
     assets.insert(clip, a.clone());
     Ok(a)
 }
@@ -2815,6 +2822,9 @@ pub struct StreamingWorld {
     /// The clip assets the soldier nodes' Inits found (the resource find `0x874150`): `None` for a clip in no animgroup of
     /// the archive ([`soldier_clip`]).
     clip_assets: std::collections::HashMap<u32, Option<mercs2_anim::graph::AnimAsset>>,
+    /// The decoded animation of each clip in [`Self::clip_assets`] that loaded, which the soldier nodes' `sampleTracks` reads
+    /// ([`soldier_clip`]).
+    clip_anims: std::collections::HashMap<u32, std::sync::Arc<mercs2_formats::anim::AnimClip>>,
     /// Each model's resource `+0x18` dword (its `INFO` `+0x1C`, [`mercs2_formats::model_cubeize::ModelHeader::flags`]),
     /// read once per model hash for the render nodes the ModelName complete makes.
     resource_flags: std::collections::HashMap<u32, u32>,
@@ -3080,6 +3090,7 @@ impl StreamingWorld {
             civ_skeletons: std::collections::HashMap::new(),
             soldier_nodes: None,
             clip_assets: std::collections::HashMap::new(),
+            clip_anims: std::collections::HashMap::new(),
             resource_flags: std::collections::HashMap::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
@@ -6923,10 +6934,10 @@ impl StreamingWorld {
             self.soldier_nodes = Some(crate::spawn::SoldierNodes::new()?);
         }
         let nodes = self.soldier_nodes.as_mut().expect("built above");
-        let (wad, assets) = (&mut self.wad, &mut self.clip_assets);
+        let (wad, assets, anims) = (&mut self.wad, &mut self.clip_assets, &mut self.clip_anims);
         let mut failed = None;
         let find = |clip| {
-            soldier_clip(wad, assets, clip).unwrap_or_else(|e| {
+            soldier_clip(wad, assets, anims, clip).unwrap_or_else(|e| {
                 failed.get_or_insert(e);
                 None
             })
@@ -6936,6 +6947,18 @@ impl StreamingWorld {
             Some(e) => Err(format!("0x73B550 (human 0x{guid:08X}): {e}")),
             None => Ok(node),
         }
+    }
+
+    /// The skeleton of `guid`'s model ([`Self::civ_skeleton`]), the soldier node's pose is evaluated and skinned on.
+    pub fn soldier_skeleton(&mut self, guid: u32) -> Result<std::sync::Arc<crate::spawn::CivSkeleton>, String> {
+        let model = self.catalog.get(guid).and_then(|o| o.model).ok_or_else(|| format!("human 0x{guid:08X}: no ModelName"))?;
+        self.civ_skeleton(model)
+    }
+
+    /// The decoded animation of clip `clip` as a soldier node's Init bound it ([`soldier_clip`]); `None` for a clip the
+    /// archive does not hold, or one no soldier Init has loaded.
+    pub fn soldier_clip_anim(&self, clip: u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>> {
+        self.clip_anims.get(&clip).cloned()
     }
 
     /// The soldier pool's release `0x68C070` of `node` ([`mercs2_anim::soldier::SoldierPool::release`]); a world that has
@@ -7278,8 +7301,9 @@ impl StreamingWorld {
             .query::<(&mut AnimState, &mut SkinPalette, &ModelRef, Option<&crate::spawn::HumanAnimationControllerNEW>)>()
             .iter()
         {
-            // A civilian's palette is written by its controller's pose (`update_human_controllers`, `civ_step`): one writer.
-            if controller.is_some_and(|c| c.civ) {
+            // A civilian's or a soldier-node human's palette is written by its controller's pose (`update_human_controllers`,
+            // `civ_step`, `soldier_step`): one writer. A human whose controller holds no stance node keeps the stand-in.
+            if controller.is_some_and(|c| c.civ || matches!(c.node, Some(crate::spawn::StanceNode::Soldier(_)))) {
                 continue;
             }
             if !state.playing {
