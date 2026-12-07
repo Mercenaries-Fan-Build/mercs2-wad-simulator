@@ -1,61 +1,96 @@
 //! Voice-over (VO) — priority-arbitrated dialogue.
 //!
-//! **Oracle (audio_code_map.md §5, luacd 08_audio_presentation §2/§3):**
-//! * VO table @`0x00B988B0` (11 cfuncs); update `VO/dialog` **`FUN_00515300`**; VO manager singleton
-//!   `DAT_01175dbc`.
-//! * `VO.Cue` shim `FUN_005e9de0` → **`thunk_FUN_028da000(speaker, cue, priority, …)`** —
-//!   SecuROM-morphed, `// CONFIRM-LIVE:`.
-//! * `VO.Cancel` shim `FUN_005ea0a0` → `FUN_005150d0`: scans the VO queue `DAT_01175dbc`, fires the
-//!   cancel callback, net-replicates.
-//! * `VO.PRIORITY_*` constants come from a postamble Lua chunk @`0xBBA910` (not C functions); the
-//!   values used by `MrxVoSequence` (luacd §3) are reproduced in [`VoPriority`].
-//!
-//! Arbitration (from `MrxVoSequence.Start`): a **higher** priority pre-empts the current line; an
-//! **equal or lower** priority is rejected. A cued line routes to a mixer voice in the `vo` category.
+//! **Oracle (PC `mercs2_unpacked.exe`, drm-free export `pc-v10-drmfree`):**
+//! * `VO.Cue` shim `0x005E9DE0` and `VO.CueWithoutSubtitles` shim `0x005E9F40` read the same arguments
+//!   (speaker, cue name, optional callback + args table, priority, net flag) and differ only in the
+//!   subtitle flag they pass on (`1` for `Cue`, `0` for `CueWithoutSubtitles`). The cue name goes
+//!   through `Hash_String` (`FUN_00824270` via `FUN_0059FB00`): the pandemic `m2` hash.
+//! * The shim returns `FUN_004B86E0(accepted)`: a Lua boolean (tag 1, `param != 0`).
+//! * `VO.PRIORITY_*` are the postamble chunk's values at file offset `0x7BA910`:
+//!   `CINEMATIC = 0`, `SCRIPTED_BRIEFING = 1`, `SCRIPTED_CONTRACT = 2`, `SCRIPTED_BOUNTIES = 3`,
+//!   `SCRIPTED_FREEPLAY = 4`, `CHATTER = 5` (PROVEN from the bytes).
+//! * The cue-start path (`0x005E9DE0` → `thunk_FUN_028da000` → `0x00515000` → `[0x02455930]` →
+//!   `0x024BC490` / `0x01AAFF10`) runs through SecuROM indirections; the arbitration rule inside it is
+//!   not read. The rule modelled here is the one `MrxVoSequence` applies before it calls `VO.Cue`:
+//!   a line with priority `<=` the playing line's pre-empts it (INFERRED at the engine level).
+//! * The VO dispatcher `FUN_00515300` reports each line's end to Lua as the state `"complete"` or
+//!   `"cancel"` (strings `0x00BB3774` / `0x00BB376C`; PROVEN).
+//! * `VO.Cancel` (`FUN_005150D0`) fires the cancel callback of the line it removes.
 
-/// VO priority levels (`VO.PRIORITY_*`, postamble @`0xBBA910`). Higher pre-empts lower.
-///
-/// Ordering matches `MrxVoSequence` usage (cinematic is highest; freeplay lowest). The numeric values
-/// are the arbitration order — a cue only plays if its priority is **strictly greater** than the
-/// line currently playing.
+use crate::engine::CueHandle;
+
+/// A VO priority: the value of a `VO.PRIORITY_*` constant. A **lower** number is a higher priority
+/// (`CINEMATIC` = 0 pre-empts everything); see the module docs for the arbitration rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(u8)]
-pub enum VoPriority {
-    /// `VO.PRIORITY_SCRIPTED_FREEPLAY`.
-    Freeplay = 1,
-    /// `VO.PRIORITY_SCRIPTED_BOUNTIES`.
-    Bounties = 2,
-    /// `VO.PRIORITY_SCRIPTED_CONTRACT` (the `MrxVoSequence` default).
-    Contract = 3,
+pub struct VoPriority(pub i64);
+
+impl VoPriority {
+    /// `VO.PRIORITY_CINEMATIC`.
+    pub const CINEMATIC: VoPriority = VoPriority(0);
     /// `VO.PRIORITY_SCRIPTED_BRIEFING`.
-    Briefing = 4,
-    /// `VO.PRIORITY_CINEMATIC` — highest, pre-empts everything.
-    Cinematic = 5,
+    pub const SCRIPTED_BRIEFING: VoPriority = VoPriority(1);
+    /// `VO.PRIORITY_SCRIPTED_CONTRACT` (the `MrxVoSequence` default).
+    pub const SCRIPTED_CONTRACT: VoPriority = VoPriority(2);
+    /// `VO.PRIORITY_SCRIPTED_BOUNTIES`.
+    pub const SCRIPTED_BOUNTIES: VoPriority = VoPriority(3);
+    /// `VO.PRIORITY_SCRIPTED_FREEPLAY`. The `VO.Cue` shim uses it when the priority argument is not a
+    /// number (`0x005E9DE0`: `auStack_20[0] = 4` when `FUN_0059F820` reads nothing).
+    pub const SCRIPTED_FREEPLAY: VoPriority = VoPriority(4);
+    /// `VO.PRIORITY_CHATTER`.
+    pub const CHATTER: VoPriority = VoPriority(5);
+}
+
+/// How a VO line ended, as the dispatcher reports it to its callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoEnd {
+    /// The line played to its end (`"complete"`).
+    Complete,
+    /// The line was cancelled, pre-empted, or has no sound data (`"cancel"`).
+    Cancel,
 }
 
 /// A VO line currently owned by the manager.
 #[derive(Clone, Debug)]
 pub struct VoLine {
-    /// Speaker id (character/actor).
-    pub speaker: u32,
-    /// Cue GUID being spoken.
+    /// The line's id, which the script host keys its callback by.
+    pub id: u32,
+    /// The speaker's guid (`VO.Cue`'s first argument).
+    pub speaker: u64,
+    /// The cue's `m2` hash (`pandemic_hash_m2` of the cue name).
     pub cue: u32,
     /// Its arbitration priority.
     pub priority: VoPriority,
-    /// The mixer voice carrying the samples (if started), for cancel/stop.
-    pub voice: Option<crate::voice::VoiceId>,
-    /// Whether subtitles are shown (`VO.Cue` vs `VO.CueWithoutSubtitles`).
+    /// Whether subtitles are requested (`VO.Cue` = true, `VO.CueWithoutSubtitles` = false). Recorded
+    /// only: subtitles are not wired in this port yet.
     pub subtitles: bool,
+    /// The net-replication flag (`VO.Cue`'s last argument; default true). Recorded only: no network
+    /// replication of VO lines is wired yet.
+    pub net: bool,
     /// Paused (`VO.Pause`).
     pub paused: bool,
+    /// The cue playback carrying the line's samples. `None` when the sound data has no such cue, so the
+    /// line ends as [`VoEnd::Cancel`] at the next poll.
+    pub playback: Option<CueHandle>,
 }
 
-/// The VO manager (`DAT_01175dbc`): one arbitrated active line (plus a small history for CancelAll).
+/// The result of a `VO.Cue` that the manager looked at.
+#[derive(Clone, Debug)]
+pub enum VoCue {
+    /// The line is refused: the playing line has a higher priority (`VO.Cue` returns `false`).
+    Rejected,
+    /// The line is accepted as the active line. `displaced` is the line it pre-empted, which ends as
+    /// [`VoEnd::Cancel`].
+    Accepted { id: u32, displaced: Option<VoLine> },
+}
+
+/// The VO manager (`DAT_01175dbc`): one arbitrated active line.
 #[derive(Clone, Debug, Default)]
 pub struct VoManager {
     active: Option<VoLine>,
     /// `VO.SetCinematicMode` — ducks non-cinematic categories while a cinematic plays.
     cinematic_mode: bool,
+    /// The id the next accepted line gets.
+    next_id: u32,
 }
 
 impl VoManager {
@@ -64,48 +99,39 @@ impl VoManager {
         VoManager::default()
     }
 
-    /// `VO.Cue(speaker, cue, priority)` (`FUN_005e9de0` → `thunk_FUN_028da000`).
-    ///
-    /// // CONFIRM-LIVE: the exe's cue dispatch is SecuROM-morphed (`thunk_FUN_028da000`); this models
-    /// the observable arbitration (`MrxVoSequence.Start`): accept iff `priority` **strictly exceeds**
-    /// the currently-playing line's, pre-empting it. Returns `true` if the line was accepted.
-    pub fn cue(&mut self, speaker: u32, cue: u32, priority: VoPriority, subtitles: bool) -> bool {
+    /// `VO.Cue(speaker, cue, …)`: arbitrate the line. A line whose priority is **lower or equal** to
+    /// the playing line's (a paused line never blocks) pre-empts it; a line with a higher number is
+    /// [`VoCue::Rejected`]. The caller attaches the playback with [`set_active_playback`](Self::set_active_playback).
+    pub fn cue(&mut self, speaker: u64, cue: u32, priority: VoPriority, subtitles: bool, net: bool) -> VoCue {
         if let Some(cur) = &self.active {
-            if !cur.paused && priority <= cur.priority {
-                return false; // equal/lower loses — rejected
+            if !cur.paused && priority > cur.priority {
+                return VoCue::Rejected;
             }
         }
-        self.active = Some(VoLine {
-            speaker,
-            cue,
-            priority,
-            voice: None,
-            subtitles,
-            paused: false,
-        });
-        true
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        let line = VoLine { id, speaker, cue, priority, subtitles, net, paused: false, playback: None };
+        let displaced = self.active.replace(line);
+        VoCue::Accepted { id, displaced }
     }
 
-    /// Attach the mixer voice that was allocated for the active line (so cancel can stop it).
-    pub fn set_active_voice(&mut self, voice: crate::voice::VoiceId) {
+    /// Attach the cue playback that carries the active line's samples (so cancel can stop it).
+    pub fn set_active_playback(&mut self, handle: CueHandle) {
         if let Some(l) = &mut self.active {
-            l.voice = Some(voice);
+            l.playback = Some(handle);
         }
     }
 
-    /// `VO.Cancel(cue)` (`FUN_005150d0`): cancel the active line if it matches `cue`. Returns the
-    /// mixer voice to stop, if any.
-    pub fn cancel(&mut self, cue: u32) -> Option<crate::voice::VoiceId> {
-        if self.active.as_ref().map(|l| l.cue) == Some(cue) {
-            let v = self.active.take().and_then(|l| l.voice);
-            return v;
-        }
-        None
+    /// `VO.Cancel(speaker, cue)` (`FUN_005150D0`): remove the active line when its speaker is `speaker`
+    /// and `cue` is `0` (any line of that speaker) or equal to the line's cue. Returns the removed line.
+    pub fn cancel(&mut self, speaker: u64, cue: u32) -> Option<VoLine> {
+        let matches = self.active.as_ref().is_some_and(|l| l.speaker == speaker && (cue == 0 || l.cue == cue));
+        if matches { self.active.take() } else { None }
     }
 
-    /// `VO.CancelAll` — cancel whatever is playing. Returns its voice to stop.
-    pub fn cancel_all(&mut self) -> Option<crate::voice::VoiceId> {
-        self.active.take().and_then(|l| l.voice)
+    /// `VO.CancelAll`: remove the active line, whoever speaks it.
+    pub fn cancel_all(&mut self) -> Option<VoLine> {
+        self.active.take()
     }
 
     /// `VO.Pause` / `VO.Unpause` on the active line.
@@ -134,10 +160,8 @@ impl VoManager {
         self.active.is_some()
     }
 
-    /// Called when the active line's mixer voice finishes naturally.
-    pub fn on_voice_finished(&mut self, voice: crate::voice::VoiceId) {
-        if self.active.as_ref().and_then(|l| l.voice) == Some(voice) {
-            self.active = None;
-        }
+    /// Remove and return the active line.
+    pub fn clear_active(&mut self) -> Option<VoLine> {
+        self.active.take()
     }
 }
