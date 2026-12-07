@@ -105,6 +105,11 @@ impl FootPlacement {
         self.stamp = if self.stamp > entity.stamp { self.stamp + 1 } else { entity.stamp + 1 };
     }
 
+    /// The enabled byte: with it set, [`Self::evaluate`] takes the leg-solver path, which is not ported.
+    pub fn leg_solver_enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// Evaluate `0x744560`. Input 0 is evaluated first (`0x74457B`); with the enabled byte clear (`0x74459A`) the
     /// output is input 0's pose and the started byte is cleared (`0x7445A8`). With it set, input 1 is evaluated
     /// (`0x7445B5`) and the leg solver `0x9EFD00` runs per leg on a pose built by the hkaPose helpers
