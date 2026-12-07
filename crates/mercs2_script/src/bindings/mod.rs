@@ -103,7 +103,7 @@ mod sys;
 mod sys_module;
 mod timer;
 mod vehicle;
-mod vo;
+pub(crate) mod vo;
 mod weapon;
 
 /// Back a list of action cfuncs as **recorded commands** on the host's generic command log
