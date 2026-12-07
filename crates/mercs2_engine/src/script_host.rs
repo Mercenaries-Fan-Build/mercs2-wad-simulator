@@ -458,17 +458,6 @@ fn log_binding(ns: &str, verb: &str, args: &[String]) {
     println!("[bind] {ns}.{verb}({shown}{more})");
 }
 
-/// Stable hash of a VO cue name → its cue guid, so `VO.Cue(name)` and a later `VO.Cancel(name)` address
-/// the same line (FNV-1a; internal consistency, not the game's exact m2 cue hash).
-fn vo_cue_hash(cue: &str) -> u32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in cue.as_bytes() {
-        h ^= *b as u32;
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    h
-}
-
 /// The `Sys.*` engine-config the script host owns (`Sys.SetTimeScale`/`SetTutorialsEnabled`/… write it;
 /// `Sys.TutorialsEnabled`/`GetMasterScriptName`/… read it). Retail-PC defaults.
 #[derive(Clone, Debug)]
@@ -2689,18 +2678,26 @@ impl EngineHost for GameScriptHost {
     }
 
     // ===== VO / dialogue → the real `crate::audio::VoManager` (via the shared AudioEngine). =====
-    fn vo_cue(&mut self, cue: &str) -> u64 {
-        // Cue names hash to a stable u32 guid so Cue↔Cancel(cue) address the same VO line. Contract
-        // priority is the default mission-dialogue tier; the VO routes through the real voice pool.
-        let guid = vo_cue_hash(cue);
-        let ok = self.audio.borrow_mut().vo_cue(0, guid, crate::audio::VoPriority::Contract, true, None);
-        if ok { guid as u64 } else { 0 }
+    fn vo_cue(&mut self, speaker: u64, cue: &str, priority: i64, subtitles: bool, net: bool) -> Option<mercs2_script::VoStart> {
+        // The cue's `m2` hash is the line's identity: `VO.Cancel(…, cue)` addresses the same hash.
+        let hash = pandemic_hash_m2(cue);
+        match self.audio.borrow_mut().vo_cue(speaker, hash, crate::audio::VoPriority(priority), subtitles, net) {
+            crate::audio::VoCue::Rejected => None,
+            crate::audio::VoCue::Accepted { id, displaced } => {
+                Some(mercs2_script::VoStart { id, displaced: displaced.map(|l| l.id) })
+            }
+        }
     }
-    fn vo_cancel(&mut self, cue: &str) {
-        self.audio.borrow_mut().vo_cancel(vo_cue_hash(cue));
+    fn vo_cancel(&mut self, speaker: u64, cue: &str) -> Option<u32> {
+        // An empty cue name is the exe's `cue == 0`: any line of the speaker.
+        let hash = if cue.is_empty() { 0 } else { pandemic_hash_m2(cue) };
+        self.audio.borrow_mut().vo_cancel(speaker, hash).map(|l| l.id)
     }
-    fn vo_cancel_all(&mut self) {
-        self.audio.borrow_mut().vo_cancel_all();
+    fn vo_cancel_all(&mut self) -> Option<u32> {
+        self.audio.borrow_mut().vo_cancel_all().map(|l| l.id)
+    }
+    fn vo_take_ended(&mut self) -> Option<(u32, bool)> {
+        self.audio.borrow_mut().vo_take_ended().map(|(id, end)| (id, end == crate::audio::VoEnd::Complete))
     }
     fn vo_set_paused(&mut self, paused: bool) {
         self.audio.borrow_mut().vo_set_paused(paused);
@@ -4265,9 +4262,10 @@ mod tests {
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
 
-        // Cue a line → the VoManager has an active line.
-        let handle: Option<i64> = sh.eval(r#"return VO.Cue(1, "vo_intro_001")"#).unwrap();
-        assert!(handle.is_some(), "VO.Cue returns a non-nil handle when the line starts");
+        // Cue a line → the VoManager has an active line. `VO.Cue` returns the engine's verdict as a
+        // boolean (`FUN_004B86E0`: the shim pushes a Lua boolean).
+        let accepted: bool = sh.eval(r#"return VO.Cue(1, "vo_intro_001")"#).unwrap();
+        assert!(accepted, "VO.Cue accepts the line (an empty VoManager takes any priority)");
         assert!(host.borrow().audio.borrow().vo_is_active(), "VoManager has an active line");
 
         // Cancel by the same cue name stops it.
