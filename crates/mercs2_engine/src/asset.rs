@@ -1078,6 +1078,7 @@ mod tests {
                 requests: &mut requests,
                 fakes: &mut fakes,
                 weapons: &weapons,
+                listener: None,
             };
             let damage = resolve(&host, 0x4000_0001, |g| host.damage_key_row(g)).unwrap().expect("the Carbine bullet's DamageKey");
             assert_eq!(damage, 0x74FD_1BA9, "the captured DamageKey 0x21582D5C");
