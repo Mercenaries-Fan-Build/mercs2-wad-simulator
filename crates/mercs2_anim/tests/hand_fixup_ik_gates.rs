@@ -11,7 +11,7 @@
 //! node's 0x6D words. `a19_fill_report_fcw*.txt` records the stack fills and the uninitialised-stack-read probe per case.
 
 use mercs2_anim::graph::BonePose;
-use mercs2_anim::soldier::{HandFixup, HandFixupBlock, HAND_FIXUP};
+use mercs2_anim::soldier::{sub_block_scaled, HandFixup, HandFixupBlock, HAND_FIXUP};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -222,12 +222,68 @@ fn the_24_bit_exe_differs_from_the_port_on_some_node() {
     assert!(differing > 0, "the 24-bit rows match the port on every node: the precision would not be observable here");
 }
 
-/// The real flag byte 0x24 is a hard error: the sub-block `0x747CFC..0x747E40` (which calls `0x879560`) is not ported.
+/// The real flag byte 0x24 (the rifle class) on the live nodes: the IK main body and the 0x20 sub-block `0x747CFC..0x747E40`
+/// (with `0x879560`) equal the exe bit for bit, every bone and every node word the path writes, at 53 bits.
 #[test]
-fn the_rifle_byte_is_a_hard_error_until_the_sub_block_is_ported() {
-    for (name, c) in &load("a19_hand_fixup_ik24_fcw027F.tsv") {
+fn the_rifle_byte_equals_the_exe_on_the_live_nodes_at_53_bits() {
+    let cases = load("a19_hand_fixup_ik24_fcw027F.tsv");
+    assert_eq!(cases.len(), 7, "live nodes gated (the others are listed in a19_fill_report_fcw027F.txt with the reason)");
+    let mut bones = 0;
+    for (name, c) in &cases {
         let mut h = node(&c.before, 0x24);
-        let err = h.evaluate(&c.parents, &c.in0, &c.in1).expect_err("the sub-block is not ported");
-        assert!(err.contains("is not ported"), "{name}: {err}");
+        let got = h.evaluate(&c.parents, &c.in0, &c.in1).unwrap_or_else(|e| panic!("{name}: {e}"));
+        compare(name, &h, &got, c).unwrap_or_else(|e| panic!("{e}"));
+        bones += got.len();
+    }
+    assert_eq!(bones, 7 * 60, "bones compared");
+}
+
+/// Whether the exe's own 0x24 bone rows differ from its 0x04 bone rows (the sub-block changes at least one bone).
+fn exe_rows_differ(rifle: &Case, flag04: &Case) -> bool {
+    rifle.out.len() != flag04.out.len() || rifle.out.iter().zip(&flag04.out).any(|(a, b)| lanes(a) != lanes(b))
+}
+
+/// Skip control, judged by the exe's own tables: where the exe's 0x24 bone rows differ from its 0x04 bone rows, the port's
+/// 0x04-only output (the sub-block skipped) is rejected against the 0x24 rows; where they are equal, it matches them. The
+/// counts are the observed ones (five differ; `n21739EE0` and `n2174A7A0` are equal), so a table change is noticed.
+#[test]
+fn skipping_the_sub_block_is_judged_by_the_exes_own_rows() {
+    let rifle = load("a19_hand_fixup_ik24_fcw027F.tsv");
+    let flag04 = load("a19_hand_fixup_ik04_fcw027F.tsv");
+    assert_eq!(rifle.len(), 7, "live nodes gated");
+    let (mut differ, mut equal) = (Vec::new(), Vec::new());
+    for (name, c) in &rifle {
+        let key04 = name.replace("_ik24", "_ik04");
+        let exe04 = flag04.get(&key04).unwrap_or_else(|| panic!("{name}: no row {key04} in a19_hand_fixup_ik04_fcw027F.tsv"));
+        let mut h = node(&c.before, 0x04);
+        let got = h.evaluate(&c.parents, &c.in0, &c.in1).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let verdict = compare(name, &h, &got, c);
+        if exe_rows_differ(c, exe04) {
+            assert!(verdict.is_err(), "{name}: the exe's 0x24 and 0x04 rows differ, but the 0x04-only output matches the 0x24 rows");
+            differ.push(name.clone());
+        } else {
+            assert!(verdict.is_ok(), "{name}: the exe's 0x24 and 0x04 rows are equal, but the 0x04-only output differs: {verdict:?}");
+            equal.push(name.clone());
+        }
+    }
+    assert_eq!(differ.len(), 5, "nodes where the exe's 0x24 and 0x04 rows differ: {differ:?}");
+    assert_eq!(equal.len(), 2, "nodes where the exe's 0x24 and 0x04 rows are equal: {equal:?}");
+}
+
+/// Tampered control: the sub-block's angle-to-scale step with the twist term dropped (`(0 + angle) * K`, [`sub_block_scaled`]),
+/// run on the 0x24 rows, is rejected on every live node.
+#[test]
+fn a_tampered_sub_block_scale_is_rejected_on_every_node() {
+    fn twist_dropped(_twist0: f32, angle: f32) -> f32 {
+        sub_block_scaled(0.0, angle)
+    }
+    let cases = load("a19_hand_fixup_ik24_fcw027F.tsv");
+    assert_eq!(cases.len(), 7, "live nodes gated");
+    for (name, c) in &cases {
+        let mut h = node(&c.before, 0x24);
+        let got = h
+            .evaluate_with_sub_block_scale(&c.parents, &c.in0, &c.in1, twist_dropped)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(compare(name, &h, &got, c).is_err(), "{name}: the sub-block with the twist term dropped reproduces the 0x24 rows");
     }
 }
