@@ -712,6 +712,11 @@ impl GuidMap {
         self.instances.get(&handle)
     }
 
+    /// The model instance `handle` names, for writing its pose records.
+    pub fn model_instance_mut(&mut self, handle: u32) -> Option<&mut ModelInstance> {
+        self.instances.get_mut(&handle)
+    }
+
     /// Drop the model instance `handle` names (the deactivate's destroy `FUN_0061A9C0`, `0x6694AD`).
     pub fn destroy_model_instance(&mut self, handle: u32) -> Option<ModelInstance> {
         self.instances.remove(&handle)
