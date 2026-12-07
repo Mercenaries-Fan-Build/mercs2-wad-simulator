@@ -967,6 +967,483 @@ impl HkaPose {
         self.local_in_sync = false;
         Ok(&mut self.model[bone])
     }
+
+    /// The bone's local record brought up to date as the Hand Fixup epilogue and `0x747CFC`'s first step do it: a stale
+    /// local record (LOCAL_DIRTY) takes the model record for a root (`0x41F2C0`), else `parent⁻¹ * model` (`0x440B50`, the
+    /// SSE compose) after the parent's model record is brought up to date (`0x8783B0`, when its MODEL_DIRTY bit is set);
+    /// then the bone loses LOCAL_DIRTY. A bone whose bit is clear is left as it is.
+    pub fn bring_local_up_to_date(&mut self, bone: usize) -> Result<(), String> {
+        self.check(bone)?;
+        if self.flags[bone] & Self::LOCAL_DIRTY == 0 {
+            return Ok(());
+        }
+        match self.parents[bone] {
+            -1 => self.local[bone] = self.model[bone],
+            p => {
+                let p = p as usize;
+                if self.flags[p] & Self::MODEL_DIRTY != 0 {
+                    self.calculate_bone_model_space(p)?;
+                }
+                self.local[bone] = qs_set_mul_inverse_mul_sse(&self.model[p], &self.model[bone]);
+            }
+        }
+        self.flags[bone] &= !Self::LOCAL_DIRTY;
+        Ok(())
+    }
+
+    /// `0x879560(this, bone)`: the bone's local record for writing (`access_bone_local_space`), its change propagated to the
+    /// bones after it. The walk marks the bone PROPAGATE (`0x879580`); every later bone whose parent is marked is
+    /// recomposed when stale (its local record is `parent⁻¹ * model`, the exe's inline x87 compose, [`inverse_parent_times_model`])
+    /// and marked, and every marked later bone then becomes MODEL_DIRTY (`0x879A27..0x879A47`). The bone itself, when
+    /// LOCAL_DIRTY, is recomposed the same way (a root takes its model record), and its flags word becomes exactly
+    /// MODEL_DIRTY with `+0x28` = 0 (`0x879E37..0x879E49`); its local record is then the exe's return value.
+    ///
+    /// Error, not a stand-in: a later bone with no parent (`-1`) makes the exe read the flags word at index -1 (`0x8795B6`),
+    /// which is not a pose value, so the walk stops there.
+    pub fn access_bone_local_space(&mut self, bone: usize) -> Result<(), String> {
+        self.check(bone)?;
+        let n = self.flags.len();
+        self.flags[bone] |= Self::PROPAGATE;
+        for c in bone + 1..n {
+            let p = self.parents[c];
+            if p == -1 {
+                return Err(format!(
+                    "hkaPose 0x879560: root bone {c} after bone {bone}; the exe reads the flags word at index -1 (0x8795B6)"
+                ));
+            }
+            let p = p as usize;
+            if self.flags[p] & Self::PROPAGATE == 0 {
+                continue;
+            }
+            if self.flags[c] & Self::LOCAL_DIRTY == 0 {
+                self.flags[c] |= Self::PROPAGATE;
+                continue;
+            }
+            if self.flags[p] & Self::MODEL_DIRTY != 0 {
+                self.calculate_bone_model_space(p)?;
+            }
+            self.local[c] = inverse_parent_times_model(&self.model[p], &self.model[c]);
+            self.flags[c] &= !Self::LOCAL_DIRTY;
+            self.flags[c] |= Self::PROPAGATE;
+        }
+        for c in bone + 1..n {
+            if self.flags[c] & Self::PROPAGATE != 0 {
+                self.flags[c] = (self.flags[c] & !Self::PROPAGATE) | Self::MODEL_DIRTY;
+            }
+        }
+        if self.flags[bone] & Self::LOCAL_DIRTY != 0 {
+            match self.parents[bone] {
+                -1 => {
+                    self.local[bone] = self.model[bone];
+                }
+                p => {
+                    let p = p as usize;
+                    if self.flags[p] & Self::MODEL_DIRTY != 0 {
+                        self.calculate_bone_model_space(p)?;
+                    }
+                    self.local[bone] = inverse_parent_times_model(&self.model[p], &self.model[bone]);
+                }
+            }
+            self.flags[bone] &= !Self::LOCAL_DIRTY;
+        }
+        self.flags[bone] = Self::MODEL_DIRTY;
+        self.model_in_sync = false;
+        Ok(())
+    }
+}
+
+/// A word of a bone record by byte offset (`0x00..0x0C` translation, `0x10..0x1C` rotation, `0x20..0x2C` scale).
+fn word_at(record: &BonePose, off: usize) -> f32 {
+    let i = off / 4;
+    if i < 4 {
+        record.translation[i]
+    } else if i < 8 {
+        record.rotation[i - 4]
+    } else {
+        record.scale[i - 8]
+    }
+}
+
+/// The x87 register stack and the frame words of `0x879560`'s inline compose, at FCW 0x027F (53-bit): `st` holds ST0 last,
+/// `fr` the frame words by byte offset / 4 (`[esp+off]` of the listing). Every `fstp dword` rounds to f32 ([`X87Stack::store`]).
+struct X87Stack {
+    st: Vec<f64>,
+    fr: [f32; 48],
+}
+
+impl X87Stack {
+    fn s(&self, i: usize) -> f64 {
+        self.st[self.st.len() - 1 - i]
+    }
+    fn put(&mut self, i: usize, v: f64) {
+        let n = self.st.len();
+        self.st[n - 1 - i] = v;
+    }
+    fn push(&mut self, v: f64) {
+        self.st.push(v);
+    }
+    fn pop(&mut self) -> f64 {
+        self.st.pop().expect("0x879560: x87 stack underflow")
+    }
+    fn xch(&mut self, i: usize) {
+        let n = self.st.len();
+        self.st.swap(n - 1, n - 1 - i);
+    }
+    fn dup(&mut self) {
+        let v = self.s(0);
+        self.push(v);
+    }
+    /// `fld dword [esp+off]`.
+    fn load(&mut self, off: usize) {
+        let v = f64::from(self.fr[off / 4]);
+        self.push(v);
+    }
+    /// `fstp dword [esp+off]`.
+    fn store(&mut self, off: usize) {
+        let v = self.pop();
+        self.fr[off / 4] = v as f32;
+    }
+    /// `fstp dword [esp+off]` read back as a double: the value a later `fld` or `fadd [esp+off]` sees.
+    fn frame(&self, off: usize) -> f64 {
+        f64::from(self.fr[off / 4])
+    }
+    /// `st0 *= v` (`fmul` with a memory operand).
+    fn mul0(&mut self, v: f64) {
+        let r = self.s(0) * v;
+        self.put(0, r);
+    }
+    /// `st0 += v` (`fadd` with a memory operand).
+    fn add0(&mut self, v: f64) {
+        let r = self.s(0) + v;
+        self.put(0, r);
+    }
+    /// `fmul st, st(i)`: `st0 *= st(i)`.
+    fn mul_st(&mut self, i: usize) {
+        let r = self.s(0) * self.s(i);
+        self.put(0, r);
+    }
+    /// `fmul st(0), st`: `st0 *= st0`.
+    fn square(&mut self) {
+        let r = self.s(0) * self.s(0);
+        self.put(0, r);
+    }
+    /// `fadd st(0), st`: `st0 *= 2`.
+    fn double(&mut self) {
+        let r = self.s(0) + self.s(0);
+        self.put(0, r);
+    }
+    /// `fchs`.
+    fn negate(&mut self) {
+        let r = -self.s(0);
+        self.put(0, r);
+    }
+    /// `fsub st(i), st`: `st(i) -= st0`.
+    fn sub_into(&mut self, i: usize) {
+        let r = self.s(i) - self.s(0);
+        self.put(i, r);
+    }
+    /// `fmulp st(i), st`: `st(i) *= st0`, then pop.
+    fn mulp(&mut self, i: usize) {
+        let r = self.s(i) * self.s(0);
+        self.put(i, r);
+        self.pop();
+    }
+    /// `faddp st(i), st`: `st(i) += st0`, then pop.
+    fn addp(&mut self, i: usize) {
+        let r = self.s(i) + self.s(0);
+        self.put(i, r);
+        self.pop();
+    }
+    /// `fsubp st(i), st`: `st(i) -= st0`, then pop.
+    fn subp(&mut self, i: usize) {
+        let r = self.s(i) - self.s(0);
+        self.put(i, r);
+        self.pop();
+    }
+    /// `fsubrp st(i), st`: `st(i) = st0 - st(i)`, then pop.
+    fn subrp(&mut self, i: usize) {
+        let r = self.s(0) - self.s(i);
+        self.put(i, r);
+        self.pop();
+    }
+    /// `fdivp st(i), st`: `st(i) /= st0`, then pop.
+    fn divp(&mut self, i: usize) {
+        let r = self.s(i) / self.s(0);
+        self.put(i, r);
+        self.pop();
+    }
+    /// `fdivr st, st(i)`: `st0 = st(i) / st0`.
+    fn divr0(&mut self, i: usize) {
+        let r = self.s(i) / self.s(0);
+        self.put(0, r);
+    }
+}
+
+/// `0x879560`'s inline `parent⁻¹ * model` (the non-root branch of both its bone loops, `0x879600..0x879989` and
+/// `0x879A9F..0x879E0D`): the translation, the rotation and the scale of the local record, in the exe's operand order and
+/// grouping (from the listing; every sum and product is in 53 bits and every stored word rounds to f32). The rotation is
+/// `0x423F80(conj(parent rotation), model rotation)` ([`quat_set_mul`]). The scale is `model scale * (1 / parent scale)`
+/// and its w is `model w * 0.0` (`0x879980..0x879989`).
+fn inverse_parent_times_model(parent: &BonePose, model: &BonePose) -> BonePose {
+    let p = |off: usize| f64::from(word_at(parent, off));
+    let m = |off: usize| f64::from(word_at(model, off));
+    let mut f = X87Stack { st: vec![0.0, 1.0], fr: [0.0; 48] };
+
+    // 0x879600..0x87961E: W = parent w; A = W*W - 0.5 (stored at [esp+0x2C]).
+    f.push(p(0x1C));
+    f.store(0x2C);
+    f.load(0x2C);
+    f.dup();
+    f.square();
+    f.push(0.5);
+    f.sub_into(1);
+    f.xch(1);
+    f.store(0x2C);
+
+    // 0x879622..0x879647: parent translation times A (`[esp+0x30..0x3C]`).
+    f.push(p(0x00));
+    f.load(0x2C);
+    f.dup();
+    f.mulp(2);
+    f.xch(1);
+    f.store(0x30);
+    f.dup();
+    f.mul0(p(0x04));
+    f.store(0x34);
+    f.push(p(0x08));
+    f.mul_st(1);
+    f.store(0x38);
+    f.mul0(p(0x0C));
+    f.store(0x3C);
+
+    // 0x87964B..0x87969E: the dot D = (Ry*Ty + Tx*Rx) + Rz*Tz of the parent (stored at [esp+0x2C]).
+    f.push(p(0x14));
+    f.mul0(p(0x04));
+    f.push(p(0x00));
+    f.mul0(p(0x10));
+    f.addp(1);
+    f.push(p(0x18));
+    f.mul0(p(0x08));
+    f.addp(1);
+    f.store(0x2C);
+
+    // 0x879658..0x879696: lanes [esp+0x30..0x3C] += D * R (the dot's rotation partner, one product per lane).
+    f.load(0x2C);
+    f.dup();
+    f.mul0(p(0x10));
+    f.add0(f.frame(0x30));
+    f.store(0x30);
+    f.push(p(0x14));
+    f.mul_st(1);
+    f.add0(f.frame(0x34));
+    f.store(0x34);
+    f.push(p(0x18));
+    f.mul_st(1);
+    f.add0(f.frame(0x38));
+    f.store(0x38);
+    f.mul0(p(0x1C));
+    f.add0(f.frame(0x3C));
+    f.store(0x3C);
+
+    // 0x87969A..0x8796C7: the three cross terms C0 = Rz*Ty - Ry*Tz, C1 = Tz*Rx - Tx*Rz, C2 = Tx*Ry - Rx*Ty.
+    f.push(p(0x18));
+    f.mul0(p(0x04));
+    f.push(p(0x14));
+    f.mul0(p(0x08));
+    f.subp(1);
+    f.store(0xB0);
+    f.push(p(0x08));
+    f.mul0(p(0x10));
+    f.push(p(0x00));
+    f.mul0(p(0x18));
+    f.subp(1);
+    f.store(0xB4);
+    f.push(p(0x00));
+    f.mul0(p(0x14));
+    f.push(p(0x10));
+    f.mul0(p(0x04));
+    f.subp(1);
+    f.store(0xB8);
+
+    // 0x8796D7..0x879706: lanes += C * W; 0x87970A..0x879716: the fourth lane += W * 0.0.
+    f.load(0xB0);
+    f.mul_st(2);
+    f.add0(f.frame(0x30));
+    f.store(0x30);
+    f.load(0xB4);
+    f.mul_st(2);
+    f.add0(f.frame(0x34));
+    f.store(0x34);
+    f.load(0xB8);
+    f.mul_st(2);
+    f.add0(f.frame(0x38));
+    f.store(0x38);
+    f.xch(1);
+    f.mul_st(3);
+    f.add0(f.frame(0x3C));
+    f.store(0x3C);
+
+    // 0x879716..0x879766: twice the lanes, then negated (`[esp+0x40..0x4C]`); the conjugate of the parent rotation (`[esp+0x50..0x5C]`).
+    for (src, dst) in [(0x30, 0x40), (0x34, 0x44), (0x38, 0x48), (0x3C, 0x4C)] {
+        f.load(src);
+        f.double();
+        f.store(dst);
+    }
+    for off in [0x40, 0x44, 0x48, 0x4C] {
+        f.load(off);
+        f.negate();
+        f.store(off);
+    }
+    for (src, dst) in [(0x10, 0x50), (0x14, 0x54), (0x18, 0x58)] {
+        f.push(p(src));
+        f.negate();
+        f.store(dst);
+    }
+    f.push(p(0x1C));
+    f.store(0x5C);
+
+    // 0x879788..0x8797A1: reciprocal scale of the parent, `[esp+0x70..0x78]`; then `[esp+0x60..0x6C]`.
+    f.push(p(0x20));
+    f.divr0(2);
+    f.store(0x70);
+    f.push(p(0x24));
+    f.divr0(2);
+    f.store(0x74);
+    f.push(p(0x28));
+    f.divp(2);
+    f.xch(1);
+    f.store(0x78);
+    f.load(0x70);
+    f.store(0x60);
+    f.load(0x74);
+    f.store(0x64);
+    f.load(0x78);
+    f.store(0x68);
+    f.push(0.0);
+    f.store(0x6C);
+
+    // 0x8797C3..0x8797CF: A' = W'*W' - 0.5 with W' = [esp+0x5C] (stored at [esp+0x2C]).
+    f.load(0x5C);
+    f.dup();
+    f.square();
+    f.subrp(2);
+    f.xch(1);
+    f.store(0x2C);
+
+    // 0x8797D3..0x8797FC: the model translation times A' (`[esp+0x10..0x1C]`).
+    f.push(m(0x00));
+    f.load(0x2C);
+    f.dup();
+    f.mulp(2);
+    f.xch(1);
+    f.store(0x10);
+    f.push(m(0x04));
+    f.mul_st(1);
+    f.store(0x14);
+    f.dup();
+    f.mul0(m(0x08));
+    f.store(0x18);
+    f.mul0(m(0x0C));
+    f.store(0x1C);
+
+    // 0x800..0x815: the dot of the conjugate rotation with the model translation, S = (-Ry*My + -Rx*Mx) + -Rz*Mz.
+    f.load(0x54);
+    f.dup();
+    f.mul0(m(0x04));
+    f.load(0x50);
+    f.dup();
+    f.mul0(m(0x00));
+    f.addp(2);
+    f.load(0x58);
+    f.dup();
+    f.mul0(m(0x08));
+    f.addp(3);
+    f.xch(2);
+    f.store(0x2C);
+
+    // 0x823..0x85B: the lanes [esp+0x10..0x1C] become DOT-weighted: T_i = (-R_i * DOT) + lane_i, with the w lane DOT*W + lane.
+    f.dup();
+    f.load(0x2C);
+    f.dup();
+    f.mulp(2);
+    f.load(0x10);
+    f.addp(2);
+    f.xch(1);
+    f.store(0x10);
+    let v = f.s(3);
+    f.push(v);
+    f.mul_st(1);
+    f.add0(f.frame(0x14));
+    f.store(0x14);
+    let v = f.s(2);
+    f.push(v);
+    f.mul_st(1);
+    f.add0(f.frame(0x18));
+    f.store(0x18);
+    f.mul_st(4);
+    f.add0(f.frame(0x1C));
+    f.store(0x1C);
+
+    // 0x85F..0x895: the cross terms of the conjugate with the model translation, Cx, Cy, Cz at [esp+0x80], [esp+0x84], [esp+0x88].
+    let v = f.s(2);
+    f.push(v);
+    f.mul0(m(0x08));
+    let v = f.s(2);
+    f.push(v);
+    f.mul0(m(0x04));
+    f.subp(1);
+    f.store(0x80);
+    f.push(m(0x00));
+    f.mulp(2);
+    f.dup();
+    f.mul0(m(0x08));
+    f.subp(2);
+    f.xch(1);
+    f.store(0x84);
+    f.mul0(m(0x04));
+    f.push(m(0x00));
+    f.mulp(2);
+    f.subrp(1);
+    f.store(0x88);
+
+    // 0x89C..0x8D5: lanes [esp+0x10..0x1C] += W * C_i (the w lane += 0.0 * W).
+    f.dup();
+    f.mul0(f.frame(0x80));
+    f.add0(f.frame(0x10));
+    f.store(0x10);
+    f.dup();
+    f.mul0(f.frame(0x84));
+    f.add0(f.frame(0x14));
+    f.store(0x14);
+    f.dup();
+    f.mul0(f.frame(0x88));
+    f.add0(f.frame(0x18));
+    f.store(0x18);
+    f.mulp(1);
+    f.add0(f.frame(0x1C));
+    f.store(0x1C);
+
+    // 0x8D9..0x900: twice the lanes at [esp+0x90..0x9C].
+    for (src, dst) in [(0x10, 0x90), (0x14, 0x94), (0x18, 0x98), (0x1C, 0x9C)] {
+        f.load(src);
+        f.double();
+        f.store(dst);
+    }
+
+    // 0x90D..0x93D: the translation is [esp+0x90..0x9C] + [esp+0x40..0x4C], each stored as f32.
+    let t = [0usize, 1, 2, 3].map(|i| (f.frame(0x90 + 4 * i) + f.frame(0x40 + 4 * i)) as f32);
+
+    // 0x423F80(conj, model rotation) into the local record's rotation.
+    let rotation = quat_set_mul([f.fr[0x50 / 4], f.fr[0x54 / 4], f.fr[0x58 / 4], f.fr[0x5C / 4]], model.rotation);
+
+    // 0x879956..0x879989: scale = model scale * reciprocal parent scale; the w lane is the model's w * 0.0.
+    let scale = [
+        (m(0x20) * f.frame(0x70)) as f32,
+        (m(0x24) * f.frame(0x74)) as f32,
+        (m(0x28) * f.frame(0x78)) as f32,
+        (m(0x2C) * 0.0) as f32,
+    ];
+    BonePose { translation: t, rotation, scale }
 }
 
 /// `0x68FC30`'s per-record update, one instance record per bone (`ws-anim13`, `d_68fc30_tail2.asm`): the record's position
