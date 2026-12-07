@@ -930,6 +930,10 @@ impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
         self.stream.borrow_mut().soldier_skeleton(guid)
     }
 
+    fn pose_records(&self, guid: u32) -> Result<std::cell::RefMut<'_, Vec<mercs2_core::PoseRecord>>, String> {
+        mercs2_engine::spawn::instance_pose_records(self.guids, guid)
+    }
+
     fn clip_anim(&self, clip: u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>> {
         self.stream.borrow().soldier_clip_anim(clip)
     }
