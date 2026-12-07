@@ -222,7 +222,7 @@ fn frame_words(s: &AmbientSpawn) -> [Option<u32>; 47] {
     put(24, s.road_view.key);
     put(25, s.road_view.path);
     put(26, 0xBCFE_6314);
-    put(27, s.road_view.word_20().unwrap_or(u32::MAX));
+    put(27, s.road_view.word_20());
     put(29, s.length.to_bits());
     put(30, u32::from_le_bytes(s.mask));
     put(39, s.side as u32);
@@ -312,7 +312,7 @@ fn the_spawn_matches_the_exe() {
                     for (j, s) in r[30..46].iter().enumerate() {
                         matrix[j] = f(s);
                     }
-                    assert_eq!(hex(&r[46]), 0, "road {}: the lane-zero word (the SecuROM helper 0x1A53CE0 is answered 0 by the gate)", r[1]);
+                    assert_eq!(hex(&r[46]), 0, "road {}: the lane-zero word (no LaneZeroDirection row on the P18 roads)", r[1]);
                     let entry = RoadEntry { matrix, counters: [0; 19], bounds: [0.0; 4], w9c: 0 };
                     Some(RoadView { key: hex(&r[8]), entry, road: [0; 10], path: hex(&r[9]), length: f(&r[13]), lanes, lane_zero: None })
                 } else {
