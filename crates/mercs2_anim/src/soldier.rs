@@ -9,7 +9,8 @@
 //! defined bit) and `tests/soldier_init_gates.rs` (gate A9: `0x689790` → `0x689B90` → the pool → Init run in the notes
 //! emulator on the mid-mission capture's twelve live soldiers and its hero, on a recycled and a fresh node, with the
 //! cache hitting and missing, `gates/a9_soldier_init_emu.py`). The per-frame Update `0x73CC40` is [`crate::soldier_update`].
-//! Not ported yet: Evaluate and Hand Fixup's Evaluate. The Subtract (`0xBD3520`) node is [`crate::graph::Subtract`].
+//! Not ported yet: the soldier node's Evaluate, and Hand Fixup's Evaluate past its bare path (the flag-byte-clear path of
+//! `0x746110` is [`HandFixup::evaluate`]; its IK blocks are listed there). The Subtract (`0xBD3520`) node is [`crate::graph::Subtract`].
 //!
 //! The graph: 39 samplers feed ten blends; two Subtract nodes take the aim pose relative to its reference; the blend
 //! "MoveAim" (`+0x11B8`) mixes movement, loose movement, aim and the no-aim additive; Hand Fixup, the blend "PostIK", the
@@ -18,8 +19,10 @@
 //! ([`TRACK_FIELDS`]: `+0x11A8` is the MoveAim track fed by the aim blend, whose full weight the aim bit `0x74054E` tests).
 
 use crate::foot_placement::{EntityTransform, FootPlacement};
-use crate::graph::{AnimAsset, Blend, BoneTable, ClipLookup, GlobalSrt, Sampler, TRACK_FADING_IN};
+use crate::graph::{AnimAsset, Blend, BonePose, BoneTable, ClipLookup, GlobalSrt, PoseRef, Sampler, TRACK_FADING_IN};
+use crate::pose::HkaPose;
 use mercs2_core::random::Lcg;
+use std::rc::Rc;
 use mercs2_formats::anim_select::{LookupRow, EQUIPMENT_BARE, NONE_SENTINEL};
 
 /// The node's size in bytes (`0x84AC20(0x1610, 1)` at `0x248B957`).
@@ -217,6 +220,49 @@ impl HandFixup {
         self.twist = [t40 - t38, t44 - t3c];
         self.w50 = [0xE68B_CD4D, 0xA99F_98B3];
         Ok(())
+    }
+
+    /// The flag-byte bits `0x746110` tests (`[this+0xE0]`): `0x40` at `0x7461F9` and `0x747E41`, `0x01` at `0x746520`, `0x02` at
+    /// `0x7469A4`, `0x08` at `0x746D92`, `0x10` at `0x747185`, `0x04` at `0x74757D`. A byte with none of them takes the bare path.
+    const BLOCK_BITS: u8 = 0x40 | 0x01 | 0x02 | 0x08 | 0x10 | 0x04;
+
+    /// `0x746110 Evaluate` on the bare path: the flag byte has none of [`Self::BLOCK_BITS`], so every test falls through to the
+    /// tail `0x748358..0x7484CD`. The prefix builds pose A (`O = [esp+0x38]`) from port 0's records with the constructor
+    /// `0x8793F0` (`HkaPose::from_local`: local records copied, every flags word `MODEL_DIRTY`); pose B (port 1) is built the
+    /// same way and read only by the IK block, which is not ported. The tail takes each bone's local record when the bone's
+    /// flags bit `0x1` (`LOCAL_DIRTY`) is clear (`0x748394` → `0x74840E`, `0x41F2C0` copy). The exe then writes the output
+    /// to `*[this+0xC]` (`0x748431`) and runs `0x5921C0` on `this+0x190`: counter `+0x19C` + 1, `v_190` = 0, `q_1a0` = identity.
+    ///
+    /// The exe reads the parent array only for bones whose `LOCAL_DIRTY` is set; `from_local` checks the parents ahead of the
+    /// tail, each parent before its child (INFERRED: the exe's `0x8783B0` walk assumes it; not checked by a gate).
+    ///
+    /// Errors (hard, not stand-ins): a byte with a block bit, whose block bodies are not ported (`0x746206..0x74651F` (0x40),
+    /// `0x74652D..0x7469A3` (0x01), `0x7469B1..0x746D91` (0x02), `0x746D9F..0x747184` (0x08), `0x747192..0x74757C` (0x10),
+    /// `0x747595..0x747E40` (0x04, the two-joint solve `0x886240` at `0x747CA4`), `0x747E4E..0x748357` (0x40)); and a bone
+    /// whose `LOCAL_DIRTY` is set, the branch `0x7483A2..0x7483FF` the bare path never reaches.
+    ///
+    /// Gate A17 (`gates/a17_hand_fixup_emu.py`, `tests/hand_fixup_gates.rs`): bit-equal on bytes 0x00 and 0x80 with constructed
+    /// poses of 1, 3, 12 and 60 bones; the counter, `v_190` and `q_1a0` as the exe leaves them.
+    pub fn evaluate(&mut self, parents: &[i16], input0: &[BonePose]) -> Result<PoseRef, String> {
+        if self.b_e0 & Self::BLOCK_BITS != 0 {
+            return Err(format!(
+                "0x746110 Hand Fixup Evaluate with flag byte 0x{:02X}: its block (bits 0x{:02X} of [this+0xE0]) is not ported",
+                self.b_e0,
+                self.b_e0 & Self::BLOCK_BITS
+            ));
+        }
+        let pose = HkaPose::from_local(parents.to_vec(), input0)?;
+        let mut out = Vec::with_capacity(input0.len());
+        for (b, &flags) in pose.flags.iter().enumerate() {
+            if flags & HkaPose::LOCAL_DIRTY != 0 {
+                return Err(format!("0x746110 Hand Fixup bone {b} has LOCAL_DIRTY set: the branch 0x7483A2..0x7483FF is not ported"));
+            }
+            out.push(pose.local[b]);
+        }
+        self.counter_19c = self.counter_19c.wrapping_add(1);
+        self.v_190 = [0.0; 3];
+        self.q_1a0 = [0.0, 0.0, 0.0, 1.0];
+        Ok(Rc::new(out))
     }
 }
 
