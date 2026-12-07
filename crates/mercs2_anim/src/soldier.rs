@@ -9,9 +9,9 @@
 //! defined bit) and `tests/soldier_init_gates.rs` (gate A9: `0x689790` → `0x689B90` → the pool → Init run in the notes
 //! emulator on the mid-mission capture's twelve live soldiers and its hero, on a recycled and a fresh node, with the
 //! cache hitting and missing, `gates/a9_soldier_init_emu.py`). The per-frame Update `0x73CC40` is [`crate::soldier_update`].
-//! Not ported yet: the soldier node's Evaluate, and Hand Fixup's Evaluate blocks other than the bare path, the IK main body
-//! and its 0x20 sub-block (`0x746110`, [`HandFixup::evaluate`], flag bytes 0x00, 0x04 and 0x24; its other blocks are listed there).
-//! The Subtract (`0xBD3520`) node is [`crate::graph::Subtract`].
+//! The node's Evaluate is [`LandMovement::evaluate`]: the Result `0x73A0E0` pulls the graph ([`Pull`]). Hand Fixup's Evaluate
+//! runs the flag bytes 0x00, 0x04 and 0x24 ([`HandFixup::evaluate`]); its other blocks are unported and come back as
+//! [`SoldierEvalError::Unported`]. The Subtract (`0xBD3520`) node is [`crate::graph::Subtract`].
 //!
 //! The graph: 39 samplers feed ten blends; two Subtract nodes take the aim pose relative to its reference; the blend
 //! "MoveAim" (`+0x11B8`) mixes movement, loose movement, aim and the no-aim additive; Hand Fixup, the blend "PostIK", the
@@ -20,7 +20,7 @@
 //! ([`TRACK_FIELDS`]: `+0x11A8` is the MoveAim track fed by the aim blend, whose full weight the aim bit `0x74054E` tests).
 
 use crate::foot_placement::{EntityTransform, FootPlacement};
-use crate::graph::{AnimAsset, Blend, BonePose, BoneTable, ClipLookup, GlobalSrt, PoseRef, Sampler, TRACK_FADING_IN};
+use crate::graph::{AnimAsset, Blend, BonePose, BoneTable, ClipLookup, GlobalSrt, PoseRef, Sampler, SamplerReference, Subtract, TRACK_FADING_IN};
 use crate::ik::{solve_two_joints, TwoJointsSetup};
 use crate::pose::{ld, quat_axis_angle, quat_set_mul, quat_twist_angle, st, HkaPose};
 use mercs2_core::random::Lcg;
@@ -1030,6 +1030,150 @@ impl LandMovement {
     /// The sampler at node offset `offset`.
     pub fn sampler(&self, offset: u32) -> Option<&Sampler> {
         SAMPLERS.iter().position(|&s| s == offset).map(|i| &self.samplers[i])
+    }
+
+    /// The node's Evaluate: the Result `0x73A0E0` pulls its input (Foot Placement) and so on down the graph ([`Pull`]).
+    /// `reference` is the skeleton the samplers and Hand Fixup read, `parents` its parent indices, and `sample_tracks(i, t)`
+    /// is Havok `sampleTracks` of sampler `i`'s clip at time `t`.
+    ///
+    /// A block of the exe's graph this port does not run, reached by the pull, is [`SoldierEvalError::Unported`] with its
+    /// entry address; every other failure is [`SoldierEvalError::Fatal`].
+    pub fn evaluate<F>(&mut self, reference: &SamplerReference, parents: &[i16], sample_tracks: F) -> Result<SoldierPose, SoldierEvalError>
+    where
+        F: FnMut(usize, f32) -> Result<Vec<BonePose>, String>,
+    {
+        let LandMovement { blends, samplers, hand_fixup, global_srt, foot, .. } = self;
+        let mut pull = Pull {
+            blends: &blends[..],
+            samplers: &mut samplers[..],
+            hand_fixup,
+            global_srt,
+            foot,
+            reference,
+            parents,
+            sample_tracks,
+            memo: std::collections::HashMap::new(),
+            pulled: Vec::new(),
+            failure: None,
+        };
+        let pose = pull.pull(RESULT.0)?;
+        Ok(SoldierPose { pose, pulled: pull.pulled })
+    }
+}
+
+/// The output of [`LandMovement::evaluate`]: the Result's pose, and the nodes the pull evaluated in pull order (each once).
+#[derive(Clone, Debug)]
+pub struct SoldierPose {
+    pub pose: PoseRef,
+    pub pulled: Vec<u32>,
+}
+
+/// Why a soldier Evaluate produced no pose.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SoldierEvalError {
+    /// The exe runs a block this port does not: its entry address (`0x737423` the additive pass of a blend, a Hand Fixup block
+    /// `0x746206`, `0x74652D`, `0x7469B1`, `0x746D9F`, `0x747192`, the Foot Placement leg solver's call site `0x7445B5`).
+    Unported(u32),
+    /// A port error (a clip with no decoded animation, a shape mismatch): not a path the exe takes, so the caller fails.
+    Fatal(String),
+}
+
+/// `0x746110`'s block for a flag byte, the first block whose bit is set in the order `0x746110` tests them (`0x7461F9`
+/// `0x40`, then `0x01`, `0x02`, `0x08`, `0x10`; each block's entry). `None` for a byte the bare path and `0x04` / `0x24` run.
+pub fn hand_fixup_block(flags: u8) -> Option<u32> {
+    [(0x40, 0x0074_6206), (0x01, 0x0074_652D), (0x02, 0x0074_69B1), (0x08, 0x0074_6D9F), (0x10, 0x0074_7192)]
+        .into_iter()
+        .find(|&(bit, _)| flags & bit != 0)
+        .map(|(_, addr)| addr)
+}
+
+/// The memoised pull over one soldier node's graph. A node is evaluated the first time a consumer pulls it and its pose is
+/// shared with every later consumer (the exe's flag `0x08` and the `0x736880` copy; value-equal, see `map_soldier_eval.md`).
+struct Pull<'a, F> {
+    blends: &'a [Blend],
+    samplers: &'a mut [Sampler],
+    hand_fixup: &'a mut HandFixup,
+    global_srt: &'a mut GlobalSrt,
+    foot: &'a mut FootPlacement,
+    reference: &'a SamplerReference<'a>,
+    parents: &'a [i16],
+    sample_tracks: F,
+    memo: std::collections::HashMap<u32, PoseRef>,
+    pulled: Vec<u32>,
+    /// The typed failure of the pull a blend's closure ran into (the blend's own error is a string).
+    failure: Option<SoldierEvalError>,
+}
+
+impl<F> Pull<'_, F>
+where
+    F: FnMut(usize, f32) -> Result<Vec<BonePose>, String>,
+{
+    fn pull(&mut self, node: u32) -> Result<PoseRef, SoldierEvalError> {
+        if let Some(p) = self.memo.get(&node) {
+            return Ok(Rc::clone(p));
+        }
+        let out = self.compute(node)?;
+        self.pulled.push(node);
+        self.memo.insert(node, Rc::clone(&out));
+        Ok(out)
+    }
+
+    /// One node's Evaluate, by its offset.
+    fn compute(&mut self, node: u32) -> Result<PoseRef, SoldierEvalError> {
+        let fatal = SoldierEvalError::Fatal;
+        if let Some(i) = SAMPLERS.iter().position(|&s| s == node) {
+            let reference = self.reference;
+            let tracks = &mut self.sample_tracks;
+            return self.samplers[i].evaluate(reference, |t| tracks(i, t)).map_err(fatal);
+        }
+        if let Some(b) = BLENDS.iter().position(|s| s.offset == node) {
+            let blends = self.blends;
+            if blends[b].additive_weighted_slot().is_some() {
+                return Err(SoldierEvalError::Unported(0x0073_7423));
+            }
+            let reference = self.reference;
+            let result = blends[b].evaluate(reference.pose, |src| match self.pull(src) {
+                Ok(p) => Ok(p),
+                Err(e) => {
+                    let msg = format!("{e:?}");
+                    self.failure = Some(e);
+                    Err(msg)
+                }
+            });
+            return match result {
+                Ok(p) => Ok(p),
+                Err(msg) => Err(self.failure.take().unwrap_or(SoldierEvalError::Fatal(msg))),
+            };
+        }
+        if let Some(&(_, [p0, p1])) = SUBTRACTS.iter().find(|s| s.0 == node) {
+            let a = self.pull(p0)?;
+            let b = self.pull(p1)?;
+            return Subtract.evaluate(&a, &b).map_err(fatal);
+        }
+        if node == HAND_FIXUP.0 {
+            let a = self.pull(HAND_FIXUP.1[0])?;
+            let b = self.pull(self.hand_fixup.in1)?;
+            if let Some(addr) = hand_fixup_block(self.hand_fixup.b_e0) {
+                return Err(SoldierEvalError::Unported(addr));
+            }
+            let parents = self.parents;
+            return self.hand_fixup.evaluate(parents, &a, &b).map_err(fatal);
+        }
+        if node == GLOBAL_SRT.0 {
+            let input = self.pull(GLOBAL_SRT.1)?;
+            return self.global_srt.apply(&input).map_err(fatal);
+        }
+        if node == FOOT.0 {
+            let input = self.pull(GLOBAL_SRT.0)?;
+            if self.foot.leg_solver_enabled() {
+                return Err(SoldierEvalError::Unported(0x0074_45B5));
+            }
+            return self.foot.evaluate(&input, || Ok(Rc::clone(&input))).map_err(fatal);
+        }
+        if node == RESULT.0 {
+            return self.pull(FOOT.0);
+        }
+        Err(SoldierEvalError::Fatal(format!("soldier graph: node 0x{node:X} is not a node of the graph")))
     }
 }
 
