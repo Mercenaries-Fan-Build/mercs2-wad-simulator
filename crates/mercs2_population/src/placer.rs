@@ -170,15 +170,18 @@ pub struct RoadView {
 }
 
 impl RoadView {
-    /// `+0x20`: 0, or with a [`Self::lane_zero`] word `(word != 0) + 0x1A53CE0()`, a SecuROM helper whose constant is
-    /// not read: an error then.
-    pub fn word_20(&self) -> Result<u32, String> {
+    /// `+0x20`: 0 when the key has no `LaneZeroDirection` row, else `(word != 0) + 0x1A53CE0()`.
+    ///
+    /// The helper `0x1A53CE0` (descriptor `0x245C353`, the SecuROM VM wrapper) answers 1. PROVEN: the audit ran it
+    /// through the SecuROM VM from the exe's bytes (`game-files/canonical/dumps/mercs2_unpacked.exe`) on the NG and
+    /// MM captures, three context words each (`0`, `0x12345678`, `0x017BD9E8`): `eax = 1` in all six runs (log
+    /// `vm_const.log`, script `vm_const.py`, kept with the audit's evidence). The exe's `0x247C75E..0x247C782` writes
+    /// that sum to `+0x20`; the spawn `0x50AEC0` reads it as `0` keeps the side, `1` and any other value set it to
+    /// +1, `2` to -1 (`cmp`/`je` chain at `0x50AED5..0x50AEEE`).
+    pub fn word_20(&self) -> u32 {
         match self.lane_zero {
-            None => Ok(0),
-            Some(w) => Err(format!(
-                "road 0x{:08X}: out+0x20 = ({} != 0) + 0x1A53CE0(), the SecuROM helper's constant is not read",
-                self.key, w
-            )),
+            None => 0,
+            Some(w) => u32::from(w != 0) + 1,
         }
     }
 }
