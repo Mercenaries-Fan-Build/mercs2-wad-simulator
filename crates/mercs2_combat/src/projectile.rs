@@ -2076,6 +2076,13 @@ pub(crate) mod tests {
     type PassOne = (Result<u32, String>, Option<RuntimeProjectile>, Vec<(u32, WeaponFrame)>);
 
     fn pass_one(ray: u32) -> PassOne {
+        pass_one_with(ray, None, None, &ModifierMatrix::new()).0
+    }
+
+    /// [`pass_one`] with the struck object's surface (its ModifierKey row, `0x40000007`) and the round's DamageKey
+    /// (`0x40000001`) held by the host, and the matrix the body verdict reads. Also returns the last ray the frame
+    /// submitted (the round's next ray, the step's request), so a test can read its ignore list.
+    fn pass_one_with(ray: u32, struck: Option<u32>, damage: Option<u32>, matrix: &ModifierMatrix) -> (PassOne, Option<RayRequest>) {
         let mut state = FlightState::default();
         state.jobs.generation = 7;
         state.jobs.submit(request(1.0, 0, 0));
@@ -2087,12 +2094,57 @@ pub(crate) mod tests {
         let links = RuntimePhysicalLinks::new();
         let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links, actors: &NoPhysicsActorRows };
         let water = mercs2_water::WaterWorld::new();
-        let matrix = ModifierMatrix::new();
         let mut scenes = Scenes::default();
         scenes.so.insert(0x4000_0001, [0, 0, 0, 0, 32000 << 16]);
-        let got = projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), &matrix, &mut state, &mut SceneOnly::new(&mut scenes));
+        let got = {
+            let mut host = SceneOnly::new(&mut scenes);
+            if let Some(s) = struck {
+                host.modifier_key.insert(0x4000_0007, s);
+            }
+            if let Some(d) = damage {
+                host.damage_key.insert(0x4000_0001, d);
+            }
+            projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), matrix, &mut state, &mut host)
+        };
         let rec = world.get::<&RuntimeProjectile>(e).ok().map(|r| *r);
-        (got, rec, scenes.sets)
+        let next = state.jobs.requests().last().copied();
+        ((got, rec, scenes.sets), next)
+    }
+
+    /// A round's body hit on a car (`0x40000007`, the Car surface) by the Carbine bullet's DamageKey stops the round,
+    /// by the car row's `Bullet` cell (G18, `0.025`); by the default DamageKey (`0xED057225`, cell `0`) it passes
+    /// through with the struck guid. A human surface keeps the stand-in stop. The rows are read from the G18 table.
+    ///
+    /// The pass-through's record after its frame is the exe's (PROVEN from the bytes of `mercs2_unpacked.exe`, sha256
+    /// `8c179a99…`, image `pc-v10`): `FUN_00530FA0` writes the struck guid to the round's `+0x70` at `0x0053106D`
+    /// (`mov [edi+0x70], edx`, `edx` the body verdict's hit guid) and returns false. The schedule `FUN_005329E0` then
+    /// runs the step in the same frame (`0x00532B82`, `call 0x005310C0`, since the flags give check and step the same
+    /// frame, `0x00532B32` and `0x00532B82`). The step reads `+0x70` into the next ray's ignore list with flag byte 0
+    /// (`0x005312CE` `mov eax,[esi+0x70]`, `0x005312E0` `mov byte [esp+0x64],0`), submits that ray (`0x00531345`), stores
+    /// the handle in `+0x60` (`0x0053134B`), and clears `+0x70` (`0x0053134E` `mov dword [esi+0x70],0`). So after the frame
+    /// the round holds the next handle with `+0x70 == 0`, and the struck guid is the next ray's ignore `(0x40000007, 0)`.
+    #[test]
+    fn a_round_hitting_a_car_stops_or_passes_by_the_matrix_cell() {
+        let t = crate::damage::tests::g18_table();
+        let m = crate::damage::tests::g18_matrix(&t);
+        let bullet = 0x74FD_1BA9;
+        let cell = |dk| m.cell(SURFACE_KEY_CAR, dk).expect("the matrix has the Car row");
+        assert!(cell(bullet) > 0.0 && cell(DEFAULT_DAMAGE_KEY) <= 0.0, "the two cases differ by the matrix");
+        // The stop: the round is finished and kept, its cast handle cleared by the resolve, as the stand-in stop was.
+        let ((got, rec, _), _) = pass_one_with(0x0007_0002, Some(SURFACE_KEY_CAR), Some(bullet), &m);
+        assert_eq!(got, Ok(1), "a car stop: the round is finished and counted");
+        assert_eq!(rec.map(|r| (r.ray, r.penetrated)), Some((0, 0)), "a car stop: the cast handle cleared, no pass-through guid");
+        // The pass-through: the round is not finished, so the step runs after the check and submits the next ray (as
+        // the no-hit frame does); the step consumes the struck guid into that ray's ignore list and clears it.
+        let ((got, rec, _), next) = pass_one_with(0x0007_0002, Some(SURFACE_KEY_CAR), None, &m);
+        assert_eq!(got, Ok(1), "the pass goes on");
+        assert_eq!(rec.map(|r| (r.ray, r.penetrated)), Some((0x0008_0001, 0)), "a car pass-through: the next ray, +0x70 cleared by the step");
+        assert_eq!(next.map(|q| (q.ignore, q.ignore_flag)), Some((0x4000_0007, 0)), "a car pass-through: the next ray ignores the struck guid");
+        // The negative control: a human surface is not decided by the matrix; the stand-in stops.
+        let human = mercs2_formats::hash::pandemic_hash_m2("Human");
+        let ((got, rec, _), _) = pass_one_with(0x0007_0002, Some(human), Some(bullet), &m);
+        assert_eq!(got, Ok(1), "a human surface keeps the stand-in stop");
+        assert_eq!(rec.map(|r| r.ray), Some(0), "the stand-in stop clears the cast handle as the car stop does");
     }
 
     /// A stale handle is not finished and the round steps on; a miss in play goes through the
