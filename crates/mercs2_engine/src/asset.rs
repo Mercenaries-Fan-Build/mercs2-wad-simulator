@@ -693,6 +693,85 @@ mod tests {
             assert!(audio.borrow().banks.pending().is_empty());
         }
 
+        /// `VO.Cue` from Lua plays the retail line's wave and calls its callback once the line has played
+        /// to its end, with the callback's argument table ahead of the state (`gurpodium.lua`'s
+        /// `CueFinished(uGuid)` and `mrxvosequence.lua`'s `_NextStage(sVoState)`). The line is stage 1
+        /// of a mission VO sequence (`Fiona-In-Mission-Contract-Vz01-146`); the boot's `vo_fiona` and
+        /// `vo_stream` banks and its stream file are loaded as the boot loads them. The FNV-1a hash the
+        /// port used before names no cue.
+        #[test]
+        fn vo_cue_plays_the_retail_line_and_calls_back_when_it_ends() {
+            use crate::script_host::GameScriptHost;
+            use mercs2_audio::stream::AUDIO_DIR;
+            use mercs2_script::{EngineHost, ScriptHost};
+            use std::path::Path;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut game = GameScriptHost::new("vz");
+            game.attach_sound_assets(std::rc::Rc::new(std::cell::RefCell::new(AssetSource::discover(&path, &[]).expect("mount the stack"))));
+            assert!(game.sound_bank_op_with_callback("vo_fiona.english", false, true, 1), "vo_fiona.english accepted");
+            assert!(game.sound_bank_op_with_callback("vo_stream.english", true, true, 2), "vo_stream.english accepted");
+            game.serve_sound_banks().expect("the tables parse");
+            let install = Path::new(&path).parent().and_then(Path::parent).expect("the install folder").to_path_buf();
+            let audio = game.audio();
+            audio.borrow_mut().set_game_dir(install);
+            audio.borrow_mut().open_stream_file(&format!("{AUDIO_DIR}\\vo_stream.english.pws"), "vo_stream.pws").expect("the boot's VO stream opens");
+
+            let fiona = mercs2_formats::hash::pandemic_hash_m2("Fiona-In-Mission-Contract-Vz01-146");
+            assert!(audio.borrow().sounddb.find_cue(fiona).is_some(), "vo_Fiona routes the line");
+            let fnv = {
+                let mut h: u32 = 0x811c_9dc5;
+                for b in "Fiona-In-Mission-Contract-Vz01-146".as_bytes() {
+                    h ^= u32::from(*b);
+                    h = h.wrapping_mul(0x0100_0193);
+                }
+                h
+            };
+            assert!(audio.borrow().sounddb.find_cue(fnv).is_none(), "the FNV-1a hash names no cue");
+
+            let host = std::rc::Rc::new(std::cell::RefCell::new(game));
+            let sh = ScriptHost::bare().expect("the Lua host");
+            sh.register_engine(host.clone()).expect("the engine binds");
+            sh.exec(
+                r#"VO_state = nil; VO_arg = nil; VO_ok = VO.Cue(1, "Fiona-In-Mission-Contract-Vz01-146", function(a, s) VO_state = s; VO_arg = a end, {"ctx"}, 2, false)"#,
+                "@vo",
+            )
+            .expect("VO.Cue runs");
+            assert!(sh.eval::<bool>("return VO_ok").expect("VO.Cue returns a boolean"), "VO.Cue accepts the line");
+            assert!(audio.borrow().vo_is_active(), "the line is the active VO line");
+
+            // Advance the frame loop: audio ticks, then the script pump. The callback must stay silent
+            // while the wave plays, and must fire once the line has played to its end.
+            let shared: mercs2_script::SharedHost = host.clone();
+            let mut audible_ticks = 0usize;
+            let mut ticks = 0usize;
+            loop {
+                let state: Option<String> = sh.eval("return VO_state").expect("VO_state reads");
+                if let Some(state) = state {
+                    assert_eq!(state, "complete", "the line played to its end");
+                    break;
+                }
+                assert!(ticks < 60 * 60, "the line did not end within 60 s");
+                audio.borrow_mut().tick(1.0 / 60.0);
+                audible_ticks += usize::from(crate::audio::mixer::rms_i16(&audio.borrow_mut().render(735)) > 0.0);
+                sh.pump_callbacks(&shared, 1.0 / 60.0).expect("the callback pump");
+                ticks += 1;
+            }
+            println!("[vo-test] Fiona-In-Mission-Contract-Vz01-146: audible for {audible_ticks} ticks; callback fired after {ticks} ticks");
+            assert!(audible_ticks >= 60, "the wave was audible for {audible_ticks} ticks");
+            assert!(ticks >= audible_ticks, "the callback fired after the wave");
+            assert_eq!(sh.eval::<String>("return VO_arg").expect("the argument reads"), "ctx", "the callback's args come first");
+            assert!(!audio.borrow().vo_is_active(), "the ended line is no longer the active line");
+
+            // VO.Cancel addresses the same cue hash: the cancelled line's callback runs inside the call.
+            sh.exec(
+                r#"VO_state = nil; VO_ok = VO.Cue(1, "Fiona-In-Mission-Contract-Vz01-146", function(s) VO_state = s end, {}, 2, false); VO.Cancel(1, "Fiona-In-Mission-Contract-Vz01-146")"#,
+                "@vo",
+            )
+            .expect("VO.Cue then VO.Cancel run");
+            assert_eq!(sh.eval::<String>("return VO_state").expect("VO_state reads"), "cancel", "Cancel ends the line as cancelled, at once");
+            assert!(!audio.borrow().vo_is_active(), "Cancel removed the line");
+        }
+
         /// `Sound.GetAudioDir` returns the exe's `.\Data\Audios`, and the boot's three
         /// `Sound.OpenStreamFile(GetAudioDir() .. "\" .. file, alias)` calls open the install's `.pws`
         /// files in the stream table (`mrxsoundbanks.lua:89-108`, `0x035F0000`); the same call again
