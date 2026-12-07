@@ -135,7 +135,7 @@ fn the_bare_path_equals_the_exe() {
         assert_eq!(c.in0.len(), c.count, "{name}: in0 bones");
         assert_eq!(c.parents.len(), c.count, "{name}: parents");
         let mut h = node(c);
-        let got = h.evaluate(&c.parents, &c.in0).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let got = h.evaluate(&c.parents, &c.in0, &c.in1).unwrap_or_else(|e| panic!("{name}: {e}"));
         compare(&h, &got, c).unwrap_or_else(|e| panic!("{name}: {e}"));
         bones += got.len();
     }
@@ -150,26 +150,27 @@ fn negative_controls_are_rejected() {
     let cases = load();
     for (name, c) in &cases {
         let mut h = node(c);
-        let swapped = h.evaluate(&c.parents, &c.in1).unwrap_or_else(|e| panic!("{name}: swapped: {e}"));
+        let swapped = h.evaluate(&c.parents, &c.in1, &c.in0).unwrap_or_else(|e| panic!("{name}: swapped: {e}"));
         assert!(compare(&h, &swapped, c).is_err(), "{name}: the exchanged inputs reproduce the exe, so the gate cannot tell them apart");
 
         let mut h = node(c);
-        let got = h.evaluate(&c.parents, &c.in0).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let got = h.evaluate(&c.parents, &c.in0, &c.in1).unwrap_or_else(|e| panic!("{name}: {e}"));
         h.counter_19c = c.counter_before;
         assert!(compare(&h, &got, c).is_err(), "{name}: a node whose counter was not advanced matches the exe's state");
     }
 }
 
-/// Flag bytes with a block bit (0x24 is the rifle class) are hard errors naming the block, not a bare-path result: the blocks are
-/// not ported. The bytes 0x20 and 0x80 have no bit of their own in the block tests and take the bare path (INFERRED from the
-/// jump table; the emulator gate runs 0x00 and 0x80, and 0x80 is bare by the same table).
+/// Flag bytes with a block bit outside the IK main body (0x01, 0x02, 0x08, 0x10, 0x40) are hard errors naming the block, not a
+/// bare-path result: those blocks are not ported. The byte 0x24 (the rifle class) takes the IK main body (flag 0x04) and then
+/// its sub-block (flag 0x20), which is not ported: a hard error too. Byte 0x04 alone runs the IK main body (gate A19,
+/// `tests/hand_fixup_ik_gates.rs`). The byte 0x20 has no block of its own and takes the bare path (INFERRED from the jump table).
 #[test]
 fn block_bytes_are_hard_errors() {
     let c = &load()[0].1;
-    for byte in [0x01u8, 0x02, 0x04, 0x08, 0x10, 0x24, 0x40, 0x44] {
+    for byte in [0x01u8, 0x02, 0x08, 0x10, 0x24, 0x40, 0x44] {
         let mut h = node(c);
         h.b_e0 = byte;
-        let err = h.evaluate(&c.parents, &c.in0).expect_err("a block byte is not ported");
+        let err = h.evaluate(&c.parents, &c.in0, &c.in1).expect_err("a block byte is not ported");
         assert!(err.contains("is not ported"), "0x{byte:02X}: {err}");
     }
 }
