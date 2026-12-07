@@ -9,18 +9,85 @@
 //! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("VO")`. Nothing else in
 //! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
-use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 
+use mercs2_luac::rt::{Function, Lua, MultiValue, Result as LuaResult, Value};
+
+use crate::attribution::LuaFnExt;
 use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
 
-/// A VO line's voice id, `0` → nil.
-///
-/// Deliberately **not** a [`Guid`]: the id is minted by the VO manager, not by the engine's GUID
-/// allocator, and nothing in the corpus round-trips it — `VO.Cancel` addresses a line by
-/// `(speaker, cue)`, not by the value `VO.Cue` returned, and no call site type-checks it.
-fn voice_opt(v: u64) -> Option<i64> {
-    if v == 0 { None } else { Some(v as i64) }
+/// The callbacks of the VO lines the scripts started, by line id: the function and the argument table
+/// its `VO.Cue` call passed.
+type VoCallbacks = Rc<RefCell<BTreeMap<u32, (Function, Vec<Value>)>>>;
+
+/// Run the callbacks of every VO line the engine has ended since the last pump, as
+/// `fCallback(unpack(tCallbackArgs), sVoState)` with `sVoState` `"complete"` or `"cancel"`.
+pub fn pump_vo_callbacks(lua: &Lua, host: &SharedHost) -> LuaResult<()> {
+    let Some(cbs) = lua.app_data_ref::<VoCallbacks>().map(|c| c.clone()) else { return Ok(()) };
+    loop {
+        // The host borrow ends before the callback runs: a callback may start the next line.
+        let ended = host.borrow_mut().vo_take_ended();
+        let Some((id, complete)) = ended else { break };
+        fire(&cbs, lua, id, complete)?;
+    }
+    Ok(())
+}
+
+/// Call the callback of line `id` with its arguments and the state the dispatcher reports.
+fn fire(cbs: &VoCallbacks, lua: &Lua, id: u32, complete: bool) -> LuaResult<()> {
+    let entry = cbs.borrow_mut().remove(&id);
+    let Some((f, mut args)) = entry else { return Ok(()) };
+    let state = if complete { "complete" } else { "cancel" };
+    args.push(Value::String(lua.create_string(state)?));
+    f.call_attr::<()>(MultiValue::from_vec(args), "VO.Callback")
+}
+
+/// The priority argument as the `VO.Cue` shim reads it (`FUN_0059F820`): a number, truncated, or a
+/// numeric string. Anything else leaves the shim's default, `VO.PRIORITY_SCRIPTED_FREEPLAY` (4).
+fn priority_of(v: Option<Value>) -> i64 {
+    let n = match v {
+        Some(Value::Number(n)) => Some(f64::from(n)),
+        Some(Value::String(s)) => s.to_string_lossy().trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    n.map(|n| n.trunc() as i64).unwrap_or(4)
+}
+
+/// The net-replication flag (`FUN_0059F6D0`): its truth value, `true` when the argument is absent.
+fn net_of(v: Option<Value>) -> bool {
+    match v {
+        None => true,
+        Some(Value::Nil) | Some(Value::Boolean(false)) => false,
+        Some(_) => true,
+    }
+}
+
+/// The arguments of `VO.Cue` / `VO.CueWithoutSubtitles`, in call order: `(speaker, cue, onEnd, args,
+/// priority, net)`.
+type CueArgs = (Option<Guid>, Option<String>, Option<Function>, Option<Value>, Option<Value>, Option<Value>);
+
+/// `VO.Cue` / `VO.CueWithoutSubtitles`. `nil` when the speaker or the cue is missing, or the cue name
+/// is empty (the shim's failure path returns nil, `0x005E9DE0`); otherwise the engine's verdict as a
+/// boolean (`FUN_004B86E0`): `false` when the line is refused, `true` when it is accepted.
+fn cue_line(lua: &Lua, host: &SharedHost, cbs: &VoCallbacks, subtitles: bool, args: CueArgs) -> LuaResult<Option<bool>> {
+    let (speaker, cue, callback, ctx, priority, net) = args;
+    let (Some(speaker), Some(cue)) = (speaker, cue) else { return Ok(None) };
+    if cue.is_empty() {
+        return Ok(None);
+    }
+    let start = host.borrow_mut().vo_cue(speaker.0, &cue, priority_of(priority), subtitles, net_of(net));
+    let Some(start) = start else { return Ok(Some(false)) };
+    if let Some(f) = callback {
+        cbs.borrow_mut().insert(start.id, (f, super::unpack_ctx(ctx)));
+    }
+    // The line it pre-empted ends as cancelled, now.
+    if let Some(prev) = start.displaced {
+        fire(cbs, lua, prev, false)?;
+    }
+    Ok(Some(true))
 }
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
@@ -44,40 +111,51 @@ pub const REQUIRED: &[Required] = &[
     Required { name: "RemoveSequence", corpus_calls: 1 },
 ];
 
-/// Voice-over playback. `Cue`/`CueWithoutSubtitles` play a VO line through the audio host
-/// ([`crate::EngineHost::vo_cue`]) and return the voice id (`0` → nil). Call shape is
-/// `VO.Cue(speakerGuid, cueHandle, [onComplete, args, ...])`; we forward the cue handle and ignore
-/// the trailing completion-callback args (a depth-pass VO-callback host seam — see report). The
-/// pause/cancel/sequence controls drive VO state we don't own yet, so they are faithful no-ops.
+/// Voice-over playback. `Cue` / `CueWithoutSubtitles` start a line through the audio host
+/// ([`crate::EngineHost::vo_cue`]) with the exe's argument reading: `(speaker, cue, [onEnd, args],
+/// [priority], [net])`. A line's callback runs when it ends (`"complete"`) or is cancelled, pre-empted
+/// or missing its sound data (`"cancel"`): cancels run inside the `VO.Cancel` call, ends in the frame's
+/// callback pump ([`pump_vo_callbacks`]). Subtitles and network replication are recorded on the line,
+/// not yet wired. The pause controls are faithful no-ops until the engine pauses a line's playback.
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
+    let callbacks: VoCallbacks = Rc::new(RefCell::new(BTreeMap::new()));
+    lua.set_app_data(callbacks.clone());
 
-    let h = host.clone();
-    b.real("Cue", lua.create_function(move |_, (_speaker, cue, _rest): (Guid, String, MultiValue)| {
-        Ok(voice_opt(h.borrow_mut().vo_cue(&cue)))
-    })?)?;
-    let h = host.clone();
-    b.real("CueWithoutSubtitles", lua.create_function(move |_, (_speaker, cue, _rest): (Guid, String, MultiValue)| {
-        Ok(voice_opt(h.borrow_mut().vo_cue(&cue)))
-    })?)?;
+    for (verb, subtitles) in [("Cue", true), ("CueWithoutSubtitles", false)] {
+        let h = host.clone();
+        let cbs = callbacks.clone();
+        b.real(verb, lua.create_function(move |lua, args: CueArgs| {
+            cue_line(lua, &h, &cbs, subtitles, args)
+        })?)?;
+    }
 
-    // Cancel / pause / cinematic-mode → the real VoManager (via the host AudioEngine).
-    let h = host.clone();
-    // ⚠ `VO.Cancel(uSpeaker, [vCue])` — argument 2 is **not always a cue name**: `mrxfactionmanager.lua:957,1121`
+    // `VO.Cancel(uSpeaker, [vCue])` — argument 2 is **not always a cue name**: `mrxfactionmanager.lua:957,1121`
     // pass `false`, `wifpmcinterior.lua:1775` omits it entirely, and only `gurpodium.lua:109` /
-    // `mrxvosequence.lua:205` pass a cue. A `String` parameter raised on the first two shapes, so this
-    // reads a `Value` and cancels by name only when one was actually given (otherwise: cancel whatever
-    // that speaker is saying — modelled as the no-name cancel the VoManager already has).
-    b.real("Cancel", lua.create_function(move |_, (_speaker, cue): (Guid, Option<Value>)| {
+    // `mrxvosequence.lua:205` pass a cue. A non-string reads as "no cue": the speaker's line, whatever it is.
+    let h = host.clone();
+    let cbs = callbacks.clone();
+    b.real("Cancel", lua.create_function(move |lua, (speaker, cue): (Option<Guid>, Option<Value>)| {
+        let Some(speaker) = speaker else { return Ok(()) };
         let name = match cue {
             Some(Value::String(s)) => s.to_string_lossy(),
             _ => String::new(),
         };
-        h.borrow_mut().vo_cancel(&name);
+        let cancelled = h.borrow_mut().vo_cancel(speaker.0, &name);
+        if let Some(id) = cancelled {
+            fire(&cbs, lua, id, false)?;
+        }
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("CancelAll", lua.create_function(move |_, _: MultiValue| { h.borrow_mut().vo_cancel_all(); Ok(()) })?)?;
+    let cbs = callbacks.clone();
+    b.real("CancelAll", lua.create_function(move |lua, _: MultiValue| {
+        let cancelled = h.borrow_mut().vo_cancel_all();
+        if let Some(id) = cancelled {
+            fire(&cbs, lua, id, false)?;
+        }
+        Ok(())
+    })?)?;
     let h = host.clone();
     b.real("Pause", lua.create_function(move |_, _: MultiValue| { h.borrow_mut().vo_set_paused(true); Ok(()) })?)?;
     let h = host.clone();
