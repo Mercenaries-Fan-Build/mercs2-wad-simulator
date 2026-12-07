@@ -138,6 +138,12 @@ fn wired(sw: &mut mercs2_engine::game_world::StreamingWorld) -> impl FnMut(&merc
 }
 
 /// The `[npc] idx42 … LandMovement built` node of the human on `e`: its controller holds the soldier node.
+/// The SkinPalette a spawned human carries in the game (`spawn_visual`). The headless spawn builds no visual, so this gives the
+/// entity the palette the controller pass writes ([`mercs2_engine::spawn::soldier_step`]); the pass's rest pose is not read here.
+fn give_palette(ecs: &std::cell::RefCell<mercs2_core::World>, e: mercs2_core::Entity) {
+    ecs.borrow_mut().insert_one(e, mercs2_core::SkinPalette { mats: Vec::new() }).expect("the human's SkinPalette");
+}
+
 fn holds_a_soldier_node(ecs: &std::cell::RefCell<mercs2_core::World>, e: mercs2_core::Entity) -> bool {
     let ecs = ecs.borrow();
     let c = ecs.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).expect("idx42's controller");
@@ -1559,6 +1565,7 @@ fn the_wired_soldier_inputs_are_gate_a9s_hero_rows() {
     assert_eq!(LookupCache::record_key(&rewritten, HANDLE_TABLE), record, "(b) the record key");
     let atype: HashMap<u32, u16> = rows.iter().filter(|r| r[0] == "atype").map(|r| (hex(r[3]), u16::from_str_radix(r[4], 16).unwrap())).collect();
     let mut clip_assets = HashMap::new();
+    let mut clip_anims = HashMap::new();
     // A9's atype rows are the assets its cases bound (a9_soldier_init_emu.py: "each bound asset's type word"); a row's
     // clip no case drew has none
     let (mut compared, mut unbound) = (0usize, Vec::new());
@@ -1574,7 +1581,7 @@ fn the_wired_soldier_inputs_are_gate_a9s_hero_rows() {
         assert_eq!(clips.len(), v[7].parse::<usize>().unwrap());
         assert_eq!((row.clips.clone(), row.min_time_scale.to_bits(), row.max_time_scale.to_bits()), (clips.clone(), hex(v[8]), hex(v[9])), "handle 0x{handle:08X}: the row");
         for clip in clips {
-            let kind = mercs2_engine::game_world::soldier_clip(&mut w, &mut clip_assets, clip).unwrap_or_else(|e| panic!("{e}")).map(|x| x.kind);
+            let kind = mercs2_engine::game_world::soldier_clip(&mut w, &mut clip_assets, &mut clip_anims, clip).unwrap_or_else(|e| panic!("{e}")).map(|x| x.kind);
             match atype.get(&clip) {
                 Some(&t) => {
                     assert_eq!(kind, Some(t), "clip 0x{clip:08X}: the asset kind");
@@ -1630,6 +1637,12 @@ impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
     fn player_motion(&self, guid: u32) -> Option<mercs2_engine::spawn::PlayerMotion> {
         self.player.filter(|(key, _)| *key == guid).map(|(_, m)| m)
     }
+    fn skeleton(&mut self, guid: u32) -> Result<std::sync::Arc<mercs2_engine::spawn::CivSkeleton>, String> {
+        self.sw.soldier_skeleton(guid)
+    }
+    fn clip_anim(&self, clip: u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>> {
+        self.sw.soldier_clip_anim(clip)
+    }
 }
 
 /// The aim bit through the real per-frame path: the hero a save load spawns (`mattias`, on foot, a player) gets its soldier
@@ -1664,6 +1677,7 @@ fn aim_bit_through_the_per_frame_pass() {
     let mut game = mercs2_engine::havok::HavokGame::default();
     drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
     let e = guids.borrow().entity_of(hero).expect("bound");
+    give_palette(&ecs, e);
     assert!(holds_a_soldier_node(&ecs, e), "idx42 built the hero's LandMovement node");
     assert!(ecs.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(e).is_ok(), "the hero's physics actor (0x17BF888)");
     assert_eq!(game.transition_queue.queue.count, 1, "idx42's setter (0x667F25) posted its record");
@@ -1792,6 +1806,7 @@ fn a_walk_leaves_the_stationary_mode_through_the_per_frame_pass() {
     let mut game = mercs2_engine::havok::HavokGame::default();
     drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
     let e = guids.borrow().entity_of(hero).expect("bound");
+    give_palette(&ecs, e);
     assert!(holds_a_soldier_node(&ecs, e), "idx42 built the hero's LandMovement node");
 
     // The port's on-foot move, on its own (no entity: it moves its own position over the floor).
@@ -1924,6 +1939,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
         let mut game = mercs2_engine::havok::HavokGame::default();
         drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
         let e = guids.borrow().entity_of(hero).expect("bound");
+        give_palette(&ecs, e);
         let carbine = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
         let item = guids.borrow().entity_of(carbine).expect("the Carbine's entity");
         {
@@ -2147,6 +2163,7 @@ fn the_gun_fires_through_the_runtime_tick() {
         let mut game = mercs2_engine::havok::HavokGame::default();
         drain(&ecs, &mut game, ops, &mut |w, at, rng, rt| sw.soldier_node(w, at, true, rng, rt));
         let e = guids.borrow().entity_of(hero).expect("bound");
+        give_palette(&ecs, e);
         let carbine = sw.spawn_unit(CARBINE, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
         let item = guids.borrow().entity_of(carbine).expect("the Carbine's entity");
         {
