@@ -9,8 +9,8 @@
 //! defined bit) and `tests/soldier_init_gates.rs` (gate A9: `0x689790` → `0x689B90` → the pool → Init run in the notes
 //! emulator on the mid-mission capture's twelve live soldiers and its hero, on a recycled and a fresh node, with the
 //! cache hitting and missing, `gates/a9_soldier_init_emu.py`). The per-frame Update `0x73CC40` is [`crate::soldier_update`].
-//! Not ported yet: the soldier node's Evaluate, and Hand Fixup's Evaluate blocks other than the bare path and the IK main body
-//! (`0x746110`, [`HandFixup::evaluate`], flag bytes 0x00 and 0x04; its other blocks and the 0x20 sub-block are listed there).
+//! Not ported yet: the soldier node's Evaluate, and Hand Fixup's Evaluate blocks other than the bare path, the IK main body
+//! and its 0x20 sub-block (`0x746110`, [`HandFixup::evaluate`], flag bytes 0x00, 0x04 and 0x24; its other blocks are listed there).
 //! The Subtract (`0xBD3520`) node is [`crate::graph::Subtract`].
 //!
 //! The graph: 39 samplers feed ten blends; two Subtract nodes take the aim pose relative to its reference; the blend
@@ -22,7 +22,7 @@
 use crate::foot_placement::{EntityTransform, FootPlacement};
 use crate::graph::{AnimAsset, Blend, BonePose, BoneTable, ClipLookup, GlobalSrt, PoseRef, Sampler, TRACK_FADING_IN};
 use crate::ik::{solve_two_joints, TwoJointsSetup};
-use crate::pose::{quat_set_mul, HkaPose};
+use crate::pose::{ld, quat_axis_angle, quat_set_mul, quat_twist_angle, st, HkaPose};
 use mercs2_core::random::Lcg;
 use std::rc::Rc;
 use mercs2_formats::anim_select::{LookupRow, EQUIPMENT_BARE, NONE_SENTINEL};
@@ -239,12 +239,26 @@ impl HandFixup {
     /// bone `b1`. The tail ([`hand_fixup_out`], `0x748358..0x7484CD`) then builds the output from pose A, and the exe's
     /// `0x5921C0` on `this+0x190` advances the counter `+0x19C`, zeroes `v_190` and sets `q_1a0` to the identity.
     ///
-    /// Errors (hard, not stand-ins): a byte with a block bit outside the `0x04` path ([`Self::BLOCK_BITS`]); a byte with
-    /// `0x04` and `0x20` (the sub-block `0x747CFC..0x747E40` needs `0x879560`, not ported).
+    /// Errors (hard, not stand-ins): a byte with a block bit outside the `0x04` path ([`Self::BLOCK_BITS`]).
     ///
     /// Gates: A17 (`tests/hand_fixup_gates.rs`, the bare path on constructed poses, bytes 0x00 and 0x80) and the IK main body
-    /// on the mid-mission capture's live hand-fixup nodes (`tests/hand_fixup_ik_gates.rs`).
+    /// and the 0x20 sub-block on the mid-mission capture's live hand-fixup nodes (`tests/hand_fixup_ik_gates.rs`, bytes 0x04
+    /// and 0x24).
     pub fn evaluate(&mut self, parents: &[i16], input0: &[BonePose], input1: &[BonePose]) -> Result<PoseRef, String> {
+        self.evaluate_with_sub_block_scale(parents, input0, input1, sub_block_scaled)
+    }
+
+    /// [`Self::evaluate`] with the sub-block's angle-to-scale step passed as `scale` (`(twist[0], angle)` to the scaled value);
+    /// [`Self::evaluate`] passes the exe's step, [`sub_block_scaled`]. The seam for the tampered-step gate
+    /// (`tests/hand_fixup_ik_gates.rs`), not a second evaluation path: every other step is the one `evaluate` runs.
+    #[doc(hidden)]
+    pub fn evaluate_with_sub_block_scale(
+        &mut self,
+        parents: &[i16],
+        input0: &[BonePose],
+        input1: &[BonePose],
+        scale: fn(f32, f32) -> f32,
+    ) -> Result<PoseRef, String> {
         if self.b_e0 & Self::BLOCK_BITS != 0 {
             return Err(format!(
                 "0x746110 Hand Fixup Evaluate with flag byte 0x{:02X}: its block (bits 0x{:02X} of [this+0xE0]) is not ported",
@@ -252,22 +266,36 @@ impl HandFixup {
                 self.b_e0 & Self::BLOCK_BITS
             ));
         }
-        if self.b_e0 & Self::IK_BIT != 0 && self.b_e0 & Self::IK_SUB_BIT != 0 {
-            return Err(format!(
-                "0x746110 Hand Fixup Evaluate with flag byte 0x{:02X}: the sub-block 0x747CFC..0x747E40 (bit 0x20 on the 0x04 path) is not ported; it calls 0x879560, which is not ported",
-                self.b_e0
-            ));
-        }
         let mut a = HkaPose::from_local(parents.to_vec(), input0)?;
         let mut b = HkaPose::from_local(parents.to_vec(), input1)?;
         if self.b_e0 & Self::IK_BIT != 0 {
             self.ik_main(&mut a, &mut b)?;
+            if self.b_e0 & Self::IK_SUB_BIT != 0 {
+                self.ik_sub_block(&mut a, scale)?;
+            }
         }
         let out = hand_fixup_out(&mut a)?;
         self.counter_19c = self.counter_19c.wrapping_add(1);
         self.v_190 = [0.0; 3];
         self.q_1a0 = [0.0, 0.0, 0.0, 1.0];
         Ok(Rc::new(out))
+    }
+
+    /// The sub-block `0x747CFC..0x747E40` (flag bit `0x20` on the `0x04` path, `0x747CF5`), after the IK main body (listing
+    /// `handoff/parity/ws-anim20/asm_sub_747CF5.txt`). Bone `b1 = [this+0x38]`'s local record is brought up to date
+    /// (`0x747D2C..0x747DAE`); its twist about x, `0x88DDA0` ([`quat_twist_angle`]), is added to the reference twist
+    /// `[this+0x58]` in 53 bits and scaled by `[0xBEB4E4]` = 1/256, stored as f32 (`0x747DCB..0x747DE0`). Then `0x879560` gives bone
+    /// `b3 = [this+0x40]`'s local record for writing (`0x747DE4`, [`HkaPose::access_bone_local_space`]), and that record's
+    /// rotation becomes `0x4240A0(1, 0, 0, 0; scaled)` = `0x88D400`, the axis-angle quaternion ([`quat_axis_angle`]) (`0x747E25..0x747E3E`).
+    fn ik_sub_block(&mut self, a: &mut HkaPose, scale: fn(f32, f32) -> f32) -> Result<(), String> {
+        let b1 = self.bones_38[0] as usize;
+        let b3 = self.bones_38[2] as usize;
+        a.bring_local_up_to_date(b1)?;
+        let angle = quat_twist_angle(a.local[b1].rotation, [1.0, 0.0, 0.0, 0.0]);
+        let scaled = scale(self.twist[0], angle);
+        a.access_bone_local_space(b3)?;
+        a.local[b3].rotation = quat_axis_angle([1.0, 0.0, 0.0, 0.0], scaled);
+        Ok(())
     }
 
     /// The IK main body `0x747592..0x747CF5` (flag bit `0x04`), transliterated operation by operation from the listing
@@ -396,19 +424,7 @@ fn hand_fixup_out(a: &mut HkaPose) -> Result<Vec<BonePose>, String> {
     let n = a.flags.len();
     let mut out = Vec::with_capacity(n);
     for b in 0..n {
-        if a.flags[b] & HkaPose::LOCAL_DIRTY != 0 {
-            let p = a.parents[b];
-            if p == -1 {
-                a.local[b] = a.model[b];
-            } else {
-                let p = p as usize;
-                if a.flags[p] & HkaPose::MODEL_DIRTY != 0 {
-                    a.calculate_bone_model_space(p)?;
-                }
-                a.local[b] = crate::pose::qs_set_mul_inverse_mul_sse(&a.model[p], &a.model[b]);
-            }
-            a.flags[b] &= !HkaPose::LOCAL_DIRTY;
-        }
+        a.bring_local_up_to_date(b)?;
         out.push(a.local[b]);
     }
     Ok(out)
@@ -419,6 +435,15 @@ fn hand_fixup_out(a: &mut HkaPose) -> Result<Vec<BonePose>, String> {
 pub const HAND_FIXUP_BONES: [u32; 4] = [0xEB6F_1B2D, 0xD34F_7713, 0x0371_9EEF, 0x328C_1F25];
 /// The two other bones of each Hand Fixup block (`0x7488EC`, `0x74891E`; `0x748984`, `0x7489B9`).
 pub const HAND_FIXUP_BLOCK_BONES: [[u32; 2]; 2] = [[0xB2C9_CE63, 0xBEFC_09A2], [0x20F6_35D9, 0x23F6_F598]];
+
+/// `[0xBEB4E4]`: the f32 0.666 (exe bytes `FA7E2A3F` at `0xBEB4E4`, `handoff/parity/ws-anim20/const_beb4e4_check.txt`).
+const SUB_BLOCK_SCALE: f32 = f32::from_bits(0x3F2A_7EFA);
+
+/// The sub-block's angle-to-scale step (`0x747DCB..0x747DE0`): `(twist[0] + angle) * [0xBEB4E4]` in 53 bits (`fld`, `fadd`,
+/// `fmul`), stored as f32 (`fstp`). `twist0` is `[this+0x58]`, `angle` the twist of bone `b1`'s local rotation (`0x88DDA0`).
+pub fn sub_block_scaled(twist0: f32, angle: f32) -> f32 {
+    st((ld(twist0) + ld(angle)) * ld(SUB_BLOCK_SCALE))
+}
 
 /// The handle table the dispatcher passes the soldier node's Init (`0xCFFE58`, `0x689CD4`): 29 AnimationLookup handles
 /// (bytes equal in the unpacked exe's `.data` and the captures).
