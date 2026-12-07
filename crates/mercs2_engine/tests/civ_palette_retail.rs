@@ -83,7 +83,9 @@ fn civilian_reference_palette_is_the_shipped_rest_palette() {
         let m = Model::load(&mut w, model).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
         let (verts, _, _, stats) = m.flatten();
         let rest = stats.skin_data().rest_palette(&verts).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
-        let palette = civ_palette_of(&sk, &mut Vec::new(), &sk.reference).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+        // the model instance's init records, as ModelName complete builds them (0x690190)
+        let mut init = mercs2_engine::game_world::model_instance_init(sk.parents.clone(), &sk.reference).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
+        let palette = civ_palette_of(&sk, &mut init, &sk.reference).unwrap_or_else(|e| panic!("model 0x{model:08X}: {e}"));
         let diff = max_abs_diff(&palette, &rest);
         worst = worst.max(diff);
         assert!(diff < 1e-5, "model 0x{model:08X}: the reference pose's palette differs from the shipped rest palette by {diff}");
@@ -131,8 +133,10 @@ fn an_activated_civilian_leaves_its_rest_palette_under_its_update() {
         .expect("a labelled civilian template with a _HumanPhysics record");
     let guid = 0x4004_0AA1;
     let (mut c, speeds, sk, mut rng) = activated_civilian(&mut w, &templates, template, model, guid).unwrap_or_else(|e| panic!("0x{template:08X}: {e}"));
-    let rest = civ_palette_of(&sk, &mut Vec::new(), &sk.reference).unwrap_or_else(|e| panic!("0x{template:08X}: {e}"));
-    let init_counters: Vec<u32> = sk.init_records.iter().map(|r| r.counter).collect();
+    // The model instance's own records, built from the init 0x690190 as ModelName complete builds them.
+    let mut records = mercs2_engine::game_world::model_instance_init(sk.parents.clone(), &sk.reference).unwrap_or_else(|e| panic!("0x{template:08X}: {e}"));
+    let rest = civ_palette_of(&sk, &mut records.clone(), &sk.reference).unwrap_or_else(|e| panic!("0x{template:08X}: {e}"));
+    let init_counters: Vec<u32> = records.iter().map(|r| r.counter).collect();
 
     let mut rt = RtHuman { facing: Vec3::new(0.0, 0.0, 1.0), facing_0c: Vec3::new(0.0, 0.0, 1.0), words_18: [0.0; 9], flags_3c: 0, flags_3e: 0, words_40: [0; 2] };
     let frame = ControllerFrame { primary: None, thrown: false, health: None, stance: DEFAULT_STANCE };
@@ -148,14 +152,14 @@ fn an_activated_civilian_leaves_its_rest_palette_under_its_update() {
             c.update(DT, &frame, &mut rt, &mut reads, &mut node_update).unwrap_or_else(|e| panic!("frame {f}: {e}"))
         };
         assert!(update.civ_update, "frame {f}: the civilian node's Update is due");
-        let stepped = civ_step(&mut c, DT, [rt.facing.x, rt.facing.z], &actor, IDENTITY, &mut unported).unwrap_or_else(|e| panic!("frame {f}: {e}"));
+        let stepped = civ_step(&mut c, &mut records, DT, [rt.facing.x, rt.facing.z], &actor, IDENTITY, &mut unported).unwrap_or_else(|e| panic!("frame {f}: {e}"));
         let Some(palette) = stepped else {
             println!("[civ-palette] frame {f}: the guard holds the palette (not a stance change's fade)");
             continue;
         };
         steps += 1;
         // every completed step adds 2 to each instance record's counter, from the init records
-        for (i, r) in c.civ_records.iter().enumerate() {
+        for (i, r) in records.iter().enumerate() {
             assert_eq!(r.counter, init_counters[i].wrapping_add(2 * steps), "frame {f}: bone {i}'s counter after {steps} steps");
         }
         last_diff = max_abs_diff(&palette, &rest);
