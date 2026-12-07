@@ -925,6 +925,14 @@ impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
     fn player_motion(&self, guid: u32) -> Option<mercs2_engine::spawn::PlayerMotion> {
         self.player.filter(|(key, _)| *key == guid).map(|(_, m)| m)
     }
+
+    fn skeleton(&mut self, guid: u32) -> Result<std::sync::Arc<mercs2_engine::spawn::CivSkeleton>, String> {
+        self.stream.borrow_mut().soldier_skeleton(guid)
+    }
+
+    fn clip_anim(&self, clip: u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>> {
+        self.stream.borrow().soldier_clip_anim(clip)
+    }
 }
 
 /// The engine `mesh::BoneRig` and the anim seam's `anim::pose::BoneRig` are field-identical but distinct
@@ -991,7 +999,7 @@ pub struct Mercs2Game {
     /// The unported listener completes the human-op drains logged ([`drain_human_ops`]), each once.
     unported_listeners: std::collections::BTreeSet<u32>,
     /// The unported code the controller pass reached ([`Mercs2Game::update_controllers`]), each logged once.
-    unported_in_controllers: std::collections::BTreeSet<u32>,
+    unported_in_controllers: std::collections::BTreeSet<(u32, u32)>,
     // Boot config (all `true` for the retail boot; `--interior-orbit` sets `interior_orbit`).
     wadpath: String,
     /// The level the session plays: `wadpath` is its WAD (`pick_level`).
@@ -3808,7 +3816,7 @@ impl Mercs2Game {
                 println!("[anim] human 0x{:08X}: release walk 0x6320B0 handed soldier node wrapper {w} back to the pool (0x68C070); free list {free:?}, used {used:?}", p.guid);
             }
             for &a in &p.unported {
-                if self.unported_in_controllers.insert(a) {
+                if self.unported_in_controllers.insert((p.guid, a)) {
                     let (_, what, owner) = mercs2_engine::spawn::UNPORTED_IN_UPDATE.iter().find(|u| u.0 == a).unwrap_or_else(|| panic!("[anim] unported 0x{a:08X} has no entry"));
                     println!("[unported] human 0x{:08X}: controller Update reached 0x{a:08X}, {what}; stream {owner}; the Update goes on", p.guid);
                 }
