@@ -111,6 +111,14 @@ pub struct MusicStateArgs {
     pub p6: f32,
 }
 
+/// A `VO.Cue` the engine accepted: the line's id (the script host keys its callback by it) and the id of
+/// the line it pre-empted, whose callback then receives `"cancel"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoStart {
+    pub id: u32,
+    pub displaced: Option<u32>,
+}
+
 /// Locating the decompiled game-script corpus (see `corpus.rs`) — the behavioural spec the replay
 /// suites and `examples/mission_lab.rs` run against. It is vendored inside this crate; [`corpus::root`]
 /// returns `Option` (`None` only when the vendored tree is absent) and callers degrade with
@@ -980,17 +988,27 @@ pub trait EngineHost {
         let _ = name;
         false
     }
-    /// `VO.Cue` → voice id.
-    fn vo_cue(&mut self, cue: &str) -> u64 {
-        let _ = cue;
-        0
+    /// `VO.Cue(speaker, cue, …)`: `Some` when the engine accepts the line (see [`VoStart`]), `None` when
+    /// it refuses it (`VO.Cue` returns `false`).
+    fn vo_cue(&mut self, speaker: u64, cue: &str, priority: i64, subtitles: bool, net: bool) -> Option<VoStart> {
+        let _ = (speaker, cue, priority, subtitles, net);
+        None
     }
-    /// `VO.Cancel(cue)` — stop the given VO line if it is playing.
-    fn vo_cancel(&mut self, cue: &str) {
-        let _ = cue;
+    /// `VO.Cancel(speaker, cue)`: cancel the active line of `speaker` whose cue is `cue` (an empty `cue`
+    /// matches any line of the speaker). Returns the id of the line cancelled.
+    fn vo_cancel(&mut self, speaker: u64, cue: &str) -> Option<u32> {
+        let _ = (speaker, cue);
+        None
     }
-    /// `VO.CancelAll` — stop the active VO line.
-    fn vo_cancel_all(&mut self) {}
+    /// `VO.CancelAll`: cancel the active line. Returns its id.
+    fn vo_cancel_all(&mut self) -> Option<u32> {
+        None
+    }
+    /// The active line's end, once its playback is done: its id, and `true` when it played to its end
+    /// (`false` = cancelled). `None` while the line still plays.
+    fn vo_take_ended(&mut self) -> Option<(u32, bool)> {
+        None
+    }
     /// `VO.Pause`/`Unpause`/`PauseAll`/`UnpauseAll` — pause/resume VO playback.
     fn vo_set_paused(&mut self, paused: bool) {
         let _ = paused;
@@ -2601,6 +2619,7 @@ impl ScriptHost {
     pub fn pump_callbacks(&self, host: &SharedHost, dt: f32) -> LuaResult<()> {
         crate::bindings::hud::pump_hud_callbacks(&self.lua, host, dt)?;
         crate::bindings::sound::pump_bank_callbacks(&self.lua, host)?;
+        crate::bindings::vo::pump_vo_callbacks(&self.lua, host)?;
         crate::bindings::player::pump_player_callbacks(&self.lua, host)
     }
 
