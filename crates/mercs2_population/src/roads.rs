@@ -18,8 +18,8 @@
 //!
 //! Not ported here:
 //! - the `PopulationDynamicRoad` deactivate (`0x66B600` → `0x5086C0` → `0x508720`), the other caller of `0x5066B0`.
-//! - the SecuROM helper `0x1A53CE0` the lookup adds to `out+0x20` on the `LaneZeroDirection` path
-//!   ([`RoadView::word_20`] errors there).
+//! - the SecuROM helper `0x1A53CE0` the lookup adds to `out+0x20` on the `LaneZeroDirection` path: it answers 1
+//!   (the VM run cited at [`RoadView::word_20`]), so the port's `word_20` carries that value, not a call here.
 //!
 //! The counters `+0x40..+0x8B` of an entry are the `RtPopMembership` consumer's ([`crate::membership`], gate P16).
 
