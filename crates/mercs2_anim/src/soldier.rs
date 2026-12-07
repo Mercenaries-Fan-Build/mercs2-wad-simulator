@@ -9,7 +9,7 @@
 //! defined bit) and `tests/soldier_init_gates.rs` (gate A9: `0x689790` → `0x689B90` → the pool → Init run in the notes
 //! emulator on the mid-mission capture's twelve live soldiers and its hero, on a recycled and a fresh node, with the
 //! cache hitting and missing, `gates/a9_soldier_init_emu.py`). The per-frame Update `0x73CC40` is [`crate::soldier_update`].
-//! Not ported yet: Evaluate, the Subtract (`0xBD3520`) node and Hand Fixup's Evaluate.
+//! Not ported yet: Evaluate and Hand Fixup's Evaluate. The Subtract (`0xBD3520`) node is [`crate::graph::Subtract`].
 //!
 //! The graph: 39 samplers feed ten blends; two Subtract nodes take the aim pose relative to its reference; the blend
 //! "MoveAim" (`+0x11B8`) mixes movement, loose movement, aim and the no-aim additive; Hand Fixup, the blend "PostIK", the
