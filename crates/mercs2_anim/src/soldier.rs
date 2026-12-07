@@ -92,7 +92,7 @@ pub const BLENDS: [BlendSpec; 11] = [
 pub const SUBTRACTS: [(u32, [u32; 2]); 2] = [(0xF98, [0x30C, 0x674]), (0x10EC, [0x75C, 0x109C])];
 /// Hand Fixup (`0x7484D0`, vtable `0xBD3580`) at `+0x1230`: input 0 MoveAim, input 1 the mid sweep (`0x73B440..0x73B47A`).
 pub const HAND_FIXUP: (u32, [u32; 2]) = (0x1230, [0x11B8, 0xCD0]);
-/// GlobalSRT Fixup (`0x744390`) at `+0x1464`, fed by PostIK (`0x73B4C1`).
+/// GlobalSRT Fixup (Evaluate `0x744120`, vtable `0xBD33A8` slot 2, PROVEN by main from `.rdata`) at `+0x1464`, fed by PostIK (`0x73B4C1`).
 pub const GLOBAL_SRT: (u32, u32) = (0x1464, 0x13F0);
 /// Foot Placement (`0x744B70`) at `+0x14C4`: both inputs the root fixup (`0x73B4E0..0x73B51A`).
 pub const FOOT: (u32, [u32; 2]) = (0x14C4, [0x1464, 0x1464]);
