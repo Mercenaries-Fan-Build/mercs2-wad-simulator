@@ -430,6 +430,20 @@ impl Blend {
         }
         Ok(Rc::new(acc))
     }
+
+    /// The first additive-mode track (mode 1 or 2) that carries weight, the one [`Blend::evaluate`] refuses (its second pass
+    /// `0x737423..0x73817F` is not ported). `None` when the blend has one weighted track, which passes its source through
+    /// before any mode is read.
+    pub fn additive_weighted_slot(&self) -> Option<usize> {
+        if self.single.is_some() {
+            return None;
+        }
+        self.active.iter().copied().find(|&slot| {
+            let t = &self.slots[slot];
+            let mode = t.flags & 7;
+            (mode == 1 || mode == 2) && t.weight * t.eased > WEIGHT_EPSILON
+        })
+    }
 }
 
 /// The Subtract node (vtable `0xBD3520`, slot 2 Evaluate `0x7459F0`, 1615 bytes): the delta of its two inputs. Port 0 (`+0x28`)
