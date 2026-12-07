@@ -114,7 +114,7 @@ pub use music::{DeckState, MusicStateMachine};
 pub use soundbank::{Soundbank, SoundbankError};
 pub use sounddb::{CategoryEntry, CueEntry, SoundDb, SoundDbError, SOUNDDB_TAG};
 pub use spatial::{Listener, ListenerSet, MAX_LISTENERS};
-pub use vo::{VoManager, VoPriority};
+pub use vo::{VoCue, VoEnd, VoLine, VoManager, VoPriority};
 pub use voice::{InstanceState, Voice, VoiceId, VoicePool, VoiceRequest};
 pub use wave::{DecodedClip, WaveError, Wavebank, WavebankFile};
 
@@ -335,11 +335,14 @@ mod tests {
         let v = eng.get_category_volume("music");
         assert!(v < 1.0 && v > 0.2, "music category mid-fade ({v})");
 
-        // VO arbitration: cinematic pre-empts contract; freeplay cannot pre-empt cinematic.
-        assert!(eng.vo_cue(1, 0xAAAA, VoPriority::Contract, true, None));
-        assert!(eng.vo_cue(2, 0xBBBB, VoPriority::Cinematic, true, None));
+        // VO arbitration: cinematic (0) pre-empts contract (2); freeplay (4) cannot pre-empt cinematic.
+        assert!(matches!(eng.vo_cue(1, 0xAAAA, VoPriority::SCRIPTED_CONTRACT, true, true), VoCue::Accepted { .. }));
+        assert!(matches!(
+            eng.vo_cue(2, 0xBBBB, VoPriority::CINEMATIC, true, true),
+            VoCue::Accepted { displaced: Some(ref old), .. } if old.cue == 0xAAAA
+        ));
         assert_eq!(eng.vo.active().unwrap().cue, 0xBBBB);
-        assert!(!eng.vo_cue(3, 0xCCCC, VoPriority::Freeplay, true, None));
+        assert!(matches!(eng.vo_cue(3, 0xCCCC, VoPriority::SCRIPTED_FREEPLAY, true, true), VoCue::Rejected));
 
         // Master duck is ref-counted.
         eng.duck_master_volume(0.0);
