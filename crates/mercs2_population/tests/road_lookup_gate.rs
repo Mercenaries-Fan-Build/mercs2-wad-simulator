@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use mercs2_population::{PathSpline, RoadContainer, RoadLookup, RoadSource, RoadTable, TableLookup, ROAD_POOL};
+use mercs2_population::{PathSpline, RoadContainer, RoadEntry, RoadLookup, RoadSource, RoadTable, RoadView, TableLookup, ROAD_POOL};
 
 /// `[0xDD1274]` in the mid-mission capture: the free entries before every case.
 const CAPTURE_FREE: usize = 953;
@@ -208,9 +208,9 @@ fn run(text: &str) -> (usize, usize, usize, usize) {
                     assert_eq!(v.lanes[..], *src.own_row(RoadContainer::LaneData, w[21]).unwrap(), "{name}: 0x{key:08X}: LaneData row");
                     assert_eq!((road_key, lanes_key), (w[20], w[21]), "{name}: 0x{key:08X}: whose rows");
                     assert_eq!((v.path, v.length.to_bits()), (w[22], w[23]), "{name}: 0x{key:08X}: path and length");
-                    // the helper 0x1A53CE0 answered 0 in the emulation: +0x20 = (word != 0)
-                    assert_eq!(v.lane_zero.map_or(0, |z| u32::from(z != 0)), w[24], "{name}: 0x{key:08X}: +0x20");
-                    assert_eq!(v.word_20().is_err(), v.lane_zero.is_some());
+                    // the helper 0x1A53CE0 answers 1 (the SecuROM VM run cited at `RoadView::word_20`): +0x20 = (word != 0) + 1
+                    assert_eq!(v.word_20(), w[24], "{name}: 0x{key:08X}: +0x20");
+                    assert_eq!(v.word_20() == 0, v.lane_zero.is_none(), "{name}: 0x{key:08X}: +0x20 is 0 without a LaneZeroDirection row");
                     assert_eq!(r[r.len() - 1], "1", "{name}: +0x24");
                     if let Some(c) = caps.get(&key) {
                         capped.insert(key);
@@ -261,9 +261,28 @@ fn the_placer_gate_road_rows_match_the_lookup() {
         let lanes: Vec<u32> = r[14..30].iter().map(|s| hex(s)).collect();
         assert_eq!((v.key, v.path, v.length.to_bits()), (hex(r[8]), hex(r[9]), hex(r[13])), "P7 road {}", r[1]);
         assert_eq!(v.lanes[..], lanes[..], "P7 road {}: lanes", r[1]);
-        assert_eq!(v.lane_zero.map_or(0, |z| u32::from(z != 0)), hex(r[11]), "P7 road {}: +0x20", r[1]);
+        assert_eq!(v.word_20(), hex(r[11]), "P7 road {}: +0x20", r[1]);
         n += 1;
     }
     println!("P7's {n} road rows equal the lookup's");
     assert_eq!(n, 27, "P7 records 27 roads on the capture as it is");
+}
+
+/// `+0x20` of a road with a `LaneZeroDirection` row is `(word != 0) + 0x1A53CE0()`, and the helper answers 1 (PROVEN:
+/// the SecuROM VM run on the exe's bytes, `handoff/parity/ws-nopanic1/vm_const.log`). So the value is 1 for a zero
+/// word, 2 otherwise, and 0 without a row. Before this the port returned an error here and the game stopped.
+#[test]
+fn the_lane_zero_word_20_is_the_exe_value() {
+    let view = |lane_zero| RoadView {
+        key: 0x121E62,
+        entry: RoadEntry { matrix: [0.0; 16], counters: [0; 19], bounds: [0.0; 4], w9c: 0 },
+        road: [0; 10],
+        path: 0,
+        length: 0.0,
+        lanes: [0; 16],
+        lane_zero,
+    };
+    assert_eq!(view(None).word_20(), 0);
+    assert_eq!(view(Some(0)).word_20(), 1);
+    assert_eq!(view(Some(0x4D)).word_20(), 2);
 }
