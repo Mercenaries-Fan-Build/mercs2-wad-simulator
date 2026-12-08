@@ -329,6 +329,8 @@ mod tests {
         assert_eq!(action_code("enter"), b'n');
         assert_eq!(action_code("exit"), b'x');
         assert_eq!(action_code("a"), b'a');
-        assert_eq!(action_code("Alive"), b'a');
+        assert_eq!(action_code("alive"), b'a');
+        // The exe compares the first byte with lowercase `a` only (`cmp byte [eax], 0x61`), so `Alive` is `tolower('l')`.
+        assert_eq!(action_code("Alive"), b'l');
     }
 }
