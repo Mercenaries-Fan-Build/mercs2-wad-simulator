@@ -23,8 +23,9 @@
 //! `(3794, 451, -3911)`, off-map high-Y — [`pmc::PMC_INTERIOR_SPAWN`]).
 //!
 //! `--stream` selects the alternate free-fly streaming world (`mercs2_engine::game_world::
-//! run_game_world`) at the same spawn; `--interior-orbit` adds the debug orbit camera; `--plan`
-//! prints the boot-state without rendering.
+//! run_game_world`) at the same spawn; `--interior-orbit` adds the debug orbit camera; `--free-camera`
+//! boots the free-fly camera in place of the third-person one (a diagnostic, not a base-game feature);
+//! `--plan` prints the boot-state without rendering.
 //!
 //! # The two roots: install and saves
 //! Both are resolvable from the command line; neither requires the Windows registry. See
@@ -158,6 +159,13 @@ fn main() {
     let wadpath = resolve_roots(&args);
 
     let plan_only = args.iter().any(|a| a == "--plan");
+    // `--free-camera`: the diagnostic free-fly camera for the full world. `--stream` is already free-fly with no
+    // third-person camera to replace, so the pair is refused rather than silently ignoring the flag.
+    let free_camera = args.iter().any(|a| a == "--free-camera");
+    if free_camera && args.iter().any(|a| a == "--stream") {
+        eprintln!("mercs2_game: --free-camera replaces the third-person camera of the full world; --stream is free-fly already");
+        std::process::exit(2);
+    }
     // Optional explicit profile path (positional); else newest in the save folder. Skip the values of
     // the value-taking flags — see [`VALUE_FLAGS`].
     let value_idxs: Vec<usize> = args
@@ -207,6 +215,7 @@ fn main() {
             hero::player_model_candidates(1, 0),
             None,
         );
+        game.free_camera_tool = free_camera;
         if let Some(name) = &level {
             game.pick_level(name, name).unwrap_or_else(|e| {
                 eprintln!("mercs2_game: --level {name}: {e}");
@@ -249,6 +258,7 @@ fn main() {
             hero::player_model_candidates(1, 0), // retail new game: Mattias, default skin
             menu,
         );
+        game.free_camera_tool = free_camera;
         if !dev_menu {
             let shell = mercs2_engine::shell::shell_wads(&wadpath)
                 .and_then(|wads| mercs2_engine::shell::Shell::open(&wads, saves, &wadpath))
@@ -408,6 +418,7 @@ fn main() {
         let mut game = world::Mercs2Game::new(
             wadpath, true, true, true, true, true, orbit, stockpile, models, None,
         );
+        game.free_camera_tool = free_camera;
         // Resolve the boot the SAME way a menu pick does, so the direct path also hands the save to the
         // script host. Without this the master script would see no save and take its new-game branch —
         // booting the opening contract instead of resuming the profile that was just parsed.
