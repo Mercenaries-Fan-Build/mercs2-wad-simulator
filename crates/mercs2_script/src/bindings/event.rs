@@ -17,9 +17,13 @@
 //!
 //! **What's real here:** `ScriptEvent` (Post → filter → callback) and `TimerRelative` (advanced by the
 //! engine each tick via the non-tracked `Event.__pump(dt)` hook). `Create` vs `CreatePersistent` =
-//! one-shot vs re-arm. The condition kinds that need world state (`ObjectProximity`/`ObjectDeath`/
-//! `Boundary`/`ObjectInSeat`) register + `Delete` cleanly but do not fire yet — the engine must feed
-//! their conditions (a later wiring; they show as red hooks in the harness).
+//! one-shot vs re-arm. `ObjectDeath` fires from `fire_object_death` (the `Object.Kill` binding), and
+//! `ObjectInSeat` fires from the seat queue (`fire_object_in_seat`, drained by `pump_resident`).
+//! DEPARTURE: the exe polls `ObjectInSeat` in its per-tick walk (`FUN_005EB560`, category 4), and the
+//! port feeds it from the seat queue instead; the same walk polls `ObjectDeath` (category 2), which the
+//! port feeds from `Object.Kill`. `ObjectProximity` and `Boundary` (category 7) register + `Delete`
+//! cleanly but do not fire yet: the exe evaluates them through SecuROM VM bodies (see
+//! `handoff/parity/ws-events1/map_events.md`), so they show as red hooks in the harness.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
