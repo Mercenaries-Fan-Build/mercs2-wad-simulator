@@ -126,7 +126,7 @@ pub struct Ctx<'a> {
     pub scope: crate::scene::WorldScope,
     pub scene: &'a mut Scene,
     pub input: &'a Input<'a>,
-    /// Keys that transitioned to pressed THIS frame (rising edges) — for menu nav + the Tab cam toggle.
+    /// Keys that transitioned to pressed THIS frame (rising edges) — for menu nav.
     pub pressed: &'a std::collections::HashSet<KeyCode>,
     /// Keys that went back up THIS frame.
     pub released: &'a std::collections::HashSet<KeyCode>,
@@ -694,7 +694,7 @@ fn open<G: Game + 'static>(
                     last = now;
                     fps.frame(now, interval);
                     fps.stage(&mut scene);
-                    // Rising key edges this frame (menu nav + Tab toggle) + poll the gamepad up front so
+                    // Rising key edges this frame (menu nav) + poll the gamepad up front so
                     // both the menu and the game layers see fresh input.
                     let pressed: std::collections::HashSet<KeyCode> = held.difference(&prev_held).copied().collect();
                     let released: std::collections::HashSet<KeyCode> = prev_held.difference(&held).copied().collect();
