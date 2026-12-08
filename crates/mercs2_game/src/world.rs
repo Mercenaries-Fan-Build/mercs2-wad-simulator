@@ -1014,6 +1014,9 @@ pub struct Mercs2Game {
     spawn_interior: bool,
     load_props: bool,
     interior_orbit: bool,
+    /// `--free-camera`: the free-fly camera is the camera the boot plays with, a diagnostic tool; not a
+    /// base-game feature (Tab is `PrimarySwitch` in `Mercs2.ini`).
+    pub free_camera_tool: bool,
     // Shell menu + the selected (or direct-boot default) save parameters.
     menu: Option<crate::menu::Menu>,
     player_models: Vec<String>,
@@ -1267,6 +1270,7 @@ impl Mercs2Game {
             spawn_interior,
             load_props,
             interior_orbit,
+            free_camera_tool: false,
             menu,
             player_models,
             hero_character: String::from("mattias"),
@@ -1645,7 +1649,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
             .map(|p| mercs2_engine::input::Bindings::load(&p, mercs2_engine::input::Bindings::XBOX_360_SECTION))
             .unwrap_or_default();
         mercs2_engine::app::GameConfig {
-            title: "Mercenaries 2 — world (Tab: free / third-person)".into(),
+            title: "Mercenaries 2 — world".into(),
             size: (1280.0, 720.0),
             grab_cursor: true,
             sun,
@@ -2564,7 +2568,7 @@ impl Mercs2Game {
             }
         }
         if self.start_tps && self.player.entity.is_some() {
-            self.mode = CamMode::ThirdPerson;
+            self.mode = if self.free_camera_tool { CamMode::Free } else { CamMode::ThirdPerson };
         }
         self.game_start = std::time::Instant::now();
         self.play_clock = Some(self.game_start);
@@ -2618,10 +2622,6 @@ impl Mercs2Game {
             req.respond(out);
         }
         self.apply_seat_changes(ctx.world);
-        // Tab toggles the free / third-person camera (rising edge).
-        if ctx.pressed.contains(&KeyCode::Tab) {
-            self.mode = if self.mode == CamMode::Free { CamMode::ThirdPerson } else { CamMode::Free };
-        }
         let dt = ctx.dt;
         let look = 1.6 * dt;
         // Mouse-look: apply ini sensitivity + invert-Y to the engine-resolved delta.
@@ -3061,7 +3061,7 @@ impl Mercs2Game {
         // The gameplay camera's shake pass (`FUN_0070C250`, last in every camera class's update): the camera
         // message ring is drained first (`0x70F330`), each message reaching the camera that follows its `h0`
         // (the hero, or the vehicle it rides), then the block moves the record the view is built from. The
-        // port's free-fly camera has no record.
+        // port's free-fly camera follows no hero, so it takes no shake.
         if self.mode != CamMode::Free {
             let (posts, rng, followed, seated) = {
                 let mut host = self.script_host.borrow_mut();
@@ -3145,18 +3145,20 @@ impl Mercs2Game {
         if self.mode != CamMode::Free {
             self.population_record = Some(record);
         }
-        // The free-fly and orbit cameras are the port's own tools, with no camera record.
-        let projection = if self.interior_orbit || self.mode == CamMode::Free {
-            mercs2_engine::app::CameraProjection::Perspective { near: if self.interior_orbit { 1.0 } else { 0.5 }, far: 30000.0, horizontal_fov: None }
+        // The free-fly camera (`--free-camera`) takes the same record as the gameplay camera: its owner ticked it
+        // above, so the frame's projection is the one the water's projected grid reads. The interior debug orbit
+        // (`--interior-orbit`) is the one tool with no record: a perspective projection.
+        let projection = if self.interior_orbit {
+            mercs2_engine::app::CameraProjection::Perspective { near: 1.0, far: 30000.0, horizontal_fov: None }
         } else {
             mercs2_engine::app::CameraProjection::Record(record)
         };
         // Camera owner 0's record as PlayerReticleUpdate reads it (`[0x011761B0] + 0x20`): the world matrix's rows 1-3
         // (the view's inverse, as the population anchors take it) and the record's near `+0x50` and fov `+0x58`
-        // (INFERRED: the per-view record `FUN_004665E0` assembles is the entry the reticle reads). The tool cameras
-        // have no record.
+        // (INFERRED: the per-view record `FUN_004665E0` assembles is the entry the reticle reads). The free-fly
+        // tool has no reticle: the reticle is the gameplay HUD.
         let reticle_camera = match &projection {
-            mercs2_engine::app::CameraProjection::Record(r) => {
+            mercs2_engine::app::CameraProjection::Record(r) if self.mode != CamMode::Free => {
                 let world = view.inverse();
                 Some(mercs2_engine::player_reticle::ReticleCamera {
                     up: world.y_axis.truncate().to_array(),
@@ -3166,7 +3168,7 @@ impl Mercs2Game {
                     fov: r.fov,
                 })
             }
-            mercs2_engine::app::CameraProjection::Perspective { .. } => None,
+            _ => None,
         };
         self.runtime.gameplay.set_reticle_camera(reticle_camera);
         // The audio listener is the rendered camera's world matrix (`FUN_00608AA0` reads the camera
