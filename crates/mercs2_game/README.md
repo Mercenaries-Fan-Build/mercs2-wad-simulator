@@ -137,7 +137,8 @@ Full flag reference: `docs/cli/mercs2_game.md`.
 Internal (binary crate — no public API surface):
 
 * `world` — the render/boot path: `Mercs2Game` (the engine's `Game` impl), `WorldData`, the 19-phase
-  `load_world_data`, TPS/free camera toggle, player controller wiring, collision, audio hand-off.
+  `load_world_data`, the third-person camera (the free-fly camera is the `--free-camera` diagnostic), player
+  controller wiring, collision, audio hand-off.
 * `pmc` — PMC HQ interior: spawn/actor constants, `derive_interior_spawn`, `load_pmc_interior`,
   `RecruitUnlocks`, `Stockpile`.
 * `hero` — the three playable heroes: `HEROES`, `hero()`, `look_label()`, `player_model_candidates()`.
