@@ -509,6 +509,29 @@ fn rows(m: &glam::Mat4) -> [[f32; 4]; 4] {
     [0, 1, 2, 3].map(|i| [m.x_axis[i], m.y_axis[i], m.z_axis[i], m.w_axis[i]])
 }
 
+/// The projected grid of a frame (`FUN_00486390`) from its view and the projection the frame's view record
+/// builds ([`crate::projection::build`]): the view's frustum, eye and forward, over the water's watermap.
+fn projected_grid(watermap: &Watermap, amplitude_sum: f32, view: glam::Mat4, projection: crate::projection::Projection) -> Result<GridBuild, String> {
+    let c2w = view.inverse().to_cols_array();
+    let frustum = crate::projection::view_frustum(&projection, &c2w).map_err(|e| format!("water: view frustum: {e}"))?;
+    let inputs = GridInputs {
+        view_enabled: true,
+        view_index_is_2: false,
+        water_globals: true,
+        near: projection.near,
+        far: projection.far,
+        forward: [c2w[8], c2w[9], c2w[10]],
+        eye: [c2w[12], c2w[13], c2w[14]],
+        corners: frustum.frustum.corners,
+        view: frustum.view,
+        camera_to_world: c2w,
+        projection: projection.rows,
+        watermap: Some(watermap),
+        amplitude_sum,
+    };
+    build_grid(&inputs, rcpps_estimate).map_err(|e| e.to_string())
+}
+
 impl RenderNode for WaterNode {
     fn id(&self) -> PassId {
         PassId::WaterSurface
@@ -516,24 +539,7 @@ impl RenderNode for WaterNode {
 
     fn record(&self, ctx: &mut PassCtx<'_>) {
         let projection = ctx.projection.unwrap_or_else(|| panic!("water: the frame's view has no projection record (Scene::set_view_record), the projected grid cannot be built"));
-        let c2w = ctx.view.inverse().to_cols_array();
-        let frustum = crate::projection::view_frustum(&projection, &c2w).unwrap_or_else(|e| panic!("water: view frustum: {e}"));
-        let inputs = GridInputs {
-            view_enabled: true,
-            view_index_is_2: false,
-            water_globals: true,
-            near: projection.near,
-            far: projection.far,
-            forward: [c2w[8], c2w[9], c2w[10]],
-            eye: [c2w[12], c2w[13], c2w[14]],
-            corners: frustum.frustum.corners,
-            view: frustum.view,
-            camera_to_world: c2w,
-            projection: projection.rows,
-            watermap: Some(&self.watermap),
-            amplitude_sum: self.amplitude_sum,
-        };
-        let words = match build_grid(&inputs, rcpps_estimate).unwrap_or_else(|e| panic!("water: projected grid: {e}")) {
+        let words = match projected_grid(&self.watermap, self.amplitude_sum, ctx.view, projection).unwrap_or_else(|e| panic!("water: projected grid: {e}")) {
             GridBuild::Visible(words) => words,
             // No part of the view frustum lies in the water's height band: nothing is drawn (`W+0xCA4` = 0).
             GridBuild::Invisible => return,
@@ -592,5 +598,25 @@ impl RenderNode for WaterNode {
         pass.set_vertex_buffer(0, self.grid_vertices.slice(..));
         pass.set_index_buffer(self.grid_indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed(0..self.grid_index_count, 0, 0..1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The free camera's frame (`--free-camera`) carries a view record built the way the gameplay camera's is:
+    /// its camera owner ticks the record `RECORD_START` (the free camera's params, no water blend), and the
+    /// projection that record builds gives the water's projected grid over a level surface with the eye above it.
+    #[test]
+    fn the_free_camera_view_builds_the_water_grid() {
+        let mut owner = crate::projection::CameraOwner::default();
+        let record = owner.tick(&crate::projection::RECORD_START, 100, 1.0 / 60.0);
+        let projection = crate::projection::build(&crate::projection::Viewport::full_screen(1280, 720), Some(&record));
+        let eye = glam::Vec3::new(0.0, 50.0, 0.0);
+        let view = glam::Mat4::look_at_lh(eye, eye + glam::Vec3::Z * 100.0, glam::Vec3::Y);
+        let watermap = Watermap::uniform(64, 32.0, 0.0, true);
+        let grid = projected_grid(&watermap, 0.0, view, projection).unwrap_or_else(|e| panic!("{e}"));
+        assert!(matches!(grid, GridBuild::Visible(_)), "the eye 50 m above the surface sees it: {grid:?}");
     }
 }
