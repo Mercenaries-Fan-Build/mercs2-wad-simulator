@@ -21,9 +21,10 @@
 //! `ObjectInSeat` fires from the seat queue (`fire_object_in_seat`, drained by `pump_resident`).
 //! DEPARTURE: the exe polls `ObjectInSeat` in its per-tick walk (`FUN_005EB560`, category 4), and the
 //! port feeds it from the seat queue instead; the same walk polls `ObjectDeath` (category 2), which the
-//! port feeds from `Object.Kill`. `ObjectProximity` and `Boundary` (category 7) register + `Delete`
-//! cleanly but do not fire yet: the exe evaluates them through SecuROM VM bodies (see
-//! `handoff/parity/ws-events1/map_events.md`), so they show as red hooks in the harness.
+//! port feeds from `Object.Kill`. `Boundary` (category 7) is polled by the same walk as `ObjectHibernation`
+//! (`poll_cat7`, newest first): its parse, test and fire are the exe's, in `crate::boundary`, gated step by
+//! step against the exe (`tests/boundary_sequence_gate.rs`). `ObjectProximity` (category 7) still registers and
+//! deletes cleanly but does not fire: its hit path runs SecuROM VM code (`handoff/parity/ws-events1/map_events.md`).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -33,7 +34,9 @@ use mercs2_luac::rt::{Function, IntoLua, Lua, Result as LuaResult, Table, Value,
 
 use super::{Installed, NsBuilder, Required};
 use crate::attribution::LuaFnExt;
+use crate::boundary::{BoundaryError, BoundaryRecord, BoundaryWorld, FireArgs, RosterSlot};
 use crate::{Guid, SharedHost};
+use mercs2_formats::lineregion::LineShape;
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
 pub const NAMESPACE: &str = "Event";
@@ -517,6 +520,10 @@ struct EventReg {
     state_match: Option<(String, String)>,
     // GUI kinds with a checker: the record the checker last posted (the exe's per-registration state).
     gui_state: Option<Vec<u32>>,
+    // Boundary: the exe's record (parse, test and fire in `crate::boundary`), polled by the category-7 walk.
+    boundary: Option<BoundaryRecord>,
+    // Boundary: set once the registration has logged its unported step (see `test_cat7`).
+    boundary_logged: bool,
 }
 
 /// The script-side event manager: a handle→registration table. Shared (`Rc<RefCell>`) across the
@@ -622,6 +629,15 @@ fn make(
             }
         }
     }
+    // The Boundary parse runs here too (`0x5EB480` calls the vtable's parse before the record joins the list).
+    let boundary = if kind == KIND_BOUNDARY {
+        match create_boundary(&params, host)? {
+            Some(rec) => Some(rec),
+            None => return Ok(None),
+        }
+    } else {
+        None
+    };
     let mut m = mgr.borrow_mut();
     m.next += 1;
     let h = m.next;
@@ -641,9 +657,58 @@ fn make(
             in_seat,
             state_match,
             gui_state,
+            boundary,
+            boundary_logged: false,
         },
     );
     Ok(Some(h))
+}
+
+/// The engine's reads for `Event.Boundary` (`crate::boundary::BoundaryWorld`), from the host. A roster slot is the
+/// player record `FUN_006CDAF0` finds (`roster.get`); the transform is GetTransform's; the region shape is the placed
+/// LineRegion of the region entity.
+struct HostWorld<'a>(&'a dyn crate::EngineHost);
+
+impl BoundaryWorld for HostWorld<'_> {
+    fn transform(&self, guid: u64) -> Option<[f32; 3]> {
+        self.0.boundary_transform(guid)
+    }
+
+    fn roster_slot(&self, slot: u32) -> Option<RosterSlot> {
+        let w = self.0.player_world_ref()?;
+        w.roster.get(slot).map(|p| RosterSlot { character: p.character, joined: p.is_joined() })
+    }
+
+    fn region_shape(&self, region: u64) -> Option<LineShape> {
+        self.0.boundary_region_shape(region)
+    }
+}
+
+/// `Event.Boundary`'s parse on the Lua arguments `{subject, region, action, bStop}` (`0x5F3A40`'s readers): a region
+/// that is nil or not a guid, or an action that is not a string, is the exe's failed parse (`Event.Create` returns nil,
+/// nothing is registered). `bStop` is the boolean `true`; any other value reads as false (`0x59F6D0`'s two checks).
+/// A region with no transform is the exe's `Invalid region, region does not exist`, printed here and nil returned.
+fn create_boundary(params: &Table, host: &SharedHost) -> LuaResult<Option<BoundaryRecord>> {
+    let subject = params.get::<Guid>(1).unwrap_or(Guid::NONE).raw();
+    let Some(region) = params.get::<Guid>(2).ok().map(|g| g.raw()).filter(|&r| r != 0) else { return Ok(None) };
+    let Ok(action) = params.get::<String>(3) else { return Ok(None) };
+    let bstop = matches!(params.get::<Value>(4)?, Value::Boolean(true));
+    let h = host.borrow();
+    match BoundaryRecord::create(&HostWorld(&*h), subject, region, &action, bstop) {
+        Ok(rec) => {
+            if rec.flags & crate::boundary::MODE_MASK == 0 {
+                // The shape reads as mode 0 (no LineRegion record for the region when the handler is created): the
+                // exe's mode-0 path is SecuROM code, so the registration is logged and never evaluated.
+                eprintln!("[unported] Event.Boundary on region {region:#010x}: no LineRegion record at Create (mode 0); the registration is not evaluated");
+            }
+            Ok(Some(rec))
+        }
+        Err(BoundaryError::InvalidRegion(r)) => {
+            eprintln!("[boundary] Invalid region, region does not exist (region {r:#010x})");
+            Ok(None)
+        }
+        Err(e) => Err(mercs2_luac::rt::Error::RuntimeError(format!("Event.Boundary parse: {e:?}"))),
+    }
 }
 
 /// `Event.Post(name, data)` body: fire every `ScriptEvent` handler for `name` whose filter (if any)
@@ -676,32 +741,105 @@ fn post(mgr: &Mgr, name: &str, data: Value) -> LuaResult<()> {
     Ok(())
 }
 
-/// Poll every `ObjectHibernation` condition against the host and fire the ones that hold; one-shot
-/// handlers are removed (`FUN_005EB560`). The host borrow is dropped before any callback runs.
-fn poll_hibernation(mgr: &Mgr, host: &SharedHost) -> LuaResult<()> {
-    let regs: Vec<(i64, HibernationCondition)> = {
-        let m = mgr.borrow();
-        m.regs.iter().filter_map(|(h, r)| r.hibernation.clone().map(|c| (*h, c))).collect()
-    };
-    let due: Vec<i64> = {
-        let host = host.borrow();
-        regs.into_iter()
-            .filter(|(_, c)| match &c.subject {
+/// One category-7 record that fired this tick: its handler, the arguments it is called with after its own, and the
+/// condition's own arguments (`Boundary` only).
+struct Due {
+    callback: Function,
+    cbargs: Vec<Value>,
+    persistent: bool,
+    args: Option<FireArgs>,
+    label: &'static str,
+}
+
+/// Test one category-7 record (`Boundary` or `ObjectHibernation`) against the host; `None` when it does not fire.
+/// The host is borrowed for the test only.
+fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
+    let hibernation = mgr.borrow().regs.get(&h).and_then(|r| r.hibernation.clone());
+    if let Some(c) = hibernation {
+        let passes = {
+            let host = host.borrow();
+            match &c.subject {
                 HibernationSubject::Guid(g) => host.object_hibernation_passes(*g, c.state, c.detail),
                 HibernationSubject::Layer(l) => host.layer_hibernation_passes(l, c.state, c.detail),
-            })
-            .map(|(h, _)| h)
-            .collect()
-    };
-    for h in due {
-        // A callback fired earlier this poll may have deleted this handler.
-        let Some((callback, cbargs, persistent)) = mgr.borrow().regs.get(&h).map(|r| (r.callback.clone(), r.cbargs.clone(), r.persistent)) else {
-            continue;
+            }
         };
+        if !passes {
+            return Ok(None);
+        }
+        let m = mgr.borrow();
+        let Some(r) = m.regs.get(&h) else { return Ok(None) };
+        return Ok(Some(Due {
+            callback: r.callback.clone(),
+            cbargs: r.cbargs.clone(),
+            persistent: r.persistent,
+            args: None,
+            label: "Event.ObjectHibernation",
+        }));
+    }
+    let fire = {
+        let mut m = mgr.borrow_mut();
+        let Some(r) = m.regs.get_mut(&h) else { return Ok(None) };
+        let Some(rec) = r.boundary.as_mut() else { return Ok(None) };
+        let outcome = {
+            let host = host.borrow();
+            rec.test(&HostWorld(&*host))
+        };
+        match outcome {
+            Ok(false) => None,
+            Ok(true) => Some(rec.fire()),
+            Err(e) => {
+                // The exe's step this port does not evaluate (bStop's predicate, the mode-0 branch): one line, then
+                // the registration stays as it is.
+                if !r.boundary_logged {
+                    r.boundary_logged = true;
+                    eprintln!("[unported] Event.Boundary {h}: {e:?}: the registration is not evaluated");
+                }
+                None
+            }
+        }
+    };
+    let Some(args) = fire else { return Ok(None) };
+    let m = mgr.borrow();
+    let Some(r) = m.regs.get(&h) else { return Ok(None) };
+    Ok(Some(Due {
+        callback: r.callback.clone(),
+        cbargs: r.cbargs.clone(),
+        persistent: r.persistent,
+        args: Some(args),
+        label: "Event.Boundary",
+    }))
+}
+
+/// A guid as a Lua value (`lightuserdata`), or nil for `None`: the fire pushes a 0 subject or region as nil.
+fn opt_guid(lua: &Lua, guid: Option<u64>) -> LuaResult<Value> {
+    match guid {
+        Some(g) => Guid::from(g).into_lua(lua),
+        None => Ok(Value::Nil),
+    }
+}
+
+/// The category-7 walk (`FUN_005EB560`'s direct block): every `Boundary` and `ObjectHibernation` record, newest first
+/// (`0x5EB480` links a new record at the head of the list). Each is tested; a fired one hands its handler its
+/// arguments and is removed when it is one-shot. A `Boundary` handler gets `(subject, region, "enter"|"exit")` after
+/// its own arguments. The host borrow is dropped before any callback runs.
+fn poll_cat7(lua: &Lua, mgr: &Mgr, host: &SharedHost) -> LuaResult<()> {
+    let handles: Vec<i64> = {
+        let m = mgr.borrow();
+        m.regs.iter().rev().filter(|(_, r)| r.hibernation.is_some() || r.boundary.is_some()).map(|(h, _)| *h).collect()
+    };
+    for h in handles {
+        // A callback fired earlier in this walk may have deleted this handler.
+        let Some(due) = test_cat7(mgr, host, h)? else { continue };
+        let Due { callback, mut cbargs, persistent, args, label } = due;
+        if let Some(a) = args {
+            cbargs.push(opt_guid(lua, a.subject)?);
+            cbargs.push(opt_guid(lua, a.region)?);
+            cbargs.push(Value::String(lua.create_string(a.state)?));
+        }
         if !persistent {
             mgr.borrow_mut().regs.remove(&h);
         }
-        callback.call_attr::<()>(Variadic::from_iter(cbargs), "Event.ObjectHibernation")?;
+        callback.call_attr::<()>(Variadic::from_iter(cbargs), label)?;
     }
     Ok(())
 }
@@ -841,16 +979,16 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // Engine-driven timer pump (not a game cfunc — the render/sim loop calls this each tick). It is
     // also the one place game time advances: the clock moves first, so a timer callback that reads
-    // `Sys.MainTime` sees the tick it fired on. Then the polled conditions.
+    // `Sys.MainTime` sees the tick it fired on. Then the category-7 walk (Boundary and ObjectHibernation).
     let m = mgr.clone();
     let clock = super::script_clock(lua);
     let h = host.clone();
     b.extra(
         "__pump",
-        lua.create_function(move |_, dt: f32| {
+        lua.create_function(move |lua, dt: f32| {
             clock.advance(dt as f64);
             pump(&m, dt)?;
-            poll_hibernation(&m, &h)
+            poll_cat7(lua, &m, &h)
         })?,
     )?;
 
