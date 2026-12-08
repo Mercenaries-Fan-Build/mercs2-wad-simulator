@@ -1812,6 +1812,18 @@ impl EngineHost for GameScriptHost {
         // A live entity reports its CURRENT position (a physics-moved object's), an asleep one its row.
         self.position_of(guid).unwrap_or([0.0; 3])
     }
+    /// GetTransform (`FUN_00665AF0`) for `Event.Boundary`: the same position `object_get_position` reads, without
+    /// the zero default, so a guid with no row is `None` as the exe's false return.
+    fn boundary_transform(&self, guid: u64) -> Option<[f32; 3]> {
+        self.position_of(guid)
+    }
+    /// The region entity's placed `LineRegion` (the streaming world's record of it). `None` without an attached
+    /// streaming world, or while the entity's asset is not placed.
+    fn boundary_region_shape(&self, region: u64) -> Option<mercs2_formats::lineregion::LineShape> {
+        let key = u32::try_from(region).ok()?;
+        let stream = self.stream.as_ref()?.borrow();
+        stream.line_region_of(key).cloned()
+    }
     // ===== The player concern → `mercs2_player`. =====
     //
     // These two accessors replace 21 bespoke overrides. Three of the old ones encoded behaviour the
@@ -5521,6 +5533,66 @@ mod tests {
         /// The boot flow against the retail world: every layer the scripts request (`vz_base` through
         /// `LevelBootstrap`, the static list, the opening contract's dynamic layers) is loaded from the
         /// archive, and the world around the hero activates.
+        /// `Event.Boundary` on the retail beach, through the Lua binding and the world's own feed. After the
+        /// populated-world boot, the region `region_vza_beach` is registered as `_PlayerDeliveryCreate` does
+        /// (`mrxtaskobjectivedeliver.lua:351-375`): `Event.Create(Event.Boundary, {uGuid, region, "enter", bStop}, cb)`
+        /// with the any-character sentinel as the subject. The hero is stepped around the beach by the same
+        /// per-frame steps the boot uses, then `Event.__pump` runs the category-7 walk. Outside: no callback. Moved
+        /// to the region's centre: exactly one `enter`, and no second one while the hero stays inside (one-shot).
+        #[test]
+        fn boundary_beach_region_fires_once_on_entry() {
+            let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            let (sw, _) = retail_world(&host);
+            let (sh, level) = shipped_scripts(&host);
+            host.borrow_mut().set_boot_context("chris");
+            boot_as(&sh, &host, &sw, "chris", &level);
+
+            assert!(
+                sh.eval::<bool>("return Pg.GetGuidByName(\"region_vza_beach\") ~= nil").unwrap(),
+                "the beach region must be named in the world"
+            );
+            sh.eval::<bool>(
+                "BoundaryFires = {}; \
+                 Event.Create(Event.Boundary, {Player.GetAnyCharacter(), Pg.GetGuidByName(\"region_vza_beach\"), \"enter\", false}, \
+                 function(uSubject, uRegion, sState) table.insert(BoundaryFires, sState) end, {}); \
+                 return true",
+            )
+            .unwrap();
+            let fires = |sh: &ScriptHost| sh.eval::<i64>("return #BoundaryFires").unwrap();
+
+            let frame = |sh: &ScriptHost| {
+                let viewer = host.borrow().hero_position();
+                match viewer {
+                    Some(v) => sw.borrow_mut().step_headless(v, &|_| false),
+                    None => sw.borrow_mut().apply_layer_ops(&|_| false),
+                }
+                .unwrap_or_else(|e| panic!("[stream] {e}"));
+                sh.eval::<bool>("Event.__pump(0.0333); return true").unwrap();
+            };
+            let place = |sh: &ScriptHost, x: f32, z: f32| {
+                sh.eval::<bool>(&format!("Object.SetPosition(Player.GetAnyCharacter(), {x:?}, -31.254549, {z:?}); return true")).unwrap();
+            };
+
+            // The boot seats the heroes in the starting boat, and the streaming viewer is the seat's vehicle
+            // (`hero_position`): the hero walks out first, as the game does.
+            assert!(sh.eval::<bool>("return Vehicle.Exit(Player.GetPrimaryCharacter())").unwrap(), "the hero leaves the boat");
+            // Outside: 400 m east of the region's centre (-1470.06, 2678.8455).
+            place(&sh, -1070.06, 2678.8455);
+            for _ in 0..5 {
+                frame(&sh);
+            }
+            assert_eq!(fires(&sh), 0, "outside the region nothing fires");
+
+            // Inside: the centre. The first frame runs the containment; the enter fires on the next tick (the exe's
+            // early path, `handoff/parity/ws-events3/map_events3.md`), and the one-shot is removed after it.
+            place(&sh, -1470.06, 2678.8455);
+            for _ in 0..5 {
+                frame(&sh);
+            }
+            assert_eq!(fires(&sh), 1, "entering the region fires exactly one enter");
+            assert_eq!(sh.eval::<String>("return BoundaryFires[1]").unwrap(), "enter", "the handler's state");
+        }
+
         #[test]
         fn boot_flow_against_a_populated_world() {
             let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
