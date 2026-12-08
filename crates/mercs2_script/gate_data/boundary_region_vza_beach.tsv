@@ -1,0 +1,17 @@
+# region_vza_beach (entity 0x00136949, layer hash 0x43DC30EE, own components HibernationControl, Label, LineRegion).
+# Its lineregion asset is 0xF4AD777D: kind 2, 10 local points (the asset's data chunk), placed at the entity's X and Z
+# with f32 adds (LineShape::place, FUN_0045E970). Values are f32 bit patterns, so the placement is exact.
+# Source: mercs2_probe layer 0x43DC30EE (entity position), mercs2_probe extract --model 0xF4AD777D --type 0x6310807F.
+kind	2
+entity_x_bits	0xC4B7C1EC
+entity_z_bits	0x45276D87
+point	0x40465AF0	0xC236E532
+point	0x42200C5F	0xC1C82815
+point	0x424E2DBE	0xC169BF2C
+point	0x424FBB24	0xC0D88B07
+point	0x428AA7AF	0x406C1B4C
+point	0x43049148	0x42191A73
+point	0xC3049148	0x4236E532
+point	0xC2FB0DA1	0xC1CD439E
+point	0xC24F040D	0xC12A90E6
+point	0xC23D19F7	0xC19C6CC2
