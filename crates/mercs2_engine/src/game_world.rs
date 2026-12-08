@@ -2993,6 +2993,15 @@ impl crate::population::LineRegions for LineRegionView<'_> {
 }
 
 impl StreamingWorld {
+    /// The `LineRegion` shape of the entity `key`: its record names the asset (`line_records`), and the asset is loaded
+    /// when the entity begins to activate (`line_region_begin`). The record's kind is what the exe's parse tests, so a
+    /// loaded asset answers at once. Its points are placed when the entity completes (`line_region_complete`); until
+    /// then its bounds are zero, and the polygon test answers outside as the exe's bounds test does.
+    pub fn line_region_of(&self, key: u32) -> Option<&mercs2_formats::lineregion::LineShape> {
+        let hash = self.line_records.get(&key)?;
+        self.line_assets.get(hash)
+    }
+
     /// Take ownership of the loaded streaming state. The caller has already uploaded the base terrain
     /// and run its populate hook (one-time boot glue, not per-frame). `terrain_hash` is the low-res
     /// terrain model hash (for the tile LOD swap). The world starts with no layer loaded: placed
