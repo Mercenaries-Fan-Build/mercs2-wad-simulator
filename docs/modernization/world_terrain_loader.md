@@ -59,7 +59,8 @@ screenshots. Current tunables: color `[0.55, 0.62, 0.70]`, density `0.00016`, st
 
 Mercs2 gameplay = third-person over-the-shoulder; free cam is for engine/dev.
 `Scene::set_view(view, near, far)` is caller-driven (the old auto-rotating BirdEye was
-removed). `run_scene_world` has two modes, **Tab toggles**:
+removed). `run_scene_world` has two modes (Tab is `PrimarySwitch` in `Mercs2.ini`, so it no longer toggles; the
+port's FREE mode is the diagnostic `mercs2_game --free-camera`):
 - **FREE** — WASD + E/Q up/down + arrows look + Shift boost; starts elevated.
 - **THIRD-PERSON** — WASD moves camera-relative, player yaws to face motion, arrows orbit;
   camera = `focus(+2.2Y) − dir·6 + right·1.2` shoulder offset. `--world --tps` starts here.
