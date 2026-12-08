@@ -3094,11 +3094,9 @@ impl Mercs2Game {
             }
             view = mercs2_engine::camera_shake::shaken_view(&mut self.camera_shake, &view, dt, &mut rng);
         }
-        // The population anchors' camera owner 0 is the gameplay camera: kept before the diagnostic overrides below,
-        // and not taken from the free-fly tool (which leaves the last gameplay view in place).
-        if self.mode != CamMode::Free {
-            self.population_view = Some(view);
-        }
+        // The population anchors' camera owner 0 is the rendered camera: kept before the diagnostic overrides below.
+        // The free-fly camera (`--free-camera`) is the rendered camera when it is on, so the anchors take its view.
+        self.population_view = Some(view);
         // Interior debug orbit (`--interior-orbit`): replace the view with an auto-orbit each frame.
         if self.interior_orbit {
             const ANCHOR: Vec3 = Vec3::new(3779.8, 454.7, -3879.6);
@@ -3142,9 +3140,7 @@ impl Mercs2Game {
         camera[3..8].copy_from_slice(&mercs2_engine::projection::water_blend(own, under, above));
         camera[mercs2_engine::projection::FOV] = camera_fov.unwrap_or(mercs2_engine::projection::FOV_START);
         let record = self.camera_owners[0].tick(&camera, self.view_distance, dt);
-        if self.mode != CamMode::Free {
-            self.population_record = Some(record);
-        }
+        self.population_record = Some(record);
         // The free-fly camera (`--free-camera`) takes the same record as the gameplay camera: its owner ticked it
         // above, so the frame's projection is the one the water's projected grid reads. The interior debug orbit
         // (`--interior-orbit`) is the one tool with no record: a perspective projection.
