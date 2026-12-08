@@ -256,6 +256,19 @@ pub trait EngineHost {
         let _ = guid;
         None
     }
+    /// `FUN_00665AF0` (GetTransform) for `Event.Boundary` (`crate::boundary`): the guid's position, `None` when it has
+    /// no row, which the exe's containment reads as no answer. A host with no world has no rows.
+    fn boundary_transform(&self, guid: u64) -> Option<[f32; 3]> {
+        let _ = guid;
+        None
+    }
+    /// The placed `LineRegion` shape of the region entity (the class lookup `0x45F050` for tag `0x6310807F`): `None`
+    /// when the entity has no record or its asset is not placed, which the exe's lookup also reads as no record. A
+    /// host with no world has no regions.
+    fn boundary_region_shape(&self, region: u64) -> Option<mercs2_formats::lineregion::LineShape> {
+        let _ = region;
+        None
+    }
     /// `MrxUtil._TeleportHero` — move the player to a world position. (Lua binding wired in a later
     /// phase, once its C-binding bottom-out is pinned; the seam is final.)
     fn teleport_hero(&mut self, pos: [f32; 3]);
