@@ -625,4 +625,14 @@ mod ini_tests {
         assert!(!load(&format!("{KEYS}[Joystick]\nInvert=0\n")).joy_invert);
         assert!(!load(&format!("{KEYS}")).joy_invert);
     }
+
+    /// Retail binds Tab to `PrimarySwitch` (`Mercs2.ini` `[Actions1]`: `PrimarySwitch=TAB`), and no default bind
+    /// uses Tab: the input path gives Tab no camera action.
+    #[test]
+    fn tab_is_the_ini_primary_switch_and_unbound_by_default() {
+        let tab = crate::keys::of_key(KeyCode::Tab).unwrap_or_else(|| panic!("the Tab key has no binding id"));
+        let ini = load("[Actions1]\nPrimarySwitch=TAB\n");
+        assert!(ini.keys.get(&Action::PrimarySwitch).is_some_and(|bs| bs.iter().any(|&Bind(id)| id == tab)));
+        assert!(Bindings::default().keys.values().flatten().all(|&Bind(id)| id != tab));
+    }
 }
