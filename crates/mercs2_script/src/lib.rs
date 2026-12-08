@@ -72,6 +72,8 @@ pub mod attribution;
 /// [`guid`] for the full provenance), because ~114 shipped-script sites `type()`-check them.
 pub mod guid;
 pub use guid::Guid;
+/// `Event.Boundary` containment: the exe's `FUN_005F3790` decision for a `LineRegion`, see [`boundary`].
+pub mod boundary;
 
 /// What `Pg.Spawn`'s first argument names.
 #[derive(Clone, Debug, PartialEq)]
