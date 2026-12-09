@@ -56,6 +56,12 @@ impl MissionHost {
 }
 
 impl EngineHost for MissionHost {
+    fn pg_spawn_from_camera(&mut self, _: &mercs2_script::CameraSpawnArgs) -> Result<u64, String> {
+        Err("Pg.SpawnFromCamera: this lab host models no camera".to_string())
+    }
+    fn pg_find_point_from_camera(&mut self, _: &mercs2_script::CameraPointArgs) -> Result<Option<[f32; 3]>, String> {
+        Err("Pg.FindPointFromCamera: this lab host models no camera".to_string())
+    }
     fn log(&mut self, _source: &str, msg: &str) {
         if self.quiet {
             self.boot_lines += 1;
