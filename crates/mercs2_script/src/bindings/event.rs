@@ -697,9 +697,16 @@ fn create_boundary(params: &Table, host: &SharedHost) -> LuaResult<Option<Bounda
     match BoundaryRecord::create(&HostWorld(&*h), subject, region, &action, bstop) {
         Ok(rec) => {
             if rec.flags & crate::boundary::MODE_MASK == 0 {
-                // The shape reads as mode 0 (no LineRegion record for the region when the handler is created): the
-                // exe's mode-0 path is SecuROM code, so the registration is logged and never evaluated.
-                eprintln!("[unported] Event.Boundary on region {region:#010x}: no LineRegion record at Create (mode 0); the registration is not evaluated");
+                // The shape reads as mode 0 (no LineRegion record for the region when the handler is created). An
+                // any-subject registration is still evaluated every tick: the wrapper's roster walk takes mode 3 once
+                // the region's shape answers containment (`BoundaryRecord::wrapper`). A single-subject one waits for
+                // its shape, and once the shape answers it reaches the mode-0 branch (SecuROM code, unported), which
+                // logs `Mode0Unported` from `test_cat7` and leaves the registration alone.
+                if rec.flags & crate::boundary::BIT_ANY != 0 {
+                    eprintln!("[boundary] Event.Boundary on region {region:#010x}: no LineRegion record at Create (mode 0); the any-subject walk evaluates it and takes mode 3 once the region's shape answers");
+                } else {
+                    eprintln!("[boundary] Event.Boundary on region {region:#010x}: no LineRegion record at Create (mode 0); it waits for the region's shape, then the unported mode-0 branch applies");
+                }
             }
             Ok(Some(rec))
         }
