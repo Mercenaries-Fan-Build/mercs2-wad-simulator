@@ -186,6 +186,28 @@ impl Default for BlendChannel {
     }
 }
 
+/// A camera's pose as the exe's camera record holds it: `FUN_0042EE10` copies the camera object's position
+/// (`+0x44..+0x4C`) and rotation quaternion (`+0x54..+0x63`) out of the object that owner `i`'s record points at
+/// (`[0x11761B0] + i·0x620 + 0x200`, PROVEN `0x5D6010`/`0x5D68E0` read it, `handoff/parity/ws-drop2/ledger.md`).
+/// The port publishes the gameplay view's camera-to-world pose here each frame (`mercs2_game::world`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraPose {
+    /// World position of the eye.
+    pub pos: [f32; 3],
+    /// World rotation of the camera (x, y, z, w), the inverse of its view matrix's rotation.
+    pub quat: [f32; 4],
+}
+
+impl CameraPose {
+    /// The camera-to-world pose of a view matrix (world to view): the view's inverse gives the eye's position and the
+    /// camera's rotation, the quantity `FUN_0042EE10` reads from the camera object.
+    pub fn of_view(view: Mat4) -> Self {
+        let world = view.inverse();
+        let q = mercs2_core::glam::Quat::from_mat4(&world).normalize();
+        CameraPose { pos: world.w_axis.truncate().to_array(), quat: q.to_array() }
+    }
+}
+
 /// A camera owner (`[0x11761B0] + 0x20 + i·0x620`) as the main thread ticks it (`FUN_0070AE10`):
 /// its camera's record through `FUN_007140B0`, its three channels, and the per-view record
 /// `FUN_004665E0` assembles from them.
