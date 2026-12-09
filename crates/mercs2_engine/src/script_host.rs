@@ -254,6 +254,11 @@ pub struct GameScriptHost {
     /// `Graphics.Camera.SetNearFar` / `RestoreNearFar` calls not yet taken by the camera owners
     /// ([`Self::take_near_far`]).
     near_far: Vec<NearFarCall>,
+    /// Each camera owner's published pose ([`Self::set_camera_pose`]): `[0x11761B0] + i·0x620 + 0x200`'s camera
+    /// object as `FUN_0042EE10` reads it. `None` while no camera publishes one.
+    camera_poses: [Option<crate::projection::CameraPose>; CAMERA_OWNERS],
+    /// The ground reader lent for the Lua pump in progress ([`Self::lend_ground`]); `None` outside it.
+    ground_lent: Option<&'static dyn GroundRead>,
     /// The camera message ring (`0x11C2B68`) as the posts of the scripts and other systems fill it, until the
     /// camera pump takes them ([`Self::take_camera_posts`]).
     camera_posts: Vec<crate::camera_shake::CameraPost>,
@@ -338,6 +343,49 @@ pub enum NetMode {
 /// The camera owners `[0x11761B0] + 0x20 + i·0x620` a script viewport names (`SetNearFar` rejects 5
 /// and more, `0x5B06A0`).
 pub const CAMERA_OWNERS: usize = 5;
+
+/// The surface reads a Lua pump lends the host ([`GameScriptHost::lend_ground`]).
+pub trait GroundRead {
+    /// The surface under (x, z) as `FUN_00504880` answers it (`mercs2_population::driver::surface_height`): the ground
+    /// query `FUN_004423A0` at (x, z), then the waterline query `FUN_00480440` (flag 0) at (x, ground, z); a wet answer
+    /// above the ground is the answer, else the ground's height.
+    fn surface_height(&self, x: f32, z: f32) -> Result<f32, String>;
+}
+
+/// The frame's live Havok ground and water, lent to one Lua pump. The world owns them; this borrows them for the call.
+pub struct LentGround<'a> {
+    pub havok_game: &'a crate::havok::HavokGame,
+    pub havok: &'a mercs2_physics::hkp::HavokWorld,
+    pub water: &'a crate::water_sim::WaterWorld,
+}
+
+impl GroundRead for LentGround<'_> {
+    fn surface_height(&self, x: f32, z: f32) -> Result<f32, String> {
+        let ground = self.havok_game.ground(self.havok, x, z)?.h;
+        match self.water.waterline().query_480440([x, ground, z], 0) {
+            (false, _) => Ok(ground),
+            (true, water) => {
+                let w = water.ok_or("FUN_00480440 answers true without the height it writes (0x5048F1)")?;
+                Ok(if w > ground { w } else { ground })
+            }
+        }
+    }
+}
+
+/// The ground point `Pg.SpawnFromCamera` and `Pg.FindPointFromCamera` take at `distance` from the eye: the eye's XZ plus
+/// the horizontal forward (the rotation of the view's +Z, Y dropped, normalised). A zero horizontal forward reads as +X,
+/// the fix-up `0x5D6010` makes when both components are 0 (`0x5D6367..0x5D63C7`). Returns (x, z).
+pub fn camera_ground_point(pose: &crate::projection::CameraPose, distance: f32) -> (f32, f32) {
+    use mercs2_core::glam::{Quat, Vec3};
+    let q = Quat::from_array(pose.quat).normalize();
+    let f = q.mul_vec3(Vec3::Z);
+    let (mut fx, fz) = (f.x, f.z);
+    if fx == 0.0 && fz == 0.0 {
+        fx = 1.0;
+    }
+    let len = (fx * fx + fz * fz).sqrt();
+    (pose.pos[0] + fx / len * distance, pose.pos[2] + fz / len * distance)
+}
 
 /// What a near/far call asks of camera owner `viewport`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -844,6 +892,8 @@ impl GameScriptHost {
             play_state: None,
             script_cmds: Vec::new(),
             near_far: Vec::new(),
+            camera_poses: [None; CAMERA_OWNERS],
+            ground_lent: None,
             camera_posts: Vec::new(),
             tiny_inits: 0,
             pending_game_states: Vec::new(),
@@ -1517,6 +1567,57 @@ impl GameScriptHost {
         std::mem::take(&mut self.near_far)
     }
 
+    /// Publishes camera owner `owner`'s pose for this frame (the gameplay view's camera-to-world, from
+    /// `mercs2_game::world`); `None` clears it. An owner past [`CAMERA_OWNERS`] is an error.
+    pub fn set_camera_pose(&mut self, owner: usize, pose: Option<crate::projection::CameraPose>) -> Result<(), String> {
+        let slot = self.camera_poses.get_mut(owner).ok_or_else(|| format!("camera owner {owner} is past the {CAMERA_OWNERS} owners"))?;
+        *slot = pose;
+        Ok(())
+    }
+
+    /// The camera slot a character reads: `FUN_006A39E0` is `FUN_00481C00` (PROVEN, `handoff/parity/ws-drop2/ledger.md`),
+    /// which takes the slot from the character object's fields. The port models one gameplay camera, owner 0, and the
+    /// character's fields are not read here (INFERRED: every character reads slot 0).
+    fn camera_slot(&self, _character: u64) -> usize {
+        0
+    }
+
+    /// The pose the character's camera slot publishes, `None` when that owner has none.
+    fn camera_pose_for(&self, character: u64) -> Option<crate::projection::CameraPose> {
+        self.camera_poses[self.camera_slot(character)]
+    }
+
+    /// Lends `ground` to the host while `f` runs (the Lua pump): the cfuncs that read the ground read it through the lent
+    /// reader, and it is taken back when `f` returns or unwinds. The host is not borrowed while `f` runs.
+    pub fn lend_ground<R>(host: &RefCell<Self>, ground: &dyn GroundRead, f: impl FnOnce() -> R) -> R {
+        struct Lent<'a> {
+            host: &'a RefCell<GameScriptHost>,
+        }
+        impl Drop for Lent<'_> {
+            fn drop(&mut self) {
+                self.host.borrow_mut().ground_lent = None;
+            }
+        }
+        // SAFETY: the reference is stored only while `f` runs. `Lent` clears it when `f` returns or unwinds, so no cfunc
+        // reads it after `ground` ends; the cfuncs run only inside `f` (the pump).
+        let erased: &'static dyn GroundRead = unsafe { std::mem::transmute::<&dyn GroundRead, &'static dyn GroundRead>(ground) };
+        host.borrow_mut().ground_lent = Some(erased);
+        let _lent = Lent { host };
+        f()
+    }
+
+    /// The surface height at (x, z) from the lent ground, or `None` (after one log line naming `0x4423A0`) when no ground
+    /// is lent: the caller returns no object, never a default height.
+    fn lent_surface_height(&self, x: f32, z: f32, caller: &str) -> Result<Option<f32>, String> {
+        match self.ground_lent {
+            Some(ground) => ground.surface_height(x, z).map(Some),
+            None => {
+                println!("[drop] {caller}: the ground query 0x4423A0 is not lent to the script pump (no ground to read); no object");
+                Ok(None)
+            }
+        }
+    }
+
     /// `FUN_00520DB0` from the fire path: the record `{weapon, hash, word, owner}` to the weapon event queue `0x01271990`. A
     /// full queue (`0x520DDF`) drops the record, as retail does; the first drop prints a `[stand-in]` line, as the loadout's
     /// posts do (the port's queue fills only because no reader is subscribed).
@@ -1767,6 +1868,77 @@ impl EngineHost for GameScriptHost {
     /// without a key too (INFERRED: what the lookup returns for a missing name is not decoded).
     /// Not modelled, as the engine has neither: arg6's RtAlphaAnimation removal and arg8's collision
     /// group copy.
+    /// `Pg.SpawnFromCamera` (`0x5D6010`): the camera pose of the character's slot, the ground point at `distance`
+    /// ([`camera_ground_point`]), its surface ([`GroundRead::surface_height`], the lent ground) `+ altitude`, then the
+    /// spawn worker at that transform ([`StreamingWorld::spawn_from_camera`]). A template that names no template, or
+    /// a missing pose or ground, returns nil (0) with a log line; the clear-overlap placement (`0x5D55F0`) is not
+    /// ported and is logged when asked for.
+    fn pg_spawn_from_camera(&mut self, spawn: &mercs2_script::CameraSpawnArgs) -> Result<u64, String> {
+        use mercs2_script::SpawnTemplate;
+        let template = match &spawn.template {
+            SpawnTemplate::Name(n) => match self.guids.borrow().key_by_name_hash(pandemic_hash_m2(n)) {
+                Some(k) if k & 0x8000_0000 != 0 => k,
+                _ => {
+                    println!("[spawn] Pg.SpawnFromCamera({n:?}): no template of that name → nil");
+                    return Ok(0);
+                }
+            },
+            SpawnTemplate::Guid(0) => return Ok(0),
+            SpawnTemplate::Guid(g) => u32::try_from(*g).map_err(|_| format!("Pg.SpawnFromCamera: template guid {g:#x} is not a u32 key"))?,
+        };
+        let slot = self.camera_slot(spawn.character);
+        let Some(pose) = self.camera_pose_for(spawn.character) else {
+            println!("[camera] Pg.SpawnFromCamera: camera owner {slot} publishes no pose (the exe's null-record branch is not modelled); nil");
+            return Ok(0);
+        };
+        let (x, z) = camera_ground_point(&pose, spawn.distance);
+        let Some(surface) = self.lent_surface_height(x, z, "Pg.SpawnFromCamera")? else {
+            return Ok(0);
+        };
+        let pos = [x, surface + spawn.altitude, z];
+        if spawn.placement {
+            println!("[unported] Pg.SpawnFromCamera: placement sweep 0x5D55F0 (X360 0x82336528, clear-overlap) not ported; the cargo keeps the ground + altitude point {pos:?}");
+        }
+        if spawn.remove_alpha_animation {
+            println!("[unported] Pg.SpawnFromCamera: arg 6 RtAlphaAnimation removal 0x5E0580 not ported for template 0x{template:08X}");
+        }
+        let stream = self.stream.clone().ok_or("Pg.SpawnFromCamera: no streaming world is attached")?;
+        let (net_enabled, net_client) = {
+            let net = self.net.borrow();
+            (net.enabled, net.mode == NetMode::Client)
+        };
+        let key = stream
+            .try_borrow_mut()
+            .map_err(|_| "Pg.SpawnFromCamera while the streaming world is borrowed (called from inside its step)".to_string())?
+            .spawn_from_camera(template, pos, spawn.net, net_enabled, net_client)?;
+        let Some(key) = key else { return Ok(0) };
+        let guid = u64::from(key);
+        if let SpawnTemplate::Name(n) = &spawn.template {
+            self.spawn_templates.insert(guid, n.clone());
+        }
+        Ok(guid)
+    }
+    /// `Pg.FindPointFromCamera` (`0x5D68E0`): the camera's ground point at `distance` (as the spawn), `+ altitude`. The
+    /// angle (arg 5, the `0x823A00` rotation) and the sweep (arg 3 > 0, `0x5D55F0`) are not ported and are logged; a
+    /// missing pose or ground answers `None` (nil), never an origin.
+    fn pg_find_point_from_camera(&mut self, point: &mercs2_script::CameraPointArgs) -> Result<Option<[f32; 3]>, String> {
+        let slot = self.camera_slot(point.handle);
+        let Some(pose) = self.camera_pose_for(point.handle) else {
+            println!("[camera] Pg.FindPointFromCamera: camera owner {slot} publishes no pose (the exe's null-record branch is not modelled); nil");
+            return Ok(None);
+        };
+        if point.angle != 0.0 {
+            println!("[unported] Pg.FindPointFromCamera: angle {} (0x823A00 rotation) not ported; the point is taken unrotated", point.angle);
+        }
+        let (x, z) = camera_ground_point(&pose, point.distance);
+        let Some(surface) = self.lent_surface_height(x, z, "Pg.FindPointFromCamera")? else {
+            return Ok(None);
+        };
+        if point.radius > 0.0 {
+            println!("[unported] Pg.FindPointFromCamera: sweep radius {} (0x5D55F0 clear-overlap) not ported; the point keeps its ground + altitude height", point.radius);
+        }
+        Ok(Some([x, surface + point.altitude, z]))
+    }
     fn pg_spawn(&mut self, spawn: &mercs2_script::SpawnArgs) -> Result<u64, String> {
         use mercs2_script::SpawnTemplate;
         let template = match &spawn.template {
@@ -6974,6 +7146,67 @@ end
         /// A `Model` the archive carries.
         fn model_ships(w: &crate::wad::Wad, model: Option<u32>) -> bool {
             model.is_some_and(|m| crate::wad::has_model(w, m))
+        }
+
+        /// A ground that answers one height everywhere (the lent reader's shape, without a Havok world).
+        struct FlatGround(f32);
+        impl GroundRead for FlatGround {
+            fn surface_height(&self, _x: f32, _z: f32) -> Result<f32, String> {
+                Ok(self.0)
+            }
+        }
+
+        /// `Pg.SpawnFromCamera` (`0x5D6010`) and `Pg.FindPointFromCamera` (`0x5D68E0`) on a camera pose, with the ground
+        /// lent for the call: the cargo lands at the camera's eye + forward XZ · distance, at the ground's height + altitude,
+        /// and returns a live guid. Without a lent ground, or without a published pose, the call answers nil.
+        #[test]
+        fn pg_spawn_from_camera_lands_on_the_lent_ground_at_the_camera_point() {
+            use crate::projection::CameraPose;
+            use mercs2_core::glam::{Quat, Vec3};
+            let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            let (sw, _) = retail_world(&host);
+            let at = [100.0f32, 0.0, 100.0];
+            sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let sh = resident_script_host(host.clone()).expect("the resident script host starts");
+            let (plain, plain_name) = named_template_with_hc_flags(false, model_ships);
+            let name = format!("{plain_name:?}");
+
+            // Eye at (100, 50, 100) looking down +Z: the point is (100, 100 + 10); ground 7 + altitude 1.
+            let eye = [100.0f32, 50.0, 100.0];
+            host.borrow_mut().set_camera_pose(0, Some(CameraPose { pos: eye, quat: [0.0, 0.0, 0.0, 1.0] })).unwrap_or_else(|e| panic!("{e}"));
+
+            // No ground lent: nil, no object.
+            assert!(sh.eval::<bool>(&format!("return Pg.SpawnFromCamera({name}, 10, 1) == nil")).unwrap(), "no ground lent, no object");
+
+            let ground = FlatGround(7.0);
+            let key = GameScriptHost::lend_ground(&host, &ground, || {
+                sh.eval::<mercs2_script::Guid>(&format!("return Pg.SpawnFromCamera({name}, 10, 1)")).unwrap_or_else(|e| panic!("{e}"))
+            });
+            assert!(key.is_some(), "a spawn with the ground lent returns a guid");
+            let key = u32::try_from(key.raw()).unwrap();
+            let row = host.borrow().guids().borrow().scene(key).copied().expect("a SceneObject row");
+            assert_eq!(row.template, plain, "the named template");
+            assert!(row.pos[0] == 100.0 && row.pos[1] == 8.0 && row.pos[2] == 110.0, "eye + forward·10 at ground 7 + altitude 1: {:?}", row.pos);
+            assert_eq!(row.quat, [0.0, 0.0, 0.0, 1.0], "the spawn transform's identity rotation");
+
+            // FindPointFromCamera on the same pose and ground: the same point (no sweep: radius defaults to -1).
+            let (x, y, z) = GameScriptHost::lend_ground(&host, &ground, || {
+                sh.eval::<(f32, f32, f32)>("return Pg.FindPointFromCamera(10, 1)").unwrap_or_else(|e| panic!("{e}"))
+            });
+            assert!((x, y, z) == (100.0, 8.0, 110.0), "FindPoint at the same point: {:?}", (x, y, z));
+
+            // A quaternion of 90 degrees of yaw about +Y: forward +Z turns to +X.
+            let yaw = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array();
+            host.borrow_mut().set_camera_pose(0, Some(CameraPose { pos: eye, quat: yaw })).unwrap_or_else(|e| panic!("{e}"));
+            let (x, _, z) = GameScriptHost::lend_ground(&host, &ground, || {
+                sh.eval::<(f32, f32, f32)>("return Pg.FindPointFromCamera(10, 1)").unwrap_or_else(|e| panic!("{e}"))
+            });
+            assert!((x - 110.0).abs() < 1e-4 && (z - 100.0).abs() < 1e-4, "yaw 90 degrees: forward +X: ({x}, {z})");
+
+            // Looking straight down: the horizontal forward is zero and reads as +X (the 0x5D6010 fix-up).
+            let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2).to_array();
+            let (x, z) = camera_ground_point(&CameraPose { pos: eye, quat: down }, 10.0);
+            assert!((x - 110.0).abs() < 1e-4 && (z - 100.0).abs() < 1e-4, "straight down reads +X: ({x}, {z}) {:?}", Vec3::Z);
         }
 
         /// `Pg.Spawn` registers the entity inside the call (`hibernation_grid.md` §6 "Runtime spawns"):
