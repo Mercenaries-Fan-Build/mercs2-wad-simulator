@@ -6567,9 +6567,11 @@ end
                     // The rects the capture holds moved after the boot: the reticle (30..47) sits where
                     // aiming put it, the ammo and health counters (56..62, 74..82, 96..100) are
                     // degenerate or NaN until their first update, and 216 is the tutorial's panel
-                    // (INFERRED from its sibling 217 and its parent 212). Every other rect is the
-                    // capture's, bit for bit.
-                    const PLACED_AFTER_BOOT: &[usize] = &[31, 32, 33, 35, 36, 37, 38, 43, 44, 45, 46, 56, 57, 60, 61, 62, 74, 75, 78, 79, 80, 81, 82, 96, 97, 98, 99, 100, 216];
+                    // (INFERRED from its sibling 217 and its parent 212). 213 and 214 (the tutorial's info
+                    // image and info line) are the capture's frame 0 of the open tween (`y1 == y2 == nY2 - 2`
+                    // in `ShowInfoImage`); the port now finishes that tween, so they are placed after the
+                    // capture. Every other rect is the capture's, bit for bit.
+                    const PLACED_AFTER_BOOT: &[usize] = &[31, 32, 33, 35, 36, 37, 38, 43, 44, 45, 46, 56, 57, 60, 61, 62, 74, 75, 78, 79, 80, 81, 82, 96, 97, 98, 99, 100, 213, 214, 216];
                     if !PLACED_AFTER_BOOT.contains(&slot) {
                         assert_eq!(q.rect.map(f32::to_bits).to_vec(), rects[&slot], "slot {slot}'s rect against the capture");
                         rect_compared += 1;
