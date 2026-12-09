@@ -13,7 +13,7 @@ use mercs2_luac::rt::{FromLua, Lua, MultiValue, Result as LuaResult, Table, Valu
 
 use super::{Installed, NsBuilder, Required};
 use crate::attribution::LuaFnExt;
-use crate::{Guid, SharedHost, SpawnArgs, SpawnTemplate};
+use crate::{CameraPointArgs, CameraSpawnArgs, Guid, SharedHost, SpawnArgs, SpawnTemplate};
 
 /// `lua_isnumber` + `lua_tonumber` (Lua 5.1: a numeric string converts).
 pub(super) fn lua_number(v: Option<&Value>) -> Option<f32> {
@@ -88,6 +88,77 @@ fn parse_spawn(args: &[Value]) -> LuaResult<Option<SpawnArgs>> {
     let net = flag(true);
     let collision_source = guid_arg(args.get(i))?.unwrap_or(0);
     Ok(Some(SpawnArgs { template, pos: [x, y, z], yaw, remove_alpha_animation, net, collision_source }))
+}
+
+/// `Pg.SpawnFromCamera`'s arguments as `0x5D6010` reads them (defaults in [`CameraSpawnArgs`]): a template (a
+/// string, or a handle as `Pg.Spawn`'s), then four optional numbers and booleans, each with its default when absent or
+/// nil, then the character handle.
+fn parse_spawn_from_camera(args: &[Value]) -> LuaResult<CameraSpawnArgs> {
+    let mut i = 0;
+    let template = match args.first() {
+        Some(Value::String(s)) => {
+            i += 1;
+            SpawnTemplate::Name(
+                String::from_utf8(s.as_bytes()).map_err(|e| mercs2_luac::rt::Error::RuntimeError(format!("Pg.SpawnFromCamera: template name: {e}")))?,
+            )
+        }
+        Some(Value::Number(n)) => {
+            return Err(mercs2_luac::rt::Error::RuntimeError(format!("Pg.SpawnFromCamera: a number template ({n}) is not modelled")))
+        }
+        v => match guid_arg(v)? {
+            Some(g) => {
+                i += 1;
+                SpawnTemplate::Guid(g)
+            }
+            None => SpawnTemplate::Guid(0),
+        },
+    };
+    let distance = optional_number(args, &mut i, 10.0);
+    let altitude = optional_number(args, &mut i, 1.0);
+    let placement = optional_flag(args, &mut i, false);
+    let character = guid_arg(args.get(i))?.unwrap_or(0);
+    i += 1;
+    let remove_alpha_animation = optional_flag(args, &mut i, false);
+    let net = optional_flag(args, &mut i, true);
+    Ok(CameraSpawnArgs { template, distance, altitude, placement, character, remove_alpha_animation, net })
+}
+
+/// `Pg.FindPointFromCamera`'s arguments as `0x5D68E0` reads them (defaults in [`CameraPointArgs`]).
+fn parse_find_point_from_camera(args: &[Value]) -> LuaResult<CameraPointArgs> {
+    let mut i = 0;
+    let distance = optional_number(args, &mut i, 10.0);
+    let altitude = optional_number(args, &mut i, 1.0);
+    let radius = optional_number(args, &mut i, -1.0);
+    let handle = guid_arg(args.get(i))?.unwrap_or(0);
+    i += 1;
+    let angle = optional_number(args, &mut i, 0.0);
+    Ok(CameraPointArgs { distance, altitude, radius, handle, angle })
+}
+
+/// An optional number at `*i` (advancing it when present), else `default`.
+fn optional_number(args: &[Value], i: &mut usize, default: f32) -> f32 {
+    match lua_number(args.get(*i)) {
+        Some(v) => {
+            *i += 1;
+            v
+        }
+        None => default,
+    }
+}
+
+/// An optional boolean at `*i` (a nil takes false, as `FUN_0059F6D0` does), else `default`.
+fn optional_flag(args: &[Value], i: &mut usize, default: bool) -> bool {
+    match args.get(*i) {
+        Some(Value::Boolean(b)) => {
+            *i += 1;
+            *b
+        }
+        Some(Value::Nil) => {
+            *i += 1;
+            false
+        }
+        _ => default,
+    }
 }
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
@@ -330,17 +401,38 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // ===== Spawn-family cfuncs that return a guid (no camera/relative spawn seam yet → nil = "no
     // object", the same faithful convention as `Pg.Spawn` failing). =====
-    for name in ["SpawnRelative", "SpawnFromCamera", "SpawnPlayer", "SpawnPlayerAdvanced"] {
+    for name in ["SpawnRelative", "SpawnPlayer", "SpawnPlayerAdvanced"] {
         b.real(
             name,
             lua.create_function(|_, _: MultiValue| Ok::<Guid, mercs2_luac::rt::Error>(Guid::NONE))?,
         )?;
     }
 
-    // Pg.FindPointFromCamera(dist, altitude, ...) -> x, y, z. No camera transform yet → origin.
+    // Pg.SpawnFromCamera(template, [distance], [altitude], [placement], [character], [remove alpha], [net]) -> guid | nil
+    let h = host.clone();
+    b.real(
+        "SpawnFromCamera",
+        lua.create_function(move |_, args: MultiValue| {
+            let args: Vec<Value> = args.into_iter().collect();
+            let spawn = parse_spawn_from_camera(&args)?;
+            let guid = h.borrow_mut().pg_spawn_from_camera(&spawn).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+            Ok::<Guid, mercs2_luac::rt::Error>(Guid(guid))
+        })?,
+    )?;
+
+    // Pg.FindPointFromCamera(distance, [altitude], [radius], [handle], [angle]) -> x, y, z | nil, nil, nil
+    let h = host.clone();
     b.real(
         "FindPointFromCamera",
-        lua.create_function(|_, _: MultiValue| Ok((0.0f32, 0.0f32, 0.0f32)))?,
+        lua.create_function(move |_, args: MultiValue| {
+            let args: Vec<Value> = args.into_iter().collect();
+            let point = parse_find_point_from_camera(&args)?;
+            let found = h.borrow_mut().pg_find_point_from_camera(&point).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+            Ok::<(Option<f32>, Option<f32>, Option<f32>), mercs2_luac::rt::Error>(match found {
+                Some([x, y, z]) => (Some(x), Some(y), Some(z)),
+                None => (None, None, None),
+            })
+        })?,
     )?;
     // Pg.GetLineRegionPoints(region, invert) -> tX, tY (two coord lists) → two empty tables.
     b.real(
