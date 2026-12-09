@@ -2195,6 +2195,9 @@ impl EngineHost for GameScriptHost {
     fn object_filter_objects(&self, handle: u64) -> Vec<u64> {
         self.object_filters.get(handle).map(|f| f.include.clone()).unwrap_or_default()
     }
+    fn object_filter_coop_player_guid(&self, handle: u64) -> Option<u64> {
+        self.object_filters.get(handle).and_then(|f| f.coop_player_guid())
+    }
     fn object_filter_eval(&self, handle: u64, guid: u64) -> bool {
         match self.object_filters.get(handle) {
             Some(f) => f.matches(guid, |label| self.object_has_label(guid, label)),
@@ -5591,6 +5594,78 @@ mod tests {
             }
             assert_eq!(fires(&sh), 1, "entering the region fires exactly one enter");
             assert_eq!(sh.eval::<String>("return BoundaryFires[1]").unwrap(), "enter", "the handler's state");
+        }
+
+        /// The mission's own objective on the retail beach: boot, the hero leaves the boat, walks to `approach_x`
+        /// (metres, Z held at the beach centre's), and stays there for 60 frames. With `step_onto_beach`, the hero
+        /// then steps onto the beach centre for 10 more frames. Returns whether `VZA001: Go to the Beach` completed
+        /// (its `ObjectiveMessage` `cpl`, `CompletePart` → `Complete`).
+        fn beach_objective_walk(approach_x: f32, step_onto_beach: bool) -> bool {
+            let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            let (sw, _) = retail_world(&host);
+            let (sh, level) = shipped_scripts(&host);
+            host.borrow_mut().set_boot_context("chris");
+            boot_as(&sh, &host, &sw, "chris", &level);
+
+            let region = host.borrow_mut().guid_by_name("region_vza_beach") as u32;
+            assert!(
+                host.borrow().net_events.iter().any(|(v, _)| v == "SendEvent_AddPdaObjective"),
+                "VZA001 is posted to the PDA by the boot (the objective's GetToBeach ran)"
+            );
+            assert!(sh.eval::<bool>("return Vehicle.Exit(Player.GetPrimaryCharacter())").unwrap(), "the hero leaves the boat");
+
+            let frame = |sh: &ScriptHost| {
+                let viewer = host.borrow().hero_position();
+                match viewer {
+                    Some(v) => sw.borrow_mut().step_headless(v, &|_| false),
+                    None => sw.borrow_mut().apply_layer_ops(&|_| false),
+                }
+                .unwrap_or_else(|e| panic!("[stream] {e}"));
+                sh.eval::<bool>("Event.__pump(0.0333); return true").unwrap();
+            };
+            let place = |sh: &ScriptHost, x: f32, z: f32| {
+                sh.eval::<bool>(&format!("Object.SetPosition(Player.GetAnyCharacter(), {x:?}, -31.254549, {z:?}); return true")).unwrap();
+            };
+            let done = || host.borrow().net_events.iter().any(|(v, a)| v == "SendEvent_ObjectiveMessage" && a.iter().any(|s| s == "cpl"));
+            let report = |label: &str| {
+                let h = host.borrow();
+                let state = h.guids().borrow().state(region);
+                let placed = sw.borrow().line_region_of(region).map(|s| s.placed);
+                let roster = h.player_world_ref().and_then(|w| w.roster.get(0).map(|p| (p.character, p.is_joined())));
+                println!(
+                    "[beach1] {label}: hero {:?} region state {state:?} shape placed {placed:?} roster0 {roster:?} objective done {}",
+                    h.hero_position(),
+                    done()
+                );
+            };
+
+            let beach_z = 2678.8455;
+            place(&sh, approach_x, beach_z);
+            for _ in 0..60 {
+                frame(&sh);
+            }
+            report("approach");
+            if step_onto_beach {
+                place(&sh, -1470.06, beach_z);
+                for _ in 0..10 {
+                    frame(&sh);
+                }
+                report("beach centre");
+            }
+            done()
+        }
+
+        /// The mission's own objective completes when the hero walks from 300 m out (inside the region's 408 m grid
+        /// wake, `HibernationControl` distance 340) onto the beach. See [`beach_objective_walk`].
+        #[test]
+        fn beach_objective_completes_on_landing() {
+            assert!(beach_objective_walk(-1770.06, true), "VZA001 must complete when the hero lands on the beach");
+        }
+
+        /// Negative control: the hero kept 600 m out (beyond the wake) never enters the region, so the objective stays open.
+        #[test]
+        fn beach_objective_stays_open_while_the_hero_is_600_m_out() {
+            assert!(!beach_objective_walk(-2070.06, false), "no completion without reaching the beach");
         }
 
         #[test]
