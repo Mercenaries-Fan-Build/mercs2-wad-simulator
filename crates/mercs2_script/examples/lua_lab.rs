@@ -177,6 +177,12 @@ impl LabHost {
 }
 
 impl EngineHost for LabHost {
+    fn pg_spawn_from_camera(&mut self, _: &mercs2_script::CameraSpawnArgs) -> Result<u64, String> {
+        Err("Pg.SpawnFromCamera: this lab host models no camera".to_string())
+    }
+    fn pg_find_point_from_camera(&mut self, _: &mercs2_script::CameraPointArgs) -> Result<Option<[f32; 3]>, String> {
+        Err("Pg.FindPointFromCamera: this lab host models no camera".to_string())
+    }
     // --- the 9 the trait requires -------------------------------------------------
     fn log(&mut self, _source: &str, msg: &str) {
         // Printf reaches the engine like anything else — it counts as a call that landed, so a script
