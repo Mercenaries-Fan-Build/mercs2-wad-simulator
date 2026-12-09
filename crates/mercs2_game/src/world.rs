@@ -3096,6 +3096,7 @@ impl Mercs2Game {
         }
         // The population anchors' camera owner 0 is the rendered camera: kept before the diagnostic overrides below.
         // The free-fly camera (`--free-camera`) is the rendered camera when it is on, so the anchors take its view.
+        let gameplay_view = view;
         self.population_view = Some(view);
         // Interior debug orbit (`--interior-orbit`): replace the view with an auto-orbit each frame.
         if self.interior_orbit {
@@ -3141,6 +3142,12 @@ impl Mercs2Game {
         camera[mercs2_engine::projection::FOV] = camera_fov.unwrap_or(mercs2_engine::projection::FOV_START);
         let record = self.camera_owners[0].tick(&camera, self.view_distance, dt);
         self.population_record = Some(record);
+        // The gameplay camera's pose for the scripts' camera spawns: owner 0's camera object (`0x5D6010` reads
+        // `[0x11761B0] + 0x200`), the rendered view's camera-to-world, before the diagnostic overrides.
+        self.script_host
+            .borrow_mut()
+            .set_camera_pose(0, Some(mercs2_engine::projection::CameraPose::of_view(gameplay_view)))
+            .unwrap_or_else(|e| panic!("[camera] {e}"));
         // The free-fly camera (`--free-camera`) takes the same record as the gameplay camera: its owner ticked it
         // above, so the frame's projection is the one the water's projected grid reads. The interior debug orbit
         // (`--interior-orbit`) is the one tool with no record: a perspective projection.
@@ -3740,7 +3747,12 @@ impl Mercs2Game {
         }
         // Persistent mission-Lua: advance the event/timer system. Its `Pg.Spawn`s register in the
         // streamer inside the call; their entities follow at its next step.
-        mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.fixed_dt);
+        // The ground and water the frame owns are lent to the pump for its call (`Pg.SpawnFromCamera` reads them through
+        // the lent reader; the population's `GameDriver` lends the same reads the same way).
+        let ground = mercs2_engine::script_host::LentGround { havok_game: &self.runtime.havok_game, havok: &self.runtime.havok, water: &self.runtime.water };
+        mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
+            mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.fixed_dt)
+        });
         // The delete queue's consumer (`0x004C9B7D`) where `FUN_004C9740` runs it: after the population update
         // (`0x4C9970`) and the scripts' pump (`0x4C99A9`), so what they queued this step goes this step. The weapon driver
         // (`0x4C9A1D`) runs in the tick above, before the population (departure). The listener table's population entry
