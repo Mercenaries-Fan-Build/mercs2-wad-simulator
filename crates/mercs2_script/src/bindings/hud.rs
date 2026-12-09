@@ -555,7 +555,15 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     wset!("SetWidgetIgnoresPause", bool, |w, v| { w.ignores_pause = v; });
-    wset!("SetWidgetSleep", bool, |w, v| { w.sleep = v; });
+    {
+        let hh = host.clone();
+        b.real("SetWidgetSleep", lua.create_function(move |_, (wid, sleep): (i64, bool)| {
+            if let Some(tree) = hh.borrow_mut().hud() {
+                tree.set_sleep(wid as u64, sleep);
+            }
+            Ok(())
+        })?)?;
+    }
     wset!("SetWidgetHighlightable", bool, |w, v| { w.highlightable = v; });
     // `Widget:SetAnchoring` passes both axes (`mrxguibase.lua:808`). `0x005B5E70`: below −0.5 is
     // left/top, above 0.5 right/bottom, anything else centre; a missing axis keeps its value.
