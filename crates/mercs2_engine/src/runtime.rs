@@ -300,6 +300,139 @@ impl GameRuntime {
         Ok(())
     }
 
+    /// Apply one step's collision ops (the streamer's wakes and hibernates of unit triangles) to the fleet's broadphase, the
+    /// one the player, vehicles, camera and weapons read: an insert puts the unit's triangles in, a removal takes them out,
+    /// incrementally. Returns the inserts, the removals and the triangles touched, for the game's per-delta line.
+    pub fn apply_collision_ops(&mut self, ops: &[crate::game_world::CollisionOp]) -> (usize, usize, usize) {
+        let (mut ins, mut rem, mut touched) = (0usize, 0usize, 0usize);
+        let phys = self.gameplay.physics_mut();
+        for op in ops {
+            match op {
+                crate::game_world::CollisionOp::Insert(key, tris) => {
+                    ins += 1;
+                    touched += tris.len();
+                    phys.insert_unit(*key, tris);
+                }
+                crate::game_world::CollisionOp::Remove(key) => {
+                    rem += 1;
+                    phys.remove_unit(*key);
+                }
+            }
+        }
+        (ins, rem, touched)
+    }
+
+    /// The gameplay camera's human view over the Havok world: the hero's followed actor and owner links, the casts that
+    /// ignore the hero, then the camera's water timers from this runtime's waterline. The errors name the hero.
+    pub fn follow_hero(&mut self, camera: &mut crate::human_camera::HumanCamera, target: &crate::human_camera::HumanCameraTarget, hero: u32, dt: f32) -> Result<crate::human_camera::HumanView, String> {
+        let links = self.havok_game.links.owner_links(hero);
+        let actor = crate::camera::followed_of(&self.havok, &self.havok_game, links).map_err(|e| format!("[camera] the hero 0x{hero:08X}: {e}"))?;
+        let ignore = [hero];
+        let human_view = {
+            let mut casts = crate::camera::HavokCameraCasts::new(&mut self.havok, &self.havok_game, crate::camera::MASK_HUMAN, &ignore, links);
+            camera.update(target, &mut casts, actor.as_ref(), dt).map_err(|e| format!("[camera] the human camera following 0x{hero:08X}: {e}"))?
+        };
+        let water = self.water.waterline();
+        camera.collision.time_water(human_view.eye, &|p| water.query_480440(p, 0), dt).map_err(|e| format!("[camera] the human camera's water timers: {e}"))?;
+        Ok(human_view)
+    }
+
+    /// One drain of the human ops `ops` the streaming world `stream` queued ([`crate::locomotion::apply_human_ops`]), each
+    /// rider's seat read from the script host's seat map now, the streaming world borrowed by each read as it runs (the
+    /// soldier node's build, [`crate::game_world::StreamingWorld::soldier_node`], borrows it mutably; its Players test is
+    /// the guid among the roster's characters); then the drain's line, the unported listeners its completes went past (each
+    /// logged once, `logged`), and, for the character the local player possesses, what its HumanAnimationSystem complete
+    /// found of its `RuntimeInventory`.
+    pub fn drain_human_ops(
+        &mut self,
+        host: &RefCell<crate::script_host::GameScriptHost>,
+        guids: &RefCell<mercs2_core::GuidMap>,
+        world: &RefCell<mercs2_core::World>,
+        stream: &RefCell<crate::game_world::StreamingWorld>,
+        ops: Vec<crate::game_world::HavokOp>,
+        logged: &mut std::collections::BTreeSet<u32>,
+    ) {
+        if ops.is_empty() {
+            return;
+        }
+        let n = {
+            let host = host.borrow();
+            let guids = guids.borrow();
+            let rng = host.game_rng();
+            let mut rng = rng.borrow_mut();
+            let inputs_of = |ecs: &mercs2_core::World, guid| crate::locomotion::agent_inputs(ecs, &guids, &stream.borrow(), guid);
+            let mut soldier = |ecs: &mercs2_core::World, at: crate::spawn::SoldierAt, rng: &mut mercs2_core::random::Lcg, rt_flags: &mut u16| {
+                let is_player = host.player().roster.iter().any(|p| p.character == u64::from(at.guid));
+                stream.borrow_mut().soldier_node(ecs, at, is_player, rng, rt_flags)
+            };
+            let hsm_of = |guid: u32| stream.borrow().hsm_creation(guid, host.seat_of(u64::from(guid)).is_some());
+            crate::locomotion::apply_human_ops(
+                &mut world.borrow_mut(),
+                &mut self.havok_game,
+                &mut self.havok,
+                &mut self.ai.borrow_mut(),
+                ops,
+                &mut |guid| Ok(stream.borrow().riding_of(guid)),
+                &|guid| crate::riding::seated_in(&host, guid),
+                &mut crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: Some(&mut soldier), hsm_of: Some(&hsm_of) },
+            )
+            .unwrap_or_else(|e| panic!("[npc] {e}"))
+        };
+        if n.activated + n.seated_with_ai + n.pending + n.removed > 0 {
+            println!("[npc] humans activated {} ({} seated with Ai, {} pending full agent), removed {}", n.activated, n.seated_with_ai, n.pending, n.removed);
+        }
+        for &(guid, template, listener) in &n.unported {
+            crate::locomotion::log_unported_listener(guid, template, listener, logged);
+        }
+        let hero = host.borrow().player().roster.local().map(|p| p.character).filter(|&c| c != 0);
+        for &(guid, held) in &n.idx42_inventory {
+            if hero == Some(u64::from(guid)) {
+                let read = match held {
+                    None => "none".to_string(),
+                    Some(None) => "+0 = 0".to_string(),
+                    Some(Some(e)) => format!("+0 = {e:?}"),
+                };
+                println!("[npc] hero 0x{guid:08X} idx42: RuntimeInventory {read}");
+            }
+        }
+    }
+
+    /// The fleet's game step over the frame's host: the cars' seats and the followed object ([`Self::car_frame`]), the
+    /// frame's gameplay inputs (the hibernation viewers, the RuntimePhysicalLink relation and the awake actors), then
+    /// [`Self::tick`] and the fire path's posts into the script host. `stream` is `None` on a boot without a streaming world.
+    pub fn step_gameplay(&mut self, world: &RefCell<mercs2_core::World>, host: &RefCell<crate::script_host::GameScriptHost>, stream: Option<&RefCell<crate::game_world::StreamingWorld>>, guids: &Rc<RefCell<mercs2_core::GuidMap>>, dt: f32) {
+        let mut host = host.borrow_mut();
+        {
+            let viewers = match stream {
+                Some(sw) => sw.borrow().hibernation_viewers(),
+                None => [None; mercs2_core::hibernation::MAX_VIEWERS],
+            };
+            let links = host.physical_links();
+            let links = links.borrow();
+            let seats = stream.map_or_else(crate::havok::ScriptSeats::default, |sw| crate::havok::ScriptSeats::of_stream(&sw.borrow()));
+            self.car_frame(seats, host.hero_seat().map(|(v, _)| v).or_else(|| host.local_character()));
+            let actors = AwakeActorRows(guids.clone());
+            let mut frame = self.frame(viewers, &links);
+            frame.actors = &actors;
+            self.tick(&mut world.borrow_mut(), &mut host.player_mut(), &frame, dt);
+        }
+        // The fire path's posts this step (the mapper's and the weapon driver's): the weapon event queue `0x01271990`
+        // and the camera message ring `0x011C2B68` are the script host's.
+        let (events, camera) = self.gameplay.take_fire_posts();
+        for e in events {
+            host.post_weapon_event(e);
+        }
+        for c in camera {
+            let f = f32::from_bits;
+            host.post_camera(crate::camera_shake::CameraPost {
+                record: crate::vehicle::controls::CameraRecord { h0: c[0], h1: c[1], id: c[2], value: f(c[3]) },
+                f2: f(c[4]),
+                pos: [f(c[5]), f(c[6]), f(c[7])],
+                key: c[8],
+            });
+        }
+    }
+
     /// Register a hit produced outside the ECS combat tick — the local hero firing their weapon (the
     /// player is a controller, not a `WeaponStatsStandIn` ECS entity). Spawns the impact's decal and stashes
     /// it for the particle burst, exactly as [`tick`](Self::tick) handles the combat-system impacts.
