@@ -101,8 +101,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("_GC", lua.create_function(move |_, f: Guid| { h.borrow_mut().object_filter_gc(f.raw()); Ok(()) })?)?;
 
-    // No second player in a single-player session → the "no such handle" GUID, which surfaces as nil.
-    b.real("GetCoopPlayerGuid", lua.create_function(|_, _: MultiValue| Ok(Guid::NONE))?)?;
+    // The player sentinel in the filter's set (`FUN_005F8790`), else the "no such handle" GUID, which surfaces as nil.
+    let h = host.clone();
+    b.real(
+        "GetCoopPlayerGuid",
+        lua.create_function(move |_, f: Guid| Ok(h.borrow().object_filter_coop_player_guid(f.raw()).map(Guid).unwrap_or(Guid::NONE)))?,
+    )?;
 
     // Filter-graph association/relation edges → recorded ObjectFilter commands (the filter-graph
     // relation model consumes them).
