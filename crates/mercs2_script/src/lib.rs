@@ -100,6 +100,39 @@ pub struct SpawnArgs {
     pub collision_source: u64,
 }
 
+/// `Pg.SpawnFromCamera(template, [distance], [altitude], [placement], [character], [remove alpha], [net])`
+/// as `0x5D6010` reads it. Defaults, read from the exe: distance 10.0 (`0xB9C174`), altitude 1.0
+/// (`0xB9B664`), placement false, character 0 (slot 0), remove alpha false, net true.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraSpawnArgs {
+    pub template: SpawnTemplate,
+    pub distance: f32,
+    pub altitude: f32,
+    /// Arg 4: the clear-overlap placement branch (`0x5D55F0`).
+    pub placement: bool,
+    /// Arg 5: the character whose camera slot is read (0 for none).
+    pub character: u64,
+    /// Arg 6: the RtAlphaAnimation removal (`0x5E0580`).
+    pub remove_alpha_animation: bool,
+    /// Arg 7: the replication request, as [`SpawnArgs::net`].
+    pub net: bool,
+}
+
+/// `Pg.FindPointFromCamera(distance, [altitude], [radius], [handle], [angle])` as `0x5D68E0` reads it.
+/// Defaults, read from the exe: distance 10.0, altitude 1.0, radius -1.0 (`0xDFDB5C`: no sweep), handle 0,
+/// angle 0 (degrees).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CameraPointArgs {
+    pub distance: f32,
+    pub altitude: f32,
+    /// Arg 3: the sweep radius; the clear-overlap sweep runs when it is greater than 0.
+    pub radius: f32,
+    /// Arg 4: the viewer whose camera slot is read (0 for none).
+    pub handle: u64,
+    /// Arg 5: degrees, rotating the camera about Y before the point is taken.
+    pub angle: f32,
+}
+
 /// The numeric arguments of `Sound.AddMusicState(name, p1, p2, p3, p4, p5[, p6])` as `0x005E1FA0`
 /// reads them: `p1`, `p3`, `p4` and `p6` as floats, `p2` as an integer, `p5` as one byte.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -239,6 +272,13 @@ pub trait EngineHost {
     /// is in range ([`docs/reverse_engineer/hibernation_grid.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hibernation_grid.md) §6 "Runtime spawns"). Returns the new
     /// key, 0 (Lua `nil`) when retail returns nil; an error is raised into Lua.
     fn pg_spawn(&mut self, spawn: &SpawnArgs) -> Result<u64, String>;
+    /// `Pg.SpawnFromCamera` (`0x5D6010`): the cargo spawn at the camera's forward point, ground-clamped, `+ altitude`.
+    /// Returns the new key, 0 (nil) when retail returns nil. No default body: a host that does not model the camera
+    /// names it.
+    fn pg_spawn_from_camera(&mut self, spawn: &CameraSpawnArgs) -> Result<u64, String>;
+    /// `Pg.FindPointFromCamera` (`0x5D68E0`): the point the camera's forward `distance` reaches, `None` when the
+    /// host has no camera pose or no ground to read (the caller returns nil, never an origin). No default body.
+    fn pg_find_point_from_camera(&mut self, point: &CameraPointArgs) -> Result<Option<[f32; 3]>, String>;
     /// `Object.SetName` — bind a placed name to a runtime GUID.
     fn object_set_name(&mut self, guid: u64, name: &str);
     /// `Object.SetPosition` — move an actor to a world position.
@@ -2738,6 +2778,10 @@ mod tests {
         logs: Vec<String>,
         /// Every `Pg.Spawn`'s arguments.
         spawns: Vec<SpawnArgs>,
+        /// Every `Pg.SpawnFromCamera`'s arguments.
+        camera_spawns: Vec<CameraSpawnArgs>,
+        /// Every `Pg.FindPointFromCamera`'s arguments.
+        find_points: Vec<CameraPointArgs>,
         names: Vec<(u64, String)>,
         positions: Vec<(u64, [f32; 3])>,
         yaws: Vec<(u64, f32)>,
@@ -2768,6 +2812,15 @@ mod tests {
             self.next_guid += 1;
             self.spawns.push(spawn.clone());
             Ok(self.next_guid)
+        }
+        fn pg_spawn_from_camera(&mut self, spawn: &CameraSpawnArgs) -> Result<u64, String> {
+            self.camera_spawns.push(spawn.clone());
+            self.next_guid += 1;
+            Ok(self.next_guid)
+        }
+        fn pg_find_point_from_camera(&mut self, point: &CameraPointArgs) -> Result<Option<[f32; 3]>, String> {
+            self.find_points.push(point.clone());
+            Ok(None)
         }
         fn object_set_name(&mut self, guid: u64, name: &str) {
             self.names.push((guid, name.to_string()));
