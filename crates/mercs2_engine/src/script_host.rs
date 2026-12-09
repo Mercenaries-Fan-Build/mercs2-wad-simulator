@@ -5424,9 +5424,17 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("{e}"));
             let statics = data.static_block_layers().to_vec();
-            // The streamer's records go to the world the host has, or to one of their own in a test
-            // whose host has none.
-            let world = host.borrow().world.clone().unwrap_or_else(|| Rc::new(RefCell::new(World::new())));
+            // The streamer's records go to the world the host has. A host with none gets one attached here, the world the
+            // frame's runtime reads (`frame_rig`), as the game's host has its frame's world (`Mercs2Game::setup`).
+            let existing = host.borrow().world.clone();
+            let world = match existing {
+                Some(world) => world,
+                None => {
+                    let world = Rc::new(RefCell::new(World::new()));
+                    host.borrow_mut().attach_world(world.clone());
+                    world
+                }
+            };
             let sw = Rc::new(RefCell::new(data.into_streaming_world(host.borrow().guids(), Some(world), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new()).1));
             host.borrow_mut().attach_stream(sw.clone());
             (sw, statics)
@@ -5735,7 +5743,8 @@ mod tests {
             .unwrap();
             let fires = |sh: &ScriptHost| sh.eval::<i64>("return #BoundaryFires").unwrap();
 
-            let frame = |sh: &ScriptHost| tick_frame(&host, &sw, sh);
+            let rig = frame_rig(&host, &sw);
+            let frame = |sh: &ScriptHost| tick_frame(&host, &sw, sh, &rig);
             let place = |sh: &ScriptHost, x: f32, z: f32| {
                 sh.eval::<bool>(&format!("Object.SetPosition(Player.GetAnyCharacter(), {x:?}, -31.254549, {z:?}); return true")).unwrap();
             };
@@ -5778,7 +5787,8 @@ mod tests {
             );
             assert!(sh.eval::<bool>("return Vehicle.Exit(Player.GetPrimaryCharacter())").unwrap(), "the hero leaves the boat");
 
-            let frame = |sh: &ScriptHost| tick_frame(&host, &sw, sh);
+            let rig = frame_rig(&host, &sw);
+            let frame = |sh: &ScriptHost| tick_frame(&host, &sw, sh, &rig);
             let place = |sh: &ScriptHost, x: f32, z: f32| {
                 sh.eval::<bool>(&format!("Object.SetPosition(Player.GetAnyCharacter(), {x:?}, -31.254549, {z:?}); return true")).unwrap();
             };
@@ -5824,18 +5834,86 @@ mod tests {
             assert!(!beach_objective_walk(-2070.06, false), "no completion without reaching the beach");
         }
 
-        /// One driven frame, as the beach walks and the objective walkthrough take it: the streaming world steps around
-        /// the hero (or only applies its layer ops when there is no hero), then the game's per-tick script update runs
-        /// ([`pump_resident`]: the script queue and `dynamic_import`s, the layer poll, the event pump, the callbacks), at
-        /// the boot flow's frame step.
-        fn tick_frame(host: &Rc<RefCell<GameScriptHost>>, sw: &Stream, sh: &ScriptHost) {
+        /// The harness's game runtime: the engine's [`crate::runtime::GameRuntime`] (the game's own per-frame type), the
+        /// gameplay camera the game drives over it (`Mercs2Game::human_camera`, created at yaw 0 and down 0.12, from
+        /// `tp_yaw` 0 and `tp_pitch` -0.12, `world.rs`), and the ECS world the streamer and the host share. `unported` is the
+        /// drain's one-time log of the unported listeners.
+        struct FrameRig {
+            rt: crate::runtime::GameRuntime,
+            camera: crate::human_camera::HumanCamera,
+            world: Rc<RefCell<World>>,
+            unported: std::collections::BTreeSet<u32>,
+        }
+
+        /// The rig for `host` over the streamer `sw`, with the level data the game hands its runtime (`load_from_wad` loads
+        /// it, `Mercs2Game::realize` sets it, `world.rs`): the materialparam and weapon template tables, the watermap onto the
+        /// runtime's water, and the fire path's streamer and the host's game random state (`set_fire_reads`). The world is
+        /// the one [`retail_world`] attached.
+        fn frame_rig(host: &Rc<RefCell<GameScriptHost>>, sw: &Stream) -> RefCell<FrameRig> {
+            let world = host.borrow().world.clone().unwrap_or_else(|| panic!("frame_rig: the host has no world; retail_world attaches one"));
+            let mut rt = crate::runtime::GameRuntime::new(host.borrow().audio(), host.borrow().ai_world(), host.borrow().population_world(), host.borrow().guids());
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::open(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            rt.gameplay.set_material_params(assets.load_material_params().unwrap_or_else(|e| panic!("{e}")));
+            rt.gameplay.set_weapon_templates(assets.load_weapon_templates().unwrap_or_else(|e| panic!("{e}")));
+            if let Some(wm) = assets.load_watermap().unwrap_or_else(|e| panic!("{e}")) {
+                rt.water.set_watermap(wm);
+            }
+            let rng = host.borrow().game_rng();
+            rt.gameplay.set_fire_reads(Some(sw.clone()), rng);
+            RefCell::new(FrameRig { rt, camera: crate::human_camera::HumanCamera::new(0.0, 0.12), world, unported: std::collections::BTreeSet::new() })
+        }
+
+        /// Publishes owner 0's pose for the frame (`set_camera_pose`, the game's `frame_update`, `world.rs`): on foot, the
+        /// human camera over the runtime's Havok world follows the hero, and its camera-to-world is the pose. Seated, the
+        /// game's car camera would publish instead; that camera is not driven here, so no pose is published and
+        /// `Pg.SpawnFromCamera` answers nil.
+        fn publish_gameplay_pose(host: &Rc<RefCell<GameScriptHost>>, rt: &mut crate::runtime::GameRuntime, camera: &mut crate::human_camera::HumanCamera, dt: f32) {
+            let on_foot = host.borrow().hero_seat().is_none();
+            let pose = match host.borrow().local_character() {
+                Some(hero) if on_foot => {
+                    let hero = u32::try_from(hero).expect("a character's key is 32 bits");
+                    let position = host.borrow().hero_position().expect("the hero on foot has a position");
+                    let target = crate::human_camera::HumanCameraTarget { position: mercs2_core::glam::Vec3::from_array(position), crouched_capsule: false, crouched_posture: false };
+                    let view = rt.follow_hero(camera, &target, hero, dt).unwrap_or_else(|e| panic!("{e}"));
+                    Some(crate::projection::CameraPose::of_view(view.matrix()))
+                }
+                _ => None,
+            };
+            host.borrow_mut().set_camera_pose(0, pose).unwrap_or_else(|e| panic!("[camera] {e}"));
+        }
+
+        /// One driven frame, as the game runs one (`Mercs2Game`'s `update` then `fixed_update`, in the app loop's order,
+        /// `app.rs`): the gameplay camera's pose is published first; then the streaming world steps around the hero (or only
+        /// applies its layer ops when there is no hero), its deltas go into the runtime (the collision, the Havok bodies, the
+        /// human activations), the runtime steps ([`crate::runtime::GameRuntime::step_gameplay`]); and the game's per-tick
+        /// script update runs ([`pump_resident`]: the script queue and `dynamic_import`s, the layer poll, the event pump, the
+        /// callbacks) with the frame's ground lent to it ([`GameScriptHost::lend_ground`]), at the boot flow's frame step.
+        ///
+        /// Not driven here: the presented spawn path (`StreamingWorld::step`'s `spawn_visual` puts the bodies and the terrain
+        /// field in; the headless stand-in for the bodies is [`StreamingWorld::physics_headless`]), the on-foot controller's
+        /// locomotion (the walker teleports the hero), the seated car camera, and the input and the fire mapper.
+        fn tick_frame(host: &Rc<RefCell<GameScriptHost>>, sw: &Stream, sh: &ScriptHost, rig: &RefCell<FrameRig>) {
+            let mut rig = rig.borrow_mut();
+            let FrameRig { rt, camera, world, unported } = &mut *rig;
+            let dt = BootFlow::FRAME_DT;
+            publish_gameplay_pose(host, rt, camera, dt);
             let viewer = host.borrow().hero_position();
             match viewer {
                 Some(v) => sw.borrow_mut().step_headless(v, &|_| false),
                 None => sw.borrow_mut().apply_layer_ops(&|_| false),
             }
             .unwrap_or_else(|e| panic!("[stream] {e}"));
-            pump_resident(sh, host, BootFlow::FRAME_DT);
+            sw.borrow_mut().physics_headless().unwrap_or_else(|e| panic!("[stream] {e}"));
+            let collision = sw.borrow_mut().take_collision_ops();
+            rt.apply_collision_ops(&collision);
+            rt.apply_havok_ops(sw.borrow_mut().take_havok_ops()).unwrap_or_else(|e| panic!("[havok] {e}"));
+            let humans = sw.borrow_mut().take_human_ops();
+            let guids = host.borrow().guids();
+            rt.drain_human_ops(host, &guids, world, sw, humans, unported);
+            rt.step_gameplay(world, host, Some(&**sw), &guids, dt);
+            let ground = LentGround { havok_game: &rt.havok_game, havok: &rt.havok, water: &rt.water };
+            GameScriptHost::lend_ground(host, &ground, || pump_resident(sh, host, dt));
         }
 
         /// Game frames one objective may run before it is called not completed (20 s at 30 Hz).
@@ -5975,7 +6053,7 @@ end
         /// height (the polygon test is XZ only); a location's is the location's own position. Teleporting is allowed,
         /// so the walk checks the mission logic, not the travel: roads and the region wake on approach are not driven.
         /// Returns the destination for the report; `Err` names what the walker could not resolve.
-        fn walk_arrive(host: &Rc<RefCell<GameScriptHost>>, sw: &Stream, sh: &ScriptHost, acc: &mut WalkAcc) -> Result<(String, u32), String> {
+        fn walk_arrive(host: &Rc<RefCell<GameScriptHost>>, sw: &Stream, sh: &ScriptHost, rig: &RefCell<FrameRig>, acc: &mut WalkAcc) -> Result<(String, u32), String> {
             let region: mercs2_script::Guid = sh
                 .eval("return __WALK_CUR:GetConfig().vDestRegion")
                 .map_err(|e| format!("walker: vDestRegion: {e}"))?;
@@ -6009,7 +6087,7 @@ end
                     if approach == WALK_PLACE_FRAMES {
                         return Err(format!("walker: region 0x{key:08X} has no placed LineRegion record {WALK_PLACE_FRAMES} frames after the hero reached its position"));
                     }
-                    tick_frame(host, sw, sh);
+                    tick_frame(host, sw, sh, rig);
                     acc.absorb(sh);
                     approach += 1;
                 };
@@ -6086,6 +6164,7 @@ end
             host.borrow_mut().set_boot_context("chris");
             boot_as(&sh, &host, &sw, "chris", &level);
             sh.exec(WALK_TUTORIAL_LUA, "@walkthrough").unwrap_or_else(|e| panic!("walkthrough tutorial prelude: {e}"));
+            let rig = frame_rig(&host, &sw);
 
             let mut rows: Vec<WalkRow> = Vec::new();
             let mut acc = WalkAcc::default();
@@ -6094,7 +6173,7 @@ end
                 // The next objective: wait for one to become active.
                 let mut active = active_objectives(&sh);
                 while active == 0 && acc.wait_frames < WALK_APPEAR_FRAMES {
-                    tick_frame(&host, &sw, &sh);
+                    tick_frame(&host, &sw, &sh, &rig);
                     acc.wait_frames += 1;
                     acc.absorb(&sh);
                     active = active_objectives(&sh);
@@ -6155,7 +6234,7 @@ end
                 let mut frames = 0u32;
                 let mut outcome = "not driven".to_string();
                 if stop.is_none() {
-                    match walk_arrive(&host, &sw, &sh, &mut acc) {
+                    match walk_arrive(&host, &sw, &sh, &rig, &mut acc) {
                         Ok((text, approach)) => {
                             destination = text;
                             approach_frames = approach;
@@ -6166,7 +6245,7 @@ end
                 if stop.is_none() {
                     outcome = "not completed".to_string();
                     while frames < WALK_OBJECTIVE_FRAMES {
-                        tick_frame(&host, &sw, &sh);
+                        tick_frame(&host, &sw, &sh, &rig);
                         frames += 1;
                         acc.absorb(&sh);
                         if objective_state(&sh, "IsCompleted") {
