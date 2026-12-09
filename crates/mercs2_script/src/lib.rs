@@ -387,6 +387,11 @@ pub trait EngineHost {
         let _ = handle;
         Vec::new()
     }
+    /// `ObjectFilter.GetCoopPlayerGuid(f)` — the player sentinel in the filter's set, if any.
+    fn object_filter_coop_player_guid(&self, handle: u64) -> Option<u64> {
+        let _ = handle;
+        None
+    }
     /// `ObjectFilter.Eval(f, guid)` — whether `guid` passes the filter (label predicate + sets).
     fn object_filter_eval(&self, handle: u64, guid: u64) -> bool {
         let _ = (handle, guid);
