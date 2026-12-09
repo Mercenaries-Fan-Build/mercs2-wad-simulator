@@ -76,6 +76,15 @@ impl ObjectFilter {
         self.exclude.clear();
     }
 
+    /// `GetCoopPlayerGuid(f)` (`0x005F77D0` → `FUN_005F8790`): the first entry of the object set that is a player
+    /// sentinel, `0xF0000000` (any character) or `0xF0000001` (all characters); `None` when neither is in the set. The
+    /// exe's set holds both kinds of entry with the flag as data, so the include and exclude sets are both walked
+    /// (`object_filter_code_map.md` §6.3). `mrxtaskobjective._SetupTargets` reads a non-nil answer as a quota of 1.
+    pub fn coop_player_guid(&self) -> Option<u64> {
+        const PLAYER_SENTINELS: [u64; 2] = [0xF000_0000, 0xF000_0001];
+        self.include.iter().chain(self.exclude.iter()).copied().find(|g| PLAYER_SENTINELS.contains(g))
+    }
+
     /// Whether `guid` passes this filter given a label lookup. Explicit exclude wins; explicit include
     /// always matches; otherwise the label expression decides (an empty expression matches nothing).
     pub fn matches(&self, guid: u64, has_label: impl Fn(&str) -> bool) -> bool {
@@ -350,6 +359,24 @@ mod tests {
         f.add(1, false);
         assert!(f.include.contains(&1) && !f.exclude.contains(&1));
         assert_eq!(f.include.iter().filter(|&&g| g == 1).count(), 1);
+    }
+
+    /// `GetCoopPlayerGuid` answers the player sentinel that is in the set, whichever set holds it, and nothing for an
+    /// ordinary guid. The mission objective's quota (`mrxtaskobjective.lua:262`) hangs on the answer being non-nil.
+    #[test]
+    fn coop_player_guid_is_the_player_sentinel_in_the_set() {
+        let mut f = ObjectFilter::new();
+        assert_eq!(f.coop_player_guid(), None, "an empty set has no player sentinel");
+        f.add(7, false);
+        assert_eq!(f.coop_player_guid(), None, "an ordinary guid is not a player sentinel");
+        f.add(0xF000_0000, false);
+        assert_eq!(f.coop_player_guid(), Some(0xF000_0000), "the any-character sentinel in the include set");
+        f.add(0xF000_0000, true);
+        assert_eq!(f.coop_player_guid(), Some(0xF000_0000), "the same entry after it moved to the exclude set");
+        f.remove(0xF000_0000);
+        assert_eq!(f.coop_player_guid(), None, "removed from the set, no longer found");
+        f.add(0xF000_0001, true);
+        assert_eq!(f.coop_player_guid(), Some(0xF000_0001), "the all-characters sentinel");
     }
 
     #[test]
