@@ -123,6 +123,12 @@ impl HarnessHost {
 }
 
 impl EngineHost for HarnessHost {
+    fn pg_spawn_from_camera(&mut self, _: &mercs2_script::CameraSpawnArgs) -> Result<u64, String> {
+        Err("Pg.SpawnFromCamera: this harness host models no camera".to_string())
+    }
+    fn pg_find_point_from_camera(&mut self, _: &mercs2_script::CameraPointArgs) -> Result<Option<[f32; 3]>, String> {
+        Err("Pg.FindPointFromCamera: this harness host models no camera".to_string())
+    }
     fn log(&mut self, _source: &str, msg: &str) {
         self.logs.push(msg.to_string());
     }
