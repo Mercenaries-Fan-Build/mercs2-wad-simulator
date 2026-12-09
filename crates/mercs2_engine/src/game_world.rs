@@ -4533,6 +4533,25 @@ impl StreamingWorld {
         self.spawn_unit(template, pos, [q.x, q.y, q.z, q.w], flags)
     }
 
+    /// `Pg.SpawnFromCamera`'s spawn (`0x5D6010`, the worker call at `0x5D6591`): the spawn worker at the transform
+    /// (`pos`, identity rotation: the `0x5D649A..0x5D650C` block writes `(0,0,0,1)` before it, and X360 `0x82855E08`
+    /// copies the translation-only matrix into the transform, PROVEN in `handoff/parity/ws-drop2/ledger.md`).
+    /// The flag bit is `net && Net.IsEnabled && NetCategoryInfo & 0xF != 0` (`0x5D61BB..0x5D61D1`). A net-enabled
+    /// client gets no spawn (`0x5D6524`: `bl && [0xDFBD74] && [0xDFBD77]` returns nil). After a spawn, the object's
+    /// SceneObject `+0x1A |= 2` (`0x5D65F4..0x5D65FB`). Returns the key, `None` when the worker removes it.
+    pub fn spawn_from_camera(&mut self, template: u32, pos: [f32; 3], net: bool, net_enabled: bool, net_client: bool) -> Result<Option<u32>, String> {
+        let nci = self.templates.net_category.get(&template).copied().unwrap_or(0);
+        let flags_bit = net && net_enabled && nci & 0xF != 0;
+        if flags_bit && net_client {
+            return Ok(None);
+        }
+        let key = self.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], u32::from(flags_bit))?;
+        if let Some(key) = key {
+            self.or_scene_bits(key, 0x02, 0)?;
+        }
+        Ok(key)
+    }
+
     /// The spawn worker `FUN_006746D0(mgr, template, &xf, &key, flags, 0)` every runtime spawn goes
     /// through — `Pg.Spawn` ([`Self::spawn`]) and the population ([`POPULATION_SPAWN_FLAGS`],
     /// `0x4E42EC`) — in its order (`0x6746D0..0x6748AF`):
