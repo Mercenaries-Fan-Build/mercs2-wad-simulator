@@ -1174,6 +1174,20 @@ impl WidgetTree {
         true
     }
 
+    /// `SetWidgetSleep`: stores the flag and, on a wake, links the widget back onto the update list when it
+    /// holds an update reference (the same qualification as `0x0060A1A0`). INFERRED: the exe's sleep setter
+    /// (PC `0x005B5C10` calls its object's vtable `+0x68`, body not read) must do this too, since a widget
+    /// put to sleep is dropped from the update list by the pass (`update_pass_end`) and an interpolation
+    /// started after the wake would otherwise never tick. Returns `false` for an unknown handle.
+    pub fn set_sleep(&mut self, handle: u64, sleep: bool) -> bool {
+        let Some(w) = self.widgets.get_mut(&handle) else { return false };
+        w.sleep = sleep;
+        if !sleep {
+            self.link_for_update(handle);
+        }
+        true
+    }
+
     /// An update reference taken or released (`+0xE4`, `0x00627730`/`0x00627CD0`): the widget joins the
     /// update list when it has one and is active, awake and not skipped (`0x0060A1A0`).
     fn add_update_ref(&mut self, handle: u64, by: i32) {
@@ -1907,6 +1921,39 @@ mod tests {
         assert_eq!(t.get(w).unwrap().location[0], 100.0, "the remaining delta lands exactly");
         assert!(t.update_list().is_empty(), "the reference is dropped");
         assert!(run(&mut t, 1.0).is_empty(), "and never again");
+    }
+
+    /// A widget put to sleep mid-tween leaves the update list, and a wake puts it back, so the tween finishes
+    /// and its completion fires (`SetWidgetSleep`; the tutorial's info-line tween is the case in the port).
+    #[test]
+    fn a_woken_widget_resumes_its_interpolation_and_completes() {
+        let mut t = placed();
+        let w = t.create(WidgetKind::Container);
+        t.activate(w, true).unwrap();
+        t.update_pass_begin(clock());
+        t.update_pass_end();
+        let cb = t.mint_callback();
+        assert!(t.interpolate(w, 1.0, [100.0, 0.0, 0.0, 0.0], [-16.0; 4], true, Some(cb)));
+        let run = |t: &mut WidgetTree, dt: f32| {
+            t.update_pass_begin(Clock { frame_dt: dt, sim_dt: dt, paused: false });
+            let mut calls = Vec::new();
+            while let Some(c) = t.update_pass_next().unwrap() {
+                calls.extend(c);
+            }
+            t.update_pass_end();
+            calls
+        };
+        assert!(run(&mut t, 0.25).is_empty());
+        assert!(t.set_sleep(w, true));
+        assert!(run(&mut t, 0.25).is_empty());
+        assert!(t.update_list().is_empty(), "a sleeping widget is dropped from the update list");
+        let stalled = t.get(w).unwrap().location[0];
+        assert!(run(&mut t, 0.25).is_empty());
+        assert_eq!(t.get(w).unwrap().location[0], stalled, "a sleeping widget does not tween");
+        assert!(t.set_sleep(w, false));
+        assert_eq!(t.update_list(), [w], "a wake links the widget back while it holds its reference");
+        assert_eq!(run(&mut t, 1.0), vec![WidgetCall::Complete(cb)], "the remaining tween lands and fires");
+        assert_eq!(t.get(w).unwrap().location[0], 100.0);
     }
 
     /// A negative colour target leaves its channel alone, and colour reaches the children by addition: a
