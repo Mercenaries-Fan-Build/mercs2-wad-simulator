@@ -823,66 +823,6 @@ fn adopt_possessed(host: &mercs2_engine::script_host::GameScriptHost, stream: &R
     }
 }
 
-/// One drain of the human ops `ops` the streaming world `stream` queued ([`mercs2_engine::locomotion::apply_human_ops`]),
-/// each rider's seat read from the script host's seat map now, the streaming world borrowed by each read as it runs (the
-/// soldier node's build, [`StreamingWorld::soldier_node`], borrows it mutably; its Players test is the guid among the
-/// roster's characters); then the drain's line, the unported listeners its completes went past (each logged once,
-/// `logged`), and, for the character the local player possesses, what its HumanAnimationSystem complete found of its
-/// `RuntimeInventory`.
-fn drain_human_ops(
-    host: &RefCell<mercs2_engine::script_host::GameScriptHost>,
-    guids: &RefCell<mercs2_core::GuidMap>,
-    rt: &mut mercs2_engine::runtime::GameRuntime,
-    world: &RefCell<mercs2_core::World>,
-    stream: &RefCell<StreamingWorld>,
-    ops: Vec<HavokOp>,
-    logged: &mut std::collections::BTreeSet<u32>,
-) {
-    if ops.is_empty() {
-        return;
-    }
-    let n = {
-        let host = host.borrow();
-        let guids = guids.borrow();
-        let rng = host.game_rng();
-        let mut rng = rng.borrow_mut();
-        let inputs_of = |ecs: &mercs2_core::World, guid| mercs2_engine::locomotion::agent_inputs(ecs, &guids, &stream.borrow(), guid);
-        let mut soldier = |ecs: &mercs2_core::World, at: mercs2_engine::spawn::SoldierAt, rng: &mut mercs2_core::random::Lcg, rt_flags: &mut u16| {
-            let is_player = host.player().roster.iter().any(|p| p.character == u64::from(at.guid));
-            stream.borrow_mut().soldier_node(ecs, at, is_player, rng, rt_flags)
-        };
-        let hsm_of = |guid: u32| stream.borrow().hsm_creation(guid, host.seat_of(u64::from(guid)).is_some());
-        mercs2_engine::locomotion::apply_human_ops(
-            &mut world.borrow_mut(),
-            &mut rt.havok_game,
-            &mut rt.havok,
-            &mut rt.ai.borrow_mut(),
-            ops,
-            &mut |guid| Ok(stream.borrow().riding_of(guid)),
-            &|guid| mercs2_engine::riding::seated_in(&host, guid),
-            &mut mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: Some(&mut soldier), hsm_of: Some(&hsm_of) },
-        )
-        .unwrap_or_else(|e| panic!("[npc] {e}"))
-    };
-    if n.activated + n.seated_with_ai + n.pending + n.removed > 0 {
-        println!("[npc] humans activated {} ({} seated with Ai, {} pending full agent), removed {}", n.activated, n.seated_with_ai, n.pending, n.removed);
-    }
-    for &(guid, template, listener) in &n.unported {
-        mercs2_engine::locomotion::log_unported_listener(guid, template, listener, logged);
-    }
-    let hero = host.borrow().player().roster.local().map(|p| p.character).filter(|&c| c != 0);
-    for &(guid, held) in &n.idx42_inventory {
-        if hero == Some(u64::from(guid)) {
-            let read = match held {
-                None => "none".to_string(),
-                Some(None) => "+0 = 0".to_string(),
-                Some(Some(e)) => format!("+0 = {e:?}"),
-            };
-            println!("[npc] hero 0x{guid:08X} idx42: RuntimeInventory {read}");
-        }
-    }
-}
-
 /// The controller pass's world ([`mercs2_engine::spawn::ControllerWorld`]): the streaming world's reads, soldier pool and
 /// builder, the GUID map for the items' keys, the script host's roster for the Players test (as [`drain_human_ops`]),
 /// and the hero's key with what its on-foot move last wrote of its physics actor.
@@ -1926,7 +1866,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                         mercs2_engine::riding::drain_seat_changes(&host, &world, &guids, &mut runtime.havok_game, &mut runtime.havok)
                             .unwrap_or_else(|e| panic!("[riding] {e}"));
                         let ops = stream.borrow_mut().take_human_ops();
-                        drain_human_ops(&host, &guids, runtime, &world, &stream, ops, logged);
+                        runtime.drain_human_ops(&host, &guids, &world, &stream, ops, logged);
                         settled
                     };
                     let now = std::time::Instant::now();
@@ -2021,7 +1961,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                             sw.take_human_ops()
                         };
                         // The rest of the completes the step's activations ran.
-                        drain_human_ops(&self.script_host, &self.guids, &mut self.runtime, ctx.world, stream, ops, &mut self.unported_listeners);
+                        self.runtime.drain_human_ops(&self.script_host, &self.guids, ctx.world, stream, ops, &mut self.unported_listeners);
                         steps += 1;
                         stream.borrow().settled()
                     };
@@ -3040,14 +2980,7 @@ impl Mercs2Game {
                     if let Some(c) = &near_corners {
                         camera.collision.grow_near_rectangle(&c[..4]);
                     }
-                    let rt = &mut self.runtime;
-                    let links = rt.havok_game.links.owner_links(hero);
-                    let actor = mercs2_engine::camera::followed_of(&rt.havok, &rt.havok_game, links).unwrap_or_else(|e| panic!("[camera] the hero 0x{hero:08X}: {e}"));
-                    let ignore = [hero];
-                    let mut casts = mercs2_engine::camera::HavokCameraCasts::new(&mut rt.havok, &rt.havok_game, mercs2_engine::camera::MASK_HUMAN, &ignore, links);
-                    let human_view = camera.update(&target, &mut casts, actor.as_ref(), dt).unwrap_or_else(|e| panic!("[camera] the human camera following 0x{hero:08X}: {e}"));
-                    let water = rt.water.waterline();
-                    camera.collision.time_water(human_view.eye, &|p| water.query_480440(p, 0), dt).unwrap_or_else(|e| panic!("[camera] the human camera's water timers: {e}"));
+                    let human_view = self.runtime.follow_hero(camera, &target, hero, dt).unwrap_or_else(|e| panic!("{e}"));
                     camera_fov = Some(human_view.fov);
                     camera_near = Some(human_view.near);
                     camera_water = Some((camera.collision.under_water, camera.collision.above_water));
@@ -3459,23 +3392,7 @@ impl Mercs2Game {
                 // inserts only that unit's tris into the cells they overlap; a hibernate removes only that
                 // unit's tris from the cells they occupied. Streamed hi-res TERRAIN never enters here (it
                 // bakes into the streamer's `terrain_field` heightfield), so moving across terrain is free.
-                let (mut ins, mut rem, mut touched) = (0usize, 0usize, 0usize);
-                {
-                    let phys = self.runtime.gameplay.physics_mut();
-                    for op in &ops {
-                        match op {
-                            mercs2_engine::game_world::CollisionOp::Insert(key, tris) => {
-                                ins += 1;
-                                touched += tris.len();
-                                phys.insert_unit(*key, tris);
-                            }
-                            mercs2_engine::game_world::CollisionOp::Remove(key) => {
-                                rem += 1;
-                                phys.remove_unit(*key);
-                            }
-                        }
-                    }
-                }
+                let (ins, rem, touched) = self.runtime.apply_collision_ops(&ops);
                 // Per-delta cost line: work is O(changed units) — `touched` tris across `ins+rem` units —
                 // NOT O(resident). `resident` is the full collider size for context (it is NOT re-touched).
                 let st = sw.stats();
@@ -3523,41 +3440,9 @@ impl Mercs2Game {
         if let Some(sw) = &self.stream {
             sw.borrow_mut().link_tree_hears(&writes).unwrap_or_else(|e| panic!("[riding] {e}"));
         }
-        {
-            let mut host = self.script_host.borrow_mut();
-            // The interior boot has no streaming world and so no hibernation grid: no viewer is set.
-            let viewers = match &self.stream {
-                Some(sw) => sw.borrow().hibernation_viewers(),
-                None => [None; mercs2_core::hibernation::MAX_VIEWERS],
-            };
-            {
-                let links = host.physical_links();
-                let links = links.borrow();
-                // The cars' seats and player table: the frame's view of the seat relations (none without a streaming
-                // world) and the object the gameplay camera follows.
-                let seats = self.stream.as_ref().map_or_else(mercs2_engine::havok::ScriptSeats::default, |sw| mercs2_engine::havok::ScriptSeats::of_stream(&sw.borrow()));
-                self.runtime.car_frame(seats, host.hero_seat().map(|(v, _)| v).or_else(|| host.local_character()));
-                let actors = mercs2_engine::runtime::AwakeActorRows(self.guids.clone());
-                let mut frame = self.runtime.frame(viewers, &links);
-                frame.actors = &actors;
-                self.runtime.tick(&mut ctx.world.borrow_mut(), &mut host.player_mut(), &frame, ctx.time.fixed_dt);
-            }
-            // The fire path's posts this step (the mapper's and the weapon driver's): the weapon event queue `0x01271990`
-            // and the camera message ring `0x011C2B68` are the script host's.
-            let (events, camera) = self.runtime.gameplay.take_fire_posts();
-            for e in events {
-                host.post_weapon_event(e);
-            }
-            for c in camera {
-                let f = f32::from_bits;
-                host.post_camera(mercs2_engine::camera_shake::CameraPost {
-                    record: mercs2_engine::vehicle::controls::CameraRecord { h0: c[0], h1: c[1], id: c[2], value: f(c[3]) },
-                    f2: f(c[4]),
-                    pos: [f(c[5]), f(c[6]), f(c[7])],
-                    key: c[8],
-                });
-            }
-        }
+        // The fleet's step over the frame's viewers, seats and links ([`GameRuntime::step_gameplay`]); the interior boot has no
+        // streaming world and so no hibernation grid.
+        self.runtime.step_gameplay(ctx.world, &self.script_host, self.stream.as_deref(), &self.guids, ctx.time.fixed_dt);
         // A streamed unit's entity follows its body in the Havok world. A unit whose body moved it
         // this step takes its SceneObject row with it (SetTransform, which queues the grid re-cell),
         // and the triangle copy the hero, the camera, wheel rays and bullets collide with is placed
@@ -3801,7 +3686,7 @@ impl Mercs2Game {
     /// One drain of human activations and removals ([`drain_human_ops`]) over this game's script host, GUID map and
     /// runtime, the human ops `stream` queued.
     fn apply_human_ops(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, ops: Vec<mercs2_engine::game_world::HavokOp>) {
-        drain_human_ops(&self.script_host, &self.guids, &mut self.runtime, world, stream, ops, &mut self.unported_listeners);
+        self.runtime.drain_human_ops(&self.script_host, &self.guids, world, stream, ops, &mut self.unported_listeners);
     }
 
     /// One controller pass ([`mercs2_engine::spawn::update_human_controllers`]) over `world` with `dt`, the streaming world
