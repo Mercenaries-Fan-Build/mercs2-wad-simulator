@@ -5563,15 +5563,7 @@ mod tests {
             .unwrap();
             let fires = |sh: &ScriptHost| sh.eval::<i64>("return #BoundaryFires").unwrap();
 
-            let frame = |sh: &ScriptHost| {
-                let viewer = host.borrow().hero_position();
-                match viewer {
-                    Some(v) => sw.borrow_mut().step_headless(v, &|_| false),
-                    None => sw.borrow_mut().apply_layer_ops(&|_| false),
-                }
-                .unwrap_or_else(|e| panic!("[stream] {e}"));
-                sh.eval::<bool>("Event.__pump(0.0333); return true").unwrap();
-            };
+            let frame = |sh: &ScriptHost| tick_frame(&host, &sw, sh);
             let place = |sh: &ScriptHost, x: f32, z: f32| {
                 sh.eval::<bool>(&format!("Object.SetPosition(Player.GetAnyCharacter(), {x:?}, -31.254549, {z:?}); return true")).unwrap();
             };
@@ -5614,15 +5606,7 @@ mod tests {
             );
             assert!(sh.eval::<bool>("return Vehicle.Exit(Player.GetPrimaryCharacter())").unwrap(), "the hero leaves the boat");
 
-            let frame = |sh: &ScriptHost| {
-                let viewer = host.borrow().hero_position();
-                match viewer {
-                    Some(v) => sw.borrow_mut().step_headless(v, &|_| false),
-                    None => sw.borrow_mut().apply_layer_ops(&|_| false),
-                }
-                .unwrap_or_else(|e| panic!("[stream] {e}"));
-                sh.eval::<bool>("Event.__pump(0.0333); return true").unwrap();
-            };
+            let frame = |sh: &ScriptHost| tick_frame(&host, &sw, sh);
             let place = |sh: &ScriptHost, x: f32, z: f32| {
                 sh.eval::<bool>(&format!("Object.SetPosition(Player.GetAnyCharacter(), {x:?}, -31.254549, {z:?}); return true")).unwrap();
             };
@@ -5666,6 +5650,408 @@ mod tests {
         #[test]
         fn beach_objective_stays_open_while_the_hero_is_600_m_out() {
             assert!(!beach_objective_walk(-2070.06, false), "no completion without reaching the beach");
+        }
+
+        /// One driven frame, as the beach walks and the objective walkthrough take it: the streaming world steps around
+        /// the hero (or only applies its layer ops when there is no hero), then the game's per-tick script update runs
+        /// ([`pump_resident`]: the script queue and `dynamic_import`s, the layer poll, the event pump, the callbacks), at
+        /// the boot flow's frame step.
+        fn tick_frame(host: &Rc<RefCell<GameScriptHost>>, sw: &Stream, sh: &ScriptHost) {
+            let viewer = host.borrow().hero_position();
+            match viewer {
+                Some(v) => sw.borrow_mut().step_headless(v, &|_| false),
+                None => sw.borrow_mut().apply_layer_ops(&|_| false),
+            }
+            .unwrap_or_else(|e| panic!("[stream] {e}"));
+            pump_resident(sh, host, BootFlow::FRAME_DT);
+        }
+
+        /// Game frames one objective may run before it is called not completed (20 s at 30 Hz).
+        const WALK_OBJECTIVE_FRAMES: u32 = 600;
+        /// Frames the walk waits for the next objective to become active (30 s at 30 Hz).
+        const WALK_APPEAR_FRAMES: u32 = 900;
+        /// Frames the walk ticks at a region's position for its LineRegion to be placed (10 s at 30 Hz).
+        const WALK_PLACE_FRAMES: u32 = 300;
+        /// The regression floor: the objectives that must complete today. Raised as more complete.
+        const WALK_FLOOR: [&str; 1] = ["VZA001: Go to the Beach"];
+        /// The objective kind the walker drives (`MrxTaskObjectiveDeliver`'s module name, from the objective's own config).
+        const WALK_DELIVER_KIND: &str = "MrxTaskObjectiveDeliver";
+
+        /// Installed after boot: `MrxTutorialManager.ShowMessage` (the module exists once the mission's scripts have
+        /// loaded) is wrapped to record each message; the wrapper calls the game's own function.
+        const WALK_TUTORIAL_LUA: &str = r#"
+do
+  local tTutorial = _MODULES.mrxtutorialmanager
+  local fTutorial = tTutorial.ShowMessage
+  tTutorial.ShowMessage = function(sMessage, ...)
+    table.insert(__WALK_TUT, sMessage)
+    return fTutorial(sMessage, ...)
+  end
+end
+"#;
+
+        /// Installed before boot, so the boot's own cues are recorded. `VO.Cue` is wrapped to record each cue it accepts;
+        /// the wrapper calls the game's own function, which still runs. `__walk_collect` lists the active objectives
+        /// under the task tree (the mission tree root `MrxCheatBootstrap` keeps, which the master script sets from
+        /// `_oMasterStub`, `xQ!L.lua:839`); an objective is a task whose module has `GetDisplayDescription`
+        /// (`MrxTaskObjective`).
+        const WALK_LUA: &str = r#"
+__WALK_VO = {}
+__WALK_TUT = {}
+do
+  local fVo = VO.Cue
+  VO.Cue = function(uSpeaker, sCue, ...)
+    local bAccepted = fVo(uSpeaker, sCue, ...)
+    if bAccepted then table.insert(__WALK_VO, sCue) end
+    return bAccepted
+  end
+end
+function __walk_root()
+  return _MODULES.mrxcheatbootstrap._oCurrTask
+end
+function __walk_collect(oNode, tOut)
+  for _, oChild in pairs(oNode:GetChildren()) do
+    if oChild:IsActive() and oChild.GetDisplayDescription ~= nil then
+      table.insert(tOut, oChild)
+    end
+    __walk_collect(oChild, tOut)
+  end
+  return tOut
+end
+function __walk_target(oObjective)
+  local t = oObjective:GetConfig().vTgtInclude
+  if type(t) == "table" then t = t[1] end
+  return t
+end
+function __walk_drain()
+  local s = table.concat(__WALK_VO, "\t") .. "\n" .. table.concat(__WALK_TUT, "\t")
+  __WALK_VO = {}
+  __WALK_TUT = {}
+  return s
+end
+"#;
+
+        /// One row of the walkthrough report.
+        struct WalkRow {
+            index: usize,
+            name: String,
+            kind: String,
+            target: String,
+            destination: String,
+            outcome: String,
+            approach_frames: u32,
+            frames: u32,
+            lead_in_frames: u32,
+            vo: Vec<String>,
+            tut: Vec<String>,
+            reason: String,
+        }
+
+        /// What happened between one row and the next: the wait frames, and the cues and tutorials the walk drained.
+        #[derive(Default)]
+        struct WalkAcc {
+            wait_frames: u32,
+            vo: Vec<String>,
+            tut: Vec<String>,
+        }
+
+        impl WalkAcc {
+            /// Drain the Lua-side VO and tutorial records into this accumulator.
+            fn absorb(&mut self, sh: &ScriptHost) {
+                let s: String = sh.eval("return __walk_drain()").unwrap_or_else(|e| panic!("walkthrough drain: {e}"));
+                let (vo, tut) = s.split_once('\n').unwrap_or_else(|| panic!("walkthrough drain: no separator in {s:?}"));
+                let split = |x: &str| x.split('\t').filter(|c| !c.is_empty()).map(str::to_string).collect::<Vec<_>>();
+                self.vo.extend(split(vo));
+                self.tut.extend(split(tut));
+            }
+        }
+
+        /// The number of active objectives under the mission tree; also sets `__WALK_ACTIVE` to them, in tree order.
+        fn active_objectives(sh: &ScriptHost) -> i64 {
+            sh.eval("__WALK_ACTIVE = __walk_collect(__walk_root(), {}); return #__WALK_ACTIVE")
+                .unwrap_or_else(|e| panic!("walkthrough: the objective tree: {e}"))
+        }
+
+        /// Whether the current objective's `IsCompleted` / `IsCancelled` (its own task state, read through the handle).
+        fn objective_state(sh: &ScriptHost, method: &str) -> bool {
+            sh.eval::<bool>(&format!("return __WALK_CUR:{method}()")).unwrap_or_else(|e| panic!("walkthrough {method}: {e}"))
+        }
+
+        /// A point inside a placed region's polygon (XZ): the bounds' centre when it holds, else the first holding point
+        /// of a 15 x 15 grid over the bounds. `None` when the grid holds none.
+        fn interior_point(shape: &mercs2_formats::lineregion::LineShape) -> Option<[f32; 2]> {
+            let (x0, x1, z0, z1) = (shape.min_x, shape.max_x, shape.min_z, shape.max_z);
+            let centre = [(x0 + x1) * 0.5, (z0 + z1) * 0.5];
+            if shape.holds(centre[0], centre[1]) {
+                return Some(centre);
+            }
+            const N: u32 = 16;
+            for i in 1..N {
+                for j in 1..N {
+                    let x = x0 + (x1 - x0) * i as f32 / N as f32;
+                    let z = z0 + (z1 - z0) * j as f32 / N as f32;
+                    if shape.holds(x, z) {
+                        return Some([x, z]);
+                    }
+                }
+            }
+            None
+        }
+
+        /// Arrive at the current objective's destination the way a player would finish a delivery: the hero leaves a
+        /// seat, then stands at the destination. A region's destination is a point inside its polygon, at the hero's
+        /// height (the polygon test is XZ only); a location's is the location's own position. Teleporting is allowed,
+        /// so the walk checks the mission logic, not the travel: roads and the region wake on approach are not driven.
+        /// Returns the destination for the report; `Err` names what the walker could not resolve.
+        fn walk_arrive(host: &Rc<RefCell<GameScriptHost>>, sw: &Stream, sh: &ScriptHost, acc: &mut WalkAcc) -> Result<(String, u32), String> {
+            let region: mercs2_script::Guid = sh
+                .eval("return __WALK_CUR:GetConfig().vDestRegion")
+                .map_err(|e| format!("walker: vDestRegion: {e}"))?;
+            let loc: mercs2_script::Guid = sh
+                .eval("return __WALK_CUR:GetConfig().vDestLoc")
+                .map_err(|e| format!("walker: vDestLoc: {e}"))?;
+            if region.raw() == 0 && loc.raw() == 0 {
+                return Err("walker: the objective has neither vDestRegion nor vDestLoc".to_string());
+            }
+            if sh.eval::<bool>("return Object.InSeat(Player.GetPrimaryCharacter())").unwrap_or_else(|e| panic!("walkthrough seat: {e}")) {
+                let left = sh
+                    .eval::<bool>("return Vehicle.Exit(Player.GetPrimaryCharacter())")
+                    .map_err(|e| format!("walker: leaving the vehicle: {e}"))?;
+                if !left {
+                    return Err("walker: the hero is seated and Vehicle.Exit refused".to_string());
+                }
+            }
+            if region.raw() != 0 {
+                let key = u32::try_from(region.raw()).map_err(|_| format!("walker: region 0x{:X} is not a u32 key", region.raw()))?;
+                // The region's LineRegion is placed by the streaming world only while the hero is near it, so the walk
+                // first goes to the region's own position and ticks until the shape is placed.
+                let centre = host.borrow_mut().object_get_position(region.raw());
+                teleport(sh, centre)?;
+                let mut approach = 0u32;
+                let shape = loop {
+                    // Its points are placed (`placed`) once the streaming world has placed the region's record.
+                    let found = sw.borrow().line_region_of(key).filter(|s| s.placed).cloned();
+                    if let Some(shape) = found {
+                        break shape;
+                    }
+                    if approach == WALK_PLACE_FRAMES {
+                        return Err(format!("walker: region 0x{key:08X} has no placed LineRegion record {WALK_PLACE_FRAMES} frames after the hero reached its position"));
+                    }
+                    tick_frame(host, sw, sh);
+                    acc.absorb(sh);
+                    approach += 1;
+                };
+                let [x, z] = interior_point(&shape).ok_or_else(|| format!("walker: region 0x{key:08X} has no interior point on a 15 x 15 grid"))?;
+                let at = [x, centre[1], z];
+                teleport(sh, at)?;
+                let text = format!(
+                    "region 0x{key:08X} entity ({:.2}, {:.2}, {:.2}) bounds x[{:.2}, {:.2}] z[{:.2}, {:.2}] points {}; hero at ({:.2}, {:.2}, {:.2})",
+                    centre[0], centre[1], centre[2], shape.min_x, shape.max_x, shape.min_z, shape.max_z, shape.points.len(), at[0], at[1], at[2]
+                );
+                Ok((text, approach))
+            } else {
+                let key = u32::try_from(loc.raw()).map_err(|_| format!("walker: location 0x{:X} is not a u32 key", loc.raw()))?;
+                let at = host.borrow_mut().object_get_position(loc.raw());
+                teleport(sh, at)?;
+                Ok((format!("loc 0x{key:08X} @ ({:.2}, {:.2}, {:.2})", at[0], at[1], at[2]), 0))
+            }
+        }
+
+        /// Move the hero (`Player.GetAnyCharacter`, the objective's target) to `at`, metres.
+        fn teleport(sh: &ScriptHost, at: [f32; 3]) -> Result<(), String> {
+            sh.eval::<bool>(&format!("Object.SetPosition(Player.GetAnyCharacter(), {:?}, {:?}, {:?}); return true", at[0], at[1], at[2]))
+                .map(|_| ())
+                .map_err(|e| format!("walker: moving the hero: {e}"))
+        }
+
+        /// The walkthrough report as TSV: one row per objective the walk met, the last one being the frontier.
+        /// `first_unported` is not captured: the `[unported]` lines are `println!`/`eprintln!` in about forty modules
+        /// with no shared sink, and a test cannot read its own captured output.
+        fn walkthrough_tsv(rows: &[WalkRow]) -> String {
+            let mut s = String::from(
+                "index\tobjective\tkind\ttarget\tdestination\toutcome\tapproach_frames\tframes\tlead_in_frames\tvo_cues\ttutorials\tfirst_unported\treason\n",
+            );
+            for r in rows {
+                s.push_str(&format!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\tnot captured\t{}\n",
+                    r.index,
+                    r.name,
+                    r.kind,
+                    r.target,
+                    r.destination,
+                    r.outcome,
+                    r.approach_frames,
+                    r.frames,
+                    r.lead_in_frames,
+                    r.vo.join(";"),
+                    r.tut.join(";"),
+                    r.reason,
+                ));
+            }
+            s
+        }
+
+        /// The objective walkthrough: boots the retail world to the first objective, then drives each objective the
+        /// live task tree holds, in turn, until one does not complete (the frontier). Per objective it reads the
+        /// objective's own config (`vDestRegion` / `vDestLoc` / `vTgtInclude` / `sModuleName`, resolved through the
+        /// Lua objects, nothing named in the walker), leaves a seat, moves the hero to the destination, and ticks up to
+        /// [`WALK_OBJECTIVE_FRAMES`]. The objective's state is read through its own handle (`IsCompleted`,
+        /// `IsCancelled`). A non-player target, or a kind other than `MrxTaskObjectiveDeliver`, is not driven: the walk
+        /// stops there with `walker: kind X not driven` rather than faking completion.
+        ///
+        /// Teleporting is allowed (this checks the mission logic); travel effects (roads, the region wake on approach)
+        /// need driven play and are not covered.
+        ///
+        /// Output: a TSV at `$MERCS2_WALKTHROUGH_REPORT`, else `<temp dir>/mercs2_walkthrough.tsv`, and the line
+        /// `[walkthrough] reached N objectives; frontier: <name>: <reason>`, where N counts completed objectives. The
+        /// assertion is a regression floor ([`WALK_FLOOR`]): those objectives must complete.
+        #[test]
+        fn objective_walkthrough_on_the_retail_mission() {
+            let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            let (sw, _) = retail_world(&host);
+            let (sh, level) = shipped_scripts(&host);
+            sh.exec(WALK_LUA, "@walkthrough").unwrap_or_else(|e| panic!("walkthrough prelude: {e}"));
+            host.borrow_mut().set_boot_context("chris");
+            boot_as(&sh, &host, &sw, "chris", &level);
+            sh.exec(WALK_TUTORIAL_LUA, "@walkthrough").unwrap_or_else(|e| panic!("walkthrough tutorial prelude: {e}"));
+
+            let mut rows: Vec<WalkRow> = Vec::new();
+            let mut acc = WalkAcc::default();
+            let mut completed_prev: Option<String> = None;
+            let (frontier_name, frontier_reason) = loop {
+                // The next objective: wait for one to become active.
+                let mut active = active_objectives(&sh);
+                while active == 0 && acc.wait_frames < WALK_APPEAR_FRAMES {
+                    tick_frame(&host, &sw, &sh);
+                    acc.wait_frames += 1;
+                    acc.absorb(&sh);
+                    active = active_objectives(&sh);
+                }
+                if active == 0 {
+                    let after = completed_prev.clone().unwrap_or_else(|| "(boot)".to_string());
+                    let reason = format!("walker: no objective became active within {WALK_APPEAR_FRAMES} frames");
+                    rows.push(WalkRow {
+                        index: rows.len() + 1,
+                        name: format!("(after {after})"),
+                        kind: "-".to_string(),
+                        target: "-".to_string(),
+                        destination: "-".to_string(),
+                        outcome: "not active".to_string(),
+                        approach_frames: 0,
+                        frames: 0,
+                        lead_in_frames: acc.wait_frames,
+                        vo: std::mem::take(&mut acc.vo),
+                        tut: std::mem::take(&mut acc.tut),
+                        reason: reason.clone(),
+                    });
+                    break (format!("(after {after})"), reason);
+                }
+
+                // The first active objective, by tree order (one at a time, as the mission runs them).
+                sh.exec("__WALK_CUR = __WALK_ACTIVE[1]", "@walkthrough").unwrap_or_else(|e| panic!("walkthrough select: {e}"));
+                let name: String = sh.eval("return __WALK_CUR:GetName()").unwrap_or_else(|e| panic!("walkthrough name: {e}"));
+                let kind: String = sh
+                    .eval("return tostring(__WALK_CUR:GetConfig().sModuleName)")
+                    .unwrap_or_else(|e| panic!("walkthrough kind: {e}"));
+                let target: mercs2_script::Guid = sh
+                    .eval("return __walk_target(__WALK_CUR)")
+                    .unwrap_or_else(|e| panic!("walkthrough target: {e}"));
+                let player_target: bool = sh
+                    .eval("local t = __walk_target(__WALK_CUR); return t ~= nil and (t == Player.GetAnyCharacter() or t == Player.GetAllCharacters())")
+                    .unwrap_or_else(|e| panic!("walkthrough player target: {e}"));
+                println!("[walkthrough] objective {name:?} ({kind}) begins");
+                let target_text = if player_target {
+                    "player".to_string()
+                } else if target.raw() == 0 {
+                    "nil".to_string()
+                } else {
+                    format!("0x{:08X}", target.raw())
+                };
+
+                // What the walker can drive. Anything else is the frontier, named by what it is.
+                let mut stop: Option<String> = if kind != WALK_DELIVER_KIND {
+                    Some(format!("walker: kind {kind} not driven"))
+                } else if !player_target {
+                    Some(format!(
+                        "walker: kind deliver-object not driven: vTgtInclude is {target_text}, not the player (the object's own delivery is not modelled)"
+                    ))
+                } else {
+                    None
+                };
+                let mut destination = String::new();
+                let mut approach_frames = 0u32;
+                let mut frames = 0u32;
+                let mut outcome = "not driven".to_string();
+                if stop.is_none() {
+                    match walk_arrive(&host, &sw, &sh, &mut acc) {
+                        Ok((text, approach)) => {
+                            destination = text;
+                            approach_frames = approach;
+                        }
+                        Err(reason) => stop = Some(reason),
+                    }
+                }
+                if stop.is_none() {
+                    outcome = "not completed".to_string();
+                    while frames < WALK_OBJECTIVE_FRAMES {
+                        tick_frame(&host, &sw, &sh);
+                        frames += 1;
+                        acc.absorb(&sh);
+                        if objective_state(&sh, "IsCompleted") {
+                            outcome = "completed".to_string();
+                            break;
+                        }
+                        if objective_state(&sh, "IsCancelled") {
+                            outcome = "cancelled".to_string();
+                            break;
+                        }
+                    }
+                }
+                let done = outcome == "completed";
+                println!("[walkthrough] objective {name:?}: {outcome} after {frames} frames (approach {approach_frames})");
+                let reason = match (&stop, done) {
+                    (Some(r), _) => r.clone(),
+                    (None, true) => String::new(),
+                    (None, false) => format!("walker: {outcome} within {WALK_OBJECTIVE_FRAMES} frames"),
+                };
+                rows.push(WalkRow {
+                    index: rows.len() + 1,
+                    name: name.clone(),
+                    kind,
+                    target: target_text,
+                    destination,
+                    outcome,
+                    approach_frames,
+                    frames,
+                    lead_in_frames: acc.wait_frames,
+                    vo: std::mem::take(&mut acc.vo),
+                    tut: std::mem::take(&mut acc.tut),
+                    reason: reason.clone(),
+                });
+                acc.wait_frames = 0;
+                if done {
+                    completed_prev = Some(name);
+                    continue;
+                }
+                break (name, reason);
+            };
+
+            let completed = rows.iter().filter(|r| r.outcome == "completed").count();
+            let tsv = walkthrough_tsv(&rows);
+            let path = std::env::var_os("MERCS2_WALKTHROUGH_REPORT")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::env::temp_dir().join("mercs2_walkthrough.tsv"));
+            std::fs::write(&path, &tsv).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+            print!("{tsv}");
+            println!("[walkthrough] report: {}", path.display());
+            println!("[walkthrough] reached {completed} objectives; frontier: {frontier_name}: {frontier_reason}");
+            for floor in WALK_FLOOR {
+                assert!(
+                    rows.iter().any(|r| r.name == floor && r.outcome == "completed"),
+                    "the regression floor: {floor:?} must complete (report: {})",
+                    path.display()
+                );
+            }
         }
 
         #[test]
