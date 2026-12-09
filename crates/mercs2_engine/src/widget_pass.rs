@@ -45,6 +45,9 @@ pub trait WidgetImages {
 /// Where the text layout gets its fonts (type `0x99E77ACE`), by the hash the widget holds at `+0x138`.
 pub trait FontSource {
     fn font(&mut self, hash: u32) -> Result<&Font, String>;
+    /// The text of the string key `key` (`pandemic_hash_m2` of it) in the language table; `None` when no
+    /// table holds the key.
+    fn string(&mut self, key: &str) -> Result<Option<String>, String>;
     /// A text widget whose string needs code the port has not got: it is not drawn, and this says so.
     fn not_ported(&mut self, widget: u64, what: String);
 }
@@ -140,6 +143,13 @@ const TEXT_SIZE_FACTOR: f32 = f32::from_bits(0x3F2A_AAAB);
 /// when `[[0x00ED3B1C]+0x3B4] != -1`): their targets depend on state the port has not read.
 const REMAPPED_FONTS: [u32; 3] = [0x9487_F0E7, 0x1C7E_3B7C, 0x6048_BB64];
 
+/// The key of a string that is one `[Key]` token (`[Tutorial.Helicopter]` is `Tutorial.Helicopter`); `None`
+/// for any other string, including one with a second bracket inside.
+pub fn bracket_key(s: &str) -> Option<&str> {
+    let inner = s.strip_prefix('[')?.strip_suffix(']')?;
+    (!inner.is_empty() && !inner.contains(['[', ']'])).then_some(inner)
+}
+
 /// The glyph quads of one Text widget, appended to `out` in the order the exe queues them.
 ///
 /// Ported (PROVEN from `0x00625780`): the plain path, a string that is one text run in the widget's own
@@ -166,8 +176,24 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
         fonts.not_ported(item.handle, format!("{:?}: wrapping builds the string at 0x00623500", t.text));
         return Ok(());
     }
-    if t.text.contains('[') || t.text.contains('\n') {
-        fonts.not_ported(item.handle, format!("{:?}: tokens and newlines go through the classifier 0x00624C70 (SecuROM VM)", t.text));
+    // A whole-string key `[Name]` is the string `Name` of the language table (the classifier's key path;
+    // the control-icon tokens inside a string are not ported and stay refused below).
+    let resolved: String;
+    let text: &str = match bracket_key(&t.text) {
+        Some(key) => match fonts.string(key)? {
+            Some(s) => {
+                resolved = s;
+                &resolved
+            }
+            None => {
+                fonts.not_ported(item.handle, format!("{:?}: key {key} is in no language table", t.text));
+                return Ok(());
+            }
+        },
+        None => &t.text,
+    };
+    if text.contains('[') || text.contains('\n') {
+        fonts.not_ported(item.handle, format!("{text:?}: tokens and newlines go through the classifier 0x00624C70 (SecuROM VM)"));
         return Ok(());
     }
     let hash = if t.font.is_empty() { DEFAULT_FONT } else { mercs2_formats::hash::pandemic_hash_m2(&t.font) };
@@ -180,7 +206,7 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
     let s = t.scale * 1.0;
     let y_scale = s * TEXT_SIZE_FACTOR;
     let x_scale = aspect * s * TEXT_SIZE_FACTOR;
-    let glyphs: Vec<Option<&mercs2_formats::font::Glyph>> = t.text.encode_utf16().map(|c| font.glyphs.iter().find(|g| g.code == c).filter(|g| g.page != 0xFF)).collect();
+    let glyphs: Vec<Option<&mercs2_formats::font::Glyph>> = text.encode_utf16().map(|c| font.glyphs.iter().find(|g| g.code == c).filter(|g| g.page != 0xFF)).collect();
     let mut width = 0.0f32;
     for g in &glyphs {
         width += g.map_or(0.0, |g| g.advance as f32);
@@ -272,6 +298,8 @@ impl WidgetImages for AssetImages<'_> {
 #[derive(Default)]
 pub struct FontCache {
     fonts: HashMap<u32, Font>,
+    /// The English language table, by key hash, read once.
+    strings: Option<HashMap<u32, String>>,
     reported: HashSet<(u64, String)>,
 }
 
@@ -286,6 +314,19 @@ impl FontSource for AssetFonts<'_> {
             self.1.fonts.insert(hash, font);
         }
         Ok(&self.1.fonts[&hash])
+    }
+
+    fn string(&mut self, key: &str) -> Result<Option<String>, String> {
+        if self.1.strings.is_none() {
+            let hash = mercs2_formats::hash::pandemic_hash_m2("english");
+            let container = self.0.extract_container_typed(hash, mercs2_formats::types::TYPE_HASH_STRINGDB).map_err(|e| format!("language table english: {e}"))?;
+            let keys = mercs2_formats::ucfx::extract_chunk_body(&container, b"KEYS").ok_or("the english language table has no KEYS")?;
+            let text = mercs2_formats::ucfx::extract_chunk_body(&container, b"STRS").ok_or("the english language table has no STRS")?;
+            let table = mercs2_formats::stringdb::parse(&keys, &text)?;
+            self.1.strings = Some(table.entries.into_iter().map(|e| (e.key_hash, e.text)).collect());
+        }
+        let table = self.1.strings.as_ref().ok_or("the english language table was not read")?;
+        Ok(table.get(&mercs2_formats::hash::pandemic_hash_m2(key)).cloned())
     }
 
     fn not_ported(&mut self, widget: u64, what: String) {
@@ -575,6 +616,9 @@ mod tests {
         fn font(&mut self, hash: u32) -> Result<&Font, String> {
             Err(format!("no font 0x{hash:08X} in this test"))
         }
+        fn string(&mut self, key: &str) -> Result<Option<String>, String> {
+            Err(format!("no string table in this test (key {key})"))
+        }
         fn not_ported(&mut self, widget: u64, what: String) {
             panic!("widget {widget} not ported: {what}");
         }
@@ -585,6 +629,10 @@ mod tests {
     impl FontSource for OneFont {
         fn font(&mut self, _: u32) -> Result<&Font, String> {
             Ok(&self.0)
+        }
+        /// One key, `Tutorial.Digits`, reads `029`; every other key is in no table.
+        fn string(&mut self, key: &str) -> Result<Option<String>, String> {
+            Ok((key == "Tutorial.Digits").then(|| "029".to_string()))
         }
         fn not_ported(&mut self, widget: u64, what: String) {
             self.1.push((widget, what));
@@ -631,9 +679,21 @@ mod tests {
         assert_eq!(out[1].rect[0], out[0].rect[2], "the missing glyph takes no pen step (0x004ACE60 returns 0)");
     }
 
+    /// A whole-string key lays out the text its language-table entry holds, as the same run.
+    #[test]
+    fn a_bracket_key_lays_out_the_text_of_its_string() {
+        let mut fonts = one_font();
+        let (item, t) = text_item([0.0, 0.0, 100.0, 30.0], 0, "[Tutorial.Digits]");
+        let mut out = Vec::new();
+        text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+        assert_eq!(out.len(), 3, "the key reads `029`");
+        assert!(fonts.1.is_empty());
+    }
+
     #[test]
     fn what_the_port_cannot_lay_out_is_reported_not_drawn() {
         let mut fonts = one_font();
+        // A key no table holds, and a string with a newline, are not drawn and say why.
         for text in ["[Tutorial.Helicopter]", "a\nb"] {
             let (item, t) = text_item([0.0, 0.0, 100.0, 30.0], 0, text);
             let mut out = Vec::new();
@@ -646,7 +706,16 @@ mod tests {
         text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
         assert!(out.is_empty());
         assert_eq!(fonts.1.len(), 3);
-        assert!(fonts.1[0].1.contains("0x00624C70") && fonts.1[2].1.contains("0x00623500"), "{:?}", fonts.1);
+        assert!(fonts.1[0].1.contains("language table") && fonts.1[1].1.contains("0x00624C70") && fonts.1[2].1.contains("0x00623500"), "{:?}", fonts.1);
+    }
+
+    #[test]
+    fn bracket_key_takes_one_whole_token_only() {
+        assert_eq!(bracket_key("[Tutorial.Helicopter]"), Some("Tutorial.Helicopter"));
+        assert_eq!(bracket_key("Steer [Tutorial.Boat]"), None);
+        assert_eq!(bracket_key("[a][b]"), None);
+        assert_eq!(bracket_key("[]"), None);
+        assert_eq!(bracket_key("plain"), None);
     }
 
     #[test]
