@@ -964,6 +964,8 @@ pub struct Mercs2Game {
     test_world: bool,
     menu_gp_prev: [bool; 4],
     menu_open: std::time::Instant,
+    /// Whether the Start action was held last frame: its rising edge is the pause press.
+    start_held: bool,
     /// The shipped front end, while it runs.
     shell: Option<mercs2_engine::shell::Shell>,
     shell_pad: [bool; 4],
@@ -1217,6 +1219,7 @@ impl Mercs2Game {
             test_world: false,
             menu_gp_prev: [false; 4],
             menu_open: std::time::Instant::now(),
+            start_held: false,
             shell: None,
             shell_pad: [false; 4],
             shell_shot: None,
@@ -1506,11 +1509,11 @@ impl Mercs2Game {
                 ctx.scene.size.width,
                 ctx.scene.size.height
             );
-            return MenuOutcome::Exit;
+            return MenuOutcome::Exit("shell shot written (--shell-shot run)");
         }
         match exit {
             None => MenuOutcome::Stay,
-            Some(ShellExit::Quit) => MenuOutcome::Exit,
+            Some(ShellExit::Quit) => MenuOutcome::Exit("the shell requested Sys.RequestGameState(\"Exiting\")"),
             Some(ShellExit::Load(path)) => {
                 self.shell = None;
                 self.apply_boot(Some(path));
@@ -1695,7 +1698,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                 self.apply_boot(None);
                 MenuOutcome::StartLoad
             }
-            crate::menu::MenuAction::Quit => MenuOutcome::Exit,
+            crate::menu::MenuAction::Quit => MenuOutcome::Exit("QUIT chosen on the main menu"),
             crate::menu::MenuAction::None => MenuOutcome::Stay,
         }
     }
@@ -1978,6 +1981,16 @@ impl mercs2_engine::app::Game for Mercs2Game {
     }
 
     fn update(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> mercs2_engine::app::Camera {
+        // Retail's pause is the Start action (`onfoot_findings.md` table T: action 24 -> pad 23 = `BUTTON_SYS1`),
+        // whose keyboard default is Escape. The pause screen is not ported: its rising edge is logged, and the
+        // game keeps running.
+        let start = ctx.input.held(mercs2_engine::input::Action::Start);
+        if start && !self.start_held {
+            println!(
+                "[pause] Start (Escape on the keyboard) pressed: the pause screen is not ported (retail: BUTTON_SYS1 -> TogglePAUSE, docs/mercs2-luacd/src/resident/mrxguipauselayout.lua:25); the game keeps running"
+            );
+        }
+        self.start_held = start;
         self.frame_update(ctx)
     }
 
