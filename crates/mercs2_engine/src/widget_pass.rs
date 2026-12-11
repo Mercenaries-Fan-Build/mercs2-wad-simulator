@@ -361,6 +361,191 @@ pub fn split_text(s: &str) -> Vec<TextPiece> {
     out
 }
 
+/// The name tokens of a string resolved as the expander `0x00622DE0` resolves them: `[key]` becomes the text the
+/// language table holds for `key`; a key the table does not hold stays as written (its `psVar8 == 0` branch copies the
+/// token). Control tokens and the other classifier forms stay for [`split_text`]. A formatted name (`key:...`) is
+/// refused: its `%d`/`%s` forms are not read.
+fn expand_names(s: &str, fonts: &mut dyn FontSource) -> Result<String, String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '[' {
+            if let Some(close) = token_end(&chars, i) {
+                let body: String = chars[i + 1..close].iter().collect();
+                if is_name_token(&body) {
+                    if body.contains(':') || body.contains('[') {
+                        return Err(format!("[{body}]: a formatted name (0x00622DE0's %d and %s forms) is not ported"));
+                    }
+                    match fonts.string(&body)? {
+                        Some(v) if v.contains('%') => return Err(format!("[{body}]: its text {v:?} has a format (0x00622DE0 %d/%s) that is not ported")),
+                        Some(v) => out.push_str(&v),
+                        None => out.extend(&chars[i..=close]),
+                    }
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// Whether the wrapper counts `c` as a space: the three characters its whitespace loops test (`0x20`, `0x0A`, `0x09`).
+fn is_wrap_space(c: char) -> bool {
+    c == ' ' || c == '\n' || c == '\t'
+}
+
+/// The advance `0x004ACE60` returns for a code on the font: the glyph's byte 8, or 0 when the font has no glyph for it
+/// or its page byte is `0xFF`. In the captured state the font's current-page byte `F+0x4B` is `0xFF`, so the exe
+/// measures a page-`0xFF` record as 0 (`0x004ACE60`'s compare of `[F+0x4B]` with `[rec+0x0B]`).
+fn wrap_advance(font: &Font, c: u16) -> f32 {
+    font.glyphs.iter().find(|g| g.code == c).filter(|g| g.page != 0xFF).map_or(0.0, |g| f32::from(g.advance))
+}
+
+/// Whether a `[body]` token is a name (classifier result `0x50`): not the bar (`0x4E`), the `n` break (`0x4F`), the `!`
+/// flag, or a control code. The same order as [`token_piece`] tests them.
+fn is_name_token(body: &str) -> bool {
+    !(body.starts_with("bar") && body.chars().count() > 3) && body != "n" && !body.starts_with('!') && control_code(mercs2_formats::hash::pandemic_hash_m2(body)).is_none()
+}
+
+/// `0x00623C90`'s return for the unit at `i`, and the unit's length in characters. A `[...]` token that the
+/// classifier splits runs to its `]`: a control icon is its glyph's advance (`0x00626B30`, classes `0x2D..=0x4D`),
+/// `[n]` (class `0x4F`) has none, and a name (class `0x50`) falls to `0x00626B30`'s `{0, 0}` block. Every unit's width
+/// is `(scale * advance) * 2/3` (`0x00623D0B`, `0x00623D3E`).
+fn wrap_unit(chars: &[char], i: usize, scale: f32, font: &Font) -> Result<(f32, usize), String> {
+    if chars[i] == '[' {
+        if let Some(close) = token_end(chars, i) {
+            let body: String = chars[i + 1..close].iter().collect();
+            let len = close - i + 1;
+            if is_name_token(&body) {
+                return Ok((0.0, len));
+            }
+            return match token_piece(&body) {
+                TextPiece::Break => Ok(((scale * 0.0) * TEXT_SIZE_FACTOR, len)),
+                TextPiece::Icon { glyph, .. } => Ok(((scale * wrap_advance(font, glyph)) * TEXT_SIZE_FACTOR, len)),
+                TextPiece::Unported(why) => Err(why),
+                TextPiece::Char(_) => Err(format!("[{body}]: a token split to a character")),
+            };
+        }
+    }
+    let code = u16::try_from(u32::from(chars[i])).map_err(|_| format!("U+{:X}: outside the font's 16-bit codes", u32::from(chars[i])))?;
+    Ok(((scale * wrap_advance(font, code)) * TEXT_SIZE_FACTOR, 1))
+}
+
+/// `0x00623BD0`: the width of the word at `i`, its units' widths summed in order after the spaces before it.
+fn wrap_word(chars: &[char], mut i: usize, scale: f32, font: &Font) -> Result<f32, String> {
+    while i < chars.len() && is_wrap_space(chars[i]) {
+        i += 1;
+    }
+    let mut acc = 0.0f32;
+    while i < chars.len() && !is_wrap_space(chars[i]) {
+        let (t, len) = wrap_unit(chars, i, scale, font)?;
+        acc += t;
+        i += len;
+    }
+    Ok(acc)
+}
+
+/// `AFTER` and `REPLACE` (`0x00623A99..0x00623ADA`): a break goes in front of the unit at `i`, unless `i` is the end or a
+/// space.
+fn push_break(out: &mut Vec<char>, chars: &[char], i: usize) {
+    if i < chars.len() && !is_wrap_space(chars[i]) {
+        out.push('\n');
+    }
+}
+
+/// The exe's text wrapper `0x00623500`, pass 2 (`0x0062378F..0x00623A43`): the string with a `\n` where a line breaks.
+/// `line_width` is the widget rect's width (`x2 - x1` from the vtable's rect, `0x00623577..0x006235AB`, unscaled);
+/// `scale` is `+0x144`. A word unit is `(scale * advance) * 2/3`; a space is `scale * advance` (`0x00623957`, no 2/3).
+/// Every other unit is kept as it is, so a `[...]` token stays for [`split_text`].
+pub fn wrap_text(chars: &[char], line_width: f32, scale: f32, font: &Font) -> Result<Vec<char>, String> {
+    let n = chars.len();
+    let mut out: Vec<char> = Vec::with_capacity(n + 8);
+    let mut i = 0usize;
+    // `fStack_28`: the width of the line so far, spaces included.
+    let mut pending = 0.0f32;
+    // `FLAG`: the last unit written was not a space.
+    let mut after_break = true;
+    // The line counter, checked against 10000 at the top of each unit (`0x0062379D`).
+    let mut lines = 1u32;
+    while i < n && lines <= 9999 {
+        if is_wrap_space(chars[i]) {
+            let mut acc = pending;
+            while i < n && is_wrap_space(chars[i]) {
+                let c = chars[i];
+                if c == '\n' {
+                    lines += 1;
+                    after_break = true;
+                    acc = 0.0;
+                } else {
+                    after_break = false;
+                    acc += scale * wrap_advance(font, u16::try_from(u32::from(c)).unwrap_or(0));
+                }
+                out.push(c);
+                i += 1;
+            }
+            pending = acc;
+            if i >= n {
+                break;
+            }
+        }
+        let w = wrap_word(chars, i, scale, font)?;
+        if line_width < w + pending {
+            if !after_break {
+                // REPLACE (`0x00623ABC`): the space written last becomes the break.
+                if i < n && !is_wrap_space(chars[i]) {
+                    let last = out.len() - 1;
+                    out[last] = '\n';
+                }
+            } else {
+                let (t, len) = wrap_unit(chars, i, scale, font)?;
+                if t > line_width {
+                    // The first unit alone is wider than the line: it stays, and the break follows it (`0x00623A68`).
+                    out.extend_from_slice(&chars[i..i + len]);
+                    i += len;
+                    push_break(&mut out, chars, i);
+                } else if line_width < t + pending {
+                    push_break(&mut out, chars, i);
+                } else {
+                    // The word fits no line whole: the line is filled unit by unit (`0x00623B50`).
+                    loop {
+                        let (t, len) = wrap_unit(chars, i, scale, font)?;
+                        pending += t;
+                        out.extend_from_slice(&chars[i..i + len]);
+                        i += len;
+                        if i >= n {
+                            return Err("the fill loop (0x00623B50) reached the end of the text, which the exe would read past".into());
+                        }
+                        let (next, _) = wrap_unit(chars, i, scale, font)?;
+                        // the unit that does not fit ends the fill (widths are finite, so this is `!(line_width >= ...)`)
+                        if line_width < next + pending {
+                            break;
+                        }
+                    }
+                    push_break(&mut out, chars, i);
+                }
+            }
+            // LINEEND (`0x00623B0B`): the line restarts after the break.
+            if i >= n || !is_wrap_space(chars[i]) {
+                lines += 1;
+                after_break = true;
+                pending = 0.0;
+            }
+        } else {
+            after_break = false;
+            pending += w;
+            while i < n && !is_wrap_space(chars[i]) {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// A glyph the layout needs, copied out of the font so the font borrow ends before any report.
 #[derive(Clone, Copy)]
 struct LaidGlyph {
@@ -390,14 +575,10 @@ struct LaidGlyph {
 /// object found by hash; that object's vtable `+4` places the glyphs and has not been read.
 ///
 /// Not ported, so the widget is not drawn and [`FontSource::not_ported`] says why: a name token that is not an
-/// icon (its binding lookup, see [`token_piece`]), wrapping (`0x00623500`), and a font in [`REMAPPED_FONTS`]
+/// icon (its binding lookup, see [`token_piece`]) and a font in [`REMAPPED_FONTS`]
 /// (`0x00626081`). A control icon whose glyph the font lacks is also reported, not drawn.
 pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn FontSource, out: &mut Vec<WidgetQuad>) -> Result<(), String> {
     if t.text.is_empty() {
-        return Ok(());
-    }
-    if t.wrapping {
-        fonts.not_ported(item.handle, format!("{:?}: wrapping builds the string at 0x00623500", t.text));
         return Ok(());
     }
     // A whole-string key `[Name]` is the string `Name` of the language table (the name path's lookup falls back
@@ -416,14 +597,42 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
         },
         _ => &t.text,
     };
-    let pieces = split_text(text);
-    if let Some(TextPiece::Unported(what)) = pieces.iter().find(|p| matches!(p, TextPiece::Unported(_))) {
-        fonts.not_ported(item.handle, format!("{text:?}: {what}"));
-        return Ok(());
-    }
     let hash = if t.font.is_empty() { DEFAULT_FONT } else { mercs2_formats::hash::pandemic_hash_m2(&t.font) };
     if REMAPPED_FONTS.contains(&hash) {
         fonts.not_ported(item.handle, format!("{:?}: font 0x{hash:08X} is remapped at 0x00626081 by state the port has not read", t.text));
+        return Ok(());
+    }
+    // Mid-string name tokens resolve first (INFERRED order: the wrapper measures the text the layout will draw).
+    let expanded = match expand_names(text, fonts) {
+        Ok(v) => v,
+        Err(why) => {
+            fonts.not_ported(item.handle, format!("{:?}: {why}", t.text));
+            return Ok(());
+        }
+    };
+    let text: &str = &expanded;
+    // The wrapper (`0x00623500`, `+0x13C` set) builds the line breaks from the string, the font's advances and the
+    // widget rect's width, before the layout reads the string.
+    let wrapped: String;
+    let text: &str = if t.wrapping {
+        let chars: Vec<char> = text.chars().collect();
+        let line_width = item.rect[2] - item.rect[0];
+        match fonts.font(hash).and_then(|font| wrap_text(&chars, line_width, t.scale, font)) {
+            Ok(v) => {
+                wrapped = v.into_iter().collect();
+                &wrapped
+            }
+            Err(why) => {
+                fonts.not_ported(item.handle, format!("{:?}: wrapping (0x00623500): {why}", t.text));
+                return Ok(());
+            }
+        }
+    } else {
+        text
+    };
+    let pieces = split_text(text);
+    if let Some(TextPiece::Unported(what)) = pieces.iter().find(|p| matches!(p, TextPiece::Unported(_))) {
+        fonts.not_ported(item.handle, format!("{text:?}: {what}"));
         return Ok(());
     }
     // Lines of (code unit, is a control icon). A break starts the next line.
@@ -961,15 +1170,16 @@ mod tests {
             text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
             assert!(out.is_empty());
         }
+        assert_eq!(fonts.1.len(), 2);
+        assert!(fonts.1[0].1.contains("language table"), "{:?}", fonts.1);
+        assert!(fonts.1[1].1.contains("0x00626890") && fonts.1[1].1.contains("0x0046423E"), "{:?}", fonts.1);
+        // The wrapper (0x00623500) is ported, so a wrapped string is no longer refused: "029" fits its rect whole.
         let (item, mut t) = text_item([0.0, 0.0, 100.0, 30.0], 0, "029");
         t.wrapping = true;
         let mut out = Vec::new();
         text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
-        assert!(out.is_empty());
-        assert_eq!(fonts.1.len(), 3);
-        assert!(fonts.1[0].1.contains("language table"), "{:?}", fonts.1);
-        assert!(fonts.1[1].1.contains("0x00626890") && fonts.1[1].1.contains("0x0046423E"), "{:?}", fonts.1);
-        assert!(fonts.1[2].1.contains("0x00623500"), "{:?}", fonts.1);
+        assert_eq!(out.len(), 3);
+        assert_eq!(fonts.1.len(), 2, "a wrapped string is drawn, not refused");
     }
 
     /// The tokens of the boat hint, split as the classifier does: `[move]` and the two stick icons, and the
@@ -1094,5 +1304,68 @@ mod tests {
         w.visible = true;
         w.image.as_mut().unwrap().tiling = true;
         assert!(quads(&t, 2, &mut NoFonts).unwrap_err().contains("0x0061E6B0"));
+    }
+
+    /// Exe-measured fixtures (`handoff/parity/ws-toast1/gen_fixtures.py`): the glyph advances `0x004ACE60` returns on
+    /// the captured font `093F42E5`, the rect width and scale, and the string the exe's `0x00623500` wrapped in the emulator.
+    struct WrapFixture { name: &'static str, width: f32, scale: f32, advances: &'static [(u16, i8)], text: &'static str, expect: &'static str }
+    const WRAP_FIXTURES: &[WrapFixture] = &[
+        WrapFixture { name: "truck_w300", width: 300.0, scale: 1.0, advances: &[(32, 8), (33, 7), (73, 7), (84, 15), (97, 14), (98, 14), (99, 14), (100, 14), (101, 14), (102, 11), (104, 14), (105, 7), (106, 9), (107, 14), (108, 7), (109, 21), (110, 14), (111, 14), (114, 11), (115, 13), (116, 12), (117, 14), (118, 13), (121, 14)], text: "The truck is heavily armored on all sides! It can only be hijacked from the rear!", expect: "The truck is heavily armored on all\nsides! It can only be hijacked from\nthe rear!" },
+        WrapFixture { name: "truck_w299", width: 299.0, scale: 1.0, advances: &[(32, 8), (33, 7), (73, 7), (84, 15), (97, 14), (98, 14), (99, 14), (100, 14), (101, 14), (102, 11), (104, 14), (105, 7), (106, 9), (107, 14), (108, 7), (109, 21), (110, 14), (111, 14), (114, 11), (115, 13), (116, 12), (117, 14), (118, 13), (121, 14)], text: "The truck is heavily armored on all sides! It can only be hijacked from the rear!", expect: "The truck is heavily armored on all\nsides! It can only be hijacked from\nthe rear!" },
+        WrapFixture { name: "truck_w250", width: 250.0, scale: 1.0, advances: &[(32, 8), (33, 7), (73, 7), (84, 15), (97, 14), (98, 14), (99, 14), (100, 14), (101, 14), (102, 11), (104, 14), (105, 7), (106, 9), (107, 14), (108, 7), (109, 21), (110, 14), (111, 14), (114, 11), (115, 13), (116, 12), (117, 14), (118, 13), (121, 14)], text: "The truck is heavily armored on all sides! It can only be hijacked from the rear!", expect: "The truck is heavily armored\non all sides! It can only be\nhijacked from the rear!" },
+        WrapFixture { name: "truck_w200", width: 200.0, scale: 1.0, advances: &[(32, 8), (33, 7), (73, 7), (84, 15), (97, 14), (98, 14), (99, 14), (100, 14), (101, 14), (102, 11), (104, 14), (105, 7), (106, 9), (107, 14), (108, 7), (109, 21), (110, 14), (111, 14), (114, 11), (115, 13), (116, 12), (117, 14), (118, 13), (121, 14)], text: "The truck is heavily armored on all sides! It can only be hijacked from the rear!", expect: "The truck is heavily\narmored on all sides! It\ncan only be hijacked\nfrom the rear!" },
+        WrapFixture { name: "truck_w150", width: 150.0, scale: 1.0, advances: &[(32, 8), (33, 7), (73, 7), (84, 15), (97, 14), (98, 14), (99, 14), (100, 14), (101, 14), (102, 11), (104, 14), (105, 7), (106, 9), (107, 14), (108, 7), (109, 21), (110, 14), (111, 14), (114, 11), (115, 13), (116, 12), (117, 14), (118, 13), (121, 14)], text: "The truck is heavily armored on all sides! It can only be hijacked from the rear!", expect: "The truck is\nheavily armored\non all sides! It\ncan only be\nhijacked from the\nrear!" },
+        WrapFixture { name: "boat_w300", width: 300.0, scale: 1.0, advances: &[(10, 0), (32, 8), (47, 17), (65, 17), (66, 15), (82, 15), (83, 15), (97, 14), (99, 14), (101, 14), (107, 14), (108, 7), (114, 11), (115, 13), (116, 12), (118, 13), (57352, 30), (57362, 30), (57363, 30)], text: "\u{e008} Steer \u{e012} Accelerate\n\u{e013} Brake/Reverse", expect: "\u{e008} Steer \u{e012} Accelerate\n\u{e013} Brake/Reverse" },
+        WrapFixture { name: "carmona_w150", width: 150.0, scale: 1.0, advances: &[(32, 8), (39, 7), (46, 7), (67, 15), (97, 14), (98, 14), (99, 14), (100, 14), (101, 14), (103, 13), (104, 14), (105, 7), (108, 7), (109, 21), (110, 14), (111, 14), (112, 14), (114, 11), (115, 13), (116, 12), (117, 14), (118, 13)], text: "Carmona's being held captive on that island up ahead.", expect: "Carmona's being\nheld captive on\nthat island up\nahead." },
+        WrapFixture { name: "long_word_w120", width: 120.0, scale: 1.0, advances: &[(32, 8), (83, 15), (97, 14), (99, 14), (100, 14), (101, 14), (102, 11), (103, 13), (105, 7), (108, 7), (109, 21), (110, 14), (111, 14), (112, 14), (114, 11), (115, 13), (116, 12), (117, 14), (119, 19), (120, 14)], text: "Supercalifragilisticexpialidocious and a few more words", expect: "Supercalifragili\nsticexpialidoci\nous and a few\nmore words" },
+        WrapFixture { name: "long_word_w119", width: 119.0, scale: 1.0, advances: &[(32, 8), (83, 15), (97, 14), (99, 14), (100, 14), (101, 14), (102, 11), (103, 13), (105, 7), (108, 7), (109, 21), (110, 14), (111, 14), (112, 14), (114, 11), (115, 13), (116, 12), (117, 14), (119, 19), (120, 14)], text: "Supercalifragilisticexpialidocious and a few more words", expect: "Supercalifragil\nisticexpialidoc\nious and a\nfew more\nwords" },
+        WrapFixture { name: "carmona_w149", width: 149.0, scale: 1.0, advances: &[(32, 8), (39, 7), (46, 7), (67, 15), (97, 14), (98, 14), (99, 14), (100, 14), (101, 14), (103, 13), (104, 14), (105, 7), (108, 7), (109, 21), (110, 14), (111, 14), (112, 14), (114, 11), (115, 13), (116, 12), (117, 14), (118, 13)], text: "Carmona's being held captive on that island up ahead.", expect: "Carmona's being\nheld captive on\nthat island up\nahead." },
+    ];
+
+    fn fixture_font(f: &WrapFixture) -> Font {
+        let glyphs = f
+            .advances
+            .iter()
+            .map(|&(code, advance)| mercs2_formats::font::Glyph { code, u0: 0, u1: 0, v0: 0, v1: 0, advance, height: 20, byte10: 0, page: 0 })
+            .collect();
+        Font { info_u32_4: 0, line_height: 20, max_height: 20, glyphs, pages: vec![0] }
+    }
+
+    /// The port's wrap reproduces every exe-measured row: the same breaks, at the same rect width.
+    #[test]
+    fn the_wrapper_breaks_each_string_where_the_exe_does() {
+        for f in WRAP_FIXTURES {
+            let chars: Vec<char> = f.text.chars().collect();
+            let got: String = wrap_text(&chars, f.width, f.scale, &fixture_font(f)).unwrap().into_iter().collect();
+            assert_eq!(got, f.expect, "fixture {}", f.name);
+        }
+    }
+
+    /// Negative control: the exe's width-120 row, one unit narrower, breaks as the exe's width-119 row does, and not
+    /// as the width-120 row does.
+    #[test]
+    fn one_unit_narrower_changes_the_breaks_the_exe_changes() {
+        let row = |n: &str| WRAP_FIXTURES.iter().find(|f| f.name == n).unwrap();
+        let wide = row("long_word_w120");
+        let narrow = row("long_word_w119");
+        let chars: Vec<char> = wide.text.chars().collect();
+        let got: String = wrap_text(&chars, 119.0, wide.scale, &fixture_font(wide)).unwrap().into_iter().collect();
+        assert_eq!(got, narrow.expect);
+        assert_ne!(got, wide.expect, "one unit narrower must change the breaks");
+    }
+
+    /// A mid-string name resolves through the table as the expander does; a key the table lacks stays as written,
+    /// and the classifier's name path then reports it.
+    #[test]
+    fn a_mid_string_name_resolves_through_the_table() {
+        let mut fonts = one_font();
+        assert_eq!(expand_names("x[Tutorial.Digits]y", &mut fonts).unwrap(), "x029y");
+        assert_eq!(expand_names("[move] x[foo]", &mut fonts).unwrap(), "[move] x[foo]");
+        assert!(expand_names("[Tutorial.Digits:3]", &mut fonts).unwrap_err().contains("formatted name"));
+        let (item, t) = text_item([0.0, 0.0, 100.0, 30.0], 0, "x[Tutorial.Digits]");
+        let mut out = Vec::new();
+        text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+        assert_eq!(out.len(), 3, "the font has no `x`, so only 0, 2, 9 draw");
+        assert!(fonts.1.is_empty());
     }
 }
