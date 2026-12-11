@@ -1836,12 +1836,19 @@ impl EngineHost for GameScriptHost {
     }
 
     /// `Vehicle.GetDriver(veh)` (`0x5E7030`): the driver the lookup `0x5362E0` finds over the vehicle's seats
-    /// ([`crate::havok::car_driver`] on [`crate::havok::ScriptSeats::of_stream`]); 0 (nil) for an empty driver seat. No
-    /// streaming world attached, or one borrowed during the binding, is an error (as [`Self::vehicle_enter`]).
+    /// ([`crate::havok::car_driver`] on [`crate::havok::ScriptSeats::of_stream`]); 0 (nil) for an empty driver seat. With no
+    /// streaming world attached there are no seats, so the answer is nil, printed as such; so is a key past 32 bits.
+    /// A streaming world borrowed during the binding stays an error (as [`Self::vehicle_enter`]).
     fn vehicle_driver(&self, veh: u64) -> u64 {
-        let stream = self.stream.clone().unwrap_or_else(|| panic!("[riding] Vehicle.GetDriver (0x5E7030): no streaming world attached: the seats are its SeatLink and RiderLink relations"));
+        let Some(stream) = self.stream.clone() else {
+            println!("[riding] Vehicle.GetDriver (0x5E7030): no streaming world attached, so no seat is read: nil");
+            return 0;
+        };
         let sw = stream.try_borrow().unwrap_or_else(|_| panic!("[riding] Vehicle.GetDriver (0x5E7030): the streaming world is borrowed during the binding"));
-        let vehicle = u32::try_from(veh).unwrap_or_else(|_| panic!("[riding] Vehicle.GetDriver (0x5E7030): 0x{veh:X} is not a 32-bit key"));
+        let Ok(vehicle) = u32::try_from(veh) else {
+            println!("[riding] Vehicle.GetDriver (0x5E7030): 0x{veh:X} is not a 32-bit key, so no seat holds it: nil");
+            return 0;
+        };
         u64::from(crate::havok::car_driver(vehicle, &mut crate::havok::ScriptSeats::of_stream(&sw)))
     }
 
@@ -1876,13 +1883,20 @@ impl EngineHost for GameScriptHost {
     /// `Object.GetHibernationDistance(guid)` (`0x005CF420`): the `Distance` of the HibernationControl row keyed by `guid`
     /// (the table lookup `0x5857E0`), else the placed or spawned entity's record, its own else its template's (the climb
     /// `0x649C00` takes; [`crate::game_world::StreamingWorld::placed_hibernation`]), else `DAT_00DFDB5C` = -1.0. The key is
-    /// the 32-bit value (`0x59FF50` stores `*value` in an int). No streaming world attached, or one borrowed during the
-    /// binding, is an error (as [`Self::vehicle_enter`]).
+    /// the 32-bit value (`0x59FF50` stores `*value` in an int). With no streaming world attached no row is read, and the
+    /// answer is the default, printed as such; so is a key past 32 bits. A streaming world borrowed during the binding stays
+    /// an error (as [`Self::vehicle_enter`]).
     fn object_hibernation_distance(&self, guid: u64) -> f32 {
         const DAT_00DFDB5C: f32 = -1.0;
-        let stream = self.stream.clone().unwrap_or_else(|| panic!("[hibernation] Object.GetHibernationDistance (0x5CF420): no streaming world attached: the HibernationControl rows are its templates' and its placed entities'"));
+        let Some(stream) = self.stream.clone() else {
+            println!("[hibernation] Object.GetHibernationDistance (0x5CF420): no streaming world attached, so no row is read: the default DAT_00DFDB5C");
+            return DAT_00DFDB5C;
+        };
         let sw = stream.try_borrow().unwrap_or_else(|_| panic!("[hibernation] Object.GetHibernationDistance (0x5CF420): the streaming world is borrowed during the binding"));
-        let key = u32::try_from(guid).unwrap_or_else(|_| panic!("[hibernation] Object.GetHibernationDistance (0x5CF420): 0x{guid:X} is not a 32-bit key"));
+        let Ok(key) = u32::try_from(guid) else {
+            println!("[hibernation] Object.GetHibernationDistance (0x5CF420): 0x{guid:X} is not a 32-bit key, so no row holds it: the default DAT_00DFDB5C");
+            return DAT_00DFDB5C;
+        };
         sw.hibernation_control(key).or_else(|| sw.placed_hibernation(key)).map_or(DAT_00DFDB5C, |h| f32::from(h.distance))
     }
     /// A template name resolves through the name index; one naming a placed key returns nil before
@@ -3843,6 +3857,19 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
 mod tests {
     use super::*;
 
+    /// With no streaming world attached there are no rows and no seats, so the two world reads answer what no row
+    /// answers: the distance default -1.0 (`DAT_00DFDB5C`) and a nil driver. Each prints its own line; neither panics.
+    #[test]
+    fn world_reads_without_a_streaming_world_answer_no_row() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
+        sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
+        sh.lua().globals().set("uTemplate", mercs2_script::Guid(0x8000_232D)).unwrap_or_else(|e| panic!("{e}"));
+        sh.lua().globals().set("uVehicle", mercs2_script::Guid(0x4000_0001)).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(uTemplate)").unwrap(), Some(-1.0));
+        assert_eq!(sh.eval::<mercs2_script::Guid>("return Vehicle.GetDriver(uVehicle)").unwrap().raw(), 0);
+    }
+
     /// The boot save of a vendored retail `.profile` (`mercs2_formats::game_paths::SAVE_FIXTURES`).
     fn fixture_save(name: &str) -> BootSaveState {
         let path = mercs2_formats::game_paths::save_fixtures().join(name);
@@ -5563,14 +5590,19 @@ mod tests {
         /// `Object.GetHibernationDistance` (`0x005CF420`) answers the `Distance` of the template's HibernationControl row.
         /// `Supply Drop (GL)` (`vzacon001.lua:318`, the cargo `MrxCopterDrop.Create` spawns) has `Distance` 400: its
         /// `we-template` record reads `3CA00190 1400`, and the schema's `Distance` is the U16 at +0x00 (bytes `90 01`). The
-        /// car `0x800063D8` and boat `0x80006A22` rows are 250 (`3CA000FA 1400`). A spawned car answers its template's row
-        /// (the climb, INFERRED). No argument, nil, or a number answers nil: `0x59FF50` takes only the tags 2 and 7.
+        /// car `0x800063D8` and boat `0x80006A22` rows are 250 (`3CA000FA 1400`). `terrain` `0x8000232D` has no row
+        /// (`we-template`, no HibernationControl line), so it takes the default `DAT_00DFDB5C` = -1.0. A spawned car takes
+        /// its template's row through the climb, which is INFERRED (the shape of `CarSeatLinks::seat_parameters`'s
+        /// doc, havok.rs ~4307: own row, else the template's, `0x6654B0` then `0x64A090`). No argument, nil, or a number
+        /// answers nil: `0x59FF50` takes only the tags 2 and 7.
         #[test]
         fn hibernation_distance_is_the_template_row_distance() {
             let (_host, sh, _sw, _) = seat_world();
+            sh.lua().globals().set("uTerrainTemplate", mercs2_script::Guid(0x8000_232D)).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(Pg.GetGuidByName('Supply Drop (GL)'))").unwrap(), Some(400.0));
             assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(uCarTemplate)").unwrap(), Some(250.0));
             assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(uCar)").unwrap(), Some(250.0), "a spawned car takes its template's row");
+            assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(uTerrainTemplate)").unwrap(), Some(-1.0), "a template with no row takes the default");
             assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance()").unwrap(), None, "no argument is nil");
             assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(nil)").unwrap(), None, "nil is nil");
             assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(0x80009AE9)").unwrap(), None, "a number is nil");
