@@ -1223,11 +1223,10 @@ pub trait EngineHost {
     fn object_set_visible(&mut self, guid: u64, on: bool) {
         let _ = (guid, on);
     }
-    /// `Object.GetHibernationDistance(guid)`.
-    fn object_hibernation_distance(&self, guid: u64) -> f32 {
-        let _ = guid;
-        0.0
-    }
+    /// `Object.GetHibernationDistance(guid)` (`0x005CF420`): the `Distance` of the HibernationControl row keyed by
+    /// `guid` (`0x5857E0` on the table `0x017BD178`), else the default `DAT_00DFDB5C` = -1.0. The binding answers nil
+    /// before asking, for an argument that is not a light userdata (`0x59FF50` fails on it).
+    fn object_hibernation_distance(&self, guid: u64) -> f32;
     /// `Object.SetHibernationDistance(guid, dist)`.
     fn object_set_hibernation_distance(&mut self, guid: u64, dist: f32) {
         let _ = (guid, dist);
@@ -2798,6 +2797,10 @@ mod tests {
         }
         fn object_activation_state(&self, guid: u64) -> Option<u8> {
             self.guids.borrow().state(u32::try_from(guid).ok()?)
+        }
+        /// This host keeps no HibernationControl rows, so every key takes the default (`DAT_00DFDB5C`).
+        fn object_hibernation_distance(&self, _guid: u64) -> f32 {
+            -1.0
         }
         fn get_level_name(&self) -> String {
             "vz".to_string()
