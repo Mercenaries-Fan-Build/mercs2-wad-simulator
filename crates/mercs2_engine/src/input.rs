@@ -141,6 +141,8 @@ impl Default for Bindings {
         k(Action::LookDown, "K");
         k(Action::LookLeft, "J");
         k(Action::LookRight, "L");
+        // The exe's layout row 24 (`0x00B9BB98`, DIK 0x01): Start is Escape.
+        k(Action::Start, "ESCAPE");
         Bindings {
             keys,
             pads: default_pad_map(),
@@ -193,6 +195,10 @@ impl Bindings {
             eprintln!("[input] Mercs2.ini had no [Actions*] binds — using retail defaults");
             return Bindings::default();
         }
+        // A missing Start key takes the exe's layout bind, Escape (`0x00B9BB98` row 24, DIK 0x01). The joystick
+        // reader defaults an unnamed key to the layout (`controls_doc_additions.md:37`); that the keyboard reader
+        // does the same is INFERRED from the shared layout table.
+        keys.entry(Action::Start).or_insert_with(|| vec![Bind(crate::keys::ESCAPE)]);
         println!(
             "[input] Mercs2.ini loaded: {} kb/mouse actions, {} gamepad actions, sensitivity {sens}, invertY {invert_y}, joystick invert {joy_invert}",
             keys.len(), pads.len()
@@ -634,5 +640,24 @@ mod ini_tests {
         let ini = load("[Actions1]\nPrimarySwitch=TAB\n");
         assert!(ini.keys.get(&Action::PrimarySwitch).is_some_and(|bs| bs.iter().any(|&Bind(id)| id == tab)));
         assert!(Bindings::default().keys.values().flatten().all(|&Bind(id)| id != tab));
+    }
+
+    /// The exe's keyboard layout row 24 is Start, bound to Escape (DIK 0x01, `0x00B9BB98`); Start is the action
+    /// that retail's pause rides (`onfoot_findings.md` table T). An ini that names no Start key keeps Escape, and
+    /// the default is the same bind.
+    #[test]
+    fn start_is_escape_where_the_ini_names_no_start_key() {
+        let esc = crate::keys::of_key(KeyCode::Escape).unwrap_or_else(|| panic!("the Escape key has no binding id"));
+        let ids = |b: &Bindings| b.keys.get(&Action::Start).map(|bs| bs.iter().map(|&Bind(id)| id).collect::<Vec<_>>());
+        assert_eq!(ids(&Bindings::default()), Some(vec![esc]));
+        assert_eq!(ids(&load(KEYS)), Some(vec![esc]));
+    }
+
+    /// An ini that names a Start key replaces the Escape default.
+    #[test]
+    fn an_ini_start_key_replaces_the_escape_default() {
+        let space = crate::keys::of_key(KeyCode::Space).unwrap_or_else(|| panic!("the Space key has no binding id"));
+        let b = load("[Actions1]\nStart=SPACE\n");
+        assert!(b.keys.get(&Action::Start).is_some_and(|bs| bs.iter().map(|&Bind(id)| id).eq([space])));
     }
 }
