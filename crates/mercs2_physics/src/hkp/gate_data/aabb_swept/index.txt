@@ -1,0 +1,2 @@
+# file | function address | rows | command
+swept_transforms.txt | 0x8CFDA0..0x8D0510 | 153 | python3 -I gen_swept.py <mercs2_unpacked.exe> swept_transforms.txt (generator folder: handoff/parity/ws-aabb1/gate)
