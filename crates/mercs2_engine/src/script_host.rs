@@ -1835,6 +1835,16 @@ impl EngineHost for GameScriptHost {
         left
     }
 
+    /// `Vehicle.GetDriver(veh)` (`0x5E7030`): the driver the lookup `0x5362E0` finds over the vehicle's seats
+    /// ([`crate::havok::car_driver`] on [`crate::havok::ScriptSeats::of_stream`]); 0 (nil) for an empty driver seat. No
+    /// streaming world attached, or one borrowed during the binding, is an error (as [`Self::vehicle_enter`]).
+    fn vehicle_driver(&self, veh: u64) -> u64 {
+        let stream = self.stream.clone().unwrap_or_else(|| panic!("[riding] Vehicle.GetDriver (0x5E7030): no streaming world attached: the seats are its SeatLink and RiderLink relations"));
+        let sw = stream.try_borrow().unwrap_or_else(|_| panic!("[riding] Vehicle.GetDriver (0x5E7030): the streaming world is borrowed during the binding"));
+        let vehicle = u32::try_from(veh).unwrap_or_else(|_| panic!("[riding] Vehicle.GetDriver (0x5E7030): 0x{veh:X} is not a 32-bit key"));
+        u64::from(crate::havok::car_driver(vehicle, &mut crate::havok::ScriptSeats::of_stream(&sw)))
+    }
+
     /// `Vehicle.GetSeatFromRider(rider)`: the kind of the rider's seat ([`Self::seat_of`]), `""` when it sits in none.
     /// DIVERGENCE (the binding's type, `mercs2_script`): on PC `Vehicle.GetSeatFromRider` and `Object.InSeat` are one
     /// function, `0x5CD9F0`, which pushes the seat's key (a light userdata) or nil.
@@ -1862,6 +1872,18 @@ impl EngineHost for GameScriptHost {
     }
     fn object_activation_state(&self, guid: u64) -> Option<u8> {
         self.guids.borrow().state(u32::try_from(self.resolve_guid(guid)).ok()?)
+    }
+    /// `Object.GetHibernationDistance(guid)` (`0x005CF420`): the `Distance` of the HibernationControl row keyed by `guid`
+    /// (the table lookup `0x5857E0`), else the placed or spawned entity's record, its own else its template's (the climb
+    /// `0x649C00` takes; [`crate::game_world::StreamingWorld::placed_hibernation`]), else `DAT_00DFDB5C` = -1.0. The key is
+    /// the 32-bit value (`0x59FF50` stores `*value` in an int). No streaming world attached, or one borrowed during the
+    /// binding, is an error (as [`Self::vehicle_enter`]).
+    fn object_hibernation_distance(&self, guid: u64) -> f32 {
+        const DAT_00DFDB5C: f32 = -1.0;
+        let stream = self.stream.clone().unwrap_or_else(|| panic!("[hibernation] Object.GetHibernationDistance (0x5CF420): no streaming world attached: the HibernationControl rows are its templates' and its placed entities'"));
+        let sw = stream.try_borrow().unwrap_or_else(|_| panic!("[hibernation] Object.GetHibernationDistance (0x5CF420): the streaming world is borrowed during the binding"));
+        let key = u32::try_from(guid).unwrap_or_else(|_| panic!("[hibernation] Object.GetHibernationDistance (0x5CF420): 0x{guid:X} is not a 32-bit key"));
+        sw.hibernation_control(key).or_else(|| sw.placed_hibernation(key)).map_or(DAT_00DFDB5C, |h| f32::from(h.distance))
     }
     /// A template name resolves through the name index; one naming a placed key returns nil before
     /// the spawn worker runs (Xbox `0x82336C68`), so it takes no key. An unresolved name returns nil
@@ -2198,6 +2220,11 @@ impl EngineHost for GameScriptHost {
         self.ai_states.entry(guid).or_default().set_state(state, on)
     }
     fn ai_order(&mut self, guid: u64, verb: &str) -> bool {
+        // No port consumer of `Deliver` exists (`crates/mercs2_ai`, `crates/mercs2_engine/src/ai.rs`): the verb is posted to
+        // the action ring and nothing drains it. Named here for each order with a driver, so the gap is visible.
+        if verb == "Deliver" && guid != 0 {
+            println!("[ai] Ai.Deliver(0x{guid:08X}): the delivery behaviour (AI update 0x58E9C0) is not ported; the order is posted and nothing drains it");
+        }
         self.ai.borrow_mut().order(guid as u32, verb)
     }
     fn ai_add_infraction(&mut self, _offender: u64, faction: u64, amount: i64) {
@@ -3138,6 +3165,10 @@ impl EngineHost for GameScriptHost {
                 }
             }
             "Graphics.InitTinyGeometry" => self.tiny_inits += 1,
+            // The winch and rope physics are not ported: each call is recorded and nothing runs it. Named for the output.
+            "Object.SetWinchState" | "Object.AttachCargoToWinch" | "Object.DetachCargoFromWinch" => {
+                println!("[winch] {verb}({}): the winch and rope physics are not ported; the call is recorded only", args.join(", "));
+            }
             _ => {}
         }
         self.script_cmds.push((verb.to_string(), args));
@@ -5527,6 +5558,38 @@ mod tests {
             assert_eq!(shape, vec![(None, Some(seat), vec![2, 3]), (Some(seat), None, vec![7])]);
             assert!(changes.iter().flat_map(|c| &c.posts).all(|e| e.object == hero && e.seat == seat), "each post names the hero and the seat");
             assert!(sw.borrow_mut().take_seat_changes().is_empty());
+        }
+
+        /// `Object.GetHibernationDistance` (`0x005CF420`) answers the `Distance` of the template's HibernationControl row.
+        /// `Supply Drop (GL)` (`vzacon001.lua:318`, the cargo `MrxCopterDrop.Create` spawns) has `Distance` 400: its
+        /// `we-template` record reads `3CA00190 1400`, and the schema's `Distance` is the U16 at +0x00 (bytes `90 01`). The
+        /// car `0x800063D8` and boat `0x80006A22` rows are 250 (`3CA000FA 1400`). A spawned car answers its template's row
+        /// (the climb, INFERRED). No argument, nil, or a number answers nil: `0x59FF50` takes only the tags 2 and 7.
+        #[test]
+        fn hibernation_distance_is_the_template_row_distance() {
+            let (_host, sh, _sw, _) = seat_world();
+            assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(Pg.GetGuidByName('Supply Drop (GL)'))").unwrap(), Some(400.0));
+            assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(uCarTemplate)").unwrap(), Some(250.0));
+            assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(uCar)").unwrap(), Some(250.0), "a spawned car takes its template's row");
+            assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance()").unwrap(), None, "no argument is nil");
+            assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(nil)").unwrap(), None, "nil is nil");
+            assert_eq!(sh.eval::<Option<f32>>("return Object.GetHibernationDistance(0x80009AE9)").unwrap(), None, "a number is nil");
+        }
+
+        /// `Vehicle.GetDriver` (`0x5E7030`) answers the driver of the vehicle's driver seat (`0x5362E0`): nil while the
+        /// seat is empty, the hero once `Vehicle.Enter` seats him, nil again after `Vehicle.Exit`; the boat has no driver.
+        #[test]
+        fn get_driver_answers_the_seated_driver() {
+            let (_host, sh, _sw, [_, _, hero]) = seat_world();
+            let driver = |veh: &str| sh.eval::<mercs2_script::Guid>(&format!("return Vehicle.GetDriver({veh})")).unwrap().raw();
+            assert_eq!(driver("uCar"), 0, "an empty driver seat is nil");
+            assert_eq!(driver("uBoat"), 0, "a boat with no driver is nil");
+            assert_eq!(driver("nil"), 0, "no vehicle is nil");
+            assert!(sh.eval::<bool>("return Vehicle.Enter(uCar, uHero, \"d\")").unwrap());
+            assert_eq!(driver("uCar"), u64::from(hero), "the seated hero is the driver");
+            assert_eq!(driver("uBoat"), 0);
+            assert!(sh.eval::<bool>("return Vehicle.Exit(uHero)").unwrap());
+            assert_eq!(driver("uCar"), 0, "the driver seat is empty again");
         }
 
         /// A rider moved to another vehicle leaves its seat first (the immediate seat's exit `0x53A13F`): the exit event
