@@ -271,7 +271,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("IsHibernated", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_activation_state(guid.raw()).map(|s| s != 2)))?)?;
     let h = host.clone();
-    b.real("GetHibernationDistance", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_hibernation_distance(guid.raw())))?)?;
+    // `0x5CF420`: the argument must be a light userdata (`0x59FF50` fails on any other tag, and the cfunc then pushes
+    // nil); no argument, nil, or a number is nil.
+    b.real("GetHibernationDistance", lua.create_function(move |_, args: MultiValue| {
+        let a: Vec<Value> = args.into_iter().collect();
+        Ok(object_arg(a.first()).map(|key| h.borrow().object_hibernation_distance(key)))
+    })?)?;
     let h = host.clone();
     b.real("SetHibernationDistance", lua.create_function(move |_, (guid, d): (Guid, f32)| { h.borrow_mut().object_set_hibernation_distance(guid.raw(), d); Ok(()) })?)?;
 
