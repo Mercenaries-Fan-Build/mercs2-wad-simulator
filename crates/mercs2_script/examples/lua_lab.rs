@@ -236,6 +236,10 @@ impl EngineHost for LabHost {
     fn object_activation_state(&self, guid: u64) -> Option<u8> {
         self.objs.get(&guid).map(|o| if o.awake { 2 } else { 0 })
     }
+    /// This host keeps no HibernationControl rows, so every key takes the default (`DAT_00DFDB5C`).
+    fn object_hibernation_distance(&self, _guid: u64) -> f32 {
+        -1.0
+    }
 
     // --- the ones this lab is actually about --------------------------------------
     fn object_is_alive(&self, guid: u64) -> bool {
