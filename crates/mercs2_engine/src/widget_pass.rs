@@ -150,24 +150,216 @@ pub fn bracket_key(s: &str) -> Option<&str> {
     (!inner.is_empty() && !inner.contains(['[', ']'])).then_some(inner)
 }
 
+/// The classifier's result for a token's name: the code of its hash-tree leaf (`0x02F50200..0x02F52000`),
+/// keyed by `pandemic_hash_m2(name)`. Each row is one `cmp eax,K; je L` leaf with `L: mov eax,C`; the
+/// name of only the four stick tokens is recovered (see the tests).
+const CONTROL_TOKENS: [(u32, u8); 50] = [
+    (0x1825_9EE5, 0x0B),
+    (0x1837_1579, 0x24),
+    (0x2A6E_0FE5, 0x25),
+    (0x3B43_A4CF, 0x14),
+    (0x3DF3_5696, 0x4D),
+    (0x3FE3_E716, 0x12),
+    (0x0490_78E3, 0x3A),
+    (0x4EE7_5DB5, 0x4A),
+    (0x4F47_0893, 0x10),
+    (0x511F_E123, 0x41),
+    (0x548C_1668, 0x27),
+    (0x581B_7022, 0x02),
+    (0x63E1_2438, 0x2B),
+    (0x6D30_B214, 0x4B),
+    (0x6D79_4F60, 0x07),
+    (0x6F6C_F61A, 0x49),
+    (0x71E4_4114, 0x13),
+    (0x7BE8_9060, 0x39),
+    (0x7CBC_144C, 0x21),
+    (0x7E1D_CB21, 0x42),
+    (0x8190_EC52, 0x36),
+    (0x82AE_4A15, 0x44),
+    (0x84EF_3124, 0x11),
+    (0x8DE3_A4ED, 0x2A),
+    (0x9080_FF08, 0x43),
+    (0x9668_F8AE, 0x26),
+    (0x9E80_AD50, 0x47),
+    (0x9F3F_3A14, 0x38),
+    (0xA2CA_5842, 0x45),
+    (0xA730_9ABE, 0x08),
+    (0xB3D4_6573, 0x42),
+    (0xB71D_D934, 0x1C),
+    (0xBCE3_4AED, 0x37),
+    (0x0C39_EBC8, 0x31),
+    (0xC819_2FE5, 0x3D),
+    (0xC90C_9D3B, 0x0E),
+    (0xD052_D74E, 0x2E),
+    (0xD94C_1329, 0x46),
+    (0x0DA5_48FF, 0x40),
+    (0xDB7B_568B, 0x28),
+    (0xDE37_036F, 0x33),
+    (0xE210_3285, 0x0F),
+    (0xE454_F6CA, 0x05),
+    (0xE817_2192, 0x19),
+    (0xEA77_D5FB, 0x1D),
+    (0x0F1E_629A, 0x15),
+    (0xF1E9_9764, 0x1F),
+    (0xF747_07AD, 0x22),
+    (0xFC99_FA68, 0x1B),
+    (0xFF79_F472, 0x20),
+];
+
+/// The classifier code of a token whose name hashes to `hash`; `None` is the classifier's `0x50`, a name
+/// the port does not look up (see [`token_piece`]).
+pub fn control_code(hash: u32) -> Option<u8> {
+    CONTROL_TOKENS.iter().find(|(h, _)| *h == hash).map(|(_, c)| *c)
+}
+
+/// The glyph a control code draws (`0x006265E0`, its switch over the codes `0x2D..=0x4D`). `0x40` and `0x41`
+/// depend on `[0x00D1E50C]` and are refused; the other codes' drawing is not read.
+pub fn control_glyph(code: u8) -> Result<u16, &'static str> {
+    Ok(match code {
+        0x2D | 0x2E => 0xE008,
+        0x2F | 0x30 => 0xE009,
+        0x31 => 0xE00B,
+        0x32 => 0xE004,
+        0x33 | 0x34 => 0xE001,
+        0x35 => 0xE000,
+        0x36 => 0xE002,
+        0x37 => 0xE00A,
+        0x38 => 0xE006,
+        0x39 | 0x4A => 0xE01B,
+        0x3A => 0xE005,
+        0x3B => 0xE007,
+        0x3C => 0xE00E,
+        0x3D => 0xE00D,
+        0x3E | 0x4C => 0xE018,
+        0x3F => 0xE003,
+        0x40 | 0x41 => return Err("reads [0x00D1E50C] in 0x006265E0 (not ported)"),
+        0x42 => 0xE010,
+        0x43 => 0xE011,
+        0x44 => 0xE012,
+        0x45 => 0xE013,
+        0x46 => 0xE014,
+        0x47 => 0xE015,
+        0x48 => 0xE016,
+        0x49 => 0xE017,
+        0x4B => 0xE01A,
+        0x4D => 0xE019,
+        _ => return Err("its drawing is not read (the segment kinds 0x00625720 or the bar 0x4E)"),
+    })
+}
+
+/// One piece of a text string, as the exe's classifier `0x02F50000` splits it (`0x00624C70` jumps there;
+/// `map_classifier.md` in the ws-icons1 evidence folder has the reads).
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextPiece {
+    /// A character drawn as itself (classifier result 0).
+    Char(u16),
+    /// `\n`, or the token `[n]`: classifier result `0x4F`.
+    Break,
+    /// A control-icon token: the font glyph of its code (`0x006265E0`).
+    Icon { code: u8, glyph: u16 },
+    /// A token the port does not draw; the text names the exe path that would.
+    Unported(String),
+}
+
+/// The index of the `]` that closes the `[` at `open`, counting nested brackets (`0x02F50052..0x02F5007C`);
+/// `None` when no `]` closes it, and then the `[` is a plain character (the classifier returns 0).
+fn token_end(chars: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (k, &c) in chars.iter().enumerate().skip(open + 1) {
+        match c {
+            ']' if depth == 0 => return Some(k),
+            ']' => depth -= 1,
+            '[' => depth += 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What the classifier makes of one `[body]` token, in the order its bytes test: `bar…` (0x4E), `n` (0x4F),
+/// `!…` (the `-1` flag), then the name's hash tree (`0x02F50250..`), and the name path (`0x50`).
+fn token_piece(body: &str) -> TextPiece {
+    let n = body.chars().count();
+    if body.starts_with("bar") && n > 3 {
+        return TextPiece::Unported(format!("[{body}]: the bar value (classifier 0x4E, digit loop at 0x02F50101) is not ported"));
+    }
+    if body == "n" {
+        return TextPiece::Break;
+    }
+    if body.starts_with('!') && n > 1 {
+        return TextPiece::Unported(format!("[{body}]: the '!' flag (classifier sets *out = -1, 0x02F501B6) is not ported"));
+    }
+    match control_code(mercs2_formats::hash::pandemic_hash_m2(body)) {
+        Some(code) => match control_glyph(code) {
+            Ok(glyph) => TextPiece::Icon { code, glyph },
+            Err(why) => TextPiece::Unported(format!("[{body}]: classifier code 0x{code:02X}: {why}")),
+        },
+        None => TextPiece::Unported(format!(
+            "[{body}]: a name token (classifier 0x50): the name is looked up through 0x00626890 and 0x0046423E (binding tables), not ported"
+        )),
+    }
+}
+
+/// Split a string the way the classifier does: `\n` and `[n]` break, a control-icon token is its glyph, every
+/// other `[...]` is [`TextPiece::Unported`], and any other character is itself.
+pub fn split_text(s: &str) -> Vec<TextPiece> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\n' {
+            out.push(TextPiece::Break);
+        } else if c == '[' {
+            match token_end(&chars, i) {
+                Some(close) if close > i + 1 => {
+                    let body: String = chars[i + 1..close].iter().collect();
+                    out.push(token_piece(&body));
+                    i = close + 1;
+                    continue;
+                }
+                _ => out.push(TextPiece::Char(c as u16)),
+            }
+        } else {
+            let mut units = [0u16; 2];
+            out.extend(c.encode_utf16(&mut units).iter().map(|u| TextPiece::Char(*u)));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A glyph the layout needs, copied out of the font so the font borrow ends before any report.
+#[derive(Clone, Copy)]
+struct LaidGlyph {
+    advance: f32,
+    height: f32,
+    byte10: f32,
+    uv: [f32; 4],
+    page: u32,
+}
+
 /// The glyph quads of one Text widget, appended to `out` in the order the exe queues them.
 ///
-/// Ported (PROVEN from `0x00625780`): the plain path, a string that is one text run in the widget's own
-/// colour (segment kind 1, colour case 0 = the widget colour through vtable `+0x4C`, reveal mode
-/// `+0x154 == 0`). The run is placed at the rect's top left; a line wider than the rect is not wrapped
-/// here (wrapping builds the `+0x134` string, `0x00623500`). Justification (`+0x150`, `0x00625882`):
-/// right = `x1 + (width - run)`, centre = `x1 + (width - run) * 0.5`, where `run` is the sum of the
-/// glyph advances (byte 8 of the font's glyph record, `0x004ACE60`) times the x scale.
-/// The scales are `+0x144 * +0x148` (the second is 1.0 from the constructor, `0x0062239F`) times 2/3, the x
-/// one also times the viewport table's pixel aspect (`0x006257FE..0x00625826`).
+/// Ported (PROVEN from `0x00625780`): the plain path, a string in the widget's own colour (segment kind 1,
+/// colour case 0 = the widget colour through vtable `+0x4C`, reveal mode `+0x154 == 0`). Justification
+/// (`+0x150`, `0x00625882`): right = `x1 + (width - run)`, centre = `x1 + (width - run) * 0.5`, where `run` is
+/// the sum of the glyph advances (byte 8 of the font's glyph record, `0x004ACE60`) times the x scale. The
+/// scales are `+0x144 * +0x148` (the second is 1.0 from the constructor, `0x0062239F`) times 2/3, the x one
+/// also times the viewport table's pixel aspect (`0x006257FE..0x00625826`).
+///
+/// Control icons (PROVEN from `0x00624C70`'s split and `0x006265E0`): a `[token]` whose name is in
+/// [`CONTROL_TOKENS`] is the font glyph of its code, measured and placed like one character. A `\n` or `[n]`
+/// starts the next line; each line is justified on its own and sits one font line height below the last
+/// (INFERRED: the pitch is the font's `line_height`, to check against retail).
 ///
 /// INFERRED, not read: each glyph is a quad of `advance * x scale` by `height * y scale` whose top is
 /// `byte10 * y scale` below the run's top. The exe hands the run to `0x00617F60`, which queues it on a font
 /// object found by hash; that object's vtable `+4` places the glyphs and has not been read.
 ///
-/// Not ported, so the widget is not drawn and [`FontSource::not_ported`] says why: a string holding `[`
-/// (the token classifier `0x00624C70` is a SecuROM VM thunk, `jmp [0x0245DD50]`), a newline, wrapping
-/// (`0x00623500`), and a font in [`REMAPPED_FONTS`] (`0x00626081`).
+/// Not ported, so the widget is not drawn and [`FontSource::not_ported`] says why: a name token that is not an
+/// icon (its binding lookup, see [`token_piece`]), wrapping (`0x00623500`), and a font in [`REMAPPED_FONTS`]
+/// (`0x00626081`). A control icon whose glyph the font lacks is also reported, not drawn.
 pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn FontSource, out: &mut Vec<WidgetQuad>) -> Result<(), String> {
     if t.text.is_empty() {
         return Ok(());
@@ -176,11 +368,11 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
         fonts.not_ported(item.handle, format!("{:?}: wrapping builds the string at 0x00623500", t.text));
         return Ok(());
     }
-    // A whole-string key `[Name]` is the string `Name` of the language table (the classifier's key path;
-    // the control-icon tokens inside a string are not ported and stay refused below).
+    // A whole-string key `[Name]` is the string `Name` of the language table (the name path's lookup falls back
+    // to the `english` table, `0x0046423E`). A key that is a control-icon token is an icon, not a string.
     let resolved: String;
     let text: &str = match bracket_key(&t.text) {
-        Some(key) => match fonts.string(key)? {
+        Some(key) if control_code(mercs2_formats::hash::pandemic_hash_m2(key)).is_none() => match fonts.string(key)? {
             Some(s) => {
                 resolved = s;
                 &resolved
@@ -190,10 +382,11 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
                 return Ok(());
             }
         },
-        None => &t.text,
+        _ => &t.text,
     };
-    if text.contains('[') || text.contains('\n') {
-        fonts.not_ported(item.handle, format!("{text:?}: tokens and newlines go through the classifier 0x00624C70 (SecuROM VM)"));
+    let pieces = split_text(text);
+    if let Some(TextPiece::Unported(what)) = pieces.iter().find(|p| matches!(p, TextPiece::Unported(_))) {
+        fonts.not_ported(item.handle, format!("{text:?}: {what}"));
         return Ok(());
     }
     let hash = if t.font.is_empty() { DEFAULT_FONT } else { mercs2_formats::hash::pandemic_hash_m2(&t.font) };
@@ -201,38 +394,74 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
         fonts.not_ported(item.handle, format!("{:?}: font 0x{hash:08X} is remapped at 0x00626081 by state the port has not read", t.text));
         return Ok(());
     }
+    // Lines of (code unit, is a control icon). A break starts the next line.
+    let mut lines: Vec<Vec<(u16, bool)>> = vec![Vec::new()];
+    for p in &pieces {
+        match p {
+            TextPiece::Char(c) => lines.last_mut().ok_or("no line")?.push((*c, false)),
+            TextPiece::Icon { glyph, .. } => lines.last_mut().ok_or("no line")?.push((*glyph, true)),
+            TextPiece::Break => lines.push(Vec::new()),
+            TextPiece::Unported(_) => return Err(format!("{text:?}: an unported piece reached the layout")),
+        }
+    }
     let font = fonts.font(hash)?;
     let [x1, y1, x2, _] = item.rect;
     let s = t.scale * 1.0;
     let y_scale = s * TEXT_SIZE_FACTOR;
     let x_scale = aspect * s * TEXT_SIZE_FACTOR;
-    let glyphs: Vec<Option<&mercs2_formats::font::Glyph>> = text.encode_utf16().map(|c| font.glyphs.iter().find(|g| g.code == c).filter(|g| g.page != 0xFF)).collect();
-    let mut width = 0.0f32;
-    for g in &glyphs {
-        width += g.map_or(0.0, |g| g.advance as f32);
+    let pitch = font.line_height as f32 * y_scale;
+    let mut missing_icon: Option<u16> = None;
+    let mut laid: Vec<Vec<Option<LaidGlyph>>> = Vec::with_capacity(lines.len());
+    for line in &lines {
+        let mut row = Vec::with_capacity(line.len());
+        for &(c, icon) in line {
+            let g = font.glyphs.iter().find(|g| g.code == c).filter(|g| g.page != 0xFF);
+            match g {
+                Some(g) => {
+                    let page = *font.pages.get(g.page as usize).ok_or_else(|| format!("font 0x{hash:08X}: glyph U+{:04X} names page {} of {}", g.code, g.page, font.pages.len()))?;
+                    let u = |v: u16| v as f32 / 65535.0;
+                    row.push(Some(LaidGlyph { advance: g.advance as f32, height: g.height as f32, byte10: g.byte10 as f32, uv: [u(g.u0), u(g.v0), u(g.u1), u(g.v1)], page }));
+                }
+                None if icon => {
+                    missing_icon = Some(c);
+                    row.push(None);
+                }
+                // A character the font lacks advances nothing (`0x004ACE60` returns 0).
+                None => row.push(None),
+            }
+        }
+        laid.push(row);
     }
-    let run = width * x_scale + 0.0;
-    let mut pen = match t.justification {
-        1 => (x2 - x1 - run) + x1,
-        2 => (x2 - x1 - run) * 0.5 + x1,
-        _ => x1,
-    };
-    for g in glyphs {
-        let Some(g) = g else { continue };
-        let adv = g.advance as f32 * x_scale;
-        let top = y1 + g.byte10 as f32 * y_scale;
-        let page = *font.pages.get(g.page as usize).ok_or_else(|| format!("font 0x{hash:08X}: glyph U+{:04X} names page {} of {}", g.code, g.page, font.pages.len()))?;
-        let u = |v: u16| v as f32 / 65535.0;
-        out.push(WidgetQuad {
-            widget: item.handle,
-            texture: Some(TextureKey::Hash(page)),
-            rect: [pen, top, pen + adv, top + g.height as f32 * y_scale],
-            uv: [u(g.u0), u(g.v0), u(g.u1), u(g.v1)],
-            color: item.color,
-            rotation: 0.0,
-            aspect,
-        });
-        pen += adv;
+    if let Some(c) = missing_icon {
+        fonts.not_ported(item.handle, format!("{:?}: control icon glyph U+{c:04X} is not in font 0x{hash:08X}", t.text));
+        return Ok(());
+    }
+    for (li, row) in laid.iter().enumerate() {
+        let mut width = 0.0f32;
+        for g in row.iter().flatten() {
+            width += g.advance;
+        }
+        let run = width * x_scale;
+        let mut pen = match t.justification {
+            1 => (x2 - x1 - run) + x1,
+            2 => (x2 - x1 - run) * 0.5 + x1,
+            _ => x1,
+        };
+        let line_top = y1 + li as f32 * pitch;
+        for g in row.iter().flatten() {
+            let adv = g.advance * x_scale;
+            let top = line_top + g.byte10 * y_scale;
+            out.push(WidgetQuad {
+                widget: item.handle,
+                texture: Some(TextureKey::Hash(g.page)),
+                rect: [pen, top, pen + adv, top + g.height * y_scale],
+                uv: g.uv,
+                color: item.color,
+                rotation: 0.0,
+                aspect,
+            });
+            pen += adv;
+        }
     }
     Ok(())
 }
@@ -693,8 +922,8 @@ mod tests {
     #[test]
     fn what_the_port_cannot_lay_out_is_reported_not_drawn() {
         let mut fonts = one_font();
-        // A key no table holds, and a string with a newline, are not drawn and say why.
-        for text in ["[Tutorial.Helicopter]", "a\nb"] {
+        // A key no table holds is not drawn and says why; so does a name token that is not an icon.
+        for text in ["[Tutorial.Helicopter]", "[move] Steer"] {
             let (item, t) = text_item([0.0, 0.0, 100.0, 30.0], 0, text);
             let mut out = Vec::new();
             text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
@@ -706,7 +935,95 @@ mod tests {
         text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
         assert!(out.is_empty());
         assert_eq!(fonts.1.len(), 3);
-        assert!(fonts.1[0].1.contains("language table") && fonts.1[1].1.contains("0x00624C70") && fonts.1[2].1.contains("0x00623500"), "{:?}", fonts.1);
+        assert!(fonts.1[0].1.contains("language table"), "{:?}", fonts.1);
+        assert!(fonts.1[1].1.contains("0x00626890") && fonts.1[1].1.contains("0x0046423E"), "{:?}", fonts.1);
+        assert!(fonts.1[2].1.contains("0x00623500"), "{:?}", fonts.1);
+    }
+
+    /// The tokens of the boat hint, split as the classifier does: the two stick icons, the `[n]` break, and
+    /// `[move]`, which is a name token and stays unported. The stick names' hashes are the table's rows.
+    #[test]
+    fn the_classifier_splits_the_boat_hint_into_icons_and_a_break() {
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("left stick up")), Some(0x44));
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("left stick down")), Some(0x45));
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("left stick left")), Some(0x42));
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("left stick right")), Some(0x43));
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("move")), None, "`move` is a name token");
+        let pieces = split_text("[left stick up] Up[n][left stick down]");
+        let ch = |c: char| TextPiece::Char(c as u16);
+        assert_eq!(
+            pieces,
+            vec![
+                TextPiece::Icon { code: 0x44, glyph: 0xE012 },
+                ch(' '),
+                ch('U'),
+                ch('p'),
+                TextPiece::Break,
+                TextPiece::Icon { code: 0x45, glyph: 0xE013 },
+            ]
+        );
+        let hint = split_text("[move] Steer [left stick up] Accelerate[n][left stick down] Brake/Reverse");
+        assert!(matches!(&hint[0], TextPiece::Unported(w) if w.contains("[move]") && w.contains("0x0046423E")), "{hint:?}");
+    }
+
+    /// An unknown token is the classifier's name path, not an icon: reported with that path, never guessed.
+    /// A `[` with no `]` is a plain character (the classifier returns 0); the empty `[]` is plain too.
+    #[test]
+    fn an_unknown_token_is_reported_and_an_unclosed_bracket_is_text() {
+        assert!(matches!(&split_text("[foo]")[0], TextPiece::Unported(w) if w.contains("[foo]") && w.contains("0x50")));
+        assert_eq!(split_text("a[b"), vec![TextPiece::Char(97), TextPiece::Char(91), TextPiece::Char(98)]);
+        assert_eq!(split_text("[]"), vec![TextPiece::Char(91), TextPiece::Char(93)]);
+        assert!(matches!(&split_text("[bar 50]")[0], TextPiece::Unported(w) if w.contains("0x4E")));
+    }
+
+    /// Two lines: the break starts the second line one font line height lower, each justified on its own.
+    #[test]
+    fn a_break_lays_the_next_line_one_line_height_down() {
+        let mut fonts = icon_font();
+        let (item, t) = text_item([100.0, 50.0, 300.0, 120.0], 1, "29\n0");
+        let mut out = Vec::new();
+        text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+        assert_eq!(out.len(), 3);
+        let xs = 1.0 * TEXT_SIZE_FACTOR;
+        // Line 1 "29" is right-justified: its run is (12 + 14) * xs wide; line 2 "0" is 13 * xs wide.
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(out[0].rect[0], 300.0 - (12.0 + 14.0) * xs), "{:?}", out[0].rect);
+        assert!(near(out[2].rect[0], 300.0 - 13.0 * xs), "{:?}", out[2].rect);
+        assert!(near(out[2].rect[1] - out[0].rect[1], 20.0 * TEXT_SIZE_FACTOR), "one font line height (20) lower: {:?} {:?}", out[0].rect, out[2].rect);
+        assert!(fonts.1.is_empty());
+    }
+
+    /// A control icon is the font glyph of its code, measured and placed like a character.
+    #[test]
+    fn a_stick_icon_is_its_font_glyph_in_the_run() {
+        let mut fonts = icon_font();
+        let (item, t) = text_item([0.0, 0.0, 200.0, 30.0], 0, "[left stick up]0");
+        let mut out = Vec::new();
+        text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].rect[2] - out[0].rect[0], 15.0 * TEXT_SIZE_FACTOR, "the icon's advance");
+        assert_eq!(out[1].rect[0], out[0].rect[2], "the next character follows it");
+        assert!(fonts.1.is_empty());
+    }
+
+    /// A control icon whose glyph the font lacks is reported, and nothing of that widget is drawn.
+    #[test]
+    fn a_control_icon_missing_from_the_font_is_reported() {
+        let mut fonts = one_font();
+        let (item, t) = text_item([0.0, 0.0, 200.0, 30.0], 0, "0[left stick up]");
+        let mut out = Vec::new();
+        text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+        assert!(out.is_empty());
+        assert!(fonts.1.len() == 1 && fonts.1[0].1.contains("U+E012"), "{:?}", fonts.1);
+    }
+
+    /// A font with the digits and the two stick glyphs the boat hint's icons use.
+    fn icon_font() -> OneFont {
+        let g = |code: u16, advance: i8| mercs2_formats::font::Glyph { code, u0: 0, u1: 32768, v0: 0, v1: 65535, advance, height: 20, byte10: 4, page: 0 };
+        OneFont(
+            Font { info_u32_4: 0, line_height: 20, max_height: 20, glyphs: vec![g(b'0' as u16, 13), g(b'2' as u16, 12), g(b'9' as u16, 14), g(0xE012, 15), g(0xE013, 15)], pages: vec![0xAABB_CCDD] },
+            Vec::new(),
+        )
     }
 
     #[test]
