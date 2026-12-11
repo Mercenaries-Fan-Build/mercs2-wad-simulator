@@ -186,6 +186,10 @@ impl EngineHost for HarnessHost {
     fn object_activation_state(&self, guid: u64) -> Option<u8> {
         self.guids.borrow().state(u32::try_from(guid).ok()?)
     }
+    /// This host keeps no HibernationControl rows, so every key takes the default (`DAT_00DFDB5C`).
+    fn object_hibernation_distance(&self, _guid: u64) -> f32 {
+        -1.0
+    }
 
     // The player concern is backed by the REAL mechanism, exactly as `Ai.*` is backed by a real
     // `mercs2_ai::AiWorld` here — so these hooks exercise `mercs2_player` rather than a hand-rolled
