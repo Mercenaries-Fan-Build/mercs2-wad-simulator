@@ -2331,7 +2331,18 @@ impl EngineHost for GameScriptHost {
         }
     }
     fn object_has_label(&self, guid: u64, label: &str) -> bool {
-        self.object_labels.get(&guid).is_some_and(|s| s.contains(label))
+        // Labels are case-insensitive: the exe hashes them with `|0x20` folding (`pandemic_hash_m2`).
+        if self.object_labels.get(&guid).is_some_and(|s| s.iter().any(|l| l.eq_ignore_ascii_case(label))) {
+            return true;
+        }
+        // The exe's label answer is the entity's own `Label` rows, then its template's (`0x649440`, the
+        // iterator `0x6499F0`; [`StreamingWorld::has_label`]). A world vehicle carries its labels on its
+        // template, so the scripts' label tests (`ObjectInSeat` vehicle expressions) read them here. A guid
+        // with no 32-bit scene key, or no streaming world, has no template.
+        match (self.stream.as_ref(), u32::try_from(guid)) {
+            (Some(stream), Ok(key)) => stream.borrow().has_label(key, pandemic_hash_m2(label)),
+            _ => false,
+        }
     }
     fn object_filter_create(&mut self) -> u64 {
         self.object_filters.create()
@@ -7619,6 +7630,70 @@ mod seat_tests {
         sh.fire_object_in_seat(rider, 0x9999, "d", "x").unwrap();
         assert_eq!(sh.eval::<Vec<String>>("return _hits").unwrap(), vec!["anyveh"]);
         let _ = host;
+    }
+
+    /// Vehicle labels: the tutorials register `{uChar, "helicopter", "D", "E"}` and `{uChar, "Boat", "D", "E"}`
+    /// (`wiftutorialhelicopter.lua`, `wiftutorialboat.lua`). A string vehicle is a label expression, so the
+    /// helicopter filter must not fire for a boat, and the boat filter must fire for the boat.
+    #[test]
+    fn a_vehicle_label_filter_fires_for_its_own_label_only() {
+        let (host, sh) = host_with_script();
+        let (boat, heli, rider) = (0x1000_0001u64, 0x1000_0002u64, 0x1000_0003u64);
+        host.borrow_mut().object_add_label(boat, "boat");
+        host.borrow_mut().object_add_label(heli, "helicopter");
+        set_guid(&sh, "uRider", rider);
+        sh.exec(
+            "_hits = {}\n\
+             Event.Create(Event.ObjectInSeat, {uRider, \"helicopter\", \"D\", \"E\"}, function() _hits[#_hits+1]=\"heli\" end)\n\
+             Event.Create(Event.ObjectInSeat, {uRider, \"Boat\", \"D\", \"E\"}, function() _hits[#_hits+1]=\"boat\" end)",
+            "@labelfilter",
+        )
+        .unwrap();
+
+        // The boat tutorial's filter fires for the boat; the helicopter filter does not (the negative control).
+        sh.fire_object_in_seat(rider, boat, "d", "e").unwrap();
+        assert_eq!(sh.eval::<Vec<String>>("return _hits").unwrap(), vec!["boat"], "a boat must fire only the boat filter");
+
+        // A helicopter fires the helicopter filter, and the boat filter is spent (one-shot).
+        sh.exec("_hits = {}", "@r").unwrap();
+        sh.fire_object_in_seat(rider, heli, "d", "e").unwrap();
+        assert_eq!(sh.eval::<Vec<String>>("return _hits").unwrap(), vec!["heli"], "a helicopter must fire only the helicopter filter");
+    }
+
+    /// `"Tank && !APC"` (`wiftutorialtank.lua`) follows the `ObjectFilter` grammar: a tank fires, an APC (a tank
+    /// that is also an APC) does not, and a vehicle with no labels does not (the negative control).
+    #[test]
+    fn a_class_expression_vehicle_filter_follows_the_label_rule() {
+        let (host, sh) = host_with_script();
+        let (tank, apc, bare, rider) = (0x1000_0011u64, 0x1000_0012u64, 0x1000_0013u64, 0x1000_0014u64);
+        host.borrow_mut().object_add_label(tank, "tank");
+        host.borrow_mut().object_add_label(apc, "tank");
+        host.borrow_mut().object_add_label(apc, "apc");
+        host.borrow_mut().object_add_label(bare, "helicopter");
+        set_guid(&sh, "uRider", rider);
+        sh.exec(
+            "_hits = {}\n\
+             Event.CreatePersistent(Event.ObjectInSeat, {uRider, \"Tank && !APC\", \"D\", \"E\"}, function(_, v) _hits[#_hits+1]=\"hit\" end)",
+            "@classfilter",
+        )
+        .unwrap();
+        sh.fire_object_in_seat(rider, tank, "d", "e").unwrap();
+        assert_eq!(sh.eval::<Vec<String>>("return _hits").unwrap(), vec!["hit"], "a tank fires");
+        sh.exec("_hits = {}", "@r1").unwrap();
+        sh.fire_object_in_seat(rider, apc, "d", "e").unwrap();
+        sh.fire_object_in_seat(rider, bare, "d", "e").unwrap();
+        assert!(sh.eval::<Vec<String>>("return _hits").unwrap().is_empty(), "an APC and an unlabelled vehicle do not fire");
+    }
+
+    /// A vehicle string the `ObjectFilter` grammar rejects is a Lua error at `Event.Create`, not a filter that
+    /// silently matches nothing.
+    #[test]
+    fn a_malformed_vehicle_label_expression_is_an_error_at_create() {
+        let (_host, sh) = host_with_script();
+        let rider = 0x1000_0021u64;
+        set_guid(&sh, "uRider", rider);
+        let err = sh.exec("Event.Create(Event.ObjectInSeat, {uRider, \"Tank &&\", \"D\", \"E\"}, function() end)", "@bad");
+        assert!(err.is_err(), "a dangling && must not register a filter");
     }
 
     /// The callback receives its registered `cbargs` FOLLOWED BY `(occupant, vehicle)`.
