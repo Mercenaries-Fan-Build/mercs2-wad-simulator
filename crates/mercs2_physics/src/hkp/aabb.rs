@@ -31,6 +31,16 @@ const AABB32_MIN: f32 = 0.0;
 /// `f64 [0xB587C0]` = `0x3FD921FB60000000` (π/8, f32-exact): `FUN_008CFDA0`'s bound on deltaAngle.w
 /// for one intermediate transform (`0x8CFFD7`).
 const PI_OVER_8_BITS: u64 = 0x3FD9_21FB_6000_0000;
+/// `f64 [0xB587B8]` = π/4 (`0x3FE921FB60000000`, f32-exact): the split between branch A and branch B
+/// (`fcom` at `0x8D0029`, `jp 0x8D0268` at `0x8D0034`).
+const PI_OVER_4_BITS: u64 = 0x3FE9_21FB_6000_0000;
+/// `f32 [0xB587B0]` = `0x3F8A8C15`: the w lane of every branch-B intermediate transform, written over
+/// the translation's w (`0x8D04B2`..`0x8D04B8`), after the rotate-subtract.
+const BRANCH_B_W_BITS: u32 = 0x3F8A_8C15;
+/// `f64 [0xBEAB60]` = 2.0: the step of the branch-B sample parameter `t` (`0x8D04BF`).
+const BRANCH_B_STEP: f64 = 2.0;
+/// `f64 [0xBEB478]` = 0.25 (with [`HALF`] it makes the branch-A lever's a²/8, `0x8D0238`..`0x8D023E`).
+const BRANCH_A_LEVER_SCALE: f64 = 0.25;
 /// `f64 [0xBEA968]` = 0.0, subtracted from T0's translation.w (`0x8CFFA1`).
 const ZERO: f64 = 0.0;
 /// The record a disabled child gets (`0x8EF66A`..`0x8EF685`): min = 0x7FFFFFFF on three lanes, every
@@ -218,13 +228,33 @@ pub struct SweptTransforms {
 ///
 /// Then (`0x8CFFAA`..): no intermediate transform when 0 = com1.w (`fcom; test ah, 0x44; jnp`, ordered
 /// equal). Otherwise a = f32 deltaAngle.w (ms `+0x9C`); when π/8 < a or a is NaN (`fld qword
-/// [0xB587C0]; fcom st1; test ah, 1; jne 0x8D0027`) the exe takes the multi-transform branch, which is
-/// not ported: a hard error. Else one transform (`0x8CFFE6`..`0x8D0016`): T0's copy (`FUN_0041DE00`)
-/// with translation.w = f32(1 / f32(1 − (a·a)·0.5)).
+/// [0xB587C0]; fcom st1; test ah, 1; jne 0x8D0027`) the multi-transform branch [`multi_transforms`];
+/// else one transform (`0x8CFFE6`..`0x8D0016`): T0's copy (`FUN_0041DE00`) with translation.w =
+/// f32(1 / f32(1 − (a·a)·0.5)).
 pub fn swept_transforms(m: &Motion) -> SweptTransforms {
     let t1_inverse = inverse(&motion_transform(m));
     let t = st((ld(m.com0[3]) - ld(m.com0[3])) * ld(m.com1[3]));
     let u = st(1.0 - ld(t));
+    let t0 = interpolated(m, t, u);
+    let mut intermediate = Vec::new();
+    if !(0.0 == m.com1[3]) {
+        let a = m.delta_angle[3];
+        if f64::from_bits(PI_OVER_8_BITS) < ld(a) || a.is_nan() {
+            multi_transforms(m, a, &mut intermediate);
+        } else {
+            let mut tr = t0;
+            tr[15] = st(1.0 / ld(st(1.0 - (ld(a) * ld(a)) * HALF)));
+            intermediate.push(tr);
+        }
+    }
+    SweptTransforms { t0, t1_inverse, intermediate }
+}
+
+/// The transform at parameter `t` with `u = f32(1 − t)` (T0's block, `0x8CFDC0`..`0x8CFFA7`, and the
+/// same block at each intermediate's parameter): the rotation from the normalised slerp-free
+/// quaternion `rot0·u + rot1·t` (`0x88D070`, [`quat_to_matrix`]); the translation `com0·u + com1·t` on
+/// xyz and w; then xyz −= R·comLocal ([`rotate`]'s grouping) and w −= 0.0.
+fn interpolated(m: &Motion, t: f32, u: f32) -> Transform {
     let mut q = [0, 1, 2, 3].map(|k| st(ld(m.rot0[k]) * ld(u) + ld(m.rot1[k]) * ld(t)));
     let ql = q.map(ld);
     let n2 = st(((ql[0] * ql[0] + ql[1] * ql[1]) + ql[2] * ql[2]) + ql[3] * ql[3]);
@@ -233,30 +263,78 @@ pub fn swept_transforms(m: &Motion) -> SweptTransforms {
         *v = st(ld(*v) * ld(inv));
     }
     let r = quat_to_matrix(q);
-    let mut t0: Transform = [0.0; 16];
+    let mut tr: Transform = [0.0; 16];
     for c in 0..3 {
-        t0[4 * c..4 * c + 4].copy_from_slice(&r[c]);
+        tr[4 * c..4 * c + 4].copy_from_slice(&r[c]);
     }
     for k in 0..3 {
-        t0[12 + k] = st(ld(m.com0[k]) * ld(u) + ld(t) * ld(m.com1[k]));
+        tr[12 + k] = st(ld(m.com0[k]) * ld(u) + ld(t) * ld(m.com1[k]));
     }
-    t0[15] = st(ld(u) * ld(m.com0[3]) + ld(t) * ld(m.com1[3]));
-    let rc = rotate(&t0, &[m.com_local[0], m.com_local[1], m.com_local[2]]);
+    tr[15] = st(ld(u) * ld(m.com0[3]) + ld(t) * ld(m.com1[3]));
+    let rc = rotate(&tr, &[m.com_local[0], m.com_local[1], m.com_local[2]]);
     for k in 0..3 {
-        t0[12 + k] = st(ld(t0[12 + k]) - ld(rc[k]));
+        tr[12 + k] = st(ld(tr[12 + k]) - ld(rc[k]));
     }
-    t0[15] = st(ld(t0[15]) - ZERO);
-    let mut intermediate = Vec::new();
-    if !(0.0 == m.com1[3]) {
-        let a = m.delta_angle[3];
-        if f64::from_bits(PI_OVER_8_BITS) < ld(a) || a.is_nan() {
-            panic!("FUN_008CFDA0 0x8D0027: deltaAngle.w = {a} (bits {:#010x}) is past π/8; the multi-transform branch (0x8D0027, its π/4 split at 0x8D0034 and 0x8D0268) is not ported", a.to_bits());
+    tr[15] = st(ld(tr[15]) - ZERO);
+    tr
+}
+
+/// The multi-transform branch past π/8 (`0x8D0027`). NaN: `0x8D0268` takes the branch-B path, its
+/// `fcomp` is unordered and jumps to `0x8D04F8`, which returns with count 0: no intermediate. a ≤ π/4
+/// (`0x8D0034` no jump): branch A, one intermediate ([`midpoint_transform`]). a > π/4: branch B
+/// (`0x8D0268`), N samples ([`sample_transforms`]).
+fn multi_transforms(m: &Motion, a: f32, out: &mut Vec<Transform>) {
+    if a.is_nan() {
+        return;
+    }
+    if ld(a) <= f64::from_bits(PI_OVER_4_BITS) {
+        out.push(midpoint_transform(m, a));
+    } else {
+        sample_transforms(m, a, out);
+    }
+}
+
+/// Branch A (`0x8D003A`..`0x8D0257`): one intermediate at the midpoint parameter S = f32((X − com0.w)
+/// · com1.w) with X = f32(dt·0.5 + com0.w), dt = f32(1 / com1.w) (`0x8CFFBA`..`0x8CFFC5`, `0x8D0041`..
+/// `0x8D005C`); U = f32(1 − S); the block of [`interpolated`] at (S, U); its w lane is the lever
+/// f32(1 / f32(1 − (a·a)·0.25·0.5)) (`0x8D0232`..`0x8D0254`).
+fn midpoint_transform(m: &Motion, a: f32) -> Transform {
+    let dt = st(1.0 / ld(m.com1[3]));
+    let x = st(ld(dt) * HALF + ld(m.com0[3]));
+    let s = st((ld(x) - ld(m.com0[3])) * ld(m.com1[3]));
+    let u = st(1.0 - ld(s));
+    let mut tr = interpolated(m, s, u);
+    tr[15] = st(1.0 / ld(st(1.0 - (ld(a) * ld(a)) * BRANCH_A_LEVER_SCALE * HALF)));
+    tr
+}
+
+/// Branch B (`0x8D0268`..`0x8D04DC`): R' = f32((a + π/8) / (π/8)) (`0x8D0268`..`0x8D0276`), D = f32(1 /
+/// R') (`0x8D0278`..`0x8D0282`). The sample parameter t starts at f32 1.0 (`0x8D0286`) and steps by
+/// [`BRANCH_B_STEP`] (`0x8D04BF`); each sample k writes intermediate k (`0x8D02C5`, `buf + 0x10 + 0x40·k`,
+/// count `buf + 0x110` = k + 1): X = f32((D·t)·dt + com0.w), S = f32((X − com0.w)·com1.w), U = f32(1 −
+/// S), the block of [`interpolated`] at (S, U), and its w lane overwritten by [`BRANCH_B_W_BITS`]
+/// (`0x8D04B2`). The loop continues while the next t is below R' (`0x8D04C9`..`0x8D04D6`, an f64
+/// compare), so the first sample always runs.
+fn sample_transforms(m: &Motion, a: f32, out: &mut Vec<Transform>) {
+    let dt = st(1.0 / ld(m.com1[3]));
+    let r = st((ld(a) + f64::from_bits(PI_OVER_8_BITS)) / f64::from_bits(PI_OVER_8_BITS));
+    let d = st(1.0 / ld(r));
+    let r_f64 = ld(r);
+    let c0w = m.com0[3];
+    let mut t = st(1.0);
+    loop {
+        let x = st(ld(d) * ld(t) * ld(dt) + ld(c0w));
+        let s = st((ld(x) - ld(c0w)) * ld(m.com1[3]));
+        let u = st(1.0 - ld(s));
+        let mut tr = interpolated(m, s, u);
+        tr[15] = f32::from_bits(BRANCH_B_W_BITS);
+        out.push(tr);
+        let next = st(ld(t) + BRANCH_B_STEP);
+        if ld(next).partial_cmp(&r_f64) != Some(std::cmp::Ordering::Less) {
+            break;
         }
-        let mut tr = t0;
-        tr[15] = st(1.0 / ld(st(1.0 - (ld(a) * ld(a)) * HALF)));
-        intermediate.push(tr);
+        t = next;
     }
-    SweptTransforms { t0, t1_inverse, intermediate }
 }
 
 /// A compare-and-store: `a` when `keep`, else `alt`.
@@ -433,8 +511,7 @@ impl ChildLoop<'_> {
 /// n > 1, rank each record by its position.
 ///
 /// Hard errors: a convex root with n ≠ 0 (no container at vtable `+0x14`); n past the records the
-/// child loop wrote (the rest of the array at `+0x54` is not modelled); the multi-transform branch of
-/// [`swept_transforms`].
+/// child loop wrote (the rest of the array at `+0x54` is not modelled).
 pub fn update_aabb(input: &CollisionInput, shape: &RootShape, num_child_shape_aabbs: u16, motion: &Motion) -> AabbUpdate {
     let half_tol = st(ld(input.tolerance) * HALF);
     let transform = motion_transform(motion);
@@ -540,13 +617,19 @@ mod tests {
         assert_eq!(sw.intermediate[0][15].to_bits(), st(1.0 / ld(st(1.0 - (a * a) * HALF))).to_bits());
     }
 
-    /// Past π/8 the multi-transform branch (`0x8D0027`) is refused.
+    /// Past π/8 the multi-transform branch (`0x8D0027`): the crash value 0x3f0005d9 (a ≤ π/4) takes
+    /// branch A, one intermediate; a = 1.0 (> π/4) takes branch B with two samples (t = 1 and t = 3 <
+    /// R' = 3.547); NaN writes none (`0x8D0294` → `0x8D04F8`, count 0). Bit-exact rows: the gate in
+    /// `aabb_gate`.
     #[test]
-    #[should_panic(expected = "the multi-transform branch (0x8D0027")]
-    fn the_multi_transform_branch_is_refused() {
+    fn the_multi_transform_branch_counts() {
         let mut m = resting([0.0; 4]);
         m.com1[3] = 60.0;
-        m.delta_angle[3] = f32::from_bits(0x3EC9_0FDC);
-        swept_transforms(&m);
+        m.delta_angle[3] = f32::from_bits(0x3F00_05D9);
+        assert_eq!(swept_transforms(&m).intermediate.len(), 1);
+        m.delta_angle[3] = 1.0;
+        assert_eq!(swept_transforms(&m).intermediate.len(), 2);
+        m.delta_angle[3] = f32::NAN;
+        assert!(swept_transforms(&m).intermediate.is_empty());
     }
 }
