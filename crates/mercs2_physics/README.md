@@ -167,8 +167,9 @@ function (Havok's own prefix for its physics classes):
   orders, the top-level #10 and a mesh on a mesh (the nested #9 with triangle-vs-triangle entries)
   (no retail gate).
 * `hkp::aabb` — `FUN_008EF520` in full (`update_aabb`): the single-AABB path (numChildShapeAabbs 0)
-  and the child path with `FUN_008CFDA0`'s swept transforms (T0, T1⁻¹, one intermediate transform
-  with its lever; the multi-transform branch past π/8 at `0x8D0027` is a hard error), the swept boxes,
+  and the child path with `FUN_008CFDA0`'s swept transforms (T0, T1⁻¹, the intermediate transforms:
+  one with its lever up to π/8, branch A (one midpoint transform) to π/4, branch B (N samples, the
+  w lane written to a constant) past π/4, none for NaN; gated bit for bit in `hkp::aabb_gate`), the swept boxes,
   the expansion bytes, the entity record (`EntityAabb`, entity `+0x30`..`+0x4F`, with the batch add's
   invalidation and the broadphase job's expanded box) and the child records (`ChildAabb32`) with the
   rank tail.
@@ -304,7 +305,7 @@ objectRadius) and the terrain cell (`0x1EC16A00`); in `20261021_chris-jacobs-fly
 child on layer 24) and a car (`0x1E560000`, its shape and filters).
 
 Not ported: the multi-job solver (islands of 70 or more), the restitution path `FUN_008FB200`,
-`FUN_008CFDA0`'s multi-transform branch, broadphase markers, continuous (ToI) quality, the
+broadphase markers, continuous (ToI) quality, the
 potential-contact pass (`collisionInput+0x68` ≠ 0, which the game never sets), weld types other than
 6, shape pairs other than (list, list) → (convex vertices, MOPP) → (convex vertices, triangle) and
 (list, list) → (MOPP, MOPP) → (triangle, triangle) in the narrowphase's dispatch, the overflow
