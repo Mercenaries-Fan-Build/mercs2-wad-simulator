@@ -46,8 +46,13 @@ pub enum MenuOutcome {
     Stay,
     /// A save was picked — the game has stored its selection; the engine spawns the loader and climbs.
     StartLoad,
-    /// Quit the game.
-    Exit,
+    /// Quit the game; the reason is the one line the loop prints (`[app] quit: …`).
+    Exit(&'static str),
+}
+
+/// The line every exit of the loop prints, naming why the game ended.
+fn quit(reason: &str) {
+    println!("[app] quit: {reason}");
 }
 
 /// What a [`Game::settle`] call left of this frame.
@@ -640,14 +645,14 @@ fn open<G: Game + 'static>(
     let frame =
         move |event: Event<()>, elwt: &ActiveEventLoop| match event {
             Event::WindowEvent { window_id, event } if window_id == scene.window.id() => match event {
-                WindowEvent::CloseRequested => elwt.exit(),
+                WindowEvent::CloseRequested => {
+                    quit("window close requested");
+                    elwt.exit();
+                }
                 WindowEvent::KeyboardInput {
                     event: KeyEvent { physical_key: PhysicalKey::Code(code), state, .. },
                     ..
                 } => match (code, state) {
-                    // Escape quits IN-WORLD; on the menu layer it falls through to a press edge the shell
-                    // reads as Back (so it doesn't quit the game from the menu).
-                    (KeyCode::Escape, ElementState::Pressed) if layers.active() != LAYER_MENU => elwt.exit(),
                     (c, ElementState::Pressed) => {
                         held.insert(c);
                     }
@@ -685,6 +690,7 @@ fn open<G: Game + 'static>(
                 }
                 WindowEvent::RedrawRequested => {
                     if game.finished() {
+                        quit("game finished (an offscreen run ends once its last world-shot is written)");
                         elwt.exit();
                         return;
                     }
@@ -716,7 +722,8 @@ fn open<G: Game + 'static>(
                         }
                         match outcome {
                             MenuOutcome::Stay => return,
-                            MenuOutcome::Exit => {
+                            MenuOutcome::Exit(reason) => {
+                                quit(reason);
                                 elwt.exit();
                                 return;
                             }
