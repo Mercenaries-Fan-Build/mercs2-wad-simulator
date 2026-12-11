@@ -2237,7 +2237,7 @@ impl EngineHost for GameScriptHost {
         // No port consumer of `Deliver` exists (`crates/mercs2_ai`, `crates/mercs2_engine/src/ai.rs`): the verb is posted to
         // the action ring and nothing drains it. Named here for each order with a driver, so the gap is visible.
         if verb == "Deliver" && guid != 0 {
-            println!("[ai] Ai.Deliver(0x{guid:08X}): the delivery behaviour (AI update 0x58E9C0) is not ported; the order is posted and nothing drains it");
+            println!("[ai] Ai.Deliver(0x{guid:08X}): the delivery behaviour is not ported (the audit points at the per-frame unit update 0x58E9C0); the order is posted and nothing drains it");
         }
         self.ai.borrow_mut().order(guid as u32, verb)
     }
