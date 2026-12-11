@@ -151,9 +151,11 @@ pub fn bracket_key(s: &str) -> Option<&str> {
 }
 
 /// The classifier's result for a token's name: the code of its hash-tree leaf (`0x02F50200..0x02F52000`),
-/// keyed by `pandemic_hash_m2(name)`. Each row is one `cmp eax,K; je L` leaf with `L: mov eax,C`; the
-/// name of only the four stick tokens is recovered (see the tests).
-const CONTROL_TOKENS: [(u32, u8); 50] = [
+/// keyed by `pandemic_hash_m2(name)`. Each row is one leaf: `cmp eax,K` then a `je` to `mov eax,C`, or a `jne`
+/// whose fall-through is `mov eax,C` (the leaf may follow a `jg` first). The 80 rows are every such leaf of the
+/// range (`classifier_leaves.tsv` in the ws-icons3 evidence folder). The names of `move`, `jump`, `aim`, `PDA`,
+/// `action` and the stick tokens are checked by hash (`tools/pandemic_hash.py --m2`); the others are not named.
+const CONTROL_TOKENS: [(u32, u8); 80] = [
     (0x1825_9EE5, 0x0B),
     (0x1837_1579, 0x24),
     (0x2A6E_0FE5, 0x25),
@@ -204,6 +206,36 @@ const CONTROL_TOKENS: [(u32, u8); 50] = [
     (0xF747_07AD, 0x22),
     (0xFC99_FA68, 0x1B),
     (0xFF79_F472, 0x20),
+    (0x9B73_F6C1, 0x4C),
+    (0x9F11_D989, 0x30),
+    (0xA683_6F18, 0x09),
+    (0xAC16_EF44, 0x45),
+    (0xB76A_C2DF, 0x3B),
+    (0xC532_AB43, 0x2C),
+    (0xC931_7CA4, 0x03),
+    (0xD068_75A7, 0x1A),
+    (0xDE1B_1225, 0x06),
+    (0xE0B9_1B35, 0x23),
+    (0xE474_45BE, 0x16),
+    (0xE861_BC73, 0x32),
+    (0xF325_49FB, 0x44),
+    (0xFA62_754E, 0x3C), // PDA
+    (0xFC70_3E23, 0x34),
+    (0xFEB5_B94F, 0x3F), // action
+    (0x04C0_F966, 0x3E),
+    (0x0EB1_2AD4, 0x0C),
+    (0x15A5_0D8F, 0x0D),
+    (0x1AB1_001A, 0x43),
+    (0x36E7_0342, 0x01),
+    (0x3F59_609B, 0x17),
+    (0x4BF0_5DD1, 0x0A),
+    (0x4FB0_B23C, 0x18),
+    (0x5336_DD54, 0x2F), // aim
+    (0x5E69_A8AD, 0x48),
+    (0x6C26_6E39, 0x29),
+    (0x6F4B_07D9, 0x04),
+    (0x6FBE_1165, 0x35), // jump
+    (0x7C11_619A, 0x2D), // move
 ];
 
 /// The classifier code of a token whose name hashes to `hash`; `None` is the classifier's `0x50`, a name
@@ -923,7 +955,7 @@ mod tests {
     fn what_the_port_cannot_lay_out_is_reported_not_drawn() {
         let mut fonts = one_font();
         // A key no table holds is not drawn and says why; so does a name token that is not an icon.
-        for text in ["[Tutorial.Helicopter]", "[move] Steer"] {
+        for text in ["[Tutorial.Helicopter]", "[foo] Steer"] {
             let (item, t) = text_item([0.0, 0.0, 100.0, 30.0], 0, text);
             let mut out = Vec::new();
             text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
@@ -940,15 +972,15 @@ mod tests {
         assert!(fonts.1[2].1.contains("0x00623500"), "{:?}", fonts.1);
     }
 
-    /// The tokens of the boat hint, split as the classifier does: the two stick icons, the `[n]` break, and
-    /// `[move]`, which is a name token and stays unported. The stick names' hashes are the table's rows.
+    /// The tokens of the boat hint, split as the classifier does: `[move]` and the two stick icons, and the
+    /// `[n]` break. The names' hashes are the table's rows.
     #[test]
     fn the_classifier_splits_the_boat_hint_into_icons_and_a_break() {
         assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("left stick up")), Some(0x44));
         assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("left stick down")), Some(0x45));
         assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("left stick left")), Some(0x42));
         assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("left stick right")), Some(0x43));
-        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("move")), None, "`move` is a name token");
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("move")), Some(0x2D), "`move` is the stick icon");
         let pieces = split_text("[left stick up] Up[n][left stick down]");
         let ch = |c: char| TextPiece::Char(c as u16);
         assert_eq!(
@@ -963,7 +995,21 @@ mod tests {
             ]
         );
         let hint = split_text("[move] Steer [left stick up] Accelerate[n][left stick down] Brake/Reverse");
-        assert!(matches!(&hint[0], TextPiece::Unported(w) if w.contains("[move]") && w.contains("0x0046423E")), "{hint:?}");
+        assert_eq!(hint[0], TextPiece::Icon { code: 0x2D, glyph: 0xE008 });
+        assert!(hint.iter().all(|p| !matches!(p, TextPiece::Unported(_))), "{hint:?}");
+    }
+
+    /// The rows the first extraction missed: their leaves are `jne` fall-throughs to `mov eax,C` (`[jump]` at
+    /// `0x02F50AC0`, `[move]` at `0x02F50AFB`, `[aim]` at `0x02F509BB`, `[PDA]` at `0x02F506C4`, `[action]` at
+    /// `0x02F50736`). The codes are read from the exe bytes.
+    #[test]
+    fn the_leaves_the_first_extraction_missed_are_rows() {
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("jump")), Some(0x35));
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("aim")), Some(0x2F));
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("PDA")), Some(0x3C));
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("action")), Some(0x3F));
+        assert_eq!(control_glyph(0x2D), Ok(0xE008));
+        assert_eq!(control_glyph(0x35), Ok(0xE000));
     }
 
     /// An unknown token is the classifier's name path, not an icon: reported with that path, never guessed.
