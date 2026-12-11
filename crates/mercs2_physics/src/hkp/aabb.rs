@@ -8,7 +8,7 @@
 //! `step_and_integrate.md` §5, corrected by the listing transcription `aabb_update.md` (a symbolic x87
 //! tracer over `0x8EF520`..`0x8F2196`; the child path `0x8EF6CB`..`0x8F09CB`, the entity record
 //! `0x8F09F7`..`0x8F122F`, the rank tail `0x8F1226`..`0x8F1325`, the single-AABB path
-//! `0x8F132A`..`0x8F2172`), and `FUN_008CFDA0` read in the asm (`0x8CFDB9`..`0x8D0026`, `0x8D04E5`).
+//! `0x8F132A`..`0x8F2172`), and `FUN_008CFDA0` read in the asm (`0x8CFDB9`..`0x8D0026`, `0x8D0027`..`0x8D0510`, `0x8D04E5`).
 //! The function holds no SecuROM split.
 //!
 //! Every x87 expression is evaluated by the rule of [`super::x87`]: an `f64` expression rounded to
