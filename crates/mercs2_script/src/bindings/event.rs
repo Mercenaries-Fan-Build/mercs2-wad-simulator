@@ -402,14 +402,32 @@ const KINDS: &[(&str, i64)] = &[
     ("Player", 38),
 ];
 
+/// The vehicle argument of an `Event.ObjectInSeat` filter (see [`InSeatFilter`]).
+///
+/// The exe builds the argument into an ObjectFilter-style record (the parse `0x5F1B40` reads it through
+/// `0x5A00A0`) and the test `0x5F1CC0` evaluates it against the vehicle with `0x5F8390`, which tests a label
+/// expression against the object's labels. `handoff/parity/ws-tut1/map_objectinseat.md` §4-§6.
+#[derive(Debug, Clone, Default, PartialEq)]
+enum VehicleFilter {
+    /// `0`, nil or an unreadable value: any vehicle (`wifpmcgarage.lua:472`).
+    #[default]
+    Any,
+    /// A vehicle guid: that vehicle only.
+    Guid(u64),
+    /// A string: a label boolean-expression in the `ObjectFilter.SetFilter` grammar (`"helicopter"`,
+    /// `"Boat"`, `"Tank && !APC"`), true for a vehicle whose labels satisfy it.
+    Label(String),
+}
+
 /// The `Event.ObjectInSeat` filter: `{occupant, vehicle, seat, action}`.
 ///
 /// # The vocabulary, from the corpus (42 sites)
 ///
 /// * **occupant** — a character guid. `0`, an unreadable value, or the string `"Hero"`
 ///   (`wifpmcgarage.lua:410`) mean *any occupant*.
-/// * **vehicle** — a vehicle guid; `0` means *any vehicle*. `wifpmcgarage.lua:472` registers
-///   `{uCharacter, 0, "d", "x"}` to catch that character leaving the driver seat of **anything**.
+/// * **vehicle** — a vehicle guid, `0` for *any vehicle* (`wifpmcgarage.lua:472` registers
+///   `{uCharacter, 0, "d", "x"}` to catch that character leaving the driver seat of **anything**), or a
+///   label expression (`wiftutorialhelicopter.lua` `"helicopter"`, `wiftutorialtank.lua` `"Tank && !APC"`).
 /// * **seat** — `"d"` driver or `"p"` passenger, case-insensitive. `"a"` is a **wildcard**: it appears
 ///   27 times in this filter and *never* as a real seat (`Vehicle.Enter` and `Vehicle.GetSeatByType`
 ///   only ever pass `"d"`/`"p"`), so it cannot be a seat type. INFERRED from that distribution, not
@@ -417,8 +435,7 @@ const KINDS: &[(&str, i64)] = &[
 /// * **action** — `"e"`/`"E"` enter, `"x"` exit. Case-insensitive.
 #[derive(Debug, Clone, Default)]
 struct InSeatFilter {
-    /// `None` = match any vehicle.
-    vehicle: Option<u64>,
+    vehicle: VehicleFilter,
     /// Lowercased seat code; `None` = match any seat.
     seat: Option<String>,
     /// Lowercased action (`"e"` / `"x"`); `None` = match either.
@@ -532,6 +549,9 @@ struct EventReg {
 struct EventManager {
     next: i64,
     regs: BTreeMap<i64, EventReg>,
+    /// The engine host the vehicle labels of an `ObjectInSeat` filter are read from ([`VehicleFilter::Label`]).
+    /// Set by [`install`], which owns the host for the VM's lifetime.
+    host: Option<SharedHost>,
 }
 
 type Mgr = Rc<RefCell<EventManager>>;
@@ -542,6 +562,25 @@ fn seq_values(t: &Option<Table>) -> LuaResult<Vec<Value>> {
         Some(t) => t.clone().sequence_values::<Value>().collect(),
         None => Ok(Vec::new()),
     }
+}
+
+/// The vehicle argument (index 2) of an `Event.ObjectInSeat` registration ([`VehicleFilter`]). A string is a
+/// label expression; one the `ObjectFilter` grammar rejects is a Lua error at `Event.Create`, not a filter
+/// that matches nothing. A guid is exact; `0`, nil or an unreadable value is any vehicle.
+fn vehicle_filter(params: &Table) -> LuaResult<VehicleFilter> {
+    if let Value::String(_) = params.get::<Value>(2)? {
+        let expr = params.get::<String>(2)?;
+        if mercs2_core::eval_label_expr(&expr, &|_: &str| false).is_none() {
+            return Err(mercs2_luac::rt::Error::RuntimeError(format!(
+                "Event.ObjectInSeat: vehicle \"{expr}\" is not a label expression"
+            )));
+        }
+        return Ok(VehicleFilter::Label(expr));
+    }
+    Ok(match params.get::<Guid>(2).unwrap_or(Guid::NONE).opt() {
+        Some(g) => VehicleFilter::Guid(g),
+        None => VehicleFilter::Any,
+    })
 }
 
 /// `Event.Create` / `Event.CreatePersistent` body: register a handler, return its integer handle
@@ -589,9 +628,8 @@ fn make(
         // "any character" select the same object. In split-screen co-op they would not — recorded in
         // `DEFERRED.md`.
         let occ = params.get::<Guid>(1).unwrap_or(Guid::NONE);
-        let veh = params.get::<Guid>(2).unwrap_or(Guid::NONE);
         let f = InSeatFilter {
-            vehicle: veh.opt(),
+            vehicle: vehicle_filter(&params)?,
             seat: params.get::<String>(3).ok().map(|s| s.to_ascii_lowercase()).filter(|s| s != "a"),
             action: params.get::<String>(4).ok().map(|s| s.to_ascii_lowercase()).filter(|s| !s.is_empty()),
         };
@@ -930,7 +968,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         b.value(e.name(), e.kind())?;
     }
 
-    let mgr: Mgr = Rc::new(RefCell::new(EventManager::default()));
+    let mgr: Mgr = Rc::new(RefCell::new(EventManager { host: Some(host.clone()), ..EventManager::default() }));
     // Share the manager so other bindings (Object.Kill -> ObjectDeath) and the engine tick can fire
     // condition events into it, via `fire_object_death` etc.
     lua.set_app_data(mgr.clone());
@@ -1246,6 +1284,22 @@ pub fn fire_object_death(lua: &Lua, guid: u64) -> LuaResult<()> {
 }
 
 
+/// Whether `vehicle` passes a registration's vehicle filter. A label expression is evaluated with the same
+/// grammar `ObjectFilter` uses ([`mercs2_core::eval_label_expr`]) against the host's labels for `vehicle`.
+/// The expression was validated at `Event.Create` ([`vehicle_filter`]), so a `None` here is an error.
+fn vehicle_matches(filter: &VehicleFilter, vehicle: u64, host: &SharedHost) -> LuaResult<bool> {
+    Ok(match filter {
+        VehicleFilter::Any => true,
+        VehicleFilter::Guid(g) => *g == vehicle,
+        VehicleFilter::Label(expr) => {
+            let h = host.borrow();
+            mercs2_core::eval_label_expr(expr, &|label: &str| h.object_has_label(vehicle, label)).ok_or_else(|| {
+                mercs2_luac::rt::Error::RuntimeError(format!("Event.ObjectInSeat: vehicle \"{expr}\" stopped parsing as a label expression"))
+            })?
+        }
+    })
+}
+
 /// Fire every `ObjectInSeat` handler matching `(occupant, vehicle, seat, action)` — the engine calls
 /// this when a character takes or leaves a seat (`Vehicle.Enter` / `Vehicle.Exit`).
 ///
@@ -1275,21 +1329,25 @@ pub fn fire_object_in_seat(
     let action = action.to_ascii_lowercase();
     let fired: Vec<(i64, Function, Vec<Value>, bool)> = {
         let m = mgr.borrow();
-        m.regs
-            .iter()
-            .filter(|(_, r)| {
-                if r.kind != KIND_OBJECT_IN_SEAT {
-                    return false;
-                }
-                let Some(f) = r.in_seat.as_ref() else { return false };
-                // `None` on any field is the wildcard — see `InSeatFilter`.
-                r.subject.is_none_or(|s| s == occupant)
-                    && f.vehicle.is_none_or(|v| v == vehicle)
-                    && f.seat.as_deref().is_none_or(|s| s == seat)
-                    && f.action.as_deref().is_none_or(|a| a == action)
-            })
-            .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
-            .collect()
+        let Some(host) = m.host.clone() else {
+            return Err(mercs2_luac::rt::Error::RuntimeError("Event.ObjectInSeat: no engine host is installed".into()));
+        };
+        let mut fired = Vec::new();
+        for (h, r) in m.regs.iter() {
+            if r.kind != KIND_OBJECT_IN_SEAT {
+                continue;
+            }
+            let Some(f) = r.in_seat.as_ref() else { continue };
+            // `None` on any field is the wildcard — see `InSeatFilter`.
+            let matched = r.subject.is_none_or(|s| s == occupant)
+                && vehicle_matches(&f.vehicle, vehicle, &host)?
+                && f.seat.as_deref().is_none_or(|s| s == seat)
+                && f.action.as_deref().is_none_or(|a| a == action);
+            if matched {
+                fired.push((*h, r.callback.clone(), r.cbargs.clone(), r.persistent));
+            }
+        }
+        fired
     };
     for (h, callback, mut cbargs, persistent) in fired {
         // Through `Guid`, not a hand-built `LightUserData`: that is the one place the handle→Lua
