@@ -4623,6 +4623,13 @@ impl StreamingWorld {
         self.templates.hibernation.get(&key).copied()
     }
 
+    /// `key`'s HibernationControl as a placed or spawned entity: its own record, else its template's
+    /// ([`crate::worldutil::PlacedObject::hibernation`]). The port's form of the template climb `0x649C00` takes when
+    /// the key has no row of its own (`docs/reverse_engineer/hibernation_grid.md` §2: own, else `Transform.Parent`'s template).
+    pub(crate) fn placed_hibernation(&self, key: u32) -> Option<mercs2_formats::hibernation_control::HibernationControl> {
+        self.catalog.get(key).and_then(|o| o.hibernation)
+    }
+
     /// `FUN_004F8DA0(key, 0, 1, 1)` (`0x00531B7E`): a pooled round relaunched is activated. The same call as the spawn
     /// worker's own activation ([`Self::on_unit_spawned`] is the population's).
     pub(crate) fn activate_round(&mut self, key: u32) -> Result<(), String> {
