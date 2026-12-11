@@ -37,6 +37,10 @@ impl EngineHost for GateHost {
     fn object_activation_state(&self, guid: u64) -> Option<u8> {
         self.guids.borrow().state(u32::try_from(guid).ok()?)
     }
+    /// This host keeps no HibernationControl rows, so every key takes the default (`DAT_00DFDB5C`).
+    fn object_hibernation_distance(&self, _guid: u64) -> f32 {
+        -1.0
+    }
     fn get_level_name(&self) -> String {
         "vz".into()
     }
