@@ -440,18 +440,20 @@ pub fn read_equipment(we: &WorldEntity) -> Result<BTreeMap<u32, EquipmentRecord>
     read_class(we, "Equipment", equipment_record)
 }
 
-/// The two words of a `SoundEffect` row (container `0x017BDFD8`, 28 bytes) the sound translator reads.
+/// The words of a `SoundEffect` row (container `0x017BDFD8`, 28 bytes) the sound translator reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SoundEffectRow {
     /// `+0x00`: the sound set, the `Sounds` tables' first key.
     pub sound_set: u32,
+    /// `+0x04` (`Engine`): 1 or more gives the object an engine (`0x0066DAF0`).
+    pub engine: u32,
     /// `+0x10`: the name hash of the bank holding the player's own sounds of it; 0 for none.
     pub bank: u32,
 }
 
 /// Every `SoundEffect` record of `we` by key.
 pub fn read_sound_effects(we: &WorldEntity) -> Result<BTreeMap<u32, SoundEffectRow>, String> {
-    read_class(we, "SoundEffect", |f| Ok(SoundEffectRow { sound_set: f.word_at(0x00)?, bank: f.word_at(0x10)? }))
+    read_class(we, "SoundEffect", |f| Ok(SoundEffectRow { sound_set: f.word_at(0x00)?, engine: f.word_at(0x04)?, bank: f.word_at(0x10)? }))
 }
 
 /// A weapon's `WeaponUI` row (container `0x17BCA48`, 24 bytes), as the HUD push `0x5F01F0` reads it.
