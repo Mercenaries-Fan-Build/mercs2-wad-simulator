@@ -5834,7 +5834,11 @@ impl StreamingWorld {
         // vehicles); 0 here. The ported readers, the sound translator's among them, do not read it.
         let left = crate::subscriber_queue::LinkEvent { position, kind: 6, object: rider, seat, ..Default::default() };
         let posts = vec![left, crate::subscriber_queue::LinkEvent { position, kind: 7, object: rider, seat, word_1c: seat, ..Default::default() }];
-        self.seat_changes.push(SeatChange { rider, from: Some(seat), to: None, ring: Vec::new(), posts });
+        // The leave's second argument is 1 from the immediate exit (`0x53AE81`): `{rider, ExitVehicleComplete, 0}` to the AI
+        // message ring (`0x53C4A8..0x53C4C7`; the post sits inside the block that tests `[[0x1175CDC] + 0x62]`, 0 in all
+        // captures). The HumanStateMachine reader takes it and the stance goes back from InVehicle.
+        let ring = vec![[rider, crate::riding::EVENT_EXIT_VEHICLE_COMPLETE, 0]];
+        self.seat_changes.push(SeatChange { rider, from: Some(seat), to: None, ring, posts });
         Ok(())
     }
 
