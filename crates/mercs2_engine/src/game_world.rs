@@ -1870,6 +1870,21 @@ pub const ACTIVATION_LISTENERS: &[ActivationListener] = &[
     ActivationListener { vtable: 0x00BC_D1F8, name: 0xB8D2_B506, bit: 12, complete: 0x0066_F2E0 },
 ];
 
+/// The ObjectScript listener (idx 89, vtable `0xBCCDE4`): `complete` `0x66C2D0`.
+pub const LISTENER_OBJECT_SCRIPT: u8 = 89;
+
+/// One call an ObjectScript listener makes into its script, queued by the activation and run at the window's drain
+/// ([`crate::script_host::drain_object_scripts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectScriptOp {
+    /// The complete `0x66C2D0`: `OnActivate(guid, RuntimeOwnerGuid or nil, (float)Param, env)`.
+    Activate { guid: u32, record: crate::worldutil::ObjectScriptRecord },
+    /// The deactivate `0x66C350`: `OnDeactivate` with the same arguments, then the script's release.
+    Deactivate { guid: u32, record: crate::worldutil::ObjectScriptRecord },
+    /// The kill handler's call `0x5246E9`: `OnDeath(guid, (float)Param, env)`.
+    Death { guid: u32, record: crate::worldutil::ObjectScriptRecord },
+}
+
 /// The listeners' default complete `0x848E30` (`ret 4`).
 pub const DEFAULT_COMPLETE: u32 = 0x0084_8E30;
 
@@ -1942,7 +1957,8 @@ impl Activator<'_> {
         self.sw.road_begin(key)?;
         self.sw.population_density_begin(key)?;
         let line = self.sw.line_region_begin(key)?;
-        if !(self.sw.assets_present(key) && line) {
+        let script = self.sw.object_script_begin(key)?;
+        if !(self.sw.assets_present(key) && line && script) {
             *latch = Some(key);
         }
         for c in self.link_children(key) {
@@ -1969,7 +1985,7 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             Some((scene, _)) => self.sw.load_assets(key, scene)?,
             None => self.sw.assets_present(key),
         };
-        if !own {
+        if !own || !self.sw.object_script_ready(key)? {
             return Ok(false);
         }
         for c in self.link_children(key) {
@@ -2062,6 +2078,7 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
                 }
             }
         }
+        self.sw.queue_object_script_activate(key);
         self.sw.recell(key)?;
         match &mut self.present {
             Some((scene, world)) => self.sw.sync_visual(key, scene, world),
@@ -2098,6 +2115,7 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             }
             self.sw.road_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             self.sw.population_density_deactivate(key);
+            self.sw.object_script_deactivate(key);
             // A PhysicsActor a give took out of the world goes with the deactivation, as the port's bodies of
             // the key do (`despawn_visual`); a later activation's actor starts in the world (INFERRED: the
             // `_PropPhysics` deactivate destroying the actor is not read).
@@ -2924,6 +2942,12 @@ pub struct StreamingWorld {
     human_ops: Vec<HavokOp>,
     /// The unported listener completes a human's complete has reached ([`Self::human_complete`]), each logged once.
     unported_listeners: std::collections::BTreeSet<u32>,
+    /// The script loader's reference side ([`Self::attach_script_refs`]).
+    script_refs: Option<mercs2_script::ScriptRefs>,
+    /// The entities whose ObjectScript begin took the script's reference, with the record it took it for.
+    script_held: std::collections::BTreeMap<u32, crate::worldutil::ObjectScriptRecord>,
+    /// The ObjectScript calls of this step, drained by [`Self::take_object_script_ops`].
+    script_ops: Vec<ObjectScriptOp>,
     /// The units whose fixed bodies are in the Havok world.
     havok_held: std::collections::HashSet<u64>,
     /// The keys whose PhysicsActor (`0x017BF888`) a give took out of the Havok world
@@ -3173,6 +3197,9 @@ impl StreamingWorld {
             havok_ops: Vec::new(),
             human_ops: Vec::new(),
             unported_listeners: std::collections::BTreeSet::new(),
+            script_refs: None,
+            script_held: std::collections::BTreeMap::new(),
+            script_ops: Vec::new(),
             havok_held: std::collections::HashSet::new(),
             actors_out: std::collections::HashSet::new(),
             group_counter,
@@ -4895,6 +4922,81 @@ impl StreamingWorld {
     /// `FUN_004F8DA0(unit, 0, 1, 1)` at `0x4E1A79`, whatever the viewers' mask was at the spawn.
     pub fn on_unit_spawned(&mut self, key: u32) -> Result<(), String> {
         self.activate_spawned(key, false, true)
+    }
+
+    /// Hand the streaming world the script loader's reference side, which an ObjectScript's begin and poll use.
+    pub fn attach_script_refs(&mut self, refs: mercs2_script::ScriptRefs) {
+        self.script_refs = Some(refs);
+    }
+
+    /// `key`'s `ObjectScript` record (the listener's `0x5857E0` lookup: its own, else its template's) when it names a
+    /// script: the activation, the poll and the callbacks all skip a record whose hash is 0 (`0x66C20C`, `0x66C296`).
+    pub fn object_script(&self, key: u32) -> Option<crate::worldutil::ObjectScriptRecord> {
+        self.catalog.get(key).and_then(|o| o.object_script).filter(|r| r.script != 0)
+    }
+
+    /// The scripts' loader is not attached: logged once, and the ObjectScript listener goes on as if the script were
+    /// ready and its calls did nothing.
+    fn object_script_unattached(&mut self, key: u32, script: u32) {
+        if self.unported_listeners.insert(0x0066_C1F0) {
+            println!("[unported] object 0x{key:08X}: ObjectScript 0x{script:08X} and no script host is attached to the streaming world; no ObjectScript runs");
+        }
+    }
+
+    /// The ObjectScript listener's begin `0x66C1F0`: the script resource is requested and referenced
+    /// (`0x873F20(key, 3)`). False when no archive holds it, which cancels the activation (`0x66C249`).
+    fn object_script_begin(&mut self, key: u32) -> Result<bool, String> {
+        let Some(rec) = self.object_script(key) else { return Ok(true) };
+        let Some(refs) = self.script_refs.clone() else {
+            self.object_script_unattached(key, rec.script);
+            return Ok(true);
+        };
+        let found = refs.request(rec.script).map_err(|e| format!("0x{key:08X}: ObjectScript 0x{:08X}: {e:?}", rec.script))?;
+        if found {
+            self.script_held.insert(key, rec);
+        }
+        Ok(found)
+    }
+
+    /// The ObjectScript listener's poll `0x66C280`: the script is ready (state 5), queueing it when it is not
+    /// started. An entity with no record is ready.
+    fn object_script_ready(&mut self, key: u32) -> Result<bool, String> {
+        let Some(rec) = self.object_script(key) else { return Ok(true) };
+        let Some(refs) = self.script_refs.clone() else { return Ok(true) };
+        refs.ready(rec.script).map_err(|e| format!("0x{key:08X}: ObjectScript 0x{:08X}: {e:?}", rec.script))
+    }
+
+    /// The ObjectScript complete `0x66C2D0`: `OnActivate` is queued, to run at the window's drain
+    /// ([`Self::take_object_script_ops`]). The exe calls it inside the complete.
+    pub fn queue_object_script_activate(&mut self, key: u32) {
+        if let Some(record) = self.object_script(key) {
+            if self.script_refs.is_some() {
+                self.script_ops.push(ObjectScriptOp::Activate { guid: key, record });
+            }
+        }
+    }
+
+    /// The kill handler's OnDeath call `0x5246E9`: for an object with an ObjectScript record, `OnDeath(guid, (float)Param,
+    /// env)` queued for the drain.
+    pub fn queue_object_script_death(&mut self, key: u32) {
+        if let Some(record) = self.object_script(key) {
+            if self.script_refs.is_some() {
+                self.script_ops.push(ObjectScriptOp::Death { guid: key, record });
+            }
+        }
+    }
+
+    /// The ObjectScript deactivate `0x66C350`: `OnDeactivate`, then the script's release, queued for the drain; only
+    /// for an entity whose begin took the reference.
+    fn object_script_deactivate(&mut self, key: u32) {
+        if let Some(record) = self.script_held.remove(&key) {
+            self.script_ops.push(ObjectScriptOp::Deactivate { guid: key, record });
+        }
+    }
+
+    /// The ObjectScript calls queued since the last call, in order.
+    pub fn take_object_script_ops(&mut self) -> Vec<ObjectScriptOp> {
+        std::mem::take(&mut self.script_ops)
     }
 
     /// Whether `key`'s component signature has `EquipmentLink`: its template's record (a runtime spawn's
@@ -8133,6 +8235,7 @@ mod entity_light_tests {
             parent: 0x8000_8646,
             own_hibernation: None,
             hibernation: None,
+            object_script: None,
             terrain_mesh: None,
             terrain: false,
             low_res_mesh: None,
