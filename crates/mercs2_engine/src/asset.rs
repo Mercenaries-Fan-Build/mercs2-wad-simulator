@@ -500,6 +500,15 @@ fn patch_name_for(base: &str) -> String {
     format!("{stem}-patch.wad")
 }
 
+/// The level archive at `base` with the archives retail mounts over it (slots 3 to 6, [`MOUNT_ORDER`]), for
+/// the streaming world's reads: a layer, terrain mesh, model or texture a level patch carries is the one the
+/// world gets. The slots are [`AssetSource::discover`]'s; `Loading.wad`, beneath the level, is not among them.
+pub fn open_level_stack(base: &str) -> Result<Wad, String> {
+    let mut paths = vec![base.to_string()];
+    paths.extend([patch_name_for(base).as_str(), "english.wad", "english-patch.wad"].into_iter().filter_map(|n| sibling_ci(base, n)));
+    wad::open_stack(&paths)
+}
+
 /// Resolve `name` as a sibling of `base`, **case-insensitively**, returning `None` if absent.
 ///
 /// Retail opens the language slot as lowercase `english.wad` and the boot slot as `loading.wad`, while
