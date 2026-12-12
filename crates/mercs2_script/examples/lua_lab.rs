@@ -457,7 +457,7 @@ fn main() {
         o.alive = false;
         o.hp = 0.0;
     }
-    sh.fire_object_death(dead).ok();
+    sh.fire_object_death(dead, 0, 0).ok();
     d.call(&host, "OnDeath", &[Arg::Guid(dead)]);
 
     // The player drives away; the block streams out.
