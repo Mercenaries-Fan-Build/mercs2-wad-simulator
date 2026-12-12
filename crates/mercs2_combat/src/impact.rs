@@ -51,9 +51,25 @@ pub struct Impact {
     pub normal: Vec3,
     /// Which decal/particle family to spawn.
     pub kind: ImpactKind,
+    /// The object and model node the round hit, whose frame the mark is kept in (`FUN_00499810` stores the mark's
+    /// corners in the struck node's own frame): `None` for what has no object (ground, a blast).
+    pub target: Option<ImpactTarget>,
+}
+
+/// The struck object's guid and the model node of the hit (`HitMessage` `+0x04`, `+0x20`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImpactTarget {
+    pub guid: u32,
+    pub node: u32,
 }
 
 impl Impact {
+    /// This impact, tied to the object and node it struck.
+    pub fn on(mut self, guid: u32, node: u32) -> Self {
+        self.target = Some(ImpactTarget { guid, node });
+        self
+    }
+
     /// A surface/body hit (bullet hole or blood, depending on `is_character`). `surface_normal` is the
     /// physics contact normal if available; `travel_dir` is the shot/projectile unit heading, used to
     /// derive a facing when the contact normal is degenerate.
@@ -63,6 +79,7 @@ impl Impact {
             position: point,
             normal,
             kind: if is_character { ImpactKind::Blood } else { ImpactKind::Bullet },
+            target: None,
         }
     }
 
@@ -73,6 +90,7 @@ impl Impact {
             position: center,
             normal: Vec3::Y,
             kind: ImpactKind::Explosion,
+            target: None,
         }
     }
 }
@@ -111,6 +129,14 @@ mod tests {
     fn valid_normal_is_kept_and_normalized() {
         let i = Impact::from_hit(Vec3::ZERO, Vec3::new(0.0, 4.0, 0.0), Vec3::Z, false);
         assert!((i.normal - Vec3::Y).length() < 1e-6);
+    }
+
+    #[test]
+    fn a_hit_keeps_the_object_and_node_it_struck() {
+        let i = Impact::from_hit(Vec3::ZERO, Vec3::Y, Vec3::Z, false).on(0x4000_000E, 0x1234);
+        assert_eq!(i.target, Some(ImpactTarget { guid: 0x4000_000E, node: 0x1234 }));
+        assert_eq!(Impact::from_hit(Vec3::ZERO, Vec3::Y, Vec3::Z, false).target, None);
+        assert_eq!(Impact::explosion(Vec3::ZERO).target, None);
     }
 
     #[test]
