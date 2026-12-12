@@ -7544,7 +7544,7 @@ mod tests {
         let mut ai = crate::ai::AiWorld::new();
         let mut rng = mercs2_core::random::Lcg::game();
         let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None });
-        let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: None, hsm_of: None };
+        let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: None, hsm_of: None, equipment: None };
         for (record, dead) in [(None, false), (Some(0), false), (Some(-3), false), (Some(1), true)] {
             ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, a, 0x4004_B451, record, dead, None, &mut aw).unwrap_or_else(|e| panic!("{e}"));
         }
@@ -7616,7 +7616,7 @@ mod tests {
         let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None });
         // every rider here has a RiderLink row of zeros (the SeatLink Rider arm's): idx42 creates it InVehicle
         let rider_row = |_: u32| Ok(crate::spawn::hsm_creation(Some([0; 3]), &|_| false, crate::spawn::CARRIED, false));
-        let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: None, hsm_of: Some(&rider_row) };
+        let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: None, hsm_of: Some(&rider_row), equipment: None };
         let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op(a, 0x4004_B451), op(b, 0x4004_B452)], &mut |_| Ok(Riding::Seated(None)), &seat, &mut aw)
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((n.activated, n.seated_with_ai, n.pending, n.removed), (2, 2, 1, 0));
@@ -7689,7 +7689,7 @@ mod tests {
         let mut pool = mercs2_anim::soldier::SoldierPool::new().unwrap_or_else(|e| panic!("{e}"));
         let mut soldier = |_: &mercs2_core::World, _: crate::spawn::SoldierAt, _: &mut mercs2_core::random::Lcg, _: &mut u16| pool.fetch();
         let no_row = |_: u32| Ok(crate::spawn::hsm_creation(None, &|_| false, crate::spawn::CARRIED, false));
-        let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: Some(&mut soldier), hsm_of: Some(&no_row) };
+        let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: Some(&mut soldier), hsm_of: Some(&no_row), equipment: None };
         let no_seat = |_: u32| Ok(None);
         let visual = |ecs: &mut mercs2_core::World, _guid: u32| ecs.spawn((mercs2_core::Transform::IDENTITY,));
         // the hero's listeners from _HumanPhysics' on, but EquipmentLink's (the record is made by hand below)
