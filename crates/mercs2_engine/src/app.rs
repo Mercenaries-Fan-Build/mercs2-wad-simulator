@@ -241,6 +241,7 @@ struct FrameWork {
     worst: f32,
     draws: u64,
     triangles: u64,
+    shadow_draws: u64,
     shadow_triangles: u64,
     shadow_tiny_dropped: u64,
 }
@@ -249,7 +250,7 @@ impl FrameWork {
     const FRAMES: u32 = 60;
 
     fn new() -> FrameWork {
-        FrameWork { frames: 0, work: 0.0, worst: 0.0, draws: 0, triangles: 0, shadow_triangles: 0, shadow_tiny_dropped: 0 }
+        FrameWork { frames: 0, work: 0.0, worst: 0.0, draws: 0, triangles: 0, shadow_draws: 0, shadow_triangles: 0, shadow_tiny_dropped: 0 }
     }
 
     fn frame(&mut self, work: f32, stats: crate::scene::FrameStats) {
@@ -258,17 +259,19 @@ impl FrameWork {
         self.worst = self.worst.max(work);
         self.draws += u64::from(stats.draws);
         self.triangles += stats.triangles;
+        self.shadow_draws += u64::from(stats.shadow_draws);
         self.shadow_triangles += stats.shadow_triangles;
         self.shadow_tiny_dropped += stats.shadow_tiny_dropped;
         if self.frames == Self::FRAMES {
             let n = self.frames as f32;
             println!(
-                "[offscreen] {} play frames: work {:.2} ms mean, {:.2} ms worst; {:.0} draws and {:.0} triangles a frame; shadow {:.0} triangles, {:.0} TINY triangles casting nothing",
+                "[offscreen] {} play frames: work {:.2} ms mean, {:.2} ms worst; {:.0} draws and {:.0} triangles a frame; shadow {:.0} draws and {:.0} triangles, {:.0} TINY triangles casting nothing",
                 self.frames,
                 self.work * 1000.0 / n,
                 self.worst * 1000.0,
                 self.draws as f32 / n,
                 self.triangles as f32 / n,
+                self.shadow_draws as f32 / n,
                 self.shadow_triangles as f32 / n,
                 self.shadow_tiny_dropped as f32 / n
             );
