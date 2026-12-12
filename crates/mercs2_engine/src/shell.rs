@@ -339,6 +339,7 @@ impl Shell {
                 self.answer(&command, &argument)?;
             }
         }
+        self.host.borrow().update_sound_emitters(dt);
         {
             let mut audio = self.audio.borrow_mut();
             audio.tick(dt);
