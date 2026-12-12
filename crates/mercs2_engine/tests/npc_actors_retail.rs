@@ -1900,7 +1900,7 @@ fn a_walk_leaves_the_stationary_mode_through_the_per_frame_pass() {
     let mut frame = |sw: &mut mercs2_engine::game_world::StreamingWorld, player: &mut mercs2_engine::player::PlayerController, walk: bool, routed: bool, start: Option<u32>| {
         let input = mercs2_engine::player::LocomotionInput { move_dir: if walk { Vec3::Z } else { Vec3::ZERO }, ..Default::default() };
         player.update(&mut scratch, input, &floor, 1.0 / 30.0);
-        let motion = mercs2_engine::spawn::PlayerMotion { velocity: player.velocity.to_array(), start_state: start.unwrap_or(player.start_state()) };
+        let motion = mercs2_engine::spawn::PlayerMotion { velocity: player.velocity.to_array(), start_state: start.unwrap_or(player.start_state()), heading: player.heading().to_array() };
         let reads_player = routed.then_some((hero, motion));
         let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, 1.0 / 30.0, &mut rng, &mut PassReads { sw, guids: &guids, player: reads_player })
             .unwrap_or_else(|e| panic!("{e}"));
