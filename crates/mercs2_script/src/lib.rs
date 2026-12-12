@@ -2303,19 +2303,15 @@ impl Loader {
                 let r = slots[index].as_ref().expect("checked above");
                 (r.callback.clone(), r.args.clone())
             };
-            let called = match callback {
-                Some(cb) => {
-                    let mut vals: Vec<mercs2_luac::rt::Value> = match args {
-                        Some(t) => t.sequence_values::<mercs2_luac::rt::Value>().collect::<LuaResult<_>>()?,
-                        None => Vec::new(),
-                    };
-                    vals.push(module.map_or(mercs2_luac::rt::Value::Nil, mercs2_luac::rt::Value::Table));
-                    crate::attribution::call_attributed::<()>(&cb, mercs2_luac::rt::Variadic::from_iter(vals), "DynamicImport.Callback")
-                }
-                None => Ok(()),
-            };
+            if let Some(cb) = callback {
+                let mut vals: Vec<mercs2_luac::rt::Value> = match args {
+                    Some(t) => t.sequence_values::<mercs2_luac::rt::Value>().collect::<LuaResult<_>>()?,
+                    None => Vec::new(),
+                };
+                vals.push(module.map_or(mercs2_luac::rt::Value::Nil, mercs2_luac::rt::Value::Table));
+                crate::attribution::call_handler(&cb, mercs2_luac::rt::Variadic::from_iter(vals), "DynamicImport.Callback");
+            }
             self.dynamic.borrow_mut()[index] = None;
-            called?;
         }
         Ok(())
     }
@@ -2753,10 +2749,12 @@ impl ScriptHost {
     /// go through `record_all`, whose `stringify_arg` maps `Value::Function` → `""`, so the closures
     /// were destroyed at registration and pushed into a Vec nothing drained.
     pub fn pump_callbacks(&self, host: &SharedHost, dt: f32) -> LuaResult<()> {
-        crate::bindings::hud::pump_hud_callbacks(&self.lua, host, dt)?;
-        crate::bindings::sound::pump_bank_callbacks(&self.lua, host)?;
-        crate::bindings::vo::pump_vo_callbacks(&self.lua, host)?;
-        crate::bindings::player::pump_player_callbacks(&self.lua, host)
+        // One pump's own failure does not keep the others from running; the first is returned.
+        let hud = crate::bindings::hud::pump_hud_callbacks(&self.lua, host, dt);
+        let sound = crate::bindings::sound::pump_bank_callbacks(&self.lua, host);
+        let vo = crate::bindings::vo::pump_vo_callbacks(&self.lua, host);
+        let player = crate::bindings::player::pump_player_callbacks(&self.lua, host);
+        hud.and(sound).and(vo).and(player)
     }
 
     /// Run the Flash event handler `callback` now, as a movie's FSCommand does inside the action that
@@ -3688,16 +3686,20 @@ mod tests {
         // A mission-style registration: `Event.Create(Event.ScriptEvent, {"mpPlayerLeft"},
         // bad_callback, {})` — the shape a real contract script uses. The callback throws.
         h.eval::<()>(
-            "handle = Event.Create(Event.ScriptEvent, {'boom'}, function() error('kaboom') end, {})",
+            "handle = Event.CreatePersistent(Event.ScriptEvent, {'boom'}, function() error('kaboom') end, {})",
         )
         .unwrap();
 
-        // Fire the event — this is what `Event.Post` on the engine side does. The wrapped
-        // call inside `fire_script_event` should propagate the error AND emit the crash line.
+        // Fire the event twice — this is what `Event.Post` on the engine side does. The exe's walk
+        // drops a handler's error (`0x5EB560` ignores `0x5A06B0`'s result): the post goes on, the
+        // crash line is written once, and the repeat is only counted.
         let result: mercs2_luac::rt::Result<()> = h.eval("Event.Post('boom', {})");
+        assert!(result.is_ok(), "a handler's error is dropped by the walk: {result:?}");
+        let _: () = h.eval("Event.Post('boom', {})").unwrap();
+        let counts = crate::attribution::handler_error_counts();
         assert!(
-            result.is_err(),
-            "the throw must still propagate: {result:?}"
+            counts.iter().any(|(site, msg, n)| *site == "Event.ScriptEvent" && msg.contains("kaboom") && *n == 2),
+            "{counts:?}"
         );
 
         let host_borrow = host.borrow();
@@ -3722,6 +3724,28 @@ mod tests {
             "raised error must round-trip: {}",
             crashes[0]
         );
+    }
+
+    /// The exe pcalls each handler (`0x5EB560` -> `0x5A06B0`): one that errors does not stop the next, and a one-shot
+    /// that errored is marked done like any other fire (its flag and refs are released after the call, error or not),
+    /// so it is gone; a persistent one stays.
+    #[test]
+    fn a_failing_handler_does_not_stop_the_others_and_a_one_shot_is_gone() {
+        let host = Rc::new(RefCell::new(RecordingHost::default()));
+        let h = ScriptHost::bare().unwrap();
+        h.register_engine(host.clone()).unwrap();
+        h.eval::<()>(
+            "ran = {}
+             Event.Create(Event.ScriptEvent, {'two'}, function() error('first fails') end, {})
+             Event.CreatePersistent(Event.ScriptEvent, {'two'}, function() ran[#ran+1] = 'second' end, {})
+             Event.Create(Event.ScriptEvent, {'two'}, function() ran[#ran+1] = 'third' end, {})",
+        )
+        .unwrap();
+        h.eval::<()>("Event.Post('two', {})").unwrap();
+        h.eval::<()>("Event.Post('two', {})").unwrap();
+        // Both posts: the persistent one ran twice, the third (one-shot) once, the failing one-shot only the first time.
+        assert_eq!(h.eval::<String>("return table.concat(ran, ',')").unwrap(), "second,third,second");
+        assert_eq!(h.live_event_handles(), 1);
     }
 
     #[test]
