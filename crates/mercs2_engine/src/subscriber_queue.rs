@@ -576,6 +576,9 @@ pub const LINK_SEAT_PUMP: usize = 2;
 pub const LINK_SOUND: usize = 7;
 /// [`LINK_SUBSCRIBERS`]' index of the player's current state (bit 9).
 pub const LINK_PLAYER_STATE: usize = 9;
+/// [`LINK_SUBSCRIBERS`]' index of the object `0xD8A430`'s reader (bit 8): each event goes to `0x514470`, which is
+/// `jmp [0x2459D2C]` and that slot holds the front-light handler `0x24864C0` (`mercs2_vehicle::lamps::front_lamp_rule`).
+pub const LINK_FRONT_LAMP: usize = 8;
 
 /// The link-event queue with the subscribers the port registers ([`LINK_SUBSCRIBERS`], in that order), their
 /// handles, and how many events each logging subscriber has taken since the game began.
@@ -583,13 +586,16 @@ pub struct LinkQueueGame {
     pub queue: LinkQueue,
     pub handles: [u32; 11],
     pub taken: [usize; 11],
+    /// The events [`LINK_FRONT_LAMP`]'s reader took, in order, for the front-light handler `0x24864C0` until its
+    /// consumer takes them ([`Self::take_front_lamp_events`]).
+    pub front_lamp: Vec<LinkEvent>,
 }
 
 impl Default for LinkQueueGame {
     fn default() -> Self {
         let mut queue = LinkQueue::default();
         let handles = LINK_SUBSCRIBERS.map(|_| queue.subscribe());
-        LinkQueueGame { queue, handles, taken: [0; 11] }
+        LinkQueueGame { queue, handles, taken: [0; 11], front_lamp: Vec::new() }
     }
 }
 
@@ -617,6 +623,11 @@ impl LinkQueueGame {
         &self.queue.slots[..self.queue.count.max(0) as usize]
     }
 
+    /// The events [`LINK_FRONT_LAMP`]'s reader took since the last call.
+    pub fn take_front_lamp_events(&mut self) -> Vec<LinkEvent> {
+        std::mem::take(&mut self.front_lamp)
+    }
+
     /// Subscriber `sub`'s reader (an index of [`LINK_SUBSCRIBERS`], one of the eight unported ones: not
     /// [`LINK_PHYSICS_PUMP`], [`LINK_SEAT_PUMP`] or [`LINK_SOUND`], an error), popping its events until a pop answers 0, as the
     /// readers loop. **LOG**: each event is reported on one stderr line naming the subscriber, its retail bit, its
@@ -635,11 +646,15 @@ impl LinkQueueGame {
             if events.is_empty() {
                 break;
             }
-            for e in &events {
-                eprintln!(
-                    "[link-queue] LOG: subscriber bit {} ({}, reader 0x{:06X}, {} stream, not ported) takes kind 0x{:X} object 0x{:08X} target 0x{:08X} seat 0x{:08X}",
-                    s.bit, s.name, s.reader, s.stream, e.kind, e.object, e.target, e.seat
-                );
+            if sub == LINK_FRONT_LAMP {
+                self.front_lamp.extend(events.iter().cloned());
+            } else {
+                for e in &events {
+                    eprintln!(
+                        "[link-queue] LOG: subscriber bit {} ({}, reader 0x{:06X}, {} stream, not ported) takes kind 0x{:X} object 0x{:08X} target 0x{:08X} seat 0x{:08X}",
+                        s.bit, s.name, s.reader, s.stream, e.kind, e.object, e.target, e.seat
+                    );
+                }
             }
             taken += events.len();
         }
@@ -1401,6 +1416,21 @@ mod tests {
         assert_eq!(link, [1, 3, 4, 5, 6, 8, 10]);
         assert!(FRAME_READERS.windows(2).all(|w| w[0].call <= w[1].call));
         assert!(FRAME_READERS.iter().all(|p| (0x4C_990C..0x4C_9C5B).contains(&p.call)), "between the seat pump and the second pump");
+    }
+
+    /// The front-light handler's reader (bit 8, `0x514470` -> `0x24864C0`) is fed from the frame: the frame's readers
+    /// hand its events, in order, to the consumer and log nothing for them.
+    #[test]
+    fn the_frame_hands_the_front_lamp_reader_its_events() {
+        let mut g = LinkQueueGame::default();
+        let a = LinkEvent { kind: 3, object: 1, seat: 0x4000_52AB, ..LinkEvent::default() };
+        let b = LinkEvent { kind: 6, object: 1, seat: 0x4000_52AB, ..LinkEvent::default() };
+        assert!(g.post(&a) && g.post(&b));
+        assert!(g.take_front_lamp_events().is_empty(), "before the frame's readers run");
+        drain_frame_readers(&mut DamageQueueGame::default(), &mut g).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(g.take_front_lamp_events(), vec![a, b]);
+        assert!(g.take_front_lamp_events().is_empty());
+        assert_eq!(g.taken[LINK_FRONT_LAMP], 2);
     }
 
     /// The port's eleven link subscribers take bits 0..10, each its retail bit, so the mask is the `0x07FF` all five
