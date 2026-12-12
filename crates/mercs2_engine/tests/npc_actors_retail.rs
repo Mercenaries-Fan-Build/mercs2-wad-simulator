@@ -2031,6 +2031,8 @@ fn the_gun_fires_through_the_per_frame_pass() {
             controllers(&mut rng);
         }
         let reported = RefCell::new(std::collections::BTreeSet::new());
+        // No key is drawn here: the muzzle gate stays closed, as the stand-in byte had it.
+        let drawn = std::collections::BTreeSet::new();
         let (mut events, mut camera) = (Vec::new(), Vec::new());
         let host_of = |events: &mut Vec<[u32; 4]>, camera: &mut Vec<[u32; 9]>, reported: &RefCell<std::collections::BTreeSet<u32>>, f: &mut dyn FnMut(&mut mercs2_engine::round_host::EngineFireHost<'_>)| {
             let (actors, infinite, linked) = mercs2_engine::round_host::fire_snapshots(&ecs.borrow(), &guids.borrow());
@@ -2045,6 +2047,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
                 events,
                 camera,
                 reported,
+                drawn: &drawn,
             };
             f(&mut h);
         };
