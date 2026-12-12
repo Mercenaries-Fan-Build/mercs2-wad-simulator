@@ -124,18 +124,17 @@ pub fn install(lua: &Lua, _host: &SharedHost) -> LuaResult<Installed> {
         })?,
     )?;
     let r = rng.clone();
-    b.real(
-        "randf",
-        // randf(a,b) -> [a,b); randf(n) -> [0,n); randf() -> [0,1).
-        lua.create_function(move |_, args: Variadic<f64>| {
-            let (lo, hi) = match args.len() {
-                0 => (0.0, 1.0),
-                1 => (0.0, args[0]),
-                _ => (args[0], args[1]),
-            };
-            Ok(lo + lcg_f64(&r) * (hi - lo))
-        })?,
-    )?;
+    // randf(a,b) -> [a,b); randf(n) -> [0,n); randf() -> [0,1). The exe's `math` table holds it beside `randi` (the
+    // shipped scripts call `math.randf` at 26 sites of the corpus, `dangerousbuilding` among them), so it is also set there below.
+    let randf = lua.create_function(move |_, args: Variadic<f64>| {
+        let (lo, hi) = match args.len() {
+            0 => (0.0, 1.0),
+            1 => (0.0, args[0]),
+            _ => (args[0], args[1]),
+        };
+        Ok(lo + lcg_f64(&r) * (hi - lo))
+    })?;
+    b.real("randf", randf.clone())?;
 
     // --- vector math ---
     b.real(
@@ -182,6 +181,7 @@ pub fn install(lua: &Lua, _host: &SharedHost) -> LuaResult<Installed> {
     // `()` → `[0,1)`, `(u)` → integer in `[1,u]`, `(l,u)` → integer in `[l,u]`, with luaL_checkint's
     // truncation and its "interval is empty" errors.
     let math: mercs2_luac::rt::Table = lua.globals().get("math")?;
+    math.set("randf", randf)?;
     let r = rng.clone();
     math.set(
         "random",
