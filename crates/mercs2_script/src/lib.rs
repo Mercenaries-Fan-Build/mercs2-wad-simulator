@@ -2382,6 +2382,41 @@ pub struct ScriptHost {
     loader: Rc<Loader>,
 }
 
+/// The part of the loader an ObjectScript's activation begin and poll use, which run outside any Lua call
+/// (`0x66C1F0`, `0x66C280`): a cloneable handle, so the streaming world can hold it.
+#[derive(Clone)]
+pub struct ScriptRefs {
+    loader: Rc<Loader>,
+}
+
+impl ScriptRefs {
+    /// The begin's request (`0x66C1F0`: `0x873F20(key, 3)`, find or create, AddRef). False when no archive holds
+    /// the script: the activation is cancelled (`0x66C249`).
+    pub fn request(&self, hash: u32) -> LuaResult<bool> {
+        if !self.loader.exists(hash)? {
+            return Ok(false);
+        }
+        self.loader.add_ref(hash, true)?;
+        Ok(true)
+    }
+
+    /// The poll (`0x66C280`): true at state 5; a state of 1 or less (the nibble is signed, a failed script's `F`
+    /// is -1) queues the script (`0x59CD30`) and answers false; a resource the loader does not hold answers false.
+    pub fn ready(&self, hash: u32) -> LuaResult<bool> {
+        if !self.loader.exists(hash)? {
+            return Ok(false);
+        }
+        let s = self.loader.queue.state(hash);
+        if s == 5 {
+            return Ok(true);
+        }
+        if s <= 1 || s == mercs2_formats::script_loader::FAILED {
+            self.loader.queue(hash)?;
+        }
+        Ok(false)
+    }
+}
+
 impl ScriptHost {
     /// Build a host whose `import`/`inherit` resolve module names against `roots` (recursively indexed
     /// `.lua` files — e.g. `crates/mercs2_script/corpus/mercs2-luacd/src`). Installs the prelude and the module system.
@@ -2611,6 +2646,39 @@ impl ScriptHost {
     /// (`FUN_005A1D90`).
     pub fn dynamic_imports_pending(&self) -> usize {
         self.loader.dynamic_pending()
+    }
+
+    /// The loader's reference side an ObjectScript's activation drives ([`ScriptRefs`]).
+    pub fn script_refs_handle(&self) -> ScriptRefs {
+        ScriptRefs { loader: self.loader.clone() }
+    }
+
+    /// The call of a module function an ObjectScript makes (`0x5A0CC0`, reached from `0x5A0F10`): the script
+    /// `hash`'s module must be at state 3 or past and hold a reference (`0x5A0C30`), else nothing is called. The
+    /// function is read from the module's env through its index chain (the bases, then `_G`); undefined is skipped.
+    /// It is called as `name(args..., env)` with the env a hidden last argument, and its error is returned for the
+    /// caller to drop (`0x675E08..0x675E2C`). `Ok(true)` when the function ran.
+    pub fn call_object_script(&self, hash: u32, name: &str, args: Vec<Value>) -> LuaResult<bool> {
+        if self.loader.queue.state(hash) < 3 || self.loader.queue.state(hash) == mercs2_formats::script_loader::FAILED || self.loader.refs(hash) == 0 {
+            return Ok(false);
+        }
+        let Some(env) = self.loader.env(hash) else { return Ok(false) };
+        let Ok(f) = env.get::<mercs2_luac::rt::Function>(name) else { return Ok(false) };
+        let mut all = args;
+        all.push(Value::Table(env));
+        f.call::<()>(mercs2_luac::rt::Variadic::from_iter(all))?;
+        Ok(true)
+    }
+
+    /// The INFO name of the script `hash` while the loader holds it.
+    pub fn script_name(&self, hash: u32) -> Option<String> {
+        self.loader.resources.borrow().get(&hash).map(|r| r.name.clone())
+    }
+
+    /// `0x665F10` through the stream manager's release (`0x873F80`): one class-3 reference of the script `hash`
+    /// less, its `Deinit` and the module's fall to state 3 at none left ([`Loader::release`]).
+    pub fn release_object_script(&self, hash: u32) -> LuaResult<()> {
+        self.loader.release(&self.lua, hash)
     }
     /// Execute a source chunk in the global environment (for boot glue / tests).
     pub fn exec(&self, src: &str, name: &str) -> LuaResult<()> {
@@ -3357,6 +3425,58 @@ mod tests {
         let h = ScriptHost::with_module_source(bytecode_source(&[("Late", "nLoaded = 1"), ASKER])).unwrap();
         h.load_module("Asker").unwrap();
         h
+    }
+
+    /// An ObjectScript's life (`0x66C1F0`, `0x66C280`, `0x66C2D0`, `0x66C350`): two users each take a reference at
+    /// begin, the poll waits for state 5 (so `Init` ran, once), `OnActivate(guid, owner|nil, (float)Param, env)` is
+    /// called with the env as the hidden fourth argument, an undefined callback and a script no archive holds do
+    /// nothing, and `Deinit` runs at the last release only.
+    #[test]
+    fn an_object_script_is_requested_polled_called_and_released() {
+        use mercs2_luac::rt::Value;
+        let scripts = [
+            (
+                "Obj",
+                "function Init() nInit = (nInit or 0) + 1 end\nfunction Deinit() nDeinit = (nDeinit or 0) + 1 end\n\
+                 function OnActivate(g, o, f, env) tAct = tAct or {} tAct[#tAct + 1] = {type(g), o == nil, f, env == _THIS} end\n\
+                 function OnDeactivate(g, o, f, env) nDeact = (nDeact or 0) + 1 end",
+            ),
+            ("Holder", ""),
+        ];
+        let h = ScriptHost::with_module_source(bytecode_source(&scripts)).unwrap();
+        let rows: Vec<(u32, ScriptBlock, Vec<u32>)> =
+            scripts.iter().map(|(n, src)| (pandemic_hash_m2(n), (0, 1), ScriptResource::from_source(n, src).unwrap().deps)).collect();
+        let deps = rows.clone();
+        h.set_script_blocks(ScriptBlocks::new(
+            rows.iter().map(|(h, b, _)| (*h, *b)),
+            Box::new(move |block| Ok(deps.iter().filter(|(_, b, _)| *b == block).map(|(h, _, d)| (*h, d.clone())).collect())),
+        ))
+        .unwrap();
+        h.add_script_ref("Holder").unwrap();
+        let refs = h.script_refs_handle();
+        let obj = pandemic_hash_m2("Obj");
+        assert!(!refs.request(pandemic_hash_m2("Nowhere")).unwrap(), "a script no archive holds cancels the activation");
+        assert!(refs.request(obj).unwrap() && refs.request(obj).unwrap());
+        assert_eq!(h.script_refs("Obj"), 2);
+        assert!(!refs.ready(obj).unwrap(), "the first poll queues it");
+        let guid = crate::Guid(0x4000_0001);
+        let args = |h: &ScriptHost| {
+            use mercs2_luac::rt::IntoLua;
+            vec![guid.into_lua(h.lua()).unwrap(), Value::Nil, Value::Number(7.0)]
+        };
+        assert!(!h.call_object_script(obj, "OnActivate", args(&h)).unwrap(), "a script not past state 3 is not called");
+        h.pump_scripts().unwrap();
+        assert!(refs.ready(obj).unwrap(), "state 5 after the pump");
+        assert_eq!(h.eval::<i64>("return _MODULES.obj.nInit").unwrap(), 1, "Init ran once for two users");
+        assert!(h.call_object_script(obj, "OnActivate", args(&h)).unwrap());
+        assert!(!h.call_object_script(obj, "OnNothing", args(&h)).unwrap(), "an undefined callback is skipped");
+        let seen: (String, bool, f64, bool) = h.eval("local t = _MODULES.obj.tAct[1] return t[1], t[2], t[3], t[4]").unwrap();
+        assert_eq!(seen, ("userdata".to_string(), true, 7.0, true));
+        assert!(h.call_object_script(obj, "OnDeactivate", args(&h)).unwrap());
+        h.release_object_script(obj).unwrap();
+        assert_eq!(h.eval::<Option<i64>>("return _MODULES.obj.nDeinit").unwrap(), None, "a user is left");
+        h.release_object_script(obj).unwrap();
+        assert_eq!(h.eval::<i64>("return _MODULES.obj.nDeinit").unwrap(), 1, "Deinit at the last release");
     }
 
     /// `dynamic_remove` releases the reference its `dynamic_import` added (x360 `0x82306198`). At no
