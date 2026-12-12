@@ -1075,6 +1075,62 @@ fn a_spawned_carbine_links_its_template_child_as_the_exe_does() {
     assert_eq!((guids.borrow().state(key), guids.borrow().state(child)), (Some(0), Some(0)), "the deactivate walked the child");
 }
 
+/// A man given two long guns away from the origin hangs each one on its own hardpoint, and the stowed one's
+/// RuntimePhysicalLink record takes the hardpoint's LOCAL frame: `FUN_00527030`'s `0x688720` -> `0x004C0E30` (`push 0`
+/// at `0x4C0E87`) passes no record, so the matrix is the weapon's hardpoint offset, not the weapon's world frame. The
+/// offset is centimetres to a metre; with the world frame multiplied in (`instance_hardpoint`) the record sits at the
+/// weapon's world position, about 2.7 km from the origin at this placement. The weapons are spawned with their model
+/// instances (`spawn_unit`, the `model_name_complete` test's records).
+#[test]
+fn a_stowed_long_gun_hangs_at_its_local_hardpoint_frame() {
+    use mercs2_engine::combat::components::RuntimeInventory;
+    use mercs2_engine::script::EngineHost;
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    const SOLDIER: u32 = 0x8000_56E4;
+    const RIFLE: u32 = 0x8000_436F;
+    const CARBINE: u32 = 0x8000_7212;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let guids = host.borrow().guids();
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    host.borrow_mut().attach_world(ecs.clone());
+    let sw = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    host.borrow_mut().attach_stream(sw.clone());
+    let links = host.borrow().physical_links();
+    let pos = [2305.8, -33.7, 1516.1];
+    let quat = [0.0, 0.0, 0.0, 1.0];
+    sw.borrow_mut().step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let man = sw.borrow_mut().spawn_unit(SOLDIER, pos, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let rifle = sw.borrow_mut().spawn_unit(RIFLE, pos, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let carbine = sw.borrow_mut().spawn_unit(CARBINE, pos, quat, 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    for weapon in [rifle, carbine] {
+        assert!(guids.borrow().runtime_scene(weapon).is_some_and(|r| r.model_instance != 0), "{weapon:08X}: a model instance");
+    }
+    let ch = ecs.borrow_mut().spawn((RuntimeInventory::default(),));
+    host.borrow().bind_entity(u64::from(man), ch);
+    assert!(host.borrow_mut().inventory_set_weapons(u64::from(man), vec![u64::from(rifle), u64::from(carbine)]), "the loadout applied");
+    let under = links.borrow().attached_under(man);
+    let mut framed = 0;
+    for weapon in [rifle, carbine] {
+        assert!(under.contains(&weapon), "{weapon:08X} hangs under the man: {under:08X?}");
+        let r = *links.borrow().record(man, weapon).expect("the weapon's row under the man");
+        let far = r.position.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert!(far < 5.0, "{weapon:08X}: the record's position {:?} is the hardpoint's local offset, {far} m from the carrier", r.position);
+        if r.position != [0.0; 3] {
+            framed += 1;
+        }
+    }
+    assert_eq!(framed, 1, "the stowed gun takes its hardpoint's frame; the hand gun's is the identity");
+}
+
 /// The template PhysicalLink rows the port holds (`TemplateRecords::physical_links`, from
 /// [`mercs2_formats::physical_link::template_physical_links`]) are the
 /// container `0xDF6D88`'s rows in the NG and MM captures, in dense order (`ws-weapons29/pl_dups2.txt`,
