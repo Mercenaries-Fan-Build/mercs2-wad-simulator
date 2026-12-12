@@ -6620,6 +6620,21 @@ impl HavokGame {
         Ok(())
     }
 
+    /// What `FUN_00514250` reads of the car owner `guid` (kind 2): `vf+0x13C` (`0x437230`: the actor present and
+    /// `vf+0x34() < 0`), `vf+0x140` (`0x4371C0`: the actor's `+0x30`) and `[+0x158]+0x34` (the actor's handbrake);
+    /// `vf+0x34` (`0x430950`) is link 0's body's linear velocity (`+0x1A0`) dotted with its rotation's local +Z axis
+    /// (`0x4309D0`). `None` when `guid` is no car in the world; a car without an actor reads 0 and no handbrake.
+    pub fn car_lamp_inputs(&self, world: &HavokWorld, guid: u32) -> Option<mercs2_vehicle::lamps::WheeledInputs> {
+        let car = self.cars.get(&guid)?;
+        let Some(actor) = car.actor.as_ref() else {
+            return Some(mercs2_vehicle::lamps::WheeledInputs { moving_backward: false, brake_input: 0.0, handbrake: None });
+        };
+        let m = world.motion(car.bodies[0]);
+        let (_, rot) = m.transform();
+        let forward_speed = m.linear_velocity().dot(rot * mercs2_core::glam::Vec3::Z);
+        Some(mercs2_vehicle::lamps::WheeledInputs { moving_backward: forward_speed < 0.0, brake_input: actor.brake, handbrake: Some(actor.handbrake) })
+    }
+
     /// The owner's link event slot `0x433430` (vtable `+0xE8` of every owner class: all 15 owner vtables hold
     /// it) on owner `guid` for an event of kind `kind`, object `object` and seat `seat` ([`car_link_event`] over
     /// the frame's seats, [`CarFrameInputs::seats`]): the owner's `+0x40` ([`Links::owner_flag_40`]) set to its
