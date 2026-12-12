@@ -7399,6 +7399,7 @@ impl StreamingWorld {
                     let rest = scene.model_rest_palette(self.scope, node.model);
                     let e = world.spawn((t, ModelRef { model: node.model }, AnimState::default(), SkinPalette { mats: rest }));
                     let e = self.onto_bound(world, key, e)?;
+                    self.gate_visual(scene, key, e, node.model)?;
                     self.bind_visual(key, node.model, e);
                 }
                 None => {}
