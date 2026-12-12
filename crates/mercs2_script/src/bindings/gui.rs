@@ -62,6 +62,11 @@ pub const REQUIRED: &[Required] = &[
     Required { name: "OutputToPIX", corpus_calls: 0 },
 ];
 
+/// `0x005B2E70`: `GetReticlePosition` drops its argument and answers 0 (`0x5B2EC8`) and `[0x00BBC7EC]` = 0.25 (`0x5B2EE8`):
+/// the crosshair's centre in half screens from the middle, right and up. The aim ray is tilted by the same 0.25, the
+/// player's `+0x118` (`FUN_0069FE20`, `mercs2_player::ReticleState::offset_y`), so a shot lands under the crosshair.
+pub const RETICLE_POSITION: (f64, f64) = (0.0, 0.25);
+
 /// GUI/HUD frontend cfuncs. Marker placement, objective/texture/font loading, faction/vehicle/pickup
 /// marker toggles, sign-in checks, loading hints and PIX output are presentation/side-effect calls the
 /// fixed-function HUD does not yet render — faithful no-ops whose returns the game never reads.
@@ -69,8 +74,8 @@ pub const REQUIRED: &[Required] = &[
 /// Six getters ARE read by the game and are backed with faithful neutral defaults:
 /// - `IsXboxController` / `ControllerInUse` / `IsPdaOnSelect` gate KB/M-vs-controller branches → `false`
 ///   (PC keyboard/mouse is the faithful default).
-/// - `GetReticlePosition` (→ two coords) and `FindGuiLocation` (→ four coords) feed widget arithmetic
-///   → neutral zeros (nil would fault the `local x,y = ...` math).
+/// - `GetReticlePosition` answers the exe's two constants ([`RETICLE_POSITION`]).
+/// - `FindGuiLocation` (→ four coords) feeds widget arithmetic → neutral zeros (nil would fault the math).
 /// - `GetLanguageName` supplies the localized-VO asset suffix → `"english"` (the base locale).
 ///
 /// `GetLanguageNum` is not called by the corpus and stays a no-op.
@@ -177,7 +182,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // Screen-space queries feeding widget arithmetic — neutral coordinates.
     b.real(
         "GetReticlePosition",
-        lua.create_function(|_, _: mercs2_luac::rt::MultiValue| Ok((0.0f64, 0.0f64)))?,
+        lua.create_function(|_, _: mercs2_luac::rt::MultiValue| Ok(RETICLE_POSITION))?,
     )?;
     b.real(
         "FindGuiLocation",
