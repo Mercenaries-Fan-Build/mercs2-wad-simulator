@@ -311,6 +311,8 @@ pub struct HumanAnimationControllerNEW {
     old_civ: Vec<(u32, Box<mercs2_anim::civ::CivLandMovement>)>,
     /// `+0x9C`: the pose snapshot ([`PoseSnapshot`]).
     pub snapshot: Option<PoseSnapshot>,
+    /// The pose in the snapshot's buffer (`+0x28`), which its Evaluate `0x736830` copies out.
+    snapshot_pose: SnapshotPose,
     /// `+0xB0`: the stance a stance-change record asked for (`0x689FF0`), dispatched at the next Update.
     pub pending_stance: u32,
     /// `+0xB4`: the RuntimeInventory primary item the last item rebuild saw (`0x6899E5`); 0 from the constructor.
@@ -337,6 +339,18 @@ impl PoseSnapshot {
     pub fn refs(&self) -> u16 {
         self.word_08 >> 3
     }
+}
+
+/// What the pose snapshot's buffer holds. The exe captures the model instance's records inside the stance dispatch; nothing
+/// writes them between it and the pose job of the same frame, so the port takes them at the head of the pose step
+/// ([`controller_pose`]).
+#[derive(Clone, Debug, Default)]
+enum SnapshotPose {
+    #[default]
+    Empty,
+    /// The dispatch asked for a capture (`0x735DC0` at `0x68B811`).
+    Due,
+    Held(Vec<mercs2_anim::graph::BonePose>),
 }
 
 /// The top-track source number of the pose snapshot ([`PoseSnapshot`]).
@@ -393,6 +407,8 @@ pub struct ControllerUpdate {
     pub dispatched: Vec<u32>,
     /// The soldier nodes the release walk `0x6320B0` handed to the pool's release `0x68C070`, in walk order.
     pub released: Vec<mercs2_anim::soldier::PooledNode>,
+    /// The pose snapshot's captures (`0x735DC0`) its dispatches asked for.
+    pub captures: usize,
     /// Code the Update reached that is not run here, by address ([`UNPORTED_IN_UPDATE`] names each).
     pub unported: Vec<u32>,
     /// The current stance node is a civilian node: its Update and pose run in [`update_human_controllers`], which reads
@@ -401,7 +417,7 @@ pub struct ControllerUpdate {
 }
 
 /// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
-pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 23] = [
+pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 20] = [
     (0x0068_A057, "the transition record's old action 0x502CD7E4: the event post 0x4F2280 of 0x689FF0 (its consumer is not read)", "unassigned"),
     (0x0068_A1DE, "the transition record's new action's event post 0x4F2280 (0x689FF0's action switch; its consumer is not read)", "unassigned"),
     (0x0068_A11C, "the transition record's actions 0x03CAA640 / 0x3EB62604 / 0x9DFC6A70: the physics actor's vtable +0x8C call with the controller's +0xBC (+0xBC not modelled)", "physics / anim"),
@@ -412,9 +428,6 @@ pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 23] = [
     ),
     (0x0068_A8C0, "the ActionTable update (the action node +0xA0, its top track +0x8C, the action row +0xA4)", "anim"),
     (0x0073_9630, "CivLandMovement Update of a civilian node a stance change let go: not run (only the current civilian node's Update runs, with its CivFrame reads)", "anim"),
-    (0x0073_8980, "STAND-IN: the Result root's Evaluate 0x738980 (-> 0x736880, not ported): a civilian's or a soldier-node human's pose is its node's own Evaluate; a human in a pose-snapshot fade keeps its palette", "anim"),
-    (0x0073_5DC0, "the pose snapshot's capture of the controller's pose (Evaluate is not wired)", "anim"),
-    (0x0073_7423, "the blend's additive second pass 0x737423..0x73817F (a weighted mode 1 or 2 track: the soldier graph's Subtract tracks): not ported; the palette keeps its previous value", "anim"),
     (0x0074_6206, "Hand Fixup flag byte 0x40 block 0x746206..0x74651F (0x879560 and the 0x40 tail): not ported; the palette keeps its previous value", "anim"),
     (0x0074_652D, "Hand Fixup flag byte 0x01 block 0x74652D..0x7469A3 (two-joint solve 0x886240): not ported; the palette keeps its previous value", "anim"),
     (0x0074_69B1, "Hand Fixup flag byte 0x02 block 0x7469B1..0x746D91: not ported; the palette keeps its previous value", "anim"),
@@ -461,6 +474,7 @@ impl HumanAnimationControllerNEW {
             released: Vec::new(),
             old_civ: Vec::new(),
             snapshot: None,
+            snapshot_pose: SnapshotPose::Empty,
             pending_stance: 0,
             primary_item: None,
             built: false,
@@ -476,14 +490,13 @@ impl HumanAnimationControllerNEW {
     /// (`0x689E6E`), whose record `0x6682F0` creates later in the same activation (`0x6686DF`), so none exists yet. STAND-IN,
     /// unported: the event `0x416C2F99` that `0x689964` posts (`0x4F2280`, `{guid, 0x416C2F99, 1.0, -1.0, 1}`; its consumer is
     /// not read).
-    pub fn activate(&mut self, stance: u32, reads: &mut DispatchReads<'_>, rt_flags: &mut u16) -> Result<Vec<u32>, String> {
+    pub fn activate(&mut self, stance: u32, reads: &mut DispatchReads<'_>, rt_flags: &mut u16) -> Result<(), String> {
         self.top = mercs2_anim::graph::Blend::new(10, 0);
         self.track = None;
         self.node = None;
         self.built = true;
-        let mut unported = Vec::new();
-        self.dispatch(stance, reads, rt_flags, &mut unported)?;
-        Ok(unported)
+        // A controller being built holds no `+0x88` track, so this dispatch captures no snapshot.
+        self.dispatch(stance, reads, rt_flags, &mut 0)
     }
 
     /// The stance dispatch `0x689B90(ctrl, stance)` on the RTHuman `+0x3C` word `rt_flags`:
@@ -501,7 +514,7 @@ impl HumanAnimationControllerNEW {
     /// - with a new node (`0x689E3D..0x689F0B`): a track of weight 1.0 on the top Blend (`0x738500`) fed by it (`0x7369E0`: a
     ///   soldier node holds one more reference), reset (flag 8 clear, rate 0, progress 1, eased 0) and faded in over the fade
     ///   time; `+0x94` = `+0x98` = the node.
-    pub fn dispatch(&mut self, stance: u32, reads: &mut DispatchReads<'_>, rt_flags: &mut u16, unported: &mut Vec<u32>) -> Result<(), String> {
+    pub fn dispatch(&mut self, stance: u32, reads: &mut DispatchReads<'_>, rt_flags: &mut u16, captures: &mut usize) -> Result<(), String> {
         use mercs2_anim::graph::{TRACK_FADING_IN, TRACK_RELEASE};
         use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
         *rt_flags &= 0x7EFF;
@@ -533,7 +546,7 @@ impl HumanAnimationControllerNEW {
             t.rate = 0.0;
             t.progress = 1.0;
             t.eased = 0.0;
-            self.snapshot_track(fade, unported)?;
+            *captures += self.snapshot_track(fade)?;
             let source = self.node_source;
             match self.node.take() {
                 Some(StanceNode::Soldier(mut p)) => {
@@ -573,18 +586,18 @@ impl HumanAnimationControllerNEW {
     }
 
     /// `0x68B720(ctrl, top, skeleton, fade, 0, 0)`: the pose snapshot `+0x9C`, built when there is none (word `+0x08` =
-    /// `0x000B`, no outputs); with fewer than 4 outputs, its capture of the controller's pose (`0x735DC0`, not run: listed in
-    /// `unported`) and a top track of weight 1.0 fed by it (`0x738500`, `0x7369E0`) that fades out over `fade` (flag 8 off,
+    /// `0x000B`, no outputs); with fewer than 4 outputs, its capture of the human's pose (`0x735DC0`, taken by the pose step
+    /// that follows: [`SnapshotPose::Due`]) and a top track of weight 1.0 fed by it (`0x738500`, `0x7369E0`) that fades out over `fade` (flag 8 off,
     /// release on; under [`mercs2_anim::graph::WEIGHT_EPSILON`] at once: progress 1, rate 0, eased 0; else progress
     /// `1 - (1 - p)` of the new track's 1 and rate `1 / fade`, `0x68B831..0x68B89E`). The `0x6895B0` test and the mask of
-    /// `0x68B8A1..` need the call's fourth and fifth arguments, which the dispatch passes as 0.
-    fn snapshot_track(&mut self, fade: f32, unported: &mut Vec<u32>) -> Result<(), String> {
+    /// `0x68B8A1..` need the call's fourth and fifth arguments, which the dispatch passes as 0. Answers the captures asked for.
+    fn snapshot_track(&mut self, fade: f32) -> Result<usize, String> {
         use mercs2_anim::graph::{TRACK_FADING_IN, TRACK_RELEASE, WEIGHT_EPSILON};
         let snap = self.snapshot.get_or_insert(PoseSnapshot { word_08: 0x000B, outputs: 0 });
         if snap.outputs >= 4 {
-            return Ok(());
+            return Ok(0);
         }
-        unported.push(0x0073_5DC0);
+        self.snapshot_pose = SnapshotPose::Due;
         snap.word_08 = (snap.word_08 & 0xFFF8).wrapping_add(8) | (snap.word_08 & 7);
         snap.outputs += 1;
         let slot = self.top.add_track(1.0)?;
@@ -606,7 +619,7 @@ impl HumanAnimationControllerNEW {
             t.rate = 1.0 / fade;
         }
         t.flags = (flags & !TRACK_FADING_IN) | TRACK_RELEASE;
-        Ok(())
+        Ok(1)
     }
 
     /// The stance-change record's part of the controller's vtable slot 13 `0x689FF0(record)` (`0x689FFB..0x68A018`): with the
@@ -684,7 +697,7 @@ impl HumanAnimationControllerNEW {
         let mut out = ControllerUpdate::default();
         let mut fired = false;
         if frame.primary != self.primary_item && !frame.thrown && frame.health.is_none_or(|cur| cur > REBUILD_HEALTH) {
-            self.dispatch(frame.stance, reads, &mut rt.flags_3c, &mut out.unported)?;
+            self.dispatch(frame.stance, reads, &mut rt.flags_3c, &mut out.captures)?;
             out.dispatched.push(frame.stance);
             fired = true;
             self.primary_item = frame.primary;
@@ -692,7 +705,7 @@ impl HumanAnimationControllerNEW {
         if self.pending_stance != 0 {
             if !fired {
                 let stance = self.pending_stance;
-                self.dispatch(stance, reads, &mut rt.flags_3c, &mut out.unported)?;
+                self.dispatch(stance, reads, &mut rt.flags_3c, &mut out.captures)?;
                 out.dispatched.push(stance);
             }
             self.pending_stance = 0;
@@ -1098,11 +1111,7 @@ pub fn human_animation_complete(
             None => Err(format!("idx42 (0x689CB3): Upright soldier 0x{guid:08X} and no soldier-node builder attached to the drain")),
         };
         let mut reads = DispatchReads { speeds: Some(speeds), orientation: Some(orientation), rng: agents.rng, soldier: &mut build };
-        // The snapshot's capture (0x735DC0) needs a +0x88 track, which a controller being built does not hold.
-        let unported = controller.activate(stance, &mut reads, &mut flags)?;
-        if !unported.is_empty() {
-            return Err(format!("idx42: human 0x{guid:08X}'s build reached {unported:08X?}, which a first dispatch cannot reach"));
-        }
+        controller.activate(stance, &mut reads, &mut flags)?;
     }
     let lcg = agents.rng.state;
     match &controller.node {
@@ -1470,7 +1479,7 @@ pub fn update_human_controllers(
             let mut reads = DispatchReads { speeds, orientation, rng: &mut *rng, soldier: &mut build };
             c.update(dt, &frame, &mut rt, &mut reads, &mut node_update).map_err(|e| format!("0x689980 (human 0x{guid:08X}): {e}"))?
         };
-        let ControllerUpdate { dispatched, released, mut unported, civ_update } = update;
+        let ControllerUpdate { dispatched, released, captures: _, mut unported, civ_update } = update;
         let mut stance_unported = Vec::new();
         if matches!(c.node, Some(StanceNode::Soldier(_))) {
             let sk = world.skeleton(guid).map_err(|e| format!("0x6899D6 (human 0x{guid:08X}): {e}"))?;
@@ -1480,11 +1489,7 @@ pub fn update_human_controllers(
                 soldier_step(&mut c, &sk, &mut records, &|clip| world.clip_anim(clip), &mut soldier_unported)
                     .map_err(|e| format!("0x68A4B0 (human 0x{guid:08X}): {e}"))?
             };
-            if let Some(mats) = palette {
-                ecs.get::<&mut mercs2_core::SkinPalette>(entity)
-                    .map_err(|e| format!("0x68A4B0: soldier 0x{guid:08X} has no SkinPalette ({e})"))?
-                    .mats = mats;
-            }
+            write_palette(ecs, entity, palette);
             stance_unported.extend(soldier_unported);
         }
         if civ_update {
@@ -1499,11 +1504,7 @@ pub fn update_human_controllers(
                 civ_step(&mut c, &mut records, dt, [rt.facing.x, rt.facing.z], &actor, orientation, &mut stance_unported, &mut clip_events)
                     .map_err(|e| format!("0x739630 (human 0x{guid:08X}): {e}"))?
             };
-            if let Some(mats) = palette {
-                ecs.get::<&mut mercs2_core::SkinPalette>(entity)
-                    .map_err(|e| format!("0x739630: civilian 0x{guid:08X} has no SkinPalette ({e})"))?
-                    .mats = mats;
-            }
+            write_palette(ecs, entity, palette);
         }
         for a in delivered.remove(&guid).unwrap_or_default().into_iter().chain(node_unported).chain(stance_unported) {
             if !unported.contains(&a) {
@@ -1520,6 +1521,14 @@ pub fn update_human_controllers(
     Ok(out)
 }
 
+/// `palette` on what draws the human. A human whose model is still being built has no [`mercs2_core::SkinPalette`] yet: its
+/// instance records hold the pose, nothing draws it, and the build gives it a palette (`GameWorld::spawn_visual`).
+fn write_palette(ecs: &World, entity: Entity, palette: Option<Vec<[[f32; 4]; 4]>>) {
+    if let (Some(mats), Ok(mut skin)) = (palette, ecs.get::<&mut mercs2_core::SkinPalette>(entity)) {
+        skin.mats = mats;
+    }
+}
+
 /// The civilian's share of one controller Update: its node's Update `0x739630` on the [`mercs2_anim::civ::CivFrame`] reads
 /// (`facing` is the RTHuman record's `+0` and `+8`, the physics actor and `orientation` the caller's), then the pose the
 /// Result root hands on, then the slot-5 sequence of `0x68A4B0` (`ws-anim13`): the pose's records copied into the local
@@ -1527,10 +1536,8 @@ pub fn update_human_controllers(
 /// records' update `0x68FC30` ([`mercs2_anim::pose::pose_record_update`]) on `records`, the model instance's own records (the
 /// ones `0x695D10` writes, which the hardpoint lookups read), and the skin palette `InvBind · model` on the rig.
 ///
-/// STAND-IN: the Result root `0x738980` (→ `0x736880`, not ported) is replaced by its node's own Evaluate `0x738A10`. That
-/// is the same pose only while the top Blend has the node's track alone at weight 1: the guard below. A pose-snapshot fade, or
-/// a track that is not the node's alone, lists `0x738980` as unported, and then the records and the palette keep their
-/// previous values. Returns the palette, or `None` for that case.
+/// The pose is the Result root's ([`controller_pose`]). `None` when it reached a block the port does not run: listed in
+/// `unported`, and the records and the palette keep their previous values.
 pub fn civ_step(
     c: &mut HumanAnimationControllerNEW,
     records: &mut [mercs2_core::PoseRecord],
@@ -1542,13 +1549,9 @@ pub fn civ_step(
     clip_events: &mut Vec<mercs2_anim::graph::QueuedClipEvent>,
 ) -> Result<Option<Vec<[[f32; 4]; 4]>>, String> {
     let guid = c.guid;
-    let HumanAnimationControllerNEW { node, civ_inputs, snapshot, top, track, node_source, .. } = c;
-    let Some(StanceNode::Civ(civ)) = node.as_mut() else {
+    let Some(StanceNode::Civ(civ)) = c.node.as_mut() else {
         return Err(format!("civilian 0x{guid:08X}: its stance node is not a civilian node"));
     };
-    let inputs = civ_inputs.as_ref().ok_or_else(|| format!("civilian 0x{guid:08X} was spawned without its civilian reads"))?;
-    let sk = &inputs.skeleton;
-
     let frame = mercs2_anim::civ::CivFrame {
         facing,
         actor_velocity: actor.velocity,
@@ -1568,36 +1571,89 @@ pub fn civ_step(
         clip_events.extend_from_slice(queue.entries());
     }
 
-    let track = track.ok_or_else(|| format!("civilian 0x{guid:08X}: its stance node holds no top track"))?;
-    let slot = &top.slots()[track];
-    let alone = top.active() == [track] && slot.weight * slot.eased == 1.0 && slot.source == Some(*node_source);
-    if snapshot.is_some() || !alone {
-        unported.push(0x0073_8980);
-        return Ok(None);
-    }
-
-    // the Result root's output, the STAND-IN: the node's own Evaluate, its samplers' clips read through the decoded animations
-    let clip_hashes: Vec<Option<u32>> = civ.samplers.iter().map(|s| s.clip.as_ref().map(|k| k.hash)).collect();
-    let reference = mercs2_anim::graph::SamplerReference { bone_hashes: &sk.bone_hashes, pose: &sk.reference };
-    let pose = civ.evaluate(&reference, |i, t| {
-        let hash = clip_hashes.get(i).copied().flatten().ok_or_else(|| format!("civilian 0x{guid:08X}: sampler {i} has no clip to sample"))?;
-        let anim = inputs.anims.get(&hash).ok_or_else(|| format!("civilian 0x{guid:08X}: clip 0x{hash:08X} has no decoded animation"))?;
-        Ok(anim.sample_local(t).iter().map(bone_pose_of_qs).collect())
-    })?;
-
+    let inputs = c.civ_inputs.clone().ok_or_else(|| format!("civilian 0x{guid:08X} was spawned without its civilian reads"))?;
+    let sk = &inputs.skeleton;
+    let Some(pose) = controller_pose(c, sk, records, &|clip| inputs.anims.get(&clip).cloned(), unported)? else { return Ok(None) };
     Ok(Some(civ_palette_of(sk, records, pose.as_slice())?))
 }
 
-/// The soldier node's share of one controller Update: the pose its Result `0x73A0E0` gives ([`LandMovement::evaluate`], the
-/// samplers' clips read through `clips`), then the same slot-5 sequence and palette as a civilian ([`civ_palette_of`]) on
-/// `records`, the model instance's own records. The node's Update already ran in the controller's Update.
+/// The Result root's pose of the human `c` (`0x68A4C6..0x68A4F1`): `0x738980` hands on the top Blend's Evaluate `0x736EC0`
+/// ([`mercs2_anim::graph::Blend::evaluate`]) over the top tracks' sources, each evaluated only when its track carries weight:
+/// the stance node, a node a stance change let go, and the pose snapshot (`0x736830`, the captured pose). `records` are the
+/// model instance's, which a capture that is due reads first.
 ///
-/// STAND-IN: the controller's Result root `0x738980` (→ `0x736880`, not ported) is replaced by its node's own Evaluate, under
-/// the same guard as [`civ_step`]: the top track alone at weight 1 with no pose snapshot. Otherwise `0x738980` is listed and
-/// the records and the palette keep their previous values (`None`).
-///
-/// A block of the exe's graph the port does not run is listed in `unported` (its entry address) and answers `None`, so the
-/// palette keeps its previous value (the user's rule: log and continue). Any other failure is an error.
+/// `clips` is the decoded animation of a clip. A block of a stance node's graph the port does not run is listed in `unported`
+/// (its entry address) and answers `None` (the user's rule: log and continue). Any other failure is an error.
+fn controller_pose(
+    c: &mut HumanAnimationControllerNEW,
+    sk: &CivSkeleton,
+    records: &[mercs2_core::PoseRecord],
+    clips: &dyn Fn(u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>>,
+    unported: &mut Vec<u32>,
+) -> Result<Option<mercs2_anim::graph::PoseRef>, String> {
+    use mercs2_anim::soldier::SoldierEvalError;
+    if matches!(c.snapshot_pose, SnapshotPose::Due) {
+        c.snapshot_pose = SnapshotPose::Held(mercs2_anim::graph::captured_pose(&sk.parents, records)?);
+    }
+    let HumanAnimationControllerNEW { guid, node, node_source, released, old_civ, snapshot_pose, top, .. } = c;
+    let guid = *guid;
+    let reference = mercs2_anim::graph::SamplerReference { bone_hashes: &sk.bone_hashes, pose: &sk.reference };
+    let sample = |hash: Option<u32>, i: usize, t: f32| -> Result<Vec<mercs2_anim::graph::BonePose>, String> {
+        let hash = hash.ok_or_else(|| format!("human 0x{guid:08X}: sampler {i} has no clip to sample"))?;
+        let anim = clips(hash).ok_or_else(|| format!("human 0x{guid:08X}: clip 0x{hash:08X} has no decoded animation"))?;
+        Ok(anim.sample_local(t).iter().map(bone_pose_of_qs).collect())
+    };
+    let hashes = |samplers: &[mercs2_anim::graph::Sampler]| -> Vec<Option<u32>> { samplers.iter().map(|s| s.clip.as_ref().map(|k| k.hash)).collect() };
+    let mut block = None;
+    let mut soldier = |n: &mut mercs2_anim::soldier::LandMovement| {
+        let clip_of = hashes(&n.samplers);
+        n.evaluate(&reference, &sk.parents, |i, t| sample(clip_of.get(i).copied().flatten(), i, t)).map(|p| p.pose).map_err(|e| match e {
+            SoldierEvalError::Unported(addr) => {
+                block = Some(addr);
+                format!("0x{addr:08X} is not ported")
+            }
+            SoldierEvalError::Fatal(e) => e,
+        })
+    };
+    let civilian = |n: &mut mercs2_anim::civ::CivLandMovement| {
+        let clip_of = hashes(&n.samplers);
+        n.evaluate(&reference, |i, t| sample(clip_of.get(i).copied().flatten(), i, t))
+    };
+    let pose = top.evaluate(&sk.reference, |source| {
+        if source == SNAPSHOT_SOURCE {
+            return match snapshot_pose {
+                SnapshotPose::Held(p) => Ok(std::rc::Rc::new(p.clone())),
+                _ => Err(format!("0x736830: human 0x{guid:08X}'s pose snapshot holds no pose")),
+            };
+        }
+        if source == *node_source {
+            match node {
+                Some(StanceNode::Soldier(p)) => return soldier(&mut p.node),
+                Some(StanceNode::Civ(n)) => return civilian(n),
+                None => {}
+            }
+        }
+        if let Some((_, p)) = released.iter_mut().find(|(s, _)| *s == source) {
+            return soldier(&mut p.node);
+        }
+        if let Some((_, n)) = old_civ.iter_mut().find(|(s, _)| *s == source) {
+            return civilian(n);
+        }
+        Err(format!("0x736EC0: human 0x{guid:08X}'s top track is fed by source {source}, which the controller does not hold"))
+    });
+    match (pose, block) {
+        (Ok(p), _) => Ok(Some(p)),
+        (Err(_), Some(addr)) => {
+            unported.push(addr);
+            Ok(None)
+        }
+        (Err(e), None) => Err(e),
+    }
+}
+
+/// The soldier node's share of one controller Update: the Result root's pose ([`controller_pose`], the samplers' clips read
+/// through `clips`), then the same slot-5 sequence and palette as a civilian ([`civ_palette_of`]) on `records`, the model
+/// instance's own records. The node's Update already ran in the controller's Update. `None` as for [`civ_step`].
 pub fn soldier_step(
     c: &mut HumanAnimationControllerNEW,
     sk: &CivSkeleton,
@@ -1606,33 +1662,10 @@ pub fn soldier_step(
     unported: &mut Vec<u32>,
 ) -> Result<Option<Vec<[[f32; 4]; 4]>>, String> {
     let guid = c.guid;
-    let HumanAnimationControllerNEW { node, snapshot, top, track, node_source, .. } = c;
-    let Some(StanceNode::Soldier(p)) = node.as_mut() else {
+    if !matches!(c.node, Some(StanceNode::Soldier(_))) {
         return Err(format!("soldier 0x{guid:08X}: its stance node is not a soldier node"));
-    };
-    let track = track.ok_or_else(|| format!("soldier 0x{guid:08X}: its stance node holds no top track"))?;
-    let slot = &top.slots()[track];
-    let alone = top.active() == [track] && slot.weight * slot.eased == 1.0 && slot.source == Some(*node_source);
-    if snapshot.is_some() || !alone {
-        unported.push(0x0073_8980);
-        return Ok(None);
     }
-
-    let clip_hashes: Vec<Option<u32>> = p.node.samplers.iter().map(|s| s.clip.as_ref().map(|k| k.hash)).collect();
-    let reference = mercs2_anim::graph::SamplerReference { bone_hashes: &sk.bone_hashes, pose: &sk.reference };
-    let evaluated = p.node.evaluate(&reference, &sk.parents, |i, t| {
-        let hash = clip_hashes.get(i).copied().flatten().ok_or_else(|| format!("soldier 0x{guid:08X}: sampler {i} has no clip to sample"))?;
-        let anim = clips(hash).ok_or_else(|| format!("soldier 0x{guid:08X}: clip 0x{hash:08X} has no decoded animation"))?;
-        Ok(anim.sample_local(t).iter().map(bone_pose_of_qs).collect())
-    });
-    let pose = match evaluated {
-        Ok(out) => out.pose,
-        Err(mercs2_anim::soldier::SoldierEvalError::Unported(addr)) => {
-            unported.push(addr);
-            return Ok(None);
-        }
-        Err(mercs2_anim::soldier::SoldierEvalError::Fatal(e)) => return Err(format!("soldier 0x{guid:08X}: {e}")),
-    };
+    let Some(pose) = controller_pose(c, sk, records, clips, unported)? else { return Ok(None) };
     Ok(Some(civ_palette_of(sk, records, pose.as_slice())?))
 }
 
@@ -1885,7 +1918,7 @@ mod tests {
         let mut rt = mercs2_core::RtHuman::at_creation(None, false);
         let mut build = |_: &mut Lcg, _: &mut u16| pool.fetch();
         let mut reads = DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build };
-        assert!(c.activate(DEFAULT_STANCE, &mut reads, &mut rt.flags_3c).unwrap().is_empty());
+        c.activate(DEFAULT_STANCE, &mut reads, &mut rt.flags_3c).unwrap();
         rt.flags_3c |= 0x20;
         let mut w = World::new();
         let item = w.spawn(());
