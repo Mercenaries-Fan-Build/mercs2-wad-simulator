@@ -9,7 +9,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use mercs2_formats::hash::pandemic_hash_m2;
 use mercs2_gfx::avm::Value;
 use mercs2_script::{ScriptHost, SharedHost};
 
@@ -201,12 +200,13 @@ impl Shell {
                     audio.stop_sound(handle);
                 }
             }
-            _ => match audio.cue_sound(pandemic_hash_m2(cue), None) {
-                Ok(handle) => {
+            _ => {
+                // A refused cue is recorded by the engine (`AudioEngine::unplayed`).
+                let hash = audio.cue_hash(cue);
+                if let Ok(handle) = audio.cue_sound(hash, None) {
                     self.cues.insert(cue.to_string(), handle);
                 }
-                Err(e) => println!("[shell] cue {cue} does not play: {e:?}"),
-            },
+            }
         }
     }
 
