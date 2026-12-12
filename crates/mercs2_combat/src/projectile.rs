@@ -1127,6 +1127,24 @@ pub fn head_shot(head: [f32; 3], pos: [f32; 3], dir: [f32; 3]) -> bool {
     along >= d / (d * d + HEAD_RADIUS_SQ).sqrt()
 }
 
+/// `0x0068B280`: the struck man's hit record ([`crate::human_hit::HumanHit`]), written over his last one; nothing without a
+/// transform (`0x0068B2A8`). His facing is his `Transform`'s: the port does not keep the RTHuman facing (`0x017BF9C8` `+0`,
+/// `+8`) the exe reads here after a man has turned.
+fn strike(world: &mut World, man: Entity, h: &HitMessage, head: bool) {
+    let Ok(t) = world.get::<&mercs2_core::Transform>(man).map(|t| *t) else { return };
+    let facing = t.rotation * glam::Vec3::Z;
+    let hit = crate::human_hit::HumanHit {
+        age: 0.0,
+        at: t.translation.to_array(),
+        yaw: crate::human_hit::heading(facing.x, facing.z),
+        pos: h.pos,
+        dir: h.dir,
+        head,
+    };
+    // the man was just read: he is there
+    let _ = world.insert_one(man, hit);
+}
+
 /// The pose the consumer puts a stopped round at (`0x00525E6D`–`0x0052602C`): `pos + normal · 0.05`, its axes x =
 /// `normal × up`, y = the normal, z = `normal × x` (`0x00477C60`), the identity when the normal is the up axis.
 fn stopped_pose(pos: [f32; 3], n: [f32; 3]) -> WeaponFrame {
@@ -1194,11 +1212,14 @@ pub fn hit_pass(
             }
         }
         if person {
-            if flags & PF_HERO != 0 && host.node_position(h.hit, BONE_HEAD)?.is_some_and(|head| head_shot(head, h.pos, h.dir)) {
+            let head = host.node_position(h.hit, BONE_HEAD)?.is_some_and(|head| head_shot(head, h.pos, h.dir));
+            if flags & PF_HERO != 0 && head {
                 amount *= HEAD_SHOT;
                 host.unported(0x0052_60D5, h.hit, "the head shot's achievement");
             }
-            host.unported(0x0068_B280, h.hit, "the struck man's hit record (the reaction's side and its animated death)");
+            if let Some(t) = host.entity(h.hit)? {
+                strike(world, t, &h, head);
+            }
         } else if h.surface_key == SURFACE_KEY_CAR {
             host.unported(0x0052_5AE0, h.hit, "the bullet's second hit, on who sits in the car");
         }
