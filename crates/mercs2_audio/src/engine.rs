@@ -43,9 +43,14 @@ use crate::select::{self, PalRng, STATE_INIT};
 use crate::soundbank::{CueBody, GroupForm, Soundbank, SoundbankError};
 use crate::spatial::{ListenerSet, Listener};
 use crate::stream::{StreamError, StreamTable, StreamedPcm, AUDIO_DIR};
+use crate::unplayed::{Unplayed, UnplayedLog};
 use crate::vo::{VoCue, VoEnd, VoLine, VoManager, VoPriority};
 use crate::voice::{VoiceId, VoicePool, VoiceRequest};
 use crate::wave::{DecodedClip, WaveError, Wavebank};
+
+/// The not-played reason of a streamed wave the stream table has no entry left for (`0x02D70000`
+/// returns −1 and the wave is not created).
+const STREAM_TABLE_FULL: &str = "the stream table is full, so its streamed wave was not created";
 
 /// Why a cue did not resolve ([`AudioEngine::resolve_cue`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -330,6 +335,8 @@ pub struct AudioEngine {
     soundbanks: HashMap<u32, Soundbank>,
     /// Resident wavebanks keyed by bank hash — the last hop (group wave → decoded clip).
     wavebanks: HashMap<u32, Wavebank>,
+    /// Every sound asked for that did not play ([`crate::unplayed`]).
+    unplayed: UnplayedLog,
     /// The sound random generator ([`crate::select`]).
     rng: PalRng,
     /// Per-group wave selection state, `(soundbank, group index)`, starting at `0xFFFFFFFF`.
@@ -383,6 +390,7 @@ impl AudioEngine {
             listener_locked: false,
             soundbanks: HashMap::new(),
             wavebanks: HashMap::new(),
+            unplayed: UnplayedLog::default(),
             rng: PalRng::new(clock_seed()),
             group_state: HashMap::new(),
             slot_state: HashMap::new(),
@@ -698,11 +706,43 @@ impl AudioEngine {
         position: Option<Vec3>,
         params: &[(u32, f32)],
     ) -> Result<CueHandle, CueError> {
+        let params: HashMap<u32, f32> = params.iter().copied().collect();
+        match self.playable_cue(cue_id, &params) {
+            Ok((cue, resolved)) => Ok(self.start_playback(&cue, resolved, position, params, None, None)),
+            Err(e) => Err(self.refused(cue_id, e)),
+        }
+    }
+
+    /// The entry and the resolved chain of a cue that can be played with `params`.
+    fn playable_cue(&self, cue_id: u32, params: &HashMap<u32, f32>) -> Result<(CueEntry, ResolvedCue), CueError> {
         let cue: CueEntry = *self.sounddb.find_cue(cue_id).ok_or(CueError::Unknown(cue_id))?;
         let resolved = self.resolve_cue(&cue).map_err(CueError::Resolve)?;
-        let params: HashMap<u32, f32> = params.iter().copied().collect();
-        self.check_playable(&resolved, &params, &mut HashSet::from([cue_id]))?;
-        Ok(self.start_playback(&cue, resolved, position, params, None, None))
+        self.check_playable(&resolved, params, &mut HashSet::from([cue_id]))?;
+        Ok((cue, resolved))
+    }
+
+    /// Record a refused start ([`note_unplayed`](Self::note_unplayed)) and hand its error back.
+    fn refused(&mut self, cue_id: u32, e: CueError) -> CueError {
+        self.unplayed.note(cue_id, &e);
+        e
+    }
+
+    // ---- what did not play -----------------------------------------------------------------------
+
+    /// Record a sound that was asked for and will not play, with why: for a system whose sounds do not
+    /// reach this engine yet. The starts the engine refuses itself are recorded where they fail.
+    pub fn note_unplayed(&mut self, cue: u32, reason: impl std::fmt::Display) {
+        self.unplayed.note(cue, reason);
+    }
+
+    /// The hash of a cue name, remembering the name for the not-played lines.
+    pub fn cue_hash(&mut self, name: &str) -> u32 {
+        self.unplayed.name(name)
+    }
+
+    /// Every sound asked for that did not play, with its reason and how often.
+    pub fn unplayed(&self) -> Vec<Unplayed> {
+        self.unplayed.entries()
     }
 
     /// `Sound.CueSound(emitter, cue)`: start a cue on an object's emitter.
@@ -744,9 +784,10 @@ impl AudioEngine {
             }
         };
         let emitter = self.objects[record].emitter;
-        let cue: CueEntry = *self.sounddb.find_cue(cue_id).ok_or(CueError::Unknown(cue_id))?;
-        let resolved = self.resolve_cue(&cue).map_err(CueError::Resolve)?;
-        self.check_playable(&resolved, &HashMap::new(), &mut HashSet::from([cue_id]))?;
+        let (cue, resolved) = match self.playable_cue(cue_id, &HashMap::new()) {
+            Ok(playable) => playable,
+            Err(e) => return Err(self.refused(cue_id, e)),
+        };
         let position = self.holders[&emitter].position;
         let handle = self.start_playback(&cue, resolved, Some(position), HashMap::new(), None, Some(emitter));
         self.objects[record].cues.push(ObjectCue { cue: cue_id, handle });
@@ -924,10 +965,16 @@ impl AudioEngine {
         parent: (CueHandle, Option<usize>),
         emitter: u32,
     ) -> Option<CueHandle> {
-        let cue = *self.sounddb.find_cue(guid)?;
+        let Some(cue) = self.sounddb.find_cue(guid).copied() else {
+            self.unplayed.note(guid, format!("child cue: {}", CueError::Unknown(guid)));
+            return None;
+        };
         let resolved = match self.resolve_cue(&cue) {
             Ok(r) => r,
-            Err(ResolveError::SoundbankNotResident(_)) => return None,
+            Err(e @ ResolveError::SoundbankNotResident(_)) => {
+                self.unplayed.note(guid, format!("child cue: {e}"));
+                return None;
+            }
             Err(e) => panic!("child cue 0x{guid:08X} was checked playable when its parent started: {e}"),
         };
         Some(self.start_playback(&cue, resolved, position, HashMap::new(), Some(parent), Some(emitter)))
@@ -1508,6 +1555,7 @@ impl AudioEngine {
     pub fn vo_cue(&mut self, speaker: u64, cue: u32, priority: VoPriority, subtitles: bool, net: bool) -> VoCue {
         let accepted = self.vo.cue(speaker, cue, priority, subtitles, net);
         if matches!(accepted, VoCue::Rejected) {
+            self.unplayed.note(cue, "VO: the line in progress outranks it");
             return accepted;
         }
         if let VoCue::Accepted { displaced: Some(old), .. } = &accepted {
@@ -1515,9 +1563,9 @@ impl AudioEngine {
                 self.stop_sound(h);
             }
         }
-        match self.cue_sound(cue, None) {
-            Ok(handle) => self.vo.set_active_playback(handle),
-            Err(e) => println!("[vo] cue 0x{cue:08X} has no playable sound data ({e:?}); the line ends as cancelled"),
+        // A refused cue is recorded by `cue_sound`; its line has no playback, so it ends as cancelled.
+        if let Ok(handle) = self.cue_sound(cue, None) {
+            self.vo.set_active_playback(handle);
         }
         accepted
     }
@@ -1971,8 +2019,8 @@ impl AudioEngine {
             .is_some_and(|m| m.events.iter().take(m.curves.len()).any(|e| matches!(e, Automation::Kind9 { .. })));
         let req = VoiceRequest { start_delay: delay_s, positional: inst.positional, ..pb.req.clone() };
         inst.voice = self.pool.acquire(&req);
-        if let Some(id) = inst.voice {
-            match self.wave_source(wave.wavebank, wave.index, inst.loop_count) {
+        match inst.voice {
+            Some(id) => match self.wave_source(wave.wavebank, wave.index, inst.loop_count) {
                 Some(src) => {
                     self.mixer.attach_pcm(id, src);
                     self.wire_voice(id, &inst);
@@ -1980,7 +2028,11 @@ impl AudioEngine {
                 None => {
                     self.pool.mark_finished(id);
                     inst.voice = None;
+                    self.unplayed.note(req.cue_guid, STREAM_TABLE_FULL);
                 }
+            },
+            None => {
+                self.unplayed.note(req.cue_guid, CueError::Outranked);
             }
         }
         inst.wave = Some(InstanceWave { wavebank: wave.wavebank, index: wave.index, clip_rate });
@@ -2348,6 +2400,31 @@ mod playback_tests {
         };
         assert!(!play(true), "0.2 s of pumped frames outlast a 0.05 s wave");
         assert!(play(false), "nothing consumes the wave without the pump");
+    }
+
+    /// Every start that ends in silence is recorded once per reason: a cue the database lacks (2D and on
+    /// an object), and a VO line the line in progress outranks. A cue that plays is not.
+    #[test]
+    fn a_sound_that_does_not_play_is_recorded() {
+        let (mut eng, cue) = one_cue(vec![track(vec![], vec![sound(0.0, 0)])], vec![], 1.0, LONG);
+        eng.cue_sound(cue, None).unwrap();
+        eng.tick(0.1);
+        assert_eq!(eng.unplayed(), []);
+
+        let missing = eng.cue_hash("mod_missing");
+        assert_eq!(eng.cue_sound(missing, None), Err(CueError::Unknown(missing)));
+        assert_eq!(eng.cue_sound_on_object(0, None, missing), Err(CueError::Unknown(missing)));
+        assert_eq!(eng.cue_sound_on_object(7, None, missing), Err(CueError::Unknown(missing)));
+        let entry = |cue, name: Option<&str>, reason: String, count| Unplayed { cue, name: name.map(String::from), reason, count };
+        let unknown = entry(missing, Some("mod_missing"), CueError::Unknown(missing).to_string(), 3);
+        assert_eq!(eng.unplayed(), [unknown.clone()]);
+
+        assert!(matches!(eng.vo_cue(1, cue, VoPriority::CINEMATIC, true, false), VoCue::Accepted { .. }));
+        assert!(matches!(eng.vo_cue(2, cue, VoPriority::SCRIPTED_FREEPLAY, true, false), VoCue::Rejected));
+        let outranked = entry(cue, None, "VO: the line in progress outranks it".into(), 1);
+        let recorded = eng.unplayed();
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded.contains(&unknown) && recorded.contains(&outranked));
     }
 
     /// A track loop re-fires its sounds from the loop start — except sound 0 when sound 1 also starts
