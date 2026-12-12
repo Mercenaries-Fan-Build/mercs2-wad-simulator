@@ -2110,78 +2110,12 @@ const CRUSH_DAMAGE: u32 = 0x4974_2400;
 /// The shape cast record's `+0x24` (`0x414610`: the words 0xFFFF, 0xEEEE at `0x414634`–`0x41463B`), which the
 /// forward cast passes the owner's calls (`0x44D1FA`) and `+0xB4` copies to its message's `+0x10`.
 const CAST_RECORD_24: u32 = 0xEEEE_FFFF;
-/// The 0x40-byte message the owner's `+0xB4` builds with `0x407B20` (`ret 0x24`; its nine words, last pushed
-/// first: the guid, the link's index, the record's `+0x24` and `+0x28`, 0, 1, 0, 0, `0x11766F0`; `cl` 0, `edi`
-/// `0x11766F0`) and posts through `0x406170` into the damage queue `0x1194470`, as far as `0x4070C0` copies it
-/// there: every word but `+0x16`/`+0x17` (a word is copied at `+0x14`) and the bits 6..31 of `+0x3C` (bits 0..5).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DamageMessage {
-    /// `+0x00`: the struck owner's guid.
-    pub guid: u32,
-    /// `+0x04`: 0 (`0x407B5E`).
-    pub word_04: u32,
-    /// `+0x08`: [`CRUSH_DAMAGE`] (`xmm0`, `0x407B59`).
-    pub amount: f32,
-    /// `+0x0C`: the struck link's index in its owner's list (`link + 0x54`).
-    pub link_index: u32,
-    /// `+0x10`: the cast record's `+0x24` ([`CAST_RECORD_24`]).
-    pub record_24: u32,
-    /// `+0x14`: the low byte of the cast record's `+0x28` word, 0 (`0x414646`). The high byte is an uninitialised
-    /// stack byte of `0x414610` (`mov cx, [esp+0x14]` after writing only `[esp+0x14]`, `0x41464B`), copied to the
-    /// queue at `+0x15`: an undefined read (retail-defect catalog #89), which the port leaves 0.
-    pub record_28: u8,
-    /// `+0x18`, `+0x1C`, `+0x20`: 0 (the pushed zeros, `0x407B4F` / `0x407B56`, and `0x407B65`).
-    pub words_18: [u32; 3],
-    /// `+0x24`..`+0x2C` and `+0x30`..`+0x38`: the vector at `0x11766F0` twice (x87 `fld`/`fstp`, `0x407B6C`–
-    /// `0x407BA3`), 0 in every capture read (`car_owner_strike.py`'s run).
-    pub vector_24: [f32; 3],
-    pub vector_30: [f32; 3],
-    /// `+0x3C` bits 0..5: bit 0 the pushed 1, bit 2 `cl` 0, bits 3..5 the pushed 0 (`0x407B7C`–`0x407BB0`).
-    pub bits: u8,
-}
+/// The message the owner's `+0xB4` builds and posts ([`crate::combat::damage::DamageMessage`]): [`CRUSH_DAMAGE`] on the
+/// struck link, [`CAST_RECORD_24`] and 0 for the cast record's words, no instigator, class 0.
+pub use crate::combat::damage::DamageMessage;
 
 /// The vector `[0x11766F0]`..`[0x11766F8]` the owner's `+0xB4` hands `0x407B20` twice (0 in both captures).
 pub(crate) const ZERO_VECTOR_11766F0: [f32; 3] = [0.0; 3];
-
-impl DamageMessage {
-    /// The message's 64 bytes as `0x407B20` leaves them for the post: `+0x15` (catalog #89's byte), `+0x16`, `+0x17`
-    /// and bits 6..31 of `+0x3C` 0 here, which the queue's copy `0x4070C0` does not carry but for `+0x15`.
-    pub fn to_slot(&self) -> crate::subscriber_queue::Slot {
-        let mut s = [0u8; 64];
-        let mut put = |o: usize, w: u32| s[o..o + 4].copy_from_slice(&w.to_le_bytes());
-        put(0x00, self.guid);
-        put(0x04, self.word_04);
-        put(0x08, self.amount.to_bits());
-        put(0x0C, self.link_index);
-        put(0x10, self.record_24);
-        put(0x14, u32::from(self.record_28));
-        for (k, w) in self.words_18.iter().enumerate() {
-            put(0x18 + 4 * k, *w);
-        }
-        for (k, v) in self.vector_24.iter().chain(&self.vector_30).enumerate() {
-            put(0x24 + 4 * k, v.to_bits());
-        }
-        put(0x3C, u32::from(self.bits));
-        s
-    }
-
-    /// A queue slot read back as the message's fields (`+0x14`'s low byte, `+0x3C`'s bits 0..5).
-    pub fn from_slot(s: &crate::subscriber_queue::Slot) -> DamageMessage {
-        let w = |o: usize| u32::from_le_bytes([s[o], s[o + 1], s[o + 2], s[o + 3]]);
-        DamageMessage {
-            guid: w(0x00),
-            word_04: w(0x04),
-            amount: f32::from_bits(w(0x08)),
-            link_index: w(0x0C),
-            record_24: w(0x10),
-            record_28: s[0x14],
-            words_18: [w(0x18), w(0x1C), w(0x20)],
-            vector_24: [w(0x24), w(0x28), w(0x2C)].map(f32::from_bits),
-            vector_30: [w(0x30), w(0x34), w(0x38)].map(f32::from_bits),
-            bits: s[0x3C] & 0x3F,
-        }
-    }
-}
 
 /// The owner's vtable `+0xB4`, `0x433820(ecx = owner; the same words as +0xB0)` (`ret 0x1C`; all 15 owner vtables):
 /// nothing when `0x5857E0(0x17BC098, owner + 0x10)` answers a `PhysicsPropertyUncrushable` row (`0x43383C`) or
@@ -14949,14 +14883,17 @@ mod retail {
         let link = rt.havok_game.links.link_index(BroadphaseHandle::Entity(b)).unwrap_or_else(|e| panic!("{e}"));
         let mut strikes = Vec::new();
         for k in 0..30 {
-            let before = rt.havok_game.damage_queue.taken[3];
+            let before = rt.havok_game.damage_queue.taken[0];
             drive(&mut rt, &mut ecs, &mut player, 1, "ram");
             let q = &rt.havok_game.damage_queue;
-            strikes.push(q.taken[3]);
+            strikes.push(q.taken[0]);
             assert!(rt.havok_game.owner_messages().is_empty(), "frame {k}: the step's pump took every owner message");
-            assert_eq!((q.queue.count, q.queue.pending.clone()), (0, vec![0; 8]), "frame {k}: the subscribers drained the damage queue");
-            assert!(q.taken.iter().all(|&n| n == q.taken[3]), "frame {k}: each of the five subscribers took every message: {:?}", q.taken);
-            for slot in &q.queue.slots[..q.taken[3] - before] {
+            // The damage applier (bit 3) reads in the weapon pass, before the step: this frame's messages wait for the next
+            // frame's, the last frame's are gone.
+            let new = q.taken[0] - before;
+            assert_eq!((q.queue.count as usize, q.queue.pending.clone()), (new, vec![0, 0, 0, new as i32, 0, 0, 0, 0]), "frame {k}: only the applier has still to read");
+            assert_eq!(q.taken, [q.taken[0], q.taken[0], q.taken[0], before, q.taken[0]], "frame {k}: each subscriber took each message once");
+            for slot in &q.queue.slots[..new] {
                 let d = DamageMessage::from_slot(slot);
                 assert_eq!((d.guid, d.link_index, d.amount, d.record_24, d.record_28, d.bits), (BLOCK, link, 1_000_000.0, 0xEEEE_FFFF, 0, 1), "frame {k}: the damage message 0x433820 posts");
             }
