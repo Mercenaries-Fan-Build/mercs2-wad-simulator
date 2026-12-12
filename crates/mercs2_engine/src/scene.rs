@@ -248,10 +248,15 @@ pub fn animate_assetstore(
     blend_sec: f32,
 ) {
     use mercs2_core::{AnimState, ModelRef, SkinPalette};
-    for (state, palette, mref) in world
-        .query::<(&mut AnimState, &mut SkinPalette, &ModelRef)>()
+    for (state, palette, mref, controller) in world
+        .query::<(&mut AnimState, &mut SkinPalette, &ModelRef, Option<&crate::spawn::HumanAnimationControllerNEW>)>()
         .iter()
     {
+        // A human on a civilian or a soldier node is posed by its controller alone (`spawn::update_human_controllers`), as in
+        // `StreamingWorld::animate`: a clip written here would show on every frame the controller gives no pose.
+        if controller.is_some_and(|c| c.civ || matches!(c.node, Some(crate::spawn::StanceNode::Soldier(_)))) {
+            continue;
+        }
         if !state.playing {
             continue;
         }
