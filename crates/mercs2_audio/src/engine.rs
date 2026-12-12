@@ -349,7 +349,7 @@ pub struct AudioEngine {
     /// Sound/wave bank load state machine.
     pub banks: BankManager,
     /// The tables each served request made resident, `(type hash, table bank hash)`, for its unload.
-    bank_tables: HashMap<(String, BankKind), Vec<(u32, u32)>>,
+    bank_tables: HashMap<(u32, BankKind), Vec<(u32, u32)>>,
     /// The dynamic music ([`crate::music`]).
     pub music: MusicStateMachine,
     /// The MusicMarkers and MusicTransitions tables the scripts hold loaded: type hash and name.
@@ -1407,12 +1407,15 @@ impl AudioEngine {
     /// read of the transitions reaches what plays ([`crate::decks`]).
     fn serve_music_tables(
         &mut self,
-        fetch: &mut dyn FnMut(u32, &str) -> Result<Option<Vec<u8>>, String>,
+        fetch: &mut dyn FnMut(u32, u32) -> Result<Option<Vec<u8>>, String>,
     ) -> Result<(), String> {
         let enabled = self.music.decks().enabled();
         match self.music_tables.clone() {
             [Some((ty, name)), Some((ty2, name2))] if !enabled => {
-                let (Some(markers), Some(_)) = (fetch(ty, &name)?, fetch(ty2, &name2)?) else { return Ok(()) };
+                let (Some(markers), Some(_)) = (fetch(ty, pandemic_hash_m2(&name))?, fetch(ty2, pandemic_hash_m2(&name2))?)
+                else {
+                    return Ok(());
+                };
                 let markers = MusicMarkers::parse(&markers).map_err(|e| format!("{name}: {e}"))?;
                 println!("[music] {name} and {name2} are in memory: {} marked cues; the decks run", markers.cues.len());
                 self.music.attach_tables(markers);
@@ -1472,19 +1475,26 @@ impl AudioEngine {
     /// measured layout is an error naming it.
     pub fn serve_bank_requests(
         &mut self,
-        mut fetch: impl FnMut(u32, &str) -> Result<Option<Vec<u8>>, String>,
+        mut fetch: impl FnMut(u32, u32) -> Result<Option<Vec<u8>>, String>,
     ) -> Result<(), String> {
         use crate::sounddb::ASSET_TYPE_SOUNDDB;
         use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK};
         self.serve_music_tables(&mut fetch)?;
-        for (name, kind) in self.banks.pending() {
+        for key in self.banks.pending_keys() {
+            let (hash, kind, _) = key;
+            let name = self.banks.name_of(&key).unwrap_or_default().to_string();
+            if self.bank_tables.contains_key(&(hash, kind)) {
+                // The tables of this bank are resident for another slot: this one completes without a read.
+                self.banks.complete_load_key(&key);
+                continue;
+            }
             let wanted: &[u32] = match kind {
                 BankKind::Wave | BankKind::Ambience => &[TYPE_HASH_WAVEBANK],
                 BankKind::Sound | BankKind::Temp => &[TYPE_HASH_SOUNDBANK, ASSET_TYPE_SOUNDDB],
             };
             let mut bodies = Vec::new();
             for &ty in wanted {
-                match fetch(ty, &name)? {
+                match fetch(ty, hash)? {
                     Some(b) => bodies.push((ty, b)),
                     None => break,
                 }
@@ -1516,28 +1526,48 @@ impl AudioEngine {
                 };
                 tables.push((ty, hash));
             }
-            self.bank_tables.insert((name.clone(), kind), tables);
-            self.banks.complete_load(&name, kind);
+            self.bank_tables.insert((hash, kind), tables);
+            self.banks.complete_load_key(&key);
         }
-        for (name, kind) in self.banks.unloading() {
-            for (ty, hash) in self.bank_tables.remove(&(name.clone(), kind)).unwrap_or_default() {
+        for key in self.banks.unloading_keys() {
+            let (hash, kind, _) = key;
+            let name = self.banks.name_of(&key).unwrap_or_default().to_string();
+            self.banks.complete_unload_key(&key);
+            // The tables go with the last slot of the bank: a script's and a weapon's slot share them.
+            if self.banks.holds(hash, kind) {
+                continue;
+            }
+            for (ty, table) in self.bank_tables.remove(&(hash, kind)).unwrap_or_default() {
                 match ty {
                     TYPE_HASH_WAVEBANK => {
-                        self.wavebanks.remove(&hash);
+                        self.wavebanks.remove(&table);
                     }
                     TYPE_HASH_SOUNDBANK => {
-                        self.soundbanks.remove(&hash);
+                        self.soundbanks.remove(&table);
                     }
                     _ => {
-                        if !self.sounddb.remove_table(hash) {
-                            return Err(format!("bank {name}: its sounddb 0x{hash:08X} is not in the catalog"));
+                        if !self.sounddb.remove_table(table) {
+                            return Err(format!("bank {name}: its sounddb 0x{table:08X} is not in the catalog"));
                         }
                     }
                 }
             }
-            self.banks.complete_unload(&name);
         }
         Ok(())
+    }
+
+    /// `0x82364C10` on the bank manager: a wanted bank (the weapon's soundbank or wavebank of `hash`, owner
+    /// `owner`). Returns whether the table holds it ([`BankManager::wanted_add`]).
+    pub fn wanted_bank_add(&mut self, hash: u32, type_hash: u32, owner: u32) -> bool {
+        self.banks.wanted_add(hash, type_hash, owner)
+    }
+    /// `0x82364CA0` on the bank manager: the wanted banks of `owner` are cleared.
+    pub fn wanted_banks_clear_owner(&mut self, owner: u32) {
+        self.banks.wanted_clear_owner(owner);
+    }
+    /// `0x82364ED8`: whether both tables of the bank named by `hash` are resident.
+    pub fn bank_loaded_by_hash(&self, hash: u32) -> bool {
+        self.banks.is_loaded_by_hash(hash)
     }
 
     /// Append a sounddb's routing to the catalog, after every table loaded before it (the parser links
