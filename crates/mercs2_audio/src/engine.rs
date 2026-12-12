@@ -1681,9 +1681,10 @@ impl AudioEngine {
     /// The source for the wave at `(wavebank, index)`: its resident samples, or its stream. A streamed
     /// wave opens the bank's `.pws` name in the stream table as `FUN_00837830` does (`0x00837AAF`); a
     /// full table leaves the wave uncreated (`None`, `0x00837AB5` → `0x00837B36`). A `.pws` that cannot
-    /// be opened is an error naming it.
-    fn wave_source(&mut self, wavebank: u32, index: u32, loops: u8) -> Option<PcmSource> {
-        let clip = self.clip(wavebank, index).expect("resolved when the cue started");
+    /// be opened is an error naming it. A wave whose wavebank is no longer resident is an `Err`: its bank was
+    /// released after the cue started (the cue's other sounds keep playing).
+    fn wave_source(&mut self, wavebank: u32, index: u32, loops: u8) -> Result<Option<PcmSource>, ResolveError> {
+        let clip = self.clip(wavebank, index)?;
         let (channels, rate) = (clip.channels as usize, clip.sample_rate);
         let dst_rate = self.mixer.config().sample_rate;
         let src = match clip.stream {
@@ -1693,7 +1694,9 @@ impl AudioEngine {
                     .stream_name
                     .clone()
                     .unwrap_or_else(|| panic!("wavebank 0x{wavebank:08X} has a streamed clip and no .pws name"));
-                let file = self.streams.wave_open(&name).unwrap_or_else(|e| panic!("{e}"))?;
+                let Some(file) = self.streams.wave_open(&name).unwrap_or_else(|e| panic!("{e}")) else {
+                    return Ok(None);
+                };
                 let stream = StreamedPcm::new(
                     &self.streams,
                     file,
@@ -1706,7 +1709,7 @@ impl AudioEngine {
                 PcmSource::streamed(stream, channels, rate, dst_rate)
             }
         };
-        Some(src.with_loops(u32::from(loops)))
+        Ok(Some(src.with_loops(u32::from(loops))))
     }
 
     /// `Sound.SetSurvivalMode(enable)`.
@@ -2183,7 +2186,14 @@ impl AudioEngine {
         };
         let Some(wave) = wave.and_then(|i| choice.waves.get(i)).copied() else { return inst };
         let start = choice.instance.start(&mut self.rng);
-        let clip_rate = self.clip(wave.wavebank, wave.index).expect("resolved when the cue started").sample_rate;
+        let clip_rate = match self.clip(wave.wavebank, wave.index) {
+            Ok(clip) => clip.sample_rate,
+            Err(e) => {
+                // The wave's bank was released after the cue started: this sound finishes without playing.
+                self.unplayed.note(pb.req.cue_guid, format_args!("sound {s} does not play: {e}"));
+                return inst;
+            }
+        };
         let delay_s = pb.req.start_delay + start.delay_s;
         inst.positional = choice.positional && pb.req.positional;
         if inst.positional {
@@ -2206,17 +2216,22 @@ impl AudioEngine {
         inst.voice = self.pool.acquire(&req);
         match inst.voice {
             Some(id) => match self.wave_source(wave.wavebank, wave.index, inst.loop_count) {
-                Some(mut src) => {
+                Ok(Some(mut src)) => {
                     if s == 0 {
                         src.seek(pb.control.start_s);
                     }
                     self.mixer.attach_pcm(id, src);
                     self.wire_voice(id, &inst);
                 }
-                None => {
+                Ok(None) => {
                     self.pool.mark_finished(id);
                     inst.voice = None;
                     self.unplayed.note(req.cue_guid, STREAM_TABLE_FULL);
+                }
+                Err(e) => {
+                    self.pool.mark_finished(id);
+                    inst.voice = None;
+                    self.unplayed.note(req.cue_guid, e);
                 }
             },
             None => {
@@ -2291,9 +2306,17 @@ impl AudioEngine {
         let Some(wave) = inst.wave else { return };
         let req = VoiceRequest { start_delay: 0.0, positional: inst.positional, ..req.clone() };
         let Some(id) = self.pool.acquire(&req) else { return };
-        let Some(src) = self.wave_source(wave.wavebank, wave.index, inst.loop_count) else {
-            self.pool.mark_finished(id);
-            return;
+        let src = match self.wave_source(wave.wavebank, wave.index, inst.loop_count) {
+            Ok(Some(src)) => src,
+            Ok(None) => {
+                self.pool.mark_finished(id);
+                return;
+            }
+            Err(e) => {
+                self.pool.mark_finished(id);
+                self.unplayed.note(req.cue_guid, e);
+                return;
+            }
         };
         self.mixer.attach_pcm(id, src);
         self.wire_voice(id, inst);
@@ -2450,8 +2473,8 @@ fn param_value(m: &MultiTrackCue, local: &HashMap<u32, f32>, globals: &HashMap<u
 mod playback_tests {
     use super::*;
     use crate::encode::{
-        build_general, CueBodySpec, CueDef, GroupFormSpec, GroupHeadParams, GroupSpec, MultiGroupParams, Pcm16,
-        TablesSpec, WaveSpec,
+        build_general, CueBodySpec, CueDef, EncodedBank, GroupFormSpec, GroupHeadParams, GroupSpec, MultiGroupParams,
+        Pcm16, TablesSpec, WaveSpec,
     };
     use crate::multitrack::{Sound, SoundEntry, Target, Track};
     use mercs2_formats::hash::pandemic_hash_m2 as m2;
@@ -2512,6 +2535,17 @@ mod playback_tests {
         channels: usize,
         group_head: GroupHeadParams,
     ) -> AudioEngine {
+        let enc = encoded_bank(cues, frames, group_head);
+        let mut eng = AudioEngine::new(MixerConfig { sample_rate: 44100, channels });
+        eng.set_rng_seed(7);
+        eng.set_sounddb(SoundDb::parse(&enc.sounddb).unwrap());
+        eng.load_soundbank(&enc.soundbank).unwrap();
+        eng.load_wavebank(&enc.wavebank).unwrap();
+        eng
+    }
+
+    /// The encoded `mod_auto` bank holding `cues`, its waves `frames` long, both groups given `group_head`.
+    fn encoded_bank(cues: Vec<(&str, f32, CueBodySpec)>, frames: usize, group_head: GroupHeadParams) -> EncodedBank {
         let spec = TablesSpec {
             name: BANK.into(),
             hash: m2(BANK),
@@ -2549,13 +2583,74 @@ mod playback_tests {
                 .map(|(name, gain, body)| CueDef { name: name.into(), guid: m2(name), byte_06: 0, gain, body })
                 .collect(),
         };
-        let enc = build_general(&spec).unwrap().to_bytes().unwrap();
-        let mut eng = AudioEngine::new(MixerConfig { sample_rate: 44100, channels });
+        build_general(&spec).unwrap().to_bytes().unwrap()
+    }
+
+    /// `mod_auto` as the host's archives hold it, served through the bank requests: its sound bank and its wave
+    /// bank are each a bank slot, so their tables are the ones `serve_bank_requests` installs and releases.
+    fn served_engine(cues: Vec<(&str, f32, CueBodySpec)>, frames: usize) -> (AudioEngine, EncodedBank) {
+        let enc = encoded_bank(cues, frames, head());
+        let mut eng = AudioEngine::new(MixerConfig { sample_rate: 44100, channels: 2 });
         eng.set_rng_seed(7);
-        eng.set_sounddb(SoundDb::parse(&enc.sounddb).unwrap());
-        eng.load_soundbank(&enc.soundbank).unwrap();
-        eng.load_wavebank(&enc.wavebank).unwrap();
-        eng
+        assert!(eng.load_sound_bank(BANK, None));
+        assert!(eng.load_wave_bank(BANK, None));
+        serve(&mut eng, &enc);
+        (eng, enc)
+    }
+
+    /// Answer the bank requests of `mod_auto` from the archives that hold `enc`.
+    fn serve(eng: &mut AudioEngine, enc: &EncodedBank) {
+        use crate::sounddb::ASSET_TYPE_SOUNDDB;
+        use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK};
+        eng.serve_bank_requests(|ty, hash| {
+            Ok(match (ty, hash == m2(BANK)) {
+                (TYPE_HASH_SOUNDBANK, true) => Some(enc.soundbank.clone()),
+                (ASSET_TYPE_SOUNDDB, true) => Some(enc.sounddb.clone()),
+                (TYPE_HASH_WAVEBANK, true) => Some(enc.wavebank.clone()),
+                _ => None,
+            })
+        })
+        .unwrap();
+    }
+
+    /// A bank released under a playing cue (`FUN_00602430` → `FUN_00602880` drop the slot's tables): the cue's
+    /// first sound plays on, and the sound that starts after the release finishes without playing, logged by
+    /// name, with the engine going on. The old code panicked at the wave lookup of that second sound.
+    #[test]
+    fn a_bank_released_under_a_playing_cue_leaves_its_later_sound_unplayed() {
+        let cue = m2("mod_auto_cue");
+        let body = CueBodySpec::MultiTrack(multi(vec![track(vec![], vec![sound(0.0, 0), sound(0.5, 0)])], vec![], 1.0));
+        let (mut eng, enc) = served_engine(vec![("mod_auto_cue", 1.0, body)], LONG);
+        let h = eng.cue_sound(cue, None).expect("the cue starts while its bank is resident");
+        run(&mut eng, 2, 0.1);
+        assert!(eng.cue_instances(h)[0].voice.is_some(), "the first sound plays");
+        assert!(eng.unload_bank(BANK, None));
+        serve(&mut eng, &enc);
+        assert!(!eng.bank_is_loaded(BANK));
+        run(&mut eng, 10, 0.1);
+        let unplayed = eng.unplayed();
+        assert!(unplayed.iter().any(|e| e.cue == cue && e.reason.contains("is not resident")), "{unplayed:?}");
+    }
+
+    /// Normal unloading still frees banks: a bank wanted and released as its gun comes and goes leaves no slot,
+    /// no wave and no table behind, round after round.
+    #[test]
+    fn released_banks_are_freed_as_guns_come_and_go() {
+        let body = CueBodySpec::MultiTrack(multi(vec![track(vec![], vec![sound(0.0, 0)])], vec![], 1.0));
+        let (mut eng, enc) = served_engine(vec![("mod_auto_cue", 1.0, body)], SHORT);
+        assert!(eng.unload_bank(BANK, None));
+        serve(&mut eng, &enc);
+        for round in 0..5 {
+            assert!(eng.load_sound_bank(BANK, None), "round {round}");
+            assert!(eng.load_wave_bank(BANK, None), "round {round}");
+            serve(&mut eng, &enc);
+            assert!(eng.bank_is_loaded(BANK), "round {round}");
+            assert!(eng.unload_bank(BANK, None), "round {round}");
+            serve(&mut eng, &enc);
+            assert!(!eng.bank_is_loaded(BANK), "round {round}");
+            assert_eq!(eng.resident_wave_count(), 0, "round {round}");
+        }
+        assert_eq!(eng.banks.slot_count(), 0);
     }
 
     fn sound(start_s: f32, group_index: u16) -> Sound {
