@@ -503,8 +503,11 @@ impl FireHost for EngineFireHost<'_> {
         self.report(0x0042_3D10, &format!("the 3-word owner post FUN_00423D10 (id 0x{:08X}; its queue's readers not ported, no stream assigned)", record[1]));
         Ok(())
     }
+    /// The shooter's face: the ring `0x1213600` (100 records of `0x14` bytes) takes `{owner, 0xD3D137BC, 1.0, 2.0, 1}`, whose
+    /// id is `pandemic_hash_m2("angry")`; its other posts are `blink` `0x416C2F99` (`0x689955`) and `scared` `0xF3F00055`
+    /// (`0x68A026`).
     fn post_fire_stance(&mut self, _record: [u32; 4], _byte: u8) -> Result<(), String> {
-        self.report(0x004F_2280, "the owner's fire-stance post FUN_004F2280 (anim stream)");
+        self.report(0x004F_2280, "the owner's facial expression post FUN_004F2280 (\"angry\", FaceFX; its readers not ported, anim stream)");
         Ok(())
     }
     fn post_aim_wait(&mut self, _record: [u32; 7]) -> Result<(), String> {
@@ -515,8 +518,11 @@ impl FireHost for EngineFireHost<'_> {
         self.camera.push(record);
         Ok(())
     }
+    /// `FUN_00589560(class, owner)`: the owner's `Suspect` record (`0x017C05A8`; added when there is none) takes
+    /// `[0xB9B694 + 4 class]` (1, 2, 6, 6, 2, 15) in its float `class`. It starts no animation: it is what others suspect a
+    /// shooter in disguise of.
     fn fire_animation(&mut self, _class: u32, _owner: u32) -> Result<(), String> {
-        self.report(0x0058_9560, "the owner's fire animation select FUN_00589560 (anim stream)");
+        self.report(0x0058_9560, "the owner's Suspect record 0x017C05A8, FUN_00589560 (disguise; faction stream)");
         Ok(())
     }
     fn homing_launched(&mut self, _owner: u32, _weapon: u32, _round: u32) -> Result<(), String> {
