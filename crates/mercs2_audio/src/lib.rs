@@ -104,6 +104,7 @@ pub mod sounddb;
 pub mod spatial;
 pub mod stream;
 pub mod unplayed;
+pub mod vehicle_engine;
 pub mod vo;
 pub mod voice;
 pub mod wav;
