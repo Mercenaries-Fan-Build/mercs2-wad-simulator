@@ -302,9 +302,183 @@ impl DecalTable {
     }
 }
 
+/// `FUN_008242B0(size)` with `ECX` = `key` over the key array `keys` (`ESI`): the slot of `key`, `None` for the exe's -1.
+/// A key of 0 is never found (`0x8242B0`: `test ecx,ecx; je 0x824392`). The probe starts at `key mod size`, walks to the
+/// end of the array and wraps to the front, stopping at the key (its slot) or at an empty (0) slot (-1).
+pub fn hash_probe(keys: &[u32], size: u32, key: u32) -> Option<usize> {
+    if key == 0 || size == 0 {
+        return None;
+    }
+    let start = (key % size) as usize;
+    for slot in (start..size as usize).chain(0..start) {
+        match keys.get(slot).copied() {
+            Some(k) if k == key => return Some(slot),
+            Some(0) | None => return None,
+            Some(_) => {}
+        }
+    }
+    None
+}
+
+/// One row of the effect table the exe holds at `DAT_01175984` (`+0x20` rows, 0x20 bytes each): the decal's footprint and
+/// name. Fields as the shipped `decaltable` asset stores them after the 4-byte key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectRow {
+    /// `+0x00`, `+0x04`: width and height in metres (0.08 for a bullet row, 3.0 for a super row).
+    pub width: f32,
+    pub height: f32,
+    /// `+0x08`: the third size float (0.02 bullet, 0.3 super; `FUN_0049A080` reads it as `row+8`).
+    pub depth: f32,
+    /// `+0x0C`: the decal name hash (`global_decal_<surface>_<bullet|super>_NN`).
+    pub decal: u32,
+    /// `+0x10`, `+0x14`, `+0x18`, `+0x1C`: stored as shipped (the second name hash on a super row, the gate byte, the
+    /// `0x049A18D6` / `0xCB188C86` pair).
+    pub words: [u32; 4],
+}
+
+/// The `decaltable` asset (type `0x3B0AABF8`) as the exe's resident effect table holds it: `INFO` is `{u16 1, u16 count}` and
+/// `DECL` holds records of `{u32 key, EffectRow}` (0x24 bytes), the first `count` used (the shipped `DECL` carries one
+/// zero record more); the exe places each in a `count.next_power_of_two()`-slot
+/// open-addressed set by [`hash_probe`]'s walk, and a lookup answers the row of the key's slot.
+#[derive(Clone, Debug, Default)]
+pub struct EffectTable {
+    size: u32,
+    keys: Vec<u32>,
+    rows: Vec<Option<EffectRow>>,
+}
+
+const EFFECT_RECORD: usize = 0x24;
+
+impl EffectTable {
+    /// Read a `decaltable` UCFX container.
+    pub fn parse(container: &[u8]) -> Result<Self, String> {
+        use mercs2_formats::ucfx::{read_ucfx_rows, UCFX_MARKER_OFFSET};
+        let rows = read_ucfx_rows(container)?;
+        let data_area = container.get(4..8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).ok_or("decaltable: short container")?;
+        let decl = rows.iter().find(|r| &r.tag == b"DECL").ok_or("decaltable: no DECL row")?;
+        if decl.rel_off == UCFX_MARKER_OFFSET {
+            return Err("decaltable: DECL has no body".into());
+        }
+        let start = data_area + decl.rel_off as usize;
+        let body = container.get(start..start + decl.size as usize).ok_or("decaltable: DECL exceeds the container")?;
+        let info = rows.iter().find(|r| &r.tag == b"INFO").ok_or("decaltable: no INFO row")?;
+        let istart = data_area + info.rel_off as usize;
+        let ib = container.get(istart..istart + 4).ok_or("decaltable: short INFO")?;
+        let count = u16::from_le_bytes([ib[2], ib[3]]) as usize;
+        let words = |rec: &[u8], k: usize| u32::from_le_bytes([rec[4 * k], rec[4 * k + 1], rec[4 * k + 2], rec[4 * k + 3]]);
+        let size = (count as u32).next_power_of_two().max(1);
+        let mut t = EffectTable { size, keys: vec![0; size as usize], rows: vec![None; size as usize] };
+        for i in 0..count {
+            let rec = body.get(i * EFFECT_RECORD..(i + 1) * EFFECT_RECORD).ok_or_else(|| format!("decaltable: record {i} exceeds DECL"))?;
+            let key = words(rec, 0);
+            let row = EffectRow {
+                width: f32::from_bits(words(rec, 1)),
+                height: f32::from_bits(words(rec, 2)),
+                depth: f32::from_bits(words(rec, 3)),
+                decal: words(rec, 4),
+                words: [words(rec, 5), words(rec, 6), words(rec, 7), words(rec, 8)],
+            };
+            let start = (key % size) as usize;
+            let slot = (start..size as usize).chain(0..start).find(|&s| t.keys[s] == 0).ok_or("decaltable: more records than slots")?;
+            t.keys[slot] = key;
+            t.rows[slot] = Some(row);
+        }
+        Ok(t)
+    }
+
+    /// The row of `key` (`FUN_008242B0` on the table's key array); `None` is the exe's -1, where it takes the table's inline
+    /// default row, which carries no decal.
+    pub fn row(&self, key: u32) -> Option<&EffectRow> {
+        hash_probe(&self.keys, self.size, key).and_then(|s| self.rows[s].as_ref())
+    }
+
+    /// The slot of `key`, as `FUN_008242B0` returns it.
+    pub fn slot(&self, key: u32) -> Option<usize> {
+        hash_probe(&self.keys, self.size, key)
+    }
+}
+
+/// A decal matrix (`0x00DF6B20` or `0x00DF6B44`): the body of a `materialparam` table of type 5 or 6 (`FUN_00633710`):
+/// `n_rows` surface keys, `n_cols` DamageKeys, then `n_rows * n_cols` cells of five dwords, row-major.
+#[derive(Clone, Debug, Default)]
+pub struct DecalMatrix {
+    n_rows: u32,
+    n_cols: u32,
+    row_keys: Vec<u32>,
+    col_keys: Vec<u32>,
+    cells: Vec<[u32; 5]>,
+}
+
+impl DecalMatrix {
+    /// `FUN_00633710`: store the counts, then read the keys and cells from `body`.
+    pub fn parse(n_rows: u32, n_cols: u32, body: &[u8]) -> Result<Self, String> {
+        let (r, c) = (n_rows as usize, n_cols as usize);
+        let need = 4 * (r + c + 5 * r * c);
+        if body.len() < need {
+            return Err(format!("decal matrix {n_rows} x {n_cols}: body is {} bytes, needs {need}", body.len()));
+        }
+        let mut w = body.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let row_keys: Vec<u32> = w.by_ref().take(r).collect();
+        let col_keys: Vec<u32> = w.by_ref().take(c).collect();
+        let cells = (0..r * c).map(|_| [(); 5].map(|_| w.next().unwrap_or(0))).collect();
+        Ok(DecalMatrix { n_rows, n_cols, row_keys, col_keys, cells })
+    }
+
+    /// `FUN_00633690`: the cell of (`surface`, `damage_key`). A key not found is index 0 on its axis. `None` when either
+    /// count is 0 (the callers' gate `cmp [esi+8],0 / cmp [esi+4],0` at `0x497ECF`).
+    pub fn cell(&self, surface: u32, damage_key: u32) -> Option<[u32; 5]> {
+        if self.n_rows == 0 || self.n_cols == 0 {
+            return None;
+        }
+        let row = self.row_keys.iter().position(|&k| k == surface).unwrap_or(0);
+        let col = self.col_keys.iter().position(|&k| k == damage_key).unwrap_or(0);
+        self.cells.get(row * self.n_cols as usize + col).copied()
+    }
+}
+
+/// `FUN_0049718B` `0x497EE4`–`0x497F59`: the effect row of a hit on `surface` by `damage_key`. The cell's first dword is the
+/// effect key; 0 (the `any` column, and every cell without a mark) or a key the table does not hold has no row.
+pub fn effect_for<'a>(matrix: &DecalMatrix, table: &'a EffectTable, surface: u32, damage_key: u32) -> Option<&'a EffectRow> {
+    let cell = matrix.cell(surface, damage_key)?;
+    if cell[0] == 0 {
+        return None;
+    }
+    table.row(cell[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Control: the probe starts at `key mod size`, wraps, stops at an empty slot and never finds key 0. A linear scan of
+    /// the array would answer slot 0 for the second key.
+    #[test]
+    fn hash_probe_walks_from_the_key_slot_and_wraps() {
+        let keys = [0x2C, 0, 0, 0, 0x04, 0x84, 0x44, 0x24];
+        assert_eq!(hash_probe(&keys, 8, 0x04), Some(4));
+        assert_eq!(hash_probe(&keys, 8, 0x44), Some(6), "start 4, then 5, then 6");
+        assert_eq!(hash_probe(&keys, 8, 0x2C), Some(0), "start 4, 5, 6, 7 are other keys: the walk wraps to 0");
+        assert_eq!(hash_probe(&keys, 8, 0x3C), None, "the wrap meets 0x2C then the empty slot 1");
+        assert_eq!(hash_probe(&keys, 8, 0), None);
+        let full = [3, 5, 7, 9];
+        assert_eq!(hash_probe(&full, 4, 11), None, "a full ring without the key ends");
+        assert_eq!(hash_probe(&full, 4, 9), Some(3));
+    }
+
+    /// Control: a cell is (row, column) of its own keys, an unknown key is index 0, an empty matrix answers nothing.
+    #[test]
+    fn decal_matrix_cell_by_keys_and_index_zero_default() {
+        let w = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let body = w(&[10, 20, 1, 2, 3, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let m = DecalMatrix::parse(2, 3, &body).unwrap();
+        assert_eq!(m.cell(10, 2).map(|c| c[0]), Some(7));
+        assert_eq!(m.cell(20, 1).map(|c| c[0]), Some(8));
+        assert_eq!(m.cell(20, 2).map(|c| c[0]), Some(9));
+        assert_eq!(m.cell(20, 3).map(|c| c[0]), Some(0), "the second row's third cell");
+        assert_eq!(m.cell(99, 99).map(|c| c[0]), Some(0), "unknown row 0 and column 0 is cell 0");
+        assert_eq!(DecalMatrix::default().cell(1, 1), None);
+        assert!(DecalMatrix::parse(2, 3, &body[..20]).is_err());
+    }
 
     #[test]
     fn recovered_type_hash_constant() {
