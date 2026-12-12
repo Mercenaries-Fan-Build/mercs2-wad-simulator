@@ -695,9 +695,10 @@ pub trait EngineHost {
     fn airstrike_spawn(&mut self, kind: &str, pos: [f32; 3]) {
         let _ = (kind, pos);
     }
-    /// `Object.SetInvincible`.
-    fn object_set_invincible(&mut self, guid: u64, on: bool) {
-        let _ = (guid, on);
+    /// `Object.SetInvincible(guid, on = true, reason)` (`0x005CE5E0`): sets or clears the `reason`'s bit of the object's
+    /// invincible word (`RtDamageFlags` `+0x02`); `None` is the exe's default reason (bit 1).
+    fn object_set_invincible(&mut self, guid: u64, on: bool, reason: Option<&str>) {
+        let _ = (guid, on, reason);
     }
 
     // ===== Sys: game-state request + autosave (the world-load handshake `loadprobe` scores). =====
@@ -1200,9 +1201,10 @@ pub trait EngineHost {
         let _ = guid;
         0
     }
-    /// `Object.GetInvincible(guid)`.
-    fn object_get_invincible(&self, guid: u64) -> bool {
-        let _ = guid;
+    /// `Object.GetInvincible(guid[, reason])` (`0x005CE4D0`): without a reason, whether the invincible word is not 0;
+    /// with one, whether its bit is set.
+    fn object_get_invincible(&self, guid: u64, reason: Option<&str>) -> bool {
+        let _ = (guid, reason);
         false
     }
     /// `Object.GetMass(guid)`.
@@ -1285,9 +1287,10 @@ pub trait EngineHost {
         let _ = guid;
         0
     }
-    /// `Object.SetUnkillable(guid, on)`.
-    fn object_set_unkillable(&mut self, guid: u64, on: bool) {
-        let _ = (guid, on);
+    /// `Object.SetUnkillable(guid, on = true, reason)` (`0x005CE6E0`): the same on the unkillable word
+    /// (`RtDamageFlags` `+0x00`).
+    fn object_set_unkillable(&mut self, guid: u64, on: bool, reason: Option<&str>) {
+        let _ = (guid, on, reason);
     }
     /// `Object.SetInfiniteAmmo(guid, on)`.
     fn object_set_infinite_ammo(&mut self, guid: u64, on: bool) {
@@ -2688,9 +2691,9 @@ impl ScriptHost {
         crate::bindings::hud::fire_flash(&self.lua, callback, param)
     }
 
-    /// Fire the `ObjectDeath` handlers registered for `guid`.
-    pub fn fire_object_death(&self, guid: u64) -> LuaResult<()> {
-        crate::bindings::event::fire_object_death(&self.lua, guid)
+    /// Fire the `ObjectDeath` handlers registered for `guid`, with the death record's two words (`0x005F19B0`).
+    pub fn fire_object_death(&self, guid: u64, word4: u32, word8: u32) -> LuaResult<()> {
+        crate::bindings::event::fire_object_death(&self.lua, guid, word4, word8)
     }
 
     /// Fire the `ObjectInSeat` handlers matching `(occupant, vehicle, seat, action)` — the engine calls
