@@ -17,8 +17,10 @@ use mercs2_core::guidmap::SCENE_1A_SPAWNED;
 use mercs2_core::GuidMap;
 
 use crate::combat::components::WeaponFrame;
+use crate::combat::damage::{DamageHost, PlayerDamage};
 use crate::combat::firing::{FireHost, WeaponRecord};
 use crate::combat::round_spawn::{FakeProjectileRow, FlightNoise, KillHost, KillRecord, RoundHost, SceneHost, SceneObjectRow, SceneRecord};
+use crate::combat::projectile::HitHost;
 use crate::combat::{ControllerVelocity, ProjectilePhysics, WeaponTemplates};
 use crate::game_world::StreamingWorld;
 
@@ -62,6 +64,21 @@ pub struct EngineRoundHost<'a> {
     /// ambient population), which [`RoundHost::delete_listeners`] calls with the record's key; `None` where no consumer
     /// runs (the weapon tick's host), where the call is an error.
     pub listener: Option<&'a mut dyn FnMut(u32) -> Result<(), String>>,
+    /// The objects pass E kills in this step ([`KillSide`]); `None` where no kill runs, where the kill handler's reads are
+    /// errors.
+    pub kill: Option<&'a mut KillSide>,
+}
+
+/// What the kill handler reads and leaves of the objects it kills, beside the world it is handed
+/// ([`crate::gameplay::GameplaySystems`] fills it before pass E and applies it after).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KillSide {
+    /// The queue's guids with a HumanStateMachine ([`mercs2_core::HumanState`]).
+    pub humans: BTreeSet<u32>,
+    /// Their RuntimeHealth rows `[max, cur]`.
+    pub lives: BTreeMap<u32, [f32; 2]>,
+    /// The humans the handler gave to its human tail `FUN_00521700`, in order.
+    pub dead_humans: Vec<u32>,
 }
 
 /// An `Err` for a read or write of `what`, whose exe container the engine does not hold.
@@ -90,6 +107,51 @@ impl EngineRoundHost<'_> {
         if self.reported.borrow_mut().insert(address) {
             println!("[unported] FUN_00531850 0x{address:08X}: {what}: the engine answers nothing");
         }
+    }
+    /// [`DamageHost::unported`] through a shared borrow.
+    fn unported_once(&self, address: u32, guid: u32, what: &str) {
+        if self.reported.borrow_mut().insert(address) {
+            println!("[unported] hit path 0x{address:08X}: {what} (first met on 0x{guid:08X}): it does nothing");
+        }
+    }
+    fn kill_side(&mut self, guid: u32, what: &str) -> Result<&mut KillSide, String> {
+        self.kill.as_deref_mut().ok_or_else(|| unheld(guid, what))
+    }
+}
+
+impl DamageHost for EngineRoundHost<'_> {
+    fn unported(&mut self, address: u32, guid: u32, what: &str) {
+        self.unported_once(address, guid, what);
+    }
+    fn entity(&self, guid: u32) -> Result<Option<mercs2_core::Entity>, String> {
+        Ok(self.gm()?.entity_of(guid))
+    }
+    /// `0x00617770`: the Players relation's row of `guid`, joined (`+0x30` not −1) and remote (`+0x58`).
+    fn remote_character(&self, guid: u32) -> Result<bool, String> {
+        Ok(self.players.is_some_and(|w| w.roster.iter().any(|p| p.character == u64::from(guid) && p.viewport != -1 && p.remote)))
+    }
+    /// A seated player is taken as not sheltered: the seat's SeatParameters bit `0x2000` is not read here (reported once).
+    fn player(&self, guid: u32) -> Result<Option<PlayerDamage>, String> {
+        let Some(p) = self.players.and_then(|w| w.roster.iter().find(|p| p.character != 0 && p.character == u64::from(guid))) else { return Ok(None) };
+        if p.control_source != 0 {
+            self.unported_once(0x0052_2101, guid, "the seat's SeatParameters bit 0x2000, which shelters a seated player from damage: he is taken as not sheltered");
+        }
+        Ok(Some(PlayerDamage { health_clamp: p.health_clamp, survival: p.survival.enabled, sheltered: false }))
+    }
+    fn joined_players(&self) -> u32 {
+        self.players.map_or(0, |w| w.roster.iter().filter(|p| p.viewport != -1).count() as u32)
+    }
+}
+
+impl HitHost for EngineRoundHost<'_> {
+    /// The node of the object's model instance ([`StreamingWorld::instance_hardpoint`], as the fire path's `0x00688770`).
+    fn node_position(&mut self, guid: u32, hash: u32) -> Result<Option<[f32; 3]>, String> {
+        let m = self.stream(guid, "the node 0x00688970")?.instance_hardpoint(crate::game_world::HardpointLookup::FindTransforms, guid, hash)?;
+        Ok(m.map(|m| [m[12], m[13], m[14]]))
+    }
+    /// The co-op friendly-fire option is not held: off.
+    fn friendly_fire(&self) -> bool {
+        false
     }
 }
 
@@ -285,7 +347,8 @@ impl RoundHost for EngineRoundHost<'_> {
         Ok(self.weapons.get(&weapon).copied())
     }
     fn association_row(&self, guid: u32) -> Result<Option<u32>, String> {
-        Err(unheld(guid, "the Association container 0x00DF7F88"))
+        self.unported_once(0x00DF_7F88, guid, "the Association container: no side is answered, so a round hurts its own side too");
+        Ok(None)
     }
     fn instance_acquire(&mut self, key: u32) -> Result<u32, String> {
         Err(unheld(key, "the pool return's instance (FUN_00649C60, 0x00649DE0)"))
@@ -365,57 +428,73 @@ impl RoundHost for EngineRoundHost<'_> {
 
 impl KillHost for EngineRoundHost<'_> {
     fn kill_ignored(&mut self, guid: u32) -> Result<bool, String> {
-        Err(unheld(guid, "FUN_006CD910"))
+        self.remote_character(guid)
     }
     fn light_or_flare_row(&self, guid: u32) -> Result<bool, String> {
-        Err(unheld(guid, "the LightObject 0x017BEB18 / FlareObject 0x017BE4D8 containers"))
+        self.unported_once(0x0052_352C, guid, "the LightObject 0x017BEB18 / FlareObject 0x017BE4D8 containers: no row is answered");
+        Ok(false)
     }
     fn human_state_row(&self, guid: u32) -> Result<bool, String> {
-        Err(unheld(guid, "the HumanStateMachine container 0x00DF9990"))
+        self.kill.as_ref().map(|k| k.humans.contains(&guid)).ok_or_else(|| unheld(guid, "the HumanStateMachine container 0x00DF9990"))
     }
     fn mark_layer(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "the RuntimeLayerId mark (0x005235A6)"))
+        self.unported_once(0x0052_35A6, guid, "the killed object's layer mark");
+        Ok(())
     }
     fn health_row(&self, guid: u32) -> Result<Option<[f32; 2]>, String> {
-        Err(unheld(guid, "the RuntimeHealth container 0x017BEF78"))
+        self.kill.as_ref().map(|k| k.lives.get(&guid).copied()).ok_or_else(|| unheld(guid, "the RuntimeHealth container 0x017BEF78"))
     }
-    fn set_health(&mut self, guid: u32, _cur: f32) -> Result<(), String> {
-        Err(unheld(guid, "the RuntimeHealth container 0x017BEF78"))
+    fn set_health(&mut self, guid: u32, cur: f32) -> Result<(), String> {
+        if let Some(row) = self.kill_side(guid, "the RuntimeHealth container 0x017BEF78")?.lives.get_mut(&guid) {
+            row[1] = cur;
+        }
+        Ok(())
     }
     fn kill_nodes(&mut self, guid: u32, _destroy_msgs: bool) -> Result<(), String> {
-        Err(unheld(guid, "the RuntimeNodeHealth container 0x017BEFC8"))
+        self.unported_once(0x0052_360A, guid, "the killed object's parts (RuntimeNodeHealth 0x017BEFC8)");
+        Ok(())
     }
     fn instance_claim(&mut self, instance: u32) -> Result<bool, String> {
         Err(unheld(instance, "the model instance +0x10 (0x005236F7)"))
     }
     fn kill_rows(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "the RtTickDamage 0x017BFBF8 / RuntimeHomingTarget 0x017BF748 containers"))
+        self.unported_once(0x0052_3719, guid, "the RtTickDamage 0x017BFBF8 / RuntimeHomingTarget 0x017BF748 rows' removal");
+        Ok(())
     }
     fn kill_notify(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "FUN_0050F7E0"))
+        self.unported_once(0x0050_F7E0, guid, "the kill's notice FUN_0050F7E0");
+        Ok(())
     }
     fn kill_links(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "the RuntimePhysicalLink weapon loop (0x00523755, FUN_005219A0)"))
+        self.unported_once(0x0052_3755, guid, "the killed object's linked weapons (FUN_005219A0)");
+        Ok(())
     }
     fn spawn_on_death(&mut self, record: &KillRecord) -> Result<(), String> {
-        Err(unheld(record.guid, "the SpawnOnDeath block (0x00523801)"))
+        self.unported_once(0x0052_3801, record.guid, "the SpawnOnDeath block: nothing is spawned");
+        Ok(())
     }
     fn on_death_script(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "the OnDeath Lua call (0x005246E9)"))
+        self.unported_once(0x0052_46E9, guid, "the object's OnDeath Lua call");
+        Ok(())
     }
     fn killed_by_player(&mut self, record: &KillRecord) -> Result<(), String> {
-        Err(unheld(record.guid, "the KilledByPlayer Lua call (0x00524839)"))
+        self.unported_once(0x0052_4839, record.guid, "the co-op KilledByPlayer Lua call");
+        Ok(())
     }
-    /// The human tail `FUN_00521700`: the NPC stream's, not ported.
+    /// The human tail `FUN_00521700` (body `0x00608750`): the guid is kept for the caller, which posts the human's `Die`
+    /// message ([`crate::gameplay::GameplaySystems::take_human_deaths`]).
     fn kill_human(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "the human kill tail FUN_00521700 (not ported)"))
+        self.kill_side(guid, "the human kill tail FUN_00521700")?.dead_humans.push(guid);
+        Ok(())
     }
-    /// The "other" tail `0x00524864`–`0x005249DD`: not ported.
+    /// The "other" tail `0x00524864`–`0x005249DD`: not ported, the object stays with health 0.
     fn kill_other(&mut self, guid: u32) -> Result<(), String> {
-        Err(unheld(guid, "the kill tail of a guid neither round nor human, 0x00524864..0x005249DD (not ported)"))
+        self.unported_once(0x0052_4864, guid, "the kill tail of an object neither round nor human (its state machine, else its deletion): it stays with health 0");
+        Ok(())
     }
     fn kill_done(&mut self, record: &KillRecord) -> Result<(), String> {
-        Err(unheld(record.guid, "FUN_004D5140"))
+        self.unported_once(0x004D_5140, record.guid, "the object-death queue's post (Event.ObjectDeath, the corpse manager)");
+        Ok(())
     }
 }
 
@@ -580,7 +659,7 @@ mod tests {
         fakes: &'a mut BTreeMap<u32, FakeProjectileRow>,
         weapons: &'a BTreeMap<u32, (u32, u32)>,
     ) -> EngineRoundHost<'a> {
-        EngineRoundHost { guids, queue, templates: None, deleting: false, stream: None, players: None, reported, requests, fakes, weapons, listener: None }
+        EngineRoundHost { guids, queue, templates: None, deleting: false, stream: None, players: None, reported, requests, fakes, weapons, listener: None, kill: None }
     }
 
     /// The scene reads answer from the GuidMap: the SceneObject frame (stored i16s, word 1), the state bits,
@@ -692,8 +771,8 @@ mod tests {
         assert!(h.delete_check(0x4000_0001, 0, 0, 0).unwrap_err().contains("no roster"));
         assert!(h.id_row(0x4000_0001).unwrap_err().contains("no streaming world"));
         assert_eq!(h.fake_row(1), Ok(None), "the RuntimeFakeProjectile container holds no row for 1");
-        assert!(h.kill_human(1).unwrap_err().contains("FUN_00521700"));
-        assert!(h.kill_other(1).unwrap_err().contains("0x00524864"));
+        assert!(h.kill_human(1).unwrap_err().contains("FUN_00521700"), "no kill runs on this host");
+        assert!(h.health_row(1).unwrap_err().contains("0x017BEF78"));
         assert!(h.projectile_physics_row(1).unwrap_err().contains("not loaded"));
         let t = WeaponTemplates::default();
         h.templates = Some(&t);
