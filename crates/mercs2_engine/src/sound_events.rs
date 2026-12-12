@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use crate::audio::banks::{OWNER_VEHICLE, OWNER_WEAPON, TYPE_SOUNDBANK, TYPE_WAVEBANK};
-use crate::audio::vehicle_engine::{BoatEngine, EngineSound, Reading};
+use crate::audio::vehicle_engine::{EngineModel, EngineSound, Reading, NO_PARAM};
 use crate::audio::{AudioEngine, CueHandle};
 use crate::combat::firing::{EVENT_DRY_FIRE, EVENT_FIRED, EVENT_TRIGGER_PRESSED, EVENT_TRIGGER_RELEASED};
 use crate::combat::inventory::{EVENT_GIVEN, EVENT_READIED};
@@ -28,8 +28,6 @@ use mercs2_core::random::Lcg;
 use mercs2_formats::sound_table::{SoundTables, SHOT_VARIANTS};
 use mercs2_formats::vehicle_engines::{EngineRecord, VehicleEngines};
 
-/// The third key of an action that takes none.
-const NO_PARAM: u32 = 0x27DE_7135;
 /// The tables' "no sound" cue, which `FUN_005FD760` drops (`0x005FD797`).
 const NO_SOUND: u32 = 0xBA71_C11C;
 /// Messages the queue `0x01228CB0` holds; a full one drops the post (`FUN_00423AC0`).
@@ -92,6 +90,8 @@ pub trait SoundSource {
     fn character_vehicle(&self) -> Option<(u32, bool)>;
     /// What a vehicle's engine model reads; `None` for one that is gone or whose class has no ported model.
     fn engine_reading(&self, vehicle: u32) -> Option<Reading>;
+    /// The vehicles with a reading.
+    fn engine_vehicles(&self) -> Vec<u32>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,7 +103,7 @@ enum Order {
 }
 
 /// One post: the tables' key for the cue, and the object it is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Message {
     order: Order,
     object: u32,
@@ -111,6 +111,8 @@ struct Message {
     sound_set: u32,
     action: u32,
     param: u32,
+    /// Words `+0xC` and `+0x10`: a parameter the cue starts with.
+    value: Option<(u32, f32)>,
 }
 
 /// The take each weapon's shots use (`0x005FF7C0`; X360 `0x82361AE8` and the ring in `0x82360FA8`): drawn when a
@@ -221,7 +223,7 @@ struct VehicleEngine {
     /// `+0x0B`: it is the player's and its bank was not in when it started.
     bank_missing: bool,
     /// `+0x0C`.
-    model: BoatEngine,
+    model: EngineModel,
     /// The record `FUN_024EA880` (VM) answers for its sound set.
     record: EngineRecord,
 }
@@ -235,8 +237,7 @@ pub struct SoundTranslator {
     /// The cues started here that have not ended.
     playing: Vec<(u32, u32, CueHandle)>,
     own_layers_logged: bool,
-    /// The engines by vehicle. Departure: retail builds one when the vehicle activates (`0x0066DAF0`), the port at its
-    /// first seat event; until then it would only stand still.
+    /// The engines by vehicle.
     engines: BTreeMap<u32, VehicleEngine>,
     /// The vehicle the wanted vehicle bank is for (`[0x015386B4]` `+0x818`); 0 for none.
     bank_vehicle: u32,
@@ -267,7 +268,7 @@ impl Default for SoundTranslator {
 impl SoundTranslator {
     /// `FUN_00423AC0`, a weapon's.
     fn post(&mut self, order: Order, object: u32, sound_set: u32, action: u32, param: u32) {
-        self.post_as(Message { order, object, category: Category::Weapon, sound_set, action, param });
+        self.post_as(Message { order, object, category: Category::Weapon, sound_set, action, param, value: None });
     }
 
     fn post_as(&mut self, message: Message) {
@@ -279,13 +280,31 @@ impl SoundTranslator {
     /// `FUN_00423AC0`, an engine's.
     fn post_engine(&mut self, order: Order, vehicle: u32, sound_set: u32, actions: &[u32]) {
         for &action in actions {
-            self.post_as(Message { order, object: vehicle, category: Category::Engine, sound_set, action, param: NO_PARAM });
+            self.post_as(Message { order, object: vehicle, category: Category::Engine, sound_set, action, param: NO_PARAM, value: None });
+        }
+    }
+
+    /// The messages an engine's model posts.
+    fn post_model(&mut self, vehicle: u32, sound_set: u32, sounds: &[EngineSound]) {
+        for &sound in sounds {
+            let (order, action, param, value) = match sound {
+                EngineSound::Start(action) => (Order::Start, action, NO_PARAM, None),
+                EngineSound::Stop(action) => (Order::Stop, action, NO_PARAM, None),
+                EngineSound::StartWith { action, key, param, value } => (Order::Start, action, key, Some((param, value))),
+            };
+            self.post_as(Message { order, object: vehicle, category: Category::Engine, sound_set, action, param, value });
         }
     }
 
     /// `FUN_005FA720` over the engines (`FUN_006092E0` to `FUN_00604470`), then the bank pass' late start
-    /// (`0x00602A78`): the player's vehicle bank has come in. It runs before the frame's events.
-    pub fn update_engines(&mut self, dt: f32, source: &dyn SoundSource, audio: &AudioEngine) {
+    /// (`0x00602A78`): the player's vehicle bank has come in. It runs before the frame's events. A vehicle new to the world
+    /// gets its engine here; retail's is made at its activation (`0x0066DAF0`).
+    pub fn update_engines(&mut self, dt: f32, source: &dyn SoundSource, engines: Option<&VehicleEngines>, audio: &AudioEngine) {
+        if engines.is_some() {
+            for vehicle in source.engine_vehicles() {
+                self.engine(vehicle, source, engines);
+            }
+        }
         let driven = source.character_vehicle().filter(|&(_, driver)| driver).map(|(vehicle, _)| vehicle);
         for vehicle in self.engines.keys().copied().collect::<Vec<_>>() {
             let Some(reading) = source.engine_reading(vehicle) else {
@@ -299,13 +318,12 @@ impl SoundTranslator {
             let Some(e) = self.engines.get_mut(&vehicle) else { continue };
             let mut sounds = Vec::new();
             let reading = Reading { occupied: driven == Some(vehicle), ..reading };
+            let stalled = e.model.stalled();
             e.model.update(&e.record, dt, reading, &mut self.gear_rng, &mut sounds);
-            let set = e.record.sound_set;
-            for sound in sounds {
-                match sound {
-                    EngineSound::Start(action) => self.post_engine(Order::Start, vehicle, set, &[action]),
-                    EngineSound::Stop(action) => self.post_engine(Order::Stop, vehicle, set, &[action]),
-                }
+            let (set, stalls) = (e.record.sound_set, !stalled && e.model.stalled());
+            self.post_model(vehicle, set, &sounds);
+            if stalls {
+                self.stop_engine(vehicle);
             }
         }
         let late = self.bank_vehicle;
@@ -318,7 +336,8 @@ impl SoundTranslator {
     /// started and before their emitters move.
     pub fn engine_params(&self, audio: &mut AudioEngine) {
         for (&vehicle, e) in &self.engines {
-            audio.set_object_params(u64::from(vehicle), &e.model.params());        }
+            audio.set_object_params(u64::from(vehicle), &e.model.params());
+        }
     }
 
     /// `FUN_005FE880`: one event of the link-event queue.
@@ -398,14 +417,14 @@ impl SoundTranslator {
             return true;
         }
         let Some(set) = source.sound_effect(vehicle).filter(|r| r.engine as i32 >= 1).map(|r| r.sound_set) else { return false };
-        let record = engines.and_then(|t| t.record(set)).filter(|_| source.engine_reading(vehicle).is_some());
-        let Some(record) = record else {
+        let model = source.engine_reading(vehicle).and_then(|r| r.motion).map(|m| EngineModel::new(&m));
+        let (Some(record), Some(model)) = (engines.and_then(|t| t.record(set)), model) else {
             if self.silent_logged.insert(set) {
-                println!("[unported] FUN_006044F0: no engine for 0x{vehicle:08X} (sound set 0x{set:08X}): only a boat's model is ported, over a loaded VehicleEngines row (stream audio, cars, tanks and helicopters); it stays silent");
+                println!("[unported] FUN_006044F0: no engine for 0x{vehicle:08X} (sound set 0x{set:08X}): only the boat's and the car's models are ported, over a loaded VehicleEngines row (stream audio, tanks and helicopters); it stays silent");
             }
             return false;
         };
-        let engine = VehicleEngine { playing: false, stop_pending: false, own: false, bank_missing: false, model: BoatEngine::default(), record };
+        let engine = VehicleEngine { playing: false, stop_pending: false, own: false, bank_missing: false, model, record };
         self.engines.insert(vehicle, engine);
         true
     }
@@ -415,6 +434,9 @@ impl SoundTranslator {
         let Some(e) = self.engines.get_mut(&vehicle) else { return };
         let (was_playing, was_own, set) = (e.playing, e.own, e.record.sound_set);
         (e.playing, e.stop_pending, e.own, e.bank_missing) = (true, false, own, own && !loaded);
+        if own {
+            println!("[sound] the player's engine 0x{vehicle:08X} (sound set 0x{set:08X}) {}, its bank {}", if was_playing { "goes on" } else { "starts" }, if loaded { "in" } else { "still out" });
+        }
         if !was_playing {
             self.post_engine(Order::Start, vehicle, set, if own && loaded { &ENGINE_OWN } else { &ENGINE_ANY });
             if startup {
@@ -436,12 +458,16 @@ impl SoundTranslator {
     /// `FUN_00604D30(0)`.
     fn stop_engine(&mut self, vehicle: u32) {
         let Some(e) = self.engines.get_mut(&vehicle) else { return };
-        let (playing, own, set) = (e.playing, e.own && !e.bank_missing, e.record.sound_set);
+        let (playing, own, set, rest) = (e.playing, e.own && !e.bank_missing, e.record.sound_set, e.model.stopped());
         e.stop_pending = false;
         if playing {
+            if e.own {
+                println!("[sound] the player's engine 0x{vehicle:08X} stops");
+            }
             (e.playing, e.own, e.bank_missing) = (false, false, false);
             self.post_engine(Order::Stop, vehicle, set, if own { &ENGINE_OWN } else { &ENGINE_ANY });
             self.post_engine(Order::Start, vehicle, set, &[ENGINE_SHUTDOWN]);
+            self.post_model(vehicle, set, rest);
         }
     }
 
@@ -506,7 +532,7 @@ impl SoundTranslator {
                 Order::Stop => audio.stop_object_cue(u64::from(m.object), cue),
                 Order::Start if cue == 0 || cue == NO_SOUND => {}
                 // A refused start is in the not-played log.
-                Order::Start if m.category == Category::Engine => drop(audio.cue_sound_on_object(u64::from(m.object), source.position(m.object), cue)),
+                Order::Start if m.category == Category::Engine => drop(audio.cue_sound_on_object_with(u64::from(m.object), source.position(m.object), cue, m.value)),
                 Order::Start => {
                     if self.overlaps.start(m.object, cue) {
                         over.push((m.object, cue));
