@@ -16,7 +16,7 @@
 //!   is the render seam this crate hands off to — NOT implemented here. Each instance carries the
 //!   projection *inputs* (position, surface normal, tangent, size, super flag) the draw pass consumes.
 
-use mercs2_core::glam::Vec3;
+use mercs2_core::glam::{Mat4, Vec3};
 
 use crate::table::DecalDef;
 
@@ -27,6 +27,18 @@ pub const DEFAULT_POOL_CAP: usize = 256;
 /// Fraction of an instance's lifetime over which it fades out before expiry (the trailing window).
 /// Reimpl choice — the exact `DecalsUpdate` fade curve is data/unrecovered.
 pub const FADE_FRACTION: f32 = 0.25;
+
+/// A mark tied to a node of an object (`FUN_00499810` keeps the mark's corners in the struck node's own frame): the
+/// object's guid, the node, and the mark's centre, facing and roll in that node's frame. Each step the pool puts
+/// them through the node's current matrix ([`DecalPool::follow`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor {
+    pub guid: u32,
+    pub node: u32,
+    pub local_position: Vec3,
+    pub local_normal: Vec3,
+    pub local_tangent: Vec3,
+}
 
 /// One live projected-decal instance — the projection inputs + its aging state.
 ///
@@ -50,6 +62,9 @@ pub struct DecalInstance {
     pub lifetime: f32,
     /// `EnableSuperDecal` higher-coverage variant (from the def) — selects the `_super` shader.
     pub super_decal: bool,
+    /// The object and model node the mark sits on, and the mark in that node's frame; `None` = the mark
+    /// belongs to the world (ground, a blast).
+    pub anchor: Option<Anchor>,
     /// Monotonic spawn sequence — the tie-breaker used to evict the oldest instance when the pool is
     /// full. Lower = older.
     seq: u64,
@@ -123,6 +138,7 @@ impl DecalPool {
             age: 0.0,
             lifetime: def.lifetime,
             super_decal: def.super_decal,
+            anchor: None,
             seq,
             alive: true,
         };
@@ -147,6 +163,43 @@ impl DecalPool {
             .unwrap_or(0);
         self.slots[idx] = inst;
         idx
+    }
+
+    /// Tie slot `idx`'s mark to `guid`'s `node`, whose world matrix is `node_world` now: the mark's world centre, facing
+    /// and roll are taken into the node's frame. A slot that is not live is left alone.
+    pub fn anchor(&mut self, idx: usize, guid: u32, node: u32, node_world: Mat4) {
+        let Some(s) = self.slots.get_mut(idx).filter(|s| s.alive) else { return };
+        let inv = node_world.inverse();
+        s.anchor = Some(Anchor {
+            guid,
+            node,
+            local_position: inv.transform_point3(s.position),
+            local_normal: inv.transform_vector3(s.normal),
+            local_tangent: inv.transform_vector3(s.tangent),
+        });
+    }
+
+    /// Put every anchored mark where its node is now: `frame(guid, node)` answers the node's world matrix. A mark whose
+    /// object answers `Ok(None)` (the object or node is gone) is freed with it; an `Err` keeps the mark where it was and is
+    /// returned, with the number of marks freed.
+    pub fn follow(&mut self, frame: &mut dyn FnMut(u32, u32) -> Result<Option<Mat4>, String>) -> (usize, Vec<String>) {
+        let (mut freed, mut errors) = (0, Vec::new());
+        for s in self.slots.iter_mut().filter(|s| s.alive) {
+            let Some(a) = s.anchor else { continue };
+            match frame(a.guid, a.node) {
+                Ok(Some(m)) => {
+                    s.position = m.transform_point3(a.local_position);
+                    s.normal = m.transform_vector3(a.local_normal);
+                    s.tangent = m.transform_vector3(a.local_tangent);
+                }
+                Ok(None) => {
+                    s.alive = false;
+                    freed += 1;
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        (freed, errors)
     }
 
     /// `DecalsUpdate` — age every live instance by `dt` and `DecalUnlock` (free) any whose lifetime
@@ -265,6 +318,57 @@ mod tests {
         pool.update(1.75);
         let a = pool.iter_live().next().unwrap().alpha();
         assert!((a - 0.5).abs() < 1e-5, "half-faded, got {a}");
+    }
+
+    /// A mark on a node follows that node's matrix: tied while the car is at the origin, then the car is moved 20 m
+    /// and turned a quarter turn; the mark is at the same place on the car, and in the air nowhere.
+    #[test]
+    fn an_anchored_mark_follows_its_nodes_matrix() {
+        let mut pool = DecalPool::new(4);
+        let car0 = Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0));
+        let idx = pool.spawn(&def(1, 100.0), Vec3::new(1.0, 0.5, 0.0), Vec3::X, Vec3::Y);
+        pool.anchor(idx, 0x4000_000E, 7, car0);
+        let car1 = Mat4::from_translation(Vec3::new(20.0, 0.0, 0.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let (freed, errors) = pool.follow(&mut |g, n| Ok((g == 0x4000_000E && n == 7).then_some(car1)));
+        assert_eq!((freed, errors.len()), (0, 0));
+        let m = pool.iter_live().next().unwrap();
+        let want = car1.transform_point3(Vec3::new(1.0, 0.5, 0.0));
+        assert!((m.position - want).length() < 1e-5, "mark at {:?}, want {want:?}", m.position);
+        assert!((m.normal - car1.transform_vector3(Vec3::X)).length() < 1e-5, "its facing turns with the car");
+    }
+
+    /// A mark whose object is gone is freed with it; a failed read keeps the mark where it was; a mark with no anchor
+    /// stays where the world put it.
+    #[test]
+    fn a_mark_goes_with_its_object_and_a_world_mark_stays() {
+        let mut pool = DecalPool::new(4);
+        let on = pool.spawn(&def(1, 100.0), Vec3::ONE, Vec3::Y, Vec3::X);
+        pool.anchor(on, 1, 0, Mat4::IDENTITY);
+        pool.spawn(&def(2, 100.0), Vec3::new(9.0, 0.0, 0.0), Vec3::Y, Vec3::X);
+        let (freed, errors) = pool.follow(&mut |_, _| Err("no frame".to_string()));
+        assert_eq!((freed, errors.len(), pool.live_count()), (0, 1, 2));
+        let (freed, _) = pool.follow(&mut |_, _| Ok(None));
+        assert_eq!((freed, pool.live_count()), (1, 1));
+        assert_eq!(pool.iter_live().next().unwrap().position, Vec3::new(9.0, 0.0, 0.0));
+    }
+
+    /// The step's work for 100 marks on moving nodes: every one is put through its node's matrix. The time of the whole pass
+    /// is printed (`--nocapture`); it holds every mark's pose as the matrix gives it.
+    #[test]
+    fn a_hundred_anchored_marks_follow_in_one_pass() {
+        let mut pool = DecalPool::new(128);
+        for i in 0..100 {
+            let idx = pool.spawn(&def(i, 100.0), Vec3::new(i as f32, 1.0, 0.0), Vec3::Z, Vec3::Y);
+            pool.anchor(idx, 1 + i % 4, 0, Mat4::IDENTITY);
+        }
+        let m = Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0));
+        let t = std::time::Instant::now();
+        let (freed, errors) = pool.follow(&mut |_, _| Ok(Some(m)));
+        println!("follow of 100 marks: {:?}", t.elapsed());
+        assert_eq!((freed, errors.len(), pool.live_count()), (0, 0, 100));
+        for (i, inst) in pool.iter_live().enumerate() {
+            assert_eq!(inst.position, Vec3::new(i as f32 + 5.0, 1.0, 0.0));
+        }
     }
 
     #[test]
