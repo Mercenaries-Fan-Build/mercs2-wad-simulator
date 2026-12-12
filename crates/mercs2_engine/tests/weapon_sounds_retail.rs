@@ -95,7 +95,8 @@ impl Rig {
         let mut peak = 0;
         for _ in 0..n {
             self.host.borrow_mut().serve_sound_banks().unwrap_or_else(|e| panic!("{e}"));
-            self.host.borrow_mut().update_sound_events();
+            let (mut seats, havok) = (mercs2_engine::subscriber_queue::LinkQueueGame::default(), mercs2_engine::physics::hkp::HavokWorld::default());
+            self.host.borrow_mut().update_sound_events(&mut seats, &havok, DT).unwrap_or_else(|e| panic!("{e}"));
             self.host.borrow().update_sound_emitters(DT);
             audio.borrow_mut().tick(DT);
             let mix = audio.borrow_mut().render(1600);
