@@ -1339,16 +1339,14 @@ impl Mercs2Game {
             // Start the live-bridge server (see `bridge_host`). `None` if the port is busy (the retail
             // ASI is running, or another instance) — the game boots regardless.
             bridge: {
-                let b = crate::bridge_host::BridgeHost::start();
+                let addr = crate::bridge_host::addr_from_args(&std::env::args().collect::<Vec<_>>()).unwrap_or_else(|e| {
+                    eprintln!("mercs2_game: {e}");
+                    std::process::exit(2);
+                });
+                let b = crate::bridge_host::BridgeHost::start(&addr);
                 match &b {
-                    Some(_) => println!(
-                        "[mercs2_game] live bridge listening on {} — the Workshop console can attach",
-                        mercs2_bridge::DEFAULT_ADDR
-                    ),
-                    None => println!(
-                        "[mercs2_game] live bridge port {} busy — running without a console attach",
-                        mercs2_bridge::DEFAULT_ADDR
-                    ),
+                    Some(_) => println!("[mercs2_game] live bridge listening on {addr} — the Workshop console can attach"),
+                    None => println!("[mercs2_game] live bridge port {addr} busy — running without a console attach"),
                 }
                 b
             },
