@@ -356,16 +356,16 @@ impl GameRuntime {
             return;
         }
         let n = {
-            let host = host.borrow();
-            let guids = guids.borrow();
-            let rng = host.game_rng();
+            // The host is borrowed one read at a time: the EquipmentLink complete borrows it mutably (its loadout host).
+            let rng = host.borrow().game_rng();
             let mut rng = rng.borrow_mut();
-            let inputs_of = |ecs: &mercs2_core::World, guid| crate::locomotion::agent_inputs(ecs, &guids, &stream.borrow(), guid);
+            let inputs_of = |ecs: &mercs2_core::World, guid| crate::locomotion::agent_inputs(ecs, &guids.borrow(), &stream.borrow(), guid);
             let mut soldier = |ecs: &mercs2_core::World, at: crate::spawn::SoldierAt, rng: &mut mercs2_core::random::Lcg, rt_flags: &mut u16| {
-                let is_player = host.player().roster.iter().any(|p| p.character == u64::from(at.guid));
+                let is_player = host.borrow().player().roster.iter().any(|p| p.character == u64::from(at.guid));
                 stream.borrow_mut().soldier_node(ecs, at, is_player, rng, rt_flags)
             };
-            let hsm_of = |guid: u32| stream.borrow().hsm_creation(guid, host.seat_of(u64::from(guid)).is_some());
+            let hsm_of = |guid: u32| stream.borrow().hsm_creation(guid, host.borrow().seat_of(u64::from(guid)).is_some());
+            let mut equipment = |ecs: &mut mercs2_core::World, holder: mercs2_core::Entity| host.borrow_mut().equipment_link_complete(ecs, holder);
             crate::locomotion::apply_human_ops(
                 &mut world.borrow_mut(),
                 &mut self.havok_game,
@@ -373,8 +373,8 @@ impl GameRuntime {
                 &mut self.ai.borrow_mut(),
                 ops,
                 &mut |guid| Ok(stream.borrow().riding_of(guid)),
-                &|guid| crate::riding::seated_in(&host, guid),
-                &mut crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: Some(&mut soldier), hsm_of: Some(&hsm_of) },
+                &|guid| crate::riding::seated_in(&host.borrow(), guid),
+                &mut crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: Some(&mut soldier), hsm_of: Some(&hsm_of), equipment: Some(&mut equipment) },
             )
             .unwrap_or_else(|e| panic!("[npc] {e}"))
         };
