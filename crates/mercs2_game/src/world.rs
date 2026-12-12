@@ -3862,7 +3862,7 @@ impl Mercs2Game {
             mercs2_engine::locomotion::agent_inputs(ecs, &guids, &s.borrow(), guid)
         };
         // the retry builds agents only: no HumanAnimationSystem complete runs in it
-        let mut agents = mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: None, hsm_of: None };
+        let mut agents = mercs2_engine::locomotion::AgentWorld { rng: &mut rng, inputs_of: &inputs_of, soldier: None, hsm_of: None, equipment: None };
         mercs2_engine::locomotion::retry_pending_agents(&world.borrow(), &rt.havok_game, &mut rt.ai.borrow_mut(), &|guid| guids.entity_of(guid), &|guid| mercs2_engine::riding::seated_in(&host, guid), &mut agents)
             .unwrap_or_else(|e| panic!("[npc] {e}"));
     }
