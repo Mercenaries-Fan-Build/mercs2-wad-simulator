@@ -3583,6 +3583,11 @@ impl Mercs2Game {
             // The lamp switches `Vehicle.SetParts` queued (`0x5139D0`).
             let mut switches = self.script_host.borrow_mut().take_part_switches();
             switches.extend(self.runtime.take_lamp_switches());
+            // The front-light handler `0x24864C0` on the events its link-queue reader took this frame, after the
+            // frame's seat changes.
+            let front_events = self.runtime.havok_game.link_queue.take_front_lamp_events();
+            let gameplay = &mut self.runtime.gameplay;
+            switches.extend(sw.front_lamp_events(&front_events, |key, msg, driver, rows| gameplay.run_front_lamp(key, msg, driver, rows)));
             for (key, part, on) in switches {
                 if let Err(e) = sw.switch_vehicle_part(&mut *ctx.scene, &ctx.world.borrow(), key, part, on) {
                     eprintln!("[parts] 0x5139D0 for 0x{key:08X} part {part}: {e}; nothing switched");
