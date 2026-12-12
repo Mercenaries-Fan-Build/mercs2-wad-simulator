@@ -9,6 +9,8 @@
 //! - `a1a_blend_mid_mission.tsv`: the same functions run forward from the LooseMovementNodes blend of each
 //!   live civilian of `20261021_chris-jacobs-mid-mission.dmp`.
 //! - `a1a_blend_evaluate_constructed.tsv`: Blend Evaluate `0x736EC0` (`a1a_pose_emu.py`, x87 precision 53).
+//! - `a20/a20_blend_additive_constructed.tsv`: the same Evaluate's additive second pass (`a20_blend_additive_emu.py`).
+//! - `a21/a21_pose_snapshot_constructed.tsv`: the pose snapshot's capture `0x735DC0` (`a21_pose_snapshot_emu.py`).
 //! - `a1a_globalsrt_constructed.tsv`: GlobalSRT Fixup Evaluate `0x744120`, the CRT sin / cos run from the
 //!   capture's MSVCR80.
 //! - `a1a_add_track_constructed.tsv`: `0x738500` and `0x7385A0`.
@@ -247,6 +249,59 @@ fn bits_of(b: &BonePose) -> Vec<u32> {
 /// `a1a_blend_evaluate_constructed.tsv`: Blend Evaluate `0x736EC0` on constructed tracks and poses.
 #[test]
 fn the_blend_evaluate_equals_the_exe() {
+    assert_eq!(check_blend_evaluate("a1a_blend_evaluate_constructed.tsv", |_| {}), (17, 99, 0), "cases, bones, differing bones");
+}
+
+/// Gate A20 (`a20_blend_additive_emu.py`): the same Evaluate with weighted tracks of modes 1 and 2, its second pass
+/// `0x737423..0x73817F`. Controls: the two modes exchanged, and the additive tracks played as plain ones, must differ.
+#[test]
+fn the_blends_additive_pass_equals_the_exe() {
+    const TABLE: &str = "../a20/a20_blend_additive_constructed.tsv";
+    let (cases, bones, differing) = check_blend_evaluate(TABLE, |_| {});
+    assert_eq!((cases, bones, differing), (26, 158, 0), "cases, bones, differing bones");
+    let exchanged = check_blend_evaluate(TABLE, |flags| {
+        if *flags & 7 != 0 {
+            *flags ^= 3;
+        }
+    });
+    assert!(exchanged.2 > bones / 2, "modes 1 and 2 exchanged: {exchanged:?}");
+    let plain = check_blend_evaluate(TABLE, |flags| *flags &= !7);
+    assert!(plain.2 > bones / 2, "additive tracks as plain ones: {plain:?}");
+}
+
+/// Gate A21 (`a21_pose_snapshot_emu.py`): the pose snapshot's capture `0x735DC0` on constructed instance records. Control:
+/// every bone hung on the root must differ.
+#[test]
+fn the_pose_snapshots_capture_equals_the_exe() {
+    let mut cases: Vec<(String, Vec<i16>, Vec<mercs2_core::PoseRecord>, Vec<BonePose>)> = Vec::new();
+    for r in table("../a21/a21_pose_snapshot_constructed.tsv") {
+        if cases.last().map(|c| &c.0) != Some(&r["case"]) {
+            cases.push((r["case"].clone(), Vec::new(), Vec::new(), Vec::new()));
+        }
+        let c = cases.last_mut().unwrap();
+        if r["kind"] == "in" {
+            c.1.push(r["parent"].parse().unwrap());
+            let v = |i: usize| f(&r[&format!("v{i}")]);
+            c.2.push(mercs2_core::PoseRecord { pos: [v(0), v(1), v(2)], counter: 0, quat: [v(4), v(5), v(6), v(7)] });
+        } else {
+            c.3.push(pose_of(&r));
+        }
+    }
+    assert_eq!(cases.iter().map(|c| c.3.len()).collect::<Vec<_>>(), [1, 3, 4, 7, 12]);
+    for (name, parents, records, want) in &cases {
+        let got = mercs2_anim::graph::captured_pose(parents, records).unwrap();
+        assert_eq!(got.iter().map(bits_of).collect::<Vec<_>>(), want.iter().map(bits_of).collect::<Vec<_>>(), "{name}");
+        if parents.iter().any(|&p| p > 0) {
+            let flat: Vec<i16> = parents.iter().map(|&p| p.min(0)).collect();
+            let other = mercs2_anim::graph::captured_pose(&flat, records).unwrap();
+            assert_ne!(other.iter().map(bits_of).collect::<Vec<_>>(), want.iter().map(bits_of).collect::<Vec<_>>(), "{name}: control");
+        }
+    }
+}
+
+/// Runs [`Blend::evaluate`] on the cases of `file`, each track's flag byte passed through `flags_of`; answers the cases, the
+/// bones compared and the bones that differ from the exe's.
+fn check_blend_evaluate(file: &str, flags_of: fn(&mut u8)) -> (usize, usize, usize) {
     struct Case {
         count: usize,
         single: u8,
@@ -259,7 +314,7 @@ fn the_blend_evaluate_equals_the_exe() {
         ret: String,
     }
     let mut cases: Vec<(String, Case)> = Vec::new();
-    for r in table("a1a_blend_evaluate_constructed.tsv") {
+    for r in table(file) {
         let name = r["case"].clone();
         if cases.last().map(|c| &c.0) != Some(&name) {
             cases.push((
@@ -301,22 +356,25 @@ fn the_blend_evaluate_equals_the_exe() {
             k => panic!("{name}: kind {k}"),
         }
     }
-    assert_eq!(cases.len(), 17);
     let mut compared_bones = 0;
+    let mut differing = 0;
     for (name, c) in &cases {
         let slots: Vec<Track> = c
             .tracks
             .iter()
             .enumerate()
-            .map(|(i, &(w, e, flags, has_mask))| Track {
-                source: Some(i as u32 + 1),
-                progress: 1.0,
-                rate: 0.0,
-                eased: e,
-                weight: w,
-                mask: if has_mask { Some(c.masks[&i].clone()) } else { None },
-                flags,
-                owner: 0,
+            .map(|(i, &(w, e, mut flags, has_mask))| {
+                flags_of(&mut flags);
+                Track {
+                    source: Some(i as u32 + 1),
+                    progress: 1.0,
+                    rate: 0.0,
+                    eased: e,
+                    weight: w,
+                    mask: if has_mask { Some(c.masks[&i].clone()) } else { None },
+                    flags,
+                    owner: 0,
+                }
             })
             .collect();
         let single = if c.single == 0xFF { None } else { Some(c.single as usize) };
@@ -331,7 +389,10 @@ fn the_blend_evaluate_equals_the_exe() {
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(got.len(), c.out.len(), "{name}: bones");
         for (j, (g, w)) in got.iter().zip(&c.out).enumerate() {
-            assert_eq!(bits_of(g), bits_of(w), "{name}: bone {j}");
+            if bits_of(g) != bits_of(w) {
+                differing += 1;
+                println!("{name}: bone {j}: port {:08X?}, exe {:08X?}", bits_of(g), bits_of(w));
+            }
         }
         compared_bones += got.len();
         // The returned pointer is a source's pose (a single weighted track) or a new buffer.
@@ -345,7 +406,7 @@ fn the_blend_evaluate_equals_the_exe() {
             assert!(w * e > mercs2_anim::graph::WEIGHT_EPSILON || single.is_some(), "{name}: weightless track {i}'s source was asked for");
         }
     }
-    assert_eq!(compared_bones, 99, "bones compared");
+    (cases.len(), compared_bones, differing)
 }
 
 /// `a1a_globalsrt_constructed.tsv`: GlobalSRT Fixup Evaluate `0x744120`, the CRT sine and cosine run from MSVCR80.
@@ -454,20 +515,6 @@ fn the_lookup_key_builder_equals_the_exe() {
         written_zero += want.iter().filter(|c| **c == Some(0)).count();
     }
     assert!(written_zero >= 3, "the table writes a zero class or name through the key builder");
-}
-
-#[test]
-fn a_blend_with_an_additive_weighted_track_is_refused() {
-    let t = |flags: u8, eased: f32| Track { source: Some(1), progress: 1.0, rate: 0.0, eased, weight: 1.0, mask: None, flags, owner: 0 };
-    let one = Rc::new(vec![BonePose::ZERO; 1]);
-    for mode in [1u8, 2] {
-        let b = Blend::from_state(vec![t(0x28, 1.0), t(0x28 | mode, 1.0)], vec![0, 1], None, 0).unwrap();
-        let err = b.evaluate(&[BonePose::ZERO], |_| Ok(one.clone())).unwrap_err();
-        assert!(err.contains("additive mode"), "{err}");
-    }
-    // Without weight the track is skipped by both passes.
-    let b = Blend::from_state(vec![t(0x28, 1.0), t(0x29, 0.0)], vec![0, 1], None, 0).unwrap();
-    assert!(b.evaluate(&[BonePose::ZERO], |_| Ok(one.clone())).is_ok());
 }
 
 #[test]
