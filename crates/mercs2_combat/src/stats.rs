@@ -229,6 +229,8 @@ pub struct RedEffect {
     pub effect: u32,
     /// `Duration`: seconds the effect emits.
     pub duration: f32,
+    /// `ParticlesPerMeter`: the particles an instance emits a metre it moves.
+    pub particles_per_meter: f32,
     /// `AutoDelete`: the instance deletes itself when the effect ends.
     pub auto_delete: u32,
 }
@@ -447,7 +449,7 @@ impl WeaponTemplates {
             damage_key: read_class(we, "DamageKey", |f| f.word("DamageKey"))?,
             modifier_key: read_class_first(we, "ModifierKey", |f| f.word("ModifierKey"))?,
             red_effect: read_class_first(we, "RedEffectComponent", |f| {
-                Ok(RedEffect { effect: f.word("NAME")?, duration: f.f32("Duration")?, auto_delete: f.word("AutoDelete")? })
+                Ok(RedEffect { effect: f.word("NAME")?, duration: f.f32("Duration")?, particles_per_meter: f.f32("ParticlesPerMeter")?, auto_delete: f.word("AutoDelete")? })
             })?,
         })
     }
@@ -942,7 +944,7 @@ mod retail {
         assert_eq!((e.muzzle_flash_hardpoint, e.muzzle_flash_template), (0xB148_6EF3, 0x8000_AED5));
         let r = t.red_effect[&0x8000_AED5];
         assert_eq!(r.effect, pandemic_hash_m2("global_muzzleflash_blue"));
-        assert_eq!((r.effect, r.duration.to_bits(), r.auto_delete), (0x6ADE_ED35, 0.02f32.to_bits(), 1));
+        assert_eq!((r.effect, r.duration.to_bits(), r.particles_per_meter, r.auto_delete), (0x6ADE_ED35, 0.02f32.to_bits(), 0.0, 1));
         for (weapon, fx) in &t.effects {
             if fx.muzzle_flash_template != 0 {
                 assert!(t.red_effect.contains_key(&fx.muzzle_flash_template), "weapon 0x{weapon:08X}: flash template 0x{:08X} has no RedEffectComponent", fx.muzzle_flash_template);
