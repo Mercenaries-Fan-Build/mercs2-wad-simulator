@@ -4010,6 +4010,80 @@ pub fn service_required_assets(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost
     }
 }
 
+/// What one drain of the ObjectScript calls did, for the callers' tests and the run's report.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ObjectScriptRun {
+    /// `(script name, callback)` of each call that ran, in order.
+    pub ran: Vec<(String, &'static str)>,
+    /// Each call whose Lua errored: `(script name, callback, message)`. The exe pops and drops the message
+    /// (`0x675E08..0x675E2C`); the port logs it once per script and message.
+    pub errors: Vec<(String, &'static str, String)>,
+}
+
+thread_local! {
+    static OBJECT_SCRIPT_ERRORS_LOGGED: RefCell<std::collections::BTreeSet<(String, String)>> = const { RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// The ObjectScript calls the streaming world queued ([`crate::game_world::StreamingWorld::take_object_script_ops`]),
+/// run in order with no borrow held across a call: `OnActivate(guid, RuntimeOwnerGuid or nil, (float)Param, env)`
+/// (`0x66C2D0` → `0x5A0F10` → `0x5A0CC0`), `OnDeactivate` the same and then the script's release (`0x66C350`,
+/// `0x665F10`). A call into a script the loader has not readied, or an undefined function, does nothing; a Lua error is
+/// dropped as the exe drops it, and logged once per script and message.
+pub fn drain_object_scripts(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, stream: &RefCell<crate::game_world::StreamingWorld>, world: &RefCell<World>) -> ObjectScriptRun {
+    use crate::game_world::ObjectScriptOp;
+    use mercs2_script::mercs2_luac::rt::{IntoLua, Value};
+    let mut run = ObjectScriptRun::default();
+    let ops = stream.borrow_mut().take_object_script_ops();
+    for op in ops {
+        let (guid, record, name, release) = match op {
+            ObjectScriptOp::Activate { guid, record } => (guid, record, "OnActivate", false),
+            ObjectScriptOp::Deactivate { guid, record } => (guid, record, "OnDeactivate", true),
+            ObjectScriptOp::Death { guid, record } => (guid, record, "OnDeath", false),
+        };
+        let guids = host.borrow().guids();
+        let entity = guids.borrow().entity_of(guid);
+        let owner: Option<u32> = match entity {
+            Some(e) => {
+                let w = world.borrow();
+                let row = w.get::<&mercs2_combat::components::RuntimeOwnerGuid>(e).map(|o| o.0).ok();
+                row
+            }
+            None => None,
+        };
+        let script = sh.script_name(record.script).unwrap_or_else(|| format!("0x{:08X}", record.script));
+        let args = (|| -> Result<Vec<Value>, mercs2_script::mercs2_luac::rt::Error> {
+            let mut v = vec![mercs2_script::Guid(u64::from(guid)).into_lua(sh.lua())?];
+            // The kill handler's call passes `(guid, (float)Param)` (`0x5246B1..0x5246CC`); the listener's two pass the owner between.
+            if name != "OnDeath" {
+                v.push(mercs2_script::Guid(u64::from(owner.unwrap_or(0))).into_lua(sh.lua())?);
+            }
+            v.push(Value::Number(record.param as f32));
+            Ok(v)
+        })();
+        let result = args.and_then(|a| sh.call_object_script(record.script, name, a));
+        match result {
+            Ok(true) => {
+                println!("[objscript] {script}.{name}(0x{guid:08X}, owner {owner:?}, {})", record.param);
+                run.ran.push((script.clone(), name));
+            }
+            Ok(false) => {}
+            Err(e) => {
+                let msg = format!("{e}");
+                run.errors.push((script.clone(), name, msg.clone()));
+                if OBJECT_SCRIPT_ERRORS_LOGGED.with(|s| s.borrow_mut().insert((script.clone(), msg.clone()))) {
+                    println!("[objscript] {script}.{name}(0x{guid:08X}) raised: {msg}");
+                }
+            }
+        }
+        if release {
+            if let Err(e) = sh.release_object_script(record.script) {
+                println!("[objscript] release of {script} for 0x{guid:08X}: {e:?}");
+            }
+        }
+    }
+    run
+}
+
 /// Fire the `Event.GameStateChange` events for each `Sys.RequestGameState` the scripts made since the
 /// last call: each requested state completes at once, enter then exit. True when there was one.
 ///
