@@ -182,14 +182,14 @@ fn main() {
         .map(|(_, a)| PathBuf::from(a));
 
     // `--level <name>`: the New Game's level, as the front end's `Sys.SetLevelName` /
-    // `Sys.SetMasterScriptName` / `Sys.StartSingleplayer` would pick it. A diagnostic of the offscreen
-    // run, with `--new-game`.
+    // `Sys.SetMasterScriptName` / `Sys.StartSingleplayer` would pick it. With `--new-game`, in a window or
+    // `--offscreen`.
     let level = args.iter().position(|a| a == "--level").map(|at| {
-        let ok = args.iter().any(|a| a == "--offscreen") && args.iter().any(|a| a == "--new-game");
+        let ok = args.iter().any(|a| a == "--new-game");
         match args.get(at + 1).filter(|v| !v.starts_with("--")) {
             Some(name) if ok => name.clone(),
             _ => {
-                eprintln!("mercs2_game: --level <name> goes with --offscreen and --new-game");
+                eprintln!("mercs2_game: --level <name> goes with --new-game");
                 std::process::exit(2);
             }
         }
