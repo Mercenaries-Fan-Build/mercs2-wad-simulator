@@ -40,12 +40,26 @@ pub struct BridgeHost {
     _thread: std::thread::JoinHandle<()>,
 }
 
+/// The loopback address to serve on: `--bridge-port <port>`, or the REPL's usual one
+/// ([`mercs2_bridge::DEFAULT_ADDR`]), so two runs can each have their own. `Err` says what is wrong with
+/// the flag's value.
+pub fn addr_from_args(args: &[String]) -> Result<String, String> {
+    let Some(at) = args.iter().position(|a| a == "--bridge-port") else {
+        return Ok(mercs2_bridge::DEFAULT_ADDR.to_string());
+    };
+    match args.get(at + 1).map(|v| (v, v.parse::<u16>())) {
+        Some((_, Ok(port))) if port != 0 => Ok(format!("127.0.0.1:{port}")),
+        Some((v, _)) => Err(format!("--bridge-port {v}: not a port (1 to 65535)")),
+        None => Err("--bridge-port takes a port (1 to 65535)".to_string()),
+    }
+}
+
 impl BridgeHost {
-    /// Start the loopback bridge server on the default REPL port. Returns `None` if the port is
+    /// Start the loopback bridge server on `addr` (see [`addr_from_args`]). Returns `None` if the port is
     /// already held — the retail ASI is running, or another reimpl instance — in which case the game
     /// simply runs without a console attach rather than failing to boot.
-    pub fn start() -> Option<BridgeHost> {
-        let server = mercs2_bridge::Server::bind_default().ok()?;
+    pub fn start(addr: &str) -> Option<BridgeHost> {
+        let server = mercs2_bridge::Server::bind(addr).ok()?;
         let (tx, rx) = channel::<Request>();
         let thread = std::thread::spawn(move || {
             // `serve` blocks per request inside the handler until the main thread answers — the
@@ -69,5 +83,23 @@ impl BridgeHost {
     /// overlapping the borrow of the `BridgeHost` field.
     pub fn take_pending(&self) -> Vec<Request> {
         self.rx.try_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::addr_from_args;
+
+    fn addr(args: &[&str]) -> Result<String, String> {
+        addr_from_args(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_bridge_port_flag_moves_the_server_and_its_absence_does_not() {
+        assert_eq!(addr(&["--new-game"]), Ok(mercs2_bridge::DEFAULT_ADDR.to_string()));
+        assert_eq!(addr(&["--new-game", "--bridge-port", "27061"]), Ok("127.0.0.1:27061".to_string()));
+        for bad in [&["--bridge-port"][..], &["--bridge-port", "0"], &["--bridge-port", "70000"], &["--bridge-port", "--offscreen"]] {
+            assert!(addr(bad).is_err(), "{bad:?}");
+        }
     }
 }
