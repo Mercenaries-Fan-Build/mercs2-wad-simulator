@@ -1210,11 +1210,11 @@ impl GameScriptHost {
     pub fn serve_sound_banks(&mut self) -> Result<(), String> {
         let Some(assets) = self.sound_assets.clone() else { return Ok(()) };
         let mut assets = assets.borrow_mut();
-        self.audio.borrow_mut().serve_bank_requests(|ty, name| {
-            let Some(c) = assets.resolve(ty, pandemic_hash_m2(name))? else { return Ok(None) };
+        self.audio.borrow_mut().serve_bank_requests(|ty, hash| {
+            let Some(c) = assets.resolve(ty, hash)? else { return Ok(None) };
             mercs2_formats::ucfx::extract_chunk_body(&c, b"data")
                 .map(Some)
-                .ok_or_else(|| format!("{name} (type 0x{ty:08X}) has no data chunk"))
+                .ok_or_else(|| format!("0x{hash:08X} (type 0x{ty:08X}) has no data chunk"))
         })
     }
 
