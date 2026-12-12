@@ -37,6 +37,7 @@ use crate::multitrack::{Automation, MultiTrackCue};
 use crate::playback::{
     clamp01, Block, Instance, InstanceParams, InstanceWave, ListState, RunState, TrackPlayback,
 };
+use crate::decks::{MusicCues, MusicMarkers};
 use crate::music::{MusicError, MusicStateMachine, MusicStateParams};
 use crate::sounddb::{CueEntry, SoundDb};
 use crate::select::{self, PalRng, STATE_INIT};
@@ -279,6 +280,36 @@ struct Playback {
     /// The emitter its positional instances mix through: its own for a cue the game starts, its
     /// parent's for a child cue (`FUN_0082e930` passes the parent's `+0x118` / `+0xC8`).
     emitter: u32,
+    /// What a music deck sets on it.
+    control: CueControl,
+}
+
+/// The controls a music deck has over its cue ([`MusicCues`]); any other cue keeps the defaults.
+#[derive(Clone, Copy, Debug)]
+struct CueControl {
+    /// Made but not playing yet, or paused (`+0x15E` bit 0): the cue update skips it.
+    held: bool,
+    /// `+0x158`: below 1 it multiplies the cue's volume.
+    level: f32,
+    /// `+0x14` (a multi-track cue's first track's `+0xBC`): the seconds its first wave starts at.
+    start_s: f32,
+}
+
+impl Default for CueControl {
+    fn default() -> Self {
+        CueControl { held: false, level: 1.0, start_s: 0.0 }
+    }
+}
+
+impl CueControl {
+    /// The volume `FUN_00835060` passes on: the cue's own, under its level.
+    fn volume(&self, own: f32) -> f32 {
+        if self.level < 1.0 {
+            self.level * own
+        } else {
+            own
+        }
+    }
 }
 
 /// `FUN_00835910`: whether a cue loops for ever. A multi-track cue (`+0x15E` bit 2, which
@@ -319,8 +350,10 @@ pub struct AudioEngine {
     pub banks: BankManager,
     /// The tables each served request made resident, `(type hash, table bank hash)`, for its unload.
     bank_tables: HashMap<(String, BankKind), Vec<(u32, u32)>>,
-    /// Dual-deck dynamic-music machine (single region; see `DEFERRED.md` for multi-region).
+    /// The dynamic music ([`crate::music`]).
     pub music: MusicStateMachine,
+    /// The MusicMarkers and MusicTransitions tables the scripts hold loaded: type hash and name.
+    music_tables: [Option<(u32, String)>; 2],
     /// VO arbitration.
     pub vo: VoManager,
     /// 3D listeners.
@@ -384,6 +417,7 @@ impl AudioEngine {
             banks: BankManager::new(),
             bank_tables: HashMap::new(),
             music: MusicStateMachine::new(),
+            music_tables: [None, None],
             vo: VoManager::new(),
             listeners: ListenerSet::default(),
             listener_record: None,
@@ -937,6 +971,7 @@ impl AudioEngine {
             child: None,
             parent,
             emitter,
+            control: CueControl::default(),
         };
         if let Some(m) = &pb.resolved.multitrack {
             let r = self.rng.next_unit();
@@ -1017,6 +1052,7 @@ impl AudioEngine {
             child: None,
             parent: None,
             emitter: handle.0,
+            control: CueControl::default(),
         });
         Ok(handle)
     }
@@ -1335,11 +1371,62 @@ impl AudioEngine {
     pub fn clear_music_cues(&mut self, state: &str) {
         self.music.clear_music_cues(state);
     }
-    /// `Sound.TransitionMusic(state)` (`FUN_005e1600` → `FUN_0082d7a0`): start a crossfade.
+    /// `Sound.TransitionMusic(state)` (`0x005E1600`): ask the current region for a state, which the next
+    /// [`update_music`](Self::update_music) takes.
     pub fn transition_music(&mut self, state: &str) -> bool {
-        self.music.transition(state)
+        self.music.request_state(state);
+        true
     }
-    /// `Sound.SetDynamicMusic(enable)`.
+
+    /// One frame of music ([`MusicStateMachine::update`]): `rng` is the game's global random state. Call it
+    /// once a frame before [`tick`](Self::tick), as `PgSoundPlayer::Update` runs the manager
+    /// (`0x00600450`) right before the cue update (`0x0082EE60`).
+    pub fn update_music(&mut self, dt: f32, rng: &mut Lcg) {
+        let mut music = std::mem::take(&mut self.music);
+        let mut pal = self.rng;
+        music.update(dt, rng, &mut pal, self);
+        self.rng = pal;
+        self.music = music;
+    }
+
+    /// `Pg.LoadAsset` / `Pg.UnloadAsset` of one of the two music tables, by its type name. Returns
+    /// whether `type_name` is one. [`serve_bank_requests`](Self::serve_bank_requests) reads it.
+    pub fn request_music_table(&mut self, name: &str, type_name: &str, load: bool) -> bool {
+        use mercs2_formats::types::{TYPE_HASH_MUSIC_CUE_TABLE, TYPE_HASH_MUSIC_STATE_MAP};
+        let ty = pandemic_hash_m2(type_name);
+        let slot = match ty {
+            TYPE_HASH_MUSIC_CUE_TABLE => 0,
+            TYPE_HASH_MUSIC_STATE_MAP => 1,
+            _ => return false,
+        };
+        self.music_tables[slot] = load.then(|| (ty, name.to_string()));
+        true
+    }
+
+    /// `0x00607C50`: the decks run while both music tables are in memory. Only the markers are parsed: no
+    /// read of the transitions reaches what plays ([`crate::decks`]).
+    fn serve_music_tables(
+        &mut self,
+        fetch: &mut dyn FnMut(u32, &str) -> Result<Option<Vec<u8>>, String>,
+    ) -> Result<(), String> {
+        let enabled = self.music.decks().enabled();
+        match self.music_tables.clone() {
+            [Some((ty, name)), Some((ty2, name2))] if !enabled => {
+                let (Some(markers), Some(_)) = (fetch(ty, &name)?, fetch(ty2, &name2)?) else { return Ok(()) };
+                let markers = MusicMarkers::parse(&markers).map_err(|e| format!("{name}: {e}"))?;
+                println!("[music] {name} and {name2} are in memory: {} marked cues; the decks run", markers.cues.len());
+                self.music.attach_tables(markers);
+            }
+            [None, None] if enabled => {
+                let mut music = std::mem::take(&mut self.music);
+                music.detach_tables(self);
+                self.music = music;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    /// `Sound.SetDynamicMusic(enable)` (`FUN_005FB3B0`): writes the regions' `+0x1160` flag.
     pub fn set_dynamic_music(&mut self, enable: bool) {
         self.music.set_dynamic(enable);
     }
@@ -1389,6 +1476,7 @@ impl AudioEngine {
     ) -> Result<(), String> {
         use crate::sounddb::ASSET_TYPE_SOUNDDB;
         use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK};
+        self.serve_music_tables(&mut fetch)?;
         for (name, kind) in self.banks.pending() {
             let wanted: &[u32] = match kind {
                 BankKind::Wave | BankKind::Ambience => &[TYPE_HASH_WAVEBANK],
@@ -1619,12 +1707,11 @@ impl AudioEngine {
     // ---- frame + mix -----------------------------------------------------------------------------
 
     /// The Pg update umbrella (`FUN_005fa950` + `FUN_006073c0`) once per sim tick: advance category
-    /// fades, the music crossfade, the bank load machine, and the voice FSMs. Sample mixing runs on
+    /// fades, the bank load machine, and the voice FSMs. Sample mixing runs on
     /// its own cadence via [`render_tick`](Self::render_tick).
     pub fn tick(&mut self, dt: f32) {
         self.categories.tick(dt);
         self.streams.worker().lock().expect("the worker's lock is never held across a panic").run();
-        self.music.tick(dt);
         for (name, kind) in self.banks.tick(dt) {
             println!(
                 "[audio] bank {name} ({kind:?}): no mounted WAD holds it; released after {} s with its callback, as FUN_00601FB0 does",
@@ -1681,6 +1768,7 @@ impl AudioEngine {
             child: None,
             parent: None,
             emitter: 0,
+            control: CueControl::default(),
         };
         std::mem::replace(&mut self.playbacks[i], placeholder)
     }
@@ -1725,7 +1813,7 @@ impl AudioEngine {
 
     /// `FUN_00835060`: one frame of a started cue.
     fn advance(&mut self, pb: &mut Playback, dt: f32) {
-        if pb.state == RunState::Done {
+        if pb.state == RunState::Done || pb.control.held {
             return;
         }
         if let Some(id) = pb.direct {
@@ -1743,7 +1831,7 @@ impl AudioEngine {
         let cx = CueContext { m: &m, params: &params, globals: &globals };
         // The cue block, from the previous frame's cue automation.
         let block = Block {
-            volume: clamp01(pb.resolved.gain * pb.cue_last.volume),
+            volume: pb.control.volume(clamp01(pb.resolved.gain * pb.cue_last.volume)),
             pitch: pb.cue_last.pitch,
             channels: pb.cue_last.channels,
         };
@@ -1801,7 +1889,8 @@ impl AudioEngine {
     /// The single-track path of `FUN_00835060` (`FUN_0083bec0`): start the one instance, update it
     /// with `{clamp01(cue gain), 0, 1.0 × 6}`, and be done on the update after it finishes.
     fn advance_single(&mut self, pb: &mut Playback, dt: f32) {
-        let block = Block { volume: clamp01(pb.resolved.gain * 1.0), pitch: 0.0, channels: [1.0; 6] };
+        let volume = pb.control.volume(clamp01(pb.resolved.gain * 1.0));
+        let block = Block { volume, pitch: 0.0, channels: [1.0; 6] };
         if pb.single_state == 0 && pb.single.is_none() {
             pb.single = Some(self.start_instance(pb, 0, None));
         }
@@ -2021,7 +2110,10 @@ impl AudioEngine {
         inst.voice = self.pool.acquire(&req);
         match inst.voice {
             Some(id) => match self.wave_source(wave.wavebank, wave.index, inst.loop_count) {
-                Some(src) => {
+                Some(mut src) => {
+                    if s == 0 {
+                        src.seek(pb.control.start_s);
+                    }
                     self.mixer.attach_pcm(id, src);
                     self.wire_voice(id, &inst);
                 }
@@ -2142,6 +2234,66 @@ impl AudioEngine {
             .mix(&mut self.pool, &mut out, |cat| cats.effective_gain(cat));
         self.sink.submit(&out);
         out
+    }
+}
+
+impl AudioEngine {
+    fn control_mut(&mut self, handle: CueHandle) -> Option<&mut CueControl> {
+        self.playbacks.iter_mut().find(|p| p.handle == handle).map(|p| &mut p.control)
+    }
+}
+
+/// The music decks play their cues through the same cue start and playback as every other sound.
+impl MusicCues for AudioEngine {
+    fn start_held(&mut self, cue: u32) -> Option<CueHandle> {
+        if cue == 0 {
+            return None;
+        }
+        let handle = self.cue_sound(cue, None).ok()?;
+        if let Some(c) = self.control_mut(handle) {
+            c.held = true;
+        }
+        Some(handle)
+    }
+    fn release(&mut self, handle: CueHandle) {
+        if let Some(c) = self.control_mut(handle) {
+            c.held = false;
+        }
+    }
+    fn is_playing(&self, handle: CueHandle) -> bool {
+        self.cue_is_playing(handle)
+    }
+    fn position(&self, handle: CueHandle) -> f32 {
+        self.cue_voices(handle).first().and_then(|id| self.mixer.position(*id)).unwrap_or(0.0)
+    }
+    fn seek(&mut self, handle: CueHandle, seconds: f32) {
+        if let Some(c) = self.control_mut(handle) {
+            c.start_s = seconds;
+        }
+    }
+    fn set_level(&mut self, handle: CueHandle, level: f32) {
+        if let Some(c) = self.control_mut(handle) {
+            c.level = clamp01(level);
+        }
+    }
+    fn set_paused(&mut self, handle: CueHandle, paused: bool) {
+        use crate::voice::InstanceState::{Paused, Playing};
+        for id in self.cue_voices(handle) {
+            if let Some(v) = self.pool.get_mut(id) {
+                match (paused, v.state) {
+                    (true, s) if s.is_audible() => v.state = Paused,
+                    (false, Paused) => v.state = Playing,
+                    _ => {}
+                }
+            }
+        }
+        if let Some(c) = self.control_mut(handle) {
+            c.held = paused;
+        }
+    }
+    fn stop(&mut self, handle: CueHandle) {
+        MusicCues::release(self, handle);
+        self.stop_sound(handle);
     }
 }
 
