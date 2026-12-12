@@ -7300,8 +7300,8 @@ impl StreamingWorld {
     /// The model test `FUN_0052F390` (`0x02466DB0`, read from the new-game dump) for the round `key`, answering
     /// `(row, out)` as [`mercs2_combat::round_spawn::RoundHost::model_test`]:
     /// - no ModelName row or hash 0, or no model resource: `(false, false)`;
-    /// - the resource not loaded (`+0x14` not 2 or 4: here, not resident in the scene): `(true, true)`; the load is asked
-    ///   of the asset thread, so later rounds find it;
+    /// - the resource not loaded (`+0x14` not 2 or 4): `(true, true)`; never answered here, the archive's model is the
+    ///   loaded resource (see below);
     /// - loaded: a Full render object is made from the resource (`0x84AC20`, `0x471FB0`, as the ModelName complete makes
     ///   its own) and set as the key's render object (`0x649CB0`, which makes the RuntimeSceneObject record): `(true, false)`.
     ///   The round has no model instance: its object is drawn in the model's bind pose ([`Self::step_round_visuals`]).
@@ -7310,11 +7310,14 @@ impl StreamingWorld {
         if !wad::has_model(&self.wad, model) {
             return Ok((false, false));
         }
+        // The resource is loaded with the weapon in the exe, so the test finds it loaded (its "not loaded" answer keeps the
+        // round's `0x400` clear, which the flight step skips). The port loads the model into the scene through the asset
+        // thread, which a weapon's visual asks for ([`Self::request_ammo_model`]); the drawn object waits for it
+        // ([`Self::step_round_visuals`]), so a headless step answers as a presented one.
         if !self.resident_models.contains(&model) {
             let node = self.catalog.get(key).ok_or_else(|| format!("0x0052F390: round 0x{key:08X} is not catalogued"))?.node;
             let paths = wad::stack_paths(&self.wad);
             self.assets.get_or_insert_with(|| AssetThread::start(paths)).request(model, AssetJob::Model { hash: model, node })?;
-            return Ok((true, true));
         }
         let flags = self.resource_flags_of(model)?;
         let wake = self.record_radius(key)?;
