@@ -349,7 +349,7 @@ pub(crate) struct Indexing {
     pub(crate) filter: Option<usize>,
 }
 const LOOKUP_INDEXING: Indexing = Indexing { columns: 1, wildcard: false, filter: Some(LOOKUP_FILTER) };
-const TABLE_INDEXING: Indexing = Indexing { columns: 3, wildcard: true, filter: None };
+pub(crate) const TABLE_INDEXING: Indexing = Indexing { columns: 3, wildcard: true, filter: None };
 
 /// The table query (`FUN_0067CF20`): among the candidates `ix` admits, in table order, the first
 /// with the strictly highest score over the `key`'s columns — 2 per cell equal to the key's, 1 per
