@@ -574,6 +574,11 @@ impl UnportedTable {
     pub fn is_empty(&self) -> bool {
         self.body.is_empty()
     }
+
+    /// The `DATA` body as shipped.
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
 }
 
 /// `FUN_00631C90`'s loader for table types 2–6 (jump table `0x00631CE8`). None is ported.
