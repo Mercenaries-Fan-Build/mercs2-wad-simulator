@@ -128,7 +128,13 @@ pub struct AgentWorld<'a> {
     pub inputs_of: &'a dyn Fn(&mercs2_core::World, u32) -> Result<crate::ai::AgentInputs, String>,
     pub soldier: Option<&'a mut crate::spawn::SoldierBuilder<'a>>,
     pub hsm_of: Option<&'a HsmCreationRead<'a>>,
+    /// EquipmentLink's complete with its walk run over the loadout host ([`crate::combat::inventory::equipment_link_complete_with`]).
+    /// A drain without it runs the complete with the walk only logged ([`crate::combat::inventory::equipment_link_complete`]).
+    pub equipment: Option<&'a mut EquipmentComplete<'a>>,
 }
+
+/// The EquipmentLink complete over a loadout host ([`AgentWorld::equipment`]).
+pub type EquipmentComplete<'a> = dyn FnMut(&mut mercs2_core::World, mercs2_core::Entity) -> Result<(), String> + 'a;
 
 /// The read of the `(Stance, Action)` idx42 creates a human's HumanStateMachine in ([`AgentWorld::hsm_of`]).
 pub type HsmCreationRead<'a> = dyn Fn(u32) -> Result<(u32, u32), String> + 'a;
@@ -406,7 +412,11 @@ pub fn apply_human_ops(
                         let human = crate::spawn::Idx42Human { physics: &physics, orientation: rotation.to_array(), table };
                         crate::spawn::human_animation_complete(ecs, &mut game.transition_queue, entity, *c, human, created, agents)
                     }
-                    LISTENER_EQUIPMENT_LINK => crate::combat::inventory::equipment_link_complete(ecs, entity).map_err(|e| format!("0x{guid:08X}: {e}")),
+                    LISTENER_EQUIPMENT_LINK => match agents.equipment.as_mut() {
+                        Some(complete) => complete(ecs, entity),
+                        None => crate::combat::inventory::equipment_link_complete(ecs, entity),
+                    }
+                    .map_err(|e| format!("0x{guid:08X}: {e}")),
                     _ => Err(format!("human 0x{guid:08X}: listener {i} reached the drain's ported arms")),
                 })?;
                 n.unported.extend(unported.into_iter().map(|i| (guid, template, i)));
