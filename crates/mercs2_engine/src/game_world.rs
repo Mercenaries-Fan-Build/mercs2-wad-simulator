@@ -7176,7 +7176,7 @@ impl StreamingWorld {
     /// The records are the instance's own: a human's are written each frame by its controller ([`crate::spawn::instance_pose_records`]),
     /// as the pose job `FUN_00695D10` writes `P = [edi+0x78]`; a non-human model's keep the init `0x690190`'s pose (STAND-IN,
     /// logged once per model at [`Self::model_name_complete`]). Whether a hardpoint is found does not depend on the records.
-    pub fn instance_hardpoint(&mut self, lookup: HardpointLookup, key: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
+    pub fn instance_hardpoint_local(&mut self, lookup: HardpointLookup, key: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
         let instance = {
             let guids = self.guids.borrow();
             match guids.runtime_scene(key).map_or(0, |r| r.model_instance) {
@@ -7187,12 +7187,18 @@ impl StreamingWorld {
         let Some(inst) = instance else { return Ok(None) };
         let table = self.skeleton_table(inst.model)?;
         let nodes = self.resource_node_array(inst.model)?;
-        let found = find_transforms(lookup, hash, Some(InstancePose { records: &inst.pose, root_node: inst.root_node, table: &table }), Some(&nodes))
-            .map_err(|e| format!("0x{key:08X} (model 0x{:08X}): {e}", inst.model))?;
+        find_transforms(lookup, hash, Some(InstancePose { records: &inst.pose, root_node: inst.root_node, table: &table }), Some(&nodes))
+            .map_err(|e| format!("0x{key:08X} (model 0x{:08X}): {e}", inst.model))
+    }
+
+    /// [`Self::instance_hardpoint_local`] for the callers that pass `key`'s record as `elem`. The dock pick (`push 0` at
+    /// `0x526EA3`) and the attach's `0x688720` -> `0x004C0E30` (`push 0` at `0x4C0E87`) pass none: they take the local answer.
+    pub fn instance_hardpoint(&mut self, lookup: HardpointLookup, key: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
+        let found = self.instance_hardpoint_local(lookup, key, hash)?;
         // FindTransforms' `if elem: out = out x world(elem)` (`0x2467440`, `hardpoint_family.md` §D): the hardpoint's matrix
         // carried into the world by the record's own frame. `world` is built as [`pose_record_matrix`] builds a record's
         // (INFERRED: the same rotation-and-position matrix the record's frame gives; the exe's FUN_008247D0 not decoded here).
-        if lookup == HardpointLookup::FindTransforms {
+        if lookup == HardpointLookup::FindTransforms && found.is_some() {
             let frame = self.guids.borrow().runtime_scene(key).map(|r| (r.pos, r.quat)).ok_or_else(|| format!("0x{key:08X}: its model instance has no RuntimeSceneObject record"))?;
             let world = pose_record_matrix(&mercs2_core::PoseRecord { pos: frame.0, counter: 0, quat: frame.1 });
             return Ok(found.map(|m| mercs2_core::d3dx::matrix_multiply(&m, &world)));
