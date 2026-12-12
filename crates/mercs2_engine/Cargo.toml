@@ -116,6 +116,10 @@ name = "speed_boat_render_retail"
 required-features = ["retail"]
 
 [[test]]
+name = "vehicle_lamps_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "camera_car_preset_retail"
 required-features = ["retail"]
 
