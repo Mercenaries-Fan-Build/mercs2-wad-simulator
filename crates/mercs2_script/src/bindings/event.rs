@@ -532,6 +532,10 @@ struct EventReg {
     hibernation: Option<HibernationCondition>,
     // ObjectInSeat: the `{occupant, vehicle, seat, action}` filter. `subject` holds the occupant.
     in_seat: Option<InSeatFilter>,
+    // ObjectDeath: the filters of `{filter, [filter2], [filter3]}`; slot k tests record word k (`0x005F1960`).
+    death_filters: [Option<DeathFilter>; 3],
+    // ObjectDeath: set once the registration logged that one of its filter handles was freed.
+    death_logged: bool,
     // GameStateChange: the `(stateName, phase)` this handler waits for (e.g. `("WaitForStreaming",
     // "exit")`), fired by the engine's state machine via `fire_game_state_change`.
     state_match: Option<(String, String)>,
@@ -583,6 +587,122 @@ fn vehicle_filter(params: &Table) -> LuaResult<VehicleFilter> {
     })
 }
 
+/// One filter slot of an `Event.ObjectDeath` registration (the exe's `+0x20`, `+0x24`, `+0x28`).
+#[derive(Debug, Clone, Copy)]
+struct DeathFilter {
+    /// The ObjectFilter handle in the host's registry; `ObjectFilter.Eval` tests it.
+    handle: u64,
+    /// True when the registration made the filter (a guid, `"players"`, a label string): it is freed with the
+    /// registration. A filter the script passed is shared by reference and stays the script's.
+    owned: bool,
+}
+
+/// The ObjectFilter a registration's guid or string argument makes, owned by the registration. Retail's coercion
+/// `0x005F79F0` (decompile `ghidra/pc-v10/0x005f79f0`): a light-userdata guid is a new filter whose object set holds
+/// it (`AddObject`, include); the string `"players"` adds the any-character sentinel `0xF0000000`; any other string is
+/// a label expression (`SetFilter`), which must parse (a string the grammar rejects is a Lua error, as in
+/// [`vehicle_filter`]).
+fn owned_death_filter(host: &SharedHost, guid: Option<u64>, label: Option<&str>) -> DeathFilter {
+    let mut h = host.borrow_mut();
+    let handle = h.object_filter_create();
+    if let Some(g) = guid {
+        h.object_filter_add(handle, g, false);
+    }
+    if let Some(expr) = label {
+        h.object_filter_set_expr(handle, expr);
+    }
+    DeathFilter { handle, owned: true }
+}
+
+/// One filter argument of `Event.ObjectDeath` at `index`, read as the exe's coercion does ([`owned_death_filter`]):
+/// a filter handle the script holds is the same filter (by reference, `0x005F79F0`'s userdata arm); nil or a zero
+/// guid is absent. Any other value type is not modelled: the registration gets an empty filter (matches nothing,
+/// as retail's empty filter does), logged once per registration.
+fn death_filter(params: &Table, index: usize, host: &SharedHost) -> LuaResult<Option<DeathFilter>> {
+    match params.get::<Value>(index)? {
+        Value::Nil => Ok(None),
+        Value::String(_) => {
+            let text = params.get::<String>(index)?;
+            if text.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("players")) {
+                return Ok(Some(owned_death_filter(host, Some(mercs2_player::roster::ANY_CHARACTER_SENTINEL), None)));
+            }
+            if mercs2_core::eval_label_expr(&text, &|_: &str| false).is_none() {
+                return Err(mercs2_luac::rt::Error::RuntimeError(format!(
+                    "Event.ObjectDeath: filter \"{text}\" is not a label expression"
+                )));
+            }
+            Ok(Some(owned_death_filter(host, None, Some(&text))))
+        }
+        Value::LightUserData(_) => {
+            let raw = params.get::<Guid>(index)?.raw();
+            if raw == 0 {
+                return Ok(None);
+            }
+            if host.borrow().object_filter_live(raw) {
+                return Ok(Some(DeathFilter { handle: raw, owned: false }));
+            }
+            Ok(Some(owned_death_filter(host, Some(raw), None)))
+        }
+        _ => {
+            eprintln!(
+                "[ObjectDeath] filter argument {index} is not a guid, a string or a filter handle: not modelled; this registration matches nothing"
+            );
+            Ok(Some(owned_death_filter(host, None, None)))
+        }
+    }
+}
+
+/// The filters of `Event.ObjectDeath`'s arguments `{filter, [filter2], [filter3]}` (parse `0x005F18A0`): the first is
+/// required (`None` = the registration is nil); the next are read from the following arguments and are absent when nil.
+fn read_death_filters(params: &Table, host: &SharedHost) -> LuaResult<Option<[Option<DeathFilter>; 3]>> {
+    let mut slots: [Option<DeathFilter>; 3] = Default::default();
+    let mut index = 1;
+    for (k, slot) in slots.iter_mut().enumerate() {
+        match death_filter(params, index, host)? {
+            Some(f) => {
+                *slot = Some(f);
+                index += 1;
+            }
+            None if k == 0 => return Ok(None),
+            None => {}
+        }
+    }
+    Ok(Some(slots))
+}
+
+/// Whether a death record passes a registration's filters (test `0x005F1960`): slot k tests candidate k, the victim
+/// for the first, `word4` for the second, `word8` for the third, and every present slot must pass.
+fn death_filters_pass(host: &SharedHost, reg: &mut EventReg, candidates: [u64; 3]) -> bool {
+    for (k, slot) in reg.death_filters.iter().enumerate() {
+        let Some(f) = slot else { continue };
+        let h = host.borrow();
+        if !h.object_filter_live(f.handle) {
+            drop(h);
+            if !reg.death_logged {
+                reg.death_logged = true;
+                eprintln!("[ObjectDeath] filter handle {} was freed while its registration is live: it matches nothing", f.handle);
+            }
+            return false;
+        }
+        if !h.object_filter_eval(f.handle, candidates[k]) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Remove a registration and free the filters it owns (a filter the script passed stays).
+fn remove_registration(mgr: &Mgr, h: i64) {
+    let removed = mgr.borrow_mut().regs.remove(&h);
+    let Some(reg) = removed else { return };
+    let host = mgr.borrow().host.clone();
+    if let Some(host) = host {
+        for f in reg.death_filters.iter().flatten().filter(|f| f.owned) {
+            host.borrow_mut().object_filter_gc(f.handle);
+        }
+    }
+}
+
 /// `Event.Create` / `Event.CreatePersistent` body: register a handler, return its integer handle
 /// (`None` = the condition's arguments were rejected and nothing was registered → nil).
 fn make(
@@ -597,6 +717,7 @@ fn make(
     let cbargs = seq_values(&cbargs)?;
     // Set only by the ObjectInSeat / ObjectHibernation arms; kept out of the tuple.
     let mut in_seat: Option<InSeatFilter> = None;
+    let mut death_filters: [Option<DeathFilter>; 3] = Default::default();
     let mut hibernation: Option<HibernationCondition> = None;
     let (script_name, filter, timer_remaining, timer_period, subject, state_match) = if kind == KIND_SCRIPT_EVENT {
         // params = { name, [filter_fn] }
@@ -606,11 +727,11 @@ fn make(
         let secs: f32 = params.get(1).unwrap_or(0.0);
         (None, None, Some(secs), Some(secs), None, None)
     } else if kind == KIND_OBJECT_DEATH {
-        // params = { guid } — fired by the engine when that object dies (Object.Kill / damage).
-        // The handle inside the params table is whatever the producing binding pushed, i.e. now
-        // lightuserdata; reading it as `Guid` accepts that (and, transitionally, an integer).
-        let g = params.get::<Guid>(1).unwrap_or(Guid::NONE);
-        (None, None, None, None, g.opt(), None)
+        // params = { filter, [filter2], [filter3] } — fired when a dying object passes them (`fire_object_death`).
+        // A guid is a filter whose object set holds it, so `{guid}` is the old by-guid form.
+        let Some(filters) = read_death_filters(&params, host)? else { return Ok(None) };
+        death_filters = filters;
+        (None, None, None, None, None, None)
     } else if kind == KIND_OBJECT_HIBERNATION {
         // params = { [layer name], [guid], [phase], [detail] } — polled by `__pump` against the
         // host, see [`HibernationCondition`]. The awake-gate every real object script opens with:
@@ -693,6 +814,8 @@ fn make(
             subject,
             hibernation,
             in_seat,
+            death_filters,
+            death_logged: false,
             state_match,
             gui_state,
             boundary,
@@ -1007,7 +1130,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "Delete",
         lua.create_function(move |_, h: Option<i64>| {
             if let Some(h) = h {
-                m.borrow_mut().regs.remove(&h);
+                remove_registration(&m, h);
             }
             Ok(Value::Nil)
         })?,
@@ -1268,21 +1391,28 @@ pub fn fire_object_death(lua: &Lua, guid: u64, word4: u32, word8: u32) -> LuaRes
         Some(m) => (*m).clone(),
         None => return Ok(()),
     };
+    let host = mgr.borrow().host.clone();
+    let Some(host) = host else {
+        return Err(mercs2_luac::rt::Error::RuntimeError("Event.ObjectDeath: no engine host is installed".into()));
+    };
+    let candidates = [guid, u64::from(word4), u64::from(word8)];
     let fired: Vec<(i64, Function, Vec<Value>, bool)> = {
-        let m = mgr.borrow();
-        m.regs
-            .iter()
-            .filter(|(_, r)| r.kind == KIND_OBJECT_DEATH && r.subject == Some(guid))
-            .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
-            .collect()
+        let mut m = mgr.borrow_mut();
+        let mut fired = Vec::new();
+        for (h, r) in m.regs.iter_mut() {
+            if r.kind == KIND_OBJECT_DEATH && death_filters_pass(&host, r, candidates) {
+                fired.push((*h, r.callback.clone(), r.cbargs.clone(), r.persistent));
+            }
+        }
+        fired
     };
     for (h, callback, mut cbargs, persistent) in fired {
-        for word in [guid, u64::from(word4), u64::from(word8)] {
+        for word in candidates {
             cbargs.push(Guid::from(word).into_lua(lua)?);
         }
         callback.call_attr::<()>(Variadic::from_iter(cbargs), "Event.ObjectDeath")?;
         if !persistent {
-            mgr.borrow_mut().regs.remove(&h);
+            remove_registration(&mgr, h);
         }
     }
     Ok(())
