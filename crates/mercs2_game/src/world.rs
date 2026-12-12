@@ -3720,6 +3720,7 @@ impl Mercs2Game {
                 .unwrap_or_else(|e| panic!("[anim] {e}"))
         };
         for p in &passes {
+            mercs2_engine::spawn::note_clip_sounds(&mut self.audio.borrow_mut(), &p.clip_events);
             for &stance in &p.dispatched {
                 println!("[anim] human 0x{:08X}: controller Update 0x689980 dispatched stance 0x{stance:08X} (0x689B90)", p.guid);
             }
