@@ -1261,7 +1261,9 @@ pub fn check_gui_update(
     Ok(posted)
 }
 
-pub fn fire_object_death(lua: &Lua, guid: u64) -> LuaResult<()> {
+/// The fire of the ObjectDeath registration (`0x005F19B0`): the callback's arguments are its own, then the record's
+/// three words `{guid, word4, word8}`, each pushed as an object handle, or as nil when it is 0.
+pub fn fire_object_death(lua: &Lua, guid: u64, word4: u32, word8: u32) -> LuaResult<()> {
     let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
         Some(m) => (*m).clone(),
         None => return Ok(()),
@@ -1274,7 +1276,10 @@ pub fn fire_object_death(lua: &Lua, guid: u64) -> LuaResult<()> {
             .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
             .collect()
     };
-    for (h, callback, cbargs, persistent) in fired {
+    for (h, callback, mut cbargs, persistent) in fired {
+        for word in [guid, u64::from(word4), u64::from(word8)] {
+            cbargs.push(Guid::from(word).into_lua(lua)?);
+        }
         callback.call_attr::<()>(Variadic::from_iter(cbargs), "Event.ObjectDeath")?;
         if !persistent {
             mgr.borrow_mut().regs.remove(&h);
