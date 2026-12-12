@@ -1240,12 +1240,13 @@ impl GameScriptHost {
     /// (`AudioEngine::update_object_emitters`, `FUN_006034B0` → `FUN_006036C0`). Each object's
     /// position is its live `Transform` in the attached World; the jitter draws come from the game's
     /// global random state. An object with no live entity is not moved (the engine skips an object
-    /// missing from its sound object table).
+    /// missing from its sound object table). Then the frame's music ([`crate::audio::AudioEngine::update_music`]),
+    /// in the order `0x006073C0` runs them.
     pub fn update_sound_emitters(&self, dt: f32) {
         let mut rng = self.game_rng.borrow_mut();
-        self.audio
-            .borrow_mut()
-            .update_object_emitters(dt, &mut rng, |guid| self.transform_of(guid).map(|t| t.translation));
+        let mut audio = self.audio.borrow_mut();
+        audio.update_object_emitters(dt, &mut rng, |guid| self.transform_of(guid).map(|t| t.translation));
+        audio.update_music(dt, &mut rng);
     }
 
     /// Set the hero template for the boot flow, and tag the hero object with its identity label. Named
@@ -3189,6 +3190,12 @@ impl EngineHost for GameScriptHost {
                 }
             }
             "Graphics.InitTinyGeometry" => self.tiny_inits += 1,
+            // `MrxSoundBanks` loads the two music tables this way; the audio engine reads them with its banks.
+            "Pg.LoadAsset" | "Pg.UnloadAsset" => {
+                if let [name, kind, ..] = args.as_slice() {
+                    self.audio.borrow_mut().request_music_table(name, kind, verb == "Pg.LoadAsset");
+                }
+            }
             // The winch and rope physics are not ported: each call is recorded and nothing runs it. Named for the output.
             "Object.SetWinchState" | "Object.AttachCargoToWinch" | "Object.DetachCargoFromWinch" => {
                 println!("[winch] {verb}({}): the winch and rope physics are not ported; the call is recorded only", args.join(", "));
