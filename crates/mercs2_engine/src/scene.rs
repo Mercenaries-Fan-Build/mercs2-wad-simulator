@@ -2394,8 +2394,34 @@ impl Scene {
         skin: &mesh::SkinData,
     ) {
         // New geometry under the hash: its LOD fields, if it has any, come with it (`set_model_lod`).
-        self.model_lods.remove(&(scope, hash));
+        // Geometry already resident stays, and so do the fields it came with.
+        if load_action(self.models.contains_key(&(scope, hash)), false, false) == LoadAction::Upload {
+            self.model_lods.remove(&(scope, hash));
+        }
         self.load_model_inner((scope, hash), verts, indices, draws, textures, skin, false);
+    }
+
+    /// [`Self::load_model`] for a model loaded with its whole LOD chain, `lod` its distance-LOD fields
+    /// ([`Self::set_model_lod`]). Geometry resident under the hash without LOD fields is a nearest-level
+    /// load of the same model (a boot loader that keeps one level): the chain replaces it, so the result
+    /// does not depend on which load came first.
+    pub fn load_model_chain(
+        &mut self,
+        scope: WorldScope,
+        hash: u32,
+        verts: &[Vertex],
+        indices: &[u32],
+        draws: &[mesh::DrawGroup],
+        textures: &TexMap,
+        skin: &mesh::SkinData,
+        lod: crate::model::LodModel,
+    ) {
+        let resident = self.models.contains_key(&(scope, hash));
+        if load_action(resident, self.model_lods.contains_key(&(scope, hash)), true) == LoadAction::Replace {
+            self.models.remove(&(scope, hash));
+        }
+        self.load_model_inner((scope, hash), verts, indices, draws, textures, skin, false);
+        self.set_model_lod(scope, hash, lod);
     }
 
     /// The bounding sphere of model `hash` kept under `scope`, `(centre, radius)`, as an entity at the
@@ -3104,7 +3130,7 @@ impl Scene {
 
     /// Create per-entity GPU resources (MVP + bone palette) sized to the model, once.
     fn ensure_entity(&mut self, e: (WorldScope, Entity), bone_count: usize) {
-        if self.entities.contains_key(&e) {
+        if self.entities.get(&e).is_some_and(|g| g.bone_count == bone_count) {
             return;
         }
         let mvp_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -4583,6 +4609,28 @@ fn spot_dist2(s: &SpotLightGpu, p: glam::Vec3) -> f32 {
     dx * dx + dy * dy + dz * dz
 }
 
+/// What a model load does to the geometry already under its hash ([`Scene::load_model`],
+/// [`Scene::load_model_chain`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoadAction {
+    /// Nothing is resident: upload.
+    Upload,
+    /// Geometry is resident and stays, with the LOD fields it has.
+    Keep,
+    /// The resident geometry has no LOD fields and the load brings the whole chain: it is replaced.
+    Replace,
+}
+
+/// The action for a load of a model that `resident` says is resident (`resident_lod`: with LOD fields);
+/// `chain`: the load brings its LOD fields.
+fn load_action(resident: bool, resident_lod: bool, chain: bool) -> LoadAction {
+    match (resident, resident_lod, chain) {
+        (false, _, _) => LoadAction::Upload,
+        (true, false, true) => LoadAction::Replace,
+        (true, _, _) => LoadAction::Keep,
+    }
+}
+
 /// Pure [`LightAnim`] tween multiplier at time `t` (the `Rt{Light,Alpha}Animation` shape). The target
 /// light's intensity = `base_intensity * light_anim_factor(..)`. Exposed for unit tests.
 fn light_anim_factor(a: &LightAnim, t: f32) -> f32 {
@@ -4598,6 +4646,38 @@ fn light_anim_factor(a: &LightAnim, t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hero's model arrives by two loads: the boot's nearest-level upload (no LOD fields) and the
+    /// streaming world's whole chain. In either order the chain must be what stays, with its LOD fields;
+    /// the old order-dependent result was a model with every level and no fields, all drawn at once.
+    #[test]
+    fn a_chain_and_a_nearest_level_load_leave_the_chain_with_its_fields_in_either_order() {
+        // (groups resident, has LOD fields), driven by the same decisions `Scene::load_model` and
+        // `Scene::load_model_chain` take.
+        fn plain(slot: &mut Option<(u32, bool)>, groups: u32) {
+            let resident = slot.is_some();
+            if load_action(resident, false, false) == LoadAction::Upload {
+                *slot = Some((groups, false));
+            }
+        }
+        fn chain(slot: &mut Option<(u32, bool)>, groups: u32) {
+            if load_action(slot.is_some(), slot.is_some_and(|s| s.1), true) != LoadAction::Keep {
+                *slot = None;
+            }
+            slot.get_or_insert((groups, false)).1 = true;
+        }
+        let mut boot_first = None;
+        plain(&mut boot_first, 19);
+        chain(&mut boot_first, 32);
+        let mut stream_first = None;
+        chain(&mut stream_first, 32);
+        plain(&mut stream_first, 19);
+        assert_eq!(boot_first, Some((32, true)), "nearest level first, then the chain");
+        assert_eq!(stream_first, Some((32, true)), "the chain first, then the nearest level");
+        assert_eq!(load_action(false, false, true), LoadAction::Upload);
+        assert_eq!(load_action(true, true, true), LoadAction::Keep, "a second chain load changes nothing");
+        assert_eq!(load_action(true, false, false), LoadAction::Keep, "two nearest-level loads change nothing");
+    }
 
     /// Two worlds hand out the same entities, which is why the scene keys per-entity state by
     /// `(WorldScope, Entity)`; and each world's scope is its own.
