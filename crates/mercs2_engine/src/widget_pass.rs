@@ -289,8 +289,39 @@ pub enum TextPiece {
     Break,
     /// A control-icon token: the font glyph of its code (`0x006265E0`).
     Icon { code: u8, glyph: u16 },
+    /// A colour token (classifier codes 1..=8): the colour value the run takes from here to the next colour token,
+    /// or to the end of the string (`0x00623F00` at `0x006240CC`; the value's colour is [`text_colour`]).
+    Colour(u8),
+    /// A token `0x00623F00` draws no glyph for (classifier codes `0x0B..=0x2C` and `0x14`). Its default branch at
+    /// `0x0062452E` skips the token and never emits the run of characters before it, so [`split_text`] drops them.
+    Dropped,
     /// A token the port does not draw; the text names the exe path that would.
     Unported(String),
+}
+
+/// The colour value of each classifier code 1..=8 (`0x00625720`'s table at `0x0062575C`: code 1 to value 1, 2 to 2,
+/// 3 to 4, 4 to 3, 5 to 4, 6 to 5, 7 to 6, 8 to 7).
+const COLOUR_VALUE_OF_CODE: [u8; 8] = [1, 2, 4, 3, 4, 5, 6, 7];
+
+/// The colour a run takes for its colour value (`0x00625903`'s switch, cases 1..=7). The floats are the exe's constant
+/// bit patterns (PROVEN from the constants at `0x00B9B664`, `0x00B9854C`, `0x00BBB99C`, `0x00D2D840`, `0x00BEB62C`,
+/// `0x00B9852C`). The alpha is the widget's own alpha, except value 5, which takes `min(alpha, 0.99)` (`0x004076A0`).
+/// Value 0, and any other value, is the widget's own colour (`0x006259FB`, through vtable `+0x4C`).
+pub fn text_colour(value: u8, base: [f32; 4]) -> [f32; 4] {
+    let a = base[3];
+    match value {
+        1 => [1.0, 0.2, 0.2, a],
+        2 => [0.5, 1.0, 0.5, a],
+        3 => [1.0, 1.0, 0.0, a],
+        4 => [1.0, 1.0, 1.0, a],
+        5 => {
+            let v = f32::from_bits(0x3F7D_70A4);
+            [v, v, v, a.min(v)]
+        }
+        6 => [1.0, f32::from_bits(0x3F48_C8C9), 0.0, a],
+        7 => [0.2, 0.8, 0.0, a],
+        _ => base,
+    }
 }
 
 /// The index of the `]` that closes the `[` at `open`, counting nested brackets (`0x02F50052..0x02F5007C`);
@@ -322,6 +353,9 @@ fn token_piece(body: &str) -> TextPiece {
         return TextPiece::Unported(format!("[{body}]: the '!' flag (classifier sets *out = -1, 0x02F501B6) is not ported"));
     }
     match control_code(mercs2_formats::hash::pandemic_hash_m2(body)) {
+        Some(code @ 1..=8) => TextPiece::Colour(COLOUR_VALUE_OF_CODE[usize::from(code) - 1]),
+        // `0x14` (`objdeliver`) lies in this range.
+        Some(0x0B..=0x2C) => TextPiece::Dropped,
         Some(code) => match control_glyph(code) {
             Ok(glyph) => TextPiece::Icon { code, glyph },
             Err(why) => TextPiece::Unported(format!("[{body}]: classifier code 0x{code:02X}: {why}")),
@@ -346,7 +380,15 @@ pub fn split_text(s: &str) -> Vec<TextPiece> {
             match token_end(&chars, i) {
                 Some(close) if close > i + 1 => {
                     let body: String = chars[i + 1..close].iter().collect();
-                    out.push(token_piece(&body));
+                    let piece = token_piece(&body);
+                    if piece == TextPiece::Dropped {
+                        // The run of characters since the last colour, icon, break or dropped token is never emitted
+                        // (`0x0062452E` moves the run start past the token without writing it).
+                        while matches!(out.last(), Some(TextPiece::Char(_))) {
+                            out.pop();
+                        }
+                    }
+                    out.push(piece);
                     i = close + 1;
                     continue;
                 }
@@ -423,8 +465,9 @@ fn wrap_unit(chars: &[char], i: usize, scale: f32, font: &Font) -> Result<(f32, 
             if is_name_token(&body) {
                 return Ok((0.0, len));
             }
+            // A colour and a dropped token take `0x00626B30`'s `{0, 0}` block (its classes are not `0x2D..=0x4D`).
             return match token_piece(&body) {
-                TextPiece::Break => Ok(((scale * 0.0) * TEXT_SIZE_FACTOR, len)),
+                TextPiece::Break | TextPiece::Colour(_) | TextPiece::Dropped => Ok(((scale * 0.0) * TEXT_SIZE_FACTOR, len)),
                 TextPiece::Icon { glyph, .. } => Ok(((scale * wrap_advance(font, glyph)) * TEXT_SIZE_FACTOR, len)),
                 TextPiece::Unported(why) => Err(why),
                 TextPiece::Char(_) => Err(format!("[{body}]: a token split to a character")),
@@ -554,6 +597,8 @@ struct LaidGlyph {
     byte10: f32,
     uv: [f32; 4],
     page: u32,
+    /// The colour value of the run the glyph is in (see [`text_colour`]).
+    colour: u8,
 }
 
 /// The glyph quads of one Text widget, appended to `out` in the order the exe queues them.
@@ -635,13 +680,18 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
         fonts.not_ported(item.handle, format!("{text:?}: {what}"));
         return Ok(());
     }
-    // Lines of (code unit, is a control icon). A break starts the next line.
-    let mut lines: Vec<Vec<(u16, bool)>> = vec![Vec::new()];
+    // Lines of (code unit, is a control icon, colour value). A break starts the next line and keeps the colour
+    // (`0x00623F00`'s `[n]` branch does not reset it). A colour token sets the value for what follows.
+    let mut lines: Vec<Vec<(u16, bool, u8)>> = vec![Vec::new()];
+    let mut colour = 0u8;
     for p in &pieces {
         match p {
-            TextPiece::Char(c) => lines.last_mut().ok_or("no line")?.push((*c, false)),
-            TextPiece::Icon { glyph, .. } => lines.last_mut().ok_or("no line")?.push((*glyph, true)),
+            TextPiece::Char(c) => lines.last_mut().ok_or("no line")?.push((*c, false, colour)),
+            TextPiece::Icon { glyph, .. } => lines.last_mut().ok_or("no line")?.push((*glyph, true, colour)),
             TextPiece::Break => lines.push(Vec::new()),
+            TextPiece::Colour(v) => colour = *v,
+            // The characters before a dropped token were removed by `split_text`; the token itself draws nothing.
+            TextPiece::Dropped => {}
             TextPiece::Unported(_) => return Err(format!("{text:?}: an unported piece reached the layout")),
         }
     }
@@ -655,13 +705,13 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
     let mut laid: Vec<Vec<Option<LaidGlyph>>> = Vec::with_capacity(lines.len());
     for line in &lines {
         let mut row = Vec::with_capacity(line.len());
-        for &(c, icon) in line {
+        for &(c, icon, colour) in line {
             let g = font.glyphs.iter().find(|g| g.code == c).filter(|g| g.page != 0xFF);
             match g {
                 Some(g) => {
                     let page = *font.pages.get(g.page as usize).ok_or_else(|| format!("font 0x{hash:08X}: glyph U+{:04X} names page {} of {}", g.code, g.page, font.pages.len()))?;
                     let u = |v: u16| v as f32 / 65535.0;
-                    row.push(Some(LaidGlyph { advance: g.advance as f32, height: g.height as f32, byte10: g.byte10 as f32, uv: [u(g.u0), u(g.v0), u(g.u1), u(g.v1)], page }));
+                    row.push(Some(LaidGlyph { advance: g.advance as f32, height: g.height as f32, byte10: g.byte10 as f32, uv: [u(g.u0), u(g.v0), u(g.u1), u(g.v1)], page, colour }));
                 }
                 None if icon => {
                     missing_icon = Some(c);
@@ -697,7 +747,7 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
                 texture: Some(TextureKey::Hash(g.page)),
                 rect: [pen, top, pen + adv, top + g.height * y_scale],
                 uv: g.uv,
-                color: item.color,
+                color: text_colour(g.colour, item.color),
                 rotation: 0.0,
                 aspect,
             });
@@ -1367,5 +1417,116 @@ mod tests {
         text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
         assert_eq!(out.len(), 3, "the font has no `x`, so only 0, 2, 9 draw");
         assert!(fonts.1.is_empty());
+    }
+
+    /// A font with a glyph for each character of `text` (advance 10), for the strings of the tests below.
+    fn font_of(text: &str) -> Font {
+        let mut seen: Vec<char> = Vec::new();
+        for c in text.chars() {
+            if !seen.contains(&c) {
+                seen.push(c);
+            }
+        }
+        let glyphs = seen.into_iter().map(|c| mercs2_formats::font::Glyph { code: c as u16, u0: 0, u1: 32768, v0: 0, v1: 65535, advance: 10, height: 20, byte10: 4, page: 0 }).collect();
+        Font { info_u32_4: 0, line_height: 20, max_height: 20, glyphs, pages: vec![0xAABB_CCDD] }
+    }
+
+    /// A language table holding the two keys of the objective box. The strings are test fixtures, not game text.
+    struct LangFont(Font, Vec<(u64, String)>);
+    impl FontSource for LangFont {
+        fn font(&mut self, _: u32) -> Result<&Font, String> {
+            Ok(&self.0)
+        }
+        fn string(&mut self, key: &str) -> Result<Option<String>, String> {
+            Ok(match key {
+                "objective.Objectiveadded" => Some("Objective added".to_string()),
+                "VzaCon001.Objectives.001" => Some("Find the crate".to_string()),
+                _ => None,
+            })
+        }
+        fn not_ported(&mut self, widget: u64, what: String) {
+            self.1.push((widget, what));
+        }
+    }
+
+    /// The objective box of the opening mission, `[objt][objdeliver] [objective.Objectiveadded] [VzaCon001.Objectives.001]`:
+    /// `[objt]` (code 7, colour value 6) makes the run gold; `[objdeliver]` (code 0x14) draws nothing and there is no
+    /// pending run before it, so the box is the space after it and the two keys' text, every glyph gold, nothing refused.
+    #[test]
+    fn the_objective_box_string_is_drawn_in_gold() {
+        let text = "Objective added Find the crate";
+        let mut fonts = LangFont(font_of(text), Vec::new());
+        let (item, t) = text_item([0.0, 0.0, 400.0, 30.0], 0, "[objt][objdeliver] [objective.Objectiveadded] [VzaCon001.Objectives.001]");
+        let mut out = Vec::new();
+        text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+        assert!(fonts.1.is_empty(), "{:?}", fonts.1);
+        assert_eq!(out.len(), format!(" {text}").chars().count());
+        let gold = [1.0, f32::from_bits(0x3F48_C8C9), 0.0, 1.0];
+        assert!(out.iter().all(|q| q.color == gold), "{:?}", out.iter().map(|q| q.color).collect::<Vec<_>>());
+    }
+
+    /// `[green]+9999[n][white]` (the money text): the run after `[green]` is green (value 2), the run after the `[n]`
+    /// break is white (value 4, code 3), and the break keeps the colour of its line.
+    #[test]
+    fn the_money_text_is_green_then_white_across_a_break() {
+        let mut fonts = one_font();
+        let (item, t) = text_item([0.0, 0.0, 400.0, 60.0], 0, "[green]99[n][white]0");
+        let mut out = Vec::new();
+        text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+        assert!(fonts.1.is_empty(), "{:?}", fonts.1);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].color, [0.5, 1.0, 0.5, 1.0]);
+        assert_eq!(out[1].color, [0.5, 1.0, 0.5, 1.0]);
+        assert_eq!(out[2].color, [1.0, 1.0, 1.0, 1.0]);
+        assert!(out[2].rect[1] > out[0].rect[1], "the `[n]` break starts the next line lower");
+    }
+
+    /// `0x00623F00`'s default branch drops the characters before a dropped token; a colour token ends a run, so
+    /// only the characters after it are dropped with a later token.
+    #[test]
+    fn a_dropped_token_drops_the_pending_run_before_it() {
+        let ch = |c: char| TextPiece::Char(c as u16);
+        assert_eq!(split_text("ab[objdeliver] cd"), vec![TextPiece::Dropped, ch(' '), ch('c'), ch('d')]);
+        assert_eq!(split_text("x[green]ab[objdeliver]"), vec![ch('x'), TextPiece::Colour(2), TextPiece::Dropped]);
+        assert_eq!(split_text("[objdeliver]"), vec![TextPiece::Dropped]);
+    }
+
+    /// Codes 1..=8 are the colour values of `0x00625720`'s table; the codes `0x0B..=0x2C` and `0x14` are dropped.
+    #[test]
+    fn the_colour_codes_and_the_dropped_codes_are_read_from_the_tables() {
+        assert_eq!(split_text("[red]")[0], TextPiece::Colour(1));
+        assert_eq!(split_text("[green]")[0], TextPiece::Colour(2));
+        assert_eq!(split_text("[yellow]")[0], TextPiece::Colour(3));
+        assert_eq!(split_text("[white]")[0], TextPiece::Colour(4));
+        assert_eq!(split_text("[objt]")[0], TextPiece::Colour(6));
+        assert_eq!(split_text("[objdeliver]")[0], TextPiece::Dropped);
+        assert_eq!(control_code(mercs2_formats::hash::pandemic_hash_m2("objdeliver")), Some(0x14));
+    }
+
+    /// The colour floats are the exe's bit patterns: 0.2, 0.8 and 0.99 are the literals' own bits, and value 6's green
+    /// is 0x3F48C8C9. Value 5 takes `min(alpha, 0.99)`; value 0 is the widget's own colour.
+    #[test]
+    fn the_colour_values_are_the_exe_bit_patterns() {
+        assert_eq!(0.2f32.to_bits(), 0x3E4C_CCCD);
+        assert_eq!(0.8f32.to_bits(), 0x3F4C_CCCD);
+        assert_eq!(0.99f32.to_bits(), 0x3F7D_70A4);
+        let a = 0.25f32;
+        let base = [0.1, 0.2, 0.3, a];
+        assert_eq!(text_colour(6, base), [1.0, f32::from_bits(0x3F48_C8C9), 0.0, a]);
+        assert_eq!(text_colour(2, base), [0.5, 1.0, 0.5, a]);
+        assert_eq!(text_colour(1, base), [1.0, 0.2, 0.2, a]);
+        assert_eq!(text_colour(7, base), [0.2, 0.8, 0.0, a]);
+        assert_eq!(text_colour(5, [0.0, 0.0, 0.0, 1.0])[3], 0.99);
+        assert_eq!(text_colour(5, base)[3], a);
+        assert_eq!(text_colour(0, base), base);
+    }
+
+    /// `0x00626B30` gives a colour token and a dropped token the `{0, 0}` block: they take no width in the wrapper.
+    #[test]
+    fn colour_and_dropped_tokens_take_no_width_in_the_wrapper() {
+        let font = one_font();
+        let chars: Vec<char> = "[green][objdeliver]".chars().collect();
+        assert_eq!(wrap_unit(&chars, 0, 1.0, &font.0).unwrap(), (0.0, 7));
+        assert_eq!(wrap_unit(&chars, 7, 1.0, &font.0).unwrap(), (0.0, 12));
     }
 }
