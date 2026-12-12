@@ -2963,6 +2963,8 @@ mod tests {
 
         let x: f64 = a.eval("return math.random()").unwrap();
         assert!((0.0..1.0).contains(&x), "math.random() is in [0,1): {x}");
+        let f: (f64, f64, f64) = a.eval("return math.randf(), math.randf(5), math.randf(2, 3)").unwrap();
+        assert!((0.0..1.0).contains(&f.0) && (0.0..5.0).contains(&f.1) && (2.0..3.0).contains(&f.2), "math.randf, which dangerousbuilding calls: {f:?}");
         let err = a.exec("math.random(0)", "@empty").unwrap_err().to_string();
         assert!(err.contains("interval is empty"), "{err}");
     }
