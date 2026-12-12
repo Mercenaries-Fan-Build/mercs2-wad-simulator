@@ -698,6 +698,85 @@ pub fn shadow_cascades(eye: glam::Vec3, sun_travel: glam::Vec3, frustum: &[glam:
     })
 }
 
+/// What a caster is tested by in the shadow pass: its box swept along the sun, and the sphere around that
+/// (record `+0xBC`, 16 points, and `+0xAC`), in world space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CasterBounds {
+    pub centre: glam::Vec3,
+    pub radius: f32,
+    pub points: [glam::Vec3; 16],
+}
+
+/// The swept bounds of an object at `world` whose own box is `lo..hi` (`0x474436`–`0x474831`). The sweep is
+/// long enough to carry the box's far side below `ground` (`[0x127CEB8]`, the height under the camera) by
+/// 10 m (`[0xB9C174]`), and at least twice the box's radius in height. `sun` is the shadow sun's travel
+/// direction.
+pub fn caster_bounds(world: &glam::Mat4, lo: glam::Vec3, hi: glam::Vec3, sun: glam::Vec3, ground: f32) -> CasterBounds {
+    let (centre, radius) = ((lo + hi) * 0.5, (hi - lo).length() * 0.5);
+    let sun_y = world.inverse().transform_vector3(sun).normalize().y;
+    let below = (ground - world.w_axis.y - 10.0).min(0.0);
+    let length = ((radius * 2.0 - below) / -sun_y).abs();
+    let corner = |i: usize| {
+        let pick = |axis: usize| if i >> axis & 1 == 0 { lo[axis] } else { hi[axis] };
+        world.transform_point3(glam::Vec3::new(pick(0), pick(1), pick(2))) + if i < 8 { glam::Vec3::ZERO } else { sun * length }
+    };
+    // Two equal spheres `length` apart, merged (`FUN_00823FD0`), grown by the first row's scale (`0x858198`).
+    CasterBounds {
+        centre: world.transform_point3(centre) + sun * (length * 0.5),
+        radius: (radius + length * 0.5) * world.x_axis.truncate().length(),
+        points: std::array::from_fn(corner),
+    }
+}
+
+/// Which cascades an object casts into (`FUN_00466D40`, `0x467030`–`0x4670B2`): the planes of the camera's
+/// shadowed view (record `+0x304`, `+0x31C`), and of its four slabs of view depth (`+0x364`, `+0x3A4`).
+#[derive(Clone, Copy, Debug)]
+pub struct CasterGate {
+    frustum: [glam::Vec4; 6],
+    slabs: [[glam::Vec4; 2]; 4],
+}
+
+impl CasterGate {
+    /// The gate of a view from `eye` whose shadowed range and slabs have these corners: four near, then four
+    /// far, each four in the order (−x −y), (+x −y), (−x +y), (+x +y).
+    pub fn new(eye: glam::Vec3, frustum: &[glam::Vec3; 8], slabs: &[[glam::Vec3; 8]; 4]) -> CasterGate {
+        let plane = |n: glam::Vec3, at: glam::Vec3| n.extend(-n.dot(at));
+        let ray = |i: usize| frustum[4 + i] - eye;
+        let middle = ray(0) + ray(1) + ray(2) + ray(3);
+        let side = |a: usize, b: usize| {
+            let n = ray(a).cross(ray(b)).normalize();
+            plane(if n.dot(middle) < 0.0 { -n } else { n }, eye)
+        };
+        let across = (frustum[5] - frustum[4]).cross(frustum[6] - frustum[4]).normalize();
+        let forward = if across.dot(middle) < 0.0 { -across } else { across };
+        let ends = |c: &[glam::Vec3; 8]| [plane(forward, c[0]), plane(-forward, c[4])];
+        let [near, far] = ends(frustum);
+        CasterGate { frustum: [side(0, 1), side(1, 3), side(3, 2), side(2, 0), near, far], slabs: slabs.each_ref().map(ends) }
+    }
+
+    /// Bit `c` is set when the object casts into cascade `c`; 0 when it casts nowhere.
+    pub fn cascades(&self, b: &CasterBounds) -> u8 {
+        let distance = |p: &glam::Vec4, at: glam::Vec3| p.truncate().dot(at) + p.w;
+        let without = |mask: u8, outside: &dyn Fn(&glam::Vec4) -> bool| {
+            (0..4).filter(|&c| self.slabs[c].iter().any(outside)).fold(mask, |m, c| m & !(1 << c))
+        };
+        // FUN_00858150: the sphere against the view, and against each slab.
+        if self.frustum.iter().any(|p| distance(p, b.centre) < -b.radius) {
+            return 0;
+        }
+        let mask = without(0xF, &|p| distance(p, b.centre) < -b.radius);
+        if self.frustum.iter().all(|p| distance(p, b.centre) >= b.radius) {
+            return mask;
+        }
+        // FUN_00857C00, for a sphere that crosses the view's edge: the swept box's points the same way.
+        let points_outside = |p: &glam::Vec4| b.points.iter().all(|&q| distance(p, q) < 0.0);
+        if self.frustum.iter().any(points_outside) {
+            return 0;
+        }
+        without(mask, &points_outside)
+    }
+}
+
 /// `globalLightData` rows 0–10 (`FUN_00465630`, ring `0x018C1FE0 + 0x1B0·slot`): `dirLightDir`,
 /// `dirLightColor`, `rimLightColor`, `ambientCube[6]` (+X, −X, +Y, −Y, +Z, −Z), `shadowFade`,
 /// `shadowSlices`. Rows 11–26, `worldShadowProj[4]`, are the shadow view's matrices, copied straight
