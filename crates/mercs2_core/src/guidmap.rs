@@ -72,6 +72,11 @@ pub struct TransformWrite {
     pub quat: [i16; 4],
 }
 
+/// The change counter of the frame `FUN_00434F10` makes from a SceneObject row (`0x434F6A`, `add eax, 1` after the
+/// `max(1, 1)` of `FUN_00434F80`'s word 1): a record copy of a row takes `max(record, 2) + 1`
+/// ([`GuidMap::copy_row_to_record`]).
+const ROW_FRAME_STAMP: u32 = 2;
+
 /// One RuntimeSceneObject record (container `0x00DF9C90`, id 316, stride `0x38`;
 /// [`docs/reverse_engineer/object_entity_core_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/object_entity_core_code_map.md) §2).
 /// The ModelName listener's complete `0x6696A0` makes it through the setters of its `+0x34` and `+0x30`
@@ -510,6 +515,22 @@ impl GuidMap {
     pub fn set_scene(&mut self, key: u32, row: SceneRow) {
         self.rot.insert(key, crate::hibernation::scene_object_quat(row.quat));
         self.scene.insert(key, row);
+        self.copy_row_to_record(key);
+    }
+
+    /// The record copy the container listeners run on a row write, the add `0x6719C0` (run by [`set_scene`](Self::set_scene))
+    /// and the change `0x671A60` (run by SetTransform): the record takes the row's frame ([`scene_frame`](Self::scene_frame):
+    /// the position as is, the i16 rotation read back), and its counter becomes `max(record, 2) + 1`. A key without a
+    /// record, or without a row, is untouched. The change listener's flag word `+0x20` (bit 2 set and bit 1 clear, then
+    /// bit 1 set and the call `0x665BE0`, the first-damage hook, not ported: `mercs2_combat::damage`) has no home in the
+    /// port's record, so that part is not run.
+    fn copy_row_to_record(&mut self, key: u32) {
+        let Some((pos, quat)) = self.scene_frame(key) else { return };
+        if let Some(r) = self.runtime_scene.get_mut(&key) {
+            r.pos = pos;
+            r.quat = quat;
+            r.stamp = r.stamp.max(ROW_FRAME_STAMP).wrapping_add(1);
+        }
     }
 
     /// `key`'s SceneObject row, if live.
@@ -596,10 +617,30 @@ impl GuidMap {
         r.pos = pos;
         r.quat = quat;
         self.rot.insert(key, crate::hibernation::scene_object_quat(quat));
+        self.copy_row_to_record(key);
         if !self.moved.contains(&key) {
             self.moved.push(key);
         }
         true
+    }
+
+    /// The link solve's child write (`0x4FCA33`..`0x4FCAF1`): the row's position, its float quaternion and its i16
+    /// rotation are written in place, with no container set, so no listener runs and no re-cell is queued. A child with
+    /// a record takes the solve's float frame and the counter `max(record, counter) + 1` (`0x4FCAE4`..`0x4FCAF1`). An
+    /// error without a row (the exe's `0x004FCA33` reads the row it was given).
+    pub fn write_link_frame(&mut self, key: u32, pos: [f32; 3], quat: [f32; 4], counter: u32) -> Result<(), String> {
+        let Some(r) = self.scene.get_mut(&key) else {
+            return Err(format!("0x004FCA33: link child 0x{key:08X} has no SceneObject row"));
+        };
+        r.pos = pos;
+        r.quat = quat;
+        self.rot.insert(key, crate::hibernation::scene_object_quat(quat));
+        if let Some(rec) = self.runtime_scene.get_mut(&key) {
+            rec.pos = pos;
+            rec.quat = quat;
+            rec.stamp = rec.stamp.max(counter).wrapping_add(1);
+        }
+        Ok(())
     }
 
     /// `key`'s RuntimeSceneObject record, if it has one.
@@ -665,10 +706,9 @@ impl GuidMap {
         };
         set(&mut r);
         if let Some((pos, quat)) = self.scene_frame(key) {
-            const FRAME_STAMP: u32 = 2;
             r.pos = pos;
             r.quat = quat;
-            r.stamp = r.stamp.max(FRAME_STAMP) + 1;
+            r.stamp = r.stamp.max(ROW_FRAME_STAMP) + 1;
         }
         r.wake_radius = wake_radius()?;
         self.runtime_scene.insert(key, r);
@@ -1162,6 +1202,66 @@ mod tests {
         let mut gm = GuidMap::new();
         assert_eq!(gm.set_render_object(KEY, 5, || Err("no radius".into())), Err("no radius".into()));
         assert_eq!(gm.runtime_scene(KEY), None);
+    }
+
+    /// The container listeners on a SceneObject row write: the change listener `0x671A60` (run by SetTransform) and the
+    /// add listener `0x6719C0` (run by a container add) copy the row's position and its i16 rotation read back
+    /// (`0x434F10` → `0x434F80`, [`GuidMap::scene_frame`]) into the key's RuntimeSceneObject record, and the record's
+    /// counter becomes `max(record, 2) + 1` (the frame's counter is 2, `0x434F10`'s `0x434F6A`). A key without a
+    /// record is untouched. The raw row write `write_scene_row` (`FUN_0052FCF0`, `FUN_00530200`) runs no listener.
+    #[test]
+    fn a_row_write_moves_the_runtime_record() {
+        const KEY: u32 = 0x4000_0031;
+        const BARE: u32 = 0x4000_0032;
+        let record = |stamp: u32| RuntimeSceneObject {
+            pos: [9.0; 3],
+            stamp,
+            quat: [9.0; 4],
+            wake_radius: 7,
+            model_instance: 0x11,
+            render_object: 0x22,
+            render_countdown: 0,
+        };
+        let mut gm = GuidMap::new();
+        gm.set_scene(KEY, row(2));
+        gm.insert_runtime_scene(KEY, record(0));
+        let q = [0.0, 0.5, 0.0, -0.5];
+
+        // The change listener: the position, the read-back quaternion (not the float one), the counter 0 -> 3.
+        assert!(gm.set_transform(KEY, [4.0, 5.0, 6.0], q));
+        let r = *gm.runtime_scene(KEY).expect("the record stays");
+        assert_eq!(r.pos, [4.0, 5.0, 6.0], "the row's position");
+        assert_eq!(r.quat, gm.scene_frame(KEY).expect("a row").1, "the i16s read back");
+        assert_ne!(r.quat, q, "the float quaternion is not the record's");
+        assert_eq!(r.stamp, 3, "max(0, 2) + 1");
+        assert_eq!((r.wake_radius, r.model_instance, r.render_object), (7, 0x11, 0x22), "the other words stay");
+
+        // The counter goes on from the record's own: 3 -> max(3, 2) + 1.
+        assert!(gm.set_transform(KEY, [7.0, 8.0, 9.0], q));
+        assert_eq!(gm.runtime_scene(KEY).expect("the record").stamp, 4, "max(3, 2) + 1");
+
+        // The physics actor's commit runs the same listener (its write only skips the physics push).
+        assert!(gm.set_transform_skipping_physics(KEY, [1.0, 1.0, 1.0], q));
+        assert_eq!(gm.runtime_scene(KEY).expect("the record").pos, [1.0; 3], "the actor's commit moves the record");
+        assert_eq!(gm.runtime_scene(KEY).expect("the record").stamp, 5);
+
+        // The container add: a replace of the row copies the record the same way.
+        gm.insert_runtime_scene(KEY, record(7));
+        gm.set_scene(KEY, SceneRow { pos: [2.0; 3], ..row(0) });
+        let r = *gm.runtime_scene(KEY).expect("the record");
+        assert_eq!((r.pos, r.stamp), ([2.0; 3], 8), "the add copies the row; max(7, 2) + 1");
+
+        // The raw write moves the row and leaves the record alone.
+        let before = *gm.runtime_scene(KEY).expect("the record");
+        assert!(gm.write_scene_row(KEY, [3.0; 3], [1, 2, 3, 4]));
+        assert_eq!(gm.scene(KEY).expect("the row").pos, [3.0; 3]);
+        assert_eq!(*gm.runtime_scene(KEY).expect("the record"), before, "a raw row write runs no listener");
+
+        // A key with a row and no record gets none, and is otherwise untouched.
+        gm.set_scene(BARE, row(0));
+        assert!(gm.set_transform(BARE, [5.0; 3], q));
+        assert_eq!(gm.runtime_scene(BARE), None, "no record, no record write");
+        assert_eq!(gm.scene(BARE).expect("the row").pos, [5.0; 3]);
     }
 
     /// `FUN_00665590` on the mid-mission capture's rows (`handoff/parity/ws-vehicles37/ent_*.txt`, `mercs2_probe
