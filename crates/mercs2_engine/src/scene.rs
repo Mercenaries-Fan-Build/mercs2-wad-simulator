@@ -64,8 +64,8 @@ const CAMERA_UNIFORM_BYTES: u64 = CAMERA_UNIFORM_FLOATS as u64 * 4;
 const CAMERA_OVERLAY: usize = 40;
 /// `haze.wgsl`'s `FrameAtmosphere`: atmosphereData (7 rows) + globalLightData (27 rows), vec4 each.
 const FRAME_ATMOSPHERE_BYTES: u64 = (7 + 27) * 16;
-/// The geometry module: WGSL has no include, so the shared haze is prepended.
-const GEOMETRY_WGSL: &str = concat!(include_str!("haze.wgsl"), include_str!("shader.wgsl"));
+/// The geometry module: WGSL has no include, so the shared haze and the gated lighting are prepended.
+const GEOMETRY_WGSL: &str = concat!(include_str!("haze.wgsl"), include_str!("lighting.wgsl"), include_str!("shader.wgsl"));
 /// The sky module, the same way.
 const SKY_WGSL: &str = concat!(include_str!("haze.wgsl"), include_str!("sky.wgsl"));
 
@@ -1136,7 +1136,7 @@ impl Scene {
         });
         // The parameters of a bind with no material: not alpha-tested, neutral materialData.
         let no_material_params =
-            crate::render::material_params(&device, 0, &mesh::NO_MATERIAL_DATA, crate::render::Slot1Role::None, None);
+            crate::render::material_params(&device, 0, &mesh::NO_MATERIAL_DATA, crate::render::Slot1Role::None, None, Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("material sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -1191,7 +1191,7 @@ impl Scene {
             mapped_at_creation: false,
         });
         // group-3 shadow params for the COLOR PASS: 4 cascade VPs (tight array<mat4,4>=256 B) + a params
-        // vec4 (shadow_strength, blob unused, cascade_count, configured). Init cascades to identity.
+        // vec4 (two unused, cascade_count, configured). Init cascades to identity.
         let shadow_params_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow params (cascade VPs + knobs)"),
             size: (SHADOW_CASCADES * 64 + 16) as wgpu::BufferAddress,
@@ -1207,9 +1207,8 @@ impl Scene {
             for c in 0..SHADOW_CASCADES {
                 params[c * 16..c * 16 + 16].copy_from_slice(&ident);
             }
-            // params vec4: [shadow_strength, reserved, cascade_count, configured(0/1)]
+            // params vec4: [reserved, reserved, cascade_count, configured(0/1)]
             let base = SHADOW_CASCADES * 16;
-            params[base] = 0.35; // shadow-strength floor (shadowed areas darken, not blacken)
             params[base + 2] = SHADOW_CASCADES as f32;
             params[base + 3] = 0.0; // not configured yet
             queue.write_buffer(&shadow_params_buf, 0, bytemuck::cast_slice(&params));
@@ -2374,7 +2373,6 @@ impl Scene {
             params[c_idx * 16..c_idx * 16 + 16].copy_from_slice(&cols);
         }
         let base = SHADOW_CASCADES * 16;
-        params[base] = 0.35; // shadow-strength floor
         params[base + 2] = SHADOW_CASCADES as f32;
         params[base + 3] = 1.0; // configured
         self.queue.write_buffer(&self.shadow_params_buf, 0, bytemuck::cast_slice(&params));
@@ -2505,6 +2503,7 @@ impl Scene {
                         slot1: g.layers[1],
                         slot1_role: crate::render::Slot1Role::None,
                         output_alpha: None,
+                        light_terms: Default::default(),
                     };
                 }
                 let samplers = self.pixel_samplers.as_ref().unwrap_or_else(|| {
@@ -2566,8 +2565,8 @@ impl Scene {
                             black,
                         ],
                         match d.scrub {
-                            Some(depths) => crate::render::scrub_params(&self.device, d, depths, s.slot1_role, s.output_alpha),
-                            None => crate::render::material_params(&self.device, d.material_flags, &d.material_data, s.slot1_role, s.output_alpha),
+                            Some(depths) => crate::render::scrub_params(&self.device, d, depths, s.slot1_role, s.output_alpha, s.light_terms),
+                            None => crate::render::material_params(&self.device, d.material_flags, &d.material_data, s.slot1_role, s.output_alpha, s.light_terms),
                         },
                     ),
                 };
