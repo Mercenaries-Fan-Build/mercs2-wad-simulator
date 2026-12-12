@@ -310,7 +310,10 @@ eng.duck_master_volume(0.0); // ref-counted; unduck_master_volume releases
 * **`music`** — `MusicStateMachine`: the regions' states and cues, and which should play now.
 * **`decks`** — `Decks`: the machine that plays and crossfades it; `MusicMarkers`, where a cue may be
   entered and left.
-* **`banks`** — `BankManager`: the 65-slot bank load state machine with completion callbacks.
+* **`banks`** — `BankManager`: the 65-slot bank load state machine with completion callbacks, and the
+  20-entry table of wanted banks an engine system fills (`wanted_bank_add`,
+  `wanted_banks_clear_owner`). Each tick unloads the banks nobody wants any more, then loads the
+  missing ones; a bank a script loaded is left alone.
 * **`vo`** — `VoManager` + `VoPriority` arbitration.
 * **`backend`** — device sinks: `NullSink` (headless) and `CpalSink` (feature `device`).
 * **`components`** — audio ECS components: `AudioListener`, `SoundEmitter`.
@@ -345,7 +348,7 @@ eng.duck_master_volume(0.0); // ref-counted; unduck_master_volume releases
   the previous frame's cue volume and pitch before it evaluates the cue's own event table.
 * **Refused at start, never played partially:** a cue whose chain does not resolve
   (`CueError::Resolve` says why: a bank not resident, a streamed wave, an empty choice list, an unknown
-  selection mode, a bad index); a curve whose parameter is unset or lies past its last point (the
+  selection mode, a bad index); a curve whose parameter lies past its last point (the
   engine reads out of bounds there), or a kind-9 curve index past the curve table; a cue with more
   curves than events (`CueError::FilterScan`: the filter scan would read past the event table); a
   kind-7 child that is refused itself. Over the 1,198 retail `vz.wad` cues, 1,012 resolve and
@@ -353,7 +356,8 @@ eng.duck_master_volume(0.0); // ref-counted; unduck_master_volume releases
   `0xF23B9836` — mix audibly through the kind-9 filter, 4 start a child cue); with `English.wad`'s
   wavebanks resident, all 1,019 play (`tests/retail_banks.rs`).
 * **Global parameters** the catalog declares start at 0.0 (`FUN_00835b80` / `0x008335A0`); one it does
-  not declare reads −1.0. `SoundDb::merge` merges categories and parameters as well as cues.
+  not declare reads −1.0. A cue's own parameters start at 0.0 too (`FUN_00838D00`).
+  `SoundDb::merge` merges categories and parameters as well as cues.
 * **The random generator is the engine's** (`select::PalRng`); the engine seeds it at startup with
   the low 32 bits of `QueryPerformanceCounter`, so `set_rng_seed` is how a host makes playback
   repeatable.
