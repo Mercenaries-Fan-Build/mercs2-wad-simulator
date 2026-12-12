@@ -5025,6 +5025,38 @@ impl StreamingWorld {
         Ok(self.templates.weapons.scatter.get(&template).copied())
     }
 
+    /// `FUN_005857E0` on `WeaponProjectileBase` `0x17BC778` for the weapon `key`, as `GuiAmmoUpdate`'s checker calls it
+    /// (`0x5EE4B0`, `0x5EE4F6`): its own row, else its SceneObject template's (`+0x14`), as [`Self::weapon_scatter_row`] reads.
+    pub(crate) fn weapon_projectile_base_row(&self, key: u32) -> Result<Option<crate::combat::stats::WeaponProjectileBase>, String> {
+        let object = self.catalog.get(key).ok_or_else(|| format!("0x{key:08X}: FUN_005857E0 (WeaponProjectileBase 0x17BC778) on a key the catalog does not hold"))?;
+        if !object.runtime {
+            return Err(format!("0x{key:08X}: FUN_005857E0 reads a placed key's own WeaponProjectileBase row first; the placement blocks' rows of that class are not read"));
+        }
+        let template = self
+            .guids
+            .borrow()
+            .scene(key)
+            .map(|r| r.template)
+            .ok_or_else(|| format!("0x{key:08X}: FUN_005857E0 (WeaponProjectileBase 0x17BC778) needs its SceneObject row's template (+0x14)"))?;
+        Ok(self.templates.weapons.projectile_base.get(&key).or_else(|| self.templates.weapons.projectile_base.get(&template)).copied())
+    }
+
+    /// `FUN_005857E0` on `WeaponThrown` `0x17BC9A8` for the weapon `key` (`GetMaxReserveAmmo`, `0x5EA95B`): its own row,
+    /// else its SceneObject template's, as [`Self::weapon_projectile_base_row`] reads.
+    pub(crate) fn weapon_thrown_row(&self, key: u32) -> Result<Option<crate::combat::stats::WeaponThrown>, String> {
+        let object = self.catalog.get(key).ok_or_else(|| format!("0x{key:08X}: FUN_005857E0 (WeaponThrown 0x17BC9A8) on a key the catalog does not hold"))?;
+        if !object.runtime {
+            return Err(format!("0x{key:08X}: FUN_005857E0 reads a placed key's own WeaponThrown row first; the placement blocks' rows of that class are not read"));
+        }
+        let template = self
+            .guids
+            .borrow()
+            .scene(key)
+            .map(|r| r.template)
+            .ok_or_else(|| format!("0x{key:08X}: FUN_005857E0 (WeaponThrown 0x17BC9A8) needs its SceneObject row's template (+0x14)"))?;
+        Ok(self.templates.weapons.thrown.get(&key).or_else(|| self.templates.weapons.thrown.get(&template)).copied())
+    }
+
     /// The dock pick's cursor over `key`'s `EquipmentDock` rows (container `0x00DF7988`, `FUN_006499F0(.., 1, 1)`
     /// at `0x526C8C`): its own rows, then its SceneObject template's (`+0x14`). Only the COMP loaders write the
     /// container, so a runtime spawn has no own rows: its template's. A key a layer placed may have own rows,
