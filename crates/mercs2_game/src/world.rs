@@ -4096,6 +4096,19 @@ impl Mercs2Game {
         // sun, `−(L+0x30)` (`0x466BEA`–`0x466C40`); the interior keeps its overhead light, since what
         // switches retail to the interior settings is not read.
         let shadow_dir = if self.spawn_interior { [-0.15, -1.0, 0.1] } else { [-shadow_sun[0], -shadow_sun[1], -shadow_sun[2]] };
-        ctx.scene.set_shadow_sun(shadow_dir);
+        // The height the casters' bounds are swept past: the terrain's (layer 1) under the camera, or 0 where
+        // the ray finds none (`0x46E683`–`0x46E827`; the exe's ray answers a frame later).
+        let ground = self.shot_view.map_or(0.0, |(view, ..)| {
+            let eye = view.inverse().w_axis.truncate();
+            let down = mercs2_core::WorldRay { from: eye, to: Vec3::new(eye.x, -1000.0, eye.z), layer_mask: 2, ignore: &[], any_hit: false };
+            match mercs2_core::WorldRayQuery::cast_ray(&self.runtime.world_rays(), &down) {
+                Ok(hit) => hit.map_or(0.0, |h| h.point.y),
+                Err(e) => {
+                    println!("[world] shadow ground: no height from the ray under the camera, 0 used: {e}");
+                    0.0
+                }
+            }
+        });
+        ctx.scene.set_shadow_sun(shadow_dir, ground);
     }
 }
