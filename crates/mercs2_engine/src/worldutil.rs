@@ -1155,7 +1155,8 @@ pub const LAYER_TYPE_HASH: u32 = 0xE6B8_1A54;
 /// A layer's container — its placed entities — by layer name hash; `None` when the archive carries no
 /// such layer (retail's load then fails, status 3).
 pub fn layer_container(w: &mut wad::Wad, layer: u32) -> Result<Option<Vec<u8>>, String> {
-    if !wad::aset_types(w, layer).iter().any(|(ty, _, _)| *ty == 9) {
+    let type_id = mercs2_formats::types::type_id_for_type_hash(LAYER_TYPE_HASH).ok_or("the layer type has no ASET type id")?;
+    if !wad::has_asset(w, layer, type_id) {
         return Ok(None);
     }
     wad::extract_container_typed(w, layer, LAYER_TYPE_HASH).map(Some)
