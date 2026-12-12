@@ -101,19 +101,60 @@ where
     }
 }
 
+thread_local! {
+    /// How often each (site, message) a handler raised has come, and whether its `[mod-crash]` line has
+    /// been written.
+    static HANDLER_ERRORS: RefCell<std::collections::BTreeMap<(&'static str, String), (u64, bool)>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Call a handler the way the exe's event update does (`0x5EB560` -> `0x5A06B0`, whose result the walk
+/// never reads): an error is dropped by the call and the walk goes on to the next handler. The first time a
+/// (site, message) comes, one `[mod-crash] <site>: <error>` line (the error carries the Lua traceback) goes to
+/// the active host; later ones are only counted ([`handler_error_counts`]). True when the handler ran
+/// without error.
+pub fn call_handler(f: &Function, args: impl IntoLuaMulti, site: &'static str) -> bool {
+    match f.call::<()>(args) {
+        Ok(()) => true,
+        Err(e) => {
+            let message = format!("{e}");
+            let first = HANDLER_ERRORS.with(|q| {
+                let mut q = q.borrow_mut();
+                let entry = q.entry((site, message.clone())).or_insert((0, false));
+                entry.0 += 1;
+                !entry.1
+            });
+            if first && emit_mod_crash(site, &e) {
+                HANDLER_ERRORS.with(|q| {
+                    if let Some(entry) = q.borrow_mut().get_mut(&(site, message)) {
+                        entry.1 = true;
+                    }
+                });
+            }
+            false
+        }
+    }
+}
+
+/// Every (site, message) a handler raised on this thread and how many times, most frequent first.
+pub fn handler_error_counts() -> Vec<(&'static str, String, u64)> {
+    let mut v: Vec<(&'static str, String, u64)> = HANDLER_ERRORS.with(|q| q.borrow().iter().map(|((s, m), (n, _))| (*s, m.clone(), *n)).collect());
+    v.sort_by(|a, b| b.2.cmp(&a.2));
+    v
+}
+
 /// Emit a `[mod-crash] <site>: <err>` line to the active host, if one is registered and not
 /// already borrowed. `try_borrow_mut` rather than `borrow_mut`: a callback can (and does) call
 /// synchronously back into a cfunc that holds `host.borrow_mut()`, and a straight `borrow_mut`
 /// here would panic. When the host is busy we drop the log line — the caller still sees the
-/// error propagate.
-fn emit_mod_crash(site: &str, err: &mercs2_luac::rt::Error) {
+/// error propagate. True when the line was written.
+fn emit_mod_crash(site: &str, err: &mercs2_luac::rt::Error) -> bool {
     // The `.cloned()` lifts the shared handle out of the TL closure so the resulting `RefMut`
     // is not tied to a borrow of the TL slot — a nested lifetime the compiler cannot prove
     // safe. `Rc::clone` is a refcount bump; the flow works the same as the natural version.
     let host_opt = ACTIVE_HOST.with(|slot| slot.borrow().as_ref().cloned());
-    let Some(host) = host_opt else { return };
+    let Some(host) = host_opt else { return false };
     let msg = format!("[mod-crash] {site}: {err}");
-    log_into(&host, &msg);
+    log_into(&host, &msg)
 }
 
 /// Take an owned host reference and try to log through it. Kept in its own function so the
@@ -121,10 +162,12 @@ fn emit_mod_crash(site: &str, err: &mercs2_luac::rt::Error) {
 /// it back into `emit_mod_crash` trips E0597 on the drop-order of the borrow against the local
 /// `host` Rc, since `dyn EngineHost` is unsized and its `RefMut` destructor keeps the borrow
 /// alive past the outer `if let`.
-fn log_into(host: &SharedHost, msg: &str) {
+fn log_into(host: &SharedHost, msg: &str) -> bool {
     if let Ok(mut h) = host.try_borrow_mut() {
         h.log_mod_crash(msg);
+        return true;
     }
+    false
 }
 
 /// Method-call sugar for [`call_attributed`]. `f.call_attr(args, site)` reads more like the
