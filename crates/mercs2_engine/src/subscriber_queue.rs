@@ -499,8 +499,8 @@ impl LinkEvent {
 /// - bit 5: handle `[0x1175D74]` (stored at `0x2487B74` in moved code); its readers `0x5017B0` / `0x501ADA` pop one;
 /// - bit 6: the object `0x1532FB0` (the damage queue's bit 3, the damage applier's; handle `+0x38` `[0x1532FE8]`,
 ///   subscribed at `0x51CE8B`); its reader `0x51D2EF` pops 0x80;
-/// - bit 7: the AI's handle block `[0x15386D0]` (`0x2005F500` in both captures) `+0x1C`; its reader `0x5FDA10`
-///   (called at `0x5FAADC`) pops one;
+/// - bit 7: the sound translator's handle block `[0x15386D0]` (`0x2005F500` in both captures) `+0x1C`; its reader
+///   `0x5FDA10` (called at `0x5FAADC`) pops one at a time until none is left, ported: [`crate::sound_events`];
 /// - bit 8: the object `0xD8A430` (vtable `0xBB3724`; handle `+0x18` `[0xD8A448]`, subscribed by its slot `+0x14`
 ///   `0x513880` at `0x5138A8`); its reader is moved code (`0x2479FA8`, 0x100 a pop) handing each event to `0x514470`;
 /// - bit 9: the player's current state. In both captures it is the vehicle state (vtable `0xBCE838`, handle `+0xC`,
@@ -521,7 +521,7 @@ pub const LINK_SUBSCRIBERS: [Subscriber; 11] = [
     Subscriber { bit: 4, reader: 0x6C_0B30, name: "the object 0x1453884's reader", stream: "unassigned", per_pop: 0x100 },
     Subscriber { bit: 5, reader: 0x50_17B0, name: "[0x1175D74]'s reader", stream: "unassigned", per_pop: 1 },
     Subscriber { bit: 6, reader: 0x51_D2EF, name: "the object 0x1532FB0's reader", stream: "vehicles", per_pop: 0x80 },
-    Subscriber { bit: 7, reader: 0x5F_DA10, name: "the AI's event reader", stream: "ai", per_pop: 1 },
+    Subscriber { bit: 7, reader: 0x5F_DA10, name: "the sound translator", stream: "audio", per_pop: 1 },
     Subscriber { bit: 8, reader: 0x51_4470, name: "the object 0xD8A430's reader", stream: "unassigned", per_pop: 0x100 },
     Subscriber { bit: 9, reader: 0x6A_AD10, name: "the player's current state (vehicle state 0x6AAD10, on foot 0x6AA7C0)", stream: "vehicles", per_pop: 1 },
     Subscriber { bit: 10, reader: 0x58_AACA, name: "[0xED9C70]'s reader", stream: "vehicles", per_pop: 1 },
@@ -531,6 +531,8 @@ pub const LINK_SUBSCRIBERS: [Subscriber; 11] = [
 pub const LINK_PHYSICS_PUMP: usize = 0;
 /// [`LINK_SUBSCRIBERS`]' index of the seat pump.
 pub const LINK_SEAT_PUMP: usize = 2;
+/// [`LINK_SUBSCRIBERS`]' index of the sound translator.
+pub const LINK_SOUND: usize = 7;
 /// [`LINK_SUBSCRIBERS`]' index of the player's current state (bit 9).
 pub const LINK_PLAYER_STATE: usize = 9;
 
@@ -574,8 +576,8 @@ impl LinkQueueGame {
         &self.queue.slots[..self.queue.count.max(0) as usize]
     }
 
-    /// Subscriber `sub`'s reader (an index of [`LINK_SUBSCRIBERS`], one of the nine unported ones: not
-    /// [`LINK_PHYSICS_PUMP`] or [`LINK_SEAT_PUMP`], an error), popping its events until a pop answers 0, as the
+    /// Subscriber `sub`'s reader (an index of [`LINK_SUBSCRIBERS`], one of the eight unported ones: not
+    /// [`LINK_PHYSICS_PUMP`], [`LINK_SEAT_PUMP`] or [`LINK_SOUND`], an error), popping its events until a pop answers 0, as the
     /// readers loop. **LOG**: each event is reported on one stderr line naming the subscriber, its retail bit, its
     /// reader, the stream that owns it and the event's kind, object, `+0x14` and `+0x18` words, and nothing else
     /// follows from it. The reader's own conditions on running are not modelled (they are its unported code). Its
@@ -583,7 +585,7 @@ impl LinkQueueGame {
     /// popped.
     pub fn drain_reader(&mut self, sub: usize) -> Result<usize, String> {
         let s = LINK_SUBSCRIBERS.get(sub).ok_or_else(|| format!("the link-event queue 0x11CA560 has no subscriber {sub}"))?;
-        if sub == LINK_PHYSICS_PUMP || sub == LINK_SEAT_PUMP {
+        if [LINK_PHYSICS_PUMP, LINK_SEAT_PUMP, LINK_SOUND].contains(&sub) {
             return Err(format!("the link-event queue's subscriber bit {} ({}) is ported: its reader is not a logging drain", s.bit, s.name));
         }
         let mut taken = 0;
@@ -904,7 +906,8 @@ pub struct FramePlace {
 /// - `0x4C9A1D` → `0x51CFF0`: the damage queue's bit 3 (`0x51D1FF` → `0x5228A0`), then the link queue's bit 6 (pop
 ///   `0x51D311`);
 /// - `0x4C9B26` → `0x6CD1E0` → `0x6C0B30` (`0x6CD28B`): the link queue's bit 4;
-/// - `0x4C9B78` → `0x5FA950` → `0x5FDA10` (`0x5FAADC`): the link queue's bit 7;
+/// - `0x4C9B78` → `0x5FA950` → `0x5FDA10` (`0x5FAADC`): the link queue's bit 7, ported and read in its own place
+///   ([`crate::script_host::GameScriptHost::update_sound_events`]), so not listed;
 /// - `0x4C9C10` → `0x58A800`: the damage queue's bit 4 (`0x58AB03` → `0x58A610`), then the link queue's bit 10 (pop
 ///   `0x58AC8D`);
 /// - `0x4C9C18` → `0x513900` (`jmp [0x2459104]` = `0x2479EE0` in both captures): the link queue's bit 8 (pop of
@@ -913,7 +916,7 @@ pub struct FramePlace {
 /// The link queue's bit 9 (the player's current state) is read earlier, by the player tick (`0x4C9861` →
 /// `0x62E810` → `0x6A0770` (`0x62E856`), whose state walk calls each state's slot `+0xC` at `0x6A0933`), before
 /// the physics (`0x4C987B` / `0x4C988F`).
-pub const FRAME_READERS: [FramePlace; 13] = [
+pub const FRAME_READERS: [FramePlace; 12] = [
     FramePlace { call: 0x4C_9939, queue: Queue::Link, sub: 3 },
     FramePlace { call: 0x4C_9939, queue: Queue::Damage, sub: 2 },
     FramePlace { call: 0x4C_9970, queue: Queue::Damage, sub: 1 },
@@ -923,7 +926,6 @@ pub const FRAME_READERS: [FramePlace; 13] = [
     FramePlace { call: 0x4C_9A1D, queue: Queue::Damage, sub: 3 },
     FramePlace { call: 0x4C_9A1D, queue: Queue::Link, sub: 6 },
     FramePlace { call: 0x4C_9B26, queue: Queue::Link, sub: 4 },
-    FramePlace { call: 0x4C_9B78, queue: Queue::Link, sub: 7 },
     FramePlace { call: 0x4C_9C10, queue: Queue::Damage, sub: 4 },
     FramePlace { call: 0x4C_9C10, queue: Queue::Link, sub: 10 },
     FramePlace { call: 0x4C_9C18, queue: Queue::Link, sub: 8 },
@@ -1330,8 +1332,8 @@ mod tests {
         assert_eq!(link_run(LinkVariant::NoCompact).first(), Some(&11));
     }
 
-    /// The frame's readers: every damage subscriber and every link subscriber but the two pumps and the player's
-    /// state once each, in the master tick's call order.
+    /// The frame's readers: every damage subscriber and every link subscriber but the two pumps, the player's state and
+    /// the sound translator once each, in the master tick's call order.
     #[test]
     fn the_frame_readers_are_each_logging_subscriber_once_in_call_order() {
         let mut damage: Vec<usize> = FRAME_READERS.iter().filter(|p| p.queue == Queue::Damage).map(|p| p.sub).collect();
@@ -1339,14 +1341,14 @@ mod tests {
         damage.sort_unstable();
         link.sort_unstable();
         assert_eq!(damage, [0, 1, 2, 3, 4]);
-        assert_eq!(link, [1, 3, 4, 5, 6, 7, 8, 10]);
+        assert_eq!(link, [1, 3, 4, 5, 6, 8, 10]);
         assert!(FRAME_READERS.windows(2).all(|w| w[0].call <= w[1].call));
         assert!(FRAME_READERS.iter().all(|p| (0x4C_990C..0x4C_9C5B).contains(&p.call)), "between the seat pump and the second pump");
     }
 
     /// The port's eleven link subscribers take bits 0..10, each its retail bit, so the mask is the `0x07FF` all five
     /// captures hold (`handoff/parity/ws-vehicles33/q_state.txt`); an event reaches all eleven; the logging drain
-    /// takes it for the nine unported ones, and it stays for the two ported pumps until each pops it. The seat words
+    /// takes it for the eight unported ones, and it stays for the three ported ones until each pops it. The seat words
     /// travel with the slot through a compaction. A full queue drops the newest event.
     #[test]
     fn the_link_queue_holds_an_event_until_every_subscriber_takes_it() {
@@ -1361,8 +1363,9 @@ mod tests {
         assert!(g.post(&first) && g.post(&second));
         assert_eq!(g.drain_reader(LINK_PLAYER_STATE).unwrap_or_else(|e| panic!("{e}")), 2, "the player tick's reader");
         drain_frame_readers(&mut DamageQueueGame::default(), &mut g).unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(g.taken, [0, 2, 0, 2, 2, 2, 2, 2, 2, 2, 2], "the frame's readers take the other eight's");
+        assert_eq!(g.taken, [0, 2, 0, 2, 2, 2, 2, 0, 2, 2, 2], "the frame's readers take the other seven's");
         assert!(g.drain_reader(LINK_SEAT_PUMP).expect_err("a ported reader").contains("is ported"));
+        assert_eq!(g.pop(LINK_SOUND, LINK_CAPACITY).unwrap_or_else(|e| panic!("{e}")), [first.clone(), second.clone()]);
         assert_eq!(g.queue.count, 2, "both still wait for the two pumps");
         assert_eq!(g.pop(LINK_PHYSICS_PUMP, 1).unwrap_or_else(|e| panic!("{e}")), vec![first.clone()]);
         assert_eq!(g.pop(LINK_SEAT_PUMP, 1).unwrap_or_else(|e| panic!("{e}")), vec![first]);
