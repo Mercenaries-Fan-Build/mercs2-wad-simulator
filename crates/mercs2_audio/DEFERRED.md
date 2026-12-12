@@ -48,18 +48,13 @@ that we do not yet (parity gaps) belong in the code map's confirm-live list (see
 
 ## Music
 
-- **Per-faction / per-region machines** `[faithful-blocker: no]` — the exe holds one machine per
-  region at `soundsys +0x48 + regionIdx*0x119C` (`Sound.ActivateFactionRegionMusic`,
-  `SetRootFactionRegionMusic`). This crate models one `MusicStateMachine`; a `HashMap<region,
-  MusicStateMachine>` + the active-region selector is a mechanical extension.
-- **Action-level / faction-mood music drivers** `[faithful-blocker: no]` — `SetActionLevelsMusic`,
-  `LockActionLevelMusic`, `SetHostilityDecayRateMusic`, faction music (`AddFactionMusic`,
-  `SetFactionMusic`) and source-music playlists (`AddMusicSourcePlaylist`) are surfaced as state but do
-  not yet auto-drive transitions from the faction/pursuit system's action level. The crossfade mechanic
-  they feed is complete.
-- **Music decks routed as mixer voices** `[faithful-blocker: no]` — deck cues + gains are exposed
-  (`MusicStateMachine::decks`); binding each live deck to a `vo`/`music`-category mixer voice with its
-  streamed source is the same wave-bind gap as above.
+Parity gaps, not improvements:
+
+- **Fight music** — the region update moves between states by action level, but the levels are only the
+  ones scripts set (`SetActionLevelsMusic`). The update that raises and decays them with the hostility
+  around the player (`0x006000A0`, `SetHostilityDecayRateMusic`) is not ported.
+- **Source music** — the radios and clubs whose playlists take over the music near them (`0x00600790`,
+  `AddMusicSourcePlaylist`) are not ported.
 
 ## Message bus / Pg pipeline
 
