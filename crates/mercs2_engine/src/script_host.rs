@@ -7774,7 +7774,9 @@ end
                     let font = mercs2_formats::font::parse_font(&container).unwrap();
                     let adv = |c: char| font.glyphs.iter().find(|g| g.code == c as u16).unwrap().advance as f32;
                     let aspect = tree.viewports().unwrap().aspect;
-                    let xs = aspect * 1.0 * f32::from_bits(0x3F2A_AAAB);
+                    // `0x00622940`: the viewport's height over 480, the scale the widget took when it was fitted.
+                    let lines = tree.viewports().unwrap().slots[0].bottom as f32 * f32::from_bits(0x3B08_8889);
+                    let xs = aspect * lines * f32::from_bits(0x3F2A_AAAB);
                     let run = (adv('1') + adv('0') + adv('0')) * xs;
                     let x0 = match t.justification {
                         1 => (item.rect[2] - item.rect[0] - run) + item.rect[0],
