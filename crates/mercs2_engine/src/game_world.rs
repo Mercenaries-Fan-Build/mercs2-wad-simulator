@@ -1498,6 +1498,23 @@ pub fn placed_spot_lights_to_gpu(
         .collect()
 }
 
+/// The lights the runtime entities make that are awake, each at its SceneObject row's current position and
+/// rotation. A light's node is made at activation complete (`0x66D630`), and the awake state is the row's
+/// `+0x18` bits 12..13 = 2 ([`mercs2_core::GuidMap::state`]); a key with no row, or not awake, makes none. Its
+/// light is the entity's own `LightObject`, else its template's, with its LightAnimation scales applied
+/// ([`mercs2_formats::render_node::LightScales::apply`]). The caller passes the runtime spawns' lights, so a
+/// placed entity's light (in a loaded layer) is not counted here.
+pub fn entity_light_inventory<'a>(lights: impl Iterator<Item = &'a crate::worldutil::PlacedObject>, guids: &mercs2_core::GuidMap) -> Vec<mercs2_formats::placement::PlacedLight> {
+    lights
+        .filter(|o| guids.state(o.key) == Some(2))
+        .filter_map(|o| {
+            let crate::worldutil::NodeSource::Light(light, scales) = o.node else { return None };
+            let (pos, quat) = guids.scene_frame(o.key)?;
+            Some(mercs2_formats::placement::PlacedLight { key: o.key, name: None, pos, quat, light: scales.apply(light), sub_block: 0 })
+        })
+        .collect()
+}
+
 /// Build a static additive glow card for an environmental light-shaft placement
 /// (`global_particle_env_godray2` — the PMC hall god rays). Faithful + data-driven:
 ///  * position = the placement world position;
@@ -2751,6 +2768,8 @@ pub struct StreamingWorld {
     layer_lights: std::collections::BTreeMap<u32, (Vec<crate::render::GpuLight>, Vec<crate::scene::SpotLightGpu>)>,
     /// The scene's light set no longer matches `layer_lights`.
     lights_dirty: bool,
+    /// The light counts last printed by [`StreamingWorld::present_lights`] (layer, entity, awake runtime).
+    lights_logged: std::cell::Cell<Option<[usize; 3]>>,
     /// Destroyed entities whose visual (and catalog record) the next step removes.
     destroyed_visuals: Vec<u32>,
     /// Entities whose visual the next presented step brings in line with their state: runtime spawns
@@ -3078,6 +3097,7 @@ impl StreamingWorld {
             destroyed_records: Vec::new(),
             layer_lights: std::collections::BTreeMap::new(),
             lights_dirty: false,
+            lights_logged: std::cell::Cell::new(None),
             destroyed_visuals: Vec::new(),
             pending_visuals: Vec::new(),
             external: std::collections::HashSet::new(),
@@ -3885,10 +3905,27 @@ impl StreamingWorld {
         }
     }
 
-    /// Set the scene's point and spot lights to the loaded layers' `LightObject`s.
+    /// Set the scene's point and spot lights: the loaded layers' `LightObject`s, and the lights of the awake
+    /// runtime entities at their current rows ([`entity_light_inventory`]). Called each frame after the link
+    /// pass, since an entity's light follows its row. The first call prints how many lights each source gives.
     pub fn present_lights(&self, scene: &mut crate::scene::Scene) {
-        let points = self.layer_lights.values().flat_map(|(p, _)| p.iter().cloned()).collect();
-        let spots = self.layer_lights.values().flat_map(|(_, s)| s.iter().cloned()).collect();
+        let mut points: Vec<crate::render::GpuLight> = self.layer_lights.values().flat_map(|(p, _)| p.iter().cloned()).collect();
+        let mut spots: Vec<crate::scene::SpotLightGpu> = self.layer_lights.values().flat_map(|(_, s)| s.iter().cloned()).collect();
+        let (layer_points, layer_spots) = (points.len(), spots.len());
+        let inventory = entity_light_inventory(self.catalog.runtime_lights(), &self.guids.borrow());
+        let (entity_points, entity_spots) = (placed_lights_to_gpu(&inventory), placed_spot_lights_to_gpu(&inventory));
+        let counts = [layer_points + layer_spots, entity_points.len() + entity_spots.len(), inventory.len()];
+        if self.lights_logged.get() != Some(counts) {
+            println!(
+                "[lights] layers: {layer_points} point, {layer_spots} spot; entities: {} point, {} spot ({} awake runtime lights)",
+                entity_points.len(),
+                entity_spots.len(),
+                inventory.len()
+            );
+            self.lights_logged.set(Some(counts));
+        }
+        points.extend(entity_points);
+        spots.extend(entity_spots);
         scene.set_lights(points);
         scene.set_spot_lights(spots);
     }
@@ -7924,6 +7961,73 @@ mod seat_complete_tests {
             ];
             assert_eq!(words, [0xD6EB_E292, 0x4000_4E98, 0, 0, 0, want, 0, 0, 0, 0x3F80_0000], "serial 0x{serial:08X}");
         }
+    }
+}
+
+#[cfg(test)]
+mod entity_light_tests {
+    use super::*;
+    use crate::worldutil::{NodeSource, PlacedObject};
+    use mercs2_formats::placement::LightObject;
+    use mercs2_formats::render_node::LightScales;
+
+    fn point_light() -> LightObject {
+        LightObject { light_type: LightObject::TYPE_POINT, color: [1.0; 3], params: [1.0, 0.5, 8.0, 0.0, 0.5, 0.8, 0.0, 0.0, 0.0] }
+    }
+
+    /// A runtime spawn of a light template (a link child, or a `Pg.Spawn`): its node is its light.
+    fn runtime_light(key: u32) -> PlacedObject {
+        PlacedObject {
+            key,
+            pos: [0.0; 3],
+            quat: [0.0, 0.0, 0.0, 1.0],
+            parent: 0x8000_8646,
+            own_hibernation: None,
+            hibernation: None,
+            terrain_mesh: None,
+            terrain: false,
+            low_res_mesh: None,
+            scrub: None,
+            is_static: false,
+            model: None,
+            node: NodeSource::Light(point_light(), LightScales::default()),
+            archetype: crate::spawn::Archetype::Prop,
+            faction: 0,
+            runtime: true,
+            fade_in: false,
+            physics: Default::default(),
+            health: None,
+            equipment: None,
+        }
+    }
+
+    fn row(pos: [f32; 3], state: u8) -> mercs2_core::SceneRow {
+        mercs2_core::SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_8646, state }
+    }
+
+    /// An entity's light is made only while it is awake, at its row's current position: a child light follows
+    /// its parent's row, and it is gone when its row sleeps or the entity is removed. Before this set existed no
+    /// light of a spawned or attached entity reached the scene (`present_lights` took the layers' lights only).
+    #[test]
+    fn an_awake_runtime_light_is_made_at_its_row_and_follows_it() {
+        let mut guids = mercs2_core::GuidMap::new();
+        let key = 0x4000_0001;
+        let o = runtime_light(key);
+        guids.set_scene(key, row([1.0, 2.0, 3.0], 0));
+        assert!(entity_light_inventory(std::iter::once(&o), &guids).is_empty(), "asleep: no light");
+        guids.set_scene(key, row([1.0, 2.0, 3.0], 2));
+        let lit = entity_light_inventory(std::iter::once(&o), &guids);
+        assert_eq!(lit.len(), 1, "awake: one light");
+        assert_eq!(lit[0].pos, [1.0, 2.0, 3.0]);
+        assert_eq!(lit[0].key, key);
+        guids.set_scene(key, row([4.0, 5.0, 6.0], 2));
+        let moved = entity_light_inventory(std::iter::once(&o), &guids);
+        assert_eq!(moved[0].pos, [4.0, 5.0, 6.0], "the light follows its row");
+        guids.set_state(key, 0);
+        assert!(entity_light_inventory(std::iter::once(&o), &guids).is_empty(), "asleep again: no light");
+        guids.set_state(key, 2);
+        guids.remove(key);
+        assert!(entity_light_inventory(std::iter::once(&o), &guids).is_empty(), "removed: no light");
     }
 }
 
