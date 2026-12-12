@@ -441,6 +441,12 @@ pub trait EngineHost {
     fn object_filter_gc(&mut self, handle: u64) {
         let _ = handle;
     }
+    /// Whether `handle` is a live filter (created and not yet `_GC`ed). An `Event.ObjectDeath` argument is a filter
+    /// handle only when it is live; otherwise it is read as a guid (see `bindings::event`).
+    fn object_filter_live(&self, handle: u64) -> bool {
+        let _ = handle;
+        false
+    }
 
     // ===== HUD widget tree + markers (`Hud.*` / `Gui._Marker*`) → `mercs2_ui`. =====
     /// The retained-mode HUD widget tree, if this host owns one (the real game host does; the smoke/
