@@ -83,15 +83,14 @@ pub struct GameplaySystems {
     /// The weapon events and camera messages the fire pass posted since the last [`Self::take_fire_posts`].
     fire_events: Vec<[u32; 4]>,
     fire_camera: Vec<[u32; 9]>,
-    /// The humans killed since the last [`Self::take_human_deaths`].
-    human_deaths: Vec<u32>,
+    /// The state machine messages of the humans killed since the last [`Self::take_human_deaths`].
+    human_deaths: Vec<crate::subscriber_queue::AiMessage>,
     /// The object-death records `{guid, word4, word8}` the kill handler posted since the last [`Self::take_object_deaths`].
     object_deaths: Vec<[u32; 3]>,
 }
 
 /// `pandemic_hash_m2("Die")`: the event `0x00521810` posts for a killed human, `{guid, Die, 0}`, through `0x00423D10`. A man
-/// shot within the last 0.25 s gets `DieAnimatedRagdoll` `0xD87391B3` with a clip picked by the hit's side in retail
-/// (`FUN_0068B5B0`); the hit record it reads is not ported (`0x0068B280`), and without one the event is this.
+/// shot within the last 0.25 s gets [`crate::spawn::DIE_ANIMATED_RAGDOLL`] instead ([`crate::spawn::human_death`]).
 pub const HUMAN_DIE: u32 = 0x9E33_AD21;
 
 /// The RuntimeWeapon rows (`0x017BEC08`) as the round spawn's weapon read sees them ([`crate::round_host::EngineRoundHost::weapons`]):
@@ -190,7 +189,7 @@ impl GameplaySystems {
 
     /// The humans the kill handler gave to its human tail (`FUN_00521700`) since the last take; the caller posts each one's
     /// `Die` message to the AI message ring ([`HUMAN_DIE`]).
-    pub fn take_human_deaths(&mut self) -> Vec<u32> {
+    pub fn take_human_deaths(&mut self) -> Vec<crate::subscriber_queue::AiMessage> {
         std::mem::take(&mut self.human_deaths)
     }
 
@@ -335,11 +334,16 @@ impl GameplaySystems {
         let flight = &mut self.weapons.flight;
         crate::combat::damage::damage_pass(world, &flight.table, &mut messages, &mut finish_host, &mut flight.kills)?;
         if !flight.kills.is_empty() {
+            use crate::combat::projectile::HitHost;
             let mut side = crate::round_host::KillSide::default();
+            // The world heights of a killed human's head and root bones (0x68B490), read before the kill handler runs.
+            let mut heights = std::collections::BTreeMap::new();
             for guid in flight.kills.iter().map(|k| k.guid) {
                 let Some(e) = self.guids.borrow().entity_of(guid) else { continue };
                 if world.get::<&mercs2_core::HumanState>(e).is_ok() {
                     side.humans.insert(guid);
+                    let mut height = |bone| finish_host.node_position(guid, bone).map(|p| p.map(|p| p[1]));
+                    heights.insert(guid, [height(crate::combat::projectile::BONE_HEAD)?, height(crate::combat::human_hit::BONE_ROOT)?]);
                 }
                 if let Ok(h) = world.get::<&mercs2_core::Health>(e) {
                     side.lives.insert(guid, [h.max, h.cur]);
@@ -357,12 +361,12 @@ impl GameplaySystems {
             self.object_deaths.extend(side.deaths);
             for guid in side.dead_humans {
                 println!("[damage] human 0x{guid:08X} died");
-                // The body keeps its pose: the PhysicsActorRagdoll 0x017BF928 the Die action starts is not ported, and the
-                // engine's own [`death_ragdoll`] does not hold a streamed human's skeleton together.
-                if self.round_reported.borrow_mut().insert(0x017B_F928) {
-                    println!("[unported] hit path 0x017BF928: the dead human's ragdoll (first met on 0x{guid:08X}): he stays in the pose he died in");
-                }
-                self.human_deaths.push(guid);
+                // 0x521700 -> 0x521810: the fall's clip by where the last shot met him, else the plain Die, whose ragdoll
+                // (PhysicsActorRagdoll 0x017BF928) is not ported.
+                let [head, root] = heights.get(&guid).copied().unwrap_or_default();
+                let entity = self.guids.borrow().entity_of(guid);
+                let event = entity.map_or(HUMAN_DIE, |e| crate::spawn::human_death(world, e, head, root));
+                self.human_deaths.push([guid, event, 0]);
             }
         }
         if !self.round_requests.is_empty() {
