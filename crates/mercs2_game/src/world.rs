@@ -3057,9 +3057,10 @@ impl Mercs2Game {
                         water: self.watermap.as_ref(),
                     };
                     self.player.update(&mut ctx.world.borrow_mut(), frame.locomotion, &q, dt);
-                    // Every human on foot has its proxy and phantom where its entity moved to: the
-                    // character pass (`0x4C989C`) runs before the camera's (`0x4C998A`).
-                    mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
+                    // The hero against the moving bodies, its proxy and phantom with it: the character
+                    // pass (`0x4C989C`) runs before the camera's (`0x4C998A`).
+                    let hero_walks = mercs2_engine::locomotion::Walkers::Hero(&mut self.player);
+                    mercs2_engine::locomotion::character_pass(&mut ctx.world.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok, hero_walks, dt);
                     // The human camera (`FUN_0071DC40`) after the hero moved, through its message
                     // handler's records.
                     let camera = self.human_camera.as_mut().expect("built above");
@@ -3156,6 +3157,8 @@ impl Mercs2Game {
             mercs2_engine::locomotion::move_unpossessed_humans(&mut ctx.world.borrow_mut(), &self.guids.borrow(), self.player.entity, &|key| sw.human_physics(key), &q, dt)
                 .unwrap_or_else(|e| panic!("[humans] {e}"));
         }
+        let others = mercs2_engine::locomotion::Walkers::Others(self.player.entity);
+        mercs2_engine::locomotion::character_pass(&mut ctx.world.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok, others, dt);
         mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
         // Their actors' write-back of their rows (`0x432CD0`).
         mercs2_engine::locomotion::humans_commit_rows(&ctx.world.borrow(), &mut self.guids.borrow_mut()).unwrap_or_else(|e| panic!("[havok] {e}"));
