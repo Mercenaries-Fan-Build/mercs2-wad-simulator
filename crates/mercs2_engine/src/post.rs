@@ -147,6 +147,10 @@ struct Targets {
     /// the StretchRect copy of the target).
     scene_copy: wgpu::Texture,
     scene_copy_view: wgpu::TextureView,
+    /// `ColorBufferCopy`: the scene as it stands when the pyramid starts (the `C()` copy), which the lamp
+    /// flares read as `hdrMapLR`.
+    flare_src: wgpu::Texture,
+    flare_src_view: wgpu::TextureView,
     size: (u32, u32),
     /// Array `renderer+0x22A0+4k`: the level's downsample target and blur-pair result.
     pyr_a: [Target; LEVELS],
@@ -190,6 +194,14 @@ pub struct Post {
     mono_uploaded: std::cell::Cell<Option<GradientTable>>,
     /// `global_noise`, set by [`Post::set_grain_map`].
     grain: Option<wgpu::TextureView>,
+    /// The lamp flares ([`crate::flare`]), drawn after the pyramid and before the luminance chain.
+    flare: crate::flare::FlarePass,
+    /// `radial_flare`, set by [`Post::set_flare_map`].
+    flare_map: Option<wgpu::TextureView>,
+    /// The flare pass's texture group: the flare map and the scene copy.
+    flare_bind: Option<wgpu::BindGroup>,
+    /// A flare was asked for with no flare map: logged once.
+    flare_map_missing_logged: std::cell::Cell<bool>,
 }
 
 fn make_target(
@@ -221,6 +233,7 @@ fn make_targets(device: &wgpu::Device, w: u32, h: u32) -> Targets {
     let copy_usage = usage | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
     let (hdr_tex, hdr_view) = make_target(device, w, h, HDR_FORMAT, copy_usage, "hdr color");
     let (scene_copy, scene_copy_view) = make_target(device, w, h, HDR_FORMAT, copy_usage, "hdr scene copy");
+    let (flare_src, flare_src_view) = make_target(device, w, h, HDR_FORMAT, copy_usage, "flare scene copy");
     let pyr_a = std::array::from_fn(|k| {
         let (lw, lh) = level_size(w, h, k);
         make_target(device, lw, lh, PYRAMID_FORMAT, usage, "bloom pyramid a")
@@ -234,7 +247,7 @@ fn make_targets(device: &wgpu::Device, w: u32, h: u32) -> Targets {
     let lum = std::array::from_fn(|i| make_target(device, LUM_SIZES[i], LUM_SIZES[i], LUM_FORMAT, usage, "luminance"));
     let adapt = make_target(device, 1, 1, LUM_FORMAT, copy_usage, "adaptive luminance");
     let prev = make_target(device, 1, 1, LUM_FORMAT, copy_usage, "previous luminance");
-    Targets { hdr_tex, hdr_view, scene_copy, scene_copy_view, size: (w, h), pyr_a, pyr_b, combined, lum, adapt, prev }
+    Targets { hdr_tex, hdr_view, scene_copy, scene_copy_view, flare_src, flare_src_view, size: (w, h), pyr_a, pyr_b, combined, lum, adapt, prev }
 }
 
 fn build_binds(
@@ -430,7 +443,27 @@ impl Post {
             mono,
             mono_uploaded: std::cell::Cell::new(None),
             grain: None,
+            flare: crate::flare::FlarePass::new(device, HDR_FORMAT),
+            flare_map: None,
+            flare_bind: None,
+            flare_map_missing_logged: std::cell::Cell::new(false),
         })
+    }
+
+    /// Bind `radial_flare` as the flare pass's `flareMap` (s0).
+    pub fn set_flare_map(&mut self, device: &wgpu::Device, view: wgpu::TextureView) {
+        self.flare_map = Some(view);
+        self.rebuild_binds(device);
+    }
+
+    /// This frame's flares ([`crate::flare::flare_constants`]); they draw in [`Self::run`].
+    pub fn set_flares(&self, queue: &wgpu::Queue, flares: &[crate::flare::FlareConstants]) {
+        self.flare.set(queue, flares, self.targets.size);
+    }
+
+    /// The size of the HDR target, the screen the flares are placed on.
+    pub fn size(&self) -> (u32, u32) {
+        self.targets.size
     }
 
     /// Bind `global_noise` as the tone map's grain texture (`s2`).
@@ -446,6 +479,7 @@ impl Post {
 
     fn rebuild_binds(&mut self, device: &wgpu::Device) {
         self.binds = build_binds(device, &self.postu_bgl, &self.tex_bgl, &self.sampler, &self.targets, &self.uniforms, &self.mono.1, self.grain.as_ref());
+        self.flare_bind = self.flare_map.as_ref().map(|m| self.flare.tex_bind(device, m, &self.targets.flare_src_view, &self.sampler));
     }
 
     /// The HDR view the caller renders the scene (geometry, then the sky pass) into.
@@ -520,6 +554,11 @@ impl Post {
     pub fn run(&self, encoder: &mut wgpu::CommandEncoder, swap_view: &wgpu::TextureView) {
         let t = &self.targets;
         let b = &self.binds;
+        // The `C()` copy at the start of the pyramid, which the flares read.
+        let flares = self.flare.count() > 0;
+        if flares {
+            encoder.copy_texture_to_texture(t.hdr_tex.as_image_copy(), t.flare_src.as_image_copy(), t.hdr_tex.size());
+        }
         for k in 0..LEVELS {
             let pipe = if k == 0 { &self.pipe_down2 } else { &self.pipe_down3 };
             self.blit(encoder, &t.pyr_a[k].1, pipe, &b.ubinds[U_DOWN + k], &b.down_tex[k], "post downsample");
@@ -529,6 +568,17 @@ impl Post {
             for _ in 0..BLUR_PAIRS[k] {
                 self.blit(encoder, &t.pyr_b[k - 1].1, &self.pipe_blur_h, &b.ubinds[U_BLUR + k - 1], &b.blur_h_tex[k - 1], "post blur h");
                 self.blit(encoder, &t.pyr_a[k].1, &self.pipe_blur_v, &b.ubinds[U_BLUR + k - 1], &b.blur_v_tex[k - 1], "post blur v");
+            }
+        }
+        // The lamp flares, after the pyramid and before the luminance chain (`FUN_0074EDD0` called at `0x74FD01`).
+        if flares {
+            match &self.flare_bind {
+                Some(bind) => self.flare.draw(encoder, &t.hdr_view, bind),
+                None => {
+                    if !self.flare_map_missing_logged.replace(true) {
+                        eprintln!("[flare] {} flares to draw but radial_flare was never set: none is drawn", self.flare.count());
+                    }
+                }
             }
         }
         // Packets 54..58: log luminance, 16x16, 4x4, 1x1, then the previous result is copied and the
