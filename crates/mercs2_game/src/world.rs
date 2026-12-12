@@ -4007,6 +4007,10 @@ impl Mercs2Game {
     /// [`mercs2_engine::app::Game::render_prep`].
     fn prepare_render(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
         self.water_clock.set(self.runtime.water.waterline().time);
+        // The lights of the runtime entities follow their rows, which the frame's link pass has written.
+        if let Some(stream) = &self.stream {
+            stream.borrow().present_lights(&mut *ctx.scene);
+        }
         // The muzzle gate reads the entities the colour pass drew in the last frame (their keys).
         self.runtime.gameplay.set_drawn_entities(ctx.scene.drawn_last_frame(ctx.scope));
         self.play_fx_requests(ctx);
