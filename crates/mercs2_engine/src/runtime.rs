@@ -187,7 +187,11 @@ impl GameRuntime {
         // (`0x014A2718`, `0x00D2D6FC` = 0x0E).
         self.water.advance_waterline_clock(dt);
         // The waterline the rounds' water test reads, a borrow of `self.water` beside `self.gameplay`.
-        self.gameplay.tick(world, player, frame, &self.water.waterline(), dt);
+        self.gameplay.tick(world, player, frame, &self.water.waterline(), &mut self.havok_game.damage_queue, dt);
+        // A killed human's `Die` (0x521810 → the post 0x423D10), which his state machine's reader takes after the seat pump.
+        for guid in self.gameplay.take_human_deaths() {
+            self.havok_game.ai_ring.post([guid, crate::gameplay::HUMAN_DIE, 0]);
+        }
         // What the cars' step reads: the published clock, the player table and the seats ([`Self::car_frame`],
         // the players' characters from the roster).
         self.havok_game.car_inputs = self.car_inputs(player).unwrap_or_else(|e| panic!("[havok] {e}"));
