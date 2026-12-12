@@ -239,14 +239,14 @@ pub struct TerrainGround {
 
 /// The `materialData` of a draw with no material (terrain tiles, imports, debug draws): no retail value
 /// exists for it, so it is the block that leaves the renderer's lighting unchanged — diffuse and ambient
-/// 1, no emissive, alpha multiplier 1.
+/// 1, no emissive, specular power 48, alpha multiplier 1.
 pub const NO_MATERIAL_DATA: [[f32; 4]; 6] = [
     [1.0, 1.0, 1.0, 1.0],
     [1.0, 1.0, 1.0, 1.0],
     [1.0, 1.0, 1.0, 0.0],
     [0.0, 0.0, 0.0, 1.0],
     [0.0, 0.0, 0.0, 0.0],
-    [0.0, 1.0, 0.0, 1.0],
+    [0.0, 1.0, 48.0, 1.0],
 ];
 
 impl Default for DrawGroup {
