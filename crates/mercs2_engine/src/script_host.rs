@@ -6046,6 +6046,18 @@ mod tests {
         assert!(sh.eval::<bool>(r#"return _who == Pg.GetGuidByName("test_hero")"#).unwrap());
     }
 
+    /// `Gui.GetReticlePosition` (`0x005B2E70`) answers 0 and 0.25, the height the aim ray is tilted by: the crosshair the
+    /// HUD script places with it stands where the shots go.
+    #[test]
+    fn the_crosshair_stands_where_the_aim_ray_goes() {
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(Rc::new(RefCell::new(GameScriptHost::new("vz")))).unwrap();
+        assert_eq!(sh.eval::<f64>("local x = Gui.GetReticlePosition(nil); return x").unwrap(), 0.0);
+        let y = sh.eval::<f64>("local _, y = Gui.GetReticlePosition(nil); return y").unwrap();
+        assert_eq!(y, f64::from(mercs2_player::ReticleState::default().offset_y));
+        assert_eq!(y, 0.25);
+    }
+
     /// `Object.GetYaw` answers the heading `Object.SetYaw` set, in degrees, and follows the live
     /// entity when something else turns it.
     #[test]
