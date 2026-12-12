@@ -2,7 +2,7 @@
 //!
 //! The scene (sky + geometry) renders into an offscreen **`Rgba16Float` HDR** target instead of the
 //! swapchain; this module then runs the post chain of the exe's `FUN_0074F8D0`: the bloom pyramid (four
-//! levels at 1/2, 1/4, 1/8 and 1/16 of the screen: `PgDownSampleFP`, then 0 / 1 / 2 / 4 `PgBlurHFP` +
+//! levels at 1/2, 1/4, 1/8 and 1/16 of the screen: `PgDownSampleFP2` / `FP3`, then 0 / 1 / 2 / 4 `PgBlurHFP` +
 //! `PgBlurVFP` pairs), the luminance chain (64x64 log luminance, 16x16, 4x4, 1x1, adaptive feedback with
 //! the previous 1x1) and `PgBloomCombinerFP`, and presents `PgToneMappingFP` (the `_3l` record 383 of
 //! `shader3Low.bin`) to the swapchain.
@@ -46,6 +46,11 @@ const BLUR_SCALE_L3: f32 = 0.95;
 /// Size of pyramid level `k` for a `w` x `h` scene: integer divide by the level's divisor.
 pub fn level_size(w: u32, h: u32, k: usize) -> (u32, u32) {
     ((w / LEVEL_DIVISOR[k]).max(1), (h / LEVEL_DIVISOR[k]).max(1))
+}
+
+/// `viewport`, c0 of `PgDownSampleFP2` / `FP3`: `(w, h, 1/w, 1/h)` of the target (`0x852532..0x8525A7`).
+pub fn viewport_c0((w, h): (u32, u32)) -> [f32; 4] {
+    [w as f32, h as f32, 1.0 / w as f32, 1.0 / h as f32]
 }
 
 /// c0 of the blur programs for level `k` (1..=3): `{bs/W, bs/H, 1/W, 1/H}` with W,H the level size.
@@ -164,8 +169,9 @@ pub struct Post {
     postu_bgl: wgpu::BindGroupLayout,
     tex_bgl: wgpu::BindGroupLayout,
 
-    pipe_down_enc: wgpu::RenderPipeline,
-    pipe_down: wgpu::RenderPipeline,
+    /// `PgDownSampleFP2` (shader index 0xB6, level 0) and `PgDownSampleFP3` (0xB7, levels 1 to 3).
+    pipe_down2: wgpu::RenderPipeline,
+    pipe_down3: wgpu::RenderPipeline,
     pipe_blur_h: wgpu::RenderPipeline,
     pipe_blur_v: wgpu::RenderPipeline,
     pipe_combine: wgpu::RenderPipeline,
@@ -372,8 +378,8 @@ impl Post {
             })
         };
         let all = wgpu::ColorWrites::ALL;
-        let pipe_down_enc = make_pipe("fs_down_enc", PYRAMID_FORMAT, all);
-        let pipe_down = make_pipe("fs_down", PYRAMID_FORMAT, all);
+        let pipe_down2 = make_pipe("fs_down2", PYRAMID_FORMAT, all);
+        let pipe_down3 = make_pipe("fs_down3", PYRAMID_FORMAT, all);
         let pipe_blur_h = make_pipe("fs_blur_h", PYRAMID_FORMAT, all);
         let pipe_blur_v = make_pipe("fs_blur_v", PYRAMID_FORMAT, all);
         let pipe_combine = make_pipe("fs_combine", PYRAMID_FORMAT, all);
@@ -410,8 +416,8 @@ impl Post {
             sampler,
             postu_bgl,
             tex_bgl,
-            pipe_down_enc,
-            pipe_down,
+            pipe_down2,
+            pipe_down3,
             pipe_blur_h,
             pipe_blur_v,
             pipe_combine,
@@ -493,10 +499,8 @@ impl Post {
             );
             self.mono_uploaded.set(Some(atmo.monochrome));
         }
-        // Downsample c0 = texSize of the source: the scene for level 0, the previous level otherwise.
         for k in 0..LEVELS {
-            let (sw, sh) = if k == 0 { (w, h) } else { level_size(w, h, k - 1) };
-            write(U_DOWN + k, [1.0 / sw as f32, 1.0 / sh as f32, 0.0, 0.0], none);
+            write(U_DOWN + k, viewport_c0(level_size(w, h, k)), none);
         }
         for k in 1..LEVELS {
             write(U_BLUR + k - 1, blur_c0(k, b.blur_radius, w, h), none);
@@ -517,7 +521,7 @@ impl Post {
         let t = &self.targets;
         let b = &self.binds;
         for k in 0..LEVELS {
-            let pipe = if k == 0 { &self.pipe_down_enc } else { &self.pipe_down };
+            let pipe = if k == 0 { &self.pipe_down2 } else { &self.pipe_down3 };
             self.blit(encoder, &t.pyr_a[k].1, pipe, &b.ubinds[U_DOWN + k], &b.down_tex[k], "post downsample");
             if k == 0 {
                 continue;
@@ -607,6 +611,14 @@ mod tests {
             out[c] = taps.iter().map(|t| t[c]).sum::<f32>() * 0.0625;
         }
         out
+    }
+
+    fn down2(taps: &[[f32; 4]]) -> [f32; 4] {
+        std::array::from_fn(|c| encode((taps.iter().map(|t| t[c]).sum::<f32>() * 0.25).powf(2.5)))
+    }
+
+    fn down3(taps: &[[f32; 4]]) -> [f32; 4] {
+        std::array::from_fn(|c| encode(taps.iter().map(|t| decode(t[c])).sum::<f32>() * 0.25))
     }
 
     fn log_lum(c: [f32; 4]) -> [f32; 4] {
@@ -754,8 +766,8 @@ mod tests {
         v.chunks(4).map(|c| [c[0], c[1], c[2], c[3]]).collect()
     }
 
-    /// The CPU mirror of every program against `sm3eval.py` evaluating records 18 / 19 / 334 / 348 /
-    /// 335 / 5 / 17 of `shader3.bin` (gate table `C_pyramid.tsv`).
+    /// The CPU mirror of every program against `sm3eval.py` evaluating records 18 / 19 / 332 / 333 /
+    /// 334 / 348 / 335 / 5 / 17 of `shader3.bin` (gate table `C_pyramid.tsv`).
     #[test]
     fn mirror_matches_the_evaluated_listings() {
         let mut rows = 0;
@@ -769,6 +781,8 @@ mod tests {
                     assert_eq!(out[3], 1.0);
                 }
                 "down" => near(line, &down(&quads(&ins)), &out, 1e-6),
+                "down2" => near(line, &down2(&quads(&ins)), &out, 2e-4),
+                "down3" => near(line, &down3(&quads(&ins)), &out, 2e-4),
                 "loglum" => near(line, &log_lum([ins[0], ins[1], ins[2], ins[3]]), &out, 2e-4),
                 "expavg" => near(line, &exp_avg(&quads(&ins)), &out, 2e-4),
                 "adaptive" => {
@@ -780,7 +794,23 @@ mod tests {
             }
             rows += 1;
         }
-        assert_eq!(rows, 184);
+        assert_eq!(rows, 232);
+    }
+
+    /// A flat scene goes through the pyramid unchanged: the combiner's power 0.4 undoes level 0's 2.5, so
+    /// the bloom mix does not lift a dark picture.
+    #[test]
+    fn a_flat_scene_comes_out_of_the_pyramid_as_it_went_in() {
+        for v in [0.02f32, 0.1, 0.35, 1.0, 4.0] {
+            let mut level = down2(&[[v; 4]; 4]);
+            let mut levels = vec![level];
+            for _ in 1..LEVELS {
+                level = down3(&[level; 4]);
+                levels.push(level);
+            }
+            let got = decode(combine(&levels)[0]);
+            assert!((got - v).abs() <= 1e-2 * v, "{v} -> {got}");
+        }
     }
 
     /// The blur's decode inverts its encode over the whole range the sums can take.
@@ -800,6 +830,8 @@ mod tests {
         let sizes: Vec<_> = (0..LEVELS).map(|k| level_size(1600, 900, k)).collect();
         assert_eq!(sizes, [(800, 450), (400, 225), (200, 112), (100, 56)]);
         assert_eq!(BLUR_PAIRS, [0, 1, 2, 4]);
+        // `[0x17D3AB0]` in the capture, the back buffer's viewport.
+        assert_eq!(viewport_c0((1600, 900)).map(f32::to_bits), [0x44c8_0000, 0x4461_0000, 0x3a23_d70a, 0x3a91_a2b4]);
         // The four floats at 0x20389330 / 0x20389340 / 0x20389350 in the capture, as raw words, with the
         // post object's BloomBlurRadius 0.55 (P+4).
         let packets: [[u32; 4]; 3] = [
