@@ -77,7 +77,7 @@ pub use damage::{
     Bounds, DamageKey, DamageScale, ExplosionSize, Invulnerable, MaterialParams, ModifierMatrix, NodeHealth,
     PendingBlastVictim, UnportedTable,
 };
-pub use impact::{Impact, ImpactKind};
+pub use impact::{Impact, ImpactKind, ImpactTarget};
 pub use ragdoll::{Ragdoll, Ragdollable, RagdollState};
 pub use stats::{
     ControllerVelocity, EquipmentRecord, ExplosiveStats, FireType, HomingStats, ProjectilePhysics, WeaponBarrel,
