@@ -213,6 +213,8 @@ pub struct GameScriptHost {
     delete_queue: Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>>,
     /// Whether the loadout's mounted-weapon gate has been reported (`ScriptLoadout::leave_mounted_weapon`).
     loadout_mounted_reported: bool,
+    /// The fire path's hand-offs already reported by the loadout's dismount ([`ScriptLoadout::dismount`]), once per address.
+    loadout_fire_reported: RefCell<std::collections::BTreeSet<u32>>,
     /// Objects currently on fire (`Graphics.FuelTrail.Ignite`/`Extinguish`).
     burning: std::collections::HashSet<u64>,
     /// Per-object health `(current, max)` (`Object.*Health`, `SendDamage`, `Kill`/`Revive`).
@@ -729,6 +731,8 @@ struct ScriptLoadout<'a> {
     stream: Option<&'a RefCell<crate::game_world::StreamingWorld>>,
     /// The deferred delete queue `0x016E9778` ([`GameScriptHost::delete_queue`]).
     delete_queue: &'a RefCell<mercs2_core::delete_queue::DeleteQueue>,
+    /// The fire path's hand-offs already reported ([`GameScriptHost::loadout_fire_reported`]).
+    fire_reported: &'a RefCell<std::collections::BTreeSet<u32>>,
 }
 
 impl ScriptLoadout<'_> {
@@ -866,8 +870,46 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     fn detonator_link(&mut self, weapon: Option<Entity>) -> Result<bool, String> {
         Err(format!("the relation 0xDF8108 record (0xCAF30DA8, {weapon:?}) at 0x527D80 is not ported"))
     }
-    fn dismount(&mut self, mounted: Entity) -> Result<(), String> {
-        Err(format!("the dismount FUN_0051DFA0({mounted:?}, [0xDFDB5C], 0) at 0x5BF374 is not ported"))
+    /// `FUN_0051DFA0(mounted, [0xDFDB5C] = -1.0, 0)` at `0x5BF374`..`0x5BF38D`: TriggerRelease, the port's
+    /// [`mercs2_combat::firing::trigger_release`], over the weapon's RuntimeWeapon (and RWP) row and its owner's
+    /// RuntimeInventory through [`crate::onfoot::on_records`], with the engine's fire host. The exe drops the boolean
+    /// (`add esp,0xC` at `0x5BF38D`), so the answer is not read. A weapon with no RuntimeWeapon row: its release finds no
+    /// row (`0x0051DFC1`), and [`crate::onfoot::on_records`] answers `None`. `templates` is `None`: the release reads no
+    /// DamageKey row (`damage_key` is the spawn path's), and `trigger_release` reaches only `post_owner` and
+    /// `post_weapon_event`.
+    fn dismount(&mut self, world: &mut World, mounted: Entity) -> Result<(), String> {
+        let key = self.key_of(mounted)?;
+        let (actors, infinite, linked) = crate::round_host::fire_snapshots(world, &self.guids.borrow());
+        let players = self.players.roster.iter().filter(|p| p.viewport != -1).count() as u32;
+        let (mut posted, mut camera) = (Vec::new(), Vec::new());
+        {
+            let mut fire = crate::round_host::EngineFireHost {
+                guids: self.guids,
+                stream: self.stream,
+                templates: None,
+                actors: &actors,
+                infinite: &infinite,
+                linked: &linked,
+                players,
+                events: &mut posted,
+                camera: &mut camera,
+                reported: self.fire_reported,
+            };
+            let mut rows = crate::onfoot::EcsMapperWeapons { world: &*world, guids: self.guids, host: &mut fire, reported: &mut std::collections::BTreeSet::new() };
+            crate::onfoot::on_records(&mut rows, key, |r, h| {
+                mercs2_combat::firing::trigger_release(r, key, mercs2_combat::firing::RELEASE_AIM, false, h)
+            })?;
+        }
+        for record in posted {
+            if self.events.post(record) == mercs2_core::broadcast::Posted::Full && !*self.full_logged {
+                *self.full_logged = true;
+                println!("[weapon] event queue 0x01271990 full (0x400 records): dropped {record:08X?}");
+            }
+        }
+        if !camera.is_empty() {
+            println!("[unported] FUN_0051DFA0 0x{key:08X}: {} camera message(s) of the release, the camera ring is not the loadout's: dropped", camera.len());
+        }
+        Ok(())
     }
     /// `FUN_00519C50` and the VM prelude before it (`0x0061A954..0x0061A977`): the weapons stream's weapon-event
     /// dispatch, not ported. One line naming it and its inputs; the detach goes on as after a dispatch that did nothing.
@@ -923,6 +965,7 @@ impl GameScriptHost {
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
             mounted_reported: &mut self.loadout_mounted_reported,
+            fire_reported: &self.loadout_fire_reported,
             players: &players,
             links: &links,
             stream: stream.as_deref(),
@@ -1003,6 +1046,7 @@ impl GameScriptHost {
             weapon_events_full_logged: false,
             delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
             loadout_mounted_reported: false,
+            loadout_fire_reported: RefCell::new(std::collections::BTreeSet::new()),
             burning: std::collections::HashSet::new(),
             health: HashMap::new(),
             regions: HashMap::new(),
@@ -2829,6 +2873,7 @@ impl EngineHost for GameScriptHost {
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
             mounted_reported: &mut self.loadout_mounted_reported,
+            fire_reported: &self.loadout_fire_reported,
             players: &players,
             links: &links,
             stream: stream.as_deref(),
@@ -2884,6 +2929,7 @@ impl EngineHost for GameScriptHost {
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
             mounted_reported: &mut self.loadout_mounted_reported,
+            fire_reported: &self.loadout_fire_reported,
             players: &players,
             links: &links,
             stream: stream.as_deref(),
@@ -2914,6 +2960,7 @@ impl EngineHost for GameScriptHost {
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
             mounted_reported: &mut self.loadout_mounted_reported,
+            fire_reported: &self.loadout_fire_reported,
             players: &players,
             links: &links,
             stream: stream.as_deref(),
@@ -4232,6 +4279,7 @@ mod tests {
             events: &mut sh.weapon_events,
             full_logged: &mut sh.weapon_events_full_logged,
             mounted_reported: &mut sh.loadout_mounted_reported,
+            fire_reported: &sh.loadout_fire_reported,
             players: &roster,
             links: &links,
             stream: None,
@@ -4266,6 +4314,7 @@ mod tests {
             events: &mut sh.weapon_events,
             full_logged: &mut sh.weapon_events_full_logged,
             mounted_reported: &mut sh.loadout_mounted_reported,
+            fire_reported: &sh.loadout_fire_reported,
             players: &roster,
             links: &links,
             stream: None,
@@ -5221,6 +5270,44 @@ mod tests {
         assert_ne!(player, 0, "the hero is possessed by the roster's slot-0 player");
         assert_eq!(row, Some(RuntimeWeapon { owner: ch, player, ..mercs2_combat::inventory::WeaponListener::Thrown.record() }));
         assert_eq!(pending, None);
+    }
+
+    /// `Human.Inventory.SetAllWeapons` while the holder's weapon in use is a gun with the trigger held: the dismount
+    /// `FUN_0051DFA0(gun, [0xDFDB5C] = -1.0, 0)` at `0x5BF374` is TriggerRelease over the gun's RuntimeWeapon row
+    /// (`flags & 3 == 0`, the held bit `0x10`) and the owner's RuntimeInventory. Non-latched (state 0): the weapon in use
+    /// goes (`0x0051E0AB`-side store), the trigger-released event `{gun, 0x603E7B14, 0, holder}` is posted, the held bit
+    /// clears, and the binding goes on: with no weapons the apply does not run and the binding answers false. Latched
+    /// (state bit 4, `flags & 0x0C` not `0x0C`): state bit 8 is set and the weapon in use stays. Before this port the
+    /// binding stopped the game with "the dismount ... at 0x5BF374 is not ported" (the control fails on that code).
+    #[test]
+    fn set_all_weapons_releases_the_trigger_of_the_weapon_in_use() {
+        use mercs2_combat::components::{RuntimeInventory, RuntimeWeapon};
+        const HOLDER: u32 = 0x4000_0020;
+        const GUN: u32 = 0x4000_0021;
+        const EVENT_TRIGGER_RELEASED: u32 = 0x603E_7B14;
+        let run = |latched: bool| {
+            let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+            let world = Rc::new(RefCell::new(World::new()));
+            let (holder, gun) = {
+                let mut w = world.borrow_mut();
+                let gun = w.spawn((RuntimeWeapon { owner: HOLDER, flags: 0x10, state: if latched { 4 } else { 0 }, ..Default::default() },));
+                let holder = w.spawn((RuntimeInventory { weapon_in_use: Some(gun), ..Default::default() },));
+                (holder, gun)
+            };
+            host.borrow().bind_entity(u64::from(HOLDER), holder);
+            host.borrow().bind_entity(u64::from(GUN), gun);
+            host.borrow_mut().attach_world(world.clone());
+            let applied = host.borrow_mut().inventory_set_weapons(u64::from(HOLDER), Vec::new());
+            assert!(!applied, "no weapons: the apply is not run");
+            let w = world.borrow();
+            let rw = w.get::<&RuntimeWeapon>(gun).map(|r| *r).expect("the gun's row");
+            let in_use = w.get::<&RuntimeInventory>(holder).map(|i| i.weapon_in_use.is_some()).expect("the holder's record");
+            let h = host.borrow();
+            let posted = h.weapon_events.records().iter().any(|(r, _)| r[0] == GUN && r[1] == EVENT_TRIGGER_RELEASED && r[3] == HOLDER);
+            (rw.flags, rw.state, in_use, posted)
+        };
+        assert_eq!(run(false), (0, 0, false, true), "the release: the held bit clears, the weapon in use goes, the event posts");
+        assert_eq!(run(true), (0, 12, true, true), "latched: state bit 8 set (4 | 8), the weapon in use stays, the event posts");
     }
 
     /// Weapon ammo, Fire burning state, and Object health/SendDamage are REAL host state driven through
