@@ -1,7 +1,7 @@
 // Shader: textured + tangent-space normal mapping + Blinn-Phong specular + a sun/ambient
 // term + a forward array of up to 32 dynamic point lights (radius/distance attenuated).
 // Game space is left-handed, +Y up (docs/coordinate_systems.md); MVP built LH.
-// The module is `haze.wgsl` followed by this file: `FrameAtmosphere` and `haze()` come from there.
+// The module is `haze.wgsl` (`FrameAtmosphere`, `haze()`), `lighting.wgsl` (`lit_surface()`), then this file.
 
 struct Camera {
     mvp: mat4x4<f32>,             // model -> clip (fit * view * proj folded)
@@ -29,6 +29,8 @@ struct MaterialParams {
     alpha: vec4<f32>,
     data: array<vec4<f32>, 6>,
     ground: array<vec4<f32>, 11>,
+    // The pixel shader's lighting terms (`LightTerms`): normal map, rim, subsurface, vertex colour.
+    terms: vec4<f32>,
 };
 @group(1) @binding(4) var<uniform> material: MaterialParams;
 // A terrain ground draw's further stages. With binding 0 = GlobalMap, 1 = Layer1Map_Diff and 3 =
@@ -62,7 +64,7 @@ struct Lights {
 @group(3) @binding(1) var shadow_map: texture_depth_2d;
 @group(3) @binding(2) var shadow_cmp: sampler_comparison;
 // 4 cascade light view-projs (LH look_at_lh * orthographic_lh, NO cam X-flip) + a params vec4
-// (x = shadow-strength floor, z = cascade count, w = configured 0/1).
+// (z = cascade count, w = configured 0/1).
 struct ShadowParams {
     cascades: array<mat4x4<f32>, 4>,
     params: vec4<f32>,
@@ -99,20 +101,25 @@ fn sun_vector() -> vec3<f32> {
     return -frame.global_light[0].xyz;
 }
 
-// The ambient light a normal-mapped shader reads from globalLightData's ambientCube (c12..c17, `+X −X +Y −Y
-// +Z −Z`), before the material's c95 and the diffuse map. Each axis takes the face its normal component
-// points at (`cmp_pp r.xyz, n.x, c12, c13`). The high shaders weight the three faces by the squared normal
-// (`mul r3.xyz, n, n`; PgDiffSpecNormFP_3 lines 125-135); the `shader3Low.bin` ones sum them and scale by
-// 1/3, the same for every normal (PgDiffSpecNormFP_3l lines 28-47, `c2.y`). A scene without an atmosphere (a
-// tool's preview) has no cube: the fill scalar.
-fn ambient_light(n: vec3<f32>) -> vec3<f32> {
-    if (cam.sun.x < 0.5) { return vec3<f32>(cam.cam_pos.w); }
-    let ax = select(frame.global_light[4].xyz, frame.global_light[3].xyz, n.x >= 0.0);
-    let ay = select(frame.global_light[6].xyz, frame.global_light[5].xyz, n.y >= 0.0);
-    let az = select(frame.global_light[8].xyz, frame.global_light[7].xyz, n.z >= 0.0);
-    if (lights.count.z == 0u) { return (ax + ay + az) * 0.33333334; }
-    let w = n * n;
-    return ax * w.x + ay * w.y + az * w.z;
+// The frame's globalLightData. A scene without an atmosphere (a tool's preview) has none: its sun is
+// `cam.sun.w` in white, its ambient the fill scalar on every face, it has no rim light, and its shadows
+// never fade.
+fn light_data() -> array<vec4<f32>, 27> {
+    var gl = frame.global_light;
+    if (cam.sun.x < 0.5) {
+        gl[1] = vec4<f32>(cam.sun.w);
+        gl[2] = vec4<f32>(0.0);
+        for (var face = 3; face < 9; face = face + 1) { gl[face] = vec4<f32>(cam.cam_pos.w); }
+        gl[9] = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    return gl;
+}
+
+// `sh` at a fragment (`faded_shadow`): the cascades' answer, faded out over the shadow range's last 50 m of
+// view depth. The map is not drawn while the scene has no sun (`record_shadow_cascade`).
+fn sun_shadow(wpos: vec3<f32>, view_depth: f32, gl: array<vec4<f32>, 27>) -> f32 {
+    if (cam.sun.w <= 0.0) { return 1.0; }
+    return faded_shadow(shadow_factor(wpos), view_depth, gl[9]);
 }
 
 // The pixel stage's last step in every lit world shader: `clamp(col · Lex + Lin, 1e-5, 30000)`. A blended
@@ -188,6 +195,7 @@ struct VSOut {
     @location(7) @interpolate(flat) record: u32, // which of overlay.yzw scales the output alpha
     @location(8) lex: vec3<f32>,     // the vertex haze's extinction (PgMeshVP o6)
     @location(9) lin: vec3<f32>,     // and in-scatter (o7)
+    @location(10) ambient: vec3<f32>, // the vertex stage's ambient (PgTerrainMeshVP o2, a model VS's COLOR1)
 };
 
 @vertex
@@ -321,6 +329,7 @@ fn model_vertex(
     out.t = mw * tng;
     out.b = cross(out.n, out.t) * tangent.w; // bitangent, handedness from tangent.w
     out.wpos = (cam.model * local).xyz;
+    out.ambient = ambient_squared(out.n, light_data());
     let h = vertex_haze(out.wpos);
     out.lex = h.lex;
     out.lin = h.lin;
@@ -359,6 +368,7 @@ fn vs_scrub(
     out.t = mw * (tangent.xyz * rows);
     out.b = cross(out.n, out.t) * tangent.w;
     out.wpos = (cam.model * vec4<f32>(local, 1.0)).xyz;
+    out.ambient = ambient_squared(out.n, light_data());
     let h = vertex_haze(out.wpos);
     out.lex = h.lex;
     out.lin = h.lin;
@@ -442,14 +452,10 @@ fn fs_billboard(in: BillboardOut) -> @location(0) vec4<f32> {
         tile_normal(textureSample(t_normal, s_linear, in.uvs.zw).rgb, in.tile_b),
         blend,
     ));
-    let sun_i = cam.sun.w;
-    let sun_dir = sun_vector();
-    var shadow = 1.0;
-    if (sun_i > 0.0) {
-        shadow = max(shadow_factor(in.wpos), shadowp.params.x);
-    }
-    let rgb = (tex.rgb * material.data[2].rgb * ambient_light(N)
-        + tex.rgb * material.data[0].rgb * sun_i * max(dot(N, sun_dir), 0.0)) * shadow;
+    // `PgBillboardTreeFP` (both stores): the sun's term is not clamped, the cube is weighted by N².
+    let gl = light_data();
+    let sun = sun_shadow(in.wpos, in.view_depth, gl) * gl[1].xyz * max(dot(N, sun_vector()), 0.0);
+    let rgb = tex.rgb * (sun * material.data[0].rgb + ambient_squared(N, gl) * material.data[2].rgb);
     return vec4<f32>(apply_haze(rgb, in.lex, in.lin), tex.a * fade);
 }
 
@@ -460,7 +466,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     var spec_mask: vec3<f32>;
     var emissive = vec3<f32>(0.0);
     var diffuse_a = 1.0;
-    let spec_power = 48.0; // fixed Blinn-Phong gloss exponent (per-material gloss is a later refinement)
+    let spec_power = material.data[5].z; // c98.z
     // Ground cover's `COLOR0.w`: `dp4_sat(world, AlphaVec)`, a plane on view depth. It joins the alpha
     // the test and the blend read.
     var fade = 1.0;
@@ -510,11 +516,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         albedo = tex.rgb * in.color.rgb;
 
         // Normal maps are DXT5nm/swizzled: X in ALPHA (DXT5's 8-bit alpha), Y in GREEN, Z reconstructed.
-        let nsamp = textureSample(t_normal, s_linear, in.uv);
-        let nx = nsamp.a * 2.0 - 1.0;
-        let ny = nsamp.g * 2.0 - 1.0;
-        let nz = sqrt(max(1.0 - nx * nx - ny * ny, 0.0));
-        let n_tan = vec3<f32>(nx, ny, nz);
+        let n_tan = normal_texel(textureSample(t_normal, s_linear, in.uv));
         if (scrub && dot(in.t, in.t) == 0.0) {
             N = normalize(in.n); // Ground cover with no TANGENT has no normal map.
         } else {
@@ -539,35 +541,12 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     // View vector (world space) for Blinn-Phong.
     let V = normalize(cam.cam_pos.xyz - in.wpos);
 
-    // The sun's light vector (`sun_vector`) + ambient fill — the sun term. Every retail pixel
-    // shader applies dirLightColor unconditionally; a vertex COLOR scales the result (`*AmbOcc*`) or the
-    // ambient, and never stands in for the sun. Dynamic point lights (below) add to it.
-    let sun_dir = sun_vector();
-    // Sun intensity (`sun.w`) and ambient (`cam_pos.w`) are SCENE-controlled: the exterior sets a
-    // bright sun; the INTERIOR sets sun = 0 (no sun indoors) and a higher ambient fill, so the room is
-    // lit only by baked vertex colour + the interior point lights, not a phantom outdoor sun.
-    let sun_i = cam.sun.w;
-    let ambient = cam.cam_pos.w;
-    let sun_ndl = max(dot(N, sun_dir), 0.0);
-    // Split lighting into an unshadowed FLOOR (ambient) and the shadowable DIRECT term, so the shadow map
-    // darkens only direct light — shadowed areas keep the floor and never go pure black.
-    // The retail pixel shaders scale the direct light by materialData c93 (`diffuse`) and the ambient by
-    // c95 (`ambient`) before multiplying by the diffuse texture: 1 on ordinary materials, 0 on the
-    // bullet trail's, whose only light is its emissive term.
-    let kd = albedo * material.data[0].rgb;
-    // Ground and terrain take their ambient in the vertex stage (PgTerrainMeshFP_3l `v1`), not modelled:
-    // they keep the fill scalar.
-    var ambient_rgb = vec3<f32>(ambient);
-    if (material.alpha.w <= 0.5 && !scrub) { ambient_rgb = ambient_light(N); }
-    let ambient_floor = albedo * material.data[2].rgb * ambient_rgb;
-    var direct = kd * (sun_i * sun_ndl);
-    // The direct specular light on its own as well: the `*Spec*` shaders' output alpha is its luminance
-    // when that exceeds the diffuse alpha.
-    var spec_light = vec3<f32>(0.0);
-    if (sun_ndl > 0.0 && sun_i > 0.0) {
-        let sun_h = normalize(sun_dir + V);
-        spec_light += spec_mask * pow(max(dot(N, sun_h), 0.0), spec_power);
-    }
+    // The sun's shadow, and the light the dynamic lights below add to the sun's: unshadowed, and clamped
+    // with it (`PgDiffSpecNormFP_pl`: each light's `mad` onto the shadowed sun, then `mov_sat`).
+    let gl = light_data();
+    let sh = sun_shadow(in.wpos, in.view_depth, gl);
+    var added_sun = vec3<f32>(0.0);
+    var added_spec = vec3<f32>(0.0);
 
     // Per-pixel dynamic lights, by the draw's light class (the pixel shader's index, `0x855630`): count.y = 0
     // base (none) / 1 `_pl` (point) / 2 `_sl` (spot) / 3 `_pl_sl` (both), 0 while the ShaderLevel gate
@@ -582,8 +561,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     let do_spot  = (light_class & 2u) != 0u; // `_sl` / `_pl_sl`
 
     // `_pl` — dynamic POINT lights: the nearest N (uploaded per frame). Smooth radius falloff +
-    // Blinn-Phong. These add to the shadowable direct term (a caster occluding the key light darkens
-    // them too).
+    // Blinn-Phong.
     if (do_point) {
         let count = min(lights.count.x, 32u);
         for (var i = 0u; i < count; i = i + 1u) {
@@ -600,11 +578,11 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
             let atten = (1.0 - x * x);
             let att = atten * atten;
             let ndl = max(dot(N, Ld), 0.0);
-            direct += kd * lcol * (linten * ndl * att);
+            added_sun += lcol * (linten * ndl * att);
             if (ndl > 0.0) {
                 let H = normalize(Ld + V);
                 let ndh = max(dot(N, H), 0.0);
-                spec_light += spec_mask * lcol * (linten * att * pow(ndh, spec_power));
+                added_spec += lcol * (linten * att * pow(ndh, spec_power));
             }
         }
     }
@@ -634,24 +612,37 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
             let atten = (1.0 - x * x);
             let att = atten * atten * cone;
             let ndl = max(dot(N, Ld), 0.0);
-            direct += kd * scol * (sinten * ndl * att);
+            added_sun += scol * (sinten * ndl * att);
             if (ndl > 0.0) {
                 let H = normalize(Ld + V);
                 let ndh = max(dot(N, H), 0.0);
-                spec_light += spec_mask * scol * (sinten * att * pow(ndh, spec_power));
+                added_spec += scol * (sinten * att * pow(ndh, spec_power));
             }
         }
     }
 
-    // Directional shadow — ONLY when there is a sun (sun_i > 0). Indoors the sun is off, so there is no
-    // directional light and therefore NO directional shadow (a shadow with no sun reads as a phantom
-    // noon sun). Outdoors the 4-cascade atlas (dynamic casters only) darkens the result, clamped to a
-    // floor (shadowp.params.x, default 0.35) so shadowed areas darken rather than blacken.
-    var shadow = 1.0;
-    if (sun_i > 0.0) {
-        shadow = max(shadow_factor(in.wpos), shadowp.params.x);
+    var lit: vec3<f32>;
+    // The `*Spec*` shaders' output alpha is the highlight's luminance when that exceeds the diffuse alpha.
+    var highlight = vec3<f32>(0.0);
+    if (material.alpha.w > 0.5) {
+        // Terrain (`PgTerrainMeshFP*`) and ground cover (`PgScrubLightFP`): the vertex stage's ambient, and a
+        // sun term that is not clamped. Terrain reads no materialData.
+        var kd = vec3<f32>(1.0);
+        var ka = vec3<f32>(1.0);
+        if (scrub) { kd = material.data[0].rgb; ka = material.data[2].rgb; }
+        let sun = sh * gl[1].xyz * max(dot(N, sun_vector()), 0.0) + added_sun;
+        lit = albedo * (sun * kd + in.ambient * ka);
+    } else {
+        let s = lit_surface(
+            Surface(N, V, albedo, spec_mask, in.ambient, material.terms, added_sun, added_spec),
+            gl, material.data, sh, lights.count.z != 0u,
+        );
+        // `albedo` carries the vertex colour already; an `*AmbOcc*` shader scales the highlight by it too.
+        highlight = s.specular;
+        lit = s.colour;
+        if (material.terms.w > 0.5) { lit += highlight * (in.color.rgb - 1.0); }
+        lit += emissive;
     }
-    let lit = (ambient_floor + direct + spec_light) * shadow + emissive;
     let rgb = apply_haze(lit, in.lex, in.lin);
     // A blended material's output alpha, as its retail pixel shader writes oC0.w (`OutputAlpha`).
     // An opaque material's pixel shader output alpha is not modelled: 1, scaled by the record.
@@ -662,7 +653,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
         if (code >= 1u) { alpha = alpha * diffuse_a; }
         if (code == 2u || code == 4u) { alpha = alpha * in.color.a * fade; }
         if (code >= 3u) {
-            alpha = clamp(max(alpha, dot(spec_light * shadow, vec3<f32>(0.299, 0.587, 0.114))), 0.0, 1.0);
+            alpha = clamp(max(alpha, dot(highlight, vec3<f32>(0.299, 0.587, 0.114))), 0.0, 1.0);
         }
     }
     return vec4<f32>(rgb, alpha * cam.overlay.x);
