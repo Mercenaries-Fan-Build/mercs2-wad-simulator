@@ -74,8 +74,6 @@ pub fn sine_table() -> &'static [f32; SINE_TABLE_LEN] {
 pub enum AutomationError {
     /// A kind-9 curve index past the cue curve table, where the engine reads outside it.
     CurveIndex { index: u32, curves: usize },
-    /// A curve's parameter has no value (a cue-local parameter nobody set).
-    ParameterUnset { param: u32 },
     /// The parameter lies past the curve's last point, where the engine reads memory outside it.
     PastLastPoint { param: u32, value: f32 },
 }
@@ -87,9 +85,6 @@ impl std::fmt::Display for AutomationError {
                 f,
                 "a kind-9 record names curve {index} of a {curves}-curve table (the engine reads outside it)"
             ),
-            AutomationError::ParameterUnset { param } => {
-                write!(f, "automation curve parameter 0x{param:08X} has no value")
-            }
             AutomationError::PastLastPoint { param, value } => write!(
                 f,
                 "parameter 0x{param:08X} = {value} lies past the curve's last point (the engine reads outside it)"
@@ -472,7 +467,7 @@ mod tests {
         Automation::Ramp { target, start_s: start, mode, unknown_0c: 0, duration_s: dur, from, to }
     }
     fn no_params(p: u32) -> Result<f32, AutomationError> {
-        Err(AutomationError::ParameterUnset { param: p })
+        panic!("no record here reads a parameter, yet 0x{p:08X} was read")
     }
     fn rng() -> PalRng {
         PalRng::new(7)
@@ -532,8 +527,6 @@ mod tests {
             st.step(&recs, &[], 0.2, &beyond, &mut rng()),
             Err(AutomationError::PastLastPoint { param: 7, value: 2.0 })
         );
-        let mut st = AutomationState::default();
-        assert_eq!(st.step(&recs, &[], 0.1, &no_params, &mut rng()), Err(AutomationError::ParameterUnset { param: 7 }));
     }
 
     /// Retail `0xD8CE1427`: event 0 is kind 9 on curve 0 (a global parameter, absent here → −1.0),
