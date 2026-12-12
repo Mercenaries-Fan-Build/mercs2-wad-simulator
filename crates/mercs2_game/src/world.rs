@@ -3961,10 +3961,10 @@ impl Mercs2Game {
         let shadow_sun = mercs2_engine::atmosphere_regions::derive(&atmo).shadow_sun;
         ctx.scene.set_atmosphere(atmo);
 
-        // Directional shadow key light, centred on the player. Outdoors it travels away from the shadow
+        // Directional shadow key light, over the camera's view. Outdoors it travels away from the shadow
         // sun, `−(L+0x30)` (`0x466BEA`–`0x466C40`); the interior keeps its overhead light, since what
         // switches retail to the interior settings is not read.
         let shadow_dir = if self.spawn_interior { [-0.15, -1.0, 0.1] } else { [-shadow_sun[0], -shadow_sun[1], -shadow_sun[2]] };
-        ctx.scene.set_shadow(self.player.pos.to_array(), shadow_dir, 18.0);
+        ctx.scene.set_shadow_sun(shadow_dir);
     }
 }
