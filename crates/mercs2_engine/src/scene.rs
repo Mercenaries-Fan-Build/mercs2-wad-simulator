@@ -842,6 +842,9 @@ pub struct Scene {
     view_record: Option<crate::projection::ViewRecord>,
     /// Terrain is not drawn: the base mesh's model, in its world ([`set_terrain_hidden`](Self::set_terrain_hidden)).
     terrain_hidden: Option<(WorldScope, u32)>,
+    /// The objects marked do-not-draw, the render object's flag bit 0 ([`Scene::set_entity_hidden`]): left out of the
+    /// item snapshot, so neither the view nor a shadow caster draws them.
+    hidden_entities: HashSet<(WorldScope, Entity)>,
     /// Directional-sun intensity + ambient fill, SCENE-controlled (see `set_sun`). Exterior defaults;
     /// the interior sets sun = 0 (no phantom outdoor sun indoors) + a higher ambient. Written into the
     /// per-entity camera uniform (`sun.w` / `cam_pos.w`).
@@ -1810,6 +1813,7 @@ impl Scene {
             view_hfov: None,
             view_record: None,
             terrain_hidden: None,
+            hidden_entities: HashSet::new(),
             sun_intensity: 0.9, // exterior default (matches the previous hardcoded key light)
             ambient: 0.35,
             sky_enabled: false,
@@ -2496,6 +2500,7 @@ impl Scene {
         self.fade_changes.retain(|(s, _, _)| *s != scope);
         self.tiny_models.retain(|(s, _), _| *s != scope);
         self.hidden_draws.retain(|(s, _), _| *s != scope);
+        self.hidden_entities.retain(|(s, _)| *s != scope);
         self.terrain_views.retain(|(s, _), _| *s != scope);
         self.scrub_packs.retain(|(s, _), _| *s != scope);
         self.scrub_placed.retain(|(s, _), _| *s != scope);
@@ -3173,6 +3178,18 @@ impl Scene {
         self.entity_state.remove(&(scope, e));
         self.entity_fade.remove(&(scope, e));
         self.entity_lod.remove(&(scope, e));
+        self.hidden_entities.remove(&(scope, e));
+    }
+
+    /// Mark entity `e` do-not-draw (`true`) or drawn (`false`): the render object's flag bit 0 (`0x10` of the exe's
+    /// object, the view pass's skip at `0x46703D`). A marked entity is left out of the item snapshot, so it is drawn
+    /// by neither the colour pass nor the shadow casters, which read the same snapshot. The game sets it each frame.
+    pub fn set_entity_hidden(&mut self, scope: WorldScope, e: Entity, hidden: bool) {
+        if hidden {
+            self.hidden_entities.insert((scope, e));
+        } else {
+            self.hidden_entities.remove(&(scope, e));
+        }
     }
 
     /// Create per-entity GPU resources (MVP + bone palette) sized to the model, once.
@@ -3992,15 +4009,7 @@ impl Scene {
         };
 
         // Snapshot the drawable entities (copy out to release the world borrow before touching self).
-        let mut items: Vec<DrawItem> = Vec::new();
-        for (e, xform, mref, pal) in world.query::<(Entity, &Transform, &ModelRef, &SkinPalette)>().iter() {
-            if let Some((_, base)) = self.terrain_hidden.filter(|(s, _)| *s == scope) {
-                if mref.model == base || self.models.get(&(scope, mref.model)).is_some_and(|m| m.terrain_blend) {
-                    continue;
-                }
-            }
-            items.push((e, xform.matrix(), mref.model, pal.mats.clone()));
-        }
+        let items = draw_snapshot(world, scope, self.terrain_hidden, &self.hidden_entities, |m| self.models.get(&(scope, m)).is_some_and(|g| g.terrain_blend));
 
         // The colour pass draws what the camera can see, `items[..in_view]`, in the order they were
         // collected; the shadow, blob and node passes see every item, as a caster behind the camera
@@ -4390,6 +4399,31 @@ fn unpad_to_rgba(
 /// systems read via [`crate::render_graph::PassCtx::items`] (aliased so the exposure is zero-copy).
 type DrawItem = crate::render_graph::RenderItem;
 
+/// The frame's drawable entities, in query order: the entities of a model with a transform, a model reference and a
+/// palette, less the terrain hide ([`Scene::set_terrain_hidden`]: its base model, and the terrain blends
+/// `terrain_blend`) and the entities marked do-not-draw ([`Scene::set_entity_hidden`]).
+fn draw_snapshot(
+    world: &World,
+    scope: WorldScope,
+    terrain_hidden: Option<(WorldScope, u32)>,
+    hidden_entities: &HashSet<(WorldScope, Entity)>,
+    terrain_blend: impl Fn(u32) -> bool,
+) -> Vec<DrawItem> {
+    let mut items: Vec<DrawItem> = Vec::new();
+    for (e, xform, mref, pal) in world.query::<(Entity, &Transform, &ModelRef, &SkinPalette)>().iter() {
+        if let Some((_, base)) = terrain_hidden.filter(|(s, _)| *s == scope) {
+            if mref.model == base || terrain_blend(mref.model) {
+                continue;
+            }
+        }
+        if hidden_entities.contains(&(scope, e)) {
+            continue;
+        }
+        items.push((e, xform.matrix(), mref.model, pal.mats.clone()));
+    }
+    items
+}
+
 // ── Projected decals (PassId::Blob RenderNode) ───────────────────────────────────────────────────
 
 /// One live projected decal handed to [`Scene::set_decals`]. Built from a `mercs2_decal` pool
@@ -4694,6 +4728,23 @@ fn light_anim_factor(a: &LightAnim, t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The do-not-draw mark (the render object's flag bit 0): a marked entity is in neither the colour nor the shadow
+    /// pass's items, an unmarked one is. Control: the same world with the mark cleared draws both.
+    #[test]
+    fn a_marked_entity_is_left_out_of_the_draw_items_and_an_unmarked_one_is() {
+        let scope = WorldScope::new();
+        let mut world = World::new();
+        let marked = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }, SkinPalette { mats: Vec::new() }));
+        let plain = world.spawn((Transform::IDENTITY, ModelRef { model: 2 }, SkinPalette { mats: Vec::new() }));
+        let mut hidden = HashSet::new();
+        hidden.insert((scope, marked));
+        let drawn: Vec<Entity> = draw_snapshot(&world, scope, None, &hidden, |_| false).iter().map(|i| i.0).collect();
+        assert_eq!(drawn, vec![plain], "the marked entity draws in neither pass; the unmarked one draws");
+        hidden.clear();
+        let drawn: Vec<Entity> = draw_snapshot(&world, scope, None, &hidden, |_| false).iter().map(|i| i.0).collect();
+        assert_eq!(drawn.len(), 2, "unmarked: both draw");
+    }
 
     /// The hero's model arrives by two loads: the boot's nearest-level upload (no LOD fields) and the
     /// streaming world's whole chain. In either order the chain must be what stays, with its LOD fields;
