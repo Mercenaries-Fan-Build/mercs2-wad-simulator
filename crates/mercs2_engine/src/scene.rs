@@ -313,21 +313,47 @@ struct DrawCall {
     node: i16,
     /// A blended material's blend state and cull mode; `None` draws in the opaque pass.
     blend: Option<BlendKey>,
+    /// Whether the draw casts ([`casts_shadow`]).
+    casts: bool,
 }
 
-/// The index ranges an entity's model casts in the shadow pass: with a render state, each draw call whose segment its
-/// state shows (the draw gate the colour pass applies, [`crate::render_state::RenderState::segment_visible`]: the LOD
-/// rung and the node-enable table, so a kit's hidden parts and a destroyed node cast nothing); without one, or for a
-/// model with no draw calls, the whole index buffer.
-fn shadow_index_ranges(draw_calls: &[DrawCall], nindices: u32, state: Option<&crate::render_state::RenderState>) -> Vec<std::ops::Range<u32>> {
-    match state {
-        Some(rs) if !draw_calls.is_empty() => draw_calls
-            .iter()
-            .filter(|dc| rs.segment_visible(dc.lod_mask, dc.node))
-            .map(|dc| dc.index_start..dc.index_start + dc.index_count)
-            .collect(),
-        _ => std::iter::once(0..nindices).collect(),
+/// Whether a draw casts a shadow: its material's runtime flag `0x100` (`0x478E4F`, `0x47A97F`; on disk
+/// `0x080`). A draw with no model material (terrain, an import) casts, as the terrain's own shadow
+/// submitters test no flag (`0x4A8CB0`, `0x4AAE60`).
+fn casts_shadow(d: &mesh::DrawGroup) -> bool {
+    d.ground.is_some() || d.shader_key == 0 || mercs2_formats::texture::runtime_material_flags(d.material_flags) & 0x100 != 0
+}
+
+/// The index ranges an entity's model casts in the shadow pass: each draw call that casts, is not `skipped`, and whose
+/// segment the entity's render state shows (the node-enable table and the rung; `rung` is the one the shadow driver
+/// takes for an object with detail levels, `1 << [+0x354]`, where a cross-fade shows two). A model with no draw calls
+/// casts its whole index buffer. Ranges that meet are one draw.
+fn shadow_index_ranges(
+    draw_calls: &[DrawCall],
+    nindices: u32,
+    state: Option<&crate::render_state::RenderState>,
+    rung: Option<u8>,
+    skipped: &dyn Fn(usize) -> bool,
+) -> Vec<std::ops::Range<u32>> {
+    if draw_calls.is_empty() {
+        return std::iter::once(0..nindices).collect();
     }
+    let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
+    for (i, dc) in draw_calls.iter().enumerate() {
+        let shown = dc.casts
+            && !skipped(i)
+            && rung.is_none_or(|r| r & dc.lod_mask != 0)
+            && state.is_none_or(|rs| rs.segment_visible(dc.lod_mask, dc.node));
+        if !shown {
+            continue;
+        }
+        let end = dc.index_start + dc.index_count;
+        match ranges.last_mut() {
+            Some(last) if last.end == dc.index_start => last.end = end,
+            _ => ranges.push(dc.index_start..end),
+        }
+    }
+    ranges
 }
 
 /// What a blended draw's pipeline is built from: the material's D3D blend state and its cull mode
@@ -535,6 +561,31 @@ struct ModelGpu {
     terrain_blend: bool,
     /// The model-space sphere the colour pass culls by ([`rest_bounds`]).
     bounds: (glam::Vec3, f32),
+    /// The half size of the model-space box around `bounds`' centre, which the shadow pass sweeps.
+    half_box: glam::Vec3,
+    /// A terrain model's draw calls, each its own box (low and high corner): the exe tests every low-res
+    /// tile (vtable `0xBACB38`) and every cell of a hi-res one (`0xBACD98`) as a caster of its own, where one
+    /// model here holds them all. Empty for any other model.
+    parts: Vec<(glam::Vec3, glam::Vec3)>,
+}
+
+/// Each draw call's box when the model is terrain (no draw of it has a model material); empty otherwise.
+fn terrain_parts(draws: &[mesh::DrawGroup], verts: &[Vertex], indices: &[u32], rigged: bool) -> Vec<(glam::Vec3, glam::Vec3)> {
+    if rigged || draws.len() < 2 || draws.iter().any(|d| d.ground.is_none() && d.shader_key != 0) {
+        return Vec::new();
+    }
+    let vertex = |i: &u32| glam::Vec3::from(verts[*i as usize].pos);
+    draws
+        .iter()
+        .map(|d| &indices[d.index_start as usize..(d.index_start + d.index_count) as usize])
+        .map(|run| run.iter().map(vertex).fold((glam::Vec3::MAX, glam::Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p))))
+        .collect()
+}
+
+/// The cascades an item casts into, bit `c` for cascade `c`: the item's, and a terrain model's draw by draw.
+struct CastMask {
+    any: u8,
+    parts: Vec<u8>,
 }
 
 /// Per-entity GPU resources: its own MVP uniform (group 0) and skinning palette (group 2).
@@ -668,9 +719,10 @@ impl TinyPipelines {
 /// state. An unrigged model only ever draws where it rests.
 const RIGGED_BOUNDS_PAD: f32 = 1.5;
 
-/// The sphere around a model's vertices at rest, in model space: each vertex through its first
-/// weighted joint of the rest palette, as the vertex shader places it with no clip.
-fn rest_bounds(verts: &[Vertex], rest: &[[[f32; 4]; 4]], rigged: bool) -> (glam::Vec3, f32) {
+/// The sphere around a model's vertices at rest, in model space, and the half size of their box around
+/// its centre: each vertex through its first weighted joint of the rest palette, as the vertex shader
+/// places it with no clip.
+fn rest_bounds(verts: &[Vertex], rest: &[[[f32; 4]; 4]], rigged: bool) -> (glam::Vec3, f32, glam::Vec3) {
     let at = |v: &Vertex| {
         let joint = v.weights.iter().position(|&w| w != 0).map_or(0, |k| v.joints[k] as usize);
         glam::Mat4::from_cols_array_2d(&rest[joint]).transform_point3(glam::Vec3::from(v.pos))
@@ -682,11 +734,12 @@ fn rest_bounds(verts: &[Vertex], rest: &[[[f32; 4]; 4]], rigged: bool) -> (glam:
         hi = hi.max(p);
     }
     if verts.is_empty() {
-        return (glam::Vec3::ZERO, 0.0);
+        return (glam::Vec3::ZERO, 0.0, glam::Vec3::ZERO);
     }
     let centre = (lo + hi) * 0.5;
     let radius = verts.iter().map(|v| at(v).distance(centre)).fold(0.0, f32::max);
-    (centre, if rigged { radius * RIGGED_BOUNDS_PAD } else { radius })
+    let pad = if rigged { RIGGED_BOUNDS_PAD } else { 1.0 };
+    (centre, radius * pad, (hi - lo) * 0.5 * pad)
 }
 
 /// The six planes of a world-to-clip matrix (clip z 0..1), each with its inside positive and unit normal.
@@ -788,8 +841,11 @@ pub struct Scene {
     /// Whether `set_shadow` has configured the cascades this session (default `false` → no directional
     /// shadow, same as the pre-cascade `--ecs`/`--animate` behaviour).
     shadow_configured: bool,
-    /// The shadow sun's travel direction, when the cascades follow the camera ([`Scene::set_shadow_sun`]).
-    shadow_sun: Option<glam::Vec3>,
+    /// The shadow sun's travel direction and the height of the ground under the camera, when the cascades
+    /// follow the camera ([`Scene::set_shadow_sun`]).
+    shadow_sun: Option<(glam::Vec3, f32)>,
+    /// What decides this frame's casters, when the cascades follow the camera.
+    caster_gate: Option<crate::atmosphere_regions::CasterGate>,
     /// Blob / contact-shadow fallback (`FUN_00853710`, `shadow_code_map.md` §5): dark projected discs
     /// for dynamic casters that fall OUTSIDE every cascade (beyond shadow distance) — the cheap
     /// fallback the exe emits when the depth atlas doesn't cover a caster. Rebuilt each frame; empty →
@@ -965,6 +1021,9 @@ struct EntityLod {
     lod: crate::render_state::ViewLod,
     alphas: crate::render_state::RecordAlphas,
     colour: bool,
+    /// Whether the shadow driver takes the object: a rung and a fade of at least 1e−4 (`0x4736E9`,
+    /// `0x47370A`), in view or not.
+    casts: bool,
 }
 
 /// `[0xB977F8]` 1e−4: the colour and shadow drivers' fade floor.
@@ -975,13 +1034,14 @@ const FADE_FULL: f32 = crate::render_state::FADE_FULL;
 const RECORD_ALPHA_FLOOR: f32 = f32::from_bits(0x3C23_D70A);
 
 /// What a world frame's colour pass submitted: its draw calls (models, ground cover and billboards)
-/// and their triangles, instances counted; the shadow pass's submitted triangles over its cascades; and
+/// and their triangles, instances counted; the shadow pass's draw calls and triangles over its cascades; and
 /// the TINY stand-in triangles that cast nothing there (dropped by their vertex shaders, or not
 /// submitted while the stand-in's drawn count is 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameStats {
     pub draws: u32,
     pub triangles: u64,
+    pub shadow_draws: u32,
     pub shadow_triangles: u64,
     pub shadow_tiny_dropped: u64,
 }
@@ -1791,6 +1851,7 @@ impl Scene {
             cascade_vps: [glam::Mat4::IDENTITY; SHADOW_CASCADES],
             shadow_configured: false,
             shadow_sun: None,
+            caster_gate: None,
             blob_pipeline,
             blob_vbuf,
             blob_cap,
@@ -2401,13 +2462,16 @@ impl Scene {
         self.queue.write_buffer(&self.shadow_params_buf, 0, bytemuck::cast_slice(&params));
         self.shadow_configured = true;
         self.shadow_sun = None;
+        self.caster_gate = None;
     }
 
     /// Shadow along `dir`, the shadow sun's travel direction, over the camera's own view: each frame fits the
     /// four cascades to the view-depth slabs of the shadow base distance
-    /// ([`crate::atmosphere_regions::shadow_cascades`]). The game's way; [`Self::set_shadow`] is a tool's.
-    pub fn set_shadow_sun(&mut self, dir: [f32; 3]) {
-        self.shadow_sun = Some(glam::Vec3::from(dir));
+    /// ([`crate::atmosphere_regions::shadow_cascades`]) and takes the casters whose bounds, swept down past
+    /// `ground`, the height under the camera, reach them ([`crate::atmosphere_regions::CasterGate`]). The
+    /// game's way; [`Self::set_shadow`] is a tool's.
+    pub fn set_shadow_sun(&mut self, dir: [f32; 3], ground: f32) {
+        self.shadow_sun = Some((glam::Vec3::from(dir), ground));
         self.shadow_configured = true;
     }
 
@@ -2423,7 +2487,9 @@ impl Scene {
                 eye + to_world.transform_vector3(ray * if i & 4 == 0 { near } else { far })
             })
         };
-        self.cascade_vps = crate::atmosphere_regions::shadow_cascades(eye, dir, &corners(range.near, range.end), &range.slabs().map(|[a, b]| corners(a, b)));
+        let (frustum, slabs) = (corners(range.near, range.end), range.slabs().map(|[a, b]| corners(a, b)));
+        self.cascade_vps = crate::atmosphere_regions::shadow_cascades(eye, dir, &frustum, &slabs);
+        self.caster_gate = Some(crate::atmosphere_regions::CasterGate::new(eye, &frustum, &slabs));
         let mut params = [0f32; SHADOW_CASCADES * 16 + 4];
         for (c, vp) in self.cascade_vps.iter().enumerate() {
             let cols = vp.to_cols_array();
@@ -2642,6 +2708,7 @@ impl Scene {
                 lod_mask: d.lod_mask,
                 node: d.node,
                 blend,
+                casts: casts_shadow(d),
             });
         }
 
@@ -2676,7 +2743,7 @@ impl Scene {
         // those verts read a zero matrix on the GPU and collapse onto the origin (the "smooshed spike").
         let rest = skin.rest_palette(verts).unwrap_or_else(|e| panic!("model 0x{hash:08X}: {e}"));
         let bone_count = rest.len();
-        let bounds = rest_bounds(verts, &rest, !skin.rig.is_empty());
+        let (centre, radius, half_box) = rest_bounds(verts, &rest, !skin.rig.is_empty());
 
         self.models.insert(
             (scope, hash),
@@ -2691,7 +2758,9 @@ impl Scene {
                 rest,
                 fit,
                 terrain_blend,
-                bounds,
+                bounds: (centre, radius),
+                half_box,
+                parts: terrain_parts(draws, verts, indices, !skin.rig.is_empty()),
             },
         );
     }
@@ -2969,7 +3038,8 @@ impl Scene {
             let state = self.entity_state.entry((scope, *e)).or_default();
             state.view_state = sel.view_state as u8;
             state.lod = sel.rung as u8;
-            self.entity_lod.insert((scope, *e), EntityLod { lod: sel, alphas, colour });
+            let casts = sel.this_rung != 0 && fade >= FADE_FLOOR;
+            self.entity_lod.insert((scope, *e), EntityLod { lod: sel, alphas, colour, casts });
         }
     }
 
@@ -2979,11 +3049,11 @@ impl Scene {
         self.stats.set(FrameStats { draws: s.draws + 1, triangles: s.triangles + u64::from(triangles) * u64::from(instances), ..s });
     }
 
-    /// Add one shadow-pass draw of `triangles` triangles, `dropped` of them TINY triangles its vertex
-    /// shader drops, to this frame's [`FrameStats`].
-    fn count_shadow(&self, triangles: u32, dropped: u64) {
+    /// Add `draws` shadow-pass draws of `triangles` triangles in all, `dropped` of them TINY triangles
+    /// their vertex shader drops, to this frame's [`FrameStats`].
+    fn count_shadow(&self, draws: u32, triangles: u32, dropped: u64) {
         let s = self.stats.get();
-        self.stats.set(FrameStats { shadow_triangles: s.shadow_triangles + u64::from(triangles), shadow_tiny_dropped: s.shadow_tiny_dropped + dropped, ..s });
+        self.stats.set(FrameStats { shadow_draws: s.shadow_draws + draws, shadow_triangles: s.shadow_triangles + u64::from(triangles), shadow_tiny_dropped: s.shadow_tiny_dropped + dropped, ..s });
     }
 
     /// A drawn thing's camera uniform ([`CAMERA_UNIFORM_BYTES`], the shader's `Camera`): mvp(16) +
@@ -3576,18 +3646,52 @@ impl Scene {
     // `&self` (all queue uploads happen in phase 1 before recording), take the frame's `encoder` +
     // swapchain view, and record the SAME commands the monolithic `render` did — a byte-identical carve.
 
+    /// Which cascades each item casts into, bit `c` for cascade `c`, once a frame for all four
+    /// (`FUN_00466D40`, `0x467030`–`0x4670B2`): the exe's gate under the game's cascades, the cascades' boxes
+    /// under a tool's ([`Self::set_shadow`]), every cascade before either is set.
+    fn cast_masks(&self, items: &[DrawItem], scope: WorldScope) -> Vec<CastMask> {
+        let whole = |any: u8| CastMask { any, parts: Vec::new() };
+        items
+            .iter()
+            .map(|(e, entity_model, model_hash, _)| {
+                let Some(mg) = self.models.get(&(scope, *model_hash)) else { return whole(0) };
+                if self.entity_lod.get(&(scope, *e)).is_some_and(|l| !l.casts) {
+                    return whole(0);
+                }
+                let world = *entity_model * mg.fit;
+                let (centre, radius) = mg.bounds;
+                match (&self.caster_gate, self.shadow_sun) {
+                    (Some(gate), Some((sun, ground))) => {
+                        let mask = |lo: glam::Vec3, hi: glam::Vec3| gate.cascades(&crate::atmosphere_regions::caster_bounds(&world, lo, hi, sun, ground));
+                        if mg.parts.is_empty() {
+                            return whole(mask(centre - mg.half_box, centre + mg.half_box));
+                        }
+                        let parts: Vec<u8> = mg.parts.iter().map(|&(lo, hi)| mask(lo, hi)).collect();
+                        CastMask { any: parts.iter().fold(0, |m, p| m | p), parts }
+                    }
+                    _ if self.shadow_configured => {
+                        let scale = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
+                        let centre = world.transform_point3(centre);
+                        whole((0..SHADOW_CASCADES).filter(|&c| caster_in_cascade(&self.cascade_vps[c], centre, radius * scale)).fold(0, |m, c| m | 1 << c))
+                    }
+                    _ => whole(0xF),
+                }
+            })
+            .collect()
+    }
+
     /// [`render_graph::PassId::ShadowCascade`] node — the **4-cascade** directional shadow-depth pass
     /// (faithful to the exe's `while(i<4){…RenderShadow…}` emit into the 1024×4096 atlas, shadow §4).
     /// One depth-only render of the DYNAMIC scene per cascade, into that cascade's 1024² tile of the
     /// atlas (via a per-tile viewport + the cascade's light-VP dynamic offset); the color pass selects
     /// + PCF-samples the tightest cascade per fragment. SKIPPED when the sun is off (interiors) — the
-    /// shader gates on the same condition. Each caster is gated into ONLY the cascades whose box
-    /// contains it (the distance-LOD caster gate, `FUN_00858150` analog) — near casters land in the
-    /// tight cascades, far ones only in the wide ones, mirroring the per-cascade caster list.
+    /// shader gates on the same condition. Each caster draws only into the cascades of its mask
+    /// ([`Self::cast_masks`]).
     fn record_shadow_cascade(&self, encoder: &mut wgpu::CommandEncoder, items: &[DrawItem], scope: WorldScope) {
         if self.sun_intensity <= 0.0 {
             return;
         }
+        let masks = self.cast_masks(items, scope);
         // Single pass over the whole atlas (cleared once to 1.0); per cascade we set the viewport to
         // its 1024² tile and bind the cascade's light-VP via the dynamic offset.
         let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3612,24 +3716,18 @@ impl Scene {
             spass.set_viewport(0.0, cascade as f32 * tile, tile, tile, 0.0, 1.0);
             let offset = (cascade as u64 * CASCADE_STRIDE) as wgpu::DynamicOffset;
             spass.set_bind_group(1, &self.shadow_vp_bind, &[offset]);
-            for (e, entity_model, model_hash, _p) in items {
-                let Some(mg) = self.models.get(&(scope, *model_hash)) else { continue };
-                // Caster gate: skip this caster in cascade `c` unless its bounding sphere touches the
-                // cascade's box. `shadow_configured` guarantees `cascade_vps` are real (not identity) here.
-                if self.shadow_configured {
-                    let world = *entity_model * mg.fit;
-                    let scale = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
-                    if !caster_in_cascade(&self.cascade_vps[cascade], world.transform_point3(mg.bounds.0), mg.bounds.1 * scale) {
-                        continue;
-                    }
+            for ((e, _, model_hash, _), mask) in items.iter().zip(&masks) {
+                if mask.any >> cascade & 1 == 0 {
+                    continue;
                 }
+                let Some(mg) = self.models.get(&(scope, *model_hash)) else { continue };
                 let Some(eg) = self.entities.get(&(scope, *e)) else { continue };
                 // A TINY stand-in casts through its own vertex shaders (pass B, `0x477FC0` →
                 // `0x47A860`: `PgMeshTinyShadowVP` / `_Ruin`), which drop the vertices of slots
                 // its sub-object does not show; nothing while its drawn count is 0.
                 if let Some(t) = self.tiny_models.get(&(scope, *model_hash)) {
                     if t.drawn == 0 {
-                        self.count_shadow(0, u64::from(mg.nindices / 3));
+                        self.count_shadow(0, 0, u64::from(mg.nindices / 3));
                         continue;
                     }
                     let ib = mg.ibuf.as_ref().unwrap_or_else(|| panic!("TINY model 0x{model_hash:08X} has no indices"));
@@ -3642,8 +3740,21 @@ impl Scene {
                         spass.set_pipeline(&self.tiny_pipelines.shadow[usize::from(ruin)]);
                         spass.draw_indexed(dc.index_start..dc.index_start + dc.index_count, 0, 0..1);
                     }
-                    self.count_shadow(mg.nindices / 3, Self::tiny_dropped_triangles(t));
+                    self.count_shadow(mg.draw_calls.len() as u32, mg.nindices / 3, Self::tiny_dropped_triangles(t));
                     spass.set_pipeline(&self.shadow_pipeline);
+                    continue;
+                }
+                let ranges = match &mg.ibuf {
+                    Some(_) => {
+                        let rung = self.entity_lod.get(&(scope, *e)).map(|l| l.lod.this_rung as u8);
+                        let hidden = self.hidden_draws.get(&(scope, *model_hash));
+                        shadow_index_ranges(&mg.draw_calls, mg.nindices, self.entity_state.get(&(scope, *e)), rung, &|i| {
+                            hidden.is_some_and(|h| h.contains(&i)) || mask.parts.get(i).is_some_and(|m| m >> cascade & 1 == 0)
+                        })
+                    }
+                    None => Vec::new(),
+                };
+                if mg.ibuf.is_some() && ranges.is_empty() {
                     continue;
                 }
                 spass.set_bind_group(0, &eg.mvp_bind, &[]);
@@ -3651,13 +3762,13 @@ impl Scene {
                 spass.set_vertex_buffer(0, mg.vbuf.slice(..));
                 if let Some(ib) = &mg.ibuf {
                     spass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    for range in shadow_index_ranges(&mg.draw_calls, mg.nindices, self.entity_state.get(&(scope, *e))) {
-                        self.count_shadow((range.end - range.start) / 3, 0);
+                    for range in ranges {
+                        self.count_shadow(1, (range.end - range.start) / 3, 0);
                         spass.draw_indexed(range, 0, 0..1);
                     }
                 } else {
                     spass.draw(0..mg.nverts, 0..1);
-                    self.count_shadow(mg.nverts / 3, 0);
+                    self.count_shadow(1, mg.nverts / 3, 0);
                 }
             }
         }
@@ -4102,7 +4213,7 @@ impl Scene {
             block[..7].copy_from_slice(&crate::atmosphere_regions::atmosphere_data(&self.atmo, &derived));
             block[7..18].copy_from_slice(&crate::atmosphere_regions::light_block(&self.atmo, &derived, &range));
             self.queue.write_buffer(&self.frame_atmo_buf, 0, bytemuck::cast_slice(&block));
-            if let Some(dir) = self.shadow_sun {
+            if let Some((dir, _)) = self.shadow_sun {
                 let proj = match &record {
                     Some(p) => p.matrix(),
                     None => view_proj * view.inverse(),
@@ -4804,14 +4915,44 @@ mod tests {
     /// hidden part) or at another rung casts nothing; without a render state the whole model casts.
     #[test]
     fn the_shadow_pass_casts_only_the_segments_the_draw_gate_shows() {
-        let dc = |index_start: u32, lod_mask: u8, node: i16| DrawCall { index_start, index_count: 3, bind: 0, lod_mask, node, blend: None };
+        let dc = |index_start: u32, lod_mask: u8, node: i16| DrawCall { index_start, index_count: 3, bind: 0, lod_mask, node, blend: None, casts: true };
         let calls = [dc(0, 0x1, 0), dc(3, 0x1, 1), dc(6, 0x2, 0), dc(9, 0x1, -1)];
         let rs = crate::render_state::RenderState { lod: 0, view_state: 0x1, node_enable: vec![true, false] };
-        assert_eq!(shadow_index_ranges(&calls, 12, Some(&rs)), vec![0..3, 9..12], "node 1 hidden, rung 1 absent");
-        assert_eq!(shadow_index_ranges(&calls, 12, None), std::iter::once(0..12).collect::<Vec<_>>(), "no state: the whole model");
+        let whole = std::iter::once(0..12).collect::<Vec<_>>();
+        let none = |_: usize| false;
+        assert_eq!(shadow_index_ranges(&calls, 12, Some(&rs), None, &none), vec![0..3, 9..12], "node 1 hidden, rung 1 absent");
+        assert_eq!(shadow_index_ranges(&calls, 12, None, None, &none), whole, "no state: the whole model, in one draw");
         let hidden = crate::render_state::RenderState { lod: 0, view_state: 0x1, node_enable: vec![false, false] };
-        assert_eq!(shadow_index_ranges(&calls[..2], 6, Some(&hidden)), Vec::<std::ops::Range<u32>>::new(), "every part hidden: no shadow");
-        assert_eq!(shadow_index_ranges(&[], 6, Some(&rs)), std::iter::once(0..6).collect::<Vec<_>>(), "no draw calls: the whole buffer");
+        assert_eq!(shadow_index_ranges(&calls[..2], 6, Some(&hidden), None, &none), Vec::<std::ops::Range<u32>>::new(), "every part hidden: no shadow");
+        assert_eq!(shadow_index_ranges(&[], 6, Some(&rs), None, &none), std::iter::once(0..6).collect::<Vec<_>>(), "no draw calls: the whole buffer");
+        // A cross-fade shows rungs 0 and 1; the shadow driver draws the object's own rung alone.
+        let fading = crate::render_state::RenderState { lod: 0, view_state: 0x3, node_enable: vec![true, true] };
+        assert_eq!(shadow_index_ranges(&calls, 12, Some(&fading), None, &none), whole);
+        assert_eq!(shadow_index_ranges(&calls, 12, Some(&fading), Some(0x2), &none), std::iter::once(6..9).collect::<Vec<_>>());
+        assert_eq!(shadow_index_ranges(&calls, 12, None, None, &|i| i == 1), vec![0..3, 6..12], "a skipped draw casts nothing");
+        let glass = [DrawCall { casts: false, ..calls[0] }, calls[1]];
+        assert_eq!(shadow_index_ranges(&glass, 6, None, None, &none), std::iter::once(3..6).collect::<Vec<_>>(), "a material without the flag casts nothing");
+    }
+
+    /// A terrain model's draws each get their own box, as the exe's tiles and cells are objects of their
+    /// own; a model with a material is one caster.
+    #[test]
+    fn terrain_casts_draw_by_draw() {
+        let vert = |x: f32| Vertex { pos: [x, 0.0, 1.0], color: [1.0; 4], uv: [0.0; 2], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], joints: [0; 4], weights: [255, 0, 0, 0] };
+        let verts = [vert(0.0), vert(1.0), vert(5.0), vert(9.0)];
+        let draw = |index_start: u32, shader_key: u32| mesh::DrawGroup { index_start, index_count: 3, shader_key, ..mesh::DrawGroup::default() };
+        let indices = [0, 1, 0, 2, 3, 2];
+        let at = |x: f32| glam::Vec3::new(x, 0.0, 1.0);
+        assert_eq!(terrain_parts(&[draw(0, 0), draw(3, 0)], &verts, &indices, false), [(at(0.0), at(1.0)), (at(5.0), at(9.0))]);
+        assert!(terrain_parts(&[draw(0, 0), draw(3, 7)], &verts, &indices, false).is_empty());
+    }
+
+    /// The caster flag is the material's, `0x080` on disk; a draw with no material casts.
+    #[test]
+    fn a_material_casts_by_its_flag() {
+        let draw = |shader_key: u32, material_flags: u16| casts_shadow(&mesh::DrawGroup { shader_key, material_flags, ..mesh::DrawGroup::default() });
+        assert!(draw(1, 0x080) && draw(1, 0x099) && draw(0, 0));
+        assert!(!draw(1, 0) && !draw(1, 0xFF7F));
     }
 
     /// A sphere is in view when any of it is: in front of the camera it passes, behind or wholly off to
@@ -4848,13 +4989,13 @@ mod tests {
         let vert = |x: f32| Vertex { pos: [x, 0.0, 0.0], color: [1.0; 4], uv: [0.0; 2], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], joints: [0; 4], weights: [255, 0, 0, 0] };
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
         let verts = [vert(-1.0), vert(1.0)];
-        assert_eq!(rest_bounds(&verts, &[identity], false), (glam::Vec3::ZERO, 1.0));
-        let (_, rigged) = rest_bounds(&verts, &[identity], true);
-        assert_eq!(rigged, RIGGED_BOUNDS_PAD);
+        assert_eq!(rest_bounds(&verts, &[identity], false), (glam::Vec3::ZERO, 1.0, glam::Vec3::X));
+        let (_, rigged, half_box) = rest_bounds(&verts, &[identity], true);
+        assert_eq!((rigged, half_box), (RIGGED_BOUNDS_PAD, glam::Vec3::X * RIGGED_BOUNDS_PAD));
         let mut moved = identity;
         moved[3] = [10.0, 0.0, 0.0, 1.0]; // row-vector translation
         assert_eq!(rest_bounds(&verts, &[moved], false).0, glam::Vec3::new(10.0, 0.0, 0.0));
-        assert_eq!(rest_bounds(&[], &[identity], false), (glam::Vec3::ZERO, 0.0));
+        assert_eq!(rest_bounds(&[], &[identity], false), (glam::Vec3::ZERO, 0.0, glam::Vec3::ZERO));
     }
 
     /// A row is padded to the next 256-byte boundary, and an exact multiple is left as it is.
