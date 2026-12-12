@@ -224,6 +224,48 @@ fn the_seat_row_comes_and_goes_with_the_seat() {
     assert!(!pass_moves_rider(), "a pass over the boat leaves the rider");
 }
 
+/// The immediate exit's leave `0x53C2C0` posts `{rider, ExitVehicleComplete, 0}` to the AI message ring (`0x53C4A8..0x53C4C7`,
+/// the call's second argument, 1 from `0x53AD30`), as the immediate seat posts EnterVehicleImmediate (`0x53A262`). The
+/// HumanStateMachine's reader takes it: InVehicle goes back to Upright. The leave posts it for any rider (the reader passes
+/// over a guid with no HumanStateMachine); the seat's own post needs one, so this rider (none) has none to compare.
+#[test]
+fn the_exit_posts_exit_vehicle_complete_as_the_seat_posts_enter() {
+    use mercs2_engine::script::{Guid, ScriptHost};
+    use mercs2_engine::script_host::GameScriptHost;
+    use std::{cell::RefCell, rc::Rc};
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().unwrap_or_else(|| panic!("vz.wad path is not UTF-8: {}", path.display())).to_string();
+    let mut discovered = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut discovered).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+    let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+    let guids = host.borrow().guids();
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let sw = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new()).1;
+    let sw = Rc::new(RefCell::new(sw));
+    host.borrow_mut().attach_stream(sw.clone());
+    let at = [100.0f32, 0.0, 100.0];
+    sw.borrow_mut().step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
+    sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
+    let spawn = |name: &str, x: f32| {
+        let g: Guid = sh.eval(&format!("return Pg.Spawn({name:?}, {x}, {}, {})", at[1], at[2])).unwrap_or_else(|e| panic!("{name}: {e}"));
+        u32::try_from(g.raw()).unwrap_or_else(|_| panic!("{name}: no entity key"))
+    };
+    let boat = spawn("Speed Boat", at[0]);
+    let rider = spawn("Chris", at[0] + 10.0);
+    sh.lua().globals().set("uBoat", Guid(u64::from(boat))).unwrap_or_else(|e| panic!("{e}"));
+    sh.lua().globals().set("uRider", Guid(u64::from(rider))).unwrap_or_else(|e| panic!("{e}"));
+    sh.exec("assert(Vehicle.Enter(uBoat, uRider, \"d\"))", "@enter").unwrap_or_else(|e| panic!("{e}"));
+    let entered = sw.borrow_mut().take_seat_changes();
+    assert_eq!(entered.len(), 1, "the control: the seat is one change");
+    assert!(entered[0].from.is_none() && entered[0].to.is_some(), "the control: it takes a seat");
+    sh.exec("assert(Vehicle.Exit(uRider))", "@exit").unwrap_or_else(|e| panic!("{e}"));
+    let left: Vec<_> = sw.borrow_mut().take_seat_changes().into_iter().flat_map(|c| c.ring).collect();
+    assert_eq!(left, vec![[rider, mercs2_engine::riding::EVENT_EXIT_VEHICLE_COMPLETE, 0]], "the leave's message");
+}
+
 /// The player's Use exit, through the calls `mercs2_game`'s world loop makes for it, in its order (the world loop
 /// itself is in the game binary, which has no library target to test it through): `EngineHost::vehicle_exit` of
 /// the seated hero; the seat changes drained at once (`riding::drain_seat_changes`, the function the loop's
