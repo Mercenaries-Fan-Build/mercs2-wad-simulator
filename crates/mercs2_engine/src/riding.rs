@@ -149,6 +149,8 @@ pub fn drain_seat_changes(
 
 /// `pandemic_hash_m2("EnterVehicleImmediate")`, the event the instant seat posts (`0x53A249`).
 pub const EVENT_ENTER_VEHICLE_IMMEDIATE: u32 = 0xD7DF_D0BE;
+/// `pandemic_hash_m2("ExitVehicleComplete")`, the event the leave `0x53C2C0` posts for the rider (`0x53C4B7`).
+pub const EVENT_EXIT_VEHICLE_COMPLETE: u32 = 0xF683_4DA2;
 /// `pandemic_hash_m2("MountLadderImmediate")`, its event for an entrance with `bLadder` (`0x53A242`).
 pub const EVENT_MOUNT_LADDER_IMMEDIATE: u32 = 0x9E74_E20B;
 
