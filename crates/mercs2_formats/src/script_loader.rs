@@ -237,17 +237,29 @@ impl ScriptQueue {
     }
 
     /// `0x5A2BC0`'s walk: a top-level step for every queued script, head to tail; a ready one is
-    /// unlinked. A script queued meanwhile (at the head) is first stepped by the next walk.
+    /// unlinked. A script queued meanwhile (at the head) is first stepped by the next walk. A script whose
+    /// handler failed is at F (`0x59CE78`) and unlinked; the walk goes on with the rest and returns the first error.
     pub fn walk<E>(&self, deps: &dyn Fn(u32) -> Vec<u32>, run: &mut dyn FnMut(Stage, u32) -> Result<(), E>) -> Result<(), E> {
+        let mut first = None;
         let mut i = self.inner.borrow().list.len();
         while i > 0 {
             i -= 1;
-            let r = self.inner.borrow().list[i];
-            if self.step(r, true, deps, run)? || self.state(r) == FAILED {
-                self.inner.borrow_mut().list.remove(i);
+            let Some(&r) = self.inner.borrow().list.get(i) else { continue };
+            let ready = match self.step(r, true, deps, run) {
+                Ok(ready) => ready,
+                Err(e) => {
+                    first.get_or_insert(e);
+                    false
+                }
+            };
+            if ready || self.state(r) == FAILED {
+                let mut inner = self.inner.borrow_mut();
+                if let Some(at) = inner.list.iter().position(|&x| x == r) {
+                    inner.list.remove(at);
+                }
             }
         }
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 }
 
