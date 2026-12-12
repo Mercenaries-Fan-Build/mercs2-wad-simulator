@@ -2734,12 +2734,34 @@ impl EngineHost for GameScriptHost {
     }
     fn object_filter_eval(&self, handle: u64, guid: u64) -> bool {
         match self.object_filters.get(handle) {
-            Some(f) => f.matches(guid, |label| self.object_has_label(guid, label)),
+            Some(f) => {
+                // The any-character sentinel `0xF0000000` in the set (`UsePlayers`, or `"players"`) passes every
+                // player's character (`FUN_005F87F0`, its `0xF0000000` arm; decompile `ghidra/pc-v10/0x005f87f0`).
+                // `UsePlayers` is kept as a flag here, so the flag stands for the set entry.
+                let any_player = f.use_players
+                    || f.include.contains(&mercs2_player::roster::ANY_CHARACTER_SENTINEL)
+                    || f.exclude.contains(&mercs2_player::roster::ANY_CHARACTER_SENTINEL);
+                if any_player && self.player_world_ref().is_some_and(|w| w.roster.by_character(guid).is_some()) {
+                    return true;
+                }
+                // `FUN_005F87F0`'s `0xF0000001` arm (all characters) is not ported: logged once, and it passes nothing
+                // by set membership.
+                static ALL_CHARACTERS: std::sync::Once = std::sync::Once::new();
+                if f.include.iter().chain(f.exclude.iter()).any(|&g| g == 0xF000_0001) {
+                    ALL_CHARACTERS.call_once(|| {
+                        eprintln!("[ObjectFilter] the all-characters sentinel 0xF0000001 is not evaluated (FUN_005F87F0 arm); it passes nothing by set")
+                    });
+                }
+                f.matches(guid, |label| self.object_has_label(guid, label))
+            }
             None => false,
         }
     }
     fn object_filter_gc(&mut self, handle: u64) {
         self.object_filters.remove(handle);
+    }
+    fn object_filter_live(&self, handle: u64) -> bool {
+        self.object_filters.get(handle).is_some()
     }
 
     // ===== HUD widget tree + markers → mercs2_ui. =====
@@ -4183,7 +4205,9 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     // The object-death queue's records, taken by the event walk's category 2 (`0x005EB872`: up to 0xAA records of the
     // queue per walk; each registration's test `0x005F1960` and fire `0x005F19B0`). The records posted by the handlers
     // run here wait for the next walk.
-    for [guid, word4, word8] in host.borrow_mut().take_pending_object_deaths(OBJECT_DEATH_FETCH) {
+    // Taken first: the host borrow ends before the callbacks run, and a callback reads the host (filters, labels).
+    let deaths = host.borrow_mut().take_pending_object_deaths(OBJECT_DEATH_FETCH);
+    for [guid, word4, word8] in deaths {
         if let Err(e) = sh.fire_object_death(u64::from(guid), word4, word8) {
             lua_fatal(format_args!("ObjectDeath callback (object {guid:#x}): {e:?}"));
         }
@@ -5873,6 +5897,153 @@ mod tests {
         pump_resident(&sh, &host, 1.0 / 60.0);
         assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 1, "once, and a one-shot registration is gone after it");
         assert!(sh.eval::<bool>(r#"return _tag == "tag" and _v == Pg.GetGuidByName("test_victim") and _a == Pg.GetGuidByName("test_killer") and _b == nil"#).unwrap());
+    }
+
+    /// `Event.ObjectDeath` takes an ObjectFilter handle or a label string: a death fires the registration only for a
+    /// victim that passes the filter (`0x005F1960`), and a filter handle is read by reference (`0x005F79F0`).
+    #[test]
+    fn an_object_death_label_filter_fires_for_a_matching_victim_only() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let (soldier, _) = place_named(&host, &world, 0x000C_0030, "test_soldier", [0.0, 0.0, 0.0]);
+        let (car, _) = place_named(&host, &world, 0x000C_0031, "test_car", [1.0, 0.0, 0.0]);
+        host.borrow_mut().object_add_label(soldier, "human");
+        host.borrow_mut().object_add_label(car, "vehicle");
+        sh.exec(
+            r#"_calls, _strcalls = 0, 0
+               local f = ObjectFilter.Create()
+               ObjectFilter.SetFilter(f, "human")
+               Event.Create(Event.ObjectDeath, {f}, function(tag, v) _calls = _calls + 1; _v = v end, {"tag"})
+               Event.Create(Event.ObjectDeath, {"human"}, function() _strcalls = _strcalls + 1 end)"#,
+            "@death_label",
+        )
+        .unwrap();
+        host.borrow_mut().post_object_death([car as u32, 0, 0]);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        assert_eq!(sh.eval::<i64>("return _calls + _strcalls").unwrap(), 0, "a vehicle is not a human");
+        host.borrow_mut().post_object_death([soldier as u32, 0, 0]);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 1, "the handle fires once for the soldier");
+        assert_eq!(sh.eval::<i64>("return _strcalls").unwrap(), 1, "the label string fires once for the soldier");
+        assert!(sh.eval::<bool>(r#"return _v == Pg.GetGuidByName("test_soldier")"#).unwrap());
+    }
+
+    /// The second `Event.ObjectDeath` filter tests the record's second word (`0x005F1960`, `rec.+4`).
+    #[test]
+    fn an_object_death_second_filter_tests_the_second_word() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let (victim, _) = place_named(&host, &world, 0x000C_0032, "test_victim", [0.0, 0.0, 0.0]);
+        let (car, _) = place_named(&host, &world, 0x000C_0033, "test_car", [1.0, 0.0, 0.0]);
+        let (other, _) = place_named(&host, &world, 0x000C_0034, "test_other", [2.0, 0.0, 0.0]);
+        sh.exec(
+            r#"_calls = 0
+               Event.Create(Event.ObjectDeath, {Pg.GetGuidByName("test_victim"), Pg.GetGuidByName("test_car")}, function() _calls = _calls + 1 end)"#,
+            "@death_two",
+        )
+        .unwrap();
+        host.borrow_mut().post_object_death([victim as u32, other as u32, 0]);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 0, "the second word is another object");
+        host.borrow_mut().post_object_death([victim as u32, car as u32, 0]);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 1, "the second word is the car");
+    }
+
+    /// A filter handle the script passed is shared: a label set after the registration is seen by the next death.
+    #[test]
+    fn an_object_death_filter_is_read_by_reference() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let (soldier, _) = place_named(&host, &world, 0x000C_0035, "test_soldier", [0.0, 0.0, 0.0]);
+        host.borrow_mut().object_add_label(soldier, "human");
+        sh.exec(
+            r#"_calls = 0
+               local f = ObjectFilter.Create()
+               Event.Create(Event.ObjectDeath, {f}, function() _calls = _calls + 1 end)
+               ObjectFilter.SetFilter(f, "human")"#,
+            "@death_ref",
+        )
+        .unwrap();
+        host.borrow_mut().post_object_death([soldier as u32, 0, 0]);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 1, "the filter set after registration applies");
+    }
+
+    /// A death callback reads the host (`Object.GetPosition`, `Object.GetHealth` on its victim) during the drain. The
+    /// drain takes the records out before the callbacks run, so the host is not borrowed while the callback asks it.
+    #[test]
+    fn an_object_death_callback_can_read_the_host() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let (victim, _) = place_named(&host, &world, 0x000C_0036, "test_victim", [3.0, 0.0, 4.0]);
+        sh.exec(
+            r#"_calls, _x, _hp = 0, nil, nil
+               Event.Create(Event.ObjectDeath, {Pg.GetGuidByName("test_victim")}, function(v)
+                   _calls = _calls + 1
+                   _x = Object.GetPosition(v)
+                   _hp = Object.GetHealth(v)
+               end)"#,
+            "@death_read",
+        )
+        .unwrap();
+        host.borrow_mut().post_object_death([victim as u32, 0, 0]);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 1, "the callback runs once");
+        assert_eq!(sh.eval::<f64>("return _x").unwrap(), 3.0, "the callback reads the victim's position");
+        assert!(sh.eval::<bool>("return type(_hp) == 'number'").unwrap(), "the callback reads the victim's health");
+    }
+
+    /// `Player.GetAnyCharacter()` is the sentinel `0xF0000000` (`FUN_005DE260` does no lookup). A death registration on it
+    /// fires for the possessed player's character and not for another soldier (`FUN_005F87F0`, its `0xF0000000` arm).
+    #[test]
+    fn an_object_death_on_any_character_fires_for_the_player_character_only() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let (hero, _) = place_named(&host, &world, 0x000A_0003, "test_hero", [0.0, 0.0, 0.0]);
+        let (soldier, _) = place_named(&host, &world, 0x000C_0037, "test_soldier", [12.0, 0.0, 0.0]);
+        mercs2_player::possession::attach_to_character(
+            &mut host.borrow_mut().player_mut().roster,
+            0,
+            hero,
+            mercs2_player::CheatFlags::default(),
+        );
+        sh.exec(
+            r#"_calls, _who = 0, nil
+               Event.Create(Event.ObjectDeath, {Player.GetAnyCharacter()}, function(v) _calls = _calls + 1; _who = v end)"#,
+            "@death_any",
+        )
+        .unwrap();
+        host.borrow_mut().post_object_death([soldier as u32, 0, 0]);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 0, "a soldier who is not a player's character does not fire");
+        host.borrow_mut().post_object_death([hero as u32, 0, 0]);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 1, "the player's character fires once");
+        assert!(sh.eval::<bool>(r#"return _who == Pg.GetGuidByName("test_hero")"#).unwrap());
     }
 
     /// `Object.GetYaw` answers the heading `Object.SetYaw` set, in degrees, and follows the live
