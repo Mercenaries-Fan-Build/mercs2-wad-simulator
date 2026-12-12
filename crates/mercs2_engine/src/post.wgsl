@@ -1,13 +1,13 @@
-// HDR post chain of `FUN_0074F8D0`. The bloom pyramid is `PgDownSampleFP` (16 taps) + `PgBlurHFP` /
-// `PgBlurVFP` (9 taps); the luminance chain is `PgLogLuminanceFP`, `PgDownSampleFP`, `PgExpAvgLuminanceFP`
+// HDR post chain of `FUN_0074F8D0`. The bloom pyramid is `PgDownSampleFP2` (level 0) and `PgDownSampleFP3`
+// (levels 1 to 3), 4 taps each, + `PgBlurHFP` / `PgBlurVFP` (9 taps); the luminance chain is `PgLogLuminanceFP`, `PgDownSampleFP`, `PgExpAvgLuminanceFP`
 // and `PgAdaptiveLuminanceFP`; `PgBloomCombinerFP` folds the four pyramid levels. The blur and combiner
 // programs read and write the 16-bit-unorm targets through the encode / decode pair of their listings
-// (`mercs2_probe shaderforge disasm shader3.bin 18|19|334|348|335|5|17`).
+// (`mercs2_probe shaderforge disasm shader3.bin 18|19|332|333|334|348|335|5|17`).
 // All fragment programs share ONE uniform layout (PostU) + ONE five-texture group; where a pass needs
 // fewer textures the caller binds the same view to the spare slots.
 
 struct PostU {
-    c0: vec4<f32>,       // pixel-shader constant c0 of the pass (texSize, blurScale, adaptiveParams)
+    c0: vec4<f32>,       // pixel-shader constant c0 of the pass (texSize, viewport, blurScale, adaptiveParams)
     c1: vec4<f32>,       // c1 of the pass (minmaxAdaptiveParams, filterParams)
 };
 @group(0) @binding(0) var<uniform> u: PostU;
@@ -36,10 +36,14 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VSOut {
 }
 
 // Pyramid storage code of the blur and combiner listings: decode of one texel (c1.w, c2.x..w, c1.z) ...
-fn pyr_decode(v: vec3<f32>) -> vec3<f32> {
-    let lo = min(max(v, vec3<f32>(0.0)), vec3<f32>(0.375)) * 2.6666667;
-    let hi = pow(min(max(v - vec3<f32>(0.375), vec3<f32>(0.0)), vec3<f32>(0.625)) * 255.0, vec3<f32>(1.85));
+fn pyr_decode4(v: vec4<f32>) -> vec4<f32> {
+    let lo = min(max(v, vec4<f32>(0.0)), vec4<f32>(0.375)) * 2.6666667;
+    let hi = pow(min(max(v - vec4<f32>(0.375), vec4<f32>(0.0)), vec4<f32>(0.625)) * 255.0, vec4<f32>(1.85));
     return lo + hi;
+}
+
+fn pyr_decode(v: vec3<f32>) -> vec3<f32> {
+    return pyr_decode4(vec4<f32>(v, 0.0)).rgb;
 }
 
 // ... and encode of a value (c3.z, c3.w, c4.x, c1.z).
@@ -74,11 +78,26 @@ fn fs_down(in: VSOut) -> @location(0) vec4<f32> {
     return tap_sum16(in.uv) * 0.0625;
 }
 
-// Level 0 of the bloom pyramid reads the float scene and stores it in the pyramid code.
+// Tap `i` of PgDownSampleFP2 / FP3: c0.zw * {-0.5, 0.5}^2, the corners of the target's texel. c0 = `viewport`,
+// (w, h, 1/w, 1/h) of the target (`0x8525A7`).
+fn corner(uv: vec2<f32>, i: i32) -> vec4<f32> {
+    let o = vec2<f32>(f32(i & 1), f32(i >> 1u)) - vec2<f32>(0.5);
+    return textureSampleLevel(tex_a, samp, uv + o * u.c0.zw, 0.0);
+}
+
+// PgDownSampleFP2 (record 332), level 0 of the bloom pyramid: the mean of the scene's 4 taps to the power
+// 2.5 (c3.w), in the pyramid code. The combiner's power 0.4 undoes it.
 @fragment
-fn fs_down_enc(in: VSOut) -> @location(0) vec4<f32> {
-    let m = tap_sum16(in.uv) * 0.0625;
-    return vec4<f32>(pyr_encode(m.rgb), m.a);
+fn fs_down2(in: VSOut) -> @location(0) vec4<f32> {
+    let m = (corner(in.uv, 0) + corner(in.uv, 1) + corner(in.uv, 2) + corner(in.uv, 3)) * 0.25;
+    return pyr_encode4(pow(m, vec4<f32>(2.5)));
+}
+
+// PgDownSampleFP3 (record 333), levels 1 to 3: the mean of 4 decoded taps, encoded again.
+@fragment
+fn fs_down3(in: VSOut) -> @location(0) vec4<f32> {
+    let s = pyr_decode4(corner(in.uv, 0)) + pyr_decode4(corner(in.uv, 1)) + pyr_decode4(corner(in.uv, 2)) + pyr_decode4(corner(in.uv, 3));
+    return pyr_encode4(s * 0.25);
 }
 
 // PgBlurHFP / PgBlurVFP: weights 0.24 | 0.15 | 0.10 | 0.08 | 0.05 for |k| = 0..4, step k * c0.x (H) / k * c0.y (V).
