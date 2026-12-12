@@ -110,6 +110,7 @@ pub mod render_graph;
 pub mod render_state;
 pub mod scene;
 pub mod shell;
+pub mod sound_events;
 pub mod ui;
 pub mod unit_assets;
 pub mod wad;
