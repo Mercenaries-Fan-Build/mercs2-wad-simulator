@@ -1071,8 +1071,8 @@ pub struct SoldierPose {
 /// Why a soldier Evaluate produced no pose.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SoldierEvalError {
-    /// The exe runs a block this port does not: its entry address (`0x737423` the additive pass of a blend, a Hand Fixup block
-    /// `0x746206`, `0x74652D`, `0x7469B1`, `0x746D9F`, `0x747192`, the Foot Placement leg solver's call site `0x7445B5`).
+    /// The exe runs a block this port does not: its entry address (a Hand Fixup block `0x746206`,
+    /// `0x74652D`, `0x7469B1`, `0x746D9F`, `0x747192`, the Foot Placement leg solver's call site `0x7445B5`).
     Unported(u32),
     /// A port error (a clip with no decoded animation, a shape mismatch): not a path the exe takes, so the caller fails.
     Fatal(String),
@@ -1128,9 +1128,6 @@ where
         }
         if let Some(b) = BLENDS.iter().position(|s| s.offset == node) {
             let blends = self.blends;
-            if blends[b].additive_weighted_slot().is_some() {
-                return Err(SoldierEvalError::Unported(0x0073_7423));
-            }
             let reference = self.reference;
             let result = blends[b].evaluate(reference.pose, |src| match self.pull(src) {
                 Ok(p) => Ok(p),
