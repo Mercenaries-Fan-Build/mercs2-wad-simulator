@@ -429,6 +429,11 @@ impl GameRuntime {
         if n.activated + n.seated_with_ai + n.pending + n.removed > 0 {
             println!("[npc] humans activated {} ({} seated with Ai, {} pending full agent), removed {}", n.activated, n.seated_with_ai, n.pending, n.removed);
         }
+        // The ObjectScript listener (89) follows EquipmentLink's in a human's complete: its OnActivate is queued now,
+        // after the listeners the drain ran before it.
+        for &guid in &n.object_scripts {
+            stream.borrow_mut().queue_object_script_activate(guid);
+        }
         for &(guid, template, listener) in &n.unported {
             crate::locomotion::log_unported_listener(guid, template, listener, logged);
         }
@@ -469,6 +474,12 @@ impl GameRuntime {
         // The kill handler's posts to the object-death queue `0x011BA250`, taken by the event walk in the next pump.
         for record in self.gameplay.take_object_deaths() {
             host.post_object_death(record);
+        }
+        // The kill handler's OnDeath script calls (`0x5246E9`) for the objects that have an ObjectScript.
+        for guid in self.gameplay.take_object_script_deaths() {
+            if let Some(sw) = stream {
+                sw.borrow_mut().queue_object_script_death(guid);
+            }
         }
         // The fire path's posts this step (the mapper's and the weapon driver's): the weapon event queue `0x01271990`
         // and the camera message ring `0x011C2B68` are the script host's.
