@@ -3651,6 +3651,8 @@ impl Mercs2Game {
         mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
             mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.fixed_dt)
         });
+        // PgSound::Update (`0x004C9B78`): the frame's weapon events become cues, just before the delete consumer.
+        self.script_host.borrow_mut().update_sound_events();
         // The delete queue's consumer (`0x004C9B7D`) where `FUN_004C9740` runs it: after the population update
         // (`0x4C9970`) and the scripts' pump (`0x4C99A9`), so what they queued this step goes this step. The weapon driver
         // (`0x4C9A1D`) runs in the tick above, before the population (departure). The listener table's population entry
