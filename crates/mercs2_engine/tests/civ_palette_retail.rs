@@ -152,7 +152,7 @@ fn an_activated_civilian_leaves_its_rest_palette_under_its_update() {
             c.update(DT, &frame, &mut rt, &mut reads, &mut node_update).unwrap_or_else(|e| panic!("frame {f}: {e}"))
         };
         assert!(update.civ_update, "frame {f}: the civilian node's Update is due");
-        let stepped = civ_step(&mut c, &mut records, DT, [rt.facing.x, rt.facing.z], &actor, IDENTITY, &mut unported).unwrap_or_else(|e| panic!("frame {f}: {e}"));
+        let stepped = civ_step(&mut c, &mut records, DT, [rt.facing.x, rt.facing.z], &actor, IDENTITY, &mut unported, &mut Vec::new()).unwrap_or_else(|e| panic!("frame {f}: {e}"));
         let Some(palette) = stepped else {
             println!("[civ-palette] frame {f}: the guard holds the palette (not a stance change's fade)");
             continue;
