@@ -81,6 +81,9 @@ pub struct KillSide {
     pub dead_humans: Vec<u32>,
     /// The records the handler's last call `FUN_004D5140` posted to the object-death queue, in order: `{guid, word4, word8}`.
     pub deaths: Vec<[u32; 3]>,
+    /// The guids the handler reached the OnDeath script call for (`0x5246E9`), in order; the streaming world holds their
+    /// ObjectScript records, so the caller resolves them.
+    pub script_deaths: Vec<u32>,
 }
 
 /// An `Err` for a read or write of `what`, whose exe container the engine does not hold.
@@ -476,7 +479,7 @@ impl KillHost for EngineRoundHost<'_> {
         Ok(())
     }
     fn on_death_script(&mut self, guid: u32) -> Result<(), String> {
-        self.unported_once(0x0052_46E9, guid, "the object's OnDeath Lua call");
+        self.kill_side(guid, "the ObjectScript container 0x017BDD58")?.script_deaths.push(guid);
         Ok(())
     }
     fn killed_by_player(&mut self, record: &KillRecord) -> Result<(), String> {
