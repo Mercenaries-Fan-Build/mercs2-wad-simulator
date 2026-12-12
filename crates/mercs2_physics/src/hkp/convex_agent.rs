@@ -333,6 +333,12 @@ pub struct CastPoint {
 pub trait CastCollector {
     fn early_out(&self) -> f32;
     fn add_cd_point(&mut self, point: &CastPoint) -> Result<(), String>;
+
+    /// The start collector's addCdPoint (`[ebp + 0x18]`, `0x8CF819`): the closest point before the cast, its
+    /// distance in the normal's w lane. Nothing here is a NULL startCollector.
+    fn add_start_point(&mut self, _point: &CastPoint) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// What `0x8CF700` reads of its `hkpLinearCastCollisionInput` (`[ebp + 0x10]`).
@@ -400,9 +406,9 @@ pub fn get_closest_points(shape_a: &dyn ConvexShape, shape_b: ShapeB, world_from
 /// startCollector)`, the linearCast of every convex pair (agent2 #29, #30 and the others of
 /// `dispatch.rs` that name it). Its prologue's `sub esp, 0x1D4` is stolen into the SecuROM VM
 /// (`0x8CF706` → slot `[0x24552CC]`, which the mid-mission capture resolves to `0x582773`:
-/// `sub esp, 0x1D4; jmp 0x8CF70C`). Every caller on the world caster's route passes startCollector NULL
-/// (`0x8BF1B0` pushes 0), so its call (`0x8CF806`..`0x8CF819`, when the input's tolerance is above the
-/// first distance) is not here.
+/// `sub esp, 0x1D4; jmp 0x8CF70C`). The startCollector is called with the first point when the input's
+/// tolerance is above its distance (`0x8CF806`..`0x8CF819`); every caller on the world caster's route passes
+/// NULL (`0x8BF1B0` pushes 0), the character proxy's passes one.
 ///
 /// With tol2 = f32(tolerance + cachedPathLength) (the input copy, `0x8CF738`) and `closest` the pair's
 /// getClosestPoints on A's transform:
@@ -426,6 +432,9 @@ pub fn linear_cast(input: &LinearCastInput, world_from_a: &Transform, closest: &
     let path = input.path.map(ld);
     let n = first.normal.map(ld);
     let dist = n[3];
+    if ld(input.tolerance) > dist {
+        collector.add_start_point(&first)?;
+    }
     let pp = ld(st((n[1] * path[1] + n[0] * path[0]) + n[2] * path[2]));
     let end = ld(st(pp + dist));
     if end > 0.0 {
