@@ -905,6 +905,24 @@ fn yaw_degrees(q: [f32; 4]) -> f32 {
 }
 
 impl GameScriptHost {
+    /// The EquipmentLink complete `FUN_00667210` on `holder` with its walk run over the script host's loadout host
+    /// ([`mercs2_combat::inventory::equipment_link_complete_with`]): `world` is the caller's borrow of the ECS world.
+    pub fn equipment_link_complete(&mut self, world: &mut World, holder: Entity) -> Result<(), String> {
+        let (guids, links, players, stream, queue) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone(), self.delete_queue.clone());
+        let players = players.borrow();
+        let mut host = ScriptLoadout {
+            guids: &guids,
+            events: &mut self.weapon_events,
+            full_logged: &mut self.weapon_events_full_logged,
+            mounted_reported: &mut self.loadout_mounted_reported,
+            players: &players,
+            links: &links,
+            stream: stream.as_deref(),
+            delete_queue: &queue,
+        };
+        mercs2_combat::inventory::equipment_link_complete_with(world, &mut host, holder)
+    }
+
     pub fn new(level: impl Into<String>) -> Self {
         // The local player object and the hero it possesses at construction take the first two
         // runtime keys.
