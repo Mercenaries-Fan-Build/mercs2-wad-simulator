@@ -188,7 +188,7 @@ impl Shell {
     /// (`FUN_00603110`): a soundbank brings its cue table with it.
     fn serve_banks(&mut self) -> Result<(), String> {
         let images = self.flash.images();
-        self.audio.borrow_mut().serve_bank_requests(|ty, name| images.sound_data(ty, name))
+        self.audio.borrow_mut().serve_bank_requests(|ty, hash| images.sound_data(ty, hash))
     }
 
     /// The movie's sound FSCommands, which `FUN_0061C250` plays by the hash of their argument.
