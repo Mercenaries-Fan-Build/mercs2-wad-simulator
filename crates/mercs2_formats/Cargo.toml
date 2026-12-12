@@ -176,3 +176,7 @@ required-features = ["retail"]
 [[test]]
 name = "facefx_retail"
 required-features = ["retail"]
+
+[[test]]
+name = "sound_table_retail"
+required-features = ["retail"]
