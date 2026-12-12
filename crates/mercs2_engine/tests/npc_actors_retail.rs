@@ -126,7 +126,7 @@ fn drain_with(
         ops,
         &mut |_| Ok(Riding::OnFoot),
         &|_| Ok(None),
-        &mut AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: Some(soldier), hsm_of: Some(hsm_of) },
+        &mut AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: Some(soldier), hsm_of: Some(hsm_of), equipment: None },
     )
     .unwrap_or_else(|e| panic!("{e}"))
 }
