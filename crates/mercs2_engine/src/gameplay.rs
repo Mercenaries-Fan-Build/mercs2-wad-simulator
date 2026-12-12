@@ -174,6 +174,25 @@ impl GameplaySystems {
         self.delete_queue = queue;
     }
 
+    /// The world matrix (D3D row-major) of the model node `node` of object `guid`, which a bullet mark on it is kept in
+    /// (`FUN_00499810` keeps a mark's corners in the struck node's frame): the node's hardpoint matrix; for a node the
+    /// model's skeleton does not name (or 0), the object's own frame. `None` = the object has no frame (gone, or never
+    /// placed); an `Err` names what could not be read.
+    pub fn mark_frame(&self, guid: u32, node: u32) -> Result<Option<[f32; 16]>, String> {
+        let stream = self.fire_stream.as_ref().ok_or_else(|| "the mark's node frames: no streaming world attached".to_string())?;
+        if node != 0 {
+            let found = stream
+                .try_borrow_mut()
+                .map_err(|_| "the mark's node frames: the streaming world is borrowed".to_string())?
+                .instance_hardpoint(crate::game_world::HardpointLookup::FindTransforms, guid, node)?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        let guids = self.guids.try_borrow().map_err(|_| "the mark's node frames: the GuidMap is mutably borrowed".to_string())?;
+        Ok(guids.runtime_scene(guid).map(|r| crate::game_world::pose_record_matrix(&mercs2_core::PoseRecord { pos: r.pos, counter: 0, quat: r.quat })))
+    }
+
     /// The streaming world whose keys the delete queue's consumer destroys (`FUN_004F2A90` through
     /// [`crate::round_host::EngineRoundHost`]).
     pub fn attach_stream(&mut self, stream: Rc<RefCell<crate::game_world::StreamingWorld>>) {
