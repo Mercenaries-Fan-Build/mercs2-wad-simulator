@@ -1208,7 +1208,8 @@ pub fn hit_pass(
         if h.surface_key != WaterHit::SURFACE_KEY {
             host.unported(0x0053_0C49, h.hit, "the hit's decal and effect FUN_00497180: the port's bullet mark and dust on what is no person, nothing on a person (STAND-IN)");
             if !person {
-                impacts.push(Impact::from_hit(h.pos.into(), h.normal.into(), h.dir.into(), false));
+                let impact = Impact::from_hit(h.pos.into(), h.normal.into(), h.dir.into(), false);
+                impacts.push(if h.hit != 0 { impact.on(h.hit, h.node) } else { impact });
             }
         }
         if person {
