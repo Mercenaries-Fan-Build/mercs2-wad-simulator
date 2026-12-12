@@ -419,11 +419,12 @@ mod tests {
             }],
         };
         let enc = encode_bank(&spec).expect("encodes");
-        let fetch = |ty: u32, name: &str| -> Result<Option<Vec<u8>>, String> {
-            Ok(match (ty, name) {
-                (TYPE_HASH_SOUNDBANK, "mod_served") => Some(enc.soundbank.clone()),
-                (sounddb::ASSET_TYPE_SOUNDDB, "mod_served") => Some(enc.sounddb.clone()),
-                (TYPE_HASH_WAVEBANK, "mod_served") => Some(enc.wavebank.clone()),
+        let served = mercs2_formats::hash::pandemic_hash_m2("mod_served");
+        let fetch = |ty: u32, hash: u32| -> Result<Option<Vec<u8>>, String> {
+            Ok(match (ty, hash == served) {
+                (TYPE_HASH_SOUNDBANK, true) => Some(enc.soundbank.clone()),
+                (sounddb::ASSET_TYPE_SOUNDDB, true) => Some(enc.sounddb.clone()),
+                (TYPE_HASH_WAVEBANK, true) => Some(enc.wavebank.clone()),
                 _ => None,
             })
         };
