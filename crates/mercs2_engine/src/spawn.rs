@@ -321,6 +321,320 @@ pub struct HumanAnimationControllerNEW {
     pub built: bool,
     /// The civilian node's reads; `None` for a human without the Civ label.
     pub civ_inputs: Option<CivInputs>,
+    /// `+0xA4`: the ActionTable row the last switch took ([`Self::action_update`]).
+    pub action_row: Option<mercs2_formats::anim_select::ActionRow>,
+    /// `+0xA0`, `+0xA8`, `+0x8C`: the action's clip with its GlobalSRT Fixup, and the top track it feeds.
+    pub action: Option<(ActionNode, usize)>,
+    /// Action nodes whose top track has not let go of them yet.
+    old_actions: Vec<ActionNode>,
+    /// What this frame's Update reads for [`Self::action_update`]; taken by it.
+    action_input: Option<ActionInput>,
+    /// `+0xC4`, `+0xC8`: seconds since the last stagger (or since the controller was built).
+    stagger_age: f32,
+    /// `+0xBC`: the heading the next stagger's transition turns the body to (`0x68A11C`).
+    stagger_heading: Option<f32>,
+    /// Physics actor `+0x1E0..+0x21C`: the root motion a driven action moves the body by.
+    pub root_motion: Option<RootMotion>,
+}
+
+/// `RuntimeAnimationParams` (`0x017BF428`, `0x28` bytes), the fields the port's writers set. `+0x04` (the normalised time of the
+/// action `0xC915BF18`, `0x535590`), `+0x24` (the one-shot driven flag) and the rest have no ported writer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnimationParams {
+    /// `+0x00`: ActionDirection; 0 = unset.
+    pub action_direction: u32,
+    /// `+0x0C`: the fade time of the next switch, when not negative; the switch puts it back to -1 (`0x68AB90..0x68ABAC`).
+    pub fade: f32,
+    /// `+0x10`: DamageDirection; 0 = unset.
+    pub damage_direction: u32,
+    /// `+0x23`: switch even to the same row, once.
+    pub restart: bool,
+}
+
+impl Default for AnimationParams {
+    fn default() -> Self {
+        AnimationParams { action_direction: 0, fade: -1.0, damage_direction: 0, restart: false }
+    }
+}
+
+/// One action's clip on the controller's top Blend: the `0x50`-byte sampler `0x743F20` builds (`+0xA0`), the GlobalSRT Fixup over it
+/// (`+0xA8`), and the clip's decoded animation.
+#[derive(Clone, Debug)]
+pub struct ActionNode {
+    source: u32,
+    pub sampler: mercs2_anim::graph::Sampler,
+    srt: mercs2_anim::graph::GlobalSrt,
+    anim: std::sync::Arc<mercs2_formats::anim::AnimClip>,
+    /// `+0xC0`: the action's HumanStateTable record asks for the ragdoll near the clip's end (`ON_END`, `0x68AF0B`).
+    ragdoll_at_end: bool,
+}
+
+/// What the ActionTable driver reads of the world for one frame.
+#[derive(Clone, Debug)]
+pub struct ActionInput {
+    stance: u32,
+    action: u32,
+    /// The query's row (`0x67CF20`).
+    row: mercs2_formats::anim_select::ActionRow,
+    /// `AnimationParams` `+0x0C` and `+0x23`.
+    fade: Option<f32>,
+    restart: bool,
+    /// The HumanStateTable record's ragdoll word (`[HSM+0x1C]+0x24`).
+    ragdoll: u32,
+    /// The clip of the row's handle, bound for this human; `None` when the row has none to play ([`ActionInput::held`]).
+    clip: Option<ActionClip>,
+    /// Code the row needs that the port does not run: the controller then keeps what it plays.
+    held: Option<u32>,
+    /// The physics actor's transform (vtable `+0x134`), the start of a driven action's root motion.
+    start: mercs2_core::Transform,
+    /// A dead man whose ragdoll would run: the row is the lying pose (STAND-IN, [`REST_FALL`]).
+    resting: bool,
+}
+
+/// `pandemic_hash_m2("KnockedDown")`.
+const STANCE_KNOCKED_DOWN: u32 = 0x3536_5D24;
+/// STAND-IN, no value of the exe: the seconds a dead man takes from the pose he is in to the lying one, about what his middle
+/// takes to drop a metre (`sqrt(2 / 9.81)`).
+const REST_FALL: f32 = 0.45;
+
+/// The root motion of a driven action: the actor's transform at the switch (`+0x1E4`, `0x427A50`) and the clip's root since
+/// (`+0x204`, `0x427B20`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RootMotion {
+    pub start: mercs2_core::Transform,
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+}
+
+impl RootMotion {
+    /// `0x824FF0(&root, &start)`: where the root puts the body.
+    pub fn target(&self) -> (glam::Vec3, glam::Quat) {
+        let (s, t) = (self.start, glam::Vec3::from_array(self.translation));
+        (s.translation + s.rotation * t, (s.rotation * glam::Quat::from_array(self.rotation)).normalize())
+    }
+}
+
+/// `pandemic_hash_m2("Complete")`: what the driver posts when the action's clip has ended (`0x68B226`).
+const EVENT_COMPLETE: u32 = 0xB674_1F78;
+/// `pandemic_hash_m2("FullBody")`, the ActionMask (row `+0x30`) whose action replaces the whole pose (`0x68AEBB`).
+const FULL_BODY: u32 = 0x8D34_33B6;
+/// `pandemic_hash_m2("ON_END")` and `("FULL")`: the ragdoll words of a HumanStateTable action.
+const RAGDOLL_ON_END: u32 = 0x7AC5_01F8;
+const RAGDOLL_FULL: u32 = 0x4294_EBA2;
+/// `pandemic_hash_m2` of `StaggerInPlace`, `StaggerShort`, `StaggerLong` and `DieAnimatedRagdoll`.
+pub const STAGGER_IN_PLACE: u32 = 0x03CA_A640;
+pub const STAGGER_SHORT: u32 = 0x3EB6_2604;
+pub const STAGGER_LONG: u32 = 0x9DFC_6A70;
+pub const DIE_ANIMATED_RAGDOLL: u32 = 0xD873_91B3;
+
+/// `0x689F20(action, old)`: the seconds a switch to `action` fades over, `old` the action of the row it leaves (0: none).
+pub fn action_fade(action: u32, old: u32) -> f32 {
+    const QUICK: f32 = f32::from_bits(0x3D88_8A48); // [0xBEAAB4]
+    const USUAL: f32 = 0.2; // [0xB9854C]
+    let fade = match action {
+        STAGGER_IN_PLACE | STAGGER_SHORT | STAGGER_LONG | DIE_ANIMATED_RAGDOLL => QUICK,
+        0x6FBE_1165 | 0x253F_F6BB | 0x10DC_CD7E | 0x57B2_5A1F | 0xADCE_D6B8 | 0x8F2B_12CE | 0x779C_968F | 0x8484_7ED7 | 0xA433_86B8 | 0xC959_2BE4
+        | 0xAE7E_0D1E | 0xC79E_9B70 | 0xED9F_8EE8 => 0.0,
+        _ => USUAL,
+    };
+    match old {
+        0 => 0.0,
+        0xADCE_D6B8 | 0xC959_2BE4 if action == mercs2_formats::anim_select::ACTION_IDLE => QUICK,
+        _ => fade,
+    }
+}
+
+/// `0x68BF70(new, old)`: whether the query's row asks for a switch.
+fn row_changed(new: &mercs2_formats::anim_select::ActionRow, old: Option<&mercs2_formats::anim_select::ActionRow>) -> bool {
+    let words = |r: &mercs2_formats::anim_select::ActionRow| (r.stance, r.action, r.action_direction, r.damage_direction);
+    old.is_none_or(|o| words(o) != words(new))
+}
+
+impl HumanAnimationControllerNEW {
+    /// Whether this frame's query switches the action (`0x68AAC1..0x68AAE3`): no action clip plays, the row differs, or the
+    /// params ask for it.
+    fn switches(&self, row: &mercs2_formats::anim_select::ActionRow, restart: bool) -> bool {
+        self.action.is_none() || row_changed(row, self.action_row.as_ref()) || restart
+    }
+
+    /// The ActionTable driver `0x68A8C0` on the row `input` carries:
+    ///
+    /// 1. a switch ([`Self::switches`]): `+0xA4` = the row; the fade time of [`action_fade`], the params' when set; a playing
+    ///    action's track is cut and the pose snapshot fades out in its place (`0x68ABD0..0x68AC57`);
+    /// 2. a row whose handle is `NONE` fades the stance track in (`0x68AC6F`) and ends a root motion (`0x68B0F5`);
+    /// 3. any other handle: a track of weight 1 (`0x738500`) fed by the clip's sampler under a GlobalSRT Fixup whose height is
+    ///    -0.06 in the stances of `0x68AE70`; it fades in, the stance track is cut, the snapshot fades out over it, and a
+    ///    driven row starts the root motion from the body's transform (`0x427A50`);
+    /// 4. the clip advances (looping when the row loops), and once it has ended `Complete` is posted every frame
+    ///    (`0x68B121..0x68B236`).
+    ///
+    /// Not run, each logged once by address: the composite handles and the partial body masks (`0x68AF63`), for which the
+    /// controller keeps what it plays; the ragdoll an `ON_END` action starts when two frames are left (`0x690F50`). STAND-IN for
+    /// that ragdoll: a man in `Die` or `Dead`, whose handles have no clip, blends into the lying pose ([`REST_FALL`]). The snapshot's capture
+    /// flag of `0x68B7C7` and the stance node's event `0x238009A9` (`0x68ACA7`) are not modelled.
+    fn action_update(&mut self, dt: f32, input: ActionInput, out: &mut ControllerUpdate) -> Result<(), String> {
+        use mercs2_anim::graph::{GlobalSrt, TRACK_RELEASE};
+        use mercs2_formats::anim_select::HANDLE_NONE;
+        if input.resting {
+            out.unported.push(0x0069_0F50);
+        }
+        if let Some(a) = input.held {
+            out.unported.push(a);
+        } else if self.switches(&input.row, input.restart) {
+            let old = self.action_row.replace(input.row);
+            let fade = input.fade.unwrap_or_else(|| action_fade(input.action, old.map_or(0, |r| r.action)));
+            if let Some((node, slot)) = self.action.take() {
+                let t = &mut self.top.slots_mut()[slot];
+                t.fade_out(0.0);
+                t.flags |= TRACK_RELEASE;
+                self.old_actions.push(node);
+                out.captures += self.snapshot_track(fade)?;
+            }
+            self.root_motion = None;
+            if input.row.handle == HANDLE_NONE {
+                if let Some(slot) = self.track {
+                    self.top.slots_mut()[slot].fade_in(fade);
+                }
+            } else {
+                let (sampler, anim, bones) = input.clip.ok_or_else(|| format!("0x743F20: human 0x{:08X}'s switch to action 0x{:08X} brought no clip", self.guid, input.action))?;
+                println!(
+                    "[anim] human 0x{:08X}: action 0x{:08X} direction 0x{:08X} plays clip 0x{:08X} ({:.2} s, fade {fade:.3} s, driven {})",
+                    self.guid,
+                    input.action,
+                    input.row.damage_direction,
+                    sampler.clip.as_ref().map_or(0, |c| c.hash),
+                    sampler.clip.as_ref().map_or(0.0, |c| c.duration),
+                    input.row.is_driven()
+                );
+                let mut srt = GlobalSrt::new(0);
+                srt.init(&bones);
+                if matches!(input.stance, 0x12C0_7B18 | 0xC888_6020 | 0x1E5B_33F7 | 0x67EA_AA1B | 0xE7B6_4876 | 0xE2FC_8CB1 | 0xB983_2CE2 | 0x42C9_6259) {
+                    srt.y_offset = f32::from_bits(0xBD75_C28F); // [0xBEAAB8] = -0.06
+                }
+                let slot = self.top.add_track(1.0)?;
+                let source = self.next_source;
+                self.next_source += 1;
+                let t = &mut self.top.slots_mut()[slot];
+                t.source = Some(source);
+                t.fade_out(0.0);
+                t.fade_in(fade);
+                if let (STAGGER_IN_PLACE | STAGGER_SHORT | STAGGER_LONG | 0x9424_7D15 | 0x0C69_7AF4, Some(StanceNode::Soldier(p))) = (input.action, &mut self.node) {
+                    p.node.b[4] = 1; // +0x15F0
+                }
+                if let Some(slot) = self.track {
+                    self.top.slots_mut()[slot].fade_out(0.0);
+                }
+                out.captures += self.snapshot_track(fade)?;
+                if input.row.is_driven() {
+                    self.root_motion = Some(RootMotion { start: input.start, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] });
+                }
+                self.action = Some((ActionNode { source, sampler, srt, anim, ragdoll_at_end: input.ragdoll == RAGDOLL_ON_END }, slot));
+            }
+        }
+        let Some((node, _)) = &mut self.action else { return Ok(()) };
+        use mercs2_anim::graph::{ADVANCE_EVENTS, ADVANCE_LOOP, SAMPLER_WRAPPED};
+        let flags = ADVANCE_EVENTS | if self.action_row.is_some_and(|r| r.loops()) { ADVANCE_LOOP } else { 0 };
+        let mut queue = mercs2_anim::graph::ClipEventQueue::new();
+        node.sampler.advance(dt, flags, self.guid, &mut queue)?;
+        out.clip_events.extend_from_slice(queue.entries());
+        let duration = node.sampler.clip.as_ref().map_or(0.0, |c| c.duration);
+        // 0x68B8D0 -> 0x745790
+        if node.ragdoll_at_end && node.sampler.rate * (dt * 2.0) + node.sampler.time >= duration {
+            node.ragdoll_at_end = false;
+            out.unported.push(0x0069_0F50);
+        }
+        if node.sampler.flags & SAMPLER_WRAPPED != 0 {
+            out.posts.push([self.guid, EVENT_COMPLETE, 0]);
+        }
+        Ok(())
+    }
+}
+
+/// The damage messages `slots` ([`crate::subscriber_queue::DamageQueueGame::take_controllers`]) on the controllers of the humans
+/// they name, the vtable `+0x38` slot `0x68A450`: nothing for a man at 0.01 health or under, else the stagger `0x68BA10`:
+///
+/// - nothing within max(0.25 s, the template's `StaggerCooldown`) of the last one (`0x68BA2D..0x68BA71`);
+/// - a player's character: nothing when invulnerable, nothing crouched, and a direct hit (bit 0) only of damage class 3;
+/// - a direct hit: `StaggerShort` within `StaggerResetSeconds` of the last one unless RTHuman `+0x3C` has one of `0x1C`, else
+///   `StaggerInPlace`; any other hit: `StaggerLong` for the damage keys `Explosion` and `ExplosionLarge`, else nothing;
+/// - the DamageDirection by the angle between the man's heading and the shot's: `Front` over 135 degrees, `Back` under 45,
+///   else `Left` or `Right`; the body turns to the matching heading when the transition is read (`+0xBC`, `0x68A11C`).
+///
+/// Answers the state machine's messages, for the ring `0x423D10`. Not run, logged once: a message that is no direct hit (a blast's
+/// damage key is not held with it, and a car's blow `0x68BE90` starts a ragdoll).
+pub fn controllers_struck(ecs: &World, slots: &[crate::subscriber_queue::Slot], world: &mut dyn ControllerWorld) -> Result<(Vec<crate::subscriber_queue::AiMessage>, Vec<(u32, AnimationParams)>), String> {
+    use crate::combat::damage::{DamageMessage, Invulnerable};
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let (mut posts, mut params) = (Vec::new(), Vec::new());
+    for m in slots.iter().map(DamageMessage::from_slot) {
+        let Some(entity) = ecs.query::<(Entity, &HumanAnimationControllerNEW)>().iter().find(|(_, c)| c.guid == m.guid).map(|(e, _)| e) else { continue };
+        if !ecs.get::<&mercs2_core::Health>(entity).is_ok_and(|h| h.cur > REBUILD_HEALTH) {
+            continue;
+        }
+        if m.bits & 1 == 0 {
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                println!("[unported] 0x68BBA2 / 0x68BE90: human 0x{:08X} took damage that is no direct hit (a blast's StaggerLong, a car's KnockDown): he does not react", m.guid);
+            }
+            continue;
+        }
+        let mut c = ecs.get::<&mut HumanAnimationControllerNEW>(entity).map_err(|e| format!("0x68A450: {entity:?}: {e}"))?;
+        let physics = world.physics(m.guid)?;
+        if physics.stagger_cooldown.max(0.25) > c.stagger_age {
+            continue;
+        }
+        if world.is_player(m.guid) {
+            let crouched = ecs.get::<&mercs2_core::HumanState>(entity).is_ok_and(|s| s.stance == 0xC888_6020);
+            if ecs.get::<&Invulnerable>(entity).is_ok() || m.class() != 3 || (crouched && m.class() != 3) {
+                continue;
+            }
+        }
+        let held = ecs.get::<&mercs2_core::RtHuman>(entity).is_ok_and(|r| r.flags_3c & 0x1C != 0);
+        let action = if !held && physics.stagger_reset_seconds > c.stagger_age { STAGGER_SHORT } else { STAGGER_IN_PLACE };
+        let Ok(body) = ecs.get::<&mercs2_core::Transform>(entity).map(|t| *t) else { continue };
+        let facing = body.rotation * glam::Vec3::Z;
+        let (direction, heading) = stagger_direction(crate::combat::human_hit::heading(facing.x, facing.z), m.vector_24);
+        let mut p = ecs.get::<&AnimationParams>(entity).map_or_else(|_| AnimationParams::default(), |p| *p);
+        p.damage_direction = direction;
+        params.push((m.guid, p));
+        c.stagger_age = 0.0;
+        c.stagger_heading = Some(heading);
+        posts.push([m.guid, action, 0]);
+    }
+    Ok((posts, params))
+}
+
+/// `0x68BC68..0x68BE82`: the DamageDirection of a hit along `dir` on a man heading `yaw`, and the heading his body takes for it
+/// (`+0xBC`).
+pub fn stagger_direction(yaw: f32, dir: [f32; 3]) -> (u32, f32) {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let wrap = |a: f32| a - ((a + PI) / TAU).floor() * TAU;
+    let shot = crate::combat::human_hit::heading(dir[0], dir[2]);
+    let off = wrap(yaw - shot);
+    let (direction, base) = if off.abs() > 135.0f32.to_radians() {
+        (0xE4D5_3DF6, PI) // Front
+    } else if off.abs() < 45.0f32.to_radians() {
+        (0xE490_C918, 0.0) // Back
+    } else if off >= 0.0 {
+        (0x25F2_11AE, FRAC_PI_2) // Left
+    } else {
+        (0x1CA1_1CDD, -FRAC_PI_2) // Right
+    };
+    (direction, wrap(base + shot))
+}
+
+/// The human death `0x521810(guid, 1)`: the message its state machine gets, and the DamageDirection of its fall. `Die`
+/// ([`crate::gameplay::HUMAN_DIE`]) when the damage that killed him was a blast's (`RuntimeLastDamageApplied` `+0x18` = 1) or no
+/// shot met him within the last 0.25 s; else `DieAnimatedRagdoll` with the picker's word ([`crate::combat::human_hit`]),
+/// whose two bone heights are `head` and `root`.
+pub fn human_death(ecs: &mut World, entity: Entity, head: Option<f32>, root: Option<f32>) -> u32 {
+    use crate::combat::{damage::LastDamageApplied, human_hit::HumanHit};
+    let blast = ecs.get::<&LastDamageApplied>(entity).is_ok_and(|l| l.class == 1);
+    let hit = ecs.get::<&HumanHit>(entity).ok().map(|h| *h).filter(|_| !blast && ecs.get::<&HumanAnimationControllerNEW>(entity).is_ok());
+    let Some(direction) = hit.and_then(|h| h.death_direction(true, head, root)) else { return crate::gameplay::HUMAN_DIE };
+    let mut p = ecs.get::<&AnimationParams>(entity).map_or_else(|_| AnimationParams::default(), |p| *p);
+    p.damage_direction = direction;
+    let _ = ecs.insert_one(entity, p);
+    DIE_ANIMATED_RAGDOLL
 }
 
 /// The pose snapshot a stance change builds at controller `+0x9C` (`0x68B720`: `0x30` bytes, vtable `0xBD2CD8`, kind `0x12`):
@@ -414,13 +728,20 @@ pub struct ControllerUpdate {
     /// The current stance node is a civilian node: its Update and pose run in [`update_human_controllers`], which reads
     /// the [`mercs2_anim::civ::CivFrame`] inputs the Update takes.
     pub civ_update: bool,
+    /// The state machine messages the action posted (`0x423D10`).
+    pub posts: Vec<crate::subscriber_queue::AiMessage>,
+    /// The clip events the action's sampler queued.
+    pub clip_events: Vec<mercs2_anim::graph::QueuedClipEvent>,
 }
 
 /// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
-pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 20] = [
+pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 23] = [
+    (0x0074_3CE5, "an action whose handle has no AnimationLookup row (retail samples the \"no clip\" pose): the controller keeps what it plays", "anim"),
+    (0x0069_0F50, "the human's ragdoll (PhysicsActorRagdoll 0x17BF928): STAND-IN, a dead man blends into the shipped KnockedDown Idle pose and lies still; any other ragdoll action keeps what it plays", "anim / physics"),
+    (0x0068_AF63, "an ActionTable row that plays on a part of the body (its ActionMask and LocomotionMask, 0x7381D0): not run, the controller keeps what it plays", "anim"),
+    (0x0068_ACF2, "an ActionTable row with one of the five composite handles (0x7437B0, 0x741250, 0x741950, 0x742D10): not run, the controller keeps what it plays", "anim"),
     (0x0068_A057, "the transition record's old action 0x502CD7E4: the event post 0x4F2280 of 0x689FF0 (its consumer is not read)", "unassigned"),
     (0x0068_A1DE, "the transition record's new action's event post 0x4F2280 (0x689FF0's action switch; its consumer is not read)", "unassigned"),
-    (0x0068_A11C, "the transition record's actions 0x03CAA640 / 0x3EB62604 / 0x9DFC6A70: the physics actor's vtable +0x8C call with the controller's +0xBC (+0xBC not modelled)", "physics / anim"),
     (
         0x0069_1CE0,
         "0x696D00's walk of the BoneControllerRuntime +0x14 list past the controller: the vtable 0xBCDB98 object's +0x34 0x691CE0 (on every human's list in the captures) and the heroes' vtable 0xBCD280 objects' +0x34 0x677B00 (InVehicle in: +0xA4 &= ~3, +0xA8 = 0; out: +0xA4 |= 2) are not built (listener 48's 0x6682F0)",
@@ -479,6 +800,13 @@ impl HumanAnimationControllerNEW {
             primary_item: None,
             built: false,
             civ_inputs,
+            action_row: None,
+            action: None,
+            old_actions: Vec::new(),
+            action_input: None,
+            stagger_age: 0.0,
+            stagger_heading: None,
+            root_motion: None,
         }
     }
 
@@ -644,8 +972,8 @@ impl HumanAnimationControllerNEW {
     /// - old action (`+0x10`) `0x502CD7E4`: the event post `0x4F2280({guid, 0xF3F00055, 0.0, [0xDFDB5C], 1})` at `0x68A057`;
     /// - new action (`+0x08`), the switch `0x68A05C..0x68A1A8`: `0x502CD7E4`, `0x29EFE0B5`, `0x10FB87AF`, `0x47BC7419`,
     ///   `0x56482A61`, `0x9C9F3F13` (Knockdown), `0x9E1B18F4`, `0xE0436D42` post through `0x4F2280` at `0x68A1DE`;
-    ///   `0x03CAA640`, `0x3EB62604`, `0x9DFC6A70` first take `0x68A11C` (with `+0xBC` other than `[0xBEA9AC]`: the
-    ///   physics actor's vtable `+0x8C` call and `+0xBC` reset; `+0xBC` is not modelled), then post at `0x68A1DE`; every
+    ///   the staggers `0x03CAA640`, `0x3EB62604`, `0x9DFC6A70` first take `0x68A11C` (with `+0xBC` other than `[0xBEA9AC]`: the
+    ///   physics actor's vtable `+0x8C` call and `+0xBC` reset; [`drain_transitions`] does it), then post at `0x68A1DE`; every
     ///   other action (Idle among them) returns at `0x68A087` / `0x68A112` / `0x68A1E3` with nothing done.
     pub fn transition(&mut self, r: &crate::subscriber_queue::StateTransition) -> Vec<u32> {
         self.stance_record(r.stance, r.old_stance);
@@ -655,7 +983,7 @@ impl HumanAnimationControllerNEW {
         }
         match r.action {
             0x502C_D7E4 | 0x29EF_E0B5 | 0x10FB_87AF | 0x47BC_7419 | 0x5648_2A61 | 0x9C9F_3F13 | 0x9E1B_18F4 | 0xE043_6D42 => unported.push(0x0068_A1DE),
-            0x03CA_A640 | 0x3EB6_2604 | 0x9DFC_6A70 => unported.extend([0x0068_A11C, 0x0068_A1DE]),
+            STAGGER_IN_PLACE | STAGGER_SHORT | STAGGER_LONG => unported.push(0x0068_A1DE),
             _ => {}
         }
         unported
@@ -713,7 +1041,11 @@ impl HumanAnimationControllerNEW {
         if !self.built {
             return Ok(out);
         }
-        out.unported.push(0x0068_A8C0);
+        self.stagger_age += dt;
+        match self.action_input.take() {
+            Some(input) => self.action_update(dt, input, &mut out)?,
+            None => out.unported.push(0x0068_A8C0),
+        }
 
         let w = 2.0 / SPRING_TIME;
         let k = w * dt;
@@ -730,7 +1062,8 @@ impl HumanAnimationControllerNEW {
         }
         let civ_node = matches!(self.node, Some(StanceNode::Civ(_)));
         for source in sources {
-            if source == SNAPSHOT_SOURCE {
+            // the action's sampler and its fixup have a no-op Update (0x848E30)
+            if source == SNAPSHOT_SOURCE || self.action.as_ref().is_some_and(|(a, _)| a.source == source) || self.old_actions.iter().any(|a| a.source == source) {
                 continue;
             }
             if civ_node && source == self.node_source {
@@ -794,6 +1127,10 @@ impl HumanAnimationControllerNEW {
         }
         if let Some(i) = self.old_civ.iter().position(|(s, _)| *s == source) {
             self.old_civ.remove(i);
+            return Ok(());
+        }
+        if let Some(i) = self.old_actions.iter().position(|a| a.source == source) {
+            self.old_actions.remove(i);
             return Ok(());
         }
         Err(format!("0x7387A0: human 0x{:08X}'s top Blend released a track fed by source {source}, which the controller does not hold", self.guid))
@@ -1343,6 +1680,12 @@ pub fn drain_transitions(ecs: &World, q: &mut crate::subscriber_queue::Transitio
         if let Some(e) = human {
             let mut c = ecs.get::<&mut HumanAnimationControllerNEW>(e).map_err(|err| format!("0x696D00: human 0x{:08X}: {err}", r.guid))?;
             let unported = out.entry(r.guid).or_default();
+            // 0x68A11C: a stagger turns the body to the heading its direction was picked for
+            if let (STAGGER_IN_PLACE | STAGGER_SHORT | STAGGER_LONG, Some(yaw)) = (r.action, c.stagger_heading.take()) {
+                if let Ok(mut t) = ecs.get::<&mut mercs2_core::Transform>(e) {
+                    t.rotation = glam::Quat::from_rotation_y(yaw);
+                }
+            }
             for a in c.transition(r).into_iter().chain([0x0069_1CE0]) {
                 if !unported.contains(&a) {
                     unported.push(a);
@@ -1378,6 +1721,82 @@ pub trait ControllerWorld {
     /// The decoded animation of clip `clip`, which the soldier node's samplers bind at Init (`None` for a clip the archive
     /// does not hold).
     fn clip_anim(&self, clip: u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>>;
+    /// The ActionTable's row for `key` (`0x67CF20`); `None` when no row is a candidate.
+    fn action_row(&self, key: &mercs2_formats::anim_select::ActionKey) -> Option<mercs2_formats::anim_select::ActionRow>;
+    /// `0x743F20` for the human `entity` keyed `guid`: the AnimationLookup's clip for `handle` under what he holds, drawn from
+    /// `rng`, bound to a sampler, with the bone table of his model; `None` when the lookup gives him none.
+    fn action_clip(&mut self, ecs: &World, entity: Entity, guid: u32, handle: u32, rng: &mut mercs2_core::random::Lcg) -> Result<Option<ActionClip>, String>;
+    /// The `_HumanPhysics` record of `guid`'s template.
+    fn physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String>;
+    /// `guid` is a joined player's character (the Players relation `0xDF9BE0`).
+    fn is_player(&self, guid: u32) -> bool;
+}
+
+/// What [`ControllerWorld::action_clip`] answers.
+pub type ActionClip = (mercs2_anim::graph::Sampler, std::sync::Arc<mercs2_formats::anim::AnimClip>, std::sync::Arc<mercs2_anim::graph::BoneTable>);
+
+/// What [`HumanAnimationControllerNEW::action_update`] reads this frame (`0x68A8C0..0x68AA7D`): the ActionTable row of the human's
+/// state, his aim (RTHuman `+0x3C` bits 0-1 = 2), tandem bits (`0x200`, `0x400`) and params, and, when the row switches his action,
+/// its clip. `None` for a rider, whose pose is the port's riding system's ([`crate::riding`]), and when no row matches.
+fn action_input(
+    ecs: &World,
+    entity: Entity,
+    c: &HumanAnimationControllerNEW,
+    flags_3c: u16,
+    rng: &mut mercs2_core::random::Lcg,
+    world: &mut dyn ControllerWorld,
+) -> Result<Option<ActionInput>, String> {
+    use mercs2_formats::anim_select::{ActionKey, COMPOSITE_HANDLES, FLAG_TRUE, HANDLE_NONE, STANCE_IN_VEHICLE};
+    let guid = c.guid;
+    let hsm = *ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("0x68A91F: human 0x{guid:08X}: {e}"))?;
+    let Ok(start) = ecs.get::<&mercs2_core::Transform>(entity).map(|t| *t) else { return Ok(None) };
+    if hsm.stance == STANCE_IN_VEHICLE || !c.built {
+        return Ok(None);
+    }
+    let mut params = ecs.get::<&mut AnimationParams>(entity).ok();
+    let key = ActionKey {
+        stance: hsm.stance,
+        action: hsm.action,
+        aim_state: if flags_3c & 3 == 2 { FLAG_TRUE } else { 0 },
+        tandem: if flags_3c & 0x200 == 0 { 0 } else if flags_3c & 0x400 != 0 { 0xF623_D45B } else { 0x2877_CDDE },
+        action_direction: params.as_ref().map_or(0, |p| p.action_direction),
+        damage_direction: params.as_ref().map_or(0, |p| p.damage_direction),
+        ..Default::default()
+    };
+    let restart = params.as_mut().is_some_and(|p| std::mem::take(&mut p.restart));
+    let Some(mut row) = world.action_row(&key) else { return Ok(None) };
+    let ragdoll = ecs.get::<&mercs2_player::state_table::HsmRecords>(entity).ok().and_then(|r| r.current_action().map(|a| a.ragdoll)).unwrap_or(0);
+    // STAND-IN for the ragdoll (0x690F50) that carries `Die` and `Dead`, whose handles have no clip: the shipped pose of a
+    // man lying knocked down, held still.
+    let resting = ragdoll == RAGDOLL_FULL && matches!(hsm.action, crate::gameplay::HUMAN_DIE | ACTION_DEAD);
+    if resting {
+        let Some(down) = world.action_row(&ActionKey { stance: STANCE_KNOCKED_DOWN, action: mercs2_formats::anim_select::ACTION_IDLE, ..Default::default() }) else { return Ok(None) };
+        row = down;
+    }
+    let (mut clip, mut held, mut fade) = (None, None, None);
+    if c.switches(&row, restart) {
+        if row.handle != HANDLE_NONE {
+            if COMPOSITE_HANDLES.contains(&row.handle) {
+                held = Some(0x0068_ACF2);
+            } else if row.action_mask != FULL_BODY {
+                held = Some(0x0068_AF63);
+            } else {
+                clip = world.action_clip(ecs, entity, guid, row.handle, rng)?;
+                if clip.is_none() {
+                    held = Some(if ragdoll == RAGDOLL_FULL { 0x0069_0F50 } else { 0x0074_3CE5 });
+                } else if let (true, Some((sampler, ..))) = (resting, clip.as_mut()) {
+                    sampler.set_rate(0.0);
+                }
+            }
+        }
+        if let Some(p) = params.as_mut().filter(|p| p.fade >= 0.0 && held.is_none()) {
+            fade = Some(std::mem::replace(&mut p.fade, -1.0));
+        }
+        if resting {
+            fade = Some(REST_FALL);
+        }
+    }
+    Ok(Some(ActionInput { stance: hsm.stance, action: hsm.action, row, fade, restart, ragdoll, clip, held, start, resting }))
 }
 
 /// The player's physics-actor fields the move `0x428C70` writes and the soldier node reads (`0x73CC40`), as the port's
@@ -1443,6 +1862,11 @@ pub fn update_human_controllers(
             };
             mercs2_anim::soldier_update::SoldierActor { velocity, surface: [s.x, s.y, s.z], heading: [h.x, h.y, h.z], w184 }
         });
+        if let Ok(mut h) = ecs.get::<&mut crate::combat::human_hit::HumanHit>(entity) {
+            h.age += dt;
+        }
+        // DEPARTURE: the clip's draws come before this Update's stance dispatch; in retail the driver runs after it.
+        c.action_input = action_input(ecs, entity, &c, rt.flags_3c, rng, world).map_err(|e| format!("0x68A8C0 (human 0x{guid:08X}): {e}"))?;
         let mut node_unported = Vec::new();
         let mut clip_events = Vec::new();
         let update = {
@@ -1479,7 +1903,8 @@ pub fn update_human_controllers(
             let mut reads = DispatchReads { speeds, orientation, rng: &mut *rng, soldier: &mut build };
             c.update(dt, &frame, &mut rt, &mut reads, &mut node_update).map_err(|e| format!("0x689980 (human 0x{guid:08X}): {e}"))?
         };
-        let ControllerUpdate { dispatched, released, captures: _, mut unported, civ_update } = update;
+        let ControllerUpdate { dispatched, released, captures: _, mut unported, civ_update, posts, clip_events: action_events } = update;
+        clip_events.extend(action_events);
         let mut stance_unported = Vec::new();
         if matches!(c.node, Some(StanceNode::Soldier(_))) {
             let sk = world.skeleton(guid).map_err(|e| format!("0x6899D6 (human 0x{guid:08X}): {e}"))?;
@@ -1516,7 +1941,7 @@ pub fn update_human_controllers(
             released_wrappers.push(p.wrapper);
             world.release(p).map_err(|e| format!("0x6320B0 (human 0x{guid:08X}): {e}"))?;
         }
-        out.push(ControllerPass { guid, dispatched, released_wrappers, unported, clip_events });
+        out.push(ControllerPass { guid, dispatched, released_wrappers, unported, clip_events, posts });
     }
     Ok(out)
 }
@@ -1595,7 +2020,7 @@ fn controller_pose(
     if matches!(c.snapshot_pose, SnapshotPose::Due) {
         c.snapshot_pose = SnapshotPose::Held(mercs2_anim::graph::captured_pose(&sk.parents, records)?);
     }
-    let HumanAnimationControllerNEW { guid, node, node_source, released, old_civ, snapshot_pose, top, .. } = c;
+    let HumanAnimationControllerNEW { guid, node, node_source, released, old_civ, snapshot_pose, top, action, old_actions, root_motion, .. } = c;
     let guid = *guid;
     let reference = mercs2_anim::graph::SamplerReference { bone_hashes: &sk.bone_hashes, pose: &sk.reference };
     let sample = |hash: Option<u32>, i: usize, t: f32| -> Result<Vec<mercs2_anim::graph::BonePose>, String> {
@@ -1625,6 +2050,15 @@ fn controller_pose(
                 SnapshotPose::Held(p) => Ok(std::rc::Rc::new(p.clone())),
                 _ => Err(format!("0x736830: human 0x{guid:08X}'s pose snapshot holds no pose")),
             };
+        }
+        if let Some(a) = action.as_mut().map(|(a, _)| a).into_iter().chain(old_actions.iter_mut()).find(|a| a.source == source) {
+            let anim = std::sync::Arc::clone(&a.anim);
+            let pose = a.sampler.evaluate(&reference, |t| Ok(anim.sample_local(t).iter().map(bone_pose_of_qs).collect()))?;
+            let fixed = a.srt.apply(&pose)?;
+            if let Some(r) = root_motion {
+                (r.translation, r.rotation) = (a.srt.saved_translation, a.srt.saved_rotation); // 0x68A632 -> 0x427B20
+            }
+            return Ok(fixed);
         }
         if source == *node_source {
             match node {
@@ -1746,6 +2180,8 @@ pub struct ControllerPass {
     pub unported: Vec<u32>,
     /// The clip events its node's samplers queued (`0x67BE70`), whose consumer is not ported.
     pub clip_events: Vec<mercs2_anim::graph::QueuedClipEvent>,
+    /// The messages its action posted to the state machine's ring `0x423D10`; the caller posts them.
+    pub posts: Vec<crate::subscriber_queue::AiMessage>,
 }
 
 /// A standard 4-wheel car layout (front steered/unpowered, rear powered) — the hardpoints
@@ -1762,6 +2198,55 @@ fn car_wheels() -> WheelSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `0x68BC68..0x68BE82` for a man heading +Z: the four words, and the body turned so that the clip's side meets the shot.
+    #[test]
+    fn a_stagger_names_the_side_the_shot_came_from() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let at = |x: f32, z: f32| stagger_direction(0.0, [x, 0.0, z]);
+        assert_eq!(at(0.0, -1.0).0, 0xE4D5_3DF6, "Front");
+        assert_eq!(at(0.0, 1.0), (0xE490_C918, 0.0), "Back keeps the shot's heading");
+        assert_eq!(at(-1.0, 0.0).0, 0x25F2_11AE, "Left");
+        assert_eq!(at(1.0, 0.0).0, 0x1CA1_1CDD, "Right");
+        for (x, z) in [(0.0, -1.0), (-1.0, 0.0), (1.0, 0.0)] {
+            assert!(at(x, z).1.abs() < 1e-5, "he already faces as the clip wants: {:?}", at(x, z));
+        }
+        // a shot 30 degrees off his face turns him by them
+        let off = (PI - PI / 6.0).sin_cos();
+        assert!((at(off.0, off.1).1 + PI / 6.0).abs() < 1e-5);
+        assert_eq!(stagger_direction(FRAC_PI_2, [1.0, 0.0, 0.0]).0, 0xE490_C918, "+X into the back of a man looking along +X");
+    }
+
+    /// `0x689F20`: the reactions fade in a fifteenth of a second, a first action at once.
+    #[test]
+    fn the_fade_follows_the_action() {
+        let idle = mercs2_formats::anim_select::ACTION_IDLE;
+        assert_eq!(action_fade(DIE_ANIMATED_RAGDOLL, idle).to_bits(), 0x3D88_8A48);
+        assert_eq!(action_fade(idle, STAGGER_IN_PLACE), 0.2);
+        assert_eq!(action_fade(idle, 0), 0.0);
+    }
+
+    /// The death `0x521810`: a man shot just now falls with the picker's word; the controls (no hit on record, which is the
+    /// code before the record was kept, an old hit, a blast) get the plain `Die` and no word.
+    #[test]
+    fn a_shot_man_falls_by_where_he_was_hit_and_any_other_just_dies() {
+        use crate::combat::{damage::LastDamageApplied, human_hit::HumanHit};
+        let died = |hit: Option<f32>, blast: bool| {
+            let mut w = World::new();
+            let e = w.spawn((HumanAnimationControllerNEW::spawned(7, false, None),));
+            if let Some(age) = hit {
+                w.insert_one(e, HumanHit { age, at: [0.0; 3], yaw: 0.0, pos: [0.1, 1.3, 0.2], dir: [0.0, 0.0, -1.0], head: false }).unwrap();
+            }
+            w.insert_one(e, LastDamageApplied { dir: [0.0, 0.0, -1.0], pos: [0.0; 3], class: u8::from(blast) }).unwrap();
+            let event = human_death(&mut w, e, Some(1.7), Some(0.95));
+            let word = w.get::<&AnimationParams>(e).ok().map(|p| p.damage_direction);
+            (event, word)
+        };
+        assert_eq!(died(Some(0.0), false), (DIE_ANIMATED_RAGDOLL, Some(0x72FE_BA3B)));
+        for control in [died(None, false), died(Some(0.3), false), died(Some(0.0), true)] {
+            assert_eq!(control, (crate::gameplay::HUMAN_DIE, None));
+        }
+    }
 
     /// "OC Soldier" `0x800056E4`'s records as the template catalog reads them (`we-template`): Health
     /// 125, `HumanAnimationSet {0, 0}`, Association "OC" `0x800056C5`.
