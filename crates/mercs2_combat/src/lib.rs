@@ -301,6 +301,13 @@ mod tests {
         fn projectile_base(&self, w: u32) -> Result<Option<(u16, u16)>, String> {
             Err(format!("0x{w:08X}: unasked"))
         }
+        fn weapon_effects(&self, w: u32) -> Result<Option<stats::WeaponEffects>, String> {
+            Err(format!("0x{w:08X}: unasked"))
+        }
+        fn muzzle_flash(&mut self, flash: firing::MuzzleFlash) -> Result<(), String> {
+            Err(format!("0x{:08X}: unasked", flash.weapon))
+        }
+        fn unported(&mut self, _u: firing::FireUnported, _weapon: u32) {}
     }
 
     /// [`WeaponSystem::tick`] with no watermap, no round in the table and no RuntimeWeapon row, so neither the round
