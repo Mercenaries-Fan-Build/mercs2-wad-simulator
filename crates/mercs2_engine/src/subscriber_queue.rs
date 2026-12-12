@@ -349,9 +349,15 @@ pub struct DamageQueueGame {
     pub taken: [usize; 5],
     /// The logging readers that have reported their first slot.
     reported: [bool; 5],
+    /// The slots bit 2 ([`DAMAGE_CONTROLLERS`]) took since the last [`Self::take_controllers`], at most [`CAPACITY`].
+    controllers: Vec<Slot>,
 }
 
-/// The index of the damage applier `0x5228A0` in [`RETAIL_SUBSCRIBERS`]: the weapon pass reads it
+/// The index of the controllers' reader `0x696C90` in [`RETAIL_SUBSCRIBERS`]: it runs at its place in the frame and keeps its
+/// slots for the controller pass ([`DamageQueueGame::take_controllers`]).
+pub const DAMAGE_CONTROLLERS: usize = 2;
+
+///The index of the damage applier `0x5228A0` in [`RETAIL_SUBSCRIBERS`]: the weapon pass reads it
 /// ([`DamageQueueGame::take_applier`]), not a logging drain.
 pub const DAMAGE_APPLIER: usize = 3;
 
@@ -359,11 +365,17 @@ impl Default for DamageQueueGame {
     fn default() -> Self {
         let mut queue = DamageQueue::default();
         let handles = RETAIL_SUBSCRIBERS.map(|_| queue.subscribe());
-        DamageQueueGame { queue, handles, taken: [0; 5], reported: [false; 5] }
+        DamageQueueGame { queue, handles, taken: [0; 5], reported: [false; 5], controllers: Vec::new() }
     }
 }
 
 impl DamageQueueGame {
+    /// The damage messages the controllers' reader `0x696C90` (bit 2, [`DAMAGE_CONTROLLERS`]) has taken, in order, each for the
+    /// controller of its guid (vtable `+0x38` = `0x68A450`, [`crate::spawn::controllers_struck`]).
+    pub fn take_controllers(&mut self) -> Vec<Slot> {
+        std::mem::take(&mut self.controllers)
+    }
+
     /// The damage applier's slots ([`DAMAGE_APPLIER`]), popped until a pop answers 0 as `0x5228AC` loops: its bit is taken
     /// off each, and a slot another subscriber has still to read stays in the queue. The weapon pass calls it at
     /// `0x51D1FF`'s place in `0x51CFF0`.
@@ -398,7 +410,10 @@ impl DamageQueueGame {
             if n == 0 {
                 break;
             }
-            if !std::mem::replace(&mut self.reported[sub], true) {
+            if sub == DAMAGE_CONTROLLERS {
+                let room = CAPACITY - self.controllers.len();
+                self.controllers.extend_from_slice(&buffer[..n.min(room)]);
+            } else if !std::mem::replace(&mut self.reported[sub], true) {
                 let slot = &buffer[0];
                 eprintln!(
                     "[damage-queue] LOG (once): subscriber bit {} ({}, reader 0x{:06X}, {} stream, not ported) takes guid 0x{:08X} amount {} word4 0x{:08X} link {} bits 0x{:02X}",
