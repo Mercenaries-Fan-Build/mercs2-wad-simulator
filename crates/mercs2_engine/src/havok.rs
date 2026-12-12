@@ -6297,6 +6297,30 @@ impl HavokGame {
         self.cars.get(&guid)
     }
 
+    /// The car owner's slot `+0x70`, `FUN_004383F0`: the material under the wheel that counts most, 0 for none. A wheel in
+    /// contact counts 10, twice that when it does not steer; the first of the most wins, and wheel 0 without any. Only a
+    /// terrain cell has materials (`0x41D420`: owner slot `+0xB8` answers 1 on vtable `0xBAA0A0` and 0 on the car's, the
+    /// boat's and the static owner's).
+    pub fn car_surface(&self, world: &HavokWorld, guid: u32) -> u32 {
+        let Some(actor) = self.cars.get(&guid).and_then(|c| c.actor.as_ref()) else { return 0 };
+        let (mut most, mut of) = (0, 0);
+        for (i, w) in actor.wheels.iter().enumerate() {
+            let counts = if w.state_00 > 0.0 { 10 } else { 0 } * if w.steers { 1 } else { 2 };
+            if counts > most {
+                (most, of) = (counts, i);
+            }
+        }
+        let Some(wheel) = actor.wheels.get(of) else { return 0 };
+        let Some(&BroadphaseHandle::Entity(body)) = self.links.owner_links(wheel.hit_guid).get(wheel.link_index as usize) else { return 0 };
+        if self.links.get(body).is_none_or(|l| l.owner.type_id != TERRAIN_TYPE) {
+            return 0;
+        }
+        match &world.narrowphase.body(body).shape {
+            mercs2_physics::hkp::shape::RootShape::List(list) => list.material(wheel.surface),
+            mercs2_physics::hkp::shape::RootShape::Convex(_) => 0,
+        }
+    }
+
     /// The car of owner `guid` in the world, to write (its actor's inputs `+0x28`..`+0x34`, its owner's
     /// `+0x40`).
     pub fn car_mut(&mut self, guid: u32) -> Option<&mut CarHavok> {
@@ -12872,6 +12896,21 @@ mod retail {
         assert_eq!(list.children.iter().map(|c| c.collision_filter_info).collect::<Vec<_>>(), [0x0005_0001]);
     }
 
+    /// The surface materials of the two cells the mid-mission capture's cars stand on (the shape record behind a wheel's hit,
+    /// `+0x04`, `+0x08`), and the one the exe's slot `0x4383F0` answers for all 14 cars, whose hits name surface {0, 1}.
+    #[test]
+    fn the_ground_materials_under_the_captured_cars_are_the_cells() {
+        const ROAD: u32 = 0x0EEC_28B8;
+        let mut w = open_vz_wad();
+        for (key, want) in [(0x0007_46B9, [0xBFFD_E8F8, ROAD, 0x8BAD_EBCF, 0xB727_8F60]), (0x0007_46BA, [ROAD, 0x8BAD_EBCF, 0xBFFD_E8F8, 0xB727_8F60])] {
+            let tile = tiles().into_iter().find(|t| t.key == key).expect("the cell is placed");
+            let (bodies, _) = tile_bodies(&tile_model(&mut w, tile.terrainmesh_hash), &tile, &mut 4);
+            let RootShape::List(list) = &bodies[0].shape else { panic!("the cell's root is a list") };
+            assert_eq!(list.materials, [want]);
+            assert_eq!((list.material([0, 1]), list.material([0, 9]), list.material([1, 0])), (want[1], want[0], 0));
+        }
+    }
+
     /// The opening scene: the captured cell's fixed bodies woken into a Havok world as a terrain owner's
     /// (its cell in the table), the boat as it is built, and the water.
     fn scene(w: &mut crate::wad::Wad) -> (Rig, (Boat, WorldBody), crate::water_sim::WaterWorld) {
@@ -14432,6 +14471,12 @@ mod retail {
         let rest = place(&r);
         assert!(r.world.motion(body).linear_velocity().length() < 0.5, "nearly still after two idle seconds: {:?}", r.world.motion(body).linear_velocity());
         assert!(up_y(&r) > 0.95 && rest.y > spot.y - 0.5 && rest.y < spot.y + 1.5, "upright on the ground at {rest:?} over the triangle at {}", spot.y);
+        // What its engine's model reads: the ground's material under the wheels, one of the cell's own.
+        let surface = r.game.car_surface(&r.world, GUID);
+        let cell = r.game.links.owner_links(r.game.car(GUID).expect("the car").actor.as_ref().expect("the actor").wheels[0].hit_guid).first().copied();
+        let Some(BroadphaseHandle::Entity(cell)) = cell else { panic!("the wheels stand on the cell: {cell:?}") };
+        let RootShape::List(list) = &r.world.narrowphase.body(cell).shape else { panic!("the cell's root is a list") };
+        assert!(surface != 0 && list.materials.iter().flatten().any(|&m| m == surface), "0x{surface:08X} of {:08X?}", list.materials);
         let car_state = r.game.car(GUID).expect("the car");
         assert!(car_state.ai_record, "the owner update's AI arm (+0x15C) for a rider who is no player");
         let ph = r.world.aabb_phantom(car_state.owner.phantom.expect("the wheel casts made the phantom"));
