@@ -280,6 +280,10 @@ pub struct GameScriptHost {
     /// Requested game states (`Sys.RequestGameState`) awaiting the engine's state-machine service — the
     /// resident pump drains these and fires the matching `Event.GameStateChange` to advance `MrxState`.
     pending_game_states: Vec<String>,
+    /// `Vehicle.SetParts` lamp switches `(vehicle key, part id, on)`, applied to the vehicles' node tables by the
+    /// frame ([`Self::take_part_switches`]); and the part names that are not lamps, logged once each.
+    pending_part_switches: Vec<(u32, u32, bool)>,
+    unported_parts: std::collections::BTreeSet<String>,
     /// `Sys.RequiredAsset` requests not yet served (`+0x50`, count `+0x54` of the game state), as
     /// `(name, type, priority)`; [`service_required_assets`] serves them.
     required_assets: Vec<(String, String, i64)>,
@@ -1080,6 +1084,8 @@ impl GameScriptHost {
             camera_posts: Vec::new(),
             tiny_inits: 0,
             pending_game_states: Vec::new(),
+            pending_part_switches: Vec::new(),
+            unported_parts: std::collections::BTreeSet::new(),
             required_assets: Vec::new(),
             required_level: None,
             finished_shell: false,
@@ -1959,6 +1965,9 @@ impl GameScriptHost {
 
     /// Drain the requested game states awaiting the state-machine service (the resident pump fires the
     /// matching `Event.GameStateChange` for each to advance the `MrxState` world-load chain).
+    pub fn take_part_switches(&mut self) -> Vec<(u32, u32, bool)> {
+        std::mem::take(&mut self.pending_part_switches)
+    }
     pub fn take_pending_game_states(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending_game_states)
     }
@@ -2602,6 +2611,16 @@ impl EngineHost for GameScriptHost {
     }
     fn vehicle_hijack_state(&self, veh: u64) -> String {
         self.hijacks.get(&veh).map(|f| f.state.name()).unwrap_or("idle").to_string()
+    }
+    fn vehicle_set_parts(&mut self, veh: u64, part: &str, on: bool) {
+        match mercs2_formats::vehicle_part::lamp_part_id(part) {
+            Some(id) => self.pending_part_switches.push((veh as u32, id, on)),
+            None => {
+                if self.unported_parts.insert(part.to_string()) {
+                    eprintln!("[parts] Vehicle.SetParts({part:?}): not a lamp part (ids 1 to 3), whose switch `FUN_00513C00` the vehicle system owns; nothing switched");
+                }
+            }
+        }
     }
     fn vehicle_set_turret(&mut self, veh: u64, pitch: Option<f32>, yaw: Option<f32>, spin: Option<bool>) {
         let aim = self.turrets.entry(veh).or_insert_with(crate::vehicle::TurretAim::new);
