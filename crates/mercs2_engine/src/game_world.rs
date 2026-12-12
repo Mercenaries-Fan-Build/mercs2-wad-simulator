@@ -1636,11 +1636,12 @@ pub fn load_streaming_world_data(
     templates: TemplateRecords,
     progress: &LoadProgress,
 ) -> Result<StreamingWorldData, String> {
-    let mut w = wad::open(wadpath)?;
+    let mut w = crate::asset::open_level_stack(wadpath)?;
     let (low, ls) = find_terrain_blocks(&mut w)?;
     progress.step("blocks");
 
-    // Base terrain (the bottom LOD rung — one merged mesh, always present).
+    // Low-res terrain (the bottom LOD rung, one merged mesh). It is the world's only once a layer of the
+    // `layers_static` block loads ([`StreamingWorld::static_block_loaded`]).
     let tm = mercs2_formats::terrain::load_terrain(&low, &ls)?;
     let textured = tm.texture.is_some();
     let verts = terrain_to_vertices(&tm, textured);
@@ -2602,13 +2603,14 @@ struct AssetThread {
 }
 
 impl AssetThread {
-    fn start(path: String) -> AssetThread {
+    /// `paths` is the archive stack to read ([`wad::open_stack`]).
+    fn start(paths: Vec<String>) -> AssetThread {
         let (jobs, inbox) = std::sync::mpsc::channel();
         let (outbox, ready) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("streaming assets".into())
             .spawn(move || {
-                let mut w = match wad::open(&path) {
+                let mut w = match wad::open_stack(&paths) {
                     Ok(w) => w,
                     Err(e) => {
                         let _ = outbox.send(Err(format!("the asset thread: {e}")));
@@ -2770,6 +2772,10 @@ pub struct StreamingWorld {
     /// Render-node spheres, by source.
     node_spheres: NodeSpheres,
     lowres_draw_by_cell: std::collections::HashMap<usize, usize>,
+    /// The `layers_static` block is instantiated ([`static_block_loaded`](Self::static_block_loaded)).
+    static_block_loaded: bool,
+    /// The `static_block_loaded` the scene's low-res tiles were last set for; `None` before the first.
+    low_res_presented: Option<bool>,
     terrain_hash: u32,
     prop_ents: std::collections::HashMap<u32, mercs2_core::Entity>,
     /// Entities whose ground cover the scene has placed.
@@ -3077,6 +3083,8 @@ impl StreamingWorld {
             epoch: std::time::Instant::now(),
             node_spheres: NodeSpheres::default(),
             lowres_draw_by_cell,
+            static_block_loaded: false,
+            low_res_presented: None,
             terrain_hash,
             prop_ents: std::collections::HashMap::new(),
             scrub_placed: std::collections::HashSet::new(),
@@ -3761,6 +3769,7 @@ impl StreamingWorld {
         if !self.static_block_layers.contains(&layer) {
             return Ok(());
         }
+        self.static_block_loaded = true;
         for sibling in self.static_block_layers.clone() {
             if self.guids.borrow().layer(sibling).is_none_or(|r| r.status == 0) {
                 self.load_layer(sibling)?;
@@ -3769,9 +3778,37 @@ impl StreamingWorld {
         Ok(())
     }
 
-    /// The scene side of the layer requests: despawn destroyed entities' visuals, and set the scene's
-    /// lights to the loaded layers' when they changed.
+    /// Whether a layer of the `layers_static` block has been requested, which instantiates all of them, the
+    /// low-res terrain's among them (`vz_LowResTerrain`). Retail makes a low-res tile where its entity's
+    /// `LowResTerrainObject` record is added (the listener registered at `0x670C09`: `0x66D370` builds the node
+    /// `0x4A8A00` over the tile resource the record names), so a level whose script asks for none of these layers has
+    /// none of that ground, its ambient spawners or its atmosphere regions.
+    pub fn static_block_loaded(&self) -> bool {
+        self.static_block_loaded
+    }
+
+    /// Set which low-res tiles draw, when the block carrying their entities has loaded since the last call:
+    /// every tile no awake hi-res tile covers, and none before that.
+    fn present_low_res_terrain(&mut self, scene: &mut crate::scene::Scene) {
+        let loaded = self.static_block_loaded;
+        if self.low_res_presented == Some(loaded) {
+            return;
+        }
+        self.low_res_presented = Some(loaded);
+        let covered: std::collections::HashSet<usize> = self
+            .prop_ents
+            .keys()
+            .filter_map(|&k| self.catalog.get(k).filter(|o| o.terrain_mesh.is_some()).and_then(|o| pos_to_cell(o.pos)))
+            .collect();
+        for (cell, &di) in &self.lowres_draw_by_cell {
+            scene.set_draw_hidden(self.scope, self.terrain_hash, di, !loaded || covered.contains(cell));
+        }
+    }
+
+    /// The scene side of the layer requests: show the low-res terrain its block brought, despawn destroyed
+    /// entities' visuals, and set the scene's lights to the loaded layers' when they changed.
     fn sync_layer_scene(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) {
+        self.present_low_res_terrain(scene);
         for k in std::mem::take(&mut self.destroyed_visuals) {
             self.despawn_visual(k, scene, world);
             // A layer loaded after the destroy may have placed the key again.
@@ -6541,7 +6578,7 @@ impl StreamingWorld {
         }
         let ty = mercs2_formats::types::type_id_for_type_hash(mercs2_formats::types::TYPE_HASH_LINEREGION)
             .ok_or("the lineregion type has no ASET type id")?;
-        if !wad::archive_and_file(&mut self.wad).0.aset.iter().any(|e| e.asset_hash == hash && e.type_id == ty) {
+        if !wad::has_asset(&self.wad, hash, ty) {
             return Ok(false);
         }
         let c = wad::extract_container_typed(&mut self.wad, hash, mercs2_formats::types::TYPE_HASH_LINEREGION)
@@ -6621,8 +6658,8 @@ impl StreamingWorld {
         let hash = match job {
             AssetJob::Terrain { hash, .. } | AssetJob::Model { hash, .. } | AssetJob::Scrub { hash } => hash,
         };
-        let path = wad::path(&self.wad).to_string();
-        self.assets.get_or_insert_with(|| AssetThread::start(path)).request(hash, job)?;
+        let paths = wad::stack_paths(&self.wad);
+        self.assets.get_or_insert_with(|| AssetThread::start(paths)).request(hash, job)?;
         Ok(false)
     }
 
@@ -6762,6 +6799,13 @@ impl StreamingWorld {
         let rest = scene.model_rest_palette(self.scope, model);
         let mut t = Transform::from_translation(p);
         t.rotation = q;
+        // A weapon somebody carries has its PhysicsActor out of the world (the new-game capture's Carbine,
+        // [`Self::physics_actor_given`]), whichever path made the carry edge: `SetAllWeapons`, or a human's
+        // template, whose weapons are carried from the spawn and never pass a give.
+        let carried = self.guids.borrow().entity_of(key).is_some_and(|e| world.get::<&crate::combat::components::CarriedBy>(e).is_ok());
+        if carried {
+            self.actors_out.insert(key);
+        }
         // An entity of a vehicle template, placed or spawned, and a runtime spawn of a character
         // template are gameplay entities. A placed entity of a character template draws as a prop.
         match (o.archetype, o.runtime) {
@@ -7121,10 +7165,12 @@ impl StreamingWorld {
 
     /// Whether [`Self::spawn_visual`] gives the placed entity `o` its model's static collision
     /// ([`Self::insert_collision`]): every entity with a model except a runtime spawn of a character or
-    /// a vehicle template. Ground cover has none, and a terrain tile's ground is the heightfield
+    /// a vehicle template, or of one with no physics component, which has no PhysicsActor
+    /// ([`Self::physics_on`]): a carried weapon's own link children are such. Ground cover has none, and a terrain tile's ground is the heightfield
     /// ([`Self::terrain_field`]).
     fn takes_static_collision(o: &crate::worldutil::PlacedObject) -> bool {
-        o.scrub.is_none() && o.terrain_mesh.is_none() && o.model.is_some() && (!o.runtime || o.archetype == crate::spawn::Archetype::Prop)
+        let has_actor = !o.runtime || (o.archetype == crate::spawn::Archetype::Prop && !o.physics.owner_classes().is_empty());
+        o.scrub.is_none() && o.terrain_mesh.is_none() && o.model.is_some() && has_actor
     }
 
     /// [`Self::insert_collision`] for the placed entity `key` at its catalogued transform, when
@@ -7309,7 +7355,7 @@ impl StreamingWorld {
                 // A terrain tile un-hides its low-res tile and drops its heightfield; it never entered
                 // the broadphase.
                 if let Some(di) = pos_to_cell(o.pos).and_then(|c| self.lowres_draw_by_cell.get(&c)) {
-                    scene.set_draw_hidden(self.scope, self.terrain_hash, *di, false);
+                    scene.set_draw_hidden(self.scope, self.terrain_hash, *di, !self.static_block_loaded);
                 }
                 self.terrain_field.remove(key);
                 self.havok_remove(prop_key(key));
@@ -9525,7 +9571,7 @@ mod terrain_texture_tests {
         #[test]
         fn the_asset_thread_loads_cells_in_order_and_shares_their_textures() {
             let w = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
-            let mut thread = AssetThread::start(wad::path(&w).to_string());
+            let mut thread = AssetThread::start(wad::stack_paths(&w));
             let cells = [(0x4514_DE1Fu32, [2200.0, 0.0, -1800.0]), (0x40C2_1352, [2200.0, 0.0, -1400.0])];
             for (hash, pos) in cells {
                 thread.request(hash, AssetJob::Terrain { hash, pos, fade: Default::default() }).unwrap();
@@ -9593,10 +9639,29 @@ mod terrain_texture_tests {
             let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
             sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
 
+            // The low-res terrain is placed by the block's own `vz_LowResTerrain`: a level that asks only for layers of
+            // other blocks has none of it.
+            let low_res = |sw: &StreamingWorld| sw.catalog.iter().filter(|o| o.low_res_mesh.is_some()).map(|o| o.key).collect::<std::collections::BTreeSet<u32>>();
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, pandemic_hash_m2("vz_base"), false);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(guids.borrow().layer(pandemic_hash_m2("vz_base")).map(|r| r.status), Some(2), "vz_base loaded");
+            assert!(!sw.static_block_loaded());
+            assert!(low_res(&sw).is_empty());
+
             let requested = pandemic_hash_m2("vz_amazon_base");
             assert_eq!(requested, 0x0D15_77C0);
             guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, requested, false);
             sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            assert!(sw.static_block_loaded());
+            let tiles = low_res(&sw);
+            assert_eq!(tiles.len(), 400);
+            let owners: Vec<(u32, usize)> = sw
+                .static_block_layers
+                .iter()
+                .map(|&l| (l, guids.borrow().layer(l).map_or(0, |r| r.keys.iter().filter(|k| tiles.contains(k)).count())))
+                .filter(|&(_, n)| n > 0)
+                .collect();
+            assert_eq!(owners, [(pandemic_hash_m2("vz_LowResTerrain"), 400)], "{owners:X?}");
 
             let unrequested = [("vz_angel_falls_scrub", 0x3125_88D0u32, 51usize), ("vz_chi_job005_b", 0x4B51_C150, 188), ("vz_angel_falls_base", 0xCCF5_DA2C, 2266), ("vz_gur_job012_e", 0xFEFB_C483, 0)];
             let gm = guids.borrow();
@@ -9720,7 +9785,7 @@ mod terrain_texture_tests {
             let packs: Vec<u32> =
                 archive.aset.iter().filter(|e| e.type_id == wad::SCRUB_ASET_TYPE_ID).map(|e| e.asset_hash).take(3).collect();
             assert_eq!(packs.len(), 3);
-            let mut thread = AssetThread::start(wad::path(&w).to_string());
+            let mut thread = AssetThread::start(wad::stack_paths(&w));
             for &hash in &packs {
                 thread.request(hash, AssetJob::Scrub { hash }).unwrap();
             }
