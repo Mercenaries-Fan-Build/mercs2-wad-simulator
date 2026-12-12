@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use mercs2_luac::rt::{Function, Lua, MultiValue, Result as LuaResult, Value};
 
-use crate::attribution::LuaFnExt;
+use crate::attribution::call_handler;
 use super::{Installed, NsBuilder, Required};
 use crate::{Guid, MusicStateArgs, SharedHost};
 
@@ -30,7 +30,7 @@ pub fn pump_bank_callbacks(lua: &Lua, host: &SharedHost) -> LuaResult<()> {
     for id in done {
         let entry = cbs.borrow_mut().1.remove(&id);
         if let Some((f, args)) = entry {
-            f.call_attr::<()>(MultiValue::from_vec(args), "Sound.BankCallback")?;
+            call_handler(&f, MultiValue::from_vec(args), "Sound.BankCallback");
         }
     }
     Ok(())
