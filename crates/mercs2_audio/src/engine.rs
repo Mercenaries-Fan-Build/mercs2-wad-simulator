@@ -1465,7 +1465,7 @@ impl AudioEngine {
         self.banks.is_loaded(name)
     }
 
-    /// Answer the bank requests from the host's mounted archives: `fetch(type hash, name)` returns the
+    /// Answer the bank requests from the host's mounted archives: `fetch(type hash, name hash)` returns the
     /// `data` body of that table, `None` when no archive holds it. A wavebank or ambience request reads
     /// the wavebank; a soundbank or temp request the soundbank and the sounddb of the same name, as
     /// `LoadSoundBank` asks for both (`0x00602768`–`0x006027A1`). A request whose tables are all held
@@ -1481,7 +1481,7 @@ impl AudioEngine {
         use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK};
         self.serve_music_tables(&mut fetch)?;
         for key in self.banks.pending_keys() {
-            let (hash, kind, _) = key;
+            let (hash, kind) = key;
             let name = self.banks.name_of(&key).unwrap_or_default().to_string();
             if self.bank_tables.contains_key(&(hash, kind)) {
                 // The tables of this bank are resident for another slot: this one completes without a read.
@@ -1530,7 +1530,7 @@ impl AudioEngine {
             self.banks.complete_load_key(&key);
         }
         for key in self.banks.unloading_keys() {
-            let (hash, kind, _) = key;
+            let (hash, kind) = key;
             let name = self.banks.name_of(&key).unwrap_or_default().to_string();
             self.banks.complete_unload_key(&key);
             // The tables go with the last slot of the bank: a script's and a weapon's slot share them.
