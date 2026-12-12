@@ -26,9 +26,25 @@ pub struct Wad {
     /// assembler re-reads the same c3 finer-LOD blocks for every texture of a model that shares a
     /// cell subtree; caching the (often multi-MB) decompressed blocks avoids re-inflating them.
     block_cache: Vec<(u16, std::sync::Arc<Vec<u8>>)>,
+    /// The archives mounted over this one, in mount order ([`open_stack`]). A lookup by asset hash asks
+    /// them first, the last mounted before the rest; everything keyed by a block index is this archive's.
+    over: Vec<Wad>,
+}
+
+/// The archive a hash lookup reads: the last mounted over `wad` that `holds` the asset, else `wad` itself.
+fn owner(wad: &mut Wad, holds: impl Fn(&Wad) -> bool) -> &mut Wad {
+    match wad.over.iter().rposition(holds) {
+        Some(i) => &mut wad.over[i],
+        None => wad,
+    }
 }
 
 impl Wad {
+    /// Whether this archive alone has an ASET row of `name_hash` as a `type_id` asset.
+    fn has_row(&self, name_hash: u32, type_id: u32) -> bool {
+        self.archive.aset.iter().any(|e| e.asset_hash == name_hash && e.type_id == type_id)
+    }
+
     /// How many blocks the archive holds.
     pub fn block_count(&self) -> u16 {
         self.archive.paths.len() as u16
@@ -116,7 +132,26 @@ pub fn open(path: &str) -> Result<Wad, String> {
     let size = file.metadata().map_err(|e| e.to_string())?.len();
     let archive =
         load_ffcs_archive(&mut file, size).map_err(|e| format!("parse FFCS archive: {e}"))?;
-    Ok(Wad { file, archive, path: path.to_string(), block_cache: Vec::new() })
+    Ok(Wad { file, archive, path: path.to_string(), block_cache: Vec::new(), over: Vec::new() })
+}
+
+/// Open `paths[0]` with the rest mounted over it, in mount order: a lookup by asset hash answers the last
+/// mounted archive's copy, as the mounted stack does (`FUN_00875E80` / `FUN_00876150`, a reverse search).
+pub fn open_stack(paths: &[String]) -> Result<Wad, String> {
+    let (first, over) = paths.split_first().ok_or("an archive stack of no archives")?;
+    let mut w = open(first)?;
+    w.over = over.iter().map(|p| open(p)).collect::<Result<_, _>>()?;
+    Ok(w)
+}
+
+/// The paths [`open_stack`] opens this archive and the ones over it from.
+pub fn stack_paths(wad: &Wad) -> Vec<String> {
+    std::iter::once(wad).chain(&wad.over).map(|w| w.path.clone()).collect()
+}
+
+/// Whether the archive, or one mounted over it, has an ASET row of `name_hash` as a `type_id` asset.
+pub fn has_asset(wad: &Wad, name_hash: u32, type_id: u32) -> bool {
+    std::iter::once(wad).chain(&wad.over).any(|w| w.has_row(name_hash, type_id))
 }
 
 /// The archive's identity (the path it was opened from) — the key for any per-archive cache.
@@ -157,8 +192,14 @@ pub fn aset_blocks_for_type_id(wad: &Wad, type_id: u32) -> Vec<u16> {
 }
 
 /// The chunk of a singleton class, found as [`aset_blocks_for_type_id`] says the engine finds one. `None`
-/// when no block of this archive carries the class, as a level with no trees has no `foliage`.
+/// when no block of this archive, nor of one mounted over it, carries the class, as a level with no trees
+/// has no `foliage`.
 pub fn singleton_chunk(wad: &mut Wad, type_hash: u32) -> Result<Option<Vec<u8>>, String> {
+    for over in wad.over.iter_mut().rev() {
+        if let Some(chunk) = singleton_chunk(over, type_hash)? {
+            return Ok(Some(chunk));
+        }
+    }
     let type_id = mercs2_formats::types::type_id_for_type_hash(type_hash)
         .ok_or_else(|| format!("0x{type_hash:08X} is not an asset class"))?;
     for block in aset_blocks_for_type_id(wad, type_id) {
@@ -332,6 +373,7 @@ pub fn extract_texture_hires(
     wad: &mut Wad,
     name_hash: u32,
 ) -> Result<mercs2_formats::texture::TextureData, String> {
+    let wad = owner(wad, |w| w.has_row(name_hash, mercs2_formats::types::TYPE_ID_TEXTURE));
     let resident = extract_texture(wad, name_hash)?;
     // Resident block (primary texture ASET row, else any) → its cell subtree prefix.
     let rblk = wad.archive.aset.iter()
@@ -378,6 +420,7 @@ pub fn extract_texture(
     wad: &mut Wad,
     name_hash: u32,
 ) -> Result<mercs2_formats::texture::TextureData, String> {
+    let wad = owner(wad, |w| w.has_row(name_hash, mercs2_formats::types::TYPE_ID_TEXTURE));
     mercs2_formats::texture::extract_texture(&mut wad.file, &wad.archive, name_hash)
 }
 
@@ -534,12 +577,12 @@ pub fn archive_and_file(wad: &mut Wad) -> (&FfcsArchive, &mut File) {
 
 /// Whether the archive carries a model of `name_hash` (any ASET row of the model type).
 pub fn has_model(wad: &Wad, name_hash: u32) -> bool {
-    wad.archive.aset.iter().any(|e| e.asset_hash == name_hash && e.type_id == MODEL_ASET_TYPE_ID)
+    has_asset(wad, name_hash, MODEL_ASET_TYPE_ID)
 }
 
 /// Whether the archive carries ground cover pack `name_hash`.
 pub fn has_scrub(wad: &Wad, name_hash: u32) -> bool {
-    wad.archive.aset.iter().any(|e| e.asset_hash == name_hash && e.type_id == SCRUB_ASET_TYPE_ID)
+    has_asset(wad, name_hash, SCRUB_ASET_TYPE_ID)
 }
 
 /// Extract the UCFX model container for `name_hash` via its ASET block. Prefers the PRIMARY model
@@ -547,6 +590,7 @@ pub fn has_scrub(wad: &Wad, name_hash: u32) -> bool {
 /// (trees/rocks/bushes/lamps like `jungle_env_plantlarge04`) is a shared model carried as a sub-entry
 /// in another block, not a primary asset; those were previously unresolvable.
 pub fn extract_container(wad: &mut Wad, name_hash: u32) -> Result<Vec<u8>, String> {
+    let wad = owner(wad, |w| w.has_row(name_hash, MODEL_ASET_TYPE_ID));
     let block = wad
         .archive
         .aset
@@ -582,6 +626,7 @@ pub struct ModelLod {
 /// no chain. Coarse rungs carry per-mesh LOD masks; the streamed rungs do not — their rung IS the
 /// block.
 pub fn extract_model_lods(wad: &mut Wad, name_hash: u32) -> Result<Vec<ModelLod>, String> {
+    let wad = owner(wad, |w| w.has_row(name_hash, MODEL_ASET_TYPE_ID));
     let resident = wad
         .archive
         .aset
@@ -655,6 +700,11 @@ pub fn extract_container_typed(
     name_hash: u32,
     chunk_type: u32,
 ) -> Result<Vec<u8>, String> {
+    if let Some(type_id) = mercs2_formats::types::type_id_for_type_hash(chunk_type) {
+        if let Some(over) = wad.over.iter_mut().rev().find(|w| w.has_row(name_hash, type_id)) {
+            return extract_container_typed(over, name_hash, chunk_type);
+        }
+    }
     let mut blocks: Vec<u16> = Vec::new();
     for primary in [true, false] {
         for e in wad.archive.aset.iter().filter(|e| e.asset_hash == name_hash && e.is_primary() == primary) {
@@ -721,11 +771,52 @@ pub fn extract_containers_typed(
             out.insert(name, c);
         }
     }
+    // Mount order: the last mounted archive's copy is the one that stays.
+    for over in &mut wad.over {
+        out.extend(extract_containers_typed(over, names, chunk_type)?);
+    }
     Ok(out)
 }
 
 #[cfg(all(test, feature = "retail"))]
 mod typed_retail_tests {
+    /// Archives mounted over another answer for the assets they carry, and the one beneath for the rest:
+    /// `vz.wad` mounted over `English.wad` gives the stack `vz.wad`'s layers and trees, and the stack's paths
+    /// open the same stack again.
+    #[test]
+    fn an_archive_mounted_over_another_answers_for_its_assets() {
+        use mercs2_formats::hash::pandemic_hash_m2;
+        use mercs2_formats::types::{TYPE_HASH_WAVEBANK, TYPE_ID_WAVEBANK};
+        let vz = mercs2_formats::game_paths::local_config_vz_wad(std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+            .unwrap_or_else(|e| panic!("{e}"));
+        let path = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        let (english, vz) = (path(vz.with_file_name("English.wad")), path(vz));
+        let mut alone = super::open(&vz).unwrap();
+        let mut under = super::open(&english).unwrap();
+        let mut stack = super::open_stack(&[english.clone(), vz.clone()]).unwrap();
+        assert_eq!(super::stack_paths(&stack), [english, vz]);
+
+        let (layer, ty) = (pandemic_hash_m2("vz_terrain"), crate::worldutil::LAYER_TYPE_HASH);
+        assert!(!super::has_asset(&under, layer, 9));
+        assert!(super::has_asset(&stack, layer, 9));
+        let held = super::extract_container_typed(&mut alone, layer, ty).unwrap();
+        assert_eq!(super::extract_container_typed(&mut stack, layer, ty).unwrap(), held);
+        assert_eq!(super::extract_containers_typed(&mut stack, &[layer].into(), ty).unwrap()[&layer], held);
+        let trees = super::singleton_chunk(&mut alone, mercs2_formats::foliage::TYPE_HASH).unwrap();
+        assert!(trees.is_some());
+        assert_eq!(super::singleton_chunk(&mut stack, mercs2_formats::foliage::TYPE_HASH).unwrap(), trees);
+
+        // A wave bank only the archive beneath carries.
+        let bank = super::aset_entries(&under)
+            .iter()
+            .find(|e| e.type_id == TYPE_ID_WAVEBANK && !super::has_asset(&alone, e.asset_hash, e.type_id))
+            .expect("English.wad carries a wave bank vz.wad does not")
+            .asset_hash;
+        let beneath = super::extract_container_typed(&mut under, bank, TYPE_HASH_WAVEBANK).unwrap();
+        assert!(super::extract_container_typed(&mut alone, bank, TYPE_HASH_WAVEBANK).is_err());
+        assert!(super::extract_container_typed(&mut stack, bank, TYPE_HASH_WAVEBANK).unwrap() == beneath);
+    }
+
     /// `italian` in the retail `Italian.wad` is a music state map and a script (block 24) and the
     /// string table (block 29): the typed read finds the string table, where taking the first
     /// primary row looked in block 24 and failed.
