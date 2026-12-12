@@ -84,13 +84,16 @@ impl Default for BloomState {
 #[derive(Clone, Debug)]
 pub struct GraphicsState {
     pub gamma: f32,
+    /// `Graphics.SetShadowBaseDistance`: the first shadow cascade's length in metres
+    /// (`[0xDFC2F8]+0x2BC0`). The renderer's constructor sets 10 (`0x85A61D`, from `[0xB9C174]`), so a
+    /// level whose scripts never set it still has shadows.
     pub shadow_base_distance: f32,
     pub screen_ratio: f32,
 }
 
 impl Default for GraphicsState {
     fn default() -> Self {
-        GraphicsState { gamma: 1.0, shadow_base_distance: 0.0, screen_ratio: 16.0 / 9.0 }
+        GraphicsState { gamma: 1.0, shadow_base_distance: 10.0, screen_ratio: 16.0 / 9.0 }
     }
 }
 
