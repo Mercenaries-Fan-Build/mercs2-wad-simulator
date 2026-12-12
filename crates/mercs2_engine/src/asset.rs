@@ -1107,6 +1107,49 @@ mod tests {
         }
 
         /// A patch archive that is present but does not open stops the mount, naming its path, in both
+        /// The shipped `decaltable` (`0x306169B7`) and the type-5 `materialparam` decal matrix against the mid-mission
+        /// capture (`20261021_chris-jacobs-mid-mission.dmp`): every effect key sits in the slot the exe's key array
+        /// `0x1FC5FF00` holds it in, and a bullet (`bullet` `0x74FD1BA9`) on each named surface reaches the decal row the
+        /// capture's table `0x1FAE5800` holds: `asphalt`, `concrete`, `wood`, `metal`, `dirt` and `grass` give 8 cm marks.
+        #[test]
+        fn the_shipped_decal_tables_answer_a_bullet_per_surface() {
+            use crate::decal::{effect_for, DecalMatrix, EffectTable};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut src = AssetSource::open(&path, &[]).expect("mount vz.wad");
+            let c = src.resolve(0x3B0A_ABF8, 0x3061_69B7).unwrap_or_else(|e| panic!("{e}")).expect("the resident decaltable");
+            let table = EffectTable::parse(&c).unwrap_or_else(|e| panic!("{e}"));
+            // (effect key, slot in the capture's key array)
+            let slots: [(u32, usize); 33] = [
+                (0xF598A3E7, 39), (0xF1E2E0F4, 52), (0x68D172C5, 5), (0x038DF5DE, 30), (0xAF0EAAC7, 7), (0x609D62D4, 20),
+                (0x40AB5308, 8), (0xE87627B5, 53), (0xE0AD3346, 6), (0xC4082637, 55), (0xC8E03C9B, 27), (0x187A9C88, 9),
+                (0x384244C0, 0), (0x8C435E19, 25), (0x86FC1EF6, 54), (0x4F2B90CD, 13), (0x1F9C0856, 22), (0x563367E5, 37),
+                (0xA1ED28FE, 62), (0x22F705F9, 57), (0x429E1B22, 34), (0x826FE664, 36), (0xA236EE4A, 10), (0x2B837CC4, 4),
+                (0x013C3541, 1), (0xE5318627, 40), (0x48D0CFF0, 48), (0x1903105E, 31), (0x049A18D6, 23), (0xD31EC7B7, 56),
+                (0x39F98882, 2), (0x94D07EEA, 42), (0x1E2610B6, 58),
+            ];
+            for (key, slot) in slots {
+                assert_eq!(table.slot(key), Some(slot), "effect key 0x{key:08X}");
+            }
+            let p = src.load_material_params().unwrap_or_else(|e| panic!("{e}"));
+            let t5 = p.unported().iter().find(|t| t.table_type == 5).expect("the type-5 table");
+            let matrix = DecalMatrix::parse(t5.n_rows, t5.n_cols, t5.body()).unwrap_or_else(|e| panic!("{e}"));
+            let bullet = 0x74FD_1BA9;
+            let named: [(&str, u32, u32); 6] = [
+                ("asphalt", 0xD7E1_859A, 0xAC8E_2265),
+                ("concrete", 0x3E5D_61FC, 0x5F2E_7103),
+                ("wood", 0x2ACB_32E6, 0xC66F_B541),
+                ("metal", 0xF375_6D42, 0xA58E_EC4D),
+                ("dirt", 0x4FFF_923E, 0xC66F_B541),
+                ("grass", 0x3CCC_4CF5, 0x8174_520E),
+            ];
+            for (name, surface, decal) in named {
+                let row = effect_for(&matrix, &table, surface, bullet).unwrap_or_else(|| panic!("{name}: no row"));
+                assert_eq!(row.decal, decal, "{name}");
+                assert_eq!((row.width, row.height), (0.08, 0.08), "{name}");
+            }
+            assert!(effect_for(&matrix, &table, 0xF375_6D42, 0xED05_7225).is_none(), "the `any` column marks nothing");
+        }
+
         /// The shipped `vz.wad` alone: its `materialparam` chunks load the 34 × 37 ModifierKey matrix
         /// and hold one sibling table of each type 2–6, none of whose loaders is ported.
         #[test]
