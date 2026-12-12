@@ -5,19 +5,28 @@
 //! `{order, object, category, SoundEffect word 0, action, third key}` (`FUN_00423AC0`), and the consumer looks the
 //! cue up in the `Sounds` tables ([`SoundTables::cue`]) and starts or stops it on the object (`FUN_005FD760`).
 //!
-//! Ported: the weapon event queue `0x01271990` (handler `FUN_005FEF40`) and the orders it posts, start and stop. The
+//! Ported: the weapon event queue `0x01271990` (handler `FUN_005FEF40`), the link-event queue `0x011CA560` (handler
+//! `FUN_005FE880`: a vehicle's engine starts and stops with its driver) and the orders they post, start and stop. The
 //! other queues and the orders 2 to 4 (toggle pause, stop all, stop the endless) are not.
+//!
+//! An engine runs between its start and its stop in the update's first pass (`FUN_005FA720`,
+//! [`SoundTranslator::update_engines`]), before the banks and the queues.
 //!
 //! Where the PC body is SecuROM VM code the Xbox 360 build's is the source, and its address is given as `X360`.
 
-use crate::audio::banks::{OWNER_WEAPON, TYPE_SOUNDBANK, TYPE_WAVEBANK};
+use std::collections::BTreeMap;
+
+use crate::audio::banks::{OWNER_VEHICLE, OWNER_WEAPON, TYPE_SOUNDBANK, TYPE_WAVEBANK};
+use crate::audio::vehicle_engine::{BoatEngine, EngineSound, Reading};
 use crate::audio::{AudioEngine, CueHandle};
 use crate::combat::firing::{EVENT_DRY_FIRE, EVENT_FIRED, EVENT_TRIGGER_PRESSED, EVENT_TRIGGER_RELEASED};
 use crate::combat::inventory::{EVENT_GIVEN, EVENT_READIED};
 use crate::combat::stats::SoundEffectRow;
 use mercs2_core::glam::Vec3;
+use crate::subscriber_queue::LinkEvent;
 use mercs2_core::random::Lcg;
 use mercs2_formats::sound_table::{SoundTables, SHOT_VARIANTS};
+use mercs2_formats::vehicle_engines::{EngineRecord, VehicleEngines};
 
 /// The third key of an action that takes none.
 const NO_PARAM: u32 = 0x27DE_7135;
@@ -42,6 +51,26 @@ const ACTION_OWN_HELD: u32 = 0xA670_3286;
 const ACTION_OWN_RELEASE_REGION: u32 = 0x0428_32FB;
 const ACTION_OWN_RELEASE_GROUND: u32 = 0x64F9_3D5F;
 
+/// An engine's loops for its driver, the local player, with the vehicle's bank in; and everybody else's.
+const ENGINE_OWN: [u32; 3] = [0x8257_7648, 0x514C_1ED1, 0x6477_FFE6];
+const ENGINE_ANY: [u32; 3] = [0xFBF9_A4B4, 0x8A55_F77D, 0xA1CE_D25E];
+const ENGINE_STARTUP: u32 = 0x72B6_619E;
+const ENGINE_SHUTDOWN: u32 = 0xC8F1_7F2A;
+/// Posted when somebody sits down in a vehicle whose engine runs.
+const ENGINE_SEATED: u32 = 0x8F66_6056;
+/// Stopped when the driver leaves: the player, anybody else.
+const ENGINE_LEFT_OWN: u32 = 0xFC70_3E23;
+const ENGINE_LEFT: u32 = 0x6C15_643B;
+
+/// A message's third word. The overlap table counts only weapons'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Category {
+    /// 6.
+    Weapon,
+    /// 7.
+    Engine,
+}
+
 /// What the translator reads from the game.
 pub trait SoundSource {
     /// The local player's character (`[[0x015386C0]]`, written by `FUN_00608AA0`); 0 for none.
@@ -54,6 +83,15 @@ pub trait SoundSource {
     fn sound_effect(&self, key: u32) -> Option<SoundEffectRow>;
     /// The object's position (`FUN_00665AF0`).
     fn position(&self, key: u32) -> Option<Vec3>;
+    /// The vehicle a seat is in (`0xDF81CC` by `FUN_00648D80`); 0 for none.
+    fn seat_vehicle(&self, seat: u32) -> u32;
+    /// `SeatParameters` (`0x017BD808`) bit 0 of a seat; `None` without a record.
+    fn seat_driver(&self, seat: u32) -> Option<bool>;
+    /// The vehicle the local player's character sits in and whether it drives it (`[0x015386C0]` `+0x4`, `+0x8`, written by
+    /// `FUN_00608AA0`).
+    fn character_vehicle(&self) -> Option<(u32, bool)>;
+    /// What a vehicle's engine model reads; `None` for one that is gone or whose class has no ported model.
+    fn engine_reading(&self, vehicle: u32) -> Option<Reading>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +107,7 @@ enum Order {
 struct Message {
     order: Order,
     object: u32,
+    category: Category,
     sound_set: u32,
     action: u32,
     param: u32,
@@ -170,8 +209,25 @@ impl Overlaps {
     }
 }
 
+/// A vehicle's engine (the object `RuntimeSoundEffect` `0x017BF068` `+0x0` points to; offsets are the PC's).
+#[derive(Debug)]
+struct VehicleEngine {
+    /// `+0x08`.
+    playing: bool,
+    /// `+0x09`: its driver has left; it stops once the model allows.
+    stop_pending: bool,
+    /// `+0x0A`: the local player's.
+    own: bool,
+    /// `+0x0B`: it is the player's and its bank was not in when it started.
+    bank_missing: bool,
+    /// `+0x0C`.
+    model: BoatEngine,
+    /// The record `FUN_024EA880` (VM) answers for its sound set.
+    record: EngineRecord,
+}
+
 /// The translator's and the consumer's state.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SoundTranslator {
     variants: ShotVariants,
     messages: Vec<Message>,
@@ -179,13 +235,213 @@ pub struct SoundTranslator {
     /// The cues started here that have not ended.
     playing: Vec<(u32, u32, CueHandle)>,
     own_layers_logged: bool,
+    /// The engines by vehicle. Departure: retail builds one when the vehicle activates (`0x0066DAF0`), the port at its
+    /// first seat event; until then it would only stand still.
+    engines: BTreeMap<u32, VehicleEngine>,
+    /// The vehicle the wanted vehicle bank is for (`[0x015386B4]` `+0x818`); 0 for none.
+    bank_vehicle: u32,
+    /// The random state `0x00DFCBB8` ([`mercs2_core::random`]): the gear changes' are its only ported draws.
+    gear_rng: Lcg,
+    /// Vehicles logged as having no engine the port can run, and whether the mounted guns have been.
+    silent_logged: std::collections::BTreeSet<u32>,
+    mounted_logged: bool,
+}
+
+impl Default for SoundTranslator {
+    fn default() -> Self {
+        SoundTranslator {
+            variants: ShotVariants::default(),
+            messages: Vec::new(),
+            overlaps: Overlaps::default(),
+            playing: Vec::new(),
+            own_layers_logged: false,
+            engines: BTreeMap::new(),
+            bank_vehicle: 0,
+            gear_rng: Lcg::game(),
+            silent_logged: Default::default(),
+            mounted_logged: false,
+        }
+    }
 }
 
 impl SoundTranslator {
-    /// `FUN_00423AC0`.
+    /// `FUN_00423AC0`, a weapon's.
     fn post(&mut self, order: Order, object: u32, sound_set: u32, action: u32, param: u32) {
+        self.post_as(Message { order, object, category: Category::Weapon, sound_set, action, param });
+    }
+
+    fn post_as(&mut self, message: Message) {
         if self.messages.len() < MESSAGES {
-            self.messages.push(Message { order, object, sound_set, action, param });
+            self.messages.push(message);
+        }
+    }
+
+    /// `FUN_00423AC0`, an engine's.
+    fn post_engine(&mut self, order: Order, vehicle: u32, sound_set: u32, actions: &[u32]) {
+        for &action in actions {
+            self.post_as(Message { order, object: vehicle, category: Category::Engine, sound_set, action, param: NO_PARAM });
+        }
+    }
+
+    /// `FUN_005FA720` over the engines (`FUN_006092E0` to `FUN_00604470`), then the bank pass' late start
+    /// (`0x00602A78`): the player's vehicle bank has come in. It runs before the frame's events.
+    pub fn update_engines(&mut self, dt: f32, source: &dyn SoundSource, audio: &AudioEngine) {
+        let driven = source.character_vehicle().filter(|&(_, driver)| driver).map(|(vehicle, _)| vehicle);
+        for vehicle in self.engines.keys().copied().collect::<Vec<_>>() {
+            let Some(reading) = source.engine_reading(vehicle) else {
+                // Its row goes with it; its endless cues stop in `update_object_emitters`.
+                self.engines.remove(&vehicle);
+                continue;
+            };
+            if self.engines.get(&vehicle).is_some_and(|e| e.stop_pending && e.model.may_stop()) {
+                self.stop_engine(vehicle);
+            }
+            let Some(e) = self.engines.get_mut(&vehicle) else { continue };
+            let mut sounds = Vec::new();
+            let reading = Reading { occupied: driven == Some(vehicle), ..reading };
+            e.model.update(&e.record, dt, reading, &mut self.gear_rng, &mut sounds);
+            let set = e.record.sound_set;
+            for sound in sounds {
+                match sound {
+                    EngineSound::Start(action) => self.post_engine(Order::Start, vehicle, set, &[action]),
+                    EngineSound::Stop(action) => self.post_engine(Order::Stop, vehicle, set, &[action]),
+                }
+            }
+        }
+        let late = self.bank_vehicle;
+        if self.engines.get(&late).is_some_and(|e| e.bank_missing) && bank_in(late, source, audio) {
+            self.start_engine(late, true, false, true);
+        }
+    }
+
+    /// The parameters each engine's cues read (`FUN_00607760` to the model's slot `+0x14`), after the frame's cues have
+    /// started and before their emitters move.
+    pub fn engine_params(&self, audio: &mut AudioEngine) {
+        for (&vehicle, e) in &self.engines {
+            audio.set_object_params(u64::from(vehicle), &e.model.params());        }
+    }
+
+    /// `FUN_005FE880`: one event of the link-event queue.
+    pub fn seat_event(&mut self, e: &LinkEvent, source: &dyn SoundSource, engines: Option<&VehicleEngines>, audio: &mut AudioEngine) {
+        let (rider, seat, vehicle) = (e.object, e.seat, source.seat_vehicle(e.seat));
+        let is_player = rider != 0 && rider == source.character();
+        let player_drives = source.character_vehicle() == Some((vehicle, true));
+        let row = source.sound_effect(vehicle);
+        match e.kind {
+            // Getting in: the vehicle's bank is wanted before the player sits down.
+            2 => {
+                if let Some(bank) = row.map(|r| r.bank).filter(|&b| b != 0 && is_player) {
+                    audio.wanted_banks_clear_owner(OWNER_VEHICLE);
+                    audio.wanted_bank_add(bank, TYPE_SOUNDBANK, OWNER_VEHICLE);
+                    audio.wanted_bank_add(bank, TYPE_WAVEBANK, OWNER_VEHICLE);
+                    self.bank_vehicle = vehicle;
+                }
+                self.mounted_guns(rider, source, audio);
+            }
+            3 => {
+                let Some(driver) = source.seat_driver(seat) else { return };
+                if row.is_none() || !self.engine(vehicle, source, engines) {
+                    return;
+                }
+                let loaded = bank_in(vehicle, source, audio);
+                if driver {
+                    let own = is_player || source.character_vehicle().is_some_and(|(v, _)| v == vehicle);
+                    self.start_engine(vehicle, own, own, loaded);
+                } else if player_drives {
+                    self.start_engine(vehicle, true, false, loaded);
+                }
+            }
+            // Left.
+            6 => {
+                if let (Some(row), Some(driver)) = (row, source.seat_driver(seat)) {
+                    if driver {
+                        if let Some(engine) = self.engines.get_mut(&vehicle) {
+                            engine.stop_pending = true;
+                        }
+                        self.post_engine(Order::Stop, vehicle, row.sound_set, &[if is_player { ENGINE_LEFT_OWN } else { ENGINE_LEFT }]);
+                    } else if player_drives {
+                        self.start_engine(vehicle, false, false, false);
+                    }
+                }
+                readied(rider, source, audio);
+            }
+            7 if is_player => audio.music.hijack_vehicle_left(),
+            // Another seat of the vehicle: `+0x18` the new one, `+0x1C` the old.
+            0xB => {
+                self.mounted_guns(rider, source, audio);
+                if source.seat_driver(seat) == Some(true) && self.engine(vehicle, source, engines) {
+                    self.start_engine(vehicle, is_player, true, is_player && bank_in(vehicle, source, audio));
+                }
+                if source.seat_driver(e.word_1c) == Some(true) {
+                    if let Some(engine) = self.engines.get_mut(&source.seat_vehicle(e.word_1c)) {
+                        engine.stop_pending = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `FUN_005FF230`: the banks of the guns mounted at the seat, or with none of the weapons the player carries. Only the
+    /// second half is ported.
+    fn mounted_guns(&mut self, rider: u32, source: &dyn SoundSource, audio: &mut AudioEngine) {
+        if !self.mounted_logged {
+            self.mounted_logged = true;
+            println!("[unported] FUN_005FF230: the guns mounted at a seat are not walked (stream audio, mounted guns); their banks are not asked for");
+        }
+        readied(rider, source, audio);
+    }
+
+    /// Whether `vehicle` has an engine, made now if its row asks for one (`0x0066DAF0`).
+    fn engine(&mut self, vehicle: u32, source: &dyn SoundSource, engines: Option<&VehicleEngines>) -> bool {
+        if self.engines.contains_key(&vehicle) {
+            return true;
+        }
+        let Some(set) = source.sound_effect(vehicle).filter(|r| r.engine as i32 >= 1).map(|r| r.sound_set) else { return false };
+        let record = engines.and_then(|t| t.record(set)).filter(|_| source.engine_reading(vehicle).is_some());
+        let Some(record) = record else {
+            if self.silent_logged.insert(set) {
+                println!("[unported] FUN_006044F0: no engine for 0x{vehicle:08X} (sound set 0x{set:08X}): only a boat's model is ported, over a loaded VehicleEngines row (stream audio, cars, tanks and helicopters); it stays silent");
+            }
+            return false;
+        };
+        let engine = VehicleEngine { playing: false, stop_pending: false, own: false, bank_missing: false, model: BoatEngine::default(), record };
+        self.engines.insert(vehicle, engine);
+        true
+    }
+
+    /// `FUN_00604720`: `own` the local player's, `startup` with the starter's sound, `loaded` its bank is in.
+    fn start_engine(&mut self, vehicle: u32, own: bool, startup: bool, loaded: bool) {
+        let Some(e) = self.engines.get_mut(&vehicle) else { return };
+        let (was_playing, was_own, set) = (e.playing, e.own, e.record.sound_set);
+        (e.playing, e.stop_pending, e.own, e.bank_missing) = (true, false, own, own && !loaded);
+        if !was_playing {
+            self.post_engine(Order::Start, vehicle, set, if own && loaded { &ENGINE_OWN } else { &ENGINE_ANY });
+            if startup {
+                self.post_engine(Order::Start, vehicle, set, &[ENGINE_STARTUP]);
+            }
+            return;
+        }
+        if !own && was_own {
+            self.post_engine(Order::Stop, vehicle, set, &ENGINE_OWN);
+            self.post_engine(Order::Start, vehicle, set, &ENGINE_ANY);
+        } else if own && loaded {
+            self.post_engine(Order::Stop, vehicle, set, &ENGINE_OWN);
+            self.post_engine(Order::Stop, vehicle, set, &ENGINE_ANY);
+            self.post_engine(Order::Start, vehicle, set, &ENGINE_OWN);
+        }
+        self.post_engine(Order::Start, vehicle, set, &[ENGINE_SEATED]);
+    }
+
+    /// `FUN_00604D30(0)`.
+    fn stop_engine(&mut self, vehicle: u32) {
+        let Some(e) = self.engines.get_mut(&vehicle) else { return };
+        let (playing, own, set) = (e.playing, e.own && !e.bank_missing, e.record.sound_set);
+        e.stop_pending = false;
+        if playing {
+            (e.playing, e.own, e.bank_missing) = (false, false, false);
+            self.post_engine(Order::Stop, vehicle, set, if own { &ENGINE_OWN } else { &ENGINE_ANY });
+            self.post_engine(Order::Start, vehicle, set, &[ENGINE_SHUTDOWN]);
         }
     }
 
@@ -249,6 +505,8 @@ impl SoundTranslator {
             match m.order {
                 Order::Stop => audio.stop_object_cue(u64::from(m.object), cue),
                 Order::Start if cue == 0 || cue == NO_SOUND => {}
+                // A refused start is in the not-played log.
+                Order::Start if m.category == Category::Engine => drop(audio.cue_sound_on_object(u64::from(m.object), source.position(m.object), cue)),
                 Order::Start => {
                     if self.overlaps.start(m.object, cue) {
                         over.push((m.object, cue));
@@ -273,6 +531,11 @@ impl SoundTranslator {
             live
         });
     }
+}
+
+/// Whether the bank of `vehicle`'s row is in (`FUN_006022F0`).
+fn bank_in(vehicle: u32, source: &dyn SoundSource, audio: &AudioEngine) -> bool {
+    source.sound_effect(vehicle).is_some_and(|r| r.bank != 0 && audio.bank_loaded_by_hash(r.bank))
 }
 
 /// `FUN_005FF140(owner, 1)` (X360 `0x82361398`): the banks of the primary weapons the player's character carries become
