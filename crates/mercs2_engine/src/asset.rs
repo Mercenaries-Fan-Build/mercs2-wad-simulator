@@ -1186,6 +1186,7 @@ mod tests {
                 fakes: &mut fakes,
                 weapons: &weapons,
                 listener: None,
+                kill: None,
             };
             let p = resolve(&host, 0x4000_0001, |g| host.projectile_physics_row(g)).unwrap().expect("the bullet's ProjectilePhysics");
             let f = |v: f32| v.to_bits();
@@ -1209,13 +1210,31 @@ mod tests {
         /// Gate for a car body hit's surface through the engine's host (`resolve` on `modifier_key_row`, own row
         /// else the SceneObject template's) and its verdict against the shipped ModifierKey matrix (`MaterialParams`,
         /// type 1). A runtime key whose SceneObject names the Offroad Motorcycle (`0x80006385`, a car: record 0
-        /// `Car`) has the surface `Car`, so [`car_body_verdict`] decides it by the matrix's Car-row cell for the
-        /// Carbine bullet's DamageKey (`0x74FD1BA9`, the test above); a runtime key naming the Allied Soldier
-        /// (`0x80006E3C`, `Human`) is not a car and keeps the stand-in; a key naming no template has no surface.
+        /// `Car`) has the surface `Car`, a runtime key naming the Allied Soldier (`0x80006E3C`) `Human`, and a key naming no
+        /// template none; [`met_hit`] decides each by the matrix's cells for the Carbine bullet's DamageKey (`0x74FD1BA9`,
+        /// the test above) and its amount by the bullet's ProjectilePhysics.
         #[test]
         fn a_car_body_hit_resolves_its_surface_and_stops_or_passes_by_the_matrix() {
-            use crate::combat::projectile::{car_body_verdict, HitOutcome, SURFACE_KEY_CAR};
+            use crate::combat::components::{RuntimeProjectile, WeaponFrame};
+            use crate::combat::projectile::{met_hit, HitOutcome, Met, RayRequest, SURFACE_KEY_CAR};
             use crate::combat::round_spawn::{resolve, RoundHost};
+            use crate::combat::DamageKeyComponent;
+            let round = |flags| RuntimeProjectile {
+                pose: WeaponFrame { pos: [1.0, 2.0, 0.0], stamp: 1, quat: [0.0, 0.0, 0.0, 1.0] },
+                ray: 0,
+                travelled: 6.0,
+                dt_acc: 0.0,
+                pull_back: 0.0,
+                penetrated: 0,
+                weapon: 0,
+                ignore: 0,
+                association: 0,
+                gravity_scale: 0.0,
+                speed: 300.0,
+                hibernation: 0.0,
+                linked: [0; 4],
+                flags,
+            };
             let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
             let mut src = AssetSource::open(&path, &[]).expect("mount vz.wad");
             let t = src.load_weapon_templates().unwrap_or_else(|e| panic!("{e}"));
@@ -1242,6 +1261,7 @@ mod tests {
                 fakes: &mut fakes,
                 weapons: &weapons,
                 listener: None,
+                kill: None,
             };
             let damage = resolve(&host, 0x4000_0001, |g| host.damage_key_row(g)).unwrap().expect("the Carbine bullet's DamageKey");
             assert_eq!(damage, 0x74FD_1BA9, "the captured DamageKey 0x21582D5C");
@@ -1263,16 +1283,20 @@ mod tests {
                 surface_flag: 0,
                 shape_keys: [0; 8],
             };
-            let verdict = car_body_verdict(m, damage, &hit);
-            let cell = m.cell(SURFACE_KEY_CAR, damage).expect("the matrix has the Car row");
-            match verdict {
-                HitOutcome::Stop => assert!(cell > 0.0, "Stop only where the Car row's Bullet cell ({cell}) is above 0"),
-                HitOutcome::PassThrough { guid, pos } => {
-                    assert!(cell <= 0.0, "a pass-through only where the Car row's Bullet cell ({cell}) is not above 0");
-                    assert_eq!((guid, pos), (0x4000_0003, [1.0, 2.0, 3.0]));
-                }
-                HitOutcome::Miss => panic!("a body hit is never a miss"),
-            }
+            let physics = resolve(&host, 0x4000_0001, |g| host.projectile_physics_row(g)).unwrap().expect("the Carbine bullet's ProjectilePhysics");
+            let request = RayRequest { from: [1.0, 2.0, 0.0], to: [1.0, 2.0, 6.0], mask: 0, ignore: 0, ignore_flag: 0, tag: 0 };
+            let met = |surface, flags| {
+                let mut rec = round(flags);
+                let mut hits = Vec::new();
+                let got = met_hit(&mut rec, 0x4000_0001, &Met::body(&hit, &request, surface), Some(DamageKeyComponent(damage)), Some(&physics), m, &mut hits);
+                (got, hits[0].amount, m.cell(surface, damage).unwrap())
+            };
+            // The carbine's 6, × 3 from the hero; the matrix's share (a car 0.025, a man 1) is the consumer's.
+            assert_eq!(met(car, 0), (HitOutcome::Stop, 6.0, 0.025));
+            assert_eq!(met(human, 0), (HitOutcome::Stop, 6.0, 1.0));
+            assert_eq!(met(human, crate::combat::components::PF_HERO), (HitOutcome::Stop, 18.0, 1.0));
+            // The ground has no ModifierKey: the matrix's first key, which a bullet does not hurt but which stops it.
+            assert_eq!(met(0, 0), (HitOutcome::Stop, 100.0, 0.0));
         }
 
         /// `discover` (the sibling `<level>-patch.wad`) and `open` (a named overlay). The level is a
