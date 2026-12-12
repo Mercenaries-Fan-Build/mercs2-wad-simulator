@@ -40,7 +40,8 @@
 //!   moves it with its object (`FUN_006036C0`): a jitter drawn from the game's global random state
 //!   and the finite-difference velocity the Doppler factor reads.
 //! * [`categories`] — per-category volume/pitch fades + ref-counted master duck.
-//! * [`music`] — the dual-deck crossfading music state machine (`FUN_0082d7a0`).
+//! * [`music`] — which music should play: region states, their per-frame update, the manager.
+//! * [`decks`] — the decks that play and crossfade it (`FUN_0082d7a0`).
 //! * [`banks`] — the 65-slot sound/wave bank load state machine.
 //! * [`vo`] — priority-arbitrated voice-over.
 //! * [`backend`] — device sinks: headless [`backend::NullSink`], device [`backend::CpalSink`].
@@ -86,6 +87,7 @@ pub mod banks;
 pub mod categories;
 pub mod filter;
 pub mod components;
+pub mod decks;
 pub mod duration;
 pub mod emitter;
 pub mod encode;
@@ -112,7 +114,8 @@ pub use encode::{encode_bank, BankSpec, CueSpec, EncodedBank, EncodeError, Pcm16
 pub use emitter::Holder;
 pub use engine::{AudioEngine, CueError, CueHandle, EmitterId, ResolveError, ResolvedCue, SOUND_LIB_VERSION};
 pub use mixer::{Mixer, MixerConfig, PcmSource, SampleSource, ToneSource};
-pub use music::{DeckState, MusicStateMachine};
+pub use decks::{DeckState, MusicMarkers};
+pub use music::MusicStateMachine;
 pub use soundbank::{Soundbank, SoundbankError};
 pub use sounddb::{CategoryEntry, CueEntry, SoundDb, SoundDbError, SOUNDDB_TAG};
 pub use spatial::{Listener, ListenerSet, MAX_LISTENERS};
@@ -227,46 +230,6 @@ mod tests {
         // An equal-or-lower request cannot steal (every remaining voice outranks it) → denied.
         let denied = pool.acquire(&VoiceRequest { priority: 10, ..Default::default() });
         assert!(denied.is_none(), "cannot outrank the field — cue dropped");
-    }
-
-    // ---- 3. music FSM crossfades on a state change ----------------------------------------------
-
-    #[test]
-    fn music_fsm_crossfades_on_transition() {
-        let mut m = MusicStateMachine::new();
-        // The deck crossfade is 0.5 s whatever the state's parameters are (`FUN_0082DD7C`).
-        let params = |p1: f32, p2: i32| music::MusicStateParams { p1, p2, ..Default::default() };
-        m.add_music_state("explore", params(30.0, 0)).unwrap();
-        m.add_music_state("action", params(0.0, 3)).unwrap();
-        m.add_music_transition("explore", "action", 1.0, 0, 0).unwrap();
-        m.bind_music_cue("mu_explore", "explore").unwrap();
-        m.bind_music_cue("mu_action", "action").unwrap();
-        let (explore_cue, action_cue) = (m2("mu_explore"), m2("mu_action"));
-
-        // Establish "explore" as the live deck (instant, no prior deck).
-        assert!(m.transition("explore"));
-        for _ in 0..4 {
-            m.tick(1.0);
-        }
-        assert_eq!(m.active_deck().state, DeckState::Playing);
-        assert_eq!(m.active_deck().cue, explore_cue);
-
-        // Transition to "action": both decks must be crossfading, old down / new up.
-        assert!(m.transition("action"));
-        m.tick(0.25); // half of the 0.5s fade
-        assert!(m.is_crossfading(), "mid-transition both decks are live");
-        let old = m.active_deck().gain;
-        let new = m.inactive_deck().gain;
-        assert!(old > 0.0 && old < 1.0, "old deck fading out ({old})");
-        assert!(new > 0.0 && new < 1.0, "new deck fading in ({new})");
-        assert!((old + new - 1.0).abs() < 1e-3, "constant-sum crossfade");
-
-        // Finish the fade: new cue becomes the sole active deck.
-        m.tick(0.25);
-        assert!(!m.is_crossfading());
-        assert_eq!(m.active_deck().cue, action_cue);
-        assert_eq!(m.active_deck().gain, 1.0);
-        assert_eq!(m.inactive_deck().gain, 0.0);
     }
 
     // ---- 4. a positional source takes its emitter's speaker gains ---------------------------------
