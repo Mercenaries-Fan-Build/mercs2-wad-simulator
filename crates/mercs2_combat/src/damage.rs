@@ -33,7 +33,10 @@ use mercs2_core::event::{Event, EventArg, EventBus};
 use mercs2_core::PhysicsQuery;
 use mercs2_core::Transform;
 
+use crate::components::{RuntimeProjectile, PF_DYING};
 use crate::events::{DAMAGE_MSG, DESTROY_MSG};
+use crate::projectile::ProjectileTable;
+use crate::round_spawn::{KillRecord, KILL_HEALTH};
 use mercs2_core::Health;
 
 /// The recovered damage taxonomy (`DamageKeyEnum`, code map §5.1 — the enum members are exact; the
@@ -720,9 +723,370 @@ impl ModifierMatrix {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The damage message and its applier — FUN_005228A0 / FUN_00522060
+// ---------------------------------------------------------------------------
+
+/// The 0x40-byte damage message `FUN_00407B20` builds (`ret 0x24`: nine stack words, `xmm0` the amount, `edi` the impulse,
+/// `cl` the node-only bit) and `0x406170` posts into the damage queue `0x1194470`, as far as the queue's copy `0x4070C0`
+/// carries it: every word but `+0x16`/`+0x17` and the bits 6..31 of `+0x3C`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DamageMessage {
+    /// `+0x00`: the struck object's guid.
+    pub guid: u32,
+    /// `+0x04`: 0 (`0x407B5E`).
+    pub word_04: u32,
+    /// `+0x08`: the amount (`xmm0`, `0x407B59`).
+    pub amount: f32,
+    /// `+0x0C`: the struck link's index in its owner's list (`link + 0x54`); below 0 the whole object.
+    pub link_index: u32,
+    /// `+0x10`: the cast record's `+0x24`, the hit's shape key.
+    pub record_24: u32,
+    /// `+0x14`: the cast record's `+0x28` word. A crash message's high byte is an uninitialised stack byte of `0x414610`
+    /// (`mov cx, [esp+0x14]` after writing only `[esp+0x14]`, `0x41464B`; retail-defect catalog #89), 0 here.
+    pub record_28: u16,
+    /// `+0x18` the instigator, `+0x1C` the instigator's `FUN_006654B0` (its SceneObject's template), `+0x20` 0.
+    pub words_18: [u32; 3],
+    /// `+0x24`..`+0x2C`: the impulse direction (`edi`).
+    pub vector_24: [f32; 3],
+    /// `+0x30`..`+0x38`: the hit position (the last stack word).
+    pub vector_30: [f32; 3],
+    /// `+0x3C` bits 0..5: bit 0 the pushed flag, bit 1 other builders', bit 2 `cl` (the node only), bits 3..5 the damage
+    /// class (`0x407B7C`–`0x407BB0`).
+    pub bits: u8,
+}
+
+impl DamageMessage {
+    /// The message's 64 bytes as `0x407B20` leaves them for the post; `+0x16`, `+0x17` and bits 6..31 of `+0x3C` are 0
+    /// here, which the queue's copy `0x4070C0` does not carry.
+    pub fn to_slot(&self) -> [u8; 64] {
+        let mut s = [0u8; 64];
+        let mut put = |o: usize, w: u32| s[o..o + 4].copy_from_slice(&w.to_le_bytes());
+        put(0x00, self.guid);
+        put(0x04, self.word_04);
+        put(0x08, self.amount.to_bits());
+        put(0x0C, self.link_index);
+        put(0x10, self.record_24);
+        put(0x14, u32::from(self.record_28));
+        for (k, w) in self.words_18.iter().enumerate() {
+            put(0x18 + 4 * k, *w);
+        }
+        for (k, v) in self.vector_24.iter().chain(&self.vector_30).enumerate() {
+            put(0x24 + 4 * k, v.to_bits());
+        }
+        put(0x3C, u32::from(self.bits));
+        s
+    }
+
+    /// A queue slot read back as the message's fields.
+    pub fn from_slot(s: &[u8; 64]) -> DamageMessage {
+        let w = |o: usize| u32::from_le_bytes([s[o], s[o + 1], s[o + 2], s[o + 3]]);
+        DamageMessage {
+            guid: w(0x00),
+            word_04: w(0x04),
+            amount: f32::from_bits(w(0x08)),
+            link_index: w(0x0C),
+            record_24: w(0x10),
+            record_28: u16::from_le_bytes([s[0x14], s[0x15]]),
+            words_18: [w(0x18), w(0x1C), w(0x20)],
+            vector_24: [w(0x24), w(0x28), w(0x2C)].map(f32::from_bits),
+            vector_30: [w(0x30), w(0x34), w(0x38)].map(f32::from_bits),
+            bits: s[0x3C] & 0x3F,
+        }
+    }
+
+    /// `+0x3C` bits 3..5: 0 a bullet or no class, 1 an area explosion, 2 fire, 3 melee.
+    pub fn class(&self) -> u8 {
+        self.bits >> 3 & 7
+    }
+}
+
+/// `RtDamageFlags` (`0x017C0238`) `+0x00`: the object's health does not fall below 1 (`Object.SetUnkillable`); its
+/// `+0x02`, no damage at all, is [`Invulnerable`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unkillable;
+
+/// `RuntimeLastDamageApplied` (`0x017BF608`), written by the applier after a target's last message with an impulse and a
+/// position (`0x00523383`–`0x005234A5`), read by the human's death (`0x00521810`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LastDamageApplied {
+    /// `+0x00`: the impulse's unit direction.
+    pub dir: [f32; 3],
+    /// `+0x0C`: the hit position.
+    pub pos: [f32; 3],
+    /// `+0x18`: the damage class.
+    pub class: u8,
+}
+
+/// What [`primary_health`] reads of the player whose character the target is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlayerDamage {
+    /// Player `+0x199` (`Player.SetHealthClamp`).
+    pub health_clamp: bool,
+    /// Player `+0x180` (survival mode).
+    pub survival: bool,
+    /// The character rides a seat whose SeatParameters word lacks `0x2000` (`0x00522101`–`0x0052212E`).
+    pub sheltered: bool,
+}
+
+/// What the hit consumer, the damage applier and the kill handler's queue read and call outside this crate.
+pub trait DamageHost {
+    /// One line the first time the unported code at `address` is reached, for the object `guid`.
+    fn unported(&mut self, address: u32, guid: u32, what: &str);
+    /// The entity of `guid`, `None` when the port holds none.
+    fn entity(&self, guid: u32) -> Result<Option<Entity>, String>;
+    /// `FUN_006CD910(edi = guid)` (body `0x00617770`): a joined, remote (`+0x58`) player's character.
+    fn remote_character(&self, guid: u32) -> Result<bool, String>;
+    /// The player whose character `guid` is (the Players relation `0x00DF9BE0`).
+    fn player(&self, guid: u32) -> Result<Option<PlayerDamage>, String>;
+    /// `FUN_006CDAC0`: the joined players.
+    fn joined_players(&self) -> u32;
+}
+
+/// `[0x00D1BE20]`: the factor on an area explosion's damage to a player whose HumanStateMachine type is `0xC8886020`.
+const PLAYER_BLAST: f32 = 0.25;
+/// The HumanStateMachine `+4` the factor needs (`0x00522FB6`). Its name is not cracked.
+const PLAYER_BLAST_STANCE: u32 = 0xC888_6020;
+/// `[0x00B92B58]`: the factor in survival mode.
+const SURVIVAL: f32 = 0.1;
+/// `[0x00BA8990]`: what the health clamp leaves a lone player.
+const CLAMP_ALONE: f32 = 3.0;
+/// The kill queue's capacity (`FUN_0042BE60`): a push past it is dropped.
+pub const KILL_CAPACITY: usize = 0x400;
+
+/// The kill queue's push `FUN_0042BE60`.
+fn push_kill(kills: &mut Vec<KillRecord>, record: KillRecord) {
+    if kills.len() < KILL_CAPACITY {
+        kills.push(record);
+    }
+}
+
+/// `FUN_00522060`: one message on the primary health `[max, cur]` of `target` (its `RuntimeHealth` row,
+/// [`mercs2_core::Health`]). Answers whether the target died; the health is not written then (the kill handler writes it,
+/// `0x005235C5`) and a kill record is queued. In order:
+/// 1. a remote character (unless bit 1), an [`Invulnerable`] target: nothing;
+/// 2. [`Unkillable`]: the amount is capped so that 1 is left;
+/// 3. a player's character (unless bit 1): nothing while sheltered by its seat; an area explosion in the stance
+///    [`PLAYER_BLAST_STANCE`] × 0.25; then the clamp to 1 (3 for a lone player's `SetHealthClamp`), or × 0.1 in survival;
+/// 4. `cur` not above 0.01: nothing; `n = clamp(cur − amount, 0, max)`; below 0.01 the kill, else `cur = n`.
+///
+/// Not ported, each reported once when reached: the first-damage hook `FUN_00665BE0`, survival's start `FUN_006A2340`, the
+/// kill statistics `FUN_00589A50`. A Crusher source (`0x017BE988`) skips the clamp in retail; the container is not held.
+/// `mercs2_core::Health` has no threshold word (`+0x08`), so its DamageMsg is not posted: `mercs2_destruction` reads the
+/// health itself. The helicopter's veto `FUN_00521D20` answers false for every other actor kind.
+fn primary_health(
+    world: &mut World,
+    target: Entity,
+    m: &DamageMessage,
+    player: Option<PlayerDamage>,
+    host: &mut dyn DamageHost,
+    kills: &mut Vec<KillRecord>,
+) -> Result<bool, String> {
+    let bit_1 = m.bits & 2 != 0;
+    if (!bit_1 && host.remote_character(m.guid)?) || world.get::<&Invulnerable>(target).is_ok() {
+        return Ok(false);
+    }
+    let Ok(Health { cur, max }) = world.get::<&Health>(target).map(|h| *h) else { return Ok(false) };
+    let no_death = world.get::<&Unkillable>(target).is_ok();
+    let mut amount = m.amount;
+    if no_death && cur - amount < 1.0 {
+        amount = cur - 1.0;
+    }
+    if let Some(p) = player.filter(|_| !bit_1) {
+        if p.sheltered {
+            return Ok(false);
+        }
+        if m.class() == 1 && world.get::<&mercs2_core::HumanState>(target).is_ok_and(|s| s.stance == PLAYER_BLAST_STANCE) {
+            amount *= PLAYER_BLAST;
+        }
+        if p.health_clamp || no_death {
+            let least = if no_death || host.joined_players() > 1 { 1.0 } else { CLAMP_ALONE };
+            if cur - amount < least {
+                host.unported(0x006A_2340, m.guid, "the clamped player's survival mode start");
+                amount = (cur - least).max(0.0);
+            }
+        } else if p.survival && m.words_18[1] != 0 {
+            amount *= SURVIVAL;
+        }
+    }
+    if max == cur && amount > 0.0 {
+        host.unported(0x0066_5BE0, m.guid, "the first-damage hook");
+    }
+    if cur <= KILL_HEALTH {
+        return Ok(false);
+    }
+    let left = cur - amount;
+    let left = if 0.0 <= left { if max < left { max } else { left } } else { 0.0 };
+    if left < KILL_HEALTH {
+        if !bit_1 {
+            host.unported(0x0058_9A50, m.guid, "the kill statistics record");
+        }
+        push_kill(kills, KillRecord { guid: m.guid, word4: m.words_18[1], word8: m.words_18[0], byte_c: u8::from(bit_1), byte_d: 0 });
+        return Ok(true);
+    }
+    if let Ok(mut h) = world.get::<&mut Health>(target) {
+        h.cur = left;
+    }
+    Ok(false)
+}
+
+/// `FUN_005228A0`, the damage queue's subscriber of bit 3 (`0x0051D1FF`), on the messages one pop gave it: grouped by
+/// target in the order each is first met, each message of a group applied until the target dies, the rest of it dropped.
+/// 1. An amount not above 0: passed over.
+/// 2. `FUN_00522830`: a remote character (unless bit 1) takes no message; a round in `rounds` takes none either and is
+///    queued to be killed (unless already [`PF_DYING`](crate::components::PF_DYING)): how a round that met something ends.
+/// 3. No health row, or a health below 0.01: none.
+/// 4. Each message with bit 2 clear through [`primary_health`]. A message naming a link (`+0x0C` not below 0) goes to the
+///    link's own health `FUN_00522490` when the target has a RuntimeNodeHealth row (`0x017BEFC8`); the port holds none, so
+///    it takes retail's way for a target without one, and a target that is no human is reported once (STAND-IN).
+/// 5. After each, `FUN_00521B10`'s DAMAGE `0xF4434ADE` / DESTROY `0x8AE3D3BD` event (not ported, reported once).
+/// 6. The target's last message with an impulse and a position becomes its [`LastDamageApplied`].
+pub fn damage_pass(
+    world: &mut World,
+    rounds: &ProjectileTable,
+    messages: &mut [DamageMessage],
+    host: &mut dyn DamageHost,
+    kills: &mut Vec<KillRecord>,
+) -> Result<(), String> {
+    for first in 0..messages.len() {
+        let head = messages[first];
+        if !(0.0 < head.amount) {
+            continue;
+        }
+        let guid = head.guid;
+        let bit_1 = head.bits & 2 != 0;
+        let mut target = None;
+        if bit_1 || !host.remote_character(guid)? {
+            if let Some(round) = rounds.entity(guid) {
+                let flags = world.get::<&RuntimeProjectile>(round).map_err(|_| format!("round 0x{guid:08X}: its entity {round:?} has no RuntimeProjectile"))?.flags;
+                if flags & PF_DYING == 0 {
+                    push_kill(kills, KillRecord { guid, word4: 0, word8: 0, byte_c: 0, byte_d: 0 });
+                }
+            } else {
+                target = host.entity(guid)?.filter(|&e| world.get::<&Health>(e).is_ok_and(|h| h.cur >= KILL_HEALTH));
+            }
+        }
+        let player = if target.is_some() { host.player(guid)? } else { None };
+        let mut last = None;
+        for m in messages[first..].iter_mut().filter(|m| m.guid == guid) {
+            if let Some(e) = target.filter(|_| m.amount != 0.0) {
+                if m.link_index as i32 >= 0 && world.get::<&mercs2_core::HumanState>(e).is_err() {
+                    host.unported(0x0052_2490, guid, "a part's own health (RuntimeNodeHealth 0x017BEFC8 is not held): the whole object's health takes the damage (STAND-IN)");
+                }
+                let dead = m.bits & 4 == 0 && primary_health(world, e, m, player, host, kills)?;
+                if m.bits & 4 == 0 && m.vector_24 != [0.0; 3] && m.vector_30 != [0.0; 3] {
+                    last = Some(*m);
+                }
+                host.unported(0x0052_1B10, guid, "the DAMAGE / DESTROY event to the target, the attacker and its owner");
+                if dead {
+                    target = None;
+                }
+            }
+            m.amount = 0.0;
+        }
+        if let (Some(m), Some(e)) = (last, host.entity(guid)?) {
+            let v = m.vector_24;
+            let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if len > 1e-4 {
+                let dir = v.map(|x| x * (1.0 / len));
+                world
+                    .insert_one(e, LastDamageApplied { dir, pos: m.vector_30, class: m.class() })
+                    .map_err(|_| format!("0x{guid:08X}: its entity {e:?} is gone"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A damage host of one entity per guid, no remote player, that records what it was told is unported.
+    #[derive(Default)]
+    pub(crate) struct Host {
+        pub entities: std::collections::BTreeMap<u32, Entity>,
+        pub players: std::collections::BTreeMap<u32, PlayerDamage>,
+        pub remote: Option<u32>,
+        pub reported: std::collections::BTreeSet<u32>,
+    }
+
+    impl DamageHost for Host {
+        fn unported(&mut self, address: u32, _guid: u32, _what: &str) {
+            self.reported.insert(address);
+        }
+        fn entity(&self, guid: u32) -> Result<Option<Entity>, String> {
+            Ok(self.entities.get(&guid).copied())
+        }
+        fn remote_character(&self, guid: u32) -> Result<bool, String> {
+            Ok(self.remote == Some(guid))
+        }
+        fn player(&self, guid: u32) -> Result<Option<PlayerDamage>, String> {
+            Ok(self.players.get(&guid).copied())
+        }
+        fn joined_players(&self) -> u32 {
+            self.players.len() as u32
+        }
+    }
+
+    const MAN: u32 = 0x4000_0100;
+
+    fn hit(guid: u32, amount: f32) -> DamageMessage {
+        DamageMessage {
+            guid,
+            word_04: 0,
+            amount,
+            link_index: 0,
+            record_24: 0,
+            record_28: 0,
+            words_18: [0x4000_0001, 0x8000_0001, 0],
+            vector_24: [0.0, 0.0, 2.0],
+            vector_30: [1.0, 2.0, 3.0],
+            bits: 1,
+        }
+    }
+
+    /// A man with `health`, after `messages`: his health left, the kills queued and the host.
+    fn struck(health: f32, with: impl FnOnce(&mut World, Entity, &mut Host), messages: &[DamageMessage]) -> (f32, Vec<KillRecord>, Option<LastDamageApplied>) {
+        let mut world = World::new();
+        let e = world.spawn((Health::new(health),));
+        let mut host = Host::default();
+        host.entities.insert(MAN, e);
+        with(&mut world, e, &mut host);
+        let mut kills = Vec::new();
+        damage_pass(&mut world, &ProjectileTable::default(), &mut messages.to_vec(), &mut host, &mut kills).unwrap();
+        let cur = world.get::<&Health>(e).unwrap().cur;
+        let last = world.get::<&LastDamageApplied>(e).ok().map(|l| *l);
+        (cur, kills, last)
+    }
+
+    /// The applier `0x005228A0` / `0x00522060` on a plain man: the amounts come off his health, he dies once at 0.01, and
+    /// a message for another object, an invulnerable man and a remote character change nothing.
+    #[test]
+    fn damage_comes_off_the_health_and_the_last_of_it_kills_once() {
+        let (cur, kills, last) = struck(100.0, |_, _, _| {}, &[hit(MAN, 18.0), hit(MAN, 18.0)]);
+        assert_eq!((cur, kills.len()), (64.0, 0));
+        assert_eq!(last, Some(LastDamageApplied { dir: [0.0, 0.0, 1.0], pos: [1.0, 2.0, 3.0], class: 0 }));
+        let (cur, kills, _) = struck(30.0, |_, _, _| {}, &[hit(MAN, 18.0), hit(MAN, 18.0), hit(MAN, 18.0)]);
+        assert_eq!(kills, [KillRecord { guid: MAN, word4: 0x8000_0001, word8: 0x4000_0001, byte_c: 0, byte_d: 0 }], "one kill, the third message dropped");
+        assert_eq!(cur, 12.0, "the kill handler writes the 0, not the applier (0x00522372)");
+        // controls
+        assert_eq!(struck(100.0, |_, _, _| {}, &[hit(MAN + 1, 18.0)]).0, 100.0, "another object's message");
+        assert_eq!(struck(100.0, |w, e, _| w.insert_one(e, Invulnerable).unwrap(), &[hit(MAN, 500.0)]).0, 100.0);
+        assert_eq!(struck(100.0, |_, _, h| h.remote = Some(MAN), &[hit(MAN, 500.0)]).0, 100.0);
+    }
+
+    /// The floors of `0x00522060`: an unkillable object keeps 1, a lone player's health clamp 3; a player sheltered by his
+    /// seat takes nothing and one in survival a tenth.
+    #[test]
+    fn the_clamps_leave_what_the_exe_leaves() {
+        assert_eq!(struck(100.0, |w, e, _| w.insert_one(e, Unkillable).unwrap(), &[hit(MAN, 500.0)]), (1.0, vec![], struck(100.0, |_, _, _| {}, &[hit(MAN, 1.0)]).2));
+        let player = |p: PlayerDamage| struck(100.0, |_, _, h| drop(h.players.insert(MAN, p)), &[hit(MAN, 500.0)]);
+        assert_eq!(player(PlayerDamage { health_clamp: true, ..Default::default() }).0, 3.0);
+        assert_eq!(player(PlayerDamage { sheltered: true, ..Default::default() }).0, 100.0);
+        assert_eq!(player(PlayerDamage { survival: true, ..Default::default() }).0, 50.0);
+        assert_eq!(player(PlayerDamage::default()).1.len(), 1, "an unprotected player dies");
+    }
 
     #[test]
     fn falloff_is_full_at_center_zero_at_edge() {
