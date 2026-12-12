@@ -493,11 +493,62 @@ pub fn follow_humans(ecs: &mercs2_core::World, game: &mut crate::havok::HavokGam
     }
 }
 
+/// The character step's state of a human no player possesses ([`move_unpossessed_humans`]); none while it rides.
+struct UnpossessedStep(Option<crate::player::PlayerController>);
+
+/// The character step of every human on foot but `possessed`, whose step its player's controller runs: each
+/// stands on the ground under it or falls to it ([`crate::player::PlayerController::advance_unposted`]).
+/// `physics_of` answers the `_HumanPhysics` record of a human's key. A seated human skips the step
+/// (`FUN_00428C70` returns through `FUN_004287E0` when `+0x224` is set) and starts a new one on foot again. A
+/// human with no key is an error, as in [`humans_commit_rows`].
+pub fn move_unpossessed_humans(
+    ecs: &mut mercs2_core::World,
+    guids: &mercs2_core::GuidMap,
+    possessed: Option<mercs2_core::Entity>,
+    physics_of: &dyn Fn(u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String>,
+    q: &dyn LocomotionQuery,
+    dt: f32,
+) -> Result<(), String> {
+    use mercs2_physics::hkp::character::HumanPhysicsActor;
+    let humans: Vec<(mercs2_core::Entity, bool, Vec3)> = ecs
+        .query::<(mercs2_core::Entity, &HumanPhysicsActor, &mercs2_core::Transform)>()
+        .iter()
+        .filter(|(e, ..)| Some(*e) != possessed)
+        .map(|(e, actor, t)| (e, actor.seated, t.translation))
+        .collect();
+    for (e, seated, pos) in humans {
+        let (has_component, held) = match ecs.get::<&mut UnpossessedStep>(e) {
+            Ok(mut s) => (true, s.0.take()),
+            Err(_) => (false, None),
+        };
+        if seated {
+            continue;
+        }
+        let mut step = match held {
+            Some(c) => c,
+            None => {
+                let key = guids.key_of(e).ok_or_else(|| format!("the human {e:?} on foot has no key"))?;
+                let mut c = crate::player::PlayerController::new(pos);
+                c.entity = Some(e);
+                c.activate(physics_of(key)?);
+                c
+            }
+        };
+        step.advance_unposted(ecs, q, dt);
+        if has_component {
+            ecs.get::<&mut UnpossessedStep>(e).map_err(|err| format!("the human {e:?}: {err}"))?.0 = Some(step);
+        } else {
+            ecs.insert_one(e, UnpossessedStep(Some(step))).map_err(|err| format!("the human {e:?}: {err}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// The human actor's write-back of its SceneObject row (`0x432CD0`, a slot of the PhysicsActor
 /// vtables `0xBA8EA0`..`0xBAA2E8`): `[0x19C6158]` ← the actor's key (`+0x10`, `0x432D1C`..`0x432D24`),
 /// SetTransform `0x6658B0` of the key with the actor's transform (`0x432D29`), `[0x19C6158]` ← 0
-/// (`0x432D32`). The physics listener skips that key (`0x434EAF`), so only the row and its grid
-/// re-cell change ([`mercs2_core::GuidMap::set_transform_skipping_physics`]). Here every human on
+/// (`0x432D32`). The physics listener skips that key (`0x434EAF`); the link tree's hears it, and the next
+/// pass places what the human holds ([`mercs2_core::GuidMap::commit_actor_transform`]). Here every human on
 /// foot commits its entity's `Transform`, the result of the port's on-foot move (`mercs2_player`'s
 /// controller). A seated human's row is the link solve's ([`crate::link_tree`]).
 ///
@@ -519,7 +570,7 @@ pub fn humans_commit_rows(ecs: &mercs2_core::World, guids: &mut mercs2_core::Gui
         }
         let key = guids.key_of(e).ok_or_else(|| format!("0x432CD0: on-foot human {e:?} has no entity key"))?;
         let (pos, quat) = (t.translation.to_array(), t.rotation.to_array());
-        if !guids.set_transform_skipping_physics(key, pos, quat) {
+        if !guids.commit_actor_transform(key, pos, quat) {
             guids.set_scene(key, mercs2_core::SceneRow { pos, quat, template: 0, state: 0 });
         }
     }
@@ -583,8 +634,9 @@ pub fn seated_humans_follow_rows(
 /// before the next Havok step. `0x432740` answers the ragdoll's actor while the ragdoll's `+0x130` is
 /// set; the port has no ragdoll actor.
 ///
-/// Returns the writes drained, for the container's other listener the port has, the link tree's
-/// `0x4FD400` ([`crate::game_world::StreamingWorld::link_tree_hears`]).
+/// Returns the writes drained, and after them the actors' own commits ([`humans_commit_rows`]), for the
+/// container's other listener the port has, the link tree's `0x4FD400`
+/// ([`crate::game_world::StreamingWorld::link_tree_hears`]).
 pub fn humans_take_row_writes(
     ecs: &mercs2_core::World,
     guids: &mut mercs2_core::GuidMap,
@@ -592,12 +644,13 @@ pub fn humans_take_row_writes(
     world: &mut mercs2_physics::hkp::HavokWorld,
 ) -> Vec<mercs2_core::TransformWrite> {
     use mercs2_physics::hkp::character::HumanPhysicsActor;
-    let writes = guids.take_transform_writes();
+    let mut writes = guids.take_transform_writes();
     for w in &writes {
         let Some(e) = guids.entity_of(w.key) else { continue };
         let Ok(actor) = ecs.get::<&HumanPhysicsActor>(e) else { continue };
         game.transform_human(world, &actor, w.pos, mercs2_core::hibernation::scene_object_rotation(w.quat));
     }
+    writes.extend(guids.take_actor_commits());
     writes
 }
 
