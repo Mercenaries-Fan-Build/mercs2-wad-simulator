@@ -7082,6 +7082,37 @@ impl StreamingWorld {
         }
     }
 
+    /// The ActionTable's row for `key` ([`mercs2_formats::anim_select::AnimSelector::action`]).
+    pub fn action_row(&self, key: &mercs2_formats::anim_select::ActionKey) -> Option<mercs2_formats::anim_select::ActionRow> {
+        self.templates.animation_lookup.as_ref()?.action(key)
+    }
+
+    /// `0x743F20` for a human on foot (`0x743E60` through the AnimationLookup): the clip of `handle` under what `entity` holds,
+    /// drawn from `rng` and loaded, on a sampler bound to it, with the bone table of the model of `guid`.
+    pub fn action_clip(
+        &mut self,
+        ecs: &mercs2_core::World,
+        entity: mercs2_core::Entity,
+        guid: u32,
+        handle: u32,
+        rng: &mut mercs2_core::random::Lcg,
+    ) -> Result<Option<crate::spawn::ActionClip>, String> {
+        let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
+        let model = self.catalog.get(guid).and_then(|o| o.model).ok_or_else(|| format!("human 0x{guid:08X}: no ModelName"))?;
+        let selector = std::sync::Arc::clone(self.templates.animation_lookup.as_ref().ok_or("the template records were read without the AnimationLookup")?);
+        let inventory = crate::spawn::inventory_reads(ecs, entity);
+        let identity = self.templates.animation_sets.get(&template).copied();
+        let key = mercs2_formats::anim_select::LookupKey::of_human(identity, inventory.held, |item| inventory.equipment(item));
+        let lookup = mercs2_anim::graph::row_lookup(selector.query(handle, &key).as_ref(), rng)?;
+        let Some(asset) = soldier_clip(&mut self.wad, &mut self.clip_assets, &mut self.clip_anims, lookup.clip)? else { return Ok(None) };
+        let Some(anim) = self.soldier_clip_anim(lookup.clip) else { return Ok(None) };
+        let mut sampler = mercs2_anim::graph::Sampler::new();
+        if !sampler.bind(guid, handle, &lookup, |clip| (clip == lookup.clip).then(|| asset.clone())) {
+            return Ok(None);
+        }
+        Ok(Some((sampler, anim, self.skeleton_table(model)?)))
+    }
+
     /// The skeleton of `guid`'s model ([`Self::civ_skeleton`]), the soldier node's pose is evaluated and skinned on.
     pub fn soldier_skeleton(&mut self, guid: u32) -> Result<std::sync::Arc<crate::spawn::CivSkeleton>, String> {
         let model = self.catalog.get(guid).and_then(|o| o.model).ok_or_else(|| format!("human 0x{guid:08X}: no ModelName"))?;
