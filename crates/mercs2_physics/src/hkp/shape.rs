@@ -942,13 +942,23 @@ pub struct ListShape {
     pub children: Vec<ListChild>,
     /// `+0x50` enabledChildren: bit k of word k >> 5 enables child k.
     pub enabled_children: [u32; 8],
+    /// Each child's surface materials: those of the shape record of the node its userData (`+0x08`) points at. Empty for a
+    /// list not built from a model.
+    pub materials: Vec<Vec<u32>>,
 }
 
 impl ListShape {
     /// A list of `children` with every child enabled, as the captured lists hold (`+0x50` all
     /// `0xFFFFFFFF`, README §1.2).
     pub fn new(children: Vec<ListChild>) -> ListShape {
-        ListShape { children, enabled_children: [u32::MAX; 8] }
+        ListShape { children, enabled_children: [u32::MAX; 8], materials: Vec::new() }
+    }
+
+    /// The material a hit's `surface` (the child's key, the index in its array) names: `FUN_0041D1C0` and
+    /// `FUN_0041D410` on the game's list, an index past the array taking the first. 0 past the children or without any.
+    pub fn material(&self, surface: [u16; 2]) -> u32 {
+        let of = self.materials.get(usize::from(surface[0]));
+        of.and_then(|m| m.get(usize::from(surface[1])).or(m.first())).copied().unwrap_or(0)
     }
 
     /// Container `+0x08` getFirstKey (`0x6D5640`, the function [`collection_first_key`] cites): 0, the
