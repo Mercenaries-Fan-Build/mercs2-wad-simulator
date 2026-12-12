@@ -2044,20 +2044,23 @@ impl Loader {
 
     /// `0x649CC0`: `Deinit(env)` through `0x5A0DB0` (read through the env's `__index`, called when a
     /// function), then flag `0x40` and state 5 → 3 (`0x649D20`), off the queue. Only a ready module is
-    /// handled: a release to no reference of one still loading is an error naming it (that path is
-    /// not read).
+    /// handled as the exe does: `Deinit` runs only while the module's env is built (state 2 or past, the
+    /// registry ref is > 0), and the flag and the fall to state 3 happen only from state 5; a release
+    /// below that changes nothing but the count.
     fn deinit(&self, hash: u32) -> LuaResult<()> {
         let state = self.queue.state(hash);
-        if state != 5 {
-            let name = self.resources.borrow().get(&hash).map_or_else(|| format!("0x{hash:08X}"), |r| r.name.clone());
-            return Err(rt_err(format!("{name} was released to no reference at state {state}; only a ready module's release is read")));
+        if state < 2 || state == mercs2_formats::script_loader::FAILED {
+            return Ok(());
         }
-        let env = self.env(hash).expect("a ready script has its env");
-        if let Ok(deinit) = env.get::<mercs2_luac::rt::Function>("Deinit") {
-            crate::attribution::call_attributed::<()>(&deinit, env.clone(), "Module.Deinit")?;
+        if let Some(env) = self.env(hash) {
+            if let Ok(deinit) = env.get::<mercs2_luac::rt::Function>("Deinit") {
+                crate::attribution::call_attributed::<()>(&deinit, env.clone(), "Module.Deinit")?;
+            }
         }
-        self.queue.release(hash);
-        self.released.borrow_mut().insert(hash);
+        if state == 5 {
+            self.queue.release(hash);
+            self.released.borrow_mut().insert(hash);
+        }
         Ok(())
     }
 
@@ -3477,6 +3480,31 @@ mod tests {
         assert_eq!(h.eval::<Option<i64>>("return _MODULES.obj.nDeinit").unwrap(), None, "a user is left");
         h.release_object_script(obj).unwrap();
         assert_eq!(h.eval::<i64>("return _MODULES.obj.nDeinit").unwrap(), 1, "Deinit at the last release");
+    }
+
+    /// `0x59C6B0` -> `0x649CC0`: an object script released before the poll reached state 5 is no error. At
+    /// state 1 (never read) nothing runs and the count reaches 0; at state 2 or past `Deinit` is read from
+    /// the env, yet the flag and the fall to state 3 are only from state 5.
+    #[test]
+    fn an_object_script_released_before_it_is_ready_reaches_no_reference() {
+        let scripts = [("Obj", "function Init() nInit = (nInit or 0) + 1 end\nfunction Deinit() nDeinit = (nDeinit or 0) + 1 end"), ("Holder", "")];
+        let h = ScriptHost::with_module_source(bytecode_source(&scripts)).unwrap();
+        let rows: Vec<(u32, ScriptBlock, Vec<u32>)> =
+            scripts.iter().map(|(n, src)| (pandemic_hash_m2(n), (0, 1), ScriptResource::from_source(n, src).unwrap().deps)).collect();
+        let deps = rows.clone();
+        h.set_script_blocks(ScriptBlocks::new(
+            rows.iter().map(|(h, b, _)| (*h, *b)),
+            Box::new(move |block| Ok(deps.iter().filter(|(_, b, _)| *b == block).map(|(h, _, d)| (*h, d.clone())).collect())),
+        ))
+        .unwrap();
+        h.add_script_ref("Holder").unwrap();
+        let refs = h.script_refs_handle();
+        let obj = pandemic_hash_m2("Obj");
+        assert!(refs.request(obj).unwrap());
+        assert!(!refs.ready(obj).unwrap(), "queued, not ready");
+        h.release_object_script(obj).unwrap();
+        assert_eq!(h.script_refs("Obj"), 0, "the count reached 0 with no error");
+        assert!(!h.script_released("Obj"), "no flag below state 5");
     }
 
     /// `dynamic_remove` releases the reference its `dynamic_import` added (x360 `0x82306198`). At no
