@@ -522,6 +522,18 @@ impl MusicStateMachine {
         self.hijack_states
     }
 
+    /// The player left a vehicle (`0x005FE880`'s kind 7): while the region is in the hijack-success state, the
+    /// hijack-resume state is requested (`FUN_00600210`).
+    pub fn hijack_vehicle_left(&mut self) {
+        let [success, resume] = self.hijack_states;
+        let playing = self.region().current_state().and_then(|s| self.regions.get(s.region)?.states().get(s.state)).map(|s| s.name_hash);
+        if playing == Some(success) {
+            let region = self.region_mut();
+            region.requested = resume;
+            region.request_pending = true;
+        }
+    }
+
     /// `Sound.SetSourceMusic(state)` (`0x005E1CF0`, `+0xD3D8`).
     pub fn set_source_music(&mut self, state: &str) {
         self.source_music = pandemic_hash_m2(state);
