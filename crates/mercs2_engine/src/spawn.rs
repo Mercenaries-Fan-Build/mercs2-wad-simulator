@@ -679,6 +679,44 @@ const SPRING_TIME: f32 = f32::from_bits(0x3DCC_CCCD);
 /// `[0xBEAB08]` = 0.235 and `[0xBEAB04]` = 0.48: the spring's decay polynomial.
 const SPRING_C3: f32 = f32::from_bits(0x3E70_A3D7);
 const SPRING_C2: f32 = f32::from_bits(0x3EF5_C28F);
+/// `[0x1179778]` = pi (`0x40490FDB`): the RTHuman `+0x18` aim pitch turns at most this many radians a second
+/// (`FUN_00426BD0`, `0x426CAC`: `movss xmm1,[0x1179778]`, `mulss xmm1,[esp+0x2C]`, the step's dt).
+const AIM_PITCH_RATE: f32 = f32::from_bits(0x4049_0FDB);
+
+/// `FUN_00426BD0`'s last step (`0x426CDD..0x426D06`) on one human's RTHuman record: `+0x18` (`words_18[0]`) moves towards
+/// `+0x1C` (`words_18[1]`, the fire tick's aim angle, `firing.rs`) by at most `pi * dt`, without overshoot. The exe's tests
+/// are `comiss` with `ja`/`jbe`, so a NaN in either word leaves `+0x18` where it was (the last arm).
+pub fn step_aim_pitch(rt: &mut mercs2_core::RtHuman, dt: f32) {
+    let step = AIM_PITCH_RATE * dt;
+    let x = rt.words_18[0];
+    let target = rt.words_18[1];
+    rt.words_18[0] = if target > x {
+        let up = x + step;
+        if up > target {
+            target
+        } else {
+            up
+        }
+    } else if x > target {
+        let down = x - step;
+        if target > down {
+            target
+        } else {
+            down
+        }
+    } else {
+        x
+    };
+}
+
+/// [`step_aim_pitch`] for every human that has an RTHuman record, the player's and the NPCs' alike: the exe's
+/// `FUN_00426BD0` runs from each human actor's step (`FUN_00426800`, the human vtable's slot 1), and it returns at once
+/// for a human with no row.
+pub fn aim_pitch_pass(world: &mut World, dt: f32) {
+    for rt in world.query_mut::<&mut mercs2_core::RtHuman>() {
+        step_aim_pitch(rt, dt);
+    }
+}
 
 /// The soldier node's Update `0x73CC40` (its vtable `+0x40`) as the controller's graph update reaches it, on the human's
 /// RTHuman record with the game LCG ([`update_human_controllers`] runs
@@ -2257,6 +2295,63 @@ mod tests {
             identity: mercs2_formats::anim_select::AnimIdentity { gender: 0, character: 0 },
             association: Some(0x8000_56C5),
         }
+    }
+
+    /// `FUN_00426BD0`'s step: `+0x18` turns towards `+0x1C` by `pi * dt` at most (`[0x1179778]` = pi, `0x426CAC`).
+    #[test]
+    fn the_aim_pitch_turns_up_by_at_most_pi_times_dt() {
+        let mut rt = mercs2_core::RtHuman::at_creation(None, false);
+        rt.words_18[1] = 1.0;
+        step_aim_pitch(&mut rt, 0.1);
+        assert_eq!(rt.words_18[0].to_bits(), (f32::from_bits(0x4049_0FDB) * 0.1f32).to_bits(), "one step of pi * 0.1");
+        assert_eq!(rt.words_18[1], 1.0, "the target is the fire tick's, not moved");
+    }
+
+    /// `FUN_00426BD0`'s step never overshoots: the last step lands on the target exactly, both ways (`0x426CF5`..`0x426D03`).
+    #[test]
+    fn the_aim_pitch_lands_on_its_target_without_overshoot() {
+        let mut up = mercs2_core::RtHuman::at_creation(None, false);
+        up.words_18[0] = 0.3;
+        up.words_18[1] = 0.31;
+        step_aim_pitch(&mut up, 0.1);
+        assert_eq!(up.words_18[0], 0.31);
+        let mut down = mercs2_core::RtHuman::at_creation(None, false);
+        down.words_18[0] = 0.31;
+        down.words_18[1] = 0.3;
+        step_aim_pitch(&mut down, 0.1);
+        assert_eq!(down.words_18[0], 0.3);
+    }
+
+    /// Down turns by the same step; `dt` 0 keeps the pitch; a NaN target keeps it (`comiss` + `jbe` at `0x426CE7`).
+    #[test]
+    fn the_aim_pitch_turns_down_and_holds_at_dt_zero_and_on_nan() {
+        let mut rt = mercs2_core::RtHuman::at_creation(None, false);
+        rt.words_18[0] = 0.5;
+        rt.words_18[1] = -0.5;
+        step_aim_pitch(&mut rt, 0.1);
+        assert_eq!(rt.words_18[0].to_bits(), (0.5f32 - f32::from_bits(0x4049_0FDB) * 0.1f32).to_bits());
+        step_aim_pitch(&mut rt, 0.0);
+        let held = rt.words_18[0];
+        assert_eq!(held.to_bits(), (0.5f32 - f32::from_bits(0x4049_0FDB) * 0.1f32).to_bits(), "dt 0 moves nothing");
+        rt.words_18[1] = f32::NAN;
+        step_aim_pitch(&mut rt, 0.1);
+        assert_eq!(rt.words_18[0].to_bits(), held.to_bits(), "a NaN target keeps the pitch");
+    }
+
+    /// The per-frame pass reaches every record: the pitch of a human with an RTHuman record moves toward its `+0x1C`.
+    /// Control: before the pass runs, `+0x18` is still 0 (the old code has no pass; the gun never tilts), so the
+    /// assertion that it moved fails there.
+    #[test]
+    fn the_aim_pitch_pass_moves_every_humans_pitch() {
+        let mut world = World::new();
+        let mut rt = mercs2_core::RtHuman::at_creation(None, false);
+        rt.words_18[1] = 0.5;
+        let human = world.spawn((rt,));
+        assert_eq!(world.get::<&mercs2_core::RtHuman>(human).unwrap().words_18[0], 0.0, "the control: no step before the pass");
+        aim_pitch_pass(&mut world, 0.1);
+        let after = world.get::<&mercs2_core::RtHuman>(human).unwrap().words_18[0];
+        assert!(after > 0.0 && after <= 0.5, "moved toward the target: {after}");
+        assert_eq!(after.to_bits(), (f32::from_bits(0x4049_0FDB) * 0.1f32).to_bits(), "one step of pi * 0.1");
     }
 
     /// A human template becomes what its activation's listeners build from its records: RuntimeHealth
