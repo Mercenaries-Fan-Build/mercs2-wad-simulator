@@ -315,6 +315,9 @@ pub struct HumanOpCounts {
     /// The unported listeners the activations' completes went past, `(guid, template, listener)` in the order reached
     /// ([`run_human_listeners`]); the caller logs them ([`log_unported_listener`]).
     pub unported: Vec<(u32, u32, u8)>,
+    /// The humans whose complete reached the ObjectScript listener (idx 89, after EquipmentLink's), in the order reached:
+    /// the caller queues each one's `OnActivate` ([`crate::game_world::StreamingWorld::queue_object_script_activate`]).
+    pub object_scripts: Vec<u32>,
 }
 
 /// The listener-order run of one human's complete from `_HumanPhysics`' listener on, as its
@@ -326,6 +329,7 @@ pub struct HumanOpCounts {
 pub fn run_human_listeners(guid: u32, listeners: &[u8], mut run: impl FnMut(u8) -> Result<(), String>) -> Result<Vec<u8>, String> {
     use crate::game_world::{
         ACTIVATION_LISTENERS, DEFAULT_COMPLETE, LISTENER_AI, LISTENER_EQUIPMENT_LINK, LISTENER_HUMAN_ANIMATION_SYSTEM, LISTENER_HUMAN_PHYSICS,
+        LISTENER_OBJECT_SCRIPT,
     };
     let mut unported = Vec::new();
     for &i in listeners {
@@ -333,7 +337,7 @@ pub fn run_human_listeners(guid: u32, listeners: &[u8], mut run: impl FnMut(u8) 
             .get(usize::from(i))
             .ok_or_else(|| format!("human 0x{guid:08X}: listener {i} is past the activation array's {} rows", ACTIVATION_LISTENERS.len()))?;
         match i {
-            LISTENER_HUMAN_PHYSICS | LISTENER_AI | LISTENER_HUMAN_ANIMATION_SYSTEM | LISTENER_EQUIPMENT_LINK => run(i)?,
+            LISTENER_HUMAN_PHYSICS | LISTENER_AI | LISTENER_HUMAN_ANIMATION_SYSTEM | LISTENER_EQUIPMENT_LINK | LISTENER_OBJECT_SCRIPT => run(i)?,
             _ if l.complete == DEFAULT_COMPLETE => {}
             _ => unported.push(i),
         }
@@ -385,7 +389,7 @@ pub fn apply_human_ops(
     seated_in: &dyn Fn(u32) -> Result<Option<SeatedIn>, String>,
     agents: &mut AgentWorld,
 ) -> Result<HumanOpCounts, String> {
-    use crate::game_world::{HavokOp, LISTENER_AI, LISTENER_EQUIPMENT_LINK, LISTENER_HUMAN_ANIMATION_SYSTEM, LISTENER_HUMAN_PHYSICS};
+    use crate::game_world::{HavokOp, LISTENER_AI, LISTENER_EQUIPMENT_LINK, LISTENER_HUMAN_ANIMATION_SYSTEM, LISTENER_HUMAN_PHYSICS, LISTENER_OBJECT_SCRIPT};
     let mut n = HumanOpCounts::default();
     for op in ops {
         match op {
@@ -394,6 +398,7 @@ pub fn apply_human_ops(
                 let mut state_table = Some(state_table);
                 let mut riding = None;
                 let idx42 = &mut n.idx42_inventory;
+                let scripts = &mut n.object_scripts;
                 let unported = run_human_listeners(guid, &listeners, |i| match i {
                     LISTENER_HUMAN_PHYSICS => {
                         let r = riding_of(guid)?;
@@ -417,6 +422,10 @@ pub fn apply_human_ops(
                         None => crate::combat::inventory::equipment_link_complete(ecs, entity),
                     }
                     .map_err(|e| format!("0x{guid:08X}: {e}")),
+                    LISTENER_OBJECT_SCRIPT => {
+                        scripts.push(guid);
+                        Ok(())
+                    }
                     _ => Err(format!("human 0x{guid:08X}: listener {i} reached the drain's ported arms")),
                 })?;
                 n.unported.extend(unported.into_iter().map(|i| (guid, template, i)));
