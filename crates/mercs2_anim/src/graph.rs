@@ -354,8 +354,9 @@ impl Blend {
     /// active order: a weightless track's source is never asked for (it is neither evaluated nor
     /// sampled).
     ///
-    /// Tracks in an additive mode (low flag bits 1 or 2, the second pass `0x737423..0x73817F`) are an
-    /// error when they carry weight: that pass is not ported.
+    /// Then the second pass (`0x737423..0x73817F`, gate A20) runs the weighted tracks in an additive mode (low flag bits 1 or
+    /// 2) in active order on the normalised result: mode 1 applies the track's pose on top ([`add_bone`]), mode 2 takes it
+    /// off ([`remove_bone`]), each mixed in by the bone's weight ([`mix_bone`]).
     pub fn evaluate<F>(&self, reference: &[BonePose], mut source_pose: F) -> Result<PoseRef, String>
     where
         F: FnMut(u32) -> Result<PoseRef, String>,
@@ -424,25 +425,137 @@ impl Blend {
         for &slot in &self.active {
             let t = &self.slots[slot];
             let mode = t.flags & 7;
-            if (mode == 1 || mode == 2) && t.weight * t.eased > WEIGHT_EPSILON {
-                return Err(format!("blend track in slot {slot} has the additive mode {mode}: the second pass 0x737423..0x73817F is not ported"));
+            if mode != 1 && mode != 2 {
+                continue;
+            }
+            let w = t.weight * t.eased;
+            if !(w > WEIGHT_EPSILON) {
+                continue;
+            }
+            let src = source_pose(source_of(slot)?)?;
+            if src.len() < n {
+                return Err(format!("blend track in slot {slot}: the source pose has {} bones, the skeleton {n}", src.len()));
+            }
+            for (j, a) in acc.iter_mut().enumerate() {
+                let m = match &t.mask {
+                    Some(mask) => *mask.get(j).ok_or_else(|| format!("blend track in slot {slot}: mask of {} bones, the skeleton {n}", mask.len()))?,
+                    None => 1.0,
+                };
+                let wb = m * w;
+                if !(wb > WEIGHT_EPSILON) {
+                    continue;
+                }
+                // Mode 2's two dot products add in the orders of `0x7378F0..0x737932` and `0x737B00..0x737B27`.
+                let moved = if mode == 1 { add_bone(&src[j], a) } else { remove_bone(&src[j], a, |x, y, z| (z + x) + y, |x, y, z| (y + x) + z) };
+                mix_bone(a, &moved, wb);
             }
         }
         Ok(Rc::new(acc))
     }
+}
 
-    /// The first additive-mode track (mode 1 or 2) that carries weight, the one [`Blend::evaluate`] refuses (its second pass
-    /// `0x737423..0x73817F` is not ported). `None` when the blend has one weighted track, which passes its source through
-    /// before any mode is read.
-    pub fn additive_weighted_slot(&self) -> Option<usize> {
-        if self.single.is_some() {
-            return None;
-        }
-        self.active.iter().copied().find(|&slot| {
-            let t = &self.slots[slot];
-            let mode = t.flags & 7;
-            (mode == 1 || mode == 2) && t.weight * t.eased > WEIGHT_EPSILON
-        })
+/// A mode 1 track's bone of the second pass (`0x73753B..0x7378A4`): the delta `d` applied on the accumulated bone `a`, `d * a`
+/// (rotation composed unnormalised, scales multiplied per lane), in the exe's operation order.
+fn add_bone(d: &BonePose, a: &BonePose) -> BonePose {
+    let [a0, a1, a2, a3] = a.translation;
+    let [qx, qy, qz, qw] = a.rotation;
+    let [t0, t1, t2, t3] = d.translation;
+    let [sx, sy, sz, sw] = d.rotation;
+    let k = sw * sw - 0.5;
+    let dot = (sz * a2 + sy * a1) + sx * a0;
+    let e0 = sx * dot + k * a0;
+    let e1 = sy * dot + k * a1;
+    let e2 = sz * dot + k * a2;
+    let e3 = sw * dot + k * a3;
+    BonePose {
+        translation: [
+            t0 + ((sy * a2 - sz * a1) * sw + e0) * 2.0,
+            t1 + ((sz * a0 - sx * a2) * sw + e1) * 2.0,
+            t2 + ((sx * a1 - sy * a0) * sw + e2) * 2.0,
+            t3 + (sw * 0.0 + e3) * 2.0,
+        ],
+        rotation: [
+            sx * qw + (sw * qx + (sy * qz - qy * sz)),
+            qw * sy + (qy * sw + (sz * qx - sx * qz)),
+            sz * qw + (sw * qz + (sx * qy - sy * qx)),
+            sw * qw - ((sz * qz + qy * sy) + sx * qx),
+        ],
+        scale: [d.scale[0] * a.scale[0], d.scale[1] * a.scale[1], d.scale[2] * a.scale[2], d.scale[3] * a.scale[3]],
+    }
+}
+
+/// A mode 2 track's bone of the second pass (`0x7378A9..0x737E41`): the delta `d` taken off the accumulated bone `a`,
+/// `inverse(d) * a` (the scale lanes by `1 / s`, lane 3 by `0.0`), in the exe's operation order. The negations are `-0.0 - x`.
+/// `sum_d` and `sum_a` add the x, y and z products of the two dot products, of `d`'s and of `a`'s translation: the two places
+/// that inline this arithmetic (the second pass and the snapshot's capture, [`captured_pose`]) add them in different orders.
+fn remove_bone(d: &BonePose, a: &BonePose, sum_d: fn(f32, f32, f32) -> f32, sum_a: fn(f32, f32, f32) -> f32) -> BonePose {
+    const NEG_ZERO: f32 = -0.0;
+    let [a0, a1, a2, a3] = a.translation;
+    let [qx, qy, qz, qw] = a.rotation;
+    let [t0, t1, t2, t3] = d.translation;
+    let [sx, sy, sz, sw] = d.rotation;
+    let k = sw * sw - 0.5;
+    let dt = sum_d(t0 * sx, t1 * sy, t2 * sz);
+    let u0 = NEG_ZERO - ((t1 * sz - t2 * sy) * sw + (sx * dt + t0 * k)) * 2.0;
+    let u1 = NEG_ZERO - ((sx * t2 - t0 * sz) * sw + (sy * dt + t1 * k)) * 2.0;
+    let u2 = NEG_ZERO - ((t0 * sy - sx * t1) * sw + (sz * dt + t2 * k)) * 2.0;
+    let u3 = NEG_ZERO - (sw * 0.0 + (sw * dt + t3 * k)) * 2.0;
+    let (nx, ny, nz) = (NEG_ZERO - sx, NEG_ZERO - sy, NEG_ZERO - sz);
+    let dot = sum_a(nx * a0, ny * a1, nz * a2);
+    BonePose {
+        translation: [
+            (sw * (ny * a2 - nz * a1) + (nx * dot + k * a0)) * 2.0 + u0,
+            ((nz * a0 - nx * a2) * sw + (ny * dot + k * a1)) * 2.0 + u1,
+            ((nx * a1 - ny * a0) * sw + (nz * dot + k * a2)) * 2.0 + u2,
+            (sw * 0.0 + (sw * dot + k * a3)) * 2.0 + u3,
+        ],
+        rotation: [
+            nx * qw + (sw * qx + (ny * qz - qy * nz)),
+            ny * qw + (qy * sw + (nz * qx - nx * qz)),
+            nz * qw + (sw * qz + (nx * qy - ny * qx)),
+            sw * qw - ((nz * qz + ny * qy) + nx * qx),
+        ],
+        scale: [(1.0 / d.scale[0]) * a.scale[0], (1.0 / d.scale[1]) * a.scale[1], (1.0 / d.scale[2]) * a.scale[2], a.scale[3] * 0.0],
+    }
+}
+
+/// The pose snapshot's capture `0x735DC0` (gate A21) without its merge (the flag argument 0, the stance dispatch's value): a
+/// model instance's pose records (model space) as local poses. `0x68FF00` expands each record (translation lane 3 = 0, scale
+/// 1, 1, 1, 0), then from the last bone to the first each bone with a parent takes `inverse(parent) * bone`.
+pub fn captured_pose(parents: &[i16], records: &[mercs2_core::PoseRecord]) -> Result<Vec<BonePose>, String> {
+    if parents.len() != records.len() {
+        return Err(format!("0x735DC0: {} instance records for {} skeleton bones", records.len(), parents.len()));
+    }
+    let mut pose: Vec<BonePose> = records
+        .iter()
+        .map(|r| BonePose { translation: [r.pos[0], r.pos[1], r.pos[2], 0.0], rotation: r.quat, scale: [1.0, 1.0, 1.0, 0.0] })
+        .collect();
+    for i in (0..pose.len()).rev() {
+        let Ok(parent) = usize::try_from(parents[i]) else { continue };
+        let p = *pose.get(parent).ok_or_else(|| format!("0x735E7F: bone {i}'s parent {parent} is not one of {} bones", parents.len()))?;
+        pose[i] = remove_bone(&p, &pose[i], |x, y, z| (z + y) + x, |x, y, z| (z + y) + x);
+    }
+    Ok(pose)
+}
+
+/// The second pass's mix (`0x737E53..0x738124`): `a` takes `1 - w` of itself and `w` of `moved`, the quaternion flipped into
+/// `a`'s hemisphere first and normalised after (0 for a zero length).
+fn mix_bone(a: &mut BonePose, moved: &BonePose, w: f32) {
+    let keep = 1.0 - w;
+    for (d, v) in a.scale.iter_mut().zip(moved.scale).chain(a.translation.iter_mut().zip(moved.translation)) {
+        *d = v * w + keep * *d;
+    }
+    let (q, r) = (a.rotation, moved.rotation);
+    let dot = ((r[3] * q[3] + r[2] * q[2]) + q[1] * r[1]) + r[0] * q[0];
+    let sign_weight = if 0.0 > dot { -0.0 - w } else { w };
+    let mut mixed = [0.0f32; 4];
+    for (m, (q, r)) in mixed.iter_mut().zip(q.into_iter().zip(r)) {
+        *m = keep * q + r * sign_weight;
+    }
+    let len2 = ((mixed[0] * mixed[0] + mixed[3] * mixed[3]) + mixed[2] * mixed[2]) + mixed[1] * mixed[1];
+    let inv_len = if len2 == 0.0 { 0.0 } else { (1.0f64 / f64::from(len2).sqrt()) as f32 };
+    for (d, m) in a.rotation.iter_mut().zip(mixed) {
+        *d = inv_len * m;
     }
 }
 
