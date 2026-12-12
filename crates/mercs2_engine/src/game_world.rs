@@ -6739,7 +6739,11 @@ impl StreamingWorld {
     /// gameplay entity, which retail's component listeners keep from activation complete to deactivate,
     /// so it exists while it is awake. An adopted key gets none. Spawn or despawn to match.
     fn sync_visual(&mut self, key: u32, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
-        if self.catalog.get(key).is_none() {
+        let Some(parent) = self.catalog.get(key).map(|o| o.parent) else { return Ok(()) };
+        // A round a weapon fired: its ModelName complete returns before it makes a render object or a RuntimeSceneObject
+        // record ([`Self::model_name_complete`]), so nothing draws it.
+        let pp = self.templates.weapons.projectile_physics.get(&parent).map(|p| (p.fired_from_weapon, 0));
+        if fired_round_ends_model_name(pp, None) {
             return Ok(());
         }
         let want = self.wants_visual(key)?;
