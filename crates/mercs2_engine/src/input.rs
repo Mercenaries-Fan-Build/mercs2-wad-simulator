@@ -79,6 +79,11 @@ impl Action {
             Action::Start => "Start",
         }
     }
+    /// The action the ini calls `name`.
+    pub fn named(name: &str) -> Option<Action> {
+        Action::ALL.into_iter().find(|a| a.ini_name() == name)
+    }
+
     const ALL: [Action; 25] = [
         Action::Forward, Action::Backward, Action::MoveLeft, Action::MoveRight, Action::PrimaryAttack,
         Action::PrimarySwitch, Action::Reload, Action::SecondaryAttack, Action::SecondarySwitch,
@@ -414,13 +419,15 @@ pub struct Input<'a> {
     pub keys: &'a HashSet<KeyCode>,
     pub mouse: &'a HashSet<winit::event::MouseButton>,
     pub gamepad: &'a Gamepad,
+    /// Actions a diagnostic run holds (`mercs2_game`'s `--hold`), read as if a bound key were down.
+    pub scripted: &'a [Action],
 }
 
 impl Input<'_> {
     /// Keyboard/mouse only (no gamepad) — for digital movement / keyboard look so analog sticks aren't
     /// double-counted.
     pub fn kb_held(&self, a: Action) -> bool {
-        self.bindings.keys.get(&a).is_some_and(|bs| {
+        self.scripted.contains(&a) || self.bindings.keys.get(&a).is_some_and(|bs| {
             bs.iter().any(|&Bind(id)| {
                 self.keys.iter().any(|&k| crate::keys::of_key(k) == Some(id))
                     || self.mouse.iter().any(|&m| crate::keys::of_mouse(m) == Some(id))
