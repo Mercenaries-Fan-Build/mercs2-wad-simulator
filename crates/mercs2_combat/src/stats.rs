@@ -220,6 +220,19 @@ pub struct WeaponEffects {
     pub shell_eject_template: u32,
 }
 
+/// The `RedEffectComponent` row of a template: the effect an instance of the template plays (`FUN_00488D70` reads it,
+/// [`crate::stats`]'s one reader of the class). The muzzle flash template `0x8000AED5` is
+/// `{NAME 0x6ADEED35 global_muzzleflash_blue, Duration 0.02, AutoDelete 1}`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RedEffect {
+    /// `NAME`: the effect asset's name hash.
+    pub effect: u32,
+    /// `Duration`: seconds the effect emits.
+    pub duration: f32,
+    /// `AutoDelete`: the instance deletes itself when the effect ends.
+    pub auto_delete: u32,
+}
+
 /// `WeaponRecoilVehicle` (container `0x017BC6D8`, stride 8; schema writer `FUN_0065C930`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WeaponRecoilVehicle {
@@ -386,6 +399,9 @@ pub struct WeaponTemplates {
     /// `ModifierKey.ModifierKey`: the `ModifierKeyEnum` value hash of the template (the matrix row key of a body
     /// hit's surface: the struck object's ModifierKey row, `0x00530B6B` `0x00631FB0`). Car is `pandemic_hash_m2("Car")`.
     pub modifier_key: BTreeMap<u32, u32>,
+    /// `RedEffectComponent`: the effect each template plays when instanced, by template key (the muzzle flash templates
+    /// among them). The first row of a template that holds several.
+    pub red_effect: BTreeMap<u32, RedEffect>,
 }
 
 impl WeaponTemplates {
@@ -430,6 +446,9 @@ impl WeaponTemplates {
             })?,
             damage_key: read_class(we, "DamageKey", |f| f.word("DamageKey"))?,
             modifier_key: read_class_first(we, "ModifierKey", |f| f.word("ModifierKey"))?,
+            red_effect: read_class_first(we, "RedEffectComponent", |f| {
+                Ok(RedEffect { effect: f.word("NAME")?, duration: f.f32("Duration")?, auto_delete: f.word("AutoDelete")? })
+            })?,
         })
     }
 }
@@ -912,6 +931,23 @@ mod retail {
             [0x00, 0x01, 0x01, 0xFF, 0x00, 0x00]
         );
         assert_eq!([r.aim_cap_player.to_bits(), r.aim_cap_ai.to_bits()], [0, 0]);
+    }
+
+    /// The Carbine's muzzle flash template `0x8000AED5` plays `global_muzzleflash_blue` for 0.02 s and deletes itself
+    /// (`weapon_fields.tsv` rows 32670-32676); every muzzle flash template of every weapon has such a row.
+    #[test]
+    fn the_carbine_flash_template_plays_the_blue_flash() {
+        let t = WeaponTemplates::read(&retail_worldentity()).unwrap_or_else(|e| panic!("{e}"));
+        let e = t.effects[&0x8000_7212];
+        assert_eq!((e.muzzle_flash_hardpoint, e.muzzle_flash_template), (0xB148_6EF3, 0x8000_AED5));
+        let r = t.red_effect[&0x8000_AED5];
+        assert_eq!(r.effect, pandemic_hash_m2("global_muzzleflash_blue"));
+        assert_eq!((r.effect, r.duration.to_bits(), r.auto_delete), (0x6ADE_ED35, 0.02f32.to_bits(), 1));
+        for (weapon, fx) in &t.effects {
+            if fx.muzzle_flash_template != 0 {
+                assert!(t.red_effect.contains_key(&fx.muzzle_flash_template), "weapon 0x{weapon:08X}: flash template 0x{:08X} has no RedEffectComponent", fx.muzzle_flash_template);
+            }
+        }
     }
 
     /// The WeaponScatter records the gate tables were generated from (the `#` lines of
