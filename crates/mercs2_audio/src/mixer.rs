@@ -190,6 +190,18 @@ impl PcmSource {
         self.freq
     }
 
+    /// Start at `seconds` into the wave (wave vtable `+0x88`), counted at its own rate.
+    pub fn seek(&mut self, seconds: f32) {
+        let rate = self.freq.or(self.dst_rate).unwrap_or(0);
+        self.pos = ((f64::from(seconds) * f64::from(rate)) as i64) << 32;
+    }
+
+    /// The read position in seconds (wave vtable `+0x84`), counted at the playback frequency.
+    pub fn position(&self) -> Option<f32> {
+        let rate = self.freq.or(self.dst_rate).filter(|r| *r > 0)?;
+        Some((self.pos_int() as f64 / f64::from(rate)) as f32)
+    }
+
     /// Set the Doppler factor (wave `+0xA8`, vtable `+0xE4`). Only a source built with
     /// [`with_rate`](Self::with_rate) has a frequency to scale.
     pub fn set_doppler(&mut self, factor: f32) -> Result<(), MixerError> {
@@ -575,6 +587,14 @@ impl Mixer {
             None => Err(MixerError::NotAttached(id)),
             Some(MixVoice { source: VoiceSource::Pcm(p), .. }) => Ok(p.source_rate()),
             Some(_) => Err(MixerError::NotPcm(id)),
+        }
+    }
+
+    /// A PCM voice's read position in seconds.
+    pub fn position(&self, id: VoiceId) -> Option<f32> {
+        match self.voices.get(&id) {
+            Some(MixVoice { source: VoiceSource::Pcm(p), .. }) => p.position(),
+            _ => None,
         }
     }
 
