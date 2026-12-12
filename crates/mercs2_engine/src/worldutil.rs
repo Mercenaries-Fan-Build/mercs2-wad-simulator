@@ -436,6 +436,9 @@ pub struct TemplateRecords {
     /// `WeaponUI` (container `0x17BCA48`): a template's HUD row, which the `GuiWeaponEquippedUpdate` push
     /// `0x5F01F0` reads for a runtime spawn of it ([`crate::game_world::StreamingWorld::weapon_hud_rows`]).
     pub weapon_ui: std::collections::BTreeMap<u32, crate::combat::stats::WeaponUi>,
+    /// `SoundEffect` (container `0x017BDFD8`): a key's sound set and bank
+    /// ([`crate::game_world::StreamingWorld::sound_effect_row`]).
+    pub sound_effects: std::collections::BTreeMap<u32, crate::combat::stats::SoundEffectRow>,
     /// `HomingWeapon` (container `0x17BE618`): a template's `TYPE`, which the same push tests (`0x5F0358`).
     pub homing_weapon: std::collections::BTreeMap<u32, u32>,
     /// `PhysicalLink` (container `0xDF6D88`): a template's link rows as the container holds them, in the
@@ -690,6 +693,7 @@ impl TemplateRecords {
             weapon_listeners,
             equipment_docks: crate::combat::stats::read_equipment_docks(we)?,
             weapon_ui: crate::combat::stats::read_weapon_ui(we)?,
+            sound_effects: crate::combat::stats::read_sound_effects(we)?,
             homing_weapon: crate::combat::stats::read_homing_weapon_types(we)?,
             physical_links: mercs2_formats::physical_link::template_physical_links(we)?,
             entrance_links: mercs2_formats::entrance_link::template_entrance_links(we)?,
