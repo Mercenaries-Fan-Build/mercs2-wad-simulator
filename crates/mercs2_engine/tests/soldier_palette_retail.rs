@@ -136,8 +136,22 @@ fn check_hand_hardpoint(frames: &[HandFrame], hand: usize) -> Result<usize, Stri
     Ok(moves)
 }
 
-#[test]
-fn the_armed_hero_on_foot_leaves_its_rest_palette_under_its_soldier_pose() {
+/// What one run of the armed hero gave.
+struct HeroRun {
+    init: Vec<PoseRecord>,
+    rest: Vec<[[f32; 4]; 4]>,
+    bones: Arc<BoneTable>,
+    /// The posed frames in order: the frame number, the palette, and the instance records with the hand bone's hardpoint.
+    frames: Vec<(usize, Vec<[[f32; 4]; 4]>, HandFrame)>,
+    /// Per frame, the blocks the pose reached that the port does not run (empty for a posed frame).
+    unported: Vec<Vec<u32>>,
+    /// Per frame, whether the aim bit `0x20` was set after the Update.
+    aim_bit: Vec<bool>,
+}
+
+/// `frame_count` frames of the hero `mattias` holding the rifle class and standing still, its RTHuman `+0x3C` bits 0-1 set to
+/// `aim_bits(frame)` before each Update (2 is the aim the on-foot mapper posts while the player aims or fires).
+fn run_hero(frame_count: usize, aim_bits: impl Fn(usize) -> u16) -> HeroRun {
     let path = vz_wad_path();
     let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
     let templates = TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
@@ -206,10 +220,11 @@ fn the_armed_hero_on_foot_leaves_its_rest_palette_under_its_soldier_pose() {
     let clips = |clip: u32| anims.borrow().get(&clip).cloned();
 
     let mut steps = 0u32;
-    let mut last_diff = 0f32;
-    let mut unported_all: Vec<u32> = Vec::new();
-    let mut frames: Vec<HandFrame> = Vec::new();
-    for f in 0..FRAMES {
+    let mut frames = Vec::new();
+    let mut unported_by_frame = Vec::new();
+    let mut aim_bit = Vec::new();
+    for f in 0..frame_count {
+        rt.flags_3c = (rt.flags_3c & 0xFFFC) | aim_bits(f);
         let mut node_update = |node: &mut LandMovement, rt: &mut RtHuman, rng: &mut Lcg| -> Result<(), String> {
             let sframe = SoldierFrame {
                 relation_hash: 0,
@@ -228,7 +243,8 @@ fn the_armed_hero_on_foot_leaves_its_rest_palette_under_its_soldier_pose() {
         assert!(!update.civ_update, "frame {f}: the hero is a soldier node, not a civilian");
         let mut unported = Vec::new();
         let stepped = soldier_step(&mut c, &sk, &mut records, &clips, &mut unported).unwrap_or_else(|e| panic!("frame {f}: {e}"));
-        unported_all.extend(unported.iter().copied());
+        aim_bit.push(rt.flags_3c & 0x20 != 0);
+        unported_by_frame.push(unported.clone());
         let Some(palette) = stepped else {
             println!("[soldier-palette] frame {f}: no pose (unported {unported:08X?}); the palette keeps its previous value");
             continue;
@@ -237,16 +253,74 @@ fn the_armed_hero_on_foot_leaves_its_rest_palette_under_its_soldier_pose() {
         for (i, r) in records.iter().enumerate() {
             assert_eq!(r.counter, init_counters[i].wrapping_add(2 * steps), "frame {f}: bone {i}'s counter after {steps} steps");
         }
-        last_diff = max_abs_diff(&palette, &rest);
+        let diff = max_abs_diff(&palette, &rest);
         let hardpoint = hand_hardpoint(&records, &bones, hand_hash);
-        println!("[soldier-palette] frame {f}: max |palette - rest| {last_diff:.6}; hand record pos {:?}", records[hand].pos);
-        frames.push(HandFrame { records: records.clone(), hardpoint });
+        println!("[soldier-palette] frame {f}: aim bits {} max |palette - rest| {diff:.6}; hand record pos {:.4?}", aim_bits(f), records[hand].pos);
+        frames.push((f, palette, HandFrame { records: records.clone(), hardpoint }));
     }
+    HeroRun { init, rest, bones, frames, unported: unported_by_frame, aim_bit }
+}
+
+/// The skeleton bone of [`HAND_BONE`].
+fn hand_of(bones: &BoneTable) -> usize {
+    let hand = bones.lookup(mercs2_formats::hash::pandemic_hash_m2(HAND_BONE));
+    assert_ne!(hand, BoneTable::SKELETON_MISSING, "the hero's skeleton carries {HAND_BONE}");
+    hand as usize
+}
+
+/// The hero at rest, then aiming, then at rest again: the rifle comes up and goes back down.
+///
+/// Aiming plays the soldier graph's aim tracks: "AimNodes" holds an additive track (the Subtract `+0xF98`), so the blend's second
+/// pass `0x737423` runs on every aiming frame. Without it the pose stopped at the first aiming frame and the hero kept his arms
+/// where they were while the gun was held up (the user's report of 2026-12-12).
+#[test]
+fn the_armed_hero_raises_his_rifle_to_aim_and_lowers_it_again() {
+    /// Frames 30..80 aim (the node's aim fades take 0.2 s); the hero rests before and after. With this seed the resting hero
+    /// starts a fidget, which moves the hand too, only after frame 85.
+    const AIM: std::ops::Range<usize> = 30..80;
+    const TOTAL: usize = 120;
+    let run = run_hero(TOTAL, |f| if AIM.contains(&f) { 2 } else { 0 });
+    let resting = run_hero(AIM.end, |_| 0);
+    let stopped: Vec<(usize, &Vec<u32>)> = run.unported.iter().enumerate().filter(|(_, u)| !u.is_empty()).collect();
+    assert!(stopped.is_empty(), "frames without a pose: {stopped:08X?}");
+    assert_eq!(run.frames.len(), TOTAL, "a pose on every frame");
+    let first_bit = run.aim_bit.iter().position(|b| *b).expect("the aim track reached full weight");
+    assert!(AIM.contains(&first_bit) && run.aim_bit[first_bit..AIM.end].iter().all(|b| *b), "the aim bit holds from frame {first_bit} to the end of the aim");
+    assert!(!run.aim_bit[AIM.end], "0x7405C2: the aim bit goes with the aim");
+
+    let hand = hand_of(&run.bones);
+    let at = |r: &HeroRun, f: usize| r.frames[f].2.records[hand].pos;
+    let apart = |a: [f32; 3], b: [f32; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt();
+    let (before, aimed, after) = (at(&run, AIM.start - 1), at(&run, AIM.end - 1), at(&run, TOTAL - 1));
+    println!("[soldier-palette] right hand before {before:.3?}, aiming {aimed:.3?}, after {after:.3?}");
+    // The idle moves the hand by its sway only; the aim brings it up.
+    let sway = (0..AIM.end - 1).map(|f| apart(at(&resting, f.max(AIM.start)), at(&resting, AIM.start - 1))).fold(0f32, f32::max);
+    assert!(apart(before, aimed) > 0.15 && apart(before, aimed) > 2.0 * sway, "the hand moved {} m to aim; the idle alone moves it {sway} m", apart(before, aimed));
+    assert!(apart(before, after) < 0.5 * apart(before, aimed), "back at rest the hand is {} m from where it was", apart(before, after));
+    for (f, _, h) in &run.frames {
+        let off = max_abs_diff_16(&h.hardpoint, &pose_record_matrix(&h.records[hand]));
+        assert!(off <= 1e-6, "frame {f}: what the hand holds is {off} from the hand");
+    }
+
+    // Control: the same check on the resting hero must not pass as an aim.
+    assert!(resting.aim_bit.iter().all(|b| !b), "control: a hero that does not aim never gets the aim bit");
+    assert!(apart(at(&resting, AIM.start - 1), at(&resting, AIM.end - 1)) <= 0.15, "control: the resting hero's hand stays down");
+}
+
+#[test]
+fn the_armed_hero_on_foot_leaves_its_rest_palette_under_its_soldier_pose() {
+    let HeroRun { init, rest, bones, frames, unported, .. } = run_hero(FRAMES, |_| 0);
+    let hand_hash = mercs2_formats::hash::pandemic_hash_m2(HAND_BONE);
+    let hand = hand_of(&bones);
+    let steps = frames.len();
+    let mut unported_all: Vec<u32> = unported.into_iter().flatten().collect();
     unported_all.sort_unstable();
     unported_all.dedup();
+    let last_diff = max_abs_diff(&frames.last().expect("a posed frame").1, &rest);
     println!("[soldier-palette] posed frames {steps} of {FRAMES}; unported addresses {unported_all:08X?}; final max |palette - rest| {last_diff:.6}");
-    assert!(steps >= 3, "the pose ran on {steps} of {FRAMES} frames; the pose path ran too rarely");
+    assert_eq!((steps, unported_all), (FRAMES, vec![]), "a pose on every frame");
     assert!(last_diff > 1e-3, "the hero's palette stayed at rest ({last_diff}) after {steps} steps");
+    let frames: Vec<HandFrame> = frames.into_iter().map(|f| f.2).collect();
 
     // (b): the live records give a hardpoint that follows the hand; the frozen control (the init records on every frame) must not.
     let moves = check_hand_hardpoint(&frames, hand).unwrap_or_else(|e| panic!("(b) hand hardpoint: {e}"));
