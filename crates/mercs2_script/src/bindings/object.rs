@@ -187,7 +187,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // Kill also fires the object's ObjectDeath handlers (the condition-feed via the shared event mgr).
     b.real("Kill", lua.create_function(move |lua, guid: Guid| {
         h.borrow_mut().object_kill(guid.raw());
-        super::event::fire_object_death(lua, guid.raw())?;
+        super::event::fire_object_death(lua, guid.raw(), 0, 0)?;
         Ok(())
     })?)?;
     let h = host.clone();
@@ -207,7 +207,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(if guid.is_some() { h.borrow().object_has_label(guid.raw(), &label) } else { false })
     })?)?;
     let h = host.clone();
-    b.real("SetInvincible", lua.create_function(move |_, (guid, on): (Guid, bool)| { h.borrow_mut().object_set_invincible(guid.raw(), on); Ok(()) })?)?;
+    // `0x005CE5E0`: the bool defaults to true, the reason (a name hashed by the reader) to the exe's default bit.
+    b.real("SetInvincible", lua.create_function(move |_, (guid, on, reason): (Guid, Option<bool>, Option<String>)| {
+        h.borrow_mut().object_set_invincible(guid.raw(), on.unwrap_or(true), reason.as_deref());
+        Ok(())
+    })?)?;
 
     // --- identity / naming (real: host state) ---
     let h = host.clone();
@@ -235,7 +239,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("IsDisguised", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_is_disguised(guid.raw())))?)?;
     let h = host.clone();
-    b.real("GetInvincible", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_get_invincible(guid.raw())))?)?;
+    b.real("GetInvincible", lua.create_function(move |_, (guid, reason): (Guid, Option<String>)| Ok(h.borrow().object_get_invincible(guid.raw(), reason.as_deref())))?)?;
     let h = host.clone();
     b.real("IsTemplate", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_is_template(guid.raw())))?)?;
 
@@ -303,7 +307,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("FadeOut", lua.create_function(move |_, guid: Guid| { h.borrow_mut().object_fade_out(guid.raw()); Ok(()) })?)?;
     let h = host.clone();
-    b.real("SetUnkillable", lua.create_function(move |_, (guid, on): (Guid, bool)| { h.borrow_mut().object_set_unkillable(guid.raw(), on); Ok(()) })?)?;
+    b.real("SetUnkillable", lua.create_function(move |_, (guid, on, reason): (Guid, Option<bool>, Option<String>)| {
+        h.borrow_mut().object_set_unkillable(guid.raw(), on.unwrap_or(true), reason.as_deref());
+        Ok(())
+    })?)?;
     let h = host.clone();
     b.real("SetInfiniteAmmo", lua.create_function(move |_, (guid, on): (Guid, bool)| { h.borrow_mut().object_set_infinite_ammo(guid.raw(), on); Ok(()) })?)?;
 
