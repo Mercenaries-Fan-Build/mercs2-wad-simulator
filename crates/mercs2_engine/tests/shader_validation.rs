@@ -63,7 +63,7 @@ fn post_shader_has_expected_entry_points() {
     let module = naga::front::wgsl::parse_str(include_str!("../src/post.wgsl")).expect("parse post.wgsl");
     let names: Vec<&str> = module.entry_points.iter().map(|e| e.name.as_str()).collect();
     for want in [
-        "vs_main", "fs_down", "fs_down_enc", "fs_blur_h", "fs_blur_v", "fs_combine", "fs_log_lum", "fs_exp_avg",
+        "vs_main", "fs_down", "fs_down2", "fs_down3", "fs_blur_h", "fs_blur_v", "fs_combine", "fs_log_lum", "fs_exp_avg",
         "fs_adaptive", "fs_tonemap",
     ] {
         assert!(names.contains(&want), "post.wgsl missing entry point {want}; has {names:?}");
