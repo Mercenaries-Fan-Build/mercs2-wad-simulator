@@ -1864,6 +1864,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
         let (stream_terrain, stream) = streaming.into_streaming_world(self.guids.clone(), Some(ctx.world.clone()), self.runtime.havok_game.system_groups(), ctx.scope);
         let stream = Rc::new(RefCell::new(stream));
         self.script_host.borrow_mut().attach_stream(stream.clone());
+        stream.borrow_mut().attach_script_refs(self.script.script_refs_handle());
         self.runtime.gameplay.attach_stream(stream.clone());
         if !interior_only {
             scene.load_model(
@@ -1971,6 +1972,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                             .unwrap_or_else(|e| panic!("[riding] {e}"));
                         let ops = stream.borrow_mut().take_human_ops();
                         runtime.drain_human_ops(&host, &guids, &world, &stream, ops, logged);
+                        mercs2_engine::script_host::drain_object_scripts(&self.script, &host, &stream, &world);
                         settled
                     };
                     let now = std::time::Instant::now();
@@ -2066,6 +2068,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                         };
                         // The rest of the completes the step's activations ran.
                         self.runtime.drain_human_ops(&self.script_host, &self.guids, ctx.world, stream, ops, &mut self.unported_listeners);
+                        mercs2_engine::script_host::drain_object_scripts(&self.script, &self.script_host, stream, ctx.world);
                         steps += 1;
                         stream.borrow().settled()
                     };
@@ -3880,6 +3883,7 @@ impl Mercs2Game {
     /// runtime, the human ops `stream` queued.
     fn apply_human_ops(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, ops: Vec<mercs2_engine::game_world::HavokOp>) {
         self.runtime.drain_human_ops(&self.script_host, &self.guids, world, stream, ops, &mut self.unported_listeners);
+        mercs2_engine::script_host::drain_object_scripts(&self.script, &self.script_host, stream, world);
     }
 
     /// One controller pass ([`mercs2_engine::spawn::update_human_controllers`]) over `world` with `dt`, the streaming world
