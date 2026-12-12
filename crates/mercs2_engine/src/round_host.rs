@@ -79,6 +79,8 @@ pub struct KillSide {
     pub lives: BTreeMap<u32, [f32; 2]>,
     /// The humans the handler gave to its human tail `FUN_00521700`, in order.
     pub dead_humans: Vec<u32>,
+    /// The records the handler's last call `FUN_004D5140` posted to the object-death queue, in order: `{guid, word4, word8}`.
+    pub deaths: Vec<[u32; 3]>,
 }
 
 /// An `Err` for a read or write of `what`, whose exe container the engine does not hold.
@@ -492,8 +494,10 @@ impl KillHost for EngineRoundHost<'_> {
         self.unported_once(0x0052_4864, guid, "the kill tail of an object neither round nor human (its state machine, else its deletion): it stays with health 0");
         Ok(())
     }
+    /// `FUN_004D5140`: the post to the object-death queue, which the event manager's walk takes ([`crate::gameplay::GameplaySystems::take_object_deaths`]).
+    /// Not ported: the queue's other subscribers (the ones the corpse manager would be among, not read).
     fn kill_done(&mut self, record: &KillRecord) -> Result<(), String> {
-        self.unported_once(0x004D_5140, record.guid, "the object-death queue's post (Event.ObjectDeath, the corpse manager)");
+        self.kill_side(record.guid, "the object-death queue 0x011BA250")?.deaths.push([record.guid, record.word4, record.word8]);
         Ok(())
     }
 }
