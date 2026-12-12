@@ -493,6 +493,87 @@ pub fn follow_humans(ecs: &mercs2_core::World, game: &mut crate::havok::HavokGam
     }
 }
 
+/// Which humans [`character_pass`] moves: the exe's one pass runs every human at once, the port's on-foot steps
+/// run the player's before its camera and the others' after it.
+pub enum Walkers<'a> {
+    /// The hero, whose step its player's controller ran.
+    Hero(&'a mut crate::player::PlayerController),
+    /// Every other human on foot ([`move_unpossessed_humans`]); the entity is the hero's.
+    Others(Option<mercs2_core::Entity>),
+}
+
+/// The character pass `0x429A90` ([`mercs2_physics::hkp::character::character_pass`]) for `who`, after their
+/// steps against the fixed world: each is cast from where its proxy is to where its step put it against the
+/// moving bodies (vehicles, dynamic props, other humans), slides along them, is carried or pushed by them, and
+/// pushes them. The proxy ends where the human does. A seated human skips it, as `FUN_00428C70` does.
+/// `dt` is the frame's time.
+pub fn character_pass(ecs: &mut mercs2_core::World, game: &mut crate::havok::HavokGame, world: &mut mercs2_physics::hkp::HavokWorld, who: Walkers, dt: f32) {
+    use mercs2_physics::hkp::character::{character_pass, HumanMove, HumanMoved, HumanPhysicsActor};
+    let hero = match &who {
+        Walkers::Hero(c) => c.entity,
+        Walkers::Others(hero) => *hero,
+    };
+    let moved: Vec<(mercs2_core::Entity, HumanMoved)> = {
+        let mut query = ecs.query::<(mercs2_core::Entity, &mut HumanPhysicsActor, &mercs2_core::Transform, Option<&UnpossessedStep>)>();
+        let mut entities = Vec::new();
+        let mut moves = Vec::new();
+        for (e, actor, t, step) in query.iter() {
+            let controller = match &who {
+                Walkers::Hero(c) if hero == Some(e) => Some(&**c),
+                Walkers::Others(_) if hero != Some(e) => step.and_then(|s| s.0.as_ref()),
+                _ => continue,
+            };
+            if actor.seated {
+                continue;
+            }
+            let (on_ground, on_body) = controller.map_or((true, false), |c| c.standing());
+            let gravity = controller.map_or(mercs2_physics::DEFAULT_GRAVITY, |c| c.physics().gravity);
+            entities.push(e);
+            let from = controller.map(|c| c.stepped_from());
+            moves.push(HumanMove { actor, from, target: t.translation, gravity, floor: (on_ground && !on_body).then_some(t.translation.y), on_body });
+        }
+        let (moved, refused) = character_pass(world, &mut moves, dt, &mut game.links);
+        log_unported_pairs(refused);
+        entities.into_iter().zip(moved).collect()
+    };
+    match who {
+        Walkers::Hero(c) => {
+            for (_, m) in moved.iter().filter(|(_, m)| m.touched) {
+                c.moved(ecs, m.position, m.velocity, m.carried);
+            }
+        }
+        Walkers::Others(_) => {
+            for (e, m) in moved.iter().filter(|(_, m)| m.touched) {
+                let held = ecs.get::<&mut UnpossessedStep>(*e).ok().and_then(|mut s| s.0.take());
+                if let Some(mut c) = held {
+                    c.moved(ecs, m.position, m.velocity, m.carried);
+                    if let Ok(mut s) = ecs.get::<&mut UnpossessedStep>(*e) {
+                        s.0 = Some(c);
+                    }
+                } else if let Ok(mut t) = ecs.get::<&mut mercs2_core::Transform>(*e) {
+                    t.translation = m.position;
+                }
+            }
+        }
+    }
+}
+
+/// Says once for each pair of shapes the character's cast has no ported agent for; such a body stays open to
+/// walk through.
+fn log_unported_pairs(refused: Vec<String>) {
+    static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if refused.is_empty() {
+        return;
+    }
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    for why in refused {
+        if !said.contains(&why) {
+            println!("[unported] the character's cast 0x8217AF78: {why} (stream ground); the human passes through that shape");
+            said.insert(why);
+        }
+    }
+}
+
 /// The character step's state of a human no player possesses ([`move_unpossessed_humans`]); none while it rides.
 struct UnpossessedStep(Option<crate::player::PlayerController>);
 
