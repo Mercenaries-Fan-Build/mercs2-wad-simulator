@@ -265,7 +265,7 @@ impl EngineHost for HarnessHost {
         let guid = self.resolve(guid);
         self.objs.get(&guid).map(|o| o.labels.contains(label)).unwrap_or(false)
     }
-    fn object_set_invincible(&mut self, _guid: u64, _on: bool) {}
+    fn object_set_invincible(&mut self, _guid: u64, _on: bool, _reason: Option<&str>) {}
 
     // sys
     fn sys_request_game_state(&mut self, state: &str) {
