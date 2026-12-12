@@ -119,7 +119,7 @@ fn light_data() -> array<vec4<f32>, 27> {
 // view depth. The map is not drawn while the scene has no sun (`record_shadow_cascade`).
 fn sun_shadow(wpos: vec3<f32>, view_depth: f32, gl: array<vec4<f32>, 27>) -> f32 {
     if (cam.sun.w <= 0.0) { return 1.0; }
-    return faded_shadow(shadow_factor(wpos), view_depth, gl[9]);
+    return faded_shadow(shadow_factor(wpos, view_depth, gl), view_depth, gl[9]);
 }
 
 // The pixel stage's last step in every lit world shader: `clamp(col · Lex + Lin, 1e-5, 30000)`. A blended
@@ -166,7 +166,19 @@ fn shadow_tap(uv_tile: vec2<f32>, c: i32, ref_depth: f32) -> f32 {
 // SMALLEST (tightest) cascade whose light-clip box contains the fragment (crisp near, wide far), then
 // PCF-samples that cascade's atlas tile. Fragments outside every cascade read as lit (a blob fallback
 // grounds those casters instead — see scene.rs record_blob).
-fn shadow_factor(wpos: vec3<f32>) -> f32 {
+fn shadow_factor(wpos: vec3<f32>, view_depth: f32, gl: array<vec4<f32>, 27>) -> f32 {
+    // The game's cascades are the view's depth slabs (`params.y`): the cascade is the count of
+    // `shadowSlices` nearer than the fragment (PgDiffSpecNormFP_3 lines 34–37), and the compare has no bias
+    // of its own. Past the last slab the fade has already taken the shadow away.
+    if (shadowp.params.y > 0.5) {
+        let k = i32(dot(select(vec4<f32>(0.0), vec4<f32>(1.0), gl[10] < vec4<f32>(view_depth)), vec4<f32>(1.0)));
+        if (k > 3) { return 1.0; }
+        let p = (shadowp.cascades[k] * vec4<f32>(wpos, 1.0)).xyz;
+        let at = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5, 0.5);
+        if (lights.count.z == 0u) { return shadow_tap(at, k, p.z); }
+        return sample_cascade(at, k, p.z);
+    }
+    // A tool's preview (`Scene::set_shadow`): nested boxes, the smallest that holds the fragment.
     let bias = 0.0015; // constant depth bias vs acne (pairs with the pipeline slope bias)
     for (var c = 0; c < 4; c = c + 1) {
         let lc = shadowp.cascades[c] * vec4<f32>(wpos, 1.0);
