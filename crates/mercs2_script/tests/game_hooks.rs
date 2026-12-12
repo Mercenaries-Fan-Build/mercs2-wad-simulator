@@ -60,6 +60,8 @@ struct HarnessHost {
     guids: Rc<RefCell<mercs2_core::GuidMap>>,
     /// The real widget tree the `_GuiInternal` binders drive.
     hud: mercs2_ui::WidgetTree,
+    /// The live `ObjectFilter` handles (`ObjectFilter.Create`/`Copy`/`_GC`), the same registry the engine host holds.
+    object_filters: mercs2_core::ObjectFilterRegistry,
 }
 
 impl HarnessHost {
@@ -266,6 +268,64 @@ impl EngineHost for HarnessHost {
         self.objs.get(&guid).map(|o| o.labels.contains(label)).unwrap_or(false)
     }
     fn object_set_invincible(&mut self, _guid: u64, _on: bool, _reason: Option<&str>) {}
+    fn object_filter_create(&mut self) -> u64 {
+        self.object_filters.create()
+    }
+    fn object_filter_copy(&mut self, src: u64) -> u64 {
+        self.object_filters.copy(src)
+    }
+    fn object_filter_set_expr(&mut self, handle: u64, expr: &str) {
+        if let Some(f) = self.object_filters.get_mut(handle) {
+            f.expr = expr.to_string();
+        }
+    }
+    fn object_filter_add(&mut self, handle: u64, guid: u64, exclude: bool) {
+        if let Some(f) = self.object_filters.get_mut(handle) {
+            f.add(guid, exclude);
+        }
+    }
+    fn object_filter_remove(&mut self, handle: u64, guid: u64) {
+        if let Some(f) = self.object_filters.get_mut(handle) {
+            f.remove(guid);
+        }
+    }
+    fn object_filter_clear(&mut self, handle: u64) {
+        if let Some(f) = self.object_filters.get_mut(handle) {
+            f.clear_objects();
+        }
+    }
+    fn object_filter_use_players(&mut self, handle: u64, on: bool) {
+        if let Some(f) = self.object_filters.get_mut(handle) {
+            f.use_players = on;
+        }
+    }
+    fn object_filter_objects(&self, handle: u64) -> Vec<u64> {
+        self.object_filters.get(handle).map(|f| f.include.clone()).unwrap_or_default()
+    }
+    fn object_filter_coop_player_guid(&self, handle: u64) -> Option<u64> {
+        self.object_filters.get(handle).and_then(|f| f.coop_player_guid())
+    }
+    fn object_filter_eval(&self, handle: u64, guid: u64) -> bool {
+        match self.object_filters.get(handle) {
+            Some(f) => {
+                // The `0xF0000000` any-character entry passes a player's character, as the engine host does.
+                let any_player = f.use_players
+                    || f.include.contains(&mercs2_player::ANY_CHARACTER_SENTINEL)
+                    || f.exclude.contains(&mercs2_player::ANY_CHARACTER_SENTINEL);
+                if any_player && self.player.borrow().roster.by_character(guid).is_some() {
+                    return true;
+                }
+                f.matches(guid, |label| self.object_has_label(guid, label))
+            }
+            None => false,
+        }
+    }
+    fn object_filter_gc(&mut self, handle: u64) {
+        self.object_filters.remove(handle);
+    }
+    fn object_filter_live(&self, handle: u64) -> bool {
+        self.object_filters.get(handle).is_some()
+    }
 
     // sys
     fn sys_request_game_state(&mut self, state: &str) {
