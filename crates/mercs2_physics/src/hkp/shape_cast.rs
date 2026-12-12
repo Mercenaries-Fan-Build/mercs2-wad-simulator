@@ -17,10 +17,11 @@
 
 use super::body::{d3dx_matrix_rotation_quaternion, d3dx_quaternion_normalize, matrix_to_transform, IDENTITY_TRANSFORM};
 use super::broadphase::Broadphase;
+use super::capsule_agent::capsule_capsule_closest_points;
 use super::convex_agent::{get_closest_points, linear_cast, CastCollector, CastPoint, LinearCastInput, ShapeB};
 use super::dispatch::{agent2_record, agent2_type};
 use super::input::AgentConfig;
-use super::narrowphase::CdShape;
+use super::narrowphase::{CdShape, GroupFilter};
 use super::penetrations::Side;
 use super::raycast::{clip_segment, cut_segment, record_point_fraction, Collidable, NO_KEY};
 use super::shape::{a_inverse_times_b, ChildShape, Convex, ConvexShape, MoppBvTreeShape, Transform, TriangleShape, Vec4};
@@ -48,6 +49,8 @@ pub const CAST_IGNORE_KEYS: usize = 64;
 
 /// The agents' linearCast functions the port runs ([`super::dispatch::AGENT2_RECORDS`] `+0x0C`).
 const LINEAR_CAST_CONVEX: u32 = 0x8CF700;
+/// The symmetric convex adapter: the [`Flip`] collectors round the swapped pair's linearCast.
+const LINEAR_CAST_SYMMETRIC: u32 = 0x8BCDD0;
 const LINEAR_CAST_SHAPE_LIST: u32 = 0x8ACFB0;
 const LINEAR_CAST_LIST: u32 = 0x8AC740;
 /// Agent #13's flip adapter (a MOPP A against a convex B): the [`Flip`] collector round `0x8C82C0(b, a)`.
@@ -68,6 +71,7 @@ const MESH_CHILD_FILTER_INFO: u32 = 0;
 /// The getClosestPoints `0x8CF700` asks for each pair ([`super::dispatch::AGENT2_RECORDS`] `+0x08`).
 const CLOSEST_CONVEX: u32 = 0x8CEB30;
 const CLOSEST_SPHERE_TRIANGLE: u32 = 0x8B4810;
+const CLOSEST_CAPSULE_CAPSULE: u32 = 0x8B7130;
 
 /// The cast as `0x44CE10` gives `0x414CD0`: the shape (the car's sphere `0x8A92B0`), its start position and
 /// rotation (the third argument's struct: position `+0x00`, quaternion `+0x10`), the end (`*EDX`) and the layer
@@ -173,6 +177,20 @@ impl<H: Copy> Body<'_, H> {
 trait PointSink<H> {
     fn early_out(&self) -> f32;
     fn add(&mut self, p: &CastPoint, a: &Body<H>, b: &Body<H>) -> Result<(), String>;
+
+    /// The start collector's addCdPoint; nothing here is a NULL startCollector.
+    fn add_start(&mut self, _p: &CastPoint, _a: &Body<H>, _b: &Body<H>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// The collision input's shape-collection filter for `x`'s child of info `child_info` against `y`: the
+    /// world cast's stack filter ([`collection_filter`]) unless the cast runs with another.
+    fn child_passes(&self, y: &Body<H>, x: &Body<H>, child_info: u32) -> Result<bool, String>
+    where
+        H: Copy,
+    {
+        collection_filter(y, x, child_info)
+    }
 }
 
 impl<H: Copy> PointSink<H> for GameCastCollector<'_, H> {
@@ -227,16 +245,9 @@ struct Flip<'c, H> {
     parent: &'c mut dyn PointSink<H>,
 }
 
-impl<H: Copy> PointSink<H> for Flip<'_, H> {
-    fn early_out(&self) -> f32 {
-        self.early_out
-    }
-
-    /// `0x8CDF90(event)`: with f the point's distance (`+0x1C`), the position moved along the path,
-    /// f32(path·f + position) per lane on the x87 stack (w: f·path.w + position.w), the normal negated
-    /// (`fchs`) with w = f, and the two cdBodies swapped; the inner collector's addCdPoint, then earlyOut =
-    /// the inner collector's (`0x8CE01C`).
-    fn add(&mut self, p: &CastPoint, a: &Body<H>, b: &Body<H>) -> Result<(), String> {
+impl<H> Flip<'_, H> {
+    /// `0x8CDF90`'s flipped point.
+    fn flipped(&self, p: &CastPoint) -> CastPoint {
         let f = ld(p.normal[3]);
         let mut q = *p;
         for k in 0..3 {
@@ -244,6 +255,32 @@ impl<H: Copy> PointSink<H> for Flip<'_, H> {
             q.normal[k] = -p.normal[k];
         }
         q.position[3] = st(fadd(fmul(f, ld(self.path[3])), ld(p.position[3])));
+        q
+    }
+}
+
+impl<H: Copy> PointSink<H> for Flip<'_, H> {
+    fn early_out(&self) -> f32 {
+        self.early_out
+    }
+
+    /// The adapters put the same collector, with the same path, round the start collector
+    /// (`0x8ACFB0`'s second, `0xB57090` at its frame `-0xB0`).
+    fn add_start(&mut self, p: &CastPoint, a: &Body<H>, b: &Body<H>) -> Result<(), String> {
+        let q = self.flipped(p);
+        self.parent.add_start(&q, b, a)
+    }
+
+    fn child_passes(&self, y: &Body<H>, x: &Body<H>, child_info: u32) -> Result<bool, String> {
+        self.parent.child_passes(y, x, child_info)
+    }
+
+    /// `0x8CDF90(event)`: with f the point's distance (`+0x1C`), the position moved along the path,
+    /// f32(path·f + position) per lane on the x87 stack (w: f·path.w + position.w), the normal negated
+    /// (`fchs`) with w = f, and the two cdBodies swapped; the inner collector's addCdPoint, then earlyOut =
+    /// the inner collector's (`0x8CE01C`).
+    fn add(&mut self, p: &CastPoint, a: &Body<H>, b: &Body<H>) -> Result<(), String> {
+        let q = self.flipped(p);
         self.parent.add(&q, b, a)?;
         self.early_out = self.parent.early_out();
         Ok(())
@@ -265,6 +302,10 @@ impl<H: Copy> CastCollector for Bound<'_, '_, H> {
     fn add_cd_point(&mut self, point: &CastPoint) -> Result<(), String> {
         self.sink.add(point, self.a, self.b)
     }
+
+    fn add_start_point(&mut self, point: &CastPoint) -> Result<(), String> {
+        self.sink.add_start(point, self.a, self.b)
+    }
 }
 
 /// The input an adapter hands its worker: a copy (`rep movsd`, 0x70 bytes) with the path negated (`fchs`).
@@ -285,9 +326,11 @@ fn negated(input: &LinearCastInput) -> LinearCastInput {
 ///   arm at `0x8AA858`: the same [`Flip`] round the collector and `0x8C82C0(b, a)` ([`mopp_linear_cast`]) with
 ///   the path negated (`rep movsd` of 0x70 bytes, then `fchs` on the four lanes of `+0x50`).
 ///
-/// Every other linearCast is an error naming it. The captures reach no other: #14's `0x8C82C0` directly needs a
-/// MOPP root, which neither capture holds, and the symmetric convex adapter `0x8BCDD0` is the linearCast of no
-/// (child, sphere) or (sphere, leaf) pair of the shape types they hold.
+/// - `0x8BCDD0`: the same [`Flip`] round the swapped convex pair's linearCast.
+///
+/// Every other linearCast is an error naming it. The car's captures reach no other: #14's `0x8C82C0` directly
+/// needs a MOPP root, which neither capture holds, and `0x8BCDD0` is the linearCast of no (child, sphere) or
+/// (sphere, leaf) pair of the shape types they hold; the character's capsule reaches it.
 fn linear_cast_pair<H: Copy>(a: &Body<H>, b: &Body<H>, input: &LinearCastInput, sink: &mut dyn PointSink<H>) -> Result<(), String> {
     let (ta, tb) = (a.shape.shape_type(), b.shape.shape_type());
     let t = agent2_type(ta, tb);
@@ -314,11 +357,16 @@ fn linear_cast_pair<H: Copy>(a: &Body<H>, b: &Body<H>, input: &LinearCastInput, 
                         (CdShape::Convex(Convex::Sphere(s)), CdShape::Triangle(tri)) => Ok(sphere_triangle_closest_points(s, tri, world_from_a, &b.transform, tolerance)),
                         _ => Err(format!("0x8B4810 on shape types ({ta}, {tb})")),
                     },
+                    CLOSEST_CAPSULE_CAPSULE => match (a.shape, b.shape) {
+                        (CdShape::Convex(Convex::Capsule(c)), CdShape::Convex(Convex::Capsule(d))) => Ok(capsule_capsule_closest_points(c, d, world_from_a, &b.transform, tolerance)),
+                        _ => Err(format!("0x8B7130 on shape types ({ta}, {tb})")),
+                    },
                     va => Err(format!("agent2 #{t} getClosestPoints 0x{va:06X} for shape types ({ta}, {tb}) is not ported")),
                 }
             };
             linear_cast(input, &a.transform, &mut closest, &mut Bound { sink, a, b })
         }
+        LINEAR_CAST_SYMMETRIC => linear_cast_pair(b, a, &negated(input), &mut Flip { early_out: f32::from_bits(FRESH_EARLY_OUT), path: input.path, parent: sink }),
         LINEAR_CAST_SHAPE_LIST => list_linear_cast(b, a, &negated(input), &mut Flip { early_out: f32::from_bits(FRESH_EARLY_OUT), path: input.path, parent: sink }),
         LINEAR_CAST_LIST => list_linear_cast(a, b, input, sink),
         LINEAR_CAST_MOPP_SHAPE_FLIPPED => mopp_linear_cast(b, a, &negated(input), &mut Flip { early_out: f32::from_bits(FRESH_EARLY_OUT), path: input.path, parent: sink }),
@@ -364,7 +412,7 @@ fn list_linear_cast<H: Copy>(x: &Body<H>, y: &Body<H>, input: &LinearCastInput, 
         return Err("0x8AC7C0: a list without children (getFirstKey answers key 0)".into());
     }
     for (key, child) in list.children.iter().enumerate() {
-        if !collection_filter(y, x, child.collision_filter_info)? {
+        if !sink.child_passes(y, x, child.collision_filter_info)? {
             continue;
         }
         let shape = match &child.shape {
@@ -802,4 +850,87 @@ pub fn world_shape_cast<'s, H: Copy + Eq + Hash + Ord + Debug>(
     let Some(held) = collector.closest else { return Ok(None) };
     let (_, fraction) = record_point_fraction(&translation, &to_user, held.normal[3], &from_user, &to_user);
     Ok(Some(WorldShapeCastHit { normal: [held.normal[0], held.normal[1], held.normal[2]], point: [held.position[0], held.position[1], held.position[2]], fraction, root: held.root_b }))
+}
+
+/// One point of an `hkpAllCdPointCollector` (vtable `0xB5B030`, 0x30 bytes a point): the contact with its
+/// distance or cast fraction in the normal's w lane, and the other body's root and key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CdPoint<H> {
+    pub position: Vec4,
+    pub normal: Vec4,
+    pub root_b: H,
+    pub key_b: u32,
+}
+
+/// The two collectors of one character cast job (`+0x230` cast hits, `+0x90` start points). Their earlyOut
+/// stays the fresh one, so every point is kept, in the order the agents gave them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CastPoints<H> {
+    pub cast: Vec<CdPoint<H>>,
+    pub start: Vec<CdPoint<H>>,
+}
+
+struct AllPoints<'f, H> {
+    filter: &'f GroupFilter,
+    points: CastPoints<H>,
+}
+
+impl<H: Copy> AllPoints<'_, H> {
+    fn point(p: &CastPoint, b: &Body<H>) -> Result<CdPoint<H>, String> {
+        let (Side::World(root_b), _) = b.top() else {
+            return Err("a character cast's point with the phantom as its cdBodyB".into());
+        };
+        Ok(CdPoint { position: p.position, normal: p.normal, root_b, key_b: b.key })
+    }
+}
+
+impl<H: Copy> PointSink<H> for AllPoints<'_, H> {
+    fn early_out(&self) -> f32 {
+        f32::from_bits(FRESH_EARLY_OUT)
+    }
+
+    fn add(&mut self, p: &CastPoint, _a: &Body<H>, b: &Body<H>) -> Result<(), String> {
+        self.points.cast.push(Self::point(p, b)?);
+        Ok(())
+    }
+
+    fn add_start(&mut self, p: &CastPoint, _a: &Body<H>, b: &Body<H>) -> Result<(), String> {
+        self.points.start.push(Self::point(p, b)?);
+        Ok(())
+    }
+
+    /// The phantom's agents hold the world's own collision input, so a collection's child is tested by the
+    /// group filter ([`GroupFilter::is_collision_enabled`]) against the other body's root.
+    fn child_passes(&self, y: &Body<H>, _x: &Body<H>, child_info: u32) -> Result<bool, String> {
+        Ok(self.filter.is_collision_enabled(child_info, y.top().1))
+    }
+}
+
+/// The cast of a character's phantom, as the batch runs each job (x360 `0x8217AF78`, the loop PC `0x24F2FC0`
+/// runs in the VM): the linearCast of `shape` at `transform` along `path` against each of `others` in turn, both
+/// collectors filled. `tolerance` is the start points' (keepDistance + keepContactTolerance), `extra` the
+/// maxExtraPenetration. A pair whose agent is not ported gives no point and its reason in the second list.
+pub fn phantom_linear_cast<H: Copy>(
+    shape: &Convex,
+    filter_info: u32,
+    transform: &Transform,
+    path: &Vec4,
+    (tolerance, extra): (f32, f32),
+    config: &AgentConfig,
+    filter: &GroupFilter,
+    others: &[(H, Collidable<'_>)],
+) -> (CastPoints<H>, Vec<String>) {
+    let length = (path[0] * path[0] + path[1] * path[1] + path[2] * path[2]).sqrt();
+    let input = LinearCastInput { tolerance, path: *path, max_extra_penetration: extra, cached_path_length: length, config: *config };
+    let a = Body { shape: CdShape::Convex(shape), key: NO_KEY, transform: *transform, parent: None, root: Some((Side::Query, filter_info)) };
+    let mut sink = AllPoints { filter, points: CastPoints { cast: Vec::new(), start: Vec::new() } };
+    let mut refused = Vec::new();
+    for (h, c) in others {
+        let Some(root) = c.shape else { continue };
+        let b = Body { shape: CdShape::of_root(root), key: c.key, transform: c.motion, parent: None, root: Some((Side::World(*h), c.filter_info)) };
+        if let Err(e) = linear_cast_pair(&a, &b, &input, &mut sink) {
+            refused.push(e);
+        }
+    }
+    (sink.points, refused)
 }
