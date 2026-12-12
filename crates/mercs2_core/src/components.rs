@@ -341,6 +341,15 @@ pub struct RtHuman {
 pub const RT_HUMAN_FLAGS_3E_LIVE: u16 = 0x00EC;
 
 impl RtHuman {
+    /// The facing of a body turned by `q`, the rotated +Z axis, for a quaternion of any length: the creation's
+    /// (`0x667FAC..0x668043`) and the human step's (`FUN_00426BD0`, `0x426C1B..0x426CBE`).
+    pub fn facing_of(q: Quat) -> Vec3 {
+        let (x, y, z, w) = (q.x, q.y, q.z, q.w);
+        let s = 2.0 / (x * x + y * y + z * z + w * w);
+        let (ws, zs) = (w * s, z * s);
+        Vec3::new(y * ws + x * zs, y * zs - x * ws, w * ws + z * zs - 1.0)
+    }
+
     /// The record `FUN_00667CB0` creates for a human whose transform rotation is `rotation` (`None`
     /// when `0x665AF0` finds no transform) and whose Carryable lookup (`0x17BE758`,
     /// `0x667D83..0x667DA7`: a record whose word 0 is 0) says it is `carried`.
@@ -349,15 +358,7 @@ impl RtHuman {
     /// `[0xB9B664]` = 1.0; `0x667FAC..0x668043`) — the rotated +Z axis, computed as the exe computes
     /// it for a quaternion of any length; `(0, 0, 1)` without a transform (`0x668049..0x668057`).
     pub fn at_creation(rotation: Option<Quat>, carried: bool) -> RtHuman {
-        let facing = match rotation {
-            Some(q) => {
-                let (x, y, z, w) = (q.x, q.y, q.z, q.w);
-                let s = 2.0 / (x * x + y * y + z * z + w * w);
-                let (ws, zs) = (w * s, z * s);
-                Vec3::new(y * ws + x * zs, y * zs - x * ws, w * ws + z * zs - 1.0)
-            }
-            None => Vec3::new(0.0, 0.0, 1.0),
-        };
+        let facing = rotation.map_or(Vec3::new(0.0, 0.0, 1.0), Self::facing_of);
         RtHuman {
             facing,
             facing_0c: facing,
