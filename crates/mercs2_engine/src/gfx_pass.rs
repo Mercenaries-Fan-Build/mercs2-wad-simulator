@@ -100,9 +100,8 @@ impl WadImages {
         Ok(WadImages { wads, index, movies, scripts, script_blocks, sound, tables })
     }
 
-    /// The `data` body of a sound bank or cue table, by type and name; `None` when no WAD has it.
-    pub fn sound_data(&mut self, type_hash: u32, name: &str) -> Result<Option<Vec<u8>>, String> {
-        let hash = mercs2_formats::hash::pandemic_hash_m2(name);
+    /// The `data` body of a sound bank or cue table, by type and name hash; `None` when no WAD has it.
+    pub fn sound_data(&mut self, type_hash: u32, hash: u32) -> Result<Option<Vec<u8>>, String> {
         let Some(&(w, block)) = self.sound.get(&(type_hash, hash)) else { return Ok(None) };
         let bytes = crate::wad::decompress_block_index(&mut self.wads[w], block)?;
         let (count, entries) = mercs2_formats::ucfx::parse_block_entry_table(&bytes);
@@ -110,13 +109,13 @@ impl WadImages {
         for e in &entries {
             let end = at + e.chunk_size as usize;
             if e.type_hash == type_hash && e.name_hash == hash {
-                let chunk = bytes.get(at..end).ok_or_else(|| format!("{name} overruns its block"))?;
-                let body = mercs2_formats::ucfx::extract_chunk_body(chunk, b"data").ok_or_else(|| format!("{name} has no data chunk"))?;
+                let chunk = bytes.get(at..end).ok_or_else(|| format!("0x{hash:08X} overruns its block"))?;
+                let body = mercs2_formats::ucfx::extract_chunk_body(chunk, b"data").ok_or_else(|| format!("0x{hash:08X} has no data chunk"))?;
                 return Ok(Some(body));
             }
             at = end;
         }
-        Err(format!("block {block} lost {name}"))
+        Err(format!("block {block} lost 0x{hash:08X}"))
     }
 
     /// Hand over the scripts these WADs hold: each script resource, by its name hash.
