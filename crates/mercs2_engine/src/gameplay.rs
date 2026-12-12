@@ -85,6 +85,8 @@ pub struct GameplaySystems {
     fire_camera: Vec<[u32; 9]>,
     /// The humans killed since the last [`Self::take_human_deaths`].
     human_deaths: Vec<u32>,
+    /// The object-death records `{guid, word4, word8}` the kill handler posted since the last [`Self::take_object_deaths`].
+    object_deaths: Vec<[u32; 3]>,
 }
 
 /// `pandemic_hash_m2("Die")`: the event `0x00521810` posts for a killed human, `{guid, Die, 0}`, through `0x00423D10`. A man
@@ -156,6 +158,7 @@ impl GameplaySystems {
             fire_events: Vec::new(),
             fire_camera: Vec::new(),
             human_deaths: Vec::new(),
+            object_deaths: Vec::new(),
         }
     }
 
@@ -189,6 +192,12 @@ impl GameplaySystems {
     /// `Die` message to the AI message ring ([`HUMAN_DIE`]).
     pub fn take_human_deaths(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.human_deaths)
+    }
+
+    /// The records the kill handler's last call `FUN_004D5140` posted since the last take, for the script host's
+    /// object-death queue ([`crate::script_host::GameScriptHost::post_object_death`]).
+    pub fn take_object_deaths(&mut self) -> Vec<[u32; 3]> {
+        std::mem::take(&mut self.object_deaths)
     }
 
     /// The projectile pass's state: the rounds in flight (`0x017BED48`), the round pool and its counters.
@@ -345,6 +354,7 @@ impl GameplaySystems {
                     h.cur = *cur;
                 }
             }
+            self.object_deaths.extend(side.deaths);
             for guid in side.dead_humans {
                 println!("[damage] human 0x{guid:08X} died");
                 // The body keeps its pose: the PhysicsActorRagdoll 0x017BF928 the Die action starts is not ported, and the
