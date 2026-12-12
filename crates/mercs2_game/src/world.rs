@@ -3908,6 +3908,8 @@ impl Mercs2Game {
     /// [`mercs2_engine::app::Game::render_prep`].
     fn prepare_render(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
         self.water_clock.set(self.runtime.water.waterline().time);
+        // The muzzle gate reads the entities the colour pass drew in the last frame (their keys).
+        self.runtime.gameplay.set_drawn_entities(ctx.scene.drawn_last_frame(ctx.scope));
         // The engine's loading screen fades out over the first of play, until its movie says `close`
         // (the app destroys the widget on its next tick, `0x006097F6`).
         if let Some((_, loading)) = self.loading_flash.as_mut() {
