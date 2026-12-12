@@ -100,6 +100,8 @@ pub struct GameplaySystems {
     human_deaths: Vec<crate::subscriber_queue::AiMessage>,
     /// The object-death records `{guid, word4, word8}` the kill handler posted since the last [`Self::take_object_deaths`].
     object_deaths: Vec<[u32; 3]>,
+    /// The guids whose kill reached the OnDeath call (`0x5246E9`) since the last [`Self::take_object_script_deaths`].
+    object_script_deaths: Vec<u32>,
 }
 
 /// `pandemic_hash_m2("Die")`: the event `0x00521810` posts for a killed human, `{guid, Die, 0}`, through `0x00423D10`. A man
@@ -179,6 +181,7 @@ impl GameplaySystems {
             fx_requests: Vec::new(),
             human_deaths: Vec::new(),
             object_deaths: Vec::new(),
+            object_script_deaths: Vec::new(),
         }
     }
 
@@ -249,6 +252,11 @@ impl GameplaySystems {
     /// object-death queue ([`crate::script_host::GameScriptHost::post_object_death`]).
     pub fn take_object_deaths(&mut self) -> Vec<[u32; 3]> {
         std::mem::take(&mut self.object_deaths)
+    }
+
+    /// The guids the kill handler ran the ObjectScript `OnDeath` lookup for since the last call, in order.
+    pub fn take_object_script_deaths(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.object_script_deaths)
     }
 
     /// The projectile pass's state: the rounds in flight (`0x017BED48`), the round pool and its counters.
@@ -415,6 +423,7 @@ impl GameplaySystems {
                 }
             }
             self.object_deaths.extend(side.deaths);
+            self.object_script_deaths.extend(side.script_deaths);
             for guid in side.dead_humans {
                 println!("[damage] human 0x{guid:08X} died");
                 // 0x521700 -> 0x521810: the fall's clip by where the last shot met him, else the plain Die, whose ragdoll
