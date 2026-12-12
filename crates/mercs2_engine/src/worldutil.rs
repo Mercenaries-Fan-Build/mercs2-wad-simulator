@@ -361,6 +361,9 @@ pub struct TemplateRecords {
     pub terrain_fade: std::collections::BTreeMap<u32, mercs2_formats::terrainmesh::TerrainFade>,
     /// `SeatLink`: a vehicle template's seats, in record order.
     pub seats: std::collections::BTreeMap<u32, Vec<mercs2_formats::seat_link::Seat>>,
+    /// `VehiclePart` (container `0xDF9010`): a vehicle template's lamp rows, in record order, which the part
+    /// switch `0x5139D0` walks ([`mercs2_formats::vehicle_part`]).
+    pub vehicle_parts: std::collections::BTreeMap<u32, Vec<mercs2_formats::vehicle_part::VehiclePart>>,
     /// `_BoatPhysics`: a boat template's handling record.
     pub boats: std::collections::BTreeMap<u32, mercs2_formats::boat_physics::BoatPhysics>,
     /// `_CarPhysicsV2` with `_CarWheel`: a car template's records ([`crate::havok::car_templates`]).
@@ -653,6 +656,7 @@ impl TemplateRecords {
             terrain,
             terrain_fade,
             seats: mercs2_formats::seat_link::template_seats(we)?,
+            vehicle_parts: mercs2_formats::vehicle_part::template_vehicle_parts(we)?,
             boats: mercs2_formats::boat_physics::template_boat_physics(we)?,
             cars: crate::havok::car_templates(we)?,
             physics,
