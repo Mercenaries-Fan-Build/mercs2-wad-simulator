@@ -890,6 +890,14 @@ impl AudioEngine {
         }
     }
 
+    /// The value the parameter `hash` has on the first of `object`'s cues whose curves read it; `None` when none does.
+    pub fn object_param(&self, object: u64, hash: u32) -> Option<f32> {
+        let record = self.objects.iter().find(|o| o.object == object)?;
+        let reads = |p: &&Playback| p.resolved.multitrack.as_ref().is_some_and(|m| m.params.contains(&hash));
+        let cue = record.cues.iter().filter_map(|c| self.playbacks.iter().find(|p| p.handle == c.handle)).find(reads)?;
+        Some(cue.params.get(&hash).copied().unwrap_or(0.0))
+    }
+
     /// The cue hashes playing on `object`'s record, in start order, without those fading out after a stop.
     pub fn object_cues(&self, object: u64) -> Vec<u32> {
         let cues = self.objects.iter().filter(|o| o.object == object).flat_map(|o| &o.cues);
@@ -2584,7 +2592,7 @@ mod playback_tests {
         for object in [7, 8] {
             eng.cue_sound_on_object(object, None, m2("mod_auto_cue")).unwrap();
         }
-        let mut pitches = |eng: &mut AudioEngine, params: &[(u32, f32)]| {
+        let pitches = |eng: &mut AudioEngine, params: &[(u32, f32)]| {
             eng.set_object_params(7, params);
             run(eng, 1, 0.05);
             [0, 1].map(|i| eng.playbacks[i].tracks[0].last.pitch)
