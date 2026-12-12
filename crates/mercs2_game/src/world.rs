@@ -99,6 +99,26 @@ impl mercs2_engine::anim::AnimAssets for StoreAnimAssets<'_> {
 // the game's byte-identical copy was removed so the loader shares the engine's staged progress type that
 // `app::run` renders the bar off.
 
+/// What the `layers_static` block carries beside its layers' placed entities, read on the load thread and
+/// held until a level's script has the block's layers loaded ([`StreamingWorld::static_block_loaded`]). In
+/// retail each is made by its own entity's component listener as the layer loads.
+struct StaticBlock {
+    /// The decompressed block, for its `PopulationSimpleSpawner` records.
+    spawners: Vec<u8>,
+    regions: Vec<mercs2_engine::atmosphere_regions::RegionShape>,
+    settings: Vec<mercs2_formats::atmosphere_base::AtmosphereBase>,
+}
+
+impl StaticBlock {
+    /// Register the ambient spawners and the atmosphere regions. The load thread read both, so an error is a
+    /// broken invariant.
+    fn place(self, runtime: &mut mercs2_engine::runtime::GameRuntime, host: &mercs2_engine::script_host::GameScriptHost) {
+        let n = runtime.load_population_spawners(&self.spawners).unwrap_or_else(|e| panic!("[population] {e}"));
+        println!("[world] population: registered {n} ambient spawners from layers_static");
+        host.atmosphere_regions().borrow_mut().place_regions(self.regions, self.settings).unwrap_or_else(|e| panic!("[atmo] {e}"));
+    }
+}
+
 /// Everything `--world` needs loaded before play: plain CPU data (Send), so it can be produced
 /// on a background thread while the window shows the loading spinner.
 pub struct WorldData {
@@ -1103,6 +1123,10 @@ pub struct Mercs2Game {
     offscreen: Option<OffscreenRun>,
     world_clock: std::time::Instant,
     play_clock: Option<std::time::Instant>,
+    /// Held until the `layers_static` block's layers load.
+    static_block: Option<StaticBlock>,
+    /// The low-res terrain's surface: the ground under the hero where no hi-res tile is, once the
+    /// `layers_static` block has loaded.
     hmap: Option<HeightMap>,
     watermap: Option<mercs2_engine::water_sim::Watermap>,
     /// The water time the water node draws with, set each frame from the sim's water clock.
@@ -1284,6 +1308,7 @@ impl Mercs2Game {
             offscreen,
             world_clock: std::time::Instant::now(),
             play_clock: None,
+            static_block: None,
             hmap: None,
             watermap: None,
             water_clock: mercs2_engine::water::WaterClock::default(),
@@ -1738,12 +1763,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // `Mercs2.ini` ShaderLevel: the gate the exe's pixel-shader choice reads (`DAT_00dfc345`). Every device
         // the port runs on has the high-detail capability (`Device::high_shaders`).
         scene.set_shader_level_gate(mercs2_engine::options::shader_level_gate(&self.wadpath, true).unwrap_or_else(|e| panic!("[shader level] {e}")));
-        // ---- Ambient population: load the authored spawner definitions ----
-        // Feed the `layers_static` `PopulationSimpleSpawner` COMPs into the runtime's population manager
-        // (the realize path — `tick_population` → resolver — is already wired in `fixed_update`). Before
-        // this the spawner pool was empty, so no crowds/traffic ever ran. Base-game content, loaded on
-        // every boot branch (the spawners live in the always-present base layer). The load thread already
-        // registered these same spawners against the same lists, so a failure here is a broken invariant.
+        // ---- Ambient population: the unit lists ----
+        // The spawners that draw on them are entities of the `layers_static` block and register when its
+        // layers load ([`StaticBlock::place`]).
         let mut population = population;
         let bundles = std::mem::take(&mut population.bundles);
         println!("[world] population: {} unit bundles", bundles.len());
@@ -1751,11 +1773,6 @@ impl mercs2_engine::app::Game for Mercs2Game {
         self.population_assets = Some((pop_assets, bundles));
         println!("[stand-in] RtRoadIntersection (container 0x17BFE28, ctor 0x647040) is not ported: the region pass's tail 0x2460C77 walks an empty table");
         self.runtime.set_population_data(population);
-        let pop_spawners = self
-            .runtime
-            .load_population_spawners(&population_block)
-            .unwrap_or_else(|e| panic!("[population] {e}"));
-        println!("[world] population: registered {pop_spawners} ambient spawners from layers_static");
         // The hero's spawn is the boot Lua flow's alone (`settle`): the master script picks the start
         // marker, `CreatePlayerCharacter` resolves it through `Pg.GetGuidByName` against the live world,
         // and a hub resume then moves the hero into the HQ interior with `MrxUtil._TeleportHero`.
@@ -1812,8 +1829,12 @@ impl mercs2_engine::app::Game for Mercs2Game {
         let movies_dir = mercs2_engine::shell::movies_dir(&self.wadpath).unwrap_or_else(|e| panic!("[movies] {e}"));
         let first_run = mercs2_engine::shell::first_run(&self.wadpath).unwrap_or_else(|e| panic!("[movies] {e}"));
         self.movies = Some(mercs2_engine::movie::MovieStage::new(movies_dir, self.script_host.borrow_mut().widgets(), first_run));
-        // The atmosphere regions the scripts' `ChangeLineRegionSetting` names, loaded before they run.
-        self.script_host.borrow().atmosphere_regions().borrow_mut().load(atmosphere).unwrap_or_else(|e| panic!("[atmo] {e}"));
+        // The look outside every region, loaded before the scripts run. The regions their
+        // `ChangeLineRegionSetting` names are entities of the `layers_static` block and arrive with its layers.
+        let mercs2_engine::atmosphere_regions::AtmosphereRegionData { regions, settings, global } = atmosphere;
+        let outside = mercs2_engine::atmosphere_regions::AtmosphereRegionData { global, ..Default::default() };
+        self.script_host.borrow().atmosphere_regions().borrow_mut().load(outside).unwrap_or_else(|e| panic!("[atmo] {e}"));
+        self.static_block = Some(StaticBlock { spawners: population_block, regions, settings });
         // The scripts' boot starts here and `settle` carries it on, a round a frame.
         self.script_host.borrow_mut().set_boot_context(self.hero_character.clone());
         // The display the widgets are placed on is the configured one, from before any widget script.
@@ -1848,6 +1869,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                     // activation queue's stall breaker counts grid passes, so a pass per frame is what
                     // its limits are in.
                     let (guids, runtime, logged) = (self.guids.clone(), &mut self.runtime, &mut self.unported_listeners);
+                    let static_block = &mut self.static_block;
                     let mut service = || {
                         let writes = mercs2_engine::locomotion::humans_take_row_writes(&world.borrow(), &mut guids.borrow_mut(), &mut runtime.havok_game, &mut runtime.havok);
                         let viewer = host.borrow().hero_position();
@@ -1861,6 +1883,9 @@ impl mercs2_engine::app::Game for Mercs2Game {
                                 None => stream.apply_layer_ops(&|_| false),
                             }
                             .unwrap_or_else(|e| panic!("[stream] {e}"));
+                            if let Some(block) = static_block.take_if(|_| stream.static_block_loaded()) {
+                                block.place(runtime, &host.borrow());
+                            }
                             stream.settled()
                         };
                         // The rest of the completes this round's activations ran (and the scripts' in-call ones of the
@@ -2181,6 +2206,15 @@ impl Mercs2Game {
         }
     }
 
+    /// Give the fleet the low-res terrain's surface to drive on.
+    fn low_res_ground(&mut self) {
+        if let Some(hm) = self.hmap.as_ref() {
+            let phm = hm.to_physics_heightmap();
+            println!("[world] terrain heightmap -> fleet physics ({}x{} grid)", phm.width, phm.depth);
+            self.runtime.set_heightmap(Some(phm));
+        }
+    }
+
     /// Realize the scene data around where the scripts' boot left the hero: the static geometry, the
     /// hero and its weapon, the population's models and the water. Answers the
     /// effects, which start when play begins ([`Self::begin_play`]).
@@ -2491,10 +2525,8 @@ impl Mercs2Game {
         // live decal pool (bullet holes / scorch / blood, spawned by combat impacts) actually draws.
         // `render_prep` feeds it each frame from `self.runtime.decal` via `scene.set_decals`.
         scene.enable_decals();
-        if let Some(hm) = self.hmap.as_ref() {
-            let phm = hm.to_physics_heightmap();
-            println!("[world] terrain heightmap -> fleet physics ({}x{} grid)", phm.width, phm.depth);
-            self.runtime.set_heightmap(Some(phm));
+        if self.static_block.is_none() {
+            self.low_res_ground();
         }
         // Environmental FX: glow cards (god rays) + particle emitters (fire/smoke/steam).
         {
@@ -2964,7 +2996,7 @@ impl Mercs2Game {
                     let stream = self.stream.as_ref().map(|sw| sw.borrow());
                     let q = mercs2_engine::locomotion::SceneLocomotion {
                         tris: self.runtime.gameplay.physics().tris(),
-                        hmap: self.hmap.as_ref(),
+                        hmap: self.hmap.as_ref().filter(|_| self.static_block.is_none()),
                         // Baked hi-res terrain heightfield (retail hkpHeightFieldShape): the resident
                         // `terrainmesh` tiles' near surface, sampled O(1). `None` on the interior boot
                         // (no streamer). This is what the hero stands on outdoors — the terrain tris are
@@ -3060,10 +3092,19 @@ impl Mercs2Game {
         }
 
         let pos = if self.mode == CamMode::Free { self.free_cam.pos } else { self.player.pos };
-        // The free-fly camera moves no human: the humans' proxies follow their entities all the same.
-        if self.mode == CamMode::Free {
-            mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
+        // Every other human on foot takes its character step, and every proxy follows its human. STAND-IN for the
+        // order: the exe's character pass (`0x4C989C`) steps them with the player's, before the camera's.
+        if let Some(sw) = self.stream.as_ref().map(|sw| sw.borrow()) {
+            let q = mercs2_engine::locomotion::SceneLocomotion {
+                tris: self.runtime.gameplay.physics().tris(),
+                hmap: self.hmap.as_ref().filter(|_| self.static_block.is_none()),
+                terrain: Some(sw.terrain_field()),
+                water: self.watermap.as_ref(),
+            };
+            mercs2_engine::locomotion::move_unpossessed_humans(&mut ctx.world.borrow_mut(), &self.guids.borrow(), self.player.entity, &|key| sw.human_physics(key), &q, dt)
+                .unwrap_or_else(|e| panic!("[humans] {e}"));
         }
+        mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
         // Their actors' write-back of their rows (`0x432CD0`).
         mercs2_engine::locomotion::humans_commit_rows(&ctx.world.borrow(), &mut self.guids.borrow_mut()).unwrap_or_else(|e| panic!("[havok] {e}"));
         // The camera owners (`FUN_0070AE10`), every frame: the scripts' near/far calls, then the
@@ -3377,6 +3418,12 @@ impl Mercs2Game {
             self.script_host.borrow().seated().into_iter().filter(|(r, _, _)| awake(*r)).filter_map(|(_, v, _)| u32::try_from(v).ok()).collect()
         };
         let ridden = self.script_host.borrow().hero_seat().and_then(|(vehicle, _)| u32::try_from(vehicle).ok());
+        // The script of a level in play asked for a layer of the static block in an earlier step.
+        let brought = self.stream.as_ref().is_some_and(|sw| sw.borrow().static_block_loaded());
+        if let Some(block) = self.static_block.take_if(|_| brought) {
+            block.place(&mut self.runtime, &self.script_host.borrow());
+            self.low_res_ground();
+        }
         if let Some(sw) = &self.stream {
             adopt_possessed(&self.script_host.borrow(), sw);
             let mut sw = sw.borrow_mut();
