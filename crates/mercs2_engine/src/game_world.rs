@@ -2843,6 +2843,8 @@ pub struct StreamingWorld {
     model_node_hashes: std::collections::HashMap<u32, Vec<u32>>,
     /// The part switches whose vehicle has no entity, as `(key, part)`, logged once ([`Self::switch_vehicle_part`]).
     part_switch_unbound: std::collections::BTreeSet<(u32, u32)>,
+    /// The one-time logs of [`Self::front_lamp_events`]: kind 0xB, and the part types 4, 6, 7, 8.
+    front_lamp_logged: std::collections::BTreeSet<u32>,
     /// The TINY registry (`0x01535A68`), the containers whose models arrived and wait to register, and
     /// each slot object's activation state as last seen ([`Self::step_tiny`]).
     tiny: crate::render_state::TinyRegistry,
@@ -3145,6 +3147,7 @@ impl StreamingWorld {
             model_states: std::collections::HashMap::new(),
             model_node_hashes: std::collections::HashMap::new(),
             part_switch_unbound: std::collections::BTreeSet::new(),
+            front_lamp_logged: std::collections::BTreeSet::new(),
             tiny: crate::render_state::TinyRegistry::default(),
             tiny_pending: Vec::new(),
             tiny_seen: std::collections::HashMap::new(),
@@ -3531,7 +3534,8 @@ impl StreamingWorld {
     }
 
     /// The part switch `0x5139D0(part, on)` for vehicle `key`: the enable of each node the template's `VehiclePart`
-    /// rows of `TYPE == part` name (the twin `FUN_82276610` walks the rows and sets each node's bit). The node table is
+    /// rows of `TYPE == part` name (the twin `FUN_82276610` walks the rows and sets each node's bit; its part 0 takes
+    /// every row of type 3, 1 or 2). The node table is
     /// the entity's render state's, which the draw gate reads (clause 3), and the `Destructible`'s when it has one, so
     /// the destruction mirror ([`crate::destruction::sync_destruction_to_scene`]) does not undo it. A vehicle with no
     /// entity, or whose model has no node of a row, is logged once and carries on. Returns how many nodes it set.
@@ -3543,7 +3547,7 @@ impl StreamingWorld {
             return Ok(0);
         };
         let parent = self.catalog.get(key).copied().ok_or_else(|| format!("part switch: 0x{key:08X} is not catalogued"))?.parent;
-        let nodes: Vec<u32> = self.templates.vehicle_parts.get(&parent).into_iter().flatten().filter(|p| p.kind == part).map(|p| p.node).collect();
+        let nodes: Vec<u32> = self.templates.vehicle_parts.get(&parent).into_iter().flatten().filter(|p| p.kind == part || (part == 0 && matches!(p.kind, 1..=3))).map(|p| p.node).collect();
         if nodes.is_empty() {
             return Ok(0);
         }
@@ -3582,6 +3586,45 @@ impl StreamingWorld {
         rs.node_enable = table;
         scene.set_entity_render_state(self.scope, e, rs);
         Ok(set)
+    }
+
+    /// The front-light handler `0x24864C0` ([`mercs2_vehicle::lamps::front_lamp_rule`]) on the link events its reader took
+    /// ([`crate::subscriber_queue::LinkQueueGame::take_front_lamp_events`]), after the frame's seat changes: for each, the
+    /// seat's vehicle ([`Self::seat_vehicle`], 0 is none: the handler's table lookup `0x24864F6..0x248655A` finds no key
+    /// and it returns), its `d` seat ([`Self::seat_by_type`], 0 when none) and its template's `VehiclePart` row bits
+    /// ([`mercs2_vehicle::lamps::row_flags`]). `rule(key, message, driver, rows)` answers the switches `(key, part, on)`.
+    /// LOG once each: kind 0xB (the port never posts it), and the part types 4, 6, 7 and 8 of a vehicle the rule lit,
+    /// which `0x24865F2..0x2486C38` and the X360 twin switch and the port does not.
+    pub fn front_lamp_events(
+        &mut self,
+        events: &[crate::subscriber_queue::LinkEvent],
+        mut rule: impl FnMut(u32, mercs2_vehicle::lamps::SeatMessage, u32, u8) -> Vec<(u32, u32, bool)>,
+    ) -> Vec<(u32, u32, bool)> {
+        let mut out = Vec::new();
+        for e in events {
+            let vehicle = self.seat_vehicle(e.seat);
+            if vehicle == 0 {
+                continue;
+            }
+            let Some(parent) = self.catalog.get(vehicle).map(|o| o.parent) else { continue };
+            let rows = self.templates.vehicle_parts.get(&parent).map(Vec::as_slice).unwrap_or(&[]);
+            let bits = mercs2_vehicle::lamps::row_flags(rows.iter().map(|p| p.kind));
+            let driver = self.seat_by_type(vehicle, "d").unwrap_or(0);
+            let msg = mercs2_vehicle::lamps::SeatMessage { kind: e.kind, seat: e.seat, old_seat: e.word_1c, flag: e.bytes_20[0] };
+            let sent = rule(vehicle, msg, driver, bits);
+            if e.kind == mercs2_vehicle::lamps::KIND_SEAT_CHANGE && self.front_lamp_logged.insert(0xB) {
+                eprintln!("[lamps] LOG: front-light handler 0x24864C0 took a kind 0xB (seat change) event; the port's seat pump never posts one, so this is a new producer");
+            }
+            if sent.iter().any(|&(_, part, on)| part == mercs2_formats::vehicle_part::PART_FRONT && on) {
+                for kind in [4u32, 6, 7, 8] {
+                    if rows.iter().any(|p| p.kind == kind) && self.front_lamp_logged.insert(kind) {
+                        eprintln!("[lamps] LOG: front-light handler 0x24864C0 also switches part {kind} (its flag bits are not read from the PC code); vehicle 0x{vehicle:08X} has a type {kind} row and the port does not switch it");
+                    }
+                }
+            }
+            out.extend(sent);
+        }
+        out
     }
 
     /// Read `model`'s state machine and its activation render state once ([`Self::model_machines`],
