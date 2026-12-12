@@ -21,7 +21,7 @@ use crate::components::{
     PF_EVERY_FRAME, PF_FLIGHT_NOISE, PF_HALF_RATE, PF_HERO, PF_LAUNCHED, PF_OUT, PF_PARITY, PF_REGISTERED, PF_SKIP,
     PF_TRACER, PF_WATER,
 };
-use crate::damage::ModifierMatrix;
+use crate::damage::{DamageHost, DamageMessage, ModifierMatrix};
 use crate::impact::Impact;
 use crate::round_spawn::{resolve as resolve_row, RoundHost, SceneHost};
 use crate::stats::ProjectilePhysics;
@@ -676,6 +676,8 @@ pub struct FlightState {
     pub water_level: f32,
     /// The hit ring `0x01532FC0` the rounds' hit messages are posted to, drained by [`hit_pass`].
     pub hits: Vec<HitMessage>,
+    /// The kill queue `FUN_0042BE60` pushes to, drained by pass E (`0x0051D210`).
+    pub kills: Vec<crate::round_spawn::KillRecord>,
     /// The round spawn's pool and counters ([`crate::round_spawn::spawn_round`]).
     pub spawn: crate::round_spawn::RoundSpawn,
     /// The new rounds the fire pass asked for this step, whose rows [`crate::round_spawn::finish_pending_rounds`] builds
@@ -814,16 +816,57 @@ pub fn resolve(
 /// `0x00631FB0` returns for a car's guid (ws-weapons55, the VM run offline with `esi` = the car's guid).
 pub const SURFACE_KEY_CAR: u32 = 0xCE27_C791;
 
-/// The car body hit's verdict (`FUN_005305E0` `0x00530BBF`–`0x00530C05`): the matrix cell (surface, DamageKey) above
-/// 0 stops the round, else it passes through with the struck guid and the hit point. The matrix call takes the
-/// surface in `esi` (`0x00530BEC`, the row: `FUN_00632360`'s ModifierKey) and the DamageKey as its stack argument
-/// (`0x00530BE6`); the cell starts at 0 (`0x00530BC5`) and the test is against `0.0` (`0x00B9B690`).
-pub fn car_body_verdict(matrix: &ModifierMatrix, damage_key: u32, hit: &WorldRayHit) -> HitOutcome {
-    let m = matrix.cell(SURFACE_KEY_CAR, damage_key).unwrap_or(0.0);
-    if m > 0.0 {
-        HitOutcome::Stop
-    } else {
-        HitOutcome::PassThrough { guid: hit.owner_guid, pos: hit.point.to_array() }
+/// What a round met, as the continuation `0x00530BC5`–`0x00530F8C` of `FUN_005305E0` reads it: the hit record's fields
+/// with the round's direction and the surface key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Met {
+    /// The struck object's guid (`[esp+0x2C]`; 0 for water).
+    pub guid: u32,
+    /// The struck link's index (`[esp+0x30]`).
+    pub body: u32,
+    pub shape_key: u32,
+    pub shape_sub: u16,
+    pub pos: [f32; 3],
+    /// The shot's unit direction (`[esp+0x44]`).
+    pub dir: [f32; 3],
+    pub normal: [f32; 3],
+    /// The slot's `+0x60` (`[esp+0xB0]`): metres for water, the ray's fraction for a body.
+    pub distance: f32,
+    /// `ebx`: the ModifierKey of what was hit; 0 without one, which the matrix resolves to its first key.
+    pub surface: u32,
+}
+
+impl Met {
+    pub fn water(w: &WaterHit) -> Met {
+        Met {
+            guid: 0,
+            body: 0,
+            shape_key: WaterHit::SHAPE_KEY,
+            shape_sub: 0,
+            pos: w.point,
+            dir: w.dir,
+            normal: WaterHit::NORMAL,
+            distance: w.distance,
+            surface: WaterHit::SURFACE_KEY,
+        }
+    }
+
+    /// A body hit on the ray `request` (`0x00530A3B`–`0x00530B78`): the direction `(to − from) · (1 / len)` (`0x00401630`).
+    pub fn body(h: &WorldRayHit, request: &RayRequest, surface: u32) -> Met {
+        let (f, t) = (request.from, request.to);
+        let d = [t[0] - f[0], t[1] - f[1], t[2] - f[2]];
+        let inv = ONE / ((d[0] * d[0] + d[1] * d[1]) + d[2] * d[2]).sqrt();
+        Met {
+            guid: h.owner_guid,
+            body: h.link_index,
+            shape_key: u32::from(h.surface[0]) | u32::from(h.surface[1]) << 16,
+            shape_sub: u16::from(h.surface_flag),
+            pos: h.point.to_array(),
+            dir: d.map(|x| x * inv),
+            normal: h.normal.to_array(),
+            distance: h.fraction,
+            surface,
+        }
     }
 }
 
@@ -992,14 +1035,30 @@ pub fn water_hit(
     matrix: &ModifierMatrix,
     hits: &mut Vec<HitMessage>,
 ) -> HitOutcome {
+    met_hit(rec, guid, &Met::water(w), damage_key, physics, matrix, hits)
+}
+
+/// The continuation of [`water_hit`] for anything a round met: steps 1 to 5 with `met`'s surface, distance and fields. The
+/// stop verdict (`0x00530F28`) is the cell (row DamageKey, column surface), not the damage cell (row surface, column
+/// DamageKey): a round stops on an object its DamageKey does not hurt. The decal call `FUN_00497180` (`0x00530C49`) and the
+/// multiplier at `+0x4C` (`0x00632050`, `0x006320A0`) are not ported: no decal, 0.
+pub fn met_hit(
+    rec: &mut RuntimeProjectile,
+    guid: u32,
+    met: &Met,
+    damage_key: Option<DamageKeyComponent>,
+    physics: Option<&ProjectilePhysics>,
+    matrix: &ModifierMatrix,
+    hits: &mut Vec<HitMessage>,
+) -> HitOutcome {
     let key = damage_key.map_or(DEFAULT_DAMAGE_KEY, |k| k.0);
-    let mut m = matrix.cell(WaterHit::SURFACE_KEY, key).unwrap_or(0.0);
+    let mut m = matrix.cell(met.surface, key).unwrap_or(0.0);
     let mut amount = DAMAGE_NO_CELL;
     if m > 0.0 {
         let Some(pp) = physics else { return HitOutcome::Miss };
         amount = pp.damage;
         if pp.damage_dropoff != 0.0 && rec.travelled > pp.damage_dropoff_start {
-            let x = (rec.travelled + w.distance) - pp.damage_dropoff_start;
+            let x = (rec.travelled + met.distance) - pp.damage_dropoff_start;
             let x = if pp.damage_dropoff_stop > x { x } else { pp.damage_dropoff_stop };
             rec.travelled = x;
             let a = pp.damage - x * pp.damage_dropoff;
@@ -1011,38 +1070,162 @@ pub fn water_hit(
     }
     hits.push(HitMessage {
         round: guid,
-        hit: 0,
-        body: 0,
-        shape_key: WaterHit::SHAPE_KEY,
-        shape_sub: 0,
+        hit: met.guid,
+        body: met.body,
+        shape_key: met.shape_key,
+        shape_sub: met.shape_sub,
         node: 0,
-        pos: w.point,
-        dir: w.dir,
-        normal: WaterHit::NORMAL,
+        pos: met.pos,
+        dir: met.dir,
+        normal: met.normal,
         amount,
         multiplier: 0,
         damage_key: key,
-        surface_key: WaterHit::SURFACE_KEY,
+        surface_key: met.surface,
         no_decal: true,
     });
-    if let Some(stop) = matrix.cell(key, WaterHit::SURFACE_KEY) {
+    if let Some(stop) = matrix.cell(key, met.surface) {
         m = stop;
     }
     if m > 0.0 {
         HitOutcome::Stop
     } else {
-        HitOutcome::PassThrough { guid: 0, pos: w.point }
+        HitOutcome::PassThrough { guid: met.guid, pos: met.pos }
     }
 }
 
-/// `FUN_0051CFF0` pass C (`0x0051D156`): every queued [`HitMessage`] goes to the hit consumer `FUN_00525CE0`, which is not
-/// ported: one `[unported]` line per message, and the pass goes on (the round is already removed or kept by its own check).
-pub fn hit_pass(hits: &[HitMessage]) -> Result<(), String> {
-    for m in hits {
-        println!(
-            "[unported] FUN_0051CFF0 0x0051D156 -> FUN_00525CE0: the hit consumer is not ported; round 0x{:08X} hit 0x{:08X} (surface 0x{:08X}, body 0x{:08X}) is not resolved",
-            m.round, m.hit, m.surface_key, m.body
-        );
+/// `pandemic_hash_m2("Bone_Head")`: the node of the head test (`0x00530BB2`, `0x0051A4A0`'s names).
+pub const BONE_HEAD: u32 = 0x705C_4508;
+/// `[0x00B98748]`: how far from the surface a stopped round is put.
+const STOP_OFF: f32 = 0.05;
+/// `[0x00DFDDC8]`: the factor of a hero's head shot.
+const HEAD_SHOT: f32 = 1000.0;
+/// `[0x00DFDDD4]`: the squared radius the head test's cone has at the head.
+const HEAD_RADIUS_SQ: f32 = 0.025;
+/// `[0x00B929D8]`: the damage a hit must exceed to be posted.
+const LEAST_DAMAGE: f32 = 0.001;
+
+/// What the hit consumer reads and calls outside this crate besides the rounds' rows and [`DamageHost`].
+pub trait HitHost: RoundHost + DamageHost {
+    /// The world position of `guid`'s node `hash` (`0x00688970`); `None` without one.
+    fn node_position(&mut self, guid: u32, hash: u32) -> Result<Option<[f32; 3]>, String>;
+    /// `[[0x01176158]+0x2A9]`: the players' rounds hurt players.
+    fn friendly_fire(&self) -> bool;
+}
+
+/// `FUN_00525810(guid, &pos, &dir)` (body `0x00525824`) on the head's position: whether the shot's line passes the head
+/// within [`HEAD_RADIUS_SQ`]. `p = head − pos`, `d = |p|`: not above 1e-4 is a head shot; else
+/// `|p/d · dir| >= d / sqrt(d² + 0.025)`.
+pub fn head_shot(head: [f32; 3], pos: [f32; 3], dir: [f32; 3]) -> bool {
+    let p = [head[0] - pos[0], head[1] - pos[1], head[2] - pos[2]];
+    let d = ((p[0] * p[0] + p[2] * p[2]) + p[1] * p[1]).sqrt();
+    if !(d > 1e-4) {
+        return true;
+    }
+    let u = p.map(|x| x * (ONE / d));
+    let along = ((u[2] * dir[2] + u[1] * dir[1]) + u[0] * dir[0]).abs();
+    along >= d / (d * d + HEAD_RADIUS_SQ).sqrt()
+}
+
+/// The pose the consumer puts a stopped round at (`0x00525E6D`–`0x0052602C`): `pos + normal · 0.05`, its axes x =
+/// `normal × up`, y = the normal, z = `normal × x` (`0x00477C60`), the identity when the normal is the up axis.
+fn stopped_pose(pos: [f32; 3], n: [f32; 3]) -> WeaponFrame {
+    let at = [n[0] * STOP_OFF + pos[0], pos[1] + n[1] * STOP_OFF, pos[2] + n[2] * STOP_OFF];
+    let quat = if n == UP {
+        [0.0, 0.0, 0.0, ONE]
+    } else {
+        let a = [n[1] * UP[2] - n[2] * UP[1], n[2] * UP[0] - n[0] * UP[2], n[0] * UP[1] - n[1] * UP[0]];
+        let b = [n[2] * a[1] - n[1] * a[2], a[2] * n[0] - n[2] * a[0], n[1] * a[0] - a[1] * n[0]];
+        mercs2_core::d3dx::matrix_to_quaternion(&[a[0], a[1], a[2], 0.0, n[0], n[1], n[2], 0.0, b[0], b[1], b[2], 0.0, at[0], at[1], at[2], ONE])
+    };
+    WeaponFrame { pos: at, stamp: 1, quat }
+}
+
+/// `FUN_0051CFF0` pass C (`0x0051D144`–`0x0051D17E`): the hit ring emptied, every message through the hit consumer
+/// `FUN_00525CE0` in order, which hands the damage it makes to `post` (the queue `0x1194470`'s post `0x406170`). Per message:
+/// 1. A hit guid above 0 posts the AI's struck stimulus (`0x00525D61`, not ported). No RuntimeProjectile row: nothing more.
+/// 2. The round's stop cell (row DamageKey, column surface) above 0: the round goes to [`stopped_pose`] (`0x00525E50`), its
+///    record's pose and its SceneObject.
+/// 3. A hero's round that passes the struck object's head ([`head_shot`]): the amount × 1000.
+/// 4. Not ported, reported once: the bullet's second hit inside a car (`FUN_00525AE0`), the struck man's hit record
+///    (`FUN_0068B280`).
+/// 5. A round of the same side as what it struck does it no damage (`0x0052611D`–`0x00526197`): a player's round
+///    (association −1) on a player's character, unless friendly fire is on; another's on an object of its association.
+/// 6. `FUN_00521530`: the stop cell × amount above 0.001 is posted on the **round** (its instigator the struck object):
+///    this is what ends it, the applier killing a round that takes damage; the damage cell (row surface, column
+///    DamageKey) × amount above 0.001 is posted on the struck object, unless 5.
+///
+/// The struck child shape's layer 19 (`0x00525E03`: no effect, no damage) is not read: no shape the port casts against is
+/// known to carry it.
+pub fn hit_pass(
+    world: &mut World,
+    table: &ProjectileTable,
+    hits: &mut Vec<HitMessage>,
+    matrix: &ModifierMatrix,
+    host: &mut dyn HitHost,
+    impacts: &mut Vec<Impact>,
+    post: &mut dyn FnMut(DamageMessage),
+) -> Result<(), String> {
+    for h in std::mem::take(hits) {
+        if h.hit as i32 > 0 {
+            host.unported(0x0052_5D61, h.hit, "the AI's struck stimulus 0x0042BD90");
+        }
+        let Some(e) = table.entity(h.round) else { continue };
+        let no_row = |_| format!("round 0x{:08X}: its entity {e:?} has no RuntimeProjectile", h.round);
+        let (flags, association) = world.get::<&RuntimeProjectile>(e).map(|r| (r.flags, r.association)).map_err(no_row)?;
+        let stop = matrix.cell(h.damage_key, h.surface_key).unwrap_or(0.0);
+        let hurt = matrix.cell(h.surface_key, h.damage_key).unwrap_or(0.0);
+        if stop > 0.0 {
+            let pose = stopped_pose(h.pos, h.normal);
+            world.get::<&mut RuntimeProjectile>(e).map_err(no_row)?.pose = pose;
+            host.set_transform(h.round, &pose)?;
+        }
+        let mut amount = h.amount;
+        let person = match host.entity(h.hit)? {
+            Some(t) => world.get::<&mercs2_core::HumanState>(t).is_ok(),
+            None => false,
+        };
+        // STAND-IN for 0x00530C49's FUN_00497180 (the decal and effect by surface): the port's bullet mark and dust. Its blood
+        // is a mark that stays in the air where a man was, so a man gets none.
+        if h.surface_key != WaterHit::SURFACE_KEY {
+            host.unported(0x0053_0C49, h.hit, "the hit's decal and effect FUN_00497180: the port's bullet mark and dust on what is no person, nothing on a person (STAND-IN)");
+            if !person {
+                impacts.push(Impact::from_hit(h.pos.into(), h.normal.into(), h.dir.into(), false));
+            }
+        }
+        if person {
+            if flags & PF_HERO != 0 && host.node_position(h.hit, BONE_HEAD)?.is_some_and(|head| head_shot(head, h.pos, h.dir)) {
+                amount *= HEAD_SHOT;
+                host.unported(0x0052_60D5, h.hit, "the head shot's achievement");
+            }
+            host.unported(0x0068_B280, h.hit, "the struck man's hit record (the reaction's side and its animated death)");
+        } else if h.surface_key == SURFACE_KEY_CAR {
+            host.unported(0x0052_5AE0, h.hit, "the bullet's second hit, on who sits in the car");
+        }
+        let friend = match association {
+            0 => false,
+            u32::MAX => !host.friendly_fire() && host.player(h.hit)?.is_some(),
+            a => host.association_row(h.hit)? == Some(a),
+        };
+        let template = |g: u32, host: &dyn HitHost| host.scene_object(g).map(|r| r.map_or(0, |r| r.template));
+        let message = |guid, amount, link_index, shape: (u32, u16), by, source, dir| DamageMessage {
+            guid,
+            word_04: 0,
+            amount,
+            link_index,
+            record_24: shape.0,
+            record_28: shape.1,
+            words_18: [by, source, 0],
+            vector_24: dir,
+            vector_30: h.pos,
+            bits: 1,
+        };
+        if LEAST_DAMAGE < stop * amount {
+            post(message(h.round, stop * amount, u32::MAX, (u32::MAX, 0), h.hit, template(h.hit, host)?, h.dir.map(|x| -0.0 - x)));
+        }
+        if !friend && h.hit != 0 && LEAST_DAMAGE < hurt * amount {
+            post(message(h.hit, hurt * amount, h.body, (h.shape_key, h.shape_sub), h.round, template(h.round, host)?, h.dir));
+        }
     }
     Ok(())
 }
@@ -1070,9 +1253,9 @@ struct Flight<'a> {
 impl FlightCalls for Flight<'_> {
     /// [`check`] with [`resolve`] on the frame's rays and waterline, and a water hit's continuation
     /// [`water_hit`] on the round's DamageKey and ProjectilePhysics rows, read through the host
-    /// ([`crate::round_spawn::resolve`]: own row, else the SceneObject template's). A body hit (`0x00530A03`
-    /// on: `FUN_00407CD0`, `FUN_00530410`, `0x0051DA70`, the surface key `0x00631FB0`, the cells, the
-    /// hit message) is not ported: an error.
+    /// ([`crate::round_spawn::resolve`]: own row, else the SceneObject template's). A body hit goes the same way
+    /// ([`met_hit`]) with the struck object's surface. Not ported of `0x00530A03`–`0x00530B78`: the re-test of the struck
+    /// object's parts `FUN_00530410` (a man is hit where his capsule is) and the node id `0x0051DA70` (0).
     fn check(&mut self, world: &mut World, e: Entity, guid: u32) -> Result<bool, String> {
         let viewers = self.frame.viewers;
         let (jobs, level, water, matrix) = (&*self.jobs, self.level, self.water, self.matrix);
@@ -1092,28 +1275,20 @@ impl FlightCalls for Flight<'_> {
             &mut r,
             guid,
             &viewers,
-            |rec, rh| match resolve(rec, jobs, level, &mut |p, flag| water.query_480440(p, flag))? {
-                RayResult::Stale => Ok(None),
-                RayResult::Miss => Ok(Some(HitOutcome::Miss)),
-                RayResult::Water(w) => Ok(Some(water_hit(rec, guid, &w, key, physics.as_ref(), matrix, hits))),
-                RayResult::Object(h) => {
-                    // The struck object's surface: its ModifierKey row 0, own else its template's (`0x00649440`, then the
-                    // surface key `0x00631FB0` the body path reads at `0x00530B6B`).
-                    let surface = resolve_row(rh, h.owner_guid, |g| rh.modifier_key_row(g)).map_err(|e| format!("projectile 0x{guid:08X}: {e}"))?;
-                    if surface != Some(SURFACE_KEY_CAR) {
-                        // A human or unknown class keeps the stand-in: its continuation is not ported, and the round stops.
-                        println!(
-                            "[unported] FUN_005305E0 0x00530A03: the body hit on 0x{:08X} by round 0x{guid:08X} (surface {surface:08X?}, not a car: the human verdict and FUN_00407CD0, FUN_00530410, 0x0051DA70, the cells, the hit message) is not ported: the round stops (STAND-IN)",
-                            h.owner_guid
-                        );
-                        return Ok(Some(HitOutcome::Stop));
+            |rec, rh| {
+                let request = jobs.slot(rec.ray)?.map(|(r, _)| *r);
+                Ok(match (resolve(rec, jobs, level, &mut |p, flag| water.query_480440(p, flag))?, request) {
+                    (RayResult::Stale, _) | (_, None) => None,
+                    (RayResult::Miss, _) => Some(HitOutcome::Miss),
+                    (RayResult::Water(w), _) => Some(water_hit(rec, guid, &w, key, physics.as_ref(), matrix, hits)),
+                    (RayResult::Object(h), Some(r)) => {
+                        // The struck object's surface: its ModifierKey row 0, own else its template's (`0x00649440`, then the
+                        // surface key `0x00631FB0` the body path reads at `0x00530B6B`); without one the first key (INFERRED
+                        // for the ground, whose surface `0x00631FB0` reads off its model).
+                        let surface = resolve_row(rh, h.owner_guid, |g| rh.modifier_key_row(g)).map_err(|e| format!("projectile 0x{guid:08X}: {e}"))?;
+                        Some(met_hit(rec, guid, &Met::body(&h, &r, surface.unwrap_or(0)), key, physics.as_ref(), matrix, hits))
                     }
-                    println!(
-                        "[unported] FUN_005305E0 0x00530E30 / 0x00530BBF: the car body's VM calls 0x632050 and 0x6320A0 and the continuation after the verdict (0x00530C05-0x00530F8C: the damage, the hit message) are not ported; the verdict is ported (round 0x{guid:08X} hit 0x{:08X})",
-                        h.owner_guid
-                    );
-                    Ok(Some(car_body_verdict(matrix, key.map_or(DEFAULT_DAMAGE_KEY, |k| k.0), &h)))
-                }
+                })
             },
             scene,
         )
@@ -1267,11 +1442,92 @@ pub(crate) mod tests {
         pub(crate) physics: std::collections::BTreeMap<u32, ProjectilePhysics>,
         /// The guids the destroy queued (`queue_delete`), in order.
         pub(crate) queued: Vec<u32>,
+        /// What the hit consumer reads of the struck objects, and each one's head.
+        pub(crate) damage: crate::damage::tests::Host,
+        pub(crate) heads: std::collections::BTreeMap<u32, [f32; 3]>,
+    }
+
+    impl<S: SceneHost> DamageHost for SceneOnly<'_, S> {
+        fn unported(&mut self, address: u32, guid: u32, what: &str) {
+            self.damage.unported(address, guid, what);
+        }
+        fn entity(&self, guid: u32) -> Result<Option<Entity>, String> {
+            self.damage.entity(guid)
+        }
+        fn remote_character(&self, guid: u32) -> Result<bool, String> {
+            self.damage.remote_character(guid)
+        }
+        fn player(&self, guid: u32) -> Result<Option<crate::damage::PlayerDamage>, String> {
+            self.damage.player(guid)
+        }
+        fn joined_players(&self) -> u32 {
+            self.damage.joined_players()
+        }
+    }
+
+    impl<S: SceneHost> HitHost for SceneOnly<'_, S> {
+        fn node_position(&mut self, guid: u32, hash: u32) -> Result<Option<[f32; 3]>, String> {
+            assert_eq!(hash, BONE_HEAD);
+            Ok(self.heads.get(&guid).copied())
+        }
+        fn friendly_fire(&self) -> bool {
+            false
+        }
+    }
+
+    /// A round `flags`, `association` of the DamageKey Bullet that met `surface` at (0, 1, 5) flying along +Z: the damage
+    /// the hit consumer posts, the round's pose after it, and the impacts.
+    fn consumed(surface: u32, flags: u32, association: u32, head: Option<[f32; 3]>, player: bool) -> (Vec<DamageMessage>, [f32; 3], Vec<Impact>) {
+        const STRUCK: u32 = 0x4000_0007;
+        let m = crate::damage::tests::g18_matrix(&crate::damage::tests::g18_table());
+        let mut world = World::new();
+        let mut rec = round(0);
+        rec.flags = flags;
+        rec.association = association;
+        let e = world.spawn((rec,));
+        let mut table = ProjectileTable::default();
+        table.insert(0x4000_0001, e);
+        let mut scenes = Scenes::default();
+        let mut host = SceneOnly::new(&mut scenes);
+        host.physics.insert(0x4000_0001, WATER_PP);
+        host.damage.entities.insert(STRUCK, world.spawn((mercs2_core::HumanState::default(),)));
+        if player {
+            host.damage.players.insert(STRUCK, Default::default());
+        }
+        host.heads.extend(head.map(|h| (STRUCK, h)));
+        let met = Met { guid: STRUCK, body: 0, shape_key: 0xFFFF_FFFF, shape_sub: 0, pos: [0.0, 1.0, 5.0], dir: [0.0, 0.0, 1.0], normal: [0.0, 0.0, -1.0], distance: 0.5, surface };
+        let mut hits = Vec::new();
+        met_hit(&mut rec, 0x4000_0001, &met, Some(DamageKeyComponent(0x74FD_1BA9)), Some(&WATER_PP), &m, &mut hits);
+        let (mut posted, mut impacts) = (Vec::new(), Vec::new());
+        hit_pass(&mut world, &table, &mut hits, &m, &mut host, &mut impacts, &mut |d| posted.push(d)).unwrap();
+        assert!(hits.is_empty(), "the ring is emptied");
+        let pos = world.get::<&RuntimeProjectile>(e).unwrap().pose.pos;
+        (posted, pos, impacts)
+    }
+
+    /// The hit consumer `0x00525CE0` / `0x00521530`: a bullet that meets a man posts its damage on him and on itself (what
+    /// ends it) and is put 5 cm off the surface; a hero's through the head does 1000 times as much; one that meets what a
+    /// bullet does not hurt posts on itself alone; a player's round does not hurt a player's character.
+    #[test]
+    fn a_hit_hurts_what_it_met_and_ends_the_round() {
+        let human = mercs2_formats::hash::pandemic_hash_m2("Human");
+        let (posted, pos, impacts) = consumed(human, 0, 0, None, false);
+        assert_eq!(posted.iter().map(|d| (d.guid, d.amount, d.words_18[0])).collect::<Vec<_>>(), [(0x4000_0001, 9000.0, 0x4000_0007), (0x4000_0007, 9.0, 0x4000_0001)]);
+        assert_eq!(posted[1].vector_24, [0.0, 0.0, 1.0], "the shot's direction");
+        assert_eq!(pos, [0.0, 1.0, 5.0 - STOP_OFF]);
+        assert!(impacts.is_empty(), "no stand-in mark on a man");
+        let on_man = |r: &(Vec<DamageMessage>, [f32; 3], Vec<Impact>)| r.0.iter().find(|d| d.guid == 0x4000_0007).map(|d| d.amount);
+        assert_eq!(on_man(&consumed(human, PF_HERO, 0, Some([0.0, 1.1, 5.2]), false)), Some(9.0 * WATER_PP.hero_multiplier * 1000.0), "through the head");
+        assert_eq!(on_man(&consumed(human, PF_HERO, 0, Some([0.0, 1.7, 5.2]), false)), Some(9.0 * WATER_PP.hero_multiplier), "past it");
+        // controls: no ModifierKey (the ground), and a player's round on a player
+        let ground = consumed(0, 0, 0, None, false);
+        assert_eq!(ground.0.iter().map(|d| d.guid).collect::<Vec<_>>(), [0x4000_0001], "the ground takes nothing, the round ends");
+        assert_eq!((on_man(&consumed(human, 0, u32::MAX, None, true)), on_man(&consumed(human, 0, u32::MAX, None, false))), (None, Some(9.0)));
     }
 
     impl<'s, S: SceneHost> SceneOnly<'s, S> {
         pub(crate) fn new(scene: &'s mut S) -> Self {
-            SceneOnly { scene, templates: Default::default(), damage_key: Default::default(), modifier_key: Default::default(), physics: Default::default(), queued: Vec::new() }
+            SceneOnly { scene, templates: Default::default(), damage_key: Default::default(), modifier_key: Default::default(), physics: Default::default(), queued: Vec::new(), damage: Default::default(), heads: Default::default() }
         }
     }
 
@@ -2104,6 +2360,7 @@ pub(crate) mod tests {
             if let Some(d) = damage {
                 host.damage_key.insert(0x4000_0001, d);
             }
+            host.physics.insert(0x4000_0001, WATER_PP);
             projectile_pass(&mut world, 1.0 / 60.0, &frame, &water.waterline(), matrix, &mut state, &mut host)
         };
         let rec = world.get::<&RuntimeProjectile>(e).ok().map(|r| *r);
@@ -2128,8 +2385,8 @@ pub(crate) mod tests {
         let t = crate::damage::tests::g18_table();
         let m = crate::damage::tests::g18_matrix(&t);
         let bullet = 0x74FD_1BA9;
-        let cell = |dk| m.cell(SURFACE_KEY_CAR, dk).expect("the matrix has the Car row");
-        assert!(cell(bullet) > 0.0 && cell(DEFAULT_DAMAGE_KEY) <= 0.0, "the two cases differ by the matrix");
+        let cell = |dk| m.cell(dk, SURFACE_KEY_CAR).expect("the matrix has the DamageKey's row");
+        assert!(cell(bullet) > 0.0 && cell(DEFAULT_DAMAGE_KEY) <= 0.0, "the two cases differ by the matrix's stop cell");
         // The stop: the round is finished and kept, its cast handle cleared by the resolve, as the stand-in stop was.
         let ((got, rec, _), _) = pass_one_with(0x0007_0002, Some(SURFACE_KEY_CAR), Some(bullet), &m);
         assert_eq!(got, Ok(1), "a car stop: the round is finished and counted");
@@ -2140,11 +2397,10 @@ pub(crate) mod tests {
         assert_eq!(got, Ok(1), "the pass goes on");
         assert_eq!(rec.map(|r| (r.ray, r.penetrated)), Some((0x0008_0001, 0)), "a car pass-through: the next ray, +0x70 cleared by the step");
         assert_eq!(next.map(|q| (q.ignore, q.ignore_flag)), Some((0x4000_0007, 0)), "a car pass-through: the next ray ignores the struck guid");
-        // The negative control: a human surface is not decided by the matrix; the stand-in stops.
+        // A man is decided by the same cells.
         let human = mercs2_formats::hash::pandemic_hash_m2("Human");
         let ((got, rec, _), _) = pass_one_with(0x0007_0002, Some(human), Some(bullet), &m);
-        assert_eq!(got, Ok(1), "a human surface keeps the stand-in stop");
-        assert_eq!(rec.map(|r| r.ray), Some(0), "the stand-in stop clears the cast handle as the car stop does");
+        assert_eq!((got, rec.map(|r| r.ray)), (Ok(1), Some(0)), "a bullet stops in a man");
     }
 
     /// A stale handle is not finished and the round steps on; a miss in play goes through the
@@ -2162,7 +2418,8 @@ pub(crate) mod tests {
         assert_eq!(rec.map(|r| r.ray), Some(0x0008_0001), "the step after the check submitted the next ray");
         // A body hit is one `[unported]` line and a stop: the round is finished, so the schedule counts it and does not
         // step it this frame; it is not destroyed (`0x00532B55`), and its cast handle is cleared by the resolve (`0x00530640`).
-        let (got, rec, sets) = pass_one(0x0007_0002);
+        let m = crate::damage::tests::g18_matrix(&crate::damage::tests::g18_table());
+        let (got, rec, sets) = pass_one_with(0x0007_0002, Some(SURFACE_KEY_CAR), Some(0x74FD_1BA9), &m).0;
         assert_eq!(got, Ok(1), "the stopped round is finished and kept: counted, the pass goes on");
         assert_eq!(rec.map(|r| r.ray), Some(0), "the resolve cleared the cast handle; no step this frame");
         assert_eq!(sets.len(), 1, "the render write (0x00530FF0) runs before the stop verdict is read");
@@ -2416,10 +2673,9 @@ pub(crate) mod tests {
 
     /// The game's check on a water hit: the round's DamageKey and ProjectilePhysics rows feed
     /// [`water_hit`], its message is queued on the flight state, and the check then goes through the
-    /// render-transform write (one SetTransform); [`hit_pass`] refuses the queued message by its consumer's
-    /// name.
+    /// render-transform write (one SetTransform).
     #[test]
-    fn a_water_hit_queues_its_message_for_the_unported_consumer() {
+    fn a_water_hit_queues_its_message_for_the_consumer() {
         let (got, hits, sets, flags) = water_check(|h| {
             h.damage_key.insert(0x4000_0001, 0x19FC_10AC);
             h.physics.insert(0x4000_0001, WATER_PP);
@@ -2430,9 +2686,6 @@ pub(crate) mod tests {
         let m = hits[0];
         assert_eq!((m.round, m.damage_key, m.surface_key, m.amount, m.no_decal), (0x4000_0001, 0x19FC_10AC, WaterHit::SURFACE_KEY, 9.0, true));
         assert_eq!(flags & PF_WATER, PF_WATER);
-        // the consumer is not ported: one `[unported]` line for the message, and the pass goes on
-        assert_eq!(hit_pass(&hits), Ok(()));
-        assert_eq!(hit_pass(&[]), Ok(()));
     }
 
 
@@ -3032,11 +3285,11 @@ pub(crate) mod tests {
         assert_eq!(impacts[0].normal, Vec3::Y);
     }
 
-    /// The car body verdict ([`car_body_verdict`]) against the G18 matrix: for every DamageKey column, the car row's
-    /// `full` cell above 0 stops the round and the rest pass through with the struck guid and point. The expected
-    /// values are read from the G18 rows directly (the gate's own table, not `cell`), and both outcomes must occur.
+    /// The body verdict (`0x00530F28`) against the G18 matrix: for every DamageKey, its row's `full` cell for the Car above 0
+    /// stops the round and the rest pass through with the struck guid and point. The expected values are read from the G18
+    /// rows directly (the gate's own table, not `cell`), and both outcomes must occur.
     #[test]
-    fn a_car_body_hit_stops_or_passes_by_the_car_row_of_the_matrix() {
+    fn a_car_body_hit_stops_or_passes_by_the_damage_keys_row_of_the_matrix() {
         let t = crate::damage::tests::g18_table();
         let m = crate::damage::tests::g18_matrix(&t);
         let car = 0x4004_9FBC;
@@ -3053,10 +3306,15 @@ pub(crate) mod tests {
             shape_keys: [0; 8],
         };
         let (mut stops, mut passes) = (0usize, 0usize);
-        for &dk in &t.col_keys {
-            let want = t.rows.iter().find(|x| x.0 == "full" && x.1 == SURFACE_KEY_CAR && x.2 == dk).map(|x| f32::from_bits(x.3));
-            let want = want.unwrap_or_else(|| panic!("G18 has no full row for the Car row and column 0x{dk:08X}"));
-            let got = car_body_verdict(&m, dk, &hit);
+        let verdict = |dk| {
+            let mut hits = Vec::new();
+            let got = met_hit(&mut round(0), 0x4000_0001, &Met::body(&hit, &request(1.0, 0, 0), SURFACE_KEY_CAR), Some(DamageKeyComponent(dk)), Some(&WATER_PP), &m, &mut hits);
+            assert_eq!((hits.len(), hits[0].hit), (1, car), "one message on the car");
+            got
+        };
+        for x in t.rows.iter().filter(|x| x.0 == "full" && x.2 == SURFACE_KEY_CAR) {
+            let (dk, want) = (x.1, f32::from_bits(x.3));
+            let got = verdict(dk);
             if want > 0.0 {
                 stops += 1;
                 assert_eq!(got, HitOutcome::Stop, "column 0x{dk:08X}: the Car cell {want} stops");
@@ -3066,8 +3324,7 @@ pub(crate) mod tests {
             }
         }
         assert!(stops > 0 && passes > 0, "the verdict must be decided both ways across the columns (stops {stops}, passes {passes})");
-        let unknown_column = car_body_verdict(&m, 0x4000_0001, &hit);
-        let index_zero = f32::from_bits(t.rows.iter().find(|x| x.0 == "full" && x.1 == SURFACE_KEY_CAR && x.2 == t.col_keys[0]).map(|x| x.3).unwrap_or(0));
-        assert_eq!(unknown_column == HitOutcome::Stop, index_zero > 0.0, "an unknown DamageKey resolves to column 0 (the exe's first-match search)");
+        let index_zero = f32::from_bits(t.rows.iter().find(|x| x.0 == "full" && x.1 == t.row_keys[0] && x.2 == SURFACE_KEY_CAR).map(|x| x.3).unwrap_or(0));
+        assert_eq!(verdict(0x4000_0001) == HitOutcome::Stop, index_zero > 0.0, "an unknown DamageKey resolves to row 0 (the exe's first-match search)");
     }
 }
