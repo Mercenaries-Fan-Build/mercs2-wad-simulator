@@ -50,6 +50,14 @@ pub struct GameplaySystems {
     /// The car ring's records whose target is a car, which the pump handed back for the car owner's slot
     /// `0x437300` (`crate::havok::HavokGame::car_command`); drained by [`Self::take_car_commands`].
     car_commands: Vec<crate::vehicle::CommandRecord>,
+    /// The lamp scan's own subscriber channel of the car ring (`FUN_00514120`, channel `[0xD8A444]`).
+    lamp_channel: u8,
+    /// The calls of `FUN_00514250` the last pump's batch holds ([`crate::vehicle::lamps::scan_batch`]).
+    lamp_calls: Vec<crate::vehicle::lamps::LampCall>,
+    /// Each tank's actor `+0x28` (`FUN_00441900`: the `0x7D3B632C` payload, 0 on `0x6C5F1491`).
+    tank_throttle: std::collections::HashMap<u32, f32>,
+    /// The vehicles' lamp flag bytes (the `RuntimeVehicleInventory` record's first byte, bits 3 and 5).
+    lamp_flags: std::collections::HashMap<u32, u8>,
     /// The entity-key world, shared with the script host ([`crate::script_host::GameScriptHost::guids`]): the
     /// SceneObject rows and RuntimeSceneObject records the rounds' host reads and writes.
     guids: Rc<RefCell<mercs2_core::GuidMap>>,
@@ -132,6 +140,12 @@ impl GameplaySystems {
             let channel = ring.subscribe().expect("a fresh ring has a free channel");
             (ring, channel)
         };
+        let mut rings = [
+            subscribed(crate::vehicle::CommandRing::car()),
+            subscribed(crate::vehicle::CommandRing::boat_heli()),
+            subscribed(crate::vehicle::CommandRing::helicopter()),
+        ];
+        let lamp_channel = rings[0].0.subscribe().expect("a car ring has a second free channel");
         GameplaySystems {
             physics: StaticCollision::new(Vec::new()),
             bus: EventBus::new(),
@@ -140,12 +154,12 @@ impl GameplaySystems {
             audio,
             destruction: crate::destruction::DestructionStore::new(),
             destruction_intents: Vec::new(),
-            rings: [
-                subscribed(crate::vehicle::CommandRing::car()),
-                subscribed(crate::vehicle::CommandRing::boat_heli()),
-                subscribed(crate::vehicle::CommandRing::helicopter()),
-            ],
+            rings,
             car_commands: Vec::new(),
+            lamp_channel,
+            lamp_calls: Vec::new(),
+            tank_throttle: std::collections::HashMap::new(),
+            lamp_flags: std::collections::HashMap::new(),
             guids,
             delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
             stream: None,
@@ -516,6 +530,40 @@ impl GameplaySystems {
         Ok(())
     }
 
+    /// `FUN_00514250` for each call the pump's scan queued: the owner's kind and inputs (a car or bike: the Havok
+    /// world's actor, [`crate::havok::HavokGame::car_lamp_inputs`]; a tank: its ECS body and the throttle word the
+    /// ring set), the rule ([`crate::vehicle::lamps::lamp_wanted`]) and the change-only flag byte; the switches
+    /// `(key, part, on)` it sends to `0x5139D0`. Any other owner kind returns at once, as the exe does.
+    pub fn run_lamp_calls(&mut self, world: &World, havok: &mercs2_physics::hkp::HavokWorld, game: &crate::havok::HavokGame) -> Vec<(u32, u32, bool)> {
+        use crate::vehicle::lamps::{apply_wanted, lamp_wanted, OwnerInputs, TrackedInputs};
+        let mut out = Vec::new();
+        for call in std::mem::take(&mut self.lamp_calls) {
+            let inputs = if let Some(w) = game.car_lamp_inputs(havok, call.key) {
+                OwnerInputs::Wheeled(w)
+            } else {
+                let mut tank = None;
+                for (veh, xf, body) in world.query::<(&crate::vehicle::Vehicle, &mercs2_core::Transform, &crate::vehicle::ChassisBody)>().iter() {
+                    if veh.handle == call.key && veh.class == crate::vehicle::VehicleClass::Tank {
+                        tank = Some(TrackedInputs {
+                            throttle: self.tank_throttle.get(&call.key).copied().unwrap_or(0.0),
+                            forward_speed: body.linvel.dot(xf.rotation * Vec3::Z),
+                        });
+                    }
+                }
+                match tank {
+                    Some(t) => OwnerInputs::Tracked(t),
+                    None => continue,
+                }
+            };
+            let (brake, reverse) = lamp_wanted(inputs, call.param_1, call.off);
+            let flags = self.lamp_flags.entry(call.key).or_insert(0);
+            for (part, on) in apply_wanted(flags, brake, reverse) {
+                out.push((call.key, part, on));
+            }
+        }
+        out
+    }
+
     /// The car ring's records for cars since the last call, in order ([`Self::car_commands`]).
     pub fn take_car_commands(&mut self) -> Vec<crate::vehicle::CommandRecord> {
         std::mem::take(&mut self.car_commands)
@@ -608,6 +656,20 @@ impl GameplaySystems {
         let [car, boat, heli] = &mut self.rings;
         let cars = crate::vehicle::pump_car_ring(world, &mut car.0, car.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         self.car_commands.extend(cars);
+        // `FUN_00514120`: its own subscriber of the same ring, scanned per batch.
+        let batch = car.0.drain_channel(self.lamp_channel);
+        for rec in &batch {
+            match rec.id {
+                crate::vehicle::cmd::ACCELERATE => {
+                    self.tank_throttle.insert(rec.target, rec.payload);
+                }
+                crate::vehicle::cmd::CLEAR_CONTROLS => {
+                    self.tank_throttle.insert(rec.target, 0.0);
+                }
+                _ => {}
+            }
+        }
+        self.lamp_calls.extend(crate::vehicle::lamps::scan_batch(&batch));
         crate::vehicle::pump_boat_heli_ring(world, &mut boat.0, boat.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         crate::vehicle::drive_step_system(world, phys, &self.lut, dt);
