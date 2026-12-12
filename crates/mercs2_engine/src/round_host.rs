@@ -18,7 +18,7 @@ use mercs2_core::GuidMap;
 
 use crate::combat::components::WeaponFrame;
 use crate::combat::damage::{DamageHost, PlayerDamage};
-use crate::combat::firing::{FireHost, WeaponRecord};
+use crate::combat::firing::{FireHost, FireUnported, MuzzleFlash, WeaponRecord};
 use crate::combat::round_spawn::{FakeProjectileRow, FlightNoise, KillHost, KillRecord, RoundHost, SceneHost, SceneObjectRow, SceneRecord};
 use crate::combat::projectile::HitHost;
 use crate::combat::{ControllerVelocity, ProjectilePhysics, WeaponTemplates};
@@ -532,6 +532,28 @@ pub struct EngineFireHost<'a> {
     pub reported: &'a RefCell<BTreeSet<u32>>,
     /// The keys the colour pass drew in the last frame ([`crate::gameplay::GameplaySystems::set_drawn_entities`]).
     pub drawn: &'a BTreeSet<u32>,
+    /// The effects the fire path asked for, in order ([`crate::gameplay::GameplaySystems::take_fx_requests`]).
+    pub fx: &'a mut Vec<FxRequest>,
+}
+
+/// One effect an object's code started on a template's `RedEffectComponent` (the muzzle flash of a shot), as the render
+/// layer plays it: the effect by name hash, the node of the owner it follows while it lives, and how long it lives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FxRequest {
+    /// The template that was instanced (its `RedEffectComponent` named `effect`).
+    pub template: u32,
+    /// `RedEffectComponent.NAME`: the effect asset's name hash.
+    pub effect: u32,
+    /// The key of the object the effect follows (the weapon).
+    pub owner: u32,
+    /// The owner's node the effect is linked to.
+    pub hardpoint: u32,
+    /// The node's matrix when the request was made (D3D row-major).
+    pub frame: [f32; 16],
+    /// `RedEffectComponent.Duration`, seconds.
+    pub duration: f32,
+    /// `RedEffectComponent.AutoDelete`: the instance goes when the effect ends.
+    pub auto_delete: bool,
 }
 
 impl EngineFireHost<'_> {
@@ -642,6 +664,36 @@ impl FireHost for EngineFireHost<'_> {
         };
         Ok(row.map(|r| (r.clip_size, r.max_ammo_reserve)))
     }
+    /// The WeaponEffects row of the weapon's SceneObject template.
+    fn weapon_effects(&self, weapon: u32) -> Result<Option<mercs2_combat::stats::WeaponEffects>, String> {
+        let t = self.templates.ok_or_else(|| format!("0x{weapon:08X}: WeaponEffects: the weapon templates are not loaded"))?;
+        let template = self.guids.try_borrow().map_err(|_| "the fire host: the GuidMap is borrowed mutably".to_string())?.scene(weapon).map_or(0, |r| r.template);
+        Ok(t.effects.get(&template).copied())
+    }
+    /// `FUN_006746D0` of the flash template (`0x0051EC1C`): the port plays the effect the template's `RedEffectComponent`
+    /// names ([`FxRequest`]); the template's other components are not instanced. Its child `Light_muzzleflash`
+    /// (`0x80008031`, a PhysicalLink child, `FUN_00673070`) is not ported.
+    fn muzzle_flash(&mut self, flash: MuzzleFlash) -> Result<(), String> {
+        let t = self.templates.ok_or_else(|| format!("0x{:08X}: the muzzle flash: the weapon templates are not loaded", flash.weapon))?;
+        let Some(red) = t.red_effect.get(&flash.template) else {
+            self.report(0x0067_46D0, &format!("the muzzle flash template 0x{:08X} has no RedEffectComponent; nothing else of a template is instanced (effects stream)", flash.template));
+            return Ok(());
+        };
+        self.report(0x0067_3070, "the muzzle flash's child template Light_muzzleflash 0x80008031 (a PhysicalLink child; lighting stream)");
+        self.fx.push(FxRequest {
+            template: flash.template,
+            effect: red.effect,
+            owner: flash.weapon,
+            hardpoint: flash.hardpoint,
+            frame: flash.frame,
+            duration: red.duration,
+            auto_delete: red.auto_delete != 0,
+        });
+        Ok(())
+    }
+    fn unported(&mut self, u: FireUnported, weapon: u32) {
+        self.report(u.address, &format!("{} (weapon 0x{weapon:08X})", u.what));
+    }
 }
 
 /// The snapshots [`EngineFireHost`] answers from, taken from the ECS world: the keys whose entity has a human physics
@@ -670,7 +722,7 @@ mod tests {
         let gm = RefCell::new(gm);
         let drawn: BTreeSet<u32> = [0x8000_7212].into_iter().collect();
         let reported = RefCell::new(BTreeSet::new());
-        let (mut events, mut camera) = (Vec::new(), Vec::new());
+        let (mut events, mut camera, mut fx) = (Vec::new(), Vec::new(), Vec::new());
         let (actors, infinite, linked) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let host = EngineFireHost {
             guids: &gm,
@@ -682,12 +734,41 @@ mod tests {
             players: 1,
             events: &mut events,
             camera: &mut camera,
+            fx: &mut fx,
             reported: &reported,
             drawn: &drawn,
         };
         assert_eq!(host.weapon_record(0x8000_7212).unwrap().map(|r| r.byte_20), Some(0x01), "drawn last frame: bit 0 set");
         assert_eq!(host.weapon_record(0x8000_7213).unwrap().map(|r| r.byte_20), Some(0x00), "not drawn: bit 0 clear");
         assert!(host.weapon_record(0x8000_7214).unwrap().is_none(), "no record, no byte");
+    }
+
+    /// A flash of the carbine becomes one request on the effect, duration and node its template's `RedEffectComponent` and
+    /// WeaponEffects name; a template without a row makes no request and is reported once.
+    #[test]
+    fn a_muzzle_flash_becomes_a_request_on_the_templates_effect() {
+        use mercs2_combat::stats::{RedEffect, WeaponEffects};
+        let mut gm = GuidMap::new();
+        gm.set_scene(0x4000_5256, SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_7212, state: 0 });
+        let gm = RefCell::new(gm);
+        let mut t = WeaponTemplates::default();
+        t.effects.insert(0x8000_7212, WeaponEffects { muzzle_flash_hardpoint: 0xB148_6EF3, muzzle_flash_template: 0x8000_AED5, shell_eject_hardpoint: 0, shell_eject_template: 0 });
+        t.red_effect.insert(0x8000_AED5, RedEffect { effect: 0x6ADE_ED35, duration: 0.02, auto_delete: 1 });
+        let (drawn, reported) = (BTreeSet::new(), RefCell::new(BTreeSet::new()));
+        let (mut events, mut camera, mut fx) = (Vec::new(), Vec::new(), Vec::new());
+        let (actors, infinite, linked) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let mut host = EngineFireHost { guids: &gm, stream: None, templates: Some(&t), actors: &actors, infinite: &infinite, linked: &linked, players: 1, events: &mut events, camera: &mut camera, fx: &mut fx, reported: &reported, drawn: &drawn };
+        let fx_row = host.weapon_effects(0x4000_5256).unwrap().unwrap();
+        assert_eq!((fx_row.muzzle_flash_hardpoint, fx_row.muzzle_flash_template), (0xB148_6EF3, 0x8000_AED5));
+        let frame = [2.0f32; 16];
+        host.muzzle_flash(MuzzleFlash { owner: 0x4000_0001, weapon: 0x4000_5256, template: 0x8000_AED5, hardpoint: 0xB148_6EF3, frame }).unwrap();
+        host.muzzle_flash(MuzzleFlash { owner: 0x4000_0001, weapon: 0x4000_5256, template: 0x8000_0001, hardpoint: 0xB148_6EF3, frame }).unwrap();
+        assert_eq!(
+            fx,
+            [FxRequest { template: 0x8000_AED5, effect: 0x6ADE_ED35, owner: 0x4000_5256, hardpoint: 0xB148_6EF3, frame, duration: 0.02, auto_delete: true }],
+            "one request, on the template's effect; the template without a row makes none"
+        );
+        assert!(reported.borrow().contains(&0x0067_46D0) && reported.borrow().contains(&0x0067_3070));
     }
 
     fn host<'a>(
