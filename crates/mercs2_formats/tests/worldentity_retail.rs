@@ -646,3 +646,27 @@ fn template_tank_physics_matches_the_captured_records() {
         assert_eq!(le_words(&got.words), want, "template 0x{key:08X}");
     }
 }
+
+/// The three flare templates' rows are the captured pool's (`FlareObject`, container `0x017BE4D8`): Flare0
+/// `0x80008DC3`, Flare1 `0x80008DC6` (the speedboat's roll-bar lamps) and Flare2 `0x80008622` (the lamp posts).
+#[test]
+fn template_flares_match_the_captured_rows() {
+    use mercs2_formats::render_node::template_flares;
+    let (_, c) = retail_worldentity();
+    let we = WorldEntity::parse(&c).expect("typed parse");
+    let all = template_flares(&we).unwrap_or_else(|e| panic!("{e}"));
+    for (k, r) in &all {
+        println!("flare template 0x{k:08X}: {r:?}");
+    }
+    let row = |k: u32| *all.get(&k).unwrap_or_else(|| panic!("template 0x{k:08X}: no FlareObject"));
+    let lamp = row(0x8000_8622);
+    assert_eq!((lamp.colour, lamp.power), ([0.82, 0.81, 0.85], [1.0; 3]));
+    assert_eq!((lamp.far_size[..2].to_vec(), lamp.near_size[..2].to_vec()), (vec![0.08, 0.08], vec![0.6, 0.6]));
+    assert_eq!((lamp.near, lamp.far, lamp.spin, lamp.texture), (6.0, 40.0, 0.0, 0));
+    let boat = row(0x8000_8DC6);
+    assert_eq!((boat.colour, boat.power), ([0.82, 0.81, 0.85], [1.0; 3]));
+    assert_eq!((boat.far_size[..2].to_vec(), boat.near_size[..2].to_vec()), (vec![0.01, 0.01], vec![0.4, 0.4]));
+    assert_eq!((boat.near, boat.far, boat.spin, boat.texture), (4.0, 20.0, 0.0, 0));
+    let first = row(0x8000_8DC3);
+    assert_eq!(first.colour, [0.58, 0.56, 0.52]);
+}
