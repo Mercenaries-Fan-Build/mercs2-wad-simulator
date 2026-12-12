@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use mercs2_luac::rt::{Function, Lua, MultiValue, Result as LuaResult, Value};
 
-use crate::attribution::LuaFnExt;
+use crate::attribution::call_handler;
 use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
 
@@ -62,14 +62,14 @@ pub fn pump_hud_callbacks(lua: &Lua, host: &SharedHost, dt: f32) -> LuaResult<()
                     mercs2_ui::WidgetCall::Complete(id) => {
                         let entry = cbs.borrow_mut().fns.remove(&id);
                         if let Some((f, ctx)) = entry {
-                            f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(ctx), "Hud.AnimationComplete")?;
+                            call_handler(&f, mercs2_luac::rt::MultiValue::from_vec(ctx), "Hud.AnimationComplete");
                         }
                     }
                     mercs2_ui::WidgetCall::Update(id, dt) => {
                         let entry = cbs.borrow().fns.get(&id).cloned();
                         if let Some((f, mut args)) = entry {
                             args.push(Value::Number(dt));
-                            f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(args), "Hud.WidgetUpdate")?;
+                            call_handler(&f, mercs2_luac::rt::MultiValue::from_vec(args), "Hud.WidgetUpdate");
                         }
                     }
                 }
@@ -87,7 +87,7 @@ pub fn pump_hud_callbacks(lua: &Lua, host: &SharedHost, dt: f32) -> LuaResult<()
     for id in fires {
         let entry = cbs.borrow().fns.get(&id).cloned();
         if let Some((f, ctx)) = entry {
-            f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(ctx), "Hud.MovieEnd")?;
+            call_handler(&f, mercs2_luac::rt::MultiValue::from_vec(ctx), "Hud.MovieEnd");
         }
     }
     let flash = host.borrow_mut().hud().map(|t| t.take_flash_fires()).unwrap_or_default();
@@ -105,7 +105,7 @@ pub fn fire_flash(lua: &Lua, id: u32, param: Option<String>) -> LuaResult<()> {
         if let Some(param) = param {
             args.push(Value::String(lua.create_string(&param)?));
         }
-        f.call_attr::<()>(mercs2_luac::rt::MultiValue::from_vec(args), "Hud.Flash")?;
+        call_handler(&f, mercs2_luac::rt::MultiValue::from_vec(args), "Hud.Flash");
     }
     Ok(())
 }
