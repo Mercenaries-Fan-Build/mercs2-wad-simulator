@@ -444,14 +444,15 @@ impl AssetSource {
     ///
     /// INFERRED: the exe runs that load as each block registers its chunks; here the blocks are the ones
     /// carrying an ASET row of the class's `type_id`, archives walked last-mounted first, each block's
-    /// chunks in its entry-table order. A name met twice is an error: whether a second registration
-    /// (`FUN_004CC130`, first-wins) loads again is not read.
+    /// chunks in its entry-table order. A name met again, as a patch's copy of a resident table makes the
+    /// base's, is passed over: the registration `FUN_004CC130` answers the entry it holds and runs no load
+    /// (`0x004CC172`).
     pub fn load_material_params(&mut self) -> Result<crate::combat::MaterialParams, String> {
         let ty = mercs2_formats::types::TYPE_HASH_MATERIAL_PARAMS;
         let type_id = mercs2_formats::types::type_id_for_type_hash(ty)
             .ok_or_else(|| format!("materialparam 0x{ty:08X}: no ASET type_id is known for this type hash"))?;
         let mut params = crate::combat::MaterialParams::new();
-        let mut seen: std::collections::HashMap<u32, (usize, u16)> = std::collections::HashMap::new();
+        let mut seen = std::collections::HashSet::new();
         for src in (0..self.wads.len()).rev() {
             for block in wad::aset_blocks_for_type_id(&self.wads[src], type_id) {
                 if block == 0xFFFF {
@@ -461,13 +462,8 @@ impl AssetSource {
                     .map_err(|e| format!("materialparam: block {block} of {}: {e}", wad::wad_path(&self.wads[src])))?;
                 let spans = mercs2_formats::ucfx::block_chunk_spans(&dec).map_err(|e| format!("materialparam: block {block}: {e}"))?;
                 for (e, span) in spans.into_iter().filter(|(e, _)| e.type_hash == ty) {
-                    if let Some((s, b)) = seen.insert(e.name_hash, (src, block)) {
-                        return Err(format!(
-                            "materialparam 0x{:08X} is in block {block} of {} and block {b} of {}: a second registration (FUN_004CC130) is not read",
-                            e.name_hash,
-                            wad::wad_path(&self.wads[src]),
-                            wad::wad_path(&self.wads[s])
-                        ));
+                    if !seen.insert(e.name_hash) {
+                        continue;
                     }
                     params.load_materialparam(&dec[span]).map_err(|err| format!("materialparam 0x{:08X}: {err}", e.name_hash))?;
                 }
@@ -1129,6 +1125,23 @@ mod tests {
                 ],
                 "the sibling tables: (type, loader, rows, columns, DATA bytes) in load order"
             );
+        }
+
+        /// An overlay that carries the level's `materialparam` tables again (`vz.wad` over itself): each name
+        /// loads once and the boot goes on, as the registration holds its first entry (`0x004CC172`).
+        #[test]
+        fn a_material_param_an_overlay_repeats_loads_once() {
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let load = |overlays: &[String]| {
+                AssetSource::open(&path, overlays).expect("mount the stack").load_material_params().unwrap_or_else(|e| panic!("{e}"))
+            };
+            let (alone, twice) = (load(&[]), load(std::slice::from_ref(&path)));
+            let held = |p: &crate::combat::MaterialParams| -> Vec<(u32, usize)> {
+                p.unported().iter().map(|t| (t.table_type, t.len())).collect()
+            };
+            assert_eq!(held(&twice), held(&alone), "no sibling table is held twice");
+            assert_eq!(held(&twice).len(), 5);
+            assert_eq!(twice.matrix.cell(0xED05_7225, 0x5DA4_C94E), Some(1000.0), "row 0, the water column");
         }
 
         /// Gate for the rounds' template reads against the mid-mission capture's containers
