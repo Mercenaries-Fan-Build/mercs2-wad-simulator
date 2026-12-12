@@ -52,6 +52,7 @@ pub mod components;
 pub mod controls;
 pub mod drive;
 pub mod hijack;
+pub mod lamps;
 pub mod lua_surface;
 pub mod lut;
 pub mod rotor;
