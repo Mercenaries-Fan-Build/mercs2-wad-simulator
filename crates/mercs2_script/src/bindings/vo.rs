@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use mercs2_luac::rt::{Function, Lua, MultiValue, Result as LuaResult, Value};
 
-use crate::attribution::LuaFnExt;
+use crate::attribution::call_handler;
 use crate::{Guid, SharedHost};
 use super::{Installed, NsBuilder, Required};
 
@@ -42,7 +42,8 @@ fn fire(cbs: &VoCallbacks, lua: &Lua, id: u32, complete: bool) -> LuaResult<()> 
     let Some((f, mut args)) = entry else { return Ok(()) };
     let state = if complete { "complete" } else { "cancel" };
     args.push(Value::String(lua.create_string(state)?));
-    f.call_attr::<()>(MultiValue::from_vec(args), "VO.Callback")
+    call_handler(&f, MultiValue::from_vec(args), "VO.Callback");
+    Ok(())
 }
 
 /// The priority argument as the `VO.Cue` shim reads it (`FUN_0059F820`): a number, truncated, or a
