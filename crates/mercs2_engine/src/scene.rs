@@ -824,6 +824,8 @@ pub struct Scene {
     /// The entities whose view-1 fade copy the colour driver changed last frame (`ro+0x16` bit 1),
     /// with the copy, until [`Scene::take_fade_changes`].
     fade_changes: Vec<(WorldScope, Entity, f32)>,
+    /// The entities the colour pass drew in each world scope's last frame (`items[..in_view]`): [`Scene::drawn_last_frame`].
+    drawn_last: HashSet<(WorldScope, Entity)>,
     /// The TINY stand-in models ([`Scene::set_tiny_model`]) and their pipelines.
     tiny_models: HashMap<(WorldScope, u32), TinyModelGpu>,
     tiny_pipelines: TinyPipelines,
@@ -1802,6 +1804,7 @@ impl Scene {
             entity_fade: HashMap::new(),
             entity_lod: HashMap::new(),
             fade_changes: Vec::new(),
+            drawn_last: HashSet::new(),
             tiny_models: HashMap::new(),
             tiny_pipelines,
             fade_pipelines,
@@ -3127,6 +3130,12 @@ impl Scene {
         std::mem::take(&mut self.fade_changes)
     }
 
+    /// The entities the colour pass drew in world `scope`'s last frame ([`Self::draw`]): the renderer's visibility result,
+    /// the input of the fire path's muzzle gate.
+    pub fn drawn_last_frame(&self, scope: WorldScope) -> impl Iterator<Item = Entity> + '_ {
+        self.drawn_last.iter().filter(move |(s, _)| *s == scope).map(|(_, e)| *e)
+    }
+
     /// Whether world `scope`'s model `hash` has distance-LOD fields.
     pub fn has_model_lod(&self, scope: WorldScope, hash: u32) -> bool {
         self.model_lods.contains_key(&(scope, hash))
@@ -4025,6 +4034,9 @@ impl Scene {
         let in_view = seen.len();
         seen.extend(unseen);
         let items = seen;
+        // The colour pass draws `items[..in_view]`: the renderer's visibility result, read by the next frame's fire path.
+        self.drawn_last.retain(|(s, _)| *s != scope);
+        self.drawn_last.extend(items[..in_view].iter().map(|(e, ..)| (scope, *e)));
         // The gameplay view's distance LOD and fade for every entity of a LOD model.
         if let Some(p) = &record {
             self.select_lods(scope, &items, in_view, view, p.lod_k);
