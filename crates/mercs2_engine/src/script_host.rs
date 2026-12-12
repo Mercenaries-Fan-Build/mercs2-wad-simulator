@@ -6400,6 +6400,34 @@ mod tests {
             assert!(sw.borrow_mut().take_seat_changes().is_empty());
         }
 
+        /// The front-light handler's inputs from the world (`StreamingWorld::front_lamp_events`): the hero's enter posts kind 3
+        /// on the car's `d` seat, and the rule gets the car's key, that seat as the driver and its template's row bits;
+        /// the leave's kind 6 gives part 0 off. Controls: a seat no SeatLink row names is dropped; the flags the rule
+        /// gets carry the front-row bit, so the car has LightFront rows.
+        #[test]
+        fn the_front_lamp_handler_reads_the_cars_seat_and_rows() {
+            use crate::vehicle::lamps::{front_lamp_rule, BIT_FRONT_ROWS, BIT_LAMP_ROWS};
+            let (_host, sh, sw, [car, _, _hero]) = seat_world();
+            assert!(sh.eval::<bool>("return Vehicle.Enter(uCar, uHero, \"d\")").unwrap());
+            assert!(sh.eval::<bool>("return Vehicle.Exit(uHero)").unwrap());
+            let seat = sw.borrow().seat_by_type(car, "d").expect("the car's driver seat object");
+            let events: Vec<crate::subscriber_queue::LinkEvent> =
+                sw.borrow_mut().take_seat_changes().iter().flat_map(|c| c.posts.clone()).collect();
+            let mut flags = std::collections::HashMap::<u32, u8>::new();
+            let mut seen = Vec::new();
+            let sent = sw.borrow_mut().front_lamp_events(&events, |key, msg, driver, rows| {
+                seen.push((key, driver, rows));
+                let f = flags.entry(key).or_insert(0);
+                *f |= rows;
+                front_lamp_rule(msg, driver, f).into_iter().map(|(p, on)| (key, p, on)).collect()
+            });
+            assert_eq!(sent, vec![(car, 3, true), (car, 0, false)], "kind 3 lights part 3, kind 6 puts every lamp part out");
+            assert!(seen.iter().all(|&(k, d, r)| k == car && d == seat && r & BIT_FRONT_ROWS != 0 && r & BIT_LAMP_ROWS != 0), "{seen:?}");
+            assert_eq!(seen.len(), 4, "the posts are kinds 2, 3, 6 and 7: each reaches the rule, which acts on two");
+            let stray = crate::subscriber_queue::LinkEvent { kind: 3, seat: 0x4000_FFF1, ..Default::default() };
+            assert!(sw.borrow_mut().front_lamp_events(&[stray], |_, _, _, _| panic!("no vehicle")).is_empty());
+        }
+
         /// `Object.GetHibernationDistance` (`0x005CF420`) answers the `Distance` of the template's HibernationControl row.
         /// `Supply Drop (GL)` (`vzacon001.lua:318`, the cargo `MrxCopterDrop.Create` spawns) has `Distance` 400: its
         /// `we-template` record reads `3CA00190 1400`, and the schema's `Distance` is the U16 at +0x00 (bytes `90 01`). The
