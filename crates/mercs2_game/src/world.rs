@@ -181,6 +181,8 @@ struct SceneData {
     material_params: mercs2_engine::combat::MaterialParams,
     /// The worldentity's weapon and ammo template records, the rows the rounds' host reads.
     weapon_templates: mercs2_engine::combat::WeaponTemplates,
+    /// The effects the muzzle flash templates play, by effect name hash.
+    flash_effects: std::collections::BTreeMap<u32, mercs2_formats::fxdict::EffectContainer>,
     /// Authored `global_particle_*` FX placements: the effect and where it stands, run by
     /// `mercs2_engine::fx_sim`. Static environmental *glows* (god-ray light shafts) are split out into
     /// `glow_cards` at load, where the WAD is open to read their effect template.
@@ -452,7 +454,7 @@ pub(crate) fn load_world_data(
             }
         }
     }
-    let fx_atlas = if effects.is_empty() { None } else { Some(mercs2_engine::game_world::load_fx_atlas(assets.base_mut())?) };
+    let mut fx_atlas = if effects.is_empty() { None } else { Some(mercs2_engine::game_world::load_fx_atlas(assets.base_mut())?) };
     println!(
         "[world] effect placements: {}; stand-ins: {}; light-shaft glows: {}",
         effects.len(), particle_fx.len(), glow_cards.len()
@@ -488,6 +490,25 @@ pub(crate) fn load_world_data(
         weapon_templates.controller_velocity.len(),
         weapon_templates.damage_key.len()
     );
+    // The effects the weapons' muzzle flash templates play (their RedEffectComponent), each loaded once; the fire path's
+    // requests start them ([`Mercs2Game::play_fx_requests`]).
+    let mut flash_effects: std::collections::BTreeMap<u32, mercs2_formats::fxdict::EffectContainer> = std::collections::BTreeMap::new();
+    for fx in weapon_templates.effects.values().filter(|e| e.muzzle_flash_template != 0) {
+        let Some(red) = weapon_templates.red_effect.get(&fx.muzzle_flash_template) else { continue };
+        if flash_effects.contains_key(&red.effect) {
+            continue;
+        }
+        match mercs2_engine::game_world::load_effect(assets.base_mut(), red.effect)? {
+            Some(effect) => {
+                flash_effects.insert(red.effect, effect);
+            }
+            None => println!("[world] muzzle flash effect 0x{:08X} (template 0x{:08X}) is not in the archive: its shots show no flash", red.effect, fx.muzzle_flash_template),
+        }
+    }
+    if fx_atlas.is_none() && !flash_effects.is_empty() {
+        fx_atlas = Some(mercs2_engine::game_world::load_fx_atlas(assets.base_mut())?);
+    }
+    println!("[world] muzzle flash effects: {}", flash_effects.len());
     progress.step("watermap");
 
     // Streaming world (K2 unification): `setup` uploads its terrain and drives the executor, which
@@ -503,7 +524,7 @@ pub(crate) fn load_world_data(
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, cells, placements, pmc_models, props, hmap, watermap, material_params, weapon_templates, effects, fx_atlas, particle_fx, glow_cards };
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, cells, placements, pmc_models, props, hmap, watermap, material_params, weapon_templates, flash_effects, effects, fx_atlas, particle_fx, glow_cards };
     Ok(WorldData { streaming, population_block: ls, population, atmosphere, scene })
 }
 
@@ -976,7 +997,19 @@ enum Settling {
     Prewarm { fx: SceneFx, steps: usize, frames: usize },
 }
 
+/// An effect the fire path started, followed to its owner's node while it lives.
+struct LiveFx {
+    id: mercs2_engine::particles::EmitterId,
+    owner: u32,
+    hardpoint: u32,
+}
+
 pub struct Mercs2Game {
+    /// The effects of the muzzle flash templates ([`SceneData::flash_effects`]) and the ones now alive.
+    flash_effects: std::collections::BTreeMap<u32, mercs2_formats::fxdict::EffectContainer>,
+    live_fx: Vec<LiveFx>,
+    /// Effect requests already reported as unplayable, by effect name hash.
+    fx_reported: std::collections::BTreeSet<u32>,
     /// Debris templates a destruction machine asked for while the model was not resident. Counted
     /// rather than dropped silently — a zero here means every requested piece actually spawned.
     debris_unresident: usize,
@@ -1265,6 +1298,9 @@ impl Mercs2Game {
             .map(|p| mercs2_engine::input::Bindings::load(&p, mercs2_engine::input::Bindings::XBOX_360_SECTION))
             .unwrap_or_default();
         Mercs2Game {
+            flash_effects: std::collections::BTreeMap::new(),
+            live_fx: Vec::new(),
+            fx_reported: std::collections::BTreeSet::new(),
             debris_unresident: 0,
             death_ragdolls: HashMap::new(),
             unported_listeners: std::collections::BTreeSet::new(),
@@ -2530,6 +2566,7 @@ impl Mercs2Game {
         }
         self.runtime.gameplay.set_material_params(data.material_params);
         self.runtime.gameplay.set_weapon_templates(data.weapon_templates);
+        self.flash_effects = std::mem::take(&mut data.flash_effects);
         // The fire path's hardpoints (the streaming world's model instances) and shot cones (the game's random state).
         let rng = self.script_host.borrow().game_rng();
         self.runtime.gameplay.set_fire_reads(self.stream.clone(), rng);
@@ -3905,11 +3942,65 @@ impl Mercs2Game {
             .unwrap_or_else(|e| panic!("[npc] {e}"));
     }
 
+    /// The effects the fire path asked for since the last frame ([`mercs2_engine::gameplay::GameplaySystems::take_fx_requests`]):
+    /// the ones alive follow their owner's node to where it is now (the effect's instance is linked to the weapon's hardpoint,
+    /// `0x0051EC5F`), one that ended is dropped, and each new request starts its effect at the node's frame. An effect
+    /// lasts what its `Starter` says (`RedEffectComponent.Duration`, the sim's `is_finished`), and the particle sim reaps it.
+    fn play_fx_requests(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        let pose = |frame: &[f32; 16]| {
+            let (_, rot, pos) = Mat4::from_cols_array(frame).to_scale_rotation_translation();
+            (pos, rot)
+        };
+        let stream = self.stream.clone();
+        let hardpoint = |owner: u32, node: u32| match &stream {
+            Some(s) => s.borrow_mut().instance_hardpoint(mercs2_engine::game_world::HardpointLookup::FindTransforms, owner, node),
+            None => Ok(None),
+        };
+        let reported = &mut self.fx_reported;
+        self.live_fx.retain(|fx| {
+            let Some(active) = ctx.scene.fx_effect_mut(fx.id) else { return false };
+            match hardpoint(fx.owner, fx.hardpoint) {
+                Ok(Some(m)) => {
+                    let (pos, rot) = pose(&m);
+                    active.sim.set_position(pos);
+                    active.sim.set_rotation(rot);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    if reported.insert(fx.hardpoint) {
+                        println!("[fx] the effect of 0x{:08X} cannot follow its hardpoint 0x{:08X}: {e}", fx.owner, fx.hardpoint);
+                    }
+                }
+            }
+            true
+        });
+        for req in self.runtime.gameplay.take_fx_requests() {
+            let Some(effect) = self.flash_effects.get(&req.effect) else {
+                if self.fx_reported.insert(req.effect) {
+                    println!("[fx] the effect 0x{:08X} of template 0x{:08X} was not loaded with the world: it is not played", req.effect, req.template);
+                }
+                continue;
+            };
+            let starter = mercs2_engine::fx_sim::Starter { duration: req.duration, per_metre: req.particles_per_meter };
+            let (pos, rot) = pose(&req.frame);
+            match ctx.scene.fx_start_effect(ctx.scope, effect, starter, pos.to_array(), false) {
+                Ok(id) => {
+                    if let Some(active) = ctx.scene.fx_effect_mut(id) {
+                        active.sim.set_rotation(rot);
+                    }
+                    self.live_fx.push(LiveFx { id, owner: req.owner, hardpoint: req.hardpoint });
+                }
+                Err(e) => println!("[fx] the effect 0x{:08X} of 0x{:08X} did not start: {e}", req.effect, req.owner),
+            }
+        }
+    }
+
     /// [`mercs2_engine::app::Game::render_prep`].
     fn prepare_render(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
         self.water_clock.set(self.runtime.water.waterline().time);
         // The muzzle gate reads the entities the colour pass drew in the last frame (their keys).
         self.runtime.gameplay.set_drawn_entities(ctx.scene.drawn_last_frame(ctx.scope));
+        self.play_fx_requests(ctx);
         // The engine's loading screen fades out over the first of play, until its movie says `close`
         // (the app destroys the widget on its next tick, `0x006097F6`).
         if let Some((_, loading)) = self.loading_flash.as_mut() {
