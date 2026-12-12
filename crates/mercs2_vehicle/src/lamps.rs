@@ -166,6 +166,30 @@ pub fn front_lamp_rule(msg: SeatMessage, driver: u32, flags: &mut u8) -> Vec<Par
     out
 }
 
+/// Bit 0x04 of the flag byte: the vehicle has a LightBrake row (`FUN_005149C0`).
+pub const BIT_BRAKE_ROWS: u8 = 0x04;
+/// Bit 0x10 of the flag byte: the vehicle has a LightReverse row (`FUN_005149C0`).
+pub const BIT_REVERSE_ROWS: u8 = 0x10;
+
+/// The row bits `FUN_005149C0` puts in a vehicle's flag byte from the `TYPE` of its `VehiclePart` rows: 1 sets
+/// [`BIT_BRAKE_ROWS`], 2 [`BIT_REVERSE_ROWS`], 3 [`BIT_FRONT_ROWS`]; [`BIT_LAMP_ROWS`] when any of the three
+/// (`(flag & 0x15) != 0`) is set. Other types set none of them.
+pub fn row_flags(kinds: impl IntoIterator<Item = u32>) -> u8 {
+    let mut f = 0u8;
+    for k in kinds {
+        f |= match k {
+            1 => BIT_BRAKE_ROWS,
+            2 => BIT_REVERSE_ROWS,
+            3 => BIT_FRONT_ROWS,
+            _ => 0,
+        };
+    }
+    if f & (BIT_FRONT_ROWS | BIT_BRAKE_ROWS | BIT_REVERSE_ROWS) != 0 {
+        f |= BIT_LAMP_ROWS;
+    }
+    f
+}
+
 /// One call `FUN_00514120` makes of `FUN_00514250`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LampCall {
@@ -290,6 +314,15 @@ mod tests {
         let c = scan_batch(&[r(1, cmd::CLEAR_CONTROLS, 0.0)]);
         assert_eq!(c, vec![LampCall { key: 1, param_1: 0.0, off: false }]);
         assert!(scan_batch(&[]).is_empty());
+    }
+
+    #[test]
+    fn row_bits_follow_the_part_types() {
+        assert_eq!(row_flags([]), 0);
+        assert_eq!(row_flags([3]), BIT_FRONT_ROWS | BIT_LAMP_ROWS);
+        assert_eq!(row_flags([1, 2]), BIT_BRAKE_ROWS | BIT_REVERSE_ROWS | BIT_LAMP_ROWS);
+        assert_eq!(row_flags([1, 2, 3, 3]), 0x01 | 0x04 | 0x10 | 0x40);
+        assert_eq!(row_flags([4, 6, 7, 8]), 0, "the other part types are no lamp rows");
     }
 
     fn msg(kind: u32, seat: u32, old_seat: u32) -> SeatMessage {
