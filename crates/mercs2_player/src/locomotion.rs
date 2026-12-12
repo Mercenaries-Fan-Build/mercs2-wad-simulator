@@ -30,7 +30,9 @@
 //!
 //! What the query stands in for: retail's `hkpCharacterProxy` decides support by its own casts; here a
 //! character is supported when the ground the query reports is under its feet, or within the step
-//! height below them while it was standing (so it follows a slope down). The swim states (Havok states
+//! height below them while it was standing (so it follows a slope down). The moving bodies (vehicles, dynamic
+//! props, other humans) are the character pass's, which runs after this step from where it left the character
+//! (`mercs2_physics::hkp::character::character_pass`, [`PlayerController::moved`]). The swim states (Havok states
 //! 5 and 6, `0x41F6E0` / `0x41F8D0`) are not read; swimming keeps its eased stand-in speed.
 
 use std::f32::consts::{PI, TAU};
@@ -271,6 +273,12 @@ pub struct PlayerController {
     /// The game clock (`0xDCBAD4`, seconds) and the sprint stamp (`PA+0x1C4`, set on activation).
     clock: f64,
     sprint_stamp: f64,
+    /// The height of the moving body under its feet ([`PlayerController::moved`]): ground beside the query's.
+    body_ground: Option<f32>,
+    /// That height was the ground of the last update.
+    stood_on_body: bool,
+    /// [`PlayerController::stepped_from`].
+    stepped_from: Vec3,
 }
 
 /// `a` wrapped to [−π, π).
@@ -331,7 +339,31 @@ impl PlayerController {
             airborne: false,
             clock: 0.0,
             sprint_stamp: 0.0,
+            body_ground: None,
+            stood_on_body: false,
+            stepped_from: spawn_pos,
         }
+    }
+
+    /// What the character pass against the moving bodies (`0x429A90`) needs of the last [`Self::update`]: whether
+    /// the character stood on the ground, and whether that ground was a moving body.
+    pub fn standing(&self) -> (bool, bool) {
+        (self.state == CharacterState::OnGround, self.stood_on_body)
+    }
+
+    /// Where the last update started from: the entity's `Transform` then. A script's placement or a seat exit
+    /// since the pass before moved it there without a walk.
+    pub fn stepped_from(&self) -> Vec3 {
+        self.stepped_from
+    }
+
+    /// The character pass's result, after [`Self::update`]: the position and the velocity the contacts left, and
+    /// whether a moving body carries the character, which is ground for the next frame.
+    pub fn moved(&mut self, world: &mut World, pos: Vec3, velocity: Vec3, carried: bool) {
+        self.place(world, pos);
+        // On a body as on the ground: no velocity of its own up or down.
+        self.velocity = if carried { Vec3::new(velocity.x, 0.0, velocity.z) } else { velocity };
+        self.body_ground = carried.then_some(pos.y - self.foot);
     }
 
     /// Activate the actor with the hero template's `_HumanPhysics` record (`HumanPhysics::Activate`):
@@ -605,6 +637,8 @@ impl PlayerController {
             }
         }
 
+        self.stepped_from = self.pos;
+
         // --- Swim classification: feet depth below the water surface drives the OnLand→Submerged FSM. ---
         let feet_y = self.pos.y - self.foot;
         let depth = match q.water_column(self.pos.x, self.pos.z) {
@@ -644,7 +678,11 @@ impl PlayerController {
         // --- 5. The character state machine. ---
         let height = if self.crouched { physics.proxy_capsule_crouch_height } else { physics.proxy_capsule_height };
         let feet = Vec3::new(self.pos.x, self.pos.y - self.foot, self.pos.z);
-        let ground = q.ground_height(feet, physics.proxy_capsule_radius, LAND_PROBE).map(|g| g + self.foot);
+        // `f32::max` takes the other side of a NaN, so "no ground" is one.
+        self.stood_on_body = false;
+        let body_ground = self.body_ground.take().unwrap_or(f32::NAN);
+        let under = |feet: Vec3| Some(q.ground_height(feet, physics.proxy_capsule_radius, LAND_PROBE).unwrap_or(f32::NAN).max(body_ground)).filter(|g| !g.is_nan());
+        let ground = under(feet).map(|g| g + self.foot);
         let standing = self.state == CharacterState::OnGround;
         let supported = !swimming
             && self.velocity.y <= 0.0
@@ -711,11 +749,13 @@ impl PlayerController {
         } else {
             self.pos.y += v.y * dt;
             let feet = Vec3::new(self.pos.x, self.pos.y - self.foot, self.pos.z);
-            if let Some(gy) = q.ground_height(feet, physics.proxy_capsule_radius, LAND_PROBE).map(|g| g + self.foot) {
+            if let Some(g) = under(feet) {
+                let gy = g + self.foot;
                 let stick = self.state == CharacterState::OnGround && self.pos.y - gy <= STEP;
                 if v.y <= 0.0 && (self.pos.y <= gy || stick) {
                     self.pos.y = gy;
                     v.y = 0.0;
+                    self.stood_on_body = g == body_ground;
                 }
             }
         }
