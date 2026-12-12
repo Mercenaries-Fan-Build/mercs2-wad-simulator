@@ -191,9 +191,15 @@ pub struct GameScriptHost {
     camera_fx: CameraFxState,
     /// Per-weapon ammo state (`Weapon.*`).
     weapons: HashMap<u64, WeaponState>,
-    /// The weapon event queue `0x01271990` the loadout bindings post to (`FUN_00520DB0`). No reader is
-    /// ported, so no channel is subscribed ([`WEAPON_EVENT_SUBSCRIBERS`]).
+    /// The weapon event queue `0x01271990` the loadout bindings and the fire path post to (`FUN_00520DB0`). The
+    /// sound translator reads it; the other readers are not ported ([`WEAPON_EVENT_SUBSCRIBERS`]).
     weapon_events: WeaponEventQueue,
+    /// The sound translator's channel of it (`[[0x015386D0]]`).
+    sound_channel: mercs2_core::broadcast::Channel,
+    sounds: crate::sound_events::SoundTranslator,
+    /// The `Sounds` and `SoundsAppendix` tables: the names the scripts have loaded, and the pair once read.
+    sound_tables_wanted: [Option<String>; 2],
+    sound_tables: Option<mercs2_formats::sound_table::SoundTables>,
     /// Whether the `[stand-in]` line for the first post the full queue dropped has been printed.
     weapon_events_full_logged: bool,
     /// The engine's deferred delete queue `0x016E9778`: the loadout bindings' destroy-all (`FUN_00528170`) and release
@@ -577,9 +583,9 @@ type WeaponEventQueue = mercs2_core::broadcast::BroadcastQueue<[u32; 4], u16>;
 
 /// The weapon event queue's subscribers in the new-game and mid-mission captures (mask `0x1FF`), by bit. A
 /// subscriber holds `~bit` (`FUN_004F4190`); the five held in globals were read from both captures
-/// (handoff ws-weapons30 `wev_handles.txt`). Which of the other four subscribe sites holds bit 0, 2, 3 or 7
-/// is unread.
-const WEAPON_EVENT_SUBSCRIBERS: [(u32, &str); 9] = [
+/// (handoff ws-weapons30 `wev_handles.txt`). Which of the other subscribe sites holds bit 0, 2 or 3 is unread.
+/// Bit 7 is the sound translator's (`[[0x015386D0]]` is `~7` in both captures), the one reader the port has.
+const WEAPON_EVENT_SUBSCRIBERS: [(u32, &str); 8] = [
     (0, "subscriber unread (FUN_005EAD50 +0xD4, FUN_00693A20 +0x10, 0x6A9C24 [edi+0x14] or FUN_006B4250 +0x28)"),
     (1, "subscribe 0x5010D1 into 0x1175F1C, reader FUN_0059BE00"),
     (2, "subscriber unread (FUN_005EAD50 +0xD4, FUN_00693A20 +0x10, 0x6A9C24 [edi+0x14] or FUN_006B4250 +0x28)"),
@@ -587,7 +593,6 @@ const WEAPON_EVENT_SUBSCRIBERS: [(u32, &str); 9] = [
     (4, "subscribe 0x58E89B / 0x5903FC into 0x14AA6F0, reader FUN_00590810"),
     (5, "subscribe 0x51CE93 into 0x1532FEC, reader FUN_0051CFF0"),
     (6, "subscribe 0x4F3C63 into 0x1533068, reader FUN_004F3460"),
-    (7, "subscriber unread (FUN_005EAD50 +0xD4, FUN_00693A20 +0x10, 0x6A9C24 [edi+0x14] or FUN_006B4250 +0x28)"),
     (8, "subscribe 0x58B582 into 0xED9C6C, reader FUN_0058A800"),
 ];
 
@@ -599,6 +604,33 @@ const WEAPON_EVENT_SUBSCRIBERS: [(u32, &str); 9] = [
 pub(crate) fn players_relation_owner(players: &mercs2_player::PlayerWorld, character: u32) -> Result<u32, String> {
     let player = players.roster.by_character(u64::from(character)).map_or(0, |p| p.guid);
     u32::try_from(player).map_err(|_| format!("FUN_0051FEE0: the player 0x{player:X} of 0x{character:08X} is not a 32-bit key"))
+}
+
+impl crate::sound_events::SoundSource for GameScriptHost {
+    fn character(&self) -> u32 {
+        self.local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0)
+    }
+    fn weapon_owner(&self, weapon: u32) -> u32 {
+        use mercs2_combat::components::{RuntimeOwnerGuid, RuntimeWeapon};
+        let (Some(e), Some(world)) = (self.entity_of(u64::from(weapon)), self.world.as_ref()) else { return 0 };
+        let world = world.borrow();
+        let row = world.get::<&RuntimeWeapon>(e).map(|r| r.owner);
+        row.or_else(|_| world.get::<&RuntimeOwnerGuid>(e).map(|o| o.0)).unwrap_or(0)
+    }
+    fn primaries(&self, holder: u32) -> Vec<u32> {
+        use mercs2_combat::components::{Equipment, EquipmentType};
+        let (Some(e), Some(world)) = (self.entity_of(u64::from(holder)), self.world.as_ref()) else { return Vec::new() };
+        let (world, guids) = (world.borrow(), self.guids.borrow());
+        let carried = mercs2_combat::inventory::carried(&world, e).into_iter().map(|(w, _)| w);
+        let primary = |w: &Entity| world.get::<&Equipment>(*w).is_ok_and(|q| q.class == EquipmentType::Primary);
+        carried.filter(primary).filter_map(|w| guids.key_of(w)).collect()
+    }
+    fn sound_effect(&self, key: u32) -> Option<mercs2_combat::stats::SoundEffectRow> {
+        self.stream.as_ref()?.borrow().sound_effect_row(key)
+    }
+    fn position(&self, key: u32) -> Option<mercs2_core::glam::Vec3> {
+        self.position_of(u64::from(key)).map(Into::into)
+    }
 }
 
 /// The loadout bindings' [`mercs2_combat::inventory::LoadoutHost`]: the weapon event goes into the host's
@@ -660,14 +692,13 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
         Ok(false)
     }
     /// `FUN_00520DB0`: the record `{weapon, hash, 0, character}` by the entities' keys. A full queue
-    /// (0x520DDF) drops the record, as retail does; the first drop prints a `[stand-in]` line, since the port's
-    /// queue fills only because no reader is subscribed.
+    /// (0x520DDF) drops the record, as retail does; the first drop is logged.
     fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String> {
         let key = |e: Entity| self.guids()?.key_of(e).ok_or_else(|| format!("FUN_00520DB0: the weapon event 0x{hash:08X}'s {e:?} has no key"));
         let rec = [key(weapon)?, hash, 0, key(character)?];
         if self.events.post(rec) == mercs2_core::broadcast::Posted::Full && !*self.full_logged {
             *self.full_logged = true;
-            println!("[stand-in] weapon event queue 0x01271990 full (0x400 records, no reader ported): dropped {rec:08X?}");
+            println!("[weapon] event queue 0x01271990 full (0x400 records): dropped {rec:08X?}");
         }
         Ok(())
     }
@@ -811,11 +842,13 @@ impl GameScriptHost {
         let guids = Rc::new(RefCell::new(GuidMap::new()));
         let player_key = u64::from(guids.borrow_mut().mint_runtime());
         let hero = u64::from(guids.borrow_mut().mint_runtime());
-        // STAND-IN: retail's weapon event queue has these subscribers from load; none of their readers
-        // is ported, so the port subscribes none of them (listed in the support inventory).
+        // STAND-IN: retail's weapon event queue has these subscribers from load; their readers are not
+        // ported, so the port does not subscribe them (listed in the support inventory).
         for (bit, who) in WEAPON_EVENT_SUBSCRIBERS {
             println!("[stand-in] weapon event queue 0x01271990 bit {bit} not subscribed: {who}, not ported");
         }
+        let mut weapon_events = WeaponEventQueue::new();
+        let sound_channel = weapon_events.subscribe().expect("a new queue has a free channel");
         GameScriptHost {
             by_name: HashMap::new(),
             object_names: HashMap::new(),
@@ -864,7 +897,11 @@ impl GameScriptHost {
             atmosphere: Rc::new(RefCell::new(crate::atmosphere_regions::AtmosphereRegions::empty())),
             camera_fx: CameraFxState::default(),
             weapons: HashMap::new(),
-            weapon_events: WeaponEventQueue::new(),
+            weapon_events,
+            sound_channel,
+            sounds: Default::default(),
+            sound_tables_wanted: [None, None],
+            sound_tables: None,
             weapon_events_full_logged: false,
             delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
             loadout_mounted_reported: false,
@@ -1210,12 +1247,53 @@ impl GameScriptHost {
     pub fn serve_sound_banks(&mut self) -> Result<(), String> {
         let Some(assets) = self.sound_assets.clone() else { return Ok(()) };
         let mut assets = assets.borrow_mut();
+        self.serve_sound_tables(&mut assets)?;
         self.audio.borrow_mut().serve_bank_requests(|ty, hash| {
             let Some(c) = assets.resolve(ty, hash)? else { return Ok(None) };
             mercs2_formats::ucfx::extract_chunk_body(&c, b"data")
                 .map(Some)
                 .ok_or_else(|| format!("0x{hash:08X} (type 0x{ty:08X}) has no data chunk"))
         })
+    }
+
+    /// `Pg.LoadAsset` / `Pg.UnloadAsset` of one of the two tables the sound cue lookup scans; any other asset is
+    /// not this call's.
+    pub fn request_sound_table(&mut self, name: &str, type_name: &str, load: bool) {
+        let Some(slot) = ["sounds", "soundsappendix"].iter().position(|n| name.eq_ignore_ascii_case(n)) else { return };
+        if type_name.eq_ignore_ascii_case("animationtable") {
+            self.sound_tables_wanted[slot] = load.then(|| name.to_string());
+            self.sound_tables = None;
+        }
+    }
+
+    /// Read the sound tables the scripts asked for.
+    fn serve_sound_tables(&mut self, assets: &mut crate::asset::AssetSource) -> Result<(), String> {
+        if self.sound_tables.is_some() || self.sound_tables_wanted.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let mut bodies = [None, None];
+        for (body, name) in bodies.iter_mut().zip(&self.sound_tables_wanted) {
+            if let Some(name) = name {
+                *body = assets.resolve(pandemic_hash_m2("animationtable"), pandemic_hash_m2(name))?;
+            }
+        }
+        self.sound_tables = Some(mercs2_formats::sound_table::SoundTables::from_containers(bodies[0].as_deref(), bodies[1].as_deref())?);
+        Ok(())
+    }
+
+    /// The master sound update's event half (`0x005FAADC`, `0x005FAAEF`): the translator over the weapon event
+    /// queue, then its messages' consumer ([`crate::sound_events`]). `FUN_004C9740` runs it at `0x004C9B78`, before
+    /// the delete queue's consumer. Departure: retail's bank tick precedes it in the same update; the port's is in
+    /// the audio tick that follows, so a bank is asked for in the frame its weapon is readied, not in the next.
+    pub fn update_sound_events(&mut self) {
+        let mut sounds = std::mem::take(&mut self.sounds);
+        let (audio, rng) = (self.audio.clone(), self.game_rng.clone());
+        let mut rec = [[0u32; 4]];
+        while self.weapon_events.consume(self.sound_channel, &mut rec) == 1 {
+            sounds.weapon_event(rec[0], &*self, &mut audio.borrow_mut(), &mut rng.borrow_mut());
+        }
+        sounds.perform(self.sound_tables.as_ref(), &*self, &mut audio.borrow_mut());
+        self.sounds = sounds;
     }
 
     /// A shared handle to the AI state the `Ai.*` Lua drives, for the runtime to tick (one `AiWorld`
@@ -1238,14 +1316,14 @@ impl GameScriptHost {
 
     /// Once a frame, before the audio tick: move every object emitter with its object
     /// (`AudioEngine::update_object_emitters`, `FUN_006034B0` → `FUN_006036C0`). Each object's
-    /// position is its live `Transform` in the attached World; the jitter draws come from the game's
+    /// position is [`position_of`](Self::position_of)'s; the jitter draws come from the game's
     /// global random state. An object with no live entity is not moved (the engine skips an object
     /// missing from its sound object table). Then the frame's music ([`crate::audio::AudioEngine::update_music`]),
     /// in the order `0x006073C0` runs them.
     pub fn update_sound_emitters(&self, dt: f32) {
         let mut rng = self.game_rng.borrow_mut();
         let mut audio = self.audio.borrow_mut();
-        audio.update_object_emitters(dt, &mut rng, |guid| self.transform_of(guid).map(|t| t.translation));
+        audio.update_object_emitters(dt, &mut rng, |guid| self.position_of(guid).map(Into::into));
         audio.update_music(dt, &mut rng);
     }
 
@@ -1620,12 +1698,11 @@ impl GameScriptHost {
     }
 
     /// `FUN_00520DB0` from the fire path: the record `{weapon, hash, word, owner}` to the weapon event queue `0x01271990`. A
-    /// full queue (`0x520DDF`) drops the record, as retail does; the first drop prints a `[stand-in]` line, as the loadout's
-    /// posts do (the port's queue fills only because no reader is subscribed).
+    /// full queue (`0x520DDF`) drops the record, as retail does; the first drop is logged.
     pub fn post_weapon_event(&mut self, rec: [u32; 4]) {
         if self.weapon_events.post(rec) == mercs2_core::broadcast::Posted::Full && !self.weapon_events_full_logged {
             self.weapon_events_full_logged = true;
-            println!("[stand-in] weapon event queue 0x01271990 full (0x400 records, no reader ported): dropped {rec:08X?}");
+            println!("[weapon] event queue 0x01271990 full (0x400 records): dropped {rec:08X?}");
         }
     }
 
@@ -2081,7 +2158,7 @@ impl EngineHost for GameScriptHost {
         // the engine refuses to play (an automation record it cannot evaluate, a filter scan reaching
         // past the cue's events, or such a child cue) is a hard error.
         let object = if emitter == 0 { 0 } else { self.resolve_guid(emitter) };
-        let position = if object == 0 { None } else { self.transform_of(object).map(|t| t.translation) };
+        let position = if object == 0 { None } else { self.position_of(object).map(Into::into) };
         let mut audio = self.audio.borrow_mut();
         let hash = audio.cue_hash(cue);
         match audio.cue_sound_on_object(object, position, hash) {
@@ -3190,10 +3267,12 @@ impl EngineHost for GameScriptHost {
                 }
             }
             "Graphics.InitTinyGeometry" => self.tiny_inits += 1,
-            // `MrxSoundBanks` loads the two music tables this way; the audio engine reads them with its banks.
+            // `MrxSoundBanks` loads the music tables and the sound tables this way; they are read with the banks.
             "Pg.LoadAsset" | "Pg.UnloadAsset" => {
                 if let [name, kind, ..] = args.as_slice() {
                     self.audio.borrow_mut().request_music_table(name, kind, verb == "Pg.LoadAsset");
+                    let (name, kind) = (name.clone(), kind.clone());
+                    self.request_sound_table(&name, &kind, verb == "Pg.LoadAsset");
                 }
             }
             // The winch and rope physics are not ported: each call is recorded and nothing runs it. Named for the output.
@@ -4900,9 +4979,9 @@ mod tests {
             let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
             assert!(msg.contains("FUN_00432740") && msg.contains("none is attached"), "{msg}");
             let h = host.borrow();
-            assert_eq!(h.weapon_events.subscribed(), 0);
-            assert_eq!(h.weapon_events.records(), &[([0x10, mercs2_combat::inventory::EVENT_GIVEN, 0, character as u32], 0)]);
-            assert!(h.weapon_events.pending().iter().all(|&p| p == 0));
+            assert_eq!(h.weapon_events.subscribed(), 1, "the sound translator");
+            assert_eq!(h.weapon_events.records(), &[([0x10, mercs2_combat::inventory::EVENT_GIVEN, 0, character as u32], 1)]);
+            assert_eq!(h.weapon_events.pending()[0], 1);
             let player = h.player.borrow().roster.iter().find(|p| p.character == character).map_or(0, |p| p.guid as u32);
             let w = world.borrow();
             let row = w.get::<&RuntimeWeapon>(rifle).ok().map(|r| *r);
