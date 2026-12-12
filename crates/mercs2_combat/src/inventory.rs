@@ -170,8 +170,9 @@ pub trait LoadoutHost: OwnerHost {
     fn can_stow(&mut self, character: Entity, weapon: Entity) -> Result<bool, String>;
     /// `0x527D80`: `FUN_00649440(0xDF8108, 0xCAF30DA8, weapon)`, whether that relation has a record.
     fn detonator_link(&mut self, weapon: Option<Entity>) -> Result<bool, String>;
-    /// `0x5BF374`: `FUN_0051DFA0(mounted, [0xDFDB5C], 0)` as `SetAllWeapons` calls it, ungated.
-    fn dismount(&mut self, mounted: Entity) -> Result<(), String>;
+    /// `0x5BF374`: `FUN_0051DFA0(mounted, [0xDFDB5C], 0)` as `SetAllWeapons` calls it, ungated. The release reads and
+    /// writes the weapon's and the owner's ECS rows, so the host gets the world the loadout runs over.
+    fn dismount(&mut self, world: &mut World, mounted: Entity) -> Result<(), String>;
     /// `FUN_00519C50(eax = hash; character, 0, weapon, 0)` (cdecl, `0x0061A977`): the weapon-event dispatch the
     /// detach calls with [`REACTION_RELEASED`].
     fn weapon_reaction(&mut self, hash: u32, character: Entity, weapon: Entity) -> Result<(), String>;
@@ -974,7 +975,7 @@ pub fn rebuild_slots(world: &mut World, holder: Entity) {
 pub fn set_all_weapons<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, slots: Option<[Option<Entity>; 4]>) -> Result<bool, String> {
     let mounted = world.get::<&RuntimeInventory>(holder).ok().and_then(|i| i.weapon_in_use);
     if let Some(m) = mounted {
-        host.dismount(m)?;
+        host.dismount(world, m)?;
     }
     destroy_all_weapons(world, host, holder)?;
     let applied = match slots {
@@ -1352,7 +1353,7 @@ mod tests {
         fn detonator_link(&mut self, weapon: Option<Entity>) -> Result<bool, String> {
             Err(format!("unexpected detonator_link({weapon:?})"))
         }
-        fn dismount(&mut self, mounted: Entity) -> Result<(), String> {
+        fn dismount(&mut self, _world: &mut World, mounted: Entity) -> Result<(), String> {
             Err(format!("unexpected dismount({mounted:?})"))
         }
         fn weapon_reaction(&mut self, hash: u32, character: Entity, weapon: Entity) -> Result<(), String> {
