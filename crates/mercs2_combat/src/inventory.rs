@@ -670,7 +670,7 @@ fn log_displaced_edge_call(holder: Entity, edge_weapon: Entity) {
     static ANNOUNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !ANNOUNCED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         eprintln!(
-            "[inventory] LOG: FUN_0052A1B0 (jmp [0x02455B54], a SecuROM slot, weapons stream, not read): called by FUN_0052A3B0 for the displaced primary {edge_weapon:?} of {holder:?}; it does nothing here"
+            "[inventory] LOG: FUN_0052A1B0 (jmp [0x02455B54], a SecuROM slot, weapons stream, not read): called by FUN_0052A3B0 / the equipment walk FUN_00667210 for {edge_weapon:?} of {holder:?}; it does nothing here"
         );
     }
 }
@@ -1004,7 +1004,27 @@ pub fn set_all_weapons<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H,
 ///    are; `FUN_00527E70` then runs. With nothing carried, `FUN_00527E70` writes zero over slots that are zero
 ///    already (`+0x00/+0x04/+0x0C/+0x10/+0x14`, the Xbox body `0x8228EB50`).
 pub fn equipment_link_complete(world: &mut World, holder: Entity) -> Result<(), String> {
+    reset_record(world, holder)?;
+    let children = carried(world, holder);
+    if !children.is_empty() {
+        let edges: Vec<(Entity, u32)> = children.iter().map(|(w, e)| (*w, e.flags)).collect();
+        eprintln!(
+            "[inventory] LOG: FUN_00667210 0x6672F6 the walk of {holder:?}'s 0xDF9510 children (FUN_0052A3B0 / FUN_0052A1B0, \
+             weapons stream, not ported): {} edges (weapon, flags) {edges:?} stay as they are",
+            edges.len()
+        );
+    }
+    rebuild_slots(world, holder);
+    Ok(())
+}
+
+/// Steps 1 and 2 of [`equipment_link_complete`]: the holder's `RuntimeInventory` made or reset. Answers whether the
+/// record it found had `+0x28` = 1 (`bVar5`, `0x66729F`), which the walk's edges without bit 0 read (`0x66736E`); a new
+/// record answers false.
+fn reset_record(world: &mut World, holder: Entity) -> Result<bool, String> {
+    let mut was_locked_view = false;
     let reset = world.get::<&mut RuntimeInventory>(holder).map(|mut inv| {
+        was_locked_view = inv.weapon_visibility.0 == 1;
         let flags = inv.flags.0 & !7;
         *inv = RuntimeInventory {
             weapon_visibility: crate::components::WeaponVisibility(if flags & InventoryFlags::LOCKED != 0 { 1 } else { 3 }),
@@ -1017,14 +1037,33 @@ pub fn equipment_link_complete(world: &mut World, holder: Entity) -> Result<(), 
             .insert_one(holder, RuntimeInventory::default())
             .map_err(|_| format!("FUN_00667210: the holder {holder:?} is not in the world"))?;
     }
-    let children = carried(world, holder);
-    if !children.is_empty() {
-        let edges: Vec<(Entity, u32)> = children.iter().map(|(w, e)| (*w, e.flags)).collect();
-        eprintln!(
-            "[inventory] LOG: FUN_00667210 0x6672F6 the walk of {holder:?}'s 0xDF9510 children (FUN_0052A3B0 / FUN_0052A1B0, \
-             weapons stream, not ported): {} edges (weapon, flags) {edges:?} stay as they are",
-            edges.len()
-        );
+    Ok(was_locked_view)
+}
+
+/// [`equipment_link_complete`] with the walk run (`0x6672F6..0x6673B8`) over `host`: each `0xDF9510` child of `holder`, in
+/// the carry order, reading its edge as the walk reaches it (an earlier child's [`link_equipped`] can clear a later
+/// edge's bit 0). An edge with bit 0 (`0x66734B`): [`link_equipped`] (`FUN_0052A3B0`); when it answers false, bit 0 is
+/// cleared (`0x667366`) and `FUN_0052A1B0(holder, edge)` is called (logged once, [`log_displaced_edge_call`]). An edge
+/// without it: `FUN_0052A1B0` (logged), and, when the record it found had `+0x28` = 1, the weapon's render object's `+0x10`
+/// bit 0 is set (`0x6673A3`; INFERRED: `FUN_00649C60` takes the child key the edge names, in a register the decomp
+/// drops). Then [`rebuild_slots`] (`0x6673E9`).
+pub fn equipment_link_complete_with<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity) -> Result<(), String> {
+    let was_locked_view = reset_record(world, holder)?;
+    for (weapon, _) in carried(world, holder) {
+        let Some(edge) = find_edge(world, weapon, holder) else { continue };
+        if edge.flags & CarriedBy::EQUIPPED == 0 {
+            log_displaced_edge_call(holder, weapon);
+            if was_locked_view {
+                if let Some(ro) = host.render_object(weapon)? {
+                    host.mark_render_object(ro)?;
+                }
+            }
+        } else if !link_equipped(world, host, holder, weapon)? {
+            if let Ok(mut e) = world.get::<&mut CarriedBy>(weapon) {
+                e.flags &= !CarriedBy::EQUIPPED;
+            }
+            log_displaced_edge_call(holder, weapon);
+        }
     }
     rebuild_slots(world, holder);
     Ok(())
@@ -2156,6 +2195,41 @@ mod tests {
         assert_eq!((inv.equipped_primary, inv.last_primary), (Some(free), Some(g)), "the displaced primary goes to +0x0C");
         let old = find_edge(&w, g, h).expect("the old edge");
         assert_eq!((old.flags & CarriedBy::EQUIPPED, old.hardpoint), (0, 0), "its bit 0 and +0x04 are cleared");
+    }
+
+    /// The complete's walk (`0x6672F6..0x6673B8`) over a human with an equipped gun: the gun has its link record with
+    /// the hardpoint of its Equipment row and the edge carries it. Controls: the same man without a gun makes no
+    /// record; an edge without bit 0 is not linked (the render mark only follows a locked-view record).
+    #[test]
+    fn the_complete_walk_links_the_equipped_gun_and_only_that() {
+        const HAND: u32 = 0xAAAA_0001;
+        const GRIP: u32 = 0xBBBB_0002;
+        let mut w = World::new();
+        let h = human(&mut w);
+        let g = weapon_with(&mut w, EquipmentType::Primary, GRIP, HAND);
+        equipment_link_insert(&mut w, h, g, 0, CarriedBy::EQUIPPED).unwrap_or_else(|e| panic!("{e}"));
+        let mut host = TestHost { frames: vec![(GRIP, ([1.0, 2.0, 3.0], [0.0, 0.5, 0.0, 0.5]))], ..Default::default() };
+        equipment_link_complete_with(&mut w, &mut host, h).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(host.links.len(), 1, "the gun has its link record");
+        let (owner, linked, record) = host.links[0];
+        assert_eq!((owner, linked, record.hardpoint, record.position), (h, g, HAND, [1.0, 2.0, 3.0]));
+        assert_eq!(find_edge(&w, g, h).expect("the edge").hardpoint, HAND);
+        assert_eq!(w.get::<&RuntimeInventory>(h).expect("the record").equipped_primary, Some(g));
+
+        let mut w = World::new();
+        let bare = human(&mut w);
+        let mut none = TestHost::default();
+        equipment_link_complete_with(&mut w, &mut none, bare).unwrap_or_else(|e| panic!("{e}"));
+        assert!(none.links.is_empty() && none.calls.is_empty(), "no gun, no record");
+
+        let mut w = World::new();
+        let h = human(&mut w);
+        let spare = weapon_with(&mut w, EquipmentType::Primary, GRIP, HAND);
+        equipment_link_insert(&mut w, h, spare, 0, 0).unwrap_or_else(|e| panic!("{e}"));
+        let mut host = TestHost { frames: vec![(GRIP, ([0.0; 3], [0.0, 0.0, 0.0, 1.0]))], ..Default::default() };
+        equipment_link_complete_with(&mut w, &mut host, h).unwrap_or_else(|e| panic!("{e}"));
+        assert!(host.links.is_empty(), "an edge without bit 0 is not linked");
+        assert_eq!(find_edge(&w, spare, h).expect("the edge").hardpoint, 0);
     }
 
     /// A secondary: `+0x10` takes the old `+0x04` (`+0x14` with the edge's bit 1); a locked holder answers false and does nothing.
