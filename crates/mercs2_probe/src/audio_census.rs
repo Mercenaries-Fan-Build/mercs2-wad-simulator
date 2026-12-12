@@ -23,7 +23,6 @@ use mercs2_core::glam::Vec3;
 use mercs2_engine::audio::mixer::rms_i16;
 use mercs2_engine::audio::banks::BankKind;
 use mercs2_engine::audio::{AudioEngine, Listener};
-use mercs2_formats::hash::pandemic_hash_m2;
 use mercs2_formats::types::{TYPE_HASH_SOUNDBANK, TYPE_HASH_WAVEBANK};
 
 /// The sounddb asset type (`0xE5273C14`).
@@ -259,16 +258,16 @@ pub fn run(wadpath: &str, args: &[String]) -> Result<(), String> {
     }
     // The same path the game serves Lua's requests by (`AudioEngine::serve_bank_requests`), each table
     // read through the mounted stack.
-    eng.serve_bank_requests(|ty, name| {
-        let Some(c) = assets.resolve(ty, pandemic_hash_m2(name))? else { return Ok(None) };
-        let b = mercs2_formats::ucfx::extract_chunk_body(&c, b"data").ok_or_else(|| format!("{name} (type 0x{ty:08X}) has no data chunk"))?;
+    eng.serve_bank_requests(|ty, hash| {
+        let Some(c) = assets.resolve(ty, hash)? else { return Ok(None) };
+        let b = mercs2_formats::ucfx::extract_chunk_body(&c, b"data").ok_or_else(|| format!("0x{hash:08X} (type 0x{ty:08X}) has no data chunk"))?;
         let kind = match ty {
             TYPE_HASH_WAVEBANK => "wavebank",
             TYPE_HASH_SOUNDBANK => "soundbank",
             TYPE_HASH_SOUNDDB => "sounddb",
             _ => "?",
         };
-        out.push_str(&format!("# bank\t{name}\t{kind}\t{} bytes\n", b.len()));
+        out.push_str(&format!("# bank\t0x{hash:08X}\t{kind}\t{} bytes\n", b.len()));
         Ok(Some(b))
     })?;
     for (name, kind) in eng.banks.pending() {
