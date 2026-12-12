@@ -252,6 +252,7 @@ pub mod tank_physics;
 pub mod unit_bundle;
 pub mod unit_list;
 pub mod veg;
+pub mod vehicle_engines;
 pub mod world;
 pub mod world_index;
 pub mod worldentity;
