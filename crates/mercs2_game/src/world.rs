@@ -3837,6 +3837,9 @@ impl Mercs2Game {
     /// pool's free list after it), and each unported part the pass reached logged once
     /// ([`mercs2_engine::spawn::UNPORTED_IN_UPDATE`]).
     fn update_controllers(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, dt: f32) {
+        // The human actors' step `FUN_00426BD0` (RTHuman `+0x18` towards `+0x1C`) runs before the controller pass that poses
+        // from `+0x18` (`aim_pose`, `0x740130`); the fire tick that writes `+0x1C` runs in the frame update, before this.
+        mercs2_engine::spawn::aim_pitch_pass(&mut world.borrow_mut(), dt);
         let passes = {
             let host = self.script_host.borrow();
             let rng = host.game_rng();
