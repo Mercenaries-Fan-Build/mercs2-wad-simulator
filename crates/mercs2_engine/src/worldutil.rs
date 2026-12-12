@@ -346,6 +346,8 @@ pub struct TemplateRecords {
     pub health: std::collections::BTreeMap<u32, f32>,
     pub lights: std::collections::BTreeMap<u32, mercs2_formats::placement::LightObject>,
     pub light_scales: std::collections::BTreeMap<u32, mercs2_formats::render_node::LightScales>,
+    /// Templates with a `FlareObject` row (`0x8000_8DC3`, `0x8000_8DC6`, `0x8000_8622`).
+    pub flares: std::collections::BTreeMap<u32, mercs2_formats::render_node::FlareObject>,
     /// `NetCategoryInfo` (the packed u16): `Pg.Spawn` reads its low nibble and bit 9.
     pub net_category: std::collections::BTreeMap<u32, u16>,
     /// The archetype each template's physics component gives it (templates without one are props).
@@ -649,6 +651,7 @@ impl TemplateRecords {
             health: mercs2_formats::health::template_health(we)?,
             lights: mercs2_formats::render_node::template_lights(we)?,
             light_scales: mercs2_formats::render_node::template_light_scales(we)?,
+            flares: mercs2_formats::render_node::template_flares(we)?,
             net_category,
             archetypes,
             factions,
@@ -969,6 +972,10 @@ pub struct PlacedCatalog {
     /// The runtime spawns whose render node is a light ([`NodeSource::Light`]), in key order: the lights of
     /// spawned and attached entities, which a layer's lights (`add_block`) do not hold.
     runtime_lights: std::collections::BTreeSet<u32>,
+    /// The `FlareObject` row of every catalogued entity that has one, its own else its template's. The flare
+    /// node is made at activation (`0x66D8F0`) as a scene node of its own beside the entity's render node, so
+    /// an entity with a model or a light can have one too.
+    flares: std::collections::BTreeMap<u32, mercs2_formats::render_node::FlareObject>,
 }
 
 impl PlacedCatalog {
@@ -983,6 +990,7 @@ impl PlacedCatalog {
         let own_model = mercs2_formats::model_name::placed_model_names(block)?;
         let own_tiny = component_keys(block, "TinyGeometryObject")?;
         let own_light = placed_light_objects(block)?;
+        let own_flare = mercs2_formats::render_node::placed_flares(block)?;
         if let Some(k) = component_keys(block, "LightAnimation")?.into_iter().next() {
             return Err(format!("placed entity 0x{k:08X} has its own LightAnimation, which is not handled"));
         }
@@ -1050,6 +1058,10 @@ impl PlacedCatalog {
                 health: own_health.get(&e.key).or_else(|| templates.health.get(&e.parent)).copied(),
                 equipment: own_equipment.get(&e.key).or_else(|| templates.weapons.equipment.get(&e.parent)).copied(),
             });
+            match own_flare.get(&e.key).or_else(|| templates.flares.get(&e.parent)) {
+                Some(row) => self.flares.insert(e.key, *row),
+                None => self.flares.remove(&e.key),
+            };
             if replaced.is_none() {
                 self.order.push(e.key);
             }
@@ -1096,6 +1108,9 @@ impl PlacedCatalog {
         if matches!(o.node, NodeSource::Light(..)) {
             self.runtime_lights.insert(key);
         }
+        if let Some(row) = templates.flares.get(&template) {
+            self.flares.insert(key, *row);
+        }
         Ok(o)
     }
 
@@ -1112,6 +1127,7 @@ impl PlacedCatalog {
         let gone: std::collections::HashSet<u32> = keys.iter().copied().filter(|k| self.objects.remove(k).is_some()).collect();
         self.order.retain(|k| !gone.contains(k));
         self.runtime_lights.retain(|k| !gone.contains(k));
+        self.flares.retain(|k, _| !gone.contains(k));
         self.own_records.retain(|k, _| !gone.contains(k));
         self.own_crashable.retain(|k, _| !gone.contains(k));
     }
@@ -1162,6 +1178,11 @@ impl PlacedCatalog {
     /// The runtime spawns whose render node is a light, in key order (the set [`Self::add_spawn`] keeps).
     pub fn runtime_lights(&self) -> impl Iterator<Item = &PlacedObject> + '_ {
         self.runtime_lights.iter().map(|k| &self.objects[k])
+    }
+
+    /// Every catalogued entity with a `FlareObject` row, in key order.
+    pub fn flares(&self) -> impl Iterator<Item = (u32, &mercs2_formats::render_node::FlareObject)> + '_ {
+        self.flares.iter().map(|(k, row)| (*k, row))
     }
 }
 
