@@ -176,6 +176,8 @@ pub fn pixel_samplers(vz_wad: &std::path::Path) -> Result<mercs2_formats::shader
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+pub use mercs2_formats::shader_registrations::LightTerms;
+
 /// What a material's slot 1 is to its pixel shader: the sampler the shader declares at stage 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot1Role {
@@ -197,6 +199,8 @@ pub struct MaterialSlots {
     /// For a blended material ([`mercs2_formats::texture::material_blended`]), what its pixel shader
     /// writes to `oC0.w`: the source alpha the blend reads. `None` for an opaque draw.
     pub output_alpha: Option<mercs2_formats::shader_registrations::OutputAlpha>,
+    /// The lighting terms its pixel shader has; for a draw with no material, its normal map alone.
+    pub light_terms: LightTerms,
 }
 
 /// The textures a draw's material can bind at stages 0, 1 and 2 (diffuse, slot 1, normal), before its
@@ -251,6 +255,7 @@ pub fn material_slots(
             slot1: t1,
             slot1_role: if t1.is_some() { Slot1Role::Specular } else { Slot1Role::None },
             output_alpha: None,
+            light_terms: LightTerms { normal_map: t2.is_some(), ..Default::default() },
         });
     }
     let slot = |i: usize| [t0, t1, t2][i];
@@ -280,13 +285,14 @@ pub fn material_slots(
     } else {
         None
     };
-    Ok(MaterialSlots { diffuse, normal, slot1, slot1_role, output_alpha })
+    Ok(MaterialSlots { diffuse, normal, slot1, slot1_role, output_alpha, light_terms: samplers.light_terms(key)? })
 }
 
 /// A material's uniform (shader `MaterialParams`): `alpha` = (the reference alpha a pixel must
 /// exceed, or -1 for a material that is not alpha-tested; the blended material's output alpha
 /// (`OutputAlpha::code`), or -1 for an opaque draw; the slot-1 role: 0 none, 1 specular,
-/// 2 emissive; unused), then `materialData` c93..c98 as the draw uploads it raw. Retail tests
+/// 2 emissive; unused), then `materialData` c93..c98 as the draw uploads it raw, the ground rows, and
+/// `terms` = the shader's lighting terms (normal map, rim, subsurface, vertex colour). Retail tests
 /// `diffuse.a × c98.w > ALPHAREF/255` with `ALPHAFUNC` GREATER, and only for a material whose flags
 /// carry the alpha-test bit (`mercs2_formats::texture::material_alpha_tested`).
 pub fn material_params(
@@ -295,8 +301,10 @@ pub fn material_params(
     material_data: &[[f32; 4]; 6],
     slot1_role: Slot1Role,
     output_alpha: Option<mercs2_formats::shader_registrations::OutputAlpha>,
+    light_terms: LightTerms,
 ) -> wgpu::Buffer {
-    params_buffer(device, material_alpha(material_flags, slot1_role, output_alpha, 0.0), material_data, [[0.0; 4]; GROUND_ROWS])
+    let alpha = material_alpha(material_flags, slot1_role, output_alpha, 0.0);
+    params_buffer(device, alpha, material_data, [[0.0; 4]; GROUND_ROWS], light_terms)
 }
 
 /// `MaterialParams.alpha` of a draw, `kind` its `w`: 0 a model, 1 terrain ground, 2 ground cover.
@@ -331,10 +339,11 @@ pub fn scrub_params(
     depths: mesh::ScrubDepths,
     slot1_role: Slot1Role,
     output_alpha: Option<mercs2_formats::shader_registrations::OutputAlpha>,
+    light_terms: LightTerms,
 ) -> wgpu::Buffer {
     let mut rows = [[0.0; 4]; GROUND_ROWS];
     rows[0] = [depths.alpha_zero, 1.0 / (depths.cull - depths.alpha_zero), 0.0, 0.0];
-    params_buffer(device, material_alpha(d.material_flags, slot1_role, output_alpha, 2.0), &d.material_data, rows)
+    params_buffer(device, material_alpha(d.material_flags, slot1_role, output_alpha, 2.0), &d.material_data, rows, light_terms)
 }
 
 /// A terrain ground draw's uniform: `alpha.w` = 1, and in `ground` the constants of its
@@ -357,7 +366,7 @@ pub fn ground_params(device: &wgpu::Device, material_data: &[[f32; 4]; 6], g: &m
         1.0 / (f.detail_end - f.detail_start),
     ];
     rows[10] = [1.0 / f.detail_size, if g.detail.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0];
-    params_buffer(device, [-1.0, -1.0, 0.0, 1.0], material_data, rows)
+    params_buffer(device, [-1.0, -1.0, 0.0, 1.0], material_data, rows, LightTerms::default())
 }
 
 fn params_buffer(
@@ -365,8 +374,11 @@ fn params_buffer(
     alpha: [f32; 4],
     material_data: &[[f32; 4]; 6],
     ground: [[f32; 4]; GROUND_ROWS],
+    light_terms: LightTerms,
 ) -> wgpu::Buffer {
-    let mut data = [0f32; 28 + 4 * GROUND_ROWS];
+    let mut data = [0f32; 28 + 4 * GROUND_ROWS + 4];
+    let t = light_terms;
+    data[28 + 4 * GROUND_ROWS..].copy_from_slice(&[t.normal_map, t.rim, t.subsurface, t.vertex_colour].map(f32::from));
     data[..4].copy_from_slice(&alpha);
     for (i, reg) in material_data.iter().enumerate() {
         data[4 + i * 4..8 + i * 4].copy_from_slice(reg);
