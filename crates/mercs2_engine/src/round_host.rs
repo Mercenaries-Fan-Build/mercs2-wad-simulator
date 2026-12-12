@@ -505,10 +505,6 @@ impl KillHost for EngineRoundHost<'_> {
 /// `[0x00D1475C]`: 1 in the static file and both captures (`Airstrike.SpawnOrdnance` clears it around its spawn; the port
 /// does not port that clear).
 const ORDNANCE_GUARD: u32 = 1;
-/// The RuntimeSceneObject `+0x20` byte the round loop tests for the muzzle effects (`0x0051EB80`): `0x04` for both
-/// captured weapons G3 runs (MM Assault Rifle, NG Carbine). STAND-IN (inventory row 26): the GuidMap does not hold the
-/// byte and its writer is not read; the captures' value is answered for every weapon with a record.
-const RECORD_BYTE_20: u8 = 0x04;
 
 /// The engine's [`FireHost`]: the weapon's records and hardpoints from the GuidMap and the streaming world, the template
 /// rows, snapshots of the ECS rows the fire path tests (taken by the caller before the pass), and the posts, which it
@@ -534,6 +530,8 @@ pub struct EngineFireHost<'a> {
     pub camera: &'a mut Vec<[u32; 9]>,
     /// The addresses already reported.
     pub reported: &'a RefCell<BTreeSet<u32>>,
+    /// The keys the colour pass drew in the last frame ([`crate::gameplay::GameplaySystems::set_drawn_entities`]).
+    pub drawn: &'a BTreeSet<u32>,
 }
 
 impl EngineFireHost<'_> {
@@ -551,10 +549,14 @@ impl EngineFireHost<'_> {
 }
 
 impl FireHost for EngineFireHost<'_> {
-    /// The weapon's RuntimeSceneObject record ([`GuidMap::runtime_scene`]), its `+0x20` the captures' `0x04` (`RECORD_BYTE_20`).
+    /// The weapon's RuntimeSceneObject record ([`GuidMap::runtime_scene`]). Its `+0x20` bit 0 is the muzzle gate
+    /// (`0x0051EB80`). In the exe the walk `FUN_00466A00` (`0x466A31`–`0x466A5D`) copies bit 3 of the render object's
+    /// `+0x14` into it, and the render pass sets that bit after it draws the object (`0x467AAC`, `0x468C81`, `0x468E1A`).
+    /// The port sets bit 0 when the colour pass drew the weapon in the last frame (INFERRED: the port's colour pass stands
+    /// for the exe's draw that sets bit 3). The other bits of the byte are not modelled; the firing code reads bit 0 only.
     fn weapon_record(&self, weapon: u32) -> Result<Option<WeaponRecord>, String> {
         let guids = self.guids.try_borrow().map_err(|_| "the fire host: the GuidMap is borrowed mutably".to_string())?;
-        Ok(guids.runtime_scene(weapon).map(|_| WeaponRecord { byte_20: RECORD_BYTE_20 }))
+        Ok(guids.runtime_scene(weapon).map(|_| WeaponRecord { byte_20: if self.drawn.contains(&weapon) { 0x01 } else { 0x00 } }))
     }
     /// `0x00688770` on the weapon's model instance: [`crate::game_world::StreamingWorld::instance_hardpoint`].
     fn weapon_node(&mut self, weapon: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
@@ -657,6 +659,36 @@ pub fn fire_snapshots(world: &mercs2_core::World, guids: &GuidMap) -> (BTreeSet<
 mod tests {
     use super::*;
     use mercs2_core::{RuntimeSceneObject, SceneRow};
+
+    /// The muzzle gate's byte (bit 0 of the RuntimeSceneObject `+0x20`) follows the colour pass's last frame: set for a
+    /// weapon it drew, clear for one it did not, and no byte for a key with no record.
+    #[test]
+    fn the_weapon_record_bit_follows_the_last_frame_draw() {
+        let mut gm = GuidMap::new();
+        gm.set_render_object(0x8000_7212, 0x77, || Ok(0)).unwrap();
+        gm.set_render_object(0x8000_7213, 0x78, || Ok(0)).unwrap();
+        let gm = RefCell::new(gm);
+        let drawn: BTreeSet<u32> = [0x8000_7212].into_iter().collect();
+        let reported = RefCell::new(BTreeSet::new());
+        let (mut events, mut camera) = (Vec::new(), Vec::new());
+        let (actors, infinite, linked) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+        let host = EngineFireHost {
+            guids: &gm,
+            stream: None,
+            templates: None,
+            actors: &actors,
+            infinite: &infinite,
+            linked: &linked,
+            players: 1,
+            events: &mut events,
+            camera: &mut camera,
+            reported: &reported,
+            drawn: &drawn,
+        };
+        assert_eq!(host.weapon_record(0x8000_7212).unwrap().map(|r| r.byte_20), Some(0x01), "drawn last frame: bit 0 set");
+        assert_eq!(host.weapon_record(0x8000_7213).unwrap().map(|r| r.byte_20), Some(0x00), "not drawn: bit 0 clear");
+        assert!(host.weapon_record(0x8000_7214).unwrap().is_none(), "no record, no byte");
+    }
 
     fn host<'a>(
         guids: &'a RefCell<GuidMap>,
