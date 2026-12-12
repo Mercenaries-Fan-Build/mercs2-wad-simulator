@@ -3580,6 +3580,13 @@ impl Mercs2Game {
                 );
             }
             sw.animate(&mut ctx.world.borrow_mut(), ctx.time.fixed_dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
+            // The lamp switches `Vehicle.SetParts` queued (`0x5139D0`).
+            let switches = self.script_host.borrow_mut().take_part_switches();
+            for (key, part, on) in switches {
+                if let Err(e) = sw.switch_vehicle_part(&mut *ctx.scene, &ctx.world.borrow(), key, part, on) {
+                    eprintln!("[parts] 0x5139D0 for 0x{key:08X} part {part}: {e}; nothing switched");
+                }
+            }
         }
         // Animation (idle/walk/run/swim + crossfade) at the fixed tick.
         // (a) The hero + AnimState-driven rigs, over the AssetStore.
