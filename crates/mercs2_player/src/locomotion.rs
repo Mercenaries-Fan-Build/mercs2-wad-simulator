@@ -383,6 +383,17 @@ impl PlayerController {
         self.air_time
     }
 
+    /// The actor's heading vector `+0x160`, which the move leaves equal to its move vector `+0x140` (`0x42AAE6`..`0x42AAFA`);
+    /// the turn limit the exe puts on both before that is not modelled here.
+    pub fn heading(&self) -> Vec3 {
+        self.move_vec
+    }
+
+    /// The facing target, the actor's `+0x14C`: the unit direction the body turns to (`0x426EC1`).
+    pub fn facing_target(&self) -> Vec3 {
+        self.facing_target
+    }
+
     /// `PA+0x184`: the start ramp's state (`start_ramp`, `FUN_00427DD0`): 0 idle, 1 starting, 2 moving, 3
     /// stopping. The soldier node reads it (`0x73D13E`: 1 holds the node stationary).
     pub fn start_state(&self) -> u32 {
