@@ -124,11 +124,14 @@ pub struct MassRecord {
     pub word64: u32,
 }
 
-/// A shape record (108 bytes). Its words other than the four named ones are kept as read.
+/// A shape record (108 bytes). Its words other than the named ones are kept as read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapeRecord {
     /// `+0x04`..`+0x64`, 25 words as read.
     pub words: [u32; 25],
+    /// The array at `+0x04`, its count at `+0x08`: the surface material hashes a hit's second key picks from
+    /// (`FUN_0041D410`).
+    pub materials: Vec<u32>,
 }
 
 impl ShapeRecord {
@@ -281,7 +284,11 @@ pub fn parse_phy2_records(body: &[u8]) -> Result<Phy2Records, String> {
         for (k, v) in words.iter_mut().enumerate() {
             *v = u32_at(body, o + 4 + 4 * k, &tag)?;
         }
-        shapes.push(ShapeRecord { words });
+        let materials = match words[0] {
+            NULL => Vec::new(),
+            at => (0..words[1] as usize).map(|k| u32_at(body, at as usize + 4 * k, &format!("{tag}: shape {i} material {k}"))).collect::<Result<_, String>>()?,
+        };
+        shapes.push(ShapeRecord { words, materials });
     }
     Ok(Phy2Records { header, nodes, masses, shapes, records_start, trailer_len: body.len() - records_end })
 }
