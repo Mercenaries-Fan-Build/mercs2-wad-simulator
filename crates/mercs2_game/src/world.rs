@@ -3651,8 +3651,11 @@ impl Mercs2Game {
         mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
             mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.fixed_dt)
         });
-        // PgSound::Update (`0x004C9B78`): the frame's weapon events become cues, just before the delete consumer.
-        self.script_host.borrow_mut().update_sound_events();
+        // PgSound::Update (`0x004C9B78`): the engines run, and the frame's weapon and seat events become cues, just before
+        // the delete consumer.
+        if let Err(e) = self.script_host.borrow_mut().update_sound_events(&mut self.runtime.havok_game.link_queue, &self.runtime.havok, ctx.time.fixed_dt) {
+            println!("[sound] the link-event queue 0x11CA560: {e}");
+        }
         // The delete queue's consumer (`0x004C9B7D`) where `FUN_004C9740` runs it: after the population update
         // (`0x4C9970`) and the scripts' pump (`0x4C99A9`), so what they queued this step goes this step. The weapon driver
         // (`0x4C9A1D`) runs in the tick above, before the population (departure). The listener table's population entry
