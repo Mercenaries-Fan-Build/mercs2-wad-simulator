@@ -966,6 +966,9 @@ pub struct PlacedCatalog {
     own_records: std::collections::HashMap<u32, mercs2_formats::bone_controllers::OwnRecords>,
     /// The `PhysicsPropertyCrashable` rows a placed entity carries itself, in data order.
     own_crashable: std::collections::HashMap<u32, Vec<mercs2_formats::physics_components::Crashable>>,
+    /// The runtime spawns whose render node is a light ([`NodeSource::Light`]), in key order: the lights of
+    /// spawned and attached entities, which a layer's lights (`add_block`) do not hold.
+    runtime_lights: std::collections::BTreeSet<u32>,
 }
 
 impl PlacedCatalog {
@@ -1090,6 +1093,9 @@ impl PlacedCatalog {
             return Err(format!("spawn key 0x{key:08X} is already catalogued"));
         }
         self.order.push(key);
+        if matches!(o.node, NodeSource::Light(..)) {
+            self.runtime_lights.insert(key);
+        }
         Ok(o)
     }
 
@@ -1105,6 +1111,7 @@ impl PlacedCatalog {
     pub fn remove(&mut self, keys: &[u32]) {
         let gone: std::collections::HashSet<u32> = keys.iter().copied().filter(|k| self.objects.remove(k).is_some()).collect();
         self.order.retain(|k| !gone.contains(k));
+        self.runtime_lights.retain(|k| !gone.contains(k));
         self.own_records.retain(|k, _| !gone.contains(k));
         self.own_crashable.retain(|k, _| !gone.contains(k));
     }
@@ -1150,6 +1157,11 @@ impl PlacedCatalog {
     /// In load order.
     pub fn iter(&self) -> impl Iterator<Item = &PlacedObject> + '_ {
         self.order.iter().map(|k| &self.objects[k])
+    }
+
+    /// The runtime spawns whose render node is a light, in key order (the set [`Self::add_spawn`] keeps).
+    pub fn runtime_lights(&self) -> impl Iterator<Item = &PlacedObject> + '_ {
+        self.runtime_lights.iter().map(|k| &self.objects[k])
     }
 }
 
