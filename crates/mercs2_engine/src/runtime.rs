@@ -31,6 +31,8 @@ pub struct GameRuntime {
     /// The decal mechanism (decaltable + bounded instance pool). `tick` ages the pool and GCs expired
     /// decals; idle until decals are spawned. The render seam draws `decal.iter_live()`.
     pub decal: crate::decal::DecalWorld,
+    /// A read of an object's node frame for a mark failed and was logged (once).
+    mark_frame_reported: bool,
     /// The Havok world (`mercs2_physics::hkp::HavokWorld`): its clock, gravity and solver info, its
     /// broadphase, its islands, and the bodies of what is awake, which the streamer's
     /// [`crate::game_world::HavokOp`]s bring in and take out ([`Self::apply_havok_ops`]) and the
@@ -114,6 +116,22 @@ fn perp(n: Vec3) -> Vec3 {
 }
 
 impl GameRuntime {
+    /// The mark an impact leaves. One that struck an object is tied to the node it hit, in that node's frame as the exe
+    /// keeps it (`FUN_00499810`); the object's frame unread, it stays where the hit put it and the read is logged once.
+    fn spawn_impact_decal(&mut self, imp: &crate::combat::Impact) {
+        let Some(idx) = self.decal.spawn(impact_decal_type(imp.kind), imp.position, imp.normal, perp(imp.normal)) else { return };
+        let Some(t) = imp.target else { return };
+        match self.gameplay.mark_frame(t.guid, t.node) {
+            Ok(Some(m)) => self.decal.pool.anchor(idx, t.guid, t.node, mercs2_core::glam::Mat4::from_cols_array(&m)),
+            Ok(None) => {}
+            Err(e) => {
+                if !std::mem::replace(&mut self.mark_frame_reported, true) {
+                    println!("[decal] a mark on 0x{:08X} node 0x{:08X} is kept in world space: {e}", t.guid, t.node);
+                }
+            }
+        }
+    }
+
     /// A runtime driving `audio` (shared with the Lua `Sound.*` forwarding so one engine is both cued
     /// and ticked) and `ai` (shared with the Lua `Ai.*` forwarding so one AI state is both ordered and
     /// ticked) and `population` (shared with the Lua `Ai.TweakAttachedSpawners*` forwarding so one
@@ -130,6 +148,7 @@ impl GameRuntime {
             ai,
             water: crate::water_sim::WaterWorld::new(),
             decal: crate::decal::DecalWorld::new(),
+            mark_frame_reported: false,
             havok: mercs2_physics::hkp::HavokWorld::default(),
             havok_game: crate::havok::HavokGame::default(),
             population,
@@ -226,12 +245,22 @@ impl GameRuntime {
         // The decal pool + the render impacts are now fed by a real producer (was dead bookkeeping).
         let impacts = self.gameplay.take_impacts();
         for imp in &impacts {
-            self.decal.spawn(impact_decal_type(imp.kind), imp.position, imp.normal, perp(imp.normal));
+            self.spawn_impact_decal(imp);
         }
         self.render_impacts.extend(impacts);
         self.ai.borrow_mut().tick(world);
         self.water.tick(world, dt);
         self.decal.update(dt);
+        // The marks on objects go where their nodes are now; one whose object is gone goes with it.
+        let gameplay = &self.gameplay;
+        let (_, errors) = self.decal.pool.follow(&mut |guid, node| {
+            Ok(gameplay.mark_frame(guid, node)?.map(|m| mercs2_core::glam::Mat4::from_cols_array(&m)))
+        });
+        if let Some(e) = errors.first() {
+            if !std::mem::replace(&mut self.mark_frame_reported, true) {
+                println!("[decal] a mark on an object stays where it was: {e}");
+            }
+        }
     }
 
     /// The cars' frame inputs ([`crate::havok::CarFrameInputs`]): the clock `[0xDFBD84]` the snapshot `0x6CECF0`
@@ -448,7 +477,7 @@ impl GameRuntime {
     /// player is a controller, not a `WeaponStatsStandIn` ECS entity). Spawns the impact's decal and stashes
     /// it for the particle burst, exactly as [`tick`](Self::tick) handles the combat-system impacts.
     pub fn push_impact(&mut self, imp: crate::combat::Impact) {
-        self.decal.spawn(impact_decal_type(imp.kind), imp.position, imp.normal, perp(imp.normal));
+        self.spawn_impact_decal(&imp);
         self.render_impacts.push(imp);
     }
 
