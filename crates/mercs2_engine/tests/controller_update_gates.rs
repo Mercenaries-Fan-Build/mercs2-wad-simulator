@@ -173,6 +173,7 @@ fn update(p: &mut Port, frame: &ControllerFrame, dt: f32) -> Vec<u32> {
         pool.borrow_mut().release(n).unwrap();
     }
     let mut reached = out.unported;
+    reached.extend(std::iter::repeat_n(0x0073_5DC0, out.captures));
     reached.extend(std::iter::repeat_n(0x0073_CC40, node_updates));
     reached
 }
