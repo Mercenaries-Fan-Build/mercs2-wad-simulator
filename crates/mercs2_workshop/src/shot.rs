@@ -403,7 +403,7 @@ impl HeroRenderer {
     let black = upload(1, 1, &[0u8, 0, 0, 255]); // matte fallback where a group has no _sm
     let bind_of = |diff: &wgpu::TextureView, nrm: &wgpu::TextureView, spc: &wgpu::TextureView, d: &DrawTex| -> wgpu::BindGroup {
         let params = mercs2_engine::render::material_params(
-            &device, d.material_flags, &d.material_data, d.slot1_role, d.output_alpha,
+            &device, d.material_flags, &d.material_data, d.slot1_role, d.output_alpha, Default::default(),
         );
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
