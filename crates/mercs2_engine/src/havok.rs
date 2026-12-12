@@ -5670,6 +5670,8 @@ pub struct HavokGame {
     /// `queue + 0x0C`: the bodies waiting for the flush, `queue + 4` of them.
     queue: Vec<usize>,
     pub links: Links,
+    /// What the port could not answer as retail would, each said once ([`Self::note_unported`]).
+    unported_notes: BTreeSet<String>,
     units: HashMap<u64, Unit>,
     /// Each boat entity's body and action in the world.
     boats: HashMap<Entity, (usize, usize)>,
@@ -6435,11 +6437,10 @@ impl HavokGame {
     /// `[0x17BF890]` is 8 (bit 3, its hashed arm `0x405369`), whose probe of key 0 ends on an empty slot, so the owner
     /// is 0 (`0x4053E0`) and the arm takes the next event (`0x4054C3` → `0x405517`, no `0x6654B0`).
     ///
-    /// Errors, where the port cannot answer as retail would:
-    /// - a non-zero `+0x18` and no seats in the frame's inputs;
-    /// - a vehicle without an owner record in the port: retail's hashed arm goes to the next event on a miss, but the
-    ///   port keeps owners only for what it builds, so its miss is not known to be retail's (main's ruling,
-    ///   2026-12-05);
+    /// An error: a non-zero `+0x18` and no seats in the frame's inputs. Logged once and passed over, as the hashed arm
+    /// goes to the next event on a miss:
+    /// - a vehicle without an owner record in the port, which keeps owners only for what it builds (no tank, no
+    ///   motorcycle), so its miss is not known to be retail's;
     /// - an owner of class 1 (the human, `+0xE0` = `0x63EF20`): the arm swaps it for its PhysicsActorRagdoll
     ///   record (`0x5857E0(0x17BF928, vehicle)`, byte `+0x130`), which the port does not hold.
     pub fn pump_link_events(&mut self) -> Result<(), String> {
@@ -6457,15 +6458,17 @@ impl HavokGame {
             if vehicle == 0 {
                 continue;
             }
-            let first = *self.links.owner_links(vehicle).first().ok_or_else(|| {
-                format!(
+            let Some(&first) = self.links.owner_links(vehicle).first() else {
+                self.note_unported(format!(
                     "the pump 0x404930: a kind-{} event's seat 0x{:08X} is in vehicle 0x{vehicle:08X}, which has no owner record in the port (the owner map 0x17BF888 misses; the port does not build every owner retail's map holds)",
                     e.kind, e.seat
-                )
-            })?;
+                ));
+                continue;
+            };
             let owner = self.links.get_handle(first).expect("an owner's list holds only linked objects").owner;
             if owner.type_id == HUMAN_TYPE {
-                return Err(format!("the pump 0x404930: vehicle 0x{vehicle:08X}'s owner is a human (class 1): its PhysicsActorRagdoll swap 0x5857E0(0x17BF928) is not held by the port"));
+                self.note_unported(format!("the pump 0x404930: vehicle 0x{vehicle:08X}'s owner is a human (class 1): its PhysicsActorRagdoll swap 0x5857E0(0x17BF928) is not held by the port"));
+                continue;
             }
             let seat = e.seat;
             self.link_event(vehicle, e.kind, e.object, seat)?;
@@ -6506,6 +6509,14 @@ impl HavokGame {
         Ok(())
     }
 
+    /// Say once what the port could not answer as retail would, and go on (an unported part never stops the game).
+    pub fn note_unported(&mut self, what: String) {
+        if !self.unported_notes.contains(&what) {
+            println!("[havok] not ported, passed over: {what}");
+            self.unported_notes.insert(what);
+        }
+    }
+
     /// The owner messages waiting for the pump's arm, in post order.
     pub fn owner_messages(&self) -> &[OwnerMessage] {
         &self.owner_messages
@@ -6516,24 +6527,28 @@ impl HavokGame {
     /// arm calls it until it answers 0), to the owner the owner map `0x17BF888` gives the message's guid, through
     /// its vtable `+0xE4` ([`Self::owner_message`]).
     ///
-    /// Errors, where the port cannot answer as retail would (as [`Self::pump_link_events`]):
+    /// Logged once and passed over, where the port cannot answer as retail would (as [`Self::pump_link_events`]):
     /// - a guid the port holds no owner of: retail's map miss goes to `0x6654B0` and the map again, then the next
     ///   message (`0x405678`–`0x4056CF`);
     /// - an owner of class 1 (the human): the arm swaps it for its PhysicsActorRagdoll record
     ///   (`0x5857E0(0x17BF928, guid)`, byte `+0x130`, `0x4056E5`–`0x405709`), which the port does not hold.
     pub fn pump_owner_messages(&mut self, world: &mut HavokWorld) -> Result<(), String> {
         for m in std::mem::take(&mut self.owner_messages) {
-            let first = *self.links.owner_links(m.guid).first().ok_or_else(|| {
-                format!(
+            let Some(&first) = self.links.owner_links(m.guid).first() else {
+                self.note_unported(format!(
                     "the pump 0x404930: an owner message (kind {}, key 0x{:04X}) for owner 0x{:08X}, which has no owner record in the port (the owner map 0x17BF888 misses; its fallback 0x6654B0 is not answered for an owner the port does not build)",
                     m.kind, m.key, m.guid
-                )
-            })?;
+                ));
+                continue;
+            };
             let owner = self.links.get_handle(first).expect("an owner's list holds only linked objects").owner;
             if owner.type_id == HUMAN_TYPE {
-                return Err(format!("the pump 0x404930: owner message for 0x{:08X}, a human (class 1): its PhysicsActorRagdoll swap 0x5857E0(0x17BF928) is not held by the port", m.guid));
+                self.note_unported(format!("the pump 0x404930: owner message for 0x{:08X}, a human (class 1): its PhysicsActorRagdoll swap 0x5857E0(0x17BF928) is not held by the port", m.guid));
+                continue;
             }
-            self.owner_message(world, &m)?;
+            if let Err(e) = self.owner_message(world, &m) {
+                self.note_unported(e);
+            }
         }
         Ok(())
     }
@@ -8726,8 +8741,9 @@ mod tests {
         r.game.pump_link_events().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(r.game.links.owner_flag_40(boat), Some(true), "set again");
         assert!(r.game.post_link_event(&LinkEvent { kind: 3, object: HERO, seat: OTHER_SEAT, ..LinkEvent::default() }));
-        let e = r.game.pump_link_events().expect_err("no owner of that vehicle");
-        assert!(e.contains("0x17BF888") && e.contains("0x000F0002"), "{e}");
+        r.game.pump_link_events().unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.game.link_queue.waiting(LINK_PHYSICS_PUMP), 0, "a vehicle without an owner is passed over");
+        assert!(r.game.unported_notes.iter().any(|e| e.contains("0x17BF888") && e.contains("0x000F0002")), "{:?}", r.game.unported_notes);
         for _ in 0..=crate::subscriber_queue::LINK_CAPACITY {
             r.game.post_link_event(&event(3));
         }
@@ -8811,14 +8827,15 @@ mod tests {
         post(&mut r, OwnerMessage { kind: 5, ..base }).unwrap_or_else(|e| panic!("{e}"));
         assert!(r.world.entities.bodies[b0].has_property(PROPERTY_CRASH_ENERGY), "kind 5 does nothing");
         for kind in [1, 2] {
-            let e = post(&mut r, OwnerMessage { kind, ..base }).expect_err("kinds 1 and 2 are not ported");
-            assert!(e.contains("0x433530"), "{e}");
+            r.game.unported_notes.clear();
+            post(&mut r, OwnerMessage { kind, ..base }).unwrap_or_else(|e| panic!("{e}"));
+            assert!(r.game.unported_notes.iter().any(|e| e.contains("0x433530")), "kinds 1 and 2 are not ported: {:?}", r.game.unported_notes);
         }
-        let e = post(&mut r, OwnerMessage { guid: 0x000F_0002, ..base }).expect_err("no owner");
-        assert!(e.contains("0x17BF888") && e.contains("0x000F0002"), "{e}");
+        post(&mut r, OwnerMessage { guid: 0x000F_0002, ..base }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.game.unported_notes.iter().any(|e| e.contains("0x17BF888") && e.contains("0x000F0002")), "no owner: {:?}", r.game.unported_notes);
         r.game.links.insert_phantom(0, Link { owner: LinkOwner { guid: HUMAN, type_id: HUMAN_TYPE, flag_15: false, uncrushable: None }, actions: Vec::new(), wake_on_add: false, physics_on: false }).unwrap_or_else(|e| panic!("{e}"));
-        let e = post(&mut r, OwnerMessage { guid: HUMAN, ..base }).expect_err("a human owner");
-        assert!(e.contains("0x17BF928"), "{e}");
+        post(&mut r, OwnerMessage { guid: HUMAN, ..base }).unwrap_or_else(|e| panic!("{e}"));
+        assert!(r.game.unported_notes.iter().any(|e| e.contains("0x17BF928")), "a human owner: {:?}", r.game.unported_notes);
         post(&mut r, base).unwrap_or_else(|e| panic!("{e}"));
         assert!(!r.world.entities.bodies[b0].has_property(PROPERTY_CRASH_ENERGY), "the first link's key off");
         for _ in 0..=OWNER_MESSAGE_CAPACITY {
