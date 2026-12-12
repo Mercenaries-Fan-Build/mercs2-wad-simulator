@@ -964,8 +964,9 @@ mod tests {
         h.templates = Some(&t);
         assert_eq!(h.projectile_physics_row(1), Ok(None));
         // the round spawn's unloaded reads answer no row, each reported once; the spawn mints a key and records its request
-        assert_eq!((h.physical_link_row(1), h.prop_physics_row(1), h.model_name_row(1)), (Ok(false), Ok(false), Ok(None)));
-        assert!(h.reported.borrow().contains(&0x0053_186A) && h.reported.borrow().contains(&0x0053_1882) && h.reported.borrow().contains(&0x0053_18B5));
+        assert_eq!((h.physical_link_row(1), h.prop_physics_row(1)), (Ok(false), Ok(false)));
+        assert!(h.model_name_row(1).unwrap_err().contains("no streaming world"), "the ModelName rows are the streaming world's templates");
+        assert!(h.reported.borrow().contains(&0x0053_186A) && h.reported.borrow().contains(&0x0053_1882));
         let xf = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
         let key = h.spawn(0x8000_0001, &xf).unwrap();
         assert_ne!(key, 0, "the key is minted, not answered as none");
@@ -1011,9 +1012,8 @@ mod tests {
         let mut params = RoundParams { shooter: 0x4000_4E98, owner: 0x4000_4E98, weapon: 0x4000_5256, player: 0x4000_0014, flags: 2, ..RoundParams::default() };
         let frame = WeaponFrame { pos: [1.0, 2.0, 3.0], stamp: 3, quat: [0.0, 0.0, 0.0, 1.0] };
         let got = spawn_round(&mut world, &mut state, &mut h, 0x8000_569F, &frame, &mut params, |w, s, h, k, p| init_round(w, s, h, &links, &mut |_, _| (false, None), k, p));
-        assert_eq!(got, Ok(0), "no SceneObject row yet: the spawn worker has not run, so the round is not registered");
-        assert_eq!(h.requests.len(), 1, "the spawn asked its worker for one round, with the key it minted");
-        assert_eq!((state.spawn.pooled, state.spawn.unpooled), (1, 0), "the poolable round is counted as the exe counts it at step 4");
+        assert!(got.unwrap_err().contains("ModelName container"), "the round's ModelName read needs the streaming world's templates");
+        assert_eq!(h.requests.len(), 0, "the spawn stopped at its ModelName read, before it asked its worker for a round");
         assert_eq!(world.query::<&crate::combat::components::RuntimeProjectile>().iter().count(), 0, "no round registered");
     }
 }
