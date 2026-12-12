@@ -110,13 +110,13 @@ fn the_light_box_rule_misses_the_captured_casters() {
     }
 }
 
-/// The sweep: rebuilt from the object's own box and the ground height the capture holds, for every object
-/// whose bounds retail had made under that height. It remakes at most 30 resting objects a frame
-/// (`0x46E5D7`), so the others are still those of an earlier camera.
+/// The sweep, rebuilt from the object's own box and the ground height the capture holds, within 2% of its
+/// length. An object is left out when the box its points make does not give its y axis (its box is flat, or
+/// its matrix has moved since the bounds were made).
 #[test]
 fn the_bounds_are_the_captured_sweeps() {
     for v in &views() {
-        let (mut same, mut older) = (0, 0);
+        let mut same = 0;
         for c in &v.casters {
             // A matrix with the captured y axis, height and box: the box's own axes are the world's here.
             let [x, y, z] = c.edges.map(|e| e.length());
@@ -130,15 +130,13 @@ fn the_bounds_are_the_captured_sweeps() {
             let world = Mat4::from_translation(Vec3::Y * c.origin_y) * rotation;
             let lo = world.inverse().transform_point3(c.corner);
             let got = caster_bounds(&world, lo, lo + Vec3::new(z, y, x), v.sun, v.ground);
-            if ((got.points[8] - got.points[0]).dot(v.sun) - c.length).abs() > 0.02 * c.length {
-                older += 1;
-                continue;
-            }
+            let length = (got.points[8] - got.points[0]).dot(v.sun);
+            assert!((length - c.length).abs() < 0.02 * c.length, "{}: a sweep of {length} against {}", v.name, c.length);
             same += 1;
             assert!(got.centre.distance(c.bounds.centre) < 0.02 * c.length, "{}: {} against {}", v.name, got.centre, c.bounds.centre);
             assert!((got.radius - c.bounds.radius).abs() < 0.02 * c.length, "{}: {} against {}", v.name, got.radius, c.bounds.radius);
         }
-        println!("[n13] {}: {same} of {} sweeps rebuilt, {older} from an earlier camera", v.name, v.casters.len());
-        assert!(same > 100, "{}: {same}", v.name);
+        println!("[n13] {}: {same} of {} sweeps rebuilt", v.name, v.casters.len());
+        assert!(same * 10 > v.casters.len() * 9, "{}: {same} of {}", v.name, v.casters.len());
     }
 }
