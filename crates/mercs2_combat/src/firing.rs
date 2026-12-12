@@ -254,11 +254,31 @@ pub trait FireHost {
     /// The weapon's WeaponProjectileBase row (`0x017BC778`, own else its template; `[0x0245D774]` = `0x017BC778` in both
     /// captures at `0x004E5C06`): `(iClipSize +0x1C, MaxAmmoReserve +0x1E)`, none without a row.
     fn projectile_base(&self, weapon: u32) -> Result<Option<(u16, u16)>, String>;
-    /// One line for a hand-off of the fire path to code no stream has ported (user rule 2026-12-05): the caller goes on
-    /// as the code would see it doing nothing. The default prints the line; the engine's host logs each address once.
-    fn unported(&mut self, address: u32, what: &str) {
-        println!("[unported] fire path 0x{address:08X}: {what}");
-    }
+    /// `0x00520ED0` (a thunk to the VM slot `0x024E8E80`, `0x0051EBB4`): the weapon template's WeaponEffects record,
+    /// none without a row.
+    fn weapon_effects(&self, weapon: u32) -> Result<Option<crate::stats::WeaponEffects>, String>;
+    /// The muzzle spawn `FUN_006746D0(PTR_01176108, MuzzleFlashTemplate, frame, &handle, 0, 0)` and its link to the
+    /// weapon's hardpoint `FUN_00649180(0x00DF9110, ..)` (`0x0051EC1C`–`0x0051EC5F`).
+    fn muzzle_flash(&mut self, flash: MuzzleFlash) -> Result<(), String>;
+    /// A hand-off to code no stream has ported: one line for it, then the fire path goes on as the caller would see
+    /// that code doing nothing.
+    fn unported(&mut self, unported: FireUnported, weapon: u32);
+}
+
+/// One muzzle flash of a shot (`0x0051EB99`–`0x0051EC5F`): the template spawned at the flash hardpoint's frame and
+/// linked to that hardpoint of the weapon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MuzzleFlash {
+    /// The weapon's owner (the link's owner `0x0051EC53`).
+    pub owner: u32,
+    /// The weapon's key.
+    pub weapon: u32,
+    /// WeaponEffects `+0x04`, the template spawned.
+    pub template: u32,
+    /// WeaponEffects `+0x00`, the weapon's node the flash is linked to.
+    pub hardpoint: u32,
+    /// The hardpoint's matrix when the shot was fired ([`FireHost::weapon_node`]).
+    pub frame: [f32; 16],
 }
 
 /// A hand-off of the fire path to code no stream has ported (user rule 2026-12-05: an unported system reached at run
@@ -789,7 +809,8 @@ pub fn fire<H: FireHost + ?Sized>(
 /// (`idiv` at `0x0051E966`, a crash in retail, catalog 85): an error. Not ported, each an error by name: a weapon not human-held
 /// (the linked / alternating head `0x0051E573`, the aim correction `0x0051E79E`, the recoil `0x0051EA87`), the barrel
 /// cycle (`0x0051E678`), more than one joined player (`0x0051E6D5`), the copied shot frame of a cone not above 0
-/// (`0x0051E8D1`), the muzzle effects (`0x0051EB99`) and the magazine hide (`0x0051ED10`).
+/// (`0x0051E8D1`). After the loop the muzzle flash goes to [`FireHost::muzzle_flash`] (`0x0051EB99`); the shell
+/// ejection (`0x0051EC64`) and the magazine hide (`0x0051ED10`) are reported through [`FireHost::unported`].
 pub fn fire_rounds<H: FireHost + ?Sized>(
     rw: &mut RuntimeWeapon,
     rwp: &mut RuntimeWeaponProjectile,
@@ -881,10 +902,26 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
             host.post_camera([rw.player, 0, CAMERA_SHOT, 1.0f32.to_bits(), 0, 0, 0, 0, 0])?;
         }
         if record.byte_20 & 1 != 0 && rwp.flags & 0x0300 != 0 {
-            return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051EB99: the muzzle effects are not ported"));
+            let effects = host.weapon_effects(guid)?;
+            if rwp.flags & 0x0200 != 0 {
+                if let Some(fx) = effects {
+                    if let Some(frame) = host.weapon_node(guid, fx.muzzle_flash_hardpoint)? {
+                        host.muzzle_flash(MuzzleFlash {
+                            owner: rw.owner,
+                            weapon: guid,
+                            template: fx.muzzle_flash_template,
+                            hardpoint: fx.muzzle_flash_hardpoint,
+                            frame,
+                        })?;
+                    }
+                }
+            }
+            if rwp.flags & 0x0100 != 0 {
+                host.unported(FireUnported { address: 0x0051_EC64, what: "the shell ejection (flag 0x100; the shell template's spawn and its link; effects stream)" }, guid);
+            }
         }
         if rwp.flags & RWP_HIDE_MAGAZINE != 0 && rwp.first_magazine != 0xFF {
-            return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051ED10: the magazine hide is not ported"));
+            host.unported(FireUnported { address: 0x0051_ED10, what: "the magazine hide on fire (the magazine object's visibility; weapons stream)" }, guid);
         }
     }
     Ok(true)
@@ -937,8 +974,8 @@ pub fn trigger_release<H: FireHost + ?Sized>(rec: FireRecords<'_>, guid: u32, ai
                 rw.state &= 0xFD;
             }
         }
-        1 => host.unported(0x0051_E040, &format!("the thrown weapon 0x{guid:08X}'s release (FUN_0051DFA0 aim {aim}, instant {instant}): not ported, the branch does nothing")),
-        2 => host.unported(0x0051_E00C, &format!("the trigger weapon 0x{guid:08X}'s release: not ported, the branch does nothing")),
+        1 => host.unported(FireUnported { address: 0x0051_E040, what: "the thrown weapon's release (FUN_0051DFA0 with its aim and instant arguments; weapons stream)" }, guid),
+        2 => host.unported(FireUnported { address: 0x0051_E00C, what: "the trigger weapon's release (weapons stream)" }, guid),
         _ => {}
     }
     if rw.flags & 0x10 != 0 {
@@ -1635,6 +1672,13 @@ mod tests {
         fn projectile_base(&self, weapon: u32) -> Result<Option<(u16, u16)>, String> {
             Err(format!("0x{weapon:08X}: the fire tick does not read WeaponProjectileBase"))
         }
+        fn weapon_effects(&self, weapon: u32) -> Result<Option<crate::stats::WeaponEffects>, String> {
+            Err(format!("0x{weapon:08X}: no G3 row reads WeaponEffects"))
+        }
+        fn muzzle_flash(&mut self, flash: MuzzleFlash) -> Result<(), String> {
+            Err(format!("0x{:08X}: no G3 row spawns a muzzle flash", flash.weapon))
+        }
+        fn unported(&mut self, _u: FireUnported, _weapon: u32) {}
     }
 
     /// One frame of a G3 run: its `f` row's input and values, and its `s` / `c` rows in call order.
@@ -1852,6 +1896,131 @@ mod tests {
         fn projectile_base(&self, w: u32) -> Result<Option<(u16, u16)>, String> {
             self.base.ok_or_else(|| format!("G31 does not answer 0x{w:08X}'s WeaponProjectileBase"))
         }
+        fn weapon_effects(&self, w: u32) -> Result<Option<crate::stats::WeaponEffects>, String> {
+            Err(format!("G31 does not answer 0x{w:08X}'s WeaponEffects"))
+        }
+        fn muzzle_flash(&mut self, flash: MuzzleFlash) -> Result<(), String> {
+            Err(format!("G31 does not spawn 0x{:08X}'s muzzle flash", flash.weapon))
+        }
+        fn unported(&mut self, _u: FireUnported, _weapon: u32) {}
+    }
+
+    /// The host of the muzzle tests: the weapon record's byte, the WeaponEffects row and the hardpoint's answer, and the
+    /// requests and hand-offs the shot made.
+    struct FlashHost {
+        byte_20: u8,
+        effects: Option<crate::stats::WeaponEffects>,
+        node: Option<[f32; 16]>,
+        flashes: Vec<MuzzleFlash>,
+        unported: Vec<u32>,
+    }
+
+    impl FireHost for FlashHost {
+        fn weapon_record(&self, _w: u32) -> Result<Option<WeaponRecord>, String> {
+            Ok(Some(WeaponRecord { byte_20: self.byte_20 }))
+        }
+        fn weapon_node(&mut self, _w: u32, _hash: u32) -> Result<Option<[f32; 16]>, String> {
+            Ok(self.node)
+        }
+        fn owner_actor(&mut self, _o: u32) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn owner_node(&mut self, _o: u32, _hash: u32) -> Result<Option<[f32; 16]>, String> {
+            Ok(None)
+        }
+        fn ordnance_guard(&self) -> u32 {
+            1
+        }
+        fn current_players(&self) -> Result<u32, String> {
+            Ok(1)
+        }
+        fn damage_key(&self, _t: u32) -> Result<Option<u32>, String> {
+            Ok(None)
+        }
+        fn post_weapon_event(&mut self, _r: [u32; 4]) -> Result<(), String> {
+            Ok(())
+        }
+        fn post_owner(&mut self, _r: [u32; 3]) -> Result<(), String> {
+            Ok(())
+        }
+        fn post_fire_stance(&mut self, _r: [u32; 4], _b: u8) -> Result<(), String> {
+            Ok(())
+        }
+        fn post_aim_wait(&mut self, _r: [u32; 7]) -> Result<(), String> {
+            Ok(())
+        }
+        fn post_camera(&mut self, _r: [u32; 9]) -> Result<(), String> {
+            Ok(())
+        }
+        fn fire_animation(&mut self, _c: u32, _o: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn homing_launched(&mut self, _o: u32, _w: u32, _r: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn alternating_fire(&self, _weapon: u32) -> Result<Option<[u32; 2]>, String> {
+            Ok(None)
+        }
+        fn infinite_ammo(&self, _o: u32) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn projectile_base(&self, _w: u32) -> Result<Option<(u16, u16)>, String> {
+            Ok(None)
+        }
+        fn weapon_effects(&self, _w: u32) -> Result<Option<crate::stats::WeaponEffects>, String> {
+            Ok(self.effects)
+        }
+        fn muzzle_flash(&mut self, flash: MuzzleFlash) -> Result<(), String> {
+            self.flashes.push(flash);
+            Ok(())
+        }
+        fn unported(&mut self, u: FireUnported, _weapon: u32) {
+            self.unported.push(u.address);
+        }
+    }
+
+    /// One call of the round loop of a player's gun with `flags` and the host `host`; the shots it fired.
+    fn shoot(flags: u16, host: &mut FlashHost) -> Result<bool, String> {
+        let mut rw = RuntimeWeapon { owner: 0x4000_0001, player: 0x4000_0014, clip: 30, aim_dir: [0.0, 0.0, 1.0], ..RuntimeWeapon::default() };
+        let mut rwp = RuntimeWeaponProjectile { flags: RWP_HUMAN_HELD | flags, cone_player: 0.98, cone_ai: 0.98, bullets_per_shot: 1, tracer_round: 1, interval: 0.1, ammo_template: 0x8000_AF92, barrel_cycle: 0xFF, ..Default::default() };
+        let muzzle = Some(WeaponFrame { pos: [1.0, 2.0, 3.0], stamp: 1, quat: [0.0, 0.0, 0.0, 1.0] });
+        let mut rng = Lcg::new(1);
+        let mut spawn = |_t: u32, _f: &WeaponFrame, _p: &mut RoundParams| -> Result<u32, String> { Ok(0x7E00_0001) };
+        fire_rounds(&mut rw, &mut rwp, 0x4000_5256, muzzle, &mut rng, host, &mut spawn)
+    }
+
+    const CARBINE_FLASH: crate::stats::WeaponEffects =
+        crate::stats::WeaponEffects { muzzle_flash_hardpoint: 0xB148_6EF3, muzzle_flash_template: 0x8000_AED5, shell_eject_hardpoint: 0x3D10_6439, shell_eject_template: 0x9000_0081 };
+
+    /// A drawn weapon whose RuntimeWeaponProjectile has flag `0x200` asks the host for one flash per shot, with the
+    /// WeaponEffects' template and hardpoint and the hardpoint's frame; the shell (flag `0x100`) and the magazine hide
+    /// are reported and the shot goes on. Not drawn (bit 0 clear), or the flag clear, or no node: no flash.
+    #[test]
+    fn a_drawn_weapon_asks_for_one_muzzle_flash_per_shot() {
+        let frame: [f32; 16] = std::array::from_fn(|i| i as f32 + 0.5);
+        let host = |byte_20, effects, node| FlashHost { byte_20, effects, node, flashes: Vec::new(), unported: Vec::new() };
+
+        let mut h = host(0x01, Some(CARBINE_FLASH), Some(frame));
+        assert_eq!(shoot(0x0200 | 0x0100, &mut h), Ok(true));
+        assert_eq!(h.flashes, [MuzzleFlash { owner: 0x4000_0001, weapon: 0x4000_5256, template: 0x8000_AED5, hardpoint: 0xB148_6EF3, frame }]);
+        assert_eq!(h.unported, [0x0051_EC64], "the shell ejection is reported, not stopped on");
+
+        let mut h = host(0x01, Some(CARBINE_FLASH), Some(frame));
+        assert_eq!(shoot(0x0200 | RWP_HIDE_MAGAZINE, &mut h), Ok(true));
+        assert_eq!(h.flashes.len(), 1);
+        assert_eq!(h.unported, [0x0051_ED10], "the magazine hide is reported, not stopped on");
+
+        let mut h = host(0x04, Some(CARBINE_FLASH), Some(frame));
+        assert_eq!(shoot(0x0200, &mut h), Ok(true));
+        assert!(h.flashes.is_empty(), "the weapon was not drawn in the last frame: the gate (0x0051EB80) is closed");
+
+        let mut h = host(0x01, Some(CARBINE_FLASH), Some(frame));
+        assert_eq!(shoot(0x0000, &mut h), Ok(true));
+        assert!(h.flashes.is_empty(), "flag 0x200 clear: no muzzle spawn (0x0051EBB9)");
+
+        let mut h = host(0x01, Some(CARBINE_FLASH), None);
+        assert_eq!(shoot(0x0200, &mut h), Ok(true));
+        assert!(h.flashes.is_empty(), "the hardpoint lookup answered nothing: no spawn (0x0051EBF0)");
     }
 
     /// CanReload `0x0051F520` and the dry-fire test `0x0051DD00` as their listings read (`ws-weapons48/d_51f520.asm`,
