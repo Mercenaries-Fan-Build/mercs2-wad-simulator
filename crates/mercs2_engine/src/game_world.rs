@@ -2097,7 +2097,11 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
     fn deactivate(&mut self, key: u32) {
         if self.sw.state(key) != 0 {
             self.sw.guids.borrow_mut().set_state(key, 0);
-            self.sw.drop_pending_human_complete(key);
+            // The exe's complete ran the ObjectScript listener's `OnActivate` inside it, so a human deactivated
+            // before the drain still gets it, ahead of its `OnDeactivate`.
+            if self.sw.drop_pending_human_complete(key) && self.sw.script_held.contains_key(&key) {
+                self.sw.queue_object_script_activate(key);
+            }
             self.sw.model_name_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             if !self.sw.weapon_listeners(key).is_empty() {
                 match &mut self.present {
@@ -3449,9 +3453,12 @@ impl StreamingWorld {
     /// A deactivation of `key` before the human-op drain ran its complete's queued listeners: the queued
     /// [`HavokOp::ActivateHuman`] of the entity bound to it goes. Departure: the exe ran them inside the complete, so its
     /// deactivate finds the human's records (its `RuntimeInventory` among them, which outlives the deactivate).
-    fn drop_pending_human_complete(&mut self, key: u32) {
-        let Some(e) = self.guids.borrow().entity_of(key) else { return };
+    /// True when a queued complete went.
+    fn drop_pending_human_complete(&mut self, key: u32) -> bool {
+        let Some(e) = self.guids.borrow().entity_of(key) else { return false };
+        let before = self.human_ops.len();
         self.human_ops.retain(|op| !matches!(op, HavokOp::ActivateHuman { entity, .. } if *entity == e));
+        self.human_ops.len() != before
     }
 
     /// The `Anchor` record the agent constructor reads for `guid` (`FUN_822D7310`; own else template,
