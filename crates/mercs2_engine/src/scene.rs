@@ -121,6 +121,19 @@ fn select_cascade(vps: &[glam::Mat4; SHADOW_CASCADES], wpos: glam::Vec3) -> Opti
     None
 }
 
+/// Whether a sphere touches the clip box of a cascade's (affine) world-to-clip matrix: a caster that does
+/// not can shadow nothing the cascade covers.
+fn caster_in_cascade(vp: &glam::Mat4, centre: glam::Vec3, radius: f32) -> bool {
+    let p = vp.transform_point3(centre);
+    let r = |row: usize| radius * vp.row(row).truncate().length();
+    p.x.abs() <= 1.0 + r(0) && p.y.abs() <= 1.0 + r(1) && p.z >= -r(2) && p.z <= 1.0 + r(2)
+}
+
+/// The shadow casters' slope-scaled depth bias: `SLOPESCALEDEPTHBIAS` 2.5 on all four cascades
+/// (`[0xDFDE00]`, set at `0x75637A`). Their `DEPTHBIAS`, a depth of 2^-20 (`[0xDFDDF0]`, `0x756368`), is
+/// added by `shadow.wgsl`: D3D9 gives it in depth, wgpu in steps of the depth format.
+const SHADOW_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: 0, slope_scale: 2.5, clamp: 0.0 };
+
 /// The light class a draw's pixel shader is indexed with (0 base, 1 `_pl` point, 2 `_sl` spot, 3 `_pl_sl`):
 /// the draw context's class (`[ctx + 0x2A0]`), forced to 0 while `DAT_00dfc345` is 0 (`0x855630`:
 /// `cmp byte [0xDFC345], 0; jne; xor ecx, ecx`).
@@ -640,7 +653,7 @@ impl TinyPipelines {
                     depth_write_enabled: Some(true),
                     depth_compare: Some(wgpu::CompareFunction::Less),
                     stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+                    bias: SHADOW_BIAS,
                 }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
@@ -775,6 +788,8 @@ pub struct Scene {
     /// Whether `set_shadow` has configured the cascades this session (default `false` → no directional
     /// shadow, same as the pre-cascade `--ecs`/`--animate` behaviour).
     shadow_configured: bool,
+    /// The shadow sun's travel direction, when the cascades follow the camera ([`Scene::set_shadow_sun`]).
+    shadow_sun: Option<glam::Vec3>,
     /// Blob / contact-shadow fallback (`FUN_00853710`, `shadow_code_map.md` §5): dark projected discs
     /// for dynamic casters that fall OUTSIDE every cascade (beyond shadow distance) — the cheap
     /// fallback the exe emits when the depth atlas doesn't cover a caster. Rebuilt each frame; empty →
@@ -1207,7 +1222,7 @@ impl Scene {
             for c in 0..SHADOW_CASCADES {
                 params[c * 16..c * 16 + 16].copy_from_slice(&ident);
             }
-            // params vec4: [reserved, reserved, cascade_count, configured(0/1)]
+            // params vec4: [reserved, 1 when the cascades are the view's slabs, cascade_count, configured(0/1)]
             let base = SHADOW_CASCADES * 16;
             params[base + 2] = SHADOW_CASCADES as f32;
             params[base + 3] = 0.0; // not configured yet
@@ -1437,7 +1452,7 @@ impl Scene {
                 depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+                bias: SHADOW_BIAS,
             }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
@@ -1770,6 +1785,7 @@ impl Scene {
             shadow_pipeline,
             cascade_vps: [glam::Mat4::IDENTITY; SHADOW_CASCADES],
             shadow_configured: false,
+            shadow_sun: None,
             blob_pipeline,
             blob_vbuf,
             blob_cap,
@@ -2377,6 +2393,38 @@ impl Scene {
         params[base + 3] = 1.0; // configured
         self.queue.write_buffer(&self.shadow_params_buf, 0, bytemuck::cast_slice(&params));
         self.shadow_configured = true;
+        self.shadow_sun = None;
+    }
+
+    /// Shadow along `dir`, the shadow sun's travel direction, over the camera's own view: each frame fits the
+    /// four cascades to the view-depth slabs of the shadow base distance
+    /// ([`crate::atmosphere_regions::shadow_cascades`]). The game's way; [`Self::set_shadow`] is a tool's.
+    pub fn set_shadow_sun(&mut self, dir: [f32; 3]) {
+        self.shadow_sun = Some(glam::Vec3::from(dir));
+        self.shadow_configured = true;
+    }
+
+    /// Fit and upload the frame's cascades for [`Self::set_shadow_sun`]. `proj` is the view-to-clip matrix.
+    fn fit_shadow_cascades(&mut self, dir: glam::Vec3, view: glam::Mat4, proj: glam::Mat4, range: &crate::atmosphere_regions::ShadowRange) {
+        let to_world = view.inverse();
+        let eye = to_world.w_axis.truncate();
+        // The frustum's corners at view depths `near` and `far`.
+        let corners = |near: f32, far: f32| -> [glam::Vec3; 8] {
+            std::array::from_fn(|i| {
+                let ndc = [if i & 1 == 0 { -1.0 } else { 1.0 }, if i & 2 == 0 { -1.0 } else { 1.0 }];
+                let ray = glam::Vec3::new((ndc[0] - proj.z_axis.x) / proj.x_axis.x, (ndc[1] - proj.z_axis.y) / proj.y_axis.y, 1.0);
+                eye + to_world.transform_vector3(ray * if i & 4 == 0 { near } else { far })
+            })
+        };
+        self.cascade_vps = crate::atmosphere_regions::shadow_cascades(eye, dir, &corners(range.near, range.end), &range.slabs().map(|[a, b]| corners(a, b)));
+        let mut params = [0f32; SHADOW_CASCADES * 16 + 4];
+        for (c, vp) in self.cascade_vps.iter().enumerate() {
+            let cols = vp.to_cols_array();
+            self.queue.write_buffer(&self.cascade_vp_buf, c as u64 * CASCADE_STRIDE, bytemuck::cast_slice(&cols));
+            params[c * 16..c * 16 + 16].copy_from_slice(&cols);
+        }
+        params[SHADOW_CASCADES * 16..].copy_from_slice(&[0.0, 1.0, SHADOW_CASCADES as f32, 1.0]);
+        self.queue.write_buffer(&self.shadow_params_buf, 0, bytemuck::cast_slice(&params));
     }
 
     /// Upload a model's geometry + materials into world `scope`'s store, keyed by hash. Idempotent per
@@ -3540,21 +3588,13 @@ impl Scene {
             spass.set_bind_group(1, &self.shadow_vp_bind, &[offset]);
             for (e, entity_model, model_hash, _p) in items {
                 let Some(mg) = self.models.get(&(scope, *model_hash)) else { continue };
-                // Distance-LOD caster gate: skip this caster in cascade `c` unless its ground point is
-                // inside cascade `c`'s box (near casters → tight cascades, far → wide only). `shadow_configured`
-                // guarantees `cascade_vps` are real (not identity) here.
+                // Caster gate: skip this caster in cascade `c` unless its bounding sphere touches the
+                // cascade's box. `shadow_configured` guarantees `cascade_vps` are real (not identity) here.
                 if self.shadow_configured {
                     let world = *entity_model * mg.fit;
-                    let wpos = world.w_axis.truncate();
-                    let lc = self.cascade_vps[cascade] * wpos.extend(1.0);
-                    if lc.w > 0.0 {
-                        let ndc = lc.truncate() / lc.w;
-                        // Pad the test by the caster's rough radius in NDC so a caster straddling the
-                        // border still renders into the cascade that will sample it.
-                        let pad = 1.3;
-                        if ndc.x.abs() > pad || ndc.y.abs() > pad || ndc.z < -0.2 || ndc.z > 1.2 {
-                            continue;
-                        }
+                    let scale = world.x_axis.truncate().length().max(world.y_axis.truncate().length()).max(world.z_axis.truncate().length());
+                    if !caster_in_cascade(&self.cascade_vps[cascade], world.transform_point3(mg.bounds.0), mg.bounds.1 * scale) {
+                        continue;
                     }
                 }
                 let Some(eg) = self.entities.get(&(scope, *e)) else { continue };
@@ -4041,6 +4081,13 @@ impl Scene {
             block[..7].copy_from_slice(&crate::atmosphere_regions::atmosphere_data(&self.atmo, &derived));
             block[7..18].copy_from_slice(&crate::atmosphere_regions::light_block(&self.atmo, &derived, &range));
             self.queue.write_buffer(&self.frame_atmo_buf, 0, bytemuck::cast_slice(&block));
+            if let Some(dir) = self.shadow_sun {
+                let proj = match &record {
+                    Some(p) => p.matrix(),
+                    None => view_proj * view.inverse(),
+                };
+                self.fit_shadow_cascades(dir, view, proj, &range);
+            }
         }
 
         // The sky pass's constants (`FUN_0047F7C0`): the scene's view-projection, the eye, the dome
@@ -4121,8 +4168,10 @@ impl Scene {
         // point falls OUTSIDE every cascade box (beyond shadow distance) gets a projected dark disc
         // instead of a real cascade shadow. Only active when the cascades are configured AND the sun is
         // on (outdoors) — interiors/default paths keep their prior no-blob behaviour (graceful degrade).
+        // The game's own cascades have none: the exe's blob emit (`FUN_00853710`) runs under
+        // `DAT_0117507f != 0`, the shadow casters (`FUN_00466d40`) under `== 0`.
         self.blobs.clear();
-        if self.shadow_configured && self.sun_intensity > 0.0 {
+        if self.shadow_configured && self.shadow_sun.is_none() && self.sun_intensity > 0.0 {
             for (_e, entity_model, model_hash, _pal) in &items {
                 let Some(mg) = self.models.get(&(scope, *model_hash)) else { continue };
                 let world = *entity_model * mg.fit;
