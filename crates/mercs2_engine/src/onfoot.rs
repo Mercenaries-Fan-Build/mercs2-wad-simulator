@@ -196,7 +196,7 @@ pub struct OnFootMapper {
 }
 
 /// Run `f` on `weapon`'s records, copied out of `w` and written back after; `None` without a RuntimeWeapon row.
-fn on_records<T>(w: &mut dyn MapperWeapons, weapon: u32, f: impl FnOnce(FireRecords<'_>, &mut dyn FireHost) -> Result<T, String>) -> Result<Option<T>, String> {
+pub(crate) fn on_records<T>(w: &mut dyn MapperWeapons, weapon: u32, f: impl FnOnce(FireRecords<'_>, &mut dyn FireHost) -> Result<T, String>) -> Result<Option<T>, String> {
     let Some((mut rw, mut rwp)) = w.rows(weapon)? else { return Ok(None) };
     let mut inventory = w.inventory(rw.owner)?;
     let out = f(FireRecords { weapon: &mut rw, rwp: rwp.as_mut(), inventory: inventory.as_mut(), rt_human: None }, w.host())?;
