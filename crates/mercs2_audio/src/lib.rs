@@ -44,6 +44,7 @@
 //! * [`banks`] — the 65-slot sound/wave bank load state machine.
 //! * [`vo`] — priority-arbitrated voice-over.
 //! * [`backend`] — device sinks: headless [`backend::NullSink`], device [`backend::CpalSink`].
+//! * [`unplayed`] — the record and log of every sound asked for that did not play.
 //! * [`components`] — audio ECS components ([`AudioListener`], [`SoundEmitter`]).
 //! * [`engine`] — [`AudioEngine`], the facade exposing the real `Sound.*`/`VO.*` bodies + the
 //!   binding-wiring seam (see its module docs).
@@ -100,6 +101,7 @@ pub mod soundbank;
 pub mod sounddb;
 pub mod spatial;
 pub mod stream;
+pub mod unplayed;
 pub mod vo;
 pub mod voice;
 pub mod wav;
