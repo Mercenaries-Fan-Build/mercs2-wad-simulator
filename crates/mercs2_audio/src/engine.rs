@@ -348,9 +348,7 @@ pub struct AudioEngine {
     global_params: HashMap<u32, f32>,
     /// Device sink (headless [`NullSink`] by default).
     sink: Box<dyn AudioSink>,
-    /// True once a real output device is attached ([`attach_output_device`](Self::attach_output_device));
-    /// gates the real-time [`pump`](Self::pump) so headless runs (tests/servers) never render for a
-    /// discarding sink.
+    /// True once a real output device is attached ([`attach_output_device`](Self::attach_output_device)).
     has_device: bool,
     /// Real-time pump accumulator (fractional frames owed to the sink since the last render).
     pump_accum: f64,
@@ -446,14 +444,12 @@ impl AudioEngine {
         self.has_device
     }
 
-    /// Real-time producer: render exactly the frames that elapsed in `dt` and submit them to the device
-    /// sink, keeping its ring fed at wall-clock rate. No-op when headless (no device) so tests/servers
-    /// never render into a discarding sink. A long stall is capped at 250 ms of catch-up so a hitch does
-    /// not burst-render a huge block. This is the frame-loop analog of the exe's 45 ms mixer thread.
+    /// Real-time producer: render exactly the frames that elapsed in `dt` and submit them to the sink,
+    /// keeping a device's ring fed at wall-clock rate. With no device the same frames go to the
+    /// discarding [`NullSink`]: a wave ends, and a VO line calls back, only as the mix consumes it. A
+    /// long stall is capped at 250 ms of catch-up so a hitch does not burst-render a huge block. This is
+    /// the frame-loop analog of the exe's 45 ms mixer thread.
     pub fn pump(&mut self, dt: f32) {
-        if !self.has_device {
-            return;
-        }
         let rate = self.mixer.config().sample_rate as f64;
         self.pump_accum += (dt as f64).max(0.0) * rate;
         let max_frames = (rate * 0.25) as usize; // 250 ms catch-up cap
@@ -2330,6 +2326,28 @@ mod playback_tests {
         assert_eq!(eng.pool.get(voice).unwrap().gain, 0.5 * 1.0, "frame 1 still uses the start value");
         eng.tick(0.1);
         assert_eq!(eng.pool.get(voice).unwrap().gain, 0.5 * 0.5, "frame 2 sees frame 1's event");
+    }
+
+    /// With no output device the pump still mixes, into the discarding sink: a cue's wave is consumed at
+    /// the frame rate and the cue ends. The same ticks without the pump leave it playing.
+    #[test]
+    fn the_pump_plays_a_cue_out_with_no_device() {
+        let play = |pumped: bool| {
+            let (mut eng, cue) = one_cue(vec![track(vec![], vec![sound(0.0, 0)])], vec![], 1.0, SHORT);
+            assert!(!eng.has_device());
+            let h = eng.cue_sound(cue, None).unwrap();
+            eng.tick(1.0 / 60.0);
+            assert_eq!(eng.cue_voices(h).len(), 1, "the wave has its voice on the first frame");
+            for _ in 0..12 {
+                if pumped {
+                    eng.pump(1.0 / 60.0);
+                }
+                eng.tick(1.0 / 60.0);
+            }
+            eng.cue_is_playing(h)
+        };
+        assert!(!play(true), "0.2 s of pumped frames outlast a 0.05 s wave");
+        assert!(play(false), "nothing consumes the wave without the pump");
     }
 
     /// A track loop re-fires its sounds from the loop start — except sound 0 when sound 1 also starts
