@@ -1133,8 +1133,10 @@ impl Scene {
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .expect("surface unsupported by adapter");
         config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        // Flash blends in the space its colours were authored in, so it draws through a plain view.
-        config.view_formats.push(config.format.remove_srgb_suffix());
+        // The frame is stored as the shaders return it: the exe's render-state defaults (`0xB97138`) leave
+        // `SRGBWRITEENABLE` (state 194) at 0, and its samplers leave `SRGBTEXTURE` at 0 likewise. A surface
+        // that encodes sRGB would brighten the tone map's output, which is in display values already.
+        config.format = config.format.remove_srgb_suffix();
         surface.configure(&device, &config);
         let capabilities = surface.get_capabilities(&adapter);
         let surface_usages = capabilities.usages;
@@ -1973,7 +1975,7 @@ impl Scene {
     /// Provide the real loading-screen background (the shell.wad plate): upload + bind it and
     /// record its aspect; `render_loading` letterboxes it behind the spinner from then on.
     pub fn set_loading_art(&mut self, td: &mercs2_formats::texture::TextureData) {
-        if let Some(v) = make_bc_view(&self.device, &self.queue, td, true) {
+        if let Some(v) = make_bc_view(&self.device, &self.queue, td, false) {
             let black = &self.black;
             self.loading_art_bind = make_tex_bind(
                 &self.device, &self.tex_bgl, &self.sampler, [&v, &self.flat_normal, black, black, black, black],
