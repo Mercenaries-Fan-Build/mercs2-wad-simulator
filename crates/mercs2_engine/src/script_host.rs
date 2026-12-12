@@ -1632,46 +1632,87 @@ impl GameScriptHost {
     /// `owner`; `None` while the owner sits in a vehicle (the vehicle-weapon branch
     /// `0x5EE255..0x5EE43D` is not ported).
     ///
-    /// Values start at -1 and are set only where the exe sets them: the primary's clip, reserve and
-    /// third value from `RuntimeInventory +0x00` (the Lua `GetPrimaryWeapon` fallback to `+0x0C` stands
-    /// for the unread `FUN_00526F30`), the secondary's two from `+0x04`, the holstered pair from
-    /// `+0x0C`. The record's `[clip, reserve, third]` hold the multiplier times the value, the other
-    /// four the raw value; the exe compares the raw values to the record, and `observed` is that.
+    /// The weapon's `RuntimeWeapon` row (container `0x17BEC08`), `None` for a guid with no entity or no row.
+    fn runtime_weapon(&self, weapon: u64) -> Option<mercs2_combat::components::RuntimeWeapon> {
+        let world = self.world.as_ref()?.try_borrow().ok()?;
+        world.get::<&mercs2_combat::components::RuntimeWeapon>(self.entity_of(weapon)?).ok().map(|r| *r)
+    }
+
+    /// A template row of the weapon's key from the streaming world; a key it cannot answer for is reported once and
+    /// read as having no row.
+    fn weapon_row<T>(&self, weapon: u64, read: impl Fn(&crate::game_world::StreamingWorld, u32) -> Result<Option<T>, String>) -> Option<T> {
+        static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let key = u32::try_from(self.guid_of(self.entity_of(weapon)?)?).ok()?;
+        let stream = self.stream()?;
+        let found = read(&stream.borrow(), key);
+        match found {
+            Ok(row) => row,
+            Err(why) => {
+                if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    eprintln!("[weapon] {why}; the weapon is read as having no row");
+                }
+                None
+            }
+        }
+    }
+
+    /// The rule is [`crate::gui_ammo::observe`], over the character's `RuntimeInventory` and the weapons'
+    /// `RuntimeWeapon` rows (`RuntimeWeapon`, the fire path's) and `WeaponProjectileBase` rows
+    /// ([`crate::game_world::StreamingWorld::weapon_projectile_base_row`]). The record's `[clip, reserve, third]`
+    /// hold the multiplier times the value, the other four the raw value; the exe compares the raw values to the
+    /// record, and `observed` is that.
     ///
-    /// Stand-ins, from the port's `WeaponStatsStandIn` (a stats stand-in with no exe layout): `clip` and
-    /// `reserve` are its rounds (the exe's `rw+0x30` and `rw+0x24`); the third value is `clip_size`
-    /// when `max_ammo_reserve > 0`, else `max_ammo_reserve` (the exe adds the `MaxAmmoReserveModifier`
-    /// byte, which the stand-in lacks); the weapon type bits (`rw+0x26 & 3`: gun, thrown, other) read
-    /// as gun; the multiplier is 1, which is the exe's value for a weapon with no
-    /// `WeaponProjectileBase` row. `[0x00ED3B14] != 0` (the HUD owner) is assumed.
+    /// Stand-in: `FUN_00526F30`, the SecuROM VM function the exe calls for an empty slot, is unread; it returns the
+    /// candidate the exe passes it (the inventory's other slot of the same class), as the equipped checker's does.
+    /// `FUN_004F68E0` (VM slot `0x245858C`, called at `0x5EE52F` and `0x5EE650` with the weapon and its values) is
+    /// unread and reported once. `[0x00ED3B14] != 0` (the HUD owner) is assumed.
     pub fn gui_ammo_observation(&self, owner: u64) -> Option<mercs2_script::GuiObservation> {
-        if self.seat_of(owner).is_some() {
+        use crate::gui_ammo::{Held, Slots};
+        static SLOT_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static ROW_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        // The registration's owner is a player; the checker reads record `+0x24` (`FUN_00648D80(param_1+0x24)`
+        // at `0x5EE1F0`..), which is the player's character as the equipped checker's parse caches it. An owner
+        // that is no player is read as the character itself.
+        let character = self.player.borrow().roster.by_guid(owner).map_or(owner, |p| p.character);
+        if self.seat_of(character).is_some() {
             return None;
         }
-        let none = -1i32;
-        let (mut clip, mut reserve, mut third) = (none, none, none);
-        let (mut holstered_clip, mut holstered_reserve) = (none, none);
-        let (mut secondary_clip, mut secondary_reserve) = (none, none);
-        if let (Some(world), Some(ch)) = (self.world.as_ref(), self.entity_of(owner)) {
-            let world = world.borrow();
-            let weapon = |e: Option<Entity>| e.and_then(|e| world.get::<&mercs2_combat::components::WeaponStatsStandIn>(e).ok().map(|w| (*w).clone()));
-            if let Some(w) = weapon(mercs2_combat::inventory::primary_weapon(&world, ch)) {
-                clip = w.clip_ammo;
-                reserve = w.reserve_ammo;
-                third = if w.stats.max_ammo_reserve > 0 { w.stats.clip_size } else { w.stats.max_ammo_reserve };
+        let seen = match (self.world.as_ref(), self.entity_of(character)) {
+            (Some(world), Some(ch)) => {
+                let world = world.borrow();
+                let slots = world
+                    .get::<&mercs2_combat::components::RuntimeInventory>(ch)
+                    .ok()
+                    .map(|i| Slots { primary: i.equipped_primary, secondary: i.equipped_secondary, last_primary: i.last_primary, last_secondary: i.last_secondary })
+                    .unwrap_or_default();
+                let held = |e: Entity| -> Option<Held> {
+                    let row = world.get::<&mercs2_combat::components::RuntimeWeapon>(e).ok().map(|r| *r)?;
+                    let base = self.guid_of(e).and_then(|key| {
+                        let stream = self.stream()?;
+                        let found = stream.borrow().weapon_projectile_base_row(u32::try_from(key).ok()?);
+                        match found {
+                            Ok(b) => b,
+                            Err(why) => {
+                                if !ROW_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                                    eprintln!("[gui] GuiAmmoUpdate: {why}; the weapon is read as having no WeaponProjectileBase row");
+                                }
+                                None
+                            }
+                        }
+                    });
+                    Some(Held { row, base })
+                };
+                if !SLOT_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    eprintln!(
+                        "[unported] GuiAmmoUpdate FUN_005EE1E0: FUN_00526F30 (VM slot 0x245F860, empty-slot pick) returns the candidate the exe passes it; FUN_004F68E0 (VM slot 0x245858C, 0x5EE52F / 0x5EE650) is not run"
+                    );
+                }
+                crate::gui_ammo::observe(&slots, &held, &mut |_kind, _flag, candidate| candidate)
             }
-            if let Some(w) = weapon(mercs2_combat::inventory::secondary_weapon(&world, ch)) {
-                secondary_clip = w.clip_ammo;
-                secondary_reserve = w.reserve_ammo;
-            }
-            let last_primary = world.get::<&mercs2_combat::components::RuntimeInventory>(ch).ok().and_then(|i| i.last_primary);
-            if let Some(w) = weapon(last_primary) {
-                holstered_clip = w.clip_ammo;
-                holstered_reserve = w.reserve_ammo;
-            }
-        }
-        let multiplier = 1;
-        let raw = [clip, reserve, third, holstered_clip, holstered_reserve, secondary_clip, secondary_reserve];
+            _ => crate::gui_ammo::Seen { words: [-1; 7], multiplier: 1 },
+        };
+        let multiplier = seen.multiplier;
+        let raw = seen.words;
         let mut stored = raw;
         for v in &mut stored[..3] {
             *v *= multiplier;
@@ -3023,7 +3064,22 @@ impl EngineHost for GameScriptHost {
     }
 
     // ===== Weapon ammo. =====
+    // A weapon with a `RuntimeWeapon` row (the fire path's) reads and writes it as the `Weapon` cfuncs do
+    // (`0x5EA520` SetClipAmmo, `0x5EA5F0` GetClipAmmo, `0x5EA6B0` GetMaxClipAmmo, `0x5EA790` SetReserveAmmo, `0x5EA860`
+    // GetReserveAmmo, `0x5EA930` GetMaxReserveAmmo); one without keeps the host's stand-in counters.
     fn weapon_set_ammo(&mut self, weapon: u64, clip: Option<i32>, reserve: Option<i32>) {
+        if let Some((world, e)) = self.world.as_ref().zip(self.entity_of(weapon)) {
+            if let Ok(mut rw) = world.borrow().get::<&mut mercs2_combat::components::RuntimeWeapon>(e) {
+                // The count is read as a byte (`FUN_0059F820` / `FUN_0059F810`, 2) and stored as a word.
+                if let Some(c) = clip.filter(|_| rw.flags & 3 == 0) {
+                    rw.clip = c.clamp(0, 255) as u16;
+                }
+                if let Some(r) = reserve {
+                    rw.reserve = r.clamp(0, 255) as u16;
+                }
+                return;
+            }
+        }
         let w = self.weapons.entry(weapon).or_default();
         if let Some(c) = clip {
             w.clip = c.max(0);
@@ -3035,15 +3091,42 @@ impl EngineHost for GameScriptHost {
         }
     }
     fn weapon_clip(&self, weapon: u64) -> i32 {
+        if let Some(rw) = self.runtime_weapon(weapon) {
+            return i32::from(rw.clip);
+        }
         self.weapons.get(&weapon).map(|w| w.clip).unwrap_or(0)
     }
     fn weapon_reserve(&self, weapon: u64) -> i32 {
+        if let Some(rw) = self.runtime_weapon(weapon) {
+            return i32::from(rw.reserve);
+        }
         self.weapons.get(&weapon).map(|w| w.reserve).unwrap_or(0)
     }
     fn weapon_max_clip(&self, weapon: u64) -> i32 {
+        if let Some(rw) = self.runtime_weapon(weapon) {
+            return match (rw.flags & 3 == 0, self.weapon_row(weapon, |s, k| s.weapon_projectile_base_row(k))) {
+                (true, Some(b)) => i32::from(b.clip_size),
+                _ => 0,
+            };
+        }
         self.weapons.get(&weapon).map(|w| w.max_clip).unwrap_or(WeaponState::default().max_clip)
     }
     fn weapon_max_reserve(&self, weapon: u64) -> i32 {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static UPGRADE_REPORTED: AtomicBool = AtomicBool::new(false);
+        if let Some(rw) = self.runtime_weapon(weapon) {
+            // `0x5EA930`: a gun's `MaxAmmoReserve` (signed word), a thrown weapon's `WeaponThrown +0x04`; the owner
+            // player's row (`FUN_005857E0` at `0x5EA9C1`, its `+0x08` times the modifier) is added when `rw+0x1C` is set.
+            let count = match rw.flags & 3 {
+                0 => self.weapon_row(weapon, |s, k| s.weapon_projectile_base_row(k)).map_or(0, |b| i32::from(b.max_ammo_reserve as i16)),
+                1 => self.weapon_row(weapon, |s, k| s.weapon_thrown_row(k)).map_or(0, |t| t.max_ammo_reserve as i32),
+                _ => 0,
+            };
+            if rw.player != 0 && !UPGRADE_REPORTED.swap(true, Ordering::Relaxed) {
+                eprintln!("[unported] Weapon.GetMaxReserveAmmo 0x5EA9C1: the owner player's row (`+0x08` times MaxAmmoReserveModifier) is not read; the count is returned without it");
+            }
+            return count;
+        }
         self.weapons.get(&weapon).map(|w| w.max_reserve).unwrap_or(WeaponState::default().max_reserve)
     }
     fn weapon_reload(&mut self, weapon: u64) {
