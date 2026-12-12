@@ -294,6 +294,14 @@ pub struct GameScriptHost {
     /// Deferred because `Vehicle.Enter` is called FROM Lua, so firing inline would reenter the host
     /// mid-borrow.
     pending_seat_events: Vec<(u64, u64, String, &'static str)>,
+    /// `RtDamageFlags` (`0x017C0238`) as the scripts set it: per guid `[unkillable word +0x00, invincible word +0x02]`,
+    /// one bit per reason ([`damage_flag_mask`]); the row goes when both words are 0 (`0x005E0580`). The words are
+    /// copied to the entity's [`mercs2_combat::damage::Unkillable`] / [`mercs2_combat::damage::Invulnerable`] markers the
+    /// damage applier reads ([`Self::sync_damage_flags`]).
+    damage_flags: std::collections::BTreeMap<u64, [u16; 2]>,
+    /// The object-death queue's records `{guid, word4, word8}` (the queue `FUN_004D5140` posts to, capacity `0x400`) the
+    /// event walk has not yet taken ([`Self::post_object_death`], drained by [`pump_resident`]).
+    pending_object_deaths: Vec<[u32; 3]>,
     /// The characters whose reticle has reached the unported seated-reticle cast (`0x5EF519`,
     /// [`crate::gui_reticle::Tick::vehicle_cast`]): its `[unported]` line is written once per character.
     reticle_casts_reported: RefCell<std::collections::BTreeSet<u32>>,
@@ -1031,6 +1039,8 @@ impl GameScriptHost {
             // engine with no profile to restore.
             boot_save_state: None,
             pending_seat_events: Vec::new(),
+            damage_flags: std::collections::BTreeMap::new(),
+            pending_object_deaths: Vec::new(),
             reticle_casts_reported: RefCell::new(std::collections::BTreeSet::new()),
             reticle_target_reported: std::cell::Cell::new(false),
         }
@@ -1255,6 +1265,63 @@ impl GameScriptHost {
     /// `(occupant, vehicle, seat, action)` with `action` ∈ `{"e", "x"}`.
     pub fn take_pending_seat_events(&mut self) -> Vec<(u64, u64, String, &'static str)> {
         std::mem::take(&mut self.pending_seat_events)
+    }
+
+    /// `FUN_004D5140`: post a death record `{guid, word4, word8}` to the object-death queue. The queue holds `0x400`
+    /// records; a record posted to a full one is dropped (`0x004D516E`, the full test leaves without a write).
+    pub fn post_object_death(&mut self, record: [u32; 3]) {
+        if self.pending_object_deaths.len() < OBJECT_DEATH_CAPACITY {
+            self.pending_object_deaths.push(record);
+        }
+    }
+
+    /// The records one walk of the event manager takes from the object-death queue, at most `max`, in post order.
+    pub fn take_pending_object_deaths(&mut self, max: usize) -> Vec<[u32; 3]> {
+        let n = max.min(self.pending_object_deaths.len());
+        self.pending_object_deaths.drain(..n).collect()
+    }
+
+    /// Copy the scripts' damage-flag words onto the entities the damage applier reads: [`Invulnerable`] while the
+    /// invincible word is not 0, [`Unkillable`] while the unkillable word is not 0, removed when it is 0 again.
+    ///
+    /// [`Invulnerable`]: mercs2_combat::damage::Invulnerable
+    /// [`Unkillable`]: mercs2_combat::damage::Unkillable
+    pub fn sync_damage_flags(&self, world: &mut mercs2_core::World) {
+        for (&guid, &[unkillable, invincible]) in &self.damage_flags {
+            let Some(e) = self.entity_of(guid) else { continue };
+            Self::mark(world, e, unkillable != 0, mercs2_combat::damage::Unkillable);
+            Self::mark(world, e, invincible != 0, mercs2_combat::damage::Invulnerable);
+        }
+    }
+
+    fn mark<C: mercs2_core::hecs::Component>(world: &mut mercs2_core::World, e: Entity, on: bool, marker: C) {
+        if on {
+            if !world.satisfies::<&C>(e) {
+                world.insert_one(e, marker).ok();
+            }
+        } else if world.satisfies::<&C>(e) {
+            world.remove_one::<C>(e).ok();
+        }
+    }
+
+    /// `FUN_00526450` / `FUN_005263A0`: set or clear `reason`'s bit of `guid`'s word `which` (0 unkillable, 1
+    /// invincible); the row is removed when both words are 0. The markers follow at once when the entity is live.
+    fn set_damage_flag(&mut self, guid: u64, which: usize, on: bool, reason: Option<&str>) {
+        let mask = damage_flag_mask(reason);
+        let row = self.damage_flags.entry(guid).or_insert([0, 0]);
+        if on {
+            row[which] |= mask;
+        } else {
+            row[which] &= !mask;
+        }
+        let words = *row;
+        if words == [0, 0] {
+            self.damage_flags.remove(&guid);
+        }
+        let (Some(e), Some(world)) = (self.entity_of(guid), self.world.as_ref()) else { return };
+        let Ok(mut world) = world.try_borrow_mut() else { return };
+        Self::mark(&mut world, e, words[0] != 0, mercs2_combat::damage::Unkillable);
+        Self::mark(&mut world, e, words[1] != 0, mercs2_combat::damage::Invulnerable);
     }
 
     /// `f` on the attached streaming world, whose RiderLink and SeatLink relations are the seats: who sits where is
@@ -2953,6 +3020,20 @@ impl EngineHost for GameScriptHost {
         let e = self.health.entry(guid).or_insert((DEFAULT_MAX_HEALTH, DEFAULT_MAX_HEALTH));
         e.0 = e.1;
     }
+    fn object_set_invincible(&mut self, guid: u64, on: bool, reason: Option<&str>) {
+        self.set_damage_flag(guid, 1, on, reason);
+    }
+    fn object_set_unkillable(&mut self, guid: u64, on: bool, reason: Option<&str>) {
+        self.set_damage_flag(guid, 0, on, reason);
+    }
+    /// `0x005CE4D0`: no reason, the invincible word is not 0; a reason, its bit is set in it (`0x005264F0`).
+    fn object_get_invincible(&self, guid: u64, reason: Option<&str>) -> bool {
+        let word = self.damage_flags.get(&guid).map_or(0, |w| w[1]);
+        match reason {
+            None => word != 0,
+            Some(_) => word & damage_flag_mask(reason) != 0,
+        }
+    }
     fn object_send_damage(&mut self, target: u64, amount: f32) -> bool {
         // Live entity: subtract from the shared Health; report whether it died.
         if let Some(h) = self.health_of(target) {
@@ -3990,6 +4071,31 @@ pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt
     }
 }
 
+/// The object-death queue's record capacity (`cmp eax, 0x400` at `0x004D516E`).
+pub const OBJECT_DEATH_CAPACITY: usize = 0x400;
+/// The records one walk of the event manager fetches (`mov eax, 0xAA` at `0x005EB8B1`).
+pub const OBJECT_DEATH_FETCH: usize = 0xAA;
+
+/// `FUN_00526220`: the bit a reason's name hash (`pandemic_hash_m2`) sets in an `RtDamageFlags` word. Every other hash,
+/// and no reason (hash 0), is bit 1. The names: `Support` `0x04C0F966`, `MrxState` `0x44568127`, `HQ` `0x4496F668`,
+/// `Survival` `0x22FF335F`, `Fanfare` `0x3AF84ADC`, `Hijack` `0xAC892801`; `0x06BE1ABF` (2), `0xC6E8AFA8` (4),
+/// `0xD1247BFB` (8) and `0x7CA6560D` (`0x400`) are hashes of names no shipped script passes.
+pub fn damage_flag_mask(reason: Option<&str>) -> u16 {
+    match reason.map_or(0, mercs2_formats::hash::pandemic_hash_m2) {
+        0x06BE_1ABF => 0x2,
+        0xC6E8_AFA8 => 0x4,
+        0xD124_7BFB => 0x8,
+        0x22FF_335F => 0x10,
+        0x3AF8_4ADC => 0x20,
+        0x04C0_F966 => 0x40,
+        0xAC89_2801 => 0x80,
+        0x4496_F668 => 0x100,
+        0x4456_8127 => 0x200,
+        0x7CA6_560D => 0x400,
+        _ => 0x1,
+    }
+}
+
 /// Advance the resident script host one fixed step: pump the Lua event/timer system (`Event.__pump(dt)`)
 /// so `TimerRelative` fires and posted events dispatch. A no-op if `Event`/`__pump` aren't present.
 ///
@@ -4024,6 +4130,15 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
                 "[script] WARNING: seat-event cascade still producing after {MAX_SEAT_CASCADE} rounds; \
                  the remainder runs next tick. Suspect a handler that re-seats on every fire."
             );
+        }
+    }
+
+    // The object-death queue's records, taken by the event walk's category 2 (`0x005EB872`: up to 0xAA records of the
+    // queue per walk; each registration's test `0x005F1960` and fire `0x005F19B0`). The records posted by the handlers
+    // run here wait for the next walk.
+    for [guid, word4, word8] in host.borrow_mut().take_pending_object_deaths(OBJECT_DEATH_FETCH) {
+        if let Err(e) = sh.fire_object_death(u64::from(guid), word4, word8) {
+            lua_fatal(format_args!("ObjectDeath callback (object {guid:#x}): {e:?}"));
         }
     }
 
@@ -5574,6 +5689,103 @@ mod tests {
         assert_eq!(host.borrow_mut().guid_by_name("Test_Marker"), guid);
         host.borrow_mut().object_set_position(guid, [1.0, 2.0, 3.0]);
         assert_eq!(host.borrow_mut().object_get_position(guid), [1.0, 2.0, 3.0]);
+    }
+
+    /// `Object.SetInvincible` / `SetUnkillable` (`0x005CE5E0`, `0x005CE6E0`) set one bit per reason in the two
+    /// `RtDamageFlags` words, and the damage applier's markers follow the words: on while a word is not 0.
+    #[test]
+    fn set_invincible_and_unkillable_follow_their_reason_bits() {
+        use mercs2_combat::damage::{Invulnerable, Unkillable};
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let (guid, e) = place_named(&host, &world, 0x000C_0010, "test_flagged", [0.0, 0.0, 0.0]);
+        let marked = |w: &Rc<RefCell<World>>| (w.borrow().satisfies::<&Invulnerable>(e), w.borrow().satisfies::<&Unkillable>(e));
+        assert_eq!(marked(&world), (false, false));
+
+        // The reasons are bits: two set, one cleared, the other keeps the marker on.
+        host.borrow_mut().object_set_invincible(guid, true, Some("Hijack"));
+        host.borrow_mut().object_set_invincible(guid, true, Some("Fanfare"));
+        assert_eq!(marked(&world), (true, false));
+        assert!(host.borrow().object_get_invincible(guid, None));
+        assert!(host.borrow().object_get_invincible(guid, Some("Hijack")));
+        assert!(!host.borrow().object_get_invincible(guid, Some("HQ")));
+        host.borrow_mut().object_set_invincible(guid, false, Some("Hijack"));
+        assert_eq!(marked(&world), (true, false), "Fanfare still holds it");
+        host.borrow_mut().object_set_invincible(guid, false, Some("Fanfare"));
+        assert_eq!(marked(&world), (false, false));
+        assert!(!host.borrow().object_get_invincible(guid, None));
+
+        // No reason is bit 1, and an unknown name is bit 1 as well (`0x00526220` returns 1 for any other hash).
+        host.borrow_mut().object_set_unkillable(guid, true, None);
+        assert_eq!(marked(&world), (false, true));
+        host.borrow_mut().object_set_unkillable(guid, false, Some("not a name the exe knows"));
+        assert_eq!(marked(&world), (false, false));
+        assert_eq!(damage_flag_mask(Some("Support")), 0x40);
+        assert_eq!(damage_flag_mask(Some("MrxState")), 0x200);
+        assert_eq!(damage_flag_mask(Some("Survival")), 0x10);
+    }
+
+    /// The flags a script sets before its object has an entity land on it once the entity exists
+    /// ([`GameScriptHost::sync_damage_flags`], run before every gameplay step).
+    #[test]
+    fn damage_flags_set_before_the_entity_exists_are_synced_onto_it() {
+        use mercs2_combat::damage::Invulnerable;
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        host.borrow_mut().object_set_invincible(0x000C_0011, true, None);
+        let (_, e) = place_named(&host, &world, 0x000C_0011, "test_late", [0.0, 0.0, 0.0]);
+        assert!(!world.borrow().satisfies::<&Invulnerable>(e));
+        host.borrow().sync_damage_flags(&mut world.borrow_mut());
+        assert!(world.borrow().satisfies::<&Invulnerable>(e));
+    }
+
+    /// The object-death queue: `0x400` records, a post to a full one dropped, and one walk takes `0xAA` of them in post order.
+    #[test]
+    fn the_object_death_queue_is_bounded_and_taken_in_order() {
+        let mut host = GameScriptHost::new("vz");
+        for i in 0..(OBJECT_DEATH_CAPACITY as u32 + 5) {
+            host.post_object_death([i + 1, 0, 0]);
+        }
+        let first = host.take_pending_object_deaths(OBJECT_DEATH_FETCH);
+        assert_eq!(first.len(), OBJECT_DEATH_FETCH);
+        assert_eq!(first[0], [1, 0, 0]);
+        assert_eq!(first[OBJECT_DEATH_FETCH - 1], [OBJECT_DEATH_FETCH as u32, 0, 0]);
+        let rest = host.take_pending_object_deaths(usize::MAX);
+        assert_eq!(rest.len(), OBJECT_DEATH_CAPACITY - OBJECT_DEATH_FETCH, "the five past the capacity were dropped");
+    }
+
+    /// The ObjectDeath registration's fire (`0x005F19B0`): the callback gets its own arguments, then the record's
+    /// `{guid, word4, word8}` (a 0 word is nil), once per record; another object's record does not fire it.
+    #[test]
+    fn an_object_death_record_fires_its_registration_once_with_the_record_words() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let (victim, _) = place_named(&host, &world, 0x000C_0012, "test_victim", [0.0, 0.0, 0.0]);
+        let (killer, _) = place_named(&host, &world, 0x000C_0013, "test_killer", [1.0, 0.0, 0.0]);
+        let (other, _) = place_named(&host, &world, 0x000C_0014, "test_other", [2.0, 0.0, 0.0]);
+        sh.exec(
+            r#"_calls = 0
+               Event.Create(Event.ObjectDeath, {Pg.GetGuidByName("test_victim")}, function(tag, v, a, b)
+                 _calls = _calls + 1
+                 _tag, _v, _a, _b = tag, v, a, b
+               end, {"tag"})"#,
+            "@death",
+        )
+        .unwrap();
+        host.borrow_mut().post_object_death([other as u32, 0, 0]);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 0, "another object's death is not this registration's");
+        host.borrow_mut().post_object_death([victim as u32, killer as u32, 0]);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        pump_resident(&sh, &host, 1.0 / 60.0);
+        assert_eq!(sh.eval::<i64>("return _calls").unwrap(), 1, "once, and a one-shot registration is gone after it");
+        assert!(sh.eval::<bool>(r#"return _tag == "tag" and _v == Pg.GetGuidByName("test_victim") and _a == Pg.GetGuidByName("test_killer") and _b == nil"#).unwrap());
     }
 
     /// `Object.GetYaw` answers the heading `Object.SetYaw` set, in degrees, and follows the live
