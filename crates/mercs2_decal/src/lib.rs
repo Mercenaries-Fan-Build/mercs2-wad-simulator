@@ -39,7 +39,7 @@ pub use components::{
     suppresses_3d_decals, suppresses_all_decals, Disable3DDecals, DisableDecals,
     DISABLE_3D_DECALS_HASH, DISABLE_DECALS_HASH,
 };
-pub use pool::{DecalInstance, DecalPool, DEFAULT_POOL_CAP, FADE_FRACTION};
+pub use pool::{Anchor, DecalInstance, DecalPool, DEFAULT_POOL_CAP, FADE_FRACTION};
 pub use table::{
     effect_for, hash_probe, DecalMatrix, EffectRow, EffectTable,
     DecalDef, DecalRowLayout, DecalTable, DecalType, DECALTABLE_RESIDENT_ALLOC,
