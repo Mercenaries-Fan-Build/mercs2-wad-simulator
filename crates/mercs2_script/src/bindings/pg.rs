@@ -12,7 +12,6 @@
 use mercs2_luac::rt::{FromLua, Lua, MultiValue, Result as LuaResult, Table, Value};
 
 use super::{Installed, NsBuilder, Required};
-use crate::attribution::LuaFnExt;
 use crate::{CameraPointArgs, CameraSpawnArgs, Guid, SharedHost, SpawnArgs, SpawnTemplate};
 
 /// `lua_isnumber` + `lua_tonumber` (Lua 5.1: a numeric string converts).
@@ -520,7 +519,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             cargs.push(mercs2_luac::rt::IntoLua::into_lua(layer, lua)?);
             cargs.push(mercs2_luac::rt::IntoLua::into_lua("layer", lua)?);
             cargs.push(mercs2_luac::rt::Value::Boolean(success));
-            cb.call_attr::<()>(mercs2_luac::rt::Variadic::from_iter(cargs), "Pg.LayerLoadComplete")?;
+            crate::attribution::call_handler(&cb, mercs2_luac::rt::Variadic::from_iter(cargs), "Pg.LayerLoadComplete");
         }
         Ok(())
     })?)?;
