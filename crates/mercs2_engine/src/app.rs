@@ -713,7 +713,7 @@ fn open<G: Game + 'static>(
                     // reset the loading clock, and climb.
                     if layers.active() == LAYER_MENU {
                         let outcome = {
-                            let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad };
+                            let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad, scripted: &[] };
                             let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta: (0.0, 0.0), time: &time, window: &window, dt: real_dt };
                             game.menu(&mut ctx)
                         };
@@ -766,7 +766,7 @@ fn open<G: Game + 'static>(
                             }
                         };
                         if loaded.is_some() || settling {
-                            let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad };
+                            let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad, scripted: &[] };
                             let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta: (0.0, 0.0), time: &time, window: &window, dt: real_dt };
                             if let Some(data) = loaded {
                                 // The loader has answered; its channel is not polled again.
@@ -797,7 +797,7 @@ fn open<G: Game + 'static>(
                         // not carried into the first game frame.
                         mouse.take();
                         let own = {
-                            let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad };
+                            let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad, scripted: &[] };
                             let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta: (0.0, 0.0), time: &time, window: &window, dt: real_dt };
                             game.draw_loading(&mut ctx)
                         };
@@ -822,7 +822,7 @@ fn open<G: Game + 'static>(
                     // This frame's mouse delta, taken once whatever the number of fixed steps.
                     let mouse_delta = mouse.take();
 
-                    let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad };
+                    let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad, scripted: &[] };
                     let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta, time: &time, window: &window, dt: real_dt };
                     let cam = game.update(&mut ctx);
                     for _ in 0..steps {
