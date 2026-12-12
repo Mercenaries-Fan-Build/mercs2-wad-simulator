@@ -208,6 +208,7 @@ pub mod shader_sites;
 pub mod sm3asm;
 pub mod sges;
 pub mod skeleton;
+pub mod sound_table;
 pub mod stringdb;
 pub mod tag_registry;
 pub mod tags;
