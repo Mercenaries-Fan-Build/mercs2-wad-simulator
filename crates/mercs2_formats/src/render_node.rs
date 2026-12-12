@@ -71,6 +71,19 @@ impl Default for LightScales {
     }
 }
 
+impl LightScales {
+    /// `light` with the scales its LightAnimation writes applied to its range (`params[2]`) and, for a spot,
+    /// its cone (`params[5]`): the same values [`light_sphere`] takes. Without a LightAnimation it is `light`.
+    pub fn apply(self, light: LightObject) -> LightObject {
+        let mut out = light;
+        out.params[2] *= self.range;
+        if out.is_spot() {
+            out.params[5] *= self.cone;
+        }
+        out
+    }
+}
+
 /// The light render node's sphere (LightObject listener complete `0x66D630`), centre 0:
 /// - point (type 2, class `0xBACA38`, `FUN_004A7120`): radius = max(range·s, 0.01), range = `+0x18`;
 /// - spot (type 3, class `0xBACA80`, `FUN_004A7660`): L = max(range·s, 0.01), cone = clamp(`+0x24`·c,
