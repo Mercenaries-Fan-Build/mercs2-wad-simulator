@@ -860,6 +860,36 @@ impl AudioEngine {
         }
     }
 
+    /// The parameters of an object's sound table entry (`[0x01175FAC]`, 16 at most), which `FUN_006036C0` writes to every
+    /// cue on its record each frame through `FUN_0082F1A0`: each value clamped to `[0, 1]`, then given to the cue's child
+    /// cue and to the cue's own parameter of that hash (`FUN_008357F0`); a cue without it ignores it. Call it before
+    /// [`update_object_emitters`](Self::update_object_emitters), which is the rest of that function.
+    ///
+    /// A value past the last point of a curve makes retail read the word behind the curve (`0x0083F81B`). That write is
+    /// skipped here, so the cue keeps its last value, and it goes to the not-played log.
+    pub fn set_object_params(&mut self, object: u64, params: &[(u32, f32)]) {
+        let Some(record) = self.objects.iter().find(|o| o.object == object) else { return };
+        let mut cues = record.cues.clone();
+        while let Some(ObjectCue { cue, handle }) = cues.pop() {
+            let Some(pb) = self.playbacks.iter_mut().find(|p| p.handle == handle) else { continue };
+            cues.extend(pb.child.map(|handle| ObjectCue { cue, handle }));
+            let Some(m) = &pb.resolved.multitrack else { continue };
+            let mut refused = Vec::new();
+            for &(param, value) in params.iter().filter(|(p, _)| m.params.contains(p)) {
+                let value = value.clamp(0.0, 1.0);
+                match check_curves(m, param, value) {
+                    Ok(()) => {
+                        pb.params.insert(param, value);
+                    }
+                    Err(e) => refused.push(e),
+                }
+            }
+            for e in refused {
+                self.unplayed.note(cue, format_args!("a parameter keeps its last value (0x0083F81B): {e}"));
+            }
+        }
+    }
+
     /// The cue hashes playing on `object`'s record, in start order, without those fading out after a stop.
     pub fn object_cues(&self, object: u64) -> Vec<u32> {
         let cues = self.objects.iter().filter(|o| o.object == object).flat_map(|o| &o.cues);
@@ -2539,6 +2569,33 @@ mod playback_tests {
             eng.tick(dt);
             eng.render((44100.0 * dt) as usize);
         }
+    }
+
+    /// An object's parameters drive the curves of the cues already playing on it: 0.0 until one is given, clamped to
+    /// `[0, 1]`, and a value past a curve's last point leaves the one before. Another object's cue is not touched.
+    #[test]
+    fn an_objects_parameters_reach_its_playing_cues() {
+        use crate::multitrack::CurveKind;
+        let (rpm, load) = (m2("rpm"), m2("load"));
+        let curve = |param, last: f32| Automation::Curve { kind: CurveKind::Pitch, unknown_04: 0, param, points: vec![(0.0, 0.0), (last, 12.0)] };
+        let mut m = multi(vec![track(vec![curve(rpm, 1.0), curve(load, 0.5)], vec![sound(0.0, 0)])], vec![], 1.0);
+        m.params = vec![rpm, load];
+        let mut eng = engine(vec![("mod_auto_cue", 1.0, CueBodySpec::MultiTrack(m))], LONG, 2);
+        for object in [7, 8] {
+            eng.cue_sound_on_object(object, None, m2("mod_auto_cue")).unwrap();
+        }
+        let mut pitches = |eng: &mut AudioEngine, params: &[(u32, f32)]| {
+            eng.set_object_params(7, params);
+            run(eng, 1, 0.05);
+            [0, 1].map(|i| eng.playbacks[i].tracks[0].last.pitch)
+        };
+        assert_eq!(pitches(&mut eng, &[]), [0.0, 0.0]);
+        assert_eq!(pitches(&mut eng, &[(rpm, 0.5), (m2("not_a_parameter"), 1.0)]), [6.0, 0.0]);
+        assert_eq!(pitches(&mut eng, &[(rpm, 3.0)]), [12.0, 0.0], "clamped to 1");
+        assert_eq!(pitches(&mut eng, &[(rpm, 0.0), (load, 0.25)]), [6.0, 0.0]);
+        assert!(eng.unplayed().is_empty());
+        assert_eq!(pitches(&mut eng, &[(load, 0.75)]), [6.0, 0.0], "past the curve: the last value stays");
+        assert_eq!(eng.unplayed().len(), 1);
     }
 
     /// A track volume fade and pitch ramp reach the voice: gain = base volume (group +0x2C) × ramp ×
