@@ -805,6 +805,20 @@ impl AudioEngine {
         object_position: Option<Vec3>,
         cue_id: u32,
     ) -> Result<CueHandle, CueError> {
+        self.cue_sound_on_object_with(object, object_position, cue_id, None)
+    }
+
+    /// [`cue_sound_on_object`](Self::cue_sound_on_object) with one parameter's value, which `FUN_00603C10` gives the cue
+    /// before it starts (`0x00603C89`, as [`set_object_params`](Self::set_object_params) does each frame: clamped to
+    /// `[0, 1]`, ignored by a cue without it).
+    pub fn cue_sound_on_object_with(
+        &mut self,
+        object: u64,
+        object_position: Option<Vec3>,
+        cue_id: u32,
+        param: Option<(u32, f32)>,
+    ) -> Result<CueHandle, CueError> {
+        let params: HashMap<u32, f32> = param.into_iter().map(|(hash, value)| (hash, value.clamp(0.0, 1.0))).collect();
         if object == 0 {
             return self.cue_sound(cue_id, None);
         }
@@ -818,12 +832,12 @@ impl AudioEngine {
             }
         };
         let emitter = self.objects[record].emitter;
-        let (cue, resolved) = match self.playable_cue(cue_id, &HashMap::new()) {
+        let (cue, resolved) = match self.playable_cue(cue_id, &params) {
             Ok(playable) => playable,
             Err(e) => return Err(self.refused(cue_id, e)),
         };
         let position = self.holders[&emitter].position;
-        let handle = self.start_playback(&cue, resolved, Some(position), HashMap::new(), None, Some(emitter));
+        let handle = self.start_playback(&cue, resolved, Some(position), params, None, Some(emitter));
         self.objects[record].cues.push(ObjectCue { cue: cue_id, handle });
         Ok(handle)
     }
