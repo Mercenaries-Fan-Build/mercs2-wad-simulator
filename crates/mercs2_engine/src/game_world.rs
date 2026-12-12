@@ -4810,6 +4810,17 @@ impl StreamingWorld {
         self.templates.weapons.equipment.get(&template).copied()
     }
 
+    /// `FUN_005857E0` on `SoundEffect` `0x017BDFD8`: `key`'s own row, else its SceneObject template's (`+0x14`). Every
+    /// row is in the one world entity (audio code map 11.11), so a placed key is answered as a spawned one is.
+    pub fn sound_effect_row(&self, key: u32) -> Option<crate::combat::stats::SoundEffectRow> {
+        let rows = &self.templates.sound_effects;
+        if let Some(row) = rows.get(&key) {
+            return Some(*row);
+        }
+        let template = self.guids.borrow().scene(key).map(|r| r.template)?;
+        rows.get(&template).copied()
+    }
+
     /// `FUN_005857E0` on `WeaponUI` `0x17BCA48` and `HomingWeapon` `0x17BE618` for the weapon `key`, as the
     /// `GuiWeaponEquippedUpdate` push `0x5F01F0` calls it (`0x5F0234`, `0x5F0349`, `0x5F04D5`): its own row, else
     /// its SceneObject template's (`+0x14`). Only the COMP loaders write the containers, so a runtime spawn has no
