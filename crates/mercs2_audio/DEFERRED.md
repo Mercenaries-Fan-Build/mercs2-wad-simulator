@@ -59,8 +59,9 @@ Parity gaps, not improvements:
 ## Message bus / Pg pipeline
 
 - **The sound translator's other queues** (a parity gap, not an improvement) — `FUN_005fda10` drains 14
-  typed queues. `mercs2_engine::sound_events` has the weapon event queue; vehicles and seats
-  (`0x005FE880`), clip events and the rest play nothing yet.
+  typed queues. `mercs2_engine::sound_events` has the weapon event queue and the seat events
+  (`0x005FE880`); clip events and the rest play nothing yet. Of the engine models (`0x006044F0`) the boat's is
+  ported; cars, tanks and helicopters stay silent.
 - **Collision / ambience / group passes** `[faithful-blocker: no]` — `CollisionHandling` (`FUN_005fd5f0`),
   `SoundAmbience.Update` (`thunk_FUN_024f2850`), `GroupManager::Update` (`FUN_00607700`) and
   `CacheCharacters` (`FUN_00600240`) are named in the Pg tick order but not implemented; they need the
