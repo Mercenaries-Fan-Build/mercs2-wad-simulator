@@ -4391,6 +4391,7 @@ impl StreamingWorld {
         for k in std::mem::take(&mut self.pending_visuals) {
             self.sync_visual(k, scene, world)?;
         }
+        self.sync_render_flags(scene, world);
         self.gate_adopted(scene, world)?;
         Ok(())
     }
@@ -4804,13 +4805,46 @@ impl StreamingWorld {
                     None => return Err(format!("0x{key:08X}: 0x006662C7 needs the RuntimePhysicalLink relation, not attached to the streaming world")),
                 };
                 let rwp = RuntimeWeaponProjectile::build(t, template, magazine).map_err(|err| format!("0x{key:08X}: {err}"))?;
-                if magazine != 0 && self.unported_listeners.insert(0x0066_6466) {
-                    println!("[unported] weapon 0x{key:08X}: FUN_00666220 0x00666466..0x0066647C writes its magazine 0x{magazine:08X}'s object (0x00DF9C88 record: +0x10 |= 1, +0x19C = 1.0), not modelled (stream weapons)");
-                }
+                self.mark_magazine_object(magazine);
                 world.insert_one(e, rwp).map_err(|_| format!("0x{key:08X}: 0x006662B3: its entity {e:?} is not in the world"))?;
             }
         }
         Ok(())
+    }
+
+    /// `FUN_00666220` `0x00666466..0x0066647C`: a weapon with its magazine child (`magazine`, the `0xC26AD8AB` link's
+    /// child) writes the child's render object `+0x10 |= 1` (do not draw) when the object exists (`0x649C60` answers 0
+    /// for none, and the write is skipped). The `+0x19C = 1.0` write is the alpha the node's constructor already sets,
+    /// so it is not held. The weapon's update runs it every frame, so [`Self::sync_render_flags`] repeats it for a
+    /// magazine whose node was made after the weapon completed.
+    fn mark_magazine_object(&self, magazine: u32) {
+        if magazine == 0 {
+            return;
+        }
+        let mut guids = self.guids.borrow_mut();
+        let ro = guids.runtime_scene(magazine).map_or(0, |r| r.render_object);
+        if ro != 0 {
+            if let Some(node) = guids.render_node_mut(ro) {
+                node.flags |= 1;
+            }
+        }
+    }
+
+    /// Each frame: every weapon's magazine object gets its do-not-draw bit ([`Self::mark_magazine_object`]), and every
+    /// visual takes its render object's bit 0 as the scene's do-not-draw mark ([`Scene::set_entity_hidden`]), so the
+    /// bit is read live, not only when it is written.
+    fn sync_render_flags(&self, scene: &mut crate::scene::Scene, world: &mercs2_core::World) {
+        let magazines: Vec<u32> = world.query::<&crate::combat::components::RuntimeWeaponProjectile>().iter().map(|r| r.magazine).collect();
+        for m in magazines {
+            self.mark_magazine_object(m);
+        }
+        for (&key, &e) in &self.prop_ents {
+            let flagged = {
+                let guids = self.guids.borrow();
+                guids.runtime_scene(key).map(|r| r.render_object).filter(|&ro| ro != 0).and_then(|ro| guids.render_node(ro)).is_some_and(|n| n.flags & 1 != 0)
+            };
+            scene.set_entity_hidden(self.scope, e, flagged);
+        }
     }
 
     /// The weapon listeners' deactivates ([`crate::combat::inventory::weapon_listener_deactivate`]) on `key`'s
