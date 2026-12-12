@@ -334,19 +334,19 @@ const ACTION_SCORED: usize = 8;
 
 /// How the table query gathers a table's candidate rows (`FUN_0067CBC0`). The loader `FUN_0067C780`
 /// sets the three by table name: the AnimationLookup gets [`LOOKUP_INDEXING`], two names listed at
-/// `0x00B986D0` get columns `2`, filter `1`, no wildcard (neither is read here), and every other
+/// `0x00B986D0` get columns `2`, filter `1`, no wildcard (`Sounds` and `SoundsAppendix`: [`crate::sound_table`]), and every other
 /// table keeps [`TABLE_INDEXING`]. Read live for the ActionTable and the VehicleAnimationLookup:
 /// `+0x18 = 3`, `+0x54 = -1`, `+0x58 = 1`.
 #[derive(Clone, Copy, Debug)]
-struct Indexing {
+pub(crate) struct Indexing {
     /// Table `+0x18`: bit `c` set = column `c` has an index. A candidate's cell in every indexed
     /// column is the key's or, with `wildcard`, the defaults row's (`0x0067CC24`–`0x0067CC5C`: one
     /// posting list for the defaults row's cell, one for the key's, merged across the columns).
-    columns: u32,
+    pub(crate) columns: u32,
     /// Table `+0x58`.
-    wildcard: bool,
+    pub(crate) wildcard: bool,
     /// Table `+0x54`: a column whose cell must be the key's or the defaults row's.
-    filter: Option<usize>,
+    pub(crate) filter: Option<usize>,
 }
 const LOOKUP_INDEXING: Indexing = Indexing { columns: 1, wildcard: false, filter: Some(LOOKUP_FILTER) };
 const TABLE_INDEXING: Indexing = Indexing { columns: 3, wildcard: true, filter: None };
@@ -354,7 +354,7 @@ const TABLE_INDEXING: Indexing = Indexing { columns: 3, wildcard: true, filter: 
 /// The table query (`FUN_0067CF20`): among the candidates `ix` admits, in table order, the first
 /// with the strictly highest score over the `key`'s columns — 2 per cell equal to the key's, 1 per
 /// cell equal to the defaults row's, 0 otherwise.
-fn pick<'t>(t: &'t AnimTable, key: &[u32], ix: Indexing) -> Option<&'t [u32]> {
+pub(crate) fn pick<'t>(t: &'t AnimTable, key: &[u32], ix: Indexing) -> Option<&'t [u32]> {
     let d = t.defaults();
     let admits = |r: &[u32], c: usize| r[c] == key[c] || r[c] == d[c];
     let mut best: Option<(&[u32], u32)> = None;
