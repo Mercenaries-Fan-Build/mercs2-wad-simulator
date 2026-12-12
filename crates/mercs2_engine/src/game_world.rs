@@ -6723,9 +6723,9 @@ impl StreamingWorld {
                 AssetReady::Model { model: m, lod, tiny, collision, node, sphere, havok, mixr } => {
                     let m = *m;
                     thread.pending.remove(&m.hash);
-                    scene.load_model(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin);
-                    if let Some(lod) = lod {
-                        scene.set_model_lod(self.scope, m.hash, lod);
+                    match lod {
+                        Some(lod) => scene.load_model_chain(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin, lod),
+                        None => scene.load_model(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin),
                     }
                     // A TINY container registers once (`0x50F260`); a record outlives its model.
                     if let Some(t) = tiny {
