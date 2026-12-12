@@ -64,6 +64,8 @@ pub struct GameRuntime {
     /// What [`Self::car_frame`] gave for the coming [`Self::tick`]: the frame's seats and the object the camera
     /// follows.
     car_frame: Option<(crate::havok::ScriptSeats, Option<u64>)>,
+    /// The part switches `(key, part, on)` the lamp rule `FUN_00514250` sent since the last [`Self::take_lamp_switches`].
+    lamp_switches: Vec<(u32, u32, bool)>,
 }
 
 /// The PhysicsActor (`0x017BF888`) rows as the port models them ([`crate::game_world::StreamingWorld::physics_actor_given`]):
@@ -156,7 +158,13 @@ impl GameRuntime {
             render_impacts: Vec::new(),
             session_clock: 0.0,
             car_frame: None,
+            lamp_switches: Vec::new(),
         }
+    }
+
+    /// The lamp switches the rule sent, for the streaming world's `switch_vehicle_part`.
+    pub fn take_lamp_switches(&mut self) -> Vec<(u32, u32, bool)> {
+        std::mem::take(&mut self.lamp_switches)
     }
 
     /// What the cars' step reads of the coming [`Self::tick`]: `seats`, the frame's view of the streaming world's seat
@@ -237,6 +245,9 @@ impl GameRuntime {
             Ok(())
         };
         crate::havok::step(&mut self.havok, &mut self.havok_game, world, &crate::riding::Waters { water: &self.water }, dt, &mut seat_pump).unwrap_or_else(|e| panic!("[havok] {e}"));
+        // The lamp rule `FUN_00514250` on the batch the pump scanned (`FUN_00514120`).
+        let lamps = self.gameplay.run_lamp_calls(world, &self.havok, &self.havok_game);
+        self.lamp_switches.extend(lamps);
         // The session's clock advances after the snapshot published it (`0x6CECF0`).
         self.session_clock += dt * SESSION_TICKS_PER_SECOND;
         // The rounds' rays, cast after the step (the flush `0x00408AD0` at `0x004C9BCC`).
