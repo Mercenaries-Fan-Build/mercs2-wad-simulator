@@ -878,9 +878,9 @@ mod tests {
     }
 
     /// A soldier's complete from `_HumanPhysics`' listener on calls the ported listeners in the array's order
-    /// (`_HumanPhysics` 16, Ai 21, HumanAnimationSystem 42, EquipmentLink 81), skips the default complete (HibernationControl's
-    /// second, 41, `0x848E30`) and hands back the unported ones it went past (Stimulus 29, SoundEffect 85, ObjectScript 89),
-    /// in order. Negative control: the order the port ran before the listener-ordered complete (EquipmentLink's complete in
+    /// (`_HumanPhysics` 16, Ai 21, HumanAnimationSystem 42, EquipmentLink 81, ObjectScript 89), skips the default complete
+    /// (HibernationControl's second, 41, `0x848E30`) and hands back the unported ones it went past (Stimulus 29,
+    /// SoundEffect 85), in order. Negative control: the order the port ran before the listener-ordered complete (EquipmentLink's complete in
     /// the streaming world's, then the drain's 16, 21, 42) is not the array's order, by the same check.
     #[test]
     fn a_soldiers_complete_calls_its_listeners_in_the_arrays_order() {
@@ -890,9 +890,9 @@ mod tests {
             Ok(())
         })
         .unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(calls, [16, 21, 42, 81]);
+        assert_eq!(calls, [16, 21, 42, 81, 89]);
         assert!(in_array_order(&calls));
-        assert_eq!(unported, [29, 85, 89]);
+        assert_eq!(unported, [29, 85]);
         let old_port = [81, 16, 21, 42];
         assert!(!in_array_order(&old_port), "negative control: the old order passes the check");
         assert!(run_human_listeners(0x4000_0001, &[99], |_| Ok(())).is_err(), "a listener past the array");
