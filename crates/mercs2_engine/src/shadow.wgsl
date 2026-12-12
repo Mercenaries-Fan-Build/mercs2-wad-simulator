@@ -108,5 +108,8 @@ fn shadow_vertex(pos: vec3<f32>, joints: vec4<u32>, weights: vec4<f32>, keep: f3
     }
     // model -> WORLD (fit is folded into cam.model upstream), then WORLD -> light clip space.
     let world = cam.model * (keep * vec4<f32>(skinned.xyz, 1.0));
-    return light.mat * world;
+    var out = light.mat * world;
+    // `DEPTHBIAS` 0x35800001 on all four cascades (`[0xDFDDF0]`, set at `0x756368`).
+    out.z += 9.536744e-7 * out.w;
+    return out;
 }
