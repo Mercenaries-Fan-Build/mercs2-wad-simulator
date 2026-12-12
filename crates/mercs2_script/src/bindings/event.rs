@@ -33,7 +33,7 @@ use std::rc::Rc;
 use mercs2_luac::rt::{Function, IntoLua, Lua, Result as LuaResult, Table, Value, Variadic};
 
 use super::{Installed, NsBuilder, Required};
-use crate::attribution::LuaFnExt;
+use crate::attribution::{call_handler, LuaFnExt};
 use crate::boundary::{BoundaryError, BoundaryRecord, BoundaryWorld, FireArgs, RosterSlot};
 use crate::{Guid, SharedHost};
 use mercs2_formats::lineregion::LineShape;
@@ -900,7 +900,7 @@ fn post(mgr: &Mgr, name: &str, data: Value) -> LuaResult<()> {
             None => true,
         };
         if pass {
-            callback.call_attr::<()>(Variadic::from_iter(cbargs), "Event.ScriptEvent")?;
+            call_handler(&callback, Variadic::from_iter(cbargs), "Event.ScriptEvent");
             if !persistent {
                 mgr.borrow_mut().regs.remove(&h);
             }
@@ -1007,7 +1007,7 @@ fn poll_cat7(lua: &Lua, mgr: &Mgr, host: &SharedHost) -> LuaResult<()> {
         if !persistent {
             mgr.borrow_mut().regs.remove(&h);
         }
-        callback.call_attr::<()>(Variadic::from_iter(cbargs), label)?;
+        call_handler(&callback, Variadic::from_iter(cbargs), label);
     }
     Ok(())
 }
@@ -1029,7 +1029,7 @@ fn pump(mgr: &Mgr, dt: f32) -> LuaResult<()> {
         due
     };
     for (h, callback, cbargs, persistent) in due {
-        callback.call_attr::<()>(Variadic::from_iter(cbargs), "Event.TimerRelative")?;
+        call_handler(&callback, Variadic::from_iter(cbargs), "Event.TimerRelative");
         let mut m = mgr.borrow_mut();
         if persistent {
             if let Some(r) = m.regs.get_mut(&h) {
@@ -1190,7 +1190,7 @@ pub fn fire_game_state_change(lua: &Lua, state: &str, phase: &str) -> LuaResult<
             .collect()
     };
     for (h, callback, cbargs, persistent) in fired {
-        callback.call_attr::<()>(Variadic::from_iter(cbargs), "Event.GameStateChange")?;
+        call_handler(&callback, Variadic::from_iter(cbargs), "Event.GameStateChange");
         if !persistent {
             mgr.borrow_mut().regs.remove(&h);
         }
@@ -1258,7 +1258,7 @@ fn call_gui_handler(
     for a in args {
         cbargs.push(gui_arg_value(lua, a)?);
     }
-    callback.call_attr::<()>(Variadic::from_iter(cbargs), "Event.Gui")?;
+    call_handler(&callback, Variadic::from_iter(cbargs), "Event.Gui");
     if !persistent {
         mgr.borrow_mut().regs.remove(&h);
     }
@@ -1410,7 +1410,7 @@ pub fn fire_object_death(lua: &Lua, guid: u64, word4: u32, word8: u32) -> LuaRes
         for word in candidates {
             cbargs.push(Guid::from(word).into_lua(lua)?);
         }
-        callback.call_attr::<()>(Variadic::from_iter(cbargs), "Event.ObjectDeath")?;
+        call_handler(&callback, Variadic::from_iter(cbargs), "Event.ObjectDeath");
         if !persistent {
             remove_registration(&mgr, h);
         }
@@ -1490,7 +1490,7 @@ pub fn fire_object_in_seat(
         // these values type-check them with `type(u) == "userdata"`.
         cbargs.push(Guid::from(occupant).into_lua(lua)?);
         cbargs.push(Guid::from(vehicle).into_lua(lua)?);
-        callback.call_attr::<()>(Variadic::from_iter(cbargs), "Event.ObjectInSeat")?;
+        call_handler(&callback, Variadic::from_iter(cbargs), "Event.ObjectInSeat");
         if !persistent {
             mgr.borrow_mut().regs.remove(&h);
         }
