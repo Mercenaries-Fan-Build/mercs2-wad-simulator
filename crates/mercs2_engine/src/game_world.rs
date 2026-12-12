@@ -5788,8 +5788,8 @@ impl StreamingWorld {
     /// false when it sits in none. Its leave `0x53C2C0` (`0x53AE84`) unlinks the rider ([`Self::unlink`], `0x53C3D4`) and
     /// posts kind 7 at `0x53C5A3` with the rider (`+0x10`) and its seat (`+0x18`, `+0x1C`): the post is skipped only
     /// when the byte `[[0x1175CDC] + 0x62]` is set (stored `0x53C3F9`, tested `0x53C56C`), 0 in all five captures
-    /// (`handoff/parity/ws-vehicles28/leave_flag.txt`). The rest of `0x53AD30` (its exit animation and placement) is not
-    /// read.
+    /// (`handoff/parity/ws-vehicles28/leave_flag.txt`). Before the leave the rider is put at its exit
+    /// ([`Self::place_at_exit`]).
     pub fn immediate_exit(&mut self, rider: u32) -> Result<bool, String> {
         match self.seat_of_rider(rider) {
             Some(seat) => self.exit_seat(rider, seat).map(|()| true),
@@ -5797,8 +5797,37 @@ impl StreamingWorld {
         }
     }
 
+    /// The immediate exit's placement (`0x53AE5B`..`0x53AE71`, its second argument set): the rider takes the
+    /// transform of the exit entrance `0x535A30(seat)` (the SceneObject row `0x665AF0` reads, written by SetTransform
+    /// `0x6658B0`), before the leave. No entrance or no row leaves it where it sat. **STAND-IN**: `0x535A30`'s pick runs
+    /// in the SecuROM VM (`0x579898`) and is not read; here it is the vehicle's entrance nearest to the rider.
+    fn place_at_exit(&mut self, rider: u32, seat: u32) -> Result<(), String> {
+        use mercs2_core::glam::{Quat, Vec3};
+        let Some(vehicle) = self.seat_links.owner_of(seat) else { return Ok(()) };
+        let mut guids = self.guids.borrow_mut();
+        let Some(at) = guids.scene(rider).map(|r| Vec3::from(r.pos)) else { return Ok(()) };
+        let entity = guids.entity_of(rider);
+        let exit = self.entrance_links.attached_under(vehicle).into_iter().filter_map(|k| guids.scene(k).map(|r| (r.pos, r.quat))).min_by(|a, b| {
+            let far = |r: &([f32; 3], [f32; 4])| Vec3::from(r.0).distance_squared(at);
+            far(a).total_cmp(&far(b))
+        });
+        let Some((pos, quat)) = exit else { return Ok(()) };
+        guids.set_transform(rider, pos, quat);
+        drop(guids);
+        // The rider's entity stands where its row does, as `Object.SetPosition` leaves it.
+        let Some(e) = entity else { return Ok(()) };
+        self.with_ecs(&format!("0x53AE71 (the exit of 0x{rider:08X})"), |_, world| {
+            if let Ok(mut t) = world.get::<&mut mercs2_core::Transform>(e) {
+                t.translation = Vec3::from(pos);
+                t.rotation = Quat::from_array(quat);
+            }
+            Ok(())
+        })
+    }
+
     /// The leave of [`Self::immediate_exit`] from `seat`, with its [`SeatChange`].
     fn exit_seat(&mut self, rider: u32, seat: u32) -> Result<(), String> {
+        self.place_at_exit(rider, seat)?;
         self.unlink(rider, seat)?;
         let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
         // Kind 6 goes out before the leave (`0x53AE56`). STAND-IN: its `+0x14` is `FUN_00535A30(seat)`, not ported (stream
@@ -6850,6 +6879,8 @@ impl StreamingWorld {
                     let destructible = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
                     match self.car(key, model, destructible) {
                         Ok(built) => {
+                            // Its wheels are posed on the model's rig ([`Self::animate`]).
+                            self.ensure_model_anim(model)?;
                             let _ = world.insert_one(e, built);
                         }
                         Err(e) if runtime => return Err(format!("spawned car 0x{key:08X}: {e}")),
@@ -7380,8 +7411,14 @@ impl StreamingWorld {
     /// controller's pose.
     pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) -> Result<(), String> {
         use mercs2_core::{AnimState, ModelRef, NodeMatrices, SkinPalette};
-        for (rt, palette, nodes, mref, destructible) in
-            world.query::<(&mut crate::prop_runtime::PropRuntime, &mut SkinPalette, &mut NodeMatrices, &ModelRef, Option<&mercs2_core::Destructible>)>().iter()
+        // A car's wheels, the one pose of a car no other controller poses.
+        for (_, (wheels, palette, mref)) in world.query::<(mercs2_core::Entity, (&crate::havok::ShownWheels, &mut SkinPalette, &ModelRef))>().without::<&crate::prop_runtime::PropRuntime>().iter() {
+            let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a car's model is not in the animation store", mref.model))?;
+            palette.mats = crate::pose::pose_wheels(&ma.rig, &crate::pose::bind_qs(&ma.rig), &wheels.0).palette;
+        }
+        for (rt, palette, nodes, mref, destructible, wheels) in world
+            .query::<(&mut crate::prop_runtime::PropRuntime, &mut SkinPalette, &mut NodeMatrices, &ModelRef, Option<&mercs2_core::Destructible>, Option<&crate::havok::ShownWheels>)>()
+            .iter()
         {
             let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a posed entity's model is not in the animation store", mref.model))?;
             let machine = self.model_machines.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a posed entity's state machine was not read", mref.model))?;
@@ -7392,7 +7429,10 @@ impl StreamingWorld {
             let template = mercs2_formats::orchestrator::TemplateStates::new();
             // The pose is sampled before this tick's step: the captured node matrices are the clip's at
             // the control's local time minus one 60 Hz tick (tests/prop_pose_retail.rs, G4 and G4b).
-            let posed = rt.pose(ma)?;
+            let posed = match wheels {
+                Some(w) => crate::pose::pose_wheels(&ma.rig, &crate::pose::layered_locals(&ma.rig, &rt.layers(ma)?), &w.0),
+                None => rt.pose(ma)?,
+            };
             palette.mats = posed.palette;
             nodes.mats = posed.nodes;
             rt.advance(sim_dt, ma, &|node| mercs2_anim::bone_controllers::door_model_state(entity, machine.as_ref(), &template, node, moved))?;
