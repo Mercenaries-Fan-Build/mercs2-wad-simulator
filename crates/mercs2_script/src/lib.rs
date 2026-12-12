@@ -834,9 +834,9 @@ pub trait EngineHost {
         let _ = veh;
         false
     }
-    /// `Vehicle.SetParts`.
-    fn vehicle_set_parts(&mut self, veh: u64) {
-        let _ = veh;
+    /// `Vehicle.SetParts(veh, part, on)`: the part by name (`LightFront`, `LightBrake`, `LightReverse`, ...).
+    fn vehicle_set_parts(&mut self, veh: u64, part: &str, on: bool) {
+        let _ = (veh, part, on);
     }
     /// `Vehicle.OpenDoor` / `Vehicle.CloseDoor`.
     fn vehicle_set_door(&mut self, veh: u64, open: bool) {
