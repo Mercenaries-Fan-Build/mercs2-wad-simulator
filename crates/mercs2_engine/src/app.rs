@@ -602,6 +602,14 @@ fn open<G: Game + 'static>(
         std::process::exit(1);
     }
 
+    // The lamp flares' texture, the shipped `radial_flare` (a FlareObject row's hash 0, `0xBAAC68`).
+    let flare = crate::wad::open(&cfg.vz_wad)
+        .and_then(|mut w| crate::wad::extract_texture_hires(&mut w, crate::flare::radial_flare_hash()))
+        .and_then(|td| scene.set_flare_map(&td));
+    if let Err(e) = flare {
+        eprintln!("[app] radial_flare: {e}: the lamp flares are not drawn");
+    }
+
     let progress = Arc::new(LoadProgress::new(cfg.load_stages));
     // A menu boot defers the loader until the player picks a save (`StartLoad`); a direct boot starts it
     // now. `None` = not yet spawned.
