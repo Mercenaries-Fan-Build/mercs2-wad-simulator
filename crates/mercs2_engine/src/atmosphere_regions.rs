@@ -651,6 +651,51 @@ impl ShadowRange {
         let end = (lengths[3] + (lengths[2] + (lengths[1] + lengths[0]))) + near;
         ShadowRange { near, end, lengths }
     }
+
+    /// The view-depth slabs the four cascades cover: each starts and ends 10/1024 of its length outside its
+    /// split (view `+0x47C + 0x114·c`; read from the captures' views, the writer is not read).
+    pub fn slabs(&self) -> [[f32; 2]; 4] {
+        let mut start = self.near;
+        self.lengths.map(|length| {
+            let pad = length * (10.0 / 1024.0);
+            let slab = [start - pad, start + length + pad];
+            start += length;
+            slab
+        })
+    }
+}
+
+/// The cascades' world-to-clip matrices (`FUN_00859860`, view `+0xC00`): the shadow view looks from the eye
+/// along the sun's travel direction `[0xDFC2F8]+0x2BB0` with +Y up; the whole shadowed frustum's bounds in it
+/// set the depth range, its near plane 300 m (`[0xBAD270]`) toward the sun so a caster outside the frustum
+/// still casts; and each cascade is cropped to its own slab's bounds in x and y. `corners` are in world space.
+pub fn shadow_cascades(eye: glam::Vec3, sun_travel: glam::Vec3, frustum: &[glam::Vec3; 8], slabs: &[[glam::Vec3; 8]; 4]) -> [glam::Mat4; 4] {
+    use glam::{Mat4, Vec3, Vec4};
+    // FUN_00825540 is handed the eye and the point one step along the sun, and normalizes their difference.
+    let z = ((eye + sun_travel) - eye).normalize();
+    let x = Vec3::Y.cross(z).normalize_or(Vec3::X);
+    let y = z.cross(x);
+    let view = Mat4::from_cols(Vec4::new(x.x, y.x, z.x, 0.0), Vec4::new(x.y, y.y, z.y, 0.0), Vec4::new(x.z, y.z, z.z, 0.0), Vec4::new(-eye.dot(x), -eye.dot(y), -eye.dot(z), 1.0));
+    let bounds = |m: &Mat4, corners: &[Vec3; 8]| {
+        corners.iter().map(|c| m.transform_point3(*c)).fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)))
+    };
+    let (lo, hi) = bounds(&view, frustum);
+    let near = lo.z - 300.0;
+    // The map of lo..hi onto −1..1 in x and y, with depth scale `sz` and offset `tz`.
+    let fit = |lo: Vec3, hi: Vec3, sz: f32, tz: f32| {
+        let (size, sum) = (hi - lo, hi + lo);
+        Mat4::from_cols(
+            Vec4::new(2.0 / size.x, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, 2.0 / size.y, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, sz, 0.0),
+            Vec4::new(-sum.x / size.x, -sum.y / size.y, tz, 1.0),
+        )
+    };
+    let whole = fit(lo, hi, 1.0 / (hi.z - near), -near / (hi.z - near)) * view;
+    slabs.map(|slab| {
+        let (lo, hi) = bounds(&whole, &slab);
+        fit(lo, hi, 1.0, 0.0) * whole
+    })
 }
 
 /// `globalLightData` rows 0–10 (`FUN_00465630`, ring `0x018C1FE0 + 0x1B0·slot`): `dirLightDir`,
