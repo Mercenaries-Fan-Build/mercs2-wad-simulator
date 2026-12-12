@@ -80,6 +80,9 @@ pub struct GameplaySystems {
     fake_rows: std::collections::BTreeMap<u32, crate::combat::round_spawn::FakeProjectileRow>,
     /// The weapons the fire pass has ticked at least once (one `[weapons] fire tick` line each).
     fire_ticked: std::collections::BTreeSet<u32>,
+    /// The keys the colour pass drew in the last frame ([`Self::set_drawn_entities`]): the renderer's visibility result the
+    /// fire path's muzzle gate reads.
+    drawn_keys: std::collections::BTreeSet<u32>,
     /// The weapon events and camera messages the fire pass posted since the last [`Self::take_fire_posts`].
     fire_events: Vec<[u32; 4]>,
     fire_camera: Vec<[u32; 9]>,
@@ -154,6 +157,7 @@ impl GameplaySystems {
             round_requests: Vec::new(),
             fake_rows: std::collections::BTreeMap::new(),
             fire_ticked: std::collections::BTreeSet::new(),
+            drawn_keys: std::collections::BTreeSet::new(),
             fire_events: Vec::new(),
             fire_camera: Vec::new(),
             human_deaths: Vec::new(),
@@ -187,6 +191,13 @@ impl GameplaySystems {
         (std::mem::take(&mut self.fire_events), std::mem::take(&mut self.fire_camera))
     }
 
+    /// The entities the colour pass drew in the last frame ([`crate::scene::Scene::drawn_last_frame`]), as their keys (an
+    /// entity with no key is not a weapon and is dropped). The fire path reads them as the muzzle gate's input.
+    pub fn set_drawn_entities(&mut self, entities: impl Iterator<Item = mercs2_core::Entity>) {
+        let guids = self.guids.borrow();
+        self.drawn_keys = entities.filter_map(|e| guids.key_of(e)).collect();
+    }
+
     /// The humans the kill handler gave to its human tail (`FUN_00521700`) since the last take; the caller posts each one's
     /// `Die` message to the AI message ring ([`HUMAN_DIE`]).
     pub fn take_human_deaths(&mut self) -> Vec<crate::subscriber_queue::AiMessage> {
@@ -217,6 +228,7 @@ impl GameplaySystems {
             actors: &actors,
             infinite: &infinite,
             linked: &linked,
+            drawn: &self.drawn_keys,
             players,
             events: &mut self.fire_events,
             camera: &mut self.fire_camera,
@@ -275,6 +287,7 @@ impl GameplaySystems {
             actors: &actors,
             infinite: &infinite,
             linked: &linked,
+            drawn: &self.drawn_keys,
             players,
             events: &mut self.fire_events,
             camera: &mut self.fire_camera,
