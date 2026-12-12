@@ -897,6 +897,29 @@ impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
     fn clip_anim(&self, clip: u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>> {
         self.stream.borrow().soldier_clip_anim(clip)
     }
+
+    fn action_row(&self, key: &mercs2_formats::anim_select::ActionKey) -> Option<mercs2_formats::anim_select::ActionRow> {
+        self.stream.borrow().action_row(key)
+    }
+
+    fn action_clip(
+        &mut self,
+        ecs: &mercs2_core::World,
+        entity: Entity,
+        guid: u32,
+        handle: u32,
+        rng: &mut mercs2_core::random::Lcg,
+    ) -> Result<Option<mercs2_engine::spawn::ActionClip>, String> {
+        self.stream.borrow_mut().action_clip(ecs, entity, guid, handle, rng)
+    }
+
+    fn physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String> {
+        self.stream.borrow().human_physics(guid)
+    }
+
+    fn is_player(&self, guid: u32) -> bool {
+        self.host.player().roster.iter().any(|p| p.character == u64::from(guid))
+    }
 }
 
 /// The engine `mesh::BoneRig` and the anim seam's `anim::pose::BoneRig` are field-identical but distinct
@@ -3823,8 +3846,20 @@ impl Mercs2Game {
                 (key, mercs2_engine::spawn::PlayerMotion { velocity: self.player.velocity.to_array(), start_state: self.player.start_state() })
             });
             let mut reads = ControllerReads { stream, guids: &self.guids, host: &host, player };
-            mercs2_engine::spawn::update_human_controllers(&world.borrow(), &mut self.runtime.havok_game.transition_queue, dt, &mut rng, &mut reads)
-                .unwrap_or_else(|e| panic!("[anim] {e}"))
+            // The controllers' damage messages (0x696C90), whose staggers reach the state machine through the ring.
+            let slots = self.runtime.havok_game.damage_queue.take_controllers();
+            let (posts, params) = mercs2_engine::spawn::controllers_struck(&world.borrow(), &slots, &mut reads).unwrap_or_else(|e| panic!("[anim] {e}"));
+            for (guid, p) in params {
+                if let Some(e) = self.guids.borrow().entity_of(guid) {
+                    let _ = world.borrow_mut().insert_one(e, p);
+                }
+            }
+            let passes = mercs2_engine::spawn::update_human_controllers(&world.borrow(), &mut self.runtime.havok_game.transition_queue, dt, &mut rng, &mut reads)
+                .unwrap_or_else(|e| panic!("[anim] {e}"));
+            for m in posts.into_iter().chain(passes.iter().flat_map(|p| p.posts.iter().copied())) {
+                self.runtime.havok_game.ai_ring.post(m);
+            }
+            passes
         };
         let hero = self.player.entity.and_then(|e| self.guids.borrow().key_of(e));
         for p in &passes {
