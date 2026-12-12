@@ -1435,6 +1435,7 @@ pub fn update_human_controllers(
             mercs2_anim::soldier_update::SoldierActor { velocity, surface: [s.x, s.y, s.z], heading: [h.x, h.y, h.z], w184 }
         });
         let mut node_unported = Vec::new();
+        let mut clip_events = Vec::new();
         let update = {
             let mut build = |rng: &mut mercs2_core::random::Lcg, flags: &mut u16| {
                 let orientation = orientation.ok_or_else(|| format!("0x73B550: soldier 0x{guid:08X}: 0x665AF0 answers no transform"))?;
@@ -1462,6 +1463,7 @@ pub fn update_human_controllers(
                 }
                 if !queue.entries().is_empty() {
                     node_unported.push(0x0067_BE70);
+                    clip_events.extend_from_slice(queue.entries());
                 }
                 Ok(())
             };
@@ -1494,7 +1496,7 @@ pub fn update_human_controllers(
             let actor = CivActorReads { velocity: [v.x, v.y, v.z], surface: [s.x, s.y, s.z], heading: [h.x, h.y, h.z] };
             let palette = {
                 let mut records = world.pose_records(guid).map_err(|e| format!("0x739630 (human 0x{guid:08X}): {e}"))?;
-                civ_step(&mut c, &mut records, dt, [rt.facing.x, rt.facing.z], &actor, orientation, &mut stance_unported)
+                civ_step(&mut c, &mut records, dt, [rt.facing.x, rt.facing.z], &actor, orientation, &mut stance_unported, &mut clip_events)
                     .map_err(|e| format!("0x739630 (human 0x{guid:08X}): {e}"))?
             };
             if let Some(mats) = palette {
@@ -1513,7 +1515,7 @@ pub fn update_human_controllers(
             released_wrappers.push(p.wrapper);
             world.release(p).map_err(|e| format!("0x6320B0 (human 0x{guid:08X}): {e}"))?;
         }
-        out.push(ControllerPass { guid, dispatched, released_wrappers, unported });
+        out.push(ControllerPass { guid, dispatched, released_wrappers, unported, clip_events });
     }
     Ok(out)
 }
@@ -1537,6 +1539,7 @@ pub fn civ_step(
     actor: &CivActorReads,
     orientation: [f32; 4],
     unported: &mut Vec<u32>,
+    clip_events: &mut Vec<mercs2_anim::graph::QueuedClipEvent>,
 ) -> Result<Option<Vec<[[f32; 4]; 4]>>, String> {
     let guid = c.guid;
     let HumanAnimationControllerNEW { node, civ_inputs, snapshot, top, track, node_source, .. } = c;
@@ -1562,6 +1565,7 @@ pub fn civ_step(
     }
     if !queue.entries().is_empty() {
         unported.push(0x0067_BE70);
+        clip_events.extend_from_slice(queue.entries());
     }
 
     let track = track.ok_or_else(|| format!("civilian 0x{guid:08X}: its stance node holds no top track"))?;
@@ -1685,6 +1689,20 @@ fn qs_of_bone(b: &mercs2_anim::graph::BonePose) -> mercs2_formats::anim::QsTrans
     mercs2_formats::anim::QsTransform { translation: [b.translation[0], b.translation[1], b.translation[2]], rotation: b.rotation, scale: [b.scale[0], b.scale[1], b.scale[2]] }
 }
 
+/// The clip-event categories that name a sound (`evnt` in the retail clips; `sound_suface` is spelled so there).
+const SOUND_EVENT_CATEGORIES: [&str; 5] = ["sound", "sound_surface", "sound_suface", "sound_weapon", "vo"];
+
+/// Record the sounds `events` ask for as not played: the clip-event queue's consumer (`0x67BE70` fills the queue) is not
+/// ported, so a footstep or a weapon-handling sound an animation carries starts no cue. An event of another category
+/// (`camera`, a gameplay marker) asks for no sound.
+pub fn note_clip_sounds(audio: &mut crate::audio::AudioEngine, events: &[mercs2_anim::graph::QueuedClipEvent]) {
+    for e in events {
+        if let Some(category) = SOUND_EVENT_CATEGORIES.iter().find(|c| mercs2_formats::hash::pandemic_hash_m2(c) == e.a) {
+            audio.note_unplayed(e.b, format_args!("clip event, category {category}: the clip-event queue's consumer (0x67BE70) is not ported; stream audio"));
+        }
+    }
+}
+
 /// What [`update_human_controllers`] did for one human: its guid, the stance of each dispatch, the pool wrappers its
 /// release walk handed back (the nodes are the pool's again), and the unported code its Update reached.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1693,6 +1711,8 @@ pub struct ControllerPass {
     pub dispatched: Vec<u32>,
     pub released_wrappers: Vec<u32>,
     pub unported: Vec<u32>,
+    /// The clip events its node's samplers queued (`0x67BE70`), whose consumer is not ported.
+    pub clip_events: Vec<mercs2_anim::graph::QueuedClipEvent>,
 }
 
 /// A standard 4-wheel car layout (front steered/unpowered, rear powered) — the hardpoints
@@ -1757,6 +1777,24 @@ mod tests {
         assert_eq!(STANCE_ON_LADDER, mercs2_formats::anim_select::STANCE_IN_VEHICLE.wrapping_add(0xC467_B4F2), "0x667E97..0x667E9C");
         assert_eq!(SUBDUED, pandemic_hash_m2("Subdued"));
         assert_eq!(ACTION_DEAD, pandemic_hash_m2("DEAD"));
+    }
+
+    /// A clip event of a sound category is recorded as a sound that did not play; a camera event or a marker is not.
+    #[test]
+    fn a_clip_event_that_names_a_sound_is_recorded() {
+        use mercs2_anim::graph::QueuedClipEvent;
+        use mercs2_formats::hash::pandemic_hash_m2 as h;
+        let event = |category: &str, name: &str| QueuedClipEvent { a: h(category), b: h(name), guid: 1, mask: 0 };
+        let mut audio = crate::audio::AudioEngine::default();
+        note_clip_sounds(
+            &mut audio,
+            &[event("sound_surface", "mod_footstep"), event("sound", "mod_rustle"), event("camera", "mod_shake"), event("", "opendoor")],
+        );
+        let mut cues: Vec<u32> = audio.unplayed().iter().map(|u| u.cue).collect();
+        cues.sort_unstable();
+        let mut want = [h("mod_footstep"), h("mod_rustle")];
+        want.sort_unstable();
+        assert_eq!(cues, want);
     }
 
     /// idx42's creation state (`0x667E18..0x667EE5`) for each branch: no RiderLink row → Upright / Idle; a row → InVehicle,
