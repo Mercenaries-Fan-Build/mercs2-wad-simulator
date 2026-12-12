@@ -2081,13 +2081,22 @@ impl EngineHost for GameScriptHost {
         // past the cue's events, or such a child cue) is a hard error.
         let object = if emitter == 0 { 0 } else { self.resolve_guid(emitter) };
         let position = if object == 0 { None } else { self.transform_of(object).map(|t| t.translation) };
-        match self.audio.borrow_mut().cue_sound_on_object(object, position, pandemic_hash_m2(cue)) {
+        let mut audio = self.audio.borrow_mut();
+        let hash = audio.cue_hash(cue);
+        match audio.cue_sound_on_object(object, position, hash) {
             Ok(h) => u64::from(h.0),
             Err(CueError::Unknown(_) | CueError::Resolve(_) | CueError::Outranked) => 0,
             Err(e @ (CueError::Automation(_) | CueError::FilterScan { .. } | CueError::Child { .. })) => {
                 panic!("Sound.CueSound(\"{cue}\"): {e}")
             }
         }
+    }
+    fn sound_cue_ambience(&mut self, cue: &str) -> u64 {
+        // `Sound.CueAmbience` (`0x005E30F0` → `0x0059FAF0`, `0x006085D0`) is not ported: no ambience starts.
+        let mut audio = self.audio.borrow_mut();
+        let hash = audio.cue_hash(cue);
+        audio.note_unplayed(hash, "Sound.CueAmbience (0x005E30F0) is not ported; stream audio");
+        0
     }
     fn sound_stop(&mut self, cue: u64) {
         self.audio.borrow_mut().stop_sound(CueHandle(cue as u32));
@@ -2919,8 +2928,9 @@ impl EngineHost for GameScriptHost {
     // ===== VO / dialogue → the real `crate::audio::VoManager` (via the shared AudioEngine). =====
     fn vo_cue(&mut self, speaker: u64, cue: &str, priority: i64, subtitles: bool, net: bool) -> Option<mercs2_script::VoStart> {
         // The cue's `m2` hash is the line's identity: `VO.Cancel(…, cue)` addresses the same hash.
-        let hash = pandemic_hash_m2(cue);
-        match self.audio.borrow_mut().vo_cue(speaker, hash, crate::audio::VoPriority(priority), subtitles, net) {
+        let mut audio = self.audio.borrow_mut();
+        let hash = audio.cue_hash(cue);
+        match audio.vo_cue(speaker, hash, crate::audio::VoPriority(priority), subtitles, net) {
             crate::audio::VoCue::Rejected => None,
             crate::audio::VoCue::Accepted { id, displaced } => {
                 Some(mercs2_script::VoStart { id, displaced: displaced.map(|l| l.id) })
@@ -4149,6 +4159,23 @@ mod tests {
             reference.next_unit();
         }
         assert_eq!(*rng.borrow(), reference, "the jitter took four draws from the game-wide state");
+    }
+
+    /// Every way a script asks for a sound that does not play is recorded under the cue's name.
+    #[test]
+    fn a_script_sound_that_does_not_play_is_recorded_by_name() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        sh.exec(
+            r#"Sound.CueSound(0, "mod_fx"); Sound.CueSound(0, "mod_fx"); Sound.CueAmbience("mod_amb"); VO.Cue(0, "mod_vo", function() end, {}, 2, false)"#,
+            "@sounds",
+        )
+        .unwrap();
+        let recorded = host.borrow().audio.borrow().unplayed();
+        let count = |name: &str| recorded.iter().find(|u| u.name.as_deref() == Some(name)).map(|u| u.count);
+        assert_eq!((count("mod_fx"), count("mod_amb"), count("mod_vo")), (Some(2), Some(1), Some(1)));
+        assert_eq!(recorded.len(), 3);
     }
 
     /// `Sound.TestCueSound(sCue)` (`FUN_005E0DB0`) takes only the cue name and plays it on the local
