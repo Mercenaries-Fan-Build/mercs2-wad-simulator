@@ -432,6 +432,73 @@ pub fn compose(rig: &[BoneRig], local: &[QsTransform]) -> Posed {
     Posed { palette: skin_palette(rig, &model), nodes: model.iter().map(qs_to_local).collect() }
 }
 
+/// One wheel as the wheel pose controller (vtable `0xBCD490`) takes it from the car's actor: `0x6813D0`'s
+/// 0x24-byte record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownWheel {
+    /// `+0x00`: where the wheel's middle is, in the model's space.
+    pub position: [f32; 3],
+    /// `+0x0C`: the yaw about the node's own Y (radians), for a wheel that steers (`+0x20`).
+    pub yaw: Option<f32>,
+    /// `+0x10`: the turn about the node's own X (radians).
+    pub spin: f32,
+    /// `+0x1C`, `+0x18`, `+0x14`: the nodes, by name hash, that take the position, the yaw and the spin.
+    pub position_bone: u32,
+    pub yaw_bone: u32,
+    pub spin_bone: u32,
+}
+
+/// The wheel pose controller's slot 5 `0x6814E0` over a pose's model-space nodes: per wheel, in order, the
+/// position node put at the wheel's position with its own turn; the yaw node turned to its REFERENCE orientation
+/// (the rig's bind locals up the chain, `0x693120`) behind the yaw, where it stands, its scale 1; the spin
+/// node's own turn behind the spin. What hangs under a node moves with it. A name the rig does not hold is
+/// skipped (`0x8242B0` answers below 0).
+pub fn pose_wheels(rig: &[BoneRig], local: &[QsTransform], wheels: &[ShownWheel]) -> Posed {
+    let mut local = local.to_vec();
+    let mut model = model_poses(rig, &local);
+    let reference = model_poses(rig, &bind_qs(rig));
+    let find = |hash: u32| rig.iter().position(|b| b.name_hash == hash);
+    let about = |axis: usize, angle: f32| {
+        let (s, c) = (angle * 0.5).sin_cos();
+        let mut q = [0.0, 0.0, 0.0, c];
+        q[axis] = s;
+        q
+    };
+    // A node's model-space pose, as the local that gives it under its parent.
+    let put = |local: &mut Vec<QsTransform>, model: &mut Vec<QsTransform>, b: usize, qs: QsTransform| {
+        local[b] = if rig[b].parent < 0 { qs } else { qs_under(&model[rig[b].parent as usize], &qs) };
+        *model = model_poses(rig, local);
+    };
+    for w in wheels {
+        if let Some(b) = find(w.position_bone) {
+            let qs = QsTransform { translation: w.position, ..model[b] };
+            put(&mut local, &mut model, b, qs);
+        }
+        if let (Some(yaw), Some(b)) = (w.yaw, find(w.yaw_bone)) {
+            let qs = QsTransform { translation: model[b].translation, rotation: quat_mul(reference[b].rotation, about(1, yaw)), scale: [1.0; 3] };
+            put(&mut local, &mut model, b, qs);
+        }
+        if let Some(b) = find(w.spin_bone) {
+            local[b].rotation = quat_mul(local[b].rotation, about(0, w.spin));
+            model = model_poses(rig, &local);
+        }
+    }
+    Posed { palette: skin_palette(rig, &model), nodes: model.iter().map(qs_to_local).collect() }
+}
+
+/// The local pose that stands at the model-space pose `m` under a parent at `parent`.
+fn qs_under(parent: &QsTransform, m: &QsTransform) -> QsTransform {
+    let [x, y, z, w] = parent.rotation;
+    let inverse = [-x, -y, -z, w];
+    let d = [0, 1, 2].map(|k| m.translation[k] - parent.translation[k]);
+    let r = quat_mul(quat_mul(inverse, [d[0], d[1], d[2], 0.0]), parent.rotation);
+    QsTransform {
+        translation: [0, 1, 2].map(|k| r[k] / parent.scale[k]),
+        rotation: quat_mul(inverse, m.rotation),
+        scale: [0, 1, 2].map(|k| m.scale[k] / parent.scale[k]),
+    }
+}
+
 /// The pose of an entity whose controllers wrote `layers`: reference, layers in priority order, model
 /// space. Root translation is not touched (the exe does not strip it).
 pub fn pose_layers(rig: &[BoneRig], layers: &[PoseLayer]) -> Posed {
