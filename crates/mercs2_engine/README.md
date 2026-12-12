@@ -202,8 +202,12 @@ engine owns the window, loop and render; you supply the config, the loader, and 
   `tests/speed_boat_render_retail.rs` checks it against the capture's table.
 - **The colour mesh is `PRMT` list A.** `ModelMesh::tris` holds a group's list-A records and
   `ModelMesh::shadow_tris` its list-B records ([`docs/format_reference.md`](../../docs/format_reference.md)
-  §4.2a). The shadow pass (`Scene::record_shadow_cascade`) draws the colour index buffer of every
-  caster, with neither the draw gate nor the `0x080` caster flag that the exe's list-B pass applies.
+  §4.2a). The shadow pass (`Scene::record_shadow_cascade`) draws list A's triangles, which are the same
+  surfaces, of each material with the `0x080` caster flag, at the object's own rung.
+- **A shadow caster is tested by its shadow, not by itself.** `Scene::cast_masks` sweeps an object's box
+  along the sun to below the ground under the camera (`atmosphere_regions::caster_bounds`) and tests that
+  against the camera's view and its four slabs of depth (`CasterGate`, `FUN_00858150`, `FUN_00857C00`).
+  `tests/n13_casters.rs` holds it to the masks of three captured frames. Terrain is tested draw by draw.
 - **A model is not one container.** Resolving a fine LOD rung against its own (absent) `SEGM` is what
   made every vehicle render as a low-poly proxy; the resident block's `SEGM` is the master table for
   the whole chain. `tests/model_assembly.rs` fails if single-container loading ever returns.
