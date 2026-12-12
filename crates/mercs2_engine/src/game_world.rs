@@ -1515,6 +1515,26 @@ pub fn entity_light_inventory<'a>(lights: impl Iterator<Item = &'a crate::worldu
         .collect()
 }
 
+/// The flares of the entities `flares` names that are awake, each at its SceneObject row's position: the awake state
+/// is the row's `+0x18` bits 12..13 = 2 ([`mercs2_core::GuidMap::state`]); a key with no row, or not awake, makes none.
+/// A row with a texture hash other than 0 or `radial_flare` is logged once: the pass has the one texture.
+pub fn awake_flares<'a>(
+    flares: impl Iterator<Item = (u32, &'a mercs2_formats::render_node::FlareObject)>,
+    guids: &mercs2_core::GuidMap,
+) -> Vec<crate::flare::FlareInput> {
+    static TEXTURE_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    flares
+        .filter(|(key, _)| guids.state(*key) == Some(2))
+        .filter_map(|(key, row)| {
+            if row.texture != 0 && row.texture != crate::flare::radial_flare_hash() && !TEXTURE_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("[flare] 0x{key:08X}: a FlareObject texture 0x{:08X} other than radial_flare: only radial_flare is bound (stream: lights)", row.texture);
+            }
+            let (pos, _) = guids.scene_frame(key)?;
+            Some(crate::flare::FlareInput { row: *row, pos })
+        })
+        .collect()
+}
+
 /// Build a static additive glow card for an environmental light-shaft placement
 /// (`global_particle_env_godray2` — the PMC hall god rays). Faithful + data-driven:
 ///  * position = the placement world position;
@@ -2770,6 +2790,8 @@ pub struct StreamingWorld {
     lights_dirty: bool,
     /// The light counts last printed by [`StreamingWorld::present_lights`] (layer, entity, awake runtime).
     lights_logged: std::cell::Cell<Option<[usize; 3]>>,
+    /// The flare count last printed by [`StreamingWorld::present_flares`].
+    flares_logged: std::cell::Cell<Option<usize>>,
     /// Destroyed entities whose visual (and catalog record) the next step removes.
     destroyed_visuals: Vec<u32>,
     /// Entities whose visual the next presented step brings in line with their state: runtime spawns
@@ -3098,6 +3120,7 @@ impl StreamingWorld {
             layer_lights: std::collections::BTreeMap::new(),
             lights_dirty: false,
             lights_logged: std::cell::Cell::new(None),
+            flares_logged: std::cell::Cell::new(None),
             destroyed_visuals: Vec::new(),
             pending_visuals: Vec::new(),
             external: std::collections::HashSet::new(),
@@ -3928,6 +3951,20 @@ impl StreamingWorld {
         spots.extend(entity_spots);
         scene.set_lights(points);
         scene.set_spot_lights(spots);
+    }
+
+    /// Set the scene's flares: every awake entity with a `FlareObject` row, at its SceneObject row's position
+    /// ([`awake_flares`]). A flare node is made at activation (`0x66D8F0`) and removed at deactivation
+    /// (`0x66D9D0`), so placed and runtime entities alike are flares while they are awake. Called each frame after
+    /// the link pass, since an attached flare follows its row. The counts are printed whenever they change.
+    pub fn present_flares(&self, scene: &mut crate::scene::Scene) {
+        let flares = awake_flares(self.catalog.flares(), &self.guids.borrow());
+        let counts = flares.len();
+        if self.flares_logged.get() != Some(counts) {
+            println!("[flares] {counts} awake flare entities");
+            self.flares_logged.set(Some(counts));
+        }
+        scene.set_flares(flares);
     }
 
     /// A layer's `OnLoad` (`0x45E5F0`): instantiate its container — every placed entity into the
@@ -7993,6 +8030,43 @@ mod seat_complete_tests {
             ];
             assert_eq!(words, [0xD6EB_E292, 0x4000_4E98, 0, 0, 0, want, 0, 0, 0, 0x3F80_0000], "serial 0x{serial:08X}");
         }
+    }
+}
+
+#[cfg(test)]
+mod entity_flare_tests {
+    use super::*;
+    use mercs2_formats::render_node::FlareObject;
+
+    fn row() -> FlareObject {
+        FlareObject { colour: [0.82, 0.81, 0.85], power: [1.0; 3], far_size: [0.08; 3], near_size: [0.6, 0.6, 0.0], near: 6.0, far: 40.0, spin: 0.0, texture: 0 }
+    }
+
+    fn scene_row(pos: [f32; 3], state: u8) -> mercs2_core::SceneRow {
+        mercs2_core::SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_8622, state }
+    }
+
+    /// A flare exists while its entity is awake, at its row's current position: none asleep, none without a row, one
+    /// that follows a moving row, none once removed.
+    #[test]
+    fn a_flare_is_made_while_its_entity_is_awake_and_follows_its_row() {
+        let mut guids = mercs2_core::GuidMap::new();
+        let (key, bare) = (0x4000_0001, 0x4000_0002);
+        let rows = [(key, row()), (bare, row())];
+        let list = |g: &mercs2_core::GuidMap| awake_flares(rows.iter().map(|(k, r)| (*k, r)), g);
+        assert!(list(&guids).is_empty(), "no row: none");
+        guids.set_scene(key, scene_row([1.0, 2.0, 3.0], 0));
+        assert!(list(&guids).is_empty(), "asleep: none");
+        guids.set_scene(key, scene_row([1.0, 2.0, 3.0], 2));
+        let lit = list(&guids);
+        assert_eq!((lit.len(), lit[0].pos, lit[0].row), (1, [1.0, 2.0, 3.0], row()));
+        guids.set_scene(key, scene_row([4.0, 5.0, 6.0], 2));
+        assert_eq!(list(&guids)[0].pos, [4.0, 5.0, 6.0], "the flare follows its row");
+        guids.set_state(key, 1);
+        assert!(list(&guids).is_empty(), "a state other than awake: none");
+        guids.set_state(key, 2);
+        guids.remove(key);
+        assert!(list(&guids).is_empty(), "removed: none");
     }
 }
 
