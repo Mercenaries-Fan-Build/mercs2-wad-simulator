@@ -330,6 +330,23 @@ pub fn report_interior_hunt(placements: &[mercs2_formats::placement::Placement])
     );
 }
 
+/// One `ObjectScript` record (container `0x17BDD58`, schema `ScriptName` Hash, `Param` Int): the script an entity
+/// runs and the integer its callbacks get as a float.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectScriptRecord {
+    /// `+0`: the script's name hash; 0 names none (the activation and the callbacks skip the record).
+    pub script: u32,
+    /// `+4`.
+    pub param: i32,
+}
+
+impl ObjectScriptRecord {
+    /// The record's 8 payload bytes.
+    pub fn from_le(b: &[u8]) -> ObjectScriptRecord {
+        ObjectScriptRecord { script: u32::from_le_bytes([b[0], b[1], b[2], b[3]]), param: i32::from_le_bytes([b[4], b[5], b[6], b[7]]) }
+    }
+}
+
 /// The worldentity template records a placed entity falls back to through its `Transform.Parent`, and
 /// a runtime spawn is made from.
 pub struct TemplateRecords {
@@ -402,6 +419,9 @@ pub struct TemplateRecords {
     /// `Label` (container `0xDF8108`): a template's label hashes, in record order (a template holds
     /// several).
     pub labels: std::collections::BTreeMap<u32, Vec<u32>>,
+    /// `ObjectScript` (container `0x17BDD58`): a template's record, which an entity without one of its own takes
+    /// (a runtime spawn has none: the template's stands).
+    pub object_scripts: std::collections::BTreeMap<u32, ObjectScriptRecord>,
     /// The AnimationLookup (`animationtable` `0xE00B080C`) the key builder `0x743B20` finds
     /// (`0x743B55`), which a human's activation queries, with the ActionTable (`0x6802C321`) and the
     /// VehicleAnimationLookup (`0x182624E1`) attached: read once by [`Self::load`], the one parse every
@@ -545,6 +565,7 @@ impl TemplateRecords {
         let mut ai_words = BTreeMap::new();
         let mut anchors = BTreeMap::new();
         let mut labels: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let mut object_scripts: BTreeMap<u32, ObjectScriptRecord> = BTreeMap::new();
         let mut terrain_fade = BTreeMap::new();
         let mut classes: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
         for c in &we.components {
@@ -580,11 +601,15 @@ impl TemplateRecords {
                             w.copy_from_slice(b);
                             anchors.insert(k, crate::ai::AnchorRecord::from_le(&w)).is_some()
                         }
+                        ("ObjectScript", Payload::Fixed(b)) if b.len() == 8 => {
+                            object_scripts.insert(k, ObjectScriptRecord::from_le(b));
+                            false
+                        }
                         ("Label", Payload::Fixed(b)) if b.len() == 4 => {
                             labels.entry(k).or_default().push(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
                             false
                         }
-                        ("Name" | "NetCategoryInfo" | "Association" | "ModelMixerProfile" | "TerrainFade" | "Ai" | "Anchor" | "Label", p) => return Err(format!("template 0x{k:08X}: {} payload {p:?} is not the native layout", c.class)),
+                        ("Name" | "NetCategoryInfo" | "Association" | "ModelMixerProfile" | "TerrainFade" | "Ai" | "Anchor" | "Label" | "ObjectScript", p) => return Err(format!("template 0x{k:08X}: {} payload {p:?} is not the native layout", c.class)),
                         _ => false,
                     };
                     if dup {
@@ -681,6 +706,7 @@ impl TemplateRecords {
             ai_words,
             anchors,
             labels,
+            object_scripts,
             animation_lookup: None,
             equipment_links: keys_of("EquipmentLink"),
             human_listeners: classes
@@ -822,6 +848,8 @@ pub struct PlacedObject {
     pub own_hibernation: Option<mercs2_formats::hibernation_control::HibernationControl>,
     /// Its own, else its template's.
     pub hibernation: Option<mercs2_formats::hibernation_control::HibernationControl>,
+    /// Its own `ObjectScript`, else its template's (`0x6654B0`'s climb).
+    pub object_script: Option<ObjectScriptRecord>,
     /// Its `TerrainObject` terrainmesh.
     pub terrain_mesh: Option<u32>,
     /// It has a `TerrainObject` or `LowResTerrainObject` record.
@@ -987,6 +1015,13 @@ impl PlacedCatalog {
     pub fn add_block(&mut self, block: &[u8], templates: &TemplateRecords) -> Result<Vec<u32>, String> {
         use mercs2_formats::placement::{component_keys, load_scrub_placements, load_terrain_tiles, placed_entities, placed_light_objects};
         let own_hib = mercs2_formats::hibernation_control::placed_hibernation(block)?;
+        let own_script: std::collections::HashMap<u32, ObjectScriptRecord> = mercs2_formats::placement::component_rows(block, "ObjectScript")?
+            .into_iter()
+            .map(|(k, w)| match w.as_slice() {
+                [script, param] => Ok((k, ObjectScriptRecord { script: *script, param: *param as i32 })),
+                other => Err(format!("placed entity 0x{k:08X}: its ObjectScript record holds {} words, not 2", other.len())),
+            })
+            .collect::<Result<_, String>>()?;
         let own_model = mercs2_formats::model_name::placed_model_names(block)?;
         let own_tiny = component_keys(block, "TinyGeometryObject")?;
         let own_light = placed_light_objects(block)?;
@@ -1043,6 +1078,7 @@ impl PlacedCatalog {
                 parent: e.parent,
                 own_hibernation,
                 hibernation: own_hibernation.or_else(|| templates.hibernation.get(&e.parent).copied()),
+                object_script: own_script.get(&e.key).or_else(|| templates.object_scripts.get(&e.parent)).copied(),
                 terrain_mesh: terrain,
                 terrain: e.terrain,
                 low_res_mesh: e.low_res_mesh,
@@ -1086,6 +1122,7 @@ impl PlacedCatalog {
             parent: template,
             own_hibernation: None,
             hibernation: templates.hibernation.get(&template).copied(),
+            object_script: templates.object_scripts.get(&template).copied(),
             terrain_mesh: None,
             terrain: false,
             low_res_mesh: None,
