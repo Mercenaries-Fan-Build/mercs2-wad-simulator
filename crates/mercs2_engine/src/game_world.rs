@@ -5764,7 +5764,10 @@ impl StreamingWorld {
     fn exit_seat(&mut self, rider: u32, seat: u32) -> Result<(), String> {
         self.unlink(rider, seat)?;
         let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
-        let posts = vec![crate::subscriber_queue::LinkEvent { position, kind: 7, object: rider, seat, word_1c: seat, ..Default::default() }];
+        // Kind 6 goes out before the leave (`0x53AE56`). STAND-IN: its `+0x14` is `FUN_00535A30(seat)`, not ported (stream
+        // vehicles); 0 here. The ported readers, the sound translator's among them, do not read it.
+        let left = crate::subscriber_queue::LinkEvent { position, kind: 6, object: rider, seat, ..Default::default() };
+        let posts = vec![left, crate::subscriber_queue::LinkEvent { position, kind: 7, object: rider, seat, word_1c: seat, ..Default::default() }];
         self.seat_changes.push(SeatChange { rider, from: Some(seat), to: None, ring: Vec::new(), posts });
         Ok(())
     }
