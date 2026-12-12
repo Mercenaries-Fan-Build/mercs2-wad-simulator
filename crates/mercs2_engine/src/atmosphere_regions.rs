@@ -151,11 +151,45 @@ impl Region {
     }
 }
 
+/// The `AtmosphereBase` records by region key and setting name hash.
+type Records = HashMap<(u32, u32), AtmosphereBase>;
+
+/// The manager's region list and records from a block's, every region at `default` and outside.
+fn region_list(shapes: Vec<RegionShape>, settings: Vec<AtmosphereBase>) -> Result<(Vec<Region>, Records), String> {
+    let default = pandemic_hash_m2("default");
+    if shapes.len() > MAX_REGIONS {
+        return Err(format!("{} atmosphere regions; retail's manager holds {MAX_REGIONS}", shapes.len()));
+    }
+    let mut records = Records::new();
+    for s in settings {
+        if !shapes.iter().any(|r| r.key == s.entity_key) {
+            return Err(format!("AtmosphereBase of entity 0x{:08X}, which is no region", s.entity_key));
+        }
+        records.insert((s.entity_key, s.name), s);
+    }
+    let mut regions = Vec::with_capacity(shapes.len());
+    for r in shapes {
+        let Some(first) = r.points.first() else {
+            return Err(format!("atmosphere region 0x{:08X} has no points", r.key));
+        };
+        if !records.contains_key(&(r.key, default)) {
+            return Err(format!("atmosphere region 0x{:08X} has no default setting", r.key));
+        }
+        let (mut min, mut max) = (*first, *first);
+        for p in &r.points {
+            min = [min[0].min(p[0]), min[1].min(p[1])];
+            max = [max[0].max(p[0]), max[1].max(p[1])];
+        }
+        regions.push(Region { key: r.key, points: r.points, min, max, setting: default, inside: false });
+    }
+    Ok((regions, records))
+}
+
 /// The manager: the regions, their settings, the current one and the blend.
 #[derive(Clone, Debug)]
 pub struct AtmosphereRegions {
     regions: Vec<Region>,
-    records: HashMap<(u32, u32), AtmosphereBase>,
+    records: Records,
     /// The setting outside every region; `None` without the game's data, when
     /// [`Atmosphere::default`] is it.
     global: Option<AtmosphereBase>,
@@ -195,36 +229,19 @@ impl AtmosphereRegions {
     /// More than [`MAX_REGIONS`] regions, a region of no points, a record whose key is no region, or a
     /// region with no `default` record is an error.
     pub fn load(&mut self, data: AtmosphereRegionData) -> Result<(), String> {
-        let default = pandemic_hash_m2("default");
-        if data.regions.len() > MAX_REGIONS {
-            return Err(format!("{} atmosphere regions; retail's manager holds {MAX_REGIONS}", data.regions.len()));
-        }
-        let mut records = HashMap::new();
-        for s in data.settings {
-            if !data.regions.iter().any(|r| r.key == s.entity_key) {
-                return Err(format!("AtmosphereBase of entity 0x{:08X}, which is no region", s.entity_key));
-            }
-            records.insert((s.entity_key, s.name), s);
-        }
-        let mut regions = Vec::with_capacity(data.regions.len());
-        for r in data.regions {
-            let Some(first) = r.points.first() else {
-                return Err(format!("atmosphere region 0x{:08X} has no points", r.key));
-            };
-            if !records.contains_key(&(r.key, default)) {
-                return Err(format!("atmosphere region 0x{:08X} has no default setting", r.key));
-            }
-            let (mut min, mut max) = (*first, *first);
-            for p in &r.points {
-                min = [min[0].min(p[0]), min[1].min(p[1])];
-                max = [max[0].max(p[0]), max[1].max(p[1])];
-            }
-            regions.push(Region { key: r.key, points: r.points, min, max, setting: default, inside: false });
-        }
+        let (regions, records) = region_list(data.regions, data.settings)?;
         self.global = data.global;
-        self.change(GLOBAL_DEFAULT_KEY, default);
+        self.change(GLOBAL_DEFAULT_KEY, pandemic_hash_m2("default"));
         self.regions = regions;
         self.records = records;
+        Ok(())
+    }
+
+    /// The regions and records of a block whose layers loaded after [`load`](Self::load): they become the
+    /// region list, every region at `default` and outside, and the look stays as it is. The errors are
+    /// [`load`](Self::load)'s.
+    pub fn place_regions(&mut self, regions: Vec<RegionShape>, settings: Vec<AtmosphereBase>) -> Result<(), String> {
+        (self.regions, self.records) = region_list(regions, settings)?;
         Ok(())
     }
 
