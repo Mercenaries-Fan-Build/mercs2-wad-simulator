@@ -59,6 +59,7 @@ pub mod subscriber_queue;
 pub mod destruction;
 pub mod diag;
 pub mod facecast;
+pub mod flare;
 pub mod fx_sim;
 // The Lua host + simulation cluster. Lua is a core engine pillar, not just WAD content: the VM binding
 // surface (`Pg.*`/`Object.*`/`Player.*`/`Ai.*`/…) marries the scripts to the live engine systems (World,
