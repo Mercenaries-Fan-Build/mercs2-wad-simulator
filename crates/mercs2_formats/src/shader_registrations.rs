@@ -176,6 +176,7 @@ pub struct PixelSamplers {
     by_key: BTreeMap<u32, Vec<(u8, String)>>,
     /// Each carried key's output alpha, or why its `oC0.w` write is not one [`OutputAlpha`] names.
     alpha_by_key: BTreeMap<u32, Result<OutputAlpha, String>>,
+    terms_by_key: BTreeMap<u32, LightTerms>,
     /// Registrations whose `.sho` has no record in this store, with the reason (e.g. `PgCompositeFP`,
     /// which the composite pass registers outside `FUN_0084f130`).
     absent: BTreeMap<u32, String>,
@@ -188,6 +189,7 @@ impl PixelSamplers {
     /// parse is an error here.
     pub fn from_store(store: &crate::shader3::Store, low: bool) -> Result<PixelSamplers, String> {
         let (mut by_key, mut absent, mut alpha_by_key) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let mut terms_by_key = BTreeMap::new();
         for r in registered().iter().filter(|r| r.stage == Stage::Pixel) {
             if by_key.contains_key(&r.key) || absent.contains_key(&r.key) {
                 continue;
@@ -200,13 +202,21 @@ impl PixelSamplers {
             };
             let (_, consts) =
                 crate::shader3::parse_ctab(store.blob(rec)).map_err(|e| format!("{} ({}): CTAB: {e:?}", r.name, r.sho))?;
+            let asm = crate::shader3::disassemble(store.blob(rec)).map_err(|e| format!("{} ({}): {e:?}", r.name, r.sho))?;
+            terms_by_key.insert(r.key, LightTerms::of_program(&consts, &asm));
             let samplers =
                 consts.into_iter().filter(|c| c.register_set == 3).map(|c| (c.register_index as u8, c.name)).collect();
             by_key.insert(r.key, samplers);
-            let asm = crate::shader3::disassemble(store.blob(rec)).map_err(|e| format!("{} ({}): {e:?}", r.name, r.sho))?;
             alpha_by_key.insert(r.key, OutputAlpha::of_program(&asm).map_err(|e| format!("{} ({}): {e}", r.name, r.sho)));
         }
-        Ok(PixelSamplers { by_key, alpha_by_key, absent })
+        Ok(PixelSamplers { by_key, alpha_by_key, terms_by_key, absent })
+    }
+
+    /// The lighting terms pixel shader `key` computes. An error when the key is not carried
+    /// ([`Self::samplers`]).
+    pub fn light_terms(&self, key: u32) -> Result<LightTerms, String> {
+        self.samplers(key)?;
+        Ok(self.terms_by_key[&key])
     }
 
     /// What pixel shader `key` writes to `oC0.w`. An error when the key is not carried
@@ -237,6 +247,46 @@ impl PixelSamplers {
     /// The name of the sampler pixel shader `key` declares at `stage`, if any.
     pub fn sampler_at(&self, key: u32, stage: u8) -> Result<Option<&str>, String> {
         Ok(self.samplers(key)?.iter().find(|(s, _)| *s == stage).map(|(_, n)| n.as_str()))
+    }
+}
+
+/// The lighting terms a material pixel shader has beside the sun and the ambient cube, read off its program.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LightTerms {
+    /// It samples `normalMap`, and takes the ambient cube by that normal; a shader without one takes the
+    /// vertex stage's ambient (`dcl_color1`).
+    pub normal_map: bool,
+    /// It reads `globalLightData.rimLightColor` (`*Rim*`; no `shader3Low.bin` program does).
+    pub rim: bool,
+    /// It reads `materialData.subsurface` (`*SSS*`).
+    pub subsurface: bool,
+    /// It scales the lit colour by the vertex colour (`dcl_color`; `*AmbOcc*`).
+    pub vertex_colour: bool,
+}
+
+impl LightTerms {
+    /// Read the terms off a program's constant table and disassembly.
+    pub fn of_program(consts: &[crate::shader3::Constant], asm: &[String]) -> LightTerms {
+        // The register of row `row` of a constant block, when the program declares the block.
+        let register_of = |name: &str, row: u32| {
+            consts.iter().find(|c| c.register_set != 3 && c.name == name).map(|c| format!("c{}", c.register_index as u32 + row))
+        };
+        let instructions: Vec<(&str, Vec<&str>)> = asm
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.starts_with('.') && !l.starts_with("def "))
+            .filter_map(|l| l.split_once(' '))
+            .map(|(op, rest)| (op, rest.split(',').map(|o| register(o.trim()).0).collect()))
+            .collect();
+        let reads = |reg: Option<String>| {
+            reg.is_some_and(|reg| instructions.iter().any(|(_, o)| o.iter().skip(1).any(|o| *o == reg)))
+        };
+        LightTerms {
+            normal_map: consts.iter().any(|c| c.register_set == 3 && c.name == "normalMap"),
+            rim: reads(register_of("globalLightData", 2)),
+            subsurface: reads(register_of("materialData", 4)),
+            vertex_colour: instructions.iter().any(|(op, _)| *op == "dcl_color"),
+        }
     }
 }
 
