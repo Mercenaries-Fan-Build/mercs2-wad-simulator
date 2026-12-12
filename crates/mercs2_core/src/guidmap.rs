@@ -253,6 +253,9 @@ pub struct GuidMap {
     moved: Vec<u32>,
     /// Every SetTransform the physics listener `0x434EA0` hears, in write order, until drained.
     writes: Vec<TransformWrite>,
+    /// The SetTransforms the actors commit of their own rows, which every listener but the physics one hears, in
+    /// write order, until drained ([`take_actor_commits`](Self::take_actor_commits)).
+    actor_commits: Vec<TransformWrite>,
     /// The `Flags` rows `0x00DF6D08` the port holds: the templates' (their worldentity `flgs` records), and the rows
     /// [`Self::signature_add`] made.
     signatures: HashMap<u32, Signature>,
@@ -286,6 +289,7 @@ impl GuidMap {
             landing_zones: HashMap::new(),
             moved: Vec::new(),
             writes: Vec::new(),
+            actor_commits: Vec::new(),
             signatures: HashMap::new(),
         }
     }
@@ -755,6 +759,23 @@ impl GuidMap {
         std::mem::take(&mut self.writes)
     }
 
+    /// SetTransform as `key`'s own physics actor commits its row (`0x432CD0`): the row and its grid re-cell
+    /// ([`set_transform_skipping_physics`](Self::set_transform_skipping_physics)), and the push every other listener
+    /// of the container takes: only the physics listener tests `[0x19C6158]` (`0x434EAF`), so the link tree's
+    /// (`0x4FD400`) hears it. False without a row.
+    pub fn commit_actor_transform(&mut self, key: u32, pos: [f32; 3], quat: [f32; 4]) -> bool {
+        if !self.set_transform_skipping_physics(key, pos, quat) {
+            return false;
+        }
+        self.actor_commits.push(TransformWrite { key, pos, quat: crate::hibernation::scene_object_quat(quat) });
+        true
+    }
+
+    /// Drain the actors' commits ([`commit_actor_transform`](Self::commit_actor_transform)), in write order.
+    pub fn take_actor_commits(&mut self) -> Vec<TransformWrite> {
+        std::mem::take(&mut self.actor_commits)
+    }
+
     /// Set `key`'s activation state (it must have a row).
     pub fn set_state(&mut self, key: u32, state: u8) {
         if let Some(r) = self.scene.get_mut(&key) {
@@ -1022,6 +1043,12 @@ mod tests {
         assert!(gm.take_transform_writes().is_empty());
         assert_eq!(gm.take_moved(), vec![7]);
         assert!(!gm.set_transform_skipping_physics(8, [0.0; 3], q), "no row");
+        // An actor's own commit: heard, but not by the physics listener.
+        assert!(gm.commit_actor_transform(7, [1.0, 2.0, 3.0], q));
+        assert!(gm.take_transform_writes().is_empty());
+        assert_eq!(gm.take_actor_commits(), vec![TransformWrite { key: 7, pos: [1.0, 2.0, 3.0], quat: crate::hibernation::scene_object_quat(q) }]);
+        assert!(gm.take_actor_commits().is_empty());
+        assert!(!gm.commit_actor_transform(8, [0.0; 3], q), "no row");
     }
 
     /// The row keeps the exe's i16s: set_scene and SetTransform store cvtt(q × 32000); the raw write stores
