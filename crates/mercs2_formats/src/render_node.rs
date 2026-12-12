@@ -151,6 +151,103 @@ pub fn template_light_scales(we: &WorldEntity) -> Result<BTreeMap<u32, LightScal
     Ok(out)
 }
 
+/// A `FlareObject` row (container `0x017BE4D8`, class `0x9F3EBFBA`, `0x40` bytes). Activation `0x66D8F0` copies
+/// it to the flare node's `+0x1E0`, where the flare driver `FUN_0074EDD0` reads it:
+/// colour `+0x00` (c2), power `+0x0C` (c3), the size
+/// at the far end `+0x18` and at the near end `+0x24` (x and y are read; `z` is not), near `+0x30` and far
+/// `+0x34` distance, spin rate `+0x38` and texture hash `+0x3C` (0 = `radial_flare`, `0x7CD08DD1`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlareObject {
+    pub colour: [f32; 3],
+    pub power: [f32; 3],
+    pub far_size: [f32; 3],
+    pub near_size: [f32; 3],
+    pub near: f32,
+    pub far: f32,
+    pub spin: f32,
+    pub texture: u32,
+}
+
+impl FlareObject {
+    /// The component class name.
+    pub const CLASS: &'static str = "FlareObject";
+    /// The row's size in bytes.
+    pub const PAYLOAD_STRIDE: usize = 0x40;
+
+    /// A row from its `0x40` payload bytes (little-endian).
+    pub fn from_payload(p: &[u8]) -> Result<FlareObject, String> {
+        if p.len() != Self::PAYLOAD_STRIDE {
+            return Err(format!("a FlareObject payload is {} bytes, not {}", p.len(), Self::PAYLOAD_STRIDE));
+        }
+        let f = |o: usize| f32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
+        let v = |o: usize| [f(o), f(o + 4), f(o + 8)];
+        Ok(FlareObject {
+            colour: v(0x00),
+            power: v(0x0C),
+            far_size: v(0x18),
+            near_size: v(0x24),
+            near: f(0x30),
+            far: f(0x34),
+            spin: f(0x38),
+            texture: u32::from_le_bytes([p[0x3C], p[0x3D], p[0x3E], p[0x3F]]),
+        })
+    }
+}
+
+/// Every worldentity template's `FlareObject`, by template key.
+pub fn template_flares(we: &WorldEntity) -> Result<BTreeMap<u32, FlareObject>, String> {
+    let mut out = BTreeMap::new();
+    for c in we.groups_of(FlareObject::CLASS) {
+        for r in &c.records {
+            let Payload::Fixed(b) = &r.payload else {
+                return Err(format!("FlareObject: a record of keys {:08X?} is not fixed-size", r.keys));
+            };
+            let row = FlareObject::from_payload(b).map_err(|e| format!("FlareObject: keys {:08X?}: {e}", r.keys))?;
+            for &k in &r.keys {
+                if out.insert(k, row).is_some() {
+                    return Err(format!("FlareObject: template 0x{k:08X} has two records"));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Every placed entity's own `FlareObject` in a decompressed placement block or a layer container, by entity
+/// key. A malformed block, a group whose data does not divide into `[u32 key][0x40 bytes]` records, or a key
+/// with two different records is an error.
+pub fn placed_flares(block: &[u8]) -> Result<std::collections::HashMap<u32, FlareObject>, String> {
+    let (containers, issues) = crate::ucfx::placement_containers(block, FlareObject::CLASS);
+    if !issues.is_empty() {
+        return Err(format!("{}: the UCFX walk reported {issues:?}", FlareObject::CLASS));
+    }
+    let mut out = std::collections::HashMap::new();
+    for c in &containers {
+        for g in crate::schema::parse_comp_groups(c) {
+            if g.name.as_deref() != Some(FlareObject::CLASS) {
+                continue;
+            }
+            let schema = g.schema().ok_or_else(|| format!("{}: a COMP group has no readable schm", FlareObject::CLASS))?;
+            if schema.payload_stride as usize != FlareObject::PAYLOAD_STRIDE {
+                return Err(format!("{}: the schema's payload is {} bytes", FlareObject::CLASS, schema.payload_stride));
+            }
+            let Some(data) = g.data.as_deref() else { continue };
+            let stride = schema.record_stride();
+            if data.len() % stride != 0 {
+                return Err(format!("{}: {} data bytes do not divide into {stride}-byte records", FlareObject::CLASS, data.len()));
+            }
+            for rec in data.chunks_exact(stride) {
+                let key = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+                let row = FlareObject::from_payload(&rec[4..])?;
+                if out.insert(key, row).is_some_and(|prev| prev != row) {
+                    return Err(format!("{}: entity 0x{key:08X} has two different records", FlareObject::CLASS));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The posed node's enable table at activation (`+0x2A8`, one flag per HIER node), for an entity with
 /// no saved destruction state: the model's state machine run from `InitState`
 /// ([`orchestrator::activation_node_enable`]). A model without a state machine keeps every node
