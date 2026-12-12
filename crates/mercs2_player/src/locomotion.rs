@@ -565,6 +565,32 @@ impl PlayerController {
     /// Advance one frame of `dt` seconds (see the module docs for the order). Mutates the entity's
     /// `Transform` + `AnimState` in `world`.
     pub fn update(&mut self, world: &mut World, input: LocomotionInput, q: &dyn LocomotionQuery, dt: f32) {
+        if let Some(s) = input.stance {
+            self.post_stance(world, s);
+        }
+        let stance = self.stance(world).unwrap_or_else(|e| panic!("[player] {e}"));
+        self.advance(world, stance, input, q, dt);
+        self.pick_clip(world);
+    }
+
+    /// One frame of a human nothing posts to: the same character step (`FUN_00428C70` runs it for every human
+    /// on foot, the player's or not) with no move, no jump and its facing kept. It stands on the ground under
+    /// it, or falls to it. Its clip is its animation controller's. STAND-IN: what an AI agent posts to its
+    /// body is not ported, so nothing here moves it along the ground.
+    pub fn advance_unposted(&mut self, world: &mut World, q: &dyn LocomotionQuery, dt: f32) {
+        if let Some(t) = self.entity.and_then(|e| world.get::<&Transform>(e).ok()) {
+            let facing = t.rotation * Vec3::Z;
+            let flat = Vec3::new(facing.x, 0.0, facing.z);
+            if flat != Vec3::ZERO {
+                self.facing_target = flat.normalize();
+            }
+        }
+        self.advance(world, None, LocomotionInput::default(), q, dt);
+    }
+
+    /// The character step of [`update`](Self::update), in `stance`: everything but the records that set the
+    /// stance and the choice of clip.
+    fn advance(&mut self, world: &mut World, stance: Option<Stance>, input: LocomotionInput, q: &dyn LocomotionQuery, dt: f32) {
         let physics = *self.physics();
         self.clock += dt as f64;
 
@@ -593,10 +619,6 @@ impl PlayerController {
         if input.sprint {
             self.sprint = true;
         }
-        if let Some(s) = input.stance {
-            self.post_stance(world, s);
-        }
-        let stance = self.stance(world).unwrap_or_else(|e| panic!("[player] {e}"));
         let aim = Vec3::new(input.aim.x, 0.0, input.aim.z);
         if stance == Some(Stance::Aim) && aim.length_squared() > EPSILON * EPSILON {
             self.facing_target = aim.normalize();
@@ -710,12 +732,17 @@ impl PlayerController {
         }
         self.turn(dt, stance);
 
-        let Some(e) = self.entity else { return };
-        let clips = self.clips.expect("PlayerController::update: the avatar's locomotion clips were never resolved");
-        if let Ok(mut t) = world.get::<&mut Transform>(e) {
+        if let Some(mut t) = self.entity.and_then(|e| world.get::<&mut Transform>(e).ok()) {
             t.translation = self.pos;
             t.rotation = Quat::from_rotation_y(self.yaw);
         }
+    }
+
+    /// The avatar's clip after a step.
+    fn pick_clip(&mut self, world: &mut World) {
+        let Some(e) = self.entity else { return };
+        let clips = self.clips.expect("PlayerController::update: the avatar's locomotion clips were never resolved");
+        let swimming = self.swim.is_swimming();
         // The clip: idle standing, else the walk or the run clip, whichever's root speed is nearer the
         // speed (the gait → clip mapping is not read), with playback following the speed.
         let speed = Vec3::new(self.velocity.x, 0.0, self.velocity.z).length();
@@ -1279,6 +1306,30 @@ mod tests {
         }
         assert!(p.pos.y < -1.0, "with nothing to stand on the player falls; y = {}", p.pos.y);
         assert_eq!(p.state, CharacterState::InAir);
+    }
+
+    /// A human nothing posts to, placed above the ground, falls to it and stands, facing as it was placed, with
+    /// no clips of its own.
+    #[test]
+    fn a_human_nothing_posts_to_falls_to_the_ground() {
+        let mut world = World::new();
+        let mut placed = Transform::from_translation(Vec3::new(0.0, 3.0, 0.0));
+        placed.rotation = Quat::from_rotation_y(2.0);
+        let e = world.spawn((placed,));
+        let mut p = PlayerController::new(placed.translation);
+        p.entity = Some(e);
+        p.activate(mattias());
+        let q = flat_floor(0.5);
+        p.advance_unposted(&mut world, &q, STEP_DT);
+        p.advance_unposted(&mut world, &q, STEP_DT);
+        assert_eq!(p.state, CharacterState::InAir, "nothing holds it up where it was placed");
+        for _ in 0..120 {
+            p.advance_unposted(&mut world, &q, STEP_DT);
+        }
+        assert_eq!(p.state, CharacterState::OnGround);
+        let t = *world.get::<&Transform>(e).unwrap();
+        assert_eq!(t.translation, Vec3::new(0.0, 0.5, 0.0));
+        assert!(t.rotation.dot(placed.rotation).abs() > 1.0 - 1e-5, "it faces as it did: {:?}", t.rotation);
     }
 
     /// Without the hero's record the controller does not run.
