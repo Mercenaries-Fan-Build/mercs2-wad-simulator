@@ -1121,6 +1121,8 @@ pub struct Mercs2Game {
     /// ([`mercs2_engine::app::GameConfig::offscreen`]) and the run ends after the last `--world-shot`;
     /// with `--offscreen-view`, the view of every play frame is the one it names.
     offscreen: Option<OffscreenRun>,
+    /// The unported parts the hero's last controller Update reached, for [`Self::print_hold_trace`].
+    hero_unported: Vec<u32>,
     world_clock: std::time::Instant,
     play_clock: Option<std::time::Instant>,
     /// Held until the `layers_static` block's layers load.
@@ -1144,10 +1146,13 @@ pub struct Mercs2Game {
     bridge: Option<crate::bridge_host::BridgeHost>,
 }
 
-/// `--offscreen` and `--offscreen-view <eye x,y,z> <target x,y,z>`.
+/// `--offscreen`, `--offscreen-view <eye x,y,z> <target x,y,z>` and `--hold <from> <to> <Action>`.
 pub(crate) struct OffscreenRun {
     /// The eye and the point it looks at, in game coordinates, for every play frame.
     view: Option<(Vec3, Vec3)>,
+    /// The actions held down by the run itself, as many as given: from and to in seconds of play, and the action by its
+    /// `Mercs2.ini` name. With one, every play frame prints the hero's `[hold]` line ([`Mercs2Game::print_hold_trace`]).
+    holds: Vec<(f32, f32, mercs2_engine::input::Action)>,
 }
 
 impl OffscreenRun {
@@ -1165,7 +1170,20 @@ impl OffscreenRun {
             }
         };
         let view = args.iter().position(|a| a == "--offscreen-view").map(|at| (point(args.get(at + 1)), point(args.get(at + 2))));
-        Some(OffscreenRun { view })
+        let mut holds = Vec::new();
+        for (at, _) in args.iter().enumerate().filter(|(_, a)| *a == "--hold") {
+            let seconds = |i: usize| args.get(at + i).and_then(|s| s.parse::<f32>().ok());
+            match (seconds(1), seconds(2), args.get(at + 3).and_then(|n| mercs2_engine::input::Action::named(n))) {
+                (Some(from), Some(to), Some(action)) => holds.push((from, to, action)),
+                _ => panic!("--hold takes <from> <to> (seconds of play) and an action by its Mercs2.ini name, such as PrimaryAttack"),
+            }
+        }
+        Some(OffscreenRun { view, holds })
+    }
+
+    /// The actions the run holds `since_play` seconds into play.
+    fn held_at(&self, since_play: f32) -> Vec<mercs2_engine::input::Action> {
+        self.holds.iter().filter(|(from, to, _)| (*from..*to).contains(&since_play)).map(|h| h.2).collect()
     }
 }
 
@@ -1306,6 +1324,7 @@ impl Mercs2Game {
             camera_shake_enabled: true,
             view_distance,
             offscreen,
+            hero_unported: Vec::new(),
             world_clock: std::time::Instant::now(),
             play_clock: None,
             static_block: None,
@@ -2063,6 +2082,36 @@ impl Mercs2Game {
         }
     }
 
+    /// The `[hold]` line of a run with a `--hold`, for the frame last drawn: the hero's aim bits and action, the parts of its
+    /// controller Update the port does not run, its right hand's attach bone (`bone_attach_rhand`, the instance records'
+    /// hardpoint in the world), and its primary weapon's position with the distance between the two.
+    fn print_hold_trace(&self, ctx: &mercs2_engine::app::Ctx) {
+        let (Some(run), Some(play), Some(hero), Some(stream)) = (&self.offscreen, self.play_clock, self.player.entity, self.script_host.borrow().stream()) else { return };
+        if run.holds.is_empty() {
+            return;
+        }
+        let world = ctx.world.borrow();
+        let Some(key) = self.guids.borrow().key_of(hero) else { return };
+        let aim = world.get::<&mercs2_core::RtHuman>(hero).map_or(0, |rt| rt.flags_3c & 3);
+        let action = world.get::<&mercs2_core::HumanState>(hero).map_or(0, |h| h.action);
+        // As the link solve places what the hand holds: the hardpoint in the model, then the hero's SceneObject row.
+        let row = self.guids.borrow().scene(key).map(|r| (Vec3::from_array(r.pos), mercs2_core::glam::Quat::from_array(r.quat)));
+        let hand = stream
+            .borrow_mut()
+            .instance_hardpoint(mercs2_engine::game_world::HardpointLookup::LinkSolve, key, mercs2_formats::hash::pandemic_hash_m2("bone_attach_rhand"))
+            .unwrap_or_else(|e| panic!("[hold] {e}"))
+            .zip(row)
+            .map(|(m, (pos, quat))| pos + quat * Vec3::new(m[12], m[13], m[14]));
+        let weapon = mercs2_engine::combat::inventory::primary_weapon(&world, hero).and_then(|w| world.get::<&mercs2_core::Transform>(w).ok().map(|t| t.translation));
+        let apart = hand.zip(weapon).map(|(h, w)| (h - w).length());
+        println!(
+            "[hold] t {:.3} held {:?} aim {aim} action 0x{action:08X} hand {hand:.3?} weapon {weapon:.3?} apart {apart:.4?} unported {:08X?}",
+            play.elapsed().as_secs_f32(),
+            run.held_at(play.elapsed().as_secs_f32()),
+            self.hero_unported,
+        );
+    }
+
     fn print_shot_view(&self) {
         let Some((view, near, fov)) = self.shot_view else {
             println!("[world] shot view: no camera built yet");
@@ -2568,6 +2617,7 @@ impl Mercs2Game {
     fn frame_update(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> mercs2_engine::app::Camera {
         use mercs2_engine::input::Action;
         self.world_shot(ctx);
+        self.print_hold_trace(ctx);
         self.play_frame += 1;
         // The setup line's held weapon can be `None` on a boot whose scripts arm the hero a little later
         // (their timers run on the frame interval), so the armed frame is reported here, once.
@@ -2623,7 +2673,11 @@ impl Mercs2Game {
             self.free_cam.apply_mouse(mdx, mdy);
         }
 
-        let inp = ctx.input;
+        let scripted = match (&self.offscreen, self.play_clock) {
+            (Some(run), Some(play)) => run.held_at(play.elapsed().as_secs_f32()),
+            _ => Vec::new(),
+        };
+        let inp = &mercs2_engine::input::Input { scripted: &scripted, ..*ctx.input };
         let (gp_yaw, gp_pitch) = inp.look_delta(dt);
         // The view's horizontal field of view, when its camera sets one (the car camera).
         // The camera's own field of view for its record (`cam+0x5E8`, radians), when its camera sets
@@ -3771,7 +3825,11 @@ impl Mercs2Game {
             mercs2_engine::spawn::update_human_controllers(&world.borrow(), &mut self.runtime.havok_game.transition_queue, dt, &mut rng, &mut reads)
                 .unwrap_or_else(|e| panic!("[anim] {e}"))
         };
+        let hero = self.player.entity.and_then(|e| self.guids.borrow().key_of(e));
         for p in &passes {
+            if Some(p.guid) == hero {
+                self.hero_unported.clone_from(&p.unported);
+            }
             mercs2_engine::spawn::note_clip_sounds(&mut self.audio.borrow_mut(), &p.clip_events);
             for &stance in &p.dispatched {
                 println!("[anim] human 0x{:08X}: controller Update 0x689980 dispatched stance 0x{stance:08X} (0x689B90)", p.guid);
