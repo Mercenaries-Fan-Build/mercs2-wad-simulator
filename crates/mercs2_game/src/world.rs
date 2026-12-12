@@ -3700,7 +3700,7 @@ impl Mercs2Game {
         });
         // PgSound::Update (`0x004C9B78`): the engines run, and the frame's weapon and seat events become cues, just before
         // the delete consumer.
-        if let Err(e) = self.script_host.borrow_mut().update_sound_events(&mut self.runtime.havok_game.link_queue, &self.runtime.havok, ctx.time.fixed_dt) {
+        if let Err(e) = self.script_host.borrow_mut().update_sound_events(&mut self.runtime.havok_game, &self.runtime.havok, ctx.time.fixed_dt) {
             println!("[sound] the link-event queue 0x11CA560: {e}");
         }
         // The delete queue's consumer (`0x004C9B7D`) where `FUN_004C9740` runs it: after the population update
