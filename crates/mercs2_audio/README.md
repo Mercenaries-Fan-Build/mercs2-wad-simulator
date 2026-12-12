@@ -32,7 +32,7 @@ everything between a script-level `Sound.CueSound(...)` and int16 PCM leaving th
   volume, and Doppler (source factor × the group's Doppler scale, on the wave's frequency); up to 4
   listeners with closest-listener selection; the distance-derived start delay.
 * **Categories** — per-category volume/pitch with timed fades, plus a ref-counted master duck.
-* **Music** — a dual-deck crossfading state machine (states, transitions, bound cues).
+* **Music** — per-region states that pick a cue, and the decks that crossfade it.
 * **Banks** — the 65-slot sound/wave bank load state machine with completion callbacks.
 * **VO** — priority-arbitrated dialogue (`Cinematic` > `Briefing` > `Contract` > `Bounties` >
   `Freeplay`).
@@ -57,7 +57,7 @@ sound DB / music machine / banks). Anchors the source itself cites:
 | Voice steal | `FUN_00837830` GetLowestPrioritySound / `FUN_00837c50` StealWave |
 | Instance FSM | `FUN_00836c70` (state byte at `+0x88`), Pg-level `FUN_006036c0` |
 | Listeners / 3D | `FUN_00836280` GetClosestListener; `FUN_0083ade0` source prepare (Doppler), `FUN_0083d090` speaker gains, `FUN_0083d3a0` distance volume |
-| Music FSM | `FUN_0082d7a0` Transition (dual deck, states 5/4/2) |
+| Music | `FUN_00600f80` region update; `FUN_0082d7a0` transition, `FUN_0082db30` deck update |
 | Banks | `FUN_00601dd0` UpdateLoads (`0x41` slots) |
 | Categories | `FUN_00607960` (double-buffered pending list, ≤10 applies/frame) |
 
@@ -267,11 +267,12 @@ let soundbank = ui_hud.to_bytes()?; // every other cue and group byte-identical
 Music and categories go through the same facade:
 
 ```rust
-eng.add_music_state("explore", [30.0, 0.0, 0.0, 2.0, 0.0]); // params[3] = crossfade seconds
-eng.add_music_state("action",  [0.0, 3.0, 0.0, 2.0, 0.0]);
-eng.add_music_transition("explore", "action");
-eng.bind_music_cue("action", 0, 0x2222);
-eng.transition_music("action");
+// Flag 4: the state's cue plays at once.
+eng.add_music_state("misc_1", MusicStateParams { p2: -1, p5: 4, ..Default::default() })?;
+eng.bind_music_cue("mu_nomission_water_threat_01", "misc_1")?;
+eng.transition_music("misc_1"); // asks; the next update_music takes it
+// Every frame, before `tick`; `rng` is the game's global random state.
+eng.update_music(dt, &mut rng);
 
 eng.fade_category_down("music", 0.2, 1.0);
 eng.duck_master_volume(0.0); // ref-counted; unduck_master_volume releases
@@ -306,7 +307,9 @@ eng.duck_master_volume(0.0); // ref-counted; unduck_master_volume releases
 * **`spatial`** — `Listener`/`ListenerSet` (max 4); `speaker_gains`, `source_doppler`,
   `wave_doppler`, `listener_distance`, `distance_volume` as the mix computes them; `start_delay_secs`.
 * **`categories`** — per-category volume/pitch fades + ref-counted master duck.
-* **`music`** — `MusicStateMachine`: dual-deck crossfading, states/transitions/bound cues.
+* **`music`** — `MusicStateMachine`: the regions' states and cues, and which should play now.
+* **`decks`** — `Decks`: the machine that plays and crossfades it; `MusicMarkers`, where a cue may be
+  entered and left.
 * **`banks`** — `BankManager`: the 65-slot bank load state machine with completion callbacks.
 * **`vo`** — `VoManager` + `VoPriority` arbitration.
 * **`backend`** — device sinks: `NullSink` (headless) and `CpalSink` (feature `device`).
@@ -356,14 +359,13 @@ eng.duck_master_volume(0.0); // ref-counted; unduck_master_volume releases
   repeatable.
 * **The game must load soundbanks too.** The chain's first hop is the soundbank; a host that loads
   only wavebanks and sounddbs resolves nothing.
-* **`pump()` is a no-op when headless**, so tests and dedicated servers never render into a
-  discarding sink. Use `render(frames)` to pull PCM explicitly. A stall is capped at 250 ms of
-  catch-up so a hitch cannot burst-render a huge block.
+* **`pump()` mixes with or without a device**; with none the frames go to `NullSink`. A wave ends only
+  as the mix consumes it, so a host that never pumps or renders never sees a cue finish. A stall is
+  capped at 250 ms of catch-up so a hitch cannot burst-render a huge block.
 * **The 9 retail `return 0` stubs** (`SetSourceEnterMusic`, `AddFadeCategory`, …) stay faithful
   no-ops here.
-* One `MusicStateMachine` models **one region**; the exe holds one per region. Streamed `.pws` voices
-  (`OpenStreamFile`/`CloseStreamFile` record intent only) and the device
-  fold-down stand-in are tracked in `DEFERRED.md` — all tagged
-  `[faithful-blocker: no]`.
+* **Music needs its two tables.** The decks run only while the MusicMarkers and MusicTransitions assets
+  are loaded (`request_music_table`, then `serve_bank_requests`).
+* The device fold-down stand-in is tracked in `DEFERRED.md`.
 * The `Sound`/`VO` Lua tables in `mercs2_script` install real bodies for every cfunc; they reach this
   crate through `mercs2_engine`'s `GameScriptHost` (see the "Binding-wiring seam" docs in `engine.rs`).
