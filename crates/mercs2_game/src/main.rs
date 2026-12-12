@@ -431,11 +431,17 @@ fn main() {
 /// — without this, `mercs2_game --game-dir <install>` would try to load the install folder as a save.
 const VALUE_FLAGS: &[&str] = &["--game-dir", "--wad", "--saves-dir", "--saves", "--level"];
 
-/// Whether `arg` is a value of `--shell-shot` or of a `--world-shot`, which each take two.
+/// Whether `arg` is a value of `--shell-shot`, of a `--world-shot` or of `--offscreen-view`, which each take two, or of a
+/// `--hold`, which takes three.
 fn is_shot_value(args: &[String], index: usize) -> bool {
-    args.iter()
-        .enumerate()
-        .any(|(at, a)| (a == "--shell-shot" || a == "--world-shot" || a == "--offscreen-view") && (index == at + 1 || index == at + 2))
+    args.iter().enumerate().any(|(at, a)| {
+        let values = match a.as_str() {
+            "--shell-shot" | "--world-shot" | "--offscreen-view" => 2,
+            "--hold" => 3,
+            _ => 0,
+        };
+        index > at && index <= at + values
+    })
 }
 
 /// GAME world population: once the engine's streaming world has loaded, spawn the PMC interior into
