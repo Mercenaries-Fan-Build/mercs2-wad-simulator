@@ -128,6 +128,8 @@ pub struct BankSlot {
     pub callbacks: Vec<CallbackId>,
     /// Seconds loading (`+0x1C`, [`LOAD_TIMEOUT`]).
     pub timer: f32,
+    /// The request's place among all requests: banks are answered, and call back, in this order.
+    seq: u64,
 }
 
 /// One wanted-bank entry (`{name hash, type hash, owner}`, `0x82364C10`).
@@ -146,6 +148,7 @@ pub struct BankManager {
     /// `+0x728`: a free entry is `None` (the exe's name hash 0).
     wanted: [Option<WantedBank>; WANTED_SLOTS],
     submitted: usize,
+    next_seq: u64,
     /// Completed callbacks, drained by the caller (VM fires the Lua `funcBatchComplete`).
     fired: Vec<CallbackId>,
 }
@@ -188,6 +191,7 @@ impl BankManager {
             _ => {}
         }
         self.submitted += 1;
+        self.next_seq += 1;
         self.slots.insert(
             key,
             BankSlot {
@@ -198,6 +202,7 @@ impl BankManager {
                 state: LoadState::Requested,
                 callbacks: callback.into_iter().collect(),
                 timer: 0.0,
+                seq: self.next_seq,
             },
         );
         true
@@ -341,16 +346,16 @@ impl BankManager {
         out
     }
 
-    /// The slots asked for whose data has not come in, in key order.
+    /// The slots asked for whose data has not come in, in the order they were asked for.
     pub fn pending_keys(&self) -> Vec<SlotKey> {
-        let mut out: Vec<SlotKey> = self
+        let mut out: Vec<(u64, SlotKey)> = self
             .slots
             .iter()
             .filter(|(_, s)| matches!(s.state, LoadState::Requested | LoadState::Loading))
-            .map(|(key, _)| *key)
+            .map(|(key, s)| (s.seq, *key))
             .collect();
         out.sort();
-        out
+        out.into_iter().map(|(_, key)| key).collect()
     }
 
     /// The text name of a slot, for messages.
