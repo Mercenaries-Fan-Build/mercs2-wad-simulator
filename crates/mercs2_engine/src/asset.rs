@@ -693,6 +693,68 @@ mod tests {
             assert!(audio.borrow().banks.pending().is_empty());
         }
 
+        /// The opening mission's music, from the scripts' calls to the mix: the boot loads the `music` banks
+        /// and the two music tables and declares the misc state (`mrxsoundbanks.lua:113`, `mrxmusic.lua:355`),
+        /// then `GetToBeach` turns dynamic music off and plays `mu_nomission_water_threat_01`
+        /// (`vzacon001.lua:250`, `mrxmusic.lua:478`). Nothing else plays, so the render is the track alone;
+        /// without the last call it is silent.
+        #[test]
+        fn the_opening_missions_music_plays_from_its_script_calls() {
+            use crate::script_host::GameScriptHost;
+            use mercs2_audio::stream::AUDIO_DIR;
+            use mercs2_script::{EngineHost, ScriptHost};
+            use std::path::Path;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let install = Path::new(&path).parent().and_then(Path::parent).expect("the install folder").to_path_buf();
+            let cue = mercs2_formats::hash::pandemic_hash_m2("mu_nomission_water_threat_01");
+            let play = |asked: bool| -> Vec<f64> {
+                let mut game = GameScriptHost::new("vz");
+                game.attach_sound_assets(std::rc::Rc::new(std::cell::RefCell::new(AssetSource::discover(&path, &[]).expect("mount the stack"))));
+                assert!(game.sound_bank_op_with_callback("music", false, true, 1), "music sound bank accepted");
+                assert!(game.sound_bank_op_with_callback("music", true, true, 2), "music wave bank accepted");
+                let audio = game.audio();
+                audio.borrow_mut().set_game_dir(install.clone());
+                audio.borrow_mut().open_stream_file(&format!("{AUDIO_DIR}\\music.pws"), "music.pws").expect("the music stream opens");
+                let host = std::rc::Rc::new(std::cell::RefCell::new(game));
+                let sh = ScriptHost::bare().expect("the Lua host");
+                sh.register_engine(host.clone()).expect("the engine binds");
+                sh.exec(
+                    r#"
+                    Pg.LoadAsset("MusicMarkers", "musicmarkers")
+                    Pg.LoadAsset("MusicTransitions", "musictransitions")
+                    Sound.AddFactionMusic("pmc")
+                    Sound.AddMusicState("misc_1", 0, -1, 0, 0, 4)
+                    Sound.AddMusicState("silence", 0, -1, 0, 0, 4)
+                    Sound.SetDynamicMusic(false)
+                    Sound.ClearMusicCues("misc_1")
+                    Sound.BindMusicCue("mu_nomission_water_threat_01", "misc_1")
+                    "#,
+                    "@boot",
+                )
+                .expect("the boot's calls run");
+                host.borrow_mut().serve_sound_banks().expect("the tables parse");
+                assert!(audio.borrow().music.decks().enabled(), "both tables are in memory");
+                if asked {
+                    sh.exec(r#"Sound.TransitionMusic("misc_1")"#, "@mission").expect("TransitionMusic runs");
+                }
+                let rms = (0..180)
+                    .map(|_| {
+                        host.borrow().update_sound_emitters(1.0 / 60.0);
+                        audio.borrow_mut().tick(1.0 / 60.0);
+                        let frame = audio.borrow_mut().render(735);
+                        f64::from(crate::audio::mixer::rms_i16(&frame))
+                    })
+                    .collect();
+                assert_eq!(audio.borrow().music.decks().current_cue(), if asked { cue } else { 0 });
+                rms
+            };
+            let heard = play(true);
+            let (early, late) = (heard[..30].iter().sum::<f64>(), heard[150..].iter().sum::<f64>());
+            println!("[music-test] 0x{cue:08X}: rms sum {early:.1} in the first half second, {late:.1} in the last");
+            assert!(late > 0.0, "the track is audible once faded in");
+            assert!(play(false).iter().all(|r| *r == 0.0), "nothing sounds unasked");
+        }
+
         /// `VO.Cue` from Lua plays the retail line's wave and calls its callback once the line has played
         /// to its end, with the callback's argument table ahead of the state (`gurpodium.lua`'s
         /// `CueFinished(uGuid)` and `mrxvosequence.lua`'s `_NextStage(sVoState)`). The line is stage 1
