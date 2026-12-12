@@ -237,6 +237,8 @@ pub struct BodyListChild {
     pub shape: BodyShape,
     /// The node record the shape's userData (`+0x08`) points at; `None` for the extra shape.
     pub node: Option<usize>,
+    /// That node's shape record's [`materials`](mercs2_formats::phy2_wrapper::ShapeRecord::materials).
+    pub materials: Vec<u32>,
     /// `+0x04` collisionFilterInfo, written by `FUN_0041ACD0` through `0x8C8860`.
     pub collision_filter_info: u32,
 }
@@ -280,7 +282,7 @@ impl BodyList {
     /// `0x8CB4E0` (via `FUN_00418200` `0x4182B6`): the list over `children` (filter infos 0 until
     /// `FUN_0041ACD0` writes them), its extents from recalcAabbExtents `0x8C8630` and every child enabled.
     fn new(children: Vec<(BodyShape, Option<usize>)>) -> Result<BodyList, String> {
-        let children: Vec<BodyListChild> = children.into_iter().map(|(shape, node)| BodyListChild { shape, node, collision_filter_info: 0 }).collect();
+        let children: Vec<BodyListChild> = children.into_iter().map(|(shape, node)| BodyListChild { shape, node, materials: Vec::new(), collision_filter_info: 0 }).collect();
         let (aabb_half_extents, aabb_center) = recalc_aabb_extents(&children)?;
         Ok(BodyList { children, aabb_half_extents, aabb_center, enabled_children: [u32::MAX; 8] })
     }
@@ -322,7 +324,7 @@ impl BodyList {
                 Ok(ListChild { shape, collision_filter_info: c.collision_filter_info })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Ok(ListShape { children, enabled_children: self.enabled_children })
+        Ok(ListShape { children, enabled_children: self.enabled_children, materials: self.children.iter().map(|c| c.materials.clone()).collect() })
     }
 }
 
@@ -1221,6 +1223,12 @@ fn build_node(build: &Build, n: usize, matrix: &Matrix, extra: Option<BodyShape>
         Some((s, node)) => (Some(s), node),
         None => (None, None),
     };
+    if let Some(BodyShape::List(list)) = &mut shape {
+        for c in &mut list.children {
+            let record = c.node.and_then(|n| model.records.nodes[n].shape);
+            c.materials = record.map(|s| model.records.shapes[s].materials.clone()).unwrap_or_default();
+        }
+    }
     // The second shape goes through the same filter first, its answer unused (`0x41AA8D`), then the body's (`0x41AA9F`).
     let link_shape = match link_shape {
         Some((mut s, node)) => {
