@@ -838,7 +838,7 @@ impl AudioEngine {
     /// An object with no position (`position_of` gives `None`) is one no longer in the sound object
     /// table (`DAT_01175FAC`): its emitter stays where it is, and — the record still holding cues —
     /// `FUN_006036C0` calls `FUN_00603D20(0, 0, 1)` (`0x00603B18`), which stops the cues that loop
-    /// for ever ([`stop_vanished_object_cues`](Self::stop_vanished_object_cues)). A finite cue plays
+    /// for ever ([`stop_record_cues`](Self::stop_record_cues)). A finite cue plays
     /// on to its end, and the record stays until its last cue has finished.
     pub fn update_object_emitters(&mut self, dt: f32, rng: &mut Lcg, mut position_of: impl FnMut(u64) -> Option<Vec3>) {
         let mut i = 0;
@@ -849,7 +849,7 @@ impl AudioEngine {
             let (object, emitter) = (self.objects[i].object, self.objects[i].emitter);
             match position_of(object) {
                 Some(p) => self.update_emitter(EmitterId(emitter), p, dt, rng),
-                None => self.stop_vanished_object_cues(i),
+                None => self.stop_record_cues(i, 0, true),
             }
             if self.objects[i].cues.is_empty() {
                 self.holders.remove(&emitter);
@@ -860,10 +860,25 @@ impl AudioEngine {
         }
     }
 
-    /// `FUN_00603D20(0, 0, 1)` on object record `record`, whose object has left the sound object
-    /// table. The body after its SecuROM splice (`0x00603D3B`, which loads the Pal engine
-    /// `[0x011763FC]` into `ebp`, returning to `0x00603D41`) walks the record's cue links in order;
-    /// for each, with arguments `hash` = 0, `all` = 0, `forever` = 1:
+    /// The cue hashes playing on `object`'s record, in start order, without those fading out after a stop.
+    pub fn object_cues(&self, object: u64) -> Vec<u32> {
+        let cues = self.objects.iter().filter(|o| o.object == object).flat_map(|o| &o.cues);
+        let playing = |h: CueHandle| self.playbacks.iter().any(|p| p.handle == h && p.state == RunState::Playing);
+        cues.filter(|c| playing(c.handle)).map(|c| c.cue).collect()
+    }
+
+    /// `FUN_00607610` case 1: `FUN_00603D20(hash, 0, 0)` on `object`'s record, which stops its first
+    /// playing cue of that hash. An object with no record has nothing to stop.
+    pub fn stop_object_cue(&mut self, object: u64, hash: u32) {
+        if let Some(record) = self.objects.iter().position(|o| o.object == object) {
+            self.stop_record_cues(record, hash, false);
+        }
+    }
+
+    /// `FUN_00603D20(hash, 0, forever)` on object record `record`; `(0, 0, 1)` is the call for an object
+    /// that has left the sound object table. The body after its SecuROM splice (`0x00603D3B`, which loads
+    /// the Pal engine `[0x011763FC]` into `ebp`, returning to `0x00603D41`) walks the record's cue links in
+    /// order; for each, with `all` = 0:
     ///
     /// 1. `forever` set: the link's cue instance is found in the Pal cue list (`[ebp+0x50]`, instance
     ///    `+0x14C` = link `+0x08`) and `FUN_00835910` says whether it loops for ever (`0x00603DC3`);
@@ -874,14 +889,13 @@ impl AudioEngine {
     ///    [`release`](Self::release)); a matching link then ends the walk (`0x00603E11`).
     ///
     /// The links stay in the record: a stopped cue is dropped at the update that finds it done.
-    fn stop_vanished_object_cues(&mut self, record: usize) {
-        const HASH: u32 = 0;
+    fn stop_record_cues(&mut self, record: usize, hash: u32, forever: bool) {
         for k in 0..self.objects[record].cues.len() {
             let link = self.objects[record].cues[k];
             let Some(i) = self.playbacks.iter().position(|p| p.handle == link.handle) else { continue };
-            let forever = loops_forever(&self.playbacks[i]);
-            let matches = link.cue == HASH;
-            if !(forever || matches) || self.playbacks[i].state != RunState::Playing {
+            let endless = forever && loops_forever(&self.playbacks[i]);
+            let matches = link.cue == hash;
+            if !(endless || matches) || self.playbacks[i].state != RunState::Playing {
                 continue;
             }
             let mut pb = self.take_playback(i);
@@ -1172,13 +1186,13 @@ impl AudioEngine {
                                 curves: m.curves.len(),
                             }));
                         };
-                        let value = param_value(m, params, &self.global_params, *param).map_err(CueError::Automation)?;
+                        let value = param_value(m, params, &self.global_params, *param);
                         check_curves(m, *param, value)?;
                     }
                 }
                 Automation::Curve { kind: crate::multitrack::CurveKind::Cue, .. } => {}
                 Automation::Curve { param, .. } => {
-                    let value = param_value(m, params, &self.global_params, *param).map_err(CueError::Automation)?;
+                    let value = param_value(m, params, &self.global_params, *param);
                     check_curves(m, *param, value)?;
                 }
                 Automation::Kind7 { cue, .. } => self.check_child(*cue, visited)?,
@@ -1893,7 +1907,7 @@ impl AudioEngine {
         } else {
             pb.cue_time += dt;
         }
-        let value = |p: u32| param_value(&m, &params, &globals, p);
+        let value = |p: u32| Ok(param_value(&m, &params, &globals, p));
         pb.cue_last = pb
             .cue_automation
             .step(&m.events, &m.curves, pb.cue_time, &value, &mut self.rng)
@@ -1973,7 +1987,7 @@ impl AudioEngine {
         } else {
             pb.tracks[t].time = old + dt;
         }
-        let value = |p: u32| param_value(m, cx.params, cx.globals, p);
+        let value = |p: u32| Ok(param_value(m, cx.params, cx.globals, p));
         let time = pb.tracks[t].time;
         let out = pb.tracks[t]
             .automation
@@ -2370,17 +2384,13 @@ fn check_curves(m: &MultiTrackCue, param: u32, value: f32) -> Result<(), CueErro
 }
 
 /// A curve parameter's value: a cue-local one (in the cue's parameter list) from the values given at
-/// start, else the global table, −1.0 when absent (`FUN_008349d0`, `FUN_0082f170`).
-fn param_value(
-    m: &MultiTrackCue,
-    local: &HashMap<u32, f32>,
-    globals: &HashMap<u32, f32>,
-    param: u32,
-) -> Result<f32, AutomationError> {
+/// start, 0.0 until one is given (the cue start's `FUN_00838D00`, `0x00838D4B`); else the global table,
+/// −1.0 when absent (`FUN_008349d0`, `FUN_0082f170`).
+fn param_value(m: &MultiTrackCue, local: &HashMap<u32, f32>, globals: &HashMap<u32, f32>, param: u32) -> f32 {
     if m.params.contains(&param) {
-        local.get(&param).copied().ok_or(AutomationError::ParameterUnset { param })
+        local.get(&param).copied().unwrap_or(0.0)
     } else {
-        Ok(globals.get(&param).copied().unwrap_or(-1.0))
+        globals.get(&param).copied().unwrap_or(-1.0)
     }
 }
 
