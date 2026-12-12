@@ -4010,6 +4010,7 @@ impl Mercs2Game {
         // The lights of the runtime entities follow their rows, which the frame's link pass has written.
         if let Some(stream) = &self.stream {
             stream.borrow().present_lights(&mut *ctx.scene);
+            stream.borrow().present_flares(&mut *ctx.scene);
         }
         // The muzzle gate reads the entities the colour pass drew in the last frame (their keys).
         self.runtime.gameplay.set_drawn_entities(ctx.scene.drawn_last_frame(ctx.scope));
