@@ -37,6 +37,10 @@ const KEY_CELLS: usize = 3;
 /// The row cell the cue hash is read from: `[[row+4]+0xC]`, the fourth cell (`0x028CC0AA`).
 const CUE_CELL: usize = 3;
 
+/// The third key of a weapon's shots (`0x00B98720`): the table's `Param` values for six takes, of which
+/// the weapon's sound handler draws one per weapon (`0x005FF7C0`).
+pub const SHOT_VARIANTS: [u32; 6] = [0x6333_F2BC, 0x3D31_7853, 0x5B2F_68F6, 0x6540_C1D5, 0x3B3E_4120, 0xE53B_7B27];
+
 /// The two sound tables, in the order the lookup scans them.
 #[derive(Debug)]
 pub struct SoundTables {
