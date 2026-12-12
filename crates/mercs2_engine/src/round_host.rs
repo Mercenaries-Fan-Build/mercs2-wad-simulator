@@ -552,6 +552,8 @@ pub struct FxRequest {
     pub frame: [f32; 16],
     /// `RedEffectComponent.Duration`, seconds.
     pub duration: f32,
+    /// `RedEffectComponent.ParticlesPerMeter`.
+    pub particles_per_meter: f32,
     /// `RedEffectComponent.AutoDelete`: the instance goes when the effect ends.
     pub auto_delete: bool,
 }
@@ -687,6 +689,7 @@ impl FireHost for EngineFireHost<'_> {
             hardpoint: flash.hardpoint,
             frame: flash.frame,
             duration: red.duration,
+            particles_per_meter: red.particles_per_meter,
             auto_delete: red.auto_delete != 0,
         });
         Ok(())
@@ -753,7 +756,7 @@ mod tests {
         let gm = RefCell::new(gm);
         let mut t = WeaponTemplates::default();
         t.effects.insert(0x8000_7212, WeaponEffects { muzzle_flash_hardpoint: 0xB148_6EF3, muzzle_flash_template: 0x8000_AED5, shell_eject_hardpoint: 0, shell_eject_template: 0 });
-        t.red_effect.insert(0x8000_AED5, RedEffect { effect: 0x6ADE_ED35, duration: 0.02, auto_delete: 1 });
+        t.red_effect.insert(0x8000_AED5, RedEffect { effect: 0x6ADE_ED35, duration: 0.02, particles_per_meter: 0.0, auto_delete: 1 });
         let (drawn, reported) = (BTreeSet::new(), RefCell::new(BTreeSet::new()));
         let (mut events, mut camera, mut fx) = (Vec::new(), Vec::new(), Vec::new());
         let (actors, infinite, linked) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
@@ -765,7 +768,7 @@ mod tests {
         host.muzzle_flash(MuzzleFlash { owner: 0x4000_0001, weapon: 0x4000_5256, template: 0x8000_0001, hardpoint: 0xB148_6EF3, frame }).unwrap();
         assert_eq!(
             fx,
-            [FxRequest { template: 0x8000_AED5, effect: 0x6ADE_ED35, owner: 0x4000_5256, hardpoint: 0xB148_6EF3, frame, duration: 0.02, auto_delete: true }],
+            [FxRequest { template: 0x8000_AED5, effect: 0x6ADE_ED35, owner: 0x4000_5256, hardpoint: 0xB148_6EF3, frame, duration: 0.02, particles_per_meter: 0.0, auto_delete: true }],
             "one request, on the template's effect; the template without a row makes none"
         );
         assert!(reported.borrow().contains(&0x0067_46D0) && reported.borrow().contains(&0x0067_3070));
