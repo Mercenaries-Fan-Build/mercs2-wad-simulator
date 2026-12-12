@@ -2316,7 +2316,7 @@ mod tests {
 
         let z0 = world.get::<&Transform>(car).unwrap().translation.z;
         for _ in 0..240 {
-            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &crate::gameplay::test_frame(), &crate::water_sim::WaterWorld::new().waterline(), 1.0 / 60.0);
+            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &crate::gameplay::test_frame(), &crate::water_sim::WaterWorld::new().waterline(), &mut Default::default(), 1.0 / 60.0);
         }
         let z1 = world.get::<&Transform>(car).unwrap().translation.z;
         assert_eq!(z1, z0, "the stand-in drive does not move a car");
