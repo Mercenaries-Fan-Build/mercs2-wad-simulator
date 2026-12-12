@@ -2994,6 +2994,10 @@ pub struct StreamingWorld {
     /// While a kill's spawns run, their keys whose template plays an effect are kept in `spawned_effects`.
     keeps_effects: bool,
     spawned_effects: Vec<(u32, u32)>,
+    /// The models the asset thread has made resident in the scene ([`Self::receive_assets`]): a round's model test answers "loaded" for these.
+    resident_models: std::collections::BTreeSet<u32>,
+    /// The keys of the rounds that have a render object ([`Self::round_model_test`]) and are drawn by [`Self::step_round_visuals`].
+    round_nodes: Vec<u32>,
     // --- collision delta (K2 S2) ---
     /// Per-model **local-space** render triangles for the TERRAIN tiles only — cached on first load and
     /// baked ONCE into the [`terrain_field`](Self::terrain_field) heightfield (retail `hkpHeightFieldShape`).
@@ -3291,6 +3295,8 @@ impl StreamingWorld {
             explosives: Vec::new(),
             keeps_effects: false,
             spawned_effects: Vec::new(),
+            resident_models: std::collections::BTreeSet::new(),
+            round_nodes: Vec::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
             collision_ops: Vec::new(),
@@ -4773,6 +4779,7 @@ impl StreamingWorld {
         }
         self.sync_render_flags(scene, world);
         self.gate_adopted(scene, world)?;
+        self.step_round_visuals(scene, world)?;
         Ok(())
     }
 
@@ -7222,17 +7229,7 @@ impl StreamingWorld {
         }
         let tiny = matches!(o.node, crate::worldutil::NodeSource::Model { tiny_geometry: true, .. });
         let wake = self.record_radius(key)?;
-        let resource_flags = match self.resource_flags.get(&model) {
-            Some(&f) => f,
-            None => {
-                let c = wad::extract_container(&mut self.wad, model)?;
-                let f = mercs2_formats::model_cubeize::parse_model_header(&c)
-                    .ok_or_else(|| format!("0x00470D60: model 0x{model:08X} has no INFO leaf for its resource's +0x18"))?
-                    .flags;
-                self.resource_flags.insert(model, f);
-                f
-            }
-        };
+        let resource_flags = self.resource_flags_of(model)?;
         if tiny {
             let mut guids = self.guids.borrow_mut();
             let node = guids.new_render_node(mercs2_core::RenderNode::constructed(mercs2_core::RenderNodeClass::Tiny, model, resource_flags));
@@ -7273,6 +7270,137 @@ impl StreamingWorld {
             println!(
                 "[stand-in] model 0x{model:08X} (first 0x{key:08X}): FUN_004CFED0, the ModelName complete's state-machine start (0x669845), is not ported but for its kit outfit (0x4D0383..0x4D0466): the machine runs from InitState at the visual build"
             );
+        }
+        Ok(())
+    }
+
+    /// The model resource's `+0x18` word (the model's `INFO` `+0x1C`, `0x00470D60`), read once per model.
+    fn resource_flags_of(&mut self, model: u32) -> Result<u32, String> {
+        if let Some(&f) = self.resource_flags.get(&model) {
+            return Ok(f);
+        }
+        let c = wad::extract_container(&mut self.wad, model)?;
+        let f = mercs2_formats::model_cubeize::parse_model_header(&c)
+            .ok_or_else(|| format!("0x00470D60: model 0x{model:08X} has no INFO leaf for its resource's +0x18"))?
+            .flags;
+        self.resource_flags.insert(model, f);
+        Ok(f)
+    }
+
+    /// `key`'s own ModelName row (`0x00DF6C08`, [`crate::worldutil::TemplateRecords::models`]), for the rounds' template climb.
+    pub(crate) fn model_name_row(&self, key: u32) -> Option<u32> {
+        self.templates.models.get(&key).copied()
+    }
+
+    /// `key`'s ModelName row's hash (own, else its template's: [`PlacedObject::model`]); `None` for no row.
+    pub(crate) fn model_name_of(&self, key: u32) -> Option<u32> {
+        self.catalog.get(key).and_then(|o| o.model).or_else(|| self.templates.models.get(&key).copied())
+    }
+
+    /// The model test `FUN_0052F390` (`0x02466DB0`, read from the new-game dump) for the round `key`, answering
+    /// `(row, out)` as [`mercs2_combat::round_spawn::RoundHost::model_test`]:
+    /// - no ModelName row or hash 0, or no model resource: `(false, false)`;
+    /// - the resource not loaded (`+0x14` not 2 or 4: here, not resident in the scene): `(true, true)`; the load is asked
+    ///   of the asset thread, so later rounds find it;
+    /// - loaded: a Full render object is made from the resource (`0x84AC20`, `0x471FB0`, as the ModelName complete makes
+    ///   its own) and set as the key's render object (`0x649CB0`, which makes the RuntimeSceneObject record): `(true, false)`.
+    ///   The round has no model instance: its object is drawn in the model's bind pose ([`Self::step_round_visuals`]).
+    pub(crate) fn round_model_test(&mut self, key: u32) -> Result<(bool, bool), String> {
+        let Some(model) = self.model_name_of(key).filter(|&m| m != 0) else { return Ok((false, false)) };
+        if !wad::has_model(&self.wad, model) {
+            return Ok((false, false));
+        }
+        if !self.resident_models.contains(&model) {
+            let node = self.catalog.get(key).ok_or_else(|| format!("0x0052F390: round 0x{key:08X} is not catalogued"))?.node;
+            let paths = wad::stack_paths(&self.wad);
+            self.assets.get_or_insert_with(|| AssetThread::start(paths)).request(model, AssetJob::Model { hash: model, node })?;
+            return Ok((true, true));
+        }
+        let flags = self.resource_flags_of(model)?;
+        let wake = self.record_radius(key)?;
+        let mut guids = self.guids.borrow_mut();
+        let node = guids.new_render_node(mercs2_core::RenderNode::constructed(mercs2_core::RenderNodeClass::Full, model, flags));
+        guids.set_render_object(key, node, || Ok(wake))?;
+        drop(guids);
+        if !self.round_nodes.contains(&key) {
+            self.round_nodes.push(key);
+        }
+        Ok((true, false))
+    }
+
+    /// A weapon's visual brings its round's model with it: the ammo template's ModelName model is asked of the asset thread when
+    /// the weapon's entity is drawn, so it is resident before the first shot (the exe's model test finds it loaded: its "not
+    /// loaded" answer is the one that keeps a round's `0x400` clear, which the flight step skips).
+    fn request_ammo_model(&mut self, weapon_template: u32) -> Result<(), String> {
+        let Some(base) = self.templates.weapons.projectile_base.get(&weapon_template) else { return Ok(()) };
+        let ammo = base.ammo_template;
+        let Some(model) = self.templates.models.get(&ammo).copied().filter(|&m| m != 0) else { return Ok(()) };
+        if self.resident_models.contains(&model) || !wad::has_model(&self.wad, model) {
+            return Ok(());
+        }
+        let node = crate::worldutil::NodeSource::Model { model, tiny_geometry: self.templates.tiny_geometry.contains(&ammo) };
+        let paths = wad::stack_paths(&self.wad);
+        self.assets.get_or_insert_with(|| AssetThread::start(paths)).request(model, AssetJob::Model { hash: model, node })
+    }
+
+    /// The pool return's `FUN_00649C60` + `FUN_00649DE0` (`0x00531570`): `key`'s render object (`+0x34`) comes off its
+    /// record, which goes with it when it holds no model instance either, and is the pool entry's now; 0 for none.
+    pub(crate) fn round_instance_acquire(&mut self, key: u32) -> Result<u32, String> {
+        let mut guids = self.guids.borrow_mut();
+        let object = guids.runtime_scene(key).map_or(0, |r| r.render_object);
+        if object != 0 {
+            guids.clear_render_object(key)?;
+        }
+        Ok(object)
+    }
+
+    /// The pool tick's instance drop `FUN_00649CB0` (`0x0053174E`): the pool entry's render object `object` is `key`'s again.
+    pub(crate) fn round_instance_drop(&mut self, key: u32, object: u32) -> Result<(), String> {
+        let wake = self.record_radius(key)?;
+        self.guids.borrow_mut().set_render_object(key, object, || Ok(wake))?;
+        if !self.round_nodes.contains(&key) {
+            self.round_nodes.push(key);
+        }
+        Ok(())
+    }
+
+    /// The pool's eviction (`[[0x00E7ADFC]+0x104]`): the render object goes on the free list, as a deactivate's does.
+    pub(crate) fn round_instance_free(&mut self, object: u32) {
+        self.guids.borrow_mut().destroy_render_node(object);
+    }
+
+    /// The drawn object of each round with a render object ([`Self::round_model_test`]): built from the node's model in the
+    /// model's bind pose once it is resident, and placed at the frame of the round's RuntimeSceneObject record, which the
+    /// round's flight writes each step (`0x0052FCF0`, `0x00530200`). A round the destroy took leaves the list; its visual
+    /// goes with the destroy ([`Self::remove_entity_rows`]).
+    fn step_round_visuals(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
+        use mercs2_core::glam::{Quat, Vec3};
+        use mercs2_core::{AnimState, ModelRef, SkinPalette, Transform};
+        for key in std::mem::take(&mut self.round_nodes) {
+            let held = self.guids.borrow().runtime_scene(key).copied().filter(|r| r.render_object != 0);
+            let node = held.and_then(|r| self.guids.borrow().render_node(r.render_object).copied());
+            let (Some(r), Some(node)) = (held, node) else {
+                // The object left the record (the pool return, the destroy): its drawn model goes.
+                self.despawn_visual(key, scene, world);
+                continue;
+            };
+            let mut t = Transform::from_translation(Vec3::from(r.pos));
+            t.rotation = Quat::from_xyzw(r.quat[0], r.quat[1], r.quat[2], r.quat[3]);
+            match self.prop_ents.get(&key).copied() {
+                Some(e) => {
+                    if let Ok(mut cur) = world.get::<&mut Transform>(e) {
+                        *cur = t;
+                    }
+                }
+                None if scene.has_model(self.scope, node.model) => {
+                    let rest = scene.model_rest_palette(self.scope, node.model);
+                    let e = world.spawn((t, ModelRef { model: node.model }, AnimState::default(), SkinPalette { mats: rest }));
+                    let e = self.onto_bound(world, key, e)?;
+                    self.bind_visual(key, node.model, e);
+                }
+                None => {}
+            }
+            self.round_nodes.push(key);
         }
         Ok(())
     }
@@ -7762,6 +7890,7 @@ impl StreamingWorld {
                 AssetReady::Model { model: m, lod, tiny, collision, node, sphere, havok, mixr } => {
                     let m = *m;
                     thread.pending.remove(&m.hash);
+                    self.resident_models.insert(m.hash);
                     match lod {
                         Some(lod) => scene.load_model_chain(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin, lod),
                         None => scene.load_model(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin),
@@ -7808,6 +7937,7 @@ impl StreamingWorld {
     /// so it exists while it is awake. An adopted key gets none. Spawn or despawn to match.
     fn sync_visual(&mut self, key: u32, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
         let Some(parent) = self.catalog.get(key).map(|o| o.parent) else { return Ok(()) };
+        self.request_ammo_model(parent)?;
         // A round a weapon fired: its ModelName complete returns before it makes a render object or a RuntimeSceneObject
         // record ([`Self::model_name_complete`]), so nothing draws it.
         let pp = self.templates.weapons.projectile_physics.get(&parent).map(|p| (p.fired_from_weapon, 0));
