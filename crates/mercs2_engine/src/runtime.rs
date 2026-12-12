@@ -418,7 +418,13 @@ impl GameRuntime {
             let actors = AwakeActorRows(guids.clone());
             let mut frame = self.frame(viewers, &links);
             frame.actors = &actors;
+            // The damage flags the scripts set ride on the entities the applier reads (`Object.SetInvincible` / `SetUnkillable`).
+            host.sync_damage_flags(&mut world.borrow_mut());
             self.tick(&mut world.borrow_mut(), &mut host.player_mut(), &frame, dt);
+        }
+        // The kill handler's posts to the object-death queue `0x011BA250`, taken by the event walk in the next pump.
+        for record in self.gameplay.take_object_deaths() {
+            host.post_object_death(record);
         }
         // The fire path's posts this step (the mapper's and the weapon driver's): the weapon event queue `0x01271990`
         // and the camera message ring `0x011C2B68` are the script host's.
