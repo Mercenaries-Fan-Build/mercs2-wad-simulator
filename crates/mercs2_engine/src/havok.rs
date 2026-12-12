@@ -1659,8 +1659,18 @@ pub struct CarActorWheel {
     pub forward: [f32; 3],
     /// `+0x6C`..`+0x74`: the wheel's side axis (the body's first column, turned likewise).
     pub side: [f32; 3],
+    /// `+0x78`..`+0x80`: where the wheel's middle is shown, in the world (the exe keeps it in the body's space;
+    /// [`CarActorWheel::shown`] takes it there); `0x44EB50`'s.
+    pub shown_at: [f32; 3],
     /// `+0x84`: the steering angle shown (eased by min(5·dt, 1), `0x44FBD3`); 0 from the ctor.
     pub shown_steer: f32,
+    /// `+0x88`: the wheel's turn (radians, within ±π), `0x44EB50`'s; 0 from the ctor.
+    pub spin: f32,
+    /// `+0x8C`: the extra turning speed (rad/s) of a driven wheel spinning on the spot, `0x44EB50`'s.
+    pub wheelspin: f32,
+    /// `+0xF0` − the actor's `+0x1F0` (`ExtraInvisibleSpringLength`, record `+0x10C`), which `0x44EB50` takes
+    /// each frame: the spring's length that is shown.
+    pub shown_travel: f32,
     /// `+0x90`: the steering angle (radians, `0x44F680`); 0 from the ctor.
     pub steer_angle: f32,
     /// `+0x94`, `+0x98`: the tyre's lengthwise and sideways coefficients (`0x44F050`); `FrictionFwd` and
@@ -1696,6 +1706,62 @@ pub struct CarActorWheel {
     pub rev180_friction: f32,
     /// `+0x120`: the wheel steers: its `Axle` is 0 (`sete`, `0x44DF79`).
     pub steers: bool,
+}
+
+/// The wheels of a car's actor as its pose takes them this frame ([`HavokGame::car_wheels`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShownWheels(pub Vec<crate::pose::ShownWheel>);
+
+impl CarActorWheel {
+    /// `0x44EB50(wheel; dt, actor, the body's inverse matrix)`: where the wheel is shown and how far it has
+    /// turned.
+    /// - The position: from the top of the suspension toward the wheel's bottom, its length less `Radius`, at
+    ///   least −0.1 `Radius` and at most [`CarActorWheel::shown_travel`] (not below 0).
+    /// - With dt not 0 the turn: the body's speed at the wheel's bottom along the wheel's forward axis over
+    ///   `Radius`, plus the spin on the spot, by dt, kept within ±π. The spin on the spot is a wheel's that does
+    ///   not steer on a car whose owner's `+0x40` is set (`player`): toward sign · (throttle − brake) · 10 ×
+    ///   min(2 · (1 − clamp(0.2 · |speed|)), 1), at least 25 × clamp(`donut_time` / 2), at [`car_lerp`]'s rate
+    ///   0.9; 0 for any other.
+    ///
+    /// `f32` throughout, where the exe's length, clamps and wrap pass over x87 and a `floor` in double.
+    fn show(&mut self, body: &mercs2_physics::hkp::Motion, (throttle, brake, donut_time): (f32, f32, f32), player: bool, dt: f32) {
+        let down = Vec3::from(self.contact) - Vec3::from(self.hardpoint);
+        let length = down.length();
+        let dir = if length > 1e-4 { down / length } else { down };
+        let reach = (length - self.radius).min(self.shown_travel.max(0.0)).max(-self.radius * 0.1);
+        self.shown_at = (Vec3::from(self.hardpoint) + dir * reach).to_array();
+        if dt == 0.0 {
+            return;
+        }
+        let [x, y, z] = self.contact;
+        let v = body.point_velocity([x, y, z, 0.0]);
+        let speed = Vec3::from(self.forward).dot(Vec3::from_slice(&v[..3]));
+        self.wheelspin = if !self.steers && player {
+            let slow = ((1.0 - (speed.abs() * 0.2).clamp(0.0, 1.0)) * 2.0).min(1.0);
+            let sign = if speed < 0.0 { -1.0 } else { 1.0 };
+            let target = (sign * slow * (throttle - brake) * 10.0).max((donut_time * 0.5).clamp(0.0, 1.0) * 25.0);
+            car_lerp(0.9, dt, self.wheelspin, target)
+        } else {
+            0.0
+        };
+        let turn = (speed / self.radius + self.wheelspin) * dt + self.spin;
+        self.spin = turn - ((turn + std::f32::consts::PI) / std::f32::consts::TAU).floor() * std::f32::consts::TAU;
+    }
+
+    /// `0x6813D0`'s record of the wheel, its position taken into the model's space by the entity's transform `t`.
+    /// A `Vis*Bone` word of 0 is the `SuspBone` (`0x44E096`–`0x44E0C0`).
+    fn shown(&self, t: &mercs2_core::Transform) -> crate::pose::ShownWheel {
+        let r = &self.record;
+        let or = |bone: u32| if bone == 0 { r.susp_bone } else { bone };
+        crate::pose::ShownWheel {
+            position: (t.rotation.inverse() * (Vec3::from(self.shown_at) - t.translation)).to_array(),
+            yaw: self.steers.then_some(-self.shown_steer),
+            spin: self.spin,
+            position_bone: or(r.vis_pos_bone),
+            yaw_bone: or(r.vis_yaw_bone),
+            spin_bone: or(r.vis_rot_bone),
+        }
+    }
 }
 
 /// The car actor's gearbox block (`+0x94`, 0xD8 bytes) as `0x44FC10` fills it from the record (the
@@ -4655,6 +4721,17 @@ fn car_actor(records: CarRecords, hier: &[HierNode], guid: u32, body: &mut Built
     })
 }
 
+impl CarActor {
+    /// `0x44DE50(dt)`, which the wheel pose controller's collect calls once a frame: each wheel shown on the
+    /// body's `motion` ([`CarActorWheel::show`]). `player` is the owner's `+0x40`.
+    pub fn show_wheels(&mut self, motion: &mercs2_physics::hkp::Motion, player: bool, dt: f32) {
+        let drive = (self.throttle, self.brake, self.donut_time);
+        for w in &mut self.wheels {
+            w.show(motion, drive, player, dt);
+        }
+    }
+}
+
 /// The wheel ctor `0x44DF60` past its bone (the transform is the caller's): the axle's block of the
 /// record ([`CAR_WHEEL_BLOCKS`], `Axle` 0 the front) copied to `+0xF4`..`+0x11C` (x87 `fld`/`fstp`),
 /// `+0x118` = −1, the cast length (SSE), `SteerMaxAngle`; the grip `0x44EAC0` with `HiSpeedGrip`; the
@@ -4686,6 +4763,10 @@ fn car_wheel(record: &mercs2_formats::car_physics::CarPhysics, w: &CarWheel, tra
         contact: [0.0; 3],
         forward: [0.0; 3],
         side: [0.0; 3],
+        shown_at: [0.0; 3],
+        spin: 0.0,
+        wheelspin: 0.0,
+        shown_travel: cast_length - record.f32(CAR_EXTRA_INVISIBLE_SPRING_LENGTH),
         shown_steer: 0.0,
         steer_angle: 0.0,
         fwd_coef: f(WHEEL_FRICTION_FWD),
@@ -6270,6 +6351,30 @@ impl HavokGame {
         }
     }
 
+    /// The wheel pose controller's collect `0x6813D0(dt)` for every car [`Self::car_transforms`] places, once a
+    /// frame and after it: the actor's wheels shown ([`CarActor::show_wheels`]) and their records put on the
+    /// entity ([`ShownWheels`]) for the pose ([`crate::pose::pose_wheels`]). The controller is the one `0x683D70`
+    /// makes for a `_CarPhysicsV2` entity; no boat or helicopter has it.
+    pub fn car_wheels(&mut self, ecs: &mut World, world: &HavokWorld, dt: f32) {
+        for (&e, c) in &self.car_entities {
+            let car = self.cars.get_mut(&c.guid).expect("a car entity's car");
+            let body = car.bodies[0];
+            let Some(actor) = car.actor.as_mut() else { continue };
+            if !world.entities.bodies[body].in_world() || ecs.get::<&mercs2_vehicle::components::Dormant>(e).is_ok() {
+                continue;
+            }
+            let Ok(t) = ecs.get::<&mercs2_core::Transform>(e).map(|t| *t) else { continue };
+            actor.show_wheels(world.motion(body), self.links.owner_flag_40(c.guid) == Some(true), dt);
+            let shown: Vec<_> = actor.wheels.iter().map(|w| w.shown(&t)).collect();
+            if let Ok(mut held) = ecs.get::<&mut ShownWheels>(e) {
+                held.0 = shown;
+                continue;
+            }
+            // The entity was just read, so it takes the component.
+            let _ = ecs.insert_one(e, ShownWheels(shown));
+        }
+    }
+
     /// The car owner `guid`'s teardown `0x42F340`: each link's teardown in link order (the owner's physics
     /// off, `0x41D630`; the link off the walker list; the link, its actions and its body released), then the
     /// phantom off (`0x4327D0(0)` at `0x42F3FC`, [`CarRayOwner::phantom_off`]) and the owner off the owner list
@@ -6839,6 +6944,7 @@ pub fn step<W: BuoyancyWater>(
     game.pump_owner_messages(world)?;
     mercs2_vehicle::boat_transform_system(ecs, world);
     game.car_transforms(ecs, world);
+    game.car_wheels(ecs, world, dt);
     Ok(())
 }
 
@@ -7336,7 +7442,7 @@ mod tests {
     }
 
     /// The `_HumanPhysics` record of template 0x80000003 "mattias".
-    fn mattias() -> mercs2_formats::human_physics::HumanPhysics {
+    pub(super) fn mattias() -> mercs2_formats::human_physics::HumanPhysics {
         mercs2_formats::human_physics::HumanPhysics {
             mass: 100.0,
             proxy_capsule_radius: 0.4,
@@ -14964,8 +15070,277 @@ mod retail {
         assert_eq!(rt.havok_game.links.owner_flag_40(car_key), Some(true), "still the player's drive");
         sh.exec("assert(Vehicle.Exit(uHero))", "@exit").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(drain(&mut rt), 1, "the exit's seat change");
+        // `0x53AE71`: the exit puts the hero where one of the car's entrances is.
+        let at = |k: u32| guids.borrow().scene(k).map(|r| r.pos);
+        let doors: Vec<_> = sw.borrow().entrance_links().attached_under(car_key).into_iter().map(at).collect();
+        assert!(!doors.is_empty() && at(hero).is_some() && doors.contains(&at(hero)), "the hero {:?}, the entrances {doors:?}", at(hero));
         frame(&mut rt, &mut ecs, &mut player);
         assert_eq!(rt.havok_game.links.owner_flag_40(car_key), Some(false), "the pump hands the leave's kind 7 to 0x433430");
+    }
+
+    /// The car's wheels as the pose shows them ([`HavokGame::car_wheels`], [`crate::pose::pose_wheels`] on the car
+    /// model's own rig), parked and then driven with the steering held over.
+    /// - Parked, two seconds: nothing turns or steers, and each wheel stands on the ground, its middle its radius
+    ///   over its hit point.
+    /// - Driven, a second and a half: each wheel turns by its ground speed over its radius each frame (forward, so
+    ///   the top goes toward the nose), the front ones' nodes point along the actor's steered forward axis, well
+    ///   off the nose, and the rear ones' along the nose.
+    #[test]
+    fn a_driven_cars_wheels_turn_and_steer_and_a_parked_cars_stay() {
+        const GUID: u32 = 0x4004_9FBC;
+        const HERO: u32 = 0x4000_5398;
+        const SEAT: u32 = 0x4004_9FC6;
+        let (mut rt, mut ecs, mut player, e, _) = driven_car_runtime();
+        let templates = crate::worldutil::TemplateRecords::load(&mut crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        let (_, _, _, stats) = crate::model::Model::load(&mut open_vz_wad(), templates.models[&0x8000_63D8]).unwrap_or_else(|e| panic!("{e}")).flatten();
+        let rig = stats.skin_data().rig;
+        let frame = |rt: &mut crate::runtime::GameRuntime, ecs: &mut World, player: &mut mercs2_player::PlayerWorld, controls: &[(u32, f32)]| {
+            for &(id, payload) in controls {
+                rt.gameplay.post_controls(mercs2_vehicle::components::VehicleClass::Car, &[mercs2_vehicle::CommandRecord::new(GUID, id, payload)]).unwrap_or_else(|e| panic!("{e}"));
+            }
+            rt.car_frame(ScriptSeats::of_rows(&[(GUID, SEAT, Some(1), vec![(HERO, 0)])], &[]), Some(u64::from(GUID)));
+            runtime_frame(rt, ecs, player);
+        };
+        let spins = |rt: &crate::runtime::GameRuntime| rt.havok_game.car(GUID).expect("the car").actor.as_ref().expect("the actor").wheels.iter().map(|w| w.spin).collect::<Vec<_>>();
+        // A node's axis `k` in the world, and its place.
+        let node = |ecs: &World, hash: u32, k: usize| -> (Vec3, Vec3) {
+            let wheels = ecs.get::<&ShownWheels>(e).expect("the car shows its wheels");
+            let posed = crate::pose::pose_wheels(&rig, &crate::pose::bind_qs(&rig), &wheels.0);
+            let m = posed.nodes[rig.iter().position(|b| b.name_hash == hash).expect("the wheel's node")];
+            let t = *ecs.get::<&mercs2_core::Transform>(e).expect("the car entity");
+            ((t.rotation * Vec3::from_slice(&m[k][..3])).normalize(), t.translation + t.rotation * Vec3::from_slice(&m[3][..3]))
+        };
+        let bones = |ecs: &World| ecs.get::<&ShownWheels>(e).expect("the car shows its wheels").0.clone();
+        for _ in 0..120 {
+            frame(&mut rt, &mut ecs, &mut player, &[]);
+        }
+        let rest = spins(&rt);
+        for _ in 0..60 {
+            frame(&mut rt, &mut ecs, &mut player, &[]);
+        }
+        for (k, (a, b)) in rest.iter().zip(spins(&rt)).enumerate() {
+            assert!((a - b).abs() < 0.02, "parked, wheel {k} turned {} rad in a second", b - a);
+        }
+        let shown = bones(&ecs);
+        assert_eq!(shown.len(), 4);
+        for (k, w) in rt.havok_game.car(GUID).expect("the car").actor.as_ref().expect("the actor").wheels.iter().enumerate() {
+            let (_, at) = node(&ecs, shown[k].position_bone, 0);
+            let over = at.y - w.hit_point[1];
+            println!("[wheels] parked {k}: middle {at:?}, {over:.3} over its hit point, radius {:.3}, yaw {:?}", w.radius, shown[k].yaw);
+            assert!((over - w.radius).abs() < 0.12, "wheel {k} is {over} over the ground, radius {}", w.radius);
+            assert!(shown[k].yaw.is_none_or(|y| y.abs() < 0.01));
+        }
+        let mut turned = [0.0f32; 4];
+        for _ in 0..90 {
+            let before = spins(&rt);
+            frame(&mut rt, &mut ecs, &mut player, &[(CAR_COMMAND_THROTTLE, 1.0), (CAR_COMMAND_STEER, 0.5)]);
+            for (k, (a, b)) in before.iter().zip(spins(&rt)).enumerate() {
+                let d = b - a;
+                turned[k] += if d < -std::f32::consts::PI { d + std::f32::consts::TAU } else if d > std::f32::consts::PI { d - std::f32::consts::TAU } else { d };
+            }
+        }
+        let shown = bones(&ecs);
+        let body = rt.havok_game.car(GUID).expect("the car").bodies[0];
+        let nose = Vec3::from_slice(&rt.havok.motion(body).rotation[2][..3]);
+        for (k, w) in rt.havok_game.car(GUID).expect("the car").actor.as_ref().expect("the actor").wheels.iter().enumerate() {
+            // The axle (the node's X) neither spins nor leans; the forward axis is square to it.
+            let (axle, _) = node(&ecs, shown[k].spin_bone, 0);
+            let forward = Vec3::from(w.forward);
+            println!("[wheels] driven {k}: steers {} turned {:.1} rad, axle·forward {:.3}, axle·nose {:.3}, yaw {:?}", w.steers, turned[k], axle.dot(forward), axle.dot(nose), shown[k].yaw);
+            assert!(turned[k] > 10.0, "wheel {k} turned {} rad", turned[k]);
+            assert!(axle.dot(forward).abs() < 0.12, "wheel {k}'s axle is not square to its forward axis");
+            assert_eq!(axle.dot(nose).abs() > 0.1, w.steers, "only a steering wheel's axle leaves the car's");
+        }
+    }
+
+    /// The flat ground at `0` under a walking human, with no walls: what the character's step reads of the fixed
+    /// world in the tests below.
+    struct FlatGround(f32);
+
+    impl mercs2_core::PhysicsQuery for FlatGround {
+        fn raycast(&self, _: Vec3, _: Vec3, _: f32) -> Option<mercs2_core::RayHit> {
+            None
+        }
+        fn closest_point(&self, _: Vec3, _: f32) -> Option<mercs2_core::physics_query::ClosestPoint> {
+            None
+        }
+        fn move_character(&self, pos: Vec3, delta: Vec3, _: f32, _: f32, _: f32) -> Vec3 {
+            pos + delta
+        }
+    }
+
+    impl mercs2_core::LocomotionQuery for FlatGround {
+        fn ground_height(&self, _: Vec3, _: f32, _: f32) -> Option<f32> {
+            Some(self.0)
+        }
+        fn water_column(&self, _: f32, _: f32) -> Option<mercs2_core::WaterColumn> {
+            None
+        }
+    }
+
+    /// [`driven_car_runtime`]'s car settled on its wheels, with a hero on foot `offset` from it on flat ground at
+    /// the car's wheels' height.
+    struct Walk {
+        rt: crate::runtime::GameRuntime,
+        ecs: World,
+        player: mercs2_player::PlayerWorld,
+        hero: mercs2_player::PlayerController,
+        car: usize,
+        ground: FlatGround,
+    }
+
+    impl Walk {
+        fn beside_the_car(offset: Vec3) -> Walk {
+            const HERO: u32 = 0x4000_5398;
+            let (mut rt, mut ecs, mut player, _, spot) = driven_car_runtime();
+            for _ in 0..120 {
+                rt.car_frame(ScriptSeats::of_rows(&[], &[]), None);
+                runtime_frame(&mut rt, &mut ecs, &mut player);
+            }
+            let car = rt.havok_game.car(0x4004_9FBC).expect("the car").bodies[0];
+            let at = Vec3::from_slice(&rt.havok.motion(car).translation[..3]);
+            let start = Vec3::new(at.x + offset.x, spot.y + offset.y, at.z + offset.z);
+            let e = ecs.spawn((mercs2_core::Transform::from_translation(start), mercs2_core::AnimState::default()));
+            crate::locomotion::activate_human(&mut ecs, &mut rt.havok_game, &mut rt.havok, e, HERO, &super::tests::mattias(), start, crate::locomotion::Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+            let mut hero = mercs2_player::PlayerController::new(start);
+            hero.entity = Some(e);
+            hero.clips = Some(mercs2_player::LocomotionClips { idle: 1, walk: 2, run: 3 });
+            hero.activate(super::tests::mattias());
+            Walk { rt, ecs, player, hero, car, ground: FlatGround(spot.y) }
+        }
+
+        fn car_at(&self) -> Vec3 {
+            Vec3::from_slice(&self.rt.havok.motion(self.car).translation[..3])
+        }
+
+        /// One frame as the game loop runs it: the hero's step, the character pass, the physics step.
+        fn frame(&mut self, walk: Vec3, pass: bool) {
+            let input = mercs2_player::LocomotionInput { move_dir: walk, ..Default::default() };
+            self.hero.update(&mut self.ecs, input, &self.ground, STEP);
+            if pass {
+                crate::locomotion::character_pass(&mut self.ecs, &mut self.rt.havok_game, &mut self.rt.havok, crate::locomotion::Walkers::Hero(&mut self.hero), STEP);
+            } else {
+                crate::locomotion::follow_humans(&self.ecs, &mut self.rt.havok_game, &mut self.rt.havok);
+            }
+            self.rt.car_frame(ScriptSeats::of_rows(&[], &[]), None);
+            runtime_frame(&mut self.rt, &mut self.ecs, &mut self.player);
+        }
+    }
+
+    /// The hero runs at the side of a parked car for two seconds: the character pass stops it at the car's side,
+    /// half a car's width and its own radius from the car's middle. Controls: without the pass (the step the game
+    /// ran before it) the same run goes through the car and out the far side; and the run past the car's end, with
+    /// the pass, covers the whole way.
+    #[test]
+    fn the_hero_stops_at_a_parked_cars_side() {
+        let run = |offset: Vec3, pass: bool| {
+            let mut w = Walk::beside_the_car(offset);
+            let car = w.car_at();
+            for _ in 0..120 {
+                w.frame(-Vec3::X, pass);
+            }
+            let end = (w.hero.pos - car, w.car_at() - car);
+            let clock = std::time::Instant::now();
+            for _ in 0..1000 {
+                crate::locomotion::character_pass(&mut w.ecs, &mut w.rt.havok_game, &mut w.rt.havok, crate::locomotion::Walkers::Hero(&mut w.hero), STEP);
+            }
+            println!("[walk] from {offset:?} pass {pass}: the hero {:?} from the car's start, the car moved {:?}; a pass takes {:?}", end.0, end.1, clock.elapsed() / 1000);
+            end
+        };
+        let (through, _) = run(Vec3::new(4.0, 0.0, 0.0), false);
+        assert!(through.x < -3.0, "without the pass the hero runs through the car: {through:?}");
+        let (stopped, moved) = run(Vec3::new(4.0, 0.0, 0.0), true);
+        assert!(stopped.x > 0.8 && stopped.x < 2.0, "at the car's side: {stopped:?}");
+        assert!(stopped.y.abs() < 2.0 && moved.length() < 0.5, "on the ground, and the car stands: {stopped:?} {moved:?}");
+        let (past, _) = run(Vec3::new(4.0, 0.0, 8.0), true);
+        assert!(past.x < -3.0, "nothing in the way: {past:?}");
+    }
+
+    /// The hero dropped on a parked car lands on it, stands there at rest as on the ground, walks off its side and
+    /// is on the ground again.
+    #[test]
+    fn the_hero_stands_on_a_parked_car_and_walks_off() {
+        let mut w = Walk::beside_the_car(Vec3::new(0.0, 4.0, 0.0));
+        for k in 0..150 {
+            w.frame(Vec3::ZERO, true);
+            if k % 25 == 24 {
+                println!("[roof] {k}: {:?} over the ground {:.3}, {:?}", w.hero.pos, w.hero.pos.y - w.ground.0, w.hero.state);
+            }
+        }
+        let up = w.hero.pos.y - w.ground.0;
+        assert!(up > 0.8 && up < 2.5, "on the car, {up} m over the ground");
+        let held = w.hero.pos;
+        for _ in 0..60 {
+            w.frame(Vec3::ZERO, true);
+            assert_eq!(w.hero.state, mercs2_player::CharacterState::OnGround);
+        }
+        assert!((w.hero.pos - held).length() < 0.05, "at rest: {:?}", w.hero.pos - held);
+        for _ in 0..120 {
+            w.frame(Vec3::X, true);
+        }
+        assert!((w.hero.pos.y - w.ground.0).abs() < 1e-3 && w.hero.pos.x - w.car_at().x > 2.0, "off the side: {:?}", w.hero.pos - w.car_at());
+    }
+
+    /// A hero whose proxy is in the car (as after a seat) and whose entity an exit puts beside it is beside it, at
+    /// once and after, and walks away; the cast from the old place does not hold it in the car.
+    #[test]
+    fn a_hero_put_beside_its_car_is_not_held_in_it() {
+        let mut w = Walk::beside_the_car(Vec3::new(0.0, 0.3, 0.0));
+        let door = Vec3::new(w.car_at().x + 1.7, w.ground.0, w.car_at().z);
+        w.hero.place(&mut w.ecs, door);
+        w.frame(Vec3::ZERO, true);
+        assert!((w.hero.pos - door).length() < 0.1, "beside the car: {:?}", w.hero.pos - door);
+        for _ in 0..60 {
+            w.frame(Vec3::X, true);
+        }
+        assert!(w.hero.pos.x - door.x > 3.0, "walked off: {:?}", w.hero.pos - door);
+    }
+
+    /// Two humans on foot are solid to each other: the hero running at a standing one never comes closer than their
+    /// two radii. Control: without the pass it runs through it.
+    #[test]
+    fn the_hero_does_not_run_through_another_human() {
+        let run = |pass: bool| {
+            let mut w = Walk::beside_the_car(Vec3::new(4.0, 0.0, 9.0));
+            let at = w.hero.pos - Vec3::X * 2.5;
+            let other = w.ecs.spawn((mercs2_core::Transform::from_translation(at),));
+            crate::locomotion::activate_human(&mut w.ecs, &mut w.rt.havok_game, &mut w.rt.havok, other, 0x4000_6000, &super::tests::mattias(), at, crate::locomotion::Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
+            let mut nearest = f32::MAX;
+            for _ in 0..90 {
+                w.frame(-Vec3::X, pass);
+                let d = w.hero.pos - w.ecs.get::<&mercs2_core::Transform>(other).expect("the other human").translation;
+                nearest = nearest.min(Vec3::new(d.x, 0.0, d.z).length());
+            }
+            println!("[humans] pass {pass}: nearest {nearest:.3} m, radius {}", super::tests::mattias().proxy_capsule_radius);
+            nearest
+        };
+        let radii = 2.0 * super::tests::mattias().proxy_capsule_radius;
+        assert!(run(false) < 0.2, "without the pass the hero runs through");
+        assert!(run(true) > radii - 0.02, "the two capsules never overlap");
+    }
+
+    /// A car set rolling at a standing hero shoves it along ahead of its nose instead of running through it.
+    /// Control: the same without the pass ends with the hero behind the nose, inside or past the car.
+    #[test]
+    fn a_rolling_car_shoves_the_hero_ahead() {
+        let run = |pass: bool| {
+            let mut w = Walk::beside_the_car(Vec3::ZERO);
+            let nose = Vec3::from_slice(&w.rt.havok.motion(w.car).rotation[2][..3]);
+            let start = w.car_at() + nose * 5.0;
+            w.hero.place(&mut w.ecs, Vec3::new(start.x, w.ground.0, start.z));
+            let mut ahead = Vec::new();
+            for _ in 0..60 {
+                w.rt.havok.motion_mut(w.car).set_linear_velocity([nose.x * 6.0, 0.0, nose.z * 6.0, 0.0]);
+                w.rt.havok.activate(w.car);
+                w.frame(Vec3::ZERO, pass);
+                ahead.push((w.hero.pos - w.car_at()).dot(nose));
+            }
+            println!("[shove] pass {pass}: ahead of the car's middle {:?}", ahead.iter().step_by(10).collect::<Vec<_>>());
+            *ahead.last().expect("60 frames")
+        };
+        assert!(run(false) < 0.5, "without the pass the car runs through");
+        let ahead = run(true);
+        assert!(ahead > 1.8 && ahead < 4.0, "kept ahead of the nose: {ahead}");
     }
 
     /// [`HavokGame::sync_cars`] tears down a car whose entity went before it puts in the car built for an entity of
