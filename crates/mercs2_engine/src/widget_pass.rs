@@ -607,7 +607,7 @@ struct LaidGlyph {
 /// colour case 0 = the widget colour through vtable `+0x4C`, reveal mode `+0x154 == 0`). Justification
 /// (`+0x150`, `0x00625882`): right = `x1 + (width - run)`, centre = `x1 + (width - run) * 0.5`, where `run` is
 /// the sum of the glyph advances (byte 8 of the font's glyph record, `0x004ACE60`) times the x scale. The
-/// scales are `+0x144 * +0x148` (the second is 1.0 from the constructor, `0x0062239F`) times 2/3, the x one
+/// scales are `+0x144 * +0x148` (the second is the viewport's height over 480, [`TextData::screen_scale`]) times 2/3, the x one
 /// also times the viewport table's pixel aspect (`0x006257FE..0x00625826`).
 ///
 /// Control icons (PROVEN from `0x00624C70`'s split and `0x006265E0`): a `[token]` whose name is in
@@ -697,7 +697,7 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
     }
     let font = fonts.font(hash)?;
     let [x1, y1, x2, _] = item.rect;
-    let s = t.scale * 1.0;
+    let s = t.scale * t.screen_scale;
     let y_scale = s * TEXT_SIZE_FACTOR;
     let x_scale = aspect * s * TEXT_SIZE_FACTOR;
     let pitch = font.line_height as f32 * y_scale;
@@ -1165,7 +1165,7 @@ mod tests {
 
     fn text_item(rect: [f32; 4], justification: u8, text: &str) -> (DrawItem, TextData) {
         let item = DrawItem { handle: 7, kind: WidgetKind::Text, rect, color: [0.5, 0.5, 0.5, 1.0] };
-        (item, TextData { text: text.into(), font: "english_20".into(), wrapping: false, justification, scale: 1.0 })
+        (item, TextData { text: text.into(), font: "english_20".into(), wrapping: false, justification, scale: 1.0, screen_scale: 1.0 })
     }
 
     /// `0x00625882`: the run is `sum(advance) * x scale` wide, x scale = aspect * scale * 2/3; right
