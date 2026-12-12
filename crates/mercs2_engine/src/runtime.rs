@@ -234,7 +234,10 @@ impl GameRuntime {
         let mut seat_pump = |havok: &mut mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, world: &World| -> Result<(), String> {
             crate::riding::seat_pump(game, world, &guids.borrow()).map_err(|e| format!("[riding] {e}"))?;
             for rec in gameplay.take_car_commands() {
-                game.car_command(havok, rec.target, rec.id, rec.payload)?;
+                // A vehicle the port does not build (a tank, a motorcycle) and a command it has not ported: said once.
+                if let Err(e) = game.car_command(havok, rec.target, rec.id, rec.payload) {
+                    game.note_unported(e);
+                }
             }
             // The HumanStateMachine's event reader (0x4F90C0 at 0x4C9916, after the seat pump), then the AI message
             // ring's logging readers (DEPARTURE: all here, not at their own places in the frame; they only log).
