@@ -3876,6 +3876,7 @@ impl Mercs2Game {
     fn update_controllers(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, dt: f32) {
         // The human actors' step `FUN_00426BD0` (RTHuman `+0x18` towards `+0x1C`) runs before the controller pass that poses
         // from `+0x18` (`aim_pose`, `0x740130`); the fire tick that writes `+0x1C` runs in the frame update, before this.
+        mercs2_engine::spawn::facing_pass(&mut world.borrow_mut(), self.player.entity.map(|e| (e, self.player.facing_target())));
         mercs2_engine::spawn::aim_pitch_pass(&mut world.borrow_mut(), dt);
         let passes = {
             let host = self.script_host.borrow();
@@ -3883,7 +3884,7 @@ impl Mercs2Game {
             let mut rng = rng.borrow_mut();
             // The hero's on-foot move (`0x428C70`, `self.player`): its proxy velocity and start-ramp state +0x184.
             let player = self.player.entity.and_then(|e| self.guids.borrow().key_of(e)).map(|key| {
-                (key, mercs2_engine::spawn::PlayerMotion { velocity: self.player.velocity.to_array(), start_state: self.player.start_state() })
+                (key, mercs2_engine::spawn::PlayerMotion { velocity: self.player.velocity.to_array(), start_state: self.player.start_state(), heading: self.player.heading().to_array() })
             });
             let mut reads = ControllerReads { stream, guids: &self.guids, host: &host, player };
             // The controllers' damage messages (0x696C90), whose staggers reach the state machine through the ring.
