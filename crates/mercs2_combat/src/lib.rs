@@ -156,10 +156,28 @@ impl WeaponSystem {
         // FUN_005329E0 runs at the head of FUN_0051CFF0 (0x0051D037), after the head's fire ticks (0x0051D009).
         projectile::projectile_pass(world, dt, rounds.frame, rounds.water, &self.material.matrix, &mut self.flight, rounds.host)?;
         Self::run(world, dt, bus, physics, &mut self.impacts)?;
-        // Pass C drains the hit ring at 0x0051D156, after the homing driver (0x0051D055) and FUN_0052C730
-        // (0x0051D064).
-        projectile::hit_pass(&self.flight.hits)?;
         Ok(ticked)
+    }
+
+    /// Pass C of `FUN_0051CFF0` (`0x0051D144`, after the homing driver `0x0051D055` and `FUN_0052C730` `0x0051D064`): the hit
+    /// ring through [`projectile::hit_pass`], the damage it makes handed to `post`. The caller runs it after
+    /// [`Self::tick`], then the damage queue's bit 3 (`0x0051D1FF`, [`damage::damage_pass`]) and pass E
+    /// ([`Self::kill_pass`]).
+    pub fn hit_pass(&mut self, world: &mut World, host: &mut dyn projectile::HitHost, post: &mut dyn FnMut(damage::DamageMessage)) -> Result<(), String> {
+        let f = &mut self.flight;
+        projectile::hit_pass(world, &f.table, &mut f.hits, &self.material.matrix, host, &mut self.impacts, post)
+    }
+
+    /// Pass E (`0x0051D204`–`0x0051D240`): every record of the kill queue through the kill handler
+    /// ([`round_spawn::kill`]), until none is left.
+    pub fn kill_pass(&mut self, world: &mut World, host: &mut impl round_spawn::KillHost) -> Result<(), String> {
+        let f = &mut self.flight;
+        while !f.kills.is_empty() {
+            for record in std::mem::take(&mut f.kills) {
+                round_spawn::kill(world, &mut f.table, &mut f.spawn, host, &record)?;
+            }
+        }
+        Ok(())
     }
 
     /// The rows of the rounds [`Self::tick`]'s fire pass asked for, once the caller has run their spawn workers: each is
@@ -347,6 +365,39 @@ mod tests {
         assert!(*damaged.borrow() >= 1, "a DamageMsg was posted");
         let hp = world.get::<&Health>(target).unwrap().cur;
         assert!(hp < 50.0, "the blast dealt heavy damage (hp {hp} < 50)");
+    }
+
+    /// Pass C takes every message off the hit ring `0x01532FC0` (`0x0051D177` copies them out and lowers the count): after a
+    /// tick the ring is empty, and the next tick does not see the message again. The control tick has no message.
+    #[test]
+    fn a_hit_message_leaves_the_ring_once_consumed() {
+        let (mut world, mut bus, mut sys) = (World::new(), EventBus::new(), WeaponSystem::default());
+        tick(&mut sys, &mut world, &mut bus, &NoPhysics).unwrap();
+        assert!(sys.flight.hits.is_empty(), "no message without a hit");
+        sys.flight.hits.push(projectile::HitMessage {
+            round: 0x4000_0001,
+            hit: 0,
+            body: 0,
+            shape_key: projectile::WaterHit::SHAPE_KEY,
+            shape_sub: 0,
+            node: 0,
+            pos: [1.0, 2.0, 3.0],
+            dir: [0.0, -1.0, 0.0],
+            normal: projectile::WaterHit::NORMAL,
+            amount: 6.0,
+            multiplier: 0,
+            damage_key: components::DEFAULT_DAMAGE_KEY,
+            surface_key: projectile::WaterHit::SURFACE_KEY,
+            no_decal: true,
+        });
+        let mut scenes = crate::projectile::tests::Scenes::default();
+        let mut host = crate::projectile::tests::SceneOnly::new(&mut scenes);
+        tick(&mut sys, &mut world, &mut bus, &NoPhysics).unwrap();
+        assert_eq!(sys.flight.hits.len(), 1, "pass C comes after the tick");
+        let mut posted = 0;
+        sys.hit_pass(&mut world, &mut host, &mut |_| posted += 1).unwrap();
+        assert!(sys.flight.hits.is_empty(), "the message is taken off the ring");
+        assert_eq!(posted, 0, "a message of a round that is gone does nothing (0x00525D7A)");
     }
 
     /// The owner's `CheatInfiniteAmmo` marker (container `0xDF9B10`, read at `0x51A2D1` through the weapon's
