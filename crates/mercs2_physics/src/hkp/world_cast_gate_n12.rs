@@ -482,7 +482,7 @@ fn g4_table() -> G4 {
                         ListChild { shape, collision_filter_info: info }
                     })
                     .collect();
-                G4Shape::List(ListShape { children, enabled_children: r.u32s() })
+                G4Shape::List(ListShape { enabled_children: r.u32s(), ..ListShape::new(children) })
             }
             7 => G4Shape::Mopp(programs[r.u32() as usize].clone()),
             k => panic!("shape kind {k}"),
@@ -968,7 +968,7 @@ fn n12o_shapes(r: &mut Reader) -> Vec<RootShape> {
                         ListChild { shape: ChildShape::Convex(shapes[i].convex()), collision_filter_info: info }
                     })
                     .collect();
-                Shape7::List(ListShape { children, enabled_children: r.u32s() })
+                Shape7::List(ListShape { enabled_children: r.u32s(), ..ListShape::new(children) })
             }
             k => panic!("shape kind {k}"),
         };
@@ -1869,7 +1869,7 @@ fn n12b_shapes(r: &mut Reader) -> Vec<Option<RootShape>> {
                         ListChild { shape, collision_filter_info }
                     })
                     .collect();
-                Shape8::List(ListShape { children, enabled_children: r.u32s() })
+                Shape8::List(ListShape { enabled_children: r.u32s(), ..ListShape::new(children) })
             }
             7 => Shape8::Mopp(MoppBvTreeShape { code: programs[r.u32() as usize].clone(), info, mesh: mesh.clone() }),
             k => panic!("shape kind {k}"),
