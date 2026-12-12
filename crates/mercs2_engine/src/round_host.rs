@@ -257,10 +257,12 @@ impl RoundHost for EngineRoundHost<'_> {
         self.report(0x0053_1882, "the round's _PropPhysics read (container 0x017BC138, not held: no row answered)");
         Ok(false)
     }
-    /// The round spawn's ModelName read (`0x005318B5`, container `0x00DF6C08`): not held; STAND-IN, no row, reported once.
-    fn model_name_row(&self, _guid: u32) -> Result<Option<u32>, String> {
-        self.report(0x0053_18B5, "the round's ModelName read (container 0x00DF6C08, not held: no row answered)");
-        Ok(None)
+    /// The round spawn's ModelName read (`0x005318B5`, container `0x00DF6C08`): `guid`'s own row, as the templates hold them
+    /// ([`crate::worldutil::TemplateRecords::models`]); the caller's template climb answers a key's template's.
+    fn model_name_row(&self, guid: u32) -> Result<Option<u32>, String> {
+        let s = self.stream.ok_or_else(|| unheld(guid, "the ModelName container 0x00DF6C08 (no streaming world is attached)"))?;
+        let s = s.try_borrow().map_err(|_| format!("0x{guid:08X}: the ModelName rows: the streaming world is mutably borrowed"))?;
+        Ok(s.model_name_row(guid))
     }
     /// The worldentity's ProjectilePhysics rows (`0x017BCB88`) by key ([`WeaponTemplates::projectile_physics`]).
     fn projectile_physics_row(&self, guid: u32) -> Result<Option<ProjectilePhysics>, String> {
@@ -337,8 +339,16 @@ impl RoundHost for EngineRoundHost<'_> {
         }
         Ok(())
     }
+    /// The model test `FUN_0052F390` ([`StreamingWorld::round_model_test`]). An error the test meets (a model the port cannot
+    /// build an object from) is logged once and the round goes on as one with no model.
     fn model_test(&mut self, guid: u32) -> Result<(bool, bool), String> {
-        Err(unheld(guid, "the model test FUN_0052F390"))
+        match self.stream(guid, "the model test FUN_0052F390")?.round_model_test(guid) {
+            Ok(answer) => Ok(answer),
+            Err(e) => {
+                self.report(0x0052_F390, &format!("the round's model test failed ({e}): answered no model"));
+                Ok((false, false))
+            }
+        }
     }
     fn body_velocity(&mut self, guid: u32) -> Result<Option<[f32; 3]>, String> {
         Err(unheld(guid, "the physics object FUN_00432740"))
@@ -370,17 +380,23 @@ impl RoundHost for EngineRoundHost<'_> {
         self.unported_once(0x00DF_7F88, guid, "the Association container: no side is answered, so a round hurts its own side too");
         Ok(None)
     }
+    /// The pool return's render object ([`StreamingWorld::round_instance_acquire`], `FUN_00649C60` and `0x00649DE0`).
     fn instance_acquire(&mut self, key: u32) -> Result<u32, String> {
-        Err(unheld(key, "the pool return's instance (FUN_00649C60, 0x00649DE0)"))
+        self.stream(key, "the pool return's instance (FUN_00649C60, 0x00649DE0)")?.round_instance_acquire(key)
     }
-    fn instance_park(&mut self, instance: u32) -> Result<(), String> {
-        Err(unheld(instance, "the model instance's vtable +0x30 (0x0053172A)"))
+    /// The parked render object's vtable `+0x30` (`0x0053172A`): the object is off its record and not drawn
+    /// ([`StreamingWorld::step_round_visuals`]); the port holds no other state of it.
+    fn instance_park(&mut self, _instance: u32) -> Result<(), String> {
+        Ok(())
     }
-    fn instance_drop(&mut self, key: u32, _instance: u32) -> Result<(), String> {
-        Err(unheld(key, "the instance drop FUN_00649CB0 (0x0053174E)"))
+    /// `FUN_00649CB0` (`0x0053174E`): [`StreamingWorld::round_instance_drop`].
+    fn instance_drop(&mut self, key: u32, instance: u32) -> Result<(), String> {
+        self.stream(key, "the instance drop FUN_00649CB0 (0x0053174E)")?.round_instance_drop(key, instance)
     }
+    /// The eviction's free list (`[[0x00E7ADFC]+0x104]`): [`StreamingWorld::round_instance_free`].
     fn instance_free(&mut self, instance: u32) -> Result<(), String> {
-        Err(unheld(instance, "the instance free list [[0x00E7ADFC]+0x104]"))
+        self.stream(instance, "the instance free list [[0x00E7ADFC]+0x104]")?.round_instance_free(instance);
+        Ok(())
     }
     /// `FUN_004F30D0` with `{guid, 0}` ([`DeleteQueue::push`]).
     fn queue_delete(&mut self, guid: u32) {
