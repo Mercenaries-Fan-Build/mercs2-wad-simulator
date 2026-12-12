@@ -9250,6 +9250,7 @@ mod stream_collision_tests {
                     fakes: &mut fakes,
                     weapons: &weapons,
                     listener: Some(&mut listen),
+                    kill: None,
                 };
                 let (mut table, mut spawn) = (ProjectileTable::default(), RoundSpawn::default());
                 consume(&mut ecs.borrow_mut(), &mut table, &mut spawn, &mut host).unwrap_or_else(|e| panic!("{e}"));
@@ -9406,6 +9407,7 @@ mod stream_collision_tests {
                     fakes: &mut fakes,
                     weapons: &weapons,
                     listener: Some(&mut listen),
+                    kill: None,
                 };
                 let (mut table, mut spawn) = (ProjectileTable::default(), RoundSpawn::default());
                 consume(&mut ecs.borrow_mut(), &mut table, &mut spawn, &mut host).unwrap_or_else(|e| panic!("{e}"));
