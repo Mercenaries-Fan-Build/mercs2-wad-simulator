@@ -148,6 +148,10 @@ name = "npc_actors_retail"
 required-features = ["retail"]
 
 [[test]]
+name = "weapon_sounds_retail"
+required-features = ["retail"]
+
+[[test]]
 name = "n13_atmosphere_retail"
 required-features = ["retail"]
 
