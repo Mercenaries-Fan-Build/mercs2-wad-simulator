@@ -625,6 +625,18 @@ pub fn move_unpossessed_humans(
                 c
             }
         };
+        // A driven action moves the body by its clip's root (0x428D10 -> 0x428860): swept to the root's place in the plane and
+        // turned with it; the step below keeps the feet on the ground. The speed limit of 0x42895A is not modelled.
+        let target = ecs.get::<&crate::spawn::HumanAnimationControllerNEW>(e).ok().and_then(|c| c.root_motion).map(|r| r.target());
+        if let Some((to, turned)) = target {
+            let p = *step.physics();
+            let way = Vec3::new(to.x - pos.x, 0.0, to.z - pos.z);
+            let at = if way.length_squared() > 0.0 { q.move_character(pos, way, p.proxy_capsule_radius, p.proxy_capsule_height, 0.5) } else { pos };
+            if let Ok(mut t) = ecs.get::<&mut mercs2_core::Transform>(e) {
+                t.translation = Vec3::new(at.x, t.translation.y, at.z);
+                t.rotation = turned;
+            }
+        }
         step.advance_unposted(ecs, q, dt);
         if has_component {
             ecs.get::<&mut UnpossessedStep>(e).map_err(|err| format!("the human {e:?}: {err}"))?.0 = Some(step);
