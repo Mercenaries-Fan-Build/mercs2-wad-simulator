@@ -83,7 +83,14 @@ pub struct GameplaySystems {
     /// The weapon events and camera messages the fire pass posted since the last [`Self::take_fire_posts`].
     fire_events: Vec<[u32; 4]>,
     fire_camera: Vec<[u32; 9]>,
+    /// The humans killed since the last [`Self::take_human_deaths`].
+    human_deaths: Vec<u32>,
 }
+
+/// `pandemic_hash_m2("Die")`: the event `0x00521810` posts for a killed human, `{guid, Die, 0}`, through `0x00423D10`. A man
+/// shot within the last 0.25 s gets `DieAnimatedRagdoll` `0xD87391B3` with a clip picked by the hit's side in retail
+/// (`FUN_0068B5B0`); the hit record it reads is not ported (`0x0068B280`), and without one the event is this.
+pub const HUMAN_DIE: u32 = 0x9E33_AD21;
 
 /// The RuntimeWeapon rows (`0x017BEC08`) as the round spawn's weapon read sees them ([`crate::round_host::EngineRoundHost::weapons`]):
 /// each weapon's key → (owner, player) keys. A row whose entity has no key is an error (the fire pass's own walk names it).
@@ -148,6 +155,7 @@ impl GameplaySystems {
             fire_ticked: std::collections::BTreeSet::new(),
             fire_events: Vec::new(),
             fire_camera: Vec::new(),
+            human_deaths: Vec::new(),
         }
     }
 
@@ -175,6 +183,12 @@ impl GameplaySystems {
     /// and ring.
     pub fn take_fire_posts(&mut self) -> (Vec<[u32; 4]>, Vec<[u32; 9]>) {
         (std::mem::take(&mut self.fire_events), std::mem::take(&mut self.fire_camera))
+    }
+
+    /// The humans the kill handler gave to its human tail (`FUN_00521700`) since the last take; the caller posts each one's
+    /// `Die` message to the AI message ring ([`HUMAN_DIE`]).
+    pub fn take_human_deaths(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.human_deaths)
     }
 
     /// The projectile pass's state: the rounds in flight (`0x017BED48`), the round pool and its counters.
@@ -209,7 +223,18 @@ impl GameplaySystems {
     /// owner and the owner's stance), one `[unported]` line per hand-off address the ticks reach. The delete queue's
     /// consumer is [`Self::consume_deletes`]. `FUN_006CDAC0`'s joined players (those whose `+0x30` is not -1) are
     /// counted from `player`'s roster.
-    fn weapon_pass(&mut self, world: &mut World, player: &mercs2_player::PlayerWorld, frame: &crate::combat::GameplayFrame, water: &crate::water_sim::Waterline, dt: f32) -> Result<(), String> {
+    ///
+    /// Then `0x51CFF0`'s later passes: the hit ring, `damage`'s bit 3 (the queue `0x1194470` the Havok game owns, lent here)
+    /// and the kill queue.
+    fn weapon_pass(
+        &mut self,
+        world: &mut World,
+        player: &mercs2_player::PlayerWorld,
+        frame: &crate::combat::GameplayFrame,
+        water: &crate::water_sim::Waterline,
+        damage: &mut crate::subscriber_queue::DamageQueueGame,
+        dt: f32,
+    ) -> Result<(), String> {
         let players = player.roster.iter().filter(|p| p.viewport != -1).count() as u32;
         let mut weapons: Vec<(mercs2_core::Entity, u32)> = {
             let guids = self.guids.borrow();
@@ -265,8 +290,9 @@ impl GameplaySystems {
             fakes: &mut self.fake_rows,
             weapons: &weapon_owners,
             listener: None,
+            kill: None,
         };
-        let rounds = crate::combat::RoundPass { frame, water, host: &mut rounds_host };
+        let rounds =crate::combat::RoundPass { frame, water, host: &mut rounds_host };
         let ticked = self.weapons.tick(world, dt, &mut self.bus, Some(phys), rounds, fire)?;
         // The round spawns the tick asked for: their spawn workers run now, the ECS world lent to the streaming world, and
         // then each round's rows are built (the timing departure of inventory row 26: the key was answered in the tick).
@@ -287,9 +313,48 @@ impl GameplaySystems {
             fakes: &mut self.fake_rows,
             weapons: &weapon_owners,
             listener: None,
+            kill: None,
         };
         let finish = crate::combat::RoundPass { frame, water, host: &mut finish_host };
         self.weapons.finish_rounds(world, finish)?;
+        // Pass C, the damage queue's bit 3 and pass E, in the order of 0x51CFF0 (0x51D156, 0x51D1FF, 0x51D221). The passes
+        // between them (0x525170, 0x524A10) are not ported and nothing feeds them.
+        self.weapons.hit_pass(world, &mut finish_host, &mut |m| {
+            damage.queue.post(&m.to_slot());
+        })?;
+        let mut messages: Vec<_> = damage.take_applier()?.iter().map(crate::combat::damage::DamageMessage::from_slot).collect();
+        let flight = &mut self.weapons.flight;
+        crate::combat::damage::damage_pass(world, &flight.table, &mut messages, &mut finish_host, &mut flight.kills)?;
+        if !flight.kills.is_empty() {
+            let mut side = crate::round_host::KillSide::default();
+            for guid in flight.kills.iter().map(|k| k.guid) {
+                let Some(e) = self.guids.borrow().entity_of(guid) else { continue };
+                if world.get::<&mercs2_core::HumanState>(e).is_ok() {
+                    side.humans.insert(guid);
+                }
+                if let Ok(h) = world.get::<&mercs2_core::Health>(e) {
+                    side.lives.insert(guid, [h.max, h.cur]);
+                }
+            }
+            finish_host.kill = Some(&mut side);
+            self.weapons.kill_pass(world, &mut finish_host)?;
+            finish_host.kill = None;
+            for (guid, [_, cur]) in &side.lives {
+                let Some(e) = self.guids.borrow().entity_of(*guid) else { continue };
+                if let Ok(mut h) = world.get::<&mut mercs2_core::Health>(e) {
+                    h.cur = *cur;
+                }
+            }
+            for guid in side.dead_humans {
+                println!("[damage] human 0x{guid:08X} died");
+                // The body keeps its pose: the PhysicsActorRagdoll 0x017BF928 the Die action starts is not ported, and the
+                // engine's own [`death_ragdoll`] does not hold a streamed human's skeleton together.
+                if self.round_reported.borrow_mut().insert(0x017B_F928) {
+                    println!("[unported] hit path 0x017BF928: the dead human's ragdoll (first met on 0x{guid:08X}): he stays in the pose he died in");
+                }
+                self.human_deaths.push(guid);
+            }
+        }
         if !self.round_requests.is_empty() {
             return Err("the round rows' finish asked for a round: no spawn runs in it".to_string());
         }
@@ -463,6 +528,7 @@ impl GameplaySystems {
         player: &mut mercs2_player::PlayerWorld,
         frame: &crate::combat::GameplayFrame,
         water: &crate::water_sim::Waterline,
+        damage: &mut crate::subscriber_queue::DamageQueueGame,
         dt: f32,
     ) {
         // Player roster passes A and B — `FUN_0062E810` (@0x004C9861) and `FUN_0062E7B0` (@0x004C9900),
@@ -491,7 +557,7 @@ impl GameplaySystems {
         crate::vehicle::drive_step_system(world, phys, &self.lut, dt);
         // Instance tick (not the static `update`) so the impact channel accumulates for draining. The rounds'
         // host is built from the shared GuidMap (borrowed per call) for this step and lends the delete queue it keeps.
-        self.weapon_pass(world, &*player, frame, water, dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
+        self.weapon_pass(world, &*player, frame, water, damage, dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
         // Death ragdolls: the weapon/damage pass above lowers `Health` and (on a lethal blast, in
         // `detonate_explosion`) flags the victim with `combat::Ragdoll` carrying its blast-seed velocity.
         // The faithful **constrained multi-body** ragdoll is snapped onto the victim's posed skeleton and
@@ -540,6 +606,7 @@ impl GameplaySystems {
             fakes: &mut self.fake_rows,
             weapons: &weapon_owners,
             listener: Some(listener),
+            kill: None,
         };
         let flight = &mut self.weapons.flight;
         crate::combat::round_spawn::consume(world, &mut flight.table, &mut flight.spawn, &mut host)
@@ -739,11 +806,11 @@ mod tests {
             Destructible::default(),
         ));
 
-        gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), 1.0 / 60.0);
+        gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), &mut Default::default(), 1.0 / 60.0);
         assert!(world.get::<&Destructible>(e).unwrap().draws(0), "healthy: geometry draws");
 
         world.get::<&mut Health>(e).unwrap().cur = 0.0;
-        gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), 1.0 / 60.0);
+        gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), &mut Default::default(), 1.0 / 60.0);
         assert!(
             !world.get::<&Destructible>(e).unwrap().draws(0),
             "destroyed: the governed subtree must be hidden, driven by tick alone"
@@ -796,7 +863,7 @@ mod tests {
 
         let z0 = world.get::<&Transform>(car).unwrap().translation.z;
         for _ in 0..240 {
-            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), 1.0 / 60.0);
+            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), &mut Default::default(), 1.0 / 60.0);
         }
         let z1 = world.get::<&Transform>(car).unwrap().translation.z;
         assert!(
@@ -815,7 +882,7 @@ mod tests {
         gp.set_collision(vec![[Vec3::ZERO, Vec3::X, Vec3::Z]]);
         let mut world = World::new();
         for _ in 0..8 {
-            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), 1.0 / 60.0);
+            gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), &mut Default::default(), 1.0 / 60.0);
         }
         // The shared audio engine advanced (dynamic-music toggle is observable through the same Rc).
         audio.borrow_mut().set_dynamic_music(true);
