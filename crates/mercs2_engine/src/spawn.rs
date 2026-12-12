@@ -709,6 +709,22 @@ pub fn step_aim_pitch(rt: &mut mercs2_core::RtHuman, dt: f32) {
     };
 }
 
+/// `FUN_00426BD0`'s first two writes (`0x426C92..0x426CDA`) for every human that has an RTHuman record: `+0x00` takes the
+/// forward of the body's rotation (the actor's vtable `+0x134`; here the entity's [`mercs2_core::Transform`]) and `+0x0C`
+/// the actor's facing target `+0x14C`. The soldier node turns the drawn body by `+0x00` against the body's own heading
+/// (GlobalSRT `+0x2C`, `0x73CC40`), so a record left at its creation draws everyone facing the way they first stood.
+/// `player` is the hero with his controller's target. Nobody else's actor is given one by the port (its writer, the
+/// message `0x426E3E`, is the AI's), so theirs is the facing, as it is for a man who is not told to turn (INFERRED).
+pub fn facing_pass(world: &mut World, player: Option<(Entity, Vec3)>) {
+    for (e, t, rt) in world.query_mut::<(Entity, &mercs2_core::Transform, &mut mercs2_core::RtHuman)>() {
+        rt.facing = mercs2_core::RtHuman::facing_of(t.rotation);
+        rt.facing_0c = match player {
+            Some((hero, target)) if hero == e => target,
+            _ => rt.facing,
+        };
+    }
+}
+
 /// [`step_aim_pitch`] for every human that has an RTHuman record, the player's and the NPCs' alike: the exe's
 /// `FUN_00426BD0` runs from each human actor's step (`FUN_00426800`, the human vtable's slot 1), and it returns at once
 /// for a human with no row.
@@ -809,7 +825,7 @@ pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 23] = [
     ),
     (
         0x0042_A2F0,
-        "the actor's heading +0x160 (0x42A2F0, called by the move 0x428C70 at 0x428D8A) is not ported: the soldier node reads the activation's zeros, so a player's node takes its move direction from its own +0x1574 / +0x157C",
+        "a human's heading +0x160 (0x42A2F0, called by the move 0x428C70 at 0x428D8A), ported for the player only (mercs2_player's PlayerController): this human's soldier node reads the activation's zeros and keeps its own move direction +0x1574 / +0x157C",
         "ground",
     ),
     (
@@ -1846,6 +1862,8 @@ pub struct PlayerMotion {
     pub velocity: [f32; 3],
     /// The start ramp's state `+0x184` (`0x427DD0`: 0 idle, 1 starting, 2 moving, 3 stopping).
     pub start_state: u32,
+    /// The heading vector `+0x160` (`0x42A2F0`): the direction the node turns the running body to (`0x73CF47`).
+    pub heading: [f32; 3],
 }
 
 /// The transition records waiting in `queue` for the animation system first ([`drain_transitions`], as `0x694D80` runs
@@ -1894,11 +1912,11 @@ pub fn update_human_controllers(
         let motion = world.player_motion(guid);
         let actor = ecs.get::<&crate::physics::hkp::character::HumanPhysicsActor>(entity).ok().map(|a| {
             let (v, s, h) = (a.linear_velocity(), a.surface_velocity(), a.heading());
-            let (velocity, w184) = match motion {
-                Some(m) => (m.velocity, m.start_state),
-                None => ([v.x, v.y, v.z], 0),
+            let (velocity, w184, heading) = match motion {
+                Some(m) => (m.velocity, m.start_state, m.heading),
+                None => ([v.x, v.y, v.z], 0, [h.x, h.y, h.z]),
             };
-            mercs2_anim::soldier_update::SoldierActor { velocity, surface: [s.x, s.y, s.z], heading: [h.x, h.y, h.z], w184 }
+            mercs2_anim::soldier_update::SoldierActor { velocity, surface: [s.x, s.y, s.z], heading, w184 }
         });
         if let Ok(mut h) = ecs.get::<&mut crate::combat::human_hit::HumanHit>(entity) {
             h.age += dt;
@@ -1922,9 +1940,9 @@ pub fn update_human_controllers(
                 };
                 let mut queue = mercs2_anim::graph::ClipEventQueue::new();
                 let r = node.update(dt, &frame, rt, rng, &mut queue)?;
-                node_unported.extend([0x0069_4320, 0x0042_A2F0, 0x0042_8380]);
+                node_unported.extend([0x0069_4320, 0x0042_8380]);
                 if motion.is_none() {
-                    node_unported.extend([0x0042_7DD0, 0x0042_44A0]);
+                    node_unported.extend([0x0042_A2F0, 0x0042_7DD0, 0x0042_44A0]);
                 }
                 if !r.events.is_empty() {
                     node_unported.push(0x0042_3D10);
@@ -2295,6 +2313,27 @@ mod tests {
             identity: mercs2_formats::anim_select::AnimIdentity { gender: 0, character: 0 },
             association: Some(0x8000_56C5),
         }
+    }
+
+    /// `FUN_00426BD0` writes the facing words from the body each step: a man turned after his creation has his new facing,
+    /// the player the target his controller holds, anybody else his own facing.
+    #[test]
+    fn the_facing_words_follow_the_body() {
+        let turned = |yaw: f32| mercs2_core::Transform { translation: Vec3::ZERO, rotation: mercs2_core::glam::Quat::from_rotation_y(yaw), scale: Vec3::ONE };
+        let mut world = World::new();
+        let hero = world.spawn((turned(0.0), mercs2_core::RtHuman::at_creation(None, false)));
+        let man = world.spawn((turned(0.0), mercs2_core::RtHuman::at_creation(None, false)));
+        for e in [hero, man] {
+            world.get::<&mut mercs2_core::Transform>(e).unwrap().rotation = mercs2_core::glam::Quat::from_rotation_y(-1.5);
+        }
+        let target = Vec3::new(-1.0, 0.0, 0.0);
+        facing_pass(&mut world, Some((hero, target)));
+        let want = Vec3::new((-1.5f32).sin(), 0.0, (-1.5f32).cos());
+        let (h, m) = (*world.get::<&mercs2_core::RtHuman>(hero).unwrap(), *world.get::<&mercs2_core::RtHuman>(man).unwrap());
+        assert!((h.facing - want).length() < 1e-6, "{:?}", h.facing);
+        assert_eq!(h.facing_0c, target, "the controller's target");
+        assert!((m.facing - want).length() < 1e-6, "{:?}", m.facing);
+        assert_eq!(m.facing_0c, m.facing, "nobody tells him to turn");
     }
 
     /// `FUN_00426BD0`'s step: `+0x18` turns towards `+0x1C` by `pi * dt` at most (`[0x1179778]` = pi, `0x426CAC`).
