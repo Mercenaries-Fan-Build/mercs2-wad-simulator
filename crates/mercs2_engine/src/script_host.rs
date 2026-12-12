@@ -197,6 +197,11 @@ pub struct GameScriptHost {
     /// The sound translator's channel of it (`[[0x015386D0]]`).
     sound_channel: mercs2_core::broadcast::Channel,
     sounds: crate::sound_events::SoundTranslator,
+    /// What the engine models read this frame, by vehicle.
+    engine_readings: HashMap<u32, crate::audio::vehicle_engine::Reading>,
+    /// The `VehicleEngines` table: the name the scripts have loaded, and the table once read.
+    vehicle_engines_wanted: Option<String>,
+    vehicle_engines: Option<mercs2_formats::vehicle_engines::VehicleEngines>,
     /// The `Sounds` and `SoundsAppendix` tables: the names the scripts have loaded, and the pair once read.
     sound_tables_wanted: [Option<String>; 2],
     sound_tables: Option<mercs2_formats::sound_table::SoundTables>,
@@ -631,6 +636,39 @@ impl crate::sound_events::SoundSource for GameScriptHost {
     fn position(&self, key: u32) -> Option<mercs2_core::glam::Vec3> {
         self.position_of(u64::from(key)).map(Into::into)
     }
+    fn seat_vehicle(&self, seat: u32) -> u32 {
+        self.stream.as_ref().map_or(0, |s| s.borrow().seat_vehicle(seat))
+    }
+    fn seat_driver(&self, seat: u32) -> Option<bool> {
+        Some(self.stream.as_ref()?.borrow().seat_flags(seat)?.driver)
+    }
+    fn character_vehicle(&self) -> Option<(u32, bool)> {
+        let seat = self.stream.as_ref()?.borrow().seat_of_rider(crate::sound_events::SoundSource::character(self))?;
+        Some((self.seat_vehicle(seat), self.seat_driver(seat).unwrap_or(false)))
+    }
+    fn engine_reading(&self, vehicle: u32) -> Option<crate::audio::vehicle_engine::Reading> {
+        self.engine_readings.get(&vehicle).copied()
+    }
+}
+
+/// What every boat's engine model reads (`FUN_005FB9D0`), by its guid. The speeds are the body's along its forward and
+/// its side (the owner's slots `0x430950`, `0x430990`); retail takes the axes from the owner's rotation (`0x4309D0`,
+/// `0x430A80`), which is the body's (INFERRED).
+fn boat_readings(world: &World, havok: &mercs2_physics::hkp::HavokWorld) -> HashMap<u32, crate::audio::vehicle_engine::Reading> {
+    use crate::audio::vehicle_engine::{BoatMotion, Reading};
+    use mercs2_physics::hkp::x87::{fadd, fmul, ld, st};
+    use mercs2_vehicle::components::{Vehicle, VehicleControls};
+    let mut query = world.query::<(&Vehicle, &VehicleControls, Option<&mercs2_core::Health>, Option<&mercs2_vehicle::boat_havok::BoatHavok>)>().with::<&mercs2_vehicle::boat::Boat>();
+    let readings = query.iter().map(|(vehicle, controls, health, body)| {
+        let motion = body.filter(|b| havok.entities.bodies[b.body].in_world()).map(|b| {
+            let m = havok.motion(b.body);
+            let v = m.linear_velocity;
+            let along = |a: [f32; 4]| st(fadd(fadd(fmul(ld(v[2]), ld(a[2])), fmul(ld(v[1]), ld(a[1]))), fmul(ld(v[0]), ld(a[0]))));
+            BoatMotion { throttle: controls.boat_throttle, brake: controls.boat_brake, forward: along(m.rotation[2]), side: along(m.rotation[0]) }
+        });
+        (vehicle.handle, Reading { occupied: false, health: health.map(|h| h.cur / h.max), motion })
+    });
+    readings.collect()
 }
 
 /// The loadout bindings' [`mercs2_combat::inventory::LoadoutHost`]: the weapon event goes into the host's
@@ -900,6 +938,9 @@ impl GameScriptHost {
             weapon_events,
             sound_channel,
             sounds: Default::default(),
+            engine_readings: HashMap::new(),
+            vehicle_engines_wanted: None,
+            vehicle_engines: None,
             sound_tables_wanted: [None, None],
             sound_tables: None,
             weapon_events_full_logged: false,
@@ -1256,9 +1297,13 @@ impl GameScriptHost {
         })
     }
 
-    /// `Pg.LoadAsset` / `Pg.UnloadAsset` of one of the two tables the sound cue lookup scans; any other asset is
-    /// not this call's.
+    /// `Pg.LoadAsset` / `Pg.UnloadAsset` of one of the two tables the sound cue lookup scans, or of the engines' table; any
+    /// other asset is not this call's.
     pub fn request_sound_table(&mut self, name: &str, type_name: &str, load: bool) {
+        if name.eq_ignore_ascii_case("vehicleengines") && type_name.eq_ignore_ascii_case("animationtable") {
+            self.vehicle_engines_wanted = load.then(|| name.to_string());
+            self.vehicle_engines = None;
+        }
         let Some(slot) = ["sounds", "soundsappendix"].iter().position(|n| name.eq_ignore_ascii_case(n)) else { return };
         if type_name.eq_ignore_ascii_case("animationtable") {
             self.sound_tables_wanted[slot] = load.then(|| name.to_string());
@@ -1268,6 +1313,11 @@ impl GameScriptHost {
 
     /// Read the sound tables the scripts asked for.
     fn serve_sound_tables(&mut self, assets: &mut crate::asset::AssetSource) -> Result<(), String> {
+        if let Some(name) = self.vehicle_engines_wanted.take() {
+            if let Some(body) = assets.resolve(pandemic_hash_m2("animationtable"), pandemic_hash_m2(&name))? {
+                self.vehicle_engines = Some(mercs2_formats::vehicle_engines::VehicleEngines::from_container(&body)?);
+            }
+        }
         if self.sound_tables.is_some() || self.sound_tables_wanted.iter().all(Option::is_none) {
             return Ok(());
         }
@@ -1281,19 +1331,31 @@ impl GameScriptHost {
         Ok(())
     }
 
-    /// The master sound update's event half (`0x005FAADC`, `0x005FAAEF`): the translator over the weapon event
-    /// queue, then its messages' consumer ([`crate::sound_events`]). `FUN_004C9740` runs it at `0x004C9B78`, before
-    /// the delete queue's consumer. Departure: retail's bank tick precedes it in the same update; the port's is in
-    /// the audio tick that follows, so a bank is asked for in the frame its weapon is readied, not in the next.
-    pub fn update_sound_events(&mut self) {
+    /// The master sound update's vehicle and event half (`0x005FAA30`): the engines (`0x005FAA76`), the translator over the
+    /// weapon event queue and the link-event queue `links` (`0x005FAADC`), its messages' consumer (`0x005FAAEF`), and the
+    /// parameters of the engines' cues (`0x005FAB0A`); see [`crate::sound_events`]. `FUN_004C9740` runs it at `0x004C9B78`,
+    /// before the delete queue's consumer. Departure: retail's bank tick precedes the events in the same update; the port's
+    /// is in the audio tick that follows, so a bank is asked for in the frame its weapon is readied, not in the next.
+    pub fn update_sound_events(&mut self, links: &mut crate::subscriber_queue::LinkQueueGame, havok: &mercs2_physics::hkp::HavokWorld, dt: f32) -> Result<(), String> {
+        use crate::subscriber_queue::LINK_SOUND;
+        if let Some(world) = &self.world {
+            self.engine_readings = boat_readings(&world.borrow(), havok);
+        }
         let mut sounds = std::mem::take(&mut self.sounds);
         let (audio, rng) = (self.audio.clone(), self.game_rng.clone());
+        sounds.update_engines(dt, &*self, &audio.borrow());
         let mut rec = [[0u32; 4]];
         while self.weapon_events.consume(self.sound_channel, &mut rec) == 1 {
             sounds.weapon_event(rec[0], &*self, &mut audio.borrow_mut(), &mut rng.borrow_mut());
         }
+        let seats = links.pop(LINK_SOUND, crate::subscriber_queue::LINK_CAPACITY);
+        for event in seats.iter().flatten() {
+            sounds.seat_event(event, &*self, self.vehicle_engines.as_ref(), &mut audio.borrow_mut());
+        }
         sounds.perform(self.sound_tables.as_ref(), &*self, &mut audio.borrow_mut());
+        sounds.engine_params(&mut audio.borrow_mut());
         self.sounds = sounds;
+        seats.map(|_| ())
     }
 
     /// A shared handle to the AI state the `Ai.*` Lua drives, for the runtime to tick (one `AiWorld`
@@ -5662,7 +5724,7 @@ mod tests {
         /// `SeatParameters` bit 0) and seats the hero through the immediate seat `0x539FF0`: the RiderLink row (seat →
         /// hero, record 0, sub-key the hero, `0x534A97`) and the RuntimePhysicalLink row under the car at the seat's
         /// `HardPoint` (`0x534B81`), which `Object.InSeat`, `Vehicle.GetSeatFromRider` and the host's views read back;
-        /// `Vehicle.Exit` erases both. The seat changes carry the posts kind 2 and kind 3, then kind 7. Controls: a type
+        /// `Vehicle.Exit` erases both. The seat changes carry the posts kind 2 and kind 3, then kind 6 and kind 7. Controls: a type
         /// no finder takes (`x`) and a vehicle with no seat answer false and write nothing; exiting a rider who sits in
         /// no seat is false.
         #[test]
@@ -5695,7 +5757,7 @@ mod tests {
             assert!(!sh.eval::<bool>("return Vehicle.Exit(uHero)").unwrap(), "not seated");
             let changes = sw.borrow_mut().take_seat_changes();
             let shape: Vec<(Option<u32>, Option<u32>, Vec<u32>)> = changes.iter().map(|c| (c.from, c.to, c.posts.iter().map(|e| e.kind).collect())).collect();
-            assert_eq!(shape, vec![(None, Some(seat), vec![2, 3]), (Some(seat), None, vec![7])]);
+            assert_eq!(shape, vec![(None, Some(seat), vec![2, 3]), (Some(seat), None, vec![6, 7])]);
             assert!(changes.iter().flat_map(|c| &c.posts).all(|e| e.object == hero && e.seat == seat), "each post names the hero and the seat");
             assert!(sw.borrow_mut().take_seat_changes().is_empty());
         }
@@ -5753,7 +5815,7 @@ mod tests {
             let passenger = sw.borrow().seat_by_type(boat, "p").expect("the boat's passenger seat");
             assert_eq!(sw.borrow().seat_flags(passenger).map(|f| f.word), Some(0x120));
             let kinds: Vec<Vec<u32>> = sw.borrow_mut().take_seat_changes().iter().map(|c| c.posts.iter().map(|e| e.kind).collect()).collect();
-            assert_eq!(kinds, vec![vec![2, 3], vec![7], vec![2, 3]]);
+            assert_eq!(kinds, vec![vec![2, 3], vec![6, 7], vec![2, 3]]);
         }
 
         /// The RiderLink add listener `0x538DB0` (the second of the chain, after `0x5182C0`): a rider asleep when its row
