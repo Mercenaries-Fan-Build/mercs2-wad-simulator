@@ -548,6 +548,13 @@ mod tests {
         fn projectile_base(&self, _w: u32) -> Result<Option<(u16, u16)>, String> {
             Ok(Some((30, 5)))
         }
+        fn weapon_effects(&self, _w: u32) -> Result<Option<mercs2_combat::stats::WeaponEffects>, String> {
+            Ok(None)
+        }
+        fn muzzle_flash(&mut self, _flash: mercs2_combat::firing::MuzzleFlash) -> Result<(), String> {
+            Ok(())
+        }
+        fn unported(&mut self, _u: mercs2_combat::firing::FireUnported, _weapon: u32) {}
     }
 
     fn armed() -> Armed {
