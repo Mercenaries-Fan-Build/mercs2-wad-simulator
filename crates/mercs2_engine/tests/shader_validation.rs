@@ -29,7 +29,10 @@ fn post_shader_valid() {
 #[test]
 fn geometry_shader_valid() {
     // The scene builds the geometry module as `haze.wgsl` followed by `shader.wgsl`.
-    validate("haze.wgsl + shader.wgsl", concat!(include_str!("../src/haze.wgsl"), include_str!("../src/shader.wgsl")));
+    validate(
+        "haze.wgsl + lighting.wgsl + shader.wgsl",
+        concat!(include_str!("../src/haze.wgsl"), include_str!("../src/lighting.wgsl"), include_str!("../src/shader.wgsl")),
+    );
 }
 
 #[test]
