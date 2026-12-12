@@ -2797,6 +2797,11 @@ pub struct StreamingWorld {
     /// hash (with the model on the asset thread, or on first use); `None` for a model without a
     /// state machine.
     model_states: std::collections::HashMap<u32, Option<crate::render_state::RenderState>>,
+    /// Each model's HIER node name hashes by node index, read on the first part switch of one of its vehicles
+    /// ([`Self::switch_vehicle_part`]).
+    model_node_hashes: std::collections::HashMap<u32, Vec<u32>>,
+    /// The part switches whose vehicle has no entity, as `(key, part)`, logged once ([`Self::switch_vehicle_part`]).
+    part_switch_unbound: std::collections::BTreeSet<(u32, u32)>,
     /// The TINY registry (`0x01535A68`), the containers whose models arrived and wait to register, and
     /// each slot object's activation state as last seen ([`Self::step_tiny`]).
     tiny: crate::render_state::TinyRegistry,
@@ -3095,6 +3100,8 @@ impl StreamingWorld {
             model_nodes: std::collections::HashMap::new(),
             link_tree: crate::link_tree::LinkTree::new(),
             model_states: std::collections::HashMap::new(),
+            model_node_hashes: std::collections::HashMap::new(),
+            part_switch_unbound: std::collections::BTreeSet::new(),
             tiny: crate::render_state::TinyRegistry::default(),
             tiny_pending: Vec::new(),
             tiny_seen: std::collections::HashMap::new(),
@@ -3478,6 +3485,60 @@ impl StreamingWorld {
             scene.set_entity_render_state(self.scope, e, state);
         }
         Ok(())
+    }
+
+    /// The part switch `0x5139D0(part, on)` for vehicle `key`: the enable of each node the template's `VehiclePart`
+    /// rows of `TYPE == part` name (the twin `FUN_82276610` walks the rows and sets each node's bit). The node table is
+    /// the entity's render state's, which the draw gate reads (clause 3), and the `Destructible`'s when it has one, so
+    /// the destruction mirror ([`crate::destruction::sync_destruction_to_scene`]) does not undo it. A vehicle with no
+    /// entity, or whose model has no node of a row, is logged once and carries on. Returns how many nodes it set.
+    pub fn switch_vehicle_part(&mut self, scene: &mut crate::scene::Scene, world: &mercs2_core::World, key: u32, part: u32, on: bool) -> Result<usize, String> {
+        let Some(e) = self.guids.borrow().entity_of(key) else {
+            if self.part_switch_unbound.insert((key, part)) {
+                eprintln!("[parts] 0x5139D0: vehicle 0x{key:08X} has no entity, so part {part} (on={on}) switches nothing");
+            }
+            return Ok(0);
+        };
+        let parent = self.catalog.get(key).copied().ok_or_else(|| format!("part switch: 0x{key:08X} is not catalogued"))?.parent;
+        let nodes: Vec<u32> = self.templates.vehicle_parts.get(&parent).into_iter().flatten().filter(|p| p.kind == part).map(|p| p.node).collect();
+        if nodes.is_empty() {
+            return Ok(0);
+        }
+        let model = world.get::<&mercs2_core::ModelRef>(e).map_err(|_| format!("part switch: 0x{key:08X} has no model"))?.model;
+        if !self.model_node_hashes.contains_key(&model) {
+            let container = wad::extract_container(&mut self.wad, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+            let hashes = mercs2_formats::orchestrator::parse_hier(&container).iter().map(|n| n.hash).collect();
+            self.model_node_hashes.insert(model, hashes);
+        }
+        self.read_model_machine(model)?;
+        let hashes = &self.model_node_hashes[&model];
+        let mut table = match scene.entity_render_state(self.scope, e) {
+            Some(rs) if !rs.node_enable.is_empty() => rs.node_enable.clone(),
+            _ => vec![true; hashes.len()],
+        };
+        let mut set = 0;
+        for node in nodes {
+            let Some(i) = hashes.iter().position(|&h| h == node) else {
+                if self.part_switch_unbound.insert((node, part)) {
+                    eprintln!("[parts] 0x5139D0: model 0x{model:08X} has no node 0x{node:08X} that part {part} of 0x{parent:08X} names");
+                }
+                continue;
+            };
+            table[i] = on;
+            if let Ok(mut d) = world.get::<&mut mercs2_core::Destructible>(e) {
+                if let Some(slot) = d.node_enable.get_mut(i) {
+                    *slot = on;
+                }
+            }
+            set += 1;
+        }
+        let mut rs = scene
+            .entity_render_state(self.scope, e)
+            .cloned()
+            .unwrap_or(crate::render_state::RenderState { lod: 0, view_state: LOADED_VIEW_STATE, node_enable: Vec::new() });
+        rs.node_enable = table;
+        scene.set_entity_render_state(self.scope, e, rs);
+        Ok(set)
     }
 
     /// Read `model`'s state machine and its activation render state once ([`Self::model_machines`],
