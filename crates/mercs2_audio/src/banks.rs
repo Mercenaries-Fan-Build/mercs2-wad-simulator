@@ -107,9 +107,10 @@ pub enum LoadState {
 /// A callback id the caller registers; fired when a batch completes (`LoadBankWithCallback`).
 pub type CallbackId = u32;
 
-/// A slot's identity: the bank's name hash, its kind and its owner. The exe's slot is `{name hash, type,
-/// owner}`; a script load and a weapon want of the same bank are two slots, as in retail.
-pub type SlotKey = (u32, BankKind, u32);
+/// A slot's identity: the bank's name hash and its kind. The owner is a field of the slot, not part of the key:
+/// retail finds a slot by name hash and type only (`0x6026F3`, `0x6026F7`), so a script's load and a weapon's
+/// want of the same bank are one slot.
+pub type SlotKey = (u32, BankKind);
 
 /// One bank slot.
 #[derive(Clone, Debug)]
@@ -119,9 +120,12 @@ pub struct BankSlot {
     /// `pandemic_hash_m2(name)`, or the hash a wanted entry named.
     pub hash: u32,
     pub kind: BankKind,
+    /// The owner that made the request (`+0x20`): [`OWNER_SCRIPT`] for a `Sound.Load*` call, else a wanted
+    /// entry's owner.
     pub owner: u32,
     pub state: LoadState,
-    pub callback: Option<CallbackId>,
+    /// The callbacks of every request that asked for this bank, fired when it completes or is released.
+    pub callbacks: Vec<CallbackId>,
     /// Seconds loading (`+0x1C`, [`LOAD_TIMEOUT`]).
     pub timer: f32,
 }
@@ -158,24 +162,29 @@ impl BankManager {
         self.request(name, pandemic_hash_m2(name), kind, callback, OWNER_SCRIPT)
     }
 
-    /// The request shared by the script loads and the load pass: a slot for `(hash, kind, owner)`.
-    /// Loading a bank that is loaded only registers the callback (`0x006026C0`, code map §11.2).
+    /// The request shared by the script loads and the load pass: a slot for `(hash, kind)`, whatever its owner.
+    /// A Requested or Loading slot keeps its state and owner and takes the new callback for its completion; a
+    /// Loaded slot fires the new callback at once with no second request (`0x006026C0`, code map §11.2). An
+    /// Unloading slot is replaced by the new request, with the new owner.
     fn request(&mut self, name: &str, hash: u32, kind: BankKind, callback: Option<CallbackId>, owner: u32) -> bool {
-        let key = (hash, kind, owner);
+        let key = (hash, kind);
         if self.slots.len() >= BANK_SLOTS && !self.slots.contains_key(&key) {
             return false; // slot table full
         }
         if self.submitted >= MAX_SUBMITTED {
             return false; // throttled — the Lua loader will retry next frame
         }
-        match self.slots.get(&key).map(|s| s.state) {
-            Some(LoadState::Loaded) => {
+        match self.slots.get_mut(&key) {
+            Some(s) if s.state == LoadState::Loaded => {
                 if let Some(cb) = callback {
                     self.fired.push(cb);
                 }
                 return true;
             }
-            Some(LoadState::Loading) => return true,
+            Some(s) if s.state == LoadState::Loading || s.state == LoadState::Requested => {
+                s.callbacks.extend(callback);
+                return true;
+            }
             _ => {}
         }
         self.submitted += 1;
@@ -187,7 +196,7 @@ impl BankManager {
                 kind,
                 owner,
                 state: LoadState::Requested,
-                callback,
+                callbacks: callback.into_iter().collect(),
                 timer: 0.0,
             },
         );
@@ -232,14 +241,13 @@ impl BankManager {
     /// `0x82364ED8`: a bank is loaded when its soundbank slot and its wavebank slot of that hash are both
     /// resident (state 3), whatever their owners.
     pub fn is_loaded_by_hash(&self, hash: u32) -> bool {
-        let resident = |kind: BankKind| {
-            self.slots.iter().any(|((h, k, _), s)| *h == hash && *k == kind && s.state == LoadState::Loaded)
-        };
+        let resident = |kind: BankKind| self.slots.iter().any(|((h, k), s)| *h == hash && *k == kind && s.state == LoadState::Loaded);
         resident(BankKind::Sound) && resident(BankKind::Wave)
     }
 
     /// The unload pass (`0x82364D38`): a slot whose owner is not script and that is already unloading is
-    /// counted; one no wanted entry names is set to unloading and counted. Returns the count.
+    /// counted; one no wanted entry names (same hash, type and owner) is set to unloading and counted. Returns
+    /// the count.
     fn unload_pass(&mut self) -> usize {
         let mut keys: Vec<SlotKey> = self.slots.keys().copied().collect();
         keys.sort();
@@ -266,14 +274,12 @@ impl BankManager {
         count
     }
 
-    /// The load pass (`0x82364E00`): each wanted entry with no matching slot (same hash, type and owner;
-    /// an owner-4 slot never matches) is requested with its owner. A request the throttle or the full slot
-    /// table refuses waits for the next tick.
+    /// The load pass (`0x82364E00`): each wanted entry with no slot of its hash and type is requested with its
+    /// owner. A request the throttle or the full slot table refuses waits for the next tick.
     fn load_pass(&mut self) {
         for entry in self.wanted() {
             let Some(kind) = BankKind::from_type_hash(entry.type_hash) else { continue };
-            let key = (entry.hash, kind, entry.owner);
-            if self.slots.contains_key(&key) {
+            if self.slots.contains_key(&(entry.hash, kind)) {
                 continue;
             }
             let name = format!("0x{:08X}", entry.hash);
@@ -283,7 +289,7 @@ impl BankManager {
 
     /// The `UpdateLoads` pass (`FUN_00601DD0`) over `dt` seconds: the unload pass, then (only when it
     /// returned 0) the load pass; submitted requests start loading, and every loading slot's timer runs
-    /// (`FUN_00601FB0`). A slot whose timer reaches [`LOAD_TIMEOUT`] is released with its callback fired
+    /// (`FUN_00601FB0`). A slot whose timer reaches [`LOAD_TIMEOUT`] is released with its callbacks fired
     /// and no failure flag (`FUN_00602430`); a released slot of an owner other than script or temp clears
     /// its wanted entry (`FUN_823650C8`). Returns the released requests, for the host to report.
     pub fn tick(&mut self, dt: f32) -> Vec<(String, BankKind)> {
@@ -311,9 +317,7 @@ impl BankManager {
                 if s.owner != OWNER_SCRIPT && s.owner != OWNER_TEMP {
                     self.wanted_clear_matching(s.hash, s.kind.type_hash(), s.owner);
                 }
-                if let Some(cb) = s.callback {
-                    self.fired.push(cb);
-                }
+                self.fired.extend(s.callbacks);
                 names.push((s.name, s.kind));
             }
         }
@@ -354,9 +358,14 @@ impl BankManager {
         self.slots.get(key).map(|s| s.name.as_str())
     }
 
-    /// Whether any slot of this hash and kind is held, whatever its owner or state.
+    /// The owner of a held slot (`+0x20`), `None` when no slot of this hash and kind is held.
+    pub fn owner_of(&self, key: &SlotKey) -> Option<u32> {
+        self.slots.get(key).map(|s| s.owner)
+    }
+
+    /// Whether a slot of this hash and kind is held, whatever its owner or state.
     pub fn holds(&self, hash: u32, kind: BankKind) -> bool {
-        self.slots.keys().any(|(h, k, _)| *h == hash && *k == kind)
+        self.slots.contains_key(&(hash, kind))
     }
 
     /// The banks asked for whose data has not come in, by name and kind, in name order.
@@ -384,55 +393,51 @@ impl BankManager {
         out
     }
 
-    /// Async completion of the script's slot of this name and kind (the script owner of [`load`](Self::load)).
+    /// Async completion of the slot of this name and kind (the script's [`load`](Self::load) or a weapon's want,
+    /// the same slot).
     pub fn complete_load(&mut self, name: &str, kind: BankKind) {
-        self.complete_load_key(&(pandemic_hash_m2(name), kind, OWNER_SCRIPT));
+        self.complete_load_key(&(pandemic_hash_m2(name), kind));
     }
 
-    /// Async completion (`FUN_00603110`): a `Loading` or `Requested` slot becomes `Loaded`; fires its callback.
+    /// Async completion (`FUN_00603110`): a `Loading` or `Requested` slot becomes `Loaded`; fires its callbacks.
     pub fn complete_load_key(&mut self, key: &SlotKey) {
         if let Some(s) = self.slots.get_mut(key) {
             if s.state == LoadState::Loading || s.state == LoadState::Requested {
                 s.state = LoadState::Loaded;
                 self.submitted = self.submitted.saturating_sub(1);
-                if let Some(cb) = s.callback.take() {
-                    self.fired.push(cb);
-                }
+                self.fired.append(&mut s.callbacks);
             }
         }
     }
 
-    /// `Sound.UnloadSoundBank`/`UnloadBankWithCallback`: request an unload (`FUN_00602880`) of the script's
-    /// slots of this name.
+    /// `Sound.UnloadSoundBank`/`UnloadBankWithCallback`: request an unload (`FUN_00602880`) of every slot of this
+    /// name, whatever its owner (the exe's unload matches the name hash only).
     pub fn unload(&mut self, name: &str, callback: Option<CallbackId>) -> bool {
         let hash = pandemic_hash_m2(name);
-        let mut keys: Vec<SlotKey> =
-            self.slots.keys().filter(|(h, _, owner)| *h == hash && *owner == OWNER_SCRIPT).copied().collect();
+        let mut keys: Vec<SlotKey> = self.slots.keys().filter(|(h, _)| *h == hash).copied().collect();
         keys.sort();
         // One callback per unload request: it rides on the first of the bank's slots.
         for (i, key) in keys.iter().enumerate() {
             if let Some(s) = self.slots.get_mut(key) {
                 s.state = LoadState::Unloading;
-                s.callback = if i == 0 { callback } else { None };
+                s.callbacks = if i == 0 { callback.into_iter().collect() } else { Vec::new() };
             }
         }
         !keys.is_empty()
     }
 
-    /// Release completion for an `Unloading` slot — removes it, fires its callback once.
+    /// Release completion for an `Unloading` slot — removes it, fires its callbacks.
     pub fn complete_unload_key(&mut self, key: &SlotKey) {
         if let Some(s) = self.slots.remove(key) {
             self.submitted = self.submitted.saturating_sub(1);
-            if let Some(cb) = s.callback {
-                self.fired.push(cb);
-            }
+            self.fired.extend(s.callbacks);
         }
     }
 
     /// Is a bank resident, of any kind?
     pub fn is_loaded(&self, name: &str) -> bool {
         let hash = pandemic_hash_m2(name);
-        self.slots.iter().any(|((h, _, _), s)| *h == hash && s.state == LoadState::Loaded)
+        self.slots.iter().any(|((h, _), s)| *h == hash && s.state == LoadState::Loaded)
     }
 
     /// Outstanding (submitted, not yet complete) request count.
@@ -481,7 +486,7 @@ mod tests {
     fn loading_a_loaded_bank_fires_its_callback_without_a_request() {
         let mut m = BankManager::new();
         m.load("ui_hud", BankKind::Wave, Some(1));
-        let key = (pandemic_hash_m2("ui_hud"), BankKind::Wave, OWNER_SCRIPT);
+        let key = (pandemic_hash_m2("ui_hud"), BankKind::Wave);
         m.complete_load_key(&key);
         assert_eq!(m.drain_callbacks(), vec![1]);
         assert!(m.load("ui_hud", BankKind::Wave, Some(2)));
@@ -514,7 +519,8 @@ mod tests {
         let mut m = BankManager::new();
         m.wanted_add(0x2222, SB, OWNER_WEAPON);
         m.tick(0.0);
-        assert_eq!(m.pending_keys(), vec![(0x2222, BankKind::Sound, OWNER_WEAPON)]);
+        assert_eq!(m.pending_keys(), vec![(0x2222, BankKind::Sound)]);
+        assert_eq!(m.owner_of(&(0x2222, BankKind::Sound)), Some(OWNER_WEAPON));
         m.tick(0.0);
         assert_eq!(m.slot_count(), 1);
     }
@@ -527,15 +533,15 @@ mod tests {
         let mut m = BankManager::new();
         m.wanted_add(0x3333, SB, OWNER_WEAPON);
         m.tick(0.0);
-        m.complete_load_key(&(0x3333, BankKind::Sound, OWNER_WEAPON));
+        m.complete_load_key(&(0x3333, BankKind::Sound));
         m.wanted_clear_owner(OWNER_WEAPON);
         m.wanted_add(0x4444, SB, OWNER_WEAPON);
         m.tick(0.0);
-        assert_eq!(m.unloading_keys(), vec![(0x3333, BankKind::Sound, OWNER_WEAPON)]);
+        assert_eq!(m.unloading_keys(), vec![(0x3333, BankKind::Sound)]);
         assert!(!m.holds(0x4444, BankKind::Sound), "the load pass waited");
-        m.complete_unload_key(&(0x3333, BankKind::Sound, OWNER_WEAPON));
+        m.complete_unload_key(&(0x3333, BankKind::Sound));
         m.tick(0.0);
-        assert_eq!(m.pending_keys(), vec![(0x4444, BankKind::Sound, OWNER_WEAPON)]);
+        assert_eq!(m.pending_keys(), vec![(0x4444, BankKind::Sound)]);
     }
 
     /// A script's slot is never unloaded by the pass, even when no wanted entry names it.
@@ -543,10 +549,47 @@ mod tests {
     fn the_unload_pass_never_touches_a_script_slot() {
         let mut m = BankManager::new();
         m.load("ui_hud", BankKind::Wave, None);
-        m.complete_load_key(&(pandemic_hash_m2("ui_hud"), BankKind::Wave, OWNER_SCRIPT));
+        m.complete_load_key(&(pandemic_hash_m2("ui_hud"), BankKind::Wave));
         m.tick(0.0);
         assert!(m.unloading_keys().is_empty());
         assert!(m.is_loaded("ui_hud"));
+    }
+
+    /// A script's bank that a weapon then wants is one slot: the owner stays 4 and the want requests nothing
+    /// (`0x6026F3`, `0x6026F7`). Clearing the want leaves the bank loaded, since the unload pass skips owner 4.
+    #[test]
+    fn a_script_bank_a_weapon_wants_is_one_slot_with_owner_four() {
+        let mut m = BankManager::new();
+        let hash = pandemic_hash_m2("ui_hud");
+        assert!(m.load("ui_hud", BankKind::Sound, None));
+        m.complete_load_key(&(hash, BankKind::Sound));
+        m.wanted_add(hash, SB, OWNER_WEAPON);
+        m.tick(0.0);
+        assert_eq!(m.slot_count(), 1);
+        assert_eq!(m.owner_of(&(hash, BankKind::Sound)), Some(OWNER_SCRIPT));
+        assert!(m.pending_keys().is_empty(), "the want requests no second slot");
+        m.wanted_clear_owner(OWNER_WEAPON);
+        m.tick(0.0);
+        assert_eq!(m.slot_count(), 1);
+        assert!(m.is_loaded("ui_hud"));
+        assert!(m.unloading_keys().is_empty());
+    }
+
+    /// A weapon's want of a bank a script is still loading keeps the script's owner and state, and the
+    /// script's callback still fires on completion.
+    #[test]
+    fn a_want_of_a_loading_script_bank_keeps_its_owner_and_callback() {
+        let mut m = BankManager::new();
+        let hash = pandemic_hash_m2("ui_hud");
+        m.load("ui_hud", BankKind::Sound, Some(9));
+        m.tick(0.0);
+        m.wanted_add(hash, SB, OWNER_WEAPON);
+        assert!(m.load("ui_hud", BankKind::Sound, Some(10)));
+        m.tick(0.0);
+        assert_eq!(m.owner_of(&(hash, BankKind::Sound)), Some(OWNER_SCRIPT));
+        assert_eq!(m.pending_keys(), vec![(hash, BankKind::Sound)]);
+        m.complete_load_key(&(hash, BankKind::Sound));
+        assert_eq!(m.drain_callbacks(), vec![9, 10]);
     }
 
     /// A weapon slot's release by timeout clears its wanted entry, so the load pass does not ask again
@@ -570,9 +613,9 @@ mod tests {
         m.wanted_add(0x6666, SB, OWNER_WEAPON);
         m.wanted_add(0x6666, WB, OWNER_WEAPON);
         m.tick(0.0);
-        m.complete_load_key(&(0x6666, BankKind::Sound, OWNER_WEAPON));
+        m.complete_load_key(&(0x6666, BankKind::Sound));
         assert!(!m.is_loaded_by_hash(0x6666));
-        m.complete_load_key(&(0x6666, BankKind::Wave, OWNER_WEAPON));
+        m.complete_load_key(&(0x6666, BankKind::Wave));
         assert!(m.is_loaded_by_hash(0x6666));
     }
 }
