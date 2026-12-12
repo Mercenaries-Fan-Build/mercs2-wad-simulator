@@ -254,6 +254,11 @@ pub trait FireHost {
     /// The weapon's WeaponProjectileBase row (`0x017BC778`, own else its template; `[0x0245D774]` = `0x017BC778` in both
     /// captures at `0x004E5C06`): `(iClipSize +0x1C, MaxAmmoReserve +0x1E)`, none without a row.
     fn projectile_base(&self, weapon: u32) -> Result<Option<(u16, u16)>, String>;
+    /// One line for a hand-off of the fire path to code no stream has ported (user rule 2026-12-05): the caller goes on
+    /// as the code would see it doing nothing. The default prints the line; the engine's host logs each address once.
+    fn unported(&mut self, address: u32, what: &str) {
+        println!("[unported] fire path 0x{address:08X}: {what}");
+    }
 }
 
 /// A hand-off of the fire path to code no stream has ported (user rule 2026-12-05: an unported system reached at run
@@ -891,8 +896,8 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
 /// the inventory's weapon in use goes (unless reloading), an owner with the delay run out gets `{owner, 0x169D67C0, 0}`
 /// ([`FireHost::post_owner`]), the hold count is 0 and wait-for-aim goes. Then a held trigger posts
 /// `{weapon, 0x603E7B14, 0, owner}`, the held bit goes, `+0x20` is 0, and true. `aim` and `instant` are read by the
-/// thrown branch only (`0x0051E040`), which is an error by name, not ported, as is the trigger branch
-/// (`0x0051E00C`); the laser's weapon in use is cleared as the bytes do (`0x0051E0AB`).
+/// thrown branch only (`0x0051E040`), which is not ported: it is reported ([`FireHost::unported`]) and the release goes on
+/// as if the branch did nothing; the trigger branch (`0x0051E00C`) is the same; the laser's weapon in use is cleared as the bytes do (`0x0051E0AB`).
 pub fn trigger_release<H: FireHost + ?Sized>(rec: FireRecords<'_>, guid: u32, aim: f32, instant: bool, host: &mut H) -> Result<bool, String> {
     let FireRecords { weapon: rw, rwp, mut inventory, .. } = rec;
     if let Some(inv) = inventory.as_deref() {
@@ -932,8 +937,8 @@ pub fn trigger_release<H: FireHost + ?Sized>(rec: FireRecords<'_>, guid: u32, ai
                 rw.state &= 0xFD;
             }
         }
-        1 => return Err(format!("weapon 0x{guid:08X}: FUN_0051DFA0({aim}, {instant}) 0x0051E040: the thrown weapon's release is not ported")),
-        2 => return Err(format!("weapon 0x{guid:08X}: FUN_0051DFA0 0x0051E00C: the trigger weapon's release is not ported")),
+        1 => host.unported(0x0051_E040, &format!("the thrown weapon 0x{guid:08X}'s release (FUN_0051DFA0 aim {aim}, instant {instant}): not ported, the branch does nothing")),
+        2 => host.unported(0x0051_E00C, &format!("the trigger weapon 0x{guid:08X}'s release: not ported, the branch does nothing")),
         _ => {}
     }
     if rw.flags & 0x10 != 0 {
