@@ -589,9 +589,6 @@ impl FireHost for EngineFireHost<'_> {
     fn owner_actor(&mut self, owner: u32) -> Result<bool, String> {
         Ok(self.actors.contains(&owner))
     }
-    fn unported(&mut self, address: u32, what: &str) {
-        self.report(address, what);
-    }
     /// `0x00521350` then `0x00688770`: the owner's model instance's hardpoint (INFERRED: `0x00521350` answers the
     /// PhysicsActor object's model instance, the owner's own).
     fn owner_node(&mut self, owner: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
