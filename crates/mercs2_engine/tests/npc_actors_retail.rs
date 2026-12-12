@@ -158,7 +158,7 @@ fn holds_a_soldier_node(ecs: &std::cell::RefCell<mercs2_core::World>, e: mercs2_
 /// queued ones has run (no `RuntimeInventory`). The drain runs them: HumanAnimationSystem's complete finds no
 /// `RuntimeInventory` (EquipmentLink's `FUN_00667210`, vtable `0xBCC4D4`, makes it after), and the soldier then holds one
 /// whose only slot is the equipped primary its spawn-loop weapon fills (`FUN_00527E70`); the unported ones it went past
-/// are 29, 85 and 89. Negative control: the same complete with
+/// are 29 and 85 (ObjectScript 89 is ported: its call is queued for the script drain). Negative control: the same complete with
 /// EquipmentLink's run before HumanAnimationSystem's (the port's old order) has idx42 find the record. A template
 /// without an EquipmentLink or a `_HumanPhysics` record (the hero's starting boat) makes no entity and queues nothing.
 #[test]
@@ -239,7 +239,7 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
         (*ecs.borrow().get::<&RuntimeInventory>(e).expect("its record")).clone(),
         RuntimeInventory { equipped_primary: Some(carried[0].0), ..RuntimeInventory::default() }
     );
-    assert_eq!(n.unported, [(soldier, OC_SOLDIER, 29), (soldier, OC_SOLDIER, 85), (soldier, OC_SOLDIER, 89)]);
+    assert_eq!(n.unported, [(soldier, OC_SOLDIER, 29), (soldier, OC_SOLDIER, 85)]);
     {
         let w = ecs.borrow();
         let r = w.get::<&mercs2_player::state_table::HsmRecords>(e).expect("idx42's HumanStateMachine records");
@@ -415,7 +415,7 @@ fn the_heros_complete_finds_no_inventory_at_idx42() {
         }
     );
     let listeners: Vec<u8> = n.unported.iter().map(|&(_, _, i)| i).collect();
-    assert_eq!(listeners, [29, 48, 49, 85, 89]);
+    assert_eq!(listeners, [29, 48, 49, 85]);
     // idx42's table install (0x667DF7..): the on-foot hero's current record is Upright / Idle, whose +0x1D and +0x1E
     // (the on-foot mapper's reads, 0x0069CBAA / 0x0069C245) are 1 (gate G32).
     let h = mercs2_formats::hash::pandemic_hash_m2;
