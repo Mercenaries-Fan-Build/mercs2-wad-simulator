@@ -1,13 +1,16 @@
-//! The dynamic music engine — region tables of music states and a dual-deck crossfading machine.
+//! The dynamic music engine: which music should play. The regions' music states, the per-frame update
+//! that moves between them and picks a cue, and the manager that hands the cue to the decks
+//! ([`crate::decks`], which play it).
 //!
-//! **Oracle (audio_code_map.md §4.3, luacd 08_audio_presentation §2/§3, README §4.2):**
-//! * `MusicStateMachine::Transition` **`FUN_0082d7a0`** — **dual-deck**: `this` and `this+0x28`, the
-//!   *active* deck is the one whose `+0xc == 1`; deck states are **5 / 4 / 2**. A transition starts
-//!   the *inactive* deck on the new cue and crossfades, then flips `active`.
-//! * `FUN_0082d970` transition resolve — `FUN_0082df90` MusicMarkers eval, `FUN_0082e140`
-//!   MusicTransitions record, `FUN_0082de20` match `(from, to)`.
-//! * `MusicManager::Update` **`FUN_00600450`** — pause sync + music-index change drives
-//!   `FUN_0082d920/d7a0/d6e0`.
+//! **Oracle (exe, pc-v10):**
+//! * `Sound.TransitionMusic(state)` (`0x005E1600`) only asks: it writes the current region's `+0x115C` and
+//!   `+0x1163`.
+//! * The region update (`0x00600F80`, once a frame through `0x00600240`) takes the asked state, or with
+//!   dynamic music on (`+0x1160`, `Sound.SetDynamicMusic`) one it draws itself, and after the state's
+//!   delay picks one of its bound cues.
+//! * The pick (`0x006018A0`) and the orders to the decks (`0x00607B10`) run in the SecuROM machine on PC;
+//!   they are read in the Xbox build (`0x823634E0` at `0x82363924`, and `0x8236BE50`).
+//! * The manager (`0x00600450`) asks the decks again for a wanted cue they dropped.
 //! * Lua surface: `Sound.AddFactionMusic` (`0x005E1800`), `Sound.AddMusicState` (`0x005E1FA0` →
 //!   `0x005FB460` → `0x00600D30`, 0x128-byte state record), `Sound.AddMusicTransition` (`0x005E2110` →
 //!   `0x005FB4B0` → `0x00600DF0`), `Sound.BindMusicCue` (`0x005E14A0` → `0x00600EB0`),
@@ -16,8 +19,15 @@
 //! The music system holds up to 12 region tables at `soundsys[+0x48] + region·0x119C`; the region
 //! names are at `+0xD894`, their count at `+0xD8C4` and the current region at `+0xD8C8`. A region
 //! holds up to 15 state records of 0x128 bytes (count at `+0x1158`).
+//!
+//! Not ported: the action levels a fight raises (`0x006000A0`; the scripts' own levels are used), and the
+//! source music of radios and clubs (`0x00600790`).
 
+use mercs2_core::random::Lcg;
 use mercs2_formats::hash::pandemic_hash_m2;
+
+use crate::decks::{Decks, MusicCues, MusicMarkers};
+use crate::select::PalRng;
 
 /// Region tables in the music system (`M + 0xD894` holds 12 name hashes before the count at `+0xD8C4`).
 pub const MAX_REGIONS: usize = 12;
@@ -42,9 +52,6 @@ pub const DEFAULT_SOURCE_MUSIC_STATE: u32 = 0xB91F_07F6;
 pub const DEFAULT_SOURCE_ENTRY_STATE: u32 = 0x4FF9_F863;
 /// The hostility decay rate global `0x00D0BE1C` as the image and the new-game capture hold it.
 pub const DEFAULT_HOSTILITY_DECAY_RATE: f32 = 1.0;
-
-/// The deck crossfade length: `FUN_0082DD7C` is the only writer of a deck's `T` and writes 0.5.
-pub const CROSSFADE_SECONDS: f32 = 0.5;
 
 /// A table of the music system is full. The exe does not check: the next record would overwrite the
 /// count that follows the table.
@@ -142,14 +149,40 @@ pub struct StateRef {
     pub state: usize,
 }
 
+/// A region's place in its current state: region `+0x1164..+0x117C`. `0x006012D0` starts it afresh,
+/// `0x00601350` copies it to another region, and a holding state keeps a second one at `+0x1180`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Progress {
+    /// `+0x1164`: the state the region is in, set by `0x006012D0` after every `AddMusicState`.
+    state: Option<StateRef>,
+    /// `+0x1168`: seconds in the state, up to its delay and its duration.
+    time: f32,
+    /// `+0x116C`: seconds since the action level was last looked at.
+    level_time: f32,
+    /// `+0x1170`: seconds towards the state's shortest stay.
+    stay: f32,
+    /// `+0x1174`: the state's cue has been picked.
+    picked: bool,
+    /// `+0x1175`: a deck has been in use since the state was entered.
+    heard: bool,
+    /// `+0x117C`: the state's time ran out and the move it allows was drawn.
+    timed_out: bool,
+}
+
 /// One region table: the state records of one faction or freeplay area.
 #[derive(Clone, Debug, Default)]
 pub struct MusicRegion {
     states: Vec<MusicState>,
-    /// Region `+0x1164`: the state the machine is in, set by `0x006012D0` after every `AddMusicState`.
-    current_state: Option<StateRef>,
+    progress: Progress,
+    /// `+0x1180..+0x1198`: the state a holding one will return to.
+    held: Option<Progress>,
     /// Region `+0x115C`: the requested state hash.
     requested: u32,
+    /// Region `+0x1163`: 1 while a request is waiting to be picked up (`TransitionMusic` sets it).
+    request_pending: bool,
+    /// Region `+0x1160`: the dynamic flag `Sound.SetDynamicMusic` writes. It gates the automatic choices of
+    /// the region update (`FUN_00600F80` at `0x601085`). The region init `FUN_00600C40` sets it to 1.
+    dynamic: bool,
 }
 
 impl MusicRegion {
@@ -166,66 +199,69 @@ impl MusicRegion {
     /// The state the region is in (`+0x1164`), `None` while no state has been added. The record may
     /// sit in another region's table: [`MusicStateMachine::set_faction_music`] carries it over.
     pub fn current_state(&self) -> Option<StateRef> {
-        self.current_state
+        self.progress.state
     }
 
     /// The requested state hash (`+0x115C`).
     pub fn requested(&self) -> u32 {
         self.requested
     }
-}
 
-/// Deck playback state (`FUN_0082d7a0` deck states 5/4/2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeckState {
-    /// No cue loaded / silent. (Deck `+0xc == 0`.)
-    Idle,
-    /// State 5 — ramping its cue up during a crossfade.
-    FadingIn,
-    /// State 4 — the live/active deck at full gain. (`+0xc == 1`.)
-    Playing,
-    /// State 2 — ramping down and about to go idle.
-    FadingOut,
-}
+    /// Whether a request is waiting (`+0x1163`).
+    pub fn request_pending(&self) -> bool {
+        self.request_pending
+    }
 
-/// One music deck: a cue and its current mix gain.
-#[derive(Clone, Copy, Debug)]
-pub struct Deck {
-    pub state: DeckState,
-    pub cue: u32,
-    pub gain: f32,
-}
-
-impl Default for Deck {
-    fn default() -> Self {
-        Deck {
-            state: DeckState::Idle,
-            cue: 0,
-            gain: 0.0,
-        }
+    /// The dynamic flag (`+0x1160`).
+    pub fn dynamic(&self) -> bool {
+        self.dynamic
     }
 }
 
-/// The music system: the region tables and the dual-deck machine.
+/// What the region update orders from the decks: the sound player's `+0x148..+0x151`, which
+/// `0x006073C0` acts on and clears the same frame (its calls are read in the Xbox build, `0x8236BE50`;
+/// on PC they sit in the SecuROM call `0x00607B10`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Orders {
+    /// `+0x148`: the cue last picked.
+    cue: u32,
+    /// `+0x14C`: the picked cue need not wait for the playing one's marker.
+    at_once: bool,
+    /// `+0x14D`: play the picked cue.
+    play: bool,
+    /// `+0x14E` with `+0x14F`: hold or resume the decks.
+    pause: Option<bool>,
+    /// `+0x150` with `+0x151`: lay the picked cue over the held decks, or stop it.
+    overlay: Option<bool>,
+}
+
+/// State flags (`+0x11C`): the state waits for its music to end, then moves on.
+const LEAVES_AT_END: u8 = 1;
+/// The state holds the one it came from, plays its cue over it, and returns to it.
+const HOLDS: u8 = 2;
+/// The state's cue plays at once.
+const AT_ONCE: u8 = 4;
+/// The state passes on to one that fits the action level.
+const PASSES_ON: u8 = 8;
+
+/// `AddMusicTransition`'s 5th argument (`+0xC` of the record): when the region update takes it.
+const ON_LEVEL: i32 = 0;
+const ON_TIME: i32 = 1;
+const ON_END: i32 = 2;
+const ON_PASS: i32 = 3;
+
+/// A state's action level (`+0x10C`) that fits levels 1 and 2 alike.
+const ANY_ACTION: i32 = 3;
+
+/// The music system: the region tables, the state update, and the decks.
 #[derive(Clone, Debug)]
 pub struct MusicStateMachine {
-    decks: [Deck; 2],
-    /// Index of the active deck (the one whose `+0xc == 1`).
-    active: usize,
     /// Region names (`+0xD894`, count `+0xD8C4`), one entry per `AddFactionMusic`.
     region_names: Vec<u32>,
     /// All 12 region tables exist from the start (the music system is one zeroed block).
     regions: Vec<MusicRegion>,
     /// The current region (`+0xD8C8`).
     current_region: usize,
-    /// The name-hash of the current logical state (what `TransitionMusic` last targeted).
-    current: u32,
-    /// Seconds and total-length of the crossfade in flight (`0.0..=len`), if any.
-    fade_t: f32,
-    fade_len: f32,
-    fading: bool,
-    /// Dynamic-music enable (Lua `Sound.SetDynamicMusic`); transitions are honored only when true.
-    dynamic: bool,
     /// `+0xD910`, `Sound.LockFactionMusic`: while set, `0x006001A0` changes nothing.
     faction_locked: bool,
     /// `+0xD911`, `Sound.LockActionLevelMusic`.
@@ -245,21 +281,26 @@ pub struct MusicStateMachine {
     source_entry_states: Vec<u32>,
     /// The global `0x00D0BE1C`, `Sound.SetHostilityDecayRateMusic`.
     hostility_decay_rate: f32,
+    /// The deck machine `DAT_011763F8`.
+    decks: Decks,
+    /// The sound player's order words `+0x148..+0x151`.
+    orders: Orders,
+    /// The music manager's record (the argument of `0x00600450`): `+0` a transition is in progress,
+    /// `+1` a deck is in use, `+4` the cue that should be playing, `+8` a cue is laid over the decks.
+    /// The region update reads the first two as the last frame left them (`+0x152`, `+0x153`).
+    busy: bool,
+    playing: bool,
+    wanted: u32,
+    overlaid: bool,
 }
 
 impl Default for MusicStateMachine {
     fn default() -> Self {
         MusicStateMachine {
-            decks: [Deck::default(); 2],
-            active: 0,
             region_names: Vec::new(),
-            regions: vec![MusicRegion::default(); MAX_REGIONS],
+            // The region init `FUN_00600C40` writes `+0x1160 = 1`.
+            regions: vec![MusicRegion { dynamic: true, ..MusicRegion::default() }; MAX_REGIONS],
             current_region: 0,
-            current: 0,
-            fade_t: 0.0,
-            fade_len: 0.0,
-            fading: false,
-            dynamic: false,
             faction_locked: false,
             action_level_locked: false,
             root_region: 0,
@@ -269,17 +310,20 @@ impl Default for MusicStateMachine {
             source_music: DEFAULT_SOURCE_MUSIC_STATE,
             source_entry_states: vec![DEFAULT_SOURCE_ENTRY_STATE],
             hostility_decay_rate: DEFAULT_HOSTILITY_DECAY_RATE,
+            decks: Decks::default(),
+            orders: Orders::default(),
+            busy: false,
+            playing: false,
+            wanted: 0,
+            overlaid: false,
         }
     }
 }
 
 impl MusicStateMachine {
-    /// A fresh, dynamic-music-enabled machine with both decks idle.
+    /// A fresh music system: no regions, the decks idle and without their tables.
     pub fn new() -> MusicStateMachine {
-        MusicStateMachine {
-            dynamic: true,
-            ..Default::default()
-        }
+        MusicStateMachine::default()
     }
 
     /// `Sound.AddFactionMusic(name)` (`0x005E1800`): append a region and make it current.
@@ -329,7 +373,7 @@ impl MusicStateMachine {
             action_thresholds: [0.0; 2],
         });
         let index = region.state_index(hash).expect("the state was just pushed");
-        region.current_state = Some(StateRef { region: current, state: index });
+        region.progress = Progress { state: Some(StateRef { region: current, state: index }), ..Progress::default() };
         region.requested = hash;
         Ok(())
     }
@@ -405,9 +449,10 @@ impl MusicStateMachine {
         if let Some(index) = self.region_names.iter().position(|&n| n == hash) {
             self.current_region = index;
         }
-        let (current_state, requested) = (self.regions[old].current_state, self.regions[old].requested);
+        let MusicRegion { progress, held, requested, .. } = self.regions[old];
         let target = self.region_mut();
-        target.current_state = current_state;
+        target.progress = progress;
+        target.held = held;
         target.requested = requested;
     }
 
@@ -504,106 +549,249 @@ impl MusicStateMachine {
         &self.source_entry_states
     }
 
-    /// `Sound.SetDynamicMusic(bEnable)`.
+    /// `Sound.SetDynamicMusic(bEnable)` (`0x005E16E0` → `FUN_005FB3B0`): writes `+0x1160` of every region.
     pub fn set_dynamic(&mut self, enable: bool) {
-        self.dynamic = enable;
+        for region in &mut self.regions {
+            region.dynamic = enable;
+        }
     }
-    /// `Sound.IsDynamicMusic`.
+
+    /// `Sound.IsDynamicMusic` (`0x005E1740`): the current region's `+0x1160`.
     pub fn is_dynamic(&self) -> bool {
-        self.dynamic
+        self.region().dynamic
     }
 
-    /// `Sound.TransitionMusic(state)` (`FUN_005e1600` → `FUN_0082d7a0`): start a crossfade to `state`.
-    ///
-    /// Loads the target state's first cue onto the **inactive** deck (state 5 / FadingIn), sets the
-    /// active deck to state 2 / FadingOut, and crossfades over [`CROSSFADE_SECONDS`].
-    /// A transition to the state already playing is a no-op. Returns `true` if a crossfade started.
-    pub fn transition(&mut self, state: &str) -> bool {
-        let to = pandemic_hash_m2(state);
-        self.transition_hash(to)
-    }
-
-    /// Same as [`transition`](Self::transition) but by pre-hashed state id.
-    pub fn transition_hash(&mut self, to: u32) -> bool {
-        if !self.dynamic {
-            return false;
-        }
-        let Some(index) = self.region().state_index(to) else {
-            return false;
-        };
-        if to == self.current && self.decks[self.active].state == DeckState::Playing {
-            return false; // already there
-        }
-        let cue = self.region().states[index].cues.first().copied().unwrap_or(0);
-
-        let inactive = 1 - self.active;
-        // Inactive deck picks up the new cue and fades in.
-        self.decks[inactive] = Deck {
-            state: DeckState::FadingIn,
-            cue,
-            gain: 0.0,
-        };
-        // Active deck (if live) fades out.
-        if self.decks[self.active].state != DeckState::Idle {
-            self.decks[self.active].state = DeckState::FadingOut;
-        }
-        self.current = to;
-        self.fade_t = 0.0;
-        self.fade_len = CROSSFADE_SECONDS;
-        self.fading = true;
-        true
-    }
-
-    fn finish_fade(&mut self) {
-        let inactive = 1 - self.active;
-        self.decks[inactive].state = DeckState::Playing;
-        self.decks[inactive].gain = 1.0;
-        self.decks[self.active] = Deck::default(); // old active goes idle/silent
-        self.active = inactive;
-        self.fading = false;
-        self.fade_t = 0.0;
-        self.fade_len = 0.0;
-    }
-
-    /// `MusicManager::Update` (`FUN_00600450`) crossfade tick: advance an in-flight crossfade by `dt`.
-    pub fn tick(&mut self, dt: f32) {
-        if !self.fading {
-            return;
-        }
-        self.fade_t = (self.fade_t + dt).min(self.fade_len);
-        let t = self.fade_t / self.fade_len;
-        let inactive = 1 - self.active;
-        self.decks[inactive].gain = t; // fade in
-        self.decks[self.active].gain = 1.0 - t; // fade out
-        if self.fade_t >= self.fade_len {
-            self.finish_fade();
-        }
-    }
-
-    /// The active deck (the one whose `+0xc == 1`).
-    pub fn active_deck(&self) -> &Deck {
-        &self.decks[self.active]
-    }
-    /// The inactive deck.
-    pub fn inactive_deck(&self) -> &Deck {
-        &self.decks[1 - self.active]
-    }
-    /// Both decks (for the mixer to sum).
-    pub fn decks(&self) -> &[Deck; 2] {
+    /// The decks.
+    pub fn decks(&self) -> &Decks {
         &self.decks
     }
-    /// True while a crossfade is in progress (both decks contributing).
-    pub fn is_crossfading(&self) -> bool {
-        self.fading
+
+    /// `0x00607C50`: both music tables came into memory, which switches the decks on.
+    pub fn attach_tables(&mut self, markers: MusicMarkers) {
+        self.decks.attach(markers);
     }
-    /// Current logical state name-hash.
-    pub fn current_state(&self) -> u32 {
-        self.current
+
+    /// `0x00607C50` → `0x0082D6B0`: the music tables leave memory, which switches the decks off.
+    pub fn detach_tables(&mut self, cues: &mut dyn MusicCues) {
+        self.decks.detach(cues);
     }
+
+    /// One frame of music: the current region's state update (`0x00600F80`), its orders to the decks
+    /// (`0x006073C0`), then the manager and the deck machine (`0x00600450`). `rng` is the game's global
+    /// random state, which picks states and cues; `pal` the sound engine's, which picks a cue's entry.
+    pub fn update(&mut self, dt: f32, rng: &mut Lcg, pal: &mut PalRng, cues: &mut dyn MusicCues) {
+        self.update_region(dt, rng);
+        self.carry_out_orders(pal, cues);
+        self.update_manager(dt, pal, cues);
+    }
+
+    fn record(&self, at: StateRef) -> &MusicState {
+        &self.regions[at.region].states[at.state]
+    }
+
+    /// `0x00600F80` for the current region, which holds no state before its first `AddMusicState`.
+    ///
+    /// A requested state is taken whether or not dynamic music is on; the flag (`+0x1160`) gates only
+    /// the moves the region makes by itself. The action levels are the ones the scripts set: the update
+    /// that raises them in a fight (`0x006000A0`) and the source music (`0x00600790`) are not ported.
+    fn update_region(&mut self, dt: f32, rng: &mut Lcg) {
+        let here = self.current_region;
+        let Some(at) = self.regions[here].progress.state else { return };
+        let state = self.record(at);
+        let (p, flags, name) = (state.params, state.params.p5, state.name_hash);
+        let thresholds = state.action_thresholds;
+
+        let region = &self.regions[here];
+        let requested = region.requested;
+        let mut target = if requested == name { None } else { region.state_index(requested) };
+
+        if !self.busy {
+            let now = &mut self.regions[here].progress;
+            if p.p3 + p.p1 > 0.0 {
+                now.time += dt;
+            }
+            if p.p4 > 0.0 {
+                now.level_time += dt;
+            }
+            if p.p6 > 0.0 {
+                now.stay += dt;
+            }
+        }
+        let [l1, l2, l3, l4] = self.action_levels;
+        let level = if l2 + l1 > thresholds[1] {
+            2
+        } else if l4 + l3 > thresholds[0] {
+            1
+        } else {
+            0
+        };
+
+        let now = self.regions[here].progress;
+        if self.regions[here].dynamic && target.is_none() {
+            if p.p4 > 0.0 && p.p4 <= now.level_time {
+                target = self.draw_level_move(name, ON_LEVEL, level, rng);
+            }
+            if target.is_none() && !now.timed_out && p.p1 > 0.0 && p.p3 + p.p1 < now.time {
+                target = self.draw_move(name, ON_TIME, rng, |_| true);
+                self.regions[here].progress.timed_out = true;
+            }
+            if target.is_none() && flags & LEAVES_AT_END != 0 && now.picked && now.heard && !self.playing {
+                target = self.draw_move(name, ON_END, rng, |_| true);
+            }
+        }
+        if let Some(mut to) = target {
+            let next = &self.regions[here].states[to];
+            if next.params.p5 & PASSES_ON != 0 {
+                to = self.draw_level_move(next.name_hash, ON_PASS, level, rng).unwrap_or(to);
+            }
+            if p.p6 <= self.regions[here].progress.stay {
+                self.enter(StateRef { region: here, state: to });
+            }
+        }
+
+        let at = self.regions[here].progress.state.expect("a region that held a state still does");
+        let state = self.record(at);
+        let (p, flags, name, bound) = (state.params, state.params.p5, state.name_hash, state.cues.clone());
+        self.regions[here].requested = name;
+        self.regions[here].request_pending = true;
+        let now = self.regions[here].progress;
+        if !now.picked && now.time >= p.p3 {
+            let cue = if bound.is_empty() { 0 } else { bound[rng.next_draw() as usize % bound.len()] };
+            self.orders.cue = cue;
+            if flags & HOLDS == 0 {
+                self.orders.play = true;
+                self.orders.at_once = flags & AT_ONCE != 0;
+            } else {
+                self.orders.overlay = Some(true);
+            }
+            println!("[music] state 0x{name:08X} picks cue 0x{cue:08X}");
+            self.regions[here].progress.picked = true;
+        }
+        let playing = self.playing;
+        let now = &mut self.regions[here].progress;
+        if p.p4 > 0.0 && p.p4 < now.level_time {
+            now.level_time = dt;
+        }
+        now.time = now.time.min(p.p3 + p.p1);
+        now.stay = now.stay.min(p.p6);
+        now.heard |= playing;
+    }
+
+    /// `0x006015A0` and `0x00601650`: draw a move to a state that fits the action level, unless the state
+    /// named `from` fits it already.
+    fn draw_level_move(&self, from: u32, when: i32, level: i32, rng: &mut Lcg) -> Option<usize> {
+        let states = self.region().states();
+        let own = states[self.region().state_index(from)?].params.p2;
+        if own == level || (own == ANY_ACTION && level >= 1) {
+            return None;
+        }
+        self.draw_move(from, when, rng, |to| to.params.p2 == level || to.params.p2 == ANY_ACTION)
+    }
+
+    /// `0x00601940` over the moves of kind `when` from the state named `from` to a state `fits` allows:
+    /// the first whose running weight passes one draw. A move can ask for a deck in use (`+0x08` = 2) or
+    /// none (1); with no move of the kind nothing is drawn.
+    fn draw_move(&self, from: u32, when: i32, rng: &mut Lcg, fits: impl Fn(&MusicState) -> bool) -> Option<usize> {
+        let states = self.region().states();
+        let moves = &states[self.region().state_index(from)?].transitions;
+        let moves: Vec<&MusicTransition> = moves.iter().filter(|m| m.b == when && fits(&states[m.to])).collect();
+        if moves.is_empty() {
+            return None;
+        }
+        let drawn = rng.next_unit();
+        let mut sum = 0.0f32;
+        for m in moves {
+            if (m.c == 1 && self.playing) || (m.c == 2 && !self.playing) {
+                continue;
+            }
+            sum += m.a;
+            if sum > drawn {
+                return Some(m.to);
+            }
+        }
+        None
+    }
+
+    /// `0x006016C0`: move the current region to `to`. A holding state keeps the one it came from; any
+    /// move out of it goes back there, whatever was asked.
+    fn enter(&mut self, to: StateRef) {
+        let here = self.current_region;
+        let now = self.regions[here].progress;
+        let from = now.state.expect("the region is in a state");
+        if self.record(from).params.p5 & HOLDS != 0 {
+            let back = self.regions[here].held.take().unwrap_or_default();
+            // A holding state is entered only from another state, which it keeps.
+            self.regions[here].progress = Progress { state: back.state.or(now.state), ..back };
+            self.orders.pause = Some(false);
+            if back.picked {
+                self.orders.cue = 0;
+                self.orders.overlay = Some(false);
+            }
+            return;
+        }
+        let next = self.record(to).params;
+        let region = &mut self.regions[here];
+        if next.p5 & HOLDS != 0 {
+            region.held = Some(now);
+            self.orders.pause = Some(true);
+        }
+        region.progress = Progress {
+            state: Some(to),
+            time: if next.p5 & AT_ONCE != 0 { next.p3 } else { 0.0 },
+            level_time: if region.request_pending { 0.0 } else { now.level_time },
+            ..Progress::default()
+        };
+    }
+
+    /// The part of `0x006073C0` between the state update and the manager: pass the orders to the decks.
+    fn carry_out_orders(&mut self, pal: &mut PalRng, cues: &mut dyn MusicCues) {
+        let orders = self.orders;
+        if orders.play {
+            self.decks.transition(orders.cue, orders.at_once, cues, pal);
+            self.wanted = orders.cue;
+            self.busy = true;
+        }
+        if let Some(paused) = orders.pause {
+            self.decks.set_paused(paused, cues);
+        }
+        if let Some(on) = orders.overlay {
+            self.decks.overlay(on.then_some(orders.cue), cues);
+            self.overlaid = on;
+        }
+        self.orders = Orders { cue: orders.cue, at_once: orders.at_once, ..Orders::default() };
+    }
+
+    /// `0x00600450`: ask again for the wanted cue when the decks hold another, run the decks, and drop
+    /// the wanted cue once the decks have run out.
+    fn update_manager(&mut self, dt: f32, pal: &mut PalRng, cues: &mut dyn MusicCues) {
+        if !self.busy && !self.overlaid && self.wanted != self.decks.current_cue() {
+            self.decks.transition(self.wanted, false, cues, pal);
+            self.busy = true;
+        }
+        self.decks.update(dt, cues);
+        let was_playing = self.playing;
+        self.busy = self.decks.busy();
+        self.playing = self.decks.in_use();
+        if !self.busy && !self.overlaid && was_playing && !self.playing {
+            self.wanted = 0;
+        }
+    }
+
     /// Look up a declared state of the current region by name.
     pub fn state(&self, name: &str) -> Option<&MusicState> {
         let region = self.region();
         region.state_index(pandemic_hash_m2(name)).map(|i| &region.states[i])
+    }
+
+    /// `FUN_005E1600`: `Sound.TransitionMusic(state)` writes the current region's request: the state
+    /// hash to `+0x115C` and 1 to `+0x1163` (`0x5E1600`). Nothing else happens here; the transition
+    /// runs later from `MusicManager::Update`. Returns the requested state hash.
+    pub fn request_state(&mut self, state: &str) -> u32 {
+        let hash = pandemic_hash_m2(state);
+        let region = self.region_mut();
+        region.requested = hash;
+        region.request_pending = true;
+        hash
     }
 }
 
@@ -756,5 +944,181 @@ mod tests {
             m.bind_music_cue(&format!("c{i}"), "s0").unwrap();
         }
         assert_eq!(m.bind_music_cue("one_more", "s0"), Err(MusicError::CueListFull));
+    }
+
+    /// `0x005FB3B0` (`SetDynamicMusic`) writes `+0x1160` of every region, which starts at 1.
+    #[test]
+    fn set_dynamic_writes_every_region() {
+        let mut m = MusicStateMachine::new();
+        m.add_faction_music("pmc").unwrap();
+        m.add_faction_music("china").unwrap();
+        assert!(m.is_dynamic());
+        m.set_dynamic(false);
+        assert!(m.regions().iter().all(|r| !r.dynamic()));
+        assert!(!m.is_dynamic());
+    }
+
+    /// Cues that all play on, at a position that moves.
+    #[derive(Default)]
+    struct Cues {
+        held: Vec<u32>,
+        ended: bool,
+    }
+
+    impl MusicCues for Cues {
+        fn start_held(&mut self, cue: u32) -> Option<crate::engine::CueHandle> {
+            self.held.push(cue);
+            (cue != 0).then_some(crate::engine::CueHandle(self.held.len() as u32))
+        }
+        fn release(&mut self, _: crate::engine::CueHandle) {}
+        fn is_playing(&self, _: crate::engine::CueHandle) -> bool {
+            !self.ended
+        }
+        fn position(&self, _: crate::engine::CueHandle) -> f32 {
+            1.0
+        }
+        fn seek(&mut self, _: crate::engine::CueHandle, _: f32) {}
+        fn set_level(&mut self, _: crate::engine::CueHandle, _: f32) {}
+        fn set_paused(&mut self, _: crate::engine::CueHandle, _: bool) {}
+        fn stop(&mut self, _: crate::engine::CueHandle) {}
+    }
+
+    struct Rig {
+        m: MusicStateMachine,
+        cues: Cues,
+        rng: Lcg,
+        pal: PalRng,
+    }
+
+    impl Rig {
+        /// A region with `_InitializeFaction`'s states (`mrxmusic.lua`), in the last one it adds.
+        fn new() -> Rig {
+            let mut m = MusicStateMachine::new();
+            m.add_faction_music("pmc").unwrap();
+            let state = |p1, p2, p3, p4, p5| MusicStateParams { p1, p2, p3, p4, p5, p6: 0.0 };
+            for (name, p) in [
+                ("none", state(15.0, 0, 0.0, 2.0, 0)),
+                ("explore", state(30.0, 0, 0.0, 2.0, 0)),
+                ("action", state(0.0, 3, 0.0, 2.0, 0)),
+                ("misc", state(0.0, -1, 0.0, 0.0, AT_ONCE)),
+                ("pause", state(0.0, -1, 0.25, 0.0, HOLDS)),
+                ("failure", state(0.0, -1, 0.0, 0.0, AT_ONCE | LEAVES_AT_END)),
+                ("silence", state(0.0, -1, 0.0, 0.0, AT_ONCE)),
+            ] {
+                m.add_music_state(name, p).unwrap();
+                if name != "silence" {
+                    m.bind_music_cue(&format!("mu_{name}"), name).unwrap();
+                }
+            }
+            m.add_music_transition("none", "explore", 1.0, 1, 0).unwrap();
+            m.add_music_transition("explore", "none", 1.0, 1, 0).unwrap();
+            m.add_music_transition("none", "action", 1.0, 0, 0).unwrap();
+            m.add_music_transition("failure", "silence", 1.0, 2, 0).unwrap();
+            m.attach_tables(MusicMarkers::default());
+            Rig { m, cues: Cues::default(), rng: Lcg::game(), pal: PalRng::new(1) }
+        }
+
+        fn run(&mut self, frames: usize, dt: f32) {
+            for _ in 0..frames {
+                self.m.update(dt, &mut self.rng, &mut self.pal, &mut self.cues);
+            }
+        }
+
+        fn state(&self) -> u32 {
+            self.m.record(self.m.region().current_state().unwrap()).name_hash
+        }
+    }
+
+    fn h(name: &str) -> u32 {
+        pandemic_hash_m2(name)
+    }
+
+    /// `vzacon001.lua`'s `GetToBeach`: dynamic music goes off, then a state is asked for. It is entered on
+    /// the next update and its cue goes to a deck the same frame.
+    #[test]
+    fn a_requested_state_plays_its_cue_with_dynamic_music_off() {
+        let mut r = Rig::new();
+        r.m.set_dynamic(false);
+        r.m.clear_music_cues("misc");
+        r.m.bind_music_cue("mu_threat", "misc").unwrap();
+        r.m.request_state("misc");
+        assert!(r.cues.held.is_empty());
+        r.run(1, 0.5);
+        assert_eq!(r.state(), h("misc"));
+        assert_eq!(r.cues.held, [h("mu_threat")]);
+        assert_eq!(r.m.decks().current_cue(), h("mu_threat"));
+        // It stays: one start, however long the state lasts.
+        r.run(100, 0.5);
+        assert_eq!(r.cues.held, [h("mu_threat")]);
+    }
+
+    /// The moves a region makes by itself need dynamic music: after p1 seconds `none` moves to `explore`.
+    #[test]
+    fn a_state_whose_time_ran_out_moves_on_only_while_dynamic() {
+        for dynamic in [false, true] {
+            let mut r = Rig::new();
+            r.m.set_dynamic(dynamic);
+            r.m.request_state("none");
+            // Frame 1 enters the state; its clock stands still for frames 2 and 3, while the first cue
+            // fades in, and reads 15 s after frame 33.
+            r.run(33, 0.5);
+            assert_eq!(r.state(), h("none"));
+            r.run(1, 0.5);
+            let next = if dynamic { "explore" } else { "none" };
+            assert_eq!(r.state(), h(next));
+        }
+    }
+
+    /// An action level over the state's second threshold moves `none` to `action` at the next look.
+    #[test]
+    fn an_action_level_moves_to_a_state_that_fits_it() {
+        let mut r = Rig::new();
+        r.m.request_state("none");
+        r.run(5, 0.5);
+        r.m.set_action_levels([3.0, 0.0, 0.0, 0.0]);
+        r.run(5, 0.5);
+        assert_eq!(r.state(), h("action"));
+    }
+
+    /// A holding state waits out its delay, lays its cue over the paused decks, and goes back to the
+    /// state it came from whatever is asked next.
+    #[test]
+    fn a_holding_state_returns_to_the_one_it_came_from() {
+        let mut r = Rig::new();
+        r.m.request_state("misc");
+        r.run(10, 0.5);
+        r.m.request_state("pause");
+        r.run(1, 0.125);
+        assert_eq!(r.cues.held, [h("mu_misc")], "0.25 s of delay");
+        r.run(2, 0.125);
+        assert_eq!(r.cues.held, [h("mu_misc"), h("mu_pause")]);
+        r.m.request_state("silence");
+        r.run(1, 0.125);
+        assert_eq!(r.state(), h("misc"));
+        r.run(10, 0.125);
+        assert_eq!(r.cues.held, [h("mu_misc"), h("mu_pause")], "the held cue goes on; nothing starts again");
+    }
+
+    /// A state that leaves at its end moves on once its cue has been heard and the decks ran out.
+    #[test]
+    fn a_state_leaves_when_its_music_has_ended() {
+        let mut r = Rig::new();
+        r.m.request_state("failure");
+        r.run(10, 0.5);
+        assert_eq!(r.state(), h("failure"));
+        r.cues.ended = true;
+        r.run(3, 0.5);
+        assert_eq!(r.state(), h("silence"));
+    }
+
+    /// `FUN_005E1600`: a request writes the state hash and the pending flag of the current region.
+    #[test]
+    fn a_request_writes_the_region_state_and_flag() {
+        let mut m = MusicStateMachine::new();
+        m.add_faction_music("pmc").unwrap();
+        let hash = m.request_state("misc_1");
+        assert_eq!(hash, pandemic_hash_m2("misc_1"));
+        assert_eq!(m.region().requested(), hash);
+        assert!(m.region().request_pending());
     }
 }
