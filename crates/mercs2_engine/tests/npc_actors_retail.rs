@@ -2033,8 +2033,8 @@ fn the_gun_fires_through_the_per_frame_pass() {
         let reported = RefCell::new(std::collections::BTreeSet::new());
         // No key is drawn here: the muzzle gate stays closed, as the stand-in byte had it.
         let drawn = std::collections::BTreeSet::new();
-        let (mut events, mut camera) = (Vec::new(), Vec::new());
-        let host_of = |events: &mut Vec<[u32; 4]>, camera: &mut Vec<[u32; 9]>, reported: &RefCell<std::collections::BTreeSet<u32>>, f: &mut dyn FnMut(&mut mercs2_engine::round_host::EngineFireHost<'_>)| {
+        let (mut events, mut camera, mut fx) = (Vec::new(), Vec::new(), Vec::new());
+        let host_of = |events: &mut Vec<[u32; 4]>, camera: &mut Vec<[u32; 9]>, fx: &mut Vec<mercs2_engine::round_host::FxRequest>, reported: &RefCell<std::collections::BTreeSet<u32>>, f: &mut dyn FnMut(&mut mercs2_engine::round_host::EngineFireHost<'_>)| {
             let (actors, infinite, linked) = mercs2_engine::round_host::fire_snapshots(&ecs.borrow(), &guids.borrow());
             let mut h = mercs2_engine::round_host::EngineFireHost {
                 guids: &guids,
@@ -2046,6 +2046,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
                 players: 1,
                 events,
                 camera,
+                fx,
                 reported,
                 drawn: &drawn,
             };
@@ -2054,7 +2055,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
         // the aim point: 50 m along the muzzle's forward
         let mut muzzle = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
         let rwp = *ecs.borrow().get::<&RuntimeWeaponProjectile>(item).unwrap();
-        host_of(&mut events, &mut camera, &reported, &mut |h| firing::muzzle_frame(&rwp, carbine, 0, &mut muzzle, h).unwrap_or_else(|e| panic!("{e}")));
+        host_of(&mut events, &mut camera, &mut fx, &reported, &mut |h| firing::muzzle_frame(&rwp, carbine, 0, &mut muzzle, h).unwrap_or_else(|e| panic!("{e}")));
         let f = mercs2_engine::combat::projectile::forward(muzzle.quat);
         let aim_point: [f32; 3] = std::array::from_fn(|k| muzzle.pos[k] + 50.0 * f[k]);
 
@@ -2098,7 +2099,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
                 aim_point,
             };
             let mut posted = None;
-            host_of(&mut events, &mut camera, &reported, &mut |h| {
+            host_of(&mut events, &mut camera, &mut fx, &reported, &mut |h| {
                 let w = ecs.borrow();
                 let mut weapons = EcsMapperWeapons { world: &w, guids: &guids, host: h, reported: &mut std::collections::BTreeSet::new() };
                 posted = Some(mapper.map(&rec, ctx, DT, &mut weapons).unwrap_or_else(|e| panic!("frame {fr}: {e}")).locomotion.stance);
@@ -2125,7 +2126,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
             controllers(&mut rng);
             let aim_bit = ecs.borrow().get::<&mercs2_core::RtHuman>(e).unwrap().flags_3c & 0x20 != 0;
             let mut rounds = 0u32;
-            host_of(&mut events, &mut camera, &reported, &mut |h| {
+            host_of(&mut events, &mut camera, &mut fx, &reported, &mut |h| {
                 let g = guids.clone();
                 let entity_of = move |k: u32| g.borrow().entity_of(k);
                 let g2 = guids.clone();
