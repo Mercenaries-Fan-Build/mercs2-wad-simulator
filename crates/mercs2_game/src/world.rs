@@ -1175,14 +1175,14 @@ impl Mercs2Game {
         // Shared audio engine (host + fleet drive ONE engine); route it to the output device.
         let audio = script_host.borrow().audio();
         // An offscreen run is a diagnostic run beside whatever the user is doing: its mixer runs
-        // with no output device.
+        // with no output device, into a discarded output.
         let offscreen = OffscreenRun::from_args(&std::env::args().collect::<Vec<_>>());
         if offscreen.is_some() {
-            println!("[audio] offscreen run — no output device, mixer silent");
+            println!("[audio] offscreen run — no output device, the mix is discarded");
         } else if audio.borrow_mut().attach_output_device() {
             println!("[audio] output device attached — mixer live");
         } else {
-            println!("[audio] no output device — running headless (silent)");
+            println!("[audio] no output device — the mix is discarded");
         }
         let mut runtime = mercs2_engine::runtime::GameRuntime::new(
             audio.clone(),
