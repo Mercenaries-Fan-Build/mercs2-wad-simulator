@@ -882,6 +882,8 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
         let (actors, infinite, linked) = crate::round_host::fire_snapshots(world, &self.guids.borrow());
         let players = self.players.roster.iter().filter(|p| p.viewport != -1).count() as u32;
         let (mut posted, mut camera) = (Vec::new(), Vec::new());
+        // The release starts no effect and reads no drawn bit: both are the shot's (`0x0051EB80`).
+        let (nothing_drawn, mut no_effects) = (std::collections::BTreeSet::new(), Vec::new());
         {
             let mut fire = crate::round_host::EngineFireHost {
                 guids: self.guids,
@@ -894,6 +896,8 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
                 events: &mut posted,
                 camera: &mut camera,
                 reported: self.fire_reported,
+                drawn: &nothing_drawn,
+                fx: &mut no_effects,
             };
             let mut rows = crate::onfoot::EcsMapperWeapons { world: &*world, guids: self.guids, host: &mut fire, reported: &mut std::collections::BTreeSet::new() };
             crate::onfoot::on_records(&mut rows, key, |r, h| {
