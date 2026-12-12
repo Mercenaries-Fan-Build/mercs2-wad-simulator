@@ -1085,6 +1085,8 @@ pub struct Mercs2Game {
     /// map: the `Use` key and the scripts both write it, and the camera, the controls and the
     /// streamer read the hero's seat from it.
     use_prev: bool,
+    /// The `[unported]` line for the object scripts' `Use` was printed.
+    use_script_logged: bool,
     /// The animation tables the hero's seat clips are resolved from; set when the scene is realized.
     human_anim: Option<mercs2_engine::game_world::HumanAnimData>,
     /// The seat the hero's clips were last resolved for.
@@ -1348,6 +1350,7 @@ impl Mercs2Game {
             tp_yaw: 0.0,
             tp_pitch: -0.12,
             use_prev: false,
+            use_script_logged: false,
             human_anim: None,
             seated_anim: None,
             pad_held: 0,
@@ -2841,6 +2844,9 @@ impl Mercs2Game {
                             };
                             if let Some((key, _)) = nearest {
                                 self.script_host.borrow_mut().vehicle_enter(u64::from(key), hero, DRIVER_SEAT);
+                            } else if !self.use_script_logged {
+                                self.use_script_logged = true;
+                                println!("[unported] Use: the on-foot use query 0x69BE60 does not run, so no ObjectScript gets `Use` (0x56B2E6, 0x699361) or `QueryActiveUse` (0x6993A6)");
                             }
                         }
                         // Exit: leave the seat and step out beside the vehicle.
