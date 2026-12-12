@@ -1646,6 +1646,18 @@ impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
     fn clip_anim(&self, clip: u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>> {
         self.sw.soldier_clip_anim(clip)
     }
+    fn action_row(&self, key: &mercs2_formats::anim_select::ActionKey) -> Option<mercs2_formats::anim_select::ActionRow> {
+        self.sw.action_row(key)
+    }
+    fn action_clip(&mut self, ecs: &mercs2_core::World, entity: mercs2_core::Entity, guid: u32, handle: u32, rng: &mut mercs2_core::random::Lcg) -> Result<Option<mercs2_engine::spawn::ActionClip>, String> {
+        self.sw.action_clip(ecs, entity, guid, handle, rng)
+    }
+    fn physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String> {
+        self.sw.human_physics(guid)
+    }
+    fn is_player(&self, guid: u32) -> bool {
+        self.player.is_some_and(|(key, _)| key == guid)
+    }
 }
 
 /// The aim bit through the real per-frame path: the hero a save load spawns (`mattias`, on foot, a player) gets its soldier
