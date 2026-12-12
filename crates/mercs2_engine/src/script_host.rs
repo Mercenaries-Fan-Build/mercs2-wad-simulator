@@ -3727,8 +3727,8 @@ fn script_blocks(rows: Vec<(u32, mercs2_script::ScriptBlock)>, assets: Rc<RefCel
 /// level's master script is the script named after the level.
 ///
 /// A global nothing defines reads nil here, as in retail: this host has no auto-stub layer. A script
-/// that indexes or calls an engine name this build lacks raises, and a script error stops the game
-/// ([`lua_fatal`]).
+/// that indexes or calls an engine name this build lacks raises; the error is logged once ([`lua_error`])
+/// and the game goes on, as the exe pops a Lua error and drops it.
 pub fn level_script_host(host: Rc<RefCell<GameScriptHost>>, assets: crate::asset::AssetSource) -> Result<ScriptHost, String> {
     let rows = assets.script_blocks().map_err(|e| format!("level script host: {e}"))?;
     let assets = Rc::new(RefCell::new(assets));
@@ -3828,7 +3828,8 @@ fn install_boot_save_state(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) 
 /// WADs, [`CORPUS_VZ_MASTER_SCRIPT`] on a host over the corpus. Importing it runs its `Init()`, which
 /// is the real boot.
 ///
-/// A script error anywhere in this flow is FATAL — see [`lua_fatal`].
+/// A script error inside the running flow is logged and the flow goes on ([`lua_error`]); only a start that
+/// leaves nothing to run ends with its message ([`boot_stop`]).
 pub fn run_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, character: &str, master: &str, service: &mut dyn FnMut() -> bool) {
     let mut flow = BootFlow::start(sh, host, character, master);
     flow.idle_after_seconds(BootFlow::IDLE_SECONDS, BootFlow::FRAME_DT);
@@ -3875,7 +3876,7 @@ impl BootFlow {
     /// byte (`+0x61`), which the join hands `OnPlayerJoined` as `iIndex` ([`player_joined`]).
     pub fn start(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, character: &str, master: &str) -> BootFlow {
         host.borrow().player.borrow_mut().profile.character =
-            hero_index(character).unwrap_or_else(|| lua_fatal(format_args!("the boot hero {character:?} is none of mattias, chris, jen")));
+            hero_index(character).unwrap_or_else(|| boot_stop(format_args!("the boot hero {character:?} is none of mattias, chris, jen")));
         // The world loads after the front end: `Sys.FinishedShell` answers true (`[0x1175A72]` = 1 in
         // the new-game capture), so `GameBootstrap.Init` returns before the intro movies.
         host.borrow_mut().finished_shell = true;
@@ -3900,7 +3901,7 @@ impl BootFlow {
             f.call::<()>((level.as_str(), master.as_str(), false, lb.clone()))
         };
         if let Err(e) = call() {
-            lua_fatal(format_args!("LevelBootstrap.LoadLevel({level:?}, {master:?}): {e:?}"));
+            lua_error(format_args!("LevelBootstrap.LoadLevel({level:?}, {master:?}): {e:?}"));
         }
         self.level_requested = true;
     }
@@ -3957,7 +3958,7 @@ impl BootFlow {
     /// The end of the rounds: a boot that never joined the player is fatal.
     pub fn finish(self) {
         if !self.joined {
-            lua_fatal(format_args!(
+            boot_stop(format_args!(
                 "the boot settled without registering the player-joined callback — `_AttemptGameplaySetup(\"static\")` \
                  (xQ!L.lua:719-720) never ran, so the static layers never all completed"
             ));
@@ -3983,7 +3984,7 @@ pub fn service_required_assets(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost
         drop(h);
         for name in scripts {
             if let Err(e) = sh.add_script_ref(&name) {
-                lua_fatal(format_args!("Sys.RequiredAsset({name:?}, \"script\"): {e:?}"));
+                lua_error(format_args!("Sys.RequiredAsset({name:?}, \"script\"): {e:?}"));
             }
         }
         return;
@@ -3999,13 +4000,13 @@ pub fn service_required_assets(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost
             "layer" if h.layer_request_status("Load", &name).is_none() => h.required_assets.push((name, kind, priority)),
             "layer" => {}
             "script" => queue.push(name),
-            other => lua_fatal(format_args!("Sys.RequiredAsset({name:?}, {other:?}, {priority}): no shipped script asks for a {other:?}")),
+            other => lua_error(format_args!("Sys.RequiredAsset({name:?}, {other:?}, {priority}): no shipped script asks for a {other:?}")),
         }
     }
     drop(h);
     for name in queue {
         if let Err(e) = sh.queue_script(&name) {
-            lua_fatal(format_args!("Sys.RequiredAsset({name:?}, \"script\"): {e:?}"));
+            lua_error(format_args!("Sys.RequiredAsset({name:?}, \"script\"): {e:?}"));
         }
     }
 }
@@ -4089,7 +4090,7 @@ pub fn drain_object_scripts(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>,
 ///
 /// Firing the "exit" phase runs the state's ReadyToExit callbacks — for WaitForStreaming that is
 /// `_SecondaryStreamComplete → _StartPlayerVisibleGameplay → WifMissionFlow.Refresh(Exit,
-/// WAITFORGAME)`, the chain that reaches GlobalExit. An error is fatal ([`lua_fatal`]).
+/// WAITFORGAME)`, the chain that reaches GlobalExit. An error is logged and the next state goes on ([`lua_error`]).
 pub fn service_game_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) -> bool {
     let states = host.borrow_mut().take_pending_game_states();
     let serviced = !states.is_empty();
@@ -4099,10 +4100,10 @@ pub fn service_game_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) 
         // — "bad argument #1: error converting Lua nil to f64" with no hint which binding, which
         // is unactionable. The Debug form keeps the wrapper, naming the function.
         if let Err(e) = sh.fire_state_change(&st, "enter") {
-            lua_fatal(format_args!("GameStateChange({st}, enter): {e:?}"));
+            lua_error(format_args!("GameStateChange({st}, enter): {e:?}"));
         }
         if let Err(e) = sh.fire_state_change(&st, "exit") {
-            lua_fatal(format_args!("GameStateChange({st}, exit): {e:?}"));
+            lua_error(format_args!("GameStateChange({st}, exit): {e:?}"));
         }
     }
     serviced
@@ -4125,7 +4126,7 @@ pub fn service_play_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, 
     const WAIT_SECONDS: f32 = 120.0;
     let fire = |state: &str, phase: &str| {
         if let Err(e) = sh.fire_state_change(state, phase) {
-            lua_fatal(format_args!("GameStateChange({state}, {phase}): {e:?}"));
+            lua_error(format_args!("GameStateChange({state}, {phase}): {e:?}"));
         }
     };
     let states = host.borrow_mut().take_pending_game_states();
@@ -4153,7 +4154,7 @@ pub fn service_play_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, 
 fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: &str) {
     println!("[world] ===== vanilla boot Lua flow: MrxBootstrap.Start() =====");
     // Publish the save (or nothing) for the `Pg.LoadGame` seam below to hand to `LoadSingleton`.
-    let resuming = install_boot_save_state(sh, host).unwrap_or_else(|e| lua_fatal(format_args!("the save's payload: {e:?}")));
+    let resuming = install_boot_save_state(sh, host).unwrap_or_else(|e| boot_stop(format_args!("the save's payload: {e:?}")));
     println!(
         "[world] boot branch: {}",
         if resuming {
@@ -4200,12 +4201,12 @@ fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: 
          --   (mrxguimanager.lua:75-79, via SetLoadingCompleteCallback).\n",
     );
     if let Err(e) = sh.exec(&src, "@boot_flow") {
-        lua_fatal(format_args!("boot flow seam: {e}"));
+        boot_stop(format_args!("boot flow seam: {e}"));
     }
     // The stepper's request holds `gamebootstrap`'s one reference (the new-game capture: `+0x12` = 1,
     // and no script's DEPS names it).
     if let Err(e) = sh.add_script_ref("gamebootstrap").and_then(|()| sh.queue_script("gamebootstrap")) {
-        lua_fatal(format_args!("queue gamebootstrap: {e:?}"));
+        boot_stop(format_args!("queue gamebootstrap: {e:?}"));
     }
     println!("[world] ===== boot flow started: gamebootstrap queued; servicing layers + state machine =====");
 }
@@ -4246,23 +4247,44 @@ fn player_joined(host: &Rc<RefCell<GameScriptHost>>) {
         CallbackArg::Number(0.0),
     ];
     if !players.callbacks.fire(CallbackSlot::PlayerJoined(0), args) {
-        lua_fatal(format_args!("the player joined with no join callback bound"));
+        boot_stop(format_args!("the player joined with no join callback bound"));
     }
 }
 
-/// A Lua error is a BLOCKER: report it and take the process down. No opt-out.
-///
-/// A script that errors mid-callback has left the state machine part-way through a transition — gates
-/// stay armed, the callbacks behind them never fire, and the world would limp on in a state no shipped
-/// build ever reaches while *appearing* to boot. So the process stops.
-fn lua_fatal(context: std::fmt::Arguments<'_>) -> ! {
-    eprintln!("\n[script] FATAL: {context}");
-    eprintln!(
-        "[script] A mission script errored, so the state machine is stranded part-way through a\n\
-         [script] transition. Continuing would run the world in a state no shipped build reaches."
-    );
+/// A Lua error in the running game: the exe pops it off the Lua stack and drops it (`0x5A06B0`'s callers
+/// read no result, `0x675E08..0x675E2C`), and the game goes on. The error is written once per context and
+/// message (the message carries the Lua traceback: script and line) and counted ([`lua_error_counts`]).
+fn lua_error(context: std::fmt::Arguments<'_>) {
+    let line = context.to_string();
+    let first = LUA_ERRORS.with(|m| {
+        let mut m = m.borrow_mut();
+        let n = m.entry(line.clone()).or_insert(0);
+        *n += 1;
+        *n == 1
+    });
+    if first {
+        eprintln!("[script] error (the game goes on): {line}");
+    }
+}
+
+thread_local! {
+    static LUA_ERRORS: RefCell<std::collections::BTreeMap<String, u64>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Every script error [`lua_error`] met on this thread and how many times, most frequent first.
+pub fn lua_error_counts() -> Vec<(String, u64)> {
+    let mut v: Vec<(String, u64)> = LUA_ERRORS.with(|m| m.borrow().iter().map(|(k, n)| (k.clone(), *n)).collect());
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v
+}
+
+/// A start that leaves nothing to run (an unknown hero, an unreadable save, no level script queued, no
+/// player-join callback after the boot settled) ends with its message: there is no script left to carry the
+/// game on. A script error inside a running boot is a [`lua_error`], not this.
+fn boot_stop(context: std::fmt::Arguments<'_>) -> ! {
+    eprintln!("\n[script] the start cannot go on: {context}");
     let _ = std::io::Write::flush(&mut std::io::stderr());
-    panic!("lua script error: {context}");
+    panic!("boot cannot continue: {context}");
 }
 
 /// The script-event update's GUI checkers, run once per script update after the event pump: for each
@@ -4271,7 +4293,7 @@ fn lua_fatal(context: std::fmt::Arguments<'_>) -> ! {
 /// `GuiReticleUpdate` handler, run the exe's update on the handler's record, which says whether to post
 /// (`FUN_005EF140`).
 ///
-/// Script errors raised in here are FATAL — see [`lua_fatal`].
+/// Script errors raised in here are logged and the frame goes on ([`lua_error`]).
 pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f32) {
     use mercs2_script::GuiEvent;
     static VEHICLE_AMMO_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -4283,7 +4305,7 @@ pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt
             &mut |record| Ok(mercs2_script::reticle_payload(record)),
         );
         if let Err(e) = result {
-            lua_fatal(format_args!("GuiReticleUpdate (owner {owner:#x}): {e:?}"));
+            lua_error(format_args!("GuiReticleUpdate (owner {owner:#x}): {e:?}"));
         }
     }
     for owner in sh.gui_owners(GuiEvent::WeaponEquippedUpdate) {
@@ -4294,14 +4316,14 @@ pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt
             &mut |record| host.borrow().gui_equipped_payload(owner, record),
         );
         if let Err(e) = result {
-            lua_fatal(format_args!("GuiWeaponEquippedUpdate (owner {owner:#x}): {e:?}"));
+            lua_error(format_args!("GuiWeaponEquippedUpdate (owner {owner:#x}): {e:?}"));
         }
     }
     for owner in sh.gui_owners(GuiEvent::HealthUpdate) {
         let host = host.clone();
         let result = sh.check_gui_event(GuiEvent::HealthUpdate, owner, &mut |record| host.borrow().gui_health_observation(owner, record));
         if let Err(e) = result {
-            lua_fatal(format_args!("GuiHealthUpdate (owner {owner:#x}): {e:?}"));
+            lua_error(format_args!("GuiHealthUpdate (owner {owner:#x}): {e:?}"));
         }
     }
     for owner in sh.gui_owners(GuiEvent::AmmoUpdate) {
@@ -4315,7 +4337,7 @@ pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt
             continue;
         };
         if let Err(e) = sh.check_gui_event(GuiEvent::AmmoUpdate, owner, &mut |_| seen.clone()) {
-            lua_fatal(format_args!("GuiAmmoUpdate (owner {owner:#x}): {e:?}"));
+            lua_error(format_args!("GuiAmmoUpdate (owner {owner:#x}): {e:?}"));
         }
     }
 }
@@ -4348,7 +4370,7 @@ pub fn damage_flag_mask(reason: Option<&str>) -> u16 {
 /// Advance the resident script host one fixed step: pump the Lua event/timer system (`Event.__pump(dt)`)
 /// so `TimerRelative` fires and posted events dispatch. A no-op if `Event`/`__pump` aren't present.
 ///
-/// Script errors raised in here are FATAL — see [`lua_fatal`].
+/// Script errors raised in here are logged and the frame goes on ([`lua_error`]).
 pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f32) {
     // Seat transitions from last tick's `Vehicle.Enter`/`Vehicle.Exit`. The drain is bound to a local
     // first: these callbacks reenter the host freely (`EnsureHeroesInBoat` → `AssetsLoaded` → the
@@ -4371,7 +4393,7 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
         }
         for (occupant, vehicle, seat, action) in seat_events {
             if let Err(e) = sh.fire_object_in_seat(occupant, vehicle, &seat, action) {
-                lua_fatal(format_args!("seat callback (occupant {occupant:#x} {action}): {e:?}"));
+                lua_error(format_args!("seat callback (occupant {occupant:#x} {action}): {e:?}"));
             }
         }
         if round == MAX_SEAT_CASCADE - 1 && !host.borrow().pending_seat_events.is_empty() {
@@ -4389,7 +4411,7 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     let deaths = host.borrow_mut().take_pending_object_deaths(OBJECT_DEATH_FETCH);
     for [guid, word4, word8] in deaths {
         if let Err(e) = sh.fire_object_death(u64::from(guid), word4, word8) {
-            lua_fatal(format_args!("ObjectDeath callback (object {guid:#x}): {e:?}"));
+            lua_error(format_args!("ObjectDeath callback (object {guid:#x}): {e:?}"));
         }
     }
 
@@ -4401,21 +4423,21 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     // layer poll and the event pump (`FUN_005A2BC0`: the walk, `0x005A1FA0`, then `0x005A28F0`;
     // `FUN_005A1890` pumps events after it).
     if let Err(e) = sh.pump_scripts() {
-        lua_fatal(format_args!("script update: {e:?}"));
+        lua_error(format_args!("script update: {e:?}"));
     }
     service_required_assets(sh, host);
     if let Err(e) = sh.poll_layer_requests() {
-        lua_fatal(format_args!("layer request poll: {e:?}"));
+        lua_error(format_args!("layer request poll: {e:?}"));
     }
     if let Err(e) = sh.pump_events(dt) {
-        lua_fatal(format_args!("event pump: {e:?}"));
+        lua_error(format_args!("event pump: {e:?}"));
     }
     pump_gui_checkers(sh, host, dt);
 
     // The sound banks the scripts asked for, read from the level's WAD stack, so their completion
     // callbacks fire in the pump below.
     if let Err(e) = host.borrow_mut().serve_sound_banks() {
-        lua_fatal(format_args!("sound banks: {e}"));
+        lua_error(format_args!("sound banks: {e}"));
     }
 
     // Then the engine-completed callbacks: movie ends, boundary crossings, PDA/satellite, disguise.
@@ -4423,7 +4445,7 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     // what kept the world-load machine parked in `STATE_WAITFORGAME` behind the intro cinematic.
     let shared: mercs2_script::SharedHost = host.clone();
     if let Err(e) = sh.pump_callbacks(&shared, dt) {
-        lua_fatal(format_args!("callback pump: {e:?}"));
+        lua_error(format_args!("callback pump: {e:?}"));
     }
 }
 
@@ -5824,6 +5846,34 @@ mod tests {
 
         // The per-frame pump runs the Lua event/timer system without error.
         pump_resident(&sh, &host, 1.0 / 60.0);
+    }
+
+    /// A script error in the frame is logged and the game goes on, as the exe drops a Lua error: a state-change
+    /// handler that raises does not stop the next one, a timer that raises does not end the pump, and an engine
+    /// level error is counted once per message.
+    #[test]
+    fn a_script_error_in_the_frame_is_logged_and_the_game_goes_on() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = resident_script_host(host.clone()).expect("resident host starts");
+        sh.exec(
+            r#"seen = {}
+               Event.CreatePersistent(Event.GameStateChange, {"cinematic", "enter"}, function() error("handler one fails") end)
+               Event.CreatePersistent(Event.GameStateChange, {"cinematic", "enter"}, function() table.insert(seen, "two") end)
+               Event.Create(Event.TimerRelative, {0.01}, function() error("timer fails") end)
+               Event.Create(Event.TimerRelative, {0.01}, function() table.insert(seen, "timer two") end)
+               Sys.RequestGameState("cinematic")"#,
+            "@t",
+        )
+        .unwrap();
+        service_play_states(&sh, &host, true, 1.0 / 60.0);
+        pump_resident(&sh, &host, 0.1);
+        assert_eq!(sh.eval::<String>(r#"return table.concat(seen, ",")"#).unwrap(), "two,timer two");
+        lua_error(format_args!("test error for the count"));
+        lua_error(format_args!("test error for the count"));
+        assert!(lua_error_counts().iter().any(|(k, n)| k == "test error for the count" && *n == 2));
+        let handler_errors = mercs2_script::attribution::handler_error_counts();
+        assert!(handler_errors.iter().any(|(_, m, _)| m.contains("handler one fails")), "{handler_errors:?}");
+        assert!(handler_errors.iter().any(|(_, m, _)| m.contains("timer fails")), "{handler_errors:?}");
     }
 
     /// In play the state the scripts ask for becomes current, the one before it exiting; a current
