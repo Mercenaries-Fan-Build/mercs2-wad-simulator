@@ -58,6 +58,7 @@ pub mod damage;
 pub mod events;
 pub mod firing;
 pub mod homing;
+pub mod human_hit;
 pub mod impact;
 pub mod inventory;
 pub mod lua_surface;
