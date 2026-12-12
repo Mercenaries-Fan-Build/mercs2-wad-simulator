@@ -139,11 +139,15 @@ pub struct TextData {
     /// `+0x150`, as `SetTextJustification` (`0x005B83E0`) writes it: 0 = left, 1 = right, 2 = centre.
     pub justification: u8,
     pub scale: f32,
+    /// `+0x148`: the viewport's height over the 480 design lines (`[slot+0x34]`, 1.875 in the 1600x900 capture), copied
+    /// from the widget's slot by the Text class's own `+0x5C` (`0x00622940`) when it is fitted to the screen; 1.0 from
+    /// the constructor (`0x0062239F`). It scales the draw only: the measures (`0x006226D0`, `0x00622800`) read `scale`.
+    pub screen_scale: f32,
 }
 
 impl Default for TextData {
     fn default() -> Self {
-        TextData { text: String::new(), font: String::new(), wrapping: false, justification: 0, scale: 1.0 }
+        TextData { text: String::new(), font: String::new(), wrapping: false, justification: 0, scale: 1.0, screen_scale: 1.0 }
     }
 }
 
@@ -933,7 +937,12 @@ impl WidgetTree {
             resolution_correction: w.use_resolution_correction,
             parent_frames,
         });
-        self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.corrected_location = corrected;
+        let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        w.corrected_location = corrected;
+        // `0x00622940..0x00622957`: a Text widget in a viewport takes the slot's scale; without one it keeps its own.
+        if let (Some(t), Some([_, h])) = (w.text.as_mut(), viewport) {
+            t.screen_scale = h * K480;
+        }
         Ok(())
     }
 
@@ -2073,6 +2082,19 @@ mod tests {
         for (got, want) in rect.iter().zip([856.25, 0.0, 1600.0, 900.0]) {
             assert!((got - want).abs() < 0.01, "{rect:?}");
         }
+    }
+
+    /// `0x00622940`: a Text widget fitted to a 1600x900 viewport takes 1.875 (`0x3FF00001`, `[slot+0x34]` of the new-game
+    /// capture) as its second scale; its own scale, which the measures read, is untouched.
+    #[test]
+    fn a_text_widget_takes_the_viewports_line_scale() {
+        let mut t = WidgetTree::new();
+        t.set_viewports(table(1600, 900)).unwrap();
+        let w = t.create(WidgetKind::Text);
+        t.set_rect(w, [512.0, 57.0, 547.0, 74.0], true).unwrap();
+        t.correct_for_resolution(w).unwrap();
+        let text = t.get(w).unwrap().text.as_ref().unwrap();
+        assert_eq!((text.scale, text.screen_scale.to_bits()), (1.0, 0x3FF0_0001));
     }
 
     fn table(w: i32, h: i32) -> ViewportTable {
