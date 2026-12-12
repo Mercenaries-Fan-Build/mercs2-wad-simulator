@@ -86,6 +86,8 @@ pub struct GameplaySystems {
     /// The weapon events and camera messages the fire pass posted since the last [`Self::take_fire_posts`].
     fire_events: Vec<[u32; 4]>,
     fire_camera: Vec<[u32; 9]>,
+    /// The effects the fire path asked for since the last [`Self::take_fx_requests`].
+    fx_requests: Vec<crate::round_host::FxRequest>,
     /// The state machine messages of the humans killed since the last [`Self::take_human_deaths`].
     human_deaths: Vec<crate::subscriber_queue::AiMessage>,
     /// The object-death records `{guid, word4, word8}` the kill handler posted since the last [`Self::take_object_deaths`].
@@ -160,6 +162,7 @@ impl GameplaySystems {
             drawn_keys: std::collections::BTreeSet::new(),
             fire_events: Vec::new(),
             fire_camera: Vec::new(),
+            fx_requests: Vec::new(),
             human_deaths: Vec::new(),
             object_deaths: Vec::new(),
         }
@@ -189,6 +192,11 @@ impl GameplaySystems {
     /// and ring.
     pub fn take_fire_posts(&mut self) -> (Vec<[u32; 4]>, Vec<[u32; 9]>) {
         (std::mem::take(&mut self.fire_events), std::mem::take(&mut self.fire_camera))
+    }
+
+    /// The effects the fire path asked for (a shot's muzzle flash) since the last take, in order; the render layer plays them.
+    pub fn take_fx_requests(&mut self) -> Vec<crate::round_host::FxRequest> {
+        std::mem::take(&mut self.fx_requests)
     }
 
     /// The entities the colour pass drew in the last frame ([`crate::scene::Scene::drawn_last_frame`]), as their keys (an
@@ -232,6 +240,7 @@ impl GameplaySystems {
             players,
             events: &mut self.fire_events,
             camera: &mut self.fire_camera,
+            fx: &mut self.fx_requests,
             reported: &self.fire_reported,
         };
         f(&mut host)
@@ -291,6 +300,7 @@ impl GameplaySystems {
             players,
             events: &mut self.fire_events,
             camera: &mut self.fire_camera,
+            fx: &mut self.fx_requests,
             reported: &self.fire_reported,
         };
         let guids = &self.guids;
