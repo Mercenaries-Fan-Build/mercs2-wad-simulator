@@ -101,7 +101,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("IsFlipped", lua.create_function(move |_, veh: Guid| Ok(h.borrow().vehicle_is_flipped(veh.raw())))?)?;
     let h = host.clone();
-    b.real("SetParts", lua.create_function(move |_, veh: Guid| { h.borrow_mut().vehicle_set_parts(veh.raw()); Ok(()) })?)?;
+    b.real("SetParts", lua.create_function(move |_, (veh, part, on): (Guid, String, Option<bool>)| {
+        h.borrow_mut().vehicle_set_parts(veh.raw(), &part, on.unwrap_or(false));
+        Ok(())
+    })?)?;
     let h = host.clone();
     b.real("OpenDoor", lua.create_function(move |_, veh: Guid| { h.borrow_mut().vehicle_set_door(veh.raw(), true); Ok(()) })?)?;
     let h = host.clone();
