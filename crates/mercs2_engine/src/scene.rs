@@ -812,6 +812,8 @@ pub struct Scene {
     lights_buf: wgpu::Buffer,
     lights_bind: wgpu::BindGroup,
     lights: Vec<GpuLight>,
+    /// The awake entities with a `FlareObject` row ([`Scene::set_flares`]), drawn by the post chain's flare pass.
+    flares: Vec<crate::flare::FlareInput>,
     /// Per-pixel SPOT light set (`_sl` / `_pl_sl` class). Uploaded into group-3 binding 4 each frame;
     /// empty by default (point/omni lights only). See [`Scene::set_spot_lights`].
     spot_lights: Vec<SpotLightGpu>,
@@ -1841,6 +1843,7 @@ impl Scene {
             lights_buf,
             lights_bind,
             lights: Vec::new(),
+            flares: Vec::new(),
             spot_lights: Vec::new(),
             spot_buf,
             shader_level_gate: true, // `Mercs2.ini` ShaderLevel defaults to 1 (`0x7537ee`). See set_shader_level_gate.
@@ -2395,6 +2398,22 @@ impl Scene {
     /// (lights are static placements) or whenever the set changes. Empty = sun/ambient only.
     pub fn set_lights(&mut self, lights: Vec<GpuLight>) {
         self.lights = lights;
+    }
+
+    /// The flares of the awake entities with a `FlareObject` row, each at its world position; the frame's
+    /// camera places and sizes them ([`crate::flare::flare_constants`]) and the post chain draws them.
+    pub fn set_flares(&mut self, flares: Vec<crate::flare::FlareInput>) {
+        self.flares = flares;
+    }
+
+    /// The flare pass's `flareMap` (s0), the shipped `radial_flare`, uploaded raw. An error when it will not
+    /// upload or the scene has no post chain.
+    pub fn set_flare_map(&mut self, td: &mercs2_formats::texture::TextureData) -> Result<(), String> {
+        let view = make_bc_view(&self.device, &self.queue, td, false)
+            .ok_or_else(|| format!("the flare map ({}x{}) will not upload", td.width, td.height))?;
+        let post = self.post.as_mut().ok_or("the scene has no post chain to take the flare map")?;
+        post.set_flare_map(&self.device, view);
+        Ok(())
     }
 
     /// Set the per-pixel SPOT light set (`_sl` / `_pl_sl` class). Empty by default (point lights only).
@@ -4129,6 +4148,23 @@ impl Scene {
             Some(p) => p.matrix() * view,
             None => crate::camera::clip_mirror() * raw_vp,
         };
+
+        // The lamp flares of this frame: each awake entity with a `FlareObject` row, placed by the frame's
+        // view-projection and sized by its distance to the eye (`FUN_0074EDD0`).
+        if let Some(post) = &self.post {
+            let screen = post.size();
+            let constants: Vec<crate::flare::FlareConstants> = self
+                .flares
+                .iter()
+                .filter_map(|f| {
+                    let pos = glam::Vec3::from(f.pos);
+                    let d = view.transform_point3(pos).length();
+                    let clip = view_proj * pos.extend(1.0);
+                    crate::flare::flare_constants(&f.row, crate::flare::ray_angles(&f.row), d, clip.to_array(), (screen.0 as f32, screen.1 as f32))
+                })
+                .collect();
+            post.set_flares(&self.queue, &constants);
+        }
 
         // Snapshot the drawable entities (copy out to release the world borrow before touching self).
         let items = draw_snapshot(world, scope, self.terrain_hidden, &self.hidden_entities, |m| self.models.get(&(scope, m)).is_some_and(|g| g.terrain_blend));
