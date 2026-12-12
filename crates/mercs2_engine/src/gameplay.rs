@@ -564,6 +564,16 @@ impl GameplaySystems {
         out
     }
 
+    /// The front-light handler `0x24864C0` on one link event for vehicle `key`: the vehicle's flag byte (the one the
+    /// brake and reverse lamps use) takes the row bits `rows` ([`crate::vehicle::lamps::row_flags`], which
+    /// `FUN_005149C0` sets once), then [`crate::vehicle::lamps::front_lamp_rule`] with `driver`. The switches
+    /// `(key, part, on)` it sends to `0x5139D0`.
+    pub fn run_front_lamp(&mut self, key: u32, msg: crate::vehicle::lamps::SeatMessage, driver: u32, rows: u8) -> Vec<(u32, u32, bool)> {
+        let flags = self.lamp_flags.entry(key).or_insert(0);
+        *flags |= rows;
+        crate::vehicle::lamps::front_lamp_rule(msg, driver, flags).into_iter().map(|(part, on)| (key, part, on)).collect()
+    }
+
     /// The car ring's records for cars since the last call, in order ([`Self::car_commands`]).
     pub fn take_car_commands(&mut self) -> Vec<crate::vehicle::CommandRecord> {
         std::mem::take(&mut self.car_commands)
@@ -872,6 +882,28 @@ pub(crate) fn test_frame() -> crate::combat::GameplayFrame<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The front-light handler shares the vehicle's flag byte with the brake and reverse lamps: the row bits are
+    /// ORed in, the enter switches part 3 on once, the brake lamp's bit survives it, and the leave's part-0 switch
+    /// clears the brake bit with it (`flag &= 0xD5`) so the next brake call sends its change again.
+    #[test]
+    fn the_front_lamp_handler_shares_the_flag_byte_with_the_brake_lamp() {
+        use crate::vehicle::lamps::{apply_wanted, row_flags, SeatMessage, BIT_BRAKE};
+        const CAR: u32 = 0x4000_1111;
+        const DRIVER: u32 = 0x4000_2222;
+        let audio = Rc::new(RefCell::new(AudioEngine::default()));
+        let mut gp = GameplaySystems::new(audio, Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
+        let rows = row_flags([1, 2, 3]);
+        let msg = |kind| SeatMessage { kind, seat: DRIVER, old_seat: 0, flag: 0 };
+        assert_eq!(gp.run_front_lamp(CAR, msg(3), DRIVER, rows), vec![(CAR, 3, true)]);
+        assert!(gp.run_front_lamp(CAR, msg(3), DRIVER, rows).is_empty(), "already on");
+        assert_eq!(apply_wanted(gp.lamp_flags.get_mut(&CAR).unwrap(), true, false), vec![(1, true)]);
+        assert_eq!(gp.lamp_flags[&CAR] & BIT_BRAKE, BIT_BRAKE);
+        assert_eq!(gp.run_front_lamp(CAR, msg(6), DRIVER, rows), vec![(CAR, 0, false)]);
+        assert_eq!(gp.lamp_flags[&CAR], rows, "the lamp bits are cleared, the row bits stay");
+        assert_eq!(gp.run_front_lamp(CAR, msg(3), DRIVER, rows), vec![(CAR, 3, true)], "lit again after the next enter");
+        assert!(gp.run_front_lamp(0x4000_3333, msg(3), DRIVER, 0).is_empty(), "a vehicle with no rows does nothing");
+    }
 
     /// The wired vehicle system **acts**: a throttled tank (a car's drive is the Havok world's) spawned into the World moves forward when
     /// driven purely through `GameplaySystems::tick` (which runs `drive_step_system` over the shared
