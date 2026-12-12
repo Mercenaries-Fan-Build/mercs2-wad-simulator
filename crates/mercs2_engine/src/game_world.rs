@@ -5442,13 +5442,7 @@ impl StreamingWorld {
             }
             fn write(&mut self, child: u32, frame: &crate::link_tree::LinkFrame) -> Result<(), String> {
                 let mut guids = self.sw.guids.borrow_mut();
-                let row = *guids.scene(child).ok_or_else(|| format!("0x004FCA33: link child 0x{child:08X} has no SceneObject row"))?;
-                guids.set_scene(child, mercs2_core::SceneRow { pos: frame.pos, quat: frame.quat, ..row });
-                if let Some(r) = guids.runtime_scene_mut(child) {
-                    r.pos = frame.pos;
-                    r.quat = frame.quat;
-                    r.stamp = r.stamp.max(frame.counter).wrapping_add(1);
-                }
+                guids.write_link_frame(child, frame.pos, frame.quat, frame.counter)?;
                 if let Some(e) = guids.entity_of(child) {
                     let world = self
                         .world
