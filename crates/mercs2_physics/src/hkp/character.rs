@@ -11,9 +11,14 @@ use mercs2_core::glam::Vec3;
 use mercs2_formats::human_physics::HumanPhysics;
 
 use super::body::next_system_group;
+use super::broadphase::BroadphaseHandle;
 use super::havok_world::{EntityListener, HavokWorld, NoListener};
+use super::input::AgentConfig;
+use super::motion::{MOTION_FIXED, MOTION_KEYFRAMED};
 use super::phantom::CachingShapePhantom;
 use super::shape::{CapsuleShape, Convex, RootShape, Transform, Vec4};
+use super::shape_cast::{phantom_linear_cast, CastPoints, CdPoint};
+use super::simplex::{self, SimplexInput, SurfaceConstraint};
 use super::x87::{ld, st};
 
 /// Default gravity magnitude (world units/s²), downward.
@@ -97,9 +102,10 @@ pub struct CharacterProxyCinfo {
 /// The Havok constructor `0x94F2C0` sets the reference count, the three vtables, `+0x30` = 0 and the
 /// four array headers (`+0x74` manifold, `+0x80` listeners, `+0x8C` bodies, `+0x98` phantoms, each
 /// empty with capacity flag `0x80000000`), then calls setCinfo `0x94DD30`; the game constructor
-/// `0x4241C0` then puts the game vtables in and writes `+0xC0`..`+0xE0`. The manifold, body and phantom
-/// arrays are empty after activation and are not held here; the listener array gets the actor's listener
-/// (`0x425F5F`, `FUN_0094EAE0`), whose callbacks are not read, and is not held either. The words
+/// `0x4241C0` then puts the game vtables in and writes `+0xC0`..`+0xE0`. The body and phantom arrays only
+/// say whose deletion the proxy hears of, and are not held here; the listener array gets the actor's listener
+/// (`0x425F5F`, `FUN_0094EAE0`, vtable `0xBA8F88`), whose one callback with a body is the objectInteraction
+/// `0x424C30` that the push runs, and is not held either. The words
 /// `+0xB4`..`+0xBC` and `+0xE4`..`+0xEC` are written by none of the three (`0x4241C0` listing).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CharacterController {
@@ -141,6 +147,8 @@ pub struct CharacterController {
     /// Game, `+0xD0`: the extra plane normal, `DAT_01176700` (no plane). That global is zero in the
     /// running process (the unpacked image is a dump of one; every captured proxy holds zero there).
     pub extra_plane: Vec4,
+    /// `+0x74`: the contacts the last pass kept.
+    pub manifold: Vec<ManifoldPoint>,
 }
 
 /// `DAT_01176700`, the "no extra plane" value (see [`CharacterController::extra_plane`]).
@@ -189,6 +197,7 @@ impl CharacterController {
             walkable_time: 0.0,
             slope_gate: false,
             extra_plane: NO_EXTRA_PLANE,
+            manifold: Vec::new(),
         }
     }
 
@@ -409,6 +418,514 @@ impl HumanPhysicsActor {
     pub fn mass(&self) -> f32 {
         self.proxy.character_mass
     }
+}
+
+/// f32 `[0xB11FD8]` = `[0xB92B58]` = 0.1: the manifold distance under which two points are one contact.
+const SAME_CONTACT: f32 = 0.1;
+/// f32 `[0xDFDDBC]` = 1.1: the same for a kept point's match among the new start points (`0x42E4B0`).
+const KEPT_CONTACT: f32 = 1.1;
+/// f32 `[0xB97EEC]` = 0.01: the cast's maxExtraPenetration, and the least cosine to up of a slope plane.
+const EXTRA_PENETRATION: f32 = 0.01;
+/// f32 `[0xB929D8]` = 1e-3: the change of displacement, per axis, that is worth a second cast.
+const SAME_DISPLACEMENT: f32 = 1e-3;
+/// f32 `[0xB9B688]` = 0.3 s on a steep contact before the slope plane goes in.
+const SLOPE_TIME: f32 = 0.3;
+/// f32 `[0xB92874]` = 2.0: the longest initial cast (`0x42CA70`), and what the pass adds to the phantom's box
+/// (`0x4247C0`).
+const CAST_REACH: f32 = 2.0;
+/// f32 `[0xBEB448]` = -0.9 and `[0xBA8724]` = 0.4: the push's damping and its recovery of a penetration.
+const PUSH_DAMPING: f32 = 0.9;
+const PUSH_RECOVERY: f32 = 0.4;
+/// f32 `[0xB977F8]` = 1e-4: the least impulse the game's listener hands on (`0x424C30`).
+const LEAST_IMPULSE: f32 = 1e-4;
+
+/// How far a human's step may start from its proxy, per axis, before it counts as placed there (the port's).
+const PLACED: f32 = 0.01;
+
+/// One contact of the proxy's manifold (`+0x74`, 0x30 bytes): its point, its normal (off the other body, toward
+/// the character) with the distance in w, and the other body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ManifoldPoint {
+    pub position: Vec4,
+    pub normal: Vec4,
+    pub body: BroadphaseHandle,
+    pub key: u32,
+}
+
+/// One character's move while the pass runs it (the job `+0xE0`, 0x420 bytes, that `0x42C520` allocates).
+#[derive(Clone, Debug)]
+pub struct ProxyJob {
+    /// `+0x3D8`, `+0x3E0`: the frame's time and what is left of it.
+    pub dt: f32,
+    pub left: f32,
+    /// `+0x3E4`: the time the last solve used.
+    used: f32,
+    /// `+0x3F0`, `+0x3FC`: the velocity and the position (the proxy's, keepDistance above the feet).
+    pub velocity: Vec4,
+    pub position: Vec4,
+    /// `+0x408`: the template's Gravity.
+    gravity: f32,
+    /// `+0x412` bits 0, 1 and 2.
+    steep: bool,
+    walkable: bool,
+    still: bool,
+    /// STAND-IN for the contacts with fixed bodies (terrain, buildings), whose capsule-triangle agent
+    /// `0x8B8390` is not ported and which the caller's own query answers: the height the proxy's position may
+    /// not go under.
+    floor: Option<f32>,
+    /// Whether any contact with a body shaped the move.
+    pub touched: bool,
+    /// The collidables the phantom's agents cast against: the moving ones of its cached agents.
+    others: Vec<BroadphaseHandle>,
+}
+
+impl CharacterController {
+    /// The phantom's box tolerance in the character pass (`0x4247C0`): keepContactTolerance + keepDistance + 2.
+    fn reach(&self) -> f32 {
+        self.keep_contact_tolerance + self.keep_distance + CAST_REACH
+    }
+
+    /// Puts the proxy at `position` without a move: a spawn, a script's placement.
+    fn place(&mut self, world: &mut HavokWorld, position: Vec4, l: &mut dyn EntityListener) {
+        self.manifold.clear();
+        self.old_displacement = [0.0; 4];
+        world.set_phantom_position(self.shape_phantom, position, self.reach(), l);
+    }
+
+    /// PRE's last step `0x42C520`: the frame's job, for a proxy whose phantom is in the world.
+    fn job(&self, world: &HavokWorld, dt: f32, gravity: f32, floor: Option<f32>) -> ProxyJob {
+        let phantom = world.phantom(self.shape_phantom);
+        let moving = |h: &BroadphaseHandle| match h {
+            BroadphaseHandle::Entity(e) => world.motion(*e).motion_type != MOTION_FIXED,
+            BroadphaseHandle::Phantom(_) => true,
+        };
+        ProxyJob {
+            dt,
+            left: dt,
+            used: 0.0,
+            velocity: self.velocity,
+            position: phantom.motion.translation,
+            gravity,
+            steep: false,
+            walkable: false,
+            still: false,
+            floor,
+            touched: false,
+            others: phantom.collision_details().iter().map(|d| d.collidable).filter(moving).collect(),
+        }
+    }
+
+    /// One cast job (`0x42CE90` / `0x42D8E0` and the batch): both collectors, each sorted by its w lane
+    /// (`0x8CDC90`), the cast hits' fractions then moved to the position's w lane and turned into distances
+    /// along the normal (`0x94D9F0`).
+    fn cast(&self, world: &HavokWorld, job: &ProxyJob, path: &Vec4, refused: &mut Vec<String>) -> CastPoints<BroadphaseHandle> {
+        let phantom = world.phantom(self.shape_phantom);
+        let RootShape::Convex(shape) = &phantom.shape else {
+            refused.push("a character phantom whose shape is not its capsule".into());
+            return CastPoints { cast: Vec::new(), start: Vec::new() };
+        };
+        let mut transform = phantom.motion.transform();
+        transform[12..16].copy_from_slice(&job.position);
+        let others: Vec<_> = job.others.iter().map(|&h| (h, world.collidable(h))).collect();
+        let tolerance = self.keep_contact_tolerance + self.keep_distance;
+        let (mut points, errors) = phantom_linear_cast(
+            shape,
+            phantom.collision_filter_info,
+            &transform,
+            path,
+            (tolerance, EXTRA_PENETRATION),
+            &AgentConfig::opening_level(),
+            &world.narrowphase.filter,
+            &others,
+        );
+        refused.extend(errors);
+        points.cast.sort_by(|a, b| a.normal[3].total_cmp(&b.normal[3]));
+        for p in &mut points.cast {
+            p.position[3] = p.normal[3];
+            p.normal[3] *= -dot3(&p.normal, path);
+        }
+        points
+    }
+
+    /// The manifold distance `0x951A70` of two contacts: the difference of their distances squared, 10 × their
+    /// normals' turn × contactAngleSensitivity², and a tenth of the squared difference of their surfaces'
+    /// velocities.
+    fn apart(&self, world: &HavokWorld, a: &ManifoldPoint, b: &ManifoldPoint) -> f32 {
+        let velocity = |p: &ManifoldPoint| match p.body {
+            BroadphaseHandle::Entity(e) => world.motion(e).point_velocity(p.position),
+            BroadphaseHandle::Phantom(_) => [0.0; 4],
+        };
+        let (va, vb) = (velocity(a), velocity(b));
+        let dv: Vec4 = std::array::from_fn(|k| if k == 3 { 0.0 } else { va[k] - vb[k] });
+        let dd = a.normal[3] - b.normal[3];
+        self.contact_angle_sensitivity * self.contact_angle_sensitivity * (1.0 - dot3(&a.normal, &b.normal)) * 10.0 + dot3(&dv, &dv) * 0.1 + dd * dd
+    }
+
+    /// `0x94E450` (and the same search inside `0x42E4B0`): the manifold point nearest `p`, under `limit`.
+    fn nearest(&self, world: &HavokWorld, p: &ManifoldPoint, among: &[ManifoldPoint], limit: f32) -> Option<usize> {
+        let mut best = (limit, None);
+        for (k, m) in among.iter().enumerate() {
+            let d = self.apart(world, p, m);
+            if d < best.0 {
+                best = (d, Some(k));
+            }
+        }
+        best.1
+    }
+
+    /// The game's updateManifold `0x42E4B0(startPoints, castHits)`: each kept contact takes its match among the
+    /// start points or goes; the nearest start point left over comes in (or replaces its match); the first cast
+    /// hit comes in when it is new; of two contacts closer than 0.1 the later goes. The listeners the exe
+    /// registers on the touched bodies only take a deleted body's contacts out; here a contact with a body that
+    /// is none of `others` (the cast's collidables) goes first.
+    fn update_manifold(&mut self, world: &HavokWorld, others: &[BroadphaseHandle], points: &CastPoints<BroadphaseHandle>) {
+        let of = |p: &CdPoint<BroadphaseHandle>| ManifoldPoint { position: p.position, normal: p.normal, body: p.root_b, key: p.key_b };
+        let mut start: Vec<ManifoldPoint> = points.start.iter().map(of).collect();
+        let least = start.iter().map(|p| p.normal[3]).fold(f32::MAX, f32::min);
+        let mut manifold = std::mem::take(&mut self.manifold);
+        for k in (0..manifold.len()).rev() {
+            if !others.contains(&manifold[k].body) {
+                manifold.swap_remove(k);
+                continue;
+            }
+            match self.nearest(world, &manifold[k], &start, KEPT_CONTACT) {
+                Some(m) => manifold[k] = start.swap_remove(m),
+                None => {
+                    manifold.swap_remove(k);
+                }
+            }
+        }
+        for p in start.iter().filter(|p| p.normal[3] == least) {
+            match self.nearest(world, p, &manifold, SAME_CONTACT) {
+                Some(m) => manifold[m] = *p,
+                None => manifold.push(*p),
+            }
+        }
+        if let Some(first) = points.cast.first().map(of) {
+            if self.nearest(world, &first, &manifold, SAME_CONTACT).is_none() {
+                manifold.push(first);
+            }
+        }
+        for k in (1..manifold.len()).rev() {
+            if (0..k).rev().any(|j| self.apart(world, &manifold[k], &manifold[j]) < SAME_CONTACT) {
+                manifold.swap_remove(k);
+            }
+        }
+        self.manifold = manifold;
+    }
+
+    /// extractSurfaceConstraintInfo `0x94E1B0(point, info, time)`: the contact as a moving plane, keepDistance
+    /// closer. The surface moves as the other body's material does: a fixed or keyframed body's point velocity
+    /// `0x412710`; any other's last step (its centre's sweep × the inverse step, with its spin). The plane is
+    /// taken back by the time already used; one that is behind pushes out at penetrationRecoverySpeed.
+    fn surface(&self, world: &HavokWorld, p: &ManifoldPoint, time: f32) -> SurfaceConstraint {
+        let mut s = SurfaceConstraint {
+            plane: [p.normal[0], p.normal[1], p.normal[2], p.normal[3] - self.keep_distance],
+            velocity: [0.0; 4],
+            static_friction: self.static_friction,
+            extra_up_static_friction: self.extra_up_static_friction,
+            extra_down_static_friction: self.extra_down_static_friction,
+            dynamic_friction: self.dynamic_friction,
+            priority: 0,
+        };
+        if let BroadphaseHandle::Entity(e) = p.body {
+            let m = world.motion(e);
+            match m.motion_type {
+                MOTION_FIXED | MOTION_KEYFRAMED => {
+                    s.velocity = m.point_velocity(p.position);
+                    s.priority = if m.motion_type == MOTION_FIXED { 2 } else { 1 };
+                }
+                _ => {
+                    let inv = m.com1[3];
+                    let w = m.delta_angle.map(|x| x * inv);
+                    let r = [p.position[0] - m.com1[0], p.position[1] - m.com1[1], p.position[2] - m.com1[2]];
+                    let turn = [w[1] * r[2] - w[2] * r[1], w[2] * r[0] - w[0] * r[2], w[0] * r[1] - w[1] * r[0]];
+                    for k in 0..3 {
+                        s.velocity[k] = turn[k] + inv * (m.com1[k] - m.com0[k]);
+                    }
+                }
+            }
+            s.plane[3] -= dot3(&s.velocity, &s.plane) * time;
+        }
+        if s.plane[3] < -f32::EPSILON {
+            let out = -s.plane[3] * self.penetration_recovery_speed;
+            for k in 0..3 {
+                s.velocity[k] += out * s.plane[k];
+            }
+            s.plane[3] = 0.0;
+        }
+        s
+    }
+
+    /// The game's addMaxSlopePlane `0x42C650(maxSlopeCosine, constraints, add)`: whether the surface is steeper
+    /// than the character climbs; with `add`, a copy of it stood upright goes in as well.
+    fn slope_plane(&self, constraints: &mut Vec<SurfaceConstraint>, index: usize, add: bool) -> bool {
+        let up_dot = dot3(&constraints[index].plane, &self.up);
+        if !(EXTRA_PENETRATION < up_dot && up_dot < self.max_slope_cosine) {
+            return false;
+        }
+        if add {
+            let mut s = constraints[index];
+            for k in 0..4 {
+                s.plane[k] -= self.up[k] * up_dot;
+            }
+            let length2 = dot3(&s.plane, &s.plane);
+            let scale = if length2 == 0.0 { 0.0 } else { 1.0 / length2.sqrt() };
+            s.plane = s.plane.map(|x| x * scale);
+            constraints.push(s);
+        }
+        true
+    }
+
+    /// Part A `0x42CFC0`: the initial cast's hits into the manifold, its contacts as planes, the simplex solve
+    /// for what is left of the frame, and the pushes on the bodies touched.
+    fn part_a(&mut self, world: &mut HavokWorld, job: &mut ProxyJob, refused: &mut Vec<String>) {
+        // `0x42CA70`: the last displacement, at most 2 m of it.
+        let length = dot3(&self.old_displacement, &self.old_displacement).sqrt();
+        if length > CAST_REACH {
+            self.old_displacement = self.old_displacement.map(|x| x * (CAST_REACH / length));
+        }
+        let points = self.cast(world, job, &self.old_displacement, refused);
+        self.update_manifold(world, &job.others, &points);
+        let gate = if self.slope_gate { self.steep_time } else { self.walkable_time };
+        let add = gate > SLOPE_TIME;
+        self.slope_gate = add;
+        let mut constraints: Vec<SurfaceConstraint> = self.manifold.iter().map(|p| self.surface(world, p, job.dt - job.left)).collect();
+        for k in 0..self.manifold.len() {
+            if self.slope_plane(&mut constraints, k, add) {
+                job.steep = true;
+            } else {
+                job.walkable = true;
+            }
+        }
+        if let Some(floor) = job.floor {
+            constraints.push(SurfaceConstraint { plane: [0.0, 1.0, 0.0, (job.position[1] - floor).max(0.0)], priority: 2, dynamic_friction: 1.0, ..SurfaceConstraint::default() });
+        }
+        let speed = dot3(&self.velocity, &self.velocity).sqrt();
+        let out = simplex::solve(&SimplexInput {
+            velocity: self.velocity,
+            max_surface_velocity: self.max_character_speed_for_solver,
+            up: self.up,
+            delta_time: job.left,
+            min_delta_time: if speed == 0.0 { 0.0 } else { self.keep_distance / speed * 0.5 },
+            constraints: &constraints,
+        });
+        job.touched |= out.interactions[..self.manifold.len()].iter().any(|i| i.touched || i.penalty_distance > 0.0);
+        job.used = out.delta_time;
+        job.velocity = [out.velocity[0], out.velocity[1], out.velocity[2], 0.0];
+        job.still = (0..3).all(|k| (self.old_displacement[k] - out.displacement[k]).abs() <= SAME_DISPLACEMENT);
+        self.old_displacement = out.displacement;
+        self.push_bodies(world, job);
+    }
+
+    /// The game's applySurfaceInteractions `0x42DF80(stepInfo, gravity)` with its listener's objectInteraction
+    /// `0x424C30`: each contact with a dynamic body pushes it. The impulse along the normal takes out 0.9 of the
+    /// closing speed (and 0.4 of a penetration per step), at most characterStrength × the step, and the
+    /// character's weight presses on top. The listener's own change of the impulse for some bodies (`0x427670`
+    /// behind the VM test `0x24ED900`) is not read.
+    fn push_bodies(&self, world: &mut HavokWorld, job: &ProxyJob) {
+        for p in &self.manifold {
+            let BroadphaseHandle::Entity(e) = p.body else { continue };
+            let m = world.motion(e);
+            if matches!(m.motion_type, MOTION_FIXED | MOTION_KEYFRAMED) {
+                continue;
+            }
+            let body = m.point_velocity(p.position);
+            let n = p.normal;
+            let closing: f32 = (0..3).map(|k| (body[k] - self.velocity[k]) * n[k]).sum();
+            let mut change = -PUSH_DAMPING * closing;
+            if n[3] < 0.0 {
+                change += n[3] / job.dt * PUSH_RECOVERY;
+            }
+            let mut impulse = [0.0f32; 4];
+            if change < 0.0 {
+                let r = [p.position[0] - m.com1[0], p.position[1] - m.com1[1], p.position[2] - m.com1[2]];
+                let arm = [r[1] * n[2] - r[2] * n[1], r[2] * n[0] - r[0] * n[2], r[0] * n[1] - r[1] * n[0]];
+                // getInertiaInvWorld (`+0xD0` slot 10) times the arm: R·(invI ∘ Rᵀ·arm).
+                let spin: [f32; 3] = std::array::from_fn(|c| m.inertia_and_mass_inv[c] * (0..3).map(|k| m.rotation[c][k] * arm[k]).sum::<f32>());
+                let turned: [f32; 3] = std::array::from_fn(|k| (0..3).map(|c| m.rotation[c][k] * spin[c]).sum());
+                let inverse_mass = (0..3).map(|k| turned[k] * arm[k]).sum::<f32>() + m.inertia_and_mass_inv[3];
+                let push = (change / inverse_mass).max(-(self.character_strength * job.dt));
+                for k in 0..3 {
+                    impulse[k] = n[k] * push;
+                }
+            }
+            let mut weight = -job.gravity * job.dt * n[1];
+            if closing < 0.0 {
+                weight -= closing;
+            }
+            if weight < 0.0 {
+                for k in 0..3 {
+                    impulse[k] += n[k] * weight * self.character_mass;
+                }
+            }
+            if dot3(&impulse, &impulse).sqrt() > LEAST_IMPULSE {
+                world.activate_when_unlocked(e);
+                world.motion_mut(e).apply_point_impulse(impulse, p.position);
+            }
+        }
+    }
+
+    /// Part B `0x42DA50`: the cast along the solved displacement; the first hit that is not a contact already
+    /// joins the manifold and ends the move keepDistance before it (`0x94E080`), else the whole displacement is
+    /// taken. The time used comes off the frame's.
+    fn part_b(&mut self, world: &HavokWorld, job: &mut ProxyJob, refused: &mut Vec<String>) {
+        let path = self.old_displacement;
+        let mut part = 1.0;
+        if !job.still {
+            let points = self.cast(world, job, &path, refused);
+            let hit = points.cast.iter().map(|p| ManifoldPoint { position: p.position, normal: p.normal, body: p.root_b, key: p.key_b }).find(|p| self.nearest(world, p, &self.manifold, SAME_CONTACT).is_none());
+            if let Some(hit) = hit {
+                let length = dot3(&path, &path).sqrt();
+                let cosine = -dot3(&hit.normal, &path) / length;
+                part = (hit.position[3] - self.keep_distance / cosine / length).clamp(0.0, 1.0);
+                self.manifold.push(hit);
+            }
+        }
+        for k in 0..3 {
+            job.position[k] += path[k] * part;
+        }
+        job.left -= job.used * part;
+    }
+
+    /// POST `0x42DEC0`: the velocity out and the slope timers.
+    fn finish(&mut self, job: &ProxyJob) {
+        self.velocity = job.velocity;
+        self.steep_time = if job.steep { self.steep_time + job.dt } else { 0.0 };
+        self.walkable_time = if job.steep && !job.walkable { self.walkable_time + job.dt } else { 0.0 };
+    }
+
+    /// Whether a contact of the manifold carries the character: a body's surface no steeper than it climbs,
+    /// within the start points' reach, that the character is not leaving (a jump).
+    fn carried(&self, world: &HavokWorld) -> bool {
+        let reach = self.keep_contact_tolerance + self.keep_distance;
+        self.manifold.iter().any(|p| {
+            let BroadphaseHandle::Entity(_) = p.body else { return false };
+            let s = self.surface(world, p, 0.0);
+            let leaving: f32 = (0..3).map(|k| (self.velocity[k] - s.velocity[k]) * p.normal[k]).sum();
+            p.normal[1] >= self.max_slope_cosine && p.normal[3] < reach && leaving < SAME_CONTACT
+        })
+    }
+}
+
+/// One human's share of the character pass: where its feet go without the moving bodies, and what it stands on.
+pub struct HumanMove<'a> {
+    pub actor: &'a mut HumanPhysicsActor,
+    /// Where its step of this frame started, when the caller ran one. A proxy that is not there was moved by
+    /// something other than a walk (a seat exit, a script), and starts from there without a cast.
+    pub from: Option<Vec3>,
+    /// The feet's target this frame.
+    pub target: Vec3,
+    /// The template's Gravity.
+    pub gravity: f32,
+    /// The height of the fixed ground it stands on, when it stands on any.
+    pub floor: Option<f32>,
+    /// It stood on a moving body after the last pass.
+    pub on_body: bool,
+}
+
+/// What the pass made of one human's move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HumanMoved {
+    /// The feet.
+    pub position: Vec3,
+    pub velocity: Vec3,
+    /// A body's contact shaped the move; without one `position` is the target itself.
+    pub touched: bool,
+    /// A moving body carries the human.
+    pub carried: bool,
+}
+
+/// The character pass `0x429A90` against the moving bodies of `world`: for at most maxCastIterations passes, every
+/// human's initial cast and part A, then every human's part B, then every phantom where its human is now, so humans
+/// and bodies see each other as they move. It runs once a frame, with the whole frame's time, after the world's
+/// step.
+///
+/// STAND-IN for the exe's whole pass: the fixed bodies are left to the caller's own ground and wall query (their
+/// capsule-triangle agent `0x8B8390` and checkSupport `0x9500F0` are not ported), so `target` is where that query
+/// lets the human go and `floor` what it stands on. A human with no moving body in its phantom's reach goes to its
+/// target. One whose target is further than the pass can cast (a script's placement) is put there.
+///
+/// Answers each human's move, in order, and the pairs that had no ported agent.
+pub fn character_pass(world: &mut HavokWorld, humans: &mut [HumanMove], dt: f32, l: &mut dyn EntityListener) -> (Vec<HumanMoved>, Vec<String>) {
+    let mut refused = Vec::new();
+    let keep = |p: Vec3| [p.x, p.y + KEEP_DISTANCE, p.z, 0.0];
+    let mut jobs: Vec<Option<ProxyJob>> = Vec::with_capacity(humans.len());
+    for h in humans.iter_mut() {
+        let proxy = &mut h.actor.proxy;
+        let target = keep(h.target);
+        let mut from = world.phantom(proxy.shape_phantom).motion.translation;
+        if let Some(start) = h.from.map(keep) {
+            if (0..3).any(|k| (start[k] - from[k]).abs() > PLACED) {
+                proxy.place(world, start, l);
+                from = start;
+            }
+        }
+        let mut path: Vec4 = std::array::from_fn(|k| target[k] - from[k]);
+        path[3] = 0.0;
+        if dt <= 0.0 || !world.phantom(proxy.shape_phantom).in_world() || dot3(&path, &path) > CAST_REACH * CAST_REACH {
+            proxy.place(world, target, l);
+            jobs.push(None);
+            continue;
+        }
+        if h.on_body {
+            // Down the steepest surface it can stand on, so it stays on a body that falls away under it.
+            path[1] -= (path[0] * path[0] + path[2] * path[2]).sqrt() + h.gravity * dt * dt;
+        }
+        proxy.velocity = path.map(|x| x / dt);
+        let job = proxy.job(world, dt, h.gravity, h.floor.map(|y| y + KEEP_DISTANCE));
+        if job.others.is_empty() {
+            proxy.velocity = std::array::from_fn(|k| if k == 3 { 0.0 } else { (target[k] - from[k]) / dt });
+            proxy.place(world, target, l);
+            jobs.push(None);
+            continue;
+        }
+        jobs.push(Some(job));
+    }
+    for _ in 0..MAX_CAST_ITERATIONS {
+        let open = |j: &ProxyJob| j.left > f32::EPSILON;
+        if !jobs.iter().flatten().any(open) {
+            break;
+        }
+        for (h, job) in humans.iter_mut().zip(&mut jobs) {
+            if let Some(job) = job.as_mut().filter(|j| open(j)) {
+                h.actor.proxy.part_a(world, job, &mut refused);
+            }
+        }
+        for (h, job) in humans.iter_mut().zip(&mut jobs) {
+            if let Some(job) = job.as_mut().filter(|j| open(j)) {
+                h.actor.proxy.part_b(world, job, &mut refused);
+                world.set_phantom_position(h.actor.proxy.shape_phantom, job.position, h.actor.proxy.reach(), l);
+            }
+        }
+    }
+    let moved = humans
+        .iter_mut()
+        .zip(&jobs)
+        .map(|(h, job)| {
+            let proxy = &mut h.actor.proxy;
+            let Some(job) = job else {
+                let [x, y, z, _] = proxy.velocity;
+                return HumanMoved { position: h.target, velocity: Vec3::new(x, y, z), touched: false, carried: false };
+            };
+            proxy.finish(job);
+            let carried = proxy.carried(world);
+            let touched = job.touched || carried;
+            let position = if touched {
+                Vec3::new(job.position[0], job.position[1] - KEEP_DISTANCE, job.position[2])
+            } else {
+                world.set_phantom_position(proxy.shape_phantom, keep(h.target), proxy.reach(), l);
+                h.target
+            };
+            let [x, y, z, _] = proxy.velocity;
+            HumanMoved { position, velocity: Vec3::new(x, y, z), touched, carried }
+        })
+        .collect();
+    (moved, refused)
+}
+
+fn dot3(a: &Vec4, b: &Vec4) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 #[cfg(test)]
