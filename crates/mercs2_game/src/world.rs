@@ -4821,7 +4821,7 @@ impl Mercs2Game {
         let orders = {
             let solid = self.runtime.gameplay.physics();
             let mut ai = self.runtime.ai.borrow_mut();
-            mercs2_engine::minds::think(&world.borrow(), &self.guids, &stream.borrow(), &mut ai, solid, dt, &mut self.mapper_reported)
+            mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &mut self.mapper_reported)
         };
         if orders.is_empty() {
             return;
