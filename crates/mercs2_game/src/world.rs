@@ -3576,7 +3576,10 @@ impl Mercs2Game {
                         terrain: stream.as_ref().map(|sw| sw.terrain_field()),
                         water: self.watermap.as_ref(),
                     };
-                    if exiting {
+                    // While his ragdoll has him, its hips place and turn him; the step skips him, as it skips every other human then
+                    // (`move_unpossessed_humans`). It would stand him upright again, his legs in the ground.
+                    let down = self.player.entity.is_some_and(|e| ctx.world.borrow().get::<&mercs2_engine::ragdoll::Ragdolled>(e).is_ok());
+                    if exiting || down {
                         // The exit clip walks the hero out of the seat through his controller's action player
                         // ([`Self::hero_in_transit`]); the on-foot controller reads where he is and does not move him.
                         let at = self.player.entity.and_then(|e| ctx.world.borrow().get::<&Transform>(e).ok().map(|t| t.translation));
