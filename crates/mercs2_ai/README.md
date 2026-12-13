@@ -19,7 +19,8 @@ the same way the player's pad does.
 | `actions` | `ACTIONS`: the 58 actions with needs, effects and cost | the records at `0x017A88E8` |
 | `planner` | `plan_for`: the START state, the GOAL state, the search | `0x581100`, `0x574C40`, `0x6A48E0` |
 | `mind` | `Mind`: senses, goal stack (4), the scripts' orders (16), replan, the runner of the current action | `0x572780`, `0x571E70`, `0x581D60` |
-| `fight` | `Aim`: aim, trigger and bursts; `WeaponHint` | `0x5627B0`, `0x587BC0` |
+| `fight` | `Aim`: aim, trigger, bursts and the new magazine; `WeaponHint` | `0x5627B0`, `0x587BC0` |
+| `place` | `Place`: where and how a fighter stands: upright, on one knee, lying, the step aside | `0x561490`, `0xD17BF8` |
 | `relation` | `RelationMatrix`: how one feels about another, -100 to 100 | `0x5880D0` |
 | `agent`, `state_record` | the agent object and the manager's records of it | `FUN_822D8580`, `0x58F090` |
 | `nav`, `avoidance` | routes, the follower, the steer, the avoidance | `docs/reverse_engineer/ai_runtime` |
@@ -51,5 +52,6 @@ assert_ne!(relation_flags(-100.0) & mercs2_ai::mind::MAY_ATTACK, 0);
 * An enemy is whoever is liked less than -33. That is data (a table each agent points at), not a comparison in the code.
 * `Ai.Goal` answers the order's handle, counted from 1; `Ai.RemoveGoal` with handle 0 takes all of them back.
 * An action whose body is not ported is planned for and then stood through; the engine logs it once (`[mind]`).
+* A mind asks its questions of the world through `mind::MindWorld`: free ways, random numbers, what is not ported.
 * The ring drops posts over its 1024 slots, it does not wrap; `AiActionBus::dropped()` counts them.
 * `AiBehavior::set_state(name, on)` is case-insensitive and returns `false` for a name it does not know.
