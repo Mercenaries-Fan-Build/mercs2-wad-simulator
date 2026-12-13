@@ -480,10 +480,12 @@ impl AssetSource {
         let matrix = crate::decal::DecalMatrix::parse(t5.n_rows, t5.n_cols, t5.body())?;
         let t6 = params.unported().iter().find(|t| t.table_type == 6).ok_or("the second decal matrix (materialparam type 6) is not in the archives")?;
         let matrix_b = crate::decal::DecalMatrix::parse(t6.n_rows, t6.n_cols, t6.body())?;
+        let t2 = params.unported().iter().find(|t| t.table_type == 2).ok_or("the effect table E (materialparam type 2) is not in the archives")?;
+        let particles = crate::decal::table::ParticleMatrix::parse(t2.n_rows, t2.n_cols, t2.body())?;
         let container = self
             .resolve(crate::decal::DECALTABLE_TYPE_HASH, 0x3061_69B7)?
             .ok_or("the decaltable (0x306169B7) is not in the archives")?;
-        Ok(crate::runtime::ImpactTables { matrix, matrix_b, effects: crate::decal::EffectTable::parse(&container)? })
+        Ok(crate::runtime::ImpactTables { matrix, matrix_b, particles, effects: crate::decal::EffectTable::parse(&container)? })
     }
 
     /// The weapon and ammo template records of the `worldentity` the stack resolves
@@ -1202,6 +1204,45 @@ mod tests {
                 assert_eq!((row.width, row.height), (0.08, 0.08), "{name}");
             }
             assert!(effect_for(&matrix, &table, 0xF375_6D42, 0xED05_7225).is_none(), "the `any` column marks nothing");
+        }
+
+        /// The shipped type-2 `materialparam` is the effect table E `0x017BBD50`: its 30 row keys and 16 column keys are those
+        /// of the mid-mission capture (HANDOVER_IMPACT_17R section 6), and its Bullet column (`0x74FD1BA9`) holds the hashes of
+        /// the templates `global_particle_<name>` of `ws-impact17r/table_e.txt` (a hash that matches the name is the proof of
+        /// the name).
+        #[test]
+        fn the_shipped_effect_table_e_matches_the_capture() {
+            use mercs2_formats::hash::pandemic_hash_m2;
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut src = AssetSource::open(&path, &[]).expect("mount vz.wad");
+            let tables = src.load_impact_tables().unwrap_or_else(|e| panic!("{e}"));
+            let e = &tables.particles;
+            let rows: [u32; 30] = [
+                0xED05_7225, 0x2B8D_1FDF, 0x2592_ED9B, 0xB60B_3805, 0x79A7_16BB, 0x8F74_920D, 0xD6E3_E216, 0xFFE1_AA12, 0x55FF_4EE0, 0xC0A4_6C4C,
+                0xCE9F_3040, 0xFCC3_0C93, 0x1A25_FA25, 0x8347_85EB, 0x3CCC_4CF5, 0xD7E1_859A, 0x4FFF_923E, 0x16F6_76BA, 0xCB62_B325, 0x1564_7409,
+                0x128B_B6F1, 0x5DA4_C94E, 0x0EEC_28B8, 0xBD92_3D99, 0x8BAD_EBCF, 0xBFFD_E8F8, 0xB727_8F60, 0xAD43_1BF0, 0x5172_8909, 0xF7F3_B4D4,
+            ];
+            let cols: [u32; 16] = [
+                0xED05_7225, 0x2B8D_1FDF, 0x7A31_3866, 0xB60B_3805, 0x79A7_16BB, 0x8F74_920D, 0x74FD_1BA9, 0x7F01_0E06, 0x0CCE_918F, 0x1095_04EB,
+                0x9EAE_C21D, 0x5434_C7ED, 0xB7F0_83AA, 0x1693_0AFE, 0xDC0A_895F, 0,
+            ];
+            assert_eq!((e.row_keys(), e.col_keys()), (&rows[..], &cols[..]));
+            let bullet = 0x74FD_1BA9;
+            let named: [(u32, Option<&str>); 30] = [
+                (rows[0], None), (rows[1], None), (rows[2], None), (rows[3], Some("impact_bullet_dirt")), (rows[4], None), (rows[5], None),
+                (rows[6], None), (rows[7], None), (rows[8], None), (rows[9], None), (rows[10], None), (rows[11], None),
+                (rows[12], Some("impact_blood")), (rows[13], None), (rows[14], None), (rows[15], None), (rows[16], None), (rows[17], None),
+                (rows[18], Some("impact_bullet_leaves")), (rows[19], Some("impact_leaves")), (rows[20], Some("impact_bullet_leaves")),
+                (rows[21], Some("impact_bullet_water")), (rows[22], Some("impact_bullet_stone")), (rows[23], Some("impact_bullet_dirt")),
+                (rows[24], Some("impact_bullet_leaves")), (rows[25], Some("impact_bullet_dirt")), (rows[26], Some("impact_bullet_stone")),
+                (rows[27], None), (rows[28], None), (rows[29], Some("explosion_plaster_chips")),
+            ];
+            for (row, name) in named {
+                let want = name.map_or(0, |n| pandemic_hash_m2(&format!("global_particle_{n}")));
+                assert_eq!(e.cell(row, bullet), Some([want, 0]), "row 0x{row:08X} x Bullet");
+            }
+            assert_eq!(e.cell(0x1234_5678, bullet), e.cell(rows[0], bullet), "an unknown row key reads row 0");
+            println!("retail effect table E: {} template words", e.words().len());
         }
 
         /// The shipped `vz.wad` alone: its `materialparam` chunks load the 34 × 37 ModifierKey matrix
