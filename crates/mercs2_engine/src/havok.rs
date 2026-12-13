@@ -6549,7 +6549,7 @@ impl HavokGame {
     /// The post `0x406170` ([`crate::subscriber_queue::DamageQueue::post`]): nothing while the gate byte `[0x11A4870]`
     /// is set, the message dropped with the queue full (`0x40619F`), else copied in for the subscribers of the mask
     /// `[0x119444C]`.
-    fn post_damage_message(&mut self, d: DamageMessage) -> Result<(), String> {
+    pub fn post_damage_message(&mut self, d: DamageMessage) -> Result<(), String> {
         self.damage_queue.queue.post(&d.to_slot());
         Ok(())
     }
