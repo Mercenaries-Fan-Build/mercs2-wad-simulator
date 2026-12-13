@@ -103,7 +103,8 @@ impl HavokWorld {
         }
         for &e in &isl.entities {
             for &m in &self.entities.bodies[e].constraints_master {
-                let (a, b) = (self.entities.managers[m].body_a, self.entities.managers[m].body_b);
+                let link = self.entities.link(m);
+                let (a, b) = (link.body_a, link.body_b);
                 if !self.entities.bodies[a].is_fixed() && !self.entities.bodies[b].is_fixed() {
                     uf.add_edge(node(a, "a master constraint"), node(b, "a master constraint"));
                 }
@@ -182,7 +183,7 @@ impl HavokWorld {
                     let m = self.entities.bodies[e].constraints_master[k];
                     self.islands[island].num_constraints -= 1;
                     self.islands[dst].num_constraints += 1;
-                    self.entities.managers[m].island = Some(dst);
+                    *self.entities.link_mut(m).0 = Some(dst);
                 }
             }
         }
