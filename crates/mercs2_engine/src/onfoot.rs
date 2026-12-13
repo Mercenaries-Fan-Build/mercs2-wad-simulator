@@ -230,6 +230,23 @@ pub fn on_records<T>(w: &mut dyn MapperWeapons, weapon: u32, f: impl FnOnce(Fire
     Ok(Some(out))
 }
 
+/// A seated rider's PrimaryAttack on the gun at his RuntimeInventory `+0x08` (`gun`, not 0): the gun path of the
+/// weapon section ([`OnFootMapper::weapon_section`]) without the aim stance, the aim stamp or the reload event, which are
+/// the on-foot human's. The held trigger presses while CanFire answers true, the release releases.
+pub fn seated_gun_trigger(rec: &InputRecord, gun: u32, w: &mut dyn MapperWeapons) -> Result<(), String> {
+    use onfoot_pad::PRIMARY_ATTACK;
+    let Some((rw, _)) = w.rows(gun)? else { return Ok(()) };
+    if rec.held(PRIMARY_ATTACK) {
+        let inventory = w.inventory(rw.owner)?;
+        if firing::can_fire(gun, Some(&rw), inventory.as_ref(), w.host())? {
+            on_records(w, gun, |r, h| firing::trigger_press(r, gun, false, h))?;
+        }
+    } else if rec.released(PRIMARY_ATTACK) {
+        on_records(w, gun, |r, h| firing::trigger_release(r, gun, firing::RELEASE_AIM, false, h))?;
+    }
+    Ok(())
+}
+
 impl OnFootMapper {
     /// Map a frame of `dt` seconds; the weapon section calls the fire path through `weapons`.
     pub fn map(&mut self, rec: &InputRecord, ctx: OnFootContext, dt: f32, weapons: &mut dyn MapperWeapons) -> Result<OnFootFrame, String> {
