@@ -431,7 +431,8 @@ impl EngineHost for HarnessHost {
     }
 
     fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, _priority: mercs2_script::AiPriority<'_>) -> Option<i64> {
-        self.ai.give_goal(guid as u32, goal, target as u32, mercs2_ai::mind::SCRIPT_WEIGHT)
+        // nobody in this host has an `Ai` record
+        self.ai.give_goal(guid as u32, false, goal, target as u32, mercs2_ai::mind::SCRIPT_WEIGHT)
     }
     fn ai_direct_action(&mut self, guid: u64, action_hash: u32) -> bool {
         self.ai.direct_action(guid as u32, action_hash)
