@@ -64,7 +64,7 @@ use mercs2_luac::rt::{Function, IntoLua, Lua, Result as LuaResult, Table};
 use crate::SharedHost;
 
 // One module per engine namespace (per luaL_Reg table). Alphabetical-ish by VA; see `install_all`.
-mod ai;
+pub(crate) mod ai;
 mod airstrike;
 mod atmosphere;
 mod bloom;
