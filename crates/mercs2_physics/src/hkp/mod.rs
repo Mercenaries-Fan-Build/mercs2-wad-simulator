@@ -23,6 +23,7 @@
 //! | [`activation`] | the sleep's final energy test `FUN_008EBD70` and motion-state collapse `FUN_008978E0`, the time words `FUN_00896A20` |
 //! | [`entities`] | the world's rigid bodies, contact managers, joints and motors by handle, and the manager's addContactPoint, removeContactPoint and processContact |
 //! | [`joint`] | the joints: `hkpConstraintInstance` with the limited hinge and the ragdoll data, their motors, and the atom walk `FUN_00A1C940` over them |
+//! | [`ragdoll`] | a person's ragdoll `FUN_0043D800`: the twelve bodies and eleven joints of the shipped model `0xB9BAC8B5` |
 //! | [`slab`] | the store of the world's objects by handle |
 //! | [`entity`] | the rigid body's material, uid, process delay, contact listeners, island and constraint lists, setDeactivator `0x8D52D0` and the select-flag stamp `FUN_006AF2D0` |
 //! | [`contact`] | `hkpSimpleConstraintContactMgr` and its contact atom: points, properties, ids, persistence; the constraint's modifier chain (`0x8E0EC0`, `0x8E0F20`, `0x8E1630`, `0x8FB190`) |
@@ -103,6 +104,7 @@ pub mod narrowphase;
 mod narrowphase_scenes;
 pub mod penetrations;
 pub mod phantom;
+pub mod ragdoll;
 pub mod raycast;
 #[cfg(test)]
 mod raycast_gate_n11;
