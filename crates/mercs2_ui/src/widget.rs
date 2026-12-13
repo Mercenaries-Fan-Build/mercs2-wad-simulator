@@ -250,6 +250,10 @@ pub enum FlashAction {
 pub struct MinimapData {
     pub player_location: [f32; 2],
     pub focus_location: [f32; 2],
+    /// `+0x190..+0x198`: the focus `MinimapUpdate` (`0x5B8EE0`) stores; `focus_location` holds its x and z.
+    pub focus: [f32; 3],
+    /// `SetMinimapBorder` (`0x5B94C0`): the rim texture's name and size (`+0x1A4`, `+0x1AC`, `+0x1B0`).
+    pub border: Option<(String, f32, f32)>,
     pub rotation: f32,
     pub range: f32,
     pub radius: f32,
