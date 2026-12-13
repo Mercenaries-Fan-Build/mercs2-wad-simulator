@@ -62,6 +62,17 @@ pub fn busy(action: u32) -> bool {
     BUSY.contains(&action)
 }
 
+/// `0x561260`: the event that takes him out of a stance that is none to fight or walk in. Whether one was needed.
+pub fn leave_cover(own: &Own, out: &mut Vec<Command>) -> bool {
+    let event = match own.stance {
+        stance::COWER => event::STAND,
+        s if in_cover(s) => event::EXIT_COVER_IN_PLACE,
+        _ => return false,
+    };
+    out.push(Command::Act(event));
+    true
+}
+
 /// `0x584F70`: he is in a stance of cover.
 pub fn in_cover(stance: u32) -> bool {
     matches!(stance, stance::CROUCH_COVER | stance::UPRIGHT_COVER_LEFT | stance::UPRIGHT_COVER_RIGHT)
@@ -309,13 +320,7 @@ impl Place {
 
     /// `0x55E920`
     fn choose(&mut self, own: &Own, target: &Known, dt: f32, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
-        // `0x561260`: first out of a stance that is none to fight in
-        if own.stance == stance::COWER {
-            out.push(Command::Act(event::STAND));
-            return;
-        }
-        if in_cover(own.stance) {
-            out.push(Command::Act(event::EXIT_COVER_IN_PLACE));
+        if leave_cover(own, out) {
             return;
         }
         if self.wait > 0.0 {
