@@ -31,6 +31,7 @@ impl ThrownTable {
 /// The angular velocity `releasegrenade` queues after the launch (`0x51BFC6`..`0x51BFF4`: the vector (1, 0, 0) times the
 /// float at `0xDFDC9C`, -15.0, kind 1 = the actor's `+0x94` `0x430850` -> `0x8D5420`, the angular-velocity setter).
 pub const RELEASE_SPIN: [f32; 3] = [-15.0, 0.0, 0.0];
+/// The template of what the hero throws, `Grenade Projectile` (read from the shipped row with `mercs2_probe we-template`).
 pub const GRENADE_PROJECTILE: u32 = 0x8000_2332;
 /// The events the hero's HumanStateTable has a TRNS for (`ws-reads8r/humanstate_out.txt`, Upright: Idle -GrabGrenade->
 /// GrabGrenade -Complete-> HoldGrenade -ThrowGrenadeIdle / ThrowGrenadeRun-> the throw, which Completes to Idle); each is
