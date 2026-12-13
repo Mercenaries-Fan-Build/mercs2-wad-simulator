@@ -154,8 +154,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real(
         "GetPosition",
         lua.create_function(move |_, guid: Guid| {
+            if !h.borrow().object_has_place(guid.raw()) {
+                return Ok(mercs2_luac::rt::MultiValue::from_vec(vec![mercs2_luac::rt::Value::Nil]));
+            }
             let p = h.borrow_mut().object_get_position(guid.raw());
-            Ok((p[0], p[1], p[2]))
+            Ok(mercs2_luac::rt::MultiValue::from_vec(p.iter().map(|&c| mercs2_luac::rt::Value::Number(c)).collect()))
         })?,
     )?;
     // `0x005CC4E0`: nil for no argument (`0x005CC500`–`0x005CC508`), for an argument `FUN_0059FF50` reads as no
@@ -230,8 +233,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("GetCashValue", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_cash_value(guid.raw())))?)?;
 
     // --- validity / control / disguise (real: host state) ---
-    let h = host.clone();
-    b.real("IsValid", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_is_valid(guid.raw())))?)?;
+    // `0x5CDF60` reads no world row: it is true when argument 1's Lua type tag is 2 (light userdata) or 7 (userdata),
+    // so a removed object's handle is still valid (PROVEN, scenes/script/object_remove.scene: rcar_valid stays 1).
+    b.real("IsValid", lua.create_function(move |_, v: mercs2_luac::rt::Value| {
+        Ok(matches!(v, mercs2_luac::rt::Value::LightUserData(_) | mercs2_luac::rt::Value::Other(..)))
+    })?)?;
     let h = host.clone();
     // ⚠ Returns a player HANDLE (nil when none), not a boolean — the shipped Lua binds the result and
     // passes it to `Player.*`. See `EngineHost::object_is_player_controlled`.
@@ -307,7 +313,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // --- life-adjacent actions (real: host state) ---
     let h = host.clone();
-    b.real("FadeOut", lua.create_function(move |_, guid: Guid| { h.borrow_mut().object_fade_out(guid.raw()); Ok(()) })?)?;
+    // `0x5CDD40`: the duration (arg 2, `FUN_0059F780`) is required: without it the call pushes one nil and does
+    // nothing. With it, rate = 1/duration (0 when |duration| is under the epsilon `0xB977F8`) goes to the fade
+    // list `0x17BFD38`; the object stays alive and valid (PROVEN, scenes/script/object_remove.scene). Returns true.
+    b.real("FadeOut", lua.create_function(move |_, (guid, duration, flag): (Guid, Option<f32>, Option<bool>)| {
+        let Some(duration) = duration else { return Ok(mercs2_luac::rt::Value::Nil) };
+        h.borrow_mut().object_fade_out(guid.raw(), duration, flag.unwrap_or(false));
+        Ok(mercs2_luac::rt::Value::Boolean(true))
+    })?)?;
     let h = host.clone();
     b.real("SetUnkillable", lua.create_function(move |_, (guid, on, reason): (Guid, Option<bool>, Option<String>)| {
         h.borrow_mut().object_set_unkillable(guid.raw(), on.unwrap_or(true), reason.as_deref());
