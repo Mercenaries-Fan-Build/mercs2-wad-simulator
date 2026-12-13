@@ -48,6 +48,7 @@
 //! walk↔run locomotion blend space, and foot-IK surface-normal orientation + pelvis drop. All are
 //! tracked in `DEFERRED.md`.
 
+pub mod action_masks;
 pub mod bone_controllers;
 pub mod civ;
 pub mod controller;
