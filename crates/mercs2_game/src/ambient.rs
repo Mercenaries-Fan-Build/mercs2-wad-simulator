@@ -44,16 +44,6 @@ const HUMAN_ACTOR_KIND: u32 = 1;
 /// neither is.
 const VEHICLE_ACTOR_KIND: u32 = 0;
 
-/// The velocity `FUN_00430400` (`ret 4`) answers for an actor with bodies, the vtable `+0x4C` of the
-/// `PhysicsActorRagdoll` object (`0xBA9E00`, the new-game capture's row of `0x40004E98`) and of both captures' vehicle
-/// actors: with its body count `[+0x50]` ≤ 0, (0, 0, 0) (`0x430480`); else body 0 (`[+0x4C]`, once more dereferenced
-/// when `[+0x54]` ≠ 0) and its rigid body `+0x38`: null → `[0xB132F0]` = (0, 0, 0); else the rigid body's linear
-/// velocity `+0x1A0..+0x1A8`. The engine's death ragdoll: its body 0 (`Bone_Hips`, the root) stands for retail's body 0
-/// (INFERRED: retail's body order is not read); its velocity is the XPBD solver's, a stand-in for Havok's.
-pub fn ragdoll_velocity(rd: &mercs2_engine::physics::ragdoll::Ragdoll) -> [f32; 3] {
-    rd.bodies.first().map_or([0.0; 3], |b| b.lin_vel.to_array())
-}
-
 /// The unported systems reported so far, by address.
 #[derive(Default)]
 pub struct Reports(RefCell<BTreeSet<u32>>);
@@ -175,8 +165,8 @@ pub struct GameDriver<'a> {
     /// The frame's view of the seat relations with the players' characters, for the driver lookup `0x5362E0` (the
     /// vehicles stream's `ScriptSeats`).
     pub seats: &'a mercs2_engine::havok::ScriptSeats,
-    /// The hero, its velocity (`PlayerController::velocity`) and, while its death ragdoll runs (the
-    /// `PhysicsActorRagdoll` object whose byte `+0x130` is set), that ragdoll's [`ragdoll_velocity`].
+    /// The hero, its velocity (`PlayerController::velocity`) and, while its ragdoll runs (the `PhysicsActorRagdoll` object
+    /// whose byte `+0x130` is set), body 0's (`0x430400`, [`mercs2_engine::ragdoll::Ragdolls::velocity`]).
     pub hero: u32,
     pub hero_velocity: [f32; 3],
     pub hero_ragdoll: Option<[f32; 3]>,
@@ -716,21 +706,6 @@ mod tests {
         assert_eq!(st.velocity[0], [1.0, -2.0, 3.0]);
         let st = run(&w.driver(None, None)).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(st.velocity[0], [0.5, 0.0, -0.5], "on foot: the hero's own velocity");
-    }
-
-    #[test]
-    fn the_engines_death_ragdoll_answers_its_root_body() {
-        let def = mercs2_engine::physics::ragdoll::RagdollDef::human();
-        let seeds: Vec<_> = (0..def.len())
-            .map(|i| mercs2_engine::physics::ragdoll::BodySeed {
-                velocity: mercs2_core::glam::Vec3::new(i as f32, 1.0, 2.0),
-                ..mercs2_engine::physics::ragdoll::BodySeed::at(mercs2_core::glam::Vec3::ZERO, mercs2_core::glam::Quat::IDENTITY)
-            })
-            .collect();
-        let rd = mercs2_engine::physics::ragdoll::Ragdoll::spawn(&def, &seeds);
-        assert_eq!(ragdoll_velocity(&rd), [0.0, 1.0, 2.0]);
-        let empty = mercs2_engine::physics::ragdoll::Ragdoll::spawn(&mercs2_engine::physics::ragdoll::RagdollDef { bodies: Vec::new() }, &[]);
-        assert_eq!(ragdoll_velocity(&empty), [0.0; 3], "no bodies: 0x430480");
     }
 
     #[test]
