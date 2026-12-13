@@ -435,6 +435,8 @@ pub struct TemplateRecords {
     pub cover_hints: std::collections::BTreeMap<u32, Vec<crate::ai::cover::CoverHint>>,
     /// `Stimulus`: `Visibility` and `Audibility` of a template, metres.
     pub stimuli: std::collections::BTreeMap<u32, [f32; 2]>,
+    /// `StimulusModifier`: the shares of the two by how someone goes.
+    pub stimulus_modifiers: std::collections::BTreeMap<u32, crate::ai::stimulus::Modifier>,
     /// `Label` (container `0xDF8108`): a template's label hashes, in record order (a template holds
     /// several).
     pub labels: std::collections::BTreeMap<u32, Vec<u32>>,
@@ -593,6 +595,7 @@ impl TemplateRecords {
         let mut ai_behaviors = BTreeMap::new();
         let mut cover_hints: BTreeMap<u32, Vec<crate::ai::cover::CoverHint>> = BTreeMap::new();
         let mut stimuli = BTreeMap::new();
+        let mut stimulus_modifiers = BTreeMap::new();
         let mut labels: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let mut object_scripts: BTreeMap<u32, ObjectScriptRecord> = BTreeMap::new();
         let mut terrain_fade = BTreeMap::new();
@@ -661,6 +664,11 @@ impl TemplateRecords {
                         ("Stimulus", Payload::Fixed(b)) if b.len() == 12 => {
                             let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
                             stimuli.insert(k, [word(0), word(4)]).is_some()
+                        }
+                        ("StimulusModifier", Payload::Fixed(b)) if b.len() == 24 => {
+                            let mut words = [0u8; 24];
+                            words.copy_from_slice(b);
+                            stimulus_modifiers.insert(k, crate::ai::stimulus::Modifier::from_le(&words)).is_some()
                         }
                         ("ObjectScript", Payload::Fixed(b)) if b.len() == 8 => {
                             object_scripts.insert(k, ObjectScriptRecord::from_le(b));
@@ -782,6 +790,7 @@ impl TemplateRecords {
             ai_behaviors,
             cover_hints,
             stimuli,
+            stimulus_modifiers,
             labels,
             object_scripts,
             animation_lookup: None,
