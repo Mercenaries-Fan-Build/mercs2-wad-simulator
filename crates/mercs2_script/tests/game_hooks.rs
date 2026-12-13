@@ -64,6 +64,10 @@ struct HarnessHost {
     object_filters: mercs2_core::ObjectFilterRegistry,
     /// The pad bits of the frame: pressed, held, released (`EngineHost::set_pad_bits`).
     pad_bits: (u64, u64, u64),
+    /// The guids that have an `Ai` row (`0x17BD1C8`); the agents live are `ai.records`.
+    ai_rows: HashSet<u64>,
+    /// The link count of each guid's physics owner; a guid not here has no owner.
+    owner_links: HashMap<u64, usize>,
 }
 
 impl HarnessHost {
@@ -189,6 +193,15 @@ impl EngineHost for HarnessHost {
     }
     fn object_activation_state(&self, guid: u64) -> Option<u8> {
         self.guids.borrow().state(u32::try_from(guid).ok()?)
+    }
+    fn object_has_ai_row(&self, guid: u64) -> bool {
+        self.ai_rows.contains(&guid)
+    }
+    fn object_ai_agent_live(&self, guid: u64) -> bool {
+        u32::try_from(guid).is_ok_and(|g| self.ai.state_record(g).is_some_and(|r| r.state() == 1 && r.agent.is_some()))
+    }
+    fn object_physics_owner_links(&self, guid: u64) -> Option<usize> {
+        self.owner_links.get(&guid).copied()
     }
     /// This host keeps no HibernationControl rows, so every key takes the default (`DAT_00DFDB5C`).
     fn object_hibernation_distance(&self, _guid: u64) -> f32 {
@@ -1248,6 +1261,98 @@ fn objecthealth_stops_when_its_object_loses_its_record() {
         )
         .unwrap();
     assert_eq!(r, "1|1", "the hero (100 > 50) fires while it has a record and not after it is removed");
+}
+
+// --- Event.ObjectIsReady (parse 0x5F2670, test 0x5F2560): the Ai row picks the agent path, else the physics owner ---
+/// Spawn an object and publish its guid to the script as the lightuserdata `G` (a number is not a guid to the VM).
+fn ready_obj(sh: &ScriptHost, h: &Rc<RefCell<HarnessHost>>, name: &str) -> u64 {
+    let g = h.borrow_mut().spawn_obj(name);
+    sh.lua().globals().set("G", mercs2_script::Guid::from(g)).unwrap();
+    g
+}
+fn ready_count(sh: &ScriptHost, create: &str) -> i64 {
+    sh.eval(&format!("_n = 0\n{create}\nEvent.__pump(0.1)\nreturn _n")).unwrap()
+}
+#[test]
+fn objectisready_person_waits_for_his_agent() {
+    let (sh, h) = setup();
+    let g = ready_obj(&sh, &h, "soldier");
+    h.borrow_mut().ai_rows.insert(g);
+    sh.eval::<()>("_n = 0; Event.CreatePersistent(Event.ObjectIsReady, {G}, function() _n = _n + 1 end)").unwrap();
+    sh.eval::<()>("Event.__pump(0.1)").unwrap();
+    assert_eq!(sh.eval::<i64>("return _n").unwrap(), 0, "an Ai row without a live agent is not ready");
+    let key = u32::try_from(g).unwrap();
+    h.borrow_mut().ai.records.push(mercs2_ai::StateRecord { flags: 0x101, guid: key, agent: Some(mercs2_ai::AgentHandle(0)) });
+    sh.eval::<()>("Event.__pump(0.1)").unwrap();
+    assert_eq!(sh.eval::<i64>("return _n").unwrap(), 1, "state 1 with an agent is ready");
+}
+#[test]
+fn objectisready_agent_in_another_state_is_not_ready() {
+    let (sh, h) = setup();
+    let g = ready_obj(&sh, &h, "soldier");
+    h.borrow_mut().ai_rows.insert(g);
+    let key = u32::try_from(g).unwrap();
+    h.borrow_mut().ai.records.push(mercs2_ai::StateRecord { flags: 0x102, guid: key, agent: Some(mercs2_ai::AgentHandle(0)) });
+    let n = ready_count(&sh, "Event.Create(Event.ObjectIsReady, {G}, function() _n = _n + 1 end)");
+    assert_eq!(n, 0, "state 2 (a lite agent) is not the full agent 0x6C8740 asks for");
+}
+#[test]
+fn objectisready_object_waits_for_a_link_on_its_owner() {
+    let (sh, h) = setup();
+    let g = ready_obj(&sh, &h, "car");
+    sh.eval::<()>("Event.CreatePersistent(Event.ObjectIsReady, {G}, function() _n = _n + 1 end); _n = 0").unwrap();
+    h.borrow_mut().owner_links.insert(g, 0);
+    sh.eval::<()>("Event.__pump(0.1)").unwrap();
+    assert_eq!(sh.eval::<i64>("return _n").unwrap(), 0, "an owner with no link ([R+0x50] = 0) is not ready");
+    h.borrow_mut().owner_links.insert(g, 1);
+    sh.eval::<()>("Event.__pump(0.1)").unwrap();
+    assert_eq!(sh.eval::<i64>("return _n").unwrap(), 1, "one link is ready");
+}
+#[test]
+fn objectisready_without_an_owner_is_not_answered_and_logs_once() {
+    let (sh, h) = setup();
+    ready_obj(&sh, &h, "barrel");
+    sh.eval::<()>("Event.CreatePersistent(Event.ObjectIsReady, {G}, function() _n = _n + 1 end); _n = 0").unwrap();
+    sh.eval::<()>("Event.__pump(0.1); Event.__pump(0.1); Event.__pump(0.1)").unwrap();
+    assert_eq!(sh.eval::<i64>("return _n").unwrap(), 0, "no owner: the ModelName container is not ported, so no answer");
+}
+#[test]
+fn objectisready_the_flag_is_read_when_the_handler_is_created() {
+    let (sh, h) = setup();
+    let g = ready_obj(&sh, &h, "soldier");
+    h.borrow_mut().owner_links.insert(g, 1);
+    sh.eval::<()>("Event.CreatePersistent(Event.ObjectIsReady, {G}, function() _n = _n + 1 end); _n = 0").unwrap();
+    h.borrow_mut().ai_rows.insert(g);
+    sh.eval::<()>("Event.__pump(0.1)").unwrap();
+    assert_eq!(sh.eval::<i64>("return _n").unwrap(), 1, "the Ai row seen after Create does not change the path the parse chose");
+}
+#[test]
+fn objectisready_n_other_than_minus_one_is_not_answered() {
+    let (sh, h) = setup();
+    let g = ready_obj(&sh, &h, "car");
+    h.borrow_mut().owner_links.insert(g, 1);
+    let with_zero = ready_count(&sh, "Event.Create(Event.ObjectIsReady, {G, 0}, function() _n = _n + 1 end)");
+    assert_eq!(with_zero, 0, "n = 0 is the model clause, not ported");
+    let awake = ready_count(&sh, "Event.Create(Event.ObjectIsReady, {G, 'awake', 0}, function() _n = _n + 1 end)");
+    assert_eq!(awake, 1, "an unreadable second argument is -1 (the shipped wifpmcinterior call)");
+}
+#[test]
+fn objectisready_one_shot_fires_once_and_gets_only_its_own_arguments() {
+    let (sh, h) = setup();
+    let g = ready_obj(&sh, &h, "car");
+    h.borrow_mut().owner_links.insert(g, 2);
+    let r: String = sh
+        .eval("_n = 0; _args = 'none'\nEvent.Create(Event.ObjectIsReady, {G}, function(...) _n = _n + 1; _args = select('#', ...) end, {'x'})\nEvent.__pump(0.1); Event.__pump(0.1)\nreturn _n .. '/' .. _args")
+        .unwrap();
+    assert_eq!(r, "1/1", "fires once with the cbargs only (0x9AB820 pushes none)");
+}
+#[test]
+fn objectisready_guid_zero_is_registered_and_never_fires() {
+    let (sh, _h) = setup();
+    let r: String = sh
+        .eval("_n = 0\nlocal e = Event.CreatePersistent(Event.ObjectIsReady, {0}, function() _n = _n + 1 end)\nEvent.__pump(0.1)\nreturn tostring(e ~= nil) .. '/' .. _n")
+        .unwrap();
+    assert_eq!(r, "true/0");
 }
 
 // --- Sys world-load handshake (mrxmissionflow Autosave; boot RequestGameState) ---
