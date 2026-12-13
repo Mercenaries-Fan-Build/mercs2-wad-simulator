@@ -1149,6 +1149,12 @@ pub trait EngineHost {
         let _ = (guid, goal, target, at, priority);
         None
     }
+    /// `Ai.Goal` with "PathMove" (`0x5A62E0`): the agent of `guid` goes along the `Path` entity `path`. Answers as
+    /// [`Self::ai_goal`]; `None` also when that is no path.
+    fn ai_path_goal(&mut self, guid: u64, path: u64, how: AiPath, priority: AiPriority<'_>) -> Option<i64> {
+        let _ = (guid, path, how, priority);
+        None
+    }
     /// `Ai.RemoveGoal`: the goal of `handle` goes, 0 for all a script gave. Whether there was one.
     fn ai_remove_goal(&mut self, guid: u64, handle: u32) -> bool {
         let _ = (guid, handle);
@@ -1648,6 +1654,19 @@ pub enum AiPriority<'a> {
     Unsaid,
     Number(f32),
     Name(&'a str),
+}
+
+/// What `Ai.Goal` is told with "PathMove" (`0x5A643A`..`0x5A6673`), the names as their hashes; 0 for one that is not there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AiPath {
+    /// `Start`: "First", "Last", or "Nearest", which is also what it is without one.
+    pub start: u32,
+    /// `Mode`: "OneWay", "Loop", "Bounce".
+    pub mode: u32,
+    pub reverse: bool,
+    /// `Haste`, and `Timeout`, seconds.
+    pub haste: f32,
+    pub timeout: f32,
 }
 
 /// A layer's resource name hash (`pandemic_hash_m2`, which case-folds; lookup `FUN_00874150`).
