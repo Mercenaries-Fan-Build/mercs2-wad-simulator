@@ -4113,6 +4113,11 @@ impl EngineHost for GameScriptHost {
     fn object_name(&self, guid: u64) -> String {
         self.name_of(guid).unwrap_or("").to_string()
     }
+    /// `Object.GetLocalizedName` (`0x005CC250`): the `LocalizedName` record of the object.
+    fn object_localized_name(&self, guid: u64) -> Option<u32> {
+        let key = u32::try_from(self.resolve_guid(guid)).ok()?;
+        self.stream.as_ref()?.try_borrow().ok()?.localized_name(key)
+    }
     fn object_model_name(&self, guid: u64) -> String {
         self.template_of(guid).unwrap_or("").to_string()
     }
