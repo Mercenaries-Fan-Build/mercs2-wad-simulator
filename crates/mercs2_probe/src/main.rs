@@ -1797,6 +1797,8 @@ fn main() {
                 run(layer::layer_frames(&wadpath, std::path::Path::new(&capture)));
             } else if args.iter().any(|a| a == "--all") {
                 run(layer::layer_all(&wadpath));
+            } else if args.iter().any(|a| a == "--paths") {
+                run(layer::layer_paths(&wadpath));
             } else if let Some(capture) = flag_val(&args, "--loaded") {
                 run(layer::layer_loaded(&wadpath, std::path::Path::new(&capture)));
             } else if let Some(capture) = flag_val(&args, "--clips") {
