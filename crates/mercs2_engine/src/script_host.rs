@@ -983,6 +983,63 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     }
 }
 
+impl mercs2_combat::inventory::DropHost for ScriptLoadout<'_> {
+    /// `0x528289..0x5282FB` through the streaming world ([`crate::game_world::StreamingWorld::physics_actor_dropped`]): the
+    /// weapon's transform is `GetTransform` `0x665AF0`'s. The holder's live ragdoll (`0x5282A4`: `FUN_004336D0` with its
+    /// object, the weapon's bodies against the ragdoll's) is not ported and is said once.
+    fn physics_dropped(&mut self, world: &World, holder: Entity, weapon: Entity, velocity: [f32; 3]) -> Result<(), String> {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let key = mercs2_combat::inventory::LoadoutHost::key_of(&*self, weapon)?;
+        let stream = self
+            .stream
+            .ok_or_else(|| format!("0x528289: FUN_00432740(0x{key:08X}) reads the PhysicsActor rows, which the streaming world holds, and none is attached"))?;
+        let mut stream = stream.try_borrow_mut().map_err(|_| format!("0x528289: FUN_00432740(0x{key:08X}): the streaming world is borrowed during the drop"))?;
+        if world.get::<&crate::ragdoll::Ragdolled>(holder).is_ok() && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] 0x5282A4: the dropped weapon 0x{key:08X} of a man with a live ragdoll: FUN_004336D0 (the weapon's bodies against the ragdoll's) is not run");
+        }
+        let (pos, quat) = stream.get_transform(key)?;
+        stream.physics_actor_dropped(key, pos, quat, velocity)?;
+        Ok(())
+    }
+    /// `SceneObject` `+0x1A |= 2` (`0x528325`): the port's SceneObject row holds no `+0x1A`; said once.
+    fn scene_object_dropped(&mut self, weapon: Entity) -> Result<(), String> {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] 0x528325: SceneObject (0x017C02D8) +0x1A |= 2 on the dropped weapon {weapon:?}: the port's SceneObject row holds no +0x1A (its reader is not read)");
+        }
+        Ok(())
+    }
+    /// `and word [render_object + 0x10], 0xFFFE` (`0x528359`).
+    fn unmark_render_object(&mut self, render_object: u32) -> Result<(), String> {
+        let mut guids = self.guids.try_borrow_mut().map_err(|_| format!("0x00528359: the render object 0x{render_object:08X}'s +0x10: the GuidMap is borrowed"))?;
+        let node = guids.render_node_mut(render_object).ok_or_else(|| format!("0x00528359: the render object 0x{render_object:08X} names no render node"))?;
+        node.flags &= !1;
+        Ok(())
+    }
+    /// `[0x0198E180] |= 1` (`0x528347`): the latch's reader is not read; said once.
+    fn primary_dropped_latch(&mut self) -> Result<(), String> {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] 0x528347: [0x0198E180] |= 1 (a primary was dropped): the port holds no such word and its reader is not read");
+        }
+        Ok(())
+    }
+    /// The `Ai` row `0x017BD1C8` of the character ([`crate::game_world::StreamingWorld::has_ai_record`]).
+    fn has_ai_record(&self, character: Entity) -> Result<bool, String> {
+        let key = mercs2_combat::inventory::LoadoutHost::key_of(&*self, character)?;
+        let stream = self.stream.ok_or_else(|| format!("0x528373: the Ai row of 0x{key:08X} is the streaming world's, and none is attached"))?;
+        let stream = stream.try_borrow().map_err(|_| format!("0x528373: the Ai row of 0x{key:08X}: the streaming world is borrowed during the drop"))?;
+        Ok(stream.has_ai_record(key))
+    }
+    /// `WeaponProjectileBase` `+0x1E` of the weapon ([`crate::game_world::StreamingWorld::weapon_projectile_base_row`]).
+    fn max_ammo_reserve(&self, weapon: Entity) -> Result<Option<i16>, String> {
+        let key = mercs2_combat::inventory::LoadoutHost::key_of(&*self, weapon)?;
+        let stream = self.stream.ok_or_else(|| format!("0x528379: the WeaponProjectileBase row of 0x{key:08X} is the streaming world's, and none is attached"))?;
+        let stream = stream.try_borrow().map_err(|_| format!("0x528379: the WeaponProjectileBase row of 0x{key:08X}: the streaming world is borrowed during the drop"))?;
+        Ok(stream.weapon_projectile_base_row(key)?.map(|b| b.max_ammo_reserve as i16))
+    }
+}
+
 /// The heading of a rotation in degrees, as `0x823BC0` reads it from a quaternion `(x, y, z, w)`:
 /// `atan2(2(xz + yw)/n, 2(z² + w²)/n − 1)` with `n` the squared length, 0 when both terms are 0.
 fn yaw_degrees(q: [f32; 4]) -> f32 {
@@ -1204,6 +1261,32 @@ impl GameScriptHost {
     /// Mutable [`player`](Self::player).
     pub fn player_mut(&mut self) -> std::cell::RefMut<'_, mercs2_player::PlayerWorld> {
         self.player.borrow_mut()
+    }
+
+    /// `FUN_0051C200` on the new actions `Dead` `0x5B50C577`, `Die` `0x9E33AD21` and `DieAnimatedRagdoll` `0xD87391B3`
+    /// (`0x51C7AB..0x51C7D1`): a person who is not in the Players container (`0x538E00`) and whose RuntimeInventory
+    /// `+0x00` (the equipped primary) is not 0 drops it with the native `FUN_00528250` ([`mercs2_combat::inventory::drop_native`]).
+    /// Answers whether a weapon was dropped.
+    pub fn drop_dead_mans_weapon(&mut self, character: u32) -> Result<bool, String> {
+        let (Some(world), Some(ch)) = (self.world.clone(), self.entity_of(u64::from(character))) else { return Ok(false) };
+        let (guids, links, players, stream, queue) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone(), self.delete_queue.clone());
+        let players = players.borrow();
+        if players_relation_owner(&players, character)? != 0 {
+            return Ok(false);
+        }
+        let mut wd = world.try_borrow_mut().map_err(|_| format!("0x51C7AB: the dead man 0x{character:08X}'s drop: the world is borrowed"))?;
+        let Some(weapon) = wd.get::<&mercs2_combat::components::RuntimeInventory>(ch).ok().and_then(|i| i.equipped_primary) else { return Ok(false) };
+        let mut host = ScriptLoadout {
+            guids: &guids,
+            events: &mut self.weapon_events,
+            full_logged: &mut self.weapon_events_full_logged,
+            fire_reported: &self.loadout_fire_reported,
+            players: &players,
+            links: &links,
+            stream: stream.as_deref(),
+            delete_queue: &queue,
+        };
+        mercs2_combat::inventory::drop_native(&mut wd, &mut host, ch, weapon)
     }
 
     /// Attach the live ECS World the frame loop owns, so this host's `Object.*` bodies resolve against
