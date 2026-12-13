@@ -161,12 +161,18 @@ impl WeaponSystem {
     }
 
     /// Pass C of `FUN_0051CFF0` (`0x0051D144`, after the homing driver `0x0051D055` and `FUN_0052C730` `0x0051D064`): the hit
-    /// ring through [`projectile::hit_pass`], the damage it makes handed to `post`. The caller runs it after
+    /// ring's records for the damage consumer (`records`) through [`projectile::hit_pass`], the damage it makes handed to `post`. The caller runs it after
     /// [`Self::tick`], then the damage queue's bit 3 (`0x0051D1FF`, [`damage::damage_pass`]) and pass E
     /// ([`Self::kill_pass`]).
-    pub fn hit_pass(&mut self, world: &mut World, host: &mut dyn projectile::HitHost, post: &mut dyn FnMut(damage::DamageMessage)) -> Result<(), String> {
+    pub fn hit_pass(
+        &mut self,
+        world: &mut World,
+        records: Vec<projectile::HitMessage>,
+        host: &mut dyn projectile::HitHost,
+        post: &mut dyn FnMut(damage::DamageMessage),
+    ) -> Result<(), String> {
         let f = &mut self.flight;
-        projectile::hit_pass(world, &f.table, &mut f.hits, &self.material.matrix, host, &mut self.impacts, post)
+        projectile::hit_pass(world, &f.table, records, &self.material.matrix, host, &mut self.impacts, post)
     }
 
     /// Pass E (`0x0051D204`–`0x0051D240`): every record of the kill queue through the kill handler
@@ -392,17 +398,19 @@ mod tests {
             dir: [0.0, -1.0, 0.0],
             normal: projectile::WaterHit::NORMAL,
             amount: 6.0,
-            multiplier: 0,
+            particle_key: 0,
             damage_key: components::DEFAULT_DAMAGE_KEY,
             surface_key: projectile::WaterHit::SURFACE_KEY,
             no_decal: true,
+            serial: 0,
         });
         let mut scenes = crate::projectile::tests::Scenes::default();
         let mut host = crate::projectile::tests::SceneOnly::new(&mut scenes);
         tick(&mut sys, &mut world, &mut bus, &NoPhysics).unwrap();
         assert_eq!(sys.flight.hits.len(), 1, "pass C comes after the tick");
         let mut posted = 0;
-        sys.hit_pass(&mut world, &mut host, &mut |_| posted += 1).unwrap();
+        let records = std::mem::take(&mut sys.flight.hits);
+        sys.hit_pass(&mut world, records, &mut host, &mut |_| posted += 1).unwrap();
         assert!(sys.flight.hits.is_empty(), "the message is taken off the ring");
         assert_eq!(posted, 0, "a message of a round that is gone does nothing (0x00525D7A)");
     }
