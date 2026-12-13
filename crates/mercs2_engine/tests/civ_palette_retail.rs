@@ -114,7 +114,7 @@ fn activated_civilian(
     let speeds = [physics.upright_walk_speed, physics.upright_jog_speed, physics.upright_run_speed];
     let mut c = HumanAnimationControllerNEW::spawned(guid, true, Some(inputs));
     let mut rng = Lcg::new(0x1A2B_3C4D);
-    let mut no_soldier = |_: &mut Lcg, _: &mut u16| -> Result<mercs2_anim::soldier::PooledNode, String> { Err("a civilian has no soldier node".to_string()) };
+    let mut no_soldier = |_: mercs2_anim::soldier::SoldierClass, _: &mut Lcg, _: &mut u16| -> Result<mercs2_anim::soldier::PooledNode, String> { Err("a civilian has no soldier node".to_string()) };
     let mut flags = 0u16;
     let mut reads = DispatchReads { speeds: Some(speeds), orientation: Some(IDENTITY), rng: &mut rng, soldier: &mut no_soldier };
     c.activate(DEFAULT_STANCE, &mut reads, &mut flags)?;
@@ -146,7 +146,7 @@ fn an_activated_civilian_leaves_its_rest_palette_under_its_update() {
     let mut last_diff = 0f32;
     for f in 0..FRAMES {
         let mut node_update = |_: &mut LandMovement, _: &mut RtHuman, _: &mut Lcg| -> Result<(), String> { Err("a civilian is not a soldier node".to_string()) };
-        let mut no_soldier = |_: &mut Lcg, _: &mut u16| -> Result<mercs2_anim::soldier::PooledNode, String> { Err("a civilian has no soldier node".to_string()) };
+        let mut no_soldier = |_: mercs2_anim::soldier::SoldierClass, _: &mut Lcg, _: &mut u16| -> Result<mercs2_anim::soldier::PooledNode, String> { Err("a civilian has no soldier node".to_string()) };
         let update = {
             let mut reads = DispatchReads { speeds: Some(speeds), orientation: Some(IDENTITY), rng: &mut rng, soldier: &mut no_soldier };
             c.update(DT, &frame, &mut rt, &mut reads, &mut node_update).unwrap_or_else(|e| panic!("frame {f}: {e}"))
