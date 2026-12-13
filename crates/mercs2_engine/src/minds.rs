@@ -166,8 +166,8 @@ pub fn think(
             })
             .collect();
         let weapon = weapon_of(world, guids, stream, me.entity);
+        let behavior = ai.behavior(handle, stream.ai_behavior(guid).unwrap_or_default());
         let agent = ai.agent_mut(handle);
-        let behavior = *agent.mind.behavior.get_or_insert_with(|| stream.ai_behavior(guid).unwrap_or_default());
         let (posture, action) = world.get::<&mercs2_core::HumanState>(me.entity).map(|s| (s.stance, s.action)).unwrap_or((0, 0));
         let own = Own {
             guid,
