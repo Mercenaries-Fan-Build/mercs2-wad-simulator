@@ -417,6 +417,12 @@ pub struct TemplateRecords {
     /// `Anchor` (PC container `0x017BD268`): the template's record the agent constructor reads
     /// (`FUN_822D7310`) when the entity has no record of its own.
     pub anchors: std::collections::BTreeMap<u32, crate::ai::AnchorRecord>,
+    /// `WeaponHint` (PC container `0x017BE348`): how the AI uses a weapon of the template.
+    pub weapon_hints: std::collections::BTreeMap<u32, crate::ai::fight::WeaponHint>,
+    /// `Perception`: `Vision`, `Hearing` and `VisionFOV` (degrees) of a template.
+    pub perceptions: std::collections::BTreeMap<u32, [f32; 3]>,
+    /// `Stimulus`: `Visibility` and `Audibility` of a template, metres.
+    pub stimuli: std::collections::BTreeMap<u32, [f32; 2]>,
     /// `Label` (container `0xDF8108`): a template's label hashes, in record order (a template holds
     /// several).
     pub labels: std::collections::BTreeMap<u32, Vec<u32>>,
@@ -568,6 +574,9 @@ impl TemplateRecords {
         let mut mixer_profiles = BTreeMap::new();
         let mut ai_words = BTreeMap::new();
         let mut anchors = BTreeMap::new();
+        let mut weapon_hints = BTreeMap::new();
+        let mut perceptions = BTreeMap::new();
+        let mut stimuli = BTreeMap::new();
         let mut labels: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let mut object_scripts: BTreeMap<u32, ObjectScriptRecord> = BTreeMap::new();
         let mut terrain_fade = BTreeMap::new();
@@ -604,6 +613,19 @@ impl TemplateRecords {
                             let mut w = [0u8; 16];
                             w.copy_from_slice(b);
                             anchors.insert(k, crate::ai::AnchorRecord::from_le(&w)).is_some()
+                        }
+                        ("WeaponHint", Payload::Fixed(b)) if b.len() == 52 => {
+                            let mut w = [0u8; 52];
+                            w.copy_from_slice(b);
+                            weapon_hints.insert(k, crate::ai::fight::WeaponHint::from_le(&w)).is_some()
+                        }
+                        ("Perception", Payload::Fixed(b)) if b.len() == 20 => {
+                            let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+                            perceptions.insert(k, [word(0), word(4), word(12)]).is_some()
+                        }
+                        ("Stimulus", Payload::Fixed(b)) if b.len() == 12 => {
+                            let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+                            stimuli.insert(k, [word(0), word(4)]).is_some()
                         }
                         ("ObjectScript", Payload::Fixed(b)) if b.len() == 8 => {
                             object_scripts.insert(k, ObjectScriptRecord::from_le(b));
@@ -713,6 +735,9 @@ impl TemplateRecords {
             animation_sets: mercs2_formats::anim_select::human_animation_sets(we)?,
             ai_words,
             anchors,
+            weapon_hints,
+            perceptions,
+            stimuli,
             labels,
             object_scripts,
             animation_lookup: None,
