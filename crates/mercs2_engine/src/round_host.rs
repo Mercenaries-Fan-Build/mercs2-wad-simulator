@@ -104,6 +104,12 @@ pub struct KillSide {
     pub script_deaths: Vec<u32>,
     /// What the SpawnOnDeath block spawns, in order.
     pub spawns: Vec<DeathSpawn>,
+    /// The RuntimeNodeHealth rows of the queue's guids that have one.
+    pub parts: BTreeMap<u32, crate::combat::damage::RuntimeNodeHealth>,
+    /// The messages posted to the parts' queue `0x0123B040`, in order: `{guid, node, DestroyMsg}` (`0x0052366A`).
+    pub messages: Vec<[u32; 3]>,
+    /// The objects that reached the tail of neither round nor human (`0x00524864`), in order.
+    pub others: Vec<u32>,
 }
 
 /// One spawn of the kill handler's SpawnOnDeath block: the template and where.
@@ -526,8 +532,13 @@ impl KillHost for EngineRoundHost<'_> {
         }
         Ok(())
     }
-    fn kill_nodes(&mut self, guid: u32, _destroy_msgs: bool) -> Result<(), String> {
-        self.unported_once(0x0052_360A, guid, "the killed object's parts (RuntimeNodeHealth 0x017BEFC8)");
+    fn kill_nodes(&mut self, guid: u32, destroy_msgs: bool) -> Result<(), String> {
+        let side = self.kill_side(guid, "the RuntimeNodeHealth container 0x017BEFC8")?;
+        let Some(parts) = side.parts.get_mut(&guid) else { return Ok(()) };
+        let alive = parts.kill();
+        if destroy_msgs {
+            side.messages.extend(alive.into_iter().map(|node| [guid, node, mercs2_destruction::DESTROY_MSG]));
+        }
         Ok(())
     }
     fn instance_claim(&mut self, instance: u32) -> Result<bool, String> {
@@ -595,9 +606,12 @@ impl KillHost for EngineRoundHost<'_> {
         self.kill_side(guid, "the human kill tail FUN_00521700")?.dead_humans.push(guid);
         Ok(())
     }
-    /// The "other" tail `0x00524864`–`0x005249DD`: not ported, the object stays with health 0.
+    /// The "other" tail `0x00524864`–`0x005249DD`: the guid is kept for the caller, which knows whether the object has a
+    /// RuntimeModelState row (`0x00DF9310`): with one it stays, its machine having been told by [`Self::kill_nodes`];
+    /// without one it is deleted ([`crate::gameplay::GameplaySystems`]). Not ported: the post `0x005267A0` for an object
+    /// with a row in `0x017BD8B0` whose `+0x08` is not 0 (its name and its reader are not read).
     fn kill_other(&mut self, guid: u32) -> Result<(), String> {
-        self.unported_once(0x0052_4864, guid, "the kill tail of an object neither round nor human (its state machine, else its deletion): it stays with health 0");
+        self.kill_side(guid, "the kill tail 0x00524864")?.others.push(guid);
         Ok(())
     }
     /// `FUN_004D5140`: the post to the object-death queue, which the event manager's walk takes ([`crate::gameplay::GameplaySystems::take_object_deaths`]).
