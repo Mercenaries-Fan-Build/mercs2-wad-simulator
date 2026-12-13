@@ -623,9 +623,9 @@ pub trait EngineHost {
         let _ = weapon;
         0
     }
-    /// `Weapon.Reload` — move reserve into the clip up to its capacity.
-    fn weapon_reload(&mut self, weapon: u64) {
-        let _ = weapon;
+    /// `Weapon.Reload(guid, arg2)` — the reload body when argument 2 is given and above 0; `None` is retail's bail.
+    fn weapon_reload(&mut self, weapon: u64, arg2: Option<bool>) {
+        let _ = (weapon, arg2);
     }
     /// `IsPrimary` / `IsDesignator` — weapon class flags.
     fn weapon_is_primary(&self, weapon: u64) -> bool {
