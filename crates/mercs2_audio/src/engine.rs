@@ -1149,6 +1149,13 @@ impl AudioEngine {
         self.playbacks.iter().any(|p| p.handle == handle && p.state != RunState::Done)
     }
 
+    /// The waves a started cue can reach (`wavebank`, record `index`, resident `clip_hash`), in track / sound / choice /
+    /// wave order: the samples its play picks from. Empty for a handle that is not playing.
+    pub fn cue_waves(&self, handle: CueHandle) -> Vec<(u32, u32, u32)> {
+        let Some(pb) = self.playbacks.iter().find(|p| p.handle == handle) else { return Vec::new() };
+        pb.resolved.waves().map(|w| (w.wavebank, w.index, w.clip_hash)).collect()
+    }
+
     /// The child cues a started cue has running: its own (kind 7 in its event table) and its tracks'.
     pub fn cue_children(&self, handle: CueHandle) -> Vec<CueHandle> {
         let Some(pb) = self.playbacks.iter().find(|p| p.handle == handle) else { return Vec::new() };
