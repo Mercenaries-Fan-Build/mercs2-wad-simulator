@@ -2037,7 +2037,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
         // No key is drawn here: the muzzle gate stays closed, as the stand-in byte had it.
         let drawn = std::collections::BTreeSet::new();
         let (mut events, mut camera, mut fx) = (Vec::new(), Vec::new(), Vec::new());
-        let host_of = |events: &mut Vec<[u32; 4]>, camera: &mut Vec<[u32; 9]>, fx: &mut Vec<mercs2_engine::round_host::FxRequest>, reported: &RefCell<std::collections::BTreeSet<u32>>, f: &mut dyn FnMut(&mut mercs2_engine::round_host::EngineFireHost<'_>)| {
+        let host_of = |events: &mut Vec<[u32; 4]>, camera: &mut Vec<[u32; 9]>, fx: &mut Vec<mercs2_engine::round_host::FireSpawn>, reported: &RefCell<std::collections::BTreeSet<u32>>, f: &mut dyn FnMut(&mut mercs2_engine::round_host::EngineFireHost<'_>)| {
             let (actors, infinite, linked) = mercs2_engine::round_host::fire_snapshots(&ecs.borrow(), &guids.borrow());
             let mut h = mercs2_engine::round_host::EngineFireHost {
                 guids: &guids,
@@ -2052,6 +2052,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
                 fx,
                 reported,
                 drawn: &drawn,
+                eye: None,
             };
             f(&mut h);
         };
@@ -2136,7 +2137,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
                 let g2 = guids.clone();
                 let key_of = move |x: mercs2_core::Entity| g2.borrow().key_of(x);
                 let mut pass = firing::FirePass { weapons: &[(item, carbine)], entity_of: &entity_of, key_of: &key_of, host: h, rng: &mut rng };
-                let mut spawn = |_: &mut mercs2_core::World, _: u32, _: &WeaponFrame, _: &mut mercs2_engine::combat::round_spawn::RoundParams| {
+                let mut spawn = |_: &mut mercs2_core::World, _: u32, _: &WeaponFrame, _: &mut mercs2_engine::combat::round_spawn::RoundParams, _: &mut mercs2_core::random::Lcg| {
                     rounds += 1;
                     Ok(0)
                 };
