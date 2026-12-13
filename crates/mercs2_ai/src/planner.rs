@@ -398,7 +398,10 @@ pub mod kind {
     pub const GO_AND_STOP: u32 = 0x02;
     pub const TURN: u32 = 0x04;
     pub const FLEE: u32 = 0x05;
-    pub const PATH: u32 = 0x0B;
+    /// Along a path, as a script says ("PathMove", `0x5A6340`).
+    pub const PATH: u32 = 0x07;
+    /// Along a path from where he left it (`0x569560`): what `AiPatrol` gives. Nothing in the port gives it yet.
+    pub const PATROL: u32 = 0x0B;
     pub const ROADS: u32 = 0x0D;
     pub const IDLE: u32 = 0x11;
     pub const BOARD: u32 = 0x12;
@@ -417,11 +420,21 @@ pub mod kind {
     pub const SCAN: u32 = 0x23;
 }
 
+/// The actions a goal brings with it (its word `+0x1C`): the one of "PathMove" is `0xD1686C` (`0x5A6391`).
+pub fn goal_chain(kind: u32) -> &'static [u32] {
+    match kind {
+        kind::PATH => &[0x9125_C15F],
+        _ => &[],
+    }
+}
+
 /// `0x574C40`: what must be true for a goal of `kind`, with the target slot it is about. `None` for a kind the
-/// switch has no state for: 0x07 and 0x25 bring a chain of actions, 0x0B takes the state of the leg it is on,
+/// switch has no state for: 0x25 brings a chain of actions ([`goal_chain`]), 0x0B takes the state of the leg it is on,
 /// and 0x1F is no goal.
 pub fn goal_state(kind: u32, on_foot: bool) -> Option<State> {
     let (ids, target): (&[u32], i32) = match kind {
+        // all there is to it is in its chain
+        kind::PATH => (&[], 1),
         kind::TAKE => (&[36], 1),
         kind::GO_AND_STOP => (&[21, 25], 1),
         kind::TURN => (&[32], 1),
@@ -498,7 +511,7 @@ mod tests {
 
     fn names(kind: u32, f: &StartFacts) -> Vec<&'static str> {
         let Some(goal) = goal_state(kind, f.kind == 0) else { return Vec::new() };
-        plan_for(kind, &goal, f, f.in_vehicle, false, &[]).unwrap_or_default().iter().map(|a| a.name).collect()
+        plan_for(kind, &goal, f, f.in_vehicle, false, goal_chain(kind)).unwrap_or_default().iter().map(|a| a.name).collect()
     }
 
     fn seated(kind: u8) -> StartFacts {
@@ -541,6 +554,15 @@ mod tests {
     fn a_place_is_run_to() {
         assert_eq!(names(kind::MOVE, &ON_FOOT), ["HumanRun", "HumanStop"]);
         assert_eq!(names(kind::MOVE, &seated(1)), ["CarMove"]);
+    }
+
+    /// A path is followed from where it begins for him: he runs there first, as the original does however slow he is told
+    /// to go along it (scene `ai/soldier_path`).
+    #[test]
+    fn the_beginning_of_a_path_is_run_to() {
+        assert_eq!(names(kind::PATH, &ON_FOOT), ["HumanRun", "MindPathMove"]);
+        assert_eq!(names(kind::PATH, &StartFacts { stance: 1, ..ON_FOOT }), ["HumanStand", "HumanRun", "MindPathMove"]);
+        assert_eq!(names(kind::PATH, &seated(1)), ["CarMove", "MindPathMove"]);
     }
 
     /// Attacking needs a threat in slot 2 only from a vehicle or a gun: without it a driver has no plan.
