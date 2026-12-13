@@ -339,6 +339,8 @@ pub struct Own {
     pub speeds: Speeds,
     /// Where he is bound to; `None` when nothing binds him (`outer + 0x7BC` below 0, or lifted).
     pub anchor: Option<Anchor>,
+    /// `outer + 0x7A8`: the place of that record, also when it does not bind him: where he came into the world.
+    pub bound_to: Vec3,
     /// The place his goal is about (`inner + 0x8D4`, its `+0x08`): the one it names, else where its target is.
     pub goal_at: Option<Vec3>,
     /// `0x5584D0`: he is where he was last sent.
@@ -353,6 +355,10 @@ pub struct Own {
 pub trait MindWorld {
     /// Whether a person may step from one point to the other: nothing solid is between them but `own` and `target`.
     fn free(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool;
+    /// Whether nothing solid but the two is between the points (the two rays of `0x560ED0`, layers `0x6008651E`).
+    fn sees(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool;
+    /// `own` claims a place behind something ([`crate::cover::Claims::claim`]). False when it is someone else's.
+    fn claim(&mut self, own: u32, cover: &crate::cover::Cover, worth: f32) -> bool;
     /// A draw of the game's random numbers (`0xDFCBAC`), in [0, 1).
     fn unit(&mut self) -> f32;
     /// The same, as a whole number.
@@ -796,6 +802,8 @@ impl Mind {
     /// told. The weapon is aimed at the enemy while he stands or moves; it is ready while he wants to go and does not yet.
     fn fight(&mut self, own: &Own, target: &Known, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) {
         let shot = self.aim.run(own, target, self.place.may_fire(), dt, out);
+        self.place.others.clear();
+        self.place.others.extend(self.known.iter().filter(|k| k.guid != target.guid).map(|k| k.seen_at).take(16));
         self.place.run(own, target, shot, dt, world, out);
         let aims = self.place.aims();
         out.push(Command::Hold(if aims { 2 } else { 1 }));
@@ -807,6 +815,15 @@ impl Mind {
         let there = self.place.there(own);
         out.push(if there { Command::Move(Vec3::ZERO) } else { Command::Walk { to: self.place.at, speed: self.place.speed } });
         self.place.away = if there || own.moving { 0.0 } else { self.place.away + dt };
+    }
+
+    /// The search for a place behind something his fight waits for, and its answer.
+    pub fn cover_search(&self) -> Option<&crate::cover::Request> {
+        self.place.search()
+    }
+
+    pub fn cover_found(&mut self, cover: Option<crate::cover::Cover>) {
+        self.place.found(cover);
     }
 
     /// The end of the current step (slot 3): the fight lets go of the trigger and takes the weapon down (`0x54CFE0`).
@@ -842,7 +859,7 @@ mod tests {
             view_cos: 0.0,
             start: StartFacts { weapon_ready: true, ..StartFacts::default() },
             seat_link: false,
-            weapon: Some(WeaponFacts { guid: 7, hint: RIFLE, held, empty: false }),
+            weapon: Some(WeaponFacts { guid: 7, hint: RIFLE, held, empty: false, low: false }),
             action: 0xB4DA_003B,
             stance: stance::UPRIGHT,
             middle: Vec3::Y,
@@ -850,6 +867,7 @@ mod tests {
             moving: false,
             speeds: Speeds { after: 0.6, fight: 0.3 },
             anchor: None,
+            bound_to: Vec3::ZERO,
             goal_at: None,
             arrived: false,
             on_way: false,
@@ -869,6 +887,9 @@ mod tests {
             let mut fastest = 0.0f32;
             for _ in 0..(10.0 / DT) as u32 {
                 own.moving = false;
+                if m.cover_search().is_some() {
+                    m.cover_found(None);
+                }
                 for c in m.think(&own, &[hero(-100.0, 88.0)], DT, &mut field) {
                     if let Command::Walk { to, speed } = c {
                         assert_eq!(to.z, 88.0);
@@ -893,6 +914,13 @@ mod tests {
         fn free(&mut self, _: u32, _: u32, from: Vec3, to: Vec3) -> bool {
             self.free[usize::from(to.x < from.x)]
         }
+        /// He is seen from the front of z = 2 on.
+        fn sees(&mut self, _: u32, _: u32, from: Vec3, _: Vec3) -> bool {
+            from.z > 2.0
+        }
+        fn claim(&mut self, _: u32, _: &crate::cover::Cover, _: f32) -> bool {
+            true
+        }
         fn unit(&mut self) -> f32 {
             0.0
         }
@@ -912,6 +940,9 @@ mod tests {
             if own.action != 0xB4DA_003B && now > acts_until {
                 own.action = 0xB4DA_003B;
             }
+            if m.cover_search().is_some() {
+                m.cover_found(None);
+            }
             for c in m.think(&own, &[hero(-100.0, z)], DT, field) {
                 let Command::Act(e) = c else { continue };
                 match e {
@@ -924,6 +955,48 @@ mod tests {
             }
         }
         log
+    }
+
+    /// He has a place behind something: after two seconds he stands against it, steps out, fires one burst and steps back, and
+    /// so again, as in the original (`ai/soldier_takes_cover`: out 3.5 s after he came, then every 8.5 s).
+    #[test]
+    fn he_steps_out_for_one_burst_at_a_time() {
+        use crate::cover::{Cover, Way};
+        let (behind, out, back) = (0xD9CE_3342, event::EXIT_COVER, 0x4809_F990);
+        let place = Vec3::new(0.0, 1.3, 1.5);
+        let cover = Cover { at: place, out_at: place + Vec3::Z * 1.5, object: 9, step_in: back, behind, step_out: out, faces: None, way: Way::SideStep };
+        let (mut m, mut field) = (Mind::default(), Field { free: [false; 2], draws: vec![5000] });
+        let mut own = Own { pos: place.with_y(0.0), ..soldier(false) };
+        let (mut log, mut acts_until) = (Vec::new(), 0.0);
+        for i in 0..(20.0 / DT) as u32 {
+            let now = i as f32 * DT;
+            if own.action != 0xB4DA_003B && now > acts_until {
+                own.stance = if own.action == out { stance::UPRIGHT } else { stance::UPRIGHT_COVER_RIGHT };
+                own.action = 0xB4DA_003B;
+            }
+            if m.cover_search().is_some() {
+                m.cover_found(Some(cover));
+            }
+            for c in m.think(&own, &[hero(-100.0, 12.0)], DT, &mut field) {
+                let mut hold = |on: bool| own.weapon = own.weapon.map(|w| WeaponFacts { held: on, ..w });
+                match c {
+                    // his state machine has no way to stand against it from that stance
+                    Command::Act(e) if e == behind && place::in_cover(own.stance) => {}
+                    Command::Act(e) if own.action != e => {
+                        (own.action, acts_until) = (e, now + 0.8);
+                        log.push(e);
+                    }
+                    Command::Press { .. } => {
+                        hold(true);
+                        log.push(1);
+                    }
+                    Command::Release { .. } => hold(false),
+                    _ => {}
+                }
+            }
+        }
+        let first = log.iter().position(|e| *e == behind).expect("he stands against it");
+        assert_eq!(log[first..first + 7], [behind, out, 1, back, out, 1, back], "{log:08X?}");
     }
 
     /// With both sides free he steps aside about 5.5 s after his first aim (the original: 5.7 s, `ai/soldier_fights`), to
@@ -1005,7 +1078,7 @@ mod tests {
         let mut m = Mind::default();
         let mut field = Field { free: [false; 2], draws: vec![5000] };
         let mut own = soldier(false);
-        let gun = WeaponFacts { guid: 7, hint: RIFLE, held: false, empty: false };
+        let gun = WeaponFacts { guid: 7, hint: RIFLE, held: false, empty: false, low: false };
         let (mut asked, mut pressed, mut reload_until) = (Vec::new(), Vec::new(), 0.0);
         for i in 0..(12.0 / DT) as u32 {
             let now = i as f32 * DT;
