@@ -26,7 +26,7 @@ use crate::combat::components::{RuntimeInventory, RuntimeWeapon};
 use crate::combat::firing;
 use crate::combat::reload::{self, ReloadPorts};
 use crate::entrance_use::{vehicle_upright, FLAG_HIJACK_ONLY, FLAG_LADDER};
-use crate::game_world::{HardpointLookup, StreamingWorld};
+use crate::game_world::{rider_state, HardpointLookup, StreamingWorld};
 use crate::havok::{HavokGame, WorldRays, WorldShapeCasts};
 use crate::locomotion::BodyOrders;
 use crate::player::{LocomotionInput, Stance};
@@ -49,6 +49,8 @@ const PLAIN_SIGHT: [f32; 2] = [90.0, 2.5];
 /// used (`0x54BC02`).
 const VEHICLE_WIDE: f32 = 4.0;
 const ENTRANCE_REACH: f32 = 2.0;
+/// The states of someone on his way into a seat.
+const ENTERS: [u32; 5] = [rider_state::ENTER_CLIMB, rider_state::ENTER_OPEN_DOOR_NO_DOOR, rider_state::ENTER_OPEN_DOOR_DOOR, rider_state::ENTER_CLOSE_DOOR, rider_state::ENTER_8];
 
 /// Someone on his feet, as the minds see him.
 struct Body {
@@ -450,8 +452,12 @@ pub fn think(
             }
             None
         });
+        // RECORDED (`ai/soldier_seat_side`, the Callback of "Enter" comes when he has sat down): while he climbs in he does
+        // not belong to the vehicle yet
+        let climbs = stream.rider_link_state(guid).is_some_and(|(_, w)| ENTERS.contains(&w[1]));
+        let seated = sits.filter(|_| !climbs);
         let agent = ai.agent_mut(handle);
-        agent.sits(sits.map_or(0, |s| s.0), sits.map_or(KIND_ON_FOOT, |s| s.1.kind()));
+        agent.sits(seated.map_or(0, |s| s.0), seated.map_or(KIND_ON_FOOT, |s| s.1.kind()));
         let (posture, action) = world.get::<&mercs2_core::HumanState>(me.entity).map(|s| (s.stance, s.action)).unwrap_or((0, 0));
         let own = Own {
             guid,
@@ -469,7 +475,7 @@ pub fn think(
                 speed: me.velocity.length(),
                 ..StartFacts::default()
             },
-            seat_link: agent.vehicle != 0,
+            seat_link: sits.is_some(),
             vehicle: agent.vehicle,
             way,
             weapon,
