@@ -156,9 +156,8 @@ pub struct GameScriptHost {
     /// Players relation (`0x00DF9BE0`, index 2 of `0x00DF9B90`) a weapon's pending owner resolves through
     /// when the weapon activates later (`FUN_0051FEE0` from the weapon listeners' completes).
     player: Rc<RefCell<mercs2_player::PlayerWorld>>,
-    /// `Human.SetState`/`DoAction` driven state per humanoid GUID: `(stance, action)`. The boot teleport
-    /// (`mrxutil.lua:314`) records `("upright","idle")`; civ/hijack scripts record their stance+anim.
-    human_states: HashMap<u64, (String, String)>,
+    /// What `Human.SetState` / `Knockdown` / `DoAction` asked since the game last took it ([`GameScriptHost::take_human_commands`]).
+    human_commands: Vec<HumanCommand>,
     /// Per-vehicle hijack FSM (`Vehicle.Hijack*`), keyed by vehicle GUID — the engine-owned state the
     /// mission Lua drives through its lifecycle (`crate::vehicle::HijackFsm`).
     hijacks: HashMap<u64, crate::vehicle::HijackFsm>,
@@ -1193,7 +1192,7 @@ impl GameScriptHost {
                 );
                 Rc::new(RefCell::new(w))
             },
-            human_states: HashMap::new(),
+            human_commands: Vec::new(),
             hijacks: HashMap::new(),
             turrets: HashMap::new(),
             settings: SysSettings::default(),
@@ -1701,11 +1700,9 @@ impl GameScriptHost {
         v
     }
 
-    /// The `(stance, action)` a `Human.SetState`/`DoAction` last drove onto `guid`, if any — the loop's
-    /// humanoid animation system reads this to pick the clip (record-then-realize, like spawns).
-    #[allow(dead_code)] // consumed by the loop's humanoid-anim realize step (wired next), like `audio()`.
-    pub fn human_state(&self, guid: u64) -> Option<&(String, String)> {
-        self.human_states.get(&guid)
+    /// The human commands of the scripts since the last call, in order ([`HumanCommand`]).
+    pub fn take_human_commands(&mut self) -> Vec<HumanCommand> {
+        std::mem::take(&mut self.human_commands)
     }
 
     /// The template name a spawned actor was given, for `Object.GetModelName`.
@@ -4088,18 +4085,24 @@ impl EngineHost for GameScriptHost {
     }
 
     // ===== Human driven state (record-then-realize, keyed by GUID). =====
+    /// `Human.SetState` (`0x5BD760`): the arguments' name hashes (`0x59FB00` → `0x824270`; an absent argument or a hash of 0
+    /// answers nil and sets nothing, `0x5BD7E2` / `0x5BD822` → `0x4B2A50`) go to the setter `0x68CC00` of the guid's
+    /// HumanStateMachine, which the game does ([`HumanCommand::SetState`]).
     fn human_set_state(&mut self, guid: u64, stance: &str, action: &str) {
-        self.human_states
-            .insert(guid, (stance.to_string(), action.to_string()));
+        let (stance, action) = (human_name_hash(stance), human_name_hash(action));
+        if stance != 0 && action != 0 {
+            let guid = self.resolve_guid(guid);
+            self.human_commands.push(HumanCommand::SetState { guid, stance, action });
+        }
     }
+    /// `Human.DoAction` (`0x5BD260`): the action's name hash posted `{guid, hash, 0}` to the AI message ring (`0x423D10`,
+    /// `0x5BD3F2`), whatever the guid; an absent or zero-hash action posts nothing (`0x5BD2E7`).
     fn human_do_action(&mut self, guid: u64, action: &str) {
-        // Keep the current stance; DoAction only changes the one-shot action.
-        let stance = self
-            .human_states
-            .get(&guid)
-            .map(|(s, _)| s.clone())
-            .unwrap_or_default();
-        self.human_states.insert(guid, (stance, action.to_string()));
+        let event = human_name_hash(action);
+        if event != 0 {
+            let guid = self.resolve_guid(guid);
+            self.human_commands.push(HumanCommand::Action { guid, event });
+        }
     }
     fn human_is_swimming(&self, guid: u64) -> bool {
         self.human_flags.get(&guid).map(|f| f.swimming).unwrap_or(false)
@@ -4136,6 +4139,9 @@ impl EngineHost for GameScriptHost {
         if !held {
             println!("[unported] 0x5BD8F5: Human.Knockdown(0x{guid:08X}, {duration}): the human has no RTHuman record to hold the duration");
         }
+        // `0x5BD94D`: the setter with (Upright, Knockdown), which the game does ([`HumanCommand::Knockdown`]).
+        let guid = self.resolve_guid(guid);
+        self.human_commands.push(HumanCommand::Knockdown { guid });
     }
     fn human_set_ragdoll(&mut self, guid: u64, on: bool) {
         self.human_flags.entry(guid).or_default().ragdoll = on;
@@ -5017,6 +5023,24 @@ pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt
 pub const OBJECT_DEATH_CAPACITY: usize = 0x400;
 /// The records one walk of the event manager fetches (`mov eax, 0xAA` at `0x005EB8B1`).
 pub const OBJECT_DEATH_FETCH: usize = 0xAA;
+
+/// What a script asked of a person (`Human.SetState` / `Knockdown` / `DoAction`), for the game to do in order
+/// ([`GameScriptHost::take_human_commands`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HumanCommand {
+    /// The setter `0x68CC00(stance, action)` of `guid`'s HumanStateMachine (`0x5BD850`).
+    SetState { guid: u64, stance: u32, action: u32 },
+    /// The setter with (Upright `0x12C07B18`, Knockdown `0x9C9F3F13`) (`0x5BD94D`); the duration is already in RTHuman `+0x38`.
+    Knockdown { guid: u64 },
+    /// The message `{guid, event, 0}` into the AI message ring (`0x5BD3F2` → `0x423D10`).
+    Action { guid: u64, event: u32 },
+}
+
+/// The name hash an argument reader `0x59FB00` makes (`0x824270`); 0 for an absent (empty) argument, which the reader
+/// answers as no argument.
+fn human_name_hash(name: &str) -> u32 {
+    if name.is_empty() { 0 } else { pandemic_hash_m2(name) }
+}
 
 /// `FUN_00526220`: the bit a reason's name hash (`pandemic_hash_m2`) sets in an `RtDamageFlags` word. Every other hash,
 /// and no reason (hash 0), is bit 1. The names: `Support` `0x04C0F966`, `MrxState` `0x44568127`, `HQ` `0x4496F668`,
