@@ -878,6 +878,15 @@ mod tests {
         assert_eq!(first(1499, 25.0, AiBehavior { no_prone: true, ..free }), None);
     }
 
+    /// A whole burst of the rifle is 48 steps of 1/60 s, so that its seventh round, due in the 48th, stays in: the original
+    /// fires six in every burst (scene `ai/soldier_aimpoint`).
+    #[test]
+    fn a_burst_ends_before_the_seventh_round() {
+        let log = run(&mut Mind::default(), &[hero(-100.0, 12.0)], 12.0);
+        let ends: Vec<f32> = log.windows(2).filter(|w| matches!(w[0].1, Command::Press { .. })).map(|w| w[1].0 - w[0].0).collect();
+        assert!(ends.len() >= 2 && ends.iter().all(|s| (s / DT).round() as u32 == 48), "{ends:?}");
+    }
+
     fn hero(relation: f32, z: f32) -> Person {
         Person { guid: HERO, pos: Vec3::new(0.0, 1.0, z), velocity: Vec3::ZERO, relation, visibility: 90.0, audibility: 5.0, in_view: true, dead: false }
     }
