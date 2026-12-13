@@ -654,8 +654,10 @@ impl GameRuntime {
                     self.havok_game.remove_car(&mut self.havok, guid)?;
                 }
                 world.insert_one(e, built).map_err(|err| format!("rebuild of 0x{guid:08X}: {err}"))?;
+                self.havok_game.sync_cars(world, &mut self.havok)?;
             }
             self.apply_havok_ops(sw.take_havok_ops())?;
+            self.havok_game.flush(&mut self.havok);
         }
         Ok(())
     }
