@@ -106,6 +106,9 @@ pub struct GameplaySystems {
     /// messages are posted to it, the damage reader pops its own in the weapon pass, the effect reader (reader 6) after the
     /// marks ([`Self::take_effect_hits`]).
     hit_ring: crate::subscriber_queue::HitRingGame,
+    /// Reader 5's keys per ring serial: the SoundKey of the round and of the hit thing, read where the record is posted
+    /// ([`Self::take_sound_hits`]).
+    hit_sound_keys: std::collections::BTreeMap<u32, (u32, u32)>,
 }
 
 /// `pandemic_hash_m2("Die")`: the event `0x00521810` posts for a killed human, `{guid, Die, 0}`, through `0x00423D10`. A man
@@ -187,6 +190,7 @@ impl GameplaySystems {
             object_deaths: Vec::new(),
             object_script_deaths: Vec::new(),
             hit_ring: crate::subscriber_queue::HitRingGame::default(),
+            hit_sound_keys: std::collections::BTreeMap::new(),
         }
     }
 
@@ -434,10 +438,27 @@ impl GameplaySystems {
                     && hero_round
                     && finish_host.node_position(m.hit, crate::combat::projectile::BONE_HEAD).ok().flatten().is_some_and(|h| crate::combat::projectile::head_shot(h, m.pos, m.dir));
                 let rows = self.guids.borrow().scene(m.hit).and_then(|s| self.templates.as_ref()?.particle_key.get(&s.template).cloned());
-                crate::hit_effect::particle_key(person, hero_round && head, rows.as_deref())
+                let key = crate::hit_effect::particle_key(person, hero_round && head, rows.as_deref());
+                if person && self.round_reported.borrow_mut().insert(0x0053_0BB1 ^ key) {
+                    eprintln!("[hit-ring] a hit on character 0x{:08X}: hero round {hero_round}, head test {head}, ParticleKey rows {rows:08X?} -> record +0x4C 0x{key:08X} (once per key)", m.hit);
+                }
+                key
             };
             // A full ring drops the post (`0x5F8A8D`), as the exe's does.
-            if !self.hit_ring.post(&m) && self.round_reported.borrow_mut().insert(0x005F_8A8D) {
+            if self.hit_ring.post(&m) {
+                // Reader 5's keys (`0x5FD210` -> `0x632150`): the SoundKey record of the round's template and of the struck thing's,
+                // the named part's else the default; the part of a shape key is not read, so the default.
+                let guids = self.guids.borrow();
+                let key_of = |guid: u32| {
+                    let rows = guids.scene(guid).and_then(|s| self.templates.as_ref()?.sound_key.get(&s.template));
+                    rows.and_then(|r| crate::combat::stats::particle_key_of(r, 0)).unwrap_or(0)
+                };
+                self.hit_sound_keys.insert(self.hit_ring.last_serial(), (key_of(m.round), key_of(m.hit)));
+                // A map nobody pops (no runtime) must not grow without end: the ring holds at most HIT_CAPACITY records.
+                while self.hit_sound_keys.len() > crate::subscriber_queue::HIT_CAPACITY {
+                    self.hit_sound_keys.pop_first();
+                }
+            } else if self.round_reported.borrow_mut().insert(0x005F_8A8D) {
                 eprintln!("[hit-ring] the ring 0x117D028 is full ({} slots): the post of round 0x{:08X} is dropped (once)", crate::subscriber_queue::HIT_CAPACITY, m.round);
             }
         }
@@ -445,7 +466,7 @@ impl GameplaySystems {
         self.weapons.hit_pass(world, records, &mut finish_host, &mut |m| {
             damage.queue.post(&m.to_slot());
         })?;
-        for sub in [crate::subscriber_queue::HIT_READER_ALERT, crate::subscriber_queue::HIT_READER_THREE, crate::subscriber_queue::HIT_READER_PUSH, crate::subscriber_queue::HIT_READER_SOUND] {
+        for sub in [crate::subscriber_queue::HIT_READER_ALERT, crate::subscriber_queue::HIT_READER_THREE, crate::subscriber_queue::HIT_READER_PUSH] {
             self.hit_ring.drain_unported(sub)?;
         }
         let mut messages: Vec<_> = damage.take_applier()?.iter().map(crate::combat::damage::DamageMessage::from_slot).collect();
@@ -812,6 +833,17 @@ impl GameplaySystems {
     /// ([`crate::subscriber_queue::HitRingGame::set_puffed`]).
     pub fn hit_puffed(&mut self, serial: u32) {
         self.hit_ring.set_puffed(serial);
+    }
+
+    /// Reader 5's records (bit 4), each with the SoundKeys of its round and of the hit thing.
+    pub fn take_sound_hits(&mut self) -> Result<Vec<(crate::combat::projectile::HitMessage, (u32, u32))>, String> {
+        let hits = self.hit_ring.pop(crate::subscriber_queue::HIT_READER_SOUND, crate::subscriber_queue::HIT_CAPACITY)?;
+        Ok(hits.into_iter().map(|m| (m, self.hit_sound_keys.remove(&m.serial).unwrap_or((0, 0)))).collect())
+    }
+
+    /// The ModifierKey x DamageKey matrix (`0x017BBD30`).
+    pub fn modifier_matrix(&self) -> &crate::combat::damage::ModifierMatrix {
+        &self.weapons.material.matrix
     }
 
     /// Reader 6's records (bit 1, handle `[0x1176010]`): the hits posted since it last read, in order, each as the marks left
