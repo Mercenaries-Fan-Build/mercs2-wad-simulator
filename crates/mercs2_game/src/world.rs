@@ -1122,7 +1122,10 @@ pub struct Mercs2Game {
     // World in `setup`.
     guids: std::rc::Rc<std::cell::RefCell<mercs2_core::GuidMap>>,
     script_host: std::rc::Rc<std::cell::RefCell<mercs2_engine::script_host::GameScriptHost>>,
-    script: mercs2_engine::script::ScriptHost,
+    script: std::rc::Rc<mercs2_engine::script::ScriptHost>,
+    /// The Flash widgets' movies during play, made when play first draws ([`Self::play_flash_frame`]).
+    play_flash: Option<mercs2_engine::flash::FlashStage>,
+    play_flash_tried: bool,
     audio: std::rc::Rc<std::cell::RefCell<mercs2_engine::audio::AudioEngine>>,
     store: std::rc::Rc<std::cell::RefCell<AssetStore>>,
     runtime: mercs2_engine::runtime::GameRuntime,
@@ -1397,6 +1400,7 @@ impl Mercs2Game {
         // The level's scripts are the ones its WAD stack ships, a patch archive's copy first.
         let script = mercs2_engine::asset::AssetSource::discover(&wadpath, &[])
             .and_then(|assets| mercs2_engine::script_host::level_script_host(script_host.clone(), assets))
+            .map(std::rc::Rc::new)
             .unwrap_or_else(|e| {
                 eprintln!("mercs2_game: the level's scripts did not start: {e}");
                 std::process::exit(1);
@@ -1525,6 +1529,8 @@ impl Mercs2Game {
             settling: None,
             movies: None,
             loading_flash: None,
+            play_flash: None,
+            play_flash_tried: false,
             world_shots: Vec::new(),
             world_shot_pending: None,
             world_shots_armed: false,
@@ -1590,7 +1596,9 @@ impl Mercs2Game {
             mercs2_engine::script::EngineHost::sys_set_master_script_name(&mut *host, master);
         }
         self.wadpath = wad;
-        self.script = script;
+        self.script = std::rc::Rc::new(script);
+        self.play_flash = None;
+        self.play_flash_tried = false;
         self.level = level.to_string();
         Ok(())
     }
@@ -2508,19 +2516,27 @@ impl Mercs2Game {
             host.set_display([screen[0] as u32, screen[1] as u32]).unwrap_or_else(|e| panic!("[display] {e}"));
             movies.advance(host.widgets(), ctx.dt).unwrap_or_else(|e| panic!("[movies] {e}"));
         }
+        // The scripts' Flash widgets (the round map, ...) step and draw where their widgets are.
+        let play = match over_play {
+            true => Self::play_flash_frame(&mut self.play_flash, &mut self.play_flash_tried, &self.wadpath, &self.script_host, &self.script, ctx.dt, screen),
+            false => Vec::new(),
+        };
         let host = self.script_host.borrow();
         let mut draws = movies.draws(host.widgets_ref());
         draws.sort_by_key(|(z, _)| *z);
         let draws: Vec<mercs2_engine::movie::MovieDraw> = draws.into_iter().map(|(_, d)| d).collect();
-        let mut flash = Vec::new();
+        let flash = play;
         let mut none = mercs2_engine::gfx_pass::NoImages;
-        let images: &mut dyn mercs2_engine::gfx_pass::GfxImages = match self.loading_flash.as_mut() {
-            Some((stage, loading)) if over_play => {
-                flash.push(loading.draw().unwrap_or_else(|e| panic!("[loading screen] {e}")));
-                stage.images()
-            }
+        let images: &mut dyn mercs2_engine::gfx_pass::GfxImages = match (self.play_flash.as_mut(), flash.is_empty()) {
+            (Some(stage), false) => stage.images(),
             _ => &mut none,
         };
+        let mut loading_draw = Vec::new();
+        let mut loading_images: Option<&mut mercs2_engine::gfx_pass::WadImages> = None;
+        if let Some((stage, loading)) = self.loading_flash.as_mut().filter(|_| over_play) {
+            loading_draw.push(loading.draw().unwrap_or_else(|e| panic!("[loading screen] {e}")));
+            loading_images = Some(stage.images());
+        }
         // The widget tree's Image and Sprite quads draw over the movies and under the Flash layers, once
         // play has begun (`0x00619760`; the load's frames are the movies').
         let quads = match over_play {
@@ -2537,10 +2553,13 @@ impl Mercs2Game {
             }
             false => Vec::new(),
         };
-        if draws.is_empty() && flash.is_empty() && quads.is_empty() {
+        if draws.is_empty() && flash.is_empty() && loading_draw.is_empty() && quads.is_empty() {
             return Vec::new();
         }
         ctx.scene.prepare_front_end(&flash, images, &draws).unwrap_or_else(|e| panic!("[movies] {e}"));
+        if let Some(images) = loading_images {
+            ctx.scene.prepare_more_flash(&loading_draw, images).unwrap_or_else(|e| panic!("[loading screen] {e}"));
+        }
         if !quads.is_empty() {
             let assets = self.widget_assets.as_mut().expect("the quads were laid out over these assets");
             ctx.scene
@@ -2550,8 +2569,44 @@ impl Mercs2Game {
         (0..draws.len())
             .map(FrontLayer::Movie)
             .chain((0..quads.len()).map(FrontLayer::Widgets))
-            .chain((0..flash.len()).map(FrontLayer::Flash))
+            .chain((0..flash.len() + loading_draw.len()).map(FrontLayer::Flash))
             .collect()
+    }
+
+    /// Serve the scripts' Flash widgets (`SetSwfFile`, `Invoke`, ...) and step their movies, as the widget
+    /// update does each frame, and lay each shown movie over its widget's rect. The stage is made on the
+    /// first play frame; it mounts `vz.wad`'s stack (the HUD movies) and the shell stack's fonts and strings.
+    /// A movie that fails is logged and left out of that frame.
+    fn play_flash_frame(
+        stage: &mut Option<mercs2_engine::flash::FlashStage>,
+        tried: &mut bool,
+        wadpath: &str,
+        host: &std::rc::Rc<std::cell::RefCell<mercs2_engine::script_host::GameScriptHost>>,
+        script: &std::rc::Rc<mercs2_engine::script::ScriptHost>,
+        dt: f32,
+        screen: [f32; 2],
+    ) -> Vec<mercs2_engine::flash::FlashDraw> {
+        if stage.is_none() && !*tried {
+            *tried = true;
+            let wads = std::iter::once(wadpath.to_string())
+                .chain(mercs2_engine::shell::shell_wads(wadpath).unwrap_or_default())
+                .collect::<Vec<_>>();
+            match mercs2_engine::flash::FlashStage::open(&wads, "english") {
+                Ok(s) => *stage = Some(s),
+                Err(e) => println!("[flash] the in-play Flash stage did not open: {e}"),
+            }
+        }
+        let Some(stage) = stage.as_mut() else { return Vec::new() };
+        if let Err(e) = stage.advance(host, script, dt, mercs2_engine::flash::Pointer::default()) {
+            println!("[flash] {e}");
+        }
+        let host = host.borrow();
+        let tree = host.widgets_ref();
+        let viewports = tree.viewports().map_or(0, |t| t.slots.len() as i32);
+        stage.draws_in_play(tree, viewports, screen).unwrap_or_else(|e| {
+            println!("[flash] {e}");
+            Vec::new()
+        })
     }
 
     /// The engine's loading screen as retail has it ([`mercs2_engine::flash::LoadingScreen`]), made
