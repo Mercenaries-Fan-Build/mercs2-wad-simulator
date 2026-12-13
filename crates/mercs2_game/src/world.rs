@@ -1280,6 +1280,12 @@ pub struct Mercs2Game {
     mapper_reported: std::collections::BTreeSet<u32>,
     /// The keys of the hero's weapons this game hid for a gun seat (inventory `+0x28` = 1, HANDOVER_GUNREAD_3C), shown again when he stands.
     hidden_weapons: Vec<u32>,
+    /// The hero's player state is on foot while his rider row still holds the animated exit (`hero_exiting`); set once the
+    /// state's leave ran for this exit.
+    exit_state_left: bool,
+    /// The hero's rider row held weapons this game hid for a gun seat, as of the last frame ([`Self::unmount_gun`] gives them
+    /// back when the row goes without the leave).
+    gun_row_seen: bool,
     /// The grenade in the hero's hand (`createexplosiveprop` made it, `releasegrenade` has not let it go): its key, and the
     /// launch velocity once the key has gone up ([`Self::hero_throw`], [`Self::grenade_clip_event`]).
     grenade_in_hand: Option<(u32, Option<mercs2_core::glam::Vec3>)>,
@@ -1533,6 +1539,8 @@ impl Mercs2Game {
             water_clock: mercs2_engine::water::WaterClock::default(),
             mapper_reported: std::collections::BTreeSet::new(),
             hidden_weapons: Vec::new(),
+            exit_state_left: false,
+            gun_row_seen: false,
             grenade_in_hand: None,
             grenade_weapon: 0,
             game_start: std::time::Instant::now(),
@@ -3115,7 +3123,30 @@ impl Mercs2Game {
                     (_, None) => {}
                 }
 
-                let seated = self.script_host.borrow().hero_seat().map(|(vehicle, kind)| (vehicle, kind.to_string()));
+                let mut seated = self.script_host.borrow().hero_seat().map(|(vehicle, kind)| (vehicle, kind.to_string()));
+                // The vehicle state's reader `0x6AAD10` gives the player's state back to the on-foot one on the kind-6 link event
+                // the animated exit posts at its start (`0x53ABAB`, `0x53A9F0`): measured at the press + 0.08 s, the camera
+                // object's class and the seat slot change in one frame (`ws-gunner22j/cam_orig.txt`), 1.5 s before the rider
+                // leaves his seat. Until the leave the rider's row stays, so the state is read from the row's exit states.
+                // A get-in broken off (the rider row goes without the leave having run: he was hit, or the enter was refused) gives
+                // the hidden weapons back; the visibility word goes with them.
+                if seated.is_some() {
+                    self.gun_row_seen = !self.hidden_weapons.is_empty();
+                } else if std::mem::take(&mut self.gun_row_seen) {
+                    self.unmount_gun(ctx.world, hero.and_then(|h| u32::try_from(h).ok()));
+                }
+                let exiting = hero.is_some_and(|h| self.hero_exiting(h));
+                if exiting {
+                    if let (Some((vehicle, _)), Some(h)) = (seated.as_ref(), hero) {
+                        if !self.exit_state_left {
+                            self.exit_state_left = true;
+                            self.hero_left_vehicle_state(ctx.world, *vehicle, h);
+                        }
+                    }
+                    seated = None;
+                } else {
+                    self.exit_state_left = false;
+                }
                 if let Some((vehicle, kind)) = seated {
                     // The on-foot state's mapper and camera go with it (`FUN_006AA7C0`); on foot again
                     // the state builds new ones.
@@ -3443,7 +3474,16 @@ impl Mercs2Game {
                         terrain: stream.as_ref().map(|sw| sw.terrain_field()),
                         water: self.watermap.as_ref(),
                     };
-                    self.player.update(&mut ctx.world.borrow_mut(), frame.locomotion, &q, dt);
+                    if exiting {
+                        // The exit clip walks the hero out of the seat through his controller's action player
+                        // ([`Self::hero_in_transit`]); the on-foot controller reads where he is and does not move him.
+                        let at = self.player.entity.and_then(|e| ctx.world.borrow().get::<&Transform>(e).ok().map(|t| t.translation));
+                        if let Some(at) = at {
+                            self.player.pos = at;
+                        }
+                    } else {
+                        self.player.update(&mut ctx.world.borrow_mut(), frame.locomotion, &q, dt);
+                    }
                     // The state events `0x42B180` posts when the controller's state changes: JumpInAir, InAir, Falling, OnGround,
                     // MovingOnGround (`FUN_00423D10`); the HumanStateMachine takes the jump through its Jump and landing rows.
                     {
@@ -4845,10 +4885,28 @@ impl Mercs2Game {
     /// `0x698FB9`) and the on-foot controller goes where the hero's SceneObject row is (the leave placed it at the exit
     /// entrance, `0x53AE5B`..`0x53AE71`).
     fn hero_left_vehicle(&mut self, world: &std::cell::RefCell<mercs2_core::World>, vehicle: u64, hero: u64) {
+        self.hero_left_vehicle_state(world, vehicle, hero);
+        self.unmount_gun(world, u32::try_from(hero).ok());
+    }
+
+    /// Whether the hero's RiderLink row is in one of the animated exit's states (`rider_state::EXIT_BEGUN`, `EXIT_OPEN_DOOR`,
+    /// `EXIT_CLIP`): the exit has begun and the rider has not left his seat yet.
+    fn hero_exiting(&self, hero: u64) -> bool {
+        use mercs2_engine::game_world::rider_state;
+        let Some(stream) = self.stream.as_ref() else { return false };
+        let Ok(hero) = u32::try_from(hero) else { return false };
+        let state = stream.borrow().rider_link_state(hero).map(|(_, w)| w[1]);
+        state.is_some_and(|s| [rider_state::EXIT_BEGUN, rider_state::EXIT_OPEN_DOOR, rider_state::EXIT_CLIP].contains(&s))
+    }
+
+    /// The player's state goes back to on foot (the vehicle state's leave): the turret aim is dropped, the gun's seat is
+    /// released ([`Self::release_gun_seat`]), the controls are cleared and the on-foot controller goes where the hero is.
+    /// The hero's weapons stay hidden until he leaves his seat ([`Self::unmount_gun`]).
+    fn hero_left_vehicle_state(&mut self, world: &std::cell::RefCell<mercs2_core::World>, vehicle: u64, hero: u64) {
         use mercs2_engine::vehicle::{CommandRecord, Vehicle, VehicleClass};
         let entity = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k));
         self.turret_aim = None;
-        self.unmount_gun(world, u32::try_from(hero).ok());
+        self.release_gun_seat(world, u32::try_from(hero).ok());
         let mut w = world.borrow_mut();
         if let Some(v) = entity.and_then(|e| w.get::<&Vehicle>(e).ok().map(|v| *v)) {
             if v.class != VehicleClass::Jet {
@@ -4885,6 +4943,12 @@ impl Mercs2Game {
     fn seated_gun_step(&mut self, world: &std::cell::RefCell<mercs2_core::World>, vehicle: u64, kind: &str, hero: u32, record: &mercs2_engine::vehicle::controls::InputRecord) {
         use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon, WeaponVisibility};
         let Ok(vehicle) = u32::try_from(vehicle) else { return };
+        // The seat slot takes the gun when the rider has sat down (RiderLink state 0), not while he climbs in: the original's
+        // `+0x08` goes from 0 to the gun at 3.82 s, with the press at 1.98 s (HANDOVER_GUNREAD_3C, run `1213_062106`).
+        let seated_state = self.stream.as_ref().and_then(|sw| sw.borrow().rider_link_state(hero)).map(|(_, w)| w[1]);
+        if seated_state != Some(mercs2_engine::game_world::rider_state::SEATED) {
+            return;
+        }
         let Some((gun, gun_entity)) = self.seat_gun(&world.borrow(), vehicle, kind) else { return };
         let Some(rider) = self.guids.borrow().entity_of(hero) else { return };
         let player = self.script_host.borrow().player().roster.by_character(u64::from(hero)).and_then(|p| u32::try_from(p.guid).ok()).unwrap_or(0);
@@ -4957,16 +5021,11 @@ impl Mercs2Game {
         }
     }
 
-    /// The rider leaves the gun's seat: `+0x08` 0, the gun's owner 0, visibility 0 (an on-foot human's, 44 of 78 captured),
-    /// and the weapons [`Self::hide_weapons_for_gun_seat`] hid are shown again.
-    fn unmount_gun(&mut self, world: &std::cell::RefCell<mercs2_core::World>, hero: Option<u32>) {
-        use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon, WeaponVisibility};
-        if let Some(stream) = self.stream.as_ref() {
-            let mut sw = stream.borrow_mut();
-            for key in self.hidden_weapons.drain(..) {
-                sw.set_visible(key, true);
-            }
-        }
+    /// The rider's seat slot lets go of the gun: `+0x08` 0 and the gun's owner 0 (`vehicles/gunner_weapons_seat`: both change in
+    /// the frame the camera object leaves the turret class, 0.09 s after the exit press, 1.6 s before he stands on the
+    /// ground). The visibility word and the hidden weapons stay ([`Self::unmount_gun`]).
+    fn release_gun_seat(&mut self, world: &std::cell::RefCell<mercs2_core::World>, hero: Option<u32>) {
+        use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon};
         let Some(rider) = hero.and_then(|h| self.guids.borrow().entity_of(h)) else { return };
         let w = world.borrow();
         let Ok(mut inv) = w.get::<&mut RuntimeInventory>(rider) else { return };
@@ -4977,6 +5036,22 @@ impl Mercs2Game {
                 rw.player = 0;
             }
         }
+    }
+
+    /// The rider is out of the gun's seat for good, or his get-in was broken off: `+0x08` 0, the gun's owner 0, visibility 0
+    /// (an on-foot human's, 44 of 78 captured), and the weapons [`Self::hide_weapons_for_gun_seat`] hid are shown again.
+    fn unmount_gun(&mut self, world: &std::cell::RefCell<mercs2_core::World>, hero: Option<u32>) {
+        use mercs2_engine::combat::components::{RuntimeInventory, WeaponVisibility};
+        if let Some(stream) = self.stream.as_ref() {
+            let mut sw = stream.borrow_mut();
+            for key in self.hidden_weapons.drain(..) {
+                sw.set_visible(key, true);
+            }
+        }
+        self.release_gun_seat(world, hero);
+        let Some(rider) = hero.and_then(|h| self.guids.borrow().entity_of(h)) else { return };
+        let w = world.borrow();
+        let Ok(mut inv) = w.get::<&mut RuntimeInventory>(rider) else { return };
         inv.weapon_visibility = WeaponVisibility(0);
     }
 
