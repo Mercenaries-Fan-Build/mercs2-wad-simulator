@@ -1276,6 +1276,11 @@ impl PlacedCatalog {
         self.objects.get(&key)
     }
 
+    /// Move `key`'s catalogued place (the frame its bodies go into the Havok world at). `false` for a key not catalogued.
+    pub fn set_place(&mut self, key: u32, pos: [f32; 3], quat: [f32; 4]) -> bool {
+        self.objects.get_mut(&key).map(|o| (o.pos, o.quat) = (pos, quat)).is_some()
+    }
+
     pub fn len(&self) -> usize {
         self.order.len()
     }
