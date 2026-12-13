@@ -658,18 +658,20 @@ pub trait EngineHost {
         let _ = (weapon, clip, reserve);
     }
     /// `GetClipAmmo`/`GetReserveAmmo` — loaded / reserve rounds.
-    fn weapon_clip(&self, weapon: u64) -> i32 {
+    /// `GetClipAmmo` is nil for a thrown or trigger weapon (`0x5EA695`).
+    fn weapon_clip(&self, weapon: u64) -> Option<i32> {
         let _ = weapon;
-        0
+        Some(0)
     }
     fn weapon_reserve(&self, weapon: u64) -> i32 {
         let _ = weapon;
         0
     }
     /// `GetMaxClipAmmo`/`GetMaxReserveAmmo` — capacities.
-    fn weapon_max_clip(&self, weapon: u64) -> i32 {
+    /// `None` is the exe's nil (`0x5EA6FB`, `0x5EA75D`: no weapon, a thrown or trigger weapon, no gun row).
+    fn weapon_max_clip(&self, weapon: u64) -> Option<i32> {
         let _ = weapon;
-        0
+        Some(0)
     }
     fn weapon_max_reserve(&self, weapon: u64) -> i32 {
         let _ = weapon;
