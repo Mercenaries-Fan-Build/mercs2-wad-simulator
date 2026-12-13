@@ -21,6 +21,17 @@ use mercs2_core::{EventBus, PhysicsQuery, World};
 use crate::physics::StaticCollision;
 use crate::vehicle::DonutLut;
 
+/// `guid`'s RuntimeNodeHealth row: the one it has, else a full one from its `NodeHealth` rows (its own, else its
+/// template's). The exe builds it when the object's activation completes (`FUN_004CFED0`); the port when it is first read.
+fn part_health(world: &World, guids: &mercs2_core::GuidMap, templates: Option<&crate::combat::WeaponTemplates>, guid: u32, e: mercs2_core::Entity) -> Option<crate::combat::damage::RuntimeNodeHealth> {
+    if let Ok(held) = world.get::<&crate::combat::damage::RuntimeNodeHealth>(e) {
+        return Some((*held).clone());
+    }
+    let rows = &templates?.node_health;
+    let rows = rows.get(&guid).or_else(|| rows.get(&guids.scene(guid)?.template))?;
+    Some(crate::combat::damage::RuntimeNodeHealth::new(rows))
+}
+
 /// The fleet gameplay systems + their shared per-frame state, ticked once per fixed step by the loop.
 pub struct GameplaySystems {
     /// Static-world collision (from the streamed geometry) — the `PhysicsQuery` all sim systems use.
@@ -40,9 +51,14 @@ pub struct GameplaySystems {
     /// [`destruction_store_mut`](GameplaySystems::destruction_store_mut)); an unpopulated store
     /// simply means nothing is destructible, never an error.
     destruction: crate::destruction::DestructionStore,
-    /// This step's destruction side effects (debris / fire), drained by
-    /// [`take_destruction_intents`](GameplaySystems::take_destruction_intents).
-    destruction_intents: Vec<mercs2_destruction::DestructionIntent>,
+    /// The parts' queue `0x0123B040`: `{guid, node, message}`, at most [`mercs2_destruction::MESSAGE_CAPACITY`].
+    part_messages: Vec<[u32; 3]>,
+    /// The killed objects that are neither round nor human, until [`Self::machine_pass`] has told their machines.
+    killed_objects: Vec<u32>,
+    /// The list `0x00ED2260` a script's `0x28B83DF1` fills and its next command empties.
+    collected: Vec<u32>,
+    /// The nodes the machines switched since the last [`Self::take_node_switches`].
+    node_switches: Vec<crate::destruction::NodeSwitches>,
     /// The vehicle control rings — car/tank `0x011C0230`, boat `0x011C2478`, helicopter `0x011BF450` —
     /// each with the drive model's subscriber channel. The control mappers post to them; the pump
     /// applies them before the drive step.
@@ -178,7 +194,10 @@ impl GameplaySystems {
             lut: DonutLut::new(),
             audio,
             destruction: crate::destruction::DestructionStore::new(),
-            destruction_intents: Vec::new(),
+            part_messages: Vec::new(),
+            killed_objects: Vec::new(),
+            collected: Vec::new(),
+            node_switches: Vec::new(),
             rings,
             car_commands: Vec::new(),
             lamp_channel,
@@ -648,6 +667,9 @@ impl GameplaySystems {
                 if let Ok(h) = world.get::<&mercs2_core::Health>(e) {
                     side.lives.insert(guid, [h.max, h.cur]);
                 }
+                if let Some(parts) = part_health(world, &self.guids.borrow(), self.templates.as_ref(), guid, e) {
+                    side.parts.insert(guid, parts);
+                }
             }
             finish_host.kill = Some(&mut side);
             self.weapons.kill_pass(world, &mut finish_host)?;
@@ -658,6 +680,18 @@ impl GameplaySystems {
                     h.cur = *cur;
                 }
             }
+            for (guid, parts) in std::mem::take(&mut side.parts) {
+                let entity = self.guids.borrow().entity_of(guid);
+                if let Some(e) = entity {
+                    let _ = world.insert_one(e, parts);
+                }
+            }
+            for message in side.messages.drain(..) {
+                if self.part_messages.len() < mercs2_destruction::MESSAGE_CAPACITY {
+                    self.part_messages.push(message);
+                }
+            }
+            self.killed_objects.append(&mut side.others);
             if !side.spawns.is_empty() {
                 match &self.stream {
                     Some(s) => {
@@ -852,11 +886,78 @@ impl GameplaySystems {
         self.weapons.material = params;
     }
 
-    /// Drain this step's destruction intents — `CreateObject` (debris) and `StartEmitter` (fire).
-    /// The runtime turns each into a spawn / FX request; ignoring them yields correct geometry and
-    /// no effects. Drain-then-clear, mirroring [`take_impacts`](GameplaySystems::take_impacts).
-    pub fn take_destruction_intents(&mut self) -> Vec<mercs2_destruction::DestructionIntent> {
-        std::mem::take(&mut self.destruction_intents)
+    /// The nodes the objects' machines switched since the last call, for the side that draws them
+    /// ([`crate::destruction::show_nodes`]).
+    pub fn take_node_switches(&mut self) -> Vec<crate::destruction::NodeSwitches> {
+        std::mem::take(&mut self.node_switches)
+    }
+
+    /// A message for the part `node` of `guid` onto the queue `0x0123B040` (`FUN_004D51E0`); dropped when it is full.
+    pub fn post_part_message(&mut self, guid: u32, node: u32, message: u32) {
+        if self.part_messages.len() < mercs2_destruction::MESSAGE_CAPACITY {
+            self.part_messages.push([guid, node, message]);
+        }
+    }
+
+    /// The reader of the parts' queue `0x0123B040`: each message to the machine of its object ([`mercs2_destruction::deliver`]),
+    /// then what the entered states ask for, performed in the script's order ([`crate::destruction::perform`]). After it the
+    /// tail `0x00524864` of the objects killed in this step: one without a machine is deleted.
+    fn machine_pass(&mut self, world: &mut World) -> Result<(), String> {
+        let messages = std::mem::take(&mut self.part_messages);
+        let killed = std::mem::take(&mut self.killed_objects);
+        let stream = self.stream.clone();
+        for [guid, node, message] in messages {
+            let Some(e) = self.guids.borrow().entity_of(guid) else { continue };
+            let Some(model) = world.get::<&mercs2_core::ModelRef>(e).ok().map(|m| m.model) else { continue };
+            if let Some(stream) = &stream {
+                stream.borrow_mut().model_machine(&mut self.destruction, model)?;
+            }
+            let Some(moved) = mercs2_destruction::deliver(world, &self.destruction, e, node, message)? else { continue };
+            println!("[machine] 0x{guid:08X} (model 0x{model:08X}) part 0x{node:08X} gets 0x{message:08X}: {} node(s) switched, {} command(s)", moved.nodes.len(), moved.commands.len());
+            let count = world.get::<&mercs2_core::Destructible>(e).map_or(0, |d| d.node_enable.len());
+            self.node_switches.push(crate::destruction::NodeSwitches { entity: e, count, nodes: moved.nodes });
+            let Some(stream) = &stream else {
+                println!("[machine] 0x{guid:08X}: no streaming world is attached: its {} command(s) are not done", moved.commands.len());
+                continue;
+            };
+            let templates = self.templates.as_ref();
+            let mut asked = crate::destruction::Asked { collected: std::mem::take(&mut self.collected), ..Default::default() };
+            for command in &moved.commands {
+                crate::destruction::Scripted { guid, model, stream: &mut stream.borrow_mut(), store: &self.destruction, templates }
+                    .perform(command, world, &mut asked)
+                    .unwrap_or_else(|e| println!("[machine] 0x{guid:08X}: {command:?} was not done: {e}"));
+            }
+            self.kill_queue.borrow_mut().append(&mut asked.kills);
+            for key in asked.deletes {
+                self.delete_entity(key);
+            }
+            for (address, what) in asked.unported {
+                if self.round_reported.borrow_mut().insert(address) {
+                    println!("[unported] a state's script 0x{address:08X}: {what} (first 0x{guid:08X})");
+                }
+            }
+            self.collected = asked.collected;
+        }
+        for guid in killed {
+            let model = self.guids.borrow().entity_of(guid).and_then(|e| world.get::<&mercs2_core::ModelRef>(e).ok().map(|m| m.model));
+            if let Some(model) = model {
+                if let Some(stream) = &stream {
+                    stream.borrow_mut().model_machine(&mut self.destruction, model)?;
+                }
+                if self.destruction.is_destructible(model) {
+                    continue;
+                }
+            }
+            println!("[death] 0x{guid:08X} has no state machine: it is deleted (0x004F30D0)");
+            self.delete_entity(guid);
+        }
+        if let Some(stream) = &stream {
+            let gone = stream.borrow_mut().step_lods(world)?;
+            for key in gone {
+                self.delete_entity(key);
+            }
+        }
+        Ok(())
     }
 
     /// Replace the static collision world (call when the world geometry finishes streaming). The
@@ -949,14 +1050,13 @@ impl GameplaySystems {
                 println!("[weapons] the pass ended early in this step: {e}");
             }
         }
-        // Destruction runs AFTER the weapon system, so this step's damage is already on `Health`
-        // when the machines are advanced — retail drives transitions from damage messages, not from
-        // a poll one frame stale. Produces the node-enable tables the render side mirrors onto the
-        // draw gate via `destruction::sync_destruction_to_scene`.
-        self.destruction_intents.extend(
-            mercs2_destruction::destruction_system(world, &self.destruction, mercs2_destruction::DamageBands::default())
-                .unwrap_or_else(|e| panic!("destruction: {e}")),
-        );
+        // After the weapon pass, so the messages of this step's kills are there. Where the exe's reader of the queue
+        // `0x0123B040` (`0x004B26AE`) stands in its frame is not read.
+        if let Err(e) = self.machine_pass(world) {
+            if self.weapon_pass_failed.insert(e.clone()) {
+                println!("[machine] the pass ended early in this step: {e}");
+            }
+        }
         self.bus.dispatch_all();
     }
 
@@ -1105,7 +1205,8 @@ mod tests {
         let h = |s: &str| mercs2_formats::hash::pandemic_hash_m2(s);
         // `1 <imm>` push · `2 <cmd>` invoke · `3` end.
         // A `SWIT` participant is hidden until a state shows it: pristine shows it, the wreck hides it.
-        let pristine = vec![1, NODE, 2, h("show"), 1, STATE_WRECK, 1, 0xC650_7EE1u32, 2, h("setstateonmsg"), 3];
+        let pristine = vec![1, NODE, 2, h("show"), 1, STATE_WRECK, 1, mercs2_destruction::DESTROY_MSG, 1, NODE, 2, h("setstateonmsg"), 3];
+        let init = vec![1, STATE_PRISTINE, 1, NODE, 2, h("setstate"), 3];
         let wreck = vec![1u32, NODE, 2, h("hide"), 3];
 
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
@@ -1117,6 +1218,7 @@ mod tests {
                 nodes: vec![SwitchNodeDef {
                     name_hash: NODE,
                     states: vec![
+                        StateDef { name_hash: mercs2_formats::orchestrator::STATE_INIT, enter: init, exit: vec![] },
                         StateDef { name_hash: STATE_PRISTINE, enter: pristine, exit: vec![] },
                         StateDef { name_hash: STATE_WRECK, enter: wreck, exit: vec![] },
                     ],
@@ -1134,12 +1236,16 @@ mod tests {
             ModelRef { model: MODEL },
             Health::new(100.0),
             Destructible::default(),
+            crate::combat::damage::RuntimeNodeHealth(vec![crate::combat::damage::PartHealth::new(NODE, 100.0, 1.0, 0.0)]),
         ));
+        const GUID: u32 = 0x4000_0001;
+        gp.guids.borrow_mut().bind(GUID, e);
 
         gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), &mut Default::default(), 1.0 / 60.0);
         assert!(world.get::<&Destructible>(e).unwrap().draws(0), "healthy: geometry draws");
 
-        world.get::<&mut Health>(e).unwrap().cur = 0.0;
+        // `Object.Kill`'s way: the kill queue, the kill handler, its message to the part, the machine.
+        gp.kill_queue.borrow_mut().push(GUID);
         gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), &mut Default::default(), 1.0 / 60.0);
         assert!(
             !world.get::<&Destructible>(e).unwrap().draws(0),
