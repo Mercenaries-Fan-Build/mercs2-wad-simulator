@@ -633,7 +633,7 @@ impl TemplateRecords {
                         }
                         ("Ai", Payload::Fixed(b)) if b.len() == 48 => {
                             let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-                            ai_speeds.insert(k, crate::ai::place::Speeds { after: word(0x18), fight: word(0x1C) });
+                            ai_speeds.insert(k, crate::ai::place::Speeds { after: word(0x18), fight: word(0x1C), wary: word(0x08) });
                             ai_words.insert(k, i32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some()
                         }
                         ("Anchor", Payload::Fixed(b)) if b.len() == 16 => {
