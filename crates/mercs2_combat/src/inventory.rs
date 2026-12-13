@@ -135,7 +135,7 @@ pub trait LoadoutHost: OwnerHost {
     /// the same block in `FUN_00527A90` / `B50` / `C70` / `0052A3B0`): the RuntimeWeapon `0x017BEC08` row of
     /// `mounted` — none, `+0x26 & 3`, or `+0x32 & 1` clear answer false and the caller returns; `+0x26 & 0x10`
     /// calls `FUN_0051DFA0(mounted, [0xDFDB5C], 0)`; then `+0x32 &= !0x10` and true.
-    fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String>;
+    fn leave_mounted_weapon(&mut self, world: &World, mounted: Entity) -> Result<bool, String>;
     /// `FUN_00520DB0`: the weapon event `{weapon, hash, 0, character}` into the queue `0x01271990`.
     fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String>;
     /// `0x5274A5`: `FUN_00432740(edi = weapon)`'s object and its vtable `+0x20`.
@@ -186,13 +186,13 @@ pub trait LoadoutHost: OwnerHost {
 
 /// The record of `holder` and the gate the gated loadout functions open with: none or locked (`+0x2C & 8`)
 /// answer `None`, and so does the mounted-weapon gate ([`LoadoutHost::leave_mounted_weapon`]).
-fn gated_record<H: LoadoutHost + ?Sized>(world: &World, host: &mut H, holder: Entity) -> Result<Option<RuntimeInventory>, String> {
+pub(crate) fn gated_record<H: LoadoutHost + ?Sized>(world: &World, host: &mut H, holder: Entity) -> Result<Option<RuntimeInventory>, String> {
     let Ok(inv) = world.get::<&RuntimeInventory>(holder).map(|i| (*i).clone()) else { return Ok(None) };
     if !gate(&inv) {
         return Ok(None);
     }
     if let Some(m) = inv.weapon_in_use {
-        if !host.leave_mounted_weapon(m)? {
+        if !host.leave_mounted_weapon(world, m)? {
             return Ok(None);
         }
     }
@@ -200,7 +200,7 @@ fn gated_record<H: LoadoutHost + ?Sized>(world: &World, host: &mut H, holder: En
 }
 
 /// Write `holder`'s record back.
-fn store(world: &mut World, holder: Entity, inv: RuntimeInventory) -> Result<(), String> {
+pub(crate) fn store(world: &mut World, holder: Entity, inv: RuntimeInventory) -> Result<(), String> {
     *world.get::<&mut RuntimeInventory>(holder).map_err(|_| format!("{holder:?}: its RuntimeInventory went during a loadout call"))? = inv;
     Ok(())
 }
@@ -1299,7 +1299,7 @@ mod tests {
         fn key_of(&self, e: Entity) -> Result<u32, String> {
             Ok(key(e))
         }
-        fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String> {
+        fn leave_mounted_weapon(&mut self, _: &World, mounted: Entity) -> Result<bool, String> {
             Err(format!("unexpected leave_mounted_weapon({mounted:?})"))
         }
         fn weapon_event(&mut self, weapon: Entity, hash: u32, character: Entity) -> Result<(), String> {
@@ -1447,10 +1447,10 @@ mod tests {
     /// The Carbine template's four EquipmentDock rows `{+0x04, +0x08}` in walk order (worldentity, `docs/data/
     /// weapon_fields.tsv` 8269..8296; the order the bytes walked them).
     const CARBINE_DOCKS: [EquipmentDock; 4] = [
-        EquipmentDock { local_hardpoint: 0x8EE9_CC77, remote_hardpoint: 0x84FD_D93A },
-        EquipmentDock { local_hardpoint: 0x8EE9_CC77, remote_hardpoint: 0xDF2D_0826 },
-        EquipmentDock { local_hardpoint: 0xE033_85F6, remote_hardpoint: 0x3846_CB35 },
-        EquipmentDock { local_hardpoint: 0xE033_85F6, remote_hardpoint: 0x1627_E091 },
+        EquipmentDock { local_hardpoint: 0x8EE9_CC77, remote_hardpoint: 0x84FD_D93A, stow_idle: 0, stow_run: 0, equip_idle: 0, equip_run: 0 },
+        EquipmentDock { local_hardpoint: 0x8EE9_CC77, remote_hardpoint: 0xDF2D_0826, stow_idle: 0, stow_run: 0, equip_idle: 0, equip_run: 0 },
+        EquipmentDock { local_hardpoint: 0xE033_85F6, remote_hardpoint: 0x3846_CB35, stow_idle: 0, stow_run: 0, equip_idle: 0, equip_run: 0 },
+        EquipmentDock { local_hardpoint: 0xE033_85F6, remote_hardpoint: 0x1627_E091, stow_idle: 0, stow_run: 0, equip_idle: 0, equip_run: 0 },
     ];
 
     fn f(bits: [u32; 4]) -> [f32; 4] {
