@@ -854,7 +854,7 @@ mod tests {
             let e = world.spawn((rec,));
             let mut state = FlightState::default();
             state.table.insert(0x4000_0001, e);
-            let links = mercs2_core::RuntimePhysicalLinks::new();
+            let links = std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new());
             let frame = crate::combat::GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &links, actors: &crate::combat::NoPhysicsActorRows };
             let water = crate::water_sim::WaterWorld::new();
             let matrix = crate::combat::ModifierMatrix::new();
@@ -944,7 +944,7 @@ mod tests {
         let mut h = host(&gm, &mut q, &rep, &mut reqs, &mut fakes, &weapons);
         h.templates = Some(&t);
         let (mut world, mut state) = (mercs2_core::World::new(), FlightState::default());
-        let links = mercs2_core::RuntimePhysicalLinks::new();
+        let links = std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new());
         let mut params = RoundParams { shooter: 0x4000_4E98, owner: 0x4000_4E98, weapon: 0x4000_5256, player: 0x4000_0014, flags: 2, ..RoundParams::default() };
         let frame = WeaponFrame { pos: [1.0, 2.0, 3.0], stamp: 3, quat: [0.0, 0.0, 0.0, 1.0] };
         let got = spawn_round(&mut world, &mut state, &mut h, 0x8000_569F, &frame, &mut params, |w, s, h, k, p| init_round(w, s, h, &links, &mut |_, _| (false, None), k, p));
