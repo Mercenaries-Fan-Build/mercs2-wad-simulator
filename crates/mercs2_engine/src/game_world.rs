@@ -7457,6 +7457,16 @@ impl StreamingWorld {
         self.exit_seat_with(rider, seat, post_left, None)
     }
 
+    /// A rider whose vehicle died leaves its seat and takes `ExitVehicleRagdoll` (the original's hero is out of the seat in the
+    /// first frame after `Object.Kill(car)`, unhurt, and lies in a ragdoll for about 2.5 s: `ws-vehiclestops1v/o1_hero.txt`).
+    /// INFERRED: the exe's code that does this is not read (`0x53F6A0` is the leave of a deleted vehicle's riders, not of a
+    /// dead one's), so the exit is the immediate leave `0x53C2C0` with the ragdoll event in place of `ExitVehicleComplete`.
+    pub fn eject_rider(&mut self, rider: u32) -> Result<(), String> {
+        let seat = self.seat_of_rider(rider).ok_or_else(|| format!("0x{rider:08X} sits in no seat"))?;
+        self.unported_once("dead-vehicle-eject", || "the exe's ejection of a dead vehicle's riders is not read: the leave 0x53C2C0 with ExitVehicleRagdoll stands in (no launch velocity, the blast pushes him)".to_string());
+        self.exit_seat_with(rider, seat, true, Some(crate::riding::EVENT_EXIT_VEHICLE_RAGDOLL))
+    }
+
     /// The leave `0x53C2C0` from `seat`; `post_left` is whether the kind-6 event goes out with it (the immediate exit posts it
     /// at `0x53AE56`, the animated exit at its start `0x53ABAB`); `ditch` is the event the rider's state machine takes in place
     /// of `ExitVehicleComplete` (the speed exits' `ExitVehicleDitch`, `0x53B7CA`).
