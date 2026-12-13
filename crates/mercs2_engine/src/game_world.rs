@@ -6876,6 +6876,12 @@ impl StreamingWorld {
         std::mem::take(&mut self.exit_spots)
     }
 
+    /// The `Health` row `+0` of `key` (`FUN_006654B0`), its own else its template's: what the RuntimeHealth of a human the
+    /// activation made without one (the hero, whose entity the inventory listener made) starts at.
+    pub fn health_row(&self, key: u32) -> Option<f32> {
+        self.catalog.get(key).and_then(|o| o.health)
+    }
+
     /// Where `rider` is, as its physics actor and its stance read it: on foot without a seat; else seated, with its
     /// seat's `SeatParameters` record ([`Self::seat_flags`]; `None` for a seat without one), as the `_HumanPhysics`
     /// complete reads it (`0x66A343..0x66A390`: the rider's RiderLink row, index 2 `0xDF8458`, its owner's
@@ -7970,6 +7976,12 @@ impl StreamingWorld {
         }
         let e = world.spawn((t, ModelRef { model }, anim, SkinPalette { mats: palette }));
         let e = self.onto_bound(world, key, e)?;
+        // RuntimeHealth `{max, cur}` of an object with a model (`0x6696A0`'s listener; the producer `FUN_004CFED0`): the
+        // `Health` row of the object, else of its template (`FUN_006654B0`). An object whose rows have none gets no
+        // component here (the producer's default of 100.0 `[0xB92870]` is not applied to it).
+        if let Some(h) = o.health {
+            let _ = world.insert_one(e, mercs2_core::Health::new(h));
+        }
         if let Some(components) = posed {
             let _ = world.insert(e, components);
         }
