@@ -24,38 +24,53 @@ use mercs2_decal::table::{DecalMatrix, ParticleMatrix};
 /// `[0xB9B980]`, the 20.0 the guard posts, and `fld1`: the two floats of that post. Their meaning is not proven.
 pub const GUARD_FLOATS: (f32, f32) = (1.0, 20.0);
 
-/// One entry of the translator's 3-slot list (`0x5FF9A0`): `{key, key2, float, float}`.
+/// One entry of the translator's 3-slot list (`0x5FF9A0`): four words `{guid, cue, float, float}` (`0x5FCF56`..`0x5FCF69`: `esi` the
+/// first word, `edx` the cue the cue start `0x5FD360` returned or the guard's matrix word, the stack floats `1.0` and the force /
+/// `20.0`). `at` is the port's own: where the hit landed, which the exe's consumer would take from the guid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlotEntry {
     pub guid: u32,
     pub word: u32,
     pub first: f32,
     pub second: f32,
+    pub at: [f32; 3],
 }
 
-/// The translator's 3-slot list at `translator + 0x4C` (`0x5FF9A0`): fewer than 3 entries, the post is appended; with 3, a post whose
-/// second float exceeds the smallest replaces the entry holding it. The smallest is tracked at `+0x34` / `+0x38` (its reset is not
-/// read: here it starts above any float).
-#[derive(Clone, Debug, PartialEq)]
+/// The translator's 3-slot list at `translator + 0x4C` (`0x5FF9A0`; the reset `0x5FD920`, once per update before the readers,
+/// zeroes the count `+0x4C`, the tracked minimum `+0x80` and its index `+0x84`). With fewer than 3 entries a post is appended, and
+/// lowers the tracked minimum only when its second float is below it. With 3, a post whose second float is above the tracked minimum
+/// (and not equal) replaces the entry at the tracked index, and the rescan at the end of `0x5FF9A0` for a new minimum finds no entry below the
+/// old one, so the minimum and its index stay as they were. Read from the decompile; the minimum starts at 0.0 each update, so a
+/// non-negative second float never lowers it: the fourth post in one update replaces entry 0.
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct HitSoundList {
     entries: Vec<SlotEntry>,
-}
-
-impl Default for HitSoundList {
-    fn default() -> Self {
-        HitSoundList { entries: Vec::new() }
-    }
+    min: f32,
+    min_index: usize,
 }
 
 impl HitSoundList {
+    /// `0x5FD920`: the list's part of the translator's per-update reset.
+    pub fn reset(&mut self) {
+        *self = HitSoundList::default();
+    }
+
+    /// `0x5FF9A0`.
     pub fn post(&mut self, e: SlotEntry) {
         if self.entries.len() < 3 {
+            if e.second < self.min {
+                self.min = e.second;
+                self.min_index = self.entries.len();
+            }
             self.entries.push(e);
             return;
         }
-        let (idx, min) = self.entries.iter().enumerate().fold((0, f32::MAX), |(i, m), (k, x)| if x.second < m { (k, x.second) } else { (i, m) });
-        if e.second > min {
-            self.entries[idx] = e;
+        if self.min <= e.second && e.second != self.min {
+            self.entries[self.min_index] = e;
+            if let Some(lower) = self.entries.iter().position(|x| x.second < self.min) {
+                self.min = self.entries[lower].second;
+                self.min_index = lower;
+            }
         }
     }
 
@@ -94,7 +109,7 @@ pub fn read(
 ) -> Outcome {
     if let Some(cell) = matrix_a.cell(m.particle_key, m.damage_key) {
         if cell[3] != 0 {
-            list.post(SlotEntry { guid: m.round, word: cell[3], first: GUARD_FLOATS.0, second: GUARD_FLOATS.1 });
+            list.post(SlotEntry { guid: m.round, word: cell[3], first: GUARD_FLOATS.0, second: GUARD_FLOATS.1, at: m.pos });
             return Outcome::Guarded(cell[3]);
         }
     }
@@ -102,7 +117,7 @@ pub fn read(
     let force = force_value > 0.0;
     let cue = pair_cue(table, round_key, object_key);
     if cue != 0 {
-        list.post(SlotEntry { guid: m.hit, word: cue, first: 1.0, second: force_value });
+        list.post(SlotEntry { guid: m.hit, word: cue, first: 1.0, second: force_value, at: m.pos });
     }
     Outcome::Cue { cue, force, keys: (round_key, object_key) }
 }
@@ -129,17 +144,27 @@ mod tests {
         assert_eq!(pair_cue(&t, 0xBB, 0xBB), 3);
     }
 
-    /// The list takes 3, then replaces its smallest second float with a larger one only.
+    /// The list takes 3; a fourth post replaces entry 0 when its second float is above the tracked minimum (0.0 after the reset), and
+    /// not otherwise; a negative second float lowers the minimum, and the entry holding it is the one replaced.
     #[test]
-    fn the_list_keeps_three_and_replaces_its_smallest() {
+    fn the_list_keeps_three_and_the_fourth_replaces_the_tracked_entry() {
         let mut l = HitSoundList::default();
-        let e = |g, s| SlotEntry { guid: g, word: 0, first: 1.0, second: s };
+        let e = |g, s| SlotEntry { guid: g, word: 0, first: 1.0, second: s, at: [0.0; 3] };
         for (g, s) in [(1, 5.0), (2, 3.0), (3, 9.0)] {
             l.post(e(g, s));
         }
-        l.post(e(4, 2.0));
-        assert_eq!(l.entries().iter().map(|x| x.guid).collect::<Vec<_>>(), [1, 2, 3], "smaller than all: dropped");
+        l.post(e(4, 0.0));
+        assert_eq!(l.entries().iter().map(|x| x.guid).collect::<Vec<_>>(), [1, 2, 3], "equal to the minimum 0.0: dropped");
         l.post(e(5, 4.0));
-        assert_eq!(l.entries().iter().map(|x| x.guid).collect::<Vec<_>>(), [1, 5, 3], "replaces the entry with 3.0");
+        assert_eq!(l.entries().iter().map(|x| x.guid).collect::<Vec<_>>(), [5, 2, 3], "replaces entry 0, though 3.0 is smaller");
+        l.post(e(6, 1.0));
+        assert_eq!(l.entries().iter().map(|x| x.guid).collect::<Vec<_>>(), [6, 2, 3], "the minimum is still 0.0: entry 0 again");
+        l.reset();
+        assert!(l.entries().is_empty());
+        for (g, s) in [(1, 5.0), (2, -1.0), (3, 9.0)] {
+            l.post(e(g, s));
+        }
+        l.post(e(4, 2.0));
+        assert_eq!(l.entries().iter().map(|x| x.guid).collect::<Vec<_>>(), [1, 4, 3], "a negative post is the tracked minimum, entry 1");
     }
 }
