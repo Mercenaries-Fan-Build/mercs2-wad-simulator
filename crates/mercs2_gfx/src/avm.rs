@@ -1973,6 +1973,20 @@ mod tests {
         assert_eq!(num(get(&mut p, "answer")), 42.0);
     }
 
+    /// The round map's movie keeps its place as `list.pop(); list.push(place)` and reads `list[0]`.
+    #[test]
+    fn pop_and_shift_take_from_the_ends() {
+        let mut p = player(vec![vec![]]);
+        let list = p.new_array(vec![Value::Number(1.0), Value::Number(2.0), Value::Number(3.0)]);
+        assert_eq!(num(p.call_method(&list, "pop", &[]).unwrap()), 3.0);
+        assert_eq!(num(p.call_method(&list, "shift", &[]).unwrap()), 1.0);
+        assert_eq!(num(p.call_method(&list, "pop", &[]).unwrap()), 2.0);
+        assert!(matches!(p.call_method(&list, "pop", &[]).unwrap(), Value::Undefined));
+        assert!(matches!(p.call_method(&list, "shift", &[]).unwrap(), Value::Undefined));
+        p.call_method(&list, "push", &[Value::Number(4.0)]).unwrap();
+        assert_eq!(num(p.get_member(&list, "0").unwrap()), 4.0);
+    }
+
     #[test]
     fn a_listener_added_twice_is_held_once() {
         let mut p = player(vec![vec![]]);
