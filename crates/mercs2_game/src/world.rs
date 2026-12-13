@@ -4062,15 +4062,7 @@ impl Mercs2Game {
         use mercs2_engine::onfoot::ThrowEvent;
         match t {
             ThrowEvent::Press { weapon } => {
-                {
-                    let w = ctx.world.borrow();
-                    let Some(e) = self.guids.borrow().entity_of(weapon) else { return };
-                    let row = w.get::<&mut mercs2_engine::combat::components::RuntimeWeapon>(e);
-                    if let Ok(mut rw) = row {
-                        rw.reserve = rw.reserve.saturating_sub(1);
-                        println!("[grenade] press: weapon 0x{weapon:08X} count now {}", rw.reserve);
-                    }
-                }
+                println!("[grenade] press: weapon 0x{weapon:08X}");
                 self.grenade_weapon = weapon;
                 self.hero_post(mercs2_engine::combat::thrown::EVENT_GRAB);
             }
@@ -4132,6 +4124,25 @@ impl Mercs2Game {
         let Some(owner) = self.guids.borrow().key_of(hero) else { return };
         let pos = self.player.pos.to_array();
         if name == thrown::CLIP_CREATE_EXPLOSIVE_PROP && self.grenade_in_hand.is_none() {
+            // `0x51A260` (`createexplosiveprop`, `0x51B91D`): a count of 0 leaves without making the prop (`0x51A2E8`..`0x51A2EB`);
+            // otherwise the count falls by one (`0x51A2F1`..`0x51A2F4`). The CheatInfiniteAmmo test (`0x51A2D5`, `0x520EF0`) and the
+            // WeaponThrown `+4 == -1` test (`0x51A2DE`) that skip the decrement are not ported: logged once at the count.
+            {
+                let w = ctx.world.borrow();
+                let Some(e) = self.guids.borrow().entity_of(self.grenade_weapon) else { return };
+                let row = w.get::<&mut mercs2_engine::combat::components::RuntimeWeapon>(e);
+                match row {
+                    Ok(mut rw) if rw.reserve > 0 => {
+                        rw.reserve -= 1;
+                        println!("[grenade] createexplosiveprop: weapon 0x{:08X} count now {}", self.grenade_weapon, rw.reserve);
+                    }
+                    Ok(_) => {
+                        println!("[grenade] createexplosiveprop: weapon 0x{:08X} has none left (0x51A2E8): no prop", self.grenade_weapon);
+                        return;
+                    }
+                    Err(_) => return,
+                }
+            }
             let made = stream.borrow_mut().hold_object(&mut ctx.world.borrow_mut(), thrown::GRENADE_PROJECTILE, owner, self.grenade_weapon, pos);
             match made {
                 Ok(Some(key)) => {
