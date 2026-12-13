@@ -189,6 +189,9 @@ impl GuiEvent {
             // The minimap record (`0x5EFBF0`, 7 words): `+0x24..+0x2C` the focus, `+0x30` the rotation; the
             // factory's allocation is zero-filled (INFERRED, as the equip record's).
             GuiEvent::MinimapUpdate => Some(vec![0; 4]),
+            // The vehicle-name record (`0x5F1000`, 0x30 bytes): `+0x28` the vehicle shown, 0 after the parse
+            // (`0x5F0D58`). The port also keeps the plate's name key and faction as words 1 and 2.
+            GuiEvent::VehicleNameUpdate => Some(vec![0; 3]),
             _ => None,
         }
     }
@@ -320,6 +323,8 @@ pub enum GuiArg {
     /// A Lua number (the exe pushes single floats).
     Num(f32),
     Bool(bool),
+    /// A light userdata holding the int (the type-2 push, as the vehicle name's faction `0x5F0EC1..0x5F0F0F`).
+    Handle(u32),
     /// A pushed nil (a slot the exe's push writes with type 0, `0x5EF800`).
     Nil,
     Str(String),
@@ -363,6 +368,18 @@ fn checker_args(event: GuiEvent, stored: &[u32]) -> LuaResult<Vec<GuiArg>> {
             ])])
         }
         GuiEvent::MinimapUpdate => Ok((0..4).map(|i| GuiArg::Num(f32::from_bits(stored[i]))).collect()),
+        // Payload `0x5F0E30`: no vehicle (`+0x28` = 0) pushes one nil (`0x5F0FCA`). Else the name as the string
+        // `"[0x%08x]"` of the vehicle's `LocalizedName` key (`0x5F0E71`, fmt `0xBB8734`), or `"[yellow]Unknown
+        // Vehicle"` (`0xBBAF84`) when it has none; the faction as a light userdata, nil when it has none
+        // (`0x5F0F11`); and a bool the port holds false (`0x5F0F89`: the player's flag bit 2 and the byte `0x1176106`).
+        GuiEvent::VehicleNameUpdate => {
+            if stored[0] == 0 {
+                return Ok(vec![GuiArg::Nil]);
+            }
+            let name = if stored[1] != 0 { format!("[0x{:08x}]", stored[1]) } else { "[yellow]Unknown Vehicle".to_string() };
+            let faction = if stored[2] != 0 { GuiArg::Handle(stored[2]) } else { GuiArg::Nil };
+            Ok(vec![GuiArg::Str(name), faction, GuiArg::Bool(false)])
+        }
         other => Err(mercs2_luac::rt::Error::RuntimeError(format!(
             "{}: no checker is modelled for this GUI event",
             other.name()
@@ -381,6 +398,8 @@ fn same_state(event: GuiEvent, record: &[u32], observed: &[u32]) -> bool {
         }
         // `0x5EFB49..0x5EFB6F`: four `ucomiss` against the record; a NaN is never equal.
         GuiEvent::MinimapUpdate => (0..4).all(|i| f32::from_bits(record[i]) == f32::from_bits(observed[i])),
+        // `0x5F0D70`: posts when the vehicle (`+0x28`) differs from the one shown; the name and faction follow it.
+        GuiEvent::VehicleNameUpdate => record[0] == observed[0],
         _ => record == observed,
     }
 }
@@ -1765,6 +1784,7 @@ fn gui_arg_value(lua: &Lua, arg: &GuiArg) -> LuaResult<Value> {
     Ok(match arg {
         GuiArg::Num(n) => Value::Number(*n),
         GuiArg::Bool(b) => Value::Boolean(*b),
+        GuiArg::Handle(h) => Value::LightUserData(mercs2_luac::rt::LightUserData(*h as usize as *mut std::ffi::c_void)),
         GuiArg::Nil => Value::Nil,
         GuiArg::Str(s) => Value::String(lua.create_string(s)?),
         GuiArg::Table(fields) => {
