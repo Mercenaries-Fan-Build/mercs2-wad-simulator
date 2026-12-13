@@ -913,8 +913,10 @@ pub trait EngineHost {
         false
     }
     /// `Vehicle.SetParts(veh, part, on)`: the part by name (`LightFront`, `LightBrake`, `LightReverse`, ...).
-    fn vehicle_set_parts(&mut self, veh: u64, part: &str, on: bool) {
+    /// Answers whether `part` is a name the exe's switch takes (`0x5E9AA0` then answers `true`).
+    fn vehicle_set_parts(&mut self, veh: u64, part: &str, on: bool) -> bool {
         let _ = (veh, part, on);
+        false
     }
     /// `Vehicle.OpenDoor(veh, door)` / `Vehicle.CloseDoor(veh, door)`: `door` is the door's name.
     fn vehicle_set_door(&mut self, veh: u64, door: &str, open: bool) {
