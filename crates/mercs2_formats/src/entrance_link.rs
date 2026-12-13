@@ -23,6 +23,9 @@ pub const CLASS: &str = "EntranceLink";
 pub const PARAMETERS_CLASS: &str = "EntranceParameters";
 const RECORD: usize = 12;
 const PARAMETERS_RECORD: usize = 28;
+/// The `EntranceToSeat` component class.
+pub const TO_SEAT_CLASS: &str = "EntranceToSeat";
+const TO_SEAT_RECORD: usize = 12;
 
 /// One entrance of a vehicle template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +113,42 @@ pub fn template_entrance_parameters(we: &WorldEntity) -> Result<BTreeMap<u32, En
                 if out.insert(k, p).is_some() {
                     return Err(format!("{PARAMETERS_CLASS}: template 0x{k:08X} has two records"));
                 }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One `EntranceToSeat` row of a seat template (version 0x81, 12 bytes; the container `0xDF8288` keeps a seat's rows in
+/// order): `+0` `EntranceLinkName`, `+4` bit 0 `CanEnter`, bit 1 `CanExit`, `+8` `EntranceDirection`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntranceToSeat {
+    /// `EntranceLinkName`: the `NAME` of an `EntranceLink` row of the vehicle.
+    pub name: u32,
+    /// `+4` bit 0.
+    pub can_enter: bool,
+    /// `+4` bit 1.
+    pub can_exit: bool,
+    /// `+8` `EntranceDirection`.
+    pub direction: u32,
+}
+
+/// Every seat template's `EntranceToSeat` rows, by seat template key, in the archive's order. A record of another
+/// size is an error.
+pub fn template_entrance_to_seat(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<EntranceToSeat>>, String> {
+    let mut out: BTreeMap<u32, Vec<EntranceToSeat>> = BTreeMap::new();
+    for c in we.groups_of(TO_SEAT_CLASS) {
+        for r in &c.records {
+            let Payload::Fixed(b) = &r.payload else {
+                return Err(format!("{TO_SEAT_CLASS}: a record of keys {:08X?} is not fixed-size", r.keys));
+            };
+            if b.len() != TO_SEAT_RECORD {
+                return Err(format!("{TO_SEAT_CLASS}: keys {:08X?}: a record of {} bytes, not {TO_SEAT_RECORD}", r.keys, b.len()));
+            }
+            let w = words::<3>(b);
+            let row = EntranceToSeat { name: w[0], can_enter: w[1] & 1 != 0, can_exit: w[1] & 2 != 0, direction: w[2] };
+            for &k in &r.keys {
+                out.entry(k).or_default().push(row);
             }
         }
     }
