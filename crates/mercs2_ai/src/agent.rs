@@ -13,7 +13,7 @@ use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
 
 use crate::avoidance::AvoidBlock;
-use crate::nav::{AgentBody, Cursor, EntityTransform, Follower, Route};
+use crate::nav::{AgentBody, Avoidance, Cursor, EntityTransform, Follower, Route, SteerAgent, SteerRequest, Steering, DIRTY_TANGENT, FOLLOW_UNGUARDED};
 
 /// The anchor distance the constructor writes before it reads an `Anchor` record (x360 `DAT_82DE896C`).
 pub const ANCHOR_DIST_UNSET: f32 = -1.0;
@@ -143,6 +143,29 @@ impl SeatController {
     }
 }
 
+/// Where his way stands, the bits 21 to 24 of `inner + 0x14`; 0: he has none.
+pub const PATH_MASK: u32 = 0x1E0_0000;
+/// A way to the destination is wanted (`0x558B04`).
+pub const PATH_WANTED: u32 = 0x40_0000;
+/// The bits `0x558A50` clears of them.
+const PATH_RESTART: u32 = 0x1A0_0000;
+/// A destination that moved (the square, along the ground) by more than this share of the square of the way that was left,
+/// and this, is a new one (`0xB9854C`, `0xBA8724`).
+const NEW_SHARE: f32 = 0.2;
+const NEW_LEAST: f32 = 0.4;
+/// A smaller move than this (the square) is none (`0xB977F8`).
+const MOVED: f32 = 1.0e-4;
+
+/// The avoidance stage (`0x55D860`) with its bit clear: the move stays as it is. STAND-IN for the stage itself
+/// ([`crate::avoidance`]): what it asks of the world has no answerer in the port.
+struct NoAvoidance;
+
+impl Avoidance for NoAvoidance {
+    fn apply(&mut self, _: &mut Vec3) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 /// `inner + 0x14` on foot.
 pub const KIND_ON_FOOT: u8 = 0;
 pub const KIND_CAR: u8 = 1;
@@ -206,6 +229,49 @@ impl Agent {
     /// The kind byte: [`KIND_ON_FOOT`] or a [`SeatController::kind`].
     pub fn kind(&self) -> u8 {
         self.mode as u8
+    }
+
+    /// `0x558DD0` -> `0x558C60`: where he is to go. A new destination starts the follower anew and asks for a way; one
+    /// that moved a little moves the end of the way he is on. Whether a way is asked for.
+    pub fn set_destination(&mut self, to: Vec3) -> bool {
+        if !to.is_finite() {
+            return false;
+        }
+        let flat = |v: Vec3| v.x * v.x + v.z * v.z;
+        let moved = self.destination - to;
+        let far = flat(self.destination - self.body.pos) * NEW_SHARE + NEW_LEAST;
+        if self.mode & PATH_MASK == 0 || flat(moved) > far {
+            self.follower.restart(&self.body, self.guid, self.vehicle);
+            self.route = Route::new();
+            self.destination = to;
+            self.mode = self.mode & !PATH_RESTART | PATH_WANTED;
+            return true;
+        }
+        if moved.length_squared() > MOVED {
+            self.destination = to;
+            if let Some(i) = self.route.last() {
+                let end = self.route.node_mut(i);
+                end.pos = to;
+                end.dirty |= DIRTY_TANGENT & 3;
+            }
+            self.follower.flags |= FOLLOW_UNGUARDED;
+        }
+        false
+    }
+
+    /// `0x56A0D0` -> `0x56A110`: the step of his way to the destination at `speed`, a share of the stick. `posture` is 0
+    /// upright, 1 on one knee, 2 lying (the bits 17 to 20 of `inner + 0x14`).
+    pub fn walk(&self, speed: f32, posture: u32) -> Result<Steering, String> {
+        let steer = SteerAgent {
+            entity: self.guid,
+            pos: self.body.pos,
+            destination: self.destination,
+            lock_timer: self.anchor.dist,
+            lock_flags: self.anchor.flags,
+            mode: self.mode | posture << 17,
+        };
+        let request = SteerRequest { speed, look: false, near_slowdown: false, p4: Vec3::ZERO };
+        self.follower.steering(&steer, &request, &self.route, &mut NoAvoidance)
     }
 
     /// `FUN_822D8580(mem, guid)`, in the exe's order, for the parts the port holds. `rng` is the game's random
@@ -332,6 +398,23 @@ mod tests {
 
     fn on_foot(anchor: Option<AnchorRecord>, transform: Option<EntityTransform>) -> AgentInputs {
         AgentInputs { transform, anchor, seat: None }
+    }
+
+    /// A first destination asks for a way; a small move of it does not, a large one does again. Without a way he goes
+    /// straight there at the speed given, on one knee only a short way, and not at all when he is anchored to the spot.
+    #[test]
+    fn he_walks_straight_to_where_he_is_to_go() {
+        let mut a = Agent::construct(1, &on_foot(None, None), &mut Lcg::new(1));
+        assert!(a.set_destination(Vec3::new(0.0, 1.66, -88.0)));
+        assert!(!a.set_destination(Vec3::new(2.0, 1.66, -88.0)));
+        assert_eq!(a.destination.x, 2.0);
+        assert!(a.set_destination(Vec3::new(60.0, 1.66, -88.0)));
+        a.set_destination(Vec3::new(0.0, 0.0, 10.0));
+        let s = a.walk(0.6, 0).expect("a walk");
+        assert!(s.moved && !s.rises && (s.velocity - Vec3::new(0.0, 0.0, 0.6)).length() < 1e-3, "{s:?}");
+        assert!(a.walk(0.6, 1).expect("a walk").rises);
+        a.anchor.dist = 0.0;
+        assert_eq!(a.walk(0.6, 0).map(|s| (s.moved, s.velocity)), Ok((false, Vec3::ZERO)));
     }
 
     /// The constructor takes 12 draws: one into `+0x528`, ten timers, one into `+0x528` again.
