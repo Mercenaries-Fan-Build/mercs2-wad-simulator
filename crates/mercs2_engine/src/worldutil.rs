@@ -642,6 +642,9 @@ impl TemplateRecords {
         for (k, v) in pc::template_prop_physics(we)? {
             physics.entry(k).or_default().prop = Some(v);
         }
+        for (k, v) in pc::template_debris_mass(we)? {
+            physics.entry(k).or_default().debris_mass = Some(v);
+        }
         for (k, v) in pc::template_buoyancy(we)? {
             physics.entry(k).or_default().buoyancy = Some(v);
         }
@@ -778,6 +781,8 @@ pub struct EntityPhysics {
     pub owner_components: u16,
     /// `_PropPhysics`.
     pub prop: Option<mercs2_formats::physics_components::PropPhysics>,
+    /// `_DebrisPhysics`' `Mass`, the template's.
+    pub debris_mass: Option<f32>,
     /// `Buoyancy`.
     pub buoyancy: Option<mercs2_formats::physics_components::Buoyancy>,
     /// `PhysicsPropertyGravityScaler`.
@@ -801,6 +806,7 @@ impl EntityPhysics {
         EntityPhysics {
             owner_components: self.owner_components | t.owner_components,
             prop: self.prop.or(t.prop),
+            debris_mass: self.debris_mass.or(t.debris_mass),
             buoyancy: self.buoyancy.or(t.buoyancy),
             gravity_scale: self.gravity_scale.or(t.gravity_scale),
             default_activate: self.default_activate.or(t.default_activate),
@@ -1059,6 +1065,7 @@ impl PlacedCatalog {
                 None => self.own_crashable.remove(&e.key),
             };
             let own_physics = EntityPhysics {
+                debris_mass: None,
                 owner_components: own_owner.iter().enumerate().fold(0, |m, (k, keys)| if keys.contains(&e.key) { m | 1 << k } else { m }),
                 prop: own_prop.get(&e.key).copied(),
                 buoyancy: own_buoyancy.get(&e.key).copied(),
@@ -1109,6 +1116,14 @@ impl PlacedCatalog {
             }
         }
         Ok(ents.iter().map(|e| e.key).collect())
+    }
+
+    /// Give the spawned `key` the model `model` in place of its template's (the spawn record's `+0x10`, `0x004B6A70`).
+    pub fn dress(&mut self, key: u32, model: u32) -> Result<PlacedObject, String> {
+        let o = self.objects.get_mut(&key).ok_or_else(|| format!("0x{key:08X} is to wear model 0x{model:08X}, but it is not catalogued"))?;
+        o.model = Some(model);
+        o.node = node_source(key, Some(model), false, None, None, None)?;
+        Ok(*o)
     }
 
     /// Add a runtime spawn of `template` as key `key` (the spawn worker `FUN_00673070`): its template's
