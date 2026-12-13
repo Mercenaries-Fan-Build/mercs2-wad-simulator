@@ -2002,10 +2002,15 @@ pub fn fire_context_action(lua: &Lua, player: u64, object: u64) -> LuaResult<usi
         .borrow()
         .regs
         .iter()
-        .filter(|(_, r)| r.kind == KIND_CONTEXT_ACTION && r.subject.is_none_or(|s| s == player) && r.context_object.is_none_or(|o| o == object))
+        .filter(|(_, r)| r.kind == KIND_CONTEXT_ACTION && r.subject.is_none_or(|s| s == player || ROSTER_SENTINELS.contains(&s)) && r.context_object.is_none_or(|o| o == object))
         .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
         .collect();
     let n = fired.len();
+    if n == 0 {
+        let m = mgr.borrow();
+        let held: Vec<(Option<u64>, Option<u64>)> = m.regs.values().filter(|r| r.kind == KIND_CONTEXT_ACTION).map(|r| (r.subject, r.context_object)).collect();
+        println!("[context] no ContextAction handler for player 0x{player:08X} object 0x{object:08X}; registered (player, object): {held:X?}");
+    }
     for (h, callback, mut cbargs, persistent) in fired {
         cbargs.push(Guid::from(player).into_lua(lua)?);
         call_handler(&callback, Variadic::from_iter(cbargs), "Event.ContextAction");
