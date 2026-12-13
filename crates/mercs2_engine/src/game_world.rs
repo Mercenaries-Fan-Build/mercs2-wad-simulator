@@ -7537,6 +7537,11 @@ impl StreamingWorld {
         }
     }
 
+    /// Whether `key` was hidden by [`Self::set_visible`].
+    pub fn is_hidden(&self, key: u32) -> bool {
+        self.hidden.contains(&key)
+    }
+
     /// The caller owns `key`'s ECS entity (the player's character, which the game builds itself): the
     /// executor builds no entity for it, and removes the one it built at the next presented step.
     pub fn adopt(&mut self, key: u32) {
