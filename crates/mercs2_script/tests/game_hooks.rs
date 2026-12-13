@@ -997,6 +997,127 @@ fn h_event_create_oneshot_fires_once() {
     assert_eq!(hits, 1, "one-shot Create handler should fire exactly once");
 }
 
+// --- Event.ObjectHealth (hero.lua CreateDropEvent: CreatePersistent {uGuid, "<", health}, HealthDropped) ---
+#[test]
+fn objecthealth_persistent_fires_every_tick_while_it_holds() {
+    let (sh, _h) = setup();
+    let r: String = sh
+        .eval(
+            r#"_hits = 0; _args = "none"
+               local g = Player.GetLocalCharacter()
+               Object.SetHealth(g, 40)
+               Event.CreatePersistent(Event.ObjectHealth, {g, "<", 50}, function(tag, hp, op) _hits = _hits + 1; _args = tag .. "|" .. hp .. "|" .. op end, {"x"})
+               Event.__pump(0.1); Event.__pump(0.1); Event.__pump(0.1)
+               return _hits .. "/" .. _args"#,
+        )
+        .unwrap();
+    assert_eq!(r, "3/x|40|<", "fires on each tick; the callback gets its cbargs, then (health, op)");
+}
+#[test]
+fn objecthealth_create_fires_once_then_is_removed() {
+    let (sh, _h) = setup();
+    let hits: i64 = sh
+        .eval(
+            r#"_n = 0
+               local g = Player.GetLocalCharacter()
+               Object.SetHealth(g, 40)
+               Event.Create(Event.ObjectHealth, {g, "<", 50}, function() _n = _n + 1 end)
+               Event.__pump(0.1); Event.__pump(0.1)
+               return _n"#,
+        )
+        .unwrap();
+    assert_eq!(hits, 1, "a one-shot registration fires once");
+}
+#[test]
+fn objecthealth_waits_for_its_comparison_and_reports_its_op() {
+    let (sh, _h) = setup();
+    let r: String = sh
+        .eval(
+            r#"_n = 0; _op = "none"
+               local g = Player.GetLocalCharacter()
+               Object.SetHealth(g, 40)
+               Event.CreatePersistent(Event.ObjectHealth, {g, ">", 50}, function(hp, op) _n = _n + 1; _op = op end)
+               Event.__pump(0.1)
+               local before = _n
+               Object.SetHealth(g, 60)
+               Event.__pump(0.1)
+               return before .. "|" .. _n .. "|" .. _op"#,
+        )
+        .unwrap();
+    assert_eq!(r, "0|1|>", "40 > 50 fails, 60 > 50 holds");
+}
+#[test]
+fn objecthealth_each_op_compares_as_the_exe_and_reports_its_flags() {
+    // (op string, health, fires, the op the callback gets). Threshold is 50 throughout.
+    let rows = [
+        ("=", 50, true, "="),
+        ("!=", 50, true, "="),
+        ("<", 50, false, "<"),
+        ("<=", 50, true, "<="),
+        (">", 50, false, ">"),
+        (">=", 50, true, ">="),
+        ("", 40, true, ""),
+        ("", 60, false, ""),
+    ];
+    for (op, health, fires, reported) in rows {
+        let (sh, _h) = setup();
+        let code = format!(
+            r#"_n = 0; _got = "none"
+               local g = Player.GetLocalCharacter()
+               Object.SetHealth(g, {health})
+               Event.Create(Event.ObjectHealth, {{g, "{op}", 50}}, function(hp, o) _n = _n + 1; _got = o end)
+               Event.__pump(0.1)
+               return _n, _got"#
+        );
+        let (n, got): (i64, String) = sh.eval(&code).unwrap();
+        let want = if fires { (1, reported.to_string()) } else { (0, "none".to_string()) };
+        assert_eq!((n, got), want, "op {op:?} at health {health}");
+    }
+}
+#[test]
+fn objecthealth_four_argument_form_is_registered_and_never_answered() {
+    let (sh, _h) = setup();
+    let (registered, hits): (bool, i64) = sh
+        .eval(
+            r#"_n = 0
+               local g = Player.GetLocalCharacter()
+               Object.SetHealth(g, 40)
+               local e = Event.Create(Event.ObjectHealth, {g, 0, "<", 50}, function() _n = _n + 1 end)
+               Event.__pump(0.1); Event.__pump(0.1)
+               return e ~= nil, _n"#,
+        )
+        .unwrap();
+    assert!(registered, "the exe's parse accepts the four-argument form");
+    assert_eq!(hits, 0, "the node's health is not ported, so it is never answered");
+}
+#[test]
+fn objecthealth_rejected_arguments_return_nil() {
+    let (sh, _h) = setup();
+    let (no_subject, no_threshold, nil_threshold): (bool, bool, bool) = sh
+        .eval(
+            r#"local g = Player.GetLocalCharacter()
+               return Event.Create(Event.ObjectHealth, {nil, "<", 50}, function() end) == nil,
+                      Event.Create(Event.ObjectHealth, {g, "<"}, function() end) == nil,
+                      Event.Create(Event.ObjectHealth, {g, "<", nil}, function() end) == nil"#,
+        )
+        .unwrap();
+    assert!(no_subject && no_threshold && nil_threshold, "{no_subject} {no_threshold} {nil_threshold}");
+}
+#[test]
+fn objecthealth_roster_sentinel_is_registered_and_never_answered() {
+    let (sh, _h) = setup();
+    // The hero is at 100: a `>` 50 on the sentinel would fire if the walk ran against the hero by accident.
+    let hits: i64 = sh
+        .eval(
+            r#"_n = 0
+               Event.CreatePersistent(Event.ObjectHealth, {Player.GetAnyCharacter(), ">", 50}, function() _n = _n + 1 end)
+               Event.__pump(0.1)
+               return _n"#,
+        )
+        .unwrap();
+    assert_eq!(hits, 0, "the roster walk is not ported, so the sentinel is never answered");
+}
+
 // --- Sys world-load handshake (mrxmissionflow Autosave; boot RequestGameState) ---
 fn h_sys_requestgamestate_recorded() {
     let (sh, host) = setup();
