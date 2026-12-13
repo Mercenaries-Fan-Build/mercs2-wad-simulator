@@ -300,9 +300,10 @@ pub trait EngineHost {
         [0.0; 3]
     }
     /// `Pg.GetObjectsInArea` (`0x005D4910`): the keys of the objects in the box of half-side `radius` around
-    /// `centre`. `filtered` is whether the call passed its fifth argument. A host with no world has none.
-    fn objects_in_area(&mut self, centre: [f32; 3], radius: f32, filtered: bool) -> Vec<u64> {
-        let _ = (centre, radius, filtered);
+    /// `centre`. `filter` is the fifth argument when the call passed a string: a label expression. A host with no world
+    /// has none.
+    fn objects_in_area(&mut self, centre: [f32; 3], radius: f32, filter: Option<&str>) -> Vec<u64> {
+        let _ = (centre, radius, filter);
         Vec::new()
     }
     /// `Object.GetYaw` (`0x005CC4E0`): the heading in degrees, `None` when GetTransform (`FUN_00665AF0`) finds no
