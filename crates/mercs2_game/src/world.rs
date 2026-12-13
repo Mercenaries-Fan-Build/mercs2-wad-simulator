@@ -4206,36 +4206,8 @@ impl Mercs2Game {
         let Some(owner) = self.guids.borrow().key_of(hero) else { return };
         let pos = self.player.pos.to_array();
         if name == thrown::CLIP_CREATE_EXPLOSIVE_PROP && self.grenade_in_hand.is_none() {
-            // `0x51A260` (`createexplosiveprop`, `0x51B91D`): a count of 0 leaves without making the prop (`0x51A2E8`..`0x51A2EB`);
-            // otherwise the count falls by one (`0x51A2F1`..`0x51A2F4`). An owner with a CheatInfiniteAmmo row (`0x51A2D5`,
-            // `0x520EF0` on `0xDF9B10`) or a WeaponThrown row whose `+4` (MaxAmmoReserve) is -1 (`0x51A2DE`) skips both the
-            // zero test and the decrement (`jne` / `je` to `0x51A2F8`).
-            let infinite = {
-                let cheat = self.player.entity.is_some_and(|h| ctx.world.borrow().get::<&mercs2_engine::combat::CheatInfiniteAmmo>(h).is_ok());
-                let unlimited = match stream.borrow().weapon_thrown_infinite(self.grenade_weapon) {
-                    Ok(u) => u,
-                    Err(e) => {
-                        eprintln!("[grenade] createexplosiveprop: 0x{:08X}'s WeaponThrown row was not read: {e}", self.grenade_weapon);
-                        return;
-                    }
-                };
-                cheat || unlimited
-            };
-            if !infinite {
-                let w = ctx.world.borrow();
-                let Some(e) = self.guids.borrow().entity_of(self.grenade_weapon) else { return };
-                let row = w.get::<&mut mercs2_engine::combat::components::RuntimeWeapon>(e);
-                match row {
-                    Ok(mut rw) if rw.reserve > 0 => {
-                        rw.reserve -= 1;
-                        println!("[grenade] createexplosiveprop: weapon 0x{:08X} count now {}", self.grenade_weapon, rw.reserve);
-                    }
-                    Ok(_) => {
-                        println!("[grenade] createexplosiveprop: weapon 0x{:08X} has none left (0x51A2E8): no prop", self.grenade_weapon);
-                        return;
-                    }
-                    Err(_) => return,
-                }
+            if !self.take_one_grenade(ctx, hero, self.grenade_weapon) {
+                return;
             }
             let made = stream.borrow_mut().hold_object(&mut ctx.world.borrow_mut(), thrown::GRENADE_PROJECTILE, owner, self.grenade_weapon, pos);
             match made {
@@ -4258,6 +4230,70 @@ impl Mercs2Game {
                 Ok(None) => println!("[grenade] 0x{key:08X} was not held"),
                 Err(e) => eprintln!("[grenade] 0x{key:08X} was not let go: {e}"),
             }
+        }
+    }
+
+    /// `0x51A260`'s count, before it makes the prop: a count of 0 leaves without one (`0x51A2E8`..`0x51A2EB`); otherwise the
+    /// count falls by one (`0x51A2F1`..`0x51A2F4`). An owner with a CheatInfiniteAmmo row (`0x51A2D5`, `0x520EF0` on `0xDF9B10`)
+    /// or a WeaponThrown row whose `+4` (MaxAmmoReserve) is -1 (`0x51A2DE`) skips both the zero test and the decrement
+    /// (`jne` / `je` to `0x51A2F8`).
+    fn take_one_grenade(&self, ctx: &mercs2_engine::app::Ctx, owner: mercs2_core::Entity, weapon: u32) -> bool {
+        let Some(stream) = self.stream.as_ref() else { return false };
+        let w = ctx.world.borrow();
+        match stream.borrow().weapon_thrown_infinite(weapon) {
+            Ok(true) => return true,
+            Ok(false) if w.get::<&mercs2_engine::combat::CheatInfiniteAmmo>(owner).is_ok() => return true,
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("[grenade] createexplosiveprop: 0x{weapon:08X}'s WeaponThrown row was not read: {e}");
+                return false;
+            }
+        }
+        let Some(e) = self.guids.borrow().entity_of(weapon) else { return false };
+        let Ok(mut rw) = w.get::<&mut mercs2_engine::combat::components::RuntimeWeapon>(e) else { return false };
+        if rw.reserve == 0 {
+            println!("[grenade] createexplosiveprop: weapon 0x{weapon:08X} has none left (0x51A2E8): no prop");
+            return false;
+        }
+        rw.reserve -= 1;
+        println!("[grenade] createexplosiveprop: weapon 0x{weapon:08X} count now {}", rw.reserve);
+        true
+    }
+
+    /// [`Self::grenade_clip_event`] for everyone but the hero: what he throws is his weapon's AmmoTemplate, and it leaves his
+    /// hand the way and as fast as his mind gave the weapon (`RuntimeWeapon +0x0C`, `+0x28`).
+    fn agent_grenade_event(&mut self, ctx: &mut mercs2_engine::app::Ctx, guid: u32, name: u32) {
+        use mercs2_engine::combat::{components, thrown};
+        let Some(stream) = self.stream.clone() else { return };
+        let Some(person) = self.guids.borrow().entity_of(guid) else { return };
+        let held = stream.borrow().holding(guid);
+        let done = if name == thrown::CLIP_CREATE_EXPLOSIVE_PROP {
+            let (weapon, pos) = {
+                let w = ctx.world.borrow();
+                let weapon = w.get::<&components::RuntimeInventory>(person).ok().and_then(|i| i.equipped_secondary).and_then(|e| self.guids.borrow().key_of(e));
+                (weapon, w.get::<&mercs2_core::Transform>(person).ok().map(|t| t.translation.to_array()))
+            };
+            let (Some(weapon), Some(pos), None) = (weapon, pos, held) else { return };
+            if !self.take_one_grenade(ctx, person, weapon) {
+                return;
+            }
+            let template = stream.borrow().thrown_template(weapon);
+            template.and_then(|t| stream.borrow_mut().hold_object(&mut ctx.world.borrow_mut(), t, guid, weapon, pos)).map(|key| {
+                println!("[grenade] 0x{guid:08X} has 0x{:08X} in his hand", key.unwrap_or(0));
+            })
+        } else {
+            let Some(key) = held else { return };
+            let velocity = {
+                let w = ctx.world.borrow();
+                let weapon = w.get::<&components::RuntimeInventory>(person).ok().and_then(|i| i.equipped_secondary);
+                weapon.and_then(|e| w.get::<&components::RuntimeWeapon>(e).ok().map(|r| mercs2_core::glam::Vec3::from(r.aim_dir) * f32::from_bits(r.parent)))
+            };
+            let Some(v) = velocity else { return };
+            let let_go = stream.borrow_mut().release_object(&mut ctx.world.borrow_mut(), key, guid, v.to_array());
+            let_go.map(|at| println!("[grenade] 0x{guid:08X} throws 0x{key:08X} from {at:.2?} with {:.2?}, {:.2} m/s", v.to_array(), v.length()))
+        };
+        if let Err(e) = done {
+            eprintln!("[grenade] 0x{guid:08X}: {e}");
         }
     }
 
@@ -4412,7 +4448,7 @@ impl Mercs2Game {
                         }
                     }
                 }
-                mercs2_engine::combat::thrown::CLIP_CREATE_EXPLOSIVE_PROP | mercs2_engine::combat::thrown::CLIP_RELEASE_GRENADE if hero => grenade_events.push(name),
+                mercs2_engine::combat::thrown::CLIP_CREATE_EXPLOSIVE_PROP | mercs2_engine::combat::thrown::CLIP_RELEASE_GRENADE => grenade_events.push((e.guid, name)),
                 switch::CLIP_STOW_WEAPON_RIGHT | switch::CLIP_STOW_88B9740D => steps.push(WeaponSwitchStep::Commit),
                 switch::CLIP_EQUIP_WEAPON_RIGHT | switch::CLIP_EQUIP_WEAPON_LEFT => steps.push(WeaponSwitchStep::FinishEquip),
                 _ => {
@@ -4443,8 +4479,12 @@ impl Mercs2Game {
         for step in steps {
             self.weapon_switch_step(ctx, step);
         }
-        for name in grenade_events {
-            self.grenade_clip_event(ctx, name);
+        for (guid, name) in grenade_events {
+            if guid == character {
+                self.grenade_clip_event(ctx, name);
+            } else {
+                self.agent_grenade_event(ctx, guid, name);
+            }
         }
     }
 
@@ -5391,7 +5431,7 @@ impl Mercs2Game {
             let solid = self.runtime.gameplay.physics();
             let mut ai = self.runtime.ai.borrow_mut();
             let rng = self.script_host.borrow().game_rng();
-            let mut asks = mercs2_engine::minds::Asks { havok: &self.runtime.havok, game: &self.runtime.havok_game, rng: &rng, reported: &mut self.mapper_reported, claims: Default::default() };
+            let mut asks = mercs2_engine::minds::Asks { havok: &self.runtime.havok, game: &self.runtime.havok_game, rng: &rng, reported: &mut self.mapper_reported, claims: Default::default(), throw_wait: 0.0 };
             mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &mut asks)
         };
         if orders.is_empty() {
