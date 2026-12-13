@@ -10,10 +10,11 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use mercs2_core::glam::Vec3;
-use mercs2_core::{Entity, GuidMap, PhysicsQuery, Transform, World};
+use mercs2_core::random::Lcg;
+use mercs2_core::{Entity, GuidMap, PhysicsQuery, Transform, World, WorldRay, WorldRayQuery};
 
 use crate::ai::fight::WeaponFacts;
-use crate::ai::mind::{Command, Own, Person};
+use crate::ai::mind::{Command, MindWorld, Own, Person};
 use crate::ai::planner::StartFacts;
 use crate::combat::components::{RuntimeInventory, RuntimeWeapon};
 use crate::combat::firing;
@@ -45,6 +46,51 @@ struct Body {
     sight: [f32; 2],
     dead: bool,
     seated: bool,
+    /// How high the middle of his standing body is.
+    middle: f32,
+}
+
+/// What a mind may ask of the world while it thinks ([`MindWorld`]).
+pub struct Asks<'a> {
+    /// The game's world ray.
+    pub rays: &'a dyn WorldRayQuery,
+    /// The game's random numbers (`0xDFCBAC`).
+    pub rng: &'a RefCell<Lcg>,
+    /// What has been reported, by address.
+    pub reported: &'a mut BTreeSet<u32>,
+}
+
+/// The layers that stop a step aside (`0x560A64`).
+const STEP_LAYERS: u32 = 0x6008_651C;
+
+impl MindWorld for Asks<'_> {
+    /// `0x409AE0` sweeps a box of 0.5 by 1.3 by 0.1 m from one point to the other. The port has no sweep of a box against
+    /// the world: the ray along its middle stands in for it. A failed query is no free way.
+    fn free(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool {
+        match self.rays.cast_ray(&WorldRay { from, to, layer_mask: STEP_LAYERS, ignore: &[own, target], any_hit: true }) {
+            Ok(hit) => hit.is_none(),
+            Err(e) => {
+                if self.reported.insert(0x0040_9AE0) {
+                    println!("[mind] 0x409AE0: 0x{own:08X} cannot tell whether his side is free: {e}");
+                }
+                false
+            }
+        }
+    }
+
+    fn unit(&mut self) -> f32 {
+        self.rng.borrow_mut().next_unit()
+    }
+
+    fn draw(&mut self) -> u32 {
+        self.rng.borrow_mut().next_draw()
+    }
+
+    fn unported(&mut self, what: &'static str, address: u32) {
+        if self.reported.insert(address) {
+            println!("[mind] {what} (0x{address:X}) is not ported: he does without");
+        }
+    }
 }
 
 /// One think of every agent. Answers their orders, by guid.
@@ -55,7 +101,7 @@ pub fn think(
     ai: &mut crate::ai::AiWorld,
     solid: &dyn PhysicsQuery,
     dt: f32,
-    reported: &mut BTreeSet<u32>,
+    asks: &mut Asks,
 ) -> Vec<(u32, Vec<Command>)> {
     if ai.agent_list.is_empty() {
         return Vec::new();
@@ -78,6 +124,7 @@ pub fn think(
                     sight: stream.stimulus(guid).unwrap_or(PLAIN_SIGHT),
                     dead: health.cur <= 0.0,
                     seated: actor.seated,
+                    middle: (actor.capsules[0].vertex_a[1] + actor.capsules[0].vertex_b[1]) * 0.5,
                 })
             })
             .collect()
@@ -87,7 +134,7 @@ pub fn think(
             Ok(Some(m)) => b.point = Vec3::new(m[12], m[13], m[14]),
             Ok(None) => {}
             Err(e) => {
-                if reported.insert(AIM_POINT) {
+                if asks.reported.insert(AIM_POINT) {
                     println!("[mind] the aim point of 0x{:08X} is taken {AIM_HEIGHT} m over the feet: {e}", b.guid);
                 }
             }
@@ -119,7 +166,8 @@ pub fn think(
             .collect();
         let weapon = weapon_of(world, guids, stream, me.entity);
         let agent = ai.agent_mut(handle);
-        let posture = world.get::<&mercs2_core::HumanState>(me.entity).map(|s| s.stance).unwrap_or(0);
+        let behavior = *agent.mind.behavior.get_or_insert_with(|| stream.ai_behavior(guid).unwrap_or_default());
+        let (posture, action) = world.get::<&mercs2_core::HumanState>(me.entity).map(|s| (s.stance, s.action)).unwrap_or((0, 0));
         let own = Own {
             guid,
             pos: me.pos,
@@ -137,12 +185,12 @@ pub fn think(
             },
             seat_link: me.seated,
             weapon,
+            action,
+            stance: posture,
+            middle: me.pos + Vec3::Y * me.middle,
+            behavior,
         };
-        let commands = agent.mind.think(&own, &people, dt, &mut |what, address| {
-            if reported.insert(address) {
-                println!("[mind] {what} (0x{address:X}) is not ported (first met by 0x{guid:08X}): he stands through it");
-            }
-        });
+        let commands = agent.mind.think(&own, &people, dt, asks);
         let doing = agent.mind.action().map_or("nothing", |a| a.name);
         if agent.doing != doing {
             println!("[mind] 0x{guid:08X}: {} -> {doing}, against 0x{:08X}", agent.doing, agent.mind.target().unwrap_or(0));
@@ -177,6 +225,28 @@ pub fn order_bodies(world: &mut World, guids: &RefCell<GuidMap>, orders: &[(u32,
             }
         }
         world.insert_one(e, BodyOrders(LocomotionInput { ..body })).map_err(|err| format!("the mind's orders for 0x{guid:08X}: {err}"))?;
+    }
+    Ok(())
+}
+
+/// The events the orders post to the HumanStateMachines (`0x423D10`), the ring records of the player's own posts.
+pub fn state_posts(orders: &[(u32, Vec<Command>)]) -> Vec<[u32; 3]> {
+    orders.iter().flat_map(|(guid, c)| c.iter().filter_map(|c| if let Command::Act(event) = c { Some([*guid, *event, 0]) } else { None })).collect()
+}
+
+/// The end of the weapon owner's reader of a state transition (`0x51C85A`, `0x51D9D0`): when `guid`'s new action is one
+/// nobody fires in (its state record's `+0x1E` is 0), a reload is over and the trigger of the weapon in use goes up.
+pub fn action_began(world: &World, weapons: &mut dyn crate::onfoot::MapperWeapons, entity: Entity, guid: u32) -> Result<(), String> {
+    let fires = match world.get::<&crate::player::state_table::HsmRecords>(entity) {
+        Ok(h) => h.current_action().map(|a| a.byte(0x1E)).transpose()?.is_some_and(|b| b != 0),
+        Err(_) => return Ok(()),
+    };
+    let in_use = weapons.inventory(guid)?.map_or(0, |i| i.in_use);
+    if !fires && in_use != 0 {
+        crate::onfoot::on_records(weapons, in_use, |r, h| {
+            r.weapon.state &= !3;
+            firing::trigger_release(r, in_use, firing::RELEASE_AIM, false, h)
+        })?;
     }
     Ok(())
 }
