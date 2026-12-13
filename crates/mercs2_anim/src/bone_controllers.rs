@@ -890,7 +890,7 @@ mod tests {
     /// gains `accel·dt` while on up to the top speed, loses `decel·dt` while off, and the angle wraps at 2π.
     #[test]
     fn local_rotation_ramps_and_wraps() {
-        let rec = LocalRotationRecord { name: 0x0997_FD5F, bone: 0x0997_FD5F, axis: [0.0, 1.0, 0.0], speed: 3.141_592, acceleration: 1.0, deceleration: 2.0, priority: 10 };
+        let rec = LocalRotationRecord { name: 0x0997_FD5F, bone: 0x0997_FD5F, axis: [0.0, 1.0, 0.0], speed: f32::from_bits(0x4049_0FD0), acceleration: 1.0, deceleration: 2.0, priority: 10 };
         let mut c = LocalRotationController::new(&rec);
         assert!(c.ramps && !c.on && c.speed == 0.0);
         c.update(0.5);
