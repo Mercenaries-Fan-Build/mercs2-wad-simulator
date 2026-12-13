@@ -28,23 +28,46 @@ pub const DEFAULT_POOL_CAP: usize = 256;
 /// Reimpl choice — the exact `DecalsUpdate` fade curve is data/unrecovered.
 pub const FADE_FRACTION: f32 = 0.25;
 
+/// The mark budget of the exe (`FUN_004996D0`, HANDOVER_READS_6I section 2): the total size above which the oldest marks go.
+pub const MARK_SIZE_BUDGET: f32 = 15000.0;
+/// The total vertex count above which the oldest marks go (`0x3E800`).
+pub const MARK_VERTEX_BUDGET: usize = 256_000;
+
 /// A mark tied to a node of an object (`FUN_00499810` keeps the mark's corners in the struck node's own frame): the
 /// object's guid, the node, and the mark's centre, facing and roll in that node's frame. Each step the pool puts
 /// them through the node's current matrix ([`DecalPool::follow`]).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
     pub guid: u32,
     pub node: u32,
     pub local_position: Vec3,
     pub local_normal: Vec3,
     pub local_tangent: Vec3,
+    /// The mark's triangles in the node's frame (empty for a mark with no triangles).
+    pub local_tris: Vec<MarkTri>,
+}
+
+/// One triangle of a mark: the model's own corners and the picture coordinate each carries (`FUN_0049718B` writes them into
+/// the candidate record, `+0x10..+0x24`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkTri {
+    pub pos: [Vec3; 3],
+    pub uv: [[f32; 2]; 3],
+}
+
+/// A mark made of the struck model's triangles, drawn with the picture the matrix row names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    /// The decal picture's name hash (a texture asset).
+    pub picture: u32,
+    pub tris: Vec<MarkTri>,
 }
 
 /// One live projected-decal instance — the projection inputs + its aging state.
 ///
 /// Position/normal/tangent/size are the **render seam** inputs the (unimplemented here) decal draw
 /// pass projects with; `age`/`lifetime`/`super_decal` are the runtime bookkeeping this pool owns.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecalInstance {
     /// Material row key (`DecalDef::key`) this instance draws with.
     pub def_key: u32,
@@ -65,6 +88,8 @@ pub struct DecalInstance {
     /// The object and model node the mark sits on, and the mark in that node's frame; `None` = the mark
     /// belongs to the world (ground, a blast).
     pub anchor: Option<Anchor>,
+    /// The model's own triangles and picture, for a mark the surface search made; `None` for a quad.
+    pub mark: Option<Mark>,
     /// Monotonic spawn sequence — the tie-breaker used to evict the oldest instance when the pool is
     /// full. Lower = older.
     seq: u64,
@@ -127,18 +152,26 @@ impl DecalPool {
     /// Reuse policy: fills a free slot if any; else, once at capacity, evicts the oldest live instance
     /// (the recovered bounded-pool recycle).
     pub fn spawn(&mut self, def: &DecalDef, position: Vec3, normal: Vec3, tangent: Vec3) -> usize {
+        self.spawn_marked(def, position, normal, tangent, def.size, None)
+    }
+
+    /// [`Self::spawn`] for a mark of the model's own triangles: `size` is the footprint the picture's row gives.
+    pub fn spawn_marked(&mut self, def: &DecalDef, position: Vec3, normal: Vec3, tangent: Vec3, size: f32, mark: Option<Mark>) -> usize {
         let seq = self.next_seq;
         self.next_seq += 1;
+        let is_mark = mark.is_some();
         let inst = DecalInstance {
             def_key: def.key,
             position,
             normal,
             tangent,
-            size: def.size,
+            size,
             age: 0.0,
-            lifetime: def.lifetime,
+            // A mark has no timer: the exe removes marks by budget only ([`MARK_SIZE_BUDGET`], [`MARK_VERTEX_BUDGET`]).
+            lifetime: if is_mark { 0.0 } else { def.lifetime },
             super_decal: def.super_decal,
             anchor: None,
+            mark,
             seq,
             alive: true,
         };
@@ -146,6 +179,16 @@ impl DecalPool {
         // Prefer a free (previously unlocked) slot.
         if let Some(idx) = self.slots.iter().position(|s| !s.alive) {
             self.slots[idx] = inst;
+            if is_mark {
+                self.enforce_mark_budget(idx);
+            }
+            return idx;
+        }
+        // A mark grows the pool; the budget, not the cap, bounds it.
+        if is_mark {
+            self.slots.push(inst);
+            let idx = self.slots.len() - 1;
+            self.enforce_mark_budget(idx);
             return idx;
         }
         // Grow until the cap.
@@ -165,12 +208,37 @@ impl DecalPool {
         idx
     }
 
+    /// Free the oldest marks (never `keep`, the one just made) while the marks' total size or total vertex count is over budget.
+    fn enforce_mark_budget(&mut self, keep: usize) {
+        loop {
+            let (mut size, mut verts) = (0.0f32, 0usize);
+            for s in self.slots.iter().filter(|s| s.alive) {
+                if let Some(m) = &s.mark {
+                    size += s.size;
+                    verts += 3 * m.tris.len();
+                }
+            }
+            if size <= MARK_SIZE_BUDGET && verts <= MARK_VERTEX_BUDGET {
+                return;
+            }
+            let oldest = self.slots.iter().enumerate().filter(|(i, s)| s.alive && s.mark.is_some() && *i != keep).min_by_key(|(_, s)| s.seq).map(|(i, _)| i);
+            match oldest {
+                Some(i) => self.slots[i].alive = false,
+                None => return,
+            }
+        }
+    }
+
     /// Tie slot `idx`'s mark to `guid`'s `node`, whose world matrix is `node_world` now: the mark's world centre, facing
     /// and roll are taken into the node's frame. A slot that is not live is left alone.
     pub fn anchor(&mut self, idx: usize, guid: u32, node: u32, node_world: Mat4) {
         let Some(s) = self.slots.get_mut(idx).filter(|s| s.alive) else { return };
         let inv = node_world.inverse();
+        let local_tris = s.mark.as_ref().map_or_else(Vec::new, |m| {
+            m.tris.iter().map(|t| MarkTri { pos: t.pos.map(|p| inv.transform_point3(p)), uv: t.uv }).collect()
+        });
         s.anchor = Some(Anchor {
+            local_tris,
             guid,
             node,
             local_position: inv.transform_point3(s.position),
@@ -185,12 +253,17 @@ impl DecalPool {
     pub fn follow(&mut self, frame: &mut dyn FnMut(u32, u32) -> Result<Option<Mat4>, String>) -> (usize, Vec<String>) {
         let (mut freed, mut errors) = (0, Vec::new());
         for s in self.slots.iter_mut().filter(|s| s.alive) {
-            let Some(a) = s.anchor else { continue };
+            let Some(a) = s.anchor.as_ref() else { continue };
             match frame(a.guid, a.node) {
                 Ok(Some(m)) => {
                     s.position = m.transform_point3(a.local_position);
                     s.normal = m.transform_vector3(a.local_normal);
                     s.tangent = m.transform_vector3(a.local_tangent);
+                    if let Some(mark) = s.mark.as_mut() {
+                        for (t, l) in mark.tris.iter_mut().zip(&a.local_tris) {
+                            t.pos = l.pos.map(|p| m.transform_point3(p));
+                        }
+                    }
                 }
                 Ok(None) => {
                     s.alive = false;
@@ -247,6 +320,43 @@ mod tests {
 
     fn def(key: u32, lifetime: f32) -> DecalDef {
         DecalDef { lifetime, ..DecalDef::placeholder(key) }
+    }
+
+    /// A mark of the model's own triangles goes with its node: put through a node matrix that has moved 20 m, its corners move
+    /// with it and keep their picture coordinates; the picture stays.
+    #[test]
+    fn a_mark_of_triangles_follows_its_nodes_matrix() {
+        let mut pool = DecalPool::new(4);
+        let tri = MarkTri { pos: [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)], uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]] };
+        let mark = Mark { picture: 0xA58E_EC4D, tris: vec![tri] };
+        let idx = pool.spawn_marked(&def(1, 0.0), Vec3::ZERO, Vec3::Z, Vec3::X, 0.08, Some(mark));
+        pool.anchor(idx, 7, 9, Mat4::IDENTITY);
+        let moved = Mat4::from_translation(Vec3::new(20.0, 0.0, 0.0));
+        let (freed, errors) = pool.follow(&mut |g, n| Ok((g == 7 && n == 9).then_some(moved)));
+        assert_eq!((freed, errors.len()), (0, 0));
+        let inst = pool.iter_live().next().unwrap();
+        let m = inst.mark.as_ref().unwrap();
+        assert_eq!(m.picture, 0xA58E_EC4D);
+        assert_eq!(m.tris[0].pos[1], Vec3::new(21.0, 0.0, 0.0));
+        assert_eq!(m.tris[0].uv, tri.uv);
+        assert_eq!(inst.size, 0.08, "the footprint is the row's, not the table def's");
+    }
+
+    /// A mark never ages out; over the vertex budget the oldest marks go, the newest stays.
+    #[test]
+    fn marks_have_no_timer_and_the_oldest_go_over_the_vertex_budget() {
+        let mut pool = DecalPool::new(4);
+        let tri = MarkTri { pos: [Vec3::ZERO, Vec3::X, Vec3::Y], uv: [[0.0; 2]; 3] };
+        let big = |n: usize| Mark { picture: 1, tris: vec![tri; n] };
+        let a = pool.spawn_marked(&def(1, 2.0), Vec3::ZERO, Vec3::Z, Vec3::X, 0.08, Some(big(40_000)));
+        assert_eq!(pool.update(1000.0), 0, "a mark has no lifetime");
+        let b = pool.spawn_marked(&def(1, 2.0), Vec3::ZERO, Vec3::Z, Vec3::X, 0.08, Some(big(40_000)));
+        let c = pool.spawn_marked(&def(1, 2.0), Vec3::ZERO, Vec3::Z, Vec3::X, 0.08, Some(big(10_000)));
+        assert_eq!(pool.live_count(), 2, "120000 + 120000 + 30000 vertices is over 256000: the oldest went");
+        let _ = (a, b, c);
+        let mut live: Vec<usize> = pool.iter_live().map(|s| s.mark.as_ref().map_or(0, |m| m.tris.len())).collect();
+        live.sort_unstable();
+        assert_eq!(live, vec![10_000, 40_000], "the first 40000-triangle mark is the one that went");
     }
 
     #[test]
