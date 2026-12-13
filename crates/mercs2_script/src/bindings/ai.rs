@@ -9,9 +9,14 @@
 //! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("Ai")`. Nothing else in
 //! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
-use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use mercs2_luac::rt::{Function, IntoLua, Lua, MultiValue, Result as LuaResult, Value};
 
 use super::{Installed, NsBuilder, Required};
+use crate::attribution::call_handler;
 use crate::{AiPath, AiPriority, Guid, SharedHost};
 
 /// Extract an AI actor guid from an order argument: a bare handle, or a `{AIGuid=…}`/`{Guid=…}` table
@@ -68,12 +73,55 @@ fn push_goal(host: &SharedHost, first: &Value, verb: Option<String>) -> Option<i
         };
         return host.borrow_mut().ai_path_goal(guid.raw(), target.raw(), how, priority);
     }
+    if verb.eq_ignore_ascii_case("Enter") {
+        // `0x5A613F`: without a Target the goal is refused; the Haste of `vz/pmccon003.lua` is read by nothing
+        if target == Guid::NONE {
+            return None;
+        }
+        let role = t.get::<String>("Role").map_or(0, |r| mercs2_formats::hash::pandemic_hash_m2(&r));
+        return host.borrow_mut().ai_seat_goal(guid.raw(), target.raw(), role, priority);
+    }
     let at = match verb.to_ascii_lowercase().as_str() {
         "moveto" => place("Location"),
         "movetopos" => place("Target"),
         _ => None,
     };
     host.borrow_mut().ai_goal(guid.raw(), &verb, target.raw(), at, priority)
+}
+
+/// The `Callback`s of the orders that still run, by whose and which: the function and its `CallbackData`.
+type OrderCallbacks = Rc<RefCell<BTreeMap<(u64, u32), (Function, Vec<Value>)>>>;
+
+/// `Ai.Goal` (`0x5A70B0`) with what is common to every verb: `Force` takes away the orders he has (`0x5A71F3`, without a
+/// word to their callbacks), and `Callback` with `CallbackData` waits for the end of this one (`0x5A6DC7`).
+fn give_order(host: &SharedHost, callbacks: &OrderCallbacks, first: &Value, verb: Option<String>) -> Option<i64> {
+    let Value::Table(t) = first else { return push_goal(host, first, verb) };
+    let guid = guid_of(first).raw();
+    if t.get::<bool>("Force").unwrap_or(false) {
+        host.borrow_mut().ai_remove_goal(guid, 0);
+        callbacks.borrow_mut().retain(|k, _| k.0 != guid);
+    }
+    let handle = push_goal(host, first, verb)?;
+    if let (Ok(f), Ok(order @ 1..)) = (t.get::<Function>("Callback"), u32::try_from(handle)) {
+        let data = match t.get::<Value>("CallbackData") {
+            Ok(Value::Table(d)) => d.sequence_values::<Value>().filter_map(Result::ok).collect(),
+            _ => Vec::new(),
+        };
+        callbacks.borrow_mut().insert((guid, order), (f, data));
+    }
+    Some(handle)
+}
+
+/// `0x567DB0`: the order `handle` of `guid` is over. Its `Callback` is called with its `CallbackData`, whose order it was,
+/// and 1 when he did what it said, 0 when it was given up.
+pub fn fire_order_over(lua: &Lua, guid: u64, handle: u32, done: bool) -> LuaResult<()> {
+    let Some(callbacks) = lua.app_data_ref::<OrderCallbacks>().map(|c| c.clone()) else { return Ok(()) };
+    let entry = callbacks.borrow_mut().remove(&(guid, handle));
+    let Some((f, mut args)) = entry else { return Ok(()) };
+    args.push(Guid::from(guid).into_lua(lua)?);
+    args.push(Value::Number(if done { 1.0 } else { 0.0 }));
+    call_handler(&f, MultiValue::from_vec(args), "Ai.Goal Callback");
+    Ok(())
 }
 
 /// Pull the spawner-adjust fields the host cares about out of a `TweakAttachedSpawners` options table:
@@ -180,7 +228,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // Ai.Goal(guid, "verb")  OR  Ai.Goal{AIGuid=guid, Goal='verb', ...}  (code map §5 table form).
     let h = host.clone();
-    b.real("Goal", lua.create_function(move |_, (first, maybe_goal): (Value, Option<String>)| Ok(push_goal(&h, &first, maybe_goal)))?)?;
+    let callbacks = OrderCallbacks::default();
+    lua.set_app_data(callbacks.clone());
+    let cbs = callbacks.clone();
+    b.real("Goal", lua.create_function(move |_, (first, maybe_goal): (Value, Option<String>)| Ok(give_order(&h, &cbs, &first, maybe_goal)))?)?;
 
     // Ai.RemoveGoal{AIGuid, Handle} or (guid, handle): handle 0 is every goal the scripts gave him.
     let h = host.clone();
@@ -189,7 +240,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             Value::Table(t) => t.get::<f32>("Handle").ok(),
             _ => handle,
         };
-        Ok(handle.is_some_and(|n| h.borrow_mut().ai_remove_goal(guid_of(&first).raw(), n as u32)))
+        let guid = guid_of(&first).raw();
+        if let Some(n) = handle {
+            callbacks.borrow_mut().retain(|k, _| k.0 != guid || (n as u32 != 0 && k.1 != n as u32));
+        }
+        Ok(handle.is_some_and(|n| h.borrow_mut().ai_remove_goal(guid, n as u32)))
     })?)?;
 
     // Ai.Enable(guid, on): an agent that is off does nothing.
