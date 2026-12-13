@@ -132,6 +132,9 @@ pub struct GameplaySystems {
     object_deaths: Vec<[u32; 3]>,
     /// The guids whose kill reached the OnDeath call (`0x5246E9`) since the last [`Self::take_object_script_deaths`].
     object_script_deaths: Vec<u32>,
+    /// The damage messages with an amount above 0 that the damage queue's applier took since the last [`Self::take_damage_seen`]:
+    /// what the queue's category-0 readers (`GuiPlayerReceiveDamage`, slot `0x5F0A60`) are given.
+    damage_seen: Vec<crate::combat::damage::DamageMessage>,
     /// The hit ring `0x117D028` with retail's six readers ([`crate::subscriber_queue::HIT_SUBSCRIBERS`]): the rounds' hit
     /// messages are posted to it, the damage reader pops its own in the weapon pass, the effect reader (reader 6) after the
     /// marks ([`Self::take_effect_hits`]).
@@ -235,6 +238,7 @@ impl GameplaySystems {
             human_deaths: Vec::new(),
             object_deaths: Vec::new(),
             object_script_deaths: Vec::new(),
+            damage_seen: Vec::new(),
             hit_ring: crate::subscriber_queue::HitRingGame::default(),
             hit_sound_keys: std::collections::BTreeMap::new(),
             explosions: Default::default(),
@@ -417,6 +421,12 @@ impl GameplaySystems {
     /// object-death queue ([`crate::script_host::GameScriptHost::post_object_death`]).
     pub fn take_object_deaths(&mut self) -> Vec<[u32; 3]> {
         std::mem::take(&mut self.object_deaths)
+    }
+
+    /// The damage messages the applier took since the last call, in order, for the script host's HUD readers
+    /// ([`crate::script_host::GameScriptHost::post_damage_seen`]).
+    pub fn take_damage_seen(&mut self) -> Vec<crate::combat::damage::DamageMessage> {
+        std::mem::take(&mut self.damage_seen)
     }
 
     /// The guids the kill handler ran the ObjectScript `OnDeath` lookup for since the last call, in order.
@@ -653,6 +663,7 @@ impl GameplaySystems {
             self.hit_ring.drain_unported(sub)?;
         }
         let mut messages: Vec<_> = damage.take_applier()?.iter().map(crate::combat::damage::DamageMessage::from_slot).collect();
+        self.damage_seen.extend(messages.iter().filter(|m| 0.0 < m.amount).copied());
         let flight = &mut self.weapons.flight;
         crate::combat::damage::damage_pass(world, &flight.table, &mut messages, &mut finish_host, &mut flight.kills)?;
         // `Object.Kill`'s records (`FUN_0042BE60`): the queue holds 0x400, a push past it is dropped.
