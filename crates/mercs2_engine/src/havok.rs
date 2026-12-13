@@ -2115,7 +2115,7 @@ const CAST_RECORD_24: u32 = 0xEEEE_FFFF;
 pub use crate::combat::damage::DamageMessage;
 
 /// The vector `[0x11766F0]`..`[0x11766F8]` the owner's `+0xB4` hands `0x407B20` twice (0 in both captures).
-pub(crate) const ZERO_VECTOR_11766F0: [f32; 3] = [0.0; 3];
+pub const ZERO_VECTOR_11766F0: [f32; 3] = [0.0; 3];
 
 /// The owner's vtable `+0xB4`, `0x433820(ecx = owner; the same words as +0xB0)` (`ret 0x1C`; all 15 owner vtables):
 /// nothing when `0x5857E0(0x17BC098, owner + 0x10)` answers a `PhysicsPropertyUncrushable` row (`0x43383C`) or
@@ -5704,6 +5704,10 @@ pub struct HavokGame {
     /// the seat path posts into it ([`crate::riding::drain_seat_changes`]); the pump's link-event arm ([`Self::pump_link_events`])
     /// and the seat pump ([`crate::riding::seat_pump`]) pop their own events; [`step`] drains the logging ones.
     pub link_queue: crate::subscriber_queue::LinkQueueGame,
+    /// The kind-0 link events the seat pump took for the entrance enter `0x538FE0`, as (rider, entrance), in pop order:
+    /// the streaming world runs them ([`crate::game_world::StreamingWorld::entrance_enter`]) after the step, as the
+    /// seat pump holds no streaming world.
+    pub entrance_enters: Vec<(u32, u32)>,
     /// The owner message queue `0x1235E80` ([`OwnerMessage`]), in post order, waiting for the pump's arm
     /// `0x405538` ([`Self::pump_owner_messages`]).
     owner_messages: Vec<OwnerMessage>,
