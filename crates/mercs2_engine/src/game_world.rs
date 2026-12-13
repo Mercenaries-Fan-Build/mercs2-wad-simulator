@@ -3521,6 +3521,13 @@ impl StreamingWorld {
         self.templates.player_controllers.get(&template)
     }
 
+    /// The `ControllerPlayer` record `0x5857E0` finds for the object `key` (`GetMaxReserveAmmo`, `0x5EAA30`): the one its
+    /// SceneObject template carries (INFERRED that an instance holds its template's values, as the camera's read does).
+    pub fn object_controller_player(&self, key: u32) -> Option<mercs2_formats::human_physics::ControllerPlayer> {
+        let template = self.guids.borrow().scene(key).map(|r| r.template)?;
+        self.templates.player_controllers.get(&template).copied()
+    }
+
     /// How many `Label` rows `key` has through its template (`0x6499F0`'s walk, as [`Self::has_label`] reads them).
     /// `Pg.GetObjectsInArea`'s filter (`0x5F8E50`, `nLabels < 1` returns false) rejects an object with none, whatever
     /// the expression.
