@@ -2097,6 +2097,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
                 remote: false,
                 in_game: true,
                 aim_point, moving: false, player_entry: false,
+                posture: 0,
             };
             let mut posted = None;
             host_of(&mut events, &mut camera, &mut fx, &reported, &mut |h| {
@@ -2333,6 +2334,7 @@ fn the_gun_fires_through_the_runtime_tick() {
                 remote: false,
                 in_game: true,
                 aim_point, moving: false, player_entry: false,
+                posture: 0,
             };
             // the mapper through the runtime's fire host, as world.rs calls it
             let players = player_world.roster.iter().filter(|p| p.viewport != -1).count() as u32;
@@ -2442,4 +2444,96 @@ fn the_gun_fires_through_the_runtime_tick() {
     assert_eq!(dry_posts, [[keys.0, firing::EVENT_DRY_FIRE, 0, 0]], "the dry fire on the press is the one post drained");
     assert_eq!(dry_camera, 0, "no camera shot");
     println!("[fire] runtime tick, empty gun: posts {dry_posts:08X?}");
+}
+
+/// A person that is not the hero takes the crouched stance through the same per-frame pass: the OC soldier's HumanStateMachine
+/// moves to Crouched (the setter `0x68CC00`, as the row of a `Crouch` event does), the controller Update dispatches `0xC8886020`
+/// (`0x689B90`, branch `0x689D47`), and the soldier holds a crouched node (vtable `0xBD30A0`: the table `0xCFFD68`, none of the
+/// pool) whose 39 samplers are all bound and whose first plays another clip than the Upright node's. Stood up again, the
+/// crouched node's track is cut at once, its count reaches 0 and it is deleted (no pool release), and the Upright node is built
+/// from the pool.
+#[test]
+fn a_crouched_person_gets_the_crouched_node_through_the_per_frame_pass() {
+    use mercs2_anim::soldier::SoldierClass;
+    use mercs2_engine::spawn::{StanceNode, CROUCHED_STANCE, DEFAULT_STANCE};
+    use std::{cell::RefCell, rc::Rc};
+    const IDLE: u32 = 0xB4DA_003B;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
+    let pos = [2305.8, -33.7, 1516.1];
+    sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+    let soldier = sw.spawn(OC_SOLDIER, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+    let ops = sw.take_human_ops();
+    let mut game = mercs2_engine::havok::HavokGame::default();
+    drain(&ecs, &mut game, ops, &mut wired(&mut sw));
+    let e = guids.borrow().entity_of(soldier).expect("bound");
+    give_palette(&ecs, e);
+    assert!(holds_a_soldier_node(&ecs, e), "idx42 built the soldier's LandMovement node");
+    let mut rng = mercs2_core::random::Lcg::game();
+    let mut pass = |sw: &mut mercs2_engine::game_world::StreamingWorld, game: &mut mercs2_engine::havok::HavokGame| {
+        let passes = mercs2_engine::spawn::update_human_controllers(&ecs.borrow(), &mut game.transition_queue, 1.0 / 30.0, &mut rng, &mut PassReads { sw, guids: &guids, player: None })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(passes.len(), 1);
+        let p = passes.into_iter().next().expect("one human");
+        (p.dispatched, p.released_wrappers)
+    };
+    let state = |class_of: &dyn Fn(&mercs2_engine::spawn::HumanAnimationControllerNEW) -> usize| class_of(&ecs.borrow().get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap());
+    // the first Update: the soldier's own primary item rebuilds Upright, the bare node goes back; then settle
+    let first = pass(&mut sw, &mut game);
+    assert_eq!(first.0, [DEFAULT_STANCE]);
+    for _ in 0..10 {
+        assert!(pass(&mut sw, &mut game).0.is_empty(), "settled Upright");
+    }
+    let upright_idle = {
+        let w = ecs.borrow();
+        let c = w.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap();
+        let Some(StanceNode::Soldier(p)) = &c.node else { panic!("the Upright soldier node") };
+        assert!(p.node.pooled && p.node.class == SoldierClass::Upright);
+        p.node.samplers[0].clip.as_ref().map(|k| k.hash)
+    };
+    assert!(upright_idle.is_some(), "the Upright idle sampler holds a clip");
+
+    // Crouched
+    let found = mercs2_engine::spawn::hsm_set_state(&ecs.borrow(), &mut game.transition_queue, e, soldier, CROUCHED_STANCE, IDLE).unwrap_or_else(|e| panic!("{e}"));
+    assert!(found, "the state table has Crouched / Idle");
+    let (dispatched, released) = pass(&mut sw, &mut game);
+    assert_eq!(dispatched, [CROUCHED_STANCE], "the controller dispatches the crouched stance (0x689D47)");
+    assert_eq!(released.len(), 1, "the Upright node's track is cut at once (0x689D99) and its node goes back to the pool");
+    {
+        let w = ecs.borrow();
+        let c = w.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap();
+        let Some(StanceNode::Soldier(p)) = &c.node else { panic!("the crouched node") };
+        assert!(!p.node.pooled && p.node.class == SoldierClass::Crouched, "a node of its own, not the pool's");
+        assert_eq!(p.node.b[6], 1, "Init bound a clip on every sampler");
+        let crouched_idle = p.node.samplers[0].clip.as_ref().map(|k| k.hash);
+        assert!(crouched_idle.is_some() && crouched_idle != upright_idle, "the crouched table's first sampler plays another clip: {crouched_idle:08X?} against {upright_idle:08X?}");
+        println!("[crouch] NPC 0x{soldier:08X}: crouched node, sampler 0 clip {crouched_idle:08X?}, Upright's {upright_idle:08X?}");
+    }
+    for _ in 0..12 {
+        assert!(pass(&mut sw, &mut game).0.is_empty());
+    }
+    assert_eq!(state(&|c| c.released.len()), 0);
+
+    // Upright again
+    assert!(mercs2_engine::spawn::hsm_set_state(&ecs.borrow(), &mut game.transition_queue, e, soldier, DEFAULT_STANCE, IDLE).unwrap_or_else(|e| panic!("{e}")));
+    let (dispatched, released) = pass(&mut sw, &mut game);
+    assert_eq!(dispatched, [DEFAULT_STANCE]);
+    assert!(released.is_empty(), "the crouched node is not the pool's: its count reaching 0 deletes it (0x736950), no release walk");
+    assert_eq!(state(&|c| c.released.len()), 0);
+    for _ in 0..12 {
+        assert!(pass(&mut sw, &mut game).0.is_empty());
+    }
+    let w = ecs.borrow();
+    let c = w.get::<&mercs2_engine::spawn::HumanAnimationControllerNEW>(e).unwrap();
+    assert!(matches!(&c.node, Some(StanceNode::Soldier(p)) if p.node.pooled && p.node.class == SoldierClass::Upright));
 }
