@@ -389,7 +389,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // Pg.GetObjectsInArea(x, y, z, radius, [filter]) -> { guid, ... } (`0x005D4910`): the objects of the world's
     // box query `0x404480` around the point whose class (vtable `+0xE0`) is one of 0, 2, 3, 4, 6, 10, 12, and
-    // that pass the optional filter `FUN_005f8330` (a SecuROM stub, not read).
+    // that pass the optional filter `FUN_005f8330` (a string is a label expression).
     let h = host.clone();
     b.real(
         "GetObjectsInArea",
@@ -401,8 +401,22 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             };
             let t = lua.create_table()?;
             let (Some(x), Some(y), Some(z), Some(r)) = (num(0), num(1), num(2), num(3)) else { return Ok::<Table, mercs2_luac::rt::Error>(t) };
-            let filtered = !matches!(args.get(4), None | Some(Value::Nil));
-            for (i, g) in h.borrow_mut().objects_in_area([x, y, z], r, filtered).into_iter().enumerate() {
+            let expr = match args.get(4) {
+                Some(Value::String(s)) => Some(s.to_string_lossy().to_string()),
+                None => None,
+                // A fifth argument that is present and not a string is a filter that matches nothing: on the original
+                // `Pg.GetObjectsInArea(x, y, z, r, nil)` and `(…, false)` answer an empty table where the four-argument
+                // call answers every object (scene `weapons/objects_in_area`).
+                Some(Value::Nil | Value::Boolean(false)) => Some(String::new()),
+                Some(_) => {
+                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("[unported] Pg.GetObjectsInArea: a fifth argument that is neither a string nor nil/false (an ObjectFilter handle?) is not read (0x5F8330); it matches nothing");
+                    }
+                    Some(String::new())
+                }
+            };
+            for (i, g) in h.borrow_mut().objects_in_area([x, y, z], r, expr.as_deref()).into_iter().enumerate() {
                 t.set(i + 1, crate::Guid(g))?;
             }
             Ok(t)
