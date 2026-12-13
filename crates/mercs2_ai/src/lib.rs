@@ -118,14 +118,25 @@ impl AiWorld {
         }
     }
 
-    /// How `who` feels about `whom`, each a person with his faction (`0x5880D0`): what was said of the two themselves,
-    /// else of the one and the other's faction, else of their factions. INFERRED order; the exe's table is not read.
+    /// How `who` feels about `whom`, each a person with his faction (`0x5880D0`, the lookup x360 `FUN_822F02C0`): what is
+    /// said of the two themselves, else of the one and the other's faction, else the same for his own faction. With
+    /// nothing said, two of one faction like each other at 100, others are indifferent.
     pub fn feeling(&self, who: (u32, u32), whom: (u32, u32)) -> i32 {
         [(who.0, whom.0), (who.0, whom.1), (who.1, whom.0), (who.1, whom.1)]
             .into_iter()
             .filter(|p| p.0 != 0 && p.1 != 0)
             .find_map(|(a, b)| self.relations.said(a, b))
-            .unwrap_or(0)
+            .unwrap_or(if who.1 != 0 && who.1 == whom.1 { RELATION_MAX } else { 0 })
+    }
+
+    /// The factions' `Relationship` records (container `0xDF7F08`): what `Ai.SetRelation` writes over. One that is set
+    /// already stays.
+    pub fn seed_relations(&mut self, records: impl Iterator<Item = (u32, u32, f32)>) {
+        for (from, to, value) in records {
+            if self.relations.said(from, to).is_none() {
+                self.relations.set(from, to, value as i32);
+            }
+        }
     }
 
     /// `Ai.DirectAction(guid, actionHash)` — post a pre-hashed action to the ring.
@@ -168,9 +179,13 @@ mod tests {
     #[test]
     fn a_feeling_is_the_persons_own_before_his_factions() {
         let mut ai = AiWorld::new();
-        ai.set_relation(1, 2, -100);
+        ai.seed_relations([(1, 2, -100.0), (2, 3, 50.0)].into_iter());
         assert_eq!(ai.feeling((10, 1), (20, 2)), -100);
         assert_eq!(ai.feeling((20, 2), (10, 1)), 0);
+        assert_eq!(ai.feeling((10, 1), (11, 1)), 100, "one faction");
+        ai.set_relation(1, 2, -34);
+        ai.seed_relations([(1, 2, -100.0)].into_iter());
+        assert_eq!(ai.feeling((10, 1), (20, 2)), -34, "what a script said stays");
         ai.set_relation(10, 20, 100);
         assert_eq!(ai.feeling((10, 1), (20, 2)), 100);
     }
