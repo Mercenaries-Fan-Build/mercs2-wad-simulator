@@ -674,7 +674,8 @@ pub struct FlightState {
     pub mask_flag_cd: bool,
     /// `[0x00ED56FC]`: this frame's water level, [`water_level`] at the head of `FUN_005329E0`.
     pub water_level: f32,
-    /// The hit ring `0x01532FC0` the rounds' hit messages are posted to, drained by [`hit_pass`].
+    /// The hit messages the rounds posted since the caller last took them (the post `0x00532D60`): the caller puts them on
+    /// its hit ring (`0x0117D028`), whose damage consumer (bit 2, handle `[0x01532FC0]`) hands its records to [`hit_pass`].
     pub hits: Vec<HitMessage>,
     /// The kill queue `FUN_0042BE60` pushes to, drained by pass E (`0x0051D210`).
     pub kills: Vec<crate::round_spawn::KillRecord>,
@@ -968,18 +969,47 @@ pub struct HitMessage {
     pub normal: [f32; 3],
     /// `+0x48`: the damage.
     pub amount: f32,
-    /// `+0x4C`: the hit multiplier `[esp+0x20]` (`FUN_00632050` / `FUN_006320A0` on a body; 0 for water),
-    /// as its bits.
-    pub multiplier: u32,
+    /// `+0x4C`: the hit thing's ParticleKey `[esp+0x20]` (HANDOVER_IMPACT_19T section 1.3): `FUN_006320A0(object, Bone_Head)` for
+    /// a hero's round that passes the head test on a character (`0x530BB1`), else `FUN_00632050(object, shape key)`: the terrain
+    /// key of a terrain cell, else the object's ParticleKey record of the struck part. The row of table E reader 6 takes. The
+    /// port's producer leaves it 0; the engine fills it where it posts the record to its ring (the key needs the templates'
+    /// ParticleKey rows).
+    pub particle_key: u32,
     /// `+0x50`: the round's DamageKey.
     pub damage_key: u32,
     /// `+0x54`: the surface / ModifierKey of the hit.
     pub surface_key: u32,
     /// `+0x58`: the decal call `FUN_00497180` did not run for this hit (`[esp+0x16] == 0`, `0x00530D23`).
     pub no_decal: bool,
+    /// Not in the 0x5C bytes: the serial the port's ring gives the slot (0 before it is posted), which ties a mark's
+    /// puff to the slot whose `+0x58` it clears ([`crate::impact::Impact::hit_serial`]).
+    pub serial: u32,
 }
 
 impl HitMessage {
+    /// The message of a slot's 0x5C bytes ([`bytes`](Self::bytes) read back) and its `serial`.
+    pub fn from_bytes(b: &[u8; 0x5C], serial: u32) -> HitMessage {
+        let w = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let f = |o: usize| f32::from_bits(w(o));
+        HitMessage {
+            round: w(0x00),
+            hit: w(0x04),
+            body: w(0x0C),
+            shape_key: w(0x16),
+            shape_sub: u16::from_le_bytes([b[0x1A], b[0x1B]]),
+            node: w(0x20),
+            pos: [f(0x24), f(0x28), f(0x2C)],
+            dir: [f(0x30), f(0x34), f(0x38)],
+            normal: [f(0x3C), f(0x40), f(0x44)],
+            amount: f(0x48),
+            particle_key: w(0x4C),
+            damage_key: w(0x50),
+            surface_key: w(0x54),
+            no_decal: b[0x58] != 0,
+            serial,
+        }
+    }
+
     /// The record: the fields at their offsets, `+0x08` −1, `+0x10` {−1 u16, −1 u16} and `+0x14` the low
     /// byte 0 (the call site's by-value `{0xFFFF, 0xFFFF, 0}`, `0x00530D79`–`0x00530D84`), `+0x1C` 0.
     /// Three kinds of byte the exe never writes are 0 here: `+0x15` (the by-value argument's padding,
@@ -1002,7 +1032,7 @@ impl HitMessage {
             }
         }
         put(0x48, &self.amount.to_bits().to_le_bytes());
-        put(0x4C, &self.multiplier.to_le_bytes());
+        put(0x4C, &self.particle_key.to_le_bytes());
         put(0x50, &self.damage_key.to_le_bytes());
         put(0x54, &self.surface_key.to_le_bytes());
         put(0x58, &[u8::from(self.no_decal)]);
@@ -1079,10 +1109,11 @@ pub fn met_hit(
         dir: met.dir,
         normal: met.normal,
         amount,
-        multiplier: 0,
+        particle_key: 0,
         damage_key: key,
         surface_key: met.surface,
         no_decal: true,
+        serial: 0,
     });
     if let Some(stop) = matrix.cell(key, met.surface) {
         m = stop;
@@ -1159,7 +1190,8 @@ fn stopped_pose(pos: [f32; 3], n: [f32; 3]) -> WeaponFrame {
     WeaponFrame { pos: at, stamp: 1, quat }
 }
 
-/// `FUN_0051CFF0` pass C (`0x0051D144`–`0x0051D17E`): the hit ring emptied, every message through the hit consumer
+/// `FUN_0051CFF0` pass C (`0x0051D144`–`0x0051D17E`): the hit ring's records for this consumer (`records`, popped from the
+/// ring by the caller: bit 2, the handle `[0x01532FC0]`), every message through the hit consumer
 /// `FUN_00525CE0` in order, which hands the damage it makes to `post` (the queue `0x1194470`'s post `0x406170`). Per message:
 /// 1. A hit guid above 0 posts the AI's struck stimulus (`0x00525D61`, not ported). No RuntimeProjectile row: nothing more.
 /// 2. The round's stop cell (row DamageKey, column surface) above 0: the round goes to [`stopped_pose`] (`0x00525E50`), its
@@ -1178,13 +1210,13 @@ fn stopped_pose(pos: [f32; 3], n: [f32; 3]) -> WeaponFrame {
 pub fn hit_pass(
     world: &mut World,
     table: &ProjectileTable,
-    hits: &mut Vec<HitMessage>,
+    records: Vec<HitMessage>,
     matrix: &ModifierMatrix,
     host: &mut dyn HitHost,
     impacts: &mut Vec<Impact>,
     post: &mut dyn FnMut(DamageMessage),
 ) -> Result<(), String> {
-    for h in std::mem::take(hits) {
+    for h in records {
         if h.hit as i32 > 0 {
             host.unported(0x0052_5D61, h.hit, "the AI's struck stimulus 0x0042BD90");
         }
@@ -1208,7 +1240,7 @@ pub fn hit_pass(
         if h.surface_key != WaterHit::SURFACE_KEY {
             host.unported(0x0053_0C49, h.hit, "the hit's decal and effect FUN_00497180 on a person: nothing is shown (what a person shows is not proven, HANDOVER_READS_6I section 5)");
             if !person {
-                let impact = Impact::from_hit(h.pos.into(), h.normal.into(), h.dir.into(), false).keyed(h.damage_key).hurting(hurt > 0.0).struck(h.shape_key, h.body);
+                let impact = Impact::from_hit(h.pos.into(), h.normal.into(), h.dir.into(), false).keyed(h.damage_key).hurting(hurt > 0.0).struck(h.shape_key, h.body).serial(h.serial);
                 impacts.push(if h.hit != 0 { impact.on(h.hit, h.node) } else { impact });
             }
         }
@@ -1521,7 +1553,7 @@ pub(crate) mod tests {
         let mut hits = Vec::new();
         met_hit(&mut rec, 0x4000_0001, &met, Some(DamageKeyComponent(0x74FD_1BA9)), Some(&WATER_PP), &m, &mut hits);
         let (mut posted, mut impacts) = (Vec::new(), Vec::new());
-        hit_pass(&mut world, &table, &mut hits, &m, &mut host, &mut impacts, &mut |d| posted.push(d)).unwrap();
+        hit_pass(&mut world, &table, std::mem::take(&mut hits), &m, &mut host, &mut impacts, &mut |d| posted.push(d)).unwrap();
         assert!(hits.is_empty(), "the ring is emptied");
         let pos = world.get::<&RuntimeProjectile>(e).unwrap().pose.pos;
         (posted, pos, impacts)
@@ -2148,6 +2180,32 @@ pub(crate) mod tests {
         assert_eq!(rec.ray, 1, "generation 0, slot 0");
         step(&mut rec, 0x4000_0003, Some(RuntimeOwnerGuid(0x4000_0009)), 1.0 / 60.0, &world, &mut jobs, &mut scene).unwrap();
         assert_eq!(rec.ignore, 0x4000_0001, "+0x78 is set once");
+    }
+
+    /// The 0x5C bytes of a hit message read back give the message: every field the record holds, the serial the slot's.
+    #[test]
+    fn a_hit_message_reads_back_from_its_bytes() {
+        let m = HitMessage {
+            round: 0x4000_0001,
+            hit: 0x4000_0002,
+            body: 3,
+            shape_key: 0x0002_0000,
+            shape_sub: 0x0100,
+            node: 0x1234,
+            pos: [1.0, 2.0, 3.0],
+            dir: [0.0, 0.0, 1.0],
+            normal: [0.0, 1.0, 0.0],
+            amount: 20.0,
+            particle_key: 0x1A25_FA25,
+            damage_key: 0x74FD_1BA9,
+            surface_key: 0x0D97_CED0,
+            no_decal: true,
+            serial: 0,
+        };
+        assert_eq!(HitMessage::from_bytes(&m.bytes(), 7), HitMessage { serial: 7, ..m });
+        let mut b = m.bytes();
+        b[0x58] = 0;
+        assert!(!HitMessage::from_bytes(&b, 0).no_decal);
     }
 
     /// A world that records every ray it is asked and hits on the second one.
