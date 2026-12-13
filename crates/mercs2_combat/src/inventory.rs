@@ -1208,6 +1208,61 @@ pub fn release<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder:
     Ok(true)
 }
 
+/// `[0x00B92874]` = 2.0 (the mid-mission dump): the vertical speed a dropped weapon's body is given (`0x5282E9..0x5282FB`).
+pub const DROP_KICK: f32 = 2.0;
+/// `[0x00DFDCA4]` = -0.5 (the mid-mission dump): the factor of a dropped weapon's reserve (`0x528399`).
+const DROP_RESERVE_FACTOR: f32 = -0.5;
+
+/// What `FUN_00528250` reads and writes beyond the loadout: the weapon's physics actor, its scene and render records, the
+/// holder's Ai record and the weapon's `WeaponProjectileBase`.
+pub trait DropHost: LoadoutHost {
+    /// `0x528289..0x5282FB`: the weapon's PhysicsActor (`FUN_00432740`) put back in the Havok world at the weapon's transform
+    /// with the linear velocity `velocity` (`(0, `[`DROP_KICK`]`, 0)`); a weapon with no actor does nothing. When the holder
+    /// has a live ragdoll the exe first calls `0x4336D0` with it (the weapon's bodies and the ragdoll's).
+    fn physics_dropped(&mut self, world: &World, holder: Entity, weapon: Entity, velocity: [f32; 3]) -> Result<(), String>;
+    /// `0x528315..0x528325`: `SceneObject` (`0x017C02D8`) of the weapon, `+0x1A |= 2`.
+    fn scene_object_dropped(&mut self, weapon: Entity) -> Result<(), String>;
+    /// `and word [render_object + 0x10], 0xFFFE` (`0x528359`) on the node the record `FUN_00649C60` found names.
+    fn unmark_render_object(&mut self, render_object: u32) -> Result<(), String>;
+    /// The primary branch's `[0x0198E180] |= 1` (`0x528347`).
+    fn primary_dropped_latch(&mut self) -> Result<(), String>;
+    /// `Ai` (`0x017BD1C8`) of the character has a record (`0x528373`).
+    fn has_ai_record(&self, character: Entity) -> Result<bool, String>;
+    /// `WeaponProjectileBase` (`0x017BC778`) of the weapon: `+0x1E` as the signed word `movsx` reads (`0x528391`); `None` for no record.
+    fn max_ammo_reserve(&self, weapon: Entity) -> Result<Option<i16>, String>;
+}
+
+/// `FUN_00528250(character, weapon)`, the native `Human.Inventory.DropWeapon` and the dead man's drop of `FUN_0051C200`
+/// (`0x51C7AB..0x51C7D1`): 1. the detach [`detach`] (`FUN_005280A0`; false ends it); 2. the weapon's body put back in the
+/// world and kicked ([`DropHost::physics_dropped`]); 3. `FUN_0051DFA0(weapon, -1.0, 0)` ([`LoadoutHost::dismount`]);
+/// 4. `SceneObject +0x1A |= 2`; 5. a primary (Equipment TYPE 0): the latch `[0x198E180]`, and its render object's
+/// `+0x10` bit 0 cleared; 6. with a RuntimeWeapon row, an Ai record on the character and a `WeaponProjectileBase` row,
+/// `RuntimeWeapon +0x24` (the reserve magazines) := `-floor(MaxAmmoReserve * -0.5)` truncated, as the exe computes it.
+/// Answers whether the detach went through.
+pub fn drop_native<H: DropHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity) -> Result<bool, String> {
+    if !detach(world, host, holder, weapon)? {
+        return Ok(false);
+    }
+    host.physics_dropped(world, holder, weapon, [0.0, DROP_KICK, 0.0])?;
+    host.dismount(world, weapon)?;
+    host.scene_object_dropped(weapon)?;
+    if equipment_type(world, weapon) == Some(EquipmentType::Primary) {
+        host.primary_dropped_latch()?;
+        if let Some(ro) = host.render_object(weapon)? {
+            host.unmark_render_object(ro)?;
+        }
+    }
+    if world.get::<&RuntimeWeapon>(weapon).is_ok() && host.has_ai_record(holder)? {
+        if let Some(max) = host.max_ammo_reserve(weapon)? {
+            let reserve = (-(f32::from(max) * DROP_RESERVE_FACTOR).floor()) as i32 as u16;
+            if let Ok(mut rw) = world.get::<&mut RuntimeWeapon>(weapon) {
+                rw.reserve = reserve;
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// `Human.Inventory.ReloadAll(uChar, bSomething)` `0x005BF6B0`.
 ///
 /// ⚠ **Argument 2 is required**: retail bails when it is absent, and the two shipped DLC call sites were
@@ -1386,7 +1441,8 @@ mod tests {
             Err(format!("unexpected detonator_link({weapon:?})"))
         }
         fn dismount(&mut self, _world: &mut World, mounted: Entity) -> Result<(), String> {
-            Err(format!("unexpected dismount({mounted:?})"))
+            self.calls.push(format!("dismount {mounted:?}"));
+            Ok(())
         }
         fn weapon_reaction(&mut self, hash: u32, character: Entity, weapon: Entity) -> Result<(), String> {
             self.calls.push(format!("reaction 0x{hash:08X} {character:?} {weapon:?}"));
@@ -1401,6 +1457,66 @@ mod tests {
             self.calls.push(format!("queue {weapon:?}"));
             Ok(())
         }
+    }
+
+    impl DropHost for TestHost {
+        fn physics_dropped(&mut self, _: &World, holder: Entity, weapon: Entity, velocity: [f32; 3]) -> Result<(), String> {
+            self.calls.push(format!("physics_dropped {holder:?} {weapon:?} {velocity:?}"));
+            Ok(())
+        }
+        fn scene_object_dropped(&mut self, weapon: Entity) -> Result<(), String> {
+            self.calls.push(format!("scene {weapon:?}"));
+            Ok(())
+        }
+        fn unmark_render_object(&mut self, render_object: u32) -> Result<(), String> {
+            self.calls.push(format!("unmark 0x{render_object:08X}"));
+            Ok(())
+        }
+        fn primary_dropped_latch(&mut self) -> Result<(), String> {
+            self.calls.push("latch".to_string());
+            Ok(())
+        }
+        fn has_ai_record(&self, _: Entity) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn max_ammo_reserve(&self, _: Entity) -> Result<Option<i16>, String> {
+            Ok(Some(5))
+        }
+    }
+
+    /// `FUN_00528250` (`0x51C7AB..0x51C7D1` for a dead man): the detach, the body kicked by `(0, 2.0, 0)`, the release of
+    /// the trigger, the scene mark, the primary's latch and render bit, and the reserve `-floor(5 * -0.5)` = 3 in `RuntimeWeapon +0x24`.
+    #[test]
+    fn the_native_drop_runs_the_exes_steps_in_its_order() {
+        let mut w = World::new();
+        let h = human(&mut w);
+        let g = weapon(&mut w, EquipmentType::Primary);
+        w.insert_one(g, RuntimeWeapon { reserve: 1, ..RuntimeWeapon::default() }).unwrap();
+        let mut host = TestHost { render: vec![(g, 0x77)], ..TestHost::default() };
+        ok(set_all_weapons(&mut w, &mut host, h, Some([Some(g), None, None, None])));
+        host.calls.clear();
+        assert!(ok(drop_native(&mut w, &mut host, h, g)));
+        let calls: Vec<&str> = host.calls.iter().map(String::as_str).collect();
+        let at = |what: &str| calls.iter().position(|c| c.starts_with(what)).unwrap_or_else(|| panic!("no {what} in {calls:?}"));
+        assert!(at("reaction") < at("physics_dropped") && at("physics_dropped") < at("dismount") && at("dismount") < at("scene") && at("scene") < at("latch") && at("latch") < at("unmark"), "{calls:?}");
+        assert!(host.calls.iter().any(|c| c.ends_with("[0.0, 2.0, 0.0]")), "{calls:?}");
+        assert_eq!(w.get::<&RuntimeWeapon>(g).unwrap().reserve, 3);
+        assert_eq!(w.get::<&RuntimeInventory>(h).unwrap().equipped_primary, None);
+        assert!(find_edge(&w, g, h).is_none(), "the carry edge is erased");
+    }
+
+    /// A locked holder's detach answers false and nothing else of the drop runs.
+    #[test]
+    fn a_locked_holders_native_drop_does_nothing() {
+        let mut w = World::new();
+        let h = human(&mut w);
+        let g = weapon(&mut w, EquipmentType::Primary);
+        let mut host = TestHost::default();
+        ok(set_all_weapons(&mut w, &mut host, h, Some([Some(g), None, None, None])));
+        w.get::<&mut RuntimeInventory>(h).unwrap().flags.set_locked(true);
+        host.calls.clear();
+        assert!(!ok(drop_native(&mut w, &mut host, h, g)));
+        assert!(host.calls.is_empty(), "{:?}", host.calls);
     }
 
     fn ok<T>(r: Result<T, String>) -> T {
