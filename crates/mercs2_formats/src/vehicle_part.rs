@@ -19,6 +19,9 @@ pub const PART_REVERSE: u32 = 2;
 /// `LightFront` (`0x713975A4`), part id 3.
 pub const PART_FRONT: u32 = 3;
 
+/// `CtrlRotation` (`0xC0793C78`), part id 4: `0x513C00` switches the `BoneCtrlLocalRotation` controllers of the rows of `TYPE` 4.
+pub const PART_ROTATION: u32 = 4;
+
 /// One `VehiclePart` row of a template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VehiclePart {
@@ -37,6 +40,11 @@ pub fn lamp_part_id(name: &str) -> Option<u32> {
         0x7139_75A4 => Some(PART_FRONT),
         _ => None,
     }
+}
+
+/// The part id of `CtrlRotation` ([`PART_ROTATION`]), `None` for any other name.
+pub fn rotation_part_id(name: &str) -> Option<u32> {
+    (pandemic_hash_m2(name) == 0xC079_3C78).then_some(PART_ROTATION)
 }
 
 /// Whether `Vehicle.SetParts` (`0x5E9AA0`) takes `name` as a part: the exe's switch maps eight name hashes to the
@@ -85,6 +93,16 @@ mod tests {
         assert_eq!(lamp_part_id("LightReverse"), Some(PART_REVERSE));
         assert_eq!(lamp_part_id("LightFront"), Some(PART_FRONT));
         assert_eq!(lamp_part_id("CtrlRotation"), None);
+        assert_eq!(rotation_part_id("CtrlRotation"), Some(PART_ROTATION));
+    }
+
+    /// `Vehicle.SetParts` answers `true` for the exe's eight names and nothing else (`0x5E9AA0`).
+    #[test]
+    fn set_parts_answers_true_for_the_eight_names_only() {
+        for name in ["LightBrake", "LightReverse", "LightFront", "CtrlRotation"] {
+            assert!(set_parts_name(name), "{name}");
+        }
+        assert!(!set_parts_name("NoSuchPart"));
     }
 
     #[test]
