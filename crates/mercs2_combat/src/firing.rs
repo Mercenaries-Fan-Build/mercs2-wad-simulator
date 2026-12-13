@@ -213,6 +213,10 @@ pub type WorldSpawnRound<'s> = dyn FnMut(&mut World, u32, &WeaponFrame, &mut Rou
 pub trait FireHost {
     /// `FUN_004350E0` on the RuntimeWeaponProjectile's handle `+0x00`: the weapon's RuntimeSceneObject record.
     fn weapon_record(&self, weapon: u32) -> Result<Option<WeaponRecord>, String>;
+    /// The weapon's own frame: its RuntimeSceneObject record's, else its SceneObject row's (`FUN_00665AF0`).
+    fn weapon_frame(&self, weapon: u32) -> Result<WeaponFrame, String> {
+        Err(format!("weapon 0x{weapon:08X}: FUN_0051A4A0 0x0051A547: this host holds no frame of it"))
+    }
     /// `0x00688770` on the model instance of the weapon's RuntimeSceneObject record (`+0x30`): the node `hash`'s
     /// matrix, D3D row-major, when the lookup answers above 0.
     fn weapon_node(&mut self, weapon: u32, hash: u32) -> Result<Option<[f32; 16]>, String>;
@@ -472,9 +476,9 @@ pub fn can_fire_now(rw: &RuntimeWeapon, guard: u32) -> bool {
 /// RWP's hard point (`+0x34`). With a hard point, the weapon's record's model answers the node
 /// ([`FireHost::weapon_node`]): its row 3 the position, counter 1, `FUN_008231D0` the rotation, copied into `out`
 /// (`FUN_00824790`). A hard point or flag `0x10` on a weapon without a record is retail's null read (`0x0051A4E9`,
-/// `0x0051A551`; retail defect catalog 86), an error. Not ported (G3 never reaches them), each an error by name: the
-/// copy of the record's frame under RWP flag `0x10` when the hard point is not answered (`0x0051A547`), and without
-/// the flag the identity frame and GetTransform `FUN_00665AF0` (`0x0051A55F`–`0x0051A5AF`).
+/// `0x0051A551`; retail defect catalog 86), an error. A hard point the model does not have (the Stinger's) leaves the weapon's
+/// own frame: the record's under RWP flag `0x10` (`0x0051A547`), else GetTransform's `FUN_00665AF0` with the counter one up
+/// (`0x0051A55F`–`0x0051A5AF`) ([`FireHost::weapon_frame`]).
 pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u32, hash: u32, out: &mut WeaponFrame, host: &mut H) -> Result<(), String> {
     let record = host.weapon_record(guid)?;
     let hash = if hash != 0 { hash } else { rwp.hard_point };
@@ -492,9 +496,12 @@ pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u
         if record.is_none() {
             return Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A551 copies the frame of a RuntimeSceneObject record the weapon does not have, which retail reads through null"));
         }
-        return Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A547: the muzzle from the weapon's record frame (hard point 0x{hash:08X} not answered) is not ported"));
+        copy_frame(out, &host.weapon_frame(guid)?);
+        return Ok(());
     }
-    Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A55F: the muzzle from GetTransform FUN_00665AF0 is not ported"))
+    let frame = host.weapon_frame(guid)?;
+    *out = WeaponFrame { stamp: out.stamp.wrapping_add(1), ..frame };
+    Ok(())
 }
 
 /// The per-frame fire tick `FUN_0051A740(rw, guid, dt)`, which the weapon driver's head `FUN_0051CF40` calls for
@@ -1856,6 +1863,9 @@ mod tests {
         fn weapon_record(&self, _w: u32) -> Result<Option<WeaponRecord>, String> {
             Ok(Some(WeaponRecord { byte_20: self.byte_20 }))
         }
+        fn weapon_frame(&self, _w: u32) -> Result<WeaponFrame, String> {
+            Ok(WeaponFrame { pos: [1.0, 2.0, 3.0], stamp: 7, quat: [0.0, 1.0, 0.0, 0.0] })
+        }
         fn weapon_node(&mut self, _w: u32, _hash: u32) -> Result<Option<[f32; 16]>, String> {
             Ok(self.node)
         }
@@ -1932,6 +1942,19 @@ mod tests {
 
     const CARBINE_FLASH: crate::stats::WeaponEffects =
         crate::stats::WeaponEffects { muzzle_flash_hardpoint: 0xB148_6EF3, muzzle_flash_template: 0x8000_AED5, shell_eject_hardpoint: 0x3D10_6439, shell_eject_template: 0x9000_0081 };
+
+    /// `0x0051A547`, `0x0051A55F`: a hard point the model does not answer (the Stinger's) leaves the weapon's own frame, by
+    /// flag `0x10` as a copy, else as GetTransform writes it.
+    #[test]
+    fn a_weapon_without_its_hard_point_fires_from_its_own_frame() {
+        let mut h = FlashHost { byte_20: 1, effects: None, node: None, flashes: Vec::new(), shells: Vec::new(), unported: Vec::new() };
+        for (flags, stamp) in [(RWP_SCENE_OBJECT, 8), (0, 5)] {
+            let rwp = RuntimeWeaponProjectile { flags, hard_point: 0xB148_6EF3, ..Default::default() };
+            let mut out = WeaponFrame { pos: [0.0; 3], stamp: 4, quat: [0.0; 4] };
+            muzzle_frame(&rwp, 1, 0, &mut out, &mut h).unwrap();
+            assert_eq!(out, WeaponFrame { pos: [1.0, 2.0, 3.0], stamp, quat: [0.0, 1.0, 0.0, 0.0] });
+        }
+    }
 
     /// A drawn weapon whose RuntimeWeaponProjectile has flag `0x200` asks the host for one flash per shot, with the
     /// WeaponEffects' template and hardpoint and the hardpoint's frame, and with flag `0x100` for one shell; the magazine
