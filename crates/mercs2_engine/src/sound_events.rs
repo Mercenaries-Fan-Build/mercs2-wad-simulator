@@ -66,6 +66,10 @@ const ENGINE_LEFT: u32 = 0x6C15_643B;
 const CATEGORY_SOUND: u32 = 0xDD62_BA1A;
 const CATEGORY_SOUND_WEAPON: u32 = 0xCA6B_D545;
 const CATEGORY_SOUND_SURFACE: u32 = 0x6823_7446;
+/// The door sounds `FUN_005FEEA0` posts (`0x5FEF01`, `0x5FEED7`): `pandemic_hash_m2("door_open")` for the notification
+/// "opening" and `pandemic_hash_m2("door_close")` for "closed".
+const ACTION_DOOR_OPEN: u32 = 0x60FE_BEA0;
+const ACTION_DOOR_CLOSE: u32 = 0xC4DB_FA5C;
 /// The key a sound event carries when nothing names it (`0x005FCA10`): the tables' wildcard.
 const WILDCARD: u32 = 0x27DE_7135;
 
@@ -527,6 +531,21 @@ impl SoundTranslator {
         self.post_as(Message { order: Order::Start, object: e.guid, category: Category::Clip, sound_set, action: e.b, param, value: None });
     }
 
+    /// `FUN_005FEEA0`: one door record the native drain of the door ring took. Type 2 (opening) posts `door_open` and type 5
+    /// (closed) posts `door_close`, as `{start, entity, 7, SoundEffect word 0, action, the door's name}`; every other type, and an
+    /// entity with no `SoundEffect` row (`FUN_005857E0` on `0x017BDFD8`), posts nothing. The messages carry category 7, the
+    /// number the engine's carry too.
+    pub fn door_notification(&mut self, msg: mercs2_anim::bone_controllers::DoorMessage, source: &dyn SoundSource) {
+        use mercs2_anim::bone_controllers::door_message;
+        let action = match msg.kind {
+            door_message::OPENING => ACTION_DOOR_OPEN,
+            door_message::CLOSED => ACTION_DOOR_CLOSE,
+            _ => return,
+        };
+        let Some(row) = source.sound_effect(msg.entity) else { return };
+        self.post_as(Message { order: Order::Start, object: msg.entity, category: Category::Engine, sound_set: row.sound_set, action, param: msg.name, value: None });
+    }
+
     /// `FUN_005FEF40`: one weapon event `{weapon, hash, word, owner}`.
     pub fn weapon_event(&mut self, [weapon, hash, _, owner]: [u32; 4], source: &dyn SoundSource, audio: &mut AudioEngine, rng: &mut Lcg) {
         if hash == EVENT_READIED {
@@ -767,6 +786,30 @@ mod tests {
         assert!(t.messages.is_empty(), "an unread surface stays silent");
         t.clip_event(clip(CATEGORY_SOUND_WEAPON, 2), &Fake { rows: Vec::new(), held: 0, surface: None });
         assert_eq!(t.messages.iter().map(key).collect::<Vec<_>>(), [(Order::Start, 7, Category::Clip, WILDCARD, 2, WILDCARD)]);
+    }
+
+    /// `FUN_005FEEA0`: the notification "opening" posts `door_open` and "closed" posts `door_close`, each with the entity's
+    /// sound set and the door's name; opened, closing and the open and close commands post nothing; an entity with no
+    /// `SoundEffect` row posts nothing.
+    #[test]
+    fn a_door_notification_posts_its_sound() {
+        use mercs2_anim::bone_controllers::{door_message as dm, DoorMessage};
+        let door = |kind| DoorMessage { kind, entity: 7, name: 0xD00D, flag: 1 };
+        let mut t = SoundTranslator::default();
+        let source = Fake { rows: vec![(7, 0xAAAA)], held: 0, surface: None };
+        for kind in [dm::OPEN, dm::CLOSE, dm::OPENING, dm::OPENED, dm::CLOSING, dm::CLOSED] {
+            t.door_notification(door(kind), &source);
+        }
+        let key = |m: &Message| (m.order, m.object, m.category, m.sound_set, m.action, m.param);
+        assert_eq!(
+            t.messages.iter().map(key).collect::<Vec<_>>(),
+            [(Order::Start, 7, Category::Engine, 0xAAAA, ACTION_DOOR_OPEN, 0xD00D), (Order::Start, 7, Category::Engine, 0xAAAA, ACTION_DOOR_CLOSE, 0xD00D)]
+        );
+        assert_eq!(ACTION_DOOR_OPEN, mercs2_formats::hash::pandemic_hash_m2("door_open"));
+        assert_eq!(ACTION_DOOR_CLOSE, mercs2_formats::hash::pandemic_hash_m2("door_close"));
+        let mut t = SoundTranslator::default();
+        t.door_notification(DoorMessage { entity: 9, ..door(dm::OPENING) }, &source);
+        assert!(t.messages.is_empty());
     }
 
     #[test]
