@@ -2997,6 +2997,8 @@ impl Mercs2Game {
         let mut camera_water = None;
         // The class (`vt + 0x2C`) and the anchor (`vt + 0x1C`) of the camera that ran this frame, for the glide.
         let mut glide_camera: Option<(i32, [f32; 3])> = None;
+        // The turret camera's `+0x69C` (`CameraBlendTime`), the time of a glide into it.
+        let mut turret_blend = mercs2_engine::camera_glide::NO_GLIDE;
         // `FUN_007106B0` reads render slot 1's near corners as the render last built them: the last
         // frame's projection and view.
         let near_corners = match (ctx.scene.view_projection(), self.shot_view) {
@@ -3150,7 +3152,25 @@ impl Mercs2Game {
                         looks.splice(0..0, mapped.camera);
                         self.pending_controls = Some((v.class, mapped.commands));
                     }
+                    // The gun the seat's `CameraTurret` row names: its seat's rider rides the turret camera, class 9
+                    // (`FUN_006A59D0` builds it by `FUN_00722C70`).
+                    let gun = ridden.as_ref().and_then(|(e, _, node, _)| {
+                        let seat = node.as_ref()?.seat.name;
+                        let w = ctx.world.borrow();
+                        let guns = w.get::<&mercs2_engine::vehicle::GunMounts>(*e).ok()?;
+                        let gun = guns.of_seat(seat)?;
+                        let xf = *w.get::<&Transform>(*e).ok()?;
+                        let pivot = gun.pitch_node?.0;
+                        let (eye, forward) = mercs2_engine::camera::turret_camera_pose(gun, pivot, xf.translation, xf.rotation, 0.0, mercs2_engine::camera::REST_AIM_PITCH);
+                        Some((Mat4::look_to_lh(eye, forward, Vec3::Y), gun.camera.camera_blend_time, eye))
+                    });
                     match ridden {
+                        Some(_) if gun.is_some() => {
+                            let (m, blend, eye) = gun.unwrap_or_default();
+                            turret_blend = blend;
+                            glide_camera = Some((mercs2_engine::camera_glide::class::TURRET, eye.to_array()));
+                            m
+                        }
                         // A car's or a boat's driver rides the car camera (`FUN_00716E30`) of the
                         // seat's preset.
                         Some((e, v, node, Some(controller @ ("ControllerCar" | "ControllerBoat")))) => {
@@ -3445,8 +3465,8 @@ impl Mercs2Game {
                 Some((class, anchor)) => {
                     if let (Some(old_class), Some(old)) = (self.camera_class, self.camera_last_pose) {
                         if old_class != class {
-                            // The turret time is the new camera's `+0x69C`; no camera of class 9 is built, so none is asked for.
-                            let seconds = if skips_glide(old_class, false, old.pos, class, anchor) { 0.0 } else { glide_time(old_class, class, NO_GLIDE) };
+                            // The turret time is the new camera's `+0x69C`.
+                            let seconds = if skips_glide(old_class, false, old.pos, class, anchor) { 0.0 } else { glide_time(old_class, class, turret_blend) };
                             println!("[camera] glide class {old_class} -> {class}: {seconds:.2} s");
                             self.camera_glide.start(seconds, &old, anchor);
                         }
