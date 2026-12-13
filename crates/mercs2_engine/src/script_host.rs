@@ -1962,8 +1962,11 @@ impl GameScriptHost {
     /// Not modelled: the flag test that forces the owner's own health while a vehicle is linked
     /// (relation `0xDF8458`, container `0x017BD808`, bit `0x2000`, `0x5EEB2D..0x5EEB6C`) reads as clear.
     pub fn gui_health_observation(&self, owner: u64, record: &[u32]) -> mercs2_script::GuiObservation {
-        let vehicle = self.seat_of(owner).map(|(v, _)| v).filter(|&v| v != 0);
-        let source = vehicle.unwrap_or(owner);
+        // The record's `+0x20` is the owner's character (the parse `0x5EE9D0` stores the player record's `+0x20`,
+        // `0x5EEA80`), the key of the seat relation `0xDF9160` and of the health lookup (`0x5EEAE9..0x5EEBC5`).
+        let character = self.player.borrow().roster.by_guid(owner).map_or(owner, |p| p.character);
+        let vehicle = self.seat_of(character).map(|(v, _)| v).filter(|&v| v != 0);
+        let source = vehicle.unwrap_or(character);
         let (cur, max) = self
             .health_of(source)
             .map(|h| (h.cur, h.max))
