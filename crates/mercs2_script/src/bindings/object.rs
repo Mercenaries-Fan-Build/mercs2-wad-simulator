@@ -274,7 +274,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("IsVisible", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_is_visible(guid.raw())))?)?;
     let h = host.clone();
-    b.real("SetVisible", lua.create_function(move |_, (guid, on): (Guid, bool)| { h.borrow_mut().object_set_visible(guid.raw(), on); Ok(()) })?)?;
+    b.real("SetVisible", lua.create_function(move |_, (guid, on): (Guid, Option<bool>)| Ok(h.borrow_mut().object_set_visible(guid.raw(), on.unwrap_or(true))))?)?;
 
     // --- hibernation / streaming (real: host state; part of the world-streaming spec) ---
     let h = host.clone();
