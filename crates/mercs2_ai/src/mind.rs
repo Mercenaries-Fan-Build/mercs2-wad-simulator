@@ -1126,8 +1126,8 @@ impl Mind {
         }
     }
 
-    /// `0x54BA80`, with `0x54BEB0` before it: to the entrance, and in. He is done when he belongs to the vehicle, which he
-    /// does from the start of the climb on.
+    /// `0x54BA80`, with `0x54BEB0` before it: to the entrance, and in. He is done when he sits. While he climbs in the exe
+    /// may post the use again, which `0x539022` refuses; here he waits.
     fn use_vehicle(&mut self, own: &Own, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
         let Some(way) = own.way.filter(|w| self.way == Some((w.seat, w.entrance))) else { return Outcome::Failed };
         let to = way.at - own.pos;
@@ -1140,6 +1140,9 @@ impl Mind {
         }
         if own.vehicle == way.vehicle {
             return Outcome::Done;
+        }
+        if own.seat_link {
+            return Outcome::Goes;
         }
         if !self.ordered() && far > SEAT_FAR {
             return Outcome::Failed;
@@ -1862,6 +1865,8 @@ pub(crate) mod tests {
         own.pos = Vec3::new(0.0, 0.0, 8.5);
         let out = m.think(&own, &[], DT, &mut field);
         assert!(out.contains(&Command::Enter { entrance: 4, seat: 3 }) && out.contains(&Command::Look(Vec3::X)));
+        own.seat_link = true;
+        assert!(m.think(&own, &[], DT, &mut field).is_empty(), "he climbs in");
         assert!(m.take_over().is_empty());
         (own.vehicle, own.seat_link, own.start.kind, own.start.in_vehicle) = (car, true, 7, true);
         m.think(&own, &[], DT, &mut field);
