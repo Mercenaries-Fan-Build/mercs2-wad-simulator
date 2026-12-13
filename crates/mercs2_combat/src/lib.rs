@@ -265,6 +265,9 @@ mod tests {
         fn owner_actor(&mut self, o: u32) -> Result<bool, String> {
             Err(format!("0x{o:08X}: unasked"))
         }
+        fn owner_seated(&mut self, o: u32) -> Result<bool, String> {
+            Err(format!("0x{o:08X}: unasked"))
+        }
         fn owner_node(&mut self, o: u32, _h: u32) -> Result<Option<[f32; 16]>, String> {
             Err(format!("0x{o:08X}: unasked"))
         }
