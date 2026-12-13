@@ -151,6 +151,24 @@ pub fn drain_seat_changes(
 pub const EVENT_ENTER_VEHICLE_IMMEDIATE: u32 = 0xD7DF_D0BE;
 /// `pandemic_hash_m2("ExitVehicleComplete")`, the event the leave `0x53C2C0` posts for the rider (`0x53C4B7`).
 pub const EVENT_EXIT_VEHICLE_COMPLETE: u32 = 0xF683_4DA2;
+/// `pandemic_hash_m2("Complete")`, a clip's end event: the seat pump's ring loop `0x53F400` (`0x53F40B`).
+pub const EVENT_COMPLETE: u32 = 0xB674_1F78;
+/// `pandemic_hash_m2("Abort")`, the event `0x53F400` hands to `0x5354A0` (`0x53F414`; posted at `0x6682D9`).
+pub const EVENT_ABORT: u32 = 0xD6F0_4A29;
+/// `pandemic_hash_m2("EnterVehicleOpenDoor")` (`0x539197`, `0x539317`).
+pub const EVENT_ENTER_VEHICLE_OPEN_DOOR: u32 = 0x32F4_4843;
+/// `pandemic_hash_m2("EnterVehicle")` (`0x539335`, `0x53A390`'s state-1 post).
+pub const EVENT_ENTER_VEHICLE: u32 = 0xFDB5_0EC7;
+/// `pandemic_hash_m2("EnterVehicleCloseDoor")` (`0x53A542`).
+pub const EVENT_ENTER_VEHICLE_CLOSE_DOOR: u32 = 0xEE0B_2021;
+/// `pandemic_hash_m2("ExitVehicle")` (`0x53BDF4`, `0x53C0F0`).
+pub const EVENT_EXIT_VEHICLE: u32 = 0x57B2_5A1F;
+/// `pandemic_hash_m2("ExitVehicleOpenDoor")` (`0x53BDCD`).
+pub const EVENT_EXIT_VEHICLE_OPEN_DOOR: u32 = 0x253F_F6BB;
+/// `pandemic_hash_m2("ExitVehicleCloseDoor")` (`0x53C170`).
+pub const EVENT_EXIT_VEHICLE_CLOSE_DOOR: u32 = 0xA80F_4BC9;
+/// `pandemic_hash_m2("ExitVehicleDitch")` (`0x53B7CA`, flag 0).
+pub const EVENT_EXIT_VEHICLE_DITCH: u32 = 0x361E_8497;
 /// `pandemic_hash_m2("MountLadderImmediate")`, its event for an entrance with `bLadder` (`0x53A242`).
 pub const EVENT_MOUNT_LADDER_IMMEDIATE: u32 = 0x9E74_E20B;
 
