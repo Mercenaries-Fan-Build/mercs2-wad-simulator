@@ -889,7 +889,12 @@ pub trait EngineHost {
         let _ = rider;
         false
     }
-    /// `Object.InSeat(guid)` — is this character occupying a vehicle seat.
+    /// `Object.InSeat(guid)` (`0x5CD9F0`): the key of the seat this character sits in, 0 for none.
+    fn object_seat(&self, guid: u64) -> u64 {
+        let _ = guid;
+        0
+    }
+    /// `Object.InVehicle(guid)` — is this character occupying a vehicle seat.
     ///
     /// Retail reads the character's own `RiderLink+0x50` (`0x005CD9F0`), so the occupancy edge belongs
     /// to the rider; implementations should key on the rider for the same reason.
@@ -1184,6 +1189,12 @@ pub trait EngineHost {
     /// [`Self::ai_goal`]; `None` also when that is no path.
     fn ai_path_goal(&mut self, guid: u64, path: u64, how: AiPath, priority: AiPriority<'_>) -> Option<i64> {
         let _ = (guid, path, how, priority);
+        None
+    }
+    /// `Ai.Goal` with "Enter" (`0x5A6130`): the agent of `guid` gets into `vehicle`, into a seat that `role` will do with, the
+    /// hash of "driver", "gunner" or "passenger" (0: any). Answers as [`Self::ai_goal`].
+    fn ai_seat_goal(&mut self, guid: u64, vehicle: u64, role: u32, priority: AiPriority<'_>) -> Option<i64> {
+        let _ = (guid, vehicle, role, priority);
         None
     }
     /// `Ai.RemoveGoal`: the goal of `handle` goes, 0 for all a script gave. Whether there was one.
@@ -2947,6 +2958,11 @@ impl ScriptHost {
     /// Fire the `ObjectDeath` handlers registered for `guid`, with the death record's two words (`0x005F19B0`).
     pub fn fire_object_death(&self, guid: u64, word4: u32, word8: u32) -> LuaResult<()> {
         crate::bindings::event::fire_object_death(&self.lua, guid, word4, word8)
+    }
+
+    /// An order `Ai.Goal` gave is over: its `Callback` runs ([`crate::bindings::ai::fire_order_over`]).
+    pub fn fire_order_over(&self, guid: u64, handle: u32, done: bool) -> LuaResult<()> {
+        crate::bindings::ai::fire_order_over(&self.lua, guid, handle, done)
     }
 
     /// Fire the `ObjectInSeat` handlers matching `(occupant, vehicle, seat, action)` — the engine calls
