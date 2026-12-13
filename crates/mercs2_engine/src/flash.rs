@@ -247,10 +247,10 @@ pub struct FlashStage {
     minimaps: BTreeMap<u64, MinimapSend>,
 }
 
-/// `[+0x138]`, `[+0x1010]`, `[+0x1014]` and `[+0x100c]` of the Minimap widget: whether `minimapInitialize` is due,
-/// the last point sent to `currentLocation`, and the draws left before the next send.
+/// `[+0x1010]`, `[+0x1014]` and `[+0x100c]` of the Minimap widget (whether `minimapInitialize` is due, `+0x138`, is in
+/// [`MinimapData`](crate::widgets::MinimapData)): whether what is not ported has been named in the log, the last point sent to `currentLocation`, and the draws left before the next send.
 struct MinimapSend {
-    init_due: bool,
+    named: bool,
     last: [f32; 2],
     wait: i32,
 }
@@ -259,13 +259,10 @@ impl Default for MinimapSend {
     /// The constructor `0x61F720` (`0x61F925`, `0x61F948`, `0x61F963`, `0x61F98E`): the last point is
     /// `[0xBEAC90]`, `[0xBEB634]` (999999, -999999), so the first update sends.
     fn default() -> Self {
-        MinimapSend { init_due: true, last: [999999.0, -999999.0], wait: 0 }
+        MinimapSend { named: false, last: [999999.0, -999999.0], wait: 0 }
     }
 }
 
-/// `[0xBEB638]` and `[0xBEB630]` (260, 173.333): the two numbers `minimapInitialize` is sent (`0x620410`); the movie
-/// makes the zoom of them (twice the first) and the mask's scale (the second).
-const MINIMAP_INIT: [f32; 2] = [260.0, 173.33333];
 /// `[0xBEAD10]`, `[0xB9B724]`: what the update adds to the focus before `currentLocation` (`0x6204C0`).
 const MINIMAP_OFFSET: [f32; 2] = [35.0, 40.0];
 /// `[0xB97744]`: the squared distance the focus must move from the last point sent.
@@ -303,7 +300,7 @@ impl FlashStage {
     }
 
     /// `FUN_00620280`'s sends to the movie of each Minimap widget: the first movie child of its parent
-    /// (`0x6216C0`) gets `minimapInitialize` once (`0x62042A`), then `currentLocation(focus + offset)` whenever the
+    /// (`0x6216C0`) gets `minimapInitialize(+0x130, +0x134)` whenever it is due (`0x620410`, `0x62042A`), then `currentLocation(focus + offset)` whenever the
     /// focus has moved past the threshold and the draws since the last send have run out (`0x6204C0`). The
     /// `tetherLocation` send (`0x621700`, every second, needs the owner's GPS target) is not ported: no target
     /// exists in this port, and the exe's `0x62178D` path then sends nothing unless a tether was shown before.
@@ -332,12 +329,14 @@ impl FlashStage {
             }
         }
         for (id, flash, focus) in sends {
+            let init = host.borrow_mut().widgets().get_mut(id).and_then(|w| w.minimap.as_mut()).and_then(|m| std::mem::take(&mut m.initialize_due).then_some(m.scale));
             let state = self.minimaps.entry(id).or_default();
             let live = self.movies.get_mut(&flash).ok_or("the minimap's movie vanished")?;
-            if state.init_due {
-                live.invoke("minimapInitialize", &MINIMAP_INIT.map(|n| Value::Number(n as f64)))?;
-                state.init_due = false;
-                println!("[unported] Minimap widget {id}: tetherLocation 0x00621700 (the owner's GPS target marker, a second per send; owner: HUD stream) and the objective icons 0x0061FD10 send nothing; the range by speed is the script's MinimapSetRange");
+            if let Some(scale) = init {
+                live.invoke("minimapInitialize", &[crate::widgets::MINIMAP_BASE, scale].map(|n| Value::Number(n as f64)))?;
+            }
+            if !std::mem::replace(&mut state.named, true) {
+                println!("[unported] Minimap widget {id}: tetherLocation 0x00621700 (the owner's GPS target marker, a second per send; owner: HUD stream) and the objective icons 0x0061FD10 send nothing");
             }
             let point = [focus[0] + MINIMAP_OFFSET[0], focus[1] + MINIMAP_OFFSET[1]];
             let (dx, dy) = (state.last[0] - point[0], state.last[1] - point[1]);
