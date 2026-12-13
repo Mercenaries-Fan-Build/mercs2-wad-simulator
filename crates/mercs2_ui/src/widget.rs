@@ -246,9 +246,12 @@ pub enum FlashAction {
 }
 
 /// `Minimap` widget data.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct MinimapData {
     pub player_location: [f32; 2],
+    /// `+0x170..+0x178`: the owner's position the update `0x620280` reads (`0x665AF0`); 0 until it reads one
+    /// (the constructor, `0x61F995`).
+    pub owner_position: [f32; 3],
     pub focus_location: [f32; 2],
     /// `+0x190..+0x198`: the focus `MinimapUpdate` (`0x5B8EE0`) stores; `focus_location` holds its x and z.
     pub focus: [f32; 3],
@@ -260,6 +263,25 @@ pub struct MinimapData {
     pub owner: u64,
     /// Objective blips: id → world location.
     pub objectives: HashMap<u64, [f32; 3]>,
+}
+
+/// The constructor `0x0061F8E0`: range `[0xBCDB94]` = 150 (`+0x19C`), radius `[0xB984AC]` = 50 (`+0x144`), rotation 0
+/// (`+0x148`), owner position 0 (`+0x170..`); the focus, border and owner start empty.
+impl Default for MinimapData {
+    fn default() -> Self {
+        MinimapData {
+            player_location: [0.0; 2],
+            owner_position: [0.0; 3],
+            focus_location: [0.0; 2],
+            focus: [0.0; 3],
+            border: None,
+            rotation: 0.0,
+            range: 150.0,
+            radius: 50.0,
+            owner: 0,
+            objectives: HashMap::new(),
+        }
+    }
 }
 
 /// An in-flight `InterpolateWidget` animation.
@@ -905,6 +927,13 @@ impl WidgetTree {
     /// The viewport table the host gave, if any.
     pub fn viewports(&self) -> Option<&ViewportTable> {
         self.viewports.as_ref()
+    }
+
+    /// `[slot+0x34]` of the viewport slot: its height over the 480 design lines (`0x00622940` copies the same
+    /// number into a Text widget). `None` for no slot, as a widget with no viewport has none.
+    pub fn viewport_scale(&self, viewport: i32) -> Option<f32> {
+        let slot = self.viewports.as_ref()?.slots.get(usize::try_from(viewport).ok()?)?;
+        Some(slot.bottom as f32 * K480)
     }
 
     /// Vtable `+0x70`, the rescale core `0x00627DA0`: recompute the widget's corrected rect from its
