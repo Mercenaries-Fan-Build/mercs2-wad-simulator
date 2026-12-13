@@ -418,6 +418,8 @@ pub struct TemplateRecords {
     /// `Ai` word 0 (an `i32`, the first of the record's 12 words): the template's value the Ai
     /// listener's complete (`0x66B710`) reads when the entity has no record of its own.
     pub ai_words: std::collections::BTreeMap<u32, i32>,
+    /// `Ai` words 6 and 7: how fast the template's people go in a fight.
+    pub ai_speeds: std::collections::BTreeMap<u32, crate::ai::place::Speeds>,
     /// `Anchor` (PC container `0x017BD268`): the template's record the agent constructor reads
     /// (`FUN_822D7310`) when the entity has no record of its own.
     pub anchors: std::collections::BTreeMap<u32, crate::ai::AnchorRecord>,
@@ -581,6 +583,7 @@ impl TemplateRecords {
         let mut factions = BTreeMap::new();
         let mut mixer_profiles = BTreeMap::new();
         let mut ai_words = BTreeMap::new();
+        let mut ai_speeds = BTreeMap::new();
         let mut anchors = BTreeMap::new();
         let mut weapon_hints = BTreeMap::new();
         let mut relationships = Vec::new();
@@ -618,7 +621,11 @@ impl TemplateRecords {
                             };
                             terrain_fade.insert(k, fade).is_some()
                         }
-                        ("Ai", Payload::Fixed(b)) if b.len() == 48 => ai_words.insert(k, i32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some(),
+                        ("Ai", Payload::Fixed(b)) if b.len() == 48 => {
+                            let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+                            ai_speeds.insert(k, crate::ai::place::Speeds { after: word(0x18), fight: word(0x1C) });
+                            ai_words.insert(k, i32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some()
+                        }
                         ("Anchor", Payload::Fixed(b)) if b.len() == 16 => {
                             let mut w = [0u8; 16];
                             w.copy_from_slice(b);
@@ -755,6 +762,7 @@ impl TemplateRecords {
                 .collect(),
             animation_sets: mercs2_formats::anim_select::human_animation_sets(we)?,
             ai_words,
+            ai_speeds,
             anchors,
             weapon_hints,
             relationships,
