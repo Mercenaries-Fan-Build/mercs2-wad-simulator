@@ -223,6 +223,8 @@ pub trait FireHost {
     /// The owner's PhysicsActor row (`0x017BF888`, `0x0051A8D0`): whether it holds an object whose vtable `+0xE0`
     /// answers 1 (`0x0051A8EE`).
     fn owner_actor(&mut self, owner: u32) -> Result<bool, String>;
+    /// `FUN_004E0BD0(owner)` not 0: the owner rides in a seat (his RiderLink row, `[0xDF846C]` → `[0xDF844C]`).
+    fn owner_seated(&mut self, owner: u32) -> Result<bool, String>;
     /// `0x00521350` on that object, then `0x00688770` on what it answers (`0x0051ABC0`–`0x0051ABDE`): the owner's
     /// node `hash`'s matrix, when the lookup answers above 0.
     fn owner_node(&mut self, owner: u32, hash: u32) -> Result<Option<[f32; 16]>, String>;
@@ -517,11 +519,11 @@ pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u
 ///    `{weapon, 2, 0, -1.0, 0, 0, 0}` (`FUN_00520C70`), and it clears wait-for-aim.
 /// 5. The scatter decays ([`scatter_decay`]).
 /// 6. With the aim target changed (`+0x26` bit `0x20`) or wanting to fire, and the aim allowed (RTHuman `+0x3C & 3`
-///    is 2), the change bit goes, the muzzle is taken ([`muzzle_frame`]) and the aim direction is the normalised
+///    is 2, or the owner is no player and sits in a seat, `FUN_004E0BD0`), the change bit goes, the muzzle is taken ([`muzzle_frame`]) and the aim direction is the normalised
 ///    target − muzzle. The owner's node `0xBA8CA3A8` then gives RTHuman `+0x1C` the angle
 ///    `asin(normalise(target − node).y)`, clamped to ±π/4.
-/// 7. Not wanting to fire: done. A player's shot needs the aim direction within the cone of the muzzle's forward and
-///    RTHuman `+0x3C & 0x20`; else wait-for-aim takes `(+0x3C & 3) == 2`, a negative delay goes to 0 and the tick ends.
+/// 7. Not wanting to fire: done. A shot needs the aim direction within the cone of the muzzle's forward and
+///    RTHuman `+0x3C & 0x20` (not asked of a rider who is no player); else wait-for-aim takes `(+0x3C & 3) == 2`, a negative delay goes to 0 and the tick ends.
 /// 8. CanFireNow ([`can_fire_now`]), then [`fire`] with the muzzle of step 6 when it was taken. A fire-single latch
 ///    is cleared and the trigger released ([`trigger_release`] with -1.0). An empty clip with reserve, or with none and
 ///    an owner with CheatInfiniteAmmo ([`FireHost::infinite_ammo`], `0x0051AF07`), sets needs-reload; else it is cleared.
@@ -529,9 +531,8 @@ pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u
 /// The muzzle frame (`[esp+0x34]`) is written only by step 6. When step 6 does not run, step 7 reads the frame from
 /// the stack where the call left nothing (`0x0051AD42`); the port takes it as zeros, which no forward of passes the
 /// cone (retail defect catalog 83). Hand-offs to unported code, answered as [`FireUnported`] (the tick of the weapon
-/// ends there): a weapon not human-held (`0x0051A8B6`, vehicle and mounted guns) or off the human path (`0x0051A906`),
-/// and a weapon with no player, whose aim and shot test are the AI's (`FUN_004E0BD0`, `0x0051AA20`, `0x0051AD8B`; NPC
-/// stream). Not ported (G3 runs only a player's human-held gun), each an error by name: the laser special case (type
+/// ends there): a weapon not human-held (`0x0051A8B6`, vehicle and mounted guns) or off the human path (`0x0051A906`).
+/// Not ported (G3 runs only a player's human-held gun), each an error by name: the laser special case (type
 /// bits `0x0C`), the flare (`0x08`) aim, the RTHuman `+0x28` / `+0x2C` aim offset (`0x0051AB74`) and RWP flag `0x400`
 /// (`0x0051AE59`).
 pub fn fire_tick<H: FireHost + ?Sized>(
@@ -598,10 +599,9 @@ pub fn fire_tick<H: FireHost + ?Sized>(
     scatter_decay(rwp, dt, rw.flags & 0x10 != 0, rw.player != 0, aim_mode);
     let changed = rw.flags & 0x20 != 0 || wants;
     let rth3c = rt_human.as_deref().map_or(0, |r| r.flags_3c as u8);
-    let allowed = rth3c & 3 == 2;
-    if !allowed && rw.player == 0 {
-        return Ok(Some(FireUnported { address: 0x0051_AA20, what: "the aim of a weapon with no player, FUN_004E0BD0 (NPC stream)" }));
-    }
+    // `0x0051AA0B`..`0x0051AA2E`: the aim stance, or no player and a seat
+    let seated = rw.player == 0 && (rth3c & 3 != 2 || wants) && host.owner_seated(rw.owner)?;
+    let allowed = rth3c & 3 == 2 || seated;
     let mut muzzle = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
     let mut have_muzzle = false;
     if changed && allowed {
@@ -636,11 +636,8 @@ pub fn fire_tick<H: FireHost + ?Sized>(
     let f = forward(muzzle.quat);
     let dot = (rw.aim_dir[2] * f[2] + rw.aim_dir[1] * f[1]) + rw.aim_dir[0] * f[0];
     let in_cone = dot > cone;
-    if rw.player == 0 {
-        return Ok(Some(FireUnported { address: 0x0051_AD8B, what: "the shot test of a weapon with no player, FUN_004E0BD0 (NPC stream)" }));
-    }
-    // A player's weapon: in the cone and RTHuman `+0x3C & 0x20` (`0x0051AD97`..`0x0051ADA6`).
-    if !(in_cone && rth3c & 0x20 != 0) {
+    // In the cone; and, but for a rider who is no player, RTHuman `+0x3C & 0x20` (`0x0051AD85`..`0x0051ADAD`).
+    if !(in_cone && (seated || rth3c & 0x20 != 0)) {
         rw.state = (rw.state & 0xFD) | if rth3c & 3 == 2 { 2 } else { 0 };
         if 0.0 > rw.fire_delay {
             rw.fire_delay = 0.0;
@@ -1552,6 +1549,9 @@ mod tests {
         fn owner_actor(&mut self, _owner: u32) -> Result<bool, String> {
             Ok(true)
         }
+        fn owner_seated(&mut self, o: u32) -> Result<bool, String> {
+            Err(format!("G3 runs a player's gun: 0x{o:08X}'s seat is not asked for"))
+        }
         fn owner_node(&mut self, _owner: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
             if hash == OWNER_AIM_NODE {
                 Ok(Some(self.owner))
@@ -1792,6 +1792,9 @@ mod tests {
         fn owner_actor(&mut self, o: u32) -> Result<bool, String> {
             Err(format!("G31 does not answer 0x{o:08X}'s actor"))
         }
+        fn owner_seated(&mut self, o: u32) -> Result<bool, String> {
+            Err(format!("G31 does not answer 0x{o:08X}'s seat"))
+        }
         fn owner_node(&mut self, o: u32, _hash: u32) -> Result<Option<[f32; 16]>, String> {
             Err(format!("G31 does not answer 0x{o:08X}'s nodes"))
         }
@@ -1871,6 +1874,9 @@ mod tests {
         }
         fn owner_actor(&mut self, _o: u32) -> Result<bool, String> {
             Ok(true)
+        }
+        fn owner_seated(&mut self, _o: u32) -> Result<bool, String> {
+            Ok(false)
         }
         fn owner_node(&mut self, _o: u32, _hash: u32) -> Result<Option<[f32; 16]>, String> {
             Ok(None)
