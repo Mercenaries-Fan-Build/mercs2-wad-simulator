@@ -124,6 +124,25 @@ pub fn template_lights(we: &WorldEntity) -> Result<BTreeMap<u32, LightObject>, S
     Ok(out)
 }
 
+/// Every worldentity template's `LightAnimation` row (`0x2C` bytes: ten floats and the count of its runs), by template key.
+pub fn template_light_animations(we: &WorldEntity) -> Result<BTreeMap<u32, ([f32; 10], i32)>, String> {
+    let mut out = BTreeMap::new();
+    for c in we.groups_of("LightAnimation") {
+        for r in &c.records {
+            let Payload::Fixed(b) = &r.payload else {
+                return Err(format!("LightAnimation: a record of keys {:08X?} is not fixed-size", r.keys));
+            };
+            let Some((words, [])) = b.split_first_chunk::<44>() else {
+                return Err(format!("LightAnimation: keys {:08X?}: {} payload bytes", r.keys, b.len()));
+            };
+            let w = |i: usize| [words[4 * i], words[4 * i + 1], words[4 * i + 2], words[4 * i + 3]];
+            let row = (std::array::from_fn(|i| f32::from_le_bytes(w(i))), i32::from_le_bytes(w(10)));
+            out.extend(r.keys.iter().map(|&k| (k, row)));
+        }
+    }
+    Ok(out)
+}
+
 /// Every worldentity template's `LightAnimation` scales, by template key. A negative scale makes retail
 /// draw a random one (`FUN_004A7A50`, LCG `[0xDFCBAC]`), which is not modelled: an error.
 pub fn template_light_scales(we: &WorldEntity) -> Result<BTreeMap<u32, LightScales>, String> {
