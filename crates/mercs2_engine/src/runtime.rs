@@ -816,6 +816,9 @@ impl GameRuntime {
         for record in self.gameplay.take_object_deaths() {
             host.post_object_death(record);
         }
+        for m in self.gameplay.take_damage_seen() {
+            host.post_damage_seen(m);
+        }
         // The kill handler's OnDeath script calls (`0x5246E9`) for the objects that have an ObjectScript.
         for guid in self.gameplay.take_object_script_deaths() {
             if let Some(sw) = stream {
