@@ -367,6 +367,33 @@ pub struct ActionNode {
     anim: std::sync::Arc<mercs2_formats::anim::AnimClip>,
     /// `+0xC0`: the action's HumanStateTable record asks for the ragdoll near the clip's end (`ON_END`, `0x68AF0B`).
     ragdoll_at_end: bool,
+    /// The two-track split of a row that plays on a part of the body (`0x68AF63`), `None` for a full-body row.
+    split: Option<Split>,
+}
+
+/// The source numbers of the split blend's two tracks.
+const SPLIT_A: u32 = 0;
+const SPLIT_B: u32 = 1;
+
+/// The split of a partial-body action (`0x68AEBB..`, Xbox `0x82420A00` after the ActionMask test): a 2-track blend `P` (`0x738420(2)`)
+/// whose track A (ActionMask table) carries the action's clip under its GlobalSRT Fixup and whose track B (LocomotionMask table, and
+/// the GlobalSRT bone unless the row is driven) carries the controller's stance node; `P` is the action's top track's source.
+#[derive(Clone, Debug)]
+struct Split {
+    p: mercs2_anim::graph::Blend,
+    /// The top-track source number of the stance node track B reads, which holds one reference on it.
+    b_source: u32,
+    /// The bones track B alone carries (B's weight above 0, A's 0): what the diagnostic compares against the stance node.
+    lower: Vec<usize>,
+    /// Diagnostic: the frames the top blend passed the action's pose through alone, and how many of them held a `lower` bone
+    /// that differs bit for bit from the stance node's own pose.
+    frames: u32,
+    differing_frames: u32,
+    /// The largest per-lane difference of the rotation lanes, and of the translation and scale lanes, over those frames.
+    max_delta: [f32; 2],
+    /// The largest distance of a lower-body rotation's length from 1, in the stance node's pose and in the blend's.
+    max_stance_norm_error: f32,
+    max_blend_norm_error: f32,
 }
 
 /// What the ActionTable driver reads of the world for one frame.
@@ -389,6 +416,8 @@ pub struct ActionInput {
     start: mercs2_core::Transform,
     /// A dead man whose ragdoll would run: the row is the lying pose (STAND-IN, [`REST_FALL`]).
     resting: bool,
+    /// The human's skeleton, whose bone table the masks are looked up in.
+    skeleton: std::sync::Arc<CivSkeleton>,
 }
 
 /// `pandemic_hash_m2("KnockedDown")`.
@@ -415,7 +444,7 @@ impl RootMotion {
 }
 
 /// `pandemic_hash_m2("Complete")`: what the driver posts when the action's clip has ended (`0x68B226`).
-const EVENT_COMPLETE: u32 = 0xB674_1F78;
+pub const EVENT_COMPLETE: u32 = 0xB674_1F78;
 /// `pandemic_hash_m2("FullBody")`, the ActionMask (row `+0x30`) whose action replaces the whole pose (`0x68AEBB`).
 const FULL_BODY: u32 = 0x8D34_33B6;
 /// `pandemic_hash_m2("ON_END")` and `("FULL")`: the ragdoll words of a HumanStateTable action.
@@ -483,12 +512,15 @@ impl HumanAnimationControllerNEW {
         } else if self.switches(&input.row, input.restart) {
             let old = self.action_row.replace(input.row);
             let fade = input.fade.unwrap_or_else(|| action_fade(input.action, old.map_or(0, |r| r.action)));
+            // `0x68B720`'s mask: both rows' ActionMask is `upperBody` (`0x68B8A1`), the snapshot takes the 48 upper bones; else none.
+            let upper = old.is_some_and(|o| o.action_mask == mercs2_anim::action_masks::UPPER_BODY) && input.row.action_mask == mercs2_anim::action_masks::UPPER_BODY;
+            let snap_mask = if upper { Some(&input.skeleton) } else { None };
             if let Some((node, slot)) = self.action.take() {
                 let t = &mut self.top.slots_mut()[slot];
                 t.fade_out(0.0);
                 t.flags |= TRACK_RELEASE;
                 self.old_actions.push(node);
-                out.captures += self.snapshot_track(fade)?;
+                out.captures += self.snapshot_track(fade, snap_mask.map(|s| &**s))?;
             }
             self.root_motion = None;
             if input.row.handle == HANDLE_NONE {
@@ -524,11 +556,12 @@ impl HumanAnimationControllerNEW {
                 if let Some(slot) = self.track {
                     self.top.slots_mut()[slot].fade_out(0.0);
                 }
-                out.captures += self.snapshot_track(fade)?;
+                out.captures += self.snapshot_track(fade, snap_mask.map(|s| &**s))?;
                 if input.row.is_driven() {
                     self.root_motion = Some(RootMotion { start: input.start, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] });
                 }
-                self.action = Some((ActionNode { source, sampler, srt, anim, ragdoll_at_end: input.ragdoll == RAGDOLL_ON_END }, slot));
+                let split = if input.row.action_mask == mercs2_anim::action_masks::FULL_BODY { None } else { Some(self.split_blend(&input.row, &input.skeleton)?) };
+                self.action = Some((ActionNode { source, sampler, srt, anim, ragdoll_at_end: input.ragdoll == RAGDOLL_ON_END, split }, slot));
             }
         }
         let Some((node, _)) = &mut self.action else { return Ok(()) };
@@ -789,10 +822,10 @@ pub struct ControllerUpdate {
 }
 
 /// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
-pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 23] = [
+pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 22] = [
     (0x0074_3CE5, "an action whose handle has no AnimationLookup row (retail samples the \"no clip\" pose): the controller keeps what it plays", "anim"),
     (0x0069_0F50, "the human's ragdoll (PhysicsActorRagdoll 0x17BF928): STAND-IN, a dead man blends into the shipped KnockedDown Idle pose and lies still; any other ragdoll action keeps what it plays", "anim / physics"),
-    (0x0068_AF63, "an ActionTable row that plays on a part of the body (its ActionMask and LocomotionMask, 0x7381D0): not run, the controller keeps what it plays", "anim"),
+    (0x0068_AF63, "an ActionTable row that plays on a part of the body (its ActionMask and LocomotionMask, 0x7381D0) over a civilian stance node: not run, the controller keeps what it plays (a soldier node runs the split)", "anim"),
     (0x0068_ACF2, "an ActionTable row with one of the five composite handles (0x7437B0, 0x741250, 0x741950, 0x742D10): not run, the controller keeps what it plays", "anim"),
     (0x0068_A057, "the transition record's old action 0x502CD7E4: the event post 0x4F2280 of 0x689FF0 (its consumer is not read)", "unassigned"),
     (0x0068_A1DE, "the transition record's new action's event post 0x4F2280 (0x689FF0's action switch; its consumer is not read)", "unassigned"),
@@ -811,7 +844,6 @@ pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 23] = [
     (0x0074_45B5, "Foot Placement's enabled path, the leg solver 0x9EFD00 (0x7445B5): not ported; the palette keeps its previous value", "anim"),
     (0x0042_3D10, "the human state machine's event post: the soldier node's posts (0xAADA50DB) reach no state machine", "anim (HSM part)"),
     (0x0074_3E60, "the fidget sampler's new clip draw (0x7440C0 -> 0x743E60, 0x745860, SetRate): the sampler keeps its clip", "anim"),
-    (0x0067_BE70, "the clip-event queue's consumer: the soldier samplers' clip events are queued and dropped", "unassigned"),
     (0x0069_4320, "the foot-placement selection over BoneControllerRuntime records: the soldier node's Foot Placement sees the bit clear", "anim"),
     (
         0x0042_7DD0,
@@ -928,7 +960,7 @@ impl HumanAnimationControllerNEW {
             t.rate = 0.0;
             t.progress = 1.0;
             t.eased = 0.0;
-            *captures += self.snapshot_track(fade)?;
+            *captures += self.snapshot_track(fade, None)?;
             let source = self.node_source;
             match self.node.take() {
                 Some(StanceNode::Soldier(mut p)) => {
@@ -967,13 +999,50 @@ impl HumanAnimationControllerNEW {
         Ok(())
     }
 
+    /// The split of a row that plays on a part of the body (Xbox `0x82420A00`, the non-fullBody branch; PC `0x68AF63`): `P` = a
+    /// 2-track blend; track A takes the ActionMask's table (`0x4E54A0`, `0x7381D0`), track B the LocomotionMask's with the
+    /// GlobalSRT bone at 1.0, or 0.0 when the row is driven (`FUN_827FA588`); B reads the stance node (`ctl+0x94`), A the
+    /// clip's GlobalSRT. B holds a reference on the node. Errors when the stance node is not a soldier node or a mask has no table.
+    fn split_blend(&mut self, row: &mercs2_formats::anim_select::ActionRow, sk: &CivSkeleton) -> Result<Split, String> {
+        use mercs2_anim::action_masks::mask_table;
+        use mercs2_anim::graph::{Blend, BoneTable, GlobalSrt};
+        let guid = self.guid;
+        let b_source = self.node_source;
+        let Some(StanceNode::Soldier(node)) = &mut self.node else {
+            return Err(format!("0x68AF63: human 0x{guid:08X}: action 0x{:08X} plays on a part of the body and the stance node is not a soldier node", row.action));
+        };
+        let table = |hash: u32, what: &str| {
+            mask_table(hash)?.ok_or_else(|| format!("0x68AF63: human 0x{guid:08X}: action 0x{:08X}'s {what} 0x{hash:08X} names no bone table", row.action))
+        };
+        let (a_table, b_table) = (table(row.action_mask, "ActionMask")?, table(row.locomotion_mask, "LocomotionMask")?);
+        let bones = BoneTable::of_skeleton(&sk.bone_hashes)?;
+        let n = sk.bone_hashes.len();
+        let mut p = Blend::new(2, 0);
+        let a = p.add_track(1.0)?;
+        let b = p.add_track(1.0)?;
+        p.slots_mut()[a].source = Some(SPLIT_A);
+        p.slots_mut()[a].set_bone_mask(n, a_table, &bones)?;
+        p.slots_mut()[b].source = Some(SPLIT_B);
+        p.slots_mut()[b].set_bone_mask(n, b_table, &bones)?;
+        let global = bones.lookup(GlobalSrt::BONE_HASH);
+        if (global as i32) >= 0 {
+            let mask = p.slots_mut()[b].mask.as_mut().ok_or_else(|| format!("0x827FA588: human 0x{guid:08X}: track B has no mask"))?;
+            *mask.get_mut(global as usize).ok_or_else(|| format!("0x827FA588: GlobalSRT bone {global} past a mask of {n} bones"))? = if row.is_driven() { 0.0 } else { 1.0 };
+        }
+        p.update(0.0);
+        node.node.hold();
+        let weight = |t: usize, j: usize| p.slots()[t].mask.as_ref().map_or(0.0, |m| m[j]);
+        let lower = (0..n).filter(|&j| weight(b, j) > 0.0 && weight(a, j) == 0.0).collect();
+        Ok(Split { p, b_source, lower, frames: 0, differing_frames: 0, max_delta: [0.0; 2], max_stance_norm_error: 0.0, max_blend_norm_error: 0.0 })
+    }
+
     /// `0x68B720(ctrl, top, skeleton, fade, 0, 0)`: the pose snapshot `+0x9C`, built when there is none (word `+0x08` =
     /// `0x000B`, no outputs); with fewer than 4 outputs, its capture of the human's pose (`0x735DC0`, taken by the pose step
     /// that follows: [`SnapshotPose::Due`]) and a top track of weight 1.0 fed by it (`0x738500`, `0x7369E0`) that fades out over `fade` (flag 8 off,
     /// release on; under [`mercs2_anim::graph::WEIGHT_EPSILON`] at once: progress 1, rate 0, eased 0; else progress
     /// `1 - (1 - p)` of the new track's 1 and rate `1 / fade`, `0x68B831..0x68B89E`). The `0x6895B0` test and the mask of
     /// `0x68B8A1..` need the call's fourth and fifth arguments, which the dispatch passes as 0. Answers the captures asked for.
-    fn snapshot_track(&mut self, fade: f32) -> Result<usize, String> {
+    fn snapshot_track(&mut self, fade: f32, upper_of: Option<&CivSkeleton>) -> Result<usize, String> {
         use mercs2_anim::graph::{TRACK_FADING_IN, TRACK_RELEASE, WEIGHT_EPSILON};
         let snap = self.snapshot.get_or_insert(PoseSnapshot { word_08: 0x000B, outputs: 0 });
         if snap.outputs >= 4 {
@@ -985,6 +1054,11 @@ impl HumanAnimationControllerNEW {
         let slot = self.top.add_track(1.0)?;
         let t = &mut self.top.slots_mut()[slot];
         t.source = Some(SNAPSHOT_SOURCE);
+        if let Some(sk) = upper_of {
+            // `0x68B8A1..`: the 48 upper bones (`0x7381D0` over the upperBody table)
+            let bones = mercs2_anim::graph::BoneTable::of_skeleton(&sk.bone_hashes)?;
+            t.set_bone_mask(sk.bone_hashes.len(), &mercs2_anim::action_masks::MASK_D09478, &bones)?;
+        }
         let mut flags = t.flags;
         if flags & TRACK_FADING_IN == 0 {
             t.progress = 1.0 - t.progress;
@@ -1184,7 +1258,25 @@ impl HumanAnimationControllerNEW {
             return Ok(());
         }
         if let Some(i) = self.old_actions.iter().position(|a| a.source == source) {
-            self.old_actions.remove(i);
+            let gone = self.old_actions.remove(i);
+            if let Some(split) = gone.split {
+                println!(
+                    "[anim] human 0x{:08X}: split action ended: {} frames with the action's track alone on the top blend, {} with a lower-body bone (of {}) unequal to the stance node's pose (largest lane difference: rotation {:e}, translation and scale {:e}; rotation length error: stance node {:e}, blend {:e})",
+                    self.guid, split.frames, split.differing_frames, split.lower.len(), split.max_delta[0], split.max_delta[1], split.max_stance_norm_error, split.max_blend_norm_error
+                );
+                // the action's track B lets go of the stance node it read
+                match &mut self.node {
+                    Some(StanceNode::Soldier(p)) if split.b_source == self.node_source => {
+                        p.node.drop_ref()?;
+                    }
+                    _ => match self.released.iter_mut().find(|(s, _)| *s == split.b_source) {
+                        Some((_, p)) => {
+                            p.node.drop_ref()?;
+                        }
+                        None => return Err(format!("0x736950: human 0x{:08X}'s action let go of stance node source {}, which the controller does not hold", self.guid, split.b_source)),
+                    },
+                }
+            }
             return Ok(());
         }
         Err(format!("0x7387A0: human 0x{:08X}'s top Blend released a track fed by source {source}, which the controller does not hold", self.guid))
@@ -1832,7 +1924,7 @@ fn action_input(
         if row.handle != HANDLE_NONE {
             if COMPOSITE_HANDLES.contains(&row.handle) {
                 held = Some(0x0068_ACF2);
-            } else if row.action_mask != FULL_BODY {
+            } else if row.action_mask != FULL_BODY && !matches!(c.node, Some(StanceNode::Soldier(_))) {
                 held = Some(0x0068_AF63);
             } else {
                 clip = world.action_clip(ecs, entity, guid, row.handle, rng)?;
@@ -1850,7 +1942,8 @@ fn action_input(
             fade = Some(REST_FALL);
         }
     }
-    Ok(Some(ActionInput { stance: hsm.stance, action: hsm.action, row, fade, restart, ragdoll, clip, held, start, resting }))
+    let skeleton = world.skeleton(guid)?;
+    Ok(Some(ActionInput { stance: hsm.stance, action: hsm.action, row, fade, restart, ragdoll, clip, held, start, resting, skeleton }))
 }
 
 /// The player's physics-actor fields the move `0x428C70` writes and the soldier node reads (`0x73CC40`), as the port's
@@ -1951,7 +2044,6 @@ pub fn update_human_controllers(
                     node_unported.push(0x0074_3E60);
                 }
                 if !queue.entries().is_empty() {
-                    node_unported.push(0x0067_BE70);
                     clip_events.extend_from_slice(queue.entries());
                 }
                 Ok(())
@@ -2048,7 +2140,6 @@ pub fn civ_step(
         unported.push(0x0042_3D10);
     }
     if !queue.entries().is_empty() {
-        unported.push(0x0067_BE70);
         clip_events.extend_from_slice(queue.entries());
     }
 
@@ -2100,6 +2191,31 @@ fn controller_pose(
         let clip_of = hashes(&n.samplers);
         n.evaluate(&reference, |i, t| sample(clip_of.get(i).copied().flatten(), i, t))
     };
+    // A stance node's output is evaluated once a frame: the top track and a split action's track B read the same node.
+    let mut stance_cache: Option<mercs2_anim::graph::PoseRef> = None;
+    let mut stance_pose = |source: u32| -> Result<mercs2_anim::graph::PoseRef, String> {
+        if source == *node_source {
+            if let Some(p) = &stance_cache {
+                return Ok(std::rc::Rc::clone(p));
+            }
+            let p = match node {
+                Some(StanceNode::Soldier(p)) => Some(soldier(&mut p.node)?),
+                Some(StanceNode::Civ(n)) => Some(civilian(n)?),
+                None => None,
+            };
+            if let Some(p) = p {
+                stance_cache = Some(std::rc::Rc::clone(&p));
+                return Ok(p);
+            }
+        }
+        if let Some((_, p)) = released.iter_mut().find(|(s, _)| *s == source) {
+            return soldier(&mut p.node);
+        }
+        if let Some((_, n)) = old_civ.iter_mut().find(|(s, _)| *s == source) {
+            return civilian(n);
+        }
+        Err(format!("0x736EC0: human 0x{guid:08X}'s top track is fed by source {source}, which the controller does not hold"))
+    };
     let pose = top.evaluate(&sk.reference, |source| {
         if source == SNAPSHOT_SOURCE {
             return match snapshot_pose {
@@ -2114,23 +2230,31 @@ fn controller_pose(
             if let Some(r) = root_motion {
                 (r.translation, r.rotation) = (a.srt.saved_translation, a.srt.saved_rotation); // 0x68A632 -> 0x427B20
             }
-            return Ok(fixed);
+            let Some(split) = a.split.as_ref() else { return Ok(fixed) };
+            let b_source = split.b_source;
+            return split.p.evaluate(&sk.reference, |s| if s == SPLIT_A { Ok(std::rc::Rc::clone(&fixed)) } else { stance_pose(b_source) });
         }
-        if source == *node_source {
-            match node {
-                Some(StanceNode::Soldier(p)) => return soldier(&mut p.node),
-                Some(StanceNode::Civ(n)) => return civilian(n),
-                None => {}
+        stance_pose(source)
+    });
+    // Diagnostic: with the split action's track the only one the top blend carries, the bones track B alone carries must be the
+    // stance node's own pose.
+    if let (Ok(p), Some((a, slot)), Some(stance)) = (&pose, action.as_mut(), &stance_cache) {
+        if let Some(split) = a.split.as_mut().filter(|_| top.single().is_some_and(|i| top.active()[i] == *slot)) {
+            split.frames += 1;
+            if split.lower.iter().any(|&j| p[j] != stance[j]) {
+                split.differing_frames += 1;
+            }
+            for &j in &split.lower {
+                let (a, b) = (&p[j], &stance[j]);
+                let rot = a.rotation.iter().zip(&b.rotation).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+                let lin = a.translation.iter().zip(&b.translation).chain(a.scale.iter().zip(&b.scale)).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+                split.max_delta = [split.max_delta[0].max(rot), split.max_delta[1].max(lin)];
+                let unit = |q: &[f32; 4]| (q.iter().map(|v| v * v).sum::<f32>().sqrt() - 1.0).abs();
+                split.max_stance_norm_error = split.max_stance_norm_error.max(unit(&b.rotation));
+                split.max_blend_norm_error = split.max_blend_norm_error.max(unit(&a.rotation));
             }
         }
-        if let Some((_, p)) = released.iter_mut().find(|(s, _)| *s == source) {
-            return soldier(&mut p.node);
-        }
-        if let Some((_, n)) = old_civ.iter_mut().find(|(s, _)| *s == source) {
-            return civilian(n);
-        }
-        Err(format!("0x736EC0: human 0x{guid:08X}'s top track is fed by source {source}, which the controller does not hold"))
-    });
+    }
     match (pose, block) {
         (Ok(p), _) => Ok(Some(p)),
         (Err(_), Some(addr)) => {
