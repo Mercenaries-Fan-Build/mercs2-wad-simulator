@@ -2096,7 +2096,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
                 local: true,
                 remote: false,
                 in_game: true,
-                aim_point,
+                aim_point, moving: false, player_entry: false,
             };
             let mut posted = None;
             host_of(&mut events, &mut camera, &mut fx, &reported, &mut |h| {
@@ -2332,7 +2332,7 @@ fn the_gun_fires_through_the_runtime_tick() {
                 local: true,
                 remote: false,
                 in_game: true,
-                aim_point,
+                aim_point, moving: false, player_entry: false,
             };
             // the mapper through the runtime's fire host, as world.rs calls it
             let players = player_world.roster.iter().filter(|p| p.viewport != -1).count() as u32;
