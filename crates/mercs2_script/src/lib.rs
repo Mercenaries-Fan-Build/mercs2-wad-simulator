@@ -2972,6 +2972,24 @@ impl ScriptHost {
         Ok(chosen.map(|c| c.0))
     }
 
+    /// The label setter `0x6A0C40` for one player once a tick: `kind` (0 none) and `target` as the use query hands them,
+    /// `name` the target's name hash (the record `0x17BD768`). A change of kind or target removes the old line and adds the
+    /// new one with the kind as the priority (`0x4B2BA0`, `0x4B2AD0`); no change does nothing. A kind with no label
+    /// text of its own sends a nil label, as the exe's `ebx = 0` does (`0x6A0C95`).
+    pub fn prompt_frame(&self, owner: u64, kind: u32, target: u64, name: Option<u32>) -> LuaResult<()> {
+        use crate::bindings::context_action as ca;
+        let calls = ca::shared(&self.lua).borrow_mut().prompt_step(owner, kind, target);
+        let module = || self.loader.env(pandemic_hash_m2("MrxGuiHudMelee"));
+        if let Some(old) = calls.remove {
+            ca::send_prompt(&self.lua, module(), None, owner, Some(old))?;
+        }
+        if let Some(kind) = calls.add {
+            let label = ca::prompt_label(kind, name);
+            ca::send_prompt(&self.lua, module(), label.as_deref(), owner, Some(kind))?;
+        }
+        Ok(())
+    }
+
     /// Fire the `ContextAction` handlers of `(player, object)`; how many ran.
     pub fn fire_context_action(&self, player: u64, object: u64) -> LuaResult<usize> {
         crate::bindings::event::fire_context_action(&self.lua, player, object)
