@@ -51,17 +51,15 @@ fn unported(ports: &mut ReloadPorts, address: u32, what: &'static str) {
     ports.unported.push(FireUnported { address, what });
 }
 
-/// The type word `0xC8886020` the owner's state-machine cell is tested for at `0x6347BC`.
-pub const CELL_TYPE_C888_6020: u32 = 0xC888_6020;
+/// The stance `Crouched` (`0xC8886020`) the owner's HumanStateMachine is tested for at `0x6347BC`.
+pub const STANCE_CROUCHED: u32 = 0xC888_6020;
 
 /// `0x51DB20(owner)` (body `0x634720`): ReloadRun over ReloadIdle. `gait` is the byte `(RTHuman+0x3C >> 2) & 7`
-/// (`0x63474A..0x634752`) and `cell_type` the type word of the cell `0x6496B0` finds for `gait` as a key in the
-/// HumanStateMachine pool `0xDF9990` (the default cell `[0xDF9A0C]` when there is none; `None` for a null cell). With a cell of
-/// type [`CELL_TYPE_C888_6020`] any gait but 0 answers true (`0x6347C8`); otherwise only a gait of 2 or more (`0x6347DF`).
-/// The mid-mission capture holds `[0xDF9A0C] = 0` and no row with a key below 8, so the cell is null there. An owner
-/// without an RTHuman record answers false (`0x63473B`); the caller handles that.
-pub fn owner_runs(gait: u8, cell_type: Option<u32>) -> bool {
-    if cell_type == Some(CELL_TYPE_C888_6020) {
+/// (`0x63474A..0x634752`) and `stance` the owner's HumanStateMachine stance (`0xDF9990` is the HumanStateMachine
+/// container, `0xC8886020` the stance Crouched). Crouched: any gait but 0 answers true (`0x6347C8`); otherwise only a gait of
+/// 2 or more (`0x6347DF`). An owner without an RTHuman record answers false (`0x63473B`); the caller handles that.
+pub fn owner_runs(gait: u8, stance: u32) -> bool {
+    if stance == STANCE_CROUCHED {
         gait != 0
     } else {
         gait > 1
@@ -259,10 +257,9 @@ mod tests {
 
     #[test]
     fn the_run_answer_is_the_gait_byte_and_the_cell_type() {
-        assert!([0u8, 1].iter().all(|&g| !owner_runs(g, None)), "a null cell: Still and Walk idle");
-        assert!([2u8, 3, 4].iter().all(|&g| owner_runs(g, None)), "a null cell: above Walk runs");
-        assert!(!owner_runs(0, Some(CELL_TYPE_C888_6020)) && owner_runs(1, Some(CELL_TYPE_C888_6020)), "the typed cell: any gait but Still");
-        assert!(!owner_runs(1, Some(0x1234)), "another cell type falls to the gait test");
+        assert!([0u8, 1].iter().all(|&g| !owner_runs(g, 0x1234)), "upright: Still and Walk idle");
+        assert!([2u8, 3, 4].iter().all(|&g| owner_runs(g, 0x1234)), "upright: above Walk runs");
+        assert!(!owner_runs(0, STANCE_CROUCHED) && owner_runs(1, STANCE_CROUCHED), "crouched: any gait but Still");
     }
 
     #[test]
