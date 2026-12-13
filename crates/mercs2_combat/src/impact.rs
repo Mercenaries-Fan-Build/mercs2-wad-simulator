@@ -56,6 +56,10 @@ pub struct Impact {
     pub target: Option<ImpactTarget>,
     /// The round's DamageKey, the column of the decal matrix the hit reads (`FUN_0049718B`'s `[ebp+0x14]`); 0 where the hit has none.
     pub damage_key: u32,
+    /// Which decal matrix the hit reads (`FUN_005305E0` `0x00530BC5`..`0x00530C49`): `FUN_00497180`'s sixth argument is 1 when
+    /// the round's damage cell for the struck surface is above 0 (matrix A, `0x00DF6B20`), 0 otherwise (matrix B,
+    /// `0x00DF6B44`). A round's hit that has no such cell is a B hit.
+    pub hurts: bool,
 }
 
 /// The struck object's guid and the model node of the hit (`HitMessage` `+0x04`, `+0x20`).
@@ -78,6 +82,12 @@ impl Impact {
         self
     }
 
+    /// This impact, with whether the round's damage cell for the struck surface is above 0 ([`Self::hurts`]).
+    pub fn hurting(mut self, hurts: bool) -> Self {
+        self.hurts = hurts;
+        self
+    }
+
     /// A surface/body hit (bullet hole or blood, depending on `is_character`). `surface_normal` is the
     /// physics contact normal if available; `travel_dir` is the shot/projectile unit heading, used to
     /// derive a facing when the contact normal is degenerate.
@@ -89,6 +99,7 @@ impl Impact {
             kind: if is_character { ImpactKind::Blood } else { ImpactKind::Bullet },
             target: None,
             damage_key: 0,
+            hurts: false,
         }
     }
 
@@ -101,6 +112,7 @@ impl Impact {
             kind: ImpactKind::Explosion,
             target: None,
             damage_key: 0,
+            hurts: false,
         }
     }
 }
@@ -147,6 +159,15 @@ mod tests {
         assert_eq!(i.target, Some(ImpactTarget { guid: 0x4000_000E, node: 0x1234 }));
         assert_eq!(Impact::from_hit(Vec3::ZERO, Vec3::Y, Vec3::Z, false).target, None);
         assert_eq!(Impact::explosion(Vec3::ZERO).target, None);
+    }
+
+    #[test]
+    fn an_impact_reads_matrix_b_until_its_round_hurts_the_surface() {
+        let i = Impact::from_hit(Vec3::ZERO, Vec3::Y, Vec3::Z, false);
+        assert!(!i.hurts, "no damage cell: matrix B");
+        assert!(i.hurting(true).hurts);
+        assert!(!i.hurting(true).hurting(false).hurts);
+        assert!(!Impact::explosion(Vec3::ZERO).hurts);
     }
 
     #[test]
