@@ -89,6 +89,15 @@ impl Fields<'_> {
             v => Err(self.wrong(name, v, "a bit field")),
         }
     }
+
+    /// A bit field whose name is not known, by its name hash.
+    fn bit_of_hash(&self, hash: u32) -> Result<bool, String> {
+        match self.values.iter().find(|(k, _)| *k == hash).map(|(_, v)| *v) {
+            Some(FieldValue::Bits(v)) => Ok(v != 0),
+            Some(v) => Err(self.wrong(&format!("0x{hash:08X}"), v, "a bit field")),
+            None => Err(format!("{}: keys {:08X?}: the schema has no field 0x{hash:08X}", self.class, self.keys)),
+        }
+    }
 }
 
 /// Every record of `class` by template key, each decoded by `build`.
@@ -436,6 +445,9 @@ pub struct WeaponThrown {
     pub max_ammo_reserve: u32,
     /// `+0x08` MaxAmmoReserveModifier.
     pub max_ammo_reserve_modifier: u32,
+    /// `+0x30` bit 1, the second byte-field of the row (name hash `0xD0B65ED6`, unnamed): `0x51A260`'s test at `0x51A352`
+    /// (`and dl, 2`) picks the hand the prop hangs on, `bone_attach_lhand` when set, `bone_attach_rhand` when clear.
+    pub left_handed: bool,
 }
 
 /// Every weapon and ammo record of the worldentity, by template key.
@@ -528,7 +540,11 @@ impl WeaponTemplates {
         Ok(WeaponTemplates {
             projectile_base: read_projectile_base(we)?,
             thrown: read_class(we, "WeaponThrown", |f| {
-                Ok(WeaponThrown { max_ammo_reserve: f.word("MaxAmmoReserve")?, max_ammo_reserve_modifier: f.word("MaxAmmoReserveModifier")? })
+                Ok(WeaponThrown {
+                    max_ammo_reserve: f.word("MaxAmmoReserve")?,
+                    max_ammo_reserve_modifier: f.word("MaxAmmoReserveModifier")?,
+                    left_handed: f.bit_of_hash(0xD0B6_5ED6)?,
+                })
             })?,
             scatter: read_class(we, "WeaponScatter", |f| {
                 Ok(WeaponScatter {
