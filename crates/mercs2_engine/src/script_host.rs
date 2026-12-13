@@ -3799,7 +3799,16 @@ impl EngineHost for GameScriptHost {
         if let Some(h) = self.health_of(guid) {
             return h.cur > 0.0;
         }
-        self.health.get(&guid).map(|&(c, _)| c > 0.0).unwrap_or(true)
+        if let Some(&(c, _)) = self.health.get(&guid) {
+            return c > 0.0;
+        }
+        // `0x5CD8C0` finds no RuntimeHealth, Health or SceneObject row for a key the delete queue destroyed and answers
+        // false (the original's IsAlive of a removed object is 0 one frame after the call).
+        let resolved = self.resolve_guid(guid);
+        resolved == self.hero || self.position_of(guid).is_some() || u32::try_from(resolved).is_ok_and(|k| k & 0xC000_0000 != 0x4000_0000)
+    }
+    fn object_has_place(&self, guid: u64) -> bool {
+        self.position_of(guid).is_some()
     }
     fn object_kill_queued(&self, guid: u64) -> bool {
         u32::try_from(guid).is_ok_and(|key| self.kill_queue.borrow().contains(&key))
@@ -4045,6 +4054,31 @@ impl EngineHost for GameScriptHost {
     /// the shipped Lua binds the result and passes it to `Player.*`.
     fn object_is_player_controlled(&self, guid: u64) -> u64 {
         self.player.borrow().player_for_controlled_object(guid, |seat| self.vehicle_of_seat(seat))
+    }
+    /// `Object.Remove` (`0x5CDC00`): a guid that is a plain key (no `0xC0000000` bits) goes to the deferred delete queue
+    /// `0x016E9778` as `{guid, 0}` (`FUN_004F2A00(guid, 0)`; with the second argument true `FUN_004F2A30`, whose slot
+    /// `0x2458DDC` is not read: the original's scene shows the same removal within one frame for both, so it is queued the
+    /// same). The frame's consumer `FUN_004F2BB0` then deactivates and destroys it (`consume_deletes`). A guid with a high
+    /// bit set takes the `0x4F82A0` branch after `FUN_006CF4A0`, neither read.
+    fn object_remove(&mut self, guid: u64) {
+        let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return };
+        if key & 0xC000_0000 != 0x4000_0000 {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                println!("[unported] Object.Remove 0x5CDC00: guid 0x{key:08X} is not a 0x4... key (FUN_006B2EC0 / FUN_006CF4A0 / FUN_004F82A0 not read); nothing is queued");
+            }
+            return;
+        }
+        self.delete_queue.borrow_mut().push(mercs2_core::delete_queue::DeleteRecord { guid: key, bytes: [0; 4] });
+    }
+    /// `Object.FadeOut` (`0x5CDD40`) puts the fade `rate = 1/duration` on the list `0x17BFD38` (`FUN_00532DE0`), which the
+    /// instance's alpha `+0x19C` follows (`FUN_00469200`). The object is not removed. The port has no per-instance alpha:
+    /// said once, the object stays drawn.
+    fn object_fade_out(&mut self, guid: u64, duration: f32, flag: bool) {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] Object.FadeOut 0x5CDD40 / FUN_00469200: no per-instance alpha in the renderer (render stream); 0x{guid:08X} fades over {duration} s (flag {flag}) in the original, stays opaque here");
+        }
     }
     fn object_is_valid(&self, guid: u64) -> bool {
         let guid = self.resolve_guid(guid);
