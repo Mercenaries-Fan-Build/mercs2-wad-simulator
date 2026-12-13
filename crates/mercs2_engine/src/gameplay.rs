@@ -241,9 +241,11 @@ impl GameplaySystems {
             let f = f32::to_bits;
             self.fire_camera.push([0, 0, id, f(row.amplitude), f(row.duration), f(pos[0]), f(pos[1]), f(pos[2]), if by_key { key } else { 0 }]);
         }
-        for (key, template) in stream.borrow_mut().take_explosives() {
+        let going = stream.borrow_mut().take_explosives();
+        for (key, template) in going {
             let Some(row) = templates.explosive.get(&template) else { continue };
-            let rec = crate::combat::explosion::RuntimeExplosion::new(*row, templates.damage_key.get(&template).copied(), template, templates.red_effect.contains_key(&template));
+            let mut rec = crate::combat::explosion::RuntimeExplosion::new(*row, templates.damage_key.get(&template).copied(), template, templates.red_effect.contains_key(&template));
+            rec.ignored = stream.borrow_mut().take_death_owner(key);
             println!("[explosion] 0x{key:08X} of 0x{template:08X} goes off: radius {} m, damage {}, DamageKey 0x{:08X}", row.radius, row.damage, rec.damage_key);
             self.explosions.insert(key, rec);
         }
