@@ -3743,10 +3743,10 @@ impl Mercs2Game {
                     }
                 }
             }
-            if e.category == mercs2_formats::hash::pandemic_hash_m2("sound_weapon") {
-                mercs2_engine::spawn::note_clip_sounds(&mut self.audio.borrow_mut(), &[mercs2_engine::anim::graph::QueuedClipEvent { a: e.category, b: e.name, guid: character, mask: 0 }]);
-            }
         }
+        // Every event of the clip goes to the clip-event queue (`0x67BE70`); the sound translator takes its three categories.
+        let queued: Vec<_> = fired.iter().map(|e| mercs2_engine::anim::graph::QueuedClipEvent { a: e.category, b: e.name, guid: character, mask: 0 }).collect();
+        self.script_host.borrow_mut().post_clip_events(&queued);
         for (weapon, event) in ports.magazine {
             println!("[action] magazine event 0x{event:08X} on weapon 0x{weapon:08X}");
             match event {
@@ -4406,7 +4406,7 @@ impl Mercs2Game {
             if Some(p.guid) == hero {
                 self.hero_unported.clone_from(&p.unported);
             }
-            mercs2_engine::spawn::note_clip_sounds(&mut self.audio.borrow_mut(), &p.clip_events);
+            self.script_host.borrow_mut().post_clip_events(&p.clip_events);
             for &stance in &p.dispatched {
                 println!("[anim] human 0x{:08X}: controller Update 0x689980 dispatched stance 0x{stance:08X} (0x689B90)", p.guid);
             }
