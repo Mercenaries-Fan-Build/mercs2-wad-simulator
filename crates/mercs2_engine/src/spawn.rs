@@ -2592,7 +2592,7 @@ pub struct CivActorReads {
 }
 
 /// A sampled clip track as the pose records hold it: translation, rotation and scale, the fourth lanes as the rest record has them.
-fn bone_pose_of_qs(q: &mercs2_formats::anim::QsTransform) -> mercs2_anim::graph::BonePose {
+pub(crate) fn bone_pose_of_qs(q: &mercs2_formats::anim::QsTransform) -> mercs2_anim::graph::BonePose {
     mercs2_anim::graph::BonePose {
         translation: [q.translation[0], q.translation[1], q.translation[2], 0.0],
         rotation: q.rotation,
@@ -2601,7 +2601,7 @@ fn bone_pose_of_qs(q: &mercs2_formats::anim::QsTransform) -> mercs2_anim::graph:
 }
 
 /// A pose record's transform as the palette's `hkQsTransform` (the first three lanes of each vector).
-fn qs_of_bone(b: &mercs2_anim::graph::BonePose) -> mercs2_formats::anim::QsTransform {
+pub(crate) fn qs_of_bone(b: &mercs2_anim::graph::BonePose) -> mercs2_formats::anim::QsTransform {
     mercs2_formats::anim::QsTransform { translation: [b.translation[0], b.translation[1], b.translation[2]], rotation: b.rotation, scale: [b.scale[0], b.scale[1], b.scale[2]] }
 }
 
