@@ -300,6 +300,8 @@ pub struct HumanCamera {
     pub collision: crate::camera::CameraCollision,
     /// `+0x7D4`: the eye height tracker.
     eye_y: Option<f32>,
+    /// What kept the last update's rays from an answer.
+    pub fault: Option<String>,
 }
 
 impl HumanCamera {
@@ -317,8 +319,21 @@ impl HumanCamera {
             fov: BASE_FOV,
             collision: crate::camera::CameraCollision::default(),
             eye_y: None,
+            fault: None,
         };
         cam.t = cam.parameter_of_pitch(down);
+        cam
+    }
+
+    /// The camera set on the hero after one of class `before` (`0x719D40`): its yaw is that view's, its pitch parameter the middle
+    /// (`0x71A1A9`..`0x71A1B9`, `[0xBBB99C]` = 0.5). After a binocular, human or turret camera (classes 4, 6, 9, `0x71A1AE`..`0x71A1D1`)
+    /// `0x71A470` looks for the parameter that keeps the player's aim point instead; not ported: the view's own pitch `down` stands in.
+    pub fn after(before: Option<i32>, yaw: f32, down: f32) -> Self {
+        use crate::camera_glide::class::{BINOCULARS, HUMAN, TURRET};
+        let mut cam = HumanCamera::new(yaw, down);
+        if before.is_some_and(|class| ![BINOCULARS, HUMAN, TURRET].contains(&class)) {
+            cam.t = 0.5;
+        }
         cam
     }
 
@@ -400,8 +415,9 @@ impl HumanCamera {
 
     /// The update `FUN_0071DC40` for a frame of `dt` seconds around `target`, then its collision through
     /// `casts` with the hero's depth `actor` (the base update's `FUN_00713A40`). The look input is
-    /// consumed.
-    pub fn update(&mut self, target: &HumanCameraTarget, casts: &mut dyn crate::camera::CameraCasts, actor: Option<&crate::camera::FollowedActor>, dt: f32) -> Result<HumanView, String> {
+    /// consumed. A ray the world cannot answer (a shape or a key its data does not have) leaves the camera where its pose puts it, what
+    /// it was in [`Self::fault`].
+    pub fn update(&mut self, target: &HumanCameraTarget, casts: &mut dyn crate::camera::CameraCasts, actor: Option<&crate::camera::FollowedActor>, dt: f32) -> HumanView {
         // `FUN_0071ADF0`: the control points and the field of view.
         let goal = if self.crouch_held {
             let drop = if target.crouched_posture { CROUCHED_DROP } else { CROUCH_DROP };
@@ -443,8 +459,71 @@ impl HumanCamera {
         // then the collision.
         let focus = target.position + Vec3::Y * if target.crouched_capsule { FOCUS_HEIGHT_CROUCHED } else { FOCUS_HEIGHT };
         let rotation = crate::camera::view_rotation(&Mat4::look_to_lh(eye, forward, Vec3::Y));
-        let collided = self.collision.collide(eye, focus, rotation, actor, casts, dt)?;
-        Ok(HumanView { eye: collided.eye, forward, fov: self.fov, near: collided.near })
+        let collided = self.collision.collide(eye, focus, rotation, actor, casts, dt).unwrap_or_else(|e| {
+            self.fault = Some(e);
+            crate::camera::Collided { eye, near: crate::camera::NEAR_PLANE }
+        });
+        HumanView { eye: collided.eye, forward, fov: self.fov, near: collided.near }
+    }
+}
+
+/// `[0xDFBF70]`: a degree, and `[0xD1E430]`, `[0xB9B700]`, `[0xBEB58C]` of them: where the ragdoll camera starts to look down from,
+/// and the least and the most it does.
+const DEGREE: f32 = f32::from_bits(0x3C8E_FA35);
+const FALLEN_PITCH: f32 = 45.0;
+const FALLEN_PITCH_LEAST: f32 = 5.0;
+const FALLEN_PITCH_MOST: f32 = 85.0;
+/// `[0xBD2154]`: the degrees a full look stick turns it by.
+const FALLEN_LOOK: f32 = 25.0;
+/// 1 - `[0xBEAA80]`: what `0x720650` keeps of the look's error per 1/60 s.
+const FALLEN_LOOK_KEEP: f32 = 0.975;
+/// `[0xB97744]`: its distance from the fallen man.
+const FALLEN_DISTANCE: f32 = 4.0;
+
+/// The ragdoll camera (class 0xB, vtable `0xBCE500`), the on-foot state's other one (`0x6AA62F`): `0x6AA6E0` picks it each frame while
+/// the hero's current action has the ragdoll word `FULL` ([`falls`]), a man knocked down or dead, and the human camera otherwise. It
+/// stands 4 m back from him along its look, 45 degrees down, at the heading the view had when he fell; the look stick leans it by up to
+/// 25 degrees either way and it comes back when the stick does. The mouse does not move it (its handler `0x720600` takes the two stick
+/// records only).
+#[derive(Clone, Debug)]
+pub struct RagdollCamera {
+    /// `+0x610`, `+0x614`: the look stick, kept until the next record; `+0x618`, `+0x61C`: what of it is in the view.
+    stick: [f32; 2],
+    lean: [f32; 2],
+    /// `+0x620`, `+0x624`: the pitch down and the yaw it was set on him with.
+    pitch: f32,
+    yaw: f32,
+    pub collision: crate::camera::CameraCollision,
+}
+
+/// `0x6AA72F`: the hero of this state record is the ragdoll camera's.
+pub fn falls(state: &crate::player::state_table::HsmRecords) -> bool {
+    state.current_action().is_some_and(|a| a.ragdoll == crate::spawn::RAGDOLL_FULL)
+}
+
+impl RagdollCamera {
+    /// `0x720220`: set on him from a view of heading `yaw`.
+    pub fn new(yaw: f32) -> Self {
+        RagdollCamera { stick: [0.0; 2], lean: [0.0; 2], pitch: FALLEN_PITCH * DEGREE, yaw, collision: crate::camera::CameraCollision::default() }
+    }
+
+    /// `0x720600`.
+    pub fn message(&mut self, rec: &CameraRecord, invert: bool) {
+        use crate::vehicle::controls::look;
+        match rec.id {
+            look::YAW => self.stick[0] = -rec.value,
+            look::PITCH => self.stick[1] = if invert { rec.value * -1.0 } else { rec.value },
+            _ => {}
+        }
+    }
+
+    /// The update `0x720360` before its collision: the eye and the look for a man at `at` (his entity's place, `0x665AF0`).
+    pub fn pose(&mut self, at: Vec3, dt: f32) -> crate::camera::Pose {
+        self.lean = std::array::from_fn(|i| smooth(self.lean[i], self.stick[i], FALLEN_LOOK_KEEP, dt));
+        let down = (self.pitch - self.lean[1] * DEGREE * FALLEN_LOOK).clamp(DEGREE * FALLEN_PITCH_LEAST, DEGREE * FALLEN_PITCH_MOST);
+        let yaw = self.lean[0] * DEGREE * FALLEN_LOOK + self.yaw;
+        let forward = Vec3::new(down.cos() * yaw.sin(), -down.sin(), down.cos() * yaw.cos());
+        crate::camera::Pose { eye: at - forward * FALLEN_DISTANCE, focus: at + Vec3::Y * FOCUS_HEIGHT, forward }
     }
 }
 
@@ -452,6 +531,24 @@ impl HumanCamera {
 mod tests {
     use super::*;
     use crate::vehicle::controls::look;
+
+    /// `people/hero_knocked_probe` of the original at 4.244 s: he lies at (-0.092, 0.202, 7.572) + (200, 0, 200) and the camera, set on
+    /// him while he ran along +Z, is at (199.9087, 3.0287, 204.7434).
+    #[test]
+    fn the_ragdoll_camera_looks_down_at_the_fallen_man() {
+        let mut cam = RagdollCamera::new(0.0);
+        let pose = cam.pose(Vec3::new(199.908, 0.202, 207.572), STEP);
+        assert!((pose.eye - Vec3::new(199.9087, 3.0287, 204.7434)).length() < 5e-3, "{:?}", pose.eye);
+        // The stick leans it by 25 degrees at most, and it comes back.
+        let rec = |id, value| CameraRecord { h0: 0, h1: 0, id, value };
+        cam.message(&rec(look::YAW, 1.0), false);
+        cam.message(&rec(look::MOUSE_X, 10.0), false);
+        let turned = (0..1200).map(|_| cam.pose(Vec3::ZERO, STEP)).last().expect("1200 frames").forward;
+        assert!((turned.x.atan2(turned.z).to_degrees() + 25.0).abs() < 0.1, "{turned:?}");
+        cam.message(&rec(look::YAW, 0.0), false);
+        let back = (0..1200).map(|_| cam.pose(Vec3::ZERO, STEP)).last().expect("1200 frames").forward;
+        assert!(back.x.abs() < 1e-3, "{back:?}");
+    }
 
     const STEP: f32 = 1.0 / 60.0;
 
@@ -488,7 +585,7 @@ mod tests {
     }
 
     fn open(cam: &mut HumanCamera, position: Vec3) -> HumanView {
-        cam.update(&at(position), &mut Open, None, STEP).expect("nothing to cast against")
+        cam.update(&at(position), &mut Open, None, STEP)
     }
 
     fn send(cam: &mut HumanCamera, id: u32, value: f32) {
@@ -580,11 +677,11 @@ mod tests {
     fn a_wall_pulls_the_eye_in() {
         let mut cam = HumanCamera::new(0.0, 0.12);
         let free = open(&mut cam, Vec3::ZERO);
-        let first = cam.update(&at(Vec3::ZERO), &mut Wall, None, STEP).unwrap();
+        let first = cam.update(&at(Vec3::ZERO), &mut Wall, None, STEP);
         assert!(first.eye.z > free.eye.z && first.eye.z < -1.0, "eases in: {}", first.eye.z);
         let mut view = first;
         for _ in 0..120 {
-            view = cam.update(&at(Vec3::ZERO), &mut Wall, None, STEP).unwrap();
+            view = cam.update(&at(Vec3::ZERO), &mut Wall, None, STEP);
         }
         assert!((view.eye.z + 1.0).abs() < 1e-4 && view.eye.z < 0.0, "at the wall: {}", view.eye.z);
         assert!(view.near < free.near, "near {} against {} unobstructed", view.near, free.near);
