@@ -2258,6 +2258,14 @@ impl GameScriptHost {
         guids.runtime_scene(key).map(|r| r.pos).or_else(|| guids.scene(key).map(|row| row.pos))
     }
 
+    /// What the Minimap update `0x620280` reads for its owner (`0x620298`, `FUN_00665AF0`): the owner's position.
+    /// INFERRED: the owner is a player's guid (`GuiMinimapUpdate` takes the same one), whose position is its
+    /// character's; a guid with no player is asked as itself.
+    pub fn minimap_owner_position(&self, owner: u64) -> Option<[f32; 3]> {
+        let character = self.player.borrow().roster.by_guid(owner).map(|p| p.character);
+        self.position_of(character.filter(|&c| c != 0).unwrap_or(owner))
+    }
+
     /// Whether `Player.SetPlayerJoinedCallback` has a callback bound (and no
     /// `RemovePlayerJoinedCallback` cleared it since).
     pub fn player_joined_callback_bound(&self) -> bool {
