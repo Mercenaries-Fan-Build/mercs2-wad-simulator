@@ -6356,6 +6356,18 @@ impl StreamingWorld {
             .find_map(|r| self.entrance_links.rows().find(|&(owner, _, rec)| owner == vehicle && rec.name == r.name).map(|(_, entrance, _)| entrance))
     }
 
+    /// The entrance `Vehicle.Enter` with a false `bImmediate` goes through (`0x535CC0`, a slot whose body is not read): the
+    /// seat's first EntranceToSeat row with `CanEnter` whose name has a RuntimeEntranceLink row on the seat's vehicle. INFERRED
+    /// to be the enter twin of [`Self::exit_entrance`] (`0x535A30`, the function beside it); no distance test. `None` answers
+    /// no entrance.
+    pub fn enter_entrance(&self, seat: u32) -> Option<u32> {
+        let vehicle = self.seat_links.owner_of(seat)?;
+        self.entrance_to_seat(seat)
+            .iter()
+            .filter(|r| r.can_enter)
+            .find_map(|r| self.entrance_links.rows().find(|&(owner, _, rec)| owner == vehicle && rec.name == r.name).map(|(_, entrance, _)| entrance))
+    }
+
     /// The entrance enter `0x538FE0(rider, entrance)`, as the seat pump's kind-0 arm calls it (`0x53F182`). It needs the
     /// rider alive (`0x6657F0`), no RiderLink row for it, an EntranceParameters record and a seat
     /// ([`Self::entrance_seat`]); failing those it posts kind 1 and answers `None` (`0x53934E`..`0x5393A3`; the event's
