@@ -482,10 +482,12 @@ impl AssetSource {
         let matrix_b = crate::decal::DecalMatrix::parse(t6.n_rows, t6.n_cols, t6.body())?;
         let t2 = params.unported().iter().find(|t| t.table_type == 2).ok_or("the effect table E (materialparam type 2) is not in the archives")?;
         let particles = crate::decal::table::ParticleMatrix::parse(t2.n_rows, t2.n_cols, t2.body())?;
+        let t3 = params.unported().iter().find(|t| t.table_type == 3).ok_or("the material key table (materialparam type 3) is not in the archives")?;
+        let sound = crate::decal::table::ParticleMatrix::parse(t3.n_rows, t3.n_cols, t3.body())?;
         let container = self
             .resolve(crate::decal::DECALTABLE_TYPE_HASH, 0x3061_69B7)?
             .ok_or("the decaltable (0x306169B7) is not in the archives")?;
-        Ok(crate::runtime::ImpactTables { matrix, matrix_b, particles, effects: crate::decal::EffectTable::parse(&container)? })
+        Ok(crate::runtime::ImpactTables { matrix, matrix_b, particles, sound, effects: crate::decal::EffectTable::parse(&container)? })
     }
 
     /// The weapon and ammo template records of the `worldentity` the stack resolves
@@ -1242,6 +1244,18 @@ mod tests {
                 assert_eq!(e.cell(row, bullet), Some([want, 0]), "row 0x{row:08X} x Bullet");
             }
             assert_eq!(e.cell(0x1234_5678, bullet), e.cell(rows[0], bullet), "an unknown row key reads row 0");
+            // Reader 6 on a water hit (damage below 5.0 passes for water) and on a helmet head: the shipped templates.
+            let hit = |amount, surface, key| {
+                let m = mercs2_combat::projectile::HitMessage {
+                    round: 0x4000_0001, hit: 0, body: 0, shape_key: 0, shape_sub: 0, node: 0, pos: [0.0; 3], dir: [0.0, -1.0, 0.0], normal: [0.0, 1.0, 0.0],
+                    amount, particle_key: key, damage_key: bullet, surface_key: surface, no_decal: true, serial: 1,
+                };
+                crate::hit_effect::read(&m, key, e).map(|f| f.template)
+            };
+            assert_eq!(hit(1.0, 0x5DA4_C94E, 0), Some(pandemic_hash_m2("global_particle_impact_bullet_water")), "water");
+            assert_eq!(hit(20.0, 0x326734E1, 0xF7F3_B4D4), Some(pandemic_hash_m2("global_particle_explosion_plaster_chips")), "HeadshotHelmet");
+            assert_eq!(hit(20.0, 0x326734E1, 0x1A25_FA25), Some(pandemic_hash_m2("global_particle_impact_blood")), "Flesh");
+            assert_eq!(hit(20.0, 0xCE27_C791, 0x2B8D_1FDF), None, "a car's Vehicle row: nothing for a bullet");
             println!("retail effect table E: {} template words", e.words().len());
         }
 
