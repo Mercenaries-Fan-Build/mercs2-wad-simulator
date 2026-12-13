@@ -4701,6 +4701,8 @@ impl Mercs2Game {
         self.water_clock.set(self.runtime.water.waterline().time);
         // The lights of the runtime entities follow their rows, which the frame's link pass has written.
         if let Some(stream) = &self.stream {
+            let rng = self.script_host.borrow().game_rng();
+            stream.borrow_mut().step_light_animations(ctx.dt, &mut || rng.borrow_mut().next_unit());
             stream.borrow().present_lights(&mut *ctx.scene);
             stream.borrow().present_flares(&mut *ctx.scene);
         }
