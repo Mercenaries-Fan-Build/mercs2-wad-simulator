@@ -84,7 +84,22 @@ pub struct KillSide {
     /// The guids the handler reached the OnDeath script call for (`0x5246E9`), in order; the streaming world holds their
     /// ObjectScript records, so the caller resolves them.
     pub script_deaths: Vec<u32>,
+    /// What the SpawnOnDeath block spawns, in order.
+    pub spawns: Vec<DeathSpawn>,
 }
+
+/// One spawn of the kill handler's SpawnOnDeath block: the template and where.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeathSpawn {
+    pub template: u32,
+    pub pos: [f32; 3],
+    pub quat: [f32; 4],
+}
+
+/// The most objects a death spawns at the object's own place (`cmp 0x20`).
+const DEATH_SPAWNS: usize = 0x20;
+/// `[0x00BEAD2C]`, `[0x00BBB99C]`: where several stand from the object's place.
+const DEATH_RING: [f32; 3] = [f32::from_bits(0x3F26_6666), 0.5, 0.0];
 
 /// An `Err` for a read or write of `what`, whose exe container the engine does not hold.
 fn unheld(guid: u32, what: &str) -> String {
@@ -474,8 +489,40 @@ impl KillHost for EngineRoundHost<'_> {
         self.unported_once(0x0052_3755, guid, "the killed object's linked weapons (FUN_005219A0)");
         Ok(())
     }
+    /// The SpawnOnDeath block (`0x00523801`..): a row with a HardPoint on an object with a model spawns at that node, with
+    /// ALIGN 1 unturned, else turned as the node is; the others together: one alone at the object's own transform, several
+    /// 0.65 m beside and 0.5 m above its place, each turned a share of a full turn further (INFERRED: `0x00823A00` turns
+    /// about up). Not ported: the spawned objects' bodies taking the dead one's velocity (the block's tail).
     fn spawn_on_death(&mut self, record: &KillRecord) -> Result<(), String> {
-        self.unported_once(0x0052_3801, record.guid, "the SpawnOnDeath block: nothing is spawned");
+        use mercs2_core::glam::{Mat4, Quat, Vec3};
+        let guid = record.guid;
+        let Some((pos, quat)) = self.gm()?.scene_frame(guid) else { return Ok(()) };
+        let template = self.gm()?.scene(guid).map_or(0, |r| r.template);
+        let t = self.templates(guid, "the SpawnOnDeath container 0x00DF7888")?;
+        let Some(rows) = t.spawn_on_death.get(&guid).or_else(|| t.spawn_on_death.get(&template)).cloned() else { return Ok(()) };
+        let turn = Quat::from_array(quat);
+        let (mut own, mut align, mut spawns) = (Vec::new(), 1, Vec::new());
+        for row in rows.iter().filter(|r| r.template != 0) {
+            let node = if row.hardpoint == 0 { None } else { self.stream(guid, "a SpawnOnDeath HardPoint 0x00688970")?.instance_hardpoint_local(crate::game_world::HardpointLookup::FindTransforms, guid, row.hardpoint)? };
+            if let Some(m) = node {
+                let (_, r, at) = Mat4::from_cols_array(&m).to_scale_rotation_translation();
+                let (at, q) = if row.align == 1 { (Vec3::from(pos) + at, Quat::IDENTITY) } else { (Vec3::from(pos) + turn * at, turn * r) };
+                spawns.push(DeathSpawn { template: row.template, pos: at.to_array(), quat: q.to_array() });
+            } else if own.len() < DEATH_SPAWNS {
+                own.push(row.template);
+                align = row.align;
+            }
+        }
+        if let [one] = own[..] {
+            spawns.push(DeathSpawn { template: one, pos, quat });
+        } else {
+            let base = if align == 1 { Quat::IDENTITY } else { turn };
+            let share = std::f32::consts::TAU / own.len() as f32;
+            let at = (Vec3::from(pos) + Vec3::from(DEATH_RING)).to_array();
+            spawns.extend(own.iter().enumerate().map(|(i, &template)| DeathSpawn { template, pos: at, quat: (Quat::from_rotation_y(share * (i + 1) as f32) * base).to_array() }));
+        }
+        println!("[death] 0x{guid:08X} of 0x{template:08X} leaves {:08X?} at {pos:.2?}", spawns.iter().map(|s| s.template).collect::<Vec<_>>());
+        self.kill_side(guid, "the SpawnOnDeath container 0x00DF7888")?.spawns.extend(spawns);
         Ok(())
     }
     fn on_death_script(&mut self, guid: u32) -> Result<(), String> {
