@@ -779,7 +779,7 @@ const UNPORTED_SILENT: &[&str] = &[
 /// Commands that answer a constant (or an empty table) where the exe reads something. Written once at
 /// the first call as `[unported] <path>: answers a constant`.
 const UNPORTED_CONSTANT: &[&str] = &[
-    "Vehicle.GetFromRider", "Vehicle.GetRiders", "Vehicle.Usable", "Vehicle.GetSeatByType",
+    "Vehicle.GetSeatByType",
     "Vehicle.IsFlying", "Vehicle.GetSeatParams", "Vehicle.GetSeatToSeat", "Vehicle.IsHijackRemote",
     "Vehicle.IsSeatALadder", "Vehicle.IsSeatBlocked",
     "Object.GetPhysicsType", "Object.GetMass", "Object.GetCashValue",
