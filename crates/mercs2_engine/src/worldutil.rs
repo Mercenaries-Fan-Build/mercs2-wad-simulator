@@ -372,6 +372,8 @@ pub struct TemplateRecords {
     pub archetypes: std::collections::BTreeMap<u32, crate::spawn::Archetype>,
     /// `Association`: the faction template.
     pub factions: std::collections::BTreeMap<u32, u32>,
+    /// `LocalizedName` (container `0x17BD768`): the string table's key of the name the player reads.
+    pub localized_names: std::collections::BTreeMap<u32, u32>,
     /// `ModelMixerProfile` (container `0x017BE708`): word 0, the profile hash a kit model's selector takes
     /// (`FUN_004CFED0` `0x4D039C..0x4D03B2`).
     pub mixer_profiles: std::collections::BTreeMap<u32, u32>,
@@ -585,6 +587,7 @@ impl TemplateRecords {
         let mut names = Vec::new();
         let mut net_category = BTreeMap::new();
         let mut factions = BTreeMap::new();
+        let mut localized_names = BTreeMap::new();
         let mut mixer_profiles = BTreeMap::new();
         let mut ai_words = BTreeMap::new();
         let mut ai_speeds = BTreeMap::new();
@@ -615,6 +618,7 @@ impl TemplateRecords {
                         }
                         ("NetCategoryInfo", Payload::PackedU16(v)) => net_category.insert(k, *v).is_some(),
                         ("Association", Payload::Fixed(b)) if b.len() == 4 => factions.insert(k, u32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some(),
+                        ("LocalizedName", Payload::Fixed(b)) if b.len() == 4 => localized_names.insert(k, u32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some(),
                         ("ModelMixerProfile", Payload::Fixed(b)) if b.len() == 4 => mixer_profiles.insert(k, u32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some(),
                         ("TerrainFade", Payload::Fixed(b)) if b.len() == 20 => {
                             let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
@@ -756,6 +760,7 @@ impl TemplateRecords {
             net_category,
             archetypes,
             factions,
+            localized_names,
             mixer_profiles,
             terrain,
             terrain_fade,
