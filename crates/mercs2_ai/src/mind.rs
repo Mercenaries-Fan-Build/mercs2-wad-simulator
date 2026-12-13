@@ -1,0 +1,677 @@
+//! The mind of one agent: what he senses, his goals, his plan and the action he is in (`0x572780`, called per agent by the
+//! AI update `0x58E9C0`, which the frame `0x4C9740` runs before its weapon and character passes).
+//!
+//! One think: the known people are looked at and weighed ([`Mind::sense`]: `0x576500`, `0x578600`, `0x578870`, `0x571830`),
+//! the standing goal is laid under the others (`0x568DA0`), a changed first goal is planned for ([`crate::planner`],
+//! `0x571E70`), the first step of the plan runs (`0x572140`, `0x581D60`), and the goals lose weight (`0x568F70`).
+//! What comes out is a list of [`Command`]s for the person's body and weapon, the ones a player's pad gives his.
+//!
+//! The x360 twins of moved or stubbed PC code: `FUN_822D8890` (`0x571830`), `FUN_822E0D68` (`0x578870`),
+//! `FUN_822E0988` (`0x578600`), `FUN_822C0318` (`0x5599C0`), `FUN_8230F920` (the verbs of `Ai.Goal`).
+
+use mercs2_core::glam::Vec3;
+
+use crate::actions::Action;
+use crate::fight::{Aim, WeaponFacts};
+use crate::planner::{self, kind, StartFacts};
+
+/// The goals an agent holds at most (`0x5684BB`).
+pub const GOAL_CAP: usize = 4;
+/// How much more a goal must weigh to pass the first one (`0xB9B890`).
+const FIRST_HOLDS: f32 = 1.05;
+/// A goal that weighs no more than this is gone (`0xB977F8`).
+const GOAL_GONE: f32 = 1.0e-4;
+/// The standing goal of everyone: idle with this weight, kept (`mind + 0x754`, the agents of the mid-mission dump).
+const STANDING_GOAL: Goal = Goal { kind: kind::IDLE, target: 0, weight: 0.05, keep: 1.0, at: None, running: false };
+/// What a script's goal weighs without a priority (`0xBEB540`).
+pub const SCRIPT_WEIGHT: f32 = 4.5;
+
+/// The goal kind of a verb of `Ai.Goal`, by the hash of its name (`FUN_8230F920`); `None` for a verb whose kind is not
+/// read (`Face`, `Follow` and the rest), which is refused.
+pub fn verb_kind(verb: u32) -> Option<u32> {
+    Some(match verb {
+        0xB4DA_003B => kind::IDLE,
+        0x61B1_FA75 => kind::ATTACK,
+        0x6934_296B => kind::PATH,
+        0x39F0_DE55 | 0x1148_CC88 | 0xAD29_45F1 => kind::MOVE,
+        0x9DA9_7065 => kind::USE,
+        0xDB41_017D => kind::EXIT,
+        0xE2EC_63DD => kind::STOP,
+        0xD70A_4682 => kind::LAND,
+        0x202D_02BB => kind::TAKE_OFF,
+        0x8602_E37D => 0x1B,
+        0x65F8_BE99 => kind::CONVERSE,
+        0x5F22_2BAF => 0x0E,
+        _ => return None,
+    })
+}
+
+/// The weight of a named priority (`0x5A4860`).
+pub fn priority_weight(name: u32) -> Option<f32> {
+    match name {
+        0x719E_3347 => Some(14.0),
+        0x6B2B_B854 => Some(3.0),
+        0x0F4E_2651 => Some(0.25),
+        _ => None,
+    }
+}
+
+/// A goal (a record of 0x38 bytes).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Goal {
+    /// `+0x00`: [`planner::kind`].
+    pub kind: u32,
+    /// `+0x04`: whom or what it is about, 0 for nothing.
+    pub target: u32,
+    /// `+0x08`
+    pub weight: f32,
+    /// `+0x0C`: the weight is multiplied by this every think.
+    pub keep: f32,
+    /// `+0x10`: the place it is about.
+    pub at: Option<Vec3>,
+    /// `+0x34`: the plan being run is for this goal.
+    pub running: bool,
+}
+
+/// The goal stack (`outer + 0x10`), heaviest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Goals {
+    list: Vec<Goal>,
+    /// `+0x1E6`: the first goal is not the one that was planned for.
+    changed: bool,
+}
+
+impl Goals {
+    pub fn first(&self) -> Option<&Goal> {
+        self.list.first()
+    }
+
+    pub fn all(&self) -> &[Goal] {
+        &self.list
+    }
+
+    /// `0x5682B0`: the same goal (kind and target) is replaced where it is; another goes in before the first that weighs
+    /// less, or last while there is room. True when it went in as a new one.
+    pub fn push(&mut self, new: Goal) -> bool {
+        let same = |g: &Goal| g.kind == new.kind && (g.target == new.target || matches!(new.kind, kind::INVESTIGATE | kind::SCAN));
+        if let Some(i) = self.list.iter().position(same) {
+            // the plan goes on for it: the running flag is the stack's own
+            self.list[i] = Goal { running: self.list[i].running, ..new };
+            self.sort();
+            return false;
+        }
+        let room = (self.list.len() < GOAL_CAP).then_some(self.list.len());
+        let Some(at) = self.list.iter().position(|g| g.weight * FIRST_HOLDS < new.weight).or(room) else { return false };
+        self.list.truncate(GOAL_CAP - 1);
+        let at = at.min(self.list.len());
+        self.list.insert(at, new);
+        if at == 0 {
+            self.changed = true;
+        }
+        true
+    }
+
+    /// `0x568DA0`: the standing goal lies under the others; an idle goal a script made heavier stays as it is.
+    fn push_standing(&mut self) {
+        if !self.list.iter().any(|g| g.kind == kind::IDLE) {
+            self.push(STANDING_GOAL);
+        }
+    }
+
+    /// `0x568640`: heaviest first; the first keeps its place against one that is hardly heavier.
+    fn sort(&mut self) {
+        for _ in 1..self.list.len() {
+            let mut still = true;
+            for i in 0..self.list.len() - 1 {
+                let hold = if i == 0 { FIRST_HOLDS } else { 1.0 };
+                if self.list[i].weight * hold < self.list[i + 1].weight {
+                    self.list.swap(i, i + 1);
+                    self.changed |= i == 0;
+                    still = false;
+                }
+            }
+            if still {
+                break;
+            }
+        }
+    }
+
+    /// `0x568F70` with `0x568840`: every goal loses weight by its own rate, and goes when nothing is left of it.
+    fn fade(&mut self) {
+        let first = self.list.first().map(|g| (g.kind, g.target));
+        self.list.retain_mut(|g| {
+            g.weight *= g.keep;
+            g.weight > GOAL_GONE
+        });
+        if first != self.list.first().map(|g| (g.kind, g.target)) {
+            self.changed = true;
+        }
+        self.sort();
+    }
+
+    /// `0x568FE0` / `0x569260`: the first goal is over. A lone idle goal stays and is planned for anew.
+    fn pop(&mut self) {
+        let lone_idle = self.list.len() == 1 && self.list[0].kind == kind::IDLE;
+        if !lone_idle && !self.list.is_empty() {
+            self.list.remove(0);
+        }
+        if !self.list.is_empty() {
+            self.changed = true;
+        }
+    }
+}
+
+/// The relation bands of an agent's table (`outer + 0x17F0`: limits at `+0x320`, flags at `+0x35C`), as the agents of the
+/// mid-mission dump have it: what he may do to someone he feels so about.
+const RELATION_BANDS: [(f32, f32, u32); 4] = [(-100.0, -33.0, 0x07), (-33.0, 0.0, 0x04), (0.0, 33.0, 0x28), (33.0, 100.1, 0x38)];
+/// The flag of a band that makes someone an enemy to attack (`0x5788D6`).
+pub const MAY_ATTACK: u32 = 0x02;
+
+/// `0x412850`: the flags of the band a relation is in.
+pub fn relation_flags(relation: f32) -> u32 {
+    RELATION_BANDS.iter().find(|b| b.0 <= relation && relation < b.1).map_or(0, |b| b.2)
+}
+
+/// Someone who could be noticed this think, as the world has him.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Person {
+    pub guid: u32,
+    /// The point of him that is looked at and aimed at.
+    pub pos: Vec3,
+    pub velocity: Vec3,
+    /// How the agent feels about him (`0x5880D0`).
+    pub relation: f32,
+    /// `Stimulus` `+0x00` and `+0x04`: from how far he is seen and heard.
+    pub visibility: f32,
+    pub audibility: f32,
+    /// Nothing solid stands between the agent's eyes and the point.
+    pub in_view: bool,
+    pub dead: bool,
+}
+
+/// An entry of the agent's list of known people (`outer + 0xC28`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Known {
+    pub guid: u32,
+    /// `+0x08`: where he was last, moved on by his speed while he is out of sight.
+    pub pos: Vec3,
+    /// `+0x80`: where he was seen last.
+    pub seen_at: Vec3,
+    /// `+0x28`
+    pub velocity: Vec3,
+    /// `+0x5C`
+    pub distance: f32,
+    /// `+0x64`: how much of him is sensed now.
+    pub sensed: f32,
+    /// `+0x68`
+    pub clearness: f32,
+    /// `+0x8C`: since he was sensed last, seconds.
+    pub unseen: f32,
+    /// `+0xA0`
+    pub relation: f32,
+    /// `+0xC4`: how much of a threat he is.
+    pub threat: f32,
+}
+
+/// An entry is forgotten after this long without being sensed (`0xB977D0`).
+const FORGET: f32 = 30.0;
+/// Someone nearer than this is noticed whatever way the agent looks (`0xB92874`).
+const AT_HAND: f32 = 2.0;
+/// The share of the sight that counts for how clearly someone is seen (`0xB9776C`).
+const CLEAR_SHARE: f32 = 0.75;
+/// Only someone liked less than this is weighed as a threat (`0xBEAF30`).
+const THREAT_BELOW: f32 = -20.0;
+/// The danger a person is at least (`0xD2D840`, `0x56E77A`), and what is added to anyone's (`0xB92B58`).
+const PERSON_DANGER: f32 = 0.6;
+const DANGER_ADDED: f32 = 0.1;
+/// Someone nearer than this counts twice: the one being fought, and anyone else (`0xB984AC`, `0xB977D0`).
+const NEAR_TARGET: f32 = 50.0;
+const NEAR_OTHER: f32 = 30.0;
+/// The most one can weigh (`0xBB3E44`), and what the nearest has over the target (`0xB97EEC`).
+const THREAT_MOST: f32 = 0.9;
+const NEARER: f32 = 0.01;
+/// A threat in the target slot, and the slot in the goal (`0xB9B700`, `0xB92874`).
+const SLOT_WEIGHT: f32 = 5.0;
+const GOAL_WEIGHT: f32 = 2.0;
+/// `0xD2D838`: the goals a sensed target gives fade by this.
+const SENSED_KEEP: f32 = 0.99;
+
+/// What the think reads of the agent's own person.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Own {
+    pub guid: u32,
+    /// Where he stands, and where his eyes are.
+    pub pos: Vec3,
+    pub eyes: Vec3,
+    pub facing: Vec3,
+    /// `Perception`: how well he sees and hears, and the cosine of half his field of view.
+    pub vision: f32,
+    pub hearing: f32,
+    pub view_cos: f32,
+    pub start: StartFacts,
+    /// He sits in a seat (`inner + 0x398`).
+    pub seat_link: bool,
+    /// The weapon in his hands.
+    pub weapon: Option<WeaponFacts>,
+}
+
+/// An order to the person's body or weapon. The first three are the records `0x4BDEE0` queues, by their kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    /// Kind 1: the direction to move in, 0 to stand.
+    Move(Vec3),
+    /// Kind 2: the direction to look in.
+    Look(Vec3),
+    /// Kind 3: how the weapon is held: 0 down, 1 ready, 2 aimed.
+    Hold(u32),
+    /// The point the weapon is aimed at (`RuntimeWeapon +0x0C`).
+    AimAt { weapon: u32, point: Vec3 },
+    /// `0x51DE30`
+    Press { weapon: u32 },
+    /// `0x51DFA0`
+    Release { weapon: u32 },
+}
+
+/// What the run of an action answers (`0x581D60`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// 1, 2: it goes on.
+    Goes,
+    /// 3: it has done its part.
+    Done,
+    /// 4: the goal is given up.
+    Failed,
+}
+
+/// The plan being run (`outer + 0xC30`).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Plan {
+    steps: Vec<&'static Action>,
+    at: usize,
+    /// `+0x10`: the current step has not been started.
+    fresh: bool,
+}
+
+/// The mind of one agent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mind {
+    pub goals: Goals,
+    /// `outer + 0x7CC` is 0: he does nothing (`Ai.Enable`).
+    pub off: bool,
+    /// `Pacifist`: he takes nobody for a target by himself. INFERRED from the name and the scripts' hostages; the exe's
+    /// reader of the flag is not read.
+    pub pacifist: bool,
+    known: Vec<Known>,
+    /// Slot 2 of the targets (`outer + 0x1454`) and its weight (`+0x1470`): whom he fights.
+    target: Option<(u32, f32)>,
+    plan: Option<Plan>,
+    /// `outer + 0x1730`: above 0 he has been in a fight a moment ago and is watchful.
+    alert: f32,
+    /// `inner + 0x5C`
+    aim: Aim,
+}
+
+/// The alert counter goes up by one while he has a target, to this at most, and down by a half a think without one
+/// (`0x572D77`..`0x572DE7`, `0xB9C174`, `0xBBB99C`).
+const ALERT_MOST: f32 = 10.0;
+const ALERT_LOSS: f32 = 0.5;
+/// A watchful agent sees farther and weighs threats more (`0xB9C650`).
+const ALERT_GAIN: f32 = 1.5;
+
+impl Mind {
+    /// The action he is in.
+    pub fn action(&self) -> Option<&'static Action> {
+        self.plan.as_ref().and_then(|p| p.steps.get(p.at).copied())
+    }
+
+    /// Whom he fights.
+    pub fn target(&self) -> Option<u32> {
+        self.target.map(|t| t.0)
+    }
+
+    /// What he knows of the people around him.
+    pub fn known(&self) -> &[Known] {
+        &self.known
+    }
+
+    /// Someone who is gone from the world is gone from his mind (`0x56DB10`).
+    pub fn forget(&mut self, guid: u32) {
+        self.known.retain(|k| k.guid != guid);
+        if self.target() == Some(guid) {
+            self.target = None;
+        }
+    }
+
+    /// `0x572780`. An action whose body the port does not run, and a goal kind it has no state for, are handed to
+    /// `unported`: he stands still through the one, and the other is refused.
+    pub fn think(&mut self, own: &Own, people: &[Person], dt: f32, unported: &mut dyn FnMut(&'static str, u32)) -> Vec<Command> {
+        let mut out = Vec::new();
+        if self.off {
+            self.end_step(own, &mut out);
+            *self = Mind { off: true, pacifist: self.pacifist, ..Mind::default() };
+            return out;
+        }
+        self.sense(own, people, dt);
+        self.goals.push_standing();
+        self.replan(own, &mut out, unported);
+        self.step(own, dt, &mut out, unported);
+        self.goals.fade();
+        self.alert = if self.target.is_some() { (self.alert + 1.0).min(ALERT_MOST) } else { (self.alert - ALERT_LOSS).max(0.0) };
+        out
+    }
+
+    /// The sense group: who is noticed (`0x580560`), where he is (`0x56E4C0`), what he weighs (`0x578600`), and the goal
+    /// the heaviest enemy gives (`0x578870`, `0x571830`).
+    fn sense(&mut self, own: &Own, people: &[Person], dt: f32) {
+        let gain = if self.alert > GOAL_GONE { ALERT_GAIN } else { 1.0 };
+        for k in &mut self.known {
+            k.unseen += dt;
+            k.sensed = 0.0;
+        }
+        for p in people {
+            if p.dead {
+                self.forget(p.guid);
+                continue;
+            }
+            self.notice(own, p, gain);
+        }
+        for k in &mut self.known {
+            if k.sensed <= 0.0 {
+                k.pos = k.seen_at + k.velocity * (1.0 - 1.0 / (k.unseen + 1.0));
+                k.distance = (k.pos - own.eyes).length();
+            }
+        }
+        self.known.retain(|k| k.unseen <= FORGET);
+        self.weigh(gain);
+        self.choose(own);
+    }
+
+    /// `0x580560`: what the agent's eyes and ears have of `p`.
+    fn notice(&mut self, own: &Own, p: &Person, gain: f32) {
+        let away = p.pos - own.eyes;
+        let distance = away.length();
+        let sight = own.vision * gain * p.visibility;
+        let sound = own.hearing * gain * p.audibility;
+        let mut sensed = 0.0;
+        if distance < sound {
+            sensed += 1.0 - distance / sound;
+        }
+        let before_him = own.view_cos * distance < own.facing.dot(away);
+        if p.in_view && distance < sight && (before_him || distance < AT_HAND) {
+            sensed += 1.0 - distance / sight;
+        }
+        if sensed <= 0.0 {
+            return;
+        }
+        let share = sight * CLEAR_SHARE;
+        let entry = Known {
+            guid: p.guid,
+            pos: p.pos,
+            seen_at: p.pos,
+            velocity: p.velocity,
+            distance,
+            sensed: sensed.min(1.0),
+            clearness: share * share / (share * share + distance * distance),
+            unseen: 0.0,
+            relation: p.relation,
+            threat: 0.0,
+        };
+        match self.known.iter_mut().find(|k| k.guid == p.guid) {
+            Some(k) => *k = entry,
+            None => self.known.push(entry),
+        }
+    }
+
+    /// `0x578600`: how much of a threat each known person is.
+    fn weigh(&mut self, gain: f32) {
+        let target = self.target();
+        let target_distance = self.known.iter().find(|k| Some(k.guid) == target).map(|k| k.distance);
+        for k in &mut self.known {
+            if k.relation >= THREAT_BELOW {
+                k.threat = 0.0;
+                continue;
+            }
+            let near = if Some(k.guid) == target { NEAR_TARGET } else { NEAR_OTHER };
+            let twice = if k.distance < near { 2.0 } else { 1.0 };
+            let nearer = if target_distance.is_some_and(|d| k.distance < d) { NEARER } else { 0.0 };
+            k.threat = ((PERSON_DANGER + DANGER_ADDED) * gain * k.clearness * twice).min(THREAT_MOST) + nearer;
+        }
+    }
+
+    /// `0x578870`: the heaviest enemy takes the target slot, one who is no enemy any more leaves it; `0x571830`: the slot
+    /// gives the goal to attack him.
+    fn choose(&mut self, own: &Own) {
+        let enemy = |k: &Known| relation_flags(k.relation) & MAY_ATTACK != 0;
+        if self.target().is_some_and(|guid| !self.known.iter().any(|k| k.guid == guid && enemy(k))) {
+            self.target = None;
+        }
+        // `0x587240`: without a weapon nobody is worth attacking; beyond its reach an enemy weighs half
+        let Some(weapon) = own.weapon.filter(|_| !self.pacifist) else {
+            self.target = None;
+            return;
+        };
+        for k in self.known.iter().filter(|k| enemy(k) && k.threat > 0.0) {
+            let reach = if k.distance <= weapon.hint.range { 1.0 } else { 0.5 };
+            let weight = k.threat * reach * SLOT_WEIGHT;
+            let holds = self.target.is_some_and(|(guid, held)| guid != k.guid && weight <= held);
+            if !holds {
+                self.target = Some((k.guid, weight));
+            }
+        }
+        if let Some((guid, weight)) = self.target {
+            self.goals.push(Goal { kind: kind::ATTACK, target: guid, weight: weight * GOAL_WEIGHT, keep: SENSED_KEEP, at: None, running: false });
+        }
+    }
+
+    /// `0x571E70`: a changed first goal gets a new plan; one that has none is over.
+    fn replan(&mut self, own: &Own, out: &mut Vec<Command>, unported: &mut dyn FnMut(&'static str, u32)) {
+        if !self.goals.changed {
+            return;
+        }
+        let Some(goal) = self.goals.first().copied() else { return };
+        let mut start = own.start;
+        start.targets[0] = self.target.is_some();
+        let state = planner::goal_state(goal.kind, start.kind == 0);
+        if state.is_none() {
+            unported("a goal kind with no state in the port", goal.kind);
+        }
+        let steps = state.and_then(|s| planner::plan_for(goal.kind, &s, &start, own.seat_link, false, &[]));
+        let Some(steps) = steps else {
+            self.goals.pop();
+            return;
+        };
+        self.end_step(own, out);
+        // `0x5693C0`, `0x569390`
+        for (i, g) in self.goals.list.iter_mut().enumerate() {
+            g.running = i == 0;
+        }
+        self.goals.changed = false;
+        self.plan = Some(Plan { steps, at: 0, fresh: true });
+    }
+
+    /// `0x572140` with `0x581D60`: the current step starts when it is new, runs, and hands over to the next when it is
+    /// done; after the last, or when it fails, the goal is over.
+    fn step(&mut self, own: &Own, dt: f32, out: &mut Vec<Command>, unported: &mut dyn FnMut(&'static str, u32)) {
+        let Some(action) = self.action() else { return };
+        // `0x581D30`, `0x54D1C0`: a fight on foot is given up when he is not on foot
+        let outcome = if action.name == "HumanCombat" && own.start.kind != 0 {
+            Outcome::Failed
+        } else {
+            let fresh = self.plan.as_mut().is_some_and(|p| std::mem::replace(&mut p.fresh, false));
+            self.run(action, fresh, own, dt, out, unported)
+        };
+        if outcome == Outcome::Goes {
+            return;
+        }
+        self.end_step(own, out);
+        let more = outcome == Outcome::Done
+            && self.plan.as_mut().is_some_and(|p| {
+                p.at += 1;
+                p.fresh = true;
+                p.at < p.steps.len()
+            });
+        if !more {
+            self.plan = None;
+            self.goals.pop();
+        }
+    }
+
+    fn run(&mut self, action: &'static Action, fresh: bool, own: &Own, dt: f32, out: &mut Vec<Command>, unported: &mut dyn FnMut(&'static str, u32)) -> Outcome {
+        match action.name {
+            // `0x54B7B0`, `0x646200` and the vehicles' ones: he stands; what he does meanwhile is his animations'
+            "HumanIdle" | "MindIdle" | "CarIdle" | "CarPassengerIdle" | "TurretIdle" | "TankIdle" | "BoatIdle" | "HeliIdle" => {
+                if fresh && own.start.kind == 0 {
+                    out.push(Command::Move(Vec3::ZERO));
+                }
+                Outcome::Goes
+            }
+            "HumanCombat" => {
+                if fresh {
+                    self.aim = Aim::default();
+                }
+                let whom = self.goals.first().map_or(0, |g| g.target);
+                match self.known.iter().find(|k| k.guid == whom) {
+                    Some(k) => {
+                        self.aim.run(own, k, dt, out);
+                        Outcome::Goes
+                    }
+                    None => Outcome::Failed,
+                }
+            }
+            name => {
+                if fresh {
+                    unported(name, action.slots[0]);
+                }
+                Outcome::Goes
+            }
+        }
+    }
+
+    /// The end of the current step (slot 3): the fight lets go of the trigger and takes the weapon down (`0x54CFE0`).
+    fn end_step(&mut self, own: &Own, out: &mut Vec<Command>) {
+        if self.action().is_some_and(|a| a.name == "HumanCombat") {
+            if let Some(w) = own.weapon {
+                out.push(Command::Release { weapon: w.guid });
+            }
+            out.push(Command::Hold(0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fight::WeaponHint;
+
+    const DT: f32 = 1.0 / 60.0;
+    const HERO: u32 = 0x4000_0001;
+    /// "Assault Rifle (VZ)" `0x80006B64`.
+    const RIFLE: WeaponHint = WeaponHint { min_range: 1.0, range: 70.0, burst_on: 0.8, burst_off: 10.8, charge: 0.0, burst_on_close: 0.8, burst_off_close: 1.8, single_shot: false };
+
+    fn soldier(held: bool) -> Own {
+        Own {
+            guid: 0x4000_0002,
+            pos: Vec3::ZERO,
+            eyes: Vec3::new(0.0, 1.3, 0.0),
+            facing: Vec3::Z,
+            vision: 1.0,
+            hearing: 1.0,
+            view_cos: 0.0,
+            start: StartFacts { weapon_ready: true, ..StartFacts::default() },
+            seat_link: false,
+            weapon: Some(WeaponFacts { guid: 7, hint: RIFLE, held }),
+        }
+    }
+
+    fn hero(relation: f32, z: f32) -> Person {
+        Person { guid: HERO, pos: Vec3::new(0.0, 1.0, z), velocity: Vec3::ZERO, relation, visibility: 90.0, audibility: 5.0, in_view: true, dead: false }
+    }
+
+    fn run(mind: &mut Mind, people: &[Person], seconds: f32) -> Vec<(f32, Command)> {
+        let mut held = false;
+        let mut log = Vec::new();
+        for i in 0..(seconds / DT) as u32 {
+            for c in mind.think(&soldier(held), people, DT, &mut |_, _| {}) {
+                match c {
+                    Command::Press { .. } => held = true,
+                    Command::Release { .. } => held = false,
+                    _ => continue,
+                }
+                log.push((i as f32 * DT, c));
+            }
+        }
+        log
+    }
+
+    /// A hostile soldier fights whom he sees, in bursts of 0.8 s with about 4 s from one to the next at 12 m
+    /// (the original's `ai/fire_cadence`: 4.07, 3.97, 4.19 s).
+    #[test]
+    fn an_enemy_in_sight_is_fought_in_bursts() {
+        let mut m = Mind::default();
+        let log = run(&mut m, &[hero(-100.0, 12.0)], 12.0);
+        assert_eq!(m.action().map(|a| a.name), Some("HumanCombat"));
+        assert_eq!(m.target(), Some(HERO));
+        let presses: Vec<f32> = log.iter().filter(|c| matches!(c.1, Command::Press { .. })).map(|c| c.0).collect();
+        assert!(presses.len() >= 3, "{presses:?}");
+        for w in presses.windows(2) {
+            assert!((w[1] - w[0] - 4.03).abs() < 0.1, "{presses:?}");
+        }
+    }
+
+    /// Who is no enemy is left alone: a friend, a neutral, one disliked less than -33; behind a wall or behind his back
+    /// nobody is noticed.
+    #[test]
+    fn nobody_else_is_fought() {
+        for relation in [100.0, 34.0, 0.0, -32.0] {
+            let mut m = Mind::default();
+            assert!(run(&mut m, &[hero(relation, 12.0)], 3.0).is_empty());
+            assert_eq!(m.action().map(|a| a.name), Some("HumanIdle"), "relation {relation}");
+        }
+        for person in [Person { in_view: false, ..hero(-100.0, 12.0) }, hero(-100.0, -12.0), hero(-100.0, 95.0)] {
+            let mut m = Mind::default();
+            assert!(run(&mut m, &[person], 3.0).is_empty());
+            assert_eq!(m.target(), None);
+        }
+    }
+
+    /// `Ai.Goal` Idle with "hiPri" (14) outweighs the fight: he lets go of the trigger and stands.
+    #[test]
+    fn a_scripts_idle_ends_the_fight() {
+        let mut m = Mind::default();
+        run(&mut m, &[hero(-100.0, 12.0)], 3.0);
+        assert_eq!(m.action().map(|a| a.name), Some("HumanCombat"));
+        m.goals.push(Goal { kind: kind::IDLE, target: 0, weight: 14.0, keep: 1.0, at: None, running: false });
+        let log = run(&mut m, &[hero(-100.0, 12.0)], 5.0);
+        assert_eq!(m.action().map(|a| a.name), Some("HumanIdle"));
+        assert!(log.iter().all(|c| matches!(c.1, Command::Release { .. })), "{log:?}");
+    }
+
+    /// Someone dead is forgotten, and the fight with him is over.
+    #[test]
+    fn a_dead_enemy_is_forgotten() {
+        let mut m = Mind::default();
+        run(&mut m, &[hero(-100.0, 12.0)], 3.0);
+        run(&mut m, &[Person { dead: true, ..hero(-100.0, 12.0) }], 0.5);
+        assert_eq!((m.target(), m.known().len()), (None, 0));
+    }
+
+    /// `0x5682B0`: four goals at most, heaviest first, the same one replaced in place.
+    #[test]
+    fn the_goal_stack_holds_four_by_weight() {
+        let goal = |target, weight| Goal { kind: kind::MOVE, target, weight, keep: 1.0, at: None, running: false };
+        let mut g = Goals::default();
+        for (t, w) in [(1, 1.0), (2, 3.0), (3, 2.0), (4, 0.5)] {
+            assert!(g.push(goal(t, w)));
+        }
+        assert!(!g.push(goal(5, 0.4)), "no room for a lighter one");
+        assert!(g.push(goal(6, 5.0)));
+        assert!(!g.push(goal(6, 6.0)), "the same goal");
+        assert_eq!(g.all().iter().map(|x| x.target).collect::<Vec<_>>(), [6, 2, 3, 1]);
+    }
+
+    /// The bands of the dump's table: an enemy is whoever is liked less than -33.
+    #[test]
+    fn an_enemy_is_below_minus_33() {
+        assert_eq!([-100.0, -34.0, -32.0, 0.0, 34.0, 100.0].map(|r| relation_flags(r) & MAY_ATTACK != 0), [true, true, false, false, false, false]);
+    }
+}
