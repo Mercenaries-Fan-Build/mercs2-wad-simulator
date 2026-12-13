@@ -853,17 +853,63 @@ pub const REST_AIM_PITCH: f32 = 0.396_619_32;
 /// the capture's `+0x61C` at the row's minimum, -0.16181274, less the row's -0.15.
 pub const PITCH_CLAMP_OFFSET: f32 = -0.011_812_74;
 
-/// The turret camera's aim, `+0x618` (yaw) and `+0x61C` (pitch).
+/// The roof gun's pitch bone against the camera's aim pitch (`+0x61C`), settled values measured on the original's
+/// `0x1FBC7690` instance record (the pitch bone `0x9894B62E`'s model rotation about X, radians, positive = the
+/// barrel down; `vehicles/gunner_pitch_steps` run `1213_043045` and `vehicles/gunner_bones` run `1213_042749`,
+/// plateaus of at least 0.7 s; the aim holds at its rest, its two limits and five points between). STAND-IN
+/// for the turret object's aim-vector-to-angles conversion (`0x512660`, `0x511CC0`), which is not read: the
+/// shape is `aim - 0.38` below the rest and flatter above it.
+pub const GUN_PITCH_BY_AIM: [(f32, f32); 7] = [
+    (-0.0872, -0.4679),
+    (0.0534, -0.3267),
+    (0.1590, -0.2209),
+    (0.2928, -0.0874),
+    (0.3966, 0.0107),
+    (0.5354, 0.1250),
+    (0.7882, 0.3513),
+];
+
+/// The first-order follow time of the gun's two bones behind the aim, seconds: the original's pitch bone closes
+/// 0.78 to 0.88 of its gap per 0.3 s after a step (`gunner_pitch_steps`, aim 0.1653 at 5.58 s to its settled
+/// -0.2209: gap 0.0568 to 0.0123 in 0.32 s). STAND-IN for the turret limiter's speed and acceleration
+/// (`0x5116A0`, `0x511CC0`, `0x511610`, the last not read).
+pub const GUN_FOLLOW_TIME: f32 = 0.17;
+
+/// The pitch bone's settled angle for an aim pitch: [`GUN_PITCH_BY_AIM`] joined by straight lines, the end
+/// segments carried on past the table (the caller holds the result to the row's limits).
+pub fn gun_pitch_for(aim_pitch: f32) -> f32 {
+    let t = &GUN_PITCH_BY_AIM;
+    let i = t.iter().position(|p| aim_pitch < p.0).unwrap_or(t.len() - 1).clamp(1, t.len() - 1);
+    let ((a0, b0), (a1, b1)) = (t[i - 1], t[i]);
+    b0 + (b1 - b0) * (aim_pitch - a0) / (a1 - a0)
+}
+
+/// The turret camera's aim, `+0x618` (yaw) and `+0x61C` (pitch), and the angles the gun's two bones hold behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TurretAim {
     pub yaw: f32,
     pub pitch: f32,
+    /// The yaw bone's turn about its own Y (the original's bone follows the aim yaw, same sign, a little behind).
+    pub gun_yaw: f32,
+    /// The pitch bone's turn about its own X.
+    pub gun_pitch: f32,
 }
 
 impl TurretAim {
-    /// A gunner takes the gun: yaw 0, pitch [`REST_AIM_PITCH`].
+    /// A gunner takes the gun: yaw 0, pitch [`REST_AIM_PITCH`], the bones at the angles that aim gives.
     pub fn seated() -> TurretAim {
-        TurretAim { yaw: 0.0, pitch: REST_AIM_PITCH }
+        TurretAim { yaw: 0.0, pitch: REST_AIM_PITCH, gun_yaw: 0.0, gun_pitch: gun_pitch_for(REST_AIM_PITCH) }
+    }
+
+    /// The bones follow the aim: each approaches its target by [`GUN_FOLLOW_TIME`], the targets held to the
+    /// `Turret` row's limits (`MinYaw`..`MaxYaw`, `MinPitch`..`MaxPitch`, degrees; the original's pitch bone stops at
+    /// -0.5231 against the row's -30 degrees = -0.5236).
+    pub fn follow(&mut self, turret: &mercs2_formats::camera_turret::Turret, dt: f32) {
+        let k = 1.0 - (-dt / GUN_FOLLOW_TIME).exp();
+        let yaw = self.yaw.clamp(turret.min_yaw.to_radians(), turret.max_yaw.to_radians());
+        let pitch = gun_pitch_for(self.pitch).clamp(turret.min_pitch.to_radians(), turret.max_pitch.to_radians());
+        self.gun_yaw += (yaw - self.gun_yaw) * k;
+        self.gun_pitch += (pitch - self.gun_pitch) * k;
     }
 
     /// `FUN_00723140`: `+0x618 += YawSpeed * yaw_in * dt`, `+0x61C += PitchSpeed * pitch_in * dt`, then each
@@ -966,6 +1012,39 @@ impl FreeCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ext_turret_row() -> mercs2_formats::camera_turret::Turret {
+        mercs2_formats::camera_turret::Turret {
+            name: 0, bone_yaw: 0, min_yaw: -50.0, max_yaw: 50.0, max_yaw_speed: 1000.0, max_yaw_accel: 10000.0,
+            bone_pitch: 0, min_pitch: -30.0, max_pitch: 30.0, max_pitch_speed: 1000.0, max_pitch_accel: 10000.0,
+        }
+    }
+
+    /// The gun's pitch bone settles at the original's measured angles for the aim's rest, both limits, and held to the row.
+    #[test]
+    fn the_gun_pitch_bone_settles_at_the_measured_angles() {
+        let row = ext_turret_row();
+        for (aim, bone) in [(REST_AIM_PITCH, 0.0107), (0.7882, 0.3513), (-0.1618, -0.5236), (0.1590, -0.2209)] {
+            let mut a = TurretAim { pitch: aim, ..TurretAim::seated() };
+            for _ in 0..600 {
+                a.follow(&row, 1.0 / 60.0);
+            }
+            assert!((a.gun_pitch - bone).abs() < 2e-3, "aim {aim}: bone {} want {bone}", a.gun_pitch);
+        }
+    }
+
+    /// The yaw bone follows the aim yaw with its sign, a little behind.
+    #[test]
+    fn the_gun_yaw_bone_follows_the_aim_yaw() {
+        let row = ext_turret_row();
+        let mut a = TurretAim { yaw: -0.75, ..TurretAim::seated() };
+        a.follow(&row, 1.0 / 60.0);
+        assert!(a.gun_yaw < 0.0 && a.gun_yaw > -0.75);
+        for _ in 0..600 {
+            a.follow(&row, 1.0 / 60.0);
+        }
+        assert!((a.gun_yaw + 0.75).abs() < 1e-3);
+    }
 
     /// Extract the eye position back out of a look-to-lh view matrix (inverse translation).
     fn eye_of(view: Mat4) -> Vec3 {
