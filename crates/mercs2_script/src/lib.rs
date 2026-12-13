@@ -1655,6 +1655,61 @@ pub trait EngineHost {
     fn atmosphere_set_boundary_effect(&mut self, v: f32) -> Result<(), String> {
         Err(format!("SetBoundaryEffect({v}): this host has no atmosphere regions"))
     }
+
+    /// `Graphics.Atmosphere.Begin()` (PC `0x005B16D0`): the current look is copied to the staging
+    /// buffer and the batch opens. A host without atmosphere regions refuses it.
+    fn atmosphere_begin(&mut self) -> Result<(), String> {
+        Err("Atmosphere.Begin: this host has no atmosphere regions".to_string())
+    }
+
+    /// `Graphics.Atmosphere.End(t)` (PC `0x005B16F0`): `t` is `0` when the call gives no number. A
+    /// host without atmosphere regions refuses it.
+    fn atmosphere_end(&mut self, t: f32) -> Result<(), String> {
+        Err(format!("Atmosphere.End({t}): this host has no atmosphere regions"))
+    }
+
+    /// One typed setter or keyed setter of `Graphics.Atmosphere`. A host without atmosphere regions
+    /// refuses it.
+    fn atmosphere_set(&mut self, set: AtmosphereSet) -> Result<(), String> {
+        Err(format!("Atmosphere setter {set:?}: this host has no atmosphere regions"))
+    }
+
+    /// `Graphics.Atmosphere.GetValue(key)`: the live look's value, `None` for a key the engine has no
+    /// field of. A host without atmosphere regions refuses it.
+    fn atmosphere_value(&self, key: &str) -> Result<Option<f32>, String> {
+        Err(format!("Atmosphere.GetValue({key:?}): this host has no atmosphere regions"))
+    }
+
+    /// `Graphics.Atmosphere.IsInterpolating()`: the manager's `+0x18`. A host without atmosphere
+    /// regions refuses it.
+    fn atmosphere_is_interpolating(&self) -> Result<bool, String> {
+        Err("Atmosphere.IsInterpolating: this host has no atmosphere regions".to_string())
+    }
+}
+
+/// A setter of `Graphics.Atmosphere` the manager applies: to its staging buffer inside a
+/// `Begin`..`End` batch, to the live look outside one (README section 1.5).
+#[derive(Clone, Debug, PartialEq)]
+pub enum AtmosphereSet {
+    Time(f32),
+    TimeSpeed(f32),
+    LightIntensity(f32),
+    LightAngle(f32),
+    LightModifier([f32; 3]),
+    AmbientColor([f32; 3]),
+    /// Six faces of three channels.
+    AmbientCube([f32; 18]),
+    RimColor([f32; 3]),
+    Turbinity(f32),
+    Inscattering(f32),
+    Extinction(f32),
+    BetaRay(f32),
+    BetaMie(f32),
+    HenyeyGreenstein(f32),
+    /// `SetValue("fKey", v)`.
+    Value(String, f32),
+    /// `SetColorValue("uiKey", r, g, b, a)`, components 0..255.
+    Color(String, [f32; 4]),
 }
 
 /// The layer operation a `Pg.*Layer` request type names. Only the three bindings call this, with
