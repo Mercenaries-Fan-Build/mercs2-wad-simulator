@@ -3887,7 +3887,7 @@ impl EngineHost for GameScriptHost {
     /// `Object.SetInfiniteAmmo` (`0x5CE7E0`, plain-bool path `0x5CE88F`): true adds the CheatInfiniteAmmo row (`0x649180` on
     /// `0xDF9B10`, `0x5CE89D`..`0x5CE8A7`), false erases it (container vtable `+0x64`, `0x5CE8BC`). The row is the marker the weapon
     /// readers use (`0x51A2D5`, `0x520EF0`). STAND-INS: the cheat flag `[0x1175F5C]` is read as clear (`0x5CE86D`: set, the player's
-    /// own guid is always added); `0x51FC40(guid)` after the add is not ported; a key with no entity has no marker to hold (the exe
+    /// own guid is always added); `0x51FC40(guid)` after the add refills a character's inventory (`weapon_refill`); a key with no entity has no marker to hold (the exe
     /// keeps the row by guid) and is logged.
     fn object_set_infinite_ammo(&mut self, guid: u64, on: bool) {
         static NO_ENTITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -3909,6 +3909,15 @@ impl EngineHost for GameScriptHost {
                 println!("[unported] Object.SetInfiniteAmmo 0x5CE7E0: 0x51FC40's owner kinds without an inventory (0x51FC55 pool [0x245D5EC], the vehicle walk 0x51FD04, the 0xDF9160 recursion) and 0x51FA60's FirstMagazine props (0x51FB10..0x51FBC3) and RWP +0x64 linked weapon (0x51FC01) are not ported");
             }
         }
+    }
+    /// `Object.EnablePhysics` / `DisablePhysics` (`0x5D0650`): the key's physics owner (`0x432740`: a car's, a human's)
+    /// is asked for slot `+0x1C` or `+0x90` then `+0x20`; the request waits on the entity for the Havok step
+    /// ([`crate::havok::HavokGame::script_physics`]). True when the key has such an owner, else nil (`0x5D06C8`).
+    fn object_set_physics_enabled(&mut self, guid: u64, on: bool) -> bool {
+        let (Some(e), Some(world)) = (self.entity_of(guid), self.world.as_ref()) else { return false };
+        let mut w = world.borrow_mut();
+        let owned = w.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_ok() || w.get::<&mercs2_vehicle::components::Vehicle>(e).is_ok();
+        owned && w.insert_one(e, crate::havok::ScriptPhysics(on)).is_ok()
     }
     fn object_send_damage(&mut self, target: u64, amount: f32) -> bool {
         // Live entity: subtract from the shared Health; report whether it died.
