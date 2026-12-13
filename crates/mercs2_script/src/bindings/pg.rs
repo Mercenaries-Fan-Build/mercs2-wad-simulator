@@ -381,7 +381,6 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "FastCollectBoats",
         "FastCollectUsables",
         "FastCollectProps",
-        "FastCollectBuildings",
         "GetPursuitState",
     ] {
         b.real(name, lua.create_function(|lua, _: MultiValue| lua.create_table())?)?;
@@ -417,6 +416,37 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
                 }
             };
             for (i, g) in h.borrow_mut().objects_in_area([x, y, z], r, expr.as_deref()).into_iter().enumerate() {
+                t.set(i + 1, crate::Guid(g))?;
+            }
+            Ok(t)
+        })?,
+    )?;
+
+    // Pg.FastCollectBuildings(x, y, z, radius, [filter]) -> { guid, ... } (`0x005D45A0` → `0x005D3950`, class 6): the
+    // class's objects within the radius that pass the filter (a label expression string, as `Pg.GetObjectsInArea`).
+    let h = host.clone();
+    b.real(
+        "FastCollectBuildings",
+        lua.create_function(move |lua, args: MultiValue| {
+            let args: Vec<Value> = args.into_iter().collect();
+            let num = |i: usize| match args.get(i) {
+                Some(Value::Number(n)) => Some(*n as f32),
+                _ => None,
+            };
+            let t = lua.create_table()?;
+            let (Some(x), Some(y), Some(z), Some(r)) = (num(0), num(1), num(2), num(3)) else { return Ok::<Table, mercs2_luac::rt::Error>(t) };
+            let expr = match args.get(4) {
+                Some(Value::String(s)) => Some(s.to_string_lossy().to_string()),
+                None => None,
+                Some(_) => {
+                    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("[unported] Pg.FastCollectBuildings: a fifth argument that is not a string (an ObjectFilter handle, nil, false) is not read (0x5F8390); it matches nothing");
+                    }
+                    Some(String::new())
+                }
+            };
+            for (i, g) in h.borrow_mut().objects_of_class_in_sphere(6, [x, y, z], r, expr.as_deref()).into_iter().enumerate() {
                 t.set(i + 1, crate::Guid(g))?;
             }
             Ok(t)
