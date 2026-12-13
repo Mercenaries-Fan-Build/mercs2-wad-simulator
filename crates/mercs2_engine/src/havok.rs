@@ -6903,9 +6903,8 @@ impl HavokGame {
     /// A fake-continuous action's slot 9 `0x4508A0(dt, first)` on its body ([`FakeContinuousAction::step`]) with
     /// the game's world ray `0x4159B0` ([`Self::game_ray`]) as the cast. A strike wakes the body (`0x8DDA50`) on an
     /// approach, then `setLinearVelocity` (the motion's slot 16) and `setPosition` (`0x8D5B70`) are the world's.
-    /// The strike's event (`0x4123C0` to the struck owner) and the struck owner's vtable `+0xE0` answer
-    /// (`0x4509F8`, whether the softer 0.1 / 0.2 factors apply) are not ported: the event is logged once, the
-    /// answer is taken as 0 (the 0.5 / 0.5 factors of every owner).
+    /// The struck owner's vtable `+0xE0` (`0x4509F8`) answers its kind; 1 (a person) picks the softer 0.1 / 0.2
+    /// factors. The strike's event (`0x4123C0` to the struck owner) is not ported: it is logged once.
     fn fake_step(&mut self, world: &mut HavokWorld, action: usize, dt: f32, first: bool) -> Result<(), String> {
         static IMPACT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let (mut a, body) = self.fake[&action];
@@ -6917,7 +6916,7 @@ impl HavokGame {
             let (game, w) = (&*self, &*world);
             let mut cast = |r: &FakeRay| -> Result<Option<FakeHit>, String> {
                 let ray = GameRay { from: r.from, to: r.to, layer_mask: r.layer_mask, ignore: &[r.ignore], any_hit: false, cache: None };
-                Ok(game.game_ray(w, &ray)?.map(|(h, owner)| FakeHit { point: h.point, normal: h.normal, owner_guid: owner.guid, soft: false }))
+                Ok(game.game_ray(w, &ray)?.map(|(h, owner)| FakeHit { point: h.point, normal: h.normal, owner_guid: owner.guid, soft: owner.type_id == crate::combat::explosion::KIND_PERSON }))
             };
             a.step(dt, first, [t[0], t[1], t[2]], [v[0], v[1], v[2]], &mut cast)?
         };
@@ -6931,7 +6930,7 @@ impl HavokGame {
         }
         if let Some(i) = out.impact {
             if !IMPACT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                eprintln!("[havok] fake-continuous 0x4508A0: strike event 0x4123C0 to owner 0x{:08X} (speed along the normal {}) is not ported (owner: combat/damage); the struck owner's vtable +0xE0 answer (0x4509F8) is taken as 0", i.owner_guid, i.speed_along_normal);
+                eprintln!("[havok] fake-continuous 0x4508A0: strike event 0x4123C0 to owner 0x{:08X} (speed along the normal {}) is not ported (owner: combat/damage)", i.owner_guid, i.speed_along_normal);
             }
         }
         Ok(())
