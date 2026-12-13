@@ -1142,6 +1142,7 @@ pub struct Mercs2Game {
     use_prev: bool,
     /// The unread parts of the use query already named ([`Self::on_foot_use`]).
     use_logged: bool,
+    prompt_logged: bool,
     /// The player's entrance list `player+0x4B0[0..+0x4AC]` (`0x6A8200`): entrance keys, made each on-foot tick after
     /// the use query read the last one.
     use_list: Vec<u32>,
@@ -1487,6 +1488,7 @@ impl Mercs2Game {
             tp_pitch: -0.12,
             use_prev: false,
             use_logged: false,
+            prompt_logged: false,
             use_list: Vec::new(),
             use_reached_logged: (false, false),
             entrance_error_logged: false,
@@ -5362,6 +5364,7 @@ impl Mercs2Game {
                 None => println!("[entrance] Use: nothing usable (list {:08X?})", self.use_list),
             }
         }
+        self.entrance_prompt(&stream, hero, position, preferred);
         let hero_view = position.map(|position| ListHero { position, camera: view.origin, direction: view.direction });
         let rows = stream.borrow().entrance_usable_rows();
         let w = world.borrow();
@@ -5376,6 +5379,43 @@ impl Mercs2Game {
         }
         drop((w, guids));
         self.use_list = list;
+    }
+
+    /// The label setter `0x6A0C40` for the entrance the use query takes (`0x69BE60` over the list the last tick made): the
+    /// hero's use kind and its target vehicle, handed to [`mercs2_script::Script::prompt_frame`] with the vehicle's name
+    /// hash. The kind of the seat the entrance leads to is read from the film of the original (driver `d` Drive 6, gunner
+    /// `g` Use 9, passenger `p` and the rest Enter 14), not from `0x69B460`, whose other branches are not ported
+    /// (STANDINS). No entrance answers kind 0, which removes the line.
+    fn entrance_prompt(&mut self, stream: &RefCell<StreamingWorld>, hero: u32, position: Option<[f32; 3]>, preferred: u32) {
+        let (kind, vehicle) = {
+            let sw = stream.borrow();
+            let chosen = position.and_then(|at| sw.entrance_choice(&self.use_list, hero, at, preferred));
+            match chosen {
+                Some((entrance, seat)) => {
+                    let kind = match sw.seat_code(seat) {
+                        Ok("d") => 6,
+                        Ok("g") => 9,
+                        _ => 14,
+                    };
+                    (kind, sw.entrance_vehicle(entrance).unwrap_or(0))
+                }
+                None => (0, 0),
+            }
+        };
+        let name = (vehicle != 0)
+            .then(|| {
+                let template = self.guids.borrow().scene(vehicle).map(|r| r.template)?;
+                self.human_anim.as_ref()?.vehicle_identity(template).ok().map(|i| i.name)
+            })
+            .flatten();
+        let owner = self.script_host.borrow().local_player().unwrap_or(u64::from(hero));
+        if let Err(e) = self.script.prompt_frame(owner, kind, u64::from(vehicle), name) {
+            eprintln!("[context] LOG: SetContextActionMessage (use prompt): {e}");
+        }
+        if kind != 0 && !self.prompt_logged {
+            self.prompt_logged = true;
+            println!("[unported] 0x6A0C40: the 8th argument of the call and the kinds 1, 2, 3, 4, 5, 0x10 of the setter, the kinds of 0x69B460 beyond Drive, Use and Enter (ride, pilot, board, hijack, take), and the name record 0x17BD768 (0x69B790, a SecuROM thunk): the name is the vehicle's VehicleAnimationSet name {name:08X?}");
+        }
     }
 
     /// One drain of human activations and removals ([`drain_human_ops`]) over this game's script host, GUID map and
