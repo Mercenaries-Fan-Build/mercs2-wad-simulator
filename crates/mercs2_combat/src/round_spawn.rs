@@ -464,6 +464,9 @@ pub trait RoundHost: SceneHost {
     /// `0x005326E2`–`0x00532724`: a random vector, `FUN_006C2000` when `[0x01176154]` is set (both captures),
     /// else `FUN_0040DD70(0x00DFCBAC)`.
     fn random_vector(&mut self) -> Result<[f32; 3], String>;
+    /// Changes the state the random vectors are drawn from with `state`. The exe's is the game's one word `0x00DFCBAC`, which
+    /// the fire path draws its cones from too: its holder lends it for the length of a spawn or of the flight pass.
+    fn lend_random(&mut self, _state: &mut mercs2_core::random::Lcg) {}
     /// `0x00532787`–`0x005327A8`: a row new to a container: `FUN_00665590(guid, id)` when `[0x00CFB58A]` is
     /// set (both captures). A negative id returns at once (`0x006655A1`).
     fn row_added(&mut self, guid: u32, id: i16) -> Result<(), String>;
@@ -495,6 +498,11 @@ pub trait RoundHost: SceneHost {
     fn queue_delete(&mut self, guid: u32);
     /// The deferred delete queue `0x016E9778` [`RoundHost::queue_delete`] writes and [`consume`] drains.
     fn delete_queue(&mut self) -> &mut DeleteQueue;
+    /// `guid`'s RuntimeProjectile row came (`Some`: its `+0x9C` bit `0x80`, a round of the pool) or went (`None`), for a host
+    /// whose other containers' listeners read it (`0x00669462`). One that has none need not answer.
+    fn round_row(&mut self, _guid: u32, _pooled: Option<bool>) -> Result<(), String> {
+        Ok(())
+    }
     /// `FUN_004F6AB0(guid)` in the destroy: the round leaves the world. With no SceneObject row (`0x017C02D8`)
     /// it returns at once (`0x004F6AD3`), sweeping nothing: no ids. Among what it does otherwise, its sweep
     /// (`0x004F6B92`–`0x004F6BF2`) removes `guid`'s row from each runtime container whose id in
@@ -872,7 +880,7 @@ fn register(world: &mut World, state: &mut FlightState, host: &mut (impl RoundHo
             host.row_added(key, RUNTIME_PROJECTILE_ID)?;
         }
     }
-    Ok(())
+    host.round_row(key, Some(flags & 0x80 != 0))
 }
 
 
@@ -1313,6 +1321,7 @@ pub fn destroy_round<H: RoundHost + ?Sized>(
     table.remove(guid);
     remove_row::<RuntimeProjectile>(world, e, guid)?;
     host.row_removed(guid, RUNTIME_PROJECTILE_ID)?;
+    host.round_row(guid, None)?;
     spawn.deleted.insert(guid, e);
     host.queue_delete(guid);
     Ok(())
