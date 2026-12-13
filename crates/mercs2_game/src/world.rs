@@ -2573,10 +2573,27 @@ impl Mercs2Game {
             .collect()
     }
 
+    /// Make the in-play Flash stage once, over the archives the level has mounted (its patch holds the
+    /// level's movies). It is made by the loading screen's first frame, so no frame of play pays for it.
+    fn open_play_flash(stage: &mut Option<mercs2_engine::flash::FlashStage>, tried: &mut bool, wadpath: &str) {
+        if stage.is_some() || *tried {
+            return;
+        }
+        *tried = true;
+        let wads = mercs2_engine::asset::play_stack_paths(wadpath);
+        let opened = std::time::Instant::now();
+        match mercs2_engine::flash::FlashStage::open_play(&wads, "english") {
+            Ok(s) => {
+                println!("[flash] the in-play Flash stage opened over {} archives in {} ms", wads.len(), opened.elapsed().as_millis());
+                *stage = Some(s);
+            }
+            Err(e) => println!("[flash] the in-play Flash stage did not open: {e}"),
+        }
+    }
+
     /// Serve the scripts' Flash widgets (`SetSwfFile`, `Invoke`, ...) and step their movies, as the widget
-    /// update does each frame, and lay each shown movie over its widget's rect. The stage is made on the
-    /// first play frame; it mounts `vz.wad`'s stack (the HUD movies) and the shell stack's fonts and strings.
-    /// A movie that fails is logged and left out of that frame.
+    /// update does each frame, and lay each shown movie over its widget's rect. The stage mounts the
+    /// level's own stack (`play_stack_paths`). A movie that fails is logged and left out of that frame.
     fn play_flash_frame(
         stage: &mut Option<mercs2_engine::flash::FlashStage>,
         tried: &mut bool,
@@ -2586,16 +2603,7 @@ impl Mercs2Game {
         dt: f32,
         screen: [f32; 2],
     ) -> Vec<mercs2_engine::flash::FlashDraw> {
-        if stage.is_none() && !*tried {
-            *tried = true;
-            let wads = std::iter::once(wadpath.to_string())
-                .chain(mercs2_engine::shell::shell_wads(wadpath).unwrap_or_default())
-                .collect::<Vec<_>>();
-            match mercs2_engine::flash::FlashStage::open(&wads, "english") {
-                Ok(s) => *stage = Some(s),
-                Err(e) => println!("[flash] the in-play Flash stage did not open: {e}"),
-            }
-        }
+        Self::open_play_flash(stage, tried, wadpath);
         let Some(stage) = stage.as_mut() else { return Vec::new() };
         let started = std::time::Instant::now();
         if let Err(e) = stage.advance(host, script, dt, mercs2_engine::flash::Pointer::default()) {
@@ -2635,6 +2643,8 @@ impl Mercs2Game {
             Err(SurfaceError::Occluded) => {}
             Err(e) => println!("surface error: {e:?}"),
         }
+        // After the loading screen's own frame is on screen: the stage the HUD movies play on.
+        Self::open_play_flash(&mut self.play_flash, &mut self.play_flash_tried, &self.wadpath);
     }
 
     /// Give the fleet the low-res terrain's surface to drive on.
