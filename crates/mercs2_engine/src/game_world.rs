@@ -3547,7 +3547,7 @@ impl StreamingWorld {
     }
 
     /// `model`'s Havok physics, read once per model hash from its container.
-    fn havok_model(&mut self, model: u32) -> Result<Option<std::rc::Rc<crate::havok::UnitModel>>, String> {
+    pub fn havok_model(&mut self, model: u32) -> Result<Option<std::rc::Rc<crate::havok::UnitModel>>, String> {
         if !self.havok_models.contains_key(&model) {
             let m = wad::extract_container(&mut self.wad, model).and_then(|c| crate::havok::UnitModel::from_container(&c));
             self.havok_models.insert(model, m.map(|h| h.map(std::rc::Rc::new)));
