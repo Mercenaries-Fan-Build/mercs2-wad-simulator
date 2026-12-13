@@ -94,7 +94,7 @@ pub fn class_of(world: &World, weapon: Entity) -> EquipmentType {
 
 /// The `Equipment` row of `weapon` (`0x017BCDB8`), its `TYPE` (`+0x00`), or `None` without one. The loadout
 /// functions below branch on the row's presence, so they read it through this, not [`class_of`].
-fn equipment_type(world: &World, weapon: Entity) -> Option<EquipmentType> {
+pub(crate) fn equipment_type(world: &World, weapon: Entity) -> Option<EquipmentType> {
     world.get::<&Equipment>(weapon).ok().map(|e| e.class)
 }
 
