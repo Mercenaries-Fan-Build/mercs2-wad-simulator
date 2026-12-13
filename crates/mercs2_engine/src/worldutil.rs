@@ -699,6 +699,9 @@ impl TemplateRecords {
         for (k, v) in pc::template_gravity_scale(we)? {
             physics.entry(k).or_default().gravity_scale = Some(v);
         }
+        for (k, v) in pc::template_fake_continuous(we)? {
+            physics.entry(k).or_default().fake_continuous = Some(v);
+        }
         for (k, v) in pc::template_default_activator(we)? {
             physics.entry(k).or_default().default_activate = Some(v);
         }
@@ -843,6 +846,8 @@ pub struct EntityPhysics {
     pub buoyancy: Option<mercs2_formats::physics_components::Buoyancy>,
     /// `PhysicsPropertyGravityScaler`.
     pub gravity_scale: Option<f32>,
+    /// `PhysicsPropertyFakeContinuous`' `TYPE`.
+    pub fake_continuous: Option<u32>,
     /// `PhysicsDefaultActivator`.
     pub default_activate: Option<u8>,
     /// `_BuildingPhysics`.
@@ -865,6 +870,7 @@ impl EntityPhysics {
             debris_mass: self.debris_mass.or(t.debris_mass),
             buoyancy: self.buoyancy.or(t.buoyancy),
             gravity_scale: self.gravity_scale.or(t.gravity_scale),
+            fake_continuous: self.fake_continuous.or(t.fake_continuous),
             default_activate: self.default_activate.or(t.default_activate),
             building: self.building.or(t.building),
             uncrushable: self.uncrushable || t.uncrushable,
@@ -1104,6 +1110,7 @@ impl PlacedCatalog {
         use mercs2_formats::physics_components as pc;
         let own_owner = mercs2_formats::placement::component_keys_of(block, &pc::OWNER_COMPONENTS)?;
         let (own_prop, own_buoyancy, own_gravity, own_activator) = (pc::placed_prop_physics(block)?, pc::placed_buoyancy(block)?, pc::placed_gravity_scale(block)?, pc::placed_default_activator(block)?);
+        let own_fake = pc::placed_fake_continuous(block)?;
         let own_building = pc::placed_building_physics(block)?;
         let mut own_records = mercs2_formats::bone_controllers::placed_own_records(block)?;
         let mut own_crashable = pc::placed_crashable(block)?;
@@ -1126,6 +1133,7 @@ impl PlacedCatalog {
                 prop: own_prop.get(&e.key).copied(),
                 buoyancy: own_buoyancy.get(&e.key).copied(),
                 gravity_scale: own_gravity.get(&e.key).copied(),
+                fake_continuous: own_fake.get(&e.key).copied(),
                 default_activate: own_activator.get(&e.key).copied(),
                 building: own_building.get(&e.key).copied(),
                 uncrushable: own_uncrushable.contains(&e.key),
