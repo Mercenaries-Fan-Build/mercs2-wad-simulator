@@ -197,6 +197,9 @@ pub const EVENT_EXIT_VEHICLE_OPEN_DOOR: u32 = 0x253F_F6BB;
 pub const EVENT_EXIT_VEHICLE_CLOSE_DOOR: u32 = 0xA80F_4BC9;
 /// `pandemic_hash_m2("ExitVehicleDitch")` (`0x53B7CA`, flag 0).
 pub const EVENT_EXIT_VEHICLE_DITCH: u32 = 0x361E_8497;
+/// `pandemic_hash_m2("ExitVehicleRagdoll")` (`tools/pandemic_hash.py --m2`): the HumanStateMachine's `InVehicle` transition to
+/// `Upright.Knockdown` (`ws-hurt1/humanstate.txt`).
+pub const EVENT_EXIT_VEHICLE_RAGDOLL: u32 = 0xBFFC_EEA0;
 /// `pandemic_hash_m2("MountLadderImmediate")`, its event for an entrance with `bLadder` (`0x53A242`).
 pub const EVENT_MOUNT_LADDER_IMMEDIATE: u32 = 0x9E74_E20B;
 
