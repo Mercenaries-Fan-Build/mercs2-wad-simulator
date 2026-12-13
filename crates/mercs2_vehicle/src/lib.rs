@@ -62,7 +62,7 @@ pub mod tuning;
 pub use camera::{chase_pose, CameraMode, CameraPose, CameraPreset};
 pub use command::{cmd, handle_command, CommandRecord, CommandRing};
 pub use components::{
-    CameraPresets, ChassisBody, Dormant, Seat, SeatKind, SeatNode, Seating, Seats, Vehicle, VehicleClass, VehicleControls,
+    CameraPresets, ChassisBody, Dormant, GunMount, GunMounts, Seat, SeatKind, SeatNode, Seating, Seats, Vehicle, VehicleClass, VehicleControls,
     VehicleRuntime, VehicleTuning, Wheel, WheelSet, DEFAULT_VEHICLE_HEALTH,
 };
 pub use drive::{DriveSim, TankActor, VehicleActor};
