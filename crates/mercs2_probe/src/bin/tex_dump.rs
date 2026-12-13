@@ -91,6 +91,18 @@ fn main() {
     let out = args.get(2).cloned().unwrap_or_else(|| ".".into());
     let mut w = wad::resolve_vz_wad(None).and_then(|p| wad::open(&p).ok()).expect("open vz.wad");
 
+    // `--raw 0xHASH <out_dir>`: one texture by its own hash (a GUI texture is no model's), mip0's block bytes
+    // written as `tex_<hash>_<w>x<h>_<fmt>.raw` with every channel kept (the BMP path drops alpha).
+    if args.get(1).map(String::as_str) == Some("--raw") {
+        let th = args.get(2).and_then(|a| a.strip_prefix("0x")).and_then(|h| u32::from_str_radix(h, 16).ok()).expect("--raw 0xHASH <out_dir>");
+        let out = args.get(3).cloned().unwrap_or_else(|| ".".into());
+        let td = wad::extract_texture_hires(&mut w, th).unwrap_or_else(|e| panic!("texture 0x{th:08X}: {e}"));
+        let p = format!("{out}/tex_{th:08X}_{}x{}_{:?}.raw", td.width, td.height, td.format);
+        std::fs::write(&p, &td.mip0).unwrap_or_else(|e| panic!("{p}: {e}"));
+        println!("{p}: {} bytes", td.mip0.len());
+        return;
+    }
+
     // Work at the MTRL level: every material carries a FULL texture list (all slots), not just the
     // diffuse(0)/normal(2) the mesh builder keeps. Dump EVERY texture in EVERY slot so nothing is hidden.
     let container = wad::extract_container(&mut w, mhash).expect("extract container");
