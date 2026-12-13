@@ -113,6 +113,8 @@ pub struct Ragdolls {
     template: Option<RagdollTemplate>,
     people: HashMap<u32, Person>,
     shoves: HashMap<u32, Shove>,
+    /// Men who left their ragdoll and turn back to the heading their hips lay with, once standing: guid, yaw.
+    turning: HashMap<u32, f32>,
 }
 
 impl Ragdolls {
@@ -207,7 +209,7 @@ impl Ragdolls {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.people.is_empty()
+        self.people.is_empty() && self.turning.is_empty()
     }
 }
 
@@ -302,18 +304,57 @@ pub fn update(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, sta
             game.note_unported(format!("0x6910A0: the ragdoll of 0x{guid:08X} was not let go of: {e}"));
         }
     }
+    turn_back(ecs, game, dt, reads);
     posts
 }
 
+/// RECORDED, not read from the exe: the original's men (`scenes/people/knockdown_heading`, two men) stand up facing the way of the release
+/// (`0x6910A0`), then turn back to the yaw their hips lay with at 360 degrees a second (4 steps of 36.0 degrees in 0.100 s) by the shortest way, and stop on it
+/// (the lying yaws -109.48 and -73.82 .. -72.67, the end yaws -109.42 and -72.64). The exe code that turns an upright man to a heading
+/// (`0x42A2F0`, the human's heading `+0x160`) is not ported for people other than the player.
+const TURN_BACK_RATE: f32 = std::f32::consts::TAU;
+
+fn turn_back(ecs: &mut World, game: &mut HavokGame, dt: f32, reads: &mut Reads) {
+    let mut guids: Vec<u32> = game.ragdolls.turning.keys().copied().collect();
+    guids.sort_unstable();
+    for guid in guids {
+        let target = game.ragdolls.turning[&guid];
+        let entity = (reads.entity_of)(guid).filter(|&e| ecs.contains(e));
+        let stance = entity.and_then(|e| ecs.get::<&mercs2_core::HumanState>(e).ok().map(|s| s.stance));
+        let (Some(entity), Some(stance)) = (entity, stance) else {
+            game.ragdolls.turning.remove(&guid);
+            continue;
+        };
+        if game.ragdolls.active(guid) {
+            game.ragdolls.turning.remove(&guid);
+            continue;
+        }
+        if stance == STANCE_KNOCKED_DOWN {
+            continue;
+        }
+        let Ok(mut t) = ecs.get::<&mut Transform>(entity) else { continue };
+        let now = t.rotation.to_euler(mercs2_core::glam::EulerRot::YXZ).0;
+        let tau = std::f32::consts::TAU;
+        let gap = (target - now + std::f32::consts::PI).rem_euclid(tau) - std::f32::consts::PI;
+        let step = TURN_BACK_RATE * dt;
+        if gap.abs() <= step {
+            t.rotation = Quat::from_rotation_y(target);
+            game.ragdolls.turning.remove(&guid);
+        } else {
+            t.rotation = Quat::from_rotation_y(now + step * gap.signum());
+        }
+    }
+}
+
 /// `0x6910A0`, the way out: the bodies leave the world, his phantom returns where he lies (his entity already is at the hips) and the controller
-/// poses him again. The heading the exe sets (`0x823980`, `0x6658B0` from the hardpoints `0x4C7733ED` / `0x24C5009C`, the second `atan2`
-/// argument not read) is not run: he keeps the hips' heading about the up axis. `[unported] 0x6910A0` says so once.
+/// poses him again with the heading of [`way_out_heading`] (`0x823980`, `0x6658B0`).
 fn release_one(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, guid: u32, reads: &mut Reads) -> Result<(), String> {
     let entity = (reads.entity_of)(guid).ok_or("he has no entity")?;
+    let yaw = way_out_heading(game, world, guid);
     remove(game, world, guid);
     let _ = ecs.remove_one::<Ragdolled>(entity);
     let at = ecs.get::<&Transform>(entity).map(|t| *t).map_err(|e| e.to_string())?;
-    let (_, yaw, _) = at.rotation.to_euler(mercs2_core::glam::EulerRot::YXZ);
+    game.ragdolls.turning.insert(guid, at.rotation.to_euler(mercs2_core::glam::EulerRot::YXZ).0);
     if let Ok(mut t) = ecs.get::<&mut Transform>(entity) {
         t.rotation = Quat::from_rotation_y(yaw);
     }
@@ -322,8 +363,38 @@ fn release_one(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, gu
         game.move_human(world, &actor, at.translation);
         game.phantom_physics_on(world, p)?;
     }
-    game.note_unported("0x6910A0: the heading the exe takes from hardpoints 0x4C7733ED / 0x24C5009C (second atan2 argument not read) is not set; he keeps the hips' yaw".to_string());
     Ok(())
+}
+
+const BONE_HIPS: u32 = 0x24C5009C;
+const BONE_CHEST: u32 = 0x4C7733ED;
+
+/// `0x6910A0` `0x69113D..0x6912FA`: the heading he gets up with. With his up axis (`+0x5C`) above 0.5 (`[0xBBB99C]`) it is his forward axis (`+0x54`) on
+/// the ground plane; lying, it is the way from the hips to the chest (the other way round while his forward axis points above -0.6, `[0xBEB65C]`).
+/// Normalised, then `-atan2(-x, z)` (`0xBEAA2C` is -0.0; no angle when x and z are both 0) goes to `0x823980` as the turn about the up axis.
+fn way_out_heading(game: &HavokGame, world: &HavokWorld, guid: u32) -> f32 {
+    let (Some(person), Some(template)) = (game.ragdolls.people.get(&guid), game.ragdolls.template.as_ref()) else { return 0.0 };
+    let place = |bone: u32| {
+        template.bodies.iter().position(|b| b.bone == bone).and_then(|k| person.instance.bodies.get(k)).map(|&b| {
+            let (p, q) = world.motion(b).transform();
+            Place::new(q, p)
+        })
+    };
+    let (Some(hips), Some(chest)) = (place(BONE_HIPS), place(BONE_CHEST)) else { return 0.0 };
+    let (forward, up) = (hips.rotation * Vec3::Z, hips.rotation * Vec3::Y);
+    let (x, z) = if up.y > 0.5 {
+        (forward.x, forward.z)
+    } else {
+        let d = chest.translation - hips.translation;
+        if -0.6 < forward.y { (-d.x, -d.z) } else { (d.x, d.z) }
+    };
+    let n = (x * x + z * z).sqrt();
+    println!("[ragdoll] human 0x{guid:08X}: way out, up.y {:.3}, forward.y {:.3}, direction ({x:.3}, {z:.3})", up.y, forward.y);
+    if n == 0.0 {
+        return 0.0;
+    }
+    let (x, z) = (x / n, z / n);
+    if x == 0.0 && z == 0.0 { 0.0 } else { x.atan2(z) }
 }
 
 fn start(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, guid: u32, why: Start, reads: &mut Reads) -> Result<(), String> {
