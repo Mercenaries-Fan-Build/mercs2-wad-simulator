@@ -733,6 +733,16 @@ impl AudioEngine {
         self.cue_sound_with_params(cue_id, position, &[])
     }
 
+    /// The cue-local curve parameters of `cue_id`'s multi-track body: the ones a start gives values for, 0.0 until it does. Empty for a
+    /// cue with none, an unknown cue or one whose bank is not resident.
+    pub fn cue_param_hashes(&self, cue_id: u32) -> Vec<u32> {
+        let Some(entry) = self.sounddb.find_cue(cue_id) else { return Vec::new() };
+        match self.resolve_cue(entry) {
+            Ok(r) => r.multitrack.map(|m| m.params).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     /// [`cue_sound`](Self::cue_sound) with values for the cue's own curve parameters.
     pub fn cue_sound_with_params(
         &mut self,
