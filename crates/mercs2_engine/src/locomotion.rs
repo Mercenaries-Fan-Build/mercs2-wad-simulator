@@ -687,7 +687,7 @@ pub fn move_unpossessed_humans(
 /// container's set-or-overwrite `0x64A600` (`0x63D9D2`) inserts it. The set then calls each listener's
 /// add slot `+4` (`0x63DA10`..`0x63DA1D`) where an overwrite calls `+8` (`0x63DA38`..`0x63DA45`); the
 /// port runs no add listener for that row (stand-in: the listeners' add bodies are not ported). An
-/// on-foot human whose entity has no key is an error: the exe's actor always holds its key (`+0x10`).
+/// on-foot human whose entity has no key (one the delete queue destroyed, its actor waiting for the drain) commits nothing.
 ///
 /// Departure: the exe commits in the actor's POST, after the character step; the port commits
 /// once a frame after the `mercs2_player` move, before the Havok step.
@@ -697,7 +697,10 @@ pub fn humans_commit_rows(ecs: &mercs2_core::World, guids: &mut mercs2_core::Gui
         if actor.seated {
             continue;
         }
-        let key = guids.key_of(e).ok_or_else(|| format!("0x432CD0: on-foot human {e:?} has no entity key"))?;
+        // A human the delete queue destroyed (`Object.Remove`, `FUN_004F2BB0`): the exe destroys its actor in the destroy
+        // itself, the port's drain removes it at the next presented step (`release_human`), so its key is already
+        // unbound and its row gone. It commits nothing.
+        let Some(key) = guids.key_of(e) else { continue };
         let (pos, quat) = (t.translation.to_array(), t.rotation.to_array());
         if !guids.commit_actor_transform(key, pos, quat) {
             guids.set_scene(key, mercs2_core::SceneRow { pos, quat, template: 0, state: 0 });
