@@ -59,6 +59,7 @@ pub mod subscriber_queue;
 pub mod destruction;
 pub mod diag;
 pub mod door_ring;
+pub mod explosion;
 pub mod facecast;
 pub mod flare;
 pub mod fx_sim;
