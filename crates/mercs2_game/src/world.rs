@@ -5387,7 +5387,9 @@ impl Mercs2Game {
     /// `g` Use 9, passenger `p` and the rest Enter 14), not from `0x69B460`, whose other branches are not ported
     /// (STANDINS). No entrance answers kind 0, which removes the line.
     fn entrance_prompt(&mut self, stream: &RefCell<StreamingWorld>, hero: u32, position: Option<[f32; 3]>, preferred: u32) {
-        let (kind, vehicle) = {
+        // `Use` names the seat ("Use Gunner Seat"), the others the vehicle ("Drive Raven"), each by its LocalizedName
+        // (`0x17BD768`; which of the two a kind takes is read off the original's film, scene `hud/prompts_car`).
+        let (kind, vehicle, name) = {
             let sw = stream.borrow();
             let chosen = position.and_then(|at| sw.entrance_choice(&self.use_list, hero, at, preferred));
             match chosen {
@@ -5397,24 +5399,19 @@ impl Mercs2Game {
                         Ok("g") => 9,
                         _ => 14,
                     };
-                    (kind, sw.entrance_vehicle(entrance).unwrap_or(0))
+                    let vehicle = sw.entrance_vehicle(entrance).unwrap_or(0);
+                    (kind, vehicle, sw.localized_name(if kind == 9 { seat } else { vehicle }))
                 }
-                None => (0, 0),
+                None => (0, 0, None),
             }
         };
-        let name = (vehicle != 0)
-            .then(|| {
-                let template = self.guids.borrow().scene(vehicle).map(|r| r.template)?;
-                self.human_anim.as_ref()?.vehicle_identity(template).ok().map(|i| i.name)
-            })
-            .flatten();
         let owner = self.script_host.borrow().local_player().unwrap_or(u64::from(hero));
         if let Err(e) = self.script.prompt_frame(owner, kind, u64::from(vehicle), name) {
             eprintln!("[context] LOG: SetContextActionMessage (use prompt): {e}");
         }
         if kind != 0 && !self.prompt_logged {
             self.prompt_logged = true;
-            println!("[unported] 0x6A0C40: the 8th argument of the call and the kinds 1, 2, 3, 4, 5, 0x10 of the setter, the kinds of 0x69B460 beyond Drive, Use and Enter (ride, pilot, board, hijack, take), and the name record 0x17BD768 (0x69B790, a SecuROM thunk): the name is the vehicle's VehicleAnimationSet name {name:08X?}");
+            println!("[unported] 0x6A0C40: the 8th argument of the call and the kinds 1, 2, 3, 4, 5, 0x10 of the setter, and the kinds of 0x69B460 beyond Drive, Use and Enter (ride, pilot, board, hijack, take)");
         }
     }
 
