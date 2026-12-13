@@ -33,6 +33,11 @@ impl RelationMatrix {
         self.by_pair.get(&(from, to)).copied().unwrap_or(0)
     }
 
+    /// What was set for the pair, if anything.
+    pub fn said(&self, from: u32, to: u32) -> Option<i32> {
+        self.by_pair.get(&(from, to)).copied()
+    }
+
     /// Whether `from` is hostile toward `to` (negative attitude) — the perception threat model uses
     /// this to decide if an observed entity counts as a hostile observer.
     pub fn is_hostile(&self, from: u32, to: u32) -> bool {
