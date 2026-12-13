@@ -446,6 +446,59 @@ impl DecalMatrix {
     }
 }
 
+/// The effect table E (`0x017BBD50`): the body of the `materialparam` table of type 2 (`FUN_006328E0`): `n_rows` target keys,
+/// `n_cols` DamageKeys, then `n_rows * n_cols` cells of two dwords, row-major (HANDOVER_IMPACT_17R section 1.5: 30 x 16, the
+/// cell's first dword a worldentity template's name hash, the second always 0). Reader 6 (`0x62E990`) looks it up through
+/// `0x6B8D50`.
+#[derive(Clone, Debug, Default)]
+pub struct ParticleMatrix {
+    n_rows: u32,
+    n_cols: u32,
+    row_keys: Vec<u32>,
+    col_keys: Vec<u32>,
+    cells: Vec<[u32; 2]>,
+}
+
+impl ParticleMatrix {
+    /// Store the counts, then read the keys and cells from `body`.
+    pub fn parse(n_rows: u32, n_cols: u32, body: &[u8]) -> Result<Self, String> {
+        let (r, c) = (n_rows as usize, n_cols as usize);
+        let need = 4 * (r + c + 2 * r * c);
+        if body.len() < need {
+            return Err(format!("effect table {n_rows} x {n_cols}: body is {} bytes, needs {need}", body.len()));
+        }
+        let mut w = body.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let row_keys: Vec<u32> = w.by_ref().take(r).collect();
+        let col_keys: Vec<u32> = w.by_ref().take(c).collect();
+        let cells = (0..r * c).map(|_| [(); 2].map(|_| w.next().unwrap_or(0))).collect();
+        Ok(ParticleMatrix { n_rows, n_cols, row_keys, col_keys, cells })
+    }
+
+    /// `0x6B8D50`: the cell of (`row_key`, `damage_key`). A key not found is index 0 on its axis. `None` when either count is
+    /// 0 (reader 6's gate on `[0x17BBD58]` and `[0x17BBD54]`, `0x62EC34`..`0x62EC44`).
+    pub fn cell(&self, row_key: u32, damage_key: u32) -> Option<[u32; 2]> {
+        if self.n_rows == 0 || self.n_cols == 0 {
+            return None;
+        }
+        let row = self.row_keys.iter().position(|&k| k == row_key).unwrap_or(0);
+        let col = self.col_keys.iter().position(|&k| k == damage_key).unwrap_or(0);
+        self.cells.get(row * self.n_cols as usize + col).copied()
+    }
+
+    /// Every cell's template word, once each, without 0.
+    pub fn words(&self) -> std::collections::BTreeSet<u32> {
+        self.cells.iter().map(|c| c[0]).filter(|&w| w != 0).collect()
+    }
+
+    pub fn row_keys(&self) -> &[u32] {
+        &self.row_keys
+    }
+
+    pub fn col_keys(&self) -> &[u32] {
+        &self.col_keys
+    }
+}
+
 /// `FUN_0049718B` `0x497EE4`–`0x497F59`: the effect row of a hit on `surface` by `damage_key`. The cell's first dword is the
 /// effect key; 0 (the `any` column, and every cell without a mark) or a key the table does not hold has no row.
 pub fn effect_for<'a>(matrix: &DecalMatrix, table: &'a EffectTable, surface: u32, damage_key: u32) -> Option<&'a EffectRow> {
