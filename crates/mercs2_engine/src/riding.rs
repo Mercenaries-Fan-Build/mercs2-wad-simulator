@@ -364,6 +364,110 @@ pub const GUNNER_TREE_HANDLES: [u32; 7] = [0x299D_C9C3, 0xDC2A_4F61, 0x77B6_E2B1
 /// The index in [`GUNNER_TREE_HANDLES`] of `gunner_idle_fb` (`0x32426824`).
 pub const GUNNER_IDLE_NODE: usize = 3;
 
+/// `[0x17CFA68]`, 35 degrees: the gun pitch at which the barrel clips reach full weight (`0x7423D0`: `s = P.+0x10 / 0.6108652`).
+pub const GUNNER_PITCH_SCALE: f32 = 0.610_865_2;
+
+/// What the gunner tree's root update (`0x7423D0`, `0x742A33..0x742BFC`) takes from the gun's aim record `P`: the weights of the
+/// three barrel clips (root `+0x2C`, `+0x30`, `+0x34`: [`GUNNER_TREE_HANDLES`] 0, 1, 2) and the one point `t` of their length
+/// each is held at (`time = duration * t`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GunnerAimRule {
+    pub weights: [f32; 3],
+    pub t: f32,
+}
+
+/// The rule of `0x7423D0`: `s = pitch / 35 degrees`; weights `clamp(s, 0, 1)`, `1 - clamp(|s|, 0, 1)`, `clamp(-s, 0, 1)`;
+/// `d = wrap(Aturn - yaw)` with the smoothed turn angle `Aturn` 0 (the live tree's value; the turn clips are not run);
+/// `t = clamp((pi/4 + d) / (pi/2), 0, 1)`. `pitch` and `yaw` are `P.+0x10` and `P.+0xC`, which are INFERRED to be the gun bones'
+/// own angles (`TurretAim::gun_pitch`, `gun_yaw`).
+pub fn gunner_aim_rule(pitch: f32, yaw: f32) -> GunnerAimRule {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+    let s = pitch / GUNNER_PITCH_SCALE;
+    let d = (-yaw + PI).rem_euclid(TAU) - PI;
+    GunnerAimRule { weights: [s.clamp(0.0, 1.0), 1.0 - s.abs().clamp(0.0, 1.0), (-s).clamp(0.0, 1.0)], t: ((FRAC_PI_4 + d) / FRAC_PI_2).clamp(0.0, 1.0) }
+}
+
+/// The seated gunner's tree state on the hero: the four clips the pose is built from (barrel clips A, B, C and `gunner_idle_fb`),
+/// the gun's bone angles and the idle clip's own time. The pose step ([`gunner_palette`]) builds the skin from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GunnerAim {
+    pub clips: [u32; 4],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub idle_time: f32,
+}
+
+/// One clip's pose in the rig's bone order: the bones the clip's tracks do not reach keep their bind local.
+fn gunner_clip_pose(ma: &crate::scene::ModelAnim, clip: u32, time: f32) -> Result<std::rc::Rc<Vec<mercs2_anim::graph::BonePose>>, String> {
+    use mercs2_anim::graph::BonePose;
+    let ca = ma.clips.get(&clip).ok_or_else(|| format!("gunner clip 0x{clip:08X} is not loaded on the hero's model"))?;
+    let sample = ca.clip.sample_local(time);
+    let mut bones: Vec<BonePose> = crate::pose::bind_qs(&ma.rig).iter().map(crate::spawn::bone_pose_of_qs).collect();
+    for (track, bone) in ca.track_to_hier.iter().enumerate() {
+        if track >= ca.num_transform_tracks {
+            break;
+        }
+        if let (Some(&b), Some(qs)) = (bone.as_ref(), sample.get(track)) {
+            if let Some(slot) = bones.get_mut(b) {
+                let mut p = crate::spawn::bone_pose_of_qs(qs);
+                let n = p.rotation.iter().map(|c| c * c).sum::<f32>().sqrt();
+                if n > 1e-6 {
+                    p.rotation.iter_mut().for_each(|c| *c /= n);
+                }
+                *slot = p;
+            }
+        }
+    }
+    Ok(std::rc::Rc::new(bones))
+}
+
+/// The pose of the gunner tree (`FUN_00741950`'s graph), built from the exe's own nodes: the 3-track mixer `+0x58` over the barrel
+/// clips (weights and scrub times from [`gunner_aim_rule`]); the 8-track mixer `+0x68` over it twice (`+0x6C` plain, `+0x70`
+/// masked to the 48 upper bones `0xD09478`) and over blend A `+0x40`, the Subtract node (`0x7459F0`) of `gunner_idle_fb` playing
+/// and `gunner_idle_fb` at its constructor time, as an additive track (mode 1). Blend B `+0x4C` (`DB74BCBC` against itself, both
+/// at time 0, as `0x7423D0` leaves them unless the seat record's flag `+0x26 & 0x10` is set) is the identity delta and is not
+/// evaluated: STAND-IN for that flag's case. Returns the skin palette.
+pub fn gunner_palette(ma: &crate::scene::ModelAnim, mix: &GunnerAim) -> Result<Vec<[[f32; 4]; 4]>, String> {
+    use mercs2_anim::graph::{Blend, BoneTable, Subtract};
+    let rule = gunner_aim_rule(mix.pitch, mix.yaw);
+    let dur = |clip: u32| ma.clips.get(&clip).map(|c| c.clip.duration.max(1e-3)).ok_or_else(|| format!("gunner clip 0x{clip:08X} is not loaded on the hero's model"));
+    let reference: Vec<_> = crate::pose::bind_qs(&ma.rig).iter().map(crate::spawn::bone_pose_of_qs).collect();
+    let mut barrel = Vec::new();
+    for i in 0..3 {
+        barrel.push(gunner_clip_pose(ma, mix.clips[i], dur(mix.clips[i])? * rule.t)?);
+    }
+    let mut aim = Blend::new(3, 0);
+    for (i, w) in rule.weights.iter().enumerate() {
+        let slot = aim.add_track(*w)?;
+        aim.slots_mut()[slot].source = Some(i as u32);
+    }
+    let aim_pose = aim.evaluate(&reference, |s| barrel.get(s as usize).cloned().ok_or_else(|| format!("gunner mixer source {s}")))?;
+    let idle = mix.clips[3];
+    let idle_dur = dur(idle)?;
+    let delta = Subtract.evaluate(&gunner_clip_pose(ma, idle, mix.idle_time % idle_dur)?, &gunner_clip_pose(ma, idle, 0.0)?)?;
+    let hashes: Vec<u32> = ma.rig.iter().map(|b| b.name_hash).collect();
+    let bones = BoneTable::of_skeleton(&hashes)?;
+    let mut top = Blend::new(8, 0);
+    for (source, masked, additive) in [(10u32, false, false), (10, true, false), (11, false, true)] {
+        let slot = top.add_track(1.0)?;
+        let t = &mut top.slots_mut()[slot];
+        t.source = Some(source);
+        if masked {
+            t.set_bone_mask(hashes.len(), &mercs2_anim::action_masks::MASK_D09478, &bones)?;
+        }
+        if additive {
+            t.flags |= 1;
+        }
+    }
+    let pose = top.evaluate(&reference, |s| match s {
+        10 => Ok(aim_pose.clone()),
+        11 => Ok(delta.clone()),
+        _ => Err(format!("gunner top mixer source {s}")),
+    })?;
+    let layer = crate::pose::PoseLayer { priority: crate::pose::CLIP_PRIORITY, locals: pose.iter().enumerate().map(|(b, p)| (b, crate::spawn::qs_of_bone(p))).collect() };
+    Ok(crate::pose::compose(&ma.rig, &crate::pose::layered_locals(&ma.rig, &[layer])).palette)
+}
+
 /// What a rider plays in one seat, per [`Steer`] state (`Zero` is the `InVehicle` stance's `Idle`),
 /// in [`Steer::ALL`]'s order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -418,6 +522,25 @@ mod tests {
     use super::*;
     use mercs2_core::glam::Vec3;
     use mercs2_core::SceneRow;
+
+    /// The mid dump's live root (`0x1E931500`, aim 0/0): weights 0/1/0 and the scrub at half the length (`HANDOVER_GUNREAD_2B`).
+    #[test]
+    fn the_gunner_rule_at_rest_is_the_live_roots() {
+        let r = gunner_aim_rule(0.0, 0.0);
+        assert_eq!(r.weights, [0.0, 1.0, 0.0]);
+        assert!((r.t - 0.5).abs() < 1e-6);
+    }
+
+    /// 45 degrees to one side = start, the other = end; the pitch clips take over past 35 degrees.
+    #[test]
+    fn the_gunner_rule_scrubs_by_yaw_and_weighs_by_pitch() {
+        assert!(gunner_aim_rule(0.0, std::f32::consts::FRAC_PI_4).t < 1e-6);
+        assert!((gunner_aim_rule(0.0, -std::f32::consts::FRAC_PI_4).t - 1.0).abs() < 1e-6);
+        let down = gunner_aim_rule(GUNNER_PITCH_SCALE, 0.0);
+        assert_eq!(down.weights, [1.0, 0.0, 0.0]);
+        let up = gunner_aim_rule(-0.5 * GUNNER_PITCH_SCALE, 0.0);
+        assert_eq!(up.weights, [0.0, 0.5, 0.5]);
+    }
 
     fn row(pos: [f32; 3]) -> SceneRow {
         SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 }
