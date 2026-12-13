@@ -175,6 +175,9 @@ pub struct RuntimeWeaponProjectile {
     pub aim_cap_player: f32,
     /// `+0x60` MaxAimAngleAi in radians (the AI's aim-correction cap; 0 when human-held).
     pub aim_cap_ai: f32,
+    /// `+0x68` the shooter handle a not-human-held weapon's rounds carry (`FUN_00666220` `0x006664D5..0x006664E9`:
+    /// the lookup in container `0x00DF9160` keyed by the weapon, `0` when human-held).
+    pub shooter: u32,
 }
 
 impl Default for RuntimeWeaponProjectile {
@@ -200,6 +203,7 @@ impl Default for RuntimeWeaponProjectile {
             physical_recoil: 0.0,
             aim_cap_player: 0.0,
             aim_cap_ai: 0.0,
+            shooter: 0,
         }
     }
 }
@@ -237,9 +241,6 @@ impl RuntimeWeaponProjectile {
     /// no `Equipment` record (the vehicle / mounted path), a `WeaponRecoilVehicle.ControllerName`, SpecialCaseType 3.
     /// `None` when the build runs whole.
     pub fn unported_branch(t: &crate::stats::WeaponTemplates, key: u32) -> Option<String> {
-        if !t.equipment.contains_key(&key) {
-            return Some(format!("template 0x{key:08X}: no Equipment record; FUN_00666220's non-human-held path (0x00666318-0x0066661A) is not ported"));
-        }
         if let Some(r) = t.recoil_vehicle.get(&key).filter(|r| r.controller_name != 0) {
             return Some(format!(
                 "template 0x{key:08X}: WeaponRecoilVehicle.ControllerName 0x{:08X}; FUN_00666220 0x0066665F-0x006666EE is not ported",
@@ -269,6 +270,34 @@ impl RuntimeWeaponProjectile {
     /// A RateOfFire ≤ 0 is an error. Bits `0x0800`–`0x8000` of `+0x50` are neither written by
     /// `FUN_00519250` (`and 0xD800`) nor by this function.
     pub fn build(t: &crate::stats::WeaponTemplates, key: u32, magazine: u32) -> Result<Self, String> {
+        if !t.equipment.contains_key(&key) {
+            return Err(format!("template 0x{key:08X}: no Equipment record; this is the non-human-held path, Self::build_mounted"));
+        }
+        Self::build_with(t, key, magazine, None)
+    }
+
+    /// `FUN_00666220` for a template without an `Equipment` record (flag `0x08` clear, `0x00666316`): a roof gun or
+    /// other mounted weapon. Differences from the human-held build, each from the exe:
+    /// - flag `0x10` (own scene object) = `scene_object`, the container `0x00DF6C08` lookup of the weapon
+    ///   (`0x00666318..0x00666358`); the host answers it;
+    /// - the aim cones are the table cosine of MaxAimAngle / MaxAimAngleAi (the `0.98` default is human-held only,
+    ///   `0x0066681B..`), and `+0x5C` / `+0x60` hold both angles in radians (`0x006667xx`, `· 0x3C8EFA35`);
+    /// - `+0x58` PhysicalRecoil: the template's `WeaponRecoilVehicle` row (container `0x017BC6D8`), nonzero scaled
+    ///   by `body_scale` (`0x0066652B..0x00666560`: `FUN_00432740`'s object's vtable `+0x60` result times the double
+    ///   at `0x00BEB528`; `1.0` (`0x00B9B664`) when there is no such object, `None`);
+    /// - `+0x68` = `shooter`, the `0x00DF9160` lookup keyed by the weapon (`0x006664D5..0x006664E9`).
+    ///
+    /// The linked-weapon walk (`0x00666566..0x0066661A`, flag `0x2000`) is the host's: it sets the flag when the
+    /// relation `0x00DF9110` yields a linked weapon.
+    pub fn build_mounted(t: &crate::stats::WeaponTemplates, key: u32, magazine: u32, scene_object: bool, shooter: u32, body_scale: Option<f32>) -> Result<Self, String> {
+        if t.equipment.contains_key(&key) {
+            return Err(format!("template 0x{key:08X}: has an Equipment record; this is the human-held path, Self::build"));
+        }
+        Self::build_with(t, key, magazine, Some((scene_object, shooter, body_scale)))
+    }
+
+    fn build_with(t: &crate::stats::WeaponTemplates, key: u32, magazine: u32, mounted: Option<(bool, u32, Option<f32>)>) -> Result<Self, String> {
+        let human_held = mounted.is_none();
         let wpb = t.projectile_base.get(&key).ok_or_else(|| format!("template 0x{key:08X} has no WeaponProjectileBase"))?;
         if let Some(e) = Self::unported_branch(t, key) {
             return Err(e);
@@ -277,7 +306,11 @@ impl RuntimeWeaponProjectile {
             return Err(format!("template 0x{key:08X}: RateOfFire {} is not above 0", wpb.rate_of_fire));
         }
         let scatter = t.scatter.get(&key).copied();
-        let mut flags = RWP_HUMAN_HELD | RWP_SCENE_OBJECT;
+        let mut flags = match mounted {
+            None => RWP_HUMAN_HELD | RWP_SCENE_OBJECT,
+            Some((scene_object, _, _)) if scene_object => RWP_SCENE_OBJECT,
+            Some(_) => 0,
+        };
         if wpb.hide_magazine_on_fire & 1 != 0 {
             flags |= RWP_HIDE_MAGAZINE;
         }
@@ -313,8 +346,8 @@ impl RuntimeWeaponProjectile {
             ammo_template: wpb.ammo_template,
             hard_point: t.barrel.get(&key).map_or(0, |b| b.hard_point),
             interval: crate::stats::round_interval(wpb.rate_of_fire),
-            cone_player: aim_cone(wpb.max_aim_angle, true),
-            cone_ai: aim_cone(wpb.max_aim_angle_ai, true),
+            cone_player: aim_cone(wpb.max_aim_angle, human_held),
+            cone_ai: aim_cone(wpb.max_aim_angle_ai, human_held),
             scatter_cur: scatter.map_or(0.0, |s| s.min),
             magazine,
             flags,
@@ -324,9 +357,16 @@ impl RuntimeWeaponProjectile {
             barrel_cycle: 0xFF,
             barrel_count: 0,
             first_magazine,
-            physical_recoil: 0.0,
-            aim_cap_player: 0.0,
-            aim_cap_ai: 0.0,
+            physical_recoil: match mounted {
+                None => 0.0,
+                Some((_, _, body_scale)) => match t.recoil_vehicle.get(&key).map(|r| r.physical_recoil) {
+                    Some(r) if r != 0.0 => body_scale.unwrap_or(1.0) * r,
+                    _ => 0.0,
+                },
+            },
+            aim_cap_player: if human_held { 0.0 } else { wpb.max_aim_angle * f32::from_bits(0x3C8E_FA35) },
+            aim_cap_ai: if human_held { 0.0 } else { wpb.max_aim_angle_ai * f32::from_bits(0x3C8E_FA35) },
+            shooter: mounted.map_or(0, |(_, s, _)| s),
         })
     }
 }
