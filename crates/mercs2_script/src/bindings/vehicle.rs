@@ -79,8 +79,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("GetDriver", lua.create_function(move |_, veh: Guid| Ok(guid_opt(h.borrow().vehicle_driver(veh.raw()))))?)?;
     let h = host.clone();
-    b.real("GetRiders", lua.create_function(move |_, veh: Guid| {
-        Ok(h.borrow().vehicle_riders(veh.raw()).into_iter().map(Guid).collect::<Vec<_>>())
+    b.real("GetRiders", lua.create_function(move |_, (veh, kinds): (Guid, Option<String>)| {
+        // `0x5E6C80`: a guid that does not read answers nil (`0x5E6C9C..`), not a table.
+        if veh.raw() == 0 {
+            return Ok(None);
+        }
+        Ok(Some(h.borrow().vehicle_riders(veh.raw(), kinds.as_deref().unwrap_or("dgcp")).into_iter().map(Guid).collect::<Vec<_>>()))
     })?)?;
     let h = host.clone();
     b.real("GetFromRider", lua.create_function(move |_, rider: Guid| Ok(guid_opt(h.borrow().vehicle_from_rider(rider.raw()))))?)?;
@@ -107,7 +111,16 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(if immediate.unwrap_or(true) { h.borrow_mut().vehicle_exit(rider.raw()) } else { h.borrow_mut().vehicle_exit_animated(rider.raw()) })
     })?)?;
     let h = host.clone();
-    b.real("Usable", lua.create_function(move |_, veh: Guid| Ok(h.borrow().vehicle_usable(veh.raw())))?)?;
+    // `0x5E96C0`: a guid that does not read answers false and touches nothing; a guid without the bool answers nil
+    // (`0x5E972B`); else the vehicle's AiUnUsable row is set, and the answer is the bool as given.
+    b.real("Usable", lua.create_function(move |_, (veh, usable): (Guid, Option<bool>)| {
+        if veh.raw() == 0 {
+            return Ok(Some(false));
+        }
+        let Some(usable) = usable else { return Ok(None) };
+        h.borrow_mut().vehicle_set_usable(veh.raw(), usable);
+        Ok(Some(usable))
+    })?)?;
     let h = host.clone();
     b.real("IsFlying", lua.create_function(move |_, veh: Guid| Ok(h.borrow().vehicle_is_flying(veh.raw())))?)?;
     let h = host.clone();
