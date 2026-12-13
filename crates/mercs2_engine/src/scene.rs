@@ -2078,7 +2078,7 @@ impl Scene {
         let gfx = self.gfx.get_or_insert_with(|| crate::gfx_pass::GfxPass::new(&self.device, &self.queue, format));
         gfx.begin();
         for draw in flash {
-            gfx.prepare_placed(&self.device, &self.queue, &draw.def, &draw.items, images, draw.place)?;
+            gfx.prepare_placed(&self.device, &self.queue, &draw.def, &draw.items, images, draw.place, draw.angle)?;
         }
         let pass = self
             .movie_pass
@@ -2092,7 +2092,7 @@ impl Scene {
     pub fn prepare_more_flash(&mut self, flash: &[crate::flash::FlashDraw], images: &mut dyn crate::gfx_pass::GfxImages) -> Result<(), String> {
         let gfx = self.gfx.as_mut().ok_or("prepare_more_flash comes after prepare_front_end")?;
         for draw in flash {
-            gfx.prepare_placed(&self.device, &self.queue, &draw.def, &draw.items, images, draw.place)?;
+            gfx.prepare_placed(&self.device, &self.queue, &draw.def, &draw.items, images, draw.place, draw.angle)?;
         }
         Ok(())
     }
