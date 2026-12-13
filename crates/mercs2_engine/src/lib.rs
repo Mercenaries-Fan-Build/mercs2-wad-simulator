@@ -109,6 +109,7 @@ pub mod post;
 pub mod projection;
 pub mod prop_runtime;
 pub mod registry;
+pub mod ragdoll;
 pub mod render;
 pub mod render_graph;
 pub mod render_state;
