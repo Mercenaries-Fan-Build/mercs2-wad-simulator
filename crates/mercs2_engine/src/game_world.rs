@@ -3668,6 +3668,11 @@ impl StreamingWorld {
         self.by_template(guid, &self.templates.perceptions)
     }
 
+    /// What the AI of `guid` may not do, as his template says (`AiBehavior`).
+    pub fn ai_behavior(&self, guid: u32) -> Option<crate::ai::AiBehavior> {
+        self.by_template(guid, &self.templates.ai_behaviors)
+    }
+
     /// From how far `guid` is seen and heard (`Stimulus`).
     pub fn stimulus(&self, guid: u32) -> Option<[f32; 2]> {
         self.by_template(guid, &self.templates.stimuli)
