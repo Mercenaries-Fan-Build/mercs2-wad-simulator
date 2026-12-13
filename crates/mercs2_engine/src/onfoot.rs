@@ -204,6 +204,18 @@ pub struct OnFootFrame {
     /// PrimarySwitch pressed (pad 21), or SelectRight pressed with SelectUp and SelectDown neither held nor pressed
     /// (`0x69DB11`..`0x69DB86`), with a joined local player (`0x41FB40`) and the section byte: `FUN_00527950(character, 0)`.
     pub primary_switch: bool,
+    /// The thrown secondary's press and release this frame (`0x69DC3B`..`0x69DDB2`).
+    pub throws: Vec<ThrowEvent>,
+}
+
+/// What the secondary section hands on for a thrown weapon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ThrowEvent {
+    /// `TriggerPress(secondary)` (`0x69DCA9`, `0x51DE30`): the grab.
+    Press { weapon: u32 },
+    /// `TriggerRelease(secondary, speed)` (`0x69DDAA`, `0x51DFA0`) with the aim vector `0x51FE20` stored: the speed and the
+    /// unit direction of `0x69B9A0`.
+    Release { weapon: u32, speed: f32, dir: Vec3 },
 }
 
 /// The mapper's own state.
@@ -219,6 +231,9 @@ pub struct OnFootMapper {
     pub crouched: bool,
     /// `mapper+0x25`: set when CanFire answers true (`0x69D8E1`), cleared by the dry fire (`0x69D9E8`).
     dry_fire_latch: bool,
+    /// The thrown secondary was pressed and not yet released. STAND-IN for the weapon's throw state (`rw+0x2C`, `0x5192F0`),
+    /// whose press and release (`0x69416F`, `0x51E040`) are not ported.
+    grenade_held: bool,
 }
 
 /// Run `f` on `weapon`'s records, copied out of `w` and written back after; `None` without a RuntimeWeapon row.
@@ -323,6 +338,25 @@ impl OnFootMapper {
             }
         }
 
+        // `0x69DC1E`..`0x69DDD9`: the secondary section for a thrown weapon. CanFire (`0x51E190`, its thrown branch `0x51E216`
+        // not ported) is taken as "a grenade is left" (`RuntimeWeapon +0x24`, the count the HUD shows).
+        let mut throws = Vec::new();
+        let secondary = ctx.inventory.map_or(0, |i| i[1]);
+        if secondary != 0 && gate {
+            if let Some((rw, _)) = weapons.rows(secondary)?.filter(|(r, _)| r.flags & 3 == 1) {
+                if rec.pressed(pad::SECONDARY_ATTACK) {
+                    if rw.reserve > 0 {
+                        self.grenade_held = true;
+                        throws.push(ThrowEvent::Press { weapon: secondary });
+                    }
+                } else if rec.released(pad::SECONDARY_ATTACK) && self.grenade_held {
+                    self.grenade_held = false;
+                    let (speed, dir) = crate::combat::thrown::throw_launch(&crate::combat::thrown::ThrownTable::GRENADE, ctx.look, ctx.player_entry);
+                    throws.push(ThrowEvent::Release { weapon: secondary, speed, dir });
+                }
+            }
+        }
+
         // `0x69DAF6`..`0x69DB86`: the weapon change.
         let primary_switch = ctx.local
             && section
@@ -356,6 +390,7 @@ impl OnFootMapper {
             camera,
             reload: ports,
             primary_switch,
+            throws,
         })
     }
 
