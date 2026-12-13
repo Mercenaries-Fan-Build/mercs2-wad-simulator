@@ -74,6 +74,16 @@ fn array_push(_: &mut Player, this: &Value, args: &[Value]) -> Result<Value, Str
     Ok(Value::Number(n as f64))
 }
 
+/// `pop()` takes the last item off and answers it, undefined when there is none.
+fn array_pop(_: &mut Player, this: &Value, _: &[Value]) -> Result<Value, String> {
+    Ok(with_items(this, |items| items.pop())?.unwrap_or(Value::Undefined))
+}
+
+/// `shift()` takes the first item off and answers it, undefined when there is none.
+fn array_shift(_: &mut Player, this: &Value, _: &[Value]) -> Result<Value, String> {
+    Ok(with_items(this, |items| (!items.is_empty()).then(|| items.remove(0)))?.unwrap_or(Value::Undefined))
+}
+
 fn array_unshift(_: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
     let n = with_items(this, |items| {
         items.splice(0..0, args.iter().cloned());
@@ -749,6 +759,8 @@ pub fn install(p: &mut Player) {
     for (name, f) in [
         ("join", array_join as Native),
         ("push", array_push),
+        ("pop", array_pop),
+        ("shift", array_shift),
         ("unshift", array_unshift),
         ("slice", array_slice),
         ("splice", array_splice),
