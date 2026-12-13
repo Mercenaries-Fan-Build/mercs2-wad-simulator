@@ -1206,9 +1206,9 @@ pub fn hit_pass(
         // STAND-IN for 0x00530C49's FUN_00497180 (the decal and effect by surface): the port's bullet mark and dust. Its blood
         // is a mark that stays in the air where a man was, so a man gets none.
         if h.surface_key != WaterHit::SURFACE_KEY {
-            host.unported(0x0053_0C49, h.hit, "the hit's decal and effect FUN_00497180: the port's bullet mark and dust on what is no person, nothing on a person (STAND-IN)");
+            host.unported(0x0053_0C49, h.hit, "the hit's decal and effect FUN_00497180 on a person: nothing is shown (what a person shows is not proven, HANDOVER_READS_6I section 5)");
             if !person {
-                let impact = Impact::from_hit(h.pos.into(), h.normal.into(), h.dir.into(), false);
+                let impact = Impact::from_hit(h.pos.into(), h.normal.into(), h.dir.into(), false).keyed(h.damage_key);
                 impacts.push(if h.hit != 0 { impact.on(h.hit, h.node) } else { impact });
             }
         }
