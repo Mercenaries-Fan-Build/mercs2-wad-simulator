@@ -145,7 +145,9 @@ impl AiWorld {
         if matches!(rec.state(), STATE_NONE | STATE_LITE) {
             transition(&mut rec, ready, &mut self.agents, build)?;
         }
-        self.store_record(rec)
+        self.store_record(rec)?;
+        self.take_over(guid);
+        Ok(())
     }
 
     /// `FUN_822FAB50`, the sweep: each phase-3 record runs its transition again, with the readiness `ready`
@@ -161,6 +163,7 @@ impl AiWorld {
                     let readiness = ready(rec.guid)?;
                     transition(&mut rec, readiness, &mut self.agents, build)?;
                     self.records[i] = rec;
+                    self.take_over(rec.guid);
                 }
                 _ => {}
             }
