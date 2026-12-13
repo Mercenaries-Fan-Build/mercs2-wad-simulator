@@ -4006,9 +4006,10 @@ impl Mercs2Game {
     }
 
     /// `0x51DB20(hero)`: [`mercs2_engine::combat::reload::owner_runs`] on the hero's gait index (the RTHuman `+0x3C` bits 2-4
-    /// byte; Still 0, Walk 1, then jog / run / sprint) with the null cell the state-machine pool gives a small key.
+    /// byte; Still 0, Walk 1, then jog / run / sprint) and the hero's stance (Crouched while the crouch is held).
     fn owner_runs(&self) -> bool {
-        mercs2_engine::combat::reload::owner_runs(self.player.gait as u8, None)
+        let stance = if self.player.crouched { mercs2_engine::combat::reload::STANCE_CROUCHED } else { 0 };
+        mercs2_engine::combat::reload::owner_runs(self.player.gait as u8, stance)
     }
 
     /// Post the action `action` for the hero into the AI message ring at the next action step (`FUN_00423D10`: `{character, action, 0}`).
