@@ -3724,10 +3724,23 @@ impl EngineHost for GameScriptHost {
     fn human_set_fire_lock(&mut self, guid: u64, on: bool) {
         self.human_flags.entry(guid).or_default().fire_lock = on;
     }
-    fn human_knockdown(&mut self, guid: u64) {
+    fn human_knockdown(&mut self, guid: u64, duration: f32) {
         let f = self.human_flags.entry(guid).or_default();
         f.knocked_down = true;
         f.ragdoll = true;
+        // `0x5BD8F5`: `movss [RTHuman + 0x38], xmm0` with the Lua argument 2, stored verbatim (`words_18[8]`).
+        let (Some(e), Some(world)) = (self.entity_of(guid), self.world.as_ref()) else { return };
+        let Ok(world) = world.try_borrow() else { return };
+        let held = match world.get::<&mut mercs2_core::RtHuman>(e) {
+            Ok(mut rt) => {
+                rt.words_18[8] = duration;
+                true
+            }
+            Err(_) => false,
+        };
+        if !held {
+            println!("[unported] 0x5BD8F5: Human.Knockdown(0x{guid:08X}, {duration}): the human has no RTHuman record to hold the duration");
+        }
     }
     fn human_set_ragdoll(&mut self, guid: u64, on: bool) {
         self.human_flags.entry(guid).or_default().ragdoll = on;
@@ -5896,7 +5909,7 @@ mod tests {
         sh.exec(&format!("Human.EnableWeapons(__guid({g}))"), "@hu").unwrap();
         assert!(host.borrow().human_weapons_enabled(g as u64));
 
-        sh.exec(&format!("Human.Knockdown(__guid({g}))"), "@hu").unwrap();
+        sh.exec(&format!("Human.Knockdown(__guid({g}), 0.5)"), "@hu").unwrap();
         assert!(host.borrow().human_is_knocked_down(g as u64), "Knockdown ragdolls the human");
 
         // StopGrappling clears the grapple flag; IsGrappling reads the real store.
@@ -5905,6 +5918,25 @@ mod tests {
         assert!(grap);
         sh.exec(&format!("Human.StopGrappling(__guid({g}))"), "@hu").unwrap();
         assert!(!host.borrow().human_is_grappling(g as u64));
+    }
+
+    /// `Human.Knockdown(guid, nDuration)` (`0x5BD860`) stores its second argument verbatim at RTHuman `+0x38` (`0x5BD8F5`).
+    #[test]
+    fn game_lua_knockdown_stores_the_duration_in_rthuman() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap();
+        sh.register_engine(host.clone()).unwrap();
+        install_guid_helper(&sh);
+        let world = Rc::new(RefCell::new(World::new()));
+        let man = world.borrow_mut().spawn((mercs2_core::RtHuman::at_creation(None, false),));
+        host.borrow().bind_entity(0x1000, man);
+        host.borrow_mut().attach_world(world.clone());
+        assert_eq!(world.borrow().get::<&mercs2_core::RtHuman>(man).unwrap().words_18[8], 0.0, "zero at creation");
+        sh.exec("Human.Knockdown(__guid(0x1000), 0.5)", "@hu").unwrap();
+        assert_eq!(world.borrow().get::<&mercs2_core::RtHuman>(man).unwrap().words_18[8], 0.5);
+        sh.exec("Human.Knockdown(__guid(0x1000), 4.25)", "@hu").unwrap();
+        assert_eq!(world.borrow().get::<&mercs2_core::RtHuman>(man).unwrap().words_18[8], 4.25);
+        assert!(sh.exec("Human.Knockdown(__guid(0x1000))", "@hu").is_err(), "argument 2 is a required number");
     }
 
     /// `Net.*` session mode drives real NetState: SP defaults to offline server; ConnectToServer/
