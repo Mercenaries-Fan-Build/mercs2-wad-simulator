@@ -402,9 +402,6 @@ impl EngineHost for HarnessHost {
             false
         }
     }
-    fn vehicle_usable(&self, veh: u64) -> bool {
-        self.objs.contains_key(&veh)
-    }
 
     // audio
     fn sound_cue(&mut self, emitter: u64, cue: &str) -> u64 {
