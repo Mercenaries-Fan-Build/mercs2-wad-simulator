@@ -2895,7 +2895,9 @@ impl ScriptHost {
     /// The chooser `0x4B30B0` for one player, once a frame: the nearest action of the store (`0x017BFF18`) in range of `at`
     /// (`None`: a player with no transform), and the call of `SetContextActionMessage(label, player)` with the answer
     /// (`0x4B3AEF`). Answers the object whose action is shown.
-    pub fn context_frame(&self, player: u64, controlling: bool, at: Option<[f32; 3]>, position: &dyn Fn(u64) -> Option<[f32; 3]>) -> LuaResult<Option<u64>> {
+    /// `owner` is the player's guid, the widget owner the line is looked up under (`GetWidgetByNameAndOwner`); `player` is
+    /// the character the chooser measures from.
+    pub fn context_frame(&self, player: u64, owner: u64, controlling: bool, at: Option<[f32; 3]>, position: &dyn Fn(u64) -> Option<[f32; 3]>) -> LuaResult<Option<u64>> {
         use crate::bindings::context_action as ca;
         let store = ca::shared(&self.lua);
         let (chosen, plan) = {
@@ -2908,7 +2910,7 @@ impl ScriptHost {
             (chosen, plan)
         };
         if let Some(label) = plan {
-            ca::send_message(&self.lua, self.loader.env(pandemic_hash_m2("MrxGuiHudMelee")), label.as_deref(), player)?;
+            ca::send_message(&self.lua, self.loader.env(pandemic_hash_m2("MrxGuiHudMelee")), label.as_deref(), owner)?;
         }
         Ok(chosen.map(|c| c.0))
     }
