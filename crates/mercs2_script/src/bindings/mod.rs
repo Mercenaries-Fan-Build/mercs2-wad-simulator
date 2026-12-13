@@ -739,7 +739,111 @@ pub fn install_all(lua: &Lua, host: &SharedHost) -> LuaResult<Vec<NsCoverage>> {
     ns!(socket);
     ns!(string_ext);
     ns!(table_ext);
+    mark_unported(lua)?;
     Ok(cov)
+}
+
+/// Commands the port accepts and does nothing with (what a call does is recorded and never read).
+/// Each is written once, at its first call, as `[unported] <path>: …`. A command that gains a body
+/// leaves this list in the commit that gives it one.
+const UNPORTED_SILENT: &[&str] = &[
+    "Object.DisablePhysics", "Object.EnablePhysics", "Object.SetTransformToObject", "Object.SetInfiniteAmmo",
+    "Object.SetVisible", "Object.SetHibernationDistance", "Object.SetModelName", "Object.CloseGate",
+    "Object.OpenGate", "Object.PlayMaterialAnimation", "Object.StopMaterialAnimation", "Object.ApplyImpulse",
+    "Object.ApplyPointImpulse", "Object.AddToDisposer", "Object.PlayAnimation", "Object.AddQualityRef",
+    "Object.RemoveQualityRef", "Object.StopAllAnimation", "Object.StopAnimationChannel",
+    "Vehicle.EnableTurret", "Vehicle.SetCanPlayerUse", "Vehicle.ClearControls", "Debug.GetCallstack",
+    "Graphics.Atmosphere.SetSky", "Graphics.Atmosphere.SetAmbientCube", "Player.SetOutfit",
+    "Sound.FadeCategoryDown", "Sound.FadeCategoryUp", "Sound.StopAmbience", "Sound.SetVehicleEngineBoost",
+    "Sound.SetSurvivalMode", "Sound.SetTimerUpdateMusic", "Sound.AddCueToMusicSourcePlaylist",
+    "Sound.AddMusicSourcePlaylist", "Sound.ClearMusicSourcePlaylist", "Sound.ClearSourceMusicTransitions",
+    "Sound.PitchCategoryActivate", "Sound.PitchCategoryDeactivate", "Sound.RegisterReadyCallback",
+    "Sound.SetReverbPreset", "Sound.SetSourceMusicTransition",
+    "Sys.RequestAutosave", "Sys.SetSkipMission", "Sys.SetINIBriefing", "Sys.ForceNextAutosave",
+    "Disguise.Init", "FactionZone.Init", "Human.SetState", "Human.DoAction", "Human.PersistTransform",
+    "Human.Scrub", "Pg.RemoveContextAction", "Pg.AddContextAction", "Pg.Rumble", "Pg.SaveGame",
+    "Pg.AchievementAddCount", "Pg.EnableIntersection", "Pg.ResetSingletonDone", "Pg.ClearCustomPursuit",
+    "Pg.ClearPursuitLock", "Pg.LockPursuit", "Pg.SetCustomPursuit", "Pg.SetPursuit",
+    "Pg.SetPursuitLevelTimes", "Pg.SetPursuitSeconds", "Pg.ContractActivated", "Pg.ContractCancelled",
+    "Pg.ContractCompleted", "Pg.SetBoundaryRadius", "Pg.StartHeliWaveSpawner", "Pg.StopHeliWaveSpawner",
+    "LTILibName.ChangeShellState", "LTILibName.LTIPrecacheDone", "LTILibName.LTIPrecacheSmokeDone",
+    "LTILibName.LTIProfileEnter", "LTILibName.LTIProfileExit", "LTILibName.LTICamera",
+    "LTILibName.LTIChoseOnline", "LTILibName.LTIGetDateFormat", "LTILibName.LTIupdateSupportQuickSlot",
+    "Gui.EnablePlayerMarkers", "Gui.ShowLoadingHints", "Gui.OnShellLoaded", "Gui.SetPickupMarkerSize",
+    "Gui.SetPickupMarkerVisibleDistance", "Ai.SetLaneActive", "Ai.RemoveExclusionZone", "Ai.AddSubject",
+    "Ai.LivingWorld", "Ai.RemoveSubject", "Ai.SetFeeling", "Animation.SetUseBriefingLOD",
+    "Junk.InstallToHDD", "Junk.UseExistingInstall", "Junk.DrawPath", "VO.AddSequence", "VO.RemoveSequence",
+];
+
+/// Commands that answer a constant (or an empty table) where the exe reads something. Written once at
+/// the first call as `[unported] <path>: answers a constant`.
+const UNPORTED_CONSTANT: &[&str] = &[
+    "Vehicle.GetFromRider", "Vehicle.GetRiders", "Vehicle.Usable", "Vehicle.GetSeatByType",
+    "Vehicle.IsFlying", "Vehicle.GetSeatParams", "Vehicle.GetSeatToSeat", "Vehicle.IsHijackRemote",
+    "Vehicle.IsSeatALadder", "Vehicle.IsSeatBlocked",
+    "Object.IsVisible", "Object.GetPhysicsType", "Object.GetMass", "Object.GetCashValue",
+    "Object.IsDisguised", "Object.IsTemplate", "Object.InsideBoundary", "Object.IsWinched",
+    "Object.GetNodeHealth", "Object.OutsideBoundary",
+    "Sys.StartWithResources", "Sys.IsConfirmOnCircle", "Sys.GetINIBriefing", "Sys.AutoLoad",
+    "Sys.IsDemoMode", "Sys.IsGermanSKU", "Sys.SubtitlesEnabled", "Sys.GetLanguage", "Sys.GetPlatform",
+    "Sys.GetForceNewGame", "Sys.GetSkipMission", "Sys.HaveActiveProfile", "Sys.RumbleEnabled",
+    "Sys.YAxisInverted", "Sys.NoHud", "Sys.PlayIntroMovies", "Sys.GetVersion", "Sys.GetShellCode",
+    "Sys.IsFinalConfig", "Sys.GetAssetRequestMax", "Sys.GetCharacterTemplate", "Sys.LTIGetPrecacheBypass",
+    "Player.GetCamera", "Player.GetCameraXZHeading",
+    "_GuiInternal.GetWidgetHighlightId", "_GuiInternal.GetWidgetDownId",
+    "_GuiInternal.GetImageClockElapsed", "_GuiInternal.GetWidgetViewport", "ObjectState.GetLinkGuid",
+    "Pg.LoadIsRetry", "Pg.FastCollectHumans", "Pg.FastCollectBuildings", "Pg.FastCollectGroundVehicles",
+    "Pg.FastCollectFlying", "Pg.FastCollectHelicopters", "Pg.FastCollectTanks", "Pg.GetAwakeObjects",
+    "Pg.GetPursuitState", "Pg.AssetExists", "Pg.AchievementIsGranted", "Pg.IsPointInBoundary",
+    "Pg.LoadingStaticLayers", "Pg.GetLoadingStaticLayers", "Pg.LoadGame", "Pg.GetTetherDiameterStart",
+    "Pg.GetLineRegionPoints", "Pg.GetDistantSpawnPointOnPath",
+    "Gui.GetReticlePosition", "Gui.ControllerInUse", "Gui.IsXboxController", "Gui.IsPdaOnSelect",
+    "Gui.FindGuiLocation", "Gui.GetLanguageName", "Ai.TestDropZone", "Ai.GetState", "Ai.GetFeeling",
+    "Ai.GetFactionGuid", "Net.AutoClient", "Net.AutoLobby", "Net.AutoServer", "Junk.IsInstallable",
+    "Graphics.Atmosphere.IsInterpolating",
+];
+
+/// The one place that ends the silence: each listed command keeps its body and writes one
+/// `[unported] <Ns.Name>` line at its first call. A path whose table or function is not installed is
+/// skipped (the list is the audit's, the install is this build's).
+fn mark_unported(lua: &Lua) -> LuaResult<()> {
+    use mercs2_luac::rt::{MultiValue, Value};
+    for (list, what) in [
+        (UNPORTED_SILENT, "accepted, nothing reads what it records"),
+        (UNPORTED_CONSTANT, "answers a constant where the exe reads a value"),
+    ] {
+        for &path in list {
+            let (ns_path, name) = match path.rsplit_once('.') {
+                Some(p) => p,
+                None => continue,
+            };
+            let mut table: Option<Table> = None;
+            for part in ns_path.split('.') {
+                let next: Value = match &table {
+                    None => lua.globals().get(part)?,
+                    Some(t) => t.get(part)?,
+                };
+                match next {
+                    Value::Table(t) => table = Some(t),
+                    _ => {
+                        table = None;
+                        break;
+                    }
+                }
+            }
+            let Some(table) = table else { continue };
+            let Value::Function(orig) = table.get::<Value>(name)? else { continue };
+            let said = std::cell::Cell::new(false);
+            let wrapped = lua.create_function(move |_, args: MultiValue| {
+                if !said.replace(true) {
+                    println!("[unported] {path}: {what}");
+                }
+                orig.call::<MultiValue>(args)
+            })?;
+            table.set(name, wrapped)?;
+        }
+    }
+    Ok(())
 }
 
 /// Aggregate totals over a coverage set.
