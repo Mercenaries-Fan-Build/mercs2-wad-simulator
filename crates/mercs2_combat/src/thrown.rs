@@ -34,13 +34,17 @@ pub const FUSE: f32 = 3.0;
 pub const GRENADE_PROJECTILE: u32 = 0x8000_2332;
 /// Its `TimerResponse`, `Explosion (Hand Grenade)`.
 pub const BLAST: u32 = 0x8000_A5F0;
-/// The hand's place relative to the hero at the release, in the hero's frame (right, up, ahead), the first sample of the
-/// recording (`HANDOVER_GRENADE_4D.md`: (0.566, 1.848, 0.480)). STAND-IN for the hand bone's place until the clip's
-/// `releasegrenade` event gives it.
-pub const HAND_AT_RELEASE: [f32; 3] = [0.566, 1.848, 0.480];
-/// Seconds from the key's release to the `releasegrenade` clip event (`0.26`, `HANDOVER_GRENADE_2N.md` 2.2); STAND-IN
-/// for the event until the throw action plays.
-pub const RELEASE_DELAY: f32 = 0.26;
+/// The events the hero's HumanStateTable has a TRNS for (`ws-reads8r/humanstate_out.txt`, Upright: Idle -GrabGrenade->
+/// GrabGrenade -Complete-> HoldGrenade -ThrowGrenadeIdle / ThrowGrenadeRun-> the throw, which Completes to Idle); each is
+/// the name of the action it enters.
+pub const EVENT_GRAB: u32 = 0x10FB_87AF;
+pub const EVENT_THROW_IDLE: u32 = 0xE65A_F5D5;
+pub const EVENT_THROW_RUN: u32 = 0xDFD8_FAC6;
+/// The clip events: the prop appears in the hand (0.01 s into Grab), the prop leaves it (0.23 / 0.26 s into Throw).
+pub const CLIP_CREATE_EXPLOSIVE_PROP: u32 = 0x6CCC_A67D;
+pub const CLIP_RELEASE_GRENADE: u32 = 0xD052_AB6A;
+/// The hand's hardpoint on the person (`bone_attach_rhand`).
+pub const HAND_HARDPOINT: u32 = 0xF450_ED0D;
 
 const RAD_TO_DEG: f32 = 57.295_78;
 const DEG_TO_RAD: f32 = 0.017_453_3;
