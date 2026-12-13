@@ -67,6 +67,7 @@ pub mod fx_sim;
 // `spawn` are the ECS-driven fleet tick + spawn resolver it drives. The game supplies scripts (WADs) +
 // policy (namespace/hero/economy/faction seed) via the constructor/setters.
 pub mod gameplay;
+pub mod hero_action;
 pub mod gui_ammo;
 pub mod gui_equipped;
 pub mod gui_reticle;
