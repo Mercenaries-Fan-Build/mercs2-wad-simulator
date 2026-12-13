@@ -372,8 +372,9 @@ pub const EVENT_TRIGGER_PRESSED: u32 = 0x3A0A_B2EF;
 /// 4. The trigger is held (`+0x26 |= 0x10`), the inventory's weapon in use is this one, and
 ///    `{weapon, 0x3A0AB2EF, 0, owner}` is posted ([`FireHost::post_weapon_event`]). True.
 ///
-/// The thrown (`0x0069416F`) and trigger (`0x0069413C`) weapons' branches are errors by name, not ported; `flag` is read
-/// by the thrown branch only. Type 3 answers false (`0x0069413A`). Gate G31.
+/// A thrown weapon (`0x0069416F`): the caller posts the action to its owner, `flag` picks AIGrabGrenade over GrabGrenade
+/// (x360 `FUN_82283070`). The trigger weapon's branch (`0x0069413C`) is an error by name, not ported. Type 3 answers false
+/// (`0x0069413A`). Gate G31.
 pub fn trigger_press<H: FireHost + ?Sized>(rec: FireRecords<'_>, guid: u32, flag: bool, host: &mut H) -> Result<bool, String> {
     let FireRecords { weapon: rw, rwp, inventory, .. } = rec;
     if rw.flags & 0x10 != 0 {
@@ -401,8 +402,10 @@ pub fn trigger_press<H: FireHost + ?Sized>(rec: FireRecords<'_>, guid: u32, flag
                 rw.state &= 0xEF;
             }
         }
-        1 => return Err(format!("weapon 0x{guid:08X}: TriggerPress(flag {flag}) 0x0069416F: the thrown weapon's press is not ported")),
-        2 => return Err(format!("weapon 0x{guid:08X}: TriggerPress 0x0069413C: the trigger weapon's press is not ported")),
+        // a person without an owner's key, or one whose throw is on its way (`+0x2C` bit 0), does not press
+        1 if rw.owner == 0 || rw.fire_delay.to_bits() & 1 != 0 => return Ok(false),
+        1 => {}
+        2 => return Err(format!("weapon 0x{guid:08X}: TriggerPress(flag {flag}) 0x0069413C: the trigger weapon's press is not ported")),
         _ => return Ok(false),
     }
     rw.flags |= 0x10;
@@ -1033,8 +1036,8 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
 /// the inventory's weapon in use goes (unless reloading), an owner with the delay run out gets `{owner, 0x169D67C0, 0}`
 /// ([`FireHost::post_owner`]), the hold count is 0 and wait-for-aim goes. Then a held trigger posts
 /// `{weapon, 0x603E7B14, 0, owner}`, the held bit goes, `+0x20` is 0, and true. `aim` and `instant` are read by the
-/// thrown branch only (`0x0051E040`), which is not ported: it is reported ([`FireHost::unported`]) and the release goes on
-/// as if the branch did nothing; the trigger branch (`0x0051E00C`) is the same; the laser's weapon in use is cleared as the bytes do (`0x0051E0AB`).
+/// thrown branch only (`0x0051E040`), `aim` is the speed it is thrown with. The trigger branch (`0x0051E00C`) is not ported:
+/// it is reported ([`FireHost::unported`]) and the release goes on as if it did nothing; the laser's weapon in use is cleared as the bytes do (`0x0051E0AB`).
 pub fn trigger_release<H: FireHost + ?Sized>(rec: FireRecords<'_>, guid: u32, aim: f32, instant: bool, host: &mut H) -> Result<bool, String> {
     let FireRecords { weapon: rw, rwp, mut inventory, .. } = rec;
     if let Some(inv) = inventory.as_deref() {
@@ -1074,7 +1077,21 @@ pub fn trigger_release<H: FireHost + ?Sized>(rec: FireRecords<'_>, guid: u32, ai
                 rw.state &= 0xFD;
             }
         }
-        1 => host.unported(FireUnported { address: 0x0051_E040, what: "the thrown weapon's release (FUN_0051DFA0 with its aim and instant arguments; weapons stream)" }, guid),
+        // `0x51E040`: the speed goes into `+0x28`.
+        1 => {
+            if rw.owner == 0 {
+                return Ok(false);
+            }
+            rw.parent = aim.to_bits();
+            // he holds it already: the player's way to throw, which goes through his mapper in the port
+            if rw.fire_delay.to_bits() & 2 != 0 {
+                let what = if instant { "the throw of a thing held, at once (weapons stream)" } else { "the throw of a thing held (weapons stream)" };
+                host.unported(FireUnported { address: 0x0051_92F0, what }, guid);
+            }
+            if let (Some(inv), 0) = (inventory, rw.fire_delay.to_bits() & 1) {
+                inv.in_use = 0;
+            }
+        }
         2 => host.unported(FireUnported { address: 0x0051_E00C, what: "the trigger weapon's release (weapons stream)" }, guid),
         _ => {}
     }
