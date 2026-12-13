@@ -28,6 +28,7 @@
 //! | [`fight`] | [`fight::Aim`] (`0x5627B0`) and the weapon's [`fight::WeaponHint`]. |
 //! | [`place`] | [`place::Place`]: where and how a fighter stands (`0x561490`): upright, on one knee, lying, the step aside, behind something. |
 //! | [`cover`] | [`cover::find`]: the places behind the objects around him (`CoverHintOffset`), and [`cover::Claims`]. |
+//! | [`stimulus`] | [`stimulus::Stimuli`]: from how far each person is seen and heard, and how often he is looked at (`0x58B880`). |
 //! | [`nav`] | the agent route: [`nav::Route`] / [`nav::RouteNode`] and the authored-path builder [`nav::append_path`] (`FUN_0057D280`). |
 //! | [`search`] | [`search::Search`]: the A* that makes a way around things (`0x558270`, `0x57F840`). |
 //! | [`state_record`] | the manager's per-GUID state records, the request for the full agent (`0x58F090`) and the sweep that rebuilds the agent list. |
@@ -53,6 +54,7 @@ pub mod planner;
 pub mod relation;
 pub mod search;
 pub mod state_record;
+pub mod stimulus;
 
 pub use agent::{Agent, AgentInputs, AnchorRecord, RiderSeat, SeatController};
 pub use state_record::{AgentBuild, AgentHandle, AgentReadiness, StateRecord};
@@ -98,6 +100,8 @@ pub struct AiWorld {
     pub claims: cover::Claims,
     /// `0x1175E0C` ([`mind::MindWorld::throw_wait`]).
     pub throw_wait: f32,
+    /// What everyone gives others to see and hear.
+    pub stimuli: stimulus::Stimuli,
     /// What `Ai.SetState` said of a person since his mind last asked, in order.
     said: std::collections::BTreeMap<u32, Vec<(String, bool)>>,
     /// The orders and the off word of those who have no full agent yet, as the scripts gave them: what the exe keeps in a
