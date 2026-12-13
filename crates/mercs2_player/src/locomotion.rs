@@ -329,6 +329,8 @@ pub struct PlayerController {
     skid: Option<Skid>,
     /// `PA+0x418`: he has an `Ai` record (`0x42635E`), and his mind moves him, not a pad.
     pub minded: bool,
+    /// The aim he was told last.
+    looks: Vec3,
     /// `PA+0x160`: his last move, as [`Self::lead`] left it.
     led: Vec3,
     /// What the step posted to his state machine (`0x423D10`); whoever runs the step takes it.
@@ -403,6 +405,7 @@ impl PlayerController {
             fast_sprinting: false,
             skid: None,
             minded: false,
+            looks: Vec3::ZERO,
             led: Vec3::ZERO,
             posts: Vec::new(),
             air_time: -1.0,
@@ -649,11 +652,14 @@ impl PlayerController {
     fn turn(&mut self, dt: f32, stance: Option<Stance>) {
         let current = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
         let target = self.facing_target;
-        if target.dot(current) > TURN_DONE || (self.gait == Gait::Still && stance == Some(Stance::Neutral)) {
+        if target.dot(current) > TURN_DONE || (!self.minded && self.gait == Gait::Still && stance == Some(Stance::Neutral)) {
             self.omega = 0.0;
             return;
         }
-        let a = if stance == Some(Stance::Aim) {
+        // `0x42A007`: with an `Ai` record neither his stance nor the start ramp counts
+        let a = if self.minded {
+            TURN_ACCELERATION
+        } else if stance == Some(Stance::Aim) {
             TURN_ACCELERATION_AIM
         } else if self.start_state == 1 {
             TURN_ACCELERATION_STARTING
@@ -788,7 +794,12 @@ impl PlayerController {
             self.facing_target = aim.normalize();
         } else if self.move_vec.length_squared() > FACING_MOVE_SQUARED {
             self.facing_target = self.move_vec.normalize();
+        } else if self.minded && input.aim != self.looks && aim.length_squared() > EPSILON * EPSILON {
+            // `0x429FF2`: one with an `Ai` record turns to where he was told to look, whatever his stance; here to a new
+            // order only, for the way he walks has taken the place of an older one
+            self.facing_target = aim.normalize();
         }
+        self.looks = input.aim;
         // The capsule mode follows the posture only on the ground (`FUN_00426850`, `PA+0x170 == 0`).
         if self.state == CharacterState::OnGround && !swimming {
             self.crouched = input.crouch;
@@ -1270,6 +1281,20 @@ mod tests {
                 sprints += 1;
             }
             assert_eq!(sprints, 3, "{name}: bits 0, 2 and no record");
+        }
+    }
+
+    /// Someone with an `Ai` record turns to where he is told to look without taking aim (`0x429FF2`); anyone else does not.
+    #[test]
+    fn a_minded_one_turns_to_where_he_looks() {
+        for (minded, to) in [(true, Vec3::X), (false, Vec3::Z)] {
+            let mut world = World::new();
+            let e = spawn_player(&mut world, Vec3::ZERO);
+            let mut p = controller(Vec3::ZERO, e);
+            p.minded = minded;
+            let q = flat_floor(0.0);
+            p.update(&mut world, LocomotionInput { aim: Vec3::X, stance: Some(Stance::Neutral), ..Default::default() }, &q, STEP_DT);
+            assert_eq!(p.facing_target(), to);
         }
     }
 
