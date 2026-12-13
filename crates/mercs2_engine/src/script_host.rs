@@ -197,6 +197,8 @@ pub struct GameScriptHost {
     weapon_events: WeaponEventQueue,
     /// The sound translator's channel of it (`[[0x015386D0]]`).
     sound_channel: mercs2_core::broadcast::Channel,
+    /// The minds' channel of it (`[0x14AA6F0]`, [`GameScriptHost::shots_fired`]).
+    ai_channel: mercs2_core::broadcast::Channel,
     sounds: crate::sound_events::SoundTranslator,
     /// What the engine models read this frame, by vehicle.
     engine_readings: HashMap<u32, crate::audio::vehicle_engine::Reading>,
@@ -646,12 +648,11 @@ type WeaponEventQueue = mercs2_core::broadcast::BroadcastQueue<[u32; 4], u16>;
 /// subscriber holds `~bit` (`FUN_004F4190`); the five held in globals were read from both captures
 /// (handoff ws-weapons30 `wev_handles.txt`). Which of the other subscribe sites holds bit 0, 2 or 3 is unread.
 /// Bit 7 is the sound translator's (`[[0x015386D0]]` is `~7` in both captures), the one reader the port has.
-const WEAPON_EVENT_SUBSCRIBERS: [(u32, &str); 8] = [
+const WEAPON_EVENT_SUBSCRIBERS: [(u32, &str); 7] = [
     (0, "subscriber unread (FUN_005EAD50 +0xD4, FUN_00693A20 +0x10, 0x6A9C24 [edi+0x14] or FUN_006B4250 +0x28)"),
     (1, "subscribe 0x5010D1 into 0x1175F1C, reader FUN_0059BE00"),
     (2, "subscriber unread (FUN_005EAD50 +0xD4, FUN_00693A20 +0x10, 0x6A9C24 [edi+0x14] or FUN_006B4250 +0x28)"),
     (3, "subscriber unread (FUN_005EAD50 +0xD4, FUN_00693A20 +0x10, 0x6A9C24 [edi+0x14] or FUN_006B4250 +0x28)"),
-    (4, "subscribe 0x58E89B / 0x5903FC into 0x14AA6F0, reader FUN_00590810"),
     (5, "subscribe 0x51CE93 into 0x1532FEC, reader FUN_0051CFF0"),
     (6, "subscribe 0x4F3C63 into 0x1533068, reader FUN_004F3460"),
     (8, "subscribe 0x58B582 into 0xED9C6C, reader FUN_0058A800"),
@@ -1155,6 +1156,7 @@ impl GameScriptHost {
         }
         let mut weapon_events = WeaponEventQueue::new();
         let sound_channel = weapon_events.subscribe().expect("a new queue has a free channel");
+        let ai_channel = weapon_events.subscribe().expect("a new queue has a free channel");
         let mut door_ring = crate::door_ring::DoorRing::new();
         let door_controller_category = door_ring.register().expect("a new ring has a free category");
         let door_sound_category = door_ring.register().expect("a new ring has a free category");
@@ -1209,6 +1211,7 @@ impl GameScriptHost {
             weapons: HashMap::new(),
             weapon_events,
             sound_channel,
+            ai_channel,
             sounds: Default::default(),
             engine_readings: HashMap::new(),
             clip_events: Vec::new(),
@@ -2290,6 +2293,26 @@ impl GameScriptHost {
         // `FUN_00665AF0`: the RuntimeSceneObject record's place, which a round in flight moves, else the SceneObject row's.
         let guids = self.guids.borrow();
         guids.runtime_scene(key).map(|r| r.pos).or_else(|| guids.scene(key).map(|row| row.pos))
+    }
+
+    /// `0x590810`..`0x590A3B`: the rounds that left a weapon since the minds were told of the last ones. One whose weapon has no
+    /// record any more is left out, as there (`0x5909DD`).
+    pub fn shots_fired(&mut self) -> Vec<crate::ai::mind::Shot> {
+        let mut shots = Vec::new();
+        let mut rec = [[0u32; 4]];
+        while self.weapon_events.consume(self.ai_channel, &mut rec) == 1 {
+            let [weapon, event, _, _] = rec[0];
+            if event != crate::combat::firing::EVENT_FIRED {
+                continue;
+            }
+            let Some(entity) = self.guids.borrow().entity_of(weapon) else { continue };
+            let Some(world) = &self.world else { continue };
+            let Ok((by, dir)) = world.borrow().get::<&crate::combat::components::RuntimeWeapon>(entity).map(|r| (r.owner, r.aim_dir)) else { continue };
+            // `0x590A24`: the zero vector it is asked into stays when the weapon is nowhere
+            let from = self.position_of(u64::from(weapon)).unwrap_or_default();
+            shots.push(crate::ai::mind::Shot { by, from: from.into(), dir: dir.into() });
+        }
+        shots
     }
 
     /// What the Minimap update `0x620280` reads for its owner (`0x620298`, `FUN_00665AF0`): the owner's position.
@@ -6348,8 +6371,8 @@ mod tests {
             let msg = stop.downcast_ref::<String>().cloned().unwrap_or_default();
             assert!(msg.contains("FUN_00432740") && msg.contains("none is attached"), "{msg}");
             let h = host.borrow();
-            assert_eq!(h.weapon_events.subscribed(), 1, "the sound translator");
-            assert_eq!(h.weapon_events.records(), &[([0x10, mercs2_combat::inventory::EVENT_GIVEN, 0, character as u32], 1)]);
+            assert_eq!(h.weapon_events.subscribed(), 0b11, "the sound translator and the minds");
+            assert_eq!(h.weapon_events.records(), &[([0x10, mercs2_combat::inventory::EVENT_GIVEN, 0, character as u32], 0b11)]);
             assert_eq!(h.weapon_events.pending()[0], 1);
             let player = h.player.borrow().roster.iter().find(|p| p.character == character).map_or(0, |p| p.guid as u32);
             let w = world.borrow();
