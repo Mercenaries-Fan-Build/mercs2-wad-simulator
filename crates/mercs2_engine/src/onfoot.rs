@@ -57,6 +57,12 @@ pub mod onfoot_pad {
     pub const PRIMARY_ATTACK: u8 = 20;
     /// `Walk`.
     pub const WALK: u8 = 25;
+    /// `PrimarySwitch` (`0x69DB11`).
+    pub const PRIMARY_SWITCH: u8 = 21;
+    /// `SelectUp` / `SelectDown` / `SelectRight` (the d-pad, `0x69DB21`..`0x69DB78`).
+    pub const SELECT_UP: u8 = 1;
+    pub const SELECT_DOWN: u8 = 2;
+    pub const SELECT_RIGHT: u8 = 4;
 }
 
 /// Walk held scales the forward axis by this (`[0xBA8724]`).
@@ -187,6 +193,9 @@ pub struct OnFootFrame {
     /// What the reload started this frame hands on: the owner posts (`0x423D10`), the magazine events, the hand-offs
     /// with no port ([`reload::ReloadPorts`]).
     pub reload: reload::ReloadPorts,
+    /// PrimarySwitch pressed (pad 21), or SelectRight pressed with SelectUp and SelectDown neither held nor pressed
+    /// (`0x69DB11`..`0x69DB86`), with a joined local player (`0x41FB40`) and the section byte: `FUN_00527950(character, 0)`.
+    pub primary_switch: bool,
 }
 
 /// The mapper's own state.
@@ -287,6 +296,13 @@ impl OnFootMapper {
             }
         }
 
+        // `0x69DAF6`..`0x69DB86`: the weapon change.
+        let primary_switch = ctx.local
+            && section
+            && (rec.pressed(onfoot_pad::PRIMARY_SWITCH)
+                || (!(rec.held(onfoot_pad::SELECT_DOWN) || rec.pressed(onfoot_pad::SELECT_DOWN) || rec.held(onfoot_pad::SELECT_UP) || rec.pressed(onfoot_pad::SELECT_UP))
+                    && rec.pressed(onfoot_pad::SELECT_RIGHT)));
+
         // Crouch.
         if !self.crouched {
             if either(pad::CROUCH) && !rec.held(PRIMARY_ATTACK) {
@@ -309,6 +325,7 @@ impl OnFootMapper {
             jump,
             camera,
             reload: ports,
+            primary_switch,
         })
     }
 
