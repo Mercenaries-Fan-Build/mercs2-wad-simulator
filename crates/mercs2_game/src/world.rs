@@ -3201,6 +3201,10 @@ impl Mercs2Game {
                     (None, Some(hero)) => self.on_foot_use(ctx.world, hero, use_edge),
                     (Some((vehicle, _)), Some(hero)) => {
                         self.use_list.clear();
+                        // In a seat the use kind is 0: the line of the entrance he took goes.
+                        if let (Some(stream), Ok(rider)) = (self.stream.clone(), u32::try_from(hero)) {
+                            self.entrance_prompt(&stream, rider, None, 0);
+                        }
                         if use_edge {
                             // The exit `0x53A9F0`: a rider with a HumanStateMachine row and a vehicle whose exit
                             // handles resolve to clips takes the animated exit (state 2 / 9, `ExitVehicleOpenDoor` or
