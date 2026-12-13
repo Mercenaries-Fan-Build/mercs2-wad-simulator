@@ -624,6 +624,7 @@ pub fn move_unpossessed_humans(
     let humans: Vec<(mercs2_core::Entity, bool, Vec3)> = ecs
         .query::<(mercs2_core::Entity, &HumanPhysicsActor, &mercs2_core::Transform)>()
         .without::<&crate::ragdoll::Ragdolled>()
+        .without::<&crate::havok::PhysicsOff>()
         .iter()
         .filter(|(e, ..)| Some(*e) != possessed)
         .map(|(e, actor, t)| (e, actor.seated, t.translation))
@@ -784,6 +785,9 @@ pub fn humans_take_row_writes(
     let mut writes = guids.take_transform_writes();
     for w in &writes {
         let Some(e) = guids.entity_of(w.key) else { continue };
+        if game.transform_car(world, e, w.pos, mercs2_core::hibernation::scene_object_rotation(w.quat)) {
+            continue;
+        }
         let Ok(actor) = ecs.get::<&HumanPhysicsActor>(e) else { continue };
         game.transform_human(world, &actor, w.pos, mercs2_core::hibernation::scene_object_rotation(w.quat));
     }
