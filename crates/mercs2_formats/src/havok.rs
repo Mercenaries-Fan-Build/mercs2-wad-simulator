@@ -1011,6 +1011,25 @@ pub fn parse_phy2_body(body: &[u8]) -> Result<Packfile, String> {
     parse_packfile(&body[off..])
 }
 
+/// How many packfiles `buf` holds, and how many objects of each class they hold: what [`find_packfiles`] counts, without
+/// decoding a shape.
+pub fn class_counts(buf: &[u8]) -> (usize, BTreeMap<String, u32>) {
+    let (mut packfiles, mut out) = (0, BTreeMap::new());
+    let mut at = 0;
+    while let Some(rel) = find_sub(&buf[at..], &HAVOK_MAGIC) {
+        let off = at + rel;
+        at = off + 8;
+        if let Ok(raw) = parse_packfile_raw(&buf[off..]) {
+            at = off + raw.size.max(8);
+            packfiles += 1;
+            for (_, class) in &raw.vfixups {
+                *out.entry(class.clone()).or_insert(0) += 1;
+            }
+        }
+    }
+    (packfiles, out)
+}
+
 /// Find and parse every Havok packfile embedded in an arbitrary buffer (e.g. a
 /// decompressed block or model container). Returns `(offset, packfile)` pairs,
 /// skipping the bytes each packfile spans so overlapping magics aren't re-parsed.
