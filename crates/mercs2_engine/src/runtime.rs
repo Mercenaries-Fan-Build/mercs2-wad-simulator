@@ -462,7 +462,7 @@ impl GameRuntime {
     pub fn frame<'a>(
         &self,
         viewers: [Option<mercs2_core::hibernation::Viewer>; mercs2_core::hibernation::MAX_VIEWERS],
-        links: &'a mercs2_core::RuntimePhysicalLinks,
+        links: &'a std::cell::RefCell<mercs2_core::RuntimePhysicalLinks>,
     ) -> crate::combat::GameplayFrame<'a> {
         let g = self.havok.world.gravity;
         crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers, links, actors: &crate::combat::NoPhysicsActorRows }
@@ -622,7 +622,6 @@ impl GameRuntime {
                 None => [None; mercs2_core::hibernation::MAX_VIEWERS],
             };
             let links = host.physical_links();
-            let links = links.borrow();
             let seats = stream.map_or_else(crate::havok::ScriptSeats::default, |sw| crate::havok::ScriptSeats::of_stream(&sw.borrow()));
             self.car_frame(seats, host.hero_seat().map(|(v, _)| v).or_else(|| host.local_character()));
             let actors = AwakeActorRows(guids.clone());
@@ -809,7 +808,7 @@ mod tests {
             AiFaction(2),
         ));
 
-        let links = mercs2_core::RuntimePhysicalLinks::new();
+        let links = std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new());
         let frame = rt.frame([None; mercs2_core::hibernation::MAX_VIEWERS], &links);
         rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &frame, 1.0 / 60.0);
         assert_eq!(
@@ -828,7 +827,7 @@ mod tests {
         assert_eq!(rt.decal.pool.live_count(), 1);
 
         let mut world = World::new();
-        let links = mercs2_core::RuntimePhysicalLinks::new();
+        let links = std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new());
         let frame = rt.frame([None; mercs2_core::hibernation::MAX_VIEWERS], &links);
         rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &frame, 1.0 / 60.0); // decal.update runs inside tick
         assert_eq!(rt.decal.pool.live_count(), 1, "a fresh decal survives a short tick");
