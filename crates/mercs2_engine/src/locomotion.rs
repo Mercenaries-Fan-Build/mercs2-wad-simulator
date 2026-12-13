@@ -604,7 +604,8 @@ struct UnpossessedStep(Option<crate::player::PlayerController>);
 /// stands on the ground under it or falls to it ([`crate::player::PlayerController::advance_unposted`]).
 /// `physics_of` answers the `_HumanPhysics` record of a human's key. A seated human skips the step
 /// (`FUN_00428C70` returns through `FUN_004287E0` when `+0x224` is set) and starts a new one on foot again. A
-/// human with no key is an error, as in [`humans_commit_rows`].
+/// human with no key is an error, as in [`humans_commit_rows`]. Answers what the steps posted to the state machines
+/// (`0x423D10`), as records of the ring.
 pub fn move_unpossessed_humans(
     ecs: &mut mercs2_core::World,
     guids: &mercs2_core::GuidMap,
@@ -612,8 +613,9 @@ pub fn move_unpossessed_humans(
     physics_of: &dyn Fn(u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String>,
     q: &dyn LocomotionQuery,
     dt: f32,
-) -> Result<(), String> {
+) -> Result<Vec<[u32; 3]>, String> {
     use mercs2_physics::hkp::character::HumanPhysicsActor;
+    let mut posts = Vec::new();
     let humans: Vec<(mercs2_core::Entity, bool, Vec3)> = ecs
         .query::<(mercs2_core::Entity, &HumanPhysicsActor, &mercs2_core::Transform)>()
         .without::<&crate::ragdoll::Ragdolled>()
@@ -635,6 +637,8 @@ pub fn move_unpossessed_humans(
                 let key = guids.key_of(e).ok_or_else(|| format!("the human {e:?} on foot has no key"))?;
                 let mut c = crate::player::PlayerController::new(pos);
                 c.entity = Some(e);
+                // `PA+0x418` is an `Ai` record of his (`0x42635E`); every human template read has one
+                c.minded = true;
                 c.activate(physics_of(key)?);
                 c
             }
@@ -656,13 +660,17 @@ pub fn move_unpossessed_humans(
             Some(input) => step.advance_posted(ecs, input, q, dt),
             None => step.advance_unposted(ecs, q, dt),
         }
+        if !step.posts.is_empty() {
+            let key = guids.key_of(e).ok_or_else(|| format!("the human {e:?} on foot has no key"))?;
+            posts.extend(step.posts.drain(..).map(|event| [key, event, 0]));
+        }
         if has_component {
             ecs.get::<&mut UnpossessedStep>(e).map_err(|err| format!("the human {e:?}: {err}"))?.0 = Some(step);
         } else {
             ecs.insert_one(e, UnpossessedStep(Some(step))).map_err(|err| format!("the human {e:?}: {err}"))?;
         }
     }
-    Ok(())
+    Ok(posts)
 }
 
 /// The human actor's write-back of its SceneObject row (`0x432CD0`, a slot of the PhysicsActor
