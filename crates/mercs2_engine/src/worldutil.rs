@@ -419,6 +419,8 @@ pub struct TemplateRecords {
     pub anchors: std::collections::BTreeMap<u32, crate::ai::AnchorRecord>,
     /// `WeaponHint` (PC container `0x017BE348`): how the AI uses a weapon of the template.
     pub weapon_hints: std::collections::BTreeMap<u32, crate::ai::fight::WeaponHint>,
+    /// `Relationship` (container `0xDF7F08`): how the factions feel about one another, `(who, whom, how)`.
+    pub relationships: Vec<(u32, u32, f32)>,
     /// `Perception`: `Vision`, `Hearing` and `VisionFOV` (degrees) of a template.
     pub perceptions: std::collections::BTreeMap<u32, [f32; 3]>,
     /// `Stimulus`: `Visibility` and `Audibility` of a template, metres.
@@ -575,6 +577,7 @@ impl TemplateRecords {
         let mut ai_words = BTreeMap::new();
         let mut anchors = BTreeMap::new();
         let mut weapon_hints = BTreeMap::new();
+        let mut relationships = Vec::new();
         let mut perceptions = BTreeMap::new();
         let mut stimuli = BTreeMap::new();
         let mut labels: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
@@ -618,6 +621,10 @@ impl TemplateRecords {
                             let mut w = [0u8; 52];
                             w.copy_from_slice(b);
                             weapon_hints.insert(k, crate::ai::fight::WeaponHint::from_le(&w)).is_some()
+                        }
+                        ("Relationship", Payload::Fixed(b)) if b.len() == 8 => {
+                            relationships.push((k, u32::from_le_bytes([b[0], b[1], b[2], b[3]]), f32::from_le_bytes([b[4], b[5], b[6], b[7]])));
+                            false
                         }
                         ("Perception", Payload::Fixed(b)) if b.len() == 20 => {
                             let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
@@ -736,6 +743,7 @@ impl TemplateRecords {
             ai_words,
             anchors,
             weapon_hints,
+            relationships,
             perceptions,
             stimuli,
             labels,
