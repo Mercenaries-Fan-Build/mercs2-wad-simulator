@@ -686,7 +686,7 @@ impl GameplaySystems {
         // by the game layer, which owns the respawn path.
         mercs2_player::player_roster_system(world, player, |_| None, dt);
         // Roster tick A's PlayerReticleUpdate (`0x006A0A56`): the last reticle ray's answer, this frame's submitted.
-        self.reticle_pass(world, player, frame.links, dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
+        self.reticle_pass(world, player, &frame.links.borrow(), dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
         let phys: &dyn PhysicsQuery = &self.physics;
         // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers; a car's go to its
         // owner's slot `0x437300` from the runtime ([`Self::take_car_commands`]).
@@ -786,7 +786,7 @@ impl GameplaySystems {
     /// their next check frame. The ignore lists expand through the frame's RuntimePhysicalLink relation and
     /// PhysicsActor rows.
     pub fn flush_rays(&mut self, rays: &dyn mercs2_core::WorldRayQuery, frame: &crate::combat::GameplayFrame) -> Result<(), String> {
-        self.weapons.flight.jobs.flush(rays, frame.links, frame.actors)
+        self.weapons.flight.jobs.flush(rays, &frame.links.borrow(), frame.actors)
     }
 }
 
@@ -901,9 +901,9 @@ pub mod death_ragdoll {
 /// no hibernation viewer and no RuntimePhysicalLink row.
 #[cfg(test)]
 pub(crate) fn test_frame() -> crate::combat::GameplayFrame<'static> {
-    static NO_LINKS: mercs2_core::RuntimePhysicalLinks = mercs2_core::RuntimePhysicalLinks::new();
+    let no_links: &'static _ = Box::leak(Box::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
     let g = mercs2_physics::hkp::HavokWorld::default().world.gravity;
-    crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &NO_LINKS, actors: &crate::combat::NoPhysicsActorRows }
+    crate::combat::GameplayFrame { gravity: [g[0], g[1], g[2]], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: no_links, actors: &crate::combat::NoPhysicsActorRows }
 }
 
 #[cfg(test)]
