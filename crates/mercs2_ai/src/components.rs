@@ -32,6 +32,26 @@ pub struct AiBehavior {
 }
 
 impl AiBehavior {
+    /// The record a template stores (48 bytes: twelve words, 1 for set, in the order of the class's schema).
+    pub fn from_le(b: &[u8; 48]) -> AiBehavior {
+        let on = |i: usize| b[i * 4] != 0;
+        AiBehavior {
+            no_crouch: on(0),
+            no_prone: on(1),
+            no_alarm: on(2),
+            no_horn: on(3),
+            no_capture: on(4),
+            no_report: on(5),
+            no_vehicle: on(6),
+            no_turret: on(7),
+            no_grenades: on(8),
+            no_follow: on(9),
+            no_exit_vehicle: on(10),
+            pacifist: on(11),
+            ..AiBehavior::default()
+        }
+    }
+
     /// Apply a named `Ai.SetState` restriction flag; returns whether the name was recognised (so the
     /// binding can report an unknown state rather than silently no-op). Case-insensitive.
     pub fn set_state(&mut self, name: &str, on: bool) -> bool {
