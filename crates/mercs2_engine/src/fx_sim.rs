@@ -484,6 +484,8 @@ pub struct EffectSim {
     rotation: Quat,
     last_position: Vec3,
     stepped: bool,
+    /// The entity that plays it is there ([`Self::stop`]).
+    emitting: bool,
     time: f32,
     seed: u32,
     rng: u32,
@@ -532,6 +534,7 @@ impl EffectSim {
             rotation,
             last_position: position,
             stepped: false,
+            emitting: true,
             time: 0.0,
             seed,
             rng: seed,
@@ -561,6 +564,13 @@ impl EffectSim {
     /// Turn the instance: what it emits from the next update on leaves along the new axes.
     pub fn set_rotation(&mut self, rotation: Quat) {
         self.rotation = rotation;
+    }
+
+    /// The entity that plays it is gone or asleep: it emits no more, and what it emitted lives out its life. (The entity's
+    /// RtVFX row sets the instance's `+0x808` bit 0 each update, `0x676801`, and the emitters run only with it, `0x48F5B3`;
+    /// the row goes with the entity, `0x66E400`.)
+    pub fn stop(&mut self) {
+        self.emitting = false;
     }
 
     /// Whether the instance has ended (`FUN_0048f4f0`).
@@ -623,7 +633,7 @@ impl EffectSim {
             instance,
         };
         let forces: Vec<ForceNow> = self.forces.iter().map(|f| Self::force_now(f, t, instance)).collect();
-        if self.starter.duration <= 0.0 || t < self.starter.duration {
+        if self.emitting && (self.starter.duration <= 0.0 || t < self.starter.duration) {
             let mut room = MAX_LIVE_PARTICLES.saturating_sub(self.live_particles());
             for e in &mut self.emitters {
                 room -= e.spawn(&frame, room, &mut self.rng);
@@ -807,6 +817,30 @@ mod tests {
 
     fn sim(e: &EffectContainer) -> EffectSim {
         EffectSim::new(e, &HashMap::new(), Starter::default(), Vec3::ZERO, Quat::IDENTITY, 12345).unwrap_or_else(|x| panic!("{x}"))
+    }
+
+    /// An instance whose entity went emits nothing more, keeps what it emitted until that has lived, and then ends.
+    #[test]
+    fn a_stopped_instance_lets_its_particles_live_out() {
+        let e = effect(&[(RATE, 60.0), (LIFE, 0.5)], Vec::new());
+        let (mut runs, mut stopped) = (sim(&e), sim(&e));
+        for _ in 0..240 {
+            runs.step(DT);
+            stopped.step(DT);
+        }
+        let alive = stopped.live_particles();
+        assert!(alive > 20, "{alive} particles before the stop");
+        stopped.stop();
+        stopped.step(DT);
+        runs.step(DT);
+        assert!(stopped.live_particles() > 0 && stopped.live_particles() <= alive && !stopped.is_finished());
+        for _ in 0..40 {
+            runs.step(DT);
+            stopped.step(DT);
+        }
+        assert_eq!(stopped.live_particles(), 0);
+        assert!(stopped.is_finished());
+        assert!(runs.live_particles() > 20 && !runs.is_finished(), "the one not stopped goes on");
     }
 
     fn only_particle(s: &EffectSim) -> Particle {
