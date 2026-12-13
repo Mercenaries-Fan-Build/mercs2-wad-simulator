@@ -328,6 +328,8 @@ pub struct GameScriptHost {
     pending_link_events: Vec<crate::subscriber_queue::LinkEvent>,
     /// Riders `Vehicle.Exit(vehicle, rider, false)` asked to leave by the animated exit, for the game to start.
     pending_animated_exits: Vec<u32>,
+    /// The AI's orders that are over: whose, which and whether carried out ([`Self::orders_over`]).
+    pending_orders_over: Vec<(u32, u32, bool)>,
     /// `RtDamageFlags` (`0x017C0238`) as the scripts set it: per guid `[unkillable word +0x00, invincible word +0x02]`,
     /// one bit per reason ([`damage_flag_mask`]); the row goes when both words are 0 (`0x005E0580`). The words are
     /// copied to the entity's [`mercs2_combat::damage::Unkillable`] / [`mercs2_combat::damage::Invulnerable`] markers the
@@ -1284,6 +1286,7 @@ impl GameScriptHost {
             door_sound_category,
             pending_link_events: Vec::new(),
             pending_animated_exits: Vec::new(),
+            pending_orders_over: Vec::new(),
             damage_flags: std::collections::BTreeMap::new(),
             pending_object_deaths: Vec::new(),
             pending_damage_seen: Vec::new(),
@@ -1654,6 +1657,16 @@ impl GameScriptHost {
         sw.seat_code(seat).unwrap_or("")
     }
 
+    /// `0x6CD880`: `guid` is a player's character.
+    pub fn is_player(&self, guid: u32) -> bool {
+        self.player.borrow().roster.by_character(u64::from(guid)).is_some()
+    }
+
+    /// The orders of the AI that are over ([`crate::minds::orders_over`]): their `Callback`s run in the next script update.
+    pub fn orders_over(&mut self, over: Vec<(u32, u32, bool)>) {
+        self.pending_orders_over.extend(over);
+    }
+
     /// The entrance enter `0x538FE0(rider, entrance)` the seat pump's kind-0 arm reached
     /// ([`crate::game_world::StreamingWorld::entrance_enter`]), with the `ObjectInSeat` events a seat change queues
     /// (as [`GameScriptHost::vehicle_enter`] does). Answers the kind-1 event of a refused enter for the caller to post.
@@ -1661,7 +1674,8 @@ impl GameScriptHost {
         let stream = self.stream.clone().ok_or_else(|| "0x538FE0: no streaming world attached: the seats are its RiderLink and SeatLink relations".to_string())?;
         let mut sw = stream.try_borrow_mut().map_err(|_| "0x538FE0: the streaming world is borrowed".to_string())?;
         let old = sw.seat_of_rider(rider).map(|s| (u64::from(sw.seat_vehicle(s)), Self::seat_code_in(&sw, s).to_string(), s));
-        match sw.entrance_enter(rider, entrance, animated)? {
+        let player = self.is_player(rider);
+        match sw.entrance_enter(rider, entrance, animated, player)? {
             crate::game_world::EntranceEntered::Refused(event) => Ok(Some(event)),
             crate::game_world::EntranceEntered::NotSeated => Ok(None),
             crate::game_world::EntranceEntered::Seated(seat) => {
@@ -2981,8 +2995,13 @@ impl EngineHost for GameScriptHost {
         self.seat_of(rider).map(|(_, s)| s.to_string()).unwrap_or_default()
     }
 
-    /// `Object.InSeat(guid)`: whether `guid` sits in a seat ([`Self::seat_of`]). DIVERGENCE (the binding's type): retail
-    /// `0x5CD9F0` pushes the seat's key or nil.
+    /// `Object.InSeat(guid)`: the key of the seat `guid` sits in ([`crate::game_world::StreamingWorld::seat_of_rider`]).
+    fn object_seat(&self, guid: u64) -> u64 {
+        let rider = u32::try_from(guid).unwrap_or(0);
+        self.seat_view(|sw| sw.seat_of_rider(rider).map(u64::from)).flatten().unwrap_or(0)
+    }
+
+    /// `Object.InVehicle(guid)`: whether `guid` sits in a seat ([`Self::seat_of`]).
     fn object_in_seat(&self, guid: u64) -> bool {
         self.seat_of(guid).is_some()
     }
@@ -3449,6 +3468,10 @@ impl EngineHost for GameScriptHost {
             println!("[mind] Ai.Goal \"{goal}\" for 0x{guid:08X}: the goal kind of this verb is not read (0x5A6D90); refused");
         }
         given
+    }
+    fn ai_seat_goal(&mut self, guid: u64, vehicle: u64, role: u32, priority: mercs2_script::AiPriority<'_>) -> Option<i64> {
+        let thinks = self.thinks(guid);
+        Some(self.ai.borrow_mut().give_seat(guid as u32, thinks, vehicle as u32, role, goal_weight(priority)))
     }
     /// `0x5A62E0`: where he joins the path is worked out when the goal is given: at its first or last point, or at the place
     /// of it nearest to him.
@@ -5569,6 +5592,13 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
                 "[script] WARNING: seat-event cascade still producing after {MAX_SEAT_CASCADE} rounds; \
                  the remainder runs next tick. Suspect a handler that re-seats on every fire."
             );
+        }
+    }
+
+    let over = std::mem::take(&mut host.borrow_mut().pending_orders_over);
+    for (guid, order, done) in over {
+        if let Err(e) = sh.fire_order_over(u64::from(guid), order, done) {
+            lua_error(format_args!("Ai.Goal callback (order {order} of {guid:#x}): {e:?}"));
         }
     }
 
@@ -7711,14 +7741,14 @@ mod tests {
         #[test]
         fn enter_and_exit_round_trip_through_the_seat_relations() {
             let (host, sh, sw, [car, _, hero]) = seat_world();
-            assert!(!sh.eval::<bool>("return Object.InSeat(uHero)").unwrap(), "starts unseated");
+            assert!(sh.eval::<bool>("return Object.InSeat(uHero) == nil").unwrap(), "starts unseated");
             assert!(!sh.eval::<bool>("return Vehicle.Enter(uCar, uHero, \"x\")").unwrap(), "no finder takes 'x'");
             assert!(!sh.eval::<bool>("return Vehicle.Enter(uHero, uCar, \"d\")").unwrap(), "the hero has no seats");
             assert!(sw.borrow_mut().take_seat_changes().is_empty(), "nothing written");
             let seat = sw.borrow().seat_by_type(car, "d").expect("the car's driver seat object");
             assert_eq!(sw.borrow().seat_vehicle(seat), car);
             assert!(sh.eval::<bool>("return Vehicle.Enter(uCar, uHero, \"d\")").unwrap());
-            assert!(sh.eval::<bool>("return Object.InSeat(uHero)").unwrap(), "seated");
+            assert_eq!(sh.eval::<String>("return type(Object.InSeat(uHero))").unwrap(), "userdata", "seated");
             assert!(sh.eval::<bool>("return Object.InVehicle(uHero)").unwrap(), "same state");
             assert_eq!(sh.eval::<String>("return Vehicle.GetSeatFromRider(uHero)").unwrap(), "d");
             assert_eq!(host.borrow().riders_of(u64::from(car)), vec![(u64::from(hero), "d".to_string())]);
@@ -7730,7 +7760,7 @@ mod tests {
             assert_eq!(links.borrow().record_of(hero).map(|r| r.hardpoint), Some(hardpoint));
             assert!(matches!(sw.borrow().riding_of(hero), crate::locomotion::Riding::Seated(Some(_))));
             assert!(sh.eval::<bool>("return Vehicle.Exit(uHero)").unwrap());
-            assert!(!sh.eval::<bool>("return Object.InSeat(uHero)").unwrap(), "unseated");
+            assert!(sh.eval::<bool>("return Object.InSeat(uHero) == nil").unwrap(), "unseated");
             assert!(host.borrow().riders_of(u64::from(car)).is_empty());
             assert_eq!(sw.borrow().seat_of_rider(hero), None, "the RiderLink row is gone");
             assert_eq!(links.borrow().owner_of(hero), None, "the RuntimePhysicalLink row is gone");
@@ -8353,7 +8383,7 @@ end
             if region.raw() == 0 && loc.raw() == 0 {
                 return Err("walker: the objective has neither vDestRegion nor vDestLoc".to_string());
             }
-            if sh.eval::<bool>("return Object.InSeat(Player.GetPrimaryCharacter())").unwrap_or_else(|e| panic!("walkthrough seat: {e}")) {
+            if sh.eval::<bool>("return Object.InSeat(Player.GetPrimaryCharacter()) ~= nil").unwrap_or_else(|e| panic!("walkthrough seat: {e}")) {
                 let left = sh
                     .eval::<bool>("return Vehicle.Exit(Player.GetPrimaryCharacter())")
                     .map_err(|e| format!("walker: leaving the vehicle: {e}"))?;
