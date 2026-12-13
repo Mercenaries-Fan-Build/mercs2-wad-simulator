@@ -17,16 +17,18 @@ use crate::ai::mind::{Command, Own, Person};
 use crate::ai::planner::StartFacts;
 use crate::combat::components::{RuntimeInventory, RuntimeWeapon};
 use crate::combat::firing;
-use crate::game_world::StreamingWorld;
+use crate::game_world::{HardpointLookup, StreamingWorld};
 use crate::locomotion::BodyOrders;
 use crate::player::{LocomotionInput, Stance};
 use mercs2_physics::hkp::character::HumanPhysicsActor;
 
 /// The eyes' height over the feet (`0xBEAE28`, added to the place of the agent at `0x562C7C`).
 const EYES: f32 = 1.3;
-/// The height of the point of someone else that is looked at and aimed at. STAND-IN: the exe takes the `Perception` hard
-/// point `0x705C4508` of his model; this is the 1.0 m it adds to its own place when it looks for a way (`0x54D12E`).
-const AIM_POINT: f32 = 1.0;
+/// The hard point of someone's model that is looked at and aimed at (`Perception` `HardPoint` of every human template
+/// read), and its height over the feet of one whose model has none yet (the original's aim at the standing hero:
+/// 1.66 over ground at 0.06, scene `ai/soldier_fights`).
+const AIM_POINT: u32 = 0x705C_4508;
+const AIM_HEIGHT: f32 = 1.6;
 /// `Perception` and `Stimulus` of "VZ Soldier": what someone without a record of his own sees and shows. INFERRED.
 const PLAIN_EYES: [f32; 3] = [1.0, 1.0, 180.0];
 const PLAIN_SIGHT: [f32; 2] = [90.0, 2.5];
@@ -36,6 +38,8 @@ struct Body {
     guid: u32,
     entity: Entity,
     pos: Vec3,
+    /// [`AIM_POINT`] in the world.
+    point: Vec3,
     facing: Vec3,
     faction: u32,
     sight: [f32; 2],
@@ -47,13 +51,16 @@ struct Body {
 pub fn think(
     world: &World,
     guids: &RefCell<GuidMap>,
-    stream: &StreamingWorld,
+    stream: &mut StreamingWorld,
     ai: &mut crate::ai::AiWorld,
     solid: &dyn PhysicsQuery,
     dt: f32,
     reported: &mut BTreeSet<u32>,
 ) -> Vec<(u32, Vec<Command>)> {
-    let bodies: Vec<Body> = {
+    if ai.agent_list.is_empty() {
+        return Vec::new();
+    }
+    let mut bodies: Vec<Body> = {
         let guids = guids.borrow();
         world
             .query::<(Entity, &HumanPhysicsActor, &Transform, &mercs2_core::Health)>()
@@ -65,6 +72,7 @@ pub fn think(
                     guid,
                     entity,
                     pos: t.translation,
+                    point: t.translation + Vec3::Y * AIM_HEIGHT,
                     facing: Vec3::new(facing.x, 0.0, facing.z).normalize_or_zero(),
                     faction: stream.faction_of(guid),
                     sight: stream.stimulus(guid).unwrap_or(PLAIN_SIGHT),
@@ -74,6 +82,18 @@ pub fn think(
             })
             .collect()
     };
+    for b in &mut bodies {
+        match stream.instance_hardpoint(HardpointLookup::FindTransforms, b.guid, AIM_POINT) {
+            Ok(Some(m)) => b.point = Vec3::new(m[12], m[13], m[14]),
+            Ok(None) => {}
+            Err(e) => {
+                if reported.insert(AIM_POINT) {
+                    println!("[mind] the aim point of 0x{:08X} is taken {AIM_HEIGHT} m over the feet: {e}", b.guid);
+                }
+            }
+        }
+    }
+    let stream: &StreamingWorld = stream;
     let mut orders = Vec::new();
     for handle in ai.agent_list.clone() {
         let guid = ai.agent(handle).guid;
@@ -81,21 +101,21 @@ pub fn think(
         if me.dead {
             continue;
         }
+        let ordered = ai.agent(handle).mind.goal().map_or(0, |g| g.target);
         let eyes = me.pos + Vec3::Y * EYES;
         let [vision, hearing, view] = stream.perception(guid).unwrap_or(PLAIN_EYES);
         let people: Vec<Person> = bodies
             .iter()
             .filter(|b| b.guid != guid)
             .map(|b| {
-                let pos = b.pos + Vec3::Y * AIM_POINT;
                 let relation = ai.feeling((guid, me.faction), (b.guid, b.faction)) as f32;
-                // only an enemy is looked for: nothing in the port asks about the others yet
-                let way = pos - eyes;
+                // only who is disliked or to be attacked is looked for: nothing in the port asks about the others yet
+                let way = b.point - eyes;
                 let near = way.length_squared() < (b.sight[0] * vision * 1.5).powi(2);
-                let in_view = relation < 0.0 && near && !b.dead && solid.raycast(eyes, way.normalize_or_zero(), way.length()).is_none();
-                Person { guid: b.guid, pos, velocity: Vec3::ZERO, relation, visibility: b.sight[0], audibility: b.sight[1], in_view, dead: b.dead }
+                let matters = relation < 0.0 || ordered == b.guid;
+                let in_view = matters && near && !b.dead && solid.raycast(eyes, way.normalize_or_zero(), way.length()).is_none();
+                Person { guid: b.guid, pos: b.point, velocity: Vec3::ZERO, relation, visibility: b.sight[0], audibility: b.sight[1], in_view, dead: b.dead }
             })
-            .filter(|p| p.relation < 0.0)
             .collect();
         let weapon = weapon_of(world, guids, stream, me.entity);
         let agent = ai.agent_mut(handle);
