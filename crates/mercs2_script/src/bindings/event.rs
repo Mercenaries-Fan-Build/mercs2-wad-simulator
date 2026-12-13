@@ -37,7 +37,7 @@ use mercs2_luac::rt::{Function, IntoLua, Lua, Result as LuaResult, Table, Value,
 use super::{Installed, NsBuilder, Required};
 use crate::attribution::{call_handler, LuaFnExt};
 use crate::boundary::{BoundaryError, BoundaryRecord, BoundaryWorld, FireArgs, RosterSlot};
-use crate::{Guid, SharedHost};
+use crate::{EngineHost, Guid, SharedHost};
 use mercs2_formats::lineregion::LineShape;
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
@@ -618,6 +618,176 @@ fn parse_health(params: &Table, host: &SharedHost) -> LuaResult<HealthParse> {
     Ok(HealthParse::Answered(HealthCondition { subject, threshold, flags: health_op_flags(&op) }))
 }
 
+/// The controller state of one player slot as the exe's button queries read it: the input record's pressed, held and
+/// released bits (`+0x20`, `+0x28`, `+0x30`; bit `i` is the Lua `Joystick` pad index `i`), the slot's let-through mask
+/// (`+0x8`, `+0xC`), and the owner's two input flags (`Player.SetInputEnabled`: `+0x244`, `+0x245`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PadState {
+    pub pressed: u64,
+    pub held: u64,
+    pub released: u64,
+    pub mask: u64,
+    pub input_enabled: bool,
+    pub input_enabled_secondary: bool,
+}
+
+/// The controller slots the exe's button query walks (`[0xED1D08]+8`, four slots of `0x20` bytes).
+const PAD_SLOTS: u8 = 4;
+/// The start code (`0x17`), which `0x4BEDD0` asks through the owner's secondary input flag.
+const START_CODE: u8 = 23;
+
+/// An `Event.Button` registration (parse `0x5F58F0`, test `0x5F5B00`, fire `0x5F5D50`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ButtonCondition {
+    /// The player guid (`+0x28`): when it is set, the handler's number must be that player's controller slot.
+    subject: u64,
+    /// The button code (`+0x20`), from [`button_code`].
+    code: u8,
+    /// The action the registration names (`+0x24`).
+    edge: ButtonEdge,
+    /// The flag byte (`+0x2C`); the parse stores a nonzero one for every registration.
+    flag: u8,
+}
+
+/// The action of an `Event.Button`: `press`, `release`, `held`, and any other string, which calls all three helpers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ButtonEdge {
+    Press,
+    Release,
+    Held,
+    Other,
+}
+
+impl ButtonEdge {
+    /// The action's string, which the fire pushes last (the original's `BTN selection press 0 selection press`, the
+    /// scene `events/button`). `Other` has none here: its text is not read yet.
+    fn text(self) -> Option<&'static str> {
+        match self {
+            ButtonEdge::Press => Some("press"),
+            ButtonEdge::Release => Some("release"),
+            ButtonEdge::Held => Some("held"),
+            ButtonEdge::Other => None,
+        }
+    }
+}
+
+/// The code of an `Event.Button` name, from the parse's compare tree (`0x5F58F0`), or `None` for an unknown name
+/// ("Invalid button", `0xBBB1F0`). The exe compares the name's case-folded hash, so the match is case-insensitive.
+fn button_code(name: &str) -> Option<u8> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "action" => 5,
+        "selection" => 6,
+        "cancel" => 8,
+        "lsleft" => 9,
+        "lsright" => 10,
+        "lbutton" => 18,
+        "rtrigger" => 20,
+        "start" => 23,
+        "select" => 24,
+        "drive" => 27,
+        _ => return None,
+    })
+}
+
+/// The pad bit a code's helper calls test: code 27 (`drive`) calls them with 6 (`0x5F5B1A`), every other code is its bit.
+fn button_bit(code: u8) -> u8 {
+    if code == 27 {
+        6
+    } else {
+        code
+    }
+}
+
+/// The strings the fire pushes after the number, by code (`0x5F5D50`); codes 9 and 10 push none.
+fn button_names(code: u8) -> &'static [&'static str] {
+    match code {
+        5 => &["action"],
+        6 => &["selection"],
+        8 => &["cancel"],
+        18 => &["lbutton"],
+        20 => &["rtrigger", "lbutton"],
+        23 => &["start"],
+        24 => &["select"],
+        27 => &["drive"],
+        _ => &[],
+    }
+}
+
+/// The result of the parse `0x5F58F0` on `{player, name, action, [flag]}`.
+enum ButtonParse {
+    /// `Event.Create` returns nil: an unknown name, or an action that is not read.
+    Rejected,
+    Answered(ButtonCondition),
+}
+
+fn parse_button(params: &Table) -> LuaResult<ButtonParse> {
+    let subject = Guid::from_value(&params.get::<Value>(1)?).raw();
+    let Ok(name) = params.get::<String>(2) else { return Ok(ButtonParse::Rejected) };
+    let Some(code) = button_code(&name) else {
+        eprintln!("[Button] Invalid button \"{name}\" (0xBBB1F0): Event.Create returns nil");
+        return Ok(ButtonParse::Rejected);
+    };
+    let Ok(action) = params.get::<String>(3) else {
+        eprintln!("[Button] no action for \"{name}\": Event.Create returns nil (the reader 0x59FB00 on nil is not read)");
+        return Ok(ButtonParse::Rejected);
+    };
+    let edge = match action.to_ascii_lowercase().as_str() {
+        "press" => ButtonEdge::Press,
+        "release" => ButtonEdge::Release,
+        "held" => ButtonEdge::Held,
+        _ => ButtonEdge::Other,
+    };
+    // `0x59F6D0` reads the flag; a value above 0 is stored, anything else (or no value) stores 1.
+    let flag_value = params.get::<f32>(4).unwrap_or(0.0);
+    let flag = if flag_value > 0.0 { flag_value.clamp(1.0, 255.0) as u8 } else { 1 };
+    Ok(ButtonParse::Answered(ButtonCondition { subject, code, edge, flag }))
+}
+
+/// One of the exe's three helpers for one edge (`0x4BEAB0` press, `0x4BEBF0` release, `0x4BEB50` held): the first slot,
+/// in order, whose player is asked for the code, whose let-through mask holds the code's bit, and whose state holds it.
+fn pad_edge_slot(host: &dyn EngineHost, code: u8, flag: u8, edge: ButtonEdge) -> Option<u8> {
+    let bit = 1u64 << button_bit(code);
+    (0..PAD_SLOTS).find(|&slot| {
+        let Some(st) = host.pad_state(slot) else { return false };
+        // `0x4BEDD0`: a `flag` of 0 asks no player; start is asked through the secondary flag, the rest the primary.
+        let asked = flag != 0 && if code == START_CODE { st.input_enabled_secondary } else { st.input_enabled };
+        let bits = match edge {
+            ButtonEdge::Press => st.pressed,
+            ButtonEdge::Release => st.released,
+            ButtonEdge::Held => st.held,
+            ButtonEdge::Other => return false,
+        };
+        asked && st.mask & bit != 0 && bits & bit != 0
+    })
+}
+
+/// The slot the test's helpers answer with. An `Other` action calls press, release and held in turn; the last one that
+/// answers sets the number.
+fn pad_hit(host: &dyn EngineHost, code: u8, flag: u8, edge: ButtonEdge) -> Option<u8> {
+    match edge {
+        ButtonEdge::Other => {
+            let mut out = None;
+            for e in [ButtonEdge::Press, ButtonEdge::Release, ButtonEdge::Held] {
+                if let Some(slot) = pad_edge_slot(host, code, flag, e) {
+                    out = Some(slot);
+                }
+            }
+            out
+        }
+        e => pad_edge_slot(host, code, flag, e),
+    }
+}
+
+/// `0x5F5B00`: the slot that answers the registration. A registration with a subject also needs that player's slot to be
+/// the number (the node of `0x6496B0`, `+0x30`); a subject without a slot never fires.
+fn test_button(host: &dyn EngineHost, c: &ButtonCondition) -> Option<u8> {
+    let out = pad_hit(host, c.code, c.flag, c.edge)?;
+    if c.subject != 0 && host.player_slot(c.subject) != Some(out) {
+        return None;
+    }
+    Some(out)
+}
+
 /// One registered event handler.
 struct EventReg {
     kind: i64,
@@ -651,6 +821,8 @@ struct EventReg {
     boundary_logged: bool,
     // ObjectHealth: the condition the category-7 walk tests. A registration the parse does not answer has none.
     health: Option<HealthCondition>,
+    // Button: the condition the category-7 walk tests (`test_button`).
+    button: Option<ButtonCondition>,
 }
 
 /// The script-side event manager: a handle→registration table. Shared (`Rc<RefCell>`) across the
@@ -838,6 +1010,7 @@ fn make(
     let mut death_filters: [Option<DeathFilter>; 3] = Default::default();
     let mut hibernation: Option<HibernationCondition> = None;
     let mut health: Option<HealthCondition> = None;
+    let mut button: Option<ButtonCondition> = None;
     let (script_name, filter, timer_remaining, timer_period, subject, state_match) = if kind == KIND_SCRIPT_EVENT {
         // params = { name, [filter_fn] }
         (params.get::<String>(1).ok(), params.get::<Option<Function>>(2)?, None, None, None, None)
@@ -860,6 +1033,14 @@ fn make(
                 eprintln!("[ObjectHealth] {why}: this registration is kept and never answered (unported)");
             }
             HealthParse::Answered(c) => health = Some(c),
+        }
+        (None, None, None, None, None, None)
+    } else if kind == KIND_BUTTON {
+        // params = { player, name, action, [flag] } — the parse `0x5F58F0` (see [`parse_button`]). The fire is
+        // `poll_cat7`'s; the test is `test_cat7`'s.
+        match parse_button(&params)? {
+            ButtonParse::Rejected => return Ok(None),
+            ButtonParse::Answered(c) => button = Some(c),
         }
         (None, None, None, None, None, None)
     } else if kind == KIND_OBJECT_HIBERNATION {
@@ -952,6 +1133,7 @@ fn make(
             boundary,
             boundary_logged: false,
             health,
+            button,
         },
     );
     Ok(Some(h))
@@ -1050,6 +1232,8 @@ struct Due {
     args: Option<FireArgs>,
     /// `ObjectHealth`: the observed health and the op string the fire pushes after the callback's arguments.
     health: Option<(f32, &'static str)>,
+    /// `Button`: the slot that answered, and the strings the fire pushes after it.
+    button: Option<(u8, Vec<&'static str>)>,
     label: &'static str,
 }
 
@@ -1078,7 +1262,27 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
             persistent: r.persistent,
             args: None,
             health: Some((observed, health_op_text(c.flags))),
+            button: None,
             label: "Event.ObjectHealth",
+        }));
+    }
+    // `0x5F5B00`: the controller slots (`0x4BEAB0`, `0x4BEB50`, `0x4BEBF0`) against the registration's edge.
+    let button = mgr.borrow().regs.get(&h).and_then(|r| r.button);
+    if let Some(c) = button {
+        let out = test_button(&*host.borrow(), &c);
+        let Some(out) = out else { return Ok(None) };
+        let mut names = button_names(c.code).to_vec();
+        names.extend(c.edge.text());
+        let m = mgr.borrow();
+        let Some(r) = m.regs.get(&h) else { return Ok(None) };
+        return Ok(Some(Due {
+            callback: r.callback.clone(),
+            cbargs: r.cbargs.clone(),
+            persistent: r.persistent,
+            args: None,
+            health: None,
+            button: Some((out, names)),
+            label: "Event.Button",
         }));
     }
     let hibernation = mgr.borrow().regs.get(&h).and_then(|r| r.hibernation.clone());
@@ -1101,6 +1305,7 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
             persistent: r.persistent,
             args: None,
             health: None,
+            button: None,
             label: "Event.ObjectHibernation",
         }));
     }
@@ -1135,6 +1340,7 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
         persistent: r.persistent,
         args: Some(args),
         health: None,
+        button: None,
         label: "Event.Boundary",
     }))
 }
@@ -1157,17 +1363,23 @@ fn poll_cat7(lua: &Lua, mgr: &Mgr, host: &SharedHost) -> LuaResult<()> {
         m.regs
             .iter()
             .rev()
-            .filter(|(_, r)| r.hibernation.is_some() || r.boundary.is_some() || r.health.is_some())
+            .filter(|(_, r)| r.hibernation.is_some() || r.boundary.is_some() || r.health.is_some() || r.button.is_some())
             .map(|(h, _)| *h)
             .collect()
     };
     for h in handles {
         // A callback fired earlier in this walk may have deleted this handler.
         let Some(due) = test_cat7(mgr, host, h)? else { continue };
-        let Due { callback, mut cbargs, persistent, args, health, label } = due;
+        let Due { callback, mut cbargs, persistent, args, health, button, label } = due;
         if let Some((observed, op)) = health {
             cbargs.push(Value::Number(observed));
             cbargs.push(Value::String(lua.create_string(op)?));
+        }
+        if let Some((slot, names)) = button {
+            cbargs.push(Value::Number(f32::from(slot)));
+            for name in names {
+                cbargs.push(Value::String(lua.create_string(name)?));
+            }
         }
         if let Some(a) = args {
             cbargs.push(opt_guid(lua, a.subject)?);
