@@ -3617,7 +3617,7 @@ impl StreamingWorld {
             return Ok(());
         }
         match (o.model, o.archetype) {
-            (Some(model), crate::spawn::Archetype::Prop) => self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat),
+            (Some(model), crate::spawn::Archetype::Prop) => self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat, None),
             _ => Ok(()),
         }
     }
@@ -3884,7 +3884,7 @@ impl StreamingWorld {
     /// world under the owner its physics components give it ([`crate::havok::placed_owner`]): the
     /// static owner's fixed bodies ([`Self::havok_insert`]), the dynamic prop's bodies with their
     /// buoyancy actions (an [`HavokOp::InsertOwner`]), or nothing with the reason reported once.
-    fn havok_insert_prop(&mut self, key: u32, hash: u32, physics: &crate::worldutil::EntityPhysics, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+    fn havok_insert_prop(&mut self, key: u32, hash: u32, physics: &crate::worldutil::EntityPhysics, pos: [f32; 3], quat: [f32; 4], velocity: Option<[f32; 3]>) -> Result<(), String> {
         let model = self.havok_model(hash)?;
         let unit = prop_key(key);
         match crate::havok::placed_owner(physics) {
@@ -3903,7 +3903,13 @@ impl StreamingWorld {
                 let crashable = self.catalog.crashable(key, &self.templates)?;
                 let built = crate::havok::prop_unit(&model, key, physics, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()), &crashable);
                 match built.map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
-                    crate::havok::PropUnit::Built(build) => {
+                    crate::havok::PropUnit::Built(mut build) => {
+                        // The actor's vtable `+0x90` (`0x4307E0`): the first body's linear velocity (`0x8D53B0`), unless it is fixed.
+                        if let Some(v) = velocity {
+                            if let Some(first) = build.bodies.first_mut().filter(|b| !b.body.is_fixed()) {
+                                first.body.motion.set_linear_velocity([v[0], v[1], v[2], 0.0]);
+                            }
+                        }
                         self.unit_groups.insert(unit, build.groups);
                         self.havok_props += 1;
                         if !self.havok_held.insert(unit) {
@@ -3952,6 +3958,36 @@ impl StreamingWorld {
         self.havok_remove(prop_key(key));
         self.collision_ops.push(CollisionOp::Remove(prop_key(key)));
         Ok(())
+    }
+
+    /// The drop's re-entry of the weapon's PhysicsActor (`FUN_00528250`, `0x5282A4..0x5282FB`): `FUN_00432740(weapon)`'s object
+    /// is given the weapon's transform (vtable `+0x84(transform, -1)`, `0x430540`), put in the Havok world (`+0x1C`, `0x4301A0`:
+    /// nothing when `+0x130` says it is in already) and its first body the linear velocity `velocity` (`+0x90`, `0x4307E0`
+    /// → `0x8D53B0`, not for a fixed body). The inverse of [`Self::physics_actor_given`]: the key's bodies and their collision
+    /// copy enter at `pos` / `quat`. Answers whether an actor was put in: a key with no PhysicsActor row (not awake, or no physics
+    /// component: [`Self::physics_on`]) has none, and `FUN_00432740` answers 0.
+    pub fn physics_actor_dropped(&mut self, key: u32, pos: [f32; 3], quat: [f32; 4], velocity: [f32; 3]) -> Result<bool, String> {
+        use mercs2_core::glam::{Quat, Vec3};
+        if self.state(key) != 2 {
+            return Ok(false);
+        }
+        let Some(o) = self.catalog.get(key).copied() else { return Ok(false) };
+        if o.runtime && o.physics.owner_classes().is_empty() {
+            return Ok(false);
+        }
+        if !self.actors_out.remove(&key) {
+            return Ok(false);
+        }
+        let (Some(model), crate::spawn::Archetype::Prop) = (o.model, o.archetype) else {
+            self.actors_out.insert(key);
+            return Ok(false);
+        };
+        let before = self.havok_held.len();
+        self.havok_insert_prop(key, model, &o.physics, pos, quat, Some(velocity))?;
+        if Self::takes_static_collision(&o) {
+            self.insert_collision(key, model, Vec3::from(pos), Quat::from_xyzw(quat[0], quat[1], quat[2], quat[3]));
+        }
+        Ok(self.havok_held.len() > before)
     }
 
     /// Take unit `unit`'s fixed bodies out of the Havok world, when they are in it.
@@ -5408,6 +5444,21 @@ impl StreamingWorld {
             .map(|r| r.template)
             .ok_or_else(|| format!("0x{key:08X}: FUN_005857E0 (WeaponScatter 0x17BC7C8) needs its SceneObject row's template (+0x14)"))?;
         Ok(self.templates.weapons.scatter.get(&template).copied())
+    }
+
+    /// `GetTransform` `0x665AF0` of `key` as the listeners read it: the RuntimeSceneObject record ModelName's complete made,
+    /// else the SceneObject row; position and rotation `(x, y, z, w)`.
+    pub fn get_transform(&self, key: u32) -> Result<([f32; 3], [f32; 4]), String> {
+        let guids = self.guids.borrow();
+        let row = guids.scene(key).and_then(|row| guids.scene_rotation(key).map(|rot| (row.pos, rot)));
+        let frame = crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(key), row).ok_or_else(|| format!("0x{key:08X}: 0x665AF0 answers no transform"))?;
+        Ok((frame.pos, frame.quat))
+    }
+
+    /// The `Ai` record (`0x017BD1C8`) `FUN_005857E0` finds for `key`: its template's (a runtime spawn has no row of its own).
+    pub fn has_ai_record(&self, key: u32) -> bool {
+        let template = self.guids.borrow().scene(key).map(|r| r.template);
+        template.is_some_and(|t| self.templates.ai_words.contains_key(&t))
     }
 
     /// `FUN_005857E0` on `WeaponProjectileBase` `0x17BC778` for the weapon `key`, as `GuiAmmoUpdate`'s checker calls it
