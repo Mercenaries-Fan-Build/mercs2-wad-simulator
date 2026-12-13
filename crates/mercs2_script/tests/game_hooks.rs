@@ -214,6 +214,9 @@ impl EngineHost for HarnessHost {
         let guid = self.resolve(guid);
         self.objs.get(&guid).map(|o| o.health).unwrap_or(0.0)
     }
+    fn object_has_health_record(&self, guid: u64) -> bool {
+        self.objs.contains_key(&self.resolve(guid))
+    }
     fn object_set_health(&mut self, guid: u64, hp: f32) {
         let guid = self.resolve(guid);
         if let Some(o) = self.objs.get_mut(&guid) {
@@ -1116,6 +1119,36 @@ fn objecthealth_roster_sentinel_is_registered_and_never_answered() {
         )
         .unwrap();
     assert_eq!(hits, 0, "the roster walk is not ported, so the sentinel is never answered");
+}
+#[test]
+fn objecthealth_guid_without_a_health_record_is_rejected() {
+    // The exe's parse looks the subject up before it reads anything: no record, "Invalid object", Create returns nil.
+    let (sh, _h) = setup();
+    let rejected: bool = sh
+        .eval(
+            r#"return Event.Create(Event.ObjectHealth, {12345, "<", 50}, function() end) == nil
+                  and Event.CreatePersistent(Event.ObjectHealth, {12345, ">", 50}, function() end) == nil"#,
+        )
+        .unwrap();
+    assert!(rejected, "a guid with no record is rejected by the parse");
+}
+#[test]
+fn objecthealth_stops_when_its_object_loses_its_record() {
+    // The exe's read fails for a guid whose record is gone, so the test is false: no fire after the object is removed.
+    let (sh, _h) = setup();
+    let r: String = sh
+        .eval(
+            r#"_n = 0
+               local g = Player.GetLocalCharacter()
+               Event.CreatePersistent(Event.ObjectHealth, {g, ">", 50}, function() _n = _n + 1 end)
+               Event.__pump(0.1)
+               local before = _n
+               Object.Remove(g)
+               Event.__pump(0.1)
+               return before .. "|" .. _n"#,
+        )
+        .unwrap();
+    assert_eq!(r, "1|1", "the hero (100 > 50) fires while it has a record and not after it is removed");
 }
 
 // --- Sys world-load handshake (mrxmissionflow Autosave; boot RequestGameState) ---
