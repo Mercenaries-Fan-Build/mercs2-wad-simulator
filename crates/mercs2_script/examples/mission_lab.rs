@@ -103,6 +103,15 @@ impl EngineHost for MissionHost {
     fn guids(&self) -> Rc<RefCell<mercs2_core::GuidMap>> {
         self.guids.clone()
     }
+    fn object_has_ai_row(&self, _guid: u64) -> bool {
+        false
+    }
+    fn object_ai_agent_live(&self, _guid: u64) -> bool {
+        false
+    }
+    fn object_physics_owner_links(&self, _guid: u64) -> Option<usize> {
+        None
+    }
     fn object_activation_state(&self, guid: u64) -> Option<u8> {
         self.guids.borrow().state(u32::try_from(guid).ok()?)
     }
