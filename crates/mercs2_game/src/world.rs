@@ -1181,6 +1181,11 @@ pub struct Mercs2Game {
     /// built when the hero goes on foot.
     onfoot: mercs2_engine::onfoot::OnFootMapper,
     human_camera: Option<mercs2_engine::human_camera::HumanCamera>,
+    /// The base camera's glide (`0x714CB0` / `0x714470`) and what it needs between frames: the class of the camera
+    /// that ran last frame (`vt + 0x2C`) and the final pose it left (the slot's record, `0x70AAC0`).
+    camera_glide: mercs2_engine::camera_glide::CameraGlide,
+    camera_class: Option<i32>,
+    camera_last_pose: Option<mercs2_engine::camera_glide::GlidePose>,
     /// The hero template's `ControllerPlayer.TimeForAimState`, set when the scene is realized.
     time_for_aim_state: f32,
     /// The control records the hero's mapper made in the last frame, for its vehicle's ring: posted at
@@ -1479,6 +1484,9 @@ impl Mercs2Game {
             vehicle_collision: None,
             onfoot: mercs2_engine::onfoot::OnFootMapper::default(),
             human_camera: None,
+            camera_glide: mercs2_engine::camera_glide::CameraGlide::default(),
+            camera_class: None,
+            camera_last_pose: None,
             time_for_aim_state: 0.0,
             pending_controls: None,
             moved_units: (0, 0),
@@ -2991,6 +2999,8 @@ impl Mercs2Game {
         // The camera's water timers (`cam+0x508` / `+0x50C`, its vtable `+0x4C`), which `FUN_007140B0`
         // blends the record's params by.
         let mut camera_water = None;
+        // The class (`vt + 0x2C`) and the anchor (`vt + 0x1C`) of the camera that ran this frame, for the glide.
+        let mut glide_camera: Option<(i32, [f32; 3])> = None;
         // `FUN_007106B0` reads render slot 1's near corners as the render last built them: the last
         // frame's projection and view.
         let near_corners = match (ctx.scene.view_projection(), self.shot_view) {
@@ -3205,6 +3215,7 @@ impl Mercs2Game {
                                 .unwrap_or_else(|e| panic!("[camera] vehicle 0x{followed:08X}: {e}"));
                             camera_near = Some(near);
                             camera_water = Some((state.under_water, state.above_water));
+                            glide_camera = Some((mercs2_engine::camera_glide::class::CAR, xf.translation.to_array()));
                             m
                         }
                         // The tank and helicopter cameras (`0xBD21A8`, `0xBD20B0`), and what a
@@ -3223,6 +3234,7 @@ impl Mercs2Game {
                             // holds `0x69F260`; which class a helicopter seat rides is not read), the human's
                             // when no vehicle is built; the vehicle followed with its rider.
                             use mercs2_engine::camera::{MASK_HUMAN, MASK_VEHICLE};
+                            let ridden_class = other.as_ref().map(|(_, v, _, _)| v.class);
                             let (mode, mask, ignore) = match other.map(|(_, v, _, _)| (v.class, v.handle)) {
                                 Some((VehicleClass::Tank, h)) => ("CameraTank", MASK_VEHICLE, vec![h, hero]),
                                 Some((VehicleClass::Helicopter, h)) => ("CameraHelicopter", MASK_HUMAN, vec![h, hero]),
@@ -3245,6 +3257,13 @@ impl Mercs2Game {
                                 .unwrap_or_else(|e| panic!("[camera] preset camera following 0x{:08X}: {e}", ignore[0]));
                             camera_near = Some(near);
                             camera_water = Some((state.under_water, state.above_water));
+                            // The class of the camera the stand-in presets stand for; a seat whose class is not
+                            // read has none, and the glide skips it ([`Self::glide_step`]).
+                            glide_camera = match ridden_class {
+                                Some(VehicleClass::Tank) => Some((mercs2_engine::camera_glide::class::TANK, self.player.pos.to_array())),
+                                Some(VehicleClass::Helicopter) => Some((mercs2_engine::camera_glide::class::HELICOPTER, self.player.pos.to_array())),
+                                _ => None,
+                            };
                             m
                         }
                     }
@@ -3410,11 +3429,38 @@ impl Mercs2Game {
                     camera_water = Some((camera.collision.under_water, camera.collision.above_water));
                     // A vehicle's stand-in camera starts from where this one looks.
                     (self.tp_yaw, self.tp_pitch) = (camera.yaw, human_view.forward.y.clamp(-1.0, 1.0).asin());
+                    glide_camera = Some((mercs2_engine::camera_glide::class::HUMAN, self.player.pos.to_array()));
                     human_view.matrix()
                 }
             }
         };
 
+        // The glide between cameras (`FUN_00714470`, the base update's `vt + 0x48` on the final pose, after the collision and
+        // before the shake pass). A new camera class starts it from the slot's last pose (`FUN_0070AAC0`, `FUN_00714CB0`).
+        if self.mode != CamMode::Free {
+            use mercs2_engine::camera_glide::{glide_time, skips_glide, GlidePose, NO_GLIDE};
+            match glide_camera {
+                Some((class, anchor)) => {
+                    if let (Some(old_class), Some(old)) = (self.camera_class, self.camera_last_pose) {
+                        if old_class != class {
+                            // The turret time is the new camera's `+0x69C`; no camera of class 9 is built, so none is asked for.
+                            let seconds = if skips_glide(old_class, false, old.pos, class, anchor) { 0.0 } else { glide_time(old_class, class, NO_GLIDE) };
+                            println!("[camera] glide class {old_class} -> {class}: {seconds:.2} s");
+                            self.camera_glide.start(seconds, &old, anchor);
+                        }
+                    }
+                    self.camera_class = Some(class);
+                    if let Some(blended) = self.camera_glide.update(dt, &GlidePose::of_view(&view), anchor) {
+                        view = blended.view();
+                    }
+                }
+                None => {
+                    if self.camera_class.take().is_some() {
+                        println!("[unported] camera glide: the seated camera's class (`vt + 0x2C`) is not read for this seat; no glide to or from it");
+                    }
+                }
+            }
+        }
         // The gameplay camera's shake pass (`FUN_0070C250`, last in every camera class's update): the camera
         // message ring is drained first (`0x70F330`), each message reaching the camera that follows its `h0`
         // (the hero, or the vehicle it rides), then the block moves the record the view is built from. The
@@ -3450,6 +3496,7 @@ impl Mercs2Game {
                     .unwrap_or_else(|e| panic!("[camera] shake message 0x{:08X}: {e}", post.record.id));
             }
             view = mercs2_engine::camera_shake::shaken_view(&mut self.camera_shake, &view, dt, &mut rng);
+            self.camera_last_pose = Some(mercs2_engine::camera_glide::GlidePose::of_view(&view));
         }
         // The population anchors' camera owner 0 is the rendered camera: kept before the diagnostic overrides below.
         // The free-fly camera (`--free-camera`) is the rendered camera when it is on, so the anchors take its view.
