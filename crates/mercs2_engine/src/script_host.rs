@@ -207,6 +207,8 @@ pub struct GameScriptHost {
     sound_tables: Option<mercs2_formats::sound_table::SoundTables>,
     /// Whether the `[stand-in]` line for the first post the full queue dropped has been printed.
     weapon_events_full_logged: bool,
+    /// The weapons `Weapon.Reload(guid, true)` asked the reload body for, until the game takes them.
+    weapon_reloads: Vec<u32>,
     /// The engine's deferred delete queue `0x016E9778`: the loadout bindings' destroy-all (`FUN_00528170`) and release
     /// (`FUN_00527380`) push their records here; the gameplay bundle's consumer drains it
     /// ([`crate::gameplay::GameplaySystems::attach_delete_queue`]).
@@ -736,14 +738,15 @@ struct ScriptLoadout<'a> {
 }
 
 impl ScriptLoadout<'_> {
-    /// `FUN_0051DFA0(weapon, [0xDFDB5C] = -1.0, 0)`: [`mercs2_combat::firing::trigger_release`] over the weapon's rows.
-    fn release_trigger(&mut self, world: &World, key: u32) -> Result<(), String> {
+    /// `f` over the fire path's rows and host (the weapon's RuntimeWeapon rows by key, the engine's fire host): the weapon
+    /// events it posts go to the weapon event queue.
+    fn with_fire<R>(&mut self, world: &World, f: impl FnOnce(&mut crate::onfoot::EcsMapperWeapons<'_>) -> Result<R, String>) -> Result<R, String> {
         let (actors, infinite, linked) = crate::round_host::fire_snapshots(world, &self.guids.borrow());
         let players = self.players.roster.iter().filter(|p| p.viewport != -1).count() as u32;
         let (mut posted, mut camera) = (Vec::new(), Vec::new());
-        // The release starts no effect and reads no drawn bit: both are the shot's (`0x0051EB80`).
+        // The release and the refill start no effect and read no drawn bit: both are the shot's (`0x0051EB80`).
         let (nothing_drawn, mut no_effects) = (std::collections::BTreeSet::new(), Vec::new());
-        {
+        let out = {
             let mut fire = crate::round_host::EngineFireHost {
                 guids: self.guids,
                 stream: self.stream,
@@ -758,11 +761,9 @@ impl ScriptLoadout<'_> {
                 drawn: &nothing_drawn,
                 fx: &mut no_effects,
             };
-            let mut rows = crate::onfoot::EcsMapperWeapons { world: world, guids: self.guids, host: &mut fire, reported: &mut std::collections::BTreeSet::new() };
-            crate::onfoot::on_records(&mut rows, key, |r, h| {
-                mercs2_combat::firing::trigger_release(r, key, mercs2_combat::firing::RELEASE_AIM, false, h)
-            })?;
-        }
+            let mut rows = crate::onfoot::EcsMapperWeapons { world, guids: self.guids, host: &mut fire, reported: &mut std::collections::BTreeSet::new() };
+            f(&mut rows)
+        };
         for record in posted {
             if self.events.post(record) == mercs2_core::broadcast::Posted::Full && !*self.full_logged {
                 *self.full_logged = true;
@@ -770,9 +771,15 @@ impl ScriptLoadout<'_> {
             }
         }
         if !camera.is_empty() {
-            println!("[unported] FUN_0051DFA0 0x{key:08X}: {} camera message(s) of the release, the camera ring is not the loadout's: dropped", camera.len());
+            println!("[unported] fire path: {} camera message(s), the camera ring is not the loadout's: dropped", camera.len());
         }
-        Ok(())
+        out
+    }
+    /// `FUN_0051DFA0(weapon, [0xDFDB5C] = -1.0, 0)`: [`mercs2_combat::firing::trigger_release`] over the weapon's rows.
+    fn release_trigger(&mut self, world: &World, key: u32) -> Result<(), String> {
+        self.with_fire(world, |rows| {
+            crate::onfoot::on_records(rows, key, |r, h| mercs2_combat::firing::trigger_release(r, key, mercs2_combat::firing::RELEASE_AIM, false, h)).map(|_| ())
+        })
     }
     fn guids(&self) -> Result<std::cell::Ref<'_, GuidMap>, String> {
         self.guids.try_borrow().map_err(|_| "the GuidMap is borrowed mutably during a loadout call".to_string())
@@ -999,6 +1006,11 @@ impl GameScriptHost {
         mercs2_combat::inventory::equipment_link_complete_with(world, &mut host, holder)
     }
 
+    /// The weapons `Weapon.Reload(guid, true)` asked the reload body for since the last call.
+    pub fn take_weapon_reloads(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.weapon_reloads)
+    }
+
     /// One step of the primary weapon change over the script host's loadout host ([`mercs2_combat::switch`]); `world` is
     /// the caller's borrow of the ECS world. The answer of the step (PrimarySwitch's and the equip's boolean; true for the others).
     pub fn weapon_switch(&mut self, world: &mut World, holder: Entity, step: WeaponSwitchStep, ports: &mut mercs2_combat::switch::SwitchPorts) -> Result<bool, String> {
@@ -1092,6 +1104,7 @@ impl GameScriptHost {
             sound_tables_wanted: [None, None],
             sound_tables: None,
             weapon_events_full_logged: false,
+            weapon_reloads: Vec::new(),
             delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
             loadout_fire_reported: RefCell::new(std::collections::BTreeSet::new()),
             burning: std::collections::HashSet::new(),
@@ -3189,12 +3202,17 @@ impl EngineHost for GameScriptHost {
         }
         self.weapons.get(&weapon).map(|w| w.max_reserve).unwrap_or(WeaponState::default().max_reserve)
     }
-    fn weapon_reload(&mut self, weapon: u64) {
-        let w = self.weapons.entry(weapon).or_default();
-        let need = (w.max_clip - w.clip).max(0);
-        let take = need.min(w.reserve);
-        w.clip += take;
-        w.reserve -= take;
+    /// `Weapon.Reload(guid, arg2)` (`0x005EAA80`): the reload body `0x247CC20(guid, arg2)` runs only when argument 2 is
+    /// given and above 0 (a missing one is the exe's bail). The body needs the weapon templates the gameplay bundle holds,
+    /// so the request waits for [`GameScriptHost::take_weapon_reloads`].
+    fn weapon_reload(&mut self, weapon: u64, arg2: Option<bool>) {
+        if arg2 != Some(true) {
+            return;
+        }
+        match u32::try_from(weapon) {
+            Ok(key) => self.weapon_reloads.push(key),
+            Err(_) => eprintln!("[weapons] Weapon.Reload(0x{weapon:X}, true): not a 32-bit key"),
+        }
     }
     fn weapon_is_primary(&self, weapon: u64) -> bool {
         self.weapons.get(&weapon).map(|w| w.primary).unwrap_or(true)
@@ -5604,10 +5622,13 @@ mod tests {
         let w: i64 = 0x555;
         sh.exec(&format!("Weapon.SetClipAmmo(__guid({w}), 5); Weapon.SetReserveAmmo(__guid({w}), 90)"), "@wp").unwrap();
         assert_eq!(sh.eval::<i64>(&format!("return Weapon.GetClipAmmo(__guid({w}))")).unwrap(), 5);
+        // Reload without argument 2 is the exe's bail: nothing asked, nothing changes.
         sh.exec(&format!("Weapon.Reload(__guid({w}))"), "@wp").unwrap();
-        // clip refills to max_clip (30), reserve drops by the 25 taken.
-        assert_eq!(sh.eval::<i64>(&format!("return Weapon.GetClipAmmo(__guid({w}))")).unwrap(), 30);
-        assert_eq!(sh.eval::<i64>(&format!("return Weapon.GetReserveAmmo(__guid({w}))")).unwrap(), 65);
+        assert!(host.borrow_mut().take_weapon_reloads().is_empty());
+        assert_eq!(sh.eval::<i64>(&format!("return Weapon.GetClipAmmo(__guid({w}))")).unwrap(), 5);
+        // With argument 2 above 0 the reload body is asked for (the game runs it over the weapon's rows).
+        sh.exec(&format!("Weapon.Reload(__guid({w}), true)"), "@wp").unwrap();
+        assert_eq!(host.borrow_mut().take_weapon_reloads(), [w as u32]);
 
         // Fire: Ignite sets burning, Extinguish clears it.
         sh.exec("Graphics.FuelTrail.Ignite(__guid(0x700))", "@fr").unwrap();
