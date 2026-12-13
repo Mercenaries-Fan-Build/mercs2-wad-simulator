@@ -393,6 +393,10 @@ pub struct TemplateRecords {
     /// `CameraCarPresetLink`: a vehicle template's car-camera preset per seat name, in record order
     /// (`None` for a link whose `PresetTemplate` gives no record).
     pub camera_presets: std::collections::BTreeMap<u32, Vec<(u32, Option<mercs2_formats::camera_car_preset::CameraCarPreset>)>>,
+    /// `CameraTurret`: a vehicle template's gun cameras, one per seat name.
+    pub camera_turrets: std::collections::BTreeMap<u32, Vec<mercs2_formats::camera_turret::CameraTurret>>,
+    /// `Turret`: a vehicle template's guns with their nodes and limits.
+    pub turrets: std::collections::BTreeMap<u32, Vec<mercs2_formats::camera_turret::Turret>>,
     /// `_HumanPhysics`: a character template's locomotion and capsule record.
     pub humans: std::collections::BTreeMap<u32, mercs2_formats::human_physics::HumanPhysics>,
     /// `ControllerPlayer`: a hero template's player-controller record.
@@ -726,6 +730,8 @@ impl TemplateRecords {
             cars: crate::havok::car_templates(we)?,
             physics,
             camera_presets: mercs2_formats::camera_car_preset::template_camera_car_presets(we)?,
+            camera_turrets: mercs2_formats::camera_turret::template_camera_turrets(we)?,
+            turrets: mercs2_formats::camera_turret::template_turrets(we)?,
             humans: mercs2_formats::human_physics::template_human_physics(we)?,
             player_controllers: mercs2_formats::human_physics::template_controller_players(we)?,
             atmospheres: mercs2_formats::atmosphere_base::worldentity_atmosphere_bases(we)?,
