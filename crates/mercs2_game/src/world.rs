@@ -155,6 +155,7 @@ struct SceneData {
     /// The hero's Upright locomotion clips, resolved from its template's animation identity (see
     /// `load_world_data`); every one of them is loaded into `player.clips`.
     player_clips: mercs2_engine::player::LocomotionClips,
+    hero_identity: mercs2_formats::anim_select::AnimIdentity,
     /// The shared swim locomotion clip hash resolved for the hero (loaded into `player.clips`), so the
     /// controller can switch to it in water. `None` if unresolved.
     player_swim_clip: Option<u32>,
@@ -524,7 +525,7 @@ pub(crate) fn load_world_data(
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, cells, placements, pmc_models, props, hmap, watermap, material_params, weapon_templates, flash_effects, effects, fx_atlas, particle_fx, glow_cards };
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, hero_identity, cells, placements, pmc_models, props, hmap, watermap, material_params, weapon_templates, flash_effects, effects, fx_atlas, particle_fx, glow_cards };
     Ok(WorldData { streaming, population_block: ls, population, atmosphere, scene })
 }
 
@@ -1095,6 +1096,14 @@ pub struct Mercs2Game {
     human_anim: Option<mercs2_engine::game_world::HumanAnimData>,
     /// The seat the hero's clips were last resolved for.
     seated_anim: Option<SeatedAnim>,
+    /// The hero template's `HumanAnimationSet` identity, the AnimationLookup key of its action clips.
+    hero_identity: Option<mercs2_formats::anim_select::AnimIdentity>,
+    /// The state-machine action clip the hero plays (reload), with its events ([`mercs2_engine::hero_action::ActionPlay`]).
+    hero_play: Option<mercs2_engine::hero_action::ActionPlay>,
+    /// Seconds into the hero's action clip.
+    hero_play_time: f32,
+    /// What the mapper's reloads handed on, until the action step takes it.
+    reload_ports: mercs2_engine::combat::reload::ReloadPorts,
     /// The last frame's input record's held bits, which this frame's pressed and released bits are
     /// taken against (`FUN_004FB090`).
     pad_held: u32,
@@ -1360,6 +1369,10 @@ impl Mercs2Game {
             entrance_error_logged: false,
             human_anim: None,
             seated_anim: None,
+            hero_identity: None,
+            hero_play: None,
+            hero_play_time: 0.0,
+            reload_ports: mercs2_engine::combat::reload::ReloadPorts::default(),
             pad_held: 0,
             car_camera: None,
             vehicle_collision: None,
@@ -2457,6 +2470,7 @@ impl Mercs2Game {
 
         // Player avatar.
         self.human_anim = Some(data.anim);
+        self.hero_identity = Some(data.hero_identity);
         // `HumanPhysics::Activate`: the hero's speeds, jump and capsule from its template.
         self.player.activate(data.player_physics);
         self.time_for_aim_state = data.player_controller.time_for_aim_state;
@@ -3079,6 +3093,11 @@ impl Mercs2Game {
                         remote: viewport != -1 && remote,
                         in_game: true,
                         aim_point,
+                        // `0x51DB20`, from the Xbox twin `FUN_82282CC8` (INFERRED): the gait's index is the state field
+                        // (Still 0, Walk 1, then jog / run / sprint); crouched, any movement counts.
+                        moving: if self.player.crouched { self.player.gait != mercs2_engine::player::Gait::Still } else { !matches!(self.player.gait, mercs2_engine::player::Gait::Still | mercs2_engine::player::Gait::Walk) },
+                        // `0x4E0BD0` (INFERRED): a character with a joined local player.
+                        player_entry: viewport != -1,
                     };
                     let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
                     let guids = self.guids.clone();
@@ -3093,6 +3112,13 @@ impl Mercs2Game {
                         self.mapper_reported = reported;
                         frame.unwrap_or_else(|e| panic!("[weapons] {e}"))
                     };
+                    self.reload_ports.posts.extend(frame.reload.posts.iter().copied());
+                    self.reload_ports.magazine.extend(frame.reload.magazine.iter().copied());
+                    for u in &frame.reload.unported {
+                        if self.mapper_reported.insert(u.address) {
+                            println!("[unported] reload 0x{:08X}: {}", u.address, u.what);
+                        }
+                    }
                     // The controller reads the world through `LocomotionQuery` rather than taking the collider,
                     // heightmap and watermap as separate parameters — it lives in `mercs2_player` now, and a
                     // leaf crate cannot name `mercs2_water` or the engine's heightmap. `SceneLocomotion`
@@ -3505,6 +3531,155 @@ impl Mercs2Game {
         }
     }
 
+    /// The hero's state-machine actions the mapper posted (`{owner, action, 0}`, `0x423D10`): a reload action resolves its clip
+    /// (ActionTable, AnimationLookup keyed by the held weapon), plays it, and fires the clip's event track: the magazine
+    /// events (`weaponejectmag` ... `weaponshowmag`), the sounds, and `reloadweapon`, which refills the weapon
+    /// (`FUN_0051B1E0`). INFERRED: the owner post reaches the hero's state machine as its action; the clip's end is the
+    /// action's end.
+    fn hero_actions(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        use mercs2_engine::combat::reload::{self, ACTION_RELOAD_IDLE, ACTION_RELOAD_RUN, CLIP_RELOADWEAPON};
+        use mercs2_engine::hero_action::{self, ActionPlay, TimedEvent};
+        let Some(hero_e) = self.player.entity else { return };
+        let character = self.script_host.borrow().local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
+        let posts = std::mem::take(&mut self.reload_ports.posts);
+        self.reload_ports.magazine.clear();
+        if self.hero_play.is_none() {
+            for post in posts.iter().filter(|p| p[0] == character && (p[1] == ACTION_RELOAD_IDLE || p[1] == ACTION_RELOAD_RUN)) {
+                let Some(anim) = self.human_anim.as_ref() else { return };
+                let Some(identity) = self.hero_identity else { return };
+                let (clip, in_use) = {
+                    let w = ctx.world.borrow();
+                    let guids = self.guids.borrow();
+                    let inv = w.get::<&mercs2_engine::combat::components::RuntimeInventory>(hero_e).ok().map(|i| (i.equipped_primary, i.weapon_in_use));
+                    let key_of = |e: Option<mercs2_core::Entity>| e.and_then(|e| guids.key_of(e)).unwrap_or(0);
+                    let (primary, in_use) = inv.map_or((0, 0), |(p, u)| (key_of(p), key_of(u)));
+                    let equipment = |k: u32| {
+                        let e = guids.entity_of(k)?;
+                        let q = w.get::<&mercs2_engine::combat::components::Equipment>(e).ok()?;
+                        Some(mercs2_formats::anim_select::EquipmentWords { class: q.equipment_class, name: q.equipment_name })
+                    };
+                    let lookup = hero_action::hero_key(identity, primary, in_use, equipment);
+                    let stance = if self.player.crouched { hero_action::STANCE_CROUCHED } else { hero_action::STANCE_UPRIGHT };
+                    // `LookupRow::clip_at`'s draw is the game's random state; the first clip of the row is taken.
+                    match hero_action::resolve(anim, stance, post[1], &lookup, 0) {
+                        Ok(c) => (c, in_use),
+                        Err(e) => {
+                            eprintln!("[reload] action 0x{:08X}: {e}; no clip plays", post[1]);
+                            continue;
+                        }
+                    }
+                };
+                let Some(model) = ctx.world.borrow().get::<&ModelRef>(hero_e).ok().map(|m| m.model) else { return };
+                let mut store = self.store.borrow_mut();
+                let Some(ma) = store.models.get_mut(&model) else { return };
+                let wadpath = &self.wadpath;
+                let assets = self.clip_assets.get_or_insert_with(|| mercs2_engine::asset::AssetSource::discover(wadpath, &[]).unwrap_or_else(|e| panic!("[reload] {e}")));
+                if !ma.clips.contains_key(&clip) {
+                    let hier: Vec<u32> = ma.rig.iter().map(|b| b.name_hash).collect();
+                    match mercs2_engine::game_world::load_named_clips(assets.base_mut(), &hier, &[clip]) {
+                        Ok(loaded) => ma.clips.extend(loaded.into_iter().map(|c| (c.name_hash, c))),
+                        Err(e) => {
+                            eprintln!("[reload] clip 0x{clip:08X}: {e}; no clip plays");
+                            continue;
+                        }
+                    }
+                }
+                let events = match mercs2_engine::game_world::clip_event_list(assets.base_mut(), clip) {
+                    Ok(e) => e.iter().map(|e| TimedEvent { time: e.time, name: mercs2_formats::hash::pandemic_hash_m2(&e.name), category: mercs2_formats::hash::pandemic_hash_m2(&e.category) }).collect(),
+                    Err(e) => {
+                        eprintln!("[reload] clip 0x{clip:08X}: {e}; no events");
+                        Vec::new()
+                    }
+                };
+                println!("[reload] hero action 0x{:08X} plays clip 0x{clip:08X} (weapon 0x{in_use:08X})", post[1]);
+                self.hero_play_time = 0.0;
+                self.hero_play = Some(ActionPlay::new(post[1], clip, in_use, events));
+                break;
+            }
+        }
+        let Some(play) = self.hero_play.as_mut() else { return };
+        // The hero is posed by its soldier node's controller (`update_human_controllers`), which has no node for an action clip:
+        // STAND-IN, the clip is sampled here and written over the controller's palette, with no blend in or out and the
+        // whole body (the exe plays it on its partition under the locomotion).
+        let clip = play.clip;
+        let dur = {
+            let store = self.store.borrow();
+            let model = ctx.world.borrow().get::<&ModelRef>(hero_e).ok().map(|m| m.model);
+            model.and_then(|m| store.models.get(&m)).and_then(|ma| ma.clips.get(&clip)).map_or(1.0, |ca| ca.clip.duration.max(1e-3))
+        };
+        self.hero_play_time += ctx.time.fixed_dt;
+        let ended_clock = self.hero_play_time >= dur;
+        let time = self.hero_play_time.min(dur);
+        let (fired, _) = play.step(time);
+        let ended = ended_clock;
+        let (weapon, action) = (play.weapon, play.action);
+        let mut ports = reload::ReloadPorts::default();
+        let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
+        let guids = self.guids.clone();
+        for e in &fired {
+            println!("[reload] clip event 0x{:08X} (category 0x{:08X}) at {:.3}", e.name, e.category, e.time);
+            let w = ctx.world.borrow();
+            if e.name == CLIP_RELOADWEAPON {
+                let mut reported = std::mem::take(&mut self.mapper_reported);
+                let r = self.runtime.gameplay.with_fire_host(&w, players, |host| {
+                    let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
+                    mercs2_engine::onfoot::on_records(&mut weapons, weapon, |r, h| reload::on_reloadweapon(r, weapon, h, &mut ports))
+                });
+                self.mapper_reported = reported;
+                r.unwrap_or_else(|e| panic!("[weapons] {e}"));
+            } else {
+                let we = guids.borrow().entity_of(weapon);
+                if let Some(Ok(mut rw)) = we.map(|we| w.get::<&mut mercs2_engine::combat::components::RuntimeWeapon>(we)) {
+                    reload::on_magazine_event(weapon, e.name, &mut rw, &mut ports);
+                }
+            }
+            if e.category == mercs2_formats::hash::pandemic_hash_m2("sound_weapon") {
+                mercs2_engine::spawn::note_clip_sounds(&mut self.audio.borrow_mut(), &[mercs2_engine::anim::graph::QueuedClipEvent { a: e.category, b: e.name, guid: character, mask: 0 }]);
+            }
+        }
+        for (weapon, event) in ports.magazine {
+            println!("[reload] magazine event 0x{event:08X} on weapon 0x{weapon:08X}");
+        }
+        for u in ports.unported {
+            if self.mapper_reported.insert(u.address) {
+                println!("[unported] reload 0x{:08X}: {}", u.address, u.what);
+            }
+        }
+        if ended {
+            let w = ctx.world.borrow();
+            let mut reported = std::mem::take(&mut self.mapper_reported);
+            let r = self.runtime.gameplay.with_fire_host(&w, players, |host| {
+                let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
+                mercs2_engine::onfoot::on_records(&mut weapons, weapon, |r, _| {
+                    reload::on_action_end(weapon, r.weapon, r.inventory);
+                    Ok(())
+                })
+            });
+            self.mapper_reported = reported;
+            r.unwrap_or_else(|e| panic!("[weapons] {e}"));
+            println!("[reload] action 0x{action:08X} ended");
+            self.hero_play = None;
+        }
+    }
+
+    /// The hero's action clip over the palette the controller pass wrote (`update_controllers`): see [`Self::hero_actions`].
+    fn hero_action_pose(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        let (Some(hero_e), Some(play)) = (self.player.entity, self.hero_play.as_ref()) else { return };
+        let clip = play.clip;
+        let time = self.hero_play_time;
+        {
+            let store = self.store.borrow();
+            let w = ctx.world.borrow();
+            let model = w.get::<&ModelRef>(hero_e).ok().map(|m| m.model);
+            let pal = w.get::<&mut SkinPalette>(hero_e);
+            if let (Some(model), Ok(mut pal)) = (model, pal) {
+                if let Some(ca) = store.models.get(&model).and_then(|ma| ma.clips.get(&clip).map(|ca| (ma, ca))) {
+                    pal.mats = mercs2_engine::pose::havok_palette_in_place(&ca.0.rig, &ca.1.clip.sample_local(time), &ca.1.track_to_hier, ca.1.num_transform_tracks);
+                }
+            };
+        }
+    }
+
     /// [`mercs2_engine::app::Game::fixed_update`].
     fn fixed_step(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
         // The atmosphere regions at the hero (`mercs2_engine::atmosphere_regions`).
@@ -3591,6 +3766,7 @@ impl Mercs2Game {
         mercs2_engine::scene::animate_assetstore(
             &mut ctx.world.borrow_mut(), &self.store.borrow(), ctx.time.dt, GAME_ANIM_BLEND_SEC,
         );
+        self.hero_actions(ctx);
         // (b) Spawned population Characters carry the NEWER `AnimController` + `HumanAnimationSet`
         // bundle (attached by `spawn_character`), not `AnimState`. Drive them through the faithful
         // per-entity `animation_system`, reusing the SAME AssetStore rig/clip decode via the adapter
@@ -3722,6 +3898,7 @@ impl Mercs2Game {
             // The animation controllers' Update (`0x689980`), after the activation window: where retail's update job
             // `0x695B00` runs in the frame is not read (INFERRED placement).
             self.update_controllers(ctx.world, &sw, ctx.time.fixed_dt);
+            self.hero_action_pose(ctx);
         }
         // Death → constrained multi-body ragdoll (W6). The weapon/damage pass inside `runtime.tick`
         // lowered `Health` and, on a lethal blast, flagged victims with `combat::Ragdoll` carrying their
