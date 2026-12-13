@@ -219,6 +219,9 @@ pub struct GameScriptHost {
     /// (`FUN_00527380`) push their records here; the gameplay bundle's consumer drains it
     /// ([`crate::gameplay::GameplaySystems::attach_delete_queue`]).
     delete_queue: Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>>,
+    /// The kill queue `0x011B51A8` (`FUN_0042BE60`): `Object.Kill` (`0x005CDEC0`) pushes `{guid, 0, 0, 0, 0}`; the gameplay
+    /// bundle's kill pass takes the records ([`crate::gameplay::GameplaySystems::attach_kill_queue`]).
+    kill_queue: Rc<RefCell<Vec<u32>>>,
     /// The fire path's hand-offs already reported by the loadout's dismount ([`ScriptLoadout::dismount`]), once per address.
     loadout_fire_reported: RefCell<std::collections::BTreeSet<u32>>,
     /// Objects currently on fire (`Graphics.FuelTrail.Ignite`/`Extinguish`).
@@ -1192,6 +1195,7 @@ impl GameScriptHost {
             weapon_events_full_logged: false,
             weapon_reloads: Vec::new(),
             delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
+            kill_queue: Rc::new(RefCell::new(Vec::new())),
             loadout_fire_reported: RefCell::new(std::collections::BTreeSet::new()),
             burning: std::collections::HashSet::new(),
             health: HashMap::new(),
@@ -1337,6 +1341,11 @@ impl GameScriptHost {
     /// The deferred delete queue `0x016E9778` the loadout bindings write, for the gameplay bundle's consumer to share.
     pub fn delete_queue(&self) -> Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>> {
         self.delete_queue.clone()
+    }
+
+    /// The kill queue `Object.Kill` writes, for the gameplay bundle's kill pass to share.
+    pub fn kill_queue(&self) -> Rc<RefCell<Vec<u32>>> {
+        self.kill_queue.clone()
     }
 
     /// The RuntimePhysicalLink relation `0x00DF9110`, for its other writers and the gameplay frame.
@@ -3529,8 +3538,14 @@ impl EngineHost for GameScriptHost {
         }
         self.health.get(&guid).map(|&(c, _)| c > 0.0).unwrap_or(true)
     }
+    fn object_kill_queued(&self, guid: u64) -> bool {
+        u32::try_from(guid).is_ok_and(|key| self.kill_queue.borrow().contains(&key))
+    }
+    /// `0x005CDEC0`: the record `{guid, 0, 0, 0, 0}` goes to the kill queue (`FUN_0042BE60`); the kill handler decides
+    /// what the object is and what its death does. An object with no live entity keeps the shadow health.
     fn object_kill(&mut self, guid: u64) {
-        if self.with_health(guid, DEFAULT_MAX_HEALTH, |h| h.cur = 0.0) {
+        if let (Ok(key), Some(_)) = (u32::try_from(guid), self.health_of(guid)) {
+            self.kill_queue.borrow_mut().push(key);
             return;
         }
         let e = self.health.entry(guid).or_insert((DEFAULT_MAX_HEALTH, DEFAULT_MAX_HEALTH));
@@ -6756,10 +6771,11 @@ mod tests {
         assert!(!host.borrow_mut().object_send_damage(g, 30.0));
         assert_eq!(host.borrow().object_health(g), 70.0);
         assert_eq!(world.borrow().get::<&mercs2_core::Health>(e).unwrap().cur, 70.0, "combat sees the Lua damage");
-        // Kill via Lua → combat sees dead.
+        // Kill via Lua → the record goes to the kill queue (`0x005CDEC0`); the health is the kill handler's to write.
         host.borrow_mut().object_kill(g);
-        assert!(!host.borrow().object_is_alive(g));
-        assert!(world.borrow().get::<&mercs2_core::Health>(e).unwrap().is_dead());
+        assert!(host.borrow().object_kill_queued(g));
+        assert_eq!(host.borrow().kill_queue().borrow().as_slice(), &[g as u32]);
+        assert!(host.borrow().object_is_alive(g), "the handler has not run yet");
     }
 
     /// The economy round-trips through the profile singleton, in the **signed-i32 domain with no
