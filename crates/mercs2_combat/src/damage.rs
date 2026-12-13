@@ -799,6 +799,21 @@ pub(crate) mod tests {
         assert_eq!(struck(100.0, |_, _, h| h.remote = Some(MAN), &[hit(MAN, 500.0)]).0, 100.0);
     }
 
+    /// A fall's message through the applier: the heavy fall's 50 comes off a man's health, a fall to death kills him (the kill
+    /// handler writes the 0), and an invulnerable man takes none.
+    #[test]
+    fn a_falls_message_takes_its_damage_from_a_man() {
+        use crate::fall::{fall_message, FallImpact, DEATH_DAMAGE};
+        let light = FallImpact { damage: 10.0, event: Some(crate::fall::EVENT_FALL_IMPACT_LIGHT) };
+        let heavy = FallImpact { damage: 50.0, event: Some(crate::fall::EVENT_FALL_IMPACT_HEAVY) };
+        let death = FallImpact { damage: DEATH_DAMAGE, event: None };
+        assert_eq!(struck(100.0, |_, _, _| {}, &[fall_message(MAN, &light)]).0, 90.0);
+        let (cur, kills, last) = struck(100.0, |_, _, _| {}, &[fall_message(MAN, &heavy)]);
+        assert_eq!((cur, kills.len(), last), (50.0, 0, None), "no impulse and position: no LastDamageApplied");
+        assert_eq!(struck(100.0, |_, _, _| {}, &[fall_message(MAN, &death)]).1.len(), 1);
+        assert_eq!(struck(100.0, |w, e, _| w.insert_one(e, Invulnerable).unwrap(), &[fall_message(MAN, &heavy)]).0, 100.0);
+    }
+
     /// The floors of `0x00522060`: an unkillable object keeps 1, a lone player's health clamp 3; a player sheltered by his
     /// seat takes nothing and one in survival a tenth.
     #[test]
