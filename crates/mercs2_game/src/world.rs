@@ -4554,7 +4554,7 @@ impl Mercs2Game {
             let mut reads = ControllerReads { stream, guids: &self.guids, host: &host, player, anim: self.human_anim.as_ref() };
             // The controllers' damage messages (0x696C90), whose staggers reach the state machine through the ring.
             let slots = self.runtime.havok_game.damage_queue.take_controllers();
-            let (posts, params) = mercs2_engine::spawn::controllers_struck(&world.borrow(), &slots, &mut reads).unwrap_or_else(|e| panic!("[anim] {e}"));
+            let (posts, params) = mercs2_engine::spawn::controllers_struck(&world.borrow(), &slots, &mut reads, &|template| self.runtime.gameplay.damage_key(template)).unwrap_or_else(|e| panic!("[anim] {e}"));
             for (guid, p) in params {
                 if let Some(e) = self.guids.borrow().entity_of(guid) {
                     let _ = world.borrow_mut().insert_one(e, p);
