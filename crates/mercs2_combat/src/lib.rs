@@ -138,15 +138,18 @@ impl WeaponSystem {
             let (flight, host, links, water) = (&mut self.flight, &mut *rounds.host, rounds.frame.links, rounds.water);
             // A new round is asked of its spawn worker and its key answered now; its rows wait for [`Self::finish_rounds`]
             // (the worker runs after the step's tick). A pooled round taken back is relaunched here, its rows kept.
-            let mut spawn = |w: &mut World, template: u32, xf: &components::WeaponFrame, p: &mut round_spawn::RoundParams| {
+            let mut spawn = |w: &mut World, template: u32, xf: &components::WeaponFrame, p: &mut round_spawn::RoundParams, rng: &mut mercs2_core::random::Lcg| {
                 let begun = round_spawn::begin_round(&mut *flight, &mut *host, template, xf, p)?;
                 if begun.key == 0 {
                     return Ok(0);
                 }
                 if begun.reused {
-                    return round_spawn::finish_round(w, &mut *flight, &mut *host, begun, xf, p, |w, s, h, k, p| {
+                    host.lend_random(rng);
+                    let key = round_spawn::finish_round(w, &mut *flight, &mut *host, begun, xf, p, |w, s, h, k, p| {
                         round_spawn::init_round(w, s, h, links, &mut |pos, f| water.query_480440(pos, f), k, p)
                     });
+                    host.lend_random(rng);
+                    return key;
                 }
                 flight.pending.push(round_spawn::PendingRound { key: begun.key, xf: *xf, params: *p });
                 Ok(begun.key)
@@ -154,7 +157,10 @@ impl WeaponSystem {
             firing::fire_pass(world, dt, &mut fire, &mut spawn, &mut ticked)?;
         }
         // FUN_005329E0 runs at the head of FUN_0051CFF0 (0x0051D037), after the head's fire ticks (0x0051D009).
-        projectile::projectile_pass(world, dt, rounds.frame, rounds.water, &self.material.matrix, &mut self.flight, rounds.host)?;
+        rounds.host.lend_random(fire.rng);
+        let flown = projectile::projectile_pass(world, dt, rounds.frame, rounds.water, &self.material.matrix, &mut self.flight, &mut *rounds.host);
+        rounds.host.lend_random(fire.rng);
+        flown?;
         Self::run(world, dt, bus, physics, &mut self.impacts)?;
         Ok(ticked)
     }
@@ -306,6 +312,9 @@ mod tests {
         }
         fn muzzle_flash(&mut self, flash: firing::MuzzleFlash) -> Result<(), String> {
             Err(format!("0x{:08X}: unasked", flash.weapon))
+        }
+        fn shell_eject(&mut self, weapon: u32, _template: u32, _frame: [f32; 16]) -> Result<(), String> {
+            Err(format!("0x{weapon:08X}: unasked"))
         }
         fn unported(&mut self, _u: firing::FireUnported, _weapon: u32) {}
     }
