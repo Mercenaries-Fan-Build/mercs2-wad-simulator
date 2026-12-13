@@ -127,7 +127,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("ToggleAlarm", lua.create_function(move |_, guid: Guid| Ok(h.borrow_mut().pg_alarm_toggle(guid.raw())))?)?;
+    b.real("ToggleAlarm", lua.create_function(move |_, guid: Guid| {
+        h.borrow_mut().pg_alarm_toggle(guid.raw());
+        Ok(())
+    })?)?;
 
     // Install-manager + script/data loaders + misc actions → recorded Pg commands the world/install
     // runtime drains.
