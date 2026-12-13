@@ -2960,6 +2960,12 @@ impl ScriptHost {
         crate::bindings::event::fire_human_state_transition(&self.lua, rec)
     }
 
+    /// Fire the `HumanActionComplete` handlers a message `{guid, event, _}` of the AI ring passes
+    /// ([`crate::bindings::event::fire_human_action_complete`]).
+    pub fn fire_human_action_complete(&self, guid: u32, event: u32) -> LuaResult<()> {
+        crate::bindings::event::fire_human_action_complete(&self.lua, guid, event)
+    }
+
     /// The chooser `0x4B30B0` for one player, once a frame: the nearest action of the store (`0x017BFF18`) in range of `at`
     /// (`None`: a player with no transform), and the call of `SetContextActionMessage(label, player)` with the answer
     /// (`0x4B3AEF`). Answers the object whose action is shown.
