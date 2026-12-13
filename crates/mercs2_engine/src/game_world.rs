@@ -6554,6 +6554,11 @@ impl StreamingWorld {
     /// posted in the link-tree table (`FUN_004FC2B0`, `0x4FD5E8`); a root with neither posts nothing.
     fn link_post_root(&mut self, key: u32) -> Result<(), String> {
         let root = self.link_root(key)?;
+        self.link_post_tree(root)
+    }
+
+    /// `0x4FD5D8`..`0x4FD5E8`: the GetTransform of `root` posted in the link-tree table; [`Self::link_post_root`] after its climb.
+    fn link_post_tree(&mut self, root: u32) -> Result<(), String> {
         let frame = {
             let guids = self.guids.borrow();
             let row = guids.scene(root).map(|r| r.pos).zip(guids.scene_rotation(root));
@@ -6612,8 +6617,10 @@ impl StreamingWorld {
     }
 
     /// The pose job's post (`0x4FD540`) of a human whose controller just wrote its model instance's records: when something hangs on
-    /// `key`, its root is posted and the pass solves it again, so a child's place is the hardpoint of THIS frame's pose (the
-    /// pose job writes the records, then the link tree places the children).
+    /// `key`, `key` itself is posted and solved again, so a child's place is the hardpoint of THIS frame's pose (the
+    /// pose job writes the records, then the link tree places the children). Only the human's own subtree is solved: a rider
+    /// seated in a vehicle is a child of the vehicle's tree, whose solve would put the rider at his seat again in the middle of an
+    /// exit clip, after the place the clip's root motion gave him and before the step that reads it.
     pub fn relink_posed(&mut self, world: &mut mercs2_core::World, key: u32) -> Result<(), String> {
         let hangs = match &self.links {
             Some(l) => l.try_borrow().map_err(|_| "the pose job's post: the RuntimePhysicalLink relation is borrowed".to_string())?.attached_under(key).len(),
@@ -6622,7 +6629,7 @@ impl StreamingWorld {
         if hangs == 0 {
             return Ok(());
         }
-        self.link_post_root(key)?;
+        self.link_post_tree(key)?;
         self.link_solve(Some(world), false)
     }
 
