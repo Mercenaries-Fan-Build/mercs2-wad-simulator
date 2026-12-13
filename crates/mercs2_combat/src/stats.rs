@@ -291,14 +291,21 @@ impl EquipmentRecord {
 
 /// One `EquipmentDock` row (container `0x00DF7988`, id 76, stride 28): a node of the carrier an item can be
 /// stowed at. The dock pick `FUN_00526C70` reads `+0x08` (`0x526DF0`) and the attach `FUN_00527030` reads
-/// `+0x04` and `+0x08` of the row it returns (`0x5270D6`, `0x5270D9`). The row's other fields (`+0x00`
-/// `Priority`, `+0x0C..+0x18` the stow / equip human actions) have no ported reader.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `+0x04` and `+0x08` of the row it returns (`0x5270D6`, `0x5270D9`); the weapon change reads `+0x0C` / `+0x10` of the
+/// dock pick (`0x527540`: the stow action) and `+0x14` / `+0x18` of the row at the weapon's hardpoint (`0x527730`: the
+/// equip action), Idle or Run by `0x51DB20`. `+0x00` `Priority` has no ported reader.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EquipmentDock {
     /// `+0x04` `LocalHardpoint`: the item's own node (`hp_dock_left` `0x8EE9CC77`).
     pub local_hardpoint: u32,
     /// `+0x08` `RemoteHardpoint`: the carrier's node (`bone_attach_backleft` `0xDF2D0826`).
     pub remote_hardpoint: u32,
+    /// `+0x0C` `StowIdleHumanAction`, `+0x10` `StowRunHumanAction`, `+0x14` `EquipIdleHumanAction`, `+0x18`
+    /// `EquipRunHumanAction`: the state machine actions of the stow and the draw at this dock.
+    pub stow_idle: u32,
+    pub stow_run: u32,
+    pub equip_idle: u32,
+    pub equip_run: u32,
 }
 
 /// Every template's `EquipmentDock` rows, in record order, by template key (a template holds several). The
@@ -314,7 +321,14 @@ pub fn read_equipment_docks(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<Equipm
                 return Err(format!("{CLASS}: a record of keys {:08X?} is not fixed-size", r.keys));
             };
             let f = Fields { class: CLASS, keys: &r.keys, values: c.schema.read_payload(b), schema: &c.schema };
-            let dock = EquipmentDock { local_hardpoint: f.word("LocalHardpoint")?, remote_hardpoint: f.word("RemoteHardpoint")? };
+            let dock = EquipmentDock {
+                local_hardpoint: f.word("LocalHardpoint")?,
+                remote_hardpoint: f.word("RemoteHardpoint")?,
+                stow_idle: f.word("StowIdleHumanAction")?,
+                stow_run: f.word("StowRunHumanAction")?,
+                equip_idle: f.word("EquipIdleHumanAction")?,
+                equip_run: f.word("EquipRunHumanAction")?,
+            };
             for &k in &r.keys {
                 out.entry(k).or_default().push(dock);
             }
