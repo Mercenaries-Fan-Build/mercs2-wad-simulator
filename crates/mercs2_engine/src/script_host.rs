@@ -6048,15 +6048,17 @@ mod tests {
         let bloom = &h.render.bloom;
         assert_eq!((bloom.blur_radius, bloom.threshold, bloom.multiplier), (0.5, 0.775, 0.0));
         assert_eq!((bloom.contrast_limit, bloom.contrast_multiplier), (0.1, 1.5));
-        // `End(8)` made the batch the blend's target over 8 s: the sky is the batch after them.
+        // `End(8)` starts a blend of 8 s, but every setter of this batch is a typed one, and those are dropped inside a
+        // batch: the look stays what it was (recorded in the original, scene `sky/l3_shipped_default`).
         let regions = h.atmosphere_regions();
         let mut m = regions.borrow_mut();
         assert!(m.is_interpolating(), "End(8) starts the blend");
+        let look = |m: &crate::atmosphere_regions::AtmosphereRegions| (m.live().time, m.live().scatter.inscattering, m.live().scatter.extinction, m.live().ambient_color);
+        let before = look(&m);
         m.tick([0.0, 0.0], 8.0);
         m.tick([0.0, 0.0], 0.0);
         assert!(!m.is_interpolating());
-        assert_eq!((m.live().time, m.live().scatter.inscattering, m.live().scatter.extinction), (0.3, 50.0, 0.8));
-        assert_eq!(m.live().ambient_color[..3], [0.45, 0.45, 0.45]);
+        assert_eq!(look(&m), before);
 
         // Gradients (0,128: black to 0,.65,.35,0) then (128,255: that to white), as bytes.
         let t = &h.render.monochrome.0;
