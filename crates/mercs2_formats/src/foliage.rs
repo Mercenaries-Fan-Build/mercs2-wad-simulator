@@ -146,7 +146,7 @@ impl Species {
         let m = &self.material;
         let mut preamble = vec![f32::from_bits(m.word_0)];
         preamble.extend_from_slice(&m.params);
-        MtrlMaterial { textures: m.textures.clone(), flags: m.flags, preamble, shader_key: m.tail[0] }
+        MtrlMaterial { textures: m.textures.clone(), flags: m.flags, preamble, shader_key: m.tail[0], surface_key: 0 }
     }
 }
 
