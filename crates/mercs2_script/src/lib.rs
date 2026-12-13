@@ -222,6 +222,14 @@ pub trait EngineHost {
     /// `None` without a SceneObject row. `Object.IsAwake` (`0x5CF300`) is state 2 and
     /// `Object.IsHibernated` (`0x5CF240`) state ≠ 2, nil without a row.
     fn object_activation_state(&self, guid: u64) -> Option<u8>;
+    /// Whether `guid` has an `Ai` row (`0x5857E0` on `0x17BD1C8`): the flag `Event.ObjectIsReady`'s parse (`0x5F2670`)
+    /// stores at `Create`, which picks the agent path over the physics-owner path of its test (`0x5F2560`).
+    fn object_has_ai_row(&self, guid: u64) -> bool;
+    /// Whether `guid`'s AI state record is in state 1 with an agent (`0x58F030` -> `0x6C8740`): a person is ready then.
+    fn object_ai_agent_live(&self, guid: u64) -> bool;
+    /// The link count of `guid`'s physics owner (`[R + 0x50]` of `0x432740`), `None` when the object has no owner
+    /// (`R` null). `Event.ObjectIsReady` on an object without an `Ai` row needs an owner with at least one link.
+    fn object_physics_owner_links(&self, guid: u64) -> Option<usize>;
     /// The `Event.ObjectHibernation` entity test (`0x0246F220`, [`docs/reverse_engineer/hibernation_grid.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hibernation_grid.md)
     /// §6a): false without a SceneObject row; false unless the activation state is exactly `state`;
     /// then, with a `detail`, the entity's model (own ModelName, else its template's) must be resident
@@ -2917,6 +2925,15 @@ mod tests {
         }
         fn object_activation_state(&self, guid: u64) -> Option<u8> {
             self.guids.borrow().state(u32::try_from(guid).ok()?)
+        }
+        fn object_has_ai_row(&self, _guid: u64) -> bool {
+            false
+        }
+        fn object_ai_agent_live(&self, _guid: u64) -> bool {
+            false
+        }
+        fn object_physics_owner_links(&self, _guid: u64) -> Option<usize> {
+            None
         }
         /// This host keeps no HibernationControl rows, so every key takes the default (`DAT_00DFDB5C`).
         fn object_hibernation_distance(&self, _guid: u64) -> f32 {
