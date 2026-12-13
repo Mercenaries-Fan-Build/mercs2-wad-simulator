@@ -727,6 +727,26 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     wset!("SetImageTiling", bool, |w, v| { if let Some(i) = w.image.as_mut() { i.tiling = v; } });
+    // `0x005B7B60`: an Image widget (`[widget+0x10] == 1`) and two numbers, degrees; `0x0061D800` stores them as
+    // radians at `+0x1B0`/`+0x1B4` and sets the flag `+0x1B8`. Any other arguments answer nothing.
+    let hh = host.clone();
+    b.real("SetImagePieSliceRender", lua.create_function(move |_, (wid, start, end): (Option<i64>, Option<f32>, Option<f32>)| {
+        let mut host = hh.borrow_mut();
+        let Some(i) = host.hud().and_then(|t| t.get_mut(slot(wid))).and_then(|w| w.image.as_mut()) else { return Ok(()) };
+        if let (Some(start), Some(end)) = (start, end) {
+            i.pie = Some([start * DEGREES_TO_RADIANS, end * DEGREES_TO_RADIANS]);
+        }
+        Ok(())
+    })?)?;
+    // `0x005B7D29` clears the flag byte `+0x1B8`.
+    let hh = host.clone();
+    b.real("DisableImagePieSliceRender", lua.create_function(move |_, wid: Option<i64>| {
+        let mut host = hh.borrow_mut();
+        if let Some(i) = host.hud().and_then(|t| t.get_mut(slot(wid))).and_then(|w| w.image.as_mut()) {
+            i.pie = None;
+        }
+        Ok(())
+    })?)?;
     let hh = host.clone();
     b.real("SetImageTextureCoordinates", lua.create_function(move |_, (wid, u0, v0, u1, v1): (i64, f32, f32, f32, f32)| {
         if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(wid as u64) { if let Some(i) = w.image.as_mut() { i.tex_coords = [u0, v0, u1, v1]; } } }
@@ -1188,7 +1208,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "SetWidgetFullscreen", "CorrectWidgetForResolution", "PushWidgetToFront", "PushWidgetToBack", "AddWidgetChild", "SetWidgetChild",
         "ActivateWidget", "InterpolateWidget",
         "RemoveWidgetChild", "RemoveAllWidgetChildren", "SetImageTexture", "SetImageRotation",
-        "SetImageTiling", "SetImageTextureCoordinates", "SetTextText", "SetTextFont", "SetTextWrapping",
+        "SetImageTiling", "SetImageTextureCoordinates", "SetImagePieSliceRender", "DisableImagePieSliceRender", "SetTextText", "SetTextFont", "SetTextWrapping",
         "SetTextJustification", "SetTextScale", "SetSpriteTexture", "SetSpriteFrame", "SetSpriteTextureSize",
         "SetSpriteFrameSize", "SetMovieFile", "PlayMovie", "PauseMovie", "StopMovie", "SetFlashSwfFile",
         "SetFlashPlaySpeed", "PlayFlash", "PauseFlash", "RestartFlash", "SetFlashCallback",
