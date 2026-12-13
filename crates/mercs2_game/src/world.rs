@@ -4178,6 +4178,14 @@ impl Mercs2Game {
     /// A refused enter posts its kind-1 event. DEPARTURE: the enter's ring message reaches the HumanStateMachine reader
     /// of the next step, the pump's own reader having run before it.
     fn run_entrance_enters(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
+        // The animated enters the scripts started (`Vehicle.Enter` with a false `bImmediate`): their seat change is applied and a
+        // refused one's event posted here.
+        let scripted = self.script_host.borrow_mut().take_link_events();
+        for event in &scripted {
+            self.runtime.havok_game.post_link_event(event);
+        }
+        self.apply_seat_changes(world);
+        self.run_scripted_exits(world);
         let enters = std::mem::take(&mut self.runtime.havok_game.entrance_enters);
         for (rider, entrance) in enters {
             let animated = self.enter_clips_resolve(entrance, rider);
@@ -4200,7 +4208,7 @@ impl Mercs2Game {
     /// Whether the enter through `entrance` by `rider` has clips for every handle the exe's route posts: `EnterVehicle`, and
     /// with a door `EnterVehicleOpenDoor` and `EnterVehicleCloseDoor`, each resolving through the ActionTable and the
     /// VehicleAnimationLookup to a clip that plays once (the placeholder `0x9D886544` of the motorcycles runs
-    /// [`PLACEHOLDER_CLIP_SECONDS`]). A handle whose row is a composite, loops or has no ActionTable row is not built, so the
+    /// [`mercs2_engine::spawn::PLACEHOLDER_CLIP_SECONDS`]). A handle whose row is a composite, loops or has no ActionTable row is not built, so the
     /// immediate seat takes the rider.
     fn enter_clips_resolve(&self, entrance: u32, rider: u32) -> bool {
         use mercs2_engine::game_world::SeatedNode;
@@ -4256,18 +4264,7 @@ impl Mercs2Game {
             }
             return false;
         }
-        // The vehicle's speed (`Object.GetVelocity`, the actor's `vtbl+0x4C` of `0x53C660`).
-        let speed_squared = {
-            let w = world.borrow();
-            let body = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k)).and_then(|e| {
-                let v = w.get::<&mercs2_engine::vehicle::Vehicle>(e).ok().map(|v| v.handle)?;
-                self.runtime.havok_game.car(v).and_then(|c| c.bodies.first().copied()).or_else(|| w.get::<&mercs2_engine::vehicle::boat_havok::BoatHavok>(e).ok().map(|b| b.body))
-            });
-            body.map_or(0.0, |b| {
-                let v = self.runtime.havok.motion(b).linear_velocity;
-                v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
-            })
-        };
+        let speed_squared = self.vehicle_speed_squared(world, vehicle);
         let begun = self.script_host.borrow_mut().begin_exit(hero_key, speed_squared);
         match begun {
             Ok(r) => {
@@ -4280,6 +4277,54 @@ impl Mercs2Game {
             Err(e) => {
                 println!("[riding] LOG: the animated exit 0x53A9F0 of 0x{hero_key:08X} failed and the immediate exit runs: {e}");
                 false
+            }
+        }
+    }
+
+    /// The vehicle's squared speed (`Object.GetVelocity`, the actor's `vtbl+0x4C` of `0x53C660`), from its Havok body.
+    fn vehicle_speed_squared(&self, world: &std::cell::RefCell<mercs2_core::World>, vehicle: u64) -> f32 {
+        let w = world.borrow();
+        let body = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k)).and_then(|e| {
+            let v = w.get::<&mercs2_engine::vehicle::Vehicle>(e).ok().map(|v| v.handle)?;
+            self.runtime.havok_game.car(v).and_then(|c| c.bodies.first().copied()).or_else(|| w.get::<&mercs2_engine::vehicle::boat_havok::BoatHavok>(e).ok().map(|b| b.body))
+        });
+        body.map_or(0.0, |b| {
+            let v = self.runtime.havok.motion(b).linear_velocity;
+            v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
+        })
+    }
+
+    /// The animated exits the scripts asked for (`Vehicle.Exit(vehicle, rider, false)`, `0x53A9F0(rider, 0, 0)`): the rider's
+    /// exit by the six actions' exit half through his action player, as the hero's Use starts it. A rider with no
+    /// HumanStateMachine row, one in a state other than seated, or a vehicle whose exit handles do not resolve is left by the
+    /// immediate exit `0x53AD30` (named once).
+    fn run_scripted_exits(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
+        let riders = self.script_host.borrow_mut().take_animated_exits();
+        for rider in riders {
+            let seat_vehicle = self.stream.as_ref().and_then(|sw| {
+                let sw = sw.borrow();
+                sw.seat_of_rider(rider).map(|s| u64::from(sw.seat_vehicle(s)))
+            });
+            let Some(vehicle) = seat_vehicle else { continue };
+            let machine = self.guids.borrow().entity_of(rider).is_some_and(|e| world.borrow().get::<&mercs2_core::HumanState>(e).is_ok());
+            let taken = machine && self.exit_clips_resolve(rider) && {
+                let speed_squared = self.vehicle_speed_squared(world, vehicle);
+                let begun = self.script_host.borrow_mut().begin_exit(rider, speed_squared);
+                self.apply_seat_changes(world);
+                match begun {
+                    Ok(_) => true,
+                    Err(e) => {
+                        println!("[riding] LOG: the scripted animated exit 0x53A9F0 of 0x{rider:08X} failed and the immediate exit runs: {e}");
+                        false
+                    }
+                }
+            };
+            if !taken {
+                if self.action_logged.insert("scripted-exit-immediate".to_string()) {
+                    println!("[unported] Vehicle.Exit with a false bImmediate for a rider with no HumanStateMachine row, or whose exit handles do not resolve: the immediate exit 0x53AD30 runs");
+                }
+                let _ = self.script_host.borrow_mut().exit_now(rider);
+                self.apply_seat_changes(world);
             }
         }
     }
