@@ -430,8 +430,8 @@ impl EngineHost for HarnessHost {
         self.velocities.get(&guid).copied().unwrap_or(0.0)
     }
 
-    fn ai_goal(&mut self, guid: u64, goal: &str) -> bool {
-        self.ai.goal(guid as u32, goal)
+    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, _priority: mercs2_script::AiPriority<'_>) -> Option<bool> {
+        self.ai.give_goal(guid as u32, goal, target as u32, mercs2_ai::mind::SCRIPT_WEIGHT)
     }
     fn ai_direct_action(&mut self, guid: u64, action_hash: u32) -> bool {
         self.ai.direct_action(guid as u32, action_hash)
@@ -1455,11 +1455,13 @@ fn h_ai_setrelation_roundtrips() {
         .unwrap();
     assert_eq!(v, -100, "SetRelation must persist through the host relation matrix");
 }
-// Ai.Goal posts the hashed goal verb to the recovered 1024-slot action ring (mercs2_ai::AiActionBus).
-fn h_ai_goal_posts_to_ring() {
+// Ai.Goal answers the number 1 or 0 (0: this character has no agent), and nothing for a verb that is refused.
+fn h_ai_goal_answers_a_number() {
     let (sh, _h) = setup();
-    let ok: bool = sh.eval(r#"return Ai.Goal(Player.GetAnyCharacter(), "Attack")"#).unwrap();
-    assert!(ok, "Ai.Goal must be accepted onto the action ring");
+    let given: i64 = sh.eval(r#"return Ai.Goal({AIGuid = Player.GetAnyCharacter(), Goal = "Attack", Priority = "hiPri"})"#).unwrap();
+    assert_eq!(given, 0);
+    let refused: bool = sh.eval(r#"return Ai.Goal(Player.GetAnyCharacter(), "Admire") == nil"#).unwrap();
+    assert!(refused);
 }
 
 // --- RED (expected fail — the genuine work queue: proximity needs engine condition feeding) ---
@@ -1506,7 +1508,7 @@ const HOOKS: &[(&str, HookFn)] = &[
     ("Object.GetVelocity", h_object_getvelocity),
     ("Event.ObjectDeath fires on Kill", h_object_death_fires_event),
     ("Ai.SetRelation/GetRelation roundtrip", h_ai_setrelation_roundtrips),
-    ("Ai.Goal posts to the action ring", h_ai_goal_posts_to_ring),
+    ("Ai.Goal answers a number", h_ai_goal_answers_a_number),
     // --- expected RED (the genuine queue: proximity needs engine condition feeding) ---
     ("RED Event.ObjectProximity fires", h_red_event_proximity_fires),
 ];
