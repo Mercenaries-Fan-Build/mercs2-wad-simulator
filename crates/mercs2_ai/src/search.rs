@@ -14,7 +14,8 @@ use crate::nav::{clearance, AgentBody, RouteNode};
 
 /// The layers a way is cast against: the sweep, the ground and the ledge (`0x57F2D3`, `0x57BD27`, `0x57C34B`).
 pub const WAY_LAYERS: u32 = 0x6008_651E;
-/// The layers of the look at the goal when the way to it is blocked close by (`0x57F3BE`).
+/// The layers of the look at the goal when the way to it is blocked close by (`0x57F3BE`), and of the ray to whom one aims
+/// at (`0x562CE4`).
 pub const GOAL_LAYERS: u32 = 0x223F_6FDA;
 /// The key of the start node and of the goal (`0x57E7E0`, `0x57E88B`).
 const KEY_START: u32 = 1;
