@@ -3528,7 +3528,8 @@ impl Mercs2Game {
         // tool has no reticle: the reticle is the gameplay HUD.
         let reticle_camera = match &projection {
             mercs2_engine::app::CameraProjection::Record(r) if self.mode != CamMode::Free => {
-                let world = view.inverse();
+                // Not the diagnostic view: the hero aims as he would without it.
+                let world = gameplay_view.inverse();
                 Some(mercs2_engine::player_reticle::ReticleCamera {
                     up: world.y_axis.truncate().to_array(),
                     forward: world.z_axis.truncate().to_array(),
