@@ -1360,9 +1360,10 @@ pub trait EngineHost {
     fn human_set_fire_lock(&mut self, guid: u64, on: bool) {
         let _ = (guid, on);
     }
-    /// `Human.Knockdown(guid)` — knock the human down (ragdoll).
-    fn human_knockdown(&mut self, guid: u64) {
-        let _ = guid;
+    /// `Human.Knockdown(guid, nDuration)` (`0x5BD860`): the state `Upright` / `Knockdown`, and `nDuration` stored verbatim at
+    /// RTHuman `+0x38` (`movss [eax+0x38], xmm0`, `0x5BD8F5`).
+    fn human_knockdown(&mut self, guid: u64, duration: f32) {
+        let _ = (guid, duration);
     }
     /// `Human.SetPreemptiveRagdoll(guid, on)`.
     fn human_set_ragdoll(&mut self, guid: u64, on: bool) {
