@@ -3043,6 +3043,9 @@ pub struct StreamingWorld {
     /// The launch velocity of a thrown object spawned this frame, by key: its first body takes it when the prop's
     /// bodies go into the Havok world ([`Self::physics_on`], the actor's `+0x90` `0x4307E0` as the drop's).
     launches: std::collections::BTreeMap<u32, [f32; 3]>,
+    /// The thrown objects still in the hand (`createexplosiveprop` made them, `releasegrenade` has not come): linked to the
+    /// hand bone, their bodies not in the Havok world ([`Self::physics_on`]).
+    held: std::collections::BTreeSet<u32>,
     /// The thrown objects with a fuse (`TriggerOnTimer` of the template): key, seconds left, the template that goes
     /// off in its place (`TimerResponse`).
     fuses: Vec<(u32, f32, u32)>,
@@ -3365,6 +3368,7 @@ impl StreamingWorld {
             shakes: Vec::new(),
             explosives: Vec::new(),
             launches: std::collections::BTreeMap::new(),
+            held: std::collections::BTreeSet::new(),
             fuses: Vec::new(),
             sound_objects: Vec::new(),
             death_owners: std::collections::BTreeMap::new(),
@@ -3718,7 +3722,7 @@ impl StreamingWorld {
     /// character's bodies are not put in here ([`Self::spawn_visual`]).
     fn physics_on(&mut self, key: u32) -> Result<(), String> {
         let o = self.catalog.get(key).copied().ok_or_else(|| format!("0x{key:08X}: not a placed entity"))?;
-        if self.actors_out.contains(&key) {
+        if self.actors_out.contains(&key) || self.held.contains(&key) {
             return Ok(());
         }
         if let Some(tm) = o.terrain_mesh {
@@ -5445,18 +5449,35 @@ impl StreamingWorld {
         self.death_owners.remove(&key).unwrap_or(0)
     }
 
-    /// A thrown object leaves the hand (`releasegrenade`, `0x51BBE5`): the template `template` is spawned at `pos` and
-    /// its first body goes into the Havok world with the linear velocity `velocity` (the actor's `+0x90`, `0x4307E0`). Its
-    /// fuse is the template's `TriggerOnTimer` (STAND-IN: [`crate::combat::thrown::FUSE`] and the response
-    /// [`crate::combat::thrown::BLAST`], the values the shipped `Grenade Projectile` row holds; the component's reader is not
-    /// ported). Answers the key.
-    pub fn throw_object(&mut self, world: &mut mercs2_core::World, template: u32, pos: [f32; 3], velocity: [f32; 3]) -> Result<Option<u32>, String> {
+    /// A thrown object appears in the hand (`createexplosiveprop`, `0x51B91D` -> `0x51A260`): the template `template` is
+    /// spawned at `pos` and linked to `owner`'s hardpoint `hand` as `Object.Attach` links a child
+    /// ([`mercs2_core::LinkRecord::attached_instance_at`]; INFERRED to be what `0x51A260` hangs, the node is not read), its
+    /// bodies held out of the Havok world until [`Self::release_object`]. Its fuse is the template's `TriggerOnTimer`
+    /// (STAND-IN: [`crate::combat::thrown::FUSE`] and the response [`crate::combat::thrown::BLAST`], the values the shipped
+    /// `Grenade Projectile` row holds; the component's reader is not ported), running from here. Answers the key.
+    pub fn hold_object(&mut self, world: &mut mercs2_core::World, template: u32, owner: u32, hand: u32, pos: [f32; 3]) -> Result<Option<u32>, String> {
         let key = self.with_effects(world, |sw| sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 0))?;
         if let Some(key) = key {
-            self.launches.insert(key, velocity);
+            self.held.insert(key);
+            self.physical_link_insert(owner, key, key, mercs2_core::LinkRecord::attached_instance_at(hand, key))?;
             self.fuses.push((key, crate::combat::thrown::FUSE, crate::combat::thrown::BLAST));
         }
         Ok(key)
+    }
+
+    /// A held object leaves the hand (`releasegrenade`, `0x51BBE5`): its link to `owner` goes, its place is where the hand
+    /// put it, and its first body goes into the Havok world with the linear velocity `velocity` (the actor's `+0x90`,
+    /// `0x4307E0`). Answers where it let go, `None` for a key that is not held.
+    pub fn release_object(&mut self, world: &mut mercs2_core::World, key: u32, owner: u32, velocity: [f32; 3]) -> Result<Option<[f32; 3]>, String> {
+        if !self.held.remove(&key) {
+            return Ok(None);
+        }
+        self.physical_link_erase(owner, key)?;
+        let Some((pos, quat)) = self.entity_frame(key) else { return Err(format!("0x{key:08X}: the held object has no place to let go at")) };
+        self.catalog.set_place(key, pos, quat);
+        self.launches.insert(key, velocity);
+        self.with_effects(world, |sw| sw.physics_on(key))?;
+        Ok(Some(pos))
     }
 
     /// One frame of the fuses: the one that runs out spawns its response where the object is. Answers the objects to
@@ -5466,11 +5487,6 @@ impl StreamingWorld {
         let mut gone = Vec::new();
         for f in &mut self.fuses {
             f.1 -= dt;
-            let age = crate::combat::thrown::FUSE - f.1;
-            if (age / 0.1).floor() != ((age - dt) / 0.1).floor() {
-                let at = self.prop_ents.get(&f.0).and_then(|&e| world.get::<&mercs2_core::Transform>(e).ok().map(|t| t.translation));
-                println!("[grenade] 0x{:08X} age {age:.2} at {at:?}", f.0);
-            }
             if f.1 <= 0.0 {
                 due.push((f.0, f.2));
             }
