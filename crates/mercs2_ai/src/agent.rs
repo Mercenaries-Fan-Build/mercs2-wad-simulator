@@ -256,6 +256,8 @@ pub struct Agent {
     pub avoid: AvoidBlock,
     /// What he knows, wants and does.
     pub mind: crate::mind::Mind,
+    /// `inner + 0xC48`: when he looks at whom.
+    pub looks: crate::stimulus::Looks,
     /// The name of the action last reported for him (the log's, not the exe's).
     pub doing: &'static str,
 }
@@ -470,6 +472,7 @@ impl Agent {
             follower,
             avoid,
             mind: crate::mind::Mind::default(),
+            looks: Default::default(),
             doing: "nothing",
         };
 
