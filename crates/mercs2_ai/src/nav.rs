@@ -862,7 +862,8 @@ pub const STEER_SLOWDOWN_EPS: f32 = 0.1;
 pub const STEER_MIN_SPEED: f32 = 0.1;
 /// The divisor's bias (`DAT_00B97EEC` = 0.01).
 pub const STEER_DIST_BIAS: f32 = 0.01;
-/// `agent + 0x14` under this mask equal to [`STEER_EVENT_MODE`] makes the steer post an event (`FUN_0056A8F0`).
+/// `agent + 0x14` under this mask (bits 17 to 20: his posture) equal to [`STEER_EVENT_MODE`] (on one knee) makes the
+/// steer post an event (`FUN_0056A8F0`).
 pub const STEER_EVENT_MASK: u32 = 0x1E_0000;
 pub const STEER_EVENT_MODE: u32 = 0x2_0000;
 
@@ -899,6 +900,19 @@ pub trait Avoidance {
     fn apply(&mut self, move_vector: &mut Vec3) -> Result<(), String>;
 }
 
+/// What a steer call answers, before it is posted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Steering {
+    /// The return value: false when the movement lock held and the move is zero.
+    pub moved: bool,
+    /// The move: the direction, as long as the speed.
+    pub velocity: Vec3,
+    /// The unscaled direction, when the caller asked him to look there.
+    pub look: Option<Vec3>,
+    /// `FUN_0056A8F0`: he is on one knee and has more than [`STEER_RISE_DIST`] to go, so he is told to stand up.
+    pub rises: bool,
+}
+
 /// What a steer call posted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Steered {
@@ -906,21 +920,44 @@ pub struct Steered {
     pub moved: bool,
     pub move_post: Posted,
     pub look_post: Option<Posted>,
+    /// [`Steering::rises`]
+    pub rises: bool,
 }
+
+/// How far a kneeling agent goes on his knees (`DAT_00BA8990`).
+pub const STEER_RISE_DIST: f32 = 3.0;
 
 impl Follower {
     /// `FUN_0056A110` (PC native; `steer_spec.md`): the AI's per-frame move input. Aims at the look-ahead target
     /// (`+0x2DC`) when the follower has a cursor (`+0x360` bit 2), else at the destination, adds `p4`, scales to
     /// `speed` (slowed near the target when `near_slowdown`), runs the vector through `avoidance` and posts it to
     /// the entity command queue as [`COMMAND_MOVE`]; with `look` it also posts [`COMMAND_LOOK`] with the unscaled
-    /// direction. A held movement lock posts a zero move instead. The event post of `FUN_0056A8F0` (agent mode
-    /// [`STEER_EVENT_MODE`]) is not read: that mode is an error.
+    /// direction. A held movement lock posts a zero move instead.
     pub fn steer(&self, agent: &SteerAgent, request: &SteerRequest, avoidance: &mut dyn Avoidance, queue: &mut EntityCommandQueue) -> Result<Steered, String> {
-        let SteerRequest { speed, look, near_slowdown, p4 } = *request;
+        let s = self.steering(agent, request, &Route::new(), avoidance)?;
         let post = |queue: &mut EntityCommandQueue, kind: u32, vector: Vec3| queue.post(EntityCommand { entity: agent.entity, kind, vector, extra: 0 });
+        let move_post = post(queue, COMMAND_MOVE, s.velocity);
+        let look_post = s.look.map(|to| post(queue, COMMAND_LOOK, to));
+        Ok(Steered { moved: s.moved, move_post, look_post, rises: s.rises })
+    }
+
+    /// `FUN_0057A5E0`: more than `distance` of the route is left; also without a cursor on it.
+    pub fn farther_than(&self, route: &Route, distance: f32) -> bool {
+        let Some(at) = self.cursor.node else { return true };
+        let mut left = distance - (1.0 - self.cursor.t) * route.node(at).arc;
+        let mut next = route.node(at).next;
+        while let Some(i) = next.filter(|_| left > 0.0) {
+            left -= route.node(i).arc;
+            next = route.node(i).next;
+        }
+        left <= 0.0
+    }
+
+    /// The reckoning of [`Self::steer`], with nothing posted. `route` is the one the cursor is on.
+    pub fn steering(&self, agent: &SteerAgent, request: &SteerRequest, route: &Route, avoidance: &mut dyn Avoidance) -> Result<Steering, String> {
+        let SteerRequest { speed, look, near_slowdown, p4 } = *request;
         if agent.lock_timer >= 0.0 && agent.lock_flags & 2 == 0 && STEER_LOCK_CEIL >= agent.lock_timer {
-            let move_post = post(queue, COMMAND_MOVE, Vec3::ZERO);
-            return Ok(Steered { moved: false, move_post, look_post: None });
+            return Ok(Steering { moved: false, velocity: Vec3::ZERO, look: None, rises: false });
         }
         let target = if self.flags & FOLLOW_FOLLOWED != 0 { self.target } else { agent.destination };
         let dx = p4.x + (target.x - agent.pos.x);
@@ -934,14 +971,22 @@ impl Follower {
             s = STEER_MIN_SPEED;
         }
         let scale = s / (dist + STEER_DIST_BIAS);
-        if agent.mode & STEER_EVENT_MASK == STEER_EVENT_MODE {
-            return Err(format!("steer: agent mode {:#x} posts the event of FUN_0056A8F0, whose body is not read", agent.mode));
-        }
+        // the other way to it is the avoidance block's word `+0x70` bit 1, which nothing in the port sets
+        let rises = agent.mode & STEER_EVENT_MASK == STEER_EVENT_MODE && self.farther_than(route, STEER_RISE_DIST);
         let mut mv = Vec3::new(dx * scale, scale * 0.0, dz * scale);
         avoidance.apply(&mut mv)?;
-        let move_post = post(queue, COMMAND_MOVE, mv);
-        let look_post = look.then(|| post(queue, COMMAND_LOOK, Vec3::new(dx, 0.0, dz)));
-        Ok(Steered { moved: true, move_post, look_post })
+        Ok(Steering { moved: true, velocity: mv, look: look.then(|| Vec3::new(dx, 0.0, dz)), rises })
+    }
+
+    /// `FUN_00558A50`, the follower's part: a new destination. The cursor, the look-ahead and their distances start
+    /// anew, and [`Self::setup`] reads the body.
+    pub fn restart(&mut self, body: &AgentBody, entity: u32, vehicle: u32) {
+        self.flags &= !(FOLLOW_FOLLOWED | FOLLOW_UNGUARDED);
+        (self.cursor.node, self.ahead.node) = (None, None);
+        (self.reject_time, self.lateral, self.distance, self.offset) = (0.0, 0.0, 0.0, 0.0);
+        (self.cast_distance, self.cast_timer) = (RESET_CAST, RESET_CAST);
+        (self.blocked, self.goal_entity) = (0, 0);
+        self.setup(body, entity, vehicle);
     }
 }
 
