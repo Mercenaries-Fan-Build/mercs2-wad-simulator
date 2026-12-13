@@ -253,6 +253,44 @@ pub fn layer_near(wadpath: &str, x: f32, z: f32, radius: f32) -> Result<(), Stri
     Ok(())
 }
 
+/// `layer --paths`: every `Path` entity of every layer, what a script's "PathMove" names: its layer with the number of
+/// entities in it, its place, and the points of its asset (how many, how long, how much up and down).
+pub fn layer_paths(wadpath: &str) -> Result<(), String> {
+    use mercs2_formats::types::TYPE_HASH_PATH;
+    let mut assets = AssetSource::discover(wadpath, &[])?;
+    let mut hashes = BTreeSet::new();
+    for path in assets.paths() {
+        let mut f = File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        let size = f.metadata().map_err(|e| format!("{path}: {e}"))?.len();
+        let arch = mercs2_formats::ffcs::load_ffcs_archive(&mut f, size).map_err(|e| format!("{path}: {e}"))?;
+        hashes.extend(arch.aset.iter().filter(|e| e.type_id == TYPE_ID_LAYER).map(|e| e.asset_hash));
+    }
+    println!("layer\tentities\tkey\tname\tpos\tquat\tasset\tpoints\tlength\theight\tlocal points");
+    for h in hashes {
+        let block = assets.ecs_container(LAYER_TYPE_HASH, h)?.ok_or_else(|| format!("0x{h:08X}: no container"))?;
+        let paths = mercs2_formats::placement::component_words(&block, "Path").map_err(|e| format!("0x{h:08X}: {e}"))?;
+        if paths.is_empty() {
+            continue;
+        }
+        let placed = placed_entities(&block).map_err(|e| format!("0x{h:08X}: {e}"))?;
+        let names: HashMap<u32, String> = placed_names(&block).into_iter().collect();
+        for (key, asset) in paths {
+            let at = placed.iter().find(|e| e.key == key).map(|e| (e.pos, e.quat));
+            let head = format!("0x{h:08X}\t{}\t0x{key:08X}\t{:?}\t{at:?}\t0x{asset:08X}", placed.len(), names.get(&key).map_or("-", String::as_str));
+            let Some(c) = assets.resolve(TYPE_HASH_PATH, asset)? else {
+                println!("{head}\tno asset");
+                continue;
+            };
+            let body = mercs2_formats::ucfx::extract_chunk_body(&c, b"data").ok_or_else(|| format!("path 0x{asset:08X}: no data chunk"))?;
+            let p = mercs2_formats::path::points(&body)?;
+            let length: f32 = p.windows(2).map(|w| (Vec3::from(w[1]) - Vec3::from(w[0])).length()).sum();
+            let (low, high) = p.iter().fold((f32::MAX, f32::MIN), |(l, h), q| (l.min(q[1]), h.max(q[1])));
+            println!("{head}\t{}\t{length:.1}\t{:.2}\t{p:.2?}", p.len(), high - low);
+        }
+    }
+    Ok(())
+}
+
 /// `layer --loaded <capture>`: which of `wadpath`'s own layers a retail capture has in memory, measured by
 /// how many of each layer's placed keys are live `SceneObject` rows. Prints `live/placed` per layer that
 /// has any, most complete first. Reads the archive at `wadpath` alone, no overlay.
