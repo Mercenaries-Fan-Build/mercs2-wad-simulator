@@ -5121,6 +5121,11 @@ impl Mercs2Game {
             passes
         };
         self.update_ragdolls(world, stream, &passes, dt);
+        for p in &passes {
+            if let Err(e) = stream.borrow_mut().relink_posed(&mut world.borrow_mut(), p.guid) {
+                eprintln!("[riding] the pose job's link post for 0x{:08X}: {e}", p.guid);
+            }
+        }
         let hero = self.player.entity.and_then(|e| self.guids.borrow().key_of(e));
         for p in &passes {
             if Some(p.guid) == hero {
