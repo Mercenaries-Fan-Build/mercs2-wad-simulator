@@ -45,6 +45,7 @@ pub mod bus;
 pub mod components;
 pub mod cover;
 pub mod fight;
+pub mod lob;
 pub mod mind;
 pub mod nav;
 pub mod place;
@@ -95,6 +96,8 @@ pub struct AiWorld {
     pub networked_client: bool,
     /// Who means to stand behind what.
     pub claims: cover::Claims,
+    /// `0x1175E0C` ([`mind::MindWorld::throw_wait`]).
+    pub throw_wait: f32,
     /// What `Ai.SetState` said of a person since his mind last asked, in order.
     said: std::collections::BTreeMap<u32, Vec<(String, bool)>>,
     /// The orders and the off word of those who have no full agent yet, as the scripts gave them: what the exe keeps in a
