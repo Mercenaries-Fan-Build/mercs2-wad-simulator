@@ -395,6 +395,9 @@ pub trait GroundRead {
     /// query `FUN_004423A0` at (x, z), then the waterline query `FUN_00480440` (flag 0) at (x, ground, z); a wet answer
     /// above the ground is the answer, else the ground's height.
     fn surface_height(&self, x: f32, z: f32) -> Result<f32, String>;
+    /// The link count of the physics owner of `guid` (`[R + 0x50]` of `0x432740`'s answer), `None` when it has no owner
+    /// (`R` null). `Event.ObjectIsReady` reads it once per test.
+    fn owner_links(&self, guid: u32) -> Option<usize>;
 }
 
 /// The frame's live Havok ground and water, lent to one Lua pump. The world owns them; this borrows them for the call.
@@ -414,6 +417,11 @@ impl GroundRead for LentGround<'_> {
                 Ok(if w > ground { w } else { ground })
             }
         }
+    }
+
+    fn owner_links(&self, guid: u32) -> Option<usize> {
+        let links = self.havok_game.links.owner_links(guid);
+        (!links.is_empty()).then_some(links.len())
     }
 }
 
@@ -2637,6 +2645,33 @@ impl EngineHost for GameScriptHost {
     }
     fn object_activation_state(&self, guid: u64) -> Option<u8> {
         self.guids.borrow().state(u32::try_from(self.resolve_guid(guid)).ok()?)
+    }
+    /// The `Ai` row `0x017BD1C8` (`0x5857E0`): the key's template's, as [`crate::game_world::StreamingWorld::has_ai_record`]
+    /// reads it. No streaming world, or one borrowed, holds no row to read: false.
+    fn object_has_ai_row(&self, guid: u64) -> bool {
+        let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return false };
+        let Some(stream) = self.stream.clone() else { return false };
+        stream.try_borrow().is_ok_and(|s| s.has_ai_record(key))
+    }
+    /// `0x58F030`: the AI manager's record of the key is in state 1 and holds its agent.
+    fn object_ai_agent_live(&self, guid: u64) -> bool {
+        let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return false };
+        self.ai.borrow().state_record(key).is_some_and(|r| r.state() == 1 && r.agent.is_some())
+    }
+    /// `[R + 0x50]` of `0x432740`'s owner, from the Havok links lent to the pump ([`GroundRead::owner_links`]). With nothing
+    /// lent the owner is unread: one line, and no owner.
+    fn object_physics_owner_links(&self, guid: u64) -> Option<usize> {
+        let key = u32::try_from(self.resolve_guid(guid)).ok()?;
+        match self.ground_lent {
+            Some(lent) => lent.owner_links(key),
+            None => {
+                static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    println!("[unported] Event.ObjectIsReady: the physics owners (0x17BF888) are not lent to this pump; no owner is read");
+                }
+                None
+            }
+        }
     }
     /// `Object.GetHibernationDistance(guid)` (`0x005CF420`): the `Distance` of the HibernationControl row keyed by `guid`
     /// (the table lookup `0x5857E0`), else the placed or spawned entity's record, its own else its template's (the climb
@@ -8767,6 +8802,9 @@ end
         impl GroundRead for FlatGround {
             fn surface_height(&self, _x: f32, _z: f32) -> Result<f32, String> {
                 Ok(self.0)
+            }
+            fn owner_links(&self, _guid: u32) -> Option<usize> {
+                None
             }
         }
 
