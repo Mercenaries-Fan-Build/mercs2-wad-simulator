@@ -363,6 +363,7 @@ pub struct TemplateRecords {
     pub health: std::collections::BTreeMap<u32, f32>,
     pub lights: std::collections::BTreeMap<u32, mercs2_formats::placement::LightObject>,
     pub light_scales: std::collections::BTreeMap<u32, mercs2_formats::render_node::LightScales>,
+    pub light_animations: std::collections::BTreeMap<u32, crate::light_animation::Row>,
     /// Templates with a `FlareObject` row (`0x8000_8DC3`, `0x8000_8DC6`, `0x8000_8622`).
     pub flares: std::collections::BTreeMap<u32, mercs2_formats::render_node::FlareObject>,
     /// `NetCategoryInfo` (the packed u16): `Pg.Spawn` reads its low nibble and bit 9.
@@ -679,6 +680,7 @@ impl TemplateRecords {
             health: mercs2_formats::health::template_health(we)?,
             lights: mercs2_formats::render_node::template_lights(we)?,
             light_scales: mercs2_formats::render_node::template_light_scales(we)?,
+            light_animations: mercs2_formats::render_node::template_light_animations(we)?,
             flares: mercs2_formats::render_node::template_flares(we)?,
             net_category,
             archetypes,
