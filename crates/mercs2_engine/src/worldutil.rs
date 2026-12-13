@@ -427,6 +427,8 @@ pub struct TemplateRecords {
     pub relationships: Vec<(u32, u32, f32)>,
     /// `Perception`: `Vision`, `Hearing` and `VisionFOV` (degrees) of a template.
     pub perceptions: std::collections::BTreeMap<u32, [f32; 3]>,
+    /// `AiBehavior`: what the AI of a template may not do.
+    pub ai_behaviors: std::collections::BTreeMap<u32, crate::ai::AiBehavior>,
     /// `Stimulus`: `Visibility` and `Audibility` of a template, metres.
     pub stimuli: std::collections::BTreeMap<u32, [f32; 2]>,
     /// `Label` (container `0xDF8108`): a template's label hashes, in record order (a template holds
@@ -583,6 +585,7 @@ impl TemplateRecords {
         let mut weapon_hints = BTreeMap::new();
         let mut relationships = Vec::new();
         let mut perceptions = BTreeMap::new();
+        let mut ai_behaviors = BTreeMap::new();
         let mut stimuli = BTreeMap::new();
         let mut labels: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let mut object_scripts: BTreeMap<u32, ObjectScriptRecord> = BTreeMap::new();
@@ -633,6 +636,11 @@ impl TemplateRecords {
                         ("Perception", Payload::Fixed(b)) if b.len() == 20 => {
                             let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
                             perceptions.insert(k, [word(0), word(4), word(12)]).is_some()
+                        }
+                        ("AiBehavior", Payload::Fixed(b)) if b.len() == 48 => {
+                            let mut w = [0u8; 48];
+                            w.copy_from_slice(b);
+                            ai_behaviors.insert(k, crate::ai::AiBehavior::from_le(&w)).is_some()
                         }
                         ("Stimulus", Payload::Fixed(b)) if b.len() == 12 => {
                             let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
@@ -751,6 +759,7 @@ impl TemplateRecords {
             weapon_hints,
             relationships,
             perceptions,
+            ai_behaviors,
             stimuli,
             labels,
             object_scripts,
