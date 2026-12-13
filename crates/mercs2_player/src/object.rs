@@ -395,11 +395,12 @@ impl PlayerObject {
         self.cinematic_depth != 0
     }
 
-    /// `Player.GetControlledObject` — `+0x24` if set, else fall back to the character `+0x20`
-    /// (`0x005DAB3B mov edi,[eax+0x20]`).
-    pub fn controlled_object(&self) -> u64 {
-        if self.control_source != 0 {
-            self.control_source
+    /// `Player.GetControlledObject` `0x005DAA20`: the vehicle of the seat `+0x24` names (its SeatLink row's owner, found by
+    /// `0x648D80`; `vehicle_of` answers it, 0 for none), else the character `+0x20` (`0x005DAB3B mov edi,[eax+0x20]`).
+    pub fn controlled_object(&self, vehicle_of: impl Fn(u64) -> u64) -> u64 {
+        let vehicle = if self.control_source != 0 { vehicle_of(self.control_source) } else { 0 };
+        if vehicle != 0 {
+            vehicle
         } else {
             self.character
         }
@@ -458,9 +459,10 @@ mod tests {
     #[test]
     fn controlled_object_falls_back_to_the_character() {
         let mut p = PlayerObject { character: 0x1234, ..Default::default() };
-        assert_eq!(p.controlled_object(), 0x1234, "on foot, the controlled object is the character");
+        assert_eq!(p.controlled_object(|_| 0xCA6), 0x1234, "on foot, the controlled object is the character");
         p.control_source = 0xBEEF;
-        assert_eq!(p.controlled_object(), 0xBEEF, "riding, it is the SeatLink key");
+        assert_eq!(p.controlled_object(|seat| if seat == 0xBEEF { 0xCA6 } else { 0 }), 0xCA6, "riding, it is the seat's vehicle");
+        assert_eq!(p.controlled_object(|_| 0), 0x1234, "a seat without a SeatLink row: the character");
     }
 
     /// The PDA widget-type constant is the map's own cross-check: it must equal the engine hash of
