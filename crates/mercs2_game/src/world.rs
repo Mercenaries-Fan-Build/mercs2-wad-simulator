@@ -1280,6 +1280,9 @@ pub struct Mercs2Game {
     mapper_reported: std::collections::BTreeSet<u32>,
     /// The keys of the hero's weapons this game hid for a gun seat (inventory `+0x28` = 1, HANDOVER_GUNREAD_3C), shown again when he stands.
     hidden_weapons: Vec<u32>,
+    /// The grenades whose key has gone up and whose `releasegrenade` is still to come: seconds left, speed, unit direction
+    /// ([`Self::hero_throw`]).
+    pending_throws: Vec<(f32, f32, mercs2_core::glam::Vec3)>,
     game_start: std::time::Instant,
     mouse_dbg_frames: u32,
     /// The play frames `frame_update` has run, counted from the first: the N of the `[world] hero armed:` line.
@@ -1528,6 +1531,7 @@ impl Mercs2Game {
             water_clock: mercs2_engine::water::WaterClock::default(),
             mapper_reported: std::collections::BTreeSet::new(),
             hidden_weapons: Vec::new(),
+            pending_throws: Vec::new(),
             game_start: std::time::Instant::now(),
             mouse_dbg_frames: 0,
             play_frame: 0,
@@ -3399,6 +3403,9 @@ impl Mercs2Game {
                             println!("[unported] reload 0x{:08X}: {}", u.address, u.what);
                         }
                     }
+                    for t in &frame.throws {
+                        self.hero_throw(ctx, *t);
+                    }
                     if frame.primary_switch {
                         self.weapon_switch_step(ctx, mercs2_engine::script_host::WeaponSwitchStep::Primary);
                     }
@@ -3974,6 +3981,67 @@ impl Mercs2Game {
         }
     }
 
+    /// The hero's thrown secondary: the press takes one from the count (`RuntimeWeapon +0x24`, 9 to 8 at the press in the
+    /// recording); the release waits for the throw clip's `releasegrenade` event (STAND-IN: [`mercs2_engine::combat::thrown::RELEASE_DELAY`],
+    /// the event's time in the clips, until the Grab / Throw actions play).
+    fn hero_throw(&mut self, ctx: &mut mercs2_engine::app::Ctx, t: mercs2_engine::onfoot::ThrowEvent) {
+        use mercs2_engine::onfoot::ThrowEvent;
+        match t {
+            ThrowEvent::Press { weapon } => {
+                let w = ctx.world.borrow();
+                let Some(e) = self.guids.borrow().entity_of(weapon) else { return };
+                let row = w.get::<&mut mercs2_engine::combat::components::RuntimeWeapon>(e);
+                if let Ok(mut rw) = row {
+                    rw.reserve = rw.reserve.saturating_sub(1);
+                    println!("[grenade] press: weapon 0x{weapon:08X} count now {}", rw.reserve);
+                }
+            }
+            ThrowEvent::Release { weapon, speed, dir } => {
+                println!("[grenade] release: weapon 0x{weapon:08X} speed {speed:.2} dir ({:.3}, {:.3}, {:.3})", dir.x, dir.y, dir.z);
+                self.pending_throws.push((mercs2_engine::combat::thrown::RELEASE_DELAY, speed, dir));
+            }
+        }
+    }
+
+    /// The thrown objects' frame: a release whose time has come spawns `Grenade Projectile` at the hand with the launch
+    /// velocity, and the fuses count down ([`mercs2_engine::game_world::StreamingWorld::step_fuses`]).
+    fn step_throws(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        use mercs2_engine::combat::thrown;
+        let Some(stream) = self.stream.clone() else { return };
+        let dt = ctx.time.dt;
+        let mut due = Vec::new();
+        self.pending_throws.retain_mut(|t| {
+            t.0 -= dt;
+            if t.0 <= 0.0 {
+                due.push((t.1, t.2));
+            }
+            t.0 > 0.0
+        });
+        for (speed, dir) in due {
+            let f = self.player.facing_target();
+            let f = mercs2_core::glam::Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
+            let right = mercs2_core::glam::Vec3::new(f.z, 0.0, -f.x);
+            let [r, u, a] = thrown::HAND_AT_RELEASE;
+            let at = self.player.pos + right * r + mercs2_core::glam::Vec3::Y * u + f * a;
+            let v = dir * speed;
+            let spawned = stream.borrow_mut().throw_object(&mut ctx.world.borrow_mut(), thrown::GRENADE_PROJECTILE, at.to_array(), v.to_array());
+            match spawned {
+                Ok(Some(key)) => println!("[grenade] 0x{key:08X} leaves the hand at ({:.2}, {:.2}, {:.2}) with ({:.2}, {:.2}, {:.2})", at.x, at.y, at.z, v.x, v.y, v.z),
+                Ok(None) => println!("[grenade] the spawn of the thrown object dropped its key"),
+                Err(e) => eprintln!("[grenade] the thrown object was not spawned: {e}"),
+            }
+        }
+        let fused = stream.borrow_mut().step_fuses(&mut ctx.world.borrow_mut(), dt);
+        match fused {
+            Ok(gone) => {
+                for key in gone {
+                    self.runtime.gameplay.delete_entity(key);
+                }
+            }
+            Err(e) => eprintln!("[grenade] a fuse could not go off: {e}"),
+        }
+    }
+
     /// The key of the weapon `guid` is using (RuntimeInventory `+0x20`), 0 for none.
     fn weapon_in_use(&self, world: &mercs2_core::World, guid: u32) -> u32 {
         let guids = self.guids.borrow();
@@ -4332,6 +4400,7 @@ impl Mercs2Game {
             &mut ctx.world.borrow_mut(), &self.store.borrow(), ctx.time.dt, GAME_ANIM_BLEND_SEC,
         );
         self.hero_actions(ctx);
+        self.step_throws(ctx);
         // (b) Spawned population Characters carry the NEWER `AnimController` + `HumanAnimationSet`
         // bundle (attached by `spawn_character`), not `AnimState`. Drive them through the faithful
         // per-entity `animation_system`, reusing the SAME AssetStore rig/clip decode via the adapter
