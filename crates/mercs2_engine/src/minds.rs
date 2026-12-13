@@ -13,10 +13,10 @@ use mercs2_core::glam::{Quat, Vec3};
 use mercs2_core::random::Lcg;
 use mercs2_core::{CastShape, Entity, GuidMap, PhysicsQuery, Transform, World, WorldRay, WorldRayQuery, WorldShapeCast, WorldShapeCastQuery};
 
-use crate::ai::agent::{Agent, ANCHOR_LOCK_LIFT};
+use crate::ai::agent::{Agent, ANCHOR_LOCK_LIFT, KIND_ON_FOOT};
 use crate::ai::cover::{self, Claims, Cover, Covering};
 use crate::ai::fight::WeaponFacts;
-use crate::ai::mind::{Command, MindWorld, Own, Person, Shot, ThrownFacts};
+use crate::ai::mind::{entrance_worth, seat_worth, Command, MindWorld, Own, Person, Shot, ThrownFacts, WayIn};
 use crate::ai::nav::{EntityTransform, FOLLOW_FOLLOWED};
 use crate::ai::place::{event, Anchor, PLAIN_SPEEDS};
 use crate::ai::planner::StartFacts;
@@ -25,10 +25,12 @@ use crate::ai::stimulus::Shows;
 use crate::combat::components::{RuntimeInventory, RuntimeWeapon};
 use crate::combat::firing;
 use crate::combat::reload::{self, ReloadPorts};
+use crate::entrance_use::{vehicle_upright, FLAG_HIJACK_ONLY, FLAG_LADDER};
 use crate::game_world::{HardpointLookup, StreamingWorld};
 use crate::havok::{HavokGame, WorldRays, WorldShapeCasts};
 use crate::locomotion::BodyOrders;
 use crate::player::{LocomotionInput, Stance};
+use crate::subscriber_queue::LinkEvent;
 use mercs2_physics::hkp::broadphase::BroadphaseHandle;
 use mercs2_physics::hkp::character::HumanPhysicsActor;
 use mercs2_physics::hkp::HavokWorld;
@@ -43,6 +45,10 @@ const AIM_HEIGHT: f32 = 1.6;
 /// `Perception` and `Stimulus` of "VZ Soldier": what someone without a record of his own sees and shows. INFERRED.
 const PLAIN_EYES: [f32; 3] = [1.0, 1.0, 180.0];
 const PLAIN_SIGHT: [f32; 2] = [90.0, 2.5];
+/// How wide a vehicle without a box is taken (`0xBEAA5C`, `0xB92874`), and from how far an entrance without a record is
+/// used (`0x54BC02`).
+const VEHICLE_WIDE: f32 = 4.0;
+const ENTRANCE_REACH: f32 = 2.0;
 
 /// Someone on his feet, as the minds see him.
 struct Body {
@@ -232,6 +238,10 @@ impl MindWorld for Asks<'_> {
         self.claims.claim(own, cover.object, cover.at, worth)
     }
 
+    fn claim_seat(&mut self, own: u32, seat: u32, worth: f32, time: f32) -> bool {
+        self.claims.claim_for(own, seat, Vec3::ZERO, worth, time)
+    }
+
     fn unit(&mut self) -> f32 {
         self.rng.borrow_mut().next_unit()
     }
@@ -245,6 +255,62 @@ impl MindWorld for Asks<'_> {
             println!("[mind] {what} (0x{address:X}) is not ported: he does without");
         }
     }
+}
+
+/// `0x537160`: the seat of `vehicle` worth the most to `own` who stands at `from`, with the entrance that leads to it
+/// (`0x536D10`); or, for one who is on his way, the seat and entrance he goes to, as they are now. The `AiUnUsable` row of a
+/// seat (`0x53723B`) is not asked: `Vehicle.Usable` gives the vehicle one.
+fn way_in(stream: &StreamingWorld, asks: &mut Asks, own: u32, from: Vec3, (vehicle, seats, chosen): (u32, i32, Option<(u32, u32)>)) -> Option<WayIn> {
+    let (middle, turned) = stream.transform_of(vehicle)?;
+    let middle = Vec3::from(middle);
+    let open = |seat: u32| stream.rider_links().first_attached_under(seat).is_none_or(|r| r == 0 || r == own);
+    let (seat, entrance) = match chosen {
+        Some(c) => c,
+        None => {
+            let wide = asks.object(vehicle).map_or(VEHICLE_WIDE, |b| b.max.x - b.min.x);
+            let mut best = (0.0, None);
+            for seat in stream.seat_links().attached_under(vehicle) {
+                let worth = stream.seat_flags(seat).map_or(0.0, |f| seat_worth(f.word, seats));
+                if worth == 0.0 || stream.rider_links().first_attached_under(seat).is_some_and(|r| r != 0) || best.0 >= worth + 1.0 {
+                    continue;
+                }
+                let mut near = (-1.0, None);
+                for row in stream.entrance_to_seat(seat).iter().filter(|r| r.can_enter) {
+                    let Some(entrance) = stream.entrance_links().rows().find(|&(owner, _, l)| owner == vehicle && l.name == row.name).map(|l| l.1) else { continue };
+                    if stream.entrance_parameters(entrance).is_none_or(|p| p.flags & (FLAG_HIJACK_ONLY | FLAG_LADDER) != 0) {
+                        continue;
+                    }
+                    let Some(at) = stream.transform_of(entrance).map(|t| Vec3::from(t.0)) else { continue };
+                    let far = (at - from).length_squared();
+                    let good = entrance_worth(far, (at - middle).with_y(0.0).length_squared(), (wide * 0.6).powi(2));
+                    if good > near.0 {
+                        near = (good, Some((entrance, far)));
+                    }
+                }
+                let Some((entrance, far)) = near.1 else { continue };
+                let good = worth + 1.0 / (far + 1.0);
+                if good > best.0 {
+                    best = (good, Some((seat, entrance)));
+                }
+            }
+            best.1?
+        }
+    };
+    let (at, quat) = stream.transform_of(entrance)?;
+    let body = asks.game.car(vehicle).and_then(|c| c.bodies.first().copied());
+    Some(WayIn {
+        vehicle,
+        seat,
+        entrance,
+        at: at.into(),
+        facing: Quat::from_array(quat) * Vec3::Z,
+        reach: stream.entrance_parameters(entrance).map_or(ENTRANCE_REACH, |p| p.use_distance),
+        open: open(seat) && vehicle_upright(Some(turned)),
+        speed: body.map_or(0.0, |b| {
+            let v = asks.havok.motion(b).linear_velocity;
+            Vec3::new(v[0], v[1], v[2]).length()
+        }),
+    })
 }
 
 /// One think of every agent. Answers their orders, by guid.
@@ -377,7 +443,15 @@ pub fn think(
         let weapon = weapon_of(world, guids, stream, me.entity);
         let behavior = ai.behavior(handle, stream.ai_behavior(guid).unwrap_or_default());
         let speeds = stream.ai_speeds(guid).unwrap_or(PLAIN_SPEEDS);
+        let way = ai.agent(handle).mind.way_wanted().and_then(|w| way_in(stream, asks, guid, me.pos, w));
+        let sits = crate::riding::seat_controller(stream, guid).unwrap_or_else(|e| {
+            if asks.reported.insert(0x58_8B20) {
+                println!("[mind] 0x588B20: {e}; taken as on foot");
+            }
+            None
+        });
         let agent = ai.agent_mut(handle);
+        agent.sits(sits.map_or(0, |s| s.0), sits.map_or(KIND_ON_FOOT, |s| s.1.kind()));
         let (posture, action) = world.get::<&mercs2_core::HumanState>(me.entity).map(|s| (s.stance, s.action)).unwrap_or((0, 0));
         let own = Own {
             guid,
@@ -395,7 +469,9 @@ pub fn think(
                 speed: me.velocity.length(),
                 ..StartFacts::default()
             },
-            seat_link: me.seated,
+            seat_link: agent.vehicle != 0,
+            vehicle: agent.vehicle,
+            way,
             weapon,
             thrown: thrown_of(world, guids, stream, me.entity, guid),
             action,
@@ -528,6 +604,27 @@ pub fn order_bodies(world: &mut World, guids: &RefCell<GuidMap>, orders: &[(u32,
 /// The events the orders post to the HumanStateMachines (`0x423D10`), the ring records of the player's own posts.
 pub fn state_posts(orders: &[(u32, Vec<Command>)]) -> Vec<[u32; 3]> {
     orders.iter().flat_map(|(guid, c)| c.iter().filter_map(|c| if let Command::Act(event) = c { Some([*guid, *event, 0]) } else { None })).collect()
+}
+
+/// The link events (`0x4239F0`) the orders post: the use of an entrance (kind 0, the player's Use) and the way out (kind 4,
+/// whose reader finds the exit entrance itself).
+pub fn link_posts(orders: &[(u32, Vec<Command>)]) -> Vec<LinkEvent> {
+    let event = |guid: u32, c: &Command| match *c {
+        Command::Enter { entrance, seat } => Some(LinkEvent { kind: 0, object: guid, target: entrance, seat, ..Default::default() }),
+        Command::GetOut => Some(LinkEvent { kind: 4, object: guid, ..Default::default() }),
+        _ => None,
+    };
+    orders.iter().flat_map(|(guid, c)| c.iter().filter_map(move |c| event(*guid, c))).collect()
+}
+
+/// The orders that are over since the last call: whose, which (its handle), and whether he did what it said (`0x567DB0`).
+pub fn orders_over(ai: &mut crate::ai::AiWorld) -> Vec<(u32, u32, bool)> {
+    let mut over = Vec::new();
+    for handle in ai.agent_list.clone() {
+        let agent = ai.agent_mut(handle);
+        over.extend(agent.mind.take_over().into_iter().map(|(order, done)| (agent.guid, order, done)));
+    }
+    over
 }
 
 /// The end of the weapon owner's reader of a state transition (`0x51C85A`, `0x51D9D0`): when `guid`'s new action is one
