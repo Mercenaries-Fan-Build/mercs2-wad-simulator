@@ -2137,6 +2137,33 @@ impl GameScriptHost {
         mercs2_script::GuiObservation { observed: words.clone(), stored: words }
     }
 
+    /// The `GuiVehicleNameUpdate` checker (`0x5F0D70`, queue 4 beside `ObjectInSeat`): the vehicle the owner's character
+    /// sits in is what the exe finds through its seat relations (`0x5F0D8E..0x5F0DDF`); a different vehicle posts its
+    /// name key (`LocalizedName`, `0x17BD768`) and faction (`Association`), no vehicle after one posts nil
+    /// (`0x5F0E05..0x5F0E1F`). Seat changes inside one vehicle do not post (`0x5F0DE2`). INFERRED: the exe reacts to the
+    /// seat events (type 3 enter, 6 and 7 leave) and the port reads the seat state each tick, so an owner already seated
+    /// when the handler is registered posts on the first tick.
+    pub fn gui_vehicle_name_observation(&self, owner: u64) -> mercs2_script::GuiObservation {
+        let character = self.player.borrow().roster.by_guid(owner).map_or(owner, |p| p.character);
+        let vehicle = self.seat_of(character).map(|(v, _)| v).filter(|&v| v != 0);
+        let words = match vehicle.and_then(|v| u32::try_from(v).ok()) {
+            Some(v) => {
+                let (name, association) = self.seat_view(|sw| (sw.localized_name(v), sw.faction_of(v))).unwrap_or((None, 0));
+                // The faction the exe pushes is the name-hash guid `0x588350` and the table `0xDF6BBC` make from the
+                // vehicle's Association (`0x5F0EBE..0x5F0EF1`); the port holds the Association as the faction object's
+                // guid and has no map to that hash, so the plate gets no faction: its Lua then takes the PMC icon, which
+                // only shows while disguised.
+                if association != 0 {
+                    static ONCE: std::sync::Once = std::sync::Once::new();
+                    ONCE.call_once(|| println!("[unported] GuiVehicleNameUpdate 0x5F0EBE: the faction guid of a vehicle's Association (0x588350, table 0xDF6BBC) is not mapped to its name hash: the plate is sent no faction (Association {association:#x})"));
+                }
+                vec![v, name.unwrap_or(0), 0]
+            }
+            None => vec![0; 3],
+        };
+        mercs2_script::GuiObservation { observed: words.clone(), stored: words }
+    }
+
     pub fn gui_reticle_tick(&self, owner: u64, record: &mut Vec<u32>, dt: f32) -> Result<mercs2_script::GuiTick, String> {
         use crate::gui_reticle::{self as reticle, Projectile, TargetHealth, Unported, Weapon};
         use mercs2_script::GuiTick;
@@ -5237,6 +5264,12 @@ pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt
         let result = sh.check_gui_event(GuiEvent::MinimapUpdate, owner, &mut |record| host.borrow().gui_minimap_observation(owner, record));
         if let Err(e) = result {
             lua_error(format_args!("GuiMinimapUpdate (owner {owner:#x}): {e:?}"));
+        }
+    }
+    for owner in sh.gui_owners(GuiEvent::VehicleNameUpdate) {
+        let seen = host.borrow().gui_vehicle_name_observation(owner);
+        if let Err(e) = sh.check_gui_event(GuiEvent::VehicleNameUpdate, owner, &mut |_| seen.clone()) {
+            lua_error(format_args!("GuiVehicleNameUpdate (owner {owner:#x}): {e:?}"));
         }
     }
     for owner in sh.gui_owners(GuiEvent::AmmoUpdate) {
