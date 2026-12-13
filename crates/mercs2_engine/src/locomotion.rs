@@ -593,6 +593,10 @@ fn log_unported_pairs(refused: Vec<String>) {
     }
 }
 
+/// What a mind last ordered its body to do: the records of kinds 1 to 3 (`0x426D90`), the same the player's mapper makes.
+#[derive(Clone, Copy, Default)]
+pub struct BodyOrders(pub crate::player::LocomotionInput);
+
 /// The character step's state of a human no player possesses ([`move_unpossessed_humans`]); none while it rides.
 struct UnpossessedStep(Option<crate::player::PlayerController>);
 
@@ -647,7 +651,11 @@ pub fn move_unpossessed_humans(
                 t.rotation = turned;
             }
         }
-        step.advance_unposted(ecs, q, dt);
+        let orders = ecs.get::<&BodyOrders>(e).map(|b| b.0).ok();
+        match orders {
+            Some(input) => step.advance_posted(ecs, input, q, dt),
+            None => step.advance_unposted(ecs, q, dt),
+        }
         if has_component {
             ecs.get::<&mut UnpossessedStep>(e).map_err(|err| format!("the human {e:?}: {err}"))?.0 = Some(step);
         } else {
