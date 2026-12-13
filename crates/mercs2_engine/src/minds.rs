@@ -261,6 +261,9 @@ pub fn think(
     if ai.agent_list.is_empty() {
         return Vec::new();
     }
+    if !shots.is_empty() {
+        asks.unported("the record of a gun's noise, seen from 40 m and heard from 30 (type 0x13), and the look round that follows it,", 0x58_AD60);
+    }
     let mut bodies: Vec<Body> = {
         let guids = guids.borrow();
         world
