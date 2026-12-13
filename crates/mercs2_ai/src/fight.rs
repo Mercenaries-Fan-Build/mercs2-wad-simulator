@@ -5,7 +5,7 @@
 //! Here for someone on foot. Not run: the shot at what his enemy stands behind (`0x5879E0`, logged), a mounted gun's arc
 //! (`0x5873E0`), the thrown and the lock-on weapons' branches.
 
-use mercs2_core::glam::Vec3;
+use mercs2_core::glam::{Vec2, Vec3};
 
 use crate::mind::{Command, Known, MindWorld, Own};
 use crate::place::Shot;
@@ -237,9 +237,144 @@ impl Aim {
     }
 }
 
+/// How well someone shoots, two words of his template's `Ai` record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Skill {
+    /// Word 3 (`outer + 0x1720`): the more, the smaller his least error.
+    pub steady: f32,
+    /// Word 4 (`outer + 0x1728`): how much worse he shoots at someone who looks away from him.
+    pub unfair: f32,
+}
+
+/// The point he aims at moves about his enemy (`0x559470`, `0x559570`): it is drawn to a place beside him, swings past it, and
+/// then to the next one. Everybody who fights on foot has one (`inner + 0x8D8`); it goes on from one fight to the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Wander {
+    /// `+0x8D8`: how far to his right and up it is off now, for an enemy [`FULL_ERROR_AT`] away.
+    off: Vec2,
+    /// `+0x8E0`: what was missing to the place in the last think.
+    missing: Vec2,
+    /// `+0x8E8`
+    speed: Vec2,
+    /// `+0x8F0`, and bit 5 of `+0x70D`: the place it is drawn to.
+    to: Option<Vec2>,
+    /// The other one of the last two normal draws. DEPARTURE: the exe keeps it beside the state of the game's random numbers
+    /// (`0xDFCBB0`), so there the next one who draws gets it.
+    spare: Option<f32>,
+    /// `rec + 0x44`: how much higher he aims.
+    lift: f32,
+}
+
+/// The share of what the skill lacks that is error in any case (`0xDFDDD8`).
+const ERROR_AT_LEAST: f32 = 0.7;
+/// `0xBEB5C8`: how much wider it is for an enemy who looks away.
+const UNFAIR_WIDER: f32 = 14.0;
+/// The pull to the place, the brake, and the most it moves a second (`0xB9B688`, `0xB984AC`, `0xBD2154`).
+const PULL: f32 = 0.3;
+const BRAKE: f32 = 50.0;
+const FASTEST: f32 = 5.0;
+/// No error nearer than the first, all of it from the second on (`0xB92874`, `0xB9B724`, and 1 / 38 at `0xBEB2F8`).
+const NO_ERROR_AT: f32 = 2.0;
+const FULL_ERROR_AT: f32 = 40.0;
+/// Someone who stands is aimed at this much lower than his hard point (`0xDFDCA0`).
+const STANDING_LIFT: f32 = -0.75;
+
+impl Wander {
+    /// `0x54D066`: a fight begins with a new place to be drawn to.
+    pub fn begin(&mut self) {
+        self.to = None;
+    }
+
+    /// `0x563BC0`: where he aims in this think to hit `target`.
+    pub fn aim_at(&mut self, own: &Own, target: &Known, dt: f32, world: &mut dyn MindWorld) -> Vec3 {
+        // `0x56338D`..`0x563401`; it stays as it was for one who does not stand
+        if target.upright {
+            self.lift = STANDING_LIFT;
+        }
+        let way = target.pos - own.pos;
+        // `0x5591A0`: 1 for one who looks straight away from him
+        let away = (target.facing.dot(way) / (way.length() + 1.0e-4) + 1.0) * 0.5 * own.speeds.skill.unfair;
+        // `0x559320`
+        let least = (1.0 - own.speeds.skill.steady) * ERROR_AT_LEAST;
+        let error = (1.0 - least) * away + least;
+        let spread = (0.25 - (error - 0.5).powi(2)) * 2.0;
+        if error > 0.5 {
+            world.unported("a miss on purpose, at what stands beside his enemy", 0x55_8F90);
+        }
+        let to = match self.to {
+            Some(to) => to,
+            None => {
+                // `0x5593B0`
+                let angle = (world.normal(&mut self.spare) * 0.6 + 1.0) * std::f32::consts::FRAC_PI_2;
+                let far = (world.normal(&mut self.spare) * spread + error * (away * UNFAIR_WIDER + 1.0)) / (angle.sin() * 0.8 + 1.6);
+                let to = Vec2::new(angle.cos(), angle.sin()) * far;
+                self.to = Some(to);
+                to
+            }
+        };
+        let missing = to - self.off;
+        self.speed += (missing * PULL + (missing - self.missing) * BRAKE) * dt;
+        self.missing = missing;
+        if self.speed.length_squared() > FASTEST * FASTEST {
+            self.speed = self.speed.normalize() * FASTEST;
+        }
+        self.off += self.speed * dt;
+        if (to - self.off).length_squared() < spread * 0.1 + 0.05 {
+            self.to = None;
+        }
+        // `0x825540`: to his right and up, seen along the way to the enemy
+        let ahead = way.normalize_or_zero();
+        let right = Vec3::new(ahead.z, 0.0, -ahead.x).normalize_or_zero();
+        let up = ahead.cross(right);
+        let share = ((target.distance - NO_ERROR_AT) / (FULL_ERROR_AT - NO_ERROR_AT)).clamp(0.0, 1.0);
+        target.pos + (right * self.off.x + up * self.off.y) * share + Vec3::Y * self.lift
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The aim record in the original's memory (a dump of `ai/soldier_aimpoint_snap` at 9 s): off by (-0.1935, 0.0496), 12 m
+    /// away, looking along -z, 0.75 m low; the point is 0.0505 m to the side of the base point and 0.737 m under it.
+    #[test]
+    fn the_point_he_aims_at_is_the_originals() {
+        struct Still;
+        impl MindWorld for Still {
+            fn throw_wait(&mut self) -> &mut f32 {
+                unreachable!()
+            }
+            fn free(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> bool {
+                true
+            }
+            fn sees(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> bool {
+                true
+            }
+            fn in_the_way(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> Option<Struck> {
+                None
+            }
+            fn claim(&mut self, _: u32, _: &crate::cover::Cover, _: f32) -> bool {
+                true
+            }
+            fn unit(&mut self) -> f32 {
+                0.25
+            }
+            fn draw(&mut self) -> u32 {
+                0
+            }
+            fn unported(&mut self, _: &'static str, _: u32) {}
+        }
+        let mut w = Wander { off: Vec2::new(-0.1935, 0.0496), to: Some(Vec2::new(0.0709, 0.5045)), ..Wander::default() };
+        let own = Own { pos: Vec3::new(0.0, 1.66, 12.0), ..crate::mind::tests::own() };
+        let target = Known { pos: Vec3::new(0.0, 1.66, 0.0), distance: 12.0, facing: Vec3::Z, upright: true, ..crate::mind::tests::known() };
+        let p = w.aim_at(&own, &target, 0.0, &mut Still) - target.pos;
+        assert!((p - Vec3::new(0.0509, -0.737, 0.0)).length() < 1e-3, "{p}");
+        // drawn to its place it gets there, and takes another
+        for _ in 0..600 {
+            w.aim_at(&own, &target, 1.0 / 60.0, &mut Still);
+        }
+        assert!(w.off.length() < 1.0 && w.to != Some(Vec2::new(0.0709, 0.5045)), "{w:?}");
+    }
 
     /// The VZ rifle's hint (`we-template 0x80006B64`): 0.8 s on and 3.2 s off at 12 m, 10.8 s off at its full range.
     #[test]
