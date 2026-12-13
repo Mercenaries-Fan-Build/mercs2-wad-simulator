@@ -230,8 +230,8 @@ impl RoundPool {
         Ok(true)
     }
 
-    /// `FUN_005316B0`, once a frame (`FUN_004C9740` at `0x004C9C22`, after `FUN_0050EFA0`). Not called yet: it
-    /// needs the [`RoundHost`] engine side, which lands with the fire path. Per entry, with its flags `w` read
+    /// `FUN_005316B0`, once a frame (`FUN_004C9740` at `0x004C9C22`, after `FUN_0050EFA0`). It gives a relaunched round
+    /// its render object back: without it no round of the pool is drawn a second time. Per entry, with its flags `w` read
     /// once:
     /// - an idle entry (`w` bit 0 clear) ages by 1 (16-bit wrap, then at most `0xFFFE`); with more than
     ///   [`EVICT_ABOVE`] entries at the tick's start and an age above [`EVICT_AGE`] it becomes the candidate (the
