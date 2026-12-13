@@ -109,6 +109,8 @@ pub struct KillSide {
 /// One spawn of the kill handler's SpawnOnDeath block: the template and where.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeathSpawn {
+    /// The object whose death spawns it (the blast row's `+0x28`).
+    pub owner: u32,
     pub template: u32,
     pub pos: [f32; 3],
     pub quat: [f32; 4],
@@ -561,19 +563,19 @@ impl KillHost for EngineRoundHost<'_> {
             if let Some(m) = node {
                 let (_, r, at) = Mat4::from_cols_array(&m).to_scale_rotation_translation();
                 let (at, q) = if row.align == 1 { (Vec3::from(pos) + at, Quat::IDENTITY) } else { (Vec3::from(pos) + turn * at, turn * r) };
-                spawns.push(DeathSpawn { template: row.template, pos: at.to_array(), quat: q.to_array() });
+                spawns.push(DeathSpawn { owner: guid, template: row.template, pos: at.to_array(), quat: q.to_array() });
             } else if own.len() < DEATH_SPAWNS {
                 own.push(row.template);
                 align = row.align;
             }
         }
         if let [one] = own[..] {
-            spawns.push(DeathSpawn { template: one, pos, quat });
+            spawns.push(DeathSpawn { owner: guid, template: one, pos, quat });
         } else {
             let base = if align == 1 { Quat::IDENTITY } else { turn };
             let share = std::f32::consts::TAU / own.len() as f32;
             let at = (Vec3::from(pos) + Vec3::from(DEATH_RING)).to_array();
-            spawns.extend(own.iter().enumerate().map(|(i, &template)| DeathSpawn { template, pos: at, quat: (Quat::from_rotation_y(share * (i + 1) as f32) * base).to_array() }));
+            spawns.extend(own.iter().enumerate().map(|(i, &template)| DeathSpawn { owner: guid, template, pos: at, quat: (Quat::from_rotation_y(share * (i + 1) as f32) * base).to_array() }));
         }
         println!("[death] 0x{guid:08X} of 0x{template:08X} leaves {:08X?} at {pos:.2?}", spawns.iter().map(|s| s.template).collect::<Vec<_>>());
         self.kill_side(guid, "the SpawnOnDeath container 0x00DF7888")?.spawns.extend(spawns);
