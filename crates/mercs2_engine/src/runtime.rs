@@ -637,6 +637,29 @@ impl GameRuntime {
         Ok(())
     }
 
+    /// The physics manager's work off the rebuild list (`0x403180`, in the frame after the machines' pass put the owners on
+    /// it, `0x4077F0`): for each owner the speeds of its old first body are saved, its bodies taken out and made anew from
+    /// the enabled nodes ([`crate::game_world::StreamingWorld::rebuild_owner`], `0x4325C0` then `0x431760`). A prop's or a
+    /// static's new bodies are the ops it queued, applied here in order; a car's swap in with the owner's teardown
+    /// ([`crate::havok::HavokGame::remove_car`], `0x42F340`) and the car the entity now carries
+    /// ([`crate::havok::HavokGame::sync_cars`] puts it in the world).
+    pub fn rebuild_owners(&mut self, sw: &mut crate::game_world::StreamingWorld, world: &mut mercs2_core::World) -> Result<(), String> {
+        for guid in self.gameplay.take_rebuild_list() {
+            let rebuilt = {
+                let (havok, game) = (&self.havok, &self.havok_game);
+                sw.rebuild_owner(world, guid, &|unit| game.owner_motion(havok, guid, unit))?
+            };
+            if let Some((e, built)) = rebuilt {
+                if self.havok_game.car(guid).is_some() {
+                    self.havok_game.remove_car(&mut self.havok, guid)?;
+                }
+                world.insert_one(e, built).map_err(|err| format!("rebuild of 0x{guid:08X}: {err}"))?;
+            }
+            self.apply_havok_ops(sw.take_havok_ops())?;
+        }
+        Ok(())
+    }
+
     /// Apply one step's collision ops (the streamer's wakes and hibernates of unit triangles) to the fleet's broadphase, the
     /// one the player, vehicles, camera and weapons read: an insert puts the unit's triangles in, a removal takes them out,
     /// incrementally. Returns the inserts, the removals and the triangles touched, for the game's per-delta line.
