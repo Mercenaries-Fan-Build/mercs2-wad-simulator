@@ -6378,12 +6378,20 @@ impl HavokGame {
             }
         }
         let Some(wheel) = actor.wheels.get(of) else { return 0 };
-        let Some(&BroadphaseHandle::Entity(body)) = self.links.owner_links(wheel.hit_guid).get(wheel.link_index as usize) else { return 0 };
+        self.terrain_surface(world, wheel.hit_guid, wheel.link_index, wheel.surface)
+    }
+
+    /// The material of a hit on a terrain cell: the hit's owner `guid`, the struck link's place `link_index` in its list
+    /// (`WorldRayHit::link_index`) and the ray record's `surface` (`WorldRayHit::surface`: the list child, then the collider
+    /// subpart) give the matrix row key the cell's `PHY2` shape record holds for that subpart (`FUN_0041D410`, the reader
+    /// of [`Self::car_surface`]). 0 for a hit on anything but a terrain cell.
+    pub fn terrain_surface(&self, world: &HavokWorld, guid: u32, link_index: u32, surface: [u16; 2]) -> u32 {
+        let Some(&BroadphaseHandle::Entity(body)) = self.links.owner_links(guid).get(link_index as usize) else { return 0 };
         if self.links.get(body).is_none_or(|l| l.owner.type_id != TERRAIN_TYPE) {
             return 0;
         }
         match &world.narrowphase.body(body).shape {
-            mercs2_physics::hkp::shape::RootShape::List(list) => list.material(wheel.surface),
+            mercs2_physics::hkp::shape::RootShape::List(list) => list.material(surface),
             mercs2_physics::hkp::shape::RootShape::Convex(_) => 0,
         }
     }
