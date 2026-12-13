@@ -373,6 +373,9 @@ pub trait MindWorld {
     fn free(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool;
     /// Whether nothing solid but the two is between the points (the two rays of `0x560ED0`, layers `0x6008651E`).
     fn sees(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool;
+    /// What a round from one point to the other would meet first but the two and what they ride in (the ray of `0x562E51`,
+    /// layers `0x223F6FDA`).
+    fn in_the_way(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> Option<crate::search::Struck>;
     /// `own` claims a place behind something ([`crate::cover::Claims::claim`]). False when it is someone else's.
     fn claim(&mut self, own: u32, cover: &crate::cover::Cover, worth: f32) -> bool;
     /// A draw of the game's random numbers (`0xDFCBAC`), in [0, 1).
@@ -821,7 +824,7 @@ impl Mind {
     /// `0x54CD80`: one think of the fight on foot: the aim and the trigger, then where he stands, then what his body is
     /// told. The weapon is aimed at the enemy while he stands or moves; it is ready while he wants to go and does not yet.
     fn fight(&mut self, own: &Own, target: &Known, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) {
-        let shot = self.aim.run(own, target, self.place.may_fire(), dt, out);
+        let shot = self.aim.run(own, target, self.place.may_fire(), dt, world, out);
         self.place.others.clear();
         self.place.others.extend(self.known.iter().filter(|k| k.guid != target.guid).map(|k| k.seen_at).take(16));
         self.place.run(own, target, shot, dt, world, out);
@@ -1001,6 +1004,10 @@ pub(crate) mod tests {
         fn sees(&mut self, _: u32, _: u32, from: Vec3, _: Vec3) -> bool {
             from.z > 2.0
         }
+        /// A man stands at z = 10, on the way to an enemy at z = 22 and to nobody else.
+        fn in_the_way(&mut self, _: u32, _: u32, from: Vec3, to: Vec3) -> Option<crate::search::Struck> {
+            (from.z < 10.0 && to.z == 22.0).then(|| crate::search::Struck { point: from.with_z(10.0), fraction: 0.5, owner: 9, kind: 5 })
+        }
         fn claim(&mut self, _: u32, _: &crate::cover::Cover, _: f32) -> bool {
             true
         }
@@ -1093,6 +1100,33 @@ pub(crate) mod tests {
             assert!(log.iter().all(|l| l.1 == step) && (log[0].0 - 5.55).abs() < 0.1 && log[log.len() - 1].0 < log[0].0 + 0.1, "{sides:?} {draw}: {log:X?}");
         }
         assert!(steps([false, false], 5000).is_empty());
+    }
+
+    /// One of his own men stands between him and the enemy he sees: he neither shoots nor throws a grenade, and goes to him;
+    /// past his man he stays and shoots (the original: scene `ai/soldier_own_side`).
+    #[test]
+    fn he_goes_past_his_own_man() {
+        let mut field = Field { free: [true; 2], draws: vec![5000], wait: 0.0 };
+        let (mut m, mut own) = (Mind::default(), soldier(false));
+        own.behavior.no_grenades = false;
+        own.thrown = Some(ThrownFacts { weapon: 8, held: false, free: true, in_hand: false });
+        let mut think = |own: &Own, seconds: f32| {
+            let mut log = Vec::new();
+            for _ in 0..(seconds / DT) as u32 {
+                if m.cover_search().is_some() {
+                    m.cover_found(None);
+                }
+                log.extend(m.think(own, &[hero(-100.0, 22.0)], DT, &mut field));
+            }
+            log
+        };
+        let shoots = |log: &[Command]| log.iter().any(|c| matches!(c, Command::Press { .. } | Command::Grab { .. }));
+        let walks = |c: &Command| matches!(c, Command::Walk { to, .. } if to.z == 22.0);
+        let before = think(&own, 8.0);
+        assert!(!shoots(&before) && before.iter().rev().take(6).any(walks));
+        (own.pos.z, own.eyes.z) = (12.0, 12.0);
+        let past = think(&own, 8.0);
+        assert!(shoots(&past) && !past.iter().rev().take(6).any(walks));
     }
 
     /// One draw in six makes him kneel against someone 10 m away or more, half as many lie down from 20 m on; the scripts
