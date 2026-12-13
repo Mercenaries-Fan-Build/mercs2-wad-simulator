@@ -164,6 +164,9 @@ pub enum SeatArm {
     /// arguments the switch passes it, in order (`0x53A9F0`'s third, a pointer to a copy of the event's `+0x00`..
     /// `+0x08`, as those three words).
     Logged(u32, Vec<u32>),
+    /// Kind 0 with an RTHuman record that holds neither `0x800`, `0x1000` nor `0x40`: the entrance enter
+    /// `0x538FE0(rider, entrance)` (`0x53F182`), which needs the streaming world and is run after the step.
+    EntranceEnter { rider: u32, entrance: u32 },
 }
 
 /// The seat pump `0x532F80`'s first loop (called from the master tick at `0x4C990C`): its link events from the
@@ -184,7 +187,9 @@ pub fn seat_pump(game: &mut crate::havok::HavokGame, world: &World, guids: &Guid
             return Ok(taken);
         }
         for e in &events {
-            seat_link_event(world, guids, e);
+            if let SeatArm::EntranceEnter { rider, entrance } = seat_link_event(world, guids, e) {
+                game.entrance_enters.push((rider, entrance));
+            }
         }
         taken += events.len();
     }
@@ -229,7 +234,7 @@ pub fn seat_link_event(world: &World, guids: &GuidMap, e: &crate::subscriber_que
                 None => SeatArm::Nothing,
                 Some(f) if f & 0x800 != 0 => log(0x54_0690, vec![e.object, e.target], "the RTHuman +0x3C bit 0x800 arm", "unassigned"),
                 Some(f) if f & 0x1000 != 0 || f & 0x40 != 0 => SeatArm::Nothing,
-                Some(_) => log(0x53_8FE0, vec![e.object, e.target], "the entrance enter", "vehicles"),
+                Some(_) => SeatArm::EntranceEnter { rider: e.object, entrance: e.target },
             }
         }
         4 => {
@@ -483,6 +488,7 @@ mod tests {
             SeatArm::Nothing => None,
             SeatArm::Logged(a, args) if *a == 0x53_A9F0 => Some(format!("53A9F0({:08X},{:08X},[{:08X},{:08X},{:08X}])", args[0], args[1], args[2], args[3], args[4])),
             SeatArm::Logged(a, args) => Some(format!("{a:06X}({})", args.iter().map(|w| format!("{w:08X}")).collect::<Vec<_>>().join(","))),
+            SeatArm::EntranceEnter { rider, entrance } => Some(format!("538FE0({rider:08X},{entrance:08X})")),
         }
     }
 
