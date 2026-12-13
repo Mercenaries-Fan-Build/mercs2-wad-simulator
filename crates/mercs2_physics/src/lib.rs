@@ -43,7 +43,7 @@
 //!   this uniform grid for the real MOPP BV-tree.
 //! * Only static world geometry is modelled, so [`RayHit::entity`] / `ClosestPoint::entity` are always
 //!   `None` (per the trait doc — MOPP/heightfield report no owning entity). Dynamic rigid bodies
-//!   (`hkpRigidBody`) and ragdolls arrive with the physics system.
+//!   (`hkpRigidBody`) and a person's ragdoll ([`hkp::ragdoll`]) are the Havok world's.
 //!
 //! # Module map
 //!
@@ -66,10 +66,6 @@ pub mod phy2;
 /// folded from the game's on-foot collision. Bbox-culled (large-triangle-safe).
 pub mod broadphase;
 
-/// Constrained multi-body ragdoll (XPBD articulated bodies + swing/twist limits), driven by the
-/// ragdoll capsule shapes recovered from the WAD. Supersedes the single-body death stand-in. See
-/// [`ragdoll::Ragdoll`] / [`ragdoll::RagdollDef`].
-pub mod ragdoll;
 
 /// Havok 5.5's rigid-body path ported from the pc-v10 executable: the box and sphere motions, the
 /// world with its simulation islands and its step, the single-object integrator `FUN_008EC5B0`, and
@@ -77,7 +73,6 @@ pub mod ragdoll;
 /// integrator). See [`hkp`].
 pub mod hkp;
 
-pub use ragdoll::{BodySeed, Ragdoll, RagdollBody, RagdollBodyDef, RagdollDef};
 pub use hkp::character::{CharacterController, HumanPhysicsActor, DEFAULT_GRAVITY};
 
 // ---------------------------------------------------------------------------
