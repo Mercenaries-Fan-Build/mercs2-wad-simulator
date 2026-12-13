@@ -1102,6 +1102,8 @@ pub struct Mercs2Game {
     hero_play: Option<mercs2_engine::hero_action::ActionPlay>,
     /// Seconds into the hero's action clip.
     hero_play_time: f32,
+    /// The action step's messages already printed (an error is logged once, never repeated every step).
+    action_logged: std::collections::HashSet<String>,
     /// What the mapper's reloads handed on, until the action step takes it.
     reload_ports: mercs2_engine::combat::reload::ReloadPorts,
     /// The last frame's input record's held bits, which this frame's pressed and released bits are
@@ -1372,6 +1374,7 @@ impl Mercs2Game {
             hero_identity: None,
             hero_play: None,
             hero_play_time: 0.0,
+            action_logged: Default::default(),
             reload_ports: mercs2_engine::combat::reload::ReloadPorts::default(),
             pad_held: 0,
             car_camera: None,
@@ -3572,8 +3575,18 @@ impl Mercs2Game {
                 let Some(model) = ctx.world.borrow().get::<&ModelRef>(hero_e).ok().map(|m| m.model) else { return };
                 let mut store = self.store.borrow_mut();
                 let Some(ma) = store.models.get_mut(&model) else { return };
-                let wadpath = &self.wadpath;
-                let assets = self.clip_assets.get_or_insert_with(|| mercs2_engine::asset::AssetSource::discover(wadpath, &[]).unwrap_or_else(|e| panic!("[reload] {e}")));
+                if self.clip_assets.is_none() {
+                    match mercs2_engine::asset::AssetSource::discover(&self.wadpath, &[]) {
+                        Ok(a) => self.clip_assets = Some(a),
+                        Err(e) => {
+                            if self.action_logged.insert("assets".into()) {
+                                eprintln!("[reload] the archives cannot be opened: {e}; no action clip plays");
+                            }
+                            continue;
+                        }
+                    }
+                }
+                let Some(assets) = self.clip_assets.as_mut() else { continue };
                 if !ma.clips.contains_key(&clip) {
                     let hier: Vec<u32> = ma.rig.iter().map(|b| b.name_hash).collect();
                     match mercs2_engine::game_world::load_named_clips(assets.base_mut(), &hier, &[clip]) {
@@ -3626,7 +3639,11 @@ impl Mercs2Game {
                     mercs2_engine::onfoot::on_records(&mut weapons, weapon, |r, h| reload::on_reloadweapon(r, weapon, h, &mut ports))
                 });
                 self.mapper_reported = reported;
-                r.unwrap_or_else(|e| panic!("[weapons] {e}"));
+                if let Err(e) = r {
+                    if self.action_logged.insert(format!("reloadweapon {e}")) {
+                        eprintln!("[weapons] the reloadweapon event could not act on weapon 0x{weapon:08X}: {e}");
+                    }
+                }
             } else {
                 let we = guids.borrow().entity_of(weapon);
                 if let Some(Ok(mut rw)) = we.map(|we| w.get::<&mut mercs2_engine::combat::components::RuntimeWeapon>(we)) {
@@ -3656,7 +3673,11 @@ impl Mercs2Game {
                 })
             });
             self.mapper_reported = reported;
-            r.unwrap_or_else(|e| panic!("[weapons] {e}"));
+            if let Err(e) = r {
+                if self.action_logged.insert(format!("actionend {e}")) {
+                    eprintln!("[weapons] the end of action 0x{action:08X} could not act on weapon 0x{weapon:08X}: {e}");
+                }
+            }
             println!("[reload] action 0x{action:08X} ended");
             self.hero_play = None;
         }
