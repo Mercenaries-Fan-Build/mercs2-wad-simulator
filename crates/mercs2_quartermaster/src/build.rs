@@ -7779,6 +7779,7 @@ mod rigid_texture_tests {
             flags,
             preamble: Vec::new(),
             shader_key: 0,
+            surface_key: 0,
         }
     }
 
