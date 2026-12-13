@@ -248,6 +248,12 @@ pub fn template_prop_physics(we: &WorldEntity) -> Result<BTreeMap<u32, PropPhysi
     templates(we, PROP_PHYSICS, prop_physics)
 }
 
+/// The `Mass` of every template's `_DebrisPhysics` row (`+0x00`; its `UseCheapPhysics` and `UseLimitedCollision` words
+/// have no reader in the port): the debris owner's `+0x140`, which CreatePhysics takes as its mass (`0x00438DF0`).
+pub fn template_debris_mass(we: &WorldEntity) -> Result<BTreeMap<u32, f32>, String> {
+    templates(we, "_DebrisPhysics", |f| f.num("Mass"))
+}
+
 /// Every placed entity's own `Buoyancy` row of a block.
 pub fn placed_buoyancy(block: &[u8]) -> Result<HashMap<u32, Buoyancy>, String> {
     placed(block, BUOYANCY, buoyancy)
