@@ -1109,15 +1109,21 @@ impl Mind {
     /// told. The weapon is aimed at the enemy while he stands or moves; it is ready while he wants to go and does not yet.
     fn fight(&mut self, own: &Own, target: &Known, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) {
         let shot = self.aim.run(own, target, self.place.may_fire(), dt, world, out);
+        // `0x5639E5`: the weapon gets the wandering point first
+        if let (true, Some(w)) = (self.aim.wanders(), own.weapon) {
+            out.push(Command::AimAt { weapon: w.guid, point: self.wander.aim_at(own, target, self.aim.base(target), dt, world) });
+        }
         self.place.others.clear();
         self.place.others.extend(self.known.iter().filter(|k| k.guid != target.guid).map(|k| k.seen_at).take(16));
         self.place.run(own, target, shot, dt, world, out);
         let aims = self.place.aims();
         out.push(Command::Hold(if aims { 2 } else { 1 }));
-        let to = if aims { target.pos } else { self.place.at };
+        let to = if aims { self.aim.base(target) } else { self.place.at };
         out.push(Command::Look((to - own.eyes).normalize_or_zero()));
+        // `0x54CEEE` (`0x56A870`): and then, while he aims, the enemy himself (`rec + 0x18`), so the wandering point is what
+        // his weapon points at only in a think in which he does not
         if let (true, Some(w)) = (aims, own.weapon) {
-            out.push(Command::AimAt { weapon: w.guid, point: self.wander.aim_at(own, target, dt, world) });
+            out.push(Command::AimAt { weapon: w.guid, point: to });
         }
         let there = self.place.there(own);
         out.push(if there { Command::Move(Vec3::ZERO) } else { Command::Walk { to: self.place.at, speed: self.place.speed } });
@@ -1439,6 +1445,24 @@ pub(crate) mod tests {
         let log = run(&mut Mind::default(), &[hero(-100.0, 12.0)], 12.0);
         let ends: Vec<f32> = log.windows(2).filter(|w| matches!(w[0].1, Command::Press { .. })).map(|w| w[1].0 - w[0].0).collect();
         assert!(ends.len() >= 2 && ends.iter().all(|s| (s / DT).round() as u32 == 48), "{ends:?}");
+    }
+
+    /// While he aims, the last thing his weapon is told in a think is the enemy himself, after the wandering point under him
+    /// (the original's `RuntimeWeapon +0x00` in every row of a burst, scene `ai/soldier_burst`).
+    #[test]
+    fn his_weapon_ends_up_on_the_enemy_himself() {
+        let mut m = Mind::default();
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut thinks = 0;
+        for _ in 0..(6.0 / DT) as u32 {
+            let points: Vec<Vec3> = m.think(&soldier(false), &[hero(-100.0, 20.0)], DT, &mut field).iter().filter_map(|c| if let Command::AimAt { point, .. } = c { Some(*point) } else { None }).collect();
+            if let [wandering, last] = points[..] {
+                assert_eq!(last, Vec3::new(0.0, 1.0, 20.0));
+                assert!(wandering.y < last.y, "{wandering}");
+                thinks += 1;
+            }
+        }
+        assert!(thinks > 200, "{thinks}");
     }
 
     fn hero(relation: f32, z: f32) -> Person {
