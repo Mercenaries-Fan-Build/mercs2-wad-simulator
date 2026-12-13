@@ -952,6 +952,23 @@ pub fn civ_skeleton_of(w: &mut wad::Wad, model: u32) -> Result<crate::spawn::Civ
     crate::spawn::CivSkeleton::new(hashes, parents, reference, stats.skin_data().rig, &bones).map_err(|e| format!("model 0x{model:08X}: {e}"))
 }
 
+/// The `evnt` list of the clip `name_hash` with the strings the container holds (`parse_evnt`), in file order; empty
+/// for a clip without the chunk. An error names a clip in no animgroup or a container that does not read.
+pub fn clip_event_list(w: &mut wad::Wad, name_hash: u32) -> Result<Vec<mercs2_formats::anim_container::AnimEvent>, String> {
+    use mercs2_formats::anim_container::{classify, parse_container, parse_evnt, AnimContainerKind};
+    let ix = clip_index(w);
+    let entry = ix.clips.iter().find(|c| c.name_hash == name_hash).ok_or_else(|| format!("clip 0x{name_hash:08X}: in no animgroup of {}", wad::wad_path(w)))?;
+    let data = wad::decompress_block_index(w, entry.block).map_err(|e| format!("clip 0x{name_hash:08X}: block {}: {e}", entry.block))?;
+    let ag = mercs2_formats::animgroup::parse_animgroup(&data).map_err(|e| format!("clip 0x{name_hash:08X}: animgroup: {e}"))?;
+    let c = ag.clips.iter().find(|c| c.name_hash == name_hash).ok_or_else(|| format!("clip 0x{name_hash:08X}: not in its indexed animgroup"))?;
+    let chunks = parse_container(c.container(&data).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?;
+    match classify(&chunks).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))? {
+        AnimContainerKind::Keyframe => Err(format!("clip 0x{name_hash:08X}: a MANM keyframe animation, no evnt list read")),
+        AnimContainerKind::HavokClip { has_events: false } => Ok(Vec::new()),
+        AnimContainerKind::HavokClip { has_events: true } => parse_evnt(&chunks[3].body).map_err(|e| format!("clip 0x{name_hash:08X}: {e}")),
+    }
+}
+
 /// [`load_clip_asset`]'s asset with the decoded animation it binds (the asset's animation object, which `sampleTracks` reads).
 pub fn load_clip(w: &mut wad::Wad, name_hash: u32) -> Result<(mercs2_anim::graph::AnimAsset, std::sync::Arc<mercs2_formats::anim::AnimClip>), String> {
     use mercs2_anim::graph::{AnimAsset, ClipEvent, SamplerClip};
