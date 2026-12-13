@@ -116,6 +116,54 @@ impl NodeHealth {
     }
 }
 
+/// One record of a RuntimeNodeHealth row's object (`0x017BEFC8`, 12 bytes), as `FUN_004D5880` writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartHealth {
+    /// `+0x00`: the part's node, which is also its switch node in the model's state machine.
+    pub node: u32,
+    /// `+0x04`, `+0x06`.
+    pub max: u16,
+    pub cur: u16,
+    /// `+0x08`: the share of its damage the whole object takes too, of 255.
+    pub pass: u8,
+    /// `+0x09`: the share of `max` at which it counts as damaged, of 255.
+    pub threshold: u8,
+}
+
+impl PartHealth {
+    /// `FUN_004D5880(health, health, pass-through, threshold)`.
+    pub fn new(node: u32, health: f32, pass: f32, threshold: f32) -> PartHealth {
+        let max = health.clamp(1.0, 65535.0).floor();
+        let share = |x: f32| (x.clamp(0.0, 1.0) * 255.0).floor() as u8;
+        PartHealth { node, max: max as u16, cur: max as u16, pass: share(pass), threshold: share(threshold / max) }
+    }
+}
+
+/// An object's RuntimeNodeHealth row: its parts, at most 64 (`FUN_004D5A10`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeNodeHealth(pub Vec<PartHealth>);
+
+impl RuntimeNodeHealth {
+    /// The parts of an object whose rows are `rows`: the first row of a node counts (`FUN_004CFED0`).
+    pub fn new(rows: &[PartHealth]) -> RuntimeNodeHealth {
+        let mut parts: Vec<PartHealth> = Vec::new();
+        for r in rows {
+            if parts.len() < 64 && !parts.iter().any(|p| p.node == r.node) {
+                parts.push(*r);
+            }
+        }
+        RuntimeNodeHealth(parts)
+    }
+
+    /// `0x0052360A`..`0x00523697`: the object is dead. The nodes that still had health, each to be told so, in order; all
+    /// are at 0 after.
+    pub fn kill(&mut self) -> Vec<u32> {
+        let alive = self.0.iter().filter(|p| f32::from(p.cur) > KILL_HEALTH).map(|p| p.node).collect();
+        self.0.iter_mut().for_each(|p| p.cur = 0);
+        alive
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Event posting (the destruction-FSM outputs — the exe's known outputs)
 // ---------------------------------------------------------------------------
