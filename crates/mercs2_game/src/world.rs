@@ -5291,7 +5291,8 @@ impl Mercs2Game {
         let sw = stream.borrow();
         let at = u32::try_from(hero).ok().and_then(|h| sw.transform_of(h)).map(|t| t.0);
         let position = |g: u64| u32::try_from(g).ok().and_then(|g| sw.transform_of(g)).map(|t| t.0);
-        match self.script.context_frame(hero, controlling, at, &position) {
+        let owner = self.script_host.borrow().local_player().unwrap_or(hero);
+        match self.script.context_frame(hero, owner, controlling, at, &position) {
             Ok(shown) => shown,
             Err(e) => {
                 eprintln!("[context] LOG: SetContextActionMessage: {e}");
