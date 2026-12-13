@@ -686,7 +686,7 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
     // to the `english` table, `0x0046423E`). A key that is a control-icon token is an icon, not a string.
     let resolved: String;
     let text: &str = match bracket_key(&t.text) {
-        Some(key) if control_code(mercs2_formats::hash::pandemic_hash_m2(key)).is_none() => match fonts.string(key)? {
+        Some(key) if control_code(mercs2_formats::hash::pandemic_hash_m2(key)).is_none() && !key.starts_with("0x") && !key.starts_with("0X") => match fonts.string(key)? {
             Some(s) => {
                 resolved = s;
                 &resolved
@@ -1339,6 +1339,17 @@ mod tests {
             assert_eq!(out[0].color, [0.5, 0.5, 0.5, 1.0]);
         }
         assert!(fonts.1.is_empty());
+    }
+
+    /// A whole-string `[0x…]` is a hash literal for the table (`0x00626890`), the form `GuiVehicleNameUpdate` sends
+    /// (`"[0x%08x]"`, `0x5F0E30`): it is looked up by that hash, not as the name "0x1234".
+    #[test]
+    fn a_whole_string_hash_literal_is_looked_up_by_its_hash() {
+        let mut fonts = one_font();
+        let (item, t) = text_item([0.0, 0.0, 100.0, 30.0], 0, "[0x1234]");
+        let mut out = Vec::new();
+        text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
+        assert!(fonts.1.is_empty(), "the hash 0x1234 is in the table: {:?}", fonts.1);
     }
 
     #[test]
