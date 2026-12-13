@@ -5463,6 +5463,13 @@ impl StreamingWorld {
         self.death_owners.remove(&key).unwrap_or(0)
     }
 
+    /// `0x51A2DE`: whether the WeaponThrown row of `weapon` has `+4` (MaxAmmoReserve) at -1, which skips the count of
+    /// `createexplosiveprop`.
+    pub fn weapon_thrown_infinite(&self, weapon: u32) -> Result<bool, String> {
+        let Some(row) = self.weapon_thrown_row(weapon)? else { return Err(format!("0x{weapon:08X}: `0x51A260` finds no WeaponThrown row for the thrown weapon")) };
+        Ok(row.max_ammo_reserve == u32::MAX)
+    }
+
     /// A thrown object appears in the hand (`createexplosiveprop`, `0x51B91D` -> `0x51A260`): the template `template` is
     /// spawned at `pos` and linked to `owner`'s hardpoint that `weapon`'s WeaponThrown row names (`0x51A352`, left or right hand) as `Object.Attach` links a child
     /// ([`mercs2_core::LinkRecord::attached_instance_at`]; INFERRED to be what `0x51A260` hangs, the node is not read), its
@@ -5487,6 +5494,12 @@ impl StreamingWorld {
     pub fn release_object(&mut self, world: &mut mercs2_core::World, key: u32, owner: u32, velocity: [f32; 3]) -> Result<Option<[f32; 3]>, String> {
         if !self.held.remove(&key) {
             return Ok(None);
+        }
+        // `0x51BEB4`..`0x51BEC2` (`0x51B704`..`0x51B712` in the twin handler): every RuntimePhysicalLink child of the held
+        // object has its RtRibbon row's `+0x1C` cleared, so the grenade's `global_ribbon_grenade` children start drawing.
+        let children = self.links.as_ref().map(|l| l.borrow().attached_under(key)).unwrap_or_default();
+        for child in children.into_iter().filter(|&c| c != 0) {
+            self.ribbons.enable(child);
         }
         self.physical_link_erase(owner, key)?;
         let Some((pos, quat)) = self.entity_frame(key) else { return Err(format!("0x{key:08X}: the held object has no place to let go at")) };
