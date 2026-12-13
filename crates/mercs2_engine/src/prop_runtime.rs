@@ -86,6 +86,12 @@ impl PropRuntime {
         &self.controllers
     }
 
+    /// `CtrlRotation` (`0x513C00`) for the `VehiclePart` row node `node`
+    /// ([`BoneControllerRuntime::set_local_rotation`]); how many controllers it switched.
+    pub fn set_local_rotation(&mut self, node: u32, on: bool) -> usize {
+        self.controllers.set_local_rotation(node, on)
+    }
+
     /// Send a door message to this entity (type 0 opens, 1 closes the door the message names): it is
     /// delivered at the next [`Self::advance`].
     pub fn post(&mut self, msg: DoorMessage) {
@@ -186,6 +192,19 @@ impl PropRuntime {
             if let BoneController::Door(d) = c {
                 if let Some(bone) = ma.rig.iter().position(|b| b.name_hash == d.node) {
                     layers.push(PoseLayer { priority: DoorController::PRIORITY, locals: vec![(bone, door_local(d, &ma.rig[bone]))] });
+                }
+            }
+        }
+        for c in self.controllers.controllers() {
+            if let BoneController::LocalRotation(l) = c {
+                if let Some(bone) = ma.rig.iter().position(|b| b.name_hash == l.bone) {
+                    let r = mat_to_qs(&ma.rig[bone].local_bind);
+                    let reference = [
+                        r.translation[0], r.translation[1], r.translation[2], 0.0, r.rotation[0], r.rotation[1], r.rotation[2], r.rotation[3], r.scale[0], r.scale[1], r.scale[2], 0.0,
+                    ];
+                    let w = l.pose(&reference);
+                    let local = QsTransform { translation: [w[0], w[1], w[2]], rotation: [w[4], w[5], w[6], w[7]], scale: [w[8], w[9], w[10]] };
+                    layers.push(PoseLayer { priority: l.priority, locals: vec![(bone, local)] });
                 }
             }
         }
