@@ -103,12 +103,13 @@ pub trait SoundSource {
     fn engine_reading(&self, vehicle: u32) -> Option<Reading>;
     /// The vehicles with a reading.
     fn engine_vehicles(&self) -> Vec<u32>;
-    /// The weapon a character holds: `FUN_00527500(owner)` (a SecuROM slot, `0x024590D0`; its body is not read). INFERRED
-    /// from the Xbox twin, `FUN_8228E058(owner, 1, 0)`: the inventory record's word 0 (the equipped primary), else
-    /// word 3 (`GetPrimaryWeapon`'s fallback, `0x005BEA67`); 0 for none.
+    /// The weapon a character holds: `FUN_00527500(owner)` (slot `0x024590D0` -> `0x518F40`, PROVEN): the inventory record's
+    /// `+0x00` (the equipped primary), else the first carried class-0 weapon whose edge has bit 0 and is not the record's
+    /// `+0x0C` (`FUN_00526F30`, [`mercs2_combat::switch::held_weapon`]); 0 for none.
     fn held_weapon(&self, owner: u32) -> u32;
     /// The surface material under a character's feet; `None` when the port cannot read it. Retail reads the human object's
-    /// slot `+0x70` (`0x005FCAD2`), then a material lookup `FUN_005FD210` when that answers 0; neither body is read.
+    /// slot `+0x70` (`0x005FCAD2`; `mov eax, [ecx+0x3F8]`, whose writer is not read), then `FUN_005FD210` when that answers 0
+    /// (a 32-entry memo of the surface query `0x632150`, partly read).
     fn ground_surface(&self, guid: u32) -> Option<u32>;
 }
 
