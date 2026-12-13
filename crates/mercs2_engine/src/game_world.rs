@@ -2173,6 +2173,9 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
                 self.sw.queue_object_script_activate(key);
             }
             self.sw.ribbons.end(key);
+            if self.sw.sound_effect_row(key).is_some() {
+                self.sw.sound_objects.push((key, None));
+            }
             self.sw.model_name_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             if !self.sw.weapon_listeners(key).is_empty() {
                 match &mut self.present {
@@ -2994,6 +2997,9 @@ pub struct StreamingWorld {
     shakes: Vec<(u32, u32)>,
     /// The entities with an `Explosive` row whose complete ran, with their templates ([`Self::take_explosives`]).
     explosives: Vec<(u32, u32)>,
+    /// The objects whose activation completed with a `SoundEffect` row of CreationEvent 1, and the deactivated ones with a row
+    /// (`None`), in order ([`Self::take_sound_objects`]).
+    sound_objects: Vec<(u32, Option<crate::combat::stats::SoundEffectRow>)>,
     /// While a kill's, a shot's or a round's spawns run, their keys whose template plays an effect are kept in `spawned_effects`.
     keeps_effects: bool,
     spawned_effects: Vec<(u32, u32)>,
@@ -3300,6 +3306,7 @@ impl StreamingWorld {
             ribbons: Default::default(),
             shakes: Vec::new(),
             explosives: Vec::new(),
+            sound_objects: Vec::new(),
             keeps_effects: false,
             spawned_effects: Vec::new(),
             round_models: std::collections::BTreeSet::new(),
@@ -5070,6 +5077,9 @@ impl StreamingWorld {
     /// The `Explosive` and `RedEffectComponent` producers' part of a complete: the entity is kept for the explosion pass
     /// (`0x0066AE30`) and, when a kill spawned it, for the effect its template plays (`0x00488D70`).
     fn blast_complete(&mut self, key: u32) {
+        if let Some(row) = self.sound_effect_row(key).filter(|r| r.creation_event == 1) {
+            self.sound_objects.push((key, Some(row)));
+        }
         let Some(template) = self.guids.borrow().scene(key).map(|r| r.template) else { return };
         let t = &self.templates.weapons;
         if t.camera_shake.contains_key(&template) {
@@ -5107,6 +5117,18 @@ impl StreamingWorld {
         ribbons.step(dt, |key| self.entity_frame(key));
         self.ribbons = ribbons;
         self.ribbons.strips()
+    }
+
+    /// What the `SoundEffect` listener's complete (`0x0066DAF0`) and deactivate (`0x0066DC60`) met since the last call, in
+    /// order: an object with a creation sound, whose draw is still to be made, or (`None`) a deactivated object with a row.
+    pub fn take_sound_objects(&mut self) -> Vec<(u32, Option<crate::combat::stats::SoundEffectRow>)> {
+        std::mem::take(&mut self.sound_objects)
+    }
+
+    /// A diagnostic: how many runtime lights, ribbons, drawn objects, rounds with a row and model references are held now.
+    pub fn held_counts(&self) -> [usize; 5] {
+        let refs = self.model_refs.values().map(|&n| n as usize).sum();
+        [self.catalog.runtime_lights().count(), self.ribbons.len(), self.prop_ents.len(), self.round_rows.len(), refs]
     }
 
     /// The entities that shake the camera (`0x00667B00`) since the last call, with their templates.
