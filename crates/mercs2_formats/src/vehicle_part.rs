@@ -39,6 +39,12 @@ pub fn lamp_part_id(name: &str) -> Option<u32> {
     }
 }
 
+/// Whether `Vehicle.SetParts` (`0x5E9AA0`) takes `name` as a part: the exe's switch maps eight name hashes to the
+/// ids 1 to 8 and answers `true` for each; any other name goes to its argument-error tail `0x4B2A50`.
+pub fn set_parts_name(name: &str) -> bool {
+    matches!(pandemic_hash_m2(name), 0x8194_F448 | 0xDD45_B6C3 | 0x7139_75A4 | 0xC079_3C78 | 0x98F3_790F | 0x4905_C3BD | 0xE91F_1B2F | 0x3273_505D)
+}
+
 /// Every template's `VehiclePart` rows, by template key, in container order. A record that is not
 /// fixed-size, or a row without one of the four words, is an error.
 pub fn template_vehicle_parts(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<VehiclePart>>, String> {
