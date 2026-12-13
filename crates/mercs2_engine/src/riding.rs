@@ -144,7 +144,35 @@ pub fn drain_seat_changes(
         }
     }
     apply_seat_changes(&mut world.borrow_mut(), &guids.borrow(), &stream.borrow(), game, havok, &changes)?;
+    let spots = stream.borrow_mut().take_exit_spots();
+    for (rider, vehicle) in spots {
+        exit_spot_test(game, havok, &guids.borrow(), rider, vehicle);
+    }
     Ok(changes.len())
+}
+
+/// `0x53C2C0`'s spot test after `ExitVehicleComplete` (`0x53C4D9`..`0x53C509`): `0x665AF0` (the rider's SceneObject row), the
+/// ignored vehicle `0x53C1F0`, and `0x533EC0(0, position, [0xD1BDD8], rider, ignored, 0)` ([`crate::exit_spot::spot`]). A
+/// spot that is not free runs `0x53AEA0` in the exe: a SecuROM VM stub (`0x24BA180`) whose body is not read, so it is LOGGED
+/// once and the rider stays where he is. A query the port cannot answer is LOGGED once and moves nothing either.
+fn exit_spot_test(game: &crate::havok::HavokGame, havok: &mut mercs2_physics::hkp::HavokWorld, guids: &GuidMap, rider: u32, vehicle: u32) {
+    use crate::exit_spot::{ignored_vehicle, spot, Spot, SpotQuery, STANDING_HEIGHT};
+    static ANNOUNCED: [std::sync::atomic::AtomicBool; 2] = [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
+    let announce = |k: usize, line: String| {
+        if !ANNOUNCED[k].swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("{line}");
+        }
+    };
+    let Some(row) = guids.scene(rider) else { return };
+    let q = SpotQuery { position: row.pos, height: STANDING_HEIGHT, mask: 0, rider, ignored: ignored_vehicle(game, guids, vehicle), probe: false };
+    match spot(game, havok, &q) {
+        Ok(Spot::Free) => println!("[exit] 0x{rider:08X} left 0x{vehicle:08X}: the spot {:.3?} is free (0x533EC0)", q.position),
+        Ok(not_free) => {
+            println!("[exit] 0x{rider:08X} left 0x{vehicle:08X}: the spot {:.3?} is not free ({not_free:?}, 0x533EC0)", q.position);
+            announce(0, "[unported] 0x53AEA0: the placement of a rider whose exit spot is not free is a SecuROM VM stub (0x24BA180), not read; the rider stays where he is".to_string());
+        }
+        Err(e) => announce(1, format!("[unported] 0x533EC0 for rider 0x{rider:08X}: {e}; the rider stays where he is")),
+    }
 }
 
 /// `pandemic_hash_m2("EnterVehicleImmediate")`, the event the instant seat posts (`0x53A249`).
