@@ -662,6 +662,8 @@ struct EventManager {
     /// The engine host the vehicle labels of an `ObjectInSeat` filter are read from ([`VehicleFilter::Label`]).
     /// Set by [`install`], which owns the host for the VM's lifetime.
     host: Option<SharedHost>,
+    /// The kinds whose unfed registration has been named in the log (one line per kind, see [`log_unfed_kind`]).
+    unfed_logged: std::collections::BTreeSet<i64>,
 }
 
 type Mgr = Rc<RefCell<EventManager>>;
@@ -809,6 +811,16 @@ fn remove_registration(mgr: &Mgr, h: i64) {
     }
 }
 
+/// A kind no branch of [`make`] feeds: its handler is registered and never answered. Named once per kind, so a script that
+/// waits on it shows in the log why nothing comes (the exe's table row says what feeds it; `HANDOVER_EVENTS_3V.md`).
+fn log_unfed_kind(mgr: &Mgr, kind: i64) {
+    if !mgr.borrow_mut().unfed_logged.insert(kind) {
+        return;
+    }
+    let name = KINDS.iter().find(|(_, k)| *k == kind).map_or("(not a kind of the table)", |(n, _)| *n);
+    eprintln!("[events] Event.{name} (kind {kind}): the handler is registered and never answered (this kind is not fed, unported)");
+}
+
 /// `Event.Create` / `Event.CreatePersistent` body: register a handler, return its integer handle
 /// (`None` = the condition's arguments were rejected and nothing was registered → nil).
 fn make(
@@ -884,6 +896,7 @@ fn make(
         let owner = params.get::<Guid>(1).unwrap_or(Guid::NONE);
         (None, None, None, None, owner.opt(), None)
     } else {
+        log_unfed_kind(mgr, kind);
         (None, None, None, None, None, None)
     };
     // The registration's parse runs here, before the record joins the active list (`0x5EB480`:
