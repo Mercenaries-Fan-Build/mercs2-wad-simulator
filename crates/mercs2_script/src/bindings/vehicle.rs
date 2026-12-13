@@ -106,9 +106,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("OpenDoor", lua.create_function(move |_, veh: Guid| { h.borrow_mut().vehicle_set_door(veh.raw(), true); Ok(()) })?)?;
+    b.real("OpenDoor", lua.create_function(move |_, (veh, door): (Guid, String)| { h.borrow_mut().vehicle_set_door(veh.raw(), &door, true); Ok(()) })?)?;
     let h = host.clone();
-    b.real("CloseDoor", lua.create_function(move |_, veh: Guid| { h.borrow_mut().vehicle_set_door(veh.raw(), false); Ok(()) })?)?;
+    b.real("CloseDoor", lua.create_function(move |_, (veh, door): (Guid, String)| { h.borrow_mut().vehicle_set_door(veh.raw(), &door, false); Ok(()) })?)?;
     let h = host.clone();
     b.real("SetCanPlayerUse", lua.create_function(move |_, (veh, can): (Guid, bool)| { h.borrow_mut().vehicle_set_can_player_use(veh.raw(), can); Ok(()) })?)?;
     let h = host.clone();
