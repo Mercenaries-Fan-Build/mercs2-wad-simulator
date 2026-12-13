@@ -8286,11 +8286,12 @@ mod tests {
         humans_commit_rows(&ecs.borrow(), &mut guids.borrow_mut()).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(guids.borrow().scene(k2).copied(), Some(mercs2_core::SceneRow { pos: at.to_array(), quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 0 }));
         assert!(guids.borrow_mut().take_transform_writes().is_empty(), "the insert is not heard either");
-        // An on-foot human whose entity has no key is an error.
+        // An on-foot human whose entity has no key (the delete queue destroyed it, its actor waits for the drain)
+        // commits nothing and writes no row.
         let c = ecs.borrow_mut().spawn((mercs2_core::Transform::from_translation(at),));
         activate_human(&mut ecs.borrow_mut(), &mut game, &mut world, c, 0x4000_539A, &mattias(), at, Riding::OnFoot).unwrap_or_else(|e| panic!("{e}"));
-        let err = humans_commit_rows(&ecs.borrow(), &mut guids.borrow_mut()).unwrap_err();
-        assert!(err.contains("no entity key"), "{err}");
+        humans_commit_rows(&ecs.borrow(), &mut guids.borrow_mut()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(guids.borrow().scene(0x4000_539A).is_none(), "no row for the unkeyed human");
     }
 
     /// The link's entity-added callback (`0x41C190`): a body added asleep is woken when the square
