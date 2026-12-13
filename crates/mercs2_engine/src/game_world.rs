@@ -6361,8 +6361,9 @@ impl StreamingWorld {
     /// ([`Self::entrance_seat`]); failing those it posts kind 1 and answers `None` (`0x53934E`..`0x5393A3`; the event's
     /// object and target are INFERRED to be the rider and the entrance). Otherwise a rider without a HumanStateMachine row
     /// (`0x534790`, a SecuROM split that answers its presence, `0x0291D000`) is seated at once (`0x5390C5`:
-    /// [`Self::immediate_seat`]). A rider with one takes the animated routes (`0x534A50`, `0x5347F0`, RiderLink states 5 /
-    /// 6 / 8, the message `0x32F44843`), which are not ported: it is seated by `0x539FF0` instead, named once.
+    /// [`Self::immediate_seat`]). A rider with one takes the animated door route when `animated` (`0x534A50`, RiderLink
+    /// states 6 / 1, the messages `0x32F44843` / `0xFDB50EC7`); the other routes of `0x538FE0` (named once below) and a rider
+    /// whose enter handles do not resolve are seated by `0x539FF0`, named once.
     /// Answers [`EntranceEntered`].
     pub fn entrance_enter(&mut self, rider: u32, entrance: u32, animated: bool) -> Result<EntranceEntered, String> {
         let seat = if self.alive(rider)? && self.seat_of_rider(rider).is_none() && self.has_entrance_parameters(entrance) { self.entrance_seat(entrance, rider) } else { None };
@@ -6378,7 +6379,7 @@ impl StreamingWorld {
                 return Ok(if self.animated_enter(rider, seat, entrance)? { EntranceEntered::Seated(seat) } else { EntranceEntered::NotSeated });
             }
             self.unported_once("538fe0-no-clip", || {
-                "0x538FE0 the animated enter of a vehicle whose VehicleAnimationLookup rows for the enter handles resolve to the placeholder clip 0x9D886544 (the motorcycles): what the exe's node does with the placeholder is not read (HANDOVER_ENTRANCE_8I item 7), so the rider is seated by the immediate seat 0x539FF0".to_string()
+                "0x538FE0 the animated enter of a vehicle whose enter handles do not all resolve to a clip that plays once (a composite, a looping or a missing ActionTable row): the rider is seated by the immediate seat 0x539FF0".to_string()
             });
         }
         Ok(if self.immediate_seat(rider, seat)? { EntranceEntered::Seated(seat) } else { EntranceEntered::NotSeated })
