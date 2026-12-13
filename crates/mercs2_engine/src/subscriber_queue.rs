@@ -770,15 +770,22 @@ pub struct TransitionQueueGame {
     /// The records bit 6's reader `0x51CFF0` took, which the weapon owner's action handler reads
     /// ([`Self::take_weapon_records`]). INFERRED: that `0x51CFF0` hands the hero's transitions to `FUN_0051C200`.
     weapon_records: Vec<StateTransition>,
+    /// The records bit 1's reader `0x5EB560` took, which the `Event.HumanStateTransition` registrations test
+    /// ([`Self::take_listener_records`]).
+    listener_records: Vec<StateTransition>,
 }
 
 impl Default for TransitionQueueGame {
     fn default() -> Self {
         let mut queue = TransitionQueue::default();
         let handles = TRANSITION_SUBSCRIBERS.map(|_| queue.subscribe());
-        TransitionQueueGame { queue, handles, taken: [0; 8], weapon_records: Vec::new() }
+        TransitionQueueGame { queue, handles, taken: [0; 8], weapon_records: Vec::new(), listener_records: Vec::new() }
     }
 }
+
+/// [`TRANSITION_SUBSCRIBERS`]' index of the event system's listener reader (bit 1): its records go to the
+/// `Event.HumanStateTransition` registrations ([`TransitionQueueGame::take_listener_records`]).
+pub const TRANSITION_LISTENERS: usize = 1;
 
 /// [`TRANSITION_SUBSCRIBERS`]' index of the object `0x1532FB0`'s reader `0x51CFF0` (bit 6): its records go to the weapon
 /// owner's action handler ([`TransitionQueueGame::take_weapon_records`]).
@@ -788,6 +795,11 @@ impl TransitionQueueGame {
     /// The records bit 6's reader took since the last call, in order.
     pub fn take_weapon_records(&mut self) -> Vec<StateTransition> {
         std::mem::take(&mut self.weapon_records)
+    }
+
+    /// The records bit 1's reader took since the last call, in order.
+    pub fn take_listener_records(&mut self) -> Vec<StateTransition> {
+        std::mem::take(&mut self.listener_records)
     }
 
     /// The post `0x68CF20` ([`SubscriberQueue::post`]): whether the record went in.
@@ -821,6 +833,11 @@ impl TransitionQueueGame {
             }
             if sub == TRANSITION_WEAPON {
                 self.weapon_records.extend_from_slice(&records);
+                taken += records.len();
+                continue;
+            }
+            if sub == TRANSITION_LISTENERS {
+                self.listener_records.extend_from_slice(&records);
                 taken += records.len();
                 continue;
             }
