@@ -24,7 +24,7 @@ const FIRST_HOLDS: f32 = 1.05;
 /// A goal that weighs no more than this is gone (`0xB977F8`).
 const GOAL_GONE: f32 = 1.0e-4;
 /// The standing goal of everyone: idle with this weight, kept (`mind + 0x754`, the agents of the mid-mission dump).
-const STANDING_GOAL: Goal = Goal { kind: kind::IDLE, target: 0, weight: 0.05, keep: 1.0, at: None, along: None, running: false };
+const STANDING_GOAL: Goal = Goal { weight: 0.05, ..Goal::of(kind::IDLE, 0) };
 /// What a script's goal weighs without a priority (`0xBEB540`).
 pub const SCRIPT_WEIGHT: f32 = 4.5;
 
@@ -71,10 +71,73 @@ pub struct Goal {
     pub keep: f32,
     /// `+0x10`: the place it is about.
     pub at: Option<Vec3>,
+    /// `+0x1C`: which seats will do, for [`kind::USE`] ([`role_seats`]).
+    pub seats: i32,
     /// `+0x20..+0x28`: how he goes along the path that is its target.
     pub along: Option<Along>,
     /// `+0x34`: the plan being run is for this goal.
     pub running: bool,
+}
+
+impl Goal {
+    /// A goal as the exe makes one before it fills it in (`0x5A6183`): any seat will do.
+    pub const fn of(kind: u32, target: u32) -> Goal {
+        Goal { kind, target, weight: 0.0, keep: 1.0, at: None, seats: ANY_SEAT, along: None, running: false }
+    }
+}
+
+/// Every seat will do, the better one first.
+pub const ANY_SEAT: i32 = -1;
+
+/// The seats a `Role` of "Enter" names (`0x5A48E0` -> `0x24746A0`), the bits a seat is worth ([`seat_worth`]). "driver",
+/// "gunner" and "passenger" ask for that one; the other three take one of them out (their words are not known, no shipped
+/// script says them); anything else is any seat.
+pub fn role_seats(role: u32) -> i32 {
+    match role {
+        0xF864_DCAF => 4,
+        0xBD19_5A80 => 2,
+        0xD124_7BFB => 1,
+        0x0651_F7BD => !2,
+        0x1F7D_2B60 => !1,
+        0x5C37_CE6A => !4,
+        _ => ANY_SEAT,
+    }
+}
+
+/// `0x536FF0`: what a seat is worth to someone who wants `seats`, by its `SeatParameters` word: the driver's 4, a gunner's
+/// 2, a plain one 1; 0 for one he does not want.
+pub fn seat_worth(word: u32, seats: i32) -> f32 {
+    let mut worth = if word & 1 != 0 { 4 } else { 0 };
+    if word & 2 != 0 {
+        worth |= 2;
+    } else if word & 4 == 0 && worth == 0 {
+        worth = 1;
+    }
+    (worth & seats) as f32
+}
+
+/// `0x536E5C`..`0x536F94`: how good an entrance of a vehicle is for someone `far` (the square) from it: the nearer the
+/// better, and a tenth of that for one in the `middle` of the vehicle (the square of 0.6 of its width) he is not at.
+pub fn entrance_worth(far: f32, from_middle: f32, middle: f32) -> f32 {
+    let worth = 1.0 / (far + 1.0);
+    if far > middle && middle > from_middle { worth * 0.1 } else { worth }
+}
+
+/// A way into a vehicle (`0x537160`): the seat, its entrance, and where they are now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WayIn {
+    pub vehicle: u32,
+    pub seat: u32,
+    pub entrance: u32,
+    /// Where the entrance is, and which way one faces there.
+    pub at: Vec3,
+    pub facing: Vec3,
+    /// `EntranceParameters +0x00`: from how far it is used.
+    pub reach: f32,
+    /// Nobody else sits there (`0x54BEE0`), and the vehicle stands on its wheels (`0x584FB0`).
+    pub open: bool,
+    /// How fast the vehicle moves.
+    pub speed: f32,
 }
 
 /// What a script says with "PathMove" (`0x5A62E0`..`0x5A6692`).
@@ -339,6 +402,10 @@ pub struct Own {
     pub start: StartFacts,
     /// He sits in a seat (`inner + 0x398`).
     pub seat_link: bool,
+    /// The vehicle of that seat (`inner + 0x39C`), 0 for none.
+    pub vehicle: u32,
+    /// The way into what his goal says to use ([`Mind::way_wanted`]).
+    pub way: Option<WayIn>,
     /// The weapon in his hands.
     pub weapon: Option<WeaponFacts>,
     /// What he has to throw (`inner + 0x4EC`).
@@ -428,6 +495,8 @@ pub trait MindWorld {
     fn in_the_way(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> Option<crate::search::Struck>;
     /// `own` claims a place behind something ([`crate::cover::Claims::claim`]). False when it is someone else's.
     fn claim(&mut self, own: u32, cover: &crate::cover::Cover, worth: f32) -> bool;
+    /// `0x538B50`: he claims a seat for `time` seconds; false when someone who has less way to it did.
+    fn claim_seat(&mut self, own: u32, seat: u32, worth: f32, time: f32) -> bool;
     /// A draw of the game's random numbers (`0xDFCBAC`), in [0, 1).
     fn unit(&mut self) -> f32;
     /// `0x825190`: a normal draw, made of two others. They give two; `spare` keeps the second for the next time.
@@ -484,6 +553,10 @@ pub enum Command {
     Reload { weapon: u32 },
     /// An event for his HumanStateMachine ([`crate::place::event`]), posted at `0x423D10`.
     Act(u32),
+    /// `0x56B300`: he uses an entrance, the link event (kind 0) of the player's Use.
+    Enter { entrance: u32, seat: u32 },
+    /// `0x56B390`: he gets out of his seat, the link event of kind 4.
+    GetOut,
 }
 
 /// What the run of an action answers (`0x581D60`).
@@ -554,7 +627,20 @@ pub struct Mind {
     part: Looking,
     /// `inner + 0x00`: the way he turns to, zero when he need not.
     turn_to: Vec3,
+    /// `inner + 0x7F4`: the seat and the entrance he is on his way to.
+    way: Option<(u32, u32)>,
+    /// The orders that are over since they were last asked for, and whether he did what they said: what `0x567DB0` tells
+    /// their `Callback`.
+    over: Vec<(u32, bool)>,
 }
+
+/// How long and how much a seat is claimed (`0xB9B700`, `0xB9B724`: what is left of 40 m of way), and how far someone goes
+/// to one without an order (`0xBD2154`).
+const SEAT_HELD: f32 = 5.0;
+const SEAT_WORTH: f32 = 40.0;
+const SEAT_FAR: f32 = 25.0;
+/// How long getting out may take (`0xB9B700`).
+const EXIT_TIME: f32 = 5.0;
 
 /// The parts of HumanInvestigate (`0x54E668`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -610,10 +696,22 @@ impl Mind {
         }
     }
 
-    /// `0x568FE0` / `0x569260`: the goal that rules is over.
-    fn goal_over(&mut self) {
+    /// The orders that are over since the last call, by handle, and whether they were carried out.
+    pub fn take_over(&mut self) -> Vec<(u32, bool)> {
+        std::mem::take(&mut self.over)
+    }
+
+    /// What he is told to use, which seats of it will do, and the seat and entrance he is on his way to.
+    pub fn way_wanted(&self) -> Option<(u32, i32, Option<(u32, u32)>)> {
+        let goal = [self.goal(), self.orders.first()].into_iter().flatten().find(|g| g.kind == kind::USE && g.target != 0)?;
+        Some((goal.target, goal.seats, self.way.filter(|_| self.action().is_some_and(|a| a.name == "HumanUse"))))
+    }
+
+    /// `0x568FE0` / `0x569260`: the goal that rules is over, carried out (`done`) or given up.
+    fn goal_over(&mut self, done: bool) {
         if self.ordered() {
             let handle = self.orders.list[0].0;
+            self.over.push((handle, done));
             self.orders.remove(handle);
         } else {
             self.goals.pop();
@@ -670,7 +768,7 @@ impl Mind {
             return;
         }
         if shot.felt_at(own.pos) <= 0.0 {
-            self.goals.push(Goal { kind: kind::TURN, target: 0, weight: FAR_SHOT_WEIGHT, keep: TURN_KEEP, at: Some(shot.from), along: None, running: false });
+            self.goals.push(Goal { weight: FAR_SHOT_WEIGHT, keep: TURN_KEEP, at: Some(shot.from), ..Goal::of(kind::TURN, 0) });
             self.alert = (self.alert + 1.0).min(SHOT_ALERT_MOST);
             return;
         }
@@ -698,7 +796,7 @@ impl Mind {
         let on_foot = own.start.kind == 0;
         if relation <= SUSPECT {
             if on_foot {
-                self.goals.push(Goal { kind: kind::INVESTIGATE, target: 0, weight: SHOT_WEIGHT, keep: 1.0, at: Some(at), along: None, running: false });
+                self.goals.push(Goal { weight: SHOT_WEIGHT, at: Some(at), ..Goal::of(kind::INVESTIGATE, 0) });
             } else {
                 world.unported("looking round from a seat for who shot", 0x57_3B50);
             }
@@ -707,7 +805,7 @@ impl Mind {
         }
         self.alert = (self.alert + 0.25).min(SHOT_ALERT_MOST);
         if on_foot && self.goal().is_none_or(|g| g.kind != kind::ATTACK) {
-            self.goals.push(Goal { kind: kind::TURN, target: 0, weight: SHOT_WEIGHT, keep: TURN_KEEP, at: Some(from), along: None, running: false });
+            self.goals.push(Goal { weight: SHOT_WEIGHT, keep: TURN_KEEP, at: Some(from), ..Goal::of(kind::TURN, 0) });
         }
     }
 
@@ -818,7 +916,7 @@ impl Mind {
             }
         }
         if let Some((guid, weight)) = self.target {
-            self.goals.push(Goal { kind: kind::ATTACK, target: guid, weight: weight * GOAL_WEIGHT, keep: SENSED_KEEP, at: None, along: None, running: false });
+            self.goals.push(Goal { weight: weight * GOAL_WEIGHT, keep: SENSED_KEEP, ..Goal::of(kind::ATTACK, guid) });
         }
     }
 
@@ -830,7 +928,13 @@ impl Mind {
         }
         let Some(goal) = self.goal().copied() else { return };
         if goal.kind == kind::ATTACK && !self.learn_of(own, people, goal.target) {
-            self.goal_over();
+            self.goal_over(false);
+            return;
+        }
+        // `0x574EB1`: no seat for him, no goal
+        self.way = own.way.filter(|w| goal.kind == kind::USE && w.vehicle == goal.target).map(|w| (w.seat, w.entrance));
+        if goal.kind == kind::USE && self.way.is_none() {
+            self.goal_over(false);
             return;
         }
         let mut start = own.start;
@@ -842,7 +946,7 @@ impl Mind {
         }
         let steps = state.and_then(|s| planner::plan_for(goal.kind, &s, &start, own.seat_link, ordered, planner::goal_chain(goal.kind)));
         let Some(steps) = steps else {
-            self.goal_over();
+            self.goal_over(false);
             return;
         };
         self.end_step(own, out);
@@ -903,7 +1007,7 @@ impl Mind {
             });
         if !more {
             self.plan = None;
-            self.goal_over();
+            self.goal_over(outcome == Outcome::Done);
         }
     }
 
@@ -999,6 +1103,20 @@ impl Mind {
                 self.turn(own, out)
             }
             "HumanInvestigate" => self.investigate(own, fresh, dt, out, world),
+            "HumanUse" => self.use_vehicle(own, out, world),
+            // `0x54C8E0`, `0x54C930`: out of the seat, for five seconds at most
+            "HumanExit" => {
+                if fresh && own.seat_link {
+                    out.push(Command::GetOut);
+                }
+                if own.start.kind == 0 {
+                    Outcome::Done
+                } else if self.acting > EXIT_TIME {
+                    Outcome::Failed
+                } else {
+                    Outcome::Goes
+                }
+            }
             name => {
                 if fresh {
                     world.unported(name, action.slots[0]);
@@ -1006,6 +1124,38 @@ impl Mind {
                 Outcome::Goes
             }
         }
+    }
+
+    /// `0x54BA80`, with `0x54BEB0` before it: to the entrance, and in. He is done when he belongs to the vehicle, which he
+    /// does from the start of the climb on.
+    fn use_vehicle(&mut self, own: &Own, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
+        let Some(way) = own.way.filter(|w| self.way == Some((w.seat, w.entrance))) else { return Outcome::Failed };
+        let to = way.at - own.pos;
+        let far = to.length();
+        if !way.open || !world.claim_seat(own.guid, way.seat, SEAT_WORTH - far, SEAT_HELD) {
+            return Outcome::Failed;
+        }
+        if place::leave_cover(own, out) {
+            return Outcome::Goes;
+        }
+        if own.vehicle == way.vehicle {
+            return Outcome::Done;
+        }
+        if !self.ordered() && far > SEAT_FAR {
+            return Outcome::Failed;
+        }
+        if far > way.reach {
+            let speed = if own.moving && way.speed > own.start.speed { own.speeds.hurries } else { own.speeds.after };
+            out.push(Command::Walk { to: way.at, speed });
+            return Outcome::Goes;
+        }
+        out.push(Command::Move(Vec3::ZERO));
+        out.push(Command::Look(way.facing));
+        if !world.claim_seat(own.guid, way.seat, SEAT_WORTH, SEAT_HELD) {
+            return Outcome::Failed;
+        }
+        out.push(Command::Enter { entrance: way.entrance, seat: way.seat });
+        Outcome::Goes
     }
 
     /// `0x558EA0`, `0x558EC0`: the place the goal that rules is about, also in the think that chose it.
@@ -1172,6 +1322,8 @@ pub(crate) mod tests {
             view_cos: 0.0,
             start: StartFacts { weapon_ready: true, ..StartFacts::default() },
             seat_link: false,
+            vehicle: 0,
+            way: None,
             weapon: Some(WeaponFacts { guid: 7, hint: RIFLE, held, empty: false, low: false }),
             thrown: None,
             action: 0xB4DA_003B,
@@ -1179,7 +1331,7 @@ pub(crate) mod tests {
             middle: Vec3::Y,
             behavior: AiBehavior { no_grenades: true, ..AiBehavior::default() },
             moving: false,
-            speeds: Speeds { after: 0.6, fight: 0.3, wary: 0.5, skill: crate::fight::Skill { steady: 0.4, unfair: 0.8 } },
+            speeds: Speeds { after: 0.6, fight: 0.3, hurries: 1.0, wary: 0.5, skill: crate::fight::Skill { steady: 0.4, unfair: 0.8 } },
             anchor: None,
             bound_to: Vec3::ZERO,
             goal_at: None,
@@ -1299,6 +1451,9 @@ pub(crate) mod tests {
             (from.z < 10.0 && to.z == 22.0).then(|| crate::search::Struck { point: from.with_z(10.0), fraction: 0.5, owner: 9, kind: 5 })
         }
         fn claim(&mut self, _: u32, _: &crate::cover::Cover, _: f32) -> bool {
+            true
+        }
+        fn claim_seat(&mut self, _: u32, _: u32, _: f32, _: f32) -> bool {
             true
         }
         fn unit(&mut self) -> f32 {
@@ -1560,7 +1715,7 @@ pub(crate) mod tests {
         let mut m = Mind::default();
         run(&mut m, &[hero(-100.0, 12.0)], 3.0);
         assert_eq!(m.action().map(|a| a.name), Some("HumanCombat"));
-        let order = |kind, target, weight| Goal { kind, target, weight, keep: 1.0, at: None, along: None, running: false };
+        let order = |kind, target, weight| Goal { weight, ..Goal::of(kind, target) };
         assert_eq!(m.orders.push(order(kind::IDLE, 0, 14.0)), Some(1));
         let log = run(&mut m, &[hero(-100.0, 12.0)], 5.0);
         assert_eq!(m.action().map(|a| a.name), Some("HumanIdle"));
@@ -1575,7 +1730,7 @@ pub(crate) mod tests {
     /// A script's order to attack holds against someone he likes; a light one does not stop his own fight.
     #[test]
     fn an_order_weighs_against_his_own_goals() {
-        let order = |kind, target, weight| Goal { kind, target, weight, keep: 1.0, at: None, along: None, running: false };
+        let order = |kind, target, weight| Goal { weight, ..Goal::of(kind, target) };
         let mut m = Mind::default();
         m.orders.push(order(kind::ATTACK, HERO, 4.5));
         assert!(run(&mut m, &[hero(100.0, 12.0)], 3.0).iter().any(|c| matches!(c.1, Command::Press { .. })));
@@ -1595,7 +1750,7 @@ pub(crate) mod tests {
     #[test]
     fn a_path_is_followed_as_the_script_says() {
         let along = |after, haste, timeout| Along { start: 2, after, reverse: true, haste, timeout };
-        let goal = |a| Goal { kind: kind::PATH, target: 9, weight: 14.0, keep: 1.0, at: Some(Vec3::ZERO), along: Some(a), running: false };
+        let goal = |a| Goal { weight: 14.0, at: Some(Vec3::ZERO), along: Some(a), ..Goal::of(kind::PATH, 9) };
         let mut field = Field { free: [false; 2], draws: vec![1], wait: 0.0 };
         let mut own = Own { on_way: true, goal_at: Some(Vec3::ZERO), ..soldier(false) };
         let mut m = Mind::default();
@@ -1689,10 +1844,55 @@ pub(crate) mod tests {
         assert_eq!((m.target(), m.known().len()), (None, 0));
     }
 
+    /// The gunner of the missions ("Enter", `Role` "gunner"): to the entrance, in, and his order is over; then out again.
+    /// Nothing of it when the seat is taken from under him.
+    #[test]
+    fn he_gets_into_the_seat_he_is_told_to() {
+        let car = 0x4000_0010;
+        let way = WayIn { vehicle: car, seat: 3, entrance: 4, at: Vec3::new(0.0, 0.0, 10.0), facing: Vec3::X, reach: 2.0, open: true, speed: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![1], wait: 0.0 };
+        let mut own = Own { way: Some(way), ..soldier(false) };
+        let mut m = Mind::default();
+        let order = |kind, target| Goal { weight: 14.0, seats: role_seats(0xBD19_5A80), ..Goal::of(kind, target) };
+        m.orders.push(order(kind::USE, car));
+        assert_eq!(m.way_wanted(), Some((car, 2, None)));
+        let out = m.think(&own, &[], DT, &mut field);
+        assert!(out.contains(&Command::Walk { to: way.at, speed: own.speeds.after }));
+        assert_eq!(m.way_wanted(), Some((car, 2, Some((3, 4)))));
+        own.pos = Vec3::new(0.0, 0.0, 8.5);
+        let out = m.think(&own, &[], DT, &mut field);
+        assert!(out.contains(&Command::Enter { entrance: 4, seat: 3 }) && out.contains(&Command::Look(Vec3::X)));
+        assert!(m.take_over().is_empty());
+        (own.vehicle, own.seat_link, own.start.kind, own.start.in_vehicle) = (car, true, 7, true);
+        m.think(&own, &[], DT, &mut field);
+        assert_eq!(m.take_over(), [(1, true)]);
+        m.orders.push(order(kind::EXIT, 0));
+        assert!(m.think(&own, &[], DT, &mut field).contains(&Command::GetOut));
+        (own.vehicle, own.seat_link, own.start.kind, own.start.in_vehicle) = (0, false, 0, false);
+        m.think(&own, &[], DT, &mut field);
+        assert_eq!(m.take_over(), [(2, true)]);
+        m.orders.push(order(kind::USE, car));
+        m.think(&own, &[], DT, &mut field);
+        own.way = Some(WayIn { open: false, ..way });
+        m.think(&own, &[], DT, &mut field);
+        assert_eq!(m.take_over(), [(3, false)]);
+    }
+
+    /// `0x536FF0` and `0x24746A0`: the driver's seat is worth 4, a gunner's 2, a plain one 1, any of them without a role.
+    #[test]
+    fn a_role_picks_the_seat() {
+        let worth = |role| [1, 2, 0, 4].map(|word| seat_worth(word, role_seats(role)));
+        assert_eq!(worth(0xF864_DCAF), [4.0, 0.0, 0.0, 0.0]);
+        assert_eq!(worth(0xBD19_5A80), [0.0, 2.0, 0.0, 0.0]);
+        assert_eq!(worth(0xD124_7BFB), [0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(worth(0), [4.0, 2.0, 1.0, 0.0]);
+        assert_eq!(worth(0x5C37_CE6A), [0.0, 2.0, 1.0, 0.0]);
+    }
+
     /// `0x5682B0`: four goals at most, heaviest first, the same one replaced in place.
     #[test]
     fn the_goal_stack_holds_four_by_weight() {
-        let goal = |target, weight| Goal { kind: kind::MOVE, target, weight, keep: 1.0, at: None, along: None, running: false };
+        let goal = |target, weight| Goal { weight, ..Goal::of(kind::MOVE, target) };
         let mut g = Goals::default();
         for (t, w) in [(1, 1.0), (2, 3.0), (3, 2.0), (4, 0.5)] {
             assert!(g.push(goal(t, w)));
