@@ -396,6 +396,11 @@ impl EffectTable {
     pub fn slot(&self, key: u32) -> Option<usize> {
         hash_probe(&self.keys, self.size, key)
     }
+
+    /// Every row the table holds.
+    pub fn rows(&self) -> impl Iterator<Item = &EffectRow> {
+        self.rows.iter().flatten()
+    }
 }
 
 /// A decal matrix (`0x00DF6B20` or `0x00DF6B44`): the body of a `materialparam` table of type 5 or 6 (`FUN_00633710`):
@@ -422,6 +427,11 @@ impl DecalMatrix {
         let col_keys: Vec<u32> = w.by_ref().take(c).collect();
         let cells = (0..r * c).map(|_| [(); 5].map(|_| w.next().unwrap_or(0))).collect();
         Ok(DecalMatrix { n_rows, n_cols, row_keys, col_keys, cells })
+    }
+
+    /// Every cell, row-major.
+    pub fn cells(&self) -> &[[u32; 5]] {
+        &self.cells
     }
 
     /// `FUN_00633690`: the cell of (`surface`, `damage_key`). A key not found is index 0 on its axis. `None` when either
