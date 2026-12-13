@@ -454,6 +454,26 @@ pub struct ShownWheel {
 /// node's own turn behind the spin. What hangs under a node moves with it. A name the rig does not hold is
 /// skipped (`0x8242B0` answers below 0).
 pub fn pose_wheels(rig: &[BoneRig], local: &[QsTransform], wheels: &[ShownWheel]) -> Posed {
+    pose_wheels_and_turrets(rig, local, wheels, &[])
+}
+
+/// A roof gun's two bones as the aim turns them: the `Turret` record's yaw and pitch nodes by name hash.
+/// STAND-IN for the turret object's bone update (`0x512E90` through `0x675E50`): the yaw about the yaw node's own
+/// Y and the pitch about the pitch node's own X, by the aim angles; the exe's axes and signs are not read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShownTurret {
+    pub yaw_bone: u32,
+    pub pitch_bone: u32,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// The roof guns of an entity as the aim shows them this frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShownTurrets(pub Vec<ShownTurret>);
+
+/// [`pose_wheels`] with the roof guns' bones turned after the wheels.
+pub fn pose_wheels_and_turrets(rig: &[BoneRig], local: &[QsTransform], wheels: &[ShownWheel], turrets: &[ShownTurret]) -> Posed {
     let mut local = local.to_vec();
     let mut model = model_poses(rig, &local);
     let reference = model_poses(rig, &bind_qs(rig));
@@ -481,6 +501,14 @@ pub fn pose_wheels(rig: &[BoneRig], local: &[QsTransform], wheels: &[ShownWheel]
         if let Some(b) = find(w.spin_bone) {
             local[b].rotation = quat_mul(local[b].rotation, about(0, w.spin));
             model = model_poses(rig, &local);
+        }
+    }
+    for t in turrets {
+        for (hash, axis, angle) in [(t.yaw_bone, 1, t.yaw), (t.pitch_bone, 0, t.pitch)] {
+            if let Some(b) = find(hash) {
+                local[b].rotation = quat_mul(local[b].rotation, about(axis, angle));
+                model = model_poses(rig, &local);
+            }
         }
     }
     Posed { palette: skin_palette(rig, &model), nodes: model.iter().map(qs_to_local).collect() }
