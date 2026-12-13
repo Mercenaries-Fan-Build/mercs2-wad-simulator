@@ -9071,6 +9071,29 @@ impl StreamingWorld {
         if let Some(presets) = self.templates.camera_presets.get(&template) {
             let _ = world.insert_one(e, crate::vehicle::components::CameraPresets(presets.clone()));
         }
+        if let Some(cameras) = self.templates.camera_turrets.get(&template) {
+            use mercs2_core::glam::{Mat4, Quat, Vec3};
+            let turrets = self.templates.turrets.get(&template);
+            let nodes = self.model_nodes.get(&model);
+            let place = |hash: u32| -> Option<(Vec3, Quat)> {
+                let bind = nodes?.iter().find(|(h, _)| *h == hash)?.1;
+                let (_, rotation, translation) = Mat4::from_cols_array_2d(&bind).to_scale_rotation_translation();
+                Some((translation, rotation))
+            };
+            let guns = cameras
+                .iter()
+                .map(|camera| {
+                    let turret = turrets.and_then(|t| t.iter().find(|t| t.name == camera.turret_name)).copied();
+                    crate::vehicle::components::GunMount {
+                        camera: *camera,
+                        turret,
+                        yaw_node: turret.and_then(|t| place(t.bone_yaw)),
+                        pitch_node: turret.and_then(|t| place(t.bone_pitch)),
+                    }
+                })
+                .collect();
+            let _ = world.insert_one(e, crate::vehicle::components::GunMounts(guns));
+        }
     }
 
     /// A rider is seated in `key`: a vehicle that stood dormant starts to move, and gives up the
