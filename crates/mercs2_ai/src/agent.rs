@@ -13,7 +13,10 @@ use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
 
 use crate::avoidance::AvoidBlock;
-use crate::nav::{AgentBody, Avoidance, Cursor, EntityTransform, Follower, LookAheadCast, Route, SteerAgent, SteerRequest, Steering, DIRTY_TANGENT, FOLLOW_UNGUARDED, RESET_CAST};
+use crate::nav::{
+    append_path, clearance, pathmove_range, AgentBody, Avoidance, Cursor, EntityTransform, Follower, LookAheadCast, Route, SteerAgent, SteerRequest, Steering, DIRTY_TANGENT, FOLLOW_FOLLOWED,
+    FOLLOW_UNGUARDED, RESET_CAST,
+};
 use crate::search::{self, Progress, Search, WayWorld};
 
 /// The anchor distance the constructor writes before it reads an `Anchor` record (x360 `DAT_82DE896C`).
@@ -225,6 +228,8 @@ pub struct Agent {
     pub body: AgentBody,
     /// `inner + 0x370`
     pub destination: Vec3,
+    /// `inner + 0x70F` bit 1: he is on his way to the destination (`0x558AF4`), and not along a path (`0x55AC6B`).
+    pub sent: bool,
     /// `inner + 0x388`
     pub normal: Vec3,
     /// `inner + 0x508` ([`crate::avoidance::AvoidAgent::dt`]).
@@ -275,6 +280,7 @@ impl Agent {
             self.route = Route::new();
             self.search = None;
             self.destination = to;
+            self.sent = true;
             self.mode = self.mode & !PATH_RESTART | PATH_WANTED;
             return true;
         }
@@ -294,7 +300,29 @@ impl Agent {
     /// was sent to a place, being that near to it along the ground does too.
     pub fn arrived(&self) -> bool {
         let there = self.destination - self.body.pos;
-        self.search.is_none() && (there.x * there.x + there.z * there.z <= self.near * self.near || !self.follower.farther_than(&self.route, self.near))
+        let at_it = self.sent && there.x * there.x + there.z * there.z <= self.near * self.near;
+        self.search.is_none() && (at_it || !self.follower.farther_than(&self.route, self.near))
+    }
+
+    /// `0x55AB50`: the points of a path, in the world through `at`, are his way: from `start` to the last, or, `reverse`, to
+    /// the first. `on`: they come after what is left of the way he has.
+    pub fn lay_path(&mut self, points: &[[f32; 3]], at: &EntityTransform, start: i32, reverse: bool, on: bool) -> Result<(), String> {
+        if !on {
+            self.leave_way();
+        }
+        let (start, end) = pathmove_range(start, reverse);
+        append_path(&mut self.route, points, at, clearance(self.body.box_min.x, self.body.box_max.x), start, end)?;
+        self.follower.flags &= !FOLLOW_FOLLOWED;
+        self.sent = false;
+        self.follower.setup(&self.body, self.guid, self.vehicle);
+        Ok(())
+    }
+
+    /// `0x558450`: the step that used his way is over, and there is none any more.
+    pub fn leave_way(&mut self) {
+        self.follower.leave();
+        self.route = Route::new();
+        self.mode &= !PATH_MASK;
     }
 
     /// One frame on the way (`0x5579D3`..`0x5579DF`): a search for the way that is wanted (`0x558270`), the way one has
@@ -428,6 +456,7 @@ impl Agent {
             vehicle: 0,
             body: AgentBody { pos: Vec3::ZERO, quat: [0.0, 0.0, 0.0, 1.0], box_min: Vec3::ZERO, box_max: Vec3::ZERO, velocity: Vec3::ZERO },
             destination: Vec3::ZERO,
+            sent: false,
             normal: Vec3::new(0.0, 1.0, 0.0),
             turn_dt: 0.0,
             draw_528,
@@ -540,6 +569,61 @@ mod tests {
             a.follow_way(0.016, 14, &mut rng, &mut shut);
         }
         assert!(a.search.is_none() && a.route.first().is_none() && a.retry > 3.9, "{}", a.retry);
+    }
+
+    /// Along a path he is where he is to be at its end only, though the last place he was sent to is right there; laid on once
+    /// more, the path goes on from there; left, he has no way.
+    #[test]
+    fn he_follows_a_path_to_its_end() {
+        struct Open;
+        impl WayWorld for Open {
+            fn sweep(&mut self, _: Vec3, _: Quat, _: Vec3, _: Vec3, _: u32) -> Option<Struck> {
+                None
+            }
+            fn ray(&mut self, _: Vec3, _: Vec3, _: u32, _: u32) -> Option<Struck> {
+                None
+            }
+            fn object(&mut self, _: u32) -> Option<ObjectBox> {
+                None
+            }
+            fn water(&mut self, _: Vec3) -> Option<f32> {
+                None
+            }
+            fn hints(&mut self, _: u32) -> Vec<(u32, Vec3)> {
+                Vec::new()
+            }
+        }
+        let mut rng = Lcg::new(1);
+        let mut a = Agent::construct(1, &on_foot(None, None), &mut rng);
+        (a.body.box_min, a.body.box_max) = (Vec3::new(-0.25, 0.0, -0.25), Vec3::new(0.25, 1.8, 0.25));
+        a.set_destination(Vec3::ZERO);
+        assert!(a.arrived());
+        let at = EntityTransform { pos: Vec3::ZERO, quat: [0.0, 0.0, 0.0, 1.0] };
+        let points = [[0.0, 0.0, 0.0], [0.0, 0.0, 5.0], [5.0, 0.0, 5.0]];
+        a.lay_path(&points, &at, 0, false, false).expect("a path");
+        let mut go = |a: &mut Agent| {
+            let mut steps = 0;
+            loop {
+                // a step first, as in the frame: it measures the way that was laid
+                a.follow_way(0.05, 0, &mut rng, &mut Open);
+                if a.arrived() || steps == 600 {
+                    break;
+                }
+                let v = a.walk(1.0, 0).expect("a walk").velocity;
+                a.body.pos += v * 0.2;
+                steps += 1;
+            }
+            steps
+        };
+        let steps = go(&mut a);
+        assert!((30..70).contains(&steps), "{steps}, at {}", a.body.pos);
+        assert!((a.body.pos - Vec3::new(5.0, 0.0, 5.0)).length() < 1.2, "{}", a.body.pos);
+        a.lay_path(&points, &at, -1, true, true).expect("a path");
+        let steps = go(&mut a);
+        assert!((30..70).contains(&steps), "{steps}, at {}", a.body.pos);
+        assert!(a.body.pos.length() < 1.2, "{}", a.body.pos);
+        a.leave_way();
+        assert!(a.route.first().is_none() && a.mode & PATH_MASK == 0);
     }
 
     /// The constructor takes 12 draws: one into `+0x528`, ten timers, one into `+0x528` again.
