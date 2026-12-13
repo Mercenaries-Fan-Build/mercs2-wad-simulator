@@ -102,6 +102,10 @@ pub struct GameplaySystems {
     object_deaths: Vec<[u32; 3]>,
     /// The guids whose kill reached the OnDeath call (`0x5246E9`) since the last [`Self::take_object_script_deaths`].
     object_script_deaths: Vec<u32>,
+    /// The hit ring `0x117D028` with retail's six readers ([`crate::subscriber_queue::HIT_SUBSCRIBERS`]): the rounds' hit
+    /// messages are posted to it, the damage reader pops its own in the weapon pass, the effect reader (reader 6) after the
+    /// marks ([`Self::take_effect_hits`]).
+    hit_ring: crate::subscriber_queue::HitRingGame,
 }
 
 /// `pandemic_hash_m2("Die")`: the event `0x00521810` posts for a killed human, `{guid, Die, 0}`, through `0x00423D10`. A man
@@ -182,6 +186,7 @@ impl GameplaySystems {
             human_deaths: Vec::new(),
             object_deaths: Vec::new(),
             object_script_deaths: Vec::new(),
+            hit_ring: crate::subscriber_queue::HitRingGame::default(),
         }
     }
 
@@ -409,9 +414,40 @@ impl GameplaySystems {
         self.weapons.finish_rounds(world, finish)?;
         // Pass C, the damage queue's bit 3 and pass E, in the order of 0x51CFF0 (0x51D156, 0x51D1FF, 0x51D221). The passes
         // between them (0x525170, 0x524A10) are not ported and nothing feeds them.
-        self.weapons.hit_pass(world, &mut finish_host, &mut |m| {
+        // The rounds' hit messages (the post `0x532D60`) go on the hit ring; its readers are subscribers: the damage consumer
+        // takes its own copy here, reader 6 after the marks, the others (not ported) are drained and logged.
+        for mut m in std::mem::take(&mut self.weapons.flight.hits) {
+            m.particle_key = {
+                use crate::combat::damage::DamageHost;
+                use crate::combat::projectile::HitHost;
+                let object = if m.hit == 0 { None } else { finish_host.entity(m.hit).ok().flatten() };
+                let person = object.is_some_and(|e| world.get::<&mercs2_core::HumanState>(e).is_ok());
+                let hero_round = self
+                    .weapons
+                    .flight
+                    .table
+                    .entity(m.round)
+                    .and_then(|r| world.get::<&crate::combat::components::RuntimeProjectile>(r).ok().map(|r| r.flags & crate::combat::components::PF_HERO != 0))
+                    .unwrap_or(false);
+                // `0x525810` on the struck character's head node: the shot's line passes the head.
+                let head = person
+                    && hero_round
+                    && finish_host.node_position(m.hit, crate::combat::projectile::BONE_HEAD).ok().flatten().is_some_and(|h| crate::combat::projectile::head_shot(h, m.pos, m.dir));
+                let rows = self.guids.borrow().scene(m.hit).and_then(|s| self.templates.as_ref()?.particle_key.get(&s.template).cloned());
+                crate::hit_effect::particle_key(person, hero_round && head, rows.as_deref())
+            };
+            // A full ring drops the post (`0x5F8A8D`), as the exe's does.
+            if !self.hit_ring.post(&m) && self.round_reported.borrow_mut().insert(0x005F_8A8D) {
+                eprintln!("[hit-ring] the ring 0x117D028 is full ({} slots): the post of round 0x{:08X} is dropped (once)", crate::subscriber_queue::HIT_CAPACITY, m.round);
+            }
+        }
+        let records = self.hit_ring.pop(crate::subscriber_queue::HIT_READER_DAMAGE, crate::subscriber_queue::HIT_CAPACITY)?;
+        self.weapons.hit_pass(world, records, &mut finish_host, &mut |m| {
             damage.queue.post(&m.to_slot());
         })?;
+        for sub in [crate::subscriber_queue::HIT_READER_ALERT, crate::subscriber_queue::HIT_READER_THREE, crate::subscriber_queue::HIT_READER_PUSH, crate::subscriber_queue::HIT_READER_SOUND] {
+            self.hit_ring.drain_unported(sub)?;
+        }
         let mut messages: Vec<_> = damage.take_applier()?.iter().map(crate::combat::damage::DamageMessage::from_slot).collect();
         let flight = &mut self.weapons.flight;
         crate::combat::damage::damage_pass(world, &flight.table, &mut messages, &mut finish_host, &mut flight.kills)?;
@@ -770,6 +806,18 @@ impl GameplaySystems {
     /// runtime turns each into a projected decal and a particle burst. Drain-then-clear.
     pub fn take_impacts(&mut self) -> Vec<crate::combat::Impact> {
         self.weapons.take_impacts()
+    }
+
+    /// The mark of the hit record `serial` started a puff: its ring copy's `+0x58` is 0 for the readers that follow
+    /// ([`crate::subscriber_queue::HitRingGame::set_puffed`]).
+    pub fn hit_puffed(&mut self, serial: u32) {
+        self.hit_ring.set_puffed(serial);
+    }
+
+    /// Reader 6's records (bit 1, handle `[0x1176010]`): the hits posted since it last read, in order, each as the marks left
+    /// its `+0x58`.
+    pub fn take_effect_hits(&mut self) -> Result<Vec<crate::combat::projectile::HitMessage>, String> {
+        self.hit_ring.pop(crate::subscriber_queue::HIT_READER_EFFECT, crate::subscriber_queue::HIT_CAPACITY)
     }
 
     /// Cast this frame's world-ray requests of the rounds in flight through `rays` (the flush `0x00408AD0`
