@@ -707,6 +707,11 @@ impl GameplaySystems {
         self.templates = Some(templates);
     }
 
+    /// The DamageKey row (`0x017BDF38`) of `template`; `None` when the templates are not loaded or hold no row.
+    pub fn damage_key(&self, template: u32) -> Option<u32> {
+        self.templates.as_ref()?.damage_key.get(&template).copied()
+    }
+
     /// Post `records` for a vehicle of `class` to its control ring (`FUN_00538C90` / `FUN_00538D20` /
     /// `0x00538C00`). A class without a ring, or a record the full ring refuses, is an error.
     pub fn post_controls(&mut self, class: crate::vehicle::VehicleClass, records: &[crate::vehicle::CommandRecord]) -> Result<(), String> {
