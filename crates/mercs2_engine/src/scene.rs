@@ -973,12 +973,18 @@ pub struct Scene {
     /// Billboard particle / FX runtime (registry §7). Drawn AFTER the opaque forward pass.
     /// Empty by default (zero cost) until an effect is started via `fx_start*`.
     particles: crate::particles::ParticleSystem,
+    /// The ribbons entities draw behind them ([`crate::ribbon`]): the pass, and the strips of the next frame with the world
+    /// they are in ([`Self::set_ribbons`]).
+    ribbons: crate::ribbon::RibbonPass,
+    ribbon_strips: (Option<WorldScope>, Vec<crate::ribbon::Strip>),
     /// `MERCS2_FX_TEST`: the demo plume starts in the first world a frame draws.
     fx_demo_pending: bool,
     /// Last-frame timestamp for the particle sim's per-frame dt.
     last_frame: std::time::Instant,
     /// The last inter-frame dt, which the post chain's adaptive-luminance step clamps itself.
     frame_dt: f32,
+    /// A diagnostic run's own frame time in place of the clock's ([`Self::set_frame_dt`]).
+    own_dt: Option<f32>,
     /// The brightness slider as a fraction (`view+0x2BD8`), which the tone map's `imageParams.z` blends
     /// in. The exe stores `slider * 0.01` from the `videoBrightness` callback (`0x60E145`) and the
     /// profile's byte `+0xC7` (`0x6367FD`); the port has neither, so this holds the new-game capture's 0.5.
@@ -1804,6 +1810,7 @@ impl Scene {
 
         let ui = crate::ui::UiPass::new(&device, &queue, config.format);
         let particles = crate::particles::ParticleSystem::new(&device, config.format, DEPTH_FORMAT);
+        let ribbons = crate::ribbon::RibbonPass::new(&device, &tex_bgl);
         // Opt-in visible smoke test: `MERCS2_FX_TEST=1` starts a demo smoke plume + fire jet at the
         // origin of the first world drawn (framed by the default orbit camera in
         // `--ecs`/`--animate`). Off by default so no existing path changes.
@@ -1916,9 +1923,12 @@ impl Scene {
             loading_art_aspect: 0.0,
             ui,
             particles,
+            ribbons,
+            ribbon_strips: (None, Vec::new()),
             fx_demo_pending,
             last_frame: std::time::Instant::now(),
             frame_dt: 0.0,
+            own_dt: None,
             brightness: 0.5,
             render_nodes: Vec::new(),
             decal_feed: None,
@@ -3257,6 +3267,11 @@ impl Scene {
         std::mem::take(&mut self.fade_changes)
     }
 
+    /// The time every frame takes from now on when a diagnostic run sets its own ([`crate::app::Game::frame_dt`]).
+    pub fn set_frame_dt(&mut self, dt: Option<f32>) {
+        self.own_dt = dt;
+    }
+
     /// The entities the colour pass drew in world `scope`'s last frame ([`Self::draw`]): the renderer's visibility result,
     /// the input of the fire path's muzzle gate.
     pub fn drawn_last_frame(&self, scope: WorldScope) -> impl Iterator<Item = Entity> + '_ {
@@ -3525,6 +3540,79 @@ impl Scene {
         self.stats.get()
     }
 
+    /// Whether a frame draws the world into the HDR target and through the post chain ([`Self::record_color`]).
+    fn hdr_world(&self) -> bool {
+        self.sky_enabled && self.post.is_some() && self.world_pipeline.is_some() && self.sky_pipeline_hdr.is_some()
+    }
+
+    /// The effects' sprites into the HDR target, over the scene and the sky and before the post chain.
+    fn record_hdr_sprites(&self, encoder: &mut wgpu::CommandEncoder, post: &crate::post::Post) {
+        if !self.particles.has_hdr_draws() {
+            return;
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hdr sprites pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: post.hdr_view(),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth_view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        self.particles.draw_sprites_hdr(&mut pass);
+    }
+
+    /// The ribbons of world `scope` for the next frames, until the next call ([`crate::ribbon::Ribbons::strips`]). A strip
+    /// whose model is not loaded is not drawn.
+    pub fn set_ribbons(&mut self, scope: WorldScope, strips: Vec<crate::ribbon::Strip>) {
+        self.ribbon_strips = (Some(scope), strips);
+    }
+
+    /// The bind group and blend of a ribbon's material: its model's blended draw.
+    fn ribbon_material(&self, scope: WorldScope, model: u32) -> Option<(&wgpu::BindGroup, BlendKey)> {
+        let mg = self.models.get(&(scope, model))?;
+        mg.draw_calls.iter().find_map(|dc| Some((&mg.tex_binds[dc.bind], dc.blend?)))
+    }
+
+    /// Upload the frame's ribbons and make the pipelines their materials need.
+    fn prepare_ribbons(&mut self, scope: WorldScope, view_proj: &glam::Mat4) {
+        if self.ribbon_strips.0 != Some(scope) || self.ribbon_strips.1.is_empty() {
+            return;
+        }
+        let keys: Vec<BlendKey> = self.ribbon_strips.1.iter().filter_map(|s| self.ribbon_material(scope, s.model).map(|(_, k)| k)).collect();
+        for (blend, cull) in keys {
+            for format in [self.config.format, crate::post::HDR_FORMAT] {
+                if let Err(e) = self.ribbons.ensure(&self.device, format, blend, cull) {
+                    eprintln!("[ribbon] {e}");
+                }
+            }
+        }
+        self.ribbons.upload(&self.device, &self.queue, view_proj, &self.ribbon_strips.1);
+    }
+
+    fn draw_ribbons<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, scope: WorldScope, format: wgpu::TextureFormat) {
+        if self.ribbon_strips.0 != Some(scope) {
+            return;
+        }
+        let mut first = 0;
+        for s in &self.ribbon_strips.1 {
+            let range = first..first + s.vertices.len() as u32;
+            first = range.end;
+            if let Some((material, (blend, cull))) = self.ribbon_material(scope, s.model) {
+                self.ribbons.draw(pass, format, blend, cull, material, range.clone());
+                self.count_draw(range.len() as u32 - 2, 1);
+            }
+        }
+    }
+
     /// Record the entity draws into an already-begun render pass: every opaque draw with the given
     /// geometry pipeline, then every blended material's draw with its own (`blend_pipelines` for
     /// `format`). Retail sorts a blended material's colour packet into class 8, after the opaque
@@ -3633,6 +3721,8 @@ impl Scene {
                 self.draw_trees(pass, scope, format);
             }
         }
+        // The ribbons, with the blended materials (their materials' packets are class 8 too).
+        self.draw_ribbons(pass, scope, format);
         if fading.is_empty() {
             return;
         }
@@ -3923,6 +4013,7 @@ impl Scene {
             // dome cross-fades it by depth).
             post.copy_scene(encoder);
             self.record_sky(encoder, post);
+            self.record_hdr_sprites(encoder, post);
             post.run(encoder, view_tex); // bloom pyramid, luminance chain, combiner, tone map → swapchain
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4130,7 +4221,7 @@ impl Scene {
             self.stats.set(FrameStats::default());
             // Advance the particle sim by the real inter-frame dt (clamped so a stall doesn't teleport
             // particles), then reap finished emitters. No-op when no effect is active.
-            let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
+            let dt = self.own_dt.unwrap_or_else(|| self.last_frame.elapsed().as_secs_f32().min(0.1));
             self.last_frame = std::time::Instant::now();
             self.frame_dt = dt;
             if std::mem::take(&mut self.fx_demo_pending) {
@@ -4432,7 +4523,9 @@ impl Scene {
         let cam_forward = view_inv.transform_vector3(glam::Vec3::Z);
         let eye = view_inv.transform_point3(glam::Vec3::ZERO);
         let fx_cam = crate::particles::FxCamera { view_proj, right: cam_right, up: cam_up, forward: cam_forward, eye };
-        self.particles.prepare(&self.device, &self.queue, scope, &fx_cam);
+        let hdr = self.hdr_world();
+        self.particles.prepare(&self.device, &self.queue, scope, &fx_cam, hdr);
+        self.prepare_ribbons(scope, &view_proj);
 
         // Phase 2: record the frame's passes by walking the canonical per-viewport scene order
         // (`render_graph::SCENE_ORDER`, the recovered `FUN_00466d40` body sequence — render_core §5).
@@ -4462,10 +4555,7 @@ impl Scene {
         // Prefer the HDR world path (scene → Rgba16Float → tone-map + bloom → swapchain); fall back to
         // a direct forward present when the post chain is absent (default `--ecs`/`--animate`, or if
         // HDR-target setup failed — nothing regresses). `record_color` binds the group-3 lights itself.
-        let hdr_world = self.sky_enabled
-            && self.post.is_some()
-            && self.world_pipeline.is_some()
-            && self.sky_pipeline_hdr.is_some();
+        let hdr_world = self.hdr_world();
 
         // Stage this frame's 2D UI overlay before recording (a queue buffer write; ordering among the
         // frame's queue writes is immaterial). Non-zero only when a caller staged `ui_rect`/`ui_text`.
@@ -5238,6 +5328,7 @@ mod tests {
         validate_wgsl("haze.wgsl + sky.wgsl", SKY_WGSL);
         validate_wgsl("loading.wgsl", include_str!("loading.wgsl"));
         validate_wgsl("blob.wgsl", include_str!("blob.wgsl"));
+        validate_wgsl("ribbon.wgsl", include_str!("ribbon.wgsl"));
         validate_wgsl("haze.wgsl + water_vs.wgsl + water.wgsl", crate::water::SURFACE_WGSL);
         validate_wgsl("water_maps.wgsl", crate::water::MAPS_WGSL);
         validate_wgsl("decal.wgsl", include_str!("decal.wgsl")); // projected-decal DecalNode pass
