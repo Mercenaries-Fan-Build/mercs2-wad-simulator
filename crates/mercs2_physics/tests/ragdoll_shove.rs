@@ -50,7 +50,7 @@ fn run(near: usize, steps: usize, dt: f32, split: usize) -> (f32, f32) {
     for _ in 0..30 {
         w.step(1.0 / 60.0, &mut NoListener, &mut |_, _, _| {});
     }
-    let dir = Vec3::new(0.0, 0.7071, 0.7071).normalize();
+    let dir = Vec3::new(0.0, 1.0, 1.0).normalize();
     for part in 0..split {
         shove(&mut w, &p, near, dir * 120.0 / split as f32);
         if part + 1 < split {
