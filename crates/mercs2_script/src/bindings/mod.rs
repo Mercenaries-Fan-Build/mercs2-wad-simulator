@@ -748,7 +748,7 @@ pub fn install_all(lua: &Lua, host: &SharedHost) -> LuaResult<Vec<NsCoverage>> {
 /// Each is written once, at its first call, as `[unported] <path>: …`. A command that gains a body
 /// leaves this list in the commit that gives it one.
 const UNPORTED_SILENT: &[&str] = &[
-    "Object.DisablePhysics", "Object.EnablePhysics", "Object.SetTransformToObject",
+    "Object.SetTransformToObject",
     "Object.SetHibernationDistance", "Object.SetModelName", "Object.CloseGate",
     "Object.OpenGate", "Object.PlayMaterialAnimation", "Object.StopMaterialAnimation", "Object.ApplyImpulse",
     "Object.ApplyPointImpulse", "Object.AddToDisposer", "Object.PlayAnimation", "Object.AddQualityRef",
