@@ -2241,10 +2241,14 @@ pub fn update_human_controllers(
                     let sk = world.skeleton(guid).map_err(|e| format!("0x68A4B0 (rider 0x{guid:08X}): {e}"))?;
                     let mut rider_unported = Vec::new();
                     let base = world.rider_base(guid);
+                    let pin = match c.action.as_ref() {
+                        Some((node, _)) => transit_pin(node, &sk, hsm.action).map_err(|e| format!("0x68A4B0 (rider 0x{guid:08X}): {e}"))?,
+                        None => None,
+                    };
                     let (palette, placed) = {
                         let mut records = world.pose_records(guid).map_err(|e| format!("0x68A4B0 (rider 0x{guid:08X}): {e}"))?;
                         let palette = rider_step(&mut c, &sk, &mut records, &|clip| world.clip_anim(clip), &mut rider_unported).map_err(|e| format!("0x68A4B0 (rider 0x{guid:08X}): {e}"))?;
-                        let placed = base.and_then(|base| rider_attach(&sk, &records, base));
+                        let placed = base.and_then(|base| rider_attach(&sk, &records, base, pin));
                         (palette, placed)
                     };
                     write_palette(ecs, entity, palette);
@@ -2508,14 +2512,39 @@ pub fn rider_step(
 /// between the door and the seat is on this bone, not on the root (HANDOVER_ENTRANCE_10: `mercs2_probe clip-pose`).
 pub const ATTACH_ROOT_BONE: u32 = 0x31DB_4F50;
 
-/// Where the body stands so that its `Bone_Attach_Root` lies on `base`, the seat's hard point: `base` times the inverse of the bone's
-/// model-space transform in `records`. INFERRED reading of the `Driven = TRUE` rows (`0x68A4B0` is not read, HANDOVER_ENTRANCE_10).
-/// `None` for a skeleton without the bone.
-pub fn rider_attach(sk: &CivSkeleton, records: &[mercs2_core::PoseRecord], base: ([f32; 3], [f32; 4])) -> Option<mercs2_core::Transform> {
+/// `Bone_Attach_Root`'s model-space transform at the seat-side end of a transit clip: the last frame of `EnterVehicle`'s clip, the
+/// first of `ExitVehicle`'s (HANDOVER_GUNNER_7R section 1: in the original the roof gun's climb leaves the bone 1.0 m below and 1.98 m
+/// behind the body at the clip's end, and the body ends the clip on the seat). `None` for every other action, and for a skeleton
+/// without the bone.
+pub fn transit_pin(node: &ActionNode, sk: &CivSkeleton, action: u32) -> Result<Option<([f32; 3], [f32; 4])>, String> {
+    let at = if action == crate::riding::EVENT_ENTER_VEHICLE {
+        node.sampler.clip.as_ref().map_or(0.0, |c| c.duration)
+    } else if action == crate::riding::EVENT_EXIT_VEHICLE {
+        0.0
+    } else {
+        return Ok(None);
+    };
+    let Some(bone) = sk.bone_hashes.iter().position(|&h| h == ATTACH_ROOT_BONE) else { return Ok(None) };
+    let reference = mercs2_anim::graph::SamplerReference { bone_hashes: &sk.bone_hashes, pose: &sk.reference };
+    let mut sampler = node.sampler.clone();
+    sampler.time = at;
+    let pose = sampler.evaluate(&reference, |t| Ok(node.anim.sample_local(t).iter().map(bone_pose_of_qs).collect()))?;
+    let fixed = node.srt.clone().apply(&pose)?;
+    let mut skel = mercs2_anim::pose::HkaPose::from_local(sk.parents.clone(), &fixed)?;
+    let b = skel.sync_model_space().get(bone).copied().ok_or_else(|| format!("Bone_Attach_Root is bone {bone} of a skeleton the pose does not cover"))?;
+    Ok(Some(([b.translation[0], b.translation[1], b.translation[2]], b.rotation)))
+}
+
+/// Where the body stands so that its `Bone_Attach_Root` lies on `base`, the seat's hard point, moved by `pin` (the bone's place at
+/// the clip's seat-side end, [`transit_pin`]; none: the bone itself lies on `base`): `base` times `pin` times the inverse of the
+/// bone's model-space transform in `records`. INFERRED reading of the `Driven = TRUE` rows (`0x68A4B0` is not read,
+/// HANDOVER_ENTRANCE_10). `None` for a skeleton without the bone.
+pub fn rider_attach(sk: &CivSkeleton, records: &[mercs2_core::PoseRecord], base: ([f32; 3], [f32; 4]), pin: Option<([f32; 3], [f32; 4])>) -> Option<mercs2_core::Transform> {
     let bone = sk.bone_hashes.iter().position(|&h| h == ATTACH_ROOT_BONE)?;
     let r = records.get(bone)?;
     let attach = glam::Mat4::from_rotation_translation(glam::Quat::from_array(r.quat), glam::Vec3::from(r.pos));
-    let at = glam::Mat4::from_rotation_translation(glam::Quat::from_array(base.1), glam::Vec3::from(base.0)) * attach.inverse();
+    let pin = pin.map_or(glam::Mat4::IDENTITY, |(p, q)| glam::Mat4::from_rotation_translation(glam::Quat::from_array(q), glam::Vec3::from(p)));
+    let at = glam::Mat4::from_rotation_translation(glam::Quat::from_array(base.1), glam::Vec3::from(base.0)) * pin * attach.inverse();
     let (_, rotation, translation) = at.to_scale_rotation_translation();
     let mut t = mercs2_core::Transform::IDENTITY;
     t.translation = translation;
