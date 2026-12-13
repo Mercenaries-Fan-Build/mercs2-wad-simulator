@@ -16,7 +16,7 @@ use mercs2_core::{CastShape, Entity, GuidMap, PhysicsQuery, Transform, World, Wo
 use crate::ai::agent::{Agent, ANCHOR_LOCK_LIFT};
 use crate::ai::cover::{self, Claims, Cover, Covering};
 use crate::ai::fight::WeaponFacts;
-use crate::ai::mind::{Command, MindWorld, Own, Person};
+use crate::ai::mind::{Command, MindWorld, Own, Person, ThrownFacts};
 use crate::ai::nav::{EntityTransform, FOLLOW_FOLLOWED};
 use crate::ai::place::{event, Anchor, PLAIN_SPEEDS};
 use crate::ai::planner::StartFacts;
@@ -80,6 +80,8 @@ pub struct Asks<'a> {
     pub reported: &'a mut BTreeSet<u32>,
     /// [`crate::ai::AiWorld::claims`], while the agents think.
     pub claims: Claims,
+    /// [`crate::ai::AiWorld::throw_wait`], while the agents think.
+    pub throw_wait: f32,
 }
 
 /// The layers that stop a step aside (`0x560A64`), and the box swept for it.
@@ -183,6 +185,10 @@ impl Asks<'_> {
 }
 
 impl MindWorld for Asks<'_> {
+    fn throw_wait(&mut self) -> &mut f32 {
+        &mut self.throw_wait
+    }
+
     /// `0x409AE0`. A failed query is no free way.
     fn free(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool {
         self.box_cast(STEP_BOX, facing(to - from), from, to, STEP_LAYERS, &[own, target], true, 0x0040_9AE0) == Ok(None)
@@ -290,6 +296,7 @@ pub fn think(
     }
     asks.claims = std::mem::take(&mut ai.claims);
     asks.claims.tick(dt);
+    asks.throw_wait = ai.throw_wait - dt;
     for handle in ai.agent_list.clone() {
         let guid = ai.agent(handle).guid;
         let Some(me) = bodies.iter().find(|b| b.guid == guid) else { continue };
@@ -335,6 +342,7 @@ pub fn think(
             },
             seat_link: me.seated,
             weapon,
+            thrown: thrown_of(world, guids, stream, me.entity, guid),
             action,
             stance: posture,
             middle: me.pos + Vec3::Y * me.middle,
@@ -378,6 +386,7 @@ pub fn think(
         }
     }
     ai.claims = std::mem::take(&mut asks.claims);
+    ai.throw_wait = asks.throw_wait;
     orders
 }
 
@@ -424,6 +433,20 @@ fn weapon_of(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, o
     let guid = guids.borrow().key_of(weapon)?;
     let low = stream.clip_size(guid).is_some_and(|full| f32::from(clip) < f32::from(full) * LOW_MAGAZINE);
     Some(WeaponFacts { guid, hint: stream.weapon_hint(guid)?, held, empty: clip == 0, low })
+}
+
+/// The thrown weapon in the person's other slot, and what `0x51E190` says about it. Its count does not matter to one with
+/// CheatInfiniteAmmo, which everyone the AI drives has (`0x66B771`).
+fn thrown_of(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, owner: Entity, guid: u32) -> Option<ThrownFacts> {
+    let (weapon, in_use) = world.get::<&RuntimeInventory>(owner).map(|i| (i.equipped_secondary, i.weapon_in_use)).ok()?;
+    let weapon = weapon?;
+    let (kind, held, left) = world.get::<&RuntimeWeapon>(weapon).map(|r| (r.flags & 3, r.flags & 0x10 != 0, r.reserve)).ok()?;
+    if kind != 1 {
+        return None;
+    }
+    let key = guids.borrow().key_of(weapon)?;
+    let endless = world.get::<&crate::combat::CheatInfiniteAmmo>(owner).is_ok() || stream.weapon_thrown_infinite(key).unwrap_or(false);
+    Some(ThrownFacts { weapon: key, held, free: (endless || left > 0) && in_use.is_none(), in_hand: stream.holding(guid).is_some() })
 }
 
 /// What the orders do to the bodies: kinds 1 to 3 of `0x426D90`.
@@ -487,6 +510,17 @@ pub fn order_weapons(world: &World, guids: &RefCell<GuidMap>, weapons: &mut dyn 
             }
             Command::Press { weapon } => {
                 crate::onfoot::on_records(weapons, weapon, |r, h| firing::trigger_press(r, weapon, false, h))?;
+            }
+            Command::Grab { weapon } => {
+                if crate::onfoot::on_records(weapons, weapon, |r, h| firing::trigger_press(r, weapon, true, h))? == Some(true) {
+                    ports.posts.push([guid, crate::ai::place::event::AI_GRAB_GRENADE, 0]);
+                }
+            }
+            Command::Throw { weapon, dir, speed } => {
+                crate::onfoot::on_records(weapons, weapon, |r, h| {
+                    (r.weapon.aim_target, r.weapon.aim_dir) = ([0.0; 3], dir.to_array());
+                    firing::trigger_release(r, weapon, speed, true, h)
+                })?;
             }
             Command::Release { weapon } => {
                 crate::onfoot::on_records(weapons, weapon, |r, h| firing::trigger_release(r, weapon, firing::RELEASE_AIM, true, h))?;
