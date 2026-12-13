@@ -412,6 +412,8 @@ pub struct TemplateRecords {
     pub door_couplings: std::collections::BTreeMap<u32, Vec<mercs2_formats::bone_controllers::DoorCouplingRecord>>,
     /// `AnimationResponse`: the clips a template's messages start, in record order.
     pub animation_responses: std::collections::BTreeMap<u32, Vec<mercs2_formats::bone_controllers::AnimationResponseRecord>>,
+    /// `BoneCtrlLocalRotation`: a template's turning controllers, in record order.
+    pub local_rotations: std::collections::BTreeMap<u32, Vec<mercs2_formats::bone_controllers::LocalRotationRecord>>,
     /// The [`mercs2_formats::bone_controllers::BUILDER_CLASSES`] a template carries a record of
     /// ([`mercs2_formats::bone_controllers::class_mask`]); templates with none are absent.
     pub controller_classes: std::collections::BTreeMap<u32, u32>,
@@ -778,6 +780,7 @@ impl TemplateRecords {
             doors: mercs2_formats::bone_controllers::template_doors(we)?,
             door_couplings: mercs2_formats::bone_controllers::template_door_couplings(we)?,
             animation_responses: mercs2_formats::bone_controllers::template_animation_responses(we)?,
+            local_rotations: mercs2_formats::bone_controllers::template_local_rotations(we)?,
             controller_classes: classes
                 .iter()
                 .filter_map(|(&k, cls)| match mercs2_formats::bone_controllers::class_mask(cls.iter().copied()) {
@@ -1301,7 +1304,7 @@ impl PlacedCatalog {
     pub fn entity_records(&self, key: u32, templates: &TemplateRecords) -> Option<mercs2_formats::bone_controllers::EntityRecords> {
         let o = self.objects.get(&key)?;
         let own = self.own_records.get(&key).cloned().unwrap_or_default();
-        Some(own.over(templates.controller_classes.get(&o.parent).copied().unwrap_or(0), templates.doors.get(&o.parent), templates.door_couplings.get(&o.parent), templates.animation_responses.get(&o.parent)))
+        Some(own.over(templates.controller_classes.get(&o.parent).copied().unwrap_or(0), templates.doors.get(&o.parent), templates.door_couplings.get(&o.parent), templates.animation_responses.get(&o.parent), templates.local_rotations.get(&o.parent)))
     }
 
     pub fn get(&self, key: u32) -> Option<&PlacedObject> {
