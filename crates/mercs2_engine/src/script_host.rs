@@ -3020,8 +3020,21 @@ impl EngineHost for GameScriptHost {
     }
 
     // ===== AI order surface → the recovered mechanism (`crate::ai::AiWorld`). =====
-    fn ai_goal(&mut self, guid: u64, goal: &str) -> bool {
-        self.ai.borrow_mut().goal(guid as u32, goal)
+    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, priority: mercs2_script::AiPriority<'_>) -> Option<bool> {
+        use crate::ai::mind::{priority_weight, SCRIPT_WEIGHT};
+        let weight = match priority {
+            mercs2_script::AiPriority::Number(n) if n >= 0.0 => n,
+            mercs2_script::AiPriority::Name(n) => priority_weight(mercs2_formats::hash::pandemic_hash_m2(n)).unwrap_or(SCRIPT_WEIGHT),
+            _ => SCRIPT_WEIGHT,
+        };
+        let given = self.ai.borrow_mut().give_goal(guid as u32, goal, target as u32, weight);
+        if given.is_none() {
+            println!("[mind] Ai.Goal \"{goal}\" for 0x{guid:08X}: the goal kind of this verb is not read (0x5A6D90); refused");
+        }
+        given
+    }
+    fn ai_enable(&mut self, guid: u64, on: bool) {
+        self.ai.borrow_mut().enable(guid as u32, on);
     }
     fn ai_direct_action(&mut self, guid: u64, action_hash: u32) -> bool {
         self.ai.borrow_mut().direct_action(guid as u32, action_hash)
@@ -3030,9 +3043,13 @@ impl EngineHost for GameScriptHost {
         self.ai.borrow_mut().set_relation(from as u32, to as u32, value as i32);
     }
     fn ai_get_relation(&self, from: u64, to: u64) -> i64 {
-        self.ai.borrow().get_relation(from as u32, to as u32) as i64
+        let faction = |guid: u64| self.stream().and_then(|s| s.try_borrow().ok().map(|s| s.faction_of(guid as u32))).unwrap_or(0);
+        i64::from(self.ai.borrow().feeling((from as u32, faction(from)), (to as u32, faction(to))))
     }
     fn ai_set_state(&mut self, guid: u64, state: &str, on: bool) -> bool {
+        if state.eq_ignore_ascii_case("Pacifist") {
+            self.ai.borrow_mut().pacify(guid as u32, on);
+        }
         self.ai_states.entry(guid).or_default().set_state(state, on)
     }
     fn ai_order(&mut self, guid: u64, verb: &str) -> bool {
@@ -5316,7 +5333,7 @@ mod tests {
         // Order verb (table form) posts to the recovered 1024-slot action ring.
         sh.exec(r#"Ai.Anchor({AIGuid = __guid(0x1000), AnchorRadius = 0})"#, "@ai").unwrap();
         sh.exec(r#"Ai.Goal(__guid(0x1000), "Attack")"#, "@ai").unwrap();
-        assert_eq!(host.borrow().ai.borrow().bus.len(), 2, "Ai order + goal both post to the ring");
+        assert_eq!(host.borrow().ai.borrow().bus.len(), 1, "an order posts to the ring, a goal does not");
 
         // Faction: a scripted infraction accrues into the mood accumulator...
         let faction: i64 = 777;
