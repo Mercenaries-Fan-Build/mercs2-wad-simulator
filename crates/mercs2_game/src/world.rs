@@ -3618,19 +3618,8 @@ impl Mercs2Game {
         let entrance = row[2];
         if let Some((vehicle, door)) = stream.borrow().entrance_door(entrance) {
             for kind in doors {
-                let e = self.guids.borrow().entity_of(vehicle);
-                let w = ctx.world.borrow();
-                let posted = e.is_some_and(|e| {
-                    let r = w.get::<&mut mercs2_engine::prop_runtime::PropRuntime>(e).map(|mut rt| {
-                        rt.post(mercs2_engine::anim::bone_controllers::DoorMessage { kind, entity: vehicle, name: door, flag: 0 });
-                    });
-                    r.is_ok()
-                });
-                if posted {
-                    println!("[entrance] door 0x{door:08X} of 0x{vehicle:08X}: {}", if kind == 0 { "open" } else { "close" });
-                } else if self.action_logged.insert("door-no-runtime".to_string()) {
-                    println!("[unported] the clip's door event: vehicle 0x{vehicle:08X} has no bone-controller runtime to receive door 0x{door:08X}'s message");
-                }
+                self.script_host.borrow_mut().post_door(mercs2_engine::anim::bone_controllers::DoorMessage { kind, entity: vehicle, name: door, flag: 0 });
+                println!("[entrance] door 0x{door:08X} of 0x{vehicle:08X}: {} posted on the door ring", if kind == 0 { "open" } else { "close" });
             }
         }
         if finished {
@@ -4122,7 +4111,20 @@ impl Mercs2Game {
                     self.moved_units.0, self.moved_units.1
                 );
             }
+            // The door ring's controller drain (`0x693EC0`), the controllers' update, and the notifications they post back.
+            {
+                let commands = self.script_host.borrow_mut().take_door_commands();
+                let undelivered = sw.deliver_door_commands(&ctx.world.borrow(), &commands);
+                for m in undelivered {
+                    if self.action_logged.insert(format!("door-no-controller {:08X} {:08X}", m.entity, m.name)) {
+                        println!("[doors] the door ring's record {{type {}, entity 0x{:08X}, door 0x{:08X}}} finds no door controller on the entity and is dropped, as the exe's candidate search drops it", m.kind, m.entity, m.name);
+                    }
+                }
+            }
             sw.animate(&mut ctx.world.borrow_mut(), ctx.time.fixed_dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
+            for n in sw.take_door_notifications(&ctx.world.borrow()) {
+                self.script_host.borrow_mut().post_door(n);
+            }
             // The lamp switches `Vehicle.SetParts` queued (`0x5139D0`).
             let mut switches = self.script_host.borrow_mut().take_part_switches();
             switches.extend(self.runtime.take_lamp_switches());
