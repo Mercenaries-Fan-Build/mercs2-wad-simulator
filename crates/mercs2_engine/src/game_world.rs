@@ -3868,6 +3868,19 @@ impl StreamingWorld {
         if nodes.is_empty() {
             return Ok(0);
         }
+        // `CtrlRotation` (`0x513C00`) shows no node: it switches the entity's `BoneCtrlLocalRotation` controllers.
+        if part == mercs2_formats::vehicle_part::PART_ROTATION {
+            let mut set = 0;
+            if let Ok(mut rt) = world.get::<&mut crate::prop_runtime::PropRuntime>(e) {
+                for &node in &nodes {
+                    set += rt.set_local_rotation(node, on);
+                }
+            }
+            if set == 0 && self.part_switch_unbound.insert((key, part)) {
+                eprintln!("[parts] 0x513C00: 0x{key:08X} has no BoneCtrlLocalRotation controller for its rotation rows {nodes:08X?}; nothing switched");
+            }
+            return Ok(set);
+        }
         self.switch_nodes(scene, world, key, e, &nodes, on, part)
     }
 
