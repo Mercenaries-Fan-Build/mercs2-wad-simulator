@@ -176,6 +176,18 @@ pub fn on_action_end(guid: u32, rw: &mut RuntimeWeapon, inventory: Option<&mut c
     }
 }
 
+/// `FUN_0051C200`'s default path (`0x51C81E`) on a reload that another action cuts off: a gun with the reloading bit loses
+/// it, and the owner's in-use weapon is cleared (`INV+0x20 = 0`).
+pub fn on_cancel(rw: &mut RuntimeWeapon, inventory: Option<&mut crate::firing::InventoryWords>) {
+    if rw.flags & 3 != 0 || rw.state & RW_RELOADING == 0 {
+        return;
+    }
+    rw.state &= !RW_RELOADING;
+    if let Some(inv) = inventory {
+        inv.in_use = 0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
