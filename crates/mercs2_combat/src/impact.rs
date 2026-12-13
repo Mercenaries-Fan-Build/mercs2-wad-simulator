@@ -54,6 +54,8 @@ pub struct Impact {
     /// The object and model node the round hit, whose frame the mark is kept in (`FUN_00499810` stores the mark's
     /// corners in the struck node's own frame): `None` for what has no object (ground, a blast).
     pub target: Option<ImpactTarget>,
+    /// The round's DamageKey, the column of the decal matrix the hit reads (`FUN_0049718B`'s `[ebp+0x14]`); 0 where the hit has none.
+    pub damage_key: u32,
 }
 
 /// The struck object's guid and the model node of the hit (`HitMessage` `+0x04`, `+0x20`).
@@ -70,6 +72,12 @@ impl Impact {
         self
     }
 
+    /// This impact, with the DamageKey of the round that made it.
+    pub fn keyed(mut self, damage_key: u32) -> Self {
+        self.damage_key = damage_key;
+        self
+    }
+
     /// A surface/body hit (bullet hole or blood, depending on `is_character`). `surface_normal` is the
     /// physics contact normal if available; `travel_dir` is the shot/projectile unit heading, used to
     /// derive a facing when the contact normal is degenerate.
@@ -80,6 +88,7 @@ impl Impact {
             normal,
             kind: if is_character { ImpactKind::Blood } else { ImpactKind::Bullet },
             target: None,
+            damage_key: 0,
         }
     }
 
@@ -91,6 +100,7 @@ impl Impact {
             normal: Vec3::Y,
             kind: ImpactKind::Explosion,
             target: None,
+            damage_key: 0,
         }
     }
 }
