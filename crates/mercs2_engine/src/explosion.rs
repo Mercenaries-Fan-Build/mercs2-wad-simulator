@@ -1,0 +1,249 @@
+//! The engine's side of the explosions: what [`mercs2_combat::explosion`] asks of the world ([`BlastWorld`]), and the push
+//! a blast gives ([`Pushes`]): the object `0x0040B750` (vtable `0x00BA8994`) the world's slot `+0x14` (`0x00405B70`) makes.
+//!
+//! Not ported, each said once where it is reached: the objects that join a push in its first second because they came into
+//! the world in it (`0x0040B8B0`, the world's list `+0x3090`: the debris of what broke), the loose things of the list
+//! `0x0117CF88` (`0x0040BF00`), the bend of the plants (`0x0040BD70` → `0x004B0C10`).
+
+use std::collections::BTreeSet;
+
+use mercs2_core::glam::{Mat4, Quat, Vec3};
+use mercs2_core::GuidMap;
+use mercs2_physics::hkp::broadphase::BroadphaseHandle;
+use mercs2_physics::hkp::HavokWorld;
+
+use crate::combat::explosion::{BlastHost, ModelBox, RuntimeExplosion, Victim, KIND_PERSON, KIND_RAGDOLL};
+use crate::combat::projectile::RayRequest;
+use crate::combat::{Explosive, WeaponTemplates};
+use crate::game_world::{HardpointLookup, StreamingWorld};
+use crate::havok::HavokGame;
+
+/// `+0x238`: how long a push goes on looking for those it has not pushed (a man whose ragdoll has not started).
+const PUSH_SECONDS: f32 = 1.0;
+/// The victims a push holds (`0x005892B7`).
+const PUSH_CAPACITY: usize = 0x40;
+/// `[0x00BCDB94]`, `[0x00BEB4CC]`: the factors on MaxForce for a ragdoll and for a body.
+const RAGDOLL_FORCE: f32 = 150.0;
+const BODY_FORCE: f32 = f32::from_bits(0x3B83_126E);
+/// The table `0x00DFDAE0`: a body's share of the push by the volume of its box, `(below, share)`.
+const VOLUME_SHARE: [(f32, f32); 12] = [(0.02, 1.0), (0.05, 1.0), (0.5, 1.0), (1.5, 1.0), (2.0, 1.0), (5.0, 0.5), (10.0, 0.5), (25.0, 0.5), (40.0, 0.5), (60.0, 0.5), (200.0, 0.3), (f32::MAX, 0.1)];
+/// `[0x00BBC7EC]`: the step from one of a body's five impulses to the next, of the height and of the force.
+const STEP: f32 = 0.25;
+
+/// One blast's push.
+#[derive(Clone, Debug)]
+struct Push {
+    age: f32,
+    centre: Vec3,
+    radius: f32,
+    max_force: f32,
+    min_falloff: f32,
+    /// The guids, each with whether it has been pushed.
+    victims: Vec<(u32, bool)>,
+}
+
+impl Push {
+    /// The share of the force at distance `d`.
+    fn share(&self, d: f32) -> f32 {
+        (1.0 - d / self.radius).max(self.min_falloff)
+    }
+}
+
+/// The world's list of them (`+0x38B4`).
+#[derive(Clone, Debug, Default)]
+pub struct Pushes(Vec<Push>);
+
+impl Pushes {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `0x00405B10` → `0x0040BB80`: one step of every push, each victim pushed once. `fudge` answers an object's
+    /// `ExplosionFudge`, `unit` the game's random state.
+    pub fn step(&mut self, dt: f32, world: &mut HavokWorld, game: &mut HavokGame, fudge: &dyn Fn(u32) -> f32, unit: &mut dyn FnMut() -> f32) {
+        for p in &mut self.0 {
+            let mut victims = std::mem::take(&mut p.victims);
+            for (guid, done) in victims.iter_mut().filter(|v| !v.1) {
+                if game.ragdolls.active(*guid) {
+                    push_ragdoll(p, *guid, world, game, fudge(*guid), unit);
+                } else if kind_of(game, *guid) == Some(KIND_PERSON) {
+                    continue;
+                } else {
+                    push_bodies(p, *guid, world, game, fudge(*guid));
+                }
+                *done = true;
+            }
+            p.victims = victims;
+            p.age += dt;
+        }
+        self.0.retain(|p| p.age < PUSH_SECONDS);
+    }
+}
+
+/// The class of `guid`'s PhysicsActor: the owner of its first link.
+fn kind_of(game: &HavokGame, guid: u32) -> Option<i32> {
+    if game.ragdolls.active(guid) {
+        return Some(KIND_RAGDOLL);
+    }
+    let h = *game.links.owner_links(guid).first()?;
+    game.links.get_handle(h).map(|l| l.owner.type_id)
+}
+
+/// `0x0040C1C0`: outwards and up at 45 degrees, for the ragdoll's own code to spread over its bodies.
+fn push_ragdoll(p: &Push, guid: u32, world: &HavokWorld, game: &mut HavokGame, fudge: f32, unit: &mut dyn FnMut() -> f32) {
+    let Some(at) = game.ragdolls.position(world, guid) else { return };
+    let away = at - p.centre;
+    let out = Vec3::new(away.x, 0.0, away.z).normalize_or_zero();
+    let size = p.max_force * fudge * p.share(away.length()) * RAGDOLL_FORCE;
+    // 0x00691800: the point is drawn about him.
+    let (y, x, z) = (unit() * 1.75, unit() - 0.5, unit() - 0.5);
+    let up = game.ragdolls.up(world, guid).unwrap_or(Vec3::Y);
+    game.ragdolls.hit(guid, size, (out + Vec3::Y).normalize(), at + Vec3::new(x, y, z), up);
+}
+
+/// `0x0040C3F0`: each body of an object with a mass takes five impulses, one above the other from the bottom of its box to
+/// its top, the upper ones stronger, each outwards and as much upwards; what that adds is then cut back where the body
+/// already moved that way (`0x0040B540`).
+fn push_bodies(p: &Push, guid: u32, world: &mut HavokWorld, game: &HavokGame, fudge: f32) {
+    for &h in game.links.owner_links(guid) {
+        let BroadphaseHandle::Entity(b) = h else { continue };
+        let m = world.motion(b);
+        let mass = m.mass();
+        if world.is_fixed(b) || mass == 0.0 {
+            continue;
+        }
+        let ((position, rotation), com) = (m.transform(), m.center_of_mass());
+        let (lin, ang) = (m.linear_velocity(), m.angular_velocity());
+        let (own, placed) = (world.object_box(&[h], false), world.object_box(&[h], true));
+        let shape = ModelBox { min: Vec3::new(own[0], own[1], own[2]), max: Vec3::new(own[3], own[4], own[5]), position, rotation };
+        let size = shape.max - shape.min;
+        let volume = size.x * size.y * size.z;
+        let share = VOLUME_SHARE.iter().find(|(below, _)| volume < *below).map_or(0.0, |s| s.1);
+        let force = p.max_force * share * p.share(shape.distance(p.centre)) * BODY_FORCE * fudge * mass;
+        let out = Vec3::new(com.x - p.centre.x, 0.0, com.z - p.centre.z).normalize_or_zero();
+        let height = placed[4] - placed[1];
+        let low = com.y - 0.5 * height;
+        world.activate(b);
+        let m = world.motion_mut(b);
+        for i in 0..5 {
+            let k = STEP * i as f32;
+            let j = (out + Vec3::Y) * force * (1.0 + k);
+            m.apply_point_impulse([j.x, j.y, j.z, 0.0], [com.x, low + k * height, com.z, 0.0]);
+        }
+        let lin = lin + less(m.linear_velocity() - lin, lin);
+        let ang = ang + less(m.angular_velocity() - ang, ang);
+        m.set_linear_velocity([lin.x, lin.y, lin.z, 0.0]);
+        m.set_angular_velocity([ang.x, ang.y, ang.z, 0.0]);
+    }
+}
+
+/// `0x0040B540`: `added` with each axis that goes the way of `had` made smaller by it, down to nothing.
+fn less(added: Vec3, had: Vec3) -> Vec3 {
+    let axis = |a: f32, h: f32| if a * h > 0.0 { (a.abs() - h.abs()).max(0.0).copysign(a) } else { a };
+    Vec3::new(axis(added.x, had.x), axis(added.y, had.y), axis(added.z, had.z))
+}
+
+/// [`BlastHost`] over the runtime's worlds.
+pub struct BlastWorld<'a> {
+    pub guids: &'a std::cell::RefCell<GuidMap>,
+    pub havok: &'a HavokWorld,
+    pub game: &'a HavokGame,
+    pub stream: &'a std::cell::RefCell<StreamingWorld>,
+    pub templates: &'a WeaponTemplates,
+    pub pushes: &'a mut Pushes,
+    /// The entities whose explosion is over.
+    pub deleted: &'a mut Vec<u32>,
+    pub reported: &'a mut BTreeSet<u32>,
+}
+
+impl BlastWorld<'_> {
+    fn template(&self, guid: u32) -> Option<u32> {
+        self.guids.borrow().scene(guid).map(|r| r.template)
+    }
+}
+
+impl BlastHost for BlastWorld<'_> {
+    fn centre(&self, guid: u32) -> Result<Option<Vec3>, String> {
+        Ok(self.guids.borrow().scene_frame(guid).map(|(p, _)| Vec3::from(p)))
+    }
+
+    /// The owners of the links of every handle whose broadphase box overlaps, in the query's order.
+    fn in_box(&self, lo: Vec3, hi: Vec3) -> Result<Vec<Victim>, String> {
+        let mut met: Vec<Victim> = Vec::new();
+        for h in self.havok.in_aabb(lo.to_array(), hi.to_array())? {
+            let Some(l) = self.game.links.get_handle(h) else { continue };
+            if !met.iter().any(|v| v.guid == l.owner.guid) {
+                met.push(Victim { guid: l.owner.guid, kind: l.owner.type_id });
+            }
+        }
+        Ok(met)
+    }
+
+    fn kind_now(&self, guid: u32) -> Option<i32> {
+        kind_of(self.game, guid)
+    }
+
+    /// INFERRED: the SceneObject's place for the actor's own (slot `+0x3C`); only the direction of the hit reads it.
+    fn position(&self, guid: u32) -> Result<Option<Vec3>, String> {
+        self.centre(guid)
+    }
+
+    fn node(&mut self, guid: u32, hash: u32) -> Result<Option<Vec3>, String> {
+        let m = self.stream.borrow_mut().instance_hardpoint(HardpointLookup::FindTransforms, guid, hash)?;
+        Ok(m.map(|m| Mat4::from_cols_array(&m).w_axis.truncate()))
+    }
+
+    fn model_box(&mut self, guid: u32) -> Result<Option<ModelBox>, String> {
+        let Some((min, max)) = self.stream.borrow_mut().instance_model_box(guid)? else { return Ok(None) };
+        Ok(self.guids.borrow().runtime_scene(guid).map(|r| ModelBox { min: min.into(), max: max.into(), position: r.pos.into(), rotation: Quat::from_array(r.quat).normalize() }))
+    }
+
+    fn modifier_key(&self, guid: u32) -> Result<u32, String> {
+        let t = &self.templates.modifier_key;
+        Ok(t.get(&guid).or_else(|| t.get(&self.template(guid)?)).copied().unwrap_or(0))
+    }
+
+    /// `0x00405B70`: nothing without a radius and a force; else the people and the objects with a moving body.
+    fn push(&mut self, centre: Vec3, row: &Explosive, met: &[Victim]) {
+        if row.max_force <= 0.0 || row.radius <= 0.0 {
+            return;
+        }
+        let moves = |guid: u32| self.game.links.owner_links(guid).iter().any(|h| matches!(h, BroadphaseHandle::Entity(b) if !self.havok.is_fixed(*b) && self.havok.motion(*b).mass() > 0.0));
+        let victims = met.iter().filter(|v| matches!(v.kind, KIND_PERSON) || moves(v.guid)).take(PUSH_CAPACITY).map(|v| (v.guid, false)).collect();
+        self.pushes.0.push(Push { age: 0.0, centre, radius: row.radius, max_force: row.max_force, min_falloff: row.min_force_falloff, victims });
+    }
+
+    fn ground(&mut self, guid: u32, _blast: &RuntimeExplosion, _request: &RayRequest, hit: Option<&mercs2_core::WorldRayHit>) {
+        if hit.is_some() {
+            self.unported(0x0049_7180, guid, "the scorch mark, the ground's effect, the rumble and the shake of an explosion over ground (0x0052C320)");
+        }
+    }
+
+    fn delete(&mut self, guid: u32) {
+        self.deleted.push(guid);
+    }
+
+    fn unported(&mut self, address: u32, guid: u32, what: &str) {
+        if self.reported.insert(address) {
+            println!("[unported] explosion 0x{address:08X}: {what} (first met on 0x{guid:08X}): it does nothing");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `0x0040B540`: a body that stands takes all of it, one already going that way only what is above its speed.
+    #[test]
+    fn what_a_body_already_has_is_taken_off() {
+        assert_eq!(less(Vec3::new(3.0, 5.0, -2.0), Vec3::ZERO), Vec3::new(3.0, 5.0, -2.0));
+        assert_eq!(less(Vec3::new(3.0, 5.0, -2.0), Vec3::new(1.0, 7.0, 4.0)), Vec3::new(2.0, 0.0, -2.0));
+    }
+
+    #[test]
+    fn the_share_does_not_fall_below_the_row() {
+        let p = Push { age: 0.0, centre: Vec3::ZERO, radius: 15.0, max_force: 500.0, min_falloff: 0.3, victims: Vec::new() };
+        assert_eq!([0.0, 7.5, 15.0, 30.0].map(|d| p.share(d)), [1.0, 0.5, 0.3, 0.3]);
+    }
+}
