@@ -72,6 +72,7 @@ fn template_records(path: &str) -> EntityRecords {
         t.doors.get(&SPOTLIGHT_TEMPLATE),
         t.door_couplings.get(&SPOTLIGHT_TEMPLATE),
         t.animation_responses.get(&SPOTLIGHT_TEMPLATE),
+        t.local_rotations.get(&SPOTLIGHT_TEMPLATE),
     )
 }
 
@@ -381,6 +382,7 @@ fn g4b_the_clip_of_template_a166_poses_node_3_as_captured() {
         t.doors.get(&TEMPLATE),
         t.door_couplings.get(&TEMPLATE),
         t.animation_responses.get(&TEMPLATE),
+        t.local_rotations.get(&TEMPLATE),
     );
     let rt = PropRuntime::build(0x000C_7435, &records).unwrap_or_else(|e| panic!("{e}"));
     let m = Model::load(&mut w, MODEL).unwrap_or_else(|e| panic!("{e}"));
