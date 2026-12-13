@@ -228,7 +228,17 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("SetModelName", lua.create_function(move |_, (guid, name): (Guid, String)| { h.borrow_mut().object_set_model_name(guid.raw(), &name); Ok(()) })?)?;
     let h = host.clone();
-    b.real("GetLocalizedName", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_localized_name(guid.raw())))?)?;
+    // `0x005CC250`: the key as the bracket text the string table reads (`"[0x%08x]"`, `0xBB8734`), nothing without one. A
+    // true second argument answers something else (the thunk `0x03300000`, not read): said once, the bracket text is given.
+    b.real("GetLocalizedName", lua.create_function(move |_, (guid, other): (Guid, Option<bool>)| {
+        if other == Some(true) {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                println!("[unported] Object.GetLocalizedName 0x5CC250: the answer for a true second argument (0x03300000) is not read; the bracket text is given");
+            }
+        }
+        Ok(h.borrow().object_localized_name(guid.raw()).map(|key| format!("[0x{key:08x}]")))
+    })?)?;
     let h = host.clone();
     b.real("GetCashValue", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_cash_value(guid.raw())))?)?;
 
