@@ -3051,8 +3051,7 @@ impl EngineHost for GameScriptHost {
         i64::from(self.ai.borrow().feeling((from as u32, faction(from)), (to as u32, faction(to))))
     }
     fn ai_set_state(&mut self, guid: u64, state: &str, on: bool) -> bool {
-        let template = self.stream().and_then(|s| s.try_borrow().ok().and_then(|s| s.ai_behavior(guid as u32))).unwrap_or_default();
-        self.ai.borrow_mut().set_state(guid as u32, state, on, template);
+        self.ai.borrow_mut().set_state(guid as u32, state, on);
         self.ai_states.entry(guid).or_default().set_state(state, on)
     }
     fn ai_order(&mut self, guid: u64, verb: &str) -> bool {
