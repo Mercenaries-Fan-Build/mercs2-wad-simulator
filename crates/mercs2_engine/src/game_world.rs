@@ -5712,7 +5712,19 @@ impl StreamingWorld {
                     Some(l) => l.attached_under(key).into_iter().zip(l.records_under(key)).find(|(_, r)| r.child == MAGAZINE_LINK).map_or(0, |(a, _)| a),
                     None => return Err(format!("0x{key:08X}: 0x006662C7 needs the RuntimePhysicalLink relation, not attached to the streaming world")),
                 };
-                let rwp = RuntimeWeaponProjectile::build(t, template, magazine).map_err(|err| format!("0x{key:08X}: {err}"))?;
+                let rwp = if t.equipment.contains_key(&template) {
+                    RuntimeWeaponProjectile::build(t, template, magazine)
+                } else {
+                    // 0x00666318..: no Equipment record. The shooter is the weapon's owner in the physical-link
+                    // relation (`owner_of` = FUN_00648D80 + [0xDF9154]); 0x006664D5.
+                    let shooter = links.as_deref().and_then(|l| l.owner_of(key)).unwrap_or(0);
+                    let scene_object = self.guids.borrow().runtime_scene(key).is_some();
+                    if self.unported_listeners.insert(template ^ 0x8000_0000) {
+                        println!("[unported] weapon 0x{key:08X}: FUN_00666220 0x0066652B: the owner body's FUN_00432740 vtable+0x60 scale of PhysicalRecoil is not answered (1.0 used); the linked-weapon walk 0x00666566 (flag 0x2000) is not run (stream weapons)");
+                    }
+                    RuntimeWeaponProjectile::build_mounted(t, template, magazine, scene_object, shooter, None)
+                }
+                .map_err(|err| format!("0x{key:08X}: {err}"))?;
                 self.mark_magazine_object(magazine);
                 world.insert_one(e, rwp).map_err(|_| format!("0x{key:08X}: 0x006662B3: its entity {e:?} is not in the world"))?;
             }
