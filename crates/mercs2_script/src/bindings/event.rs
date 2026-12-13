@@ -70,6 +70,8 @@ const KIND_BUTTON: i64 = 11;
 const KIND_CONTEXT_ACTION: i64 = 12;
 /// Category 7 in the exe's kind table (row 0 at `0xD12270`): polled every tick by the walk `FUN_005EB560`.
 const KIND_OBJECT_HEALTH: i64 = 21;
+/// `ObjectIsReady`, category 7 too (parse `0x5F2670`, test `0x5F2770`, core `0x5F2560`).
+const KIND_OBJECT_IS_READY: i64 = 24;
 /// `Widget:SetEventHandler` registers its handlers through `Event[EventType]` (`mrxguibase.lua:518`),
 /// and they read the state name and the action as positional arguments
 /// (`mrxguishell.lua:212`, `HandleGameStateChangeEvent(oWidget, sStateName, sStateAction)`).
@@ -398,7 +400,7 @@ const KINDS: &[(&str, i64)] = &[
     ("AnimationEvent", 20),
     ("ObjectHealthLessThan", 22),
     ("ObjectDelete", 23),
-    ("ObjectIsReady", 24),
+    ("ObjectIsReady", KIND_OBJECT_IS_READY),
     ("ObjectIsGrounded", 25),
     ("ObjectIsVisible", 26),
     ("ObjectWinched", 27),
@@ -618,6 +620,63 @@ fn parse_health(params: &Table, host: &SharedHost) -> LuaResult<HealthParse> {
     Ok(HealthParse::Answered(HealthCondition { subject, threshold, flags: health_op_flags(&op) }))
 }
 
+/// An `Event.ObjectIsReady` registration, read by the parse `0x5F2670`: the guid (`+0x20`), the model detail `n`
+/// (`0x59F820` on the second argument: a number truncated, anything unreadable `-1`) and the flag (`+0x24`), whether the
+/// guid has an `Ai` row when the registration is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadyCondition {
+    subject: u64,
+    n: i32,
+    ai_row: bool,
+}
+
+/// What the test `0x5F2560` answers.
+#[derive(Debug, PartialEq, Eq)]
+enum Readiness {
+    Ready,
+    NotReady,
+    /// The exe's answer needs a read the port does not have: the reason is logged once and the object is not ready.
+    Unknown(&'static str),
+}
+
+impl ReadyCondition {
+    /// The core `0x3110000`. With the `Ai` row: the agent is live (`0x58F030`). Without: the physics owner `R`
+    /// (`0x432740`) has a link (`[R + 0x50] > 0`); with no owner the exe asks the ModelName container (`0x6496B0`),
+    /// which the port does not hold. Past either, `n == -1` is ready; any other `n` is the model clause (`0x520EF0`).
+    fn test(&self, host: &dyn EngineHost) -> Readiness {
+        if self.subject == 0 {
+            return Readiness::Unknown("guid 0: the walk of the object list 0x17BF490 is not ported (no shipped call passes it)");
+        }
+        let past_core = if self.ai_row {
+            host.object_ai_agent_live(self.subject)
+        } else {
+            match host.object_physics_owner_links(self.subject) {
+                Some(links) => links > 0,
+                None => return Readiness::Unknown("no physics owner: the exe asks the ModelName container 0x6496B0, which is not ported"),
+            }
+        };
+        if !past_core {
+            return Readiness::NotReady;
+        }
+        if self.n == -1 {
+            Readiness::Ready
+        } else {
+            Readiness::Unknown("n is not -1: the model clause 0x520EF0 / 0x4352B0 is not ported (no shipped call reaches it)")
+        }
+    }
+}
+
+/// `0x5F2670`'s reads on `{guid, [n]}`.
+fn parse_ready(params: &Table, host: &SharedHost) -> ReadyCondition {
+    let subject = Guid::from_value(&params.get::<Value>(1).unwrap_or(Value::Nil)).raw();
+    let n = match params.get::<Value>(2) {
+        Ok(Value::Number(_) | Value::String(_)) => params.get::<f32>(2).map_or(-1, |v| v as i32),
+        _ => -1,
+    };
+    let ai_row = host.borrow().object_has_ai_row(subject);
+    ReadyCondition { subject, n, ai_row }
+}
+
 /// The controller state of one player slot as the exe's button queries read it: the input record's pressed, held and
 /// released bits (`+0x20`, `+0x28`, `+0x30`; bit `i` is the Lua `Joystick` pad index `i`), the slot's let-through mask
 /// (`+0x8`, `+0xC`), and the owner's two input flags (`Player.SetInputEnabled`: `+0x244`, `+0x245`).
@@ -823,6 +882,9 @@ struct EventReg {
     health: Option<HealthCondition>,
     // Button: the condition the category-7 walk tests (`test_button`).
     button: Option<ButtonCondition>,
+    // ObjectIsReady: the condition the category-7 walk tests, and whether the registration has logged an unknown answer.
+    ready: Option<ReadyCondition>,
+    ready_logged: bool,
 }
 
 /// The script-side event manager: a handle→registration table. Shared (`Rc<RefCell>`) across the
@@ -1011,6 +1073,7 @@ fn make(
     let mut hibernation: Option<HibernationCondition> = None;
     let mut health: Option<HealthCondition> = None;
     let mut button: Option<ButtonCondition> = None;
+    let mut ready: Option<ReadyCondition> = None;
     let (script_name, filter, timer_remaining, timer_period, subject, state_match) = if kind == KIND_SCRIPT_EVENT {
         // params = { name, [filter_fn] }
         (params.get::<String>(1).ok(), params.get::<Option<Function>>(2)?, None, None, None, None)
@@ -1034,6 +1097,10 @@ fn make(
             }
             HealthParse::Answered(c) => health = Some(c),
         }
+        (None, None, None, None, None, None)
+    } else if kind == KIND_OBJECT_IS_READY {
+        // params = { guid, [n] } — the parse `0x5F2670` (see [`parse_ready`]); the test is `test_cat7`'s.
+        ready = Some(parse_ready(&params, host));
         (None, None, None, None, None, None)
     } else if kind == KIND_BUTTON {
         // params = { player, name, action, [flag] } — the parse `0x5F58F0` (see [`parse_button`]). The fire is
@@ -1134,6 +1201,8 @@ fn make(
             boundary_logged: false,
             health,
             button,
+            ready,
+            ready_logged: false,
         },
     );
     Ok(Some(h))
@@ -1285,6 +1354,33 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
             label: "Event.Button",
         }));
     }
+    // `0x5F2770`: the core `0x5F2560` on the registration's guid; no arguments follow the handler's own.
+    let ready = mgr.borrow().regs.get(&h).and_then(|r| r.ready);
+    if let Some(c) = ready {
+        let answer = c.test(&*host.borrow());
+        let mut m = mgr.borrow_mut();
+        let Some(r) = m.regs.get_mut(&h) else { return Ok(None) };
+        match answer {
+            Readiness::Ready => {}
+            Readiness::NotReady => return Ok(None),
+            Readiness::Unknown(why) => {
+                if !r.ready_logged {
+                    r.ready_logged = true;
+                    eprintln!("[unported] Event.ObjectIsReady {h} on {:#x}: {why}: the object is not answered ready", c.subject);
+                }
+                return Ok(None);
+            }
+        }
+        return Ok(Some(Due {
+            callback: r.callback.clone(),
+            cbargs: r.cbargs.clone(),
+            persistent: r.persistent,
+            args: None,
+            health: None,
+            button: None,
+            label: "Event.ObjectIsReady",
+        }));
+    }
     let hibernation = mgr.borrow().regs.get(&h).and_then(|r| r.hibernation.clone());
     if let Some(c) = hibernation {
         let passes = {
@@ -1363,7 +1459,7 @@ fn poll_cat7(lua: &Lua, mgr: &Mgr, host: &SharedHost) -> LuaResult<()> {
         m.regs
             .iter()
             .rev()
-            .filter(|(_, r)| r.hibernation.is_some() || r.boundary.is_some() || r.health.is_some() || r.button.is_some())
+            .filter(|(_, r)| r.hibernation.is_some() || r.boundary.is_some() || r.health.is_some() || r.button.is_some() || r.ready.is_some())
             .map(|(h, _)| *h)
             .collect()
     };
