@@ -4548,7 +4548,7 @@ impl Mercs2Game {
         }
         let guids = &self.guids;
         let host = self.script_host.borrow();
-        let mut reads = ControllerReads { stream, guids, host: &host, player: None };
+        let mut reads = ControllerReads { stream, guids, host: &host, player: None, anim: self.human_anim.as_ref() };
         mercs2_engine::ragdoll::update(
             &mut world.borrow_mut(),
             &mut rt.havok_game,
