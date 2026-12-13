@@ -78,6 +78,7 @@ pub mod gui_reticle;
 pub mod entrance_use;
 pub mod player_reticle;
 pub mod havok;
+pub mod ribbon;
 pub mod riding;
 /// `0x533EC0`: whether a man may stand at a point, the exit's spot test.
 pub mod exit_spot;
