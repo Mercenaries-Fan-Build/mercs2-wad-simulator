@@ -73,6 +73,14 @@ pub const ACTIVATE: u32 = 1;
 /// The activation argument every game add passes (`islands_followup.md` §5.1).
 pub const DO_NOT_ACTIVATE: u32 = 0;
 
+static ADD_REFUSED: std::sync::Once = std::sync::Once::new();
+static REMOVE_REFUSED: std::sync::Once = std::sync::Once::new();
+
+/// One line the first time a call cannot be done: the joint is left out and the world goes on.
+fn say_once(once: &std::sync::Once, what: impl FnOnce() -> String) {
+    once.call_once(|| eprintln!("[havok] {}", what()));
+}
+
 /// The dirty-island comparator `0x6B1C40(out, a, b)` on two slots of the dirty list, each the uid of
 /// its island's first entity or `None` for a null slot: b null answers false, a null answers true,
 /// else uid(a) < uid(b), unsigned.
@@ -937,6 +945,12 @@ impl HavokWorld {
             self.queue(Operation::AddConstraint { joint });
             return false;
         }
+        let j = &self.entities.joints[joint];
+        let (a, b) = (j.body_a, j.body_b);
+        if j.island.is_some() || a == b || (self.fixed(a) && self.fixed(b)) || [a, b].iter().any(|&e| self.entities.bodies[e].island().is_none()) {
+            say_once(&ADD_REFUSED, || format!("0x8DBFC0: joint {joint} between entities {a} and {b} is left out: it is in the world already, or its bodies are not both in it, or neither moves"));
+            return false;
+        }
         self.lock_count += 1;
         self.entities.joints[joint].references += 1;
         self.add_constraint(ConstraintRef::Joint(joint), l);
@@ -950,6 +964,10 @@ impl HavokWorld {
     pub fn remove_joint(&mut self, joint: usize, l: &mut dyn EntityListener) -> bool {
         if self.lock_count != 0 {
             self.queue(Operation::RemoveConstraint { joint });
+            return false;
+        }
+        if self.entities.joints[joint].island.is_none() {
+            say_once(&REMOVE_REFUSED, || format!("0x8DC110: joint {joint} is in no island, so it is not taken out"));
             return false;
         }
         self.lock_count += 1;
