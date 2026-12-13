@@ -3041,7 +3041,7 @@ impl EngineHost for GameScriptHost {
     }
 
     // ===== AI order surface → the recovered mechanism (`crate::ai::AiWorld`). =====
-    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, priority: mercs2_script::AiPriority<'_>) -> Option<i64> {
+    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, at: Option<[f32; 3]>, priority: mercs2_script::AiPriority<'_>) -> Option<i64> {
         use crate::ai::mind::{priority_weight, SCRIPT_WEIGHT};
         let weight = match priority {
             mercs2_script::AiPriority::Number(n) if n >= 0.0 => n,
@@ -3049,7 +3049,7 @@ impl EngineHost for GameScriptHost {
             _ => SCRIPT_WEIGHT,
         };
         let thinks = self.thinks(guid);
-        let given = self.ai.borrow_mut().give_goal(guid as u32, thinks, goal, target as u32, weight);
+        let given = self.ai.borrow_mut().give_goal(guid as u32, thinks, goal, target as u32, at, weight);
         if given.is_none() {
             println!("[mind] Ai.Goal \"{goal}\" for 0x{guid:08X}: the goal kind of this verb is not read (0x5A6D90); refused");
         }
