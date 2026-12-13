@@ -186,7 +186,7 @@ fn run_hero(frame_count: usize, aim_bits: impl Fn(usize) -> u16) -> HeroRun {
     let clip_assets = RefCell::new(HashMap::<u32, Option<mercs2_anim::graph::AnimAsset>>::new());
     let anims = RefCell::new(HashMap::<u32, Arc<mercs2_formats::anim::AnimClip>>::new());
     let mut nodes = SoldierNodes::new().unwrap_or_else(|e| panic!("{e}"));
-    let mut build = |rng: &mut Lcg, flags: &mut u16| -> Result<PooledNode, String> {
+    let mut build = |class: mercs2_anim::soldier::SoldierClass, rng: &mut Lcg, flags: &mut u16| -> Result<PooledNode, String> {
         let mut find_failed = None;
         let find = |clip| {
             soldier_clip(&mut w.borrow_mut(), &mut clip_assets.borrow_mut(), &mut anims.borrow_mut(), clip).unwrap_or_else(|e| {
@@ -194,7 +194,7 @@ fn run_hero(frame_count: usize, aim_bits: impl Fn(usize) -> u16) -> HeroRun {
                 None
             })
         };
-        let node = build_soldier_node(&mut nodes, &selector, &inputs, find, rng, flags)?;
+        let node = build_soldier_node(&mut nodes, &selector, &inputs, class, find, rng, flags)?;
         match find_failed {
             Some(e) => Err(e),
             None => Ok(node),
