@@ -4417,6 +4417,24 @@ impl EngineHost for GameScriptHost {
         self.atmosphere.borrow_mut().set_boundary_effect(v);
         Ok(())
     }
+    fn atmosphere_begin(&mut self) -> Result<(), String> {
+        self.atmosphere.borrow_mut().begin();
+        Ok(())
+    }
+    fn atmosphere_end(&mut self, t: f32) -> Result<(), String> {
+        self.atmosphere.borrow_mut().end(t);
+        Ok(())
+    }
+    fn atmosphere_set(&mut self, set: mercs2_script::AtmosphereSet) -> Result<(), String> {
+        self.atmosphere.borrow_mut().set(&set);
+        Ok(())
+    }
+    fn atmosphere_value(&self, key: &str) -> Result<Option<f32>, String> {
+        Ok(self.atmosphere.borrow().value(key))
+    }
+    fn atmosphere_is_interpolating(&self) -> Result<bool, String> {
+        Ok(self.atmosphere.borrow().is_interpolating())
+    }
 }
 
 /// Build a **loop-resident** `ScriptHost` bound to `host` — the persistent mission-Lua VM the game loop
@@ -4832,6 +4850,13 @@ pub fn service_game_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) 
     let states = host.borrow_mut().take_pending_game_states();
     let serviced = !states.is_empty();
     for st in states {
+        // The atmosphere's load reset (x360 `FUN_8220E950`, PC `0x4B99A0` of the game-state table at
+        // `0xBAD0E8`..) runs in the load, after the boot's `SetDefaultAtmosphere`. Which state's
+        // enter runs it is INFERRED: `WaitForStreaming`, the one a level's load goes through, with
+        // the immediate mode on as the retail rows have it.
+        if st.eq_ignore_ascii_case("WaitForStreaming") {
+            host.borrow().atmosphere_regions().borrow_mut().world_loaded();
+        }
         // `{e:?}` deliberately, not `{e}`: a runtime error's Display carries the Lua traceback,
         // but a binding ARGUMENT-conversion failure (`Error::BadArgument`) prints only its cause
         // — "bad argument #1: error converting Lua nil to f64" with no hint which binding, which
@@ -6023,8 +6048,15 @@ mod tests {
         let bloom = &h.render.bloom;
         assert_eq!((bloom.blur_radius, bloom.threshold, bloom.multiplier), (0.5, 0.775, 0.0));
         assert_eq!((bloom.contrast_limit, bloom.contrast_multiplier), (0.1, 1.5));
-        assert_eq!(h.render.atmosphere.time, 0.3);
-        assert!(!h.render.atmosphere.active, "Begin ... End closes the edit block");
+        // `End(8)` made the batch the blend's target over 8 s: the sky is the batch after them.
+        let regions = h.atmosphere_regions();
+        let mut m = regions.borrow_mut();
+        assert!(m.is_interpolating(), "End(8) starts the blend");
+        m.tick([0.0, 0.0], 8.0);
+        m.tick([0.0, 0.0], 0.0);
+        assert!(!m.is_interpolating());
+        assert_eq!((m.live().time, m.live().scatter.inscattering, m.live().scatter.extinction), (0.3, 50.0, 0.8));
+        assert_eq!(m.live().ambient_color[..3], [0.45, 0.45, 0.45]);
 
         // Gradients (0,128: black to 0,.65,.35,0) then (128,255: that to white), as bytes.
         let t = &h.render.monochrome.0;
@@ -6072,12 +6104,15 @@ mod tests {
         sh.register_engine(host.clone()).unwrap();
         install_guid_helper(&sh);
 
-        // Atmosphere generic value store (the dominant real usage).
-        let v: f32 = sh.eval(r#"Graphics.Atmosphere.SetValue("fog_density", 0.35); return Graphics.Atmosphere.GetValue("fog_density")"#).unwrap();
+        // Atmosphere keyed values land in a batch's staging buffer and reach the look at `End`; the
+        // typed setters outside a batch write the live look.
+        sh.exec(r#"Graphics.Atmosphere.Begin(); Graphics.Atmosphere.SetValue("fBloomAmount", 0.35); Graphics.Atmosphere.End(0)"#, "@atm").unwrap();
+        let regions = host.borrow().atmosphere_regions();
+        regions.borrow_mut().tick([0.0, 0.0], 0.0);
+        let v: f32 = sh.eval(r#"return Graphics.Atmosphere.GetValue("fBloomAmount")"#).unwrap();
         assert_eq!(v, 0.35);
-        sh.exec("Graphics.Atmosphere.Begin(); Graphics.Atmosphere.SetLightIntensity(2.5)", "@atm").unwrap();
-        assert!(host.borrow().render.atmosphere.active);
-        assert_eq!(host.borrow().render.atmosphere.value("light_intensity"), 2.5);
+        sh.exec("Graphics.Atmosphere.SetLightIntensity(2.5)", "@atm2").unwrap();
+        assert_eq!(regions.borrow().live().light_intensity, 2.5);
 
         // Bloom + graphics + fade land on the state.
         sh.exec("Graphics.Bloom.SetThreshold(0.8); Graphics.SetGamma(1.2); Fade.CameraFade(0,0,0,1)", "@fx").unwrap();
