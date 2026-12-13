@@ -210,6 +210,24 @@ impl GameplaySystems {
         Ok(guids.runtime_scene(guid).map(|r| crate::game_world::pose_record_matrix(&mercs2_core::PoseRecord { pos: r.pos, counter: 0, quat: r.quat })))
     }
 
+    /// The triangles a bullet that hit object `guid` at `point` (normal `normal`, both world) marks (`FUN_00499810` with the
+    /// box and picture span of a bullet): the model's own triangles the keep test passes, in world space, each with its
+    /// surface key and picture coordinates. `Ok(None)` = the object has no model to cut from; an empty list = no triangle
+    /// of it passes.
+    pub fn hit_candidates(&self, guid: u32, point: Vec3, normal: Vec3) -> Result<Option<Vec<mercs2_decal::surface::Candidate>>, String> {
+        use mercs2_decal::surface as s;
+        let stream = self.fire_stream.as_ref().ok_or_else(|| "the mark's triangles: no streaming world attached".to_string())?;
+        let found = stream.try_borrow_mut().map_err(|_| "the mark's triangles: the streaming world is borrowed".to_string())?.surface_model(guid)?;
+        let Some((parts, frame)) = found else { return Ok(None) };
+        let to_world = mercs2_core::glam::Mat4::from_cols_array(&frame);
+        let to_local = to_world.inverse();
+        let found = s::search(&parts, to_local.transform_point3(point), to_local.transform_vector3(normal).normalize_or_zero(), s::BULLET_BOX, s::BULLET_UV_HALF, s::CANDIDATE_CAP);
+        Ok(Some(found.into_iter().map(|mut c| {
+            c.tri = c.tri.map(|v| to_world.transform_point3(v));
+            c
+        }).collect()))
+    }
+
     /// The streaming world whose keys the delete queue's consumer destroys (`FUN_004F2A90` through
     /// [`crate::round_host::EngineRoundHost`]).
     pub fn attach_stream(&mut self, stream: Rc<RefCell<crate::game_world::StreamingWorld>>) {
