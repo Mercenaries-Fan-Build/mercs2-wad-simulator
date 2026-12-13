@@ -345,6 +345,13 @@ pub trait EngineHost {
         let _ = guid;
         0.0
     }
+    /// Whether the exe's health read `0x5F12D0` (node 0) finds a record for `guid`: the object has health. The
+    /// `Event.ObjectHealth` parse rejects a guid without one ("Invalid object"), and its test is false for it. A host
+    /// without objects has none, so this default answers false.
+    fn object_has_health_record(&self, guid: u64) -> bool {
+        let _ = guid;
+        false
+    }
     /// `Object.SetHealth`.
     fn object_set_health(&mut self, guid: u64, hp: f32) {
         let _ = (guid, hp);
