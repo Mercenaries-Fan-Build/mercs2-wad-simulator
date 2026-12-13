@@ -64,6 +64,9 @@ pub struct Impact {
     /// struck link's place in its owner's list: what names a terrain cell's collider subpart.
     pub shape_key: u32,
     pub link_index: u32,
+    /// The hit ring's serial of the record that made this impact ([`crate::projectile::HitMessage::serial`]); 0 for none.
+    /// The mark that starts a puff for it clears that record's `+0x58` through it.
+    pub hit_serial: u32,
 }
 
 /// The struck object's guid and the model node of the hit (`HitMessage` `+0x04`, `+0x20`).
@@ -93,6 +96,12 @@ impl Impact {
         self
     }
 
+    /// This impact, with the serial of the hit record it was made from ([`Self::hit_serial`]).
+    pub fn serial(mut self, serial: u32) -> Self {
+        self.hit_serial = serial;
+        self
+    }
+
     /// This impact, with whether the round's damage cell for the struck surface is above 0 ([`Self::hurts`]).
     pub fn hurting(mut self, hurts: bool) -> Self {
         self.hurts = hurts;
@@ -113,6 +122,7 @@ impl Impact {
             hurts: false,
             shape_key: 0,
             link_index: 0,
+            hit_serial: 0,
         }
     }
 
@@ -128,6 +138,7 @@ impl Impact {
             hurts: false,
             shape_key: 0,
             link_index: 0,
+            hit_serial: 0,
         }
     }
 }
