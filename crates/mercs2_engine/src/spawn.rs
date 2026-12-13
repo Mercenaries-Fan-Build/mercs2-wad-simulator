@@ -94,6 +94,12 @@ pub const STANCE_ON_LADDER: u32 = 0x2294_8D2A;
 pub const SUBDUED: u32 = 0x67EA_AA1B;
 /// `DEAD` (`0x5B50C577`, `0x667EDE`): the action of a human whose SceneObject `+0x1A` bit 0 is set.
 pub const ACTION_DEAD: u32 = 0x5B50_C577;
+/// `pandemic_hash_m2("Knockdown")` = `"KnockDown"`: the action `Human.Knockdown` (`0x5BD94D`) sets under Upright; its ragdoll word is `FULL`.
+pub const ACTION_KNOCKDOWN: u32 = 0x9C9F_3F13;
+/// Upright / Knockdown has no clip (its wildcard row's handle `0x74A3B540` is in no AnimationLookup row); the original's `Complete` came
+/// 0.280 s after the state was entered (RECORDED, `ai/people_events` 1.2355 to 1.5155 s, `ws-script2c/ev1_orig_changes.txt`; what ends
+/// the action node in the exe is not read, INFERRED).
+pub const KNOCKDOWN_COMPLETE_SECONDS: f32 = 0.28;
 
 /// What the Carryable lookup `FUN_00667CB0` makes (`0x667D83`, own-else-template) finds for a human the port builds:
 /// nothing. No worldentity template carries the class (`mercs2_probe we-template --class Carryable`: "no component
@@ -342,6 +348,8 @@ pub struct HumanAnimationControllerNEW {
     /// The seconds the placeholder clip `0x9D886544` of a vehicle action has run: that clip has no tracks, so the action has
     /// no track either ([`ActionInput::placeholder`]).
     placeholder_time: Option<f32>,
+    /// The seconds a clipless Knockdown has run ([`KNOCKDOWN_COMPLETE_SECONDS`]).
+    knock_time: Option<f32>,
     /// The action whose clip could not play, said once ([`ActionInput::failed`]).
     failed_action: Option<u32>,
     /// The rider's transform was set from the enter / exit clip's `Bone_Attach_Root` ([`rider_attach`]), so it goes back to the
@@ -482,7 +490,7 @@ pub const EVENT_COMPLETE: u32 = 0xB674_1F78;
 const FULL_BODY: u32 = 0x8D34_33B6;
 /// `pandemic_hash_m2("ON_END")` and `("FULL")`: the ragdoll words of a HumanStateTable action.
 const RAGDOLL_ON_END: u32 = 0x7AC5_01F8;
-const RAGDOLL_FULL: u32 = 0x4294_EBA2;
+pub(crate) const RAGDOLL_FULL: u32 = 0x4294_EBA2;
 /// `pandemic_hash_m2` of `StaggerInPlace`, `StaggerShort`, `StaggerLong` and `DieAnimatedRagdoll`.
 pub const STAGGER_IN_PLACE: u32 = 0x03CA_A640;
 pub const STAGGER_SHORT: u32 = 0x3EB6_2604;
@@ -553,9 +561,19 @@ impl HumanAnimationControllerNEW {
         use mercs2_anim::graph::{GlobalSrt, TRACK_RELEASE};
         use mercs2_formats::anim_select::HANDLE_NONE;
         if input.ragdoll_now {
-            out.ragdoll = Some(crate::ragdoll::Start::Full);
+            if input.action == ACTION_KNOCKDOWN {
+                out.ragdoll = Some(crate::ragdoll::Start::Living);
+                let t = self.knock_time.get_or_insert(0.0);
+                *t += dt;
+                if *t >= KNOCKDOWN_COMPLETE_SECONDS {
+                    out.posts.push([self.guid, EVENT_COMPLETE, 0]);
+                }
+            } else {
+                out.ragdoll = Some(crate::ragdoll::Start::Full);
+            }
             return Ok(());
         }
+        self.knock_time = None;
         if let Some(reason) = input.failed.as_ref().filter(|_| self.failed_action != Some(input.action)) {
             self.failed_action = Some(input.action);
             // The switch happened in the exe; the port cannot play its clip. `Abort` (`0x5354A0`) ends the enter's seat or the exit's
@@ -1011,6 +1029,7 @@ impl HumanAnimationControllerNEW {
             shown: [None, None],
             fresh_pose: None,
             placeholder_time: None,
+            knock_time: None,
             failed_action: None,
             attached: false,
         }
@@ -2072,7 +2091,7 @@ fn action_input(
     let restart = params.as_mut().is_some_and(|p| std::mem::take(&mut p.restart));
     let Some(row) = world.action_row(&key) else { return Ok(None) };
     let ragdoll = ecs.get::<&mercs2_player::state_table::HsmRecords>(entity).ok().and_then(|r| r.current_action().map(|a| a.ragdoll)).unwrap_or(0);
-    let ragdoll_now = ragdoll == RAGDOLL_FULL && matches!(hsm.action, crate::gameplay::HUMAN_DIE | ACTION_DEAD);
+    let ragdoll_now = ragdoll == RAGDOLL_FULL && matches!(hsm.action, crate::gameplay::HUMAN_DIE | ACTION_DEAD | ACTION_KNOCKDOWN);
     let (mut clip, mut held, mut fade) = (None, None, None);
     let (mut placeholder, mut failed) = (false, None);
     if transit && row.handle != HANDLE_NONE && !COMPOSITE_HANDLES.contains(&row.handle) {
