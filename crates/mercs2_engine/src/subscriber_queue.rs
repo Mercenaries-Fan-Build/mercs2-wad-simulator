@@ -1037,6 +1037,145 @@ pub fn drain_frame_readers(damage: &mut DamageQueueGame, link: &mut LinkQueueGam
     Ok(())
 }
 
+/// The hit ring `0x117D028`'s instance ([`HitRing`]): the hit messages every round's hit posts (`0x532D60` = `jmp
+/// [0x245F668]` → `0x5F8A60`), six readers each taking its own copy.
+#[derive(Clone, Copy, Debug)]
+pub struct Hit;
+
+/// The hit ring's capacity (`[0x24600B8]` = 0x400 in the mid-mission capture, the check at `0x5F8A8D`): a post to a full
+/// ring is dropped.
+pub const HIT_CAPACITY: usize = 0x400;
+
+/// One slot of the hit ring: the record's 0x5C bytes ([`mercs2_combat::projectile::HitMessage::bytes`]; every move is the copy `0x4B6FA0`, the
+/// last store `+0x58`), and the port's serial of the slot ([`mercs2_combat::projectile::HitMessage::serial`]), which moves with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HitSlot {
+    pub bytes: [u8; 0x5C],
+    pub serial: u32,
+}
+
+impl Layout for Hit {
+    type Slot = HitSlot;
+    const NAME: &'static str = "the hit ring 0x117D028";
+    const CAPACITY: usize = HIT_CAPACITY;
+    /// The mask `[0x117D004]` is a byte: the bit allocator `0x4B6C60` walks eight bits (16Q section 2.3).
+    const WIDTH: usize = 8;
+    const COUNTS: u32 = 0x0117_D008;
+    const POP: u32 = 0x0051_8B30;
+    const UNSUBSCRIBE: u32 = 0x0059_E1A0;
+    fn blank() -> HitSlot {
+        HitSlot { bytes: [0; 0x5C], serial: 0 }
+    }
+    fn copy(dst: &mut HitSlot, src: &HitSlot) {
+        *dst = *src;
+    }
+}
+
+/// The hit ring `0x117D028`.
+pub type HitRing = SubscriberQueue<Hit>;
+
+/// Retail's six subscribers of the hit ring, in bit order (the mask `[0x117D004]` = `0x3F` in the mid-mission capture,
+/// HANDOVER_IMPACT_16Q section 2.2). The handle words of five of them are PROVEN by `mercs2_probe dump-read` of that capture
+/// (HANDOVER_IMPACT_20): `[0x1175F18]` = `~0`, `[0x1176010]` = `~1`, `[0x1532FC0]` = `~2`, `[0xD6CF18]` = `~3`,
+/// `[0xED9C64]` = `~5`. The sixth, the sound translator's `[obj+0x10]` (reader 5), is bit 4 by elimination (INFERRED: its object's
+/// word was not read). The readers are those of HANDOVER_IMPACT_15.
+/// - bit 0: reader 4 `0x59BA60` (`0x59BE46` / `0x59BE74`): a radius pass over the actors near the hit;
+/// - bit 1: reader 6 `0x62E990`: the effect of a hit that left no puff;
+/// - bit 2: reader 2 `0x51CFF0` pass C → `0x525CE0`: the damage;
+/// - bit 3: reader 1 `0x4B45A0`..`0x4B4AE0`: the push;
+/// - bit 4: reader 5 `0x5FDA10` → `0x5FCE10`: the hit sound;
+/// - bit 5: reader 3 `0x58A800` (`0x58A85B` / `0x58A9AC`).
+pub const HIT_SUBSCRIBERS: [Subscriber; 6] = [
+    Subscriber { bit: 0, reader: 0x59_BA60, name: "reader 4, the radius pass over the actors near the hit", stream: "unassigned", per_pop: HIT_CAPACITY },
+    Subscriber { bit: 1, reader: 0x62_E990, name: "reader 6, the effect of a hit that left no puff", stream: "unassigned", per_pop: HIT_CAPACITY },
+    Subscriber { bit: 2, reader: 0x51_CFF0, name: "reader 2, the damage consumer", stream: "vehicles", per_pop: HIT_CAPACITY },
+    Subscriber { bit: 3, reader: 0x4B_45A0, name: "reader 1, the push", stream: "unassigned", per_pop: HIT_CAPACITY },
+    Subscriber { bit: 4, reader: 0x5F_DA10, name: "reader 5, the hit sound", stream: "ai", per_pop: HIT_CAPACITY },
+    Subscriber { bit: 5, reader: 0x58_A800, name: "reader 3", stream: "unassigned", per_pop: HIT_CAPACITY },
+];
+
+/// [`HIT_SUBSCRIBERS`]' indexes of the readers, which are also their bits.
+pub const HIT_READER_ALERT: usize = 0;
+pub const HIT_READER_EFFECT: usize = 1;
+pub const HIT_READER_DAMAGE: usize = 2;
+pub const HIT_READER_PUSH: usize = 3;
+pub const HIT_READER_SOUND: usize = 4;
+pub const HIT_READER_THREE: usize = 5;
+
+/// The hit ring with retail's subscribers registered in their bit order ([`HIT_SUBSCRIBERS`]), their handles, how many
+/// records each has taken, and the serial of the next post.
+pub struct HitRingGame {
+    pub queue: HitRing,
+    pub handles: [u32; 6],
+    pub taken: [usize; 6],
+    reported: [bool; 6],
+    next_serial: u32,
+}
+
+impl Default for HitRingGame {
+    fn default() -> Self {
+        let mut queue = HitRing::default();
+        let handles = HIT_SUBSCRIBERS.map(|_| queue.subscribe());
+        HitRingGame { queue, handles, taken: [0; 6], reported: [false; 6], next_serial: 1 }
+    }
+}
+
+impl HitRingGame {
+    /// The post `0x5F8A60`: the record on the ring, given the next serial. Whether it went in; a full ring drops it.
+    pub fn post(&mut self, message: &mercs2_combat::projectile::HitMessage) -> bool {
+        let serial = self.next_serial;
+        let posted = self.queue.post(&HitSlot { bytes: message.bytes(), serial });
+        if posted {
+            self.next_serial = self.next_serial.wrapping_add(1).max(1);
+        }
+        posted
+    }
+
+    /// One pop of at most `most` records for subscriber `sub` (an index of [`HIT_SUBSCRIBERS`]).
+    pub fn pop(&mut self, sub: usize, most: usize) -> Result<Vec<mercs2_combat::projectile::HitMessage>, String> {
+        let mut buffer = vec![Hit::blank(); most];
+        let n = self.queue.pop(self.handles[sub], &mut buffer)?;
+        self.taken[sub] += n;
+        Ok(buffer[..n].iter().map(|s| mercs2_combat::projectile::HitMessage::from_bytes(&s.bytes, s.serial)).collect())
+    }
+
+    /// The mark that started a puff for the record of `serial` (`FUN_00497180` through its last argument, which `0x5305E0`
+    /// stores at `+0x58` as "no puff", `0x530D13`..`0x530D23`): the byte is 0. In the exe the mark runs before the post; the
+    /// port's runs after it, so the ring's copy is changed in its slot. False when the record has left the ring.
+    pub fn set_puffed(&mut self, serial: u32) -> bool {
+        let n = self.queue.count.max(0) as usize;
+        match self.queue.slots[..n].iter_mut().find(|s| s.serial == serial) {
+            Some(s) => {
+                s.bytes[0x58] = 0;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Subscriber `sub`'s reader, not ported: popping its records until a pop answers 0, as the readers loop. **LOG**: the
+    /// first record it ever pops is reported on one stderr line naming the subscriber, its reader and the record's
+    /// words, and nothing else follows from it; the ring itself drains as retail's does. Answers the records popped.
+    pub fn drain_unported(&mut self, sub: usize) -> Result<usize, String> {
+        let s = HIT_SUBSCRIBERS.get(sub).ok_or_else(|| format!("the hit ring 0x117D028 has no subscriber {sub}"))?;
+        let mut taken = 0;
+        loop {
+            let records = self.pop(sub, s.per_pop)?;
+            if records.is_empty() {
+                return Ok(taken);
+            }
+            if !std::mem::replace(&mut self.reported[sub], true) {
+                let r = &records[0];
+                eprintln!(
+                    "[hit-ring] LOG (once): subscriber bit {} ({}, reader 0x{:06X}, not ported) takes round 0x{:08X} hit 0x{:08X} body {} damage {} key 0x{:08X} surface 0x{:08X}",
+                    s.bit, s.name, s.reader, r.round, r.hit, r.body, r.amount, r.damage_key, r.surface_key
+                );
+            }
+            taken += records.len();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1705,5 +1844,52 @@ mod tests {
         assert_eq!(g.queue.count, TRANSITION_CAPACITY as i32, "the other seven's bits keep every slot");
         assert!(!g.post(&r), "full: the post is dropped and the animation system would never see it");
         assert!(g.queue.pop(!8u32, &mut [StateTransition::default()]).expect_err("no subscriber's handle").contains("0x406780"));
+    }
+
+    fn hit(round: u32) -> mercs2_combat::projectile::HitMessage {
+        mercs2_combat::projectile::HitMessage {
+            round,
+            hit: 0x4000_0002,
+            body: 0,
+            shape_key: 0,
+            shape_sub: 0,
+            node: 0,
+            pos: [1.0, 2.0, 3.0],
+            dir: [0.0, 0.0, 1.0],
+            normal: [0.0, 1.0, 0.0],
+            amount: 20.0,
+            particle_key: 0x1A25_FA25,
+            damage_key: 0x74FD_1BA9,
+            surface_key: 0x0D97_CED0,
+            no_decal: true,
+            serial: 0,
+        }
+    }
+
+    /// The hit ring has retail's six subscribers on bits 0..5 (mask `0x3F`, handles `~bit`); a record stays until the sixth
+    /// has read it, each reader gets its own copy, a mark's puff clears `+0x58` for the readers after it, and a full ring
+    /// drops the post.
+    #[test]
+    fn the_hit_ring_keeps_a_record_until_all_six_readers_took_it() {
+        let mut g = HitRingGame::default();
+        assert_eq!((g.queue.mask, g.handles), (0x3F, [!0u32, !1, !2, !3, !4, !5]));
+        assert!(g.post(&hit(0x4000_0001)));
+        assert!(g.post(&hit(0x4000_0002)));
+        // the first record's mark started a puff
+        assert!(g.set_puffed(1));
+        assert!(!g.set_puffed(99), "no such record");
+        for sub in 0..5 {
+            let got = g.pop(sub, HIT_CAPACITY).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(got.iter().map(|m| (m.round, m.serial, m.no_decal)).collect::<Vec<_>>(), [(0x4000_0001, 1, false), (0x4000_0002, 2, true)], "reader {sub}");
+            assert_eq!(g.queue.count, 2, "reader {sub}: the sixth has not read them");
+            assert!(g.pop(sub, HIT_CAPACITY).unwrap_or_else(|e| panic!("{e}")).is_empty(), "a reader sees a record once");
+        }
+        assert_eq!(g.pop(HIT_READER_THREE, HIT_CAPACITY).unwrap_or_else(|e| panic!("{e}")).len(), 2);
+        assert_eq!(g.queue.count, 0, "the last reader frees them");
+        for _ in 0..HIT_CAPACITY {
+            assert!(g.post(&hit(0x4000_0003)));
+        }
+        assert!(!g.post(&hit(0x4000_0003)), "a full ring drops the post (0x5F8A8D)");
+        assert!(g.drain_unported(HIT_READER_ALERT).unwrap_or_else(|e| panic!("{e}")) == HIT_CAPACITY);
     }
 }
