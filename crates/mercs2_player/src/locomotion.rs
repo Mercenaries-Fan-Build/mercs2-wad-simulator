@@ -331,6 +331,8 @@ pub struct PlayerController {
     pub minded: bool,
     /// The aim he was told last.
     looks: Vec3,
+    /// He has not turned there yet.
+    told: bool,
     /// `PA+0x160`: his last move, as [`Self::lead`] left it.
     led: Vec3,
     /// What the step posted to his state machine (`0x423D10`); whoever runs the step takes it.
@@ -406,6 +408,7 @@ impl PlayerController {
             skid: None,
             minded: false,
             looks: Vec3::ZERO,
+            told: false,
             led: Vec3::ZERO,
             posts: Vec::new(),
             air_time: -1.0,
@@ -652,7 +655,9 @@ impl PlayerController {
     fn turn(&mut self, dt: f32, stance: Option<Stance>) {
         let current = Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
         let target = self.facing_target;
-        if target.dot(current) > TURN_DONE || (!self.minded && self.gait == Gait::Still && stance == Some(Stance::Neutral)) {
+        let done = target.dot(current) > TURN_DONE;
+        if done || (!self.told && self.gait == Gait::Still && stance == Some(Stance::Neutral)) {
+            self.told &= !done;
             self.omega = 0.0;
             return;
         }
@@ -792,12 +797,16 @@ impl PlayerController {
         let aim = Vec3::new(input.aim.x, 0.0, input.aim.z);
         if stance == Some(Stance::Aim) && aim.length_squared() > EPSILON * EPSILON {
             self.facing_target = aim.normalize();
+            self.told = false;
         } else if self.move_vec.length_squared() > FACING_MOVE_SQUARED {
             self.facing_target = self.move_vec.normalize();
+            self.told = false;
         } else if self.minded && input.aim != self.looks && aim.length_squared() > EPSILON * EPSILON {
             // `0x429FF2`: one with an `Ai` record turns to where he was told to look, whatever his stance; here to a new
-            // order only, for the way he walks has taken the place of an older one
+            // order only, for the way he walks has taken the place of an older one, and the way he faced when he came into
+            // the world is not in `facing_target`
             self.facing_target = aim.normalize();
+            self.told = true;
         }
         self.looks = input.aim;
         // The capsule mode follows the posture only on the ground (`FUN_00426850`, `PA+0x170 == 0`).
@@ -1296,6 +1305,27 @@ mod tests {
             p.update(&mut world, LocomotionInput { aim: Vec3::X, stance: Some(Stance::Neutral), ..Default::default() }, &q, STEP_DT);
             assert_eq!(p.facing_target(), to);
         }
+    }
+
+    /// One who was told nothing keeps the way he came into the world facing (scene `ai/soldier_takes_cover`: he comes at 180
+    /// degrees), and turns from it when he is told.
+    #[test]
+    fn a_minded_one_stays_as_he_came() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        world.get::<&mut Transform>(e).unwrap().rotation = mercs2_core::glam::Quat::from_rotation_y(PI);
+        let mut p = controller(Vec3::ZERO, e);
+        p.minded = true;
+        let q = flat_floor(0.0);
+        let still = LocomotionInput { stance: Some(Stance::Neutral), ..Default::default() };
+        for _ in 0..60 {
+            p.update(&mut world, still, &q, STEP_DT);
+        }
+        assert!((p.yaw.abs() - PI).abs() < 1e-3, "{}", p.yaw);
+        for _ in 0..60 {
+            p.update(&mut world, LocomotionInput { aim: Vec3::X, ..still }, &q, STEP_DT);
+        }
+        assert!((p.yaw - PI * 0.5).abs() < 0.02, "{}", p.yaw);
     }
 
     /// Someone with an `Ai` record walks off, then jogs, then runs, and glides on for longer when he is told to stop: what
