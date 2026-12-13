@@ -786,6 +786,7 @@ impl ScriptLoadout<'_> {
                 reported: self.fire_reported,
                 drawn: &nothing_drawn,
                 fx: &mut no_effects,
+                eye: None,
             };
             let mut rows = crate::onfoot::EcsMapperWeapons { world, guids: self.guids, host: &mut fire, reported: &mut std::collections::BTreeSet::new() };
             f(&mut rows)
