@@ -40,6 +40,7 @@ use mercs2_core::glam::Vec3;
 
 use crate::combat::components::{RuntimeWeapon, RuntimeWeaponProjectile};
 use crate::combat::firing::{self, FireHost, FireRecords, InventoryWords};
+use crate::combat::reload;
 use crate::human_camera::message;
 use crate::player::{Gait, JumpCommand, LocomotionInput, PlayerController, Stance};
 use crate::vehicle::controls::{look, pad, CameraRecord, InputRecord};
@@ -96,6 +97,11 @@ pub struct OnFootContext<'a> {
     pub in_game: bool,
     /// `player+0x124`: the aim point PlayerReticleUpdate left.
     pub aim_point: [f32; 3],
+    /// `0x51DB20(character)`: the Run / Idle choice of the reload body, from the Xbox twin `FUN_82282CC8` (INFERRED, Xbox
+    /// twin; the PC virtual `+0xE0` is a VM slot, unread): crouched, any movement; standing, faster than a walk.
+    pub moving: bool,
+    /// `0x4E0BD0(character)` non-null (INFERRED: the character is an active player entry).
+    pub player_entry: bool,
 }
 
 /// What the mapper's weapon section reads and writes outside the mapper: the records of the fire path
@@ -178,6 +184,9 @@ pub struct OnFootFrame {
     pub jump: Option<JumpCommand>,
     /// For the human camera, in order.
     pub camera: Vec<CameraRecord>,
+    /// What the reload started this frame hands on: the owner posts (`0x423D10`), the magazine events, the hand-offs
+    /// with no port ([`reload::ReloadPorts`]).
+    pub reload: reload::ReloadPorts,
 }
 
 /// The mapper's own state.
@@ -196,7 +205,7 @@ pub struct OnFootMapper {
 }
 
 /// Run `f` on `weapon`'s records, copied out of `w` and written back after; `None` without a RuntimeWeapon row.
-pub(crate) fn on_records<T>(w: &mut dyn MapperWeapons, weapon: u32, f: impl FnOnce(FireRecords<'_>, &mut dyn FireHost) -> Result<T, String>) -> Result<Option<T>, String> {
+pub fn on_records<T>(w: &mut dyn MapperWeapons, weapon: u32, f: impl FnOnce(FireRecords<'_>, &mut dyn FireHost) -> Result<T, String>) -> Result<Option<T>, String> {
     let Some((mut rw, mut rwp)) = w.rows(weapon)? else { return Ok(None) };
     let mut inventory = w.inventory(rw.owner)?;
     let out = f(FireRecords { weapon: &mut rw, rwp: rwp.as_mut(), inventory: inventory.as_mut(), rt_human: None }, w.host())?;
@@ -267,8 +276,13 @@ impl OnFootMapper {
 
         // The weapon section `0x69D6B4`..`0x69DA8D`.
         let weapon = ctx.inventory.map_or(0, |i| i[0]);
+        let mut ports = reload::ReloadPorts { owner_running: ctx.moving, owner_is_player_entry: ctx.player_entry, ..Default::default() };
+        // `0x69D5CD`..`0x69D5EF`: Reload pressed, then CanReload on the primary, then Reload(weapon, 0).
+        if rec.pressed(pad::RELOAD) {
+            self.start_reload(weapon, weapons, &mut ports)?;
+        }
         if weapon != 0 && section {
-            if let Some(s) = self.weapon_section(rec, &ctx, weapon, gate, weapons)? {
+            if let Some(s) = self.weapon_section(rec, &ctx, weapon, gate, weapons, &mut ports)? {
                 stance = Some(s);
             }
         }
@@ -294,12 +308,23 @@ impl OnFootMapper {
             locomotion: LocomotionInput { move_dir: mv, sprint, jump: jump.is_some(), crouch: self.crouched, stance, aim: ctx.look },
             jump,
             camera,
+            reload: ports,
         })
+    }
+
+    /// `CanReload(weapon)` then `Reload(weapon, 0)` (`0x69D5E3`..`0x69D5EF`, `0x69D9A6`..`0x69D9B4`).
+    fn start_reload(&mut self, weapon: u32, w: &mut dyn MapperWeapons, ports: &mut reload::ReloadPorts) -> Result<(), String> {
+        let Some((rw, _)) = w.rows(weapon)? else { return Ok(()) };
+        let inventory = w.inventory(rw.owner)?;
+        if firing::can_reload(weapon, Some(&rw), inventory.as_ref(), w.host())? {
+            on_records(w, weapon, |r, h| reload::reload(weapon, false, r, h, ports))?;
+        }
+        Ok(())
     }
 
     /// `0x69D6C7`..`0x69DA8D` for `weapon` (the RuntimeInventory `+0x00` key, not 0) with the section's byte set: the
     /// stance it posts, if any. `gate` is `[esp+0x17]`.
-    fn weapon_section(&mut self, rec: &InputRecord, ctx: &OnFootContext, weapon: u32, gate: bool, w: &mut dyn MapperWeapons) -> Result<Option<Stance>, String> {
+    fn weapon_section(&mut self, rec: &InputRecord, ctx: &OnFootContext, weapon: u32, gate: bool, w: &mut dyn MapperWeapons, ports: &mut reload::ReloadPorts) -> Result<Option<Stance>, String> {
         use onfoot_pad::PRIMARY_ATTACK;
         let rows = w.rows(weapon)?;
         let gun = rows.as_ref().is_some_and(|(r, _)| r.flags & 3 == 0);
@@ -346,7 +371,7 @@ impl OnFootMapper {
                 }
                 on_records(w, weapon, |r, h| firing::trigger_press(r, weapon, false, h))?;
             } else if firing::can_reload(weapon, Some(&rw), inventory.as_ref(), w.host())? {
-                w.report(0x0051_F830, "Reload FUN_0051F830(weapon, 0) (a SecuROM VM entry; weapons stream): no reload starts");
+                on_records(w, weapon, |r, h| reload::reload(weapon, false, r, h, ports))?;
             } else if firing::dry_fire_test(weapon, Some(&rw), w.host())? {
                 if rec.pressed(PRIMARY_ATTACK) || self.dry_fire_latch {
                     self.dry_fire_latch = false;
@@ -432,7 +457,7 @@ mod tests {
             local: true,
             remote: false,
             in_game: true,
-            aim_point: [1.0, 2.0, 3.0],
+            aim_point: [1.0, 2.0, 3.0], moving: false, player_entry: false,
         }
     }
 
