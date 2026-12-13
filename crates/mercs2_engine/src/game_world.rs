@@ -3043,6 +3043,8 @@ pub struct StreamingWorld {
     /// The launch velocity of a thrown object spawned this frame, by key: its first body takes it when the prop's
     /// bodies go into the Havok world ([`Self::physics_on`], the actor's `+0x90` `0x4307E0` as the drop's).
     launches: std::collections::BTreeMap<u32, [f32; 3]>,
+    /// The angular velocity `releasegrenade` gives with the launch (the actor's `+0x94` `0x430850` -> `0x8D5420`), by key.
+    spins: std::collections::BTreeMap<u32, [f32; 3]>,
     /// The thrown objects still in the hand (`createexplosiveprop` made them, `releasegrenade` has not come): linked to the
     /// hand bone, their bodies not in the Havok world ([`Self::physics_on`]).
     held: std::collections::BTreeSet<u32>,
@@ -3371,6 +3373,7 @@ impl StreamingWorld {
             shakes: Vec::new(),
             explosives: Vec::new(),
             launches: std::collections::BTreeMap::new(),
+            spins: std::collections::BTreeMap::new(),
             held: std::collections::BTreeSet::new(),
             fuses: Vec::new(),
             sound_objects: Vec::new(),
@@ -3772,7 +3775,8 @@ impl StreamingWorld {
         match (o.model, o.archetype) {
             (Some(model), crate::spawn::Archetype::Prop) => {
                 let launch = self.launches.remove(&key);
-                self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat, launch, None)
+                let spin = self.spins.remove(&key);
+                self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat, launch, spin, None)
             }
             _ => Ok(()),
         }
@@ -4043,7 +4047,7 @@ impl StreamingWorld {
     /// world under the owner its physics components give it ([`crate::havok::placed_owner`]): the
     /// static owner's fixed bodies ([`Self::havok_insert`]), the dynamic prop's bodies with their
     /// buoyancy actions (an [`HavokOp::InsertOwner`]), or nothing with the reason reported once.
-    fn havok_insert_prop(&mut self, key: u32, hash: u32, physics: &crate::worldutil::EntityPhysics, pos: [f32; 3], quat: [f32; 4], velocity: Option<[f32; 3]>, rebuilt: Option<&Rebuilt>) -> Result<(), String> {
+    fn havok_insert_prop(&mut self, key: u32, hash: u32, physics: &crate::worldutil::EntityPhysics, pos: [f32; 3], quat: [f32; 4], velocity: Option<[f32; 3]>, spin: Option<[f32; 3]>, rebuilt: Option<&Rebuilt>) -> Result<(), String> {
         let model = self.havok_model(hash)?;
         let unit = prop_key(key);
         match crate::havok::placed_owner(physics) {
@@ -4070,7 +4074,7 @@ impl StreamingWorld {
                                 first.body.motion.set_linear_velocity([v[0], v[1], v[2], 0.0]);
                             }
                         }
-                        if let Some(w) = rebuilt.and_then(|r| r.angular) {
+                        if let Some(w) = rebuilt.and_then(|r| r.angular).or(spin) {
                             if let Some(first) = build.bodies.first_mut().filter(|b| !b.body.is_fixed()) {
                                 first.body.motion.set_angular_velocity([w[0], w[1], w[2], 0.0]);
                             }
@@ -4148,7 +4152,7 @@ impl StreamingWorld {
             return Ok(false);
         };
         let before = self.havok_held.len();
-        self.havok_insert_prop(key, model, &o.physics, pos, quat, Some(velocity), None)?;
+        self.havok_insert_prop(key, model, &o.physics, pos, quat, Some(velocity), None, None)?;
         if Self::takes_static_collision(&o) {
             self.insert_collision(key, model, Vec3::from(pos), Quat::from_xyzw(quat[0], quat[1], quat[2], quat[3]));
         }
@@ -4209,7 +4213,7 @@ impl StreamingWorld {
         }
         self.havok_remove(unit);
         self.collision_ops.push(CollisionOp::Remove(unit));
-        self.havok_insert_prop(key, model, &o.physics, at.0, at.1, rebuilt.linear, Some(&rebuilt))?;
+        self.havok_insert_prop(key, model, &o.physics, at.0, at.1, rebuilt.linear, None, Some(&rebuilt))?;
         let bodies = match self.havok_ops.last() {
             Some(HavokOp::Insert(u, _, bodies, _)) if *u == unit => bodies.len(),
             Some(HavokOp::InsertOwner(u, build, _)) if *u == unit => build.bodies.len(),
@@ -5517,6 +5521,9 @@ impl StreamingWorld {
         let Some((pos, quat)) = self.entity_frame(key) else { return Err(format!("0x{key:08X}: the held object has no place to let go at")) };
         self.catalog.set_place(key, pos, quat);
         self.launches.insert(key, velocity);
+        // The release's second queued command (`0x51BFC6`..`0x51BFF4`, twin `0x51B824`): kind 1, the actor's `+0x94`, the
+        // vector (1, 0, 0) scaled by the `.data` float at `0xDFDC9C` (-15.0, read only in the image).
+        self.spins.insert(key, crate::combat::thrown::RELEASE_SPIN);
         self.with_effects(world, |sw| sw.physics_on(key))?;
         Ok(Some(pos))
     }
