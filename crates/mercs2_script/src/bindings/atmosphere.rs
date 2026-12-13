@@ -9,10 +9,10 @@
 //! `corpus_calls` = call sites observed in `docs/mercs2-luacd`). The exe is the oracle — do not trim
 //! this list; a name leaves the "stubs remaining" tally only when [`install`] gives it a real body.
 
-use mercs2_luac::rt::{Lua, Result as LuaResult};
+use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult};
 
-use crate::{Guid, SharedHost};
-use super::{Installed, NsBuilder, Required};
+use crate::{AtmosphereSet, Guid, SharedHost};
+use super::{nil_unless, number_args, Installed, NsBuilder, Required};
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
 pub const NAMESPACE: &str = "Graphics.Atmosphere";
@@ -61,91 +61,78 @@ pub const REQUIRED: &[Required] = &[
     Required { name: "SetSky", corpus_calls: 5 },
 ];
 
-/// Sky / atmosphere / tone / bloom-value setters — presentation only. The fixed-function renderer
-/// carries a single fixed light + fog and does not honor these runtime sky/tone tweaks, so the
-/// setter/change surface is a faithful no-op, and the uncalled getters (region settings, color/
-/// int values) return nil. `ChangeLineRegionSetting` and `EnableImmediatelyChangeMode` drive the
-/// host's atmosphere regions (`EngineHost::atmosphere_change_region_setting` /
-/// `atmosphere_set_immediate`).
+/// The look the sky shows lives in the host's atmosphere regions, and this namespace is its edit
+/// surface: `Begin` copies the current look to a staging buffer, the setters write the staging
+/// buffer, and `End(t)` makes it the blend's target over `t` seconds (PC `0x005B16D0` / `0x005B16F0`,
+/// x360 `0x82319248` / `0x82319288`; atmosphere README sections 1.4, 1.5). There is no second store
+/// here: a host that has no regions refuses every call.
 ///
-/// Two getters ARE read by the game and are backed with faithful neutral defaults:
-/// - `IsInterpolating` gates `bSafeToBegin = not Atmosphere.IsInterpolating()` → `false` (no transition
-///   in flight, so the game proceeds).
-/// - `GetValue(key)` feeds bloom-parameter arithmetic → `0.0` (a neutral numeric the callers accept).
-///
-/// The game addresses this whole surface as `Graphics.Atmosphere.*` (every observed call site); the
-/// table is installed there and nowhere else, as retail does. `Graphics` installs earlier in
-/// `install_all`, so its table already exists.
+/// Parts of the surface nobody has ported are named in [`install`]'s `record_all` list; the host
+/// logs each.
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
 
-    // Typed single-value setter → a canonical named key in the atmosphere value store.
-    macro_rules! aset {
-        ($name:literal, $key:literal) => {{
+    // The exe's setters read their numbers with `lua_isnumber`: a missing or non-number argument
+    // stores nothing and returns one nil (`0x005B2368`).
+    macro_rules! typed {
+        ($name:literal, $n:literal, |$v:ident| $set:expr) => {{
             let h = host.clone();
-            b.real($name, lua.create_function(move |_, v: f32| {
-                if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.set_value($key, v); }
-                Ok(())
+            b.real($name, lua.create_function(move |lua, args: MultiValue| {
+                let Some($v) = number_args::<$n>(lua, &args) else {
+                    return Ok(nil_unless(false));
+                };
+                h.borrow_mut().atmosphere_set($set).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+                Ok(nil_unless(true))
             })?)?;
         }};
     }
+    typed!("SetTime", 1, |v| AtmosphereSet::Time(v[0]));
+    typed!("SetTimeSpeed", 1, |v| AtmosphereSet::TimeSpeed(v[0]));
+    typed!("SetLightIntensity", 1, |v| AtmosphereSet::LightIntensity(v[0]));
+    typed!("SetLightAngle", 1, |v| AtmosphereSet::LightAngle(v[0]));
+    typed!("SetLightModifier", 3, |v| AtmosphereSet::LightModifier(v));
+    typed!("SetAmbientColor", 3, |v| AtmosphereSet::AmbientColor(v));
+    typed!("SetAmbientCube", 18, |v| AtmosphereSet::AmbientCube(v));
+    typed!("SetRimColor", 3, |v| AtmosphereSet::RimColor(v));
+    typed!("SetTurbinity", 1, |v| AtmosphereSet::Turbinity(v[0]));
+    typed!("SetInscatteringMultiplier", 1, |v| AtmosphereSet::Inscattering(v[0]));
+    typed!("SetExtinctionMultiplier", 1, |v| AtmosphereSet::Extinction(v[0]));
+    typed!("SetBetaRayMultiplier", 1, |v| AtmosphereSet::BetaRay(v[0]));
+    typed!("SetBetaMieMultiplier", 1, |v| AtmosphereSet::BetaMie(v[0]));
+    typed!("SetHenyeyGreensteinConst", 1, |v| AtmosphereSet::HenyeyGreenstein(v[0]));
 
-    // --- generic named-parameter store (the dominant real usage: SetValue×109, SetColorValue×78). ---
+    // The keyed setters (`SetValue×109`, `SetColorValue×78` in the shipped Lua).
     let h = host.clone();
     b.real("SetValue", lua.create_function(move |_, (key, v): (String, f32)| {
-        if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.set_value(&key, v); }
-        Ok(())
-    })?)?;
-    let h = host.clone();
-    b.real("GetValue", lua.create_function(move |_, key: String| {
-        Ok(h.borrow().render_state_ref().map(|rs| rs.atmosphere.value(&key)).unwrap_or(0.0))
+        h.borrow_mut().atmosphere_set(AtmosphereSet::Value(key, v)).map_err(mercs2_luac::rt::Error::RuntimeError)
     })?)?;
     let h = host.clone();
     b.real("SetColorValue", lua.create_function(move |_, (key, r, g, bl, a): (String, f32, f32, f32, Option<f32>)| {
-        if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.set_color(&key, [r, g, bl, a.unwrap_or(1.0)]); }
-        Ok(())
+        h.borrow_mut().atmosphere_set(AtmosphereSet::Color(key, [r, g, bl, a.unwrap_or(255.0)])).map_err(mercs2_luac::rt::Error::RuntimeError)
     })?)?;
+    // The live look's value; a key the engine has no field of reads 0, the number the bloom
+    // arithmetic of the callers accepts.
     let h = host.clone();
-    b.real("GetColorValue", lua.create_function(move |_, key: String| {
-        let c = h.borrow().render_state_ref().map(|rs| rs.atmosphere.color(&key)).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-        Ok((c[0], c[1], c[2], c[3]))
-    })?)?;
-    let h = host.clone();
-    b.real("SetIntValue", lua.create_function(move |_, (key, v): (String, i64)| {
-        if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.set_int(&key, v); }
-        Ok(())
-    })?)?;
-    let h = host.clone();
-    b.real("GetIntValue", lua.create_function(move |_, key: String| {
-        Ok(h.borrow().render_state_ref().map(|rs| rs.atmosphere.int(&key)).unwrap_or(0))
+    b.real("GetValue", lua.create_function(move |_, key: String| {
+        let v = h.borrow().atmosphere_value(&key).map_err(mercs2_luac::rt::Error::RuntimeError)?;
+        Ok(v.unwrap_or(0.0))
     })?)?;
 
-    // --- edit block + time of day ---
+    // The edit block: `End`'s argument is the blend's seconds, `0` when the call gives none
+    // (x360 `0x82319288`: the read's count below 1 leaves `DAT_820BAF14`).
     let h = host.clone();
-    b.real("Begin", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| { if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.active = true; } Ok(()) })?)?;
+    b.real("Begin", lua.create_function(move |_, _: MultiValue| {
+        h.borrow_mut().atmosphere_begin().map_err(mercs2_luac::rt::Error::RuntimeError)
+    })?)?;
     let h = host.clone();
-    b.real("End", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| { if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.active = false; } Ok(()) })?)?;
-    let h = host.clone();
-    b.real("SetTime", lua.create_function(move |_, t: f32| { if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.time = t; } Ok(()) })?)?;
-    let h = host.clone();
-    b.real("SetTimeSpeed", lua.create_function(move |_, s: f32| { if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.time_speed = s; } Ok(()) })?)?;
+    b.real("End", lua.create_function(move |lua, args: MultiValue| {
+        let t = number_args::<1>(lua, &args).map_or(0.0, |[t]| t);
+        h.borrow_mut().atmosphere_end(t).map_err(mercs2_luac::rt::Error::RuntimeError)
+    })?)?;
 
-    // --- typed scalar setters routed into the value store under canonical keys ---
-    aset!("SetLightIntensity", "light_intensity");
-    aset!("SetLightModifier", "light_modifier");
-    aset!("SetLightAngle", "light_angle");
-    aset!("SetTurbinity", "turbinity");
-    aset!("SetInscatteringMultiplier", "inscattering");
-    aset!("SetExtinctionMultiplier", "extinction");
-    aset!("SetBetaRayMultiplier", "beta_ray");
-    aset!("SetBetaMieMultiplier", "beta_mie");
-    aset!("SetHenyeyGreensteinConst", "henyey_greenstein");
-    aset!("SetHaze", "haze");
-    aset!("SetRainSpeed", "rain_speed");
-    aset!("SetRainDensity", "rain_density");
     // SetSky is the shared `return 0` no-op in every retail build (pc-v10-drmfree `0x006D5640`,
     // x360-retail `0x828280B0`, PS3 `0x0051a358`): its name argument selects nothing.
-    b.stub("SetSky", lua.create_function(|_, _: mercs2_luac::rt::MultiValue| Ok(()))?)?;
+    b.stub("SetSky", lua.create_function(|_, _: MultiValue| Ok(()))?)?;
     // A region's named setting (x360 `0x82318988`): the region is a handle, the name is hashed.
     let h = host.clone();
     b.real("ChangeLineRegionSetting", lua.create_function(move |_, (region, name): (Guid, String)| {
@@ -159,28 +146,21 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         let on = matches!(on, mercs2_luac::rt::Value::Boolean(true));
         h.borrow_mut().atmosphere_set_immediate(on).map_err(mercs2_luac::rt::Error::RuntimeError)
     })?)?;
-    // typed color setters → color store
+
+    // The manager's `+0x18`: a blend is running.
     let h = host.clone();
-    b.real("SetAmbientColor", lua.create_function(move |_, (r, g, bl, a): (f32, f32, f32, Option<f32>)| {
-        if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.set_color("ambient", [r, g, bl, a.unwrap_or(1.0)]); }
-        Ok(())
-    })?)?;
-    let h = host.clone();
-    b.real("SetRimColor", lua.create_function(move |_, (r, g, bl, a): (f32, f32, f32, Option<f32>)| {
-        if let Some(rs) = h.borrow_mut().render_state() { rs.atmosphere.set_color("rim", [r, g, bl, a.unwrap_or(1.0)]); }
-        Ok(())
+    b.real("IsInterpolating", lua.create_function(move |_, _: MultiValue| {
+        h.borrow().atmosphere_is_interpolating().map_err(mercs2_luac::rt::Error::RuntimeError)
     })?)?;
 
-    // Always `false`, so the game proceeds (`not IsInterpolating()`): this binding does not read the
-    // host's atmosphere-region blend, which retail's returns (manager `+0x18`).
-    b.real("IsInterpolating", lua.create_function(|_, _: mercs2_luac::rt::MultiValue| Ok(false))?)?;
-
-    // UNBACKED residue: the rest of the preset/region/interpolation engine (Change/GetLineRegion*/
-    // Restore/GetCurrentSetting/SetAtmosphere) + multi-face ambient cube + wind/
-    // particle-rate emitters — need the sky-transition + particle subsystems. Honest no-ops.
+    // UNPORTED: the rest of the preset/region/interpolation engine (Change/GetLineRegion*/Restore/
+    // GetCurrentSetting/SetAtmosphere), the haze and rain setters, the integer and colour getters,
+    // and the wind/particle-rate emitters — the particle and rain systems own them. The host
+    // records each call.
     super::record_all(&mut b, lua, host, "Graphics.Atmosphere", &[
-        "SetAmbientCube", "SetAtmosphere", "SetWindDirection", "SetParticlesPerSecond", "Change",
-        "GetLineRegionSetting", "GetLineRegion", "Restore", "GetCurrentSetting",
+        "SetAtmosphere", "SetHaze", "SetRainSpeed", "SetRainDensity", "SetWindDirection", "SetParticlesPerSecond",
+        "Change", "GetLineRegionSetting", "GetLineRegion", "Restore", "GetCurrentSetting",
+        "SetIntValue", "GetIntValue", "GetColorValue",
     ])?;
 
     b.install_child("Graphics", "Atmosphere")
