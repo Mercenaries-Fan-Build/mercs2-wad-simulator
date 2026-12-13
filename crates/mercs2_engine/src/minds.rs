@@ -13,8 +13,10 @@ use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
 use mercs2_core::{Entity, GuidMap, PhysicsQuery, Transform, World, WorldRay, WorldRayQuery};
 
+use crate::ai::agent::{Agent, ANCHOR_LOCK_LIFT};
 use crate::ai::fight::WeaponFacts;
 use crate::ai::mind::{Command, MindWorld, Own, Person};
+use crate::ai::place::{event, Anchor, PLAIN_SPEEDS};
 use crate::ai::planner::StartFacts;
 use crate::combat::components::{RuntimeInventory, RuntimeWeapon};
 use crate::combat::firing;
@@ -49,7 +51,11 @@ struct Body {
     seated: bool,
     /// How high the middle of his standing body is.
     middle: f32,
+    velocity: Vec3,
 }
+
+/// Someone faster than this (the square) moves (x360 `FUN_822BBAB8`, `0x820DABDC`).
+const MOVES: f32 = 0.25;
 
 /// What a mind may ask of the world while it thinks ([`MindWorld`]).
 pub struct Asks<'a> {
@@ -126,6 +132,7 @@ pub fn think(
                     dead: health.cur <= 0.0,
                     seated: actor.seated,
                     middle: (actor.capsules[0].vertex_a[1] + actor.capsules[0].vertex_b[1]) * 0.5,
+                    velocity: Vec3::new(actor.proxy.velocity[0], actor.proxy.velocity[1], actor.proxy.velocity[2]),
                 })
             })
             .collect()
@@ -167,6 +174,7 @@ pub fn think(
             .collect();
         let weapon = weapon_of(world, guids, stream, me.entity);
         let behavior = ai.behavior(handle, stream.ai_behavior(guid).unwrap_or_default());
+        let speeds = stream.ai_speeds(guid).unwrap_or(PLAIN_SPEEDS);
         let agent = ai.agent_mut(handle);
         let (posture, action) = world.get::<&mercs2_core::HumanState>(me.entity).map(|s| (s.stance, s.action)).unwrap_or((0, 0));
         let own = Own {
@@ -190,8 +198,14 @@ pub fn think(
             stance: posture,
             middle: me.pos + Vec3::Y * me.middle,
             behavior,
+            moving: me.velocity.length_squared() > MOVES,
+            speeds,
+            anchor: (agent.anchor.dist >= 0.0 && agent.anchor.flags & ANCHOR_LOCK_LIFT == 0)
+                .then_some(Anchor { pos: agent.anchor.pos, dist: agent.anchor.dist }),
         };
-        let commands = agent.mind.think(&own, &people, dt, asks);
+        (agent.body.pos, agent.body.velocity) = (me.pos, me.velocity);
+        let mut commands = agent.mind.think(&own, &people, dt, asks);
+        walk(agent, own.start.stance != 0, &mut commands, asks);
         let doing = agent.mind.action().map_or("nothing", |a| a.name);
         if agent.doing != doing {
             println!("[mind] 0x{guid:08X}: {} -> {doing}, against 0x{:08X}", agent.doing, agent.mind.target().unwrap_or(0));
@@ -202,6 +216,29 @@ pub fn think(
         }
     }
     orders
+}
+
+/// A walk the mind ordered becomes the step of it. STAND-IN: the search for a way around what stands between (`0x558270`,
+/// the edges `0x57F0B0` with the box cast `0x414E80`) is not ported; he goes straight, as the exe's people do until the
+/// search has answered (`0x544340`).
+fn walk(agent: &mut Agent, kneels: bool, commands: &mut Vec<Command>, asks: &mut Asks) {
+    let Some(i) = commands.iter().position(|c| matches!(c, Command::Walk { .. })) else { return };
+    let Command::Walk { to, speed } = commands[i] else { return };
+    if agent.set_destination(to) {
+        asks.unported("the search for a way around things", 0x55_8270);
+    }
+    match agent.walk(speed, u32::from(kneels)) {
+        Ok(step) => {
+            commands[i] = Command::Move(step.velocity);
+            if step.rises {
+                commands.push(Command::Act(event::STAND));
+            }
+        }
+        Err(e) => {
+            commands[i] = Command::Move(Vec3::ZERO);
+            println!("[mind] 0x56A110: 0x{:08X}: {e}", agent.guid);
+        }
+    }
 }
 
 /// The primary weapon in someone's hands, with the AI's hint for it; none without a hint (the AI does not use it).
