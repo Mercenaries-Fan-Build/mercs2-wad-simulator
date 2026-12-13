@@ -988,6 +988,11 @@ struct SeatedAnim {
 /// clip's door events not yet fired and whether its end `Complete` was posted.
 /// `Bone_Attach_Root`'s HIER name hash (`mercs2_probe trackmap`: bone 2 of `pmc_hum_mattias`).
 const ATTACH_ROOT_BONE: u32 = 0x31DB_4F50;
+/// The time the placeholder clip `0x9D886544` runs: its asset reference's clip info holds `0.3` at `+0xC` (`0x1F976320` in the
+/// mid-mission dump, HANDOVER_ENTRANCE_14L item 2); the node's advance `0x745680` ends a non-looping clip at that time and
+/// the per-frame update `0x68A8C0` then posts `Complete` (`0x68B226`). INFERRED: that the bike's node holds that reference
+/// (the coordinator's reading of 14L; the node that holds it was not found).
+const PLACEHOLDER_CLIP_SECONDS: f32 = 0.3;
 
 struct TransitClip {
     seat: u32,
@@ -3604,7 +3609,8 @@ impl Mercs2Game {
         // `Driven = TRUE`. INFERRED reading of what Driven does (`0x68A4B0` is not read): the body is placed so that its
         // `Bone_Attach_Root` lies on the hard point, i.e. the entity's transform is the hard point's times the inverse of the
         // bone's animated transform at the clip's time.
-        {
+        let placeholder = t.clip == mercs2_formats::anim_select::PLACEHOLDER_CLIP;
+        if !placeholder {
             let clip_time = t.elapsed.min(t.duration);
             let clip = t.clip;
             match self.attach_placement(ctx, hero, hero_e, clip, clip_time) {
@@ -3623,10 +3629,11 @@ impl Mercs2Game {
             }
         }
         if finished {
-            let w = ctx.world.borrow();
-            let stopped = w.get::<&mut AnimState>(hero_e).map(|mut a| a.playing = false);
-            drop(stopped);
-            drop(w);
+            if !placeholder {
+                let w = ctx.world.borrow();
+                let stopped = w.get::<&mut AnimState>(hero_e).map(|mut a| a.playing = false);
+                drop(stopped);
+            }
             self.runtime.havok_game.ai_ring.post([hero, mercs2_engine::spawn::EVENT_COMPLETE, 0]);
         }
         true
@@ -3669,6 +3676,13 @@ impl Mercs2Game {
         let SeatedNode::Clip { clip, .. } = anim.seated(template, seat_name, action)? else {
             return Err(format!("seat 0x{seat_name:08X} of 0x{template:08X}: action 0x{action:08X} is not one clip"));
         };
+        if clip == mercs2_formats::anim_select::PLACEHOLDER_CLIP {
+            // The node plays a clip no animgroup holds: no pose, no events, 0.3 s, then `Complete`. The hero keeps the pose he has
+            // and stands at the seat's hard point; what the exe's node shows of the body in that time is not read.
+            println!("[entrance] hero plays 0x{action:08X} (RiderLink state {state}): the placeholder clip 0x{clip:08X}, {PLACEHOLDER_CLIP_SECONDS:.3} s, no pose, no events");
+            self.transit = Some(TransitClip { seat, action, clip, elapsed: 0.0, duration: PLACEHOLDER_CLIP_SECONDS, events: Vec::new(), fired: 0, completed: false });
+            return Ok(());
+        }
         let w = ctx.world.borrow();
         let model = w.get::<&ModelRef>(hero_e).map(|m| m.model).map_err(|_| "the hero has no model".to_string())?;
         let mut store = self.store.borrow_mut();
@@ -4379,7 +4393,7 @@ impl Mercs2Game {
         if sw.door_test(entrance) {
             need.extend([h("EnterVehicleOpenDoor"), h("EnterVehicleCloseDoor")]);
         }
-        need.iter().all(|&a| matches!(anim.seated(template, seat_name, a), Ok(SeatedNode::Clip { clip, looping: false }) if clip != mercs2_formats::anim_select::PLACEHOLDER_CLIP))
+        need.iter().all(|&a| matches!(anim.seated(template, seat_name, a), Ok(SeatedNode::Clip { looping: false, .. })))
     }
 
     /// The exit's counterpart of [`Self::enter_clips_resolve`] for the seat the hero sits in: `ExitVehicle`, and with a door
@@ -4398,7 +4412,7 @@ impl Mercs2Game {
         if sw.exit_entrance(seat).is_some_and(|e| sw.door_test(e)) {
             need.extend([h("ExitVehicleOpenDoor"), h("ExitVehicleCloseDoor")]);
         }
-        need.iter().all(|&a| matches!(anim.seated(template, seat_name, a), Ok(SeatedNode::Clip { clip, looping: false }) if clip != mercs2_formats::anim_select::PLACEHOLDER_CLIP))
+        need.iter().all(|&a| matches!(anim.seated(template, seat_name, a), Ok(SeatedNode::Clip { looping: false, .. })))
     }
 
     /// The hero's press of Use while seated: `0x53A9F0`'s animated exit ([`StreamingWorld::begin_exit`]) when the hero has a
