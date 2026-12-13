@@ -175,10 +175,6 @@ pub fn commit<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: 
 
 /// The weapon event `stow` (`0xD8DB0AFE`, the sound event of the same name) `0x51DE8A` posts.
 pub const EVENT_STOW: u32 = 0xD8DB_0AFE;
-/// The carry edge's bit `0x04` and `0x08` the stow tests (`0x51DEE7`, `0x51DEF1`).
-const EDGE_BIT_4: u32 = 0x04;
-const EDGE_BIT_8: u32 = 0x08;
-
 /// `0x527230(weapon; character)` -> `0x51DE40`, the stow the commit calls (PROVEN bytes, `ws-reads10v/follow_0x51DE40.txt`):
 /// 1. no `Equipment` row for the weapon: 0 (`0x51DE82`);
 /// 2. the weapon event `{weapon, stow, 0, character}` (`0x520DB0`, `0x51DE8A..0x51DEB0`);
@@ -195,7 +191,7 @@ fn stow<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity
         let flags = edge.flags & !CarriedBy::EQUIPPED;
         world.get::<&mut CarriedBy>(weapon).map_err(|_| format!("0x0051DEDB: the carry edge of {weapon:?} went"))?.flags = flags;
         let two = flags & CarriedBy::EXCLUDED != 0;
-        let (four, eight) = (flags & EDGE_BIT_4 != 0, flags & EDGE_BIT_8 != 0);
+        let (four, eight) = (flags & CarriedBy::BIT_04 != 0, flags & CarriedBy::BIT_08 != 0);
         if (two && !four) || (four && eight) {
             if inventory::detach(world, host, holder, weapon)? {
                 host.queue_delete(weapon)?;
