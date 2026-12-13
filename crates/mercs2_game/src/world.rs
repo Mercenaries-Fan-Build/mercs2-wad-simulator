@@ -4004,15 +4004,14 @@ impl Mercs2Game {
             ThrowEvent::Release { weapon, speed, dir } => {
                 use mercs2_engine::combat::thrown;
                 println!("[grenade] release: weapon 0x{weapon:08X} speed {speed:.2} dir ({:.3}, {:.3}, {:.3})", dir.x, dir.y, dir.z);
-                // `0x5192F0`'s direction bands (INFERRED mapping, `HANDOVER_GRENADE_1N.md` 1.4): the aim's angle off the heading,
-                // 60 and 120 degrees; the sign picks the side.
-                let facing = self.player.facing_target();
-                let off = (-dir.x * facing.z + dir.z * facing.x).atan2(dir.x * facing.x + dir.z * facing.z).to_degrees();
-                let direction = if off.abs() <= 60.0 {
-                    0xE4D5_3DF6
-                } else if off.abs() > 120.0 {
+                // `0x5192F0`'s direction bands (INFERRED mapping, `HANDOVER_GRENADE_1N.md` 1.4): the angle `atan2(-x, z)` of the
+                // aim against 60 and 120 degrees (Front, Back), the sign otherwise (Left, Right as the default).
+                let angle = (-dir.x).atan2(dir.z).to_degrees();
+                let direction = if angle > 120.0 {
                     0xE490_C918
-                } else if off < 0.0 {
+                } else if angle > 60.0 {
+                    0xE4D5_3DF6
+                } else if angle < 0.0 {
                     0x25F2_11AE
                 } else {
                     0x1CA1_1CDD
