@@ -12,7 +12,6 @@ use mercs2_engine::asset::AssetSource;
 use mercs2_engine::audio::Listener;
 use mercs2_engine::havok::{self, HavokGame};
 use mercs2_engine::physics::hkp::HavokWorld;
-use mercs2_engine::vehicle::components::{Vehicle, VehicleClass, VehicleControls};
 use mercs2_engine::script::{EngineHost, Guid, ScriptHost};
 use mercs2_engine::script_host::GameScriptHost;
 use mercs2_engine::audio::vehicle_engine::NO_PARAM;
@@ -107,9 +106,6 @@ impl Rig {
     fn new(template: u32) -> Rig {
         let (path, mut assets) = assets();
         let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
-        let model = assets.resolve(mercs2_formats::world_index::MODEL_TYPE_HASH, templates.models[&template]).unwrap_or_else(|e| panic!("{e}")).expect("the vehicle's model");
-        let model = havok::UnitModel::from_container(&model).unwrap_or_else(|e| panic!("{e}")).expect("the vehicle's PHY2");
-        let (boat, car, physics) = (templates.boats.get(&template).copied(), templates.cars.get(&template).cloned(), templates.physics.get(&template).copied().unwrap_or_default());
         let mut table = |name| assets.resolve(pandemic_hash_m2("animationtable"), pandemic_hash_m2(name)).unwrap_or_else(|e| panic!("{e}"));
         let sounds = SoundTables::from_containers(table("Sounds").as_deref(), table("SoundsAppendix").as_deref()).unwrap_or_else(|e| panic!("{e}"));
         let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
@@ -151,27 +147,13 @@ impl Rig {
         for (name, key) in [("uVehicle", key), ("uHero", hero), ("uOther", SOMEONE_ELSE)] {
             lua.lua().globals().set(name, Guid(u64::from(key))).expect("a global");
         }
-        // The vehicle's actor and body, as the streamer's visual build makes them (`game_world.rs`, `spawn_visual`).
+        // The vehicle's entity and body are the streaming world's, made as its activation completed (`game_world.rs`,
+        // `vehicle_body`); the Havok step takes them in.
         let (mut game, mut havok) = (HavokGame::default(), HavokWorld::default());
         {
-            let matrix = havok::placed_entity_matrix(POS, [0.0, 0.0, 0.0, 1.0]);
-            let enable = model.enable_bits(&model.intact);
-            let at = mercs2_core::Transform::from_translation(POS.into());
             let mut world = ecs.borrow_mut();
-            let mut counter = 0;
-            let groups = havok::groups(None, &mut counter);
-            let health = mercs2_core::Health { cur: 75.0, max: 150.0 };
-            let e = match (boat, car) {
-                (Some(physics), _) => {
-                    let (actor, body) = havok::boat(physics, &model, matrix, enable, groups, &mut None, &[]).unwrap_or_else(|e| panic!("{e}"));
-                    world.spawn((at, Vehicle::new(VehicleClass::Boat, key), VehicleControls::default(), health, actor, body, havok::BoatUncrushable(false)))
-                }
-                (_, Some(car)) => {
-                    let build = havok::car(car.records(), &model, key, &physics, matrix, enable, groups).unwrap_or_else(|e| panic!("{e}"));
-                    world.spawn((at, Vehicle::new(VehicleClass::Car, key), VehicleControls::default(), health, havok::CarBuilt { build, template: car.physics }))
-                }
-                _ => panic!("0x{template:08X} is neither a boat nor a car"),
-            };
+            let e = stream.borrow().entity_of_key(key).expect("the vehicle's entity is made at its activation");
+            world.insert_one(e, mercs2_core::Health { cur: 75.0, max: 150.0 }).expect("the vehicle's entity");
             host.borrow().bind_entity(u64::from(key), e);
             game.sync_boats(&mut world, &mut havok).unwrap_or_else(|e| panic!("{e}"));
             game.sync_cars(&mut world, &mut havok).unwrap_or_else(|e| panic!("{e}"));
