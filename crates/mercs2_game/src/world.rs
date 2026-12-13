@@ -1087,6 +1087,10 @@ pub struct Mercs2Game {
     /// The player's entrance list `player+0x4B0[0..+0x4AC]` (`0x6A8200`): entrance keys, made each on-foot tick after
     /// the use query read the last one.
     use_list: Vec<u32>,
+    /// The list's unread parts already named (hijack container, reach branches).
+    use_reached_logged: (bool, bool),
+    /// A failed entrance enter was named.
+    entrance_error_logged: bool,
     /// The animation tables the hero's seat clips are resolved from; set when the scene is realized.
     human_anim: Option<mercs2_engine::game_world::HumanAnimData>,
     /// The seat the hero's clips were last resolved for.
@@ -1352,6 +1356,8 @@ impl Mercs2Game {
             use_prev: false,
             use_logged: false,
             use_list: Vec::new(),
+            use_reached_logged: (false, false),
+            entrance_error_logged: false,
             human_anim: None,
             seated_anim: None,
             pad_held: 0,
@@ -3870,9 +3876,17 @@ impl Mercs2Game {
     fn run_entrance_enters(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
         let enters = std::mem::take(&mut self.runtime.havok_game.entrance_enters);
         for (rider, entrance) in enters {
-            let refused = self.script_host.borrow_mut().entrance_enter(rider, entrance).unwrap_or_else(|e| panic!("[riding] {e}"));
-            if let Some(event) = refused {
-                self.runtime.havok_game.post_link_event(&event);
+            match self.script_host.borrow_mut().entrance_enter(rider, entrance) {
+                Ok(Some(event)) => {
+                    self.runtime.havok_game.post_link_event(&event);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    if !self.entrance_error_logged {
+                        self.entrance_error_logged = true;
+                        println!("[riding] LOG: the entrance enter 0x538FE0 of 0x{rider:08X} into entrance 0x{entrance:08X} failed and the game goes on: {e}");
+                    }
+                }
             }
             self.apply_seat_changes(world);
         }
@@ -3907,7 +3921,7 @@ impl Mercs2Game {
             {
                 let sw = stream.borrow();
                 let vehicle_at = |e: u32| sw.entrance_vehicle(e).and_then(|v| sw.transform_of(v)).map(|t| t.0);
-                println!("[entrance] Use: the hero at {position:?}");
+                println!("[entrance] Use: the hero at {position:?}, the reticle from {:?} toward {:?}", view.origin, view.direction);
                 for r in sw.entrance_usable_rows() {
                     println!(
                         "[entrance]   row 0x{:08X} hard point 0x{:08X} radius {} flags 0x{:X} at {:?}, its vehicle 0x{:08X} at {:?}{}",
@@ -3927,9 +3941,10 @@ impl Mercs2Game {
                 Some((entrance, seat)) => {
                     let sw = stream.borrow();
                     println!(
-                        "[entrance] Use: entrance 0x{entrance:08X} (hard point 0x{:08X}, vehicle 0x{:08X}) leads to seat 0x{seat:08X}; list {:08X?}",
+                        "[entrance] Use: entrance 0x{entrance:08X} (hard point 0x{:08X}, vehicle 0x{:08X}) leads to seat 0x{seat:08X} (kind {:?}); list {:08X?}",
                         sw.entrance_hard_point(entrance).unwrap_or(0),
                         sw.entrance_vehicle(entrance).unwrap_or(0),
+                        sw.seat_code(seat),
                         self.use_list
                     );
                     let position = mercs2_engine::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
@@ -3944,10 +3959,10 @@ impl Mercs2Game {
         let guids = self.guids.borrow();
         let health = |vehicle: u32| guids.entity_of(vehicle).and_then(|e| w.get::<&mercs2_core::Health>(e).ok().map(|h| h.cur));
         let (list, reached) = entrance_list(false, hero_view, &rows, &health);
-        if reached.hijack_container {
+        if reached.hijack_container && !std::mem::replace(&mut self.use_reached_logged.0, true) {
             println!("[unported] 0x6A8332: a bHijackOnly entrance needs a row of 0x17C0418, which the port does not hold: such entrances are not listed");
         }
-        if reached.reach_branches {
+        if reached.reach_branches && !std::mem::replace(&mut self.use_reached_logged.1, true) {
             println!("[unported] 0x6A8392..0x6A84BD: the reach beyond the row's radius for a bLongSearchDistance or bLadder entrance (0x4271A0, 0x432740, the water query 0x480440): the reach is 1.0");
         }
         drop((w, guids));
