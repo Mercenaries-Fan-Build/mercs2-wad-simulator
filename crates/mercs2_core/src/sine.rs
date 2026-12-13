@@ -16,12 +16,24 @@ const TWO_PI_BITS: u32 = 0x40C9_0FDB;
 /// (`cvttss2si`; a value outside the i32 range gives `i32::MIN`), the table gives s = sine(i), the sine of
 /// half the angle, and w = −0 − sine(i − 0x800), its cosine. The result is (axis·s, w).
 pub fn axis_angle(axis: [f32; 3], angle: f32) -> [f32; 4] {
+    let (s, w) = half_angle(angle);
+    [axis[0] * s, axis[1] * s, axis[2] * s, w]
+}
+
+/// The table's sine and cosine of half of `angle`, radians ([`axis_angle`]'s index).
+fn half_angle(angle: f32) -> (f32, f32) {
     let k = 8192.0f32 / f32::from_bits(TWO_PI_BITS);
     let x = ((k * angle) + 1.0) * 0.5;
     let i = if x.is_finite() && x > -2147483648.0 && x < 2147483648.0 { x as i32 } else { i32::MIN };
-    let s = sine(i as u32);
-    let w = (-0.0f32) - sine(i.wrapping_sub(0x800) as u32);
-    [axis[0] * s, axis[1] * s, axis[2] * s, w]
+    (sine(i as u32), (-0.0f32) - sine(i.wrapping_sub(0x800) as u32))
+}
+
+/// `FUN_00823370(x, y, z)`: the quaternion (x, y, z, w) of the turns `angles` (radians) about the axes, about Z first, then
+/// Y, then X, from the sine table.
+pub fn euler(angles: [f32; 3]) -> [f32; 4] {
+    let [(sx, cx), (sy, cy), (sz, cz)] = angles.map(half_angle);
+    let (cs, ss, cc, sc) = (sy * cx, sy * sx, cy * cx, cy * sx);
+    [cs * sz + sc * cz, cs * cz - sc * sz, ss * cz + cc * sz, cc * cz - ss * sz]
 }
 
 /// `[0xCF2900 + 4·(index & 0x1FFF)]`.
@@ -34,6 +46,17 @@ pub fn sine(index: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One turned axis is [`axis_angle`]'s rotation; three are its product, Z turned first.
+    #[test]
+    fn euler_is_the_product_of_the_axis_turns() {
+        assert_eq!(euler([0.3, 0.0, 0.0]), axis_angle([1.0, 0.0, 0.0], 0.3));
+        assert_eq!(euler([0.0, -0.2, 0.0]), axis_angle([0.0, 1.0, 0.0], -0.2));
+        let q = |v: [f32; 4]| glam::Quat::from_array(v);
+        let want = q(axis_angle([1.0, 0.0, 0.0], 0.3)) * q(axis_angle([0.0, 1.0, 0.0], -0.2)) * q(axis_angle([0.0, 0.0, 1.0], 0.7));
+        let got = q(euler([0.3, -0.2, 0.7]));
+        assert!((got - want).length() < 1e-6, "{got:?} {want:?}");
+    }
 
     /// A zero angle is the identity rotation (index 0, w = -sine(-0x800) = 1); a quarter turn about +X
     /// reads the table at 0x400 (the sine of 45 degrees) for x and at 0x400 - 0x800 for w.
