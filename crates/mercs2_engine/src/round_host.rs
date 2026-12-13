@@ -682,6 +682,14 @@ impl FireHost for EngineFireHost<'_> {
         let guids = self.guids.try_borrow().map_err(|_| "the fire host: the GuidMap is borrowed mutably".to_string())?;
         Ok(guids.runtime_scene(weapon).map(|_| WeaponRecord { byte_20: if self.drawn.contains(&weapon) { 0x01 } else { 0x00 } }))
     }
+    fn weapon_frame(&self, weapon: u32) -> Result<WeaponFrame, String> {
+        let guids = self.guids.try_borrow().map_err(|_| "the fire host: the GuidMap is borrowed mutably".to_string())?;
+        if let Some(r) = guids.runtime_scene(weapon) {
+            return Ok(WeaponFrame { pos: r.pos, stamp: r.stamp, quat: r.quat });
+        }
+        let (pos, quat) = guids.scene_frame(weapon).ok_or_else(|| format!("weapon 0x{weapon:08X}: FUN_00665AF0 finds no frame of it"))?;
+        Ok(WeaponFrame { pos, stamp: 0, quat })
+    }
     /// `0x00688770` on the weapon's model instance: [`crate::game_world::StreamingWorld::instance_hardpoint`].
     fn weapon_node(&mut self, weapon: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
         self.hardpoint(weapon, hash, "FUN_0051A4A0")
