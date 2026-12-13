@@ -688,18 +688,43 @@ impl GameRuntime {
     }
 
     /// The gameplay camera's human view over the Havok world: the hero's followed actor and owner links, the casts that
-    /// ignore the hero, then the camera's water timers from this runtime's waterline. The errors name the hero.
-    pub fn follow_hero(&mut self, camera: &mut crate::human_camera::HumanCamera, target: &crate::human_camera::HumanCameraTarget, hero: u32, dt: f32) -> Result<crate::human_camera::HumanView, String> {
+    /// ignore the hero, then the camera's water timers from this runtime's waterline. What the world could not answer (the camera then
+    /// stands where its pose puts it, the hero then is no body in its way, `0x713A8E`) is noted once by name.
+    pub fn follow_hero(&mut self, camera: &mut crate::human_camera::HumanCamera, target: &crate::human_camera::HumanCameraTarget, hero: u32, dt: f32) -> crate::human_camera::HumanView {
+        let mut faults = Vec::new();
         let links = self.havok_game.links.owner_links(hero);
-        let actor = crate::camera::followed_of(&self.havok, &self.havok_game, links).map_err(|e| format!("[camera] the hero 0x{hero:08X}: {e}"))?;
+        let actor = crate::camera::followed_of(&self.havok, &self.havok_game, links).unwrap_or_else(|e| {
+            faults.push(e);
+            None
+        });
         let ignore = [hero];
         let human_view = {
             let mut casts = crate::camera::HavokCameraCasts::new(&mut self.havok, &self.havok_game, crate::camera::MASK_HUMAN, &ignore, links);
-            camera.update(target, &mut casts, actor.as_ref(), dt).map_err(|e| format!("[camera] the human camera following 0x{hero:08X}: {e}"))?
+            camera.update(target, &mut casts, actor.as_ref(), dt)
         };
+        faults.extend(camera.fault.take());
         let water = self.water.waterline();
-        camera.collision.time_water(human_view.eye, &|p| water.query_480440(p, 0), dt).map_err(|e| format!("[camera] the human camera's water timers: {e}"))?;
-        Ok(human_view)
+        faults.extend(camera.collision.time_water(human_view.eye, &|p| water.query_480440(p, 0), dt).err());
+        for e in faults {
+            self.havok_game.note_unported(format!("0x713A40: the human camera over 0x{hero:08X}: {e}"));
+        }
+        human_view
+    }
+
+    /// The ragdoll camera over the fallen `hero`, his entity at `at`: its pose, its collision (mask `0x715D00`, pulled towards the first
+    /// point of his bodies it sees, `0x713C28`; towards 1.5 m above him while his ragdoll has not started), and the water timers.
+    pub fn follow_fallen_hero(&mut self, camera: &mut crate::human_camera::RagdollCamera, at: mercs2_core::glam::Vec3, hero: u32, dt: f32) -> (mercs2_core::glam::Mat4, f32) {
+        use crate::physics::hkp::broadphase::BroadphaseHandle;
+        let pose = camera.pose(at, dt);
+        let body = matches!(self.havok_game.links.owner_links(hero).first(), Some(BroadphaseHandle::Entity(_)));
+        let ignore = [hero];
+        let follows = crate::camera::Followed { mask: crate::camera::MASK_VEHICLE, ignore: &ignore, body };
+        let water = self.water.waterline();
+        let collided = crate::camera::collide_pose(&mut camera.collision, &mut self.havok, &self.havok_game, follows, &pose, &|p| water.query_480440(p, 0), dt);
+        collided.unwrap_or_else(|e| {
+            self.havok_game.note_unported(format!("0x713A40: the ragdoll camera over 0x{hero:08X}: {e}"));
+            (mercs2_core::glam::Mat4::look_to_lh(pose.eye, pose.forward, mercs2_core::glam::Vec3::Y), crate::camera::NEAR_PLANE)
+        })
     }
 
     /// One drain of the human ops `ops` the streaming world `stream` queued ([`crate::locomotion::apply_human_ops`]), each
