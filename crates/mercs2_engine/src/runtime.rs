@@ -33,6 +33,13 @@ pub struct GameRuntime {
     pub decal: crate::decal::DecalWorld,
     /// A read of an object's node frame for a mark failed and was logged (once).
     mark_frame_reported: bool,
+    /// The decal matrix and effect rows a bullet's hit reads ([`Self::set_impact_tables`]); `None` until the level's are in.
+    impact_tables: Option<ImpactTables>,
+    /// What a bullet's hit on a model left out, each named once ([`Self::note_once`]).
+    impact_notes: std::collections::BTreeSet<String>,
+    /// The puffs this step's hits asked for, by the matrix cell's particle word ([`ImpactPuff`]); drained by
+    /// [`Self::take_puffs`].
+    puffs: Vec<ImpactPuff>,
     /// The Havok world (`mercs2_physics::hkp::HavokWorld`): its clock, gravity and solver info, its
     /// broadphase, its islands, and the bodies of what is awake, which the streamer's
     /// [`crate::game_world::HavokOp`]s bring in and take out ([`Self::apply_havok_ops`]) and the
@@ -87,6 +94,23 @@ impl crate::combat::PhysicsActorRows for AwakeActorRows {
     }
 }
 
+/// The tables a bullet's hit reads: the type-5 decal matrix (surface key x DamageKey -> cell) and the `decaltable` effect rows
+/// the cell's first dword names ([`crate::asset::AssetSource::load_impact_tables`]).
+#[derive(Clone, Debug, Default)]
+pub struct ImpactTables {
+    pub matrix: crate::decal::DecalMatrix,
+    pub effects: crate::decal::EffectTable,
+}
+
+/// The particle effect a hit asks for: the matrix cell's second dword (`FUN_0049CAF0`'s argument, stored in the hit's FX
+/// record at `+0x1F0`), where the hit landed and the surface's facing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImpactPuff {
+    pub particle: u32,
+    pub position: Vec3,
+    pub normal: Vec3,
+}
+
 /// Map a combat [`ImpactKind`](crate::combat::ImpactKind) to the decal it leaves — the three
 /// combat-produced `decaltable` categories.
 fn impact_decal_type(kind: crate::combat::ImpactKind) -> crate::decal::DecalType {
@@ -120,9 +144,18 @@ fn perp(n: Vec3) -> Vec3 {
 impl GameRuntime {
     /// The mark an impact leaves. One that struck an object is tied to the node it hit, in that node's frame as the exe
     /// keeps it (`FUN_00499810`); the object's frame unread, it stays where the hit put it and the read is logged once.
-    fn spawn_impact_decal(&mut self, imp: &crate::combat::Impact) {
-        let Some(idx) = self.decal.spawn(impact_decal_type(imp.kind), imp.position, imp.normal, perp(imp.normal)) else { return };
-        let Some(t) = imp.target else { return };
+    fn spawn_impact_decal(&mut self, imp: &crate::combat::Impact) -> bool {
+        if imp.kind == crate::combat::ImpactKind::Bullet {
+            if let Some(t) = imp.target {
+                if self.spawn_surface_marks(imp, t) {
+                    return true;
+                }
+            }
+            self.note_once("a bullet that hit the ground or an object with no RuntimeSceneObject: its surface is a terrain collider's subpart (HANDOVER_READS_6I section 4), whose per-cell table is not read here: no mark and no puff (retail gives none on grass or asphalt terrain, a dirt decal on dirt)");
+            return true;
+        }
+        let Some(idx) = self.decal.spawn(impact_decal_type(imp.kind), imp.position, imp.normal, perp(imp.normal)) else { return false };
+        let Some(t) = imp.target else { return false };
         match self.gameplay.mark_frame(t.guid, t.node) {
             Ok(Some(m)) => self.decal.pool.anchor(idx, t.guid, t.node, mercs2_core::glam::Mat4::from_cols_array(&m)),
             Ok(None) => {}
@@ -132,6 +165,92 @@ impl GameRuntime {
                 }
             }
         }
+        false
+    }
+
+    /// Say `what` once, by name, as a step the port has not read or a hit it cannot give a mark.
+    fn note_once(&mut self, what: impl Into<String>) {
+        let what = what.into();
+        if self.impact_notes.insert(what.clone()) {
+            println!("[decal] {what}");
+        }
+    }
+
+    /// Install the level's decal matrix and effect rows ([`ImpactTables`]).
+    pub fn set_impact_tables(&mut self, tables: ImpactTables) {
+        self.impact_tables = Some(tables);
+    }
+
+    /// The decal pictures the effect rows name, which the renderer loads once.
+    pub fn impact_pictures(&self) -> Vec<u32> {
+        let mut v: Vec<u32> = self.impact_tables.iter().flat_map(|t| t.effects.rows().map(|r| r.decal)).filter(|&h| h != 0).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// The puffs the hits since the last call asked for.
+    pub fn take_puffs(&mut self) -> Vec<ImpactPuff> {
+        std::mem::take(&mut self.puffs)
+    }
+
+    /// A bullet's hit on an object (`FUN_0049718B`): the object's own triangles near the hit, kept by the exe's test; for each
+    /// surface key among them the matrix cell of (key, the round's DamageKey) names the effect row, whose picture and size
+    /// the mark takes, and whose second dword is the puff. The triangles of that surface are the mark.
+    /// `false` for an object with no RuntimeSceneObject, which the caller treats as ground.
+    fn spawn_surface_marks(&mut self, imp: &crate::combat::Impact, t: crate::combat::ImpactTarget) -> bool {
+        let Some(tables) = self.impact_tables.clone() else {
+            self.note_once("a bullet hit an object but the decal matrix and effect rows are not loaded: no mark, no puff");
+            return true;
+        };
+        let cands = match self.gameplay.hit_candidates(t.guid, imp.position, imp.normal) {
+            Ok(Some(c)) => c,
+            Ok(None) => return false,
+            Err(e) => {
+                self.note_once(format!("a bullet hit an object whose triangles could not be read: no mark, no puff: {e}"));
+                return true;
+            }
+        };
+        if cands.is_empty() {
+            self.note_once("a bullet hit an object but no triangle of its model passes the keep test (a part moved from its rest pose is searched at rest): no mark, no puff");
+            return true;
+        }
+        let mut done: Vec<u32> = Vec::new();
+        for c in &cands {
+            if done.contains(&c.surface_key) {
+                continue;
+            }
+            done.push(c.surface_key);
+            let Some(cell) = tables.matrix.cell(c.surface_key, imp.damage_key) else { continue };
+            let picture = crate::decal::effect_for(&tables.matrix, &tables.effects, c.surface_key, imp.damage_key).map(|r| (r.decal, r.width));
+            self.note_once(format!(
+                "a hit on surface 0x{:08X} by DamageKey 0x{:08X}: matrix cell {:08X?} -> picture and size {:08X?}",
+                c.surface_key, imp.damage_key, cell, picture
+            ));
+            // `FUN_0049718B` `0x497EE4`..: the whole effect block, particle word included, runs only for a cell whose first dword
+            // names an effect row (the gate `cmp [esp+0x88], 0` at `0x497F0B`).
+            let Some(row) = crate::decal::effect_for(&tables.matrix, &tables.effects, c.surface_key, imp.damage_key) else { continue };
+            if cell[1] != 0 {
+                self.puffs.push(ImpactPuff { particle: cell[1], position: imp.position, normal: imp.normal });
+            }
+            let tris: Vec<crate::decal::MarkTri> = cands
+                .iter()
+                .filter(|k| k.surface_key == c.surface_key)
+                .map(|k| crate::decal::MarkTri { pos: k.tri, uv: k.uv })
+                .collect();
+            let mark = crate::decal::Mark { picture: row.decal, tris };
+            let Some(idx) = self.decal.spawn_mark(imp.position, imp.normal, perp(imp.normal), row.width, mark) else { continue };
+            match self.gameplay.mark_frame(t.guid, t.node) {
+                Ok(Some(m)) => self.decal.pool.anchor(idx, t.guid, t.node, mercs2_core::glam::Mat4::from_cols_array(&m)),
+                Ok(None) => {}
+                Err(e) => {
+                    if !std::mem::replace(&mut self.mark_frame_reported, true) {
+                        println!("[decal] a mark on 0x{:08X} node 0x{:08X} is kept in world space: {e}", t.guid, t.node);
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// A runtime driving `audio` (shared with the Lua `Sound.*` forwarding so one engine is both cued
@@ -151,6 +270,9 @@ impl GameRuntime {
             water: crate::water_sim::WaterWorld::new(),
             decal: crate::decal::DecalWorld::new(),
             mark_frame_reported: false,
+            impact_tables: None,
+            impact_notes: std::collections::BTreeSet::new(),
+            puffs: Vec::new(),
             havok: mercs2_physics::hkp::HavokWorld::default(),
             havok_game: crate::havok::HavokGame::default(),
             population,
@@ -258,10 +380,11 @@ impl GameRuntime {
         // Combat impacts → projected decals (bullet holes / scorch / blood) + stash for particle FX.
         // The decal pool + the render impacts are now fed by a real producer (was dead bookkeeping).
         let impacts = self.gameplay.take_impacts();
-        for imp in &impacts {
-            self.spawn_impact_decal(imp);
+        for imp in impacts {
+            if !self.spawn_impact_decal(&imp) {
+                self.render_impacts.push(imp);
+            }
         }
-        self.render_impacts.extend(impacts);
         self.ai.borrow_mut().tick(world);
         self.water.tick(world, dt);
         self.decal.update(dt);
@@ -502,8 +625,9 @@ impl GameRuntime {
     /// player is a controller, not a `WeaponStatsStandIn` ECS entity). Spawns the impact's decal and stashes
     /// it for the particle burst, exactly as [`tick`](Self::tick) handles the combat-system impacts.
     pub fn push_impact(&mut self, imp: crate::combat::Impact) {
-        self.spawn_impact_decal(&imp);
-        self.render_impacts.push(imp);
+        if !self.spawn_impact_decal(&imp) {
+            self.render_impacts.push(imp);
+        }
     }
 
     /// Drain the combat impacts recorded this frame so the render layer can emit a particle burst at
@@ -607,18 +731,21 @@ mod tests {
         assert!((t.length() - 1.0).abs() < 1e-3 && t.dot(Vec3::Y).abs() < 1e-3);
     }
 
-    /// A player weapon hit (the hero firing, fed via `push_impact`) becomes a drainable render impact —
-    /// the wire that carries a bullet hole + particle burst from the local hero's shot into the FX sink.
+    /// A player's bullet (fed via `push_impact`) that hit no object (the ground) leaves no mark and no port puff: its surface
+    /// is not read, so nothing is shown. A blast (`Explosion`) is still a render impact for the fire burst.
     #[test]
-    fn player_shot_pushes_a_render_impact() {
+    fn a_ground_bullet_shows_nothing_and_a_blast_is_a_render_impact() {
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
         let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
         let hit = Vec3::new(2.0, 1.0, 5.0);
         rt.push_impact(crate::combat::Impact::from_hit(hit, Vec3::ZERO, Vec3::Z, false));
+        assert!(rt.take_render_impacts().is_empty(), "a ground bullet has no port puff");
+        assert_eq!(rt.decal.pool.live_count(), 0, "and no mark");
+        rt.push_impact(crate::combat::Impact::explosion(hit));
         let drained = rt.take_render_impacts();
-        assert_eq!(drained.len(), 1, "the player shot should record exactly one render impact");
+        assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].position, hit);
-        assert_eq!(drained[0].kind, crate::combat::ImpactKind::Bullet);
+        assert_eq!(drained[0].kind, crate::combat::ImpactKind::Explosion);
         // Drained: the next frame starts clean.
         assert!(rt.take_render_impacts().is_empty());
     }
