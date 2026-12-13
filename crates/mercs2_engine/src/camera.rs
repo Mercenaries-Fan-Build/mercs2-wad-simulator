@@ -1024,7 +1024,7 @@ mod tests {
     #[test]
     fn the_gun_pitch_bone_settles_at_the_measured_angles() {
         let row = ext_turret_row();
-        for (aim, bone) in [(REST_AIM_PITCH, 0.0107), (0.7882, 0.3513), (-0.1618, -0.5236), (0.1590, -0.2209)] {
+        for (aim, bone) in [(REST_AIM_PITCH, 0.0107), (0.7882, 0.3513), (-0.1618, -std::f32::consts::FRAC_PI_6), (0.1590, -0.2209)] {
             let mut a = TurretAim { pitch: aim, ..TurretAim::seated() };
             for _ in 0..600 {
                 a.follow(&row, 1.0 / 60.0);
