@@ -378,8 +378,9 @@ pub struct GunnerAimRule {
 
 /// The rule of `0x7423D0`: `s = pitch / 35 degrees`; weights `clamp(s, 0, 1)`, `1 - clamp(|s|, 0, 1)`, `clamp(-s, 0, 1)`;
 /// `d = wrap(Aturn - yaw)` with the smoothed turn angle `Aturn` 0 (the live tree's value; the turn clips are not run);
-/// `t = clamp((pi/4 + d) / (pi/2), 0, 1)`. `pitch` and `yaw` are `P.+0x10` and `P.+0xC`, which are INFERRED to be the gun bones'
-/// own angles (`TurretAim::gun_pitch`, `gun_yaw`).
+/// `t = clamp((pi/4 + d) / (pi/2), 0, 1)`. `pitch` and `yaw` are `P.+0x10` and `P.+0xC`, INFERRED to be the turret's
+/// angles: the yaw the gun's bone has, the pitch above 0 with the barrel UP, the other way round than the bone's. With the
+/// barrel up the grips go down and the original's gunner ducks (scene `vehicles/gunner_aim_mix`).
 pub fn gunner_aim_rule(pitch: f32, yaw: f32) -> GunnerAimRule {
     use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
     let s = pitch / GUNNER_PITCH_SCALE;
@@ -536,10 +537,10 @@ mod tests {
     fn the_gunner_rule_scrubs_by_yaw_and_weighs_by_pitch() {
         assert!(gunner_aim_rule(0.0, std::f32::consts::FRAC_PI_4).t < 1e-6);
         assert!((gunner_aim_rule(0.0, -std::f32::consts::FRAC_PI_4).t - 1.0).abs() < 1e-6);
-        let down = gunner_aim_rule(GUNNER_PITCH_SCALE, 0.0);
-        assert_eq!(down.weights, [1.0, 0.0, 0.0]);
-        let up = gunner_aim_rule(-0.5 * GUNNER_PITCH_SCALE, 0.0);
-        assert_eq!(up.weights, [0.0, 0.5, 0.5]);
+        let up = gunner_aim_rule(GUNNER_PITCH_SCALE, 0.0);
+        assert_eq!(up.weights, [1.0, 0.0, 0.0]);
+        let down = gunner_aim_rule(-0.5 * GUNNER_PITCH_SCALE, 0.0);
+        assert_eq!(down.weights, [0.0, 0.5, 0.5]);
     }
 
     fn row(pos: [f32; 3]) -> SceneRow {
