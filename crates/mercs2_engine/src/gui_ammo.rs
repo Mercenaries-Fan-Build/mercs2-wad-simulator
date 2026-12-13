@@ -99,9 +99,20 @@ pub fn observe<W: Copy>(
     }
 
     // The secondary: `+0x04`, else `FUN_00526F30(owner, 1, 1, +0x10)`.
-    let (mut sec_a, mut sec_b) = (none, none);
     let secondary = slots.secondary.or_else(|| fallback(1, 1, slots.last_secondary));
-    if let Some(h) = secondary.and_then(held) {
+    let (sec_a, sec_b) = secondary_words(secondary.and_then(held));
+
+    // The holstered primary: `+0x0C`, else `FUN_00526F30(owner, 0, 0, +0x00)`; no type test.
+    let holstered = slots.last_primary.or_else(|| fallback(0, 0, slots.primary));
+    let (hol_clip, hol_reserve) = holstered_words(holstered.and_then(held));
+
+    Seen { words: [clip, reserve, third, hol_clip, hol_reserve, sec_a, sec_b], multiplier }
+}
+
+/// The secondary's two words (`0x5EE5C6..0x5EE63B`), split by the weapon's type; -1, -1 without a weapon.
+fn secondary_words(h: Option<Held>) -> (i32, i32) {
+    let (mut sec_a, mut sec_b) = (-1, -1);
+    if let Some(h) = h {
         let stored = i32::from(h.row.reserve);
         sec_b = stored;
         sec_a = 0;
@@ -115,15 +126,44 @@ pub fn observe<W: Copy>(
             _ => {}
         }
     }
+    (sec_a, sec_b)
+}
 
-    // The holstered primary: `+0x0C`, else `FUN_00526F30(owner, 0, 0, +0x00)`; no type test.
-    let (mut hol_clip, mut hol_reserve) = (none, none);
-    let holstered = slots.last_primary.or_else(|| fallback(0, 0, slots.primary));
-    if let Some(h) = holstered.and_then(held) {
-        hol_clip = i32::from(h.row.clip);
-        hol_reserve = i32::from(h.row.reserve);
+/// The holstered primary's clip and reserve (`0x5EE690..0x5EE6AB`); no type test; -1, -1 without a weapon.
+fn holstered_words(h: Option<Held>) -> (i32, i32) {
+    h.map_or((-1, -1), |h| (i32::from(h.row.clip), i32::from(h.row.reserve)))
+}
+
+/// The pass for a character sitting in a seat (the else branch of `0x5EE1F0`, `0x5EE255..0x5EE43D`, taken when
+/// the character has a RiderLink row with an owner): the primary words are the mounted gun's (`inventory +0x08`):
+/// clip `rw+0x30`, reserve `rw+0x24`, the third value as the on-foot gun's (`0x5EE2C2..0x5EE2E3`), the multiplier
+/// from its base row (`0x5EE29B`). `linked_clips` is the walk over the gun's PhysicalLink children
+/// (`0x5EE30C..0x5EE3D6`): the sum of their RuntimeWeapon clips, added to the third value (`local_48`). The
+/// secondary's words are -1 when the character has a PhysicalLink parent (`0x5EE55B..0x5EE5A5`: `attached`), else the
+/// secondary's as on foot; the holstered pair is as on foot (`0x5EE690`). No gun (`+0x08` 0, or a gun with no row)
+/// leaves the primary words at -1 and the multiplier as the caller holds it (`caller_multiplier`).
+pub fn observe_seated(
+    gun: Option<Held>,
+    linked_clips: i32,
+    attached: bool,
+    secondary: Option<Held>,
+    holstered: Option<Held>,
+    caller_multiplier: i32,
+) -> Seen {
+    let none = -1i32;
+    let (mut clip, mut reserve, mut third) = (none, none, none);
+    let mut multiplier = caller_multiplier;
+    if let Some(h) = gun {
+        clip = i32::from(h.row.clip);
+        reserve = i32::from(h.row.reserve);
+        multiplier = h.base.map_or(1, |b| i32::from(b.fake_ui_multiplier as i8));
+        if let Some(b) = &h.base {
+            third = third_value(b);
+        }
+        third += linked_clips;
     }
-
+    let (sec_a, sec_b) = if attached { (none, none) } else { secondary_words(secondary) };
+    let (hol_clip, hol_reserve) = holstered_words(holstered);
     Seen { words: [clip, reserve, third, hol_clip, hol_reserve, sec_a, sec_b], multiplier }
 }
 
@@ -185,6 +225,17 @@ mod tests {
         // The empty holstered slot asks FUN_00526F30(0, 0, +0x00) and takes the primary back.
         assert_eq!(s.words, [17, 4, 30, 17, 4, -1, -1]);
         assert_eq!(s.multiplier, 1);
+    }
+
+    #[test]
+    fn a_seated_character_reads_the_mounted_guns_rounds_and_no_secondary() {
+        let gun = held(GUN);
+        let s = observe_seated(gun, 0, true, held(GUN2), held(GUN2), 1);
+        assert_eq!(s.words, [17, 4, 30, 6, 2, -1, -1], "the gun's clip, reserve, clip size; secondary hidden by the link");
+        let s = observe_seated(gun, 3, false, held(GUN2), None, 1);
+        assert_eq!(s.words, [17, 4, 33, -1, -1, 6, 2], "linked weapons' clips add to the third value; no link: the secondary shows");
+        let s = observe_seated(None, 0, true, None, None, 7);
+        assert_eq!((s.words, s.multiplier), ([-1; 7], 7), "no gun: nothing, the record's multiplier stays");
     }
 
     #[test]
