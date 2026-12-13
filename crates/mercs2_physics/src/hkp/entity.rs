@@ -97,12 +97,12 @@ pub struct RigidBody {
     /// `+0x1F0` the contact listeners; their number (`+0x1F4`) decides whether a new point's impulse
     /// is seeded at once (none on either body) or by the deferred pass.
     pub contact_listeners: Vec<Box<dyn ContactListener>>,
-    /// `+0x98` constraintsMaster: the contact managers this body owns in its island, sorted by
+    /// `+0x98` constraintsMaster: the constraints this body owns in its island, sorted by
     /// `FUN_008E1030`'s key (the island step walks them in this order, `FUN_008FD040` 0x8FD338).
-    pub(crate) constraints_master: Vec<usize>,
-    /// `+0xA0` constraintsSlave: the contact managers whose master is the other body, appended by
+    pub(crate) constraints_master: Vec<ConstraintRef>,
+    /// `+0xA0` constraintsSlave: the constraints whose master is the other body, appended by
     /// `FUN_008E1030` (`0x8E1391`–`0x8E13C2`) and swap-removed by `FUN_008E0BF0` (`0x8E0C43`–`0x8E0C77`).
-    pub(crate) constraints_slave: Vec<usize>,
+    pub(crate) constraints_slave: Vec<ConstraintRef>,
     /// `+0x1F8` the actions on this body (u16 count `+0x1FC`): appended by addAction `FUN_008DAE30`,
     /// swap-removed by removeAction `FUN_008DAFB0` (`0x8DB010`).
     pub(crate) actions: Vec<usize>,
@@ -131,6 +131,16 @@ pub struct EntityProperty {
     pub key: u32,
     /// `+8` low dword, `+0xC` high dword.
     pub value: u64,
+}
+
+/// A constraint in a body's lists, by the object whose instance it is. The exe keeps instances of every kind in the
+/// same lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConstraintRef {
+    /// A contact manager's (a handle of [`super::Entities::managers`]).
+    Contact(usize),
+    /// A joint (a handle of [`super::Entities::joints`]).
+    Joint(usize),
 }
 
 /// `+0x94` of a body outside an island (`0x8EB56F`).
@@ -230,13 +240,13 @@ impl RigidBody {
         self.storage_index
     }
 
-    /// `+0x98`: the contact managers the body is the master of, in their sorted order.
-    pub fn constraints_master(&self) -> &[usize] {
+    /// `+0x98`: the constraints the body is the master of, in their sorted order.
+    pub fn constraints_master(&self) -> &[ConstraintRef] {
         &self.constraints_master
     }
 
-    /// `+0xA0`: the contact managers the body is the slave of.
-    pub fn constraints_slave(&self) -> &[usize] {
+    /// `+0xA0`: the constraints the body is the slave of.
+    pub fn constraints_slave(&self) -> &[ConstraintRef] {
         &self.constraints_slave
     }
 
