@@ -8532,7 +8532,9 @@ end
                 let is_text = |q: &crate::widget_pass::WidgetQuad| tree.get(q.widget).map(|w| w.kind) == Some(crate::widgets::WidgetKind::Text);
                 let glyphs = all.iter().filter(|q| is_text(q)).count();
                 assert!(glyphs > 0, "the HUD's counters are drawn as glyph quads");
-                let quads: Vec<crate::widget_pass::WidgetQuad> = all.into_iter().filter(|q| !is_text(q)).collect();
+                // The Minimap's own draws (rim `0x6201B0`, owner sign `0x61FC90`) are no Image or Sprite quads.
+                let is_minimap = |q: &crate::widget_pass::WidgetQuad| tree.get(q.widget).map(|w| w.kind) == Some(crate::widgets::WidgetKind::Minimap);
+                let quads: Vec<crate::widget_pass::WidgetQuad> = all.into_iter().filter(|q| !is_text(q) && !is_minimap(q)).collect();
                 let items: Vec<crate::widgets::DrawItem> = (0..2)
                     .flat_map(|vp| tree.draw_items(vp))
                     .filter(|i| matches!(i.kind, crate::widgets::WidgetKind::Image | crate::widgets::WidgetKind::Sprite))
