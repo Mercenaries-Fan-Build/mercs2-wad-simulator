@@ -3000,6 +3000,8 @@ pub struct StreamingWorld {
     /// The objects whose activation completed with a `SoundEffect` row of CreationEvent 1, and the deactivated ones with a row
     /// (`None`), in order ([`Self::take_sound_objects`]).
     sound_objects: Vec<(u32, Option<crate::combat::stats::SoundEffectRow>)>,
+    /// The objects a SpawnOnDeath block spawned, with the object that died (`FUN_005234F0`'s write to their blast rows).
+    death_owners: std::collections::BTreeMap<u32, u32>,
     /// While a kill's, a shot's or a round's spawns run, their keys whose template plays an effect are kept in `spawned_effects`.
     keeps_effects: bool,
     spawned_effects: Vec<(u32, u32)>,
@@ -3307,6 +3309,7 @@ impl StreamingWorld {
             shakes: Vec::new(),
             explosives: Vec::new(),
             sound_objects: Vec::new(),
+            death_owners: std::collections::BTreeMap::new(),
             keeps_effects: false,
             spawned_effects: Vec::new(),
             round_models: std::collections::BTreeSet::new(),
@@ -5044,7 +5047,11 @@ impl StreamingWorld {
         self.with_effects(world, |sw| {
             let mut keys = Vec::new();
             for s in spawns {
-                keys.extend(sw.spawn_unit(s.template, s.pos, s.quat, 0)?);
+                let spawned = sw.spawn_unit(s.template, s.pos, s.quat, 0)?;
+                if let Some(key) = spawned {
+                    sw.death_owners.insert(key, s.owner);
+                }
+                keys.extend(spawned);
             }
             Ok(keys)
         })
@@ -5134,6 +5141,11 @@ impl StreamingWorld {
     /// The entities that shake the camera (`0x00667B00`) since the last call, with their templates.
     pub fn take_shakes(&mut self) -> Vec<(u32, u32)> {
         std::mem::take(&mut self.shakes)
+    }
+
+    /// The object whose death spawned `key` (the blast row's `+0x28`), once.
+    pub fn take_death_owner(&mut self, key: u32) -> u32 {
+        self.death_owners.remove(&key).unwrap_or(0)
     }
 
     /// The entities that went off since the last call, with their templates.
