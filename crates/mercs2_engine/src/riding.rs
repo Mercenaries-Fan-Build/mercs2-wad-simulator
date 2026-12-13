@@ -356,6 +356,14 @@ pub fn steers_by_sweep(vehicle: mercs2_formats::anim_select::VehicleAnimIdentity
     }
 }
 
+/// The composite action `E22B6FE7`'s gunner tree handles, in the order `FUN_00741950` adds the clip nodes (root
+/// `+0x2C`, `+0x30`, `+0x34`, `+0x38`, `+0x3C`, `+0x44`, `+0x48`, listing `0x7419EA`..`0x741B69`); `0x32426824` is
+/// `gunner_idle_fb`. `HANDOVER_GUNNER_6B` §1a.
+pub const GUNNER_TREE_HANDLES: [u32; 7] = [0x299D_C9C3, 0xDC2A_4F61, 0x77B6_E2B1, 0x3242_6824, 0x3242_6824, 0xDB74_BCBC, 0xDB74_BCBC];
+
+/// The index in [`GUNNER_TREE_HANDLES`] of `gunner_idle_fb` (`0x32426824`).
+pub const GUNNER_IDLE_NODE: usize = 3;
+
 /// What a rider plays in one seat, per [`Steer`] state (`Zero` is the `InVehicle` stance's `Idle`),
 /// in [`Steer::ALL`]'s order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
