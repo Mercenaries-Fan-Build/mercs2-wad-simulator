@@ -871,6 +871,8 @@ struct EventReg {
     hibernation: Option<HibernationCondition>,
     // ObjectInSeat: the `{occupant, vehicle, seat, action}` filter. `subject` holds the occupant.
     in_seat: Option<InSeatFilter>,
+    // ContextAction (kind 6, factory `0x5F4880`): `{player, object}`; `subject` holds the player, this the object.
+    context_object: Option<u64>,
     // ObjectDeath: the filters of `{filter, [filter2], [filter3]}`; slot k tests record word k (`0x005F1960`).
     death_filters: [Option<DeathFilter>; 3],
     // ObjectDeath: set once the registration logged that one of its filter handles was freed.
@@ -1075,6 +1077,7 @@ fn make(
     let cbargs = seq_values(&cbargs)?;
     // Set only by the ObjectInSeat / ObjectHibernation arms; kept out of the tuple.
     let mut in_seat: Option<InSeatFilter> = None;
+    let mut context_object: Option<u64> = None;
     let mut death_filters: [Option<DeathFilter>; 3] = Default::default();
     let mut hibernation: Option<HibernationCondition> = None;
     let mut health: Option<HealthCondition> = None;
@@ -1145,6 +1148,11 @@ fn make(
         let st = params.get::<String>(1).ok();
         let ph = params.get::<String>(2).ok();
         (None, None, None, None, None, st.map(|s| (s, ph.unwrap_or_default())))
+    } else if kind == KIND_CONTEXT_ACTION {
+        // params = { player, object } (`collectable.lua:27`): fired by `fire_context_action` when the player uses the
+        // action the chooser shows for that object. A missing guid is a wildcard.
+        context_object = params.get::<Guid>(2).unwrap_or(Guid::NONE).opt();
+        (None, None, None, None, params.get::<Guid>(1).unwrap_or(Guid::NONE).opt(), None)
     } else if GuiEvent::of_kind(kind).is_some() {
         // params = { uOwnerGuid } (`mrxguibase.lua:533`): the character the checker watches.
         let owner = params.get::<Guid>(1).unwrap_or(Guid::NONE);
@@ -1199,6 +1207,7 @@ fn make(
             subject,
             hibernation,
             in_seat,
+            context_object,
             death_filters,
             death_logged: false,
             state_match,
@@ -1980,6 +1989,31 @@ pub fn fire_object_in_seat(
         }
     }
     Ok(())
+}
+
+/// Fire every `ContextAction` handler registered for `(player, object)`: the callback's own arguments, then the player
+/// (`collectable.lua:37`, `_ONCA(oSelf, uChar)`). The exe's feeder of kind 6 is not read; one fire per Use press.
+pub fn fire_context_action(lua: &Lua, player: u64, object: u64) -> LuaResult<usize> {
+    let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
+        Some(m) => (*m).clone(),
+        None => return Ok(0),
+    };
+    let fired: Vec<(i64, Function, Vec<Value>, bool)> = mgr
+        .borrow()
+        .regs
+        .iter()
+        .filter(|(_, r)| r.kind == KIND_CONTEXT_ACTION && r.subject.is_none_or(|s| s == player) && r.context_object.is_none_or(|o| o == object))
+        .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
+        .collect();
+    let n = fired.len();
+    for (h, callback, mut cbargs, persistent) in fired {
+        cbargs.push(Guid::from(player).into_lua(lua)?);
+        call_handler(&callback, Variadic::from_iter(cbargs), "Event.ContextAction");
+        if !persistent {
+            mgr.borrow_mut().regs.remove(&h);
+        }
+    }
+    Ok(n)
 }
 
 /// Number of event handlers still registered. The engine doesn't need this; tooling does — a script
