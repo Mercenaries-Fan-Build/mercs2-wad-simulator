@@ -68,6 +68,7 @@ pub mod fx_sim;
 // policy (namespace/hero/economy/faction seed) via the constructor/setters.
 pub mod gameplay;
 pub mod hit_effect;
+pub mod hit_sound;
 pub mod impact_puff;
 pub mod gui_ammo;
 pub mod gui_equipped;
