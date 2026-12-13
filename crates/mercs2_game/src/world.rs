@@ -5550,7 +5550,7 @@ impl Mercs2Game {
         let guids = &self.guids;
         let host = self.script_host.borrow();
         let mut reads = ControllerReads { stream, guids, host: &host, player: None, anim: self.human_anim.as_ref() };
-        mercs2_engine::ragdoll::update(
+        let stands = mercs2_engine::ragdoll::update(
             &mut world.borrow_mut(),
             &mut rt.havok_game,
             &mut rt.havok,
@@ -5562,6 +5562,9 @@ impl Mercs2Game {
                 records: &|guid| mercs2_engine::spawn::instance_pose_records(guids, guid),
             },
         );
+        for m in stands {
+            rt.havok_game.ai_ring.post(m);
+        }
     }
 
     /// The agents' think (`0x58E9C0`, after the sweep of their records) and what they order their bodies and weapons to do
