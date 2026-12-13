@@ -2126,6 +2126,7 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             }
         }
         self.sw.line_region_complete(key)?;
+        self.sw.blast_complete(key);
         if self.sw.has_equipment_link(key) {
             match &mut self.present {
                 Some((_, world)) => self.sw.equipment_link_complete(key, world)?,
@@ -2973,6 +2974,13 @@ pub struct StreamingWorld {
     /// Each model's resource `+0x18` dword (its `INFO` `+0x1C`, [`mercs2_formats::model_cubeize::ModelHeader::flags`]),
     /// read once per model hash for the render nodes the ModelName complete makes.
     resource_flags: std::collections::HashMap<u32, u32>,
+    /// Each model's box in its header, read once ([`Self::instance_model_box`]).
+    model_boxes: std::collections::HashMap<u32, Option<([f32; 3], [f32; 3])>>,
+    /// The entities with an `Explosive` row whose complete ran, with their templates ([`Self::take_explosives`]).
+    explosives: Vec<(u32, u32)>,
+    /// While a kill's spawns run, their keys whose template plays an effect are kept in `spawned_effects`.
+    keeps_effects: bool,
+    spawned_effects: Vec<(u32, u32)>,
     // --- collision delta (K2 S2) ---
     /// Per-model **local-space** render triangles for the TERRAIN tiles only — cached on first load and
     /// baked ONCE into the [`terrain_field`](Self::terrain_field) heightfield (retail `hkpHeightFieldShape`).
@@ -3263,6 +3271,10 @@ impl StreamingWorld {
             clip_assets: std::collections::HashMap::new(),
             clip_anims: std::collections::HashMap::new(),
             resource_flags: std::collections::HashMap::new(),
+            model_boxes: std::collections::HashMap::new(),
+            explosives: Vec::new(),
+            keeps_effects: false,
+            spawned_effects: Vec::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
             collision_ops: Vec::new(),
@@ -4924,6 +4936,61 @@ impl StreamingWorld {
     /// byte_1a`, `+0x18 |= word_18` ([`mercs2_core::GuidMap::or_scene_bits`]); `Ok(false)` without a row.
     pub fn or_scene_bits(&mut self, key: u32, byte_1a: u8, word_18: u16) -> Result<bool, String> {
         self.guids.borrow_mut().or_scene_bits(key, byte_1a, word_18)
+    }
+
+    /// The spawns the kill handler's SpawnOnDeath block asked for (`FUN_006746D0(mgr, template, &xf, &key, 0, 0)`,
+    /// `0x005234F0`'s calls), run after the kills with the ECS world lent. Retail runs each inside the handler; what it
+    /// spawns is first looked at by the next frame's passes either way (`0x0052C730` runs before the kills).
+    pub(crate) fn execute_death_spawns(&mut self, world: &mut mercs2_core::World, spawns: &[crate::round_host::DeathSpawn]) -> Result<Vec<u32>, String> {
+        self.keeps_effects = true;
+        let keys = self.lend(world, |sw| {
+            let mut keys = Vec::new();
+            for s in spawns {
+                keys.extend(sw.spawn_unit(s.template, s.pos, s.quat, 0)?);
+            }
+            Ok(keys)
+        });
+        self.keeps_effects = false;
+        keys
+    }
+
+    /// The `Explosive` and `RedEffectComponent` producers' part of a complete: the entity is kept for the explosion pass
+    /// (`0x0066AE30`) and, when a kill spawned it, for the effect its template plays (`0x00488D70`).
+    fn blast_complete(&mut self, key: u32) {
+        let Some(template) = self.guids.borrow().scene(key).map(|r| r.template) else { return };
+        let t = &self.templates.weapons;
+        if t.explosive.contains_key(&template) {
+            self.explosives.push((key, template));
+        }
+        if self.keeps_effects && t.red_effect.contains_key(&template) {
+            self.spawned_effects.push((key, template));
+        }
+    }
+
+    /// The entities that went off since the last call, with their templates.
+    pub fn take_explosives(&mut self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.explosives)
+    }
+
+    /// The entities a kill spawned whose template plays an effect, since the last call, with their templates.
+    pub fn take_spawned_effects(&mut self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.spawned_effects)
+    }
+
+    /// The box of `key`'s model as its header holds it, in the object's frame; `None` without a model instance or header.
+    pub fn instance_model_box(&mut self, key: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
+        let model = {
+            let guids = self.guids.borrow();
+            let Some(m) = guids.runtime_scene(key).and_then(|r| guids.model_instance(r.model_instance)).map(|i| i.model) else { return Ok(None) };
+            m
+        };
+        if let Some(b) = self.model_boxes.get(&model) {
+            return Ok(*b);
+        }
+        let c = wad::extract_container(&mut self.wad, model)?;
+        let b = mercs2_formats::model_cubeize::parse_model_header(&c).map(|h| (h.aabb_min, h.aabb_max));
+        self.model_boxes.insert(model, b);
+        Ok(b)
     }
 
     /// The round spawns the fire pass asked for this step ([`crate::round_host::RoundRequest`]), each through the spawn worker with
