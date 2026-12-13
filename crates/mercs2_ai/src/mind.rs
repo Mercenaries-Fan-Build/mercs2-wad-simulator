@@ -335,6 +335,8 @@ pub enum Command {
     Press { weapon: u32 },
     /// `0x51DFA0`
     Release { weapon: u32 },
+    /// `0x56DB50` -> `0x51F830`: a new magazine.
+    Reload { weapon: u32 },
     /// An event for his HumanStateMachine ([`crate::place::event`]), posted at `0x423D10`.
     Act(u32),
 }
@@ -724,7 +726,7 @@ mod tests {
             view_cos: 0.0,
             start: StartFacts { weapon_ready: true, ..StartFacts::default() },
             seat_link: false,
-            weapon: Some(WeaponFacts { guid: 7, hint: RIFLE, held }),
+            weapon: Some(WeaponFacts { guid: 7, hint: RIFLE, held, empty: false }),
             action: 0xB4DA_003B,
             stance: stance::UPRIGHT,
             middle: Vec3::Y,
@@ -837,6 +839,43 @@ mod tests {
         for w in presses.windows(2) {
             assert!((w[1] - w[0] - 4.03).abs() < 0.1, "{presses:?}");
         }
+    }
+
+    /// An empty magazine: he lets go, reloads, does not ask again while he does, and goes on firing.
+    #[test]
+    fn an_empty_magazine_is_changed() {
+        let mut m = Mind::default();
+        let mut field = Field { free: [false; 2], draws: vec![5000] };
+        let mut own = soldier(false);
+        let gun = WeaponFacts { guid: 7, hint: RIFLE, held: false, empty: false };
+        let (mut asked, mut pressed, mut reload_until) = (Vec::new(), Vec::new(), 0.0);
+        for i in 0..(12.0 / DT) as u32 {
+            let now = i as f32 * DT;
+            let mut w = own.weapon.unwrap_or(gun);
+            // the magazine lasts half of the first burst
+            w.empty = w.empty || (asked.is_empty() && pressed.first().is_some_and(|p| now > p + 0.4));
+            if own.action != 0xB4DA_003B && now > reload_until {
+                (own.action, w.empty) = (0xB4DA_003B, false);
+            }
+            own.weapon = Some(w);
+            for c in m.think(&own, &[hero(-100.0, 12.0)], DT, &mut field) {
+                let mut hold = |on: bool| own.weapon = own.weapon.map(|w| WeaponFacts { held: on, ..w });
+                match c {
+                    Command::Press { .. } => {
+                        hold(true);
+                        pressed.push(now);
+                    }
+                    Command::Release { .. } => hold(false),
+                    Command::Reload { .. } => {
+                        asked.push(now);
+                        (own.action, reload_until) = (0x86F6_E3D4, now + 1.1);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!((asked[0] - pressed[0] - 0.4).abs() < 0.05 && pressed.len() >= 3, "{asked:?} {pressed:?}");
     }
 
     /// Who is no enemy is left alone: a friend, a neutral, one disliked less than -33; behind a wall or behind his back
