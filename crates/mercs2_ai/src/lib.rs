@@ -94,14 +94,21 @@ impl AiWorld {
         AiWorld::default()
     }
 
-    /// `Ai.Goal` (`0x5A70B0`, `0x58F710`): a goal for the agent of `guid`, on his goal stack. `None` refuses a verb whose
-    /// goal kind is not read; otherwise whether it went in as a new goal (false: there is no agent, it replaced the same
-    /// goal, or there was no room), the 1 or 0 the script gets.
-    pub fn give_goal(&mut self, guid: u32, verb: &str, target: u32, weight: f32) -> Option<bool> {
+    /// `Ai.Goal` (`0x5A70B0`, `0x58F710`): an order for the agent of `guid`. `None` refuses a verb whose goal kind is not
+    /// read; otherwise the handle `Ai.RemoveGoal` takes: 0 without an agent, -1 when he has no room for more.
+    pub fn give_goal(&mut self, guid: u32, verb: &str, target: u32, weight: f32) -> Option<i64> {
         let kind = mind::verb_kind(mercs2_formats::hash::pandemic_hash_m2(verb))?;
-        let Some(handle) = self.state_record(guid).and_then(|r| r.agent) else { return Some(false) };
+        let Some(agent) = self.state_record(guid).and_then(|r| r.agent) else { return Some(0) };
         let goal = mind::Goal { kind, target, weight, keep: 1.0, at: None, running: false };
-        Some(self.agent_mut(handle).mind.goals.push(goal))
+        Some(self.agent_mut(agent).mind.orders.push(goal).map_or(-1, i64::from))
+    }
+
+    /// `Ai.RemoveGoal` (x360 `FUN_822F9188`): the order of a handle goes, 0 for all of them. Whether there was one.
+    pub fn take_goal(&mut self, guid: u32, handle: u32) -> bool {
+        match self.state_record(guid).and_then(|r| r.agent) {
+            Some(agent) => self.agent_mut(agent).mind.orders.remove(handle),
+            None => false,
+        }
     }
 
     /// `Ai.Enable`: an agent that is off senses and does nothing (`outer + 0x7CC`).
@@ -172,7 +179,7 @@ mod tests {
     fn a_goal_needs_a_known_verb_and_an_agent() {
         let mut ai = AiWorld::new();
         assert_eq!(ai.give_goal(0x1000, "Admire", 0, 4.5), None);
-        assert_eq!(ai.give_goal(0x1000, "Attack", 0, 4.5), Some(false));
+        assert_eq!(ai.give_goal(0x1000, "Attack", 0, 4.5), Some(0));
     }
 
     /// What is said of two people goes before what is said of their factions.
