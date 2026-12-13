@@ -79,3 +79,66 @@ fn the_ragdoll_template_is_the_captured_one() {
         assert!(named.iter().any(|n| what.starts_with(n)) && (got - want).abs() < 1.0e-6, "{what}: {got:?} for {want:?} ({:e})", got - want);
     }
 }
+
+/// Ten people of the shipped template, upright and turned each their own way, let go limp a hand over the opening level's
+/// ground plate: every joint stays within 8 cm, all are down and asleep within a minute, and a person taken out leaves nothing behind.
+#[test]
+fn ten_people_fall_and_sleep() {
+    use mercs2_physics::hkp::broadphase::Broadphase;
+    use mercs2_physics::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+    use mercs2_physics::hkp::input::{CollisionInput, QualityInputs};
+    use mercs2_physics::hkp::shape::{BoxShape, Convex, RootShape};
+    use mercs2_physics::hkp::{HavokWorld, Material, Motion, NoListener, RigidBody, World, ACTIVATE};
+    let (mut file, archive) = construction::open_wad();
+    let template = RagdollTemplate::build(&construction::model(&mut file, &archive, RAGDOLL_MODEL)).unwrap_or_else(|e| panic!("{e}"));
+    let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE }, Broadphase::opening_level());
+    let material = Material { response_type: 1, friction: 0.5, restitution: 0.0 };
+    let plate = RootShape::Convex(Convex::Box(BoxShape::new([40.0, 1.0, 40.0, 0.0], 0.05)));
+    let ground = w.create_entity(RigidBody::new(Motion::new_fixed([0.0, -1.05, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, u32::MAX, 0xFFFF), plate, 1, 1);
+    w.add_entity(ground, ACTIVATE, &mut NoListener);
+    let mut people: Vec<_> = (0..10)
+        .map(|i| {
+            let mut p = template.instance(&mut w);
+            let turn = mercs2_core::glam::Quat::from_rotation_y(0.63 * i as f32);
+            for &b in &p.bodies {
+                let (t, q) = w.motion(b).transform();
+                let t = turn * t + mercs2_core::glam::Vec3::new(3.0 * i as f32 - 14.0, 0.2, 0.0);
+                w.motion_mut(b).set_position_and_rotation([t.x, t.y, t.z, 0.0], (turn * q).to_array());
+            }
+            p.add(&mut w, &mut NoListener);
+            p
+        })
+        .collect();
+    assert!(people.iter().all(|p| p.in_world()));
+    let (mut gap, mut asleep, mut longest) = (0.0f32, None, std::time::Duration::ZERO);
+    for step in 0..3600 {
+        let t = std::time::Instant::now();
+        w.step(1.0 / 60.0, &mut NoListener, &mut |_, _, _| {});
+        longest = longest.max(t.elapsed());
+        gap = people.iter().map(|p| p.largest_gap(&w)).fold(gap, f32::max);
+        if people.iter().all(|p| p.asleep(&w)) {
+            asleep = Some(step);
+            break;
+        }
+    }
+    let heights: Vec<f32> = people.iter().map(|p| w.motion(p.bodies[0]).transform().0.y).collect();
+    for (i, p) in people.iter().enumerate() {
+        let names = ["hips", "spine", "l thigh", "r thigh", "r shin", "l shin", "chest", "head", "r bicep", "l bicep", "l forearm", "r forearm"];
+        let at: Vec<String> = p.bodies.iter().zip(names).map(|(&b, n)| { let c = w.motion(b).center_of_mass(); format!("{n} ({:.2}, {:.2}, {:.2})", c.x - 3.0 * i as f32 + 14.0, c.y, c.z) }).collect();
+        println!("person {i}: {}", at.join(" "));
+    }
+    println!("asleep after {asleep:?} steps, widest joint gap {gap:.4} m, longest step {longest:?}, hips at {heights:?}");
+    assert!(gap < 0.08, "a joint opened {gap} m");
+    // Dropped straight down and limp, half of them fold onto their knees and head with the hips up, the rest lie: nobody
+    // stands (the template's hips are 1.06 m up) and no body's centre is in the ground.
+    let standing = template.bodies[0].motion.transform().0.y;
+    assert!(heights.iter().all(|&h| h < standing / 2.0), "somebody stands: {heights:?}");
+    let lowest = people.iter().flat_map(|p| &p.bodies).map(|&b| w.motion(b).center_of_mass().y).fold(f32::INFINITY, f32::min);
+    assert!(lowest > 0.0, "a body's centre is {lowest} m from the ground");
+    assert!(asleep.is_some(), "somebody never slept");
+    for mut p in people.drain(..) {
+        p.remove(&mut w, &mut NoListener);
+        p.release(&mut w);
+    }
+    assert_eq!(w.entities.joints.iter().count(), 0);
+}
