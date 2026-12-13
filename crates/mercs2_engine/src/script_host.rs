@@ -3858,6 +3858,25 @@ impl EngineHost for GameScriptHost {
             Some(_) => word & damage_flag_mask(reason) != 0,
         }
     }
+    /// `Object.SetInfiniteAmmo` (`0x5CE7E0`, plain-bool path `0x5CE88F`): true adds the CheatInfiniteAmmo row (`0x649180` on
+    /// `0xDF9B10`, `0x5CE89D`..`0x5CE8A7`), false erases it (container vtable `+0x64`, `0x5CE8BC`). The row is the marker the weapon
+    /// readers use (`0x51A2D5`, `0x520EF0`). STAND-INS: the cheat flag `[0x1175F5C]` is read as clear (`0x5CE86D`: set, the player's
+    /// own guid is always added); `0x51FC40(guid)` after the add is not ported; a key with no entity has no marker to hold (the exe
+    /// keeps the row by guid) and is logged.
+    fn object_set_infinite_ammo(&mut self, guid: u64, on: bool) {
+        static NO_ENTITY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static AFTER_ADD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let held = match (self.entity_of(guid), self.world.as_ref()) {
+            (Some(e), Some(w)) => mercs2_combat::lua_surface::object_set_infinite_ammo(&mut w.borrow_mut(), e, on),
+            _ => false,
+        };
+        if !held && !NO_ENTITY.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] Object.SetInfiniteAmmo 0x5CE7E0: 0x{guid:08X} has no entity here; the exe's row by guid has no home, nothing is held");
+        }
+        if on && !AFTER_ADD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] Object.SetInfiniteAmmo 0x5CE7E0: the call 0x51FC40(guid) after the add (0x5CE8AC) is not ported (the original's recording script/object_infinite_ammo: clip 3 reserve 0 becomes 30/30 at the call)");
+        }
+    }
     fn object_send_damage(&mut self, target: u64, amount: f32) -> bool {
         // Live entity: subtract from the shared Health; report whether it died.
         if let Some(h) = self.health_of(target) {
