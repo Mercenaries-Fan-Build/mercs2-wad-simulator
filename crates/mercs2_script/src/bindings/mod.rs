@@ -748,7 +748,7 @@ pub fn install_all(lua: &Lua, host: &SharedHost) -> LuaResult<Vec<NsCoverage>> {
 /// leaves this list in the commit that gives it one.
 const UNPORTED_SILENT: &[&str] = &[
     "Object.DisablePhysics", "Object.EnablePhysics", "Object.SetTransformToObject", "Object.SetInfiniteAmmo",
-    "Object.SetVisible", "Object.SetHibernationDistance", "Object.SetModelName", "Object.CloseGate",
+    "Object.SetHibernationDistance", "Object.SetModelName", "Object.CloseGate",
     "Object.OpenGate", "Object.PlayMaterialAnimation", "Object.StopMaterialAnimation", "Object.ApplyImpulse",
     "Object.ApplyPointImpulse", "Object.AddToDisposer", "Object.PlayAnimation", "Object.AddQualityRef",
     "Object.RemoveQualityRef", "Object.StopAllAnimation", "Object.StopAnimationChannel",
@@ -781,7 +781,7 @@ const UNPORTED_CONSTANT: &[&str] = &[
     "Vehicle.GetFromRider", "Vehicle.GetRiders", "Vehicle.Usable", "Vehicle.GetSeatByType",
     "Vehicle.IsFlying", "Vehicle.GetSeatParams", "Vehicle.GetSeatToSeat", "Vehicle.IsHijackRemote",
     "Vehicle.IsSeatALadder", "Vehicle.IsSeatBlocked",
-    "Object.IsVisible", "Object.GetPhysicsType", "Object.GetMass", "Object.GetCashValue",
+    "Object.GetPhysicsType", "Object.GetMass", "Object.GetCashValue",
     "Object.IsDisguised", "Object.IsTemplate", "Object.InsideBoundary", "Object.IsWinched",
     "Object.GetNodeHealth", "Object.OutsideBoundary",
     "Sys.StartWithResources", "Sys.IsConfirmOnCircle", "Sys.GetINIBriefing", "Sys.AutoLoad",
