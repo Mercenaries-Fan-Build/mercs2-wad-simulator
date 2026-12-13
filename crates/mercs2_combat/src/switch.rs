@@ -8,17 +8,21 @@
 //! The actions are the `EquipmentDock` row's (`StowIdleHumanAction` / `StowRunHumanAction` of the dock the pick finds,
 //! `EquipIdleHumanAction` / `EquipRunHumanAction` of the row at the picked weapon's hardpoint), Idle or Run by `0x51DB20`.
 //!
+//! The four bodies the slots hide are read (`handoff/parity/HANDOVER_READS_10V.md` §1, bytes `ws-reads10v/follow_*.txt`):
+//! - `0x68CCC0(K; C)` -> `0x4FAD50`: [`holster_check`], the event lookup `0x68D1E0` (the same find the HumanStateMachine
+//!   event handler uses) of `K` in the TRNS records of the character's current action record (`C+0x1C`, table `C+0x0C`).
+//! - `0x527230(W; C)` -> `0x51DE40`: [`stow`].
+//! - `0x52A170(C)` -> `0x540510`: [`finish_equip`], the hand attach of `INV+0` and nothing else.
+//! - `0x6CD880(character)` (the player test of `0x5279F7`): a row of the player table whose `+0x20` is the character
+//!   (`ws-fixes2/follow_0x6CD880.txt`; `0x6CDBF0` unread): taken from the caller ([`SwitchPorts::is_player`]).
+//! - `[0xDF9990 cell] != 0` (`0x5277DC`, `0x5275D*`): the character has a HumanStateMachine row
+//!   ([`SwitchPorts::has_cell`]); the pool `0xDF9990` is the HumanStateMachine pool (`dump-pool`).
+//!
 //! Steps with no port, each reported in [`SwitchPorts::unported`] by name:
-//! - `0x68CCC0(target, ..)` (VM slot `0x245F1FC`): the holster's check of the stow action; answered true (INFERRED).
-//! - `0x527230(weapon; character)` (VM slot `0x245E3E0`): the stow the commit calls; its body is unread. [`stow`] hangs the
-//!   weapon on its dock and clears its equipped bit (INFERRED from the caller's use of the result and from the loadout's
-//!   holster attach; nothing in the bytes read proves the body).
-//! - `0x52A170(char)` (VM slot `0x245F28C`): the draw's completion the clip events `equipweaponright` / `equipweaponleft`
-//!   call, and `0x51C2B2` and `0x51DA3E` call when the pending equip action `INV+0x24` is left behind. [`finish_equip`]
-//!   puts the equipped weapon in the hand (INFERRED: `0x527870` passes no hand attach when the action is queued, so
-//!   something does it later; the body is unread).
-//! - `0x6CD880(character)` (the player test of `0x5279F7`) and `[0xDF9990 cell] != 0` (`0x5277DC`, `0x5275D*`): taken from
-//!   the caller ([`SwitchPorts::is_player`], [`SwitchPorts::has_cell`]), INFERRED.
+//! - `0x526990`, the detach `0x527030` runs when the edge already has a hardpoint and the SecuROM value `bl` of the stow
+//!   (`0x51DF31`, `call 0x1A53CE0`) is non-zero (OPEN: `bl` is read only in a live process).
+//! - The binary search miss of `0x24726B0` after more than four entries ORs a SecuROM value into the last probe index
+//!   (`0x2472727`, OPEN): a miss answers "not found" here.
 
 use hecs::Entity;
 use mercs2_core::World;
@@ -37,12 +41,15 @@ pub const CLIP_EQUIP_WEAPON_LEFT: u32 = 0xC943_4CB0;
 /// What the weapon change reads outside the world and hands on.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SwitchPorts {
-    /// `0x51DB20(character)`: Run over Idle (the reload's INFERRED rule, Xbox twin `FUN_82282CC8`).
+    /// `0x51DB20(character)`: Run over Idle ([`crate::reload::owner_runs`]).
     pub moving: bool,
-    /// `0x6CD880(character)` (INFERRED: a player's character).
+    /// `0x6CD880(character)`: a player's character.
     pub is_player: bool,
-    /// `[0x423DC0(character) in 0xDF9990] != 0`: the character has the state machine's action cell (INFERRED).
+    /// `[0x423DC0(character) in 0xDF9990] != 0`: the character has a HumanStateMachine row.
     pub has_cell: bool,
+    /// What `0x68CCC0` reads: the event names of the TRNS records of the character's current action record
+    /// (`C+0x1C`); `None` when the machine holds no table (`C+0x0C == 0`, `0x4FAD50`).
+    pub hsm_events: Option<Vec<u32>>,
     /// The 3-word posts to the owner's state machine (`0x423D10`): `{owner, action, 0}`.
     pub posts: Vec<[u32; 3]>,
     /// Hand-offs that did nothing.
@@ -53,6 +60,18 @@ impl SwitchPorts {
     fn unported(&mut self, address: u32, what: &'static str) {
         self.unported.push(FireUnported { address, what });
     }
+
+    /// `0x68CCC0(K; C)` -> `0x4FAD50`: no table (`C+0x0C == 0`) answers false; else the event lookup of `K` in the current
+    /// action record's TRNS records ([`holster_check`] on the list).
+    fn holster_check(&self, k: u32) -> bool {
+        self.hsm_events.as_deref().is_some_and(|events| holster_check(events, k))
+    }
+}
+
+/// The lookup of `0x4FAD50` on the event names `events` of the current action record's TRNS records: `k` present.
+/// (The exe's find is a binary search over the sorted records, linear for four or fewer; both find an equal key.)
+pub fn holster_check(events: &[u32], k: u32) -> bool {
+    events.contains(&k)
 }
 
 /// `FUN_00526F30(eax = character; arg1 = class, arg2 = equipped bit, arg3 = excluded)`: the first weapon `holder` carries
@@ -121,7 +140,9 @@ pub fn holster<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder:
     if edge.flags & CarriedBy::EXCLUDED == 0 && ports.has_cell {
         let Some(dock) = inventory::dock_pick(host, holder, primary)? else { return Ok(false) };
         let target = if ports.moving { dock.stow_run } else { dock.stow_idle };
-        ports.unported(0x0068_CCC0, "the holster's check of the stow action (VM slot 0x245F1FC) is unread: taken as passed");
+        if !ports.holster_check(target) {
+            return Ok(false);
+        }
         ports.posts.push([key(host, holder)?, target, 0]);
         return Ok(true);
     }
@@ -152,12 +173,41 @@ pub fn commit<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: 
     }
 }
 
-/// `0x527230(weapon; character)` (VM, unread). INFERRED body: the weapon's equipped bit is cleared and it is hung on its
-/// dock (`FUN_00527030` with the dock pick, the call the loadout makes after a give).
+/// The weapon event `stow` (`0xD8DB0AFE`, the sound event of the same name) `0x51DE8A` posts.
+pub const EVENT_STOW: u32 = 0xD8DB_0AFE;
+/// The carry edge's bit `0x04` and `0x08` the stow tests (`0x51DEE7`, `0x51DEF1`).
+const EDGE_BIT_4: u32 = 0x04;
+const EDGE_BIT_8: u32 = 0x08;
+
+/// `0x527230(weapon; character)` -> `0x51DE40`, the stow the commit calls (PROVEN bytes, `ws-reads10v/follow_0x51DE40.txt`):
+/// 1. no `Equipment` row for the weapon: 0 (`0x51DE82`);
+/// 2. the weapon event `{weapon, stow, 0, character}` (`0x520DB0`, `0x51DE8A..0x51DEB0`);
+/// 3. the carry edge's bit 0 cleared (`0x51DEDB`);
+/// 4. an edge with bit `0x02` and not `0x04`, or with `0x04` and `0x08`, is detached and the weapon queued for deletion
+///    (`0x528130` -> `0x5E5950`: the detach `0x5280A0`, then `0x4F30D0` when it answered true): answer 0 (`0x51DF08`);
+/// 5. an `Equipment` TYPE of 1 (Secondary): answer 1, nothing hung (`0x51DF15`);
+/// 6. else the weapon is hung on its dock (`0x527030(wrec; character, edge, 1, bl)`): answer 1.
 fn stow<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity, ports: &mut SwitchPorts) -> Result<bool, String> {
-    ports.unported(0x0052_7230, "the stow the holster commit calls (VM slot 0x245E3E0) is unread: the weapon's equipped bit is cleared and it is hung on its dock (INFERRED)");
-    if let Ok(mut e) = world.get::<&mut CarriedBy>(weapon) {
-        e.flags &= !CarriedBy::EQUIPPED;
+    let Some(class) = inventory::equipment_type(world, weapon) else { return Ok(false) };
+    host.weapon_event(weapon, EVENT_STOW, holder)?;
+    let edge = inventory::find_edge(world, weapon, holder);
+    if let Some(edge) = edge {
+        let flags = edge.flags & !CarriedBy::EQUIPPED;
+        world.get::<&mut CarriedBy>(weapon).map_err(|_| format!("0x0051DEDB: the carry edge of {weapon:?} went"))?.flags = flags;
+        let two = flags & CarriedBy::EXCLUDED != 0;
+        let (four, eight) = (flags & EDGE_BIT_4 != 0, flags & EDGE_BIT_8 != 0);
+        if (two && !four) || (four && eight) {
+            if inventory::detach(world, host, holder, weapon)? {
+                host.queue_delete(weapon)?;
+            }
+            return Ok(false);
+        }
+        if class != EquipmentType::Secondary && edge.hardpoint != 0 {
+            ports.unported(0x0052_6990, "the detach 0x526990 that 0x527030 runs first when the edge already has a hardpoint and the SecuROM value of 0x51DF31 is non-zero: the value is unread, the detach not run");
+        }
+    }
+    if class == EquipmentType::Secondary {
+        return Ok(true);
     }
     inventory::attach(world, host, holder, weapon, true)?;
     Ok(true)
@@ -187,14 +237,14 @@ pub fn equip<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: E
     Ok(true)
 }
 
-/// `0x52A170(character)` (VM, unread), called by the clip events `equipweaponright` / `equipweaponleft` and when the
-/// pending equip action is left behind. INFERRED body: the equipped primary is put in the hand (the hand attach
-/// `0x527870` leaves out while the action is queued).
-pub fn finish_equip<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, ports: &mut SwitchPorts) -> Result<(), String> {
-    ports.unported(0x0052_A170, "the draw's completion (VM slot 0x245F28C) is unread: the equipped primary is hung from its hand (INFERRED)");
-    let Some(inv) = inventory::gated_record(world, host, holder)? else { return Ok(()) };
-    if let Some(w) = inv.equipped_primary {
-        inventory::ready_in_hand(world, host, holder, w, true)?;
+/// `0x52A170(character)` -> `0x540510` (PROVEN bytes, `ws-reads10v/follow_0x540510.txt`), called by the clip events
+/// `equipweaponright` / `equipweaponleft` and when the pending equip action is left behind: no `RuntimeInventory` record or
+/// an empty `INV+0` does nothing; else the hand attach `0x527030(0; character, 0, 0, 0)` of `INV+0`. The readied event, the
+/// owner and the equipped bit are `0x5272E0`'s ([`inventory::ready_in_hand`]), which [`equip`]'s draw has run.
+pub fn finish_equip<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, _ports: &mut SwitchPorts) -> Result<(), String> {
+    let equipped = world.get::<&RuntimeInventory>(holder).ok().and_then(|inv| inv.equipped_primary);
+    if let Some(w) = equipped {
+        inventory::attach(world, host, holder, w, false)?;
     }
     Ok(())
 }
@@ -221,6 +271,8 @@ mod tests {
     #[derive(Default)]
     struct Host {
         links: Vec<(u32, u32)>,
+        events: Vec<(u32, u32)>,
+        deleted: Vec<u32>,
     }
     impl inventory::OwnerHost for Host {
         fn player_of(&self, _: u32) -> Result<u32, String> { Ok(0) }
@@ -229,7 +281,10 @@ mod tests {
     impl LoadoutHost for Host {
         fn key_of(&self, e: Entity) -> Result<u32, String> { Ok(e.id()) }
         fn leave_mounted_weapon(&mut self, _: &World, _: Entity) -> Result<bool, String> { Ok(false) }
-        fn weapon_event(&mut self, _: Entity, _: u32, _: Entity) -> Result<(), String> { Ok(()) }
+        fn weapon_event(&mut self, w: Entity, h: u32, _: Entity) -> Result<(), String> {
+            self.events.push((w.id(), h));
+            Ok(())
+        }
         fn physics_notify(&mut self, _: Entity) -> Result<(), String> { Ok(()) }
         fn equipment_docks(&self, _: Entity) -> Result<Vec<EquipmentDock>, String> {
             Ok(vec![EquipmentDock { local_hardpoint: 0, remote_hardpoint: BACK, stow_idle: 0x11, stow_run: 0x12, equip_idle: 0x21, equip_run: 0x22 }])
@@ -250,7 +305,10 @@ mod tests {
         fn dismount(&mut self, _: &mut World, _: Entity) -> Result<(), String> { Ok(()) }
         fn weapon_reaction(&mut self, _: u32, _: Entity, _: Entity) -> Result<(), String> { Ok(()) }
         fn link_erase(&mut self, _: Entity, _: Entity) -> Result<(), String> { Ok(()) }
-        fn queue_delete(&mut self, _: Entity) -> Result<(), String> { Ok(()) }
+        fn queue_delete(&mut self, w: Entity) -> Result<(), String> {
+            self.deleted.push(w.id());
+            Ok(())
+        }
     }
 
     const HAND: u32 = 0xF450_ED0D;
@@ -274,7 +332,7 @@ mod tests {
         let (rifle, launcher) = (gun(&mut w, holder, 0, true), gun(&mut w, holder, 1, false));
         w.insert_one(holder, RuntimeInventory { equipped_primary: Some(rifle), ..Default::default() }).unwrap();
         let mut host = Host::default();
-        let mut ports = SwitchPorts { has_cell: true, is_player: true, ..Default::default() };
+        let mut ports = SwitchPorts { has_cell: true, is_player: true, hsm_events: Some(vec![0x11, 0x12, 0x21, 0x22]), ..Default::default() };
 
         assert!(primary_switch(&mut w, &mut host, holder, None, &mut ports).unwrap());
         assert_eq!(ports.posts, [[holder.id(), 0x11, 0]], "the dock's StowIdle action");
@@ -309,5 +367,53 @@ mod tests {
         let mut ports = SwitchPorts { has_cell: true, is_player: true, ..Default::default() };
         assert!(!primary_switch(&mut w, &mut Host::default(), holder, None, &mut ports).unwrap());
         assert!(ports.posts.is_empty());
+    }
+
+    /// `0x68CCC0`: the stow action must be an event the current action record has a TRNS record for; no table, or no such
+    /// record, posts nothing and the holster answers false (`0x527613`).
+    #[test]
+    fn the_holster_check_is_a_lookup_in_the_current_action() {
+        for events in [None, Some(vec![0x99])] {
+            let mut w = World::new();
+            let holder = w.spawn(());
+            let (rifle, _) = (gun(&mut w, holder, 0, true), gun(&mut w, holder, 1, false));
+            w.insert_one(holder, RuntimeInventory { equipped_primary: Some(rifle), ..Default::default() }).unwrap();
+            let mut ports = SwitchPorts { has_cell: true, is_player: true, hsm_events: events, ..Default::default() };
+            assert!(!primary_switch(&mut w, &mut Host::default(), holder, None, &mut ports).unwrap());
+            assert!(ports.posts.is_empty());
+        }
+    }
+
+    /// `0x527230`: the stow event, the edge's bit 0 cleared, a Secondary left unhung, a flagged edge detached and queued
+    /// for deletion with the answer 0.
+    #[test]
+    fn the_stow_is_the_exes() {
+        let mut w = World::new();
+        let holder = w.spawn(());
+        let rifle = gun(&mut w, holder, 0, true);
+        w.insert_one(holder, RuntimeInventory { equipped_primary: Some(rifle), ..Default::default() }).unwrap();
+        let (mut host, mut ports) = (Host::default(), SwitchPorts::default());
+        assert!(stow(&mut w, &mut host, holder, rifle, &mut ports).unwrap());
+        assert_eq!(host.events, [(rifle.id(), EVENT_STOW)]);
+        assert_eq!(host.links, [(rifle.id(), BACK)]);
+        assert!(!w.get::<&CarriedBy>(rifle).unwrap().is_equipped());
+
+        let mut host = Host::default();
+        w.get::<&mut Equipment>(rifle).unwrap().class = EquipmentType::Secondary;
+        assert!(stow(&mut w, &mut host, holder, rifle, &mut ports).unwrap());
+        assert!(host.links.is_empty(), "a Secondary is not hung");
+
+        for (bits, flagged) in [(0x02, true), (0x06, false), (0x0C, true), (0x08, false), (0x00, false)] {
+            let mut host = Host::default();
+            w.get::<&mut Equipment>(rifle).unwrap().class = EquipmentType::Primary;
+            w.get::<&mut CarriedBy>(rifle).unwrap().flags = bits | 1;
+            let got = stow(&mut w, &mut host, holder, rifle, &mut ports).unwrap();
+            assert_eq!(got, !flagged, "edge bits {bits:#x}");
+            assert_eq!(host.deleted.len(), usize::from(flagged), "edge bits {bits:#x}");
+            if flagged {
+                assert!(w.get::<&CarriedBy>(rifle).is_err(), "the detach releases the edge");
+                w.insert_one(rifle, CarriedBy { holder, flags: 0, seq: 0, hardpoint: BACK }).unwrap();
+            }
+        }
     }
 }
