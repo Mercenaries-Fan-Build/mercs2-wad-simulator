@@ -9,22 +9,26 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use mercs2_core::glam::Vec3;
+use mercs2_core::glam::{Quat, Vec3};
 use mercs2_core::random::Lcg;
-use mercs2_core::{Entity, GuidMap, PhysicsQuery, Transform, World, WorldRay, WorldRayQuery};
+use mercs2_core::{CastShape, Entity, GuidMap, PhysicsQuery, Transform, World, WorldRay, WorldRayQuery, WorldShapeCast, WorldShapeCastQuery};
 
 use crate::ai::agent::{Agent, ANCHOR_LOCK_LIFT};
 use crate::ai::fight::WeaponFacts;
 use crate::ai::mind::{Command, MindWorld, Own, Person};
 use crate::ai::place::{event, Anchor, PLAIN_SPEEDS};
 use crate::ai::planner::StartFacts;
+use crate::ai::search::{facing, steps_a_frame, ObjectBox, Struck, WayWorld, WAY_LAYERS};
 use crate::combat::components::{RuntimeInventory, RuntimeWeapon};
 use crate::combat::firing;
 use crate::combat::reload::{self, ReloadPorts};
 use crate::game_world::{HardpointLookup, StreamingWorld};
+use crate::havok::{HavokGame, WorldRays, WorldShapeCasts};
 use crate::locomotion::BodyOrders;
 use crate::player::{LocomotionInput, Stance};
+use mercs2_physics::hkp::broadphase::BroadphaseHandle;
 use mercs2_physics::hkp::character::HumanPhysicsActor;
+use mercs2_physics::hkp::HavokWorld;
 
 /// The eyes' height over the feet (`0xBEAE28`, added to the place of the agent at `0x562C7C`).
 const EYES: f32 = 1.3;
@@ -44,6 +48,7 @@ struct Body {
     pos: Vec3,
     /// [`AIM_POINT`] in the world.
     point: Vec3,
+    rotation: Quat,
     facing: Vec3,
     faction: u32,
     sight: [f32; 2],
@@ -59,30 +64,95 @@ const MOVES: f32 = 0.25;
 
 /// What a mind may ask of the world while it thinks ([`MindWorld`]).
 pub struct Asks<'a> {
-    /// The game's world ray.
-    pub rays: &'a dyn WorldRayQuery,
+    /// The bodies, and whose they are.
+    pub havok: &'a HavokWorld,
+    pub game: &'a HavokGame,
     /// The game's random numbers (`0xDFCBAC`).
     pub rng: &'a RefCell<Lcg>,
     /// What has been reported, by address.
     pub reported: &'a mut BTreeSet<u32>,
 }
 
-/// The layers that stop a step aside (`0x560A64`).
+/// The layers that stop a step aside (`0x560A64`), and the box swept for it.
 const STEP_LAYERS: u32 = 0x6008_651C;
+const STEP_BOX: Vec3 = Vec3::new(0.5, 1.3, 0.1);
+/// The box of a person on his feet (`inner + 0x2A0`..`+0x2B4`, read live of a VZ soldier, scene `ai/soldier_goes_around`).
+const PERSON_MIN: Vec3 = Vec3::new(-0.25, 0.0, -0.25);
+const PERSON_MAX: Vec3 = Vec3::new(0.25, 1.8, 0.25);
 
-impl MindWorld for Asks<'_> {
-    /// `0x409AE0` sweeps a box of 0.5 by 1.3 by 0.1 m from one point to the other. The port has no sweep of a box against
-    /// the world: the ray along its middle stands in for it. A failed query is no free way.
-    fn free(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool {
-        match self.rays.cast_ray(&WorldRay { from, to, layer_mask: STEP_LAYERS, ignore: &[own, target], any_hit: true }) {
-            Ok(hit) => hit.is_none(),
+impl Asks<'_> {
+    fn kind_of(&self, guid: u32) -> i32 {
+        self.game.links.owner_links(guid).first().and_then(|&h| self.game.links.get_handle(h)).map_or(0, |l| l.owner.type_id)
+    }
+
+    /// A box of `size` moved from one point to the other, looking the way it goes. A query the port cannot answer is
+    /// reported once, by `asker`.
+    fn box_cast(&mut self, size: Vec3, quat: Quat, from: Vec3, to: Vec3, layers: u32, ignore: &[u32], any_hit: bool, asker: u32) -> Result<Option<Struck>, ()> {
+        let cast = WorldShapeCast { shape: CastShape::Box { half_extents: size * 0.5 }, position: from, rotation: quat.to_array(), end: to, layer_mask: layers, ignore, any_hit };
+        match (WorldShapeCasts { world: self.havok, links: &self.game.links }).shape_cast(&cast) {
+            Ok(hit) => Ok(hit.map(|h| Struck { point: h.point, fraction: h.fraction, owner: h.owner_guid, kind: self.kind_of(h.owner_guid) })),
             Err(e) => {
-                if self.reported.insert(0x0040_9AE0) {
-                    println!("[mind] 0x409AE0: 0x{own:08X} cannot tell whether his side is free: {e}");
+                if self.reported.insert(asker) {
+                    println!("[mind] 0x{asker:X}: a box cast has no answer: {e}");
                 }
-                false
+                Err(())
             }
         }
+    }
+}
+
+impl WayWorld for Asks<'_> {
+    /// `0x414DE0`. Without an answer nothing is in the way.
+    fn sweep(&mut self, size: Vec3, quat: Quat, from: Vec3, to: Vec3, ignore: u32) -> Option<Struck> {
+        self.box_cast(size, quat, from, to, WAY_LAYERS, &[ignore], false, 0x0041_4DE0).ok().flatten()
+    }
+
+    fn ray(&mut self, from: Vec3, to: Vec3, layers: u32, ignore: u32) -> Option<Struck> {
+        match (WorldRays { world: self.havok, game: self.game }).cast_ray(&WorldRay { from, to, layer_mask: layers, ignore: &[ignore], any_hit: false }) {
+            Ok(hit) => hit.map(|h| Struck { point: h.point, fraction: h.fraction, owner: h.owner_guid, kind: h.owner_kind }),
+            Err(e) => {
+                if self.reported.insert(0x0057_B930) {
+                    println!("[mind] 0x57B930: a ray for a way has no answer: {e}");
+                }
+                None
+            }
+        }
+    }
+
+    /// The box of what he would go round by, at its first body; someone's at his feet, upright.
+    fn object(&mut self, guid: u32) -> Option<ObjectBox> {
+        let links = self.game.links.owner_links(guid);
+        let of = |b: [f32; 6]| (Vec3::new(b[0], b[1], b[2]), Vec3::new(b[3], b[4], b[5]));
+        match *links.first()? {
+            BroadphaseHandle::Entity(b) => {
+                let (pos, quat) = self.havok.motion(b).transform();
+                let (min, max) = of(self.havok.object_box(links, false));
+                Some(ObjectBox { pos, quat, min, max })
+            }
+            BroadphaseHandle::Phantom(_) => {
+                let (min, max) = of(self.havok.object_box(links, true));
+                let pos = ((min + max) * 0.5).with_y(min.y);
+                Some(ObjectBox { pos, quat: Quat::IDENTITY, min: min - pos, max: max - pos })
+            }
+        }
+    }
+
+    /// STAND-IN: the port has no water the AI can ask about.
+    fn water(&mut self, _: Vec3) -> Option<f32> {
+        None
+    }
+
+    /// STAND-IN: the `AiHintNode` records are not read in the port.
+    fn hints(&mut self, _: u32) -> Vec<(u32, Vec3)> {
+        self.unported("the water and the hint nodes of the search for a way", 0x57_F75E);
+        Vec::new()
+    }
+}
+
+impl MindWorld for Asks<'_> {
+    /// `0x409AE0`. A failed query is no free way.
+    fn free(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool {
+        self.box_cast(STEP_BOX, facing(to - from), from, to, STEP_LAYERS, &[own, target], true, 0x0040_9AE0) == Ok(None)
     }
 
     fn unit(&mut self) -> f32 {
@@ -126,6 +196,7 @@ pub fn think(
                     entity,
                     pos: t.translation,
                     point: t.translation + Vec3::Y * AIM_HEIGHT,
+                    rotation: t.rotation,
                     facing: Vec3::new(facing.x, 0.0, facing.z).normalize_or_zero(),
                     faction: stream.faction_of(guid),
                     sight: stream.stimulus(guid).unwrap_or(PLAIN_SIGHT),
@@ -149,6 +220,11 @@ pub fn think(
         }
     }
     let stream: &StreamingWorld = stream;
+    let place_of = |guid: u32| {
+        let e = guids.borrow().entity_of(guid)?;
+        world.get::<&Transform>(e).ok().map(|t| t.translation)
+    };
+    let steps = steps_a_frame(ai.agent_list.iter().filter(|h| ai.agent(**h).search.is_some()).count());
     let mut orders = Vec::new();
     for handle in ai.agent_list.clone() {
         let guid = ai.agent(handle).guid;
@@ -190,6 +266,7 @@ pub fn think(
                 stance: i8::from(posture == crate::combat::reload::STANCE_CROUCHED),
                 in_vehicle: agent.vehicle != 0,
                 weapon_ready: weapon.is_some(),
+                speed: me.velocity.length(),
                 ..StartFacts::default()
             },
             seat_link: me.seated,
@@ -200,12 +277,19 @@ pub fn think(
             behavior,
             moving: me.velocity.length_squared() > MOVES,
             speeds,
+            goal_at: agent.mind.goal().and_then(|g| g.at.or_else(|| place_of(g.target))),
+            arrived: agent.arrived(),
             anchor: (agent.anchor.dist >= 0.0 && agent.anchor.flags & ANCHOR_LOCK_LIFT == 0)
                 .then_some(Anchor { pos: agent.anchor.pos, dist: agent.anchor.dist }),
         };
-        (agent.body.pos, agent.body.velocity) = (me.pos, me.velocity);
+        (agent.body.pos, agent.body.quat, agent.body.velocity) = (me.pos, me.rotation.to_array(), me.velocity);
+        (agent.body.box_min, agent.body.box_max) = (PERSON_MIN, PERSON_MAX);
+        let rng = asks.rng;
+        if agent.follow_way(dt, steps, &mut rng.borrow_mut(), asks) {
+            asks.unported("the way around what came to stand in his way", 0x55_85D9);
+        }
         let mut commands = agent.mind.think(&own, &people, dt, asks);
-        walk(agent, own.start.stance != 0, &mut commands, asks);
+        walk(agent, own.start.stance != 0, &mut commands);
         let doing = agent.mind.action().map_or("nothing", |a| a.name);
         if agent.doing != doing {
             println!("[mind] 0x{guid:08X}: {} -> {doing}, against 0x{:08X}", agent.doing, agent.mind.target().unwrap_or(0));
@@ -218,15 +302,12 @@ pub fn think(
     orders
 }
 
-/// A walk the mind ordered becomes the step of it. STAND-IN: the search for a way around what stands between (`0x558270`,
-/// the edges `0x57F0B0` with the box cast `0x414E80`) is not ported; he goes straight, as the exe's people do until the
-/// search has answered (`0x544340`).
-fn walk(agent: &mut Agent, kneels: bool, commands: &mut Vec<Command>, asks: &mut Asks) {
+/// A walk the mind ordered becomes the step of it: along the way that was found, and straight until there is one
+/// (`0x544340`).
+fn walk(agent: &mut Agent, kneels: bool, commands: &mut Vec<Command>) {
     let Some(i) = commands.iter().position(|c| matches!(c, Command::Walk { .. })) else { return };
     let Command::Walk { to, speed } = commands[i] else { return };
-    if agent.set_destination(to) {
-        asks.unported("the search for a way around things", 0x55_8270);
-    }
+    agent.set_destination(to);
     match agent.walk(speed, u32::from(kneels)) {
         Ok(step) => {
             commands[i] = Command::Move(step.velocity);
