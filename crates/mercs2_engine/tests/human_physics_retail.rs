@@ -83,7 +83,7 @@ fn the_activation_gates_records_are_the_wads() {
 }
 
 /// A script that spawns a vehicle and seats a rider in it within one Lua entry (`Pg.Spawn` then
-/// `Vehicle.Enter`): the vehicle has a SceneObject row but no entity when the frame loop drains the
+/// `Vehicle.Enter`): the vehicle has a SceneObject row and its entity (made at its activation) when the frame loop drains the
 /// seat changes, and the rider's physics actor takes each seat object's `SeatParameters`. The
 /// Speed Boat's driver seat (`0x8000A01D`, `SeatParameters` 0x1021) takes the phantom out of the
 /// world; the R90's (`0x800063DC`, 0x1521) keeps it in, so moving from the one to the other turns
@@ -130,7 +130,7 @@ fn a_vehicle_spawned_and_entered_in_one_pump_seats_its_rider() {
         if let Some((vehicle, template)) = spawned {
             let g = guids.borrow();
             assert_eq!(g.scene(vehicle).map(|r| r.template), Some(template), "the spawn's SceneObject row");
-            assert!(g.entity_of(vehicle).is_none(), "0x{vehicle:08X} has no entity at the drain");
+            assert!(g.entity_of(vehicle).is_some(), "0x{vehicle:08X} has its entity from its activation, before its picture");
         }
         let changes = sw.borrow_mut().take_seat_changes();
         assert!(!changes.is_empty(), "the script changed a seat");
