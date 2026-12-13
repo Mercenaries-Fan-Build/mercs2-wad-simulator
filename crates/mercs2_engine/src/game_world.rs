@@ -7922,10 +7922,30 @@ impl StreamingWorld {
         let identity = self.templates.animation_sets.get(&template).copied();
         let key = mercs2_formats::anim_select::LookupKey::of_human(identity, inventory.held, |item| inventory.equipment(item));
         let lookup = mercs2_anim::graph::row_lookup(selector.query(handle, &key).as_ref(), rng)?;
+        self.sampler_of(guid, model, handle, &lookup)
+    }
+
+    /// The clip a rider's action plays in his seat's vehicle: `0x743F20` over the VehicleAnimationLookup, keyed by the vehicle's
+    /// `VehicleAnimationSet` (`identity`) and the rider's seat (`seat_name`), on a sampler bound to it. [`RiderClip::Placeholder`] when
+    /// no row survives (the exe then plays `0x9D886544`, which no animgroup holds); `None` for a clip the archive does not hold.
+    pub fn rider_action_clip(&mut self, guid: u32, handle: u32, identity: mercs2_formats::anim_select::VehicleAnimIdentity, seat_name: u32) -> Result<Option<crate::spawn::RiderClip>, String> {
+        let model = self.catalog.get(guid).and_then(|o| o.model).ok_or_else(|| format!("rider 0x{guid:08X}: no ModelName"))?;
+        let selector = std::sync::Arc::clone(self.templates.animation_lookup.as_ref().ok_or("the template records were read without the AnimationLookup")?);
+        let placeholder = Ok(Some(crate::spawn::RiderClip::Placeholder));
+        let Some(v) = selector.vehicle_clip(handle, identity, seat_name) else { return placeholder };
+        if v.clip == mercs2_formats::anim_select::PLACEHOLDER_CLIP {
+            return placeholder;
+        }
+        let lookup = mercs2_anim::graph::ClipLookup { clip: v.clip, min: v.min_time_scale, max: v.max_time_scale };
+        Ok(self.sampler_of(guid, model, handle, &lookup)?.map(crate::spawn::RiderClip::Clip))
+    }
+
+    /// `lookup`'s clip loaded and bound to a sampler for `guid` (`0x743D80`), with the bone table of `model`.
+    fn sampler_of(&mut self, guid: u32, model: u32, handle: u32, lookup: &mercs2_anim::graph::ClipLookup) -> Result<Option<crate::spawn::ActionClip>, String> {
         let Some(asset) = soldier_clip(&mut self.wad, &mut self.clip_assets, &mut self.clip_anims, lookup.clip)? else { return Ok(None) };
         let Some(anim) = self.soldier_clip_anim(lookup.clip) else { return Ok(None) };
         let mut sampler = mercs2_anim::graph::Sampler::new();
-        if !sampler.bind(guid, handle, &lookup, |clip| (clip == lookup.clip).then(|| asset.clone())) {
+        if !sampler.bind(guid, handle, lookup, |clip| (clip == lookup.clip).then(|| asset.clone())) {
             return Ok(None);
         }
         Ok(Some((sampler, anim, self.skeleton_table(model)?)))
