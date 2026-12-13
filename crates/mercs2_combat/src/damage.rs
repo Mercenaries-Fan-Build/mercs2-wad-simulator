@@ -104,7 +104,7 @@ impl ExplosionSize {
 /// Recovered explosion timing / force constants (`// WILDSTAR:` from `WSExplosion::Update`/`AddVictim`/
 /// `CreateExplosion`, resolved from `.rdata`; the Mercs2 numeric bodies are VMX128/BSim-blocked so these
 /// are the sibling-engine values — `// CONFIRM-LIVE:` vs a Mercs2 live capture). Named here so the
-/// deferred-staggered blast system and the ragdoll impulse consume one source of truth.
+/// deferred-staggered blast system has one source of truth.
 pub mod wildstar {
     /// Per-victim apply delay = `dist * STAGGER_SECS_PER_METER`: the blast "travels" at 30 u/s, so
     /// nearer victims are hit first (`WSExplosion::Update` counts this per-victim delay down to 0).
@@ -113,9 +113,6 @@ pub mod wildstar {
     /// Explosion lifetime / defer window — it processes its victim list for this long, then frees itself
     /// (`WSExplosion::Update` `timer@0x1c >= 1.5`). `// CONFIRM-LIVE:` WildStar's `1.5 s`.
     pub const LIFETIME_SECS: f32 = 1.5;
-    /// Ragdoll impulse magnitude floor: `mag = max(damage_amount, FORCE_FLOOR)` before the 7-bone
-    /// spread. `// CONFIRM-LIVE:` WildStar's `200`.
-    pub const FORCE_FLOOR: f32 = 200.0;
     /// Max victims one explosion tracks at once (`WSExplosion` `victimCount@0x2c < 0x20 = MAX_VICTIM`).
     pub const MAX_VICTIMS: usize = 32;
 }
@@ -433,29 +430,16 @@ pub fn gather_explosion_victims(
     victims
 }
 
-/// Apply one ready blast victim: the recovered `WSExplosion::Update` per-victim body — force first (a
-/// ragdoll blast-impulse spread on a `Ragdollable` that this hit kills, floored at
-/// [`FORCE_FLOOR`](wildstar::FORCE_FLOOR)), then the health damage via [`apply_hit`]. Returns the damage
-/// applied.
+/// Apply one ready blast victim: the health damage via [`apply_hit`]. Returns the damage applied. A dead man's bodies get
+/// no push from it: what the exe's blast does to them is not read.
 fn apply_blast_victim(
     world: &mut World,
     bus: &mut EventBus,
     instigator: Option<Entity>,
-    center: Vec3,
     v: &PendingBlastVictim,
     key: DamageKey,
 ) -> f32 {
-    let got = apply_hit(world, bus, v.entity, instigator, v.damage, key);
-    if got > 0.0 {
-        let now_dead = world.get::<&Health>(v.entity).map(|h| h.is_dead()).unwrap_or(false);
-        if now_dead {
-            // Force: the 7-bone ragdoll impulse spread (floor 200) — WSExplosion applies it on the
-            // lethal frame. `blast_impulse` carries the recovered magnitude/loft.
-            let impulse = crate::ragdoll::blast_impulse(center, v.pos, got);
-            crate::ragdoll::trigger_ragdoll(world, v.entity, impulse);
-        }
-    }
-    got
+    apply_hit(world, bus, v.entity, instigator, v.damage, key)
 }
 
 /// Detonate an explosion at `center` **immediately** (gather + apply all victims now). This is the
@@ -478,7 +462,7 @@ pub fn detonate_explosion(
     let victims = gather_explosion_victims(world, physics, center, stats, key);
     let mut applied = Vec::with_capacity(victims.len());
     for v in victims {
-        let got = apply_blast_victim(world, bus, instigator, center, &v, key);
+        let got = apply_blast_victim(world, bus, instigator, &v, key);
         if got > 0.0 {
             applied.push((v.entity, got));
         }
@@ -510,7 +494,7 @@ pub fn update_explosion(
             continue; // near victims (small dist*K) fire first
         }
         let v = victims[i];
-        let got = apply_blast_victim(world, bus, instigator, center, &v, key);
+        let got = apply_blast_victim(world, bus, instigator, &v, key);
         victims[i].applied = true;
         if got > 0.0 {
             applied.push((v.entity, got));
