@@ -470,22 +470,9 @@ pub const BINDINGS: [(u32, usize); 39] = [
     (0xE44, 27), (0x104C, 28), (0x109C, 10),
 ];
 
-/// The weight table of the MoveAim track `+0x11A0` (`0xD09420`, `0x73BC1C`): ten `{bone hash, weight}` pairs.
-pub const MASK_D09420: [(u32, f32); 10] = [
-    (0xFAEF_B386, 1.0), (0x24C5_009C, 1.0), (0x7685_3D12, 1.0), (0xA76C_9842, 1.0), (0x1226_F58D, 1.0),
-    (0x901F_6D22, 1.0), (0xC229_9AC4, 1.0), (0x0163_705C, 1.0), (0x3120_671B, 1.0), (0x9723_4644, 1.0),
-];
-/// The weight table of the MoveAim tracks `+0x11A8` and `+0x11AC` (`0xD09600`, `0x73BC34`, `0x73BC45`): 48 pairs.
-pub const MASK_D09600: [(u32, f32); 48] = [
-    (0x5CA4_9BD8, 1.0), (0x66A2_6CFF, 1.0), (0x4C77_33ED, 1.0), (0xA6EF_DD4F, 1.0), (0xC187_105B, 1.0), (0x705C_4508, 1.0),
-    (0xA3A5_094A, 1.0), (0xB2C9_CE63, 1.0), (0xBEFC_09A2, 1.0), (0x0371_9EEF, 1.0), (0xEB6F_1B2D, 1.0), (0xFA76_1573, 1.0),
-    (0xCA00_61A5, 1.0), (0x67F9_0B9A, 1.0), (0x49FB_1AF7, 1.0), (0xA622_1FBB, 1.0), (0x8C24_3564, 1.0), (0xA626_9CE9, 1.0),
-    (0x7F5D_343E, 1.0), (0x2164_EF09, 1.0), (0x0762_8784, 1.0), (0x1CE7_3684, 1.0), (0xB6E4_575B, 1.0), (0x94E1_E33E, 1.0),
-    (0x0CC7_1F3F, 1.0), (0x02C9_4E18, 1.0), (0x2CCB_CECD, 1.0), (0xBA8C_A3A8, 1.0), (0x20F6_35D9, 1.0), (0x23F6_F598, 1.0),
-    (0x328C_1F25, 1.0), (0xD34F_7713, 1.0), (0xF450_ED0D, 1.0), (0x248E_1087, 1.0), (0xFA90_0D00, 1.0), (0x2492_8DB5, 1.0),
-    (0xE1BB_4731, 1.0), (0x5FB3_BEC6, 1.0), (0x81B6_32E3, 1.0), (0x8DEF_BC44, 1.0), (0x27EC_DD1B, 1.0), (0x05EA_68FE, 1.0),
-    (0x54C6_C05E, 1.0), (0x76CD_B1A9, 1.0), (0x5CCB_4A24, 1.0), (0x163F_93BD, 1.0), (0x9438_0B52, 1.0), (0xB63A_7F6F, 1.0),
-];
+/// The weight tables of the MoveAim tracks: `+0x11A0` takes `0xD09420` (`0x73BC1C`), `+0x11A8` and `+0x11AC` take `0xD09600`
+/// (`0x73BC34`, `0x73BC45`); the tables are [`crate::action_masks`]'.
+pub use crate::action_masks::{MASK_D09420, MASK_D09600};
 
 /// The records of the lookup cache (`0xF79528 + 0x168 k`, `k < 64`, linked by `0x740960`).
 pub const CACHE_RECORDS: usize = 64;
