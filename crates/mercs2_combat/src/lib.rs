@@ -19,25 +19,23 @@
 //!   **algorithm** is recovered first-hand from the fully-decompiled sibling WildStar solver (24 fns, 0
 //!   bad instr) and **structurally confirmed for Mercs2** by the Jul-08 Xenon prototype's profiler
 //!   scopes (`ApplyDamageToPrimaryHealth`/`ApplyDamageToNodeHealth`/`ApplyExplosionToBodies`/…). Here:
-//!   the `health -= amount * damageScale` core, the two-tier hull/[`NodeHealth`] split, the linear
-//!   box-nearest-point falloff, and the deferred + distance-staggered blast apply. Only the *numeric
-//!   constants* (`1/30` stagger, `1.5 s`, force floor `200`) remain WildStar's and are marked
-//!   `// CONFIRM-LIVE:` (the Mercs2 numeric bodies are VMX128/BSim-blocked). Its **outputs**
+//!   the `health -= amount * damageScale` core and the two-tier hull/[`NodeHealth`] split. Its **outputs**
 //!   (`DamageMsg`/`DestroyMsg` into the destruction FSM) are the exe's known outputs.
+//! - **Explosions** ([`explosion`]): the exe's pass `0x0052C730` with its collector, rays and damage.
 //! - **Weapon templates** (`stats`): every weapon's and ammo's authored records come from the resident
 //!   `worldentity` templates by schema field name ([`stats::WeaponTemplates::read`]).
 //!
 //! # Module map
 //! - [`components`] — the live ECS instances ([`WeaponStatsStandIn`], [`RuntimeProjectile`],
-//!   [`RuntimeHomingWeapon`], [`RuntimeExplosion`], [`HomingState`], [`RuntimeInventory`]).
+//!   [`RuntimeHomingWeapon`], [`HomingState`], [`RuntimeInventory`]).
 //! - [`stats`] — the weapon and ammo template records ([`WeaponTemplates`]) and the stat structs the
-//!   firing / projectile / homing / damage passes read ([`WeaponStats`], [`ExplosiveStats`],
-//!   [`HomingStats`], [`FireType`]).
+//!   firing / projectile / homing / damage passes read ([`WeaponStats`], [`HomingStats`], [`FireType`]).
 //! - [`firing`] — trigger → shot: rate-of-fire, magazine/reload, hitscan-vs-projectile dispatch.
 //! - [`homing`] — the lock-on FSM, missile launch, and guided-flight integration.
 //! - [`projectile`] — rounds in flight (schedule, step, integrator, bounds, the round container, the
-//!   frame's ray requests) + the explosion pass.
-//! - [`damage`] — the confirm-live damage/explosion applier ([`DamageKey`], [`ExplosionSize`]).
+//!   frame's ray requests).
+//! - [`explosion`] — the explosions ([`explosion::Explosions`]).
+//! - [`damage`] — the damage queue's applier and the modifier matrix ([`DamageKey`]).
 //! - [`impact`] — the [`Impact`]/[`ImpactKind`] output channel feeding the decal + particle consumers.
 //! - [`events`] — the verified combat event name-hashes posted on the bus.
 //! - [`lua_surface`] — engine-side bodies for the `Weapon.*` / `Human.Inventory.*` /
@@ -56,6 +54,7 @@ use mercs2_core::PhysicsQuery;
 pub mod components;
 pub mod damage;
 pub mod events;
+pub mod explosion;
 pub mod firing;
 pub mod homing;
 pub mod human_hit;
@@ -70,17 +69,16 @@ pub mod stats;
 
 pub use components::{
     CarriedBy, CheatInfiniteAmmo, DamageKeyComponent, Equipment, EquipmentType, HomingState, InventoryFlags,
-    RuntimeExplosion, RuntimeFlightNoise, RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile,
+    RuntimeFlightNoise, RuntimeHomingWeapon, RuntimeInventory, RuntimeOwnerGuid, RuntimeProjectile,
     WeaponStatsStandIn, WeaponVisibility,
 };
 pub use projectile::{GameplayFrame, NoPhysicsActorRows, PhysicsActorRows};
 pub use damage::{
-    Bounds, DamageKey, DamageScale, ExplosionSize, Invulnerable, MaterialParams, ModifierMatrix, NodeHealth,
-    PendingBlastVictim, UnportedTable,
+    DamageKey, DamageScale, Invulnerable, MaterialParams, ModifierMatrix, NodeHealth, UnportedTable,
 };
 pub use impact::{Impact, ImpactKind, ImpactTarget};
 pub use stats::{
-    ControllerVelocity, EquipmentRecord, ExplosiveStats, FireType, HomingStats, ProjectilePhysics, WeaponBarrel,
+    ControllerVelocity, EquipmentRecord, Explosive, FireType, HomingStats, ProjectilePhysics, SpawnOnDeath, WeaponBarrel,
     WeaponProjectileBase, WeaponScatter, WeaponStats, WeaponTemplates,
 };
 
@@ -208,7 +206,7 @@ impl WeaponSystem {
         &self.impacts
     }
 
-    /// The passes after the round pass: lock FSM, firing, guided flight, explosions; appends every
+    /// The passes after the round pass: lock FSM, firing, guided flight; appends every
     /// resolved hit's [`Impact`] to `impacts`.
     fn run(
         world: &mut World,
@@ -221,11 +219,8 @@ impl WeaponSystem {
         homing::homing_lock_system(world, dt, bus);
         // Pooled WeaponStatsStandIn leaf: trigger → shot / reload / rate-of-fire (a homing launch is an error).
         firing::weapon_firing_system_impacts(world, dt, bus, physics, impacts)?;
-        // Guided-missile flight (the code map's reading of FUN_0052e1f0, a stand-in) — detonations spawn
-        // RuntimeExplosions whose impacts are emitted by the explosion pass below.
+        // Guided-missile flight (the code map's reading of FUN_0052e1f0, a stand-in).
         homing::homing_flight_system(world, dt, bus, physics);
-        // Live blasts apply their radial damage, emit an explosion impact, and age out.
-        projectile::explosion_system_impacts(world, dt, bus, physics, impacts);
         Ok(())
     }
 }
@@ -333,10 +328,9 @@ mod tests {
 
     /// The full `WeaponSystem` tick drives the lock FSM to a lock on the target, and the locked shot is
     /// refused with the guided launch's error (FUN_0052D120 is not ported), not a missile on an invented
-    /// speed. A blast placed at the target (an input that does not launch) then deals heavy damage and
-    /// posts a DamageMsg through the same tick.
+    /// speed.
     #[test]
-    fn full_system_locks_refuses_the_launch_and_a_blast_damages() {
+    fn full_system_locks_and_refuses_the_launch() {
         let mut world = World::new();
         let mut bus = EventBus::new();
         let shooter = world.spawn(());
@@ -344,12 +338,7 @@ mod tests {
             Transform::from_translation(Vec3::new(5.0, 0.0, 40.0)),
             Health::new(100.0),
         ));
-        let damaged = std::rc::Rc::new(std::cell::RefCell::new(0u32));
-        let d = damaged.clone();
-        bus.on(events::DAMAGE_MSG, move |_| *d.borrow_mut() += 1);
-
-        let mut stats = WeaponStats::rocket_launcher();
-        stats.homing.as_mut().unwrap().lock_on_time = 0.05;
+        let stats = WeaponStats { homing: Some(HomingStats { lock_on_time: 0.05, ..Default::default() }), ..Default::default() };
         let mut w = WeaponStatsStandIn::new(shooter, stats);
         w.aim_dir = Vec3::new(5.0, 0.0, 40.0).normalize();
         w.trigger_down = true;
@@ -367,17 +356,7 @@ mod tests {
         let err = refused.expect("the locked shot reaches the guided launch");
         assert!(err.contains("FUN_0052D120"), "{err}");
         assert_eq!(world.get::<&WeaponStatsStandIn>(we).unwrap().lock.target(), Some(target), "locked on the target");
-
-        let blast = WeaponStats::rocket_launcher().explosive.unwrap();
-        world.spawn((RuntimeExplosion::new(Some(shooter), Vec3::new(5.0, 0.0, 40.0), blast, DamageKey::RocketLarge),));
-        world.get::<&mut WeaponStatsStandIn>(we).unwrap().trigger_down = false;
-        for _ in 0..16 {
-            tick(&mut sys, &mut world, &mut bus, &phys).unwrap();
-        }
-        bus.dispatch_all();
-        assert!(*damaged.borrow() >= 1, "a DamageMsg was posted");
-        let hp = world.get::<&Health>(target).unwrap().cur;
-        assert!(hp < 50.0, "the blast dealt heavy damage (hp {hp} < 50)");
+        assert_eq!(world.get::<&Health>(target).unwrap().cur, 100.0, "nothing flew");
     }
 
     /// Pass C takes every message off the hit ring `0x01532FC0` (`0x0051D177` copies them out and lowers the count): after a
@@ -435,19 +414,4 @@ mod tests {
         assert_eq!(world.get::<&WeaponStatsStandIn>(wp).unwrap().clip_ammo, clip_p - 1);
     }
 
-    /// The tick captures the impact channel: a blast flows through the explosion pass and lands one
-    /// `Explosion` impact, drained by `take_impacts`, which leaves the buffer empty.
-    #[test]
-    fn tick_collects_and_drains_explosion_impact() {
-        use crate::impact::ImpactKind;
-        let mut world = World::new();
-        let mut bus = EventBus::new();
-        let blast = WeaponStats::rocket_launcher().explosive.unwrap();
-        world.spawn((RuntimeExplosion::new(None, Vec3::new(5.0, 0.0, 40.0), blast, DamageKey::RocketLarge),));
-        let mut sys = WeaponSystem::default();
-        tick(&mut sys, &mut world, &mut bus, &NoPhysics).unwrap();
-        let drained = sys.take_impacts();
-        assert!(sys.impacts().is_empty());
-        assert_eq!(drained.iter().filter(|i| i.kind == ImpactKind::Explosion).count(), 1);
-    }
 }
