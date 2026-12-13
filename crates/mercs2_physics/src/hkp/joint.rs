@@ -51,7 +51,7 @@ fn dot(a: V3, b: V3) -> f32 {
 }
 
 /// a × b, each lane the stored difference of two unrounded products.
-fn cross(a: V3, b: V3) -> V3 {
+pub(crate) fn cross(a: V3, b: V3) -> V3 {
     let (a, b) = (a.map(ld), b.map(ld));
     [st(a[1] * b[2] - a[2] * b[1]), st(a[2] * b[0] - a[0] * b[2]), st(a[0] * b[1] - a[1] * b[0])]
 }
@@ -69,12 +69,12 @@ fn xyz(v: [f32; 4]) -> V3 {
 }
 
 /// M·v with M's columns `m` (`0xA1CE00`–`0xA1CE63`, `0x894487`–`0x8944D7`, `0x894584`–`0x8945D4`).
-fn rotate(m: &Axes, v: V3) -> V3 {
+pub(crate) fn rotate(m: &Axes, v: V3) -> V3 {
     [0, 1, 2].map(|k| st((ld(v[0]) * ld(m[0][k]) + ld(v[1]) * ld(m[1][k])) + ld(v[2]) * ld(m[2][k])))
 }
 
 /// Mᵀ·v on the x87 (`0x8E2589`–`0x8E25E5`, `0x88EAC5`–`0x88EB17`): each lane a column's dot product.
-fn rotate_inverse(m: &Axes, v: V3) -> V3 {
+pub(crate) fn rotate_inverse(m: &Axes, v: V3) -> V3 {
     m.map(|c| dot(c, v))
 }
 
@@ -85,7 +85,7 @@ fn rotate_inverse_sse(m: &Axes, v: V3) -> V3 {
 
 /// v normalized as the data setters do it (`0x8E239C`–`0x8E2419`): the factor is 0 when the squared length is
 /// (an unordered length is not 0).
-fn normalize(v: V3) -> V3 {
+pub(crate) fn normalize(v: V3) -> V3 {
     let n = dot(v, v);
     let f = if n == 0.0 { 0.0 } else { st(1.0 / ld(st(ld(n).sqrt()))) };
     scale(f, v)
@@ -459,10 +459,17 @@ impl JointData {
         }
     }
 
-    fn frames(&self) -> &LocalFrames {
+    pub fn frames(&self) -> &LocalFrames {
         match self {
             JointData::LimitedHinge(h) => &h.frames,
             JointData::Ragdoll(r) => &r.frames,
+        }
+    }
+
+    pub(crate) fn frames_mut(&mut self) -> &mut LocalFrames {
+        match self {
+            JointData::LimitedHinge(h) => &mut h.frames,
+            JointData::Ragdoll(r) => &mut r.frames,
         }
     }
 
