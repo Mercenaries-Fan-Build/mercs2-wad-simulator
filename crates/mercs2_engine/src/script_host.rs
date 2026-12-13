@@ -1393,6 +1393,30 @@ impl GameScriptHost {
         sw.seat_code(seat).unwrap_or("")
     }
 
+    /// The entrance enter `0x538FE0(rider, entrance)` the seat pump's kind-0 arm reached
+    /// ([`crate::game_world::StreamingWorld::entrance_enter`]), with the `ObjectInSeat` events a seat change queues
+    /// (as [`GameScriptHost::vehicle_enter`] does). Answers the kind-1 event of a refused enter for the caller to post.
+    pub fn entrance_enter(&mut self, rider: u32, entrance: u32) -> Result<Option<crate::subscriber_queue::LinkEvent>, String> {
+        let stream = self.stream.clone().ok_or_else(|| "0x538FE0: no streaming world attached: the seats are its RiderLink and SeatLink relations".to_string())?;
+        let mut sw = stream.try_borrow_mut().map_err(|_| "0x538FE0: the streaming world is borrowed".to_string())?;
+        let old = sw.seat_of_rider(rider).map(|s| (u64::from(sw.seat_vehicle(s)), Self::seat_code_in(&sw, s).to_string(), s));
+        match sw.entrance_enter(rider, entrance)? {
+            crate::game_world::EntranceEntered::Refused(event) => Ok(Some(event)),
+            crate::game_world::EntranceEntered::NotSeated => Ok(None),
+            crate::game_world::EntranceEntered::Seated(seat) => {
+                let (veh, code) = (u64::from(sw.seat_vehicle(seat)), Self::seat_code_in(&sw, seat).to_string());
+                drop(sw);
+                if let Some((old_veh, old_code, old_seat)) = old {
+                    if old_seat != seat {
+                        self.pending_seat_events.push((u64::from(rider), old_veh, old_code, "x"));
+                    }
+                }
+                self.pending_seat_events.push((u64::from(rider), veh, code, "e"));
+                Ok(None)
+            }
+        }
+    }
+
     /// Who is in `vehicle`, as `(rider, seat kind)` pairs, in the seat relations' cursor order
     /// ([`crate::game_world::StreamingWorld::riders_in`]).
     pub fn riders_of(&self, vehicle: u64) -> Vec<(u64, String)> {
