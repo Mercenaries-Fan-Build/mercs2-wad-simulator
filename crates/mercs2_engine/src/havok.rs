@@ -5847,6 +5847,8 @@ pub struct HavokGame {
     /// the streaming world runs them ([`crate::game_world::StreamingWorld::entrance_enter`]) after the step, as the
     /// seat pump holds no streaming world.
     pub entrance_enters: Vec<(u32, u32)>,
+    /// The riders of the kind-4 link events it took for the exit `0x53A9F0`, run there as well.
+    pub seat_exits: Vec<u32>,
     /// The owner message queue `0x1235E80` ([`OwnerMessage`]), in post order, waiting for the pump's arm
     /// `0x405538` ([`Self::pump_owner_messages`]).
     owner_messages: Vec<OwnerMessage>,
