@@ -5037,6 +5037,29 @@ impl Mercs2Game {
             .unwrap_or_else(|e| panic!("[riding] {e}"));
     }
 
+    /// Riders of a vehicle that died leave their seats (`eject_riders_of_dead_vehicles` of the script host); the hero's state
+    /// goes back to on foot with it.
+    fn run_dead_vehicle_ejections(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
+        let ejected = match self.script_host.borrow_mut().eject_riders_of_dead_vehicles() {
+            Ok(e) => e,
+            Err(e) => {
+                println!("[riding] LOG: the ejection of the riders of a dead vehicle failed and the game goes on: {e}");
+                return;
+            }
+        };
+        if ejected.is_empty() {
+            return;
+        }
+        self.apply_seat_changes(world);
+        let hero = self.script_host.borrow().hero_key();
+        for (rider, vehicle) in ejected {
+            println!("[riding] 0x{rider:08X} leaves the seat of the dead vehicle 0x{vehicle:08X}");
+            if u64::from(rider) == hero {
+                self.hero_left_vehicle(world, vehicle, hero);
+            }
+        }
+    }
+
     /// The seat pump's kind-0 events (`0x53F182`): each is the entrance enter `0x538FE0(hero, entrance)` of the
     /// streaming world, run after the step because the pump holds no streaming world; its seat change is drained at once.
     /// A refused enter posts its kind-1 event. DEPARTURE: the enter's ring message reaches the HumanStateMachine reader
@@ -5049,6 +5072,7 @@ impl Mercs2Game {
             self.runtime.havok_game.post_link_event(event);
         }
         self.apply_seat_changes(world);
+        self.run_dead_vehicle_ejections(world);
         self.run_scripted_exits(world);
         let enters = std::mem::take(&mut self.runtime.havok_game.entrance_enters);
         for (rider, entrance) in enters {
