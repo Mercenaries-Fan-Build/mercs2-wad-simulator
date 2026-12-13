@@ -14764,6 +14764,14 @@ mod retail {
         let Some(BroadphaseHandle::Entity(cell)) = cell else { panic!("the wheels stand on the cell: {cell:?}") };
         let RootShape::List(list) = &r.world.narrowphase.body(cell).shape else { panic!("the cell's root is a list") };
         assert!(surface != 0 && list.materials.iter().flatten().any(|&m| m == surface), "0x{surface:08X} of {:08X?}", list.materials);
+        // A round's ray at the same ground (the mask the rounds cast with, `0x223F6FDA`): its hit's surface names a collider subpart,
+        // and `terrain_surface` reads the cell's own material for it, the matrix row a bullet's terrain hit reads.
+        let ground = Vec3::new(spot.x + 4.0, spot.y, spot.z);
+        let ray = WorldRay { from: ground + Vec3::new(0.0, 3.0, 0.0), to: ground - Vec3::new(0.0, 3.0, 0.0), layer_mask: 0x223F_6FDA, ignore: &[], any_hit: false };
+        let hit = WorldRayQuery::cast_ray(&WorldRays { world: &r.world, game: &r.game }, &ray).unwrap_or_else(|e| panic!("{e}")).expect("the round's ray meets the ground");
+        let bullet_surface = r.game.terrain_surface(&r.world, hit.owner_guid, hit.link_index, hit.surface);
+        println!("[terrain-ray] a round's ray at {ground:?}: owner 0x{:08X} link {} surface {:?} -> material 0x{bullet_surface:08X} of {:08X?}", hit.owner_guid, hit.link_index, hit.surface, list.materials);
+        assert!(bullet_surface != 0 && list.materials.iter().flatten().any(|&m| m == bullet_surface), "a round's ray reads 0x{bullet_surface:08X}");
         let car_state = r.game.car(GUID).expect("the car");
         assert!(car_state.ai_record, "the owner update's AI arm (+0x15C) for a rider who is no player");
         let ph = r.world.aabb_phantom(car_state.owner.phantom.expect("the wheel casts made the phantom"));
