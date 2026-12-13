@@ -4362,6 +4362,7 @@ impl Mercs2Game {
             let ops = sw.borrow_mut().take_human_ops();
             self.apply_human_ops(ctx.world, &sw, ops);
             self.retry_pending_agents(ctx.world);
+            self.think_minds(ctx.world, &sw, ctx.time.fixed_dt);
             // The animation controllers' Update (`0x689980`), after the activation window: where retail's update job
             // `0x695B00` runs in the frame is not read (INFERRED placement).
             self.update_controllers(ctx.world, &sw, ctx.time.fixed_dt);
@@ -4812,6 +4813,34 @@ impl Mercs2Game {
                 records: &|guid| mercs2_engine::spawn::instance_pose_records(guids, guid),
             },
         );
+    }
+
+    /// The agents' think (`0x58E9C0`, after the sweep of their records) and what they order their bodies and weapons to do
+    /// ([`mercs2_engine::minds`]).
+    fn think_minds(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, dt: f32) {
+        let orders = {
+            let solid = self.runtime.gameplay.physics();
+            let mut ai = self.runtime.ai.borrow_mut();
+            mercs2_engine::minds::think(&world.borrow(), &self.guids, &stream.borrow(), &mut ai, solid, dt, &mut self.mapper_reported)
+        };
+        if orders.is_empty() {
+            return;
+        }
+        if let Err(e) = mercs2_engine::minds::order_bodies(&mut world.borrow_mut(), &self.guids, &orders) {
+            println!("[mind] {e}");
+        }
+        let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
+        let guids = self.guids.clone();
+        let mut reported = std::mem::take(&mut self.mapper_reported);
+        let w = world.borrow();
+        let done = self.runtime.gameplay.with_fire_host(&w, players, |host| {
+            let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
+            mercs2_engine::minds::order_weapons(&mut weapons, &orders)
+        });
+        self.mapper_reported = reported;
+        if let Err(e) = done {
+            println!("[mind] {e}");
+        }
     }
 
     /// `FUN_822FAB50`'s retry of the pending full-agent requests
