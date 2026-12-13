@@ -32,10 +32,6 @@ pub struct WeaponStatsStandIn {
     pub trigger_down: bool,
     /// A `SemiAutomatic`/`Burst` latch: the trigger must be released before it fires again.
     pub trigger_latched: bool,
-    /// True while a reload is in progress (`bReloading`); no shots during a reload.
-    pub reloading: bool,
-    /// Seconds left in the current reload.
-    pub reload_timer: f32,
     /// Homing lock state, if this is a lock-on launcher (`stats.homing.is_some()`).
     pub lock: HomingState,
     /// The muzzle in world space (where projectiles spawn / hitscans originate).
@@ -66,20 +62,12 @@ impl WeaponStatsStandIn {
             fire_cooldown: 0.0,
             trigger_down: false,
             trigger_latched: false,
-            reloading: false,
-            reload_timer: 0.0,
             lock: HomingState::None,
             muzzle: Vec3::ZERO,
             aim_dir: Vec3::Z, // +Z north, canonical game space
             primary: true,
             stats,
         }
-    }
-
-    /// Whether a reload can begin (magazine not full and reserve available). Mirrors the
-    /// `ReadyToReload` predicate role (code map §8.6; PC body unlocated → this is the faithful analog).
-    pub fn can_reload(&self) -> bool {
-        !self.reloading && self.clip_ammo < self.stats.clip_size && self.reserve_ammo > 0
     }
 }
 
