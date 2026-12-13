@@ -7987,7 +7987,7 @@ mod tests {
                     let hero = u32::try_from(hero).expect("a character's key is 32 bits");
                     let position = host.borrow().hero_position().expect("the hero on foot has a position");
                     let target = crate::human_camera::HumanCameraTarget { position: mercs2_core::glam::Vec3::from_array(position), crouched_capsule: false, crouched_posture: false };
-                    let view = rt.follow_hero(camera, &target, hero, dt).unwrap_or_else(|e| panic!("{e}"));
+                    let view = rt.follow_hero(camera, &target, hero, dt);
                     Some(crate::projection::CameraPose::of_view(view.matrix()))
                 }
                 _ => None,
