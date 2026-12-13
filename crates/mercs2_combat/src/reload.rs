@@ -214,6 +214,7 @@ mod tests {
         fn weapon_record(&self, _: u32) -> Result<Option<crate::firing::WeaponRecord>, String> { Ok(None) }
         fn weapon_node(&mut self, _: u32, _: u32) -> Result<Option<[f32; 16]>, String> { Ok(None) }
         fn owner_actor(&mut self, _: u32) -> Result<bool, String> { Ok(false) }
+        fn owner_seated(&mut self, _: u32) -> Result<bool, String> { Ok(false) }
         fn owner_node(&mut self, _: u32, _: u32) -> Result<Option<[f32; 16]>, String> { Ok(None) }
         fn ordnance_guard(&self) -> u32 { 1 }
         fn current_players(&self) -> Result<u32, String> { Ok(1) }
