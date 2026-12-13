@@ -79,6 +79,8 @@ pub mod entrance_use;
 pub mod player_reticle;
 pub mod havok;
 pub mod riding;
+/// `0x533EC0`: whether a man may stand at a point, the exit's spot test.
+pub mod exit_spot;
 pub mod link_tree;
 pub mod light_animation;
 /// The engine's rounds host (`RoundHost` / `SceneHost` / `KillHost`) over the GuidMap, the delete queue and the
