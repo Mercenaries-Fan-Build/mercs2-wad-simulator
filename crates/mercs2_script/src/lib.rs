@@ -827,6 +827,12 @@ pub trait EngineHost {
         let _ = veh;
         0
     }
+    /// The vehicle a seat (a SeatLink key) is in, 0 for none: what `Player.GetControlledObject` (`0x005DAA20`) and
+    /// `Object.IsPlayerControlled` (`0x005CDFF0`) read through `0x648D80`. A host with no world has no seats.
+    fn vehicle_of_seat(&self, seat: u64) -> u64 {
+        let _ = seat;
+        0
+    }
     /// `Vehicle.GetRiders`.
     fn vehicle_riders(&self, veh: u64) -> Vec<u64> {
         let _ = veh;
