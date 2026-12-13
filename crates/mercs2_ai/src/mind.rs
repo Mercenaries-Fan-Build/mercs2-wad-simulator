@@ -255,9 +255,11 @@ pub struct Person {
     pub velocity: Vec3,
     /// How the agent feels about him (`0x5880D0`).
     pub relation: f32,
-    /// `Stimulus` `+0x00` and `+0x04`: from how far he is seen and heard.
+    /// From how far he is seen and heard ([`crate::stimulus::Stimulus`]).
     pub visibility: f32,
     pub audibility: f32,
+    /// The agent looks at him in this think ([`crate::stimulus::Looks`]).
+    pub looked_at: bool,
     /// Nothing solid stands between the agent's eyes and the point.
     pub in_view: bool,
     pub dead: bool,
@@ -293,6 +295,11 @@ const FORGET: f32 = 30.0;
 const AT_HAND: f32 = 2.0;
 /// The share of the sight that counts for how clearly someone is seen (`0xB9776C`).
 const CLEAR_SHARE: f32 = 0.75;
+/// What is heard counts half (`0xBBB99C`), and through something solid only this share of it (`0xBA8724`).
+const HEARD_SHARE: f32 = 0.5;
+const HEARD_THROUGH: f32 = 0.4;
+/// The square of how many people he must know for the least that is noticed to be a half (`0xBEB8FC`).
+const CROWD: f32 = 4900.0;
 /// Only someone liked less than this is weighed as a threat (`0xBEAF30`).
 const THREAT_BELOW: f32 = -20.0;
 /// The danger a person is at least (`0xD2D840`, `0x56E77A`), and what is added to anyone's (`0xB92B58`).
@@ -557,7 +564,9 @@ impl Mind {
                 self.forget(p.guid);
                 continue;
             }
-            self.notice(own, p, gain);
+            if p.looked_at {
+                self.notice(own, p, gain);
+            }
         }
         for k in &mut self.known {
             if k.sensed <= 0.0 {
@@ -576,14 +585,19 @@ impl Mind {
         let distance = away.length();
         let sight = own.vision * gain * p.visibility;
         let sound = own.hearing * gain * p.audibility;
-        let mut sensed = 0.0;
-        if distance < sound {
-            sensed += 1.0 - distance / sound;
-        }
         let before_him = own.view_cos * distance < own.facing.dot(away);
-        if p.in_view && distance < sight && (before_him || distance < AT_HAND) {
-            sensed += 1.0 - distance / sight;
+        let mut heard = if distance < sound { 1.0 - distance / sound } else { 0.0 };
+        let mut seen = if distance < sight && (before_him || distance < AT_HAND) { 1.0 - distance / sight } else { 0.0 };
+        // `0x572AA7`: the more people he knows, the more it takes
+        let knows = (self.known.len() as f32).powi(2);
+        if heard + seen <= 1.0 - CROWD / (knows + CROWD) {
+            return;
         }
+        // `0x57435E`..`0x574394`
+        if !p.in_view {
+            (heard, seen) = (heard * HEARD_THROUGH, 0.0);
+        }
+        let sensed = heard * HEARD_SHARE + seen;
         if sensed <= 0.0 {
             return;
         }
@@ -1154,7 +1168,7 @@ pub(crate) mod tests {
     }
 
     fn hero(relation: f32, z: f32) -> Person {
-        Person { guid: HERO, pos: Vec3::new(0.0, 1.0, z), velocity: Vec3::ZERO, relation, visibility: 90.0, audibility: 5.0, in_view: true, dead: false }
+        Person { guid: HERO, pos: Vec3::new(0.0, 1.0, z), velocity: Vec3::ZERO, relation, visibility: 90.0, audibility: 5.0, looked_at: true, in_view: true, dead: false }
     }
 
     fn run(mind: &mut Mind, people: &[Person], seconds: f32) -> Vec<(f32, Command)> {
