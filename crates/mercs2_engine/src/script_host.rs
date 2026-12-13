@@ -2849,6 +2849,16 @@ impl EngineHost for GameScriptHost {
     fn boundary_transform(&self, guid: u64) -> Option<[f32; 3]> {
         self.position_of(guid)
     }
+    /// `Pg.GetObjectsInArea`: [`crate::game_world::StreamingWorld::keys_in_box`]. The fifth argument's filter
+    /// (`FUN_005f8330`, a SecuROM stub `0x024EA250`) is not read: it is not applied, and the call logs it once.
+    fn objects_in_area(&mut self, centre: [f32; 3], radius: f32, filtered: bool) -> Vec<u64> {
+        static FILTER_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let Some(stream) = self.stream.as_ref() else { return Vec::new() };
+        if filtered && !FILTER_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("[unported] Pg.GetObjectsInArea: the fifth argument's filter (0x5F8330 -> 0x24EA250) is not applied; every object of the box is answered");
+        }
+        stream.borrow().keys_in_box(centre, radius).into_iter().map(u64::from).collect()
+    }
     /// The region entity's placed `LineRegion` (the streaming world's record of it). `None` without an attached
     /// streaming world, or while the entity's asset is not placed.
     fn boundary_region_shape(&self, region: u64) -> Option<mercs2_formats::lineregion::LineShape> {
