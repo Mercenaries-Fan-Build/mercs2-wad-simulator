@@ -1823,6 +1823,18 @@ pub enum ExitBegun {
     Ditched,
 }
 
+/// `0x68CE80(flag, base)` (the thunk `0x4E587A`, body `0x68CE85`) as `0x53BD07` calls it with the ragdoll time `base` (`[0xBA8990]` =
+/// 3.0): the time a human lies after the ragdoll exit. A player's (`flag` set) takes `[0xBBB99C]` = 0.5 in place of `base`, a
+/// non-player's `max(base, [0xB977F8])` (1e-4); `unit` is the game LCG's draw in `[0, 1)` (`0x68CEAA..0x68CEE6`), scaled to
+/// `((unit - 0.5) * [0xBA8724] (0.4)) + [0xB9B664] (1.0)`, times the base, no lower than 1e-4. Constants read from the
+/// mid-mission capture with `mercs2_probe dump-read` (`ws-vehiclestops2v/consts.txt`).
+pub fn ragdoll_lying_time(player: bool, base: f32, unit: f32) -> f32 {
+    const FLOOR: f32 = 1.0e-4;
+    let scale = if player { 0.5 } else if base > FLOOR { base } else { FLOOR };
+    let t = (((unit - 0.5) * 0.4) + 1.0) * scale;
+    if t > FLOOR { t } else { FLOOR }
+}
+
 /// One seat change of the immediate seat or the immediate exit ([`StreamingWorld::immediate_seat`],
 /// [`StreamingWorld::immediate_exit`]): the rider, the seat it left and the seat it took (each `None` for on foot),
 /// and the link events the change posts through `0x4239F0`, in order, and the AI ring messages it posts before them
@@ -7476,8 +7488,38 @@ impl StreamingWorld {
     /// dead one's), so the exit is the immediate leave `0x53C2C0` with the ragdoll event in place of `ExitVehicleComplete`.
     pub fn eject_rider(&mut self, rider: u32) -> Result<(), String> {
         let seat = self.seat_of_rider(rider).ok_or_else(|| format!("0x{rider:08X} sits in no seat"))?;
-        self.unported_once("dead-vehicle-eject", || "the exe's ejection of a dead vehicle's riders is not read: the leave 0x53C2C0 with ExitVehicleRagdoll stands in (no launch velocity, the blast pushes him)".to_string());
-        self.exit_seat_with(rider, seat, true, Some(crate::riding::EVENT_EXIT_VEHICLE_RAGDOLL))
+        self.unported_once("dead-vehicle-eject", || "who asks for the ragdoll exit (0x53A9F0's mode 3, exit kind 4 of 0x53C660) when a vehicle dies is not found in the exe (no poster of a kind-4 link event writes mode 3): the port asks for it for each rider of a dead vehicle".to_string());
+        self.ragdoll_exit(rider, seat)
+    }
+
+    /// The exit kind 4 arm of `0x53AB00`: its start (`0x53AB21`..`0x53ABAB`: the RiderLink row of state 0 becomes state 2 with the
+    /// exit entrance, the kind-6 link event is posted), then `0x53BCC0(rider, ..)`: `{rider, ExitVehicleRagdoll, 0}` to the AI
+    /// message ring (`0x53BCE9`); an RTHuman record's `+0x38` takes `0x68CE80(rider is a player's, 3.0)` (`0x53BD07`..`0x53BD27`,
+    /// [`ragdoll_lying_time`]); then the placement tests `0x534210` / `0x53AEA0` (a VM stub, not read: the port leaves him where
+    /// the seat is, as the exe's own row write `0x6658B0` does) and the leave `0x53C2C0(rider, 0, 0, 1, 0)`: no placement, no
+    /// `ExitVehicleComplete` (its second argument is 0), the spot test set.
+    fn ragdoll_exit(&mut self, rider: u32, seat: u32) -> Result<(), String> {
+        let Some((_, w)) = self.rider_link_state(rider) else { return Ok(()) };
+        let entrance = self.exit_entrance(seat).unwrap_or(0);
+        let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
+        let left = crate::subscriber_queue::LinkEvent { position, kind: 6, object: rider, seat, word_1c: 0, target: entrance, ..Default::default() };
+        self.set_rider_row(seat, rider, [w[0], rider_state::EXIT_BEGUN, entrance]);
+        self.seat_changes.push(SeatChange { rider, from: None, to: None, ring: Vec::new(), posts: vec![left] });
+        let player = self.is_player_character(rider)?;
+        let time = {
+            let rng = self.game_rng.as_ref().ok_or_else(|| "0x68CE80: the lying time draws from the game LCG, which no script host attached".to_string())?;
+            ragdoll_lying_time(player, 3.0, rng.borrow_mut().next_unit())
+        };
+        let entity = self.guids.borrow().entity_of(rider);
+        if let Some(e) = entity {
+            self.with_ecs(&format!("0x53BD27 (the lying time of 0x{rider:08X})"), |_, world| {
+                if let Ok(mut h) = world.get::<&mut mercs2_core::RtHuman>(e) {
+                    h.words_18[8] = time;
+                }
+                Ok(())
+            })?;
+        }
+        self.leave_seat(rider, seat, false, Some(crate::riding::EVENT_EXIT_VEHICLE_RAGDOLL), false, true)
     }
 
     /// The leave `0x53C2C0` from `seat`; `post_left` is whether the kind-6 event goes out with it (the immediate exit posts it
