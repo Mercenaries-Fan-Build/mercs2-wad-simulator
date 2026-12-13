@@ -432,12 +432,12 @@ fn main() {
 const VALUE_FLAGS: &[&str] = &["--game-dir", "--wad", "--saves-dir", "--saves", "--level", "--bridge-port", "--frame-times"];
 
 /// Whether `arg` is a value of `--shell-shot`, of a `--world-shot` or of `--offscreen-view`, which each take two, or of a
-/// `--hold`, which takes three.
+/// `--hold` or a `--round-series`, which take three.
 fn is_shot_value(args: &[String], index: usize) -> bool {
     args.iter().enumerate().any(|(at, a)| {
         let values = match a.as_str() {
             "--shell-shot" | "--world-shot" | "--offscreen-view" => 2,
-            "--hold" => 3,
+            "--hold" | "--round-series" => 3,
             _ => 0,
         };
         index > at && index <= at + values
