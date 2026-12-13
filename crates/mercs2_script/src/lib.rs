@@ -60,7 +60,7 @@ pub mod bindings;
 /// implementation's `lua_State` through the other's functions.
 pub use mercs2_luac;
 pub use bindings::event::{
-    PadState,
+    PadState, TransitionRecord,
     parse_gui_record, reticle_payload, GuiArg, GuiEvent, GuiField, GuiObservation, GuiTick, ParseFault, EQUIPPED_INITIAL, EQUIPPED_WORDS,
     RETICLE_INITIAL, RETICLE_WORDS,
 };
@@ -2952,6 +2952,12 @@ impl ScriptHost {
         action: &str,
     ) -> LuaResult<()> {
         crate::bindings::event::fire_object_in_seat(&self.lua, occupant, vehicle, seat, action)
+    }
+
+    /// Fire the `HumanStateTransition` handlers a record of the transition queue passes
+    /// ([`crate::bindings::event::fire_human_state_transition`]).
+    pub fn fire_human_state_transition(&self, rec: crate::bindings::event::TransitionRecord) -> LuaResult<()> {
+        crate::bindings::event::fire_human_state_transition(&self.lua, rec)
     }
 
     /// The chooser `0x4B30B0` for one player, once a frame: the nearest action of the store (`0x017BFF18`) in range of `at`
