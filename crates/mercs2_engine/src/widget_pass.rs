@@ -87,9 +87,72 @@ pub struct WidgetQuad {
     pub aspect: f32,
     /// Drawn after the Flash layers: the Minimap's owner sign (`0x0061FC90`) sits over its movie.
     pub over_flash: bool,
+    /// `+0x1B0`/`+0x1B4` when `+0x1B8` is set: the pie slice's start and end angle, radians (`0x0061E6B0`).
+    pub pie: Option<[f32; 2]>,
 }
 
 impl WidgetQuad {
+    /// The vertices the quad draws, `(position, uv)` as a triangle strip. Without a pie slice they are
+    /// [`Self::corners`] and [`Self::uvs`]. With one (`0x0061E6B0`, INFERRED from its listing and PROVEN against
+    /// the original's reticle ring in `ws-hud13h`): both angles are taken off `[0x00DF6A90]` (a quarter turn),
+    /// the end raised by a full turn (`[0x00DF6A8C]`) until it is not below the start, and each ray from the
+    /// rect's centre is divided by `max(|cos|, |sin|)` so it ends on the rect's edge; the texture
+    /// coordinates follow the same point. The fan is a convex polygon: centre, start, every corner the sweep
+    /// passes, end. Zero is at the top and angles grow clockwise on the y-down screen (the original's ring
+    /// `128..232` is the lower arc). The polygon goes out as a strip by taking its vertices alternately from
+    /// both ends.
+    pub fn vertices(&self) -> Vec<([f32; 2], [f32; 2])> {
+        let Some([a0, a1]) = self.pie else {
+            return self.corners().into_iter().zip(self.uvs()).collect();
+        };
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let (start, mut end) = (a0 - quarter, a1 - quarter);
+        while end < start {
+            end += std::f32::consts::TAU;
+        }
+        let [x1, y1, x2, y2] = self.rect;
+        let (cx, cy, hw, hh) = ((x1 + x2) * 0.5, (y1 + y2) * 0.5, (x2 - x1) * 0.5, (y2 - y1) * 0.5);
+        let [u0, v0, u1, v1] = self.uv;
+        let (um, vm, uh, vh) = ((u0 + u1) * 0.5, (v0 + v1) * 0.5, (u1 - u0) * 0.5, (v1 - v0) * 0.5);
+        let ray = |t: f32| {
+            let (s, c) = t.sin_cos();
+            let m = c.abs().max(s.abs());
+            let (nx, ny) = (c / m, s / m);
+            ([cx + hw * nx, cy + hh * ny], [um + uh * nx, vm + vh * ny])
+        };
+        let mut angles = vec![start];
+        let mut k = ((start + 3.0 * std::f32::consts::FRAC_PI_4) / quarter).floor() + 1.0;
+        loop {
+            let t = -3.0 * std::f32::consts::FRAC_PI_4 + k * quarter;
+            if t >= end {
+                break;
+            }
+            angles.push(t);
+            k += 1.0;
+        }
+        angles.push(end);
+        let mut poly = vec![([cx, cy], [um, vm])];
+        poly.extend(angles.into_iter().map(ray));
+        if self.rotation != 0.0 {
+            let (rs, rc) = self.rotation.sin_cos();
+            for (p, _) in &mut poly {
+                let dx = (p[0] - cx) / self.aspect;
+                let dy = p[1] - cy;
+                *p = [(dx * rc - dy * rs) * self.aspect + cx, dx * rs + dy * rc + cy];
+            }
+        }
+        let centre = poly[0];
+        let mut out = Vec::with_capacity(poly.len() * 2);
+        let last = poly.len() - 1;
+        for (n, p) in poly.iter().enumerate().skip(1) {
+            out.push(*p);
+            if n < last {
+                out.push(centre);
+            }
+        }
+        out
+    }
+
     /// The four corners in vertex order `(x1,y1) (x1,y2) (x2,y1) (x2,y2)`. A rotation other than exactly 0
     /// (`0x00617B29`) turns each about the rect's centre (`x1 + (x2-x1)*0.5`, `0x00617AD7..0x00617B09`),
     /// the offset's x divided by the aspect before the turn and multiplied by it after (`0x00617B6B`,
@@ -807,6 +870,7 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
                 rotation: 0.0,
                 aspect,
                 over_flash: false,
+                pie: None,
             });
             pen += adv;
         }
@@ -860,6 +924,7 @@ fn minimap_quads(tree: &WidgetTree, item: &DrawItem, aspect: f32, fonts: &mut dy
             rotation: m.rotation,
             aspect,
             over_flash: false,
+            pie: None,
         });
     }
     if m.owner == 0 {
@@ -889,6 +954,7 @@ fn minimap_quads(tree: &WidgetTree, item: &DrawItem, aspect: f32, fonts: &mut dy
             rotation: 0.0,
             aspect,
             over_flash: true,
+            pie: None,
         });
     }
 }
@@ -907,12 +973,14 @@ pub fn quads(tree: &WidgetTree, viewports: i32, fonts: &mut dyn FontSource) -> R
                 text_quads(&item, t, aspect, fonts, &mut out)?;
                 continue;
             }
+            let mut pie = None;
             let (texture, uv, rotation) = match item.kind {
                 WidgetKind::Image => {
                     let i = w.image.as_ref().ok_or_else(|| format!("Image widget {} has no image data", item.handle))?;
                     if i.tiling {
                         return Err(format!("Image widget {} is tiled: the tiled draw 0x0061E6B0 is not ported", item.handle));
                     }
+                    pie = i.pie;
                     ((i.texture != 0).then_some(TextureKey::Hash(i.texture)), i.tex_coords, i.rotation)
                 }
                 WidgetKind::Sprite => {
@@ -934,6 +1002,7 @@ pub fn quads(tree: &WidgetTree, viewports: i32, fonts: &mut dyn FontSource) -> R
                 rotation,
                 aspect,
                 over_flash: false,
+                pie,
             });
         }
     }
@@ -1010,6 +1079,8 @@ pub struct WidgetPass {
     groups: HashMap<Option<TextureKey>, wgpu::BindGroup>,
     /// This frame's quads' textures, in draw order.
     textures: Vec<Option<TextureKey>>,
+    /// Each prepared quad's vertex range (a pie slice has more than four).
+    ranges: Vec<std::ops::Range<u32>>,
     vertices: Option<wgpu::Buffer>,
 }
 
@@ -1112,7 +1183,7 @@ impl WidgetPass {
                 &[255; 4],
             )
             .create_view(&wgpu::TextureViewDescriptor::default());
-        WidgetPass { pipeline, layout, sampler, white, views: HashMap::new(), groups: HashMap::new(), textures: Vec::new(), vertices: None }
+        WidgetPass { pipeline, layout, sampler, white, views: HashMap::new(), groups: HashMap::new(), textures: Vec::new(), ranges: Vec::new(), vertices: None }
     }
 
     /// Lay out this frame's quads on a target of `target` pixels, loading each texture the first time a
@@ -1126,6 +1197,7 @@ impl WidgetPass {
         target: [u32; 2],
     ) -> Result<(), String> {
         self.textures.clear();
+        self.ranges.clear();
         let mut vertices: Vec<f32> = Vec::with_capacity(quads.len() * 32);
         let ndc = |p: [f32; 2]| [p[0] / target[0] as f32 * 2.0 - 1.0, 1.0 - p[1] / target[1] as f32 * 2.0];
         for q in quads {
@@ -1148,10 +1220,12 @@ impl WidgetPass {
                 });
                 self.groups.insert(q.texture.clone(), group);
             }
-            for (p, uv) in q.corners().into_iter().zip(q.uvs()) {
+            let first = (vertices.len() / 8) as u32;
+            for (p, uv) in q.vertices() {
                 let n = ndc(p);
                 vertices.extend([n[0], n[1], uv[0], uv[1], q.color[0], q.color[1], q.color[2], q.color[3]]);
             }
+            self.ranges.push(first..(vertices.len() / 8) as u32);
             self.textures.push(q.texture.clone());
         }
         self.vertices = (!vertices.is_empty()).then(|| {
@@ -1170,8 +1244,7 @@ impl WidgetPass {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.groups[&self.textures[index]], &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
-        let first = index as u32 * 4;
-        pass.draw(first..first + 4, 0..1);
+        pass.draw(self.ranges[index].clone(), 0..1);
     }
 }
 
@@ -1188,7 +1261,21 @@ mod tests {
     }
 
     fn quad(rect: [f32; 4], rotation: f32, aspect: f32) -> WidgetQuad {
-        WidgetQuad { widget: 0, texture: None, rect, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], rotation, aspect, over_flash: false }
+        WidgetQuad { widget: 0, texture: None, rect, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], rotation, aspect, over_flash: false, pie: None }
+    }
+
+    /// The reticle's health ring `SetPieSliceRender(128, 232)`: zero at the top, clockwise, so the slice is the
+    /// lower arc; the rays end on the rect's edge and both bottom corners are in the fan.
+    #[test]
+    fn pie_slice_is_the_lower_arc() {
+        let mut q = quad([0.0, 0.0, 100.0, 100.0], 0.0, 1.0);
+        q.pie = Some([128.0f32.to_radians(), 232.0f32.to_radians()]);
+        let pos: Vec<[f32; 2]> = q.vertices().iter().map(|p| p.0).collect();
+        assert_eq!(pos.len(), 7);
+        assert!((pos[0][0] - 100.0).abs() < 1e-3 && (pos[0][1] - 89.0).abs() < 1.0, "{:?}", pos[0]);
+        assert!((pos[2][0] - 100.0).abs() < 1e-3 && (pos[2][1] - 100.0).abs() < 1e-3, "{:?}", pos[2]);
+        assert!((pos[4][0]).abs() < 1e-3 && (pos[4][1] - 100.0).abs() < 1e-3, "{:?}", pos[4]);
+        assert!(pos.iter().all(|p| p[1] >= 49.0));
     }
 
     #[test]
