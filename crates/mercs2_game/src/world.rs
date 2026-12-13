@@ -5006,6 +5006,13 @@ impl Mercs2Game {
             let mut states = mercs2_engine::destruction::ScopedScene { scene: &mut *ctx.scene, scope: ctx.scope };
             mercs2_engine::destruction::show_nodes(&mut states, &switches);
         }
+        // The owners whose shown parts changed have their bodies made anew from the enabled nodes (`0x403180`).
+        if let Some(sw) = &self.stream {
+            let mut w = ctx.world.borrow_mut();
+            if let Err(e) = self.runtime.rebuild_owners(&mut sw.borrow_mut(), &mut w) {
+                println!("[rebuild] {e}");
+            }
+        }
 
         // Projected decals (W5): feed this frame's live decal pool into the `DecalNode` registered in
         // `setup`. Each `DecalInstance` (bullet hole / scorch / blood, spawned + aged by the combat
