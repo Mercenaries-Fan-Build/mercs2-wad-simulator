@@ -1145,6 +1145,24 @@ mod retail {
         assert_eq!([r.aim_cap_player.to_bits(), r.aim_cap_ai.to_bits()], [0, 0]);
     }
 
+    /// The EXT's roof gun template `0x8000ACD0` has no Equipment record: `build_mounted` (`FUN_00666220`
+    /// `0x00666316`) leaves flag `0x08` clear, takes RateOfFire 450 (7.5 rounds a second), the shooter and the
+    /// MaxAimAngle caps in radians.
+    #[test]
+    fn the_roof_gun_builds_the_mounted_firing_state() {
+        use crate::components::{RuntimeWeaponProjectile, RWP_HUMAN_HELD};
+        let t = WeaponTemplates::read(&retail_worldentity()).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!t.equipment.contains_key(&0x8000_ACD0));
+        assert!(RuntimeWeaponProjectile::build(&t, 0x8000_ACD0, 0).is_err());
+        assert_eq!(RuntimeWeaponProjectile::unported_branch(&t, 0x8000_ACD0), None);
+        let r = RuntimeWeaponProjectile::build_mounted(&t, 0x8000_ACD0, 0, true, 0x4000_1234, None).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.flags & RWP_HUMAN_HELD, 0);
+        assert_eq!(r.shooter, 0x4000_1234);
+        assert_eq!(r.interval.to_bits(), crate::stats::round_interval(450.0).to_bits());
+        let w = t.projectile_base[&0x8000_ACD0];
+        assert_eq!(r.aim_cap_player.to_bits(), (w.max_aim_angle * f32::from_bits(0x3C8E_FA35)).to_bits());
+    }
+
     /// The RPG Rocket `0x80004373` wanders 20 degrees an axis without damping, half that when fired crouched, and draws two
     /// `global_ribbon_RPG` (`0x80009201`): a point lives 0.3 s, the picture runs over 6 m, 25 cm across.
     #[test]
