@@ -345,6 +345,27 @@ impl CameraPresets {
     }
 }
 
+/// One roof gun of an entity: the `CameraTurret` row of a seat, the `Turret` record that row names, and the
+/// places of that record's yaw and pitch nodes in the entity's model (translation and rotation, at rest).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GunMount {
+    pub camera: mercs2_formats::camera_turret::CameraTurret,
+    pub turret: Option<mercs2_formats::camera_turret::Turret>,
+    pub yaw_node: Option<(Vec3, Quat)>,
+    pub pitch_node: Option<(Vec3, Quat)>,
+}
+
+/// An entity's roof guns, in its template's `CameraTurret` record order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GunMounts(pub Vec<GunMount>);
+
+impl GunMounts {
+    /// The gun whose camera is for the seat named `seat` (a `SeatLink` `NAME`).
+    pub fn of_seat(&self, seat: u32) -> Option<&GunMount> {
+        self.0.iter().find(|g| g.camera.seat_name == seat)
+    }
+}
+
 /// The chassis world transform helper: rotate a local axis into world space.
 #[inline]
 pub fn world_axis(rotation: Quat, local: Vec3) -> Vec3 {
