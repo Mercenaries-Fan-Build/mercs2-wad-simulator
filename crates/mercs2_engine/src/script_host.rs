@@ -3715,11 +3715,12 @@ impl EngineHost for GameScriptHost {
             w.max_reserve = w.max_reserve.max(w.reserve);
         }
     }
-    fn weapon_clip(&self, weapon: u64) -> i32 {
+    fn weapon_clip(&self, weapon: u64) -> Option<i32> {
         if let Some(rw) = self.runtime_weapon(weapon) {
-            return i32::from(rw.clip);
+            // `0x5EA68B`: a thrown or trigger weapon answers nil.
+            return (rw.flags & 3 == 0).then(|| i32::from(rw.clip));
         }
-        self.weapons.get(&weapon).map(|w| w.clip).unwrap_or(0)
+        Some(self.weapons.get(&weapon).map(|w| w.clip).unwrap_or(0))
     }
     fn weapon_reserve(&self, weapon: u64) -> i32 {
         if let Some(rw) = self.runtime_weapon(weapon) {
@@ -3727,30 +3728,33 @@ impl EngineHost for GameScriptHost {
         }
         self.weapons.get(&weapon).map(|w| w.reserve).unwrap_or(0)
     }
-    fn weapon_max_clip(&self, weapon: u64) -> i32 {
+    fn weapon_max_clip(&self, weapon: u64) -> Option<i32> {
         if let Some(rw) = self.runtime_weapon(weapon) {
+            // `0x5EA753`: a thrown or trigger weapon, or a gun without its row, answers nil.
             return match (rw.flags & 3 == 0, self.weapon_row(weapon, |s, k| s.weapon_projectile_base_row(k))) {
-                (true, Some(b)) => i32::from(b.clip_size),
-                _ => 0,
+                (true, Some(b)) => Some(i32::from(b.clip_size)),
+                _ => None,
             };
         }
-        self.weapons.get(&weapon).map(|w| w.max_clip).unwrap_or(WeaponState::default().max_clip)
+        Some(self.weapons.get(&weapon).map(|w| w.max_clip).unwrap_or(WeaponState::default().max_clip))
     }
     fn weapon_max_reserve(&self, weapon: u64) -> i32 {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static UPGRADE_REPORTED: AtomicBool = AtomicBool::new(false);
         if let Some(rw) = self.runtime_weapon(weapon) {
-            // `0x5EA930`: a gun's `MaxAmmoReserve` (signed word), a thrown weapon's `WeaponThrown +0x04`; the owner
-            // player's row (`FUN_005857E0` at `0x5EA9C1`, its `+0x08` times the modifier) is added when `rw+0x1C` is set.
-            let count = match rw.flags & 3 {
-                0 => self.weapon_row(weapon, |s, k| s.weapon_projectile_base_row(k)).map_or(0, |b| i32::from(b.max_ammo_reserve as i16)),
-                1 => self.weapon_row(weapon, |s, k| s.weapon_thrown_row(k)).map_or(0, |t| t.max_ammo_reserve as i32),
+            // `0x5EA930`: a gun's `MaxAmmoReserve` (signed word `+0x1E`) and `MaxAmmoReserveModifier` (signed byte `+0x27`), a
+            // thrown weapon's `WeaponThrown +0x04` and `+0x08`; when `rw+0x1C` is set the owner's `ControllerPlayer +0x08`
+            // (`BrawnModifier`, `0x5EAA30..0x5EAA47`) times the modifier is added.
+            let (count, modifier) = match rw.flags & 3 {
+                0 => self
+                    .weapon_row(weapon, |s, k| s.weapon_projectile_base_row(k))
+                    .map_or((0, 0), |b| (i32::from(b.max_ammo_reserve as i16), i32::from(b.max_ammo_reserve_modifier as i8))),
+                1 => self.weapon_row(weapon, |s, k| s.weapon_thrown_row(k)).map_or((0, 0), |t| (t.max_ammo_reserve as i32, t.max_ammo_reserve_modifier as i32)),
+                _ => (0, 0),
+            };
+            let brawn = match (rw.player != 0, self.stream()) {
+                (true, Some(stream)) => stream.borrow().object_controller_player(rw.owner).map_or(0, |c| c.brawn_modifier),
                 _ => 0,
             };
-            if rw.player != 0 && !UPGRADE_REPORTED.swap(true, Ordering::Relaxed) {
-                eprintln!("[unported] Weapon.GetMaxReserveAmmo 0x5EA9C1: the owner player's row (`+0x08` times MaxAmmoReserveModifier) is not read; the count is returned without it");
-            }
-            return count;
+            return count + brawn * modifier;
         }
         self.weapons.get(&weapon).map(|w| w.max_reserve).unwrap_or(WeaponState::default().max_reserve)
     }
