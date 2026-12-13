@@ -449,6 +449,6 @@ mod tests {
     fn a_body_cut_after_its_packfile_is_refused() {
         let body = include_bytes!("../tests/fixtures/phy2_crate_le.bin");
         let e = parse_phy2_records(body).unwrap_err();
-        assert_eq!(e, "PHY2 0x81C71C96: 12 nodes, 6 masses, 6 shapes end at 6640, past the 4528-byte body");
+        assert_eq!(e, "PHY2 0x81C71C96: 12 nodes, 6 masses, 6 shapes, 0 joints end at 6640, past the 4528-byte body");
     }
 }
