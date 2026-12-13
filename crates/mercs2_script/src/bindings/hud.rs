@@ -1035,6 +1035,30 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(slot(wid)) { if let Some(m) = w.minimap.as_mut() { m.focus_location = [x, y]; } } }
         Ok(())
     })?)?;
+    // `MinimapUpdate(id, x, y, fx, fy, fz, fx, fy, fz, rotation)` (`0x5B8EE0`): the focus to `+0x190..+0x198`
+    // and the rotation to `+0x148`. The first two numbers go to the recentre `0x61FB60`, which the port's
+    // widget pass does not need (the rect is the layout's).
+    let hh = host.clone();
+    b.real("MinimapUpdate", lua.create_function(move |_, (wid, _x, _y, fx, fy, fz, _gx, _gy, _gz, rotation): (Option<i64>, Option<f32>, Option<f32>, f32, f32, f32, f32, f32, f32, f32)| {
+        if let Some(t) = hh.borrow_mut().hud() {
+            if let Some(m) = t.get_mut(slot(wid)).and_then(|w| w.minimap.as_mut()) {
+                m.focus = [fx, fy, fz];
+                m.focus_location = [fx, fz];
+                m.rotation = rotation;
+            }
+        }
+        Ok(())
+    })?)?;
+    // `SetMinimapBorder(id, texture, w, h)` (`0x5B94C0`).
+    let hh = host.clone();
+    b.real("SetMinimapBorder", lua.create_function(move |_, (wid, name, w, h): (Option<i64>, String, f32, f32)| {
+        if let Some(t) = hh.borrow_mut().hud() {
+            if let Some(m) = t.get_mut(slot(wid)).and_then(|w| w.minimap.as_mut()) {
+                m.border = Some((name, w, h));
+            }
+        }
+        Ok(())
+    })?)?;
     // `_GuiInternal.MinimapAddObjective(uId, sName, nX, nY, nZ, nR, nG, nB, uGuid, nWidth, nHeight,
     //  sTexture, bSticky, bRotate, bOriented, nSortOrder)` — `mrxguibase.lua:1485` and the identical
     // `:1516`, reached from `MinimapWidget:AddObjective` (:1484) and `:AddObjectiveWithGuid` (:1512),
@@ -1134,7 +1158,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "CallFlashScriptFunction", "SendFlashInput", "SendFlashLeftAnalogInput", "SendFlashRightAnalogInput",
         "SetWidgetUpdateCallback", "SetWidgetUseResolutionCorrection", "SetWidgetUseNewRescale", "MinimapSetRotation",
         "MinimapSetRange", "SetMinimapRadius", "SetMinimapOwner", "MinimapSetPlayerLocation",
-        "MinimapSetFocusLocation", "MinimapAddObjective", "MinimapRemoveObjective",
+        "MinimapSetFocusLocation", "MinimapAddObjective", "MinimapRemoveObjective", "MinimapUpdate", "SetMinimapBorder",
     ];
     // The non-backed widget residue (callbacks / interpolation / pie-slice / clock / text+sprite
     // animation / flash VM input / PDA blips) → recorded HUD commands the widget runtime drains.
