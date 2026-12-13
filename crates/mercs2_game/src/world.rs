@@ -3125,6 +3125,15 @@ impl Mercs2Game {
                     if frame.primary_switch {
                         self.weapon_switch_step(ctx, mercs2_engine::script_host::WeaponSwitchStep::Primary);
                     }
+                    // The jump is posted to the state machine as `JumpMoving` / `JumpStationary` (`FUN_00423D10`): an action begin
+                    // `FUN_0051C200` has no case for, so it cancels a reload (`0x51C81E`).
+                    if let Some(jump) = frame.jump {
+                        let action = match jump {
+                            mercs2_engine::player::JumpCommand::Moving => 0x4BB7_1A5F,
+                            mercs2_engine::player::JumpCommand::Stationary => 0x5CBC_3867,
+                        };
+                        self.hero_action_begin(ctx, action);
+                    }
                     // The controller reads the world through `LocomotionQuery` rather than taking the collider,
                     // heightmap and watermap as separate parameters — it lives in `mercs2_player` now, and a
                     // leaf crate cannot name `mercs2_water` or the engine's heightmap. `SceneLocomotion`
@@ -3741,6 +3750,15 @@ impl Mercs2Game {
             }
             // The state machine's next action begins when the clip ends (INFERRED): the pending equip action is left behind.
             self.weapon_switch_step(ctx, WeaponSwitchStep::ActionBegin(0));
+        }
+    }
+
+    /// An action the port posts to the hero's state machine other than a clip it plays here begins: a playing reload is
+    /// cancelled (`0x51C81E`). The sprint request, the roll, the vehicle entry and the knock-down are not posted through here.
+    fn hero_action_begin(&mut self, ctx: &mut mercs2_engine::app::Ctx, action: u32) {
+        use mercs2_engine::combat::reload::{ACTION_RELOAD_IDLE, ACTION_RELOAD_RUN};
+        if self.hero_play.as_ref().is_some_and(|p| p.action == ACTION_RELOAD_IDLE || p.action == ACTION_RELOAD_RUN) {
+            self.cancel_hero_play(ctx, action);
         }
     }
 
