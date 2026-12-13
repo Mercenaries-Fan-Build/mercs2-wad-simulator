@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use mercs2_formats::ffcs::load_ffcs_archive;
-use mercs2_formats::phy2_wrapper::{mopp_object, parse_phy2_records, phy2_packfile, wp_array, Phy2Records, SHAPE_LEN};
+use mercs2_formats::phy2_wrapper::{mopp_object, parse_phy2_records, phy2_packfile, wp_array, Phy2Records};
 use mercs2_formats::sges::decompress_block;
 use mercs2_formats::ucfx::{extract_chunk_body, walk_decompressed_block};
 
@@ -23,8 +23,10 @@ struct Census {
     shapes: usize,
     /// Bodies with exactly one node that carries a mass record.
     single_root_bodies: usize,
-    /// Nodes whose `+0x30` is not null; every one points into the trailer.
-    word30_into_trailer: usize,
+    /// Joint records, those by kind and those no node names; none is named twice.
+    joints: usize,
+    joint_kinds: BTreeMap<u32, usize>,
+    unnamed_joints: usize,
     /// Nodes on a first-child chain whose parent is null.
     null_parent_under_a_chain: usize,
     nodes_with_mass_and_shape: usize,
@@ -102,13 +104,16 @@ fn every_phy2_record_set_in_vz_wad_decodes() {
             c.masses += r.masses.len();
             c.shapes += r.shapes.len();
             c.single_root_bodies += usize::from(r.roots().len() == 1);
-            let records_end = r.records_start + 68 * r.nodes.len() + 108 * r.masses.len() + SHAPE_LEN * r.shapes.len();
+            c.joints += r.joints.len();
+            for j in &r.joints {
+                *c.joint_kinds.entry(j.kind).or_default() += 1;
+            }
             let mut mass_users = vec![0usize; r.masses.len()];
             let mut shape_users = vec![0usize; r.shapes.len()];
+            let mut joint_users = vec![0usize; r.joints.len()];
             for n in &r.nodes {
-                if n.word30 != u32::MAX {
-                    assert!((records_end..body.len()).contains(&(n.word30 as usize)), "{tag}: node +0x30 = {} outside the trailer {records_end}..{}", n.word30, body.len());
-                    c.word30_into_trailer += 1;
+                if let Some(j) = n.joint {
+                    joint_users[j] += 1;
                 }
                 c.nodes_with_mass_and_shape += usize::from(n.mass.is_some() && n.shape.is_some());
                 if let Some(m) = n.mass {
@@ -119,6 +124,8 @@ fn every_phy2_record_set_in_vz_wad_decodes() {
                 }
             }
             assert!(mass_users.iter().all(|&u| u == 1), "{tag}: mass record users {mass_users:?}");
+            c.unnamed_joints += joint_users.iter().filter(|&&u| u == 0).count();
+            assert!(joint_users.iter().all(|&u| u <= 1), "{tag}: joint record users {joint_users:?}");
             assert!(shape_users.iter().all(|&u| u == 1), "{tag}: shape record users {shape_users:?}");
             for m in &r.masses {
                 c.computed_inertia += usize::from(m.inertia[0].to_bits() == 0x7F7F_FFFF);
@@ -149,7 +156,9 @@ fn every_phy2_record_set_in_vz_wad_decodes() {
         masses: 16488,
         shapes: 23755,
         single_root_bodies: 769,
-        word30_into_trailer: 455,
+        joints: 469,
+        joint_kinds: [(4, 448), (5, 7), (7, 7), (8, 7)].into_iter().collect(),
+        unnamed_joints: 14,
         null_parent_under_a_chain: 400,
         nodes_with_mass_and_shape: 0,
         computed_inertia: 3770,
