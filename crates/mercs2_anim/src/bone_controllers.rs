@@ -20,7 +20,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use mercs2_core::{d3dx, sine};
 use mercs2_formats::bone_controllers::{
-    mask_classes, AnimationResponseRecord, DoorCouplingRecord, DoorRecord, EntityRecords, ANIMATION_RESPONSE, BUILDER_CLASSES, DOOR, MESSAGE_DEFAULT,
+    mask_classes, AnimationResponseRecord, DoorCouplingRecord, DoorRecord, EntityRecords, LocalRotationRecord, ANIMATION_RESPONSE, BUILDER_CLASSES, DOOR, LOCAL_ROTATION,
+    MESSAGE_DEFAULT,
 };
 use mercs2_formats::hash::pandemic_hash_m2;
 use mercs2_formats::orchestrator::{activation_state_of, StateMachine, TemplateStates};
@@ -276,6 +277,101 @@ impl DoorController {
     }
 }
 
+/// `f32 [0xDF9ED4]` = 2π (`0x40C90FDB`): the angle's wrap (`0x67E7D0`).
+const TWO_PI: f32 = f32::from_bits(0x40C9_0FDB);
+
+/// `BoneCtrlLocalRotation` (vtable `0xBCD640`, 0x48 bytes, ctor in `FUN_00683D70` at `0x684348`), field
+/// for field. It turns one node about a local axis at a speed it ramps (alarm lamps, radar dishes,
+/// fans, turret barrels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalRotationController {
+    /// `+0x18` the record's `NAME`: what `CtrlRotation` (`0x513C00`) compares to a `VehiclePart` row's node.
+    pub name: u32,
+    /// `+0x1C` the HIER node the pose turns.
+    pub bone: u32,
+    /// `+0x20` the axis, in the node's reference frame.
+    pub axis: [f32; 3],
+    /// `+0x2C` the top speed, radians per second.
+    pub max_speed: f32,
+    /// `+0x30` the current speed.
+    pub speed: f32,
+    /// `+0x34` the acceleration.
+    pub acceleration: f32,
+    /// `+0x38` the deceleration.
+    pub deceleration: f32,
+    /// `+0x3C` the priority (slot 7, `0x685F20`).
+    pub priority: u32,
+    /// `+0x40` the angle, radians, in `[0, 2π]`.
+    pub angle: f32,
+    /// `+0x44` bit 0: the speed ramps (both acceleration and deceleration are non-zero).
+    pub ramps: bool,
+    /// `+0x44` bit 1: the controller is switched on (`CtrlRotation`).
+    pub on: bool,
+}
+
+impl LocalRotationController {
+    /// The ctor (`0x684348..0x6843DC`): the angle starts at 0, bit 1 clear, bit 0 set when both the
+    /// acceleration and the deceleration are non-zero; the speed starts at 0 when the speed ramps, else
+    /// at the top speed (a constant turn, whatever bit 1 says).
+    pub fn new(rec: &LocalRotationRecord) -> LocalRotationController {
+        let ramps = rec.acceleration != 0.0 && rec.deceleration != 0.0;
+        LocalRotationController {
+            name: rec.name,
+            bone: rec.bone,
+            axis: rec.axis,
+            max_speed: rec.speed,
+            speed: if ramps { 0.0 } else { rec.speed },
+            acceleration: rec.acceleration,
+            deceleration: rec.deceleration,
+            priority: rec.priority,
+            angle: 0.0,
+            ramps,
+            on: false,
+        }
+    }
+
+    /// The update (slot 2, `0x67E780`, `dt`). A ramping controller (bit 0): on, the speed becomes
+    /// `min(max, speed + acceleration·dt)`; off, `max(0, speed − deceleration·dt)`. Then (ramping or not)
+    /// the angle gains `speed·dt` and 2π is subtracted while the angle is above 2π.
+    pub fn update(&mut self, dt: f32) {
+        if self.ramps {
+            if self.on {
+                let v = self.acceleration * dt + self.speed;
+                self.speed = if self.max_speed > v { v } else { self.max_speed };
+            } else {
+                let v = self.speed - self.deceleration * dt;
+                self.speed = if v > 0.0 { v } else { 0.0 };
+            }
+        }
+        self.angle = self.speed * dt + self.angle;
+        while self.angle > TWO_PI {
+            self.angle -= TWO_PI;
+        }
+    }
+
+    /// The pose (slot 5, `0x67E810`): the 12 words `{t[4], q[4], s[4]}` left at the node's local, from the
+    /// skeleton's reference local `reference` of that node (as [`DoorController::pose`]).
+    /// R = S·M of the reference as the door's (`0x68E3D0`), qR = `FUN_008231D0(R)`; the axis is
+    /// transformed by R's rotation; qA = `FUN_0040B470(axis, angle)`; the rotation is the product of qA and
+    /// qR in the operation order of `0x67E8E8..0x67E9DE`; the translation is R row 3; scale (1, 1, 1).
+    pub fn pose(&self, reference: &[f32; 12]) -> [f32; 12] {
+        let rot = d3dx::matrix_rotation_quaternion(d3dx::quaternion_normalize([reference[4], reference[5], reference[6], reference[7]]));
+        let mut m = [0.0f32; 16];
+        for (r, row) in rot.iter().enumerate() {
+            m[4 * r..4 * r + 3].copy_from_slice(row);
+        }
+        m[12..16].copy_from_slice(&[reference[0], reference[1], reference[2], 1.0]);
+        let r = d3dx::matrix_multiply(&d3dx::matrix_scaling(reference[8], reference[9], reference[10]), &m);
+        let [rx, ry, rz, rw] = d3dx::matrix_to_quaternion(&r);
+        let [ax, ay, az, aw] = sine::axis_angle(d3dx::vec3_transform_normal(self.axis, &r), self.angle);
+        let x = ((rw * ax + rx * aw) - ry * az) + rz * ay;
+        let y = ((az * rx + ry * aw) + rw * ay) - rz * ax;
+        let z = ((rw * az - rx * ay) + rz * aw) + ry * ax;
+        let w = ((rw * aw - rx * ax) - ry * ay) - rz * az;
+        [r[12], r[13], r[14], 0.0, x, y, z, w, 1.0, 1.0, 1.0, 0.0]
+    }
+}
+
 /// The animation controller (`FUN_00693BB0` creates it, vtable `0xBCD358`, 0x18 bytes) of an entity
 /// with `AnimationResponse` records: the clips those records start. Its pose (slot 5, `0x67B5C0`) is
 /// the clip pose, priority 8.
@@ -294,6 +390,7 @@ impl AnimationController {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BoneController {
     Door(DoorController),
+    LocalRotation(LocalRotationController),
     Animation(AnimationController),
 }
 
@@ -303,6 +400,7 @@ impl BoneController {
     pub fn priority(&self) -> u32 {
         match self {
             BoneController::Door(_) => DoorController::PRIORITY,
+            BoneController::LocalRotation(c) => c.priority,
             BoneController::Animation(_) => AnimationController::PRIORITY,
         }
     }
@@ -321,15 +419,14 @@ pub struct NotYetPorted {
 }
 
 /// The classes the builder reads whose controller this module builds.
-pub const BUILT: [&str; 2] = [DOOR, ANIMATION_RESPONSE];
+pub const BUILT: [&str; 3] = [DOOR, LOCAL_ROTATION, ANIMATION_RESPONSE];
 
 /// The classes the builder reads whose controller this module does not build. An entity carrying one
 /// keeps the reference pose for that controller's nodes; [`BoneControllerRuntime::build`] says so once
 /// per class.
-pub const KNOWN_NOT_YET_PORTED: [NotYetPorted; 15] = [
+pub const KNOWN_NOT_YET_PORTED: [NotYetPorted; 14] = [
     NotYetPorted { class: "BoneCtrlLookAt", exe: "vt 0xBCD6D0, 0x20 B", census: "inside the ~30 vehicles at rest (README §1)", part: "plan part 4 item 6" },
     NotYetPorted { class: "BoneCtrlRotationCopy", exe: "vt 0xBCD718, 0x3C B", census: "no row in README §1", part: "plan part 4 item 6" },
-    NotYetPorted { class: "BoneCtrlLocalRotation", exe: "vt 0xBCD640, 0x48 B", census: "1 model, 0x757EAE95 of template 0x8000A166 (README §1)", part: "plan part 4 item 5" },
     NotYetPorted { class: "BoneCtrlLocalTranslation", exe: "vt 0xBCD688, 0x48 B", census: "no row in README §1", part: "plan part 4 (not itemised)" },
     NotYetPorted { class: "BoneCtrlStrapOn", exe: "FUN_00677420, 0x15C B", census: "humans (README §1: not counted among props)", part: "plan part 4 item 6" },
     NotYetPorted { class: "BoneCtrlTentacle", exe: "FUN_00678ED0, 0x90 B", census: "humans (README §1: not counted among props)", part: "plan part 4 item 6" },
@@ -417,6 +514,14 @@ impl BoneControllerRuntime {
                 rt.controllers.push(BoneController::Door(DoorController::new(entity, d, &records.door_couplings, &mut rt.posts)));
             }
         }
+        if records.carries(LOCAL_ROTATION) {
+            if records.local_rotations.is_empty() {
+                return Err(format!("entity 0x{entity:08X}: its class mask names BoneCtrlLocalRotation but it has no such record"));
+            }
+            for r in &records.local_rotations {
+                rt.controllers.push(BoneController::LocalRotation(LocalRotationController::new(r)));
+            }
+        }
         if records.carries(ANIMATION_RESPONSE) {
             let default_responses: Vec<AnimationResponseRecord> = records.animation_responses.iter().filter(|r| r.message == MESSAGE_DEFAULT).copied().collect();
             if !default_responses.is_empty() {
@@ -481,10 +586,28 @@ impl BoneControllerRuntime {
     pub fn update(&mut self, dt: f32) {
         let entity = self.entity;
         for c in &mut self.controllers {
-            if let BoneController::Door(d) = c {
-                d.update(dt, entity, &mut self.posts);
+            match c {
+                BoneController::Door(d) => d.update(dt, entity, &mut self.posts),
+                BoneController::LocalRotation(l) => l.update(dt),
+                BoneController::Animation(_) => {}
             }
         }
+    }
+
+    /// `CtrlRotation` (`0x513C00`) for the `VehiclePart` row node `node`: every `BoneCtrlLocalRotation`
+    /// controller whose `NAME` (`+0x18`) is `node` gets bit 1 of its `+0x44` set to `on`. Returns how
+    /// many it set.
+    pub fn set_local_rotation(&mut self, node: u32, on: bool) -> usize {
+        let mut n = 0;
+        for c in &mut self.controllers {
+            if let BoneController::LocalRotation(l) = c {
+                if l.name == node {
+                    l.on = on;
+                    n += 1;
+                }
+            }
+        }
+        n
     }
 
     /// Deliver `msg` to every controller (slot 11); `model_state` is the entity's `RuntimeModelState`
@@ -687,6 +810,7 @@ mod tests {
             doors: vec![DoorRecord { kind: 0, name: 0x1BC8_ADC4, node: 0x5E99_F424, axis: [1.0, 0.0, 0.0], open_angle: 45.0, time_to_open: 1.5, time_to_close: 1.5, start_open: 1 }],
             door_couplings: Vec::new(),
             animation_responses: vec![AnimationResponseRecord { name: 0xF762_18DD, message_type: 0, message: MESSAGE_DEFAULT, animation: 0x68C0_FEB2, looped: 1 }],
+            local_rotations: Vec::new(),
         }
     }
 
@@ -744,6 +868,8 @@ mod tests {
         }
         for c in BUILDER_CLASSES {
             let records = EntityRecords { classes: mercs2_formats::bone_controllers::class_mask(std::iter::once(c)), ..spotlight_records() };
+            let rotation = LocalRotationRecord { name: 1, bone: 1, axis: [0.0, 1.0, 0.0], speed: 1.0, acceleration: 0.0, deceleration: 0.0, priority: 10 };
+            let records = if c == LOCAL_ROTATION { EntityRecords { doors: Vec::new(), animation_responses: Vec::new(), local_rotations: vec![rotation], ..records } } else { records };
             let records = if BUILT.contains(&c) { records } else { EntityRecords { doors: Vec::new(), animation_responses: Vec::new(), ..records } };
             let rt = BoneControllerRuntime::build(7, &records).unwrap_or_else(|e| panic!("{c}: {e}"));
             assert_eq!(rt.unported(), if BUILT.contains(&c) { Vec::new() } else { vec![c] }, "{c}");
@@ -758,6 +884,32 @@ mod tests {
         assert!(e.contains("0x00ABCDEF"), "{e}");
         let e = BoneControllerRuntime::build(0x00AB_CDEF, &EntityRecords { classes: class_bits(DOOR), ..Default::default() }).unwrap_err();
         assert!(e.contains("Door"), "{e}");
+    }
+
+    /// The alarm tower's record (`0997FD5F`, axis Y, π rad/s, accel 1, decel 2): it ramps, starts off at 0,
+    /// gains `accel·dt` while on up to the top speed, loses `decel·dt` while off, and the angle wraps at 2π.
+    #[test]
+    fn local_rotation_ramps_and_wraps() {
+        let rec = LocalRotationRecord { name: 0x0997_FD5F, bone: 0x0997_FD5F, axis: [0.0, 1.0, 0.0], speed: 3.141_592, acceleration: 1.0, deceleration: 2.0, priority: 10 };
+        let mut c = LocalRotationController::new(&rec);
+        assert!(c.ramps && !c.on && c.speed == 0.0);
+        c.update(0.5);
+        assert_eq!((c.speed, c.angle), (0.0, 0.0));
+        c.on = true;
+        c.update(0.5);
+        assert_eq!(c.speed, 0.5);
+        for _ in 0..100 {
+            c.update(0.5);
+        }
+        assert_eq!(c.speed, rec.speed);
+        assert!(c.angle <= TWO_PI);
+        c.on = false;
+        c.update(1.0);
+        assert_eq!(c.speed, rec.speed - 2.0);
+        c.update(1.0);
+        assert_eq!(c.speed, 0.0);
+        let constant = LocalRotationController::new(&LocalRotationRecord { acceleration: 0.0, ..rec });
+        assert!(!constant.ramps && constant.speed == rec.speed);
     }
 
     fn class_bits(c: &str) -> u32 {
