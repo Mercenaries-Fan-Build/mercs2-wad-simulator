@@ -16,7 +16,7 @@ use mercs2_core::hibernation::{any_viewer_within, Viewer, MAX_VIEWERS};
 use mercs2_core::{RuntimePhysicalLinks, WorldRay, WorldRayHit, WorldRayQuery};
 
 use crate::components::{
-    DamageKeyComponent, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, DEFAULT_DAMAGE_KEY, PF_DYING,
+    DamageKeyComponent, RuntimeFlightNoise, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, DEFAULT_DAMAGE_KEY, PF_DYING,
     PF_EVERY_FRAME, PF_FLIGHT_NOISE, PF_HALF_RATE, PF_HERO, PF_LAUNCHED, PF_OUT, PF_PARITY, PF_REGISTERED, PF_SKIP,
     PF_TRACER, PF_WATER,
 };
@@ -65,6 +65,61 @@ pub struct Flown {
     pub out_of_world: bool,
 }
 
+/// A round's flight noise for one step: its RuntimeFlightNoise row, which the sub-steps write, and the random vectors they
+/// take (`FUN_006C2000`, each component in [-1, 1)), drawn by the caller, one per sub-step ([`Noise::sub_steps`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Noise {
+    pub row: RuntimeFlightNoise,
+    pub vectors: std::collections::VecDeque<[f32; 3]>,
+}
+
+impl Noise {
+    /// How many sub-steps [`integrate`] makes of `dt`, unless the round leaves the world box in one.
+    pub fn sub_steps(dt: f32) -> usize {
+        let (mut n, mut remaining) = (0, dt);
+        while remaining > 0.0 {
+            remaining -= if SUB_STEP > remaining { remaining } else { SUB_STEP };
+            n += 1;
+        }
+        n
+    }
+
+    /// `0x0052F553`–`0x0052F791`: the rotation `q` after a sub-step of `h` seconds, turned in its own axes
+    /// (`FUN_00824C00`) by the angles ([`mercs2_core::sine::euler`], `FUN_00823370`):
+    /// - mode 0 (not SelfCorrecting): the row's offset, the same each sub-step, whatever `h`;
+    /// - else `d = random · amplitude · (h · 0.5)`, `k = clamp(rate · h, −1, 1)`, and the turn `d − (offset − d) · k`, which
+    ///   the offset then takes up.
+    fn turn(&mut self, q: [f32; 4], h: f32) -> Result<[f32; 4], String> {
+        let row = &mut self.row;
+        let angles = if row.mode == 0 {
+            row.offset
+        } else {
+            let r = self.vectors.pop_front().ok_or("FUN_0052F450 0x0052F5DC: a sub-step of flight noise has no random vector drawn for it")?;
+            let half = h * 0.5;
+            let d = [r[0] * row.amplitude[0] * half, r[1] * row.amplitude[1] * half, r[2] * row.amplitude[2] * half];
+            let rate = row.rate * h;
+            let k = if -1.0 > rate {
+                -1.0
+            } else if rate > ONE {
+                ONE
+            } else {
+                rate
+            };
+            let turn = [0, 1, 2].map(|i| d[i] - (row.offset[i] - d[i]) * k);
+            row.offset = [0, 1, 2].map(|i| row.offset[i] + turn[i]);
+            turn
+        };
+        let [ax, ay, az, aw] = mercs2_core::sine::euler(angles);
+        let [x, y, z, w] = q;
+        Ok([
+            ax * w + x * aw - z * ay + az * y,
+            z * ax + ay * w + y * aw - az * x,
+            z * aw - y * ax + ay * x + az * w,
+            w * aw - x * ax - y * ay - z * az,
+        ])
+    }
+}
+
 /// The forward axis of a quaternion as the exe writes it: `s = 2 / (((x² + y²) + z²) + w²)`,
 /// `(y·(w·s) + x·(z·s), y·(z·s) − x·(w·s), (w·(w·s) + z·(z·s)) − 1)`.
 pub fn forward(q: [f32; 4]) -> [f32; 3] {
@@ -93,9 +148,9 @@ pub(crate) fn inside_box(p: [f32; 3]) -> bool {
 ///   pose takes the position and quaternion and its counter becomes `max(counter, c) + 1`, where `c`
 ///   starts at `max(counter, 1) + 1` (`0x0052FAB7`–`0x0052FB51`).
 ///
-/// A record with FlightNoise (flag `0x20`) takes `0x0052F553`–`0x0052F791`, which is not ported: an
-/// error at its first sub-step. A `dt` that is not above 0 flies nothing.
-pub fn integrate(gravity_scale: f32, speed: f32, flight_noise: bool, dt: f32, pose: &mut WeaponFrame, world: &FlightWorld) -> Result<Flown, String> {
+/// A record with FlightNoise (flag `0x20`) is turned at the head of each sub-step ([`Noise::turn`], `0x0052F553`–
+/// `0x0052F791`). A `dt` that is not above 0 flies nothing.
+pub fn integrate(gravity_scale: f32, speed: f32, mut noise: Option<&mut Noise>, dt: f32, pose: &mut WeaponFrame, world: &FlightWorld) -> Result<Flown, String> {
     let mut p = pose.pos;
     let mut q = pose.quat;
     let mut c = pose.stamp.max(1).wrapping_add(1);
@@ -108,8 +163,8 @@ pub fn integrate(gravity_scale: f32, speed: f32, flight_noise: bool, dt: f32, po
         let h = if SUB_STEP > remaining { remaining } else { SUB_STEP };
         let step = speed * h;
         flown = step + flown;
-        if flight_noise {
-            return Err("FUN_0052F450 0x0052F553-0x0052F791: the FlightNoise orientation is not ported".to_string());
+        if let Some(noise) = noise.as_deref_mut() {
+            q = noise.turn(q, h)?;
         }
         let fwd = forward(q);
         let next = if gravity_scale == 0.0 {
@@ -608,6 +663,7 @@ pub fn step<H: SceneHost + ?Sized>(
     rec: &mut RuntimeProjectile,
     guid: u32,
     owner: Option<RuntimeOwnerGuid>,
+    noise: Option<&mut Noise>,
     dt: f32,
     world: &FlightWorld,
     jobs: &mut RayJobs,
@@ -621,7 +677,7 @@ pub fn step<H: SceneHost + ?Sized>(
         from = [p1.pos[0] - fwd[0] * d, p1.pos[1] - fwd[1] * d, p1.pos[2] - fwd[2] * d];
         rec.pull_back = 0.0;
     }
-    let flown = integrate(rec.gravity_scale, rec.speed, rec.flags & PF_FLIGHT_NOISE != 0, dt, &mut p1, world)?;
+    let flown = integrate(rec.gravity_scale, rec.speed, noise, dt, &mut p1, world)?;
     if flown.out_of_world {
         rec.flags |= PF_OUT;
     }
@@ -1358,7 +1414,21 @@ impl FlightCalls for Flight<'_> {
         let owner = world.get::<&RuntimeOwnerGuid>(e).ok().map(|o| *o);
         let flight = FlightWorld { gravity: self.frame.gravity, mask: self.mask };
         let mut r = world.get::<&mut RuntimeProjectile>(e).map_err(|_| format!("projectile 0x{guid:08X}: its entity {e:?} has no RuntimeProjectile"))?;
-        step(&mut r, guid, owner, dt, &flight, self.jobs, &mut *self.host)
+        if r.flags & PF_FLIGHT_NOISE == 0 {
+            return step(&mut r, guid, owner, None, dt, &flight, self.jobs, &mut *self.host);
+        }
+        let mut row = world
+            .get::<&mut RuntimeFlightNoise>(e)
+            .map_err(|_| format!("projectile 0x{guid:08X}: FUN_0052F450 0x0052F4DF: flag 0x20 with no RuntimeFlightNoise row, which retail reads through null"))?;
+        let mut noise = Noise { row: *row, vectors: Default::default() };
+        if row.mode != 0 {
+            for _ in 0..Noise::sub_steps(dt) {
+                noise.vectors.push_back(self.host.random_vector()?);
+            }
+        }
+        let done = step(&mut r, guid, owner, Some(&mut noise), dt, &flight, self.jobs, &mut *self.host);
+        *row = noise.row;
+        done
     }
 
     /// `0x00532910`: [`crate::round_spawn::destroy_round`] with the spawn's pool and the host.
@@ -1684,7 +1754,7 @@ pub(crate) mod tests {
                 quat: [hexf(c[7], line), hexf(c[8], line), hexf(c[9], line), hexf(c[10], line)],
             };
             let gs = hexf(c[0], line);
-            let flown = integrate(gs, hexf(c[1], line), false, hexf(c[2], line), &mut pose, &world).unwrap_or_else(|e| panic!("{line}: {e}"));
+            let flown = integrate(gs, hexf(c[1], line), None, hexf(c[2], line), &mut pose, &world).unwrap_or_else(|e| panic!("{line}: {e}"));
             let got: Vec<u32> = pose.pos.iter().map(|v| v.to_bits()).chain([pose.stamp]).chain(pose.quat.iter().map(|v| v.to_bits())).collect();
             let want: Vec<u32> = (11..19).map(|i| if i == 14 { seq(c[i]) } else { hex(c[i], line) }).collect();
             assert_eq!(got, want, "{line}: the pose");
@@ -1697,14 +1767,53 @@ pub(crate) mod tests {
         assert_eq!((rows, outside, bent), (1800, 490, 1440), "G9 rows, out-of-world rows, gravity rows");
     }
 
-    /// FlightNoise records take a branch of `FUN_0052F450` the port does not have: an error, not a straight
-    /// flight; a dt of 0 flies nothing and never reaches it.
+    fn noise(offset: [f32; 3], amplitude: [f32; 3], rate: f32, mode: u8, vectors: &[[f32; 3]]) -> Noise {
+        Noise { row: RuntimeFlightNoise { offset, amplitude, rate, mode }, vectors: vectors.iter().copied().collect() }
+    }
+
+    /// The RPG Rocket's noise (20 degrees an axis, Damping 0, SelfCorrecting): a sub-step turns the round by the random
+    /// vector times the amplitude times half the time, and the offset is the sum of the turns. With Damping the turn pulls
+    /// the offset back. A sub-step with no vector drawn is an error; a dt of 0 flies nothing and turns nothing.
     #[test]
-    fn integrate_refuses_flight_noise() {
+    fn a_self_correcting_round_wanders_by_its_random_turns() {
+        let world = FlightWorld { gravity: [0.0, -9.0, 0.0], mask: BULLET_MASK };
+        let start = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] };
+        let (amp, dt) = (20f32.to_radians(), 1.0 / 60.0);
+        let mut pose = start;
+        let mut n = noise([0.0; 3], [amp; 3], 0.0, 1, &[[0.5, -1.0, 0.0], [0.5, 0.25, 0.0]]);
+        integrate(0.0, 50.0, Some(&mut n), dt, &mut pose, &world).unwrap();
+        let turn = amp * dt * 0.5;
+        assert_eq!(n.row.offset, [0.5 * turn, -turn, 0.0]);
+        let way = Vec3::from(forward(pose.quat));
+        // A positive pitch lowers the nose, a negative yaw turns it to -X. The table holds whole steps of 1/4096 turn, taken
+        // toward 0 after half a step is added: the pitch of 0.95 steps is 1, the yaw of -1.9 is -1. So the turns lean to the
+        // positive side, and a round drifts more than a fair random walk would.
+        let step = std::f32::consts::TAU / 4096.0;
+        assert!((way.y + step).abs() < 2e-5 && (way.x + step).abs() < 2e-5, "{way:?}, turn {turn}, step {step}");
+        assert!((Vec3::from(pose.pos).length() - 50.0 * dt).abs() < 1e-4, "the way flown is the speed's");
+        integrate(0.0, 50.0, Some(&mut n), dt, &mut pose, &world).unwrap();
+        assert_eq!(n.row.offset, [0.5 * turn + 0.5 * turn, 0.25f32.mul_add(turn, -turn), 0.0]);
+        assert!(integrate(0.0, 50.0, Some(&mut n), dt, &mut pose, &world).is_err(), "no vector drawn");
+        assert_eq!(integrate(0.0, 50.0, Some(&mut n), 0.0, &mut pose, &world), Ok(Flown { distance: 0.0, out_of_world: false }));
+
+        // Damping 5, the offset 0.1 rad and no random part: a twelfth of it goes back.
+        let mut damped = noise([0.1, 0.0, 0.0], [amp; 3], 5.0, 1, &[[0.0; 3]]);
+        integrate(0.0, 50.0, Some(&mut damped), dt, &mut start.clone(), &world).unwrap();
+        assert!((damped.row.offset[0] - 0.1 * (1.0 - 5.0 * dt)).abs() < 1e-6, "{:?}", damped.row.offset);
+    }
+
+    /// A round that does not correct itself is turned by its offset once a sub-step, whatever the sub-step's length, and the
+    /// offset stays.
+    #[test]
+    fn a_round_that_does_not_correct_itself_turns_by_its_offset() {
         let world = FlightWorld { gravity: [0.0, -9.0, 0.0], mask: BULLET_MASK };
         let mut pose = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] };
-        assert!(integrate(0.0, 42.5, true, 1.0 / 60.0, &mut pose, &world).is_err());
-        assert_eq!(integrate(0.0, 42.5, true, 0.0, &mut pose, &world), Ok(Flown { distance: 0.0, out_of_world: false }));
+        let mut n = noise([0.0, 0.05, 0.0], [0.0; 3], 0.0, 0, &[]);
+        assert_eq!(Noise::sub_steps(0.1), 2);
+        integrate(0.0, 1.0, Some(&mut n), 0.1, &mut pose, &world).unwrap();
+        assert_eq!(n.row.offset, [0.0, 0.05, 0.0]);
+        let way = forward(pose.quat);
+        assert!((way[0].atan2(way[2]) - 0.1).abs() < 2e-3, "two sub-steps of 0.05 rad: {way:?}");
     }
 
     struct NoPhysics;
@@ -2037,7 +2146,7 @@ pub(crate) mod tests {
                 host.fake.insert(0x4004_9F9B, FakeProjectileRow { range: f32::from_bits(w[0]), placed: frame_of(&w[1..9]), recorded: frame_of(&w[9..17]) });
                 rec.flags = hex(c[36], line);
             }
-            step(&mut rec, 0x4004_9F9B, own, hexf(c[2], line), &world, &mut jobs, &mut host).unwrap_or_else(|e| panic!("{line}: {e}"));
+            step(&mut rec, 0x4004_9F9B, own, None, hexf(c[2], line), &world, &mut jobs, &mut host).unwrap_or_else(|e| panic!("{line}: {e}"));
             assert_eq!(*calls.borrow(), ["P"], "{line}: one SceneObject frame read");
             if c.len() == 38 {
                 let r = host.fake[&0x4004_9F9B];
@@ -2086,10 +2195,10 @@ pub(crate) mod tests {
         let mut jobs = RayJobs::default();
         let calls = std::cell::RefCell::new(Vec::new());
         let mut scene = G20Host { scene: WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] }, calls: &calls, fake: Default::default() };
-        step(&mut rec, 0x4000_0003, Some(RuntimeOwnerGuid(0x4000_0001)), 1.0 / 60.0, &world, &mut jobs, &mut scene).unwrap();
+        step(&mut rec, 0x4000_0003, Some(RuntimeOwnerGuid(0x4000_0001)), None, 1.0 / 60.0, &world, &mut jobs, &mut scene).unwrap();
         assert_eq!((rec.ignore, jobs.requests()[0].ignore, jobs.requests()[0].ignore_flag), (0x4000_0001, 0x4000_0001, 1));
         assert_eq!(rec.ray, 1, "generation 0, slot 0");
-        step(&mut rec, 0x4000_0003, Some(RuntimeOwnerGuid(0x4000_0009)), 1.0 / 60.0, &world, &mut jobs, &mut scene).unwrap();
+        step(&mut rec, 0x4000_0003, Some(RuntimeOwnerGuid(0x4000_0009)), None, 1.0 / 60.0, &world, &mut jobs, &mut scene).unwrap();
         assert_eq!(rec.ignore, 0x4000_0001, "+0x78 is set once");
     }
 
@@ -3200,7 +3309,7 @@ pub(crate) mod tests {
             let out = if c[2] == "S" {
                 let mut jobs = RayJobs { generation: 7, ..Default::default() };
                 jobs.requests.extend(std::iter::repeat_n(RayRequest { from: [0.0; 3], to: [0.0; 3], mask: 0, ignore: 0, ignore_flag: 0, tag: 0 }, 4));
-                step(rec, guid, own, *dt, &world, &mut jobs, host).unwrap_or_else(|e| panic!("{line}: {e}"));
+                step(rec, guid, own, None, *dt, &world, &mut jobs, host).unwrap_or_else(|e| panic!("{line}: {e}"));
                 let q = jobs.requests.last().unwrap();
                 q.from.iter().chain(q.to.iter()).map(|v| format!("0x{:08X}", v.to_bits())).chain([q.mask, q.ignore, u32::from(q.ignore_flag)].map(|w| format!("0x{w:08X}"))).collect::<Vec<_>>().join(",")
             } else {
