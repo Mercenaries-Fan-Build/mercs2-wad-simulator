@@ -477,6 +477,9 @@ pub struct TemplateRecords {
     /// `EntranceParameters` (container `0x17BD858`): an entrance template's record
     /// ([`mercs2_formats::entrance_link::template_entrance_parameters`]).
     pub entrance_parameters: std::collections::BTreeMap<u32, mercs2_formats::entrance_link::EntranceParameters>,
+    /// `EntranceToSeat` (container `0xDF8288`): a seat template's rows, in order
+    /// ([`mercs2_formats::entrance_link::template_entrance_to_seat`]).
+    pub entrance_to_seat: std::collections::BTreeMap<u32, Vec<mercs2_formats::entrance_link::EntranceToSeat>>,
     /// `RiderLink` (container `0xDF8408`): the templates' adds in the archive's order
     /// ([`mercs2_formats::seat_link::template_rider_link_seeds`]), which seed the streaming world's relation.
     pub rider_link_seeds: Vec<mercs2_formats::seat_link::LinkSeed>,
@@ -731,6 +734,7 @@ impl TemplateRecords {
             physical_links: mercs2_formats::physical_link::template_physical_links(we)?,
             entrance_links: mercs2_formats::entrance_link::template_entrance_links(we)?,
             entrance_parameters: mercs2_formats::entrance_link::template_entrance_parameters(we)?,
+            entrance_to_seat: mercs2_formats::entrance_link::template_entrance_to_seat(we)?,
             rider_link_seeds: mercs2_formats::seat_link::template_rider_link_seeds(we)?,
             seat_link_seeds: mercs2_formats::seat_link::template_seat_link_seeds(we)?,
             equipment_link_seeds: mercs2_formats::seat_link::template_equipment_link_seeds(we)?,
