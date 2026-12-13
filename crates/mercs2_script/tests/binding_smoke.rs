@@ -35,6 +35,15 @@ impl EngineHost for SmokeHost {
     fn object_activation_state(&self, guid: u64) -> Option<u8> {
         self.guids.borrow().state(u32::try_from(guid).ok()?)
     }
+    fn object_has_ai_row(&self, _guid: u64) -> bool {
+        false
+    }
+    fn object_ai_agent_live(&self, _guid: u64) -> bool {
+        false
+    }
+    fn object_physics_owner_links(&self, _guid: u64) -> Option<usize> {
+        None
+    }
     /// This host keeps no HibernationControl rows, so every key takes the default (`DAT_00DFDB5C`).
     fn object_hibernation_distance(&self, _guid: u64) -> f32 {
         -1.0
