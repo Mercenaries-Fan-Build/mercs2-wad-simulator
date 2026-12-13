@@ -1695,6 +1695,24 @@ impl GameScriptHost {
         Ok(r)
     }
 
+    /// Every rider whose vehicle is dead leaves his seat ([`crate::game_world::StreamingWorld::eject_rider`]); answers
+    /// `(rider, vehicle)` of each.
+    pub fn eject_riders_of_dead_vehicles(&mut self) -> Result<Vec<(u32, u64)>, String> {
+        let dead: Vec<(u64, u64, String)> = self.seated().into_iter().filter(|(_, v, _)| !self.object_is_alive(*v)).collect();
+        let mut out = Vec::new();
+        if dead.is_empty() {
+            return Ok(out);
+        }
+        let stream = self.stream.clone().ok_or_else(|| "eject: no streaming world attached".to_string())?;
+        for (rider, vehicle, code) in dead {
+            let r = u32::try_from(rider).map_err(|_| format!("eject: rider 0x{rider:X} is not a key"))?;
+            stream.try_borrow_mut().map_err(|_| "eject: the streaming world is borrowed".to_string())?.eject_rider(r)?;
+            self.pending_seat_events.push((rider, vehicle, code, "x"));
+            out.push((r, vehicle));
+        }
+        Ok(out)
+    }
+
     /// Who is in `vehicle`, as `(rider, seat kind)` pairs, in the seat relations' cursor order
     /// ([`crate::game_world::StreamingWorld::riders_in`]).
     pub fn riders_of(&self, vehicle: u64) -> Vec<(u64, String)> {
