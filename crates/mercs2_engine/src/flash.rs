@@ -287,7 +287,15 @@ impl FlashStage {
     /// `wads` in lookup order, the last mounted first. Every language but Russian reads `fonts_enext`
     /// (`FUN_0060E9C0`).
     pub fn open(wads: &[String], language: &str) -> Result<FlashStage, String> {
-        let mut assets = WadImages::open(wads)?;
+        Self::with_assets(WadImages::open(wads)?, language)
+    }
+
+    /// The stage of a running level: `wads` are its mounted archives ([`WadImages::open_stack`]).
+    pub fn open_play(wads: &[String], language: &str) -> Result<FlashStage, String> {
+        Self::with_assets(WadImages::open_stack(wads)?, language)
+    }
+
+    fn with_assets(mut assets: WadImages, language: &str) -> Result<FlashStage, String> {
         let strings = Rc::new(assets.strings(language)?);
         let font = if language == "russian" { "fonts_ru" } else { "fonts_enext" };
         let fonts = Rc::new(FontLib::from_movie(&read_movie(&mut assets, font)?)?);
