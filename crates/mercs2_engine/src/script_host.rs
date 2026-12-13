@@ -2149,15 +2149,17 @@ impl GameScriptHost {
         let words = match vehicle.and_then(|v| u32::try_from(v).ok()) {
             Some(v) => {
                 let (name, association) = self.seat_view(|sw| (sw.localized_name(v), sw.faction_of(v))).unwrap_or((None, 0));
-                // The faction the exe pushes is the name-hash guid `0x588350` and the table `0xDF6BBC` make from the
-                // vehicle's Association (`0x5F0EBE..0x5F0EF1`); the port holds the Association as the faction object's
-                // guid and has no map to that hash, so the plate gets no faction: its Lua then takes the PMC icon, which
-                // only shows while disguised.
-                if association != 0 {
-                    static ONCE: std::sync::Once = std::sync::Once::new();
-                    ONCE.call_once(|| println!("[unported] GuiVehicleNameUpdate 0x5F0EBE: the faction guid of a vehicle's Association (0x588350, table 0xDF6BBC) is not mapped to its name hash: the plate is sent no faction (Association {association:#x})"));
-                }
-                vec![v, name.unwrap_or(0), 0]
+                // The faction the exe pushes (`0x588350` and the table `0xDF6BBC`, `0x5F0EBE..0x5F0EF1`) is the name hash
+                // of the faction's template, the keys of `_tFactionTextures` (mrxguihudvehicledisguise.lua:Init); the
+                // capture of the new game holds the opening boat's icon as `HUD_faction_CV`, the Civ hash. The port holds
+                // the Association as the template's registry key, so the faction is the template whose key it is. INFERRED:
+                // that the two tables of the exe map exactly so; PROVEN only for the boat of the capture.
+                let guids = self.guids.borrow();
+                let faction = mercs2_faction::factions::FACTION_TEMPLATES
+                    .iter()
+                    .find(|t| association != 0 && guids.key_by_name_hash(pandemic_hash_m2(t)) == Some(association))
+                    .map_or(0, |t| mercs2_faction::factions::faction_guid(t));
+                vec![v, name.unwrap_or(0), faction]
             }
             None => vec![0; 3],
         };
@@ -8708,14 +8710,12 @@ end
             // counters (53..70 and 71..93, `MrxGuiHudAmmoCountersNew`: `GuiShowAmmoCounter`,
             // `GuiWeaponEquippedUpdate`, `GuiAmmoUpdate`; their count texts 70 and 90..92 also take
             // their colour there), the health counter (94..102, `MrxGuiHudHealthCounter`, its text 102
-            // colour), the vehicle display (189..194, `MrxGuiHudVehicleDisguise`:
-            // `GuiVehicleNameUpdate`) and the tutorial text (217, `MrxGuiTutorial`). Their visible flag
+            // colour) and the tutorial text (217, `MrxGuiTutorial`). Their visible flag
             // and alpha (and, on 70 and 102, the text colour) are what the capture holds after those
             // events. The list shrinks as the engine feeds the events.
             const HUD_STATE_SLOTS: &[usize] = &[
                 31, 32, 33, 35, 36, 37, 38, 43, 44, 45, 46, 56, 57, 58, 60, 61, 62, 64, 65, 66, 67, 68, 69, 70, 74, 75, 76,
-                78, 79, 80, 81, 82, 84, 85, 86, 87, 88, 89, 90, 91, 92, 96, 97, 98, 99, 100, 101, 102, 189, 190, 191,
-                192, 193, 194, 217,
+                78, 79, 80, 81, 82, 84, 85, 86, 87, 88, 89, 90, 91, 92, 96, 97, 98, 99, 100, 101, 102, 217,
             ];
             let table = include_str!("../../mercs2_ui/tests/g1/new_game.tsv");
             let mut lines = table.lines();
