@@ -3467,7 +3467,7 @@ impl EngineHost for GameScriptHost {
     fn vehicle_hijack_state(&self, veh: u64) -> String {
         self.hijacks.get(&veh).map(|f| f.state.name()).unwrap_or("idle").to_string()
     }
-    fn vehicle_set_parts(&mut self, veh: u64, part: &str, on: bool) {
+    fn vehicle_set_parts(&mut self, veh: u64, part: &str, on: bool) -> bool {
         match mercs2_formats::vehicle_part::lamp_part_id(part) {
             Some(id) => self.pending_part_switches.push((veh as u32, id, on)),
             None => {
@@ -3476,6 +3476,7 @@ impl EngineHost for GameScriptHost {
                 }
             }
         }
+        mercs2_formats::vehicle_part::set_parts_name(part)
     }
     fn vehicle_set_turret(&mut self, veh: u64, pitch: Option<f32>, yaw: Option<f32>, spin: Option<bool>) {
         let aim = self.turrets.entry(veh).or_insert_with(crate::vehicle::TurretAim::new);
