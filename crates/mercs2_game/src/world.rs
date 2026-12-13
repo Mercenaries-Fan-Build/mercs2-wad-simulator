@@ -4455,9 +4455,15 @@ impl Mercs2Game {
         }
         // The vehicle's speed (`Object.GetVelocity`, the actor's `vtbl+0x4C` of `0x53C660`).
         let speed_squared = {
-            use mercs2_engine::script::EngineHost;
-            let s = self.script_host.borrow().object_velocity(vehicle);
-            s * s
+            let w = world.borrow();
+            let body = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k)).and_then(|e| {
+                let v = w.get::<&mercs2_engine::vehicle::Vehicle>(e).ok().map(|v| v.handle)?;
+                self.runtime.havok_game.car(v).and_then(|c| c.bodies.first().copied()).or_else(|| w.get::<&mercs2_engine::vehicle::boat_havok::BoatHavok>(e).ok().map(|b| b.body))
+            });
+            body.map_or(0.0, |b| {
+                let v = self.runtime.havok.motion(b).linear_velocity;
+                v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
+            })
         };
         let begun = self.script_host.borrow_mut().begin_exit(hero_key, speed_squared);
         match begun {
