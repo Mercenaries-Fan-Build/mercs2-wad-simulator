@@ -7635,7 +7635,7 @@ mod tests {
         // A rider of a seat without bIsRiderVulnerable has its phantom out of the world and its link
         // all the same (the new-game hero: one link, phantom out): A holds.
         let c = human(&mut r.ecs, 0x4004_B453);
-        let shut =mercs2_formats::seat_link::SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: false, word: 0x1001 };
+        let shut =mercs2_formats::seat_link::SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: false, word: 0x1001, min_ditch_speed_bits: 0x40A0_0000 };
         let n = apply_human_ops(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, vec![op(c, 0x4004_B453)], &mut |_| Ok(Riding::Seated(Some(shut))), &seat, &mut aw)
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((n.activated, n.pending), (1, 0));
@@ -7830,7 +7830,7 @@ mod tests {
         use crate::locomotion::{activate_human, change_seat, follow_humans, remove_human, Riding};
         use mercs2_formats::seat_link::SeatFlags;
         use mercs2_physics::hkp::character::HumanPhysicsActor;
-        let driver = SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: false, word: 0x1001 };
+        let driver = SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: false, word: 0x1001, min_ditch_speed_bits: 0x40A0_0000 };
         let car = SeatFlags { rider_vulnerable: true, word: 0x1101, ..driver };
         let mut r = Rig::default();
         let floor = r.unit(5, vec![fixed_block(Vec3::new(-5.0, -1.0, -5.0), Vec3::new(5.0, 0.2, 5.0))], ORIGIN)[0];
@@ -7897,7 +7897,7 @@ mod tests {
         use crate::locomotion::{activate_human, seated_humans_follow_rows, Riding};
         use mercs2_formats::seat_link::SeatFlags;
         use mercs2_physics::hkp::character::HumanPhysicsActor;
-        let car = SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: true, word: 0x1101 };
+        let car = SeatFlags { driver: true, gunner: false, cargo: false, player_usable: true, rider_vulnerable: true, word: 0x1101, min_ditch_speed_bits: 0x40A0_0000 };
         let mut r = Rig::default();
         let e = r.ecs.spawn((mercs2_core::Transform::from_translation(Vec3::ZERO),));
         activate_human(&mut r.ecs, &mut r.game, &mut r.world, e, 0x4000_5398, &mattias(), Vec3::ZERO, Riding::Seated(Some(car))).unwrap_or_else(|e| panic!("{e}"));
