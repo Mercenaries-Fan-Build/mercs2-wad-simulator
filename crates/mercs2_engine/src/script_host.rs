@@ -2459,6 +2459,16 @@ impl GameScriptHost {
     }
 }
 
+/// The weight of a script's goal (`0x5A4860`).
+fn goal_weight(priority: mercs2_script::AiPriority<'_>) -> f32 {
+    use crate::ai::mind::{priority_weight, SCRIPT_WEIGHT};
+    match priority {
+        mercs2_script::AiPriority::Number(n) if n >= 0.0 => n,
+        mercs2_script::AiPriority::Name(n) => priority_weight(mercs2_formats::hash::pandemic_hash_m2(n)).unwrap_or(SCRIPT_WEIGHT),
+        _ => SCRIPT_WEIGHT,
+    }
+}
+
 impl EngineHost for GameScriptHost {
     /// The local player's slot 0. The slot's let-through mask is all bits: what the exe writes to it is not read yet
     /// (the GUI clears it in menus, `gui_widgets/README.md`), so gameplay answers every button.
@@ -3042,18 +3052,49 @@ impl EngineHost for GameScriptHost {
 
     // ===== AI order surface → the recovered mechanism (`crate::ai::AiWorld`). =====
     fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, at: Option<[f32; 3]>, priority: mercs2_script::AiPriority<'_>) -> Option<i64> {
-        use crate::ai::mind::{priority_weight, SCRIPT_WEIGHT};
-        let weight = match priority {
-            mercs2_script::AiPriority::Number(n) if n >= 0.0 => n,
-            mercs2_script::AiPriority::Name(n) => priority_weight(mercs2_formats::hash::pandemic_hash_m2(n)).unwrap_or(SCRIPT_WEIGHT),
-            _ => SCRIPT_WEIGHT,
-        };
         let thinks = self.thinks(guid);
-        let given = self.ai.borrow_mut().give_goal(guid as u32, thinks, goal, target as u32, at, weight);
+        let given = self.ai.borrow_mut().give_goal(guid as u32, thinks, goal, target as u32, at, goal_weight(priority));
         if given.is_none() {
             println!("[mind] Ai.Goal \"{goal}\" for 0x{guid:08X}: the goal kind of this verb is not read (0x5A6D90); refused");
         }
         given
+    }
+    /// `0x5A62E0`: where he joins the path is worked out when the goal is given: at its first or last point, or at the place
+    /// of it nearest to him.
+    fn ai_path_goal(&mut self, guid: u64, path: u64, how: mercs2_script::AiPath, priority: mercs2_script::AiPriority<'_>) -> Option<i64> {
+        use crate::ai::mind::{Along, PathEnd};
+        use crate::ai::nav::{nearest_on_path, EntityTransform};
+        use mercs2_core::glam::Vec3;
+        let hash = mercs2_formats::hash::pandemic_hash_m2;
+        let stream = self.stream()?;
+        let stream = stream.try_borrow().ok()?;
+        let row = self.guids.borrow().scene(path as u32).copied();
+        let (Some(spline), Some(row)) = (stream.path_of(path as u32), row) else {
+            println!("[mind] Ai.Goal \"PathMove\" for 0x{guid:08X}: 0x{path:08X} is no path; refused (0x5A639F)");
+            return None;
+        };
+        let place = EntityTransform { pos: row.pos.into(), quat: row.quat };
+        let last = spline.points.len().checked_sub(1)? as i32;
+        let (start, at) = if how.start != 0 && how.start != hash("Nearest") {
+            let end = if how.reverse { hash("First") } else { hash("Last") };
+            let i = if how.start == end { last } else { 0 };
+            (i, spline.points[i as usize])
+        } else {
+            let from = Vec3::from(self.position_of(guid)?) - place.pos;
+            let from = mercs2_core::glam::Quat::from_array(place.quat).normalize().inverse() * from;
+            let on = |i: usize, t: f32| Vec3::from(spline.evaluate(i as i32, t).map_or([0.0; 3], |p| p.0));
+            let (i, t) = nearest_on_path(&spline.arcs, &on, from, &mut self.game_rng.borrow_mut());
+            (i as i32, on(i, t).to_array())
+        };
+        let after = if how.mode == hash("Loop") {
+            PathEnd::Loop
+        } else if how.mode == hash("Bounce") {
+            PathEnd::Bounce
+        } else {
+            PathEnd::Stop
+        };
+        let along = Along { start, after, reverse: how.reverse, haste: how.haste, timeout: how.timeout };
+        Some(self.ai.borrow_mut().give_path(guid as u32, stream.has_ai_record(guid as u32), path as u32, place.to_world(at), along, goal_weight(priority)))
     }
     fn ai_remove_goal(&mut self, guid: u64, handle: u32) -> bool {
         let thinks = self.thinks(guid);
