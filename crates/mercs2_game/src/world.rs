@@ -5536,13 +5536,14 @@ impl Mercs2Game {
     /// The agents' think (`0x58E9C0`, after the sweep of their records) and what they order their bodies and weapons to do
     /// ([`mercs2_engine::minds`]).
     fn think_minds(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, dt: f32) {
+        let shots = self.script_host.borrow_mut().shots_fired();
         let orders = {
             let solid = self.runtime.gameplay.physics();
             let mut ai = self.runtime.ai.borrow_mut();
             let rng = self.script_host.borrow().game_rng();
             let players = self.script_host.borrow().player().roster.iter().filter(|p| p.character != 0).map(|p| (p.character as u32, self.player.gait as u8)).collect();
             let mut asks = mercs2_engine::minds::Asks { havok: &self.runtime.havok, game: &self.runtime.havok_game, rng: &rng, reported: &mut self.mapper_reported, claims: Default::default(), throw_wait: 0.0, vehicles: Default::default(), players };
-            mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &mut asks)
+            mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &shots, &mut asks)
         };
         if orders.is_empty() {
             return;
