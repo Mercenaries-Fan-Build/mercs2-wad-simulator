@@ -84,6 +84,8 @@ pub struct GameplaySystems {
     fire_rng: Option<Rc<RefCell<mercs2_core::random::Lcg>>>,
     /// The fire path's and the round spawn's unported hand-offs already reported, by address.
     fire_reported: RefCell<std::collections::BTreeSet<u32>>,
+    /// What ended a step's [`Self::weapon_pass`] early, each said once.
+    weapon_pass_failed: std::collections::BTreeSet<String>,
     round_reported: RefCell<std::collections::BTreeSet<u32>>,
     /// The rounds the fire pass asked for in this step, run by the spawn workers after the tick ([`Self::weapon_pass`]).
     round_requests: Vec<crate::round_host::RoundRequest>,
@@ -193,6 +195,7 @@ impl GameplaySystems {
             fire_stream: None,
             fire_rng: None,
             fire_reported: RefCell::new(std::collections::BTreeSet::new()),
+            weapon_pass_failed: Default::default(),
             round_reported: RefCell::new(std::collections::BTreeSet::new()),
             round_requests: Vec::new(),
             fake_rows: std::collections::BTreeMap::new(),
@@ -939,7 +942,11 @@ impl GameplaySystems {
         crate::vehicle::drive_step_system(world, phys, &self.lut, dt);
         // Instance tick (not the static `update`) so the impact channel accumulates for draining. The rounds'
         // host is built from the shared GuidMap (borrowed per call) for this step and lends the delete queue it keeps.
-        self.weapon_pass(world, &*player, frame, water, damage, dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
+        if let Err(e) = self.weapon_pass(world, &*player, frame, water, damage, dt) {
+            if self.weapon_pass_failed.insert(e.clone()) {
+                println!("[weapons] the pass ended early in this step: {e}");
+            }
+        }
         // Destruction runs AFTER the weapon system, so this step's damage is already on `Health`
         // when the machines are advanced — retail drives transitions from damage messages, not from
         // a poll one frame stale. Produces the node-enable tables the render side mirrors onto the
