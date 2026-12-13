@@ -507,13 +507,16 @@ impl SeatedClips {
 }
 
 /// SetTransform for every vehicle the drive step moved: its SceneObject row takes its entity's
-/// transform, which queues the grid re-cell (`0x518140`).
+/// transform, which queues the grid re-cell (`0x518140`). It is the vehicle's own physics actor that writes it, the
+/// slot `0x432CD0` every PhysicsActor vtable (`0xBA8EA0`..`0xBAA2E8`) shares, so the physics listener skips it (`0x434EAF`)
+/// and the link tree's hears it ([`GuidMap::commit_actor_transform`]). Pushed back into the body it would put a car that
+/// stands still where the row's 16-bit rotation says, each frame anew.
 pub fn scene_follows_vehicles(world: &World, guids: &mut GuidMap) {
     for (e, _, t) in world.query::<(mercs2_core::Entity, &Vehicle, &Transform)>().iter() {
         let Some(key) = guids.key_of(e) else { continue };
         let (pos, quat) = (t.translation.to_array(), t.rotation.to_array());
         if guids.scene(key).is_some_and(|row| row.pos != pos || row.quat != quat) {
-            guids.set_transform(key, pos, quat);
+            guids.commit_actor_transform(key, pos, quat);
         }
     }
 }
@@ -620,6 +623,8 @@ mod tests {
         scene_follows_vehicles(&world, &mut guids);
         assert_eq!(guids.take_moved(), vec![7]);
         assert_eq!(guids.scene(7).unwrap().pos, [5.0, 0.0, 0.0]);
+        assert!(guids.take_transform_writes().is_empty(), "its own body does not hear it");
+        assert_eq!(guids.take_actor_commits().len(), 1, "the link tree does");
     }
 
     /// One row of the switch gate (`gate_data/seat_switch/rows_MM.tsv`, notes `vehicle_bodies/gate/seat_switch.py`).
