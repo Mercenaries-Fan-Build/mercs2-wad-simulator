@@ -1310,9 +1310,11 @@ pub trait EngineHost {
         let _ = guid;
         true
     }
-    /// `Object.SetVisible(guid, on)`.
-    fn object_set_visible(&mut self, guid: u64, on: bool) {
+    /// `Object.SetVisible(guid, on)` (`0x5D03B0`): `on` defaults to true; answers whether the guid has an instance
+    /// (`0x649C60`), false otherwise.
+    fn object_set_visible(&mut self, guid: u64, on: bool) -> bool {
         let _ = (guid, on);
+        false
     }
     /// `Object.GetHibernationDistance(guid)` (`0x005CF420`): the `Distance` of the HibernationControl row keyed by
     /// `guid` (`0x5857E0` on the table `0x017BD178`), else the default `DAT_00DFDB5C` = -1.0. The binding answers nil
