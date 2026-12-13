@@ -3531,6 +3531,10 @@ impl EngineHost for GameScriptHost {
         }
         self.health.get(&guid).map(|&(c, _)| c).unwrap_or(DEFAULT_MAX_HEALTH)
     }
+    /// A live entity with a `Health` component, or a shadow health entry (the pre-realize fallback above).
+    fn object_has_health_record(&self, guid: u64) -> bool {
+        self.health_of(guid).is_some() || self.health.contains_key(&guid)
+    }
     fn object_set_health(&mut self, guid: u64, hp: f32) {
         if self.with_health(guid, DEFAULT_MAX_HEALTH, |h| h.cur = hp.clamp(0.0, h.max)) {
             return;
