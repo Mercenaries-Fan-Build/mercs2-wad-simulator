@@ -458,8 +458,9 @@ impl GameRuntime {
         // (`0x4C9A1D`) and the physics stepper (`0x4C988F`). Node layout and job ids from the capture
         // (`0x014A2718`, `0x00D2D6FC` = 0x0E).
         self.water.advance_waterline_clock(dt);
-        if let Err(e) = self.gameplay.explosion_pass(&self.havok, &mut self.havok_game, dt) {
-            self.havok_game.note_unported(format!("[explosion] {e}"));
+        match self.gameplay.explosion_pass(&self.havok, &mut self.havok_game, &self.water.waterline(), dt) {
+            Ok(marks) => marks.into_iter().for_each(|m| self.push_impact(m)),
+            Err(e) => self.havok_game.note_unported(format!("[explosion] {e}")),
         }
         // The waterline the rounds' water test reads, a borrow of `self.water` beside `self.gameplay`.
         self.gameplay.tick(world, player, frame, &self.water.waterline(), &mut self.havok_game.damage_queue, dt);
