@@ -149,12 +149,14 @@ impl GameRuntime {
     /// keeps it (`FUN_00499810`); the object's frame unread, it stays where the hit put it and the read is logged once.
     fn spawn_impact_decal(&mut self, imp: &crate::combat::Impact) -> bool {
         if imp.kind == crate::combat::ImpactKind::Bullet {
-            if let Some(t) = imp.target {
-                if self.spawn_surface_marks(imp, t) {
-                    return true;
+            match imp.target {
+                Some(t) => {
+                    if !self.spawn_surface_marks(imp, t) {
+                        self.spawn_terrain_hit(imp, t);
+                    }
                 }
+                None => self.note_once("a bullet hit with no struck object recorded: no mark and no puff"),
             }
-            self.note_once("a bullet that hit the ground or an object with no RuntimeSceneObject: its surface is a terrain collider's subpart (HANDOVER_READS_6I section 4), whose per-cell table is not read here: no mark and no puff (retail gives none on grass or asphalt terrain, a dirt decal on dirt)");
             return true;
         }
         let Some(idx) = self.decal.spawn(impact_decal_type(imp.kind), imp.position, imp.normal, perp(imp.normal)) else { return false };
@@ -256,6 +258,37 @@ impl GameRuntime {
             }
         }
         true
+    }
+
+    /// A bullet's hit on what has no RuntimeSceneObject: a terrain cell, whose surface is its collider's subpart
+    /// ([`crate::havok::HavokGame::terrain_surface`]; `HANDOVER_READS_6I` section 4). That key is a row of the decal matrix the
+    /// round reads ([`Self::spawn_surface_marks`]'s choice), and its cell names the effect row and the puff template. The
+    /// cell's triangles that the exe's mark search would take are not read here: a terrain hit gets the puff and no mark.
+    fn spawn_terrain_hit(&mut self, imp: &crate::combat::Impact, t: crate::combat::ImpactTarget) {
+        let Some(tables) = self.impact_tables.clone() else {
+            self.note_once("a bullet hit the ground but the decal matrix and effect rows are not loaded: no puff");
+            return;
+        };
+        let surface = self.havok_game.terrain_surface(&self.havok, t.guid, imp.link_index, [imp.shape_key as u16, (imp.shape_key >> 16) as u16]);
+        if surface == 0 {
+            self.note_once(format!("a bullet hit 0x{:08X}, which has no RuntimeSceneObject and is not a terrain cell collider: no mark and no puff", t.guid));
+            return;
+        }
+        let matrix = if imp.hurts { &tables.matrix } else { &tables.matrix_b };
+        let cell = matrix.cell(surface, imp.damage_key);
+        self.note_once(format!(
+            "a hit on terrain surface 0x{surface:08X} by DamageKey 0x{:08X} (matrix {}): cell {cell:08X?}",
+            imp.damage_key,
+            if imp.hurts { "A" } else { "B" }
+        ));
+        let Some(cell) = cell else { return };
+        if crate::decal::effect_for(matrix, &tables.effects, surface, imp.damage_key).is_none() {
+            return;
+        }
+        self.note_once("the cell's effect row of a terrain hit names a mark, whose triangles (the terrain mesh the exe's search reads) are not read here: the puff only");
+        if cell[1] != 0 {
+            self.puffs.push(ImpactPuff { particle: cell[1], position: imp.position, normal: imp.normal });
+        }
     }
 
     /// A runtime driving `audio` (shared with the Lua `Sound.*` forwarding so one engine is both cued
