@@ -1684,6 +1684,9 @@ impl GameScriptHost {
         // The native drain of the door ring (`0x5FDA10` -> `0x5FEEA0`): the door sounds of the notifications.
         let category = self.door_sound_category;
         for m in self.door_ring.drain(category) {
+            if matches!(m.kind, mercs2_anim::bone_controllers::door_message::OPENING | mercs2_anim::bone_controllers::door_message::CLOSED) {
+                println!("[doors] the native drain takes type {} of door 0x{:08X} of entity 0x{:08X}; SoundEffect row: {}", m.kind, m.name, m.entity, if crate::sound_events::SoundSource::sound_effect(self, m.entity).is_some() { "yes" } else { "none, no sound is posted" });
+            }
             sounds.door_notification(m, &*self);
         }
         let seats = game.link_queue.pop(LINK_SOUND, crate::subscriber_queue::LINK_CAPACITY);
@@ -4649,6 +4652,22 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Vehicle.OpenDoor(veh, "pivot")` and `Vehicle.CloseDoor` put `{0 / 1, vehicle, hash("pivot"), 0}` on the door ring, where
+    /// the door controllers' drain takes them in order; the sound drain's copy still holds them (types 0 and 1 are not its).
+    #[test]
+    fn lua_door_calls_post_on_the_door_ring() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = ScriptHost::bare().unwrap_or_else(|e| panic!("{e}"));
+        sh.register_engine(host.clone()).unwrap_or_else(|e| panic!("{e}"));
+        sh.lua().globals().set("uVehicle", mercs2_script::Guid(0x4000_0001)).unwrap_or_else(|e| panic!("{e}"));
+        sh.eval::<()>("Vehicle.OpenDoor(uVehicle, \"pivot\") Vehicle.CloseDoor(uVehicle, \"pivot\")").unwrap_or_else(|e| panic!("{e}"));
+        let pivot = pandemic_hash_m2("pivot");
+        let got = host.borrow_mut().take_door_commands();
+        let want: Vec<_> = [0, 1].into_iter().map(|kind| mercs2_anim::bone_controllers::DoorMessage { kind, entity: 0x4000_0001, name: pivot, flag: 0 }).collect();
+        assert_eq!(got, want);
+        assert!(host.borrow_mut().take_door_commands().is_empty(), "taken once");
+    }
 
     /// With no streaming world attached there are no rows and no seats, so the two world reads answer what no row
     /// answers: the distance default -1.0 (`DAT_00DFDB5C`) and a nil driver. Each prints its own line; neither panics.
