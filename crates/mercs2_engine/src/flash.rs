@@ -243,7 +243,33 @@ pub struct FlashStage {
     commands: Vec<(String, String)>,
     /// Where each widget's movie last drew in play, to log a movie once per place.
     placed: BTreeMap<u64, [f32; 4]>,
+    /// What each Minimap widget's update (`0x620280`) has sent its movie.
+    minimaps: BTreeMap<u64, MinimapSend>,
 }
+
+/// `[+0x138]`, `[+0x1010]`, `[+0x1014]` and `[+0x100c]` of the Minimap widget: whether `minimapInitialize` is due,
+/// the last point sent to `currentLocation`, and the draws left before the next send.
+struct MinimapSend {
+    init_due: bool,
+    last: [f32; 2],
+    wait: i32,
+}
+
+impl Default for MinimapSend {
+    /// The constructor `0x61F720` (`0x61F925`, `0x61F948`, `0x61F963`, `0x61F98E`): the last point is
+    /// `[0xBEAC90]`, `[0xBEB634]` (999999, -999999), so the first update sends.
+    fn default() -> Self {
+        MinimapSend { init_due: true, last: [999999.0, -999999.0], wait: 0 }
+    }
+}
+
+/// `[0xBEB638]` and `[0xBEB630]` (260, 173.333): the two numbers `minimapInitialize` is sent (`0x620410`); the movie
+/// makes the zoom of them (twice the first) and the mask's scale (the second).
+const MINIMAP_INIT: [f32; 2] = [260.0, 173.33333];
+/// `[0xBEAD10]`, `[0xB9B724]`: what the update adds to the focus before `currentLocation` (`0x6204C0`).
+const MINIMAP_OFFSET: [f32; 2] = [35.0, 40.0];
+/// `[0xB97744]`: the squared distance the focus must move from the last point sent.
+const MINIMAP_MOVE_SQ: f32 = 4.0;
 
 /// The commands [`FlashStage::take_commands`] hands over.
 const ENGINE_COMMANDS: [&str; 8] = [
@@ -265,7 +291,44 @@ impl FlashStage {
         let strings = Rc::new(assets.strings(language)?);
         let font = if language == "russian" { "fonts_ru" } else { "fonts_enext" };
         let fonts = Rc::new(FontLib::from_movie(&read_movie(&mut assets, font)?)?);
-        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), placed: BTreeMap::new() })
+        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), placed: BTreeMap::new(), minimaps: BTreeMap::new() })
+    }
+
+    /// `FUN_00620280`'s sends to the movie of each Minimap widget: the first movie child of its parent
+    /// (`0x6216C0`) gets `minimapInitialize` once (`0x62042A`), then `currentLocation(focus + offset)` whenever the
+    /// focus has moved past the threshold and the draws since the last send have run out (`0x6204C0`). The
+    /// `tetherLocation` send (`0x621700`, every second, needs the owner's GPS target) is not ported: no target
+    /// exists in this port, and the exe's `0x62178D` path then sends nothing unless a tether was shown before.
+    fn drive_minimaps(&mut self, host: &Host) -> Result<(), String> {
+        let sends: Vec<(u64, u64, [f32; 2])> = {
+            let host = host.borrow();
+            let tree = host.widgets_ref();
+            tree.iter()
+                .filter_map(|(id, w)| {
+                    let focus = w.minimap.as_ref()?.focus_location;
+                    let flash = tree.children(w.parent?).into_iter().find(|c| self.movies.contains_key(c))?;
+                    Some((id, flash, focus))
+                })
+                .collect()
+        };
+        for (id, flash, focus) in sends {
+            let state = self.minimaps.entry(id).or_default();
+            let live = self.movies.get_mut(&flash).ok_or("the minimap's movie vanished")?;
+            if state.init_due {
+                live.invoke("minimapInitialize", &MINIMAP_INIT.map(|n| Value::Number(n as f64)))?;
+                state.init_due = false;
+            }
+            let point = [focus[0] + MINIMAP_OFFSET[0], focus[1] + MINIMAP_OFFSET[1]];
+            let (dx, dy) = (state.last[0] - point[0], state.last[1] - point[1]);
+            if state.wait < 1 && MINIMAP_MOVE_SQ < dx * dx + dy * dy {
+                state.wait = 2;
+                state.last = point;
+                live.invoke("currentLocation", &point.map(|n| Value::Number(n as f64)))?;
+            }
+            // The owner's sign draw (`0x61FC90`, `0x61FEAC`) takes one off after each send's frame.
+            state.wait -= 1;
+        }
+        Ok(())
     }
 
     /// The widget showing the shell's movie.
@@ -371,6 +434,7 @@ impl FlashStage {
         for (widget, request) in requests {
             self.serve(host, script, widget, request)?;
         }
+        self.drive_minimaps(host)?;
         let ids: Vec<u64> = self.movies.keys().copied().collect();
         for id in ids {
             let state = host.borrow().widgets_ref().get(id).and_then(|w| Some((w.visible, w.flash.as_ref()?.playing, w.flash.as_ref()?.play_speed)));
