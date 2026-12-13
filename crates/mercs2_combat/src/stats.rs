@@ -441,6 +441,8 @@ pub fn read_projectile_base(we: &WorldEntity) -> Result<BTreeMap<u32, WeaponProj
 /// and the per-upgrade count at `+0x08` for a thrown weapon (`MaxAmmoReserve`, `MaxAmmoReserveModifier`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WeaponThrown {
+    /// `+0x00` AmmoTemplate: what is thrown (`0x51A301`).
+    pub ammo_template: u32,
     /// `+0x04` MaxAmmoReserve.
     pub max_ammo_reserve: u32,
     /// `+0x08` MaxAmmoReserveModifier.
@@ -455,6 +457,10 @@ pub struct WeaponThrown {
 pub struct WeaponTemplates {
     pub projectile_base: BTreeMap<u32, WeaponProjectileBase>,
     pub thrown: BTreeMap<u32, WeaponThrown>,
+    /// `TriggerOnTimer` `+0x00`: how long after its making a thing goes off, in seconds.
+    pub timer: BTreeMap<u32, f32>,
+    /// `TimerResponse` `+0x00`: what comes in its place then.
+    pub timer_response: BTreeMap<u32, u32>,
     pub scatter: BTreeMap<u32, WeaponScatter>,
     pub barrel: BTreeMap<u32, WeaponBarrel>,
     pub effects: BTreeMap<u32, WeaponEffects>,
@@ -541,11 +547,14 @@ impl WeaponTemplates {
             projectile_base: read_projectile_base(we)?,
             thrown: read_class(we, "WeaponThrown", |f| {
                 Ok(WeaponThrown {
+                    ammo_template: f.word("AmmoTemplate")?,
                     max_ammo_reserve: f.word("MaxAmmoReserve")?,
                     max_ammo_reserve_modifier: f.word("MaxAmmoReserveModifier")?,
                     left_handed: f.bit_of_hash(0xD0B6_5ED6)?,
                 })
             })?,
+            timer: read_class(we, "TriggerOnTimer", |f| f.f32("TIME"))?,
+            timer_response: read_class(we, "TimerResponse", |f| f.word("SpawnGuid"))?,
             scatter: read_class(we, "WeaponScatter", |f| {
                 Ok(WeaponScatter {
                     low_skill_scatter: f.f32("LowSkillScatter")?,
