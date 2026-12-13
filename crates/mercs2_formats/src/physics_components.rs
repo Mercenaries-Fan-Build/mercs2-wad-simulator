@@ -30,6 +30,10 @@ pub const PROP_PHYSICS: &str = "_PropPhysics";
 pub const BUOYANCY: &str = "Buoyancy";
 /// The `PhysicsPropertyGravityScaler` component class.
 pub const GRAVITY_SCALER: &str = "PhysicsPropertyGravityScaler";
+/// The `PhysicsPropertyFakeContinuous` component class (container `0x17BC048`, one word `TYPE`): the
+/// common owner setup's action maker `0x432280` reads it by guid (`0x43228E`); a `TYPE` of 1 gives
+/// every link body a fake-continuous action (kind 4, `0x4507E0`), any other value kind 5 (`0x450130`).
+pub const FAKE_CONTINUOUS: &str = "PhysicsPropertyFakeContinuous";
 /// The `PhysicsDefaultActivator` component class (container `0x17BC4F8`, one byte): the common owner
 /// setup `0x431760` reads it by guid (`0x43184E`) and, on a byte other than 0, sets `+0x5A` on every
 /// link of the owner.
@@ -156,6 +160,10 @@ fn crashable(f: &Named) -> Result<Crashable, String> {
 
 fn gravity_scale(f: &Named) -> Result<f32, String> {
     f.num("Scale")
+}
+
+fn fake_continuous(f: &Named) -> Result<u32, String> {
+    f.word("TYPE")
 }
 
 fn default_activate(f: &Named) -> Result<u8, String> {
@@ -292,6 +300,16 @@ pub fn placed_default_activator(block: &[u8]) -> Result<HashMap<u32, u8>, String
 /// Every template's `PhysicsDefaultActivator` byte.
 pub fn template_default_activator(we: &WorldEntity) -> Result<BTreeMap<u32, u8>, String> {
     templates(we, DEFAULT_ACTIVATOR, default_activate)
+}
+
+/// Every placed entity's own `PhysicsPropertyFakeContinuous` `TYPE` of a block.
+pub fn placed_fake_continuous(block: &[u8]) -> Result<HashMap<u32, u32>, String> {
+    placed(block, FAKE_CONTINUOUS, fake_continuous)
+}
+
+/// Every template's `PhysicsPropertyFakeContinuous` `TYPE`.
+pub fn template_fake_continuous(we: &WorldEntity) -> Result<BTreeMap<u32, u32>, String> {
+    templates(we, FAKE_CONTINUOUS, fake_continuous)
 }
 
 /// Every placed entity's own `PhysicsPropertyGravityScaler` scale of a block.
