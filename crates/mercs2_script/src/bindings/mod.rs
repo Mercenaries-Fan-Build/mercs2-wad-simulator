@@ -71,6 +71,7 @@ mod bloom;
 mod camera;
 mod camera_fx;
 mod contrast;
+pub(crate) mod context_action;
 mod debug;
 mod disguise;
 mod faction_zone;
@@ -761,7 +762,7 @@ const UNPORTED_SILENT: &[&str] = &[
     "Sound.SetReverbPreset", "Sound.SetSourceMusicTransition",
     "Sys.RequestAutosave", "Sys.SetSkipMission", "Sys.SetINIBriefing", "Sys.ForceNextAutosave",
     "Disguise.Init", "FactionZone.Init", "Human.SetState", "Human.DoAction", "Human.PersistTransform",
-    "Human.Scrub", "Pg.RemoveContextAction", "Pg.AddContextAction", "Pg.Rumble", "Pg.SaveGame",
+    "Human.Scrub", "Pg.Rumble", "Pg.SaveGame",
     "Pg.AchievementAddCount", "Pg.EnableIntersection", "Pg.ResetSingletonDone", "Pg.ClearCustomPursuit",
     "Pg.ClearPursuitLock", "Pg.LockPursuit", "Pg.SetCustomPursuit", "Pg.SetPursuit",
     "Pg.SetPursuitLevelTimes", "Pg.SetPursuitSeconds", "Pg.ContractActivated", "Pg.ContractCancelled",
