@@ -1150,6 +1150,8 @@ pub struct Mercs2Game {
     human_anim: Option<mercs2_engine::game_world::HumanAnimData>,
     /// The seat the hero's clips were last resolved for.
     seated_anim: Option<SeatedAnim>,
+    /// The roof gun's aim (`+0x618` / `+0x61C` of its camera) while the hero sits at it: the vehicle's key.
+    turret_aim: Option<(u64, mercs2_engine::camera::TurretAim)>,
     /// The hero template's `HumanAnimationSet` identity, the AnimationLookup key of its action clips.
     hero_identity: Option<mercs2_formats::anim_select::AnimIdentity>,
     /// The hero's current state-machine action as the weapon owner's handler last saw it (`FUN_0051C200`), with the weapon
@@ -1469,6 +1471,7 @@ impl Mercs2Game {
             entrance_error_logged: false,
             human_anim: None,
             seated_anim: None,
+            turret_aim: None,
             hero_identity: None,
             hero_action: 0,
             hero_weapon: 0,
@@ -3157,14 +3160,30 @@ impl Mercs2Game {
                     }
                     // The gun the seat's `CameraTurret` row names: its seat's rider rides the turret camera, class 9
                     // (`FUN_006A59D0` builds it by `FUN_00722C70`).
+                    // The look records the camera's message handler takes (`0x723620`): the stick's yaw and pitch, the
+                    // mouse's x (`0x722EB0` turns them into `+0x648` / `+0x630`).
+                    let look_of = |id: u32| looks.iter().rev().find(|r| r.id == id).map_or(0.0, |r| r.value);
+                    let mouse = (look_of(mercs2_engine::vehicle::controls::look::MOUSE_X) * 0.25).clamp(-1.0, 1.0);
+                    let (yaw_in, pitch_in) = (look_of(mercs2_engine::vehicle::controls::look::YAW) + mouse, look_of(mercs2_engine::vehicle::controls::look::PITCH));
                     let gun = ridden.as_ref().and_then(|(e, _, node, _)| {
                         let seat = node.as_ref()?.seat.name;
-                        let w = ctx.world.borrow();
-                        let guns = w.get::<&mercs2_engine::vehicle::GunMounts>(*e).ok()?;
-                        let gun = guns.of_seat(seat)?;
-                        let xf = *w.get::<&Transform>(*e).ok()?;
-                        let pivot = gun.pitch_node?.0;
-                        let (eye, forward) = mercs2_engine::camera::turret_camera_pose(gun, pivot, xf.translation, xf.rotation, 0.0, mercs2_engine::camera::REST_AIM_PITCH);
+                        let (gun, xf) = {
+                            let w = ctx.world.borrow();
+                            let gun = w.get::<&mercs2_engine::vehicle::GunMounts>(*e).ok()?.of_seat(seat)?.clone();
+                            let xf = *w.get::<&Transform>(*e).ok()?;
+                            (gun, xf)
+                        };
+                        let pivot = gun.yaw_node?.0;
+                        if self.turret_aim.as_ref().is_none_or(|(at, _)| *at != vehicle) {
+                            self.turret_aim = Some((vehicle, mercs2_engine::camera::TurretAim::seated()));
+                        }
+                        let aim = &mut self.turret_aim.as_mut()?.1;
+                        aim.step(&gun, yaw_in, pitch_in, dt);
+                        if let Some(t) = gun.turret {
+                            let shown = mercs2_engine::pose::ShownTurrets(vec![mercs2_engine::pose::ShownTurret { yaw_bone: t.bone_yaw, pitch_bone: t.bone_pitch, yaw: aim.yaw, pitch: aim.pitch }]);
+                            let _ = ctx.world.borrow_mut().insert_one(*e, shown);
+                        }
+                        let (eye, forward) = mercs2_engine::camera::turret_camera_pose(&gun, pivot, xf.translation, xf.rotation, aim.yaw, aim.pitch);
                         Some((Mat4::look_to_lh(eye, forward, Vec3::Y), gun.camera.camera_blend_time, eye))
                     });
                     match ridden {
@@ -4623,6 +4642,7 @@ impl Mercs2Game {
     fn hero_left_vehicle(&mut self, world: &std::cell::RefCell<mercs2_core::World>, vehicle: u64, hero: u64) {
         use mercs2_engine::vehicle::{CommandRecord, Vehicle, VehicleClass};
         let entity = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k));
+        self.turret_aim = None;
         let mut w = world.borrow_mut();
         if let Some(v) = entity.and_then(|e| w.get::<&Vehicle>(e).ok().map(|v| *v)) {
             if v.class != VehicleClass::Jet {
