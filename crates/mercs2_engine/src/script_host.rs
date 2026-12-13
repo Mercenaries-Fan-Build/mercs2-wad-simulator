@@ -674,7 +674,7 @@ impl crate::sound_events::SoundSource for GameScriptHost {
     }
     fn held_weapon(&self, owner: u32) -> u32 {
         let (Some(e), Some(world)) = (self.entity_of(u64::from(owner)), self.world.as_ref()) else { return 0 };
-        let weapon = mercs2_combat::inventory::primary_weapon(&world.borrow(), e);
+        let weapon = mercs2_combat::switch::held_weapon(&world.borrow(), e);
         weapon.and_then(|w| self.guids.borrow().key_of(w)).unwrap_or(0)
     }
     fn ground_surface(&self, guid: u32) -> Option<u32> {
