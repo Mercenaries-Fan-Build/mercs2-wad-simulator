@@ -87,6 +87,17 @@ pub struct SeatFlags {
     /// what the exe's readers test with a mask (`test byte [record], 1` in the seat finder `0x028ED000`,
     /// `0x5857E0` on `0x17BD808` then word 0 in the driver lookup `0x5362E0`).
     pub word: u32,
+    /// `MinDitchSpeed` (`+0x0C`, the record's fourth word, the bits of a float): `0x53C660`'s kind-2 test is
+    /// `|v|^2 > MinDitchSpeed^2` (the schema `we-template 800063DC --class SeatParameters`; `S + 0xC` of
+    /// HANDOVER_ENTRANCE_12K section 4). See [`SeatFlags::min_ditch_speed`].
+    pub min_ditch_speed_bits: u32,
+}
+
+impl SeatFlags {
+    /// `MinDitchSpeed`, metres per second.
+    pub fn min_ditch_speed(&self) -> f32 {
+        f32::from_bits(self.min_ditch_speed_bits)
+    }
 }
 
 /// A fixed-size record's fields, `(field-name hash, value)` in schema order.
@@ -117,7 +128,13 @@ pub fn template_seat_flags(we: &WorldEntity) -> Result<BTreeMap<u32, SeatFlags>,
                 _ => None,
             }
             .ok_or_else(|| format!("{PARAMETERS_CLASS}: keys {:08X?}: the record has no first word", r.keys))?;
+            let ditch = match &r.payload {
+                Payload::Fixed(bytes) => bytes.get(12..16),
+                _ => None,
+            }
+            .ok_or_else(|| format!("{PARAMETERS_CLASS}: keys {:08X?}: the record has no MinDitchSpeed word", r.keys))?;
             let flags = SeatFlags {
+                min_ditch_speed_bits: u32::from_le_bytes([ditch[0], ditch[1], ditch[2], ditch[3]]),
                 driver: bit("bIsDriverSeat")?,
                 gunner: bit("bIsGunnerSeat")?,
                 cargo: bit("bIsCargoSeat")?,
