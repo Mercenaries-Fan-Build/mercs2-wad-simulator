@@ -3117,6 +3117,7 @@ impl Mercs2Game {
                     }
                     let entity = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k));
                     let hero = u32::try_from(hero.expect("a seated hero has a character")).expect("a character's key is 32 bits");
+                    self.seated_gun_step(ctx.world, vehicle, &kind, hero, &record);
                     // Every human on foot has its proxy and phantom where its entity moved to, before the
                     // camera's rays (the character pass `0x4C989C` runs before the camera's `0x4C998A`).
                     mercs2_engine::locomotion::follow_humans(&ctx.world.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok);
@@ -4686,6 +4687,7 @@ impl Mercs2Game {
         use mercs2_engine::vehicle::{CommandRecord, Vehicle, VehicleClass};
         let entity = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k));
         self.turret_aim = None;
+        self.unmount_gun(world, u32::try_from(hero).ok());
         let mut w = world.borrow_mut();
         if let Some(v) = entity.and_then(|e| w.get::<&Vehicle>(e).ok().map(|v| *v)) {
             if v.class != VehicleClass::Jet {
@@ -4697,6 +4699,77 @@ impl Mercs2Game {
         let at = self.stream.as_ref().zip(hero_key).and_then(|(sw, k)| sw.borrow().transform_of(k)).map(|t| Vec3::from(t.0));
         if let Some(at) = at {
             self.player.place(&mut w, at);
+        }
+    }
+
+    /// The roof gun of the seat `kind` of `vehicle`: the weapon attached under the vehicle at the hardpoint every captured
+    /// roof gun has (`ROOF_GUN_HARDPOINT`, link record `+0x34`, `ws-gunner16/join.txt`), for a seat whose template has a
+    /// `CameraTurret` row. INFERRED: the seat's gun is the one weapon at that hardpoint (no capture of a vehicle with two
+    /// gun seats was read); with several, the first in the link cursor's order.
+    fn seat_gun(&self, world: &mercs2_core::World, vehicle: u32, kind: &str) -> Option<(u32, mercs2_core::Entity)> {
+        use mercs2_engine::combat::components::RuntimeWeapon;
+        const ROOF_GUN_HARDPOINT: u32 = 0xB148_6EF3;
+        let guids = self.guids.borrow();
+        let e = guids.entity_of(vehicle)?;
+        let seat = world.get::<&mercs2_engine::vehicle::Seats>(e).ok()?.of_type(kind)?.seat.name;
+        world.get::<&mercs2_engine::vehicle::GunMounts>(e).ok()?.of_seat(seat)?;
+        let links = self.script_host.borrow().physical_links();
+        let links = links.borrow();
+        links
+            .attached_under(vehicle)
+            .into_iter()
+            .zip(links.records_under(vehicle))
+            .filter(|(_, r)| r.hardpoint == ROOF_GUN_HARDPOINT)
+            .find_map(|(key, _)| guids.entity_of(key).filter(|&g| world.get::<&RuntimeWeapon>(g).is_ok()).map(|g| (key, g)))
+    }
+
+    /// A seated rider at a gun's seat (`ws-gunner16/join.txt`, the end state in 11 of 11 captured gunners): his
+    /// RuntimeInventory `+0x08` is the gun, `+0x28` (weapon visibility) is 1, `+0x20` stays 0, the gun's RuntimeWeapon
+    /// owner (`+0x18`) is him; then PrimaryAttack goes to the gun through the fire path the hero on foot uses. The writer in
+    /// the exe is not read (open): the state is made on the first seated frame, and [`Self::unmount_gun`] undoes it.
+    fn seated_gun_step(&mut self, world: &std::cell::RefCell<mercs2_core::World>, vehicle: u64, kind: &str, hero: u32, record: &mercs2_engine::vehicle::controls::InputRecord) {
+        use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon, WeaponVisibility};
+        let Ok(vehicle) = u32::try_from(vehicle) else { return };
+        let Some((gun, gun_entity)) = self.seat_gun(&world.borrow(), vehicle, kind) else { return };
+        let Some(rider) = self.guids.borrow().entity_of(hero) else { return };
+        {
+            let w = world.borrow();
+            let Ok(mut inv) = w.get::<&mut RuntimeInventory>(rider) else { return };
+            inv.equipped_vehicle = Some(gun_entity);
+            inv.weapon_visibility = WeaponVisibility(1);
+            let row = w.get::<&mut RuntimeWeapon>(gun_entity);
+            if let Ok(mut rw) = row {
+                rw.owner = hero;
+            }
+        }
+        let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
+        let guids = self.guids.clone();
+        let w = world.borrow();
+        let mut reported = std::mem::take(&mut self.mapper_reported);
+        let r = self.runtime.gameplay.with_fire_host(&w, players, |host| {
+            let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
+            mercs2_engine::onfoot::seated_gun_trigger(record, gun, &mut weapons)
+        });
+        self.mapper_reported = reported;
+        if let Err(e) = r {
+            if self.action_logged.insert(format!("seatgun {e}")) {
+                eprintln!("[weapons] seated gun 0x{gun:08X}: {e}");
+            }
+        }
+    }
+
+    /// The rider leaves the gun's seat: `+0x08` 0, the gun's owner 0, visibility 0 (an on-foot human's, 44 of 78 captured).
+    fn unmount_gun(&mut self, world: &std::cell::RefCell<mercs2_core::World>, hero: Option<u32>) {
+        use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon, WeaponVisibility};
+        let Some(rider) = hero.and_then(|h| self.guids.borrow().entity_of(h)) else { return };
+        let w = world.borrow();
+        let Ok(mut inv) = w.get::<&mut RuntimeInventory>(rider) else { return };
+        if let Some(g) = inv.equipped_vehicle.take() {
+            let row = w.get::<&mut RuntimeWeapon>(g);
+            if let Ok(mut rw) = row {
+                rw.owner = 0;
+            }
+            inv.weapon_visibility = WeaponVisibility(0);
         }
     }
 
