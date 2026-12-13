@@ -34,6 +34,17 @@ pub struct Store {
     shown: BTreeSet<u64>,
     logged_full: bool,
     logged_box: bool,
+    /// Per player, the use kind and target the label setter `0x6A0C40` last handled (player record `+0x88`, `+0x8C`).
+    prompts: std::collections::BTreeMap<u64, (u32, u64)>,
+}
+
+/// What the label setter `0x6A0C40` asks of the widget for one player: the removal of the old kind's line
+/// (`0x4B2BA0`: `SetContextActionMessage(nil, player, old kind)`) and the new line (`0x4B2AD0`:
+/// `SetContextActionMessage(label, player, kind)`). The kind is the message's priority argument.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PromptCalls {
+    pub remove: Option<u32>,
+    pub add: Option<u32>,
 }
 
 pub type Shared = Rc<RefCell<Store>>;
@@ -76,6 +87,17 @@ impl Store {
 
     pub fn records(&self) -> &[ActionRecord] {
         &self.records
+    }
+
+    /// `0x6A0C40`'s state test (`0x6A0C52..0x6A0C8F`): the same kind and target as the last call answers nothing; else the
+    /// old kind (when not 0) is removed, the pair is stored, and a kind other than 0 is added.
+    pub fn prompt_step(&mut self, player: u64, kind: u32, target: u64) -> PromptCalls {
+        let (old_kind, old_target) = self.prompts.get(&player).copied().unwrap_or((0, 0));
+        if old_kind == kind && old_target == target {
+            return PromptCalls { remove: None, add: None };
+        }
+        self.prompts.insert(player, (kind, target));
+        PromptCalls { remove: (old_kind != 0).then_some(old_kind), add: (kind != 0).then_some(kind) }
     }
 }
 
@@ -129,10 +151,62 @@ pub fn plan_message(store: &mut Store, player: u64, controlling: bool, label: Op
     }
 }
 
+/// The line the label setter `0x6A0C40` builds for a use kind (`0x6A0C95..0x6A0E08`). With a name hash (the first dword of
+/// the record `0x17BD768` of the target, `0x6A0D28..0x6A0D3E`) the kind's template of the table `0xDFDCD8` (`[ContextAction.
+/// DriveVehicleName:[0x%08X]]`); `ClimbVehicle` (13) has none; without a name the plain form of the table `0xDFDD28 + 4 *
+/// kind` (`0x6A0E01`). `None` for the kinds whose strings are not names of this table (4, 5, 16..: `MZ` bytes in the
+/// capture, kind 1 `Grapple` and `0x10` which the setter treats apart).
+pub fn prompt_label(kind: u32, name: Option<u32>) -> Option<String> {
+    const WITH_NAME: [(u32, &str); 10] = [
+        (6, "DriveVehicleName"),
+        (7, "RideVehicleName"),
+        (8, "PilotVehicleName"),
+        (9, "UseVehicleName"),
+        (10, "TakeVehicleName"),
+        (11, "HijackVehicleName"),
+        (12, "BoardVehicleName"),
+        (14, "EnterVehicleName"),
+        (15, "ExitVehicleName"),
+        (2, "PickupWeaponName"),
+    ];
+    const PLAIN: [(u32, &str); 12] = [
+        (2, "PickupWeapon"),
+        (3, "TakeAmmo"),
+        (6, "DriveVehicle"),
+        (7, "RideVehicle"),
+        (8, "PilotVehicle"),
+        (9, "UseVehicle"),
+        (10, "TakeVehicle"),
+        (11, "HijackVehicle"),
+        (12, "BoardVehicle"),
+        (13, "ClimbVehicle"),
+        (14, "EnterVehicle"),
+        (15, "ExitVehicle"),
+    ];
+    if kind == 13 {
+        return Some("[ContextAction.ClimbVehicle]".to_string());
+    }
+    if kind == 3 {
+        return Some("[ContextAction.TakeAmmo]".to_string());
+    }
+    if let Some(h) = name.filter(|h| *h != 0) {
+        if let Some((_, key)) = WITH_NAME.iter().find(|(k, _)| *k == kind) {
+            return Some(format!("[ContextAction.{key}:[0x{h:08X}]]"));
+        }
+    }
+    PLAIN.iter().find(|(k, _)| *k == kind).map(|(_, key)| format!("[ContextAction.{key}]"))
+}
+
 /// `SetContextActionMessage(label | nil, player | nil)` (`0x4B3AEF`: two arguments) of the module hashed `0xB8984DBC`
 /// (`pandemic_hash_m2("MrxGuiHudMelee")`, `0x4B3126`), `module` being its env. An absent function is the exe's silent exit at
 /// `0x4B314E`.
 pub fn send_message(lua: &Lua, module: Option<mercs2_luac::rt::Table>, label: Option<&str>, player: u64) -> LuaResult<()> {
+    send_prompt(lua, module, label, player, None)
+}
+
+/// The same function with its third argument, the priority: the label setter's calls `0x4B2AD0` (label, player, kind) and
+/// `0x4B2BA0` (nil, player, kind) through the handle `[0xD89DE8]` of the same module and name (`0x4B3119..0x4B3149`).
+pub fn send_prompt(lua: &Lua, module: Option<mercs2_luac::rt::Table>, label: Option<&str>, player: u64, priority: Option<u32>) -> LuaResult<()> {
     let found = module.and_then(|m| m.get::<Value>("SetContextActionMessage").ok());
     let Some(Value::Function(f)) = found else {
         thread_local! { static NAMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) } }
@@ -146,7 +220,11 @@ pub fn send_message(lua: &Lua, module: Option<mercs2_luac::rt::Table>, label: Op
         Some(l) => Value::String(lua.create_string(l)?),
         None => Value::Nil,
     };
-    let args = MultiValue::from_vec(vec![label, Guid::from(player).into_lua(lua)?]);
+    let mut args = vec![label, Guid::from(player).into_lua(lua)?];
+    if let Some(p) = priority {
+        args.push(Value::Number(p as f32));
+    }
+    let args = MultiValue::from_vec(args);
     crate::attribution::call_handler(&f, args, "SetContextActionMessage");
     Ok(())
 }
@@ -189,6 +267,25 @@ mod tests {
         assert!(s.add(3, "y", 1.0));
         s.remove(3);
         assert!(s.add(99, "x", 1.0));
+    }
+
+    #[test]
+    fn the_label_is_the_kinds_template_with_the_name_hash() {
+        assert_eq!(prompt_label(6, Some(0xD6A3_3B6C)).unwrap(), "[ContextAction.DriveVehicleName:[0xD6A33B6C]]");
+        assert_eq!(prompt_label(14, Some(1)).unwrap(), "[ContextAction.EnterVehicleName:[0x00000001]]");
+        assert_eq!(prompt_label(9, None).unwrap(), "[ContextAction.UseVehicle]");
+        assert_eq!(prompt_label(13, Some(1)).unwrap(), "[ContextAction.ClimbVehicle]");
+        assert!(prompt_label(5, Some(1)).is_none());
+    }
+
+    #[test]
+    fn the_setter_acts_only_when_kind_or_target_changes() {
+        let mut s = Store::default();
+        assert_eq!(s.prompt_step(1, 0, 0), PromptCalls { remove: None, add: None });
+        assert_eq!(s.prompt_step(1, 6, 9), PromptCalls { remove: None, add: Some(6) });
+        assert_eq!(s.prompt_step(1, 6, 9), PromptCalls { remove: None, add: None });
+        assert_eq!(s.prompt_step(1, 6, 10), PromptCalls { remove: Some(6), add: Some(6) });
+        assert_eq!(s.prompt_step(1, 0, 0), PromptCalls { remove: Some(6), add: None });
     }
 
     #[test]
