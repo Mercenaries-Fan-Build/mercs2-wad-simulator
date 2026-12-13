@@ -1976,17 +1976,16 @@ impl GameScriptHost {
     /// candidate the exe passes it (the inventory's other slot of the same class), as the equipped checker's does.
     /// `FUN_004F68E0` (VM slot `0x245858C`, called at `0x5EE52F` and `0x5EE650` with the weapon and its values) is
     /// unread and reported once. `[0x00ED3B14] != 0` (the HUD owner) is assumed.
-    pub fn gui_ammo_observation(&self, owner: u64) -> Option<mercs2_script::GuiObservation> {
+    pub fn gui_ammo_observation(&self, owner: u64) -> mercs2_script::GuiObservation {
         use crate::gui_ammo::{Held, Slots};
         static SLOT_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         static ROW_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static LINKED_REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         // The registration's owner is a player; the checker reads record `+0x24` (`FUN_00648D80(param_1+0x24)`
         // at `0x5EE1F0`..), which is the player's character as the equipped checker's parse caches it. An owner
         // that is no player is read as the character itself.
         let character = self.player.borrow().roster.by_guid(owner).map_or(owner, |p| p.character);
-        if self.seat_of(character).is_some() {
-            return None;
-        }
+        let seated = self.seat_of(character).is_some();
         let seen = match (self.world.as_ref(), self.entity_of(character)) {
             (Some(world), Some(ch)) => {
                 let world = world.borrow();
@@ -2017,7 +2016,23 @@ impl GameScriptHost {
                         "[unported] GuiAmmoUpdate FUN_005EE1E0: FUN_00526F30 (VM slot 0x245F860, empty-slot pick) returns the candidate the exe passes it; FUN_004F68E0 (VM slot 0x245858C, 0x5EE52F / 0x5EE650) is not run"
                     );
                 }
-                crate::gui_ammo::observe(&slots, &held, &mut |_kind, _flag, candidate| candidate)
+                if seated {
+                    // The seated pass `0x5EE255..0x5EE43D`: the mounted gun is the inventory's `+0x08`.
+                    let gun = world.get::<&mercs2_combat::components::RuntimeInventory>(ch).ok().and_then(|i| i.equipped_vehicle);
+                    let gun_held = gun.and_then(held);
+                    let links = self.links.borrow();
+                    let gun_key = gun.and_then(|g| self.guid_of(g)).and_then(|k| u32::try_from(k).ok());
+                    // The walk `0x5EE30C..0x5EE3D6` over the gun's PhysicalLink children: their RuntimeWeapon clips.
+                    let linked: Vec<Entity> = gun_key.map(|k| links.attached_under(k).into_iter().filter_map(|c| self.entity_of(u64::from(c))).filter(|&e| world.get::<&mercs2_combat::components::RuntimeWeapon>(e).is_ok()).collect()).unwrap_or_default();
+                    let linked_clips: i32 = linked.iter().filter_map(|&e| world.get::<&mercs2_combat::components::RuntimeWeapon>(e).ok().map(|r| i32::from(r.clip))).sum();
+                    if !linked.is_empty() && !LINKED_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        eprintln!("[unported] GuiAmmoUpdate 0x5EE30C..0x5EE3D6: the gun has PhysicalLink children with a RuntimeWeapon row; their clips are added to the third value as the exe's walk reads them (INFERRED)");
+                    }
+                    let attached = u32::try_from(character).ok().and_then(|c| links.owner_of(c)).is_some_and(|o| o != 0);
+                    crate::gui_ammo::observe_seated(gun_held, linked_clips, attached, slots.secondary.and_then(held), slots.last_primary.and_then(held), 1)
+                } else {
+                    crate::gui_ammo::observe(&slots, &held, &mut |_kind, _flag, candidate| candidate)
+                }
             }
             _ => crate::gui_ammo::Seen { words: [-1; 7], multiplier: 1 },
         };
@@ -2027,10 +2042,10 @@ impl GameScriptHost {
         for v in &mut stored[..3] {
             *v *= multiplier;
         }
-        Some(mercs2_script::GuiObservation {
+        mercs2_script::GuiObservation {
             observed: raw.map(|v| v as u32).to_vec(),
             stored: stored.map(|v| v as u32).to_vec(),
-        })
+        }
     }
 
     /// One tick of the `GuiReticleUpdate` checker (`FUN_005EF140`, [`crate::gui_reticle::step`]) for a
@@ -4786,7 +4801,6 @@ fn boot_stop(context: std::fmt::Arguments<'_>) -> ! {
 /// Script errors raised in here are logged and the frame goes on ([`lua_error`]).
 pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f32) {
     use mercs2_script::GuiEvent;
-    static VEHICLE_AMMO_NOTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     for owner in sh.gui_owners(GuiEvent::ReticleUpdate) {
         let result = sh.update_gui_event(
             GuiEvent::ReticleUpdate,
@@ -4817,15 +4831,7 @@ pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt
         }
     }
     for owner in sh.gui_owners(GuiEvent::AmmoUpdate) {
-        let Some(seen) = host.borrow().gui_ammo_observation(owner) else {
-            if !VEHICLE_AMMO_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                eprintln!(
-                    "[gui] GuiAmmoUpdate: owner {owner:#x} is in a vehicle; the vehicle-weapon branch of \
-                     FUN_005EE1E0 (0x5EE255..0x5EE43D) is not ported, so no ammo is posted for it"
-                );
-            }
-            continue;
-        };
+        let seen = host.borrow().gui_ammo_observation(owner);
         if let Err(e) = sh.check_gui_event(GuiEvent::AmmoUpdate, owner, &mut |_| seen.clone()) {
             lua_error(format_args!("GuiAmmoUpdate (owner {owner:#x}): {e:?}"));
         }
