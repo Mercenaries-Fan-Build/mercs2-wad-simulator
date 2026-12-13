@@ -46,6 +46,12 @@ pub const CLIP_RELEASE_GRENADE: u32 = 0xD052_AB6A;
 /// The hand's hardpoint on the person (`bone_attach_rhand`).
 pub const HAND_HARDPOINT: u32 = 0xF450_ED0D;
 
+/// The hardpoint `0x51A260` hangs the prop on (`0x51A352`..`0x51A378`): `(-(flag) & 0x06252866) + 0xF450ED0D`, i.e.
+/// `bone_attach_lhand` `0xFA761573` when the row's left-handed bit ([`crate::stats::WeaponThrown::left_handed`]) is set.
+pub fn hand_hardpoint(left_handed: bool) -> u32 {
+    (if left_handed { 0x0625_2866_u32 } else { 0 }).wrapping_add(HAND_HARDPOINT)
+}
+
 const RAD_TO_DEG: f32 = 57.295_78;
 const DEG_TO_RAD: f32 = 0.017_453_3;
 
@@ -93,6 +99,13 @@ mod tests {
         assert!((speed - 12.92).abs() < 0.1, "recorded 12.92");
         assert!((dir.y.atan2(dir.z).to_degrees() - 17.4).abs() < 0.2);
         assert!(dir.x == 0.0 && (dir.length() - 1.0).abs() < 1e-5);
+    }
+
+    /// `0x51A352`..`0x51A378`: the flag picks `bone_attach_lhand` `0xFA761573` over `bone_attach_rhand` `0xF450ED0D`.
+    #[test]
+    fn hand_hardpoint_follows_the_left_handed_bit() {
+        assert_eq!(hand_hardpoint(false), 0xF450_ED0D);
+        assert_eq!(hand_hardpoint(true), 0xFA76_1573);
     }
 
     /// Run `1213_050904`: the aim lowered to about -25 gives speed 9.3 and a descent of 23.6 degrees at the release.
