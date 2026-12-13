@@ -416,8 +416,7 @@ impl RoundHost for EngineRoundHost<'_> {
         Ok(self.weapons.get(&weapon).copied())
     }
     fn association_row(&self, guid: u32) -> Result<Option<u32>, String> {
-        self.unported_once(0x00DF_7F88, guid, "the Association container: no side is answered, so a round hurts its own side too");
-        Ok(None)
+        Ok(Some(self.stream_read(guid, "its Association (0x00DF7F88)")?.faction_of(guid)).filter(|&side| side != 0))
     }
     /// The pool return's render object ([`StreamingWorld::round_instance_acquire`], `FUN_00649C60` and `0x00649DE0`).
     fn instance_acquire(&mut self, key: u32) -> Result<u32, String> {
