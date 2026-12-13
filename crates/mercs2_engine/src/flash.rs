@@ -319,12 +319,25 @@ impl FlashStage {
                 })
                 .collect()
         };
+        // `0x620298..0x6202CE`: an owner whose position is read puts it at `+0x170..`.
+        {
+            let mut host = host.borrow_mut();
+            let owners: Vec<(u64, u64)> = host.widgets_ref().iter().filter_map(|(id, w)| w.minimap.as_ref().filter(|m| m.owner != 0).map(|m| (id, m.owner))).collect();
+            for (id, owner) in owners {
+                if let Some(at) = host.minimap_owner_position(owner) {
+                    if let Some(m) = host.widgets().get_mut(id).and_then(|w| w.minimap.as_mut()) {
+                        m.owner_position = at;
+                    }
+                }
+            }
+        }
         for (id, flash, focus) in sends {
             let state = self.minimaps.entry(id).or_default();
             let live = self.movies.get_mut(&flash).ok_or("the minimap's movie vanished")?;
             if state.init_due {
                 live.invoke("minimapInitialize", &MINIMAP_INIT.map(|n| Value::Number(n as f64)))?;
                 state.init_due = false;
+                println!("[unported] Minimap widget {id}: tetherLocation 0x00621700 (the owner's GPS target marker, a second per send; owner: HUD stream) and the objective icons 0x0061FD10 send nothing; the range by speed is the script's MinimapSetRange");
             }
             let point = [focus[0] + MINIMAP_OFFSET[0], focus[1] + MINIMAP_OFFSET[1]];
             let (dx, dy) = (state.last[0] - point[0], state.last[1] - point[1]);
