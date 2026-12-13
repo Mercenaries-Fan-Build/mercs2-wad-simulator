@@ -108,7 +108,15 @@ pub struct OnFootContext<'a> {
     pub moving: bool,
     /// `0x4E0BD0(character)` non-null (INFERRED: the character is an active player entry).
     pub player_entry: bool,
+    /// The posture hash of the HumanStateMachine record (`humrec+4`: Upright `0x12C07B18`, Crouched `0xC8886020`, ...); 0
+    /// without a record.
+    pub posture: u32,
 }
+
+/// The event the mapper posts to crouch (`0xE861BC73`, `pandemic_hash_m2("Crouch")`).
+pub const EVENT_CROUCH: u32 = 0xE861_BC73;
+/// The event the mapper posts to stand (`0xAB3B572B`, `pandemic_hash_m2("Stand")`).
+pub const EVENT_STAND: u32 = 0xAB3B_572B;
 
 /// What the mapper's weapon section reads and writes outside the mapper: the records of the fire path
 /// ([`crate::combat::firing`]), copied out and written back, its host, and the reports of the hand-offs it reaches.
@@ -206,8 +214,8 @@ pub struct OnFootMapper {
     aim_stamp: Option<f64>,
     /// `mapper+0x26` / `+0x28`: the move lock's time left.
     move_lock: f32,
-    /// The posture the mapper has asked the state graph for: crouched (`Crouch`, `0xE861BC73`) or
-    /// upright (`Stand`, `0xAB3B572B`).
+    /// The state graph's posture as the last frame read it ([`OnFootContext::posture`]): crouched after the graph took
+    /// `Crouch` (`0xE861BC73`), upright after it took `Stand` (`0xAB3B572B`).
     pub crouched: bool,
     /// `mapper+0x25`: set when CanFire answers true (`0x69D8E1`), cleared by the dry fire (`0x69D9E8`).
     dry_fire_latch: bool,
@@ -303,19 +311,22 @@ impl OnFootMapper {
                 || (!(rec.held(onfoot_pad::SELECT_DOWN) || rec.pressed(onfoot_pad::SELECT_DOWN) || rec.held(onfoot_pad::SELECT_UP) || rec.pressed(onfoot_pad::SELECT_UP))
                     && rec.pressed(onfoot_pad::SELECT_RIGHT)));
 
-        // Crouch.
-        if !self.crouched {
+        // Crouch: the posture is the state graph's (`humrec+4`); the mapper posts `Crouch` or `Stand` and the graph moves.
+        self.crouched = ctx.posture == crate::combat::reload::STANCE_CROUCHED;
+        if ctx.posture == crate::spawn::DEFAULT_STANCE {
             if either(pad::CROUCH) && !rec.held(PRIMARY_ATTACK) {
-                self.crouched = true;
+                ports.posts.push([ctx.character, EVENT_CROUCH, 0]);
                 self.move_lock = CROUCH_MOVE_LOCK;
                 if ctx.aim_mode {
                     stance = Some(Stance::Aim);
                 }
             }
-        } else if !either(pad::CROUCH) {
-            self.crouched = false;
-        } else if ctx.aim_mode && ctx.player.gait != Gait::Still {
-            stance = Some(Stance::Aim);
+        } else if self.crouched {
+            if !either(pad::CROUCH) {
+                ports.posts.push([ctx.character, EVENT_STAND, 0]);
+            } else if ctx.aim_mode && ctx.player.gait != Gait::Still {
+                stance = Some(Stance::Aim);
+            }
         }
         let crouch = if rec.held(pad::CROUCH) { message::CROUCH_HELD } else { message::CROUCH_RELEASED };
         camera.push(CameraRecord { h0: 0, h1: 0, id: crouch, value: 0.0 });
@@ -475,6 +486,7 @@ mod tests {
             remote: false,
             in_game: true,
             aim_point: [1.0, 2.0, 3.0], moving: false, player_entry: false,
+            posture: crate::spawn::DEFAULT_STANCE,
         }
     }
 
@@ -742,20 +754,25 @@ mod tests {
     fn hold_to_crouch() {
         let p = hero();
         let mut m = OnFootMapper::default();
+        let crouched = || OnFootContext { posture: crate::combat::reload::STANCE_CROUCHED, ..ctx(&p) };
         let out = m.map(&record(&[action::CROUCH, action::FORWARD], 0), ctx(&p), DT, &mut Unarmed).unwrap();
-        assert!(out.locomotion.crouch);
+        assert_eq!(out.reload.posts, vec![[HERO, EVENT_CROUCH, 0]], "Upright posts Crouch");
+        assert!(!out.locomotion.crouch, "the posture is the graph's: still upright until it takes the event");
         assert_eq!(out.locomotion.stance, Some(Stance::Aim));
         assert_eq!(out.camera.last().map(|r| r.id), Some(message::CROUCH_HELD));
-        let out = m.map(&record(&[action::CROUCH, action::FORWARD], 1 << pad::CROUCH), ctx(&p), DT, &mut Unarmed).unwrap();
+        let out = m.map(&record(&[action::CROUCH, action::FORWARD], 1 << pad::CROUCH), crouched(), DT, &mut Unarmed).unwrap();
+        assert!(out.locomotion.crouch && out.reload.posts.is_empty(), "crouched with Crouch held posts nothing");
         assert_eq!(out.locomotion.move_dir, Vec3::ZERO, "the move lock");
         let mut out = out;
         for _ in 0..16 {
-            out = m.map(&record(&[action::CROUCH, action::FORWARD], 1 << pad::CROUCH), ctx(&p), DT, &mut Unarmed).unwrap();
+            out = m.map(&record(&[action::CROUCH, action::FORWARD], 1 << pad::CROUCH), crouched(), DT, &mut Unarmed).unwrap();
         }
         assert_eq!(out.locomotion.move_dir, Vec3::Z, "the lock is over");
-        let out = m.map(&record(&[action::FORWARD], 1 << pad::CROUCH), ctx(&p), DT, &mut Unarmed).unwrap();
-        assert!(!out.locomotion.crouch);
+        let out = m.map(&record(&[action::FORWARD], 1 << pad::CROUCH), crouched(), DT, &mut Unarmed).unwrap();
+        assert_eq!(out.reload.posts, vec![[HERO, EVENT_STAND, 0]], "Crouch let go posts Stand");
         assert_eq!(out.camera.last().map(|r| r.id), Some(message::CROUCH_RELEASED));
+        let out = m.map(&record(&[action::FORWARD], 0), OnFootContext { posture: 0, ..ctx(&p) }, DT, &mut Unarmed).unwrap();
+        assert!(out.reload.posts.is_empty(), "no HumanStateMachine record, no posture event");
     }
 
     /// Sprint is requested with Sprint held and nothing blocking it.
