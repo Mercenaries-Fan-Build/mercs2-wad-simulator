@@ -1768,6 +1768,42 @@ pub enum EntranceEntered {
     Refused(crate::subscriber_queue::LinkEvent),
 }
 
+/// The values of a RiderLink row's state word (`+4`), as `0x53F400`'s table `0x53F660` and its writers give them
+/// (HANDOVER_ENTRANCE_8I section 0).
+pub mod rider_state {
+    /// The rider is seated (`0x53A760` writes it; `0x53A460` clears it).
+    pub const SEATED: u32 = 0;
+    /// The EnterVehicle clip plays (`0x534A50`'s `eax` = 1, `0x53A390`).
+    pub const ENTER_CLIMB: u32 = 1;
+    /// An exit has begun, or its door-close clip plays (`0x53A9F0`, `0x53C170`).
+    pub const EXIT_BEGUN: u32 = 2;
+    /// The enter's door-open clip plays, no door found (`0x5391B7`).
+    pub const ENTER_OPEN_DOOR_NO_DOOR: u32 = 5;
+    /// The enter's door-open clip plays (`0x53930C`).
+    pub const ENTER_OPEN_DOOR_DOOR: u32 = 6;
+    /// The enter's door-close clip plays (`0x53A460`).
+    pub const ENTER_CLOSE_DOOR: u32 = 7;
+    /// `0x538FE0`'s state-8 branch (`0x5391B7`); its arm is `0x53A460(rider, 0, 1)`.
+    pub const ENTER_8: u32 = 8;
+    /// The exit's door-open clip plays (`0x53BD90`).
+    pub const EXIT_OPEN_DOOR: u32 = 9;
+    /// The exit's walk-out clip plays (`0x53C0F0`).
+    pub const EXIT_CLIP: u32 = 10;
+}
+
+/// What [`StreamingWorld::begin_exit`] did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ExitBegun {
+    /// The rider sits in no seat.
+    NotSeated,
+    /// The rider's row is in a state other than 0 (`0x53AB21`: the exe posts kind 5 and answers 0).
+    Refused(u32),
+    /// The animated exit started: its first event is posted.
+    Begun,
+    /// The vehicle was fast: `ExitVehicleDitch` and the leave at once.
+    Ditched,
+}
+
 /// One seat change of the immediate seat or the immediate exit ([`StreamingWorld::immediate_seat`],
 /// [`StreamingWorld::immediate_exit`]): the rider, the seat it left and the seat it took (each `None` for on foot),
 /// and the link events the change posts through `0x4239F0`, in order, and the AI ring messages it posts before them
@@ -6027,8 +6063,8 @@ impl StreamingWorld {
     ///   = rider)` (`0x534BCA`): a walk of that object's 0x24-byte entries (first index from the split `[0x245000C]`, next
     ///   `+0xB40[i]`) that marks the rider's entry (`+0` the rider, `+0x20` 0 → 1, `+0x14` 0.0). No port system holds
     ///   that object: REPORTED, one line, nothing marked.
-    fn seat_link(&mut self, rider: u32, seat: u32) -> Result<(), String> {
-        self.rider_link_insert(seat, rider, rider, mercs2_core::RiderLinkRecord { words: [0, 0, 0] })?;
+    fn seat_link(&mut self, rider: u32, seat: u32, state: u32, entrance: u32) -> Result<(), String> {
+        self.rider_link_insert(seat, rider, rider, mercs2_core::RiderLinkRecord { words: [0, state, entrance] })?;
         let vehicle = self.seat_vehicle(seat);
         let hardpoint = self
             .seat_links
@@ -6113,9 +6149,9 @@ impl StreamingWorld {
             return Ok(false);
         }
         if let Some(old) = self.seat_of_rider(rider).filter(|&s| s != seat) {
-            self.exit_seat(rider, old)?;
+            self.exit_seat(rider, old, true)?;
         }
-        self.seat_link(rider, seat)?;
+        self.seat_link(rider, seat, 0, 0)?;
         let mut ring = Vec::new();
         if self.has_state_machine(rider)? {
             println!(
@@ -6325,18 +6361,219 @@ impl StreamingWorld {
     /// [`Self::immediate_seat`]). A rider with one takes the animated routes (`0x534A50`, `0x5347F0`, RiderLink states 5 /
     /// 6 / 8, the message `0x32F44843`), which are not ported: it is seated by `0x539FF0` instead, named once.
     /// Answers [`EntranceEntered`].
-    pub fn entrance_enter(&mut self, rider: u32, entrance: u32) -> Result<EntranceEntered, String> {
+    pub fn entrance_enter(&mut self, rider: u32, entrance: u32, animated: bool) -> Result<EntranceEntered, String> {
         let seat = if self.alive(rider)? && self.seat_of_rider(rider).is_none() && self.has_entrance_parameters(entrance) { self.entrance_seat(entrance, rider) } else { None };
         let Some(seat) = seat else {
             let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
             return Ok(EntranceEntered::Refused(crate::subscriber_queue::LinkEvent { position, kind: 1, object: rider, target: entrance, ..Default::default() }));
         };
         if self.has_state_machine(rider)? {
-            self.unported_once("538fe0-animated", || {
-                "0x538FE0 the animated entrance route of a rider with a HumanStateMachine row (0x5347F0, 0x534A50, 0x53C970 / 0x5393B0 / 0x53E870 / 0x53CC90, RiderLink states 5 / 6 / 8, message 0x32F44843): the rider is seated by the immediate seat 0x539FF0 instead".to_string()
+            self.unported_once("538fe0-routes", || {
+                "0x538FE0's other routes: the hijack of an occupied seat 0x533950 / 0x53C970, the swim or jump-in enter 0x5393B0 (SwimToEnterBoat), the ladder 0x53E870, and the test 0x5347F0 (taken as false: not read)".to_string()
+            });
+            if animated {
+                return Ok(if self.animated_enter(rider, seat, entrance)? { EntranceEntered::Seated(seat) } else { EntranceEntered::NotSeated });
+            }
+            self.unported_once("538fe0-no-clip", || {
+                "0x538FE0 the animated enter of a vehicle whose VehicleAnimationLookup rows for the enter handles resolve to the placeholder clip 0x9D886544 (the motorcycles): what the exe's node does with the placeholder is not read (HANDOVER_ENTRANCE_8I item 7), so the rider is seated by the immediate seat 0x539FF0".to_string()
             });
         }
         Ok(if self.immediate_seat(rider, seat)? { EntranceEntered::Seated(seat) } else { EntranceEntered::NotSeated })
+    }
+
+    /// The RiderLink row of `rider`: its seat, and the record `{+0, state +4, target +8}` (`0x53F400` reads the state
+    /// from `+4`; `0x534A50` writes `{0, eax, ecx}`; the exit's `0x53A9F0` writes the entrance into `+8`).
+    pub fn rider_link_state(&self, rider: u32) -> Option<(u32, [u32; 3])> {
+        let seat = self.seat_of_rider(rider)?;
+        self.rider_links.record(seat, rider).map(|r| (seat, r.words))
+    }
+
+    /// Rewrites the record of the (`seat`, `rider`) RiderLink row in place (`0x649180` on an existing row).
+    fn set_rider_row(&mut self, seat: u32, rider: u32, words: [u32; 3]) {
+        self.rider_links.insert(seat, rider, rider, mercs2_core::RiderLinkRecord { words });
+    }
+
+    /// `0x537A10(vehicle, 1)` with `ecx` the entrance's `DoorName`: INFERRED as "the vehicle's template has a `Door` record
+    /// of that name" (the body, `0x406955` → `0x537A29`, is read only as far as a door-part lookup by that hash,
+    /// HANDOVER_ENTRANCE_8I section 1); the bit-array test after it is not read.
+    pub fn door_test(&self, entrance: u32) -> bool {
+        let Some(p) = self.entrance_parameters(entrance) else { return false };
+        let Some(vehicle) = self.entrance_links.owner_of(entrance) else { return false };
+        let template = self.guids.borrow().scene(vehicle).map(|r| r.template);
+        template.and_then(|t| self.templates.doors.get(&t)).is_some_and(|d| d.iter().any(|d| d.name == p.door_name))
+    }
+
+    /// The entrance's `DoorName`, the door a clip's `opendoor` / `closedoor` event acts on (INFERRED: the event names no door).
+    pub fn entrance_door(&self, entrance: u32) -> Option<(u32, u32)> {
+        let p = self.entrance_parameters(entrance)?;
+        Some((self.entrance_links.owner_of(entrance)?, p.door_name))
+    }
+
+    /// `0x538FE0`'s animated door route (`0x5392D2`..`0x539346`, then `0x539241`), for a rider with a HumanStateMachine row:
+    /// the seat link `0x534A50` with `eax` = 1 and `ecx` = the entrance (the RiderLink record `{0, 1, entrance}`, the
+    /// RuntimePhysicalLink row of the seat's hard point, the physics actor's seat flags), then the door test: true makes the
+    /// rider's row state 6 and posts `{rider, EnterVehicleOpenDoor, entrance}` (`0x53930C`..`0x539323`), false posts
+    /// `{rider, EnterVehicle, entrance}` and leaves the state 1 (`0x539335`..`0x539341`); the kind-2 link event follows. The
+    /// seat is occupied, bound for, or a seat of another vehicle's rider exactly as the immediate seat tests them.
+    fn animated_enter(&mut self, rider: u32, seat: u32, entrance: u32) -> Result<bool, String> {
+        if !self.alive(rider)? {
+            return Ok(false);
+        }
+        let vehicle = self.seat_vehicle(seat);
+        if !self.alive(vehicle)? {
+            return Ok(false);
+        }
+        let occupant = self.rider_links.first_attached_under(seat).unwrap_or(0);
+        if occupant != 0 && occupant != rider {
+            return Err(format!("0x0053A0BD: seat 0x{seat:08X} holds 0x{occupant:08X}, so the enter of 0x{rider:08X} asks FUN_00538F00 (VM slot [0x245F900], not read)"));
+        }
+        if self.seat_bound_for(seat) {
+            return Ok(false);
+        }
+        if let Some(old) = self.seat_of_rider(rider).filter(|&s| s != seat) {
+            self.exit_seat(rider, old, true)?;
+        }
+        self.seat_link(rider, seat, 1, entrance)?;
+        let mut ring = Vec::new();
+        if self.door_test(entrance) {
+            self.set_rider_row(seat, rider, [0, rider_state::ENTER_OPEN_DOOR_DOOR, entrance]);
+            ring.push([rider, crate::riding::EVENT_ENTER_VEHICLE_OPEN_DOOR, entrance]);
+        } else {
+            ring.push([rider, crate::riding::EVENT_ENTER_VEHICLE, entrance]);
+        }
+        let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
+        let posts = vec![crate::subscriber_queue::LinkEvent { position, kind: 2, object: rider, target: entrance, seat, ..Default::default() }];
+        self.seat_changes.push(SeatChange { rider, from: None, to: Some(seat), ring, posts });
+        Ok(true)
+    }
+
+    /// The seat pump's ring loop `0x53F400` on one message `{rider, event, third}` of the AI message ring: `Complete`
+    /// (a clip's end) jumps on the state of the rider's RiderLink row (table `0x53F660`), `Abort` is `0x5354A0`; any other
+    /// event is nothing. The effects (ring messages, link events, the leave) are one [`SeatChange`] each, drained by
+    /// [`Self::take_seat_changes`]. A state whose arm is not ported is named once and nothing else follows from it.
+    pub fn rider_ring_event(&mut self, message: [u32; 3]) -> Result<(), String> {
+        let [rider, event, _] = message;
+        match event {
+            crate::riding::EVENT_COMPLETE => self.rider_complete(rider),
+            crate::riding::EVENT_ABORT => self.rider_abort(rider),
+            _ => Ok(()),
+        }
+    }
+
+    fn ring_only(&mut self, rider: u32, ring: Vec<[u32; 3]>) {
+        self.seat_changes.push(SeatChange { rider, from: None, to: None, ring, posts: Vec::new() });
+    }
+
+    fn rider_complete(&mut self, rider: u32) -> Result<(), String> {
+        use rider_state as st;
+        let Some((seat, w)) = self.rider_link_state(rider) else { return Ok(()) };
+        match w[1] {
+            // `0x53A390` (`0x53F493`): the hijack route 0x533950 is asked for state 5 only, which the port never writes; the
+            // row goes to 1 and `EnterVehicle {rider, +8}` is posted.
+            st::ENTER_OPEN_DOOR_NO_DOOR | st::ENTER_OPEN_DOOR_DOOR => {
+                self.set_rider_row(seat, rider, [w[0], st::ENTER_CLIMB, w[2]]);
+                self.ring_only(rider, vec![[rider, crate::riding::EVENT_ENTER_VEHICLE, w[2]]]);
+                Ok(())
+            }
+            st::ENTER_CLIMB | st::ENTER_8 => self.seat_complete_animated(rider, seat, w),
+            // `0x53A760` (`0x53F566`): the row is cleared and the kind-0x11 record posted; its `0x53A840` VM calls are not read.
+            st::ENTER_CLOSE_DOOR => {
+                self.set_rider_row(seat, rider, [w[0], st::SEATED, w[2]]);
+                self.unported_once("53a840", || "0x53A840 (the tail of 0x53A760: three VM calls 0x32E0000, 0x24E8510 / 0x53AD30, 0x24BA1D0) and the kind-0x11 link record 0x4239F0 of 0x53A760: not read, not posted".to_string());
+                Ok(())
+            }
+            // `0x53C0F0` (`0x53F576`): state 10, `ExitVehicle {rider, +8}`.
+            st::EXIT_OPEN_DOOR => {
+                self.set_rider_row(seat, rider, [w[0], st::EXIT_CLIP, w[2]]);
+                self.ring_only(rider, vec![[rider, crate::riding::EVENT_EXIT_VEHICLE, w[2]]]);
+                Ok(())
+            }
+            // `0x53C170` (`0x53F584`): state 2, `ExitVehicleCloseDoor {rider, +8}`.
+            st::EXIT_CLIP => {
+                self.set_rider_row(seat, rider, [w[0], st::EXIT_BEGUN, w[2]]);
+                self.ring_only(rider, vec![[rider, crate::riding::EVENT_EXIT_VEHICLE_CLOSE_DOOR, w[2]]]);
+                Ok(())
+            }
+            // `0x53C2C0(rider, 1, 0, 1, 0)` (`0x53F610`): the leave, with `ExitVehicleComplete` and the placement.
+            st::EXIT_BEGUN => self.exit_seat(rider, seat, false),
+            st::SEATED | 4 | 13 => Ok(()),
+            other => {
+                self.unported_once("53f400-arm", || format!("0x53F400 the arm of RiderLink state {other} (3 / 11 / 12 / 14 / 15: 0x540B10, 0x53C2C0 with a3, the unlink and re-enter, the swim, the door close): not ported"));
+                Ok(())
+            }
+        }
+    }
+
+    /// `0x53A460(rider, 0, a3)` as the state 1 / 8 arms call it: the row's `+0` and `+4` are cleared (`0x53A478`); with a door
+    /// (`0x537A10`) and `a2` = 0 the state is 7 and `{rider, EnterVehicleCloseDoor, old target}` is posted; then the seat
+    /// complete (the RuntimePhysicalLink rewrite) and the kind-3 link event, as the immediate seat does them. The tail's
+    /// `0x5345C0`, `0x526510`, `0x53A2E0` calls are not read.
+    fn seat_complete_animated(&mut self, rider: u32, seat: u32, w: [u32; 3]) -> Result<(), String> {
+        self.set_rider_row(seat, rider, [0, rider_state::SEATED, w[2]]);
+        let mut ring = Vec::new();
+        if self.door_test(w[2]) {
+            self.set_rider_row(seat, rider, [0, rider_state::ENTER_CLOSE_DOOR, w[2]]);
+            ring.push([rider, crate::riding::EVENT_ENTER_VEHICLE_CLOSE_DOOR, w[2]]);
+        }
+        self.seat_complete(rider)?;
+        let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
+        let posts = vec![crate::subscriber_queue::LinkEvent { position, kind: 3, object: rider, seat, ..Default::default() }];
+        self.seat_changes.push(SeatChange { rider, from: None, to: None, ring, posts });
+        Ok(())
+    }
+
+    /// `0x5354A0(rider)` (`Abort`): by the row's state, the enter states complete the seat at once (`0x53A460`), the exit
+    /// states leave at once (`0x53C2C0`); state 14 is nothing. States 3 / 4 are `0x540B10` / `0x53D000`, not read.
+    fn rider_abort(&mut self, rider: u32) -> Result<(), String> {
+        use rider_state as st;
+        let Some((seat, w)) = self.rider_link_state(rider) else { return Ok(()) };
+        match w[1] {
+            // 1, 5, 6, 7, 8, 12 -> `0x53A460(rider, 0, 0 or 1)`.
+            st::ENTER_CLIMB | st::ENTER_8 | st::ENTER_OPEN_DOOR_NO_DOOR | st::ENTER_OPEN_DOOR_DOOR | st::ENTER_CLOSE_DOOR | 12 => self.seat_complete_animated(rider, seat, w),
+            // 2, 9, 13, 15 -> `0x53C2C0(rider, 1, 0, 1, 0)`.
+            st::EXIT_BEGUN | st::EXIT_OPEN_DOOR | 13 | 15 => self.exit_seat(rider, seat, false),
+            // 10, 11 -> `0x53C2C0(rider, 1, 1, 0, 0)`: a3 = 1 and the placement gate off; the placement is not separated here.
+            st::EXIT_CLIP | 11 => self.exit_seat(rider, seat, false),
+            _ => Ok(()),
+        }
+    }
+
+    /// The animated exit `0x53A9F0(rider, flag 4)`: the rider's row must exist with state 0 (`0x53AB21`), the state becomes 2
+    /// and `+8` the entrance (`0x53AB2E`..`0x53AB35`: here the exit entrance `0x535A30`), the kind-6 link event is posted
+    /// (`0x53ABAB`), and the exit kind (`0x53C660`) selects the arm. Kind 0 is `0x53BD90`: with the door test true state 9 and
+    /// `{rider, ExitVehicleOpenDoor, entrance}` (`0x53BDCD`), else `{rider, ExitVehicle, entrance}` (`0x53BDFC`). Kind 2 (a
+    /// vehicle faster than 5 m/s, `0x53C660`'s `25.0` squared; `EP + 0x18 & 0x26` skips the test) is `0x53B600` with flag 0:
+    /// `{rider, ExitVehicleDitch, ...}` and the leave without `ExitVehicleComplete`. NOT built: the speed threshold of a seat
+    /// with a `SeatParameters` record (`S + 0xC`, the record's words past the first are not decoded), kind 3 (`S + 8`), kinds 1, 4
+    /// and 5, the `Ditch` link record's consumer (`0x4F10D0`, the launch and ragdoll), the ladder exit `0x53EB90`.
+    pub fn begin_exit(&mut self, rider: u32, speed_squared: f32) -> Result<ExitBegun, String> {
+        let Some((seat, w)) = self.rider_link_state(rider) else { return Ok(ExitBegun::NotSeated) };
+        if w[1] != rider_state::SEATED {
+            return Ok(ExitBegun::Refused(w[1]));
+        }
+        let entrance = self.exit_entrance(seat).unwrap_or(0);
+        let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
+        let left = crate::subscriber_queue::LinkEvent { position, kind: 6, object: rider, seat, word_1c: 0, target: entrance, ..Default::default() };
+        let flags = self.entrance_parameters(entrance).map_or(0, |p| p.flags);
+        let fast = flags & 0x26 == 0 && speed_squared > 25.0;
+        if fast {
+            self.unported_once("53b600-ditch", || "0x53B600 (kind 2, ExitVehicleDitch): the Ditch link record's consumer 0x4F10D0 (launch velocity), the rider's ragdoll part (jointsB's work) and the placement tail 0x53C2C0's rest are not ported".to_string());
+            self.set_rider_row(seat, rider, [w[0], rider_state::EXIT_BEGUN, entrance]);
+            self.seat_changes.push(SeatChange { rider, from: None, to: None, ring: Vec::new(), posts: vec![left] });
+            self.exit_seat_with(rider, seat, false, Some(crate::riding::EVENT_EXIT_VEHICLE_DITCH))?;
+            return Ok(ExitBegun::Ditched);
+        }
+        let mut ring = Vec::new();
+        let state = if self.door_test(entrance) {
+            ring.push([rider, crate::riding::EVENT_EXIT_VEHICLE_OPEN_DOOR, entrance]);
+            rider_state::EXIT_OPEN_DOOR
+        } else {
+            ring.push([rider, crate::riding::EVENT_EXIT_VEHICLE, entrance]);
+            rider_state::EXIT_BEGUN
+        };
+        self.set_rider_row(seat, rider, [w[0], state, entrance]);
+        self.seat_changes.push(SeatChange { rider, from: None, to: None, ring, posts: vec![left] });
+        Ok(ExitBegun::Begun)
     }
 
     /// `Vehicle.Exit(rider)`: the immediate exit `FUN_0053AD30` of the seat the rider sits in ([`Self::seat_of_rider`]):
@@ -6347,7 +6584,7 @@ impl StreamingWorld {
     /// ([`Self::place_at_exit`]).
     pub fn immediate_exit(&mut self, rider: u32) -> Result<bool, String> {
         match self.seat_of_rider(rider) {
-            Some(seat) => self.exit_seat(rider, seat).map(|()| true),
+            Some(seat) => self.exit_seat(rider, seat, true).map(|()| true),
             None => Ok(false),
         }
     }
@@ -6375,20 +6612,35 @@ impl StreamingWorld {
     }
 
     /// The leave of [`Self::immediate_exit`] from `seat`, with its [`SeatChange`].
-    fn exit_seat(&mut self, rider: u32, seat: u32) -> Result<(), String> {
+    fn exit_seat(&mut self, rider: u32, seat: u32, post_left: bool) -> Result<(), String> {
+        self.exit_seat_with(rider, seat, post_left, None)
+    }
+
+    /// The leave `0x53C2C0` from `seat`; `post_left` is whether the kind-6 event goes out with it (the immediate exit posts it
+    /// at `0x53AE56`, the animated exit at its start `0x53ABAB`); `ditch` is the event the rider's state machine takes in place
+    /// of `ExitVehicleComplete` (the speed exits' `ExitVehicleDitch`, `0x53B7CA`).
+    fn exit_seat_with(&mut self, rider: u32, seat: u32, post_left: bool, ditch: Option<u32>) -> Result<(), String> {
         self.place_at_exit(rider, seat)?;
         self.unlink(rider, seat)?;
         let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
         // Kind 6 goes out before the leave (`0x53AE56`). STAND-IN: its `+0x14` is `FUN_00535A30(seat)`, not ported (stream
         // vehicles); 0 here. The ported readers, the sound translator's among them, do not read it.
-        let left = crate::subscriber_queue::LinkEvent { position, kind: 6, object: rider, seat, ..Default::default() };
-        let posts = vec![left, crate::subscriber_queue::LinkEvent { position, kind: 7, object: rider, seat, word_1c: seat, ..Default::default() }];
+        let mut posts = Vec::new();
+        if post_left {
+            posts.push(crate::subscriber_queue::LinkEvent { position, kind: 6, object: rider, seat, ..Default::default() });
+        }
+        posts.push(crate::subscriber_queue::LinkEvent { position, kind: 7, object: rider, seat, word_1c: seat, ..Default::default() });
         // The leave's second argument is 1 from the immediate exit (`0x53AE81`): `{rider, ExitVehicleComplete, 0}` to the AI
         // message ring (`0x53C4A8..0x53C4C7`; the post sits inside the block that tests `[[0x1175CDC] + 0x62]`, 0 in all
         // captures). The HumanStateMachine reader takes it and the stance goes back from InVehicle.
-        let ring = vec![[rider, crate::riding::EVENT_EXIT_VEHICLE_COMPLETE, 0]];
+        let ring = vec![[rider, ditch.unwrap_or(crate::riding::EVENT_EXIT_VEHICLE_COMPLETE), 0]];
         self.seat_changes.push(SeatChange { rider, from: Some(seat), to: None, ring, posts });
         Ok(())
+    }
+
+    /// Whether a leave of `rider`'s seat is waiting in the queued seat changes (the exit events the scripts see).
+    pub fn take_pending_leave(&self, rider: u32) -> bool {
+        self.seat_changes.iter().any(|c| c.rider == rider && c.from.is_some() && c.to.is_none())
     }
 
     /// The seat changes [`Self::immediate_seat`] / [`Self::immediate_exit`] made since the last drain, in their order.
