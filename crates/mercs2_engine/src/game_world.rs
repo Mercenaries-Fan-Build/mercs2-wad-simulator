@@ -3725,6 +3725,11 @@ impl StreamingWorld {
         self.by_template(guid, &self.templates.stimuli)
     }
 
+    /// How that changes with how `guid` goes (`StimulusModifier`).
+    pub fn stimulus_modifier(&self, guid: u32) -> Option<crate::ai::stimulus::Modifier> {
+        self.by_template(guid, &self.templates.stimulus_modifiers)
+    }
+
     /// The faction `guid` belongs to (`Association`), 0 for none.
     pub fn faction_of(&self, guid: u32) -> u32 {
         self.by_template(guid, &self.templates.factions).unwrap_or(0)
