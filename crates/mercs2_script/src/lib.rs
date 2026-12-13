@@ -838,9 +838,9 @@ pub trait EngineHost {
     fn vehicle_set_parts(&mut self, veh: u64, part: &str, on: bool) {
         let _ = (veh, part, on);
     }
-    /// `Vehicle.OpenDoor` / `Vehicle.CloseDoor`.
-    fn vehicle_set_door(&mut self, veh: u64, open: bool) {
-        let _ = (veh, open);
+    /// `Vehicle.OpenDoor(veh, door)` / `Vehicle.CloseDoor(veh, door)`: `door` is the door's name.
+    fn vehicle_set_door(&mut self, veh: u64, door: &str, open: bool) {
+        let _ = (veh, door, open);
     }
     /// `Vehicle.SetCanPlayerUse`.
     fn vehicle_set_can_player_use(&mut self, veh: u64, can: bool) {
