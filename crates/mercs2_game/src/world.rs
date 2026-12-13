@@ -838,9 +838,6 @@ const GAME_IDENTITY: [[f32; 4]; 4] =
 /// Animation crossfade duration on clip switches (was fn-local in run_scene_world_loading).
 const GAME_ANIM_BLEND_SEC: f32 = 0.25;
 
-/// The seat type the `Use` key asks a vehicle for.
-const DRIVER_SEAT: &str = "d";
-
 /// The persistent-broadphase unit key for the STATIC collision baseline (interior shells + furniture),
 /// inserted once in `setup`. Kept clear of the streamed prop keys (`prop_key` < `2^32`) so it never
 /// aliases a streamed unit's insert/remove.
@@ -1085,8 +1082,11 @@ pub struct Mercs2Game {
     /// map: the `Use` key and the scripts both write it, and the camera, the controls and the
     /// streamer read the hero's seat from it.
     use_prev: bool,
-    /// The `[unported]` line for the object scripts' `Use` was printed.
-    use_script_logged: bool,
+    /// The unread parts of the use query already named ([`Self::on_foot_use`]).
+    use_logged: bool,
+    /// The player's entrance list `player+0x4B0[0..+0x4AC]` (`0x6A8200`): entrance keys, made each on-foot tick after
+    /// the use query read the last one.
+    use_list: Vec<u32>,
     /// The animation tables the hero's seat clips are resolved from; set when the scene is realized.
     human_anim: Option<mercs2_engine::game_world::HumanAnimData>,
     /// The seat the hero's clips were last resolved for.
@@ -1350,7 +1350,8 @@ impl Mercs2Game {
             tp_yaw: 0.0,
             tp_pitch: -0.12,
             use_prev: false,
-            use_script_logged: false,
+            use_logged: false,
+            use_list: Vec::new(),
             human_anim: None,
             seated_anim: None,
             pad_held: 0,
@@ -2813,44 +2814,16 @@ impl Mercs2Game {
                 self.use_prev = inp.held(Action::Use);
                 let hero = self.script_host.borrow().local_character();
                 let seated = self.script_host.borrow().hero_seat().map(|(vehicle, kind)| (vehicle, kind.to_string()));
-                // **STAND-IN** for the player's Use (listed in docs/modernization/engine_support_inventory.md):
-                // the nearest vehicle within 4 m, its "d" seat at once, and the exit 2.5 m along its first
-                // column are invented. Retail's enter is the player tick's entrance list `0x6A8200`, the on-foot
-                // use query `0x69BE60` (`0x69BC60`, `0x5333C0`), the Use arm `0x69D24D` posting kind 0 to the
-                // link-event queue `0x11CA560`, and the seat pump's entrance enter `0x538FE0` (an animated route
-                // for a human); its exit is the vehicle mappers' update `0x697790` (`0x5359F0`, the splice
-                // `0x6979A3`). Notes: vehicle_bodies README §2.10.13. It stays until that chain seats and unseats
-                // the hero in a headless Use test, then goes in one change (main's ruling, 2026-12-06).
-                if let (true, Some(hero)) = (use_edge, hero) {
-                    match &seated {
-                        // Enter: the nearest vehicle within reach (4 m) whose driver's seat the player
-                        // may use and nobody is in.
-                        None => {
-                            let nearest = {
-                                let w = ctx.world.borrow();
-                                let guids = self.guids.borrow();
-                                let host = self.script_host.borrow();
-                                let mut best: Option<(u32, f32)> = None;
-                                for (e, _v, seats, xf) in w.query::<(Entity, &Vehicle, &Seats, &Transform)>().iter() {
-                                    let Some(key) = guids.key_of(e) else { continue };
-                                    let usable = seats.of_type(DRIVER_SEAT).is_some_and(|s| s.seat.flags.is_some_and(|f| f.player_usable));
-                                    let taken = host.riders_of(u64::from(key)).iter().any(|(_, kind)| kind == DRIVER_SEAT);
-                                    let d = xf.translation.distance_squared(self.player.pos);
-                                    if usable && !taken && d < 16.0 && best.map_or(true, |(_, bd)| d < bd) {
-                                        best = Some((key, d));
-                                    }
-                                }
-                                best
-                            };
-                            if let Some((key, _)) = nearest {
-                                self.script_host.borrow_mut().vehicle_enter(u64::from(key), hero, DRIVER_SEAT);
-                            } else if !self.use_script_logged {
-                                self.use_script_logged = true;
-                                println!("[unported] Use: the on-foot use query 0x69BE60 does not run, so no ObjectScript gets `Use` (0x56B2E6, 0x699361) or `QueryActiveUse` (0x6993A6)");
-                            }
-                        }
-                        // Exit: leave the seat and step out beside the vehicle.
-                        Some((vehicle, _)) => {
+                // The player's Use (vehicle_bodies README §2.10.13): on foot, the entrance list and the use query
+                // ([`Self::on_foot_use`]) post the link event kind 0, which the seat pump takes into the entrance
+                // enter `0x538FE0` ([`Self::run_entrance_enters`]); seated, the press is the vehicle mapper's exit
+                // `0x697790` (`0x5359F0`, the splice `0x6979A3`, whose body is not read), here the immediate exit
+                // `0x53AD30`, which puts the hero at the exit entrance.
+                match (&seated, hero) {
+                    (None, Some(hero)) => self.on_foot_use(ctx.world, hero, use_edge),
+                    (Some((vehicle, _)), Some(hero)) => {
+                        self.use_list.clear();
+                        if use_edge {
                             self.script_host.borrow_mut().vehicle_exit(hero);
                             // The immediate exit `FUN_0053AD30` unseats within the call (its leave
                             // `0x53AE84` → the unlink `0x534BE0`), so no link-tree pass places the hero
@@ -2868,12 +2841,16 @@ impl Mercs2Game {
                                     self.pending_controls = Some((v.class, vec![CommandRecord::new(v.handle, mercs2_engine::vehicle::cmd::CLEAR_CONTROLS, payload)]));
                                 }
                             }
-                            let beside = entity.and_then(|e| w.get::<&Transform>(e).ok().map(|xf| xf.translation + xf.rotation * Vec3::new(2.5, 0.0, 0.0)));
-                            if let Some(beside) = beside {
-                                self.player.place(&mut w, beside);
+                            // The immediate exit placed the hero's SceneObject row at the exit entrance
+                            // (`0x53AE5B`..`0x53AE71`); the on-foot controller goes where the row is.
+                            let hero_key = u32::try_from(hero).ok();
+                            let at = self.stream.as_ref().zip(hero_key).and_then(|(sw, k)| sw.borrow().transform_of(k)).map(|t| Vec3::from(t.0));
+                            if let Some(at) = at {
+                                self.player.place(&mut w, at);
                             }
                         }
                     }
+                    (_, None) => {}
                 }
 
                 let seated = self.script_host.borrow().hero_seat().map(|(vehicle, kind)| (vehicle, kind.to_string()));
@@ -3640,6 +3617,7 @@ impl Mercs2Game {
         // The fleet's step over the frame's viewers, seats and links ([`GameRuntime::step_gameplay`]); the interior boot has no
         // streaming world and so no hibernation grid.
         self.runtime.step_gameplay(ctx.world, &self.script_host, self.stream.as_deref(), &self.guids, ctx.time.fixed_dt);
+        self.run_entrance_enters(ctx.world);
         // A streamed unit's entity follows its body in the Havok world. A unit whose body moved it
         // this step takes its SceneObject row with it (SetTransform, which queues the grid re-cell),
         // and the triangle copy the hero, the camera, wheel rays and bullets collide with is placed
@@ -3883,6 +3861,97 @@ impl Mercs2Game {
     fn apply_seat_changes(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
         mercs2_engine::riding::drain_seat_changes(&self.script_host, world, &self.guids, &mut self.runtime.havok_game, &mut self.runtime.havok)
             .unwrap_or_else(|e| panic!("[riding] {e}"));
+    }
+
+    /// The seat pump's kind-0 events (`0x53F182`): each is the entrance enter `0x538FE0(hero, entrance)` of the
+    /// streaming world, run after the step because the pump holds no streaming world; its seat change is drained at once.
+    /// A refused enter posts its kind-1 event. DEPARTURE: the enter's ring message reaches the HumanStateMachine reader
+    /// of the next step, the pump's own reader having run before it.
+    fn run_entrance_enters(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
+        let enters = std::mem::take(&mut self.runtime.havok_game.entrance_enters);
+        for (rider, entrance) in enters {
+            let refused = self.script_host.borrow_mut().entrance_enter(rider, entrance).unwrap_or_else(|e| panic!("[riding] {e}"));
+            if let Some(event) = refused {
+                self.runtime.havok_game.post_link_event(&event);
+            }
+            self.apply_seat_changes(world);
+        }
+    }
+
+    /// The on-foot state's part of the player's Use. The use query `0x69BE60` takes the entrance of the list the last tick
+    /// made (`0x5333C0`, [`StreamingWorld::entrance_choice`]); a Use press with one posts the link event kind 0 (`0x69D24D`:
+    /// the hero, the entrance, seat 0, the position `[0x11766F0..F8]`) into the queue `0x11CA560`; then the list for the
+    /// next tick is made (`0x6A8200`, [`mercs2_engine::entrance_use::entrance_list`]), after the query as the tick orders
+    /// them (`0x6A099E`, `0x6A0C27`). The reach is read to the reticle's origin and direction (`player+0x130`, `+0x13C`), taken
+    /// as the camera point `[player+8]+0x44` and its facing.
+    ///
+    /// Not run, named once: the query's other kinds (`player+0x84` kind 0x10, a ladder `0x540500`, the pick-up
+    /// `0x5285C0` kinds 2 and 3, `player+0x15C` kind 1), the kind `0x69B460` an entrance answers and the press gate
+    /// `0x6A1850` / `0x534350` (so an ObjectScript gets no `Use`, `0x56B2E6`, `0x699361`, `0x6993A6`).
+    fn on_foot_use(&mut self, world: &std::cell::RefCell<mercs2_core::World>, hero: u64, use_edge: bool) {
+        use mercs2_engine::entrance_use::{entrance_list, ListHero};
+        let Some(stream) = self.stream.clone() else { return };
+        let Ok(hero) = u32::try_from(hero) else { return };
+        let (position, view) = {
+            let host = self.script_host.borrow();
+            let reticle = host.player().roster.local().map(|p| p.reticle);
+            (stream.borrow().transform_of(hero).map(|t| t.0), reticle)
+        };
+        let Some(view) = view else { return };
+        let preferred = u32::try_from(view.target).unwrap_or(0);
+        if use_edge {
+            if !self.use_logged {
+                self.use_logged = true;
+                println!("[unported] Use: the use query 0x69BE60 runs only its entrance kind: player+0x84 (0x10), the ladder 0x540500, the pick-up 0x5285C0 (2, 3) and player+0x15C (1) do not, and the kind 0x69B460 answers, the gate 0x6A1850 and 0x534350 are not read, so no ObjectScript gets `Use` (0x56B2E6, 0x699361, 0x6993A6)");
+            }
+            {
+                let sw = stream.borrow();
+                let vehicle_at = |e: u32| sw.entrance_vehicle(e).and_then(|v| sw.transform_of(v)).map(|t| t.0);
+                println!("[entrance] Use: the hero at {position:?}");
+                for r in sw.entrance_usable_rows() {
+                    println!(
+                        "[entrance]   row 0x{:08X} hard point 0x{:08X} radius {} flags 0x{:X} at {:?}, its vehicle 0x{:08X} at {:?}{}",
+                        r.entrance,
+                        sw.entrance_hard_point(r.entrance).unwrap_or(0),
+                        r.radius,
+                        r.flags,
+                        r.position,
+                        r.vehicle,
+                        vehicle_at(r.entrance),
+                        if self.use_list.contains(&r.entrance) { " LISTED" } else { "" }
+                    );
+                }
+            }
+            let chosen = position.and_then(|at| stream.borrow().entrance_choice(&self.use_list, hero, at, preferred));
+            match chosen {
+                Some((entrance, seat)) => {
+                    let sw = stream.borrow();
+                    println!(
+                        "[entrance] Use: entrance 0x{entrance:08X} (hard point 0x{:08X}, vehicle 0x{:08X}) leads to seat 0x{seat:08X}; list {:08X?}",
+                        sw.entrance_hard_point(entrance).unwrap_or(0),
+                        sw.entrance_vehicle(entrance).unwrap_or(0),
+                        self.use_list
+                    );
+                    let position = mercs2_engine::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
+                    self.runtime.havok_game.post_link_event(&mercs2_engine::subscriber_queue::LinkEvent { position, kind: 0, object: hero, target: entrance, ..Default::default() });
+                }
+                None => println!("[entrance] Use: nothing usable (list {:08X?})", self.use_list),
+            }
+        }
+        let hero_view = position.map(|position| ListHero { position, camera: view.origin, direction: view.direction });
+        let rows = stream.borrow().entrance_usable_rows();
+        let w = world.borrow();
+        let guids = self.guids.borrow();
+        let health = |vehicle: u32| guids.entity_of(vehicle).and_then(|e| w.get::<&mercs2_core::Health>(e).ok().map(|h| h.cur));
+        let (list, reached) = entrance_list(false, hero_view, &rows, &health);
+        if reached.hijack_container {
+            println!("[unported] 0x6A8332: a bHijackOnly entrance needs a row of 0x17C0418, which the port does not hold: such entrances are not listed");
+        }
+        if reached.reach_branches {
+            println!("[unported] 0x6A8392..0x6A84BD: the reach beyond the row's radius for a bLongSearchDistance or bLadder entrance (0x4271A0, 0x432740, the water query 0x480440): the reach is 1.0");
+        }
+        drop((w, guids));
+        self.use_list = list;
     }
 
     /// One drain of human activations and removals ([`drain_human_ops`]) over this game's script host, GUID map and
