@@ -38,11 +38,8 @@
 //! ground through `mercs2_core::PhysicsQuery`, so the only dependencies are `mercs2_core` +
 //! `mercs2_formats` — no renderer, no loader, no leaf→leaf edge to the physics system.
 //!
-//! **Ragdoll: the sim lands in `mercs2_physics`; the skeleton seam is [`ragdoll`] here.** The
-//! constrained multi-body ragdoll (recovered WAD capsule bodies + XPBD joints) is
-//! `mercs2_physics::ragdoll`; this crate contributes the physics-free glue ([`body_seeds`] /
-//! [`write_back_model_pose`]) that snaps bodies onto the posed skeleton and reads the sim back into
-//! the skin — no leaf→leaf edge. [`facefx`] solves a FaceFX actor's face graph under an anim's
+//! **Ragdoll.** The twelve bodies and their joints are `mercs2_physics::hkp::ragdoll`; [`ragdoll`] here is the map between
+//! them and the skeleton (`hkaSkeletonMapper`, `0x87DDA0` / `0x87C560`). [`facefx`] solves a FaceFX actor's face graph under an anim's
 //! curves into its face bones' local transforms (`FUN_00686ce0`). Other known faithfulness gaps: the
 //! animation graphs that blend a human's pose (the controller switches clips without one), the
 //! walk↔run locomotion blend space, and foot-IK surface-normal orientation + pelvis drop. All are
@@ -69,7 +66,6 @@ pub use controller::{
 };
 pub use ik::{FootIkInput, FootIkOutput, FootIkSetup, FootPlacementIkSolver, FootRayCast};
 pub use pose::{BoneRig, HkaPose};
-pub use ragdoll::{body_seeds, write_back_model_pose};
 pub use select::{ClipPicker, ResolvedClip, StateKey};
 
 // Re-export the clip decode + selection primitives this crate is built on, so downstream (the
