@@ -356,6 +356,14 @@ fn shadow_index_ranges(
     ranges
 }
 
+/// Which draws [`Scene::draw_geometry`] records: the opaque ones (colour packet classes 5 and 6), and those of class 8, the
+/// blended materials, the fading rows and the ribbons.
+#[derive(Clone, Copy)]
+struct Layers {
+    solid: bool,
+    blended: bool,
+}
+
 /// What a blended draw's pipeline is built from: the material's D3D blend state and its cull mode
 /// (`render::material_cull`).
 type BlendKey = (mercs2_formats::texture::MaterialBlend, Option<wgpu::Face>);
@@ -3545,6 +3553,31 @@ impl Scene {
         self.sky_enabled && self.post.is_some() && self.world_pipeline.is_some() && self.sky_pipeline_hdr.is_some()
     }
 
+    /// The blended materials, the fading rows and the ribbons into the HDR target. Their colour packets are phase 34 and the
+    /// sky's is phase 33 (render_core_code_map.md §6a), so they show in front of the sky too.
+    fn record_blended(&self, encoder: &mut wgpu::CommandEncoder, post: &crate::post::Post, items: &[DrawItem], scope: WorldScope) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("scene hdr blended pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: post.hdr_view(),
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth_view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let pipeline = if self.model_alpha < 0.999 { &self.world_pipeline_t } else { &self.world_pipeline };
+        let pipeline = pipeline.as_ref().expect("the HDR world path has its pipelines");
+        self.draw_geometry(&mut pass, items, scope, pipeline, crate::post::HDR_FORMAT, Layers { solid: false, blended: true });
+    }
+
     /// The effects' sprites into the HDR target, over the scene and the sky and before the post chain.
     fn record_hdr_sprites(&self, encoder: &mut wgpu::CommandEncoder, post: &crate::post::Post) {
         if !self.particles.has_hdr_draws() {
@@ -3619,7 +3652,8 @@ impl Scene {
     /// classes 5 and 6 of the same phase, with blending on and Z write off (render_core_code_map.md
     /// §6a). Blended draws keep item order, and within an object draw order: the retail key's
     /// cross-object term is not decoded yet. Shared by the direct-swapchain path and the HDR world
-    /// path. Per-entity uniforms/palettes must already be uploaded.
+    /// path, which takes the layers in two passes with the sky between them. Per-entity uniforms/palettes must already be
+    /// uploaded.
     fn draw_geometry<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
@@ -3627,6 +3661,7 @@ impl Scene {
         scope: WorldScope,
         pipeline: &'a wgpu::RenderPipeline,
         format: wgpu::TextureFormat,
+        layers: Layers,
     ) {
         // Group 3 = the per-frame dynamic light array (uploaded before the pass). Set once for all draws.
         pass.set_pipeline(pipeline);
@@ -3635,11 +3670,14 @@ impl Scene {
         // colour packet pairs after everything else ([`GeomPass`]), object by object.
         let mut fading: Vec<(&'a ModelGpu, &'a EntityGpu, Vec<(&'a DrawCall, u32)>)> = Vec::new();
         for blended in [false, true] {
+            if blended && !layers.blended {
+                continue;
+            }
             for (e, _m, model_hash, _p) in items {
                 let Some(mg) = self.models.get(&(scope, *model_hash)) else { continue };
                 let Some(eg) = self.entities.get(&(scope, *e)) else { continue };
                 if let Some(t) = self.tiny_models.get(&(scope, *model_hash)) {
-                    if !blended {
+                    if !blended && layers.solid {
                         self.draw_tiny(pass, mg, eg, t, format, *model_hash);
                         pass.set_pipeline(pipeline);
                     }
@@ -3689,7 +3727,12 @@ impl Scene {
                             continue;
                         }
                         if !blended && alpha < 1.0 {
-                            fading_rows.push((dc, record));
+                            if layers.blended {
+                                fading_rows.push((dc, record));
+                            }
+                            continue;
+                        }
+                        if !blended && !layers.solid {
                             continue;
                         }
                         if let Some(key) = dc.blend {
@@ -3702,12 +3745,12 @@ impl Scene {
                         pass.draw_indexed(dc.index_start..dc.index_start + dc.index_count, 0, record..record + 1);
                         self.count_draw(dc.index_count / 3, 1);
                     }
-                    if mg.draw_calls.is_empty() && !blended {
+                    if mg.draw_calls.is_empty() && !blended && layers.solid {
                         pass.set_bind_group(1, &mg.tex_binds[0], &[]);
                         pass.draw_indexed(0..mg.nindices, 0, 0..1);
                         self.count_draw(mg.nindices / 3, 1);
                     }
-                } else if !blended {
+                } else if !blended && layers.solid {
                     pass.set_bind_group(1, &mg.tex_binds[0], &[]);
                     pass.draw(0..mg.nverts, 0..1);
                     self.count_draw(mg.nverts / 3, 1);
@@ -3716,13 +3759,17 @@ impl Scene {
                     fading.push((mg, eg, fading_rows));
                 }
             }
-            self.draw_scrub(pass, format, blended);
-            if !blended {
+            if blended || layers.solid {
+                self.draw_scrub(pass, format, blended);
+            }
+            if !blended && layers.solid {
                 self.draw_trees(pass, scope, format);
             }
         }
         // The ribbons, with the blended materials (their materials' packets are class 8 too).
-        self.draw_ribbons(pass, scope, format);
+        if layers.blended {
+            self.draw_ribbons(pass, scope, format);
+        }
         if fading.is_empty() {
             return;
         }
@@ -4007,12 +4054,13 @@ impl Scene {
                 } else {
                     self.world_pipeline.as_ref().unwrap()
                 };
-                self.draw_geometry(&mut pass, items, scope, pl, crate::post::HDR_FORMAT);
+                self.draw_geometry(&mut pass, items, scope, pl, crate::post::HDR_FORMAT, Layers { solid: true, blended: false });
             }
             // The sky pass after the scene (`FUN_0047F7C0`'s packet `C()`: the target copied, then the
             // dome cross-fades it by depth).
             post.copy_scene(encoder);
             self.record_sky(encoder, post);
+            self.record_blended(encoder, post, items, scope);
             self.record_hdr_sprites(encoder, post);
             post.run(encoder, view_tex); // bloom pyramid, luminance chain, combiner, tone map → swapchain
         } else {
@@ -4037,7 +4085,7 @@ impl Scene {
                 multiview_mask: None,
             });
             let pl = if self.model_alpha < 0.999 { &self.pipeline_t } else { &self.pipeline };
-            self.draw_geometry(&mut pass, items, scope, pl, self.config.format);
+            self.draw_geometry(&mut pass, items, scope, pl, self.config.format, Layers { solid: true, blended: true });
         }
     }
 
