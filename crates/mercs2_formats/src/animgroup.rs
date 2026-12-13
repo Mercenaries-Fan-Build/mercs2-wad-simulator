@@ -501,6 +501,21 @@ fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
+/// The `animation` container of `name_hash` in a decompressed animgroup block, by the block's entry table alone: the
+/// bytes [`ClipEntry::container`] gives of [`parse_animgroup`]'s first clip of that name, without reading the others.
+pub fn animation_container(block_bytes: &[u8], name_hash: u32) -> Option<&[u8]> {
+    let entries = parse_entry_table(block_bytes);
+    let mut pos = 4 + entries.len() * 16;
+    for (name, type_hash, _, size) in entries {
+        let container = block_bytes.get(pos..pos + size as usize)?;
+        if name == name_hash && type_hash == TYPE_HASH_ANIMATION {
+            return Some(container);
+        }
+        pos += size as usize;
+    }
+    None
+}
+
 /// Parse an animation ("animgroup") WAD block: its clips + track→bone bindings.
 ///
 /// `block_bytes` is the **decompressed** block (the outer UCFX entry table). See
@@ -514,13 +529,7 @@ pub fn parse_animgroup(block_bytes: &[u8]) -> Result<AnimGroup, String> {
     }
 
     // Aggregate packfile census over the whole block (cheap, robust to layout).
-    let mut class_census: BTreeMap<String, u32> = BTreeMap::new();
-    let packfiles = havok::find_packfiles(block_bytes);
-    for (_, pf) in &packfiles {
-        for (name, count) in &pf.class_counts {
-            *class_census.entry(name.clone()).or_insert(0) += count;
-        }
-    }
+    let (packfile_count, class_census) = havok::class_counts(block_bytes);
 
     let mut clips = Vec::new();
     let mut pos = 4 + entries.len() * 16;
@@ -634,7 +643,7 @@ pub fn parse_animgroup(block_bytes: &[u8]) -> Result<AnimGroup, String> {
         skeleton,
         binding,
         clips,
-        packfile_count: packfiles.len(),
+        packfile_count,
         class_census,
     })
 }
@@ -701,6 +710,17 @@ mod tests {
             flagged.clips[0].binding.track_to_bone_hash, hashes,
             "a 0xFFFF flag half must not destroy the binding"
         );
+    }
+
+    /// The entry table alone finds the container the whole parse gives, and no other name's.
+    #[test]
+    fn the_entry_table_finds_a_clips_container() {
+        let block = synth_block(&[0xAA, 0xBB]);
+        let ag = parse_animgroup(&block).expect("parse");
+        for c in &ag.clips {
+            assert_eq!(animation_container(&block, c.name_hash), c.container(&block).ok());
+        }
+        assert_eq!(animation_container(&block, 0xDEAD_0001), None);
     }
 
     #[test]
