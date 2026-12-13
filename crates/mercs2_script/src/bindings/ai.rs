@@ -12,7 +12,7 @@
 use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
 
 use super::{Installed, NsBuilder, Required};
-use crate::{Guid, SharedHost};
+use crate::{AiPriority, Guid, SharedHost};
 
 /// Extract an AI actor guid from an order argument: a bare handle, or a `{AIGuid=…}`/`{Guid=…}` table
 /// (code map §5 order-table form). [`Guid::NONE`] when absent.
@@ -28,6 +28,28 @@ fn guid_of(v: &Value) -> Guid {
             .unwrap_or(Guid::NONE),
         other => Guid::from_value(other),
     }
+}
+
+/// `Ai.Goal`'s table (or the guid and the verb) as a goal of the host. Answers what `0x4B29C0` pushes: the number 1 for a
+/// new goal, 0 for one that replaced the same goal or found no agent; nothing (nil) for a refused one.
+fn push_goal(host: &SharedHost, first: &Value, verb: Option<String>) -> Option<i64> {
+    let guid = guid_of(first);
+    let Value::Table(t) = first else {
+        return host.borrow_mut().ai_goal(guid.raw(), &verb.unwrap_or_default(), 0, AiPriority::Unsaid).map(i64::from);
+    };
+    let verb = t.get::<String>("Goal").unwrap_or_default();
+    let target = t.get::<Guid>("Target").unwrap_or(Guid::NONE);
+    let said = t.get::<Value>("Priority").unwrap_or(Value::Nil);
+    let name = match &said {
+        Value::String(s) => Some(s.to_string_lossy().to_string()),
+        _ => None,
+    };
+    let priority = match (&said, &name) {
+        (Value::Number(n), _) => AiPriority::Number(*n as f32),
+        (_, Some(n)) => AiPriority::Name(n),
+        _ => AiPriority::Unsaid,
+    };
+    host.borrow_mut().ai_goal(guid.raw(), &verb, target.raw(), priority).map(i64::from)
 }
 
 /// Pull the spawner-adjust fields the host cares about out of a `TweakAttachedSpawners` options table:
@@ -134,15 +156,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // Ai.Goal(guid, "verb")  OR  Ai.Goal{AIGuid=guid, Goal='verb', ...}  (code map §5 table form).
     let h = host.clone();
-    b.real("Goal", lua.create_function(move |_, (first, maybe_goal): (Value, Option<String>)| {
-        let (guid, goal): (Guid, String) = match &first {
-            Value::Table(t) => (
-                guid_of(&first),
-                t.get::<String>("Goal").unwrap_or_default(),
-            ),
-            other => (Guid::from_value(other), maybe_goal.unwrap_or_default()),
-        };
-        Ok(h.borrow_mut().ai_goal(guid.raw(), &goal))
+    b.real("Goal", lua.create_function(move |_, (first, maybe_goal): (Value, Option<String>)| Ok(push_goal(&h, &first, maybe_goal)))?)?;
+
+    // Ai.Enable(guid, on): an agent that is off does nothing.
+    let h = host.clone();
+    b.real("Enable", lua.create_function(move |_, (guid, on): (Value, Option<bool>)| {
+        h.borrow_mut().ai_enable(guid_of(&guid).raw(), on.unwrap_or(true));
+        Ok(())
     })?)?;
 
     // Relation get/set tolerate a nil faction guid (faction-manager setup queries relations for
@@ -164,19 +184,21 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         })
     })?)?;
     let h = host.clone();
-    b.real("SetState", lua.create_function(move |_, (guid, state, on): (Guid, String, Option<bool>)| {
-        Ok(h.borrow_mut().ai_set_state(guid.raw(), &state, on.unwrap_or(true)))
+    // The shipped calls pass a table `{AIGuid, State, Value}`; the guid, the name and the value also do.
+    b.real("SetState", lua.create_function(move |_, (first, state, on): (Value, Option<String>, Option<bool>)| {
+        let (state, on) = match &first {
+            Value::Table(t) => (t.get::<String>("State").unwrap_or_default(), t.get::<bool>("Value").unwrap_or(true)),
+            _ => (state.unwrap_or_default(), on.unwrap_or(true)),
+        };
+        Ok(h.borrow_mut().ai_set_state(guid_of(&first).raw(), &state, on))
     })?)?;
 
-    // Ai.DefaultGoal(tParameters) — the table-form goal post (mrxai.lua:19). Faithfully routes to the
-    // same action ring as Ai.Goal (there is no separate compiled "default goal" body; AI code map §5/§8).
+    // Ai.DefaultGoal(tParameters) (`0x5A72A0`): the exe takes an Idle goal only and makes it the standing goal with nine
+    // tenths of its priority; the body that stores it is not read, so here it is pushed as Ai.Goal's is. It answers nothing.
     let h = host.clone();
     b.real("DefaultGoal", lua.create_function(move |_, params: Value| {
-        let (guid, goal): (Guid, String) = match &params {
-            Value::Table(t) => (guid_of(&params), t.get::<String>("Goal").unwrap_or_default()),
-            _ => (Guid::NONE, String::new()),
-        };
-        Ok(h.borrow_mut().ai_goal(guid.raw(), &goal))
+        push_goal(&h, &params, None);
+        Ok(())
     })?)?;
 
     // --- Order verbs → the recovered 1024-slot action ring (`ai_order` → `AiWorld::order`). ---
@@ -185,7 +207,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // no-op (AI code map §5/§8). Each accepts a bare guid OR a `{AIGuid=…}` table (code map §5 form).
     for verb in [
         "Temp", "RemoveGoal", "Squad", "Role", "Anchor", "SetFacing", "Water", "Feed", "Rest", "Talk",
-        "Admire", "Enable", "Deliver", "HeliLand", "HeliTakeoff", "GoIn", "EveryoneOut", "Deploy",
+        "Admire", "Deliver", "HeliLand", "HeliTakeoff", "GoIn", "EveryoneOut", "Deploy",
         "SetHaste", "SetPriorityTarget", "PlanSetConditions", "PlanSetGoal", "Plan", "PlanIterate",
         "PlanClear",
     ] {
