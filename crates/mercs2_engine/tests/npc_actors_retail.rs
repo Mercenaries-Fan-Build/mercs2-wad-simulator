@@ -247,7 +247,8 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
         assert_eq!((a.name, a.byte(0x1E).unwrap()), (mercs2_formats::hash::pandemic_hash_m2("Idle"), 1), "Upright / Idle");
     }
     let boat =sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
-    assert_eq!(guids.borrow().entity_of(boat), None, "no listener of the boat's made an entity");
+    let boat_entity = guids.borrow().entity_of(boat).expect("the boat's entity is made at its activation (vehicle_body)");
+    assert!(ecs.borrow().get::<&RuntimeInventory>(boat_entity).is_err(), "no listener of the boat's made a soldier's records");
     assert!(sw.take_human_ops().is_empty(), "the boat queued no human complete");
 }
 
@@ -468,7 +469,8 @@ fn a_spawned_weapon_answers_its_template_equipment_row() {
         assert_eq!(ecs.borrow().get::<&Equipment>(e).ok().map(|q| *q), Some(want), "0x{template:08X}");
     }
     let boat = sw.spawn(BOAT, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
-    assert_eq!(guids.borrow().entity_of(boat), None, "a template without an Equipment row binds no entity");
+    let boat_entity = guids.borrow().entity_of(boat).expect("the boat's entity is made at its activation (vehicle_body)");
+    assert!(ecs.borrow().get::<&Equipment>(boat_entity).is_err(), "a template without an Equipment row binds no Equipment");
 }
 
 /// The weapon listeners on the hero's startup weapons: the Carbine has a WeaponProjectileBase record
