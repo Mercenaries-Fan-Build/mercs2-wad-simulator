@@ -2,13 +2,14 @@
 //! and the attacks of cars, tanks, boats and guns all call it. How long a burst and the pause after it are is the weapon's
 //! `WeaponHint` (`0x587BC0`).
 //!
-//! Here for someone on foot. Not run: the sweep over the hits of the aim ray (`0x56309F`..`0x563365`, which moves the aim
-//! to what stands in front), a mounted gun's arc (`0x5873E0`), the thrown and the lock-on weapons' branches.
+//! Here for someone on foot. Not run: the shot at what his enemy stands behind (`0x5879E0`, logged), a mounted gun's arc
+//! (`0x5873E0`), the thrown and the lock-on weapons' branches.
 
 use mercs2_core::glam::Vec3;
 
-use crate::mind::{Command, Known, Own};
+use crate::mind::{Command, Known, MindWorld, Own};
 use crate::place::Shot;
+use crate::search::Struck;
 
 /// `WeaponHint` (PC container `0x017BE348`, 52 bytes): how the AI is to use a weapon.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,6 +96,8 @@ pub struct Aim {
     look: f32,
     /// `+0x70` bit 0: nothing is in the way.
     clear: bool,
+    /// `+0x58`: what stood in the way when he last looked, 0 for nothing.
+    blocker: u32,
     /// `+0xCC` byte 0 is 4: he is out of reach.
     far: bool,
     /// `+0x88`: no new order to reload while this is not below 0.
@@ -108,6 +111,9 @@ const FRESH: f64 = -1000.0;
 const FIRST_DELAY: f32 = 1.5;
 /// How often the way to the target is looked at (`0xB9B664`).
 const LOOK_EVERY: f32 = 1.0;
+/// What is in the way stands by the enemy when it is this near to him (`0xBA8990` times `0xB9C650`). The exe takes the reach
+/// of the weapon's blast for the first of the two when that is more (weapon record `+0x1C`); here only a log line hangs on it.
+const BESIDE_HIM: f32 = 3.0 * 1.5;
 /// On foot he holds his fire when the target has not been sensed for this long (`0xB92874`).
 const LOST: f32 = 2.0;
 /// The actions a magazine is changed in, standing and walking.
@@ -120,33 +126,58 @@ const ON_FOOT_REACH: f32 = 1.1;
 
 impl Default for Aim {
     fn default() -> Aim {
-        Aim { trigger: Trigger::Up, clock: FRESH, charge: 0.0, look: 0.0, clear: false, far: false, reload_wait: 0.0 }
+        Aim { trigger: Trigger::Up, clock: FRESH, charge: 0.0, look: 0.0, clear: false, blocker: 0, far: false, reload_wait: 0.0 }
     }
 }
 
 impl Aim {
     /// One think of fighting `target`; `may_fire` is the fight's own word (`inner + 0x254` bit 0).
-    pub fn run(&mut self, own: &Own, target: &Known, may_fire: bool, dt: f32, out: &mut Vec<Command>) -> Shot {
+    pub fn run(&mut self, own: &Own, target: &Known, may_fire: bool, dt: f32, world: &mut dyn MindWorld, out: &mut Vec<Command>) -> Shot {
         let Some(weapon) = own.weapon else { return Shot::default() };
         self.far = false;
-        self.trigger(own, weapon, target, may_fire, dt, out);
-        Shot { clear: self.clear, far: self.far, down: self.trigger == Trigger::Down, over: self.clock <= 0.0 }
-    }
-
-    fn trigger(&mut self, own: &Own, weapon: WeaponFacts, target: &Known, may_fire: bool, dt: f32, out: &mut Vec<Command>) {
         if target.unseen >= LOST {
             self.trigger = Trigger::Up;
             if weapon.held {
                 out.push(Command::Release { weapon: weapon.guid });
             }
+        } else {
+            self.look(own, target, dt, world);
+            self.trigger(own, weapon, target, may_fire, dt, out);
+        }
+        Shot { clear: self.clear, far: self.far, down: self.trigger == Trigger::Down, over: self.clock <= 0.0 }
+    }
+
+    /// `0x56309F`..`0x5632DB`: something stopped the ray to his enemy: a thing, or one of his own men.
+    fn stopped(&mut self, own: &Own, target: &Known, hit: &Struck, world: &mut dyn MindWorld) {
+        let beyond = (hit.point - target.pos).length();
+        let nearer_him = (hit.point - own.eyes).length() > beyond;
+        // `0x562720`: the same thing as a second ago
+        if self.blocker == hit.owner && nearer_him {
+            world.unported("his call that something stands in his way", 0x56_2797);
+        }
+        self.blocker = hit.owner;
+        if nearer_him && beyond <= BESIDE_HIM {
+            world.unported("shooting at what his enemy stands behind", 0x58_79E0);
+        }
+    }
+
+    /// One ray from his eyes to where he aims, every second (`0x562C79`..`0x562ED8`). What he senses has no say in it.
+    fn look(&mut self, own: &Own, target: &Known, dt: f32, world: &mut dyn MindWorld) {
+        self.look -= dt;
+        if self.look > 0.0 {
             return;
         }
-        self.reload_wait -= dt;
-        self.look -= dt;
-        if self.look <= 0.0 {
-            self.look = LOOK_EVERY;
-            self.clear = target.sensed > 0.0;
+        self.look = LOOK_EVERY;
+        let hit = world.in_the_way(own.guid, target.guid, own.eyes, target.pos);
+        self.clear = hit.is_none();
+        match hit {
+            Some(hit) => self.stopped(own, target, &hit, world),
+            None => self.blocker = 0,
         }
+    }
+
+    fn trigger(&mut self, own: &Own, weapon: WeaponFacts, target: &Known, may_fire: bool, dt: f32, out: &mut Vec<Command>) {
+        self.reload_wait -= dt;
         self.charge -= dt;
         let mut fire = false;
         match self.trigger {
