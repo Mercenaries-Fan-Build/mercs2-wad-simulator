@@ -729,10 +729,9 @@ pub trait EngineHost {
     fn pg_alarm_set(&mut self, guid: u64, on: bool) {
         let _ = (guid, on);
     }
-    /// `Junk.ToggleAlarm(guid)` — flip an alarm; returns the new state.
-    fn pg_alarm_toggle(&mut self, guid: u64) -> bool {
+    /// `Junk.ToggleAlarm(guid)` — post word 2 to the alarm queue (`0x5C0430`); returns no values.
+    fn pg_alarm_toggle(&mut self, guid: u64) {
         let _ = guid;
-        false
     }
     /// Whether an alarm is currently active.
     fn pg_alarm_active(&self, guid: u64) -> bool {
