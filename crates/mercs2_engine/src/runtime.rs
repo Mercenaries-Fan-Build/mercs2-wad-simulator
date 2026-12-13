@@ -102,16 +102,19 @@ pub struct ImpactTables {
     pub matrix: crate::decal::DecalMatrix,
     /// Matrix B (`0x00DF6B44`, type 6): the hit of a round that does not.
     pub matrix_b: crate::decal::DecalMatrix,
+    /// The effect table E (`0x017BBD50`, `materialparam` type 2): reader 6's template by the hit thing's key and the DamageKey.
+    pub particles: crate::decal::table::ParticleMatrix,
     pub effects: crate::decal::EffectTable,
 }
 
-/// The particle effect a hit asks for: the matrix cell's second dword (`FUN_0049CAF0`'s argument, stored in the hit's FX
-/// record at `+0x1F0`), where the hit landed and the surface's facing.
+/// The particle effect a hit asks for: the template's name hash (the matrix cell's second dword, `FUN_0049CAF0`'s argument, stored in
+/// the hit's FX record at `+0x1F0`; or table E's cell, reader 6), where the hit landed and the frame the template is spawned in
+/// ([`crate::impact_puff::hit_frame`] for the mark's, [`crate::hit_effect::frame`] for reader 6's).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImpactPuff {
     pub particle: u32,
     pub position: Vec3,
-    pub normal: Vec3,
+    pub rotation: mercs2_core::glam::Quat,
 }
 
 /// Map a combat [`ImpactKind`](crate::combat::ImpactKind) to the decal it leaves — the three
@@ -238,7 +241,9 @@ impl GameRuntime {
             // names an effect row (the gate `cmp [esp+0x88], 0` at `0x497F0B`).
             let Some(row) = crate::decal::effect_for(matrix, &tables.effects, c.surface_key, imp.damage_key) else { continue };
             if cell[1] != 0 {
-                self.puffs.push(ImpactPuff { particle: cell[1], position: imp.position, normal: imp.normal });
+                self.puffs.push(ImpactPuff { particle: cell[1], position: imp.position, rotation: crate::impact_puff::hit_frame(imp.position, imp.normal).1 });
+                // `FUN_0049718B` `0x498034`: the puff-started byte `FUN_00497180` writes through its last argument, the hit record's `+0x58`.
+                self.gameplay.hit_puffed(imp.hit_serial);
             }
             let tris: Vec<crate::decal::MarkTri> = cands
                 .iter()
@@ -287,7 +292,46 @@ impl GameRuntime {
         }
         self.note_once("the cell's effect row of a terrain hit names a mark, whose triangles (the terrain mesh the exe's search reads) are not read here: the puff only");
         if cell[1] != 0 {
-            self.puffs.push(ImpactPuff { particle: cell[1], position: imp.position, normal: imp.normal });
+            self.puffs.push(ImpactPuff { particle: cell[1], position: imp.position, rotation: crate::impact_puff::hit_frame(imp.position, imp.normal).1 });
+            self.gameplay.hit_puffed(imp.hit_serial);
+        }
+    }
+
+    /// Reader 6 of the hit ring (`0x62E990`, [`crate::hit_effect`]): each record the marks left no puff for, whose damage reaches 5.0
+    /// or whose surface is water, starts the template effect table E names for its key and DamageKey. The row key is the record's
+    /// `+0x4C`, except for a terrain cell, whose key is the cell's terrain surface (`0x632050`'s class-13 branch, `0x41D410`;
+    /// [`crate::havok::HavokGame::terrain_surface`]).
+    fn read_effect_hits(&mut self) {
+        let hits = match self.gameplay.take_effect_hits() {
+            Ok(h) => h,
+            Err(e) => {
+                self.note_once(format!("reader 6 of the hit ring could not pop its records: {e}"));
+                return;
+            }
+        };
+        let Some(tables) = self.impact_tables.as_ref() else {
+            if !hits.is_empty() {
+                self.note_once("a hit reached reader 6 but effect table E is not loaded: no effect");
+            }
+            return;
+        };
+        let mut started = Vec::new();
+        for m in &hits {
+            let terrain = if m.hit != 0 { self.havok_game.terrain_surface(&self.havok, m.hit, m.body, [m.shape_key as u16, (m.shape_key >> 16) as u16]) } else { 0 };
+            let key = if terrain != 0 { terrain } else { m.particle_key };
+            if let Some(e) = crate::hit_effect::read(m, key, &tables.particles) {
+                let said = format!(
+                    "reader 6: a hit with row key 0x{key:08X} and DamageKey 0x{:08X} starts template 0x{:08X} (first: object 0x{:08X} at {:?}, normal {:?}, damage {})",
+                    m.damage_key, e.template, m.hit, e.position, m.normal, m.amount
+                );
+                started.push((ImpactPuff { particle: e.template, position: e.position, rotation: e.rotation }, key, m.damage_key, said));
+            }
+        }
+        for (puff, key, damage_key, said) in started {
+            if self.impact_notes.insert(format!("reader 6 {key:08X} {damage_key:08X} {:08X}", puff.particle)) {
+                println!("[decal] {said}");
+            }
+            self.puffs.push(puff);
         }
     }
 
@@ -423,6 +467,8 @@ impl GameRuntime {
                 self.render_impacts.push(imp);
             }
         }
+        // Reader 6 of the hit ring, after the marks have said which hits they gave a puff.
+        self.read_effect_hits();
         self.ai.borrow_mut().tick(world);
         self.water.tick(world, dt);
         self.decal.update(dt);
