@@ -4,10 +4,9 @@
 //! census), with `road_graph_ai_driving_code_map.md` for vehicle-AI actuation.
 //! **Owned Lua namespace(s):** `Ai`.
 //!
-//! Per the code map's §8 reimpl disposition, this crate supplies the **mechanism** the engine owns —
-//! it deliberately does NOT reimplement a compiled planner, because there isn't one: Mercs 2's AI
-//! "brain" (goal selection, cover FSM, squad tactics) is a **data/Lua goal vocabulary dispatched over
-//! a hash-addressed action bus**, so the faithful engine side is:
+//! The exe's AI is compiled code: an agent senses, holds a short stack of goals, and a planner ([`planner`])
+//! searches the table of actions ([`actions`]) for the cheapest row that reaches the goal; the agent then runs
+//! that row step by step. Lua only gives goals. Beside that:
 //!
 //! - [`AiActionBus`] — the recovered 1024-slot action ring (`DirectAction` / "Ai 1024"), §2.2;
 //! - [`perception::update_perception`] — the per-entity perception-record maintenance, §2.4;
@@ -21,7 +20,9 @@
 //!
 //! | Module | Owns |
 //! | --- | --- |
-//! | [`bus`] | [`AiActionBus`] / [`AiAction`] / [`RING_CAP`] (`0x400`) / [`goal_action_hash`] — the 1024-slot `DirectAction` ring and verb hashing (`pandemic_hash_m2` of the lowercased verb). Over-cap posts are **dropped, not overwritten**. |
+//! | [`actions`] | [`actions::ACTIONS`]: the 58 actions with their conditions, effects and costs. |
+//! | [`planner`] | [`planner::plan_for`]: the START state (`0x581100`), the GOAL state (`0x574C40`) and the search (`0x6A48E0`). |
+//! | [`bus`] |[`AiActionBus`] / [`AiAction`] / [`RING_CAP`] (`0x400`) / [`goal_action_hash`] — the 1024-slot `DirectAction` ring and verb hashing (`pandemic_hash_m2` of the lowercased verb). Over-cap posts are **dropped, not overwritten**. |
 //! | [`relation`] | [`RelationMatrix`] — the *directed* attitude matrix, clamped [`RELATION_MIN`]`..=`[`RELATION_MAX`] (`-100..=100`); unset pairs read `0`. |
 //! | [`perception`] | [`update_perception`] — recomputes every [`PerceptionRecord`] from observer positions, sight range and the relation matrix. Records are derived and reset each pass. |
 //! | [`nav`] | the agent route: [`nav::Route`] / [`nav::RouteNode`] and the authored-path builder [`nav::append_path`] (`FUN_0057D280`). |
@@ -33,12 +34,14 @@
 //! crate as `mercs2_engine::ai`, holds an `AiWorld` on its runtime, ticks it each fixed step, and
 //! forwards the `Ai.*` bindings into it from the script host.
 
+pub mod actions;
 pub mod agent;
 pub mod avoidance;
 pub mod bus;
 pub mod components;
 pub mod nav;
 pub mod perception;
+pub mod planner;
 pub mod relation;
 pub mod state_record;
 
