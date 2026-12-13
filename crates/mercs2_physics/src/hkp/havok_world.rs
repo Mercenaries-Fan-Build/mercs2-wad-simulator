@@ -47,7 +47,7 @@ use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcom
 use super::joint::Runtime;
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
-use super::penetrations::{box_query, BoxQuery, BoxQueryAnswer};
+use super::penetrations::{box_query, capsule_query, BoxQuery, BoxQueryAnswer, CapsuleQuery};
 use super::phantom::{AabbPhantom, CachingShapePhantom, WorldPhantom};
 use super::body::IDENTITY_TRANSFORM;
 use super::raycast::{aabb_phantom_cast_ray, body_box_cast, game_ray, object_cast_filter, object_ray, phantom_link_transform, transform_matrix, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, PhantomRayCast, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
@@ -2244,6 +2244,15 @@ impl HavokWorld {
     pub fn box_query<O: PartialEq>(&mut self, q: &BoxQuery, owner_of: &dyn Fn(BroadphaseHandle) -> Option<O>) -> Result<BoxQueryAnswer<BroadphaseHandle, O>, String> {
         let mut filter = self.narrowphase.filter.clone();
         let answer = box_query(&self.broadphase, &mut filter, self.narrowphase.input.tolerance, q, &mut |h| Ok(self.collidable(h)), owner_of);
+        self.narrowphase.filter = filter;
+        answer
+    }
+
+    /// The game's capsule query `0x4047E0` over this world ([`capsule_query`]), as [`Self::box_query`] asks the box one: the
+    /// group filter's rewrite for a nonzero mask stays in the narrowphase's filter, also when the query fails.
+    pub fn capsule_query<O: PartialEq>(&mut self, q: &CapsuleQuery, owner_of: &dyn Fn(BroadphaseHandle) -> Option<O>) -> Result<BoxQueryAnswer<BroadphaseHandle, O>, String> {
+        let mut filter = self.narrowphase.filter.clone();
+        let answer = capsule_query(&self.broadphase, &mut filter, self.narrowphase.input.tolerance, q, &mut |h| Ok(self.collidable(h)), owner_of);
         self.narrowphase.filter = filter;
         answer
     }
