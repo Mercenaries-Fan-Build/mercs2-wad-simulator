@@ -735,6 +735,13 @@ impl CarriedBy {
     /// to it — a wrong-bit attribution plus confidence inflation on a row the map marks open.
     pub const EXCLUDED: u32 = 0x02;
 
+    /// Per-edge bit **`0x04`**, tested by `FUN_0052A1B0` (`0x52A1C8`) and `FUN_0051DE40` (`0x51DEE7`, `0x51DEEC`); its
+    /// writer and meaning are not read.
+    pub const BIT_04: u32 = 0x04;
+
+    /// Per-edge bit **`0x08`**, tested by `FUN_0051DE40` (`0x51DEF1`); its writer and meaning are not read.
+    pub const BIT_08: u32 = 0x08;
+
     pub fn is_equipped(&self) -> bool {
         self.flags & Self::EQUIPPED != 0
     }
