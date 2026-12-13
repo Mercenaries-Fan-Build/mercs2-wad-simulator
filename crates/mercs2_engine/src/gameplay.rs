@@ -65,6 +65,9 @@ pub struct GameplaySystems {
     /// ([`crate::round_host::EngineRoundHost`]); the script host's loadout bindings push into the same queue
     /// ([`Self::attach_delete_queue`]).
     delete_queue: Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>>,
+    /// The kill queue `0x011B51A8` the script host's `Object.Kill` writes ([`Self::attach_kill_queue`]); each frame's
+    /// records join the kill pass after the damage pass.
+    kill_queue: Rc<RefCell<Vec<u32>>>,
     /// The streaming world, whose keys the delete queue's consumer destroys ([`Self::attach_stream`]); `None` in a
     /// world without one, whose consumer answers an error for a streamed key's record.
     stream: Option<Rc<RefCell<crate::game_world::StreamingWorld>>>,
@@ -179,6 +182,7 @@ impl GameplaySystems {
             lamp_flags: std::collections::HashMap::new(),
             guids,
             delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
+            kill_queue: Rc::new(RefCell::new(Vec::new())),
             stream: None,
             templates: None,
             reticle_camera: None,
@@ -289,6 +293,11 @@ impl GameplaySystems {
     /// loadout bindings write ([`crate::script_host::GameScriptHost::delete_queue`]) and this bundle's consumer drains.
     pub fn attach_delete_queue(&mut self, queue: Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>>) {
         self.delete_queue = queue;
+    }
+
+    /// Share `queue` as the kill queue `0x011B51A8` that `Object.Kill` writes ([`crate::script_host::GameScriptHost::kill_queue`]).
+    pub fn attach_kill_queue(&mut self, queue: Rc<RefCell<Vec<u32>>>) {
+        self.kill_queue = queue;
     }
 
     /// The world matrix (D3D row-major) of the model node `node` of object `guid`, which a bullet mark on it is kept in
@@ -566,6 +575,12 @@ impl GameplaySystems {
         let mut messages: Vec<_> = damage.take_applier()?.iter().map(crate::combat::damage::DamageMessage::from_slot).collect();
         let flight = &mut self.weapons.flight;
         crate::combat::damage::damage_pass(world, &flight.table, &mut messages, &mut finish_host, &mut flight.kills)?;
+        // `Object.Kill`'s records (`FUN_0042BE60`): the queue holds 0x400, a push past it is dropped.
+        for key in std::mem::take(&mut *self.kill_queue.borrow_mut()) {
+            if flight.kills.len() < crate::combat::damage::KILL_CAPACITY {
+                flight.kills.push(crate::combat::round_spawn::KillRecord { guid: key, word4: 0, word8: 0, byte_c: 0, byte_d: 0 });
+            }
+        }
         if !flight.kills.is_empty() {
             use crate::combat::projectile::HitHost;
             let mut side = crate::round_host::KillSide::default();
