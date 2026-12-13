@@ -896,8 +896,9 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
     host: &mut H,
     spawn: &mut SpawnRound<'_>,
 ) -> Result<bool, String> {
-    if rwp.flags & RWP_HUMAN_HELD == 0 {
-        return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051E573: the round loop of a weapon not human-held is not ported"));
+    let human = rwp.flags & RWP_HUMAN_HELD != 0;
+    if !human && rwp.flags & crate::components::RWP_LINKED != 0 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051E573: the linked head of a weapon not human-held is not ported"));
     }
     if rw.fire_delay > 0.0 {
         return Ok(false);
@@ -919,6 +920,22 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
     if 0.0 >= cone || rw.flags & 0x0C == 0x08 {
         return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051E8D1: the shot frame copied from the muzzle is not ported"));
     }
+    if !human {
+        // 0x0051E79E..0x0051E88F: the aim stays inside the cone about the muzzle's forward (the quaternion rotating
+        // (0, 0, 1), FUN_00824960): a dot below the cone cosine moves the aim toward the forward by cap / acos(dot).
+        let [x, y, z, w] = base.quat;
+        let s = 2.0f32 / (((x * x + y * y) + z * z) + w * w);
+        let (a, b) = (z * s, w * s);
+        let f = [x * a + y * b, y * a - x * b, (z * a + w * b) - 1.0f32];
+        let aim = rw.aim_dir;
+        let dot = (aim[1] * f[1] + aim[2] * f[2]) + f[0] * aim[0];
+        if cone > dot {
+            let cap = if rw.player != 0 { rwp.aim_cap_player } else { rwp.aim_cap_ai };
+            let t = cap / ((f64::from(dot).acos()) as f32);
+            let n = [(aim[0] - f[0]) * t + f[0], (aim[1] - f[1]) * t + f[1], (aim[2] - f[2]) * t + f[2]];
+            rw.aim_dir = crate::round_spawn::normalise(n);
+        }
+    }
     let m = look_at(rw.aim_dir, UP, base.pos);
     base = WeaponFrame { pos: [m[12], m[13], m[14]], stamp: 1, quat: matrix_to_quaternion(&m) };
     let mut shot = WeaponFrame { pos: [0.0; 3], stamp: m[3].to_bits(), quat: [0.0; 4] };
@@ -926,7 +943,7 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
     let mut params = RoundParams {
         overshoot: 0.0,
         speed: 0.0,
-        shooter: rw.owner,
+        shooter: if human { rw.owner } else { rwp.shooter },
         owner: rw.owner,
         weapon: guid,
         player: rw.player,
@@ -973,6 +990,9 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
         }
     }
     if fired {
+        if !human && rwp.physical_recoil > 0.0 {
+            host.unported(FireUnported { address: 0x0051_EA87, what: "the physical recoil of a mounted gun on its body (FUN_0040DF90, VM 0x024B6650)" }, guid);
+        }
         host.post_weapon_event([guid, EVENT_FIRED, rwp.ammo_template, rw.owner])?;
         if rw.player != 0 {
             host.post_camera([rw.player, 0, CAMERA_SHOT, 1.0f32.to_bits(), 0, 0, 0, 0, 0])?;
