@@ -4378,8 +4378,9 @@ impl Mercs2Game {
 
     /// Whether the enter through `entrance` by `rider` has clips for every handle the exe's route posts: `EnterVehicle`, and
     /// with a door `EnterVehicleOpenDoor` and `EnterVehicleCloseDoor`, each resolving through the ActionTable and the
-    /// VehicleAnimationLookup to a clip that is not the placeholder `0x9D886544` and plays once. A route without them is not
-    /// built (what the exe's node does with the placeholder is not read), so the immediate seat takes the rider.
+    /// VehicleAnimationLookup to a clip that plays once (the placeholder `0x9D886544` of the motorcycles runs
+    /// [`PLACEHOLDER_CLIP_SECONDS`]). A handle whose row is a composite, loops or has no ActionTable row is not built, so the
+    /// immediate seat takes the rider.
     fn enter_clips_resolve(&self, entrance: u32, rider: u32) -> bool {
         use mercs2_engine::game_world::SeatedNode;
         let (Some(stream), Some(anim)) = (self.stream.as_ref(), self.human_anim.as_ref()) else { return false };
@@ -4430,7 +4431,7 @@ impl Mercs2Game {
         }
         if !self.exit_clips_resolve(hero_key) {
             if self.action_logged.insert("exit-no-clip".to_string()) {
-                println!("[unported] 0x53A9F0 the animated exit of a vehicle whose exit handles resolve to the placeholder clip 0x9D886544: what the exe's node does with it is not read (HANDOVER_ENTRANCE_8I item 7), so the immediate exit 0x53AD30 runs");
+                println!("[unported] 0x53A9F0 the animated exit of a vehicle whose exit handles do not all resolve to a clip that plays once (a composite, a looping or a missing ActionTable row): the immediate exit 0x53AD30 runs");
             }
             return false;
         }
