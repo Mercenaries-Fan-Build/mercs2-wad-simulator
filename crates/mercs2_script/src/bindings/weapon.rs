@@ -62,7 +62,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("SetReserveAmmo", lua.create_function(move |_, (w, n): (Guid, i64)| { h.borrow_mut().weapon_set_ammo(w.raw(), None, Some(n as i32)); Ok(()) })?)?;
     let h = host.clone();
-    b.real("Reload", lua.create_function(move |_, w: Guid| { h.borrow_mut().weapon_reload(w.raw()); Ok(()) })?)?;
+    b.real("Reload", lua.create_function(move |_, (w, arg2): (Guid, Option<bool>)| { h.borrow_mut().weapon_reload(w.raw(), arg2); Ok(()) })?)?;
 
     b.install_global(GLOBAL)
 }
