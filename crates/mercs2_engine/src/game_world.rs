@@ -6496,6 +6496,21 @@ impl StreamingWorld {
         self.link_solve(Some(world), false)
     }
 
+    /// The pose job's post (`0x4FD540`) of a human whose controller just wrote its model instance's records: when something hangs on
+    /// `key`, its root is posted and the pass solves it again, so a child's place is the hardpoint of THIS frame's pose (the
+    /// pose job writes the records, then the link tree places the children).
+    pub fn relink_posed(&mut self, world: &mut mercs2_core::World, key: u32) -> Result<(), String> {
+        let hangs = match &self.links {
+            Some(l) => l.try_borrow().map_err(|_| "the pose job's post: the RuntimePhysicalLink relation is borrowed".to_string())?.attached_under(key).len(),
+            None => 0,
+        };
+        if hangs == 0 {
+            return Ok(());
+        }
+        self.link_post_root(key)?;
+        self.link_solve(Some(world), false)
+    }
+
     /// The level load's flush of the link-tree table ([`crate::link_tree::LinkTree::flush`], `0x4FD080` at
     /// `0x655969`), after a container's link instancing ([`Self::instance_placed_links`]): the roots without a
     /// RuntimePhysicalLink owner solved as the pass solves them, the table emptied. A child bound to an entity (whose
