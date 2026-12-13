@@ -35,7 +35,7 @@ fn guid_of(v: &Value) -> Guid {
 fn push_goal(host: &SharedHost, first: &Value, verb: Option<String>) -> Option<i64> {
     let guid = guid_of(first);
     let Value::Table(t) = first else {
-        return host.borrow_mut().ai_goal(guid.raw(), &verb.unwrap_or_default(), 0, AiPriority::Unsaid);
+        return host.borrow_mut().ai_goal(guid.raw(), &verb.unwrap_or_default(), 0, None, AiPriority::Unsaid);
     };
     let verb = t.get::<String>("Goal").unwrap_or_default();
     let target = t.get::<Guid>("Target").unwrap_or(Guid::NONE);
@@ -49,7 +49,18 @@ fn push_goal(host: &SharedHost, first: &Value, verb: Option<String>) -> Option<i
         (_, Some(n)) => AiPriority::Name(n),
         _ => AiPriority::Unsaid,
     };
-    host.borrow_mut().ai_goal(guid.raw(), &verb, target.raw(), priority)
+    // a place: "MoveTo" reads it from Location before it looks for a Target (`0x5A5960`), "MoveToPos" from Target
+    // (`0x5A6920`; the Location `resident/mrxapcdrop.lua` gives it is read by nothing)
+    let place = |key: &str| {
+        let p = t.get::<mercs2_luac::rt::Table>(key).ok()?;
+        Some([p.get::<f32>(1).ok()?, p.get::<f32>(2).ok()?, p.get::<f32>(3).ok()?])
+    };
+    let at = match verb.to_ascii_lowercase().as_str() {
+        "moveto" => place("Location"),
+        "movetopos" => place("Target"),
+        _ => None,
+    };
+    host.borrow_mut().ai_goal(guid.raw(), &verb, target.raw(), at, priority)
 }
 
 /// Pull the spawner-adjust fields the host cares about out of a `TweakAttachedSpawners` options table:
