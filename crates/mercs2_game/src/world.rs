@@ -183,7 +183,9 @@ struct SceneData {
     /// The decal matrix and effect rows a bullet's hit reads, and the pictures those rows name.
     impact_tables: mercs2_engine::runtime::ImpactTables,
     impact_pictures: Vec<(u32, mercs2_formats::texture::TextureData)>,
-    /// The effect assets the matrix cells' particle words name, by that word (a word that names none is not here).
+    /// The templates the matrix cells' particle words name, by that word, with the effects they and their linked children
+    /// play (a word that names no template is not here), and those effect assets by their name hash.
+    impact_puffs: std::collections::BTreeMap<u32, mercs2_engine::impact_puff::PuffTemplate>,
     impact_effects: std::collections::BTreeMap<u32, mercs2_formats::fxdict::EffectContainer>,
     /// The worldentity's weapon and ammo template records, the rows the rounds' host reads.
     weapon_templates: mercs2_engine::combat::WeaponTemplates,
@@ -496,13 +498,32 @@ pub(crate) fn load_world_data(
     }
     println!("[world] decal tables: {} effect rows, {} pictures", impact_tables.effects.rows().count(), impact_pictures.len());
     let mut impact_effects = std::collections::BTreeMap::new();
-    let words: std::collections::BTreeSet<u32> = impact_tables.matrix.cells().iter().map(|c| c[1]).filter(|&w| w != 0).collect();
+    let mut impact_puffs = std::collections::BTreeMap::new();
+    let words: std::collections::BTreeSet<u32> = impact_tables.matrix.cells().iter().chain(impact_tables.matrix_b.cells()).map(|c| c[1]).filter(|&w| w != 0).collect();
     for &word in &words {
-        if let Some(effect) = mercs2_engine::game_world::load_effect(assets.base_mut(), word)? {
-            impact_effects.insert(word, effect);
+        let Some(puff) = mercs2_engine::impact_puff::resolve(word, &templates)? else {
+            println!("[world] decal matrix particle word 0x{word:08X} names no worldentity template: its hits show no puff");
+            continue;
+        };
+        for part in &puff.parts {
+            if impact_effects.contains_key(&part.effect) {
+                continue;
+            }
+            match mercs2_engine::game_world::load_effect(assets.base_mut(), part.effect)? {
+                Some(effect) => {
+                    impact_effects.insert(part.effect, effect);
+                }
+                None => println!("[world] puff template {:?}: its effect 0x{:08X} is not in the archive: that part shows nothing", puff.name, part.effect),
+            }
         }
+        impact_puffs.insert(word, puff);
     }
-    println!("[world] decal matrix particle words: {}, of which name an effect asset by that hash: {}", words.len(), impact_effects.len());
+    println!(
+        "[world] decal matrix particle words: {}, of which name a template: {}; effect assets of their parts: {}",
+        words.len(),
+        impact_puffs.len(),
+        impact_effects.len()
+    );
     let weapon_templates = assets.load_weapon_templates()?;
     println!(
         "[world] weapon templates: {} ProjectilePhysics, {} ControllerVelocity, {} DamageKey row(s)",
@@ -544,7 +565,7 @@ pub(crate) fn load_world_data(
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, hero_identity, cells, placements, pmc_models, props, hmap, watermap, material_params, impact_tables, impact_pictures, impact_effects, weapon_templates, flash_effects, effects, fx_atlas, particle_fx, glow_cards };
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, hero_identity, cells, placements, pmc_models, props, hmap, watermap, material_params, impact_tables, impact_pictures, impact_puffs, impact_effects, weapon_templates, flash_effects, effects, fx_atlas, particle_fx, glow_cards };
     Ok(WorldData { streaming, population_block: ls, population, atmosphere, scene })
 }
 
@@ -1024,8 +1045,12 @@ struct LiveFx {
 pub struct Mercs2Game {
     /// The decal pictures the effect rows name, held from the load to the decal pass's enabling.
     impact_pictures: Vec<(u32, mercs2_formats::texture::TextureData)>,
-    /// The effect assets the matrix cells' particle words name ([`SceneData::impact_effects`]).
+    /// The templates the matrix cells' particle words name and their effect assets ([`SceneData::impact_puffs`]).
+    impact_puffs: std::collections::BTreeMap<u32, mercs2_engine::impact_puff::PuffTemplate>,
     impact_effects: std::collections::BTreeMap<u32, mercs2_formats::fxdict::EffectContainer>,
+    /// The puffs started and the ones still alive (the scene reaps each when its effect ends).
+    puffs_started: usize,
+    live_puffs: Vec<mercs2_engine::particles::EmitterId>,
     /// The effects of the muzzle flash templates ([`SceneData::flash_effects`]) and the ones now alive.
     flash_effects: std::collections::BTreeMap<u32, mercs2_formats::fxdict::EffectContainer>,
     live_fx: Vec<LiveFx>,
@@ -1342,7 +1367,10 @@ impl Mercs2Game {
         Mercs2Game {
             flash_effects: std::collections::BTreeMap::new(),
             impact_pictures: Vec::new(),
+            impact_puffs: std::collections::BTreeMap::new(),
             impact_effects: std::collections::BTreeMap::new(),
+            puffs_started: 0,
+            live_puffs: Vec::new(),
             live_fx: Vec::new(),
             fx_reported: std::collections::BTreeSet::new(),
             debris_unresident: 0,
@@ -2253,6 +2281,7 @@ impl Mercs2Game {
         let live = self.runtime.decal.pool.iter_live();
         let (marks, triangles) = live.fold((0usize, 0usize), |(m, t), d| d.mark.as_ref().map_or((m, t), |k| (m + 1, t + k.tris.len())));
         println!("[world] shot decals: {} live, {marks} of them marks of the model's triangles ({triangles} triangles)", self.runtime.decal.pool.live_count());
+        println!("[world] shot puffs: {} effects started, {} alive", self.puffs_started, self.live_puffs.len());
     }
 
     /// `--world-shot`: write the frame asked for last time, once it has been presented, and ask the
@@ -2628,6 +2657,7 @@ impl Mercs2Game {
         self.runtime.gameplay.set_material_params(data.material_params);
         self.runtime.set_impact_tables(data.impact_tables);
         self.impact_pictures = std::mem::take(&mut data.impact_pictures);
+        self.impact_puffs = std::mem::take(&mut data.impact_puffs);
         self.impact_effects = std::mem::take(&mut data.impact_effects);
         self.runtime.gameplay.set_weapon_templates(data.weapon_templates);
         self.flash_effects = std::mem::take(&mut data.flash_effects);
@@ -4424,19 +4454,37 @@ impl Mercs2Game {
         ctx.scene.stage_front_layers(&layers);
         // Pump the software mixer at wall-clock rate.
         self.audio.borrow_mut().pump(ctx.dt);
-        // The puffs the hits on objects asked for: the effect the matrix cell's particle word names, at the hit. The effect's
-        // orientation and starter (its duration) are not read: it starts with the default starter, unrotated.
+        // The puffs the hits on objects asked for: the template the matrix cell's particle word names is spawned at the hit
+        // (`FUN_00673070` at the mark record's frame `+0x1F8`, `0x0049B254`): the effect of its `RedEffectComponent` and of each
+        // linked child, the frame's second axis the surface normal ([`mercs2_engine::impact_puff::hit_frame`]).
+        {
+            let scene = &mut *ctx.scene;
+            self.live_puffs.retain(|&id| scene.fx_effect_mut(id).is_some());
+        }
         for puff in self.runtime.take_puffs() {
-            match self.impact_effects.get(&puff.particle) {
-                Some(effect) => {
-                    if let Err(e) = ctx.scene.fx_start_effect(ctx.scope, effect, mercs2_engine::fx_sim::Starter::default(), puff.position.to_array(), false) {
-                        println!("[fx] the impact effect 0x{:08X} did not start: {e}", puff.particle);
-                    }
+            let Some(template) = self.impact_puffs.get(&puff.particle) else {
+                if self.fx_reported.insert(puff.particle) {
+                    println!("[fx] the matrix's particle word 0x{:08X} names no worldentity template: its hits show no puff", puff.particle);
                 }
-                None => {
-                    if self.fx_reported.insert(puff.particle) {
-                        println!("[fx] the matrix's particle word 0x{:08X} names no effect asset by that hash; how the exe resolves it is not read: its hits show no puff", puff.particle);
+                continue;
+            };
+            let (origin, turn) = mercs2_engine::impact_puff::hit_frame(puff.position, puff.normal);
+            for part in &template.parts {
+                let Some(effect) = self.impact_effects.get(&part.effect) else { continue };
+                let starter = mercs2_engine::fx_sim::Starter { duration: part.duration, per_metre: part.per_metre };
+                let at = origin + turn * part.offset;
+                match ctx.scene.fx_start_effect(ctx.scope, effect, starter, at.to_array(), false) {
+                    Ok(id) => {
+                        if let Some(active) = ctx.scene.fx_effect_mut(id) {
+                            active.sim.set_rotation(turn * part.rotation);
+                        }
+                        self.puffs_started += 1;
+                        self.live_puffs.push(id);
+                        if self.fx_reported.insert(template.key ^ 0x8000_0000) {
+                            println!("[fx] a hit starts template {:?} 0x{:08X}: {} effect(s), the first 0x{:08X} for {} s", template.name, template.key, template.parts.len(), part.effect, part.duration);
+                        }
                     }
+                    Err(e) => println!("[fx] the puff effect 0x{:08X} of {:?} did not start: {e}", part.effect, template.name),
                 }
             }
         }
