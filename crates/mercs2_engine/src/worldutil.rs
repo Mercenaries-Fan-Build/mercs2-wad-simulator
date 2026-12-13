@@ -431,6 +431,8 @@ pub struct TemplateRecords {
     pub perceptions: std::collections::BTreeMap<u32, [f32; 3]>,
     /// `AiBehavior`: what the AI of a template may not do.
     pub ai_behaviors: std::collections::BTreeMap<u32, crate::ai::AiBehavior>,
+    /// `CoverHintOffset` (container `0xDF8008`): where one can stand behind an object of the template, in record order.
+    pub cover_hints: std::collections::BTreeMap<u32, Vec<crate::ai::cover::CoverHint>>,
     /// `Stimulus`: `Visibility` and `Audibility` of a template, metres.
     pub stimuli: std::collections::BTreeMap<u32, [f32; 2]>,
     /// `Label` (container `0xDF8108`): a template's label hashes, in record order (a template holds
@@ -589,6 +591,7 @@ impl TemplateRecords {
         let mut relationships = Vec::new();
         let mut perceptions = BTreeMap::new();
         let mut ai_behaviors = BTreeMap::new();
+        let mut cover_hints: BTreeMap<u32, Vec<crate::ai::cover::CoverHint>> = BTreeMap::new();
         let mut stimuli = BTreeMap::new();
         let mut labels: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let mut object_scripts: BTreeMap<u32, ObjectScriptRecord> = BTreeMap::new();
@@ -648,6 +651,12 @@ impl TemplateRecords {
                             let mut w = [0u8; 48];
                             w.copy_from_slice(b);
                             ai_behaviors.insert(k, crate::ai::AiBehavior::from_le(&w)).is_some()
+                        }
+                        ("CoverHintOffset", Payload::Fixed(b)) if b.len() == 64 => {
+                            let mut w = [0u8; 64];
+                            w.copy_from_slice(b);
+                            cover_hints.entry(k).or_default().extend(crate::ai::cover::CoverHint::from_le(&w));
+                            false
                         }
                         ("Stimulus", Payload::Fixed(b)) if b.len() == 12 => {
                             let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
@@ -771,6 +780,7 @@ impl TemplateRecords {
             relationships,
             perceptions,
             ai_behaviors,
+            cover_hints,
             stimuli,
             labels,
             object_scripts,
