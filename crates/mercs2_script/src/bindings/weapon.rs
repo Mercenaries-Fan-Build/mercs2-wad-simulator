@@ -42,9 +42,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // Ammo getters → the real per-weapon ammo state.
     let h = host.clone();
-    b.real("GetClipAmmo", lua.create_function(move |_, w: Guid| Ok(h.borrow().weapon_clip(w.raw()) as i64))?)?;
+    b.real("GetClipAmmo", lua.create_function(move |_, w: Guid| Ok(h.borrow().weapon_clip(w.raw()).map(i64::from)))?)?;
     let h = host.clone();
-    b.real("GetMaxClipAmmo", lua.create_function(move |_, w: Guid| Ok(h.borrow().weapon_max_clip(w.raw()) as i64))?)?;
+    b.real("GetMaxClipAmmo", lua.create_function(move |_, w: Guid| Ok(h.borrow().weapon_max_clip(w.raw()).map(i64::from)))?)?;
     let h = host.clone();
     b.real("GetReserveAmmo", lua.create_function(move |_, w: Guid| Ok(h.borrow().weapon_reserve(w.raw()) as i64))?)?;
     let h = host.clone();
