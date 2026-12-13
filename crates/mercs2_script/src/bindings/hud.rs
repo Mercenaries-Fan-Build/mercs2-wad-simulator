@@ -460,7 +460,24 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     create!("CreateSpriteWidget", WidgetKind::Sprite);
     create!("CreateMovieWidget", WidgetKind::Movie);
     create!("CreateFlashWidget", WidgetKind::Flash);
-    create!("MinimapCreate", WidgetKind::Minimap);
+    // `MinimapCreate(x, y, radius, texture, texW, texH, hAnchor, vAnchor, worldXMin, worldXMax, worldZMin,
+    // worldZMax)` (`0x5B8CB0`, `mrxguibase.lua:1440`): the constructor `0x61F720` recentres the widget on
+    // `(x, y)`, sets its radius (`0x61FBD0`) and keeps the four world numbers; `SetUpMinimap` passes
+    // `x1 + radius, y1 + radius, radius` (`mrxguibase.lua:1727`). Every number is required by the exe's
+    // readers (`0x59F780`): a missing one is the call's error return and no widget is made (`0x4B2A50`).
+    {
+        let hh = host.clone();
+        b.real("MinimapCreate", lua.create_function(move |_, args: (Option<f32>, Option<f32>, Option<f32>, Value, Option<f32>, Option<f32>, Value, Value, Option<f32>, Option<f32>, Option<f32>, Option<f32>)| {
+            let (Some(x), Some(y), Some(radius), _, Some(_), Some(_), _, _, Some(x0), Some(x1), Some(z0), Some(z1)) = args else { return Ok(0i64) };
+            Ok(hh.borrow_mut().hud().map(|t| {
+                let id = t.create(WidgetKind::Minimap);
+                if let Err(e) = t.minimap_construct(id, x, y, radius, [x0, x1, z0, z1]) {
+                    println!("[hud] MinimapCreate widget {id}: the rect could not be placed: {e:?}");
+                }
+                id as i64
+            }).unwrap_or(0))
+        })?)?;
+    }
     for name in ["DeleteWidget", "MinimapDelete"] {
         let hh = host.clone();
         b.real(name, lua.create_function(move |_, wid: Option<i64>| {
@@ -1020,7 +1037,20 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // --- minimap ---
     wset!("MinimapSetRotation", f32, |w, v| { if let Some(m) = w.minimap.as_mut() { m.rotation = v; } });
     wset!("MinimapSetRange", f32, |w, v| { if let Some(m) = w.minimap.as_mut() { m.range = v; } });
-    wset!("SetMinimapRadius", f32, |w, v| { if let Some(m) = w.minimap.as_mut() { m.radius = v; } });
+    // `SetMinimapRadius` (`0x5B9600` → `0x61FBD0`): the rect becomes the centre +- the radius.
+    {
+        let hh = host.clone();
+        b.real("SetMinimapRadius", lua.create_function(move |_, (wid, v): (Option<i64>, f32)| {
+            if let Some(t) = hh.borrow_mut().hud() {
+                if t.get_mut(slot(wid)).is_some_and(|w| w.minimap.is_some()) {
+                    if let Err(e) = t.minimap_set_radius(slot(wid), v) {
+                        println!("[hud] SetMinimapRadius widget {}: {e:?}", slot(wid));
+                    }
+                }
+            }
+            Ok(())
+        })?)?;
+    }
     // The minimap owner is a **player handle**, not a widget id: `mrxguibase.lua:1419` is
     // `_GuiInternal.SetMinimapOwner(self.BasicData.uId, uGuid)` reached from `Widget:SetOwner(uGuid)`,
     // which gates on `"userdata" ~= type(uGuid)` at :853. An `i64` here raised on every owner set.
@@ -1036,11 +1066,18 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     // `MinimapUpdate(id, x, y, fx, fy, fz, fx, fy, fz, rotation)` (`0x5B8EE0`): the focus to `+0x190..+0x198`
-    // and the rotation to `+0x148`. The first two numbers go to the recentre `0x61FB60`, which the port's
-    // widget pass does not need (the rect is the layout's).
+    // and the rotation to `+0x148`. The first two numbers go to the recentre `0x61FB60` (`CustomData.nCorrectedX/Y`;
+    // the corpus Lua never sets them, so they arrive nil and the recentre is skipped).
     let hh = host.clone();
-    b.real("MinimapUpdate", lua.create_function(move |_, (wid, _x, _y, fx, fy, fz, _gx, _gy, _gz, rotation): (Option<i64>, Option<f32>, Option<f32>, f32, f32, f32, f32, f32, f32, f32)| {
+    b.real("MinimapUpdate", lua.create_function(move |_, (wid, x, y, fx, fy, fz, _gx, _gy, _gz, rotation): (Option<i64>, Option<f32>, Option<f32>, f32, f32, f32, f32, f32, f32, f32)| {
         if let Some(t) = hh.borrow_mut().hud() {
+            if t.get_mut(slot(wid)).is_some_and(|w| w.minimap.is_some()) {
+                if let (Some(x), Some(y)) = (x, y) {
+                    if let Err(e) = t.minimap_recentre(slot(wid), x, y) {
+                        println!("[hud] MinimapUpdate widget {}: recentre: {e:?}", slot(wid));
+                    }
+                }
+            }
             if let Some(m) = t.get_mut(slot(wid)).and_then(|w| w.minimap.as_mut()) {
                 m.focus = [fx, fy, fz];
                 m.focus_location = [fx, fz];
