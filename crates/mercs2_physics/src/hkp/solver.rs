@@ -14,13 +14,14 @@
 
 use super::contact::{ConstraintModifier, ContactAtom, ContactManager, ContactPointConfirmedEvent, ContactPointProperties, FLAG_NEW, FLAG_PAIRED, INFO_RADIUS_DIRTY};
 use super::entity::{ContactListener, RigidBody};
+use super::joint::Joint;
 use super::slab::Slab;
 use super::ufloat8;
 use super::world::{SolverInfo, Step};
 use super::x87::{ld, st};
 
 /// `qword 0xBEAA68`: FLT_EPSILON = 2⁻²³, added to K and to a record's first float before its opcode.
-const EPS: f64 = 1.192_092_895_507_812_5e-7;
+pub(crate) const EPS: f64 = 1.192_092_895_507_812_5e-7;
 /// `dword 0xBEAABC`: −FLT_EPSILON, the most dataA may be.
 const DATA_A_CLAMP: f32 = -1.192_092_9e-7;
 /// `dword 0xCE0404`: 1.0, the factor of the frame step in the right-hand side.
@@ -160,13 +161,13 @@ impl Accumulator {
     }
 
     /// The centre of mass at the step's start (`+0x40` before the solve).
-    fn center_of_mass(&self) -> [f32; 3] {
+    pub(crate) fn center_of_mass(&self) -> [f32; 3] {
         [self.sum_linear_velocity[0], self.sum_linear_velocity[1], self.sum_linear_velocity[2]]
     }
 
     /// M·v as the Jacobian builder rounds it: row k = f32((c60_k·v.y + c50_k·v.x) + c70_k·v.z)
     /// (`0xA20B86`–`0xA20BE2`), or v itself for an identity accumulator.
-    fn rotate(&self, v: [f32; 3]) -> [f32; 3] {
+    pub(crate) fn rotate(&self, v: [f32; 3]) -> [f32; 3] {
         if self.matrix_is_identity {
             return v;
         }
@@ -205,6 +206,24 @@ pub enum SchemaRecord {
     /// mass over the radius, [0x1C..0x1F] angB, [0x1F] rhs, [0x20] inv01, [0x21] maxImpulse,
     /// [0x22] radius.
     Rolling { row: [f32; 35], manager: usize },
+    /// Opcode 1 as `FUN_00A1C940` writes it for a joint (`0xA1CC9E`–`0xA1CCC7`): byte 1 the stride of its results (8),
+    /// `+8` its runtime, which the export writes a pair a result into, `+0xC` the instance.
+    JointHeader { acc_a: usize, acc_b: usize, joint: usize },
+    /// Opcode 3 (16 B, byte `+4` the count): the results of an atom that has no row now. The solver passes it
+    /// (`0xA2F9E8`); the export leaves those results as they are (`0xA3CF5C`).
+    Skip { results: usize },
+    /// Opcode 5 (48 B), a ball-and-socket row: as [`SchemaRecord::Single`]'s, but two-sided.
+    Ball([f32; 12]),
+    /// Opcode 0xB (32 B), an angular row: [0..3] angA (tagged), [3] effMass, [4..7] angB, [7] rhs.
+    Angular([f32; 8]),
+    /// Opcode 0xC (48 B), a limit: [0..3] angA (tagged), [3] effMass, [4..7] angB, [7] rhs, [8] and [9] its bounds,
+    /// [10] tau.
+    AngularLimit([f32; 11]),
+    /// Opcode 0xD (48 B), friction: [0..3] angA (tagged), [3] 1/K, [4..7] angB, [7] rhs, [8] the most impulse.
+    AngularFriction([f32; 9]),
+    /// Opcode 0xE (64 B), a motor: [0..3] angA (tagged), [3] 1/K, [4..7] angB, [7] rhs, [8] the most and [9] the
+    /// least impulse, [10] the target velocity, [11] tau, [12] damping.
+    AngularMotor([f32; 13]),
 }
 
 impl SchemaRecord {
@@ -212,9 +231,11 @@ impl SchemaRecord {
     pub fn elem_temps(&self) -> usize {
         match self {
             SchemaRecord::Header { .. } | SchemaRecord::ModifierHeader { .. } | SchemaRecord::InvMasses { .. } => 0,
+            SchemaRecord::JointHeader { .. } | SchemaRecord::Skip { .. } => 0,
             SchemaRecord::Single { .. } => 1,
-            SchemaRecord::Pair(_) => 2,
-            SchemaRecord::Friction { .. } => 3,
+            SchemaRecord::Ball(_) | SchemaRecord::Angular(_) | SchemaRecord::AngularLimit(_) => 1,
+            SchemaRecord::Pair(_) | SchemaRecord::AngularFriction(_) => 2,
+            SchemaRecord::Friction { .. } | SchemaRecord::AngularMotor(_) => 3,
             SchemaRecord::Rolling { .. } => 4,
         }
     }
@@ -444,7 +465,7 @@ fn build_chain(chain: &[ConstraintModifier], atom: &mut ContactAtom, q: &QueryIn
 /// K before its FLT_EPSILON (`0xA20CC0`–`0xA20D7C`): q_j = f32(ang_j²), s_j = f32(f32(invI_Bj·qB_j) +
 /// f32(invI_Aj·qA_j)), then f32(((s_0 + s_1) + s_2) + m) with m = f32(invMassB + invMassA); without
 /// the mass for the rolling row. The friction rows add (s_y + s_x) first, which gives the same bits.
-fn effective_mass_sum(a: &Accumulator, b: &Accumulator, ang_a: &[f32], ang_b: &[f32], with_mass: bool) -> f32 {
+pub(crate) fn effective_mass_sum(a: &Accumulator, b: &Accumulator, ang_a: &[f32], ang_b: &[f32], with_mass: bool) -> f32 {
     let s = [0, 1, 2].map(|j| {
         let qa = st(ld(ang_a[j]) * ld(ang_a[j]));
         let qb = st(ld(ang_b[j]) * ld(ang_b[j]));
@@ -667,7 +688,7 @@ fn build_friction(atom: &mut ContactAtom, q: &QueryIn, (a, b): (&Accumulator, &A
 }
 
 /// An x87 compare's "not greater": a ≤ b, or the pair unordered (a NaN either side).
-fn not_greater<T: PartialOrd>(a: T, b: T) -> bool {
+pub(crate) fn not_greater<T: PartialOrd>(a: T, b: T) -> bool {
     !matches!(a.partial_cmp(&b), Some(std::cmp::Ordering::Greater))
 }
 
@@ -739,6 +760,33 @@ fn apply_row(a: &mut Accumulator, b: &mut Accumulator, lin: &[f32], ang_a: &[f32
     }
 }
 
+/// An angular row's impulse λ on both accumulators (`0xA32B02`–`0xA32BFD`, `0xA330CB`–`0xA331CC`): the angular half
+/// of [`apply_row`].
+fn apply_angular(a: &mut Accumulator, b: &mut Accumulator, ang_a: &[f32], ang_b: &[f32], lambda: f32) {
+    for (acc, ang) in [(a, ang_a), (b, ang_b)] {
+        for j in 0..3 {
+            let t = st(ld(st(ld(acc.inv_inertia_and_mass[j]) * ld(lambda))) * ld(ang[j]));
+            acc.angular_velocity[j] = st(ld(t) + ld(acc.angular_velocity[j]));
+        }
+    }
+}
+
+/// What a limit or motor row measures (`0xA32800`–`0xA32AC5`, `0xA32DB5`–`0xA33070`), with ω the accumulators' angular
+/// velocities and s their running sums: the sum over the lanes of f32(f32(f32(tau·f)·J·s) + f32(damping·J·(ω − s))),
+/// f the lane's 1/integrateVelocityFactor.
+fn blended_velocity(si: &SolverInfo, a: &Accumulator, b: &Accumulator, ang_a: &[f32], ang_b: &[f32], tau: f32, damping: f32) -> f32 {
+    let (sa, sb) = (a.sum_angular_velocity(), b.sum_angular_velocity());
+    let t = ld(st(ld(tau) * ld(si.inv_integrate_velocity_factor[0])));
+    let lanes = [0, 1, 2].map(|j| {
+        let pa = st(ld(st(ld(a.angular_velocity[j]) - ld(sa[j]))) * ld(ang_a[j]));
+        let pb = st(ld(st(ld(b.angular_velocity[j]) - ld(sb[j]))) * ld(ang_b[j]));
+        let velocity = st(ld(pb) + ld(pa));
+        let sum = st(ld(st(ld(sb[j]) * ld(ang_b[j]))) + ld(st(ld(sa[j]) * ld(ang_a[j]))));
+        ld(st(ld(st(ld(sum) * t)) + ld(st(ld(damping) * ld(velocity)))))
+    });
+    st((lanes[0] + lanes[1]) + lanes[2])
+}
+
 /// `elem = f32(λ + elem)`.
 fn accumulate(elem: &mut f32, lambda: f32) {
     *elem = st(ld(lambda) + ld(*elem));
@@ -770,8 +818,10 @@ pub fn solve(si: &SolverInfo, step: &Step, schema: &[SchemaRecord], acc: &mut [A
     let inv_ivf = st(ld(si.inv_num_steps) * ld(si.inv_integrate_velocity_factor[0]));
     for iter in 0..si.num_steps {
         let mut micro = si.num_micro_steps;
+        let mut first_micro = 1.0;
         loop {
-            walk(schema, acc, elem);
+            walk(si, schema, acc, elem, first_micro);
+            first_micro = 0.0;
             micro -= 1;
             if micro <= 0 {
                 break;
@@ -784,15 +834,17 @@ pub fn solve(si: &SolverInfo, step: &Step, schema: &[SchemaRecord], acc: &mut [A
     }
 }
 
-/// One walk of the schema stream.
-fn walk(schema: &[SchemaRecord], acc: &mut [Accumulator], elem: &mut [f32]) {
+/// One walk of the schema stream; `first_micro` (`[S+0x16C]`) is 1 on an iteration's first microstep and 0 on the
+/// rest, the factor of a motor's target velocity.
+fn walk(si: &SolverInfo, schema: &[SchemaRecord], acc: &mut [Accumulator], elem: &mut [f32], first_micro: f32) {
     let (mut ia, mut ib) = (usize::MAX, usize::MAX);
     let mut e = 0;
     for record in schema {
         match record {
-            SchemaRecord::Header { acc_a, acc_b, .. } | SchemaRecord::ModifierHeader { acc_a, acc_b, .. } => {
+            SchemaRecord::Header { acc_a, acc_b, .. } | SchemaRecord::ModifierHeader { acc_a, acc_b, .. } | SchemaRecord::JointHeader { acc_a, acc_b, .. } => {
                 (ia, ib) = (*acc_a, *acc_b);
             }
+            SchemaRecord::Skip { .. } => {}
             SchemaRecord::InvMasses { a, b } => {
                 acc[ia].inv_inertia_and_mass = *a;
                 acc[ib].inv_inertia_and_mass = *b;
@@ -910,6 +962,68 @@ fn walk(schema: &[SchemaRecord], acc: &mut [Accumulator], elem: &mut [f32]) {
                 }
                 accumulate(&mut elem[e + 2], p2);
             }
+            // `0xA33426`: the contact row without its sign test.
+            SchemaRecord::Ball(r) => {
+                let (a, b) = pair_mut(acc, ia, ib);
+                let delta = row_delta(a, b, Some(&r[0..3]), r[3], &r[4..7], &r[8..11]);
+                let lambda = st(ld(delta) * ld(r[7]));
+                apply_row(a, b, &r[0..3], &r[4..7], &r[8..11], lambda);
+                accumulate(&mut elem[e], lambda);
+            }
+            // `0xA33214`.
+            SchemaRecord::Angular(r) => {
+                let (a, b) = pair_mut(acc, ia, ib);
+                let lambda = st(ld(row_delta(a, b, None, r[7], &r[0..3], &r[4..7])) * ld(r[3]));
+                apply_angular(a, b, &r[0..3], &r[4..7], lambda);
+                accumulate(&mut elem[e], lambda);
+            }
+            // `0xA327F3`: the part of the correction past the lower bound when that is positive (`fcom; test ah, 0x41`,
+            // `0xA32AE2`), else the part past the upper one when that is negative (`test ah, 5`, `0xA32C16`); between
+            // the bounds, or unordered, nothing.
+            SchemaRecord::AngularLimit(r) => {
+                let (a, b) = pair_mut(acc, ia, ib);
+                let v = blended_velocity(si, a, b, &r[0..3], &r[4..7], r[10], si.damping);
+                let c = st(ld(r[10]) * ld(r[7]) - ld(v));
+                let low = st(ld(c) - ld(r[8]));
+                let past = if low > 0.0 { low } else { st(ld(c) - ld(r[9])) };
+                if low > 0.0 || past < 0.0 {
+                    let lambda = st(ld(past) * ld(r[3]));
+                    apply_angular(a, b, &r[0..3], &r[4..7], lambda);
+                    accumulate(&mut elem[e], lambda);
+                }
+            }
+            // `0xA32593`: the impulse scaled to the most the friction gives, the scale kept for the export.
+            SchemaRecord::AngularFriction(r) => {
+                let (a, b) = pair_mut(acc, ia, ib);
+                let mut lambda = st(ld(row_delta(a, b, None, r[7], &r[0..3], &r[4..7])) * ld(r[3]));
+                elem[e + 1] = 1.0;
+                if r[8] < lambda.abs() {
+                    let s = st(ld(r[8]) / ld(lambda.abs()));
+                    lambda = st(ld(lambda) * ld(s));
+                    elem[e + 1] = s;
+                }
+                apply_angular(a, b, &r[0..3], &r[4..7], lambda);
+                accumulate(&mut elem[e], lambda);
+            }
+            // `0xA32D78`: the target moves on by the target velocity each iteration; the impulse is held between the
+            // bounds, its scale kept for the export.
+            SchemaRecord::AngularMotor(r) => {
+                let (a, b) = pair_mut(acc, ia, ib);
+                elem[e + 2] = st(ld(r[10]) * ld(first_micro) + ld(elem[e + 2]));
+                let v = blended_velocity(si, a, b, &r[0..3], &r[4..7], r[11], r[12]);
+                let goal = st(ld(elem[e + 2]) + ld(r[7]));
+                let mut lambda = st(ld(st(ld(r[11]) * ld(goal) - ld(v))) * ld(r[3]));
+                elem[e + 1] = 1.0;
+                if r[8] < lambda {
+                    elem[e + 1] = st(ld(r[8]) / ld(lambda));
+                    lambda = r[8];
+                } else if r[9] > lambda {
+                    elem[e + 1] = st(ld(r[9]) / ld(lambda));
+                    lambda = r[9];
+                }
+                apply_angular(a, b, &r[0..3], &r[4..7], lambda);
+                accumulate(&mut elem[e], lambda);
+            }
         }
         e += record.elem_temps();
     }
@@ -1001,6 +1115,12 @@ fn row_memory(rhs: f32, k: f32, jsum: f32, t4: f32) -> f32 {
     st(ld(st(ld(rhs) * ld(k))) - ld(st(ld(jsum) * ld(t4))))
 }
 
+/// f32(rhs·dt − Jsum·T4) of a joint's angular row (`r`: [0..3] angA, [4..7] angB), the two products unrounded
+/// (`0xA3D6AB`–`0xA3D6D4`, `0xA3D7C2`–`0xA3D7EB`).
+fn angular_memory(a: &Accumulator, b: &Accumulator, r: &[f32], rhs: f32, dt: f64, t4: f32) -> f32 {
+    st(ld(rhs) * dt - ld(jsum(a, b, None, &r[0..3], &r[4..7])) * ld(t4))
+}
+
 /// `FUN_00A3CE20(si, elemTemp, schemas, accumulators)`, the export (through the thunk `0xA3EA20`):
 /// each contact row's impulse = its elemTemp sum and solverData = f32(f32(rhs·kN) − f32(Jsum·T4)),
 /// with kN = f32(dampDivTau·dt), T4 = f32(numSteps·dt) (`0xA3CE2F`–`0xA3CE89`); each friction record's
@@ -1009,7 +1129,12 @@ fn row_memory(rhs: f32, k: f32, jsum: f32, t4: f32) -> f32 {
 /// (the rolling difference unrounded until its store, `0xA3E023`–`0xA3E04A`). A 0x11 row whose
 /// f32(max·0.99) is under its impulse is a breach (`0xA3D266`–`0xA3D2B9`). The mass changer's records (solver
 /// opcode 0x17) export nothing (`0xA3CF24`).
-pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord], acc: &[Accumulator], managers: &mut Slab<ContactManager>) -> Vec<ImpulseLimitBreach> {
+///
+/// A joint's rows write a pair each into its runtime, one after the other from the header's `+8`: the impulse, and the
+/// row's position memory f32(rhs·dt − Jsum·T4) (one store; angular rows, `0xA3D60A`, `0xA3D611`), times the scale of the
+/// last walk for friction (`0xA3D708`) and the motor, whose rhs is first moved by the target it walked (`0xA3D6EB`),
+/// or f32(f32(rhs·kN) − f32(Jsum·T4)) for a ball-and-socket row (`0xA3D2C4`).
+pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord], acc: &[Accumulator], managers: &mut Slab<ContactManager>, joints: &mut Slab<Joint>) -> Vec<ImpulseLimitBreach> {
     let dt = ld(step.substep_delta_time);
     let kn = st(ld(si.damp_div_tau) * dt);
     let kf = st(ld(si.damp_div_friction_tau) * dt);
@@ -1017,6 +1142,8 @@ pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord
     let mut breaches = Vec::new();
     // The header's `+8` properties: `None` after a mass changer's header, whose `+8` is 0.
     let (mut ia, mut ib, mut props_of, mut point) = (usize::MAX, usize::MAX, None, 0usize);
+    // A joint's header's `+8`: the joint, and the byte offset in its runtime of its next result.
+    let (mut joint_of, mut result) = (usize::MAX, 0usize);
     let props_null = || -> usize { panic!("FUN_00A3CE20: a contact row after the mass changer's header (0xA1C030 with props 0) writes its properties through null") };
     let mut e = 0;
     for record in schema {
@@ -1028,6 +1155,10 @@ pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord
                 (ia, ib, props_of, point) = (*acc_a, *acc_b, None, 0);
             }
             SchemaRecord::InvMasses { .. } => {}
+            SchemaRecord::JointHeader { acc_a, acc_b, joint } => {
+                (ia, ib, joint_of, result) = (*acc_a, *acc_b, *joint, 0);
+            }
+            SchemaRecord::Skip { results } => result += 8 * results,
             SchemaRecord::Single { opcode, row } => {
                 let manager = props_of.unwrap_or_else(props_null);
                 if *opcode == 0x11 {
@@ -1080,6 +1211,23 @@ pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord
                 x[4] = st(ld(v1) * s);
                 x[5] = elem[e + 2];
                 x[6] = st(s * ld(u2));
+            }
+            SchemaRecord::Ball(r) => {
+                let j = jsum(&acc[ia], &acc[ib], Some(&r[0..3]), &r[4..7], &r[8..11]);
+                joints[joint_of].runtime.set_result(&mut result, elem[e], row_memory(r[3], kn, j, t4));
+            }
+            SchemaRecord::Angular([r @ ..]) | SchemaRecord::AngularLimit([r @ .., _, _, _]) => {
+                let memory = angular_memory(&acc[ia], &acc[ib], r, r[7], dt, t4);
+                joints[joint_of].runtime.set_result(&mut result, elem[e], memory);
+            }
+            SchemaRecord::AngularFriction(r) => {
+                let memory = angular_memory(&acc[ia], &acc[ib], r, r[7], dt, t4);
+                joints[joint_of].runtime.set_result(&mut result, elem[e], st(ld(memory) * ld(elem[e + 1])));
+            }
+            SchemaRecord::AngularMotor(r) => {
+                let rhs = st(ld(elem[e + 2]) + ld(r[7]));
+                let memory = angular_memory(&acc[ia], &acc[ib], r, rhs, dt, t4);
+                joints[joint_of].runtime.set_result(&mut result, elem[e], st(ld(memory) * ld(elem[e + 1])));
             }
         }
         e += record.elem_temps();
@@ -1277,7 +1425,7 @@ mod tests {
             }
             let mut managers = Slab::default();
             managers.insert(m);
-            export(si, &step, &elem, &schema, &acc, &mut managers);
+            export(si, &step, &elem, &schema, &acc, &mut managers, &mut Slab::default());
             assert_eq!(managers[0].atom.properties[0].impulse, elem[0]);
         }
     }
