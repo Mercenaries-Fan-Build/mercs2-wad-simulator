@@ -85,6 +85,9 @@ pub const GRAVITY_SCALER_ACTION: u32 = gravity_scaler::VTABLE;
 pub const DYNAMIC_PROP_TYPE: i32 = 0;
 /// The type id the terrain cell owner's vtable slot `+0xE0` answers (`0x79F0A0`: `mov eax, 0xD; ret`).
 pub const TERRAIN_TYPE: i32 = 0xD;
+/// The layer mask of the ray [`HavokGame::surface_under`] casts: the car class's collision mask (`0x2230051A`, as the
+/// camera's vehicle mask), the one mask the port holds that a terrain cell's layer passes. Not read from the human class.
+pub const GROUND_SURFACE_MASK: u32 = 0x2230_051A;
 /// The human physics actor's vtable (`PgPhysicsActorHuman`, `mercs2_physics::hkp::character`), the
 /// owner of every human's phantom link.
 pub const HUMAN_OWNER: u32 = 0x00BA_8D90;
@@ -5989,6 +5992,25 @@ impl HavokGame {
             Ok((&world.narrowphase.body(e).shape, [t[0], t[1], t[2]]))
         };
         ground_query(&self.cells, &cell, x, z, trace)
+    }
+
+    /// The surface material under `feet`: a game ray (mask [`GROUND_SURFACE_MASK`]) from half a metre above to a metre and a
+    /// half below, and the material list of the terrain cell it strikes, indexed by the hit's surface keys
+    /// ([`mercs2_physics::hkp::shape::ListShape::material`], the lookup `0x4383F0` makes for a car's wheel). Only a terrain
+    /// cell has materials (`0x41D420`), so a ray that meets any other owner, or nothing, or a cell without one, answers
+    /// `None`. STAND-IN for the human actor's slot `+0x70`, whose body is not read (INFERRED: that slot answers what the
+    /// character stands on).
+    pub fn surface_under(&self, world: &HavokWorld, feet: Vec3) -> Result<Option<u32>, String> {
+        let ray = GameRay { from: [feet.x, feet.y + 0.5, feet.z], to: [feet.x, feet.y - 1.5, feet.z], layer_mask: GROUND_SURFACE_MASK, ignore: &[], any_hit: false, cache: None };
+        let Some((hit, owner)) = self.game_ray(world, &ray)? else { return Ok(None) };
+        if owner.type_id != TERRAIN_TYPE {
+            return Ok(None);
+        }
+        let BroadphaseHandle::Entity(body) = hit.root else { return Ok(None) };
+        Ok(match &world.narrowphase.body(body).shape {
+            mercs2_physics::hkp::shape::RootShape::List(list) => Some(list.material(hit.surface)).filter(|&m| m != 0),
+            mercs2_physics::hkp::shape::RootShape::Convex(_) => None,
+        })
     }
 
     /// A woken dynamic prop's bodies become entities of `world` ([`Self::insert_unit`]'s course, with
@@ -12985,6 +13007,187 @@ mod retail {
             assert_eq!(list.materials, [want]);
             assert_eq!((list.material([0, 1]), list.material([0, 9]), list.material([1, 0])), (want[1], want[0], 0));
         }
+    }
+
+    /// The terrain cell `key` of the captured scene woken into a rig, and for each surface material the cell holds a point
+    /// on its ground (x, y, z) where [`HavokGame::surface_under`] answers it.
+    fn cell_surfaces(w: &mut crate::wad::Wad, key: u32) -> (Rig, Vec<(u32, [f32; 3])>) {
+        let tile = tiles().into_iter().find(|t| t.key == key).expect("the cell is placed");
+        let (bodies, _) = tile_bodies(&tile_model(w, tile.terrainmesh_hash), &tile, &mut 4);
+        let mut r = Rig::default();
+        r.terrain(1, bodies, (Vec3::from(tile.pos), Quat::from_array(tile.quat)));
+        r.game.flush(&mut r.world);
+        let mut found: Vec<(u32, [f32; 3])> = Vec::new();
+        for i in -32..=32 {
+            for k in -32..=32 {
+                let (x, z) = (tile.pos[0] + 4.0 * i as f32, tile.pos[2] + 4.0 * k as f32);
+                let Ok(g) = r.game.ground(&r.world, x, z) else { continue };
+                if !g.al {
+                    continue;
+                }
+                let feet = Vec3::new(x, g.h, z);
+                if let Some(m) = r.game.surface_under(&r.world, feet).unwrap_or_else(|e| panic!("{e}")) {
+                    if !found.iter().any(|f| f.0 == m) {
+                        found.push((m, feet.to_array()));
+                    }
+                }
+            }
+        }
+        (r, found)
+    }
+
+    /// The material under a foot is the one the cell's list names for the struck subpart: every answer over the cells the
+    /// captured cars stand on is one of the cell's own four, the cell holds more than one of them under its ground, and a
+    /// ray that starts 10 m over the ground finds none (the ray is 2 m long).
+    #[test]
+    fn the_surface_under_a_foot_is_a_material_of_the_cell() {
+        let mut w = open_vz_wad();
+        for (key, own) in [(0x0007_46B9, [0xBFFD_E8F8u32, 0x0EEC_28B8, 0x8BAD_EBCF, 0xB727_8F60]), (0x0007_46BA, [0x0EEC_28B8, 0x8BAD_EBCF, 0xBFFD_E8F8, 0xB727_8F60])] {
+            let (r, found) = cell_surfaces(&mut w, key);
+            println!("cell 0x{key:08X}: surfaces under the ground {found:08X?}");
+            assert!(found.len() >= 2, "{found:08X?}");
+            assert!(found.iter().all(|(m, _)| own.contains(m)), "{found:08X?} against {own:08X?}");
+            let [x, y, z] = found[0].1;
+            assert_eq!(r.game.surface_under(&r.world, Vec3::new(x, y + 10.0, z)), Ok(None));
+        }
+    }
+
+    /// Clip events through the translator and the lookup to the mixer, on retail data and a retail terrain cell: the hero
+    /// walks and runs on asphalt and on grass (`sound_surface`), a rifle and a pistol in hand reload and stow
+    /// (`sound_weapon`). The cue ids are `HANDOVER_SOUNDS_1S.md` section 4's rows, read from the shipped `Sounds` table by a
+    /// decode that does not go through the port's lookup. Controls: the same events on a cell the ray cannot reach
+    /// stay silent, and a `sound_suface`, a `camera` event and a marker post nothing.
+    #[test]
+    fn clip_events_play_the_cues_the_tables_name() {
+        use mercs2_anim::graph::QueuedClipEvent;
+        use mercs2_formats::hash::pandemic_hash_m2 as h;
+        use mercs2_script::EngineHost;
+        const ASPHALT: u32 = 0x0EEC_28B8;
+        const GRASS: u32 = 0x8BAD_EBCF;
+        const RIFLE_PARAM: u32 = 0x7473_FE68;
+        const PISTOL_PARAM: u32 = 0xD48C_7D34;
+        const DT: f32 = 1.0 / 30.0;
+        let mut w = open_vz_wad();
+        let (mut r, found) = cell_surfaces(&mut w, 0x0007_46B9);
+        let ground = |m: u32| found.iter().find(|f| f.0 == m).map(|f| f.1).unwrap_or_else(|| panic!("no 0x{m:08X} under the cell: {found:08X?}"));
+        let path = vz_wad_path();
+        let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+        let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+        let weapon_with = |set: u32| templates.sound_effects.iter().find(|(k, row)| **k >> 28 == 8 && row.sound_set == set).map(|(k, _)| *k);
+        let (rifle_t, pistol_t) = (weapon_with(RIFLE_PARAM), weapon_with(PISTOL_PARAM));
+        println!("templates whose SoundEffect set is the rifle's 0x{RIFLE_PARAM:08X}: {rifle_t:08X?}; the pistol's 0x{PISTOL_PARAM:08X}: {pistol_t:08X?}");
+        let (rifle_t, pistol_t) = (rifle_t.expect("a rifle template"), pistol_t.expect("a pistol template"));
+        let data = crate::game_world::load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+        let host = std::rc::Rc::new(std::cell::RefCell::new(crate::script_host::GameScriptHost::new("vz")));
+        let (guids, ecs) = (host.borrow().guids(), std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new())));
+        host.borrow_mut().attach_world(ecs.clone());
+        let lua = crate::script::ScriptHost::bare().expect("a script host");
+        lua.register_engine(host.clone()).expect("the bindings");
+        lua.exec("Player.BindToLocal(0, 0)", "@join").expect("the join");
+        let stream = data.into_streaming_world(guids.clone(), Some(ecs.clone()), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+        let stream = std::rc::Rc::new(std::cell::RefCell::new(stream));
+        let start = ground(ASPHALT);
+        {
+            let mut hb = host.borrow_mut();
+            hb.attach_stream(stream.clone());
+            hb.attach_sound_assets(std::rc::Rc::new(std::cell::RefCell::new(assets)));
+            for table in ["Sounds", "SoundsAppendix"] {
+                hb.request_sound_table(table, "animationtable", true);
+            }
+            // The gameplay banks `MrxSoundBootstrap.LoadBanks` loads each as a sound bank and a wave bank.
+            for bank in ["wpn_shared", "fol_shared", "collision_shared"] {
+                for wave in [false, true] {
+                    assert!(hb.sound_bank_op_with_callback(bank, wave, true, 1), "{bank}");
+                }
+            }
+            hb.audio().borrow_mut().set_listener(0, crate::audio::Listener::from_record(start.into(), [0.0, 0.0, 0.0, 1.0], start.into(), 0.0));
+            hb.audio().borrow_mut().set_rng_seed(1);
+        }
+        stream.borrow_mut().step_headless(start, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        let hero = u32::try_from(host.borrow().hero_key()).expect("a 32-bit key");
+        let someone = 0x4001_2345u32;
+        for character in [hero, someone] {
+            guids.borrow_mut().set_scene(character, mercs2_core::SceneRow { pos: start, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+            let e = ecs.borrow_mut().spawn((crate::combat::components::RuntimeInventory::default(),));
+            host.borrow().bind_entity(u64::from(character), e);
+        }
+        let spawn = |template: u32| {
+            let mut s = stream.borrow_mut();
+            let key = s.spawn_unit(template, start, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            s.physics_headless().unwrap_or_else(|e| panic!("{e}"));
+            s.collision_headless().unwrap_or_else(|e| panic!("{e}"));
+            key
+        };
+        // The loudest mixed sample of `n` frames.
+        let frames = |r: &mut Rig, n: usize| {
+            let mut peak = 0;
+            for _ in 0..n {
+                host.borrow_mut().serve_sound_banks().unwrap_or_else(|e| panic!("{e}"));
+                host.borrow_mut().update_sound_events(&mut r.game, &r.world, DT).unwrap_or_else(|e| panic!("{e}"));
+                host.borrow().update_sound_emitters(DT);
+                let audio = host.borrow().audio();
+                audio.borrow_mut().tick(DT);
+                let mix = audio.borrow_mut().render(1600);
+                peak = peak.max(mix.iter().map(|s| i32::from(*s).abs()).max().unwrap_or(0));
+            }
+            peak
+        };
+        let cues = |object: u32| host.borrow().audio().borrow().object_cues(u64::from(object));
+        let ev = |category: &str, name: &str, guid: u32| QueuedClipEvent { a: h(category), b: h(name), guid, mask: 0 };
+        // The hero stands at `pos` and the listener is there with it.
+        let place = |guid: u32, pos: [f32; 3]| {
+            guids.borrow_mut().set_scene(guid, mercs2_core::SceneRow { pos, quat: [0.0, 0.0, 0.0, 1.0], template: 0, state: 2 });
+            host.borrow().audio().borrow_mut().set_listener(0, crate::audio::Listener::from_record(pos.into(), [0.0, 0.0, 0.0, 1.0], pos.into(), 0.0));
+        };
+        frames(&mut r, 2);
+        println!("hero 0x{hero:08X}: SoundEffect row {:?}", stream.borrow().sound_effect_row(hero));
+        // Walk, run, jump on asphalt and on grass.
+        let mut played = Vec::new();
+        for (surface, name) in [(ASPHALT, "asphalt"), (GRASS, "grass")] {
+            place(hero, ground(surface));
+            for event in ["footstep_walk", "footstep_run", "footstep_jumpland", "footstep_jumptakeoff"] {
+                host.borrow_mut().post_clip_events(&[ev("sound_surface", event, hero)]);
+                let first = frames(&mut r, 1);
+                let now = cues(hero);
+                let peak = first.max(frames(&mut r, 30));
+                println!("{name} {event}: cues on the hero {now:08X?}, loudest mixed sample {peak}");
+                assert!(peak > 0, "{name} {event} is audible");
+                played.push((surface, event, now));
+                frames(&mut r, 300);
+            }
+        }
+        let want = |surface: u32, event: &str| played.iter().find(|p| p.0 == surface && p.1 == event).map(|p| p.2.clone()).unwrap();
+        assert_eq!(want(ASPHALT, "footstep_walk"), [0x826A_81CE]);
+        assert_eq!(want(ASPHALT, "footstep_run"), [0xCD7C_87BE]);
+        assert_eq!(want(GRASS, "footstep_walk"), [0xD31D_2FBD]);
+        assert_eq!(want(GRASS, "footstep_run"), [0xC22B_19AD]);
+        // Reload and stow with a rifle, then a pistol, in the hero's hand.
+        for (template, param, reload) in [(rifle_t, RIFLE_PARAM, 0xA198_CCEEu32), (pistol_t, PISTOL_PARAM, 0x4DED_8D4A)] {
+            let weapon = spawn(template);
+            assert!(host.borrow_mut().inventory_set_weapons(u64::from(hero), vec![u64::from(weapon)]), "the loadout applied");
+            frames(&mut r, 2);
+            println!("weapon 0x{weapon:08X} (template 0x{template:08X}, param 0x{param:08X}): held {:#010X?}", crate::sound_events::SoundSource::held_weapon(&*host.borrow(), hero));
+            for (event, cue) in [("reload", reload), ("stow", 0x8B16_BC2C)] {
+                host.borrow_mut().post_clip_events(&[ev("sound_weapon", event, hero)]);
+                let first = frames(&mut r, 1);
+                let now = cues(hero);
+                let peak = first.max(frames(&mut r, 30));
+                println!("0x{param:08X} {event}: cues on the hero {now:08X?}, loudest mixed sample {peak}");
+                assert_eq!(now, [cue], "{event} with 0x{param:08X} in hand");
+                assert!(peak > 0, "{event} is audible");
+                frames(&mut r, 300);
+            }
+        }
+        // Controls: nothing posts for these.
+        place(hero, ground(ASPHALT));
+        host.borrow_mut().post_clip_events(&[ev("sound_suface", "footstep_walk", hero), ev("camera", "footstep_walk", hero), ev("", "reload", hero), ev("sound_surface", "mod_nothing", hero)]);
+        frames(&mut r, 1);
+        assert!(cues(hero).is_empty(), "{:08X?}", cues(hero));
+        // Off the ground the ray reaches, the footstep stays silent.
+        place(hero, [start[0], start[1] + 50.0, start[2]]);
+        host.borrow_mut().post_clip_events(&[ev("sound_surface", "footstep_walk", hero)]);
+        frames(&mut r, 1);
+        assert!(cues(hero).is_empty(), "{:08X?}", cues(hero));
     }
 
     /// The opening scene: the captured cell's fixed bodies woken into a Havok world as a terrain owner's
