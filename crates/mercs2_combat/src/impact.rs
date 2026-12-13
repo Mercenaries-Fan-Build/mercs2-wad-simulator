@@ -60,6 +60,10 @@ pub struct Impact {
     /// the round's damage cell for the struck surface is above 0 (matrix A, `0x00DF6B20`), 0 otherwise (matrix B,
     /// `0x00DF6B44`). A round's hit that has no such cell is a B hit.
     pub hurts: bool,
+    /// The ray record's surface of the hit (`WorldRayHit::surface`: two u16, the shape key the hit message carries), and the
+    /// struck link's place in its owner's list: what names a terrain cell's collider subpart.
+    pub shape_key: u32,
+    pub link_index: u32,
 }
 
 /// The struck object's guid and the model node of the hit (`HitMessage` `+0x04`, `+0x20`).
@@ -82,6 +86,13 @@ impl Impact {
         self
     }
 
+    /// This impact, with the struck shape's key and link place ([`Self::shape_key`], [`Self::link_index`]).
+    pub fn struck(mut self, shape_key: u32, link_index: u32) -> Self {
+        self.shape_key = shape_key;
+        self.link_index = link_index;
+        self
+    }
+
     /// This impact, with whether the round's damage cell for the struck surface is above 0 ([`Self::hurts`]).
     pub fn hurting(mut self, hurts: bool) -> Self {
         self.hurts = hurts;
@@ -100,6 +111,8 @@ impl Impact {
             target: None,
             damage_key: 0,
             hurts: false,
+            shape_key: 0,
+            link_index: 0,
         }
     }
 
@@ -113,6 +126,8 @@ impl Impact {
             target: None,
             damage_key: 0,
             hurts: false,
+            shape_key: 0,
+            link_index: 0,
         }
     }
 }
