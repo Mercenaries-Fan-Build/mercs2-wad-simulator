@@ -1176,6 +1176,8 @@ pub struct Mercs2Game {
     action_logged: std::collections::HashSet<String>,
     /// What the mapper's reloads handed on, until the action step takes it.
     reload_ports: mercs2_engine::combat::reload::ReloadPorts,
+    /// The hero controller's own state `[ctrl+0x170]` ([`mercs2_engine::player::locomotion::air_state`]).
+    air_state: mercs2_engine::player::locomotion::AirState,
     /// The last frame's input record's held bits, which this frame's pressed and released bits are
     /// taken against (`FUN_004FB090`).
     pad_held: u32,
@@ -1454,6 +1456,7 @@ impl Mercs2Game {
             hero_clip_events: Vec::new(),
             action_logged: Default::default(),
             reload_ports: mercs2_engine::combat::reload::ReloadPorts::default(),
+            air_state: 0,
             pad_held: 0,
             car_camera: None,
             vehicle_collision: None,
@@ -3233,6 +3236,18 @@ impl Mercs2Game {
                         water: self.watermap.as_ref(),
                     };
                     self.player.update(&mut ctx.world.borrow_mut(), frame.locomotion, &q, dt);
+                    // The state events `0x42B180` posts when the controller's state changes: JumpInAir, InAir, Falling, OnGround,
+                    // MovingOnGround (`FUN_00423D10`); the HumanStateMachine takes the jump through its Jump and landing rows.
+                    {
+                        let previous = self.air_state;
+                        self.air_state = mercs2_engine::player::locomotion::air_state(self.player.state, self.player.velocity.y, previous);
+                        let facing = self.player.heading();
+                        let along = self.player.velocity.dot(facing.normalize_or_zero());
+                        if let Some(event) = mercs2_engine::player::locomotion::air_event(self.air_state, previous, along) {
+                            let character = self.script_host.borrow().local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
+                            self.reload_ports.posts.push([character, event, 0]);
+                        }
+                    }
                     // The hero against the moving bodies, its proxy and phantom with it: the character
                     // pass (`0x4C989C`) runs before the camera's (`0x4C998A`).
                     let hero_walks = mercs2_engine::locomotion::Walkers::Hero(&mut self.player);
