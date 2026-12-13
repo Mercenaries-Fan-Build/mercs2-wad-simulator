@@ -175,6 +175,9 @@ pub fn pull_in(clear: f32, len: f32, pull: f32, hit: bool, dir: Vec3, eye: Vec3,
     (pull, Vec3::new(eye.x + dir.x * pull, eye.y + dir.y * pull, eye.z + dir.z * pull))
 }
 
+/// The near plane (`+0x5E0`) of a camera nothing pulls in.
+pub const NEAR_PLANE: f32 = 1.0;
+
 /// The layer mask a camera class's vtable slot `+0x40` writes for its rays (`mov [arg], imm32; ret 4`):
 /// `0x715D00` in the car (`0xBD2060`, cars and boats), tank (`0xBD21A8`) and ragdoll (`0xBCE500`) vtables.
 pub const MASK_VEHICLE: u32 = 0x2230_051A;
