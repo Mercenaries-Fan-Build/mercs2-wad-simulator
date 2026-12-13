@@ -245,6 +245,9 @@ pub enum FlashAction {
     Release,
 }
 
+/// `[0xBBB99C]` = 0x3F000000, read from the unpacked exe (`ws-hudmap7g/h.txt`): the half the Minimap rect maths uses.
+const MINIMAP_HALF: f32 = 0.5;
+
 /// `Minimap` widget data.
 #[derive(Clone, Debug)]
 pub struct MinimapData {
@@ -260,6 +263,8 @@ pub struct MinimapData {
     pub rotation: f32,
     pub range: f32,
     pub radius: f32,
+    /// `+0x158..+0x164`: the four numbers `MinimapCreate` ends with (world x min, x max, z min, z max).
+    pub world: [f32; 4],
     pub owner: u64,
     /// Objective blips: id → world location.
     pub objectives: HashMap<u64, [f32; 3]>,
@@ -278,6 +283,7 @@ impl Default for MinimapData {
             rotation: 0.0,
             range: 150.0,
             radius: 50.0,
+            world: [0.0; 4],
             owner: 0,
             objectives: HashMap::new(),
         }
@@ -1020,10 +1026,16 @@ impl WidgetTree {
     /// `0x0061FA70`): the authored rect is replaced, the rescale core runs, and with `recurse` each
     /// following child is moved by the shift of the rect's corner.
     pub fn set_rect(&mut self, handle: u64, rect: [f32; 4], recurse: bool) -> Result<(), WidgetError> {
-        let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
+        let w = self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
         if w.kind == WidgetKind::Minimap {
-            return Err(WidgetError::Unported { widget: handle, kind: w.kind, what: "SetRect is the Minimap override 0x0061FA70, which recentres the widget and sets its radius" });
+            return self.minimap_set_rect(handle, rect);
         }
+        self.set_rect_base(handle, rect, recurse)
+    }
+
+    /// `0x00627360`, the base `SetRect` (the Minimap override reaches it directly, `0x0061FC58`).
+    fn set_rect_base(&mut self, handle: u64, rect: [f32; 4], recurse: bool) -> Result<(), WidgetError> {
+        let w = self.widgets.get_mut(&handle).ok_or(WidgetError::NoSuchWidget(handle))?;
         let delta = [rect[0] - w.location[0], rect[1] - w.location[1]];
         w.location = rect;
         self.rescale_widget(handle)?;
@@ -1031,6 +1043,56 @@ impl WidgetTree {
             for (child, pos) in self.followers(handle, delta)? {
                 self.move_to(child, pos, true)?;
             }
+        }
+        Ok(())
+    }
+
+    /// The Minimap's `GetRect` (vtable `+0x1C`): the authored rect, left, top, right, bottom.
+    fn minimap_rect(&self, handle: u64) -> Result<[f32; 4], WidgetError> {
+        Ok(self.widgets.get(&handle).ok_or(WidgetError::NoSuchWidget(handle))?.location)
+    }
+
+    /// The recentre `0x0061FB60(x, y)`: `h = (right - left) * [0xBBB99C]` (0.5), then `Move` (`0x00627270`, with
+    /// followers) takes the top left corner to `(x - h, y - h)`, so `(x, y)` is the centre.
+    pub fn minimap_recentre(&mut self, handle: u64, x: f32, y: f32) -> Result<(), WidgetError> {
+        let r = self.minimap_rect(handle)?;
+        let h = (r[2] - r[0]) * MINIMAP_HALF;
+        self.move_to(handle, [x - h, y - h], true)
+    }
+
+    /// `SetMinimapRadius` `0x0061FBD0(r)`: the centre is `((left + right) * 0.5, (top + bottom) * 0.5)` and the base
+    /// `SetRect` (`0x00627360`, with followers) takes the rect to the centre +- `r`. (The exe then calls a pure math
+    /// function on `r * [0xB92B58]` (`0x00407840`) whose result nothing keeps, and stamps `+0x1D8` with the frame
+    /// counter + 15; no draw here reads the stamp.)
+    pub fn minimap_set_radius(&mut self, handle: u64, radius: f32) -> Result<(), WidgetError> {
+        let r = self.minimap_rect(handle)?;
+        let cx = (r[0] + r[2]) * MINIMAP_HALF;
+        let cy = (r[1] + r[3]) * MINIMAP_HALF;
+        self.set_rect_base(handle, [cx - radius, cy - radius, cx + radius, cy + radius], true)?;
+        if let Some(m) = self.widgets.get_mut(&handle).and_then(|w| w.minimap.as_mut()) {
+            m.radius = radius;
+        }
+        Ok(())
+    }
+
+    /// The Minimap `SetRect` override `0x0061FA70(rect)`: `m = max(width, height)`, recentre on the rect's centre
+    /// (`0x0061FB60`, using the widget's current width for `h`), then `SetMinimapRadius(m * 0.5)`.
+    fn minimap_set_rect(&mut self, handle: u64, rect: [f32; 4]) -> Result<(), WidgetError> {
+        let cx = (rect[0] + rect[2]) * MINIMAP_HALF;
+        let cy = (rect[1] + rect[3]) * MINIMAP_HALF;
+        let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+        let m = if w > h { w } else { h };
+        self.minimap_recentre(handle, cx, cy)?;
+        self.minimap_set_radius(handle, m * MINIMAP_HALF)
+    }
+
+    /// `_GuiInternal.MinimapCreate`'s widget constructor `0x0061F720(x, y, radius, texture, 4 numbers)`: recentre on
+    /// `(x, y)` (`0x00627270`), `SetMinimapRadius(radius)`, and the four world bounds to `+0x158..+0x164`.
+    pub fn minimap_construct(&mut self, handle: u64, x: f32, y: f32, radius: f32, world: [f32; 4]) -> Result<(), WidgetError> {
+        self.minimap_recentre(handle, x, y)?;
+        self.minimap_set_radius(handle, radius)?;
+        if let Some(m) = self.widgets.get_mut(&handle).and_then(|w| w.minimap.as_mut()) {
+            m.world = world;
         }
         Ok(())
     }
@@ -2096,6 +2158,43 @@ mod tests {
         }
         t.tick_movies();
         assert!(t.take_movie_end_fires().is_empty(), "a stopped movie does not report completion");
+    }
+
+    /// `MinimapCreate(x1 + r, y1 + r, r, ...)` for the HUD layout's Minimap (`mrxguibase.lua:1727`): the
+    /// constructor `0x61F720` recentres and sets the radius, so the rect is the centre +- r.
+    #[test]
+    fn a_minimap_construct_lays_out_centre_plus_minus_radius() {
+        let mut t = WidgetTree::new();
+        t.set_viewports(table(1600, 900)).unwrap();
+        let m = t.create(WidgetKind::Minimap);
+        t.minimap_construct(m, 534.0, 386.0, 50.0, [-512.0, 512.0, -512.0, 512.0]).unwrap();
+        assert_eq!(t.get(m).unwrap().location, [484.0, 336.0, 584.0, 436.0]);
+        assert_eq!(t.get(m).unwrap().minimap.as_ref().unwrap().radius, 50.0);
+        assert_eq!(t.get(m).unwrap().minimap.as_ref().unwrap().world, [-512.0, 512.0, -512.0, 512.0]);
+    }
+
+    /// `0x61FB60`: `(x, y)` is the centre, `h = width * 0.5`; `0x61FBD0(r)` keeps the centre.
+    #[test]
+    fn a_minimap_recentre_and_radius_keep_their_centres() {
+        let mut t = WidgetTree::new();
+        t.set_viewports(table(1600, 900)).unwrap();
+        let m = t.create(WidgetKind::Minimap);
+        t.minimap_construct(m, 100.0, 100.0, 20.0, [0.0; 4]).unwrap();
+        t.minimap_recentre(m, 300.0, 200.0).unwrap();
+        assert_eq!(t.get(m).unwrap().location, [280.0, 180.0, 320.0, 220.0]);
+        t.minimap_set_radius(m, 10.0).unwrap();
+        assert_eq!(t.get(m).unwrap().location, [290.0, 190.0, 310.0, 210.0]);
+    }
+
+    /// `0x61FA70`: the rect's centre becomes the widget's centre and `max(width, height) * 0.5` its radius.
+    #[test]
+    fn a_minimap_set_rect_takes_the_centre_and_the_longer_side() {
+        let mut t = WidgetTree::new();
+        t.set_viewports(table(1600, 900)).unwrap();
+        let m = t.create(WidgetKind::Minimap);
+        t.set_rect(m, [484.0, 336.0, 584.0, 416.0], true).unwrap();
+        assert_eq!(t.get(m).unwrap().location, [484.0, 326.0, 584.0, 426.0]);
+        assert_eq!(t.get(m).unwrap().minimap.as_ref().unwrap().radius, 50.0);
     }
 
     /// The shell's movie pane: a child of a pan-and-scan fullscreen widget, at x 243.33..640, anchored
