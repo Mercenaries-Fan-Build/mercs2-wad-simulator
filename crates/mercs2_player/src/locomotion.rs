@@ -662,6 +662,19 @@ impl PlayerController {
         self.pick_clip(world);
     }
 
+    /// One frame of a human whose mind posts to its body (`0x4BDEE0`, read at `0x426D90` as the mapper's records are): the
+    /// same step as [`update`](Self::update), its clip its animation controller's.
+    pub fn advance_posted(&mut self, world: &mut World, input: LocomotionInput, q: &dyn LocomotionQuery, dt: f32) {
+        if let Some(s) = input.stance {
+            self.post_stance(world, s);
+        }
+        let stance = self.stance(world).unwrap_or_else(|e| {
+            println!("[humans] {e}; the step goes on without a stance");
+            None
+        });
+        self.advance(world, stance, input, q, dt);
+    }
+
     /// One frame of a human nothing posts to: the same character step (`FUN_00428C70` runs it for every human
     /// on foot, the player's or not) with no move, no jump and its facing kept. It stands on the ground under
     /// it, or falls to it. Its clip is its animation controller's. STAND-IN: what an AI agent posts to its
