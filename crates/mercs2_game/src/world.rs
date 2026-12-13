@@ -1005,6 +1005,23 @@ struct SeatedAnim {
     clips: Option<(mercs2_engine::riding::SeatedClips, bool)>,
 }
 
+/// The clip of an enter or exit action the hero plays in his seat's vehicle (`InVehicle` `EnterVehicleOpenDoor`, `EnterVehicle`,
+/// `EnterVehicleCloseDoor`, `ExitVehicleOpenDoor`, `ExitVehicle`, `ExitVehicleCloseDoor`): the action, the clip, the time played, the
+/// clip's door events not yet fired and whether its end `Complete` was posted.
+/// `Bone_Attach_Root`'s HIER name hash (`mercs2_probe trackmap`: bone 2 of `pmc_hum_mattias`).
+const ATTACH_ROOT_BONE: u32 = 0x31DB_4F50;
+
+struct TransitClip {
+    seat: u32,
+    action: u32,
+    clip: u32,
+    elapsed: f32,
+    duration: f32,
+    events: Vec<(f32, String)>,
+    fired: usize,
+    completed: bool,
+}
+
 struct SceneFx {
     glow_cards: Vec<mercs2_engine::particles::GlowCard>,
     fx_atlas: Option<(mercs2_formats::texture::TextureData, Vec<mercs2_formats::fxdict::FxRect>)>,
@@ -1144,6 +1161,7 @@ pub struct Mercs2Game {
     human_anim: Option<mercs2_engine::game_world::HumanAnimData>,
     /// The seat the hero's clips were last resolved for.
     seated_anim: Option<SeatedAnim>,
+    transit: Option<TransitClip>,
     /// The hero template's `HumanAnimationSet` identity, the AnimationLookup key of its action clips.
     hero_identity: Option<mercs2_formats::anim_select::AnimIdentity>,
     /// The hero's current state-machine action as the weapon owner's handler last saw it (`FUN_0051C200`), with the weapon
@@ -1426,6 +1444,7 @@ impl Mercs2Game {
             entrance_error_logged: false,
             human_anim: None,
             seated_anim: None,
+            transit: None,
             hero_identity: None,
             hero_action: 0,
             hero_weapon: 0,
@@ -2880,7 +2899,17 @@ impl Mercs2Game {
                 // its fade-in (`MrxState._GlobalEnter`/`_GlobalExit`) and around cinematics. Disabled,
                 // every state mapper reads under mask 0 (`FUN_006A0710`): no move, no stick or key look,
                 // no vehicle input; the mouse's look is read without the mask and stays.
-                let input_on = self.script_host.borrow().player().roster.local().is_none_or(|p| p.input_enabled);
+                // While the hero's RiderLink row is in a state other than 0 (an enter or exit clip plays) no mapper reads him:
+                // INFERRED, the state-11 tick `0x544C90` is the driving-input tick and the exe's other handover points are not read.
+                let in_transit = {
+                    let host = self.script_host.borrow();
+                    host.local_character()
+                        .and_then(|c| u32::try_from(c).ok())
+                        .zip(self.stream.as_ref())
+                        .and_then(|(c, sw)| sw.borrow().rider_link_state(c))
+                        .is_some_and(|(_, w)| w[1] != mercs2_engine::game_world::rider_state::SEATED)
+                };
+                let input_on = !in_transit && self.script_host.borrow().player().roster.local().is_none_or(|p| p.input_enabled);
                 let (mx, my) = if input_on { inp.move_vec() } else { (0.0, 0.0) };
                 // This frame's input record (`FUN_004FB270`), for the state's mapper and its camera,
                 // read under the state's mask: the vehicle state's while seated, else the on-foot
@@ -2914,29 +2943,15 @@ impl Mercs2Game {
                     (Some((vehicle, _)), Some(hero)) => {
                         self.use_list.clear();
                         if use_edge {
-                            self.script_host.borrow_mut().vehicle_exit(hero);
-                            // The immediate exit `FUN_0053AD30` unseats within the call (its leave
-                            // `0x53AE84` → the unlink `0x534BE0`), so no link-tree pass places the hero
-                            // at the seat after it.
-                            self.apply_seat_changes(ctx.world);
-                            let entity = u32::try_from(*vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k));
-                            let mut w = ctx.world.borrow_mut();
-                            // Nobody holds the controls any more: the vehicle state's leave posts
-                            // ClearControls to the vehicle's ring (`0x698850` for a car and a tank). The
-                            // boat mapper's record (`0x698FB0`) carries the payload 1.0 (`0x698FB9`,
-                            // `f32 [0xB9B664]`), so the boat's handler wakes the body for it.
-                            if let Some(v) = entity.and_then(|e| w.get::<&Vehicle>(e).ok().map(|v| *v)) {
-                                if v.class != VehicleClass::Jet {
-                                    let payload = if v.class == VehicleClass::Boat { 1.0 } else { 0.0 };
-                                    self.pending_controls = Some((v.class, vec![CommandRecord::new(v.handle, mercs2_engine::vehicle::cmd::CLEAR_CONTROLS, payload)]));
-                                }
-                            }
-                            // The immediate exit placed the hero's SceneObject row at the exit entrance
-                            // (`0x53AE5B`..`0x53AE71`); the on-foot controller goes where the row is.
-                            let hero_key = u32::try_from(hero).ok();
-                            let at = self.stream.as_ref().zip(hero_key).and_then(|(sw, k)| sw.borrow().transform_of(k)).map(|t| Vec3::from(t.0));
-                            if let Some(at) = at {
-                                self.player.place(&mut w, at);
+                            // The exit `0x53A9F0`: a rider with a HumanStateMachine row and a vehicle whose exit
+                            // handles resolve to clips takes the animated exit (state 2 / 9, `ExitVehicleOpenDoor` or
+                            // `ExitVehicle`); else the immediate exit `FUN_0053AD30` unseats within the call (its
+                            // leave `0x53AE84` → the unlink `0x534BE0`), so no link-tree pass places the hero at the
+                            // seat after it.
+                            if !self.try_animated_exit(ctx.world, *vehicle, hero) {
+                                self.script_host.borrow_mut().vehicle_exit(hero);
+                                self.apply_seat_changes(ctx.world);
+                                self.hero_left_vehicle(ctx.world, *vehicle, hero);
                             }
                         }
                     }
@@ -3528,9 +3543,167 @@ impl Mercs2Game {
         self.ambient.tick(frame).unwrap_or_else(|e| panic!("[population] {e}"));
     }
 
+    /// The hero's enter and exit actions in a vehicle: while his HumanStateMachine stands in `InVehicle` with one of the six
+    /// enter / exit actions, the clip its ActionTable row gives through the VehicleAnimationLookup plays once on the hero
+    /// (the hero's model plays [`AnimState`] clips while seated, as [`Self::seated_animation`]). The clip's `opendoor` and
+    /// `closedoor` events send the open or close message of the entrance's door (the entrance's `DoorName`; INFERRED, the event
+    /// names no door) to the vehicle's door controller; the clip's end posts `Complete` into the AI message ring
+    /// (`0x68B226`), which the HumanStateMachine's reader and the seat pump's `0x53F400` take. Answers whether it played.
+    fn transit_animation(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> bool {
+        use mercs2_engine::game_world::SeatedNode;
+        let h = mercs2_formats::hash::pandemic_hash_m2;
+        let Some(hero) = self.script_host.borrow().local_character().and_then(|c| u32::try_from(c).ok()) else {
+            self.transit = None;
+            return false;
+        };
+        let (Some(stream), Some(hero_e)) = (self.stream.clone(), self.player.entity) else { return false };
+        let Some((seat, row)) = stream.borrow().rider_link_state(hero) else {
+            self.transit = None;
+            return false;
+        };
+        let (stance, action) = match ctx.world.borrow().get::<&mercs2_core::HumanState>(hero_e) {
+            Ok(s) => (s.stance, s.action),
+            Err(_) => return false,
+        };
+        let actions = ["EnterVehicleOpenDoor", "EnterVehicle", "EnterVehicleCloseDoor", "ExitVehicleOpenDoor", "ExitVehicle", "ExitVehicleCloseDoor"].map(h);
+        if stance != mercs2_formats::anim_select::STANCE_IN_VEHICLE || !actions.contains(&action) {
+            // The clip's attach offset leaves with the clip: the entity goes back to its SceneObject row (the hard point).
+            if self.transit.take().is_some() {
+                let base = self.guids.borrow().scene(hero).map(|r| (r.pos, r.quat));
+                if let Some((p, q)) = base {
+                    let w = ctx.world.borrow();
+                    let restored = w.get::<&mut Transform>(hero_e).map(|mut tf| {
+                        tf.translation = mercs2_core::glam::Vec3::from(p);
+                        tf.rotation = mercs2_core::glam::Quat::from_array(q);
+                    });
+                    drop(restored);
+                }
+            }
+            return false;
+        }
+        if self.transit.as_ref().is_none_or(|t| t.seat != seat || t.action != action) {
+            let Some(anim) = self.human_anim.as_ref() else { return false };
+            let sw = stream.borrow();
+            let vehicle = sw.seat_vehicle(seat);
+            let template = self.guids.borrow().scene(vehicle).map(|r| r.template).unwrap_or_else(|| panic!("[riding] vehicle 0x{vehicle:08X} has no SceneObject row"));
+            let seat_name = sw.seat_template(seat).map(|s| s.name).unwrap_or_else(|| panic!("[riding] seat 0x{seat:08X} has no seat template"));
+            let SeatedNode::Clip { clip, .. } = anim.seated(template, seat_name, action).unwrap_or_else(|e| panic!("[riding] {e}")) else {
+                panic!("[riding] seat 0x{seat_name:08X} of 0x{template:08X}: action 0x{action:08X} is not one clip");
+            };
+            let w = ctx.world.borrow();
+            let model = w.get::<&ModelRef>(hero_e).map(|m| m.model).unwrap_or_else(|_| panic!("[riding] the hero has no model"));
+            let mut store = self.store.borrow_mut();
+            let ma = store.models.get_mut(&model).unwrap_or_else(|| panic!("[riding] hero model 0x{model:08X} is not in the asset store"));
+            let wadpath = &self.wadpath;
+            let assets = self.clip_assets.get_or_insert_with(|| mercs2_engine::asset::AssetSource::discover(wadpath, &[]).unwrap_or_else(|e| panic!("[riding] {e}")));
+            let events: Vec<(f32, String)> = mercs2_engine::game_world::clip_event_list(assets.base_mut(), clip)
+                .unwrap_or_else(|e| panic!("[riding] {e}"))
+                .into_iter()
+                .map(|e| (e.time, e.name))
+                .collect();
+            if !ma.clips.contains_key(&clip) {
+                let hier: Vec<u32> = ma.rig.iter().map(|b| b.name_hash).collect();
+                let loaded = mercs2_engine::game_world::load_named_clips(assets.base_mut(), &hier, &[clip]).unwrap_or_else(|e| panic!("[riding] clip 0x{clip:08X}: {e}"));
+                ma.clips.extend(loaded.into_iter().map(|c| (c.name_hash, c)));
+            }
+            let asset = &ma.clips[&clip].clip;
+            println!(
+                "[entrance] hero plays 0x{action:08X} (RiderLink state {}): clip 0x{clip:08X}, {:.3} s, events {:?}",
+                row[1],
+                asset.duration,
+                events
+            );
+            self.transit = Some(TransitClip { seat, action, clip, elapsed: 0.0, duration: asset.duration, events, fired: 0, completed: false });
+            let started = w.get::<&mut AnimState>(hero_e).map(|mut a| {
+                a.prev_clip = a.clip;
+                a.prev_time = a.time;
+                a.blend = 0.0;
+                a.time = 0.0;
+                a.speed = 1.0;
+                a.clip = clip;
+                a.playing = true;
+            });
+            drop(started);
+        }
+        let dt = ctx.time.dt;
+        let Some(t) = self.transit.as_mut() else { return false };
+        t.elapsed += dt;
+        let mut doors = Vec::new();
+        while t.fired < t.events.len() && t.events[t.fired].0 <= t.elapsed {
+            let name = t.events[t.fired].1.as_str();
+            if name == "opendoor" {
+                doors.push(mercs2_engine::anim::bone_controllers::door_message::OPEN);
+            } else if name == "closedoor" {
+                doors.push(mercs2_engine::anim::bone_controllers::door_message::CLOSE);
+            }
+            t.fired += 1;
+        }
+        let finished = t.elapsed >= t.duration && !t.completed;
+        if finished {
+            t.completed = true;
+        }
+        // The clips carry the walk between the door and the seat on `Bone_Attach_Root` (PROVEN with `mercs2_probe clip-pose`: its
+        // offset from the seat is the door's distance at the start of the door-open clip, shrinks to 0 over the enter clip, and
+        // runs the other way over the exit clip), while the rider is linked at the seat's hard point: the clip's rows are
+        // `Driven = TRUE`. INFERRED reading of what Driven does (`0x68A4B0` is not read): the body is placed so that its
+        // `Bone_Attach_Root` lies on the hard point, i.e. the entity's transform is the hard point's times the inverse of the
+        // bone's animated transform at the clip's time.
+        {
+            let clip_time = t.elapsed.min(t.duration);
+            let clip = t.clip;
+            let w = ctx.world.borrow();
+            let model = w.get::<&ModelRef>(hero_e).map(|m| m.model).unwrap_or_else(|_| panic!("[riding] the hero has no model"));
+            let store = self.store.borrow();
+            let ma = store.models.get(&model).unwrap_or_else(|| panic!("[riding] hero model 0x{model:08X} is not in the asset store"));
+            let ca = &ma.clips[&clip];
+            let bone = ma.rig.iter().position(|b| b.name_hash == ATTACH_ROOT_BONE).unwrap_or_else(|| panic!("[riding] the hero's rig has no Bone_Attach_Root"));
+            let pal = mercs2_engine::pose::havok_palette_in_place(&ma.rig, &ca.clip.sample_local(clip_time), &ca.track_to_hier, ca.num_transform_tracks);
+            let m = mercs2_formats::skeleton::mat4_mul(&ma.rig[bone].world_bind, &pal[bone]);
+            let flat: Vec<f32> = m.iter().flatten().copied().collect();
+            let attach = mercs2_core::glam::Mat4::from_cols_array(&flat.try_into().expect("a 4x4 matrix"));
+            // The base is the hero's SceneObject row, which the link solve writes at the seat's hard point and this does not touch.
+            let base = self.guids.borrow().scene(hero).map(|r| (r.pos, r.quat));
+            let moved = w.get::<&mut Transform>(hero_e).map(|mut tf| {
+                let (pos, quat) = base.map_or((tf.translation, tf.rotation), |(p, q)| (mercs2_core::glam::Vec3::from(p), mercs2_core::glam::Quat::from_array(q)));
+                let at = mercs2_core::glam::Mat4::from_rotation_translation(quat, pos) * attach.inverse();
+                let (_, rotation, translation) = at.to_scale_rotation_translation();
+                tf.translation = translation;
+                tf.rotation = rotation;
+            });
+            drop(moved);
+        }
+        let entrance = row[2];
+        if let Some((vehicle, door)) = stream.borrow().entrance_door(entrance) {
+            for kind in doors {
+                let e = self.guids.borrow().entity_of(vehicle);
+                let w = ctx.world.borrow();
+                let posted = e.is_some_and(|e| {
+                    let r = w.get::<&mut mercs2_engine::prop_runtime::PropRuntime>(e).map(|mut rt| {
+                        rt.post(mercs2_engine::anim::bone_controllers::DoorMessage { kind, entity: vehicle, name: door, flag: 0 });
+                    });
+                    r.is_ok()
+                });
+                if posted {
+                    println!("[entrance] door 0x{door:08X} of 0x{vehicle:08X}: {}", if kind == 0 { "open" } else { "close" });
+                } else if self.action_logged.insert("door-no-runtime".to_string()) {
+                    println!("[unported] the clip's door event: vehicle 0x{vehicle:08X} has no bone-controller runtime to receive door 0x{door:08X}'s message");
+                }
+            }
+        }
+        if finished {
+            let w = ctx.world.borrow();
+            let stopped = w.get::<&mut AnimState>(hero_e).map(|mut a| a.playing = false);
+            drop(stopped);
+            drop(w);
+            self.runtime.havok_game.ai_ring.post([hero, mercs2_engine::spawn::EVENT_COMPLETE, 0]);
+        }
+        true
+    }
+
     /// The hero's animation in a seat ([`docs/reverse_engineer/rider_animation`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/tree/main/docs/reverse_engineer/rider_animation) of the notes repo).
     /// A rider is in the `InVehicle` stance; its seat's name and its vehicle's
-    /// `VehicleAnimationSet` pick one looping clip per state
+    /// `VehicleAnimationSet` pick one looping clip per state (the enter and exit actions play through
+    /// [`Self::transit_animation`])
     /// ([`mercs2_engine::riding::SeatedClips`]), and each Turn command its vehicle receives posts
     /// the driver's steering state ([`mercs2_engine::riding::Steer`]). The clips are resolved and
     /// loaded onto the hero's model when it takes the seat. A state with no clip to loop leaves
@@ -3950,6 +4123,7 @@ impl Mercs2Game {
         // streaming world and so no hibernation grid.
         self.runtime.step_gameplay(ctx.world, &self.script_host, self.stream.as_deref(), &self.guids, ctx.time.fixed_dt);
         self.run_entrance_enters(ctx.world);
+        self.run_seat_ring(ctx.world);
         // A streamed unit's entity follows its body in the Havok world. A unit whose body moved it
         // this step takes its SceneObject row with it (SetTransform, which queues the grid re-cell),
         // and the triangle copy the hero, the camera, wheel rays and bullets collide with is placed
@@ -3986,7 +4160,9 @@ impl Mercs2Game {
         }
         mercs2_engine::locomotion::seated_humans_follow_rows(&ctx.world.borrow(), &self.guids.borrow(), &mut self.runtime.havok_game, &mut self.runtime.havok)
             .unwrap_or_else(|e| panic!("[riding] {e}"));
-        self.seated_animation(ctx);
+        if !self.transit_animation(ctx) {
+            self.seated_animation(ctx);
+        }
         // PgSysPopulation::Update `FUN_00502510`: the list driver `0x4E9030` (`0x5025C2`) and the anchors `0x503E20`
         // (`0x5025CC`) before the spawn worker loop `0x4E4100` (`0x50261C`); the region select `0x4D60E0`
         // (`0x502624`) after it.
@@ -4202,7 +4378,8 @@ impl Mercs2Game {
     fn run_entrance_enters(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
         let enters = std::mem::take(&mut self.runtime.havok_game.entrance_enters);
         for (rider, entrance) in enters {
-            match self.script_host.borrow_mut().entrance_enter(rider, entrance) {
+            let animated = self.enter_clips_resolve(entrance, rider);
+            match self.script_host.borrow_mut().entrance_enter(rider, entrance, animated) {
                 Ok(Some(event)) => {
                     self.runtime.havok_game.post_link_event(&event);
                 }
@@ -4215,6 +4392,130 @@ impl Mercs2Game {
                 }
             }
             self.apply_seat_changes(world);
+        }
+    }
+
+    /// Whether the enter through `entrance` by `rider` has clips for every handle the exe's route posts: `EnterVehicle`, and
+    /// with a door `EnterVehicleOpenDoor` and `EnterVehicleCloseDoor`, each resolving through the ActionTable and the
+    /// VehicleAnimationLookup to a clip that is not the placeholder `0x9D886544` and plays once. A route without them is not
+    /// built (what the exe's node does with the placeholder is not read), so the immediate seat takes the rider.
+    fn enter_clips_resolve(&self, entrance: u32, rider: u32) -> bool {
+        use mercs2_engine::game_world::SeatedNode;
+        let (Some(stream), Some(anim)) = (self.stream.as_ref(), self.human_anim.as_ref()) else { return false };
+        let sw = stream.borrow();
+        let Some(seat) = sw.entrance_seat(entrance, rider) else { return false };
+        let vehicle = sw.seat_vehicle(seat);
+        let Some(template) = self.guids.borrow().scene(vehicle).map(|r| r.template) else { return false };
+        let Some(seat_name) = sw.seat_template(seat).map(|s| s.name) else { return false };
+        let h = mercs2_formats::hash::pandemic_hash_m2;
+        let mut need = vec![h("EnterVehicle")];
+        if sw.door_test(entrance) {
+            need.extend([h("EnterVehicleOpenDoor"), h("EnterVehicleCloseDoor")]);
+        }
+        need.iter().all(|&a| matches!(anim.seated(template, seat_name, a), Ok(SeatedNode::Clip { clip, looping: false }) if clip != mercs2_formats::anim_select::PLACEHOLDER_CLIP))
+    }
+
+    /// The exit's counterpart of [`Self::enter_clips_resolve`] for the seat the hero sits in: `ExitVehicle`, and with a door
+    /// `ExitVehicleOpenDoor` and `ExitVehicleCloseDoor`.
+    fn exit_clips_resolve(&self, hero: u32) -> bool {
+        use mercs2_engine::game_world::SeatedNode;
+        let (Some(stream), Some(anim)) = (self.stream.as_ref(), self.human_anim.as_ref()) else { return false };
+        let sw = stream.borrow();
+        let Some((seat, w)) = sw.rider_link_state(hero) else { return false };
+        let vehicle = sw.seat_vehicle(seat);
+        let Some(template) = self.guids.borrow().scene(vehicle).map(|r| r.template) else { return false };
+        let Some(seat_name) = sw.seat_template(seat).map(|s| s.name) else { return false };
+        let _ = w;
+        let h = mercs2_formats::hash::pandemic_hash_m2;
+        let mut need = vec![h("ExitVehicle")];
+        if sw.exit_entrance(seat).is_some_and(|e| sw.door_test(e)) {
+            need.extend([h("ExitVehicleOpenDoor"), h("ExitVehicleCloseDoor")]);
+        }
+        need.iter().all(|&a| matches!(anim.seated(template, seat_name, a), Ok(SeatedNode::Clip { clip, looping: false }) if clip != mercs2_formats::anim_select::PLACEHOLDER_CLIP))
+    }
+
+    /// The hero's press of Use while seated: `0x53A9F0`'s animated exit ([`StreamingWorld::begin_exit`]) when the hero has a
+    /// HumanStateMachine row and the exit's handles resolve to clips ([`Self::exit_clips_resolve`]). Answers whether the press
+    /// was taken (a row in another state refuses it, `0x53AB21`); false leaves the immediate exit.
+    fn try_animated_exit(&mut self, world: &std::cell::RefCell<mercs2_core::World>, vehicle: u64, hero: u64) -> bool {
+        let Ok(hero_key) = u32::try_from(hero) else { return false };
+        let has_machine = self.player.entity.is_some_and(|e| world.borrow().get::<&mercs2_core::HumanState>(e).is_ok());
+        if !has_machine {
+            return false;
+        }
+        let state = self.stream.as_ref().and_then(|sw| sw.borrow().rider_link_state(hero_key)).map(|(_, w)| w[1]);
+        if state.is_some_and(|s| s != mercs2_engine::game_world::rider_state::SEATED) {
+            return true;
+        }
+        if !self.exit_clips_resolve(hero_key) {
+            if self.action_logged.insert("exit-no-clip".to_string()) {
+                println!("[unported] 0x53A9F0 the animated exit of a vehicle whose exit handles resolve to the placeholder clip 0x9D886544: what the exe's node does with it is not read (HANDOVER_ENTRANCE_8I item 7), so the immediate exit 0x53AD30 runs");
+            }
+            return false;
+        }
+        // The vehicle's speed (`Object.GetVelocity`, the actor's `vtbl+0x4C` of `0x53C660`).
+        let speed_squared = {
+            use mercs2_engine::script::EngineHost;
+            let s = self.script_host.borrow().object_velocity(vehicle);
+            s * s
+        };
+        let begun = self.script_host.borrow_mut().begin_exit(hero_key, speed_squared);
+        match begun {
+            Ok(r) => {
+                self.apply_seat_changes(world);
+                if r == mercs2_engine::game_world::ExitBegun::Ditched {
+                    self.hero_left_vehicle(world, vehicle, hero);
+                }
+                true
+            }
+            Err(e) => {
+                println!("[riding] LOG: the animated exit 0x53A9F0 of 0x{hero_key:08X} failed and the immediate exit runs: {e}");
+                false
+            }
+        }
+    }
+
+    /// The hero is out of the seat: nobody holds the controls any more (the vehicle state's leave posts ClearControls to the
+    /// vehicle's ring, `0x698850` for a car and a tank; the boat mapper's record `0x698FB0` carries the payload 1.0,
+    /// `0x698FB9`) and the on-foot controller goes where the hero's SceneObject row is (the leave placed it at the exit
+    /// entrance, `0x53AE5B`..`0x53AE71`).
+    fn hero_left_vehicle(&mut self, world: &std::cell::RefCell<mercs2_core::World>, vehicle: u64, hero: u64) {
+        use mercs2_engine::vehicle::{CommandRecord, Vehicle, VehicleClass};
+        let entity = u32::try_from(vehicle).ok().and_then(|k| self.guids.borrow().entity_of(k));
+        let mut w = world.borrow_mut();
+        if let Some(v) = entity.and_then(|e| w.get::<&Vehicle>(e).ok().map(|v| *v)) {
+            if v.class != VehicleClass::Jet {
+                let payload = if v.class == VehicleClass::Boat { 1.0 } else { 0.0 };
+                self.pending_controls = Some((v.class, vec![CommandRecord::new(v.handle, mercs2_engine::vehicle::cmd::CLEAR_CONTROLS, payload)]));
+            }
+        }
+        let hero_key = u32::try_from(hero).ok();
+        let at = self.stream.as_ref().zip(hero_key).and_then(|(sw, k)| sw.borrow().transform_of(k)).map(|t| Vec3::from(t.0));
+        if let Some(at) = at {
+            self.player.place(&mut w, at);
+        }
+    }
+
+    /// The seat pump's ring loop `0x53F400` ([`StreamingWorld::rider_ring_event`]) on the messages its reader took from the AI
+    /// message ring since the last step: the RiderLink state machine of every rider, the hero's among them. DEPARTURE: it runs
+    /// here, after the step, and not inside the seat pump, because the pump holds no streaming world (as
+    /// [`Self::run_entrance_enters`]); the message a state posts reaches the HumanStateMachine's reader in the next step.
+    fn run_seat_ring(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
+        let messages = self.runtime.havok_game.ai_ring.take_seat_records();
+        if messages.is_empty() {
+            return;
+        }
+        let hero = self.script_host.borrow().local_character();
+        let before = self.script_host.borrow().hero_seat().map(|(v, _)| v);
+        if let Err(e) = self.script_host.borrow_mut().rider_ring(&messages) {
+            if !std::mem::replace(&mut self.entrance_error_logged, true) {
+                println!("[riding] LOG: the seat pump's ring loop 0x53F400 failed and the game goes on: {e}");
+            }
+        }
+        self.apply_seat_changes(world);
+        let after = self.script_host.borrow().hero_seat().map(|(v, _)| v);
+        if let (Some(vehicle), None, Some(hero)) = (before, after, hero) {
+            self.hero_left_vehicle(world, vehicle, hero);
         }
     }
 
