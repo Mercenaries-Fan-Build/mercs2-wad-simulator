@@ -70,6 +70,7 @@ pub mod gameplay;
 pub mod gui_ammo;
 pub mod gui_equipped;
 pub mod gui_reticle;
+pub mod entrance_use;
 pub mod player_reticle;
 pub mod havok;
 pub mod riding;
