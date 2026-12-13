@@ -985,7 +985,9 @@ impl GameplaySystems {
             noise: self.noise,
         };
         let flight = &mut self.weapons.flight;
-        crate::combat::round_spawn::consume(world, &mut flight.table, &mut flight.spawn, &mut host)
+        crate::combat::round_spawn::consume(world, &mut flight.table, &mut flight.spawn, &mut host)?;
+        // The round pool's tick `FUN_005316B0` (`0x004C9C22`), after the consumer (`0x004C9B7D`).
+        flight.spawn.pool.tick(&mut host)
     }
 
     /// Advance the shared audio engine one fixed step: PgSound::Update (`0x004C9B78`) and
