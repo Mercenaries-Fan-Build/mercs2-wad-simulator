@@ -24,7 +24,7 @@ const FIRST_HOLDS: f32 = 1.05;
 /// A goal that weighs no more than this is gone (`0xB977F8`).
 const GOAL_GONE: f32 = 1.0e-4;
 /// The standing goal of everyone: idle with this weight, kept (`mind + 0x754`, the agents of the mid-mission dump).
-const STANDING_GOAL: Goal = Goal { kind: kind::IDLE, target: 0, weight: 0.05, keep: 1.0, at: None, running: false };
+const STANDING_GOAL: Goal = Goal { kind: kind::IDLE, target: 0, weight: 0.05, keep: 1.0, at: None, along: None, running: false };
 /// What a script's goal weighs without a priority (`0xBEB540`).
 pub const SCRIPT_WEIGHT: f32 = 4.5;
 
@@ -71,8 +71,36 @@ pub struct Goal {
     pub keep: f32,
     /// `+0x10`: the place it is about.
     pub at: Option<Vec3>,
+    /// `+0x20..+0x28`: how he goes along the path that is its target.
+    pub along: Option<Along>,
     /// `+0x34`: the plan being run is for this goal.
     pub running: bool,
+}
+
+/// What a script says with "PathMove" (`0x5A62E0`..`0x5A6692`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Along {
+    /// The low word of `+0x20`: the point of the path he begins at.
+    pub start: i32,
+    /// Bits 16 and 17: what he does at the end.
+    pub after: PathEnd,
+    /// Bit 18: from the last point to the first.
+    pub reverse: bool,
+    /// `+0x24`: his speed, a share of the stick; 0 or less leaves the one he has.
+    pub haste: f32,
+    /// `+0x28`: he gives up when he has been off his way for longer, seconds; 0 for never.
+    pub timeout: f32,
+}
+
+/// What comes after the end of a path: `Mode`, "OneWay", "Loop" or "Bounce" (`0x5A65CA`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PathEnd {
+    #[default]
+    Stop,
+    /// From its beginning again.
+    Loop,
+    /// Back the other way.
+    Bounce,
 }
 
 /// The goal stack (`outer + 0x10`), heaviest first.
@@ -315,6 +343,10 @@ pub struct Own {
     pub goal_at: Option<Vec3>,
     /// `0x5584D0`: he is where he was last sent.
     pub arrived: bool,
+    /// `inner + 0x360` bit 1: he has a place on a way.
+    pub on_way: bool,
+    /// `inner + 0x328`: how long he has been off it, on a way of more than one point.
+    pub off_way: f32,
 }
 
 /// What a mind asks of the world while it thinks.
@@ -337,6 +369,13 @@ pub enum Command {
     /// `0x558DD0` and `0x56A0D0`: the way to a place, at a share of the stick. [`crate::agent::Agent::walk`] makes the
     /// step of it.
     Walk { to: Vec3, speed: f32 },
+    /// `0x55AB50`: the points of a path are his way, from `start` (below 0: where it begins) to its end, or to its first
+    /// point; `on`: they follow on the way he has. [`crate::agent::Agent::lay_path`].
+    Lay { path: u32, start: i32, reverse: bool, on: bool },
+    /// `0x56A0D0`: on along the way he has.
+    Follow { speed: f32 },
+    /// `0x558450`: his way is over ([`crate::agent::Agent::leave_way`]).
+    Leave,
     /// Kind 2: the direction to look in.
     Look(Vec3),
     /// Kind 3: how the weapon is held: 0 down, 1 ready, 2 aimed.
@@ -394,12 +433,17 @@ pub struct Mind {
     aim: Aim,
     /// `inner + 0x130`
     place: Place,
+    /// `inner + 0x7EC`: how fast he goes along a path, [`WALK_SPEED`] until a script says something else. It stays for the
+    /// next path.
+    pace: Option<f32>,
+    /// `inner + 0x70D` bit 6: he goes along the path from its end.
+    backwards: bool,
 }
 
 /// The alert counter goes up by one while he has a target, to this at most, and down by a half a think without one
 /// (`0x572D77`..`0x572DE7`, `0xB9C174`, `0xBBB99C`).
 const ALERT_MOST: f32 = 10.0;
-/// The speed of HumanWalk, a share of the stick (`0xBA8724`).
+/// The speed of HumanWalk, and along a path without a word about it (`0x822BD478`), a share of the stick (`0xBA8724`).
 const WALK_SPEED: f32 = 0.4;
 const ALERT_LOSS: f32 = 0.5;
 /// A watchful agent sees farther and weighs threats more (`0xB9C650`).
@@ -459,7 +503,7 @@ impl Mind {
         let mut out = Vec::new();
         if self.off {
             self.end_step(own, &mut out);
-            *self = Mind { off: true, behavior: self.behavior, ..Mind::default() };
+            *self = Mind { off: true, behavior: self.behavior, pace: self.pace, ..Mind::default() };
             return out;
         }
         self.sense(own, people, dt);
@@ -570,7 +614,7 @@ impl Mind {
             }
         }
         if let Some((guid, weight)) = self.target {
-            self.goals.push(Goal { kind: kind::ATTACK, target: guid, weight: weight * GOAL_WEIGHT, keep: SENSED_KEEP, at: None, running: false });
+            self.goals.push(Goal { kind: kind::ATTACK, target: guid, weight: weight * GOAL_WEIGHT, keep: SENSED_KEEP, at: None, along: None, running: false });
         }
     }
 
@@ -592,7 +636,7 @@ impl Mind {
         if state.is_none() {
             world.unported("a goal kind with no state in the port", goal.kind);
         }
-        let steps = state.and_then(|s| planner::plan_for(goal.kind, &s, &start, own.seat_link, ordered, &[]));
+        let steps = state.and_then(|s| planner::plan_for(goal.kind, &s, &start, own.seat_link, ordered, planner::goal_chain(goal.kind)));
         let Some(steps) = steps else {
             self.goal_over();
             return;
@@ -643,6 +687,7 @@ impl Mind {
             return;
         }
         self.end_step(own, out);
+        out.push(Command::Leave);
         let more = outcome == Outcome::Done
             && self.plan.as_mut().is_some_and(|p| {
                 p.at += 1;
@@ -689,6 +734,35 @@ impl Mind {
                     return Outcome::Done;
                 }
                 out.push(Command::Walk { to, speed: if action.name == "HumanRun" { 1.0 } else { WALK_SPEED } });
+                Outcome::Goes
+            }
+            // `0x54E0B0` with its start `0x54E3C0`, on foot; a patrol's pauses (goal kind 0x0B, `0x54E0F2`) are not here, as
+            // nothing gives that goal
+            "MindPathMove" if own.start.kind == 0 => {
+                let Some((path, along)) = self.goal().and_then(|g| Some((g.target, g.along?))) else { return Outcome::Failed };
+                if fresh {
+                    self.backwards = along.reverse;
+                    if along.haste > 0.0 {
+                        self.pace = Some(along.haste);
+                    }
+                    out.push(Command::Lay { path, start: along.start, reverse: along.reverse, on: false });
+                    return Outcome::Goes;
+                }
+                if own.arrived {
+                    if along.after == PathEnd::Stop {
+                        return Outcome::Done;
+                    }
+                    self.backwards ^= along.after == PathEnd::Bounce;
+                    out.push(Command::Lay { path, start: -1, reverse: self.backwards, on: true });
+                    return Outcome::Goes;
+                }
+                if !own.on_way {
+                    return Outcome::Goes;
+                }
+                out.push(Command::Follow { speed: self.pace.unwrap_or(WALK_SPEED) });
+                if along.timeout > 0.0 && own.off_way > along.timeout {
+                    return Outcome::Failed;
+                }
                 Outcome::Goes
             }
             // `0x54B680`: no more steps, until he stands
@@ -778,6 +852,8 @@ mod tests {
             anchor: None,
             goal_at: None,
             arrived: false,
+            on_way: false,
+            off_way: 0.0,
         }
     }
 
@@ -982,7 +1058,7 @@ mod tests {
         let mut m = Mind::default();
         run(&mut m, &[hero(-100.0, 12.0)], 3.0);
         assert_eq!(m.action().map(|a| a.name), Some("HumanCombat"));
-        let order = |kind, target, weight| Goal { kind, target, weight, keep: 1.0, at: None, running: false };
+        let order = |kind, target, weight| Goal { kind, target, weight, keep: 1.0, at: None, along: None, running: false };
         assert_eq!(m.orders.push(order(kind::IDLE, 0, 14.0)), Some(1));
         let log = run(&mut m, &[hero(-100.0, 12.0)], 5.0);
         assert_eq!(m.action().map(|a| a.name), Some("HumanIdle"));
@@ -997,7 +1073,7 @@ mod tests {
     /// A script's order to attack holds against someone he likes; a light one does not stop his own fight.
     #[test]
     fn an_order_weighs_against_his_own_goals() {
-        let order = |kind, target, weight| Goal { kind, target, weight, keep: 1.0, at: None, running: false };
+        let order = |kind, target, weight| Goal { kind, target, weight, keep: 1.0, at: None, along: None, running: false };
         let mut m = Mind::default();
         m.orders.push(order(kind::ATTACK, HERO, 4.5));
         assert!(run(&mut m, &[hero(100.0, 12.0)], 3.0).iter().any(|c| matches!(c.1, Command::Press { .. })));
@@ -1012,6 +1088,41 @@ mod tests {
         assert!(o.remove(0) && o.first().is_none());
     }
 
+    /// `0x54E0B0`: along a path at the speed the script said, which stays for the next one; at its end he is done, or goes
+    /// from its beginning again, or back; and he gives up when he has been off the way too long.
+    #[test]
+    fn a_path_is_followed_as_the_script_says() {
+        let along = |after, haste, timeout| Along { start: 2, after, reverse: true, haste, timeout };
+        let goal = |a| Goal { kind: kind::PATH, target: 9, weight: 14.0, keep: 1.0, at: Some(Vec3::ZERO), along: Some(a), running: false };
+        let mut field = Field { free: [false; 2], draws: vec![1] };
+        let mut own = Own { on_way: true, goal_at: Some(Vec3::ZERO), ..soldier(false) };
+        let mut m = Mind::default();
+        m.orders.push(goal(along(PathEnd::Bounce, 0.25, 2.0)));
+        m.orders.push(goal(along(PathEnd::Stop, 0.0, 0.0)));
+        let runs = m.think(&own, &[], DT, &mut field);
+        assert!(runs.contains(&Command::Walk { to: Vec3::ZERO, speed: 1.0 }), "{runs:?}");
+        own.arrived = true;
+        assert_eq!(m.think(&own, &[], DT, &mut field), [Command::Leave]);
+        own.arrived = false;
+        assert_eq!(m.think(&own, &[], DT, &mut field), [Command::Lay { path: 9, start: 2, reverse: true, on: false }]);
+        assert_eq!(m.think(&own, &[], DT, &mut field), [Command::Follow { speed: 0.25 }]);
+        own.arrived = true;
+        assert_eq!(m.think(&own, &[], DT, &mut field), [Command::Lay { path: 9, start: -1, reverse: false, on: true }]);
+        (own.arrived, own.off_way) = (false, 2.5);
+        assert_eq!(m.think(&own, &[], DT, &mut field), [Command::Follow { speed: 0.25 }, Command::Leave]);
+        // the second order, without a word about speed or time
+        m.think(&own, &[], DT, &mut field);
+        own.arrived = true;
+        m.think(&own, &[], DT, &mut field);
+        own.arrived = false;
+        m.think(&own, &[], DT, &mut field);
+        assert_eq!(m.think(&own, &[], DT, &mut field), [Command::Follow { speed: 0.25 }]);
+        own.arrived = true;
+        assert_eq!(m.think(&own, &[], DT, &mut field), [Command::Leave]);
+        m.think(&own, &[], DT, &mut field);
+        assert_eq!(m.action().map(|a| a.name), Some("HumanIdle"));
+    }
+
     /// Someone dead is forgotten, and the fight with him is over.
     #[test]
     fn a_dead_enemy_is_forgotten() {
@@ -1024,7 +1135,7 @@ mod tests {
     /// `0x5682B0`: four goals at most, heaviest first, the same one replaced in place.
     #[test]
     fn the_goal_stack_holds_four_by_weight() {
-        let goal = |target, weight| Goal { kind: kind::MOVE, target, weight, keep: 1.0, at: None, running: false };
+        let goal = |target, weight| Goal { kind: kind::MOVE, target, weight, keep: 1.0, at: None, along: None, running: false };
         let mut g = Goals::default();
         for (t, w) in [(1, 1.0), (2, 3.0), (3, 2.0), (4, 0.5)] {
             assert!(g.push(goal(t, w)));
