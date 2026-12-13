@@ -993,6 +993,15 @@ impl Follower {
         Ok(Steering { moved: true, velocity: mv, look: look.then(|| Vec3::new(dx, 0.0, dz)), rises })
     }
 
+    /// `0x558450`, the follower's part: nothing is left of the way and of where he was on it.
+    pub fn leave(&mut self) {
+        self.flags &= !(FOLLOW_FOLLOWED | FOLLOW_UNGUARDED);
+        (self.cursor.node, self.ahead.node) = (None, None);
+        (self.reject_time, self.lateral, self.distance, self.offset) = (0.0, 0.0, 0.0, 0.0);
+        (self.cast_distance, self.cast_timer) = (RESET_CAST, RESET_CAST);
+        (self.blocked, self.ignore, self.goal_entity) = (0, 0, 0);
+    }
+
     /// `FUN_00558A50`, the follower's part: a new destination. The cursor, the look-ahead and their distances start
     /// anew, and [`Self::setup`] reads the body.
     pub fn restart(&mut self, body: &AgentBody, entity: u32, vehicle: u32) {
@@ -1036,6 +1045,48 @@ impl EntityTransform {
             self.pos.z + (px * m13 + py * m23 + pz * m33),
         )
     }
+}
+
+/// The random restart's bounds (`0xDFDCA4`, `0xB9C650`) and the tolerance (`0xBEA9A4`) of [`nearest_on_path`].
+const NEAREST_LEAST: f32 = -0.5;
+const NEAREST_MOST: f32 = 1.5;
+const NEAREST_TOLERANCE: f32 = 0.04;
+
+/// `0x461B50` with `0x461D50`: the place of a path asset nearest `p`, its segment and the `t` on it (the first of equals).
+/// `at` is the curve (`0x463C50`), `arcs` a length per segment. On each segment a parabola is laid through three places and
+/// its lowest point takes the place of the farthest, at most twenty times; one far outside the segment gives way to a
+/// random place on it. So for someone beyond the end of the path the answer is a random place of its last segment, as in
+/// the original (two runs of `ai/soldier_path` began 1.6 m apart).
+pub fn nearest_on_path(arcs: &[f32], at: &dyn Fn(usize, f32) -> Vec3, p: Vec3, rng: &mut Lcg) -> (usize, f32) {
+    let mut best = (0, 0.0, f32::MAX);
+    for (i, &arc) in arcs.iter().enumerate() {
+        let dist = |t: f32| (at(i, t) - p).length_squared();
+        let mut near: [(f32, f32); 3] = [0.0f32, 0.5, 1.0].map(|t| (t, dist(t)));
+        let (mut farthest, mut idx, mut t) = (0.0f32, 0, 0.0f32);
+        for _ in 0..CLOSEST_STEPS {
+            for (k, n) in near.iter().enumerate() {
+                if farthest < n.1 {
+                    (farthest, idx) = (n.1, k);
+                }
+            }
+            t = parabola_vertex(near.map(|n| n.0), near.map(|n| n.1));
+            if !(NEAREST_LEAST..=NEAREST_MOST).contains(&t) {
+                t = rng.next_unit();
+            }
+            farthest = dist(t);
+            near[idx] = (t, farthest);
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if near[2].0 - near[0].0 <= NEAREST_TOLERANCE / arc {
+                break;
+            }
+        }
+        let t = t.clamp(0.0, 1.0);
+        let d = dist(t);
+        if d < best.2 {
+            best = (i, t, d);
+        }
+    }
+    (best.0, best.1)
 }
 
 /// The point range PathMove asks for (`FUN_0055AB50`): a forward move from `start` (a negative start
@@ -1099,6 +1150,18 @@ mod tests {
         let mut rev = Route::new();
         append_path(&mut rev, &pts, &IDENTITY, 0.45, s, e).unwrap();
         assert_eq!(rev.nodes().iter().map(|n| n.pos.x).collect::<Vec<_>>(), [2.0, 1.0, 0.0]);
+    }
+
+    /// Beside a path the nearest place is the foot on it; beyond its end it is somewhere on the last segment.
+    #[test]
+    fn the_nearest_place_of_a_path() {
+        let pts = [Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), Vec3::new(10.0, 0.0, 10.0)];
+        let line = |i: usize, t: f32| pts[i].lerp(pts[i + 1], t);
+        let near = |p: Vec3, seed: u32| nearest_on_path(&[10.0, 10.0], &line, p, &mut Lcg::new(seed));
+        assert_eq!(near(Vec3::new(1.2, 0.3, 1.1), 1).0, 0);
+        assert_eq!(near(Vec3::new(12.3, 0.1, 8.8), 1).0, 1);
+        let beyond: Vec<(usize, f32)> = (1..9).map(|s| near(Vec3::new(10.0, 0.0, 40.0), s)).collect();
+        assert!(beyond.iter().all(|b| b.0 == 1 && (0.0..=1.0).contains(&b.1)), "{beyond:?}");
     }
 
     #[test]
