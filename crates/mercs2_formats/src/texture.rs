@@ -83,6 +83,9 @@ pub struct MtrlMaterial {
     /// shader name. `Mtrl_Parse` looks it up in the pixel-shader registry and stores the found
     /// index at material `+0x182`.
     pub shader_key: u32,
+    /// The record's last dword (`Mtrl_Parse` stores it at material `+0x7C`, `0x858E0E`): the surface key `FUN_00499810` reads
+    /// per candidate triangle, a row key of the type-5 / type-6 decal matrices. Absent (0) on a record built by hand.
+    pub surface_key: u32,
 }
 
 impl MtrlMaterial {
@@ -468,6 +471,7 @@ fn parse_records(body: &[u8], count: usize) -> Result<(Vec<MtrlMaterial>, usize)
             flags: read_u16_le(body, p + 104),
             preamble: (0..26).map(|k| read_f32_le(body, p + k * 4)).collect(),
             shader_key: read_u32_le(body, p + 108 + tex_count * 4),
+            surface_key: read_u32_le(body, p + 112 + tex_count * 4),
         });
         p = end;
     }
