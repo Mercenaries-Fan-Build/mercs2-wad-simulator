@@ -63,7 +63,6 @@ pub mod impact;
 pub mod inventory;
 pub mod lua_surface;
 pub mod projectile;
-pub mod ragdoll;
 pub mod reload;
 pub mod switch;
 pub mod round_spawn;
@@ -80,7 +79,6 @@ pub use damage::{
     PendingBlastVictim, UnportedTable,
 };
 pub use impact::{Impact, ImpactKind, ImpactTarget};
-pub use ragdoll::{Ragdoll, Ragdollable, RagdollState};
 pub use stats::{
     ControllerVelocity, EquipmentRecord, ExplosiveStats, FireType, HomingStats, ProjectilePhysics, WeaponBarrel,
     WeaponProjectileBase, WeaponScatter, WeaponStats, WeaponTemplates,
