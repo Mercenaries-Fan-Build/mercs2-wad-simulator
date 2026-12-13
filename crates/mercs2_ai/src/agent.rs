@@ -196,6 +196,10 @@ pub struct Agent {
     pub follower: Follower,
     /// `inner + 0x918`
     pub avoid: AvoidBlock,
+    /// What he knows, wants and does.
+    pub mind: crate::mind::Mind,
+    /// The name of the action last reported for him (the log's, not the exe's).
+    pub doing: &'static str,
 }
 
 impl Agent {
@@ -290,6 +294,8 @@ impl Agent {
             route: Route::new(),
             follower,
             avoid,
+            mind: crate::mind::Mind::default(),
+            doing: "nothing",
         };
 
         for t in agent.timers.iter_mut() {
