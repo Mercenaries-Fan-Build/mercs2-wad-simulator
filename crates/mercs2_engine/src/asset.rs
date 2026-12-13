@@ -472,6 +472,18 @@ impl AssetSource {
         Ok(params)
     }
 
+    /// The tables a bullet's hit reads to pick its mark and puff (`FUN_0049718B` `0x497EE4`..`0x497F59`): the type-5
+    /// `materialparam` decal matrix and the `decaltable` effect rows.
+    pub fn load_impact_tables(&mut self) -> Result<crate::runtime::ImpactTables, String> {
+        let params = self.load_material_params()?;
+        let t5 = params.unported().iter().find(|t| t.table_type == 5).ok_or("the decal matrix (materialparam type 5) is not in the archives")?;
+        let matrix = crate::decal::DecalMatrix::parse(t5.n_rows, t5.n_cols, t5.body())?;
+        let container = self
+            .resolve(crate::decal::DECALTABLE_TYPE_HASH, 0x3061_69B7)?
+            .ok_or("the decaltable (0x306169B7) is not in the archives")?;
+        Ok(crate::runtime::ImpactTables { matrix, effects: crate::decal::EffectTable::parse(&container)? })
+    }
+
     /// The weapon and ammo template records of the `worldentity` the stack resolves
     /// ([`crate::combat::WeaponTemplates::read`]): the rows the rounds' host answers ProjectilePhysics,
     /// ControllerVelocity and DamageKey from.
@@ -1107,6 +1119,46 @@ mod tests {
         }
 
         /// A patch archive that is present but does not open stops the mount, naming its path, in both
+        /// The car model `0x9B994D39`'s 14 materials carry the surface keys `HANDOVER_IMPACT_10` read from the shipped MTRL
+        /// leaf (the last dword of each record), and every one is a row key of the decal matrix; every picture the effect
+        /// rows name is a texture the archive holds.
+        #[test]
+        fn the_shipped_car_materials_carry_surface_keys_the_matrix_knows_and_its_pictures_load() {
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut w = crate::wad::open(&path).expect("open vz.wad");
+            let container = crate::wad::extract_container(&mut w, 0x9B99_4D39).expect("the car model");
+            let mats = mercs2_formats::texture::parse_mtrl(&container, mercs2_formats::texture::MtrlSource::Model).expect("the car's MTRL");
+            let keys: Vec<u32> = mats.iter().map(|m| m.surface_key).collect();
+            assert_eq!(
+                keys,
+                [
+                    0x0B55_EAD7, 0xF375_6D42, 0xDC99_1B8B, 0x4FF9_F863, 0xF375_6D42, 0xDC99_1B8B, 0xF375_6D42, 0xF375_6D42, 0xF375_6D42,
+                    0x3E74_8631, 0xF375_6D42, 0x959D_8470, 0x959D_8470, 0x959D_8470
+                ]
+            );
+            let mut src = AssetSource::open(&path, &[]).expect("mount vz.wad");
+            let tables = src.load_impact_tables().unwrap_or_else(|e| panic!("{e}"));
+            let bullet = 0x74FD_1BA9;
+            let metal = tables.matrix.cell(0xF375_6D42, bullet).expect("the metal row");
+            assert_eq!(metal[0], 0x4F2B_90CD, "metal x bullet: the effect row of `global_decal_metal_bullet_01`");
+            let mut pictures = 0;
+            let named: std::collections::BTreeSet<u32> = tables.effects.rows().map(|r| r.decal).filter(|&h| h != 0).collect();
+            for &row in &named {
+                let td = crate::wad::extract_texture_hires(&mut w, row).unwrap_or_else(|e| panic!("picture 0x{row:08X}: {e}"));
+                assert!(td.width > 0 && td.height > 0, "picture 0x{row:08X}");
+                pictures += 1;
+            }
+            println!("retail decal pictures: {pictures} loaded; car surface keys {keys:08X?}");
+            let params = src.load_material_params().unwrap_or_else(|e| panic!("{e}"));
+            let t6 = params.unported().iter().find(|t| t.table_type == 6).expect("the type-6 table");
+            let b = crate::decal::DecalMatrix::parse(t6.n_rows, t6.n_cols, t6.body()).unwrap_or_else(|e| panic!("{e}"));
+            println!("matrix B {} x {}", t6.n_rows, t6.n_cols);
+            for k in &keys {
+                println!("surface {k:08X}: A bullet cell {:08X?}, B bullet cell {:08X?}", tables.matrix.cell(*k, bullet), b.cell(*k, bullet));
+            }
+            assert_eq!(pictures, 27);
+        }
+
         /// The shipped `decaltable` (`0x306169B7`) and the type-5 `materialparam` decal matrix against the mid-mission
         /// capture (`20261021_chris-jacobs-mid-mission.dmp`): every effect key sits in the slot the exe's key array
         /// `0x1FC5FF00` holds it in, and a bullet (`bullet` `0x74FD1BA9`) on each named surface reaches the decal row the
