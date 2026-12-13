@@ -113,7 +113,7 @@ pub struct Place {
     posture: u32,
     /// `+0x94`: how long he is in the state.
     in_state: f32,
-    /// `+0x98`: how long he has been on his way to [`Self::at`]; 0 when he is there.
+    /// `+0x98`: how long he has wanted to go to [`Self::at`] and has not moved; 0 when he is there or moves.
     pub away: f32,
     /// `+0x9C`: how long he has had a clear shot, or since the last thing the state did.
     held: f32,
@@ -160,8 +160,36 @@ const ASIDE_ROOM: f32 = 2.0;
 const ASIDE_FOR: f32 = 1.0;
 /// Nearer than this to the place (the square, `0xB92B58`) he is there.
 const THERE: f32 = 0.1;
-/// The speed in a fight (`0xDFDDD8`, written to both `inner + 0x9A4` and `+0x9A8` at `0x5577C9`).
-pub const FIGHT_SPEED: f32 = 0.7;
+/// The speeds of one without an `Ai` record (`0xDFDDD8`, written at `0x5577C9`).
+pub const PLAIN_SPEEDS: Speeds = Speeds { after: 0.7, fight: 0.7 };
+
+/// How fast someone goes in a fight, as shares of the stick: his template's `Ai` record (its words 6 and 7, which the
+/// agent's constructor copies, x360 `FUN_822D7D50`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Speeds {
+    /// `inner + 0x9A4`: after an enemy he does not see or cannot reach.
+    pub after: f32,
+    /// `inner + 0x9A8`: everything else.
+    pub fight: f32,
+}
+
+/// The spot someone is bound to (`outer + 0x7A8`, his `Anchor` record).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor {
+    pub pos: Vec3,
+    /// How far from it he may go.
+    pub dist: f32,
+}
+
+impl Anchor {
+    /// `0x559EF0`: a place is out of bounds.
+    fn forbids(&self, at: Vec3) -> bool {
+        self.dist <= MOVES_AT_ALL || (self.pos - at).with_y(0.0).length_squared() > self.dist * self.dist
+    }
+}
+
+/// Someone whose distance is no more than this stays where he is (`0xB977F8`).
+const MOVES_AT_ALL: f32 = 1.0e-4;
 
 impl Default for Place {
     /// `0x55DE60`
@@ -199,7 +227,7 @@ pub struct Shot {
 impl Place {
     /// The start of a fight at `0x54D1D0`: the first state is [`State::Choose`].
     pub fn start(own: &Own) -> Place {
-        Place { at: own.pos, speed: FIGHT_SPEED, next: Some((State::Choose, State::None)), ..Place::default() }
+        Place { at: own.pos, speed: own.speeds.fight, next: Some((State::Choose, State::None)), ..Place::default() }
     }
 
     /// `inner + 0x254` bit 0: the trigger may go down.
@@ -207,7 +235,7 @@ impl Place {
         self.set
     }
 
-    /// The weapon is aimed, and he looks at his enemy: he stands at his place (`0x54CE0A`..`0x54CE59`).
+    /// The weapon is aimed, and he looks at his enemy: he stands at his place or moves (`0x54CE0A`..`0x54CE59`).
     pub fn aims(&self) -> bool {
         self.set && self.away == 0.0
     }
@@ -269,7 +297,7 @@ impl Place {
             }
             State::Stand | State::Kneel => {
                 self.at = own.pos;
-                self.speed = FIGHT_SPEED;
+                self.speed = own.speeds.fight;
             }
             State::Prone => {
                 self.at = own.pos;
@@ -311,11 +339,12 @@ impl Place {
     /// `0x55EE80`, `0x55FB60`
     fn stand(&mut self, own: &Own, target: &Known, shot: Shot, world: &mut dyn MindWorld) {
         if shot.far || !shot.clear {
-            // `0x559EF0` asks here whether his anchor lets him; the port has no anchor to hold him
-            if self.blind > BLIND_FOR {
+            // with his place out of his anchor's bounds he changes nothing: one under way goes on, and stops the moment he
+            // has his shot, as `held` runs meanwhile
+            if !own.anchor.is_some_and(|a| a.forbids(self.at)) && self.blind > BLIND_FOR {
                 self.held = 0.0;
                 self.at = target.seen_at;
-                self.speed = FIGHT_SPEED;
+                self.speed = own.speeds.after;
             }
             return;
         }
@@ -323,7 +352,7 @@ impl Place {
         if self.held < SHOT_HELD {
             return;
         }
-        self.speed = FIGHT_SPEED;
+        self.speed = own.speeds.fight;
         self.at = own.pos;
         if self.state == State::Kneel {
             self.posture = 1;
