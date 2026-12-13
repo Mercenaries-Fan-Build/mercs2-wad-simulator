@@ -16,7 +16,7 @@ use mercs2_core::{CastShape, Entity, GuidMap, PhysicsQuery, Transform, World, Wo
 use crate::ai::agent::{Agent, ANCHOR_LOCK_LIFT};
 use crate::ai::cover::{self, Claims, Cover, Covering};
 use crate::ai::fight::WeaponFacts;
-use crate::ai::mind::{Command, MindWorld, Own, Person, ThrownFacts};
+use crate::ai::mind::{Command, MindWorld, Own, Person, Shot, ThrownFacts};
 use crate::ai::nav::{EntityTransform, FOLLOW_FOLLOWED};
 use crate::ai::place::{event, Anchor, PLAIN_SPEEDS};
 use crate::ai::planner::StartFacts;
@@ -255,6 +255,7 @@ pub fn think(
     ai: &mut crate::ai::AiWorld,
     solid: &dyn PhysicsQuery,
     dt: f32,
+    shots: &[Shot],
     asks: &mut Asks,
 ) -> Vec<(u32, Vec<Command>)> {
     if ai.agent_list.is_empty() {
@@ -419,6 +420,9 @@ pub fn think(
             off_way: if more { agent.follower.reject_time } else { 0.0 },
             ..own
         };
+        for shot in shots {
+            agent.mind.shot(&own, &people, shot, asks);
+        }
         let mut commands = agent.mind.think(&own, &people, dt, asks);
         let path = |key: u32| {
             let row = guids.borrow().scene(key).copied()?;
