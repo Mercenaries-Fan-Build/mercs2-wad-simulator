@@ -72,6 +72,12 @@ const MESH_CHILD_FILTER_INFO: u32 = 0;
 const CLOSEST_CONVEX: u32 = 0x8CEB30;
 const CLOSEST_SPHERE_TRIANGLE: u32 = 0x8B4810;
 const CLOSEST_CAPSULE_CAPSULE: u32 = 0x8B7130;
+/// The box pair's and the sphere and box's own getClosestPoints. STAND-IN: both are asked of the convex pair's
+/// `0x8CEB30`, which finds the same nearest points of the same two bodies, but not bit for bit.
+const CLOSEST_BOX_BOX: u32 = 0x8B1860;
+const CLOSEST_SPHERE_BOX: u32 = 0x8B5D10;
+/// The convex against a MOPP (#14): the worker itself, nothing flipped.
+const LINEAR_CAST_MOPP: u32 = 0x8C82C0;
 
 /// The cast as `0x44CE10` gives `0x414CD0`: the shape (the car's sphere `0x8A92B0`), its start position and
 /// rotation (the third argument's struct: position `+0x00`, quaternion `+0x10`), the end (`*EDX`) and the layer
@@ -328,8 +334,10 @@ fn negated(input: &LinearCastInput) -> LinearCastInput {
 ///
 /// - `0x8BCDD0`: the same [`Flip`] round the swapped convex pair's linearCast.
 ///
-/// Every other linearCast is an error naming it. The car's captures reach no other: #14's `0x8C82C0` directly
-/// needs a MOPP root, which neither capture holds, and `0x8BCDD0` is the linearCast of no (child, sphere) or
+/// - `0x8C82C0` (#14): [`mopp_linear_cast`] as given, for a MOPP root.
+///
+/// Every other linearCast is an error naming it. The car's captures reach neither of the last two: they hold no MOPP
+/// root, and `0x8BCDD0` is the linearCast of no (child, sphere) or
 /// (sphere, leaf) pair of the shape types they hold; the character's capsule reaches it.
 fn linear_cast_pair<H: Copy>(a: &Body<H>, b: &Body<H>, input: &LinearCastInput, sink: &mut dyn PointSink<H>) -> Result<(), String> {
     let (ta, tb) = (a.shape.shape_type(), b.shape.shape_type());
@@ -340,7 +348,7 @@ fn linear_cast_pair<H: Copy>(a: &Body<H>, b: &Body<H>, input: &LinearCastInput, 
             let closest_va = record.get_closest_points;
             let mut closest = |world_from_a: &Transform, tolerance: f32| -> Result<Option<CastPoint>, String> {
                 match closest_va {
-                    CLOSEST_CONVEX => {
+                    CLOSEST_CONVEX | CLOSEST_BOX_BOX | CLOSEST_SPHERE_BOX => {
                         let shape_a: &dyn ConvexShape = match a.shape {
                             CdShape::Convex(c) => c,
                             CdShape::Triangle(tri) => tri,
@@ -369,6 +377,7 @@ fn linear_cast_pair<H: Copy>(a: &Body<H>, b: &Body<H>, input: &LinearCastInput, 
         LINEAR_CAST_SYMMETRIC => linear_cast_pair(b, a, &negated(input), &mut Flip { early_out: f32::from_bits(FRESH_EARLY_OUT), path: input.path, parent: sink }),
         LINEAR_CAST_SHAPE_LIST => list_linear_cast(b, a, &negated(input), &mut Flip { early_out: f32::from_bits(FRESH_EARLY_OUT), path: input.path, parent: sink }),
         LINEAR_CAST_LIST => list_linear_cast(a, b, input, sink),
+        LINEAR_CAST_MOPP => mopp_linear_cast(a, b, input, sink),
         LINEAR_CAST_MOPP_SHAPE_FLIPPED => mopp_linear_cast(b, a, &negated(input), &mut Flip { early_out: f32::from_bits(FRESH_EARLY_OUT), path: input.path, parent: sink }),
         va => Err(format!("agent2 #{t} linearCast 0x{va:06X} for shape types ({ta}, {tb}) is not ported")),
     }
