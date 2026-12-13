@@ -89,11 +89,23 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("GetSeatByType", lua.create_function(move |_, (veh, ty): (Guid, String)| Ok(h.borrow().vehicle_seat_by_type(veh.raw(), &ty)))?)?;
     let h = host.clone();
-    b.real("Enter", lua.create_function(move |_, (veh, rider, seat): (Guid, Guid, Option<String>)| {
-        Ok(h.borrow_mut().vehicle_enter(veh.raw(), rider.raw(), seat.as_deref().unwrap_or("d")))
+    b.real("Enter", lua.create_function(move |_, (veh, rider, seat, immediate): (Guid, Guid, Option<String>, Option<bool>)| {
+        let seat = seat.as_deref().unwrap_or("d");
+        // `0x5E8138`: the fourth argument is read as a bool and defaults to true; the fifth (default false) is handed to the
+        // immediate seat `0x539FF0`.
+        Ok(if immediate.unwrap_or(true) {
+            h.borrow_mut().vehicle_enter(veh.raw(), rider.raw(), seat)
+        } else {
+            h.borrow_mut().vehicle_enter_animated(veh.raw(), rider.raw(), seat)
+        })
     })?)?;
     let h = host.clone();
-    b.real("Exit", lua.create_function(move |_, rider: Guid| Ok(h.borrow_mut().vehicle_exit(rider.raw())))?)?;
+    b.real("Exit", lua.create_function(move |_, (first, rider, immediate): (Guid, Option<Guid>, Option<bool>)| {
+        // The exe's `Vehicle.Exit(vehicle, rider, bImmediate = true)` (`0x5E8450`: two guids, then the bool). DIVERGENCE: a call with
+        // one guid (the port's older form, which the tests use) names the rider.
+        let rider = rider.unwrap_or(first);
+        Ok(if immediate.unwrap_or(true) { h.borrow_mut().vehicle_exit(rider.raw()) } else { h.borrow_mut().vehicle_exit_animated(rider.raw()) })
+    })?)?;
     let h = host.clone();
     b.real("Usable", lua.create_function(move |_, veh: Guid| Ok(h.borrow().vehicle_usable(veh.raw())))?)?;
     let h = host.clone();
