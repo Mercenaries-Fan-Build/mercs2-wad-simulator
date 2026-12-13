@@ -281,20 +281,20 @@ impl AtmosphereRegions {
         println!("[atmo] End({t}) starts a blend of the batch");
     }
 
-    /// One setter. Inside a batch it writes the staging buffer; outside one the typed setters write
-    /// the live look (README section 1.5: `SetTime`, `SetLightIntensity`, `SetLightAngle`,
-    /// `SetLightModifier` write `L` directly; the colours are staging only on x360, so outside a
-    /// batch they change nothing), and the keyed setters write the staging buffer, which the
-    /// next `Begin` overwrites. A key the look has no field of is logged by name. Returns whether
-    /// a value was stored.
+    /// One setter. The keyed setters write the staging buffer of a batch (outside one the next `Begin`
+    /// overwrites what they wrote). The typed setters write the live look outside a batch and are
+    /// dropped inside one: they test the in-batch flag `[0x1175E53]` and return (PC `0x5B1874`,
+    /// `0x5B1C24`; recorded in `sky/end8`, where the sky stays as it is). The ambient and rim colours go
+    /// to words of their own that nothing copies (`0x17BA9F0`), so they change nothing either way. A key the
+    /// look has no field of is logged by name. Returns whether a value was stored.
     pub fn set(&mut self, s: &AtmosphereSet) -> bool {
         use AtmosphereSet::*;
         let keyed = matches!(s, Value(..) | Color(..));
         let colour = matches!(s, AmbientColor(_) | AmbientCube(_) | RimColor(_));
         let target = match &mut self.staging {
-            Some(st) => st,
-            None if keyed || colour => return false,
-            None => &mut self.live,
+            Some(staging) if keyed => staging,
+            None if !keyed && !colour => &mut self.live,
+            _ => return false,
         };
         let stored = match s {
             Time(v) => {
@@ -1204,7 +1204,8 @@ mod tests {
         let before = m.live().light_intensity;
         assert_eq!(before, 1.15);
         m.begin();
-        m.set(&AtmosphereSet::LightIntensity(5.0));
+        assert!(!m.set(&AtmosphereSet::LightIntensity(9.0)), "a typed setter is dropped in a batch");
+        m.set(&AtmosphereSet::Value("fLightIntensity".to_string(), 5.0));
         m.set(&AtmosphereSet::Value("fBloomAmount".to_string(), 0.75));
         assert_eq!(m.live().light_intensity, before, "the batch writes staging, not the live look");
         m.end(8.0);
@@ -1225,7 +1226,7 @@ mod tests {
         let mut m = AtmosphereRegions::empty();
         m.set_immediate(true);
         m.begin();
-        m.set(&AtmosphereSet::LightIntensity(5.0));
+        m.set(&AtmosphereSet::Value("fLightIntensity".to_string(), 5.0));
         m.end(8.0);
         m.tick([0.0, 0.0], 0.1);
         assert_eq!(m.live().light_intensity, 5.0);
@@ -1251,7 +1252,7 @@ mod tests {
         m.set_data(AtmosphereRegionData { regions: Vec::new(), settings: Vec::new(), global: Some(record(GLOBAL_DEFAULT_KEY, "default", 1.15, 20.0)) }).unwrap();
         assert_eq!(m.current(), (0, 0));
         m.begin();
-        m.set(&AtmosphereSet::LightIntensity(1.0));
+        m.set(&AtmosphereSet::Value("fLightIntensity".to_string(), 1.0));
         m.end(8.0);
         m.set_immediate(true);
         m.tick([0.0, 0.0], 0.1);
