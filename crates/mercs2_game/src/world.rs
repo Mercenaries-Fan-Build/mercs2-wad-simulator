@@ -3550,6 +3550,33 @@ impl Mercs2Game {
         use mercs2_engine::script_host::WeaponSwitchStep;
         let Some(hero_e) = self.player.entity else { return };
         let character = self.script_host.borrow().local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
+        // `Weapon.Reload(guid, true)`: the reload body's instant branch over each asked weapon (`0x247CC20(guid, 1)`).
+        let asked = self.script_host.borrow_mut().take_weapon_reloads();
+        for key in asked {
+            let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
+            let guids = self.guids.clone();
+            let w = ctx.world.borrow();
+            let mut ports = reload::ReloadPorts::default();
+            let mut reported = std::mem::take(&mut self.mapper_reported);
+            let r = self.runtime.gameplay.with_fire_host(&w, players, |host| {
+                let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
+                mercs2_engine::onfoot::on_records(&mut weapons, key, |r, h| reload::reload(key, true, r, h, &mut ports))
+            });
+            self.mapper_reported = reported;
+            match r {
+                Ok(_) => {}
+                Err(e) => {
+                    if self.action_logged.insert(format!("luareload {e}")) {
+                        eprintln!("[weapons] Weapon.Reload(0x{key:08X}, true): {e}");
+                    }
+                }
+            }
+            for u in ports.unported {
+                if self.mapper_reported.insert(u.address) {
+                    println!("[unported] reload 0x{:08X}: {}", u.address, u.what);
+                }
+            }
+        }
         let posts = std::mem::take(&mut self.reload_ports.posts);
         self.reload_ports.magazine.clear();
         for post in posts.iter().filter(|p| p[0] == character) {
