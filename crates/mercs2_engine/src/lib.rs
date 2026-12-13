@@ -53,6 +53,7 @@ pub mod app;
 pub mod asset;
 pub mod atmosphere_regions;
 pub mod camera;
+pub mod camera_glide;
 pub mod camera_shake;
 pub mod controls;
 pub mod subscriber_queue;
