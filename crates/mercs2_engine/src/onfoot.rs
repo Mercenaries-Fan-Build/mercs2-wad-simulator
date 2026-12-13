@@ -608,6 +608,9 @@ mod tests {
         fn muzzle_flash(&mut self, _flash: mercs2_combat::firing::MuzzleFlash) -> Result<(), String> {
             Ok(())
         }
+        fn shell_eject(&mut self, _weapon: u32, _template: u32, _frame: [f32; 16]) -> Result<(), String> {
+            Ok(())
+        }
         fn unported(&mut self, _u: mercs2_combat::firing::FireUnported, _weapon: u32) {}
     }
 
