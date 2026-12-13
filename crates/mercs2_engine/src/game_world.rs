@@ -2446,6 +2446,18 @@ pub enum CollisionOp {
     Remove(u64),
 }
 
+/// What an owner's rebuild (`0x431760`, worked off the rebuild list `0x4077F0` by `0x403180`) hands the owner's build
+/// slot: the enable table of the object's nodes as its machine left it (the slot builds bodies for the enabled nodes
+/// only), the owner's `+0x15` (the dead check `0x433DD0`), and what the old first body's `0x4325C0` saved (`[owner+0x48]`:
+/// its linear velocity at `+4`, its angular velocity at `+0x10`), put on the new first body when it is not fixed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Rebuilt {
+    pub table: Vec<bool>,
+    pub dead: bool,
+    pub linear: Option<[f32; 3]>,
+    pub angular: Option<[f32; 3]>,
+}
+
 /// One change to the Havok world's fixed bodies, emitted by [`StreamingWorld::step`] at the same wake,
 /// load, hibernate and unload events as the [`CollisionOp`]s and drained with
 /// [`StreamingWorld::take_havok_ops`]: a unit's bodies in, with the owner their links point at (the
@@ -2957,6 +2969,8 @@ pub struct StreamingWorld {
     model_node_hashes: std::collections::HashMap<u32, Vec<u32>>,
     /// The part switches whose vehicle has no entity, as `(key, part)`, logged once ([`Self::switch_vehicle_part`]).
     part_switch_unbound: std::collections::BTreeSet<(u32, u32)>,
+    /// The objects whose owner rebuild is not ported, logged once ([`Self::rebuild_owner`]).
+    rebuild_unported: std::collections::BTreeSet<u32>,
     /// The one-time logs of [`Self::front_lamp_events`]: kind 0xB, and the part types 4, 6, 7, 8.
     front_lamp_logged: std::collections::BTreeSet<u32>,
     /// The TINY registry (`0x01535A68`), the containers whose models arrived and wait to register, and
@@ -3302,6 +3316,7 @@ impl StreamingWorld {
             model_states: std::collections::HashMap::new(),
             model_node_hashes: std::collections::HashMap::new(),
             part_switch_unbound: std::collections::BTreeSet::new(),
+            rebuild_unported: std::collections::BTreeSet::new(),
             front_lamp_logged: std::collections::BTreeSet::new(),
             tiny: crate::render_state::TinyRegistry::default(),
             tiny_pending: Vec::new(),
@@ -3675,7 +3690,7 @@ impl StreamingWorld {
                 .cloned()
                 .ok_or_else(|| format!("terrainmesh 0x{tm:08X}: its Havok model was not read with its asset"))?
                 .map_err(|e| format!("terrainmesh 0x{tm:08X}: {e}"))?;
-            return self.havok_insert(prop_key(key), key, tm, m, *crate::havok::class_record(crate::havok::TERRAIN_OWNER)?, o.pos, o.quat);
+            return self.havok_insert(prop_key(key), key, tm, m, *crate::havok::class_record(crate::havok::TERRAIN_OWNER)?, o.pos, o.quat, None);
         }
         // A runtime key's physics components are its template's (only the COMP loaders write own rows), and an
         // owner is built only by a physics component's activation listener: the static owner `0xBA9368` by
@@ -3689,7 +3704,7 @@ impl StreamingWorld {
             return Ok(());
         }
         match (o.model, o.archetype) {
-            (Some(model), crate::spawn::Archetype::Prop) => self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat, None),
+            (Some(model), crate::spawn::Archetype::Prop) => self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat, None, None),
             _ => Ok(()),
         }
     }
@@ -3921,11 +3936,12 @@ impl StreamingWorld {
     /// `record` at `pos`, `quat`, into the Havok world: an [`HavokOp::Insert`] whose links point at
     /// that owner (with the entity's `PhysicsPropertyUncrushable` answer from its catalogue entry), or nothing
     /// when the interim check refuses the model (reported once).
-    fn havok_insert(&mut self, unit: u64, guid: u32, hash: u32, model: Option<std::rc::Rc<crate::havok::UnitModel>>, record: crate::havok::ClassRecord, pos: [f32; 3], quat: [f32; 4]) -> Result<(), String> {
+    fn havok_insert(&mut self, unit: u64, guid: u32, hash: u32, model: Option<std::rc::Rc<crate::havok::UnitModel>>, record: crate::havok::ClassRecord, pos: [f32; 3], quat: [f32; 4], rebuilt: Option<&Rebuilt>) -> Result<(), String> {
         let uncrushable = self.catalog.get(guid).ok_or_else(|| format!("0x{guid:08X}: its owner is built, but it is not catalogued"))?.physics.uncrushable;
-        let link = crate::havok::link_owner(guid, record.owner_vtable, uncrushable)?;
+        let mut link = crate::havok::link_owner(guid, record.owner_vtable, uncrushable)?;
+        link.flag_15 = rebuilt.is_some_and(|r| r.dead);
         let Some(model) = model else { return Ok(()) };
-        let enable = model.enable_bits(&model.intact);
+        let enable = model.enable_bits(rebuilt.map_or(&model.intact, |r| &r.table));
         let held = self.unit_groups.get(&unit).copied();
         let matrix = crate::havok::placed_entity_matrix(pos, quat);
         let crashable = self.catalog.crashable(guid, &self.templates)?;
@@ -3958,11 +3974,11 @@ impl StreamingWorld {
     /// world under the owner its physics components give it ([`crate::havok::placed_owner`]): the
     /// static owner's fixed bodies ([`Self::havok_insert`]), the dynamic prop's bodies with their
     /// buoyancy actions (an [`HavokOp::InsertOwner`]), or nothing with the reason reported once.
-    fn havok_insert_prop(&mut self, key: u32, hash: u32, physics: &crate::worldutil::EntityPhysics, pos: [f32; 3], quat: [f32; 4], velocity: Option<[f32; 3]>) -> Result<(), String> {
+    fn havok_insert_prop(&mut self, key: u32, hash: u32, physics: &crate::worldutil::EntityPhysics, pos: [f32; 3], quat: [f32; 4], velocity: Option<[f32; 3]>, rebuilt: Option<&Rebuilt>) -> Result<(), String> {
         let model = self.havok_model(hash)?;
         let unit = prop_key(key);
         match crate::havok::placed_owner(physics) {
-            crate::havok::PlacedOwner::Static => self.havok_insert(unit, key, hash, model, crate::havok::static_record(physics.building.as_ref())?, pos, quat),
+            crate::havok::PlacedOwner::Static => self.havok_insert(unit, key, hash, model, crate::havok::static_record(physics.building.as_ref())?, pos, quat, rebuilt),
             crate::havok::PlacedOwner::Out(reason) => {
                 if model.is_some() {
                     self.havok_refused(hash, &reason);
@@ -3971,17 +3987,23 @@ impl StreamingWorld {
             }
             crate::havok::PlacedOwner::Prop => {
                 let Some(model) = model else { return Ok(()) };
-                let enable = model.enable_bits(self.pieces.get(&key).map_or(&model.intact, |p| &p.table));
+                let enable = model.enable_bits(rebuilt.map(|r| &r.table).or_else(|| self.pieces.get(&key).map(|p| &p.table)).unwrap_or(&model.intact));
                 let held = self.unit_groups.get(&unit).copied();
                 let matrix = crate::havok::placed_entity_matrix(pos, quat);
                 let crashable = self.catalog.crashable(key, &self.templates)?;
                 let built = crate::havok::prop_unit(&model, key, physics, matrix, enable, crate::havok::groups(held, &mut self.group_counter.borrow_mut()), &crashable);
                 match built.map_err(|e| format!("model 0x{hash:08X}: {e}"))? {
                     crate::havok::PropUnit::Built(mut build) => {
+                        build.owner.flag_15 = rebuilt.is_some_and(|r| r.dead);
                         // The actor's vtable `+0x90` (`0x4307E0`): the first body's linear velocity (`0x8D53B0`), unless it is fixed.
                         if let Some(v) = velocity {
                             if let Some(first) = build.bodies.first_mut().filter(|b| !b.body.is_fixed()) {
                                 first.body.motion.set_linear_velocity([v[0], v[1], v[2], 0.0]);
+                            }
+                        }
+                        if let Some(w) = rebuilt.and_then(|r| r.angular) {
+                            if let Some(first) = build.bodies.first_mut().filter(|b| !b.body.is_fixed()) {
+                                first.body.motion.set_angular_velocity([w[0], w[1], w[2], 0.0]);
                             }
                         }
                         self.unit_groups.insert(unit, build.groups);
@@ -4057,11 +4079,76 @@ impl StreamingWorld {
             return Ok(false);
         };
         let before = self.havok_held.len();
-        self.havok_insert_prop(key, model, &o.physics, pos, quat, Some(velocity))?;
+        self.havok_insert_prop(key, model, &o.physics, pos, quat, Some(velocity), None)?;
         if Self::takes_static_collision(&o) {
             self.insert_collision(key, model, Vec3::from(pos), Quat::from_xyzw(quat[0], quat[1], quat[2], quat[3]));
         }
         Ok(self.havok_held.len() > before)
+    }
+
+    /// The owner rebuild of the object `key` (`0x431760`, from the rebuild list `0x4077F0`): the unit's or the car's bodies
+    /// made anew from the nodes its machine left enabled, at the entity's place, the first body with the speeds the old one
+    /// had (`speeds(unit)`, the saved `[owner+0x48]` of `0x4325C0`). An owner the dead check `0x433DD0` finds dead (the
+    /// object's health below `[0xB97EEC]` = 0.01) gets `+0x15`. A prop or static owner's bodies go back as ops; a car's
+    /// build comes back for the Havok step to swap in ([`crate::havok::HavokGame::remove_car`]). `Ok(None)` for an object
+    /// that is not a placed prop or car in the world, and for the classes whose rebuild is not ported (a boat; a debris
+    /// piece), each said once.
+    pub fn rebuild_owner(
+        &mut self,
+        world: &mut mercs2_core::World,
+        key: u32,
+        speeds: &dyn Fn(u64) -> Option<([f32; 3], [f32; 3])>,
+    ) -> Result<Option<(mercs2_core::Entity, crate::havok::CarBuilt)>, String> {
+        let Some(&e) = self.prop_ents.get(&key) else { return Ok(None) };
+        let Some(o) = self.catalog.get(key).copied() else { return Ok(None) };
+        let Some(model) = o.model else { return Ok(None) };
+        let table = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
+        let Some(table) = table else { return Ok(None) };
+        let dead = world.get::<&mercs2_core::Health>(e).is_ok_and(|h| h.cur < 0.01);
+        let unit = prop_key(key);
+        let speeds = speeds(unit);
+        let rebuilt = Rebuilt { table, dead, linear: speeds.map(|s| s.0), angular: speeds.map(|s| s.1) };
+        let at = world.get::<&mercs2_core::Transform>(e).map(|t| (t.translation.to_array(), t.rotation.to_array())).map_err(|_| format!("rebuild of 0x{key:08X}: its entity has no Transform"))?;
+        if world.get::<&crate::vehicle::Vehicle>(e).is_ok() {
+            if world.get::<&crate::vehicle::boat::Boat>(e).is_ok() {
+                if self.rebuild_unported.insert(key) {
+                    println!("[unported] 0x004D4540 -> 0x00431760: 0x{key:08X} is a boat: its bodies are not made anew from its enabled nodes (HANDOVER_REBUILD_1X)");
+                }
+                return Ok(None);
+            }
+            if world.get::<&crate::havok::CarUnbuilt>(e).is_ok() {
+                return Ok(None);
+            }
+            let mut built = self.car(key, model, Some(rebuilt.table.clone()), at)?;
+            built.build.owner.flag_15 = rebuilt.dead;
+            if rebuilt.dead {
+                built.build.actor = None;
+            }
+            if let Some(first) = built.build.bodies.first_mut().filter(|b| !b.body.is_fixed()) {
+                if let Some(v) = rebuilt.linear {
+                    first.body.motion.set_linear_velocity([v[0], v[1], v[2], 0.0]);
+                }
+                if let Some(w) = rebuilt.angular {
+                    first.body.motion.set_angular_velocity([w[0], w[1], w[2], 0.0]);
+                }
+            }
+            return Ok(Some((e, built)));
+        }
+        if self.state(key) != 2 || self.actors_out.contains(&key) || !self.havok_held.contains(&unit) || o.archetype != crate::spawn::Archetype::Prop {
+            return Ok(None);
+        }
+        self.havok_remove(unit);
+        self.collision_ops.push(CollisionOp::Remove(unit));
+        self.havok_insert_prop(key, model, &o.physics, at.0, at.1, rebuilt.linear, Some(&rebuilt))?;
+        let bodies = match self.havok_ops.last() {
+            Some(HavokOp::Insert(u, _, bodies, _)) if *u == unit => bodies.len(),
+            Some(HavokOp::InsertOwner(u, build, _)) if *u == unit => build.bodies.len(),
+            _ => 0,
+        };
+        if bodies > 0 && Self::takes_static_collision(&o) {
+            self.insert_collision(key, model, mercs2_core::glam::Vec3::from(at.0), mercs2_core::glam::Quat::from_array(at.1));
+        }
+        Ok(None)
     }
 
     /// Take unit `unit`'s fixed bodies out of the Havok world, when they are in it.
@@ -8457,7 +8544,7 @@ impl StreamingWorld {
         // one whose car cannot be built stands until it is woken, which is then refused.
         if class == crate::vehicle::VehicleClass::Car {
             let destructible = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
-            match self.car(key, model, destructible) {
+            match self.car(key, model, destructible, (o.pos, o.quat)) {
                 Ok(built) => {
                     // Its wheels are posed on the model's rig ([`Self::animate`]).
                     self.ensure_model_anim(model)?;
@@ -8952,7 +9039,7 @@ impl StreamingWorld {
     /// model's intact table) and the entity's system groups from the world's counter; then the common owner
     /// setup's crash properties (`0x432060`, [`crate::havok::built_crash_properties`]) from the entity's
     /// `PhysicsPropertyCrashable` rows.
-    fn car(&mut self, key: u32, model: u32, table: Option<Vec<bool>>) -> Result<crate::havok::CarBuilt, String> {
+    fn car(&mut self, key: u32, model: u32, table: Option<Vec<bool>>, at: ([f32; 3], [f32; 4])) -> Result<crate::havok::CarBuilt, String> {
         let o = self.catalog.get(key).copied().ok_or_else(|| format!("car 0x{key:08X} is not catalogued"))?;
         let template = o.parent;
         let records = self.templates.cars.get(&template).ok_or_else(|| format!("template 0x{template:08X} has no _CarPhysicsV2 record"))?.clone();
@@ -8964,7 +9051,7 @@ impl StreamingWorld {
         let mut build = {
             let counter = self.group_counter.clone();
             let mut counter = counter.borrow_mut();
-            crate::havok::car(records.records(), &m, key, &o.physics, crate::havok::placed_entity_matrix(o.pos, o.quat), enable, crate::havok::groups(held, &mut counter))
+            crate::havok::car(records.records(), &m, key, &o.physics, crate::havok::placed_entity_matrix(at.0, at.1), enable, crate::havok::groups(held, &mut counter))
         }
         .map_err(|e| format!("model 0x{model:08X}: {e}"))?;
         self.unit_groups.insert(unit, build.groups);
