@@ -341,11 +341,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // --- const-default getters (faithful: unmodelled → neutral, so Lua never hits nil) ---
     b.real("GetNodeHealth", lua.create_function(|_, _: MultiValue| Ok(0.0f32))?)?;
-    // `InSeat`/`InVehicle` are the same question of the same state — retail answers both from the
-    // character's `RiderLink` (`object_entity_core_code_map.md` §"InSeat"/"InVehicle"), so they are
-    // backed by one host query rather than one being live and the other a stale `false`.
+    // `InSeat` (`0x5CD9F0`) answers the key of the seat of the character's `RiderLink`, nil without one. `InVehicle` is
+    // answered from the same state; what else the exe's gives is not read (`vz/oilcon001.lua` takes a vehicle from it).
     let h = host.clone();
-    b.real("InSeat", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_in_seat(guid.raw())))?)?;
+    b.real("InSeat", lua.create_function(move |_, guid: Guid| Ok(Guid::from(h.borrow().object_seat(guid.raw()))))?)?;
     let h = host.clone();
     b.real("InVehicle", lua.create_function(move |_, guid: Guid| Ok(h.borrow().object_in_seat(guid.raw())))?)?;
     b.real("InsideBoundary", lua.create_function(|_, _: MultiValue| Ok(true))?)?;
