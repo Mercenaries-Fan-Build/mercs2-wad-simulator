@@ -244,18 +244,52 @@ const PROP_MAX_LINEAR_VELOCITY: f32 = 56.0;
 /// `u8 [0xDFBD75]` = 0, as in the image and in both captures, that function answers by the row alone
 /// (`0x405F7E`–`0x405FC4`): 0 for a `Mass` of 0, 0 for `HasRealPhysics` = 1, and 1 otherwise.
 pub fn prop_record(row: &mercs2_formats::physics_components::PropPhysics) -> Result<ClassRecord, String> {
-    let second = row.mass != 0.0 && row.has_real_physics != 1;
+    let second = owner_flag_132(Some(row), &RowlessOwner::NoRecord { kind: 0 });
     Ok(ClassRecord { layer_record: PROP_LAYER_RECORDS[usize::from(second)], quality: Some(PROP_QUALITY), ..*class_record(DYNAMIC_PROP_OWNER)? })
 }
 
+/// What `0x405F50` asks of an owner that has no `_PropPhysics` row (`0x405F85` with eax = 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowlessOwner {
+    /// The owner's `+0xC0` record exists (`esi` != 0): its `Label` rows hold `0x71246D6D` or `0x9B6005C0`
+    /// (`0x405FC8`..`0x405FF4`), else bit 3 of its `+0x18` (`0x405FF6`..`0x405FFC`). `record_flags` is that
+    /// byte, `None` when the port does not hold it.
+    Debris { record_flags: Option<u8>, labelled: bool },
+    /// No `+0xC0` record (`esi` 0): the owner's kind (`vtable +0xE0`) is 0xE, debris (`0x406000`..`0x406025`).
+    NoRecord { kind: i32 },
+}
+
+/// The byte `+0x18` of the `RtDebris` row (container `0x17BF978`, the debris owner's `+0xC0` record: base
+/// constructor `0x42F030` writes `[owner+0xB4]` = `0x17BF978` at `0x42F13D`, the debris constructor `0x438DB0` calls it at
+/// `0x438DB5`) of the one live piece of the mid-mission capture (`20261021_chris-jacobs-mid-mission`, key `0x4004B378`,
+/// ModelName `0x63E4703A`): `0x09`, bit 3 set (`handoff/parity/ws-blast3z/rtdebris_pool_mid.txt`). Where the piece's
+/// creator writes it is not read: the port gives every piece this value.
+pub const PIECE_ROW_FLAGS: u8 = 0x09;
+
+/// `FUN_00405F50` whole, with `[0xD2E804]` = 1 and `u8 [0xDFBD75]` = 0 as in the image and in both captures
+/// (`0x405F58`, `0x405F67`): the owner's `+0x132`, which selects the second layer record of the build slots. `row` is the
+/// owner's `_PropPhysics` row (container `0x17BC138`, `0x405F80`..`0x405F85`): a `Mass` of 0 answers 0 (`0x405F99`..`0x405FA6`), then
+/// `HasRealPhysics` 1 answers 0, any other 1 (`0x405FAA`..`0x405FB4`); without a row, `rowless`.
+pub fn owner_flag_132(row: Option<&mercs2_formats::physics_components::PropPhysics>, rowless: &RowlessOwner) -> bool {
+    match (row, rowless) {
+        (Some(row), _) => row.mass != 0.0 && row.has_real_physics != 1,
+        (None, RowlessOwner::Debris { record_flags, labelled }) => *labelled || record_flags.is_some_and(|f| f >> 3 & 1 == 1),
+        (None, RowlessOwner::NoRecord { kind }) => *kind == 0xE,
+    }
+}
+
 /// The mass and the class record of a dynamic prop's owner, or of a debris owner's ([`DEBRIS_OWNER`]), whose build slot
-/// `0x00438DF0` takes the prop's course with its own record and mass and sets no speed limit. `0x00405F50` finds no
-/// `_PropPhysics` row for debris and keeps the first layer record, unless the entity has the `Label` `0x71246D6D` or
-/// `0x9B6005C0` or bit 3 of its SceneObject `+0x18`, which the port does not ask.
+/// `0x00438DF0` takes the prop's course with its own record and mass and sets no speed limit. `0x00405F50`
+/// ([`owner_flag_132`]) finds no `_PropPhysics` row for debris and answers by the `RtDebris` row's `+0x18` bit 3
+/// ([`PIECE_ROW_FLAGS`]), so a piece takes the second layer record (14, 17, 18), which no ray mask of the blast holds.
+/// The `Label` test (`0x71246D6D`, `0x9B6005C0`) cannot change that answer.
 pub fn movable_record(physics: &crate::worldutil::EntityPhysics) -> Result<(f32, ClassRecord), String> {
     match (physics.prop, physics.debris_mass) {
         (Some(row), _) => Ok((row.mass, prop_record(&row)?)),
-        (None, Some(mass)) => Ok((mass, *class_record(DEBRIS_OWNER)?)),
+        (None, Some(mass)) => {
+            let second = owner_flag_132(None, &RowlessOwner::Debris { record_flags: Some(PIECE_ROW_FLAGS), labelled: false });
+            Ok((mass, ClassRecord { layer_record: PROP_LAYER_RECORDS[usize::from(second)], ..*class_record(DEBRIS_OWNER)? }))
+        }
         (None, None) => Err("built as a dynamic prop without a _PropPhysics row (the owner constructor 0x43CBE0 reads one)".to_string()),
     }
 }
