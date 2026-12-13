@@ -268,6 +268,12 @@ impl Agent {
         self.mode as u8
     }
 
+    /// `0x588B20`, in every think: the vehicle he belongs to and the kind its seat gives him, 0 and [`KIND_ON_FOOT`] for none.
+    pub fn sits(&mut self, vehicle: u32, kind: u8) {
+        self.vehicle = vehicle;
+        self.mode = self.mode & !0xFF | u32::from(kind);
+    }
+
     /// `0x558DD0` -> `0x558C60`: where he is to go. A new destination starts the follower anew and asks for a way; one
     /// that moved a little moves the end of the way he is on. Whether a way is asked for.
     pub fn set_destination(&mut self, to: Vec3) -> bool {
