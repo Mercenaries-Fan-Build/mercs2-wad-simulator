@@ -94,11 +94,14 @@ impl crate::combat::PhysicsActorRows for AwakeActorRows {
     }
 }
 
-/// The tables a bullet's hit reads: the type-5 decal matrix (surface key x DamageKey -> cell) and the `decaltable` effect rows
+/// The tables a bullet's hit reads: the decal matrices (surface key x DamageKey -> cell) and the `decaltable` effect rows
 /// the cell's first dword names ([`crate::asset::AssetSource::load_impact_tables`]).
 #[derive(Clone, Debug, Default)]
 pub struct ImpactTables {
+    /// Matrix A (`0x00DF6B20`, `materialparam` type 5): the hit of a round that hurts the struck surface.
     pub matrix: crate::decal::DecalMatrix,
+    /// Matrix B (`0x00DF6B44`, type 6): the hit of a round that does not.
+    pub matrix_b: crate::decal::DecalMatrix,
     pub effects: crate::decal::EffectTable,
 }
 
@@ -215,21 +218,23 @@ impl GameRuntime {
             self.note_once("a bullet hit an object but no triangle of its model passes the keep test (a part moved from its rest pose is searched at rest): no mark, no puff");
             return true;
         }
+        // `FUN_00497180`'s `sel` (`FUN_0049718B` `[ebp+0x1C]`): matrix A for a round that hurts what it struck, B for one that does not.
+        let matrix = if imp.hurts { &tables.matrix } else { &tables.matrix_b };
         let mut done: Vec<u32> = Vec::new();
         for c in &cands {
             if done.contains(&c.surface_key) {
                 continue;
             }
             done.push(c.surface_key);
-            let Some(cell) = tables.matrix.cell(c.surface_key, imp.damage_key) else { continue };
-            let picture = crate::decal::effect_for(&tables.matrix, &tables.effects, c.surface_key, imp.damage_key).map(|r| (r.decal, r.width));
+            let Some(cell) = matrix.cell(c.surface_key, imp.damage_key) else { continue };
+            let picture = crate::decal::effect_for(matrix, &tables.effects, c.surface_key, imp.damage_key).map(|r| (r.decal, r.width));
             self.note_once(format!(
-                "a hit on surface 0x{:08X} by DamageKey 0x{:08X}: matrix cell {:08X?} -> picture and size {:08X?}",
-                c.surface_key, imp.damage_key, cell, picture
+                "a hit on surface 0x{:08X} by DamageKey 0x{:08X} (matrix {}): cell {:08X?} -> picture and size {:08X?}",
+                c.surface_key, imp.damage_key, if imp.hurts { "A" } else { "B" }, cell, picture
             ));
             // `FUN_0049718B` `0x497EE4`..: the whole effect block, particle word included, runs only for a cell whose first dword
             // names an effect row (the gate `cmp [esp+0x88], 0` at `0x497F0B`).
-            let Some(row) = crate::decal::effect_for(&tables.matrix, &tables.effects, c.surface_key, imp.damage_key) else { continue };
+            let Some(row) = crate::decal::effect_for(matrix, &tables.effects, c.surface_key, imp.damage_key) else { continue };
             if cell[1] != 0 {
                 self.puffs.push(ImpactPuff { particle: cell[1], position: imp.position, normal: imp.normal });
             }
