@@ -1687,8 +1687,8 @@ pub trait EngineHost {
     }
 }
 
-/// A setter of `Graphics.Atmosphere` the manager applies: to its staging buffer inside a
-/// `Begin`..`End` batch, to the live look outside one (README section 1.5).
+/// A setter of `Graphics.Atmosphere` the manager applies: the keyed ones (`Value`, `Color`) to its staging buffer
+/// inside a `Begin`..`End` batch, the others to the live look outside one; inside they are dropped (`0x5B1874`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum AtmosphereSet {
     Time(f32),
