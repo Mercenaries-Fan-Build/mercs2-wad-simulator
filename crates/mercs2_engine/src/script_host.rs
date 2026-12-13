@@ -169,6 +169,8 @@ pub struct GameScriptHost {
     /// Per-object label set (`Object.AddLabel`/`RemoveLabel`/`HasLabel`) — the tags mission Lua and the
     /// `ObjectFilter` predicate query against.
     object_labels: HashMap<u64, std::collections::HashSet<String>>,
+    /// The vehicles `Vehicle.Usable(veh, false)` gave an `AiUnUsable` row (`0x5E96C0`).
+    ai_unusable: std::collections::HashSet<u64>,
     /// The `ObjectFilter.*` handle registry (label boolean-expr + include/exclude sets).
     object_filters: mercs2_core::ObjectFilterRegistry,
     /// The RuntimePhysicalLink relation `0x00DF9110`: `Object.Attach`/`Detach` write it, `IsAttached`/
@@ -1199,6 +1201,7 @@ impl GameScriptHost {
             turrets: HashMap::new(),
             settings: SysSettings::default(),
             object_labels: HashMap::new(),
+            ai_unusable: std::collections::HashSet::new(),
             object_filters: mercs2_core::ObjectFilterRegistry::new(),
             links: Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())),
             hud: crate::widgets::WidgetTree::new(),
@@ -2759,6 +2762,59 @@ impl EngineHost for GameScriptHost {
             return 0;
         };
         u64::from(crate::havok::car_driver(vehicle, &mut crate::havok::ScriptSeats::of_stream(&sw)))
+    }
+
+    /// `Vehicle.GetRiders(veh, kinds)` (`0x5E6C80`): [`crate::game_world::StreamingWorld::riders_in`] (the SeatLink rows of
+    /// the vehicle, each seat's RiderLink rows), each rider kept when the seat's kind is in `kinds`. The mask is the
+    /// characters `c` 4, `d` 1, `g` 2, `p` 8 (`0x5E6CD0..`, `tolower`); with a mask the seat's `SeatParameters` row is read
+    /// and a seat without one is skipped (`0x5E6EE0`), with no mask (no such character) every rider is taken.
+    fn vehicle_riders(&self, veh: u64, kinds: &str) -> Vec<u64> {
+        let Ok(vehicle) = u32::try_from(veh) else { return Vec::new() };
+        let mask = kinds.chars().fold(0u8, |m, c| match c.to_ascii_lowercase() {
+            'c' => m | 4,
+            'd' => m | 1,
+            'g' => m | 2,
+            'p' => m | 8,
+            _ => m,
+        });
+        self.seat_view(|sw| {
+            sw.riders_in(vehicle)
+                .into_iter()
+                .filter(|&(_, seat)| {
+                    // The seat's own bits (`0x5E6F0F..0x5E6F1B`: word & 7, 0 is 8) meet the mask as bits, so a seat with
+                    // two kind bits answers to both characters.
+                    mask == 0
+                        || sw.seat_flags(seat).is_some_and(|f| {
+                            let bits = (f.word & 7) as u8;
+                            (if bits == 0 { 8 } else { bits }) & mask != 0
+                        })
+                })
+                .map(|(rider, _)| u64::from(rider))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// `Vehicle.GetFromRider(rider)` (`0x5E70F0`): the vehicle of the seat the rider's RiderLink row names
+    /// ([`crate::game_world::StreamingWorld::seat_of_rider`], [`crate::game_world::StreamingWorld::seat_vehicle`]); 0 (nil)
+    /// for a rider in no seat. PROVEN by the original's recording (`player/controlled_object`: the car).
+    fn vehicle_from_rider(&self, rider: u64) -> u64 {
+        self.seat_of(rider).map_or(0, |(vehicle, _)| vehicle)
+    }
+
+    /// `Vehicle.Usable(veh, usable)` (`0x5E96C0`): the vehicle's `AiUnUsable` row (container `0x17C0558`, `0x5857E0` finds
+    /// it): true removes it (`0x5E0580`), false adds one when there is none (SecuROM stub `0x32A0000`). The port holds no
+    /// such container (`game_world.rs` `destroy_seats`) and no AI reader of it, so the set is kept here and named once.
+    fn vehicle_set_usable(&mut self, veh: u64, usable: bool) {
+        if usable {
+            self.ai_unusable.remove(&veh);
+        } else {
+            self.ai_unusable.insert(veh);
+        }
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] Vehicle.Usable (0x5E96C0): the AiUnUsable rows (0x17C0558) are kept, but the AI's vehicle choice does not read them (AI stream)");
+        }
     }
 
     /// `Vehicle.GetSeatFromRider(rider)`: the kind of the rider's seat ([`Self::seat_of`]), `""` when it sits in none.
