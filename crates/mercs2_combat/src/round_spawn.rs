@@ -893,7 +893,7 @@ fn scene_pose(host: &(impl RoundHost + ?Sized), guid: u32) -> Result<WeaponFrame
 
 /// `FUN_00401630`: `len = sqrt((x² + y²) + z²)` (`fsqrt`, stored single); `(0, 0, 0)` when the root is 0
 /// (`fucomip`, so a NaN divides), else each component × `1 / len`.
-fn normalise(v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn normalise(v: [f32; 3]) -> [f32; 3] {
     let len = ((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2]).sqrt();
     if len == 0.0 {
         return [0.0; 3];
