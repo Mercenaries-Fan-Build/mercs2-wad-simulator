@@ -187,6 +187,52 @@ pub enum CharacterState {
     Swimming,
 }
 
+/// The controller's own state `[ctrl+0x170]` (`0x42ADB0..0x42AEAC`, PROVEN bytes, `ws-fixes2/dis_42add9.txt`), what the state
+/// events of `0x42B180` follow: 0 on the ground, 1 jumping, 2 in the air, 3 falling, 4 and 5 the two swims.
+pub type AirState = u8;
+/// The vertical speed below which an airborne character is Falling, `[0xBEB4C4]` (`-12.0`).
+pub const FALLING_SPEED: f32 = -12.0;
+/// The speed along the facing above which a grounded character is MovingOnGround, `[0xBBB7B4]` (`2.5`).
+pub const MOVING_ON_GROUND_SPEED: f32 = 2.5;
+/// The events `0x42B180` posts (`FUN_00423D10`, `{guid, event, 0}`) when `[+0x170]` differs from `[+0x174]`, by the new state
+/// (the jump table `0x42B3C0`): `pandemic_hash_m2` of `MovingOnGround` / `OnGround`, `JumpInAir`, `InAir`, `Falling`.
+pub const EVENT_MOVING_ON_GROUND: u32 = 0x190F_4575;
+pub const EVENT_ON_GROUND: u32 = 0xAAF6_8AD3;
+pub const EVENT_JUMP_IN_AIR: u32 = 0xEDBF_CB78;
+pub const EVENT_IN_AIR: u32 = 0x4416_D310;
+pub const EVENT_FALLING: u32 = 0x1F8C_36E6;
+
+/// The state update `0x42ADB0..0x42AEAC` from the hkp character state: on the ground 0, jumping 1, in the air 3 when the vertical
+/// speed `vy` is below [`FALLING_SPEED`] else 2. The swim and the two states the exe leaves unchanged (climbing, flying) keep
+/// `previous` here: the port's swim runs its own machine and posts no swim event. The branch the exe takes with the byte
+/// `[+0x3E9]` set (a state-holding test on the vertical speed) and the flag `[+0x2F4]` (it forces InAir over Falling) are
+/// not read and not modelled.
+pub fn air_state(state: CharacterState, vy: f32, previous: AirState) -> AirState {
+    match state {
+        CharacterState::OnGround => 0,
+        CharacterState::Jumping { .. } => 1,
+        CharacterState::InAir if FALLING_SPEED > vy => 3,
+        CharacterState::InAir => 2,
+        CharacterState::Swimming => previous,
+    }
+}
+
+/// `0x42B180`: the event of a state change (`current != previous`); none when equal. The grounded one is MovingOnGround when
+/// `facing_speed`, the velocity along the facing (`0x42B1BC..0x42B21D`), is above [`MOVING_ON_GROUND_SPEED`].
+pub fn air_event(current: AirState, previous: AirState, facing_speed: f32) -> Option<u32> {
+    if current == previous {
+        return None;
+    }
+    match current {
+        0 if facing_speed > MOVING_ON_GROUND_SPEED => Some(EVENT_MOVING_ON_GROUND),
+        0 => Some(EVENT_ON_GROUND),
+        1 => Some(EVENT_JUMP_IN_AIR),
+        2 => Some(EVENT_IN_AIR),
+        3 => Some(EVENT_FALLING),
+        _ => None,
+    }
+}
+
 /// One frame of what the on-foot mapper posts to the hero's physics actor.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LocomotionInput {
@@ -829,6 +875,27 @@ impl PlayerController {
 mod tests {
     use super::*;
     use mercs2_core::physics_query::{ClosestPoint, PhysicsQuery, RayHit};
+
+    /// `0x42ADB0` and `0x42B180`: a jump runs JumpInAir, (InAir or Falling below -12 m/s), then OnGround or MovingOnGround.
+    #[test]
+    fn the_air_state_posts_the_exes_events() {
+        let (mut prev, mut got) = (0u8, vec![]);
+        for (state, vy, along) in [
+            (CharacterState::OnGround, 0.0, 0.0),
+            (CharacterState::Jumping { impulse: true }, 5.0, 0.0),
+            (CharacterState::InAir, 3.0, 0.0),
+            (CharacterState::InAir, -13.0, 0.0),
+            (CharacterState::OnGround, 0.0, 3.0),
+        ] {
+            let cur = air_state(state, vy, prev);
+            got.extend(air_event(cur, prev, along));
+            prev = cur;
+        }
+        assert_eq!(got, [EVENT_JUMP_IN_AIR, EVENT_IN_AIR, EVENT_FALLING, EVENT_MOVING_ON_GROUND]);
+        assert_eq!(air_event(0, 2, 2.5), Some(EVENT_ON_GROUND), "not above 2.5");
+        assert_eq!(air_state(CharacterState::Swimming, 0.0, 2), 2, "the swim keeps the state");
+    }
+
     use mercs2_core::WaterColumn;
 
     const STEP_DT: f32 = 1.0 / 60.0;
