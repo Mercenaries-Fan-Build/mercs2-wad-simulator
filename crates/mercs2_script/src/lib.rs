@@ -294,6 +294,12 @@ pub trait EngineHost {
     fn object_set_position(&mut self, guid: u64, pos: [f32; 3]);
     /// `Object.SetYaw` — set an actor's heading (degrees).
     fn object_set_yaw(&mut self, guid: u64, yaw: f32);
+    /// Whether `guid` has a place to read (`FUN_00665AF0` finds a row): `Object.GetPosition` answers nil when not
+    /// (a removed object), PROVEN in the original (scenes/script/object_remove.scene).
+    fn object_has_place(&self, guid: u64) -> bool {
+        let _ = guid;
+        true
+    }
     /// `Object.GetPosition`.
     fn object_get_position(&mut self, guid: u64) -> [f32; 3] {
         let _ = guid;
@@ -1379,9 +1385,9 @@ pub trait EngineHost {
     fn object_set_infinite_ammo(&mut self, guid: u64, on: bool) {
         let _ = (guid, on);
     }
-    /// `Object.FadeOut(guid)` — despawn with a fade (record as a removal).
-    fn object_fade_out(&mut self, guid: u64) {
-        self.object_remove(guid);
+    /// `Object.FadeOut(guid, duration, flag)` (`0x5CDD40`): the visual fade; the object is not removed.
+    fn object_fade_out(&mut self, guid: u64, duration: f32, flag: bool) {
+        let _ = (guid, duration, flag);
     }
     /// `Object.IsDisguised(guid)`.
     fn object_is_disguised(&self, guid: u64) -> bool {
