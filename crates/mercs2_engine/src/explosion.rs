@@ -151,6 +151,9 @@ pub struct BlastWorld<'a> {
     pub stream: &'a std::cell::RefCell<StreamingWorld>,
     pub templates: &'a WeaponTemplates,
     pub pushes: &'a mut Pushes,
+    pub water: &'a crate::water_sim::Waterline<'a>,
+    /// What the blasts mark under them.
+    pub marks: &'a mut Vec<crate::combat::Impact>,
     /// The entities whose explosion is over.
     pub deleted: &'a mut Vec<u32>,
     pub reported: &'a mut BTreeSet<u32>,
@@ -213,9 +216,27 @@ impl BlastHost for BlastWorld<'_> {
         self.pushes.0.push(Push { age: 0.0, centre, radius: row.radius, max_force: row.max_force, min_falloff: row.min_force_falloff, victims });
     }
 
-    fn ground(&mut self, guid: u32, _blast: &RuntimeExplosion, _request: &RayRequest, hit: Option<&mercs2_core::WorldRayHit>) {
-        if hit.is_some() {
-            self.unported(0x0049_7180, guid, "the scorch mark, the ground's effect, the rumble and the shake of an explosion over ground (0x0052C320)");
+    /// Over water that is nearer than what is under it the blast disturbs the water; else it leaves the mark of its
+    /// DamageKey on what is under it, read from matrix B (`0x00497180` with its sixth argument 0).
+    fn ground(&mut self, guid: u32, blast: &RuntimeExplosion, request: &RayRequest, hit: Option<&mercs2_core::WorldRayHit>) {
+        let above_water = match self.water.query_480440(request.from, 1) {
+            (_, Some(level)) => request.from[1] - level,
+            (_, None) => f32::MAX,
+        };
+        let under = hit.map_or(f32::MAX, |h| request.from[1] - h.point.y);
+        match hit {
+            Some(h) if above_water > 0.0 && above_water > under => {
+                // The node of the struck link (`+0x60`) is not on the ray's answer: none is named, as for a terrain cell.
+                let impact = crate::combat::Impact::from_hit(h.point, h.normal, -Vec3::Y, false)
+                    .on(h.owner_guid, 0)
+                    .keyed(blast.damage_key)
+                    .struck(u32::from(h.surface[0]) | u32::from(h.surface[1]) << 16, h.link_index);
+                self.marks.push(impact);
+            }
+            _ if above_water.abs() <= blast.row.radius => {
+                self.unported(0x0048_0FB0, guid, "the waves and the column (matrix E, row Water) of an explosion over water (0x0052C543)");
+            }
+            _ => {}
         }
     }
 
