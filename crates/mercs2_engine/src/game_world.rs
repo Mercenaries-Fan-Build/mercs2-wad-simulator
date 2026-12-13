@@ -3041,6 +3041,8 @@ pub struct StreamingWorld {
     havok_props: usize,
     /// Boats placed whose body could not be built, with the reason: boarding one is refused.
     unbuilt_boats: std::collections::HashMap<u32, String>,
+    /// The entities whose door pass failed, said once each ([`Self::animate`]).
+    door_pass_failed: std::cell::RefCell<std::collections::BTreeSet<u32>>,
     // --- the population regions (`mercs2_population::regions`) ---
     /// The loaded entities' `PopulationDensity` records (the pool `0x17BDAD8` the activate `0x66B3A0`
     /// looks the entity up in), set or overwritten by each layer load, dropped when the entity is
@@ -3283,6 +3285,7 @@ impl StreamingWorld {
             havok_interim: 0,
             havok_props: 0,
             unbuilt_boats: std::collections::HashMap::new(),
+            door_pass_failed: Default::default(),
             density_records: std::collections::HashMap::new(),
             line_records: std::collections::HashMap::new(),
             line_assets: std::collections::HashMap::new(),
@@ -7695,6 +7698,19 @@ impl StreamingWorld {
                         }
                     }
                 }
+                // The door controllers of a car's `Door` records are built as its activation completes
+                // (`FUN_006682F0` -> `FUN_00683D70`) and pose its door nodes with the wheels ([`Self::animate`]).
+                // Other classes' nodes are posed by their own systems (rotors, turrets), which a runtime pose would overwrite.
+                if class == crate::vehicle::VehicleClass::Car {
+                    self.ensure_model_anim(model)?;
+                    match self.prop_runtime(key, model) {
+                        Ok(Some((rt, posed))) if rt.has_doors() => {
+                            let _ = world.insert(e, (rt, mercs2_core::NodeMatrices { mats: posed.nodes }));
+                        }
+                        Ok(_) => {}
+                        Err(why) => println!("[unported] car 0x{key:08X}: its door controllers are not built: {why}"),
+                    }
+                }
                 // A placed vehicle stands where it was placed, solid, until a rider is seated in it
                 // ([`wake_vehicle`](Self::wake_vehicle)). A spawned one moves from its spawn.
                 if !runtime {
@@ -8279,6 +8295,31 @@ impl StreamingWorld {
         }
     }
 
+    /// The door controllers' drain of the door ring (`0x693EC0` per record): each open or close record goes to the door
+    /// controllers of its entity, which hold it until their next update (`0x683C40` runs then). Answers the records whose
+    /// entity has no door controller (the exe finds no candidate door and drops them).
+    pub fn deliver_door_commands(&self, world: &mercs2_core::World, commands: &[mercs2_anim::bone_controllers::DoorMessage]) -> Vec<mercs2_anim::bone_controllers::DoorMessage> {
+        let mut undelivered = Vec::new();
+        for m in commands {
+            let entity = self.guids.borrow().entity_of(m.entity);
+            let delivered = entity.is_some_and(|e| world.get::<&mut crate::prop_runtime::PropRuntime>(e).map(|mut rt| rt.post(*m)).is_ok());
+            if !delivered {
+                undelivered.push(*m);
+            }
+        }
+        undelivered
+    }
+
+    /// The notifications (opening, opened, closing, closed) the door controllers posted since the last call: the records
+    /// they put on the door ring through `FUN_004E57D0`.
+    pub fn take_door_notifications(&self, world: &mercs2_core::World) -> Vec<mercs2_anim::bone_controllers::DoorMessage> {
+        let mut out = Vec::new();
+        for (rt,) in world.query::<(&mut crate::prop_runtime::PropRuntime,)>().iter() {
+            out.extend(rt.take_notifications());
+        }
+        out
+    }
+
     /// The fixed-timestep animation pass: every entity with a [`crate::prop_runtime::PropRuntime`]
     /// is posed (`FUN_00695D10`: reference pose, the controllers' layers in priority order, model space)
     /// into its `SkinPalette` and `NodeMatrices`, then advances its controllers and clip controls by
@@ -8307,12 +8348,20 @@ impl StreamingWorld {
             // The pose is sampled before this tick's step: the captured node matrices are the clip's at
             // the control's local time minus one 60 Hz tick (tests/prop_pose_retail.rs, G4 and G4b).
             let posed = match wheels {
-                Some(w) => crate::pose::pose_wheels(&ma.rig, &crate::pose::layered_locals(&ma.rig, &rt.layers(ma)?), &w.0),
-                None => rt.pose(ma)?,
+                Some(w) => rt.layers(ma).map(|l| crate::pose::pose_wheels(&ma.rig, &crate::pose::layered_locals(&ma.rig, &l), &w.0)),
+                None => rt.pose(ma),
             };
-            palette.mats = posed.palette;
-            nodes.mats = posed.nodes;
-            rt.advance(sim_dt, ma, &|node| mercs2_anim::bone_controllers::door_model_state(entity, machine.as_ref(), &template, node, moved))?;
+            let advanced = posed.and_then(|posed| {
+                palette.mats = posed.palette;
+                nodes.mats = posed.nodes;
+                rt.advance(sim_dt, ma, &|node| mercs2_anim::bone_controllers::door_model_state(entity, machine.as_ref(), &template, node, moved))
+            });
+            // An entity whose pose or door state cannot be had keeps its last pose and says why, once.
+            if let Err(why) = advanced {
+                if self.door_pass_failed.borrow_mut().insert(entity) {
+                    println!("[unported] entity 0x{entity:08X}: its bone controllers do not advance: {why}");
+                }
+            }
         }
         for (state, palette, mref, controller) in world
             .query::<(&mut AnimState, &mut SkinPalette, &ModelRef, Option<&crate::spawn::HumanAnimationControllerNEW>)>()
