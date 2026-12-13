@@ -579,7 +579,8 @@ const ROSTER_SENTINELS: [u64; 2] = [0xF000_0000, 0xF000_0001];
 
 /// The result of the parse `0x5F1530` on an `Event.ObjectHealth` registration's arguments.
 enum HealthParse {
-    /// A read the exe's reader rejects: `Event.Create` returns nil (`0x5F1599`, no message).
+    /// A read the exe's reader rejects: `Event.Create` returns nil (`0x5F1599`, no message), or a guid with no health
+    /// record ("Invalid object", printed by [`parse_health`]).
     Rejected,
     /// Registered and never answered; the reason is logged once at `Event.Create`. The four-argument form reads one
     /// node's health (`0x59FB00`, then `0x5F12D0` with `+0x28` set), and the sentinels walk the roster; neither is ported.
@@ -589,7 +590,9 @@ enum HealthParse {
 
 /// `0x5F1530`'s reads on `{guid, op, threshold}`, or on the four-argument form `{guid, node, op, threshold}` (the form is
 /// the count of the argument list, `ecx >= 0x20`). A subject of 0 is rejected: no record can hold guid 0 (INFERRED).
-fn parse_health(params: &Table) -> LuaResult<HealthParse> {
+/// After the reads, the exe's common tail (`0x5F15DC`) looks the subject up in its object table (`0x17C02D8`): a sentinel
+/// skips the lookup, any other guid without a record is "Invalid object" (`0xBBAFAC`) and the parse is false.
+fn parse_health(params: &Table, host: &SharedHost) -> LuaResult<HealthParse> {
     let subject = Guid::from_value(&params.get::<Value>(1)?).raw();
     if subject == 0 {
         return Ok(HealthParse::Rejected);
@@ -601,10 +604,15 @@ fn parse_health(params: &Table) -> LuaResult<HealthParse> {
     let (op_index, threshold_index) = if four { (3, 4) } else { (2, 3) };
     let Ok(op) = params.get::<String>(op_index) else { return Ok(HealthParse::Rejected) };
     let Ok(threshold) = params.get::<f32>(threshold_index) else { return Ok(HealthParse::Rejected) };
+    let sentinel = ROSTER_SENTINELS.contains(&subject);
+    if !sentinel && !host.borrow().object_has_health_record(subject) {
+        eprintln!("[ObjectHealth] Invalid object: guid {subject:#x} has no health record (0xBBAFAC): Event.Create returns nil");
+        return Ok(HealthParse::Rejected);
+    }
     if four {
         return Ok(HealthParse::Unanswered("the four-argument form (one node's health) is not ported"));
     }
-    if ROSTER_SENTINELS.contains(&subject) {
+    if sentinel {
         return Ok(HealthParse::Unanswered("a roster sentinel subject (every character) is not ported"));
     }
     Ok(HealthParse::Answered(HealthCondition { subject, threshold, flags: health_op_flags(&op) }))
@@ -834,7 +842,7 @@ fn make(
     } else if kind == KIND_OBJECT_HEALTH {
         // params = { guid, [node,] op, threshold } — the parse `0x5F1530` (see [`parse_health`]). The fire is
         // `poll_cat7`'s; the test is `test_cat7`'s.
-        match parse_health(&params)? {
+        match parse_health(&params, host)? {
             HealthParse::Rejected => return Ok(None),
             HealthParse::Unanswered(why) => {
                 eprintln!("[ObjectHealth] {why}: this registration is kept and never answered (unported)");
@@ -1038,7 +1046,14 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
     // `0x5F16D0`: the read (`0x5F12D0`, through the host's `object_health`), then the comparator on (health, threshold).
     let health = mgr.borrow().regs.get(&h).and_then(|r| r.health);
     if let Some(c) = health {
-        let observed = host.borrow().object_health(c.subject);
+        // The exe's read `0x5F12D0` fails for a guid without a record: the test is false (`0x5F16D0`).
+        let observed = {
+            let h = host.borrow();
+            if !h.object_has_health_record(c.subject) {
+                return Ok(None);
+            }
+            h.object_health(c.subject)
+        };
         if !c.holds(observed) {
             return Ok(None);
         }
