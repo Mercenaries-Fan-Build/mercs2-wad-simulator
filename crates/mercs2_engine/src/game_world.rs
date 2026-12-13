@@ -2866,6 +2866,10 @@ pub struct StreamingWorld {
     /// The seat changes the immediate seat and the immediate exit made ([`Self::immediate_seat`],
     /// [`Self::immediate_exit`]), each with the link events it posts, for the drain ([`Self::take_seat_changes`]).
     seat_changes: Vec<SeatChange>,
+    /// The leaves whose spot `0x53C2C0` tests after `ExitVehicleComplete` (`0x53C4D9`..`0x53C509`: its fourth argument set):
+    /// (rider, vehicle), for the drain ([`Self::take_exit_spots`], [`crate::riding::drain_seat_changes`]), which asks
+    /// `0x533EC0` ([`crate::exit_spot::spot`]) of the Havok world.
+    exit_spots: Vec<(u32, u32)>,
     /// The script host's player concern ([`Self::attach_players`]): its roster is the Players relation
     /// (`0x00DF9BE0`) a weapon's pending owner resolves through at the weapon's complete. `None` until
     /// attached: a pending owner other than 0 is then an error.
@@ -3231,6 +3235,7 @@ impl StreamingWorld {
             placed_riders: std::collections::HashMap::new(),
             seat_templates,
             seat_changes: Vec::new(),
+            exit_spots: Vec::new(),
             players: None,
             resource_nodes: std::collections::HashMap::new(),
             machine_stand_ins: std::collections::HashSet::new(),
@@ -6622,7 +6627,7 @@ impl StreamingWorld {
                 Ok(())
             }
             // `0x53C2C0(rider, 1, 0, 1, 0)` (`0x53F610`): the leave, with `ExitVehicleComplete` and the placement.
-            st::EXIT_BEGUN => self.exit_seat(rider, seat, false),
+            st::EXIT_BEGUN => self.exit_seat_animated(rider, seat, true),
             st::SEATED | 4 | 13 => Ok(()),
             other => {
                 self.unported_once("53f400-arm", || format!("0x53F400 the arm of RiderLink state {other} (3 / 11 / 12 / 14 / 15: 0x540B10, 0x53C2C0 with a3, the unlink and re-enter, the swim, the door close): not ported"));
@@ -6658,9 +6663,9 @@ impl StreamingWorld {
             // 1, 5, 6, 7, 8, 12 -> `0x53A460(rider, 0, 0 or 1)`.
             st::ENTER_CLIMB | st::ENTER_8 | st::ENTER_OPEN_DOOR_NO_DOOR | st::ENTER_OPEN_DOOR_DOOR | st::ENTER_CLOSE_DOOR | 12 => self.seat_complete_animated(rider, seat, w),
             // 2, 9, 13, 15 -> `0x53C2C0(rider, 1, 0, 1, 0)`.
-            st::EXIT_BEGUN | st::EXIT_OPEN_DOOR | 13 | 15 => self.exit_seat(rider, seat, false),
-            // 10, 11 -> `0x53C2C0(rider, 1, 1, 0, 0)`: a3 = 1 and the placement gate off; the placement is not separated here.
-            st::EXIT_CLIP | 11 => self.exit_seat(rider, seat, false),
+            st::EXIT_BEGUN | st::EXIT_OPEN_DOOR | 13 | 15 => self.exit_seat_animated(rider, seat, true),
+            // 10, 11 -> `0x53C2C0(rider, 1, 1, 0, 0)`: a3 = 1 and the fourth argument 0, no spot test; a3's own work is not read.
+            st::EXIT_CLIP | 11 => self.exit_seat_animated(rider, seat, false),
             _ => Ok(()),
         }
     }
@@ -6713,7 +6718,8 @@ impl StreamingWorld {
     /// ([`Self::place_at_exit`]).
     pub fn immediate_exit(&mut self, rider: u32) -> Result<bool, String> {
         match self.seat_of_rider(rider) {
-            Some(seat) => self.exit_seat(rider, seat, true).map(|()| true),
+            // `0x53AD30` with its second argument set: the placement `0x53AE71` and the spot test of `0x53C2C0`'s fourth.
+            Some(seat) => self.leave_seat(rider, seat, true, None, true, true).map(|()| true),
             None => Ok(false),
         }
     }
@@ -6740,6 +6746,21 @@ impl StreamingWorld {
         })
     }
 
+    /// `0x665AF0` reads the transform of the rider's entity: where the exit clip left him. The port poses a rider through the
+    /// controller (the clip's `Bone_Attach_Root` walk moves his entity's Transform), so the SceneObject row, which every reader
+    /// of the leave goes through, is written from that Transform before the leave. No entity, or one without a Transform,
+    /// leaves the row as it is.
+    fn row_follows_entity(&mut self, rider: u32) -> Result<(), String> {
+        let Some(entity) = self.guids.borrow().entity_of(rider) else { return Ok(()) };
+        let at = self.with_ecs(&format!("0x665AF0 (the leave of 0x{rider:08X})"), |_, world| {
+            Ok(world.get::<&mercs2_core::Transform>(entity).ok().map(|t| (t.translation.to_array(), t.rotation.to_array())))
+        })?;
+        if let Some((pos, quat)) = at {
+            self.guids.borrow_mut().set_transform(rider, pos, quat);
+        }
+        Ok(())
+    }
+
     /// The leave of [`Self::immediate_exit`] from `seat`, with its [`SeatChange`].
     fn exit_seat(&mut self, rider: u32, seat: u32, post_left: bool) -> Result<(), String> {
         self.exit_seat_with(rider, seat, post_left, None)
@@ -6749,7 +6770,29 @@ impl StreamingWorld {
     /// at `0x53AE56`, the animated exit at its start `0x53ABAB`); `ditch` is the event the rider's state machine takes in place
     /// of `ExitVehicleComplete` (the speed exits' `ExitVehicleDitch`, `0x53B7CA`).
     fn exit_seat_with(&mut self, rider: u32, seat: u32, post_left: bool, ditch: Option<u32>) -> Result<(), String> {
-        self.place_at_exit(rider, seat)?;
+        self.leave_seat(rider, seat, post_left, ditch, true, false)
+    }
+
+    /// The leave `0x53C2C0` of the animated exit and its aborts: no placement (the listing of `0x53C2C0` holds no SetTransform
+    /// `0x6658B0`: the rider stays where his exit clip left him), and with `test_spot` (the fourth argument: `(rider, 1, 0, 1,
+    /// 0)` of `0x53F610` and the aborts of states 2, 9, 13, 15; the states 10 and 11 pass 0) the spot test `0x533EC0` the
+    /// drain makes at the rider's transform ([`Self::take_exit_spots`]).
+    fn exit_seat_animated(&mut self, rider: u32, seat: u32, test_spot: bool) -> Result<(), String> {
+        self.leave_seat(rider, seat, false, None, false, test_spot)
+    }
+
+    /// The leave `0x53C2C0` from `seat`: `place` puts the rider at the exit entrance first ([`Self::place_at_exit`]), `test_spot`
+    /// queues the spot test of the rider's final transform ([`Self::exit_spots`]).
+    fn leave_seat(&mut self, rider: u32, seat: u32, post_left: bool, ditch: Option<u32>, place: bool, test_spot: bool) -> Result<(), String> {
+        if place {
+            self.place_at_exit(rider, seat)?;
+        } else {
+            self.row_follows_entity(rider)?;
+        }
+        if test_spot {
+            let vehicle = self.seat_vehicle(seat);
+            self.exit_spots.push((rider, vehicle));
+        }
         self.unlink(rider, seat)?;
         let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
         // Kind 6 goes out before the leave (`0x53AE56`). STAND-IN: its `+0x14` is `FUN_00535A30(seat)`, not ported (stream
@@ -6775,6 +6818,11 @@ impl StreamingWorld {
     /// The seat changes [`Self::immediate_seat`] / [`Self::immediate_exit`] made since the last drain, in their order.
     pub fn take_seat_changes(&mut self) -> Vec<SeatChange> {
         std::mem::take(&mut self.seat_changes)
+    }
+
+    /// The leaves' spot tests made since the last drain, (rider, vehicle) in their order ([`Self::exit_spots`]).
+    pub fn take_exit_spots(&mut self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.exit_spots)
     }
 
     /// Where `rider` is, as its physics actor and its stance read it: on foot without a seat; else seated, with its
