@@ -265,6 +265,8 @@ struct Build<'a> {
     stage: [f32; 2],
     /// Where the stage lands on the target: `[left, top, right, bottom]`, each a fraction of the target.
     place: [f32; 4],
+    /// `[cos, sin]` of the turn of the stage about its centre (`0x61B420` builds the exe's matrix from it).
+    turn: [f32; 2],
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     batches: Vec<Batch>,
@@ -538,11 +540,12 @@ impl GfxPass {
         items: &[Item],
         images: &mut dyn GfxImages,
     ) -> Result<(), String> {
-        self.prepare_placed(device, queue, def, items, images, FULL_TARGET)
+        self.prepare_placed(device, queue, def, items, images, FULL_TARGET, 0.0)
     }
 
     /// [`Self::prepare`] with the stage laid over `place` (`[left, top, right, bottom]`, fractions of the
-    /// target) instead of all of it: a Flash widget's movie fills its widget's rect.
+    /// target) instead of all of it: a Flash widget's movie fills its widget's rect. `angle` (radians) is the
+    /// turn the Minimap widget gives its movie (`0x620F00`: the matrix of `-angle`, `0x61B420`), about the stage's centre.
     pub fn prepare_placed(
         &mut self,
         device: &wgpu::Device,
@@ -551,9 +554,11 @@ impl GfxPass {
         items: &[Item],
         images: &mut dyn GfxImages,
         place: [f32; 4],
+        angle: f32,
     ) -> Result<(), String> {
         let stage = [(def.stage[1] - def.stage[0]) as f32 / 20.0, (def.stage[3] - def.stage[2]) as f32 / 20.0];
-        let mut build = Build { device, queue, def, images, stage, place, vertices: Vec::new(), indices: Vec::new(), batches: Vec::new() };
+        let turn = [angle.cos(), angle.sin()];
+        let mut build = Build { device, queue, def, images, stage, place, turn, vertices: Vec::new(), indices: Vec::new(), batches: Vec::new() };
         let mut level = 0u32;
         let mut raising = false;
         for item in items {
@@ -639,6 +644,10 @@ impl GfxPass {
             let mul: [f32; 4] = std::array::from_fn(|k| color[k] * draw.cxform.mul[k]);
             for (i, [x, y]) in part.vertices.iter().enumerate() {
                 let [px, py] = draw.matrix.apply(*x, *y);
+                let [px, py] = {
+                    let (dx, dy) = (px - build.stage[0] * 0.5, py - build.stage[1] * 0.5);
+                    [build.stage[0] * 0.5 + dx * build.turn[0] - dy * build.turn[1], build.stage[1] * 0.5 + dx * build.turn[1] + dy * build.turn[0]]
+                };
                 build.vertices.push(Vertex {
                     position: {
                         let [l, t, r, b] = build.place;
@@ -736,7 +745,7 @@ pub fn render_to_rgba(
     let mut gfx = GfxPass::new(&device, &queue, format);
     gfx.begin();
     for draw in draws {
-        gfx.prepare_placed(&device, &queue, &draw.def, &draw.items, images, draw.place)?;
+        gfx.prepare_placed(&device, &queue, &draw.def, &draw.items, images, draw.place, draw.angle)?;
     }
     let mut movie_pass = crate::movie_pass::MoviePass::new(&device, format, DEPTH_STENCIL);
     movie_pass.prepare(&device, &queue, movies, size);
