@@ -52,6 +52,7 @@ use mercs2_physics::hkp::broadphase::{BroadphaseHandle, FloatAabb};
 use mercs2_physics::hkp::havok_world::WorldAabbPhantomCast;
 use mercs2_physics::hkp::phantom::AabbPhantom;
 use mercs2_physics::hkp::buoyancy::{BuoyancyAction, BuoyancyLink, BuoyancyWater, LinkOwner, SplashRecord, SunkRecord, WorldTarget};
+use mercs2_physics::hkp::fake_continuous::{FakeContinuousAction, FakeHit, FakeRay};
 use mercs2_physics::hkp::gravity_scaler::{self, GravityScalerAction};
 use mercs2_physics::hkp::dispatch::{agent3_record, agent3_type, AGENT_BRIDGE, AGENT_BV_TREE, AGENT_BV_TREE_FLIPPED, AGENT_CONVEX, AGENT_LIST_LIST, AGENT_SHAPE_LIST, FLIP};
 use mercs2_physics::hkp::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
@@ -598,6 +599,10 @@ pub struct UnitBuild {
     /// Each body's gravity scaler, in the bodies' order: `None` for an entity without a
     /// `PhysicsPropertyGravityScaler` row and for a body the attach loop skips.
     pub gravity: Vec<Option<GravityScalerAction>>,
+    /// Each body's fake-continuous action radius ([`FakeContinuousAction::radius_of`]), in the bodies'
+    /// order: `None` for an entity without a `PhysicsPropertyFakeContinuous` row of `TYPE` 1 and for a
+    /// body the action maker `0x432280` skips (fixed or keyframed).
+    pub fake: Vec<Option<f32>>,
     /// The owner its bodies' links point at.
     pub owner: LinkOwner,
     /// The links' `+0x5A`.
@@ -676,8 +681,47 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
         })
         .collect();
     let gravity = bodies.iter().map(|b| physics.gravity_scale.filter(|_| gravity_scaler::attaches_to(b.body.motion.motion_type)).map(GravityScalerAction::new)).collect();
+    let fake = fake_continuous_radii(guid, physics.fake_continuous, &mut bodies);
     let owner = link_owner(guid, record.owner_vtable, physics.uncrushable)?;
-    Ok(PropUnit::Built(UnitBuild { bodies, groups: slots, buoyancy, gravity, owner, wake_on_add: physics.default_activate.is_some_and(|a| a != 0) }))
+    Ok(PropUnit::Built(UnitBuild { bodies, groups: slots, buoyancy, gravity, fake, owner, wake_on_add: physics.default_activate.is_some_and(|a| a != 0) }))
+}
+
+/// The action maker `0x432280` for an owner whose `PhysicsPropertyFakeContinuous` row has `fake` as its
+/// `TYPE` (`0x43228E`): a `TYPE` of 1 is kind 4 ([`fake_continuous`]), which every body that is neither
+/// fixed nor keyframed (`0x432314`–`0x432339`) gets, with the radius half of its smallest side
+/// (`0x432366`–`0x4323A5`; the box is the shape's own, INFERRED: `0x41E6A0`'s transform is not read); the
+/// body's collidable, root and children, then goes to the disabled layer (`0x41ECC0(…, 0x18, -1)`,
+/// INFERRED from the arguments), so that the action's ray alone keeps the body out of the world. Any
+/// other `TYPE` is kind 5 (`0x450130`, size 0x70), which is not ported: one line, once.
+fn fake_continuous_radii(guid: u32, fake: Option<u32>, bodies: &mut [WorldBody]) -> Vec<Option<f32>> {
+    static KIND_5_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    match fake {
+        Some(1) => bodies
+            .iter_mut()
+            .map(|b| {
+                if !gravity_scaler::attaches_to(b.body.motion.motion_type) {
+                    return None;
+                }
+                let aabb = b.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0);
+                let radius = FakeContinuousAction::radius_of([aabb.min[0], aabb.min[1], aabb.min[2]], [aabb.max[0], aabb.max[1], aabb.max[2]]);
+                const LAYER_BITS: u32 = 31;
+                b.collision_filter_info = (b.collision_filter_info & !LAYER_BITS) | DISABLED_LAYER;
+                if let RootShape::List(l) = &mut b.shape {
+                    for k in l.children.iter_mut() {
+                        k.collision_filter_info = (k.collision_filter_info & !LAYER_BITS) | DISABLED_LAYER;
+                    }
+                }
+                Some(radius)
+            })
+            .collect(),
+        Some(kind) => {
+            if !KIND_5_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("[havok] 0x432280: entity 0x{guid:08X} has PhysicsPropertyFakeContinuous TYPE {kind}: the kind 5 action (0x450130, size 0x70) is not ported (owner: physics); the body is left as it is");
+            }
+            bodies.iter().map(|_| None).collect()
+        }
+        None => bodies.iter().map(|_| None).collect(),
+    }
 }
 
 /// The convex shape types the per-root build path (`FUN_00418000`) gives the shipped `PHY2` records
@@ -5758,6 +5802,8 @@ pub struct HavokGame {
     buoyancy: HashMap<usize, LinkedBuoyancy>,
     /// The gravity scalers by their handles in the world, each with its body.
     gravity: HashMap<usize, (GravityScalerAction, usize)>,
+    /// The fake-continuous actions by their handles in the world, each with its body.
+    fake: HashMap<usize, (FakeContinuousAction, usize)>,
     pub buoyancy_events: BuoyancyEvents,
     /// The terrain cell table `0xE793A0` (`mercs2_physics::hkp::ground`), of the terrain owners' bodies.
     pub cells: CellTable<usize>,
@@ -6107,10 +6153,11 @@ impl HavokGame {
     /// goes on the link's list `+0x08`; the link's entity-added callback adds the action when the body
     /// enters the world) and the build's `+0x5A`.
     pub fn insert_owner(&mut self, world: &mut HavokWorld, unit: u64, build: UnitBuild, at: (Vec3, Quat)) -> Result<(), String> {
-        let UnitBuild { bodies, buoyancy, gravity, owner, wake_on_add, groups: _ } = build;
-        if bodies.len() != buoyancy.len() || bodies.len() != gravity.len() {
-            return Err(format!("unit 0x{unit:X} has {} bodies, {} buoyancy actions and {} gravity scaler slots", bodies.len(), buoyancy.len(), gravity.len()));
+        let UnitBuild { bodies, buoyancy, gravity, fake, owner, wake_on_add, groups: _ } = build;
+        if bodies.len() != buoyancy.len() || bodies.len() != gravity.len() || bodies.len() != fake.len() {
+            return Err(format!("unit 0x{unit:X} has {} bodies, {} buoyancy actions, {} gravity scaler slots and {} fake-continuous slots", bodies.len(), buoyancy.len(), gravity.len(), fake.len()));
         }
+        let guid = owner.guid;
         self.note_built(owner.guid);
         let handles = self.create_unit(world, unit, owner, bodies, at)?;
         for ((&body, action), scaler) in handles.iter().zip(buoyancy).zip(gravity) {
@@ -6123,6 +6170,14 @@ impl HavokGame {
                 let handle = world.create_action(vec![body]);
                 self.gravity.insert(handle, (scaler, body));
                 link.actions.push(handle);
+            }
+        }
+        for (&body, radius) in handles.iter().zip(fake) {
+            if let Some(radius) = radius {
+                let t = world.entities.bodies[body].motion.translation;
+                let handle = world.create_action(vec![body]);
+                self.fake.insert(handle, (FakeContinuousAction::new([t[0], t[1], t[2]], guid, radius), body));
+                self.links.by_body.get_mut(&body).expect("create_unit gave the body its link").actions.push(handle);
             }
         }
         for e in handles {
@@ -6159,6 +6214,7 @@ impl HavokGame {
                 for action in link.actions {
                     self.buoyancy.remove(&action);
                     self.gravity.remove(&action);
+                    self.fake.remove(&action);
                     world.release_action(action);
                 }
             }
@@ -6844,6 +6900,43 @@ impl HavokGame {
         }
     }
 
+    /// A fake-continuous action's slot 9 `0x4508A0(dt, first)` on its body ([`FakeContinuousAction::step`]) with
+    /// the game's world ray `0x4159B0` ([`Self::game_ray`]) as the cast. A strike wakes the body (`0x8DDA50`) on an
+    /// approach, then `setLinearVelocity` (the motion's slot 16) and `setPosition` (`0x8D5B70`) are the world's.
+    /// The strike's event (`0x4123C0` to the struck owner) and the struck owner's vtable `+0xE0` answer
+    /// (`0x4509F8`, whether the softer 0.1 / 0.2 factors apply) are not ported: the event is logged once, the
+    /// answer is taken as 0 (the 0.5 / 0.5 factors of every owner).
+    fn fake_step(&mut self, world: &mut HavokWorld, action: usize, dt: f32, first: bool) -> Result<(), String> {
+        static IMPACT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let (mut a, body) = self.fake[&action];
+        let (t, v) = {
+            let m = &world.entities.bodies[body].motion;
+            (m.translation, m.linear_velocity)
+        };
+        let out = {
+            let (game, w) = (&*self, &*world);
+            let mut cast = |r: &FakeRay| -> Result<Option<FakeHit>, String> {
+                let ray = GameRay { from: r.from, to: r.to, layer_mask: r.layer_mask, ignore: &[r.ignore], any_hit: false, cache: None };
+                Ok(game.game_ray(w, &ray)?.map(|(h, owner)| FakeHit { point: h.point, normal: h.normal, owner_guid: owner.guid, soft: false }))
+            };
+            a.step(dt, first, [t[0], t[1], t[2]], [v[0], v[1], v[2]], &mut cast)?
+        };
+        self.fake.insert(action, (a, body));
+        if let Some(v) = out.velocity {
+            world.activate(body);
+            world.entities.bodies[body].motion.set_linear_velocity([v[0], v[1], v[2], 0.0]);
+        }
+        if let Some(p) = out.position {
+            world.entities.bodies[body].motion.set_position([p[0], p[1], p[2], 0.0]);
+        }
+        if let Some(i) = out.impact {
+            if !IMPACT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                eprintln!("[havok] fake-continuous 0x4508A0: strike event 0x4123C0 to owner 0x{:08X} (speed along the normal {}) is not ported (owner: combat/damage); the struck owner's vtable +0xE0 answer (0x4509F8) is taken as 0", i.owner_guid, i.speed_along_normal);
+            }
+        }
+        Ok(())
+    }
+
     /// The substep walker `0x416AD0(dt, first)` (from the substep `0x413F90` at `0x41405E`, before the world's
     /// step): for each link on the walker list from its head, each of its actions' slot 9 in the action list's
     /// order (`0x416AF3`–`0x416B1C`) with the substep time and (substep index == 0):
@@ -6857,6 +6950,10 @@ impl HavokGame {
         for body in self.links.walker.clone() {
             for action in self.links.of(body, "walked").actions.clone() {
                 if self.buoyancy.contains_key(&action) || self.gravity.contains_key(&action) {
+                    continue;
+                }
+                if self.fake.contains_key(&action) {
+                    self.fake_step(world, action, dt, first)?;
                     continue;
                 }
                 if let Some(&b) = boat_actions.get(&action) {
@@ -7060,14 +7157,15 @@ pub fn step<W: BuoyancyWater>(
 fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32, first: bool) -> Result<(), String> {
     game.walk(world, ecs, around, dt, first)?;
     game.car_partners()?;
-    let HavokGame { links, buoyancy, gravity, buoyancy_events, cars, car_actions, car_grip, car_inputs, .. } = game;
+    let HavokGame { links, buoyancy, gravity, fake, buoyancy_events, cars, car_actions, car_grip, car_inputs, .. } = game;
     links.may_sleep.clear();
     for (boat, havok) in ecs.query::<(&Boat, &BoatHavok)>().iter() {
         links.may_sleep.insert(havok.action, boat.may_sleep());
     }
     // The buoyancy action's and the gravity scaler's slot `+0x20` is `0x772570` (`mov al, 1; ret`):
     // the body may sleep.
-    links.may_sleep.extend(buoyancy.keys().chain(gravity.keys()).map(|&a| (a, true)));
+    // The fake-continuous action's slot 8 is the same `0x772570` (vtable `0xBAA3B0`).
+    links.may_sleep.extend(buoyancy.keys().chain(gravity.keys()).chain(fake.keys()).map(|&a| (a, true)));
     for (&action, guid) in car_actions.iter() {
         links.may_sleep.insert(action, cars[guid].actor.as_ref().expect("a car action's actor").may_sleep());
     }
@@ -7080,6 +7178,10 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
     let flags_40: HashMap<u32, bool> = cars.keys().map(|&g| (g, links.owner_flag_40(g).unwrap_or_else(|| panic!("car 0x{g:08X} has no owner record in the links")))).collect();
     let mut failed: Option<String> = None;
     world.step(dt, links, &mut |w, action, step| {
+        // The fake-continuous action's applyAction (slot 3 of `0xBAA3B0`) is `0x848E30`: nothing.
+        if fake.contains_key(&action) {
+            return;
+        }
         if let Some((scaler, body)) = gravity.get(&action) {
             scaler.apply(&mut WorldTarget { world: w, body: *body }, &step.info);
             return;
@@ -8334,7 +8436,7 @@ mod tests {
         let mut action = BuoyancyAction::new();
         action.init(7, Some(&body.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0)), &body.body.motion.get_inertia_local(), body.body.motion.mass(), None, Some(DYNAMIC_PROP_TYPE));
         let owner = LinkOwner { guid: 7, type_id: DYNAMIC_PROP_TYPE, flag_15: false, uncrushable: Some(false) };
-        let build = UnitBuild { bodies: vec![body], groups: [0; GROUP_SLOTS], buoyancy: vec![action], gravity: vec![Some(GravityScalerAction::new(1.5))], owner, wake_on_add: false };
+        let build = UnitBuild { bodies: vec![body], groups: [0; GROUP_SLOTS], buoyancy: vec![action], gravity: vec![Some(GravityScalerAction::new(1.5))], fake: vec![None], owner, wake_on_add: false };
         r.game.insert_owner(&mut r.world, 2, build, ORIGIN).unwrap_or_else(|e| panic!("{e}"));
         let scaled = r.game.unit_bodies(2).expect("the unit is in")[0];
         let actions = r.game.links.get(scaled).expect("its link").actions.clone();
