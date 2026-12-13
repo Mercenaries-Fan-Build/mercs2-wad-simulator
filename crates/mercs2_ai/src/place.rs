@@ -4,9 +4,9 @@
 //!
 //! The exe keeps 18 states at `0xD17BF8` (stride 0x14: enter, leave, run, the id). Here: [`State::Choose`],
 //! [`State::Stand`], [`State::Kneel`], [`State::Prone`], [`State::StepAside`] and the ones of a place behind something
-//! ([`crate::cover`]): [`State::GoTo`] to [`State::Dive`], [`State::Lost`] and [`State::Popup`]. Not here: the states 13 and
-//! 14 (ids 12 and 13), which only HumanTakeCover and HumanRadioIn start, and the grenade throw (id 14, gate `0x55FDC0`),
-//! logged once where it would be taken.
+//! ([`crate::cover`]): [`State::GoTo`] to [`State::Dive`], [`State::Lost`] and [`State::Popup`], and the throw of a grenade
+//! ([`State::Throw`], [`crate::lob`]). Not here: the states 13 and 14 (ids 12 and 13), which only HumanTakeCover and
+//! HumanRadioIn start.
 //!
 //! The x360 twins hold the same record in clear: `FUN_822C4BA8` (choose), `FUN_822C53F8` (stand), `FUN_822C6868` (kneel),
 //! `FUN_822C6AA0` (prone), `FUN_822C7730` (the step aside), `FUN_822C57D8`, `FUN_822C5920`, `FUN_822C5C80`, `FUN_822C5E38`,
@@ -15,6 +15,7 @@
 use mercs2_core::glam::Vec3;
 
 use crate::cover::{self, Cover, Request, Way};
+use crate::lob::{self, Lob};
 use crate::mind::{Command, Known, MindWorld, Own};
 
 /// The stances of the HumanStateMachine the mind asks about, by the hash of their names.
@@ -38,6 +39,10 @@ pub mod event {
     pub const SIDESTEP_RIGHT: u32 = 0x0C69_7AF4;
     pub const EXIT_COVER_IN_PLACE: u32 = 0x3B81_1F2C;
     pub const EXIT_COVER: u32 = 0xE2BC_1DDE;
+    /// AIGrabGrenade, which its `Complete` turns into AIThrowGrenade, and AIHoldGrenade between them when nobody lets go.
+    pub const AI_GRAB_GRENADE: u32 = 0x5267_19DD;
+    pub const AI_HOLD_GRENADE: u32 = 0x3F2B_1372;
+    pub const AI_THROW_GRENADE: u32 = 0xDBBC_44E9;
 }
 
 /// The actions a person is not disturbed in (`0x559C90` -> `0x592020`; the PC's one word in a data slot, `0x4809F990`, from
@@ -117,6 +122,8 @@ enum State {
     Kneel,
     /// 11 (`0x55FCB0`, `0x55FCE0`, `0x55FD10`): he lies down.
     Prone,
+    /// id 14 (`0x560400`, `0x5604D0`, `0x560550`): he throws a grenade.
+    Throw,
     /// 15 (`0x560880`, none, `0x5608B0`): a step to the side.
     StepAside,
 }
@@ -145,6 +152,22 @@ enum Up {
     Rises,
     /// 3: he is up, for one burst.
     Stands,
+}
+
+/// How far [`State::Throw`] is (`+0xA4`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Throwing {
+    /// 0: out of cover first.
+    #[default]
+    Begins,
+    /// 1: he reaches for it.
+    Grabs,
+    /// 2: he has it in his hand.
+    Has,
+    /// 3: he holds it until the throw.
+    Holds,
+    /// 4: it is thrown, or nothing came of it.
+    Over,
 }
 
 /// The search for a place behind something (`+0x124` bit 4).
@@ -205,6 +228,11 @@ pub struct Place {
     /// `+0x124` bit 14: his trigger has been down outside.
     fired: bool,
     up: Up,
+    /// `+0xB4`: no grenade while this is not below 0.
+    throw_wait: f32,
+    /// `+0xC4..+0xE0`: the throw he is at.
+    lob: Lob,
+    throwing: Throwing,
     /// `+0xE4..+0x124`: places he does not take again, and for how long.
     given_up: [(Vec3, f32); 4],
     /// `inner + 0x84C`, sixteen at most: where the others he knows were seen last. The fight puts them in.
@@ -259,6 +287,17 @@ const LOOK_EVERY: f32 = 2.0;
 const GIVEN_UP_FOR: f32 = 10.0;
 const DIVED_FOR: f32 = 20.0;
 const SAME_PLACE: f32 = 4.0;
+/// From one grenade to his next (`0xB977CC`, `0xB9C174`), from his to anyone's (`0xB9B700`, `0xB9C174`), and to anyone's while
+/// he is at it at most (`0xBB3E80`).
+const THROW_LEAST: f32 = 15.0;
+const ALL_LEAST: f32 = 5.0;
+const THROW_MORE: f32 = 10.0;
+const ALL_BEGUN: f32 = 7.0;
+/// He gives it up when his hand does not go for it in this time (`0xB9B664`).
+const GRABS_FOR: f32 = 1.0;
+/// DEPARTURE: the port's clip events come in the step after the action they belong to, the exe's before the next think; so
+/// long the grenade may be missing from the hand.
+const CLIP_EVENT_FOR: f32 = 0.1;
 /// What a claim is worth at the place itself (x360 `0x820D9F18`); the square of the way there is taken off.
 const CLAIM_WORTH: f32 = 100.0;
 /// The speeds of one without an `Ai` record (`0xDFDDD8`, written at `0x5577C9`).
@@ -320,6 +359,9 @@ impl Default for Place {
             acted: false,
             fired: false,
             up: Up::Down,
+            throw_wait: 0.0,
+            lob: Lob::default(),
+            throwing: Throwing::Begins,
             given_up: [(Vec3::ZERO, 0.0); 4],
             others: Vec::new(),
             was: Vec3::ZERO,
@@ -386,7 +428,7 @@ impl Place {
 
     /// `0x561490`: one think in the fight with `target`.
     pub fn run(&mut self, own: &Own, target: &Known, shot: Shot, dt: f32, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
-        for left in [&mut self.aside, &mut self.search_wait, &mut self.look].into_iter().chain(self.given_up.iter_mut().map(|g| &mut g.1)) {
+        for left in [&mut self.aside, &mut self.throw_wait, &mut self.search_wait, &mut self.look].into_iter().chain(self.given_up.iter_mut().map(|g| &mut g.1)) {
             *left -= dt;
         }
         let was = std::mem::replace(&mut self.was, own.pos);
@@ -446,6 +488,7 @@ impl Place {
                 }
                 State::Popup => self.popup(own, target, shot, was, world, out),
                 State::Prone => self.prone(own, target, shot),
+                State::Throw => self.throw(own, target, world, out),
                 State::StepAside => self.step_aside(own, target, world, out),
             }
         }
@@ -457,6 +500,12 @@ impl Place {
         match self.state {
             State::Dive => self.cover = None,
             State::Popup => out.push(Command::Act(event::EXIT_COVER)),
+            State::Throw => {
+                if let Some(t) = own.thrown {
+                    out.push(Command::Throw { weapon: t.weapon, dir: self.lob.dir, speed: self.lob.speed });
+                }
+                self.lob = Lob::default();
+            }
             _ => {}
         }
         (self.state, self.then) = (state, then);
@@ -492,6 +541,11 @@ impl Place {
             State::Prone => {
                 self.at = own.pos;
                 self.posture = 2;
+            }
+            State::Throw => {
+                self.throwing = Throwing::Begins;
+                *world.throw_wait() = world.unit() * ALL_BEGUN;
+                world.unported("his call before a grenade", 0x56_0494);
             }
             State::StepAside => (self.asked, self.stepped) = (false, false),
         }
@@ -637,8 +691,11 @@ impl Place {
         self.at = own.pos;
         if self.fired {
             if shot.over {
-                self.grenade(own, world);
-                self.go(State::StepIn, State::None);
+                if self.grenade(own, target, shot, world) {
+                    self.go(State::Throw, State::StepIn);
+                } else {
+                    self.go(State::StepIn, State::None);
+                }
             }
         } else {
             self.fired = shot.down;
@@ -680,7 +737,9 @@ impl Place {
                     self.held = 0.0;
                 } else if !busy(own.action) {
                     (self.up, self.held, self.fired) = (Up::Stands, 0.0, false);
-                    self.grenade(own, world);
+                    if self.grenade(own, target, shot, world) {
+                        self.go(State::Throw, State::Popup);
+                    }
                 }
             }
             Up::Stands => {
@@ -694,10 +753,81 @@ impl Place {
         }
     }
 
-    /// `0x55FDC0`
-    fn grenade(&self, own: &Own, world: &mut dyn MindWorld) {
-        if !own.behavior.no_grenades {
-            world.unported("the choice to throw a grenade", 0x55_FDC0);
+    /// `0x55FDC0`: he throws a grenade now.
+    fn grenade(&mut self, own: &Own, target: &Known, shot: Shot, world: &mut dyn MindWorld) -> bool {
+        let hit = own.weapon.is_some_and(|w| w.empty) || reloads(own);
+        match lob::choose(own, target, self.throw_wait, shot.clear, hit, world) {
+            Some(lob) => {
+                self.lob = lob;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `0x560550` (x360 `FUN_822C7348`): out of cover, his hand goes for it (AIGrabGrenade), which ends in the throw. The
+    /// aim follows the enemy until then.
+    fn throw(&mut self, own: &Own, target: &Known, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
+        self.at = own.pos;
+        if in_cover(own.stance) {
+            out.push(Command::Act(event::EXIT_COVER_IN_PLACE));
+            return;
+        }
+        let Some(thrown) = own.thrown else {
+            self.throwing = Throwing::Over;
+            return self.thrown(own, world, out);
+        };
+        if self.throwing == Throwing::Begins {
+            if !leave_cover(own, out) {
+                self.throwing = Throwing::Grabs;
+            }
+            return;
+        }
+        if self.throwing == Throwing::Grabs {
+            out.push(Command::Look(self.lob.dir));
+            if !self.acted {
+                // `0x56AD60` until it takes, then `0x56AE00`: the trigger of the grenade goes down and up again
+                if thrown.held {
+                    out.push(Command::Throw { weapon: thrown.weapon, dir: self.lob.dir, speed: self.lob.speed });
+                } else if thrown.free {
+                    out.push(Command::Grab { weapon: thrown.weapon });
+                } else if self.held > GRABS_FOR {
+                    self.go_on(State::Choose);
+                }
+                if own.action != event::AI_GRAB_GRENADE {
+                    return;
+                }
+                self.acted = true;
+            }
+            (self.throwing, self.held) = (Throwing::Has, 0.0);
+        }
+        if matches!(self.throwing, Throwing::Has | Throwing::Holds) {
+            self.lob.aim(own, target);
+            out.push(Command::Look(self.lob.dir));
+            if !thrown.in_hand {
+                if own.action == event::AI_GRAB_GRENADE && self.held < CLIP_EVENT_FOR {
+                    return;
+                }
+                self.throwing = Throwing::Over;
+                return;
+            }
+            self.throwing = Throwing::Holds;
+            if own.action != event::AI_THROW_GRENADE {
+                return;
+            }
+            self.throwing = Throwing::Over;
+        }
+        self.thrown(own, world, out);
+    }
+
+    /// The end of it (`0x5607BD`): the waits until the next, his and everybody's.
+    fn thrown(&mut self, own: &Own, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
+        if own.action == event::AI_HOLD_GRENADE {
+            out.push(Command::Act(event::AI_THROW_GRENADE));
+        } else if !busy(own.action) {
+            self.throw_wait = world.unit() * THROW_MORE + THROW_LEAST;
+            *world.throw_wait() = world.unit() * THROW_MORE + ALL_LEAST;
+            self.go_on(State::Choose);
         }
     }
 
@@ -730,8 +860,9 @@ impl Place {
             }
             return;
         }
-        self.grenade(own, world);
-        if self.in_state > STAND_BEFORE_STEP && self.aside < 0.0 {
+        if self.grenade(own, target, shot, world) {
+            self.go(State::Throw, State::Stand);
+        } else if self.in_state > STAND_BEFORE_STEP && self.aside < 0.0 {
             self.go(State::StepAside, State::Stand);
         } else if self.held > STAND_FOR {
             self.go(State::Choose, State::None);
