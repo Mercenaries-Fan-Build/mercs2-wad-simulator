@@ -2253,6 +2253,11 @@ impl GameScriptHost {
         self.player.borrow().roster.local().map(|p| p.character).filter(|&c| c != 0)
     }
 
+    /// The local player's own guid (`Player.GetLocalPlayer`), the owner the HUD widgets are keyed by.
+    pub fn local_player(&self) -> Option<u64> {
+        self.player.borrow().roster.local().map(|p| p.guid).filter(|&g| g != 0)
+    }
+
     /// `guid`'s position: its live entity's `Transform`, else its SceneObject row (an entity that is
     /// not realized); `None` when it has neither.
     fn position_of(&self, guid: u64) -> Option<[f32; 3]> {
