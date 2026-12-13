@@ -458,6 +458,9 @@ pub struct WeaponTemplates {
     /// `ParticleKey` (container `0x00DF8710`): every `(NAME, ParticleKeyEnum value)` record of the template, in data order. The
     /// effect table E row of a hit on the thing ([`particle_key_of`]).
     pub particle_key: BTreeMap<u32, Vec<(u32, u32)>>,
+    /// `SoundKey` (container `0x00DF8790`): every `(NAME, SoundKeyEnum value)` record of the template, in data order. The key a
+    /// hit sound's material pair is made of (`FUN_00632150`, [`particle_key_of`] takes the one named, else the default).
+    pub sound_key: BTreeMap<u32, Vec<(u32, u32)>>,
     /// `RedEffectComponent`: the effect each template plays when instanced, by template key (the muzzle flash templates
     /// among them). The first row of a template that holds several.
     pub red_effect: BTreeMap<u32, RedEffect>,
@@ -509,6 +512,7 @@ impl WeaponTemplates {
             damage_key: read_class(we, "DamageKey", |f| f.word("DamageKey"))?,
             modifier_key: read_class_first(we, "ModifierKey", |f| f.word("ModifierKey"))?,
             particle_key: read_class_all(we, "ParticleKey", |f| Ok((f.word("NAME")?, f.word("ParticleKey")?)))?,
+            sound_key: read_class_all(we, "SoundKey", |f| Ok((f.word("NAME")?, f.word("SoundKey")?)))?,
             red_effect: read_class_first(we, "RedEffectComponent", |f| {
                 Ok(RedEffect { effect: f.word("NAME")?, duration: f.f32("Duration")?, particles_per_meter: f.f32("ParticlesPerMeter")?, auto_delete: f.word("AutoDelete")? })
             })?,
@@ -970,6 +974,9 @@ mod retail {
         assert_eq!(particle_key_of(heavy, 0), Some(flesh));
         assert!(t.particle_key.values().any(|rows| particle_key_of(rows, 0) == Some(vehicle)), "some template's default is Vehicle");
         assert!(!t.particle_key.contains_key(&0x4000_0001), "a runtime key has no template row");
+        // SoundKey rows: the Carbine Bullet's own record, and a soldier's.
+        println!("SoundKey rows: Carbine Bullet {:08X?}, Allied Soldier {:08X?}", t.sound_key.get(&0x8000_AF92), t.sound_key.get(&0x8000_6E3C));
+        assert!(!t.sound_key.is_empty(), "the SoundKey class has records");
     }
 
     /// The dock rows the holster attach's dock pick walked on the new-game capture (notes
