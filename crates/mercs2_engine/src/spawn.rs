@@ -697,7 +697,9 @@ pub fn controllers_struck(
     let (explosion, explosion_large) = (hash("Explosion"), hash("ExplosionLarge"));
     for m in slots.iter().map(DamageMessage::from_slot) {
         let Some(entity) = ecs.query::<(Entity, &HumanAnimationControllerNEW)>().iter().find(|(_, c)| c.guid == m.guid).map(|(e, _)| e) else { continue };
-        if !ecs.get::<&mercs2_core::Health>(entity).is_ok_and(|h| h.cur > REBUILD_HEALTH) {
+        // `0x68A450`: the RuntimeHealth row's `+4` above 0.01 (`[0xB97EEC]`).
+        let health = ecs.get::<&mercs2_core::Health>(entity).ok().map(|h| h.cur).or_else(|| world.health(m.guid));
+        if !health.is_some_and(|cur| cur > REBUILD_HEALTH) {
             continue;
         }
         if m.amount >= CAR_BLOW_AMOUNT && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -2012,6 +2014,9 @@ pub trait ControllerWorld {
     fn physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String>;
     /// `guid` is a joined player's character (the Players relation `0xDF9BE0`).
     fn is_player(&self, guid: u32) -> bool;
+    /// The health `0x68A450` reads of `guid` where the ECS holds no `Health` for him (the hero's is the script host's, the
+    /// value `Object.GetHealth` answers: STAND-IN for his RuntimeHealth row `0x17BEF80`); `None` when it holds none either.
+    fn health(&self, guid: u32) -> Option<f32>;
     /// The name of the seat `guid` sits in (the ActionTable's `Seat` cell of an `InVehicle` row); `None` when he is in none.
     fn rider_seat_name(&self, _guid: u32) -> Option<u32> {
         None
