@@ -278,7 +278,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("GetVelocitySquared", lua.create_function(move |_, guid: Guid| { let s = h.borrow().object_velocity(guid.raw()); Ok(s * s) })?)?;
     let h = host.clone();
-    b.real("EnablePhysics", lua.create_function(move |_, guid: Guid| { h.borrow_mut().object_set_physics_enabled(guid.raw(), true); Ok(()) })?)?;
+    b.real("EnablePhysics", lua.create_function(move |_, guid: Guid| Ok(h.borrow_mut().object_set_physics_enabled(guid.raw(), true).then_some(true)))?)?;
 
     // --- visibility (real: host state) ---
     let h = host.clone();
@@ -403,9 +403,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             _ => Ok(Some(false)),
         }
     })?)?;
-    // DisablePhysics records the physics-disabled state on the host (mrxutil teleport disables it).
+    // `0x5D0750` -> `0x5D0650(guid, 0)`: true when the guid has a physics owner (`0x432740`), else nil (`0x5D06C8`..`0x5D06E7`).
     let h = host.clone();
-    b.real("DisablePhysics", lua.create_function(move |_, guid: Guid| { h.borrow_mut().object_set_physics_enabled(guid.raw(), false); Ok(()) })?)?;
+    b.real("DisablePhysics", lua.create_function(move |_, guid: Guid| Ok(h.borrow_mut().object_set_physics_enabled(guid.raw(), false).then_some(true)))?)?;
 
     // --- animation / winch / cargo / impulse / disposer / accel actions → recorded object commands
     // the anim/physics/winch runtime drains (verb + args = the requested action). ---
