@@ -666,45 +666,70 @@ impl HumanAnimationControllerNEW {
 }
 
 /// The damage messages `slots` ([`crate::subscriber_queue::DamageQueueGame::take_controllers`]) on the controllers of the humans
-/// they name, the vtable `+0x38` slot `0x68A450`: nothing for a man at 0.01 health or under, else the stagger `0x68BA10`:
+/// they name, the vtable `+0x38` slot `0x68A450`: nothing for a man at 0.01 health or under, else the stagger `0x68BA10`, whole:
 ///
-/// - nothing within max(0.25 s, the template's `StaggerCooldown`) of the last one (`0x68BA2D..0x68BA71`);
-/// - a player's character: nothing when invulnerable, nothing crouched, and a direct hit (bit 0) only of damage class 3;
-/// - a direct hit: `StaggerShort` within `StaggerResetSeconds` of the last one unless RTHuman `+0x3C` has one of `0x1C`, else
-///   `StaggerInPlace`; any other hit: `StaggerLong` for the damage keys `Explosion` and `ExplosionLarge`, else nothing;
-/// - the DamageDirection by the angle between the man's heading and the shot's: `Front` over 135 degrees, `Back` under 45,
-///   else `Left` or `Right`; the body turns to the matching heading when the transition is read (`+0xBC`, `0x68A11C`).
+/// - nothing within max(0.25 s, the HumanPhysics row's `StaggerCooldown` (`+0x74` of container `0x17BC228`'s record,
+///   [`mercs2_formats::human_physics::HumanPhysics::stagger_cooldown`])) of the last one (`0x68BA2D..0x68BA71`);
+/// - a player's character: nothing when invulnerable (`RtDamageFlags` `+2`), nothing crouched unless the damage is class 3
+///   (`0x68BADA..0x68BB23`);
+/// - a direct hit (bit 0): a player's character only for class 3; `StaggerShort` within `StaggerResetSeconds` (`+0x78`) of the
+///   last one unless RTHuman `+0x3C` has one of `0x1C`, else `StaggerInPlace` (`0x68BB34..0x68BB98`);
+/// - any other hit: the message's `+0x1C` (the blast's template) is looked up in the DamageKey container `0x17BDF38`
+///   (`0x68BB9A..0x68BBA2`); a missing row, or a key other than `Explosion` / `ExplosionLarge`, ends it; those two give
+///   `StaggerLong` (`0x68BBC3`);
+/// - the DamageDirection by the angle between the man's heading and the hit's (`0x68BC68..0x68BD8C`): `Front` over 135 degrees,
+///   `Back` under 45, else `Left` or `Right`; the body turns to the matching heading when the transition is read (`+0xBC`,
+///   `0x68A11C`).
 ///
-/// Answers the state machine's messages, for the ring `0x423D10`. Not run, logged once: a message that is no direct hit (a blast's
-/// damage key is not held with it, and a car's blow `0x68BE90` starts a ragdoll).
-pub fn controllers_struck(ecs: &World, slots: &[crate::subscriber_queue::Slot], world: &mut dyn ControllerWorld) -> Result<(Vec<crate::subscriber_queue::AiMessage>, Vec<(u32, AnimationParams)>), String> {
+/// Answers the state machine's messages, for the ring `0x423D10`. `damage_key` answers the DamageKey row of a template.
+/// Not run, logged once: `0x68A450`'s two other callees for an amount of 2.0 or more (`[0xDFD67C]`), the car's blow `0x68BE90`
+/// (KnockDown and the lie time) and `0x6ABD60`.
+pub fn controllers_struck(
+    ecs: &World,
+    slots: &[crate::subscriber_queue::Slot],
+    world: &mut dyn ControllerWorld,
+    damage_key: &dyn Fn(u32) -> Option<u32>,
+) -> Result<(Vec<crate::subscriber_queue::AiMessage>, Vec<(u32, AnimationParams)>), String> {
     use crate::combat::damage::{DamageMessage, Invulnerable};
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let (mut posts, mut params) = (Vec::new(), Vec::new());
+    let hash = mercs2_formats::hash::pandemic_hash_m2;
+    let (explosion, explosion_large) = (hash("Explosion"), hash("ExplosionLarge"));
     for m in slots.iter().map(DamageMessage::from_slot) {
         let Some(entity) = ecs.query::<(Entity, &HumanAnimationControllerNEW)>().iter().find(|(_, c)| c.guid == m.guid).map(|(e, _)| e) else { continue };
         if !ecs.get::<&mercs2_core::Health>(entity).is_ok_and(|h| h.cur > REBUILD_HEALTH) {
             continue;
         }
-        if m.bits & 1 == 0 {
-            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                println!("[unported] 0x68BBA2 / 0x68BE90: human 0x{:08X} took damage that is no direct hit (a blast's StaggerLong, a car's KnockDown): he does not react", m.guid);
-            }
-            continue;
+        if m.amount >= CAR_BLOW_AMOUNT && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] 0x68A450: human 0x{:08X} took {} (2.0 or more): the car's blow 0x68BE90 (KnockDown, RTHuman +0x38 from 0x68CE80) and 0x6ABD60 are not run; the stagger 0x68BA10 runs", m.guid, m.amount);
         }
         let mut c = ecs.get::<&mut HumanAnimationControllerNEW>(entity).map_err(|e| format!("0x68A450: {entity:?}: {e}"))?;
         let physics = world.physics(m.guid)?;
         if physics.stagger_cooldown.max(0.25) > c.stagger_age {
             continue;
         }
-        if world.is_player(m.guid) {
+        let player = world.is_player(m.guid);
+        if player {
+            if ecs.get::<&Invulnerable>(entity).is_ok() {
+                continue;
+            }
             let crouched = ecs.get::<&mercs2_core::HumanState>(entity).is_ok_and(|s| s.stance == 0xC888_6020);
-            if ecs.get::<&Invulnerable>(entity).is_ok() || m.class() != 3 || (crouched && m.class() != 3) {
+            if crouched && m.class() != 3 {
                 continue;
             }
         }
-        let held = ecs.get::<&mercs2_core::RtHuman>(entity).is_ok_and(|r| r.flags_3c & 0x1C != 0);
-        let action = if !held && physics.stagger_reset_seconds > c.stagger_age { STAGGER_SHORT } else { STAGGER_IN_PLACE };
+        let action = if m.bits & 1 != 0 {
+            if player && m.class() != 3 {
+                continue;
+            }
+            let held = ecs.get::<&mercs2_core::RtHuman>(entity).is_ok_and(|r| r.flags_3c & 0x1C != 0);
+            if !held && physics.stagger_reset_seconds > c.stagger_age { STAGGER_SHORT } else { STAGGER_IN_PLACE }
+        } else {
+            match damage_key(m.words_18[1]) {
+                Some(k) if k == explosion || k == explosion_large => STAGGER_LONG,
+                _ => continue,
+            }
+        };
         let Ok(body) = ecs.get::<&mercs2_core::Transform>(entity).map(|t| *t) else { continue };
         let facing = body.rotation * glam::Vec3::Z;
         let (direction, heading) = stagger_direction(crate::combat::human_hit::heading(facing.x, facing.z), m.vector_24);
@@ -717,6 +742,9 @@ pub fn controllers_struck(ecs: &World, slots: &[crate::subscriber_queue::Slot], 
     }
     Ok((posts, params))
 }
+
+/// `[0xDFD67C]` = 2.0: the amount from which `0x68A450` asks the car's blow `0x68BE90` first.
+const CAR_BLOW_AMOUNT: f32 = 2.0;
 
 /// `0x68BC68..0x68BE82`: the DamageDirection of a hit along `dir` on a man heading `yaw`, and the heading his body takes for it
 /// (`+0xBC`).
