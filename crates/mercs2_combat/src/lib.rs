@@ -246,8 +246,6 @@ mod tests {
         }
     }
 
-    static NO_LINKS: mercs2_core::RuntimePhysicalLinks = mercs2_core::RuntimePhysicalLinks::new();
-
     /// A fire host no test here asks: these worlds hold no RuntimeWeapon row.
     struct Unasked;
 
@@ -325,7 +323,8 @@ mod tests {
     }
 
     fn frame() -> GameplayFrame<'static> {
-        GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links: &NO_LINKS, actors: &NoPhysicsActorRows }
+        let links: &'static _ = Box::leak(Box::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+        GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; mercs2_core::hibernation::MAX_VIEWERS], links, actors: &NoPhysicsActorRows }
     }
 
     /// The full `WeaponSystem` tick drives the lock FSM to a lock on the target, and the locked shot is
