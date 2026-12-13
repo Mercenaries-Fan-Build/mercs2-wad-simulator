@@ -5162,6 +5162,16 @@ impl Links {
         }
     }
 
+    /// [`Self::insert_body`] for a person's ragdoll.
+    pub(crate) fn put_on_body(&mut self, body: usize, link: Link) {
+        self.insert_body(body, link);
+    }
+
+    /// [`Self::remove_body`] for a person's ragdoll.
+    pub(crate) fn take_off_body(&mut self, body: usize) {
+        self.remove_body(body);
+    }
+
     /// Take the link off `body` (its teardown: off the walker list, `0x41E611` / `0x41E61C`) and out of its
     /// owner's list.
     fn remove_body(&mut self, body: usize) -> Option<Link> {
@@ -5726,6 +5736,8 @@ pub struct HavokGame {
     /// instant seat posts into it ([`crate::riding::drain_seat_changes`]), and the HumanStateMachine's event reader
     /// takes its messages after the seat pump ([`crate::spawn::hsm_ring_reader`]).
     pub ai_ring: crate::subscriber_queue::AiRingGame,
+    /// The people's ragdolls (PhysicsActorRagdoll `0x017BF928`, [`crate::ragdoll`]).
+    pub ragdolls: crate::ragdoll::Ragdolls,
 }
 
 pub use crate::subscriber_queue::LinkEvent;
@@ -5791,6 +5803,9 @@ impl HavokGame {
     /// phantom without a link is an error.
     pub fn remove_human(&mut self, world: &mut HavokWorld, actor: mercs2_physics::hkp::character::HumanPhysicsActor) -> Result<(), String> {
         let p = actor.phantom();
+        if let Some(guid) = self.links.by_phantom.get(&p).map(|l| l.owner.guid) {
+            crate::ragdoll::remove(self, world, guid);
+        }
         self.phantom_physics_off(world, p)?;
         actor.release(world);
         self.links.remove_phantom(p)?;
