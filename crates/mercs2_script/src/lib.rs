@@ -2908,7 +2908,7 @@ impl ScriptHost {
             (chosen, plan)
         };
         if let Some(label) = plan {
-            ca::send_message(&self.lua, label.as_deref(), player)?;
+            ca::send_message(&self.lua, self.loader.env(pandemic_hash_m2("MrxGuiHudMelee")), label.as_deref(), player)?;
         }
         Ok(chosen.map(|c| c.0))
     }
