@@ -1398,6 +1398,7 @@ impl Mercs2Game {
         );
         // One delete queue `0x016E9778`: the loadout bindings write it, the frame's consumer drains it.
         runtime.gameplay.attach_delete_queue(script_host.borrow().delete_queue());
+        runtime.gameplay.attach_kill_queue(script_host.borrow().kill_queue());
         let view_distance = mercs2_engine::projection::view_distance(&wadpath).unwrap_or_else(|e| {
             eprintln!("mercs2_game: {e}");
             std::process::exit(1);
@@ -2667,6 +2668,12 @@ impl Mercs2Game {
                 assert_eq!(physics, data.player_physics, "[havok] the hero's row template carries another _HumanPhysics record than its named template");
                 // The hero's listeners from `_HumanPhysics`' on (its physics actor, its animation controller, its
                 // `RuntimeInventory`) ran in its activation's complete, as every human's do, when the boot drained them.
+                // His RuntimeHealth: the hero entity the activation made has none; the row is his `Health` (`FUN_006654B0`).
+                if ctx.world.borrow().get::<&mercs2_core::Health>(pe).is_err() {
+                    if let Some(h) = stream.borrow().health_row(guid) {
+                        let _ = ctx.world.borrow_mut().insert_one(pe, mercs2_core::Health::new(h));
+                    }
+                }
                 let riding = stream.borrow().riding_of(guid);
                 let phantom = ctx.world.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(pe).ok().map(|a| a.phantom());
                 let cheat = ctx.world.borrow().get::<&mercs2_engine::combat::CheatInfiniteAmmo>(pe).is_ok();
