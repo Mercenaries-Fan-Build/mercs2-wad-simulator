@@ -5103,7 +5103,8 @@ impl Mercs2Game {
         use mercs2_engine::game_world::SeatedNode;
         let (Some(stream), Some(anim)) = (self.stream.as_ref(), self.human_anim.as_ref()) else { return false };
         let sw = stream.borrow();
-        let Some(seat) = sw.entrance_seat(entrance, rider) else { return false };
+        let player = self.script_host.borrow().is_player(rider);
+        let Some(seat) = sw.entrance_seat(entrance, if player { rider } else { 0 }) else { return false };
         let vehicle = sw.seat_vehicle(seat);
         let Some(template) = self.guids.borrow().scene(vehicle).map(|r| r.template) else { return false };
         let Some(seat_name) = sw.seat_template(seat).map(|s| s.name) else { return false };
@@ -5188,7 +5189,8 @@ impl Mercs2Game {
     /// HumanStateMachine row, one in a state other than seated, or a vehicle whose exit handles do not resolve is left by the
     /// immediate exit `0x53AD30` (named once).
     fn run_scripted_exits(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
-        let riders = self.script_host.borrow_mut().take_animated_exits();
+        let mut riders = self.script_host.borrow_mut().take_animated_exits();
+        riders.append(&mut self.runtime.havok_game.seat_exits);
         for rider in riders {
             let seat_vehicle = self.stream.as_ref().and_then(|sw| {
                 let sw = sw.borrow();
@@ -5676,8 +5678,13 @@ impl Mercs2Game {
             let rng = self.script_host.borrow().game_rng();
             let players = self.script_host.borrow().player().roster.iter().filter(|p| p.character != 0).map(|p| (p.character as u32, self.player.gait as u8)).collect();
             let mut asks = mercs2_engine::minds::Asks { havok: &self.runtime.havok, game: &self.runtime.havok_game, rng: &rng, reported: &mut self.mapper_reported, claims: Default::default(), throw_wait: 0.0, vehicles: Default::default(), players };
-            mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &shots, &mut asks)
+            let orders = mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &shots, &mut asks);
+            self.script_host.borrow_mut().orders_over(mercs2_engine::minds::orders_over(&mut ai));
+            orders
         };
+        for event in mercs2_engine::minds::link_posts(&orders) {
+            self.runtime.havok_game.post_link_event(&event);
+        }
         if orders.is_empty() {
             return;
         }
