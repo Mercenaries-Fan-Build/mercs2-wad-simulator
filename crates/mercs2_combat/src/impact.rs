@@ -1,15 +1,14 @@
 //! Impact-output channel — the **producer side** of the hit-FX pipeline.
 //!
-//! Every resolved combat hit (a hitscan bullet striking a surface, a projectile's direct impact, an
-//! explosion detonating) emits an [`Impact`] record. Downstream presentation systems — the **decal**
+//! Every resolved combat hit (a hitscan bullet striking a surface, a projectile's direct impact) emits
+//! an [`Impact`] record. Downstream presentation systems — the **decal**
 //! table (`decaltable 0x3B0AABF8`: bullet holes / explosion marks / blood splatter) and the **PgFX
 //! particle** system (impact sprays / scorch puffs) — consume these to spawn their world FX. This crate
 //! only *produces* the records; the decal/particle consumers are wired in the game layer (no
 //! leaf→leaf edge, carve rule §4).
 //!
-//! The three [`ImpactKind`] variants are exactly the combat-produced entries the `decaltable`
-//! definition enumerates (`docs/type_hash_registry.md` §`0x3B0AABF8`): bullet holes, explosion marks,
-//! and blood splatter. Tyre-track / burnout decals exist in the same table but are produced by the
+//! The [`ImpactKind`] variants are entries the `decaltable` definition enumerates
+//! (`docs/type_hash_registry.md` §`0x3B0AABF8`): bullet holes and blood splatter. Tyre-track / burnout decals exist in the same table but are produced by the
 //! vehicle system, not combat, so they are intentionally out of scope here.
 //!
 //! # Surface-normal derivation (honesty boundary)
@@ -19,8 +18,9 @@
 //!   unit-ish vector; if the query returns a degenerate (zero) normal, we fall back to the **negated
 //!   shot/projectile travel direction** (a face pointing back at the shooter — the conventional
 //!   bullet-decal orientation).
-//! - **Explosions** have no single surface (a radial blast), so the normal is a fixed **world-up**
-//!   (`+Y`, canonical game space) — an FX-orientation convention, not a measured surface.
+//!
+//! An explosion is no impact: what it shows comes with its template ([`crate::explosion`]).
+//!
 //! `// CONFIRM-LIVE:` the exe's decal/particle placement reads the actual struck triangle's normal and
 //! material id from the physics contact; that contact data lands with the physics system (`DEFERRED.md`).
 
@@ -32,8 +32,6 @@ use glam::Vec3;
 pub enum ImpactKind {
     /// A round struck world geometry or a non-character body — a **bullet hole** decal + spark/dust.
     Bullet,
-    /// A blast detonated — an **explosion mark** (scorch) decal + fireball/smoke.
-    Explosion,
     /// A round struck a person (a [`mercs2_core::Human`]-bearing entity) — a **blood
     /// splatter** decal + blood spray. A damageable non-human (vehicle, destructible prop) is a
     /// `Bullet`, not blood: carrying `Health` is not what makes a target bleed.
@@ -126,21 +124,6 @@ impl Impact {
         }
     }
 
-    /// An explosion detonation at `center`. A radial blast has no single surface, so the FX faces
-    /// world-up (`+Y`, canonical game space) — see the module docs.
-    pub fn explosion(center: Vec3) -> Self {
-        Impact {
-            position: center,
-            normal: Vec3::Y,
-            kind: ImpactKind::Explosion,
-            target: None,
-            damage_key: 0,
-            hurts: false,
-            shape_key: 0,
-            link_index: 0,
-            hit_serial: 0,
-        }
-    }
 }
 
 /// Return `surface_normal` normalized if it is a usable direction, else a unit facing back along the
@@ -184,7 +167,6 @@ mod tests {
         let i = Impact::from_hit(Vec3::ZERO, Vec3::Y, Vec3::Z, false).on(0x4000_000E, 0x1234);
         assert_eq!(i.target, Some(ImpactTarget { guid: 0x4000_000E, node: 0x1234 }));
         assert_eq!(Impact::from_hit(Vec3::ZERO, Vec3::Y, Vec3::Z, false).target, None);
-        assert_eq!(Impact::explosion(Vec3::ZERO).target, None);
     }
 
     #[test]
@@ -193,14 +175,5 @@ mod tests {
         assert!(!i.hurts, "no damage cell: matrix B");
         assert!(i.hurting(true).hurts);
         assert!(!i.hurting(true).hurting(false).hurts);
-        assert!(!Impact::explosion(Vec3::ZERO).hurts);
-    }
-
-    #[test]
-    fn explosion_faces_world_up() {
-        let e = Impact::explosion(Vec3::new(5.0, 0.0, 5.0));
-        assert_eq!(e.kind, ImpactKind::Explosion);
-        assert_eq!(e.normal, Vec3::Y);
-        assert_eq!(e.position, Vec3::new(5.0, 0.0, 5.0));
     }
 }
