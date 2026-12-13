@@ -70,6 +70,17 @@ impl PropRuntime {
         &self.notifications
     }
 
+    /// The door notifications posted since the last call: the records the doors put on the door ring
+    /// (`FUN_004E57D0`, [`crate::door_ring`]).
+    pub fn take_notifications(&mut self) -> Vec<DoorMessage> {
+        std::mem::take(&mut self.notifications)
+    }
+
+    /// Whether the entity has a door controller.
+    pub fn has_doors(&self) -> bool {
+        self.controllers.controllers().iter().any(|c| matches!(c, BoneController::Door(_)))
+    }
+
     /// The bone controllers.
     pub fn controllers(&self) -> &BoneControllerRuntime {
         &self.controllers
