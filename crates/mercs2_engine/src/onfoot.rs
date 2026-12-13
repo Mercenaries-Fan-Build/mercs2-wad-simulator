@@ -653,7 +653,7 @@ mod tests {
 
     /// An empty gun with no reserve dry-fires: the stance-2 post (`0x69DA20`) and the dry fire on the press
     /// (`firing::dry_fire`, `{weapon, 0x12EBCA98, 0, 0}`), then the event 0x4997B44A (reported); a gun that can reload
-    /// asks Reload (reported, a VM entry). The latch (set by a CanFire frame, `0x69D8E1`) dry-fires on a held frame
+    /// asks Reload (the body, `reload::reload`). The latch (set by a CanFire frame, `0x69D8E1`) dry-fires on a held frame
     /// without a press, once.
     #[test]
     fn an_empty_gun_dry_fires_and_a_short_clip_reloads() {
@@ -678,8 +678,10 @@ mod tests {
         assert_eq!(w.posts.len(), 1, "a held frame with the latch clear posts nothing");
         let mut w = armed();
         w.rw.clip = 0;
-        m.map(&record(&[FIRE], 0), holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
-        assert_eq!(w.reports, [0x0051_F830]);
+        let out = m.map(&record(&[FIRE], 0), holding(&p, Stance::Neutral, &w.inv), DT, &mut w).unwrap();
+        assert_eq!(out.reload.posts.iter().map(|r| r[1]).collect::<Vec<_>>(), [reload::ACTION_RELOAD_IDLE], "the held empty trigger starts the reload body");
+        assert_eq!(w.rw.state & reload::RW_RELOADING, reload::RW_RELOADING);
+        assert_eq!(w.rw.clip, 0, "no round moves until the clip's reloadweapon event");
     }
 
     /// W runs along the camera's look; the Walk key makes it 0.4; A goes to the camera's left (+X when
