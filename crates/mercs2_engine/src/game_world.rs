@@ -5450,13 +5450,15 @@ impl StreamingWorld {
     }
 
     /// A thrown object appears in the hand (`createexplosiveprop`, `0x51B91D` -> `0x51A260`): the template `template` is
-    /// spawned at `pos` and linked to `owner`'s hardpoint `hand` as `Object.Attach` links a child
+    /// spawned at `pos` and linked to `owner`'s hardpoint that `weapon`'s WeaponThrown row names (`0x51A352`, left or right hand) as `Object.Attach` links a child
     /// ([`mercs2_core::LinkRecord::attached_instance_at`]; INFERRED to be what `0x51A260` hangs, the node is not read), its
     /// bodies held out of the Havok world until [`Self::release_object`]. Its fuse is the template's `TriggerOnTimer`
     /// (STAND-IN: [`crate::combat::thrown::FUSE`] and the response [`crate::combat::thrown::BLAST`], the values the shipped
     /// `Grenade Projectile` row holds; the component's reader is not ported), running from here. Answers the key.
-    pub fn hold_object(&mut self, world: &mut mercs2_core::World, template: u32, owner: u32, hand: u32, pos: [f32; 3]) -> Result<Option<u32>, String> {
-        let key = self.with_effects(world, |sw| sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 0))?;
+    pub fn hold_object(&mut self, world: &mut mercs2_core::World, template: u32, owner: u32, weapon: u32, pos: [f32; 3]) -> Result<Option<u32>, String> {
+        let Some(row) = self.weapon_thrown_row(weapon)? else { return Err(format!("0x{weapon:08X}: `0x51A260` finds no WeaponThrown row for the thrown weapon")) };
+        let hand = crate::combat::thrown::hand_hardpoint(row.left_handed);
+        let key =self.with_effects(world, |sw| sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 0))?;
         if let Some(key) = key {
             self.held.insert(key);
             self.physical_link_insert(owner, key, key, mercs2_core::LinkRecord::attached_instance_at(hand, key))?;
