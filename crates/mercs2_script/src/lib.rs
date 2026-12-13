@@ -312,6 +312,13 @@ pub trait EngineHost {
         let _ = (centre, radius, filter);
         Vec::new()
     }
+    /// `Pg.FastCollectBuildings` (`0x005D45A0` → `0x005D3950` with class 6): the objects of class 6 whose position
+    /// (`FUN_00665AF0`) is within `radius` of `centre` (a radius of 0 or less tests no distance) and that pass the
+    /// fifth argument's filter. A host with no world has none.
+    fn objects_of_class_in_sphere(&mut self, class: i32, centre: [f32; 3], radius: f32, filter: Option<&str>) -> Vec<u64> {
+        let _ = (class, centre, radius, filter);
+        Vec::new()
+    }
     /// `Object.GetYaw` (`0x005CC4E0`): the heading in degrees, `None` when GetTransform (`FUN_00665AF0`) finds no
     /// row for `guid`, which the binding pushes as nil (`0x005CC563` → `0x005CC5B0`).
     fn object_get_yaw(&mut self, guid: u64) -> Option<f32> {
