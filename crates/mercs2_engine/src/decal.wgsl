@@ -9,6 +9,8 @@
 
 struct Cam { view_proj: mat4x4<f32> };
 @group(0) @binding(0) var<uniform> cam: Cam;
+@group(1) @binding(0) var picture: texture_2d<f32>;
+@group(1) @binding(1) var picture_samp: sampler;
 
 struct VSOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -34,6 +36,12 @@ fn vs_decal(
 
 @fragment
 fn fs_decal(in: VSOut) -> @location(0) vec4<f32> {
+    // A mark of the model's own triangles: the picture the effect row names, at the coordinates the triangle search gave.
+    if (in.category > 4.5) {
+        let c = textureSampleLevel(picture, picture_samp, in.uv, 0.0);
+        if (c.a <= 0.003) { discard; }
+        return vec4<f32>(c.rgb, c.a * in.alpha);
+    }
     let r = length(in.uv);
     // Radial footprint falloff (1 at centre → 0 at the quad edge); cull outside the disc.
     let falloff = smoothstep(1.0, 0.45, r);
