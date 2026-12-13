@@ -103,6 +103,9 @@ pub struct OnFootContext<'a> {
     pub in_game: bool,
     /// `player+0x124`: the aim point PlayerReticleUpdate left.
     pub aim_point: [f32; 3],
+    /// `player+0x13C`: the reticle ray's direction, the vector `0x69B9A0` throws along (the camera's look tilted up by the
+    /// reticle's screen height, `0x6A2A01`).
+    pub reticle_direction: Vec3,
     /// `0x51DB20(character)`: the Run / Idle choice of the reload body, from the Xbox twin `FUN_82282CC8` (INFERRED, Xbox
     /// twin; the PC virtual `+0xE0` is a VM slot, unread): crouched, any movement; standing, faster than a walk.
     pub moving: bool,
@@ -351,7 +354,7 @@ impl OnFootMapper {
                     }
                 } else if rec.released(pad::SECONDARY_ATTACK) && self.grenade_held {
                     self.grenade_held = false;
-                    let (speed, dir) = crate::combat::thrown::throw_launch(&crate::combat::thrown::ThrownTable::GRENADE, ctx.look, ctx.player_entry);
+                    let (speed, dir) = crate::combat::thrown::throw_launch(&crate::combat::thrown::ThrownTable::GRENADE, ctx.reticle_direction, ctx.player_entry);
                     throws.push(ThrowEvent::Release { weapon: secondary, speed, dir });
                 }
             }
@@ -539,7 +542,7 @@ mod tests {
             local: true,
             remote: false,
             in_game: true,
-            aim_point: [1.0, 2.0, 3.0], moving: false, player_entry: false,
+            aim_point: [1.0, 2.0, 3.0], reticle_direction: Vec3::Z, moving: false, player_entry: false,
             posture: crate::spawn::DEFAULT_STANCE,
         }
     }
