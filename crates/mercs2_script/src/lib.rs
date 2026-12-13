@@ -2892,6 +2892,21 @@ impl ScriptHost {
         crate::bindings::event::fire_object_in_seat(&self.lua, occupant, vehicle, seat, action)
     }
 
+    /// The context-action store of `Pg.AddContextAction` (`0x017BFF18`).
+    pub fn context_actions(&self) -> crate::bindings::context_action::Shared {
+        crate::bindings::context_action::shared(&self.lua)
+    }
+
+    /// Call `SetContextActionMessage(label, player)` (`0x4B3AEF`).
+    pub fn send_context_message(&self, label: Option<&str>, player: u64) -> LuaResult<()> {
+        crate::bindings::context_action::send_message(&self.lua, label, player)
+    }
+
+    /// Fire the `ContextAction` handlers of `(player, object)`; how many ran.
+    pub fn fire_context_action(&self, player: u64, object: u64) -> LuaResult<usize> {
+        crate::bindings::event::fire_context_action(&self.lua, player, object)
+    }
+
     /// Restart this VM's random sequence from `seed` — the one state behind `Math.randi`/`Math.randf`
     /// and `math.random` (see [`bindings::ScriptRng`]). Every VM starts at
     /// [`bindings::DEFAULT_RNG_SEED`]; the same seed and the same calls give the same draws.
