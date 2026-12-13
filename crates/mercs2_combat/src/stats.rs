@@ -470,6 +470,21 @@ pub struct WeaponTemplates {
     pub spawn_on_death: BTreeMap<u32, Vec<SpawnOnDeath>>,
     /// `ExplosionFudge.ForceFudgeFactor` (container `0x017BC638`): the factor on a blast's push of an object of the template.
     pub explosion_fudge: BTreeMap<u32, f32>,
+    /// `CameraShake` (container `0x017BCE58`): what each template does to the camera when it wakes.
+    pub camera_shake: BTreeMap<u32, CameraShake>,
+}
+
+/// A `CameraShake` row, read by its complete `0x00667B00`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraShake {
+    /// `+0x00` `CameraShakeTypeEnum`.
+    pub kind: u32,
+    /// `+0x04`.
+    pub amplitude: f32,
+    /// `+0x08`, seconds.
+    pub duration: f32,
+    /// `+0x0C`: not 0 posts nothing.
+    pub dormant: u32,
 }
 
 impl WeaponTemplates {
@@ -536,6 +551,9 @@ impl WeaponTemplates {
             })?,
             spawn_on_death: read_spawn_on_death(we)?,
             explosion_fudge: read_class(we, "ExplosionFudge", |f| f.f32("ForceFudgeFactor"))?,
+            camera_shake: read_class_first(we, "CameraShake", |f| {
+                Ok(CameraShake { kind: f.word("TYPE")?, amplitude: f.f32("Amplitude")?, duration: f.f32("Duration")?, dormant: f.word("Dormant")? })
+            })?,
         })
     }
 }
