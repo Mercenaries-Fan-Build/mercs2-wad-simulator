@@ -2879,6 +2879,8 @@ pub struct StreamingWorld {
     hidden: std::collections::HashSet<u32>,
     model_refs: std::collections::HashMap<u32, u32>,
     anim_store: std::collections::HashMap<u32, crate::scene::ModelAnim>,
+    /// The triangles a bullet's mark is cut from, by model hash ([`Self::surface_model`]).
+    surface_models: std::collections::HashMap<u32, std::rc::Rc<Vec<mercs2_decal::surface::SurfacePart>>>,
     /// Each loaded model's nodes: name hash and place in model space at rest ([`node_places`];
     /// row-vector, the translation in row 3). A seat is placed at the node its `SeatLink` names.
     model_nodes: std::collections::HashMap<u32, Vec<(u32, [[f32; 4]; 4])>>,
@@ -3201,6 +3203,7 @@ impl StreamingWorld {
             hidden: std::collections::HashSet::new(),
             model_refs: std::collections::HashMap::new(),
             anim_store: std::collections::HashMap::new(),
+            surface_models: std::collections::HashMap::new(),
             model_nodes: std::collections::HashMap::new(),
             link_tree: crate::link_tree::LinkTree::new(),
             model_states: std::collections::HashMap::new(),
@@ -7735,6 +7738,41 @@ impl StreamingWorld {
         let nodes = self.resource_node_array(inst.model)?;
         find_transforms(lookup, hash, Some(InstancePose { records: &inst.pose, root_node: inst.root_node, table: &table }), Some(&nodes))
             .map_err(|e| format!("0x{key:08X} (model 0x{:08X}): {e}", inst.model))
+    }
+
+    /// The triangles of `key`'s model that a bullet's mark is cut from (`FUN_00499810`'s parts: every drawn group of every
+    /// block, a skinned group left out) with the surface key of each range's material, and the matrix of the object's frame
+    /// (the RuntimeSceneObject's position and rotation) that takes them into the world. `None` for an object with no
+    /// RuntimeSceneObject (the test level's ground, a terrain cell). The parts are read from the archive once per model.
+    pub fn surface_model(&mut self, key: u32) -> Result<Option<(std::rc::Rc<Vec<mercs2_decal::surface::SurfacePart>>, [f32; 16])>, String> {
+        let (model, frame) = {
+            let guids = self.guids.borrow();
+            let Some(r) = guids.runtime_scene(key) else { return Ok(None) };
+            let Some(inst) = guids.model_instance(r.model_instance) else {
+                return Err(format!("0x{key:08X}'s RuntimeSceneObject names the model instance {}, which the GuidMap does not hold", r.model_instance));
+            };
+            (inst.model, pose_record_matrix(&mercs2_core::PoseRecord { pos: r.pos, counter: 0, quat: r.quat }))
+        };
+        if let Some(p) = self.surface_models.get(&model) {
+            return Ok(Some((p.clone(), frame)));
+        }
+        let m = crate::model::Model::load(&mut self.wad, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        let mut parts = Vec::new();
+        for r in &m.rungs {
+            for d in r.draws.iter().filter(|d| !d.skinned) {
+                let (s, n) = (d.index_start as usize, d.index_count as usize);
+                let ix = r.indices.get(s..s + n).ok_or_else(|| format!("model 0x{model:08X}: a draw runs past its block's indices"))?;
+                let v = |i: u32| r.vertices.get(i as usize).map(|v| mercs2_core::glam::Vec3::from(v.pos)).ok_or_else(|| format!("model 0x{model:08X}: an index names no vertex"));
+                let mut tris = Vec::with_capacity(n / 3);
+                for t in ix.chunks_exact(3) {
+                    tris.push([v(t[0])?, v(t[1])?, v(t[2])?]);
+                }
+                parts.push(mercs2_decal::surface::SurfacePart { rung: r.level, node: d.node, surface_key: d.surface_key, tris });
+            }
+        }
+        let parts = std::rc::Rc::new(parts);
+        self.surface_models.insert(model, parts.clone());
+        Ok(Some((parts, frame)))
     }
 
     /// [`Self::instance_hardpoint_local`] for the callers that pass `key`'s record as `elem`. The dock pick (`push 0` at
