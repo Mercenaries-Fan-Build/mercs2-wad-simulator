@@ -65,6 +65,7 @@ pub mod lua_surface;
 pub mod projectile;
 pub mod ragdoll;
 pub mod reload;
+pub mod switch;
 pub mod round_spawn;
 pub mod stats;
 
