@@ -2081,7 +2081,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // `ChangeLineRegionSetting` names are entities of the `layers_static` block and arrive with its layers.
         let mercs2_engine::atmosphere_regions::AtmosphereRegionData { regions, settings, global } = atmosphere;
         let outside = mercs2_engine::atmosphere_regions::AtmosphereRegionData { global, ..Default::default() };
-        self.script_host.borrow().atmosphere_regions().borrow_mut().load(outside).unwrap_or_else(|e| panic!("[atmo] {e}"));
+        self.script_host.borrow().atmosphere_regions().borrow_mut().set_data(outside).unwrap_or_else(|e| panic!("[atmo] {e}"));
         self.static_block = Some(StaticBlock { spawners: population_block, regions, settings });
         // The scripts' boot starts here and `settle` carries it on, a round a frame.
         self.script_host.borrow_mut().set_boot_context(self.hero_character.clone());
