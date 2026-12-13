@@ -2223,7 +2223,9 @@ pub fn update_human_controllers(
         let ControllerUpdate { dispatched, released, captures: _, mut unported, civ_update, posts, clip_events: action_events, ragdoll } = update;
         clip_events.extend(action_events);
         let mut stance_unported = Vec::new();
-        if matches!(c.node, Some(StanceNode::Soldier(_))) {
+        // A stance on foot without a node (behind cover, lying): his action alone poses and moves him.
+        let action_alone = c.node.is_none() && c.action.is_some() && hsm.stance != mercs2_formats::anim_select::STANCE_IN_VEHICLE;
+        if action_alone || matches!(c.node, Some(StanceNode::Soldier(_))) {
             let sk = world.skeleton(guid).map_err(|e| format!("0x6899D6 (human 0x{guid:08X}): {e}"))?;
             let mut soldier_unported = Vec::new();
             let palette = {
@@ -2477,7 +2479,8 @@ fn controller_pose(
 
 /// The soldier node's share of one controller Update: the Result root's pose ([`controller_pose`], the samplers' clips read
 /// through `clips`), then the same slot-5 sequence and palette as a civilian ([`civ_palette_of`]) on `records`, the model
-/// instance's own records. The node's Update already ran in the controller's Update. `None` as for [`civ_step`].
+/// instance's own records. The node's Update already ran in the controller's Update. Someone in a stance without a node is posed
+/// by his action the same way. `None` as for [`civ_step`].
 pub fn soldier_step(
     c: &mut HumanAnimationControllerNEW,
     sk: &CivSkeleton,
@@ -2486,7 +2489,7 @@ pub fn soldier_step(
     unported: &mut Vec<u32>,
 ) -> Result<Option<Vec<[[f32; 4]; 4]>>, String> {
     let guid = c.guid;
-    if !matches!(c.node, Some(StanceNode::Soldier(_))) {
+    if matches!(c.node, Some(StanceNode::Civ(_))) {
         return Err(format!("soldier 0x{guid:08X}: its stance node is not a soldier node"));
     }
     let Some(pose) = controller_pose(c, sk, records, clips, unported)? else { return Ok(None) };
