@@ -208,6 +208,57 @@ pub struct BoxQuery {
     pub layer_mask: u32,
 }
 
+/// The capsule query of the one caller of `0x4047E0` (`0x533EC0`): the capsule `0x8A9D00(radius, vertexA, vertexB)` at the
+/// identity-rotation transform (`0x88D070` of the quaternion `[0xBF6360]` = (0, 0, 0, 1)) whose translation is `position`
+/// (`0x4047FA..0x404818`, w 0), and the layer mask `0x403EC0` takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CapsuleQuery {
+    pub vertex_a: [f32; 3],
+    pub vertex_b: [f32; 3],
+    pub radius: f32,
+    pub position: [f32; 3],
+    pub layer_mask: u32,
+}
+
+/// The game's capsule query `0x4047E0` over `bp`: the same core as [`box_query`] (`0x403EC0`, called at `0x4048B4` as
+/// `0x4046C4` calls it) with a capsule for the box. The capsule's vertices have w 0 (`xorps` at `0x404862`, `0x404875`,
+/// `0x404881`), its collidable `0x4076D0` {the capsule, key `0xFFFFFFFF`, the transform, no parent, filterInfo 0}. A pair
+/// whose agent the port does not hold is an error naming it ([`dispatch`]), never a miss.
+pub fn capsule_query<'s, H: Copy + Eq + Hash + Ord + Debug, O: PartialEq>(
+    bp: &Broadphase<H>,
+    filter: &mut GroupFilter,
+    tolerance: f32,
+    q: &CapsuleQuery,
+    collidable: &mut dyn FnMut(H) -> Result<Collidable<'s>, String>,
+    owner_of: &dyn Fn(H) -> Option<O>,
+) -> Result<BoxQueryAnswer<H, O>, String> {
+    let identity: Matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, q.position[0], q.position[1], q.position[2], 1.0];
+    let transform = matrix_to_transform(&identity);
+    let convex = super::shape::Convex::Capsule(super::shape::CapsuleShape {
+        radius: q.radius,
+        vertex_a: [q.vertex_a[0], q.vertex_a[1], q.vertex_a[2], 0.0],
+        vertex_b: [q.vertex_b[0], q.vertex_b[1], q.vertex_b[2], 0.0],
+    });
+    let mut info = 0;
+    if q.layer_mask != 0 {
+        info = BOX_QUERY_FILTER_INFO;
+        box_query_filter(filter, q.layer_mask);
+    }
+    let query = PenBody { shape: CdShape::Convex(&convex), key: NO_KEY, transform, parent: None, root: Some((Side::Query, info)) };
+    let pairs = world_get_penetrations(bp, &query, &PenInput { tolerance, filter }, collidable)?;
+    let mut owners: Vec<O> = Vec::new();
+    for p in &pairs {
+        let Side::World(h) = p.b else {
+            return Err("0x45FCB0: a pair whose cdBodyB is the query's own collidable".to_string());
+        };
+        let Some(owner) = owner_of(h) else { continue };
+        if !owners.contains(&owner) {
+            owners.push(owner);
+        }
+    }
+    Ok(BoxQueryAnswer { owners, pairs })
+}
+
 /// What `0x403EC0` leaves: the owners it appended to the caller's list (`0x4077F0`), and the collector's
 /// pairs, whose count is its return (`mov eax, edi`, `0x45FD95`).
 #[derive(Clone, Debug, PartialEq)]
