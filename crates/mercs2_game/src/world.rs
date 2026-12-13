@@ -4871,7 +4871,25 @@ impl Mercs2Game {
         // streamer inside the call; their entities follow at its next step.
         // The ground and water the frame owns are lent to the pump for its call (`Pg.SpawnFromCamera` reads them through
         // the lent reader; the population's `GameDriver` lends the same reads the same way).
+        let listener_records = self.runtime.havok_game.transition_queue.take_listener_records();
         let ground = mercs2_engine::script_host::LentGround { havok_game: &self.runtime.havok_game, havok: &self.runtime.havok, water: &self.runtime.water };
+        // The event system's listener reader of the transition queue (bit 1, `0x5EB560`): each record is tested by the
+        // `Event.HumanStateTransition` registrations (`0x5F4CE0`) and fired (`0x5F4D40`).
+        for r in listener_records {
+            let rec = mercs2_engine::script::TransitionRecord {
+                guid: r.guid,
+                stance: r.stance,
+                action: r.action,
+                old_stance: r.old_stance,
+                old_action: r.old_action,
+                word_14: r.word_14,
+            };
+            mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
+                if let Err(e) = self.script.fire_human_state_transition(rec) {
+                    eprintln!("[script] Event.HumanStateTransition: {e:?}");
+                }
+            });
+        }
         mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
             mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.fixed_dt)
         });
