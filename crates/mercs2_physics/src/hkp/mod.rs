@@ -45,6 +45,7 @@
 //! | [`narrowphase`] | the collidables and the agent entries of the islands' tracks: an entry's creation with the dispatcher's flip (`FUN_00909000`, `FUN_009090C0`), its end (`FUN_00909A20`), its step (`FUN_00909CA0`), agents #9 (with its tree branch and the nested #9 child of two MOPPs), #8, #3/#2 and #10 under the Nn, child and 1n machines, the list sort `FUN_00928B00` / `FUN_008F21A0`, the flipped-child mirror of `FUN_0090CF30`, the agents' time walk `FUN_008EB290`; the list's and the bv-tree's agent2 getPenetrations `0x8AC970` / `0x8C79E0` |
 //! | [`body`] | the bodies a model's `PHY2` records give: `FUN_0041B0D0` and CreatePhysics' mass step, with the shape tree, the filter infos, the cinfo `FUN_00418320` and the ctor `FUN_008D5570` |
 //! | [`buoyancy`] | the game's buoyancy action (vtable `0xBAA4EC`): its constructor `0x457740`, init `0x457800` and applyAction `0x458AC0` with every function it calls |
+//! | [`fake_continuous`] | the game's fake-continuous action of kind 4 (vtable `0xBAA3B0`): its constructor `0x4507E0` and step `0x4508A0` |
 //! | [`gravity_scaler`] | the game's gravity scaler action (vtable `0xBA91C4`): its constructor `0x42EEC0` and applyAction `0x42EF20` |
 //! | [`penetrations`] | the world's penetration query `0x8DBA60` with the all-pairs collector `0x8A90D0` and the agents' getPenetrations dispatch, and the game's box query `0x404630` / `0x403EC0` |
 //! | [`raycast`] | castRay (vtable `+0x20`) of the game's list `0x8C89B0`, `hkpMoppBvTreeShape` `0xA12640` with the ray VM `0xA4AC90` / `0xA49B10`, `hkpTriangleShape` `0x8ABD80` and the convex leaves and wrappers; castRayWithCollector (vtable `+0x10`) of the same shapes; the world caster `0x6B2890` / `0x6B26D0` with the layer-mask filter and the closest-hit collector `0x8BF450`; the game's clip `0x414090`; the owner raycast `0x432A30` over a phantom's cast (a trait); the AABB phantom's casts `0x8DE750` / `0x8DE940` over its overlap array; the followed-object cast `0x41C960` and the body box cast `0x41CCF0` |
@@ -81,6 +82,7 @@ pub mod entities;
 pub mod entity;
 pub mod epa;
 pub mod geometry;
+pub mod fake_continuous;
 pub mod gravity_scaler;
 pub mod ground;
 pub mod gsk;
