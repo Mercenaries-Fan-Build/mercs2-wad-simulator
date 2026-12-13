@@ -8159,6 +8159,11 @@ impl StreamingWorld {
                 let e = self.onto_bound(world, key, e)?;
                 let _ = world.insert_one(e, ModelRef { model });
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
+                // RuntimeHealth is the object's `Health` row (see the model-bearing branch below), not the vehicle bundle's
+                // placeholder pool.
+                if let Some(h) = o.health {
+                    let _ = world.insert_one(e, mercs2_core::Health::new(h));
+                }
                 // A boat's body is built by CreatePhysics from its model and its template's record. A
                 // placed one whose body cannot be built stands until it is woken, which is then refused.
                 if class == crate::vehicle::VehicleClass::Boat {
