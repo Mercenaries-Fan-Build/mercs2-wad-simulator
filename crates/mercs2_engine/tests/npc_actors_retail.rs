@@ -1714,6 +1714,9 @@ impl mercs2_engine::spawn::ControllerWorld for PassReads<'_> {
     fn is_player(&self, guid: u32) -> bool {
         self.player.is_some_and(|(key, _)| key == guid)
     }
+    fn health(&self, _guid: u32) -> Option<f32> {
+        None
+    }
 }
 
 /// The aim bit through the real per-frame path: the hero a save load spawns (`mattias`, on foot, a player) gets its soldier
