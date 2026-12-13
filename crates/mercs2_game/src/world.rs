@@ -1188,6 +1188,11 @@ pub struct Mercs2Game {
     reload_ports: mercs2_engine::combat::reload::ReloadPorts,
     /// The hero controller's own state `[ctrl+0x170]` ([`mercs2_engine::player::locomotion::air_state`]).
     air_state: mercs2_engine::player::locomotion::AirState,
+    /// The height the hero left the ground at (the controller's `+0x180`, written at the ground-to-air change `0x42AEC6`); the
+    /// landing `0x42AD40` posts the fall height from it ([`Mercs2Game::land`]).
+    fall_start_y: f32,
+    /// The fall height of a landing this frame, which the action step takes ([`Mercs2Game::land`]).
+    pending_fall: Option<f32>,
     /// The last frame's input record's held bits, which this frame's pressed and released bits are
     /// taken against (`FUN_004FB090`).
     pad_held: u32,
@@ -1465,6 +1470,8 @@ impl Mercs2Game {
             action_logged: Default::default(),
             reload_ports: mercs2_engine::combat::reload::ReloadPorts::default(),
             air_state: 0,
+            fall_start_y: 0.0,
+            pending_fall: None,
             pad_held: 0,
             car_camera: None,
             vehicle_collision: None,
@@ -3258,6 +3265,18 @@ impl Mercs2Game {
                             let character = self.script_host.borrow().local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
                             self.reload_ports.posts.push([character, event, 0]);
                         }
+                        // The airborne byte `[+0x178]` (`0x42AEAC`..`0x42AEE3`): states 1, 2 and 3. Its change to set keeps the height
+                        // (`+0x180` = the position's y, `0x42AEC6`); its change to clear is the landing `0x42AD40`.
+                        if self.air_state != previous {
+                            println!("[fall] hero air state {previous} -> {} at y {:.2} (controller state {:?})", self.air_state, self.player.pos.y, self.player.state);
+                        }
+                        let airborne = |s: u8| (1..=3).contains(&s);
+                        if airborne(self.air_state) && !airborne(previous) {
+                            self.fall_start_y = self.player.pos.y;
+                            println!("[fall] hero leaves the ground at y {:.2} (state {} after {})", self.fall_start_y, self.air_state, previous);
+                        } else if !airborne(self.air_state) && airborne(previous) {
+                            self.pending_fall = Some(self.fall_start_y - self.player.pos.y);
+                        }
                     }
                     // The hero against the moving bodies, its proxy and phantom with it: the character
                     // pass (`0x4C989C`) runs before the camera's (`0x4C998A`).
@@ -3683,6 +3702,9 @@ impl Mercs2Game {
         use mercs2_engine::combat::reload;
         let Some(_hero_e) = self.player.entity else { return };
         let character = self.script_host.borrow().local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
+        if let Some(height) = self.pending_fall.take() {
+            self.land(&ctx.world.borrow(), height);
+        }
         // `Weapon.Reload(guid, true)`: the reload body's instant branch over each asked weapon (`0x247CC20(guid, 1)`).
         let asked = self.script_host.borrow_mut().take_weapon_reloads();
         for key in asked {
@@ -3849,6 +3871,35 @@ impl Mercs2Game {
     fn owner_runs(&self) -> bool {
         let stance = if self.player.crouched { mercs2_engine::combat::reload::STANCE_CROUCHED } else { 0 };
         mercs2_engine::combat::reload::owner_runs(self.player.gait as u8, stance)
+    }
+
+    /// The hero's landing `0x42AD40` after a fall of `height` metres: the kind-7 record `{guid, 7, height}` (`0x410DB0`) and its
+    /// reader's arm `0x4B1ED0` ([`mercs2_engine::combat::fall`]): the damage message through the post `0x406170`, and the
+    /// event `FallImpactLight` / `FallImpactHeavy` for the hero's state machine unless his action is in the full ragdoll mode.
+    /// Not modelled: the player-record gate `0x6CDB70` (`+0x5C` 1 or 2 returns first), a SecuROM stub; the pump's delay (the
+    /// exe drains the ring in `0x4B1330`, the port reads the record in the frame it is made); the swims (the port's swim
+    /// posts no landing); landings of people other than the hero (no ported physics actor holds `+0x180`).
+    fn land(&mut self, world: &mercs2_core::World, height: f32) {
+        use mercs2_engine::combat::fall::{fall_impact, RAGDOLL_FULL};
+        let physics = *self.player.physics();
+        println!(
+            "[fall] hero lands after {height:.2} m (FallDistance light {} heavy {} death {}, FallDamage light {} heavy {})",
+            physics.fall_distance_light, physics.fall_distance_heavy, physics.fall_distance_death, physics.fall_damage_light, physics.fall_damage_heavy
+        );
+        let Some(impact) = fall_impact(&physics, height) else { return };
+        let character = self.script_host.borrow().local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
+        if self.action_logged.insert("fall 0x6CDB70".to_string()) {
+            println!("[unported] 0x6CDB70: the player record whose +0x5C of 1 or 2 returns before a fall damages the hero is a SecuROM stub, not read; the fall damages as if it were another value");
+        }
+        let message = mercs2_engine::combat::fall::fall_message(character, &impact);
+        println!("[fall] hero 0x{character:08X}: damage {} event {:08X?}", impact.damage, impact.event);
+        if let Err(e) = self.runtime.havok_game.post_damage_message(message) {
+            eprintln!("[fall] the damage message of the hero's landing: {e}");
+        }
+        let full_ragdoll = self.player.entity.and_then(|e| world.get::<&mercs2_engine::player::state_table::HsmRecords>(e).ok().and_then(|h| h.current_action().map(|a| a.ragdoll))) == Some(RAGDOLL_FULL);
+        if let (Some(event), false) = (impact.event, full_ragdoll) {
+            self.hero_post(event);
+        }
     }
 
     /// Post the action `action` for the hero into the AI message ring at the next action step (`FUN_00423D10`: `{character, action, 0}`).
