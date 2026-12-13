@@ -12,7 +12,9 @@
 use mercs2_core::glam::Vec3;
 
 use crate::actions::Action;
+use crate::components::AiBehavior;
 use crate::fight::{Aim, WeaponFacts};
+use crate::place::Place;
 use crate::planner::{self, kind, StartFacts};
 
 /// The goals an agent holds at most (`0x5684BB`).
@@ -297,6 +299,25 @@ pub struct Own {
     pub seat_link: bool,
     /// The weapon in his hands.
     pub weapon: Option<WeaponFacts>,
+    /// The action and the stance his HumanStateMachine is in (`inner + 0xC`, `+0x10`).
+    pub action: u32,
+    pub stance: u32,
+    /// The middle of his body.
+    pub middle: Vec3,
+    /// What he may not do (`AiBehavior`).
+    pub behavior: AiBehavior,
+}
+
+/// What a mind asks of the world while it thinks.
+pub trait MindWorld {
+    /// Whether a person may step from one point to the other: nothing solid is between them but `own` and `target`.
+    fn free(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool;
+    /// A draw of the game's random numbers (`0xDFCBAC`), in [0, 1).
+    fn unit(&mut self) -> f32;
+    /// The same, as a whole number.
+    fn draw(&mut self) -> u32;
+    /// Something the exe does at `address` that the port does not.
+    fn unported(&mut self, what: &'static str, address: u32);
 }
 
 /// An order to the person's body or weapon. The first three are the records `0x4BDEE0` queues, by their kind.
@@ -314,6 +335,8 @@ pub enum Command {
     Press { weapon: u32 },
     /// `0x51DFA0`
     Release { weapon: u32 },
+    /// An event for his HumanStateMachine ([`crate::place::event`]), posted at `0x423D10`.
+    Act(u32),
 }
 
 /// What the run of an action answers (`0x581D60`).
@@ -343,9 +366,10 @@ pub struct Mind {
     pub orders: Orders,
     /// `outer + 0x7CC` is 0: he does nothing (`Ai.Enable`).
     pub off: bool,
-    /// `Pacifist`: he takes nobody for a target by himself. INFERRED from the name and the scripts' hostages; the exe's
-    /// reader of the flag is not read.
-    pub pacifist: bool,
+    /// What he may not do: his template's `AiBehavior` with what the scripts said (`Ai.SetState`); `None` until either is
+    /// asked for. `Pacifist`: he takes nobody for a target by himself, INFERRED from the name and the scripts' hostages;
+    /// the exe's reader of that flag is not read.
+    pub behavior: Option<AiBehavior>,
     known: Vec<Known>,
     /// Slot 2 of the targets (`outer + 0x1454`) and its weight (`+0x1470`): whom he fights.
     target: Option<(u32, f32)>,
@@ -354,6 +378,8 @@ pub struct Mind {
     alert: f32,
     /// `inner + 0x5C`
     aim: Aim,
+    /// `inner + 0x130`
+    place: Place,
 }
 
 /// The alert counter goes up by one while he has a target, to this at most, and down by a half a think without one
@@ -412,18 +438,18 @@ impl Mind {
     }
 
     /// `0x572780`. An action whose body the port does not run, and a goal kind it has no state for, are handed to
-    /// `unported`: he stands still through the one, and the other is refused.
-    pub fn think(&mut self, own: &Own, people: &[Person], dt: f32, unported: &mut dyn FnMut(&'static str, u32)) -> Vec<Command> {
+    /// [`MindWorld::unported`]: he stands still through the one, and the other is refused.
+    pub fn think(&mut self, own: &Own, people: &[Person], dt: f32, world: &mut dyn MindWorld) -> Vec<Command> {
         let mut out = Vec::new();
         if self.off {
             self.end_step(own, &mut out);
-            *self = Mind { off: true, pacifist: self.pacifist, ..Mind::default() };
+            *self = Mind { off: true, behavior: self.behavior, ..Mind::default() };
             return out;
         }
         self.sense(own, people, dt);
         self.goals.push_standing();
-        self.replan(own, people, &mut out, unported);
-        self.step(own, dt, &mut out, unported);
+        self.replan(own, people, &mut out, world);
+        self.step(own, dt, &mut out, world);
         self.goals.fade();
         self.alert = if self.target.is_some() { (self.alert + 1.0).min(ALERT_MOST) } else { (self.alert - ALERT_LOSS).max(0.0) };
         out
@@ -515,7 +541,7 @@ impl Mind {
             self.target = None;
         }
         // `0x587240`: without a weapon nobody is worth attacking; beyond its reach an enemy weighs half
-        let Some(weapon) = own.weapon.filter(|_| !self.pacifist) else {
+        let Some(weapon) = own.weapon.filter(|_| !own.behavior.pacifist) else {
             self.target = None;
             return;
         };
@@ -533,7 +559,7 @@ impl Mind {
     }
 
     /// `0x571E70`: a changed first goal gets a new plan; one that has none is over.
-    fn replan(&mut self, own: &Own, people: &[Person], out: &mut Vec<Command>, unported: &mut dyn FnMut(&'static str, u32)) {
+    fn replan(&mut self, own: &Own, people: &[Person], out: &mut Vec<Command>, world: &mut dyn MindWorld) {
         let ordered = self.ordered();
         if !(if ordered { self.orders.changed } else { self.goals.changed }) {
             return;
@@ -548,7 +574,7 @@ impl Mind {
         start.targets[0] = self.target.is_some() || goal.kind == kind::ATTACK;
         let state = planner::goal_state(goal.kind, start.kind == 0);
         if state.is_none() {
-            unported("a goal kind with no state in the port", goal.kind);
+            world.unported("a goal kind with no state in the port", goal.kind);
         }
         let steps = state.and_then(|s| planner::plan_for(goal.kind, &s, &start, own.seat_link, ordered, &[]));
         let Some(steps) = steps else {
@@ -588,14 +614,14 @@ impl Mind {
 
     /// `0x572140` with `0x581D60`: the current step starts when it is new, runs, and hands over to the next when it is
     /// done; after the last, or when it fails, the goal is over.
-    fn step(&mut self, own: &Own, dt: f32, out: &mut Vec<Command>, unported: &mut dyn FnMut(&'static str, u32)) {
+    fn step(&mut self, own: &Own, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) {
         let Some(action) = self.action() else { return };
         // `0x581D30`, `0x54D1C0`: a fight on foot is given up when he is not on foot
         let outcome = if action.name == "HumanCombat" && own.start.kind != 0 {
             Outcome::Failed
         } else {
             let fresh = self.plan.as_mut().is_some_and(|p| std::mem::replace(&mut p.fresh, false));
-            self.run(action, fresh, own, dt, out, unported)
+            self.run(action, fresh, own, dt, out, world)
         };
         if outcome == Outcome::Goes {
             return;
@@ -613,7 +639,7 @@ impl Mind {
         }
     }
 
-    fn run(&mut self, action: &'static Action, fresh: bool, own: &Own, dt: f32, out: &mut Vec<Command>, unported: &mut dyn FnMut(&'static str, u32)) -> Outcome {
+    fn run(&mut self, action: &'static Action, fresh: bool, own: &Own, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
         match action.name {
             // `0x54B7B0`, `0x646200` and the vehicles' ones: he stands; what he does meanwhile is his animations'
             "HumanIdle" | "MindIdle" | "CarIdle" | "CarPassengerIdle" | "TurretIdle" | "TankIdle" | "BoatIdle" | "HeliIdle" => {
@@ -625,11 +651,12 @@ impl Mind {
             "HumanCombat" => {
                 if fresh {
                     self.aim = Aim::default();
+                    self.place = Place::start(own);
                 }
                 let whom = self.goal().map_or(0, |g| g.target);
-                match self.known.iter().find(|k| k.guid == whom) {
+                match self.known.iter().find(|k| k.guid == whom).copied() {
                     Some(k) => {
-                        self.aim.run(own, k, dt, out);
+                        self.fight(own, &k, dt, out, world);
                         Outcome::Goes
                     }
                     None => Outcome::Failed,
@@ -637,10 +664,30 @@ impl Mind {
             }
             name => {
                 if fresh {
-                    unported(name, action.slots[0]);
+                    world.unported(name, action.slots[0]);
                 }
                 Outcome::Goes
             }
+        }
+    }
+
+    /// `0x54CD80`: one think of the fight on foot: the aim and the trigger, then where he stands, then what his body is
+    /// told. At his place the weapon is aimed at the enemy; on the way there it is ready.
+    fn fight(&mut self, own: &Own, target: &Known, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) {
+        let shot = self.aim.run(own, target, self.place.may_fire(), dt, out);
+        self.place.run(own, target, shot, dt, world, out);
+        let aims = self.place.aims();
+        out.push(Command::Hold(if aims { 2 } else { 1 }));
+        let to = if aims { target.pos } else { self.place.at };
+        out.push(Command::Look((to - own.eyes).normalize_or_zero()));
+        if let (true, Some(w)) = (aims, own.weapon) {
+            out.push(Command::AimAt { weapon: w.guid, point: target.pos });
+        }
+        out.push(Command::Move(Vec3::ZERO));
+        if self.place.there(own) {
+            self.place.away = 0.0;
+        } else {
+            world.unported("the way to where he can see his enemy", 0x56_A110);
         }
     }
 
@@ -659,6 +706,7 @@ impl Mind {
 mod tests {
     use super::*;
     use crate::fight::WeaponHint;
+    use crate::place::{event, stance};
 
     const DT: f32 = 1.0 / 60.0;
     const HERO: u32 = 0x4000_0001;
@@ -677,7 +725,82 @@ mod tests {
             start: StartFacts { weapon_ready: true, ..StartFacts::default() },
             seat_link: false,
             weapon: Some(WeaponFacts { guid: 7, hint: RIFLE, held }),
+            action: 0xB4DA_003B,
+            stance: stance::UPRIGHT,
+            middle: Vec3::Y,
+            behavior: AiBehavior { no_grenades: true, ..AiBehavior::default() },
         }
+    }
+
+    /// A world where each side is free or not, and the draws are given.
+    struct Field {
+        free: [bool; 2],
+        draws: Vec<u32>,
+    }
+
+    impl MindWorld for Field {
+        fn free(&mut self, _: u32, _: u32, from: Vec3, to: Vec3) -> bool {
+            self.free[usize::from(to.x < from.x)]
+        }
+        fn unit(&mut self) -> f32 {
+            0.0
+        }
+        fn draw(&mut self) -> u32 {
+            if self.draws.len() > 1 { self.draws.remove(0) } else { self.draws[0] }
+        }
+        fn unported(&mut self, _: &'static str, _: u32) {}
+    }
+
+    /// Fights an enemy at `z` for some seconds with a body that does what it is told; the events it was told, with the time.
+    fn fight(field: &mut Field, z: f32, seconds: f32, behavior: AiBehavior) -> Vec<(f32, u32)> {
+        let mut m = Mind::default();
+        let mut own = Own { behavior, ..soldier(false) };
+        let (mut log, mut acts_until) = (Vec::new(), 0.0);
+        for i in 0..(seconds / DT) as u32 {
+            let now = i as f32 * DT;
+            if own.action != 0xB4DA_003B && now > acts_until {
+                own.action = 0xB4DA_003B;
+            }
+            for c in m.think(&own, &[hero(-100.0, z)], DT, field) {
+                let Command::Act(e) = c else { continue };
+                match e {
+                    event::CROUCH => own.stance = stance::CROUCHED,
+                    event::STAND => own.stance = stance::UPRIGHT,
+                    event::GO_PRONE => own.stance = stance::PRONE,
+                    _ => (own.action, acts_until) = (e, now + 0.46),
+                }
+                log.push((now, e));
+            }
+        }
+        log
+    }
+
+    /// With both sides free he steps aside about 5.5 s after his first aim (the original: 5.7 s, `ai/soldier_fights`), to
+    /// the side the draw says, and not again for the 10 s his draw gives; with one side free to that one; with none never.
+    #[test]
+    fn he_steps_aside_where_there_is_room() {
+        let free = AiBehavior { no_grenades: true, ..AiBehavior::default() };
+        let steps = |sides: [bool; 2], draw: u32| fight(&mut Field { free: sides, draws: vec![5000, draw] }, 12.0, 14.0, free);
+        for (sides, draw, step) in [([true, true], 5000, event::SIDESTEP_LEFT), ([true, true], 5001, event::SIDESTEP_RIGHT), ([true, false], 5001, event::SIDESTEP_LEFT), ([false, true], 5000, event::SIDESTEP_RIGHT)] {
+            let log = steps(sides, draw);
+            assert!(log.iter().all(|l| l.1 == step) && (log[0].0 - 5.55).abs() < 0.1 && log[log.len() - 1].0 < log[0].0 + 0.1, "{sides:?} {draw}: {log:X?}");
+        }
+        assert!(steps([false, false], 5000).is_empty());
+    }
+
+    /// One draw in six makes him kneel against someone 10 m away or more, half as many lie down from 20 m on; the scripts
+    /// can forbid both.
+    #[test]
+    fn he_kneels_or_lies_down_by_the_draw() {
+        let free = AiBehavior { no_grenades: true, ..AiBehavior::default() };
+        let first = |draw: u32, z: f32, b: AiBehavior| fight(&mut Field { free: [true; 2], draws: vec![draw] }, z, 3.0, b).first().map(|l| l.1);
+        assert_eq!(first(999, 12.0, free), Some(event::CROUCH));
+        assert_eq!(first(999, 9.0, free), None);
+        assert_eq!(first(1000, 12.0, free), None);
+        assert_eq!(first(1499, 25.0, free), Some(event::GO_PRONE));
+        assert_eq!(first(1500, 25.0, free), None);
+        assert_eq!(first(999, 12.0, AiBehavior { no_crouch: true, ..free }), None);
+        assert_eq!(first(1499, 25.0, AiBehavior { no_prone: true, ..free }), None);
     }
 
     fn hero(relation: f32, z: f32) -> Person {
@@ -687,8 +810,9 @@ mod tests {
     fn run(mind: &mut Mind, people: &[Person], seconds: f32) -> Vec<(f32, Command)> {
         let mut held = false;
         let mut log = Vec::new();
+        let mut field = Field { free: [false; 2], draws: vec![5000] };
         for i in 0..(seconds / DT) as u32 {
-            for c in mind.think(&soldier(held), people, DT, &mut |_, _| {}) {
+            for c in mind.think(&soldier(held), people, DT, &mut field) {
                 match c {
                     Command::Press { .. } => held = true,
                     Command::Release { .. } => held = false,
