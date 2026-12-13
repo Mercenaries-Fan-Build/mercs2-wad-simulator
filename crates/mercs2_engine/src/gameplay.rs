@@ -109,6 +109,14 @@ pub struct GameplaySystems {
     /// Reader 5's keys per ring serial: the SoundKey of the round and of the hit thing, read where the record is posted
     /// ([`Self::take_sound_hits`]).
     hit_sound_keys: std::collections::BTreeMap<u32, (u32, u32)>,
+    /// The RuntimeExplosion container `0x017BEF40` ([`Self::explosion_pass`]).
+    explosions: crate::combat::explosion::Explosions,
+    /// The pushes of the blasts ([`crate::explosion::Pushes`]), stepped by [`Self::push_step`].
+    pushes: crate::explosion::Pushes,
+    /// The struck objects' shoves `(guid, direction, point)` of this step's rounds, taken by [`Self::push_step`].
+    shoves: Vec<(u32, [f32; 3], [f32; 3])>,
+    /// What the explosions left out, by address (one line each).
+    blast_reported: std::collections::BTreeSet<u32>,
 }
 
 /// `pandemic_hash_m2("Die")`: the event `0x00521810` posts for a killed human, `{guid, Die, 0}`, through `0x00423D10`. A man
@@ -191,7 +199,73 @@ impl GameplaySystems {
             object_script_deaths: Vec::new(),
             hit_ring: crate::subscriber_queue::HitRingGame::default(),
             hit_sound_keys: std::collections::BTreeMap::new(),
+            explosions: Default::default(),
+            pushes: Default::default(),
+            shoves: Vec::new(),
+            blast_reported: std::collections::BTreeSet::new(),
         }
+    }
+
+    /// The explosion pass `0x0052C730` ([`crate::combat::explosion::Explosions::pass`]) on what went off since the last
+    /// step, before [`Self::tick`]: its damage goes into the queue the tick's applier takes, its rays into the jobs the
+    /// step flushes. (DEPARTURE: before the fire ticks and the flight of the same frame, where retail runs it after; they
+    /// share nothing with it.)
+    pub fn explosion_pass(&mut self, havok: &mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, dt: f32) -> Result<(), String> {
+        let (Some(stream), Some(templates)) = (&self.stream, &self.templates) else { return Ok(()) };
+        for (key, template) in stream.borrow_mut().take_explosives() {
+            let Some(row) = templates.explosive.get(&template) else { continue };
+            let rec = crate::combat::explosion::RuntimeExplosion::new(*row, templates.damage_key.get(&template).copied(), template, templates.red_effect.contains_key(&template));
+            println!("[explosion] 0x{key:08X} of 0x{template:08X} goes off: radius {} m, damage {}, DamageKey 0x{:08X}", row.radius, row.damage, rec.damage_key);
+            self.explosions.insert(key, rec);
+        }
+        if self.explosions.is_empty() {
+            return Ok(());
+        }
+        let mut messages = Vec::new();
+        let mut deleted = Vec::new();
+        let flight = &mut self.weapons.flight;
+        let mut host = crate::explosion::BlastWorld { guids: &self.guids, havok, game, stream, templates, pushes: &mut self.pushes, deleted: &mut deleted, reported: &mut self.blast_reported };
+        let result = self.explosions.pass(dt, &mut flight.jobs, &self.weapons.material.matrix, &mut host, &mut |m| messages.push(m));
+        for m in &messages {
+            println!("[explosion] 0x{:08X} hurts 0x{:08X} by {:.2}", m.words_18[0], m.guid, m.amount);
+            game.damage_queue.queue.post(&m.to_slot());
+        }
+        for guid in deleted {
+            self.delete_entity(guid);
+        }
+        result
+    }
+
+    /// `template`'s `RedEffectComponent` row.
+    pub fn red_effect(&self, template: u32) -> Option<crate::combat::stats::RedEffect> {
+        self.templates.as_ref()?.red_effect.get(&template).copied()
+    }
+
+    /// `guid` onto the deferred delete queue (`0x004F30D0`).
+    pub fn delete_entity(&mut self, guid: u32) {
+        self.delete_queue.borrow_mut().push(mercs2_core::delete_queue::DeleteRecord { guid, bytes: [0; 4] });
+    }
+
+    /// The world step's blast list (`0x00405B10`) and the ragdoll controllers' pending impulses (`0x00691390`), before the
+    /// Havok step. Retail runs the list inside the physics update and the controllers' update after it.
+    pub fn push_step(&mut self, world: &mut mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, dt: f32) {
+        for (guid, dir, at) in std::mem::take(&mut self.shoves) {
+            let up = game.ragdolls.up(world, guid).unwrap_or(Vec3::Y);
+            game.ragdolls.hit(guid, crate::ragdoll::ROUND_SHOVE, Vec3::from(dir), Vec3::from(at), up);
+        }
+        if !self.pushes.is_empty() {
+            let (guids, templates) = (&self.guids, &self.templates);
+            let fudge = |guid: u32| {
+                let rows = templates.as_ref().map(|t| &t.explosion_fudge);
+                let template = guids.borrow().scene(guid).map(|r| r.template);
+                rows.and_then(|r| r.get(&guid).or_else(|| r.get(&template?))).copied().unwrap_or(1.0)
+            };
+            let mut idle = mercs2_core::random::Lcg::game();
+            let mut rng = self.fire_rng.as_ref().map(|r| r.borrow_mut());
+            let mut unit = || rng.as_deref_mut().unwrap_or(&mut idle).next_unit();
+            self.pushes.step(dt, world, game, &fudge, &mut unit);
+        }
+        game.ragdolls.impulses(world, dt);
     }
 
     /// Share `queue` as the deferred delete queue `0x016E9778`: the engine's one queue, which the script host's
@@ -416,6 +490,9 @@ impl GameplaySystems {
         };
         let finish = crate::combat::RoundPass { frame, water, host: &mut finish_host };
         self.weapons.finish_rounds(world, finish)?;
+        // The hit consumer posts each struck object the round's shove before anything else (`0x00525CE0`, 40 along the
+        // round), which only a ragdoll's controller takes.
+        self.shoves.extend(self.weapons.flight.hits.iter().filter(|h| h.hit as i32 > 0).map(|h| (h.hit, h.dir, h.pos)));
         // Pass C, the damage queue's bit 3 and pass E, in the order of 0x51CFF0 (0x51D156, 0x51D1FF, 0x51D221). The passes
         // between them (0x525170, 0x524A10) are not ported and nothing feeds them.
         // The rounds' hit messages (the post `0x532D60`) go on the hit ring; its readers are subscribers: the damage consumer
@@ -495,6 +572,17 @@ impl GameplaySystems {
                 let Some(e) = self.guids.borrow().entity_of(*guid) else { continue };
                 if let Ok(mut h) = world.get::<&mut mercs2_core::Health>(e) {
                     h.cur = *cur;
+                }
+            }
+            if !side.spawns.is_empty() {
+                match &self.stream {
+                    Some(s) => {
+                        let mut s = s.try_borrow_mut().map_err(|_| "the kill's spawns: the streaming world is borrowed".to_string())?;
+                        if let Err(e) = s.execute_death_spawns(world, &side.spawns) {
+                            println!("[death] a spawn of a death failed: {e}");
+                        }
+                    }
+                    None => println!("[death] {} spawn(s) of a death with no streaming world attached: nothing appears", side.spawns.len()),
                 }
             }
             self.object_deaths.extend(side.deaths);
