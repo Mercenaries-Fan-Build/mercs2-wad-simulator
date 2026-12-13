@@ -2172,6 +2172,7 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             if self.sw.drop_pending_human_complete(key) && self.sw.script_held.contains_key(&key) {
                 self.sw.queue_object_script_activate(key);
             }
+            self.sw.ribbons.end(key);
             self.sw.model_name_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             if !self.sw.weapon_listeners(key).is_empty() {
                 match &mut self.present {
@@ -2987,17 +2988,22 @@ pub struct StreamingWorld {
     model_boxes: std::collections::HashMap<u32, Option<([f32; 3], [f32; 3])>>,
     /// The running animations of the awake runtime lights, by key ([`Self::step_light_animations`]).
     light_runs: std::collections::BTreeMap<u32, crate::light_animation::LightAnimation>,
+    /// The ribbons the awake entities draw behind them ([`Self::ribbon_complete`], [`Self::step_ribbons`]).
+    ribbons: crate::ribbon::Ribbons,
     /// The entities with a `CameraShake` row whose complete ran, with their templates ([`Self::take_shakes`]).
     shakes: Vec<(u32, u32)>,
     /// The entities with an `Explosive` row whose complete ran, with their templates ([`Self::take_explosives`]).
     explosives: Vec<(u32, u32)>,
-    /// While a kill's spawns run, their keys whose template plays an effect are kept in `spawned_effects`.
+    /// While a kill's, a shot's or a round's spawns run, their keys whose template plays an effect are kept in `spawned_effects`.
     keeps_effects: bool,
     spawned_effects: Vec<(u32, u32)>,
-    /// The models the asset thread has made resident in the scene ([`Self::receive_assets`]): a round's model test answers "loaded" for these.
-    resident_models: std::collections::BTreeSet<u32>,
+    /// The rounds' models asked of the asset thread and held in the scene ([`Self::hold_round_model`]).
+    round_models: std::collections::BTreeSet<u32>,
     /// The keys of the rounds that have a render object ([`Self::round_model_test`]) and are drawn by [`Self::step_round_visuals`].
     round_nodes: Vec<u32>,
+    /// The keys with a RuntimeProjectile row (`0x017BED48`), and whether its `+0x9C` has `0x80`, the pool's rounds
+    /// ([`Self::round_row`]): what the ModelName deactivate reads of it.
+    round_rows: std::collections::BTreeMap<u32, bool>,
     // --- collision delta (K2 S2) ---
     /// Per-model **local-space** render triangles for the TERRAIN tiles only — cached on first load and
     /// baked ONCE into the [`terrain_field`](Self::terrain_field) heightfield (retail `hkpHeightFieldShape`).
@@ -3291,12 +3297,14 @@ impl StreamingWorld {
             resource_flags: std::collections::HashMap::new(),
             model_boxes: std::collections::HashMap::new(),
             light_runs: std::collections::BTreeMap::new(),
+            ribbons: Default::default(),
             shakes: Vec::new(),
             explosives: Vec::new(),
             keeps_effects: false,
             spawned_effects: Vec::new(),
-            resident_models: std::collections::BTreeSet::new(),
+            round_models: std::collections::BTreeSet::new(),
             round_nodes: Vec::new(),
+            round_rows: std::collections::BTreeMap::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
             collision_ops: Vec::new(),
@@ -4670,6 +4678,8 @@ impl StreamingWorld {
     /// The port's removal of an entity's own rows: drop it from the activation queue, the grid, the catalog and
     /// the registry (its SceneObject row, names, layer link, LandingZone row); its visual goes in the next step.
     fn remove_entity_rows(&mut self, key: u32) {
+        self.ribbons.end(key);
+        self.round_rows.remove(&key);
         self.density_records.remove(&key);
         self.line_records.remove(&key);
         for (_, c) in crate::worldutil::ROAD_CLASSES {
@@ -4779,7 +4789,6 @@ impl StreamingWorld {
         }
         self.sync_render_flags(scene, world);
         self.gate_adopted(scene, world)?;
-        self.step_round_visuals(scene, world)?;
         Ok(())
     }
 
@@ -5025,16 +5034,37 @@ impl StreamingWorld {
     /// `0x005234F0`'s calls), run after the kills with the ECS world lent. Retail runs each inside the handler; what it
     /// spawns is first looked at by the next frame's passes either way (`0x0052C730` runs before the kills).
     pub(crate) fn execute_death_spawns(&mut self, world: &mut mercs2_core::World, spawns: &[crate::round_host::DeathSpawn]) -> Result<Vec<u32>, String> {
-        self.keeps_effects = true;
-        let keys = self.lend(world, |sw| {
+        self.with_effects(world, |sw| {
             let mut keys = Vec::new();
             for s in spawns {
                 keys.extend(sw.spawn_unit(s.template, s.pos, s.quat, 0)?);
             }
             Ok(keys)
-        });
+        })
+    }
+
+    /// What the shots spawned at their weapons' nodes: each template through the spawn worker (`FUN_006746D0(mgr, template,
+    /// &xf, &key, 0, 0)`, `0x0051EC1C`, `0x0051ED01`), a muzzle flash then linked under its weapon with the identity record
+    /// at the node (`FUN_00649180(0x00DF9110, weapon, key, key, &record)`, `0x0051EC5F`), so it goes where the muzzle goes.
+    pub(crate) fn execute_fire_spawns(&mut self, world: &mut mercs2_core::World, spawns: &[crate::round_host::FireSpawn]) -> Result<(), String> {
+        self.with_effects(world, |sw| {
+            for s in spawns {
+                let Some(key) = sw.spawn_unit(s.template, s.pos, s.quat, 0)? else { continue };
+                if let Some((weapon, hardpoint)) = s.link {
+                    sw.physical_link_insert(weapon, key, key, mercs2_core::LinkRecord::attached_at(hardpoint, key))?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// `f` with `world` lent ([`Self::lend`]), the entities it spawns and wakes playing their templates' effects
+    /// ([`Self::take_spawned_effects`]).
+    fn with_effects<R>(&mut self, world: &mut mercs2_core::World, f: impl FnOnce(&mut Self) -> Result<R, String>) -> Result<R, String> {
+        self.keeps_effects = true;
+        let result = self.lend(world, f);
         self.keeps_effects = false;
-        keys
+        result
     }
 
     /// The `Explosive` and `RedEffectComponent` producers' part of a complete: the entity is kept for the explosion pass
@@ -5051,6 +5081,32 @@ impl StreamingWorld {
         if (self.keeps_effects || t.explosive.contains_key(&template)) && t.red_effect.contains_key(&template) {
             self.spawned_effects.push((key, template));
         }
+        self.ribbon_complete(key, template);
+    }
+
+    /// The `Ribbon` complete `0x0066E810`: an entity whose template has the row draws its ribbon from where it is on
+    /// ([`crate::ribbon`]).
+    fn ribbon_complete(&mut self, key: u32, template: u32) {
+        let Some(row) = self.templates.weapons.ribbon.get(&template).copied() else { return };
+        let Some((pos, _)) = self.entity_frame(key) else { return };
+        if let Err(e) = self.hold_round_model(row.model, crate::worldutil::NodeSource::Model { model: row.model, tiny_geometry: false }) {
+            println!("[ribbon] 0x{key:08X} of 0x{template:08X}: its model 0x{:08X} was not asked for: {e}", row.model);
+        }
+        self.ribbons.start(key, row, pos);
+    }
+
+    /// `FUN_00665AF0(key)`: the frame of `key`'s RuntimeSceneObject record, else its SceneObject row's.
+    pub fn entity_frame(&self, key: u32) -> Option<([f32; 3], [f32; 4])> {
+        let guids = self.guids.borrow();
+        guids.runtime_scene(key).map(|r| (r.pos, r.quat)).or_else(|| guids.scene_frame(key))
+    }
+
+    /// One frame of the ribbons (`0x00676FE3`..`0x00677081`), their entities where they are now, and the bands to draw.
+    pub fn step_ribbons(&mut self, dt: f32) -> Vec<crate::ribbon::Strip> {
+        let mut ribbons = std::mem::take(&mut self.ribbons);
+        ribbons.step(dt, |key| self.entity_frame(key));
+        self.ribbons = ribbons;
+        self.ribbons.strips()
     }
 
     /// The entities that shake the camera (`0x00667B00`) since the last call, with their templates.
@@ -5063,7 +5119,7 @@ impl StreamingWorld {
         std::mem::take(&mut self.explosives)
     }
 
-    /// The entities a kill spawned, and the explosions however they were spawned, whose template plays an effect, since the
+    /// The entities a kill or a shot spawned (muzzle flash, shell, round), and the explosions however they were spawned, whose template plays an effect, since the
     /// last call, with their templates. Any other runtime entity's effect is not kept (its producer is not ported).
     pub fn take_spawned_effects(&mut self) -> Vec<(u32, u32)> {
         std::mem::take(&mut self.spawned_effects)
@@ -5093,7 +5149,7 @@ impl StreamingWorld {
         if requests.is_empty() {
             return Ok(());
         }
-        self.lend(world, |sw| {
+        self.with_effects(world, |sw| {
             for r in requests {
                 let got = sw.spawn_worker_keyed(SpawnWorker::Unit, r.key, r.template, r.xf.pos, r.xf.quat, 0)?;
                 if got != Some(r.key) {
@@ -5122,7 +5178,10 @@ impl StreamingWorld {
     /// `FUN_004F8DA0(key, 0, 1, 1)` (`0x00531B7E`): a pooled round relaunched is activated. The same call as the spawn
     /// worker's own activation ([`Self::on_unit_spawned`] is the population's).
     pub(crate) fn activate_round(&mut self, key: u32) -> Result<(), String> {
-        self.activate_spawned(key, false, true)
+        self.keeps_effects = true;
+        let result = self.activate_spawned(key, false, true);
+        self.keeps_effects = false;
+        result
     }
 
     /// The two spawn workers' shared course ([`Self::spawn_unit`], [`Self::spawn_ambient`]).
@@ -7292,6 +7351,16 @@ impl StreamingWorld {
         self.templates.models.get(&key).copied()
     }
 
+    /// Whether the PhysicalLink container `0x00DF6D88` has a row of `key`'s own, as the templates hold them.
+    pub(crate) fn has_physical_links(&self, key: u32) -> bool {
+        self.templates.physical_links.get(&key).is_some_and(|rows| !rows.is_empty())
+    }
+
+    /// Whether the `_PropPhysics` container `0x017BC138` has a row of `key`'s own, as the templates hold them.
+    pub(crate) fn has_prop_physics(&self, key: u32) -> bool {
+        self.templates.physics.get(&key).is_some_and(|p| p.prop.is_some())
+    }
+
     /// `key`'s ModelName row's hash (own, else its template's: [`PlacedObject::model`]); `None` for no row.
     pub(crate) fn model_name_of(&self, key: u32) -> Option<u32> {
         self.catalog.get(key).and_then(|o| o.model).or_else(|| self.templates.models.get(&key).copied())
@@ -7314,11 +7383,8 @@ impl StreamingWorld {
         // round's `0x400` clear, which the flight step skips). The port loads the model into the scene through the asset
         // thread, which a weapon's visual asks for ([`Self::request_ammo_model`]); the drawn object waits for it
         // ([`Self::step_round_visuals`]), so a headless step answers as a presented one.
-        if !self.resident_models.contains(&model) {
-            let node = self.catalog.get(key).ok_or_else(|| format!("0x0052F390: round 0x{key:08X} is not catalogued"))?.node;
-            let paths = wad::stack_paths(&self.wad);
-            self.assets.get_or_insert_with(|| AssetThread::start(paths)).request(model, AssetJob::Model { hash: model, node })?;
-        }
+        let node = self.catalog.get(key).ok_or_else(|| format!("0x0052F390: round 0x{key:08X} is not catalogued"))?.node;
+        self.hold_round_model(model, node)?;
         let flags = self.resource_flags_of(model)?;
         let wake = self.record_radius(key)?;
         let mut guids = self.guids.borrow_mut();
@@ -7338,12 +7404,43 @@ impl StreamingWorld {
         let Some(base) = self.templates.weapons.projectile_base.get(&weapon_template) else { return Ok(()) };
         let ammo = base.ammo_template;
         let Some(model) = self.templates.models.get(&ammo).copied().filter(|&m| m != 0) else { return Ok(()) };
-        if self.resident_models.contains(&model) || !wad::has_model(&self.wad, model) {
+        if !wad::has_model(&self.wad, model) {
             return Ok(());
         }
         let node = crate::worldutil::NodeSource::Model { model, tiny_geometry: self.templates.tiny_geometry.contains(&ammo) };
+        self.hold_round_model(model, node)?;
+        // The models of the ribbons linked under the round, for the same reason.
+        let links = self.templates.physical_links.get(&ammo).into_iter().flatten();
+        let ribbons: Vec<u32> = links.filter_map(|l| self.templates.weapons.ribbon.get(&l.child).map(|r| r.model)).collect();
+        for model in ribbons {
+            self.hold_round_model(model, crate::worldutil::NodeSource::Model { model, tiny_geometry: false })?;
+        }
+        Ok(())
+    }
+
+    /// Ask the asset thread for a round's `model` and keep it in the scene from then on: the reference taken here outlives
+    /// the rounds, whose drawn objects come and go within a few frames. (Without it the first round's end unloads the model
+    /// and no later round is drawn.)
+    fn hold_round_model(&mut self, model: u32, node: crate::worldutil::NodeSource) -> Result<(), String> {
+        if !self.round_models.insert(model) {
+            return Ok(());
+        }
+        *self.model_refs.entry(model).or_insert(0) += 1;
         let paths = wad::stack_paths(&self.wad);
         self.assets.get_or_insert_with(|| AssetThread::start(paths)).request(model, AssetJob::Model { hash: model, node })
+    }
+
+    /// `key`'s RuntimeProjectile row (`0x017BED48`) came (`Some`: whether the pool holds the round) or went (`None`).
+    pub(crate) fn round_row(&mut self, key: u32, pooled: Option<bool>) {
+        match pooled {
+            Some(pooled) => self.round_rows.insert(key, pooled),
+            None => self.round_rows.remove(&key),
+        };
+    }
+
+    /// Where `key`'s drawn entity stands in `world`; `None` for a key that is not drawn.
+    pub(crate) fn drawn_frame(&self, key: u32, world: &mercs2_core::World) -> Option<mercs2_core::Transform> {
+        world.get::<&mercs2_core::Transform>(*self.prop_ents.get(&key)?).ok().map(|t| *t)
     }
 
     /// The pool return's `FUN_00649C60` + `FUN_00649DE0` (`0x00531570`): `key`'s render object (`+0x34`) comes off its
@@ -7375,8 +7472,9 @@ impl StreamingWorld {
     /// The drawn object of each round with a render object ([`Self::round_model_test`]): built from the node's model in the
     /// model's bind pose once it is resident, and placed at the frame of the round's RuntimeSceneObject record, which the
     /// round's flight writes each step (`0x0052FCF0`, `0x00530200`). A round the destroy took leaves the list; its visual
-    /// goes with the destroy ([`Self::remove_entity_rows`]).
-    fn step_round_visuals(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
+    /// goes with the destroy ([`Self::remove_entity_rows`]). Called before each drawn frame, after the frame's fixed steps,
+    /// so a round is drawn from the frame it is fired in and never where it was a frame ago.
+    pub fn step_round_visuals(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
         use mercs2_core::glam::{Quat, Vec3};
         use mercs2_core::{AnimState, ModelRef, SkinPalette, Transform};
         for key in std::mem::take(&mut self.round_nodes) {
@@ -7416,8 +7514,8 @@ impl StreamingWorld {
     /// returns at once (`0x669409` → `0x6695CD`), before any clear. Else the model's MESH resource (`0x874150`, type
     /// `0x5B724250`) is released (`0x873F80`), which the port does not model (it holds no resource counts). Then its
     /// RuntimeSceneObject part (`0x669452`–`0x669573`):
-    /// 1. a RuntimeProjectile row with `+0x9C` bit `0x80` skips it all (`0x669462`): NOT PORTED, as for the
-    ///    complete, an entity of a round template here is an error;
+    /// 1. a RuntimeProjectile row with `+0x9C` bit `0x80`, a round of the pool, skips it all (`0x669462`): the pool entry
+    ///    keeps its object ([`Self::round_instance_acquire`]);
     /// 2. with a `+0x30` instance: a model with a state machine runs `FUN_004D07B0` (STAND-IN, one `[stand-in]` line
     ///    per model), the instance is destroyed (`FUN_0061A9C0`) and `+0x30` cleared (`FUN_00649FF0`);
     /// 3. with a `+0x34` node: the node goes on the render free list (`0x6694ED`–`0x669512`; the port drops it), the
@@ -7430,11 +7528,8 @@ impl StreamingWorld {
         if o.model.is_none_or(|m| m == 0) {
             return Ok(());
         }
-        if self.templates.weapons.projectile_physics.get(&o.parent).is_some_and(|p| p.fired_from_weapon != 0) {
-            return Err(format!(
-                "0x00669462: 0x{key:08X} (template 0x{:08X}) has a ProjectilePhysics row: the ModelName deactivate's RuntimeProjectile test (0x017BED48 +0x9C & 0x80) is not ported",
-                o.parent
-            ));
+        if self.round_rows.get(&key) == Some(&true) {
+            return Ok(());
         }
         let Some(r) = self.guids.borrow().runtime_scene(key).copied() else { return Ok(()) };
         if r.model_instance != 0 {
@@ -7894,7 +7989,6 @@ impl StreamingWorld {
                 AssetReady::Model { model: m, lod, tiny, collision, node, sphere, havok, mixr } => {
                     let m = *m;
                     thread.pending.remove(&m.hash);
-                    self.resident_models.insert(m.hash);
                     match lod {
                         Some(lod) => scene.load_model_chain(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin, lod),
                         None => scene.load_model(self.scope, m.hash, &m.verts, &m.indices, &m.draws, &m.textures, &m.skin),
@@ -10670,6 +10764,7 @@ mod stream_collision_tests {
                     weapons: &weapons,
                     listener: Some(&mut listen),
                     kill: None,
+                    noise: Default::default(),
                 };
                 let (mut table, mut spawn) = (ProjectileTable::default(), RoundSpawn::default());
                 consume(&mut ecs.borrow_mut(), &mut table, &mut spawn, &mut host).unwrap_or_else(|e| panic!("{e}"));
@@ -10827,6 +10922,7 @@ mod stream_collision_tests {
                     weapons: &weapons,
                     listener: Some(&mut listen),
                     kill: None,
+                    noise: Default::default(),
                 };
                 let (mut table, mut spawn) = (ProjectileTable::default(), RoundSpawn::default());
                 consume(&mut ecs.borrow_mut(), &mut table, &mut spawn, &mut host).unwrap_or_else(|e| panic!("{e}"));
