@@ -530,8 +530,8 @@ pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u
 ///
 /// The muzzle frame (`[esp+0x34]`) is written only by step 6. When step 6 does not run, step 7 reads the frame from
 /// the stack where the call left nothing (`0x0051AD42`); the port takes it as zeros, which no forward of passes the
-/// cone (retail defect catalog 83). Hand-offs to unported code, answered as [`FireUnported`] (the tick of the weapon
-/// ends there): a weapon not human-held (`0x0051A8B6`, vehicle and mounted guns) or off the human path (`0x0051A906`).
+/// cone (retail defect catalog 83). A weapon not human-held (`0x0051A8B6`, the roof gun) runs [`mounted_tick`]. A hand-off
+/// to unported code, answered as [`FireUnported`] (the tick of the weapon ends there): off the human path (`0x0051A906`).
 /// Not ported (G3 runs only a player's human-held gun), each an error by name: the laser special case (type
 /// bits `0x0C`), the flare (`0x08`) aim, the RTHuman `+0x28` / `+0x2C` aim offset (`0x0051AB74`) and RWP flag `0x400`
 /// (`0x0051AE59`).
@@ -579,7 +579,8 @@ pub fn fire_tick<H: FireHost + ?Sized>(
         return Ok(None);
     }
     if rwp.flags & RWP_HUMAN_HELD == 0 {
-        return Ok(Some(FireUnported { address: 0x0051_A8B6, what: "the tick of a weapon not human-held (vehicle / mounted guns; vehicles stream)" }));
+        let aim_mode = rt_human.as_deref().is_some_and(|r| r.flags_3e & 1 != 0);
+        return mounted_tick(rw, rwp, inventory, MountedTick { guid, dt, wants, cone, aim_mode }, rng, host, spawn).map(|()| None);
     }
     let actor = host.owner_actor(rw.owner)?;
     if rt_human.is_none() || !actor {
@@ -660,6 +661,76 @@ pub fn fire_tick<H: FireHost + ?Sized>(
     let need = if rw.clip > 0 { false } else { rw.reserve > 0 || host.infinite_ammo(rw.owner)? };
     rw.state = (rw.state & 0xEF) | if need { 0x10 } else { 0 };
     Ok(None)
+}
+
+/// What [`fire_tick`] hands to [`mounted_tick`]: the weapon's key, the frame's dt, whether the trigger is wanted
+/// (`[esp+0x11]`), the aim cone (`[esp+0x20]`) and the owner's aim-stance bit (RTHuman `+0x3E & 1`, false without
+/// the record).
+struct MountedTick {
+    guid: u32,
+    dt: f32,
+    wants: bool,
+    cone: f32,
+    aim_mode: bool,
+}
+
+/// The rest of `FUN_0051A740` for a weapon whose RuntimeWeaponProjectile `+0x50` bit 3 is clear (a gun that is not
+/// human-held: the roof gun of a seat), from the branch `0x0051A8B6` to `0x0051A9B1` on:
+/// 1. the scatter decay `0x0051A5C0` (the held trigger, the owner's aim stance);
+/// 2. no aim stance and no RTHuman are read: a shot may be aimed when the aim target changed or the trigger is
+///    wanted (`0x0051A9DF`) and the cone for the player (`+0x40`) or the AI (`+0x44`) is above 0 (`0x0051AC1B`);
+///    the aim-changed bit is cleared, the muzzle frame is taken and `+0x0C` is the unit vector from it to the aim
+///    target (`0x0051AA40..0x0051AABD`); the owner's aim angle is not written;
+/// 3. no trigger wanted: done (`0x0051ACA2`); the laser special case; no aim-cone test and no RTHuman `+0x3C` test
+///    (`0x0051AD37` skips both for a gun that is not human-held);
+/// 4. [`can_fire_now`], then [`fire`] with the muzzle of step 2 when it was taken, the fire-single latch released;
+///    the tick ends with no needs-reload bookkeeping (`0x0051AEF2`).
+///
+/// Not ported, an error by name: RWP flag `0x2000` (the linked weapon's record walk, `0x0051ADFF`..`0x0051AE40`) and
+/// flag `0x400` (`0x0051AE59`), as for the human path.
+fn mounted_tick<H: FireHost + ?Sized>(
+    rw: &mut RuntimeWeapon,
+    rwp: &mut RuntimeWeaponProjectile,
+    inventory: Option<&mut InventoryWords>,
+    t: MountedTick,
+    rng: &mut Lcg,
+    host: &mut H,
+    spawn: &mut SpawnRound<'_>,
+) -> Result<(), String> {
+    let MountedTick { guid, dt, wants, cone, aim_mode } = t;
+    scatter_decay(rwp, dt, rw.flags & 0x10 != 0, rw.player != 0, aim_mode);
+    let changed = rw.flags & 0x20 != 0 || wants;
+    let mut muzzle = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
+    let mut have_muzzle = false;
+    if changed && cone > 0.0 {
+        rw.flags &= 0xDF;
+        muzzle_frame(rwp, guid, 0, &mut muzzle, host)?;
+        let d = [rw.aim_target[0] - muzzle.pos[0], rw.aim_target[1] - muzzle.pos[1], rw.aim_target[2] - muzzle.pos[2]];
+        rw.aim_dir = normalize(d);
+        have_muzzle = true;
+        if rw.flags & 0x0C == 0x08 {
+            return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AAD0: the flare's aim is not ported"));
+        }
+    }
+    if !wants || rw.flags & 0x0C == 0x0C {
+        return Ok(());
+    }
+    if rwp.flags & 0x2000 != 0 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051ADFF: RWP flag 0x2000 (the linked weapon's record walk) is not ported"));
+    }
+    if !can_fire_now(rw, host.ordnance_guard()) {
+        return Ok(());
+    }
+    if rwp.flags & 0x0400 != 0 {
+        return Err(format!("weapon 0x{guid:08X}: FUN_0051A740 0x0051AE59: RWP flag 0x400 (the 0x772B0B2F lookup) is not ported"));
+    }
+    fire(rw, Some(&mut *rwp), guid, have_muzzle.then_some(muzzle), rng, host, spawn)?;
+    if rw.state & 8 != 0 {
+        rw.state &= 0xF7;
+        let records = FireRecords { weapon: &mut *rw, rwp: Some(&mut *rwp), inventory, rt_human: None };
+        trigger_release(records, guid, RELEASE_AIM, false, host)?;
+    }
+    Ok(())
 }
 
 /// What the weapon driver's head `FUN_0051CF40` (`0x0051D009`, at the head of `FUN_0051CFF0`) reads from the rest of the
