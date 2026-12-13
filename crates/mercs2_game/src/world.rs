@@ -1162,6 +1162,8 @@ pub struct Mercs2Game {
     /// The seat the hero's clips were last resolved for.
     seated_anim: Option<SeatedAnim>,
     transit: Option<TransitClip>,
+    /// The (seat, action) whose clip could not play ([`Self::transit_failed`]).
+    transit_failed: Option<(u32, u32)>,
     /// The hero template's `HumanAnimationSet` identity, the AnimationLookup key of its action clips.
     hero_identity: Option<mercs2_formats::anim_select::AnimIdentity>,
     /// The hero's current state-machine action as the weapon owner's handler last saw it (`FUN_0051C200`), with the weapon
@@ -1445,6 +1447,7 @@ impl Mercs2Game {
             human_anim: None,
             seated_anim: None,
             transit: None,
+            transit_failed: None,
             hero_identity: None,
             hero_action: 0,
             hero_weapon: 0,
@@ -3567,6 +3570,7 @@ impl Mercs2Game {
         };
         let actions = ["EnterVehicleOpenDoor", "EnterVehicle", "EnterVehicleCloseDoor", "ExitVehicleOpenDoor", "ExitVehicle", "ExitVehicleCloseDoor"].map(h);
         if stance != mercs2_formats::anim_select::STANCE_IN_VEHICLE || !actions.contains(&action) {
+            self.transit_failed = None;
             // The clip's attach offset leaves with the clip: the entity goes back to its SceneObject row (the hard point).
             if self.transit.take().is_some() {
                 let base = self.guids.borrow().scene(hero).map(|r| (r.pos, r.quat));
@@ -3581,49 +3585,14 @@ impl Mercs2Game {
             }
             return false;
         }
+        if self.transit_failed.is_some_and(|f| f == (seat, action)) {
+            return false;
+        }
         if self.transit.as_ref().is_none_or(|t| t.seat != seat || t.action != action) {
-            let Some(anim) = self.human_anim.as_ref() else { return false };
-            let sw = stream.borrow();
-            let vehicle = sw.seat_vehicle(seat);
-            let template = self.guids.borrow().scene(vehicle).map(|r| r.template).unwrap_or_else(|| panic!("[riding] vehicle 0x{vehicle:08X} has no SceneObject row"));
-            let seat_name = sw.seat_template(seat).map(|s| s.name).unwrap_or_else(|| panic!("[riding] seat 0x{seat:08X} has no seat template"));
-            let SeatedNode::Clip { clip, .. } = anim.seated(template, seat_name, action).unwrap_or_else(|e| panic!("[riding] {e}")) else {
-                panic!("[riding] seat 0x{seat_name:08X} of 0x{template:08X}: action 0x{action:08X} is not one clip");
-            };
-            let w = ctx.world.borrow();
-            let model = w.get::<&ModelRef>(hero_e).map(|m| m.model).unwrap_or_else(|_| panic!("[riding] the hero has no model"));
-            let mut store = self.store.borrow_mut();
-            let ma = store.models.get_mut(&model).unwrap_or_else(|| panic!("[riding] hero model 0x{model:08X} is not in the asset store"));
-            let wadpath = &self.wadpath;
-            let assets = self.clip_assets.get_or_insert_with(|| mercs2_engine::asset::AssetSource::discover(wadpath, &[]).unwrap_or_else(|e| panic!("[riding] {e}")));
-            let events: Vec<(f32, String)> = mercs2_engine::game_world::clip_event_list(assets.base_mut(), clip)
-                .unwrap_or_else(|e| panic!("[riding] {e}"))
-                .into_iter()
-                .map(|e| (e.time, e.name))
-                .collect();
-            if !ma.clips.contains_key(&clip) {
-                let hier: Vec<u32> = ma.rig.iter().map(|b| b.name_hash).collect();
-                let loaded = mercs2_engine::game_world::load_named_clips(assets.base_mut(), &hier, &[clip]).unwrap_or_else(|e| panic!("[riding] clip 0x{clip:08X}: {e}"));
-                ma.clips.extend(loaded.into_iter().map(|c| (c.name_hash, c)));
+            if let Err(e) = self.begin_transit_clip(ctx, hero_e, seat, action, row[1], &stream) {
+                self.transit_failed(hero, seat, action, &e);
+                return false;
             }
-            let asset = &ma.clips[&clip].clip;
-            println!(
-                "[entrance] hero plays 0x{action:08X} (RiderLink state {}): clip 0x{clip:08X}, {:.3} s, events {:?}",
-                row[1],
-                asset.duration,
-                events
-            );
-            self.transit = Some(TransitClip { seat, action, clip, elapsed: 0.0, duration: asset.duration, events, fired: 0, completed: false });
-            let started = w.get::<&mut AnimState>(hero_e).map(|mut a| {
-                a.prev_clip = a.clip;
-                a.prev_time = a.time;
-                a.blend = 0.0;
-                a.time = 0.0;
-                a.speed = 1.0;
-                a.clip = clip;
-                a.playing = true;
-            });
-            drop(started);
         }
         let dt = ctx.time.dt;
         let Some(t) = self.transit.as_mut() else { return false };
@@ -3651,26 +3620,13 @@ impl Mercs2Game {
         {
             let clip_time = t.elapsed.min(t.duration);
             let clip = t.clip;
-            let w = ctx.world.borrow();
-            let model = w.get::<&ModelRef>(hero_e).map(|m| m.model).unwrap_or_else(|_| panic!("[riding] the hero has no model"));
-            let store = self.store.borrow();
-            let ma = store.models.get(&model).unwrap_or_else(|| panic!("[riding] hero model 0x{model:08X} is not in the asset store"));
-            let ca = &ma.clips[&clip];
-            let bone = ma.rig.iter().position(|b| b.name_hash == ATTACH_ROOT_BONE).unwrap_or_else(|| panic!("[riding] the hero's rig has no Bone_Attach_Root"));
-            let pal = mercs2_engine::pose::havok_palette_in_place(&ma.rig, &ca.clip.sample_local(clip_time), &ca.track_to_hier, ca.num_transform_tracks);
-            let m = mercs2_formats::skeleton::mat4_mul(&ma.rig[bone].world_bind, &pal[bone]);
-            let flat: Vec<f32> = m.iter().flatten().copied().collect();
-            let attach = mercs2_core::glam::Mat4::from_cols_array(&flat.try_into().expect("a 4x4 matrix"));
-            // The base is the hero's SceneObject row, which the link solve writes at the seat's hard point and this does not touch.
-            let base = self.guids.borrow().scene(hero).map(|r| (r.pos, r.quat));
-            let moved = w.get::<&mut Transform>(hero_e).map(|mut tf| {
-                let (pos, quat) = base.map_or((tf.translation, tf.rotation), |(p, q)| (mercs2_core::glam::Vec3::from(p), mercs2_core::glam::Quat::from_array(q)));
-                let at = mercs2_core::glam::Mat4::from_rotation_translation(quat, pos) * attach.inverse();
-                let (_, rotation, translation) = at.to_scale_rotation_translation();
-                tf.translation = translation;
-                tf.rotation = rotation;
-            });
-            drop(moved);
+            match self.attach_placement(ctx, hero, hero_e, clip, clip_time) {
+                Ok(()) => {}
+                Err(e) => {
+                    self.transit_failed(hero, seat, action, &e);
+                    return false;
+                }
+            }
         }
         let entrance = row[2];
         if let Some((vehicle, door)) = stream.borrow().entrance_door(entrance) {
@@ -3698,6 +3654,101 @@ impl Mercs2Game {
             self.runtime.havok_game.ai_ring.post([hero, mercs2_engine::spawn::EVENT_COMPLETE, 0]);
         }
         true
+    }
+
+    /// An enter or exit clip that cannot be played (a row, template, model, clip or bone missing): said once by its reason, and the
+    /// immediate route takes over: `Abort` (`0x5354A0`) completes an enter's seat or leaves an exit's seat at once, and an enter's
+    /// action goes on to `InVehicle` / `Idle` by `Complete`. The failing (seat, action) is not tried again.
+    fn transit_failed(&mut self, hero: u32, seat: u32, action: u32, reason: &str) {
+        if self.action_logged.insert(format!("transit {reason}")) {
+            println!("[riding] LOG: the hero's enter / exit clip 0x{action:08X} in seat 0x{seat:08X} cannot play and the immediate enter / exit takes over: {reason}");
+        }
+        self.transit_failed = Some((seat, action));
+        self.transit = None;
+        let h = mercs2_formats::hash::pandemic_hash_m2;
+        let ring = &mut self.runtime.havok_game.ai_ring;
+        ring.post([hero, mercs2_engine::riding::EVENT_ABORT, 0]);
+        if [h("EnterVehicleOpenDoor"), h("EnterVehicle"), h("EnterVehicleCloseDoor")].contains(&action) {
+            ring.post([hero, mercs2_engine::spawn::EVENT_COMPLETE, 0]);
+        }
+    }
+
+    /// Starts the clip of the hero's enter / exit `action` in `seat`: the ActionTable row through the VehicleAnimationLookup, the
+    /// clip loaded onto the hero's model, its events, and the hero's [`AnimState`] on it. Every miss is an error naming it.
+    fn begin_transit_clip(
+        &mut self,
+        ctx: &mut mercs2_engine::app::Ctx,
+        hero_e: mercs2_core::Entity,
+        seat: u32,
+        action: u32,
+        state: u32,
+        stream: &std::rc::Rc<std::cell::RefCell<mercs2_engine::game_world::StreamingWorld>>,
+    ) -> Result<(), String> {
+        use mercs2_engine::game_world::SeatedNode;
+        let anim = self.human_anim.as_ref().ok_or("the human animation data is not loaded")?;
+        let sw = stream.borrow();
+        let vehicle = sw.seat_vehicle(seat);
+        let template = self.guids.borrow().scene(vehicle).map(|r| r.template).ok_or_else(|| format!("vehicle 0x{vehicle:08X} has no SceneObject row"))?;
+        let seat_name = sw.seat_template(seat).map(|s| s.name).ok_or_else(|| format!("seat 0x{seat:08X} has no seat template"))?;
+        let SeatedNode::Clip { clip, .. } = anim.seated(template, seat_name, action)? else {
+            return Err(format!("seat 0x{seat_name:08X} of 0x{template:08X}: action 0x{action:08X} is not one clip"));
+        };
+        let w = ctx.world.borrow();
+        let model = w.get::<&ModelRef>(hero_e).map(|m| m.model).map_err(|_| "the hero has no model".to_string())?;
+        let mut store = self.store.borrow_mut();
+        let ma = store.models.get_mut(&model).ok_or_else(|| format!("hero model 0x{model:08X} is not in the asset store"))?;
+        let wadpath = &self.wadpath;
+        let assets = match self.clip_assets.as_mut() {
+            Some(a) => a,
+            None => self.clip_assets.insert(mercs2_engine::asset::AssetSource::discover(wadpath, &[])?),
+        };
+        let events: Vec<(f32, String)> = mercs2_engine::game_world::clip_event_list(assets.base_mut(), clip)?.into_iter().map(|e| (e.time, e.name)).collect();
+        if !ma.clips.contains_key(&clip) {
+            let hier: Vec<u32> = ma.rig.iter().map(|b| b.name_hash).collect();
+            let loaded = mercs2_engine::game_world::load_named_clips(assets.base_mut(), &hier, &[clip]).map_err(|e| format!("clip 0x{clip:08X}: {e}"))?;
+            ma.clips.extend(loaded.into_iter().map(|c| (c.name_hash, c)));
+        }
+        let duration = ma.clips.get(&clip).ok_or_else(|| format!("clip 0x{clip:08X} is not on the hero's model after loading"))?.clip.duration;
+        println!("[entrance] hero plays 0x{action:08X} (RiderLink state {state}): clip 0x{clip:08X}, {duration:.3} s, events {events:?}");
+        self.transit = Some(TransitClip { seat, action, clip, elapsed: 0.0, duration, events, fired: 0, completed: false });
+        let started = w.get::<&mut AnimState>(hero_e).map(|mut a| {
+            a.prev_clip = a.clip;
+            a.prev_time = a.time;
+            a.blend = 0.0;
+            a.time = 0.0;
+            a.speed = 1.0;
+            a.clip = clip;
+            a.playing = true;
+        });
+        drop(started);
+        Ok(())
+    }
+
+    /// The `Driven` placement of the clip at `clip_time` ([`ATTACH_ROOT_BONE`] on the hard point): the hero's transform is the
+    /// SceneObject row's times the inverse of the bone's animated transform. Every miss is an error naming it.
+    fn attach_placement(&self, ctx: &mut mercs2_engine::app::Ctx, hero: u32, hero_e: mercs2_core::Entity, clip: u32, clip_time: f32) -> Result<(), String> {
+        let w = ctx.world.borrow();
+        let model = w.get::<&ModelRef>(hero_e).map(|m| m.model).map_err(|_| "the hero has no model".to_string())?;
+        let store = self.store.borrow();
+        let ma = store.models.get(&model).ok_or_else(|| format!("hero model 0x{model:08X} is not in the asset store"))?;
+        let ca = ma.clips.get(&clip).ok_or_else(|| format!("clip 0x{clip:08X} is not on the hero's model"))?;
+        let bone = ma.rig.iter().position(|b| b.name_hash == ATTACH_ROOT_BONE).ok_or("the hero's rig has no Bone_Attach_Root")?;
+        let pal = mercs2_engine::pose::havok_palette_in_place(&ma.rig, &ca.clip.sample_local(clip_time), &ca.track_to_hier, ca.num_transform_tracks);
+        let m = mercs2_formats::skeleton::mat4_mul(&ma.rig[bone].world_bind, &pal[bone]);
+        let flat: Vec<f32> = m.iter().flatten().copied().collect();
+        let flat: [f32; 16] = flat.try_into().map_err(|_| "the attach bone's matrix is not 4x4".to_string())?;
+        let attach = mercs2_core::glam::Mat4::from_cols_array(&flat);
+        // The base is the hero's SceneObject row, which the link solve writes at the seat's hard point and this does not touch.
+        let base = self.guids.borrow().scene(hero).map(|r| (r.pos, r.quat));
+        let moved = w.get::<&mut Transform>(hero_e).map(|mut tf| {
+            let (pos, quat) = base.map_or((tf.translation, tf.rotation), |(p, q)| (mercs2_core::glam::Vec3::from(p), mercs2_core::glam::Quat::from_array(q)));
+            let at = mercs2_core::glam::Mat4::from_rotation_translation(quat, pos) * attach.inverse();
+            let (_, rotation, translation) = at.to_scale_rotation_translation();
+            tf.translation = translation;
+            tf.rotation = rotation;
+        });
+        drop(moved);
+        Ok(())
     }
 
     /// The hero's animation in a seat ([`docs/reverse_engineer/rider_animation`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/tree/main/docs/reverse_engineer/rider_animation) of the notes repo).
