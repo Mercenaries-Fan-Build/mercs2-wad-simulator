@@ -504,7 +504,7 @@ pub fn retry_pending_agents(
 /// `mercs2_player`'s controller, whose result is the entity's position.
 pub fn follow_humans(ecs: &mercs2_core::World, game: &mut crate::havok::HavokGame, world: &mut mercs2_physics::hkp::HavokWorld) {
     use mercs2_physics::hkp::character::HumanPhysicsActor;
-    for (actor, t) in ecs.query::<(&HumanPhysicsActor, &mercs2_core::Transform)>().iter() {
+    for (actor, t) in ecs.query::<(&HumanPhysicsActor, &mercs2_core::Transform)>().without::<&crate::ragdoll::Ragdolled>().iter() {
         if actor.seated {
             continue;
         }
@@ -533,7 +533,7 @@ pub fn character_pass(ecs: &mut mercs2_core::World, game: &mut crate::havok::Hav
         Walkers::Others(hero) => *hero,
     };
     let moved: Vec<(mercs2_core::Entity, HumanMoved)> = {
-        let mut query = ecs.query::<(mercs2_core::Entity, &mut HumanPhysicsActor, &mercs2_core::Transform, Option<&UnpossessedStep>)>();
+        let mut query = ecs.query::<(mercs2_core::Entity, &mut HumanPhysicsActor, &mercs2_core::Transform, Option<&UnpossessedStep>)>().without::<&crate::ragdoll::Ragdolled>();
         let mut entities = Vec::new();
         let mut moves = Vec::new();
         for (e, actor, t, step) in query.iter() {
@@ -612,6 +612,7 @@ pub fn move_unpossessed_humans(
     use mercs2_physics::hkp::character::HumanPhysicsActor;
     let humans: Vec<(mercs2_core::Entity, bool, Vec3)> = ecs
         .query::<(mercs2_core::Entity, &HumanPhysicsActor, &mercs2_core::Transform)>()
+        .without::<&crate::ragdoll::Ragdolled>()
         .iter()
         .filter(|(e, ..)| Some(*e) != possessed)
         .map(|(e, actor, t)| (e, actor.seated, t.translation))
