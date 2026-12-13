@@ -174,6 +174,8 @@ pub struct DrawGroup {
     /// The material's pixel-shader key (`pandemic_hash_m2` of a registered pixel shader name, e.g.
     /// `PgDiffEmisFP`), which decides what the texture slots mean. 0 = no material.
     pub shader_key: u32,
+    /// The material's surface key (`MtrlMaterial::surface_key`), the row key a bullet's mark and puff are chosen by. 0 = no material.
+    pub surface_key: u32,
     /// The material's pixel constants `materialData` c93..c98 (diffuse, specular, ambient, emissive,
     /// subsurface, constant0; `MtrlMaterial::material_data`): c98.w is the alpha multiplier (pixel
     /// alpha = `diffuse.a × c98.w`). [`NO_MATERIAL_DATA`] for a draw with no material.
@@ -263,6 +265,7 @@ impl Default for DrawGroup {
             textures: Vec::new(),
             material_flags: 0,
             shader_key: 0,
+            surface_key: 0,
             material_data: NO_MATERIAL_DATA,
             group_index: 0,
             lod_mask: 0xFF,
@@ -981,6 +984,7 @@ fn build_indexed_source(
                 textures: mat.map(|m| m.textures.clone()).unwrap_or_default(),
                 material_flags: mat.map_or(0, |m| m.flags),
                 shader_key: mat.map_or(0, |m| m.shader_key),
+                surface_key: mat.map_or(0, |m| m.surface_key),
                 material_data: mat.map_or(NO_MATERIAL_DATA, |m| m.material_data()),
                 group_index: m.group_index,
                 lod_mask: pl.lod_mask,
