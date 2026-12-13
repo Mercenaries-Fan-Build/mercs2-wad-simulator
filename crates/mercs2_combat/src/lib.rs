@@ -55,6 +55,7 @@ pub mod components;
 pub mod damage;
 pub mod events;
 pub mod explosion;
+pub mod fall;
 pub mod firing;
 pub mod homing;
 pub mod human_hit;
