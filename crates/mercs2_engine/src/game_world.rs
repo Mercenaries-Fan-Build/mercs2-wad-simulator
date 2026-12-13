@@ -5497,9 +5497,9 @@ impl StreamingWorld {
     /// A thrown object appears in the hand (`createexplosiveprop`, `0x51B91D` -> `0x51A260`): the template `template` is
     /// spawned at `pos` and linked to `owner`'s hardpoint that `weapon`'s WeaponThrown row names (`0x51A352`, left or right hand) as `Object.Attach` links a child
     /// ([`mercs2_core::LinkRecord::attached_instance_at`]; INFERRED to be what `0x51A260` hangs, the node is not read), its
-    /// bodies held out of the Havok world until [`Self::release_object`]. Its fuse is the template's `TriggerOnTimer`
-    /// (STAND-IN: [`crate::combat::thrown::FUSE`] and the response [`crate::combat::thrown::BLAST`], the values the shipped
-    /// `Grenade Projectile` row holds; the component's reader is not ported), running from here. Answers the key.
+    /// bodies held out of the Havok world until [`Self::release_object`]. Its fuse is the template's `TriggerOnTimer` with
+    /// its `TimerResponse` (3 s for the hero's grenade, 5 s for a soldier's), running from here; without them it has none.
+    /// Answers the key.
     pub fn hold_object(&mut self, world: &mut mercs2_core::World, template: u32, owner: u32, weapon: u32, pos: [f32; 3]) -> Result<Option<u32>, String> {
         let Some(row) = self.weapon_thrown_row(weapon)? else { return Err(format!("0x{weapon:08X}: `0x51A260` finds no WeaponThrown row for the thrown weapon")) };
         let hand = crate::combat::thrown::hand_hardpoint(row.left_handed);
@@ -5507,9 +5507,26 @@ impl StreamingWorld {
         if let Some(key) = key {
             self.held.insert(key);
             self.physical_link_insert(owner, key, key, mercs2_core::LinkRecord::attached_instance_at(hand, key))?;
-            self.fuses.push((key, crate::combat::thrown::FUSE, crate::combat::thrown::BLAST));
+            let weapons = &self.templates.weapons;
+            if let (Some(&fuse), Some(&response)) = (weapons.timer.get(&template), weapons.timer_response.get(&template)) {
+                self.fuses.push((key, fuse, response));
+            }
         }
         Ok(key)
+    }
+
+    /// `RuntimeInventory +0x1C`: the thrown object in `owner`'s hand.
+    pub fn holding(&self, owner: u32) -> Option<u32> {
+        if self.held.is_empty() {
+            return None;
+        }
+        self.links.as_ref()?.borrow().attached_under(owner).into_iter().find(|k| self.held.contains(k))
+    }
+
+    /// What `weapon` throws (its WeaponThrown row's AmmoTemplate, `0x51A301`).
+    pub fn thrown_template(&self, weapon: u32) -> Result<u32, String> {
+        let row = self.weapon_thrown_row(weapon)?;
+        row.map(|r| r.ammo_template).ok_or_else(|| format!("0x{weapon:08X}: `0x51A260` finds no WeaponThrown row for the thrown weapon"))
     }
 
     /// A held object leaves the hand (`releasegrenade`, `0x51BBE5`): its link to `owner` goes, its place is where the hand
