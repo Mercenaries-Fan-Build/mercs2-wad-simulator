@@ -3010,6 +3010,9 @@ pub struct StreamingWorld {
     /// Each model's skeleton table ([`Self::skeleton_table`]: a human's animation controller, the hardpoint lookups),
     /// read once per model hash.
     skeletons: std::collections::HashMap<u32, std::sync::Arc<mercs2_anim::graph::BoneTable>>,
+    /// The link roots whose instance pose records [`Self::animate`] rewrote this frame: [`Self::link_pass`] posts them
+    /// (`0x4FD540`) so the solve moves what hangs on them.
+    posed_roots: std::cell::RefCell<Vec<u32>>,
     /// Each model's skeleton parents and reference pose ([`model_skeleton_reference`]), read once per model hash for
     /// the instances the ModelName complete makes.
     skeleton_references: std::collections::HashMap<u32, std::sync::Arc<(Vec<i16>, Vec<mercs2_anim::graph::BonePose>)>>,
@@ -3343,6 +3346,7 @@ impl StreamingWorld {
             outfits: std::collections::HashMap::new(),
             game_rng: None,
             skeletons: std::collections::HashMap::new(),
+            posed_roots: std::cell::RefCell::new(Vec::new()),
             skeleton_references: std::collections::HashMap::new(),
             civ_skeletons: std::collections::HashMap::new(),
             soldier_nodes: None,
@@ -6385,6 +6389,11 @@ impl StreamingWorld {
     ///   place, no listener and no re-cell, as `0x4FCA4F`..`0x4FCAA4`), the record's position, rotation and
     ///   counter, and the child entity's `Transform`.
     pub fn link_pass(&mut self, world: &mut mercs2_core::World) -> Result<(), String> {
+        // The roots whose model instance was posed this frame (`0x4FD540`'s post, [`Self::write_pose_records`]).
+        let roots = std::mem::take(&mut *self.posed_roots.borrow_mut());
+        for root in roots {
+            self.link_post_root(root)?;
+        }
         self.link_solve(Some(world), false)
     }
 
@@ -8855,8 +8864,8 @@ impl StreamingWorld {
     /// an instance, passes `p`, `p0` and the resource as 0: the answer is 0 (`0x2467501`: no resource).
     ///
     /// The records are the instance's own: a human's are written each frame by its controller ([`crate::spawn::instance_pose_records`]),
-    /// as the pose job `FUN_00695D10` writes `P = [edi+0x78]`; a non-human model's keep the init `0x690190`'s pose (STAND-IN,
-    /// logged once per model at [`Self::model_name_complete`]). Whether a hardpoint is found does not depend on the records.
+    /// as the pose job `FUN_00695D10` writes `P = [edi+0x78]`; a posed non-human model's are written by [`Self::write_pose_records`]; one that is never posed keeps the init
+    /// `0x690190`'s pose (STAND-IN, logged once per model at [`Self::model_name_complete`]). Whether a hardpoint is found does not depend on the records.
     pub fn instance_hardpoint_local(&mut self, lookup: HardpointLookup, key: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
         let instance = {
             let guids = self.guids.borrow();
@@ -8870,6 +8879,31 @@ impl StreamingWorld {
         let nodes = self.resource_node_array(inst.model)?;
         find_transforms(lookup, hash, Some(InstancePose { records: &inst.pose, root_node: inst.root_node, table: &table }), Some(&nodes))
             .map_err(|e| format!("0x{key:08X} (model 0x{:08X}): {e}", inst.model))
+    }
+
+    /// The pose job's write (`FUN_00695D10`, `P = [edi+0x78]`) of `key`'s model instance: each rig bone the instance's
+    /// skeleton table names takes its model-space position and rotation in its record, the counter gaining 2 as the
+    /// record update `0x68FC30` does ([`mercs2_anim::pose::pose_record_update`]). An instance whose model's skeleton
+    /// table no hardpoint lookup has read yet keeps its records (the table is read by the first lookup, so the next
+    /// frame's pose writes them). When something hangs on `key` it is queued for [`Self::link_pass`] to post as a root.
+    fn write_pose_records(&self, key: u32, model: u32, rig: &[crate::mesh::BoneRig], posed: &[mercs2_formats::anim::QsTransform]) {
+        let Some(table) = self.skeletons.get(&model) else { return };
+        let handle = self.guids.borrow().runtime_scene(key).map_or(0, |r| r.model_instance);
+        if handle == 0 {
+            return;
+        }
+        let mut guids = self.guids.borrow_mut();
+        let Some(inst) = guids.model_instance_mut(handle) else { return };
+        for (bone, m) in rig.iter().zip(posed) {
+            let Some(r) = usize::try_from(table.lookup(bone.name_hash) as i32).ok().and_then(|i| inst.pose.get_mut(i)) else { continue };
+            r.pos = m.translation;
+            r.quat = m.rotation;
+            r.counter = r.counter.wrapping_add(2);
+        }
+        drop(guids);
+        if self.links.as_ref().is_some_and(|l| l.try_borrow().is_ok_and(|l| !l.attached_under(key).is_empty())) {
+            self.posed_roots.borrow_mut().push(key);
+        }
     }
 
     /// The triangles of `key`'s model that a bullet's mark is cut from (`FUN_00499810`'s parts: every drawn group of every
@@ -9218,13 +9252,19 @@ impl StreamingWorld {
     pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) -> Result<(), String> {
         use mercs2_core::{AnimState, ModelRef, NodeMatrices, SkinPalette};
         // A car's wheels, the one pose of a car no other controller poses.
-        for (_, (wheels, turrets, palette, mref)) in world
+        self.posed_roots.borrow_mut().clear();
+        for (entity, (wheels, turrets, palette, mref)) in world
             .query::<(mercs2_core::Entity, (&crate::havok::ShownWheels, Option<&crate::pose::ShownTurrets>, &mut SkinPalette, &ModelRef))>()
             .without::<&crate::prop_runtime::PropRuntime>()
             .iter()
         {
             let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a car's model is not in the animation store", mref.model))?;
-            palette.mats = crate::pose::pose_wheels_and_turrets(&ma.rig, &crate::pose::bind_qs(&ma.rig), &wheels.0, turrets.map_or(&[], |t| t.0.as_slice())).palette;
+            let posed = crate::pose::pose_wheels_and_turrets(&ma.rig, &crate::pose::bind_qs(&ma.rig), &wheels.0, turrets.map_or(&[], |t| t.0.as_slice()));
+            palette.mats = posed.palette;
+            let key = self.guids.borrow().key_of(entity);
+            if let Some(key) = key {
+                self.write_pose_records(key, mref.model, &ma.rig, &posed.model);
+            }
         }
         for (rt, palette, nodes, mref, destructible, wheels, turrets) in world
             .query::<(&mut crate::prop_runtime::PropRuntime, &mut SkinPalette, &mut NodeMatrices, &ModelRef, Option<&mercs2_core::Destructible>, Option<&crate::havok::ShownWheels>, Option<&crate::pose::ShownTurrets>)>()
@@ -9246,6 +9286,7 @@ impl StreamingWorld {
             let advanced = posed.and_then(|posed| {
                 palette.mats = posed.palette;
                 nodes.mats = posed.nodes;
+                self.write_pose_records(entity, mref.model, &ma.rig, &posed.model);
                 rt.advance(sim_dt, ma, &|node| mercs2_anim::bone_controllers::door_model_state(entity, machine.as_ref(), &template, node, moved))
             });
             // An entity whose pose or door state cannot be had keeps its last pose and says why, once.
