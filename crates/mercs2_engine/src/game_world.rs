@@ -3690,6 +3690,11 @@ impl StreamingWorld {
         map.get(&template).copied()
     }
 
+    /// The string table's key of `guid`'s name (`LocalizedName` `0x17BD768`), `None` for none or 0.
+    pub fn localized_name(&self, guid: u32) -> Option<u32> {
+        self.by_template(guid, &self.templates.localized_names).filter(|&key| key != 0)
+    }
+
     /// The `WeaponHint` of the weapon `guid`.
     pub fn weapon_hint(&self, guid: u32) -> Option<crate::ai::fight::WeaponHint> {
         self.by_template(guid, &self.templates.weapon_hints)
