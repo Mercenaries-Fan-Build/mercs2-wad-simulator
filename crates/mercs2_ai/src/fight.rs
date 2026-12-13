@@ -62,6 +62,8 @@ pub struct WeaponFacts {
     pub held: bool,
     /// `RuntimeWeapon +0x30` is 0: the magazine is empty (bit 6 of the weapon record's `+0x34`, written at `0x5858CD`).
     pub empty: bool,
+    /// Less than 0.15 of the magazine is left (bit 5 of the weapon record's `+0x34`, `0x585912`, `0xB9C328`).
+    pub low: bool,
 }
 
 /// Where the trigger is (`rec + 0xCC` bits 8..11).
@@ -109,8 +111,8 @@ const LOOK_EVERY: f32 = 1.0;
 /// On foot he holds his fire when the target has not been sensed for this long (`0xB92874`).
 const LOST: f32 = 2.0;
 /// The actions a magazine is changed in, standing and walking.
-const RELOAD_IDLE: u32 = 0x86F6_E3D4;
-const RELOAD_RUN: u32 = 0x93CD_36F9;
+pub(crate) const RELOAD_IDLE: u32 = 0x86F6_E3D4;
+pub(crate) const RELOAD_RUN: u32 = 0x93CD_36F9;
 /// An order to reload is given again after this long (`0xBBB99C`).
 const RELOAD_AGAIN: f32 = 0.5;
 /// Someone on foot shoots a tenth farther than the weapon's range (`0xDFDDBC`).
@@ -128,7 +130,7 @@ impl Aim {
         let Some(weapon) = own.weapon else { return Shot::default() };
         self.far = false;
         self.trigger(own, weapon, target, may_fire, dt, out);
-        Shot { clear: self.clear, far: self.far }
+        Shot { clear: self.clear, far: self.far, down: self.trigger == Trigger::Down, over: self.clock <= 0.0 }
     }
 
     fn trigger(&mut self, own: &Own, weapon: WeaponFacts, target: &Known, may_fire: bool, dt: f32, out: &mut Vec<Command>) {
