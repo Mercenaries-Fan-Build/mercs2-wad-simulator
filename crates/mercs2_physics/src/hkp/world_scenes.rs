@@ -8,7 +8,7 @@
 use super::broadphase::{Broadphase, BroadphaseHandle};
 use super::contact::{ContactPoint, ProcessEntry, FLAG_NEW};
 use super::entities::{SEED_EPS, SEED_FACTOR};
-use super::entity::{ContactPointCounter, Deactivator, Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
+use super::entity::{ConstraintRef, ContactPointCounter, Deactivator, Material, RigidBody, RESPONSE_SIMPLE_CONTACT};
 use super::havok_world::{EntityListener, HavokWorld, NoListener, ACTIVATE, DO_NOT_ACTIVATE};
 use super::input::{CollisionInput, QualityInputs};
 use super::motion::Motion;
@@ -216,21 +216,21 @@ fn the_master_list_is_sorted_and_erased_in_order() {
         ids.push((m, w.add_contact_point(m, cd_a, point, &mut NoListener).unwrap()));
     }
     // Keys: (0, EB10, 7) < (1, EB10, 2) < (1, EB10, 5) = (1, EB10, 5) < (1, EB10, 9) < (1, F000, EB10).
-    assert_eq!(w.entities.bodies[1].constraints_master, [low_priority, first, box_a_5, box_a_5_again, box_a_9, fixed_a]);
+    assert_eq!(w.entities.bodies[1].constraints_master, [low_priority, first, box_a_5, box_a_5_again, box_a_9, fixed_a].map(ConstraintRef::Contact));
     assert!([0, f9, f5, f0xf000, f7].iter().all(|&f| w.entities.bodies[f].constraints_master.is_empty()));
     // Each fixed body is the slave of its records, in the order they were added (`0x8E1391`); the
     // box's island counts all six (`+0x1C`).
-    assert_eq!(w.entities.bodies[f5].constraints_slave, [box_a_5, box_a_5_again]);
+    assert_eq!(w.entities.bodies[f5].constraints_slave, [box_a_5, box_a_5_again].map(ConstraintRef::Contact));
     assert_eq!(w.island(w.entities.bodies[1].island().unwrap()).num_constraints, 6);
 
     let id_of = |m: usize| ids.iter().find(|(x, _)| *x == m).unwrap().1;
     w.remove_contact_point(first, id_of(first), &mut NoListener);
-    assert_eq!(w.entities.bodies[1].constraints_master, [low_priority, box_a_5, box_a_5_again, box_a_9, fixed_a]);
+    assert_eq!(w.entities.bodies[1].constraints_master, [low_priority, box_a_5, box_a_5_again, box_a_9, fixed_a].map(ConstraintRef::Contact));
     w.remove_contact_point(low_priority, id_of(low_priority), &mut NoListener);
-    assert_eq!(w.entities.bodies[1].constraints_master, [box_a_5, box_a_5_again, box_a_9, fixed_a]);
+    assert_eq!(w.entities.bodies[1].constraints_master, [box_a_5, box_a_5_again, box_a_9, fixed_a].map(ConstraintRef::Contact));
     // The slave list is swap-removed, the moved record taking the index (`0x8E0C43`–`0x8E0C77`).
     w.remove_contact_point(box_a_5, id_of(box_a_5), &mut NoListener);
-    assert_eq!(w.entities.bodies[f5].constraints_slave, [box_a_5_again]);
+    assert_eq!(w.entities.bodies[f5].constraints_slave, [box_a_5_again].map(ConstraintRef::Contact));
     assert_eq!(w.entities.managers[box_a_5_again].slave_index, 0);
     assert_eq!(w.island(w.entities.bodies[1].island().unwrap()).num_constraints, 3);
 }
