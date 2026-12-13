@@ -7062,11 +7062,12 @@ impl StreamingWorld {
         crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(key), row).map(|f| (f.pos, f.quat))
     }
 
-    /// The entrance choice `0x5333C0` among the listed entrances (`player+0x4B0[]`), with `0x533360`'s seat test. Per
+    /// The entrance choice `0x5333C0` among the listed entrances (`player+0x4B0[]`), then `0x533360`'s seat test. Per
     /// entrance: an EntranceParameters record; its vehicle (RuntimeEntranceLink owner) upright (`0x537670`,
-    /// [`crate::entrance_use::vehicle_upright`]); a seat for the hero ([`Self::entrance_seat`]). The entrance's
-    /// distance² is read to `hero_position`. Answers the entrance the least-distance rule picks
-    /// ([`crate::entrance_use::choose`]) and the seat it leads to.
+    /// [`crate::entrance_use::vehicle_upright`]). `0x5333C0` has no seat test (`0x5333C0..0x533611`): the nearest
+    /// entrance is chosen whether or not it leads to a seat, and only then `0x533360` asks `0x533630` for its seat
+    /// ([`Self::entrance_seat`]); no seat answers nothing (the hijack route `0x533950` is not ported), it does not fall
+    /// to the next entrance. The entrance's distance² is read to `hero_position` ([`crate::entrance_use::choose`]).
     ///
     /// Unread, named once: `0x53E600` (a ladder entrance, EntranceParameters bit 2), `0x6C0A40` and `0x536590`
     /// (SecuROM splits, bodies not read): each is taken as passing.
@@ -7083,9 +7084,6 @@ impl StreamingWorld {
                 continue;
             }
             let Some(at) = self.transform_of(entrance).map(|t| t.0) else { continue };
-            if self.entrance_seat(entrance, hero).is_none() {
-                continue;
-            }
             candidates.push(crate::entrance_use::Candidate {
                 entrance,
                 vehicle,
