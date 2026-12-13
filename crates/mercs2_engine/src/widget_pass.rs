@@ -48,6 +48,8 @@ pub trait FontSource {
     /// The text of the string key `key` (`pandemic_hash_m2` of it) in the language table; `None` when no
     /// table holds the key.
     fn string(&mut self, key: &str) -> Result<Option<String>, String>;
+    /// The text of the string key whose hash is `hash` (a `[0x%08X]` token, `0x00626890`), as [`Self::string`].
+    fn string_by_hash(&mut self, hash: u32) -> Result<Option<String>, String>;
     /// A text widget whose string needs code the port has not got: it is not drawn, and this says so.
     fn not_ported(&mut self, widget: u64, what: String);
 }
@@ -407,8 +409,12 @@ pub fn split_text(s: &str) -> Vec<TextPiece> {
 
 /// The name tokens of a string resolved as the expander `0x00622DE0` resolves them: `[key]` becomes the text the
 /// language table holds for `key`; a key the table does not hold stays as written (its `psVar8 == 0` branch copies the
-/// token). Control tokens and the other classifier forms stay for [`split_text`]. A formatted name (`key:...`) is
-/// refused: its `%d`/`%s` forms are not read.
+/// token). Control tokens and the other classifier forms stay for [`split_text`]. A formatted name
+/// (`[key:arg:arg]`, `0x00622EDD..0x00623083`) fills the `%s` and `%d` of the key's text with the arguments in order
+/// (a `%s` takes its argument whole, brackets balanced, up to the next `:`; a `%d` the leading digits); a `%` with no
+/// argument left stays as written. The key is the name before the first `:` outside brackets, or a `0x…` hash literal
+/// (`0x00626890`). The filled text is expanded again (INFERRED: the exe's layout classifier meets the argument's own
+/// `[0x…]` token after this pass and shows its string).
 fn expand_names(s: &str, fonts: &mut dyn FontSource) -> Result<String, String> {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::new();
@@ -418,11 +424,14 @@ fn expand_names(s: &str, fonts: &mut dyn FontSource) -> Result<String, String> {
             if let Some(close) = token_end(&chars, i) {
                 let body: String = chars[i + 1..close].iter().collect();
                 if is_name_token(&body) {
-                    if body.contains(':') || body.contains('[') {
-                        return Err(format!("[{body}]: a formatted name (0x00622DE0's %d and %s forms) is not ported"));
-                    }
-                    match fonts.string(&body)? {
-                        Some(v) if v.contains('%') => return Err(format!("[{body}]: its text {v:?} has a format (0x00622DE0 %d/%s) that is not ported")),
+                    let (name, args) = split_name_args(&body);
+                    let found = match name.strip_prefix("0x").or_else(|| name.strip_prefix("0X")) {
+                        Some(hex) => fonts.string_by_hash(u32::from_str_radix(hex, 16).unwrap_or(0))?,
+                        None => fonts.string(&name)?,
+                    };
+                    match found {
+                        Some(v) if !args.is_empty() => out.push_str(&expand_names(&fill_template(&v, &args), fonts)?),
+                        Some(v) if v.contains('%') => return Err(format!("[{body}]: its text {v:?} has a format (0x00622DE0 %d/%s) and no arguments")),
                         Some(v) => out.push_str(&v),
                         None => out.extend(&chars[i..=close]),
                     }
@@ -435,6 +444,51 @@ fn expand_names(s: &str, fonts: &mut dyn FontSource) -> Result<String, String> {
         i += 1;
     }
     Ok(out)
+}
+
+/// A name token's body split at its `:`s outside nested brackets: the key and the arguments.
+fn split_name_args(body: &str) -> (String, Vec<String>) {
+    let mut parts: Vec<String> = vec![String::new()];
+    let mut depth = 0i32;
+    for c in body.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            ':' if depth == 0 => {
+                parts.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(p) = parts.last_mut() {
+            p.push(c);
+        }
+    }
+    let name = parts.remove(0);
+    (name, parts)
+}
+
+/// The key's text with its `%s` and `%d` filled from `args` in order (`0x00622F36..0x00623083`).
+fn fill_template(text: &str, args: &[String]) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut next = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '%' && matches!(chars.get(i + 1), Some('s' | 'd')) && next < args.len() {
+            if chars[i + 1] == 's' {
+                out.push_str(&args[next]);
+            } else {
+                out.extend(args[next].chars().take_while(|c| c.is_ascii_digit() || *c == '.'));
+            }
+            next += 1;
+            i += 2;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 /// Whether the wrapper counts `c` as a space: the three characters its whitespace loops test (`0x20`, `0x0A`, `0x09`).
@@ -924,16 +978,20 @@ impl FontSource for AssetFonts<'_> {
     }
 
     fn string(&mut self, key: &str) -> Result<Option<String>, String> {
+        self.string_by_hash(mercs2_formats::hash::pandemic_hash_m2(key))
+    }
+
+    fn string_by_hash(&mut self, hash: u32) -> Result<Option<String>, String> {
         if self.1.strings.is_none() {
-            let hash = mercs2_formats::hash::pandemic_hash_m2("english");
-            let container = self.0.extract_container_typed(hash, mercs2_formats::types::TYPE_HASH_STRINGDB).map_err(|e| format!("language table english: {e}"))?;
+            let english = mercs2_formats::hash::pandemic_hash_m2("english");
+            let container = self.0.extract_container_typed(english, mercs2_formats::types::TYPE_HASH_STRINGDB).map_err(|e| format!("language table english: {e}"))?;
             let keys = mercs2_formats::ucfx::extract_chunk_body(&container, b"KEYS").ok_or("the english language table has no KEYS")?;
             let text = mercs2_formats::ucfx::extract_chunk_body(&container, b"STRS").ok_or("the english language table has no STRS")?;
             let table = mercs2_formats::stringdb::parse(&keys, &text)?;
             self.1.strings = Some(table.entries.into_iter().map(|e| (e.key_hash, e.text)).collect());
         }
         let table = self.1.strings.as_ref().ok_or("the english language table was not read")?;
-        Ok(table.get(&mercs2_formats::hash::pandemic_hash_m2(key)).cloned())
+        Ok(table.get(&hash).cloned())
     }
 
     fn not_ported(&mut self, widget: u64, what: String) {
@@ -1226,6 +1284,9 @@ mod tests {
         fn string(&mut self, key: &str) -> Result<Option<String>, String> {
             Err(format!("no string table in this test (key {key})"))
         }
+        fn string_by_hash(&mut self, hash: u32) -> Result<Option<String>, String> {
+            Err(format!("no string table in this test (hash 0x{hash:08X})"))
+        }
         fn not_ported(&mut self, widget: u64, what: String) {
             panic!("widget {widget} not ported: {what}");
         }
@@ -1240,6 +1301,10 @@ mod tests {
         /// One key, `Tutorial.Digits`, reads `029`; every other key is in no table.
         fn string(&mut self, key: &str) -> Result<Option<String>, String> {
             Ok((key == "Tutorial.Digits").then(|| "029".to_string()))
+        }
+        /// The one hash this test table holds, `0x1234`, reads `Raven`.
+        fn string_by_hash(&mut self, hash: u32) -> Result<Option<String>, String> {
+            Ok((hash == 0x1234).then(|| "Raven".to_string()))
         }
         fn not_ported(&mut self, widget: u64, what: String) {
             self.1.push((widget, what));
@@ -1498,7 +1563,11 @@ mod tests {
         let mut fonts = one_font();
         assert_eq!(expand_names("x[Tutorial.Digits]y", &mut fonts).unwrap(), "x029y");
         assert_eq!(expand_names("[move] x[foo]", &mut fonts).unwrap(), "[move] x[foo]");
-        assert!(expand_names("[Tutorial.Digits:3]", &mut fonts).unwrap_err().contains("formatted name"));
+        assert_eq!(expand_names("[Tutorial.Digits:3]", &mut fonts).unwrap(), "029", "an argument the text has no % for is dropped");
+        assert_eq!(fill_template("Drive %s", &["[0x1234]".to_string()]), "Drive [0x1234]");
+        assert_eq!(fill_template("Drive %s", &[]), "Drive %s");
+        assert_eq!(split_name_args("Key:[0x1234]:7"), ("Key".to_string(), vec!["[0x1234]".to_string(), "7".to_string()]));
+        assert_eq!(expand_names("[0x1234]", &mut fonts).unwrap(), "Raven");
         let (item, t) = text_item([0.0, 0.0, 100.0, 30.0], 0, "x[Tutorial.Digits]");
         let mut out = Vec::new();
         text_quads(&item, &t, 1.0, &mut fonts, &mut out).unwrap();
@@ -1523,6 +1592,9 @@ mod tests {
     impl FontSource for LangFont {
         fn font(&mut self, _: u32) -> Result<&Font, String> {
             Ok(&self.0)
+        }
+        fn string_by_hash(&mut self, _: u32) -> Result<Option<String>, String> {
+            Ok(None)
         }
         fn string(&mut self, key: &str) -> Result<Option<String>, String> {
             Ok(match key {
