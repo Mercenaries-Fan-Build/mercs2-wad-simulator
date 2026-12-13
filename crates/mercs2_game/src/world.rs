@@ -3715,6 +3715,15 @@ impl Mercs2Game {
         }
         for (weapon, event) in ports.magazine {
             println!("[action] magazine event 0x{event:08X} on weapon 0x{weapon:08X}");
+            match event {
+                reload::CLIP_EJECT_MAG => self.switch_magazine(ctx, weapon, false),
+                reload::CLIP_SHOW_MAG => self.switch_magazine(ctx, weapon, true),
+                _ => {
+                    if self.mapper_reported.insert(0x0051_9C50) {
+                        println!("[unported] magazine 0x00519C50: the placements of weaponcreatemag / weapondestroymag (the magazine in the hand at bone_attach_lhand, its release) are not built");
+                    }
+                }
+            }
         }
         for u in ports.unported {
             if self.mapper_reported.insert(u.address) {
@@ -3759,6 +3768,25 @@ impl Mercs2Game {
         use mercs2_engine::combat::reload::{ACTION_RELOAD_IDLE, ACTION_RELOAD_RUN};
         if self.hero_play.as_ref().is_some_and(|p| p.action == ACTION_RELOAD_IDLE || p.action == ACTION_RELOAD_RUN) {
             self.cancel_hero_play(ctx, action);
+        }
+    }
+
+    /// The magazine leaves the gun (`weaponejectmag`) or returns (`weaponshowmag`): the weapon model's `magazineA_loaded`
+    /// node (`0x3DF6AA10`, the SWIT child the magazine fitted in the gun is) switched off or on. INFERRED: the consumer of
+    /// the queue `0x4D51E0` fills (`0x123B040`) is unread, and the node's role is from the node names and the docs
+    /// (`dialect_weapons_props.md` §2.2), not from the exe; `magazineA_prop` (`0x8DE5AD74`) is not switched.
+    fn switch_magazine(&mut self, ctx: &mut mercs2_engine::app::Ctx, weapon: u32, on: bool) {
+        const MAGAZINE_A_LOADED: u32 = 0x3DF6_AA10;
+        let Some(sw) = self.stream.clone() else { return };
+        let Some(e) = self.guids.borrow().entity_of(weapon) else { return };
+        let r = sw.borrow_mut().switch_nodes(&mut *ctx.scene, &ctx.world.borrow(), weapon, e, &[MAGAZINE_A_LOADED], on, 0);
+        match r {
+            Ok(n) => println!("[action] magazine node 0x{MAGAZINE_A_LOADED:08X} of weapon 0x{weapon:08X} {} ({n} set)", if on { "on" } else { "off" }),
+            Err(e) => {
+                if self.action_logged.insert(format!("magazine {e}")) {
+                    eprintln!("[weapons] the magazine node of weapon 0x{weapon:08X}: {e}");
+                }
+            }
         }
     }
 
