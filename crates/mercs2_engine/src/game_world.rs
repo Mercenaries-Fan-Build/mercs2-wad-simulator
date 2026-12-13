@@ -7864,7 +7864,7 @@ impl StreamingWorld {
         let wake = self.record_radius(key)?;
         let resource_flags = self.resource_flags_of(model)?;
         // A key hidden by `Object.SetVisible` before its node existed gets the node with bit 0 set (the exe's bit lives on the node).
-        let hide = u32::from(self.hidden.contains(&key));
+        let hide = u16::from(self.hidden.contains(&key));
         if tiny {
             let mut guids = self.guids.borrow_mut();
             let mut n = mercs2_core::RenderNode::constructed(mercs2_core::RenderNodeClass::Tiny, model, resource_flags);
