@@ -1280,9 +1280,9 @@ pub struct Mercs2Game {
     mapper_reported: std::collections::BTreeSet<u32>,
     /// The keys of the hero's weapons this game hid for a gun seat (inventory `+0x28` = 1, HANDOVER_GUNREAD_3C), shown again when he stands.
     hidden_weapons: Vec<u32>,
-    /// The grenades whose key has gone up and whose `releasegrenade` is still to come: seconds left, speed, unit direction
-    /// ([`Self::hero_throw`]).
-    pending_throws: Vec<(f32, f32, mercs2_core::glam::Vec3)>,
+    /// The grenade in the hero's hand (`createexplosiveprop` made it, `releasegrenade` has not let it go): its key, and the
+    /// launch velocity once the key has gone up ([`Self::hero_throw`], [`Self::grenade_clip_event`]).
+    grenade_in_hand: Option<(u32, Option<mercs2_core::glam::Vec3>)>,
     game_start: std::time::Instant,
     mouse_dbg_frames: u32,
     /// The play frames `frame_update` has run, counted from the first: the N of the `[world] hero armed:` line.
@@ -1531,7 +1531,7 @@ impl Mercs2Game {
             water_clock: mercs2_engine::water::WaterClock::default(),
             mapper_reported: std::collections::BTreeSet::new(),
             hidden_weapons: Vec::new(),
-            pending_throws: Vec::new(),
+            grenade_in_hand: None,
             game_start: std::time::Instant::now(),
             mouse_dbg_frames: 0,
             play_frame: 0,
@@ -3982,55 +3982,99 @@ impl Mercs2Game {
     }
 
     /// The hero's thrown secondary: the press takes one from the count (`RuntimeWeapon +0x24`, 9 to 8 at the press in the
-    /// recording); the release waits for the throw clip's `releasegrenade` event (STAND-IN: [`mercs2_engine::combat::thrown::RELEASE_DELAY`],
-    /// the event's time in the clips, until the Grab / Throw actions play).
+    /// recording) and posts the event GrabGrenade to the hero's state machine (the Grab action, then Hold while the key is
+    /// down); the release posts ThrowGrenadeRun or ThrowGrenadeIdle (`0x5192F0`: [`Self::owner_runs`]) with the ActionDirection
+    /// of the aim against the hero's heading, and the throw clip's `releasegrenade` event lets the prop go
+    /// ([`Self::grenade_clip_event`]).
     fn hero_throw(&mut self, ctx: &mut mercs2_engine::app::Ctx, t: mercs2_engine::onfoot::ThrowEvent) {
         use mercs2_engine::onfoot::ThrowEvent;
         match t {
             ThrowEvent::Press { weapon } => {
-                let w = ctx.world.borrow();
-                let Some(e) = self.guids.borrow().entity_of(weapon) else { return };
-                let row = w.get::<&mut mercs2_engine::combat::components::RuntimeWeapon>(e);
-                if let Ok(mut rw) = row {
-                    rw.reserve = rw.reserve.saturating_sub(1);
-                    println!("[grenade] press: weapon 0x{weapon:08X} count now {}", rw.reserve);
+                {
+                    let w = ctx.world.borrow();
+                    let Some(e) = self.guids.borrow().entity_of(weapon) else { return };
+                    let row = w.get::<&mut mercs2_engine::combat::components::RuntimeWeapon>(e);
+                    if let Ok(mut rw) = row {
+                        rw.reserve = rw.reserve.saturating_sub(1);
+                        println!("[grenade] press: weapon 0x{weapon:08X} count now {}", rw.reserve);
+                    }
                 }
+                self.hero_post(mercs2_engine::combat::thrown::EVENT_GRAB);
             }
             ThrowEvent::Release { weapon, speed, dir } => {
+                use mercs2_engine::combat::thrown;
                 println!("[grenade] release: weapon 0x{weapon:08X} speed {speed:.2} dir ({:.3}, {:.3}, {:.3})", dir.x, dir.y, dir.z);
-                self.pending_throws.push((mercs2_engine::combat::thrown::RELEASE_DELAY, speed, dir));
+                // `0x5192F0`'s direction bands (INFERRED mapping, `HANDOVER_GRENADE_1N.md` 1.4): the aim's angle off the heading,
+                // 60 and 120 degrees; the sign picks the side.
+                let facing = self.player.facing_target();
+                let off = (-dir.x * facing.z + dir.z * facing.x).atan2(dir.x * facing.x + dir.z * facing.z).to_degrees();
+                let direction = if off.abs() <= 60.0 {
+                    0xE4D5_3DF6
+                } else if off.abs() > 120.0 {
+                    0xE490_C918
+                } else if off < 0.0 {
+                    0x25F2_11AE
+                } else {
+                    0x1CA1_1CDD
+                };
+                if let Some(e) = self.player.entity {
+                    let w = ctx.world.borrow();
+                    let set = w.get::<&mut mercs2_engine::spawn::AnimationParams>(e).map(|mut p| p.action_direction = direction).is_ok();
+                    drop(w);
+                    if !set {
+                        let params = mercs2_engine::spawn::AnimationParams { action_direction: direction, ..Default::default() };
+                        if let Err(err) = ctx.world.borrow_mut().insert_one(e, params) {
+                            eprintln!("[grenade] the throw direction was not given to the hero: {err}");
+                        }
+                    }
+                }
+                match &mut self.grenade_in_hand {
+                    Some(h) => h.1 = Some(dir * speed),
+                    None => println!("[unported] 0x51BBE5: the key went up before createexplosiveprop made the prop; the throw is not remembered"),
+                }
+                self.hero_post(if self.owner_runs() { thrown::EVENT_THROW_RUN } else { thrown::EVENT_THROW_IDLE });
             }
         }
     }
 
-    /// The thrown objects' frame: a release whose time has come spawns `Grenade Projectile` at the hand with the launch
-    /// velocity, and the fuses count down ([`mercs2_engine::game_world::StreamingWorld::step_fuses`]).
-    fn step_throws(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+    /// The clip events of the hero's grenade actions. `createexplosiveprop` (`0x51B91D`, 0.01 s into Grab): the grenade
+    /// appears in the hand, on `bone_attach_rhand`, and its fuse starts. `releasegrenade` (`0x51BA1C`, 0.23 / 0.26 s into
+    /// Throw): it leaves the hand where the hand is, with the launch velocity of the key's release. A throw whose prop
+    /// the event finds not yet made makes it there first.
+    fn grenade_clip_event(&mut self, ctx: &mut mercs2_engine::app::Ctx, name: u32) {
         use mercs2_engine::combat::thrown;
-        let Some(stream) = self.stream.clone() else { return };
-        let dt = ctx.time.dt;
-        let mut due = Vec::new();
-        self.pending_throws.retain_mut(|t| {
-            t.0 -= dt;
-            if t.0 <= 0.0 {
-                due.push((t.1, t.2));
-            }
-            t.0 > 0.0
-        });
-        for (speed, dir) in due {
-            let f = self.player.facing_target();
-            let f = mercs2_core::glam::Vec3::new(f.x, 0.0, f.z).normalize_or_zero();
-            let right = mercs2_core::glam::Vec3::new(f.z, 0.0, -f.x);
-            let [r, u, a] = thrown::HAND_AT_RELEASE;
-            let at = self.player.pos + right * r + mercs2_core::glam::Vec3::Y * u + f * a;
-            let v = dir * speed;
-            let spawned = stream.borrow_mut().throw_object(&mut ctx.world.borrow_mut(), thrown::GRENADE_PROJECTILE, at.to_array(), v.to_array());
-            match spawned {
-                Ok(Some(key)) => println!("[grenade] 0x{key:08X} leaves the hand at ({:.2}, {:.2}, {:.2}) with ({:.2}, {:.2}, {:.2})", at.x, at.y, at.z, v.x, v.y, v.z),
+        let (Some(stream), Some(hero)) = (self.stream.clone(), self.player.entity) else { return };
+        let Some(owner) = self.guids.borrow().key_of(hero) else { return };
+        let pos = self.player.pos.to_array();
+        if name == thrown::CLIP_CREATE_EXPLOSIVE_PROP && self.grenade_in_hand.is_none() {
+            let made = stream.borrow_mut().hold_object(&mut ctx.world.borrow_mut(), thrown::GRENADE_PROJECTILE, owner, thrown::HAND_HARDPOINT, pos);
+            match made {
+                Ok(Some(key)) => {
+                    println!("[grenade] 0x{key:08X} appears in the hand");
+                    self.grenade_in_hand = Some((key, None));
+                }
                 Ok(None) => println!("[grenade] the spawn of the thrown object dropped its key"),
-                Err(e) => eprintln!("[grenade] the thrown object was not spawned: {e}"),
+                Err(e) => eprintln!("[grenade] the thrown object was not made: {e}"),
+            }
+        } else if name == thrown::CLIP_RELEASE_GRENADE {
+            let Some((key, Some(v))) = self.grenade_in_hand else {
+                println!("[grenade] releasegrenade with nothing thrown in the hand");
+                return;
+            };
+            self.grenade_in_hand = None;
+            let let_go = stream.borrow_mut().release_object(&mut ctx.world.borrow_mut(), key, owner, v.to_array());
+            match let_go {
+                Ok(Some(at)) => println!("[grenade] 0x{key:08X} leaves the hand at ({:.2}, {:.2}, {:.2}) with ({:.2}, {:.2}, {:.2})", at[0], at[1], at[2], v.x, v.y, v.z),
+                Ok(None) => println!("[grenade] 0x{key:08X} was not held"),
+                Err(e) => eprintln!("[grenade] 0x{key:08X} was not let go: {e}"),
             }
         }
+    }
+
+    /// The thrown objects' frame: the fuses count down ([`mercs2_engine::game_world::StreamingWorld::step_fuses`]).
+    fn step_throws(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        let Some(stream) = self.stream.clone() else { return };
+        let dt = ctx.time.dt;
         let fused = stream.borrow_mut().step_fuses(&mut ctx.world.borrow_mut(), dt);
         match fused {
             Ok(gone) => {
@@ -4151,6 +4195,7 @@ impl Mercs2Game {
         let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
         let guids = self.guids.clone();
         let mut steps = Vec::new();
+        let mut grenade_events = Vec::new();
         for e in events {
             let (name, hero) = (e.b, e.guid == character);
             let w = ctx.world.borrow();
@@ -4177,6 +4222,7 @@ impl Mercs2Game {
                         }
                     }
                 }
+                mercs2_engine::combat::thrown::CLIP_CREATE_EXPLOSIVE_PROP | mercs2_engine::combat::thrown::CLIP_RELEASE_GRENADE if hero => grenade_events.push(name),
                 switch::CLIP_STOW_WEAPON_RIGHT | switch::CLIP_STOW_88B9740D => steps.push(WeaponSwitchStep::Commit),
                 switch::CLIP_EQUIP_WEAPON_RIGHT | switch::CLIP_EQUIP_WEAPON_LEFT => steps.push(WeaponSwitchStep::FinishEquip),
                 _ => {
@@ -4206,6 +4252,9 @@ impl Mercs2Game {
         }
         for step in steps {
             self.weapon_switch_step(ctx, step);
+        }
+        for name in grenade_events {
+            self.grenade_clip_event(ctx, name);
         }
     }
 
