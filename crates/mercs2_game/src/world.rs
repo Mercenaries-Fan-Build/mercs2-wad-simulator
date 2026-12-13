@@ -1283,6 +1283,8 @@ pub struct Mercs2Game {
     /// The grenade in the hero's hand (`createexplosiveprop` made it, `releasegrenade` has not let it go): its key, and the
     /// launch velocity once the key has gone up ([`Self::hero_throw`], [`Self::grenade_clip_event`]).
     grenade_in_hand: Option<(u32, Option<mercs2_core::glam::Vec3>)>,
+    /// The thrown weapon the last press took one from: `0x51A260` reads its WeaponThrown row for the prop's hand.
+    grenade_weapon: u32,
     game_start: std::time::Instant,
     mouse_dbg_frames: u32,
     /// The play frames `frame_update` has run, counted from the first: the N of the `[world] hero armed:` line.
@@ -1532,6 +1534,7 @@ impl Mercs2Game {
             mapper_reported: std::collections::BTreeSet::new(),
             hidden_weapons: Vec::new(),
             grenade_in_hand: None,
+            grenade_weapon: 0,
             game_start: std::time::Instant::now(),
             mouse_dbg_frames: 0,
             play_frame: 0,
@@ -4006,6 +4009,7 @@ impl Mercs2Game {
                         println!("[grenade] press: weapon 0x{weapon:08X} count now {}", rw.reserve);
                     }
                 }
+                self.grenade_weapon = weapon;
                 self.hero_post(mercs2_engine::combat::thrown::EVENT_GRAB);
             }
             ThrowEvent::Release { weapon, speed, dir } => {
@@ -4057,7 +4061,7 @@ impl Mercs2Game {
     }
 
     /// The clip events of the hero's grenade actions. `createexplosiveprop` (`0x51B91D`, 0.01 s into Grab): the grenade
-    /// appears in the hand, on `bone_attach_rhand`, and its fuse starts. `releasegrenade` (`0x51BA1C`, 0.23 / 0.26 s into
+    /// appears in the hand, on the hardpoint the weapon's row names (`bone_attach_lhand` for the Grenade), and its fuse starts. `releasegrenade` (`0x51BA1C`, 0.23 / 0.26 s into
     /// Throw): it leaves the hand where the hand is, with the launch velocity of the key's release. A throw whose prop
     /// the event finds not yet made makes it there first.
     fn grenade_clip_event(&mut self, ctx: &mut mercs2_engine::app::Ctx, name: u32) {
@@ -4066,7 +4070,7 @@ impl Mercs2Game {
         let Some(owner) = self.guids.borrow().key_of(hero) else { return };
         let pos = self.player.pos.to_array();
         if name == thrown::CLIP_CREATE_EXPLOSIVE_PROP && self.grenade_in_hand.is_none() {
-            let made = stream.borrow_mut().hold_object(&mut ctx.world.borrow_mut(), thrown::GRENADE_PROJECTILE, owner, thrown::HAND_HARDPOINT, pos);
+            let made = stream.borrow_mut().hold_object(&mut ctx.world.borrow_mut(), thrown::GRENADE_PROJECTILE, owner, self.grenade_weapon, pos);
             match made {
                 Ok(Some(key)) => {
                     println!("[grenade] 0x{key:08X} appears in the hand");
