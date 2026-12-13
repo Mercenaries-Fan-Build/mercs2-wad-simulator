@@ -7,7 +7,7 @@
 //! It thinks for as many agents a frame as fit in 4 ms (`0xD17A88`); here every agent thinks every step.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mercs2_core::glam::{Quat, Vec3};
 use mercs2_core::random::Lcg;
@@ -20,7 +20,7 @@ use crate::ai::mind::{Command, MindWorld, Own, Person, ThrownFacts};
 use crate::ai::nav::{EntityTransform, FOLLOW_FOLLOWED};
 use crate::ai::place::{event, Anchor, PLAIN_SPEEDS};
 use crate::ai::planner::StartFacts;
-use crate::ai::search::{facing, steps_a_frame, ObjectBox, Struck, WayWorld, WAY_LAYERS};
+use crate::ai::search::{facing, steps_a_frame, ObjectBox, Struck, WayWorld, GOAL_LAYERS, WAY_LAYERS};
 use crate::combat::components::{RuntimeInventory, RuntimeWeapon};
 use crate::combat::firing;
 use crate::combat::reload::{self, ReloadPorts};
@@ -82,6 +82,8 @@ pub struct Asks<'a> {
     pub claims: Claims,
     /// [`crate::ai::AiWorld::throw_wait`], while the agents think.
     pub throw_wait: f32,
+    /// What the people who are seated ride in, by their guid (`0x588B20`), while the agents think.
+    pub vehicles: BTreeMap<u32, u32>,
 }
 
 /// The layers that stop a step aside (`0x560A64`), and the box swept for it.
@@ -208,6 +210,21 @@ impl MindWorld for Asks<'_> {
         }
     }
 
+    /// Without an answer nothing is in the way.
+    fn in_the_way(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> Option<Struck> {
+        let within = |guid: u32| self.vehicles.get(&guid).copied().unwrap_or(guid);
+        let ignore = [own, target, within(own), within(target)];
+        match (WorldRays { world: self.havok, game: self.game }).cast_ray(&WorldRay { from, to, layer_mask: GOAL_LAYERS, ignore: &ignore, any_hit: false }) {
+            Ok(hit) => hit.map(|h| Struck { point: h.point, fraction: h.fraction, owner: h.owner_guid, kind: h.owner_kind }),
+            Err(e) => {
+                if self.reported.insert(0x0056_2E51) {
+                    println!("[mind] 0x562E51: the ray to whom he aims at has no answer: {e}");
+                }
+                None
+            }
+        }
+    }
+
     fn claim(&mut self, own: u32, cover: &Cover, worth: f32) -> bool {
         self.claims.claim(own, cover.object, cover.at, worth)
     }
@@ -297,6 +314,11 @@ pub fn think(
     asks.claims = std::mem::take(&mut ai.claims);
     asks.claims.tick(dt);
     asks.throw_wait = ai.throw_wait - dt;
+    asks.vehicles = bodies
+        .iter()
+        .filter(|b| b.seated)
+        .filter_map(|b| Some((b.guid, stream.rider_links().owner_of(b.guid).and_then(|seat| stream.seat_links().owner_of(seat))?)))
+        .collect();
     for handle in ai.agent_list.clone() {
         let guid = ai.agent(handle).guid;
         let Some(me) = bodies.iter().find(|b| b.guid == guid) else { continue };
