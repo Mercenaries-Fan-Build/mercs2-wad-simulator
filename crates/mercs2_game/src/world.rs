@@ -3059,6 +3059,12 @@ impl Mercs2Game {
                 let mask = if input_on { state_mask } else { 0 };
                 let record = inp.record(mask, input_on, src, self.pad_held);
                 self.pad_held = record.held;
+                // The same record feeds the script host's button events (`Event.Button`, `0x5F5B00`).
+                self.script_host.borrow_mut().set_pad_bits(
+                    u64::from(record.pressed),
+                    u64::from(record.held),
+                    u64::from(record.released),
+                );
                 // ── Vehicle ride. The hero's seat is the script host's: the scripts seat it
                 // (`Vehicle.Enter`), and so does `Use` here, through the same call, so a script
                 // watching the seat (`Event.ObjectInSeat`) sees either. While seated, the input goes to
