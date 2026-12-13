@@ -10,6 +10,8 @@
 //! are the generator's, made of the template's bytes.
 
 use super::joint::{build_joint, AngularFriction, AngularLimit, ConeLimit, Joint, JointBody, JointData, LimitedHinge, LocalFrames, PositionMotor, Ragdoll, Runtime, TwistLimit};
+use super::integrate::{build_accumulator, integrate_from_solver, integrate_single_object};
+use super::motion::{Motion, MOTION_STABILIZED_BOX_INERTIA};
 use super::slab::Slab;
 use super::solver::{export, solve, Accumulator, AccumulatorKind, QueryIn, SchemaRecord};
 use super::world::{Step, World};
@@ -18,9 +20,10 @@ const DATA: &str = include_str!("gate_data/joints/data.tsv");
 const INFO: &str = include_str!("gate_data/joints/info.tsv");
 const WORLD: &str = include_str!("gate_data/joints/world.tsv");
 const ROWS: &str = include_str!("gate_data/joints/rows.tsv");
-const ISLAND: &str = include_str!("gate_data/joints/island.tsv");
+const STABILIZED: &str = include_str!("gate_data/joints/stabilized.tsv");
+pub(super) const ISLAND: &str = include_str!("gate_data/joints/island.tsv");
 
-fn words(s: &str) -> Vec<u32> {
+pub(super) fn words(s: &str) -> Vec<u32> {
     s.split(',').map(|w| u32::from_str_radix(w, 16).unwrap_or_else(|e| panic!("{w:?}: {e}"))).collect()
 }
 
@@ -36,9 +39,12 @@ fn table(text: &str, rows: usize) -> Vec<Vec<&str>> {
 }
 
 /// A data object's words from `+0x10`.
-struct Object(Vec<u32>);
+pub(super) struct Object(Vec<u32>);
 
 impl Object {
+    pub(super) fn new(words: Vec<u32>) -> Object {
+        Object(words)
+    }
     fn word(&self, at: usize) -> u32 {
         self.0[(at - 0x10) / 4]
     }
@@ -86,7 +92,7 @@ fn cone_of(o: &Object, at: usize) -> ConeLimit {
 }
 
 /// The port's data of an object's bytes, `motors` its slots' handles.
-fn parse(class: &str, o: &Object, motors: &[Option<usize>]) -> JointData {
+pub(super) fn parse(class: &str, o: &Object, motors: &[Option<usize>]) -> JointData {
     let frames = LocalFrames { axes_a: o.axes(0x20), pivot_a: o.v(0x50), axes_b: o.axes(0x60), pivot_b: o.v(0x90) };
     match class {
         "H" => JointData::LimitedHinge(LimitedHinge {
@@ -185,7 +191,7 @@ fn motor_slots(class: &str, o: &Object) -> Vec<u32> {
 }
 
 /// A position motor from its object's words (`+0x08` type 1).
-fn motor(w: &[u32]) -> PositionMotor {
+pub(super) fn motor(w: &[u32]) -> PositionMotor {
     assert_eq!((w[0], w[2] & 0xFF), (0x00B5_9530, 1), "a position motor");
     let f = |k: usize| f32::from_bits(w[k]);
     PositionMotor::new(f(3), f(4), f(5), f(6), f(7), f(8))
@@ -371,7 +377,7 @@ const COLUMNS: [&str; 5] = ["schema", "runtime after the build", "accumulators",
 /// writes (pinned below), the inactive cone, a motor slot without a motor, the opposite-axes case and the unwrapping.
 #[test]
 fn one_joints_rows_solve_and_results_are_the_exes() {
-    let rows = table(ROWS, 102);
+    let rows = table(ROWS, 125);
     let mut opcodes = std::collections::BTreeMap::<String, usize>::new();
     for r in &rows {
         let got = run(&[Row { class: r[1], object: r[2], motors: r[3], idx: r[4], runtime: r[8] }], r[6], r[7], r[5]);
@@ -384,7 +390,7 @@ fn one_joints_rows_solve_and_results_are_the_exes() {
     }
     let count = |op: &str| opcodes.get(op).copied().unwrap_or(0);
     println!("[joints] rows {} records {opcodes:?}", rows.len());
-    assert_eq!([count("5"), count("B")], [3 * 102, 2 * 44], "a ball socket a joint, a 2D row pair a hinge");
+    assert_eq!([count("5"), count("B")], [3 * 125, 2 * 58], "a ball socket a joint, a 2D row pair a hinge");
     assert!(["3", "C", "D", "E"].iter().all(|op| count(op) > 20), "{opcodes:?}");
 }
 
@@ -400,5 +406,56 @@ fn the_ragdoll_templates_solve_is_the_exes() {
         for (k, name) in COLUMNS.iter().enumerate() {
             assert_eq!(got[k], r[4 + k], "{}: {name}", r[0]);
         }
+    }
+}
+
+/// A motion from its words (`hkpMotion` `+0x00`).
+fn motion(w: &[u32]) -> Motion {
+    let f = |at: usize| [0, 1, 2, 3].map(|k| f32::from_bits(w[at / 4 + k]));
+    let b = |at: usize| w[at / 4].to_le_bytes()[at & 3];
+    Motion {
+        motion_type: b(0x08),
+        deactivation_integrate_counter: b(0x09),
+        deactivation_num_inactive_frames: [(w[2] >> 16) as u16, w[3] as u16],
+        rotation: [f(0x10), f(0x20), f(0x30)],
+        translation: f(0x40),
+        com0: f(0x50),
+        com1: f(0x60),
+        rot0: f(0x70),
+        rot1: f(0x80),
+        com_local: f(0x90),
+        delta_angle: f(0xA0),
+        object_radius: f(0xB0)[0],
+        linear_damping: f(0xB0)[1],
+        angular_damping: f(0xB0)[2],
+        max_linear_velocity: b(0xBC),
+        max_angular_velocity: b(0xBD),
+        deactivation_class: b(0xBE),
+        inertia_and_mass_inv: f(0xC0),
+        linear_velocity: f(0xD0),
+        angular_velocity: f(0xE0),
+        deactivation_ref_position: [f(0xF0), f(0x100)],
+        deactivation_ref_orientation: [w[0x110 / 4], w[0x114 / 4]],
+    }
+}
+
+/// The stabilized box motion (type 5), which every body of the template has: the accumulator build `FUN_008EDCF0`, the
+/// solver-path integrator `FUN_008EE2D0` over that accumulator with its velocities and sums moved, and the single-object
+/// integrator `FUN_008EC5B0`, on the template's 12 bodies at three speeds: every field of the motion and the answer.
+#[test]
+fn the_stabilized_box_motion_is_the_exes() {
+    let (world, step) = captured_step();
+    let si = &world.solver_info;
+    for (n, r) in table(STABILIZED, 36).into_iter().enumerate() {
+        let before = motion(&words(r[1]));
+        assert_eq!(before.motion_type, MOTION_STABILIZED_BOX_INERTIA);
+        let mut m = before.clone();
+        assert_eq!(build_accumulator(&step.info, &mut m), accumulator(&words(r[2])), "row {n}: the build");
+        assert_eq!(m, motion(&words(r[4])), "row {n}: the damped motion");
+        let answer = integrate_from_solver(si, &step.info, &[accumulator(&words(r[3]))], &mut [&mut m]);
+        assert_eq!((m, answer.to_string()), (motion(&words(r[5])), r[6].to_string()), "row {n}: the solver path");
+        let mut m = before;
+        let answer = integrate_single_object(si, &step, &mut [&mut m]);
+        assert_eq!((m, answer.to_string()), (motion(&words(r[7])), r[8].to_string()), "row {n}: alone");
     }
 }
