@@ -4872,6 +4872,7 @@ impl Mercs2Game {
         // The ground and water the frame owns are lent to the pump for its call (`Pg.SpawnFromCamera` reads them through
         // the lent reader; the population's `GameDriver` lends the same reads the same way).
         let listener_records = self.runtime.havok_game.transition_queue.take_listener_records();
+        let listener_messages = self.runtime.havok_game.ai_ring.take_listener_messages();
         let ground = mercs2_engine::script_host::LentGround { havok_game: &self.runtime.havok_game, havok: &self.runtime.havok, water: &self.runtime.water };
         // The event system's listener reader of the transition queue (bit 1, `0x5EB560`): each record is tested by the
         // `Event.HumanStateTransition` registrations (`0x5F4CE0`) and fired (`0x5F4D40`).
@@ -4887,6 +4888,14 @@ impl Mercs2Game {
             mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
                 if let Err(e) = self.script.fire_human_state_transition(rec) {
                     eprintln!("[script] Event.HumanStateTransition: {e:?}");
+                }
+            });
+        }
+        // The same walk's ring reader (subscriber bit 0, `0x5ECAF4`): `Event.HumanActionComplete` takes the `Complete` messages.
+        for m in listener_messages {
+            mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
+                if let Err(e) = self.script.fire_human_action_complete(m[0], m[1]) {
+                    eprintln!("[script] Event.HumanActionComplete: {e:?}");
                 }
             });
         }
