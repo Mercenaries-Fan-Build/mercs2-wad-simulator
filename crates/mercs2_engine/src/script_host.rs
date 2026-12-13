@@ -1324,6 +1324,7 @@ impl GameScriptHost {
         stream.borrow_mut().attach_players(self.player.clone());
         stream.borrow_mut().attach_net(self.net.clone());
         stream.borrow_mut().attach_rng(self.game_rng.clone());
+        self.ai.borrow_mut().seed_relations(stream.borrow().relationships().iter().copied());
         self.stream = Some(stream);
     }
 
