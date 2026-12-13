@@ -185,8 +185,6 @@ pub struct NodeMatrices {
 pub struct Destructible {
     /// Damage-message hashes delivered so far, deduped. **Never shrinks.**
     pub delivered: Vec<u32>,
-    /// Chosen state index per switch node (parallel to the machine's `nodes`).
-    pub chosen: Vec<usize>,
     /// Draw-gate clause 3: per-HIER-node enable flags (the engine's `OBJ+0x2a0`).
     pub node_enable: Vec<bool>,
 }
