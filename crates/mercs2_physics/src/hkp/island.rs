@@ -75,6 +75,9 @@ pub struct Island {
     pub track: Vec<AgentEntry>,
     /// `+0x1C` the number of constraints: the master records of its entities.
     pub num_constraints: i32,
+    /// The uid of the entity the last [`Island::remove_entity`] took out: the pointer the exe's array keeps in slot 0 after its
+    /// count drops to 0 (the array is not cleared, `0x8EB530`), which an empty island's sort key reads.
+    pub last_removed_uid: Option<u32>,
 }
 
 impl Island {
@@ -93,6 +96,7 @@ impl Island {
             actions: Vec::new(),
             track: Vec::new(),
             num_constraints: 0,
+            last_removed_uid: None,
         }
     }
 
@@ -143,6 +147,7 @@ impl Island {
         self.entities[k] = last;
         entities.bodies[last].storage_index = k as u16;
         self.entities.pop();
+        self.last_removed_uid = Some(entities.bodies[entity].uid);
         let body = &mut entities.bodies[entity];
         body.island = None;
         body.storage_index = NO_STORAGE_INDEX;
