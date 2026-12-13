@@ -67,9 +67,9 @@ impl mercs2_physics::hkp::buoyancy::BuoyancyWater for Waters<'_> {
 /// SeatLink owner ([`StreamingWorld::seat_of_rider`](crate::game_world::StreamingWorld::seat_of_rider)). `None` on
 /// foot; a seat whose template the port does not hold is an error.
 ///
-/// STAND-IN: a seat with none of the four is kind 7 in the exe when a `ControllerWeapon` record of the seat
+/// INFERRED: a seat with none of the four is kind 7 in the exe when a `ControllerWeapon` record of the seat
 /// has word 1 equal to word 0 of a `Turret` record of the vehicle, else kind 6; the port holds neither
-/// record, and gives [`SeatController::Other`](crate::ai::SeatController::Other) (kind 6) for both.
+/// record, and takes a seat whose `SeatParameters` word says gunner (bit 1) for the first.
 pub fn seat_controller(stream: &crate::game_world::StreamingWorld, rider: u32) -> Result<Option<(u32, crate::ai::SeatController)>, String> {
     use crate::ai::SeatController;
     let Some(seat_key) = stream.seat_of_rider(rider) else { return Ok(None) };
@@ -80,6 +80,7 @@ pub fn seat_controller(stream: &crate::game_world::StreamingWorld, rider: u32) -
         Some("ControllerTank") => SeatController::Tank,
         Some("ControllerHelicopter") => SeatController::Helicopter,
         Some("ControllerBoat") => SeatController::Boat,
+        _ if stream.seat_flags(seat_key).is_some_and(|f| f.word & 2 != 0) => SeatController::Weapon,
         _ => SeatController::Other,
     };
     Ok(Some((key, controller)))
@@ -216,6 +217,9 @@ pub enum SeatArm {
     /// Kind 0 with an RTHuman record that holds neither `0x800`, `0x1000` nor `0x40`: the entrance enter
     /// `0x538FE0(rider, entrance)` (`0x53F182`), which needs the streaming world and is run after the step.
     EntranceEnter { rider: u32, entrance: u32 },
+    /// Kind 4: the exit `0x53A9F0(rider, side, &position)` (`0x53F1B2`), run after the step as well. The port's exit takes
+    /// the rider alone: its one poster, the AI's `0x56B390`, gives side 0 and the zero position.
+    Exit { rider: u32, side: u32, position: [u32; 3] },
 }
 
 /// The seat pump `0x532F80`'s first loop (called from the master tick at `0x4C990C`): its link events from the
@@ -236,8 +240,10 @@ pub fn seat_pump(game: &mut crate::havok::HavokGame, world: &World, guids: &Guid
             return Ok(taken);
         }
         for e in &events {
-            if let SeatArm::EntranceEnter { rider, entrance } = seat_link_event(world, guids, e) {
-                game.entrance_enters.push((rider, entrance));
+            match seat_link_event(world, guids, e) {
+                SeatArm::EntranceEnter { rider, entrance } => game.entrance_enters.push((rider, entrance)),
+                SeatArm::Exit { rider, .. } => game.seat_exits.push(rider),
+                SeatArm::Nothing | SeatArm::Logged(..) => {}
             }
         }
         taken += events.len();
@@ -260,7 +266,7 @@ pub fn seat_pump(game: &mut crate::havok::HavokGame, world: &World, guids: &Guid
 ///   `0x53F263`).
 ///
 /// **LOG** (each callee unported, or a record the port does not hold): `0x540690` (unassigned), `0x538FE0` (this
-/// stream's: the entrance enter, its animated route), `0x53A9F0`, `0x540990`, `0x5358F0`, and kind 0x10's RiderLink
+/// stream's: the entrance enter, its animated route), `0x540990`, `0x5358F0`, and kind 0x10's RiderLink
 /// record write (the RiderLink relation is the streaming world's, which the seat pump inside the Havok step does not
 /// reach; no port code posts kind 0x10 or writes a record's `+4` 0xA): one stderr line each, naming the
 /// address, the stream and the event; nothing else follows. For kind 0xC that is the arm as if `0x5358F0` answered
@@ -286,10 +292,7 @@ pub fn seat_link_event(world: &World, guids: &GuidMap, e: &crate::subscriber_que
                 Some(_) => SeatArm::EntranceEnter { rider: e.object, entrance: e.target },
             }
         }
-        4 => {
-            let side = e.bytes_20[1] as i8 as i32 as u32;
-            log(0x53_A9F0, vec![e.object, side, e.position[0], e.position[1], e.position[2]], "kind 4's callee", "unassigned")
-        }
+        4 => SeatArm::Exit { rider: e.object, side: e.bytes_20[1] as i8 as i32 as u32, position: e.position },
         8 => log(0x54_0990, vec![e.object, e.seat, 0], "the transfer to a seat", "vehicles"),
         0xC => log(0x53_58F0, vec![e.object, e.seat], "kind 0xC's test and its kind-0xD post", "unassigned"),
         0x10 => log(0x53_8E00, vec![e.object], "the RiderLink record's +4 0xA -> 0xF (the RiderLink relation is the streaming world's, not reached from the seat pump)", "vehicles"),
@@ -673,6 +676,7 @@ mod tests {
         match arm {
             SeatArm::Nothing => None,
             SeatArm::Logged(a, args) if *a == 0x53_A9F0 => Some(format!("53A9F0({:08X},{:08X},[{:08X},{:08X},{:08X}])", args[0], args[1], args[2], args[3], args[4])),
+            SeatArm::Exit { rider, side, position: [x, y, z] } => Some(format!("53A9F0({rider:08X},{side:08X},[{x:08X},{y:08X},{z:08X}])")),
             SeatArm::Logged(a, args) => Some(format!("{a:06X}({})", args.iter().map(|w| format!("{w:08X}")).collect::<Vec<_>>().join(","))),
             SeatArm::EntranceEnter { rider, entrance } => Some(format!("538FE0({rider:08X},{entrance:08X})")),
         }
