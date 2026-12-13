@@ -6488,13 +6488,14 @@ impl HavokGame {
         let bodies = self.cars[&c.guid].bodies.clone();
         let rotation = Quat::from_array(quat);
         let (p0, q0) = world.motion(bodies[0]).transform();
-        let new_q = rotation * c.turn;
+        let new_q = (rotation * c.turn).normalize();
         let new_p = Vec3::from(pos) + rotation * c.offset;
-        let delta = new_q * q0.inverse();
+        // unit length at every step: what is over or under it would be doubled by each call on a car that stands still
+        let delta = (new_q * q0.inverse()).normalize();
         for b in bodies {
             let (p, q) = world.motion(b).transform();
             let np = new_p + delta * (p - p0);
-            world.motion_mut(b).set_position_and_rotation([np.x, np.y, np.z, 0.0], (delta * q).to_array());
+            world.motion_mut(b).set_position_and_rotation([np.x, np.y, np.z, 0.0], (delta * q).normalize().to_array());
         }
         true
     }
