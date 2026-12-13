@@ -67,6 +67,7 @@ pub mod reload;
 pub mod switch;
 pub mod round_spawn;
 pub mod stats;
+pub mod thrown;
 
 pub use components::{
     CarriedBy, CheatInfiniteAmmo, DamageKeyComponent, Equipment, EquipmentType, HomingState, InventoryFlags,
