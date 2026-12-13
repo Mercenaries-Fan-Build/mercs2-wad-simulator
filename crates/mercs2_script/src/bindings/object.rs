@@ -327,7 +327,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("SetInfiniteAmmo", lua.create_function(move |_, (guid, on): (Guid, bool)| { h.borrow_mut().object_set_infinite_ammo(guid.raw(), on); Ok(()) })?)?;
+    b.real("SetInfiniteAmmo", lua.create_function(move |_, (guid, on): (Guid, Option<bool>)| { h.borrow_mut().object_set_infinite_ammo(guid.raw(), on.unwrap_or(true)); Ok(true) })?)?;
 
     // --- const-default getters (faithful: unmodelled → neutral, so Lua never hits nil) ---
     b.real("GetNodeHealth", lua.create_function(|_, _: MultiValue| Ok(0.0f32))?)?;
