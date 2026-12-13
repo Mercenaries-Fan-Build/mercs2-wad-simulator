@@ -162,7 +162,7 @@ pub struct VoStart {
 pub mod corpus;
 
 /// The engine services the script bindings call. The engine (`mercs2_engine`) implements this; the
-/// script host only ever talks to the engine through it. Every method here corresponds to an original
+/// script host only ever talks to the engine through it. [`AiPriority`] goes with `ai_goal`. Every method here corresponds to an original
 /// engine C-binding (or a small cluster of them) that Mercenaries Lua invokes.
 ///
 /// Methods are added as the binding surface widens; it began with the boot + PMC-interior-spawn slice.
@@ -1143,11 +1143,15 @@ pub trait EngineHost {
     // ===== AI order surface (`Ai.*` → the real host forwards to `mercs2_ai::AiWorld`). =====
     // The engine supplies the mechanism (the hash-addressed action ring + the relation matrix); the
     // goal/state vocabulary is authored data (AI code map §5/§8). These post to that mechanism.
-    /// `Ai.Goal(guid, goal)` — hash the goal verb and post it to the AI action ring (`DirectAction`).
-    /// Returns whether the ring accepted it (false = the 1024-slot budget was full).
-    fn ai_goal(&mut self, guid: u64, goal: &str) -> bool {
-        let _ = (guid, goal);
-        false
+    /// `Ai.Goal` (`0x5A70B0`): the goal `goal` about `target` (0 for nothing) for the agent of `guid`, on his goal stack.
+    /// `priority` is the number or the name the script gave. `None`: refused; else whether it is a new goal.
+    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, priority: AiPriority<'_>) -> Option<bool> {
+        let _ = (guid, goal, target, priority);
+        None
+    }
+    /// `Ai.Enable(guid, on)`: the agent of `guid` thinks or does not.
+    fn ai_enable(&mut self, guid: u64, on: bool) {
+        let _ = (guid, on);
     }
     /// `Ai.DirectAction(guid, actionHash)` — post a pre-hashed action to the AI ring.
     fn ai_direct_action(&mut self, guid: u64, action_hash: u32) -> bool {
@@ -1630,6 +1634,15 @@ fn layer_op(op: &str) -> mercs2_core::LayerOp {
         "Unload" => mercs2_core::LayerOp::Unload,
         other => panic!("layer request type {other:?} is not Load/Reload/Unload"),
     }
+}
+
+/// The `Priority` of `Ai.Goal`, as the script gave it (`0x5A4860`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AiPriority<'a> {
+    /// None, or something that is neither a number nor a name.
+    Unsaid,
+    Number(f32),
+    Name(&'a str),
 }
 
 /// A layer's resource name hash (`pandemic_hash_m2`, which case-folds; lookup `FUN_00874150`).
