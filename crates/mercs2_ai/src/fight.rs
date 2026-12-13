@@ -8,6 +8,7 @@
 use mercs2_core::glam::Vec3;
 
 use crate::mind::{Command, Known, Own};
+use crate::place::Shot;
 
 /// `WeaponHint` (PC container `0x017BE348`, 52 bytes): how the AI is to use a weapon.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +88,8 @@ pub struct Aim {
     look: f32,
     /// `+0x70` bit 0: nothing is in the way.
     clear: bool,
+    /// `+0xCC` byte 0 is 4: he is out of reach.
+    far: bool,
 }
 
 /// The clock before the first aim is below this (`0xBEB8B8`).
@@ -103,18 +106,20 @@ const ON_FOOT_REACH: f32 = 1.1;
 
 impl Default for Aim {
     fn default() -> Aim {
-        Aim { trigger: Trigger::Up, clock: FRESH, charge: 0.0, look: 0.0, clear: false }
+        Aim { trigger: Trigger::Up, clock: FRESH, charge: 0.0, look: 0.0, clear: false, far: false }
     }
 }
 
 impl Aim {
-    /// One think of fighting `target`.
-    pub fn run(&mut self, own: &Own, target: &Known, dt: f32, out: &mut Vec<Command>) {
-        let Some(weapon) = own.weapon else { return };
-        // `0x56D9D0` / `0x4BDEE0` kinds 3 and 2, `0x51FE20`: the weapon is aimed at him
-        out.push(Command::Hold(2));
-        out.push(Command::Look((target.pos - own.eyes).normalize_or_zero()));
-        out.push(Command::AimAt { weapon: weapon.guid, point: target.pos });
+    /// One think of fighting `target`; `may_fire` is the fight's own word (`inner + 0x254` bit 0).
+    pub fn run(&mut self, own: &Own, target: &Known, may_fire: bool, dt: f32, out: &mut Vec<Command>) -> Shot {
+        let Some(weapon) = own.weapon else { return Shot::default() };
+        self.far = false;
+        self.trigger(own, weapon, target, may_fire, dt, out);
+        Shot { clear: self.clear, far: self.far }
+    }
+
+    fn trigger(&mut self, own: &Own, weapon: WeaponFacts, target: &Known, may_fire: bool, dt: f32, out: &mut Vec<Command>) {
         if target.unseen >= LOST {
             self.trigger = Trigger::Up;
             if weapon.held {
@@ -146,8 +151,13 @@ impl Aim {
             self.trigger = Trigger::Up;
             return;
         }
+        // `0x563591`: the weapon was let go of by something else (an action of his body in which nobody fires)
+        if !weapon.held && self.trigger == Trigger::Down {
+            self.trigger = Trigger::Up;
+        }
         let pausing = -off < self.clock;
-        if flat <= weapon.hint.min_range || flat >= weapon.hint.range * ON_FOOT_REACH {
+        self.far = flat >= weapon.hint.range * ON_FOOT_REACH;
+        if flat <= weapon.hint.min_range || self.far {
             self.trigger = Trigger::Up;
             return;
         }
@@ -159,7 +169,9 @@ impl Aim {
                 fire = true;
             }
         }
-        if fire && !pausing && self.trigger != Trigger::Down {
+        // `0x563955`: he is putting a new magazine in
+        let reloading = matches!(own.action, 0x86F6_E3D4 | 0x93CD_36F9);
+        if fire && may_fire && !reloading && !pausing && self.trigger != Trigger::Down {
             self.trigger = Trigger::Down;
             self.clock = on;
             out.push(Command::Press { weapon: weapon.guid });
