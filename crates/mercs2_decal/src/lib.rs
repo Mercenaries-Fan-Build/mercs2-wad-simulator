@@ -33,13 +33,14 @@
 
 pub mod components;
 pub mod pool;
+pub mod surface;
 pub mod table;
 
 pub use components::{
     suppresses_3d_decals, suppresses_all_decals, Disable3DDecals, DisableDecals,
     DISABLE_3D_DECALS_HASH, DISABLE_DECALS_HASH,
 };
-pub use pool::{Anchor, DecalInstance, DecalPool, DEFAULT_POOL_CAP, FADE_FRACTION};
+pub use pool::{Anchor, DecalInstance, Mark, MarkTri, DecalPool, DEFAULT_POOL_CAP, FADE_FRACTION};
 pub use table::{
     effect_for, hash_probe, DecalMatrix, EffectRow, EffectTable,
     DecalDef, DecalRowLayout, DecalTable, DecalType, DECALTABLE_RESIDENT_ALLOC,
@@ -90,6 +91,13 @@ impl DecalWorld {
     ) -> Option<usize> {
         let def = *self.table.get_type(ty)?;
         Some(self.pool.spawn(&def, position, normal, tangent))
+    }
+
+    /// A mark of the struck model's own triangles ([`Mark`]) with `picture` and footprint `size`, booked as a bullet-hole
+    /// instance for its aging. `None` when the table holds no bullet-hole row to age it by.
+    pub fn spawn_mark(&mut self, position: Vec3, normal: Vec3, tangent: Vec3, size: f32, mark: Mark) -> Option<usize> {
+        let def = *self.table.get_type(DecalType::BulletHole)?;
+        Some(self.pool.spawn_marked(&def, position, normal, tangent, size, Some(mark)))
     }
 
     /// Spawn a decal by raw material row key (how the engine addresses a decal material internally).
