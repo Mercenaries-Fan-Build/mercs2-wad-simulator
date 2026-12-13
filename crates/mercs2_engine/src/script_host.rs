@@ -311,6 +311,10 @@ pub struct GameScriptHost {
     door_ring: crate::door_ring::DoorRing,
     door_controller_category: u8,
     door_sound_category: u8,
+    /// Link events the host's entrance enters post (a refused enter's kind 1), for the game to put on the link queue.
+    pending_link_events: Vec<crate::subscriber_queue::LinkEvent>,
+    /// Riders `Vehicle.Exit(vehicle, rider, false)` asked to leave by the animated exit, for the game to start.
+    pending_animated_exits: Vec<u32>,
     /// `RtDamageFlags` (`0x017C0238`) as the scripts set it: per guid `[unkillable word +0x00, invincible word +0x02]`,
     /// one bit per reason ([`damage_flag_mask`]); the row goes when both words are 0 (`0x005E0580`). The words are
     /// copied to the entity's [`mercs2_combat::damage::Unkillable`] / [`mercs2_combat::damage::Invulnerable`] markers the
@@ -1173,6 +1177,8 @@ impl GameScriptHost {
             door_ring,
             door_controller_category,
             door_sound_category,
+            pending_link_events: Vec::new(),
+            pending_animated_exits: Vec::new(),
             damage_flags: std::collections::BTreeMap::new(),
             pending_object_deaths: Vec::new(),
             reticle_casts_reported: RefCell::new(std::collections::BTreeSet::new()),
@@ -1393,6 +1399,21 @@ impl GameScriptHost {
     /// `Pg.LoadGame`.
     pub fn boot_save_state(&self) -> Option<&BootSaveState> {
         self.boot_save_state.as_ref()
+    }
+
+    /// The riders `Vehicle.Exit(vehicle, rider, false)` asked to leave by the animated exit since the last call.
+    pub fn take_animated_exits(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.pending_animated_exits)
+    }
+
+    /// The immediate exit `0x53AD30` of `rider` ([`EngineHost::vehicle_exit`]).
+    pub fn exit_now(&mut self, rider: u32) -> bool {
+        <Self as EngineHost>::vehicle_exit(self, u64::from(rider))
+    }
+
+    /// The link events the host's entrance enters posted since the last call.
+    pub fn take_link_events(&mut self) -> Vec<crate::subscriber_queue::LinkEvent> {
+        std::mem::take(&mut self.pending_link_events)
     }
 
     /// The door command post `FUN_004E57D0`: the record `{type, entity, door name, 0}` goes on the door ring.
@@ -2356,6 +2377,50 @@ impl EngineHost for GameScriptHost {
                 }
             }
             self.pending_seat_events.push((rider, veh, code, "e"));
+        }
+        seated
+    }
+
+    /// `Vehicle.Enter(veh, rider, seat, false)` (`0x5E81F1`): the seat the type names, the entrance that leads to it
+    /// ([`crate::game_world::StreamingWorld::enter_entrance`], INFERRED for `0x535CC0`) and the entrance enter `0x538FE0`
+    /// ([`Self::entrance_enter`]): the rider walks to the door and gets in by the six actions, each clip through his action player.
+    /// A refused enter posts its kind-1 link event (taken by [`Self::take_link_events`]). No seat or no entrance answers nil
+    /// (here false, `0x5E81B5`).
+    fn vehicle_enter_animated(&mut self, veh: u64, rider: u64, seat: &str) -> bool {
+        let (Ok(v), Ok(r)) = (u32::try_from(veh), u32::try_from(rider)) else { return false };
+        if v == 0 || r == 0 {
+            return false;
+        }
+        let Some(stream) = self.stream.clone() else { return false };
+        let entrance = match stream.try_borrow() {
+            Ok(sw) => sw.seat_by_type(v, seat).and_then(|s| sw.enter_entrance(s)),
+            Err(_) => {
+                println!("[riding] LOG: Vehicle.Enter (0x5E8060): the streaming world is borrowed during the binding; the animated enter of 0x{r:08X} is not started");
+                return false;
+            }
+        };
+        let Some(entrance) = entrance else { return false };
+        match self.entrance_enter(r, entrance, true) {
+            Ok(event) => {
+                self.pending_link_events.extend(event);
+                true
+            }
+            Err(e) => {
+                println!("[riding] LOG: Vehicle.Enter (0x5E8060): the animated enter 0x538FE0 of 0x{r:08X} failed and the game goes on: {e}");
+                false
+            }
+        }
+    }
+
+    /// `Vehicle.Exit(vehicle, rider, false)` (`0x5E84xx` -> `0x53A9F0(rider, 0, 0)`): the rider leaves by the animated exit, which
+    /// the game starts ([`Self::take_animated_exits`]) because it reads the vehicle's speed from the physics. False when he sits in
+    /// no seat.
+    fn vehicle_exit_animated(&mut self, rider: u64) -> bool {
+        let Ok(r) = u32::try_from(rider) else { return false };
+        let Some(stream) = self.stream.clone() else { return false };
+        let seated = stream.try_borrow().is_ok_and(|sw| sw.seat_of_rider(r).is_some());
+        if seated {
+            self.pending_animated_exits.push(r);
         }
         seated
     }
