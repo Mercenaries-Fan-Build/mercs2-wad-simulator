@@ -4253,12 +4253,12 @@ impl StreamingWorld {
 
     /// Whether a catalogued entity's visual should be in the scene ([`Self::sync_visual`]): it has a
     /// model, terrainmesh or scrub, is awake with a non-zero ring tier (or is a runtime spawn), and is
-    /// neither adopted nor hidden.
+    /// not adopted. A hidden one stays in the scene with its render object's bit 0 set ([`Self::set_visible`]).
     fn wants_visual(&self, key: u32) -> Result<bool, String> {
         let Some(o) = self.catalog.get(key) else { return Ok(false) };
         let has_visual = o.terrain_mesh.is_some() || o.model.is_some() || o.scrub.is_some();
         let present = o.runtime || self.ringed(key)?;
-        Ok(has_visual && present && self.state(key) == 2 && !self.external.contains(&key) && !self.hidden.contains(&key))
+        Ok(has_visual && present && self.state(key) == 2 && !self.external.contains(&key))
     }
 
     /// `key`'s ring tier is non-zero: its grid entry's. A link child the add listener `0x5182C0` took out of the
@@ -7722,13 +7722,25 @@ impl StreamingWorld {
         self.grid.insert(&r, false);
     }
 
-    /// `Object.SetVisible` (`0x5D03B0`): show or hide `key`. Its visual follows at the next presented
-    /// step, and a hidden entity keeps no collision, which `_SetStockpileCategoryQty` asks for with
-    /// `Object.DisablePhysics` beside it.
+    /// `Object.SetVisible` (`0x5D03B0`): clears (show) or sets (hide) bit 0 of the word `+0x10` of the key's render
+    /// object ([`mercs2_core::RenderNode::flags`], the do-not-draw bit [`Self::sync_render_flags`] hands the scene each
+    /// frame); the entity, its animation and its mind stay. The key is also recorded in `hidden` ([`Self::is_hidden`]).
+    /// A key with no render object yet has no instance in the exe (`0x649C60` answers null) and is only recorded.
+    /// STAND-IN: the write to `[0x198E180] |= 1` is not ported.
     pub fn set_visible(&mut self, key: u32, on: bool) {
-        let changed = if on { self.hidden.remove(&key) } else { self.hidden.insert(key) };
-        if changed {
-            self.pending_visuals.push(key);
+        if on {
+            self.hidden.remove(&key);
+        } else {
+            self.hidden.insert(key);
+        }
+        let mut guids = self.guids.borrow_mut();
+        let Some(ro) = guids.runtime_scene(key).map(|r| r.render_object).filter(|&o| o != 0) else { return };
+        if let Some(node) = guids.render_node_mut(ro) {
+            if on {
+                node.flags &= !1;
+            } else {
+                node.flags |= 1;
+            }
         }
     }
 
