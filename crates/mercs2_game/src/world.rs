@@ -1187,6 +1187,8 @@ pub struct Mercs2Game {
     /// built when the hero goes on foot.
     onfoot: mercs2_engine::onfoot::OnFootMapper,
     human_camera: Option<mercs2_engine::human_camera::HumanCamera>,
+    /// The on-foot state's camera over the fallen hero, while he is down.
+    ragdoll_camera: Option<mercs2_engine::human_camera::RagdollCamera>,
     /// The base camera's glide (`0x714CB0` / `0x714470`) and what it needs between frames: the class of the camera
     /// that ran last frame (`vt + 0x2C`) and the final pose it left (the slot's record, `0x70AAC0`).
     camera_glide: mercs2_engine::camera_glide::CameraGlide,
@@ -1284,6 +1286,8 @@ pub struct Mercs2Game {
     mapper_reported: std::collections::BTreeSet<u32>,
     /// The keys of the hero's weapons this game hid for a gun seat (inventory `+0x28` = 1, HANDOVER_GUNREAD_3C), shown again when he stands.
     hidden_weapons: Vec<u32>,
+    /// The weapons [`Self::weapons_shown_for_action`] hid, by their carrier.
+    action_hidden: std::collections::HashMap<u32, Vec<u32>>,
     /// The hero's player state is on foot while his rider row still holds the animated exit (`hero_exiting`); set once the
     /// state's leave ran for this exit.
     exit_state_left: bool,
@@ -1509,6 +1513,7 @@ impl Mercs2Game {
             vehicle_collision: None,
             onfoot: mercs2_engine::onfoot::OnFootMapper::default(),
             human_camera: None,
+            ragdoll_camera: None,
             camera_glide: mercs2_engine::camera_glide::CameraGlide::default(),
             camera_class: None,
             camera_last_pose: None,
@@ -1551,6 +1556,7 @@ impl Mercs2Game {
             water_clock: mercs2_engine::water::WaterClock::default(),
             mapper_reported: std::collections::BTreeSet::new(),
             hidden_weapons: Vec::new(),
+            action_hidden: std::collections::HashMap::new(),
             exit_state_left: false,
             gun_row_seen: false,
             grenade_in_hand: None,
@@ -3455,11 +3461,9 @@ impl Mercs2Game {
                 } else {
                     // ── On foot ──
                     self.car_camera = None;
-                    // The on-foot state builds its human camera on entering (`FUN_006AA5B0`), its yaw
-                    // taken from the view it follows (`0x71AD2F`). Where its pitch parameter starts is
-                    // not read: it starts where that view pitched.
-                    let (yaw, pitch) = (self.tp_yaw, self.tp_pitch);
-                    let camera = self.human_camera.get_or_insert_with(|| mercs2_engine::human_camera::HumanCamera::new(yaw, -pitch));
+                    // The on-foot state's human camera is set on the hero with the view it follows (`0x719D40`).
+                    let (yaw, pitch, before) = (self.tp_yaw, self.tp_pitch, self.camera_class);
+                    let camera = self.human_camera.get_or_insert_with(|| mercs2_engine::human_camera::HumanCamera::after(before, yaw, -pitch));
                     // The on-foot mapper (`FUN_0069C100`): the move on the camera's flattened look, the
                     // sprint, jump, crouch and aim-stance records, and the camera's look records.
                     let (aim_mode, viewport, remote, aim_point, reticle_direction) = {
@@ -3615,7 +3619,32 @@ impl Mercs2Game {
                     mercs2_engine::locomotion::character_pass(&mut ctx.world.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok, hero_walks, dt);
                     // The human camera (`FUN_0071DC40`) after the hero moved, through its message
                     // handler's records.
-                    let camera = self.human_camera.as_mut().expect("built above");
+                    let camera = self.human_camera.get_or_insert_with(|| mercs2_engine::human_camera::HumanCamera::after(before, yaw, -pitch));
+                    // While his action's ragdoll word is `FULL` (knocked down, dead) the state's other camera has him (`0x6AA6E0`).
+                    let fallen_at = self.player.entity.and_then(|e| {
+                        let w = ctx.world.borrow();
+                        let falls = w.get::<&mercs2_engine::player::state_table::HsmRecords>(e).is_ok_and(|s| mercs2_engine::human_camera::falls(&s));
+                        falls.then(|| w.get::<&Transform>(e).ok().map(|t| t.translation)).flatten()
+                    });
+                    if let Some(at) = fallen_at {
+                        let fallen = self.ragdoll_camera.get_or_insert_with(|| mercs2_engine::human_camera::RagdollCamera::new(yaw));
+                        for r in &frame.camera {
+                            fallen.message(r, self.bindings.joy_invert);
+                        }
+                        if let Some(c) = &near_corners {
+                            fallen.collision.grow_near_rectangle(&c[..4]);
+                        }
+                        let (m, near) = self.runtime.follow_fallen_hero(fallen, at, character, dt);
+                        camera_near = Some(near);
+                        camera_water = Some((fallen.collision.under_water, fallen.collision.above_water));
+                        glide_camera = Some((mercs2_engine::camera_glide::class::RAGDOLL, at.to_array()));
+                        // The human camera is set on him anew when he stands, with this view's heading.
+                        let forward = m.inverse().z_axis;
+                        self.tp_yaw = forward.x.atan2(forward.z);
+                        self.human_camera = None;
+                        m
+                    } else {
+                    self.ragdoll_camera = None;
                     for r in &frame.camera {
                         camera.message(r, self.bindings.joy_invert);
                     }
@@ -3626,11 +3655,10 @@ impl Mercs2Game {
                     };
                     // Its collision: the human class's mask, following the hero (`cam+0x20`), whose
                     // phantom's link is its actor's list.
-                    let hero = self.script_host.borrow().local_character().map(|c| u32::try_from(c).expect("a character's key is 32 bits")).expect("the hero on foot has a character");
                     if let Some(c) = &near_corners {
                         camera.collision.grow_near_rectangle(&c[..4]);
                     }
-                    let human_view = self.runtime.follow_hero(camera, &target, hero, dt).unwrap_or_else(|e| panic!("{e}"));
+                    let human_view = self.runtime.follow_hero(camera, &target, character, dt);
                     camera_fov = Some(human_view.fov);
                     camera_near = Some(human_view.near);
                     camera_water = Some((camera.collision.under_water, camera.collision.above_water));
@@ -3638,6 +3666,7 @@ impl Mercs2Game {
                     (self.tp_yaw, self.tp_pitch) = (camera.yaw, human_view.forward.y.clamp(-1.0, 1.0).asin());
                     glide_camera = Some((mercs2_engine::camera_glide::class::HUMAN, self.player.pos.to_array()));
                     human_view.matrix()
+                    }
                 }
             }
         };
@@ -4175,6 +4204,7 @@ impl Mercs2Game {
         // The state transitions the weapon owner's reader `0x51CFF0` took (INFERRED to reach `FUN_0051C200`), and the clip
         // events the people's actions queued (`FUN_0051B1E0`).
         for r in self.runtime.havok_game.transition_queue.take_weapon_records() {
+            self.weapons_shown_for_action(ctx.world, &r, r.guid == character);
             if r.guid == character {
                 self.hero_weapon_transition(ctx, &r);
             } else {
@@ -4408,6 +4438,48 @@ impl Mercs2Game {
                 if self.action_logged.insert(format!("reloadend {e}")) {
                     eprintln!("[weapons] the end of action 0x{:08X} could not act on weapon 0x{weapon:08X}: {e}", r.old_action);
                 }
+            }
+        }
+    }
+
+    /// `0x51C140`, the first thing `FUN_0051C200` does with a person's transition: while the flag byte `+0x20` of his current action's
+    /// record is set (`KnockDown`, `KnockedDown` / `Idle`, `Getup`, ..) his inventory's visibility word `+0x28` is 1 and the weapons he
+    /// carries are not drawn; with the byte clear it is 0 and they are again. A locked inventory (`+0x2C & 8`) keeps what it has. The
+    /// hero's transitions in a vehicle are left to [`Self::hide_weapons_for_gun_seat`] and [`Self::unmount_gun`].
+    /// Not ported, logged once: the word 2 (`0x51C1D2`, RTHuman `+0x3E` bit 0 with the byte clear), for which `0x529C00` also hides a
+    /// primary that is not the equipped one (`0x2466C5D`..`0x2466C91`).
+    fn weapons_shown_for_action(&mut self, world: &std::cell::RefCell<mercs2_core::World>, r: &mercs2_engine::subscriber_queue::StateTransition, hero: bool) {
+        use mercs2_engine::combat::components::{RuntimeInventory, WeaponVisibility};
+        if hero && r.stance == mercs2_formats::anim_select::STANCE_IN_VEHICLE {
+            return;
+        }
+        let (Some(stream), Some(entity)) = (self.stream.clone(), self.guids.borrow().entity_of(r.guid)) else { return };
+        let w = world.borrow();
+        let hidden = w.get::<&mercs2_engine::player::state_table::HsmRecords>(entity).ok().and_then(|s| s.current_action().and_then(|a| a.byte(0x20).ok())).unwrap_or(0) != 0;
+        if !hidden && w.get::<&mercs2_core::RtHuman>(entity).is_ok_and(|h| h.flags_3e & 1 != 0) && self.action_logged.insert("0x51C1D2".into()) {
+            println!("[unported] 0x51C1D2: man 0x{:08X} has RTHuman +0x3E bit 0, his weapons' visibility word would be 2; taken as 0", r.guid);
+        }
+        let word = WeaponVisibility(u32::from(hidden));
+        let Ok(mut inv) = w.get::<&mut RuntimeInventory>(entity) else { return };
+        if inv.flags.locked() || inv.weapon_visibility == word {
+            return;
+        }
+        inv.weapon_visibility = word;
+        let mut sw = stream.borrow_mut();
+        if !hidden {
+            for key in self.action_hidden.remove(&r.guid).unwrap_or_default() {
+                sw.set_visible(key, true);
+            }
+            return;
+        }
+        let carried: Vec<u32> = {
+            let guids = self.guids.borrow();
+            [inv.equipped_primary, inv.equipped_secondary, inv.last_primary, inv.last_secondary].into_iter().flatten().filter_map(|e| guids.key_of(e)).collect()
+        };
+        for key in carried {
+            if !sw.is_hidden(key) {
+                sw.set_visible(key, false);
+                self.action_hidden.entry(r.guid).or_default().push(key);
             }
         }
     }
