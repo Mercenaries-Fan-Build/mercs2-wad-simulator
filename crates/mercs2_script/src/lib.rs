@@ -1332,9 +1332,11 @@ pub trait EngineHost {
         let _ = guid;
         0
     }
-    /// `Object.EnablePhysics` (`on=true`) / `Object.DisablePhysics`.
-    fn object_set_physics_enabled(&mut self, guid: u64, on: bool) {
+    /// `Object.EnablePhysics` (`on=true`) / `Object.DisablePhysics` (`0x5D0650`): whether the guid has a physics owner
+    /// (`0x432740`), which the call switched; false answers nil.
+    fn object_set_physics_enabled(&mut self, guid: u64, on: bool) -> bool {
         let _ = (guid, on);
+        false
     }
     /// `Object.GetVelocityVector(guid)`.
     fn object_velocity_vector(&self, guid: u64) -> [f32; 3] {
