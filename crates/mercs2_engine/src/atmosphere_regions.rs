@@ -36,6 +36,7 @@ use std::collections::HashMap;
 use mercs2_formats::atmosphere::{Atmosphere, BloomParams, GradientTable, ScatterParams};
 use mercs2_formats::atmosphere_base::AtmosphereBase;
 use mercs2_formats::hash::pandemic_hash_m2;
+use mercs2_script::AtmosphereSet;
 
 /// The regions retail's manager holds.
 pub const MAX_REGIONS: usize = 64;
@@ -202,12 +203,20 @@ pub struct AtmosphereRegions {
     elapsed: f32,
     interpolating: bool,
     live: Atmosphere,
+    /// The `Begin`..`End` batch: `Some` from `Begin` to `End` (retail's in-batch flag
+    /// `DAT_831342BD` and staging buffer `0x82DE32D0`).
+    staging: Option<Atmosphere>,
+    /// [`set_data`](Self::set_data) ran and the load reset ([`world_loaded`](Self::world_loaded))
+    /// has not.
+    reset_pending: bool,
 }
 
 impl AtmosphereRegions {
-    /// A manager with no regions, showing the global default.
+    /// A manager with no regions and no change made: retail's manager at start has no current
+    /// setting (`+0x1C` and `+0x20` zero, PROVEN by `ws-light1/orig_mem.tsv` row 24, where
+    /// `End(8)` runs with region key 0), and its look is the constructor's, [`Atmosphere::default`].
     pub fn empty() -> AtmosphereRegions {
-        let mut m = AtmosphereRegions {
+        AtmosphereRegions {
             regions: Vec::new(),
             records: HashMap::new(),
             global: None,
@@ -219,9 +228,145 @@ impl AtmosphereRegions {
             elapsed: 0.0,
             interpolating: false,
             live: Atmosphere::default(),
+            staging: None,
+            reset_pending: false,
+        }
+    }
+
+    /// The data of a world, with the load reset still to come: the global default and the regions
+    /// are known, no change is made. The scripts' boot runs between this and
+    /// [`world_loaded`](Self::world_loaded), as in retail, where the reset (x360 `FUN_8220E950`)
+    /// runs after `SetDefaultAtmosphere`'s `End(8)` (PROVEN: `ws-light1/orig_mem.tsv` has the
+    /// manager's region key 0 at the `End`, and the change to `0xBA71C11C` about a second later).
+    pub fn set_data(&mut self, data: AtmosphereRegionData) -> Result<(), String> {
+        let (regions, records) = region_list(data.regions, data.settings)?;
+        self.global = data.global;
+        self.regions = regions;
+        self.records = records;
+        self.reset_pending = true;
+        Ok(())
+    }
+
+    /// The load reset's change, once after [`set_data`](Self::set_data): `Change(0x900000CF,
+    /// default)` (x360 `FUN_8220E950`, PC `0x4B99A0`'s call at `0x4B9AC6`), in the immediate mode
+    /// the scripts have then.
+    pub fn world_loaded(&mut self) {
+        if std::mem::take(&mut self.reset_pending) {
+            self.change(GLOBAL_DEFAULT_KEY, pandemic_hash_m2("default"));
+        }
+    }
+
+    /// `Graphics.Atmosphere.Begin()` (PC `0x005B16D0`, x360 `FUN_82319248`): the staging buffer
+    /// takes the current look, the blend's at its elapsed time while one runs
+    /// (`FUN_8224CF08`), else the target buffer, and the batch opens.
+    pub fn begin(&mut self) {
+        let look = if self.interpolating { lerp(self.from.as_ref().unwrap_or(&self.to), &self.to, self.blend_t()) } else { self.to.clone() };
+        self.staging = Some(look);
+    }
+
+    /// `Graphics.Atmosphere.End(t)` (PC `0x005B16F0`, x360 `FUN_82319288`): inside a batch the
+    /// staging buffer becomes the target and a blend of `t` seconds starts; the start buffer is not
+    /// touched, and the immediate mode is not read here (the blend's tick reads it). Retail runs
+    /// this only when no blend runs or the target's `+0xB84` is not above the staging's; that word
+    /// is copied with the buffers and nothing here makes the two differ (INFERRED), so it always
+    /// runs. Outside a batch nothing happens.
+    pub fn end(&mut self, t: f32) {
+        let Some(staging) = self.staging.take() else {
+            return;
         };
-        m.change(GLOBAL_DEFAULT_KEY, pandemic_hash_m2("default"));
-        m
+        self.to = staging;
+        self.duration = t;
+        self.elapsed = 0.0;
+        self.interpolating = true;
+        println!("[atmo] End({t}) starts a blend of the batch");
+    }
+
+    /// One setter. Inside a batch it writes the staging buffer; outside one the typed setters write
+    /// the live look (README section 1.5: `SetTime`, `SetLightIntensity`, `SetLightAngle`,
+    /// `SetLightModifier` write `L` directly; the colours are staging only on x360, so outside a
+    /// batch they change nothing), and the keyed setters write the staging buffer, which the
+    /// next `Begin` overwrites. A key the look has no field of is logged by name. Returns whether
+    /// a value was stored.
+    pub fn set(&mut self, s: &AtmosphereSet) -> bool {
+        use AtmosphereSet::*;
+        let keyed = matches!(s, Value(..) | Color(..));
+        let colour = matches!(s, AmbientColor(_) | AmbientCube(_) | RimColor(_));
+        let target = match &mut self.staging {
+            Some(st) => st,
+            None if keyed || colour => return false,
+            None => &mut self.live,
+        };
+        let stored = match s {
+            Time(v) => {
+                target.time = *v;
+                true
+            }
+            TimeSpeed(v) => {
+                target.time_speed = *v;
+                true
+            }
+            LightIntensity(v) => {
+                target.light_intensity = *v;
+                true
+            }
+            LightAngle(v) => {
+                target.light_angle = *v;
+                true
+            }
+            LightModifier(v) => {
+                target.light_multiplier = [v[0], v[1], v[2], 1.0];
+                true
+            }
+            AmbientColor(c) => {
+                target.ambient_color[..3].copy_from_slice(c);
+                true
+            }
+            AmbientCube(c) => {
+                for face in 0..6 {
+                    target.ambient_cube[face][..3].copy_from_slice(&c[face * 3..face * 3 + 3]);
+                }
+                true
+            }
+            RimColor(c) => {
+                target.rim_color[..3].copy_from_slice(c);
+                true
+            }
+            Turbinity(v) => {
+                target.scatter.turbinity = *v;
+                true
+            }
+            Inscattering(v) => {
+                target.scatter.inscattering = *v;
+                true
+            }
+            Extinction(v) => {
+                target.scatter.extinction = *v;
+                true
+            }
+            BetaRay(v) => {
+                target.scatter.beta_ray = *v;
+                true
+            }
+            BetaMie(v) => {
+                target.scatter.beta_mie = *v;
+                true
+            }
+            HenyeyGreenstein(v) => {
+                target.scatter.henyey_greenstein = *v;
+                true
+            }
+            Value(k, v) => target.set_value(k, *v),
+            Color(k, c) => target.set_color_value(k, c[0], c[1], c[2], c[3]),
+        };
+        if !stored {
+            println!("[unported] Graphics.Atmosphere {s:?}: the look has no field of that key");
+        }
+        stored
+    }
+
+    /// `GetValue(key)`: the live look's field, `None` for a key the look has none of.
+    pub fn value(&self, key: &str) -> Option<f32> {
+        self.live.get_value(key)
     }
 
     /// Load `data` as retail's load reset does (x360 `FUN_8220E950`): change to the global default,
@@ -330,14 +475,14 @@ impl AtmosphereRegions {
             if self.elapsed < self.duration {
                 if self.duration > 0.0 {
                     let t = if self.immediate { 1.0 } else { self.blend_t() };
-                    self.live = lerp(self.from.as_ref().expect("a change fills the blend start"), &self.to, t);
+                    self.live = lerp(self.from.as_ref().unwrap_or(&self.to), &self.to, t);
                     self.live.grain_scale = grain_scale;
                 }
             } else {
                 self.interpolating = false;
                 // The ramp table's last blend step is t = 1.0, which quantises it (`FUN_004EC400`).
                 let end = GradientTable::lerp(
-                    &self.from.as_ref().expect("a change fills the blend start").monochrome,
+                    &self.from.as_ref().unwrap_or(&self.to).monochrome,
                     &self.to.monochrome,
                     1.0,
                 );
@@ -359,7 +504,7 @@ impl AtmosphereRegions {
     pub fn set_boundary_effect(&mut self, v: f32) {
         let current = if self.interpolating {
             GradientTable::lerp(
-                &self.from.as_ref().expect("a change fills the blend start").monochrome,
+                &self.from.as_ref().unwrap_or(&self.to).monochrome,
                 &self.to.monochrome,
                 self.blend_t(),
             )
@@ -1044,6 +1189,77 @@ mod tests {
         assert_eq!(m.change_region_setting(2, pandemic_hash_m2("night")), SettingChange::NoRecord);
         assert_eq!(m.region_setting(2), Some(default()));
         assert_eq!(m.change_region_setting(0, default()), SettingChange::NoRecord);
+    }
+
+    /// `Begin` copies the target buffer to staging, the setters write staging, and `End(t)` makes
+    /// it the target over `t` seconds (x360 `0x82319248`, `0x82319288`); the blend then runs as any
+    /// other, linearly, and the immediate mode snaps it while the blend's clock runs on.
+    #[test]
+    fn end_blends_the_batch_over_its_seconds() {
+        let mut m = AtmosphereRegions::empty();
+        m.set_data(AtmosphereRegionData { regions: Vec::new(), settings: Vec::new(), global: Some(record(GLOBAL_DEFAULT_KEY, "default", 1.15, 1.0)) }).unwrap();
+        m.world_loaded();
+        m.tick([0.0, 0.0], 2.0);
+        m.tick([0.0, 0.0], 0.0);
+        let before = m.live().light_intensity;
+        assert_eq!(before, 1.15);
+        m.begin();
+        m.set(&AtmosphereSet::LightIntensity(5.0));
+        m.set(&AtmosphereSet::Value("fBloomAmount".to_string(), 0.75));
+        assert_eq!(m.live().light_intensity, before, "the batch writes staging, not the live look");
+        m.end(8.0);
+        assert!(m.is_interpolating());
+        m.tick([0.0, 0.0], 4.0);
+        m.tick([0.0, 0.0], 0.0);
+        assert!((m.live().light_intensity - (before + (5.0 - before) * 0.5)).abs() < 1e-5, "half way after 4 of 8 s");
+        m.tick([0.0, 0.0], 4.0);
+        m.tick([0.0, 0.0], 0.0);
+        assert_eq!((m.live().light_intensity, m.live().bloom.amount), (5.0, 0.75));
+        assert!(!m.is_interpolating());
+        m.end(8.0);
+        assert!(!m.is_interpolating(), "End outside a batch does nothing");
+    }
+
+    #[test]
+    fn immediate_mode_snaps_a_batch_and_the_clock_runs_on() {
+        let mut m = AtmosphereRegions::empty();
+        m.set_immediate(true);
+        m.begin();
+        m.set(&AtmosphereSet::LightIntensity(5.0));
+        m.end(8.0);
+        m.tick([0.0, 0.0], 0.1);
+        assert_eq!(m.live().light_intensity, 5.0);
+        assert!(m.is_interpolating(), "the 8 s are still running");
+    }
+
+    /// Outside a batch `SetLightIntensity` writes the live look and a colour writes nothing (README 1.5).
+    #[test]
+    fn outside_a_batch_typed_setters_write_the_live_look() {
+        let mut m = AtmosphereRegions::empty();
+        assert!(m.set(&AtmosphereSet::LightIntensity(3.5)));
+        assert_eq!(m.live().light_intensity, 3.5);
+        let ambient = m.live().ambient_color;
+        assert!(!m.set(&AtmosphereSet::AmbientColor([0.1, 0.2, 0.3])));
+        assert_eq!(m.live().ambient_color, ambient);
+    }
+
+    /// The load reset comes after the scripts' batch: with `set_data` the manager has no current
+    /// setting until `world_loaded`, and the first change blends nothing from a look of its own.
+    #[test]
+    fn the_load_reset_runs_after_the_boot_batch() {
+        let mut m = AtmosphereRegions::empty();
+        m.set_data(AtmosphereRegionData { regions: Vec::new(), settings: Vec::new(), global: Some(record(GLOBAL_DEFAULT_KEY, "default", 1.15, 20.0)) }).unwrap();
+        assert_eq!(m.current(), (0, 0));
+        m.begin();
+        m.set(&AtmosphereSet::LightIntensity(1.0));
+        m.end(8.0);
+        m.set_immediate(true);
+        m.tick([0.0, 0.0], 0.1);
+        assert_eq!(m.live().light_intensity, 1.0);
+        m.world_loaded();
+        assert_eq!(m.current(), (GLOBAL_DEFAULT_KEY, default()));
+        m.tick([0.0, 0.0], 0.1);
+        assert_eq!(m.live().light_intensity, 1.15, "the global default's record, snapped");
     }
 
     #[test]
