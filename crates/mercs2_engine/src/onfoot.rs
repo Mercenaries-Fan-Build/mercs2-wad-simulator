@@ -233,10 +233,12 @@ pub fn on_records<T>(w: &mut dyn MapperWeapons, weapon: u32, f: impl FnOnce(Fire
 /// A seated rider's PrimaryAttack on the gun at his RuntimeInventory `+0x08` (`gun`, not 0): the gun path of the
 /// weapon section ([`OnFootMapper::weapon_section`]) without the aim stance, the aim stamp or the reload event, which are
 /// the on-foot human's. The held trigger presses while CanFire answers true, the release releases.
-pub fn seated_gun_trigger(rec: &InputRecord, gun: u32, w: &mut dyn MapperWeapons) -> Result<(), String> {
+pub fn seated_gun_trigger(rec: &InputRecord, gun: u32, aim_point: [f32; 3], w: &mut dyn MapperWeapons) -> Result<(), String> {
     use onfoot_pad::PRIMARY_ATTACK;
     let Some((rw, _)) = w.rows(gun)? else { return Ok(()) };
     if rec.held(PRIMARY_ATTACK) {
+        // The gun's aim target is the player's reticle point, as the on-foot gun's (INFERRED: the seated writer is not read).
+        on_records(w, gun, |r, _| Ok(firing::set_aim_target(gun, Some(r.weapon), aim_point)))?;
         let inventory = w.inventory(rw.owner)?;
         if firing::can_fire(gun, Some(&rw), inventory.as_ref(), w.host())? {
             on_records(w, gun, |r, h| firing::trigger_press(r, gun, false, h))?;
