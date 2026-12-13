@@ -121,12 +121,10 @@ pub struct ImpactPuff {
     pub rotation: mercs2_core::glam::Quat,
 }
 
-/// Map a combat [`ImpactKind`](crate::combat::ImpactKind) to the decal it leaves — the three
-/// combat-produced `decaltable` categories.
+/// Map a combat [`ImpactKind`](crate::combat::ImpactKind) to the decal it leaves.
 fn impact_decal_type(kind: crate::combat::ImpactKind) -> crate::decal::DecalType {
     match kind {
         crate::combat::ImpactKind::Bullet => crate::decal::DecalType::BulletHole,
-        crate::combat::ImpactKind::Explosion => crate::decal::DecalType::Scorch,
         crate::combat::ImpactKind::Blood => crate::decal::DecalType::Blood,
     }
 }
@@ -460,6 +458,9 @@ impl GameRuntime {
         // (`0x4C9A1D`) and the physics stepper (`0x4C988F`). Node layout and job ids from the capture
         // (`0x014A2718`, `0x00D2D6FC` = 0x0E).
         self.water.advance_waterline_clock(dt);
+        if let Err(e) = self.gameplay.explosion_pass(&self.havok, &mut self.havok_game, dt) {
+            self.havok_game.note_unported(format!("[explosion] {e}"));
+        }
         // The waterline the rounds' water test reads, a borrow of `self.water` beside `self.gameplay`.
         self.gameplay.tick(world, player, frame, &self.water.waterline(), &mut self.havok_game.damage_queue, dt);
         // A killed human's `Die` or `DieAnimatedRagdoll` (0x521810 → the post 0x423D10), which his state machine's reader
@@ -467,6 +468,7 @@ impl GameRuntime {
         for m in self.gameplay.take_human_deaths() {
             self.havok_game.ai_ring.post(m);
         }
+        self.gameplay.push_step(&mut self.havok, &mut self.havok_game, dt);
         // What the cars' step reads: the published clock, the player table and the seats ([`Self::car_frame`],
         // the players' characters from the roster).
         self.havok_game.car_inputs = self.car_inputs(player).unwrap_or_else(|e| panic!("[havok] {e}"));
@@ -851,7 +853,6 @@ mod tests {
         use crate::combat::ImpactKind;
         use crate::decal::DecalType;
         assert_eq!(impact_decal_type(ImpactKind::Bullet), DecalType::BulletHole);
-        assert_eq!(impact_decal_type(ImpactKind::Explosion), DecalType::Scorch);
         assert_eq!(impact_decal_type(ImpactKind::Blood), DecalType::Blood);
         // perp is a unit vector orthogonal to the surface normal.
         let t = perp(Vec3::Y);
@@ -859,22 +860,15 @@ mod tests {
     }
 
     /// A player's bullet (fed via `push_impact`) that hit no object (the ground) leaves no mark and no port puff: its surface
-    /// is not read, so nothing is shown. A blast (`Explosion`) is still a render impact for the fire burst.
+    /// is not read, so nothing is shown.
     #[test]
-    fn a_ground_bullet_shows_nothing_and_a_blast_is_a_render_impact() {
+    fn a_ground_bullet_shows_nothing() {
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
         let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
         let hit = Vec3::new(2.0, 1.0, 5.0);
         rt.push_impact(crate::combat::Impact::from_hit(hit, Vec3::ZERO, Vec3::Z, false));
         assert!(rt.take_render_impacts().is_empty(), "a ground bullet has no port puff");
         assert_eq!(rt.decal.pool.live_count(), 0, "and no mark");
-        rt.push_impact(crate::combat::Impact::explosion(hit));
-        let drained = rt.take_render_impacts();
-        assert_eq!(drained.len(), 1);
-        assert_eq!(drained[0].position, hit);
-        assert_eq!(drained[0].kind, crate::combat::ImpactKind::Explosion);
-        // Drained: the next frame starts clean.
-        assert!(rt.take_render_impacts().is_empty());
     }
 
     /// The AI perception update runs through `GameRuntime::tick`: a hostile observer in range makes the
