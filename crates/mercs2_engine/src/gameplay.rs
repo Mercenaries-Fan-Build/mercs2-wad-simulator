@@ -772,6 +772,24 @@ impl GameplaySystems {
                     .unwrap_or(0);
                 (position, weapon)
             };
+            // `0x006A3605..0x006A373D`: with a vehicle weapon (inventory `+0x08`) the ray's start reads the weapon's muzzle
+            // frame (`0x0051E140` its RWP, `0x00688770` the hard point's node, `0x00824790` the copy) where an on-foot
+            // character reads its own position; the muzzle's frame is [`mercs2_combat::firing::muzzle_frame`]'s.
+            let (position, vehicle_weapon) = match (vehicle_weapon, position) {
+                (0, p) => (p, 0),
+                (w, Some(_)) => {
+                    let rwp = self.guids.borrow().entity_of(w).and_then(|e| world.get::<&crate::combat::components::RuntimeWeaponProjectile>(e).ok().map(|r| *r));
+                    match rwp {
+                        Some(rwp) => {
+                            let mut frame = crate::combat::components::WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0, 0.0, 0.0, 1.0] };
+                            self.with_fire_host(world, 1, |host| mercs2_combat::firing::muzzle_frame(&rwp, w, 0, &mut frame, host))?;
+                            (Some(frame.pos), 0)
+                        }
+                        None => (position, 0),
+                    }
+                }
+                (_, None) => (None, 0),
+            };
             // FUN_006A2C30, the screen-space acquisition, is not ported: it answers no object (reported below).
             let reads = crate::player_reticle::ReticleReads {
                 viewport: p.viewport,
