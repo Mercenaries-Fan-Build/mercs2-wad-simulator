@@ -4132,6 +4132,7 @@ impl StreamingWorld {
                     first.body.motion.set_angular_velocity([w[0], w[1], w[2], 0.0]);
                 }
             }
+            println!("[rebuild] car 0x{key:08X}: {} body(ies) from {} enabled node(s), dead {}, speeds {:?}", built.build.bodies.len(), rebuilt.table.iter().filter(|&&b| b).count(), rebuilt.dead, speeds);
             return Ok(Some((e, built)));
         }
         if self.state(key) != 2 || self.actors_out.contains(&key) || !self.havok_held.contains(&unit) || o.archetype != crate::spawn::Archetype::Prop {
@@ -4145,6 +4146,7 @@ impl StreamingWorld {
             Some(HavokOp::InsertOwner(u, build, _)) if *u == unit => build.bodies.len(),
             _ => 0,
         };
+        println!("[rebuild] prop 0x{key:08X}: {bodies} body(ies) from {} enabled node(s), dead {}, speeds {:?}", rebuilt.table.iter().filter(|&&b| b).count(), rebuilt.dead, speeds);
         if bodies > 0 && Self::takes_static_collision(&o) {
             self.insert_collision(key, model, mercs2_core::glam::Vec3::from(at.0), mercs2_core::glam::Quat::from_array(at.1));
         }
