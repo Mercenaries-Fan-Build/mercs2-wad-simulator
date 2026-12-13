@@ -23,3 +23,7 @@ required-features = ["retail"]
 [[test]]
 name = "body_construction_retail"
 required-features = ["retail"]
+
+[[test]]
+name = "ragdoll_retail"
+required-features = ["retail"]
