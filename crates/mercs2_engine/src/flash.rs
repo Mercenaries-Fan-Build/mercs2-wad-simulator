@@ -230,6 +230,9 @@ pub struct FlashDraw {
     pub items: Vec<Item>,
     /// Where the stage lands: `[left, top, right, bottom]`, fractions of the target.
     pub place: [f32; 4],
+    /// The turn of the stage about its centre, radians: `-rotation` of the Minimap widget that owns the movie
+    /// (`0x620F00`, matrix `0x61B420`), 0 for any other movie.
+    pub angle: f32,
 }
 
 /// Every live Flash widget, and what their movies read.
@@ -245,6 +248,8 @@ pub struct FlashStage {
     placed: BTreeMap<u64, [f32; 4]>,
     /// What each Minimap widget's update (`0x620280`) has sent its movie.
     minimaps: BTreeMap<u64, MinimapSend>,
+    /// The turn each Minimap's movie (by the movie widget) is drawn with, from the widget's `+0x148` (`0x620F00`).
+    turns: BTreeMap<u64, f32>,
 }
 
 /// `[+0x1010]`, `[+0x1014]` and `[+0x100c]` of the Minimap widget (whether `minimapInitialize` is due, `+0x138`, is in
@@ -296,7 +301,7 @@ impl FlashStage {
         let strings = Rc::new(assets.strings(language)?);
         let font = if language == "russian" { "fonts_ru" } else { "fonts_enext" };
         let fonts = Rc::new(FontLib::from_movie(&read_movie(&mut assets, font)?)?);
-        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), placed: BTreeMap::new(), minimaps: BTreeMap::new() })
+        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new() })
     }
 
     /// `FUN_00620280`'s sends to the movie of each Minimap widget: the first movie child of its parent
@@ -305,14 +310,14 @@ impl FlashStage {
     /// `tetherLocation` send (`0x621700`, every second, needs the owner's GPS target) is not ported: no target
     /// exists in this port, and the exe's `0x62178D` path then sends nothing unless a tether was shown before.
     fn drive_minimaps(&mut self, host: &Host) -> Result<(), String> {
-        let sends: Vec<(u64, u64, [f32; 2])> = {
+        let sends: Vec<(u64, u64, [f32; 2], f32)> = {
             let host = host.borrow();
             let tree = host.widgets_ref();
             tree.iter()
                 .filter_map(|(id, w)| {
-                    let focus = w.minimap.as_ref()?.focus_location;
+                    let m = w.minimap.as_ref()?;
                     let flash = tree.children(w.parent?).into_iter().find(|c| self.movies.contains_key(c))?;
-                    Some((id, flash, focus))
+                    Some((id, flash, m.focus_location, m.rotation))
                 })
                 .collect()
         };
@@ -328,7 +333,9 @@ impl FlashStage {
                 }
             }
         }
-        for (id, flash, focus) in sends {
+        for (id, flash, focus, rotation) in sends {
+            // `0x620F00` (called from the update at `0x620575`): the movie turns by `0 - [+0x148]` (`0x61B420`).
+            self.turns.insert(flash, -rotation);
             let init = host.borrow_mut().widgets().get_mut(id).and_then(|w| w.minimap.as_mut()).and_then(|m| std::mem::take(&mut m.initialize_due).then_some(m.scale));
             let state = self.minimaps.entry(id).or_default();
             let live = self.movies.get_mut(&flash).ok_or("the minimap's movie vanished")?;
@@ -521,7 +528,7 @@ impl FlashStage {
         for (id, live) in self.movies.iter_mut() {
             let Some(rank) = tree.draw_rank(*id) else { continue };
             if tree.shown(*id) {
-                out.push((rank, FlashDraw { def: live.def.clone(), items: live.player.movie.draw()?, place: crate::gfx_pass::FULL_TARGET }));
+                out.push((rank, FlashDraw { def: live.def.clone(), items: live.player.movie.draw()?, place: crate::gfx_pass::FULL_TARGET, angle: self.turns.get(id).copied().unwrap_or(0.0) }));
             }
         }
         Ok(out)
@@ -542,7 +549,7 @@ impl FlashStage {
                     let name = tree.get(item.handle).and_then(|w| w.flash.as_ref()).map(|f| f.swf.as_str()).unwrap_or_default();
                     println!("[flash] widget {} {name} drawn at {:?} of {}x{}", item.handle, item.rect, screen[0], screen[1]);
                 }
-                out.push(FlashDraw { def: live.def.clone(), items: live.player.movie.draw()?, place });
+                out.push(FlashDraw { def: live.def.clone(), items: live.player.movie.draw()?, place, angle: self.turns.get(&item.handle).copied().unwrap_or(0.0) });
             }
         }
         Ok(out)
@@ -610,7 +617,7 @@ impl LoadingScreen {
 
     /// The movie as it stands, to draw over the whole screen.
     pub fn draw(&mut self) -> Result<FlashDraw, String> {
-        Ok(FlashDraw { def: self.live.def.clone(), items: self.live.player.movie.draw()?, place: crate::gfx_pass::FULL_TARGET })
+        Ok(FlashDraw { def: self.live.def.clone(), items: self.live.player.movie.draw()?, place: crate::gfx_pass::FULL_TARGET, angle: 0.0 })
     }
 }
 
