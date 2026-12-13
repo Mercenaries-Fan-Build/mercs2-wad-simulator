@@ -712,6 +712,9 @@ impl GameplaySystems {
                     None => println!("[death] {} spawn(s) of a death with no streaming world attached: nothing appears", side.spawns.len()),
                 }
             }
+            if !side.deaths.is_empty() && self.blast_reported.insert(0x58_AC1C) {
+                println!("[mind] the record of a death (type 0x2B, 0x58AC1C: the object-death queue) is not ported: no soldier notices that somebody he knows of was killed");
+            }
             self.object_deaths.extend(side.deaths);
             self.object_script_deaths.extend(side.script_deaths);
             for guid in side.dead_humans {
@@ -1187,7 +1190,11 @@ impl GameplaySystems {
     /// Reader 6's records (bit 1, handle `[0x1176010]`): the hits posted since it last read, in order, each as the marks left
     /// its `+0x58`.
     pub fn take_effect_hits(&mut self) -> Result<Vec<crate::combat::projectile::HitMessage>, String> {
-        self.hit_ring.pop(crate::subscriber_queue::HIT_READER_EFFECT, crate::subscriber_queue::HIT_CAPACITY)
+        let hits = self.hit_ring.pop(crate::subscriber_queue::HIT_READER_EFFECT, crate::subscriber_queue::HIT_CAPACITY)?;
+        if !hits.is_empty() && self.blast_reported.insert(0x58_A3E0) {
+            println!("[mind] the record of a hit, at what was hit (type 0x23, 0x58A3E0), is not ported: no soldier notices one");
+        }
+        Ok(hits)
     }
 
     /// Cast this frame's world-ray requests of the rounds in flight through `rays` (the flush `0x00408AD0`
