@@ -3146,6 +3146,9 @@ pub struct StreamingWorld {
     /// The loaded entities' `LineRegion` records (the pool `0x17BDC68`): the `lineregion` asset each
     /// names, kept like [`Self::density_records`].
     line_records: std::collections::HashMap<u32, u32>,
+    /// The `Path` rows of the loaded layers (`0xDF6C88`), by entity key, each with its asset. Like the roads' paths
+    /// ([`Self::load_road_paths`]) they come with their layer.
+    path_records: std::collections::HashMap<u32, crate::population::PathSpline>,
     /// The `lineregion` assets a `LineRegion` begin loaded, by name hash; placed by the first
     /// `LineRegion` complete ([`Self::line_region_complete`]).
     line_assets: std::collections::HashMap<u32, mercs2_formats::lineregion::LineShape>,
@@ -3404,6 +3407,7 @@ impl StreamingWorld {
             door_pass_failed: Default::default(),
             density_records: std::collections::HashMap::new(),
             line_records: std::collections::HashMap::new(),
+            path_records: std::collections::HashMap::new(),
             line_assets: std::collections::HashMap::new(),
             regions: crate::population::RegionPool::new(),
             region_ops: Vec::new(),
@@ -4437,6 +4441,7 @@ impl StreamingWorld {
         for (k, asset) in mercs2_formats::placement::component_words(&c, "LineRegion").map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
             self.line_records.insert(k, asset);
         }
+        self.load_paths(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
         let roads = crate::worldutil::RoadRows::from_block(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
         self.load_road_paths(&roads).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
         self.road_rows.rows.extend(roads.rows);
@@ -4879,6 +4884,7 @@ impl StreamingWorld {
         self.round_rows.remove(&key);
         self.density_records.remove(&key);
         self.line_records.remove(&key);
+        self.path_records.remove(&key);
         for (_, c) in crate::worldutil::ROAD_CLASSES {
             if let Some(row) = self.road_rows.rows.remove(&(c, key)) {
                 if c == crate::population::RoadContainer::Road && !self.road_rows.rows.iter().any(|((rc, _), w)| *rc == c && w[0] == row[0]) {
@@ -8247,6 +8253,27 @@ impl StreamingWorld {
     pub fn net_client(&self) -> Result<bool, String> {
         let net = self.net.as_ref().ok_or("[0xDFBD77]: no script host attached its Net state to the streaming world")?;
         Ok(net.borrow().mode == crate::script_host::NetMode::Client)
+    }
+
+    /// The points of the `Path` entity `key` (`0x6496B0` on `0xDF6C88`, then the asset, `0x874150`).
+    pub fn path_of(&self, key: u32) -> Option<&crate::population::PathSpline> {
+        self.path_records.get(&key)
+    }
+
+    /// The `Path` rows of a layer's container, with their assets. A name the archive does not carry stays out.
+    fn load_paths(&mut self, layer: &[u8]) -> Result<(), String> {
+        let rows = mercs2_formats::placement::component_words(layer, "Path")?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let found = wad::extract_containers_typed(&mut self.wad, &rows.iter().map(|r| r.1).collect(), mercs2_formats::types::TYPE_HASH_PATH)?;
+        for (key, name) in rows {
+            let Some(c) = found.get(&name) else { continue };
+            let body = mercs2_formats::ucfx::extract_chunk_body(c, b"data").ok_or_else(|| format!("path 0x{name:08X}: no data chunk"))?;
+            let points = mercs2_formats::path::points(&body).map_err(|e| format!("path 0x{name:08X}: {e}"))?;
+            self.path_records.insert(key, crate::population::PathSpline::new(points));
+        }
+        Ok(())
     }
 
     /// The `path` assets `rows`' `Road` rows name (word 0; 0 names none) that are not resident yet, read from the
