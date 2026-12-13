@@ -2558,7 +2558,10 @@ impl Mercs2Game {
         }
         ctx.scene.prepare_front_end(&flash, images, &draws).unwrap_or_else(|e| panic!("[movies] {e}"));
         if let Some(images) = loading_images {
-            ctx.scene.prepare_more_flash(&loading_draw, images).unwrap_or_else(|e| panic!("[loading screen] {e}"));
+            if let Err(e) = ctx.scene.prepare_more_flash(&loading_draw, images) {
+                println!("[loading screen] its fade is not drawn this frame: {e}");
+                loading_draw.clear();
+            }
         }
         if !quads.is_empty() {
             let assets = self.widget_assets.as_mut().expect("the quads were laid out over these assets");
