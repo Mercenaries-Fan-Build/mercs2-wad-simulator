@@ -373,6 +373,9 @@ mod tests {
             fn claim(&mut self, _: u32, _: &crate::cover::Cover, _: f32) -> bool {
                 true
             }
+            fn claim_seat(&mut self, _: u32, _: u32, _: f32, _: f32) -> bool {
+                true
+            }
             fn unit(&mut self) -> f32 {
                 0.25
             }
