@@ -5315,7 +5315,7 @@ impl Mercs2Game {
             let solid = self.runtime.gameplay.physics();
             let mut ai = self.runtime.ai.borrow_mut();
             let rng = self.script_host.borrow().game_rng();
-            let mut asks = mercs2_engine::minds::Asks { havok: &self.runtime.havok, game: &self.runtime.havok_game, rng: &rng, reported: &mut self.mapper_reported };
+            let mut asks = mercs2_engine::minds::Asks { havok: &self.runtime.havok, game: &self.runtime.havok_game, rng: &rng, reported: &mut self.mapper_reported, claims: Default::default() };
             mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &mut asks)
         };
         if orders.is_empty() {
