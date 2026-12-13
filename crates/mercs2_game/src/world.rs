@@ -1020,6 +1020,9 @@ struct SeatedAnim {
     vehicle: u64,
     kind: String,
     clips: Option<(mercs2_engine::riding::SeatedClips, bool)>,
+    /// The clips of the gunner tree when the seat's stance is the composite `0xE22B6FE7`
+    /// ([`mercs2_engine::riding::GUNNER_TREE_HANDLES`]), loaded onto the hero's model.
+    gunner: Vec<u32>,
 }
 
 struct SceneFx {
@@ -3809,6 +3812,7 @@ impl Mercs2Game {
             let key = u32::try_from(vehicle).expect("an entity's key");
             let template = self.guids.borrow().scene(key).map(|row| row.template).unwrap_or_else(|| panic!("[riding] vehicle 0x{key:08X} has no SceneObject row"));
             let node = w.get::<&Seats>(vehicle_e).ok().and_then(|s| s.of_type(&kind).cloned()).unwrap_or_else(|| panic!("[riding] vehicle 0x{key:08X} has no seat of type {kind:?}"));
+            let mut gunner: Vec<u32> = Vec::new();
             let resolved = SeatedClips::of_seat(anim, template, node.seat.name).and_then(|clips| {
                 let steers = node.seat.controller.is_some() && !steers_by_sweep(anim.vehicle_identity(template)?, class);
                 Ok((clips, steers))
@@ -3818,7 +3822,15 @@ impl Mercs2Game {
                     let model = w.get::<&ModelRef>(hero_e).map(|m| m.model).unwrap_or_else(|_| panic!("[riding] the hero has no model"));
                     let mut store = self.store.borrow_mut();
                     let ma = store.models.get_mut(&model).unwrap_or_else(|| panic!("[riding] hero model 0x{model:08X} is not in the asset store"));
-                    let missing: Vec<u32> = clips.all().into_iter().filter(|c| !ma.clips.contains_key(c)).collect();
+                    gunner = if matches!(clips.node(Steer::Zero), mercs2_engine::game_world::SeatedNode::Composite(0xE22B_6FE7)) {
+                        anim.gunner_clips(template, node.seat.name).unwrap_or_else(|e| {
+                            println!("[riding] LOG: the gunner tree's clips are not resolved and the gunner stands: {e}");
+                            Vec::new()
+                        })
+                    } else {
+                        Vec::new()
+                    };
+                    let missing: Vec<u32> = clips.all().into_iter().chain(gunner.iter().copied()).filter(|c| !ma.clips.contains_key(c)).collect();
                     if !missing.is_empty() {
                         let hier: Vec<u32> = ma.rig.iter().map(|b| b.name_hash).collect();
                         let wadpath = &self.wadpath;
@@ -3842,9 +3854,9 @@ impl Mercs2Game {
                     None
                 }
             };
-            self.seated_anim = Some(SeatedAnim { vehicle, kind, clips });
+            self.seated_anim = Some(SeatedAnim { vehicle, kind, clips, gunner });
         }
-        let Some(SeatedAnim { clips: Some((clips, steers)), .. }) = &self.seated_anim else { return };
+        let Some(SeatedAnim { clips: Some((clips, steers)), gunner, .. }) = &self.seated_anim else { return };
         // The Turn record's value, positive left, which the steering state is posted from
         // (`FUN_005402B0`, `FUN_00540370`): the boat's actor holds it as it comes; a car's drive
         // object holds it negated and clamped, which keeps its band. Helicopters and jets receive no
@@ -3857,7 +3869,10 @@ impl Mercs2Game {
             },
             _ => Steer::Zero,
         };
-        let Some(want) = clips.clip(steer) else { return };
+        // STAND-IN: the gunner tree's seven clip nodes are blended by the aim (`FUN_00741E60`'s table `0xDF9110` vec3, the
+        // node update `0x745680` not read); until it is, the seat plays `gunner_idle_fb` (the tree's idle node, index 3).
+        let gunner_idle = gunner.get(mercs2_engine::riding::GUNNER_IDLE_NODE).copied();
+        let Some(want) = clips.clip(steer).or(gunner_idle) else { return };
         let Ok(mut a) = w.get::<&mut AnimState>(hero_e) else { return };
         if a.clip != want || !a.playing {
             a.prev_clip = a.clip;
