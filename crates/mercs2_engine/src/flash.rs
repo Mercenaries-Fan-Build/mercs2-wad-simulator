@@ -228,6 +228,8 @@ fn fscommand_hook(host: &Host, script: &Rc<ScriptHost>, widget: u64, is_shell: b
 pub struct FlashDraw {
     pub def: Rc<MovieDef>,
     pub items: Vec<Item>,
+    /// Where the stage lands: `[left, top, right, bottom]`, fractions of the target.
+    pub place: [f32; 4],
 }
 
 /// Every live Flash widget, and what their movies read.
@@ -433,10 +435,32 @@ impl FlashStage {
         for (id, live) in self.movies.iter_mut() {
             let Some(rank) = tree.draw_rank(*id) else { continue };
             if tree.shown(*id) {
-                out.push((rank, FlashDraw { def: live.def.clone(), items: live.player.movie.draw()? }));
+                out.push((rank, FlashDraw { def: live.def.clone(), items: live.player.movie.draw()?, place: crate::gfx_pass::FULL_TARGET }));
             }
         }
         Ok(out)
+    }
+
+    /// The movies the widget pass draws during play, in its draw order, each laid over its widget's
+    /// corrected rect (`+0x40..+0x4C`, pixels of a `screen`-sized target) as the widget pass hands the
+    /// rect to the movie (INFERRED: the GFx viewport is the widget's rect). A widget the pass skips
+    /// ([`WidgetTree::draw_items`]) is not drawn.
+    pub fn draws_in_play(&mut self, tree: &WidgetTree, viewports: i32, screen: [f32; 2]) -> Result<Vec<FlashDraw>, String> {
+        let mut out = Vec::new();
+        for viewport in 0..viewports {
+            for item in tree.draw_items(viewport) {
+                let Some(live) = self.movies.get_mut(&item.handle) else { continue };
+                let [x1, y1, x2, y2] = item.rect;
+                let place = [x1 / screen[0], y1 / screen[1], x2 / screen[0], y2 / screen[1]];
+                out.push(FlashDraw { def: live.def.clone(), items: live.player.movie.draw()?, place });
+            }
+        }
+        Ok(out)
+    }
+
+    /// The movies' names, by widget, for the log: which Flash widgets play opened.
+    pub fn open_names(&self, tree: &WidgetTree) -> Vec<(u64, String)> {
+        self.movies.keys().map(|id| (*id, tree.get(*id).and_then(|w| w.flash.as_ref()).map(|f| f.swf.clone()).unwrap_or_default())).collect()
     }
 }
 
@@ -496,7 +520,7 @@ impl LoadingScreen {
 
     /// The movie as it stands, to draw over the whole screen.
     pub fn draw(&mut self) -> Result<FlashDraw, String> {
-        Ok(FlashDraw { def: self.live.def.clone(), items: self.live.player.movie.draw()? })
+        Ok(FlashDraw { def: self.live.def.clone(), items: self.live.player.movie.draw()?, place: crate::gfx_pass::FULL_TARGET })
     }
 }
 
