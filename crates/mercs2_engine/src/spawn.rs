@@ -340,6 +340,14 @@ pub struct HumanAnimationControllerNEW {
     pub shown: [Option<ShownPose>; 2],
     /// This Update's, until its transform is put beside it.
     fresh_pose: Option<std::sync::Arc<[mercs2_anim::graph::BonePose]>>,
+    /// The seconds the placeholder clip `0x9D886544` of a vehicle action has run: that clip has no tracks, so the action has
+    /// no track either ([`ActionInput::placeholder`]).
+    placeholder_time: Option<f32>,
+    /// The action whose clip could not play, said once ([`ActionInput::failed`]).
+    failed_action: Option<u32>,
+    /// The rider's transform was set from the enter / exit clip's `Bone_Attach_Root` ([`rider_attach`]), so it goes back to the
+    /// seat's hard point when the clip ends.
+    pub attached: bool,
 }
 
 /// `RuntimeAnimationParams` (`0x017BF428`, `0x28` bytes), the fields the port's writers set. `+0x04` (the normalised time of the
@@ -423,6 +431,32 @@ pub struct ActionInput {
     ragdoll_now: bool,
     /// The human's skeleton, whose bone table the masks are looked up in.
     skeleton: std::sync::Arc<CivSkeleton>,
+    /// The row's vehicle clip is the placeholder `0x9D886544` ([`RiderClip::Placeholder`]): no track, `Complete` after
+    /// [`PLACEHOLDER_CLIP_SECONDS`].
+    placeholder: bool,
+    /// An enter or exit action whose clip cannot play (said once by the reason): `Abort` ends it in the immediate route.
+    failed: Option<String>,
+}
+
+/// The time the placeholder clip `0x9D886544` runs: its asset reference's clip info holds `0.3` at `+0xC` (`0x1F976320` in the
+/// mid-mission dump, HANDOVER_ENTRANCE_14L item 2); the node's advance `0x745680` ends a non-looping clip at that time and the
+/// per-frame update `0x68A8C0` then posts `Complete` (`0x68B226`). INFERRED: that a motorcycle's node holds that reference (the
+/// node that holds it was not found).
+pub const PLACEHOLDER_CLIP_SECONDS: f32 = 0.3;
+
+/// The six actions of the `InVehicle` stance that move a rider between the door and the seat: their rows play a clip of the
+/// vehicle's VehicleAnimationLookup ([`ControllerWorld::rider_action_clip`]).
+pub fn transit_actions() -> [u32; 6] {
+    let h = mercs2_formats::hash::pandemic_hash_m2;
+    ["EnterVehicleOpenDoor", "EnterVehicle", "EnterVehicleCloseDoor", "ExitVehicleOpenDoor", "ExitVehicle", "ExitVehicleCloseDoor"].map(h)
+}
+
+/// What the vehicle's lookup gives a rider's handle ([`ControllerWorld::rider_action_clip`]).
+pub enum RiderClip {
+    /// The clip, bound to a sampler.
+    Clip(ActionClip),
+    /// No VehicleAnimationLookup row survives: the exe plays `0x9D886544` (time scales `-1`), which no animgroup holds.
+    Placeholder,
 }
 
 
@@ -483,7 +517,22 @@ impl HumanAnimationControllerNEW {
     /// Whether this frame's query switches the action (`0x68AAC1..0x68AAE3`): no action clip plays, the row differs, or the
     /// params ask for it.
     fn switches(&self, row: &mercs2_formats::anim_select::ActionRow, restart: bool) -> bool {
-        self.action.is_none() || row_changed(row, self.action_row.as_ref()) || restart
+        (self.action.is_none() && self.placeholder_time.is_none()) || row_changed(row, self.action_row.as_ref()) || restart
+    }
+
+    /// The end of an enter or exit action: the stance is `InVehicle` and the action is none of the six (`Idle` once seated).
+    /// The action's track is cut as a switch cuts it and the clip is let go.
+    fn end_transit_action(&mut self) {
+        self.placeholder_time = None;
+        self.failed_action = None;
+        self.action_row = None;
+        self.root_motion = None;
+        if let Some((node, slot)) = self.action.take() {
+            let t = &mut self.top.slots_mut()[slot];
+            t.fade_out(0.0);
+            t.flags |= mercs2_anim::graph::TRACK_RELEASE;
+            self.old_actions.push(node);
+        }
     }
 
     /// The ActionTable driver `0x68A8C0` on the row `input` carries:
@@ -508,6 +557,39 @@ impl HumanAnimationControllerNEW {
             out.ragdoll = Some(crate::ragdoll::Start::Full);
             return Ok(());
         }
+        if let Some(reason) = input.failed.as_ref().filter(|_| self.failed_action != Some(input.action)) {
+            self.failed_action = Some(input.action);
+            // The switch happened in the exe; the port cannot play its clip. `Abort` (`0x5354A0`) ends the enter's seat or the exit's
+            // seat at once, and an enter's action goes on by `Complete`, as the immediate route does.
+            println!("[riding] LOG: human 0x{:08X}'s action 0x{:08X} in a vehicle cannot play and the immediate enter / exit takes over: {reason}", self.guid, input.action);
+            self.action_row = Some(input.row);
+            out.posts.push([self.guid, crate::riding::EVENT_ABORT, 0]);
+            let h = mercs2_formats::hash::pandemic_hash_m2;
+            if [h("EnterVehicleOpenDoor"), h("EnterVehicle"), h("EnterVehicleCloseDoor")].contains(&input.action) {
+                out.posts.push([self.guid, EVENT_COMPLETE, 0]);
+            }
+            return Ok(());
+        }
+        if input.failed.is_some() {
+            return Ok(());
+        }
+        self.failed_action = None;
+        if input.placeholder {
+            if self.switches(&input.row, input.restart) {
+                self.end_transit_action();
+                self.action_row = Some(input.row);
+                self.placeholder_time = Some(0.0);
+                println!("[anim] human 0x{:08X}: action 0x{:08X} plays the placeholder clip 0x9D886544 ({PLACEHOLDER_CLIP_SECONDS:.1} s, no pose)", self.guid, input.action);
+            }
+            if let Some(t) = self.placeholder_time.as_mut() {
+                *t += dt;
+                if *t >= PLACEHOLDER_CLIP_SECONDS {
+                    out.posts.push([self.guid, EVENT_COMPLETE, 0]);
+                }
+            }
+            return Ok(());
+        }
+        self.placeholder_time = None;
         if let Some(a) = input.held {
             out.unported.push(a);
         } else if self.switches(&input.row, input.restart) {
@@ -898,6 +980,9 @@ impl HumanAnimationControllerNEW {
             root_motion: None,
             shown: [None, None],
             fresh_pose: None,
+            placeholder_time: None,
+            failed_action: None,
+            attached: false,
         }
     }
 
@@ -1881,6 +1966,19 @@ pub trait ControllerWorld {
     fn physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String>;
     /// `guid` is a joined player's character (the Players relation `0xDF9BE0`).
     fn is_player(&self, guid: u32) -> bool;
+    /// The name of the seat `guid` sits in (the ActionTable's `Seat` cell of an `InVehicle` row); `None` when he is in none.
+    fn rider_seat_name(&self, _guid: u32) -> Option<u32> {
+        None
+    }
+    /// The clip the vehicle's lookup gives `handle` for the rider `guid` (`0x743F20` over the VehicleAnimationLookup, keyed by
+    /// the vehicle's `VehicleAnimationSet` and his seat); `None` when it cannot be had (a model or clip the archive lacks).
+    fn rider_action_clip(&mut self, _ecs: &World, _entity: Entity, _guid: u32, _handle: u32, _rng: &mut mercs2_core::random::Lcg) -> Result<Option<RiderClip>, String> {
+        Ok(None)
+    }
+    /// The SceneObject row (position, rotation) of `guid`: where the link solve put a rider, the seat's hard point.
+    fn rider_base(&self, _guid: u32) -> Option<([f32; 3], [f32; 4])> {
+        None
+    }
 }
 
 /// A pose a human's controller showed: its locals, the body's transform and the frame's time.
@@ -1904,13 +2002,16 @@ fn action_input(
     let guid = c.guid;
     let hsm = *ecs.get::<&mercs2_core::HumanState>(entity).map_err(|e| format!("0x68A91F: human 0x{guid:08X}: {e}"))?;
     let Ok(start) = ecs.get::<&mercs2_core::Transform>(entity).map(|t| *t) else { return Ok(None) };
-    if hsm.stance == STANCE_IN_VEHICLE || !c.built {
+    let transit = hsm.stance == STANCE_IN_VEHICLE && transit_actions().contains(&hsm.action);
+    if (hsm.stance == STANCE_IN_VEHICLE && !transit) || !c.built {
         return Ok(None);
     }
+    let seat = if transit { world.rider_seat_name(guid).unwrap_or(0) } else { 0 };
     let mut params = ecs.get::<&mut AnimationParams>(entity).ok();
     let key = ActionKey {
         stance: hsm.stance,
         action: hsm.action,
+        seat,
         aim_state: if flags_3c & 3 == 2 { FLAG_TRUE } else { 0 },
         tandem: if flags_3c & 0x200 == 0 { 0 } else if flags_3c & 0x400 != 0 { 0xF623_D45B } else { 0x2877_CDDE },
         action_direction: params.as_ref().map_or(0, |p| p.action_direction),
@@ -1922,7 +2023,27 @@ fn action_input(
     let ragdoll = ecs.get::<&mercs2_player::state_table::HsmRecords>(entity).ok().and_then(|r| r.current_action().map(|a| a.ragdoll)).unwrap_or(0);
     let ragdoll_now = ragdoll == RAGDOLL_FULL && matches!(hsm.action, crate::gameplay::HUMAN_DIE | ACTION_DEAD);
     let (mut clip, mut held, mut fade) = (None, None, None);
-    if !ragdoll_now && c.switches(&row, restart) {
+    let (mut placeholder, mut failed) = (false, None);
+    if transit && row.handle != HANDLE_NONE && !COMPOSITE_HANDLES.contains(&row.handle) {
+        // A vehicle's action plays a clip of the vehicle's lookup, keyed by its `VehicleAnimationSet` and the rider's seat.
+        if c.failed_action == Some(hsm.action) {
+            failed = Some(String::new());
+        } else if c.switches(&row, restart) {
+            match world.rider_action_clip(ecs, entity, guid, row.handle, rng) {
+                Ok(Some(RiderClip::Clip(k))) => clip = Some(k),
+                Ok(Some(RiderClip::Placeholder)) => placeholder = true,
+                Ok(None) => failed = Some(format!("the clip of handle 0x{:08X} is not in the archive", row.handle)),
+                Err(e) => failed = Some(e),
+            }
+        } else if c.placeholder_time.is_some() {
+            placeholder = true;
+        }
+        if let Some(p) = params.as_mut().filter(|p| p.fade >= 0.0) {
+            fade = Some(std::mem::replace(&mut p.fade, -1.0));
+        }
+    } else if transit {
+        failed = Some(format!("the row of action 0x{:08X} has no one-clip handle", hsm.action));
+    } else if !ragdoll_now && c.switches(&row, restart) {
         if row.handle != HANDLE_NONE {
             if COMPOSITE_HANDLES.contains(&row.handle) {
                 held = Some(0x0068_ACF2);
@@ -1940,7 +2061,7 @@ fn action_input(
         }
     }
     let skeleton = world.skeleton(guid)?;
-    Ok(Some(ActionInput { stance: hsm.stance, action: hsm.action, row, fade, restart, ragdoll, clip, held, start, ragdoll_now, skeleton }))
+    Ok(Some(ActionInput { stance: hsm.stance, action: hsm.action, row, fade, restart, ragdoll, clip, held, start, ragdoll_now, skeleton, placeholder, failed }))
 }
 
 /// The player's physics-actor fields the move `0x428C70` writes and the soldier node reads (`0x73CC40`), as the port's
@@ -2061,6 +2182,39 @@ pub fn update_human_controllers(
             };
             write_palette(ecs, entity, palette);
             stance_unported.extend(soldier_unported);
+        }
+        if hsm.stance == mercs2_formats::anim_select::STANCE_IN_VEHICLE && c.node.is_none() {
+            // A rider: no stance node, so his enter and exit actions are posed here, and the body is placed by the clip.
+            if transit_actions().contains(&hsm.action) {
+                if c.action.is_some() {
+                    let sk = world.skeleton(guid).map_err(|e| format!("0x68A4B0 (rider 0x{guid:08X}): {e}"))?;
+                    let mut rider_unported = Vec::new();
+                    let base = world.rider_base(guid);
+                    let (palette, placed) = {
+                        let mut records = world.pose_records(guid).map_err(|e| format!("0x68A4B0 (rider 0x{guid:08X}): {e}"))?;
+                        let palette = rider_step(&mut c, &sk, &mut records, &|clip| world.clip_anim(clip), &mut rider_unported).map_err(|e| format!("0x68A4B0 (rider 0x{guid:08X}): {e}"))?;
+                        let placed = base.and_then(|base| rider_attach(&sk, &records, base));
+                        (palette, placed)
+                    };
+                    write_palette(ecs, entity, palette);
+                    stance_unported.extend(rider_unported);
+                    if let (Some(t), Ok(mut tf)) = (placed, ecs.get::<&mut mercs2_core::Transform>(entity)) {
+                        tf.translation = t.translation;
+                        tf.rotation = t.rotation;
+                        c.attached = true;
+                    }
+                }
+            } else {
+                if c.action.is_some() || c.placeholder_time.is_some() {
+                    c.end_transit_action();
+                }
+                if std::mem::take(&mut c.attached) {
+                    if let (Some((p, q)), Ok(mut tf)) = (world.rider_base(guid), ecs.get::<&mut mercs2_core::Transform>(entity)) {
+                        tf.translation = glam::Vec3::from(p);
+                        tf.rotation = glam::Quat::from_array(q);
+                    }
+                }
+            }
         }
         if civ_update {
             let physics = ecs
@@ -2283,6 +2437,39 @@ pub fn soldier_step(
     let Some(pose) = controller_pose(c, sk, records, clips, unported)? else { return Ok(None) };
     c.fresh_pose = Some(pose.as_slice().into());
     Ok(Some(civ_palette_of(sk, records, pose.as_slice())?))
+}
+
+/// The pose of a rider in an enter or exit action: no stance node feeds the top blend (`InVehicle` builds none), so the Result
+/// root is the action's clip alone ([`controller_pose`]), then the same slot-5 sequence and palette as the others
+/// ([`civ_palette_of`]). `None` as for [`civ_step`].
+pub fn rider_step(
+    c: &mut HumanAnimationControllerNEW,
+    sk: &CivSkeleton,
+    records: &mut [mercs2_core::PoseRecord],
+    clips: &dyn Fn(u32) -> Option<std::sync::Arc<mercs2_formats::anim::AnimClip>>,
+    unported: &mut Vec<u32>,
+) -> Result<Option<Vec<[[f32; 4]; 4]>>, String> {
+    let Some(pose) = controller_pose(c, sk, records, clips, unported)? else { return Ok(None) };
+    Ok(Some(civ_palette_of(sk, records, pose.as_slice())?))
+}
+
+/// `Bone_Attach_Root`'s HIER name hash (`mercs2_probe trackmap`: bone 2 of the human skeleton). In the enter and exit clips the walk
+/// between the door and the seat is on this bone, not on the root (HANDOVER_ENTRANCE_10: `mercs2_probe clip-pose`).
+pub const ATTACH_ROOT_BONE: u32 = 0x31DB_4F50;
+
+/// Where the body stands so that its `Bone_Attach_Root` lies on `base`, the seat's hard point: `base` times the inverse of the bone's
+/// model-space transform in `records`. INFERRED reading of the `Driven = TRUE` rows (`0x68A4B0` is not read, HANDOVER_ENTRANCE_10).
+/// `None` for a skeleton without the bone.
+pub fn rider_attach(sk: &CivSkeleton, records: &[mercs2_core::PoseRecord], base: ([f32; 3], [f32; 4])) -> Option<mercs2_core::Transform> {
+    let bone = sk.bone_hashes.iter().position(|&h| h == ATTACH_ROOT_BONE)?;
+    let r = records.get(bone)?;
+    let attach = glam::Mat4::from_rotation_translation(glam::Quat::from_array(r.quat), glam::Vec3::from(r.pos));
+    let at = glam::Mat4::from_rotation_translation(glam::Quat::from_array(base.1), glam::Vec3::from(base.0)) * attach.inverse();
+    let (_, rotation, translation) = at.to_scale_rotation_translation();
+    let mut t = mercs2_core::Transform::IDENTITY;
+    t.translation = translation;
+    t.rotation = rotation;
+    Some(t)
 }
 
 /// The model instance's pose records of human `guid` (`ModelInstance.pose`, the records the hardpoint lookups read), borrowed
