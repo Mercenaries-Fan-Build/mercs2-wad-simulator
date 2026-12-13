@@ -40,6 +40,8 @@ pub struct GameRuntime {
     /// The puffs this step's hits asked for, by the matrix cell's particle word ([`ImpactPuff`]); drained by
     /// [`Self::take_puffs`].
     puffs: Vec<ImpactPuff>,
+    /// The sound translator's 3-slot list of hit sounds (`0x5FF9A0`), which reader 5 posts to ([`crate::hit_sound`]); its consumer is not read.
+    hit_sounds: crate::hit_sound::HitSoundList,
     /// The Havok world (`mercs2_physics::hkp::HavokWorld`): its clock, gravity and solver info, its
     /// broadphase, its islands, and the bodies of what is awake, which the streamer's
     /// [`crate::game_world::HavokOp`]s bring in and take out ([`Self::apply_havok_ops`]) and the
@@ -104,6 +106,8 @@ pub struct ImpactTables {
     pub matrix_b: crate::decal::DecalMatrix,
     /// The effect table E (`0x017BBD50`, `materialparam` type 2): reader 6's template by the hit thing's key and the DamageKey.
     pub particles: crate::decal::table::ParticleMatrix,
+    /// The material key table (`materialparam` type 3, `FUN_00632E00`, 115 x 103; `0x6340E0`): reader 5's cue by a pair of SoundKeys.
+    pub sound: crate::decal::table::ParticleMatrix,
     pub effects: crate::decal::EffectTable,
 }
 
@@ -335,6 +339,44 @@ impl GameRuntime {
         }
     }
 
+    /// Reader 5 of the hit ring ([`crate::hit_sound`]): each record's guard, force and cue. The thing's SoundKey is the terrain key for a
+    /// terrain cell (`0x632150`'s class-13 branch). **LOG**: the 3-slot list the cue goes to has no ported consumer, so no sound plays;
+    /// each distinct (keys, cue) is said once.
+    fn read_sound_hits(&mut self) {
+        let hits = match self.gameplay.take_sound_hits() {
+            Ok(h) => h,
+            Err(e) => {
+                self.note_once(format!("reader 5 of the hit ring could not pop its records: {e}"));
+                return;
+            }
+        };
+        let Some(tables) = self.impact_tables.as_ref() else { return };
+        let mut said = Vec::new();
+        for (m, (round_key, mut object_key)) in hits {
+            let terrain = if m.hit != 0 { self.havok_game.terrain_surface(&self.havok, m.hit, m.body, [m.shape_key as u16, (m.shape_key >> 16) as u16]) } else { 0 };
+            if terrain != 0 {
+                object_key = terrain;
+            } else if m.surface_key == crate::hit_effect::WATER {
+                // the water's SoundKey is not a record of any template: the hit's own surface key stands for it (INFERRED)
+                object_key = m.surface_key;
+            }
+            let outcome = crate::hit_sound::read(&m, &tables.matrix, self.gameplay.modifier_matrix(), &tables.sound, round_key, object_key, &mut self.hit_sounds);
+            said.push((m.hit, m.surface_key, m.particle_key, outcome));
+        }
+        for (hit, surface, particle_key, outcome) in said {
+            let line = match outcome {
+                crate::hit_sound::Outcome::Guarded(word) => format!("reader 5: guard: matrix A cell +0x0C 0x{word:08X} for row 0x{particle_key:08X} skips the sound (posted {{1.0, 20.0}} to the 3-slot list)"),
+                crate::hit_sound::Outcome::Cue { cue, force, keys } => format!(
+                    "reader 5: round SoundKey 0x{:08X} x thing SoundKey 0x{:08X} (surface 0x{surface:08X}, object 0x{hit:08X}) -> cue 0x{cue:08X}, force {force}; the 3-slot list's consumer is not read: nothing plays",
+                    keys.0, keys.1
+                ),
+            };
+            if self.impact_notes.insert(line.clone()) {
+                println!("[decal] {line}");
+            }
+        }
+    }
+
     /// A runtime driving `audio` (shared with the Lua `Sound.*` forwarding so one engine is both cued
     /// and ticked) and `ai` (shared with the Lua `Ai.*` forwarding so one AI state is both ordered and
     /// ticked) and `population` (shared with the Lua `Ai.TweakAttachedSpawners*` forwarding so one
@@ -355,6 +397,7 @@ impl GameRuntime {
             impact_tables: None,
             impact_notes: std::collections::BTreeSet::new(),
             puffs: Vec::new(),
+            hit_sounds: crate::hit_sound::HitSoundList::default(),
             havok: mercs2_physics::hkp::HavokWorld::default(),
             havok_game: crate::havok::HavokGame::default(),
             population,
@@ -469,6 +512,7 @@ impl GameRuntime {
         }
         // Reader 6 of the hit ring, after the marks have said which hits they gave a puff.
         self.read_effect_hits();
+        self.read_sound_hits();
         self.ai.borrow_mut().tick(world);
         self.water.tick(world, dt);
         self.decal.update(dt);
