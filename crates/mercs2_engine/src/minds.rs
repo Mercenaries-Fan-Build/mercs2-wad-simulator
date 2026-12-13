@@ -16,6 +16,7 @@ use mercs2_core::{CastShape, Entity, GuidMap, PhysicsQuery, Transform, World, Wo
 use crate::ai::agent::{Agent, ANCHOR_LOCK_LIFT};
 use crate::ai::fight::WeaponFacts;
 use crate::ai::mind::{Command, MindWorld, Own, Person};
+use crate::ai::nav::{EntityTransform, FOLLOW_FOLLOWED};
 use crate::ai::place::{event, Anchor, PLAIN_SPEEDS};
 use crate::ai::planner::StartFacts;
 use crate::ai::search::{facing, steps_a_frame, ObjectBox, Struck, WayWorld, WAY_LAYERS};
@@ -278,7 +279,9 @@ pub fn think(
             moving: me.velocity.length_squared() > MOVES,
             speeds,
             goal_at: agent.mind.goal().and_then(|g| g.at.or_else(|| place_of(g.target))),
-            arrived: agent.arrived(),
+            arrived: false,
+            on_way: false,
+            off_way: 0.0,
             anchor: (agent.anchor.dist >= 0.0 && agent.anchor.flags & ANCHOR_LOCK_LIFT == 0)
                 .then_some(Anchor { pos: agent.anchor.pos, dist: agent.anchor.dist }),
         };
@@ -288,8 +291,19 @@ pub fn think(
         if agent.follow_way(dt, steps, &mut rng.borrow_mut(), asks) {
             asks.unported("the way around what came to stand in his way", 0x55_85D9);
         }
+        let more = agent.route.first().is_some_and(|i| agent.route.node(i).next.is_some());
+        let own = Own {
+            arrived: agent.arrived(),
+            on_way: agent.follower.flags & FOLLOW_FOLLOWED != 0,
+            off_way: if more { agent.follower.reject_time } else { 0.0 },
+            ..own
+        };
         let mut commands = agent.mind.think(&own, &people, dt, asks);
-        walk(agent, own.start.stance != 0, &mut commands);
+        let path = |key: u32| {
+            let row = guids.borrow().scene(key).copied()?;
+            Some((stream.path_of(key)?.points.as_slice(), EntityTransform { pos: row.pos.into(), quat: row.quat }))
+        };
+        walk(agent, own.start.stance != 0, &path, &mut commands);
         let doing = agent.mind.action().map_or("nothing", |a| a.name);
         if agent.doing != doing {
             println!("[mind] 0x{guid:08X}: {} -> {doing}, against 0x{:08X}", agent.doing, agent.mind.target().unwrap_or(0));
@@ -303,11 +317,27 @@ pub fn think(
 }
 
 /// A walk the mind ordered becomes the step of it: along the way that was found, and straight until there is one
-/// (`0x544340`).
-fn walk(agent: &mut Agent, kneels: bool, commands: &mut Vec<Command>) {
-    let Some(i) = commands.iter().position(|c| matches!(c, Command::Walk { .. })) else { return };
-    let Command::Walk { to, speed } = commands[i] else { return };
-    agent.set_destination(to);
+/// (`0x544340`). The same along a path, whose points and place `path` knows.
+fn walk<'a>(agent: &mut Agent, kneels: bool, path: &dyn Fn(u32) -> Option<(&'a [[f32; 3]], EntityTransform)>, commands: &mut Vec<Command>) {
+    let mut step = None;
+    for (i, c) in commands.iter().enumerate() {
+        match *c {
+            Command::Walk { to, speed } => {
+                agent.set_destination(to);
+                step = Some((i, speed));
+            }
+            Command::Follow { speed } => step = Some((i, speed)),
+            Command::Lay { path: key, start, reverse, on } => {
+                let laid = path(key).ok_or_else(|| "no path any more".to_string()).and_then(|(points, at)| agent.lay_path(points, &at, start, reverse, on));
+                if let Err(e) = laid {
+                    println!("[mind] 0x55AB50: 0x{:08X} along 0x{key:08X}: {e}", agent.guid);
+                }
+            }
+            Command::Leave => agent.leave_way(),
+            _ => {}
+        }
+    }
+    let Some((i, speed)) = step else { return };
     match agent.walk(speed, u32::from(kneels)) {
         Ok(step) => {
             commands[i] = Command::Move(step.velocity);
