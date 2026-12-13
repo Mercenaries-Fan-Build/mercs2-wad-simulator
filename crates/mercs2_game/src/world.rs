@@ -2597,16 +2597,23 @@ impl Mercs2Game {
             }
         }
         let Some(stage) = stage.as_mut() else { return Vec::new() };
+        let started = std::time::Instant::now();
         if let Err(e) = stage.advance(host, script, dt, mercs2_engine::flash::Pointer::default()) {
             println!("[flash] {e}");
         }
+        let advanced = started.elapsed();
         let host = host.borrow();
         let tree = host.widgets_ref();
         let viewports = tree.viewports().map_or(0, |t| t.slots.len() as i32);
-        stage.draws_in_play(tree, viewports, screen).unwrap_or_else(|e| {
+        let draws = stage.draws_in_play(tree, viewports, screen).unwrap_or_else(|e| {
             println!("[flash] {e}");
             Vec::new()
-        })
+        });
+        let total = started.elapsed();
+        if total.as_millis() > 50 {
+            println!("[flash] slow frame: advance {} ms, draw {} ms, {} movies", advanced.as_millis(), (total - advanced).as_millis(), draws.len());
+        }
+        draws
     }
 
     /// The engine's loading screen as retail has it ([`mercs2_engine::flash::LoadingScreen`]), made
