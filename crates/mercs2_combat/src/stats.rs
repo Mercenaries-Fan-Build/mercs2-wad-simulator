@@ -472,6 +472,34 @@ pub struct WeaponTemplates {
     pub explosion_fudge: BTreeMap<u32, f32>,
     /// `CameraShake` (container `0x017BCE58`): what each template does to the camera when it wakes.
     pub camera_shake: BTreeMap<u32, CameraShake>,
+    /// `FlightNoise` (container `0x017BCBD8`): how each round template wanders in flight.
+    pub flight_noise: BTreeMap<u32, crate::round_spawn::FlightNoise>,
+    /// `Ribbon` (container `0x017BE898`): the ribbon each template draws behind itself.
+    pub ribbon: BTreeMap<u32, Ribbon>,
+}
+
+/// A `Ribbon` row (stride `0x2C`), read by its complete `0x0066E810`. Its `Frequency` (`+0x1C`) and `Duration` (`+0x20`)
+/// have no reader there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ribbon {
+    /// `+0x00` Model: the one whose material the ribbon draws with.
+    pub model: u32,
+    /// `+0x04` MaterialNode: the material's name in it.
+    pub material: u32,
+    /// `+0x08` Color0: the D3DCOLOR of a point at the end of its life.
+    pub old_colour: u32,
+    /// `+0x0C` Color1: that of a new one.
+    pub new_colour: u32,
+    /// `+0x10` Life: how long a point lives, seconds.
+    pub life: f32,
+    /// `+0x14` Length: the metres of ribbon the picture runs over once.
+    pub picture_length: f32,
+    /// `+0x18` WIDTH: metres across.
+    pub width: f32,
+    /// `+0x24` MinimumSpeed: no point is added below it, metres a second.
+    pub least_speed: f32,
+    /// `+0x28` DisabledAtStart: it waits to be started.
+    pub stopped: bool,
 }
 
 /// A `CameraShake` row, read by its complete `0x00667B00`.
@@ -553,6 +581,27 @@ impl WeaponTemplates {
             explosion_fudge: read_class(we, "ExplosionFudge", |f| f.f32("ForceFudgeFactor"))?,
             camera_shake: read_class_first(we, "CameraShake", |f| {
                 Ok(CameraShake { kind: f.word("TYPE")?, amplitude: f.f32("Amplitude")?, duration: f.f32("Duration")?, dormant: f.word("Dormant")? })
+            })?,
+            flight_noise: read_class(we, "FlightNoise", |f| {
+                Ok(crate::round_spawn::FlightNoise {
+                    angles: [f.f32("Pitch")?, f.f32("Yaw")?, f.f32("Roll")?],
+                    damping: f.f32("Damping")?,
+                    crouch_modifier: f.f32("CrouchModifier")?,
+                    self_correcting: f.word_at(0x14)?,
+                })
+            })?,
+            ribbon: read_class(we, "Ribbon", |f| {
+                Ok(Ribbon {
+                    model: f.word("Model")?,
+                    material: f.word("MaterialNode")?,
+                    old_colour: f.word("Color0")?,
+                    new_colour: f.word("Color1")?,
+                    life: f.f32("Life")?,
+                    picture_length: f.f32("Length")?,
+                    width: f.f32("WIDTH")?,
+                    least_speed: f.f32("MinimumSpeed")?,
+                    stopped: f.word("DisabledAtStart")? == 1,
+                })
             })?,
         })
     }
@@ -1060,6 +1109,20 @@ mod retail {
             [0x00, 0x01, 0x01, 0xFF, 0x00, 0x00]
         );
         assert_eq!([r.aim_cap_player.to_bits(), r.aim_cap_ai.to_bits()], [0, 0]);
+    }
+
+    /// The RPG Rocket `0x80004373` wanders 20 degrees an axis without damping, half that when fired crouched, and draws two
+    /// `global_ribbon_RPG` (`0x80009201`): a point lives 0.3 s, the picture runs over 6 m, 25 cm across.
+    #[test]
+    fn the_rpg_rocket_wanders_and_draws_ribbons() {
+        let t = WeaponTemplates::read(&retail_worldentity()).unwrap_or_else(|e| panic!("{e}"));
+        let n = t.flight_noise[&0x8000_4373];
+        assert_eq!((n.angles, n.damping, n.crouch_modifier, n.self_correcting), ([20.0; 3], 0.0, 0.5, 1));
+        let r = t.ribbon[&0x8000_9201];
+        assert_eq!((r.model, r.material), (0x64B3_6887, pandemic_hash_m2("fx_missile_trail")));
+        assert_eq!((r.old_colour, r.new_colour), (0xFFFF_FFFF, 0xFFFF_FFFF));
+        assert_eq!((r.life, r.picture_length, r.width, r.least_speed, r.stopped), (0.3, 6.0, 0.25, 0.0, false));
+        assert!(t.ribbon[&0x8000_90EF].stopped, "global_ribbon_grenade waits for the throw");
     }
 
     /// The Carbine's muzzle flash template `0x8000AED5` plays `global_muzzleflash_blue` for 0.02 s and deletes itself
