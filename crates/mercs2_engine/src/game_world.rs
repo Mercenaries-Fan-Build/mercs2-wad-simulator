@@ -2421,6 +2421,15 @@ fn pos_to_cell(p: [f32; 3]) -> Option<usize> {
 }
 
 // --- K2 S2 collision-delta helpers ---
+/// What a piece that came off an object wears ([`StreamingWorld::create_piece`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PieceDress {
+    /// The model of the object it came off.
+    pub model: u32,
+    /// The nodes of it the piece has: its node-enable table.
+    pub table: Vec<bool>,
+}
+
 /// A placed entity's unit key in the collision and Havok maps: its entity key.
 fn prop_key(k: u32) -> u64 {
     k as u64
@@ -3005,6 +3014,10 @@ pub struct StreamingWorld {
     sound_objects: Vec<(u32, Option<crate::combat::stats::SoundEffectRow>)>,
     /// The objects a SpawnOnDeath block spawned, with the object that died (`FUN_005234F0`'s write to their blast rows).
     death_owners: std::collections::BTreeMap<u32, u32>,
+    /// The `RtGenericLOD` rows (`0x017C0738`): each object's bands with what stands there now ([`Self::step_lods`]).
+    lods: std::collections::BTreeMap<u32, Vec<(crate::combat::stats::GenericLod, Option<u32>)>>,
+    /// The pieces that came off an object, by key, until they are deleted.
+    pieces: std::collections::BTreeMap<u32, PieceDress>,
     /// While a kill's, a shot's or a round's spawns run, their keys whose template plays an effect are kept in `spawned_effects`.
     keeps_effects: bool,
     spawned_effects: Vec<(u32, u32)>,
@@ -3314,6 +3327,8 @@ impl StreamingWorld {
             explosives: Vec::new(),
             sound_objects: Vec::new(),
             death_owners: std::collections::BTreeMap::new(),
+            lods: std::collections::BTreeMap::new(),
+            pieces: std::collections::BTreeMap::new(),
             keeps_effects: false,
             spawned_effects: Vec::new(),
             round_models: std::collections::BTreeSet::new(),
@@ -3686,7 +3701,9 @@ impl StreamingWorld {
         self.read_model_machine(model)?;
         // A kit's key draws with the node table its machine was dressed with ([`Self::outfit_state`]); any other
         // model's entity with its model's InitState table.
-        let state = match self.outfit_state(key, model)? {
+        // A piece draws its own node only ([`Self::create_piece`]).
+        let piece = self.pieces.get(&key).map(|p| crate::render_state::RenderState { lod: 0, view_state: LOADED_VIEW_STATE, node_enable: p.table.clone() });
+        let state = match piece.map_or_else(|| self.outfit_state(key, model), |p| Ok(Some(p)))? {
             Some(dressed) => Some(dressed),
             None => self.model_states[&model].clone(),
         };
@@ -3925,7 +3942,7 @@ impl StreamingWorld {
             }
             crate::havok::PlacedOwner::Prop => {
                 let Some(model) = model else { return Ok(()) };
-                let enable = model.enable_bits(&model.intact);
+                let enable = model.enable_bits(self.pieces.get(&key).map_or(&model.intact, |p| &p.table));
                 let held = self.unit_groups.get(&unit).copied();
                 let matrix = crate::havok::placed_entity_matrix(pos, quat);
                 let crashable = self.catalog.crashable(key, &self.templates)?;
@@ -4402,6 +4419,9 @@ impl StreamingWorld {
                 self.delete_deactivate(c);
             }
         }
+        // What a death spawned that was no blast leaves its owner's note with the object.
+        self.death_owners.remove(&key);
+        self.pieces.remove(&key);
         if self.state(key) != 0 {
             self.guids.borrow_mut().set_state(key, 0);
             self.road_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
@@ -5061,6 +5081,79 @@ impl StreamingWorld {
         })
     }
 
+    /// `model`'s state machine and nodes into `store`, read once.
+    pub(crate) fn model_machine(&mut self, store: &mut crate::destruction::DestructionStore, model: u32) -> Result<(), String> {
+        if !store.contains(model) {
+            let container = wad::extract_container(&mut self.wad, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+            store.insert(model, mercs2_formats::orchestrator::parse_state_machine(&container), mercs2_formats::orchestrator::parse_hier(&container));
+        }
+        Ok(())
+    }
+
+    /// The template of `key`'s SceneObject row (`+0x14`).
+    pub(crate) fn template_of(&self, key: u32) -> Option<u32> {
+        self.guids.borrow().scene(key).map(|r| r.template)
+    }
+
+    /// The objects linked under `owner` at `hardpoint`, in the cursor's order; with `name`, only those of the template of
+    /// that name.
+    pub(crate) fn linked_at(&self, owner: u32, hardpoint: u32, name: Option<u32>) -> Vec<u32> {
+        let template = name.map(|n| self.guids.borrow().key_by_name_hash(n));
+        let Some(links) = self.links.as_ref().and_then(|l| l.try_borrow().ok()) else { return Vec::new() };
+        let at = |c: &u32| links.record_of(*c).is_some_and(|r| r.hardpoint == hardpoint);
+        let of = |c: &u32| template.is_none_or(|t| t.is_some() && self.template_of(*c) == t);
+        links.attached_under(owner).into_iter().filter(|c| at(c) && of(c)).collect()
+    }
+
+    /// `StartEmitter` (`FUN_004D28C0`): the template named `effect` through the spawn worker (flags 0) at `owner`'s node
+    /// `node`, then linked to it there with the identity record, so it goes where the node goes. `None`: no such template
+    /// or node, where the exe does nothing.
+    pub(crate) fn start_emitter(&mut self, world: &mut mercs2_core::World, owner: u32, effect: u32, node: u32) -> Result<Option<u32>, String> {
+        let Some(template) = self.guids.borrow().key_by_name_hash(effect) else { return Ok(None) };
+        let Some(m) = self.instance_hardpoint(HardpointLookup::FindTransforms, owner, node)? else { return Ok(None) };
+        let (_, turn, at) = mercs2_core::glam::Mat4::from_cols_array(&m).to_scale_rotation_translation();
+        println!("[machine] 0x{owner:08X} starts 0x{template:08X} at its node 0x{node:08X}, {at:.2?}");
+        self.with_effects(world, |sw| {
+            let key = sw.spawn_unit(template, at.to_array(), turn.to_array(), 0)?;
+            if let Some(key) = key {
+                sw.physical_link_insert(owner, key, key, mercs2_core::LinkRecord::attached_at(node, key))?;
+            }
+            Ok(key)
+        })
+    }
+
+    /// `CreateObject` (`0x004D2E20`): an object of the template named `template` that wears `model`, the model of `owner`,
+    /// showing only the piece's node, where that node of `owner` stands now. Answers false when there is no such template.
+    ///
+    /// The exe puts the piece's frame on its node and draws the model relative to it (`SetRootNode`); the port keeps the
+    /// model's own origin as the piece's frame, so the piece stands in the same place but its position reads differently.
+    pub(crate) fn create_piece(&mut self, world: &mut mercs2_core::World, owner: u32, piece: &mercs2_destruction::Piece, template: u32, dress: PieceDress, state: mercs2_destruction::RuntimeModelState) -> Result<bool, String> {
+        use mercs2_core::glam::{Mat4, Quat, Vec3};
+        let Some(template) = self.guids.borrow().key_by_name_hash(template) else { return Ok(false) };
+        let Some((pos, quat)) = self.entity_frame(owner) else { return Ok(false) };
+        let mut place = |node: u32| -> Result<Option<Mat4>, String> { Ok(self.instance_hardpoint_local(HardpointLookup::FindTransforms, owner, node)?.map(|m| Mat4::from_cols_array(&m))) };
+        let own = place(piece.node)?;
+        let at = if piece.at == 0 { own } else { place(piece.at)? };
+        if at.is_none() && piece.node == mercs2_destruction::NO_PIECE_NODE {
+            return Ok(true);
+        }
+        let shift = at.unwrap_or(Mat4::IDENTITY) * own.unwrap_or(Mat4::IDENTITY).inverse();
+        let (_, turn, to) = (Mat4::from_rotation_translation(Quat::from_array(quat), Vec3::from(pos)) * shift).to_scale_rotation_translation();
+        let key = self.guids.borrow_mut().mint_runtime();
+        let (model, table) = (dress.model, dress.table.clone());
+        self.pieces.insert(key, dress);
+        let spawned = self.with_effects(world, |sw| sw.spawn_worker_keyed(SpawnWorker::Unit, key, template, to.to_array(), turn.normalize().to_array(), 0));
+        if !matches!(spawned, Ok(Some(_))) {
+            self.pieces.remove(&key);
+        }
+        if let (Some(_), Some(e)) = (spawned?, self.guids.borrow().entity_of(key)) {
+            let d = mercs2_core::Destructible { node_enable: table, ..Default::default() };
+            let _ = world.insert(e, (state, d));
+        }
+        println!("[piece] 0x{key:08X} of 0x{template:08X}: node 0x{:08X} of model 0x{model:08X} off 0x{owner:08X} at {to:.2?}", piece.node);
+        Ok(true)
+    }
+
     /// What the shots spawned at their weapons' nodes: each template through the spawn worker (`FUN_006746D0(mgr, template,
     /// &xf, &key, 0, 0)`, `0x0051EC1C`, `0x0051ED01`), a muzzle flash then linked under its weapon with the identity record
     /// at the node (`FUN_00649180(0x00DF9110, weapon, key, key, &record)`, `0x0051EC5F`), so it goes where the muzzle goes.
@@ -5074,6 +5167,42 @@ impl StreamingWorld {
             }
             Ok(())
         })
+    }
+
+    /// One frame of the `RtGenericLOD` objects (`FUN_00490220`): by the camera's distance each band's template is spawned
+    /// where the object is when the camera comes into the band (near² ≤ d² < far²), and is answered for deletion when it
+    /// leaves it. Not ported: the band's object following the object (`0x006658B0`; an explosion does not move). When the
+    /// object itself is deleted what stands for it stays: an explosion's picture deletes itself (INFERRED: the
+    /// deactivate `0x0066F000` is not read; the original's fireball outlives the blast).
+    pub(crate) fn step_lods(&mut self, world: &mut mercs2_core::World) -> Result<Vec<u32>, String> {
+        let mut gone = Vec::new();
+        if self.lods.is_empty() {
+            return Ok(gone);
+        }
+        let Some(eye) = self.grid.viewers().into_iter().flatten().find(|v| v.local).map(|v| v.position) else { return Ok(gone) };
+        let mut lods = std::mem::take(&mut self.lods);
+        lods.retain(|&key, _| self.state(key) != 0);
+        let result = self.with_effects(world, |sw| {
+            for (&key, bands) in &mut lods {
+                let Some((at, turn)) = sw.entity_frame(key) else { continue };
+                let d2: f32 = at.iter().zip(eye).map(|(a, e)| (a - e) * (a - e)).sum();
+                for (row, live) in bands {
+                    if d2 < row.near * row.near || row.far * row.far <= d2 {
+                        gone.extend(live.take());
+                    } else if live.is_none() {
+                        *live = sw.spawn_unit(row.template, at, turn, 0)?;
+                    }
+                }
+            }
+            Ok(())
+        });
+        self.lods = lods;
+        result.map(|()| gone)
+    }
+
+    /// The effect `name` out of the archive (`None`: not in it), for one no list at the start named.
+    pub fn read_effect(&mut self, name: u32) -> Result<Option<mercs2_formats::fxdict::EffectContainer>, String> {
+        load_effect(&mut self.wad, name)
     }
 
     /// `f` with `world` lent ([`Self::lend`]), the entities it spawns and wakes playing their templates' effects
@@ -5098,6 +5227,11 @@ impl StreamingWorld {
         }
         if t.explosive.contains_key(&template) {
             self.explosives.push((key, template));
+            // `FUN_0066EE80`: the bands of its `GenericLOD` rows, for the objects that go off only: what the rows of
+            // other objects stand in for is not looked at yet.
+            if let Some(rows) = t.generic_lod.get(&template) {
+                self.lods.insert(key, rows.iter().map(|&r| (r, None)).collect());
+            }
         }
         if (self.keeps_effects || t.explosive.contains_key(&template)) && t.red_effect.contains_key(&template) {
             self.spawned_effects.push((key, template));
@@ -5242,7 +5376,10 @@ impl StreamingWorld {
             SpawnWorker::Ambient => flags & 1 != 0,
         };
         let fade_in = flags & 4 != 0;
-        let o = self.catalog.add_spawn(key, template, pos, quat, !non_static, fade_in, &self.templates)?;
+        let mut o = self.catalog.add_spawn(key, template, pos, quat, !non_static, fade_in, &self.templates)?;
+        if let Some(piece) = self.pieces.get(&key) {
+            o = self.catalog.dress(key, piece.model)?;
+        }
         self.guids.borrow_mut().set_scene(key, mercs2_core::SceneRow { pos, quat, template, state: 0 });
         let mask = self.grid.insert(&o.registration(), worker == SpawnWorker::Unit) & 0x0F;
         if worker == SpawnWorker::Unit && mask == 0 && o.hibernation.is_some_and(|h| h.flags) {
