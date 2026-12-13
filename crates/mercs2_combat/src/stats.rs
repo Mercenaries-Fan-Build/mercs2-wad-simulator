@@ -140,6 +140,35 @@ fn read_class_first<T: Copy>(
     Ok(out)
 }
 
+/// Every record of `class` each template holds, in data order, by template key.
+fn read_class_all<T: Copy>(
+    we: &WorldEntity,
+    class: &'static str,
+    build: impl Fn(&Fields) -> Result<T, String>,
+) -> Result<BTreeMap<u32, Vec<T>>, String> {
+    let mut out: BTreeMap<u32, Vec<T>> = BTreeMap::new();
+    for c in we.groups_of(class) {
+        for r in &c.records {
+            let Payload::Fixed(b) = &r.payload else {
+                return Err(format!("{class}: a record of keys {:08X?} is not fixed-size", r.keys));
+            };
+            let f = Fields { class, keys: &r.keys, values: c.schema.read_payload(b), schema: &c.schema };
+            let v = build(&f)?;
+            for &k in &r.keys {
+                out.entry(k).or_default().push(v);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The ParticleKey (`0x00DF8710`) of a thing for `name`: the record whose NAME is `name`, else the template's default record
+/// (NAME 0) (INFERRED: `0x6D3680` answering the default for a name the template has no record of; HANDOVER_IMPACT_19T section
+/// 1.3 and 1.4 leave it open). `None` for a template with neither.
+pub fn particle_key_of(rows: &[(u32, u32)], name: u32) -> Option<u32> {
+    rows.iter().find(|r| r.0 == name).or_else(|| rows.iter().find(|r| r.0 == 0)).map(|r| r.1)
+}
+
 /// `WeaponProjectileBase` (container `0x017BC778`, stride 0x28; schema writer `FUN_0065CA70`): the
 /// gun's firing record. Offsets are the exe record's.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -426,6 +455,9 @@ pub struct WeaponTemplates {
     /// `ModifierKey.ModifierKey`: the `ModifierKeyEnum` value hash of the template (the matrix row key of a body
     /// hit's surface: the struck object's ModifierKey row, `0x00530B6B` `0x00631FB0`). Car is `pandemic_hash_m2("Car")`.
     pub modifier_key: BTreeMap<u32, u32>,
+    /// `ParticleKey` (container `0x00DF8710`): every `(NAME, ParticleKeyEnum value)` record of the template, in data order. The
+    /// effect table E row of a hit on the thing ([`particle_key_of`]).
+    pub particle_key: BTreeMap<u32, Vec<(u32, u32)>>,
     /// `RedEffectComponent`: the effect each template plays when instanced, by template key (the muzzle flash templates
     /// among them). The first row of a template that holds several.
     pub red_effect: BTreeMap<u32, RedEffect>,
@@ -476,6 +508,7 @@ impl WeaponTemplates {
             })?,
             damage_key: read_class(we, "DamageKey", |f| f.word("DamageKey"))?,
             modifier_key: read_class_first(we, "ModifierKey", |f| f.word("ModifierKey"))?,
+            particle_key: read_class_all(we, "ParticleKey", |f| Ok((f.word("NAME")?, f.word("ParticleKey")?)))?,
             red_effect: read_class_first(we, "RedEffectComponent", |f| {
                 Ok(RedEffect { effect: f.word("NAME")?, duration: f.f32("Duration")?, particles_per_meter: f.f32("ParticlesPerMeter")?, auto_delete: f.word("AutoDelete")? })
             })?,
@@ -918,6 +951,25 @@ mod retail {
         assert_eq!(t.modifier_key[&0x8000_74C2], pandemic_hash_m2("WeakPointTank"), "M1A2 (Full): record 0 (its record 1 is Tank)");
         assert!(!t.modifier_key.contains_key(&0x4000_0001), "a runtime key has no template row");
         assert_eq!(t.projectile_base.len(), 277, "template keys with a WeaponProjectileBase record");
+    }
+
+    /// The ParticleKey rows (`0x00DF8710`, HANDOVER_IMPACT_19T section 1.2): a soldier's default is Flesh, a helmeted VZ heavy
+    /// adds `Bone_Head` -> HeadshotHelmet, a car's is Vehicle; the lookup of a bone the template has no record of gives its default.
+    #[test]
+    fn the_particle_key_rows_read_flesh_helmet_and_vehicle() {
+        let t = WeaponTemplates::read(&retail_worldentity()).unwrap_or_else(|e| panic!("{e}"));
+        let (flesh, helmet, vehicle) = (pandemic_hash_m2("Flesh"), pandemic_hash_m2("HeadshotHelmet"), pandemic_hash_m2("Vehicle"));
+        assert_eq!((flesh, helmet, vehicle), (0x1A25_FA25, 0xF7F3_B4D4, 0x2B8D_1FDF));
+        let head = pandemic_hash_m2("Bone_Head");
+        let soldier = &t.particle_key[&0x8000_6E3C];
+        assert_eq!(soldier, &[(0, flesh)], "Allied Soldier");
+        assert_eq!(particle_key_of(soldier, head), Some(flesh), "no Bone_Head record: the default");
+        let heavy = &t.particle_key[&0x8000_687C];
+        assert!(heavy.contains(&(0, flesh)) && heavy.contains(&(head, helmet)), "VZ Heavy (RPG): {heavy:08X?}");
+        assert_eq!(particle_key_of(heavy, head), Some(helmet));
+        assert_eq!(particle_key_of(heavy, 0), Some(flesh));
+        assert!(t.particle_key.values().any(|rows| particle_key_of(rows, 0) == Some(vehicle)), "some template's default is Vehicle");
+        assert!(!t.particle_key.contains_key(&0x4000_0001), "a runtime key has no template row");
     }
 
     /// The dock rows the holster attach's dock pick walked on the new-game capture (notes
