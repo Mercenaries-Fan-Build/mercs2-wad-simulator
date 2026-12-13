@@ -3958,12 +3958,31 @@ impl Mercs2Game {
         for r in self.runtime.havok_game.transition_queue.take_weapon_records() {
             if r.guid == character {
                 self.hero_weapon_transition(ctx, &r);
+            } else {
+                self.agent_weapon_transition(ctx, &r);
             }
             self.dead_mans_weapon(&r);
         }
         let events = std::mem::take(&mut self.hero_clip_events);
         if !events.is_empty() {
             self.hero_clip_event_step(ctx, &events);
+        }
+    }
+
+    /// The end of `FUN_0051C200` for everyone but the hero ([`mercs2_engine::minds::action_began`]).
+    fn agent_weapon_transition(&mut self, ctx: &mut mercs2_engine::app::Ctx, r: &mercs2_engine::subscriber_queue::StateTransition) {
+        let Some(entity) = self.guids.borrow().entity_of(r.guid) else { return };
+        let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
+        let guids = self.guids.clone();
+        let w = ctx.world.borrow();
+        let mut reported = std::mem::take(&mut self.mapper_reported);
+        let done = self.runtime.gameplay.with_fire_host(&w, players, |host| {
+            let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
+            mercs2_engine::minds::action_began(&w, &mut weapons, entity, r.guid)
+        });
+        self.mapper_reported = reported;
+        if let Err(e) = done {
+            println!("[mind] 0x{:08X}'s weapon at action 0x{:08X}: {e}", r.guid, r.action);
         }
     }
 
@@ -4876,13 +4895,20 @@ impl Mercs2Game {
         let orders = {
             let solid = self.runtime.gameplay.physics();
             let mut ai = self.runtime.ai.borrow_mut();
-            mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &mut self.mapper_reported)
+            let rng = self.script_host.borrow().game_rng();
+            let mut asks = mercs2_engine::minds::Asks { rays: &self.runtime.world_rays(), rng: &rng, reported: &mut self.mapper_reported };
+            mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &mut asks)
         };
         if orders.is_empty() {
             return;
         }
         if let Err(e) = mercs2_engine::minds::order_bodies(&mut world.borrow_mut(), &self.guids, &orders) {
             println!("[mind] {e}");
+        }
+        for m in mercs2_engine::minds::state_posts(&orders) {
+            if !self.runtime.havok_game.ai_ring.post(m) {
+                println!("[mind] the AI message ring dropped 0x{:08X}'s event 0x{:08X}", m[0], m[1]);
+            }
         }
         let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
         let guids = self.guids.clone();
