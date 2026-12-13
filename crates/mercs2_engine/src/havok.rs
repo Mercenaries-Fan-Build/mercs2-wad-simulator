@@ -5735,6 +5735,9 @@ pub struct BuoyancyEvents {
     pub sunk: Vec<SunkRecord>,
 }
 
+/// The capacity of the world's list of built owners (`[0x117504C]+0x3898`).
+const BUILT_CAPACITY: usize = 0x200;
+
 /// The game's side of the Havok world: the add queue, the links, the streamed units' bodies and the
 /// boats' (see the module).
 #[derive(Default)]
@@ -5744,6 +5747,10 @@ pub struct HavokGame {
     pub links: Links,
     /// What the port could not answer as retail would, each said once ([`Self::note_unported`]).
     unported_notes: BTreeSet<String>,
+    /// The world's list `[0x117504C]+0x3090` (count `+0x3894`, capacity `+0x3898` = 0x200 in the mid-mission dump):
+    /// every owner the common setup `0x431760` built or rebuilt since the step's end, each guid once (`0x431ED2`..`0x431F22`).
+    /// The blasts' pushes read it ([`crate::explosion::Pushes::step`]); the world step empties it (`0x403A9E`, [`step`]).
+    built: Vec<u32>,
     units: HashMap<u64, Unit>,
     /// Each boat entity's body and action in the world.
     boats: HashMap<Entity, (usize, usize)>,
@@ -6083,6 +6090,18 @@ impl HavokGame {
         Ok(Some(self.terrain_surface(world, owner.guid, link_index, hit.surface)).filter(|&m| m != 0))
     }
 
+    /// `0x431ED2`..`0x431F22`: the owner's guid at the end of the world's list, unless it is on it or the list is full.
+    fn note_built(&mut self, guid: u32) {
+        if self.built.len() < BUILT_CAPACITY && !self.built.contains(&guid) {
+            self.built.push(guid);
+        }
+    }
+
+    /// The owners built or rebuilt since the last world step ([`Self::built`]).
+    pub fn built(&self) -> &[u32] {
+        &self.built
+    }
+
     /// A woken dynamic prop's bodies become entities of `world` ([`Self::insert_unit`]'s course, with
     /// the build's owner), each with its buoyancy action on its link (`0x431080`: the action's node
     /// goes on the link's list `+0x08`; the link's entity-added callback adds the action when the body
@@ -6092,6 +6111,7 @@ impl HavokGame {
         if bodies.len() != buoyancy.len() || bodies.len() != gravity.len() {
             return Err(format!("unit 0x{unit:X} has {} bodies, {} buoyancy actions and {} gravity scaler slots", bodies.len(), buoyancy.len(), gravity.len()));
         }
+        self.note_built(owner.guid);
         let handles = self.create_unit(world, unit, owner, bodies, at)?;
         for ((&body, action), scaler) in handles.iter().zip(buoyancy).zip(gravity) {
             let handle = world.create_action(vec![body]);
@@ -6266,6 +6286,7 @@ impl HavokGame {
     /// action per body is an error.
     pub fn insert_car(&mut self, world: &mut HavokWorld, build: CarBuild, template: mercs2_formats::car_physics::CarPhysics) -> Result<(), String> {
         let guid = build.owner.guid;
+        self.note_built(guid);
         self.put_car(world, build, template)?;
         for e in self.cars[&guid].bodies.clone() {
             self.physics_on(world, e);
@@ -7030,6 +7051,8 @@ pub fn step<W: BuoyancyWater>(
     mercs2_vehicle::boat_transform_system(ecs, world);
     game.car_transforms(ecs, world);
     game.car_wheels(ecs, world, dt);
+    // `0x403A9E`: the end of the world step empties the list of the owners built in it.
+    game.built.clear();
     Ok(())
 }
 
