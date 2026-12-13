@@ -959,9 +959,8 @@ pub fn clip_event_list(w: &mut wad::Wad, name_hash: u32) -> Result<Vec<mercs2_fo
     let ix = clip_index(w);
     let entry = ix.clips.iter().find(|c| c.name_hash == name_hash).ok_or_else(|| format!("clip 0x{name_hash:08X}: in no animgroup of {}", wad::wad_path(w)))?;
     let data = wad::decompress_block_index(w, entry.block).map_err(|e| format!("clip 0x{name_hash:08X}: block {}: {e}", entry.block))?;
-    let ag = mercs2_formats::animgroup::parse_animgroup(&data).map_err(|e| format!("clip 0x{name_hash:08X}: animgroup: {e}"))?;
-    let c = ag.clips.iter().find(|c| c.name_hash == name_hash).ok_or_else(|| format!("clip 0x{name_hash:08X}: not in its indexed animgroup"))?;
-    let chunks = parse_container(c.container(&data).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?;
+    let container = mercs2_formats::animgroup::animation_container(&data, name_hash).ok_or_else(|| format!("clip 0x{name_hash:08X}: not in its indexed animgroup"))?;
+    let chunks = parse_container(container).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?;
     match classify(&chunks).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))? {
         AnimContainerKind::Keyframe => Err(format!("clip 0x{name_hash:08X}: a MANM keyframe animation, no evnt list read")),
         AnimContainerKind::HavokClip { has_events: false } => Ok(Vec::new()),
@@ -977,9 +976,8 @@ pub fn load_clip(w: &mut wad::Wad, name_hash: u32) -> Result<(mercs2_anim::graph
     let ix = clip_index(w);
     let entry = ix.clips.iter().find(|c| c.name_hash == name_hash).ok_or_else(|| format!("clip 0x{name_hash:08X}: in no animgroup of {}", wad::wad_path(w)))?;
     let data = wad::decompress_block_index(w, entry.block).map_err(|e| format!("clip 0x{name_hash:08X}: block {}: {e}", entry.block))?;
-    let ag = mercs2_formats::animgroup::parse_animgroup(&data).map_err(|e| format!("clip 0x{name_hash:08X}: animgroup: {e}"))?;
-    let c = ag.clips.iter().find(|c| c.name_hash == name_hash).ok_or_else(|| format!("clip 0x{name_hash:08X}: not in its indexed animgroup"))?;
-    let chunks = parse_container(c.container(&data).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?;
+    let container = mercs2_formats::animgroup::animation_container(&data, name_hash).ok_or_else(|| format!("clip 0x{name_hash:08X}: not in its indexed animgroup"))?;
+    let chunks = parse_container(container).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))?;
     let has_events = match classify(&chunks).map_err(|e| format!("clip 0x{name_hash:08X}: {e}"))? {
         AnimContainerKind::Keyframe => return Err(format!("clip 0x{name_hash:08X}: a MANM keyframe animation (0x67A844 builds asset class 0xBCDB70, not ported)")),
         AnimContainerKind::HavokClip { has_events } => has_events,
