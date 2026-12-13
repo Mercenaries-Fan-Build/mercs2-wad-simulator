@@ -1208,7 +1208,7 @@ pub fn hit_pass(
         if h.surface_key != WaterHit::SURFACE_KEY {
             host.unported(0x0053_0C49, h.hit, "the hit's decal and effect FUN_00497180 on a person: nothing is shown (what a person shows is not proven, HANDOVER_READS_6I section 5)");
             if !person {
-                let impact = Impact::from_hit(h.pos.into(), h.normal.into(), h.dir.into(), false).keyed(h.damage_key).hurting(hurt > 0.0);
+                let impact = Impact::from_hit(h.pos.into(), h.normal.into(), h.dir.into(), false).keyed(h.damage_key).hurting(hurt > 0.0).struck(h.shape_key, h.body);
                 impacts.push(if h.hit != 0 { impact.on(h.hit, h.node) } else { impact });
             }
         }
