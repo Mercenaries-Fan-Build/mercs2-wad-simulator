@@ -6571,7 +6571,9 @@ impl StreamingWorld {
         let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
         let left = crate::subscriber_queue::LinkEvent { position, kind: 6, object: rider, seat, word_1c: 0, target: entrance, ..Default::default() };
         let flags = self.entrance_parameters(entrance).map_or(0, |p| p.flags);
-        let fast = flags & 0x26 == 0 && speed_squared > 25.0;
+        // `0x53C660`: `|v|^2 > (S + 0xC)^2` for a seat with a `SeatParameters` record (`MinDitchSpeed`), else `25.0`.
+        let ditch = self.seat_flags(seat).map_or(5.0, |f| f.min_ditch_speed());
+        let fast = flags & 0x26 == 0 && speed_squared > ditch * ditch;
         if fast {
             self.unported_once("53b600-ditch", || "0x53B600 (kind 2, ExitVehicleDitch): the Ditch link record's consumer 0x4F10D0 (launch velocity), the rider's ragdoll part (jointsB's work) and the placement tail 0x53C2C0's rest are not ported".to_string());
             self.set_rider_row(seat, rider, [w[0], rider_state::EXIT_BEGUN, entrance]);
