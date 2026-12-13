@@ -83,6 +83,8 @@ pub struct WidgetQuad {
     pub rotation: f32,
     /// `[[0x00DFC2F8]+0x2BD0]`: the viewport table's pixel aspect.
     pub aspect: f32,
+    /// Drawn after the Flash layers: the Minimap's owner sign (`0x0061FC90`) sits over its movie.
+    pub over_flash: bool,
 }
 
 impl WidgetQuad {
@@ -750,11 +752,91 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
                 color: text_colour(g.colour, item.color),
                 rotation: 0.0,
                 aspect,
+                over_flash: false,
             });
             pen += adv;
         }
     }
     Ok(())
+}
+
+/// `[0xB92874]`: the owner sign's size and the extra reach of a sign pinned to the rim (`0x00621567`).
+const MINIMAP_SIGN_SIZE: f32 = 2.0;
+
+/// The sine table at `0xCF2900`, 8192 steps to the turn (`0x006214DA`). INFERRED: the table is the exact sine of
+/// its step; the exe fills it at start-up (`0x00823AE0`).
+fn sine_step(i: i32) -> f32 {
+    (f64::from(i & 0x1FFF) * std::f64::consts::TAU / 8192.0).sin() as f32
+}
+
+/// The Minimap widget's own draws: the rim quad (`0x006201B0`: the border texture `SetMinimapBorder` named, `154`
+/// by `154` units scaled by the viewport, centred on the widget's corrected rect, turned by the map's rotation
+/// `+0x148`), and the owner's sign (`0x0061FC90`, from `0x0061FE50`: a black square `size + 1` and a white one `size`
+/// at the owner's place on the map, drawn over the movie). The movie is the child Flash widget. What the exe
+/// also draws and this does not is named once through [`FontSource::not_ported`].
+fn minimap_quads(tree: &WidgetTree, item: &DrawItem, aspect: f32, fonts: &mut dyn FontSource, out: &mut Vec<WidgetQuad>) {
+    let Some(w) = tree.get(item.handle) else { return };
+    let Some(m) = w.minimap.as_ref() else { return };
+    let Some(scale) = tree.viewport_scale(w.viewport) else {
+        fonts.not_ported(item.handle, "Minimap in no viewport: the exe reads the slot scale [slot+0x34] (0x00620F5F)".into());
+        return;
+    };
+    if !(w.location[2] > w.location[0]) {
+        fonts.not_ported(
+            item.handle,
+            format!(
+                "Minimap rect {:?} has no size: the layout gives the widget a point, and its size and place come from SetRect 0x0061FA70, SetMinimapRadius (0x0061FBD0) and the recentre 0x0061FB60 that the port does not run (MinimapSetRect/radius/recentre: HUD stream); the rim 0x006201B0 and the owner sign 0x0061FC90 are not drawn",
+                w.location
+            ),
+        );
+        return;
+    }
+    let c = [(item.rect[0] + item.rect[2]) * 0.5, (item.rect[1] + item.rect[3]) * 0.5];
+    if !m.objectives.is_empty() {
+        fonts.not_ported(item.handle, "Minimap objective blips and icons (0x0061FD10 list at +0x7E4, 0x0061F510): not drawn".into());
+    }
+    if let Some((name, bw, bh)) = &m.border {
+        let (hw, hh) = (bw * aspect * scale * 0.5, bh * scale * 0.5);
+        out.push(WidgetQuad {
+            widget: item.handle,
+            texture: Some(TextureKey::Name(name.clone())),
+            rect: [c[0] - hw, c[1] - hh, c[0] + hw, c[1] + hh],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color: [1.0; 4],
+            rotation: m.rotation,
+            aspect,
+            over_flash: false,
+        });
+    }
+    if m.owner == 0 {
+        return;
+    }
+    // `0x00621460`: the owner's offset from the focus, scaled by the radius over the range, turned by the rotation,
+    // and pinned to `radius + 2` from the centre when outside the radius.
+    let radius = (w.location[2] - w.location[0]) * 0.5;
+    let k = radius / m.range;
+    let (dx, dz) = ((m.focus[0] - m.owner_position[0]) * k, (m.focus[2] - m.owner_position[2]) * k);
+    let step = ((-0.0f32 - m.rotation) * (8192.0 / std::f32::consts::TAU) + 0.5) as i32;
+    let (s, co) = (sine_step(step), 0.0 - sine_step(step.wrapping_sub(2048)));
+    let mut p = [s * dz + co * dx, co * dz - s * dx];
+    let d2 = p[0] * p[0] + p[1] * p[1];
+    if d2 > radius * radius {
+        let f = (radius + MINIMAP_SIGN_SIZE) / d2.sqrt();
+        p = [p[0] * f, p[1] * f];
+    }
+    let (px, py) = (aspect * scale * p[0] + c[0], scale * p[1] + c[1]);
+    for (size, color) in [(MINIMAP_SIGN_SIZE + 1.0, [0.0, 0.0, 0.0, 1.0]), (MINIMAP_SIGN_SIZE, [1.0; 4])] {
+        out.push(WidgetQuad {
+            widget: item.handle,
+            texture: None,
+            rect: [px - size * aspect * scale, py - size * scale, px + size * aspect * scale, py + size * scale],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color,
+            rotation: 0.0,
+            aspect,
+            over_flash: true,
+        });
+    }
 }
 
 /// The quads of the widget pass for the viewports `0..viewports`, in draw order: every Image, Sprite and
@@ -783,6 +865,10 @@ pub fn quads(tree: &WidgetTree, viewports: i32, fonts: &mut dyn FontSource) -> R
                     let s = w.sprite.as_ref().ok_or_else(|| format!("Sprite widget {} has no sprite data", item.handle))?;
                     ((!s.texture.is_empty()).then(|| TextureKey::Name(s.texture.clone())), sprite_uv(s.frame, s.frame_size, s.texture_size), s.rotation)
                 }
+                WidgetKind::Minimap => {
+                    minimap_quads(tree, &item, aspect, fonts, &mut out);
+                    continue;
+                }
                 _ => continue,
             };
             out.push(WidgetQuad {
@@ -793,6 +879,7 @@ pub fn quads(tree: &WidgetTree, viewports: i32, fonts: &mut dyn FontSource) -> R
                 color: item.color,
                 rotation,
                 aspect,
+                over_flash: false,
             });
         }
     }
@@ -1043,7 +1130,7 @@ mod tests {
     }
 
     fn quad(rect: [f32; 4], rotation: f32, aspect: f32) -> WidgetQuad {
-        WidgetQuad { widget: 0, texture: None, rect, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], rotation, aspect }
+        WidgetQuad { widget: 0, texture: None, rect, uv: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4], rotation, aspect, over_flash: false }
     }
 
     #[test]
