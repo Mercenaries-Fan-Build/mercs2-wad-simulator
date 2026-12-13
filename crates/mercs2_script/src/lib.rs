@@ -1143,10 +1143,10 @@ pub trait EngineHost {
     // ===== AI order surface (`Ai.*` → the real host forwards to `mercs2_ai::AiWorld`). =====
     // The engine supplies the mechanism (the hash-addressed action ring + the relation matrix); the
     // goal/state vocabulary is authored data (AI code map §5/§8). These post to that mechanism.
-    /// `Ai.Goal` (`0x5A70B0`): the goal `goal` about `target` (0 for nothing) for the agent of `guid`. `priority` is the
-    /// number or the name the script gave. `None`: refused; else the handle for [`Self::ai_remove_goal`].
-    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, priority: AiPriority<'_>) -> Option<i64> {
-        let _ = (guid, goal, target, priority);
+    /// `Ai.Goal` (`0x5A70B0`): the goal `goal` about `target` (0 for nothing), or a place, for the agent of `guid`.
+    /// `priority` is the number or the name the script gave. `None`: refused; else the handle for [`Self::ai_remove_goal`].
+    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, at: Option<[f32; 3]>, priority: AiPriority<'_>) -> Option<i64> {
+        let _ = (guid, goal, target, at, priority);
         None
     }
     /// `Ai.RemoveGoal`: the goal of `handle` goes, 0 for all a script gave. Whether there was one.
