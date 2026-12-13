@@ -229,6 +229,10 @@ impl LandMovement {
     /// Vtable `+0x5C` = `0x73D940(speed, crouched)`: the speed band. Upright: 0 below `+0x15AC`, 1 below `+0x15B0`, 2 below
     /// `+0x15B4`, else 3; crouched (RTHuman `+0x3C` bit 10, `0x73D9DD`): 0 below `+0x15B8`, else 1.
     fn speed_band(&self, speed: f32, crouched: bool) -> i32 {
+        // The crouched class's slot `+0x5C` is `0x63FEA0`: `xor eax, eax; ret 8`.
+        if self.class == crate::soldier::SoldierClass::Crouched {
+            return 0;
+        }
         if crouched {
             return if self.field(0x15B8) > speed { 0 } else { 1 };
         }
