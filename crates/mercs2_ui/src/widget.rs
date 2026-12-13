@@ -48,6 +48,9 @@ pub struct ImageData {
     pub rotation_left: f32,
     /// `+0x170`: the rotation's velocity per second.
     pub rotation_velocity: f32,
+    /// `+0x1B0`/`+0x1B4` (radians) with the flag byte `+0x1B8`: `SetImagePieSliceRender` (`0x005B7B60` ->
+    /// `0x0061D800`) stores the two angles and sets the flag; the draw `0x0061E6B0` runs when the flag is set.
+    pub pie: Option<[f32; 2]>,
 }
 
 impl Default for ImageData {
@@ -61,6 +64,7 @@ impl Default for ImageData {
             uv_velocity: [0.0; 4],
             rotation_left: 0.0,
             rotation_velocity: 0.0,
+            pie: None,
         }
     }
 }
