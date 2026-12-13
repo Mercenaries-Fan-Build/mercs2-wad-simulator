@@ -464,6 +464,12 @@ pub struct WeaponTemplates {
     /// `RedEffectComponent`: the effect each template plays when instanced, by template key (the muzzle flash templates
     /// among them). The first row of a template that holds several.
     pub red_effect: BTreeMap<u32, RedEffect>,
+    /// `Explosive`: the templates that go off.
+    pub explosive: BTreeMap<u32, Explosive>,
+    /// `SpawnOnDeath`: what each template's death spawns.
+    pub spawn_on_death: BTreeMap<u32, Vec<SpawnOnDeath>>,
+    /// `ExplosionFudge.ForceFudgeFactor` (container `0x017BC638`): the factor on a blast's push of an object of the template.
+    pub explosion_fudge: BTreeMap<u32, f32>,
 }
 
 impl WeaponTemplates {
@@ -516,6 +522,20 @@ impl WeaponTemplates {
             red_effect: read_class_first(we, "RedEffectComponent", |f| {
                 Ok(RedEffect { effect: f.word("NAME")?, duration: f.f32("Duration")?, particles_per_meter: f.f32("ParticlesPerMeter")?, auto_delete: f.word("AutoDelete")? })
             })?,
+            explosive: read_class(we, "Explosive", |f| {
+                Ok(Explosive {
+                    radius: f.f32("Radius")?,
+                    max_age: f.f32("MaxAge")?,
+                    max_force: f.f32("MaxForce")?,
+                    min_force_falloff: f.f32("MinForceFalloff")?,
+                    damage: f.f32("DAMAGE")?,
+                    min_damage: f.f32("MinDamage")?,
+                    arc: f.f32("Arc")?,
+                    detail: f.word("Detail")?,
+                })
+            })?,
+            spawn_on_death: read_spawn_on_death(we)?,
+            explosion_fudge: read_class(we, "ExplosionFudge", |f| f.f32("ForceFudgeFactor"))?,
         })
     }
 }
@@ -703,10 +723,6 @@ pub struct WeaponStats {
     /// The damage taxonomy key this weapon deals (drives the destruction reaction, code map §5.1).
     pub damage_key: crate::damage::DamageKey,
 
-    // --- Explosive (0xf74044ba, stride 0x24) — for explosive rounds/warheads ---
-    /// If `Some`, a hit spawns a `RuntimeExplosion` with these params instead of a point hit.
-    pub explosive: Option<ExplosiveStats>,
-
     // --- HomingWeapon (0x1a4db6ed, stride 0x18) — if this is a lock-on launcher ---
     /// If `Some`, this weapon is a homing/lock-on launcher (Stinger-class).
     pub homing: Option<HomingStats>,
@@ -716,29 +732,57 @@ pub struct WeaponStats {
     pub designator: bool,
 }
 
-/// `Explosive` reflection fields (ecs-01) — a blast's radius/force/damage/falloff.
+/// `Explosive` (container `0x017BCAE8`, stride 0x24): a template that goes off ([`crate::explosion`]). Its `Effect` (`+0x04`)
+/// is read by no code met and is not kept.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ExplosiveStats {
-    /// Blast radius (m). Beyond this, zero damage/force.
+pub struct Explosive {
+    /// `+0x00`, metres.
     pub radius: f32,
-    /// `MaxForce` (field 3) — peak impulse at the centre. Default 1.0 (scaled by the authored blob).
+    /// `+0x08`, seconds.
+    pub max_age: f32,
+    /// `+0x0C`: 0 pushes nothing (`0x00405B7F`).
     pub max_force: f32,
-    /// `Damage`-group (field 5) — peak damage at the centre. Default 0.3 (blob overrides).
-    pub damage: f32,
-    /// `MinForceFalloff` — falloff shape control (0 = linear to the edge).
+    /// `+0x10`: the least share of the force inside the radius.
     pub min_force_falloff: f32,
+    /// `+0x14` (schema field `DAMAGE`): the damage at the centre.
+    pub damage: f32,
+    /// `+0x18`: the least damage to anyone met.
+    pub min_damage: f32,
+    /// `+0x1C`, degrees: above 0 the blast is a cone.
+    pub arc: f32,
+    /// `+0x20`: 0 two rays a victim, 1 one, 2 none.
+    pub detail: u32,
 }
 
-impl Default for ExplosiveStats {
-    fn default() -> Self {
-        // Explosive schema defaults (ecs-01): MaxForce 1.0, Damage-group 0.3, Arc 20.0.
-        Self {
-            radius: 20.0,
-            max_force: 1.0,
-            damage: 0.3,
-            min_force_falloff: 0.0,
+/// One `SpawnOnDeath` row (container `0x00DF7888`, stride 16) of a template: what the kill handler `0x005234F0` spawns when
+/// an object of it dies. Its `NAME` (`+0x00`) is not read there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnOnDeath {
+    /// `+0x04` `SpawnGuid`: the template; 0 for none.
+    pub template: u32,
+    /// `+0x08` `HardPoint`: the node of the dead object it is spawned at; 0 for the object's own place.
+    pub hardpoint: u32,
+    /// `+0x0C` `ALIGN`: 1 keeps the spawned object upright at a node or in a ring of several.
+    pub align: u32,
+}
+
+/// Every template's `SpawnOnDeath` rows, in record order.
+pub fn read_spawn_on_death(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<SpawnOnDeath>>, String> {
+    const CLASS: &str = "SpawnOnDeath";
+    let mut out: BTreeMap<u32, Vec<SpawnOnDeath>> = BTreeMap::new();
+    for c in we.groups_of(CLASS) {
+        for r in &c.records {
+            let Payload::Fixed(b) = &r.payload else {
+                return Err(format!("{CLASS}: a record of keys {:08X?} is not fixed-size", r.keys));
+            };
+            let f = Fields { class: CLASS, keys: &r.keys, values: c.schema.read_payload(b), schema: &c.schema };
+            let row = SpawnOnDeath { template: f.word("SpawnGuid")?, hardpoint: f.word("HardPoint")?, align: f.word("ALIGN")? };
+            for &k in &r.keys {
+                out.entry(k).or_default().push(row);
+            }
         }
     }
+    Ok(out)
 }
 
 /// `HomingWeapon` reflection fields (ecs-01 HomingWeapon schema `FUN_0065d930`, stride 0x18) — the
@@ -792,7 +836,6 @@ impl Default for WeaponStats {
             muzzle_velocity: 0.0, // hitscan by default
             damage: 10.0,
             damage_key: crate::damage::DamageKey::BulletLarge,
-            explosive: None,
             homing: None,
             designator: false,
         }
@@ -810,27 +853,6 @@ impl WeaponStats {
         }
     }
 
-    /// A rocket-launcher preset (homing Stinger-class): slow projectile, explosive warhead, lock-on.
-    /// Used where a homing weapon is needed before the `wpn_rocket` blob's overrides are pinned.
-    pub fn rocket_launcher() -> Self {
-        Self {
-            fire_type: FireType::SemiAutomatic,
-            clip_size: 1,
-            max_ammo_reserve: 8,
-            rate_of_fire: 40.0,
-            muzzle_velocity: 45.0,
-            damage: 120.0,
-            damage_key: crate::damage::DamageKey::RocketLarge,
-            explosive: Some(ExplosiveStats {
-                radius: 8.0,
-                max_force: 20.0,
-                damage: 120.0,
-                min_force_falloff: 0.0,
-            }),
-            homing: Some(HomingStats::default()),
-            ..Self::default()
-        }
-    }
 }
 
 #[cfg(test)]
