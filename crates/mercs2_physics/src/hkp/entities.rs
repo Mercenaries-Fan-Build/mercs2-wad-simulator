@@ -11,7 +11,8 @@
 //! plays them as the owner in charge ([`super::havok_world::HavokWorld`]).
 
 use super::contact::{ConstraintAccess, ContactManager, ContactPoint, ContactPointAddedEvent, ContactPointRemovedEvent, ContactProcessEvent, ProcessEntry};
-use super::entity::{ContactListener, RigidBody, RESPONSE_SIMPLE_CONTACT};
+use super::entity::{ConstraintRef, ContactListener, RigidBody, RESPONSE_SIMPLE_CONTACT};
+use super::joint::{Joint, JointData, PositionMotor, IDENTITY};
 use super::slab::Slab;
 use super::x87::{ld, st};
 
@@ -34,11 +35,28 @@ pub enum OwnerCall {
     RequestCallback(usize, u8),
 }
 
-/// The bodies, the contact managers and the world's contact listeners.
+/// What the world's constraint lists read of an instance and its internal record, whatever its kind.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ConstraintLink {
+    /// The instance's `+0x14`, `+0x18`, `+0x1C` and its owner `+0x08`.
+    pub body_a: usize,
+    pub body_b: usize,
+    pub priority: u8,
+    pub island: Option<usize>,
+    /// The record's `+0x1A`, `+0x22`.
+    pub master_is_b: bool,
+    pub slave_index: u16,
+}
+
+/// The bodies, the contact managers, the joints with their motors, and the world's contact listeners.
 #[derive(Default)]
 pub struct Entities {
     pub bodies: Slab<RigidBody>,
     pub managers: Slab<ContactManager>,
+    /// The joints, in a world or out of one ([`Self::create_joint`]).
+    pub joints: Slab<Joint>,
+    /// The joints' motors, each living as long as a joint or its maker refers to it ([`Self::create_motor`]).
+    pub motors: Slab<PositionMotor>,
     /// `hkpWorld` `+0x174`: fired before the bodies' listeners on every contact event.
     pub world_contact_listeners: Vec<Box<dyn ContactListener>>,
     /// The constraint owner calls of the manager calls made since the world last played them.
@@ -67,6 +85,113 @@ impl Entities {
             }
         }
         self.managers.insert(ContactManager::new(body_a, body_b, priority))
+    }
+
+    /// A motor, held by its maker's one reference.
+    pub fn create_motor(&mut self, motor: PositionMotor) -> usize {
+        self.motors.insert(PositionMotor { references: 1, ..motor })
+    }
+
+    /// removeReference on a motor; at 0 it is freed.
+    pub fn release_motor(&mut self, motor: usize) {
+        let m = &mut self.motors[motor];
+        m.references -= 1;
+        if m.references == 0 {
+            self.motors.remove(motor);
+        }
+    }
+
+    /// The instance constructor `0x8E4910(A, B, data, priority)`: a joint outside the world, which takes a reference
+    /// on each body, and one on each motor its data names (as the data's slots hold them, `0x8DFB20`, `0x8E22A0`).
+    pub fn create_joint(&mut self, body_a: usize, body_b: usize, data: JointData, priority: u8) -> usize {
+        for b in [body_a, body_b] {
+            self.bodies[b].references += 1;
+        }
+        for m in data.motors() {
+            self.motors[m].references += 1;
+        }
+        self.joints.insert(Joint::new(body_a, body_b, data, priority))
+    }
+
+    /// removeReference on a joint; at 0 its destructor `0x8E49F0` drops its references on the bodies and the motors
+    /// and it is freed. The bodies are answered for their owner to release.
+    pub(crate) fn release_joint(&mut self, joint: usize) -> Option<[usize; 2]> {
+        let j = &mut self.joints[joint];
+        j.references -= 1;
+        if j.references != 0 {
+            return None;
+        }
+        let j = self.joints.remove(joint);
+        for m in j.data.motors() {
+            self.release_motor(m);
+        }
+        Some([j.body_a, j.body_b])
+    }
+
+    /// setMotor (`0x8DFB20` of the hinge, whose one slot is 0; `0x8E22A0(slot, motor)` of the ragdoll): the new
+    /// motor's reference taken, the old one's dropped.
+    pub fn set_joint_motor(&mut self, joint: usize, slot: usize, motor: Option<usize>) {
+        if let Some(m) = motor {
+            self.motors[m].references += 1;
+        }
+        let place = match &mut self.joints[joint].data {
+            JointData::LimitedHinge(h) => &mut h.motor,
+            JointData::Ragdoll(r) => &mut r.motors[slot],
+        };
+        if let Some(old) = std::mem::replace(place, motor) {
+            self.release_motor(old);
+        }
+    }
+
+    /// `0x88A630(ragdoll)`: a ragdoll's joints powered. Each joint's motors come on and its friction goes off
+    /// ([`Joint::set_motors_active`]); a limited hinge's target angle becomes 0 (`0x88A6A9`), a ragdoll joint's target
+    /// the orientation in which its two frames meet (`0x8E21F0` with the identity at `0xBF65A0`).
+    ///
+    /// The exe walks the skeleton's bones and takes joint k − 1 for a bone of body k > 0 (the ragdoll's `+0x20`,
+    /// `+0x14`): with a body a bone and a joint a body but the root, as the captures' template is, every joint once.
+    pub fn power_ragdoll(&mut self, joints: &[usize]) {
+        for &j in joints {
+            let joint = &mut self.joints[j];
+            joint.set_motors_active(true);
+            match &mut joint.data {
+                JointData::LimitedHinge(h) => h.target_angle = 0.0,
+                JointData::Ragdoll(r) => r.set_target_orientation(&IDENTITY),
+            }
+        }
+    }
+
+    /// `0x88A6C0(ragdoll)`: a ragdoll's joints limp: motors off, friction on; the targets stay.
+    pub fn limp_ragdoll(&mut self, joints: &[usize]) {
+        for &j in joints {
+            self.joints[j].set_motors_active(false);
+        }
+    }
+
+    pub(crate) fn link(&self, c: ConstraintRef) -> ConstraintLink {
+        match c {
+            ConstraintRef::Contact(c) => {
+                let m = &self.managers[c];
+                ConstraintLink { body_a: m.body_a, body_b: m.body_b, priority: m.priority, island: m.island, master_is_b: m.master_is_b, slave_index: m.slave_index }
+            }
+            ConstraintRef::Joint(c) => {
+                let j = &self.joints[c];
+                ConstraintLink { body_a: j.body_a, body_b: j.body_b, priority: j.priority, island: j.island, master_is_b: j.master_is_b, slave_index: j.slave_index }
+            }
+        }
+    }
+
+    /// The owner, the record's master byte and slave index of a constraint.
+    pub(crate) fn link_mut(&mut self, c: ConstraintRef) -> (&mut Option<usize>, &mut bool, &mut u16) {
+        match c {
+            ConstraintRef::Contact(c) => {
+                let m = &mut self.managers[c];
+                (&mut m.island, &mut m.master_is_b, &mut m.slave_index)
+            }
+            ConstraintRef::Joint(c) => {
+                let j = &mut self.joints[c];
+                (&mut j.island, &mut j.master_is_b, &mut j.slave_index)
+            }
+        }
     }
 
     /// addContactPoint `0x8D3DA0` (manager slot 3): `cd_a` is the body whose collidable the
