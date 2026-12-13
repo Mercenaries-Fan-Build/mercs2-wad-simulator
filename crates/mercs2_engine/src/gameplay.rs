@@ -210,8 +210,26 @@ impl GameplaySystems {
     /// step, before [`Self::tick`]: its damage goes into the queue the tick's applier takes, its rays into the jobs the
     /// step flushes. (DEPARTURE: before the fire ticks and the flight of the same frame, where retail runs it after; they
     /// share nothing with it.)
-    pub fn explosion_pass(&mut self, havok: &mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, dt: f32) -> Result<(), String> {
-        let (Some(stream), Some(templates)) = (&self.stream, &self.templates) else { return Ok(()) };
+    ///
+    /// What wakes with a `CameraShake` row shakes the camera from its place (`0x00667B00`, through the camera ring the fire
+    /// path posts to). Answers the marks the blasts leave on what is under them.
+    pub fn explosion_pass(&mut self, havok: &mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, water: &crate::water_sim::Waterline, dt: f32) -> Result<Vec<crate::combat::Impact>, String> {
+        let (Some(stream), Some(templates)) = (&self.stream, &self.templates) else { return Ok(Vec::new()) };
+        for (key, template) in stream.borrow_mut().take_shakes() {
+            use crate::camera_shake::id;
+            let Some(row) = templates.camera_shake.get(&template).filter(|r| r.dormant == 0) else { continue };
+            let Some((pos, _)) = self.guids.borrow().scene_frame(key) else { continue };
+            let (id, by_key) = match row.kind {
+                1 => (id::MEDIUM, false),
+                2 => (id::HARD, false),
+                3 => (id::CONSTANT_RANDOM, true),
+                4 => (id::MEDIUM_RANDOM, false),
+                5 => (id::HARD_RANDOM, false),
+                _ => (id::CONSTANT, true),
+            };
+            let f = f32::to_bits;
+            self.fire_camera.push([0, 0, id, f(row.amplitude), f(row.duration), f(pos[0]), f(pos[1]), f(pos[2]), if by_key { key } else { 0 }]);
+        }
         for (key, template) in stream.borrow_mut().take_explosives() {
             let Some(row) = templates.explosive.get(&template) else { continue };
             let rec = crate::combat::explosion::RuntimeExplosion::new(*row, templates.damage_key.get(&template).copied(), template, templates.red_effect.contains_key(&template));
@@ -219,12 +237,11 @@ impl GameplaySystems {
             self.explosions.insert(key, rec);
         }
         if self.explosions.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let mut messages = Vec::new();
-        let mut deleted = Vec::new();
+        let (mut messages, mut deleted, mut marks) = (Vec::new(), Vec::new(), Vec::new());
         let flight = &mut self.weapons.flight;
-        let mut host = crate::explosion::BlastWorld { guids: &self.guids, havok, game, stream, templates, pushes: &mut self.pushes, deleted: &mut deleted, reported: &mut self.blast_reported };
+        let mut host = crate::explosion::BlastWorld { guids: &self.guids, havok, game, stream, templates, pushes: &mut self.pushes, water, marks: &mut marks, deleted: &mut deleted, reported: &mut self.blast_reported };
         let result = self.explosions.pass(dt, &mut flight.jobs, &self.weapons.material.matrix, &mut host, &mut |m| messages.push(m));
         for m in &messages {
             println!("[explosion] 0x{:08X} hurts 0x{:08X} by {:.2}", m.words_18[0], m.guid, m.amount);
@@ -233,7 +250,7 @@ impl GameplaySystems {
         for guid in deleted {
             self.delete_entity(guid);
         }
-        result
+        result.map(|()| marks)
     }
 
     /// `template`'s `RedEffectComponent` row.
