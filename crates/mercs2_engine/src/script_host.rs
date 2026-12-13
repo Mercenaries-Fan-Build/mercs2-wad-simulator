@@ -1803,6 +1803,15 @@ impl GameScriptHost {
             }
             sounds.door_notification(m, &*self);
         }
+        // The `SoundEffect` listener's posts of this step (`0x0066DAF0`, `0x0066DC60`). DEPARTURE: the draw `0x0066DB21` is made
+        // here and not inside the complete, so its place in the game's random sequence is later in the same step.
+        for (object, created) in self.stream.as_ref().map(|s| s.borrow_mut().take_sound_objects()).unwrap_or_default() {
+            match created {
+                None => sounds.deactivated(object),
+                Some(row) if row.creation_probability >= rng.borrow_mut().next_unit() => sounds.created(object, row.sound_set),
+                Some(_) => {}
+            }
+        }
         let seats = game.link_queue.pop(LINK_SOUND, crate::subscriber_queue::LINK_CAPACITY);
         for event in seats.iter().flatten() {
             sounds.seat_event(event, &*self, self.vehicle_engines.as_ref(), &mut audio.borrow_mut());
@@ -2181,7 +2190,9 @@ impl GameScriptHost {
             return Some(t.translation.to_array());
         }
         let key = u32::try_from(self.resolve_guid(guid)).ok()?;
-        self.guids.borrow().scene(key).map(|row| row.pos)
+        // `FUN_00665AF0`: the RuntimeSceneObject record's place, which a round in flight moves, else the SceneObject row's.
+        let guids = self.guids.borrow();
+        guids.runtime_scene(key).map(|r| r.pos).or_else(|| guids.scene(key).map(|row| row.pos))
     }
 
     /// Whether `Player.SetPlayerJoinedCallback` has a callback bound (and no
