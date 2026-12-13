@@ -79,6 +79,21 @@ const SKID_DELAY: f64 = 0.05;
 const SKID_WINDOW: f64 = 0.25;
 const SKID_STREAK: f64 = 0.25;
 const SKID_TIME: f32 = 0.25;
+/// The skid of someone with an `Ai` record (`[0xDFD650]`).
+const SKID_TIME_AI: f32 = 0.4;
+/// The events `FUN_0042B3E0` posts: the skid begins (`0x42B65E`, `pandemic_hash_m2("RunStop")`), or a move ends it
+/// (`0x42B481`).
+pub const EVENT_RUN_STOP: u32 = 0x74C3_9348;
+pub const EVENT_RUN_STOP_LEFT: u32 = 0xAADA_50DB;
+/// How the move of someone with an `Ai` record follows what his mind wants (`0x42A70A`): it grows by 7.5 m/s² (`[0xDFD5F8]`)
+/// and shrinks by 1000 (`[0xDFD5FC]`); faster than 1.75 m/s (`[0xDFD604]`) it turns by π a second at most (`[0xDFD600]`);
+/// and a move the other way (a cosine below −0.866, `[0xDFD60C]`) from more than 0.5 m/s (`[0xDFD608]`) stops him first.
+const LEAD_UP: f32 = 7.5;
+const LEAD_DOWN: f32 = 1000.0;
+const LEAD_TURN: f32 = PI;
+const LEAD_TURNS_ABOVE: f32 = 1.75;
+const LEAD_BACK: f32 = -0.866;
+const LEAD_BACK_ABOVE: f32 = 0.5;
 /// The facing: angular acceleration 50 rad/s² (`[0xDFD670]`), 10 while the start ramp rises
 /// (`[0xDFD674]`), 10000 in the aim stance (`[0xDFD678]`); no turn once the facing's dot with the
 /// target passes 0.9999 (`[0xBEAA74]`); the cap in the air, 0.8 rad/s (`[0xB9852C]`).
@@ -312,6 +327,12 @@ pub struct PlayerController {
     streak_start: f64,
     fast_sprinting: bool,
     skid: Option<Skid>,
+    /// `PA+0x418`: he has an `Ai` record (`0x42635E`), and his mind moves him, not a pad.
+    pub minded: bool,
+    /// `PA+0x160`: his last move, as [`Self::lead`] left it.
+    led: Vec3,
+    /// What the step posted to his state machine (`0x423D10`); whoever runs the step takes it.
+    pub posts: Vec<u32>,
     /// `PA+0x17C`, `PA+0x178`: the air time (−1 while supported) and whether the last update was
     /// airborne.
     air_time: f32,
@@ -381,6 +402,9 @@ impl PlayerController {
             streak_start: 0.0,
             fast_sprinting: false,
             skid: None,
+            minded: false,
+            led: Vec3::ZERO,
+            posts: Vec::new(),
             air_time: -1.0,
             airborne: false,
             clock: 0.0,
@@ -512,8 +536,11 @@ impl PlayerController {
 
     /// `FUN_00427DD0`: the start ramp. Idle → starting on a speed; starting → moving after 0.06 s, or
     /// idle on none; moving → stopping on none; stopping → moving on a speed, or idle after 0.25 s.
-    /// While starting the speed is scaled by `(t / 0.06)²`.
+    /// While starting the speed is scaled by `(t / 0.06)²`. Someone with an `Ai` record has none (`0x427DDD`).
     fn start_ramp(&mut self, speed: f32, dt: f32) -> f32 {
+        if self.minded {
+            return speed;
+        }
         let moving = speed > 0.0;
         let next = match self.start_state {
             0 if moving => 1,
@@ -537,9 +564,38 @@ impl PlayerController {
         out
     }
 
+    /// `0x42A70A`, in `FUN_0042A2F0`: the move of someone with an `Ai` record follows the one his mind wants, in m/s. So
+    /// he walks off before he runs, as the gait goes by its length. The exe takes the heading from its sine table's 8192
+    /// steps; this does not.
+    fn lead(&self, want: Vec3, dt: f32) -> Vec3 {
+        let max = self.max_speed();
+        if max <= EPSILON {
+            return Vec3::ZERO;
+        }
+        let (to, from) = (want * max, self.led * max);
+        let (fast, was) = (to.length(), from.length());
+        let heading = |v: Vec3| v.x.atan2(v.z);
+        let back = fast > EPSILON && was > LEAD_BACK_ABOVE && to.dot(from) / (fast * was) < LEAD_BACK;
+        let (speed, way) = if back {
+            ((was - LEAD_DOWN * dt).max(0.0), heading(from))
+        } else {
+            let speed = if fast < was { (was - LEAD_DOWN * dt).max(fast) } else { (was + LEAD_UP * dt).min(fast) };
+            let way = if fast <= EPSILON {
+                heading(from)
+            } else if was > LEAD_TURNS_ABOVE {
+                let turn = (heading(to) - heading(from) + PI).rem_euclid(TAU) - PI;
+                heading(from) + turn.clamp(-LEAD_TURN * dt, LEAD_TURN * dt)
+            } else {
+                heading(to)
+            };
+            (speed, way)
+        };
+        Vec3::new(way.sin(), 0.0, way.cos()) * (speed / max)
+    }
+
     /// `FUN_0042B3E0`: the run-stop skid. Each frame at run speed or faster stamps the last fast frame
-    /// (and a new streak's start). Let go after a streak longer than 0.25 s, the speed stays 0 for
-    /// 0.05 s, then the skid returns the run fraction (the sprint fraction if sprinting then) and
+    /// (and a new streak's start). Let go after a streak longer than 0.25 s, the speed stays the run fraction (the
+    /// sprint fraction if sprinting then) for 0.05 s (`0x42B5CC` before the test `0x42B5D2`), then the skid returns
     /// `(1 − p)` of it as `p` runs to 1 over 0.25 s, along the last direction. Any speed ends it.
     fn skid(&mut self, speed: f32, run: f32, sprint: f32, dt: f32, stance: Option<Stance>) -> f32 {
         let neutral = stance == Some(Stance::Neutral);
@@ -549,6 +605,7 @@ impl PlayerController {
         if let Some(s) = self.skid.as_mut() {
             if speed > 0.0 {
                 self.skid = None;
+                self.posts.push(EVENT_RUN_STOP_LEFT);
                 return speed;
             }
             s.progress += 1.0 / (s.duration + EPSILON) * dt;
@@ -562,9 +619,12 @@ impl PlayerController {
             if let Some(last) = self.last_fast {
                 let since = self.clock - last;
                 let streak = (self.clock - self.streak_start) - since;
-                if SKID_WINDOW > since && streak > SKID_STREAK && since >= SKID_DELAY {
+                if SKID_WINDOW > since && streak > SKID_STREAK {
                     let v = if self.fast_sprinting { sprint } else { run };
-                    self.skid = Some(Skid { progress: 0.0, duration: SKID_TIME, speed: v });
+                    if since >= SKID_DELAY {
+                        self.skid = Some(Skid { progress: 0.0, duration: if self.minded { SKID_TIME_AI } else { SKID_TIME }, speed: v });
+                        self.posts.push(EVENT_RUN_STOP);
+                    }
                     return v;
                 }
             }
@@ -735,6 +795,11 @@ impl PlayerController {
         }
 
         // --- 2.–4. Direction, gait, sprint, start ramp, skid. ---
+        self.posts.clear();
+        if self.minded {
+            self.move_vec = self.lead(self.move_vec, dt);
+            self.led = self.move_vec;
+        }
         if self.move_vec.length() > EPSILON {
             self.direction = self.move_vec.normalize();
         }
@@ -1208,7 +1273,39 @@ mod tests {
         }
     }
 
-    /// Let go after running: two frames' stop, then the skid carries the run speed down to 0 over a
+    /// Someone with an `Ai` record walks off, then jogs, then runs, and glides on for longer when he is told to stop: what
+    /// the original's soldier does in `ai/soldier_path` (1.2 m/s for 0.17 s, 2.5 for 0.26, then 5; 1.2 m to come to rest).
+    #[test]
+    fn a_minded_one_walks_off_and_glides_longer() {
+        let mut world = World::new();
+        let e = spawn_player(&mut world, Vec3::ZERO);
+        let mut p = controller(Vec3::ZERO, e);
+        let soldier = HumanPhysics { upright_walk_speed: 1.2, upright_jog_speed: 2.5, upright_run_speed: 5.0, upright_sprint_speed: 10.0, ..mattias() };
+        p.activate(soldier);
+        p.minded = true;
+        let q = flat_floor(0.0);
+        let mut frames = [0; 3];
+        for _ in 0..60 {
+            p.update(&mut world, walk(Vec3::X), &q, STEP_DT);
+            match p.gait {
+                Gait::Walk => frames[0] += 1,
+                Gait::Jog => frames[1] += 1,
+                Gait::Run => frames[2] += 1,
+                _ => {}
+            }
+        }
+        assert!((9..=12).contains(&frames[0]) && (14..=17).contains(&frames[1]), "{frames:?}");
+        let from = p.pos.x;
+        let mut posted = Vec::new();
+        for _ in 0..40 {
+            p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
+            posted.append(&mut p.posts);
+        }
+        assert!((1.1..1.4).contains(&(p.pos.x - from)), "{}", p.pos.x - from);
+        assert_eq!(posted, [EVENT_RUN_STOP]);
+    }
+
+    /// Let go after running: the run goes on for three frames, then the skid carries its speed down to 0 over a
     /// quarter second along the last direction.
     #[test]
     fn letting_go_of_a_run_skids() {
@@ -1224,8 +1321,8 @@ mod tests {
             p.update(&mut world, walk(Vec3::ZERO), &q, STEP_DT);
             speeds.push(horizontal_speed(&p));
         }
-        assert!(speeds[1] < 0.5, "stopping first: {speeds:?}");
-        assert!(speeds[4] > 3.0, "then the skid: {speeds:?}");
+        assert!((speeds[1] - speeds[0]).abs() < 0.2 && speeds[1] > 3.0, "on for a moment: {speeds:?}");
+        assert!(speeds[4] > 3.0 && speeds[10] < speeds[4], "then the skid: {speeds:?}");
         assert!(speeds[25] < 1e-3, "and still: {speeds:?}");
         assert!(p.velocity.z.abs() < 1e-4 && p.pos.x > 0.0);
     }
