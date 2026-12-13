@@ -260,16 +260,21 @@ impl PlayerWorld {
         }
     }
 
-    /// `Object.IsPlayerControlled(guid)` — retail `FUN_005CDFF0` tests the queried guid against
-    /// `player+0x24`, and the shipped Lua reads the result as a **handle**, not a boolean:
+    /// `Object.IsPlayerControlled(guid)` — retail `FUN_005CDFF0` answers the player whose character `guid` is (the link
+    /// `0x00DF9BD4`, seated or not), else the player whose seat `+0x24` is in the vehicle `guid` (`vehicle_of`: the seat's
+    /// SeatLink owner, 0 for none). The shipped Lua reads the result as a **handle**, not a boolean:
     /// `local uPlayer = Object.IsPlayerControlled(uDriver)` (`mrxhijack.lua:504`, `mrxvehicle.lua:565`),
     /// then feeds it straight into `Player.SetInputEnabled(...)`.
     ///
     /// Returns the controlling player's GUID, or `0` for none (which the binding pushes as nil).
-    pub fn player_for_controlled_object(&self, guid: u64) -> u64 {
+    pub fn player_for_controlled_object(&self, guid: u64, vehicle_of: impl Fn(u64) -> u64) -> u64 {
+        if guid == 0 {
+            return 0;
+        }
         self.roster
             .iter()
-            .find(|p| p.controlled_object() == guid && guid != 0)
+            .find(|p| p.character == guid)
+            .or_else(|| self.roster.iter().find(|p| p.control_source != 0 && vehicle_of(p.control_source) == guid))
             .map(|p| p.guid)
             .unwrap_or(0)
     }
@@ -368,14 +373,16 @@ mod tests {
         possession::attach_to_character(&mut w.roster, 0, 0xC0FFEE, CheatFlags::default());
 
         let player_guid = w.roster.get(0).unwrap().guid;
-        assert_eq!(w.player_for_controlled_object(0xC0FFEE), player_guid, "on foot: the character");
-        assert_eq!(w.player_for_controlled_object(0xBAD), 0, "an unrelated guid -> 0 -> nil");
-        assert_eq!(w.player_for_controlled_object(0), 0, "guid 0 must never match");
+        assert_eq!(w.player_for_controlled_object(0xC0FFEE, |_| 0), player_guid, "on foot: the character");
+        assert_eq!(w.player_for_controlled_object(0xBAD, |_| 0), 0, "an unrelated guid -> 0 -> nil");
+        assert_eq!(w.player_for_controlled_object(0, |_| 0), 0, "guid 0 must never match");
 
-        // Riding: the control source answers instead, and the character no longer does.
+        // Riding: the seat's vehicle answers, the character still does, the seat's own key does not.
         w.set_control_source(0, 0xCAB);
-        assert_eq!(w.player_for_controlled_object(0xCAB), player_guid);
-        assert_eq!(w.player_for_controlled_object(0xC0FFEE), 0);
+        let vehicle_of = |seat: u64| if seat == 0xCAB { 0x7A41 } else { 0 };
+        assert_eq!(w.player_for_controlled_object(0x7A41, vehicle_of), player_guid);
+        assert_eq!(w.player_for_controlled_object(0xC0FFEE, vehicle_of), player_guid);
+        assert_eq!(w.player_for_controlled_object(0xCAB, vehicle_of), 0);
     }
 
     // ---- Deliverable 1, test 6: the player-start literal ----
