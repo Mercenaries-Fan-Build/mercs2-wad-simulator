@@ -1303,6 +1303,8 @@ pub struct Mercs2Game {
     mouse_dbg_frames: u32,
     /// The play frames `frame_update` has run, counted from the first: the N of the `[world] hero armed:` line.
     play_frame: u32,
+    /// The clock's tick at the last `[camera]` line, for the steps the frame took.
+    camera_trace_tick: u64,
     /// The `[world] hero armed:` line is printed, once the hero's primary weapon is first `Some`.
     hero_armed_reported: bool,
     /// The live-bridge server (see [`crate::bridge_host`]), if the REPL port was free at boot. `update` drains
@@ -1521,6 +1523,7 @@ impl Mercs2Game {
             game_start: std::time::Instant::now(),
             mouse_dbg_frames: 0,
             play_frame: 0,
+            camera_trace_tick: 0,
             hero_armed_reported: false,
             // Start the live-bridge server (see `bridge_host`). `None` if the port is busy (the retail
             // ASI is running, or another instance) — the game boots regardless.
@@ -2297,6 +2300,42 @@ impl Mercs2Game {
             play.elapsed().as_secs_f32(),
             run.held_at(play.elapsed().as_secs_f32()),
             self.hero_unported,
+        );
+    }
+
+    /// A run with a `--hold` prints, on every play frame after the frame's steps and before its draw, the eye the frame
+    /// draws from, the pose of the vehicle the hero sits in as the draw will take it, the fixed steps the frame took
+    /// and the frame's own time: the camera-to-vehicle distance per frame.
+    fn print_camera_trace(&mut self, ctx: &mercs2_engine::app::Ctx) {
+        let steps = ctx.time.tick - std::mem::replace(&mut self.camera_trace_tick, ctx.time.tick);
+        let (Some(run), Some(play), Some((view, ..))) = (&self.offscreen, self.play_clock, self.shot_view) else { return };
+        if run.holds.is_empty() {
+            return;
+        }
+        let Some(vehicle) = self.script_host.borrow().hero_seat().and_then(|(vehicle, _)| u32::try_from(vehicle).ok()) else { return };
+        let Some(entity) = self.guids.borrow().entity_of(vehicle) else { return };
+        let Ok((car, fwd)) = ctx.world.borrow().get::<&mercs2_core::Transform>(entity).map(|t| (t.translation, t.rotation * Vec3::Z)) else { return };
+        let eye = view.inverse().w_axis.truncate();
+        // The camera's offset from the car in the car's own axes (right, up, forward): where it hangs in a turn.
+        let off = eye - car;
+        let (right, up) = (Vec3::Y.cross(fwd).normalize_or_zero(), Vec3::Y);
+        println!(
+            "[camera] t {:.4} dt {:.4} steps {steps} eye {:.4} {:.4} {:.4} car {:.4} {:.4} {:.4} car_fwd {:.4} {:.4} {:.4} local {:.4} {:.4} {:.4} dist {:.4}",
+            play.elapsed().as_secs_f32(),
+            ctx.dt,
+            eye.x,
+            eye.y,
+            eye.z,
+            car.x,
+            car.y,
+            car.z,
+            fwd.x,
+            fwd.y,
+            fwd.z,
+            off.dot(right),
+            off.dot(up),
+            off.dot(fwd),
+            off.length()
         );
     }
 
@@ -4791,6 +4830,7 @@ impl Mercs2Game {
         // The muzzle gate reads the entities the colour pass drew in the last frame (their keys).
         self.runtime.gameplay.set_drawn_entities(ctx.scene.drawn_last_frame(ctx.scope));
         self.play_fx_requests(ctx);
+        self.print_camera_trace(ctx);
         // The engine's loading screen fades out over the first of play, until its movie says `close`
         // (the app destroys the widget on its next tick, `0x006097F6`).
         if let Some((_, loading)) = self.loading_flash.as_mut() {
