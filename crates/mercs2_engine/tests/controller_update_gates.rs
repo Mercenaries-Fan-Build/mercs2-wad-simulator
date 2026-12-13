@@ -107,7 +107,7 @@ fn port_of(g: &Gate, case: &str) -> Port {
     let mut ctrl = HumanAnimationControllerNEW::spawned(guid, false, None);
     let mut rng = mercs2_core::random::Lcg::new(0);
     let mut handed = Some(node(current, used[0].1 - 8, guid));
-    let mut build = |_: &mut mercs2_core::random::Lcg, _: &mut u16| Ok(handed.take().expect("one node"));
+    let mut build = |_: mercs2_anim::soldier::SoldierClass, _: &mut mercs2_core::random::Lcg, _: &mut u16| Ok(handed.take().expect("one node"));
     let mut scratch = 0u16;
     ctrl.activate(DEFAULT_STANCE, &mut DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build }, &mut scratch).unwrap();
     let tracks = g.many("track", case, "0.");
@@ -154,7 +154,7 @@ fn frame_of(g: &Gate, case: &str, item: mercs2_core::Entity) -> ControllerFrame 
 fn update(p: &mut Port, frame: &ControllerFrame, dt: f32) -> Vec<u32> {
     let pool = std::cell::RefCell::new(&mut p.pool);
     let mut rng = mercs2_core::random::Lcg::new(0);
-    let mut build = |_: &mut mercs2_core::random::Lcg, flags: &mut u16| {
+    let mut build = |_: mercs2_anim::soldier::SoldierClass, _: &mut mercs2_core::random::Lcg, flags: &mut u16| {
         let mut n = pool.borrow_mut().fetch()?;
         n.node.word_08 = (n.node.word_08 & 7) | 8;
         *flags &= !0x20;
