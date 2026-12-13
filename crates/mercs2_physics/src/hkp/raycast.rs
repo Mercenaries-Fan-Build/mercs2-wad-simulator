@@ -22,7 +22,7 @@
 //! [`havok_contact/n12_world_raycast/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/README.md)
 //! §16. The input's rayShapeCollectionFilter (`+0x24`, [`ShapeRayFilter`]) is asked by the list
 //! (`0x8C8A50`..`0x8C8AB6`) and by the VM's terminal (`0xA4AADE`..`0xA4AAF6`). `hkpSphereShape`'s castRay
-//! is an error naming its function: no collidable of either capture holds a sphere.
+//! `0x8A92E0` is the capsule caps' sphere cast `0x8A9370` with the shape's radius.
 //!
 //! castRayWithCollector (vtable `+0x10`, [`CastRayWithCollector`]), the world ray cast's per-body entry,
 //! is here as well: each leaf through `0x8A8FB0` into a fresh output handed to the collector's addRayHit
@@ -47,7 +47,7 @@ use super::narrowphase::GroupFilter;
 use super::sse;
 use std::fmt::Debug;
 use std::hash::Hash;
-use super::shape::{rotate, set_mul, BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListShape, MoppBvTreeShape, RootShape, Transform, TriangleShape, Vec4};
+use super::shape::{rotate, set_mul, BoxShape, CapsuleShape, ChildShape, Convex, ConvexTransformShape, ConvexTranslateShape, ConvexVerticesShape, ListShape, MoppBvTreeShape, RootShape, SphereShape, Transform, TriangleShape, Vec4};
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 use mercs2_formats::havok::MeshShape;
 use mercs2_formats::mopp::{instruction, Instruction};
@@ -207,8 +207,7 @@ impl CastRay for Convex {
             Convex::Capsule(c) => capsule_cast_ray(c, input, output, trace),
             Convex::Translate(t) => translate_cast_ray(t, input, output, trace),
             Convex::Transform(t) => transform_cast_ray(t, input, output, trace),
-            // Not ported: no collidable of either capture holds a sphere (README §5.6).
-            Convex::Sphere(_) => Err("hkpSphereShape castRay (vtable 0x00B56F9C slot +0x20 = 0x008A92E0) is not ported".into()),
+            Convex::Sphere(s) => sphere_shape_cast_ray(s, input, output, trace),
         }
     }
 }
@@ -402,6 +401,15 @@ fn line_closest_approach(f: &Vec4, d: &Vec4, a: &Vec4, e: &Vec4) -> (f32, f32) {
     let q = [st(fadd(fmul(l(e[0]), l(sa)), l(a[0]))), st(fadd(fmul(l(sa), l(e[1])), l(a[1]))), st(fadd(fmul(l(e[2]), l(sa)), l(a[2])))];
     let diff = [0, 1, 2].map(|k| st(fsub(l(r[k]), l(q[k]))));
     (st(len2(&diff)), tr)
+}
+
+/// `hkpSphereShape` castRay `0x8A92E0` (vtable `0xB56F9C` slot `+0x20`): [`sphere_cast_ray`] with the shape's radius (`+0x10`). Its
+/// castRayWithCollector is the convex leaves' `0x8A8FB0` (slot `+0x10`).
+fn sphere_shape_cast_ray(s: &SphereShape, input: &RayInput, out: &mut RayOutput, trace: Option<&mut RayTrace>) -> Result<bool, String> {
+    if let Some(t) = trace {
+        t.convex += 1;
+    }
+    sphere_cast_ray(s.radius, input, out)
 }
 
 /// `0x8A9370(hkBool*, r, input, output)`: the ray against the sphere of radius r at the origin. With
@@ -833,8 +841,7 @@ impl CastRayWithCollector for Convex {
             Convex::Capsule(c) => convex_collect(|out| capsule_cast_ray(c, input, out, trace), body, collector),
             Convex::Translate(t) => translate_collect(t, input, body, collector, trace),
             Convex::Transform(t) => transform_collect(t, input, body, collector, trace),
-            // Not ported: no collidable of either capture holds a sphere (README §5.6).
-            Convex::Sphere(_) => Err("hkpSphereShape castRayWithCollector (vtable 0x00B56F9C slot +0x10) is not ported".into()),
+            Convex::Sphere(s) => convex_collect(|out| sphere_shape_cast_ray(s, input, out, trace), body, collector),
         }
     }
 }
