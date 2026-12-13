@@ -59,6 +59,12 @@ pub struct GameplaySystems {
     collected: Vec<u32>,
     /// The nodes the machines switched since the last [`Self::take_node_switches`].
     node_switches: Vec<crate::destruction::NodeSwitches>,
+    /// The objects whose model instance a state's Show or Hide marked (`0x4D1C02`, `0x4D1C64`: byte `+0xD`), in the
+    /// order of the marks, until the pass's walk over the machines (`0x4CFC10`) moves them to [`Self::rebuild_list`].
+    node_marks: Vec<u32>,
+    /// The rebuild list `[0x117504C]+0x389C` (`0x4077F0`): the owners whose bodies the physics manager makes anew
+    /// ([`Self::take_rebuild_list`]). An object is in it once (`+0x38` of its owner).
+    rebuild_list: Vec<u32>,
     /// The vehicle control rings — car/tank `0x011C0230`, boat `0x011C2478`, helicopter `0x011BF450` —
     /// each with the drive model's subscriber channel. The control mappers post to them; the pump
     /// applies them before the drive step.
@@ -198,6 +204,8 @@ impl GameplaySystems {
             killed_objects: Vec::new(),
             collected: Vec::new(),
             node_switches: Vec::new(),
+            node_marks: Vec::new(),
+            rebuild_list: Vec::new(),
             rings,
             car_commands: Vec::new(),
             lamp_channel,
@@ -892,6 +900,12 @@ impl GameplaySystems {
         std::mem::take(&mut self.node_switches)
     }
 
+    /// The owners the frame's pass put on the rebuild list `0x4077F0` (their guids, in the order of the list), for the
+    /// physics manager's frame ([`crate::runtime::Runtime::rebuild_owners`]).
+    pub fn take_rebuild_list(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.rebuild_list)
+    }
+
     /// A message for the part `node` of `guid` onto the queue `0x0123B040` (`FUN_004D51E0`); dropped when it is full.
     pub fn post_part_message(&mut self, guid: u32, node: u32, message: u32) {
         if self.part_messages.len() < mercs2_destruction::MESSAGE_CAPACITY {
@@ -915,6 +929,10 @@ impl GameplaySystems {
             let Some(moved) = mercs2_destruction::deliver(world, &self.destruction, e, node, message)? else { continue };
             println!("[machine] 0x{guid:08X} (model 0x{model:08X}) part 0x{node:08X} gets 0x{message:08X}: {} node(s) switched, {} command(s)", moved.nodes.len(), moved.commands.len());
             let count = world.get::<&mercs2_core::Destructible>(e).map_or(0, |d| d.node_enable.len());
+            // Show and Hide mark the instance (`0x4D1C02`); the port reads the mark as a node whose enable changed.
+            if !moved.nodes.is_empty() && !self.node_marks.contains(&guid) {
+                self.node_marks.push(guid);
+            }
             self.node_switches.push(crate::destruction::NodeSwitches { entity: e, count, nodes: moved.nodes });
             let Some(stream) = &stream else {
                 println!("[machine] 0x{guid:08X}: no streaming world is attached: its {} command(s) are not done", moved.commands.len());
@@ -955,6 +973,13 @@ impl GameplaySystems {
             let gone = stream.borrow_mut().step_lods(world)?;
             for key in gone {
                 self.delete_entity(key);
+            }
+        }
+        // The pass's last walk over the machines (`0x4CFC10` -> `0x4D4540`): each marked object's owner goes on the rebuild
+        // list once (`0x4077F0`, owner `+0x38`), and the mark is cleared (`0x2465E33`).
+        for guid in std::mem::take(&mut self.node_marks) {
+            if !self.rebuild_list.contains(&guid) {
+                self.rebuild_list.push(guid);
             }
         }
         Ok(())
