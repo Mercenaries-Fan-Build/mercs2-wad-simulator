@@ -2338,6 +2338,32 @@ impl Mercs2Game {
             off.dot(fwd),
             off.length()
         );
+        // The car the hero drives: its gearbox block as the frame left it (`[gearbox]`), and its body's velocity. The
+        // wheel rpm is the engine rpm over the gear's ratio and the primary ratio (`0x44FE20`'s e = primary × ratio × rpm).
+        if let Some((car_actor, body)) = seat.and_then(|vehicle| self.runtime.havok_game.car(vehicle)).and_then(|c| Some((c.actor.as_ref()?, *c.bodies.first()?))) {
+            let g = &car_actor.gearbox;
+            let ratio = usize::try_from(g.gear).ok().and_then(|i| g.ratios.get(i).copied()).unwrap_or(f32::NAN);
+            let v = self.runtime.havok.motion(body).linear_velocity();
+            println!(
+                "[gearbox] t {:.4} gear {} rpm {:.2} wheel_rpm {:.3} net {:.3} throttle {:.3} brake {:.3} handbrake {:.3} clutch {:.4} up {:.1} down {:.1} speed_kmh {:.3} vel {:.4} {:.4} {:.4} fwd_speed {:.4}",
+                play.elapsed().as_secs_f32(),
+                g.gear,
+                g.rpm,
+                g.rpm / (g.primary * ratio),
+                g.drive,
+                car_actor.throttle,
+                car_actor.brake,
+                car_actor.handbrake,
+                g.clutch,
+                g.upshift_rpm,
+                g.downshift_rpm,
+                car_actor.speed_kmh,
+                v.x,
+                v.y,
+                v.z,
+                v.dot(fwd)
+            );
+        }
     }
 
     fn print_shot_view(&self) {
