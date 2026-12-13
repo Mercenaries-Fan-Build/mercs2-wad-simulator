@@ -82,8 +82,11 @@ enum Trigger {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aim {
     trigger: Trigger,
-    /// `+0x30`: the rest of the burst; below 0 the time since it ended. [`FRESH`] before the first aim.
-    clock: f32,
+    /// `+0x30`: the rest of the burst; below 0 the time since it ended. [`FRESH`] before the first aim. DEPARTURE: the
+    /// exe's is an `f32` (`0x563620`). A burst of 0.8 s is six times the rifle's 0.1333 s, so the clock must be out in the
+    /// step the seventh round is due. The exe's uneven frames never meet that tie; steps of exactly 1/60 s always do, and
+    /// 48 of them taken off an `f32` leave a rest above 0: one step more, and a seventh round.
+    clock: f64,
     /// `+0x34`: the rest of the charge.
     charge: f32,
     /// `+0x6C`: until the way is looked at again.
@@ -97,8 +100,8 @@ pub struct Aim {
 }
 
 /// The clock before the first aim is below this (`0xBEB8B8`).
-const FRESH_BELOW: f32 = -999.0;
-const FRESH: f32 = -1000.0;
+const FRESH_BELOW: f64 = -999.0;
+const FRESH: f64 = -1000.0;
 /// The first burst comes this long after the first aim (`0xB9C650`).
 const FIRST_DELAY: f32 = 1.5;
 /// How often the way to the target is looked at (`0xB9B664`).
@@ -153,9 +156,9 @@ impl Aim {
         let flat = Vec3::new(target.pos.x - own.pos.x, 0.0, target.pos.z - own.pos.z).length();
         let (on, off) = weapon.hint.burst(target.distance);
         if self.clock < FRESH_BELOW {
-            self.clock = (FIRST_DELAY - off).min(0.0);
+            self.clock = f64::from((FIRST_DELAY - off).min(0.0));
         }
-        self.clock -= dt;
+        self.clock -= f64::from(dt);
         if weapon.held && (self.clock <= 0.0 || !fire) {
             out.push(Command::Release { weapon: weapon.guid });
             self.trigger = Trigger::Up;
@@ -165,7 +168,7 @@ impl Aim {
         if !weapon.held && self.trigger == Trigger::Down {
             self.trigger = Trigger::Up;
         }
-        let pausing = -off < self.clock;
+        let pausing = f64::from(-off) < self.clock;
         self.far = flat >= weapon.hint.range * ON_FOOT_REACH;
         if flat <= weapon.hint.min_range || self.far {
             self.trigger = Trigger::Up;
@@ -195,7 +198,7 @@ impl Aim {
         }
         if fire && may_fire && !reloading && !pausing && self.trigger != Trigger::Down {
             self.trigger = Trigger::Down;
-            self.clock = on;
+            self.clock = f64::from(on);
             out.push(Command::Press { weapon: weapon.guid });
         }
     }
