@@ -1,4 +1,4 @@
-//! `mercs2_destruction` — entity destruction: the health→state-machine→node-enable pipeline.
+//! `mercs2_destruction` — how an object breaks: the message → state machine → shown nodes and commands pipeline.
 //!
 //! **Code map:** [`docs/reverse_engineer/state_machine_destruction_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/state_machine_destruction_code_map.md), with the
 //! vehicle-side reading in [`docs/modernization/vehicle_model_spec.md`] §5.
@@ -6,56 +6,40 @@
 //! # What retail does
 //!
 //! ```text
-//! Health ↓  →  DamageMsg (0xC6507EE1) / DestroyMsg (0x1ED7AD78)
-//!           →  per-switch-node state machine  (SetStateOnMsg)
-//!           →  SHOW / HIDE over HIER SUBTREES
-//!           →  the node-enable table (OBJ+0x2a0) = draw-gate clause 3
-//!           +  CreateObject (debris) / StartEmitter (fire) from the entered state's enter-script
+//! a part's health crosses its threshold  →  {object, part, DamageMsg  0xC6507EE1}   FUN_00522490
+//! the object is killed                   →  {object, part, DestroyMsg 0x1ED7AD78}   FUN_005234F0, 0x0052366A,
+//!                                           once for every part that still had health
+//!     → the queue 0x0123B040 (FUN_004D51E0)
+//!     → the object's RuntimeModelState (0x00DF9310): the rule SetStateOnMsg left for (part, message)
+//!     → FUN_004D4010: the old state's Exit script, the store, the new state's Enter script
+//!     → Show / Hide / SetRootNode: the nodes drawn (draw gate, clause 3)
+//!     +  the other commands, performed by the object's owner ([`Command`])
 //! ```
 //!
-//! The states are `Pristine → Damaged → StartDestroyed → Destroyed`, plus `DetachState` for
-//! **break-parts** — which is how a car sheds a hood or a tank loses its turret as health falls.
-//! `SHOW`/`HIDE` act on a whole subtree, so a governed parent takes its children with it.
-//!
-//! # Why this is a crate and not part of physics
-//!
-//! Destruction contains essentially no physics math — it is a state machine over model nodes. Physics
-//! is a *consumer* of its output (debris get rigid bodies), not its host. Hosting it in
-//! `mercs2_physics` would force that crate to depend on `mercs2_formats`'s orchestrator parser and to
-//! write render state. Here, the natural dependencies are exactly `mercs2_core` + `mercs2_formats`,
-//! which is the workspace carve rule for free.
+//! An exploding car is the machine's own doing: its `StartDestroyedState` shows the wreck, starts the fire, kills what
+//! hangs on it, and starts the emitter `fx_Explosion_Huge`, whose template is the blast.
 //!
 //! # The split
 //!
-//! - **Component** — [`mercs2_core::Destructible`] holds what survives between ticks (the delivered
-//!   message set, the chosen state per switch node, the node-enable table).
-//! - **Parsing / replay** — `mercs2_formats::orchestrator` owns the machine format and the pure
-//!   functions ([`node_states_for_delivered`](mercs2_formats::orchestrator::node_states_for_delivered),
-//!   [`machine_node_enable`](mercs2_formats::orchestrator::machine_node_enable)).
-//! - **This crate** — the runtime: deliver messages as health falls, keep the delivered set
-//!   **monotonic**, recompute only when it changes, and emit [`DestructionIntent`]s for the side
-//!   effects a leaf crate cannot perform itself.
-//!
-//! # Faithfulness notes (read before trusting output)
-//!
-//! - The **node-enable table** is retail's machine (`machine_node_enable`): `InitState`, then each
-//!   node's chosen state entered directly — the intermediate states a damage path passes through are
-//!   not replayed.
-//! - The **health→message band thresholds are ours**; the *states* reached are the engine's. Retail
-//!   posts real damage messages with live HP math we have not recovered. [`DamageBands`] makes the
-//!   approximation explicit and tunable rather than burying it.
+//! - **Parsing and the interpreter** — `mercs2_formats::orchestrator` ([`ModelState`]).
+//! - **Components** — [`RuntimeModelState`] here; [`mercs2_core::Destructible`] holds the node-enable table the render
+//!   side reads and the messages that moved the machine.
+//! - **This crate** — hands a message to the object's machine and says what it asked for, in order.
+//! - **The engine** — posts the messages and performs the commands: they spawn, link, kill and delete objects.
 
 /// Live destruction control — Lua generation for poking a running game's destructibles over the
 /// bridge. See the module for why it lives here.
 pub mod live;
 
-use std::collections::HashSet;
+use mercs2_core::{Destructible, Entity, ModelRef, World};
+use mercs2_formats::orchestrator::{HierNode, MachineCommand, ModelState, StateMachine, TemplateStates};
 
-use mercs2_core::{Destructible, Entity, Health, ModelRef, World};
-use mercs2_formats::orchestrator::{
-    damage_messages, enter_commands, machine_node_enable, node_states_for_delivered, HierNode,
-    StateMachine,
-};
+/// `DamageMsg`: a part's health fell through its threshold.
+pub const DAMAGE_MSG: u32 = 0xC650_7EE1;
+/// `DestroyMsg`: a part, or the object it belongs to, died (`0x0052365F`).
+pub const DESTROY_MSG: u32 = 0x1ED7_AD78;
+/// The queue `0x0123B040` holds this many messages; a push past it is dropped (`FUN_004D51E0`).
+pub const MESSAGE_CAPACITY: usize = 0x200;
 
 /// Where a model's parsed state machine + HIER come from. Mirrors `mercs2_anim`'s `AnimAssets` seam:
 /// the systems take a `&dyn` so the asset store can live in the engine without a leaf→leaf edge.
@@ -66,231 +50,290 @@ pub trait DestructionAssets {
     fn hier(&self, model: u32) -> Option<&[HierNode]>;
 }
 
-/// The health fractions at which we deliver the machine's message bands.
-///
-/// **This is our approximation, not the engine's.** Retail drives transitions from real damage
-/// messages carrying live HP math; we deliver the `minor` band once health drops below
-/// [`damaged_below`](DamageBands::damaged_below) and the `terminal` band at zero. The *states* those
-/// messages lead to are the engine's own, read out of the model's machine.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DamageBands {
-    /// Health fraction under which minor damage (fire, dents, break-parts) shows.
-    pub damaged_below: f32,
+/// An object's machine (`0x00DF9310`). The port makes it when the first message reaches the object; until then the object
+/// draws its model's `InitState` table, which is what a fresh machine gives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeModelState(pub ModelState);
+
+/// A command of a state's script, its arguments named as the exe's handler reads them. Hashes are names: an effect or a
+/// template is looked up by its name's hash (`FUN_00672F60`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    /// `StartEmitter` (`0x004D28C0`): the template `effect` is spawned at the node `node` and linked to it. A blast is one.
+    StartEmitter { effect: u32, node: u32 },
+    /// `StopEmitter` (`0x004D2AD0`): what `StartEmitter` left there goes.
+    StopEmitter { effect: u32, node: u32 },
+    /// `CreateObject` (`0x004D2E20`).
+    CreateObject(Piece),
+    /// `Kill` (`0x004D4900`): not 0, the object goes to the kill queue; 0, to the delete queue.
+    Kill { destroy: bool },
+    /// `KillObjectsLinkedToHP` (`0x004D4C40`): every object linked at the hardpoint goes to the kill queue.
+    KillLinked { hardpoint: u32 },
+    /// `0x82794606` (`0x004D4D20`): every object linked at the hardpoint is unlinked and deleted.
+    DeleteLinked { hardpoint: u32 },
+    /// `0x28B83DF1` (`0x004D33E0`): the first object linked at the hardpoint joins the list the next command works on.
+    CollectLinked { hardpoint: u32 },
+    /// `0x780EC3C8` (`0x004D3820`): every part of the listed objects loses this share of its full health; the list is empty
+    /// after.
+    DamageCollected { share: f32 },
+    /// `0x6FDAC686` (`0x004D3310`): the links at the hardpoint are cut; the objects go on alone.
+    Unlink { hardpoint: u32 },
+    /// Any other command, as the script gave it.
+    Other { command: u32, args: Vec<u32> },
 }
 
-impl Default for DamageBands {
-    fn default() -> Self {
-        DamageBands { damaged_below: 0.5 }
-    }
-}
-
-/// A side effect an entered state asked for, which this crate records rather than performs.
-///
-/// `CreateObject` and `StartEmitter` need to spawn entities and drive the FX system — both outside a
-/// leaf crate's reach — so the engine drains these each tick. This is the same
-/// record-an-intent-a-system-drains pattern the Lua binding layer already uses.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DestructionIntent {
-    /// The entity whose machine asked for this.
-    pub entity: Entity,
-    /// What to do.
-    pub kind: IntentKind,
-    /// **Every** pushed argument, in script order — not a single pre-picked field.
-    ///
-    /// Measured against retail machines (`mercs2_probe --bin seedcmp`, `SEEDCMP_ARGS=1`),
-    /// `CreateObject` carries **five** arguments and the first is always the constant `0x1`:
-    ///
-    /// ```text
-    /// ch_veh_tank_ztz98:
-    ///   [0x1, 0x0,        0x31eb7ea2, 0x37a605ff, 0x243a5276]
-    ///   [0x1, 0x510dcb96, 0x56c61f52, 0x37a605ff, 0xc851b695]
-    /// ```
-    ///
-    /// Slot 3 is constant across a model's spawns (a type/class hash?) while the last slot varies
-    /// per spawn, so the last is the best candidate for the spawned template — see
-    /// [`template`](DestructionIntent::template). Which slot is authoritative is **not confirmed**,
-    /// so the raw list is carried and the caller decides rather than the guess being baked in.
-    pub args: Vec<u32>,
-}
-
-impl DestructionIntent {
-    /// Best current candidate for the spawned template / emitter name-hash: the **last** argument,
-    /// which is the only slot observed to vary per spawn. Unconfirmed — see [`args`](Self::args).
-    /// Returns `None` for a command that carried no arguments.
-    pub fn template(&self) -> Option<u32> {
-        self.args.last().copied()
-    }
-}
-
+/// What `CreateObject` pushes, `p0` first (`0x004D2E30`..`0x004D2E7A`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IntentKind {
-    /// `CreateObject` — spawn debris / a wreck prop. **This is what a shed part becomes**; the wreck
-    /// *body* itself is geometry in the container, shown by `DestroyedState` (a retracted claim in
-    /// older docs said otherwise — see `vehicle_model_spec.md` §9).
-    CreateObject,
-    /// `StartEmitter` — fire/smoke on a damaged or destroyed state.
-    StartEmitter,
+pub struct Piece {
+    /// `p0`, not 0: the spawn record's bit 0 (`0x004D2FB6`).
+    pub flag: bool,
+    /// `p1`: the node the piece appears at; `p4`'s place when 0 (`0x004D2EC5`).
+    pub at: u32,
+    /// `p2`: the template's name (`0x004D2E9B`); the object's `OSMParameter` row named `p4`, else `p2`, replaces it by its
+    /// value (`0x004D2E7E`, `0x004D2E8F`).
+    pub template: u32,
+    /// `p3`: the state the piece's own machine enters at `node`.
+    pub state: u32,
+    /// `p4`: the node of the object's model the piece is made of.
+    pub node: u32,
 }
 
-fn cmd_create_object() -> u32 {
-    mercs2_formats::hash::pandemic_hash_m2("createobject")
-}
-fn cmd_start_emitter() -> u32 {
-    mercs2_formats::hash::pandemic_hash_m2("startemitter")
-}
+/// `0x15C02DA4`: the node of a `CreateObject` that makes nothing when the model has no place for it (`0x004D2EDB`).
+pub const NO_PIECE_NODE: u32 = 0x15C0_2DA4;
 
-/// Advance every destructible entity from its current [`Health`], returning the side-effect intents
-/// produced this tick.
-///
-/// Entities whose model has no state machine are skipped (they are simply indestructible), as are
-/// those whose delivered set did not change — recomputation is not free and the machine only moves
-/// when a new message lands. A machine whose `SetState`s cycle is an error naming the entity.
-pub fn destruction_system(
-    world: &mut World,
-    assets: &dyn DestructionAssets,
-    bands: DamageBands,
-) -> Result<Vec<DestructionIntent>, String> {
-    let mut intents = Vec::new();
-
-    for (entity, health, model, d) in
-        world.query::<(Entity, &Health, &ModelRef, &mut Destructible)>().iter()
-    {
-        let Some(sm) = assets.machine(model.model) else { continue };
-        let (minor, terminal) = damage_messages(sm);
-
-        // Deliver by band. `deliver` dedupes, so the set only ever grows.
-        let frac = health.fraction();
-        let mut changed = false;
-        if frac < bands.damaged_below {
-            for m in &minor {
-                changed |= d.deliver(*m);
-            }
-        }
-        if health.is_dead() {
-            for m in &terminal {
-                changed |= d.deliver(*m);
-            }
-        }
-        if !changed && !d.chosen.is_empty() {
-            continue;
-        }
-
-        let before = d.chosen.clone();
-        let delivered: HashSet<u32> = d.delivered.iter().copied().collect();
-        d.chosen = node_states_for_delivered(sm, &delivered);
-
-        if let Some(hier) = assets.hier(model.model) {
-            d.node_enable = machine_node_enable(sm, hier, &d.chosen)
-                .map_err(|e| format!("entity {entity:?} model 0x{:08X}: {e}", model.model))?;
-        }
-
-        // Side effects fire once, on the tick a switch node ENTERS a new state.
-        let (co, se) = (cmd_create_object(), cmd_start_emitter());
-        for (i, &state_idx) in d.chosen.iter().enumerate() {
-            if before.get(i) == Some(&state_idx) {
-                continue; // this node did not move
-            }
-            let Some(state) = sm.nodes.get(i).and_then(|n| n.states.get(state_idx)) else { continue };
-            for (cmd, args) in enter_commands(state) {
-                let kind = if cmd == co {
-                    IntentKind::CreateObject
-                } else if cmd == se {
-                    IntentKind::StartEmitter
-                } else {
-                    continue;
-                };
-                intents.push(DestructionIntent { entity, kind, args });
-            }
+impl Command {
+    fn new((command, args): MachineCommand) -> Command {
+        let name = mercs2_formats::hash::pandemic_hash_m2;
+        match (command, &args[..]) {
+            (c, &[effect, node]) if c == name("startemitter") => Command::StartEmitter { effect, node },
+            (c, &[effect, node]) if c == name("stopemitter") => Command::StopEmitter { effect, node },
+            (c, &[flag, at, template, state, node]) if c == name("createobject") => Command::CreateObject(Piece { flag: flag != 0, at, template, state, node }),
+            (c, &[arg]) if c == name("kill") => Command::Kill { destroy: arg != 0 },
+            (c, &[hardpoint]) if c == name("killobjectslinkedtohp") => Command::KillLinked { hardpoint },
+            (0x8279_4606, &[hardpoint]) => Command::DeleteLinked { hardpoint },
+            (0x28B8_3DF1, &[hardpoint]) => Command::CollectLinked { hardpoint },
+            (0x780E_C3C8, &[share]) => Command::DamageCollected { share: f32::from_bits(share) },
+            (0x6FDA_C686, &[hardpoint]) => Command::Unlink { hardpoint },
+            _ => Command::Other { command, args },
         }
     }
-    Ok(intents)
+}
+
+/// What a message did to an object's machine.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Moved {
+    /// The nodes whose enable changed: `(node index, drawn now)`. Only these are the machine's to switch: the lamps and
+    /// other parts the vehicle code switches keep their own state.
+    pub nodes: Vec<(usize, bool)>,
+    /// What the scripts asked for, in order.
+    pub commands: Vec<Command>,
+}
+
+/// Hand `entity` the message `message` for its part `node`. `None`: nothing moved, because the entity has no model, its
+/// model no machine, or the machine no rule for this message. An error: a machine whose `SetState`s never end.
+pub fn deliver(world: &mut World, assets: &dyn DestructionAssets, entity: Entity, node: u32, message: u32) -> Result<Option<Moved>, String> {
+    let Some(model) = world.get::<&ModelRef>(entity).ok().map(|m| m.model) else { return Ok(None) };
+    let (Some(sm), Some(hier)) = (assets.machine(model), assets.hier(model)) else { return Ok(None) };
+    let template = TemplateStates::new();
+    let name = |e: String| format!("entity {entity:?} model 0x{model:08X}: {e}");
+    let held = world.get::<&RuntimeModelState>(entity).ok().map(|s| s.0.clone());
+    let mut state = match held {
+        Some(s) => s,
+        None => ModelState::activate(sm, hier, &template).map_err(name)?.0,
+    };
+    let (states, before) = (state.states.clone(), state.node_enable(sm, hier).map_err(name)?);
+    let commands = state.message(sm, hier, &template, node, message).map_err(name)?;
+    if states == state.states && commands.is_empty() {
+        return Ok(None);
+    }
+    let after = state.node_enable(sm, hier).map_err(name)?;
+    let nodes = changed(&before, &after);
+    let mut d = world.get::<&Destructible>(entity).map(|d| (*d).clone()).unwrap_or_default();
+    d.deliver(message);
+    if d.node_enable.len() == after.len() {
+        for &(i, on) in &nodes {
+            d.node_enable[i] = on;
+        }
+    } else {
+        d.node_enable = after;
+    }
+    world.insert(entity, (RuntimeModelState(state), d)).map_err(|_| name("the entity is gone".to_string()))?;
+    Ok(Some(Moved { nodes, commands: commands.into_iter().map(Command::new).collect() }))
+}
+
+fn changed(before: &[bool], after: &[bool]) -> Vec<(usize, bool)> {
+    before.iter().zip(after).enumerate().filter(|(_, (b, a))| b != a).map(|(i, (_, a))| (i, *a)).collect()
+}
+
+/// The machine of a piece made of `node` of `model` in `state` ([`Piece`]) and its node-enable table. `None` for a model
+/// without a machine.
+pub fn piece_state(assets: &dyn DestructionAssets, model: u32, node: u32, state: u32) -> Result<Option<(RuntimeModelState, Vec<bool>)>, String> {
+    let (Some(sm), Some(hier)) = (assets.machine(model), assets.hier(model)) else { return Ok(None) };
+    let (state, _) = ModelState::piece(sm, hier, node, state).map_err(|e| format!("a piece of model 0x{model:08X}: {e}"))?;
+    let table = state.node_enable(sm, hier)?;
+    Ok(Some((RuntimeModelState(state), table)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mercs2_core::ModelRef;
-    use mercs2_formats::orchestrator::{StateDef, SwitchNodeDef};
+    use mercs2_formats::orchestrator::{StateDef, SwitchNodeDef, CMD_SET_ROOT_NODE, STATE_INIT, STATE_PRISTINE, STATE_WRECK};
 
-    /// The packed-script encoding is `1 <imm>` = push an arg, `2 <cmd>` = invoke with the pushed
-    /// args, `3` = end. So `SetStateOnMsg(target, msg)` is `[1 target, 1 msg, 2 cmd, 3]` — the
-    /// command hash follows the `2`, it is **not** pushed as an argument.
-    fn set_state_on_msg(target: u32, msg: u32) -> Vec<u32> {
-        let cmd = mercs2_formats::hash::pandemic_hash_m2("setstateonmsg");
-        vec![1, target, 1, msg, 2, cmd, 3]
-    }
+    const HULL: u32 = 0x765C_D254;
+    const BODY: u32 = 0x255E_AB53;
+    const WRECK: u32 = 0x75F1_F74D;
+    const DOOR: u32 = 0x166F_A74C;
+    const DOOR_PANEL: u32 = 0x5F77_0AC5;
+    const DAMAGED: u32 = 0x1D55_75A1;
+    const DESTROYED: u32 = 0x7687_DF41;
+    const DETACHED: u32 = 0xA530_B827;
+    const OFF: u32 = 0xCE60_3754;
+    const FIRE: u32 = 0xC666_6A25;
+    const BLAST: u32 = 0x09EC_0A9B;
+    const DEBRIS: u32 = 0x6A5C_2678;
+    const BLAST_NODE: u32 = 0x70B6_D66B;
 
-    struct OneNode(StateMachine);
-    impl DestructionAssets for OneNode {
-        fn machine(&self, _m: u32) -> Option<&StateMachine> {
-            Some(&self.0)
+    struct Car(StateMachine, Vec<HierNode>);
+    impl DestructionAssets for Car {
+        fn machine(&self, m: u32) -> Option<&StateMachine> {
+            (m == 7).then_some(&self.0)
         }
         fn hier(&self, _m: u32) -> Option<&[HierNode]> {
-            None // node-enable needs a real HIER; these tests exercise the FSM half
+            Some(&self.1)
         }
     }
 
-    /// A machine whose pristine state routes a message straight to the wreck state.
-    fn wreck_on(msg: u32) -> OneNode {
-        use mercs2_formats::orchestrator::{STATE_PRISTINE, STATE_WRECK};
-        OneNode(StateMachine {
-            switch_slots: vec![0],
-            nodes: vec![SwitchNodeDef {
-                name_hash: 0xDEAD_BEEF,
-                states: vec![
-                    StateDef {
-                        name_hash: STATE_PRISTINE,
-                        enter: set_state_on_msg(STATE_WRECK, msg),
-                        exit: vec![],
-                    },
-                    StateDef { name_hash: STATE_WRECK, enter: vec![], exit: vec![] },
-                ],
-            }],
-        })
+    fn cmd(name: &str, args: &[u32]) -> Vec<u32> {
+        raw(mercs2_formats::hash::pandemic_hash_m2(name), args)
+    }
+    fn raw(command: u32, args: &[u32]) -> Vec<u32> {
+        args.iter().flat_map(|&a| [1, a]).chain([2, command]).collect()
+    }
+    fn state(name_hash: u32, enter: &[Vec<u32>], exit: &[Vec<u32>]) -> StateDef {
+        let script = |s: &[Vec<u32>]| if s.is_empty() { vec![] } else { s.concat().into_iter().chain([3]).collect() };
+        StateDef { name_hash, enter: script(enter), exit: script(exit) }
     }
 
-    fn spawn(world: &mut World, hp: f32) -> Entity {
-        world.spawn((Health::new(hp), ModelRef { model: 7 }, Destructible::default()))
+    /// The hull and one door of `oc_veh_truck_ext`, their scripts as shipped (`sm_dump 0x0E9502CF --all`), shortened to the
+    /// commands that differ in kind.
+    fn car() -> Car {
+        let hull = SwitchNodeDef {
+            name_hash: HULL,
+            states: vec![
+                state(STATE_INIT, &[cmd("setstate", &[STATE_PRISTINE, HULL])], &[]),
+                state(
+                    STATE_PRISTINE,
+                    &[
+                        cmd("show", &[BODY]),
+                        cmd("setstateonmsg", &[DAMAGED, DAMAGE_MSG, HULL]),
+                        cmd("setstateonmsg", &[STATE_WRECK, DESTROY_MSG, HULL]),
+                    ],
+                    &[cmd("hide", &[BODY])],
+                ),
+                state(
+                    DAMAGED,
+                    &[cmd("show", &[BODY]), cmd("setstateonmsg", &[0, DAMAGE_MSG, HULL]), cmd("startemitter", &[FIRE, BODY])],
+                    &[cmd("hide", &[BODY]), cmd("stopemitter", &[FIRE, BODY])],
+                ),
+                state(
+                    STATE_WRECK,
+                    &[
+                        cmd("setstateonmsg", &[0, DESTROY_MSG, HULL]),
+                        cmd("show", &[WRECK]),
+                        raw(0x28B8_3DF1, &[0x4E2D_1534]),
+                        raw(0x780E_C3C8, &[1.0f32.to_bits()]),
+                        cmd("kill", &[0x5940_9867]),
+                        cmd("setstate", &[DESTROYED, HULL]),
+                        cmd("startemitter", &[BLAST, BLAST_NODE]),
+                    ],
+                    &[cmd("hide", &[WRECK])],
+                ),
+                state(DESTROYED, &[cmd("show", &[WRECK])], &[cmd("hide", &[WRECK])]),
+            ],
+        };
+        let door = SwitchNodeDef {
+            name_hash: DOOR,
+            states: vec![
+                state(STATE_INIT, &[cmd("setstate", &[STATE_PRISTINE, DOOR])], &[]),
+                state(STATE_PRISTINE, &[cmd("show", &[DOOR_PANEL]), cmd("setstateonmsg", &[OFF, DESTROY_MSG, DOOR])], &[cmd("hide", &[DOOR_PANEL])]),
+                state(OFF, &[cmd("createobject", &[1, DOOR_PANEL, DEBRIS, DETACHED, DOOR])], &[]),
+                state(DETACHED, &[raw(CMD_SET_ROOT_NODE, &[DOOR]), cmd("show", &[DOOR_PANEL])], &[]),
+            ],
+        };
+        let node = |index, hash, parent| HierNode { index, hash, parent, local: [0.0; 16], bbox_min: [0.0; 3], bbox_max: [0.0; 3] };
+        Car(
+            StateMachine { switch_slots: vec![BODY, WRECK, DOOR_PANEL], nodes: vec![hull, door] },
+            vec![node(0, 1, None), node(1, HULL, Some(0)), node(2, WRECK, Some(1)), node(3, BODY, Some(1)), node(4, DOOR, Some(0)), node(5, DOOR_PANEL, Some(4))],
+        )
     }
 
-    /// **The invariant this crate exists for.** Damage moves the machine; healing does NOT move it
-    /// back. Deriving state from the current health fraction each tick would reattach a shed part.
+    fn spawn(world: &mut World) -> Entity {
+        world.spawn((ModelRef { model: 7 }, Destructible::default()))
+    }
+
+    /// The wreck is shown for the body, and the blast, which the script starts after it has left the state, comes out with
+    /// everything else the state asked for, in the script's order.
     #[test]
-    fn the_machine_never_walks_backwards_when_health_is_restored() {
-        let assets = wreck_on(0xC650_7EE1);
-        let mut w = World::new();
-        let e = spawn(&mut w, 100.0);
-        let bands = DamageBands::default();
-
-        destruction_system(&mut w, &assets, bands).unwrap();
-        let pristine = w.get::<&Destructible>(e).unwrap().chosen.clone();
-
-        w.get::<&mut Health>(e).unwrap().cur = 0.0; // destroyed
-        destruction_system(&mut w, &assets, bands).unwrap();
-        let wrecked = w.get::<&Destructible>(e).unwrap().chosen.clone();
-        assert_ne!(pristine, wrecked, "zero health must move the machine");
-
-        w.get::<&mut Health>(e).unwrap().cur = 100.0; // fully repaired
-        destruction_system(&mut w, &assets, bands).unwrap();
-        let after = w.get::<&Destructible>(e).unwrap();
-        assert_eq!(after.chosen, wrecked, "restoring health must NOT un-wreck the machine");
-        assert!(after.delivered.contains(&0xC650_7EE1), "delivered set is monotonic");
-    }
-
-    /// An undamaged entity settles in its pristine state and stays there.
-    #[test]
-    fn a_healthy_entity_stays_pristine() {
-        let assets = wreck_on(0xC650_7EE1);
-        let mut w = World::new();
-        let e = spawn(&mut w, 100.0);
-        destruction_system(&mut w, &assets, DamageBands::default()).unwrap();
+    fn a_destroyed_car_shows_its_wreck_and_asks_for_its_blast() {
+        let (car, mut w) = (car(), World::new());
+        let e = spawn(&mut w);
+        let moved = deliver(&mut w, &car, e, HULL, DESTROY_MSG).unwrap().unwrap();
+        assert_eq!(moved.nodes, [(2, true), (3, false)]);
+        assert_eq!(
+            moved.commands,
+            [
+                Command::CollectLinked { hardpoint: 0x4E2D_1534 },
+                Command::DamageCollected { share: 1.0 },
+                Command::Kill { destroy: true },
+                Command::StartEmitter { effect: BLAST, node: BLAST_NODE },
+            ]
+        );
         let d = w.get::<&Destructible>(e).unwrap();
-        assert_eq!(d.chosen, vec![0], "pristine is state index 0");
-        assert!(d.delivered.is_empty(), "no message delivered at full health");
+        assert!(d.draws(2) && !d.draws(3) && d.draws(5), "the wreck, not the body; the door is its own switch node");
     }
 
-    /// Clause 3 of the draw gate: an ungoverned node (-1) always draws, and so does everything while
-    /// the machine has not run — a pristine object renders before it is ever damaged.
+    /// A rule outlives the state that set it: the burning state has none for `DestroyMsg`, the pristine one's still holds.
+    #[test]
+    fn a_car_that_burns_first_still_explodes() {
+        let (car, mut w) = (car(), World::new());
+        let e = spawn(&mut w);
+        let burning = deliver(&mut w, &car, e, HULL, DAMAGE_MSG).unwrap().unwrap();
+        assert_eq!(burning.commands, [Command::StartEmitter { effect: FIRE, node: BODY }]);
+        assert!(burning.nodes.is_empty(), "the body is hidden by the exit and shown by the enter");
+        assert_eq!(deliver(&mut w, &car, e, HULL, DAMAGE_MSG).unwrap(), None, "its rule was taken away");
+        let dead = deliver(&mut w, &car, e, HULL, DESTROY_MSG).unwrap().unwrap();
+        assert_eq!(dead.commands.first(), Some(&Command::StopEmitter { effect: FIRE, node: BODY }));
+        assert_eq!(dead.commands.last(), Some(&Command::StartEmitter { effect: BLAST, node: BLAST_NODE }));
+        assert_eq!(deliver(&mut w, &car, e, HULL, DESTROY_MSG).unwrap(), None, "it dies once");
+    }
+
+    /// `CreateObject`'s third argument is the template and its fifth the node (`0x004D2E4C`, `0x004D2E37`); the piece's own
+    /// machine shows that node's subtree and nothing else.
+    #[test]
+    fn a_door_comes_off_as_a_piece_of_the_cars_model() {
+        let (car, mut w) = (car(), World::new());
+        let e = spawn(&mut w);
+        let moved = deliver(&mut w, &car, e, DOOR, DESTROY_MSG).unwrap().unwrap();
+        let piece = Piece { flag: true, at: DOOR_PANEL, template: DEBRIS, state: DETACHED, node: DOOR };
+        assert_eq!(moved.commands, [Command::CreateObject(piece)]);
+        assert_eq!(moved.nodes, [(5, false)]);
+        let (state, table) = piece_state(&car, 7, piece.node, piece.state).unwrap().unwrap();
+        assert_eq!(table, [false, false, false, false, true, true]);
+        assert_eq!(state.0.root, Some(4));
+    }
+
+    /// What the vehicle code switched (a lamp) is not touched by a machine that did not move it.
+    #[test]
+    fn a_switched_node_keeps_its_state() {
+        let (car, mut w) = (car(), World::new());
+        let e = spawn(&mut w);
+        w.get::<&mut Destructible>(e).unwrap().node_enable = vec![true, true, false, true, false, true];
+        deliver(&mut w, &car, e, HULL, DESTROY_MSG).unwrap();
+        assert_eq!(w.get::<&Destructible>(e).unwrap().node_enable, [true, true, true, false, false, true]);
+    }
+
+    /// The clause 3 of the draw gate: an ungoverned node (-1) always draws, and so does everything while
+    /// the machine has not run.
     #[test]
     fn draw_gate_defaults_to_visible() {
         let mut d = Destructible::default();
@@ -302,65 +345,14 @@ mod tests {
         assert!(d.draws(99), "out of range falls back to visible, never panics");
     }
 
-    /// An entered state's `CreateObject` surfaces as an intent carrying **all** its arguments, and
-    /// `template()` picks the last. Pinned against the real shape measured on `ch_veh_tank_ztz98`
-    /// (`[0x1, 0x0, 0x31eb7ea2, 0x37a605ff, 0x243a5276]`) — the first argument is a constant `0x1`,
-    /// so a regression back to `args.first()` would resolve every debris template to 1.
+    /// A model without a machine, a message nothing waits for and a part the machine does not have move nothing.
     #[test]
-    fn create_object_carries_every_argument_not_just_the_first() {
-        use mercs2_formats::orchestrator::{STATE_PRISTINE, STATE_WRECK};
-        const MSG: u32 = 0xC650_7EE1;
-        const TPL: u32 = 0x243A_5276;
-        let co = mercs2_formats::hash::pandemic_hash_m2("createobject");
-        // Wreck state spawns debris with the five-argument shape retail uses.
-        let wreck_enter = vec![
-            1, 0x1u32, 1, 0x0, 1, 0x31EB_7EA2, 1, 0x37A6_05FF, 1, TPL, 2, co, 3,
-        ];
-        let assets = OneNode(StateMachine {
-            switch_slots: vec![0],
-            nodes: vec![SwitchNodeDef {
-                name_hash: 0xBEEF,
-                states: vec![
-                    StateDef {
-                        name_hash: STATE_PRISTINE,
-                        enter: set_state_on_msg(STATE_WRECK, MSG),
-                        exit: vec![],
-                    },
-                    StateDef { name_hash: STATE_WRECK, enter: wreck_enter, exit: vec![] },
-                ],
-            }],
-        });
-
-        let mut w = World::new();
-        let e = spawn(&mut w, 0.0); // dead on arrival
-        let intents = destruction_system(&mut w, &assets, DamageBands::default()).unwrap();
-
-        let co_intents: Vec<_> =
-            intents.iter().filter(|i| i.kind == IntentKind::CreateObject).collect();
-        assert_eq!(co_intents.len(), 1, "the wreck state's CreateObject must surface once");
-        let it = co_intents[0];
-        assert_eq!(it.entity, e);
-        assert_eq!(it.args, vec![0x1, 0x0, 0x31EB_7EA2, 0x37A6_05FF, TPL], "all five args carried");
-        assert_eq!(it.template(), Some(TPL), "template is the LAST arg, not the leading 0x1");
-        assert_ne!(it.template(), Some(1), "regression guard: args.first() is the constant 1");
-    }
-
-    /// Entities whose model has no machine are simply indestructible, not a panic or a stall.
-    #[test]
-    fn a_model_without_a_machine_is_skipped() {
-        struct NoMachine;
-        impl DestructionAssets for NoMachine {
-            fn machine(&self, _m: u32) -> Option<&StateMachine> {
-                None
-            }
-            fn hier(&self, _m: u32) -> Option<&[HierNode]> {
-                None
-            }
-        }
-        let mut w = World::new();
-        let e = spawn(&mut w, 0.0);
-        let intents = destruction_system(&mut w, &NoMachine, DamageBands::default()).unwrap();
-        assert!(intents.is_empty());
-        assert!(w.get::<&Destructible>(e).unwrap().chosen.is_empty());
+    fn nothing_moves_without_a_rule() {
+        let (car, mut w) = (car(), World::new());
+        let plain = w.spawn((ModelRef { model: 8 }, Destructible::default()));
+        assert_eq!(deliver(&mut w, &car, plain, HULL, DESTROY_MSG).unwrap(), None);
+        let e = spawn(&mut w);
+        assert_eq!(deliver(&mut w, &car, e, HULL, 0x1234_5678).unwrap(), None);
+        assert_eq!(deliver(&mut w, &car, e, 0xC851_B695, DESTROY_MSG).unwrap(), None);
     }
 }
