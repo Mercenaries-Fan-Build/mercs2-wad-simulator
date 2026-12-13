@@ -225,6 +225,12 @@ pub trait Game {
         None
     }
 
+    /// A diagnostic run's own frame time, seconds, in place of the clock's: the frames of a picture series are one step
+    /// apart however long its pictures take to write. `None` (the default) is the clock.
+    fn frame_dt(&self) -> Option<f32> {
+        None
+    }
+
     /// Whether the run is over: checked before every frame, the engine leaves the loop when it
     /// answers true. The default runs until the window closes.
     fn finished(&self) -> bool {
@@ -728,7 +734,9 @@ fn open<G: Game + 'static>(
                         interval = frame_times[frame_number % frame_times.len()];
                         frame_number += 1;
                     }
-                    let real_dt = interval.min(0.1);
+                    let own_dt = game.frame_dt();
+                    let real_dt = own_dt.unwrap_or(interval.min(0.1));
+                    scene.set_frame_dt(own_dt);
                     last = now;
                     fps.frame(now, interval);
                     fps.stage(&mut scene);
