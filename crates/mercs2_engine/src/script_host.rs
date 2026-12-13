@@ -2086,6 +2086,22 @@ impl GameScriptHost {
     ///   (primary), else `FUN_00526F30` (unread), which the port takes as `primary_weapon`'s fallback.
     ///   Its `WeaponScatter` row is its template's (`0x5EF6AA`, [`crate::game_world::StreamingWorld::weapon_scatter_row`])
     ///   and its `RuntimeWeaponProjectile` the one its WeaponProjectileBase complete built, when it has one.
+    /// The `GuiMinimapUpdate` checker (`0x5EFA50`): the owner's camera (`0x6A38C0`), its position row (`+0x40`, the
+    /// focus) and the heading `-atan2(-fx, fz)` of its forward row (`+0x30`; `0` when both terms are zero,
+    /// `0x5EFAE9..0x5EFB33`). With no player or no camera the checker posts nothing (`0x5EFB8F`): the record
+    /// is handed back. INFERRED: the `+0x40` row is the camera's position and the `+0x30` row its forward.
+    pub fn gui_minimap_observation(&self, owner: u64, record: &[u32]) -> mercs2_script::GuiObservation {
+        let none = || mercs2_script::GuiObservation { observed: record.to_vec(), stored: record.to_vec() };
+        let players = self.player.borrow();
+        let Some(player) = players.roster.by_guid(owner) else { return none() };
+        let Some(pose) = self.camera_pose_for(player.character) else { return none() };
+        let q = mercs2_core::glam::Quat::from_array(pose.quat);
+        let fwd = q * mercs2_core::glam::Vec3::Z;
+        let angle = if fwd.z == 0.0 && -fwd.x == 0.0 { 0.0 } else { -((-fwd.x).atan2(fwd.z)) };
+        let words = vec![pose.pos[0].to_bits(), pose.pos[1].to_bits(), pose.pos[2].to_bits(), angle.to_bits()];
+        mercs2_script::GuiObservation { observed: words.clone(), stored: words }
+    }
+
     pub fn gui_reticle_tick(&self, owner: u64, record: &mut Vec<u32>, dt: f32) -> Result<mercs2_script::GuiTick, String> {
         use crate::gui_reticle::{self as reticle, Projectile, TargetHealth, Unported, Weapon};
         use mercs2_script::GuiTick;
@@ -4924,6 +4940,12 @@ pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt
         let result = sh.check_gui_event(GuiEvent::HealthUpdate, owner, &mut |record| host.borrow().gui_health_observation(owner, record));
         if let Err(e) = result {
             lua_error(format_args!("GuiHealthUpdate (owner {owner:#x}): {e:?}"));
+        }
+    }
+    for owner in sh.gui_owners(GuiEvent::MinimapUpdate) {
+        let result = sh.check_gui_event(GuiEvent::MinimapUpdate, owner, &mut |record| host.borrow().gui_minimap_observation(owner, record));
+        if let Err(e) = result {
+            lua_error(format_args!("GuiMinimapUpdate (owner {owner:#x}): {e:?}"));
         }
     }
     for owner in sh.gui_owners(GuiEvent::AmmoUpdate) {
