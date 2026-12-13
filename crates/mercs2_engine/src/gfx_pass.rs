@@ -243,10 +243,15 @@ struct Build<'a> {
     def: &'a MovieDef,
     images: &'a mut dyn GfxImages,
     stage: [f32; 2],
+    /// Where the stage lands on the target: `[left, top, right, bottom]`, each a fraction of the target.
+    place: [f32; 4],
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     batches: Vec<Batch>,
 }
+
+/// A movie that fills the whole target.
+pub const FULL_TARGET: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 pub struct GfxPass {
     format: wgpu::TextureFormat,
@@ -513,8 +518,22 @@ impl GfxPass {
         items: &[Item],
         images: &mut dyn GfxImages,
     ) -> Result<(), String> {
+        self.prepare_placed(device, queue, def, items, images, FULL_TARGET)
+    }
+
+    /// [`Self::prepare`] with the stage laid over `place` (`[left, top, right, bottom]`, fractions of the
+    /// target) instead of all of it: a Flash widget's movie fills its widget's rect.
+    pub fn prepare_placed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        def: &MovieDef,
+        items: &[Item],
+        images: &mut dyn GfxImages,
+        place: [f32; 4],
+    ) -> Result<(), String> {
         let stage = [(def.stage[1] - def.stage[0]) as f32 / 20.0, (def.stage[3] - def.stage[2]) as f32 / 20.0];
-        let mut build = Build { device, queue, def, images, stage, vertices: Vec::new(), indices: Vec::new(), batches: Vec::new() };
+        let mut build = Build { device, queue, def, images, stage, place, vertices: Vec::new(), indices: Vec::new(), batches: Vec::new() };
         let mut level = 0u32;
         let mut raising = false;
         for item in items {
@@ -601,7 +620,11 @@ impl GfxPass {
             for (i, [x, y]) in part.vertices.iter().enumerate() {
                 let [px, py] = draw.matrix.apply(*x, *y);
                 build.vertices.push(Vertex {
-                    position: [px / build.stage[0] * 2.0 - 1.0, 1.0 - py / build.stage[1] * 2.0],
+                    position: {
+                        let [l, t, r, b] = build.place;
+                        let (fx, fy) = (l + px / build.stage[0] * (r - l), t + py / build.stage[1] * (b - t));
+                        [fx * 2.0 - 1.0, 1.0 - fy * 2.0]
+                    },
                     uv: uv_of(i, *x, *y),
                     mul,
                     add: draw.cxform.add,
@@ -693,7 +716,7 @@ pub fn render_to_rgba(
     let mut gfx = GfxPass::new(&device, &queue, format);
     gfx.begin();
     for draw in draws {
-        gfx.prepare(&device, &queue, &draw.def, &draw.items, images)?;
+        gfx.prepare_placed(&device, &queue, &draw.def, &draw.items, images, draw.place)?;
     }
     let mut movie_pass = crate::movie_pass::MoviePass::new(&device, format, DEPTH_STENCIL);
     movie_pass.prepare(&device, &queue, movies, size);
