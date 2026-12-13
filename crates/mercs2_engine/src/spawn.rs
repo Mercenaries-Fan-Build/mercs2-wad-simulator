@@ -174,13 +174,12 @@ pub const CIV_HANDLES: [u32; 4] = [0xF71C_4238, 0xB99A_D3B3, 0x695F_945A, 0x5AAC
 /// `[0xB9854C]`: the fade-in time of the top track that carries an Upright stance node (`0x689BED`), seconds.
 const UPRIGHT_TRACK_FADE: f32 = f32::from_bits(0x3E4C_CCCD);
 
-/// The stances `0x689B90` builds a `0x1610`-byte node for, none of them ported: `(stance, branch, vtable)`.
-const STANCES_1610: [(u32, u32, u32); 4] = [
-    (0x4BE8_214B, 0x0068_9C2E, 0x00BD_3160),
-    (0x614D_B965, 0x0068_9CE5, 0x00BD_3100),
-    (0xE7B6_4876, 0x0068_9D1D, 0x00BD_3040),
-    (0xC888_6020, 0x0068_9D47, 0x00BD_30A0),
-];
+/// The stances `0x689B90` builds a `0x1610`-byte node for that are not ported: `(stance, branch, vtable)`. The crouched
+/// stance (`0xC8886020`, branch `0x689D47`, vtable `0xBD30A0`) is built as [`mercs2_anim::soldier::SoldierClass::Crouched`].
+const STANCES_1610: [(u32, u32, u32); 3] = [(0x4BE8_214B, 0x0068_9C2E, 0x00BD_3160), (0x614D_B965, 0x0068_9CE5, 0x00BD_3100), (0xE7B6_4876, 0x0068_9D1D, 0x00BD_3040)];
+
+/// The stance the dispatcher builds the crouched class for (`0x689D0F`).
+pub const CROUCHED_STANCE: u32 = crate::combat::reload::STANCE_CROUCHED;
 
 /// A model's skeleton as a civilian's pose reads it: the bone name hashes in skeleton order (the sampler's reference
 /// hashes), the parent indices and the reference pose ([`crate::game_world::model_skeleton_reference`]), the rig the palette
@@ -865,8 +864,9 @@ pub struct DispatchReads<'a> {
     pub orientation: Option<[f32; 4]>,
     /// The game LCG.
     pub rng: &'a mut mercs2_core::random::Lcg,
-    /// The soldier node: `0x68BFB0` and Init `0x73B550`, on the RTHuman `+0x3C` word ([`SoldierBuilder`]).
-    pub soldier: &'a mut dyn FnMut(&mut mercs2_core::random::Lcg, &mut u16) -> Result<mercs2_anim::soldier::PooledNode, String>,
+    /// The soldier node of a class: Upright's `0x68BFB0` and Init `0x73B550`, the crouched class's `0x84AC20`, constructor
+    /// `0x73A130` and Init through its thunk `0x741180`, on the RTHuman `+0x3C` word ([`SoldierBuilder`]).
+    pub soldier: &'a mut dyn FnMut(mercs2_anim::soldier::SoldierClass, &mut mercs2_core::random::Lcg, &mut u16) -> Result<mercs2_anim::soldier::PooledNode, String>,
 }
 
 /// What the controller Update `0x689980` reads of the world for one human, read when it runs.
@@ -1010,7 +1010,9 @@ impl HumanAnimationControllerNEW {
     ///   through the vtable `+0x50` with [`CIV_HANDLES`], `0x689C67..0x689CA6`); Upright without it the soldier node `reads`'
     ///   builder hands out ([`StanceNode::Soldier`], `0x689CB3..0x689CDC`); InVehicle (`0x5E2CD838`) builds nothing and makes
     ///   the fade time 0 (`0x689C20`); any stance the dispatcher does not list builds nothing (`0x689C1A`) and keeps the fade
-    ///   time [`UPRIGHT_TRACK_FADE`] (`0x689BED`); the four `0x1610`-byte classes are an error naming their branch;
+    ///   time [`UPRIGHT_TRACK_FADE`] (`0x689BED`); Crouched (`0xC8886020`, `0x689D47..0x689D73`) builds the crouched class
+    ///   ([`mercs2_anim::soldier::SoldierClass::Crouched`]) the same way; the other three `0x1610`-byte classes (scuba,
+    ///   Swim, carrying) are an error naming their branch;
     /// - with a track at `+0x88` (`0x689D8B..0x689E35`): that track is cut (release flag on, fading-in off, rate 0, progress
     ///   1, eased 0) and `+0x88` cleared; the pose snapshot takes a top track ([`Self::snapshot_track`], `0x68B720`); the old
     ///   node drops a reference (`0x6895D0`); a pooled soldier node (`+0x1600`) goes on the `+0x74` list ([`Self::released`]);
@@ -1020,6 +1022,7 @@ impl HumanAnimationControllerNEW {
     ///   time; `+0x94` = `+0x98` = the node.
     pub fn dispatch(&mut self, stance: u32, reads: &mut DispatchReads<'_>, rt_flags: &mut u16, captures: &mut usize) -> Result<(), String> {
         use mercs2_anim::graph::{TRACK_FADING_IN, TRACK_RELEASE};
+        use mercs2_anim::soldier::SoldierClass;
         use mercs2_formats::anim_select::STANCE_IN_VEHICLE;
         *rt_flags &= 0x7EFF;
         if let Some(&(_, branch, vtable)) = STANCES_1610.iter().find(|(s, ..)| *s == stance) {
@@ -1036,7 +1039,8 @@ impl HumanAnimationControllerNEW {
                 let orientation = reads.orientation.ok_or_else(|| format!("0x738E00: civilian 0x{guid:08X}: 0x665AF0 answers no transform"))?;
                 Some(StanceNode::Civ(self.civ_node(speeds, orientation, reads.rng)?))
             }
-            DEFAULT_STANCE => Some(StanceNode::Soldier((reads.soldier)(reads.rng, rt_flags)?)),
+            DEFAULT_STANCE => Some(StanceNode::Soldier((reads.soldier)(SoldierClass::Upright, reads.rng, rt_flags)?)),
+            CROUCHED_STANCE => Some(StanceNode::Soldier((reads.soldier)(SoldierClass::Crouched, reads.rng, rt_flags)?)),
             STANCE_IN_VEHICLE => {
                 fade = 0.0;
                 None
@@ -1055,9 +1059,8 @@ impl HumanAnimationControllerNEW {
             match self.node.take() {
                 Some(StanceNode::Soldier(mut p)) => {
                     p.node.drop_ref()?;
-                    if !p.node.pooled {
-                        return Err(format!("0x689DFD: human 0x{:08X}'s soldier node (wrapper {}) is not pooled; the port builds none such", self.guid, p.wrapper));
-                    }
+                    // `0x689DFD`: only a pooled node (`+0x1600`) goes on the `+0x74` list. A crouched node is let go of by its
+                    // track alone and deleted when its count reaches 0; it is kept here, updated by its source, until then.
                     self.released.push((source, p));
                 }
                 Some(StanceNode::Civ(n)) => self.old_civ.push((source, n)),
@@ -1319,7 +1322,11 @@ impl HumanAnimationControllerNEW {
                 i += 1;
                 continue;
             }
-            out.released.push(self.released.remove(i).1);
+            let gone = self.released.remove(i).1;
+            // A pooled node goes to the pool's release walk; a crouched node's count at 0 deletes it (`0x736950`, word bit 2 clear).
+            if gone.node.pooled {
+                out.released.push(gone);
+            }
         }
         Ok(out)
     }
@@ -1404,6 +1411,8 @@ pub struct SoldierAt {
     pub entity: Entity,
     pub guid: u32,
     pub orientation: [f32; 4],
+    /// The class of the node the dispatch builds.
+    pub class: mercs2_anim::soldier::SoldierClass,
 }
 
 /// The soldier node's builder the human-op drain hands idx42 ([`crate::locomotion::AgentWorld::soldier`]): for the human
@@ -1558,28 +1567,37 @@ impl SoldierNodes {
 /// `selector` on the rewritten cells ([`mercs2_formats::anim_select::AnimSelector::query_cells`]) and the clip assets `find`
 /// answers (the resource find `0x874150`), drawing from `rng`, on the RTHuman `+0x3C` word `rt_flags`. Init reads only the
 /// orientation of `0x665AF0`'s answer, so the position and stamp are passed as 0.
+///
+/// The crouched class (`class`) is not the pool's: `0x689D47` allocates `0x1610` bytes (`0x84AC20`), runs the constructor and
+/// sets the vtable `0xBD30A0` ([`mercs2_anim::soldier::LandMovement::crouched`]), and Init (the vtable's `+0x50`, the thunk
+/// `0x741180`) gets the table `0xCFFD68`. Its wrapper name is `u32::MAX`: it has none.
 pub fn build_soldier_node(
     nodes: &mut SoldierNodes,
     selector: &mercs2_formats::anim_select::AnimSelector,
     inputs: &SoldierInputs,
+    class: mercs2_anim::soldier::SoldierClass,
     find: impl FnMut(u32) -> Option<mercs2_anim::graph::AnimAsset>,
     rng: &mut mercs2_core::random::Lcg,
     rt_flags: &mut u16,
 ) -> Result<mercs2_anim::soldier::PooledNode, String> {
-    use mercs2_anim::soldier::{LookupCache, SoldierInit, HANDLES, HANDLE_TABLE};
+    use mercs2_anim::soldier::{LandMovement, LookupCache, PooledNode, SoldierClass, SoldierInit};
     let guid = inputs.guid;
     if nodes.cache.is_none() {
         nodes.cache = Some(LookupCache::of_lookup(selector)?);
     }
     let cache = nodes.cache.as_mut().expect("built above");
-    let mut p = nodes.pool.fetch()?;
+    let mut p = match class {
+        SoldierClass::Upright => nodes.pool.fetch()?,
+        SoldierClass::Crouched => PooledNode { wrapper: u32::MAX, node: Box::new(LandMovement::crouched(0)?) },
+    };
+    let (handles, table) = class.handles();
     let init = SoldierInit {
         guid,
         bones: &inputs.bones,
         bone_count: inputs.bone_count,
         reference_rotations: &inputs.reference_rotations,
-        handles: &HANDLES,
-        table: HANDLE_TABLE,
+        handles,
+        table,
         key: inputs.key,
         is_player: inputs.is_player,
         primary_class: inputs.primary_class,
@@ -1679,8 +1697,8 @@ pub fn human_animation_complete(
     {
         let world: &World = ecs;
         let soldier = &mut agents.soldier;
-        let mut build = |rng: &mut mercs2_core::random::Lcg, flags: &mut u16| match soldier.as_deref_mut() {
-            Some(s) => s(world, SoldierAt { entity, guid, orientation }, rng, flags),
+        let mut build = |class: mercs2_anim::soldier::SoldierClass, rng: &mut mercs2_core::random::Lcg, flags: &mut u16| match soldier.as_deref_mut() {
+            Some(s) => s(world, SoldierAt { entity, guid, orientation, class }, rng, flags),
             None => Err(format!("idx42 (0x689CB3): Upright soldier 0x{guid:08X} and no soldier-node builder attached to the drain")),
         };
         let mut reads = DispatchReads { speeds: Some(speeds), orientation: Some(orientation), rng: agents.rng, soldier: &mut build };
@@ -2137,9 +2155,9 @@ pub fn update_human_controllers(
         let mut node_unported = Vec::new();
         let mut clip_events = Vec::new();
         let update = {
-            let mut build = |rng: &mut mercs2_core::random::Lcg, flags: &mut u16| {
+            let mut build = |class: mercs2_anim::soldier::SoldierClass, rng: &mut mercs2_core::random::Lcg, flags: &mut u16| {
                 let orientation = orientation.ok_or_else(|| format!("0x73B550: soldier 0x{guid:08X}: 0x665AF0 answers no transform"))?;
-                world.soldier(ecs, SoldierAt { entity, guid, orientation }, rng, flags)
+                world.soldier(ecs, SoldierAt { entity, guid, orientation, class }, rng, flags)
             };
             let mut node_update = |node: &mut mercs2_anim::soldier::LandMovement, rt: &mut mercs2_core::RtHuman, rng: &mut mercs2_core::random::Lcg| {
                 let orientation = orientation.ok_or_else(|| format!("0x73D840: soldier 0x{guid:08X}: 0x665AF0 answers no transform"))?;
@@ -2781,7 +2799,7 @@ mod tests {
         let mut rng = Lcg::new(7);
         let mut pool = mercs2_anim::soldier::SoldierPool::new().unwrap();
         let mut built = 0;
-        let mut build = |_: &mut Lcg, _: &mut u16| {
+        let mut build = |_: mercs2_anim::soldier::SoldierClass, _: &mut Lcg, _: &mut u16| {
             built += 1;
             pool.fetch()
         };
@@ -2818,7 +2836,7 @@ mod tests {
         let mut c = HumanAnimationControllerNEW::spawned(0x4000_0003, false, None);
         let mut rng = Lcg::new(7);
         let mut rt = mercs2_core::RtHuman::at_creation(None, false);
-        let mut build = |_: &mut Lcg, _: &mut u16| pool.fetch();
+        let mut build = |_: mercs2_anim::soldier::SoldierClass, _: &mut Lcg, _: &mut u16| pool.fetch();
         let mut reads = DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build };
         c.activate(DEFAULT_STANCE, &mut reads, &mut rt.flags_3c).unwrap();
         rt.flags_3c |= 0x20;
@@ -2833,7 +2851,7 @@ mod tests {
         let mut rng = Lcg::new(7);
         let fetch = std::cell::RefCell::new(&mut *pool);
         let out = {
-            let mut build = |_: &mut Lcg, _: &mut u16| fetch.borrow_mut().fetch();
+            let mut build = |_: mercs2_anim::soldier::SoldierClass, _: &mut Lcg, _: &mut u16| fetch.borrow_mut().fetch();
             let mut reads = DispatchReads { speeds: None, orientation: None, rng: &mut rng, soldier: &mut build };
             // the pool's nodes here hold no clips: the node's Update 0x73CC40 is not run, as gate A11's emulator stubs it
             // (gate A12, mercs2_anim's soldier_update_gates, runs it)
