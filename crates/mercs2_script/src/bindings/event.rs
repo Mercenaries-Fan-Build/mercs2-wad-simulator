@@ -68,6 +68,8 @@ const KIND_OBJECT_HIBERNATION: i64 = 9;
 const KIND_OBJECT_PHYSICS_EVENT: i64 = 10;
 const KIND_BUTTON: i64 = 11;
 const KIND_CONTEXT_ACTION: i64 = 12;
+/// Kind 14 of the exe's table (factory `0x5F4D90`, vtable `0xBBB554`); the port's id keeps the table's order.
+const KIND_HUMAN_STATE_TRANSITION: i64 = 17;
 /// Category 7 in the exe's kind table (row 0 at `0xD12270`): polled every tick by the walk `FUN_005EB560`.
 const KIND_OBJECT_HEALTH: i64 = 21;
 /// `ObjectIsReady`, category 7 too (parse `0x5F2670`, test `0x5F2770`, core `0x5F2560`).
@@ -400,7 +402,7 @@ const KINDS: &[(&str, i64)] = &[
     // (a valid non-nil `Event.X` constant) and simply stays dormant. Distinct stable ids (13+); only our
     // own Create/pump compares them. Every name is a row of the exe's event-kind table (`0xD1226C`).
     ("WeaponEvent", 14),
-    ("HumanStateTransition", 17),
+    ("HumanStateTransition", KIND_HUMAN_STATE_TRANSITION),
     ("HumanActionComplete", 18),
     ("HumanAnimationNearlyCompleted", 19),
     ("AnimationEvent", 20),
@@ -874,7 +876,10 @@ struct EventReg {
     // ContextAction (kind 6, factory `0x5F4880`): `{player, object}`; `subject` holds the player, this the object.
     context_object: Option<u64>,
     // ObjectDeath: the filters of `{filter, [filter2], [filter3]}`; slot k tests record word k (`0x005F1960`).
+    // HumanStateTransition: slot 0 is the person's filter (`+0x20`), tested by `0x5F8390` against the record's guid.
     death_filters: [Option<DeathFilter>; 3],
+    // HumanStateTransition: what the parse `0x5F4C10` left at `+0x24..+0x34`.
+    transition: Option<TransitionFilter>,
     // ObjectDeath: set once the registration logged that one of its filter handles was freed.
     death_logged: bool,
     // GameStateChange: the `(stateName, phase)` this handler waits for (e.g. `("WaitForStreaming",
@@ -935,6 +940,32 @@ fn vehicle_filter(params: &Table) -> LuaResult<VehicleFilter> {
         Some(g) => VehicleFilter::Guid(g),
         None => VehicleFilter::Any,
     })
+}
+
+/// The words an `Event.HumanStateTransition` registration holds (parse `0x5F4C10`, test `0x5F4CE0`); a 0 word is a wildcard.
+#[derive(Debug, Clone, Copy, Default)]
+struct TransitionFilter {
+    /// `+0x24` / `+0x28`: the stance and action the person left (record `+0x0C` / `+0x10`).
+    from: (u32, u32),
+    /// `+0x2C` / `+0x30`: the stance and action it entered (record `+0x04` / `+0x08`).
+    to: (u32, u32),
+    /// `+0x34`: the record's `+0x14` word.
+    event: u32,
+}
+
+/// The pair parse `0x5F4B50` (a SecuROM stub; its body read from the mid-mission capture, `0x28CD000`): `"Stance.Action"`
+/// hashes each half with `pandemic_hash_m2` (`0x824270`); a half that is empty or begins with `*` is 0; a string with no
+/// `.` is the stance alone; a string beginning with `*` is both 0. The caller zeroes both words first and does not call for
+/// an empty string.
+fn parse_state_pair(text: &str) -> (u32, u32) {
+    let half = |s: &str| if s.is_empty() || s.starts_with('*') { 0 } else { mercs2_formats::hash::pandemic_hash_m2(s) };
+    if text.starts_with('*') {
+        return (0, 0);
+    }
+    match text.split_once('.') {
+        None => (half(text), 0),
+        Some((stance, action)) => (half(stance), half(action)),
+    }
 }
 
 /// One filter slot of an `Event.ObjectDeath` registration (the exe's `+0x20`, `+0x24`, `+0x28`).
@@ -1079,6 +1110,7 @@ fn make(
     let mut in_seat: Option<InSeatFilter> = None;
     let mut context_object: Option<u64> = None;
     let mut death_filters: [Option<DeathFilter>; 3] = Default::default();
+    let mut transition: Option<TransitionFilter> = None;
     let mut hibernation: Option<HibernationCondition> = None;
     let mut health: Option<HealthCondition> = None;
     let mut button: Option<ButtonCondition> = None;
@@ -1143,6 +1175,26 @@ fn make(
         };
         in_seat = Some(f);
         (None, None, None, None, occ.opt(), None)
+    } else if kind == KIND_HUMAN_STATE_TRANSITION {
+        // params = { person, from, to, [event] } — the parse `0x5F4C10`: the person through the filter coercion
+        // `0x5A00A0`, two required strings (`0x59FA40`: a missing one makes the parse false, so `Create` answers nil),
+        // each read by the pair parse ([`parse_state_pair`]; an empty string leaves 0, 0), then the optional event name
+        // hashed; an absent name or the default `0x27DE7135` is 0.
+        let Some(person) = death_filter(&params, 1, host)? else { return Ok(None) };
+        let (Ok(from), Ok(to)) = (params.get::<String>(2), params.get::<String>(3)) else {
+            if person.owned {
+                host.borrow_mut().object_filter_gc(person.handle);
+            }
+            return Ok(None);
+        };
+        let event = params.get::<Option<String>>(4).ok().flatten().filter(|s| !s.is_empty()).map_or(0, |s| mercs2_formats::hash::pandemic_hash_m2(&s));
+        death_filters[0] = Some(person);
+        transition = Some(TransitionFilter {
+            from: if from.is_empty() { (0, 0) } else { parse_state_pair(&from) },
+            to: if to.is_empty() { (0, 0) } else { parse_state_pair(&to) },
+            event: if event == 0x27DE_7135 { 0 } else { event },
+        });
+        (None, None, None, None, None, None)
     } else if kind == KIND_GAME_STATE_CHANGE {
         // params = { stateName, phase } — fired by the engine's state machine (e.g. {"WaitForStreaming","exit"}).
         let st = params.get::<String>(1).ok();
@@ -1209,6 +1261,7 @@ fn make(
             in_seat,
             context_object,
             death_filters,
+            transition,
             death_logged: false,
             state_match,
             gui_state,
@@ -1912,6 +1965,60 @@ pub fn fire_object_death(lua: &Lua, guid: u64, word4: u32, word8: u32) -> LuaRes
 }
 
 
+/// One 0x18-byte record of the transition queue `0x122ECE8` as the `HumanStateTransition` test reads it.
+#[derive(Debug, Clone, Copy)]
+pub struct TransitionRecord {
+    pub guid: u32,
+    pub stance: u32,
+    pub action: u32,
+    pub old_stance: u32,
+    pub old_action: u32,
+    pub word_14: u32,
+}
+
+/// Fire every `HumanStateTransition` handler the record passes: the five words of the test `0x5F4CE0` (a 0 word of the
+/// registration is a wildcard), then the person's filter (`0x5F8390`). The fire `0x5F4D40` hands the callback the guid of
+/// the record after its own arguments (nil when 0).
+pub fn fire_human_state_transition(lua: &Lua, rec: TransitionRecord) -> LuaResult<()> {
+    let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
+        Some(m) => (*m).clone(),
+        None => return Ok(()),
+    };
+    let host = mgr.borrow().host.clone();
+    let Some(host) = host else {
+        return Err(mercs2_luac::rt::Error::RuntimeError("Event.HumanStateTransition: no engine host is installed".into()));
+    };
+    let fired: Vec<(i64, Function, Vec<Value>, bool)> = {
+        let mut m = mgr.borrow_mut();
+        let mut fired = Vec::new();
+        for (h, r) in m.regs.iter_mut() {
+            let Some(t) = r.transition else { continue };
+            if r.kind != KIND_HUMAN_STATE_TRANSITION {
+                continue;
+            }
+            let word = |want: u32, have: u32| want == 0 || want == have;
+            if word(t.from.0, rec.old_stance)
+                && word(t.from.1, rec.old_action)
+                && word(t.to.0, rec.stance)
+                && word(t.to.1, rec.action)
+                && word(t.event, rec.word_14)
+                && death_filters_pass(&host, r, [u64::from(rec.guid), 0, 0])
+            {
+                fired.push((*h, r.callback.clone(), r.cbargs.clone(), r.persistent));
+            }
+        }
+        fired
+    };
+    for (h, callback, mut cbargs, persistent) in fired {
+        cbargs.push(Guid::from(u64::from(rec.guid)).into_lua(lua)?);
+        call_handler(&callback, Variadic::from_iter(cbargs), "Event.HumanStateTransition");
+        if !persistent {
+            remove_registration(&mgr, h);
+        }
+    }
+    Ok(())
+}
+
 /// Whether `vehicle` passes a registration's vehicle filter. A label expression is evaluated with the same
 /// grammar `ObjectFilter` uses ([`mercs2_core::eval_label_expr`]) against the host's labels for `vehicle`.
 /// The expression was validated at `Event.Create` ([`vehicle_filter`]), so a `None` here is an error.
@@ -2061,6 +2168,24 @@ mod health_op_tests {
         assert!(c(5).holds(50.0) && !c(5).holds(49.0));
         assert!(c(2).holds(49.0) && !c(2).holds(50.0));
         assert!(c(0).holds(49.0) && !c(0).holds(50.0), "flags 0 compare with <");
+    }
+}
+
+#[cfg(test)]
+mod state_pair_tests {
+    use super::*;
+
+    /// The pair parse `0x5F4B50` as the scripts write it ("*", "Swim.*", "KnockedDown.Idle").
+    #[test]
+    fn the_pair_parse_reads_stance_dot_action_with_star_for_any() {
+        let h = mercs2_formats::hash::pandemic_hash_m2;
+        assert_eq!(parse_state_pair("*"), (0, 0));
+        assert_eq!(parse_state_pair("Swim.*"), (h("Swim"), 0));
+        // A string that begins with `*` leaves both words 0 (`0x28CD006`: the first byte is tested before the dot is looked for).
+        assert_eq!(parse_state_pair("*.Idle"), (0, 0));
+        assert_eq!(parse_state_pair("KnockedDown.Idle"), (h("KnockedDown"), h("Idle")));
+        assert_eq!(parse_state_pair("Upright"), (h("Upright"), 0));
+        assert_eq!(parse_state_pair("Upright."), (h("Upright"), 0));
     }
 }
 
