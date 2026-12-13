@@ -1,0 +1,927 @@
+//! Joints: `hkpConstraintInstance` (vtable `0xB5971C`) over the two data classes a person's ragdoll uses,
+//! `hkpLimitedHingeConstraintData` (vtable `0xB59554`, 0xE0 bytes) and `hkpRagdollConstraintData` (vtable
+//! `0xB59674`, 0x140 bytes), with their atom streams, their runtime, `hkpPositionConstraintMotor` (vtable
+//! `0xB59530`, 0x24 bytes), and the atom walk `FUN_00A1C940` that turns a stream into solver rows.
+//!
+//! Every function here was read in the asm at the addresses its doc names, with the rounding points (`fstp dword`)
+//! and the operand order of the x87 code, and is gated against the exe's own bytes ([`super::joint_gate`]).
+//!
+//! A data object's stream starts at its `+0x10` with the SET_LOCAL_TRANSFORMS atom (type 2, 0x90 bytes: the two
+//! frames at the object's `+0x20` and `+0x60`); getConstraintInfo (`0x8DFB70`, `0x8E1F50`) hands the walk
+//! (`+0x10`, 0xC6) for a hinge and (`+0x10`, 0x12A) for a ragdoll. The field docs give the object's offsets.
+
+use super::motion::Motion;
+use super::slab::Slab;
+use super::solver::{effective_mass_sum, not_greater, tag, Accumulator, QueryIn, SchemaRecord, EPS};
+use super::x87::{ld, st};
+
+/// `qword 0xB59660`: f32(π) widened.
+const PI: f64 = f64::from_bits(0x4009_21FB_6000_0000);
+/// `qword 0xBEAF88`: f32(2π) widened.
+const TWO_PI: f64 = f64::from_bits(0x4019_21FB_6000_0000);
+/// `qword 0xB6BA78`: f32(π/2) widened.
+const HALF_PI: f64 = f64::from_bits(0x3FF9_21FB_6000_0000);
+/// `qword 0xB6BA88`, `0xB6BA80`: the arc tangent's two coefficients, f32(0.121079) and f32(0.09352282) widened.
+const ATAN_QUADRATIC: f64 = f64::from_bits(0x3FBE_FF08_8000_0000);
+const ATAN_CUBIC: f64 = f64::from_bits(0x3FB7_F11C_8000_0000);
+/// `qword 0xB6D640`: f32(1e-16) widened, the length a sum of two axes must pass to be normalized.
+const MIN_LENGTH: f64 = 1.000_000_016_862_383_5e-16;
+/// `dword 0xBEAAC0`: FLT_EPSILON.
+const EPS_F32: f32 = f32::EPSILON;
+/// `qword 0xBEA940`.
+const HALF: f64 = 0.5;
+/// `qword 0xB57FB8`: f32(0.05) widened, the share of a cone's angle offset taken back a step.
+const CONE_OFFSET_RECOVERY: f64 = 0.050_000_000_745_058_06;
+/// `0xB6D648`, `0xB6D650` and `0xB6D654 − 4·mode`: a cone atom's angle is f·angle + g, and its axis the cross
+/// product times s, by its measurement mode (0 the angle from the axis, 1 the angle from the plane).
+const CONE_ANGLE_OFFSET: [f32; 2] = [0.0, std::f32::consts::FRAC_PI_2];
+const CONE_ANGLE_FACTOR: [f32; 2] = [1.0, -1.0];
+const CONE_AXIS_SIGN: [f32; 2] = [-1.0, 1.0];
+
+/// A joint's runtime (the internal record's `+0x1C`), as dwords: [`Joint::runtime`]'s size is getRuntimeInfo's.
+const RUNTIME_WORDS: usize = 0x20;
+
+type V3 = [f32; 3];
+/// A frame's three axes (`hkRotation`'s columns).
+pub type Axes = [V3; 3];
+
+/// f32(((x·x') + (y·y')) + (z·z')), the one order every dot product of the walk has.
+fn dot(a: V3, b: V3) -> f32 {
+    st((ld(a[0]) * ld(b[0]) + ld(a[1]) * ld(b[1])) + ld(a[2]) * ld(b[2]))
+}
+
+/// a × b, each lane the stored difference of two unrounded products.
+fn cross(a: V3, b: V3) -> V3 {
+    let (a, b) = (a.map(ld), b.map(ld));
+    [st(a[1] * b[2] - a[2] * b[1]), st(a[2] * b[0] - a[0] * b[2]), st(a[0] * b[1] - a[1] * b[0])]
+}
+
+fn scale(s: f32, v: V3) -> V3 {
+    v.map(|x| st(ld(s) * ld(x)))
+}
+
+fn neg(v: V3) -> V3 {
+    v.map(|x| -x)
+}
+
+fn xyz(v: [f32; 4]) -> V3 {
+    [v[0], v[1], v[2]]
+}
+
+/// M·v with M's columns `m` (`0xA1CE00`–`0xA1CE63`, `0x894487`–`0x8944D7`, `0x894584`–`0x8945D4`).
+fn rotate(m: &Axes, v: V3) -> V3 {
+    [0, 1, 2].map(|k| st((ld(v[0]) * ld(m[0][k]) + ld(v[1]) * ld(m[1][k])) + ld(v[2]) * ld(m[2][k])))
+}
+
+/// Mᵀ·v on the x87 (`0x8E2589`–`0x8E25E5`, `0x88EAC5`–`0x88EB17`): each lane a column's dot product.
+fn rotate_inverse(m: &Axes, v: V3) -> V3 {
+    m.map(|c| dot(c, v))
+}
+
+/// `0x41BC80(out; m, v)`, Mᵀ·v in SSE scalars: f32(f32(f32(m.z·v.z) + f32(m.y·v.y)) + f32(m.x·v.x)) a column.
+fn rotate_inverse_sse(m: &Axes, v: V3) -> V3 {
+    m.map(|c| (c[2] * v[2] + c[1] * v[1]) + c[0] * v[0])
+}
+
+/// v normalized as the data setters do it (`0x8E239C`–`0x8E2419`): the factor is 0 when the squared length is
+/// (an unordered length is not 0).
+fn normalize(v: V3) -> V3 {
+    let n = dot(v, v);
+    let f = if n == 0.0 { 0.0 } else { st(1.0 / ld(st(ld(n).sqrt()))) };
+    scale(f, v)
+}
+
+/// `FUN_00A07480(y, x)`, the walk's atan2: t = f32(small / f32(large + ε)) of |y| and |x|, r = f32(f32(t −
+/// (c1·t)·t) − ((c2·t)·t)·t), π/2 − r when |x| < |y| (or unordered), π − r when x < 0, then −r when y < 0.
+pub(crate) fn angle(y: f32, x: f32) -> f32 {
+    let (ay, ax) = (y.abs(), x.abs());
+    let swapped = !(ax >= ay);
+    let (small, large) = if swapped { (ax, ay) } else { (ay, ax) };
+    let t = ld(st(ld(small) / ld(st(ld(large) + EPS))));
+    let q = ld(st(t - (t * ATAN_QUADRATIC) * t));
+    let mut r = st(q - ((t * ATAN_CUBIC) * t) * t);
+    if swapped {
+        r = st(HALF_PI - ld(r));
+    }
+    if 0.0 > x {
+        r = st(PI - ld(r));
+    }
+    if 0.0 > y {
+        r = -r;
+    }
+    r
+}
+
+/// An angle moved by whole turns to within π of the last step's (`0xA1DEC1`–`0xA1DF50`, `0xA1E9C1`–`0xA1EA18`):
+/// `memory` is the limit's stored result, whose sign is the angle's negated.
+fn unwrap(mut a: f32, memory: f32) -> f32 {
+    let last = ld(st(ld(memory) * -1.0));
+    while PI < last - ld(a) {
+        a = st(ld(a) + TWO_PI);
+    }
+    while ld(a) - last > PI {
+        a = st(ld(a) - TWO_PI);
+    }
+    a
+}
+
+/// `hkpPositionConstraintMotor` (type 1). One object serves as many slots as name it, so it is a store's object
+/// ([`super::Entities::motors`]) with the exe's reference count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PositionMotor {
+    /// `+0x0C` minForce. Nothing the solver reads takes it: the lower bound is −maxForce (`0xA244F9`).
+    pub min_force: f32,
+    /// `+0x10` maxForce.
+    pub max_force: f32,
+    /// `+0x14` tau, `+0x18` damping.
+    pub tau: f32,
+    pub damping: f32,
+    /// `+0x1C` proportionalRecoveryVelocity, `+0x20` constantRecoveryVelocity.
+    pub proportional_recovery_velocity: f32,
+    pub constant_recovery_velocity: f32,
+    /// `+0x06`.
+    pub references: u16,
+}
+
+/// What `FUN_00A243E0` answers for a motor.
+struct MotorOutput {
+    /// out `+0x00`, `+0x04`, `+0x08`, `+0x0C`.
+    position_memory: f32,
+    target_velocity: f32,
+    max_force: f32,
+    min_force: f32,
+    /// out `+0x10`, `+0x14`.
+    tau: f32,
+    damping: f32,
+}
+
+impl PositionMotor {
+    /// A motor with its maker's one reference. The values are the caller's: no default is known (the live ones of
+    /// the captures are in `HANDOVER_READS_6R` §1.4).
+    pub fn new(min_force: f32, max_force: f32, tau: f32, damping: f32, proportional_recovery_velocity: f32, constant_recovery_velocity: f32) -> PositionMotor {
+        PositionMotor { min_force, max_force, tau, damping, proportional_recovery_velocity, constant_recovery_velocity, references: 1 }
+    }
+
+    /// `FUN_00A243E0`, case 1 (`0xA243FE`–`0xA2450D`): `delta_target` = target − last target, `error` = last target
+    /// − angle, `memory` the row's stored result. The recovery is (prop·error)·dt pushed on by constant·dt, no
+    /// further than the error; then the part of the error the last solve left (`memory`) bounds it on both sides;
+    /// the target velocity is f32(f32(recovery + delta)·1/dt), dt the frame's.
+    fn run(&self, delta_target: f32, error: f32, memory: f32, q: &QueryIn) -> MotorOutput {
+        let frame = ld(q.frame_delta_time);
+        let mut recovery = st((ld(self.proportional_recovery_velocity) * ld(error)) * frame);
+        let rest = st(ld(error) - ld(recovery));
+        let constant = st(ld(self.constant_recovery_velocity) * frame);
+        if constant < rest.abs() {
+            let push = if 0.0 < rest { constant } else { -constant };
+            recovery = st(ld(recovery) + ld(push));
+        } else {
+            recovery = error;
+        }
+        let size = ld(error.abs());
+        let low = st(-size - ld(memory));
+        let high = st(size - ld(memory));
+        if low > recovery {
+            recovery = low;
+        } else if high < recovery {
+            recovery = high;
+        }
+        MotorOutput {
+            position_memory: memory,
+            target_velocity: st((ld(recovery) + ld(delta_target)) * ld(q.frame_inv_delta_time)),
+            max_force: self.max_force,
+            min_force: -self.max_force,
+            tau: self.tau,
+            damping: self.damping,
+        }
+    }
+}
+
+/// The SET_LOCAL_TRANSFORMS atom (type 2): a joint's frame in each body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalFrames {
+    /// `+0x20`, `+0x30`, `+0x40`: the frame's axes in body A; `+0x50` its pivot.
+    pub axes_a: Axes,
+    pub pivot_a: V3,
+    /// `+0x60`, `+0x70`, `+0x80`; `+0x90`.
+    pub axes_b: Axes,
+    pub pivot_b: V3,
+}
+
+pub(crate) const IDENTITY: Axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+impl LocalFrames {
+    /// The constructors' frames: the identity at each body's origin.
+    const ORIGIN: LocalFrames = LocalFrames { axes_a: IDENTITY, pivot_a: [0.0; 3], axes_b: IDENTITY, pivot_b: [0.0; 3] };
+}
+
+/// An ANG_FRICTION atom (type 0x11).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AngularFriction {
+    /// `+2` isEnabled.
+    pub enabled: bool,
+    /// `+3` the first axis of frame A the friction is about, `+4` how many from there.
+    pub first_axis: u8,
+    pub num_axes: u8,
+    /// `+8` maxFrictionTorque.
+    pub max_torque: f32,
+}
+
+/// A TWIST_LIMIT atom (type 0xF).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TwistLimit {
+    /// `+2` isEnabled; the walk's case does not read it (`0xA1E292`).
+    pub enabled: bool,
+    /// `+3` the twist axis, `+4` the reference axis (the same of both frames).
+    pub twist_axis: u8,
+    pub reference_axis: u8,
+    /// `+8`, `+0xC`, `+0x10`.
+    pub min_angle: f32,
+    pub max_angle: f32,
+    pub tau: f32,
+}
+
+/// A CONE_LIMIT atom (type 0x10): the angle between an axis of frame A and one of frame B.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ConeLimit {
+    /// `+2` isEnabled; the walk's case does not read it (`0xA1DF9C`).
+    pub enabled: bool,
+    /// `+3` the axis of A, `+4` the axis of B, `+5` the measurement mode.
+    pub axis_a: u8,
+    pub axis_b: u8,
+    pub mode: u8,
+    /// `+6`: the runtime's angle-offset float, from the atom's own result; 0 or 1 for none (`0xA1E178`).
+    pub offset_memory: u8,
+    /// `+8`, `+0xC`, `+0x10`.
+    pub min_angle: f32,
+    pub max_angle: f32,
+    pub tau: f32,
+}
+
+/// An ANG_LIMIT atom (type 0xE).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AngularLimit {
+    /// `+2` isEnabled, `+3` the axis.
+    pub enabled: bool,
+    pub axis: u8,
+    /// `+4`, `+8`, `+0xC`.
+    pub min_angle: f32,
+    pub max_angle: f32,
+    pub tau: f32,
+}
+
+/// The limited hinge's data: turns about one axis between two angles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimitedHinge {
+    pub frames: LocalFrames,
+    /// `+0xA0` ANG_MOTOR (type 0x12): `+0xA2` isEnabled, `+0xA3` the axis, `+0xAC` the target angle, `+0xB0` the
+    /// motor (a handle of [`super::Entities::motors`]). Its runtime offsets are the constructor's
+    /// (`0x8E003F`–`0x8E0051`): [`HINGE_INITIALIZED`], [`HINGE_LAST_TARGET`], [`HINGE_LIMIT_RESULT`].
+    pub motor_enabled: bool,
+    pub motor_axis: u8,
+    pub target_angle: f32,
+    pub motor: Option<usize>,
+    /// `+0xB4`.
+    pub friction: AngularFriction,
+    /// `+0xC0`.
+    pub limit: AngularLimit,
+    /// `+0xD0` 2D_ANG (type 0xC): `+0xD2` the free axis. `+0xD4` BALL_SOCKET (type 5) follows.
+    pub free_axis: u8,
+}
+
+/// The ragdoll's data: a twist limit, a cone and a plane limit on one pivot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ragdoll {
+    pub frames: LocalFrames,
+    /// `+0xA0` RAGDOLL_MOTOR (type 0x13): `+0xA2` isEnabled, `+0xB0` the target frame in body B (its axes), `+0xE0`,
+    /// `+0xE4`, `+0xE8` the motors of the three axes. Its runtime offsets are the constructor's
+    /// (`0x8E2ACD`, `0x8E2AD6`): [`RAGDOLL_INITIALIZED`], [`RAGDOLL_LAST_TARGETS`].
+    pub motors_enabled: bool,
+    pub target_axes: Axes,
+    pub motors: [Option<usize>; 3],
+    /// `+0xF0`.
+    pub friction: AngularFriction,
+    /// `+0xFC`.
+    pub twist: TwistLimit,
+    /// `+0x110` the cone, `+0x124` the plane. `+0x138` BALL_SOCKET follows.
+    pub cone: ConeLimit,
+    pub plane: ConeLimit,
+}
+
+/// A limited hinge's runtime: the byte set once the motor has run, the target it last ran for, and the limit's
+/// result (motor `+4`, `+6`, `+8` = 0x40, 0x44, 0x10).
+const HINGE_INITIALIZED: usize = 0x40;
+const HINGE_LAST_TARGET: usize = 0x44;
+const HINGE_LIMIT_RESULT: usize = 0x10;
+/// A ragdoll's runtime: a byte an axis, and a target an axis (motor `+4`, `+6` = 0x60, 0x64).
+const RAGDOLL_INITIALIZED: usize = 0x60;
+const RAGDOLL_LAST_TARGETS: usize = 0x64;
+/// The cone's offset memory as the constructor sets it (`0x8E1FA0` with 1).
+const CONE_OFFSET_MEMORY: u8 = 0x38;
+
+impl LimitedHinge {
+    /// The constructor `0x8DFF50`: identity frames, no motor, the motor off and the friction on (no torque),
+    /// limits ±π with tau 1.
+    pub fn new() -> LimitedHinge {
+        LimitedHinge {
+            frames: LocalFrames::ORIGIN,
+            motor_enabled: false,
+            motor_axis: 0,
+            target_angle: 0.0,
+            motor: None,
+            friction: AngularFriction { enabled: true, first_axis: 0, num_axes: 1, max_torque: 0.0 },
+            limit: AngularLimit { enabled: true, axis: 0, min_angle: -std::f32::consts::PI, max_angle: std::f32::consts::PI, tau: 1.0 },
+            free_axis: 0,
+        }
+    }
+
+    /// setInWorldSpace `0x8DFC70(TA, TB, pivot, axis)`: the frame's first axis is `axis` normalized, the second the
+    /// perpendicular made of its two larger components (the smaller of |x|, |y| against |z|, `0x8DFD5E`–
+    /// `0x8DFDAF`), the third their cross product; each taken into both bodies by `0x41BC80`, the pivot by
+    /// `0x88EAA0`. A body's transform is its rotation's columns and its translation.
+    pub fn set_in_world_space(&mut self, a: (&Axes, V3), b: (&Axes, V3), pivot: V3, axis: V3) {
+        let x = normalize(axis);
+        let size = x.map(f32::abs);
+        let (smaller, other) = if size[0] > size[1] { (1, 0) } else { (0, 1) };
+        let last = if size[smaller] > size[2] { smaller } else { 2 };
+        let mut y = [0.0; 3];
+        y[other] = x[last];
+        y[last] = -x[other];
+        let y = normalize(y);
+        let axes = [x, y, cross(x, y)];
+        self.frames = LocalFrames {
+            axes_a: axes.map(|v| rotate_inverse_sse(a.0, v)),
+            pivot_a: to_local(a, pivot),
+            axes_b: axes.map(|v| rotate_inverse_sse(b.0, v)),
+            pivot_b: to_local(b, pivot),
+        };
+    }
+}
+
+impl Default for LimitedHinge {
+    fn default() -> LimitedHinge {
+        LimitedHinge::new()
+    }
+}
+
+impl Ragdoll {
+    /// The constructor `0x8E2A00`: identity frames and target, no motors, the motors off and the friction on (no
+    /// torque), twist ±0.5236, cone 1.0 from the axis (−100 for no lower bound), plane ±0.025, tau 0.8.
+    pub fn new() -> Ragdoll {
+        let tau = f32::from_bits(0x3F4C_CCCD);
+        Ragdoll {
+            frames: LocalFrames::ORIGIN,
+            motors_enabled: false,
+            target_axes: IDENTITY,
+            motors: [None; 3],
+            friction: AngularFriction { enabled: true, first_axis: 0, num_axes: 3, max_torque: 0.0 },
+            twist: TwistLimit { enabled: true, twist_axis: 0, reference_axis: 1, min_angle: f32::from_bits(0xBF06_0AA6), max_angle: f32::from_bits(0x3F06_0AA6), tau },
+            cone: ConeLimit { enabled: true, axis_a: 0, axis_b: 0, mode: 0, offset_memory: CONE_OFFSET_MEMORY, min_angle: -100.0, max_angle: 1.0, tau },
+            plane: ConeLimit { enabled: true, axis_a: 0, axis_b: 1, mode: 1, offset_memory: 0, min_angle: f32::from_bits(0xBCCC_CCCD), max_angle: f32::from_bits(0x3CCC_CCCD), tau },
+        }
+    }
+
+    /// setInWorldSpace `0x8E2370(TA, TB, pivot, twistAxis, planeAxis)`: the frame is the two axes normalized and
+    /// their cross product, taken into both bodies; the motors' target becomes the frame of B (`0x8E26F5`–
+    /// `0x8E2768`).
+    pub fn set_in_world_space(&mut self, a: (&Axes, V3), b: (&Axes, V3), pivot: V3, twist_axis: V3, plane_axis: V3) {
+        let (x, y) = (normalize(twist_axis), normalize(plane_axis));
+        let axes = [x, y, cross(x, y)];
+        self.frames = LocalFrames {
+            axes_a: axes.map(|v| rotate_inverse(a.0, v)),
+            pivot_a: to_local(a, pivot),
+            axes_b: axes.map(|v| rotate_inverse(b.0, v)),
+            pivot_b: to_local(b, pivot),
+        };
+        self.target_axes = self.frames.axes_b;
+    }
+
+    /// setTargetRelativeOrientationOfBodies `0x8E21F0(R)` → `0x894500`: the target frame in B is R (its columns)
+    /// times the frame of A.
+    pub fn set_target_orientation(&mut self, r: &Axes) {
+        self.target_axes = self.frames.axes_a.map(|v| rotate(r, v));
+    }
+}
+
+impl Default for Ragdoll {
+    fn default() -> Ragdoll {
+        Ragdoll::new()
+    }
+}
+
+/// `0x88EAA0(out; T, p)`: p in T's space.
+fn to_local((axes, translation): (&Axes, V3), p: V3) -> V3 {
+    rotate_inverse(axes, [0, 1, 2].map(|k| st(ld(p[k]) - ld(translation[k]))))
+}
+
+/// A joint's data object, by its class (getType, data vtable `+0x10`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JointData {
+    /// 2 (`0x8DFC20`).
+    LimitedHinge(LimitedHinge),
+    /// 7 (`0x8E2360`).
+    Ragdoll(Ragdoll),
+}
+
+/// getConstraintInfo's counts (`FUN_008F5310` over the stream), which size the exe's solver buffers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConstraintInfo {
+    /// `+4` sizeOfSchemas in bytes, the 16-byte header included.
+    pub schema_bytes: usize,
+    /// `+8` numSolverResults, `+0xC` numSolverElemTemps.
+    pub solver_results: usize,
+    pub elem_temps: usize,
+}
+
+impl JointData {
+    /// `FUN_008F5310(atoms, size, info)` (`0x8F5310`–`0x8F54F7`, table `0x8F54F8`): 0x10 bytes for the header
+    /// (a store SecuROM moved to `0x41D461`), then by atom (bytes, results, temps): ANG_MOTOR (0x40, 1, 3), RAGDOLL_MOTOR (0xC0, 3, 9), ANG_FRICTION
+    /// (0x30·n, n, 2·n), ANG_LIMIT / TWIST_LIMIT / CONE_LIMIT (0x30, 1, 1), 2D_ANG (0x60, 2, 2), BALL_SOCKET
+    /// (0x90, 3, 3). It counts an atom whether or not it is enabled.
+    pub fn info(&self) -> ConstraintInfo {
+        let friction = |f: &AngularFriction| {
+            let n = usize::from(f.num_axes);
+            (0x30 * n, n, 2 * n)
+        };
+        let limit = (0x30, 1, 1);
+        let ball = (0x90, 3, 3);
+        let atoms: &[(usize, usize, usize)] = match self {
+            JointData::LimitedHinge(h) => &[(0x40, 1, 3), friction(&h.friction), limit, (0x60, 2, 2), ball],
+            JointData::Ragdoll(r) => &[(0xC0, 3, 9), friction(&r.friction), limit, limit, limit, ball],
+        };
+        atoms.iter().fold(ConstraintInfo { schema_bytes: 0x10, ..ConstraintInfo::default() }, |i, &(b, r, t)| ConstraintInfo { schema_bytes: i.schema_bytes + b, solver_results: i.solver_results + r, elem_temps: i.elem_temps + t })
+    }
+
+    /// getRuntimeInfo (`0x8DFB90`, `0x8E1F70`): the runtime's size in bytes.
+    pub fn runtime_bytes(&self) -> usize {
+        match self {
+            JointData::LimitedHinge(_) => 0x50,
+            JointData::Ragdoll(_) => 0x80,
+        }
+    }
+
+    fn frames(&self) -> &LocalFrames {
+        match self {
+            JointData::LimitedHinge(h) => &h.frames,
+            JointData::Ragdoll(r) => &r.frames,
+        }
+    }
+
+    /// The motors the data names, a handle for every slot that holds one.
+    pub(crate) fn motors(&self) -> impl Iterator<Item = usize> {
+        let slots = match self {
+            JointData::LimitedHinge(h) => [h.motor, None, None],
+            JointData::Ragdoll(r) => r.motors,
+        };
+        slots.into_iter().flatten()
+    }
+}
+
+/// A joint's runtime memory: a (impulse, position memory) pair a solver result, then the motors' and the cone's
+/// own floats, at the byte offsets the atoms name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Runtime(pub [u32; RUNTIME_WORDS]);
+
+impl Runtime {
+    /// What the data's initRuntime (vtable `+0x1C`, `0x8F52E0`) leaves: zeros.
+    pub const ZERO: Runtime = Runtime([0; RUNTIME_WORDS]);
+
+    pub fn float(&self, offset: usize) -> f32 {
+        f32::from_bits(self.0[offset / 4])
+    }
+
+    pub(crate) fn set_float(&mut self, offset: usize, x: f32) {
+        self.0[offset / 4] = x.to_bits();
+    }
+
+    /// A row's result at `at`, which moves on to the next.
+    pub(crate) fn set_result(&mut self, at: &mut usize, impulse: f32, memory: f32) {
+        self.set_float(*at, impulse);
+        self.set_float(*at + 4, memory);
+        *at += 8;
+    }
+
+    fn byte(&self, offset: usize) -> u8 {
+        self.0[offset / 4].to_le_bytes()[offset % 4]
+    }
+
+    fn set_byte(&mut self, offset: usize, b: u8) {
+        let mut w = self.0[offset / 4].to_le_bytes();
+        w[offset % 4] = b;
+        self.0[offset / 4] = u32::from_le_bytes(w);
+    }
+}
+
+/// A constraint instance (0x2C bytes, constructor `0x8E4910`) with its data and, while it is in a world, its
+/// internal record. In the exe instances may share a data object; here each holds its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joint {
+    /// `+0x14`, `+0x18` the bodies A and B (handles of [`super::Entities::bodies`]).
+    pub body_a: usize,
+    pub body_b: usize,
+    /// `+0x0C`.
+    pub data: JointData,
+    /// `+0x1C` the priority: 1 in every ragdoll of the captures. Below 3 the island step builds the joint in its
+    /// walk, otherwise after it.
+    pub priority: u8,
+    /// `+0x08` the owner: the island of its master.
+    pub(crate) island: Option<usize>,
+    /// The record's `+0x1A` and `+0x22` (as [`super::ContactManager`]'s).
+    pub(crate) master_is_b: bool,
+    pub(crate) slave_index: u16,
+    /// The record's `+0x1C`, zeroed by every add to the world (`0x8E1381`).
+    pub runtime: Runtime,
+    /// `+0x06` the reference count: the maker's, the world's while the joint is in it (`0x8E1047`, `0x8E0D22`) and
+    /// one per queued operation that names it.
+    pub(crate) references: u16,
+}
+
+impl Joint {
+    pub(crate) fn new(body_a: usize, body_b: usize, data: JointData, priority: u8) -> Joint {
+        Joint { body_a, body_b, data, priority, island: None, master_is_b: false, slave_index: 0, runtime: Runtime::ZERO, references: 1 }
+    }
+
+    /// The handle of the island the joint is in: its master body's.
+    pub fn island(&self) -> Option<usize> {
+        self.island
+    }
+
+    /// setMotorsActive `0x8DFF10(instance, on)` (hinge) / `0x8E29A0` (ragdoll): the motors on and the friction off,
+    /// or the motors off and the friction on; an instance in a world loses the results of its motor and friction
+    /// rows (`0x8DFF3B`–`0x8DFF45`: 0x10 bytes; `0x8E29CB`–`0x8E29ED`: 0x30).
+    /// The motor byte's store, which SecuROM moved off `0x8DFF16` / `0x8E29A6`, is at `0x4ADFD6` / `0x406ECF`.
+    pub fn set_motors_active(&mut self, on: bool) {
+        let results = match &mut self.data {
+            JointData::LimitedHinge(h) => {
+                h.motor_enabled = on;
+                h.friction.enabled = !on;
+                0x10
+            }
+            JointData::Ragdoll(r) => {
+                r.motors_enabled = on;
+                r.friction.enabled = !on;
+                0x30
+            }
+        };
+        if self.island.is_some() {
+            for o in (0..results).step_by(4) {
+                self.runtime.set_float(o, 0.0);
+            }
+        }
+    }
+}
+
+/// A body as the atom walk reads it: its accumulator (`q + 0x30` / `+0x34`) and its transform (`q + 0x38` / `+0x3C`:
+/// the rotation's columns and the translation).
+#[derive(Clone, Copy)]
+pub struct JointBody<'a> {
+    pub accumulator: &'a Accumulator,
+    pub axes: Axes,
+    pub translation: V3,
+}
+
+impl<'a> JointBody<'a> {
+    /// A body by its accumulator and its motion state's transform (entity `+0xE0`).
+    pub(crate) fn new(accumulator: &'a Accumulator, motion: &Motion) -> JointBody<'a> {
+        JointBody { accumulator, axes: motion.rotation.map(xyz), translation: xyz(motion.translation) }
+    }
+}
+
+/// The walk of one joint's stream: the query, the two bodies, and the frames SET_LOCAL_TRANSFORMS put in the world.
+struct Walk<'a, 'q> {
+    q: &'q QueryIn,
+    a: JointBody<'a>,
+    b: JointBody<'a>,
+    /// The frames' axes (`[S+0x170]`, `[S+0x1C0]`) and pivots.
+    fa: Axes,
+    fb: Axes,
+    pa: V3,
+    pb: V3,
+    /// The byte offset of the next atom's results in the runtime.
+    result: usize,
+}
+
+/// `FUN_00A1C940(atoms, size, q, &w)` over `data`'s stream, whose atoms come in the order of its constructor: the
+/// opcode-1 header (byte 1 the results' stride 8, `+8` the runtime, `0xA1CC9E`–`0xA1CCC7`), then each atom's rows.
+pub(crate) fn build_joint(data: &JointData, runtime: &mut Runtime, motors: &Slab<PositionMotor>, q: &QueryIn, a: JointBody, b: JointBody, acc_ab: (usize, usize), joint: usize, schema: &mut Vec<SchemaRecord>) {
+    schema.push(SchemaRecord::JointHeader { acc_a: acc_ab.0, acc_b: acc_ab.1, joint });
+    // Case 2 (`0xA1CD64`–`0xA1D00D`).
+    let f = data.frames();
+    let pivot = |body: &JointBody, p: V3| {
+        let r = rotate(&body.axes, p);
+        [0, 1, 2].map(|k| st(ld(body.translation[k]) + ld(r[k])))
+    };
+    let mut w = Walk {
+        q,
+        fa: f.axes_a.map(|v| rotate(&a.axes, v)),
+        fb: f.axes_b.map(|v| rotate(&b.axes, v)),
+        pa: pivot(&a, f.pivot_a),
+        pb: pivot(&b, f.pivot_b),
+        a,
+        b,
+        result: 0,
+    };
+    match data {
+        JointData::LimitedHinge(h) => {
+            w.angular_motor(h, runtime, motors, schema);
+            w.angular_friction(&h.friction, runtime, schema);
+            w.angular_limit(&h.limit, runtime, schema);
+            w.two_angular(h.free_axis, schema);
+        }
+        JointData::Ragdoll(r) => {
+            w.ragdoll_motor(r, runtime, motors, schema);
+            w.angular_friction(&r.friction, runtime, schema);
+            w.twist_limit(&r.twist, schema);
+            w.cone_limit(&r.cone, runtime, schema);
+            w.cone_limit(&r.plane, runtime, schema);
+        }
+    }
+    w.ball_socket(schema);
+}
+
+impl Walk<'_, '_> {
+    /// An angular row's Jacobian and K (`0xA1E569`–`0xA1E7A9`, `0xA1EAA4`–`0xA1ECCE`, `0xA222FA`–`0xA224BE`,
+    /// `0xA22587`–`0xA22748`): the axis in A's frame and the negated axis in B's, K = f32(Σ invI·ang² + ε).
+    fn angular_row(&self, axis: V3) -> (V3, V3, f32) {
+        let (a, b) = (self.a.accumulator, self.b.accumulator);
+        let ang_a = a.rotate(axis);
+        let ang_b = b.rotate(neg(axis));
+        let k = st(ld(effective_mass_sum(a, b, &ang_a, &ang_b, false)) + EPS);
+        (ang_a, ang_b, k)
+    }
+
+    /// The limit tail `0xA1E54D`: opcode 0xC, [3] f32(tau/K), [7] f32(angle·−1/dt), [8] and [9] the two bounds as
+    /// f32((bound·−1/dt)·tau), [10] tau; 1/dt the substep's.
+    fn limit_row(&mut self, axis: V3, angle: f32, (min, max): (f32, f32), tau: f32, schema: &mut Vec<SchemaRecord>) {
+        let (ang_a, ang_b, k) = self.angular_row(axis);
+        let n = -ld(self.q.sub_inv_delta_time);
+        schema.push(SchemaRecord::AngularLimit([
+            tag(ang_a[0], 0x0C),
+            ang_a[1],
+            ang_a[2],
+            st(ld(tau) / ld(k)),
+            ang_b[0],
+            ang_b[1],
+            ang_b[2],
+            st(ld(angle) * n),
+            st((ld(min) * n) * ld(tau)),
+            st((n * ld(max)) * ld(tau)),
+            tau,
+        ]));
+        self.result += 8;
+    }
+
+    /// Opcode 3: `n` results no row solves.
+    fn skip(&mut self, n: usize, schema: &mut Vec<SchemaRecord>) {
+        schema.push(SchemaRecord::Skip { results: n });
+        self.result += 8 * n;
+    }
+
+    /// The motor row both motor atoms write (`0xA1ED43`–`0xA1EDA2`, `0xA1F60D`–`0xA1F671`): opcode 0xE, [3]
+    /// f32(1/K), [7] f32(1/dt·memory), [8] and [9] the force bounds over the microstep, [10] the target velocity,
+    /// [11] tau, [12] damping.
+    fn motor_row(&self, axis: V3, o: &MotorOutput, schema: &mut Vec<SchemaRecord>) {
+        let (ang_a, ang_b, k) = self.angular_row(axis);
+        let micro = ld(self.q.micro_sub_delta_time);
+        schema.push(SchemaRecord::AngularMotor([
+            tag(ang_a[0], 0x0E),
+            ang_a[1],
+            ang_a[2],
+            st(1.0 / ld(k)),
+            ang_b[0],
+            ang_b[1],
+            ang_b[2],
+            st(ld(o.position_memory) * ld(self.q.sub_inv_delta_time)),
+            st(ld(o.max_force) * micro),
+            st(ld(o.min_force) * micro),
+            o.target_velocity,
+            o.tau,
+            o.damping,
+        ]));
+    }
+
+    /// The hinge's angle about frame axis `i` (`0xA1E907`–`0xA1E99F`, `0xA1DDE0`–`0xA1DEB4`): the second axis of A
+    /// against the plane of B's other two.
+    fn hinge_angle(&self, i: usize) -> f32 {
+        let (u, v) = (self.fa[(i + 1) % 3], self.fb[(i + 2) % 3]);
+        let c = cross(v, self.fb[i]);
+        angle(dot(v, u), dot(c, u))
+    }
+
+    /// Case 0x12, ANG_MOTOR (`0xA1E8A9`–`0xA1EDF9`): a skip without a motor or when off; else the row, after which
+    /// the runtime remembers the target (set when it changed or on the first run).
+    fn angular_motor(&mut self, h: &LimitedHinge, rt: &mut Runtime, motors: &Slab<PositionMotor>, schema: &mut Vec<SchemaRecord>) {
+        let (Some(motor), true) = (h.motor, h.motor_enabled) else { return self.skip(1, schema) };
+        let i = usize::from(h.motor_axis);
+        let now = unwrap(self.hinge_angle(i), rt.float(self.result + HINGE_LIMIT_RESULT + 4));
+        if rt.byte(self.result + HINGE_INITIALIZED) == 0 {
+            rt.set_float(self.result + HINGE_LAST_TARGET, now);
+        }
+        let last = rt.float(self.result + HINGE_LAST_TARGET);
+        let o = motors[motor].run(st(ld(h.target_angle) - ld(last)), st(ld(last) - ld(now)), rt.float(self.result + 4), self.q);
+        self.motor_row(self.fa[i], &o, schema);
+        if last != h.target_angle || rt.byte(self.result + HINGE_INITIALIZED) == 0 {
+            rt.set_float(self.result + HINGE_LAST_TARGET, h.target_angle);
+            rt.set_byte(self.result + HINGE_INITIALIZED, 1);
+        }
+        self.result += 8;
+    }
+
+    /// The axis halfway between two unit axes, or `b` when they are opposite (a sum no longer than
+    /// [`MIN_LENGTH`], or unordered), and half the sum's length.
+    fn halfway(a: V3, b: V3) -> (V3, f32) {
+        let sum = [0, 1, 2].map(|k| st(ld(a[k]) + ld(b[k])));
+        let n = st(ld(dot(sum, sum)).sqrt());
+        if not_greater(ld(n), MIN_LENGTH) {
+            return (b, 0.0);
+        }
+        (scale(st(1.0 / ld(n)), sum), st(HALF * ld(n)))
+    }
+
+    /// The twist of `reference` about `axis`, measured from B's reference axis `zero` (`0xA1E3F1`–`0xA1E4D2`,
+    /// `0xA1EFD4`–`0xA1F0EF`, `0xA1F20C`–`0xA1F30D`).
+    fn twist_angle(axis: V3, zero: V3, reference: V3) -> f32 {
+        let c = cross(axis, zero);
+        let d = cross(c, axis);
+        angle(dot(c, reference), dot(d, reference))
+    }
+
+    /// Case 0x13, RAGDOLL_MOTOR (`0xA1EDFE`–`0xA1F6FF`): one skip of 3 when off; else an axis at a time (the twist
+    /// axis, then the two planes', each measured by the twist of a perpendicular one: `0xA1EE5F`–`0xA1EE86`), a skip
+    /// without a motor, else the angle of A's frame and of the target frame against B's, and a row about the axis
+    /// halfway between the target's and B's. An axis's first run takes its angle as the last target.
+    fn ragdoll_motor(&mut self, r: &Ragdoll, rt: &mut Runtime, motors: &Slab<PositionMotor>, schema: &mut Vec<SchemaRecord>) {
+        if !r.motors_enabled {
+            return self.skip(3, schema);
+        }
+        let base = self.result;
+        // `0x894400`: the target frame in the world.
+        let target = r.target_axes.map(|v| rotate(&self.b.axes, v));
+        for (i, p) in [(0, 1), (1, 0), (2, 0)] {
+            let Some(motor) = r.motors[i] else {
+                self.skip(1, schema);
+                continue;
+            };
+            let (axis, _) = Self::halfway(self.fa[i], self.fb[i]);
+            let now = Self::twist_angle(axis, self.fb[p], self.fa[p]);
+            let (axis, _) = Self::halfway(target[i], self.fb[i]);
+            let goal = Self::twist_angle(axis, self.fb[p], target[p]);
+            if rt.byte(base + RAGDOLL_INITIALIZED + i) == 0 {
+                rt.set_float(base + RAGDOLL_LAST_TARGETS + 4 * i, now);
+                rt.set_byte(base + RAGDOLL_INITIALIZED + i, 1);
+            }
+            let last = rt.float(base + RAGDOLL_LAST_TARGETS + 4 * i);
+            let o = motors[motor].run(st(ld(goal) - ld(last)), st(ld(last) - ld(now)), rt.float(self.result + 4), self.q);
+            self.motor_row(axis, &o, schema);
+            if last != goal {
+                rt.set_float(base + RAGDOLL_LAST_TARGETS + 4 * i, goal);
+            }
+            self.result += 8;
+        }
+    }
+
+    /// Case 0x11, ANG_FRICTION (`0xA1E809`–`0xA1E8A4`): a skip when off or without torque (an unordered torque is
+    /// not 0), else `FUN_00A22510`: a row an axis of A's frame, opcode 0xD, [3] f32(1/K), [7] f32(1/dt·memory),
+    /// [8] the torque over the microstep.
+    fn angular_friction(&mut self, f: &AngularFriction, rt: &Runtime, schema: &mut Vec<SchemaRecord>) {
+        if !f.enabled || f.max_torque == 0.0 {
+            return self.skip(usize::from(f.num_axes), schema);
+        }
+        for i in 0..usize::from(f.num_axes) {
+            let (ang_a, ang_b, k) = self.angular_row(self.fa[usize::from(f.first_axis) + i]);
+            schema.push(SchemaRecord::AngularFriction([
+                tag(ang_a[0], 0x0D),
+                ang_a[1],
+                ang_a[2],
+                st(1.0 / ld(k)),
+                ang_b[0],
+                ang_b[1],
+                ang_b[2],
+                st(ld(self.q.sub_inv_delta_time) * ld(rt.float(self.result + 4))),
+                st(ld(self.q.micro_sub_delta_time) * ld(f.max_torque)),
+            ]));
+            self.result += 8;
+        }
+    }
+
+    /// Case 0xE, ANG_LIMIT (`0xA1DCEA`–`0xA1DF6F`): a skip when off.
+    fn angular_limit(&mut self, l: &AngularLimit, rt: &Runtime, schema: &mut Vec<SchemaRecord>) {
+        if !l.enabled {
+            return self.skip(1, schema);
+        }
+        let i = usize::from(l.axis);
+        let now = unwrap(self.hinge_angle(i), rt.float(self.result + 4));
+        self.limit_row(self.fa[i], now, (l.min_angle, l.max_angle), st(ld(l.tau) * ld(self.q.tau)), schema);
+    }
+
+    /// Case 0xF, TWIST_LIMIT (`0xA1E292`–`0xA1E548`): about the axis halfway between the two twist axes; tau falls
+    /// with the square of the cosine of half the angle between them.
+    fn twist_limit(&mut self, l: &TwistLimit, schema: &mut Vec<SchemaRecord>) {
+        let (t, r) = (usize::from(l.twist_axis), usize::from(l.reference_axis));
+        let (axis, half) = Self::halfway(self.fa[t], self.fb[t]);
+        let now = Self::twist_angle(axis, self.fb[r], self.fa[r]);
+        let tau = st(((ld(l.tau) * ld(self.q.tau)) * ld(half)) * ld(half));
+        self.limit_row(axis, now, (l.min_angle, l.max_angle), tau, schema);
+    }
+
+    /// Case 0x10, CONE_LIMIT (`0xA1DF9C`–`0xA1E28D`): a skip when the two axes are parallel (the cross product's
+    /// squared length under ε); else the angle between them by the atom's mode, about their normalized cross
+    /// product. With an offset memory, the angle past the cone when the joint was made is held there and taken back
+    /// by 5% a step, at most half the frame step, faster by what the joint itself moved back; it never falls under ε.
+    fn cone_limit(&mut self, l: &ConeLimit, rt: &mut Runtime, schema: &mut Vec<SchemaRecord>) {
+        let (a, b) = (self.fa[usize::from(l.axis_a)], self.fb[usize::from(l.axis_b)]);
+        let mode = usize::from(l.mode);
+        let c = cross(a, b);
+        let n2 = dot(c, c);
+        if n2 < EPS_F32 {
+            return self.skip(1, schema);
+        }
+        let n = st(ld(n2).sqrt());
+        let mut now = st(ld(angle(n, dot(b, a))) * ld(CONE_ANGLE_FACTOR[mode]) + ld(CONE_ANGLE_OFFSET[mode]));
+        let tau = st(ld(l.tau) * ld(self.q.tau));
+        let axis = scale(CONE_AXIS_SIGN[mode], scale(st(1.0 / ld(n)), c));
+        if l.offset_memory > 1 {
+            let at = self.result + usize::from(l.offset_memory);
+            let mut held = rt.float(at);
+            let memory = rt.float(self.result + 4);
+            let frame_half = st(ld(self.q.frame_delta_time) * HALF);
+            let mut over = st(ld(now) - ld(held));
+            let moved = st(-ld(memory) - ld(over));
+            let share = st(ld(held) * CONE_OFFSET_RECOVERY);
+            let back = if frame_half > share { share } else { frame_half };
+            held = st(ld(held) - ld(back));
+            over = st(ld(back) + ld(over));
+            if st(((ld(back) + ld(back)) + ld(frame_half)) * HALF) < -moved && memory != 0.0 {
+                held = st(ld(held) - ld(moved));
+                over = st(ld(moved) + ld(over));
+            }
+            rt.set_float(at, if EPS_F32 < held { held } else { EPS_F32 });
+            now = over;
+        }
+        self.limit_row(axis, now, (l.min_angle, l.max_angle), tau, schema);
+    }
+
+    /// Case 0xC, 2D_ANG (`0xA1DA91`–`0xA1DBBA`) with `FUN_00A222B0` twice: opcode 0xB, two rows that keep A's free
+    /// axis square to B's other two, [3] f32(1.1·/K) (virtMassFactor over K), [7] f32(−(other · free)·rhsFactor).
+    fn two_angular(&mut self, free: u8, schema: &mut Vec<SchemaRecord>) {
+        let i = usize::from(free);
+        let (u, v) = (self.fb[(i + 1) % 3], self.fb[(i + 2) % 3]);
+        for (axis, other) in [(v, u), (neg(u), v)] {
+            let (ang_a, ang_b, k) = self.angular_row(axis);
+            schema.push(SchemaRecord::Angular([
+                tag(ang_a[0], 0x0B),
+                ang_a[1],
+                ang_a[2],
+                st(ld(self.q.virt_mass_factor) / ld(k)),
+                ang_b[0],
+                ang_b[1],
+                ang_b[2],
+                st(-ld(dot(other, self.fa[i])) * ld(self.q.rhs_factor)),
+            ]));
+            self.result += 8;
+        }
+    }
+
+    /// Case 5, BALL_SOCKET, `FUN_00A19490(q, frameA, frameB, &w)`: opcode 5, a row a world axis. The error is the
+    /// pivots' distance after the turn the bodies' spin gives them over 1/rhsFactor (`0xA1953D`–`0xA19683`).
+    fn ball_socket(&mut self, schema: &mut Vec<SchemaRecord>) {
+        let h = ld(st(1.0 / ld(self.q.rhs_factor)));
+        let arm = |body: &JointBody, p: V3| {
+            let com = body.accumulator.center_of_mass();
+            [0, 1, 2].map(|k| st(ld(p[k]) - ld(com[k])))
+        };
+        let (ra, rb) = (arm(&self.a, self.pa), arm(&self.b, self.pb));
+        // `0x41BC80` with the accumulator's rows, whatever its identity byte; then r × ω.
+        let turn = |body: &JointBody, r: V3| {
+            let w = rotate_inverse_sse(&body.accumulator.rotation.map(xyz), xyz(body.accumulator.angular_velocity));
+            cross(r, w)
+        };
+        let (ta, tb) = (turn(&self.a, ra), turn(&self.b, rb));
+        let error = [0, 1, 2].map(|k| {
+            let d = st(ld(self.pb[k]) - ld(self.pa[k]));
+            let e = st(ld(tb[k]) * h + ld(d));
+            st(ld(e) - ld(ta[k]) * h)
+        });
+        let (a, b) = (self.a.accumulator, self.b.accumulator);
+        for k in 0..3 {
+            let lin = IDENTITY[k];
+            let ang_a = a.rotate(cross(ra, lin));
+            let ang_b = b.rotate(cross(lin, rb));
+            let mass = st(ld(effective_mass_sum(a, b, &ang_a, &ang_b, true)) + EPS);
+            schema.push(SchemaRecord::Ball([
+                tag(lin[0], 0x05),
+                lin[1],
+                lin[2],
+                st(ld(error[k]) * ld(self.q.rhs_factor)),
+                ang_a[0],
+                ang_a[1],
+                ang_a[2],
+                st(ld(self.q.virt_mass_factor) / ld(mass)),
+                ang_b[0],
+                ang_b[1],
+                ang_b[2],
+                mass,
+            ]));
+            self.result += 8;
+        }
+    }
+}
