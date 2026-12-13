@@ -65,8 +65,12 @@ pub struct RouteNode {
 }
 
 impl RouteNode {
-    fn at(pos: Vec3, clearance: f32, key: u32) -> Self {
+    pub(crate) fn at(pos: Vec3, clearance: f32, key: u32) -> Self {
         RouteNode { next: None, prev: None, pos, tangent: Vec3::ZERO, clearance, chord: 0.0, arc: 0.0, dirty: 0, g: 0.0, key, cusp: false }
+    }
+
+    pub(crate) fn with_length(self, g: f32) -> Self {
+        RouteNode { g, ..self }
     }
 }
 
@@ -86,6 +90,17 @@ impl Route {
     /// A route over given nodes (a capture's), with its first and last.
     pub fn from_pool(pool: Vec<RouteNode>, first: Option<usize>, last: Option<usize>) -> Self {
         Route { pool, first, last }
+    }
+
+    /// The route a search found (`0x5588F0` -> `0x57DE90`): its nodes linked in order, every one to be worked out anew.
+    pub fn of_way(mut pool: Vec<RouteNode>) -> Self {
+        let last = pool.len().checked_sub(1);
+        for (i, n) in pool.iter_mut().enumerate() {
+            (n.prev, n.next) = (i.checked_sub(1), (Some(i) != last).then_some(i + 1));
+            // a node is made with bit 1 (x360 `0x822E4AA0`), and gets bit 2 as it is linked (`0x558978`)
+            n.dirty |= DIRTY_TANGENT & 6;
+        }
+        Route { first: last.map(|_| 0), last, pool }
     }
 
     pub fn first(&self) -> Option<usize> {
