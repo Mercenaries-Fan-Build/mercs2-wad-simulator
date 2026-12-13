@@ -937,6 +937,13 @@ impl AudioEngine {
         }
     }
 
+    /// `FUN_00607610` case 4: `FUN_00603D20(0, 0, 1)` on `object`'s record, which stops its cues that loop for ever.
+    pub fn stop_object_endless(&mut self, object: u64) {
+        if let Some(record) = self.objects.iter().position(|o| o.object == object) {
+            self.stop_record_cues(record, 0, true);
+        }
+    }
+
     /// `FUN_00603D20(hash, 0, forever)` on object record `record`; `(0, 0, 1)` is the call for an object
     /// that has left the sound object table. The body after its SecuROM splice (`0x00603D3B`, which loads
     /// the Pal engine `[0x011763FC]` into `ebp`, returning to `0x00603D41`) walks the record's cue links in
