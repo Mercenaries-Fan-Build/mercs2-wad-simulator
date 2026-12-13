@@ -1834,6 +1834,11 @@ impl GameScriptHost {
         seats.map(|_| ())
     }
 
+    /// Whether `guid` has an `Ai` record: whether he can have an agent at all (`0x58F638`).
+    fn thinks(&self, guid: u64) -> bool {
+        self.stream().and_then(|s| s.try_borrow().ok().map(|s| s.has_ai_record(guid as u32))).unwrap_or(false)
+    }
+
     /// A shared handle to the AI state the `Ai.*` Lua drives, for the runtime to tick (one `AiWorld`
     /// for both).
     pub fn ai_world(&self) -> Rc<RefCell<crate::ai::AiWorld>> {
@@ -3028,17 +3033,20 @@ impl EngineHost for GameScriptHost {
             mercs2_script::AiPriority::Name(n) => priority_weight(mercs2_formats::hash::pandemic_hash_m2(n)).unwrap_or(SCRIPT_WEIGHT),
             _ => SCRIPT_WEIGHT,
         };
-        let given = self.ai.borrow_mut().give_goal(guid as u32, goal, target as u32, weight);
+        let thinks = self.thinks(guid);
+        let given = self.ai.borrow_mut().give_goal(guid as u32, thinks, goal, target as u32, weight);
         if given.is_none() {
             println!("[mind] Ai.Goal \"{goal}\" for 0x{guid:08X}: the goal kind of this verb is not read (0x5A6D90); refused");
         }
         given
     }
     fn ai_remove_goal(&mut self, guid: u64, handle: u32) -> bool {
-        self.ai.borrow_mut().take_goal(guid as u32, handle)
+        let thinks = self.thinks(guid);
+        self.ai.borrow_mut().take_goal(guid as u32, thinks, handle)
     }
     fn ai_enable(&mut self, guid: u64, on: bool) {
-        self.ai.borrow_mut().enable(guid as u32, on);
+        let thinks = self.thinks(guid);
+        self.ai.borrow_mut().enable(guid as u32, thinks, on);
     }
     fn ai_direct_action(&mut self, guid: u64, action_hash: u32) -> bool {
         self.ai.borrow_mut().direct_action(guid as u32, action_hash)
