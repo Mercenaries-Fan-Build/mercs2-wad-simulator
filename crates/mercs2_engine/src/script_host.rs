@@ -306,6 +306,11 @@ pub struct GameScriptHost {
     /// Deferred because `Vehicle.Enter` is called FROM Lua, so firing inline would reenter the host
     /// mid-borrow.
     pending_seat_events: Vec<(u64, u64, String, &'static str)>,
+    /// The door command ring `0x11C9E98` ([`crate::door_ring`]) with the categories its two drains hold: the door
+    /// controllers' (types 0 and 1) and the native one that posts the door sounds (types 2 and 5).
+    door_ring: crate::door_ring::DoorRing,
+    door_controller_category: u8,
+    door_sound_category: u8,
     /// `RtDamageFlags` (`0x017C0238`) as the scripts set it: per guid `[unkillable word +0x00, invincible word +0x02]`,
     /// one bit per reason ([`damage_flag_mask`]); the row goes when both words are 0 (`0x005E0580`). The words are
     /// copied to the entity's [`mercs2_combat::damage::Unkillable`] / [`mercs2_combat::damage::Invulnerable`] markers the
@@ -1061,6 +1066,9 @@ impl GameScriptHost {
         }
         let mut weapon_events = WeaponEventQueue::new();
         let sound_channel = weapon_events.subscribe().expect("a new queue has a free channel");
+        let mut door_ring = crate::door_ring::DoorRing::new();
+        let door_controller_category = door_ring.register().expect("a new ring has a free category");
+        let door_sound_category = door_ring.register().expect("a new ring has a free category");
         GameScriptHost {
             by_name: HashMap::new(),
             object_names: HashMap::new(),
@@ -1162,6 +1170,9 @@ impl GameScriptHost {
             // engine with no profile to restore.
             boot_save_state: None,
             pending_seat_events: Vec::new(),
+            door_ring,
+            door_controller_category,
+            door_sound_category,
             damage_flags: std::collections::BTreeMap::new(),
             pending_object_deaths: Vec::new(),
             reticle_casts_reported: RefCell::new(std::collections::BTreeSet::new()),
@@ -1382,6 +1393,19 @@ impl GameScriptHost {
     /// `Pg.LoadGame`.
     pub fn boot_save_state(&self) -> Option<&BootSaveState> {
         self.boot_save_state.as_ref()
+    }
+
+    /// The door command post `FUN_004E57D0`: the record `{type, entity, door name, 0}` goes on the door ring.
+    pub fn post_door(&mut self, msg: mercs2_anim::bone_controllers::DoorMessage) {
+        self.door_ring.post(msg);
+    }
+
+    /// The door controllers' drain of the door ring (`0x693EC0` per record): the open (0) and close (1) records, which
+    /// the caller delivers to the entity's door controllers.
+    pub fn take_door_commands(&mut self) -> Vec<mercs2_anim::bone_controllers::DoorMessage> {
+        use mercs2_anim::bone_controllers::door_message;
+        let category = self.door_controller_category;
+        self.door_ring.drain(category).into_iter().filter(|m| m.kind <= door_message::CLOSE).collect()
     }
 
     /// Drain the seat transitions queued by `Vehicle.Enter`/`Vehicle.Exit`:
@@ -1656,6 +1680,11 @@ impl GameScriptHost {
         }
         for e in clips {
             sounds.clip_event(e, &*self);
+        }
+        // The native drain of the door ring (`0x5FDA10` -> `0x5FEEA0`): the door sounds of the notifications.
+        let category = self.door_sound_category;
+        for m in self.door_ring.drain(category) {
+            sounds.door_notification(m, &*self);
         }
         let seats = game.link_queue.pop(LINK_SOUND, crate::subscriber_queue::LINK_CAPACITY);
         for event in seats.iter().flatten() {
@@ -2342,6 +2371,18 @@ impl EngineHost for GameScriptHost {
             self.pending_seat_events.push((rider, veh, code, "x"));
         }
         left
+    }
+
+    /// `Vehicle.OpenDoor(veh, door)` (`0x5E8C10`) and `Vehicle.CloseDoor(veh, door)` (`0x5E8CF0`, the same shape: INFERRED
+    /// from its neighbour): the record `{0 or 1, vehicle, hash of the door's name, 0}` on the door ring (`0x4E57D0`). A
+    /// nil vehicle (`0x59FF50` fails) posts nothing.
+    fn vehicle_set_door(&mut self, veh: u64, door: &str, open: bool) {
+        let Ok(vehicle) = u32::try_from(veh) else { return };
+        if vehicle == 0 {
+            return;
+        }
+        let kind = if open { mercs2_anim::bone_controllers::door_message::OPEN } else { mercs2_anim::bone_controllers::door_message::CLOSE };
+        self.post_door(mercs2_anim::bone_controllers::DoorMessage { kind, entity: vehicle, name: pandemic_hash_m2(door), flag: 0 });
     }
 
     /// `Vehicle.GetDriver(veh)` (`0x5E7030`): the driver the lookup `0x5362E0` finds over the vehicle's seats
