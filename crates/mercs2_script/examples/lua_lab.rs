@@ -267,8 +267,8 @@ impl EngineHost for LabHost {
             }
         }
     }
-    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, priority: mercs2_script::AiPriority<'_>) -> Option<bool> {
-        Some(self.gated(&format!("Ai.Goal({guid}, \"{goal}\", {target}, {priority:?})"), guid))
+    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, priority: mercs2_script::AiPriority<'_>) -> Option<i64> {
+        Some(i64::from(self.gated(&format!("Ai.Goal({guid}, \"{goal}\", {target}, {priority:?})"), guid)))
     }
     fn ai_order(&mut self, guid: u64, verb: &str) -> bool {
         self.gated(&format!("Ai.Order({guid}, \"{verb}\")"), guid)
