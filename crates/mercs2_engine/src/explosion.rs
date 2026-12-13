@@ -1,9 +1,11 @@
 //! The engine's side of the explosions: what [`mercs2_combat::explosion`] asks of the world ([`BlastWorld`]), and the push
 //! a blast gives ([`Pushes`]): the object `0x0040B750` (vtable `0x00BA8994`) the world's slot `+0x14` (`0x00405B70`) makes.
 //!
-//! Not ported, each said once where it is reached: the objects that join a push in its first second because they came into
-//! the world in it (`0x0040B8B0`, the world's list `+0x3090`: the debris of what broke), the loose things of the list
-//! `0x0117CF88` (`0x0040BF00`), the bend of the plants (`0x0040BD70` → `0x004B0C10`).
+//! The objects that join a push in its first second because they were built or rebuilt in it (`0x0040B8B0`, the world's
+//! list `+0x3090`) are [`Push::join`].
+//!
+//! Not ported, each said once where it is reached: the loose things of the list `0x0117CF88` (`0x0040BF00`), the bend of
+//! the plants (`0x0040BD70` → `0x004B0C10`).
 
 use std::collections::BTreeSet;
 
@@ -20,6 +22,8 @@ use crate::havok::HavokGame;
 
 /// `+0x238`: how long a push goes on looking for those it has not pushed (a man whose ragdoll has not started).
 const PUSH_SECONDS: f32 = 1.0;
+/// `[0x00B92874]`: the least a box's largest side counts for in the join of `0x0040B8B0`.
+const JOIN_MIN_SIDE: f32 = 2.0;
 /// The victims a push holds (`0x005892B7`).
 const PUSH_CAPACITY: usize = 0x40;
 /// `[0x00BCDB94]`, `[0x00BEB4CC]`: the factors on MaxForce for a ragdoll and for a body.
@@ -47,6 +51,34 @@ impl Push {
     fn share(&self, d: f32) -> f32 {
         (1.0 - d / self.radius).max(self.min_falloff)
     }
+
+    /// `0x0040B8B0`, in the push's first second (`0x0040BBD0`): every owner on the world's list of those built or rebuilt
+    /// since the step's end ([`HavokGame::built`]) that is not yet a victim and has a body whose place is nearer than the
+    /// radius, measured as the squared distance less the square of the box's largest side (at least `[0x00B92874]` = 2),
+    /// becomes one (`0x0040CA70`: a guid already among the victims is not added again, and the victims hold 0x40).
+    fn join(&mut self, world: &HavokWorld, game: &HavokGame) {
+        if self.age >= PUSH_SECONDS {
+            return;
+        }
+        for &guid in game.built() {
+            if self.victims.len() >= PUSH_CAPACITY {
+                break;
+            }
+            if self.victims.iter().any(|v| v.0 == guid) {
+                continue;
+            }
+            let links = game.links.owner_links(guid);
+            let size = if links.is_empty() { Vec3::ZERO } else { let b = world.object_box(links, false); Vec3::new(b[3] - b[0], b[4] - b[1], b[5] - b[2]) };
+            let side = size.x.max(size.y).max(size.z).max(JOIN_MIN_SIDE);
+            let near = links.iter().any(|h| match h {
+                BroadphaseHandle::Entity(b) => (world.motion(*b).transform().0 - self.centre).length_squared() - side * side < self.radius * self.radius,
+                BroadphaseHandle::Phantom(_) => false,
+            });
+            if near {
+                self.victims.push((guid, false));
+            }
+        }
+    }
 }
 
 /// The world's list of them (`+0x38B4`).
@@ -62,6 +94,7 @@ impl Pushes {
     /// `ExplosionFudge`, `unit` the game's random state.
     pub fn step(&mut self, dt: f32, world: &mut HavokWorld, game: &mut HavokGame, fudge: &dyn Fn(u32) -> f32, unit: &mut dyn FnMut() -> f32) {
         for p in &mut self.0 {
+            p.join(world, game);
             let mut victims = std::mem::take(&mut p.victims);
             for (guid, done) in victims.iter_mut().filter(|v| !v.1) {
                 if game.ragdolls.active(*guid) {
