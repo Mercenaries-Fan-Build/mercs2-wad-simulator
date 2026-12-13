@@ -150,6 +150,7 @@ fn schema_text_of(schema: &[SchemaRecord], bases: &[&Base]) -> String {
             SchemaRecord::Friction { row, manager } => format!("15:{}:{:08X}", w(row), info(*manager)),
             SchemaRecord::Rolling { row, manager } => format!("16:{}:{:08X}", w(row), info(*manager)),
             SchemaRecord::InvMasses { a, b } => format!("17:{}:{}", w(a), w(b)),
+            joint => panic!("a contact's build wrote {joint:?}"),
         })
         .collect::<Vec<_>>()
         .join(";")
@@ -272,7 +273,7 @@ fn solve_island(x: &Base, y: &Base, ch: Vec<ConstraintModifier>, base_words: &[S
     edit(&mut schema);
     let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
     solve(&world.solver_info, &step, &schema, &mut acc, &mut elem);
-    export(&world.solver_info, &step, &elem, &schema, &acc, &mut managers);
+    export(&world.solver_info, &step, &elem, &schema, &acc, &mut managers, &mut Slab::default());
     let mut accs = accumulator_words(&acc[0]);
     for (k, a) in acc[1..].iter().enumerate() {
         accs.extend(base_words[32 * k..32 * k + 4].iter().cloned());
