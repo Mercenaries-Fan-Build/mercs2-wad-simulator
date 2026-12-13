@@ -22,6 +22,7 @@ use crate::audio::{AudioEngine, CueHandle};
 use crate::combat::firing::{EVENT_DRY_FIRE, EVENT_FIRED, EVENT_TRIGGER_PRESSED, EVENT_TRIGGER_RELEASED};
 use crate::combat::inventory::{EVENT_GIVEN, EVENT_READIED};
 use crate::combat::stats::SoundEffectRow;
+use mercs2_anim::graph::QueuedClipEvent;
 use mercs2_core::glam::Vec3;
 use crate::subscriber_queue::LinkEvent;
 use mercs2_core::random::Lcg;
@@ -60,6 +61,14 @@ const ENGINE_SEATED: u32 = 0x8F66_6056;
 const ENGINE_LEFT_OWN: u32 = 0xFC70_3E23;
 const ENGINE_LEFT: u32 = 0x6C15_643B;
 
+/// The clip-event categories `FUN_005FCA00` posts for (`0x005FCA18`, `0x005FCA32`, `0x005FCA39`). Any other category,
+/// the retail clips' misspelt `sound_suface` too, has no case and posts nothing.
+const CATEGORY_SOUND: u32 = 0xDD62_BA1A;
+const CATEGORY_SOUND_WEAPON: u32 = 0xCA6B_D545;
+const CATEGORY_SOUND_SURFACE: u32 = 0x6823_7446;
+/// The key a sound event carries when nothing names it (`0x005FCA10`): the tables' wildcard.
+const WILDCARD: u32 = 0x27DE_7135;
+
 /// A message's third word. The overlap table counts only weapons'.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Category {
@@ -67,6 +76,8 @@ enum Category {
     Weapon,
     /// 7.
     Engine,
+    /// 8: a clip event's (`0x005FCBC1`).
+    Clip,
 }
 
 /// What the translator reads from the game.
@@ -92,6 +103,13 @@ pub trait SoundSource {
     fn engine_reading(&self, vehicle: u32) -> Option<Reading>;
     /// The vehicles with a reading.
     fn engine_vehicles(&self) -> Vec<u32>;
+    /// The weapon a character holds: `FUN_00527500(owner)` (a SecuROM slot, `0x024590D0`; its body is not read). INFERRED
+    /// from the Xbox twin, `FUN_8228E058(owner, 1, 0)`: the inventory record's word 0 (the equipped primary), else
+    /// word 3 (`GetPrimaryWeapon`'s fallback, `0x005BEA67`); 0 for none.
+    fn held_weapon(&self, owner: u32) -> u32;
+    /// The surface material under a character's feet; `None` when the port cannot read it. Retail reads the human object's
+    /// slot `+0x70` (`0x005FCAD2`), then a material lookup `FUN_005FD210` when that answers 0; neither body is read.
+    fn ground_surface(&self, guid: u32) -> Option<u32>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +264,8 @@ pub struct SoundTranslator {
     /// Vehicles logged as having no engine the port can run, and whether the mounted guns have been.
     silent_logged: std::collections::BTreeSet<u32>,
     mounted_logged: bool,
+    /// The clip events logged as asking for a sound the port cannot key, by (category, name).
+    clip_silent_logged: std::collections::BTreeSet<(u32, u32)>,
 }
 
 impl Default for SoundTranslator {
@@ -261,6 +281,7 @@ impl Default for SoundTranslator {
             gear_rng: Lcg::game(),
             silent_logged: Default::default(),
             mounted_logged: false,
+            clip_silent_logged: Default::default(),
         }
     }
 }
@@ -471,6 +492,40 @@ impl SoundTranslator {
         }
     }
 
+    /// `FUN_005FCA00`: one clip event `{guid, category, name}` of the clip-event queue (`0x67BE70`), as the translator drains
+    /// it on its mask bit (`0x005FDAB4`). `sound`, `sound_weapon` and `sound_surface` post `{start, guid, 8, ...,
+    /// SoundSet, name, third key}`; every other category posts nothing.
+    ///
+    /// - SoundSet: word 0 of the guid's `SoundEffect` row (`FUN_005857E0` on `0x017BDFD8`), else the wildcard.
+    /// - `sound_weapon`'s third key: word 0 of the held weapon's `SoundEffect` row, else the wildcard.
+    /// - `sound_surface`'s third key: the surface under the guid ([`SoundSource::ground_surface`]). Retail gates it on the
+    ///   object's slot `+0xE0` answering 1 and posts the wildcard when it does not; neither is read. When the port cannot
+    ///   read the surface the event stays silent, logged once.
+    ///
+    /// Not carried: the float at message word 4 (`[edi+0x50]` of the object's first record, `0x005FCB3B`), which the
+    /// lookup does not take.
+    pub fn clip_event(&mut self, e: QueuedClipEvent, source: &dyn SoundSource) {
+        let param = match e.a {
+            CATEGORY_SOUND => WILDCARD,
+            CATEGORY_SOUND_WEAPON => match source.held_weapon(e.guid) {
+                0 => WILDCARD,
+                weapon => set_of_row(source, weapon),
+            },
+            CATEGORY_SOUND_SURFACE => match source.ground_surface(e.guid) {
+                Some(surface) => surface,
+                None => {
+                    if self.clip_silent_logged.insert((e.a, e.b)) {
+                        println!("[unported] FUN_005FCA00: clip event 0x{:08X} (sound_surface) of 0x{:08X} stays silent; the ground surface under the feet is not read here (the human object's slot +0x70, FUN_005FD210), only a terrain cell's material list is", e.b, e.guid);
+                    }
+                    return;
+                }
+            },
+            _ => return,
+        };
+        let sound_set = set_of_row(source, e.guid);
+        self.post_as(Message { order: Order::Start, object: e.guid, category: Category::Clip, sound_set, action: e.b, param, value: None });
+    }
+
     /// `FUN_005FEF40`: one weapon event `{weapon, hash, word, owner}`.
     pub fn weapon_event(&mut self, [weapon, hash, _, owner]: [u32; 4], source: &dyn SoundSource, audio: &mut AudioEngine, rng: &mut Lcg) {
         if hash == EVENT_READIED {
@@ -532,6 +587,15 @@ impl SoundTranslator {
                 Order::Stop => audio.stop_object_cue(u64::from(m.object), cue),
                 Order::Start if cue == 0 || cue == NO_SOUND => {}
                 // A refused start is in the not-played log.
+                // A clip sound is one shot: no overlap count (`FUN_005FD760` counts category 6 only). A refused start is in the
+                // not-played log.
+                Order::Start if m.category == Category::Clip => {
+                    let name = format!("clip sound 0x{:08X} set 0x{:08X} param 0x{:08X} object 0x{:08X}", m.action, m.sound_set, m.param, m.object);
+                    match audio.cue_sound_on_object(u64::from(m.object), source.position(m.object), cue) {
+                        Ok(handle) => println!("[sound] {name}: cue 0x{cue:08X}, waves (bank, index, clip) {:08X?}", audio.cue_waves(handle)),
+                        Err(e) => println!("[sound] {name}: cue 0x{cue:08X} refused: {e:?}"),
+                    }
+                }
                 Order::Start if m.category == Category::Engine => drop(audio.cue_sound_on_object_with(u64::from(m.object), source.position(m.object), cue, m.value)),
                 Order::Start => {
                     if self.overlaps.start(m.object, cue) {
@@ -557,6 +621,11 @@ impl SoundTranslator {
             live
         });
     }
+}
+
+/// Word 0 of `key`'s `SoundEffect` row, else the wildcard (`FUN_005857E0`, `0x005FCA6A`).
+fn set_of_row(source: &dyn SoundSource, key: u32) -> u32 {
+    source.sound_effect(key).map_or(WILDCARD, |r| r.sound_set)
 }
 
 /// Whether the bank of `vehicle`'s row is in (`FUN_006022F0`).
@@ -617,6 +686,86 @@ mod tests {
             o.release(7, 0xC);
         }
         assert!(o.0.iter().all(|e| e.object != 7), "an object with no live cue leaves the table");
+    }
+
+    /// A source whose answers the clip-event tests set.
+    struct Fake {
+        rows: Vec<(u32, u32)>,
+        held: u32,
+        surface: Option<u32>,
+    }
+
+    impl SoundSource for Fake {
+        fn character(&self) -> u32 {
+            0
+        }
+        fn weapon_owner(&self, _: u32) -> u32 {
+            0
+        }
+        fn primaries(&self, _: u32) -> Vec<u32> {
+            Vec::new()
+        }
+        fn sound_effect(&self, key: u32) -> Option<SoundEffectRow> {
+            self.rows.iter().find(|r| r.0 == key).map(|r| SoundEffectRow { sound_set: r.1, engine: 0, bank: 0 })
+        }
+        fn position(&self, _: u32) -> Option<Vec3> {
+            None
+        }
+        fn seat_vehicle(&self, _: u32) -> u32 {
+            0
+        }
+        fn seat_driver(&self, _: u32) -> Option<bool> {
+            None
+        }
+        fn character_vehicle(&self) -> Option<(u32, bool)> {
+            None
+        }
+        fn engine_reading(&self, _: u32) -> Option<Reading> {
+            None
+        }
+        fn engine_vehicles(&self) -> Vec<u32> {
+            Vec::new()
+        }
+        fn held_weapon(&self, _: u32) -> u32 {
+            self.held
+        }
+        fn ground_surface(&self, _: u32) -> Option<u32> {
+            self.surface
+        }
+    }
+
+    fn clip(category: u32, name: u32) -> QueuedClipEvent {
+        QueuedClipEvent { a: category, b: name, guid: 7, mask: 0 }
+    }
+
+    /// `FUN_005FCA00`'s keys: `sound` posts the object's set with the wildcard, `sound_weapon` the object's set with the held
+    /// weapon's set, `sound_surface` the object's set with the surface; the other categories, `sound_suface` among them,
+    /// post nothing; a surface the port cannot read posts nothing; an object with no row posts the wildcard set.
+    #[test]
+    fn a_clip_event_posts_the_key_its_category_names() {
+        let mut t = SoundTranslator::default();
+        let source = Fake { rows: vec![(7, 0xAAAA), (9, 0xBBBB)], held: 9, surface: Some(0xCCCC) };
+        t.clip_event(clip(CATEGORY_SOUND, 1), &source);
+        t.clip_event(clip(CATEGORY_SOUND_WEAPON, 2), &source);
+        t.clip_event(clip(CATEGORY_SOUND_SURFACE, 3), &source);
+        for other in [0xEB1A_F82E, 0x4A09_E56C, 0] {
+            t.clip_event(clip(other, 4), &source);
+        }
+        let key = |m: &Message| (m.order, m.object, m.category, m.sound_set, m.action, m.param);
+        let posted: Vec<_> = t.messages.iter().map(key).collect();
+        assert_eq!(
+            posted,
+            [
+                (Order::Start, 7, Category::Clip, 0xAAAA, 1, WILDCARD),
+                (Order::Start, 7, Category::Clip, 0xAAAA, 2, 0xBBBB),
+                (Order::Start, 7, Category::Clip, 0xAAAA, 3, 0xCCCC),
+            ]
+        );
+        let mut t = SoundTranslator::default();
+        t.clip_event(clip(CATEGORY_SOUND_SURFACE, 3), &Fake { rows: Vec::new(), held: 0, surface: None });
+        assert!(t.messages.is_empty(), "an unread surface stays silent");
+        t.clip_event(clip(CATEGORY_SOUND_WEAPON, 2), &Fake { rows: Vec::new(), held: 0, surface: None });
+        assert_eq!(t.messages.iter().map(key).collect::<Vec<_>>(), [(Order::Start, 7, Category::Clip, WILDCARD, 2, WILDCARD)]);
     }
 
     #[test]
