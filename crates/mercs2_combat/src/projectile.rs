@@ -654,7 +654,7 @@ pub struct GameplayFrame<'a> {
     /// The hibernation viewers, the table at `0x0179C800` with its active bytes at `0x0179C830`.
     pub viewers: [Option<Viewer>; MAX_VIEWERS],
     /// The RuntimePhysicalLink relation `0x00DF9110` the rays' ignore lists expand through.
-    pub links: &'a RuntimePhysicalLinks,
+    pub links: &'a std::cell::RefCell<RuntimePhysicalLinks>,
     /// The PhysicsActor rows the ignore lists' expansion keeps attached objects by ([`PhysicsActorRows`]).
     pub actors: &'a dyn PhysicsActorRows,
 }
@@ -2369,7 +2369,7 @@ pub(crate) mod tests {
         let mut world = World::new();
         let e = world.spawn((round(ray),));
         state.table.insert(0x4000_0001, e);
-        let links = RuntimePhysicalLinks::new();
+        let links = std::cell::RefCell::new(RuntimePhysicalLinks::new());
         let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links, actors: &NoPhysicsActorRows };
         let water = mercs2_water::WaterWorld::new();
         let mut scenes = Scenes::default();
@@ -2641,7 +2641,7 @@ pub(crate) mod tests {
         let matrix = crate::damage::tests::g18_matrix(&t);
         let mut world = World::new();
         let e = world.spawn((round(handle),));
-        let links = RuntimePhysicalLinks::new();
+        let links = std::cell::RefCell::new(RuntimePhysicalLinks::new());
         let frame = GameplayFrame { gravity: [0.0, -9.0, 0.0], viewers: [None; MAX_VIEWERS], links: &links, actors: &NoPhysicsActorRows };
         let mut hits = Vec::new();
         let (mut scenes, mut spawn) = (Scenes::default(), crate::round_spawn::RoundSpawn::default());
