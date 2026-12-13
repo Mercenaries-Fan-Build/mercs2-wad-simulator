@@ -946,6 +946,11 @@ impl GameplaySystems {
         Ok(hits.into_iter().map(|m| (m, self.hit_sound_keys.remove(&m.serial).unwrap_or((0, 0)))).collect())
     }
 
+    /// The audio engine the loop ticks, shared with the Lua `Sound.*` forwarding.
+    pub fn audio(&self) -> &Rc<RefCell<AudioEngine>> {
+        &self.audio
+    }
+
     /// The ModifierKey x DamageKey matrix (`0x017BBD30`).
     pub fn modifier_matrix(&self) -> &crate::combat::damage::ModifierMatrix {
         &self.weapons.material.matrix
