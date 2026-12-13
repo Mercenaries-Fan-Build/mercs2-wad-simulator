@@ -14,16 +14,19 @@
 //! it from the integrate job.
 
 use super::entities::Entities;
-use super::entity::NO_STORAGE_INDEX;
+use super::contact::ContactManager;
+use super::entity::{ConstraintRef, RigidBody, NO_STORAGE_INDEX};
+use super::joint::{build_joint, Joint, JointBody, PositionMotor};
 use super::integrate::{build_accumulator, integrate_from_solver};
 use super::motion::Motion;
+use super::slab::Slab;
 use super::narrowphase::AgentEntry;
 use super::solver::{build_constraint, deferred_new_point_pass, export, solve, Accumulator, ImpulseLimitBreach, QueryIn, SchemaRecord};
 use super::world::{Step, World};
 
 /// Simulation `+0xE8`: `FUN_009001B0` sends an island that has a constraint and at least this many
 /// entities or constraints to the multi-job solver (`0x9003AD`–`0x9003C5`, `jae`), which is not
-/// ported. The simulation constructor writes it (`0x8F7708` → `0x8D6000`: `mov dword [ecx], 0x46`).
+/// ported: [`solve_island`] says so once and solves such an island itself. The simulation constructor writes it (`0x8F7708` → `0x8D6000`: `mov dword [ecx], 0x46`).
 pub const SINGLE_CPU_LIMIT: usize = 70;
 /// `+0x20` of the fixed island, and `+0x22` of an island that is not on the dirty list
 /// (`0x8EBC30`).
@@ -175,60 +178,79 @@ pub fn merge_tracks<T>(dst: &mut Vec<T>, src: &mut Vec<T>) {
 /// (`0x8FD66C`–`0x8FD73A`). A constraint finds its two accumulators by its bodies' `+0x90`
 /// (`0x8FD483`–`0x8FD4DA`): 0 for a fixed body, the island position + 1 for a member.
 ///
-/// Hard errors: an island of [`SINGLE_CPU_LIMIT`] entities or constraints (the multi-job path
-/// `0x9004A5`); a constraint whose non-fixed body is in another island (its `+0x90` is an offset into
-/// that island's buffer: the merge `FUN_008E1030` asked for at `0x8E10BD` is still queued).
+/// Hard error: a constraint whose non-fixed body is in another island (its `+0x90` is an offset into
+/// that island's buffer: the merge `FUN_008E1030` asked for at `0x8E10BD` is still queued). An island of
+/// [`SINGLE_CPU_LIMIT`] entities or constraints belongs to the multi-job path `0x9004A5`, not ported: said once,
+/// and solved here.
 pub fn solve_island(entities: &mut Entities, island: &Island, handle: usize, world: &World, step: &Step) -> (i32, Vec<ImpulseLimitBreach>) {
     let n = island.entities.len();
     let constraints = usize::try_from(island.num_constraints).unwrap_or_else(|_| panic!("island {handle} counts {} constraints", island.num_constraints));
     if n.max(constraints) >= SINGLE_CPU_LIMIT {
-        panic!("FUN_009001B0 0x9004A5: an island of {n} entities and {constraints} constraints takes the multi-job solver (simulation +0xE8 = {SINGLE_CPU_LIMIT}), which is not ported");
+        static MULTI_JOB: std::sync::Once = std::sync::Once::new();
+        MULTI_JOB.call_once(|| eprintln!("[hkp] not ported: the multi-job solver 0x9004A5 for an island of {SINGLE_CPU_LIMIT} or more entities or constraints (this one {n} and {constraints}); the single-CPU solver 0x8FD040 runs it"));
     }
     let si = &world.solver_info;
     let mut acc = vec![Accumulator::fixed()];
     for &e in &island.entities {
         acc.push(build_accumulator(&step.info, &mut entities.bodies[e].motion));
     }
-    let Entities { bodies, managers, world_contact_listeners, .. } = &mut *entities;
-    let index = |bodies: &super::slab::Slab<super::entity::RigidBody>, mi: usize, b: usize| -> usize {
+    let Entities { bodies, managers, joints, motors, world_contact_listeners, .. } = &mut *entities;
+    let index = |bodies: &Slab<RigidBody>, c: ConstraintRef, b: usize| -> usize {
         let body = &bodies[b];
         if body.is_fixed() {
             return 0;
         }
         if body.island != Some(handle) {
-            panic!("FUN_008FD040 0x8FD483: contact manager {mi} of island {handle} names entity {b} of island {:?}; its solverData +0x90 belongs to that island's solve", body.island);
+            panic!("FUN_008FD040 0x8FD483: constraint {c:?} of island {handle} names entity {b} of island {:?}; its solverData +0x90 belongs to that island's solve", body.island);
         }
         usize::from(body.storage_index) + 1
     };
     let q = QueryIn::new(si, step);
+    // The builder's dispatch on the record's atoms (`0x8FD4E0`, `0x8FD5E7`): a contact's, or a joint's stream.
+    let build = |c: ConstraintRef, bodies: &Slab<RigidBody>, managers: &mut Slab<ContactManager>, joints: &mut Slab<Joint>, motors: &Slab<PositionMotor>, schema: &mut Vec<SchemaRecord>| match c {
+        ConstraintRef::Contact(mi) => {
+            let ab = (index(bodies, c, managers[mi].body_a), index(bodies, c, managers[mi].body_b));
+            build_constraint(&mut managers[mi], mi, &q, &acc, ab, schema);
+        }
+        ConstraintRef::Joint(ji) => {
+            let Joint { body_a, body_b, data, runtime, .. } = &mut joints[ji];
+            let (ia, ib) = (index(bodies, c, *body_a), index(bodies, c, *body_b));
+            build_joint(data, runtime, motors, &q, JointBody::new(&acc[ia], &bodies[*body_a].motion), JointBody::new(&acc[ib], &bodies[*body_b].motion), (ia, ib), ji, schema);
+        }
+    };
     let mut schema: Vec<SchemaRecord> = Vec::new();
     let mut later = Vec::new();
     for &e in &island.entities {
-        for mi in bodies[e].constraints_master.clone() {
-            let (a, b) = (managers[mi].body_a, managers[mi].body_b);
-            let (ia, ib) = (index(bodies, mi, a), index(bodies, mi, b));
-            let m = &mut managers[mi];
-            if m.callback_request_flags & 1 != 0 {
-                deferred_new_point_pass(m, bodies, world_contact_listeners, (&acc[ia], &acc[ib]), &q, world.contact_resting_velocity);
-            }
-            if m.callback_request_flags & 4 != 0 {
-                panic!("FUN_008FD040: contact manager {mi} requests the constraint data's +0x28 callback (0x8FD418), which is not read");
-            }
-            if m.priority >= 3 {
-                later.push(mi);
+        for c in bodies[e].constraints_master.clone() {
+            let priority = match c {
+                ConstraintRef::Contact(mi) => {
+                    let (a, b) = (managers[mi].body_a, managers[mi].body_b);
+                    let (ia, ib) = (index(bodies, c, a), index(bodies, c, b));
+                    let m = &mut managers[mi];
+                    if m.callback_request_flags & 1 != 0 {
+                        deferred_new_point_pass(m, bodies, world_contact_listeners, (&acc[ia], &acc[ib]), &q, world.contact_resting_velocity);
+                    }
+                    if m.callback_request_flags & 4 != 0 {
+                        panic!("FUN_008FD040: contact manager {mi} requests the constraint data's +0x28 callback (0x8FD418), which is not read");
+                    }
+                    m.priority
+                }
+                // A joint's record asks for no callback (`0x8E10FD`).
+                ConstraintRef::Joint(j) => joints[j].priority,
+            };
+            if priority >= 3 {
+                later.push(c);
                 continue;
             }
-            build_constraint(m, mi, &q, &acc, (ia, ib), &mut schema);
+            build(c, bodies, managers, joints, motors, &mut schema);
         }
     }
-    for mi in later {
-        let (a, b) = (managers[mi].body_a, managers[mi].body_b);
-        let (ia, ib) = (index(bodies, mi, a), index(bodies, mi, b));
-        build_constraint(&mut managers[mi], mi, &q, &acc, (ia, ib), &mut schema);
+    for c in later {
+        build(c, bodies, managers, joints, motors, &mut schema);
     }
     let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
     solve(si, step, &schema, &mut acc, &mut elem);
-    let breaches = export(si, step, &elem, &schema, &acc, managers);
+    let breaches = export(si, step, &elem, &schema, &acc, managers, joints);
     let inactive = with_motions(entities, &island.entities, |motions| integrate_from_solver(si, &step.info, &acc[1..], motions));
     (inactive, breaches)
 }
