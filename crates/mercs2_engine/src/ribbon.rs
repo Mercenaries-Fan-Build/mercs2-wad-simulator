@@ -122,6 +122,18 @@ impl Ribbons {
         true
     }
 
+    /// `mov byte [row+0x1C], 0` (`0x0051B712`, `0x0051BEC2`, the release of a thrown object): `key`'s ribbon, which waited
+    /// (`DisabledAtStart`), adds points from now on. False when `key` has no ribbon.
+    pub fn enable(&mut self, key: u32) -> bool {
+        match self.runs.get_mut(&key) {
+            Some(run) => {
+                run.stopped = false;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The deactivate: `key`'s ribbon goes.
     pub fn end(&mut self, key: u32) {
         self.runs.remove(&key);
@@ -319,6 +331,24 @@ mod tests {
             run.step(Vec3::X, Quat::IDENTITY, DT);
             assert!(run.points.is_empty(), "60 m/s");
         }
+    }
+
+    /// `global_ribbon_grenade` waits (`DisabledAtStart`) while the grenade is in the hand, however fast it moves; the release
+    /// clears the row's `+0x1C` (`0x51BEC2`) and the next faster-than-`MinimumSpeed` step adds a point.
+    #[test]
+    fn an_enabled_ribbon_adds_points_where_a_waiting_one_added_none() {
+        let row = Ribbon { least_speed: 1.0, stopped: true, life: 1.225, ..rpg() };
+        let mut r = Ribbons::default();
+        assert!(r.start(5, row, [0.0; 3]));
+        let at = |x: f32| move |_: u32| Some(([x, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]));
+        r.step(DT, at(1.0));
+        r.step(DT, at(2.0));
+        assert!(r.strips().is_empty(), "waiting: no point at 60 m/s");
+        assert!(!r.enable(9), "a key with no ribbon");
+        assert!(r.enable(5));
+        r.step(DT, at(3.0));
+        r.step(DT, at(4.0));
+        assert_eq!(r.strips().len(), 1, "two points make a band");
     }
 
     /// 32 entities have a ribbon at once; the next has none until one ends.
