@@ -1951,6 +1951,14 @@ impl GameScriptHost {
         self.seat_of(self.local_character()?)
     }
 
+    /// The `RuntimeHealth` of an object the streaming world has placed but not yet realized as an entity: its
+    /// `Health` row (`FUN_006654B0`, [`crate::game_world::StreamingWorld::health_row`]) as full health, which is what
+    /// the exe's object holds from its creation (`0x6696A0`'s listener; INFERRED for the not-yet-realized case).
+    fn unrealized_health(&self, key: u64) -> Option<(f32, f32)> {
+        let row = self.stream()?.try_borrow().ok()?.health_row(u32::try_from(key).ok()?)?;
+        Some((row, row))
+    }
+
     /// What the `GuiHealthUpdate` checker (`FUN_005EEAE0`) sees for `owner`, given its last record
     /// `[cur, max, bVehicle]` as bits. The vehicle the owner sits in (relation `0xDF9160`, here
     /// `seats`) is read instead of the owner, with `bVehicle` set even if it has no health record
@@ -1971,6 +1979,7 @@ impl GameScriptHost {
             .health_of(source)
             .map(|h| (h.cur, h.max))
             .or_else(|| self.health.get(&source).copied())
+            .or_else(|| self.unrealized_health(source))
             .unwrap_or((f32::from_bits(record[0]), f32::from_bits(record[1])));
         let seen = vec![cur.to_bits(), max.to_bits(), u32::from(vehicle.is_some())];
         mercs2_script::GuiObservation { observed: seen.clone(), stored: seen }
@@ -8807,13 +8816,13 @@ end
             // feeds these events): the reticle (30..47, `MrxGuiHudReticle`), the explosive and gun ammo
             // counters (53..70 and 71..93, `MrxGuiHudAmmoCountersNew`: `GuiShowAmmoCounter`,
             // `GuiWeaponEquippedUpdate`, `GuiAmmoUpdate`; their count texts 70 and 90..92 also take
-            // their colour there), the health counter (94..102, `MrxGuiHudHealthCounter`, its text 102
-            // colour) and the tutorial text (217, `MrxGuiTutorial`). Their visible flag
-            // and alpha (and, on 70 and 102, the text colour) are what the capture holds after those
+            // their colour there) and the tutorial text (217, `MrxGuiTutorial`); the health counter
+            // (94..102, `MrxGuiHudHealthCounter`) matches since the checker reads the hero's boat. Their visible flag
+            // and alpha (and, on 70, the text colour) are what the capture holds after those
             // events. The list shrinks as the engine feeds the events.
             const HUD_STATE_SLOTS: &[usize] = &[
                 31, 32, 33, 35, 36, 37, 38, 43, 44, 45, 46, 56, 57, 58, 60, 61, 62, 64, 65, 66, 67, 68, 69, 70, 74, 75, 76,
-                78, 79, 80, 81, 82, 84, 85, 86, 87, 88, 89, 90, 91, 92, 96, 97, 98, 99, 100, 101, 102, 217,
+                78, 79, 80, 81, 82, 84, 85, 86, 87, 88, 89, 90, 91, 92, 217,
             ];
             let table = include_str!("../../mercs2_ui/tests/g1/new_game.tsv");
             let mut lines = table.lines();
@@ -8926,13 +8935,12 @@ end
                 assert_eq!(inside(&got), inside(&want), "slots 6..28's Image textures as a set");
                 let (got_o, want_o) = (outside(&got), outside(&want));
                 assert_eq!(got_o.iter().map(|r| r.0).collect::<Vec<_>>(), want_o.iter().map(|r| r.0).collect::<Vec<_>>(), "the same Image slots");
-                // The two that differ are written by layout event handlers after the boot (both are in
+                // The one that differs is written by a layout event handler after the boot (it is in
                 // `HUD_STATE_SLOTS`): 57, the explosive icon, holds the Grenade's WeaponUI TEXTURE
                 // `explosives_grenade_2` (`MrxGuiHudAmmoCountersNew` on `GuiWeaponEquippedUpdate`'s
-                // `uNewCurrentExplosive`) where the boot leaves the layout's `explosives_grenade_1`; 101 holds
-                // `HUD_vehicle_armor_1` (`MrxGuiHudHealthCounter`, the hero seated on the boat) where the boot
-                // leaves `global_gui_hud02`.
-                const TEXTURE_AFTER_BOOT: &[(usize, u32, u32)] = &[(57, 0x96B2_841E, 0xB8B9_7569), (101, 0x60CD_8D84, 0x804F_D319)];
+                // `uNewCurrentExplosive`) where the boot leaves the layout's `explosives_grenade_1`. Slot 101 holds
+                // `HUD_vehicle_armor_1` as the capture does (`MrxGuiHudHealthCounter`, the hero seated on the boat).
+                const TEXTURE_AFTER_BOOT: &[(usize, u32, u32)] = &[(57, 0x96B2_841E, 0xB8B9_7569)];
                 let differing: Vec<(usize, u32, u32)> = got_o.iter().zip(&want_o).filter(|(g, w)| g != w).map(|(g, w)| (g.0, g.1, w.1)).collect();
                 println!(
                     "[image textures] {} Image widgets compared with the capture's +0x130: {} equal, {} written after the boot",
@@ -9020,6 +9028,22 @@ end
                 // Text widget 102 (`english_20`): the layout of `0x00625780`, from the font's own advances.
                 // The expected values are the exe's formula (`0x00625882`) written out here from the font's
                 // glyph table, not read back from `text_quads`.
+                // The counter is hidden at 100 % with no change (`HandleUpdateMain`, 2 s after its last update), as the
+                // capture's rows for 94..102 hold it. A change of the boat's health brings it in over 0.15 s
+                // (`HandleHealthChangedEventMain`, `_SetCounterVisible`); it goes back to 100 and the counter stays
+                // 2 s with "100".
+                let boat = h.hero_seat().expect("the hero sits in the boat").0;
+                drop(h);
+                host.borrow_mut().object_set_health(boat, 50.0);
+                for _ in 0..6 {
+                    pump_resident(&sh, &host, 1.0 / 60.0);
+                }
+                host.borrow_mut().object_revive(boat);
+                for _ in 0..12 {
+                    pump_resident(&sh, &host, 1.0 / 60.0);
+                }
+                let h = host.borrow();
+                let tree = h.widgets_ref();
                 {
                     let item = tree.draw_items(1).into_iter().chain(tree.draw_items(0)).find(|i| i.handle == 102).expect("widget 102 is in the pass");
                     let t = tree.get(102).unwrap().text.as_ref().unwrap();
