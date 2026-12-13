@@ -3040,6 +3040,12 @@ pub struct StreamingWorld {
     shakes: Vec<(u32, u32)>,
     /// The entities with an `Explosive` row whose complete ran, with their templates ([`Self::take_explosives`]).
     explosives: Vec<(u32, u32)>,
+    /// The launch velocity of a thrown object spawned this frame, by key: its first body takes it when the prop's
+    /// bodies go into the Havok world ([`Self::physics_on`], the actor's `+0x90` `0x4307E0` as the drop's).
+    launches: std::collections::BTreeMap<u32, [f32; 3]>,
+    /// The thrown objects with a fuse (`TriggerOnTimer` of the template): key, seconds left, the template that goes
+    /// off in its place (`TimerResponse`).
+    fuses: Vec<(u32, f32, u32)>,
     /// The objects whose activation completed with a `SoundEffect` row of CreationEvent 1, and the deactivated ones with a row
     /// (`None`), in order ([`Self::take_sound_objects`]).
     sound_objects: Vec<(u32, Option<crate::combat::stats::SoundEffectRow>)>,
@@ -3358,6 +3364,8 @@ impl StreamingWorld {
             ribbons: Default::default(),
             shakes: Vec::new(),
             explosives: Vec::new(),
+            launches: std::collections::BTreeMap::new(),
+            fuses: Vec::new(),
             sound_objects: Vec::new(),
             death_owners: std::collections::BTreeMap::new(),
             lods: std::collections::BTreeMap::new(),
@@ -3734,7 +3742,10 @@ impl StreamingWorld {
             return Ok(());
         }
         match (o.model, o.archetype) {
-            (Some(model), crate::spawn::Archetype::Prop) => self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat, None, None),
+            (Some(model), crate::spawn::Archetype::Prop) => {
+                let launch = self.launches.remove(&key);
+                self.havok_insert_prop(key, model, &o.physics, o.pos, o.quat, launch, None)
+            }
             _ => Ok(()),
         }
     }
@@ -5432,6 +5443,54 @@ impl StreamingWorld {
     /// The object whose death spawned `key` (the blast row's `+0x28`), once.
     pub fn take_death_owner(&mut self, key: u32) -> u32 {
         self.death_owners.remove(&key).unwrap_or(0)
+    }
+
+    /// A thrown object leaves the hand (`releasegrenade`, `0x51BBE5`): the template `template` is spawned at `pos` and
+    /// its first body goes into the Havok world with the linear velocity `velocity` (the actor's `+0x90`, `0x4307E0`). Its
+    /// fuse is the template's `TriggerOnTimer` (STAND-IN: [`crate::combat::thrown::FUSE`] and the response
+    /// [`crate::combat::thrown::BLAST`], the values the shipped `Grenade Projectile` row holds; the component's reader is not
+    /// ported). Answers the key.
+    pub fn throw_object(&mut self, world: &mut mercs2_core::World, template: u32, pos: [f32; 3], velocity: [f32; 3]) -> Result<Option<u32>, String> {
+        let key = self.with_effects(world, |sw| sw.spawn_unit(template, pos, [0.0, 0.0, 0.0, 1.0], 0))?;
+        if let Some(key) = key {
+            self.launches.insert(key, velocity);
+            self.fuses.push((key, crate::combat::thrown::FUSE, crate::combat::thrown::BLAST));
+        }
+        Ok(key)
+    }
+
+    /// One frame of the fuses: the one that runs out spawns its response where the object is. Answers the objects to
+    /// remove (the caller puts them on the delete queue, [`crate::gameplay::Gameplay::delete_entity`]).
+    pub fn step_fuses(&mut self, world: &mut mercs2_core::World, dt: f32) -> Result<Vec<u32>, String> {
+        let mut due = Vec::new();
+        let mut gone = Vec::new();
+        for f in &mut self.fuses {
+            f.1 -= dt;
+            let age = crate::combat::thrown::FUSE - f.1;
+            if (age / 0.1).floor() != ((age - dt) / 0.1).floor() {
+                let at = self.prop_ents.get(&f.0).and_then(|&e| world.get::<&mercs2_core::Transform>(e).ok().map(|t| t.translation));
+                println!("[grenade] 0x{:08X} age {age:.2} at {at:?}", f.0);
+            }
+            if f.1 <= 0.0 {
+                due.push((f.0, f.2));
+            }
+        }
+        self.fuses.retain(|f| f.1 > 0.0);
+        for (key, response) in due {
+            let at = self
+                .prop_ents
+                .get(&key)
+                .and_then(|&e| world.get::<&mercs2_core::Transform>(e).ok().map(|t| t.translation.to_array()))
+                .or_else(|| self.entity_frame(key).map(|f| f.0));
+            let Some(at) = at else {
+                println!("[grenade] 0x{key:08X}: the fuse ran out and the object has no place");
+                continue;
+            };
+            println!("[grenade] 0x{key:08X}: the fuse ran out at ({:.2}, {:.2}, {:.2})", at[0], at[1], at[2]);
+            self.with_effects(world, |sw| sw.spawn_unit(response, at, [0.0, 0.0, 0.0, 1.0], 0))?;
+            gone.push(key);
+        }
+        Ok(gone)
     }
 
     /// The entities that went off since the last call, with their templates.
