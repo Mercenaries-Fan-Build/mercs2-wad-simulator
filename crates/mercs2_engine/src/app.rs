@@ -250,18 +250,27 @@ struct FrameWork {
     shadow_draws: u64,
     shadow_triangles: u64,
     shadow_tiny_dropped: u64,
+    /// Seconds summed over the frames, by the frame's stages in [`Self::STAGES`] order.
+    stage: [f32; 6],
+    /// The longest a single frame spent in each stage.
+    stage_worst: [f32; 6],
 }
 
 impl FrameWork {
     const FRAMES: u32 = 60;
+    const STAGES: [&'static str; 6] = ["fixed_update", "update", "render_prep", "ui", "render", "wait_idle"];
 
     fn new() -> FrameWork {
-        FrameWork { frames: 0, work: 0.0, worst: 0.0, draws: 0, triangles: 0, shadow_draws: 0, shadow_triangles: 0, shadow_tiny_dropped: 0 }
+        FrameWork { frames: 0, work: 0.0, worst: 0.0, draws: 0, triangles: 0, shadow_draws: 0, shadow_triangles: 0, shadow_tiny_dropped: 0, stage: [0.0; 6], stage_worst: [0.0; 6] }
     }
 
-    fn frame(&mut self, work: f32, stats: crate::scene::FrameStats) {
+    fn frame(&mut self, work: f32, stats: crate::scene::FrameStats, stages: [f32; 6]) {
         self.frames += 1;
         self.work += work;
+        for (i, s) in stages.iter().enumerate() {
+            self.stage[i] += s;
+            self.stage_worst[i] = self.stage_worst[i].max(*s);
+        }
         self.worst = self.worst.max(work);
         self.draws += u64::from(stats.draws);
         self.triangles += stats.triangles;
@@ -281,6 +290,12 @@ impl FrameWork {
                 self.shadow_triangles as f32 / n,
                 self.shadow_tiny_dropped as f32 / n
             );
+            let stages: Vec<String> = Self::STAGES
+                .iter()
+                .enumerate()
+                .map(|(i, name)| format!("{name} {:.2}/{:.2}", self.stage[i] * 1000.0 / n, self.stage_worst[i] * 1000.0))
+                .collect();
+            println!("[offscreen] stages, ms mean/worst: {}", stages.join(", "));
             *self = FrameWork::new();
         }
     }
@@ -868,21 +883,35 @@ fn open<G: Game + 'static>(
                     // vehicle-control pump (`0x532F80`) and the camera, which read the bodies the step moved;
                     // the inputs the frame reads act on the next frame's step. The first play frame has no camera
                     // built yet for the step's population anchors, so it builds one first.
+                    let mut stages = [0.0f32; 6];
                     let cam = if first_game_frame {
                         first_game_frame = false;
+                        let t = std::time::Instant::now();
                         let cam = game.update(&mut ctx);
+                        stages[1] = t.elapsed().as_secs_f32();
+                        let t = std::time::Instant::now();
                         for _ in 0..steps {
                             game.fixed_update(&mut ctx);
                         }
+                        stages[0] = t.elapsed().as_secs_f32();
                         cam
                     } else {
+                        let t = std::time::Instant::now();
                         for _ in 0..steps {
                             game.fixed_update(&mut ctx);
                         }
-                        game.update(&mut ctx)
+                        stages[0] = t.elapsed().as_secs_f32();
+                        let t = std::time::Instant::now();
+                        let cam = game.update(&mut ctx);
+                        stages[1] = t.elapsed().as_secs_f32();
+                        cam
                     };
+                    let t = std::time::Instant::now();
                     game.render_prep(&mut ctx);
+                    stages[2] = t.elapsed().as_secs_f32();
+                    let t = std::time::Instant::now();
                     game.ui(&mut ctx);
+                    stages[3] = t.elapsed().as_secs_f32();
 
                     if game.loading_screen() && game.draw_loading(&mut ctx) {
                         return;
@@ -896,11 +925,13 @@ fn open<G: Game + 'static>(
                             }
                         }
                     }
+                    let t = std::time::Instant::now();
                     let drawn = if game.loading_screen() {
                         scene.render_loading(load_start.elapsed().as_secs_f32(), 1.0)
                     } else {
                         scene.render(scope, &world.borrow())
                     };
+                    stages[4] = t.elapsed().as_secs_f32();
                     match drawn {
                         Ok(()) => {}
                         Err(SurfaceError::Lost | SurfaceError::Outdated) => scene.resize(scene.size),
@@ -908,8 +939,10 @@ fn open<G: Game + 'static>(
                         Err(e) => eprintln!("surface error: {e:?}"),
                     }
                     if offscreen && !game.loading_screen() {
+                        let t = std::time::Instant::now();
                         scene.wait_idle().unwrap_or_else(|e| panic!("[app] offscreen: {e}"));
-                        work.frame(now.elapsed().as_secs_f32(), scene.frame_stats());
+                        stages[5] = t.elapsed().as_secs_f32();
+                        work.frame(now.elapsed().as_secs_f32(), scene.frame_stats(), stages);
                     }
                 }
                 _ => {}
