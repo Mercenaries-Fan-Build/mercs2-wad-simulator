@@ -5516,6 +5516,11 @@ pub struct CarUnbuilt {
     pub why: String,
 }
 
+/// A car entity's velocity in m/s, its link 0's body's linear velocity as [`HavokGame::car_transforms`] last read it:
+/// what `Object.GetVelocity` (`FUN_005CC700`) takes the length of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyVelocity(pub mercs2_core::glam::Vec3);
+
 /// A car entity in the world ([`HavokGame::sync_cars`]): its owner's guid, and link 0's body's place in the
 /// entity's frame when it went in (translation, rotation), by which the entity follows the body.
 #[derive(Clone, Copy, Debug)]
@@ -6321,6 +6326,8 @@ impl HavokGame {
             let rotation = q * c.turn.inverse();
             t.translation = p - rotation * c.offset;
             t.rotation = rotation;
+            drop(t);
+            let _ = ecs.insert_one(e, BodyVelocity(world.motion(body).linear_velocity()));
         }
     }
 
@@ -15544,6 +15551,27 @@ mod retail {
         assert!(run(false) < 0.5, "without the pass the car runs through");
         let ahead = run(true);
         assert!(ahead > 1.8 && ahead < 4.0, "kept ahead of the nose: {ahead}");
+    }
+
+    /// `Object.GetVelocity` answers the length of the car body's linear velocity: [`HavokGame::car_transforms`] puts it
+    /// on the car's entity as the body moves, and it follows the body when the body is set rolling.
+    #[test]
+    fn a_cars_entity_carries_its_bodys_velocity() {
+        const GUID: u32 = 0x4004_9FBC;
+        let (mut rt, mut ecs, mut player, e, _) = driven_car_runtime();
+        for _ in 0..30 {
+            rt.car_frame(ScriptSeats::of_rows(&[], &[]), None);
+            runtime_frame(&mut rt, &mut ecs, &mut player);
+        }
+        let body = rt.havok_game.car(GUID).expect("the car").bodies[0];
+        rt.havok.motion_mut(body).set_linear_velocity([3.0, 0.0, 4.0, 0.0]);
+        rt.havok.activate(body);
+        rt.car_frame(ScriptSeats::of_rows(&[], &[]), None);
+        runtime_frame(&mut rt, &mut ecs, &mut player);
+        let carried = ecs.get::<&BodyVelocity>(e).expect("the car's entity carries its body's velocity").0;
+        let body_speed = rt.havok.motion(body).linear_velocity().length();
+        assert!((carried.length() - body_speed).abs() < 1e-4, "the entity's {carried:?} is the body's {body_speed}");
+        assert!(carried.length() > 1.0, "the rolling car's speed is not 0: {carried:?}");
     }
 
     /// [`HavokGame::sync_cars`] tears down a car whose entity went before it puts in the car built for an entity of
