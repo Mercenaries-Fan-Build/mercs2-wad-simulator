@@ -1289,6 +1289,10 @@ pub struct Mercs2Game {
     /// The grenade in the hero's hand (`createexplosiveprop` made it, `releasegrenade` has not let it go): its key, and the
     /// launch velocity once the key has gone up ([`Self::hero_throw`], [`Self::grenade_clip_event`]).
     grenade_in_hand: Option<(u32, Option<mercs2_core::glam::Vec3>)>,
+    /// The launch velocity of a key released before `createexplosiveprop` made the prop. The exe's mapper writes it into the
+    /// weapon's record at the release (`0x51B54B`..`0x51B5CD` read it back at the event), so it waits there for the event;
+    /// `releasegrenade` itself does nothing while the held-prop word `[row+0x1C]` is 0 (`0x51BC0E`..`0x51BC14`).
+    grenade_throw_pending: Option<mercs2_core::glam::Vec3>,
     /// The thrown weapon the last press took one from: `0x51A260` reads its WeaponThrown row for the prop's hand.
     grenade_weapon: u32,
     game_start: std::time::Instant,
@@ -1542,6 +1546,7 @@ impl Mercs2Game {
             exit_state_left: false,
             gun_row_seen: false,
             grenade_in_hand: None,
+            grenade_throw_pending: None,
             grenade_weapon: 0,
             game_start: std::time::Instant::now(),
             mouse_dbg_frames: 0,
@@ -4064,6 +4069,7 @@ impl Mercs2Game {
             ThrowEvent::Press { weapon } => {
                 println!("[grenade] press: weapon 0x{weapon:08X}");
                 self.grenade_weapon = weapon;
+                self.grenade_throw_pending = None;
                 self.hero_post(mercs2_engine::combat::thrown::EVENT_GRAB);
             }
             ThrowEvent::Release { weapon, speed, dir } => {
@@ -4107,7 +4113,7 @@ impl Mercs2Game {
                 }
                 match &mut self.grenade_in_hand {
                     Some(h) => h.1 = Some(dir * speed),
-                    None => println!("[unported] 0x51BBE5: the key went up before createexplosiveprop made the prop; the throw is not remembered"),
+                    None => self.grenade_throw_pending = Some(dir * speed),
                 }
                 self.hero_post(if self.owner_runs() { thrown::EVENT_THROW_RUN } else { thrown::EVENT_THROW_IDLE });
             }
@@ -4125,9 +4131,21 @@ impl Mercs2Game {
         let pos = self.player.pos.to_array();
         if name == thrown::CLIP_CREATE_EXPLOSIVE_PROP && self.grenade_in_hand.is_none() {
             // `0x51A260` (`createexplosiveprop`, `0x51B91D`): a count of 0 leaves without making the prop (`0x51A2E8`..`0x51A2EB`);
-            // otherwise the count falls by one (`0x51A2F1`..`0x51A2F4`). The CheatInfiniteAmmo test (`0x51A2D5`, `0x520EF0`) and the
-            // WeaponThrown `+4 == -1` test (`0x51A2DE`) that skip the decrement are not ported: logged once at the count.
-            {
+            // otherwise the count falls by one (`0x51A2F1`..`0x51A2F4`). An owner with a CheatInfiniteAmmo row (`0x51A2D5`,
+            // `0x520EF0` on `0xDF9B10`) or a WeaponThrown row whose `+4` (MaxAmmoReserve) is -1 (`0x51A2DE`) skips both the
+            // zero test and the decrement (`jne` / `je` to `0x51A2F8`).
+            let infinite = {
+                let cheat = self.player.entity.is_some_and(|h| ctx.world.borrow().get::<&mercs2_engine::combat::CheatInfiniteAmmo>(h).is_ok());
+                let unlimited = match stream.borrow().weapon_thrown_infinite(self.grenade_weapon) {
+                    Ok(u) => u,
+                    Err(e) => {
+                        eprintln!("[grenade] createexplosiveprop: 0x{:08X}'s WeaponThrown row was not read: {e}", self.grenade_weapon);
+                        return;
+                    }
+                };
+                cheat || unlimited
+            };
+            if !infinite {
                 let w = ctx.world.borrow();
                 let Some(e) = self.guids.borrow().entity_of(self.grenade_weapon) else { return };
                 let row = w.get::<&mut mercs2_engine::combat::components::RuntimeWeapon>(e);
@@ -4147,7 +4165,7 @@ impl Mercs2Game {
             match made {
                 Ok(Some(key)) => {
                     println!("[grenade] 0x{key:08X} appears in the hand");
-                    self.grenade_in_hand = Some((key, None));
+                    self.grenade_in_hand = Some((key, self.grenade_throw_pending.take()));
                 }
                 Ok(None) => println!("[grenade] the spawn of the thrown object dropped its key"),
                 Err(e) => eprintln!("[grenade] the thrown object was not made: {e}"),
