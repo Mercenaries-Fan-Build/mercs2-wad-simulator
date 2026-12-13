@@ -21,6 +21,7 @@ use crate::ai::nav::{EntityTransform, FOLLOW_FOLLOWED};
 use crate::ai::place::{event, Anchor, PLAIN_SPEEDS};
 use crate::ai::planner::StartFacts;
 use crate::ai::search::{facing, steps_a_frame, ObjectBox, Struck, WayWorld, GOAL_LAYERS, WAY_LAYERS};
+use crate::ai::stimulus::Shows;
 use crate::combat::components::{RuntimeInventory, RuntimeWeapon};
 use crate::combat::firing;
 use crate::combat::reload::{self, ReloadPorts};
@@ -84,6 +85,8 @@ pub struct Asks<'a> {
     pub throw_wait: f32,
     /// What the people who are seated ride in, by their guid (`0x588B20`), while the agents think.
     pub vehicles: BTreeMap<u32, u32>,
+    /// The players' characters, and the gait of each.
+    pub players: BTreeMap<u32, u8>,
 }
 
 /// The layers that stop a step aside (`0x560A64`), and the box swept for it.
@@ -311,6 +314,24 @@ pub fn think(
             ai.agent_mut(handle).mind.cover_found(found);
         }
     }
+    let shows: Vec<Shows> = bodies
+        .iter()
+        .map(|b| {
+            let player = asks.players.get(&b.guid).copied();
+            Shows {
+                guid: b.guid,
+                sight: b.sight,
+                modifier: stream.stimulus_modifier(b.guid),
+                gait: player.unwrap_or_else(|| crate::locomotion::gait_of(world, b.entity)),
+                upright: world.get::<&mercs2_core::HumanState>(b.entity).map_or(true, |s| s.stance == crate::ai::place::stance::UPRIGHT),
+                speed: b.velocity.length_squared(),
+                player: player.is_some(),
+                dead: b.dead,
+                armed: world.get::<&RuntimeInventory>(b.entity).is_ok_and(|i| i.equipped_primary.is_some()),
+            }
+        })
+        .collect();
+    ai.stimuli.tick(&shows, dt, &mut || asks.rng.borrow_mut().next_unit());
     asks.claims = std::mem::take(&mut ai.claims);
     asks.claims.tick(dt);
     asks.throw_wait = ai.throw_wait - dt;
@@ -326,6 +347,8 @@ pub fn think(
             continue;
         }
         let ordered = ai.agent(handle).mind.goal().map_or(0, |g| g.target);
+        let target = ai.agent(handle).mind.target();
+        let due = ai.agent_mut(handle).looks.due(dt);
         let eyes = me.pos + Vec3::Y * EYES;
         let [vision, hearing, view] = stream.perception(guid).unwrap_or(PLAIN_EYES);
         let people: Vec<Person> = bodies
@@ -335,10 +358,14 @@ pub fn think(
                 let relation = ai.feeling((guid, me.faction), (b.guid, b.faction)) as f32;
                 // only who is disliked or to be attacked is looked for: nothing in the port asks about the others yet
                 let way = b.point - eyes;
-                let near = way.length_squared() < (b.sight[0] * vision * 1.5).powi(2);
-                let matters = relation < 0.0 || ordered == b.guid;
+                let shown = ai.stimuli.of(b.guid).copied();
+                let [seen, heard] = shown.map_or(b.sight, |s| [s.seen, s.heard]);
+                let near = way.length_squared() < (seen * vision * 1.5).powi(2);
+                // his target he looks at in every think, the others by their list
+                let looked_at = target == Some(b.guid) || ordered == b.guid || shown.is_none_or(|s| due[s.list]);
+                let matters = looked_at && (relation < 0.0 || ordered == b.guid);
                 let in_view = matters && near && !b.dead && solid.raycast(eyes, way.normalize_or_zero(), way.length()).is_none();
-                Person { guid: b.guid, pos: b.point, velocity: Vec3::ZERO, relation, visibility: b.sight[0], audibility: b.sight[1], in_view, dead: b.dead }
+                Person { guid: b.guid, pos: b.point, velocity: Vec3::ZERO, relation, visibility: seen, audibility: heard, looked_at, in_view, dead: b.dead }
             })
             .collect();
         let weapon = weapon_of(world, guids, stream, me.entity);
