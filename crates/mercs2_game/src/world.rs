@@ -1158,8 +1158,8 @@ pub struct Mercs2Game {
     /// (the in-use one's key) the action began on.
     hero_action: u32,
     hero_weapon: u32,
-    /// The clip events the hero's action clip queued in the controller pass, for the weapon owner's handler (`FUN_0051B1E0`).
-    hero_clip_events: Vec<mercs2_engine::anim::graph::QueuedClipEvent>,
+    /// The clip events everyone's action clips queued in the controller pass, for the weapon owners' handler (`FUN_0051B1E0`).
+    weapon_clip_events: Vec<mercs2_engine::anim::graph::QueuedClipEvent>,
     /// The action step's messages already printed (an error is logged once, never repeated every step).
     action_logged: std::collections::HashSet<String>,
     /// What the mapper's reloads handed on, until the action step takes it.
@@ -1475,7 +1475,7 @@ impl Mercs2Game {
             hero_identity: None,
             hero_action: 0,
             hero_weapon: 0,
-            hero_clip_events: Vec::new(),
+            weapon_clip_events: Vec::new(),
             action_logged: Default::default(),
             reload_ports: mercs2_engine::combat::reload::ReloadPorts::default(),
             air_state: 0,
@@ -3908,7 +3908,7 @@ impl Mercs2Game {
     /// change's stow and equip, the jump) go into the AI message ring, whose HumanStateMachine reader makes each the person's
     /// action; the controller plays its ActionTable row on the upper body (or the whole body) and posts `Complete`. What the
     /// weapon owner does on the hero's transitions and on the clip's events follows ([`Self::hero_weapon_transition`],
-    /// [`Self::hero_clip_event_step`]).
+    /// [`Self::weapon_clip_event_step`]).
     fn hero_actions(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
         use mercs2_engine::combat::reload;
         let Some(_hero_e) = self.player.entity else { return };
@@ -3953,8 +3953,8 @@ impl Mercs2Game {
                 eprintln!("[action] the AI message ring dropped the post {{0x{:08X}, 0x{:08X}, 0x{:08X}}}", m[0], m[1], m[2]);
             }
         }
-        // The hero's state transitions the weapon owner's reader `0x51CFF0` took (INFERRED to reach `FUN_0051C200`), and the clip
-        // events the hero's action queued (`FUN_0051B1E0`).
+        // The state transitions the weapon owner's reader `0x51CFF0` took (INFERRED to reach `FUN_0051C200`), and the clip
+        // events the people's actions queued (`FUN_0051B1E0`).
         for r in self.runtime.havok_game.transition_queue.take_weapon_records() {
             if r.guid == character {
                 self.hero_weapon_transition(ctx, &r);
@@ -3963,15 +3963,63 @@ impl Mercs2Game {
             }
             self.dead_mans_weapon(&r);
         }
-        let events = std::mem::take(&mut self.hero_clip_events);
+        let events = std::mem::take(&mut self.weapon_clip_events);
         if !events.is_empty() {
-            self.hero_clip_event_step(ctx, &events);
+            self.weapon_clip_event_step(ctx, character, &events);
         }
     }
 
-    /// The end of `FUN_0051C200` for everyone but the hero ([`mercs2_engine::minds::action_began`]).
+    /// The key of the weapon `guid` is using (RuntimeInventory `+0x20`), 0 for none.
+    fn weapon_in_use(&self, world: &mercs2_core::World, guid: u32) -> u32 {
+        let guids = self.guids.borrow();
+        guids
+            .entity_of(guid)
+            .and_then(|e| world.get::<&mercs2_engine::combat::components::RuntimeInventory>(e).ok().and_then(|i| i.weapon_in_use))
+            .and_then(|e| guids.key_of(e))
+            .unwrap_or(0)
+    }
+
+    /// `FUN_0051C200` on an action that ends a reload of `weapon`: by `Complete` it ends ([`reload::on_action_end`]), by any
+    /// other it is cancelled (`0x51C81E`).
+    fn reload_transition(&mut self, ctx: &mut mercs2_engine::app::Ctx, r: &mercs2_engine::subscriber_queue::StateTransition, weapon: u32) {
+        use mercs2_engine::combat::reload::{self, ACTION_RELOAD_IDLE, ACTION_RELOAD_RUN};
+        let is_reload = |a: u32| a == ACTION_RELOAD_IDLE || a == ACTION_RELOAD_RUN;
+        if !is_reload(r.old_action) || is_reload(r.action) {
+            return;
+        }
+        let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
+        let guids = self.guids.clone();
+        let ended = r.word_14 == mercs2_engine::spawn::EVENT_COMPLETE;
+        let w = ctx.world.borrow();
+        let mut reported = std::mem::take(&mut self.mapper_reported);
+        let res = self.runtime.gameplay.with_fire_host(&w, players, |host| {
+            let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
+            mercs2_engine::onfoot::on_records(&mut weapons, weapon, |rec, _| {
+                if ended {
+                    reload::on_action_end(weapon, rec.weapon, rec.inventory);
+                } else {
+                    reload::on_cancel(rec.weapon, rec.inventory);
+                }
+                Ok(())
+            })
+        });
+        self.mapper_reported = reported;
+        match res {
+            Ok(_) if ended => println!("[action] 0x{:08X}'s action 0x{:08X} ended", r.guid, r.old_action),
+            Ok(_) => println!("[action] 0x{:08X}'s reload 0x{:08X} cancelled by action 0x{:08X}", r.guid, r.old_action, r.action),
+            Err(e) => {
+                if self.action_logged.insert(format!("reloadend {e}")) {
+                    eprintln!("[weapons] the end of action 0x{:08X} could not act on weapon 0x{weapon:08X}: {e}", r.old_action);
+                }
+            }
+        }
+    }
+
+    /// `FUN_0051C200` for everyone but the hero: the end of a reload, then [`mercs2_engine::minds::action_began`].
     fn agent_weapon_transition(&mut self, ctx: &mut mercs2_engine::app::Ctx, r: &mercs2_engine::subscriber_queue::StateTransition) {
         let Some(entity) = self.guids.borrow().entity_of(r.guid) else { return };
+        let weapon = self.weapon_in_use(&ctx.world.borrow(), r.guid);
+        self.reload_transition(ctx, r, weapon);
         let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
         let guids = self.guids.clone();
         let w = ctx.world.borrow();
@@ -4005,69 +4053,44 @@ impl Mercs2Game {
     /// action begins or is left behind ([`WeaponSwitchStep::ActionBegin`]). INFERRED: the transition record is how the handler
     /// learns of the action; its end is the record `Complete` makes.
     fn hero_weapon_transition(&mut self, ctx: &mut mercs2_engine::app::Ctx, r: &mercs2_engine::subscriber_queue::StateTransition) {
-        use mercs2_engine::combat::reload::{self, ACTION_RELOAD_IDLE, ACTION_RELOAD_RUN};
+        use mercs2_engine::combat::reload::{ACTION_RELOAD_IDLE, ACTION_RELOAD_RUN};
         use mercs2_engine::script_host::WeaponSwitchStep;
         let is_reload = |a: u32| a == ACTION_RELOAD_IDLE || a == ACTION_RELOAD_RUN;
         println!("[action] hero action 0x{:08X} (was 0x{:08X}, event 0x{:08X})", r.action, r.old_action, r.word_14);
-        let weapon = self.hero_weapon;
-        if is_reload(r.old_action) && !is_reload(r.action) {
-            let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
-            let guids = self.guids.clone();
-            let ended = r.word_14 == mercs2_engine::spawn::EVENT_COMPLETE;
-            let w = ctx.world.borrow();
-            let mut reported = std::mem::take(&mut self.mapper_reported);
-            let res = self.runtime.gameplay.with_fire_host(&w, players, |host| {
-                let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
-                mercs2_engine::onfoot::on_records(&mut weapons, weapon, |rec, _| {
-                    if ended {
-                        reload::on_action_end(weapon, rec.weapon, rec.inventory);
-                    } else {
-                        reload::on_cancel(rec.weapon, rec.inventory);
-                    }
-                    Ok(())
-                })
-            });
-            self.mapper_reported = reported;
-            drop(w);
-            match res {
-                Ok(_) if ended => println!("[action] action 0x{:08X} ended", r.old_action),
-                Ok(_) => println!("[action] reload 0x{:08X} cancelled by action 0x{:08X}", r.old_action, r.action),
-                Err(e) => {
-                    if self.action_logged.insert(format!("reloadend {e}")) {
-                        eprintln!("[weapons] the end of action 0x{:08X} could not act on weapon 0x{weapon:08X}: {e}", r.old_action);
-                    }
-                }
-            }
-        }
+        self.reload_transition(ctx, r, self.hero_weapon);
         if !is_reload(r.old_action) {
             // The weapon the action begins on: the in-use one.
-            if let Some(hero_e) = self.player.entity {
-                let w = ctx.world.borrow();
-                let guids = self.guids.borrow();
-                self.hero_weapon = w.get::<&mercs2_engine::combat::components::RuntimeInventory>(hero_e).ok().and_then(|i| i.weapon_in_use).and_then(|e| guids.key_of(e)).unwrap_or(0);
-            }
+            self.hero_weapon = self.weapon_in_use(&ctx.world.borrow(), r.guid);
         }
         self.hero_action = r.action;
         self.weapon_switch_step(ctx, WeaponSwitchStep::ActionBegin(r.action));
     }
 
-    /// The clip events of the hero's action clip, in order (`FUN_0051B1E0`): the magazine events, `reloadweapon` (the refill),
-    /// `stowweaponright` (the holster commit `0x527670`) and `equipweaponright` / `equipweaponleft` (`0x52A170`). The sounds
+    /// The clip events of the people's action clips, in order (`FUN_0051B1E0`), each on the weapon its person uses: the
+    /// magazine events, `reloadweapon` (the refill), and for the hero (`character`) `stowweaponright` (the holster commit
+    /// `0x527670`) and `equipweaponright` / `equipweaponleft` (`0x52A170`). The sounds
     /// went to the translator with the controller pass.
-    fn hero_clip_event_step(&mut self, ctx: &mut mercs2_engine::app::Ctx, events: &[mercs2_engine::anim::graph::QueuedClipEvent]) {
+    fn weapon_clip_event_step(&mut self, ctx: &mut mercs2_engine::app::Ctx, character: u32, events: &[mercs2_engine::anim::graph::QueuedClipEvent]) {
         use mercs2_engine::combat::reload::{self, CLIP_RELOADWEAPON};
         use mercs2_engine::combat::switch;
         use mercs2_engine::script_host::WeaponSwitchStep;
-        let weapon = self.hero_weapon;
         let mut ports = reload::ReloadPorts::default();
         let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
         let guids = self.guids.clone();
         let mut steps = Vec::new();
         for e in events {
-            let name = e.b;
-            println!("[action] clip event 0x{name:08X} (category 0x{:08X})", e.a);
+            let (name, hero) = (e.b, e.guid == character);
             let w = ctx.world.borrow();
+            let weapon = if hero { self.hero_weapon } else { self.weapon_in_use(&w, e.guid) };
+            if hero {
+                println!("[action] clip event 0x{name:08X} (category 0x{:08X})", e.a);
+            }
             match name {
+                switch::CLIP_STOW_WEAPON_RIGHT | switch::CLIP_STOW_88B9740D | switch::CLIP_EQUIP_WEAPON_RIGHT | switch::CLIP_EQUIP_WEAPON_LEFT if !hero => {
+                    if self.mapper_reported.insert(0x0052_7670) {
+                        println!("[unported] 0x527670 / 0x52A170: 0x{:08X}, who is no player, changes his weapon: only the hero's change is built", e.guid);
+                    }
+                }
                 CLIP_RELOADWEAPON => {
                     let mut reported = std::mem::take(&mut self.mapper_reported);
                     let r = self.runtime.gameplay.with_fire_host(&w, players, |host| {
@@ -4821,8 +4844,8 @@ impl Mercs2Game {
         for p in &passes {
             if Some(p.guid) == hero {
                 self.hero_unported.clone_from(&p.unported);
-                self.hero_clip_events.extend_from_slice(&p.clip_events);
             }
+            self.weapon_clip_events.extend_from_slice(&p.clip_events);
             self.script_host.borrow_mut().post_clip_events(&p.clip_events);
             // The `opendoor` / `closedoor` events of a rider's enter and exit clips send the open / close command of the entrance's door
             // (`DoorName`; INFERRED: the event names no door) through the door ring (`0x4E57D0`).
@@ -4916,11 +4939,12 @@ impl Mercs2Game {
         let w = world.borrow();
         let done = self.runtime.gameplay.with_fire_host(&w, players, |host| {
             let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
-            mercs2_engine::minds::order_weapons(&mut weapons, &orders)
+            mercs2_engine::minds::order_weapons(&w, &guids, &mut weapons, &orders)
         });
         self.mapper_reported = reported;
-        if let Err(e) = done {
-            println!("[mind] {e}");
+        match done {
+            Ok(ports) => self.reload_ports.posts.extend(ports.posts),
+            Err(e) => println!("[mind] {e}"),
         }
     }
 
