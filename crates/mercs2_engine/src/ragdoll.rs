@@ -44,7 +44,19 @@ pub enum Start {
     /// His action's clip is two frames from its end and the word is `ON_END` (`DieAnimatedRagdoll`): `0x68B8D0` →
     /// `0x690F50(1, 0, 0, 0)`, limp, his bodies going on as his bones went.
     AtEnd,
+    /// A living man's: his action `Knockdown` (ragdoll word `FULL`, no clip) through `0x690F50`. He lies, then `Stand` ([`stand_posts`])
+    /// and the way out `0x6910A0` ([`release`]).
+    Living,
 }
+
+/// `Stand` (`0xAB3B572B`): the event `0x4FA30A` posts to a man lying (KnockedDown / Idle) once his Knockdown seconds are over.
+pub const EVENT_STAND: u32 = 0xAB3B_572B;
+const STANCE_KNOCKED_DOWN: u32 = 0x3536_5D24;
+const ACTION_IDLE: u32 = 0xB4DA_003B;
+/// `[0xBBB99C]` = 0.5 (dump): the seconds a ragdoll's `+0x300` must have counted (`0x4FA224`).
+const SETTLED_SECONDS: f32 = 0.5;
+/// `[0xBEAB28]` = 19.0 (dump): the ragdoll age (`+0x304`, capped at `[0xB9B980]` = 20.0 by `0x43E30C..0x43E31E`) that counts as settled (`0x4FA235`).
+const SETTLED_AGE: f32 = 19.0;
 
 /// The entity is posed and moved by its ragdoll.
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +74,12 @@ struct Person {
     reported: bool,
     /// The seconds since it started (the controller's timer `+0x28` / `+0x2C`).
     age: f32,
+    /// Started by [`Start::Living`]: only his ragdoll is let go of by [`release`].
+    living: bool,
+    /// `+0x300` (`0x43E2AC..0x43E2C3`): the seconds counted while `+0x308` is above 0, else 0.
+    settled: f32,
+    /// The seconds he has been in KnockedDown / Idle (`0x4FA264`: ticks since the state's stamp `+0x10` times `[0xF800AC]`).
+    lying: Option<f32>,
 }
 
 /// A shove a person's RagdollController holds (`+0x1BC` the impulse, `+0x1C8` the point, `+0x1D8` the frames it still keeps).
@@ -237,7 +255,10 @@ pub struct Reads<'a> {
 
 /// One frame, after the world's step and the controllers' Update: the ragdolls `starts` ask for start, and every person
 /// with one is posed and placed by it. A man whose ragdoll cannot be made keeps his pose; that is said once.
-pub fn update(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, starts: &[(u32, Start)], dt: f32, reads: &mut Reads) {
+///
+/// Returns the events the lying post to their state machines (`Stand`, [`EVENT_STAND`]).
+pub fn update(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, starts: &[(u32, Start)], dt: f32, reads: &mut Reads) -> Vec<[u32; 3]> {
+    let (mut posts, mut release) = (Vec::new(), Vec::new());
     for &(guid, why) in starts {
         if game.ragdolls.active(guid) {
             continue;
@@ -256,7 +277,53 @@ pub fn update(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, sta
         if let Err(e) = pose(ecs, game, world, guid, entity, dt, reads) {
             game.note_unported(format!("0x43F6D0: the ragdoll of 0x{guid:08X} does not pose him: {e}"));
         }
+        let Some(person) = game.ragdolls.people.get_mut(&guid).filter(|p| p.living) else { continue };
+        let Ok(state) = ecs.get::<&mercs2_core::HumanState>(entity).map(|s| (s.stance, s.action)) else { continue };
+        // 0x43E2AC: +0x300 counts while the body is still, else 0.
+        person.settled = if person.still > 0.0 { person.settled + dt } else { 0.0 };
+        if state == (STANCE_KNOCKED_DOWN, ACTION_IDLE) {
+            let lying = person.lying.map_or(0.0, |t| t + dt);
+            person.lying = Some(lying);
+            let duration = ecs.get::<&mercs2_core::RtHuman>(entity).map_or(0.0, |r| r.words_18[8]);
+            // 0x4FA271..0x4FA27D: the seconds in the state above RTHuman +0x38, and the ragdoll settled (0x4FA224, 0x4FA235).
+            if lying > duration && (person.settled > SETTLED_SECONDS || person.age > SETTLED_AGE) {
+                posts.push([guid, EVENT_STAND, 0]);
+            }
+            continue;
+        }
+        person.lying = None;
+        let full = ecs.get::<&mercs2_player::state_table::HsmRecords>(entity).ok().and_then(|r| r.current_action().map(|a| a.ragdoll)) == Some(crate::spawn::RAGDOLL_FULL);
+        if !full && state.0 != 0 {
+            release.push(guid);
+        }
     }
+    for guid in release {
+        if let Err(e) = release_one(ecs, game, world, guid, reads) {
+            game.note_unported(format!("0x6910A0: the ragdoll of 0x{guid:08X} was not let go of: {e}"));
+        }
+    }
+    posts
+}
+
+/// `0x6910A0`, the way out: the bodies leave the world, his phantom returns where he lies (his entity already is at the hips) and the controller
+/// poses him again. The heading the exe sets (`0x823980`, `0x6658B0` from the hardpoints `0x4C7733ED` / `0x24C5009C`, the second `atan2`
+/// argument not read) is not run: he keeps the hips' heading about the up axis. `[unported] 0x6910A0` says so once.
+fn release_one(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, guid: u32, reads: &mut Reads) -> Result<(), String> {
+    let entity = (reads.entity_of)(guid).ok_or("he has no entity")?;
+    remove(game, world, guid);
+    let _ = ecs.remove_one::<Ragdolled>(entity);
+    let at = ecs.get::<&Transform>(entity).map(|t| *t).map_err(|e| e.to_string())?;
+    let (_, yaw, _) = at.rotation.to_euler(mercs2_core::glam::EulerRot::YXZ);
+    if let Ok(mut t) = ecs.get::<&mut Transform>(entity) {
+        t.rotation = Quat::from_rotation_y(yaw);
+    }
+    let actor = ecs.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(entity).map(|a| (a.phantom(), a.clone())).ok();
+    if let Some((p, actor)) = actor {
+        game.move_human(world, &actor, at.translation);
+        game.phantom_physics_on(world, p)?;
+    }
+    game.note_unported("0x6910A0: the heading the exe takes from hardpoints 0x4C7733ED / 0x24C5009C (second atan2 argument not read) is not set; he keeps the hips' yaw".to_string());
+    Ok(())
 }
 
 fn start(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, guid: u32, why: Start, reads: &mut Reads) -> Result<(), String> {
@@ -302,7 +369,7 @@ fn start(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, guid: u3
         instance.largest_gap(world),
         speeds.iter().flatten().map(|v| v.length()).fold(0.0, f32::max)
     );
-    game.ragdolls.people.insert(guid, Person { instance, to_person, rest_point: bodies[0].translation, still: 0.0, widest_gap: 0.0, reported: false, age: 0.0 });
+    game.ragdolls.people.insert(guid, Person { instance, to_person, rest_point: bodies[0].translation, still: 0.0, widest_gap: 0.0, reported: false, age: 0.0, living: why == Start::Living, settled: 0.0, lying: None });
     ecs.insert_one(entity, Ragdolled).map_err(|e| e.to_string())
 }
 
