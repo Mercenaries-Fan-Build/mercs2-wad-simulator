@@ -336,12 +336,17 @@ pub struct GameScriptHost {
     /// The object-death queue's records `{guid, word4, word8}` (the queue `FUN_004D5140` posts to, capacity `0x400`) the
     /// event walk has not yet taken ([`Self::post_object_death`], drained by [`pump_resident`]).
     pending_object_deaths: Vec<[u32; 3]>,
+    /// The damage messages (amount above 0) the damage queue's category-0 readers have not yet taken
+    /// ([`Self::post_damage_seen`], drained by [`pump_gui_checkers`]).
+    pending_damage_seen: Vec<mercs2_combat::damage::DamageMessage>,
     /// The characters whose reticle has reached the unported seated-reticle cast (`0x5EF519`,
     /// [`crate::gui_reticle::Tick::vehicle_cast`]): its `[unported]` line is written once per character.
     reticle_casts_reported: RefCell<std::collections::BTreeSet<u32>>,
     /// Whether a reticle has had a target under it (`player+0x11C` above 0), whose relation and health reads are not
     /// ported: its `[unported]` line is written once.
     reticle_target_reported: std::cell::Cell<bool>,
+    /// Per character: the object the reticle's relation tier was taken for, and that tier ([`Self::gui_reticle_tick`]).
+    reticle_tiers: RefCell<HashMap<u32, (u32, i32)>>,
 }
 
 /// Script-driven cinematic camera controller state (`CameraFx.*`): the pose/shake/blend the camera
@@ -1281,8 +1286,10 @@ impl GameScriptHost {
             pending_animated_exits: Vec::new(),
             damage_flags: std::collections::BTreeMap::new(),
             pending_object_deaths: Vec::new(),
+            pending_damage_seen: Vec::new(),
             reticle_casts_reported: RefCell::new(std::collections::BTreeSet::new()),
             reticle_target_reported: std::cell::Cell::new(false),
+            reticle_tiers: RefCell::new(HashMap::new()),
         }
     }
 
@@ -1572,6 +1579,14 @@ impl GameScriptHost {
     pub fn post_object_death(&mut self, record: [u32; 3]) {
         if self.pending_object_deaths.len() < OBJECT_DEATH_CAPACITY {
             self.pending_object_deaths.push(record);
+        }
+    }
+
+    /// A damage message the applier took, kept for the HUD's damage reader ([`Self::gui_damage_payload`]); the queue's capacity
+    /// bounds it like the object-death queue's.
+    pub fn post_damage_seen(&mut self, message: mercs2_combat::damage::DamageMessage) {
+        if self.pending_damage_seen.len() < OBJECT_DEATH_CAPACITY {
+            self.pending_damage_seen.push(message);
         }
     }
 
@@ -2203,6 +2218,39 @@ impl GameScriptHost {
         mercs2_script::GuiObservation { observed: words.clone(), stored: words }
     }
 
+    /// The `GuiPlayerReceiveDamage` slot 2 (`0x5F0A60`, queue 0 = the damage queue) and payload (`0x5F0BB0`) for one damage
+    /// message and the registration of `owner`. Nothing when the message has no instigator (`+0x18`) or its amount is not above 0
+    /// (`0x5F0A6D..0x5F0A8B`), or when it struck neither the owner's character nor the vehicle that character sits in
+    /// (`0x5F0A8D..0x5F0ADF`; INFERRED for the vehicle: the exe's extra test of container `0x17BD448` is not read).
+    /// The direction is the heading of `(victim.x - instigator.x, _, instigator.z - victim.z)` (`0x5F0B0A..0x5F0B4C`, the
+    /// minimap's heading `0x823D00`), or with a position missing the impulse's heading negated plus pi (`0x5F0B6D..0x5F0B81`).
+    /// The payload is `(direction * 57.29578, amount)`.
+    pub fn gui_damage_payload(&self, owner: u64, m: &mercs2_combat::damage::DamageMessage) -> Option<Vec<mercs2_script::GuiArg>> {
+        use mercs2_script::GuiArg;
+        let heading = |x: f32, z: f32| -> f32 {
+            if z == 0.0 && -x == 0.0 {
+                0.0
+            } else {
+                -((f64::from(-x)).atan2(f64::from(z)) as f32)
+            }
+        };
+        let instigator = m.words_18[0];
+        if instigator == 0 || !(0.0 < m.amount) {
+            return None;
+        }
+        let character = self.player.borrow().roster.by_guid(owner).map_or(owner, |p| p.character);
+        let vehicle = self.seat_of(character).map(|(v, _)| v).filter(|&v| v != 0);
+        let victim = u64::from(m.guid);
+        if victim != character && Some(victim) != vehicle {
+            return None;
+        }
+        let direction = match (self.position_of(victim), self.position_of(u64::from(instigator))) {
+            (Some(v), Some(a)) => heading(-(a[0] - v[0]), a[2] - v[2]),
+            _ => -heading(m.vector_24[0], m.vector_24[2]) + std::f32::consts::PI,
+        };
+        Some(vec![GuiArg::Num(direction * 57.295_829_772_949_22_f32), GuiArg::Num(m.amount)])
+    }
+
     pub fn gui_reticle_tick(&self, owner: u64, record: &mut Vec<u32>, dt: f32) -> Result<mercs2_script::GuiTick, String> {
         use crate::gui_reticle::{self as reticle, Projectile, TargetHealth, Unported, Weapon};
         use mercs2_script::GuiTick;
@@ -2217,18 +2265,50 @@ impl GameScriptHost {
             part: p.reticle.part,
             seated,
         });
-        // A target under the reticle (`+0x11C` above 0, ordinary play): its relation `FUN_006C0A40` (faction stream) and
-        // its Health `0x17BBF58` / RuntimeHealth `0x17BEF78` records (vehicles stream's KillHost work) are not read here.
-        // UNPORTED, reported once (user rule 2026-12-05): the update runs as with the tier this host passes for no target
-        // and no Health record.
-        if let Some(f) = facts.as_ref().filter(|f| f.viewport != -1 && !f.remote && f.target > 0) {
-            if !self.reticle_target_reported.replace(true) {
-                println!(
-                    "[unported] GuiReticleUpdate FUN_005EF140 (0x5EF24A..0x5EF42F): player+0x11C = {:#x} (+0x120 {:#x}): the target's relation FUN_006C0A40 (faction stream) and its Health 0x17BBF58 / RuntimeHealth 0x17BEF78 records (vehicles stream) are not read: tier 1 and no Health record are passed",
-                    f.target, f.part
-                );
+        // A target under the reticle (`+0x11C` above 0, ordinary play). Its tier (`FUN_006C0A40` -> `0x588630`: the relation
+        // of the target to the owner's character, `< -33` hostile 0, `> 33` friendly 2, else 1; constants `[0xBEAADC]`,
+        // `[0xBEAAD8]`) is taken when the object becomes the target and kept while it stays the target: the original's
+        // reticle stayed blue on a friend whose relation `Ai.SetRelation` then set to -100, and red on a hostile one whose
+        // relation was set to 100 (scenes hud/reticle_relation, hud/reticle_relation_cases; PROVEN for soldiers with the
+        // AI switched off, INFERRED as a cache of `0x6C0A40`'s `0x6C1230` lookup). Its Health `0x17BBF58` row is the
+        // object's health (`Whole`); the per-part table `0x6657D0` and the `RuntimeHealth` container of an object the
+        // port has no health for are not read: UNPORTED, reported once.
+        let (tier, health) = match facts.as_ref().filter(|f| f.viewport != -1 && !f.remote && f.target > 0) {
+            Some(f) => {
+                let target = f.target as u32;
+                let mut tiers = self.reticle_tiers.borrow_mut();
+                let tier = match tiers.get(&record[1]) {
+                    Some(&(t, tier)) if t == target => tier,
+                    _ => {
+                        let relation = EngineHost::ai_get_relation(self, u64::from(target), character);
+                        let tier = if relation < -33 {
+                            0
+                        } else if relation > 33 {
+                            2
+                        } else {
+                            1
+                        };
+                        tiers.insert(record[1], (target, tier));
+                        tier
+                    }
+                };
+                let health = match self.health_of(u64::from(target)).map(|h| (h.cur, h.max)).or_else(|| self.health.get(&u64::from(target)).copied()).or_else(|| self.unrealized_health(u64::from(target))) {
+                    Some(h) => TargetHealth::Whole { runtime: Some(h) },
+                    None => TargetHealth::Absent,
+                };
+                if !self.reticle_target_reported.replace(true) {
+                    println!(
+                        "[unported] GuiReticleUpdate FUN_005EF140 (0x5EF24A..0x5EF42F): player+0x11C = {:#x} (+0x120 {:#x}): the target's per-part health table (FUN_006657D0, SecuROM VM) is not read: its whole health is passed",
+                        f.target, f.part
+                    );
+                }
+                (tier, health)
             }
-        }
+            None => {
+                self.reticle_tiers.borrow_mut().remove(&record[1]);
+                (1, TargetHealth::Absent)
+            }
+        };
         let weapon = match (self.world.as_ref(), self.entity_of(character)) {
             (Some(world), Some(ch)) => {
                 let world = world.borrow();
@@ -2249,7 +2329,7 @@ impl GameScriptHost {
             }
             _ => Weapon::None,
         };
-        match reticle::step(record, facts.as_ref(), dt, 1, &TargetHealth::Absent, &weapon) {
+        match reticle::step(record, facts.as_ref(), dt, tier, &health, &weapon) {
             Ok(tick) => {
                 if tick.vehicle_cast && self.reticle_casts_reported.borrow_mut().insert(record[1]) {
                     println!(
@@ -5392,6 +5472,15 @@ pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt
         let seen = host.borrow().gui_vehicle_name_observation(owner);
         if let Err(e) = sh.check_gui_event(GuiEvent::VehicleNameUpdate, owner, &mut |_| seen.clone()) {
             lua_error(format_args!("GuiVehicleNameUpdate (owner {owner:#x}): {e:?}"));
+        }
+    }
+    let damage = std::mem::take(&mut host.borrow_mut().pending_damage_seen);
+    for owner in sh.gui_owners(GuiEvent::PlayerReceiveDamage) {
+        for m in &damage {
+            let Some(args) = host.borrow().gui_damage_payload(owner, m) else { continue };
+            if let Err(e) = sh.fire_gui_event(GuiEvent::PlayerReceiveDamage, Some(owner), &args) {
+                lua_error(format_args!("GuiPlayerReceiveDamage (owner {owner:#x}): {e:?}"));
+            }
         }
     }
     for owner in sh.gui_owners(GuiEvent::AmmoUpdate) {
