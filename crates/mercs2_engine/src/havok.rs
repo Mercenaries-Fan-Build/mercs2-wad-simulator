@@ -5995,22 +5995,18 @@ impl HavokGame {
     }
 
     /// The surface material under `feet`: a game ray (mask [`GROUND_SURFACE_MASK`]) from half a metre above to a metre and a
-    /// half below, and the material list of the terrain cell it strikes, indexed by the hit's surface keys
-    /// ([`mercs2_physics::hkp::shape::ListShape::material`], the lookup `0x4383F0` makes for a car's wheel). Only a terrain
-    /// cell has materials (`0x41D420`), so a ray that meets any other owner, or nothing, or a cell without one, answers
-    /// `None`. STAND-IN for the human actor's slot `+0x70`, whose body is not read (INFERRED: that slot answers what the
-    /// character stands on).
+    /// half below, and the material of the cell it strikes through [`Self::terrain_surface`], the one reader of a hit's
+    /// material (a car's wheel and a round's hit read it the same way). A ray that meets nothing, or an owner or cell with no
+    /// material, answers `None`. STAND-IN for the human actor's slot `+0x70`: its body is `mov eax, [ecx+0x3F8]` (`0x424500`,
+    /// PROVEN from the mid-mission capture), a field of the actor whose writer is not read, so the port casts this ray.
     pub fn surface_under(&self, world: &HavokWorld, feet: Vec3) -> Result<Option<u32>, String> {
         let ray = GameRay { from: [feet.x, feet.y + 0.5, feet.z], to: [feet.x, feet.y - 1.5, feet.z], layer_mask: GROUND_SURFACE_MASK, ignore: &[], any_hit: false, cache: None };
         let Some((hit, owner)) = self.game_ray(world, &ray)? else { return Ok(None) };
         if owner.type_id != TERRAIN_TYPE {
             return Ok(None);
         }
-        let BroadphaseHandle::Entity(body) = hit.root else { return Ok(None) };
-        Ok(match &world.narrowphase.body(body).shape {
-            mercs2_physics::hkp::shape::RootShape::List(list) => Some(list.material(hit.surface)).filter(|&m| m != 0),
-            mercs2_physics::hkp::shape::RootShape::Convex(_) => None,
-        })
+        let link_index = self.links.link_index(hit.root)?;
+        Ok(Some(self.terrain_surface(world, owner.guid, link_index, hit.surface)).filter(|&m| m != 0))
     }
 
     /// A woken dynamic prop's bodies become entities of `world` ([`Self::insert_unit`]'s course, with
