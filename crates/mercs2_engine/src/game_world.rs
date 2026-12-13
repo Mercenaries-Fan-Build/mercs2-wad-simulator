@@ -9218,12 +9218,16 @@ impl StreamingWorld {
     pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) -> Result<(), String> {
         use mercs2_core::{AnimState, ModelRef, NodeMatrices, SkinPalette};
         // A car's wheels, the one pose of a car no other controller poses.
-        for (_, (wheels, palette, mref)) in world.query::<(mercs2_core::Entity, (&crate::havok::ShownWheels, &mut SkinPalette, &ModelRef))>().without::<&crate::prop_runtime::PropRuntime>().iter() {
+        for (_, (wheels, turrets, palette, mref)) in world
+            .query::<(mercs2_core::Entity, (&crate::havok::ShownWheels, Option<&crate::pose::ShownTurrets>, &mut SkinPalette, &ModelRef))>()
+            .without::<&crate::prop_runtime::PropRuntime>()
+            .iter()
+        {
             let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a car's model is not in the animation store", mref.model))?;
-            palette.mats = crate::pose::pose_wheels(&ma.rig, &crate::pose::bind_qs(&ma.rig), &wheels.0).palette;
+            palette.mats = crate::pose::pose_wheels_and_turrets(&ma.rig, &crate::pose::bind_qs(&ma.rig), &wheels.0, turrets.map_or(&[], |t| t.0.as_slice())).palette;
         }
-        for (rt, palette, nodes, mref, destructible, wheels) in world
-            .query::<(&mut crate::prop_runtime::PropRuntime, &mut SkinPalette, &mut NodeMatrices, &ModelRef, Option<&mercs2_core::Destructible>, Option<&crate::havok::ShownWheels>)>()
+        for (rt, palette, nodes, mref, destructible, wheels, turrets) in world
+            .query::<(&mut crate::prop_runtime::PropRuntime, &mut SkinPalette, &mut NodeMatrices, &ModelRef, Option<&mercs2_core::Destructible>, Option<&crate::havok::ShownWheels>, Option<&crate::pose::ShownTurrets>)>()
             .iter()
         {
             let ma = self.anim_store.get(&mref.model).ok_or_else(|| format!("model 0x{:08X}: a posed entity's model is not in the animation store", mref.model))?;
@@ -9235,9 +9239,9 @@ impl StreamingWorld {
             let template = mercs2_formats::orchestrator::TemplateStates::new();
             // The pose is sampled before this tick's step: the captured node matrices are the clip's at
             // the control's local time minus one 60 Hz tick (tests/prop_pose_retail.rs, G4 and G4b).
-            let posed = match wheels {
-                Some(w) => rt.layers(ma).map(|l| crate::pose::pose_wheels(&ma.rig, &crate::pose::layered_locals(&ma.rig, &l), &w.0)),
-                None => rt.pose(ma),
+            let posed = match (wheels, turrets) {
+                (Some(w), t) => rt.layers(ma).map(|l| crate::pose::pose_wheels_and_turrets(&ma.rig, &crate::pose::layered_locals(&ma.rig, &l), &w.0, t.map_or(&[], |t| t.0.as_slice()))),
+                (None, _) => rt.pose(ma),
             };
             let advanced = posed.and_then(|posed| {
                 palette.mats = posed.palette;
