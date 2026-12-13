@@ -3181,9 +3181,7 @@ impl Mercs2Game {
                         remote: viewport != -1 && remote,
                         in_game: true,
                         aim_point,
-                        // `0x51DB20`, from the Xbox twin `FUN_82282CC8` (INFERRED): the gait's index is the state field
-                        // (Still 0, Walk 1, then jog / run / sprint); crouched, any movement counts.
-                        moving: if self.player.crouched { self.player.gait != mercs2_engine::player::Gait::Still } else { !matches!(self.player.gait, mercs2_engine::player::Gait::Still | mercs2_engine::player::Gait::Walk) },
+                        moving: self.owner_runs(),
                         // `0x4E0BD0` (INFERRED): a character with a joined local player.
                         player_entry: viewport != -1,
                     };
@@ -4007,6 +4005,12 @@ impl Mercs2Game {
         }
     }
 
+    /// `0x51DB20(hero)`: [`mercs2_engine::combat::reload::owner_runs`] on the hero's gait index (the RTHuman `+0x3C` bits 2-4
+    /// byte; Still 0, Walk 1, then jog / run / sprint) with the null cell the state-machine pool gives a small key.
+    fn owner_runs(&self) -> bool {
+        mercs2_engine::combat::reload::owner_runs(self.player.gait as u8, None)
+    }
+
     /// Post the action `action` for the hero into the AI message ring at the next action step (`FUN_00423D10`: `{character, action, 0}`).
     fn hero_post(&mut self, action: u32) {
         let character = self.script_host.borrow().local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
@@ -4037,9 +4041,17 @@ impl Mercs2Game {
     fn weapon_switch_step(&mut self, ctx: &mut mercs2_engine::app::Ctx, step: mercs2_engine::script_host::WeaponSwitchStep) {
         let Some(hero_e) = self.player.entity else { return };
         let is_player = self.script_host.borrow().player().roster.local().is_some_and(|p| p.viewport != -1);
-        // `0x51DB20` (INFERRED, Xbox twin `FUN_82282CC8`), as the on-foot context's `moving`; `[0xDF9990 cell] != 0` (INFERRED): the hero has one.
-        let moving = if self.player.crouched { self.player.gait != mercs2_engine::player::Gait::Still } else { !matches!(self.player.gait, mercs2_engine::player::Gait::Still | mercs2_engine::player::Gait::Walk) };
-        let mut ports = mercs2_engine::combat::switch::SwitchPorts { moving, is_player, has_cell: true, ..Default::default() };
+        // `[0xDF9990 cell] != 0`: the hero has a HumanStateMachine row; `0x68CCC0` reads the events of its current action.
+        let (has_cell, hsm_events) = {
+            let w = ctx.world.borrow();
+            let records = w.get::<&mercs2_engine::player::state_table::HsmRecords>(hero_e);
+            let answer = match &records {
+                Ok(h) => (true, h.table.is_some().then(|| h.current_action().map(|a| a.trns.iter().map(|t| t.event).collect()).unwrap_or_default())),
+                Err(_) => (false, None),
+            };
+            answer
+        };
+        let mut ports = mercs2_engine::combat::switch::SwitchPorts { moving: self.owner_runs(), is_player, has_cell, hsm_events, ..Default::default() };
         let r = self.script_host.borrow_mut().weapon_switch(&mut ctx.world.borrow_mut(), hero_e, step, &mut ports);
         if let Err(e) = r {
             if self.action_logged.insert(format!("switch {e}")) {
