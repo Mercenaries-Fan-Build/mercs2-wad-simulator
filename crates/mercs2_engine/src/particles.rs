@@ -45,6 +45,15 @@ struct SpriteRaw {
     pad: f32,
 }
 
+/// Where a particle `depth` metres in front of the camera stands in the frame's one draw list, or `None` when it is too near to
+/// draw. `0x493D50` gives every particle of every effect the key `trunc(depth * -1000)` (`[0xBEAAF4]`), sorts the keys upward
+/// (`0x494A30` -> `0x4C0CD0`), so the farthest is drawn first, and makes the share `depth - 1.25` of the metre from 1.25 to 2.25
+/// (`[0xD6B3BC]`, `[0xD6B3B8]`, `[0xD6B3C0]`) a 16 bit number; `0x4942C6` passes over a particle whose number is 0.
+fn sort_key(depth: f32) -> Option<i32> {
+    let near = ((depth.clamp(1.25, 2.25) - 1.25) * 65535.0) as i32;
+    (near != 0).then(|| (depth * -1000.0) as i32)
+}
+
 /// The camera a frame's particles face and sort by ([`ParticleSystem::prepare`]).
 #[derive(Debug, Clone, Copy)]
 pub struct FxCamera {
@@ -381,6 +390,10 @@ pub struct ParticleSystem {
     /// The world [`Self::prepare`] last filled the buffers for.
     prepared: Option<WorldScope>,
     fx_pipeline: wgpu::RenderPipeline,
+    /// The same into the scene's HDR target, where the game's frames draw the sprites ([`Self::draw_sprites_hdr`]).
+    fx_pipeline_hdr: wgpu::RenderPipeline,
+    /// The last [`Self::prepare`] was for the HDR target.
+    fx_hdr: bool,
     fx_layout: wgpu::BindGroupLayout,
     fx_sampler: wgpu::Sampler,
     fx_buf: wgpu::Buffer,
@@ -555,7 +568,7 @@ impl ParticleSystem {
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         };
-        let fx_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let fx_pipeline = |format: wgpu::TextureFormat| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("effect sprite pipeline"),
             layout: Some(&fx_pipeline_layout),
             vertex: wgpu::VertexState {
@@ -574,7 +587,7 @@ impl ParticleSystem {
                 module: &fx_shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: color_format,
+                    format,
                     blend: Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -619,7 +632,9 @@ impl ParticleSystem {
             next_id: 1,
             scopes: HashMap::new(),
             prepared: None,
-            fx_pipeline,
+            fx_pipeline: fx_pipeline(color_format),
+            fx_pipeline_hdr: fx_pipeline(crate::post::HDR_FORMAT),
+            fx_hdr: false,
             fx_layout,
             fx_sampler,
             fx_buf: make_vertex_buffer(device, 256 * SPRITE_SIZE),
@@ -770,18 +785,25 @@ impl ParticleSystem {
         s.effects.retain(|e| !e.sim.is_finished());
     }
 
-    /// Whether the last [`Self::prepare`] filled anything to draw.
+    /// Whether the last [`Self::prepare`] filled anything for [`Self::draw`].
     pub fn has_draws(&self) -> bool {
-        self.add_count > 0 || self.alpha_count > 0 || self.fx_count > 0
+        self.add_count > 0 || self.alpha_count > 0 || (self.fx_count > 0 && !self.fx_hdr)
+    }
+
+    /// Whether it filled sprites for [`Self::draw_sprites_hdr`].
+    pub fn has_hdr_draws(&self) -> bool {
+        self.fx_count > 0 && self.fx_hdr
     }
 
     /// Upload the camera uniform + rebuild/upload the instance buffers from world `scope`'s effects,
     /// emitters and glow cards. Call once per frame BEFORE beginning the render pass. The camera's
     /// `view_proj` must be the SAME matrix the scene draws geometry with (so particles register with
-    /// the world); its `eye` drives back-to-front sorting of alpha particles.
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scope: WorldScope, cam: &FxCamera) {
+    /// the world); its `eye` drives back-to-front sorting of alpha particles. `hdr`: the effects' sprites go into the scene's
+    /// HDR target before the tone map ([`Self::draw_sprites_hdr`]), the rest over the finished picture ([`Self::draw`]).
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, scope: WorldScope, cam: &FxCamera, hdr: bool) {
         let FxCamera { view_proj, right: cam_right, up: cam_up, forward: cam_forward, eye } = *cam;
         self.prepared = Some(scope);
+        self.fx_hdr = hdr;
         let empty = ScopeFx::default();
         let s = self.scopes.get(&scope).unwrap_or(&empty);
         let mut uni = [0f32; 28];
@@ -789,13 +811,15 @@ impl ParticleSystem {
         uni[16..19].copy_from_slice(&cam_right.to_array());
         uni[20..23].copy_from_slice(&cam_up.to_array());
         uni[24..27].copy_from_slice(&cam_forward.to_array());
-        uni[27] = if self.srgb_target { 1.0 } else { 0.0 };
+        // The HDR target holds the sprites' gamma values as they are, as it does the models'.
+        uni[27] = if self.srgb_target && !hdr { 1.0 } else { 0.0 };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::cast_slice(&uni));
 
-        let mut sprites: Vec<SpriteRaw> = Vec::new();
+        let mut sprites: Vec<(i32, SpriteRaw)> = Vec::new();
         for e in &s.effects {
             e.sim.sprites(cam_right, cam_up, cam_forward, |s| {
-                sprites.push(SpriteRaw {
+                let Some(key) = sort_key((Vec3::from(s.pos) - eye).dot(cam_forward)) else { return };
+                sprites.push((key, SpriteRaw {
                     center: s.pos,
                     size: s.size,
                     color: s.color,
@@ -803,9 +827,11 @@ impl ParticleSystem {
                     sin_cos: [s.sin, s.cos],
                     intensity: s.intensity,
                     pad: 0.0,
-                })
+                }))
             });
         }
+        sprites.sort_by_key(|(key, _)| *key);
+        let sprites: Vec<SpriteRaw> = sprites.into_iter().map(|(_, s)| s).collect();
         let mut add_inst: Vec<InstanceRaw> = Vec::new();
         let mut alpha_inst: Vec<InstanceRaw> = Vec::new();
         for e in &s.emitters {
@@ -870,10 +896,25 @@ impl ParticleSystem {
             pass.set_vertex_buffer(0, self.add_buf.slice(..));
             pass.draw(0..6, 0..self.add_count);
         }
+        if !self.fx_hdr {
+            self.draw_sprites(pass, &self.fx_pipeline);
+        }
+    }
+
+    /// Record the effects' sprites into an open pass on the scene's HDR target ([`crate::post::HDR_FORMAT`]), before the bloom
+    /// and the tone map: `PgFXFP` writes colours up to 30000 (`clamp 1e-5, 30000`, as the world's shaders do into that
+    /// target), so a fire shines through the smoke blended over it.
+    pub fn draw_sprites_hdr<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if self.fx_hdr {
+            self.draw_sprites(pass, &self.fx_pipeline_hdr);
+        }
+    }
+
+    fn draw_sprites<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, pipeline: &'a wgpu::RenderPipeline) {
         let bind = self.prepared.and_then(|scope| self.scopes.get(&scope)).and_then(|s| s.bind.as_ref());
         if let (Some(bind), true) = (bind, self.fx_count > 0) {
             pass.set_bind_group(0, bind, &[]);
-            pass.set_pipeline(&self.fx_pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_vertex_buffer(0, self.fx_buf.slice(..));
             pass.draw(0..6, 0..self.fx_count);
         }
@@ -893,6 +934,15 @@ mod scope_tests {
             ValueKind::F32 => Atrb::f32(d.hash, 0.0),
             ValueKind::U32 => Atrb::u32(d.hash, 0),
         }
+    }
+
+    /// The farthest particle has the lowest key; one nearer than 1.25 m has none.
+    #[test]
+    fn particles_are_drawn_from_the_farthest_to_the_nearest() {
+        let (far, near) = (sort_key(20.0).expect("drawn"), sort_key(3.0).expect("drawn"));
+        assert_eq!((far, near), (-20000, -3000));
+        assert_eq!((sort_key(1.25), sort_key(-4.0)), (None, None));
+        assert!(sort_key(1.3).is_some());
     }
 
     /// A one-emitter effect that keeps spawning: 50 a second, each living 1 s.
@@ -961,11 +1011,14 @@ mod scope_tests {
             p.update(a, 1.0 / 60.0);
         }
 
-        p.prepare(&device, &queue, a, &camera());
+        p.prepare(&device, &queue, a, &camera(), true);
+        assert!(p.has_hdr_draws() && !p.has_draws(), "the sprites go into the HDR target alone");
+        p.prepare(&device, &queue, a, &camera(), false);
+        assert!(!p.has_hdr_draws() && p.has_draws());
         assert!(p.fx_count > 0 && p.add_count == 0, "world a draws its effect and not b's card: {} sprites, {} cards", p.fx_count, p.add_count);
-        p.prepare(&device, &queue, b, &camera());
+        p.prepare(&device, &queue, b, &camera(), false);
         assert_eq!((p.fx_count, p.add_count), (0, 1), "world b draws its card and none of a's sprites");
-        p.prepare(&device, &queue, c, &camera());
+        p.prepare(&device, &queue, c, &camera(), false);
         assert!(!p.has_draws(), "world c started nothing");
 
         let time = |p: &ParticleSystem| p.scopes[&a].effects[0].sim.time();
@@ -975,7 +1028,7 @@ mod scope_tests {
 
         p.forget_scope(a);
         assert!(!p.has_atlas(a));
-        p.prepare(&device, &queue, a, &camera());
+        p.prepare(&device, &queue, a, &camera(), false);
         assert!(!p.has_draws(), "a forgotten world draws nothing");
     }
 }
