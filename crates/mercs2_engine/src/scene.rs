@@ -261,10 +261,25 @@ pub fn animate_assetstore(
     blend_sec: f32,
 ) {
     use mercs2_core::{AnimState, ModelRef, SkinPalette};
-    for (state, palette, mref, controller) in world
-        .query::<(&mut AnimState, &mut SkinPalette, &ModelRef, Option<&crate::spawn::HumanAnimationControllerNEW>)>()
+    for (state, palette, mref, controller, gunner) in world
+        .query::<(&mut AnimState, &mut SkinPalette, &ModelRef, Option<&crate::spawn::HumanAnimationControllerNEW>, Option<&mut crate::riding::GunnerAim>)>()
         .iter()
     {
+        // A seated gunner is posed by the gunner tree ([`crate::riding::gunner_palette`]).
+        if let Some(g) = gunner {
+            if let Some(ma) = store.models.get(&mref.model) {
+                if let Some(idle) = ma.clips.get(&g.clips[3]) {
+                    g.idle_time = (g.idle_time + dt) % idle.clip.duration.max(1e-3);
+                }
+                match crate::riding::gunner_palette(ma, g) {
+                    Ok(p) => {
+                        palette.mats = p;
+                        continue;
+                    }
+                    Err(e) => eprintln!("[riding] LOG: the gunner tree is not posed, the clip plays: {e}"),
+                }
+            }
+        }
         // A human on a civilian or a soldier node is posed by its controller alone (`spawn::update_human_controllers`), as in
         // `StreamingWorld::animate`: a clip written here would show on every frame the controller gives no pose.
         if controller.is_some_and(|c| c.civ || matches!(c.node, Some(crate::spawn::StanceNode::Soldier(_)))) {
