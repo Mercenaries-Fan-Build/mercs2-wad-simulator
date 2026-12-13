@@ -12,7 +12,7 @@
 use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
 
 use super::{Installed, NsBuilder, Required};
-use crate::{AiPriority, Guid, SharedHost};
+use crate::{AiPath, AiPriority, Guid, SharedHost};
 
 /// Extract an AI actor guid from an order argument: a bare handle, or a `{AIGuid=…}`/`{Guid=…}` table
 /// (code map §5 order-table form). [`Guid::NONE`] when absent.
@@ -55,6 +55,19 @@ fn push_goal(host: &SharedHost, first: &Value, verb: Option<String>) -> Option<i
         let p = t.get::<mercs2_luac::rt::Table>(key).ok()?;
         Some([p.get::<f32>(1).ok()?, p.get::<f32>(2).ok()?, p.get::<f32>(3).ok()?])
     };
+    if verb.eq_ignore_ascii_case("PathMove") {
+        let name = |key: &str| t.get::<String>(key).map_or(0, |s| mercs2_formats::hash::pandemic_hash_m2(&s));
+        // a number, or a text that is one (`0x59E250`): the patrols of `vz/stagingact1.lua` say ".2"
+        let number = |key: &str| t.get::<f32>(key).or_else(|_| t.get::<String>(key).map(|s| s.trim().parse().unwrap_or(0.0))).unwrap_or(0.0);
+        let how = AiPath {
+            start: name("Start"),
+            mode: name("Mode"),
+            reverse: t.get::<bool>("Reverse").unwrap_or(false),
+            haste: number("Haste"),
+            timeout: number("Timeout"),
+        };
+        return host.borrow_mut().ai_path_goal(guid.raw(), target.raw(), how, priority);
+    }
     let at = match verb.to_ascii_lowercase().as_str() {
         "moveto" => place("Location"),
         "movetopos" => place("Target"),
