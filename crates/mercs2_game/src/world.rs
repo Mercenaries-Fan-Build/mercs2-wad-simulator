@@ -4069,6 +4069,43 @@ impl Mercs2Game {
         }
     }
 
+    /// What the scripts asked of people since the last frame (`Human.SetState`, `Knockdown`, `DoAction`), in order: the
+    /// setter `0x68CC00` of the guid's HumanStateMachine ([`mercs2_engine::spawn::hsm_set_state`], its record into the
+    /// transition queue `0x122ECE8`), or the message `{guid, hash(action), 0}` into the AI message ring (`0x423D10`),
+    /// whose HumanStateMachine reader the step runs. A guid with no HumanStateMachine is passed over, as the exe's
+    /// lookup `0x520EF0` miss does (`0x5BD83F`, `0x5BD905`).
+    fn human_script_commands(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        use mercs2_engine::script_host::HumanCommand;
+        let commands = self.script_host.borrow_mut().take_human_commands();
+        if commands.is_empty() {
+            return;
+        }
+        if self.action_logged.insert("human 0x532DE0".to_string()) {
+            eprintln!("[unported] 0x532DE0: Human.DoAction publishes a RuntimeAnimationParams record (0x17BF428) for the animation system (stream anim); the ring message goes on");
+        }
+        let w = ctx.world.borrow();
+        for c in commands {
+            let (HumanCommand::SetState { guid, .. } | HumanCommand::Knockdown { guid, .. } | HumanCommand::Action { guid, .. }) = c;
+            let Ok(key) = u32::try_from(guid) else { continue };
+            let setter = match c {
+                HumanCommand::Action { event, .. } => {
+                    if !self.runtime.havok_game.ai_ring.post([key, event, 0]) {
+                        eprintln!("[action] the AI message ring dropped the post {{0x{key:08X}, 0x{event:08X}, 0}}");
+                    }
+                    continue;
+                }
+                HumanCommand::SetState { stance, action, .. } => (stance, action),
+                HumanCommand::Knockdown { .. } => (mercs2_engine::spawn::DEFAULT_STANCE, 0x9C9F_3F13),
+            };
+            let Some(e) = self.guids.borrow().entity_of(key).filter(|&e| w.get::<&mercs2_core::HumanState>(e).is_ok()) else { continue };
+            if let Err(err) = mercs2_engine::spawn::hsm_set_state(&w, &mut self.runtime.havok_game.transition_queue, e, key, setter.0, setter.1) {
+                if self.action_logged.insert(format!("human setter {err}")) {
+                    eprintln!("[action] {err}; the state is not set");
+                }
+            }
+        }
+    }
+
     /// The hero's action step: the weapon code's posts `{person, action, third}` (`0x423D10`: the reload body, the weapon
     /// change's stow and equip, the jump) go into the AI message ring, whose HumanStateMachine reader makes each the person's
     /// action; the controller plays its ActionTable row on the upper body (or the whole body) and posts `Complete`. What the
@@ -4678,6 +4715,7 @@ impl Mercs2Game {
         mercs2_engine::scene::animate_assetstore(
             &mut ctx.world.borrow_mut(), &self.store.borrow(), ctx.time.dt, GAME_ANIM_BLEND_SEC,
         );
+        self.human_script_commands(ctx);
         self.hero_actions(ctx);
         self.step_throws(ctx);
         // (b) Spawned population Characters carry the NEWER `AnimController` + `HumanAnimationSet`
