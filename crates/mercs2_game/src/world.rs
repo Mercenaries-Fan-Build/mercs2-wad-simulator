@@ -1278,6 +1278,8 @@ pub struct Mercs2Game {
     water_clock: mercs2_engine::water::WaterClock,
     /// The on-foot mapper's weapon-section hand-offs already reported, by address.
     mapper_reported: std::collections::BTreeSet<u32>,
+    /// The keys of the hero's weapons this game hid for a gun seat (inventory `+0x28` = 1, HANDOVER_GUNREAD_3C), shown again when he stands.
+    hidden_weapons: Vec<u32>,
     game_start: std::time::Instant,
     mouse_dbg_frames: u32,
     /// The play frames `frame_update` has run, counted from the first: the N of the `[world] hero armed:` line.
@@ -1525,6 +1527,7 @@ impl Mercs2Game {
             watermap: None,
             water_clock: mercs2_engine::water::WaterClock::default(),
             mapper_reported: std::collections::BTreeSet::new(),
+            hidden_weapons: Vec::new(),
             game_start: std::time::Instant::now(),
             mouse_dbg_frames: 0,
             play_frame: 0,
@@ -4538,6 +4541,7 @@ impl Mercs2Game {
         self.run_scripted_exits(world);
         let enters = std::mem::take(&mut self.runtime.havok_game.entrance_enters);
         for (rider, entrance) in enters {
+            self.hide_weapons_for_gun_seat(world, entrance, rider);
             let animated = self.enter_clips_resolve(entrance, rider);
             match self.script_host.borrow_mut().entrance_enter(rider, entrance, animated) {
                 Ok(Some(event)) => {
@@ -4752,9 +4756,57 @@ impl Mercs2Game {
         }
     }
 
-    /// The rider leaves the gun's seat: `+0x08` 0, the gun's owner 0, visibility 0 (an on-foot human's, 44 of 78 captured).
+    /// The hero's Use takes an entrance whose seat has a gun (`GunMounts` row for the seat's name): from the start of the
+    /// get-in his inventory's visibility word `+0x28` is 1 and his carried weapons' render objects are hidden
+    /// (HANDOVER_GUNREAD_3C: 0.14 s after the press, while he still walks to the car; undone when he stands on the ground).
+    /// Every inventory slot's weapon is hidden; the ones the stream already hides are left as they were.
+    /// OPEN: the driver's and passenger's seats were not measured (the hero never entered the driver's seat in the rig), so
+    /// only a gun seat does this; the exe's writer of `+0x28` is not read.
+    fn hide_weapons_for_gun_seat(&mut self, world: &std::cell::RefCell<mercs2_core::World>, entrance: u32, rider: u32) {
+        use mercs2_engine::combat::components::{RuntimeInventory, WeaponVisibility};
+        let Some(stream) = self.stream.clone() else { return };
+        let hero = self.script_host.borrow().local_character();
+        if hero != Some(u64::from(rider)) {
+            return;
+        }
+        let gun_seat = {
+            let sw = stream.borrow();
+            sw.entrance_seat(entrance, rider).is_some_and(|seat| {
+                let vehicle = sw.seat_vehicle(seat);
+                let name = sw.seat_template(seat).map(|s| s.name);
+                let entity = self.guids.borrow().entity_of(vehicle);
+                let w = world.borrow();
+                entity.zip(name).is_some_and(|(e, n)| w.get::<&mercs2_engine::vehicle::GunMounts>(e).is_ok_and(|g| g.of_seat(n).is_some()))
+            })
+        };
+        if !gun_seat {
+            return;
+        }
+        let Some(rider_entity) = self.guids.borrow().entity_of(rider) else { return };
+        let w = world.borrow();
+        let Ok(mut inv) = w.get::<&mut RuntimeInventory>(rider_entity) else { return };
+        inv.weapon_visibility = WeaponVisibility(1);
+        let carried = [inv.equipped_primary, inv.equipped_secondary, inv.last_primary, inv.last_secondary];
+        let mut sw = stream.borrow_mut();
+        for e in carried.into_iter().flatten() {
+            let Some(key) = self.guids.borrow().key_of(e) else { continue };
+            if !sw.is_hidden(key) {
+                sw.set_visible(key, false);
+                self.hidden_weapons.push(key);
+            }
+        }
+    }
+
+    /// The rider leaves the gun's seat: `+0x08` 0, the gun's owner 0, visibility 0 (an on-foot human's, 44 of 78 captured),
+    /// and the weapons [`Self::hide_weapons_for_gun_seat`] hid are shown again.
     fn unmount_gun(&mut self, world: &std::cell::RefCell<mercs2_core::World>, hero: Option<u32>) {
         use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon, WeaponVisibility};
+        if let Some(stream) = self.stream.as_ref() {
+            let mut sw = stream.borrow_mut();
+            for key in self.hidden_weapons.drain(..) {
+                sw.set_visible(key, true);
+            }
+        }
         let Some(rider) = hero.and_then(|h| self.guids.borrow().entity_of(h)) else { return };
         let w = world.borrow();
         let Ok(mut inv) = w.get::<&mut RuntimeInventory>(rider) else { return };
@@ -4763,8 +4815,8 @@ impl Mercs2Game {
             if let Ok(mut rw) = row {
                 rw.owner = 0;
             }
-            inv.weapon_visibility = WeaponVisibility(0);
         }
+        inv.weapon_visibility = WeaponVisibility(0);
     }
 
     /// The seat pump's ring loop `0x53F400` ([`StreamingWorld::rider_ring_event`]) on the messages its reader took from the AI
