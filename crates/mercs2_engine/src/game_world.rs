@@ -7863,14 +7863,20 @@ impl StreamingWorld {
         let tiny = matches!(o.node, crate::worldutil::NodeSource::Model { tiny_geometry: true, .. });
         let wake = self.record_radius(key)?;
         let resource_flags = self.resource_flags_of(model)?;
+        // A key hidden by `Object.SetVisible` before its node existed gets the node with bit 0 set (the exe's bit lives on the node).
+        let hide = u32::from(self.hidden.contains(&key));
         if tiny {
             let mut guids = self.guids.borrow_mut();
-            let node = guids.new_render_node(mercs2_core::RenderNode::constructed(mercs2_core::RenderNodeClass::Tiny, model, resource_flags));
+            let mut n = mercs2_core::RenderNode::constructed(mercs2_core::RenderNodeClass::Tiny, model, resource_flags);
+            n.flags |= hide;
+            let node = guids.new_render_node(n);
             return guids.set_render_object(key, node, || Ok(wake));
         }
         {
             let mut guids = self.guids.borrow_mut();
-            let node = guids.new_render_node(mercs2_core::RenderNode::constructed(mercs2_core::RenderNodeClass::Full, model, resource_flags));
+            let mut n = mercs2_core::RenderNode::constructed(mercs2_core::RenderNodeClass::Full, model, resource_flags);
+            n.flags |= hide;
+            let node = guids.new_render_node(n);
             guids.set_render_object(key, node, || Ok(wake))?;
             let held = guids.runtime_scene(key).map_or(0, |r| r.model_instance);
             let instance = if held != 0 {
