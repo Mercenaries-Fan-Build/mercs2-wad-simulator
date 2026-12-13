@@ -1339,6 +1339,7 @@ mod tests {
                 weapons: &weapons,
                 listener: None,
                 kill: None,
+                noise: Default::default(),
             };
             let p = resolve(&host, 0x4000_0001, |g| host.projectile_physics_row(g)).unwrap().expect("the bullet's ProjectilePhysics");
             let f = |v: f32| v.to_bits();
@@ -1414,6 +1415,7 @@ mod tests {
                 weapons: &weapons,
                 listener: None,
                 kill: None,
+                noise: Default::default(),
             };
             let damage = resolve(&host, 0x4000_0001, |g| host.damage_key_row(g)).unwrap().expect("the Carbine bullet's DamageKey");
             assert_eq!(damage, 0x74FD_1BA9, "the captured DamageKey 0x21582D5C");
