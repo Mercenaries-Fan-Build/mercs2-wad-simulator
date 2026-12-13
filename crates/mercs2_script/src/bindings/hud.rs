@@ -1036,7 +1036,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // --- minimap ---
     wset!("MinimapSetRotation", f32, |w, v| { if let Some(m) = w.minimap.as_mut() { m.rotation = v; } });
-    wset!("MinimapSetRange", f32, |w, v| { if let Some(m) = w.minimap.as_mut() { m.range = v; } });
+    wset!("MinimapSetRange", f32, |w, v| { if let Some(m) = w.minimap.as_mut() { m.set_range(v); } });
     // `SetMinimapRadius` (`0x5B9600` → `0x61FBD0`): the rect becomes the centre +- the radius.
     {
         let hh = host.clone();
