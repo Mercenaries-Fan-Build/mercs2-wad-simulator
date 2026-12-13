@@ -3842,6 +3842,9 @@ impl Mercs2Game {
         let seat = self.script_host.borrow().hero_seat().map(|(vehicle, kind)| (vehicle, kind.to_string()));
         let Some((vehicle, kind)) = seat else {
             self.seated_anim = None;
+            if let Some(hero_e) = self.player.entity {
+                let _ = ctx.world.borrow_mut().remove_one::<mercs2_engine::riding::GunnerAim>(hero_e);
+            }
             return;
         };
         // A vehicle or a hero that is not built yet: the seat is animated once both are.
@@ -3913,6 +3916,19 @@ impl Mercs2Game {
         // STAND-IN: the gunner tree's seven clip nodes are blended by the aim (`FUN_00741E60`'s table `0xDF9110` vec3, the
         // node update `0x745680` not read); until it is, the seat plays `gunner_idle_fb` (the tree's idle node, index 3).
         let gunner_idle = gunner.get(mercs2_engine::riding::GUNNER_IDLE_NODE).copied();
+        // The gunner tree's mixers (`0x7423D0`) take the gun's bone angles: the hero is posed by `riding::gunner_palette`.
+        let gun_aim = match (&self.turret_aim, gunner.len() >= 4) {
+            (Some((v, aim)), true) if *v == vehicle => Some((aim.gun_yaw, aim.gun_pitch)),
+            (None, true) => Some((0.0, 0.0)),
+            _ => None,
+        };
+        if let Some((yaw, pitch)) = gun_aim {
+            let clips4 = [gunner[0], gunner[1], gunner[2], gunner[mercs2_engine::riding::GUNNER_IDLE_NODE]];
+            let idle_time = w.get::<&mercs2_engine::riding::GunnerAim>(hero_e).map_or(0.0, |g| g.idle_time);
+            drop(w);
+            let _ = ctx.world.borrow_mut().insert_one(hero_e, mercs2_engine::riding::GunnerAim { clips: clips4, yaw, pitch, idle_time });
+            return;
+        }
         let Some(want) = clips.clip(steer).or(gunner_idle) else { return };
         let Ok(mut a) = w.get::<&mut AnimState>(hero_e) else { return };
         if a.clip != want || !a.playing {
