@@ -3515,6 +3515,27 @@ impl StreamingWorld {
         self.templates.player_controllers.get(&template)
     }
 
+    /// `Pg.GetObjectsInArea`'s box query (`0x404480`) over the catalogued objects (placed and spawned, a spawn's place is
+    /// its [`Self::entity_frame`]): the keys, in key order, whose place lies in the box of half-side `radius` around
+    /// `centre`. STAND-IN: the exe's class test (vtable `+0xE0` in 0, 2, 3, 4, 6, 10, 12) is not applied (terrain and
+    /// ground cover are left out, people are not catalogued, the name filter of the fifth argument is not applied, so the
+    /// weapons the hero carries and the ribbons of a flying grenade answer too; an object in the hand is left out as the recording shows
+    /// the original's answer begins at the release), and an object's place stands for its bounds.
+    pub fn keys_in_box(&self, centre: [f32; 3], radius: f32) -> Vec<u32> {
+        let mut keys: Vec<u32> = self
+            .catalog
+            .iter()
+            .filter(|o| o.terrain_mesh.is_none() && o.scrub.is_none() && !self.held.contains(&o.key))
+            .filter(|o| {
+                let p = self.entity_frame(o.key).map_or(o.pos, |f| f.0);
+                (0..3).all(|i| (p[i] - centre[i]).abs() <= radius)
+            })
+            .map(|o| o.key)
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
     /// The live entity of the awake streamed object with entity key `key`, if it is awake.
     pub fn entity_of_key(&self, key: u32) -> Option<mercs2_core::Entity> {
         self.prop_ents.get(&key).copied()
