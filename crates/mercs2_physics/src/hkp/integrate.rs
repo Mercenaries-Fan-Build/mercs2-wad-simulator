@@ -20,11 +20,11 @@
 //!
 //! Each of the three functions dispatches once on the motion type byte through a jump table
 //! ([`single_object_case`], [`accumulator_case`], [`integrator_case`]). The cases of the box motion
-//! (type 4) and of the sphere motion (type 2,
+//! (type 4), of the stabilized box motion (type 5, every body of a person's ragdoll) and of the sphere motion (type 2,
 //! [`n9/sphere/sphere_inertia.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n9/sphere/sphere_inertia.md)
 //! §B) are here; a body of any other type in an island is refused with its case address.
 
-use super::motion::{quat_to_matrix, Motion, MOTION_BOX_INERTIA, MOTION_SPHERE_INERTIA, NEVER_DEACTIVATE};
+use super::motion::{quat_to_matrix, Motion, MOTION_BOX_INERTIA, MOTION_SPHERE_INERTIA, MOTION_STABILIZED_BOX_INERTIA, NEVER_DEACTIVATE};
 use super::solver::{Accumulator, AccumulatorKind};
 use super::ufloat8;
 use super::world::{SolverInfo, Step, StepInfo};
@@ -101,24 +101,24 @@ fn integrator_case(motion_type: u8) -> u32 {
 /// deactivation counters. Answers the smallest over the bodies of max(inactive count 0, count 1),
 /// or `0x7FFFFFFF` for no bodies; the caller keeps its island awake while that is under 6.
 ///
-/// The function's one dispatch on the motion type is [`single_object_case`]. The sphere (2) and the
-/// box (4) take its default path, which reads no inertia and makes no virtual call, so both are
-/// integrated by the same code. A motion type with a case of its own (keyframed 6, fixed 7, thin box
-/// 8, character 9) is refused: those cases are not ported. Types 0, 1, 3 and 5 take the default path
-/// in the exe too, and are refused all the same: the island step covers types 2 and 4, the two whose
+/// The function's one dispatch on the motion type is [`single_object_case`]. The sphere (2), the
+/// box (4) and the stabilized box (5) take its default path, which reads no inertia and makes no virtual
+/// call, so all are integrated by the same code. A motion type with a case of its own (keyframed 6, fixed 7, thin box
+/// 8, character 9) is refused: those cases are not ported. Types 0, 1 and 3 take the default path
+/// in the exe too, and are refused all the same: the island step covers types 2, 4 and 5, the ones whose
 /// solver-path cases ([`accumulator_case`], [`integrator_case`]) are ported, and no motion
 /// constructor writes 0 or 1.
 pub fn integrate_single_object(si: &SolverInfo, step: &Step, bodies: &mut [&mut Motion]) -> i32 {
     let mut result = i32::MAX;
     for m in bodies.iter_mut() {
         match m.motion_type {
-            MOTION_SPHERE_INERTIA | MOTION_BOX_INERTIA => {
+            MOTION_SPHERE_INERTIA | MOTION_BOX_INERTIA | MOTION_STABILIZED_BOX_INERTIA => {
                 apply_gravity_and_damping(step, m);
                 integrate_motion(&step.info, m);
             }
             t @ 6..=9 => panic!("FUN_008EC5B0: motion type {t} takes its own case 0x{:X} (jump table 0x8EDCDC), which is not ported", single_object_case(t)),
             t => panic!(
-                "FUN_008EC5B0: motion type {t} takes the default path 0x{:X} (jump table 0x8EDCDC), but the island step covers motion types 2 and 4 only: its solver-path cases 0x{:X} (FUN_008EDCF0, jump table 0x8EE2A0) and 0x{:X} (FUN_008EE2D0, jump table 0x8EF414) are not ported",
+                "FUN_008EC5B0: motion type {t} takes the default path 0x{:X} (jump table 0x8EDCDC), but the island step covers motion types 2, 4 and 5 only: its solver-path cases 0x{:X} (FUN_008EDCF0, jump table 0x8EE2A0) and 0x{:X} (FUN_008EE2D0, jump table 0x8EF414) are not ported",
                 single_object_case(t),
                 accumulator_case(t),
                 integrator_case(t)
@@ -236,8 +236,8 @@ fn sweep(info: &StepInfo, m: &mut Motion, v_move: &mut [f32; 4], w_move: &mut [f
 /// The accumulator build `FUN_008EDCF0(stepInfo, bodies, n, 0xD0, acc)` for one body, by its motion
 /// type's case ([`accumulator_case`]).
 ///
-/// A box-inertia body (type 4 → `0x8EDD36`; types 0, 5 and 8 share the case but take others in the
-/// integrator and are refused here):
+/// A box-inertia body (type 4, and the stabilized 5, → `0x8EDD36`; types 0 and 8 share the case but take
+/// another in the integrator and are refused here):
 ///
 /// - lf = f32(1 − linearDamping·dt), 0 when negative (a NaN is kept), v = f32(lf·v) on four lanes,
 ///   stored back into the motion; ω the same with angularDamping (`0x8EDD3B`–`0x8EDE1B`);
@@ -260,9 +260,9 @@ fn sweep(info: &StepInfo, m: &mut Motion, v_move: &mut [f32; 4], w_move: &mut [f
 /// Every other motion type is refused with its case.
 pub fn build_accumulator(step: &StepInfo, m: &mut Motion) -> Accumulator {
     let sphere = match m.motion_type {
-        MOTION_BOX_INERTIA => false,
+        MOTION_BOX_INERTIA | MOTION_STABILIZED_BOX_INERTIA => false,
         MOTION_SPHERE_INERTIA => true,
-        t => panic!("FUN_008EDCF0: motion type {t} takes the case 0x{:X} (jump table 0x8EE2A0), which the island step does not cover: it builds the accumulators of motion types 2 and 4", accumulator_case(t)),
+        t => panic!("FUN_008EDCF0: motion type {t} takes the case 0x{:X} (jump table 0x8EE2A0), which the island step does not cover: it builds the accumulators of motion types 2, 4 and 5", accumulator_case(t)),
     };
     let dt = ld(step.delta_time);
     let factor = |damping: f32| {
@@ -322,7 +322,15 @@ pub fn build_accumulator(step: &StepInfo, m: &mut Motion) -> Accumulator {
 ///   the solver left;
 /// - the body moves with pl = acc `+0x40` and pa = acc `+0x50`, four lanes each.
 ///
-/// Then for both (`0x8EE68D` on):
+/// Type 5, the stabilized box (`0x8EE497`–`0x8EE50D`): the stored velocities are the solver's sums, the mean of its
+/// iterations, where type 4 stores its last:
+///
+/// - the stored v = acc `+0x40` and the stored ω = acc `+0x50`, four lanes each. That ω is in the body's frame and is
+///   not turned into the world's, though the next step's build reads it as the world's (`0x8EDE20`): the exe's own,
+///   kept as it is;
+/// - the body moves as type 4's does.
+///
+/// Then for all (`0x8EE68D` on):
 ///
 /// - [`sweep`], whose guard, linear clamp and angle limit act on the locals pl and pa;
 /// - the post-clamps on the stored velocities (`0x8EEE51`–`0x8EF06B`): past UF8[max]² the velocity is
@@ -337,15 +345,18 @@ pub fn integrate_from_solver(si: &SolverInfo, step: &StepInfo, acc: &[Accumulato
     let mut result = i32::MAX;
     for (m, a) in bodies.iter_mut().zip(acc) {
         let (mut pl, mut pa) = match m.motion_type {
-            MOTION_BOX_INERTIA => {
-                m.linear_velocity = a.linear_velocity;
+            t @ (MOTION_BOX_INERTIA | MOTION_STABILIZED_BOX_INERTIA) => {
                 let r = m.rotation;
                 let rotate = |v: [f32; 4]| {
                     let v = v.map(ld);
                     let out = [0, 1, 2].map(|k| st((ld(r[0][k]) * v[0] + ld(r[1][k]) * v[1]) + ld(r[2][k]) * v[2]));
                     [out[0], out[1], out[2], 0.0]
                 };
-                m.angular_velocity = rotate(a.angular_velocity);
+                (m.linear_velocity, m.angular_velocity) = if t == MOTION_BOX_INERTIA {
+                    (a.linear_velocity, rotate(a.angular_velocity))
+                } else {
+                    (a.sum_linear_velocity, a.sum_angular_velocity())
+                };
                 (a.sum_linear_velocity, rotate(a.sum_angular_velocity()))
             }
             MOTION_SPHERE_INERTIA => {
@@ -353,7 +364,7 @@ pub fn integrate_from_solver(si: &SolverInfo, step: &StepInfo, acc: &[Accumulato
                 m.angular_velocity = a.angular_velocity;
                 (a.sum_linear_velocity, a.sum_angular_velocity())
             }
-            t => panic!("FUN_008EE2D0: motion type {t} takes the block 0x{:X} (jump table 0x8EF414), which the island step does not cover: it integrates motion types 2 and 4", integrator_case(t)),
+            t => panic!("FUN_008EE2D0: motion type {t} takes the block 0x{:X} (jump table 0x8EF414), which the island step does not cover: it integrates motion types 2, 4 and 5", integrator_case(t)),
         };
         sweep(step, m, &mut pl, &mut pa);
         let (max_linear, max_angular) = (ufloat8::value(m.max_linear_velocity), ufloat8::value(m.max_angular_velocity));
@@ -785,18 +796,17 @@ mod tests {
         payload.downcast_ref::<String>().expect("a formatted panic message").clone()
     }
 
-    /// A body of a motion type other than 2 and 4 is refused by each of the three functions, with the
+    /// A body of a motion type other than 2, 4 and 5 is refused by each of the three functions, with the
     /// case its type byte has in that function's jump table (`0x8EDCDC`, `0x8EE2A0`, `0x8EF414`, each
     /// read from the image).
     #[test]
     fn other_motion_types_are_refused_with_their_case() {
         let info = step_info(capture::STEP_INFO);
         // (type, FUN_008EC5B0's case, FUN_008EDCF0's, FUN_008EE2D0's)
-        let cases: [(u8, &str, &str, &str); 9] = [
+        let cases: [(u8, &str, &str, &str); 8] = [
             (0, "default path 0x8ED138", "case 0x8EDD36", "block 0x8EE319"),
             (1, "default path 0x8ED138", "case 0x8EDF63", "block 0x8EEDA3"),
             (3, "default path 0x8ED138", "case 0x8EDF97", "block 0x8EE512"),
-            (5, "default path 0x8ED138", "case 0x8EDD36", "block 0x8EE497"),
             (6, "its own case 0x8ED256", "case 0x8EE1EE", "block 0x8EE55B"),
             (7, "its own case 0x8EDCBB", "case 0x8EE18D", "block 0x8EEDA3"),
             (8, "its own case 0x8EC5FD", "case 0x8EDD36", "block 0x8EE319"),
