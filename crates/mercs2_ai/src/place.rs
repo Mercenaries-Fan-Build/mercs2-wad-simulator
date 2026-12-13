@@ -306,16 +306,19 @@ const CLIP_EVENT_FOR: f32 = 0.1;
 const CLAIM_WORTH: f32 = 100.0;
 /// The speeds of one without an `Ai` record (`0xDFDDD8`, written at `0x5577C9`). STAND-IN: the other words of such a one are
 /// not read; he goes to look, and shoots straight. Every human template read has a record.
-pub const PLAIN_SPEEDS: Speeds = Speeds { after: 0.7, fight: 0.7, wary: 0.0, skill: crate::fight::Skill { steady: 1.0, unfair: 0.0 } };
+pub const PLAIN_SPEEDS: Speeds = Speeds { after: 0.7, fight: 0.7, hurries: 0.7, wary: 0.0, skill: crate::fight::Skill { steady: 1.0, unfair: 0.0 } };
 
 /// How fast someone goes in a fight, as shares of the stick: his template's `Ai` record (its words 6 and 7, which the
 /// agent's constructor copies, x360 `FUN_822D7D50`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Speeds {
-    /// `inner + 0x9A4`: after an enemy he does not see or cannot reach.
+    /// `inner + 0x9A4`: after an enemy he does not see or cannot reach, and to a vehicle he gets into (`0x54BD82`).
     pub after: f32,
     /// `inner + 0x9A8`: everything else.
     pub fight: f32,
+    /// `inner + 0x9AC`: to a vehicle that goes faster than he does (`0x54BDE4`). INFERRED to be word 8 of the record, after
+    /// the other two.
+    pub hurries: f32,
     /// `outer + 0x1774`, word 2 of the record: someone who looks for who shot goes there while this is no more than 1 less a
     /// hundredth of how watchful he is, and takes cover above it (`0x54E54D`).
     pub wary: f32,
