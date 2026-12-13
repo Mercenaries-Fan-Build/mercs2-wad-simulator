@@ -230,6 +230,7 @@ mod tests {
         fn projectile_base(&self, _: u32) -> Result<Option<(u16, u16)>, String> { Ok(Some((30, 90))) }
         fn weapon_effects(&self, _: u32) -> Result<Option<crate::stats::WeaponEffects>, String> { Ok(None) }
         fn muzzle_flash(&mut self, _: crate::firing::MuzzleFlash) -> Result<(), String> { Ok(()) }
+        fn shell_eject(&mut self, _: u32, _: u32, _: [f32; 16]) -> Result<(), String> { Ok(()) }
         fn unported(&mut self, _: FireUnported, _: u32) {}
     }
 
