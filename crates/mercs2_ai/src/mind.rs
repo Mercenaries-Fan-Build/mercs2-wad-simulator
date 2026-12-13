@@ -253,6 +253,9 @@ pub struct Person {
     /// The point of him that is looked at and aimed at.
     pub pos: Vec3,
     pub velocity: Vec3,
+    /// Which way he looks, and whether he stands upright.
+    pub facing: Vec3,
+    pub upright: bool,
     /// How the agent feels about him (`0x5880D0`).
     pub relation: f32,
     /// From how far he is seen and heard ([`crate::stimulus::Stimulus`]).
@@ -275,6 +278,10 @@ pub struct Known {
     pub seen_at: Vec3,
     /// `+0x28`
     pub velocity: Vec3,
+    /// [`Person::facing`] and [`Person::upright`] when he was sensed last. The exe asks his body in every think (`0x559201`,
+    /// `0x5633BB`), also while he is out of sight.
+    pub facing: Vec3,
+    pub upright: bool,
     /// `+0x5C`
     pub distance: f32,
     /// `+0x64`: how much of him is sensed now.
@@ -423,6 +430,21 @@ pub trait MindWorld {
     fn claim(&mut self, own: u32, cover: &crate::cover::Cover, worth: f32) -> bool;
     /// A draw of the game's random numbers (`0xDFCBAC`), in [0, 1).
     fn unit(&mut self) -> f32;
+    /// `0x825190`: a normal draw, made of two others. They give two; `spare` keeps the second for the next time.
+    fn normal(&mut self, spare: &mut Option<f32>) -> f32 {
+        if let Some(n) = spare.take() {
+            return n;
+        }
+        loop {
+            let (a, b) = (self.unit() * 2.0 - 1.0, self.unit() * 2.0 - 1.0);
+            let s = a * a + b * b;
+            if s < 1.0 && s != 0.0 {
+                let scale = (s.ln() / s * -2.0).sqrt();
+                *spare = Some(scale * a);
+                return scale * b;
+            }
+        }
+    }
     /// The same, as a whole number.
     fn draw(&mut self) -> u32;
     /// Something the exe does at `address` that the port does not.
@@ -515,6 +537,8 @@ pub struct Mind {
     alert: f32,
     /// `inner + 0x5C`
     aim: Aim,
+    /// `inner + 0x8D8`
+    wander: crate::fight::Wander,
     /// `inner + 0x130`
     place: Place,
     /// `inner + 0x7EC`: how fast he goes along a path, [`WALK_SPEED`] until a script says something else. It stays for the
@@ -742,6 +766,8 @@ impl Mind {
             pos: p.pos,
             seen_at: p.pos,
             velocity: p.velocity,
+            facing: p.facing,
+            upright: p.upright,
             distance,
             sensed: sensed.min(1.0),
             clearness: clearness(sight, distance),
@@ -840,6 +866,8 @@ impl Mind {
             pos: p.pos,
             seen_at: p.pos,
             velocity: p.velocity,
+            facing: p.facing,
+            upright: p.upright,
             distance: (p.pos - own.eyes).length(),
             sensed: 0.0,
             clearness: 0.0,
@@ -892,6 +920,7 @@ impl Mind {
                 if fresh {
                     self.aim = Aim::default();
                     self.place = Place::start(own);
+                    self.wander.begin();
                 }
                 let whom = self.goal().map_or(0, |g| g.target);
                 match self.known.iter().find(|k| k.guid == whom).copied() {
@@ -1088,7 +1117,7 @@ impl Mind {
         let to = if aims { target.pos } else { self.place.at };
         out.push(Command::Look((to - own.eyes).normalize_or_zero()));
         if let (true, Some(w)) = (aims, own.weapon) {
-            out.push(Command::AimAt { weapon: w.guid, point: target.pos });
+            out.push(Command::AimAt { weapon: w.guid, point: self.wander.aim_at(own, target, dt, world) });
         }
         let there = self.place.there(own);
         out.push(if there { Command::Move(Vec3::ZERO) } else { Command::Walk { to: self.place.at, speed: self.place.speed } });
@@ -1144,7 +1173,7 @@ pub(crate) mod tests {
             middle: Vec3::Y,
             behavior: AiBehavior { no_grenades: true, ..AiBehavior::default() },
             moving: false,
-            speeds: Speeds { after: 0.6, fight: 0.3, wary: 0.0 },
+            speeds: Speeds { after: 0.6, fight: 0.3, wary: 0.5, skill: crate::fight::Skill { steady: 0.4, unfair: 0.8 } },
             anchor: None,
             bound_to: Vec3::ZERO,
             goal_at: None,
@@ -1161,7 +1190,7 @@ pub(crate) mod tests {
     /// An enemy in plain sight, 20 m away.
     pub(crate) fn known() -> Known {
         let at = Vec3::new(0.0, 1.0, 20.0);
-        Known { guid: HERO, pos: at, seen_at: at, velocity: Vec3::ZERO, distance: 20.0, sensed: 1.0, clearness: 1.0, unseen: 0.0, relation: -100.0, threat: 1.0 }
+        Known { guid: HERO, pos: at, seen_at: at, velocity: Vec3::ZERO, facing: Vec3::NEG_Z, upright: true, distance: 20.0, sensed: 1.0, clearness: 1.0, unseen: 0.0, relation: -100.0, threat: 1.0 }
     }
 
     /// He throws a grenade at an enemy 20 m away as the original does (scene `ai/soldier_throws`): his hand goes for it, the
@@ -1267,6 +1296,10 @@ pub(crate) mod tests {
             true
         }
         fn unit(&mut self) -> f32 {
+            0.0
+        }
+        /// The middle of all normal draws: units that are all the same never make one.
+        fn normal(&mut self, _: &mut Option<f32>) -> f32 {
             0.0
         }
         fn draw(&mut self) -> u32 {
@@ -1409,7 +1442,7 @@ pub(crate) mod tests {
     }
 
     fn hero(relation: f32, z: f32) -> Person {
-        Person { guid: HERO, pos: Vec3::new(0.0, 1.0, z), velocity: Vec3::ZERO, relation, visibility: 90.0, audibility: 5.0, looked_at: true, in_view: true, dead: false }
+        Person { guid: HERO, pos: Vec3::new(0.0, 1.0, z), velocity: Vec3::ZERO, facing: Vec3::NEG_Z, upright: true, relation, visibility: 90.0, audibility: 5.0, looked_at: true, in_view: true, dead: false }
     }
 
     fn run(mind: &mut Mind, people: &[Person], seconds: f32) -> Vec<(f32, Command)> {
