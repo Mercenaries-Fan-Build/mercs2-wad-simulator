@@ -123,6 +123,7 @@ fn push_bodies(p: &Push, guid: u32, world: &mut HavokWorld, game: &HavokGame, fu
         let out = Vec3::new(com.x - p.centre.x, 0.0, com.z - p.centre.z).normalize_or_zero();
         let height = placed[4] - placed[1];
         let low = com.y - 0.5 * height;
+        println!("[explosion] pushes 0x{guid:08X} ({mass:.0} kg, centre of mass {com:.2}) from {:.2}: {:.1} m/s out and up", p.centre, force / mass * 7.5);
         world.activate(b);
         let m = world.motion_mut(b);
         for i in 0..5 {
