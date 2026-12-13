@@ -1082,14 +1082,15 @@ pub type HitRing = SubscriberQueue<Hit>;
 /// - bit 0: reader 4 `0x59BA60` (`0x59BE46` / `0x59BE74`): a radius pass over the actors near the hit;
 /// - bit 1: reader 6 `0x62E990`: the effect of a hit that left no puff;
 /// - bit 2: reader 2 `0x51CFF0` pass C → `0x525CE0`: the damage;
-/// - bit 3: reader 1 `0x4B45A0`..`0x4B4AE0`: the push;
+/// - bit 3: reader 1 `0x4B45A0`..`0x4B4AE0`: its matrix value is only a gate; it picks random points on a box and fills the lists
+///   `0xDF9410` / `0xD6B6F0` (pieces or chips, consumers unread, HANDOVER_IMPACT_21U);
 /// - bit 4: reader 5 `0x5FDA10` → `0x5FCE10`: the hit sound;
 /// - bit 5: reader 3 `0x58A800` (`0x58A85B` / `0x58A9AC`).
 pub const HIT_SUBSCRIBERS: [Subscriber; 6] = [
     Subscriber { bit: 0, reader: 0x59_BA60, name: "reader 4, the radius pass over the actors near the hit", stream: "unassigned", per_pop: HIT_CAPACITY },
     Subscriber { bit: 1, reader: 0x62_E990, name: "reader 6, the effect of a hit that left no puff", stream: "unassigned", per_pop: HIT_CAPACITY },
     Subscriber { bit: 2, reader: 0x51_CFF0, name: "reader 2, the damage consumer", stream: "vehicles", per_pop: HIT_CAPACITY },
-    Subscriber { bit: 3, reader: 0x4B_45A0, name: "reader 1, the push", stream: "unassigned", per_pop: HIT_CAPACITY },
+    Subscriber { bit: 3, reader: 0x4B_45A0, name: "reader 1, what a bullet does to push or chip the hit thing (not read)", stream: "unassigned", per_pop: HIT_CAPACITY },
     Subscriber { bit: 4, reader: 0x5F_DA10, name: "reader 5, the hit sound", stream: "ai", per_pop: HIT_CAPACITY },
     Subscriber { bit: 5, reader: 0x58_A800, name: "reader 3", stream: "unassigned", per_pop: HIT_CAPACITY },
 ];
@@ -1129,6 +1130,11 @@ impl HitRingGame {
             self.next_serial = self.next_serial.wrapping_add(1).max(1);
         }
         posted
+    }
+
+    /// The serial the last successful [`Self::post`] gave.
+    pub fn last_serial(&self) -> u32 {
+        self.next_serial.wrapping_sub(1).max(1)
     }
 
     /// One pop of at most `most` records for subscriber `sub` (an index of [`HIT_SUBSCRIBERS`]).
