@@ -363,6 +363,12 @@ pub trait EngineHost {
     fn object_kill(&mut self, guid: u64) {
         let _ = guid;
     }
+    /// Whether the last `Object.Kill` of `guid` went to the engine's kill queue (`FUN_0042BE60`): its kill handler then
+    /// posts the ObjectDeath event itself (`FUN_004D5140`), so the binding does not fire it.
+    fn object_kill_queued(&self, guid: u64) -> bool {
+        let _ = guid;
+        false
+    }
     /// `Object.Revive`.
     fn object_revive(&mut self, guid: u64) {
         let _ = guid;
