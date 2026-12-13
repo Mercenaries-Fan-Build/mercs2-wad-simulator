@@ -60,6 +60,17 @@ const SOUND_TYPES: [u32; 3] =
 
 impl WadImages {
     pub fn open(paths: &[String]) -> Result<WadImages, String> {
+        Self::scan(paths, false)
+    }
+
+    /// The archives a running level has mounted: the same index, built from each block's entry table
+    /// alone (the head of the block, not the whole block, so a level archive of gigabytes is indexed in
+    /// moments). It holds no scripts: a play level's scripts come from the world's own stack.
+    pub fn open_stack(paths: &[String]) -> Result<WadImages, String> {
+        Self::scan(paths, true)
+    }
+
+    fn scan(paths: &[String], heads_only: bool) -> Result<WadImages, String> {
         let mut wads = Vec::new();
         let mut index = HashMap::new();
         let mut movies = HashMap::new();
@@ -70,7 +81,16 @@ impl WadImages {
         for (w, path) in paths.iter().enumerate() {
             let mut wad = crate::wad::open(path)?;
             for block in 0..wad.block_count() {
-                let bytes = crate::wad::decompress_block_index(&mut wad, block)?;
+                let head = match heads_only {
+                    true => crate::wad::peek_block_head(&mut wad, block, 0x10000).ok().filter(|h| {
+                        h.len() >= 4 && 4 + u32::from_le_bytes([h[0], h[1], h[2], h[3]]) as usize * 16 <= h.len()
+                    }),
+                    false => None,
+                };
+                let bytes = match head {
+                    Some(head) => head,
+                    None => crate::wad::decompress_block_index(&mut wad, block)?,
+                };
                 let (count, entries) = mercs2_formats::ucfx::parse_block_entry_table(&bytes);
                 let mut at = 4 + count as usize * 16;
                 for e in &entries {
@@ -83,7 +103,7 @@ impl WadImages {
                         sound.entry((e.type_hash, e.name_hash)).or_insert((w, block));
                     } else if e.type_hash == mercs2_formats::types::TYPE_HASH_STRINGDB {
                         tables.entry(e.name_hash).or_insert((w, block));
-                    } else if e.type_hash == mercs2_formats::types::TYPE_HASH_SCRIPT && !scripts.contains_key(&e.name_hash) {
+                    } else if !heads_only && e.type_hash == mercs2_formats::types::TYPE_HASH_SCRIPT && !scripts.contains_key(&e.name_hash) {
                         let container = bytes.get(at..end).ok_or_else(|| format!("a script overruns block {block} of {path}"))?;
                         let lay = mercs2_formats::scripts_block::parse_container(container).map_err(|e| format!("a script in {path}: {e}"))?;
                         let info = mercs2_formats::scripts_block::container_info(container).map_err(|e| format!("a script in {path}: INFO: {e}"))?;
