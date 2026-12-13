@@ -4897,6 +4897,23 @@ impl StreamingWorld {
         Ok(crate::script_host::players_relation_owner(&players, character)? != 0)
     }
 
+    /// `FUN_00538F00(sitter, rider)` (`jmp [0x245F900]`, plain code at `0x02469CD0`, `ws-vehiclestops3v/main_538f00.txt`):
+    /// each person's Players relation row (`0x648D80` on `0xDF9BE0`) and its player's `+0x2C` (the slot). The sitter with
+    /// no row: 1 when the rider has one, else 0 (`0x2469DC1`); the sitter with a row and the rider none: -1 (`0x2469DB9`);
+    /// both: the slots as signed ints, less -1, equal 0, more 1 (`0x2469DCF..0x2469DE6`).
+    fn compare_players(&self, sitter: u32, rider: u32) -> Result<i32, String> {
+        let slot = |c: u32| -> Result<Option<u8>, String> {
+            let players = self.players.as_ref().ok_or_else(|| format!("0x00538F00: the Players relation row of 0x{c:08X} needs the roster attached to the streaming world"))?;
+            let players = players.try_borrow().map_err(|_| format!("0x00538F00: the roster is mutably borrowed (0x{c:08X})"))?;
+            Ok(players.roster.by_character(u64::from(c)).map(|p| p.slot))
+        };
+        Ok(match (slot(sitter)?, slot(rider)?) {
+            (None, other) => i32::from(other.is_some()),
+            (Some(_), None) => -1,
+            (Some(a), Some(b)) => (i32::from(a) - i32::from(b)).signum(),
+        })
+    }
+
     /// The destroy's RuntimeEquipmentLink walk (`0x674FF4..0x6750BD`): an inline cursor on `0xDF9510` keyed by `key`
     /// (climb byte 0, index 1 `0xDF9544`); every row's attached key is listed (`0x67508B`: no test of the key and no look
     /// for it in the list) and the row erased in place (`0x675098..0x67509E`, step 0 at `0x6750A8`; the container has no
@@ -6978,11 +6995,13 @@ impl StreamingWorld {
         }
         let occupant = self.rider_links.first_attached_under(seat).unwrap_or(0);
         if occupant != 0 && occupant != rider {
-            return Err(format!(
-                "0x0053A0BD: seat 0x{seat:08X} holds 0x{occupant:08X}, so the immediate seat of 0x{rider:08X} asks FUN_00538F00 (VM slot [0x245F900], not read; vehicles stream)"
-            ));
-        }
-        if self.seat_bound_for(seat) {
+            // 0x53A0BD: a negative answer refuses (0x53A0C7 -> 0x53A1F1); otherwise the sitter is put out first with the
+            // immediate exit 0x53AD30(sitter, 1) (0x53A0F3, no hijack) and the bound test 0x5366A0 is skipped.
+            if self.compare_players(occupant, rider)? < 0 {
+                return Ok(false);
+            }
+            self.immediate_exit(occupant)?;
+        } else if self.seat_bound_for(seat) {
             return Ok(false);
         }
         if let Some(old) = self.seat_of_rider(rider).filter(|&s| s != seat) {
