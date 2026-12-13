@@ -713,6 +713,11 @@ impl FireHost for EngineFireHost<'_> {
     fn owner_actor(&mut self, owner: u32) -> Result<bool, String> {
         Ok(self.actors.contains(&owner))
     }
+    fn owner_seated(&mut self, owner: u32) -> Result<bool, String> {
+        let stream = self.stream.ok_or_else(|| format!("0x004E0BD0: 0x{owner:08X}'s seat: no streaming world holds the seats"))?;
+        let s = stream.try_borrow().map_err(|_| "0x004E0BD0: the streaming world is borrowed during the fire path".to_string())?;
+        Ok(matches!(s.riding_of(owner), crate::locomotion::Riding::Seated(_)))
+    }
     /// `0x00521350` then `0x00688770`: the owner's model instance's hardpoint (INFERRED: `0x00521350` answers the
     /// PhysicsActor object's model instance, the owner's own).
     fn owner_node(&mut self, owner: u32, hash: u32) -> Result<Option<[f32; 16]>, String> {
