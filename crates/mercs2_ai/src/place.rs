@@ -43,6 +43,10 @@ pub mod event {
     pub const AI_GRAB_GRENADE: u32 = 0x5267_19DD;
     pub const AI_HOLD_GRENADE: u32 = 0x3F2B_1372;
     pub const AI_THROW_GRENADE: u32 = 0xDBBC_44E9;
+    pub const SCAN_LEFT: u32 = 0x53AC_2C09;
+    pub const SCAN_RIGHT: u32 = 0x3A05_4530;
+    /// What he does when he has looked for someone and found nobody (`0x54E60B`); its name is not known.
+    pub const SEEK_OVER: u32 = 0x16F1_77D2;
 }
 
 /// The actions a person is not disturbed in (`0x559C90` -> `0x592020`; the PC's one word in a data slot, `0x4809F990`, from
@@ -301,7 +305,7 @@ const CLIP_EVENT_FOR: f32 = 0.1;
 /// What a claim is worth at the place itself (x360 `0x820D9F18`); the square of the way there is taken off.
 const CLAIM_WORTH: f32 = 100.0;
 /// The speeds of one without an `Ai` record (`0xDFDDD8`, written at `0x5577C9`).
-pub const PLAIN_SPEEDS: Speeds = Speeds { after: 0.7, fight: 0.7 };
+pub const PLAIN_SPEEDS: Speeds = Speeds { after: 0.7, fight: 0.7, wary: 0.0 };
 
 /// How fast someone goes in a fight, as shares of the stick: his template's `Ai` record (its words 6 and 7, which the
 /// agent's constructor copies, x360 `FUN_822D7D50`).
@@ -311,6 +315,9 @@ pub struct Speeds {
     pub after: f32,
     /// `inner + 0x9A8`: everything else.
     pub fight: f32,
+    /// `outer + 0x1774`, word 2 of the record: someone who looks for who shot goes there while this is no more than 1 less a
+    /// hundredth of how watchful he is, and takes cover above it (`0x54E54D`).
+    pub wary: f32,
 }
 
 /// The spot someone is bound to (`outer + 0x7A8`, his `Anchor` record).
