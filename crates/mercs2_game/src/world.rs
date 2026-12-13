@@ -2439,6 +2439,8 @@ impl Mercs2Game {
                 .unwrap_or_else(|e| panic!("--world-shot {}: {e}", path.display()));
             println!("[world] --world-shot: wrote {}", path.display());
             self.print_shot_view();
+            let held = self.stream.as_ref().map(|s| s.borrow().held_counts()).unwrap_or_default();
+            println!("[world] held: {} entities, {} effects of shots and kills, [lights, ribbons, drawn, rounds, model references] {held:?}", ctx.world.borrow().len(), self.live_spawned.len());
             self.print_civ_palettes(ctx);
         }
         let (since_setup, since_play) = (self.world_clock.elapsed().as_secs_f32(), self.play_clock.map(|t| t.elapsed().as_secs_f32()));
