@@ -1,29 +1,19 @@
-//! Engine wiring for [`mercs2_destruction`]: the asset seam, and the World→Scene sync that gets a
-//! destruction result onto the draw gate.
-//!
-//! The split matters. `mercs2_destruction` is a leaf crate — it can compute a node-enable table but
-//! it cannot reach [`crate::scene::Scene`], and it must not: the ECS **World is the source of truth**
-//! and `Scene` is a render-side cache that mirrors it. So the flow each frame is:
+//! Engine wiring for [`mercs2_destruction`]: where the machines come from, the commands of their scripts performed on
+//! the streaming world, and the switched nodes shown.
 //!
 //! ```text
-//! destruction_system(world, assets)        // leaf: Health -> messages -> chosen -> Destructible.node_enable
-//!     -> sync_destruction_to_scene(...)    // engine: Destructible.node_enable -> Scene.entity_state[(scope, e)]
-//!     -> the draw gate reads RenderState   // clause 3
+//! GameplaySystems::machine_pass          // the parts' queue 0x0123B040 → mercs2_destruction::deliver
+//!     → Scripted::perform(command, ...)  // spawn, link, unlink; the kills and deletions go to their queues
+//!     → take_node_switches → show_nodes  // the draw gate's clause 3 (RenderState::node_enable)
 //! ```
-//!
-//! The intents the system returns (`CreateObject` debris, `StartEmitter` fire) are *recorded, not
-//! performed* by the leaf crate; draining them is the engine's job too.
 
 use std::collections::HashMap;
 
-use mercs2_core::{Destructible, Entity, World};
-use mercs2_destruction::{DamageBands, DestructionAssets, DestructionIntent};
-
-/// Re-exported so consumers (the game crate, tools) can name the destruction vocabulary through
-/// `mercs2_engine::destruction::*` without taking a direct dependency on the leaf crate — the same
-/// courtesy the engine already extends for combat/vehicle.
-pub use mercs2_destruction::{DamageBands as Bands, DestructionIntent as Intent, IntentKind};
+use mercs2_core::World;
+use mercs2_destruction::{Command, DestructionAssets};
 use mercs2_formats::orchestrator::{HierNode, StateMachine};
+
+use crate::game_world::{PieceDress, StreamingWorld};
 
 /// Per-model destruction assets, keyed by model name-hash.
 ///
@@ -45,31 +35,9 @@ impl DestructionStore {
         self.entries.entry(model).or_insert((machine, hier));
     }
 
-    /// Take both halves straight off a loaded [`crate::model::Model`].
-    pub fn insert_model(&mut self, m: &crate::model::Model) {
-        self.insert(m.name_hash, m.machine.clone(), m.hier.clone());
-    }
-
-    /// Assemble `model` from the WAD and record its machine + HIER, if not already present.
-    ///
-    /// The engine's model loaders (`game_world::load_model_by_hash*`) flatten a [`crate::model::Model`]
-    /// into GPU buffers and drop it, so the machine is parsed and discarded. Rather than thread an
-    /// out-parameter through every call site, a caller that spawns destructible entities calls this
-    /// once per model hash. Returns whether the model turned out to have a machine at all.
-    pub fn load_from_wad(&mut self, wad: &mut crate::wad::Wad, model: u32) -> bool {
-        if let std::collections::hash_map::Entry::Vacant(v) = self.entries.entry(model) {
-            match crate::model::Model::load(wad, model) {
-                Ok(m) => {
-                    v.insert((m.machine, m.hier));
-                }
-                // A model that will not assemble is not destructible; record the miss so we do not
-                // retry the parse every frame.
-                Err(_) => {
-                    v.insert((None, Vec::new()));
-                }
-            }
-        }
-        self.is_destructible(model)
+    /// Whether the store knows `model`, with a machine or without.
+    pub fn contains(&self, model: u32) -> bool {
+        self.entries.contains_key(&model)
     }
 
     /// Whether this model is governed by a destruction machine at all (most props are not).
@@ -94,10 +62,20 @@ impl DestructionAssets for DestructionStore {
     }
 }
 
-/// The slice of the render side the destruction sync needs: per-entity render state, get and set.
+/// The nodes one object's machine switched in a step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeSwitches {
+    pub entity: mercs2_core::Entity,
+    /// How many nodes its model has.
+    pub count: usize,
+    /// `(node index, drawn now)`.
+    pub nodes: Vec<(usize, bool)>,
+}
+
+/// The slice of the render side the node switches need: per-entity render state, get and set.
 ///
 /// Narrow on purpose. [`crate::scene::Scene`] owns a GPU device, so a function taking `&mut Scene`
-/// cannot be tested without one; taking this instead makes the sync a pure data operation with a
+/// cannot be tested without one; taking this instead makes it a pure data operation with a
 /// two-line fake in tests, and a `Scene` with the world's scope ([`ScopedScene`]) satisfies it with
 /// the accessors it already had.
 pub trait EntityRenderStates {
@@ -120,85 +98,119 @@ impl EntityRenderStates for ScopedScene<'_> {
     }
 }
 
-/// Copy every entity's destruction node-enable table into its render state, so the draw gate
-/// (clause 3) sees it.
-///
-/// One-directional by design: the World is authoritative, the render side mirrors. Entities whose
-/// machine has not run yet carry an empty table, which the gate already reads as "everything draws" —
-/// so a pristine object needs no special case. Returns how many entities were synced.
-pub fn sync_destruction_to_scene(world: &World, scene: &mut dyn EntityRenderStates) -> usize {
-    let mut n = 0;
-    for (e, d) in world.query::<(Entity, &Destructible)>().iter() {
-        if d.node_enable.is_empty() {
-            continue;
-        }
-        let mut rs = scene.render_state(e).cloned().unwrap_or_default();
-        if rs.node_enable != d.node_enable {
-            rs.node_enable = d.node_enable.clone();
-            scene.set_render_state(e, rs);
-        }
-        n += 1;
+/// Put what a machine switched into the entity's render state, whose node table the draw gate reads (clause 3). The
+/// other nodes keep what they have: the vehicle code switches lamps there too.
+pub fn show_nodes(states: &mut dyn EntityRenderStates, switches: &NodeSwitches) {
+    if switches.nodes.is_empty() {
+        return;
     }
-    n
+    let mut rs = states.render_state(switches.entity).cloned().unwrap_or_default();
+    if rs.node_enable.len() < switches.count {
+        rs.node_enable.resize(switches.count, true);
+    }
+    for &(i, on) in &switches.nodes {
+        if let Some(node) = rs.node_enable.get_mut(i) {
+            *node = on;
+        }
+    }
+    states.set_render_state(switches.entity, rs);
 }
 
-/// Run destruction for the frame and mirror the result onto the scene, returning the side-effect
-/// intents for the caller to drain.
-pub fn destruction_frame(
-    world: &mut World,
-    scene: &mut dyn EntityRenderStates,
-    store: &DestructionStore,
-    bands: DamageBands,
-) -> Result<Vec<DestructionIntent>, String> {
-    let intents = mercs2_destruction::destruction_system(world, store, bands)?;
-    sync_destruction_to_scene(world, scene);
-    Ok(intents)
+/// What a script's commands ask of the queues, beside what [`Scripted::perform`] does itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Asked {
+    /// For the kill queue (`FUN_0042BE60`).
+    pub kills: Vec<u32>,
+    /// For the delete queue (`FUN_004F30D0`).
+    pub deletes: Vec<u32>,
+    /// The list `0x00ED2260` of collected objects.
+    pub collected: Vec<u32>,
+    /// Commands or parts of them the port does not do: the handler's address (the command's or the template's hash when
+    /// there is none) and what it is.
+    pub unported: Vec<(u32, String)>,
+}
+
+/// An object whose machine runs a script, and what the script's names are looked up in.
+pub(crate) struct Scripted<'a> {
+    pub guid: u32,
+    pub model: u32,
+    pub stream: &'a mut StreamingWorld,
+    pub store: &'a DestructionStore,
+    pub templates: Option<&'a crate::combat::WeaponTemplates>,
+}
+
+impl Scripted<'_> {
+    /// Perform one command on the streaming world; what belongs on a queue goes into `asked`.
+    pub fn perform(&mut self, command: &Command, world: &mut World, asked: &mut Asked) -> Result<(), String> {
+        let guid = self.guid;
+        match command {
+            Command::StartEmitter { effect, node } => {
+                if self.stream.start_emitter(world, guid, *effect, *node)?.is_none() {
+                    asked.unported.push((*effect, format!("StartEmitter at node 0x{node:08X}: no template of that name, or no such node on the model: nothing starts")));
+                }
+            }
+            Command::StopEmitter { effect, node } => {
+                for child in self.stream.linked_at(guid, *node, Some(*effect)) {
+                    self.stream.physical_link_remove(guid, child)?;
+                    asked.deletes.push(child);
+                }
+            }
+            Command::CreateObject(piece) => {
+                let template = self.remapped(piece);
+                let Some((state, table)) = mercs2_destruction::piece_state(self.store, self.model, piece.node, piece.state)? else { return Ok(()) };
+                if !self.stream.create_piece(world, guid, piece, template, PieceDress { model: self.model, table }, state)? {
+                    asked.unported.push((template, "CreateObject: no template of that name: no piece".to_string()));
+                }
+            }
+            Command::Kill { destroy: true } => asked.kills.push(guid),
+            Command::Kill { destroy: false } => asked.deletes.push(guid),
+            Command::KillLinked { hardpoint } => asked.kills.extend(self.stream.linked_at(guid, *hardpoint, None)),
+            Command::DeleteLinked { hardpoint } => {
+                for child in self.stream.linked_at(guid, *hardpoint, None) {
+                    self.stream.physical_link_remove(guid, child)?;
+                    asked.deletes.push(child);
+                }
+            }
+            Command::CollectLinked { hardpoint } => asked.collected.extend(self.stream.linked_at(guid, *hardpoint, None).first()),
+            Command::DamageCollected { share } => {
+                // `0x004D3C80`: every part of each loses `share` of its full health. All of it is the object's death
+                // (`0x00522490`'s test for a part left); a smaller share needs the parts' own damage, which is not ported.
+                let listed = std::mem::take(&mut asked.collected);
+                if *share >= 1.0 {
+                    asked.kills.extend(listed);
+                } else if !listed.is_empty() {
+                    asked.unported.push((0x004D_3820, format!("a damage of {share} of each part of what hangs on it")));
+                }
+            }
+            Command::Unlink { hardpoint } => {
+                for child in self.stream.linked_at(guid, *hardpoint, None) {
+                    self.stream.physical_link_remove(guid, child)?;
+                }
+            }
+            Command::Other { command, args } => asked.unported.push((*command, format!("the command 0x{command:08X} with {args:08X?}"))),
+        }
+        Ok(())
+    }
+
+    /// The template name of a piece: the object's `OSMParameter` row (its own, else its template's) named after the piece's
+    /// node, else after the script's name, puts its value in its place (`0x004D2E7E`, `0x004D2E8F`).
+    fn remapped(&self, piece: &mercs2_destruction::Piece) -> u32 {
+        let rows = self.templates.and_then(|t| {
+            let rows = &t.osm_parameter;
+            rows.get(&self.guid).or_else(|| rows.get(&self.stream.template_of(self.guid)?))
+        });
+        let value = |name: u32| rows.and_then(|r| r.iter().find(|r| r.0 == name)).map(|r| r.1);
+        value(piece.node).or_else(|| value(piece.template)).unwrap_or(piece.template)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mercs2_core::{Health, ModelRef};
-    use mercs2_formats::orchestrator::{StateDef, SwitchNodeDef, STATE_PRISTINE, STATE_WRECK};
 
-    /// `1 <imm>` push · `2 <cmd>` invoke · `3` end.
-    fn set_state_on_msg(target: u32, msg: u32) -> Vec<u32> {
-        let cmd = mercs2_formats::hash::pandemic_hash_m2("setstateonmsg");
-        vec![1, target, 1, msg, 2, cmd, 3]
-    }
-
-    /// A one-switch-node machine: pristine routes `DamageMsg` to the wreck state, and the wreck state
-    /// HIDEs the switch node's own subtree (which is what makes the enable table change).
-    fn store_with_machine(model: u32) -> DestructionStore {
-        let hide = mercs2_formats::hash::pandemic_hash_m2("hide");
-        let show = mercs2_formats::hash::pandemic_hash_m2("show");
-        // A `SWIT` participant is hidden until a state shows it: pristine shows it, the wreck hides it.
-        let mut enter = vec![1u32, 0xAAAA_0001, 2, show];
-        enter.extend(set_state_on_msg(STATE_WRECK, 0xC650_7EE1));
-        let wreck_enter = vec![1u32, 0xAAAA_0001, 2, hide, 3];
-        let sm = StateMachine {
-            switch_slots: vec![0xAAAA_0001],
-            nodes: vec![SwitchNodeDef {
-                name_hash: 0xAAAA_0001,
-                states: vec![
-                    StateDef { name_hash: STATE_PRISTINE, enter, exit: vec![] },
-                    StateDef { name_hash: STATE_WRECK, enter: wreck_enter, exit: vec![] },
-                ],
-            }],
-        };
-        let hier = vec![
-            HierNode { index: 0, hash: 0xAAAA_0001, parent: None, local: [0.0; 16],
-                       bbox_min: [0.0; 3], bbox_max: [0.0; 3] },
-        ];
-        let mut s = DestructionStore::new();
-        s.insert(model, Some(sm), hier);
-        s
-    }
-
-
-    /// A two-line stand-in for the render side, so the sync is testable without a GPU.
+    /// A two-line stand-in for the render side, so it is testable without a GPU.
     #[derive(Default)]
-    struct FakeStates(std::collections::HashMap<mercs2_core::Entity, crate::render_state::RenderState>);
+    struct FakeStates(HashMap<mercs2_core::Entity, crate::render_state::RenderState>);
     impl EntityRenderStates for FakeStates {
         fn render_state(&self, e: mercs2_core::Entity) -> Option<&crate::render_state::RenderState> {
             self.0.get(&e)
@@ -208,85 +220,30 @@ mod tests {
         }
     }
 
-    /// The sync copies the World's table onto the render side, leaves the other render fields alone,
-    /// skips entities whose machine has not run, and is idempotent.
+    /// The switched nodes reach the predicate the renderer calls; the level of detail and the other nodes stay.
     #[test]
-    fn sync_mirrors_the_world_table_without_clobbering_lod() {
+    fn switched_nodes_reach_the_draw_gate() {
         let mut w = World::new();
-        let ran = w.spawn((Destructible {
-            delivered: vec![1],
-            chosen: vec![1],
-            node_enable: vec![true, false],
-        },));
-        let untouched = w.spawn((Destructible::default(),)); // machine never ran: empty table
-
+        let e = w.spawn((1u8,));
         let mut st = FakeStates::default();
-        // Pre-existing LOD state the sync must preserve.
-        st.set_render_state(
-            ran,
-            crate::render_state::RenderState { lod: 2, view_state: 0x04, node_enable: vec![] },
-        );
-
-        assert_eq!(sync_destruction_to_scene(&w, &mut st), 1, "only the entity with a table syncs");
-        let rs = st.render_state(ran).unwrap();
-        assert_eq!(rs.node_enable, vec![true, false], "the table is mirrored");
-        assert_eq!((rs.lod, rs.view_state), (2, 0x04), "LOD/view_state must survive the sync");
-        assert!(st.render_state(untouched).is_none(), "an un-run machine writes nothing");
-
-        // Idempotent: running again changes nothing and still reports the same count.
-        assert_eq!(sync_destruction_to_scene(&w, &mut st), 1);
-        assert_eq!(st.render_state(ran).unwrap().node_enable, vec![true, false]);
+        show_nodes(&mut st, &NodeSwitches { entity: e, count: 4, nodes: vec![] });
+        assert!(st.render_state(e).is_none(), "nothing switched, nothing written");
+        st.set_render_state(e, crate::render_state::RenderState { lod: 2, view_state: 0x04, node_enable: vec![true, false, true, false] });
+        show_nodes(&mut st, &NodeSwitches { entity: e, count: 4, nodes: vec![(2, false), (3, true), (9, true)] });
+        let rs = st.render_state(e).unwrap();
+        assert_eq!(rs.node_enable, [true, false, false, true], "node 1 was the vehicle code's");
+        assert_eq!((rs.lod, rs.view_state), (2, 0x04));
+        assert!(!rs.node_visible(2) && rs.node_visible(3) && rs.node_visible(-1));
     }
 
     #[test]
     fn a_model_with_no_machine_is_not_destructible() {
         let mut s = DestructionStore::new();
         s.insert(9, None, Vec::new());
-        assert!(!s.is_destructible(9));
+        assert!(s.contains(9) && !s.is_destructible(9) && !s.contains(8));
         assert!(s.machine(9).is_none());
         assert!(s.hier(9).is_some(), "hier is still served even without a machine");
-    }
-
-    /// **End to end.** A health-bearing entity with a governed model starts fully visible; once it
-    /// dies the machine hides the governed subtree, and that reaches the *draw gate* — not just the
-    /// component. This is the test that proves the wiring, since it asserts on
-    /// `RenderState::node_visible`, the same predicate the renderer calls.
-    #[test]
-    fn killing_an_entity_hides_its_geometry_at_the_draw_gate() {
-        let store = store_with_machine(42);
-        let mut w = World::new();
-        let e = w.spawn((Health::new(100.0), ModelRef { model: 42 }, Destructible::default()));
-        let bands = DamageBands::default();
-
-        // Pristine: the machine has not moved, so nothing is hidden.
-        mercs2_destruction::destruction_system(&mut w, &store, bands).unwrap();
-        let d = w.get::<&Destructible>(e).unwrap();
-        assert!(d.draws(0), "a pristine object must draw");
-        drop(d);
-
-        // Dead: the wreck state's HIDE runs over the HIER.
-        w.get::<&mut Health>(e).unwrap().cur = 0.0;
-        mercs2_destruction::destruction_system(&mut w, &store, bands).unwrap();
-        let d = w.get::<&Destructible>(e).unwrap();
-        assert!(!d.node_enable.is_empty(), "the machine must have produced a table");
-        assert!(!d.draws(0), "the governed subtree must be hidden once destroyed");
-
-        // And the same table, read through the engine's gate predicate, agrees.
-        let rs = crate::render_state::RenderState {
-            lod: 0,
-            view_state: 0x01,
-            node_enable: d.node_enable.clone(),
-        };
-        assert!(!rs.node_visible(0), "the draw gate must hide it too");
-        assert!(rs.node_visible(-1), "an ungoverned segment still draws");
-    }
-
-    #[test]
-    fn the_store_is_idempotent_per_hash() {
-        let mut s = store_with_machine(4);
-        assert_eq!(s.len(), 1);
-        s.insert(4, None, Vec::new());
-        assert!(s.is_destructible(4), "re-inserting must not clobber the machine");
-        assert_eq!(s.len(), 1);
+        s.insert(9, Some(StateMachine { switch_slots: vec![], nodes: vec![] }), Vec::new());
+        assert_eq!((s.is_destructible(9), s.len()), (false, 1), "the first read of a model stays");
     }
 }
