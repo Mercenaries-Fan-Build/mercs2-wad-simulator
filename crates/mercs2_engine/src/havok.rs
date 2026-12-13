@@ -14957,7 +14957,7 @@ mod retail {
 
     /// One runtime frame ([`crate::runtime::GameRuntime::tick`]) with no hibernation viewer and no physical link.
     fn runtime_frame(rt: &mut crate::runtime::GameRuntime, ecs: &mut World, player: &mut mercs2_player::PlayerWorld) {
-        let links = mercs2_core::RuntimePhysicalLinks::new();
+        let links = std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new());
         let frame = rt.frame([None; mercs2_core::hibernation::MAX_VIEWERS], &links);
         rt.tick(ecs, player, &frame, STEP);
     }
