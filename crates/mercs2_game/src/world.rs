@@ -3330,11 +3330,17 @@ impl Mercs2Game {
                     let camera = self.human_camera.get_or_insert_with(|| mercs2_engine::human_camera::HumanCamera::new(yaw, -pitch));
                     // The on-foot mapper (`FUN_0069C100`): the move on the camera's flattened look, the
                     // sprint, jump, crouch and aim-stance records, and the camera's look records.
-                    let (aim_mode, viewport, remote, aim_point) = {
+                    let (aim_mode, viewport, remote, aim_point, reticle_direction) = {
                         let host = self.script_host.borrow();
                         let players = host.player();
                         let p = players.roster.local();
-                        (p.is_some_and(|p| p.aim_mode != 0), p.map_or(-1, |p| p.viewport), p.is_some_and(|p| p.remote), p.map_or([0.0; 3], |p| p.reticle.aim))
+                        (
+                            p.is_some_and(|p| p.aim_mode != 0),
+                            p.map_or(-1, |p| p.viewport),
+                            p.is_some_and(|p| p.remote),
+                            p.map_or([0.0; 3], |p| p.reticle.aim),
+                            p.map_or(Vec3::ZERO, |p| Vec3::from(p.reticle.direction)),
+                        )
                     };
                     let character = self.script_host.borrow().local_character().map(|c| u32::try_from(c).expect("a character's key is 32 bits")).expect("the hero on foot has a character");
                     let stance = self.player.stance(&ctx.world.borrow()).unwrap_or_else(|e| panic!("[player] {e}"));
@@ -3377,6 +3383,7 @@ impl Mercs2Game {
                         remote: viewport != -1 && remote,
                         in_game: true,
                         aim_point,
+                        reticle_direction,
                         moving: self.owner_runs(),
                         // `0x4E0BD0` (INFERRED): a character with a joined local player.
                         player_entry: viewport != -1,
