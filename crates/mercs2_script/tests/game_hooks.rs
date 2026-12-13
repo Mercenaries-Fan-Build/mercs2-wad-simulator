@@ -62,6 +62,8 @@ struct HarnessHost {
     hud: mercs2_ui::WidgetTree,
     /// The live `ObjectFilter` handles (`ObjectFilter.Create`/`Copy`/`_GC`), the same registry the engine host holds.
     object_filters: mercs2_core::ObjectFilterRegistry,
+    /// The pad bits of the frame: pressed, held, released (`EngineHost::set_pad_bits`).
+    pad_bits: (u64, u64, u64),
 }
 
 impl HarnessHost {
@@ -207,6 +209,31 @@ impl EngineHost for HarnessHost {
     }
     fn player_world_ref(&self) -> Option<std::cell::Ref<'_, mercs2_player::PlayerWorld>> {
         Some(self.player.borrow())
+    }
+
+    // controller slots: slot 0 is the local player, with the input flags of its PlayerObject
+    fn pad_state(&self, slot: u8) -> Option<mercs2_script::PadState> {
+        if slot != 0 {
+            return None;
+        }
+        let player = self.player.borrow();
+        let local = player.roster.local()?;
+        let (pressed, held, released) = self.pad_bits;
+        Some(mercs2_script::PadState {
+            pressed,
+            held,
+            released,
+            mask: u64::MAX,
+            input_enabled: local.input_enabled,
+            input_enabled_secondary: local.input_enabled_secondary,
+        })
+    }
+    fn player_slot(&self, guid: u64) -> Option<u8> {
+        let player = self.player.borrow();
+        (player.roster.local()?.guid == guid).then_some(0)
+    }
+    fn set_pad_bits(&mut self, pressed: u64, held: u64, released: u64) {
+        self.pad_bits = (pressed, held, released);
     }
 
     // object health/life/labels
@@ -998,6 +1025,78 @@ fn h_event_create_oneshot_fires_once() {
         )
         .unwrap();
     assert_eq!(hits, 1, "one-shot Create handler should fire exactly once");
+}
+
+// --- Event.Button (the pad bits of each tick: `0x5F5B00` test, `0x5F5D50` fire) ---
+#[test]
+fn button_press_fires_once_with_the_slot_and_the_name() {
+    let (sh, h) = setup();
+    sh.exec(
+        r#"_n = 0; _got = "none"
+           Event.Create(Event.Button, {Player.GetLocalPlayer(), "selection", "press"}, function(slot, name, act) _n = _n + 1; _got = slot .. "|" .. name .. "|" .. act end)"#,
+        "@button",
+    )
+    .unwrap();
+    h.borrow_mut().set_pad_bits(1 << 6, 1 << 6, 0);
+    let r: String = sh.eval(r#"Event.__pump(0.1); Event.__pump(0.1); return _n .. "/" .. _got"#).unwrap();
+    assert_eq!(r, "1/0|selection|press", "a one-shot press fires on the tick its bit is set; slot, name, action");
+}
+#[test]
+fn button_held_answers_the_held_bit_only() {
+    let (sh, h) = setup();
+    sh.exec(r#"_n = 0; Event.CreatePersistent(Event.Button, {Player.GetLocalPlayer(), "selection", "held"}, function() _n = _n + 1 end)"#, "@button").unwrap();
+    h.borrow_mut().set_pad_bits(1 << 6, 0, 0);
+    sh.exec("Event.__pump(0.1)", "@button").unwrap();
+    let before: i64 = sh.eval("return _n").unwrap();
+    h.borrow_mut().set_pad_bits(0, 1 << 6, 0);
+    sh.exec("Event.__pump(0.1)", "@button").unwrap();
+    let after: i64 = sh.eval("return _n").unwrap();
+    assert_eq!((before, after), (0, 1), "a press bit alone does not satisfy held");
+}
+#[test]
+fn button_drive_is_bit_six_and_rtrigger_pushes_two_names() {
+    let (sh, h) = setup();
+    sh.exec(
+        r#"_got = ""
+           Event.CreatePersistent(Event.Button, {Player.GetLocalPlayer(), "drive", "press"}, function(slot, name, act) _got = _got .. slot .. "|" .. name .. "|" .. act .. ";" end)
+           Event.CreatePersistent(Event.Button, {Player.GetLocalPlayer(), "rtrigger", "press"}, function(slot, a, b, c) _got = _got .. slot .. "|" .. a .. "|" .. b .. "|" .. c .. ";" end)"#,
+        "@button",
+    )
+    .unwrap();
+    h.borrow_mut().set_pad_bits((1 << 6) | (1 << 20), 0, 0);
+    sh.exec("Event.__pump(0.1)", "@button").unwrap();
+    let r: String = sh.eval("return _got").unwrap();
+    assert_eq!(r, "0|rtrigger|lbutton|press;0|drive|press;", "newest handler first; drive tests bit 6; rtrigger pushes lbutton after it");
+}
+#[test]
+fn button_start_is_asked_through_the_secondary_input_flag() {
+    let (sh, h) = setup();
+    sh.exec(
+        r#"_got = ""
+           Player.SetInputEnabled(Player.GetLocalPlayer(), false, true)
+           Event.CreatePersistent(Event.Button, {Player.GetLocalPlayer(), "selection", "press"}, function(slot, name) _got = _got .. name .. ";" end)
+           Event.CreatePersistent(Event.Button, {Player.GetLocalPlayer(), "start", "press"}, function(slot, name) _got = _got .. name .. ";" end)"#,
+        "@button",
+    )
+    .unwrap();
+    h.borrow_mut().set_pad_bits((1 << 6) | (1 << 23), 0, 0);
+    sh.exec("Event.__pump(0.1)", "@button").unwrap();
+    let r: String = sh.eval("return _got").unwrap();
+    assert_eq!(r, "start;", "primary input off: only start, asked through the secondary flag, answers");
+}
+#[test]
+fn button_rejects_an_unknown_name_and_a_non_player_never_fires() {
+    let (sh, h) = setup();
+    let unknown: bool = sh.eval(r#"return Event.Create(Event.Button, {Player.GetLocalPlayer(), "nope", "press"}, function() end) == nil"#).unwrap();
+    sh.exec(
+        r#"_n = 0; Event.CreatePersistent(Event.Button, {Player.GetLocalCharacter(), "action", "press"}, function() _n = _n + 1 end)"#,
+        "@button",
+    )
+    .unwrap();
+    h.borrow_mut().set_pad_bits(1 << 5, 1 << 5, 0);
+    sh.exec("Event.__pump(0.1)", "@button").unwrap();
+    let n: i64 = sh.eval("return _n").unwrap();
+    assert_eq!((unknown, n), (true, 0), "an unknown name is nil; a subject that holds no slot never answers");
 }
 
 // --- Event.ObjectHealth (hero.lua CreateDropEvent: CreatePersistent {uGuid, "<", health}, HealthDropped) ---
