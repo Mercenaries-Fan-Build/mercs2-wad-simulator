@@ -198,7 +198,7 @@ pub fn gfx_render(movie: &Path, frames: u32, png_path: &Path, wads: &[String], f
     // The movie's own background is not painted: `MrxGuiShell` puts a Bink widget behind the shell's
     // Flash widget, which could not show through it.
     let count = items.len();
-    let draw = mercs2_engine::flash::FlashDraw { def, items, place: mercs2_engine::gfx_pass::FULL_TARGET };
+    let draw = mercs2_engine::flash::FlashDraw { def, items, place: mercs2_engine::gfx_pass::FULL_TARGET, angle: 0.0 };
     let layers = [mercs2_engine::scene::FrontLayer::Flash(0)];
     let rgba = render_to_rgba(std::slice::from_ref(&draw), &mut images, &[], &layers, size, [0.0, 0.0, 0.0, 1.0])?;
     write_png(png_path, size, &rgba)?;
