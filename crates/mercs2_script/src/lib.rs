@@ -1383,7 +1383,7 @@ pub trait EngineHost {
     fn object_set_unkillable(&mut self, guid: u64, on: bool, reason: Option<&str>) {
         let _ = (guid, on, reason);
     }
-    /// `Object.SetInfiniteAmmo(guid, on)`.
+    /// `Object.SetInfiniteAmmo(guid, on)` (`0x5CE7E0`): `on` defaults to true (`0x5CE865`).
     fn object_set_infinite_ammo(&mut self, guid: u64, on: bool) {
         let _ = (guid, on);
     }
