@@ -30,12 +30,12 @@ fn guid_of(v: &Value) -> Guid {
     }
 }
 
-/// `Ai.Goal`'s table (or the guid and the verb) as a goal of the host. Answers what `0x4B29C0` pushes: the number 1 for a
-/// new goal, 0 for one that replaced the same goal or found no agent; nothing (nil) for a refused one.
+/// `Ai.Goal`'s table (or the guid and the verb) as a goal of the host. Answers the number `0x4B29C0` pushes, the goal's
+/// handle; nothing (nil) for a refused one.
 fn push_goal(host: &SharedHost, first: &Value, verb: Option<String>) -> Option<i64> {
     let guid = guid_of(first);
     let Value::Table(t) = first else {
-        return host.borrow_mut().ai_goal(guid.raw(), &verb.unwrap_or_default(), 0, AiPriority::Unsaid).map(i64::from);
+        return host.borrow_mut().ai_goal(guid.raw(), &verb.unwrap_or_default(), 0, AiPriority::Unsaid);
     };
     let verb = t.get::<String>("Goal").unwrap_or_default();
     let target = t.get::<Guid>("Target").unwrap_or(Guid::NONE);
@@ -49,7 +49,7 @@ fn push_goal(host: &SharedHost, first: &Value, verb: Option<String>) -> Option<i
         (_, Some(n)) => AiPriority::Name(n),
         _ => AiPriority::Unsaid,
     };
-    host.borrow_mut().ai_goal(guid.raw(), &verb, target.raw(), priority).map(i64::from)
+    host.borrow_mut().ai_goal(guid.raw(), &verb, target.raw(), priority)
 }
 
 /// Pull the spawner-adjust fields the host cares about out of a `TweakAttachedSpawners` options table:
@@ -158,6 +158,16 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("Goal", lua.create_function(move |_, (first, maybe_goal): (Value, Option<String>)| Ok(push_goal(&h, &first, maybe_goal)))?)?;
 
+    // Ai.RemoveGoal{AIGuid, Handle} or (guid, handle): handle 0 is every goal the scripts gave him.
+    let h = host.clone();
+    b.real("RemoveGoal", lua.create_function(move |_, (first, handle): (Value, Option<f32>)| {
+        let handle = match &first {
+            Value::Table(t) => t.get::<f32>("Handle").ok(),
+            _ => handle,
+        };
+        Ok(handle.is_some_and(|n| h.borrow_mut().ai_remove_goal(guid_of(&first).raw(), n as u32)))
+    })?)?;
+
     // Ai.Enable(guid, on): an agent that is off does nothing.
     let h = host.clone();
     b.real("Enable", lua.create_function(move |_, (guid, on): (Value, Option<bool>)| {
@@ -206,7 +216,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // hash-addressed verb to the ring the (data/Lua) brain consumes — the engine-owned mechanism, NOT a
     // no-op (AI code map §5/§8). Each accepts a bare guid OR a `{AIGuid=…}` table (code map §5 form).
     for verb in [
-        "Temp", "RemoveGoal", "Squad", "Role", "Anchor", "SetFacing", "Water", "Feed", "Rest", "Talk",
+        "Temp", "Squad", "Role", "Anchor", "SetFacing", "Water", "Feed", "Rest", "Talk",
         "Admire", "Deliver", "HeliLand", "HeliTakeoff", "GoIn", "EveryoneOut", "Deploy",
         "SetHaste", "SetPriorityTarget", "PlanSetConditions", "PlanSetGoal", "Plan", "PlanIterate",
         "PlanClear",
