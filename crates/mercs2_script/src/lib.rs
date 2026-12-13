@@ -841,9 +841,11 @@ pub trait EngineHost {
         let _ = seat;
         0
     }
-    /// `Vehicle.GetRiders`.
-    fn vehicle_riders(&self, veh: u64) -> Vec<u64> {
-        let _ = veh;
+    /// `Vehicle.GetRiders(veh, kinds)` (`0x5E6C80`): the riders of the vehicle's seats whose kind character (`d` / `g` / `c`
+    /// / `p`, as [`GameHost::vehicle_seat_by_type`]) is in `kinds`; a `kinds` with none of the four characters takes every
+    /// seat. The binding passes the argument's default `"dgcp"` (`0x5E6C80`'s `DAT_00BBA7E4`).
+    fn vehicle_riders(&self, veh: u64, kinds: &str) -> Vec<u64> {
+        let _ = (veh, kinds);
         Vec::new()
     }
     /// `Vehicle.GetFromRider` — the vehicle a rider occupies (0 = on foot).
@@ -889,10 +891,10 @@ pub trait EngineHost {
         let _ = guid;
         false
     }
-    /// `Vehicle.Usable`.
-    fn vehicle_usable(&self, veh: u64) -> bool {
-        let _ = veh;
-        false
+    /// `Vehicle.Usable(veh, usable)` (`0x5E96C0`): with `usable` true the vehicle's `AiUnUsable` row (container `0x17C0558`)
+    /// is removed (`0x5E0580`); with false one is added when it has none.
+    fn vehicle_set_usable(&mut self, veh: u64, usable: bool) {
+        let _ = (veh, usable);
     }
     /// `Vehicle.IsFlying`.
     fn vehicle_is_flying(&self, veh: u64) -> bool {
