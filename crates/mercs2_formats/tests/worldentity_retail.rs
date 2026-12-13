@@ -322,7 +322,7 @@ fn template_seats_read_by_name() {
     let all = template_seats(&we).unwrap_or_else(|e| panic!("{e}"));
     // `mercs2_probe we-template --class SeatParameters`: the front-left passenger seat `0x8000A01E`'s
     // first word is 0x120 (bIsRiderVulnerable set), the boarding seats' 0x1004 and the driver's 0x1021.
-    let passenger = SeatFlags { driver: false, gunner: false, cargo: false, player_usable: false, rider_vulnerable: true, word: 0x120 };
+    let passenger = SeatFlags { driver: false, gunner: false, cargo: false, player_usable: false, rider_vulnerable: true, word: 0x120, min_ditch_speed_bits: 0x40A0_0000 };
     let boarding = Some(SeatFlags { cargo: true, player_usable: true, rider_vulnerable: false, word: 0x1004, ..passenger });
     assert_eq!(
         all[&0x8000_6A22],
