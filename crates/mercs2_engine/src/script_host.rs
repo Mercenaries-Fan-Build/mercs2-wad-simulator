@@ -1970,6 +1970,28 @@ impl GameScriptHost {
         world.get::<&mercs2_combat::components::RuntimeWeapon>(self.entity_of(weapon)?).ok().map(|r| *r)
     }
 
+    /// `0x51FA60(weapon, flag)` for the gun and thrown parts: a gun's clip takes `iClipSize` (`+0x1C`, `0x51FAC2`), and with `flag`
+    /// 0 its reserve takes the same word (`0x51FACC`); a thrown weapon's reserve takes `WeaponThrown +0x04` (`0x51FC27`).
+    fn weapon_refill(&mut self, weapon: u64, flag: u8) {
+        let Some(rw) = self.runtime_weapon(weapon) else { return };
+        let clip_size = match rw.flags & 3 {
+            0 => self.weapon_row(weapon, |s, k| s.weapon_projectile_base_row(k)).map(|b| b.clip_size),
+            1 => self.weapon_row(weapon, |s, k| s.weapon_thrown_row(k)).map(|t| t.max_ammo_reserve as u16),
+            _ => None,
+        };
+        let (Some(n), Some(world), Some(e)) = (clip_size, self.world.as_ref(), self.entity_of(weapon)) else { return };
+        if let Ok(mut rw) = world.borrow().get::<&mut mercs2_combat::components::RuntimeWeapon>(e) {
+            if rw.flags & 3 == 0 {
+                rw.clip = n;
+                if flag == 0 {
+                    rw.reserve = n;
+                }
+            } else {
+                rw.reserve = n;
+            }
+        }
+    }
+
     /// A template row of the weapon's key from the streaming world; a key it cannot answer for is reported once and
     /// read as having no row.
     fn weapon_row<T>(&self, weapon: u64, read: impl Fn(&crate::game_world::StreamingWorld, u32) -> Result<Option<T>, String>) -> Option<T> {
@@ -3877,8 +3899,15 @@ impl EngineHost for GameScriptHost {
         if !held && !NO_ENTITY.swap(true, std::sync::atomic::Ordering::Relaxed) {
             println!("[unported] Object.SetInfiniteAmmo 0x5CE7E0: 0x{guid:08X} has no entity here; the exe's row by guid has no home, nothing is held");
         }
-        if on && !AFTER_ADD.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] Object.SetInfiniteAmmo 0x5CE7E0: the call 0x51FC40(guid) after the add (0x5CE8AC) is not ported (the original's recording script/object_infinite_ammo: clip 3 reserve 0 becomes 30/30 at the call)");
+        if on {
+            // `0x5CE8AC`: `0x51FC40(guid)`; a holder of the `0x17BC228` row walks its inventory with flag 0 (`0x51FC89`..`0x51FCBC`).
+            // INFERRED that a character with an inventory is that holder (the recording: the hero's 3/0 became 30/30).
+            for w in self.inventory_weapons(guid, false) {
+                self.weapon_refill(w, 0);
+            }
+            if !AFTER_ADD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                println!("[unported] Object.SetInfiniteAmmo 0x5CE7E0: 0x51FC40's owner kinds without an inventory (0x51FC55 pool [0x245D5EC], the vehicle walk 0x51FD04, the 0xDF9160 recursion) and 0x51FA60's FirstMagazine props (0x51FB10..0x51FBC3) and RWP +0x64 linked weapon (0x51FC01) are not ported");
+            }
         }
     }
     fn object_send_damage(&mut self, target: u64, amount: f32) -> bool {
