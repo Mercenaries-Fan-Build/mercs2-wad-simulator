@@ -7209,8 +7209,12 @@ impl StreamingWorld {
     /// states 6 / 1, the messages `0x32F44843` / `0xFDB50EC7`); the other routes of `0x538FE0` (named once below) and a rider
     /// whose enter handles do not resolve are seated by `0x539FF0`, named once.
     /// Answers [`EntranceEntered`].
-    pub fn entrance_enter(&mut self, rider: u32, entrance: u32, animated: bool) -> Result<EntranceEntered, String> {
-        let seat = if self.alive(rider)? && self.seat_of_rider(rider).is_none() && self.has_entrance_parameters(entrance) { self.entrance_seat(entrance, rider) } else { None };
+    ///
+    /// `player`: the rider is a player's character (`0x6CD880` at `0x539045`). For anybody else the seat is looked for with
+    /// nobody (`0x539057`..`0x539071`), so `bCanPlayerUse` does not matter.
+    pub fn entrance_enter(&mut self, rider: u32, entrance: u32, animated: bool, player: bool) -> Result<EntranceEntered, String> {
+        let asks = if player { rider } else { 0 };
+        let seat = if self.alive(rider)? && self.seat_of_rider(rider).is_none() && self.has_entrance_parameters(entrance) { self.entrance_seat(entrance, asks) } else { None };
         let Some(seat) = seat else {
             let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
             return Ok(EntranceEntered::Refused(crate::subscriber_queue::LinkEvent { position, kind: 1, object: rider, target: entrance, ..Default::default() }));
