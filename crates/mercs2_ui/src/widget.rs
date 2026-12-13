@@ -262,6 +262,10 @@ pub struct MinimapData {
     pub border: Option<(String, f32, f32)>,
     pub rotation: f32,
     pub range: f32,
+    /// `+0x134`: what `minimapInitialize` is sent beside [`MINIMAP_BASE`]; [`MinimapData::set_range`] makes it.
+    pub scale: f32,
+    /// `+0x138`: `minimapInitialize` is due; the update clears it when it has sent.
+    pub initialize_due: bool,
     pub radius: f32,
     /// `+0x158..+0x164`: the four numbers `MinimapCreate` ends with (world x min, x max, z min, z max).
     pub world: [f32; 4],
@@ -270,7 +274,8 @@ pub struct MinimapData {
     pub objectives: HashMap<u64, [f32; 3]>,
 }
 
-/// The constructor `0x0061F8E0`: range `[0xBCDB94]` = 150 (`+0x19C`), radius `[0xB984AC]` = 50 (`+0x144`), rotation 0
+/// The constructor `0x0061F8E0`: range `[0xBCDB94]` = 150 (`+0x19C`), scale `[0xBEB630]` = 173.333 (`+0x134`), due
+/// (`+0x138`), radius `[0xB984AC]` = 50 (`+0x144`), rotation 0
 /// (`+0x148`), owner position 0 (`+0x170..`); the focus, border and owner start empty.
 impl Default for MinimapData {
     fn default() -> Self {
@@ -282,11 +287,26 @@ impl Default for MinimapData {
             border: None,
             rotation: 0.0,
             range: 150.0,
+            scale: 173.33333,
+            initialize_due: true,
             radius: 50.0,
             world: [0.0; 4],
             owner: 0,
             objectives: HashMap::new(),
         }
+    }
+}
+
+/// `[0xBEB638]` (`+0x130`, constructor `0x61F935`): the Minimap's size, the first number of `minimapInitialize`.
+pub const MINIMAP_BASE: f32 = 260.0;
+
+impl MinimapData {
+    /// `MinimapSetRange` `0x5B92C0` (`0x5B9384`..`0x5B93AE`): the range, the scale `base / range * [0xB92870]` (100), and
+    /// `minimapInitialize` is due at every call, changed or not.
+    pub fn set_range(&mut self, range: f32) {
+        self.range = range;
+        self.scale = MINIMAP_BASE / range * 100.0;
+        self.initialize_due = true;
     }
 }
 
@@ -2158,6 +2178,18 @@ mod tests {
         }
         t.tick_movies();
         assert!(t.take_movie_end_fires().is_empty(), "a stopped movie does not report completion");
+    }
+
+    /// `MinimapSetRange` `0x5B92C0`: 260 / range * 100, sent again at every call.
+    #[test]
+    fn a_minimap_range_scales_the_movie_and_is_sent_again() {
+        let mut m = MinimapData::default();
+        assert!(m.initialize_due);
+        m.initialize_due = false;
+        m.set_range(150.0);
+        assert!(m.initialize_due && (m.scale - MinimapData::default().scale).abs() < 1e-3);
+        m.set_range(400.0);
+        assert_eq!((m.range, m.scale), (400.0, 65.0));
     }
 
     /// `MinimapCreate(x1 + r, y1 + r, r, ...)` for the HUD layout's Minimap (`mrxguibase.lua:1727`): the
