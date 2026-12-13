@@ -6230,33 +6230,64 @@ impl StreamingWorld {
     }
 
     /// `0x533630(entrance, hero)`: the seat an entrance leads to. Its vehicle is the RuntimeEntranceLink row's owner
-    /// (`0x5336AA`..`0x5336B6`); the seats are the vehicle's SeatLink rows in the cursor's order (`0x6499F0(&0xDF8188,
-    /// vehicle, 0, 1)`), and the first one that is free (`0x536640`, taken as no rider in it), is not bound for by a rider
-    /// of another seat (`0x5366A0`, [`Self::seat_bound_for`]) and that the hero may use is the answer: with a hero (`X`
-    /// not 0) the seat's `0x17C04B8` record byte, else bit 12 of its SeatParameters word (`0x53372D`..`0x533751`,
-    /// `bCanPlayerUse`). A seat that fails the hero test goes to the driver's hijack test (`0x5362E0`, `0x6CD880`), unread:
-    /// the seat is passed over, named once. An entrance with `bHijackOnly` goes to `0x533950` (a SecuROM split, unread): no
-    /// seat. The claim record `0x53377E` writes (pool `0xEDBAC0`, containers `0xDF82BC` / `0xDF8288`) is not made.
+    /// (`0x5336AA`..`0x5336B6`) and the entrance's name that row's `+4`. The seats are the vehicle's SeatLink rows in the
+    /// cursor's order (`0x6499F0(&0xDF8188, vehicle, 0, 1)`); a seat is passed over unless it is free (`0x536640`: no row in
+    /// `0xDF843C`, taken here as no RiderLink rider), not bound for by a rider of another seat (`0x5366A0`,
+    /// [`Self::seat_bound_for`]) and usable by the hero: with a hero (`X` not 0) the seat's `0x17C04B8` record byte, else bit 12
+    /// of its SeatParameters word (`0x53372D`..`0x533751`, `bCanPlayerUse`). A usable seat that fails that test goes to the
+    /// driver's hijack test (`0x5362E0`, `0x6CD880`), unread here: it is passed over, named once. The seat is the answer
+    /// only when one of its EntranceToSeat rows (`0xDF8288`, [`Self::entrance_to_seat`]) has `CanEnter` and the entrance's
+    /// name (`0x533837`, `0x533862`..`0x53386B`); otherwise the next seat, and none answers no seat (`0x533950`, a VM body
+    /// not read, is tried for a `bHijackOnly` entrance: no seat, named once).
     pub fn entrance_seat(&self, entrance: u32, hero: u32) -> Option<u32> {
         let p = self.entrance_parameters(entrance)?;
         if p.flags & crate::entrance_use::FLAG_HIJACK_ONLY != 0 {
-            self.unported_once("533950", || "0x533950 (the seat of a bHijackOnly entrance, a SecuROM split): no seat".to_string());
+            self.unported_once("533950", || "0x533950 (the seat of a bHijackOnly entrance, a VM body not read): no seat".to_string());
             return None;
         }
         let vehicle = self.entrance_links.owner_of(entrance)?;
+        let name = self.entrance_name(entrance)?;
         for seat in self.seat_links.attached_under(vehicle) {
             let free = self.rider_links.first_attached_under(seat).is_none_or(|r| r == 0);
             if !free || self.seat_bound_for(seat) {
                 continue;
             }
             let usable = hero == 0 || self.seat_flags(seat).is_some_and(|f| f.word & 0x1000 != 0);
-            if usable {
-                self.unported_once("seat-claim", || "0x53377E: the seat claim record (pool 0xEDBAC0, containers 0xDF82BC / 0xDF8288) is not made".to_string());
+            if !usable {
+                self.unported_once("5362e0", || "0x5362E0 / 0x6CD880 (the driver's hijack test for a seat the hero may not use): the seat is passed over".to_string());
+                continue;
+            }
+            if self.entrance_to_seat(seat).iter().any(|r| r.can_enter && r.name == name) {
                 return Some(seat);
             }
-            self.unported_once("5362e0", || "0x5362E0 / 0x6CD880 (the driver's hijack test for a seat the hero may not use): the seat is passed over".to_string());
         }
         None
+    }
+
+    /// The `NAME` of `entrance`'s RuntimeEntranceLink row (its `+4`).
+    pub fn entrance_name(&self, entrance: u32) -> Option<u32> {
+        self.entrance_links.rows().find(|&(_, attached, _)| attached == entrance).map(|(_, _, r)| r.name)
+    }
+
+    /// A seat's EntranceToSeat rows (container `0xDF8288`, `0x5857E0`-style: the key's own, else its SceneObject
+    /// template's), in order.
+    pub fn entrance_to_seat(&self, seat: u32) -> &[mercs2_formats::entrance_link::EntranceToSeat] {
+        if let Some(rows) = self.templates.entrance_to_seat.get(&seat) {
+            return rows;
+        }
+        let template = self.guids.borrow().scene(seat).map(|r| r.template);
+        template.and_then(|t| self.templates.entrance_to_seat.get(&t)).map_or(&[], |v| v.as_slice())
+    }
+
+    /// The exit entrance `0x535A30(seat)` (`0x535A48..0x535C55`): the seat's EntranceToSeat rows in order; the first with
+    /// `CanExit` whose name has a RuntimeEntranceLink row on the seat's vehicle (`0xDF81CC` owner) answers that row's entrance
+    /// object. No distance test; none answers 0.
+    pub fn exit_entrance(&self, seat: u32) -> Option<u32> {
+        let vehicle = self.seat_links.owner_of(seat)?;
+        self.entrance_to_seat(seat)
+            .iter()
+            .filter(|r| r.can_exit)
+            .find_map(|r| self.entrance_links.rows().find(|&(owner, _, rec)| owner == vehicle && rec.name == r.name).map(|(_, entrance, _)| entrance))
     }
 
     /// The entrance enter `0x538FE0(rider, entrance)`, as the seat pump's kind-0 arm calls it (`0x53F182`). It needs the
@@ -6295,20 +6326,14 @@ impl StreamingWorld {
     }
 
     /// The immediate exit's placement (`0x53AE5B`..`0x53AE71`, its second argument set): the rider takes the
-    /// transform of the exit entrance `0x535A30(seat)` (the SceneObject row `0x665AF0` reads, written by SetTransform
-    /// `0x6658B0`), before the leave. No entrance or no row leaves it where it sat. **STAND-IN**: `0x535A30`'s pick runs
-    /// in the SecuROM VM (`0x579898`) and is not read; here it is the vehicle's entrance nearest to the rider.
+    /// transform of the exit entrance `0x535A30(seat)` ([`Self::exit_entrance`]; the SceneObject row `0x665AF0` reads,
+    /// written by SetTransform `0x6658B0`), before the leave. No exit entrance or no row leaves it where it sat.
     fn place_at_exit(&mut self, rider: u32, seat: u32) -> Result<(), String> {
         use mercs2_core::glam::{Quat, Vec3};
-        let Some(vehicle) = self.seat_links.owner_of(seat) else { return Ok(()) };
+        let Some(exit) = self.exit_entrance(seat) else { return Ok(()) };
         let mut guids = self.guids.borrow_mut();
-        let Some(at) = guids.scene(rider).map(|r| Vec3::from(r.pos)) else { return Ok(()) };
         let entity = guids.entity_of(rider);
-        let exit = self.entrance_links.attached_under(vehicle).into_iter().filter_map(|k| guids.scene(k).map(|r| (r.pos, r.quat))).min_by(|a, b| {
-            let far = |r: &([f32; 3], [f32; 4])| Vec3::from(r.0).distance_squared(at);
-            far(a).total_cmp(&far(b))
-        });
-        let Some((pos, quat)) = exit else { return Ok(()) };
+        let Some((pos, quat)) = guids.scene(exit).map(|r| (r.pos, r.quat)) else { return Ok(()) };
         guids.set_transform(rider, pos, quat);
         drop(guids);
         // The rider's entity stands where its row does, as `Object.SetPosition` leaves it.
