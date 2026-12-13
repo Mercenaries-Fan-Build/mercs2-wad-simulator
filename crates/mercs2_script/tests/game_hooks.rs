@@ -430,7 +430,7 @@ impl EngineHost for HarnessHost {
         self.velocities.get(&guid).copied().unwrap_or(0.0)
     }
 
-    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, _priority: mercs2_script::AiPriority<'_>) -> Option<bool> {
+    fn ai_goal(&mut self, guid: u64, goal: &str, target: u64, _priority: mercs2_script::AiPriority<'_>) -> Option<i64> {
         self.ai.give_goal(guid as u32, goal, target as u32, mercs2_ai::mind::SCRIPT_WEIGHT)
     }
     fn ai_direct_action(&mut self, guid: u64, action_hash: u32) -> bool {
@@ -1455,7 +1455,7 @@ fn h_ai_setrelation_roundtrips() {
         .unwrap();
     assert_eq!(v, -100, "SetRelation must persist through the host relation matrix");
 }
-// Ai.Goal answers the number 1 or 0 (0: this character has no agent), and nothing for a verb that is refused.
+// Ai.Goal answers the goal's handle (0: this character has no agent), and nothing for a verb that is refused.
 fn h_ai_goal_answers_a_number() {
     let (sh, _h) = setup();
     let given: i64 = sh.eval(r#"return Ai.Goal({AIGuid = Player.GetAnyCharacter(), Goal = "Attack", Priority = "hiPri"})"#).unwrap();
