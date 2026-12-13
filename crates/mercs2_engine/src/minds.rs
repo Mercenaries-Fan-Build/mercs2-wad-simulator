@@ -366,7 +366,9 @@ pub fn think(
                 let looked_at = target == Some(b.guid) || ordered == b.guid || shown.is_none_or(|s| due[s.list]);
                 let matters = looked_at && (relation < 0.0 || ordered == b.guid);
                 let in_view = matters && near && !b.dead && solid.raycast(eyes, way.normalize_or_zero(), way.length()).is_none();
-                Person { guid: b.guid, pos: b.point, velocity: Vec3::ZERO, relation, visibility: seen, audibility: heard, looked_at, in_view, dead: b.dead }
+                // INFERRED: a player looks where his body does; the exe takes his own record of it (`0x55921D`)
+                let upright = world.get::<&mercs2_core::HumanState>(b.entity).map_or(true, |s| s.stance == crate::ai::place::stance::UPRIGHT);
+                Person { guid: b.guid, pos: b.point, velocity: Vec3::ZERO, facing: b.facing, upright, relation, visibility: seen, audibility: heard, looked_at, in_view, dead: b.dead }
             })
             .collect();
         let weapon = weapon_of(world, guids, stream, me.entity);
