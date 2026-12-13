@@ -161,6 +161,50 @@ impl Goals {
     }
 }
 
+/// The goals the scripts gave (`outer + 0x2A0`): a queue, done one after the other. While its first weighs at least as
+/// much as the agent's own first goal, it rules (`FUN_822B1780`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Orders {
+    list: Vec<(u32, Goal)>,
+    /// How many handles were given (`+0x484`, which starts at 1).
+    given: u32,
+    /// `+0x488`: the first order is not the one that was planned for.
+    changed: bool,
+}
+
+/// The orders an agent holds at most (`FUN_822CEF18`).
+pub const ORDER_CAP: usize = 16;
+
+impl Orders {
+    pub fn first(&self) -> Option<&Goal> {
+        self.list.first().map(|o| &o.1)
+    }
+
+    /// `FUN_822CEF18`: the goal goes last. Its handle, counted from 1; `None` when there is no room.
+    pub fn push(&mut self, goal: Goal) -> Option<u32> {
+        if self.list.len() >= ORDER_CAP {
+            return None;
+        }
+        self.given += 1;
+        self.list.push((self.given, goal));
+        self.changed |= self.list.len() == 1;
+        Some(self.given)
+    }
+
+    /// `FUN_822CF020`: the order of a handle goes; handle 0 is all of them. Whether there was one.
+    pub fn remove(&mut self, handle: u32) -> bool {
+        if handle == 0 {
+            let any = !self.list.is_empty();
+            self.list.clear();
+            return any;
+        }
+        let Some(i) = self.list.iter().position(|o| o.0 == handle) else { return false };
+        self.list.remove(i);
+        self.changed |= i == 0 && !self.list.is_empty();
+        true
+    }
+}
+
 /// The relation bands of an agent's table (`outer + 0x17F0`: limits at `+0x320`, flags at `+0x35C`), as the agents of the
 /// mid-mission dump have it: what he may do to someone he feels so about.
 const RELATION_BANDS: [(f32, f32, u32); 4] = [(-100.0, -33.0, 0x07), (-33.0, 0.0, 0x04), (0.0, 33.0, 0x28), (33.0, 100.1, 0x38)];
@@ -296,6 +340,7 @@ struct Plan {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mind {
     pub goals: Goals,
+    pub orders: Orders,
     /// `outer + 0x7CC` is 0: he does nothing (`Ai.Enable`).
     pub off: bool,
     /// `Pacifist`: he takes nobody for a target by himself. INFERRED from the name and the scripts' hostages; the exe's
@@ -322,6 +367,30 @@ impl Mind {
     /// The action he is in.
     pub fn action(&self) -> Option<&'static Action> {
         self.plan.as_ref().and_then(|p| p.steps.get(p.at).copied())
+    }
+
+    /// `FUN_822B1780`: whether a script's order rules.
+    fn ordered(&self) -> bool {
+        self.orders.first().is_some_and(|o| self.goals.first().is_none_or(|g| g.weight <= o.weight))
+    }
+
+    /// The goal that rules.
+    pub fn goal(&self) -> Option<&Goal> {
+        if self.ordered() {
+            self.orders.first()
+        } else {
+            self.goals.first()
+        }
+    }
+
+    /// `0x568FE0` / `0x569260`: the goal that rules is over.
+    fn goal_over(&mut self) {
+        if self.ordered() {
+            let handle = self.orders.list[0].0;
+            self.orders.remove(handle);
+        } else {
+            self.goals.pop();
+        }
     }
 
     /// Whom he fights.
@@ -353,7 +422,7 @@ impl Mind {
         }
         self.sense(own, people, dt);
         self.goals.push_standing();
-        self.replan(own, &mut out, unported);
+        self.replan(own, people, &mut out, unported);
         self.step(own, dt, &mut out, unported);
         self.goals.fade();
         self.alert = if self.target.is_some() { (self.alert + 1.0).min(ALERT_MOST) } else { (self.alert - ALERT_LOSS).max(0.0) };
@@ -464,29 +533,57 @@ impl Mind {
     }
 
     /// `0x571E70`: a changed first goal gets a new plan; one that has none is over.
-    fn replan(&mut self, own: &Own, out: &mut Vec<Command>, unported: &mut dyn FnMut(&'static str, u32)) {
-        if !self.goals.changed {
+    fn replan(&mut self, own: &Own, people: &[Person], out: &mut Vec<Command>, unported: &mut dyn FnMut(&'static str, u32)) {
+        let ordered = self.ordered();
+        if !(if ordered { self.orders.changed } else { self.goals.changed }) {
             return;
         }
-        let Some(goal) = self.goals.first().copied() else { return };
+        let Some(goal) = self.goal().copied() else { return };
+        if goal.kind == kind::ATTACK && !self.learn_of(own, people, goal.target) {
+            self.goal_over();
+            return;
+        }
         let mut start = own.start;
-        start.targets[0] = self.target.is_some();
+        // the replan fills the slot the goal is about before it looks at the state (`0x571F72`)
+        start.targets[0] = self.target.is_some() || goal.kind == kind::ATTACK;
         let state = planner::goal_state(goal.kind, start.kind == 0);
         if state.is_none() {
             unported("a goal kind with no state in the port", goal.kind);
         }
-        let steps = state.and_then(|s| planner::plan_for(goal.kind, &s, &start, own.seat_link, false, &[]));
+        let steps = state.and_then(|s| planner::plan_for(goal.kind, &s, &start, own.seat_link, ordered, &[]));
         let Some(steps) = steps else {
-            self.goals.pop();
+            self.goal_over();
             return;
         };
         self.end_step(own, out);
-        // `0x5693C0`, `0x569390`
+        // `0x5693C0`, `0x569390`: the other of the two is planned for anew when it rules again
         for (i, g) in self.goals.list.iter_mut().enumerate() {
-            g.running = i == 0;
+            g.running = i == 0 && !ordered;
         }
-        self.goals.changed = false;
+        self.goals.changed = ordered;
+        self.orders.changed = !ordered && !self.orders.list.is_empty();
         self.plan = Some(Plan { steps, at: 0, fresh: true });
+    }
+
+    /// `0x574BF0`: whoever a goal is about is known from then on. False when he is not in the world.
+    fn learn_of(&mut self, own: &Own, people: &[Person], guid: u32) -> bool {
+        if self.known.iter().any(|k| k.guid == guid) {
+            return true;
+        }
+        let Some(p) = people.iter().find(|p| p.guid == guid && !p.dead) else { return false };
+        self.known.push(Known {
+            guid,
+            pos: p.pos,
+            seen_at: p.pos,
+            velocity: p.velocity,
+            distance: (p.pos - own.eyes).length(),
+            sensed: 0.0,
+            clearness: 0.0,
+            unseen: 0.0,
+            relation: p.relation,
+            threat: 0.0,
+        });
+        true
     }
 
     /// `0x572140` with `0x581D60`: the current step starts when it is new, runs, and hands over to the next when it is
@@ -512,7 +609,7 @@ impl Mind {
             });
         if !more {
             self.plan = None;
-            self.goals.pop();
+            self.goal_over();
         }
     }
 
@@ -529,7 +626,7 @@ impl Mind {
                 if fresh {
                     self.aim = Aim::default();
                 }
-                let whom = self.goals.first().map_or(0, |g| g.target);
+                let whom = self.goal().map_or(0, |g| g.target);
                 match self.known.iter().find(|k| k.guid == whom) {
                     Some(k) => {
                         self.aim.run(own, k, dt, out);
@@ -640,10 +737,34 @@ mod tests {
         let mut m = Mind::default();
         run(&mut m, &[hero(-100.0, 12.0)], 3.0);
         assert_eq!(m.action().map(|a| a.name), Some("HumanCombat"));
-        m.goals.push(Goal { kind: kind::IDLE, target: 0, weight: 14.0, keep: 1.0, at: None, running: false });
+        let order = |kind, target, weight| Goal { kind, target, weight, keep: 1.0, at: None, running: false };
+        assert_eq!(m.orders.push(order(kind::IDLE, 0, 14.0)), Some(1));
         let log = run(&mut m, &[hero(-100.0, 12.0)], 5.0);
         assert_eq!(m.action().map(|a| a.name), Some("HumanIdle"));
         assert!(log.iter().all(|c| matches!(c.1, Command::Release { .. })), "{log:?}");
+        assert_eq!(m.goals.first().map(|g| g.kind), Some(kind::ATTACK), "his own goal waits underneath");
+        // `Ai.RemoveGoal`: the fight goes on
+        assert!(m.orders.remove(1) && !m.orders.remove(1));
+        run(&mut m, &[hero(-100.0, 12.0)], 1.0);
+        assert_eq!(m.action().map(|a| a.name), Some("HumanCombat"));
+    }
+
+    /// A script's order to attack holds against someone he likes; a light one does not stop his own fight.
+    #[test]
+    fn an_order_weighs_against_his_own_goals() {
+        let order = |kind, target, weight| Goal { kind, target, weight, keep: 1.0, at: None, running: false };
+        let mut m = Mind::default();
+        m.orders.push(order(kind::ATTACK, HERO, 4.5));
+        assert!(run(&mut m, &[hero(100.0, 12.0)], 3.0).iter().any(|c| matches!(c.1, Command::Press { .. })));
+        let mut m = Mind::default();
+        run(&mut m, &[hero(-100.0, 12.0)], 1.0);
+        m.orders.push(order(kind::IDLE, 0, 0.25));
+        run(&mut m, &[hero(-100.0, 12.0)], 1.0);
+        assert_eq!(m.action().map(|a| a.name), Some("HumanCombat"));
+        // sixteen orders, handles from 1, handle 0 for all
+        let mut o = Orders::default();
+        assert_eq!((0..17).map(|_| o.push(order(kind::IDLE, 0, 1.0))).collect::<Vec<_>>()[14..], [Some(15), Some(16), None]);
+        assert!(o.remove(0) && o.first().is_none());
     }
 
     /// Someone dead is forgotten, and the fight with him is over.
