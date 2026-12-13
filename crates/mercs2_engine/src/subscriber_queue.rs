@@ -902,15 +902,22 @@ pub struct AiRingGame {
     /// The messages the seat pump's ring loop `0x53F400` (subscriber bit 1) took, for the streaming world's RiderLink
     /// state machine ([`Self::take_seat_records`]).
     seat_records: Vec<AiMessage>,
+    /// The messages the event system's listener reader (subscriber bit 0, `0x5ECAF4`) took, which the
+    /// `Event.HumanActionComplete` registrations test ([`Self::take_listener_messages`]).
+    listener_messages: Vec<AiMessage>,
 }
 
 impl Default for AiRingGame {
     fn default() -> Self {
         let mut ring = mercs2_core::broadcast::BroadcastQueue::new();
         let channels = AI_RING_SUBSCRIBERS.map(|_| ring.subscribe().expect("a fresh ring has sixteen free bits"));
-        AiRingGame { ring, channels, taken: [0; 6], seat_records: Vec::new() }
+        AiRingGame { ring, channels, taken: [0; 6], seat_records: Vec::new(), listener_messages: Vec::new() }
     }
 }
+
+/// [`AI_RING_SUBSCRIBERS`]' index of the event system's listener reader (bit 0): its messages go to the
+/// `Event.HumanActionComplete` registrations ([`AiRingGame::take_listener_messages`]).
+pub const AI_RING_LISTENERS: usize = 0;
 
 /// [`AI_RING_SUBSCRIBERS`]' index of the seat pump's ring loop (bit 1), whose reader `0x53F400` is the RiderLink state machine
 /// ([`crate::game_world::StreamingWorld::rider_ring_event`]).
@@ -920,6 +927,11 @@ impl AiRingGame {
     /// The messages bit 1's reader took since the last call, in order.
     pub fn take_seat_records(&mut self) -> Vec<AiMessage> {
         std::mem::take(&mut self.seat_records)
+    }
+
+    /// The messages bit 0's reader took since the last call, in order.
+    pub fn take_listener_messages(&mut self) -> Vec<AiMessage> {
+        std::mem::take(&mut self.listener_messages)
     }
 
     /// The post `0x423D10`: whether the message went in (a full ring or a set gate byte drops it).
@@ -954,6 +966,11 @@ impl AiRingGame {
             }
             if sub == AI_RING_SEAT_PUMP {
                 self.seat_records.extend_from_slice(&messages);
+                taken += messages.len();
+                continue;
+            }
+            if sub == AI_RING_LISTENERS {
+                self.listener_messages.extend_from_slice(&messages);
                 taken += messages.len();
                 continue;
             }
