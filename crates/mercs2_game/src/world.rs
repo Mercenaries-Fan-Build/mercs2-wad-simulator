@@ -4702,25 +4702,18 @@ impl Mercs2Game {
         }
     }
 
-    /// The roof gun of the seat `kind` of `vehicle`: the weapon attached under the vehicle at the hardpoint every captured
-    /// roof gun has (`ROOF_GUN_HARDPOINT`, link record `+0x34`, `ws-gunner16/join.txt`), for a seat whose template has a
-    /// `CameraTurret` row. INFERRED: the seat's gun is the one weapon at that hardpoint (no capture of a vehicle with two
-    /// gun seats was read); with several, the first in the link cursor's order.
+    /// The roof gun of the seat `kind` of `vehicle`: the first attached child under the vehicle that has a RuntimeWeapon
+    /// row, for a seat whose template has a `CameraTurret` row (the EXT's link: child `0x4000000B`, hardpoint `0xAA86A929`,
+    /// run `ws-gunner17g`). INFERRED: the seat's gun is that one weapon (no vehicle with two gun seats was read).
     fn seat_gun(&self, world: &mercs2_core::World, vehicle: u32, kind: &str) -> Option<(u32, mercs2_core::Entity)> {
         use mercs2_engine::combat::components::RuntimeWeapon;
-        const ROOF_GUN_HARDPOINT: u32 = 0xB148_6EF3;
         let guids = self.guids.borrow();
         let e = guids.entity_of(vehicle)?;
         let seat = world.get::<&mercs2_engine::vehicle::Seats>(e).ok()?.of_type(kind)?.seat.name;
         world.get::<&mercs2_engine::vehicle::GunMounts>(e).ok()?.of_seat(seat)?;
         let links = self.script_host.borrow().physical_links();
         let links = links.borrow();
-        links
-            .attached_under(vehicle)
-            .into_iter()
-            .zip(links.records_under(vehicle))
-            .filter(|(_, r)| r.hardpoint == ROOF_GUN_HARDPOINT)
-            .find_map(|(key, _)| guids.entity_of(key).filter(|&g| world.get::<&RuntimeWeapon>(g).is_ok()).map(|g| (key, g)))
+        links.attached_under(vehicle).into_iter().find_map(|key| guids.entity_of(key).filter(|&g| world.get::<&RuntimeWeapon>(g).is_ok()).map(|g| (key, g)))
     }
 
     /// A seated rider at a gun's seat (`ws-gunner16/join.txt`, the end state in 11 of 11 captured gunners): his
@@ -4745,10 +4738,11 @@ impl Mercs2Game {
         let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
         let guids = self.guids.clone();
         let w = world.borrow();
+        let aim_point = self.script_host.borrow().player().roster.local().map_or([0.0; 3], |p| p.reticle.aim);
         let mut reported = std::mem::take(&mut self.mapper_reported);
         let r = self.runtime.gameplay.with_fire_host(&w, players, |host| {
             let mut weapons = mercs2_engine::onfoot::EcsMapperWeapons { world: &w, guids: &guids, host, reported: &mut reported };
-            mercs2_engine::onfoot::seated_gun_trigger(record, gun, &mut weapons)
+            mercs2_engine::onfoot::seated_gun_trigger(record, gun, aim_point, &mut weapons)
         });
         self.mapper_reported = reported;
         if let Err(e) = r {
