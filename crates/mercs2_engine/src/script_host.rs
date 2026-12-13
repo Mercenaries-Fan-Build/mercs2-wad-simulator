@@ -3802,7 +3802,7 @@ impl EngineHost for GameScriptHost {
         // `0x5CD8C0` finds no RuntimeHealth, Health or SceneObject row for a key the delete queue destroyed and answers
         // false (the original's IsAlive of a removed object is 0 one frame after the call).
         let resolved = self.resolve_guid(guid);
-        resolved == self.hero || self.position_of(guid).is_some() || u32::try_from(resolved).is_ok_and(|k| k & 0xC000_0000 != 0x4000_0000)
+        resolved == self.hero || self.position_of(guid).is_some() || u32::try_from(resolved).is_ok_and(|k| self.guids.borrow().scene(k).is_some())
     }
     fn object_has_place(&self, guid: u64) -> bool {
         self.position_of(guid).is_some()
@@ -4059,10 +4059,20 @@ impl EngineHost for GameScriptHost {
     /// bit set takes the `0x4F82A0` branch after `FUN_006CF4A0`, neither read.
     fn object_remove(&mut self, guid: u64) {
         let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return };
+        // A key a layer brought in (not a 0x4... runtime key) is the exe's placed branch: `FUN_006B2EC0` / `FUN_006CF4A0` then
+        // `FUN_004F82A0` (its slot 0x245A054 -> 0x248ABD0 sets bit 3 of the placement row's byte +0x1A, `or [eax+0x1a], 8` at
+        // 0x248AC95). The original's scene (`object_remove_placed`): the name, position and liveness are gone at once and
+        // the layer's own reload brings the object back, so the port destroys the key's rows through the same queue; the
+        // layer's records rebuild them on its next load. A key with no SceneObject row has nothing to remove.
         if key & 0xC000_0000 != 0x4000_0000 {
-            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                println!("[unported] Object.Remove 0x5CDC00: guid 0x{key:08X} is not a 0x4... key (FUN_006B2EC0 / FUN_006CF4A0 / FUN_004F82A0 not read); nothing is queued");
+            if self.guids.borrow().scene(key).is_none() {
+                println!("[unported] Object.Remove 0x5CDC00: guid 0x{key:08X} has no SceneObject row (FUN_006CF4A0 false, or a negative key: FUN_006B2EC0 not read); nothing is removed");
+                return;
+            }
+            let Some(stream) = self.stream.clone() else { return };
+            match stream.try_borrow_mut() {
+                Ok(mut s) => s.remove_placed(key),
+                Err(_) => println!("[unported] Object.Remove 0x5CDC00: placed key 0x{key:08X}: the streaming world is borrowed"),
             }
             return;
         }
