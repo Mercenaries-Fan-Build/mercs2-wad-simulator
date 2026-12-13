@@ -180,6 +180,9 @@ impl GuiEvent {
         match self {
             GuiEvent::HealthUpdate => Some(vec![0.0f32.to_bits(), 1.0f32.to_bits(), 0]),
             GuiEvent::AmmoUpdate => Some(vec![0; 7]),
+            // The minimap record (`0x5EFBF0`, 7 words): `+0x24..+0x2C` the focus, `+0x30` the rotation; the
+            // factory's allocation is zero-filled (INFERRED, as the equip record's).
+            GuiEvent::MinimapUpdate => Some(vec![0; 4]),
             _ => None,
         }
     }
@@ -353,6 +356,7 @@ fn checker_args(event: GuiEvent, stored: &[u32]) -> LuaResult<Vec<GuiArg>> {
                 ("HolsteredPrimaryStoredAmmo", Some(int(4))),
             ])])
         }
+        GuiEvent::MinimapUpdate => Ok((0..4).map(|i| GuiArg::Num(f32::from_bits(stored[i]))).collect()),
         other => Err(mercs2_luac::rt::Error::RuntimeError(format!(
             "{}: no checker is modelled for this GUI event",
             other.name()
@@ -369,6 +373,8 @@ fn same_state(event: GuiEvent, record: &[u32], observed: &[u32]) -> bool {
                 && f32::from_bits(record[1]) == f32::from_bits(observed[1])
                 && record[2] == observed[2]
         }
+        // `0x5EFB49..0x5EFB6F`: four `ucomiss` against the record; a NaN is never equal.
+        GuiEvent::MinimapUpdate => (0..4).all(|i| f32::from_bits(record[i]) == f32::from_bits(observed[i])),
         _ => record == observed,
     }
 }
