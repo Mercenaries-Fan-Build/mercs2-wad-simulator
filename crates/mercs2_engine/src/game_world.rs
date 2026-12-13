@@ -1519,15 +1519,20 @@ pub fn placed_spot_lights_to_gpu(
 /// rotation. A light's node is made at activation complete (`0x66D630`), and the awake state is the row's
 /// `+0x18` bits 12..13 = 2 ([`mercs2_core::GuidMap::state`]); a key with no row, or not awake, makes none. Its
 /// light is the entity's own `LightObject`, else its template's, with its LightAnimation scales applied
-/// ([`mercs2_formats::render_node::LightScales::apply`]). The caller passes the runtime spawns' lights, so a
-/// placed entity's light (in a loaded layer) is not counted here.
-pub fn entity_light_inventory<'a>(lights: impl Iterator<Item = &'a crate::worldutil::PlacedObject>, guids: &mercs2_core::GuidMap) -> Vec<mercs2_formats::placement::PlacedLight> {
+/// ([`mercs2_formats::render_node::LightScales::apply`]), or as its animation in `running` has them now. The caller passes
+/// the runtime spawns' lights, so a placed entity's light (in a loaded layer) is not counted here.
+pub fn entity_light_inventory<'a>(
+    lights: impl Iterator<Item = &'a crate::worldutil::PlacedObject>,
+    running: &std::collections::BTreeMap<u32, crate::light_animation::LightAnimation>,
+    guids: &mercs2_core::GuidMap,
+) -> Vec<mercs2_formats::placement::PlacedLight> {
     lights
         .filter(|o| guids.state(o.key) == Some(2))
         .filter_map(|o| {
             let crate::worldutil::NodeSource::Light(light, scales) = o.node else { return None };
             let (pos, quat) = guids.scene_frame(o.key)?;
-            Some(mercs2_formats::placement::PlacedLight { key: o.key, name: None, pos, quat, light: scales.apply(light), sub_block: 0 })
+            let light = running.get(&o.key).map_or_else(|| scales.apply(light), |a| a.apply(light));
+            Some(mercs2_formats::placement::PlacedLight { key: o.key, name: None, pos, quat, light, sub_block: 0 })
         })
         .collect()
 }
@@ -2976,6 +2981,10 @@ pub struct StreamingWorld {
     resource_flags: std::collections::HashMap<u32, u32>,
     /// Each model's box in its header, read once ([`Self::instance_model_box`]).
     model_boxes: std::collections::HashMap<u32, Option<([f32; 3], [f32; 3])>>,
+    /// The running animations of the awake runtime lights, by key ([`Self::step_light_animations`]).
+    light_runs: std::collections::BTreeMap<u32, crate::light_animation::LightAnimation>,
+    /// The entities with a `CameraShake` row whose complete ran, with their templates ([`Self::take_shakes`]).
+    shakes: Vec<(u32, u32)>,
     /// The entities with an `Explosive` row whose complete ran, with their templates ([`Self::take_explosives`]).
     explosives: Vec<(u32, u32)>,
     /// While a kill's spawns run, their keys whose template plays an effect are kept in `spawned_effects`.
@@ -3272,6 +3281,8 @@ impl StreamingWorld {
             clip_anims: std::collections::HashMap::new(),
             resource_flags: std::collections::HashMap::new(),
             model_boxes: std::collections::HashMap::new(),
+            light_runs: std::collections::BTreeMap::new(),
+            shakes: Vec::new(),
             explosives: Vec::new(),
             keeps_effects: false,
             spawned_effects: Vec::new(),
@@ -4097,6 +4108,19 @@ impl StreamingWorld {
         }
     }
 
+    /// One frame of the awake runtime lights' animations ([`crate::light_animation`]): a light whose template has a
+    /// `LightAnimation` row starts its run when it is first seen awake; one that is gone or asleep loses it (`0x0066D8D0`).
+    pub fn step_light_animations(&mut self, dt: f32, unit: &mut dyn FnMut() -> f32) {
+        let guids = self.guids.borrow();
+        let mut runs = std::mem::take(&mut self.light_runs);
+        for o in self.catalog.runtime_lights().filter(|o| guids.state(o.key) == Some(2)) {
+            let Some(row) = self.templates.light_animations.get(&o.parent) else { continue };
+            let mut run = runs.remove(&o.key).unwrap_or_else(|| crate::light_animation::LightAnimation::new(row, unit));
+            run.step(row, dt, unit);
+            self.light_runs.insert(o.key, run);
+        }
+    }
+
     /// Set the scene's point and spot lights: the loaded layers' `LightObject`s, and the lights of the awake
     /// runtime entities at their current rows ([`entity_light_inventory`]). Called each frame after the link
     /// pass, since an entity's light follows its row. The first call prints how many lights each source gives.
@@ -4104,7 +4128,7 @@ impl StreamingWorld {
         let mut points: Vec<crate::render::GpuLight> = self.layer_lights.values().flat_map(|(p, _)| p.iter().cloned()).collect();
         let mut spots: Vec<crate::scene::SpotLightGpu> = self.layer_lights.values().flat_map(|(_, s)| s.iter().cloned()).collect();
         let (layer_points, layer_spots) = (points.len(), spots.len());
-        let inventory = entity_light_inventory(self.catalog.runtime_lights(), &self.guids.borrow());
+        let inventory = entity_light_inventory(self.catalog.runtime_lights(), &self.light_runs, &self.guids.borrow());
         let (entity_points, entity_spots) = (placed_lights_to_gpu(&inventory), placed_spot_lights_to_gpu(&inventory));
         let counts = [layer_points + layer_spots, entity_points.len() + entity_spots.len(), inventory.len()];
         if self.lights_logged.get() != Some(counts) {
@@ -4298,6 +4322,17 @@ impl StreamingWorld {
     /// removes: those of `key`'s `Flags` bits among `[0x01176060]` .. + `[0x01176064]` (215..235 in both captures).
     pub(crate) fn delete_deactivate(&mut self, key: u32) -> Vec<i16> {
         let ids = self.flag_ids(key, 215..=235);
+        // Its link children go first (`0x004F6ACA` calls itself on them, `0x004F6C8F`..): a rocket back in the pool takes
+        // its light and its smoke with it.
+        let children: Vec<u32> = match &self.links {
+            Some(l) => l.try_borrow().map(|l| l.attached_under(key)).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        for c in children {
+            if c as i32 > 0 && self.state(c) != 0 {
+                self.delete_deactivate(c);
+            }
+        }
         if self.state(key) != 0 {
             self.guids.borrow_mut().set_state(key, 0);
             self.road_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
@@ -4959,12 +4994,20 @@ impl StreamingWorld {
     fn blast_complete(&mut self, key: u32) {
         let Some(template) = self.guids.borrow().scene(key).map(|r| r.template) else { return };
         let t = &self.templates.weapons;
+        if t.camera_shake.contains_key(&template) {
+            self.shakes.push((key, template));
+        }
         if t.explosive.contains_key(&template) {
             self.explosives.push((key, template));
         }
-        if self.keeps_effects && t.red_effect.contains_key(&template) {
+        if (self.keeps_effects || t.explosive.contains_key(&template)) && t.red_effect.contains_key(&template) {
             self.spawned_effects.push((key, template));
         }
+    }
+
+    /// The entities that shake the camera (`0x00667B00`) since the last call, with their templates.
+    pub fn take_shakes(&mut self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.shakes)
     }
 
     /// The entities that went off since the last call, with their templates.
@@ -4972,7 +5015,8 @@ impl StreamingWorld {
         std::mem::take(&mut self.explosives)
     }
 
-    /// The entities a kill spawned whose template plays an effect, since the last call, with their templates.
+    /// The entities a kill spawned, and the explosions however they were spawned, whose template plays an effect, since the
+    /// last call, with their templates. Any other runtime entity's effect is not kept (its producer is not ported).
     pub fn take_spawned_effects(&mut self) -> Vec<(u32, u32)> {
         std::mem::take(&mut self.spawned_effects)
     }
@@ -8913,20 +8957,21 @@ mod entity_light_tests {
         let key = 0x4000_0001;
         let o = runtime_light(key);
         guids.set_scene(key, row([1.0, 2.0, 3.0], 0));
-        assert!(entity_light_inventory(std::iter::once(&o), &guids).is_empty(), "asleep: no light");
+        let runs = std::collections::BTreeMap::new();
+        assert!(entity_light_inventory(std::iter::once(&o), &runs, &guids).is_empty(), "asleep: no light");
         guids.set_scene(key, row([1.0, 2.0, 3.0], 2));
-        let lit = entity_light_inventory(std::iter::once(&o), &guids);
+        let lit = entity_light_inventory(std::iter::once(&o), &runs, &guids);
         assert_eq!(lit.len(), 1, "awake: one light");
         assert_eq!(lit[0].pos, [1.0, 2.0, 3.0]);
         assert_eq!(lit[0].key, key);
         guids.set_scene(key, row([4.0, 5.0, 6.0], 2));
-        let moved = entity_light_inventory(std::iter::once(&o), &guids);
+        let moved = entity_light_inventory(std::iter::once(&o), &runs, &guids);
         assert_eq!(moved[0].pos, [4.0, 5.0, 6.0], "the light follows its row");
         guids.set_state(key, 0);
-        assert!(entity_light_inventory(std::iter::once(&o), &guids).is_empty(), "asleep again: no light");
+        assert!(entity_light_inventory(std::iter::once(&o), &runs, &guids).is_empty(), "asleep again: no light");
         guids.set_state(key, 2);
         guids.remove(key);
-        assert!(entity_light_inventory(std::iter::once(&o), &guids).is_empty(), "removed: no light");
+        assert!(entity_light_inventory(std::iter::once(&o), &runs, &guids).is_empty(), "removed: no light");
     }
 }
 
