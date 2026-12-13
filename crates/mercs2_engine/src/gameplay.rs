@@ -1203,6 +1203,22 @@ mod tests {
 
     /// Ticking the fleet over an empty World is a safe no-op (the systems find no components) — the
     /// invariant that lets the loop drive them from frame 1, before entities stream in.
+    /// The round pool ticks once with each call of the delete queue's consumer (`0x004C9C22` after `0x004C9B7D`): an idle
+    /// round ages. Without the tick a round taken back from the pool is never drawn again.
+    #[test]
+    fn the_round_pool_ticks_after_the_delete_queue() {
+        let mut gp = GameplaySystems::new(Rc::new(RefCell::new(AudioEngine::default())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
+        let pool = &mut gp.weapons.flight.spawn.pool;
+        pool.add(0x8000_9B00, false, 0x4000_000C);
+        pool.entries[0].flags = 0;
+        pool.entries[0].age = 0;
+        let player = mercs2_player::PlayerWorld::default();
+        for age in 1..=3 {
+            gp.consume_deletes(&mut World::new(), &player, &mut |_| Ok(())).unwrap();
+            assert_eq!(gp.weapons.flight.spawn.pool.entries[0].age, age);
+        }
+    }
+
     #[test]
     fn ticks_empty_world_without_panicking() {
         let audio = Rc::new(RefCell::new(AudioEngine::default()));
