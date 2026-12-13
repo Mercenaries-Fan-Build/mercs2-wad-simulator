@@ -638,6 +638,22 @@ fn open<G: Game + 'static>(
     let mut bar_shown = 0.0f32;
     let mut bar_last_t = 0.0f32;
     let mut last = std::time::Instant::now();
+    // `--frame-times <seconds,seconds,...>` on an offscreen run: each frame's time is the next of these, repeating
+    // (a real window's frames take 0, 1 or 2 fixed steps; the hidden run's steady cadence takes one).
+    let frame_times: Vec<f32> = {
+        let args: Vec<String> = std::env::args().collect();
+        match args.iter().position(|a| a == "--frame-times") {
+            Some(at) => args
+                .get(at + 1)
+                .unwrap_or_else(|| panic!("--frame-times takes <seconds,seconds,...>"))
+                .split(',')
+                .map(|s| s.trim().parse::<f32>().unwrap_or_else(|e| panic!("--frame-times {s:?}: {e}")))
+                .collect(),
+            None => Vec::new(),
+        }
+    };
+    let mut frame_number = 0usize;
+    let mut first_game_frame = true;
     let mut fps = FpsMeter::new(last);
     // Frames come no faster than `[Render] RefreshRate` a second, the rate retail presents at.
     let refresh_rate = crate::ini::refresh_rate(&cfg.vz_wad).unwrap_or_else(|e| {
@@ -706,7 +722,12 @@ fn open<G: Game + 'static>(
                         return;
                     }
                     let now = std::time::Instant::now();
-                    let interval = (now - last).as_secs_f32();
+                    let mut interval = (now - last).as_secs_f32();
+                    // A diagnostic of an offscreen run: the frame times a window's unsteady cadence has, in turn.
+                    if offscreen && !frame_times.is_empty() {
+                        interval = frame_times[frame_number % frame_times.len()];
+                        frame_number += 1;
+                    }
                     let real_dt = interval.min(0.1);
                     last = now;
                     fps.frame(now, interval);
@@ -835,10 +856,23 @@ fn open<G: Game + 'static>(
 
                     let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad, scripted: &[] };
                     let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta, time: &time, window: &window, dt: real_dt };
-                    let cam = game.update(&mut ctx);
-                    for _ in 0..steps {
-                        game.fixed_update(&mut ctx);
-                    }
+                    // Retail's frame order (`FUN_004C9740`): the physics step (`0x4036F0`) runs before the
+                    // vehicle-control pump (`0x532F80`) and the camera, which read the bodies the step moved;
+                    // the inputs the frame reads act on the next frame's step. The first play frame has no camera
+                    // built yet for the step's population anchors, so it builds one first.
+                    let cam = if first_game_frame {
+                        first_game_frame = false;
+                        let cam = game.update(&mut ctx);
+                        for _ in 0..steps {
+                            game.fixed_update(&mut ctx);
+                        }
+                        cam
+                    } else {
+                        for _ in 0..steps {
+                            game.fixed_update(&mut ctx);
+                        }
+                        game.update(&mut ctx)
+                    };
                     game.render_prep(&mut ctx);
                     game.ui(&mut ctx);
 
