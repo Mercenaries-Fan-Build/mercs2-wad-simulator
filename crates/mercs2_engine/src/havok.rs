@@ -5619,6 +5619,17 @@ pub struct CarUnbuilt {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodyVelocity(pub mercs2_core::glam::Vec3);
 
+/// A script's `Object.EnablePhysics(true)` / `DisablePhysics(false)` waiting on the entity for [`HavokGame::script_physics`].
+#[derive(Clone, Copy, Debug)]
+pub struct ScriptPhysics(pub bool);
+
+/// A human whose actor a script switched off ([`HavokGame::script_physics`]): its phantom is out of the world and
+/// the character step ([`crate::locomotion::move_unpossessed_humans`]) leaves it where it is. INFERRED: the exe's
+/// step is an action of the physics world, which does not run for an owner taken out; the recording shows the
+/// disabled soldier hanging (`script/object_physics`).
+#[derive(Clone, Copy, Debug)]
+pub struct PhysicsOff;
+
 /// A car entity in the world ([`HavokGame::sync_cars`]): its owner's guid, and link 0's body's place in the
 /// entity's frame when it went in (translation, rotation), by which the entity follows the body.
 #[derive(Clone, Copy, Debug)]
@@ -5825,6 +5836,9 @@ pub struct HavokGame {
     car_entities: HashMap<Entity, CarEntity>,
     /// The placed cars that could not be built ([`CarUnbuilt`]), by guid, as [`Self::sync_cars`] last found them.
     unbuilt_cars: std::collections::BTreeMap<u32, String>,
+    /// The cars a script switched with `Object.EnablePhysics` / `DisablePhysics` (`0x5D0650`), by guid: the owner's
+    /// slot `+0x1C` / `+0x20` state the script left, which [`Self::sync_cars`] keeps instead of the entity's Dormant test.
+    car_script_physics: HashMap<u32, bool>,
     /// The link-event queue `0x11CA560` with the subscribers the port registers ([`crate::subscriber_queue::LinkQueueGame`]):
     /// the seat path posts into it ([`crate::riding::drain_seat_changes`]); the pump's link-event arm ([`Self::pump_link_events`])
     /// and the seat pump ([`crate::riding::seat_pump`]) pop their own events; [`step`] drains the logging ones.
@@ -6432,6 +6446,7 @@ impl HavokGame {
         known.sort_by_key(|k| k.1.guid);
         for (e, c) in known {
             let on = *present.get(&e).expect("the teardowns above took every car whose entity has no Vehicle");
+            let on = self.car_script_physics.get(&c.guid).copied().unwrap_or(on);
             for b in self.cars[&c.guid].bodies.clone() {
                 if on {
                     self.physics_on(world, b);
@@ -6460,6 +6475,68 @@ impl HavokGame {
             drop(t);
             let _ = ecs.insert_one(e, BodyVelocity(world.motion(body).linear_velocity()));
         }
+    }
+
+    /// A car owner's SetTransform (the SceneObject container's listener `0x434EA0` → the actor's slot `+0x84`
+    /// `0x430540(transform, -1)`): the car's bodies placed so link 0's body keeps its place in the entity's frame
+    /// ([`Self::sync_cars`]) and the other bodies keep theirs in link 0's. No body is activated: a resting car stays
+    /// where it is put (recording `script/object_physics`: a car put 5 m up hangs there). `false` for an entity that is
+    /// no car of this game. Stand-in: the bodies' broadphase boxes are not refreshed here, which the step does for an
+    /// active body only.
+    pub fn transform_car(&mut self, world: &mut HavokWorld, e: Entity, pos: [f32; 3], quat: [f32; 4]) -> bool {
+        let Some(c) = self.car_entities.get(&e).copied() else { return false };
+        let bodies = self.cars[&c.guid].bodies.clone();
+        let rotation = Quat::from_array(quat);
+        let (p0, q0) = world.motion(bodies[0]).transform();
+        let new_q = rotation * c.turn;
+        let new_p = Vec3::from(pos) + rotation * c.offset;
+        let delta = new_q * q0.inverse();
+        for b in bodies {
+            let (p, q) = world.motion(b).transform();
+            let np = new_p + delta * (p - p0);
+            world.motion_mut(b).set_position_and_rotation([np.x, np.y, np.z, 0.0], (delta * q).to_array());
+        }
+        true
+    }
+
+    /// The script's `Object.EnablePhysics` / `DisablePhysics` (`0x5D0650`, [`ScriptPhysics`] on the entity) for the owner
+    /// the entity has: enable is the owner's slot `+0x1C` (`0x4301A0`: every link's body into the world), disable is
+    /// slot `+0x90` with the zero vector `0x11766F0` (`0x4307E0`: link 0's body's setLinearVelocity `0x8D53B0`) and then
+    /// `+0x20` (`0x430280`: every body out of the world). A car keeps the state ([`Self::sync_cars`]); a human's phantom
+    /// goes in and out. An entity with neither owner here is logged and left.
+    pub fn script_physics(&mut self, ecs: &mut World, world: &mut HavokWorld) -> Result<(), String> {
+        let asks: Vec<(Entity, bool)> = ecs.query::<(Entity, &ScriptPhysics)>().iter().map(|(e, s)| (e, s.0)).collect();
+        for (e, on) in asks {
+            let _ = ecs.remove_one::<ScriptPhysics>(e);
+            if let Some(c) = self.car_entities.get(&e).copied() {
+                let bodies = self.cars[&c.guid].bodies.clone();
+                if on {
+                    for b in bodies {
+                        self.physics_on(world, b);
+                    }
+                } else {
+                    world.motion_mut(bodies[0]).set_linear_velocity([0.0; 4]);
+                    for b in bodies {
+                        self.physics_off(world, b);
+                    }
+                }
+                self.car_script_physics.insert(c.guid, on);
+                continue;
+            }
+            let phantom = ecs.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).map(|a| a.phantom());
+            match phantom {
+                Ok(p) if on => {
+                    self.phantom_physics_on(world, p)?;
+                    let _ = ecs.remove_one::<PhysicsOff>(e);
+                }
+                Ok(p) => {
+                    self.phantom_physics_off(world, p)?;
+                    let _ = ecs.insert_one(e, PhysicsOff);
+                }
+                Err(_) => println!("[unported] Object.{}Physics: entity {e:?} has no car or human owner in this game's Havok world (0x5D0650 slots +0x1C/+0x90/+0x20 of its owner kind are not read); nothing is switched", if on { "Enable" } else { "Disable" }),
+            }
+        }
+        Ok(())
     }
 
     /// The wheel pose controller's collect `0x6813D0(dt)` for every car [`Self::car_transforms`] places, once a
@@ -6505,6 +6582,7 @@ impl HavokGame {
             world.release_entity(e);
         }
         car.owner.phantom_off(world, &mut self.links);
+        self.car_script_physics.remove(&guid);
         Ok(())
     }
 
@@ -7127,6 +7205,7 @@ pub fn step<W: BuoyancyWater>(
     }
     game.sync_boats(ecs, world)?;
     game.sync_cars(ecs, world)?;
+    game.script_physics(ecs, world)?;
     game.pump_pits(world)?;
     game.pump_link_events()?;
     game.pump_owner_messages(world)?;
