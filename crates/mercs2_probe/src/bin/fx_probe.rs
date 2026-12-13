@@ -46,7 +46,15 @@ fn dump_effect(w: &mut wad::Wad, name: &str) {
 
 fn main() {
     let mut w = wad::resolve_vz_wad(None).and_then(|p| wad::open(&p).ok()).expect("open vz.wad");
-    let dec = wad::decompress_block_index(&mut w, PMC_INTERIOR_STATE_BLOCK)
+    // `fx_probe <effect name>...`: the typed tree of each named effect, nothing else.
+    let named: Vec<String> = std::env::args().skip(1).collect();
+    if !named.is_empty() {
+        for name in &named {
+            dump_effect(&mut w, name);
+        }
+        return;
+    }
+    let dec =wad::decompress_block_index(&mut w, PMC_INTERIOR_STATE_BLOCK)
         .expect("decompress interior state block 667");
     let placements = load_placements(&dec).unwrap_or_default();
     println!("block {PMC_INTERIOR_STATE_BLOCK}: {} placements total", placements.len());
