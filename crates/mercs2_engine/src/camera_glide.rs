@@ -59,12 +59,13 @@ pub mod class {
     pub const CAR: i32 = 8;
     pub const TURRET: i32 = 9;
     pub const TANK: i32 = 10;
-    pub const STATIC: i32 = 0xB;
+    /// The camera over a fallen hero (vtable `0xBCE500`, "ragdoll": [`crate::human_camera::RagdollCamera`]).
+    pub const RAGDOLL: i32 = 0xB;
 }
 
 /// `[0xB92874]`: 2.0 s.
 pub const GLIDE_SECONDS: f32 = 2.0;
-/// `[0xBBC7EC]`: 0.25 s (to the static camera class 0xB), also the horizontal distance squared under which a
+/// `[0xBBC7EC]`: 0.25 s (to the ragdoll camera class 0xB), also the horizontal distance squared under which a
 /// glide to a human camera is skipped.
 pub const QUARTER: f32 = 0.25;
 /// `[0xDFDB5C]`: -1.0, the time of every pair the table does not name; the glide then never runs.
@@ -77,12 +78,12 @@ const INV_TWO_PI: f32 = f32::from_bits(0x3E22_F983);
 /// `FUN_0070AAC0` (`0x70AB33`..`0x70AD45`): the seconds of the glide from a camera of class `old` to one of class
 /// `new`; `turret` is the new camera's `+0x69C`. [`NO_GLIDE`] for a pair the table does not name.
 pub fn glide_time(old: i32, new: i32, turret: f32) -> f32 {
-    use class::{CAR, HELICOPTER, HUMAN, STATIC, TANK, TURRET};
+    use class::{CAR, HELICOPTER, HUMAN, RAGDOLL, TANK, TURRET};
     match (old, new) {
         (HUMAN, HELICOPTER | CAR | TANK | HUMAN) => GLIDE_SECONDS,
         (HUMAN | CAR | TANK, TURRET) => turret,
-        (HUMAN | CAR | HELICOPTER, STATIC) => QUARTER,
-        (CAR | TANK, TANK | HUMAN) | (HELICOPTER | TURRET | STATIC, HUMAN) => GLIDE_SECONDS,
+        (HUMAN | CAR | HELICOPTER, RAGDOLL) => QUARTER,
+        (CAR | TANK, TANK | HUMAN) | (HELICOPTER | TURRET | RAGDOLL, HUMAN) => GLIDE_SECONDS,
         (TURRET, TURRET) => turret,
         _ => NO_GLIDE,
     }
@@ -345,7 +346,7 @@ mod tests {
         assert_eq!(glide_time(CAR, HUMAN, 9.0), 2.0);
         assert_eq!(glide_time(HUMAN, HELICOPTER, 9.0), 2.0);
         assert_eq!(glide_time(TANK, HUMAN, 9.0), 2.0);
-        assert_eq!(glide_time(HUMAN, STATIC, 9.0), 0.25);
+        assert_eq!(glide_time(HUMAN, RAGDOLL, 9.0), 0.25);
         assert_eq!(glide_time(CAR, TURRET, 3.5), 3.5);
         assert_eq!(glide_time(CAR, CAR, 3.5), NO_GLIDE);
         assert_eq!(glide_time(HELICOPTER, CAR, 3.5), NO_GLIDE);
