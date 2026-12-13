@@ -14,7 +14,7 @@ use mercs2_core::glam::Vec3;
 use crate::actions::Action;
 use crate::components::AiBehavior;
 use crate::fight::{Aim, WeaponFacts};
-use crate::place::Place;
+use crate::place::{Anchor, Place, Speeds};
 use crate::planner::{self, kind, StartFacts};
 
 /// The goals an agent holds at most (`0x5684BB`).
@@ -306,6 +306,11 @@ pub struct Own {
     pub middle: Vec3,
     /// What he may not do (`AiBehavior`).
     pub behavior: AiBehavior,
+    /// `inner + 0x70D` bit 1: his body moves.
+    pub moving: bool,
+    pub speeds: Speeds,
+    /// Where he is bound to; `None` when nothing binds him (`outer + 0x7BC` below 0, or lifted).
+    pub anchor: Option<Anchor>,
 }
 
 /// What a mind asks of the world while it thinks.
@@ -325,6 +330,9 @@ pub trait MindWorld {
 pub enum Command {
     /// Kind 1: the direction to move in, 0 to stand.
     Move(Vec3),
+    /// `0x558DD0` and `0x56A0D0`: the way to a place, at a share of the stick. [`crate::agent::Agent::walk`] makes the
+    /// step of it.
+    Walk { to: Vec3, speed: f32 },
     /// Kind 2: the direction to look in.
     Look(Vec3),
     /// Kind 3: how the weapon is held: 0 down, 1 ready, 2 aimed.
@@ -674,7 +682,7 @@ impl Mind {
     }
 
     /// `0x54CD80`: one think of the fight on foot: the aim and the trigger, then where he stands, then what his body is
-    /// told. At his place the weapon is aimed at the enemy; on the way there it is ready.
+    /// told. The weapon is aimed at the enemy while he stands or moves; it is ready while he wants to go and does not yet.
     fn fight(&mut self, own: &Own, target: &Known, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) {
         let shot = self.aim.run(own, target, self.place.may_fire(), dt, out);
         self.place.run(own, target, shot, dt, world, out);
@@ -685,12 +693,9 @@ impl Mind {
         if let (true, Some(w)) = (aims, own.weapon) {
             out.push(Command::AimAt { weapon: w.guid, point: target.pos });
         }
-        out.push(Command::Move(Vec3::ZERO));
-        if self.place.there(own) {
-            self.place.away = 0.0;
-        } else {
-            world.unported("the way to where he can see his enemy", 0x56_A110);
-        }
+        let there = self.place.there(own);
+        out.push(if there { Command::Move(Vec3::ZERO) } else { Command::Walk { to: self.place.at, speed: self.place.speed } });
+        self.place.away = if there || own.moving { 0.0 } else { self.place.away + dt };
     }
 
     /// The end of the current step (slot 3): the fight lets go of the trigger and takes the weapon down (`0x54CFE0`).
@@ -731,6 +736,35 @@ mod tests {
             stance: stance::UPRIGHT,
             middle: Vec3::Y,
             behavior: AiBehavior { no_grenades: true, ..AiBehavior::default() },
+            moving: false,
+            speeds: Speeds { after: 0.6, fight: 0.3 },
+            anchor: None,
+        }
+    }
+
+    /// An enemy 88 m away, farther than the rifle reaches (77 m): he goes after him at 0.6 until it does. Anchored within
+    /// 50 m he stops the moment he has his shot, as the original does (77.0 m, `ai/soldier_walks_up`); free, half a
+    /// second later.
+    #[test]
+    fn he_walks_up_until_his_rifle_reaches() {
+        let behavior = AiBehavior { no_grenades: true, no_crouch: true, no_prone: true, ..AiBehavior::default() };
+        for (anchor, stops) in [(Some(Anchor { pos: Vec3::ZERO, dist: 50.0 }), 77.0), (None, 74.5)] {
+            let (mut m, mut own) = (Mind::default(), Own { behavior, anchor, ..soldier(false) });
+            let mut field = Field { free: [false; 2], draws: vec![5000] };
+            let mut fastest = 0.0f32;
+            for _ in 0..(10.0 / DT) as u32 {
+                own.moving = false;
+                for c in m.think(&own, &[hero(-100.0, 88.0)], DT, &mut field) {
+                    if let Command::Walk { to, speed } = c {
+                        assert_eq!(to.z, 88.0);
+                        fastest = fastest.max(speed);
+                        own.moving = true;
+                        own.pos.z += 5.0 * DT;
+                        own.eyes.z = own.pos.z;
+                    }
+                }
+            }
+            assert!((88.0 - own.pos.z - stops).abs() < 0.3 && fastest == 0.6, "{anchor:?}: {} m, {fastest}", 88.0 - own.pos.z);
         }
     }
 
