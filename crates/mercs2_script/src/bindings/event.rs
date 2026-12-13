@@ -70,6 +70,10 @@ const KIND_BUTTON: i64 = 11;
 const KIND_CONTEXT_ACTION: i64 = 12;
 /// Kind 14 of the exe's table (factory `0x5F4D90`, vtable `0xBBB554`); the port's id keeps the table's order.
 const KIND_HUMAN_STATE_TRANSITION: i64 = 17;
+/// Kind 13 of the exe's table (factory `0x5F58C0`, vtable `0xBBB590`).
+const KIND_HUMAN_ACTION_COMPLETE: i64 = 18;
+/// `pandemic_hash_m2("Complete")`: the event word the test `0x5F5870` compares the ring message's `+0x04` with.
+const EVENT_COMPLETE: u32 = 0xB674_1F78;
 /// Category 7 in the exe's kind table (row 0 at `0xD12270`): polled every tick by the walk `FUN_005EB560`.
 const KIND_OBJECT_HEALTH: i64 = 21;
 /// `ObjectIsReady`, category 7 too (parse `0x5F2670`, test `0x5F2770`, core `0x5F2560`).
@@ -403,7 +407,7 @@ const KINDS: &[(&str, i64)] = &[
     // own Create/pump compares them. Every name is a row of the exe's event-kind table (`0xD1226C`).
     ("WeaponEvent", 14),
     ("HumanStateTransition", KIND_HUMAN_STATE_TRANSITION),
-    ("HumanActionComplete", 18),
+    ("HumanActionComplete", KIND_HUMAN_ACTION_COMPLETE),
     ("HumanAnimationNearlyCompleted", 19),
     ("AnimationEvent", 20),
     ("ObjectHealthLessThan", 22),
@@ -1194,6 +1198,12 @@ fn make(
             to: if to.is_empty() { (0, 0) } else { parse_state_pair(&to) },
             event: if event == 0x27DE_7135 { 0 } else { event },
         });
+        (None, None, None, None, None, None)
+    } else if kind == KIND_HUMAN_ACTION_COMPLETE {
+        // params = { person } — the parse `0x5F5850` is the person's filter coercion `0x5A00A0` alone; none makes the parse
+        // false, so `Create` answers nil.
+        let Some(person) = death_filter(&params, 1, host)? else { return Ok(None) };
+        death_filters[0] = Some(person);
         (None, None, None, None, None, None)
     } else if kind == KIND_GAME_STATE_CHANGE {
         // params = { stateName, phase } — fired by the engine's state machine (e.g. {"WaitForStreaming","exit"}).
@@ -2012,6 +2022,40 @@ pub fn fire_human_state_transition(lua: &Lua, rec: TransitionRecord) -> LuaResul
     for (h, callback, mut cbargs, persistent) in fired {
         cbargs.push(Guid::from(u64::from(rec.guid)).into_lua(lua)?);
         call_handler(&callback, Variadic::from_iter(cbargs), "Event.HumanStateTransition");
+        if !persistent {
+            remove_registration(&mgr, h);
+        }
+    }
+    Ok(())
+}
+
+/// Fire every `HumanActionComplete` handler a message of the AI ring `{guid, event, arg}` passes: the test `0x5F5870`
+/// wants the event word to be `Complete` ([`EVENT_COMPLETE`]), then the person's filter (`0x5F8390`) on the guid. The fire
+/// slot `0x9AB820` is a bare return: the callback gets its own arguments only.
+pub fn fire_human_action_complete(lua: &Lua, guid: u32, event: u32) -> LuaResult<()> {
+    if event != EVENT_COMPLETE {
+        return Ok(());
+    }
+    let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
+        Some(m) => (*m).clone(),
+        None => return Ok(()),
+    };
+    let host = mgr.borrow().host.clone();
+    let Some(host) = host else {
+        return Err(mercs2_luac::rt::Error::RuntimeError("Event.HumanActionComplete: no engine host is installed".into()));
+    };
+    let fired: Vec<(i64, Function, Vec<Value>, bool)> = {
+        let mut m = mgr.borrow_mut();
+        let mut fired = Vec::new();
+        for (h, r) in m.regs.iter_mut() {
+            if r.kind == KIND_HUMAN_ACTION_COMPLETE && death_filters_pass(&host, r, [u64::from(guid), 0, 0]) {
+                fired.push((*h, r.callback.clone(), r.cbargs.clone(), r.persistent));
+            }
+        }
+        fired
+    };
+    for (h, callback, cbargs, persistent) in fired {
+        call_handler(&callback, Variadic::from_iter(cbargs), "Event.HumanActionComplete");
         if !persistent {
             remove_registration(&mgr, h);
         }
