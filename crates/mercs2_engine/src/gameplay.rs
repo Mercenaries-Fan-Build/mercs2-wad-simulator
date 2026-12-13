@@ -245,9 +245,10 @@ impl GameplaySystems {
     }
 
     /// The explosion pass `0x0052C730` ([`crate::combat::explosion::Explosions::pass`]) on what went off since the last
-    /// step, before [`Self::tick`]: its damage goes into the queue the tick's applier takes, its rays into the jobs the
-    /// step flushes. (DEPARTURE: before the fire ticks and the flight of the same frame, where retail runs it after; they
-    /// share nothing with it.)
+    /// step, after the physics step and before [`Self::machine_tick`] (`0x004C9A1D`'s `0x0051D064`): its damage goes into
+    /// the queue the next step drains, its rays into the jobs the frame's flush casts. (DEPARTURE: after the fire ticks
+    /// and the flight of the same frame, where retail runs it before the fire tick's event loops; they share nothing
+    /// with it.)
     ///
     /// What wakes with a `CameraShake` row shakes the camera from its place (`0x00667B00`, through the camera ring the fire
     /// path posts to). Answers the marks the blasts leave on what is under them.
@@ -1075,8 +1076,13 @@ impl GameplaySystems {
                 println!("[weapons] the pass ended early in this step: {e}");
             }
         }
-        // After the weapon pass, so the messages of this step's kills are there. Where the exe's reader of the queue
-        // `0x0123B040` (`0x004B26AE`) stands in its frame is not read.
+        self.bus.dispatch_all();
+    }
+
+    /// The machines' message drain (`0x004C9A2A` → `0x004CF880`), after the weapon tick (`0x004C9A1D`, in which the
+    /// explosion pass `0x0052C730` runs, [`Self::explosion_pass`]) and before the ray flush (`0x004C9BCC`): the pieces and
+    /// the blast of a killed object are made here, after the physics step of their frame.
+    pub fn machine_tick(&mut self, world: &mut World) {
         if let Err(e) = self.machine_pass(world) {
             if self.weapon_pass_failed.insert(e.clone()) {
                 println!("[machine] the pass ended early in this step: {e}");
@@ -1272,6 +1278,7 @@ mod tests {
         // `Object.Kill`'s way: the kill queue, the kill handler, its message to the part, the machine.
         gp.kill_queue.borrow_mut().push(GUID);
         gp.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &test_frame(), &crate::water_sim::WaterWorld::new().waterline(), &mut Default::default(), 1.0 / 60.0);
+        gp.machine_tick(&mut world);
         assert!(
             !world.get::<&Destructible>(e).unwrap().draws(0),
             "destroyed: the governed subtree must be hidden, driven by tick alone"
