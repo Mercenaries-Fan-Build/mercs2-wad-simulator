@@ -527,6 +527,16 @@ pub fn open_level_stack(base: &str) -> Result<Wad, String> {
     wad::open_stack(&paths)
 }
 
+/// The archives a play level has mounted ([`AssetSource::discover`]'s plan), the last mounted first: the
+/// stack the in-play Flash movies read (the level's own patch holds the level's movies).
+pub fn play_stack_paths(base: &str) -> Vec<String> {
+    let mut paths: Vec<String> = ["Loading.wad", "loading-patch.wad"].iter().filter_map(|n| sibling_ci(base, n)).collect();
+    paths.push(base.to_string());
+    paths.extend([patch_name_for(base).as_str(), "english.wad", "english-patch.wad"].into_iter().filter_map(|n| sibling_ci(base, n)));
+    paths.reverse();
+    paths
+}
+
 /// Resolve `name` as a sibling of `base`, **case-insensitively**, returning `None` if absent.
 ///
 /// Retail opens the language slot as lowercase `english.wad` and the boot slot as `loading.wad`, while
