@@ -455,6 +455,40 @@ pub const HANDLES: [u32; 29] = [
 /// The address of [`HANDLES`], which the lookup cache key takes (`0x7408C9`).
 pub const HANDLE_TABLE: u32 = 0x00CF_FE58;
 
+/// The handle table of the crouched class (`0xCFFD68`, 29 words, read from the unpacked exe's `.data`): the class thunk
+/// `0x741180` (vtable `0xBD30A0` slot `+0x50`) overwrites the argument the dispatcher pushed at `0x689D7E` with it
+/// (`mov [esp+0xC], 0xCFFD68; jmp 0x73B550`).
+pub const HANDLES_CROUCHED: [u32; 29] = [
+    0x1E07_933A, 0x343E_06D0, 0x614B_2E07, 0x23A7_C407, 0xCDB6_B2CA, 0x3A97_30A0, 0x8509_01F6, 0xBBF6_AF9F, 0xBBF6_AF9F, 0x3C16_5288,
+    0x5E7A_DCC3, 0xD491_DD44, 0xD491_DD44, 0x9B20_B655, 0x28FC_8AD9, 0xDF29_1074, 0xAEF9_664B, 0xB96D_6AF0, 0xB19E_ABC5, 0xB0B8_5FB4,
+    0x8BDF_3D07, 0x9924_99F8, 0x69F3_3658, 0x4AB3_573D, 0x1D88_E276, 0x6207_B72F, 0xFB7A_8E1A, 0x8423_5D7E, 0x407B_6FA3,
+];
+/// The address of [`HANDLES_CROUCHED`], which the lookup cache key takes.
+pub const HANDLE_TABLE_CROUCHED: u32 = 0x00CF_FD68;
+
+/// The class of a `0x1610`-byte stance node. Both run the constructor `0x73A130`, Init `0x73B550` and Update `0x73CC40`; they
+/// differ in the handle table Init is given and in the vtable's speed-band slot `+0x5C`: Upright's is `0x73D940`
+/// ([`crate::soldier_update`]'s `speed_band`), the crouched class's is `0x63FEA0` = `xor eax, eax; ret 8` (bytes read at
+/// `0x63FEA0`), which answers band 0 for every speed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SoldierClass {
+    /// Vtable `0xBD2FE0`, table `0xCFFE58`.
+    #[default]
+    Upright,
+    /// Vtable `0xBD30A0`, table `0xCFFD68`.
+    Crouched,
+}
+
+impl SoldierClass {
+    /// The handle table Init is given and its address.
+    pub fn handles(self) -> (&'static [u32; 29], u32) {
+        match self {
+            SoldierClass::Upright => (&HANDLES, HANDLE_TABLE),
+            SoldierClass::Crouched => (&HANDLES_CROUCHED, HANDLE_TABLE_CROUCHED),
+        }
+    }
+}
+
 /// The handle word each lookup-cache slot holds, in the order `0x7409B0` fills them (and so draws the game LCG): slot `i`
 /// at record `+0xC + 0xC i` is the lookup of `handles[LOOKUP_ORDER[i]]`.
 pub const LOOKUP_ORDER: [usize; 29] = [0, 1, 2, 3, 4, 5, 6, 27, 28, 7, 8, 9, 10, 11, 13, 12, 14, 15, 17, 16, 18, 19, 21, 20, 23, 24, 26, 25, 22];
@@ -770,6 +804,8 @@ pub struct LandMovement {
     pub global_srt: GlobalSrt,
     /// `+0x14C4`.
     pub foot: FootPlacement,
+    /// The vtable's class: the speed-band slot `+0x5C` and the handle table Init takes.
+    pub class: SoldierClass,
     /// `+0x1600`: the soldier pool hands this node out (`0x248B98B` writes 1 after the constructor's 0); the controller build
     /// reads it at `0x689DFD`.
     pub pooled: bool,
@@ -821,6 +857,7 @@ impl LandMovement {
             hand_fixup: HandFixup::constructed(),
             global_srt: GlobalSrt::new(0),
             foot: FootPlacement::constructed(),
+            class: SoldierClass::Upright,
             pooled: false,
             word_08: 0x000B,
             mode: 0,
@@ -829,6 +866,15 @@ impl LandMovement {
             f: [0.0; FIELDS],
             b: [0; 8],
         })
+    }
+
+    /// The crouched class's node as the dispatcher builds it (`0x689D47..0x689D6F`): `0x84AC20(0x1610)` (not the pool: its
+    /// word `+0x08` keeps the constructor's `0x000B`, so a count of 0 deletes it, and `+0x1600` stays the constructor's 0),
+    /// the constructor `0x73A130`, then the vtable `0xBD30A0`.
+    pub fn crouched(owner: u32) -> Result<LandMovement, String> {
+        let mut node = LandMovement::new(owner)?;
+        node.class = SoldierClass::Crouched;
+        Ok(node)
     }
 
     /// The reference count, word `+0x08` bits 3–15.
@@ -1164,6 +1210,20 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The class tables are the words read from the exe's `.data` (`STANCE_LOCOMOTION_TABLES`), and the crouched node is the
+    /// constructor's node with the crouched class and no pool flag.
+    #[test]
+    fn the_classes_hold_the_exes_tables() {
+        use mercs2_formats::anim_select::STANCE_LOCOMOTION_TABLES;
+        for (class, stance) in [(SoldierClass::Upright, 0x12C0_7B18), (SoldierClass::Crouched, 0xC888_6020)] {
+            let (handles, table) = class.handles();
+            let (_, address, words) = STANCE_LOCOMOTION_TABLES.iter().find(|t| t.0 == stance).unwrap();
+            assert_eq!((table, &handles[..]), (*address, &words[..29]));
+        }
+        let n = LandMovement::crouched(0).unwrap();
+        assert!(!n.pooled && n.word_08 == 0x000B && n.class == SoldierClass::Crouched);
+    }
 
     #[test]
     fn every_track_field_names_a_slot_of_its_blend() {
