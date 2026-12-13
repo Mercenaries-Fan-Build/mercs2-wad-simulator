@@ -91,6 +91,9 @@ pub struct AiWorld {
     pub networked_client: bool,
     /// What `Ai.SetState` said of a person since his mind last asked, in order.
     said: std::collections::BTreeMap<u32, Vec<(String, bool)>>,
+    /// The orders and the off word of those who have no full agent yet, as the scripts gave them: what the exe keeps in a
+    /// small agent (state 2, 2000 bytes, `0x570370`). The state records do not show it.
+    small: std::collections::BTreeMap<u32, (mind::Orders, bool)>,
 }
 
 impl AiWorld {
@@ -98,27 +101,50 @@ impl AiWorld {
         AiWorld::default()
     }
 
-    /// `Ai.Goal` (`0x5A70B0`, `0x58F710`): an order for the agent of `guid`. `None` refuses a verb whose goal kind is not
-    /// read; otherwise the handle `Ai.RemoveGoal` takes: 0 without an agent, -1 when he has no room for more.
-    pub fn give_goal(&mut self, guid: u32, verb: &str, target: u32, weight: f32) -> Option<i64> {
-        let kind = mind::verb_kind(mercs2_formats::hash::pandemic_hash_m2(verb))?;
-        let Some(agent) = self.state_record(guid).and_then(|r| r.agent) else { return Some(0) };
-        let goal = mind::Goal { kind, target, weight, keep: 1.0, at: None, running: false };
-        Some(self.agent_mut(agent).mind.orders.push(goal).map_or(-1, i64::from))
+    /// `0x58F5D0` (x360 `FUN_822F8FA0`), which every script call for a person goes through: his agent's orders and
+    /// whether it is off. Right after the spawn he has no agent yet; the exe then makes him a small one, for one with an
+    /// `Ai` record (`thinks`), and the full agent takes over what it holds ([`Self::take_over`]). `None` for anybody else.
+    ///
+    /// Not asked: the exe makes none for someone whose health is 0 (`0x58F65D`).
+    fn scripted(&mut self, guid: u32, thinks: bool) -> Option<(&mut mind::Orders, &mut bool)> {
+        if let Some(handle) = self.state_record(guid).and_then(|r| r.agent) {
+            let mind = &mut self.agent_mut(handle).mind;
+            return Some((&mut mind.orders, &mut mind.off));
+        }
+        thinks.then(|| {
+            let small = self.small.entry(guid).or_default();
+            (&mut small.0, &mut small.1)
+        })
     }
 
-    /// `Ai.RemoveGoal` (x360 `FUN_822F9188`): the order of a handle goes, 0 for all of them. Whether there was one.
-    pub fn take_goal(&mut self, guid: u32, handle: u32) -> bool {
-        match self.state_record(guid).and_then(|r| r.agent) {
-            Some(agent) => self.agent_mut(agent).mind.orders.remove(handle),
-            None => false,
+    /// `FUN_822D82C8`: the full agent has what the scripts said to the small one.
+    pub(crate) fn take_over(&mut self, guid: u32) {
+        let Some(handle) = self.state_record(guid).and_then(|r| r.agent) else { return };
+        if let Some((orders, off)) = self.small.remove(&guid) {
+            let mind = &mut self.agent_mut(handle).mind;
+            (mind.orders, mind.off) = (orders, off);
         }
     }
 
-    /// `Ai.Enable`: an agent that is off senses and does nothing (`outer + 0x7CC`).
-    pub fn enable(&mut self, guid: u32, on: bool) {
-        if let Some(handle) = self.state_record(guid).and_then(|r| r.agent) {
-            self.agent_mut(handle).mind.off = !on;
+    /// `Ai.Goal` (`0x5A70B0`, `0x58F710`): an order for the agent of `guid` (`thinks`: he has an `Ai` record). `None`
+    /// refuses a verb whose goal kind is not read; otherwise the handle `Ai.RemoveGoal` takes: 0 without an agent, -1 when
+    /// he has no room for more.
+    pub fn give_goal(&mut self, guid: u32, thinks: bool, verb: &str, target: u32, weight: f32) -> Option<i64> {
+        let kind = mind::verb_kind(mercs2_formats::hash::pandemic_hash_m2(verb))?;
+        let Some((orders, _)) = self.scripted(guid, thinks) else { return Some(0) };
+        let goal = mind::Goal { kind, target, weight, keep: 1.0, at: None, running: false };
+        Some(orders.push(goal).map_or(-1, i64::from))
+    }
+
+    /// `Ai.RemoveGoal` (x360 `FUN_822F9188`): the order of a handle goes, 0 for all of them. Whether there was one.
+    pub fn take_goal(&mut self, guid: u32, thinks: bool, handle: u32) -> bool {
+        self.scripted(guid, thinks).is_some_and(|(orders, _)| orders.remove(handle))
+    }
+
+    /// `Ai.Enable` (x360 `FUN_82311898`): an agent that is off senses and does nothing (`outer + 0x7CC`).
+    pub fn enable(&mut self, guid: u32, thinks: bool, on: bool) {
+        if let Some((_, off)) = self.scripted(guid, thinks) {
+            *off = !on;
         }
     }
 
@@ -196,8 +222,31 @@ mod tests {
     #[test]
     fn a_goal_needs_a_known_verb_and_an_agent() {
         let mut ai = AiWorld::new();
-        assert_eq!(ai.give_goal(0x1000, "Admire", 0, 4.5), None);
-        assert_eq!(ai.give_goal(0x1000, "Attack", 0, 4.5), Some(0));
+        assert_eq!(ai.give_goal(0x1000, false, "Admire", 0, 4.5), None);
+        assert_eq!(ai.give_goal(0x1000, false, "Attack", 0, 4.5), Some(0));
+    }
+
+    /// What a script orders right after the spawn, and that he is off, waits for the agent; the handles go on counting.
+    #[test]
+    fn orders_given_before_he_has_an_agent_are_kept() {
+        let mut ai = AiWorld::new();
+        assert_eq!([0, 1, 2].map(|_| ai.give_goal(7, true, "Idle", 0, 4.5)), [Some(1), Some(2), Some(3)]);
+        assert!(ai.take_goal(7, true, 1) && !ai.take_goal(7, true, 1));
+        ai.enable(7, true, true);
+        ai.enable(7, true, false);
+        let inputs = |_: u32| -> Result<AgentInputs, String> { Ok(AgentInputs { transform: None, anchor: None, seat: None }) };
+        let mut rng = mercs2_core::random::Lcg::game();
+        let mut build = AgentBuild { rng: &mut rng, inputs: &inputs };
+        ai.request_full_agent(7, AgentReadiness::NotReady, &mut build).unwrap();
+        ai.enable(8, false, false);
+        ai.retry_pending(|_| Ok(AgentReadiness::Ready), &mut build).unwrap();
+        ai.request_full_agent(8, AgentReadiness::Ready, &mut build).unwrap();
+        let mind = |ai: &AiWorld, guid| ai.agent(ai.state_record(guid).and_then(|r| r.agent).unwrap()).mind.clone();
+        assert!(mind(&ai, 7).off && mind(&ai, 7).orders.first().is_some());
+        assert!(!mind(&ai, 8).off, "one who does not think has nothing to keep");
+        assert_eq!(ai.give_goal(7, true, "Idle", 0, 4.5), Some(4));
+        ai.enable(7, true, true);
+        assert!(!mind(&ai, 7).off);
     }
 
     /// A flag a script sets right after the spawn waits for the agent; the template's other flags stay.
