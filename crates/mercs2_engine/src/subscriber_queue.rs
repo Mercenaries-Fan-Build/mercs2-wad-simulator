@@ -767,17 +767,29 @@ pub struct TransitionQueueGame {
     pub queue: TransitionQueue,
     pub handles: [u32; 8],
     pub taken: [usize; 8],
+    /// The records bit 6's reader `0x51CFF0` took, which the weapon owner's action handler reads
+    /// ([`Self::take_weapon_records`]). INFERRED: that `0x51CFF0` hands the hero's transitions to `FUN_0051C200`.
+    weapon_records: Vec<StateTransition>,
 }
 
 impl Default for TransitionQueueGame {
     fn default() -> Self {
         let mut queue = TransitionQueue::default();
         let handles = TRANSITION_SUBSCRIBERS.map(|_| queue.subscribe());
-        TransitionQueueGame { queue, handles, taken: [0; 8] }
+        TransitionQueueGame { queue, handles, taken: [0; 8], weapon_records: Vec::new() }
     }
 }
 
+/// [`TRANSITION_SUBSCRIBERS`]' index of the object `0x1532FB0`'s reader `0x51CFF0` (bit 6): its records go to the weapon
+/// owner's action handler ([`TransitionQueueGame::take_weapon_records`]).
+pub const TRANSITION_WEAPON: usize = 6;
+
 impl TransitionQueueGame {
+    /// The records bit 6's reader took since the last call, in order.
+    pub fn take_weapon_records(&mut self) -> Vec<StateTransition> {
+        std::mem::take(&mut self.weapon_records)
+    }
+
     /// The post `0x68CF20` ([`SubscriberQueue::post`]): whether the record went in.
     pub fn post(&mut self, record: &StateTransition) -> bool {
         self.queue.post(record)
@@ -806,6 +818,11 @@ impl TransitionQueueGame {
             let records = self.pop(sub, s.per_pop)?;
             if records.is_empty() {
                 break;
+            }
+            if sub == TRANSITION_WEAPON {
+                self.weapon_records.extend_from_slice(&records);
+                taken += records.len();
+                continue;
             }
             for r in &records {
                 eprintln!(
