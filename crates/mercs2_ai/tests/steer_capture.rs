@@ -7,7 +7,7 @@
 //! port must return and post the same, bit for bit; every avoidance call must carry the vector the exe passed it.
 
 use mercs2_ai::nav::{
-    Avoidance, Cursor, EntityCommandQueue, Follower, SteerAgent, SteerRequest, COMMAND_LOOK, COMMAND_MOVE, FOLLOW_FOLLOWED,
+    Avoidance, Cursor, EntityCommandQueue, Follower, Route, SteerAgent, SteerRequest, COMMAND_LOOK, COMMAND_MOVE, FOLLOW_FOLLOWED,
 };
 use mercs2_core::glam::Vec3;
 
@@ -151,11 +151,11 @@ fn the_steer_posts_what_the_exe_posts() {
 }
 
 #[test]
-fn the_event_mode_is_an_error() {
-    let agent = SteerAgent { entity: 1, pos: Vec3::ZERO, destination: Vec3::new(1.0, 0.0, 1.0), lock_timer: -1.0, lock_flags: 0, mode: 0x2_0000 };
+fn a_kneeling_agent_is_told_to_rise() {
+    let agent = |mode| SteerAgent { entity: 1, pos: Vec3::ZERO, destination: Vec3::new(1.0, 0.0, 1.0), lock_timer: -1.0, lock_flags: 0, mode };
     let request = SteerRequest { speed: 0.4, look: false, near_slowdown: false, p4: Vec3::ZERO };
-    let mut queue = EntityCommandQueue::new();
-    let err = follower(0, Vec3::ZERO).steer(&agent, &request, &mut Disabled, &mut queue).unwrap_err();
-    assert!(err.contains("FUN_0056A8F0"), "{err}");
-    assert!(queue.records().is_empty());
+    for (mode, rises) in [(0, false), (0x2_0000, true), (0x4_0000, false)] {
+        let s = follower(0, Vec3::ZERO).steering(&agent(mode), &request, &Route::new(), &mut Disabled).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((s.moved, s.rises), (true, rises), "mode {mode:#x}");
+    }
 }
