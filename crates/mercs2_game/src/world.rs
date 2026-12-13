@@ -1024,6 +1024,10 @@ impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
     fn is_player(&self, guid: u32) -> bool {
         self.host.player().roster.iter().any(|p| p.character == u64::from(guid))
     }
+
+    fn health(&self, guid: u32) -> Option<f32> {
+        Some(mercs2_engine::script::EngineHost::object_health(self.host, u64::from(guid)))
+    }
 }
 
 /// The effects of a [`SceneData`], started when play begins.
