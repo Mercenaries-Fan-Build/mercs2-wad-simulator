@@ -3668,6 +3668,11 @@ impl StreamingWorld {
         self.by_template(guid, &self.templates.perceptions)
     }
 
+    /// How fast `guid` goes in a fight (`Ai`).
+    pub fn ai_speeds(&self, guid: u32) -> Option<crate::ai::place::Speeds> {
+        self.by_template(guid, &self.templates.ai_speeds)
+    }
+
     /// What the AI of `guid` may not do, as his template says (`AiBehavior`).
     pub fn ai_behavior(&self, guid: u32) -> Option<crate::ai::AiBehavior> {
         self.by_template(guid, &self.templates.ai_behaviors)
