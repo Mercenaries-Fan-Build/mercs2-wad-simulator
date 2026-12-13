@@ -60,6 +60,8 @@ pub struct WeaponFacts {
     pub hint: WeaponHint,
     /// `RuntimeWeapon +0x26` bit 4: its trigger is down.
     pub held: bool,
+    /// `RuntimeWeapon +0x30` is 0: the magazine is empty (bit 6 of the weapon record's `+0x34`, written at `0x5858CD`).
+    pub empty: bool,
 }
 
 /// Where the trigger is (`rec + 0xCC` bits 8..11).
@@ -90,6 +92,8 @@ pub struct Aim {
     clear: bool,
     /// `+0xCC` byte 0 is 4: he is out of reach.
     far: bool,
+    /// `+0x88`: no new order to reload while this is not below 0.
+    reload_wait: f32,
 }
 
 /// The clock before the first aim is below this (`0xBEB8B8`).
@@ -101,12 +105,17 @@ const FIRST_DELAY: f32 = 1.5;
 const LOOK_EVERY: f32 = 1.0;
 /// On foot he holds his fire when the target has not been sensed for this long (`0xB92874`).
 const LOST: f32 = 2.0;
+/// The actions a magazine is changed in, standing and walking.
+const RELOAD_IDLE: u32 = 0x86F6_E3D4;
+const RELOAD_RUN: u32 = 0x93CD_36F9;
+/// An order to reload is given again after this long (`0xBBB99C`).
+const RELOAD_AGAIN: f32 = 0.5;
 /// Someone on foot shoots a tenth farther than the weapon's range (`0xDFDDBC`).
 const ON_FOOT_REACH: f32 = 1.1;
 
 impl Default for Aim {
     fn default() -> Aim {
-        Aim { trigger: Trigger::Up, clock: FRESH, charge: 0.0, look: 0.0, clear: false, far: false }
+        Aim { trigger: Trigger::Up, clock: FRESH, charge: 0.0, look: 0.0, clear: false, far: false, reload_wait: 0.0 }
     }
 }
 
@@ -127,6 +136,7 @@ impl Aim {
             }
             return;
         }
+        self.reload_wait -= dt;
         self.look -= dt;
         if self.look <= 0.0 {
             self.look = LOOK_EVERY;
@@ -169,8 +179,20 @@ impl Aim {
                 fire = true;
             }
         }
-        // `0x563955`: he is putting a new magazine in
-        let reloading = matches!(own.action, 0x86F6_E3D4 | 0x93CD_36F9);
+        // `0x5638EB`: with an empty magazine he lets go and puts in a new one; nobody fires meanwhile
+        let reloading = matches!(own.action, RELOAD_IDLE | RELOAD_RUN);
+        if weapon.empty {
+            if weapon.held {
+                out.push(Command::Release { weapon: weapon.guid });
+                self.trigger = Trigger::Up;
+                self.clock = 0.0;
+            }
+            if !reloading && self.reload_wait < 0.0 {
+                self.reload_wait = RELOAD_AGAIN;
+                out.push(Command::Reload { weapon: weapon.guid });
+                return;
+            }
+        }
         if fire && may_fire && !reloading && !pausing && self.trigger != Trigger::Down {
             self.trigger = Trigger::Down;
             self.clock = on;
