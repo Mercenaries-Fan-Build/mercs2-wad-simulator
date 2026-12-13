@@ -2938,6 +2938,8 @@ pub struct StreamingWorld {
     external: std::collections::HashSet<u32>,
     /// Entities `Object.Remove` took out (SceneObject `+0x1A` bit3): the grid never wakes them again.
     removed: std::collections::HashSet<u32>,
+    /// The placed keys `Object.Remove` named, whose rows go at the next step ([`Self::remove_placed`]).
+    placed_removals: Vec<u32>,
     /// The layers of the one block that carries several (`layers_static`), in block order: the first
     /// load of any of them instantiates all of them ([`apply_layer_ops`](Self::apply_layer_ops)).
     pub static_block_layers: Vec<u32>,
@@ -3327,6 +3329,7 @@ impl StreamingWorld {
             pending_visuals: Vec::new(),
             external: std::collections::HashSet::new(),
             removed: std::collections::HashSet::new(),
+            placed_removals: Vec::new(),
             static_block_layers: Vec::new(),
             last_events: 0,
             queue: mercs2_core::activation::ActivationQueue::default(),
@@ -4559,6 +4562,30 @@ impl StreamingWorld {
     /// `FUN_004F2A90({key, 0, b5, 0, 0})`: [`Self::destroy`] with the request's `+5` as given (the SeatLink loop's
     /// destroy of a seat's rider passes `{rider, 0, 0, 0, 0}`, `0x674422..0x674436`), so `FUN_006748C0(key, 0, 0, 0,
     /// b5)` ([`Self::destroy_entity`]).
+    /// `Object.Remove`'s placed branch (`0x5CDC00` at `0x5CDCED`: `FUN_006CF4A0` then `FUN_004F82A0`, slot `0x245A054` ->
+    /// `0x248ABD0`, which sets bit 3 of the placement row's byte `+0x1A`, `or [eax+0x1a], 8` at `0x248AC95`): the key's
+    /// own rows go at once, with no pass through the delete queue's gate `FUN_004F2980`, whose placed-key test is the
+    /// queue's, not this branch's. The original's scene (`script/object_remove_placed`) shows the name, position and
+    /// liveness gone within a frame and the object back when its layer is loaded again, so the layer's records
+    /// rebuild the rows and the bit is not kept.
+    ///
+    /// The rows go where the delete queue's consumer runs ([`Self::run_placed_removals`]), after the scripts' pump, as in
+    /// the original, where the object still answers in the frame of the call and is gone one frame later (the scene's
+    /// `kept_alive` 1 at 1.018 s, 0 at 1.034 s).
+    pub fn remove_placed(&mut self, key: u32) {
+        if !self.placed_removals.contains(&key) {
+            self.placed_removals.push(key);
+        }
+    }
+
+    /// The placed keys [`Self::remove_placed`] was given, destroyed now.
+    pub fn run_placed_removals(&mut self) -> Result<(), String> {
+        for key in std::mem::take(&mut self.placed_removals) {
+            self.destroy_request(key, true)?;
+        }
+        Ok(())
+    }
+
     fn destroy_request(&mut self, key: u32, b5: bool) -> Result<(), String> {
         if !self.delete_id_row(key) {
             return Ok(());
