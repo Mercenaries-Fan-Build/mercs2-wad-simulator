@@ -3566,7 +3566,7 @@ impl EngineHost for GameScriptHost {
         self.hijacks.get(&veh).map(|f| f.state.name()).unwrap_or("idle").to_string()
     }
     fn vehicle_set_parts(&mut self, veh: u64, part: &str, on: bool) -> bool {
-        match mercs2_formats::vehicle_part::lamp_part_id(part) {
+        match mercs2_formats::vehicle_part::lamp_part_id(part).or_else(|| mercs2_formats::vehicle_part::rotation_part_id(part)) {
             Some(id) => self.pending_part_switches.push((veh as u32, id, on)),
             None => {
                 if self.unported_parts.insert(part.to_string()) {
