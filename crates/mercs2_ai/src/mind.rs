@@ -372,6 +372,42 @@ pub struct ThrownFacts {
     pub in_hand: bool,
 }
 
+/// A round that left a weapon (the event `0x2C49ADC9`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    /// Whose weapon it is (`RuntimeWeapon +0x18`).
+    pub by: u32,
+    /// Where the weapon is (`0x665AF0`), and which way it is aimed (`RuntimeWeapon +0x0C`).
+    pub from: Vec3,
+    pub dir: Vec3,
+}
+
+impl Shot {
+    /// `0x590A8E`..`0x590B76` with `0x5835C0`: how much of the shot someone has, by how near the line of fire passes him. The
+    /// line has no ends: someone behind the weapon has as much of it.
+    pub fn felt_at(&self, at: Vec3) -> f32 {
+        let end = self.dir * ((at - self.from).length() * SHOT_REACH);
+        let along = end.normalize_or_zero();
+        let nearest = self.from + along * along.dot(at - self.from);
+        let felt = SHOT_HALF / ((at - nearest).length() + SHOT_HALF);
+        if felt <= SHOT_LEAST { 0.0 } else { felt }
+    }
+}
+
+/// `0xBAAB38`; the distance at which half of a shot is felt (`0xB977D0`), and the share that counts as nothing (`0xB9854C`).
+const SHOT_REACH: f32 = 1.2;
+const SHOT_HALF: f32 = 30.0;
+const SHOT_LEAST: f32 = 0.2;
+/// Who shot is sensed that much (`0xB9854C`), and looked for when he is liked no more than this (`0xDFDDCC`).
+const SHOT_SENSED: f32 = 0.2;
+const SUSPECT: f32 = -10.0;
+/// The weight of the goals a shot gives (`0xBBB99C`, `0xB9B688`), and how long the one to turn lasts (`0xDFDCB4`).
+const SHOT_WEIGHT: f32 = 0.5;
+const FAR_SHOT_WEIGHT: f32 = 0.3;
+const TURN_KEEP: f32 = 0.98;
+/// How watchful he is at most after a shot (`0xB92870`).
+const SHOT_ALERT_MOST: f32 = 100.0;
+
 /// What a mind asks of the world while it thinks.
 pub trait MindWorld {
     /// `0x1175E0C`: nobody throws a grenade while this is above 0. It runs down by itself.
@@ -439,6 +475,18 @@ pub enum Outcome {
     Failed,
 }
 
+/// How far someone who looks along `facing` has to turn for `way`, radians (`0x54C541`..`0x54C569`).
+fn angle_to(facing: Vec3, way: Vec3) -> f32 {
+    let off = way.x.atan2(way.z) - facing.x.atan2(facing.z);
+    ((off + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs()
+}
+
+/// `0x58069E`: how clearly someone is seen who is seen from `sight` away.
+fn clearness(sight: f32, distance: f32) -> f32 {
+    let share = (sight * CLEAR_SHARE).powi(2);
+    if share > 0.0 { share / (share + distance * distance) } else { 0.0 }
+}
+
 /// The plan being run (`outer + 0xC30`).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Plan {
@@ -474,7 +522,40 @@ pub struct Mind {
     pace: Option<f32>,
     /// `inner + 0x70D` bit 6: he goes along the path from its end.
     backwards: bool,
+    /// `outer + 0x174C`: where he last thought someone was who shot.
+    shot_from: Option<Vec3>,
+    /// `inner + 0x720`: how long he has been in the action, or in the part of it.
+    acting: f32,
+    /// `inner + 0x4F4`: the part of HumanInvestigate.
+    part: Looking,
+    /// `inner + 0x00`: the way he turns to, zero when he need not.
+    turn_to: Vec3,
 }
+
+/// The parts of HumanInvestigate (`0x54E668`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Looking {
+    /// He turns to where it came from.
+    #[default]
+    Turns,
+    /// He looks around.
+    Scans,
+    /// He goes there.
+    Goes,
+    /// He takes cover.
+    Hides,
+}
+
+/// Someone turns his body for more than this (`0xBEB494`), until this is left (`0xB98748`).
+const TURN_FROM: f32 = 0.785_25;
+const TURNED: f32 = 0.05;
+/// How long he looks around (`0xB92874`), and goes to where a shot came from (`0xB9C174`), at most.
+const SCAN_TIME: f32 = 2.0;
+const SEEK_TIME: f32 = 10.0;
+/// The share of the way he may go from his anchor that he uses for it (`0xD2D840`).
+const SEEK_REACH: f32 = 0.6;
+/// What a point of watchfulness takes off his courage (`0xB97EEC`).
+const ALERT_WARY: f32 = 0.01;
 
 /// The alert counter goes up by one while he has a target, to this at most, and down by a half a think without one
 /// (`0x572D77`..`0x572DE7`, `0xB9C174`, `0xBBB99C`).
@@ -547,8 +628,63 @@ impl Mind {
         self.replan(own, people, &mut out, world);
         self.step(own, dt, &mut out, world);
         self.goals.fade();
-        self.alert = if self.target.is_some() { (self.alert + 1.0).min(ALERT_MOST) } else { (self.alert - ALERT_LOSS).max(0.0) };
+        // `0x572D83`..`0x572DE7`: it does not fall while he looks for someone who shot
+        if self.target.is_some() {
+            if self.alert < ALERT_MOST {
+                self.alert += 1.0;
+            }
+        } else if self.goal().is_none_or(|g| g.kind != kind::INVESTIGATE) {
+            self.alert = (self.alert - ALERT_LOSS).max(0.0);
+        }
         out
+    }
+
+    /// `0x590A60`..`0x590B8D`, `0x573D40`: a shot that was fired. He knows from then on who it was, and looks for him or turns
+    /// round.
+    pub fn shot(&mut self, own: &Own, people: &[Person], shot: &Shot, world: &mut dyn MindWorld) {
+        if self.off || shot.by == 0 || shot.by == own.guid {
+            return;
+        }
+        if shot.felt_at(own.pos) <= 0.0 {
+            self.goals.push(Goal { kind: kind::TURN, target: 0, weight: FAR_SHOT_WEIGHT, keep: TURN_KEEP, at: Some(shot.from), along: None, running: false });
+            self.alert = (self.alert + 1.0).min(SHOT_ALERT_MOST);
+            return;
+        }
+        if !self.learn_of(own, people, shot.by) {
+            return;
+        }
+        let gain = if self.alert > GOAL_GONE { ALERT_GAIN } else { 1.0 };
+        let sight = people.iter().find(|p| p.guid == shot.by).map_or(0.0, |p| own.vision * gain * p.visibility);
+        let Some(k) = self.known.iter_mut().find(|k| k.guid == shot.by) else { return };
+        k.sensed = k.sensed.max(SHOT_SENSED);
+        // INFERRED: how clearly he is seen is worked out whether or not he is before him (`0x5805A0`); the next think of the
+        // original weighs him as someone in plain sight (4.48 in the target slot, scene `ai/soldier_shot_from_behind`)
+        if k.clearness <= 0.0 {
+            k.clearness = clearness(sight, k.distance);
+        }
+        let (at, relation) = (k.pos, k.relation);
+        self.suspect(own, at, relation, shot.from, world);
+    }
+
+    /// `0x573940`: he minds someone he knows of, who is at `at`; `from` is where what he noticed came from.
+    fn suspect(&mut self, own: &Own, at: Vec3, relation: f32, from: Vec3, world: &mut dyn MindWorld) {
+        self.shot_from = Some(at);
+        world.unported("his call that someone shoots", 0x57_3ADD);
+        world.unported("what is told to the others of who shot", 0x57_3D0D);
+        let on_foot = own.start.kind == 0;
+        if relation <= SUSPECT {
+            if on_foot {
+                self.goals.push(Goal { kind: kind::INVESTIGATE, target: 0, weight: SHOT_WEIGHT, keep: 1.0, at: Some(at), along: None, running: false });
+            } else {
+                world.unported("looking round from a seat for who shot", 0x57_3B50);
+            }
+            self.alert = (self.alert + 2.0).min(SHOT_ALERT_MOST);
+            return;
+        }
+        self.alert = (self.alert + 0.25).min(SHOT_ALERT_MOST);
+        if on_foot && self.goal().is_none_or(|g| g.kind != kind::ATTACK) {
+            self.goals.push(Goal { kind: kind::TURN, target: 0, weight: SHOT_WEIGHT, keep: TURN_KEEP, at: Some(from), along: None, running: false });
+        }
     }
 
     /// The sense group: who is noticed (`0x580560`), where he is (`0x56E4C0`), what he weighs (`0x578600`), and the goal
@@ -601,7 +737,6 @@ impl Mind {
         if sensed <= 0.0 {
             return;
         }
-        let share = sight * CLEAR_SHARE;
         let entry = Known {
             guid: p.guid,
             pos: p.pos,
@@ -609,7 +744,7 @@ impl Mind {
             velocity: p.velocity,
             distance,
             sensed: sensed.min(1.0),
-            clearness: share * share / (share * share + distance * distance),
+            clearness: clearness(sight, distance),
             unseen: 0.0,
             relation: p.relation,
             threat: 0.0,
@@ -724,6 +859,7 @@ impl Mind {
             Outcome::Failed
         } else {
             let fresh = self.plan.as_mut().is_some_and(|p| std::mem::replace(&mut p.fresh, false));
+            self.acting = if fresh { 0.0 } else { self.acting + dt };
             self.run(action, fresh, own, dt, out, world)
         };
         if outcome == Outcome::Goes {
@@ -826,12 +962,117 @@ impl Mind {
                 }
                 Outcome::Goes
             }
+            // `0x54C470`, `0x54C5A0`: to the goal's place
+            "HumanTurn" | "HumanAlign" => {
+                if fresh {
+                    self.begin_turn(own, self.goal_at(own), world);
+                }
+                self.turn(own, out)
+            }
+            "HumanInvestigate" => self.investigate(own, fresh, dt, out, world),
             name => {
                 if fresh {
                     world.unported(name, action.slots[0]);
                 }
                 Outcome::Goes
             }
+        }
+    }
+
+    /// `0x558EA0`, `0x558EC0`: the place the goal that rules is about, also in the think that chose it.
+    fn goal_at(&self, own: &Own) -> Option<Vec3> {
+        self.goal().and_then(|g| g.at).or(own.goal_at)
+    }
+
+    /// `0x54C260`: which way he has to turn for a place. For less than an eighth of a circle only his head does.
+    fn begin_turn(&mut self, own: &Own, to: Option<Vec3>, world: &mut dyn MindWorld) {
+        let way = to.map_or(Vec3::ZERO, |to| (to - own.pos).normalize_or_zero());
+        if way != Vec3::ZERO {
+            world.unported("his head turns to what he notices", 0x54_EC50);
+        }
+        self.turn_to = if way != Vec3::ZERO && angle_to(own.facing, way) >= TURN_FROM { way } else { Vec3::ZERO };
+    }
+
+    /// `0x54C4A0`
+    fn turn(&self, own: &Own, out: &mut Vec<Command>) -> Outcome {
+        if self.turn_to.x * self.turn_to.x + self.turn_to.z * self.turn_to.z <= GOAL_GONE || angle_to(own.facing, self.turn_to) <= TURNED {
+            return Outcome::Done;
+        }
+        out.push(Command::Look(self.turn_to));
+        Outcome::Goes
+    }
+
+    /// `0x54C110`: he looks around, beginning on the side where the goal's place is; without one he stands as he is.
+    fn scan(&self, own: &Own, out: &mut Vec<Command>) {
+        let Some(to) = self.goal_at(own) else { return };
+        // `0x57B8A0`: the side of the line he looks along
+        let way = to - own.pos;
+        let left = way.x * own.facing.z - way.z * own.facing.x > 0.0;
+        out.push(Command::Act(if left { place::event::SCAN_LEFT } else { place::event::SCAN_RIGHT }));
+    }
+
+    /// `0x54E680`, `0x54E480`: where did it come from? He turns there, looks around, goes to the place or takes cover, and
+    /// gives it up after [`SEEK_TIME`] or too far from his post.
+    fn investigate(&mut self, own: &Own, fresh: bool, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
+        if fresh {
+            if f64::from(own.start.speed) >= planner::STILL_SPEED {
+                out.push(Command::Move(Vec3::ZERO));
+            }
+            self.part = match self.shot_from {
+                Some(at) => {
+                    self.begin_turn(own, Some(at), world);
+                    Looking::Turns
+                }
+                None => {
+                    self.scan(own, out);
+                    Looking::Scans
+                }
+            };
+        }
+        match self.part {
+            Looking::Turns => {
+                if self.turn(own, out) == Outcome::Done && self.acting >= SCAN_TIME {
+                    self.acting = 0.0;
+                    self.scan(own, out);
+                    self.part = Looking::Scans;
+                }
+                Outcome::Goes
+            }
+            Looking::Scans => {
+                if self.acting < SCAN_TIME {
+                    return Outcome::Goes;
+                }
+                self.acting = 0.0;
+                // `0x559E00`: he may not leave his post at all
+                if own.anchor.is_some_and(|a| a.dist <= GOAL_GONE) {
+                    return Outcome::Done;
+                }
+                if 1.0 - self.alert * ALERT_WARY >= own.speeds.wary {
+                    self.part = Looking::Goes;
+                    if let Some(to) = self.goal_at(own) {
+                        out.push(Command::Walk { to, speed: 0.0 });
+                    }
+                } else {
+                    world.unported("taking cover from who shot (HumanTakeCover)", 0x54_D5C0);
+                    self.part = Looking::Hides;
+                }
+                Outcome::Goes
+            }
+            Looking::Goes => {
+                let too_far = own.anchor.is_some_and(|a| (a.pos - own.pos).with_y(0.0).length() > a.dist * SEEK_REACH);
+                if self.acting > SEEK_TIME || too_far {
+                    out.push(Command::Act(place::event::SEEK_OVER));
+                    world.unported("his call that nobody is there", 0x54_E634);
+                    return Outcome::Done;
+                }
+                let Some(to) = self.goal_at(own) else { return Outcome::Failed };
+                if own.arrived && self.acting > dt {
+                    return Outcome::Done;
+                }
+                out.push(Command::Walk { to, speed: 1.0 });
+                Outcome::Goes
+            }
+            Looking::Hides => Outcome::Goes,
         }
     }
 
@@ -903,7 +1144,7 @@ pub(crate) mod tests {
             middle: Vec3::Y,
             behavior: AiBehavior { no_grenades: true, ..AiBehavior::default() },
             moving: false,
-            speeds: Speeds { after: 0.6, fight: 0.3 },
+            speeds: Speeds { after: 0.6, fight: 0.3, wary: 0.0 },
             anchor: None,
             bound_to: Vec3::ZERO,
             goal_at: None,
@@ -1325,6 +1566,61 @@ pub(crate) mod tests {
         assert_eq!(m.think(&own, &[], DT, &mut field), [Command::Leave]);
         m.think(&own, &[], DT, &mut field);
         assert_eq!(m.action().map(|a| a.name), Some("HumanIdle"));
+    }
+
+    /// A shot from behind is felt by how near its line passes; who fired it is an enemy and is fought in the next think, though
+    /// nobody saw him (scene `ai/soldier_shot_from_behind`).
+    #[test]
+    fn he_fights_who_shoots_at_him_from_behind() {
+        let shot = |x| Shot { by: HERO, from: Vec3::new(x, 1.4, -20.0), dir: Vec3::Z };
+        assert!((shot(0.0).felt_at(Vec3::ZERO) - 30.0 / 31.4).abs() < 1e-4);
+        assert_eq!((shot(120.1).felt_at(Vec3::ZERO), shot(30.0).felt_at(Vec3::new(0.0, 1.4, -40.0))), (0.0, 0.5), "the line has no ends");
+        let mut m = Mind::default();
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let people = [hero(-100.0, -20.0)];
+        m.think(&soldier(false), &people, DT, &mut field);
+        assert_eq!(m.target(), None);
+        m.shot(&soldier(false), &people, &shot(0.0), &mut field);
+        assert_eq!(m.goal().map(|g| (g.kind, g.weight)), Some((kind::INVESTIGATE, 0.5)));
+        m.think(&soldier(false), &people, DT, &mut field);
+        assert_eq!((m.target(), m.action().map(|a| a.name)), (Some(HERO), Some("HumanCombat")));
+    }
+
+    /// Someone who is no enemy is looked for when he is not liked, and only turned to when he is (scene
+    /// `ai/soldier_shot_nearby`: round by 4.9 s, the scan at 6.87, off at 8.94).
+    #[test]
+    fn he_looks_for_who_shot_or_turns_to_him() {
+        let shot = Shot { by: HERO, from: Vec3::new(0.0, 1.4, -20.0), dir: Vec3::X };
+        let play = |relation| {
+            let people = [hero(relation, -20.0)];
+            let mut m = Mind::default();
+            let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+            let mut own = Own { goal_at: Some(Vec3::new(0.0, 1.0, -20.0)), ..soldier(false) };
+            m.shot(&own, &people, &shot, &mut field);
+            let mut log = Vec::new();
+            for i in 0..600 {
+                for c in m.think(&own, &people, DT, &mut field) {
+                    let name = match c {
+                        Command::Look(way) => {
+                            own.facing = way.with_y(0.0).normalize();
+                            "turns"
+                        }
+                        Command::Act(place::event::SCAN_LEFT | place::event::SCAN_RIGHT) => "scans",
+                        Command::Walk { speed: 1.0, .. } => "goes",
+                        Command::Act(place::event::SEEK_OVER) => "gives up",
+                        _ => continue,
+                    };
+                    if log.last().is_none_or(|l: &(&str, f32)| l.0 != name) {
+                        log.push((name, i as f32 * DT));
+                    }
+                }
+            }
+            log
+        };
+        let wary = play(-20.0);
+        assert_eq!(wary.iter().map(|l| l.0).collect::<Vec<_>>(), ["turns", "scans", "goes"]);
+        assert!((wary[1].1 - 2.0).abs() < 0.1 && (wary[2].1 - 4.0).abs() < 0.1, "{wary:?}");
+        assert_eq!(play(0.0).iter().map(|l| l.0).collect::<Vec<_>>(), ["turns"]);
     }
 
     /// Someone dead is forgotten, and the fight with him is over.
