@@ -600,6 +600,11 @@ pub struct BodyOrders(pub crate::player::LocomotionInput);
 /// The character step's state of a human no player possesses ([`move_unpossessed_humans`]); none while it rides.
 struct UnpossessedStep(Option<crate::player::PlayerController>);
 
+/// The gait of a human no player possesses (`RTHuman +0x3C` bits 2 to 4); 0 while he rides or has not stepped yet.
+pub fn gait_of(ecs: &mercs2_core::World, human: mercs2_core::Entity) -> u8 {
+    ecs.get::<&UnpossessedStep>(human).ok().and_then(|s| s.0.as_ref().map(|p| p.gait as u8)).unwrap_or(0)
+}
+
 /// The character step of every human on foot but `possessed`, whose step its player's controller runs: each
 /// stands on the ground under it or falls to it ([`crate::player::PlayerController::advance_unposted`]).
 /// `physics_of` answers the `_HumanPhysics` record of a human's key. A seated human skips the step
