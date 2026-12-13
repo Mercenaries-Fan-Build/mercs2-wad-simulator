@@ -403,6 +403,13 @@ pub fn attach<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: 
         })?;
         (row.local_hardpoint, row.remote_hardpoint)
     };
+    hang(world, host, holder, weapon, local, remote, true)
+}
+
+/// Steps 3 to 5 of [`attach`] with the two hardpoints chosen: the record, the edge's hardpoint, the link insert and the
+/// render object. `flag_missing` is [`attach`]'s `0x52720F` (the edge's [`CarriedBy::NO_RENDER_OBJECT`] for a weapon with
+/// no render object), which `FUN_0052A1B0`'s tail (`0x52A32E`) does not have.
+fn hang<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity, local: u32, remote: u32, flag_missing: bool) -> Result<(), String> {
     let frame = if local != 0 { host.weapon_hardpoint_frame(weapon, local)? } else { None };
     let child = host.key_of(weapon)?;
     let record = match frame {
@@ -428,16 +435,49 @@ pub fn attach<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: 
         .hardpoint = remote;
     host.link_insert(holder, weapon, record)?;
     match host.render_object(weapon)? {
-        None => {
+        None if flag_missing => {
             world
                 .get::<&mut CarriedBy>(weapon)
                 .map_err(|_| format!("FUN_00527030: the carry edge of {weapon:?} went before 0x52720F"))?
                 .flags |= CarriedBy::NO_RENDER_OBJECT;
         }
         Some(ro) if remote == 0 => host.mark_render_object(ro)?,
-        Some(_) => {}
+        _ => {}
     }
     Ok(())
+}
+
+/// `FUN_0052A1B0(edi = weapon; holder, edge)` (`jmp [0x02455B54]` -> `0x4A0C27` -> `0x52A1C2`; PROVEN bytes of the
+/// mid-mission capture, `handoff/parity/ws-fixes2/follow_0x52A1B0.txt`): the equipment walk's hang of an edge that is not
+/// the equipped one, and the call [`link_equipped`] makes for the primary it displaces. In the exe's order:
+/// 1. an edge with bit `0x02` and not bit `0x04` (`0x52A1C2..0x52A1CA`): the detach and queued deletion of
+///    `0x528130` -> `0x5E5950` ([`detach`], then [`LoadoutHost::queue_delete`]); answer 1, nothing hung (`0x52A1D1`);
+/// 2. an edge that already has a hardpoint (`+0x04`) first asks `0x526990(holder, weapon, hardpoint)` (`0x52A1DE..0x52A1EB`)
+///    for its dock row (a search of the relation `0xDF7988`, unread: reported once, taken as not found);
+/// 3. else, or when that finds none, the dock pick `0x526C70` ([`dock_pick`], `0x52A1FD`);
+/// 4. a dock row gives the weapon's local hardpoint (`+0x04`) and the carrier's (`+0x08`); its frame is the record's
+///    position and quaternion (`0x688720`, `0x52A221..0x52A296`); none, or no dock row, is the identity record, and with
+///    no dock row the weapon's render object takes `+0x10 |= 1` (do not draw, `0x52A2F3..0x52A332`);
+/// 5. the edge's `+0x04` = the carrier's hardpoint (`0x52A33E`), the RuntimePhysicalLink record (`0x649180` on `0xDF9110`,
+///    `0x52A38A`), and the owner ([`set_owner`], `0x51FEE0`, `0x52A391`); answer 1.
+pub fn hang_unequipped<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity) -> Result<(), String> {
+    let edge = find_edge(world, weapon, holder).ok_or_else(|| format!("0x0052A1B9: FUN_0052A1B0 reads the carry edge of {weapon:?} on {holder:?}, which it does not have"))?;
+    if edge.flags & CarriedBy::EXCLUDED != 0 && edge.flags & CarriedBy::BIT_04 == 0 {
+        if detach(world, host, holder, weapon)? {
+            host.queue_delete(weapon)?;
+        }
+        return Ok(());
+    }
+    if edge.hardpoint != 0 {
+        static ANNOUNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !ANNOUNCED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("[inventory] LOG: FUN_0052A1B0 0x52A1EB: 0x526990 (the dock row of an edge that already has a hardpoint, a search of the relation 0xDF7988) is not read; {weapon:?} of {holder:?} takes the dock pick");
+        }
+    }
+    let (local, remote) = dock_pick(host, holder, weapon)?.map_or((0, 0), |d| (d.local_hardpoint, d.remote_hardpoint));
+    hang(world, host, holder, weapon, local, remote, false)?;
+    let (w, h) = (host.key_of(weapon)?, host.key_of(holder)?);
+    set_owner(world, &*host, weapon, w, h)
 }
 
 /// Clear every slot on `holder`'s record that still points at `weapon` — so a detached weapon cannot
@@ -665,17 +705,6 @@ pub fn push_down_secondary(world: &mut World, holder: Entity, weapon: Entity) ->
     true
 }
 
-/// `FUN_0052A1B0(holder, edge)`, the call [`link_equipped`] makes for a displaced primary: a SecuROM jump
-/// (`jmp [0x02455B54]`) the port cannot read; it is logged once.
-fn log_displaced_edge_call(holder: Entity, edge_weapon: Entity) {
-    static ANNOUNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !ANNOUNCED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        eprintln!(
-            "[inventory] LOG: FUN_0052A1B0 (jmp [0x02455B54], a SecuROM slot, weapons stream, not read): called by FUN_0052A3B0 / the equipment walk FUN_00667210 for {edge_weapon:?} of {holder:?}; it does nothing here"
-        );
-    }
-}
-
 /// `FUN_0052A3B0(holder, weapon, edge)` (called by the equipment walk `0x667357`, and `0x529ECF` / `0x529F58`): the weapon
 /// an edge with bit 0 carries is put in the slot its [`Equipment`] type names and hung from the carrier. Gated
 /// ([`gated_record`], the block `0x52A3C0..0x52A40F`); no Equipment row is retail's null read at `0x52A41C`.
@@ -713,7 +742,10 @@ pub fn link_equipped<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, h
                         e.flags &= !CarriedBy::EQUIPPED;
                         e.hardpoint = 0;
                     });
-                    log_displaced_edge_call(holder, old);
+                    // The call reads the record's slots (its flagged path detaches): the record as it stands goes in first.
+                    store(world, holder, inv)?;
+                    hang_unequipped(world, host, holder, old)?;
+                    inv = world.get::<&RuntimeInventory>(holder).map(|i| (*i).clone()).map_err(|_| format!("{holder:?}: its RuntimeInventory went during FUN_0052A3B0"))?;
                     inv.last_primary = inv.equipped_primary;
                 }
             }
@@ -1044,8 +1076,8 @@ fn reset_record(world: &mut World, holder: Entity) -> Result<bool, String> {
 /// [`equipment_link_complete`] with the walk run (`0x6672F6..0x6673B8`) over `host`: each `0xDF9510` child of `holder`, in
 /// the carry order, reading its edge as the walk reaches it (an earlier child's [`link_equipped`] can clear a later
 /// edge's bit 0). An edge with bit 0 (`0x66734B`): [`link_equipped`] (`FUN_0052A3B0`); when it answers false, bit 0 is
-/// cleared (`0x667366`) and `FUN_0052A1B0(holder, edge)` is called (logged once, [`log_displaced_edge_call`]). An edge
-/// without it: `FUN_0052A1B0` (logged), and, when the record it found had `+0x28` = 1, the weapon's render object's `+0x10`
+/// cleared (`0x667366`) and `FUN_0052A1B0(holder, edge)` is called ([`hang_unequipped`]). An edge
+/// without it: `FUN_0052A1B0`, and, when the record it found had `+0x28` = 1, the weapon's render object's `+0x10`
 /// bit 0 is set (`0x6673A3`; INFERRED: `FUN_00649C60` takes the child key the edge names, in a register the decomp
 /// drops). Then [`rebuild_slots`] (`0x6673E9`).
 pub fn equipment_link_complete_with<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity) -> Result<(), String> {
@@ -1053,7 +1085,7 @@ pub fn equipment_link_complete_with<H: LoadoutHost + ?Sized>(world: &mut World, 
     for (weapon, _) in carried(world, holder) {
         let Some(edge) = find_edge(world, weapon, holder) else { continue };
         if edge.flags & CarriedBy::EQUIPPED == 0 {
-            log_displaced_edge_call(holder, weapon);
+            hang_unequipped(world, host, holder, weapon)?;
             if was_locked_view {
                 if let Some(ro) = host.render_object(weapon)? {
                     host.mark_render_object(ro)?;
@@ -1063,7 +1095,7 @@ pub fn equipment_link_complete_with<H: LoadoutHost + ?Sized>(world: &mut World, 
             if let Ok(mut e) = world.get::<&mut CarriedBy>(weapon) {
                 e.flags &= !CarriedBy::EQUIPPED;
             }
-            log_displaced_edge_call(holder, weapon);
+            hang_unequipped(world, host, holder, weapon)?;
         }
     }
     rebuild_slots(world, holder);
@@ -2200,9 +2232,10 @@ mod tests {
 
     /// The complete's walk (`0x6672F6..0x6673B8`) over a human with an equipped gun: the gun has its link record with
     /// the hardpoint of its Equipment row and the edge carries it. Controls: the same man without a gun makes no
-    /// record; an edge without bit 0 is not linked (the render mark only follows a locked-view record).
+    /// record; an edge without bit 0 is hung by `FUN_0052A1B0` ([`hang_unequipped`]): on its dock row's carrier hardpoint, and
+    /// with no dock row at hardpoint 0 with its render object marked (do not draw), as the captures' unequipped weapons are.
     #[test]
-    fn the_complete_walk_links_the_equipped_gun_and_only_that() {
+    fn the_complete_walk_links_the_equipped_gun_and_hangs_the_rest() {
         const HAND: u32 = 0xAAAA_0001;
         const GRIP: u32 = 0xBBBB_0002;
         let mut w = World::new();
@@ -2227,10 +2260,32 @@ mod tests {
         let h = human(&mut w);
         let spare = weapon_with(&mut w, EquipmentType::Primary, GRIP, HAND);
         equipment_link_insert(&mut w, h, spare, 0, 0).unwrap_or_else(|e| panic!("{e}"));
-        let mut host = TestHost { frames: vec![(GRIP, ([0.0; 3], [0.0, 0.0, 0.0, 1.0]))], ..Default::default() };
+        const BACK: u32 = 0xDF2D_0826;
+        let dock = EquipmentDock { local_hardpoint: 0, remote_hardpoint: BACK, stow_idle: 0, stow_run: 0, equip_idle: 0, equip_run: 0 };
+        let mut host = TestHost { docks: vec![(spare, vec![dock])], character_hardpoints: vec![BACK], render: vec![(spare, 0x55)], ..Default::default() };
         equipment_link_complete_with(&mut w, &mut host, h).unwrap_or_else(|e| panic!("{e}"));
-        assert!(host.links.is_empty(), "an edge without bit 0 is not linked");
-        assert_eq!(find_edge(&w, spare, h).expect("the edge").hardpoint, 0);
+        assert_eq!(host.links.len(), 1, "the spare gun is hung");
+        assert_eq!((host.links[0].1, host.links[0].2.hardpoint, host.links[0].2.rotation), (spare, BACK, [0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(find_edge(&w, spare, h).expect("the edge").hardpoint, BACK);
+        assert!(!host.calls.iter().any(|c| c.starts_with("mark")), "a docked weapon is drawn");
+
+        let mut w = World::new();
+        let h = human(&mut w);
+        let loose = weapon_with(&mut w, EquipmentType::Secondary, 0, 0);
+        equipment_link_insert(&mut w, h, loose, 0, 0).unwrap_or_else(|e| panic!("{e}"));
+        let mut host = TestHost { render: vec![(loose, 0x66)], ..Default::default() };
+        equipment_link_complete_with(&mut w, &mut host, h).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((host.links.len(), host.links[0].2.hardpoint, host.links[0].2.position), (1, 0, [0.0; 3]), "no dock row: the identity record at hardpoint 0");
+        assert!(host.calls.iter().any(|c| c == "mark 0x00000066"), "and its render object is not drawn");
+        assert_eq!(find_edge(&w, loose, h).expect("the edge").flags & CarriedBy::NO_RENDER_OBJECT, 0);
+
+        let mut w = World::new();
+        let h = human(&mut w);
+        let flagged = weapon_with(&mut w, EquipmentType::Primary, 0, 0);
+        equipment_link_insert(&mut w, h, flagged, 0, CarriedBy::EXCLUDED).unwrap_or_else(|e| panic!("{e}"));
+        let mut host = TestHost { render: vec![(flagged, 0x44)], ..Default::default() };
+        equipment_link_complete_with(&mut w, &mut host, h).unwrap_or_else(|e| panic!("{e}"));
+        assert!(host.links.is_empty() && host.calls.iter().any(|c| c == &format!("queue {flagged:?}")), "bit 0x02 without 0x04: detached and queued");
     }
 
     /// A secondary: `+0x10` takes the old `+0x04` (`+0x14` with the edge's bit 1); a locked holder answers false and does nothing.
