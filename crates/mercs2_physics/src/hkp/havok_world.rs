@@ -1182,11 +1182,19 @@ impl HavokWorld {
     }
 
     /// The uid of an island's first entity, the key of the dirty-list sort (`0x6B1C40`) and of the
-    /// finish's sort of new islands (`0x8F6F30`). An island with no entity is a hard error: the exe
-    /// reads past its array.
+    /// finish's sort of new islands (`0x8F6F30`). An island with no entity (the fixed island, whose last cell has gone, stays
+    /// on the dirty list: only a moving island is deleted when it empties, `0x6AFD40`) is read past its count, as the exe
+    /// does: slot 0 of its array still holds the last entity removed, so its uid is the key (INFERRED: the entity's memory
+    /// is not read after its release); none removed answers 0. Logged once.
     fn first_uid(&self, island: usize) -> u32 {
-        let e = *self.islands[island].entities.first().unwrap_or_else(|| panic!("island {island} holds no entity; the island sorts read its first entity's uid"));
-        self.entities.bodies[e].uid
+        if let Some(&e) = self.islands[island].entities.first() {
+            return self.entities.bodies[e].uid;
+        }
+        static ANNOUNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !ANNOUNCED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("[havok] LOG: island {island} holds no entity and is on the dirty list; the sort key is the uid of the last entity it held ({:?}), as the exe reads slot 0 of the emptied array", self.islands[island].last_removed_uid);
+        }
+        self.islands[island].last_removed_uid.unwrap_or(0)
     }
 
     /// The dirty-island cleanup `0x6B1C80(world)` (body `0x248A400`), at stepBegin (`0x8F73C7`): the
