@@ -18,6 +18,7 @@ use crate::ai::mind::{Command, MindWorld, Own, Person};
 use crate::ai::planner::StartFacts;
 use crate::combat::components::{RuntimeInventory, RuntimeWeapon};
 use crate::combat::firing;
+use crate::combat::reload::{self, ReloadPorts};
 use crate::game_world::{HardpointLookup, StreamingWorld};
 use crate::locomotion::BodyOrders;
 use crate::player::{LocomotionInput, Stance};
@@ -206,9 +207,9 @@ pub fn think(
 /// The primary weapon in someone's hands, with the AI's hint for it; none without a hint (the AI does not use it).
 fn weapon_of(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, owner: Entity) -> Option<WeaponFacts> {
     let weapon = world.get::<&RuntimeInventory>(owner).ok()?.equipped_primary?;
-    let held = world.get::<&RuntimeWeapon>(weapon).ok()?.flags & 0x10 != 0;
+    let (held, empty) = world.get::<&RuntimeWeapon>(weapon).map(|r| (r.flags & 0x10 != 0, r.clip == 0)).ok()?;
     let guid = guids.borrow().key_of(weapon)?;
-    Some(WeaponFacts { guid, hint: stream.weapon_hint(guid)?, held })
+    Some(WeaponFacts { guid, hint: stream.weapon_hint(guid)?, held, empty })
 }
 
 /// What the orders do to the bodies: kinds 1 to 3 of `0x426D90`.
@@ -251,10 +252,22 @@ pub fn action_began(world: &World, weapons: &mut dyn crate::onfoot::MapperWeapon
     Ok(())
 }
 
-/// What the orders do to the weapons, through the fire path the player's mapper calls.
-pub fn order_weapons(weapons: &mut dyn crate::onfoot::MapperWeapons, orders: &[(u32, Vec<Command>)]) -> Result<(), String> {
-    for c in orders.iter().flat_map(|(_, c)| c) {
+/// What the orders do to the weapons, through the fire path the player's mapper calls. Answers what a reload hands on.
+pub fn order_weapons(world: &World, guids: &RefCell<GuidMap>, weapons: &mut dyn crate::onfoot::MapperWeapons, orders: &[(u32, Vec<Command>)]) -> Result<ReloadPorts, String> {
+    let mut ports = ReloadPorts::default();
+    for (guid, c) in orders.iter().flat_map(|(guid, c)| c.iter().map(move |c| (*guid, c))) {
         match *c {
+            // `0x56DB50` for someone on foot: the release, then the reload of what he has in his hands
+            Command::Reload { weapon } => {
+                let owner = guids.borrow().entity_of(guid);
+                // `0x51DB20`: without an RTHuman record he does not run
+                ports.owner_running = owner.is_some_and(|e| {
+                    let stance = world.get::<&mercs2_core::HumanState>(e).map_or(0, |s| s.stance);
+                    world.get::<&mercs2_core::RtHuman>(e).is_ok_and(|r| reload::owner_runs((r.flags_3c >> 2) as u8 & 7, stance))
+                });
+                crate::onfoot::on_records(weapons, weapon, |r, h| firing::trigger_release(r, weapon, firing::RELEASE_AIM, false, h))?;
+                crate::onfoot::on_records(weapons, weapon, |r, h| reload::reload(weapon, false, r, h, &mut ports))?;
+            }
             Command::AimAt { weapon, point } => {
                 crate::onfoot::on_records(weapons, weapon, |r, _| Ok(firing::set_aim_target(weapon, Some(r.weapon), point.to_array())))?;
             }
@@ -267,5 +280,5 @@ pub fn order_weapons(weapons: &mut dyn crate::onfoot::MapperWeapons, orders: &[(
             _ => {}
         }
     }
-    Ok(())
+    Ok(ports)
 }
