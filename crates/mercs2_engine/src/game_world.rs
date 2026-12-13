@@ -3623,6 +3623,11 @@ impl StreamingWorld {
         self.by_template(guid, &self.templates.weapon_hints)
     }
 
+    /// How the factions feel about one another (`Relationship`).
+    pub fn relationships(&self) -> &[(u32, u32, f32)] {
+        &self.templates.relationships
+    }
+
     /// How well `guid` sees and hears, and his field of view in degrees (`Perception`).
     pub fn perception(&self, guid: u32) -> Option<[f32; 3]> {
         self.by_template(guid, &self.templates.perceptions)
