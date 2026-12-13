@@ -26,6 +26,7 @@
 //! | [`relation`] | [`RelationMatrix`] — the *directed* attitude matrix, clamped [`RELATION_MIN`]`..=`[`RELATION_MAX`] (`-100..=100`); unset pairs read `0`. |
 //! | [`mind`] | [`mind::Mind`]: the senses, the goal stack, the replan and the runner of the current action (`0x572780`). |
 //! | [`fight`] | [`fight::Aim`] (`0x5627B0`) and the weapon's [`fight::WeaponHint`]. |
+//! | [`place`] | [`place::Place`]: where and how a fighter stands (`0x561490`): upright, on one knee, lying, the step aside. |
 //! | [`nav`] | the agent route: [`nav::Route`] / [`nav::RouteNode`] and the authored-path builder [`nav::append_path`] (`FUN_0057D280`). |
 //! | [`state_record`] | the manager's per-GUID state records, the request for the full agent (`0x58F090`) and the sweep that rebuilds the agent list. |
 //! | [`agent`] | [`Agent`], the full agent the state-1 transition builds (x360 `FUN_822D8580`), with its anchor block. |
@@ -43,6 +44,7 @@ pub mod components;
 pub mod fight;
 pub mod mind;
 pub mod nav;
+pub mod place;
 pub mod planner;
 pub mod relation;
 pub mod state_record;
@@ -118,10 +120,12 @@ impl AiWorld {
         }
     }
 
-    /// `Ai.SetState` `Pacifist` (`AiBehavior +0x2C`) for an agent.
-    pub fn pacify(&mut self, guid: u32, on: bool) {
-        if let Some(handle) = self.state_record(guid).and_then(|r| r.agent) {
-            self.agent_mut(handle).mind.pacifist = on;
+    /// `Ai.SetState`: one flag of an agent's `AiBehavior`, over `template`, what his template says of it. Whether there is
+    /// such a flag.
+    pub fn set_state(&mut self, guid: u32, name: &str, on: bool, template: AiBehavior) -> bool {
+        match self.state_record(guid).and_then(|r| r.agent) {
+            Some(handle) => self.agent_mut(handle).mind.behavior.get_or_insert(template).set_state(name, on),
+            None => AiBehavior::default().set_state(name, on),
         }
     }
 
