@@ -1,0 +1,188 @@
+//! The aim and the trigger of everyone who fights (`0x5627B0` on the record at `inner + 0x5C`): HumanCombat, HumanTakeCover
+//! and the attacks of cars, tanks, boats and guns all call it. How long a burst and the pause after it are is the weapon's
+//! `WeaponHint` (`0x587BC0`).
+//!
+//! Here for someone on foot. Not run: the sweep over the hits of the aim ray (`0x56309F`..`0x563365`, which moves the aim
+//! to what stands in front), a mounted gun's arc (`0x5873E0`), the thrown and the lock-on weapons' branches.
+
+use mercs2_core::glam::Vec3;
+
+use crate::mind::{Command, Known, Own};
+
+/// `WeaponHint` (PC container `0x017BE348`, 52 bytes): how the AI is to use a weapon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponHint {
+    /// `+0x0C`, `+0x10`
+    pub min_range: f32,
+    pub range: f32,
+    /// `+0x18`, `+0x1C`: the length of a burst and of the pause after it, at [`Self::range`].
+    pub burst_on: f32,
+    pub burst_off: f32,
+    /// `+0x28`: how long it is aimed before the trigger goes down.
+    pub charge: f32,
+    /// `+0x2C`, `+0x30`: the same two at [`Self::min_range`]; -1 for no difference.
+    pub burst_on_close: f32,
+    pub burst_off_close: f32,
+    /// `+0x20` is 1: one shot, no burst.
+    pub single_shot: bool,
+}
+
+impl WeaponHint {
+    /// The record from its 52 stored bytes.
+    pub fn from_le(b: &[u8; 52]) -> WeaponHint {
+        let w = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        WeaponHint {
+            min_range: w(0x0C),
+            range: w(0x10),
+            burst_on: w(0x18),
+            burst_off: w(0x1C),
+            charge: w(0x28),
+            burst_on_close: w(0x2C),
+            burst_off_close: w(0x30),
+            single_shot: b[0x20] == 1,
+        }
+    }
+
+    /// `0x587BC0`: the burst and the pause at a distance.
+    pub fn burst(&self, distance: f32) -> (f32, f32) {
+        let t = ((distance - self.min_range) / (self.range - self.min_range)).clamp(0.0, 1.0);
+        let between = |close: f32, far: f32| if close == -1.0 { far } else { (far - close) * t + close };
+        let on = if self.single_shot { 0.0 } else { between(self.burst_on_close, self.burst_on) };
+        (on, between(self.burst_off_close, self.burst_off))
+    }
+}
+
+/// The weapon in the agent's hands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WeaponFacts {
+    pub guid: u32,
+    pub hint: WeaponHint,
+    /// `RuntimeWeapon +0x26` bit 4: its trigger is down.
+    pub held: bool,
+}
+
+/// Where the trigger is (`rec + 0xCC` bits 8..11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Trigger {
+    /// 0
+    #[default]
+    Up,
+    /// 1: the way is clear.
+    Ready,
+    /// 2: the weapon is being charged.
+    Charging,
+    /// 3
+    Down,
+}
+
+/// The aim record.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aim {
+    trigger: Trigger,
+    /// `+0x30`: the rest of the burst; below 0 the time since it ended. [`FRESH`] before the first aim.
+    clock: f32,
+    /// `+0x34`: the rest of the charge.
+    charge: f32,
+    /// `+0x6C`: until the way is looked at again.
+    look: f32,
+    /// `+0x70` bit 0: nothing is in the way.
+    clear: bool,
+}
+
+/// The clock before the first aim is below this (`0xBEB8B8`).
+const FRESH_BELOW: f32 = -999.0;
+const FRESH: f32 = -1000.0;
+/// The first burst comes this long after the first aim (`0xB9C650`).
+const FIRST_DELAY: f32 = 1.5;
+/// How often the way to the target is looked at (`0xB9B664`).
+const LOOK_EVERY: f32 = 1.0;
+/// On foot he holds his fire when the target has not been sensed for this long (`0xB92874`).
+const LOST: f32 = 2.0;
+/// Someone on foot shoots a tenth farther than the weapon's range (`0xDFDDBC`).
+const ON_FOOT_REACH: f32 = 1.1;
+
+impl Default for Aim {
+    fn default() -> Aim {
+        Aim { trigger: Trigger::Up, clock: FRESH, charge: 0.0, look: 0.0, clear: false }
+    }
+}
+
+impl Aim {
+    /// One think of fighting `target`.
+    pub fn run(&mut self, own: &Own, target: &Known, dt: f32, out: &mut Vec<Command>) {
+        let Some(weapon) = own.weapon else { return };
+        // `0x56D9D0` / `0x4BDEE0` kinds 3 and 2, `0x51FE20`: the weapon is aimed at him
+        out.push(Command::Hold(2));
+        out.push(Command::Look((target.pos - own.eyes).normalize_or_zero()));
+        out.push(Command::AimAt { weapon: weapon.guid, point: target.pos });
+        if target.unseen >= LOST {
+            self.trigger = Trigger::Up;
+            if weapon.held {
+                out.push(Command::Release { weapon: weapon.guid });
+            }
+            return;
+        }
+        self.look -= dt;
+        if self.look <= 0.0 {
+            self.look = LOOK_EVERY;
+            self.clear = target.sensed > 0.0;
+        }
+        self.charge -= dt;
+        let mut fire = false;
+        match self.trigger {
+            Trigger::Up if self.clear => self.trigger = Trigger::Ready,
+            Trigger::Charging => fire = self.charge <= 0.0,
+            Trigger::Down => fire = true,
+            _ => {}
+        }
+        let flat = Vec3::new(target.pos.x - own.pos.x, 0.0, target.pos.z - own.pos.z).length();
+        let (on, off) = weapon.hint.burst(target.distance);
+        if self.clock < FRESH_BELOW {
+            self.clock = (FIRST_DELAY - off).min(0.0);
+        }
+        self.clock -= dt;
+        if weapon.held && (self.clock <= 0.0 || !fire) {
+            out.push(Command::Release { weapon: weapon.guid });
+            self.trigger = Trigger::Up;
+            return;
+        }
+        let pausing = -off < self.clock;
+        if flat <= weapon.hint.min_range || flat >= weapon.hint.range * ON_FOOT_REACH {
+            self.trigger = Trigger::Up;
+            return;
+        }
+        if !pausing && self.trigger == Trigger::Ready && self.clear {
+            if weapon.hint.charge > 0.0 {
+                self.charge = weapon.hint.charge;
+                self.trigger = Trigger::Charging;
+            } else {
+                fire = true;
+            }
+        }
+        if fire && !pausing && self.trigger != Trigger::Down {
+            self.trigger = Trigger::Down;
+            self.clock = on;
+            out.push(Command::Press { weapon: weapon.guid });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The VZ rifle's hint (`we-template 0x80006B64`): 0.8 s on and 3.2 s off at 12 m, 10.8 s off at its full range.
+    #[test]
+    fn the_rifles_burst_by_distance() {
+        let words: [u32; 13] = [3, 1, 7, 0x3F80_0000, 0x428C_0000, 2, 0x3F4C_CCCD, 0x412C_CCCD, 0, 0, 0, 0x3F4C_CCCD, 0x3FE6_6666];
+        let mut b = [0u8; 52];
+        for (i, w) in words.iter().enumerate() {
+            b[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        let h = WeaponHint::from_le(&b);
+        assert_eq!((h.min_range, h.range, h.single_shot), (1.0, 70.0, false));
+        let (on, off) = h.burst(12.0);
+        assert!((on - 0.8).abs() < 1e-6 && (off - 3.2348).abs() < 1e-3, "{on} {off}");
+        assert_eq!(h.burst(100.0), (0.8, 10.8));
+    }
+}
