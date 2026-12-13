@@ -67,6 +67,24 @@ pub struct EngineRoundHost<'a> {
     /// The objects pass E kills in this step ([`KillSide`]); `None` where no kill runs, where the kill handler's reads are
     /// errors.
     pub kill: Option<&'a mut KillSide>,
+    /// What a wandering round takes.
+    pub noise: NoiseReads,
+}
+
+/// What a round with FlightNoise takes from outside the rounds' own rows.
+#[derive(Clone, Copy, Debug)]
+pub struct NoiseReads {
+    /// The random vectors' state: the game's one state `0x00DFCBAC`, lent by its holder for the length of a spawn or of the
+    /// flight pass ([`RoundHost::lend_random`]).
+    pub random: mercs2_core::random::Lcg,
+    /// The key of the player character whose capsule is the crouched one (`+0x414` = 1), if any.
+    pub crouched: Option<u32>,
+}
+
+impl Default for NoiseReads {
+    fn default() -> Self {
+        NoiseReads { random: mercs2_core::random::Lcg::game(), crouched: None }
+    }
 }
 
 /// What the kill handler reads and leaves of the objects it kills, beside the world it is handed
@@ -120,6 +138,12 @@ impl EngineRoundHost<'_> {
     fn stream(&self, guid: u32, what: &str) -> Result<RefMut<'_, StreamingWorld>, String> {
         let s = self.stream.ok_or_else(|| unheld(guid, &format!("{what} (no streaming world is attached)")))?;
         s.try_borrow_mut().map_err(|_| format!("0x{guid:08X}: {what}: the streaming world is borrowed"))
+    }
+
+    /// The streaming world, to read `what` for `guid` from the templates it holds.
+    fn stream_read(&self, guid: u32, what: &str) -> Result<Ref<'_, StreamingWorld>, String> {
+        let s = self.stream.ok_or_else(|| unheld(guid, &format!("{what} (no streaming world is attached)")))?;
+        s.try_borrow().map_err(|_| format!("0x{guid:08X}: {what}: the streaming world is mutably borrowed"))
     }
 
     /// One `[unported]` line for the round spawn reaching `what` at `address`, once per address (user rule 2026-12-05).
@@ -246,23 +270,20 @@ impl SceneHost for EngineRoundHost<'_> {
 }
 
 impl RoundHost for EngineRoundHost<'_> {
-    /// The round spawn's PhysicalLink read (`0x0053186A`, `FUN_006499F0` on `0x00DF6D88`): the container is not held here;
-    /// STAND-IN, answered as no row, reported once (inventory row 26).
-    fn physical_link_row(&self, _guid: u32) -> Result<bool, String> {
-        self.report(0x0053_186A, "the round's PhysicalLink read (container 0x00DF6D88, not held: no row answered)");
-        Ok(false)
+    /// The round spawn's PhysicalLink read (`0x0053186A`, `FUN_006499F0` on `0x00DF6D88`): `guid`'s own rows, as the templates
+    /// hold them ([`crate::worldutil::TemplateRecords::physical_links`]).
+    fn physical_link_row(&self, guid: u32) -> Result<bool, String> {
+        Ok(self.stream_read(guid, "the PhysicalLink container 0x00DF6D88")?.has_physical_links(guid))
     }
-    /// The round spawn's `_PropPhysics` read (`0x00531882`, container `0x017BC138`): not held; STAND-IN, no row, reported once.
-    fn prop_physics_row(&self, _guid: u32) -> Result<bool, String> {
-        self.report(0x0053_1882, "the round's _PropPhysics read (container 0x017BC138, not held: no row answered)");
-        Ok(false)
+    /// The round spawn's `_PropPhysics` read (`0x00531882`, container `0x017BC138`): `guid`'s own row, as the templates hold
+    /// it. One round has it, the Riot Gun's.
+    fn prop_physics_row(&self, guid: u32) -> Result<bool, String> {
+        Ok(self.stream_read(guid, "the _PropPhysics container 0x017BC138")?.has_prop_physics(guid))
     }
     /// The round spawn's ModelName read (`0x005318B5`, container `0x00DF6C08`): `guid`'s own row, as the templates hold them
     /// ([`crate::worldutil::TemplateRecords::models`]); the caller's template climb answers a key's template's.
     fn model_name_row(&self, guid: u32) -> Result<Option<u32>, String> {
-        let s = self.stream.ok_or_else(|| unheld(guid, "the ModelName container 0x00DF6C08 (no streaming world is attached)"))?;
-        let s = s.try_borrow().map_err(|_| format!("0x{guid:08X}: the ModelName rows: the streaming world is mutably borrowed"))?;
-        Ok(s.model_name_row(guid))
+        Ok(self.stream_read(guid, "the ModelName container 0x00DF6C08")?.model_name_row(guid))
     }
     /// The worldentity's ProjectilePhysics rows (`0x017BCB88`) by key ([`WeaponTemplates::projectile_physics`]).
     fn projectile_physics_row(&self, guid: u32) -> Result<Option<ProjectilePhysics>, String> {
@@ -279,15 +300,11 @@ impl RoundHost for EngineRoundHost<'_> {
     /// `guid`'s HibernationControl row (`0x017BD178`), its Distance: the templates' rows by key ([`StreamingWorld::hibernation_control`]);
     /// a runtime key has none, so the round's read goes on to its template (`resolve`).
     fn hibernation_row(&self, guid: u32) -> Result<Option<u16>, String> {
-        let s = self.stream.ok_or_else(|| unheld(guid, "the HibernationControl container 0x017BD178 (no streaming world is attached)"))?;
-        let s = s.try_borrow().map_err(|_| format!("0x{guid:08X}: the HibernationControl rows: the streaming world is mutably borrowed"))?;
-        Ok(s.hibernation_control(guid).map(|h| h.distance))
+        Ok(self.stream_read(guid, "the HibernationControl container 0x017BD178")?.hibernation_control(guid).map(|h| h.distance))
     }
-    /// The FlightNoise container `0x017BCBD8` is not loaded by the engine (STAND-IN, inventory row 26): the captured rounds
-    /// have no flight noise row (MM, G24 / G26: flag `0x20` clear), and the answer for the rest is none, reported once.
-    fn flight_noise_row(&self, _guid: u32) -> Result<Option<FlightNoise>, String> {
-        self.report(0x0052_FB80, "the FlightNoise row read (container 0x017BCBD8, not loaded: none answered)");
-        Ok(None)
+    /// The worldentity's FlightNoise rows (`0x017BCBD8`) by key ([`WeaponTemplates::flight_noise`]).
+    fn flight_noise_row(&self, guid: u32) -> Result<Option<FlightNoise>, String> {
+        Ok(self.templates(guid, "the FlightNoise container 0x017BCBD8")?.flight_noise.get(&guid).copied())
     }
     /// The worldentity's ControllerVelocity rows (`0x017BCB38`) by key ([`WeaponTemplates::controller_velocity`]).
     fn controller_velocity_row(&self, guid: u32) -> Result<Option<ControllerVelocity>, String> {
@@ -350,22 +367,36 @@ impl RoundHost for EngineRoundHost<'_> {
             }
         }
     }
+    /// The shooter's body velocity a physical round adds: NOT PORTED, answered as no body, reported once.
     fn body_velocity(&mut self, guid: u32) -> Result<Option<[f32; 3]>, String> {
-        Err(unheld(guid, "the physics object FUN_00432740"))
+        self.unported_once(0x0053_1FA6, guid, "the shooter's body velocity (FUN_00432740, slot +0x4C) a physical round adds");
+        Ok(None)
     }
+    /// A physical round's body takes its speed: NOT PORTED (the Riot Gun's round lies where it was fired), reported once.
     fn set_body_velocity(&mut self, guid: u32, _v: [f32; 3]) -> Result<bool, String> {
-        Err(unheld(guid, "the physics object FUN_00432740"))
+        self.unported_once(0x0053_1FEF, guid, "a physical round's body (FUN_00432740, slot +0x90) takes its speed");
+        Ok(true)
     }
     /// The Players record's aim (`+0x124`) and origin (`+0x130`): the roster's object for `player` ([`ReticleState`]).
     fn player_aim(&self, player: u32) -> Result<Option<([f32; 3], [f32; 3])>, String> {
         let p = self.players.ok_or_else(|| unheld(player, "the Players container 0x00DF9B90 (no roster)"))?;
         Ok(p.roster.by_guid(u64::from(player)).map(|o| (o.reticle.aim, o.reticle.origin)))
     }
+    /// The player character's capsule ([`NoiseReads::crouched`]); only a hero round asks (`0x00532669`).
     fn owner_stance(&mut self, guid: u32) -> Result<Option<u32>, String> {
-        Err(unheld(guid, "the physics object FUN_00432740 +0x414"))
+        Ok(Some(u32::from(self.noise.crouched == Some(guid))))
     }
+    /// `FUN_006C2000` outside a net game (`[0x00DFBD75]` = 0): `FUN_0040DD70`, three draws, the last component's first, each
+    /// taken from [0, 1) to [-1, 1).
     fn random_vector(&mut self) -> Result<[f32; 3], String> {
-        Err(unheld(0, "the random vector FUN_006C2000"))
+        let mut v = [0.0; 3];
+        for c in v.iter_mut().rev() {
+            *c = (self.noise.random.next_unit() - 0.5) * 2.0;
+        }
+        Ok(v)
+    }
+    fn lend_random(&mut self, state: &mut mercs2_core::random::Lcg) {
+        std::mem::swap(&mut self.noise.random, state);
     }
     /// `FUN_00665590`: a negative id returns at once (`0x006655A1`); any other sets its bit in `guid`'s `Flags` row
     /// `0x00DF6D08` ([`GuidMap::signature_add`]).
@@ -404,6 +435,13 @@ impl RoundHost for EngineRoundHost<'_> {
     }
     fn delete_queue(&mut self) -> &mut DeleteQueue {
         self.queue
+    }
+    /// Kept for the ModelName deactivate ([`StreamingWorld::round_row`]).
+    fn round_row(&mut self, guid: u32, pooled: Option<bool>) -> Result<(), String> {
+        if self.stream.is_some() {
+            self.stream(guid, "the RuntimeProjectile row")?.round_row(guid, pooled);
+        }
+        Ok(())
     }
     /// `FUN_004F6AB0` on a streamed key ([`StreamingWorld::delete_deactivate`]).
     fn deactivate(&mut self, guid: u32) -> Result<Vec<i16>, String> {
@@ -598,31 +636,27 @@ pub struct EngineFireHost<'a> {
     pub reported: &'a RefCell<BTreeSet<u32>>,
     /// The keys the colour pass drew in the last frame ([`crate::gameplay::GameplaySystems::set_drawn_entities`]).
     pub drawn: &'a BTreeSet<u32>,
-    /// The effects the fire path asked for, in order ([`crate::gameplay::GameplaySystems::take_fx_requests`]).
-    pub fx: &'a mut Vec<FxRequest>,
+    /// The templates the fire path spawns (muzzle flashes, shells), in order; the engine runs the spawn worker with them
+    /// after the step's fire pass ([`crate::game_world::StreamingWorld::execute_fire_spawns`]).
+    pub fx: &'a mut Vec<FireSpawn>,
+    /// Where the game's camera is; `None` without one.
+    pub eye: Option<[f32; 3]>,
 }
 
-/// One effect an object's code started on a template's `RedEffectComponent` (the muzzle flash of a shot), as the render
-/// layer plays it: the effect by name hash, the node of the owner it follows while it lives, and how long it lives.
+/// A template the fire path spawns at a weapon's node (`FUN_006746D0`, `0x0051EC1C` and `0x0051ED01`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FxRequest {
-    /// The template that was instanced (its `RedEffectComponent` named `effect`).
+pub struct FireSpawn {
     pub template: u32,
-    /// `RedEffectComponent.NAME`: the effect asset's name hash.
-    pub effect: u32,
-    /// The key of the object the effect follows (the weapon).
-    pub owner: u32,
-    /// The owner's node the effect is linked to.
-    pub hardpoint: u32,
-    /// The node's matrix when the request was made (D3D row-major).
-    pub frame: [f32; 16],
-    /// `RedEffectComponent.Duration`, seconds.
-    pub duration: f32,
-    /// `RedEffectComponent.ParticlesPerMeter`.
-    pub particles_per_meter: f32,
-    /// `RedEffectComponent.AutoDelete`: the instance goes when the effect ends.
-    pub auto_delete: bool,
+    /// The node's frame when the shot was fired (`FUN_008244D0` of its matrix).
+    pub pos: [f32; 3],
+    pub quat: [f32; 4],
+    /// The weapon and the node of it the spawned object is linked to (`FUN_00649180`, `0x0051EC5F`); `None` for a shell,
+    /// which stays where it was spawned.
+    pub link: Option<(u32, u32)>,
 }
+
+/// `[0x00B9B980]`: a weapon farther than this from every view ejects no shell (`0x0051EC95`).
+const SHELL_DISTANCE: f32 = 20.0;
 
 impl EngineFireHost<'_> {
     fn report(&self, address: u32, what: &str) {
@@ -735,26 +769,28 @@ impl FireHost for EngineFireHost<'_> {
         let template = self.guids.try_borrow().map_err(|_| "the fire host: the GuidMap is borrowed mutably".to_string())?.scene(weapon).map_or(0, |r| r.template);
         Ok(t.effects.get(&template).copied())
     }
-    /// `FUN_006746D0` of the flash template (`0x0051EC1C`): the port plays the effect the template's `RedEffectComponent`
-    /// names ([`FxRequest`]); the template's other components are not instanced. Its child `Light_muzzleflash`
-    /// (`0x80008031`, a PhysicalLink child, `FUN_00673070`) is not ported.
+    /// `FUN_006746D0` of the flash template and its link to the weapon (`0x0051EC1C`–`0x0051EC5F`): a request, run with the
+    /// step's round spawns. The spawn brings the template's effect and its linked children (the light, a launcher's blast out
+    /// of the back of the tube).
     fn muzzle_flash(&mut self, flash: MuzzleFlash) -> Result<(), String> {
-        let t = self.templates.ok_or_else(|| format!("0x{:08X}: the muzzle flash: the weapon templates are not loaded", flash.weapon))?;
-        let Some(red) = t.red_effect.get(&flash.template) else {
-            self.report(0x0067_46D0, &format!("the muzzle flash template 0x{:08X} has no RedEffectComponent; nothing else of a template is instanced (effects stream)", flash.template));
-            return Ok(());
-        };
-        self.report(0x0067_3070, "the muzzle flash's child template Light_muzzleflash 0x80008031 (a PhysicalLink child; lighting stream)");
-        self.fx.push(FxRequest {
+        let m = flash.frame;
+        self.fx.push(FireSpawn {
             template: flash.template,
-            effect: red.effect,
-            owner: flash.weapon,
-            hardpoint: flash.hardpoint,
-            frame: flash.frame,
-            duration: red.duration,
-            particles_per_meter: red.particles_per_meter,
-            auto_delete: red.auto_delete != 0,
+            pos: [m[12], m[13], m[14]],
+            quat: mercs2_core::d3dx::matrix_to_quaternion(&m),
+            link: Some((flash.weapon, flash.hardpoint)),
         });
+        Ok(())
+    }
+    /// The shell's spawn (`0x0051ED01`). Its distance gate reads the record's word per view at `+0x28`, taken as the distance
+    /// from the camera (INFERRED; the record's writer of it is not read).
+    fn shell_eject(&mut self, _weapon: u32, template: u32, frame: [f32; 16]) -> Result<(), String> {
+        let at = [frame[12], frame[13], frame[14]];
+        let near = self.eye.is_some_and(|e| mercs2_core::glam::Vec3::from(e).distance(mercs2_core::glam::Vec3::from(at)) < SHELL_DISTANCE);
+        if !near || template == 0 {
+            return Ok(());
+        }
+        self.fx.push(FireSpawn { template, pos: at, quat: mercs2_core::d3dx::matrix_to_quaternion(&frame), link: None });
         Ok(())
     }
     fn unported(&mut self, u: FireUnported, weapon: u32) {
@@ -803,38 +839,47 @@ mod tests {
             fx: &mut fx,
             reported: &reported,
             drawn: &drawn,
+            eye: None,
         };
         assert_eq!(host.weapon_record(0x8000_7212).unwrap().map(|r| r.byte_20), Some(0x01), "drawn last frame: bit 0 set");
         assert_eq!(host.weapon_record(0x8000_7213).unwrap().map(|r| r.byte_20), Some(0x00), "not drawn: bit 0 clear");
         assert!(host.weapon_record(0x8000_7214).unwrap().is_none(), "no record, no byte");
     }
 
-    /// A flash of the carbine becomes one request on the effect, duration and node its template's `RedEffectComponent` and
-    /// WeaponEffects name; a template without a row makes no request and is reported once.
+    /// A flash of the carbine becomes one spawn of its template at the node's frame, linked to the weapon's node; a shell one
+    /// at its node's frame with no link, and only with the camera nearer than 20 m.
     #[test]
-    fn a_muzzle_flash_becomes_a_request_on_the_templates_effect() {
-        use mercs2_combat::stats::{RedEffect, WeaponEffects};
+    fn a_muzzle_flash_and_a_shell_become_spawns_at_the_weapons_nodes() {
+        use mercs2_combat::stats::WeaponEffects;
         let mut gm = GuidMap::new();
         gm.set_scene(0x4000_5256, SceneRow { pos: [0.0; 3], quat: [0.0, 0.0, 0.0, 1.0], template: 0x8000_7212, state: 0 });
         let gm = RefCell::new(gm);
         let mut t = WeaponTemplates::default();
-        t.effects.insert(0x8000_7212, WeaponEffects { muzzle_flash_hardpoint: 0xB148_6EF3, muzzle_flash_template: 0x8000_AED5, shell_eject_hardpoint: 0, shell_eject_template: 0 });
-        t.red_effect.insert(0x8000_AED5, RedEffect { effect: 0x6ADE_ED35, duration: 0.02, particles_per_meter: 0.0, auto_delete: 1 });
+        t.effects.insert(0x8000_7212, WeaponEffects { muzzle_flash_hardpoint: 0xB148_6EF3, muzzle_flash_template: 0x8000_AED5, shell_eject_hardpoint: 0x3D10_6439, shell_eject_template: 0x9000_0081 });
         let (drawn, reported) = (BTreeSet::new(), RefCell::new(BTreeSet::new()));
         let (mut events, mut camera, mut fx) = (Vec::new(), Vec::new(), Vec::new());
         let (actors, infinite, linked) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-        let mut host = EngineFireHost { guids: &gm, stream: None, templates: Some(&t), actors: &actors, infinite: &infinite, linked: &linked, players: 1, events: &mut events, camera: &mut camera, fx: &mut fx, reported: &reported, drawn: &drawn };
+        let mut host = EngineFireHost { guids: &gm, stream: None, templates: Some(&t), actors: &actors, infinite: &infinite, linked: &linked, players: 1, events: &mut events, camera: &mut camera, fx: &mut fx, reported: &reported, drawn: &drawn, eye: Some([0.0, 2.0, 0.0]) };
         let fx_row = host.weapon_effects(0x4000_5256).unwrap().unwrap();
         assert_eq!((fx_row.muzzle_flash_hardpoint, fx_row.muzzle_flash_template), (0xB148_6EF3, 0x8000_AED5));
-        let frame = [2.0f32; 16];
+        // a quarter turn about up, 5 m ahead of the camera
+        let frame = [0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 5.0, 1.0f32];
         host.muzzle_flash(MuzzleFlash { owner: 0x4000_0001, weapon: 0x4000_5256, template: 0x8000_AED5, hardpoint: 0xB148_6EF3, frame }).unwrap();
-        host.muzzle_flash(MuzzleFlash { owner: 0x4000_0001, weapon: 0x4000_5256, template: 0x8000_0001, hardpoint: 0xB148_6EF3, frame }).unwrap();
+        host.shell_eject(0x4000_5256, 0x9000_0081, frame).unwrap();
+        host.eye = Some([0.0, 2.0, -16.0]);
+        host.shell_eject(0x4000_5256, 0x9000_0081, frame).unwrap();
+        host.eye = None;
+        host.shell_eject(0x4000_5256, 0x9000_0081, frame).unwrap();
+        let quat = mercs2_core::d3dx::matrix_to_quaternion(&frame);
         assert_eq!(
             fx,
-            [FxRequest { template: 0x8000_AED5, effect: 0x6ADE_ED35, owner: 0x4000_5256, hardpoint: 0xB148_6EF3, frame, duration: 0.02, particles_per_meter: 0.0, auto_delete: true }],
-            "one request, on the template's effect; the template without a row makes none"
+            [
+                FireSpawn { template: 0x8000_AED5, pos: [0.0, 2.0, 5.0], quat, link: Some((0x4000_5256, 0xB148_6EF3)) },
+                FireSpawn { template: 0x9000_0081, pos: [0.0, 2.0, 5.0], quat, link: None },
+            ],
+            "the shell 21 m from the camera and the one with no camera are not spawned"
         );
-        assert!(reported.borrow().contains(&0x0067_46D0) && reported.borrow().contains(&0x0067_3070));
+        assert!((quat[1].abs() - 0.5f32.sqrt()).abs() < 1e-6, "turned about up: {quat:?}");
     }
 
     fn host<'a>(
@@ -845,7 +890,7 @@ mod tests {
         fakes: &'a mut BTreeMap<u32, FakeProjectileRow>,
         weapons: &'a BTreeMap<u32, (u32, u32)>,
     ) -> EngineRoundHost<'a> {
-        EngineRoundHost { guids, queue, templates: None, deleting: false, stream: None, players: None, reported, requests, fakes, weapons, listener: None, kill: None }
+        EngineRoundHost { guids, queue, templates: None, deleting: false, stream: None, players: None, reported, requests, fakes, weapons, listener: None, kill: None, noise: NoiseReads::default() }
     }
 
     /// The scene reads answer from the GuidMap: the SceneObject frame (stored i16s, word 1), the state bits,
@@ -963,10 +1008,11 @@ mod tests {
         let t = WeaponTemplates::default();
         h.templates = Some(&t);
         assert_eq!(h.projectile_physics_row(1), Ok(None));
-        // the round spawn's unloaded reads answer no row, each reported once; the spawn mints a key and records its request
-        assert_eq!((h.physical_link_row(1), h.prop_physics_row(1)), (Ok(false), Ok(false)));
+        assert_eq!(h.flight_noise_row(1), Ok(None));
+        // the round spawn's reads of the streaming world's rows wait for one; the spawn mints a key and records its request
+        assert!(h.physical_link_row(1).unwrap_err().contains("no streaming world"));
+        assert!(h.prop_physics_row(1).unwrap_err().contains("no streaming world"));
         assert!(h.model_name_row(1).unwrap_err().contains("no streaming world"), "the ModelName rows are the streaming world's templates");
-        assert!(h.reported.borrow().contains(&0x0053_186A) && h.reported.borrow().contains(&0x0053_1882));
         let xf = WeaponFrame { pos: [0.0; 3], stamp: 0, quat: [0.0; 4] };
         let key = h.spawn(0x8000_0001, &xf).unwrap();
         assert_ne!(key, 0, "the key is minted, not answered as none");
@@ -996,9 +1042,8 @@ mod tests {
     }
 
     /// A player's round through the crate's round spawn `FUN_00531850` on the engine host, as the fire pass's closure calls
-    /// it: the template's PhysicalLink / `_PropPhysics` / ModelName reads answer no row, the poolable round finds the pool
-    /// empty and its key is minted and recorded for the spawn worker; with no worker run there is no SceneObject row, so the
-    /// spawn answers 0 and no RuntimeProjectile is registered.
+    /// it: its first read, the template's PhysicalLink rows, needs the streaming world, so with none the spawn stops there
+    /// with an error naming it, no worker is asked and no RuntimeProjectile is registered.
     #[test]
     fn a_players_round_through_the_engine_host_waits_for_its_worker() {
         use crate::combat::projectile::FlightState;
@@ -1012,8 +1057,8 @@ mod tests {
         let mut params = RoundParams { shooter: 0x4000_4E98, owner: 0x4000_4E98, weapon: 0x4000_5256, player: 0x4000_0014, flags: 2, ..RoundParams::default() };
         let frame = WeaponFrame { pos: [1.0, 2.0, 3.0], stamp: 3, quat: [0.0, 0.0, 0.0, 1.0] };
         let got = spawn_round(&mut world, &mut state, &mut h, 0x8000_569F, &frame, &mut params, |w, s, h, k, p| init_round(w, s, h, &links, &mut |_, _| (false, None), k, p));
-        assert!(got.unwrap_err().contains("ModelName container"), "the round's ModelName read needs the streaming world's templates");
-        assert_eq!(h.requests.len(), 0, "the spawn stopped at its ModelName read, before it asked its worker for a round");
+        assert!(got.unwrap_err().contains("PhysicalLink container"), "the round's PhysicalLink read needs the streaming world's templates");
+        assert_eq!(h.requests.len(), 0, "the spawn stopped at that read, before it asked its worker for a round");
         assert_eq!(world.query::<&crate::combat::components::RuntimeProjectile>().iter().count(), 0, "no round registered");
     }
 }
