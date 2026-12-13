@@ -1273,9 +1273,10 @@ pub trait EngineHost {
     fn object_set_model_name(&mut self, guid: u64, name: &str) {
         let _ = (guid, name);
     }
-    /// `Object.GetLocalizedName(guid)` — the display name (defaults to the object name).
-    fn object_localized_name(&self, guid: u64) -> String {
-        self.object_name(guid)
+    /// `Object.GetLocalizedName(guid)` (`0x005CC250`): the string table's key of the object's name, `None` for none.
+    fn object_localized_name(&self, guid: u64) -> Option<u32> {
+        let _ = guid;
+        None
     }
     /// `Object.IsValid(guid)`.
     fn object_is_valid(&self, guid: u64) -> bool {
