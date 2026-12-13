@@ -211,8 +211,6 @@ pub struct GameScriptHost {
     /// (`FUN_00527380`) push their records here; the gameplay bundle's consumer drains it
     /// ([`crate::gameplay::GameplaySystems::attach_delete_queue`]).
     delete_queue: Rc<RefCell<mercs2_core::delete_queue::DeleteQueue>>,
-    /// Whether the loadout's mounted-weapon gate has been reported (`ScriptLoadout::leave_mounted_weapon`).
-    loadout_mounted_reported: bool,
     /// The fire path's hand-offs already reported by the loadout's dismount ([`ScriptLoadout::dismount`]), once per address.
     loadout_fire_reported: RefCell<std::collections::BTreeSet<u32>>,
     /// Objects currently on fire (`Graphics.FuelTrail.Ignite`/`Extinguish`).
@@ -725,8 +723,6 @@ struct ScriptLoadout<'a> {
     guids: &'a RefCell<GuidMap>,
     events: &'a mut WeaponEventQueue,
     full_logged: &'a mut bool,
-    /// Whether the mounted-weapon gate's report has been printed ([`mercs2_combat::inventory::LoadoutHost::leave_mounted_weapon`]).
-    mounted_reported: &'a mut bool,
     players: &'a mercs2_player::PlayerWorld,
     /// Borrowed per call: the attach's insert goes through the streaming world, which borrows it mutably.
     links: &'a RefCell<mercs2_core::RuntimePhysicalLinks>,
@@ -740,6 +736,44 @@ struct ScriptLoadout<'a> {
 }
 
 impl ScriptLoadout<'_> {
+    /// `FUN_0051DFA0(weapon, [0xDFDB5C] = -1.0, 0)`: [`mercs2_combat::firing::trigger_release`] over the weapon's rows.
+    fn release_trigger(&mut self, world: &World, key: u32) -> Result<(), String> {
+        let (actors, infinite, linked) = crate::round_host::fire_snapshots(world, &self.guids.borrow());
+        let players = self.players.roster.iter().filter(|p| p.viewport != -1).count() as u32;
+        let (mut posted, mut camera) = (Vec::new(), Vec::new());
+        // The release starts no effect and reads no drawn bit: both are the shot's (`0x0051EB80`).
+        let (nothing_drawn, mut no_effects) = (std::collections::BTreeSet::new(), Vec::new());
+        {
+            let mut fire = crate::round_host::EngineFireHost {
+                guids: self.guids,
+                stream: self.stream,
+                templates: None,
+                actors: &actors,
+                infinite: &infinite,
+                linked: &linked,
+                players,
+                events: &mut posted,
+                camera: &mut camera,
+                reported: self.fire_reported,
+                drawn: &nothing_drawn,
+                fx: &mut no_effects,
+            };
+            let mut rows = crate::onfoot::EcsMapperWeapons { world: world, guids: self.guids, host: &mut fire, reported: &mut std::collections::BTreeSet::new() };
+            crate::onfoot::on_records(&mut rows, key, |r, h| {
+                mercs2_combat::firing::trigger_release(r, key, mercs2_combat::firing::RELEASE_AIM, false, h)
+            })?;
+        }
+        for record in posted {
+            if self.events.post(record) == mercs2_core::broadcast::Posted::Full && !*self.full_logged {
+                *self.full_logged = true;
+                println!("[weapon] event queue 0x01271990 full (0x400 records): dropped {record:08X?}");
+            }
+        }
+        if !camera.is_empty() {
+            println!("[unported] FUN_0051DFA0 0x{key:08X}: {} camera message(s) of the release, the camera ring is not the loadout's: dropped", camera.len());
+        }
+        Ok(())
+    }
     fn guids(&self) -> Result<std::cell::Ref<'_, GuidMap>, String> {
         self.guids.try_borrow().map_err(|_| "the GuidMap is borrowed mutably during a loadout call".to_string())
     }
@@ -761,20 +795,25 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     fn key_of(&self, e: Entity) -> Result<u32, String> {
         self.guids()?.key_of(e).ok_or_else(|| format!("the loadout's {e:?} has no key"))
     }
-    /// UNPORTED (user rule 2026-12-05, reported once): the gate reads the weapon in use's RuntimeWeapon row, which this
-    /// host cannot reach (no ECS world in [`mercs2_combat::inventory::LoadoutHost`]). Answered false, so the loadout call
-    /// returns with nothing changed: what retail answers for a weapon that is not reloading (`+0x32 & 1` clear), the only
-    /// case the port reaches while Reload `0x0051F830` is not ported. A reloading weapon (retail: release, `+0x32 &=
-    /// !0x10`, true) would differ.
-    fn leave_mounted_weapon(&mut self, mounted: Entity) -> Result<bool, String> {
-        if !*self.mounted_reported {
-            *self.mounted_reported = true;
-            let key = self.key_of(mounted)?;
-            println!(
-                "[unported] loadout gate 0x0052841C..0x00528465: the weapon in use 0x{key:08X}'s RuntimeWeapon 0x017BEC08 row (+0x26, +0x32) and FUN_0051DFA0 are not read (the loadout host holds no world; weapons stream, after the vehicles stream's inventory.rs): answered false, the loadout call returns unchanged"
-            );
+    /// The mounted-weapon gate (`0x52841C..0x528465`): the weapon in use's RuntimeWeapon row; none, `+0x26 & 3`, or
+    /// `+0x32 & 1` clear answer false; `+0x26 & 0x10` releases the trigger (`FUN_0051DFA0`); then `+0x32 &= !0x10`, true.
+    fn leave_mounted_weapon(&mut self, world: &World, mounted: Entity) -> Result<bool, String> {
+        use mercs2_combat::components::RuntimeWeapon;
+        let (flags, state) = match world.get::<&RuntimeWeapon>(mounted) {
+            Ok(rw) => (rw.flags, rw.state),
+            Err(_) => return Ok(false),
+        };
+        if flags & 3 != 0 || state & 1 == 0 {
+            return Ok(false);
         }
-        Ok(false)
+        if flags & 0x10 != 0 {
+            let key = self.key_of(mounted)?;
+            self.release_trigger(world, key)?;
+        }
+        if let Ok(mut rw) = world.get::<&mut RuntimeWeapon>(mounted) {
+            rw.state &= !0x10;
+        }
+        Ok(true)
     }
     /// `FUN_00520DB0`: the record `{weapon, hash, 0, character}` by the entities' keys. A full queue
     /// (0x520DDF) drops the record, as retail does; the first drop is logged.
@@ -883,41 +922,7 @@ impl mercs2_combat::inventory::LoadoutHost for ScriptLoadout<'_> {
     /// `post_weapon_event`.
     fn dismount(&mut self, world: &mut World, mounted: Entity) -> Result<(), String> {
         let key = self.key_of(mounted)?;
-        let (actors, infinite, linked) = crate::round_host::fire_snapshots(world, &self.guids.borrow());
-        let players = self.players.roster.iter().filter(|p| p.viewport != -1).count() as u32;
-        let (mut posted, mut camera) = (Vec::new(), Vec::new());
-        // The release starts no effect and reads no drawn bit: both are the shot's (`0x0051EB80`).
-        let (nothing_drawn, mut no_effects) = (std::collections::BTreeSet::new(), Vec::new());
-        {
-            let mut fire = crate::round_host::EngineFireHost {
-                guids: self.guids,
-                stream: self.stream,
-                templates: None,
-                actors: &actors,
-                infinite: &infinite,
-                linked: &linked,
-                players,
-                events: &mut posted,
-                camera: &mut camera,
-                reported: self.fire_reported,
-                drawn: &nothing_drawn,
-                fx: &mut no_effects,
-            };
-            let mut rows = crate::onfoot::EcsMapperWeapons { world: &*world, guids: self.guids, host: &mut fire, reported: &mut std::collections::BTreeSet::new() };
-            crate::onfoot::on_records(&mut rows, key, |r, h| {
-                mercs2_combat::firing::trigger_release(r, key, mercs2_combat::firing::RELEASE_AIM, false, h)
-            })?;
-        }
-        for record in posted {
-            if self.events.post(record) == mercs2_core::broadcast::Posted::Full && !*self.full_logged {
-                *self.full_logged = true;
-                println!("[weapon] event queue 0x01271990 full (0x400 records): dropped {record:08X?}");
-            }
-        }
-        if !camera.is_empty() {
-            println!("[unported] FUN_0051DFA0 0x{key:08X}: {} camera message(s) of the release, the camera ring is not the loadout's: dropped", camera.len());
-        }
-        Ok(())
+        self.release_trigger(world, key)
     }
     /// `FUN_00519C50` and the VM prelude before it (`0x0061A954..0x0061A977`): the weapons stream's weapon-event
     /// dispatch, not ported. One line naming it and its inputs; the detach goes on as after a dispatch that did nothing.
@@ -962,6 +967,19 @@ fn yaw_degrees(q: [f32; 4]) -> f32 {
     f64::from(side).atan2(f64::from(ahead)) as f32 * 57.295_78
 }
 
+/// A step of the primary weapon change ([`GameScriptHost::weapon_switch`]).
+#[derive(Clone, Copy, Debug)]
+pub enum WeaponSwitchStep {
+    /// `FUN_00527950` (PrimarySwitch).
+    Primary,
+    /// `FUN_00527670` (the clip event `stowweaponright`).
+    Commit,
+    /// `0x52A170` (the clip events `equipweaponright` / `equipweaponleft`).
+    FinishEquip,
+    /// An action other than the pending equip action begins (`0x51C2B2`).
+    ActionBegin(u32),
+}
+
 impl GameScriptHost {
     /// The EquipmentLink complete `FUN_00667210` on `holder` with its walk run over the script host's loadout host
     /// ([`mercs2_combat::inventory::equipment_link_complete_with`]): `world` is the caller's borrow of the ECS world.
@@ -972,7 +990,6 @@ impl GameScriptHost {
             guids: &guids,
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
-            mounted_reported: &mut self.loadout_mounted_reported,
             fire_reported: &self.loadout_fire_reported,
             players: &players,
             links: &links,
@@ -980,6 +997,29 @@ impl GameScriptHost {
             delete_queue: &queue,
         };
         mercs2_combat::inventory::equipment_link_complete_with(world, &mut host, holder)
+    }
+
+    /// One step of the primary weapon change over the script host's loadout host ([`mercs2_combat::switch`]); `world` is
+    /// the caller's borrow of the ECS world. The answer of the step (PrimarySwitch's and the equip's boolean; true for the others).
+    pub fn weapon_switch(&mut self, world: &mut World, holder: Entity, step: WeaponSwitchStep, ports: &mut mercs2_combat::switch::SwitchPorts) -> Result<bool, String> {
+        let (guids, links, players, stream, queue) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone(), self.delete_queue.clone());
+        let players = players.borrow();
+        let mut host = ScriptLoadout {
+            guids: &guids,
+            events: &mut self.weapon_events,
+            full_logged: &mut self.weapon_events_full_logged,
+            fire_reported: &self.loadout_fire_reported,
+            players: &players,
+            links: &links,
+            stream: stream.as_deref(),
+            delete_queue: &queue,
+        };
+        match step {
+            WeaponSwitchStep::Primary => mercs2_combat::switch::primary_switch(world, &mut host, holder, None, ports),
+            WeaponSwitchStep::Commit => mercs2_combat::switch::commit(world, &mut host, holder, None, ports).map(|()| true),
+            WeaponSwitchStep::FinishEquip => mercs2_combat::switch::finish_equip(world, &mut host, holder, ports).map(|()| true),
+            WeaponSwitchStep::ActionBegin(action) => mercs2_combat::switch::on_action_begin(world, &mut host, holder, action, ports).map(|()| true),
+        }
     }
 
     pub fn new(level: impl Into<String>) -> Self {
@@ -1053,7 +1093,6 @@ impl GameScriptHost {
             sound_tables: None,
             weapon_events_full_logged: false,
             delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
-            loadout_mounted_reported: false,
             loadout_fire_reported: RefCell::new(std::collections::BTreeSet::new()),
             burning: std::collections::HashSet::new(),
             health: HashMap::new(),
@@ -2982,7 +3021,6 @@ impl EngineHost for GameScriptHost {
             guids: &guids,
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
-            mounted_reported: &mut self.loadout_mounted_reported,
             fire_reported: &self.loadout_fire_reported,
             players: &players,
             links: &links,
@@ -3038,7 +3076,6 @@ impl EngineHost for GameScriptHost {
             guids: &guids,
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
-            mounted_reported: &mut self.loadout_mounted_reported,
             fire_reported: &self.loadout_fire_reported,
             players: &players,
             links: &links,
@@ -3069,7 +3106,6 @@ impl EngineHost for GameScriptHost {
             guids: &guids,
             events: &mut self.weapon_events,
             full_logged: &mut self.weapon_events_full_logged,
-            mounted_reported: &mut self.loadout_mounted_reported,
             fire_reported: &self.loadout_fire_reported,
             players: &players,
             links: &links,
@@ -4528,7 +4564,6 @@ mod tests {
             guids: &guids,
             events: &mut sh.weapon_events,
             full_logged: &mut sh.weapon_events_full_logged,
-            mounted_reported: &mut sh.loadout_mounted_reported,
             fire_reported: &sh.loadout_fire_reported,
             players: &roster,
             links: &links,
@@ -4543,7 +4578,7 @@ mod tests {
     /// mounted-weapon gate (`0x0052841C..0x00528465`) is reported once and answers false, so the call returns with the
     /// record unchanged and the game goes on (user rule 2026-12-05), as retail does for a weapon that is not reloading.
     #[test]
-    fn a_loadout_call_with_the_gun_in_use_reports_and_returns_unchanged() {
+    fn a_loadout_call_with_a_gun_in_use_that_is_not_reloading_returns_unchanged() {
         use mercs2_combat::components::RuntimeInventory;
         let mut sh = GameScriptHost::new("vz");
         let mut ecs = World::new();
@@ -4563,7 +4598,6 @@ mod tests {
             guids: &guids,
             events: &mut sh.weapon_events,
             full_logged: &mut sh.weapon_events_full_logged,
-            mounted_reported: &mut sh.loadout_mounted_reported,
             fire_reported: &sh.loadout_fire_reported,
             players: &roster,
             links: &links,
@@ -4573,16 +4607,13 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(mercs2_combat::inventory::select_primary(&mut ecs, &mut host, holder, Some(other)), Ok(()));
             assert_eq!(*ecs.get::<&RuntimeInventory>(holder).unwrap(), start, "the gated call changes nothing");
-            assert!(*host.mounted_reported, "reported");
         }
         assert_eq!(mercs2_combat::inventory::equip_primary(&mut ecs, &mut host, holder, other, true), Ok(()));
         assert_eq!(*ecs.get::<&RuntimeInventory>(holder).unwrap(), start, "the gated call changes nothing");
         // negative: with no weapon in use the gate is not asked (nothing reported); the select of the primary it already
         // holds then returns at 0x527B01
         ecs.get::<&mut RuntimeInventory>(holder).unwrap().weapon_in_use = None;
-        *host.mounted_reported = false;
         assert_eq!(mercs2_combat::inventory::select_primary(&mut ecs, &mut host, holder, Some(gun)), Ok(()));
-        assert!(!*host.mounted_reported, "no weapon in use: the gate is not asked");
     }
 
     /// A named, awake, realized world object the way a layer load and its activation leave one: a
