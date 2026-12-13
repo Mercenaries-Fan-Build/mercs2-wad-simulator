@@ -93,6 +93,8 @@ impl BootSaveState {
 pub struct GameScriptHost {
     /// `Object.SetName` names: name → guid.
     by_name: HashMap<String, u64>,
+    /// The frame's pressed, held and released pad bits, from the input record ([`EngineHost::set_pad_bits`]).
+    pad_bits: (u64, u64, u64),
     /// The last `Object.SetName` name of each guid.
     object_names: HashMap<u64, String>,
     /// The template name each `Pg.Spawn` by name was given.
@@ -1136,6 +1138,7 @@ impl GameScriptHost {
         let door_sound_category = door_ring.register().expect("a new ring has a free category");
         GameScriptHost {
             by_name: HashMap::new(),
+            pad_bits: (0, 0, 0),
             object_names: HashMap::new(),
             spawn_templates: HashMap::new(),
             stream: None,
@@ -2428,6 +2431,31 @@ impl GameScriptHost {
 }
 
 impl EngineHost for GameScriptHost {
+    /// The local player's slot 0. The slot's let-through mask is all bits: what the exe writes to it is not read yet
+    /// (the GUI clears it in menus, `gui_widgets/README.md`), so gameplay answers every button.
+    fn pad_state(&self, slot: u8) -> Option<mercs2_script::PadState> {
+        if slot != 0 {
+            return None;
+        }
+        let player = self.player();
+        let local = player.roster.local()?;
+        let (pressed, held, released) = self.pad_bits;
+        Some(mercs2_script::PadState {
+            pressed,
+            held,
+            released,
+            mask: u64::MAX,
+            input_enabled: local.input_enabled,
+            input_enabled_secondary: local.input_enabled_secondary,
+        })
+    }
+    fn player_slot(&self, guid: u64) -> Option<u8> {
+        let player = self.player();
+        (player.roster.local()?.guid == guid).then_some(0)
+    }
+    fn set_pad_bits(&mut self, pressed: u64, held: u64, released: u64) {
+        self.pad_bits = (pressed, held, released);
+    }
     fn log(&mut self, source: &str, msg: &str) {
         if source == "lua" {
             self.lua_log_lines += 1;
