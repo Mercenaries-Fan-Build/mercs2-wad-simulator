@@ -552,7 +552,6 @@ impl GameRuntime {
         // Reader 6 of the hit ring, after the marks have said which hits they gave a puff.
         self.read_effect_hits();
         self.read_sound_hits();
-        self.ai.borrow_mut().tick(world);
         self.water.tick(world, dt);
         self.decal.update(dt);
         // The marks on objects go where their nodes are now; one whose object is gone goes with it.
@@ -906,36 +905,6 @@ mod tests {
         rt.push_impact(crate::combat::Impact::from_hit(hit, Vec3::ZERO, Vec3::Z, false));
         assert!(rt.take_render_impacts().is_empty(), "a ground bullet has no port puff");
         assert_eq!(rt.decal.pool.live_count(), 0, "and no mark");
-    }
-
-    /// The AI perception update runs through `GameRuntime::tick`: a hostile observer in range makes the
-    /// target's perception record show a hostile-aware observer — proving the recovered AI mechanism is
-    /// wired into the per-frame game update alongside the fleet, idle until AI entities exist.
-    #[test]
-    fn tick_runs_ai_perception_over_the_world() {
-        use crate::ai::{AiFaction, Perception, PerceptionRecord, Stimulus, Target};
-
-        let audio = Rc::new(RefCell::new(AudioEngine::default()));
-        let mut rt = GameRuntime::new(audio, Rc::new(RefCell::new(crate::ai::AiWorld::new())), Rc::new(RefCell::new(crate::population::PopulationWorld::new())), Rc::new(RefCell::new(mercs2_core::GuidMap::new())));
-        rt.ai.borrow_mut().set_relation(1, 2, -100); // faction 1 hostile to 2
-
-        let mut world = World::new();
-        world.spawn((Perception::default(), Transform::from_translation(Vec3::ZERO), AiFaction(1)));
-        let watched = world.spawn((
-            PerceptionRecord::default(),
-            Target::default(),
-            Stimulus::default(),
-            Transform::from_translation(Vec3::new(30.0, 0.0, 0.0)),
-            AiFaction(2),
-        ));
-
-        let links = std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new());
-        let frame = rt.frame([None; mercs2_core::hibernation::MAX_VIEWERS], &links);
-        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &frame, 1.0 / 60.0);
-        assert_eq!(
-            world.get::<&PerceptionRecord>(watched).unwrap().hostile_aware, 1,
-            "AI perception must run through the runtime tick"
-        );
     }
 
     /// The decal pool ages through `GameRuntime::tick` (proving `decal.update` is wired into the
