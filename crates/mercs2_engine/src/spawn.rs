@@ -335,6 +335,11 @@ pub struct HumanAnimationControllerNEW {
     stagger_heading: Option<f32>,
     /// Physics actor `+0x1E0..+0x21C`: the root motion a driven action moves the body by.
     pub root_motion: Option<RootMotion>,
+    /// The local pose the Result root last answered, the body's transform then and the frame's time, and the one before: what his
+    /// ragdoll starts from (`0x43E350` keeps the bones' places of the last two frames) and takes the bones without a body from.
+    pub shown: [Option<ShownPose>; 2],
+    /// This Update's, until its transform is put beside it.
+    fresh_pose: Option<std::sync::Arc<[mercs2_anim::graph::BonePose]>>,
 }
 
 /// `RuntimeAnimationParams` (`0x017BF428`, `0x28` bytes), the fields the port's writers set. `+0x04` (the normalised time of the
@@ -414,17 +419,12 @@ pub struct ActionInput {
     held: Option<u32>,
     /// The physics actor's transform (vtable `+0x134`), the start of a driven action's root motion.
     start: mercs2_core::Transform,
-    /// A dead man whose ragdoll would run: the row is the lying pose (STAND-IN, [`REST_FALL`]).
-    resting: bool,
+    /// He is dead and his action's ragdoll word is `FULL`: his ragdoll poses him, the controller keeps what it plays.
+    ragdoll_now: bool,
     /// The human's skeleton, whose bone table the masks are looked up in.
     skeleton: std::sync::Arc<CivSkeleton>,
 }
 
-/// `pandemic_hash_m2("KnockedDown")`.
-const STANCE_KNOCKED_DOWN: u32 = 0x3536_5D24;
-/// STAND-IN, no value of the exe: the seconds a dead man takes from the pose he is in to the lying one, about what his middle
-/// takes to drop a metre (`sqrt(2 / 9.81)`).
-const REST_FALL: f32 = 0.45;
 
 /// The root motion of a driven action: the actor's transform at the switch (`+0x1E4`, `0x427A50`) and the clip's root since
 /// (`+0x204`, `0x427B20`).
@@ -498,14 +498,15 @@ impl HumanAnimationControllerNEW {
     ///    (`0x68B121..0x68B236`).
     ///
     /// Not run, each logged once by address: the composite handles and the partial body masks (`0x68AF63`), for which the
-    /// controller keeps what it plays; the ragdoll an `ON_END` action starts when two frames are left (`0x690F50`). STAND-IN for
-    /// that ragdoll: a man in `Die` or `Dead`, whose handles have no clip, blends into the lying pose ([`REST_FALL`]). The snapshot's capture
+    /// controller keeps what it plays; a living man's ragdoll (`0x690F50` for `KnockDown` and the melee falls). A dead man's starts here: for a `FULL` action
+    /// (`Die`, `Dead`) at once, for an `ON_END` one when two frames of its clip are left ([`crate::ragdoll::Start`]). The snapshot's capture
     /// flag of `0x68B7C7` and the stance node's event `0x238009A9` (`0x68ACA7`) are not modelled.
     fn action_update(&mut self, dt: f32, input: ActionInput, out: &mut ControllerUpdate) -> Result<(), String> {
         use mercs2_anim::graph::{GlobalSrt, TRACK_RELEASE};
         use mercs2_formats::anim_select::HANDLE_NONE;
-        if input.resting {
-            out.unported.push(0x0069_0F50);
+        if input.ragdoll_now {
+            out.ragdoll = Some(crate::ragdoll::Start::Full);
+            return Ok(());
         }
         if let Some(a) = input.held {
             out.unported.push(a);
@@ -574,7 +575,7 @@ impl HumanAnimationControllerNEW {
         // 0x68B8D0 -> 0x745790
         if node.ragdoll_at_end && node.sampler.rate * (dt * 2.0) + node.sampler.time >= duration {
             node.ragdoll_at_end = false;
-            out.unported.push(0x0069_0F50);
+            out.ragdoll = Some(crate::ragdoll::Start::AtEnd);
         }
         if node.sampler.flags & SAMPLER_WRAPPED != 0 {
             out.posts.push([self.guid, EVENT_COMPLETE, 0]);
@@ -819,12 +820,14 @@ pub struct ControllerUpdate {
     pub posts: Vec<crate::subscriber_queue::AiMessage>,
     /// The clip events the action's sampler queued.
     pub clip_events: Vec<mercs2_anim::graph::QueuedClipEvent>,
+    /// His action asks for his ragdoll.
+    pub ragdoll: Option<crate::ragdoll::Start>,
 }
 
 /// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
 pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 22] = [
     (0x0074_3CE5, "an action whose handle has no AnimationLookup row (retail samples the \"no clip\" pose): the controller keeps what it plays", "anim"),
-    (0x0069_0F50, "the human's ragdoll (PhysicsActorRagdoll 0x17BF928): STAND-IN, a dead man blends into the shipped KnockedDown Idle pose and lies still; any other ragdoll action keeps what it plays", "anim / physics"),
+    (0x0069_0F50, "the human's ragdoll (PhysicsActorRagdoll 0x17BF928): a living man's (KnockDown, the melee falls) and the way back out of it 0x6910A0 are not run, he keeps what he plays", "anim / physics"),
     (0x0068_AF63, "an ActionTable row that plays on a part of the body (its ActionMask and LocomotionMask, 0x7381D0) over a civilian stance node: not run, the controller keeps what it plays (a soldier node runs the split)", "anim"),
     (0x0068_ACF2, "an ActionTable row with one of the five composite handles (0x7437B0, 0x741250, 0x741950, 0x742D10): not run, the controller keeps what it plays", "anim"),
     (0x0068_A057, "the transition record's old action 0x502CD7E4: the event post 0x4F2280 of 0x689FF0 (its consumer is not read)", "unassigned"),
@@ -893,6 +896,8 @@ impl HumanAnimationControllerNEW {
             stagger_age: 0.0,
             stagger_heading: None,
             root_motion: None,
+            shown: [None, None],
+            fresh_pose: None,
         }
     }
 
@@ -1878,6 +1883,9 @@ pub trait ControllerWorld {
     fn is_player(&self, guid: u32) -> bool;
 }
 
+/// A pose a human's controller showed: its locals, the body's transform and the frame's time.
+pub type ShownPose = (std::sync::Arc<[mercs2_anim::graph::BonePose]>, mercs2_core::Transform, f32);
+
 /// What [`ControllerWorld::action_clip`] answers.
 pub type ActionClip = (mercs2_anim::graph::Sampler, std::sync::Arc<mercs2_formats::anim::AnimClip>, std::sync::Arc<mercs2_anim::graph::BoneTable>);
 
@@ -1910,17 +1918,11 @@ fn action_input(
         ..Default::default()
     };
     let restart = params.as_mut().is_some_and(|p| std::mem::take(&mut p.restart));
-    let Some(mut row) = world.action_row(&key) else { return Ok(None) };
+    let Some(row) = world.action_row(&key) else { return Ok(None) };
     let ragdoll = ecs.get::<&mercs2_player::state_table::HsmRecords>(entity).ok().and_then(|r| r.current_action().map(|a| a.ragdoll)).unwrap_or(0);
-    // STAND-IN for the ragdoll (0x690F50) that carries `Die` and `Dead`, whose handles have no clip: the shipped pose of a
-    // man lying knocked down, held still.
-    let resting = ragdoll == RAGDOLL_FULL && matches!(hsm.action, crate::gameplay::HUMAN_DIE | ACTION_DEAD);
-    if resting {
-        let Some(down) = world.action_row(&ActionKey { stance: STANCE_KNOCKED_DOWN, action: mercs2_formats::anim_select::ACTION_IDLE, ..Default::default() }) else { return Ok(None) };
-        row = down;
-    }
+    let ragdoll_now = ragdoll == RAGDOLL_FULL && matches!(hsm.action, crate::gameplay::HUMAN_DIE | ACTION_DEAD);
     let (mut clip, mut held, mut fade) = (None, None, None);
-    if c.switches(&row, restart) {
+    if !ragdoll_now && c.switches(&row, restart) {
         if row.handle != HANDLE_NONE {
             if COMPOSITE_HANDLES.contains(&row.handle) {
                 held = Some(0x0068_ACF2);
@@ -1930,20 +1932,15 @@ fn action_input(
                 clip = world.action_clip(ecs, entity, guid, row.handle, rng)?;
                 if clip.is_none() {
                     held = Some(if ragdoll == RAGDOLL_FULL { 0x0069_0F50 } else { 0x0074_3CE5 });
-                } else if let (true, Some((sampler, ..))) = (resting, clip.as_mut()) {
-                    sampler.set_rate(0.0);
                 }
             }
         }
         if let Some(p) = params.as_mut().filter(|p| p.fade >= 0.0 && held.is_none()) {
             fade = Some(std::mem::replace(&mut p.fade, -1.0));
         }
-        if resting {
-            fade = Some(REST_FALL);
-        }
     }
     let skeleton = world.skeleton(guid)?;
-    Ok(Some(ActionInput { stance: hsm.stance, action: hsm.action, row, fade, restart, ragdoll, clip, held, start, resting, skeleton }))
+    Ok(Some(ActionInput { stance: hsm.stance, action: hsm.action, row, fade, restart, ragdoll, clip, held, start, ragdoll_now, skeleton }))
 }
 
 /// The player's physics-actor fields the move `0x428C70` writes and the soldier node reads (`0x73CC40`), as the port's
@@ -2051,7 +2048,7 @@ pub fn update_human_controllers(
             let mut reads = DispatchReads { speeds, orientation, rng: &mut *rng, soldier: &mut build };
             c.update(dt, &frame, &mut rt, &mut reads, &mut node_update).map_err(|e| format!("0x689980 (human 0x{guid:08X}): {e}"))?
         };
-        let ControllerUpdate { dispatched, released, captures: _, mut unported, civ_update, posts, clip_events: action_events } = update;
+        let ControllerUpdate { dispatched, released, captures: _, mut unported, civ_update, posts, clip_events: action_events, ragdoll } = update;
         clip_events.extend(action_events);
         let mut stance_unported = Vec::new();
         if matches!(c.node, Some(StanceNode::Soldier(_))) {
@@ -2079,6 +2076,9 @@ pub fn update_human_controllers(
             };
             write_palette(ecs, entity, palette);
         }
+        if let (Some(p), Ok(t)) = (c.fresh_pose.take(), ecs.get::<&mercs2_core::Transform>(entity)) {
+            c.shown = [Some((p, *t, dt)), c.shown[0].take()];
+        }
         for a in delivered.remove(&guid).unwrap_or_default().into_iter().chain(node_unported).chain(stance_unported) {
             if !unported.contains(&a) {
                 unported.push(a);
@@ -2089,7 +2089,7 @@ pub fn update_human_controllers(
             released_wrappers.push(p.wrapper);
             world.release(p).map_err(|e| format!("0x6320B0 (human 0x{guid:08X}): {e}"))?;
         }
-        out.push(ControllerPass { guid, dispatched, released_wrappers, unported, clip_events, posts });
+        out.push(ControllerPass { guid, dispatched, released_wrappers, unported, clip_events, posts, ragdoll });
     }
     Ok(out)
 }
@@ -2146,6 +2146,7 @@ pub fn civ_step(
     let inputs = c.civ_inputs.clone().ok_or_else(|| format!("civilian 0x{guid:08X} was spawned without its civilian reads"))?;
     let sk = &inputs.skeleton;
     let Some(pose) = controller_pose(c, sk, records, &|clip| inputs.anims.get(&clip).cloned(), unported)? else { return Ok(None) };
+    c.fresh_pose = Some(pose.as_slice().into());
     Ok(Some(civ_palette_of(sk, records, pose.as_slice())?))
 }
 
@@ -2280,6 +2281,7 @@ pub fn soldier_step(
         return Err(format!("soldier 0x{guid:08X}: its stance node is not a soldier node"));
     }
     let Some(pose) = controller_pose(c, sk, records, clips, unported)? else { return Ok(None) };
+    c.fresh_pose = Some(pose.as_slice().into());
     Ok(Some(civ_palette_of(sk, records, pose.as_slice())?))
 }
 
@@ -2348,6 +2350,8 @@ pub struct ControllerPass {
     pub clip_events: Vec<mercs2_anim::graph::QueuedClipEvent>,
     /// The messages its action posted to the state machine's ring `0x423D10`; the caller posts them.
     pub posts: Vec<crate::subscriber_queue::AiMessage>,
+    /// His action asks for his ragdoll ([`crate::ragdoll::update`]).
+    pub ragdoll: Option<crate::ragdoll::Start>,
 }
 
 /// A standard 4-wheel car layout (front steered/unpowered, rear powered) — the hardpoints
@@ -2526,7 +2530,7 @@ mod tests {
         assert_eq!(world.get::<&ModelRef>(npc).unwrap().model, 0x0D0B_8CF5);
         assert_eq!(world.get::<&AiFaction>(npc).unwrap().0, 0x8000_56C5, "the template's Association, raw");
         assert!(world.get::<&Perception>(npc).is_err(), "no AI component without the template's decoded records");
-        assert!(world.get::<&crate::combat::Ragdollable>(npc).is_err(), "no ragdoll at spawn");
+        assert!(world.get::<&crate::ragdoll::Ragdolled>(npc).is_err(), "no ragdoll at spawn");
     }
 
     /// The default state's two hashes are the names the exe's constants carry, and so are the creation's others.
