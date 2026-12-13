@@ -6401,6 +6401,21 @@ impl HavokGame {
         self.cars.get(&guid)
     }
 
+    /// What the owner's rebuild `0x4325C0` saves of the old body before it takes the bodies out (`[owner+0x48]`: the
+    /// first body's linear velocity at `+4`, its angular velocity at `+0x10`): the first body of the car `guid`, else of
+    /// the unit `unit`, when it is not fixed. `None` for an owner without a moving first body.
+    pub fn owner_motion(&self, world: &HavokWorld, guid: u32, unit: u64) -> Option<([f32; 3], [f32; 3])> {
+        let first = match self.cars.get(&guid) {
+            Some(car) => *car.bodies.first()?,
+            None => *self.units.get(&unit)?.bodies.first()?,
+        };
+        if world.is_fixed(first) {
+            return None;
+        }
+        let m = world.motion(first);
+        Some((m.linear_velocity().to_array(), m.angular_velocity().to_array()))
+    }
+
     /// The car owner's slot `+0x70`, `FUN_004383F0`: the material under the wheel that counts most, 0 for none. A wheel in
     /// contact counts 10, twice that when it does not steer; the first of the most wins, and wheel 0 without any. Only a
     /// terrain cell has materials (`0x41D420`: owner slot `+0xB8` answers 1 on vtable `0xBAA0A0` and 0 on the car's, the
