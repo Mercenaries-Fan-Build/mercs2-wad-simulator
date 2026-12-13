@@ -1740,6 +1740,17 @@ pub fn load_streaming_world_data(
 /// The scene and ECS world a step presents entities in; `None` for a headless step.
 type Presentation<'a> = Option<(&'a mut crate::scene::Scene, &'a mut mercs2_core::World)>;
 
+/// What [`StreamingWorld::entrance_enter`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntranceEntered {
+    /// The rider took the seat.
+    Seated(u32),
+    /// The seat's immediate call answered false (`0x539FF0`).
+    NotSeated,
+    /// A failed test of `0x538FE0` (`0x53934E`..`0x5393A3`): the kind-1 link event it posts, for the caller to post.
+    Refused(crate::subscriber_queue::LinkEvent),
+}
+
 /// One seat change of the immediate seat or the immediate exit ([`StreamingWorld::immediate_seat`],
 /// [`StreamingWorld::immediate_exit`]): the rider, the seat it left and the seat it took (each `None` for on foot),
 /// and the link events the change posts through `0x4239F0`, in order, and the AI ring messages it posts before them
@@ -2778,6 +2789,8 @@ pub struct StreamingWorld {
     /// The RuntimeEntranceLink relation `0xDF9210`: vehicle → entrance object rows, which the spawn worker's
     /// EntranceLink loop adds ([`Self::spawn_entrances`]).
     entrance_links: mercs2_core::RuntimeEntranceLinks,
+    /// The unread parts of the entrance chain already named ([`Self::unported_once`]).
+    entrance_logged: std::cell::RefCell<std::collections::BTreeSet<&'static str>>,
     /// The RiderLink relation `0xDF8408` (seat → rider), the templates' rows first ([`Self::new`]); the spawn worker's
     /// RiderLink loop and its SeatLink loop's `Rider` arm add to it ([`Self::spawn_riders`], [`Self::spawn_seats`]).
     rider_links: mercs2_core::RiderLinks,
@@ -3138,6 +3151,7 @@ impl StreamingWorld {
             lent: None,
             links: None,
             entrance_links: mercs2_core::RuntimeEntranceLinks::new(),
+            entrance_logged: std::cell::RefCell::new(std::collections::BTreeSet::new()),
             rider_links,
             seat_links,
             placed_riders: std::collections::HashMap::new(),
@@ -6129,6 +6143,142 @@ impl StreamingWorld {
         let entity = self.guids.borrow().entity_of(rider);
         let Some(e) = entity else { return Ok(false) };
         self.with_ecs(&format!("0x00520EF0 (0xDF9990, 0x{rider:08X})"), |_, world| Ok(world.get::<&mercs2_core::HumanState>(e).is_ok()))
+    }
+
+    /// Names an unread part once: one stderr line per `part` for the life of the world.
+    fn unported_once(&self, part: &'static str, line: impl FnOnce() -> String) {
+        if self.entrance_logged.borrow_mut().insert(part) {
+            eprintln!("[unported] {}", line());
+        }
+    }
+
+    /// The RuntimeEntranceUsable rows `0xDF9D90` the player's entrance list walks (`0x6A8200`), one per entrance object
+    /// whose EntranceParameters `+0` (`UseDistance`) is above `[0xB9B690]` = 0.0 (the listener complete `0x66A830`
+    /// writes the row, `0x649180(0xDF9D90, entrance, 0, 0, &EntranceParameters)`), in the RuntimeEntranceLink rows' order,
+    /// each with its vehicle (the link's owner) and its transform (`0x665AF0`: the RuntimeSceneObject record, else the
+    /// SceneObject row). The listener's activation gate (an entrance wakes with its vehicle's RuntimeEntranceLink child
+    /// walk, `0x4F7D04`..`0x4F8016`) is not ported: a row exists while the entrance object does.
+    pub fn entrance_usable_rows(&self) -> Vec<crate::entrance_use::UsableEntrance> {
+        self.unported_once("entrance-activation", || {
+            "0x66A830 the EntranceParameters listener's complete / 0x66A960 deactivate: a RuntimeEntranceUsable row (0xDF9D90) exists while its entrance object does, not only while the vehicle's entrance walk has woken it (0x4F7D04..0x4F8016)".to_string()
+        });
+        let guids = self.guids.borrow();
+        self.entrance_links
+            .rows()
+            .filter_map(|(vehicle, entrance, _)| {
+                let p = self.entrance_parameters(entrance)?;
+                if !(p.use_distance > crate::entrance_use::FLOOR) {
+                    return None;
+                }
+                let row = guids.scene(entrance).map(|r| r.pos).zip(guids.scene_rotation(entrance));
+                let frame = crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(entrance), row)?;
+                Some(crate::entrance_use::UsableEntrance { entrance, vehicle, radius: p.use_distance, flags: p.flags, position: frame.pos })
+            })
+            .collect()
+    }
+
+    /// The model node (`HardPoint`) `entrance` hangs from: its RuntimeEntranceLink row's record.
+    pub fn entrance_hard_point(&self, entrance: u32) -> Option<u32> {
+        self.entrance_links.rows().find(|&(_, attached, _)| attached == entrance).map(|(_, _, r)| r.hardpoint)
+    }
+
+    /// The vehicle `entrance` belongs to: its RuntimeEntranceLink row's owner.
+    pub fn entrance_vehicle(&self, entrance: u32) -> Option<u32> {
+        self.entrance_links.owner_of(entrance)
+    }
+
+    /// `key`'s transform as GetTransform `0x665AF0` answers it: position and rotation quaternion.
+    pub fn transform_of(&self, key: u32) -> Option<([f32; 3], [f32; 4])> {
+        let guids = self.guids.borrow();
+        let row = guids.scene(key).map(|r| r.pos).zip(guids.scene_rotation(key));
+        crate::link_tree::LinkFrame::get_transform(guids.runtime_scene(key), row).map(|f| (f.pos, f.quat))
+    }
+
+    /// The entrance choice `0x5333C0` among the listed entrances (`player+0x4B0[]`), with `0x533360`'s seat test. Per
+    /// entrance: an EntranceParameters record; its vehicle (RuntimeEntranceLink owner) upright (`0x537670`,
+    /// [`crate::entrance_use::vehicle_upright`]); a seat for the hero ([`Self::entrance_seat`]). The entrance's
+    /// distance² is read to `hero_position`. Answers the entrance the least-distance rule picks
+    /// ([`crate::entrance_use::choose`]) and the seat it leads to.
+    ///
+    /// Unread, named once: `0x53E600` (a ladder entrance, EntranceParameters bit 2), `0x6C0A40` and `0x536590`
+    /// (SecuROM splits, bodies not read): each is taken as passing.
+    pub fn entrance_choice(&self, listed: &[u32], hero: u32, hero_position: [f32; 3], preferred_vehicle: u32) -> Option<(u32, u32)> {
+        let mut candidates = Vec::new();
+        for &entrance in listed {
+            let Some(p) = self.entrance_parameters(entrance) else { continue };
+            let Some(vehicle) = self.entrance_links.owner_of(entrance) else { continue };
+            if p.flags & crate::entrance_use::FLAG_LADDER != 0 {
+                self.unported_once("53e600", || "0x53E600 (the entrance choice's test of a bLadder entrance, a SecuROM split): taken as passing".to_string());
+            }
+            self.unported_once("536590", || "0x536590 and 0x6C0A40 (the entrance choice's tests, SecuROM splits): taken as passing".to_string());
+            if !crate::entrance_use::vehicle_upright(self.transform_of(vehicle).map(|t| t.1)) {
+                continue;
+            }
+            let Some(at) = self.transform_of(entrance).map(|t| t.0) else { continue };
+            if self.entrance_seat(entrance, hero).is_none() {
+                continue;
+            }
+            candidates.push(crate::entrance_use::Candidate {
+                entrance,
+                vehicle,
+                distance_squared: crate::entrance_use::distance_squared(at, hero_position),
+                use_distance: p.use_distance,
+            });
+        }
+        let entrance = crate::entrance_use::choose(&candidates, preferred_vehicle)?;
+        Some((entrance, self.entrance_seat(entrance, hero)?))
+    }
+
+    /// `0x533630(entrance, hero)`: the seat an entrance leads to. Its vehicle is the RuntimeEntranceLink row's owner
+    /// (`0x5336AA`..`0x5336B6`); the seats are the vehicle's SeatLink rows in the cursor's order (`0x6499F0(&0xDF8188,
+    /// vehicle, 0, 1)`), and the first one that is free (`0x536640`, taken as no rider in it), is not bound for by a rider
+    /// of another seat (`0x5366A0`, [`Self::seat_bound_for`]) and that the hero may use is the answer: with a hero (`X`
+    /// not 0) the seat's `0x17C04B8` record byte, else bit 12 of its SeatParameters word (`0x53372D`..`0x533751`,
+    /// `bCanPlayerUse`). A seat that fails the hero test goes to the driver's hijack test (`0x5362E0`, `0x6CD880`), unread:
+    /// the seat is passed over, named once. An entrance with `bHijackOnly` goes to `0x533950` (a SecuROM split, unread): no
+    /// seat. The claim record `0x53377E` writes (pool `0xEDBAC0`, containers `0xDF82BC` / `0xDF8288`) is not made.
+    pub fn entrance_seat(&self, entrance: u32, hero: u32) -> Option<u32> {
+        let p = self.entrance_parameters(entrance)?;
+        if p.flags & crate::entrance_use::FLAG_HIJACK_ONLY != 0 {
+            self.unported_once("533950", || "0x533950 (the seat of a bHijackOnly entrance, a SecuROM split): no seat".to_string());
+            return None;
+        }
+        let vehicle = self.entrance_links.owner_of(entrance)?;
+        for seat in self.seat_links.attached_under(vehicle) {
+            let free = self.rider_links.first_attached_under(seat).is_none_or(|r| r == 0);
+            if !free || self.seat_bound_for(seat) {
+                continue;
+            }
+            let usable = hero == 0 || self.seat_flags(seat).is_some_and(|f| f.word & 0x1000 != 0);
+            if usable {
+                self.unported_once("seat-claim", || "0x53377E: the seat claim record (pool 0xEDBAC0, containers 0xDF82BC / 0xDF8288) is not made".to_string());
+                return Some(seat);
+            }
+            self.unported_once("5362e0", || "0x5362E0 / 0x6CD880 (the driver's hijack test for a seat the hero may not use): the seat is passed over".to_string());
+        }
+        None
+    }
+
+    /// The entrance enter `0x538FE0(rider, entrance)`, as the seat pump's kind-0 arm calls it (`0x53F182`). It needs the
+    /// rider alive (`0x6657F0`), no RiderLink row for it, an EntranceParameters record and a seat
+    /// ([`Self::entrance_seat`]); failing those it posts kind 1 and answers `None` (`0x53934E`..`0x5393A3`; the event's
+    /// object and target are INFERRED to be the rider and the entrance). Otherwise a rider without a HumanStateMachine row
+    /// (`0x534790`, a SecuROM split that answers its presence, `0x0291D000`) is seated at once (`0x5390C5`:
+    /// [`Self::immediate_seat`]). A rider with one takes the animated routes (`0x534A50`, `0x5347F0`, RiderLink states 5 /
+    /// 6 / 8, the message `0x32F44843`), which are not ported: it is seated by `0x539FF0` instead, named once.
+    /// Answers [`EntranceEntered`].
+    pub fn entrance_enter(&mut self, rider: u32, entrance: u32) -> Result<EntranceEntered, String> {
+        let seat = if self.alive(rider)? && self.seat_of_rider(rider).is_none() && self.has_entrance_parameters(entrance) { self.entrance_seat(entrance, rider) } else { None };
+        let Some(seat) = seat else {
+            let position = crate::havok::ZERO_VECTOR_11766F0.map(f32::to_bits);
+            return Ok(EntranceEntered::Refused(crate::subscriber_queue::LinkEvent { position, kind: 1, object: rider, target: entrance, ..Default::default() }));
+        };
+        if self.has_state_machine(rider)? {
+            self.unported_once("538fe0-animated", || {
+                "0x538FE0 the animated entrance route of a rider with a HumanStateMachine row (0x5347F0, 0x534A50, 0x53C970 / 0x5393B0 / 0x53E870 / 0x53CC90, RiderLink states 5 / 6 / 8, message 0x32F44843): the rider is seated by the immediate seat 0x539FF0 instead".to_string()
+            });
+        }
+        Ok(if self.immediate_seat(rider, seat)? { EntranceEntered::Seated(seat) } else { EntranceEntered::NotSeated })
     }
 
     /// `Vehicle.Exit(rider)`: the immediate exit `FUN_0053AD30` of the seat the rider sits in ([`Self::seat_of_rider`]):
