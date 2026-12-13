@@ -241,6 +241,8 @@ pub struct FlashStage {
     movies: BTreeMap<u64, Live>,
     /// The FSCommands the engine answers itself, by `FUN_0060DE80` and `FUN_00614540`.
     commands: Vec<(String, String)>,
+    /// Where each widget's movie last drew in play, to log a movie once per place.
+    placed: BTreeMap<u64, [f32; 4]>,
 }
 
 /// The commands [`FlashStage::take_commands`] hands over.
@@ -263,7 +265,7 @@ impl FlashStage {
         let strings = Rc::new(assets.strings(language)?);
         let font = if language == "russian" { "fonts_ru" } else { "fonts_enext" };
         let fonts = Rc::new(FontLib::from_movie(&read_movie(&mut assets, font)?)?);
-        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new() })
+        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), placed: BTreeMap::new() })
     }
 
     /// The widget showing the shell's movie.
@@ -452,6 +454,10 @@ impl FlashStage {
                 let Some(live) = self.movies.get_mut(&item.handle) else { continue };
                 let [x1, y1, x2, y2] = item.rect;
                 let place = [x1 / screen[0], y1 / screen[1], x2 / screen[0], y2 / screen[1]];
+                if self.placed.insert(item.handle, place) != Some(place) {
+                    let name = tree.get(item.handle).and_then(|w| w.flash.as_ref()).map(|f| f.swf.as_str()).unwrap_or_default();
+                    println!("[flash] widget {} {name} drawn at {:?} of {}x{}", item.handle, item.rect, screen[0], screen[1]);
+                }
                 out.push(FlashDraw { def: live.def.clone(), items: live.player.movie.draw()?, place });
             }
         }
