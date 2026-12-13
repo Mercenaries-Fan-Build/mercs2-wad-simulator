@@ -3702,6 +3702,18 @@ impl StreamingWorld {
         self.by_template(guid, &self.templates.ai_behaviors)
     }
 
+    /// Where one can stand behind `guid` (`CoverHintOffset`).
+    pub fn cover_hints(&self, guid: u32) -> &[crate::ai::cover::CoverHint] {
+        let template = self.guids.borrow().scene(guid).map(|r| r.template);
+        template.and_then(|t| self.templates.cover_hints.get(&t)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The rounds a full magazine of the weapon `guid` holds (`WeaponProjectileBase`).
+    pub fn clip_size(&self, guid: u32) -> Option<u16> {
+        let template = self.guids.borrow().scene(guid)?.template;
+        self.templates.weapons.projectile_base.get(&template).map(|r| r.clip_size)
+    }
+
     /// From how far `guid` is seen and heard (`Stimulus`).
     pub fn stimulus(&self, guid: u32) -> Option<[f32; 2]> {
         self.by_template(guid, &self.templates.stimuli)
