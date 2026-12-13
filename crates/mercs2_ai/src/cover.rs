@@ -386,12 +386,17 @@ impl Claims {
 
     /// Claims the place for `who`; not when it is someone else's who is nearer.
     pub fn claim(&mut self, who: u32, object: u32, at: Vec3, worth: f32) -> bool {
+        self.claim_for(who, object, at, worth, CLAIM_FOR)
+    }
+
+    /// The same for `left` seconds: what `0x538B50` does with a seat (the rows of `0x17BF5BC`, by the seat alone).
+    pub fn claim_for(&mut self, who: u32, object: u32, at: Vec3, worth: f32, left: f32) -> bool {
         let taken = |c: &Claim| c.object == object && c.who != who && worth < c.worth * OTHERS && (c.at - at).with_y(0.0).length_squared() < SAME_PLACE;
         if object == 0 || self.0.iter().any(taken) {
             return false;
         }
         self.0.retain(|c| c.who != who);
-        self.0.push(Claim { object, who, worth, at, left: CLAIM_FOR });
+        self.0.push(Claim { object, who, worth, at, left });
         true
     }
 }
