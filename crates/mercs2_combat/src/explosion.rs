@@ -116,6 +116,10 @@ pub struct RuntimeExplosion {
     pub damage_key: u32,
     /// `+0x30`: `FUN_006654B0` of the entity, its SceneObject's template.
     pub root: u32,
+    /// `+0x28`: 0, or the object whose death spawned the blast (`0x00524445`..`0x0052444F`: `FUN_005234F0` writes the dead
+    /// guid into the row of each object its SpawnOnDeath block spawned). Job A's rays ignore it (`0x0052B9D8`.., flag 1)
+    /// and the damage message carries it at `+0x20` (`0x0052A830`).
+    pub ignored: u32,
     /// `+0x34`: the row's Detail, lowered when the blast meets many.
     pub detail: u32,
     /// `+0x38`, seconds.
@@ -137,6 +141,7 @@ impl RuntimeExplosion {
             row,
             damage_key: damage_key.unwrap_or(DEFAULT_DAMAGE_KEY),
             root,
+            ignored: 0,
             detail: row.detail,
             age: 0.0,
             collected: false,
@@ -267,7 +272,7 @@ fn collect(guid: u32, rec: &mut RuntimeExplosion, centre: glam::Vec3, jobs: &mut
                 vec![(centre, mid)]
             }
         };
-        let rays = ends.into_iter().map(|(from, to)| jobs.submit(RayRequest { from: from.to_array(), to: to.to_array(), mask: COVER_MASK, ignore: 0, ignore_flag: 1, tag: RAY_TAG })).collect();
+        let rays = ends.into_iter().map(|(from, to)| jobs.submit(RayRequest { from: from.to_array(), to: to.to_array(), mask: COVER_MASK, ignore: rec.ignored, ignore_flag: 1, tag: RAY_TAG })).collect();
         rec.covered.push(Covered { guid: v.guid, rays });
     }
     Ok(())
@@ -309,7 +314,7 @@ fn hurt(guid: u32, rec: &RuntimeExplosion, centre: glam::Vec3, delta: glam::Vec3
         link_index: u32::MAX,
         record_24: u32::MAX,
         record_28: 0,
-        words_18: [guid, rec.root, 0],
+        words_18: [guid, rec.root, rec.ignored],
         vector_24: delta.normalize_or_zero().to_array(),
         vector_30: centre.to_array(),
         bits: 1 << 3,
@@ -444,6 +449,24 @@ mod tests {
         assert!((total(Wall { low: Some(9), high: None }) - amount(&RPG, Vec3::new(2.0, -0.5, 0.0).length(), 0.5)).abs() < 1e-4);
         assert!((total(Wall { low: None, high: Some(9) }) - amount(&RPG, 2.0, 0.5)).abs() < 1e-4);
         assert!(total(Wall { low: Some(7), high: Some(7) }) > 100.0);
+    }
+
+    /// A blast a death spawned (`+0x28` = the dead object, `FUN_005234F0` `0x00524445`..) casts its cover rays with that
+    /// guid ignored and flag 1 (`0x0052B9D8`..), and its messages carry it at `+0x20`.
+    #[test]
+    fn a_death_blasts_rays_ignore_the_dead_object() {
+        let (mut all, mut jobs, mut host) = (Explosions::default(), RayJobs::default(), Place { victims: vec![person(7, 2.0)], ..Default::default() });
+        let mut rec = RuntimeExplosion::new(RPG, Some(EXPLOSION), 0x8000_A5F2, false);
+        rec.ignored = 0x4000_0033;
+        all.insert(0x4000_0100, rec);
+        let mut posted = Vec::new();
+        all.pass(1.0 / 60.0, &mut jobs, &matrix(), &mut host, &mut |m| posted.push(m)).unwrap();
+        assert!(!jobs.requests().is_empty());
+        assert!(jobs.requests().iter().filter(|q| q.tag == RAY_TAG).all(|q| (q.ignore, q.ignore_flag) == (0x4000_0033, 1) || q.mask == GROUND_MASK));
+        let links = mercs2_core::RuntimePhysicalLinks::new();
+        jobs.flush(&Wall { low: None, high: None }, &links, &crate::projectile::NoPhysicsActorRows).unwrap();
+        all.pass(1.0 / 60.0, &mut jobs, &matrix(), &mut host, &mut |m| posted.push(m)).unwrap();
+        assert_eq!(posted[0].words_18, [0x4000_0100, 0x8000_A5F2, 0x4000_0033]);
     }
 
     /// More than eight asked about: one ray each, from the centre, at full share. A ragdoll takes nothing. A building (6) is
