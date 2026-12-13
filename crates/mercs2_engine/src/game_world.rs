@@ -514,6 +514,22 @@ impl HumanAnimData {
         })
     }
 
+    /// The clips of the gunner tree the composite `0xE22B6FE7` builds (`FUN_00741950`, its seven clip nodes by
+    /// [`GUNNER_TREE_HANDLES`](crate::riding::GUNNER_TREE_HANDLES)): each handle through the VehicleAnimationLookup
+    /// row of the vehicle's identity and the seat, as the node's handle lookup does. A handle with no row is an error.
+    pub fn gunner_clips(&self, vehicle: u32, seat_name: u32) -> Result<Vec<u32>, String> {
+        let identity = self.vehicle_identity(vehicle)?;
+        crate::riding::GUNNER_TREE_HANDLES
+            .iter()
+            .map(|&h| {
+                self.selector
+                    .vehicle_clip(h, identity, seat_name)
+                    .map(|c| c.clip)
+                    .ok_or_else(|| format!("seat 0x{seat_name:08X} of 0x{vehicle:08X}: no VehicleAnimationLookup row for gunner handle 0x{h:08X}"))
+            })
+            .collect()
+    }
+
     /// The animation identity of the template `name` (e.g. the hero templates `mattias`/`chris`/`jen`).
     pub fn identity_of_template(&self, name: &str) -> Result<mercs2_formats::anim_select::AnimIdentity, String> {
         let keys = self
