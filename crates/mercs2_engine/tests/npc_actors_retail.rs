@@ -2364,9 +2364,8 @@ fn the_gun_fires_through_the_runtime_tick() {
             // the runtime tick as world.rs runs it: the frame's viewers, links and PhysicsActor rows
             {
                 let viewers = sw.borrow().hibernation_viewers();
-                let l = links.borrow();
                 let actors = mercs2_engine::runtime::AwakeActorRows(guids.clone());
-                let mut frame = rt.frame(viewers, &l);
+                let mut frame = rt.frame(viewers, &links);
                 frame.actors = &actors;
                 rt.tick(&mut ecs.borrow_mut(), &mut player_world, &frame, DT);
             }
