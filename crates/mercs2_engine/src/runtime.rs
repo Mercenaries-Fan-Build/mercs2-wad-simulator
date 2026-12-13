@@ -494,10 +494,6 @@ impl GameRuntime {
         // (`0x4C9A1D`) and the physics stepper (`0x4C988F`). Node layout and job ids from the capture
         // (`0x014A2718`, `0x00D2D6FC` = 0x0E).
         self.water.advance_waterline_clock(dt);
-        match self.gameplay.explosion_pass(&self.havok, &mut self.havok_game, &self.water.waterline(), dt) {
-            Ok(marks) => marks.into_iter().for_each(|m| self.push_impact(m)),
-            Err(e) => self.havok_game.note_unported(format!("[explosion] {e}")),
-        }
         // The waterline the rounds' water test reads, a borrow of `self.water` beside `self.gameplay`.
         self.gameplay.tick(world, player, frame, &self.water.waterline(), &mut self.havok_game.damage_queue, dt);
         // A killed human's `Die` or `DieAnimatedRagdoll` (0x521810 → the post 0x423D10), which his state machine's reader
@@ -539,6 +535,13 @@ impl GameRuntime {
         self.lamp_switches.extend(lamps);
         // The session's clock advances after the snapshot published it (`0x6CECF0`).
         self.session_clock += dt * SESSION_TICKS_PER_SECOND;
+        // The explosion pass `0x0052C730` inside the weapon tick (`0x004C9A1D`), after the physics step (`0x004C9888`),
+        // then the machines' drain (`0x004C9A2A`), then the ray flush: no step lies between a blast's box query and its rays.
+        match self.gameplay.explosion_pass(&self.havok, &mut self.havok_game, &self.water.waterline(), dt) {
+            Ok(marks) => marks.into_iter().for_each(|m| self.push_impact(m)),
+            Err(e) => self.havok_game.note_unported(format!("[explosion] {e}")),
+        }
+        self.gameplay.machine_tick(world);
         // The rounds' rays, cast after the step (the flush `0x00408AD0` at `0x004C9BCC`).
         self.gameplay.flush_rays(&crate::havok::WorldRays { world: &self.havok, game: &self.havok_game }, frame).unwrap_or_else(|e| panic!("[weapons] {e}"));
         // Combat impacts → projected decals (bullet holes / scorch / blood) + stash for particle FX.
