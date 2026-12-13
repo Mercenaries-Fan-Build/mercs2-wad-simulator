@@ -7,7 +7,9 @@
 //!
 //! Ported: the weapon event queue `0x01271990` (handler `FUN_005FEF40`), the link-event queue `0x011CA560` (handler
 //! `FUN_005FE880`: a vehicle's engine starts and stops with its driver) and the orders they post, start and stop. The
-//! other queues and the orders 2 to 4 (toggle pause, stop all, stop the endless) are not.
+//! other queues and the orders 2 and 3 (toggle pause, stop all) are not. Two posts come from outside the queues: an object with
+//! a `SoundEffect` row sounds when its activation completes and stops its endless cues when it is deactivated
+//! ([`SoundTranslator::created`], [`SoundTranslator::deactivated`]).
 //!
 //! An engine runs between its start and its stop in the update's first pass (`FUN_005FA720`,
 //! [`SoundTranslator::update_engines`]), before the banks and the queues.
@@ -70,12 +72,16 @@ const CATEGORY_SOUND_SURFACE: u32 = 0x6823_7446;
 /// "opening" and `pandemic_hash_m2("door_close")` for "closed".
 const ACTION_DOOR_OPEN: u32 = 0x60FE_BEA0;
 const ACTION_DOOR_CLOSE: u32 = 0xC4DB_FA5C;
+/// An object's activation completed (`0x0066DB99`).
+const ACTION_CREATED: u32 = 0x390A_DD0A;
 /// The key a sound event carries when nothing names it (`0x005FCA10`): the tables' wildcard.
 const WILDCARD: u32 = 0x27DE_7135;
 
 /// A message's third word. The overlap table counts only weapons'.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Category {
+    /// 0: an object's own (`0x0066DB87`, `0x0066DCA0`).
+    Object,
     /// 6.
     Weapon,
     /// 7.
@@ -123,6 +129,8 @@ enum Order {
     Start,
     /// Order 1: the object's first playing cue of that hash.
     Stop,
+    /// Order 4: the object's cues that loop for ever.
+    StopEndless,
 }
 
 /// One post: the tables' key for the cue, and the object it is for.
@@ -271,6 +279,8 @@ pub struct SoundTranslator {
     mounted_logged: bool,
     /// The clip events logged as asking for a sound the port cannot key, by (category, name).
     clip_silent_logged: std::collections::BTreeSet<(u32, u32)>,
+    /// The creation sounds logged, by (SoundSet, cue).
+    created_logged: std::collections::BTreeSet<(u32, u32)>,
 }
 
 impl Default for SoundTranslator {
@@ -287,6 +297,7 @@ impl Default for SoundTranslator {
             silent_logged: Default::default(),
             mounted_logged: false,
             clip_silent_logged: Default::default(),
+            created_logged: Default::default(),
         }
     }
 }
@@ -546,6 +557,17 @@ impl SoundTranslator {
         self.post_as(Message { order: Order::Start, object: msg.entity, category: Category::Engine, sound_set: row.sound_set, action, param: msg.name, value: None });
     }
 
+    /// The `SoundEffect` complete `0x0066DAF0` of an object whose row has CreationEvent 1 and whose draw passed: `{start, object,
+    /// 0, SoundSet, 0x390ADD0A, wildcard}` (`0x0066DB71`..`0x0066DBA9`).
+    pub fn created(&mut self, object: u32, sound_set: u32) {
+        self.post_as(Message { order: Order::Start, object, category: Category::Object, sound_set, action: ACTION_CREATED, param: WILDCARD, value: None });
+    }
+
+    /// The `SoundEffect` deactivate `0x0066DC60` of an object that has cues: `{4, object, 0, 0, 0, wildcard}`.
+    pub fn deactivated(&mut self, object: u32) {
+        self.post_as(Message { order: Order::StopEndless, object, category: Category::Object, sound_set: 0, action: 0, param: WILDCARD, value: None });
+    }
+
     /// `FUN_005FEF40`: one weapon event `{weapon, hash, word, owner}`.
     pub fn weapon_event(&mut self, [weapon, hash, _, owner]: [u32; 4], source: &dyn SoundSource, audio: &mut AudioEngine, rng: &mut Lcg) {
         if hash == EVENT_READIED {
@@ -605,6 +627,7 @@ impl SoundTranslator {
             let cue = tables.and_then(|t| t.cue(m.sound_set, m.action, m.param)).unwrap_or(0);
             match m.order {
                 Order::Stop => audio.stop_object_cue(u64::from(m.object), cue),
+                Order::StopEndless => audio.stop_object_endless(u64::from(m.object)),
                 Order::Start if cue == 0 || cue == NO_SOUND => {}
                 // A refused start is in the not-played log.
                 // A clip sound is one shot: no overlap count (`FUN_005FD760` counts category 6 only). A refused start is in the
@@ -614,6 +637,12 @@ impl SoundTranslator {
                     match audio.cue_sound_on_object(u64::from(m.object), source.position(m.object), cue) {
                         Ok(handle) => println!("[sound] {name}: cue 0x{cue:08X}, waves (bank, index, clip) {:08X?}", audio.cue_waves(handle)),
                         Err(e) => println!("[sound] {name}: cue 0x{cue:08X} refused: {e:?}"),
+                    }
+                }
+                Order::Start if m.category == Category::Object => {
+                    let started = audio.cue_sound_on_object(u64::from(m.object), source.position(m.object), cue);
+                    if self.created_logged.insert((m.sound_set, cue)) {
+                        println!("[sound] set 0x{:08X}: an object's first sound is cue 0x{cue:08X} (first: 0x{:08X} at {:?}): {started:?}", m.sound_set, m.object, source.position(m.object));
                     }
                 }
                 Order::Start if m.category == Category::Engine => drop(audio.cue_sound_on_object_with(u64::from(m.object), source.position(m.object), cue, m.value)),
@@ -726,7 +755,7 @@ mod tests {
             Vec::new()
         }
         fn sound_effect(&self, key: u32) -> Option<SoundEffectRow> {
-            self.rows.iter().find(|r| r.0 == key).map(|r| SoundEffectRow { sound_set: r.1, engine: 0, bank: 0 })
+            self.rows.iter().find(|r| r.0 == key).map(|r| SoundEffectRow { sound_set: r.1, engine: 0, creation_event: 0, creation_probability: 0.0, bank: 0 })
         }
         fn position(&self, _: u32) -> Option<Vec3> {
             None
@@ -810,6 +839,20 @@ mod tests {
         let mut t = SoundTranslator::default();
         t.door_notification(DoorMessage { entity: 9, ..door(dm::OPENING) }, &source);
         assert!(t.messages.is_empty());
+    }
+
+    /// `0x0066DAF0` and `0x0066DC60`: an object's creation sound is a start of action `0x390ADD0A` with the wildcard, its
+    /// deactivate the stop of its endless cues.
+    #[test]
+    fn a_created_object_sounds_and_a_deactivated_one_stops_its_endless_cues() {
+        let mut t = SoundTranslator::default();
+        t.created(7, 0xACAF_4D06);
+        t.deactivated(7);
+        let key = |m: &Message| (m.order, m.object, m.category, m.sound_set, m.action, m.param);
+        assert_eq!(
+            t.messages.iter().map(key).collect::<Vec<_>>(),
+            [(Order::Start, 7, Category::Object, 0xACAF_4D06, 0x390A_DD0A, 0x27DE_7135), (Order::StopEndless, 7, Category::Object, 0, 0, 0x27DE_7135)]
+        );
     }
 
     #[test]
