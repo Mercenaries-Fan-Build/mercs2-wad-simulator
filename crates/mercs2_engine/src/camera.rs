@@ -843,6 +843,34 @@ pub fn car_pose(view: &crate::vehicle::camera::CarView) -> Pose {
     Pose { eye: view.eye(), focus: view.target, forward: view.forward() }
 }
 
+/// The pitch the turret camera's aim (`+0x61C`) holds when the gunner takes the gun, radians. STAND-IN: the
+/// value of the original's EXT in the capture (`vehicles/gunner_camera`, 0.39661932); the exe makes it in
+/// `FUN_00723140` as the clamp (`FUN_00723750`) of the aim's own pitch (`asin` of the turret direction from
+/// `FUN_00401630`), and the turret direction is not read.
+pub const REST_AIM_PITCH: f32 = 0.396_619_32;
+
+/// The turret camera's place and look (class 9, `FUN_00723140` with `FUN_00723840`): the base look runs
+/// from `CameraOffset` to `FocusOffset` (`d`, its length `L`); the camera looks `aim_pitch - asin(d.y / L)`
+/// down (`0x723413`: the aim pitch plus `-asin(d.y / L)`, which the base returns with `[0xDFDB5C]` = -1),
+/// and sits `L` behind the focus (`0x7234ae`..`0x72356a`: the focus point minus the look's forward times
+/// `L`). `pivot_local` is the pitch node in the entity's model, `yaw` the aim's `+0x618`.
+pub fn turret_camera_pose(gun: &crate::vehicle::GunMount, pivot_local: Vec3, entity_pos: Vec3, entity_rot: mercs2_core::glam::Quat, yaw: f32, aim_pitch: f32) -> (Vec3, Vec3) {
+    use mercs2_core::glam::Quat;
+    let pivot = entity_pos + entity_rot * pivot_local;
+    let aim = entity_rot * Quat::from_rotation_y(yaw);
+    let c = Vec3::from(gun.camera.camera_offset);
+    let f = Vec3::from(gun.camera.focus_offset);
+    let d = f - c;
+    let length = d.length();
+    let base_pitch = if length > 0.0 { -(d.y / length).asin() } else { 0.0 };
+    let pitch = aim_pitch + base_pitch;
+    let forward = aim * Vec3::new(0.0, -pitch.sin(), pitch.cos());
+    // The focus is `FocusOffset` from the pivot; the camera sits `L` back along the look at the focus' height
+    // (INFERRED from the capture: the eye is the focus plus (0, 0, -L) in the gun's frame, not along the pitched look).
+    let eye = pivot + aim * Vec3::new(f.x, f.y, f.z - length);
+    (eye, forward)
+}
+
 /// A dev / debug **free-fly** camera: eye position + yaw/pitch, driven by mouse-look + WASDQE fly
 /// movement. This is the engine's fly-cam mechanism (the yaw/pitch trig, the pitch clamp, the movement
 /// integration + view matrix); the game keeps only the input mapping. Yaw `0` looks toward `+Z`; pitch
