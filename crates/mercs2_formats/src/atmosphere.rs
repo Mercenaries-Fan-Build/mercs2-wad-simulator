@@ -241,6 +241,27 @@ impl Atmosphere {
         true
     }
 
+    /// What `GetValue("fKey")` reads: the field [`set_value`](Self::set_value) writes under that key,
+    /// `None` for a key it does not know.
+    pub fn get_value(&self, key: &str) -> Option<f32> {
+        Some(match key {
+            "fBloomAmount" => self.bloom.amount,
+            "fBloomMultiplier" => self.bloom.multiplier,
+            "fBloomThreshold" => self.bloom.threshold,
+            "fBloomBlurRadius" => self.bloom.blur_radius,
+            "fBloomTargetLuminance" => self.bloom.target_luminance,
+            "fBloomContastMultiplier" => self.bloom.contrast_multiplier, // (sic)
+            "fBloomContastLimit" => self.bloom.contrast_limit,           // (sic)
+            "fBloomAdaptiveLuminanceScale" => self.bloom.adaptive_luminance_scale,
+            "fBloomAdaptiveLuminancePercent" => self.bloom.adaptive_luminance_percent,
+            "fAtmosphereForce" => self.atmosphere_force,
+            "fAtmosphereLimit" => self.atmosphere_limit,
+            "fLightIntensity" => self.light_intensity,
+            "fTimeRestore" => self.time_restore,
+            _ => return None,
+        })
+    }
+
     /// Apply one `SetColorValue("uiKey", r,g,b,a)` (components 0..255) color setter. Ignored if
     /// unknown (returns false). Stored normalised to 0..1.
     pub fn set_color_value(&mut self, key: &str, r: f32, g: f32, b: f32, a: f32) -> bool {
