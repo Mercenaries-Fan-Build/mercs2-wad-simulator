@@ -3491,7 +3491,10 @@ impl Mercs2Game {
                         self.air_state = mercs2_engine::player::locomotion::air_state(self.player.state, self.player.velocity.y, previous);
                         let facing = self.player.heading();
                         let along = self.player.velocity.dot(facing.normalize_or_zero());
-                        if let Some(event) = mercs2_engine::player::locomotion::air_event(self.air_state, previous, along) {
+                        // and what the step itself posts: the run's stop (`0x42B66E`)
+                        let mut posts = std::mem::take(&mut self.player.posts);
+                        posts.extend(mercs2_engine::player::locomotion::air_event(self.air_state, previous, along));
+                        for event in posts {
                             let character = self.script_host.borrow().local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
                             self.reload_ports.posts.push([character, event, 0]);
                         }
@@ -3633,8 +3636,11 @@ impl Mercs2Game {
                 terrain: Some(sw.terrain_field()),
                 water: self.watermap.as_ref(),
             };
-            mercs2_engine::locomotion::move_unpossessed_humans(&mut ctx.world.borrow_mut(), &self.guids.borrow(), self.player.entity, &|key| sw.human_physics(key), &q, dt)
+            let posts = mercs2_engine::locomotion::move_unpossessed_humans(&mut ctx.world.borrow_mut(), &self.guids.borrow(), self.player.entity, &|key| sw.human_physics(key), &q, dt)
                 .unwrap_or_else(|e| panic!("[humans] {e}"));
+            for m in posts {
+                self.runtime.havok_game.ai_ring.post(m);
+            }
         }
         let others = mercs2_engine::locomotion::Walkers::Others(self.player.entity);
         mercs2_engine::locomotion::character_pass(&mut ctx.world.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok, others, dt);
