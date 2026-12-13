@@ -14,6 +14,7 @@ use mercs2_core::random::Lcg;
 use mercs2_core::{CastShape, Entity, GuidMap, PhysicsQuery, Transform, World, WorldRay, WorldRayQuery, WorldShapeCast, WorldShapeCastQuery};
 
 use crate::ai::agent::{Agent, ANCHOR_LOCK_LIFT};
+use crate::ai::cover::{self, Claims, Cover, Covering};
 use crate::ai::fight::WeaponFacts;
 use crate::ai::mind::{Command, MindWorld, Own, Person};
 use crate::ai::nav::{EntityTransform, FOLLOW_FOLLOWED};
@@ -63,6 +64,11 @@ struct Body {
 /// Someone faster than this (the square) moves (x360 `FUN_822BBAB8`, `0x820DABDC`).
 const MOVES: f32 = 0.25;
 
+/// Less of a magazine than this is little (`0xB9C328`).
+const LOW_MAGAZINE: f32 = 0.15;
+/// The layers of the rays between a place behind something and the enemy (`0x560ED0`).
+const COVER_LAYERS: u32 = 0x6008_651E;
+
 /// What a mind may ask of the world while it thinks ([`MindWorld`]).
 pub struct Asks<'a> {
     /// The bodies, and whose they are.
@@ -72,6 +78,8 @@ pub struct Asks<'a> {
     pub rng: &'a RefCell<Lcg>,
     /// What has been reported, by address.
     pub reported: &'a mut BTreeSet<u32>,
+    /// [`crate::ai::AiWorld::claims`], while the agents think.
+    pub claims: Claims,
 }
 
 /// The layers that stop a step aside (`0x560A64`), and the box swept for it.
@@ -150,10 +158,52 @@ impl WayWorld for Asks<'_> {
     }
 }
 
+impl Asks<'_> {
+    /// `0x564A00` (x360 `FUN_822CBA38`): the objects within `reach` of a spot that carry hints.
+    fn covering(&mut self, stream: &StreamingWorld, middle: Vec3, reach: f32) -> Vec<Covering> {
+        let handles = match self.havok.in_aabb((middle - Vec3::splat(reach)).to_array(), (middle + Vec3::splat(reach)).to_array()) {
+            Ok(handles) => handles,
+            Err(e) => {
+                if self.reported.insert(0x0056_4A00) {
+                    println!("[mind] 0x564A00: the search for a place behind something has no answer: {e}");
+                }
+                return Vec::new();
+            }
+        };
+        let mut met = BTreeSet::new();
+        let guids: Vec<u32> = handles.iter().filter_map(|&h| self.game.links.get_handle(h).map(|l| l.owner.guid)).filter(|&g| met.insert(g)).collect();
+        guids
+            .into_iter()
+            .filter_map(|guid| {
+                let hints = stream.cover_hints(guid);
+                (!hints.is_empty()).then(|| Some(Covering { guid, object: self.object(guid)?, hints: hints.to_vec() }))?
+            })
+            .collect()
+    }
+}
+
 impl MindWorld for Asks<'_> {
     /// `0x409AE0`. A failed query is no free way.
     fn free(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool {
         self.box_cast(STEP_BOX, facing(to - from), from, to, STEP_LAYERS, &[own, target], true, 0x0040_9AE0) == Ok(None)
+    }
+
+    /// Without an answer nothing is seen.
+    fn sees(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool {
+        let ray = WorldRay { from, to, layer_mask: COVER_LAYERS, ignore: &[own, target], any_hit: true };
+        match (WorldRays { world: self.havok, game: self.game }).cast_ray(&ray) {
+            Ok(hit) => hit.is_none(),
+            Err(e) => {
+                if self.reported.insert(0x0056_0ED0) {
+                    println!("[mind] 0x560ED0: a ray from behind something has no answer: {e}");
+                }
+                false
+            }
+        }
+    }
+
+    fn claim(&mut self, own: u32, cover: &Cover, worth: f32) -> bool {
+        self.claims.claim(own, cover.object, cover.at, worth)
     }
 
     fn unit(&mut self) -> f32 {
@@ -227,6 +277,19 @@ pub fn think(
     };
     let steps = steps_a_frame(ai.agent_list.iter().filter(|h| ai.agent(**h).search.is_some()).count());
     let mut orders = Vec::new();
+    // the cover manager (`0x4C98xx`, x360 `FUN_822CC020`) works on one request at a time, the first in the list here; the
+    // exe keeps eight and takes a few frames for each
+    if let Some(&handle) = ai.agent_list.iter().find(|h| ai.agent(**h).mind.cover_search().is_some()) {
+        if let Some(request) = ai.agent(handle).mind.cover_search().cloned() {
+            let around = asks.covering(stream, request.center, request.radius);
+            let found = cover::find(&request, &around, asks);
+            let guid = ai.agent(handle).guid;
+            println!("[mind] 0x{guid:08X}: {} things to stand behind, {}", around.len(), found.map_or("no place".to_string(), |c| format!("at {:.2?} of 0x{:08X}", c.at.to_array(), c.object)));
+            ai.agent_mut(handle).mind.cover_found(found);
+        }
+    }
+    asks.claims = std::mem::take(&mut ai.claims);
+    asks.claims.tick(dt);
     for handle in ai.agent_list.clone() {
         let guid = ai.agent(handle).guid;
         let Some(me) = bodies.iter().find(|b| b.guid == guid) else { continue };
@@ -284,6 +347,7 @@ pub fn think(
             off_way: 0.0,
             anchor: (agent.anchor.dist >= 0.0 && agent.anchor.flags & ANCHOR_LOCK_LIFT == 0)
                 .then_some(Anchor { pos: agent.anchor.pos, dist: agent.anchor.dist }),
+            bound_to: agent.anchor.pos,
         };
         (agent.body.pos, agent.body.quat, agent.body.velocity) = (me.pos, me.rotation.to_array(), me.velocity);
         (agent.body.box_min, agent.body.box_max) = (PERSON_MIN, PERSON_MAX);
@@ -313,6 +377,7 @@ pub fn think(
             orders.push((guid, commands));
         }
     }
+    ai.claims = std::mem::take(&mut asks.claims);
     orders
 }
 
@@ -355,9 +420,10 @@ fn walk<'a>(agent: &mut Agent, kneels: bool, path: &dyn Fn(u32) -> Option<(&'a [
 /// The primary weapon in someone's hands, with the AI's hint for it; none without a hint (the AI does not use it).
 fn weapon_of(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, owner: Entity) -> Option<WeaponFacts> {
     let weapon = world.get::<&RuntimeInventory>(owner).ok()?.equipped_primary?;
-    let (held, empty) = world.get::<&RuntimeWeapon>(weapon).map(|r| (r.flags & 0x10 != 0, r.clip == 0)).ok()?;
+    let (held, clip) = world.get::<&RuntimeWeapon>(weapon).map(|r| (r.flags & 0x10 != 0, r.clip)).ok()?;
     let guid = guids.borrow().key_of(weapon)?;
-    Some(WeaponFacts { guid, hint: stream.weapon_hint(guid)?, held, empty })
+    let low = stream.clip_size(guid).is_some_and(|full| f32::from(clip) < f32::from(full) * LOW_MAGAZINE);
+    Some(WeaponFacts { guid, hint: stream.weapon_hint(guid)?, held, empty: clip == 0, low })
 }
 
 /// What the orders do to the bodies: kinds 1 to 3 of `0x426D90`.
