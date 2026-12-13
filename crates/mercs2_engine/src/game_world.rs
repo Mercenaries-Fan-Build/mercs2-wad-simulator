@@ -3612,6 +3612,32 @@ impl StreamingWorld {
         self.templates.anchors.get(&template).copied()
     }
 
+    /// A record of `map` for the template `guid`'s SceneObject row names.
+    fn by_template<T: Copy>(&self, guid: u32, map: &std::collections::BTreeMap<u32, T>) -> Option<T> {
+        let template = self.guids.borrow().scene(guid)?.template;
+        map.get(&template).copied()
+    }
+
+    /// The `WeaponHint` of the weapon `guid`.
+    pub fn weapon_hint(&self, guid: u32) -> Option<crate::ai::fight::WeaponHint> {
+        self.by_template(guid, &self.templates.weapon_hints)
+    }
+
+    /// How well `guid` sees and hears, and his field of view in degrees (`Perception`).
+    pub fn perception(&self, guid: u32) -> Option<[f32; 3]> {
+        self.by_template(guid, &self.templates.perceptions)
+    }
+
+    /// From how far `guid` is seen and heard (`Stimulus`).
+    pub fn stimulus(&self, guid: u32) -> Option<[f32; 2]> {
+        self.by_template(guid, &self.templates.stimuli)
+    }
+
+    /// The faction `guid` belongs to (`Association`), 0 for none.
+    pub fn faction_of(&self, guid: u32) -> u32 {
+        self.by_template(guid, &self.templates.factions).unwrap_or(0)
+    }
+
     /// The entity of the streamed unit `unit` (a [`HavokOp`]'s key), when it is a placed entity that
     /// is built: what a unit's moving body places (`crate::havok::HavokGame::unit_transforms`).
     pub fn entity_of_unit(&self, unit: u64) -> Option<mercs2_core::Entity> {
