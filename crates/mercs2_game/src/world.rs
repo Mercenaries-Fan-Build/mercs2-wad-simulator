@@ -3184,6 +3184,17 @@ impl Mercs2Game {
                 // enter `0x538FE0` ([`Self::run_entrance_enters`]); seated, the press is the vehicle mapper's exit
                 // `0x697790` (`0x5359F0`, the splice `0x6979A3`, whose body is not read), here the immediate exit
                 // `0x53AD30`, which puts the hero at the exit entrance.
+                // The chooser `0x4B30B0` runs once a frame; a Use press while it shows a script's action starts that action
+                // (`Event.ContextAction`, kind 6) and is not also an entrance press (INFERRED: the feeder of kind 6 is not read).
+                let shown = hero.and_then(|h| self.run_context_actions(h, seated.is_some()));
+                let use_edge = match (use_edge, shown, hero) {
+                    (true, Some(object), Some(hero)) => {
+                        let fired = self.script.fire_context_action(hero, object);
+                        println!("[context] Use: the action of 0x{object:08X} for 0x{hero:08X} fired {fired:?} handler(s)");
+                        false
+                    }
+                    _ => use_edge,
+                };
                 match (&seated, hero) {
                     (None, Some(hero)) => self.on_foot_use(ctx.world, hero, use_edge),
                     (Some((vehicle, _)), Some(hero)) => {
@@ -5270,6 +5281,22 @@ impl Mercs2Game {
         let after = self.script_host.borrow().hero_seat().map(|(v, _)| v);
         if let (Some(vehicle), None, Some(hero)) = (before, after, hero) {
             self.hero_left_vehicle(world, vehicle, hero);
+        }
+    }
+
+    /// The context-action chooser `0x4B30B0` for the local hero ([`mercs2_engine::script::ScriptHost::context_frame`]): the
+    /// object whose action is shown, if any. A stream not yet up answers nothing.
+    fn run_context_actions(&mut self, hero: u64, controlling: bool) -> Option<u64> {
+        let stream = self.stream.clone()?;
+        let sw = stream.borrow();
+        let at = u32::try_from(hero).ok().and_then(|h| sw.transform_of(h)).map(|t| t.0);
+        let position = |g: u64| u32::try_from(g).ok().and_then(|g| sw.transform_of(g)).map(|t| t.0);
+        match self.script.context_frame(hero, controlling, at, &position) {
+            Ok(shown) => shown,
+            Err(e) => {
+                eprintln!("[context] LOG: SetContextActionMessage: {e}");
+                None
+            }
         }
     }
 
