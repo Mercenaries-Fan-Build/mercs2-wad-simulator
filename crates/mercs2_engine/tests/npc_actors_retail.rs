@@ -2102,7 +2102,7 @@ fn the_gun_fires_through_the_per_frame_pass() {
                 local: true,
                 remote: false,
                 in_game: true,
-                aim_point, moving: false, player_entry: false,
+                aim_point, reticle_direction: mercs2_core::glam::Vec3::Z, moving: false, player_entry: false,
                 posture: 0,
             };
             let mut posted = None;
@@ -2339,7 +2339,7 @@ fn the_gun_fires_through_the_runtime_tick() {
                 local: true,
                 remote: false,
                 in_game: true,
-                aim_point, moving: false, player_entry: false,
+                aim_point, reticle_direction: mercs2_core::glam::Vec3::Z, moving: false, player_entry: false,
                 posture: 0,
             };
             // the mapper through the runtime's fire host, as world.rs calls it
