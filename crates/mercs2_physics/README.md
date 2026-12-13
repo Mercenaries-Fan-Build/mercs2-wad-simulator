@@ -52,10 +52,12 @@ function (Havok's own prefix for its physics classes):
   `FUN_008EE2D0` (the body moves with the solver's velocity sums, then the post-clamps on the stored
   velocities); the two integrators share their move and their deactivation counters.
   Each of the three functions dispatches once on the motion type (jump tables `0x8EDCDC`, `0x8EE2A0`,
-  `0x8EF414`). The box (type 4) and the sphere (type 2) are covered: a sphere's accumulator keeps the
+  `0x8EF414`). The box (type 4), the stabilized box (type 5: it keeps the
+  solver's velocity sums, its angular one left in the body's frame as the exe leaves it) and the sphere
+  (type 2) are covered: a sphere's accumulator keeps the
   angular velocity in the world frame with its w lane, has the identity rows and the identity flag 1,
   and its integrator block copies the solver's velocities and sums with no rotation; the single-object
-  integrator runs one code for both. A body of any other motion type in an island is a hard error that
+  integrator runs one code for all. A body of any other motion type in an island is a hard error that
   names its case.
 * `hkp::ufloat8` — the 256-float `hkUFloat8` table read from `0xB13380` and its encoder `FUN_0043D080`.
 * `hkp::x87` — the precision rule: the exe's motion and integrator code is x87 at 53-bit precision, so
@@ -82,7 +84,13 @@ function (Havok's own prefix for its physics classes):
   impulses, the per-iteration accumulator pass with gravity per substep and the slow-body ×0.968 /
   zeroing), and the export `FUN_00A3CE20` (impulses, solverData and the friction results that carry
   across steps).
-* `hkp::entities` — `Entities`: every rigid body and contact manager of the world by handle
+* `hkp::joint` — joints: the constraint instance with the limited hinge's and the ragdoll's data (their
+  atoms, limits, friction and position motors, `set_in_world_space`), and the atom walk
+  `FUN_00A1C940` that makes their rows; `hkp::solver` solves and exports them into the joint's runtime.
+  The classes of other joints (ball and chain, prismatic, stiff spring, pulley, ...) and the velocity,
+  spring-damper and callback motors are not ported. `HavokWorld::add_joint` (`FUN_008DBFC0`) puts the two
+  bodies in one island; `Entities::power_ragdoll` / `limp_ragdoll` are `0x88A630` / `0x88A6C0`.
+* `hkp::entities` — `Entities`: every rigid body, contact manager, joint and motor of the world by handle
   (`hkp::slab`), the world's contact listeners, and the manager calls the narrowphase makes
   (`add_contact_point`, `remove_contact_point`, `process_contact`,
   `ContactManager::reserve_contact_points`), whose constraint-owner calls the world plays.
@@ -90,11 +98,11 @@ function (Havok's own prefix for its physics classes):
   the world's array (`+0x20`) and on the dirty list (`+0x22`), the split counter (`+0x24`), the flag
   bytes `+0x25` / `+0x26`, the sleep time (`+0x44`), its actions, its agent track (four entries a
   sector; the track merge `FUN_00909B50`) and its constraint count; and the single-CPU solve of one
-  island `FUN_008FD040` (`solve_island`). An island of 70 or more constraints or entities is a hard
-  error (the large-island path `0x9004A5`).
+  island `FUN_008FD040` (`solve_island`). An island of 70 or more constraints or entities belongs to
+  the multi-job solver `0x9004A5`, which is not ported: it is named once on stderr and solved here.
 * `hkp::havok_world` — `HavokWorld`, the one world: the clock, the entities, the collidables, the
   islands with the fixed island and the active, inactive and dirty arrays, the broadphase, the lock
-  (`+0x84`) and the pending-operation queue with its executor `FUN_008F8AF0` (operations 1, 2, 6,
+  (`+0x84`) and the pending-operation queue with its executor `FUN_008F8AF0` (operations 1, 2, 6, 8, 9,
   0x0A, 0x0C, 0x20, 0x21; the deferred merges sorted first). The single add `FUN_008D65A0` and the
   batch add `FUN_008DA450` with their activation argument; the pair callbacks `FUN_008F70A0` /
   `FUN_008F7170` with the deferral during a step, the entry's island `FUN_008EB300` / `FUN_008EB3E0`;
