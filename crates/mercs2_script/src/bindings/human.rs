@@ -89,7 +89,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("SetFireLock", lua.create_function(move |_, (g, on): (Guid, Option<bool>)| { h.borrow_mut().human_set_fire_lock(g.raw(), on.unwrap_or(true)); Ok(()) })?)?;
     let h = host.clone();
-    b.real("Knockdown", lua.create_function(move |_, g: Guid| { h.borrow_mut().human_knockdown(g.raw()); Ok(()) })?)?;
+    b.real("Knockdown", lua.create_function(move |_, (g, duration): (Guid, f32)| { h.borrow_mut().human_knockdown(g.raw(), duration); Ok(()) })?)?;
     let h = host.clone();
     b.real("SetPreemptiveRagdoll", lua.create_function(move |_, (g, on): (Guid, Option<bool>)| { h.borrow_mut().human_set_ragdoll(g.raw(), on.unwrap_or(true)); Ok(()) })?)?;
     let h = host.clone();
