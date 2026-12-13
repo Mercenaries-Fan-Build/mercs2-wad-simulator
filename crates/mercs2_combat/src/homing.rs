@@ -20,7 +20,7 @@ use hecs::{Entity, World};
 use mercs2_core::event::{Event, EventArg, EventBus};
 use mercs2_core::{PhysicsQuery, Transform};
 
-use crate::components::{HomingState, RuntimeExplosion, RuntimeHomingWeapon, WeaponStatsStandIn};
+use crate::components::{HomingState, RuntimeHomingWeapon, WeaponStatsStandIn};
 use mercs2_core::Health;
 use crate::events::{HOMING_LOCK_CLEAR, HOMING_LOCK_START, HOMING_LOCK_UPDATE};
 
@@ -142,7 +142,7 @@ pub fn launch_missile(_world: &mut World, _bus: &mut EventBus, weapon: Entity) -
 
 /// Advance every guided [`RuntimeHomingWeapon`] one fixed step — the code map's reading of
 /// `FUN_0052e1f0`, a stand-in (module doc): cross-product steering of the velocity toward the
-/// (refreshed) target + the detonation/arm timer, then move and test impact. Detonates (spawns a [`RuntimeExplosion`]) on
+/// (refreshed) target + the detonation/arm timer, then move and test impact. Detonates (the missile goes, no blast is made) on
 /// proximity to the target, on the arm timer reaching zero, or on a swept-segment impact.
 ///
 /// Returns the number of missiles that detonated this tick.
@@ -237,15 +237,9 @@ pub fn homing_flight_system(
 
     let mut n = 0u32;
     for (missile, point) in detonations {
-        let payload = world
-            .get::<&RuntimeHomingWeapon>(missile)
-            .ok()
-            .map(|m| (m.owner, m.explosive, m.damage_key));
-        if let Some((owner, exp, key)) = payload {
-            world.spawn((RuntimeExplosion::new(Some(owner), point, exp, key),));
-            let _ = world.despawn(missile);
-            n += 1;
-        }
+        println!("[unported] FUN_0052E1F0: a guided missile went off at {point}: its round's kill and SpawnOnDeath are not ported, nothing explodes");
+        let _ = world.despawn(missile);
+        n += 1;
     }
     n
 }
@@ -253,7 +247,11 @@ pub fn homing_flight_system(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stats::WeaponStats;
+    use crate::stats::{HomingStats, WeaponStats};
+
+    fn launcher() -> WeaponStats {
+        WeaponStats { homing: Some(HomingStats::default()), ..WeaponStats::default() }
+    }
 
     #[test]
     fn lock_fsm_acquires_after_lock_on_time() {
@@ -261,7 +259,7 @@ mod tests {
         let mut bus = EventBus::new();
         let shooter = world.spawn(());
         let _target = world.spawn((Transform::from_translation(Vec3::new(0.0, 0.0, 30.0)), Health::new(100.0)));
-        let mut stats = WeaponStats::rocket_launcher();
+        let mut stats = launcher();
         stats.homing.as_mut().unwrap().lock_on_time = 0.1;
         let mut w = WeaponStatsStandIn::new(shooter, stats);
         w.muzzle = Vec3::ZERO;
@@ -283,7 +281,7 @@ mod tests {
         let mut bus = EventBus::new();
         let shooter = world.spawn(());
         let target = world.spawn((Transform::from_translation(Vec3::new(20.0, 0.0, 40.0)), Health::new(100.0)));
-        let mut w = WeaponStatsStandIn::new(shooter, WeaponStats::rocket_launcher());
+        let mut w = WeaponStatsStandIn::new(shooter, launcher());
         w.lock = HomingState::Locked { target };
         let we = world.spawn((w,));
         let err = launch_missile(&mut world, &mut bus, we).unwrap_err();
