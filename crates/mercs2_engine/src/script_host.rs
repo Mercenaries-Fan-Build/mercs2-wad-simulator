@@ -1465,11 +1465,11 @@ impl GameScriptHost {
     /// The entrance enter `0x538FE0(rider, entrance)` the seat pump's kind-0 arm reached
     /// ([`crate::game_world::StreamingWorld::entrance_enter`]), with the `ObjectInSeat` events a seat change queues
     /// (as [`GameScriptHost::vehicle_enter`] does). Answers the kind-1 event of a refused enter for the caller to post.
-    pub fn entrance_enter(&mut self, rider: u32, entrance: u32) -> Result<Option<crate::subscriber_queue::LinkEvent>, String> {
+    pub fn entrance_enter(&mut self, rider: u32, entrance: u32, animated: bool) -> Result<Option<crate::subscriber_queue::LinkEvent>, String> {
         let stream = self.stream.clone().ok_or_else(|| "0x538FE0: no streaming world attached: the seats are its RiderLink and SeatLink relations".to_string())?;
         let mut sw = stream.try_borrow_mut().map_err(|_| "0x538FE0: the streaming world is borrowed".to_string())?;
         let old = sw.seat_of_rider(rider).map(|s| (u64::from(sw.seat_vehicle(s)), Self::seat_code_in(&sw, s).to_string(), s));
-        match sw.entrance_enter(rider, entrance)? {
+        match sw.entrance_enter(rider, entrance, animated)? {
             crate::game_world::EntranceEntered::Refused(event) => Ok(Some(event)),
             crate::game_world::EntranceEntered::NotSeated => Ok(None),
             crate::game_world::EntranceEntered::Seated(seat) => {
@@ -1484,6 +1484,38 @@ impl GameScriptHost {
                 Ok(None)
             }
         }
+    }
+
+    /// The seat pump's ring loop `0x53F400` on `messages` ([`crate::game_world::StreamingWorld::rider_ring_event`]), with the
+    /// `ObjectInSeat` exit event a leave queues.
+    pub fn rider_ring(&mut self, messages: &[[u32; 3]]) -> Result<(), String> {
+        let stream = self.stream.clone().ok_or_else(|| "0x53F400: no streaming world attached".to_string())?;
+        for m in messages {
+            let mut sw = stream.try_borrow_mut().map_err(|_| "0x53F400: the streaming world is borrowed".to_string())?;
+            let before = sw.seat_of_rider(m[0]).map(|s| (u64::from(sw.seat_vehicle(s)), Self::seat_code_in(&sw, s).to_string()));
+            sw.rider_ring_event(*m)?;
+            let left = before.is_some() && sw.take_pending_leave(m[0]);
+            drop(sw);
+            if let (true, Some((veh, code))) = (left, before) {
+                self.pending_seat_events.push((u64::from(m[0]), veh, code, "x"));
+            }
+        }
+        Ok(())
+    }
+
+    /// `0x53A9F0`'s animated exit ([`crate::game_world::StreamingWorld::begin_exit`]) for `rider`, at the vehicle's squared
+    /// speed `speed_squared`.
+    pub fn begin_exit(&mut self, rider: u32, speed_squared: f32) -> Result<crate::game_world::ExitBegun, String> {
+        let stream = self.stream.clone().ok_or_else(|| "0x53A9F0: no streaming world attached".to_string())?;
+        let mut sw = stream.try_borrow_mut().map_err(|_| "0x53A9F0: the streaming world is borrowed".to_string())?;
+        let before = sw.seat_of_rider(rider).map(|s| (u64::from(sw.seat_vehicle(s)), Self::seat_code_in(&sw, s).to_string()));
+        let r = sw.begin_exit(rider, speed_squared)?;
+        let left = before.is_some() && sw.take_pending_leave(rider);
+        drop(sw);
+        if let (true, Some((veh, code))) = (left, before) {
+            self.pending_seat_events.push((u64::from(rider), veh, code, "x"));
+        }
+        Ok(r)
     }
 
     /// Who is in `vehicle`, as `(rider, seat kind)` pairs, in the seat relations' cursor order
