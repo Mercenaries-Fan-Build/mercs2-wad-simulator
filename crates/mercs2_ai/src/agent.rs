@@ -13,7 +13,8 @@ use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
 
 use crate::avoidance::AvoidBlock;
-use crate::nav::{AgentBody, Avoidance, Cursor, EntityTransform, Follower, Route, SteerAgent, SteerRequest, Steering, DIRTY_TANGENT, FOLLOW_UNGUARDED};
+use crate::nav::{AgentBody, Avoidance, Cursor, EntityTransform, Follower, LookAheadCast, Route, SteerAgent, SteerRequest, Steering, DIRTY_TANGENT, FOLLOW_UNGUARDED, RESET_CAST};
+use crate::search::{self, Progress, Search, WayWorld};
 
 /// The anchor distance the constructor writes before it reads an `Anchor` record (x360 `DAT_82DE896C`).
 pub const ANCHOR_DIST_UNSET: f32 = -1.0;
@@ -156,6 +157,27 @@ const NEW_LEAST: f32 = 0.4;
 /// A smaller move than this (the square) is none (`0xB977F8`).
 const MOVED: f32 = 1.0e-4;
 
+/// He is on a way that was found (`0x5589AF`), and the bits cleared with it.
+pub const PATH_FOUND: u32 = 0x20_0000;
+const PATH_FOUND_CLEARS: u32 = 0x1C0_0000;
+/// Without a way and still this close (the square) to where he asked for one, he asks again after this time
+/// (`0xBEAE70`, `0xB97744`).
+const RETRY_NEAR: f32 = 9.0;
+const RETRY_AFTER: f32 = 4.0;
+
+/// [`Agent::near`] of someone on foot who is under way: 0.40 and 0.25, read live of a VZ soldier (scene
+/// `ai/soldier_sent`). Who writes them is not read.
+const NEAR_ON_FOOT: f32 = 0.65;
+
+/// The look-ahead cast of the follower over the world the search asks.
+struct Ahead<'a>(&'a mut dyn WayWorld);
+
+impl LookAheadCast for Ahead<'_> {
+    fn cast(&mut self, from: Vec3, to: Vec3, box_size: Vec3, ignore: u32) -> u32 {
+        self.0.sweep(box_size, search::facing(to - from), from, to, ignore).map_or(0, |h| h.owner)
+    }
+}
+
 /// The avoidance stage (`0x55D860`) with its bit clear: the move stays as it is. STAND-IN for the stage itself
 /// ([`crate::avoidance`]): what it asks of the world has no answerer in the port.
 struct NoAvoidance;
@@ -215,6 +237,14 @@ pub struct Agent {
     pub anchor: AnchorBlock,
     /// `inner + 0x2C4`
     pub route: Route,
+    /// `inner + 0x364`: the search for a way that is running.
+    pub search: Option<Box<Search>>,
+    /// `inner + 0x3A8`: no new search before this has run down.
+    pub retry: f32,
+    /// `inner + 0x51C`: how close to the destination is close enough, 0 for right there.
+    pub arrive: f32,
+    /// `inner + 0x2BC` and `+0x2C0` together: how near the end of his way he has arrived.
+    pub near: f32,
     /// `inner + 0x2C4..+0x363`
     pub follower: Follower,
     /// `inner + 0x918`
@@ -243,6 +273,7 @@ impl Agent {
         if self.mode & PATH_MASK == 0 || flat(moved) > far {
             self.follower.restart(&self.body, self.guid, self.vehicle);
             self.route = Route::new();
+            self.search = None;
             self.destination = to;
             self.mode = self.mode & !PATH_RESTART | PATH_WANTED;
             return true;
@@ -257,6 +288,51 @@ impl Agent {
             self.follower.flags |= FOLLOW_UNGUARDED;
         }
         false
+    }
+
+    /// `0x5584D0` (x360 `0x822BECB0`): no search is running, and no more than [`Agent::near`] of his way is left; when he
+    /// was sent to a place, being that near to it along the ground does too.
+    pub fn arrived(&self) -> bool {
+        let there = self.destination - self.body.pos;
+        self.search.is_none() && (there.x * there.x + there.z * there.z <= self.near * self.near || !self.follower.farther_than(&self.route, self.near))
+    }
+
+    /// One frame on the way (`0x5579D3`..`0x5579DF`): a search for the way that is wanted (`0x558270`), the way one has
+    /// found (`0x5588F0`), and a step along it (`0x558570`); then `steps` of the search (`0x57FD90`, later in the exe's
+    /// frame). Whether the way ahead is blocked and the exe would repair it (`0x5585D9`); that is not ported.
+    pub fn follow_way(&mut self, dt: f32, steps: u32, rng: &mut Lcg, world: &mut dyn WayWorld) -> bool {
+        self.retry -= dt;
+        if self.mode & PATH_MASK == PATH_WANTED && self.search.is_none() && self.retry <= 0.0 {
+            let ignore = if self.vehicle == 0 { self.guid } else { self.vehicle };
+            self.search = Some(Box::new(Search::new(world, &self.body, self.destination, ignore, self.kind() == KIND_ON_FOOT, self.follower.goal_entity, self.arrive)));
+        }
+        match self.search.as_ref().map(|s| s.progress()) {
+            Some(Progress::Found) => {
+                self.route = self.search.take().map_or_else(Route::new, |s| Route::of_way(s.way()));
+                self.follower.cursor.node = self.route.first();
+                self.follower.cast_timer = RESET_CAST;
+                self.mode = self.mode & !PATH_FOUND_CLEARS | PATH_FOUND;
+            }
+            Some(Progress::Failed) => {
+                if self.search.take().is_some_and(|s| (s.start - self.body.pos).length_squared() < RETRY_NEAR) {
+                    self.retry = RETRY_AFTER;
+                }
+            }
+            _ => {}
+        }
+        if self.search.is_none() && self.route.last().is_some() {
+            let on_foot = self.kind() == KIND_ON_FOOT;
+            self.follower.step(&mut self.route, &self.body, on_foot, dt, 0.0, rng, &mut Ahead(world));
+        }
+        if let Some(s) = &mut self.search {
+            for _ in 0..steps {
+                if s.progress() != Progress::Goes {
+                    break;
+                }
+                s.step(world);
+            }
+        }
+        self.follower.blocked != 0 && self.follower.repair_timer <= 0.0
     }
 
     /// `0x56A0D0` -> `0x56A110`: the step of his way to the destination at `speed`, a share of the stick. `posture` is 0
@@ -358,6 +434,10 @@ impl Agent {
             timers: [0.0; 10],
             anchor,
             route: Route::new(),
+            search: None,
+            retry: 0.0,
+            arrive: 0.0,
+            near: NEAR_ON_FOOT,
             follower,
             avoid,
             mind: crate::mind::Mind::default(),
@@ -395,6 +475,8 @@ const FRESH_17DD_BIT0: u8 = 0;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::search::{ObjectBox, Struck};
+    use mercs2_core::glam::Quat;
 
     fn on_foot(anchor: Option<AnchorRecord>, transform: Option<EntityTransform>) -> AgentInputs {
         AgentInputs { transform, anchor, seat: None }
@@ -415,6 +497,49 @@ mod tests {
         assert!(a.walk(0.6, 1).expect("a walk").rises);
         a.anchor.dist = 0.0;
         assert_eq!(a.walk(0.6, 0).map(|s| (s.moved, s.velocity)), Ok((false, Vec3::ZERO)));
+    }
+
+    /// Once there is a way he follows it, not the line to where he is to go; a destination that moves a little moves its
+    /// end; and a search that fails where he stands is not asked again at once.
+    #[test]
+    fn he_follows_the_way_that_was_found() {
+        struct Open(Option<Struck>);
+        impl WayWorld for Open {
+            fn sweep(&mut self, _: Vec3, _: Quat, _: Vec3, _: Vec3, _: u32) -> Option<Struck> {
+                self.0
+            }
+            fn ray(&mut self, from: Vec3, to: Vec3, _: u32, _: u32) -> Option<Struck> {
+                Some(Struck { point: from.with_y(0.0), fraction: from.y / (from.y - to.y), owner: 1, kind: 13 })
+            }
+            fn object(&mut self, _: u32) -> Option<ObjectBox> {
+                None
+            }
+            fn water(&mut self, _: Vec3) -> Option<f32> {
+                None
+            }
+            fn hints(&mut self, _: u32) -> Vec<(u32, Vec3)> {
+                Vec::new()
+            }
+        }
+        let mut rng = Lcg::new(1);
+        let mut a = Agent::construct(1, &on_foot(None, None), &mut rng);
+        (a.body.box_min, a.body.box_max) = (Vec3::new(-0.25, 0.0, -0.25), Vec3::new(0.25, 1.8, 0.25));
+        a.set_destination(Vec3::new(0.0, 0.0, 10.0));
+        let mut open = Open(None);
+        for _ in 0..3 {
+            a.follow_way(0.016, 14, &mut rng, &mut open);
+        }
+        assert_eq!((a.mode & PATH_MASK, a.route.nodes().len()), (PATH_FOUND, 2));
+        assert!(a.follower.target.z > 0.5 && a.follower.target.z < 3.0, "{}", a.follower.target);
+        assert!(!a.set_destination(Vec3::new(0.5, 0.0, 10.0)));
+        assert_eq!(a.route.nodes().last().map(|n| n.pos), Some(Vec3::new(0.5, 0.0, 10.0)));
+
+        a.set_destination(Vec3::new(0.0, 0.0, -10.0));
+        let mut shut = Open(Some(Struck { point: Vec3::ZERO, fraction: 0.5, owner: 9, kind: 6 }));
+        for _ in 0..3 {
+            a.follow_way(0.016, 14, &mut rng, &mut shut);
+        }
+        assert!(a.search.is_none() && a.route.first().is_none() && a.retry > 3.9, "{}", a.retry);
     }
 
     /// The constructor takes 12 draws: one into `+0x528`, ten timers, one into `+0x528` again.
