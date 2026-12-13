@@ -1314,6 +1314,11 @@ pub fn hit_pass(
         let friend = match association {
             0 => false,
             u32::MAX => !host.friendly_fire() && host.player(h.hit)?.is_some(),
+            // a vehicle has the side of who rides in it (`0x525CB0`, `0x537340`)
+            _ if !person && h.surface_key == SURFACE_KEY_CAR => {
+                host.unported(0x0053_7340, h.hit, "the side of who rides in a vehicle that was hit: a round hurts it whoever that is");
+                false
+            }
             a => host.association_row(h.hit)? == Some(a),
         };
         let template = |g: u32, host: &dyn HitHost| host.scene_object(g).map(|r| r.map_or(0, |r| r.template));
