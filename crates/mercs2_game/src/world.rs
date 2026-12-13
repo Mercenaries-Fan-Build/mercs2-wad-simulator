@@ -499,7 +499,9 @@ pub(crate) fn load_world_data(
     println!("[world] decal tables: {} effect rows, {} pictures", impact_tables.effects.rows().count(), impact_pictures.len());
     let mut impact_effects = std::collections::BTreeMap::new();
     let mut impact_puffs = std::collections::BTreeMap::new();
-    let words: std::collections::BTreeSet<u32> = impact_tables.matrix.cells().iter().chain(impact_tables.matrix_b.cells()).map(|c| c[1]).filter(|&w| w != 0).collect();
+    let mut words: std::collections::BTreeSet<u32> = impact_tables.matrix.cells().iter().chain(impact_tables.matrix_b.cells()).map(|c| c[1]).filter(|&w| w != 0).collect();
+    // Reader 6's templates: every word of effect table E.
+    words.extend(impact_tables.particles.words());
     for &word in &words {
         let Some(puff) = mercs2_engine::impact_puff::resolve(word, &templates)? else {
             println!("[world] decal matrix particle word 0x{word:08X} names no worldentity template: its hits show no puff");
@@ -4774,7 +4776,7 @@ impl Mercs2Game {
                 }
                 continue;
             };
-            let (origin, turn) = mercs2_engine::impact_puff::hit_frame(puff.position, puff.normal);
+            let (origin, turn) = (puff.position, puff.rotation);
             for part in &template.parts {
                 let Some(effect) = self.impact_effects.get(&part.effect) else { continue };
                 let starter = mercs2_engine::fx_sim::Starter { duration: part.duration, per_metre: part.per_metre };
