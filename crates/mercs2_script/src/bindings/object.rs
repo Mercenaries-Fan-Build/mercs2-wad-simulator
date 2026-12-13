@@ -187,7 +187,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // Kill also fires the object's ObjectDeath handlers (the condition-feed via the shared event mgr).
     b.real("Kill", lua.create_function(move |lua, guid: Guid| {
         h.borrow_mut().object_kill(guid.raw());
-        super::event::fire_object_death(lua, guid.raw(), 0, 0)?;
+        if !h.borrow().object_kill_queued(guid.raw()) {
+            super::event::fire_object_death(lua, guid.raw(), 0, 0)?;
+        }
         Ok(())
     })?)?;
     let h = host.clone();
