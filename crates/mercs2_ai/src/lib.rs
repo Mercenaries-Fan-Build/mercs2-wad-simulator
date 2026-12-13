@@ -133,9 +133,17 @@ impl AiWorld {
     /// he has no room for more.
     pub fn give_goal(&mut self, guid: u32, thinks: bool, verb: &str, target: u32, at: Option<[f32; 3]>, weight: f32) -> Option<i64> {
         let kind = mind::verb_kind(mercs2_formats::hash::pandemic_hash_m2(verb))?;
-        let Some((orders, _)) = self.scripted(guid, thinks) else { return Some(0) };
-        let goal = mind::Goal { kind, target, weight, keep: 1.0, at: at.map(mercs2_core::glam::Vec3::from), running: false };
-        Some(orders.push(goal).map_or(-1, i64::from))
+        Some(self.order_goal(guid, thinks, mind::Goal { kind, target, weight, keep: 1.0, at: at.map(mercs2_core::glam::Vec3::from), along: None, running: false }))
+    }
+
+    /// The same for "PathMove" (`0x5A62E0`): along the path entity `path`, which he joins at `at`.
+    pub fn give_path(&mut self, guid: u32, thinks: bool, path: u32, at: mercs2_core::glam::Vec3, along: mind::Along, weight: f32) -> i64 {
+        self.order_goal(guid, thinks, mind::Goal { kind: planner::kind::PATH, target: path, weight, keep: 1.0, at: Some(at), along: Some(along), running: false })
+    }
+
+    fn order_goal(&mut self, guid: u32, thinks: bool, goal: mind::Goal) -> i64 {
+        let Some((orders, _)) = self.scripted(guid, thinks) else { return 0 };
+        orders.push(goal).map_or(-1, i64::from)
     }
 
     /// `Ai.RemoveGoal` (x360 `FUN_822F9188`): the order of a handle goes, 0 for all of them. Whether there was one.
