@@ -4379,6 +4379,14 @@ impl StreamingWorld {
         }
         for e in std::mem::take(&mut self.destroyed_records) {
             release_destroyed(world, e);
+            // A human destroyed with no visual of the streaming world's (a script's spawn) has no removal queued by
+            // `release_human`: its actor leaves in the drain like the one that has.
+            if world.get::<&mercs2_physics::hkp::character::HumanPhysicsActor>(e).is_ok() {
+                self.human_ops.retain(|op| !matches!(op, HavokOp::ActivateHuman { entity, .. } if *entity == e));
+                if !self.human_ops.iter().any(|op| matches!(op, HavokOp::RemoveHuman { entity } if *entity == e)) {
+                    self.human_ops.push(HavokOp::RemoveHuman { entity: e });
+                }
+            }
         }
         if std::mem::take(&mut self.lights_dirty) {
             self.present_lights(scene);
