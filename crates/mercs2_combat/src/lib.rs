@@ -64,6 +64,7 @@ pub mod inventory;
 pub mod lua_surface;
 pub mod projectile;
 pub mod ragdoll;
+pub mod reload;
 pub mod round_spawn;
 pub mod stats;
 
