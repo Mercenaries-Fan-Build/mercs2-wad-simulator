@@ -598,10 +598,10 @@ pub fn cycle_secondary<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H,
     Ok(true)
 }
 
-/// `FUN_005272E0(eax = weapon; character, hand)`, the weapon readied in the hand. Its PC body is VM (slot
-/// `0x245F3E0`); this follows the Xbox twin `0x8228DCF8` (INFERRED equal; the NG capture's edge bits agree):
-/// no Equipment row → false; the event [`EVENT_READIED`], the owner, the carry edge's bit 0 set (Xbox
-/// `|= 0x80`, the big-endian bit 0), and with `hand` the hand attach for a type other than 1; true.
+/// `FUN_005272E0(eax = weapon; character, hand)`, the weapon readied in the hand (slot `0x245F3E0` -> `0x6B8690`, PROVEN bytes,
+/// `ws-fixes2/follow_0x6B8690.txt`): no Equipment row → false; the event [`EVENT_READIED`] (`0x6B86DE`), the owner (`0x51FEE0`),
+/// the carry edge's bit 0 set (`0x6B8743`), and with `hand` the hand attach for a type other than 1 (`0x527030(wrec; char, edge,
+/// 0, bl)`, `bl` a SecuROM value, OPEN: it only decides the detach `0x526990`); true.
 pub fn ready_in_hand<H: LoadoutHost + ?Sized>(world: &mut World, host: &mut H, holder: Entity, weapon: Entity, hand: bool) -> Result<bool, String> {
     let Some(class) = equipment_type(world, weapon) else { return Ok(false) };
     host.weapon_event(weapon, EVENT_READIED, holder)?;
