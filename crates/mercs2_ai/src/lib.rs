@@ -9,7 +9,7 @@
 //! that row step by step. Lua only gives goals. Beside that:
 //!
 //! - [`AiActionBus`] — the recovered 1024-slot action ring (`DirectAction` / "Ai 1024"), §2.2;
-//! - [`perception::update_perception`] — the per-entity perception-record maintenance, §2.4;
+//! - [`mind::Mind`] and [`fight::Aim`] — one agent's think and the aim and trigger of his fight;
 //! - [`RelationMatrix`] — the `Ai.SetRelation` `[-100,100]` attitude matrix, §5 / faction map;
 //! - [`components`] — the `Ai*`/`Perception`/`Stimulus`/`Squad` reflection components (§3/§4).
 //!
@@ -24,7 +24,8 @@
 //! | [`planner`] | [`planner::plan_for`]: the START state (`0x581100`), the GOAL state (`0x574C40`) and the search (`0x6A48E0`). |
 //! | [`bus`] |[`AiActionBus`] / [`AiAction`] / [`RING_CAP`] (`0x400`) / [`goal_action_hash`] — the 1024-slot `DirectAction` ring and verb hashing (`pandemic_hash_m2` of the lowercased verb). Over-cap posts are **dropped, not overwritten**. |
 //! | [`relation`] | [`RelationMatrix`] — the *directed* attitude matrix, clamped [`RELATION_MIN`]`..=`[`RELATION_MAX`] (`-100..=100`); unset pairs read `0`. |
-//! | [`perception`] | [`update_perception`] — recomputes every [`PerceptionRecord`] from observer positions, sight range and the relation matrix. Records are derived and reset each pass. |
+//! | [`mind`] | [`mind::Mind`]: the senses, the goal stack, the replan and the runner of the current action (`0x572780`). |
+//! | [`fight`] | [`fight::Aim`] (`0x5627B0`) and the weapon's [`fight::WeaponHint`]. |
 //! | [`nav`] | the agent route: [`nav::Route`] / [`nav::RouteNode`] and the authored-path builder [`nav::append_path`] (`FUN_0057D280`). |
 //! | [`state_record`] | the manager's per-GUID state records, the request for the full agent (`0x58F090`) and the sweep that rebuilds the agent list. |
 //! | [`agent`] | [`Agent`], the full agent the state-1 transition builds (x360 `FUN_822D8580`), with its anchor block. |
@@ -39,8 +40,9 @@ pub mod agent;
 pub mod avoidance;
 pub mod bus;
 pub mod components;
+pub mod fight;
+pub mod mind;
 pub mod nav;
-pub mod perception;
 pub mod planner;
 pub mod relation;
 pub mod state_record;
@@ -51,10 +53,7 @@ pub use bus::{goal_action_hash, AiAction, AiActionBus, RING_CAP};
 pub use components::{
     AiBehavior, AiFaction, AiSkill, Perception, PerceptionRecord, Squad, Stimulus, Target,
 };
-pub use perception::update_perception;
 pub use relation::{RelationMatrix, RELATION_MAX, RELATION_MIN};
-
-use mercs2_core::World;
 
 /// The host-owned AI mechanism: the action ring + the relation matrix, the two pieces the `Ai.*` Lua
 /// surface drives directly. An AI actor's per-entity state (Perception/Stimulus/records) lives on ECS
@@ -95,11 +94,38 @@ impl AiWorld {
         AiWorld::default()
     }
 
-    /// `Ai.Goal(guid, goal)` — hash the goal verb and post it to the action ring (`DirectAction`).
-    /// Returns whether the ring accepted it (false = the 1024-slot budget was full). The goal string
-    /// is authored content; here we address it by hash exactly as the engine does.
-    pub fn goal(&mut self, guid: u32, goal: &str) -> bool {
-        self.bus.direct_action(guid, goal_action_hash(goal))
+    /// `Ai.Goal` (`0x5A70B0`, `0x58F710`): a goal for the agent of `guid`, on his goal stack. `None` refuses a verb whose
+    /// goal kind is not read; otherwise whether it went in as a new goal (false: there is no agent, it replaced the same
+    /// goal, or there was no room), the 1 or 0 the script gets.
+    pub fn give_goal(&mut self, guid: u32, verb: &str, target: u32, weight: f32) -> Option<bool> {
+        let kind = mind::verb_kind(mercs2_formats::hash::pandemic_hash_m2(verb))?;
+        let Some(handle) = self.state_record(guid).and_then(|r| r.agent) else { return Some(false) };
+        let goal = mind::Goal { kind, target, weight, keep: 1.0, at: None, running: false };
+        Some(self.agent_mut(handle).mind.goals.push(goal))
+    }
+
+    /// `Ai.Enable`: an agent that is off senses and does nothing (`outer + 0x7CC`).
+    pub fn enable(&mut self, guid: u32, on: bool) {
+        if let Some(handle) = self.state_record(guid).and_then(|r| r.agent) {
+            self.agent_mut(handle).mind.off = !on;
+        }
+    }
+
+    /// `Ai.SetState` `Pacifist` (`AiBehavior +0x2C`) for an agent.
+    pub fn pacify(&mut self, guid: u32, on: bool) {
+        if let Some(handle) = self.state_record(guid).and_then(|r| r.agent) {
+            self.agent_mut(handle).mind.pacifist = on;
+        }
+    }
+
+    /// How `who` feels about `whom`, each a person with his faction (`0x5880D0`): what was said of the two themselves,
+    /// else of the one and the other's faction, else of their factions. INFERRED order; the exe's table is not read.
+    pub fn feeling(&self, who: (u32, u32), whom: (u32, u32)) -> i32 {
+        [(who.0, whom.0), (who.0, whom.1), (who.1, whom.0), (who.1, whom.1)]
+            .into_iter()
+            .filter(|p| p.0 != 0 && p.1 != 0)
+            .find_map(|(a, b)| self.relations.said(a, b))
+            .unwrap_or(0)
     }
 
     /// `Ai.DirectAction(guid, actionHash)` — post a pre-hashed action to the ring.
@@ -124,52 +150,28 @@ impl AiWorld {
     pub fn get_relation(&self, from: u32, to: u32) -> i32 {
         self.relations.get(from, to)
     }
-
-    /// Per-fixed-step AI update: recompute every entity's perception record from the world + relations
-    /// (§2.4). Idle when no AI entities carry perception components. The action ring is drained by the
-    /// (data/Lua) brain consumer, not here.
-    pub fn tick(&mut self, world: &mut World) {
-        update_perception(world, &self.relations);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The `Ai.*` surface roundtrips through `AiWorld`: a goal posts to the ring; a relation set/gets.
+    /// A verb whose kind is not read is refused; a goal for someone without an agent goes nowhere.
     #[test]
-    fn aiworld_goal_posts_and_relation_roundtrips() {
+    fn a_goal_needs_a_known_verb_and_an_agent() {
         let mut ai = AiWorld::new();
-        assert!(ai.goal(0x1000, "Attack"));
-        assert_eq!(ai.bus.len(), 1);
-        assert_eq!(ai.bus.drain()[0].hash, goal_action_hash("attack"));
-
-        ai.set_relation(1, 2, -100);
-        assert_eq!(ai.get_relation(1, 2), -100);
-        assert_eq!(ai.get_relation(2, 1), 0);
+        assert_eq!(ai.give_goal(0x1000, "Admire", 0, 4.5), None);
+        assert_eq!(ai.give_goal(0x1000, "Attack", 0, 4.5), Some(false));
     }
 
-    /// `AiWorld::tick` runs the perception update: a hostile observer becomes visible in the target's
-    /// record — proving the world-global mechanism drives the per-entity records end to end.
+    /// What is said of two people goes before what is said of their factions.
     #[test]
-    fn tick_updates_perception_records() {
-        use mercs2_core::glam::Vec3;
-        use mercs2_core::{Transform, World};
-
-        let mut world = World::new();
-        world.spawn((Perception::default(), Transform::from_translation(Vec3::ZERO), AiFaction(1)));
-        let t = world.spawn((
-            PerceptionRecord::default(),
-            Target::default(),
-            Stimulus::default(),
-            Transform::from_translation(Vec3::new(40.0, 0.0, 0.0)),
-            AiFaction(2),
-        ));
-
+    fn a_feeling_is_the_persons_own_before_his_factions() {
         let mut ai = AiWorld::new();
-        ai.set_relation(1, 2, -80);
-        ai.tick(&mut world);
-        assert_eq!(world.get::<&PerceptionRecord>(t).unwrap().hostile_aware, 1);
+        ai.set_relation(1, 2, -100);
+        assert_eq!(ai.feeling((10, 1), (20, 2)), -100);
+        assert_eq!(ai.feeling((20, 2), (10, 1)), 0);
+        ai.set_relation(10, 20, 100);
+        assert_eq!(ai.feeling((10, 1), (20, 2)), 100);
     }
 }
