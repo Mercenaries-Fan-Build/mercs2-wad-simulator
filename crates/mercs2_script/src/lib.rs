@@ -2892,14 +2892,25 @@ impl ScriptHost {
         crate::bindings::event::fire_object_in_seat(&self.lua, occupant, vehicle, seat, action)
     }
 
-    /// The context-action store of `Pg.AddContextAction` (`0x017BFF18`).
-    pub fn context_actions(&self) -> crate::bindings::context_action::Shared {
-        crate::bindings::context_action::shared(&self.lua)
-    }
-
-    /// Call `SetContextActionMessage(label, player)` (`0x4B3AEF`).
-    pub fn send_context_message(&self, label: Option<&str>, player: u64) -> LuaResult<()> {
-        crate::bindings::context_action::send_message(&self.lua, label, player)
+    /// The chooser `0x4B30B0` for one player, once a frame: the nearest action of the store (`0x017BFF18`) in range of `at`
+    /// (`None`: a player with no transform), and the call of `SetContextActionMessage(label, player)` with the answer
+    /// (`0x4B3AEF`). Answers the object whose action is shown.
+    pub fn context_frame(&self, player: u64, controlling: bool, at: Option<[f32; 3]>, position: &dyn Fn(u64) -> Option<[f32; 3]>) -> LuaResult<Option<u64>> {
+        use crate::bindings::context_action as ca;
+        let store = ca::shared(&self.lua);
+        let (chosen, plan) = {
+            let mut s = store.borrow_mut();
+            let chosen = match at.filter(|_| !controlling) {
+                Some(at) => ca::choose(&mut s, player, at, position).map(|r| (r.object, r.label.clone())),
+                None => None,
+            };
+            let plan = ca::plan_message(&mut s, player, controlling, chosen.as_ref().map(|c| c.1.as_str()));
+            (chosen, plan)
+        };
+        if let Some(label) = plan {
+            ca::send_message(&self.lua, label.as_deref(), player)?;
+        }
+        Ok(chosen.map(|c| c.0))
     }
 
     /// Fire the `ContextAction` handlers of `(player, object)`; how many ran.
