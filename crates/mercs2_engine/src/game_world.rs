@@ -2921,6 +2921,9 @@ pub struct StreamingWorld {
     low_res_presented: Option<bool>,
     terrain_hash: u32,
     prop_ents: std::collections::HashMap<u32, mercs2_core::Entity>,
+    /// The runtime vehicles whose entity and body activation made ([`Self::vehicle_body`]) and whose picture has not
+    /// joined it yet: in `prop_ents`, but not drawn ([`Self::sync_visual`]).
+    bodied: std::collections::HashSet<u32>,
     /// Entities whose ground cover the scene has placed.
     scrub_placed: std::collections::HashSet<u32>,
     /// The level's tree species.
@@ -3276,6 +3279,7 @@ impl StreamingWorld {
             low_res_presented: None,
             terrain_hash,
             prop_ents: std::collections::HashMap::new(),
+            bodied: std::collections::HashSet::new(),
             scrub_placed: std::collections::HashSet::new(),
             trees: Vec::new(),
             hidden: std::collections::HashSet::new(),
@@ -5631,6 +5635,28 @@ impl StreamingWorld {
         self.queue = queue;
         result?;
         self.pending_visuals.push(key);
+        if deferred {
+            return Ok(());
+        }
+        self.vehicle_activated(key)
+    }
+
+    /// A runtime vehicle's entity and body are made as its activation completes, not when its picture is loaded
+    /// ([`Self::vehicle_body`]); a deferred activation, a model the archive does not carry, and a world no ECS is attached
+    /// to leave them to [`Self::spawn_visual`]. A vehicle whose physics data is missing is logged here once; the picture's
+    /// step reports it as before.
+    fn vehicle_activated(&mut self, key: u32) -> Result<(), String> {
+        let Some(o) = self.catalog.get(key).copied() else { return Ok(()) };
+        let (true, crate::spawn::Archetype::Vehicle(_), Some(model)) = (o.runtime, o.archetype, o.model) else { return Ok(()) };
+        if self.prop_ents.contains_key(&key) || !wad::has_model(&self.wad, model) || (self.lent.is_none() && self.world.is_none()) {
+            return Ok(());
+        }
+        match self.with_ecs("a vehicle's activation", |sw, world| sw.vehicle_body(key, world)) {
+            Ok(_) => {
+                self.bodied.insert(key);
+            }
+            Err(why) => eprintln!("[vehicle] 0x{key:08X}: its body is not made at its activation: {why}"),
+        }
         Ok(())
     }
 
@@ -8077,7 +8103,7 @@ impl StreamingWorld {
             return Ok(());
         }
         let want = self.wants_visual(key)?;
-        match (want, self.prop_ents.contains_key(&key) || self.scrub_placed.contains(&key)) {
+        match (want, (self.prop_ents.contains_key(&key) && !self.bodied.contains(&key)) || self.scrub_placed.contains(&key)) {
             (true, false) => {
                 if self.load_assets(key, scene)? {
                     self.spawn_visual(key, scene, world)?;
@@ -8154,68 +8180,14 @@ impl StreamingWorld {
                 // The human's listeners from `_HumanPhysics`' on were queued by its complete ([`Self::human_complete`]).
                 return Ok(());
             }
-            (crate::spawn::Archetype::Vehicle(class), runtime) => {
-                let e = crate::spawn::spawn_default_vehicle(world, class, key, t);
-                let e = self.onto_bound(world, key, e)?;
+            (crate::spawn::Archetype::Vehicle(_), _) => {
+                // The entity and its body are the activation's ([`Self::vehicle_body`]); the picture joins it here.
+                let e = match self.bodied.take(&key).and_then(|k| self.prop_ents.get(&k).copied()) {
+                    Some(e) => e,
+                    None => self.vehicle_body(key, world)?,
+                };
                 let _ = world.insert_one(e, ModelRef { model });
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
-                // RuntimeHealth is the object's `Health` row (see the model-bearing branch below), not the vehicle bundle's
-                // placeholder pool.
-                if let Some(h) = o.health {
-                    let _ = world.insert_one(e, mercs2_core::Health::new(h));
-                }
-                // A boat's body is built by CreatePhysics from its model and its template's record. A
-                // placed one whose body cannot be built stands until it is woken, which is then refused.
-                if class == crate::vehicle::VehicleClass::Boat {
-                    let destructible = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
-                    match self.boat(key, o.parent, model, o.pos, o.quat, destructible) {
-                        Ok((boat, body)) => {
-                            let _ = world.insert(e, (boat, body, crate::havok::BoatUncrushable(o.physics.uncrushable)));
-                        }
-                        Err(e) if runtime => return Err(format!("spawned boat 0x{key:08X}: {e}")),
-                        Err(e) => {
-                            self.unbuilt_boats.insert(key, e);
-                        }
-                    }
-                }
-                // A car's links and actor by the car owner's build slot `0x436CC0` from its model and its
-                // template's records, which the Havok step puts in the world (`HavokGame::sync_cars`). A placed
-                // one whose car cannot be built stands until it is woken, which is then refused.
-                if class == crate::vehicle::VehicleClass::Car {
-                    let destructible = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
-                    match self.car(key, model, destructible) {
-                        Ok(built) => {
-                            // Its wheels are posed on the model's rig ([`Self::animate`]).
-                            self.ensure_model_anim(model)?;
-                            let _ = world.insert_one(e, built);
-                        }
-                        Err(e) if runtime => return Err(format!("spawned car 0x{key:08X}: {e}")),
-                        Err(why) => {
-                            eprintln!("[havok] placed car 0x{key:08X} has no car, so boarding it is refused: {why}");
-                            world.insert_one(e, crate::havok::CarUnbuilt { guid: key, why }).map_err(|err| format!("placed car 0x{key:08X}: {err}"))?;
-                        }
-                    }
-                }
-                // The door controllers of a car's `Door` records are built as its activation completes
-                // (`FUN_006682F0` -> `FUN_00683D70`) and pose its door nodes with the wheels ([`Self::animate`]).
-                // Other classes' nodes are posed by their own systems (rotors, turrets), which a runtime pose would overwrite.
-                if class == crate::vehicle::VehicleClass::Car {
-                    self.ensure_model_anim(model)?;
-                    match self.prop_runtime(key, model) {
-                        Ok(Some((rt, posed))) if rt.has_doors() => {
-                            let _ = world.insert(e, (rt, mercs2_core::NodeMatrices { mats: posed.nodes }));
-                        }
-                        Ok(_) => {}
-                        Err(why) => println!("[unported] car 0x{key:08X}: its door controllers are not built: {why}"),
-                    }
-                }
-                // A placed vehicle stands where it was placed, solid, until a rider is seated in it
-                // ([`wake_vehicle`](Self::wake_vehicle)). A spawned one moves from its spawn.
-                if !runtime {
-                    let _ = world.insert_one(e, crate::vehicle::components::Dormant);
-                    self.collision_on(key)?;
-                }
-                self.attach_seats(world, e, o.parent, model);
                 self.gate_visual(scene, key, e, model)?;
                 self.bind_visual(key, model, e);
                 return Ok(());
@@ -8255,6 +8227,103 @@ impl StreamingWorld {
         self.attach_seats(world, e, o.parent, model);
         self.gate_visual(scene, key, e, model)?;
         self.bind_visual(key, model, e);
+        Ok(())
+    }
+
+    /// A vehicle's gameplay entity and body, made as its activation completes and not when its picture is loaded: the
+    /// entity of the vehicle bundle joined onto the one its records live on, its `Health` row, a boat's body or a car's links
+    /// and actor (which [`crate::havok::HavokGame::sync_cars`] puts in the world at the next step), a car's door
+    /// controllers, and its seats. The model is read from the archive, not from the scene. A placed vehicle stands
+    /// dormant with static collision until a rider is seated ([`Self::wake_vehicle`]); a spawned one moves from its spawn.
+    /// The entity is `key`'s in `prop_ents`; the picture joins it in [`Self::spawn_visual`].
+    fn vehicle_body(&mut self, key: u32, world: &mut mercs2_core::World) -> Result<mercs2_core::Entity, String> {
+        use mercs2_core::glam::{Quat, Vec3};
+        let o = self.catalog.get(key).copied().ok_or_else(|| format!("vehicle 0x{key:08X} is not catalogued"))?;
+        let crate::spawn::Archetype::Vehicle(class) = o.archetype else { return Err(format!("0x{key:08X} is not a vehicle")) };
+        let model = o.model.ok_or_else(|| format!("vehicle 0x{key:08X} has no model"))?;
+        let mut t = mercs2_core::Transform::from_translation(Vec3::from(o.pos));
+        t.rotation = Quat::from_xyzw(o.quat[0], o.quat[1], o.quat[2], o.quat[3]);
+        // The seats' hardpoints are read off the model's rig.
+        self.ensure_model_anim(model)?;
+        if !self.model_nodes.contains_key(&model) {
+            let places = node_places(&self.anim_store[&model].rig);
+            self.model_nodes.insert(model, places);
+        }
+        let e = crate::spawn::spawn_default_vehicle(world, class, key, t);
+        let e = self.onto_bound(world, key, e)?;
+        if let Err(why) = self.vehicle_parts(key, world, e, class, model) {
+            // A vehicle that was not made leaves no entity of its own behind.
+            if self.guids.borrow().entity_of(key) != Some(e) {
+                let _ = world.despawn(e);
+            }
+            return Err(why);
+        }
+        self.prop_ents.insert(key, e);
+        self.guids.borrow_mut().bind(key, e);
+        Ok(e)
+    }
+
+    /// What [`Self::vehicle_body`] builds on the vehicle's entity `e`.
+    fn vehicle_parts(&mut self, key: u32, world: &mut mercs2_core::World, e: mercs2_core::Entity, class: crate::vehicle::VehicleClass, model: u32) -> Result<(), String> {
+        let o = self.catalog.get(key).copied().ok_or_else(|| format!("vehicle 0x{key:08X} is not catalogued"))?;
+        let runtime = o.runtime;
+        // RuntimeHealth is the object's `Health` row (see the model-bearing branch of [`Self::spawn_visual`]), not the vehicle bundle's
+        // placeholder pool.
+        if let Some(h) = o.health {
+        let _ = world.insert_one(e, mercs2_core::Health::new(h));
+        }
+        // A boat's body is built by CreatePhysics from its model and its template's record. A
+        // placed one whose body cannot be built stands until it is woken, which is then refused.
+        if class == crate::vehicle::VehicleClass::Boat {
+            let destructible = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
+            match self.boat(key, o.parent, model, o.pos, o.quat, destructible) {
+                Ok((boat, body)) => {
+                    let _ = world.insert(e, (boat, body, crate::havok::BoatUncrushable(o.physics.uncrushable)));
+                }
+                Err(e) if runtime => return Err(format!("spawned boat 0x{key:08X}: {e}")),
+                Err(e) => {
+                    self.unbuilt_boats.insert(key, e);
+                }
+            }
+        }
+        // A car's links and actor by the car owner's build slot `0x436CC0` from its model and its
+        // template's records, which the Havok step puts in the world (`HavokGame::sync_cars`). A placed
+        // one whose car cannot be built stands until it is woken, which is then refused.
+        if class == crate::vehicle::VehicleClass::Car {
+            let destructible = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
+            match self.car(key, model, destructible) {
+                Ok(built) => {
+                    // Its wheels are posed on the model's rig ([`Self::animate`]).
+                    self.ensure_model_anim(model)?;
+                    let _ = world.insert_one(e, built);
+                }
+                Err(e) if runtime => return Err(format!("spawned car 0x{key:08X}: {e}")),
+                Err(why) => {
+                    eprintln!("[havok] placed car 0x{key:08X} has no car, so boarding it is refused: {why}");
+                    world.insert_one(e, crate::havok::CarUnbuilt { guid: key, why }).map_err(|err| format!("placed car 0x{key:08X}: {err}"))?;
+                }
+            }
+        }
+        // The door controllers of a car's `Door` records are built as its activation completes
+        // (`FUN_006682F0` -> `FUN_00683D70`) and pose its door nodes with the wheels ([`Self::animate`]).
+        // Other classes' nodes are posed by their own systems (rotors, turrets), which a runtime pose would overwrite.
+        if class == crate::vehicle::VehicleClass::Car {
+            self.ensure_model_anim(model)?;
+            match self.prop_runtime(key, model) {
+                Ok(Some((rt, posed))) if rt.has_doors() => {
+                    let _ = world.insert(e, (rt, mercs2_core::NodeMatrices { mats: posed.nodes }));
+                }
+                Ok(_) => {}
+                Err(why) => println!("[unported] car 0x{key:08X}: its door controllers are not built: {why}"),
+            }
+        }
+        // A placed vehicle stands where it was placed, solid, until a rider is seated in it
+        // ([`wake_vehicle`](Self::wake_vehicle)). A spawned one moves from its spawn.
+        if !runtime {
+            let _ = world.insert_one(e, crate::vehicle::components::Dormant);
+            self.collision_on(key)?;
+        }
+        self.attach_seats(world, e, o.parent, model);
         Ok(())
     }
 
@@ -8785,6 +8854,7 @@ impl StreamingWorld {
             return;
         }
         let Some(e) = self.prop_ents.remove(&key) else { return };
+        self.bodied.remove(&key);
         if let Ok(mr) = world.get::<&ModelRef>(e).map(|m| m.model) {
             dec_model_ref(&mut self.model_refs, mr, (scene, self.scope));
             // A kit model's mixer goes with its resource; its next load builds it anew ([`Self::mixer_loaded`]).
