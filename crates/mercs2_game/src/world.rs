@@ -2312,8 +2312,9 @@ impl Mercs2Game {
         if run.holds.is_empty() {
             return;
         }
-        let Some(vehicle) = self.script_host.borrow().hero_seat().and_then(|(vehicle, _)| u32::try_from(vehicle).ok()) else { return };
-        let Some(entity) = self.guids.borrow().entity_of(vehicle) else { return };
+        // Seated: the vehicle's pose; on foot: the hero's own, so the same line follows the camera through the change.
+        let seat = self.script_host.borrow().hero_seat().and_then(|(vehicle, _)| u32::try_from(vehicle).ok());
+        let Some(entity) = seat.and_then(|vehicle| self.guids.borrow().entity_of(vehicle)).or(self.player.entity) else { return };
         let Ok((car, fwd)) = ctx.world.borrow().get::<&mercs2_core::Transform>(entity).map(|t| (t.translation, t.rotation * Vec3::Z)) else { return };
         let eye = view.inverse().w_axis.truncate();
         // The camera's offset from the car in the car's own axes (right, up, forward): where it hangs in a turn.
