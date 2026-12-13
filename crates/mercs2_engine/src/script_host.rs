@@ -1913,6 +1913,16 @@ impl GameScriptHost {
         self.position_of(at)
     }
 
+    /// Each player's seat (`+0x24`, a SeatLink key, 0 on foot) is the seat its character sits in. The exe's writer of the
+    /// field is not read; scene `player/controlled_object` compares what the scripts see of it.
+    fn sync_player_seats(&self) {
+        let characters: Vec<(u32, u64)> = self.player.borrow().roster.iter().map(|p| (u32::from(p.slot), p.character)).collect();
+        for (slot, character) in characters {
+            let seat = u32::try_from(character).ok().filter(|&c| c != 0).and_then(|c| self.seat_view(|sw| sw.seat_of_rider(c)).flatten());
+            self.player.borrow_mut().set_control_source(slot, seat.map_or(0, u64::from));
+        }
+    }
+
     /// The vehicle `rider` sits in and its seat's kind: its RiderLink row's seat and that seat's SeatLink owner
     /// ([`crate::game_world::StreamingWorld::seat_of_rider`], [`crate::game_world::StreamingWorld::seat_vehicle`]).
     pub fn seat_of(&self, rider: u64) -> Option<(u64, &'static str)> {
@@ -2675,6 +2685,10 @@ impl EngineHost for GameScriptHost {
     /// ([`crate::havok::car_driver`] on [`crate::havok::ScriptSeats::of_stream`]); 0 (nil) for an empty driver seat. With no
     /// streaming world attached there are no seats, so the answer is nil, printed as such; so is a key past 32 bits.
     /// A streaming world borrowed during the binding stays an error (as [`Self::vehicle_enter`]).
+    fn vehicle_of_seat(&self, seat: u64) -> u64 {
+        let Ok(seat) = u32::try_from(seat) else { return 0 };
+        self.seat_view(|sw| u64::from(sw.seat_vehicle(seat))).unwrap_or(0)
+    }
     fn vehicle_driver(&self, veh: u64) -> u64 {
         let Some(stream) = self.stream.clone() else {
             println!("[riding] Vehicle.GetDriver (0x5E7030): no streaming world attached, so no seat is read: nil");
@@ -4030,7 +4044,7 @@ impl EngineHost for GameScriptHost {
     /// Returns the controlling player's GUID, `0` for none — **not** a predicate. See the trait docs;
     /// the shipped Lua binds the result and passes it to `Player.*`.
     fn object_is_player_controlled(&self, guid: u64) -> u64 {
-        self.player.borrow().player_for_controlled_object(guid)
+        self.player.borrow().player_for_controlled_object(guid, |seat| self.vehicle_of_seat(seat))
     }
     fn object_is_valid(&self, guid: u64) -> bool {
         let guid = self.resolve_guid(guid);
@@ -4921,6 +4935,7 @@ fn boot_stop(context: std::fmt::Arguments<'_>) -> ! {
 /// Script errors raised in here are logged and the frame goes on ([`lua_error`]).
 pub fn pump_gui_checkers(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f32) {
     use mercs2_script::GuiEvent;
+    host.borrow().sync_player_seats();
     for owner in sh.gui_owners(GuiEvent::ReticleUpdate) {
         let result = sh.update_gui_event(
             GuiEvent::ReticleUpdate,
