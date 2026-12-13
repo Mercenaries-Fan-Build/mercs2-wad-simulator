@@ -237,8 +237,13 @@ pub struct GameScriptHost {
     regions: HashMap<u64, ([f32; 3], f32)>,
     region_names: HashMap<String, u64>,
     next_region: u64,
-    /// Active alarms (`Junk.ActivateAlarm`/`ToggleAlarm`).
+    /// Alarms whose component's first byte is on (`0x17C0198`; read at `0x57956D`).
     alarms: std::collections::HashSet<u64>,
+    /// The alarm queue ring `0x1236A18`: 8-byte entries `{alarm, word}`, 8 of them (the mark bytes at `0x1236A58`
+    /// follow the 8 entries), posted by `0x6BC52F` from `Junk.ActivateAlarm` / `ToggleAlarm`.
+    alarm_ring: Vec<(u64, u32)>,
+    /// The ObjectScript each guid activated with, for the calls the engine makes into the script (`OnUse`).
+    object_script_of: std::collections::HashMap<u64, u32>,
     /// Per-player designator charges (`Airstrike.*Designator`); presence = equipped.
     designators: HashMap<u64, i32>,
     /// Recorded ordnance/plane spawns (`Airstrike.Spawn*`/`Flyby`/`ConeSpawn`) for the runtime to realize.
@@ -1235,6 +1240,8 @@ impl GameScriptHost {
             region_names: HashMap::new(),
             next_region: 0x5000_0000,
             alarms: std::collections::HashSet::new(),
+            alarm_ring: Vec::new(),
+            object_script_of: std::collections::HashMap::new(),
             designators: HashMap::new(),
             airstrikes: Vec::new(),
             human_flags: HashMap::new(),
@@ -4088,20 +4095,12 @@ impl EngineHost for GameScriptHost {
         handle
     }
     fn pg_alarm_set(&mut self, guid: u64, on: bool) {
-        if on {
-            self.alarms.insert(guid);
-        } else {
-            self.alarms.remove(&guid);
-        }
+        // `0x5C0360`: the word is 0 for true, 1 for false.
+        self.post_alarm(guid, if on { 0 } else { 1 });
     }
-    fn pg_alarm_toggle(&mut self, guid: u64) -> bool {
-        if self.alarms.contains(&guid) {
-            self.alarms.remove(&guid);
-            false
-        } else {
-            self.alarms.insert(guid);
-            true
-        }
+    fn pg_alarm_toggle(&mut self, guid: u64) {
+        // `0x5C0430`: the word is 2.
+        self.post_alarm(guid, 2);
     }
     fn pg_alarm_active(&self, guid: u64) -> bool {
         self.alarms.contains(&guid)
@@ -4977,6 +4976,38 @@ pub fn service_required_assets(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost
     }
 }
 
+impl GameScriptHost {
+    /// The post `0x6BC52F`: a full ring (8 entries) drops the message, as the exe's `jge 0x6BC5B7` does.
+    fn post_alarm(&mut self, guid: u64, word: u32) {
+        if self.alarm_ring.len() < 8 {
+            self.alarm_ring.push((guid, word));
+        }
+    }
+
+    /// The alarm queue's reader: each entry's word picks the alarm's state (0 on, 1 off, 2 flip the component's first
+    /// byte, INFERRED from the original's `Alarm.OnUse` lines in `ws-alarm3a/log.txt`; the exe's reader after pop
+    /// `0x2475430` is a SecuROM slot not read) and the alarm's script gets `OnUse(guid, state)`. Returns the
+    /// `(guid, script, state)` calls to make.
+    pub fn take_alarm_uses(&mut self) -> Vec<(u64, Option<u32>, bool)> {
+        let ring = std::mem::take(&mut self.alarm_ring);
+        ring.into_iter()
+            .map(|(guid, word)| {
+                let on = match word {
+                    0 => true,
+                    1 => false,
+                    _ => !self.alarms.contains(&guid),
+                };
+                if on {
+                    self.alarms.insert(guid);
+                } else {
+                    self.alarms.remove(&guid);
+                }
+                (guid, self.object_script_of.get(&guid).copied(), on)
+            })
+            .collect()
+    }
+}
+
 /// What one drain of the ObjectScript calls did, for the callers' tests and the run's report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ObjectScriptRun {
@@ -5007,6 +5038,9 @@ pub fn drain_object_scripts(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>,
             ObjectScriptOp::Deactivate { guid, record } => (guid, record, "OnDeactivate", true),
             ObjectScriptOp::Death { guid, record } => (guid, record, "OnDeath", false),
         };
+        if name == "OnActivate" {
+            host.borrow_mut().object_script_of.insert(u64::from(guid), record.script);
+        }
         let guids = host.borrow().guids();
         let entity = guids.borrow().entity_of(guid);
         let owner: Option<u32> = match entity {
@@ -5049,6 +5083,24 @@ pub fn drain_object_scripts(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>,
         }
     }
     run
+}
+
+/// The alarm queue's entries as `OnUse(guid, state)` calls into each alarm's own script; run inside the script pump
+/// (with the ground lent), where the script's `Pg.FastCollectBuildings` can read the physics owners.
+pub fn drain_alarm_queue(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) {
+    use mercs2_script::mercs2_luac::rt::{IntoLua, Value};
+    let uses = host.borrow_mut().take_alarm_uses();
+    for (guid, script, on) in uses {
+        let Some(script) = script else {
+            println!("[unported] alarm queue entry for 0x{guid:08X}: no ObjectScript activated for it (the reader at 0x2475430 is not ported past the pop)");
+            continue;
+        };
+        let args = mercs2_script::Guid(guid).into_lua(sh.lua()).map(|g| vec![g, Value::Boolean(on)]);
+        // The exe drops a script error (`0x675E08..0x675E2C`); a Lua error is logged.
+        if let Err(e) = args.and_then(|a| sh.call_object_script(script, "OnUse", a)) {
+            lua_error(format_args!("Alarm OnUse(0x{guid:08X}, {on}): {e:?}"));
+        }
+    }
 }
 
 /// Fire the `Event.GameStateChange` events for each `Sys.RequestGameState` the scripts made since the
@@ -5381,6 +5433,7 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     // reported rather than silently truncated, because a silent cap here looks exactly like a gate that
     // never fired.
     const MAX_SEAT_CASCADE: usize = 8;
+    drain_alarm_queue(sh, host);
     for round in 0..MAX_SEAT_CASCADE {
         let seat_events = host.borrow_mut().take_pending_seat_events();
         if seat_events.is_empty() {
@@ -6609,9 +6662,14 @@ mod tests {
 
         // Alarm state: Activate then Toggle.
         sh.exec("Junk.ActivateAlarm(__guid(0x42), true)", "@al").unwrap();
+        assert!(!host.borrow().pg_alarm_active(0x42), "the post only queues; the reader sets the state");
+        let uses = host.borrow_mut().take_alarm_uses();
+        assert_eq!(uses, vec![(0x42, None, true)]);
         assert!(host.borrow().pg_alarm_active(0x42));
-        let now: bool = sh.eval("return Junk.ToggleAlarm(__guid(0x42))").unwrap();
-        assert!(!now, "toggle turns the active alarm off");
+        let n: i64 = sh.eval("return select('#', Junk.ToggleAlarm(__guid(0x42)))").unwrap();
+        assert_eq!(n, 0, "the exe returns no values");
+        let uses = host.borrow_mut().take_alarm_uses();
+        assert_eq!(uses, vec![(0x42, None, false)], "toggle turns the active alarm off");
 
         // Airstrike designator lifecycle + FindDesignatorOwner.
         sh.exec("Airstrike.EquipDesignator(__guid(0x2))", "@as").unwrap();
