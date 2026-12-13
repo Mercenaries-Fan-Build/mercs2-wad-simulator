@@ -12,12 +12,11 @@
 use glam::Vec3;
 use hecs::{Entity, World};
 
-use mercs2_core::event::EventBus;
 use mercs2_core::hibernation::{any_viewer_within, Viewer, MAX_VIEWERS};
-use mercs2_core::{PhysicsQuery, RuntimePhysicalLinks, WorldRay, WorldRayHit, WorldRayQuery};
+use mercs2_core::{RuntimePhysicalLinks, WorldRay, WorldRayHit, WorldRayQuery};
 
 use crate::components::{
-    DamageKeyComponent, RuntimeExplosion, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, DEFAULT_DAMAGE_KEY, PF_DYING,
+    DamageKeyComponent, RuntimeOwnerGuid, RuntimeProjectile, WeaponFrame, DEFAULT_DAMAGE_KEY, PF_DYING,
     PF_EVERY_FRAME, PF_FLIGHT_NOISE, PF_HALF_RATE, PF_HERO, PF_LAUNCHED, PF_OUT, PF_PARITY, PF_REGISTERED, PF_SKIP,
     PF_TRACER, PF_WATER,
 };
@@ -1387,99 +1386,11 @@ pub fn projectile_pass(
     schedule(world, &mut state.table, &mut state.parity, dt, &mut calls)
 }
 
-/// Advance every [`RuntimeExplosion`]: apply its radial damage once (on its first tick) via the
-/// confirm-live applier, then age it out. Returns the number of blasts that applied damage this tick.
-/// Legacy entry point that **discards** the impact FX channel; call [`explosion_system_impacts`] to
-/// capture it.
-pub fn explosion_system(
-    world: &mut World,
-    dt: f32,
-    bus: &mut EventBus,
-    physics: Option<&dyn PhysicsQuery>,
-) -> u32 {
-    let mut sink = Vec::new();
-    explosion_system_impacts(world, dt, bus, physics, &mut sink)
-}
-
-/// Advance every [`RuntimeExplosion`], emitting one [`ImpactKind::Explosion`](crate::ImpactKind)
-/// [`Impact`] per detonation (at the blast centre, facing world-up) into `impacts`. This is the single
-/// choke point for explosion FX — grenade/mine blasts, explosive-projectile detonations, and homing
-/// warheads all spawn a [`RuntimeExplosion`] that lands here. Returns the number of blasts that applied
-/// damage this tick.
-pub fn explosion_system_impacts(
-    world: &mut World,
-    dt: f32,
-    bus: &mut EventBus,
-    physics: Option<&dyn PhysicsQuery>,
-    impacts: &mut Vec<Impact>,
-) -> u32 {
-    // 1) CreateExplosion pass: any blast not yet gathered gathers its distance-staggered victim list
-    //    (once), emits its FX mark, and flips `applied`. Done as a read-only sweep first because the
-    //    gather borrows the world immutably.
-    let mut to_gather: Vec<(Entity, Option<Entity>, Vec3, crate::stats::ExplosiveStats, crate::damage::DamageKey)> =
-        Vec::new();
-    for (ee, ex) in world.query::<(Entity, &RuntimeExplosion)>().iter() {
-        if !ex.applied {
-            to_gather.push((ee, ex.owner, ex.pos, ex.stats, ex.damage_key));
-        }
-    }
-    for (ee, _owner, pos, stats, key) in to_gather {
-        // Emit the explosion-mark/scorch FX at the blast centre (once, on the detonation tick),
-        // regardless of whether the blast happened to catch any bodies.
-        impacts.push(Impact::explosion(pos));
-        let victims = crate::damage::gather_explosion_victims(world, physics, pos, &stats, key);
-        if let Ok(mut ex) = world.get::<&mut RuntimeExplosion>(ee) {
-            ex.victims = victims;
-            ex.applied = true;
-        }
-    }
-
-    // 2) Update pass: age every gathered blast, apply victims whose distance-stagger countdown elapsed,
-    //    and despawn a blast once every victim is applied or its lifetime is spent.
-    let mut blasts: Vec<(Entity, Option<Entity>, Vec3, crate::damage::DamageKey)> = Vec::new();
-    for (ee, ex) in world.query::<(Entity, &RuntimeExplosion)>().iter() {
-        if ex.applied {
-            blasts.push((ee, ex.owner, ex.pos, ex.damage_key));
-        }
-    }
-    let mut applied_count = 0u32;
-    let mut expired: Vec<Entity> = Vec::new();
-    for (ee, owner, pos, key) in blasts {
-        // Take the victim list out to avoid holding a borrow across the mutable apply.
-        let (mut victims, life) = match world.get::<&mut RuntimeExplosion>(ee) {
-            Ok(mut ex) => {
-                ex.life += dt;
-                (std::mem::take(&mut ex.victims), ex.life)
-            }
-            Err(_) => continue,
-        };
-        let hits = crate::damage::update_explosion(world, bus, owner, pos, &mut victims, key, dt);
-        if !hits.is_empty() {
-            applied_count += 1;
-        }
-        let done = crate::damage::blast_fully_applied(&victims) || life >= crate::damage::wildstar::LIFETIME_SECS;
-        // Put the (partially-drained) list back for next tick unless we're done.
-        if let Ok(mut ex) = world.get::<&mut RuntimeExplosion>(ee) {
-            ex.victims = victims;
-        }
-        if done {
-            expired.push(ee);
-        }
-    }
-    for ee in expired {
-        let _ = world.despawn(ee);
-    }
-    applied_count
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use mercs2_core::Health;
-    use crate::stats::ExplosiveStats;
-    use crate::damage::DamageKey;
+    use mercs2_core::PhysicsQuery;
     use mercs2_core::physics_query::{ClosestPoint, RayHit};
-    use mercs2_core::Transform;
     use mercs2_core::delete_queue::{DeleteQueue, DeleteRecord};
     use crate::round_spawn::{FakeProjectileRow, FlightNoise, SceneObjectRow, SceneRecord};
     use crate::stats::ControllerVelocity;
@@ -3343,26 +3254,6 @@ pub(crate) mod tests {
         assert_eq!(water_level(&line).unwrap().to_bits(), 0x43A3_0775);
         let built = mercs2_water::Watermap::uniform(5, 32.0, 0.0, true);
         assert!(water_level(&mercs2_water::Waterline { watermap: Some(&built), ..none.waterline() }).is_err());
-    }
-
-    /// A blast placed on a victim damages it through the explosion pass and emits one Explosion impact
-    /// facing world-up.
-    #[test]
-    fn explosion_damages_and_emits_one_explosion_impact() {
-        use crate::impact::ImpactKind;
-        let mut world = World::new();
-        let mut bus = EventBus::new();
-        let owner = world.spawn(());
-        let victim = world.spawn((Transform::from_translation(Vec3::new(0.0, 0.0, 1.0)), Health::new(100.0)));
-        let stats = ExplosiveStats { radius: 5.0, max_force: 10.0, damage: 60.0, min_force_falloff: 0.0 };
-        world.spawn((RuntimeExplosion::new(Some(owner), Vec3::new(0.0, 0.0, 1.0), stats, DamageKey::Explosion),));
-        let mut impacts = Vec::new();
-        let applied = explosion_system_impacts(&mut world, 1.0 / 60.0, &mut bus, Some(&NoPhysics), &mut impacts);
-        assert_eq!(applied, 1);
-        assert!(world.get::<&Health>(victim).unwrap().cur < 100.0);
-        assert_eq!(impacts.len(), 1);
-        assert_eq!(impacts[0].kind, ImpactKind::Explosion);
-        assert_eq!(impacts[0].normal, Vec3::Y);
     }
 
     /// The body verdict (`0x00530F28`) against the G18 matrix: for every DamageKey, its row's `full` cell for the Car above 0
