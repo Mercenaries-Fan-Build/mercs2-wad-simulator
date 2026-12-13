@@ -15,23 +15,16 @@
 //! `ApplyExplosionToPrimary`/`AppendToForceList`/`PhysicsCreateExplosion` and, crucially,
 //! **`ApplyDamageToPrimaryHealth` vs `ApplyDamageToNodeHealth` + `LookupNodeIdFromBodyId`** — the Mercs2
 //! two-tier hull-vs-node health split (`RuntimeHealth` + `RuntimeNodeHealth`). So the *structure* here is
-//! Mercs2-faithful; the *numeric constants* are the ones the WildStar `.rdata` yielded (`1/30` stagger,
-//! `1.5 s` lifetime, force floor `200`, linear falloff, 32-victim cap). The Mercs2 numeric bodies
-//! themselves are **not** statically readable (they are genuine VMX128 in the prototype, and a full BSim
-//! cross-fork match was tried and fell below the noise floor — see the symbol map), so each such
-//! constant is marked `// CONFIRM-LIVE:` and listed in this crate's report.
+//! Mercs2-faithful. The explosions are the exe's own and live in [`crate::explosion`].
 //!
 //! `// WILDSTAR:` marks a shape or number taken from that recovery. Outputs are the ones the exe is
 //! known to produce: it lowers health via the destruction bridge (`FUN_0066f220 → … → FUN_006696a0`,
 //! `RuntimeHealth.cur` at `+0x04`, stride `0xc`) and posts `DamageMsg 0xC6507EE1` /
 //! `DestroyMsg 0x1ED7AD78` into the destruction FSM (§5.3A).
 
-use glam::Vec3;
 use hecs::{Entity, World};
 
 use mercs2_core::event::{Event, EventArg, EventBus};
-use mercs2_core::PhysicsQuery;
-use mercs2_core::Transform;
 
 use crate::components::{RuntimeProjectile, PF_DYING};
 use crate::events::{DAMAGE_MSG, DESTROY_MSG};
@@ -73,48 +66,6 @@ impl DamageKey {
             DamageKey::BunkerBuster => 6,
         }
     }
-}
-
-/// Explosion size taxonomy (Xbox debug menu, code map §5.1) — a coarse size band for FX/audio, derived
-/// from the blast radius. Names are exact; the radius thresholds are `// CONFIRM-LIVE:` bands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExplosionSize {
-    Tiny,
-    Small,
-    Grenade,
-    Vs,
-    Large,
-    Huge,
-}
-
-impl ExplosionSize {
-    /// Classify by radius. `// CONFIRM-LIVE:` the exact band edges are the exe's, not captured.
-    pub fn from_radius(radius: f32) -> Self {
-        match radius {
-            r if r < 1.0 => ExplosionSize::Tiny,
-            r if r < 3.0 => ExplosionSize::Small,
-            r if r < 6.0 => ExplosionSize::Grenade,
-            r if r < 10.0 => ExplosionSize::Vs,
-            r if r < 18.0 => ExplosionSize::Large,
-            _ => ExplosionSize::Huge,
-        }
-    }
-}
-
-/// Recovered explosion timing / force constants (`// WILDSTAR:` from `WSExplosion::Update`/`AddVictim`/
-/// `CreateExplosion`, resolved from `.rdata`; the Mercs2 numeric bodies are VMX128/BSim-blocked so these
-/// are the sibling-engine values — `// CONFIRM-LIVE:` vs a Mercs2 live capture). Named here so the
-/// deferred-staggered blast system has one source of truth.
-pub mod wildstar {
-    /// Per-victim apply delay = `dist * STAGGER_SECS_PER_METER`: the blast "travels" at 30 u/s, so
-    /// nearer victims are hit first (`WSExplosion::Update` counts this per-victim delay down to 0).
-    /// `// CONFIRM-LIVE:` the `1/30` constant is WildStar's.
-    pub const STAGGER_SECS_PER_METER: f32 = 1.0 / 30.0;
-    /// Explosion lifetime / defer window — it processes its victim list for this long, then frees itself
-    /// (`WSExplosion::Update` `timer@0x1c >= 1.5`). `// CONFIRM-LIVE:` WildStar's `1.5 s`.
-    pub const LIFETIME_SECS: f32 = 1.5;
-    /// Max victims one explosion tracks at once (`WSExplosion` `victimCount@0x2c < 0x20 = MAX_VICTIM`).
-    pub const MAX_VICTIMS: usize = 32;
 }
 
 // ---------------------------------------------------------------------------
@@ -163,15 +114,6 @@ impl NodeHealth {
     pub fn is_dead(&self) -> bool {
         self.cur <= 0.0
     }
-}
-
-/// An axis-aligned half-extent bound on a victim, so the explosion falloff can measure to the
-/// **nearest point of the target's box** (the recovered curve) rather than centre-to-centre. Optional:
-/// a victim without one is treated as a point. `// WILDSTAR:` `WSExplosion::CreateExplosion` box test.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bounds {
-    /// Half-extents (metres) around the [`Transform`] translation.
-    pub half_extents: Vec3,
 }
 
 // ---------------------------------------------------------------------------
@@ -298,214 +240,6 @@ pub fn apply_node_hit(
         post_damage_events(bus, victim, instigator, applied, key, node_dead && also_destroys);
     }
     applied
-}
-
-// ---------------------------------------------------------------------------
-// The falloff curve — WSExplosion::CreateExplosion
-// ---------------------------------------------------------------------------
-
-/// Distance falloff for a blast — the **recovered linear curve** `(radius - dist) / radius`, full
-/// (`1.0`) at/inside the target, zero at the edge (`WSExplosion::CreateExplosion`, `// WILDSTAR:`).
-/// `min_falloff` biases toward the edge; `0` (the `ExplosiveStats` default) is the exact recovered
-/// linear curve. `dist` is centre-to-target; use [`radius_falloff_box`] to measure to the nearest box
-/// point (the recovered behaviour when the victim has [`Bounds`]).
-pub fn radius_falloff(dist: f32, radius: f32, damage: f32, min_falloff: f32) -> f32 {
-    if radius <= 0.0 || dist >= radius {
-        return 0.0;
-    }
-    let t = 1.0 - (dist / radius); // 1 at centre, 0 at edge
-    let shaped = min_falloff + (1.0 - min_falloff) * t;
-    damage * shaped.clamp(0.0, 1.0)
-}
-
-/// The recovered box-aware falloff: measures `dist` to the **nearest point of the victim's AABB** (from
-/// `center` to `[victim_pos ± half_extents]`), returning `1.0 × damage` when the blast centre is inside
-/// the box (`box.Contains(center)`), then the linear curve. `// WILDSTAR:` `WSExplosion::CreateExplosion`
-/// — point-blank/inside is full, else linear to the nearest box point.
-pub fn radius_falloff_box(
-    center: Vec3,
-    victim_pos: Vec3,
-    half_extents: Vec3,
-    radius: f32,
-    damage: f32,
-    min_falloff: f32,
-) -> f32 {
-    // Nearest point on the AABB to the blast centre.
-    let lo = victim_pos - half_extents;
-    let hi = victim_pos + half_extents;
-    let nearest = center.clamp(lo, hi);
-    let inside = nearest == center; // box.Contains(center)
-    if inside {
-        // Point-blank / inside → full damage (curve = 1.0), still gated by min_falloff bias.
-        return damage * (min_falloff + (1.0 - min_falloff)).clamp(0.0, 1.0);
-    }
-    let dist = (nearest - center).length();
-    radius_falloff(dist, radius, damage, min_falloff)
-}
-
-// ---------------------------------------------------------------------------
-// The explosion — CreateExplosion (gather) → Update (staggered apply)
-// ---------------------------------------------------------------------------
-
-/// One victim caught by a blast, enqueued at [`gather_explosion_victims`] time and applied by
-/// [`update_explosion`] when its distance-staggered `countdown` reaches zero — the recovered
-/// deferred/staggered apply (`WSExplosion` `UVictim{+0x4 force,+0x28 damage,+0x6c countdown}`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PendingBlastVictim {
-    /// The struck entity.
-    pub entity: Entity,
-    /// Its world position at gather time (for the ragdoll blast direction).
-    pub pos: Vec3,
-    /// The falloff-scaled base damage to apply (`baseDamage * falloff`).
-    pub damage: f32,
-    /// Per-victim delay = `dist * STAGGER_SECS_PER_METER`; counts down, near victims fire first.
-    pub countdown: f32,
-    /// Set once this victim has been applied.
-    pub applied: bool,
-}
-
-/// **`WSExplosion::CreateExplosion`** — gather stage. Sweep every [`Health`]-bearing entity with a
-/// [`Transform`] inside `radius`, compute box-aware linear falloff, gate on line-of-sight (the recovered
-/// `IsVictimShieldedFromExplosion` / `ProcessDamageShadowCast`), and enqueue each surviving victim with
-/// its distance-staggered countdown (`dist * `[`STAGGER_SECS_PER_METER`](wildstar::STAGGER_SECS_PER_METER)).
-/// Bounded to [`MAX_VICTIMS`](wildstar::MAX_VICTIMS). `// WILDSTAR:` faithful to the recovered gather.
-pub fn gather_explosion_victims(
-    world: &World,
-    physics: Option<&dyn PhysicsQuery>,
-    center: Vec3,
-    stats: &crate::stats::ExplosiveStats,
-    _key: DamageKey,
-) -> Vec<PendingBlastVictim> {
-    let mut victims: Vec<PendingBlastVictim> = Vec::new();
-    for (e, tf, h) in world.query::<(Entity, &Transform, &Health)>().iter() {
-        if victims.len() >= wildstar::MAX_VICTIMS {
-            break; // MAX_VICTIM cap
-        }
-        if h.is_dead() {
-            continue;
-        }
-        // Box-aware distance/falloff if the victim has Bounds, else point.
-        let (dist, dmg) = if let Ok(b) = world.get::<&Bounds>(e) {
-            let lo = tf.translation - b.half_extents;
-            let hi = tf.translation + b.half_extents;
-            let nearest = center.clamp(lo, hi);
-            let d = (nearest - center).length();
-            (
-                d,
-                radius_falloff_box(
-                    center,
-                    tf.translation,
-                    b.half_extents,
-                    stats.radius,
-                    stats.damage,
-                    stats.min_force_falloff,
-                ),
-            )
-        } else {
-            let d = (tf.translation - center).length();
-            (d, radius_falloff(d, stats.radius, stats.damage, stats.min_force_falloff))
-        };
-        if dist >= stats.radius || dmg <= 0.0 {
-            continue;
-        }
-        // Line-of-sight / damage-shadow: a solid surface strictly before the target absorbs the blast.
-        if let Some(pq) = physics {
-            if dist > 1e-3 {
-                let dir = (tf.translation - center) / (tf.translation - center).length().max(1e-6);
-                if let Some(hit) = pq.raycast(center, dir, dist) {
-                    if hit.entity != Some(e) && hit.distance < dist - 0.05 {
-                        continue; // shielded
-                    }
-                }
-            }
-        }
-        victims.push(PendingBlastVictim {
-            entity: e,
-            pos: tf.translation,
-            damage: dmg,
-            countdown: dist * wildstar::STAGGER_SECS_PER_METER,
-            applied: false,
-        });
-    }
-    victims
-}
-
-/// Apply one ready blast victim: the health damage via [`apply_hit`]. Returns the damage applied. A dead man's bodies get
-/// no push from it: what the exe's blast does to them is not read.
-fn apply_blast_victim(
-    world: &mut World,
-    bus: &mut EventBus,
-    instigator: Option<Entity>,
-    v: &PendingBlastVictim,
-    key: DamageKey,
-) -> f32 {
-    apply_hit(world, bus, v.entity, instigator, v.damage, key)
-}
-
-/// Detonate an explosion at `center` **immediately** (gather + apply all victims now). This is the
-/// all-at-once convenience/path used by simple callers and tests — the *total* damage is identical to
-/// the staggered path; only the timing differs. Returns `(victim, damage_applied)` for each hit.
-///
-/// For the faithful **deferred + distance-staggered** blast (the recovered `CreateExplosion` → `Update`
-/// cadence, near victims first, over [`LIFETIME_SECS`](wildstar::LIFETIME_SECS)), a
-/// [`crate::components::RuntimeExplosion`] gathers victims once and [`update_explosion`] applies them as
-/// their countdowns expire — driven by [`crate::projectile::explosion_system`].
-pub fn detonate_explosion(
-    world: &mut World,
-    bus: &mut EventBus,
-    physics: Option<&dyn PhysicsQuery>,
-    instigator: Option<Entity>,
-    center: Vec3,
-    stats: &crate::stats::ExplosiveStats,
-    key: DamageKey,
-) -> Vec<(Entity, f32)> {
-    let victims = gather_explosion_victims(world, physics, center, stats, key);
-    let mut applied = Vec::with_capacity(victims.len());
-    for v in victims {
-        let got = apply_blast_victim(world, bus, instigator, &v, key);
-        if got > 0.0 {
-            applied.push((v.entity, got));
-        }
-    }
-    applied
-}
-
-/// **`WSExplosion::Update`** — advance a gathered blast one tick: age its `timer`, count each victim's
-/// stagger `countdown` down, and apply (force + damage) every victim whose countdown has reached zero.
-/// Returns the damage applied to each victim that fired **this** tick. Drive it from a
-/// [`crate::components::RuntimeExplosion`] once `gather_explosion_victims` has filled its list; the blast
-/// is done when every victim is applied or `timer >= `[`LIFETIME_SECS`](wildstar::LIFETIME_SECS).
-pub fn update_explosion(
-    world: &mut World,
-    bus: &mut EventBus,
-    instigator: Option<Entity>,
-    center: Vec3,
-    victims: &mut [PendingBlastVictim],
-    key: DamageKey,
-    dt: f32,
-) -> Vec<(Entity, f32)> {
-    let mut applied = Vec::new();
-    for i in 0..victims.len() {
-        if victims[i].applied {
-            continue;
-        }
-        victims[i].countdown -= dt;
-        if victims[i].countdown > 0.0 {
-            continue; // near victims (small dist*K) fire first
-        }
-        let v = victims[i];
-        let got = apply_blast_victim(world, bus, instigator, &v, key);
-        victims[i].applied = true;
-        if got > 0.0 {
-            applied.push((v.entity, got));
-        }
-    }
-    applied
-}
-
-/// Whether every victim of a gathered blast has been applied (the `Update` list-empty completion test).
-pub fn blast_fully_applied(victims: &[PendingBlastVictim]) -> bool {
-    victims.iter().all(|v| v.applied)
 }
 
 // ---------------------------------------------------------------------------
@@ -1078,42 +812,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn falloff_is_full_at_center_zero_at_edge() {
-        assert!((radius_falloff(0.0, 10.0, 100.0, 0.0) - 100.0).abs() < 1e-4);
-        assert_eq!(radius_falloff(10.0, 10.0, 100.0, 0.0), 0.0);
-        assert_eq!(radius_falloff(11.0, 10.0, 100.0, 0.0), 0.0);
-        // Monotonic decrease with distance.
-        let a = radius_falloff(2.0, 10.0, 100.0, 0.0);
-        let b = radius_falloff(5.0, 10.0, 100.0, 0.0);
-        assert!(a > b && b > 0.0);
-    }
-
-    /// The box-aware curve: full inside the AABB, linear to the nearest box point outside, matching the
-    /// recovered `WSExplosion::CreateExplosion` box test against the plain centre curve.
-    #[test]
-    fn box_falloff_is_full_inside_and_linear_to_nearest_point() {
-        let center = Vec3::new(0.0, 0.0, 0.0);
-        // Victim box centred 5 m away, half-extent 2 m along Z → nearest face at 3 m.
-        let vpos = Vec3::new(0.0, 0.0, 5.0);
-        let half = Vec3::new(2.0, 2.0, 2.0);
-        let box_dmg = radius_falloff_box(center, vpos, half, 10.0, 100.0, 0.0);
-        // Nearest point at dist 3 → falloff (10-3)/10 = 0.7 → 70.
-        assert!((box_dmg - 70.0).abs() < 1e-3);
-        // Centre-to-centre (dist 5) would be only 50 — the box measure hits harder, as recovered.
-        assert!((radius_falloff(5.0, 10.0, 100.0, 0.0) - 50.0).abs() < 1e-3);
-        // Blast centre inside the box → full.
-        let inside = radius_falloff_box(Vec3::new(0.0, 0.0, 5.0), vpos, half, 10.0, 100.0, 0.0);
-        assert!((inside - 100.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn explosion_size_bands() {
-        assert_eq!(ExplosionSize::from_radius(0.5), ExplosionSize::Tiny);
-        assert_eq!(ExplosionSize::from_radius(8.0), ExplosionSize::Vs);
-        assert_eq!(ExplosionSize::from_radius(50.0), ExplosionSize::Huge);
-    }
-
-    #[test]
     fn apply_hit_lowers_health_and_kills() {
         let mut world = World::new();
         let mut bus = EventBus::new();
@@ -1178,57 +876,6 @@ pub(crate) mod tests {
         assert_eq!(n.hits, 1, "part node tallies, does not kill the hull");
         // The hull (primary Health) is untouched by node damage.
         assert_eq!(world.get::<&Health>(e).unwrap().cur, 500.0);
-    }
-
-    /// Distance-staggered apply: two victims at different ranges from the same blast fire on different
-    /// ticks — the nearer first — over the recovered stagger (`dist * 1/30`).
-    #[test]
-    fn blast_is_staggered_by_distance() {
-        let mut world = World::new();
-        let mut bus = EventBus::new();
-        let center = Vec3::ZERO;
-        // Near victim at 3 m (countdown 0.1 s), far victim at 15 m (countdown 0.5 s).
-        let near = world.spawn((Transform::from_translation(Vec3::new(0.0, 0.0, 3.0)), Health::new(100.0)));
-        let far = world.spawn((Transform::from_translation(Vec3::new(0.0, 0.0, 15.0)), Health::new(100.0)));
-        let stats = crate::stats::ExplosiveStats { radius: 30.0, max_force: 1.0, damage: 60.0, min_force_falloff: 0.0 };
-        let mut victims = gather_explosion_victims(&world, None, center, &stats, DamageKey::Explosion);
-        assert_eq!(victims.len(), 2);
-        // Tick 0.15 s: only the near victim's countdown (0.1) has elapsed.
-        let hit = update_explosion(&mut world, &mut bus, None, center, &mut victims, DamageKey::Explosion, 0.15);
-        assert_eq!(hit.len(), 1);
-        assert_eq!(hit[0].0, near);
-        assert!(world.get::<&Health>(near).unwrap().cur < 100.0);
-        assert_eq!(world.get::<&Health>(far).unwrap().cur, 100.0, "far victim not yet reached");
-        // Another 0.4 s (0.55 total) reaches the far victim.
-        let hit2 = update_explosion(&mut world, &mut bus, None, center, &mut victims, DamageKey::Explosion, 0.4);
-        assert_eq!(hit2.len(), 1);
-        assert_eq!(hit2[0].0, far);
-        assert!(blast_fully_applied(&victims));
-    }
-
-    /// LOS/damage-shadow: a wall strictly between the blast and a victim shields them (no victim gathered).
-    #[test]
-    fn line_of_sight_shields_the_victim() {
-        use mercs2_core::physics_query::{ClosestPoint, RayHit};
-        struct Wall;
-        impl PhysicsQuery for Wall {
-            fn raycast(&self, origin: Vec3, dir: Vec3, _m: f32) -> Option<RayHit> {
-                // A wall 1 m from the blast centre, before any victim.
-                Some(RayHit { point: origin + dir * 1.0, normal: -dir, distance: 1.0, entity: None })
-            }
-            fn closest_point(&self, _p: Vec3, _m: f32) -> Option<ClosestPoint> {
-                None
-            }
-            fn move_character(&self, pos: Vec3, delta: Vec3, _r: f32, _h: f32, _s: f32) -> Vec3 {
-                pos + delta
-            }
-        }
-        let mut world = World::new();
-        let victim = world.spawn((Transform::from_translation(Vec3::new(0.0, 0.0, 8.0)), Health::new(100.0)));
-        let stats = crate::stats::ExplosiveStats { radius: 20.0, max_force: 1.0, damage: 60.0, min_force_falloff: 0.0 };
-        let victims = gather_explosion_victims(&world, Some(&Wall), Vec3::ZERO, &stats, DamageKey::Explosion);
-        assert!(victims.is_empty(), "the wall shields the victim from the blast");
-        let _ = victim;
     }
 
     /// The G18 table (`weapons_damage/gates/gen_g18_modifier_matrix.py`, the exe's `FUN_00631D40` run on
