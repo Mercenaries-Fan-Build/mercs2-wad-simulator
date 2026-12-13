@@ -89,6 +89,8 @@ pub struct AiWorld {
     /// x360 `DAT_82DE698F`: the AI-state requests do nothing when it is set (`FUN_822F8998`). INFERRED to be
     /// `[0xDFBD77]` on PC, which reads 0 in all five captures. The port is the host, so it stays false.
     pub networked_client: bool,
+    /// What `Ai.SetState` said of a person since his mind last asked, in order.
+    said: std::collections::BTreeMap<u32, Vec<(String, bool)>>,
 }
 
 impl AiWorld {
@@ -120,13 +122,25 @@ impl AiWorld {
         }
     }
 
-    /// `Ai.SetState`: one flag of an agent's `AiBehavior`, over `template`, what his template says of it. Whether there is
-    /// such a flag.
-    pub fn set_state(&mut self, guid: u32, name: &str, on: bool, template: AiBehavior) -> bool {
-        match self.state_record(guid).and_then(|r| r.agent) {
-            Some(handle) => self.agent_mut(handle).mind.behavior.get_or_insert(template).set_state(name, on),
-            None => AiBehavior::default().set_state(name, on),
+    /// `Ai.SetState`: one flag of a person's `AiBehavior`. Whether there is such a flag. Scripts set it right after the
+    /// spawn, before he has an agent: it is kept for [`Self::behavior`].
+    pub fn set_state(&mut self, guid: u32, name: &str, on: bool) -> bool {
+        let known = AiBehavior::default().set_state(name, on);
+        if known {
+            self.said.entry(guid).or_default().push((name.to_string(), on));
         }
+        known
+    }
+
+    /// What the agent of `guid` may not do: `template`, what his template says, with the scripts' words over it.
+    pub fn behavior(&mut self, handle: AgentHandle, template: AiBehavior) -> AiBehavior {
+        let guid = self.agent(handle).guid;
+        let said = self.said.remove(&guid);
+        let behavior = self.agent_mut(handle).mind.behavior.get_or_insert(template);
+        for (name, on) in said.into_iter().flatten() {
+            behavior.set_state(&name, on);
+        }
+        *behavior
     }
 
     /// How `who` feels about `whom`, each a person with his faction (`0x5880D0`, the lookup x360 `FUN_822F02C0`): what is
@@ -184,6 +198,21 @@ mod tests {
         let mut ai = AiWorld::new();
         assert_eq!(ai.give_goal(0x1000, "Admire", 0, 4.5), None);
         assert_eq!(ai.give_goal(0x1000, "Attack", 0, 4.5), Some(0));
+    }
+
+    /// A flag a script sets right after the spawn waits for the agent; the template's other flags stay.
+    #[test]
+    fn a_state_said_before_he_has_an_agent_is_kept() {
+        let mut ai = AiWorld::new();
+        assert!(ai.set_state(7, "NoGrenades", true) && !ai.set_state(7, "NoSuchFlag", true));
+        let inputs = |_: u32| -> Result<AgentInputs, String> { Ok(AgentInputs { transform: None, anchor: None, seat: None }) };
+        let mut rng = mercs2_core::random::Lcg::game();
+        ai.request_full_agent(7, AgentReadiness::Ready, &mut AgentBuild { rng: &mut rng, inputs: &inputs }).unwrap();
+        let handle = ai.state_record(7).and_then(|r| r.agent).unwrap();
+        let template = AiBehavior { no_crouch: true, ..AiBehavior::default() };
+        assert_eq!(ai.behavior(handle, template), AiBehavior { no_crouch: true, no_grenades: true, ..AiBehavior::default() });
+        ai.set_state(7, "NoGrenades", false);
+        assert_eq!(ai.behavior(handle, template), template);
     }
 
     /// What is said of two people goes before what is said of their factions.
