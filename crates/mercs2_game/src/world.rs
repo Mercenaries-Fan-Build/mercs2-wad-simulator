@@ -2568,8 +2568,9 @@ impl Mercs2Game {
         }
         (0..draws.len())
             .map(FrontLayer::Movie)
-            .chain((0..quads.len()).map(FrontLayer::Widgets))
+            .chain((0..quads.len()).filter(|i| !quads[*i].over_flash).map(FrontLayer::Widgets))
             .chain((0..flash.len() + loading_draw.len()).map(FrontLayer::Flash))
+            .chain((0..quads.len()).filter(|i| quads[*i].over_flash).map(FrontLayer::Widgets))
             .collect()
     }
 
