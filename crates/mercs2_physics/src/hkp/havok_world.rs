@@ -2162,6 +2162,17 @@ impl HavokWorld {
         )
     }
 
+    /// What the game's box gather `0x404160` takes from the broadphase: the handles of everything whose box there meets
+    /// `lo`..`hi`.
+    pub fn in_aabb(&self, lo: [f32; 3], hi: [f32; 3]) -> Result<Vec<BroadphaseHandle>, String> {
+        self.broadphase.query_aabb([lo[0], lo[1], lo[2], 0.0], [hi[0], hi[1], hi[2], 0.0])
+    }
+
+    /// Whether entity `e` is fixed (motion type 7).
+    pub fn is_fixed(&self, e: usize) -> bool {
+        self.entities.bodies[e].is_fixed()
+    }
+
     /// `0x41CCF0` on `body`: the fraction along from → to of the box over its root shape's local AABB,
     /// 1.0 on a miss ([`body_box_cast`]).
     pub fn body_ray(&self, body: usize, from: [f32; 3], to: [f32; 3]) -> Result<f32, String> {
