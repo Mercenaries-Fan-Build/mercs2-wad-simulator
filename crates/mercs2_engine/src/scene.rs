@@ -992,7 +992,7 @@ pub struct Scene {
     /// Shared per-frame decal quad feed, present once [`Scene::enable_decals`] registers the decal
     /// [`DecalNode`] at the `PassId::Blob` seam. `Scene::set_decals` writes projected quads here; the
     /// node reads them at record. `None` = decals not enabled (default) → the decal node is absent.
-    decal_feed: Option<Rc<RefCell<Vec<DecalVertex>>>>,
+    decal_feed: Option<Rc<RefCell<DecalFeed>>>,
 }
 
 /// Why a frame found no surface texture to draw into; see [`wgpu::CurrentSurfaceTexture`].
@@ -1940,7 +1940,7 @@ impl Scene {
     /// [`Scene::set_decals`]. This is the first real [`crate::render_graph::RenderNode`] the engine
     /// registers — it exercises the render-graph seam end to end.
     pub fn enable_decals(&mut self) {
-        let feed: Rc<RefCell<Vec<DecalVertex>>> = Rc::new(RefCell::new(Vec::new()));
+        let feed: Rc<RefCell<DecalFeed>> = Rc::new(RefCell::new(DecalFeed::default()));
         let node = DecalNode::new(&self.device, self.config.format, feed.clone());
         self.decal_feed = Some(feed);
         self.render_nodes.push(Box::new(node));
@@ -1949,15 +1949,51 @@ impl Scene {
     /// Set this frame's live projected decals (from `mercs2_decal`'s pool: each `DecalInstance`'s
     /// position / normal / tangent / size / category / `alpha()` fade → a [`DecalDraw`]). Builds the
     /// oriented world-space quads CPU-side into the shared feed the [`DecalNode`] draws. No-op if
-    /// [`Scene::enable_decals`] was never called. An empty slice clears the decals this frame.
-    pub fn set_decals(&mut self, draws: &[DecalDraw]) {
+    /// [`Scene::enable_decals`] was never called. An empty slice clears the decals this frame. A mark whose picture was not
+    /// uploaded ([`Scene::set_decal_pictures`]) is not drawn; its picture is in the list this returns.
+    pub fn set_decals(&mut self, draws: &[DecalDraw], marks: &[MarkDraw<'_>]) -> Vec<u32> {
+        let mut missing = Vec::new();
         if let Some(feed) = &self.decal_feed {
-            let mut v = feed.borrow_mut();
-            v.clear();
+            let mut f = feed.borrow_mut();
+            f.verts.clear();
+            f.ranges.clear();
             for d in draws {
-                v.extend_from_slice(&decal_quad(d));
+                f.verts.extend_from_slice(&decal_quad(d));
+            }
+            let flat = f.verts.len() as u32;
+            if flat > 0 {
+                f.ranges.push((0, 0, flat));
+            }
+            for m in marks {
+                if !f.pictures.contains_key(&m.picture) {
+                    if !missing.contains(&m.picture) {
+                        missing.push(m.picture);
+                    }
+                    continue;
+                }
+                let start = f.verts.len() as u32;
+                for t in m.tris {
+                    f.verts.extend_from_slice(&mark_tri(t, glam::Vec3::from(m.facing), m.alpha));
+                }
+                let count = f.verts.len() as u32 - start;
+                if count > 0 {
+                    f.ranges.push((m.picture, start, count));
+                }
             }
         }
+        missing
+    }
+
+    /// Hand the decal pass the pictures a mark is drawn with (the texture assets the effect rows name), uploaded once. An error
+    /// for the first one that will not upload, or when the pass was not enabled.
+    pub fn set_decal_pictures(&mut self, pictures: &[(u32, mercs2_formats::texture::TextureData)]) -> Result<(), String> {
+        let feed = self.decal_feed.as_ref().ok_or("the decal pass is not enabled")?;
+        for (hash, td) in pictures {
+            let view = make_bc_view(&self.device, &self.queue, td, true)
+                .ok_or_else(|| format!("the decal picture 0x{hash:08X} ({}x{}) will not upload", td.width, td.height))?;
+            feed.borrow_mut().pictures.insert(*hash, view);
+        }
+        Ok(())
     }
 
     /// The wgpu device (external overlay layers create their GPU resources against it).
@@ -4602,6 +4638,48 @@ pub struct DecalDraw {
     pub alpha: f32,
 }
 
+/// A mark of the struck model's own triangles, with its picture, handed to [`Scene::set_decals`].
+#[derive(Clone, Copy)]
+pub struct MarkDraw<'a> {
+    pub picture: u32,
+    pub tris: &'a [crate::decal::MarkTri],
+    /// The side the mark is seen from: the hit's normal.
+    pub facing: [f32; 3],
+    pub alpha: f32,
+}
+
+/// The decal pass's input: every vertex of the frame, the runs of them by picture (picture 0 = the flat quads, drawn by
+/// category), and the pictures uploaded.
+#[derive(Default)]
+struct DecalFeed {
+    verts: Vec<DecalVertex>,
+    /// `(picture, first vertex, vertex count)`.
+    ranges: Vec<(u32, u32, u32)>,
+    pictures: std::collections::HashMap<u32, wgpu::TextureView>,
+}
+
+/// The category the shader draws from a picture instead of its procedural looks.
+const DECAL_PICTURE_CATEGORY: f32 = 5.0;
+
+/// How far a mark's triangle is lifted along its own normal toward the shot (m), so the picture is not buried in the surface it
+/// lies on. The exe's depth handling of the mark is not read.
+const MARK_LIFT: f32 = 0.003;
+
+/// One triangle of a mark as three vertices: the model's corners lifted off their own plane toward the hit side, carrying their
+/// picture coordinates.
+fn mark_tri(t: &crate::decal::MarkTri, facing: glam::Vec3, alpha: f32) -> [DecalVertex; 3] {
+    let mut n = (t.pos[1] - t.pos[0]).cross(t.pos[2] - t.pos[0]).normalize_or_zero();
+    if n.dot(facing) < 0.0 {
+        n = -n;
+    }
+    [0, 1, 2].map(|i| DecalVertex {
+        pos: (t.pos[i] + n * MARK_LIFT).to_array(),
+        uv: t.uv[i],
+        category: DECAL_PICTURE_CATEGORY,
+        alpha,
+    })
+}
+
 /// One vertex of a projected-decal quad: world position + centred UV (-1..1) + category + fade alpha.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -4661,14 +4739,19 @@ pub struct DecalNode {
     vbuf: RefCell<wgpu::Buffer>,
     /// Capacity of `vbuf` in vertices (grown on demand).
     cap: Cell<usize>,
-    feed: Rc<RefCell<Vec<DecalVertex>>>,
+    feed: Rc<RefCell<DecalFeed>>,
+    /// The picture's sampler and bind-group layout, and the bind groups made of the uploaded pictures (0 = a white texel for the
+    /// flat quads).
+    tex_bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    binds: RefCell<std::collections::HashMap<u32, wgpu::BindGroup>>,
 }
 
 impl DecalNode {
     fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
-        feed: Rc<RefCell<Vec<DecalVertex>>>,
+        feed: Rc<RefCell<DecalFeed>>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("decal.wgsl"));
         let cam_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -4695,9 +4778,39 @@ impl DecalNode {
             layout: &cam_bgl,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: cam_buf.as_entire_binding() }],
         });
+        let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("decal picture bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("decal picture sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("decal pipeline layout"),
-            bind_group_layouts: &[Some(&cam_bgl)],
+            bind_group_layouts: &[Some(&cam_bgl), Some(&tex_bgl)],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -4753,6 +4866,9 @@ impl DecalNode {
             vbuf: RefCell::new(vbuf),
             cap: Cell::new(cap),
             feed,
+            tex_bgl,
+            sampler,
+            binds: RefCell::new(std::collections::HashMap::new()),
         }
     }
 }
@@ -4763,9 +4879,34 @@ impl crate::render_graph::RenderNode for DecalNode {
     }
 
     fn record(&self, ctx: &mut crate::render_graph::PassCtx<'_>) {
-        let verts = self.feed.borrow();
+        let feed = self.feed.borrow();
+        let verts = &feed.verts;
         if verts.is_empty() {
             return;
+        }
+        // One bind group per picture, made the first frame it is drawn; the flat quads bind a white texel.
+        {
+            let mut binds = self.binds.borrow_mut();
+            for &(picture, _, _) in &feed.ranges {
+                if binds.contains_key(&picture) {
+                    continue;
+                }
+                let view = match feed.pictures.get(&picture) {
+                    Some(v) => v.clone(),
+                    None => make_white_view(ctx.device, ctx.queue),
+                };
+                binds.insert(
+                    picture,
+                    ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("decal picture bind"),
+                        layout: &self.tex_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                        ],
+                    }),
+                );
+            }
         }
         // Grow the vertex buffer if this frame has more decal verts than the current capacity.
         if verts.len() > self.cap.get() {
@@ -4802,7 +4943,11 @@ impl crate::render_graph::RenderNode for DecalNode {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.cam_bind, &[]);
         pass.set_vertex_buffer(0, vb.slice(..));
-        pass.draw(0..verts.len() as u32, 0..1);
+        let binds = self.binds.borrow();
+        for &(picture, start, count) in &feed.ranges {
+            pass.set_bind_group(1, &binds[&picture], &[]);
+            pass.draw(start..start + count, 0..1);
+        }
     }
 }
 
