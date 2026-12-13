@@ -2515,6 +2515,18 @@ fn goal_weight(priority: mercs2_script::AiPriority<'_>) -> f32 {
     }
 }
 
+impl GameScriptHost {
+    /// The guid has a render instance (`0x649C60`): a live entity, or one `SetVisible(false)` took out of the picture.
+    fn has_instance(&self, resolved: u64) -> bool {
+        if resolved == self.hero || self.entity_of(resolved).is_some() {
+            return true;
+        }
+        let Ok(key) = u32::try_from(resolved) else { return false };
+        // The entity is rebuilt at the next presented step after a show; the SceneObject row stays through it.
+        self.guids.borrow().scene(key).is_some() || self.stream.as_ref().is_some_and(|s| s.try_borrow().is_ok_and(|s| s.is_hidden(key)))
+    }
+}
+
 impl EngineHost for GameScriptHost {
     /// The local player's slot 0. The slot's let-through mask is all bits: what the exe writes to it is not read yet
     /// (the GUI clears it in menus, `gui_widgets/README.md`), so gameplay answers every button.
@@ -4086,6 +4098,37 @@ impl EngineHost for GameScriptHost {
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
             println!("[unported] Object.FadeOut 0x5CDD40 / FUN_00469200: no per-instance alpha in the renderer (render stream); 0x{guid:08X} fades over {duration} s (flag {flag}) in the original, stays opaque here");
         }
+    }
+    /// `Object.SetVisible` (`0x5D03B0`): the render instance of the guid (`0x649C60`) gets bit 0 of its word `+0x10` cleared or
+    /// set; the answer is whether the instance exists. The original's scene (`script/object_visible`, `ws-script1c`):
+    /// true for a car and a soldier, and `IsVisible` does not follow the call.
+    fn object_set_visible(&mut self, guid: u64, on: bool) -> bool {
+        let resolved = self.resolve_guid(guid);
+        let Ok(key) = u32::try_from(resolved) else { return false };
+        if !self.has_instance(resolved) {
+            return false;
+        }
+        let Some(stream) = self.stream.clone() else { return true };
+        match stream.try_borrow_mut() {
+            Ok(mut s) => s.set_visible(key, on),
+            Err(_) => println!("[unported] Object.SetVisible 0x5D03B0: key 0x{key:08X}: the streaming world is borrowed"),
+        }
+        true
+    }
+    /// `Object.IsVisible` (`0x5D04C0`): false without a SceneObject row; false unless the row is awake (`+0x18 & 0x3000 ==
+    /// 0x2000`); then the object's volume against the camera (`FUN_00424770` sum against `0xBEB528`), which does not read
+    /// the visibility bit `SetVisible` writes (the original's scene: a hidden car in front still answers true). STAND-IN
+    /// (STANDINS.md row 44): awake = the guid has an entity; the volume test is the object's position inside a cone round the
+    /// camera's forward (|x| <= 1.2 z, |y| <= 0.8 z, z > 0), the exe's plane sum and bounds not read.
+    fn object_is_visible(&self, guid: u64) -> bool {
+        let resolved = self.resolve_guid(guid);
+        if !self.has_instance(resolved) {
+            return false;
+        }
+        let (Some(p), Some(cam)) = (self.position_of(guid), self.camera_poses[0]) else { return false };
+        use mercs2_core::glam::{Quat, Vec3};
+        let v = Quat::from_array(cam.quat).normalize().inverse().mul_vec3(Vec3::from(p) - Vec3::from(cam.pos));
+        v.z > 0.0 && v.x.abs() <= 1.2 * v.z && v.y.abs() <= 0.8 * v.z
     }
     fn object_is_valid(&self, guid: u64) -> bool {
         let guid = self.resolve_guid(guid);
