@@ -130,6 +130,7 @@ pub mod unit_assets;
 pub mod wad;
 pub mod water;
 pub mod locomotion;
+pub mod minds;
 pub mod worldutil;
 
 // Mechanism re-exports. The engine OWNS these subsystems; the game reaches them ONLY through the
