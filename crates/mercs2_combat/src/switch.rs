@@ -86,6 +86,17 @@ pub fn pick(world: &World, holder: Entity, class: EquipmentType, equipped: bool,
         .map(|(w, _)| w)
 }
 
+/// `FUN_00527500(character)` (slot `0x024590D0` -> `0x518F40`; PROVEN bytes, `ws-reads10v/follow_0x527500.txt`): the weapon the
+/// character holds. No `RuntimeInventory` record: [`pick`] of class 0, equipped, excluding nothing. A record with `+0x00` set:
+/// that weapon. Else [`pick`] (`FUN_00526F30(class 0, equipped 1, excluded = +0x0C)`).
+pub fn held_weapon(world: &World, holder: Entity) -> Option<Entity> {
+    let inv = world.get::<&RuntimeInventory>(holder).ok();
+    match inv.as_ref().and_then(|i| i.equipped_primary) {
+        Some(w) => Some(w),
+        None => pick(world, holder, EquipmentType::Primary, true, inv.as_ref().and_then(|i| i.last_primary)),
+    }
+}
+
 fn key<H: LoadoutHost + ?Sized>(host: &H, e: Entity) -> Result<u32, String> {
     host.key_of(e)
 }
@@ -363,6 +374,22 @@ mod tests {
         let mut ports = SwitchPorts { has_cell: true, is_player: true, ..Default::default() };
         assert!(!primary_switch(&mut w, &mut Host::default(), holder, None, &mut ports).unwrap());
         assert!(ports.posts.is_empty());
+    }
+
+    /// `0x527500`: `INV+0`, else the equipped class-0 weapon that is not `INV+0x0C`.
+    #[test]
+    fn the_held_weapon_is_the_slot_else_the_equipped_pick() {
+        let mut w = World::new();
+        let holder = w.spawn(());
+        let (a, b) = (gun(&mut w, holder, 0, true), gun(&mut w, holder, 1, false));
+        assert_eq!(held_weapon(&w, holder), Some(a), "no record: the pick");
+        w.insert_one(holder, RuntimeInventory { equipped_primary: Some(b), ..Default::default() }).unwrap();
+        assert_eq!(held_weapon(&w, holder), Some(b), "+0x00 wins");
+        w.get::<&mut RuntimeInventory>(holder).unwrap().equipped_primary = None;
+        w.get::<&mut RuntimeInventory>(holder).unwrap().last_primary = Some(b);
+        assert_eq!(held_weapon(&w, holder), Some(a), "the equipped edge that is not +0x0C");
+        w.get::<&mut RuntimeInventory>(holder).unwrap().last_primary = Some(a);
+        assert_eq!(held_weapon(&w, holder), None, "+0x0C is excluded");
     }
 
     /// `0x68CCC0`: the stow action must be an event the current action record has a TRNS record for; no table, or no such
