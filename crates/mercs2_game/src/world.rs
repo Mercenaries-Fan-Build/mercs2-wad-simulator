@@ -4004,18 +4004,31 @@ impl Mercs2Game {
             ThrowEvent::Release { weapon, speed, dir } => {
                 use mercs2_engine::combat::thrown;
                 println!("[grenade] release: weapon 0x{weapon:08X} speed {speed:.2} dir ({:.3}, {:.3}, {:.3})", dir.x, dir.y, dir.z);
-                // `0x5192F0`'s direction bands (INFERRED mapping, `HANDOVER_GRENADE_1N.md` 1.4): the angle `atan2(-x, z)` of the
-                // aim against 60 and 120 degrees (Front, Back), the sign otherwise (Left, Right as the default).
-                let angle = (-dir.x).atan2(dir.z).to_degrees();
-                let direction = if angle > 120.0 {
-                    0xE490_C918
-                } else if angle > 60.0 {
+                // `0x5192F0`'s direction bands (PROVEN, listing `0x51946E`..`0x5194C8`, handover 6F "Main's review"): the signed angle
+                // `d` = the hero's yaw (`0x823BC0` of its orientation) + `atan2(-x, z)` of the throw direction (`param+0xC`, `+0x14`),
+                // wrapped to +-pi (`0x407840`). Front when |d| < 60 degrees, else Back when |d| > 120, else Left when d < 0, else Right.
+                let hero_rotation = {
+                    let w = ctx.world.borrow();
+                    self.player.entity.and_then(|e| w.get::<&mercs2_core::Transform>(e).ok().map(|t| t.rotation))
+                };
+                let yaw = hero_rotation.map_or(0.0, |q| {
+                    let s = 2.0 / (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+                    (s * (q.x * q.z + q.y * q.w)).atan2(s * (q.z * q.z + q.w * q.w) - 1.0)
+                });
+                let tau = std::f32::consts::TAU;
+                let raw = yaw + (-dir.x).atan2(dir.z);
+                let d = raw - ((raw + std::f32::consts::PI) / tau).floor() * tau;
+                let sixty = 60.0_f32.to_radians();
+                let direction = if d.abs() < sixty {
                     0xE4D5_3DF6
-                } else if angle < 0.0 {
+                } else if d.abs() > 2.0 * sixty {
+                    0xE490_C918
+                } else if d < 0.0 {
                     0x25F2_11AE
                 } else {
                     0x1CA1_1CDD
                 };
+                println!("[grenade] throw band: yaw {:.1} dir-angle {:.1} d {:.1} deg -> 0x{direction:08X}", yaw.to_degrees(), (-dir.x).atan2(dir.z).to_degrees(), d.to_degrees());
                 if let Some(e) = self.player.entity {
                     let w = ctx.world.borrow();
                     let set = w.get::<&mut mercs2_engine::spawn::AnimationParams>(e).map(|mut p| p.action_direction = direction).is_ok();
