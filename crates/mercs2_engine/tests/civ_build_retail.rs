@@ -302,7 +302,7 @@ fn the_idx42_build_equals_the_exe_on_the_four_civilians() {
 
         let mut c = HumanAnimationControllerNEW::spawned(guid, civ, Some(inputs));
         let mut rng = Lcg::new(seed);
-        let mut no_soldier = |_: &mut Lcg, _: &mut u16| Err("gate A6's humans carry the Civ label: no soldier node".to_string());
+        let mut no_soldier = |_: mercs2_anim::soldier::SoldierClass, _: &mut Lcg, _: &mut u16| Err("gate A6's humans carry the Civ label: no soldier node".to_string());
         let mut rt_flags = 0;
         let mut reads = mercs2_engine::spawn::DispatchReads { speeds: Some(speeds), orientation: Some(orientation), rng: &mut rng, soldier: &mut no_soldier };
         c.activate(stance, &mut reads, &mut rt_flags).unwrap_or_else(|e| panic!("{what}: {e}"));
