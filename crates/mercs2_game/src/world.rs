@@ -552,6 +552,26 @@ pub(crate) fn load_world_data(
         fx_atlas = Some(mercs2_engine::game_world::load_fx_atlas(assets.base_mut())?);
     }
     println!("[world] muzzle flash effects: {}", flash_effects.len());
+    // The effects of everything a death spawns (explosions, their dirt and flash) and its linked children, beside the hits'.
+    let mut reached: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    let mut next: Vec<u32> = weapon_templates.spawn_on_death.values().flatten().map(|r| r.template).collect();
+    while let Some(template) = next.pop() {
+        if !reached.insert(template) {
+            continue;
+        }
+        next.extend(templates.physical_links.get(&template).into_iter().flatten().map(|l| l.child));
+        let Some(red) = weapon_templates.red_effect.get(&template) else { continue };
+        if impact_effects.contains_key(&red.effect) {
+            continue;
+        }
+        if let Some(effect) = mercs2_engine::game_world::load_effect(assets.base_mut(), red.effect)? {
+            impact_effects.insert(red.effect, effect);
+        }
+    }
+    if fx_atlas.is_none() && !impact_effects.is_empty() {
+        fx_atlas = Some(mercs2_engine::game_world::load_fx_atlas(assets.base_mut())?);
+    }
+    println!("[world] templates a death spawns, with their children: {}; effects loaded with the hits': {}", reached.len(), impact_effects.len());
     progress.step("watermap");
 
     // Streaming world (K2 unification): `setup` uploads its terrain and drives the executor, which
@@ -1062,6 +1082,8 @@ pub struct Mercs2Game {
     /// The puffs started and the ones still alive (the scene reaps each when its effect ends).
     puffs_started: usize,
     live_puffs: Vec<mercs2_engine::particles::EmitterId>,
+    /// The effects of what the kills spawned that still play: the effect, its entity, and whether the entity goes with it.
+    live_spawned: Vec<(mercs2_engine::particles::EmitterId, u32, bool)>,
     /// The effects of the muzzle flash templates ([`SceneData::flash_effects`]) and the ones now alive.
     flash_effects: std::collections::BTreeMap<u32, mercs2_formats::fxdict::EffectContainer>,
     live_fx: Vec<LiveFx>,
@@ -1381,6 +1403,7 @@ impl Mercs2Game {
             impact_effects: std::collections::BTreeMap::new(),
             puffs_started: 0,
             live_puffs: Vec::new(),
+            live_spawned: Vec::new(),
             live_fx: Vec::new(),
             fx_reported: std::collections::BTreeSet::new(),
             debris_unresident: 0,
@@ -4635,6 +4658,44 @@ impl Mercs2Game {
         }
     }
 
+    /// The effects of what the kills spawned (an explosion and its linked children): each entity's `RedEffectComponent`
+    /// (`0x00488D70`) starts at the entity's place. One whose effect has ended goes with it when its row says so (INFERRED:
+    /// the effect's own end deletes the entity in retail; that code is not read).
+    fn play_spawned_effects(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        let Some(stream) = self.stream.clone() else { return };
+        let spawned = stream.borrow_mut().take_spawned_effects();
+        for (key, template) in spawned {
+            let Some(red) = self.runtime.gameplay.red_effect(template) else { continue };
+            let Some((pos, quat)) = self.guids.borrow().scene_frame(key) else { continue };
+            let Some(effect) = self.impact_effects.get(&red.effect) else {
+                if self.fx_reported.insert(red.effect) {
+                    println!("[fx] the effect 0x{:08X} of template 0x{template:08X} is not in the archive: it shows nothing", red.effect);
+                }
+                continue;
+            };
+            let starter = mercs2_engine::fx_sim::Starter { duration: red.duration, per_metre: red.particles_per_meter };
+            match ctx.scene.fx_start_effect(ctx.scope, effect, starter, pos, false) {
+                Ok(id) => {
+                    if let Some(active) = ctx.scene.fx_effect_mut(id) {
+                        active.sim.set_rotation(mercs2_core::glam::Quat::from_array(quat));
+                    }
+                    println!("[fx] 0x{key:08X} of 0x{template:08X} plays 0x{:08X} for {} s at ({:.1}, {:.1}, {:.1})", red.effect, red.duration, pos[0], pos[1], pos[2]);
+                    self.live_spawned.push((id, key, red.auto_delete != 0));
+                }
+                Err(e) => println!("[fx] the effect 0x{:08X} of template 0x{template:08X} did not start: {e}", red.effect),
+            }
+        }
+        let gameplay = &mut self.runtime.gameplay;
+        let scene = &mut *ctx.scene;
+        self.live_spawned.retain(|&(id, key, deletes)| {
+            let alive = scene.fx_effect_mut(id).is_some();
+            if !alive && deletes {
+                gameplay.delete_entity(key);
+            }
+            alive
+        });
+    }
+
     /// [`mercs2_engine::app::Game::render_prep`].
     fn prepare_render(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
         self.water_clock.set(self.runtime.water.waterline().time);
@@ -4693,17 +4754,9 @@ impl Mercs2Game {
                 }
             }
         }
-        // Combat impact FX: explosion → fireball, bullet → dust puff (blood is decal-only).
-        for imp in self.runtime.take_render_impacts() {
-            let desc = match imp.kind {
-                mercs2_engine::combat::ImpactKind::Explosion => Some(mercs2_engine::particles::EmitterDesc::impact_fire()),
-                mercs2_engine::combat::ImpactKind::Bullet => None,
-                mercs2_engine::combat::ImpactKind::Blood => None,
-            };
-            if let Some(d) = desc {
-                ctx.scene.fx_start_desc(ctx.scope, d, imp.position.to_array());
-            }
-        }
+        self.play_spawned_effects(ctx);
+        // No port puff is left to show for an impact: its picture and its template's effects are above.
+        drop(self.runtime.take_render_impacts());
         // Destruction side effects. The leaf crate RECORDS these (it can neither spawn entities nor
         // drive FX); this is where they happen. Both are positioned at the destroyed entity's own
         // transform — retail resolves a hardpoint for emitters (`FUN_004D28C0`), which we do not have
