@@ -8018,7 +8018,7 @@ impl StreamingWorld {
                 None
             })
         };
-        let node = crate::spawn::build_soldier_node(nodes, &selector, &inputs, find, rng, rt_flags)?;
+        let node = crate::spawn::build_soldier_node(nodes, &selector, &inputs, at.class, find, rng, rt_flags)?;
         match failed {
             Some(e) => Err(format!("0x73B550 (human 0x{guid:08X}): {e}")),
             None => Ok(node),
