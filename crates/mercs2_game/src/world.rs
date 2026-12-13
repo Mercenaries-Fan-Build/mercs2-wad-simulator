@@ -884,16 +884,6 @@ const GAME_ANIM_BLEND_SEC: f32 = 0.25;
 /// aliases a streamed unit's insert/remove.
 const STATIC_COLLISION_KEY: u64 = 1u64 << 60;
 
-/// A live death ragdoll: the recovered multi-body `mercs2_physics` sim plus the per-entity data its
-/// per-tick step + skin read-back need (the character's rig, and the working model-space pose whose
-/// driven bones the ragdoll overwrites while the rest stay frozen at the death frame). Held game-side in
-/// [`Mercs2Game::death_ragdolls`] because the rigs live in the game's `AssetStore`.
-struct ActiveRagdoll {
-    rd: mercs2_engine::physics::ragdoll::Ragdoll,
-    rig: Vec<mercs2_engine::anim::pose::BoneRig>,
-    model_pose: Vec<[[f32; 4]; 4]>,
-}
-
 /// The character the local player possesses is the game's own player entity (bound in `setup`), so the
 /// streamer must build none for it.
 fn adopt_possessed(host: &mercs2_engine::script_host::GameScriptHost, stream: &RefCell<StreamingWorld>) {
@@ -981,20 +971,6 @@ impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
     }
 }
 
-/// The engine `mesh::BoneRig` and the anim seam's `anim::pose::BoneRig` are field-identical but distinct
-/// types; the ragdoll seed/read-back speak the anim one, so copy the fields across.
-fn to_anim_rig(rig: &[mesh::BoneRig]) -> Vec<mercs2_engine::anim::pose::BoneRig> {
-    rig.iter()
-        .map(|b| mercs2_engine::anim::pose::BoneRig {
-            parent: b.parent,
-            name_hash: b.name_hash,
-            world_bind: b.world_bind,
-            inv_bind: b.inv_bind,
-            local_bind: b.local_bind,
-        })
-        .collect()
-}
-
 /// The effects of a [`SceneData`], started when play begins.
 /// The hero's animation in a seat: the seat it was resolved for, its clips
 /// ([`mercs2_engine::riding::SeatedClips`], loaded onto the hero's model), and whether its rider
@@ -1076,9 +1052,6 @@ pub struct Mercs2Game {
     /// Debris templates a destruction machine asked for while the model was not resident. Counted
     /// rather than dropped silently — a zero here means every requested piece actually spawned.
     debris_unresident: usize,
-    /// Live death ragdolls keyed by corpse entity (W6): each killed rigged character's constrained
-    /// multi-body ragdoll, spawned from its posed skeleton, stepped + skin-written each fixed tick.
-    death_ragdolls: HashMap<Entity, ActiveRagdoll>,
     /// The unported listener completes the human-op drains logged ([`drain_human_ops`]), each once.
     unported_listeners: std::collections::BTreeSet<u32>,
     /// The unported code the controller pass reached ([`Mercs2Game::update_controllers`]), each logged once.
@@ -1396,7 +1369,6 @@ impl Mercs2Game {
             live_fx: Vec::new(),
             fx_reported: std::collections::BTreeSet::new(),
             debris_unresident: 0,
-            death_ragdolls: HashMap::new(),
             unported_listeners: std::collections::BTreeSet::new(),
             unported_in_controllers: std::collections::BTreeSet::new(),
             wadpath,
@@ -3505,7 +3477,7 @@ impl Mercs2Game {
             .with_characters(&characters)
             .unwrap_or_else(|e| panic!("[population] {e}"));
         let hero = host.local_character().map(|c| u32::try_from(c).expect("a character's key is 32 bits")).unwrap_or(0);
-        let hero_ragdoll = self.player.entity.and_then(|e| self.death_ragdolls.get(&e)).map(|ar| crate::ambient::ragdoll_velocity(&ar.rd));
+        let hero_ragdoll = self.runtime.havok_game.ragdolls.velocity(&self.runtime.havok, hero);
         let rng = host.game_rng();
         let delete_queue = host.delete_queue();
         let hero_vehicle = links.borrow().owner_of(hero).filter(|&v| v != 0).map(|key| {
@@ -4304,94 +4276,6 @@ impl Mercs2Game {
             // `0x695B00` runs in the frame is not read (INFERRED placement).
             self.update_controllers(ctx.world, &sw, ctx.time.fixed_dt);
         }
-        // Death → constrained multi-body ragdoll (W6). The weapon/damage pass inside `runtime.tick`
-        // lowered `Health` and, on a lethal blast, flagged victims with `combat::Ragdoll` carrying their
-        // blast-seed velocity. Here — the GAME layer, which owns the model rigs — snaps
-        // `mercs2_physics::ragdoll::Ragdoll::human()` onto each newly-killed rigged character's CURRENT
-        // posed skeleton, stops its clip, then steps every live ragdoll against the SAME collision world
-        // the fleet uses (`gameplay.physics()`) and writes it back into the `SkinPalette`, so the corpse
-        // visibly goes limp and settles. Pure glue over the recovered `death_ragdoll` seam — no new math.
-        {
-            use mercs2_engine::gameplay::death_ragdoll;
-            let dt = ctx.time.fixed_dt;
-            let w = ctx.world.borrow_mut();
-
-            // Phase A — collect newly-dead rigged `Ragdollable`s (release the query borrow before we
-            // reach into the asset store / mutate the World). `Option<&Ragdoll>` carries the blast seed.
-            let mut newly_dead: Vec<(Entity, u32, Vec3, Vec<[[f32; 4]; 4]>)> = Vec::new();
-            for (e, health, _r, mref, skin, seed) in w
-                .query::<(
-                    Entity,
-                    &mercs2_core::Health,
-                    &mercs2_engine::combat::Ragdollable,
-                    &ModelRef,
-                    &SkinPalette,
-                    Option<&mercs2_engine::combat::Ragdoll>,
-                )>()
-                .iter()
-            {
-                if !health.is_dead() || self.death_ragdolls.contains_key(&e) {
-                    continue;
-                }
-                let seed_vel = seed.map(|r| r.seed_velocity).unwrap_or(Vec3::ZERO);
-                newly_dead.push((e, mref.model, seed_vel, skin.mats.clone()));
-            }
-
-            // Phase A2 — spawn each ragdoll from the victim's posed skeleton and stop its clip.
-            {
-                let store = self.store.borrow();
-                for (e, model, seed_vel, skin_mats) in newly_dead {
-                    let Some(ma) = store.models.get(&model) else { continue };
-                    if ma.rig.is_empty() || skin_mats.len() != ma.rig.len() {
-                        continue; // unrigged / palette not sized to the rig — not ragdollable here
-                    }
-                    let Ok(tf) = w.get::<&Transform>(e).map(|t| *t) else { continue };
-                    let rig = to_anim_rig(&ma.rig);
-                    let model_pose = death_ragdoll::model_pose_from_skin(&rig, &skin_mats);
-                    // Snap the ragdoll onto the posed skeleton lifted into WORLD space by the corpse's
-                    // Transform, so it simulates against the real world collider; the read-back pulls it back
-                    // into the model-space SkinPalette. Stop animation so the ragdoll owns the pose.
-                    let Some((rd, work_pose)) =
-                        death_ragdoll::spawn(&rig, &model_pose, &tf, seed_vel)
-                    else {
-                        continue; // a non-human rig missing ragdoll bones — leave it a static corpse
-                    };
-                    if let Ok(mut a) = w.get::<&mut AnimState>(e) {
-                        a.playing = false;
-                    }
-                    self.death_ragdolls.insert(e, ActiveRagdoll { rd, rig, model_pose: work_pose });
-                }
-            }
-
-            // Phase B — step every live ragdoll against the shared world collider and write it back to the
-            // skin. Settled ragdolls hold their final pose (already in the palette) and are skipped.
-            let pq: &dyn mercs2_core::PhysicsQuery = self.runtime.gameplay.physics();
-            let mut done: Vec<Entity> = Vec::new();
-            for (&e, ar) in self.death_ragdolls.iter_mut() {
-                let tf = match w.get::<&Transform>(e) {
-                    Ok(t) => *t,
-                    Err(_) => {
-                        done.push(e); // corpse despawned — drop its ragdoll
-                        continue;
-                    }
-                };
-                if ar.rd.settled() {
-                    continue;
-                }
-                death_ragdoll::step_writeback(&mut ar.rd, &ar.rig, &mut ar.model_pose, &tf, pq, dt);
-                if let Ok(mut skin) = w.get::<&mut SkinPalette>(e) {
-                    death_ragdoll::recompose_skin(&ar.rig, &ar.model_pose, &mut skin.mats);
-                }
-                if ar.rd.settled() {
-                    if let Ok(mut rag) = w.get::<&mut mercs2_engine::combat::Ragdoll>(e) {
-                        rag.state = mercs2_engine::combat::RagdollState::Settled;
-                    }
-                }
-            }
-            for e in done {
-                self.death_ragdolls.remove(&e);
-            }
-        }
         // Persistent mission-Lua: advance the event/timer system. Its `Pg.Spawn`s register in the
         // streamer inside the call; their entities follow at its next step.
         // The ground and water the frame owns are lent to the pump for its call (`Pg.SpawnFromCamera` reads them through
@@ -4721,6 +4605,7 @@ impl Mercs2Game {
             }
             passes
         };
+        self.update_ragdolls(world, stream, &passes, dt);
         let hero = self.player.entity.and_then(|e| self.guids.borrow().key_of(e));
         for p in &passes {
             if Some(p.guid) == hero {
@@ -4742,6 +4627,41 @@ impl Mercs2Game {
                 }
             }
         }
+    }
+
+    /// The ragdolls of the dead ([`mercs2_engine::ragdoll::update`]), on the poses of `passes`; the model they are built from is
+    /// read the first time.
+    fn update_ragdolls(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, passes: &[mercs2_engine::spawn::ControllerPass], dt: f32) {
+        let starts: Vec<_> = passes.iter().filter_map(|p| p.ragdoll.map(|r| (p.guid, r))).collect();
+        let rt = &mut self.runtime;
+        if starts.is_empty() && rt.havok_game.ragdolls.is_empty() {
+            return;
+        }
+        if !rt.havok_game.ragdolls.loaded() {
+            let built = stream.borrow_mut().havok_model(mercs2_engine::physics::hkp::ragdoll::RAGDOLL_MODEL).and_then(|m| {
+                let m = m.ok_or("the ragdoll model 0xB9BAC8B5 has no PHY2 chunk")?;
+                rt.havok_game.ragdolls.load(&m.physics)
+            });
+            if let Err(e) = built {
+                rt.havok_game.note_unported(format!("0x43D800: no ragdoll is built: {e}"));
+                return;
+            }
+        }
+        let guids = &self.guids;
+        let host = self.script_host.borrow();
+        let mut reads = ControllerReads { stream, guids, host: &host, player: None };
+        mercs2_engine::ragdoll::update(
+            &mut world.borrow_mut(),
+            &mut rt.havok_game,
+            &mut rt.havok,
+            &starts,
+            dt,
+            &mut mercs2_engine::ragdoll::Reads {
+                entity_of: &|guid| guids.borrow().entity_of(guid),
+                skeleton: &mut |guid| mercs2_engine::spawn::ControllerWorld::skeleton(&mut reads, guid),
+                records: &|guid| mercs2_engine::spawn::instance_pose_records(guids, guid),
+            },
+        );
     }
 
     /// `FUN_822FAB50`'s retry of the pending full-agent requests
