@@ -98,11 +98,12 @@ fn island_of(w: &HavokWorld, e: usize) -> usize {
     w.entities.bodies[e].island().expect("the entity is in an island")
 }
 
-/// A chain of six boxes hung from a fixed one by ragdoll joints, the last thrown sideways: every joint keeps its two
-/// pivots together and its cone within its limit while the chain swings, and it ends hanging straight down. The boxes
+/// A chain of six boxes hung from a fixed one by ragdoll joints, the last thrown sideways: its joints open while
+/// the throw is worst (measured: a pivot by 2.5 cm, a cone of 0.5 to 0.56, some 30 of 1200 steps past the limit) and
+/// close again, and it ends hanging down with its pivots within 1 mm. The boxes
 /// touch end to end all the time; as a ragdoll's bodies they share a system group, so no two of them ever meet.
 #[test]
-fn a_hanging_chain_holds_its_pivots_and_cones() {
+fn a_hanging_chain_gives_under_a_throw_and_closes_again() {
     let mut w = game_world();
     let half = [0.1, 0.25, 0.1];
     let top = fixed(&mut w, [0.0, 10.5, 0.0], Convex::Vertices(box_hull([0.0; 3], [0.5; 3])), RAGDOLL);
@@ -127,8 +128,12 @@ fn a_hanging_chain_holds_its_pivots_and_cones() {
     assert_eq!((w.active_islands(), w.island(island).entities.len(), w.island(island).num_constraints), (&[island][..], 6, 6));
     w.entities.bodies[links[6]].motion.set_linear_velocity([6.0, 0.0, 2.0, 0.0]);
     let (mut gap, mut cone, mut swing) = (0.0f32, 0.0f32, 0.0f32);
+    // The steps that end with a joint open by more than a centimetre, or turned 0.02 past its cone.
+    let (mut open, mut past) = (0, 0);
     for _ in 0..1200 {
         step(&mut w);
+        open += usize::from(joints.iter().any(|&j| error(&w, j).0 > 0.01));
+        past += usize::from(joints.iter().any(|&j| error(&w, j).1 > 0.52));
         for &j in &joints {
             let (d, a) = error(&w, j);
             (gap, cone) = (gap.max(d), cone.max(a));
@@ -137,10 +142,9 @@ fn a_hanging_chain_holds_its_pivots_and_cones() {
         assert!(links.iter().all(|&e| w.narrowphase.body(e).collision_entries.is_empty()));
     }
     let end = place(&w, links[6]).1;
-    println!("[joints] chain: gap {gap}, cone {cone} of 0.5, swing {swing}, end {end:?}");
+    println!("[joints] chain: gap {gap}, cone {cone} of 0.5, {open} steps open, {past} past the cone, swing {swing}, end {end:?}");
     assert!(swing > 0.5, "the chain swung: {swing}");
-    // The rows are soft (tau 0.9 · 0.8): a throw opens them for a step or two.
-    assert!(gap < 0.04 && cone < 0.7, "gap {gap}, cone {cone}");
+    assert!(gap < 0.03 && cone < 0.6 && open < 20 && past < 40, "gap {gap}, cone {cone}, {open} steps open, {past} past");
     let rest = joints.iter().map(|&j| error(&w, j).0).fold(0.0f32, f32::max);
     assert!(rest < 0.002 && end[0].abs() < 0.1 && (end[1] - 7.25).abs() < 0.02, "{rest} {end:?}");
 }
