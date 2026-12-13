@@ -882,17 +882,29 @@ pub struct AiRingGame {
     pub ring: mercs2_core::broadcast::BroadcastQueue<AiMessage, u16>,
     pub channels: [mercs2_core::broadcast::Channel; 6],
     pub taken: [usize; 6],
+    /// The messages the seat pump's ring loop `0x53F400` (subscriber bit 1) took, for the streaming world's RiderLink
+    /// state machine ([`Self::take_seat_records`]).
+    seat_records: Vec<AiMessage>,
 }
 
 impl Default for AiRingGame {
     fn default() -> Self {
         let mut ring = mercs2_core::broadcast::BroadcastQueue::new();
         let channels = AI_RING_SUBSCRIBERS.map(|_| ring.subscribe().expect("a fresh ring has sixteen free bits"));
-        AiRingGame { ring, channels, taken: [0; 6] }
+        AiRingGame { ring, channels, taken: [0; 6], seat_records: Vec::new() }
     }
 }
 
+/// [`AI_RING_SUBSCRIBERS`]' index of the seat pump's ring loop (bit 1), whose reader `0x53F400` is the RiderLink state machine
+/// ([`crate::game_world::StreamingWorld::rider_ring_event`]).
+pub const AI_RING_SEAT_PUMP: usize = 1;
+
 impl AiRingGame {
+    /// The messages bit 1's reader took since the last call, in order.
+    pub fn take_seat_records(&mut self) -> Vec<AiMessage> {
+        std::mem::take(&mut self.seat_records)
+    }
+
     /// The post `0x423D10`: whether the message went in (a full ring or a set gate byte drops it).
     pub fn post(&mut self, message: AiMessage) -> bool {
         self.ring.post(message) == mercs2_core::broadcast::Posted::Queued
@@ -922,6 +934,11 @@ impl AiRingGame {
             let messages = self.pop(sub, s.per_pop)?;
             if messages.is_empty() {
                 break;
+            }
+            if sub == AI_RING_SEAT_PUMP {
+                self.seat_records.extend_from_slice(&messages);
+                taken += messages.len();
+                continue;
             }
             for m in &messages {
                 eprintln!(
