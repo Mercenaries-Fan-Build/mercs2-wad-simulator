@@ -2607,6 +2607,17 @@ impl GameScriptHost {
         // The entity is rebuilt at the next presented step after a show; the SceneObject row stays through it.
         self.guids.borrow().scene(key).is_some() || self.stream.as_ref().is_some_and(|s| s.try_borrow().is_ok_and(|s| s.is_hidden(key)))
     }
+    /// `FUN_005F8390`'s label expression on `g` (as `Pg.GetObjectsInArea` and `Pg.FastCollect*` apply it): false for an
+    /// object with no label at all (`0x5F8E50`), and for an expression the evaluator rejects; no expression passes.
+    fn passes_label_filter(&self, g: u64, filter: Option<&str>) -> bool {
+        let Some(expr) = filter else { return true };
+        let own = self.object_labels.get(&g).map_or(0, |s| s.len());
+        let template = match (self.stream.as_ref(), u32::try_from(g)) {
+            (Some(stream), Ok(key)) => stream.borrow().label_count(key),
+            _ => 0,
+        };
+        own + template > 0 && mercs2_core::object_filter::eval_label_expr(expr, &|l: &str| self.object_has_label(g, l)).unwrap_or(false)
+    }
 }
 
 impl EngineHost for GameScriptHost {
@@ -3075,15 +3086,41 @@ impl EngineHost for GameScriptHost {
             .take(QUERY_CAP)
             .filter(|&(_, class)| CLASSES.contains(&class))
             .map(|(key, _)| u64::from(key))
+            .filter(|&g| self.passes_label_filter(g, filter))
+            .collect()
+    }
+    /// `Pg.FastCollectBuildings` (`0x5D45A0` → `0x5D3950`, class 6): every object of the class (the exe walks its
+    /// per-class list `0x198D7CC`; here the physics owners of that class, `LinkOwner.type_id`) whose `GetTransform`
+    /// position is within `radius` of `centre` (squared distance `<= r*r`, tested only when `r > 0`, `0xB9B690` = 0.0),
+    /// that passes the filter.
+    fn objects_of_class_in_sphere(&mut self, class: i32, centre: [f32; 3], radius: f32, filter: Option<&str>) -> Vec<u64> {
+        static LENT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let Some(lent) = self.ground_lent else {
+            if !LENT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                println!("[unported] Pg.FastCollectBuildings: the physics owners (0x17BF888) are not lent to this pump; no class list is read, nothing is answered");
+            }
+            return Vec::new();
+        };
+        let reach = if radius > 0.0 { radius } else { 8192.0 };
+        let owners = match lent.owners_in_box(centre.map(|c| c - reach), centre.map(|c| c + reach)) {
+            Ok(o) => o,
+            Err(e) => {
+                println!("[unported] Pg.FastCollectBuildings: the broadphase box query 0x404480 failed: {e}; nothing is answered");
+                return Vec::new();
+            }
+        };
+        owners
+            .into_iter()
+            .filter(|&(_, c)| c == class)
+            .map(|(key, _)| u64::from(key))
             .filter(|&g| {
-                let Some(expr) = filter else { return true };
-                let own = self.object_labels.get(&g).map_or(0, |s| s.len());
-                let template = match (self.stream.as_ref(), u32::try_from(g)) {
-                    (Some(stream), Ok(key)) => stream.borrow().label_count(key),
-                    _ => 0,
-                };
-                own + template > 0 && mercs2_core::object_filter::eval_label_expr(expr, &|l: &str| self.object_has_label(g, l)).unwrap_or(false)
+                radius <= 0.0
+                    || self.position_of(g).is_some_and(|p| {
+                        let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+                        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= radius * radius
+                    })
             })
+            .filter(|&g| self.passes_label_filter(g, filter))
             .collect()
     }
     /// The region entity's placed `LineRegion` (the streaming world's record of it). `None` without an attached
