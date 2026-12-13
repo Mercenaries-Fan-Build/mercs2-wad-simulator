@@ -462,7 +462,7 @@ pub struct RuntimeOwnerGuid(pub u32);
 
 /// `RuntimeFlightNoise` (container `0x017BEDE8`, stride `0x20`): a round's flight-noise state, keyed by the
 /// round's guid, written by `FUN_00531CC0` (`0x005325DB`–`0x00532776`) and read by the integrator's
-/// FlightNoise branch (`FUN_0052F450` `0x0052F553`–`0x0052F791`, not ported). Bytes `+0x1D`–`+0x1F` are
+/// FlightNoise branch (`FUN_0052F450` `0x0052F553`–`0x0052F791`, [`crate::projectile::Noise`]). Bytes `+0x1D`–`+0x1F` are
 /// stack bytes in the exe (retail defect catalog); the port does not hold them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeFlightNoise {
