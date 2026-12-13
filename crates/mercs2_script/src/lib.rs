@@ -806,6 +806,16 @@ pub trait EngineHost {
         let _ = (veh, rider, seat);
         false
     }
+    /// `Vehicle.Enter(veh, rider, seat, false)`: the fourth argument (`bImmediate`, default true, `0x5E813D`) false takes the
+    /// animated entrance enter (`0x535CC0` -> `0x538FE0`, `0x5E81F1`) instead of the immediate seat.
+    fn vehicle_enter_animated(&mut self, veh: u64, rider: u64, seat: &str) -> bool {
+        self.vehicle_enter(veh, rider, seat)
+    }
+    /// `Vehicle.Exit(vehicle, rider, false)`: the third argument (`bImmediate`, default true) false takes the animated exit
+    /// (`0x53A9F0(rider, 0, 0)`) instead of the immediate one (`0x53AD30(rider, 1)`).
+    fn vehicle_exit_animated(&mut self, rider: u64) -> bool {
+        self.vehicle_exit(rider)
+    }
     /// `Vehicle.Exit(rider)` → success.
     fn vehicle_exit(&mut self, rider: u64) -> bool {
         let _ = rider;
