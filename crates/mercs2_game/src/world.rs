@@ -3913,12 +3913,12 @@ impl Mercs2Game {
             },
             _ => Steer::Zero,
         };
-        // STAND-IN: the gunner tree's seven clip nodes are blended by the aim (`FUN_00741E60`'s table `0xDF9110` vec3, the
-        // node update `0x745680` not read); until it is, the seat plays `gunner_idle_fb` (the tree's idle node, index 3).
+        // Without the tree's clips the seat plays `gunner_idle_fb` (the tree's idle node, index 3).
         let gunner_idle = gunner.get(mercs2_engine::riding::GUNNER_IDLE_NODE).copied();
-        // The gunner tree's mixers (`0x7423D0`) take the gun's bone angles: the hero is posed by `riding::gunner_palette`.
+        // The gunner tree's mixers (`0x7423D0`) take the turret's yaw and pitch: the hero is posed by `riding::gunner_palette`.
+        // The record's pitch is above 0 with the barrel up, the bone's below 0.
         let gun_aim = match (&self.turret_aim, gunner.len() >= 4) {
-            (Some((v, aim)), true) if *v == vehicle => Some((aim.gun_yaw, aim.gun_pitch)),
+            (Some((v, aim)), true) if *v == vehicle => Some((aim.gun_yaw, -aim.gun_pitch)),
             (None, true) => Some((0.0, 0.0)),
             _ => None,
         };
