@@ -398,6 +398,10 @@ pub trait GroundRead {
     /// The link count of the physics owner of `guid` (`[R + 0x50]` of `0x432740`'s answer), `None` when it has no owner
     /// (`R` null). `Event.ObjectIsReady` reads it once per test.
     fn owner_links(&self, guid: u32) -> Option<usize>;
+    /// The box query `Pg.GetObjectsInArea` (`0x5D4910`) makes (`0x404480`): the physics owner (key, class
+    /// `LinkOwner.type_id` = vtable `+0xE0`) of every link of every handle whose broadphase box meets `lo`..`hi`, in the
+    /// broadphase's order, each owner once.
+    fn owners_in_box(&self, lo: [f32; 3], hi: [f32; 3]) -> Result<Vec<(u32, i32)>, String>;
 }
 
 /// The frame's live Havok ground and water, lent to one Lua pump. The world owns them; this borrows them for the call.
@@ -422,6 +426,17 @@ impl GroundRead for LentGround<'_> {
     fn owner_links(&self, guid: u32) -> Option<usize> {
         let links = self.havok_game.links.owner_links(guid);
         (!links.is_empty()).then_some(links.len())
+    }
+
+    fn owners_in_box(&self, lo: [f32; 3], hi: [f32; 3]) -> Result<Vec<(u32, i32)>, String> {
+        let mut met: Vec<(u32, i32)> = Vec::new();
+        for h in self.havok.in_aabb(lo, hi)? {
+            let Some(l) = self.havok_game.links.get_handle(h) else { continue };
+            if !met.iter().any(|m| m.0 == l.owner.guid) {
+                met.push((l.owner.guid, l.owner.type_id));
+            }
+        }
+        Ok(met)
     }
 }
 
@@ -2849,15 +2864,45 @@ impl EngineHost for GameScriptHost {
     fn boundary_transform(&self, guid: u64) -> Option<[f32; 3]> {
         self.position_of(guid)
     }
-    /// `Pg.GetObjectsInArea`: [`crate::game_world::StreamingWorld::keys_in_box`]. The fifth argument's filter
-    /// (`FUN_005f8330`, a SecuROM stub `0x024EA250`) is not read: it is not applied, and the call logs it once.
-    fn objects_in_area(&mut self, centre: [f32; 3], radius: f32, filtered: bool) -> Vec<u64> {
-        static FILTER_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let Some(stream) = self.stream.as_ref() else { return Vec::new() };
-        if filtered && !FILTER_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            eprintln!("[unported] Pg.GetObjectsInArea: the fifth argument's filter (0x5F8330 -> 0x24EA250) is not applied; every object of the box is answered");
-        }
-        stream.borrow().keys_in_box(centre, radius).into_iter().map(u64::from).collect()
+    /// `Pg.GetObjectsInArea` (`0x5D4910`): the physics owners the broadphase box query `0x404480` answers for the box
+    /// `centre ± radius` on all three axes (at most 0x100, `0x404480`'s cap), whose class (vtable `+0xE0`,
+    /// `LinkOwner.type_id`) is 0, 2, 3, 4, 6, 10 or 12, then the fifth argument's filter (`FUN_005f8330`): a label
+    /// expression over the object's `Label` rows (its own, then its template's: [`Self::object_has_label`]), false for an
+    /// object with no label at all (`0x5F8E50`, `nLabels < 1`), and for an expression the evaluator rejects or an empty one.
+    fn objects_in_area(&mut self, centre: [f32; 3], radius: f32, filter: Option<&str>) -> Vec<u64> {
+        const CLASSES: [i32; 7] = [0, 2, 3, 4, 6, 10, 12];
+        const QUERY_CAP: usize = 0x100;
+        static LENT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let Some(lent) = self.ground_lent else {
+            if !LENT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                println!("[unported] Pg.GetObjectsInArea: the physics owners (0x17BF888) are not lent to this pump; no owner is read, nothing is answered");
+            }
+            return Vec::new();
+        };
+        let lo = centre.map(|c| c - radius);
+        let hi = centre.map(|c| c + radius);
+        let owners = match lent.owners_in_box(lo, hi) {
+            Ok(o) => o,
+            Err(e) => {
+                println!("[unported] Pg.GetObjectsInArea: the broadphase box query 0x404480 failed: {e}; nothing is answered");
+                return Vec::new();
+            }
+        };
+        owners
+            .into_iter()
+            .take(QUERY_CAP)
+            .filter(|&(_, class)| CLASSES.contains(&class))
+            .map(|(key, _)| u64::from(key))
+            .filter(|&g| {
+                let Some(expr) = filter else { return true };
+                let own = self.object_labels.get(&g).map_or(0, |s| s.len());
+                let template = match (self.stream.as_ref(), u32::try_from(g)) {
+                    (Some(stream), Ok(key)) => stream.borrow().label_count(key),
+                    _ => 0,
+                };
+                own + template > 0 && mercs2_core::object_filter::eval_label_expr(expr, &|l: &str| self.object_has_label(g, l)).unwrap_or(false)
+            })
+            .collect()
     }
     /// The region entity's placed `LineRegion` (the streaming world's record of it). `None` without an attached
     /// streaming world, or while the entity's asset is not placed.
@@ -8889,6 +8934,9 @@ end
             }
             fn owner_links(&self, _guid: u32) -> Option<usize> {
                 None
+            }
+            fn owners_in_box(&self, _lo: [f32; 3], _hi: [f32; 3]) -> Result<Vec<(u32, i32)>, String> {
+                Ok(Vec::new())
             }
         }
 
