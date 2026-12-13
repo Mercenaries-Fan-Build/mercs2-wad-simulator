@@ -2269,6 +2269,7 @@ impl Mercs2Game {
         let Some(key) = self.guids.borrow().key_of(hero) else { return };
         let aim = world.get::<&mercs2_core::RtHuman>(hero).map_or(0, |rt| rt.flags_3c & 3);
         let action = world.get::<&mercs2_core::HumanState>(hero).map_or(0, |h| h.action);
+        let posture = world.get::<&mercs2_core::HumanState>(hero).map_or(0, |h| h.stance);
         // As the link solve places what the hand holds: the hardpoint in the model, then the hero's SceneObject row.
         let row = self.guids.borrow().scene(key).map(|r| (Vec3::from_array(r.pos), mercs2_core::glam::Quat::from_array(r.quat)));
         let hand = stream
@@ -2280,7 +2281,7 @@ impl Mercs2Game {
         let weapon = mercs2_engine::combat::inventory::primary_weapon(&world, hero).and_then(|w| world.get::<&mercs2_core::Transform>(w).ok().map(|t| t.translation));
         let apart = hand.zip(weapon).map(|(h, w)| (h - w).length());
         println!(
-            "[hold] t {:.3} held {:?} aim {aim} action 0x{action:08X} hand {hand:.3?} weapon {weapon:.3?} apart {apart:.4?} unported {:08X?}",
+            "[hold] t {:.3} held {:?} aim {aim} stance 0x{posture:08X} action 0x{action:08X} hand {hand:.3?} weapon {weapon:.3?} apart {apart:.4?} unported {:08X?}",
             play.elapsed().as_secs_f32(),
             run.held_at(play.elapsed().as_secs_f32()),
             self.hero_unported,
@@ -3195,6 +3196,8 @@ impl Mercs2Game {
                         moving: self.owner_runs(),
                         // `0x4E0BD0` (INFERRED): a character with a joined local player.
                         player_entry: viewport != -1,
+                        // `humrec+4`, the HumanStateMachine's stance (0 without the row).
+                        posture: self.player.entity.and_then(|pe| ctx.world.borrow().get::<&mercs2_core::HumanState>(pe).ok().map(|h| h.stance)).unwrap_or(0),
                     };
                     let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
                     let guids = self.guids.clone();
@@ -3842,7 +3845,7 @@ impl Mercs2Game {
     }
 
     /// `0x51DB20(hero)`: [`mercs2_engine::combat::reload::owner_runs`] on the hero's gait index (the RTHuman `+0x3C` bits 2-4
-    /// byte; Still 0, Walk 1, then jog / run / sprint) and the hero's stance (Crouched while the crouch is held).
+    /// byte; Still 0, Walk 1, then jog / run / sprint) and the hero's stance (Crouched while the state graph holds it: the mapper's `Crouch` / `Stand` posts).
     fn owner_runs(&self) -> bool {
         let stance = if self.player.crouched { mercs2_engine::combat::reload::STANCE_CROUCHED } else { 0 };
         mercs2_engine::combat::reload::owner_runs(self.player.gait as u8, stance)
