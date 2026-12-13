@@ -96,6 +96,10 @@ pub struct Aim {
     look: f32,
     /// `+0x70` bit 0: nothing is in the way.
     clear: bool,
+    /// `+0x60`: where the enemy was when he last looked.
+    looked_at: Vec3,
+    /// This think got as far as `0x5639E5`, where the wandering point is made.
+    wanders: bool,
     /// `+0x58`: what stood in the way when he last looked, 0 for nothing.
     blocker: u32,
     /// `+0xCC` byte 0 is 4: he is out of reach.
@@ -126,7 +130,7 @@ const ON_FOOT_REACH: f32 = 1.1;
 
 impl Default for Aim {
     fn default() -> Aim {
-        Aim { trigger: Trigger::Up, clock: FRESH, charge: 0.0, look: 0.0, clear: false, blocker: 0, far: false, reload_wait: 0.0 }
+        Aim { trigger: Trigger::Up, clock: FRESH, charge: 0.0, look: 0.0, clear: false, looked_at: Vec3::ZERO, wanders: false, blocker: 0, far: false, reload_wait: 0.0 }
     }
 }
 
@@ -134,7 +138,7 @@ impl Aim {
     /// One think of fighting `target`; `may_fire` is the fight's own word (`inner + 0x254` bit 0).
     pub fn run(&mut self, own: &Own, target: &Known, may_fire: bool, dt: f32, world: &mut dyn MindWorld, out: &mut Vec<Command>) -> Shot {
         let Some(weapon) = own.weapon else { return Shot::default() };
-        self.far = false;
+        (self.far, self.wanders) = (false, false);
         if target.unseen >= LOST {
             self.trigger = Trigger::Up;
             if weapon.held {
@@ -145,6 +149,16 @@ impl Aim {
             self.trigger(own, weapon, target, may_fire, dt, out);
         }
         Shot { clear: self.clear, far: self.far, down: self.trigger == Trigger::Down, over: self.clock <= 0.0 }
+    }
+
+    /// `rec + 0x18` (`0x5639A6`): the enemy, or with something in the way where he was when he was last looked at.
+    pub fn base(&self, target: &Known) -> Vec3 {
+        if self.clear { target.pos } else { self.looked_at }
+    }
+
+    /// Whether the last think made a wandering point.
+    pub fn wanders(&self) -> bool {
+        self.wanders
     }
 
     /// `0x56309F`..`0x5632DB`: something stopped the ray to his enemy: a thing, or one of his own men.
@@ -167,7 +181,7 @@ impl Aim {
         if self.look > 0.0 {
             return;
         }
-        self.look = LOOK_EVERY;
+        (self.look, self.looked_at) = (LOOK_EVERY, target.pos);
         let hit = world.in_the_way(own.guid, target.guid, own.eyes, target.pos);
         self.clear = hit.is_none();
         match hit {
@@ -194,7 +208,7 @@ impl Aim {
         self.clock -= f64::from(dt);
         if weapon.held && (self.clock <= 0.0 || !fire) {
             out.push(Command::Release { weapon: weapon.guid });
-            self.trigger = Trigger::Up;
+            (self.trigger, self.wanders) = (Trigger::Up, true);
             return;
         }
         // `0x563591`: the weapon was let go of by something else (an action of his body in which nobody fires)
@@ -229,6 +243,7 @@ impl Aim {
                 return;
             }
         }
+        self.wanders = true;
         if fire && may_fire && !reloading && !pausing && self.trigger != Trigger::Down {
             self.trigger = Trigger::Down;
             self.clock = f64::from(on);
@@ -247,7 +262,9 @@ pub struct Skill {
 }
 
 /// The point he aims at moves about his enemy (`0x559470`, `0x559570`): it is drawn to a place beside him, swings past it, and
-/// then to the next one. Everybody who fights on foot has one (`inner + 0x8D8`); it goes on from one fight to the next.
+/// then to the next one. Everybody who fights has one (`inner + 0x8D8`); it goes on from one fight to the next. Someone on foot
+/// has his weapon turned back to the enemy himself in the same think while he aims (`0x54CEEE`): the original's `RuntimeWeapon`
+/// reads the enemy's hard point to the millimetre through every burst, beside a wandering point 0.74 m under it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Wander {
     /// `+0x8D8`: how far to his right and up it is off now, for an enemy [`FULL_ERROR_AT`] away.
@@ -285,13 +302,13 @@ impl Wander {
         self.to = None;
     }
 
-    /// `0x563BC0`: where he aims in this think to hit `target`.
-    pub fn aim_at(&mut self, own: &Own, target: &Known, dt: f32, world: &mut dyn MindWorld) -> Vec3 {
+    /// `0x563BC0`: the wandering point about `base`, where `target` is (`rec + 0x24`).
+    pub fn aim_at(&mut self, own: &Own, target: &Known, base: Vec3, dt: f32, world: &mut dyn MindWorld) -> Vec3 {
         // `0x56338D`..`0x563401`; it stays as it was for one who does not stand
         if target.upright {
             self.lift = STANDING_LIFT;
         }
-        let way = target.pos - own.pos;
+        let way = base - own.pos;
         // `0x5591A0`: 1 for one who looks straight away from him
         let away = (target.facing.dot(way) / (way.length() + 1.0e-4) + 1.0) * 0.5 * own.speeds.skill.unfair;
         // `0x559320`
@@ -327,7 +344,7 @@ impl Wander {
         let right = Vec3::new(ahead.z, 0.0, -ahead.x).normalize_or_zero();
         let up = ahead.cross(right);
         let share = ((target.distance - NO_ERROR_AT) / (FULL_ERROR_AT - NO_ERROR_AT)).clamp(0.0, 1.0);
-        target.pos + (right * self.off.x + up * self.off.y) * share + Vec3::Y * self.lift
+        base + (right * self.off.x + up * self.off.y) * share + Vec3::Y * self.lift
     }
 }
 
@@ -367,11 +384,11 @@ mod tests {
         let mut w = Wander { off: Vec2::new(-0.1935, 0.0496), to: Some(Vec2::new(0.0709, 0.5045)), ..Wander::default() };
         let own = Own { pos: Vec3::new(0.0, 1.66, 12.0), ..crate::mind::tests::own() };
         let target = Known { pos: Vec3::new(0.0, 1.66, 0.0), distance: 12.0, facing: Vec3::Z, upright: true, ..crate::mind::tests::known() };
-        let p = w.aim_at(&own, &target, 0.0, &mut Still) - target.pos;
+        let p = w.aim_at(&own, &target, target.pos, 0.0, &mut Still) - target.pos;
         assert!((p - Vec3::new(0.0509, -0.737, 0.0)).length() < 1e-3, "{p}");
         // drawn to its place it gets there, and takes another
         for _ in 0..600 {
-            w.aim_at(&own, &target, 1.0 / 60.0, &mut Still);
+            w.aim_at(&own, &target, target.pos, 1.0 / 60.0, &mut Still);
         }
         assert!(w.off.length() < 1.0 && w.to != Some(Vec2::new(0.0709, 0.5045)), "{w:?}");
     }
