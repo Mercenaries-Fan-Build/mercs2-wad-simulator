@@ -30,20 +30,21 @@
 //! caller's [`EntityListener`], handed to every call that can reach one. The world's own listener
 //! arrays (`+0xFC`, `+0x12C`, `+0xF0`, `+0x114`) are empty in both captures and are not kept.
 //!
-//! **The flush block** `world + 0x8C` is set only by operations that are not ported (the collision
-//! filter update `0x8DBC40`, the constraint add `FUN_008DBFC0`, the motion-type change `0x6B15E0`),
-//! so every unlock here flushes.
+//! **The flush block** `world + 0x8C` is set by the constraint add `FUN_008DBFC0`, whose own end flushes what
+//! its unlock did not ([`HavokWorld::add_joint`]), and by two operations that are not ported (the collision
+//! filter update `0x8DBC40`, the motion-type change `0x6B15E0`), so every unlock here flushes.
 
 use super::aabb::Aabb32;
 use super::activation::{collapse_motion_state, final_energy_test, set_time_words};
 use super::broadphase::{finish_deferred, remove_duplicates, AabbCache, Broadphase, BroadphaseHandle, FloatAabb};
 use super::contact::{chain_callback_flags, ContactPoint};
-use super::entities::{Entities, OwnerCall};
-use super::entity::{stamp_world_select_flags, RigidBody};
+use super::entities::{ConstraintLink, Entities, OwnerCall};
+use super::entity::{stamp_world_select_flags, ConstraintRef, RigidBody};
 use super::input::{AgentConfig, CollisionInput, QualityInputs};
 use super::shape_cast::{world_shape_cast, GameCastCollector, WorldShapeCast, WorldShapeCastHit};
 use super::integrate::integrate_single_object;
 use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcome, NO_INDEX};
+use super::joint::Runtime;
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
 use super::penetrations::{box_query, BoxQuery, BoxQueryAnswer};
@@ -152,6 +153,10 @@ enum Operation {
     RemoveEntity { entity: usize },
     /// 6: `FUN_008DA450`'s (`0x8DA46C`), with its copy of the entity array.
     AddEntityBatch { entities: Vec<usize>, activation: u32 },
+    /// 8: `FUN_008DBFC0`'s (`0x8DBFDD`).
+    AddConstraint { joint: usize },
+    /// 9: `FUN_008DC110`'s (`0x8DC12A`).
+    RemoveConstraint { joint: usize },
     /// 0x0A: `FUN_008DAE30`'s (`0x8DAE39`).
     AddAction { action: usize },
     /// 0x0C: `FUN_006B1200`'s (`0x32B0026`).
@@ -396,6 +401,7 @@ impl HavokWorld {
                     self.entities.bodies[e].references += 1;
                 }
             }
+            Operation::AddConstraint { joint } | Operation::RemoveConstraint { joint } => self.entities.joints[*joint].references += 1,
             Operation::AddAction { action } => self.actions[*action].references += 1,
             Operation::AddPhantom { phantom } | Operation::RemovePhantom { phantom } | Operation::SetPhantomAabb { phantom, .. } | Operation::UpdateFilterOnPhantom { phantom, .. } => *self.phantoms[*phantom].references_mut() += 1,
             Operation::MergeIslands { a, b } => {
@@ -462,6 +468,21 @@ impl HavokWorld {
                     for e in entities {
                         self.release_entity(e);
                     }
+                }
+                // Case 8 (`0x8F8D45`): only a joint outside the world whose bodies are both in it.
+                Operation::AddConstraint { joint } => {
+                    let j = &self.entities.joints[joint];
+                    if j.island.is_none() && [j.body_a, j.body_b].iter().all(|&e| self.entities.bodies[e].in_world) {
+                        self.add_joint(joint, l);
+                    }
+                    self.release_joint(joint);
+                }
+                // Case 9 (`0x8F8D76`): only a joint in the world.
+                Operation::RemoveConstraint { joint } => {
+                    if self.entities.joints[joint].island.is_some() {
+                        self.remove_joint(joint, l);
+                    }
+                    self.release_joint(joint);
                 }
                 // Case 0x0A (`0x8F8DBE`): only an action outside the world whose entities are all in it.
                 Operation::AddAction { action } => {
@@ -819,14 +840,14 @@ impl HavokWorld {
         if self.entities.managers[manager].atom.num_contact_points() != 0 {
             let i = self.entities.managers[manager].island.unwrap_or_else(|| panic!("0x8D46E0: contact manager {manager} holds points and is in no island"));
             self.islands[i].request_split();
-            self.remove_constraint(manager);
+            self.remove_constraint(ConstraintRef::Contact(manager));
         }
         self.entities.managers.remove(manager);
     }
 
     // ---- constraints ---------------------------------------------------------------------------
 
-    /// `FUN_008E1030(world, instance)` for contact manager `c`: the master is the instance's entity A
+    /// `FUN_008E1030(world, instance)` for constraint `c`, a contact manager's or a joint: the master is the instance's entity A
     /// unless A's motion type is 7, then B (`0x8E1099`–`0x8E10D9`); two bodies of motion type other
     /// than 7 in different islands are merged first or the merge is queued (`FUN_006B1200` at
     /// `0x8E10BD`); the instance's owner is the master's island, whose `+0x1C` counts it
@@ -835,9 +856,11 @@ impl HavokWorld {
     /// `+0x10` is set (`0x8FB1D0`, `0x8E1140`–`0x8E1155`, [`chain_callback_flags`]); the record is inserted in the master's list
     /// before the first record whose key (priority, uid of A, uid of B, each unsigned) is greater, so
     /// after its equals (`0x8E117D`–`0x8E120E`); the slave's list gets the instance at its end and the
-    /// record that index (`0x8E1383`–`0x8E13C2`).
-    fn add_constraint(&mut self, c: usize, l: &mut dyn EntityListener) {
-        let (a, b) = (self.entities.managers[c].body_a, self.entities.managers[c].body_b);
+    /// record that index (`0x8E1383`–`0x8E13C2`). A joint's stream starts with neither type that asks for a callback
+    /// (1 and 0x14, `0x8E10F1`, `0x8E1136`); its runtime is made in the master's `+0xAC` memory and zeroed
+    /// (`0x8E1238`–`0x8E1381`).
+    fn add_constraint(&mut self, c: ConstraintRef, l: &mut dyn EntityListener) {
+        let ConstraintLink { body_a: a, body_b: b, .. } = self.entities.link(c);
         let master_is_b = self.fixed(a);
         if !master_is_b && !self.fixed(b) && self.entities.bodies[a].island != self.entities.bodies[b].island {
             self.merge_request(a, b, l);
@@ -845,8 +868,8 @@ impl HavokWorld {
         let (master, slave) = if master_is_b { (b, a) } else { (a, b) };
         let island = self.island_of(master);
         self.islands[island].num_constraints += 1;
-        let key = |w: &HavokWorld, m: usize| {
-            let x = &w.entities.managers[m];
+        let key = |w: &HavokWorld, m: ConstraintRef| {
+            let x = w.entities.link(m);
             (x.priority, w.entities.bodies[x.body_a].uid, w.entities.bodies[x.body_b].uid)
         };
         let k = key(self, c);
@@ -854,37 +877,86 @@ impl HavokWorld {
         self.entities.bodies[master].constraints_master.insert(pos, c);
         let slave_index = self.entities.bodies[slave].constraints_slave.len();
         self.entities.bodies[slave].constraints_slave.push(c);
-        let m = &mut self.entities.managers[c];
-        m.island = Some(island);
-        m.master_is_b = master_is_b;
-        m.slave_index = u16::try_from(slave_index).unwrap_or_else(|_| panic!("0x8E1391: {slave_index} slave constraints do not fit the u16 record +0x22"));
-        m.callback_request_flags = chain_callback_flags(&m.modifiers);
+        let (owner, master_byte, index) = self.entities.link_mut(c);
+        *owner = Some(island);
+        *master_byte = master_is_b;
+        *index = u16::try_from(slave_index).unwrap_or_else(|_| panic!("0x8E1391: {slave_index} slave constraints do not fit the u16 record +0x22"));
+        match c {
+            ConstraintRef::Contact(c) => {
+                let m = &mut self.entities.managers[c];
+                m.callback_request_flags = chain_callback_flags(&m.modifiers);
+            }
+            ConstraintRef::Joint(c) => self.entities.joints[c].runtime = Runtime::ZERO,
+        }
     }
 
-    /// `FUN_008E0BF0(instance)` for contact manager `c`: the split request on its island
+    /// `FUN_008E0BF0(instance)` for constraint `c`: the split request on its island
     /// (`0x8E0BF5`), the island's `+0x1C` less one, the owner cleared (`0x4B6586`); the slave's list
     /// loses the instance by swap-with-last, the moved instance's record taking the index
     /// (`0x8E0C43`–`0x8E0C77`); the master's list loses the record by an ordered erase
     /// (`0x8E0CC8`–`0x8E0D13`).
-    fn remove_constraint(&mut self, c: usize) {
-        let m = &self.entities.managers[c];
-        let island = m.island.unwrap_or_else(|| panic!("FUN_008E0BF0: contact manager {c} is in no island"));
+    fn remove_constraint(&mut self, c: ConstraintRef) {
+        let m = self.entities.link(c);
+        let island = m.island.unwrap_or_else(|| panic!("FUN_008E0BF0: constraint {c:?} is in no island"));
         let (master, slave) = if m.master_is_b { (m.body_b, m.body_a) } else { (m.body_a, m.body_b) };
         let k = usize::from(m.slave_index);
         self.islands[island].request_split();
         self.islands[island].num_constraints -= 1;
         let list = &mut self.entities.bodies[slave].constraints_slave;
         if list.get(k) != Some(&c) {
-            panic!("FUN_008E0BF0 0x8E0C43: contact manager {c} holds the slave index {k}, where entity {slave}'s list holds {:?}", list.get(k));
+            panic!("FUN_008E0BF0 0x8E0C43: constraint {c:?} holds the slave index {k}, where entity {slave}'s list holds {:?}", list.get(k));
         }
         list.swap_remove(k);
         if let Some(&moved) = list.get(k) {
-            self.entities.managers[moved].slave_index = k as u16;
+            *self.entities.link_mut(moved).2 = k as u16;
         }
         let list = &mut self.entities.bodies[master].constraints_master;
-        let pos = list.iter().position(|&x| x == c).unwrap_or_else(|| panic!("FUN_008E0BF0 0x8E0CC8: contact manager {c} is not in the master list of entity {master}"));
+        let pos = list.iter().position(|&x| x == c).unwrap_or_else(|| panic!("FUN_008E0BF0 0x8E0CC8: constraint {c:?} is not in the master list of entity {master}"));
         list.remove(pos);
-        self.entities.managers[c].island = None;
+        *self.entities.link_mut(c).0 = None;
+    }
+
+    /// removeReference on a joint; at 0 it is deleted, with its references on its bodies.
+    pub fn release_joint(&mut self, joint: usize) {
+        for e in self.entities.release_joint(joint).into_iter().flatten() {
+            self.release_entity(e);
+        }
+    }
+
+    /// addConstraint `FUN_008DBFC0(world; instance)` for a joint outside the world, both of whose bodies are in it.
+    /// With the world locked it is queued (operation 8) and answers false. Else `0x6B0210` (body `0x2488C20`) adds it
+    /// under the lock as a contact constraint is added ([`Self::add_constraint`]: the two bodies share an island from then on), and the operations
+    /// that queued (the island merge) run. It wakes nothing itself: an island that merges with an active one wakes.
+    ///
+    /// Not here: the arms for constraint data of type 0xC (`0x8DC004`, a breakable one's wrapper) and for an instance
+    /// with an action (`0x8DC05F`), neither of which a joint of [`super::joint`] is; a null body, for which the exe takes
+    /// the world's fixed one (`0x8E4B80`), has no handle to name it by; the constraint-added listeners
+    /// (`world + 0x114`), of which the captures have none.
+    pub fn add_joint(&mut self, joint: usize, l: &mut dyn EntityListener) -> bool {
+        if self.lock_count != 0 {
+            self.queue(Operation::AddConstraint { joint });
+            return false;
+        }
+        self.lock_count += 1;
+        self.entities.joints[joint].references += 1;
+        self.add_constraint(ConstraintRef::Joint(joint), l);
+        self.unlock(l);
+        true
+    }
+
+    /// removeConstraint `FUN_008DC110(world; result, instance)` for a joint in the world. With the world locked it is
+    /// queued (operation 9) and answers false. Else `0x6B0270`: the split request on its island, then
+    /// [`Self::remove_constraint`]; the world's reference dropped (`0x8E0D22`); the unlock. Nothing is woken.
+    pub fn remove_joint(&mut self, joint: usize, l: &mut dyn EntityListener) -> bool {
+        if self.lock_count != 0 {
+            self.queue(Operation::RemoveConstraint { joint });
+            return false;
+        }
+        self.lock_count += 1;
+        self.remove_constraint(ConstraintRef::Joint(joint));
+        self.release_joint(joint);
+        self.unlock(l);
+        true
     }
 
     /// The constraint owner calls recorded since the last play, each at once: the island as owner
@@ -894,8 +966,8 @@ impl HavokWorld {
     fn play_owner_calls(&mut self, l: &mut dyn EntityListener) {
         for call in std::mem::take(&mut self.entities.owner_calls) {
             match call {
-                OwnerCall::Add(c) => self.add_constraint(c, l),
-                OwnerCall::Remove(c) => self.remove_constraint(c),
+                OwnerCall::Add(c) => self.add_constraint(ConstraintRef::Contact(c), l),
+                OwnerCall::Remove(c) => self.remove_constraint(ConstraintRef::Contact(c)),
                 OwnerCall::RequestCallback(c, flags) => {
                     let m = &mut self.entities.managers[c];
                     if !m.in_island() {
@@ -989,7 +1061,7 @@ impl HavokWorld {
         for &e in &absorbed.entities {
             for k in 0..self.entities.bodies[e].constraints_master.len() {
                 let m = self.entities.bodies[e].constraints_master[k];
-                self.entities.managers[m].island = Some(big);
+                *self.entities.link_mut(m).0 = Some(big);
             }
         }
         self.islands[big].num_constraints += absorbed.num_constraints;
@@ -1345,7 +1417,8 @@ impl HavokWorld {
     /// which writes the invalid bounding-volume record `0x8EF4F0`; the broadphase's removal and its
     /// delete pairs (removed, other) through removePairs, each ending its agent entry); the
     /// entity-removed listeners, then `FUN_008F49E0`'s loops over what the entity still holds
-    /// (constraints: none can be left, the contact constraints went with their managers; actions:
+    /// (constraints, each body list from its front, `0x8F4A8F`–`0x8F4B8E`: its joints, the contact constraints
+    /// having gone with their managers; actions:
     /// each removed, `0x8E8330` → `FUN_008DAFB0`); `0x6AFD40` (the entity's world cleared, the
     /// island's swap-remove `0x8EB530`, and an island other than the fixed one that is left empty
     /// leaves its world array by swap-with-last with its dirty slot nulled, `0x6B0140`, and is
@@ -1368,9 +1441,13 @@ impl HavokWorld {
             self.remove_pairs(&pairs, l);
         }
         l.entity_removed(self, e);
-        let body = &self.entities.bodies[e];
-        if !body.constraints_master.is_empty() || !body.constraints_slave.is_empty() {
-            panic!("FUN_008F49E0 0x8F4A8F: entity {e} leaves the world with constraints {:?} / {:?}, whose agent entries the broadphase did not end", body.constraints_master, body.constraints_slave);
+        loop {
+            let body = &self.entities.bodies[e];
+            let Some(&c) = body.constraints_master.first().or(body.constraints_slave.first()) else { break };
+            self.remove_constraint(c);
+            if let ConstraintRef::Joint(j) = c {
+                self.release_joint(j);
+            }
         }
         while let Some(&a) = self.entities.bodies[e].actions.first() {
             self.remove_action(a, l);
@@ -1889,10 +1966,10 @@ impl HavokWorld {
         for command in commands {
             match command {
                 Command::Add(c, f) => {
-                    self.add_constraint(c, l);
+                    self.add_constraint(ConstraintRef::Contact(c), l);
                     self.entities.managers[c].callback_request_flags |= f;
                 }
-                Command::Remove(c) => self.remove_constraint(c),
+                Command::Remove(c) => self.remove_constraint(ConstraintRef::Contact(c)),
             }
         }
     }
