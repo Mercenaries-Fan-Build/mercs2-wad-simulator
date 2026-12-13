@@ -959,6 +959,97 @@ pub fn activation_node_enable(sm: &StateMachine, hier: &[HierNode]) -> Result<Ve
     machine_node_enable(sm, hier, &[])
 }
 
+/// A command the machine ran that is neither `Show`, `Hide`, `SetState`, `SetStateOnMsg` nor `SetRootNode`:
+/// `(command hash, its arguments in push order)`, for the object's owner to perform.
+pub type MachineCommand = (u32, Vec<u32>);
+
+/// `pandemic_hash_m2("SetRootNode")`, handler `0x004D30F0`: pops a node; the instance draws that node's subtree only
+/// (`0x00690950`).
+pub const CMD_SET_ROOT_NODE: u32 = 0xC20A_B66F;
+
+/// One object's `RuntimeModelState` row (container `0x00DF9310`): its model's machine as it stands now. The definition
+/// ([`StateMachine`], the node table) is the model's and lent to every call.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelState {
+    /// Each switch node's current state (`[inst+0xC]`), 0 before its first.
+    pub states: Vec<u32>,
+    /// The rules switched on by `SetStateOnMsg`, `[switch node, message, state]` (the bits at `inst+0x18`). They outlive
+    /// the state that set them; only a `SetStateOnMsg` to state 0 takes the node's rules for that message away.
+    pub rules: Vec<[u32; 3]>,
+    /// The controlled nodes that are shown, by node index.
+    pub shown: Vec<bool>,
+    /// The node `SetRootNode` named, by index (`model instance +0x2A4`).
+    pub root: Option<usize>,
+}
+
+impl ModelState {
+    /// The machine an object is built with (`FUN_004D3E10` with `InitState`): every switch node, last to first. The
+    /// commands its opening states ran come with it.
+    pub fn activate(sm: &StateMachine, hier: &[HierNode], template: &TemplateStates) -> Result<(ModelState, Vec<MachineCommand>), String> {
+        let mut m = Machine::new(sm, hier, template);
+        for i in (0..sm.nodes.len()).rev() {
+            m.enter(i, STATE_INIT)?;
+        }
+        Ok(m.leave())
+    }
+
+    /// The machine of a piece `CreateObject` makes: nothing entered yet but `node`'s `state`.
+    pub fn piece(sm: &StateMachine, hier: &[HierNode], node: u32, state: u32) -> Result<(ModelState, Vec<MachineCommand>), String> {
+        let template = TemplateStates::new();
+        let mut m = Machine::new(sm, hier, &template);
+        if let Some(&i) = m.nodes.get(&node) {
+            m.enter(i, state)?;
+        }
+        Ok(m.leave())
+    }
+
+    /// A message `[node, message]` of the queue `0x0123B040`: the first rule on for the pair names the state the switch
+    /// node enters (`FUN_004D4010`). Answers the commands that ran, in order; none when no rule is on.
+    pub fn message(&mut self, sm: &StateMachine, hier: &[HierNode], template: &TemplateStates, node: u32, message: u32) -> Result<Vec<MachineCommand>, String> {
+        let Some(&[_, _, state]) = self.rules.iter().find(|r| r[0] == node && r[1] == message) else { return Ok(Vec::new()) };
+        let mut m = Machine::new(sm, hier, template);
+        let Some(&i) = m.nodes.get(&node) else { return Ok(Vec::new()) };
+        if self.states.len() == m.cur.len() && self.shown.len() == m.shown.len() {
+            m.cur.clone_from(&self.states);
+            m.shown.clone_from(&self.shown);
+        }
+        m.rules.clone_from(&self.rules);
+        m.root = self.root;
+        m.enter(i, state)?;
+        let (state, commands) = m.leave();
+        *self = state;
+        Ok(commands)
+    }
+
+    /// The per-node enable table of this state ([`machine_node_enable`]'s); with a root node, nothing outside its subtree.
+    pub fn node_enable(&self, sm: &StateMachine, hier: &[HierNode]) -> Result<Vec<bool>, String> {
+        let template = TemplateStates::new();
+        let mut m = Machine::new(sm, hier, &template);
+        if self.shown.len() == m.shown.len() {
+            m.shown.clone_from(&self.shown);
+        }
+        let Some(root) = self.root.filter(|&r| r < hier.len()) else { return m.records().table(hier) };
+        Ok((0..hier.len())
+            .map(|i| {
+                let mut at = i;
+                for _ in 0..=hier.len() {
+                    if m.ctl[at] && !m.shown[at] {
+                        return false;
+                    }
+                    if at == root {
+                        return true;
+                    }
+                    match hier[at].parent.filter(|&p| p < hier.len()) {
+                        Some(p) => at = p,
+                        None => return false,
+                    }
+                }
+                false
+            })
+            .collect())
+    }
+}
+
 /// The model state machine with its model-instance visibility (`FUN_0068F750`).
 struct Machine<'a> {
     sm: &'a StateMachine,
@@ -975,6 +1066,12 @@ struct Machine<'a> {
     events: Vec<(u32, u32)>,
     /// What [`STATE_FROM_TEMPLATE`] resolves to.
     template: &'a TemplateStates,
+    /// [`ModelState::rules`].
+    rules: Vec<[u32; 3]>,
+    /// [`ModelState::root`].
+    root: Option<usize>,
+    /// The other commands run, in order.
+    commands: Vec<MachineCommand>,
 }
 
 impl<'a> Machine<'a> {
@@ -995,7 +1092,15 @@ impl<'a> Machine<'a> {
             depth: 0,
             events: Vec::new(),
             template,
+            rules: Vec::new(),
+            root: None,
+            commands: Vec::new(),
         }
+    }
+
+    /// What is kept of the object's machine, and the commands it ran.
+    fn leave(self) -> (ModelState, Vec<MachineCommand>) {
+        (ModelState { states: self.cur, rules: self.rules, shown: self.shown, root: self.root }, self.commands)
     }
 
     /// `FUN_004D4010`: no-op when already in `state`; else the old state's Exit, then the new state's
@@ -1028,6 +1133,7 @@ impl<'a> Machine<'a> {
         let show = crate::hash::pandemic_hash_m2("show");
         let hide = crate::hash::pandemic_hash_m2("hide");
         let setstate = crate::hash::pandemic_hash_m2("setstate");
+        let setstateonmsg = crate::hash::pandemic_hash_m2("setstateonmsg");
         let mut stack: Vec<u32> = Vec::new();
         let mut pc = 0;
         while pc < script.len() {
@@ -1062,8 +1168,23 @@ impl<'a> Machine<'a> {
                             self.events.push((event, node));
                         }
                         stack.clear();
+                    } else if c == setstateonmsg {
+                        // `0x004D1CD0` pops the node, the message and the state; `0x004D46B0` switches the rule on, or
+                        // with state 0 every rule of the node for that message off.
+                        if let (Some(node), Some(message), Some(state)) = (stack.pop(), stack.pop(), stack.pop()) {
+                            if state == 0 {
+                                self.rules.retain(|r| r[0] != node || r[1] != message);
+                            } else if !self.rules.contains(&[node, message, state]) {
+                                self.rules.push([node, message, state]);
+                            }
+                        }
+                    } else if c == CMD_SET_ROOT_NODE {
+                        // `0x004D3130`: a node index of 0 or none leaves the root alone.
+                        if let Some(&i) = stack.pop().and_then(|a| self.index.get(&a)).filter(|&&i| i > 0) {
+                            self.root = Some(i);
+                        }
                     } else {
-                        stack.clear();
+                        self.commands.push((c, std::mem::take(&mut stack)));
                     }
                 }
                 3 => {
