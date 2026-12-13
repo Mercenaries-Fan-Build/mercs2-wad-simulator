@@ -154,6 +154,30 @@ pub struct AnimationResponseRecord {
     pub looped: u32,
 }
 
+/// The `BoneCtrlLocalRotation` component class.
+pub const LOCAL_ROTATION: &str = "BoneCtrlLocalRotation";
+
+/// One `BoneCtrlLocalRotation` record (version 82, 36 bytes), as `FUN_00683D70` passes it to the
+/// controller's ctor (vtable `0xBCD640`, `0x684348..0x6843DC`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalRotationRecord {
+    /// `+0x00` `NAME`: the controller's `+0x18`, the word `CtrlRotation` (`0x513C00`) matches against the
+    /// `VehiclePart` row's node.
+    pub name: u32,
+    /// `+0x04` `ControlledBone`: the controller's `+0x1C`, the HIER node its pose turns (`0x67E82A`).
+    pub bone: u32,
+    /// `+0x08` `LocalAxis`.
+    pub axis: [f32; 3],
+    /// `+0x14` `RotationSpeed` (radians per second): the controller's `+0x2C`.
+    pub speed: f32,
+    /// `+0x18` `RotationAcceleration`: the controller's `+0x34`.
+    pub acceleration: f32,
+    /// `+0x1C` `RotationDeceleration`: the controller's `+0x38`.
+    pub deceleration: f32,
+    /// `+0x20` `Priority`: the controller's `+0x3C`, answered by slot 7.
+    pub priority: u32,
+}
+
 /// The records one entity's bone controllers and clip responses are built from: per class, the
 /// entity's own records when it has any, else its template's. That is what the builder's iterator
 /// `FUN_006499F0(container, 1, 1)` yields. PROVEN for `Door` by the NG capture: spotlight
@@ -166,6 +190,7 @@ pub struct EntityRecords {
     pub doors: Vec<DoorRecord>,
     pub door_couplings: Vec<DoorCouplingRecord>,
     pub animation_responses: Vec<AnimationResponseRecord>,
+    pub local_rotations: Vec<LocalRotationRecord>,
 }
 
 impl EntityRecords {
@@ -183,12 +208,13 @@ pub struct OwnRecords {
     pub doors: Option<Vec<DoorRecord>>,
     pub door_couplings: Option<Vec<DoorCouplingRecord>>,
     pub animation_responses: Option<Vec<AnimationResponseRecord>>,
+    pub local_rotations: Option<Vec<LocalRotationRecord>>,
 }
 
 impl OwnRecords {
     /// Whether the entity carries none of the classes.
     pub fn is_empty(&self) -> bool {
-        self.classes == 0 && self.doors.is_none() && self.door_couplings.is_none() && self.animation_responses.is_none()
+        self.classes == 0 && self.doors.is_none() && self.door_couplings.is_none() && self.animation_responses.is_none() && self.local_rotations.is_none()
     }
 
     /// Own records over a template's ([`EntityRecords`]); the classes of both.
@@ -198,12 +224,14 @@ impl OwnRecords {
         doors: Option<&Vec<DoorRecord>>,
         door_couplings: Option<&Vec<DoorCouplingRecord>>,
         animation_responses: Option<&Vec<AnimationResponseRecord>>,
+        local_rotations: Option<&Vec<LocalRotationRecord>>,
     ) -> EntityRecords {
         EntityRecords {
             classes: self.classes | classes,
             doors: self.doors.clone().or_else(|| doors.cloned()).unwrap_or_default(),
             door_couplings: self.door_couplings.clone().or_else(|| door_couplings.cloned()).unwrap_or_default(),
             animation_responses: self.animation_responses.clone().or_else(|| animation_responses.cloned()).unwrap_or_default(),
+            local_rotations: self.local_rotations.clone().or_else(|| local_rotations.cloned()).unwrap_or_default(),
         }
     }
 }
@@ -222,6 +250,9 @@ pub fn placed_own_records(block: &[u8]) -> Result<HashMap<u32, OwnRecords>, Stri
     }
     for (k, v) in placed_animation_responses(block)? {
         out.entry(k).or_default().animation_responses = Some(v);
+    }
+    for (k, v) in placed_local_rotations(block)? {
+        out.entry(k).or_default().local_rotations = Some(v);
     }
     Ok(out)
 }
@@ -292,6 +323,18 @@ fn animation_response(f: &Fields) -> Result<AnimationResponseRecord, String> {
         message: f.word("Message")?,
         animation: f.word("AnimaitonName")?,
         looped: f.word("Loop")?,
+    })
+}
+
+fn local_rotation(f: &Fields) -> Result<LocalRotationRecord, String> {
+    Ok(LocalRotationRecord {
+        name: f.word("NAME")?,
+        bone: f.word("ControlledBone")?,
+        axis: f.vec3("LocalAxis")?,
+        speed: f.num("RotationSpeed")?,
+        acceleration: f.num("RotationAcceleration")?,
+        deceleration: f.num("RotationDeceleration")?,
+        priority: f.word("Priority")?,
     })
 }
 
@@ -369,6 +412,16 @@ pub fn placed_animation_responses(block: &[u8]) -> Result<HashMap<u32, Vec<Anima
     placed(block, ANIMATION_RESPONSE, animation_response)
 }
 
+/// Every template's `BoneCtrlLocalRotation` records.
+pub fn template_local_rotations(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<LocalRotationRecord>>, String> {
+    templates(we, LOCAL_ROTATION, local_rotation)
+}
+
+/// Every placed entity's own `BoneCtrlLocalRotation` records of a block.
+pub fn placed_local_rotations(block: &[u8]) -> Result<HashMap<u32, Vec<LocalRotationRecord>>, String> {
+    placed(block, LOCAL_ROTATION, local_rotation)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +446,12 @@ mod tests {
             ("Message", 0xF703_DC4A),
             ("AnimaitonName", 0x1567_C45A),
             ("Loop", 0xA0AE_BE53),
+            ("ControlledBone", 0x7103_ABF5),
+            ("LocalAxis", 0xB8AD_35F9),
+            ("RotationSpeed", 0x4D2D_FFB0),
+            ("RotationAcceleration", 0xCA44_FFB3),
+            ("RotationDeceleration", 0x3447_372E),
+            ("Priority", 0x8751_9019),
             ("default", MESSAGE_DEFAULT),
         ] {
             assert_eq!(pandemic_hash_m2(name), hash, "{name}");
