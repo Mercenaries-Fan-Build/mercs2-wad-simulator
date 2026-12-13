@@ -97,8 +97,11 @@ pub struct GameplaySystems {
     /// The weapon events and camera messages the fire pass posted since the last [`Self::take_fire_posts`].
     fire_events: Vec<[u32; 4]>,
     fire_camera: Vec<[u32; 9]>,
-    /// The effects the fire path asked for since the last [`Self::take_fx_requests`].
-    fx_requests: Vec<crate::round_host::FxRequest>,
+    /// The templates the fire path asked to spawn (muzzle flashes, shells) since the last weapon pass ran their workers.
+    fire_spawns: Vec<crate::round_host::FireSpawn>,
+    /// What the rounds that wander in flight take from outside: their random state, and the crouched hero
+    /// ([`Self::set_crouched`]).
+    noise: crate::round_host::NoiseReads,
     /// The state machine messages of the humans killed since the last [`Self::take_human_deaths`].
     human_deaths: Vec<crate::subscriber_queue::AiMessage>,
     /// The object-death records `{guid, word4, word8}` the kill handler posted since the last [`Self::take_object_deaths`].
@@ -197,7 +200,8 @@ impl GameplaySystems {
             drawn_keys: std::collections::BTreeSet::new(),
             fire_events: Vec::new(),
             fire_camera: Vec::new(),
-            fx_requests: Vec::new(),
+            fire_spawns: Vec::new(),
+            noise: Default::default(),
             human_deaths: Vec::new(),
             object_deaths: Vec::new(),
             object_script_deaths: Vec::new(),
@@ -350,16 +354,17 @@ impl GameplaySystems {
         self.fire_rng = Some(rng);
     }
 
+    /// The key of the hero when his capsule is the crouched one, from the player's controller: a launcher fired crouched
+    /// wanders less (FlightNoise CrouchModifier, `0x0053269A`).
+    pub fn set_crouched(&mut self, hero: Option<u32>) {
+        self.noise.crouched = hero;
+    }
+
     /// The weapon events (`FUN_00520DB0`, for the queue `0x01271990`) and camera messages (`FUN_004BDC60`, for the ring
     /// `0x011C2B68`) the fire pass posted since the last take, in order; the caller posts them to the script host's queue
     /// and ring.
     pub fn take_fire_posts(&mut self) -> (Vec<[u32; 4]>, Vec<[u32; 9]>) {
         (std::mem::take(&mut self.fire_events), std::mem::take(&mut self.fire_camera))
-    }
-
-    /// The effects the fire path asked for (a shot's muzzle flash) since the last take, in order; the render layer plays them.
-    pub fn take_fx_requests(&mut self) -> Vec<crate::round_host::FxRequest> {
-        std::mem::take(&mut self.fx_requests)
     }
 
     /// The entities the colour pass drew in the last frame ([`crate::scene::Scene::drawn_last_frame`]), as their keys (an
@@ -391,6 +396,30 @@ impl GameplaySystems {
         &self.weapons.flight
     }
 
+    /// A diagnostic line per round in flight: its record (`0x017BED48`), and the place and direction of its drawn object in
+    /// `stream` (none: not drawn), with the angle between the drawn axis and the flight direction.
+    pub fn round_lines(&self, world: &World, stream: Option<&crate::game_world::StreamingWorld>) -> Vec<String> {
+        let table = &self.weapons.flight.table;
+        let mut lines = Vec::new();
+        for (guid, e) in (0..table.capacity()).filter_map(|s| table.slot(s)) {
+            let Ok(rec) = world.get::<&crate::combat::components::RuntimeProjectile>(e) else { continue };
+            if rec.flags & crate::combat::components::PF_LAUNCHED == 0 {
+                continue;
+            }
+            let template = self.guids.borrow().scene(guid).map_or(0, |r| r.template);
+            let way = Vec3::from(crate::combat::projectile::forward(rec.pose.quat));
+            let drawn = stream.and_then(|s| s.drawn_frame(guid, world)).map_or("not drawn".to_string(), |t| {
+                let axis = t.rotation * Vec3::Z;
+                format!("drawn at {:.3?} axis {:.4?}, {:.3} deg off the flight", t.translation.to_array(), axis.to_array(), axis.angle_between(way).to_degrees())
+            });
+            lines.push(format!(
+                "0x{guid:08X} of 0x{template:08X} flags 0x{:04X} at {:.3?} way {:.4?} speed {:.2} flown {:.3}: {drawn}",
+                rec.flags, rec.pose.pos, way.to_array(), rec.speed, rec.travelled
+            ));
+        }
+        lines
+    }
+
     /// Run `f` with the engine's fire host ([`crate::round_host::EngineFireHost`]) over `world`'s rows as they stand
     /// ([`crate::round_host::fire_snapshots`]) and `players` joined players; its posts join the bundle's
     /// ([`Self::take_fire_posts`]). The on-foot mapper's weapon section calls the fire path through it.
@@ -408,7 +437,8 @@ impl GameplaySystems {
             players,
             events: &mut self.fire_events,
             camera: &mut self.fire_camera,
-            fx: &mut self.fx_requests,
+            fx: &mut self.fire_spawns,
+            eye: self.reticle_camera.map(|c| c.position),
             reported: &self.fire_reported,
         };
         f(&mut host)
@@ -468,7 +498,8 @@ impl GameplaySystems {
             players,
             events: &mut self.fire_events,
             camera: &mut self.fire_camera,
-            fx: &mut self.fx_requests,
+            fx: &mut self.fire_spawns,
+            eye: self.reticle_camera.map(|c| c.position),
             reported: &self.fire_reported,
         };
         let guids = &self.guids;
@@ -490,6 +521,7 @@ impl GameplaySystems {
             weapons: &weapon_owners,
             listener: None,
             kill: None,
+            noise: self.noise,
         };
         let rounds =crate::combat::RoundPass { frame, water, host: &mut rounds_host };
         let ticked = self.weapons.tick(world, dt, &mut self.bus, Some(phys), rounds, fire)?;
@@ -499,6 +531,16 @@ impl GameplaySystems {
         if !requests.is_empty() {
             let stream = self.stream.as_ref().ok_or_else(|| "the round spawn asked for rounds with no streaming world attached (attach_stream)".to_string())?;
             stream.try_borrow_mut().map_err(|_| "the round spawn's workers: the streaming world is borrowed".to_string())?.execute_round_spawns(world, &requests)?;
+        }
+        // The shots' muzzle flashes and shells, spawned after their rounds (`0x0051EC1C`, `0x0051ED01`).
+        let spawns = std::mem::take(&mut self.fire_spawns);
+        if let (Some(stream), false) = (&self.stream, spawns.is_empty()) {
+            let mut stream = stream.try_borrow_mut().map_err(|_| "the fire path's spawns: the streaming world is borrowed".to_string())?;
+            if let Err(e) = stream.execute_fire_spawns(world, &spawns) {
+                if self.fire_reported.borrow_mut().insert(0x0067_46D0) {
+                    println!("[weapons] a muzzle flash or shell was not spawned: {e}");
+                }
+            }
         }
         let mut finish_host = crate::round_host::EngineRoundHost {
             guids: &self.guids,
@@ -513,9 +555,14 @@ impl GameplaySystems {
             weapons: &weapon_owners,
             listener: None,
             kill: None,
+            noise: self.noise,
         };
         let finish = crate::combat::RoundPass { frame, water, host: &mut finish_host };
-        self.weapons.finish_rounds(world, finish)?;
+        let shared = rng_ref.as_deref_mut().unwrap_or(&mut idle);
+        finish.host.lend_random(shared);
+        let finished = self.weapons.finish_rounds(world, finish);
+        crate::combat::round_spawn::RoundHost::lend_random(&mut finish_host, shared);
+        finished?;
         // The hit consumer posts each struck object the round's shove before anything else (`0x00525CE0`, 40 along the
         // round), which only a ragdoll's controller takes.
         self.shoves.extend(self.weapons.flight.hits.iter().filter(|h| h.hit as i32 > 0).map(|h| (h.hit, h.dir, h.pos)));
@@ -935,6 +982,7 @@ impl GameplaySystems {
             weapons: &weapon_owners,
             listener: Some(listener),
             kill: None,
+            noise: self.noise,
         };
         let flight = &mut self.weapons.flight;
         crate::combat::round_spawn::consume(world, &mut flight.table, &mut flight.spawn, &mut host)
