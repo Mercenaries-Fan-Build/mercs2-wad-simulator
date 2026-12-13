@@ -426,7 +426,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     })?)?;
     let h = host.clone();
     b.real("GetControlledObject", lua.create_function(move |_, player: Guid| {
-        Ok(guid_opt(on_player(&h, player, 0, |p| p.controlled_object())))
+        let seat = on_player(&h, player, 0, |p| p.control_source);
+        let vehicle = if seat != 0 { h.borrow().vehicle_of_seat(seat) } else { 0 };
+        Ok(guid_opt(on_player(&h, player, 0, |p| p.controlled_object(|_| vehicle))))
     })?)?;
     let h = host.clone();
     // `GetSeat` returns `+0x24` RAW (`0x005DA940`) — the SeatLink key, with no character fallback.
