@@ -4722,13 +4722,15 @@ impl Mercs2Game {
 
     /// A seated rider at a gun's seat (`ws-gunner16/join.txt`, the end state in 11 of 11 captured gunners): his
     /// RuntimeInventory `+0x08` is the gun, `+0x28` (weapon visibility) is 1, `+0x20` stays 0, the gun's RuntimeWeapon
-    /// owner (`+0x18`) is him; then PrimaryAttack goes to the gun through the fire path the hero on foot uses. The writer in
-    /// the exe is not read (open): the state is made on the first seated frame, and [`Self::unmount_gun`] undoes it.
+    /// owner (`+0x18`) is him and `+0x1C` his player, as `FUN_0051FEE0` writes the pair (both in one frame in the original,
+    /// `vehicles/gunner_weapons_seat`); then PrimaryAttack goes to the gun through the fire path the hero on foot uses. The
+    /// caller in the exe is not read (open): the state is made on the first seated frame, and [`Self::unmount_gun`] undoes it.
     fn seated_gun_step(&mut self, world: &std::cell::RefCell<mercs2_core::World>, vehicle: u64, kind: &str, hero: u32, record: &mercs2_engine::vehicle::controls::InputRecord) {
         use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon, WeaponVisibility};
         let Ok(vehicle) = u32::try_from(vehicle) else { return };
         let Some((gun, gun_entity)) = self.seat_gun(&world.borrow(), vehicle, kind) else { return };
         let Some(rider) = self.guids.borrow().entity_of(hero) else { return };
+        let player = self.script_host.borrow().player().roster.by_character(u64::from(hero)).and_then(|p| u32::try_from(p.guid).ok()).unwrap_or(0);
         {
             let w = world.borrow();
             let Ok(mut inv) = w.get::<&mut RuntimeInventory>(rider) else { return };
@@ -4737,6 +4739,7 @@ impl Mercs2Game {
             let row = w.get::<&mut RuntimeWeapon>(gun_entity);
             if let Ok(mut rw) = row {
                 rw.owner = hero;
+                rw.player = player;
             }
         }
         let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
@@ -4814,6 +4817,7 @@ impl Mercs2Game {
             let row = w.get::<&mut RuntimeWeapon>(g);
             if let Ok(mut rw) = row {
                 rw.owner = 0;
+                rw.player = 0;
             }
         }
         inv.weapon_visibility = WeaponVisibility(0);
