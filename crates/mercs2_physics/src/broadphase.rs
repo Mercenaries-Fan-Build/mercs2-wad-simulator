@@ -528,6 +528,44 @@ impl IncrementalGrid {
     /// triangles overlap are touched — `O(tris.len())`, independent of the resident collision size. Re-inserting
     /// an existing key first removes its old triangles (idempotent WAKE).
     pub fn insert_unit(&mut self, key: u64, tris: &[[Vec3; 3]]) {
+        // A unit moved by its body comes again with the same triangle count: each triangle is rewritten and re-bucketed
+        // where it is, instead of swap-removing the whole unit (which rewrites the unit's index list once per
+        // triangle, O(n^2)).
+        if self.units.get(&key).is_some_and(|old| !old.is_empty() && old.len() == tris.len()) {
+            let idxs = self.units.remove(&key).unwrap_or_default();
+            let mut sorted = idxs.clone();
+            sorted.sort_unstable();
+            // The unit's old references leave each cell they were in with one pass over that cell, not one search per
+            // triangle: a wreck's triangles share a few cells, and a search per triangle in a cell of thousands is the
+            // quadratic part.
+            let mut cells = std::collections::BTreeSet::new();
+            for &i in &idxs {
+                let (cx0, cx1, cz0, cz1) = self.tri_cells(&self.tris[i as usize]);
+                if (cx1 - cx0 + 1) as i64 * (cz1 - cz0 + 1) as i64 > OVERSIZE_CELLS as i64 {
+                    continue;
+                }
+                for zc in cz0..=cz1 {
+                    for xc in cx0..=cx1 {
+                        cells.insert((xc, zc));
+                    }
+                }
+            }
+            for c in cells {
+                if let Some(v) = self.buckets.get_mut(&c) {
+                    v.retain(|x| sorted.binary_search(x).is_err());
+                    if v.is_empty() {
+                        self.buckets.remove(&c);
+                    }
+                }
+            }
+            self.oversized.retain(|x| sorted.binary_search(x).is_err());
+            for (&i, t) in idxs.iter().zip(tris) {
+                self.tris[i as usize] = *t;
+                self.bucket_index(i);
+            }
+            self.units.insert(key, idxs);
+            return;
+        }
         if self.units.contains_key(&key) {
             self.remove_unit(key);
         }
@@ -1457,6 +1495,33 @@ mod tests {
             }
         }
         assert!(grid.unit_count() <= POOL as usize);
+    }
+
+    /// A unit moved by its body comes again with the same triangle count in another place: the grid answers as a
+    /// brute-force scan of what it holds, the old cells keep nothing of it, and a full drain empties it.
+    #[test]
+    fn a_moved_unit_replaces_its_triangles_in_place() {
+        let mut grid = IncrementalGrid::new();
+        grid.insert_unit(1, &unit_tris(1));
+        grid.insert_unit(2, &unit_tris(2));
+        let mut moved = unit_tris(1);
+        for t in &mut moved {
+            for v in t.iter_mut() {
+                *v += Vec3::new(37.0, 0.5, -29.0);
+            }
+        }
+        grid.insert_unit(1, &moved);
+        assert_eq!(grid.tris().len(), moved.len() + unit_tris(2).len());
+        let flat: Vec<[Vec3; 3]> = grid.tris().to_vec();
+        for (x, z) in [(0.0, 0.0), (5.0, -3.0), (40.0, -30.0), (-20.0, 11.0)] {
+            let pos = Vec3::new(x, 8.0, z);
+            assert_eq!(grid.ground_below(pos, 0.4, 40.0), ground_below_brute(&flat, pos, 0.4, 40.0), "ground_below at ({x},{z})");
+        }
+        grid.remove_unit(1);
+        grid.remove_unit(2);
+        assert!(grid.is_empty());
+        assert!(grid.buckets.is_empty(), "no dangling buckets after full drain");
+        assert!(grid.oversized.is_empty(), "no dangling oversized refs after full drain");
     }
 
     /// Re-inserting an existing key REPLACES that unit (idempotent WAKE) rather than duplicating it, and a
