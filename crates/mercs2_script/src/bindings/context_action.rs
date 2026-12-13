@@ -129,10 +129,18 @@ pub fn plan_message(store: &mut Store, player: u64, controlling: bool, label: Op
     }
 }
 
-/// `SetContextActionMessage(label | nil, player | nil)` (`0x4B3AEF`: two arguments). An absent global is the exe's silent
-/// exit at `0x4B314E`.
-pub fn send_message(lua: &Lua, label: Option<&str>, player: u64) -> LuaResult<()> {
-    let Ok(Value::Function(f)) = lua.globals().get::<Value>("SetContextActionMessage") else { return Ok(()) };
+/// `SetContextActionMessage(label | nil, player | nil)` (`0x4B3AEF`: two arguments) of the module hashed `0xB8984DBC`
+/// (`pandemic_hash_m2("MrxGuiHudMelee")`, `0x4B3126`), `module` being its env. An absent function is the exe's silent exit at
+/// `0x4B314E`.
+pub fn send_message(lua: &Lua, module: Option<mercs2_luac::rt::Table>, label: Option<&str>, player: u64) -> LuaResult<()> {
+    let found = module.and_then(|m| m.get::<Value>("SetContextActionMessage").ok());
+    let Some(Value::Function(f)) = found else {
+        thread_local! { static NAMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) } }
+        if !NAMED.with(|n| n.replace(true)) {
+            println!("[context] MrxGuiHudMelee.SetContextActionMessage is not defined yet (0x4B314E leaves the chooser silently); no line is drawn until mrxguihudmelee.lua has run");
+        }
+        return Ok(());
+    };
     let f: Function = f;
     let label = match label {
         Some(l) => Value::String(lua.create_string(l)?),
