@@ -23,7 +23,9 @@
 //! port feeds it from the seat queue instead; the same walk polls `ObjectDeath` (category 2), which the
 //! port feeds from `Object.Kill`. `Boundary` (category 7) is polled by the same walk as `ObjectHibernation`
 //! (`poll_cat7`, newest first): its parse, test and fire are the exe's, in `crate::boundary`, gated step by
-//! step against the exe (`tests/boundary_sequence_gate.rs`). `ObjectProximity` (category 7) still registers and
+//! step against the exe (`tests/boundary_sequence_gate.rs`). `ObjectHealth` (category 7) is polled by that walk
+//! too: its parse `0x5F1530`, test `0x5F16D0` and fire `0x5F17D0` are `parse_health`, `test_cat7` and `poll_cat7`.
+//! `ObjectProximity` (category 7) still registers and
 //! deletes cleanly but does not fire: its hit path runs SecuROM VM code (`handoff/parity/ws-events1/map_events.md`).
 
 use std::cell::RefCell;
@@ -66,6 +68,8 @@ const KIND_OBJECT_HIBERNATION: i64 = 9;
 const KIND_OBJECT_PHYSICS_EVENT: i64 = 10;
 const KIND_BUTTON: i64 = 11;
 const KIND_CONTEXT_ACTION: i64 = 12;
+/// Category 7 in the exe's kind table (row 0 at `0xD12270`): polled every tick by the walk `FUN_005EB560`.
+const KIND_OBJECT_HEALTH: i64 = 21;
 /// `Widget:SetEventHandler` registers its handlers through `Event[EventType]` (`mrxguibase.lua:518`),
 /// and they read the state name and the action as positional arguments
 /// (`mrxguishell.lua:212`, `HandleGameStateChangeEvent(oWidget, sStateName, sStateAction)`).
@@ -382,6 +386,7 @@ const KINDS: &[(&str, i64)] = &[
     ("ObjectPhysicsEvent", KIND_OBJECT_PHYSICS_EVENT),
     ("Button", KIND_BUTTON),
     ("ContextAction", KIND_CONTEXT_ACTION),
+    ("ObjectHealth", KIND_OBJECT_HEALTH),
     // Remaining engine condition/event kinds the game registers handlers for. The engine feeds these
     // conditions as the corresponding runtime state comes online; until then the handler is registered
     // (a valid non-nil `Event.X` constant) and simply stays dormant. Distinct stable ids (13+); only our
@@ -391,7 +396,6 @@ const KINDS: &[(&str, i64)] = &[
     ("HumanActionComplete", 18),
     ("HumanAnimationNearlyCompleted", 19),
     ("AnimationEvent", 20),
-    ("ObjectHealth", 21),
     ("ObjectHealthLessThan", 22),
     ("ObjectDelete", 23),
     ("ObjectIsReady", 24),
@@ -514,6 +518,98 @@ fn parse_hibernation(params: &Table) -> LuaResult<Option<HibernationCondition>> 
     Ok(Some(HibernationCondition { subject, state, detail }))
 }
 
+/// An `Event.ObjectHealth` condition, read by the parse `0x5F1530` (factory `0x5F1870`, test `0x5F16D0`, fire
+/// `0x5F17D0`): the subject guid (`+0x24`), the threshold (`+0x20`) and the op flags (`+0x2C`: `=` bit 0, `<` bit 1,
+/// `>` bit 2) that `0x5EDD90` reads from the op string.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HealthCondition {
+    subject: u64,
+    threshold: f32,
+    flags: u8,
+}
+
+impl HealthCondition {
+    /// `comparator(a = health, b = threshold)` by the flags: `=` `0x5EDD70` (`ucomiss`, unordered is false), `<=`
+    /// `0x5EDD10`, `>` `0x5EDD30`, `>=` `0x5EDD50`, and `<` `0x5EDCF0`, which flags 0, 2, 6 and 7 all use.
+    fn holds(&self, health: f32) -> bool {
+        match self.flags {
+            1 => health == self.threshold,
+            3 => health <= self.threshold,
+            4 => health > self.threshold,
+            5 => health >= self.threshold,
+            _ => health < self.threshold,
+        }
+    }
+}
+
+/// The flags of an op string, read as `0x5EDD90` reads it: `=` (bit 0) when byte 0 or byte 1 is `=`; then `<`
+/// (bit 1) or `>` (bit 2) from byte 0 only. A byte past the end reads as 0. NOT READ: the exe reads byte 1 of an
+/// empty string past its terminator; the port does not model that byte.
+fn health_op_flags(op: &str) -> u8 {
+    let b = op.as_bytes();
+    let at = |i: usize| b.get(i).copied().unwrap_or(0);
+    let mut flags = 0;
+    if at(0) == b'=' || at(1) == b'=' {
+        flags |= 1;
+    }
+    if at(0) == b'<' {
+        flags |= 2;
+    } else if at(0) == b'>' {
+        flags |= 4;
+    }
+    flags
+}
+
+/// The op string the fire pushes, built from the flags by `0x5F17D0`: `<` (bit 1) or else `>` (bit 2), then `=`
+/// (bit 0). Flags 0 push `""`, although the test compares with `<` for them.
+fn health_op_text(flags: u8) -> &'static str {
+    match (flags & 2 != 0, flags & 4 != 0, flags & 1 != 0) {
+        (true, _, false) => "<",
+        (true, _, true) => "<=",
+        (false, true, false) => ">",
+        (false, true, true) => ">=",
+        (false, false, true) => "=",
+        (false, false, false) => "",
+    }
+}
+
+/// The guid words of the roster sentinels (`0x5F15DC`, `0x5F15EA`): the parse accepts them, and the test walks the
+/// characters (`0x5F172A`). That walk is not ported.
+const ROSTER_SENTINELS: [u64; 2] = [0xF000_0000, 0xF000_0001];
+
+/// The result of the parse `0x5F1530` on an `Event.ObjectHealth` registration's arguments.
+enum HealthParse {
+    /// A read the exe's reader rejects: `Event.Create` returns nil (`0x5F1599`, no message).
+    Rejected,
+    /// Registered and never answered; the reason is logged once at `Event.Create`. The four-argument form reads one
+    /// node's health (`0x59FB00`, then `0x5F12D0` with `+0x28` set), and the sentinels walk the roster; neither is ported.
+    Unanswered(&'static str),
+    Answered(HealthCondition),
+}
+
+/// `0x5F1530`'s reads on `{guid, op, threshold}`, or on the four-argument form `{guid, node, op, threshold}` (the form is
+/// the count of the argument list, `ecx >= 0x20`). A subject of 0 is rejected: no record can hold guid 0 (INFERRED).
+fn parse_health(params: &Table) -> LuaResult<HealthParse> {
+    let subject = Guid::from_value(&params.get::<Value>(1)?).raw();
+    if subject == 0 {
+        return Ok(HealthParse::Rejected);
+    }
+    let four = params.len() >= 4;
+    if four && params.get::<f32>(2).is_err() {
+        return Ok(HealthParse::Rejected);
+    }
+    let (op_index, threshold_index) = if four { (3, 4) } else { (2, 3) };
+    let Ok(op) = params.get::<String>(op_index) else { return Ok(HealthParse::Rejected) };
+    let Ok(threshold) = params.get::<f32>(threshold_index) else { return Ok(HealthParse::Rejected) };
+    if four {
+        return Ok(HealthParse::Unanswered("the four-argument form (one node's health) is not ported"));
+    }
+    if ROSTER_SENTINELS.contains(&subject) {
+        return Ok(HealthParse::Unanswered("a roster sentinel subject (every character) is not ported"));
+    }
+    Ok(HealthParse::Answered(HealthCondition { subject, threshold, flags: health_op_flags(&op) }))
+}
+
 /// One registered event handler.
 struct EventReg {
     kind: i64,
@@ -545,6 +641,8 @@ struct EventReg {
     boundary: Option<BoundaryRecord>,
     // Boundary: set once the registration has logged its unported step (see `test_cat7`).
     boundary_logged: bool,
+    // ObjectHealth: the condition the category-7 walk tests. A registration the parse does not answer has none.
+    health: Option<HealthCondition>,
 }
 
 /// The script-side event manager: a handle→registration table. Shared (`Rc<RefCell>`) across the
@@ -719,6 +817,7 @@ fn make(
     let mut in_seat: Option<InSeatFilter> = None;
     let mut death_filters: [Option<DeathFilter>; 3] = Default::default();
     let mut hibernation: Option<HibernationCondition> = None;
+    let mut health: Option<HealthCondition> = None;
     let (script_name, filter, timer_remaining, timer_period, subject, state_match) = if kind == KIND_SCRIPT_EVENT {
         // params = { name, [filter_fn] }
         (params.get::<String>(1).ok(), params.get::<Option<Function>>(2)?, None, None, None, None)
@@ -731,6 +830,17 @@ fn make(
         // A guid is a filter whose object set holds it, so `{guid}` is the old by-guid form.
         let Some(filters) = read_death_filters(&params, host)? else { return Ok(None) };
         death_filters = filters;
+        (None, None, None, None, None, None)
+    } else if kind == KIND_OBJECT_HEALTH {
+        // params = { guid, [node,] op, threshold } — the parse `0x5F1530` (see [`parse_health`]). The fire is
+        // `poll_cat7`'s; the test is `test_cat7`'s.
+        match parse_health(&params)? {
+            HealthParse::Rejected => return Ok(None),
+            HealthParse::Unanswered(why) => {
+                eprintln!("[ObjectHealth] {why}: this registration is kept and never answered (unported)");
+            }
+            HealthParse::Answered(c) => health = Some(c),
+        }
         (None, None, None, None, None, None)
     } else if kind == KIND_OBJECT_HIBERNATION {
         // params = { [layer name], [guid], [phase], [detail] } — polled by `__pump` against the
@@ -820,6 +930,7 @@ fn make(
             gui_state,
             boundary,
             boundary_logged: false,
+            health,
         },
     );
     Ok(Some(h))
@@ -916,12 +1027,32 @@ struct Due {
     cbargs: Vec<Value>,
     persistent: bool,
     args: Option<FireArgs>,
+    /// `ObjectHealth`: the observed health and the op string the fire pushes after the callback's arguments.
+    health: Option<(f32, &'static str)>,
     label: &'static str,
 }
 
-/// Test one category-7 record (`Boundary` or `ObjectHibernation`) against the host; `None` when it does not fire.
-/// The host is borrowed for the test only.
+/// Test one category-7 record (`Boundary`, `ObjectHibernation` or `ObjectHealth`) against the host; `None` when it does
+/// not fire. The host is borrowed for the test only.
 fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
+    // `0x5F16D0`: the read (`0x5F12D0`, through the host's `object_health`), then the comparator on (health, threshold).
+    let health = mgr.borrow().regs.get(&h).and_then(|r| r.health);
+    if let Some(c) = health {
+        let observed = host.borrow().object_health(c.subject);
+        if !c.holds(observed) {
+            return Ok(None);
+        }
+        let m = mgr.borrow();
+        let Some(r) = m.regs.get(&h) else { return Ok(None) };
+        return Ok(Some(Due {
+            callback: r.callback.clone(),
+            cbargs: r.cbargs.clone(),
+            persistent: r.persistent,
+            args: None,
+            health: Some((observed, health_op_text(c.flags))),
+            label: "Event.ObjectHealth",
+        }));
+    }
     let hibernation = mgr.borrow().regs.get(&h).and_then(|r| r.hibernation.clone());
     if let Some(c) = hibernation {
         let passes = {
@@ -941,6 +1072,7 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
             cbargs: r.cbargs.clone(),
             persistent: r.persistent,
             args: None,
+            health: None,
             label: "Event.ObjectHibernation",
         }));
     }
@@ -974,6 +1106,7 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
         cbargs: r.cbargs.clone(),
         persistent: r.persistent,
         args: Some(args),
+        health: None,
         label: "Event.Boundary",
     }))
 }
@@ -993,12 +1126,21 @@ fn opt_guid(lua: &Lua, guid: Option<u64>) -> LuaResult<Value> {
 fn poll_cat7(lua: &Lua, mgr: &Mgr, host: &SharedHost) -> LuaResult<()> {
     let handles: Vec<i64> = {
         let m = mgr.borrow();
-        m.regs.iter().rev().filter(|(_, r)| r.hibernation.is_some() || r.boundary.is_some()).map(|(h, _)| *h).collect()
+        m.regs
+            .iter()
+            .rev()
+            .filter(|(_, r)| r.hibernation.is_some() || r.boundary.is_some() || r.health.is_some())
+            .map(|(h, _)| *h)
+            .collect()
     };
     for h in handles {
         // A callback fired earlier in this walk may have deleted this handler.
         let Some(due) = test_cat7(mgr, host, h)? else { continue };
-        let Due { callback, mut cbargs, persistent, args, label } = due;
+        let Due { callback, mut cbargs, persistent, args, health, label } = due;
+        if let Some((observed, op)) = health {
+            cbargs.push(Value::Number(observed));
+            cbargs.push(Value::String(lua.create_string(op)?));
+        }
         if let Some(a) = args {
             cbargs.push(opt_guid(lua, a.subject)?);
             cbargs.push(opt_guid(lua, a.region)?);
@@ -1505,6 +1647,39 @@ pub fn live_handle_count(lua: &Lua) -> usize {
     match lua.app_data_ref::<Mgr>() {
         Some(m) => m.borrow().regs.len(),
         None => 0,
+    }
+}
+
+#[cfg(test)]
+mod health_op_tests {
+    use super::*;
+
+    /// The op strings `0x5EDD90` reads: `=` from byte 0 or byte 1, `<`/`>` from byte 0 only.
+    #[test]
+    fn the_op_string_gives_the_flags_the_exe_reads() {
+        for (op, flags) in [("", 0), ("=", 1), ("==", 1), ("!=", 1), ("=>", 1), ("=<", 1), ("<", 2), ("<>", 2), ("<=", 3), (">", 4), (">=", 5), ("x<", 0)] {
+            assert_eq!(health_op_flags(op), flags, "op {op:?}");
+        }
+    }
+
+    /// The fire pushes the op the flags say (`0x5F17D0`), which is not the comparator's name for flags 0 (`""`).
+    #[test]
+    fn the_fire_pushes_the_op_the_flags_say() {
+        for (flags, text) in [(0, ""), (1, "="), (2, "<"), (3, "<="), (4, ">"), (5, ">="), (6, "<"), (7, "<=")] {
+            assert_eq!(health_op_text(flags), text, "flags {flags}");
+        }
+    }
+
+    /// Each comparator is the exe's (`0x5EDD70`..`0x5EDCF0`); `=` is false for NaN (`ucomiss`).
+    #[test]
+    fn each_comparator_is_the_flags_comparator() {
+        let c = |flags| HealthCondition { subject: 1, threshold: 50.0, flags };
+        assert!(c(1).holds(50.0) && !c(1).holds(49.0) && !c(1).holds(f32::NAN));
+        assert!(c(3).holds(50.0) && c(3).holds(49.0) && !c(3).holds(51.0));
+        assert!(c(4).holds(51.0) && !c(4).holds(50.0));
+        assert!(c(5).holds(50.0) && !c(5).holds(49.0));
+        assert!(c(2).holds(49.0) && !c(2).holds(50.0));
+        assert!(c(0).holds(49.0) && !c(0).holds(50.0), "flags 0 compare with <");
     }
 }
 
