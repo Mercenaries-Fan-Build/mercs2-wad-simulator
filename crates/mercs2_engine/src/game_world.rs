@@ -4559,9 +4559,6 @@ impl StreamingWorld {
         self.destroy_request(key, true)
     }
 
-    /// `FUN_004F2A90({key, 0, b5, 0, 0})`: [`Self::destroy`] with the request's `+5` as given (the SeatLink loop's
-    /// destroy of a seat's rider passes `{rider, 0, 0, 0, 0}`, `0x674422..0x674436`), so `FUN_006748C0(key, 0, 0, 0,
-    /// b5)` ([`Self::destroy_entity`]).
     /// `Object.Remove`'s placed branch (`0x5CDC00` at `0x5CDCED`: `FUN_006CF4A0` then `FUN_004F82A0`, slot `0x245A054` ->
     /// `0x248ABD0`, which sets bit 3 of the placement row's byte `+0x1A`, `or [eax+0x1a], 8` at `0x248AC95`): the key's
     /// own rows go at once, with no pass through the delete queue's gate `FUN_004F2980`, whose placed-key test is the
@@ -4586,6 +4583,9 @@ impl StreamingWorld {
         Ok(())
     }
 
+    /// `FUN_004F2A90({key, 0, b5, 0, 0})`: [`Self::destroy`] with the request's `+5` as given (the SeatLink loop's
+    /// destroy of a seat's rider passes `{rider, 0, 0, 0, 0}`, `0x674422..0x674436`), so `FUN_006748C0(key, 0, 0, 0,
+    /// b5)` ([`Self::destroy_entity`]).
     fn destroy_request(&mut self, key: u32, b5: bool) -> Result<(), String> {
         if !self.delete_id_row(key) {
             return Ok(());
