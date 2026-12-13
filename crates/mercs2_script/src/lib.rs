@@ -60,6 +60,7 @@ pub mod bindings;
 /// implementation's `lua_State` through the other's functions.
 pub use mercs2_luac;
 pub use bindings::event::{
+    PadState,
     parse_gui_record, reticle_payload, GuiArg, GuiEvent, GuiField, GuiObservation, GuiTick, ParseFault, EQUIPPED_INITIAL, EQUIPPED_WORDS,
     RETICLE_INITIAL, RETICLE_WORDS,
 };
@@ -351,6 +352,23 @@ pub trait EngineHost {
     fn object_has_health_record(&self, guid: u64) -> bool {
         let _ = guid;
         false
+    }
+    /// The controller slot `slot`'s state (`[0xED1D08]+8`, its state object at `+0`) as the exe's button queries read
+    /// it (`0x4BEAB0`, `0x4BEB50`, `0x4BEBF0`). `None` is a slot with no state: the exe's null pointer, skipped. A host
+    /// without controllers has none.
+    fn pad_state(&self, slot: u8) -> Option<PadState> {
+        let _ = slot;
+        None
+    }
+    /// The controller slot a player guid holds (`0xDF9B90`'s node `+0x30`); `None` for a guid that holds none.
+    fn player_slot(&self, guid: u64) -> Option<u8> {
+        let _ = guid;
+        None
+    }
+    /// The frame's pressed, held and released pad bits (`InputRecord`: bit `i` is the Lua `Joystick` pad index `i`),
+    /// fed by the game once per tick. A host that takes no input ignores them.
+    fn set_pad_bits(&mut self, pressed: u64, held: u64, released: u64) {
+        let _ = (pressed, held, released);
     }
     /// `Object.SetHealth`.
     fn object_set_health(&mut self, guid: u64, hp: f32) {
