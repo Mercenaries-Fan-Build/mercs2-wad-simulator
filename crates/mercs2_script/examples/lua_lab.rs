@@ -232,6 +232,15 @@ impl EngineHost for LabHost {
     fn guids(&self) -> Rc<RefCell<mercs2_core::GuidMap>> {
         self.guids.clone()
     }
+    fn object_has_ai_row(&self, _guid: u64) -> bool {
+        false
+    }
+    fn object_ai_agent_live(&self, _guid: u64) -> bool {
+        false
+    }
+    fn object_physics_owner_links(&self, _guid: u64) -> Option<usize> {
+        None
+    }
     /// Awake is state 2, asleep 0; no object, no row.
     fn object_activation_state(&self, guid: u64) -> Option<u8> {
         self.objs.get(&guid).map(|o| if o.awake { 2 } else { 0 })
