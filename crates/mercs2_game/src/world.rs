@@ -180,6 +180,11 @@ struct SceneData {
     watermap: Option<mercs2_engine::water_sim::Watermap>,
     /// The `materialparam` tables (the ModifierKey matrix and the unported sibling tables).
     material_params: mercs2_engine::combat::MaterialParams,
+    /// The decal matrix and effect rows a bullet's hit reads, and the pictures those rows name.
+    impact_tables: mercs2_engine::runtime::ImpactTables,
+    impact_pictures: Vec<(u32, mercs2_formats::texture::TextureData)>,
+    /// The effect assets the matrix cells' particle words name, by that word (a word that names none is not here).
+    impact_effects: std::collections::BTreeMap<u32, mercs2_formats::fxdict::EffectContainer>,
     /// The worldentity's weapon and ammo template records, the rows the rounds' host reads.
     weapon_templates: mercs2_engine::combat::WeaponTemplates,
     /// The effects the muzzle flash templates play, by effect name hash.
@@ -484,6 +489,20 @@ pub(crate) fn load_world_data(
         material_params.unported().len(),
         material_params.unported().iter().map(|t| t.table_type).collect::<Vec<_>>()
     );
+    let impact_tables = assets.load_impact_tables()?;
+    let mut impact_pictures = Vec::new();
+    for hash in impact_tables.effects.rows().map(|r| r.decal).filter(|&h| h != 0).collect::<std::collections::BTreeSet<u32>>() {
+        impact_pictures.push((hash, mercs2_engine::wad::extract_texture_hires(assets.base_mut(), hash).map_err(|e| format!("decal picture 0x{hash:08X}: {e}"))?));
+    }
+    println!("[world] decal tables: {} effect rows, {} pictures", impact_tables.effects.rows().count(), impact_pictures.len());
+    let mut impact_effects = std::collections::BTreeMap::new();
+    let words: std::collections::BTreeSet<u32> = impact_tables.matrix.cells().iter().map(|c| c[1]).filter(|&w| w != 0).collect();
+    for &word in &words {
+        if let Some(effect) = mercs2_engine::game_world::load_effect(assets.base_mut(), word)? {
+            impact_effects.insert(word, effect);
+        }
+    }
+    println!("[world] decal matrix particle words: {}, of which name an effect asset by that hash: {}", words.len(), impact_effects.len());
     let weapon_templates = assets.load_weapon_templates()?;
     println!(
         "[world] weapon templates: {} ProjectilePhysics, {} ControllerVelocity, {} DamageKey row(s)",
@@ -525,7 +544,7 @@ pub(crate) fn load_world_data(
     let streaming = mercs2_engine::game_world::load_streaming_world_data(wadpath, templates, progress)?;
     println!("[world] atmosphere: {} regions, {} settings", atmosphere.regions.len(), atmosphere.settings.len());
 
-    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, hero_identity, cells, placements, pmc_models, props, hmap, watermap, material_params, weapon_templates, flash_effects, effects, fx_atlas, particle_fx, glow_cards };
+    let scene = SceneData { terrain, player, player_clips, player_swim_clip, player_physics, player_controller, anim, hero_identity, cells, placements, pmc_models, props, hmap, watermap, material_params, impact_tables, impact_pictures, impact_effects, weapon_templates, flash_effects, effects, fx_atlas, particle_fx, glow_cards };
     Ok(WorldData { streaming, population_block: ls, population, atmosphere, scene })
 }
 
@@ -1003,6 +1022,10 @@ struct LiveFx {
 }
 
 pub struct Mercs2Game {
+    /// The decal pictures the effect rows name, held from the load to the decal pass's enabling.
+    impact_pictures: Vec<(u32, mercs2_formats::texture::TextureData)>,
+    /// The effect assets the matrix cells' particle words name ([`SceneData::impact_effects`]).
+    impact_effects: std::collections::BTreeMap<u32, mercs2_formats::fxdict::EffectContainer>,
     /// The effects of the muzzle flash templates ([`SceneData::flash_effects`]) and the ones now alive.
     flash_effects: std::collections::BTreeMap<u32, mercs2_formats::fxdict::EffectContainer>,
     live_fx: Vec<LiveFx>,
@@ -1316,6 +1339,8 @@ impl Mercs2Game {
             .unwrap_or_default();
         Mercs2Game {
             flash_effects: std::collections::BTreeMap::new(),
+            impact_pictures: Vec::new(),
+            impact_effects: std::collections::BTreeMap::new(),
             live_fx: Vec::new(),
             fx_reported: std::collections::BTreeSet::new(),
             debris_unresident: 0,
@@ -2222,6 +2247,9 @@ impl Mercs2Game {
             surface.map_or("—".to_string(), |h| format!("{:.3} m", eye.y - h)),
             cell,
         );
+        let live = self.runtime.decal.pool.iter_live();
+        let (marks, triangles) = live.fold((0usize, 0usize), |(m, t), d| d.mark.as_ref().map_or((m, t), |k| (m + 1, t + k.tris.len())));
+        println!("[world] shot decals: {} live, {marks} of them marks of the model's triangles ({triangles} triangles)", self.runtime.decal.pool.live_count());
     }
 
     /// `--world-shot`: write the frame asked for last time, once it has been presented, and ask the
@@ -2595,6 +2623,9 @@ impl Mercs2Game {
             self.runtime.water.set_watermap(wm.clone());
         }
         self.runtime.gameplay.set_material_params(data.material_params);
+        self.runtime.set_impact_tables(data.impact_tables);
+        self.impact_pictures = std::mem::take(&mut data.impact_pictures);
+        self.impact_effects = std::mem::take(&mut data.impact_effects);
         self.runtime.gameplay.set_weapon_templates(data.weapon_templates);
         self.flash_effects = std::mem::take(&mut data.flash_effects);
         // The fire path's hardpoints (the streaming world's model instances) and shot cones (the game's random state).
@@ -2662,6 +2693,9 @@ impl Mercs2Game {
         // live decal pool (bullet holes / scorch / blood, spawned by combat impacts) actually draws.
         // `render_prep` feeds it each frame from `self.runtime.decal` via `scene.set_decals`.
         scene.enable_decals();
+        if let Err(e) = scene.set_decal_pictures(&self.impact_pictures) {
+            println!("[decal] {e}: the marks that use a picture are not drawn");
+        }
         if self.static_block.is_none() {
             self.low_res_ground();
         }
@@ -4485,11 +4519,27 @@ impl Mercs2Game {
         ctx.scene.stage_front_layers(&layers);
         // Pump the software mixer at wall-clock rate.
         self.audio.borrow_mut().pump(ctx.dt);
+        // The puffs the hits on objects asked for: the effect the matrix cell's particle word names, at the hit. The effect's
+        // orientation and starter (its duration) are not read: it starts with the default starter, unrotated.
+        for puff in self.runtime.take_puffs() {
+            match self.impact_effects.get(&puff.particle) {
+                Some(effect) => {
+                    if let Err(e) = ctx.scene.fx_start_effect(ctx.scope, effect, mercs2_engine::fx_sim::Starter::default(), puff.position.to_array(), false) {
+                        println!("[fx] the impact effect 0x{:08X} did not start: {e}", puff.particle);
+                    }
+                }
+                None => {
+                    if self.fx_reported.insert(puff.particle) {
+                        println!("[fx] the matrix's particle word 0x{:08X} names no effect asset by that hash; how the exe resolves it is not read: its hits show no puff", puff.particle);
+                    }
+                }
+            }
+        }
         // Combat impact FX: explosion → fireball, bullet → dust puff (blood is decal-only).
         for imp in self.runtime.take_render_impacts() {
             let desc = match imp.kind {
                 mercs2_engine::combat::ImpactKind::Explosion => Some(mercs2_engine::particles::EmitterDesc::impact_fire()),
-                mercs2_engine::combat::ImpactKind::Bullet => Some(mercs2_engine::particles::EmitterDesc::impact_puff()),
+                mercs2_engine::combat::ImpactKind::Bullet => None,
                 mercs2_engine::combat::ImpactKind::Blood => None,
             };
             if let Some(d) = desc {
@@ -4550,7 +4600,19 @@ impl Mercs2Game {
                 alpha: d.alpha(),
             })
             .collect();
-        ctx.scene.set_decals(&decals);
+        let marks: Vec<mercs2_engine::scene::MarkDraw> = self
+            .runtime
+            .decal
+            .iter_live()
+            .filter_map(|d| {
+                d.mark.as_ref().map(|m| mercs2_engine::scene::MarkDraw { picture: m.picture, tris: &m.tris, facing: d.normal.to_array(), alpha: d.alpha() })
+            })
+            .collect();
+        for picture in ctx.scene.set_decals(&decals, &marks) {
+            if self.fx_reported.insert(picture) {
+                println!("[decal] the picture 0x{picture:08X} of a mark was not loaded: its marks are not drawn");
+            }
+        }
 
         // The look the atmosphere regions show: the sky/HDR parameters, and the sun's intensity from
         // its LightIntensity. The ambient fill stays the boot branch's (`atmosphere_for`): the data's
