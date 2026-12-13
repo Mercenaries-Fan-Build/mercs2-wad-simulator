@@ -14,7 +14,7 @@ use mercs2_core::glam::Vec3;
 use crate::actions::Action;
 use crate::components::AiBehavior;
 use crate::fight::{Aim, WeaponFacts};
-use crate::place::{Anchor, Place, Speeds};
+use crate::place::{self, Anchor, Place, Speeds};
 use crate::planner::{self, kind, StartFacts};
 
 /// The goals an agent holds at most (`0x5684BB`).
@@ -311,6 +311,10 @@ pub struct Own {
     pub speeds: Speeds,
     /// Where he is bound to; `None` when nothing binds him (`outer + 0x7BC` below 0, or lifted).
     pub anchor: Option<Anchor>,
+    /// The place his goal is about (`inner + 0x8D4`, its `+0x08`): the one it names, else where its target is.
+    pub goal_at: Option<Vec3>,
+    /// `0x5584D0`: he is where he was last sent.
+    pub arrived: bool,
 }
 
 /// What a mind asks of the world while it thinks.
@@ -395,6 +399,8 @@ pub struct Mind {
 /// The alert counter goes up by one while he has a target, to this at most, and down by a half a think without one
 /// (`0x572D77`..`0x572DE7`, `0xB9C174`, `0xBBB99C`).
 const ALERT_MOST: f32 = 10.0;
+/// The speed of HumanWalk, a share of the stick (`0xBA8724`).
+const WALK_SPEED: f32 = 0.4;
 const ALERT_LOSS: f32 = 0.5;
 /// A watchful agent sees farther and weighs threats more (`0xB9C650`).
 const ALERT_GAIN: f32 = 1.5;
@@ -672,6 +678,37 @@ impl Mind {
                     None => Outcome::Failed,
                 }
             }
+            // `0x54B620`, `0x54B5C0`: to the goal's place at full speed or at 0.4, until he is there; without a place the
+            // goal is given up
+            "HumanRun" | "HumanWalk" => {
+                let Some(to) = own.goal_at else { return Outcome::Failed };
+                if action.name == "HumanRun" && place::leave_cover(own, out) {
+                    return Outcome::Goes;
+                }
+                if own.arrived && !fresh {
+                    return Outcome::Done;
+                }
+                out.push(Command::Walk { to, speed: if action.name == "HumanRun" { 1.0 } else { WALK_SPEED } });
+                Outcome::Goes
+            }
+            // `0x54B680`: no more steps, until he stands
+            "HumanStop" => {
+                if f64::from(own.start.speed) < planner::STILL_SPEED {
+                    return Outcome::Done;
+                }
+                out.push(Command::Move(Vec3::ZERO));
+                Outcome::Goes
+            }
+            // `0x54C880`: up, when he is not
+            "HumanStand" => {
+                if own.stance == place::stance::UPRIGHT {
+                    return Outcome::Done;
+                }
+                if !place::leave_cover(own, out) {
+                    out.push(Command::Act(place::event::STAND));
+                }
+                Outcome::Goes
+            }
             name => {
                 if fresh {
                     world.unported(name, action.slots[0]);
@@ -739,6 +776,8 @@ mod tests {
             moving: false,
             speeds: Speeds { after: 0.6, fight: 0.3 },
             anchor: None,
+            goal_at: None,
+            arrived: false,
         }
     }
 
