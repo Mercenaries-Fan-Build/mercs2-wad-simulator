@@ -6,6 +6,7 @@
 //! and the helicopter. Read the machine instead of guessing at it.
 //!
 //!   cargo run -p mercs2_probe --bin sm_dump -- ch_veh_tank_ztz98
+//!   cargo run -p mercs2_probe --bin sm_dump -- 0x0E9502CF --all   (a model by hash; every switch node, exits too)
 
 use mercs2_engine::{mesh, wad};
 use mercs2_formats::orchestrator as orch;
@@ -29,7 +30,11 @@ fn state_name(h: u32) -> &'static str {
 
 fn main() {
     let name = std::env::args().nth(1).unwrap_or_else(|| "ch_veh_tank_ztz98".into());
-    let hash = mercs2_formats::hash::pandemic_hash_m2(name.trim_start_matches('_'));
+    let hash = match name.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()) {
+        Some(h) => h,
+        None => mercs2_formats::hash::pandemic_hash_m2(name.trim_start_matches('_')),
+    };
+    let all = std::env::args().any(|a| a == "--all");
     let mut w = wad::resolve_vz_wad(None).and_then(|p| wad::open(&p).ok()).expect("vz.wad");
     let c = wad::extract_container(&mut w, hash).expect("container");
     let (_, _, draws, _) = mesh::build_indexed_all(&c).expect("build");
@@ -96,14 +101,17 @@ fn main() {
         let touches: bool = node.states.iter().any(|st| {
             st.enter.iter().any(|&t| by_hash.get(&t).and_then(|i| geo.get(i)).is_some())
         });
-        if !touches {
+        if !touches && !all {
             continue;
         }
-        println!("SWITCH NODE {ni}  (we default to state #{def})");
+        println!("SWITCH NODE {ni} {:#010x}  (we default to state #{def})", node.name_hash);
         for (si, st) in node.states.iter().enumerate() {
             let sn = state_name(st.name_hash);
             let mark = if si == def { ">>" } else { "  " };
             println!("  {mark} state #{si} {:#010x} {sn}", st.name_hash);
+            if all && !st.exit.is_empty() {
+                println!("        exit {}", orch::decode_script(&st.exit, |h| format!("{h:#010x}")));
+            }
             let (mut args, mut i) = (Vec::<u32>::new(), 0usize);
             while i < st.enter.len() {
                 match st.enter[i] {
