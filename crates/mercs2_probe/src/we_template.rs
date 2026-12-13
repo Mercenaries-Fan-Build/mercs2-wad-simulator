@@ -56,7 +56,11 @@ pub fn we_template(wadpath: &str, q: Query) -> Result<(), String> {
         Query::Templates(wanted) => {
             for w in wanted {
                 let keys: Vec<u32> = match w.strip_prefix("0x").map(|h| u32::from_str_radix(h, 16)) {
-                    Some(Ok(k)) => vec![k],
+                    // A template's key, else the hash of its name (what a model's scripts call it by).
+                    Some(Ok(k)) => {
+                        let named: Vec<u32> = names.iter().filter(|(n, _)| mercs2_formats::hash::pandemic_hash_m2(n) == k).flat_map(|(_, ks)| ks.iter().copied()).collect();
+                        if named.is_empty() { vec![k] } else { named }
+                    }
                     Some(Err(e)) => return Err(format!("{w:?}: {e}")),
                     None => names
                         .iter()
