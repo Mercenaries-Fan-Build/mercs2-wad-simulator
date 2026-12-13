@@ -127,8 +127,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("IsFlipped", lua.create_function(move |_, veh: Guid| Ok(h.borrow().vehicle_is_flipped(veh.raw())))?)?;
     let h = host.clone();
     b.real("SetParts", lua.create_function(move |_, (veh, part, on): (Guid, String, Option<bool>)| {
-        h.borrow_mut().vehicle_set_parts(veh.raw(), &part, on.unwrap_or(false));
-        Ok(())
+        // `0x5E9AA0` pushes `true` after the switch; a name outside its eight leaves the stack as it was.
+        let known = h.borrow_mut().vehicle_set_parts(veh.raw(), &part, on.unwrap_or(false));
+        Ok(known.then_some(true))
     })?)?;
     let h = host.clone();
     b.real("OpenDoor", lua.create_function(move |_, (veh, door): (Guid, String)| { h.borrow_mut().vehicle_set_door(veh.raw(), &door, true); Ok(()) })?)?;
