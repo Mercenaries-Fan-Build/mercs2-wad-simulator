@@ -945,7 +945,7 @@ pub fn init_round(
     world: &mut World,
     state: &mut FlightState,
     host: &mut (impl RoundHost + ?Sized),
-    links: &RuntimePhysicalLinks,
+    links: &std::cell::RefCell<RuntimePhysicalLinks>,
     water: &mut impl FnMut([f32; 3], u8) -> (bool, Option<f32>),
     key: u32,
     params: &RoundParams,
@@ -962,7 +962,7 @@ pub fn init_round(
     f = (f & !0x800) | ((params.flags << 9) & 0x800);
     f = (f & !0x40) | ((params.flags << 3) & 0x40);
     if f & 0x40 != 0 {
-        let under = links.attached_under(key);
+        let under = links.borrow().attached_under(key);
         for (i, slot) in rec.linked.iter_mut().enumerate() {
             *slot = under.get(i).copied().unwrap_or(0);
         }
@@ -2366,7 +2366,7 @@ mod tests {
             }
             let water = (c[18] != "-").then(|| f32::from_bits(hex(c[18])));
             let mut wlog = Vec::new();
-            let got = init_round(&mut world, &mut state, &mut host, &links, &mut |pt: [f32; 3], flag: u8| {
+            let got = init_round(&mut world, &mut state, &mut host, &std::cell::RefCell::new(links.clone()), &mut |pt: [f32; 3], flag: u8| {
                 wlog.push(format!("W:0x{:08X},0x{:08X},0x{:08X}:{flag}", pt[0].to_bits(), pt[1].to_bits(), pt[2].to_bits()));
                 (water.is_some(), water)
             }, key, &params);
@@ -2460,7 +2460,7 @@ mod tests {
             ..InitHost::default()
         };
         let (mut world, mut state) = (World::new(), FlightState::default());
-        let links = RuntimePhysicalLinks::new();
+        let links = std::cell::RefCell::new(RuntimePhysicalLinks::new());
         let mut params = RoundParams { shooter: 0x4000_5398, weapon: 0x4004_A8C0, player: 0x4000_0014, flags: 0x6, ..RoundParams::default() };
         let got = spawn_round(&mut world, &mut state, &mut host, 0x8000_569F, &frame(&XF), &mut params, |w, s, h, k, p| {
             init_round(w, s, h, &links, &mut |_, _| (false, None), k, p)
