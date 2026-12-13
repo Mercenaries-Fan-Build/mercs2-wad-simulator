@@ -473,15 +473,17 @@ impl AssetSource {
     }
 
     /// The tables a bullet's hit reads to pick its mark and puff (`FUN_0049718B` `0x497EE4`..`0x497F59`): the type-5
-    /// `materialparam` decal matrix and the `decaltable` effect rows.
+    /// `materialparam` decal matrix (A, a hit with damage), the type-6 one (B, a hit without) and the `decaltable` effect rows.
     pub fn load_impact_tables(&mut self) -> Result<crate::runtime::ImpactTables, String> {
         let params = self.load_material_params()?;
         let t5 = params.unported().iter().find(|t| t.table_type == 5).ok_or("the decal matrix (materialparam type 5) is not in the archives")?;
         let matrix = crate::decal::DecalMatrix::parse(t5.n_rows, t5.n_cols, t5.body())?;
+        let t6 = params.unported().iter().find(|t| t.table_type == 6).ok_or("the second decal matrix (materialparam type 6) is not in the archives")?;
+        let matrix_b = crate::decal::DecalMatrix::parse(t6.n_rows, t6.n_cols, t6.body())?;
         let container = self
             .resolve(crate::decal::DECALTABLE_TYPE_HASH, 0x3061_69B7)?
             .ok_or("the decaltable (0x306169B7) is not in the archives")?;
-        Ok(crate::runtime::ImpactTables { matrix, effects: crate::decal::EffectTable::parse(&container)? })
+        Ok(crate::runtime::ImpactTables { matrix, matrix_b, effects: crate::decal::EffectTable::parse(&container)? })
     }
 
     /// The weapon and ammo template records of the `worldentity` the stack resolves
