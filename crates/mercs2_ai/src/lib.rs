@@ -28,6 +28,7 @@
 //! | [`fight`] | [`fight::Aim`] (`0x5627B0`) and the weapon's [`fight::WeaponHint`]. |
 //! | [`place`] | [`place::Place`]: where and how a fighter stands (`0x561490`): upright, on one knee, lying, the step aside. |
 //! | [`nav`] | the agent route: [`nav::Route`] / [`nav::RouteNode`] and the authored-path builder [`nav::append_path`] (`FUN_0057D280`). |
+//! | [`search`] | [`search::Search`]: the A* that makes a way around things (`0x558270`, `0x57F840`). |
 //! | [`state_record`] | the manager's per-GUID state records, the request for the full agent (`0x58F090`) and the sweep that rebuilds the agent list. |
 //! | [`agent`] | [`Agent`], the full agent the state-1 transition builds (x360 `FUN_822D8580`), with its anchor block. |
 //! | [`components`] | [`AiBehavior`] / [`AiSkill`] / [`Perception`] / [`Stimulus`] / [`Target`] / [`Squad`] / [`PerceptionRecord`] with their m2 class hashes and recovered defaults, plus the [`AiFaction`] key the perception pass needs. |
@@ -47,6 +48,7 @@ pub mod nav;
 pub mod place;
 pub mod planner;
 pub mod relation;
+pub mod search;
 pub mod state_record;
 
 pub use agent::{Agent, AgentInputs, AnchorRecord, RiderSeat, SeatController};
@@ -129,10 +131,10 @@ impl AiWorld {
     /// `Ai.Goal` (`0x5A70B0`, `0x58F710`): an order for the agent of `guid` (`thinks`: he has an `Ai` record). `None`
     /// refuses a verb whose goal kind is not read; otherwise the handle `Ai.RemoveGoal` takes: 0 without an agent, -1 when
     /// he has no room for more.
-    pub fn give_goal(&mut self, guid: u32, thinks: bool, verb: &str, target: u32, weight: f32) -> Option<i64> {
+    pub fn give_goal(&mut self, guid: u32, thinks: bool, verb: &str, target: u32, at: Option<[f32; 3]>, weight: f32) -> Option<i64> {
         let kind = mind::verb_kind(mercs2_formats::hash::pandemic_hash_m2(verb))?;
         let Some((orders, _)) = self.scripted(guid, thinks) else { return Some(0) };
-        let goal = mind::Goal { kind, target, weight, keep: 1.0, at: None, running: false };
+        let goal = mind::Goal { kind, target, weight, keep: 1.0, at: at.map(mercs2_core::glam::Vec3::from), running: false };
         Some(orders.push(goal).map_or(-1, i64::from))
     }
 
@@ -222,15 +224,15 @@ mod tests {
     #[test]
     fn a_goal_needs_a_known_verb_and_an_agent() {
         let mut ai = AiWorld::new();
-        assert_eq!(ai.give_goal(0x1000, false, "Admire", 0, 4.5), None);
-        assert_eq!(ai.give_goal(0x1000, false, "Attack", 0, 4.5), Some(0));
+        assert_eq!(ai.give_goal(0x1000, false, "Admire", 0, None, 4.5), None);
+        assert_eq!(ai.give_goal(0x1000, false, "Attack", 0, None, 4.5), Some(0));
     }
 
     /// What a script orders right after the spawn, and that he is off, waits for the agent; the handles go on counting.
     #[test]
     fn orders_given_before_he_has_an_agent_are_kept() {
         let mut ai = AiWorld::new();
-        assert_eq!([0, 1, 2].map(|_| ai.give_goal(7, true, "Idle", 0, 4.5)), [Some(1), Some(2), Some(3)]);
+        assert_eq!([0, 1, 2].map(|_| ai.give_goal(7, true, "Idle", 0, None, 4.5)), [Some(1), Some(2), Some(3)]);
         assert!(ai.take_goal(7, true, 1) && !ai.take_goal(7, true, 1));
         ai.enable(7, true, true);
         ai.enable(7, true, false);
@@ -244,7 +246,7 @@ mod tests {
         let mind = |ai: &AiWorld, guid| ai.agent(ai.state_record(guid).and_then(|r| r.agent).unwrap()).mind.clone();
         assert!(mind(&ai, 7).off && mind(&ai, 7).orders.first().is_some());
         assert!(!mind(&ai, 8).off, "one who does not think has nothing to keep");
-        assert_eq!(ai.give_goal(7, true, "Idle", 0, 4.5), Some(4));
+        assert_eq!(ai.give_goal(7, true, "Idle", 0, None, 4.5), Some(4));
         ai.enable(7, true, true);
         assert!(!mind(&ai, 7).off);
     }
