@@ -468,6 +468,13 @@ pub struct WeaponTemplates {
     pub explosive: BTreeMap<u32, Explosive>,
     /// `SpawnOnDeath`: what each template's death spawns.
     pub spawn_on_death: BTreeMap<u32, Vec<SpawnOnDeath>>,
+    /// `NodeHealth`: the parts of each template that have a health of their own, full.
+    pub node_health: BTreeMap<u32, Vec<crate::damage::PartHealth>>,
+    /// `GenericLOD`: what stands for an object of the template by how far the camera is: an explosion's picture.
+    pub generic_lod: BTreeMap<u32, Vec<GenericLod>>,
+    /// `OSMParameter` (`0x00DF8B10`): per template, `(name, value)`: a name a state's script uses, and what this template
+    /// puts in its place.
+    pub osm_parameter: BTreeMap<u32, Vec<(u32, u32)>>,
     /// `ExplosionFudge.ForceFudgeFactor` (container `0x017BC638`): the factor on a blast's push of an object of the template.
     pub explosion_fudge: BTreeMap<u32, f32>,
     /// `CameraShake` (container `0x017BCE58`): what each template does to the camera when it wakes.
@@ -578,6 +585,11 @@ impl WeaponTemplates {
                 })
             })?,
             spawn_on_death: read_spawn_on_death(we)?,
+            node_health: read_class_rows(we, "NodeHealth", |f| {
+                Ok(crate::damage::PartHealth::new(f.word("NAME")?, f.f32("Health")?, f.f32("DamagePassThrough")?, f.f32("DamageThreshhold")?))
+            })?,
+            generic_lod: read_class_rows(we, "GenericLOD", |f| Ok(GenericLod { near: f.f32("START")?, far: f.f32("END")?, template: f.word("Template")? }))?,
+            osm_parameter: read_class_rows(we, "OSMParameter", |f| Ok((f.word("NAME")?, f.word("iRemappingValue")?)))?,
             explosion_fudge: read_class(we, "ExplosionFudge", |f| f.f32("ForceFudgeFactor"))?,
             camera_shake: read_class_first(we, "CameraShake", |f| {
                 Ok(CameraShake { kind: f.word("TYPE")?, amplitude: f.f32("Amplitude")?, duration: f.f32("Duration")?, dormant: f.word("Dormant")? })
@@ -845,15 +857,27 @@ pub struct SpawnOnDeath {
 
 /// Every template's `SpawnOnDeath` rows, in record order.
 pub fn read_spawn_on_death(we: &WorldEntity) -> Result<BTreeMap<u32, Vec<SpawnOnDeath>>, String> {
-    const CLASS: &str = "SpawnOnDeath";
-    let mut out: BTreeMap<u32, Vec<SpawnOnDeath>> = BTreeMap::new();
-    for c in we.groups_of(CLASS) {
+    read_class_rows(we, "SpawnOnDeath", |f| Ok(SpawnOnDeath { template: f.word("SpawnGuid")?, hardpoint: f.word("HardPoint")?, align: f.word("ALIGN")? }))
+}
+
+/// One `GenericLOD` row: from `near` up to `far` metres from the camera an object of `template` stands there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GenericLod {
+    pub near: f32,
+    pub far: f32,
+    pub template: u32,
+}
+
+/// Every row of `class` by the keys that hold it, a key's rows in file order.
+fn read_class_rows<T: Copy>(we: &WorldEntity, class: &'static str, row: impl Fn(&Fields) -> Result<T, String>) -> Result<BTreeMap<u32, Vec<T>>, String> {
+    let mut out: BTreeMap<u32, Vec<T>> = BTreeMap::new();
+    for c in we.groups_of(class) {
         for r in &c.records {
             let Payload::Fixed(b) = &r.payload else {
-                return Err(format!("{CLASS}: a record of keys {:08X?} is not fixed-size", r.keys));
+                return Err(format!("{class}: a record of keys {:08X?} is not fixed-size", r.keys));
             };
-            let f = Fields { class: CLASS, keys: &r.keys, values: c.schema.read_payload(b), schema: &c.schema };
-            let row = SpawnOnDeath { template: f.word("SpawnGuid")?, hardpoint: f.word("HardPoint")?, align: f.word("ALIGN")? };
+            let f = Fields { class, keys: &r.keys, values: c.schema.read_payload(b), schema: &c.schema };
+            let row = row(&f)?;
             for &k in &r.keys {
                 out.entry(k).or_default().push(row);
             }
