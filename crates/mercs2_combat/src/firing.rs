@@ -202,11 +202,11 @@ pub struct FireRecords<'a> {
 }
 
 /// The round spawn `FUN_00531850` as the round loop calls it (`0x0051E9F7`): the AmmoTemplate (`eax`), the shot
-/// frame and the parameter record; the round's key back (0: none). The engine passes
+/// frame, the parameter record and the game's random state `0x00DFCBAC`; the round's key back (0: none). The engine passes
 /// [`crate::round_spawn::spawn_round`].
-pub type SpawnRound<'s> = dyn FnMut(u32, &WeaponFrame, &mut RoundParams) -> Result<u32, String> + 's;
+pub type SpawnRound<'s> = dyn FnMut(u32, &WeaponFrame, &mut RoundParams, &mut Lcg) -> Result<u32, String> + 's;
 /// [`SpawnRound`] given the world it spawns into ([`fire_pass`]).
-pub type WorldSpawnRound<'s> = dyn FnMut(&mut World, u32, &WeaponFrame, &mut RoundParams) -> Result<u32, String> + 's;
+pub type WorldSpawnRound<'s> = dyn FnMut(&mut World, u32, &WeaponFrame, &mut RoundParams, &mut Lcg) -> Result<u32, String> + 's;
 
 /// What the fire path calls outside this crate: lookups of other records and the posts it makes, each the exe's
 /// call named on its method.
@@ -256,6 +256,10 @@ pub trait FireHost {
     /// The muzzle spawn `FUN_006746D0(PTR_01176108, MuzzleFlashTemplate, frame, &handle, 0, 0)` and its link to the
     /// weapon's hardpoint `FUN_00649180(0x00DF9110, ..)` (`0x0051EC1C`–`0x0051EC5F`).
     fn muzzle_flash(&mut self, flash: MuzzleFlash) -> Result<(), String>;
+    /// The shell ejection (`0x0051EC64`–`0x0051ED01`): when a view has the weapon nearer than 20 m (`[0x00B9B980]`, the
+    /// record's `+0x28` per view), WeaponEffects' shell template is spawned at the frame of its shell hardpoint
+    /// (`FUN_006746D0`) and left there: no link follows.
+    fn shell_eject(&mut self, weapon: u32, template: u32, frame: [f32; 16]) -> Result<(), String>;
     /// A hand-off to code no stream has ported: one line for it, then the fire path goes on as the caller would see
     /// that code doing nothing.
     fn unported(&mut self, unported: FireUnported, weapon: u32);
@@ -717,7 +721,7 @@ pub fn fire_pass(world: &mut World, dt: f32, pass: &mut FirePass<'_>, spawn: &mu
         let mut rth = owner.and_then(|o| world.get::<&RtHuman>(o).ok().map(|r| *r));
         let recs = FireRecords { weapon: &mut rw, rwp: rwp.as_mut(), inventory: inv.as_mut(), rt_human: rth.as_mut() };
         let unported = {
-            let mut round = |t: u32, xf: &WeaponFrame, p: &mut RoundParams| spawn(&mut *world, t, xf, p);
+            let mut round = |t: u32, xf: &WeaponFrame, p: &mut RoundParams, rng: &mut Lcg| spawn(&mut *world, t, xf, p, rng);
             fire_tick(recs, key, dt, pass.rng, pass.host, &mut round)?
         };
         ticked.push(FireTicked { weapon: key, owner: rw.owner, stance: rth.map(|r| r.flags_3c & 3), unported });
@@ -805,8 +809,9 @@ pub fn fire<H: FireHost + ?Sized>(
 /// (`idiv` at `0x0051E966`, a crash in retail, catalog 85): an error. Not ported, each an error by name: a weapon not human-held
 /// (the linked / alternating head `0x0051E573`, the aim correction `0x0051E79E`, the recoil `0x0051EA87`), the barrel
 /// cycle (`0x0051E678`), more than one joined player (`0x0051E6D5`), the copied shot frame of a cone not above 0
-/// (`0x0051E8D1`). After the loop the muzzle flash goes to [`FireHost::muzzle_flash`] (`0x0051EB99`); the shell
-/// ejection (`0x0051EC64`) and the magazine hide (`0x0051ED10`) are reported through [`FireHost::unported`].
+/// (`0x0051E8D1`). After the loop the muzzle flash goes to [`FireHost::muzzle_flash`] (`0x0051EB99`) and the shell
+/// to [`FireHost::shell_eject`] (`0x0051EC64`); the magazine hide (`0x0051ED10`) is reported through
+/// [`FireHost::unported`].
 pub fn fire_rounds<H: FireHost + ?Sized>(
     rw: &mut RuntimeWeapon,
     rwp: &mut RuntimeWeaponProjectile,
@@ -876,7 +881,7 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
         let mut n = i32::from(rwp.bullets_per_shot);
         loop {
             shot_cone(rwp, rng, &shot, &mut base);
-            let round = spawn(rwp.ammo_template, &base, &mut params)?;
+            let round = spawn(rwp.ammo_template, &base, &mut params, rng)?;
             if round != 0 {
                 host.homing_launched(rw.owner, guid, round)?;
                 rw.last_round = round;
@@ -913,7 +918,11 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
                 }
             }
             if rwp.flags & 0x0100 != 0 {
-                host.unported(FireUnported { address: 0x0051_EC64, what: "the shell ejection (flag 0x100; the shell template's spawn and its link; effects stream)" }, guid);
+                if let Some(fx) = effects {
+                    if let Some(frame) = host.weapon_node(guid, fx.shell_eject_hardpoint)? {
+                        host.shell_eject(guid, fx.shell_eject_template, frame)?;
+                    }
+                }
             }
         }
         if rwp.flags & RWP_HIDE_MAGAZINE != 0 && rwp.first_magazine != 0xFF {
@@ -1599,6 +1608,9 @@ mod tests {
         fn muzzle_flash(&mut self, flash: MuzzleFlash) -> Result<(), String> {
             Err(format!("0x{:08X}: no G3 row spawns a muzzle flash", flash.weapon))
         }
+        fn shell_eject(&mut self, weapon: u32, _template: u32, _frame: [f32; 16]) -> Result<(), String> {
+            Err(format!("0x{weapon:08X}: no G3 row ejects a shell"))
+        }
         fn unported(&mut self, _u: FireUnported, _weapon: u32) {}
     }
 
@@ -1707,7 +1719,7 @@ mod tests {
                     let recs = FireRecords { weapon: &mut rw, rwp: Some(&mut rwp), inventory: Some(&mut inv), rt_human: Some(&mut rth) };
                     trigger_release(recs, w.guid, RELEASE_AIM, false, &mut host).unwrap_or_else(|e| panic!("{at}: {e}"));
                 }
-                let mut spawn = |template: u32, frame: &WeaponFrame, p: &mut RoundParams| -> Result<u32, String> {
+                let mut spawn = |template: u32, frame: &WeaponFrame, p: &mut RoundParams, _: &mut Lcg| -> Result<u32, String> {
                     let words: Vec<u32> = [template]
                         .into_iter()
                         .chain(frame.pos.iter().map(|v| v.to_bits()))
@@ -1823,6 +1835,9 @@ mod tests {
         fn muzzle_flash(&mut self, flash: MuzzleFlash) -> Result<(), String> {
             Err(format!("G31 does not spawn 0x{:08X}'s muzzle flash", flash.weapon))
         }
+        fn shell_eject(&mut self, weapon: u32, _template: u32, _frame: [f32; 16]) -> Result<(), String> {
+            Err(format!("G31 does not eject 0x{weapon:08X}'s shell"))
+        }
         fn unported(&mut self, _u: FireUnported, _weapon: u32) {}
     }
 
@@ -1833,6 +1848,7 @@ mod tests {
         effects: Option<crate::stats::WeaponEffects>,
         node: Option<[f32; 16]>,
         flashes: Vec<MuzzleFlash>,
+        shells: Vec<(u32, u32, [f32; 16])>,
         unported: Vec<u32>,
     }
 
@@ -1895,6 +1911,10 @@ mod tests {
             self.flashes.push(flash);
             Ok(())
         }
+        fn shell_eject(&mut self, weapon: u32, template: u32, frame: [f32; 16]) -> Result<(), String> {
+            self.shells.push((weapon, template, frame));
+            Ok(())
+        }
         fn unported(&mut self, u: FireUnported, _weapon: u32) {
             self.unported.push(u.address);
         }
@@ -1906,7 +1926,7 @@ mod tests {
         let mut rwp = RuntimeWeaponProjectile { flags: RWP_HUMAN_HELD | flags, cone_player: 0.98, cone_ai: 0.98, bullets_per_shot: 1, tracer_round: 1, interval: 0.1, ammo_template: 0x8000_AF92, barrel_cycle: 0xFF, ..Default::default() };
         let muzzle = Some(WeaponFrame { pos: [1.0, 2.0, 3.0], stamp: 1, quat: [0.0, 0.0, 0.0, 1.0] });
         let mut rng = Lcg::new(1);
-        let mut spawn = |_t: u32, _f: &WeaponFrame, _p: &mut RoundParams| -> Result<u32, String> { Ok(0x7E00_0001) };
+        let mut spawn = |_t: u32, _f: &WeaponFrame, _p: &mut RoundParams, _: &mut Lcg| -> Result<u32, String> { Ok(0x7E00_0001) };
         fire_rounds(&mut rw, &mut rwp, 0x4000_5256, muzzle, &mut rng, host, &mut spawn)
     }
 
@@ -1914,17 +1934,18 @@ mod tests {
         crate::stats::WeaponEffects { muzzle_flash_hardpoint: 0xB148_6EF3, muzzle_flash_template: 0x8000_AED5, shell_eject_hardpoint: 0x3D10_6439, shell_eject_template: 0x9000_0081 };
 
     /// A drawn weapon whose RuntimeWeaponProjectile has flag `0x200` asks the host for one flash per shot, with the
-    /// WeaponEffects' template and hardpoint and the hardpoint's frame; the shell (flag `0x100`) and the magazine hide
-    /// are reported and the shot goes on. Not drawn (bit 0 clear), or the flag clear, or no node: no flash.
+    /// WeaponEffects' template and hardpoint and the hardpoint's frame, and with flag `0x100` for one shell; the magazine
+    /// hide is reported and the shot goes on. Not drawn (bit 0 clear), or the flag clear, or no node: no flash, no shell.
     #[test]
     fn a_drawn_weapon_asks_for_one_muzzle_flash_per_shot() {
         let frame: [f32; 16] = std::array::from_fn(|i| i as f32 + 0.5);
-        let host = |byte_20, effects, node| FlashHost { byte_20, effects, node, flashes: Vec::new(), unported: Vec::new() };
+        let host = |byte_20, effects, node| FlashHost { byte_20, effects, node, flashes: Vec::new(), shells: Vec::new(), unported: Vec::new() };
 
         let mut h = host(0x01, Some(CARBINE_FLASH), Some(frame));
         assert_eq!(shoot(0x0200 | 0x0100, &mut h), Ok(true));
         assert_eq!(h.flashes, [MuzzleFlash { owner: 0x4000_0001, weapon: 0x4000_5256, template: 0x8000_AED5, hardpoint: 0xB148_6EF3, frame }]);
-        assert_eq!(h.unported, [0x0051_EC64], "the shell ejection is reported, not stopped on");
+        assert_eq!(h.shells, [(0x4000_5256, 0x9000_0081, frame)], "one shell, of the WeaponEffects' shell template");
+        assert!(h.unported.is_empty());
 
         let mut h = host(0x01, Some(CARBINE_FLASH), Some(frame));
         assert_eq!(shoot(0x0200 | RWP_HIDE_MAGAZINE, &mut h), Ok(true));
@@ -1942,6 +1963,9 @@ mod tests {
         let mut h = host(0x01, Some(CARBINE_FLASH), None);
         assert_eq!(shoot(0x0200, &mut h), Ok(true));
         assert!(h.flashes.is_empty(), "the hardpoint lookup answered nothing: no spawn (0x0051EBF0)");
+        let mut h = host(0x04, Some(CARBINE_FLASH), Some(frame));
+        assert_eq!(shoot(0x0100, &mut h), Ok(true));
+        assert!(h.shells.is_empty(), "the weapon was not drawn: no shell either");
     }
 
     /// CanReload `0x0051F520` and the dry-fire test `0x0051DD00` as their listings read (`ws-weapons48/d_51f520.asm`,
