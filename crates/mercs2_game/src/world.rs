@@ -3744,12 +3744,29 @@ impl Mercs2Game {
         }
         // The hero's state transitions the weapon owner's reader `0x51CFF0` took (INFERRED to reach `FUN_0051C200`), and the clip
         // events the hero's action queued (`FUN_0051B1E0`).
-        for r in self.runtime.havok_game.transition_queue.take_weapon_records().iter().filter(|r| r.guid == character) {
-            self.hero_weapon_transition(ctx, r);
+        for r in self.runtime.havok_game.transition_queue.take_weapon_records() {
+            if r.guid == character {
+                self.hero_weapon_transition(ctx, &r);
+            }
+            self.dead_mans_weapon(&r);
         }
         let events = std::mem::take(&mut self.hero_clip_events);
         if !events.is_empty() {
             self.hero_clip_event_step(ctx, &events);
+        }
+    }
+
+    /// `FUN_0051C200`'s dispatch on the new action of any person's transition (`0x51C689`): `Dead` `0x5B50C577`, `Die` `0x9E33AD21` and
+    /// `DieAnimatedRagdoll` `0xD87391B3` make a person who is not a player drop his equipped primary
+    /// ([`GameScriptHost::drop_dead_mans_weapon`], `0x51C7AB..0x51C7D1`).
+    fn dead_mans_weapon(&mut self, r: &mercs2_engine::subscriber_queue::StateTransition) {
+        if !matches!(r.action, 0x5B50_C577 | 0x9E33_AD21 | 0xD873_91B3) {
+            return;
+        }
+        match self.script_host.borrow_mut().drop_dead_mans_weapon(r.guid) {
+            Ok(true) => println!("[weapons] man 0x{:08X} (action 0x{:08X}) dropped his weapon (0x528250)", r.guid, r.action),
+            Ok(false) => {}
+            Err(e) => eprintln!("[weapons] man 0x{:08X}'s drop (action 0x{:08X}) did not run: {e}", r.guid, r.action),
         }
     }
 
