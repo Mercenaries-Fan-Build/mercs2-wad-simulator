@@ -424,12 +424,14 @@ pub struct Posed {
     pub palette: Vec<[[f32; 4]; 4]>,
     /// `model[b]` as a matrix: the entity's `NodeMatrices`.
     pub nodes: Vec<[[f32; 4]; 4]>,
+    /// `model[b]` as the hkQsTransform the pose job writes into the instance's records.
+    pub model: Vec<QsTransform>,
 }
 
 /// Model space from a local array: the palette and the node matrices of one `model_poses` result.
 pub fn compose(rig: &[BoneRig], local: &[QsTransform]) -> Posed {
     let model = model_poses(rig, local);
-    Posed { palette: skin_palette(rig, &model), nodes: model.iter().map(qs_to_local).collect() }
+    Posed { palette: skin_palette(rig, &model), nodes: model.iter().map(qs_to_local).collect(), model }
 }
 
 /// One wheel as the wheel pose controller (vtable `0xBCD490`) takes it from the car's actor: `0x6813D0`'s
@@ -511,7 +513,7 @@ pub fn pose_wheels_and_turrets(rig: &[BoneRig], local: &[QsTransform], wheels: &
             }
         }
     }
-    Posed { palette: skin_palette(rig, &model), nodes: model.iter().map(qs_to_local).collect() }
+    Posed { palette: skin_palette(rig, &model), nodes: model.iter().map(qs_to_local).collect(), model }
 }
 
 /// The local pose that stands at the model-space pose `m` under a parent at `parent`.
