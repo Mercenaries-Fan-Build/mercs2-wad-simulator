@@ -3180,7 +3180,8 @@ impl Mercs2Game {
                         let aim = &mut self.turret_aim.as_mut()?.1;
                         aim.step(&gun, yaw_in, pitch_in, dt);
                         if let Some(t) = gun.turret {
-                            let shown = mercs2_engine::pose::ShownTurrets(vec![mercs2_engine::pose::ShownTurret { yaw_bone: t.bone_yaw, pitch_bone: t.bone_pitch, yaw: aim.yaw, pitch: aim.pitch }]);
+                            aim.follow(&t, dt);
+                            let shown = mercs2_engine::pose::ShownTurrets(vec![mercs2_engine::pose::ShownTurret { yaw_bone: t.bone_yaw, pitch_bone: t.bone_pitch, yaw: aim.gun_yaw, pitch: aim.gun_pitch }]);
                             let _ = ctx.world.borrow_mut().insert_one(*e, shown);
                         }
                         let (eye, forward) = mercs2_engine::camera::turret_camera_pose(&gun, pivot, xf.translation, xf.rotation, aim.yaw, aim.pitch);
