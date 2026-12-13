@@ -62,6 +62,7 @@ mod tex_compare;
 mod tex_rungs;
 mod clip_names;
 mod clip_pose;
+mod anim_events;
 mod dump;
 mod dump_hibernation;
 mod dump_render;
@@ -1864,6 +1865,15 @@ fn main() {
                 std::process::exit(2);
             });
             run(clip_names::clip_names(&wadpath, std::path::Path::new(&out)));
+        }
+        "anim-events" => {
+            let usage = "anim-events: usage: mercs2_probe anim-events 0xCLIP [0xCLIP ...]";
+            let clips: Vec<u32> = args.iter().filter(|a| a.starts_with("0x")).filter_map(|a| parse_hash(a)).collect();
+            if clips.is_empty() {
+                eprintln!("{usage}");
+                std::process::exit(2);
+            }
+            run(anim_events::anim_events(&wadpath, &clips));
         }
         "clip-pose" => {
             let usage = "clip-pose: usage: mercs2_probe clip-pose --model 0xH --clip 0xH --bones 0xA,0xB.. --ref 0xR [--frames N]";
