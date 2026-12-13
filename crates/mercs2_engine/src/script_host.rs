@@ -2474,6 +2474,14 @@ impl EngineHost for GameScriptHost {
     fn get_level_name(&self) -> String {
         self.level.clone()
     }
+    /// `Object.GetVelocity` (`FUN_005CC700`): the length of the object's velocity vector in m/s, 0 when the object has none.
+    /// A car's is its body's ([`crate::havok::BodyVelocity`], written each step by `HavokGame::car_transforms`).
+    fn object_velocity(&self, guid: u64) -> f32 {
+        let Some(e) = self.entity_of(guid) else { return 0.0 };
+        let Some(world) = self.world.as_ref() else { return 0.0 };
+        let world = world.borrow();
+        world.get::<&crate::havok::BodyVelocity>(e).map(|v| v.0.length()).unwrap_or(0.0)
+    }
     /// Forwards to the inherent [`GameScriptHost::landing_zones`] — needed because the binding reaches
     /// this host through `dyn EngineHost`, which cannot see inherent methods.
     fn landing_zones(&self, slot: u32) -> Vec<(u32, u64)> {
