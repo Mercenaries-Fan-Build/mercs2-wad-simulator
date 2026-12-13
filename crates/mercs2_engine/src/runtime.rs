@@ -338,9 +338,10 @@ impl GameRuntime {
     }
 
     /// Reader 5 of the hit ring ([`crate::hit_sound`]): each record's guard, force and cue. The thing's SoundKey is the terrain key for a
-    /// terrain cell (`0x632150`'s class-13 branch). **LOG**: the 3-slot list the cue goes to has no ported consumer, so no sound plays;
-    /// each distinct (keys, cue) is said once.
+    /// terrain cell (`0x632150`'s class-13 branch). The translator's update resets the 3-slot list before the readers (`0x5FD920`), and
+    /// what the readers posted is started at the end ([`Self::start_hit_sounds`]). Each distinct (keys, cue) is said once.
     fn read_sound_hits(&mut self) {
+        self.hit_sounds.reset();
         let hits = match self.gameplay.take_sound_hits() {
             Ok(h) => h,
             Err(e) => {
@@ -365,12 +366,47 @@ impl GameRuntime {
             let line = match outcome {
                 crate::hit_sound::Outcome::Guarded(word) => format!("reader 5: guard: matrix A cell +0x0C 0x{word:08X} for row 0x{particle_key:08X} skips the sound (posted {{1.0, 20.0}} to the 3-slot list)"),
                 crate::hit_sound::Outcome::Cue { cue, force, keys } => format!(
-                    "reader 5: round SoundKey 0x{:08X} x thing SoundKey 0x{:08X} (surface 0x{surface:08X}, object 0x{hit:08X}) -> cue 0x{cue:08X}, force {force}; the 3-slot list's consumer is not read: nothing plays",
+                    "reader 5: round SoundKey 0x{:08X} x thing SoundKey 0x{:08X} (surface 0x{surface:08X}, object 0x{hit:08X}) -> cue 0x{cue:08X}, force {force}",
                     keys.0, keys.1
                 ),
             };
             if self.impact_notes.insert(line.clone()) {
                 println!("[decal] {line}");
+            }
+        }
+        self.start_hit_sounds();
+    }
+
+    /// The cues the 3-slot list holds after this update's readers. **STAND-IN**: the list's consumer (the exe's reader of the translator
+    /// `+0x50`..`+0x7F`) is not read, so each entry's cue (a cue guid of the shipped sound databases: the material key table's cells and
+    /// the decal matrix's sound word are both guids there) is started once, positional, at the hit, with the entry's first float (1.0) as
+    /// the value of the cue's local parameter (INFERRED); the entry's second float (the guard's 20.0 or the force, the key the list
+    /// ranks by) is kept in the list and applied to nothing.
+    fn start_hit_sounds(&mut self) {
+        let entries: Vec<crate::hit_sound::SlotEntry> = self.hit_sounds.entries().to_vec();
+        if entries.is_empty() {
+            return;
+        }
+        let audio = self.gameplay.audio().clone();
+        for e in entries {
+            // A cue with a cue-local curve parameter is silent until a start gives it a value (the tree, building and glass cues of the
+            // material key table have one each, and play 0 of 10 starts without): INFERRED that the list entry's first float, 1.0, is
+            // that value.
+            let started = {
+                let mut engine = audio.borrow_mut();
+                let params: Vec<(u32, f32)> = engine.cue_param_hashes(e.word).into_iter().map(|p| (p, e.first)).collect();
+                engine.cue_sound_with_params(e.word, Some(Vec3::from(e.at)), &params)
+            };
+            let played = started.is_ok();
+            let line = match started {
+                Ok(handle) => format!(
+                    "hit sound: cue 0x{:08X} started at {:?} (list floats {} and {}), waves (bank, index, clip) {:08X?}",
+                    e.word, e.at, e.first, e.second, audio.borrow().cue_waves(handle)
+                ),
+                Err(err) => format!("hit sound: cue 0x{:08X} refused: {err:?}", e.word),
+            };
+            if self.impact_notes.insert(format!("hit sound cue {:08X} {played}", e.word)) {
+                println!("[sound] {line}");
             }
         }
     }
