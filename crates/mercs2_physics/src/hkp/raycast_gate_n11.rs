@@ -353,7 +353,7 @@ fn the_cell_slot_equals_the_executable() {
 }
 
 /// The general entry: a list of one MOPP child answers as the MOPP with the list's key on top, a
-/// disabled child is not cast at, and a convex child's castRay is an error naming its function.
+/// disabled child is not cast at, and a sphere answers where the ray enters it.
 #[test]
 fn the_list_cast_ray_keeps_the_key_protocol() {
     use super::shape::{ChildShape, Convex, ListChild, ListShape, RootShape, SphereShape};
@@ -372,6 +372,11 @@ fn the_list_cast_ray_keeps_the_key_protocol() {
     off.enabled_children[0] = 0;
     assert!(!cast_ray(&off, &row.input, &mut RayOutput::new()).expect("the list cast"));
     let sphere = RootShape::Convex(Convex::Sphere(SphereShape { radius: 1.0 }));
-    let e = cast_ray(&sphere, &row.input, &mut RayOutput::new()).expect_err("a sphere's castRay is not ported");
-    assert!(e.contains("0x008A92E0") && e.contains("0x00B56F9C"), "{e}");
+    // `0x8A92E0`: from 3 m before its middle to 3 m behind, the ray enters a 1 m sphere after 2 of 6 m; 2 m to the side it misses.
+    let ray = |y: f32| super::raycast::RayInput { from: [-3.0, y, 0.0, 0.0], to: [3.0, y, 0.0, 0.0], filter_info: 0, filter: None };
+    let mut hit = RayOutput::new();
+    assert!(cast_ray(&sphere, &ray(0.0), &mut hit).expect("the sphere cast"));
+    assert!((hit.hit_fraction - 1.0 / 3.0).abs() < 1e-6 && (hit.normal[0] + 1.0).abs() < 1e-6, "{hit:?}");
+    assert_eq!((hit.normal[1], hit.normal[2], hit.shape_keys[0]), (0.0, 0.0, NO_KEY));
+    assert!(!cast_ray(&sphere, &ray(2.0), &mut RayOutput::new()).expect("the sphere cast"));
 }
