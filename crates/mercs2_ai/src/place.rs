@@ -3,15 +3,18 @@
 //! says which place he wants to be at ([`Place::at`]), how fast he goes there, his posture, and whether he may fire.
 //!
 //! The exe keeps 18 states at `0xD17BF8` (stride 0x14: enter, leave, run, the id). Here: [`State::Choose`],
-//! [`State::Stand`], [`State::Kneel`], [`State::Prone`] and [`State::StepAside`]. Not here, each logged once where its state
-//! would be taken: the cover states (ids 3 to 9, 12 and 13, chosen at `0x55E2B0`) and the grenade throw (id 14, gate
-//! `0x55FDC0`).
+//! [`State::Stand`], [`State::Kneel`], [`State::Prone`], [`State::StepAside`] and the ones of a place behind something
+//! ([`crate::cover`]): [`State::GoTo`] to [`State::Dive`], [`State::Lost`] and [`State::Popup`]. Not here: the states 13 and
+//! 14 (ids 12 and 13), which only HumanTakeCover and HumanRadioIn start, and the grenade throw (id 14, gate `0x55FDC0`),
+//! logged once where it would be taken.
 //!
 //! The x360 twins hold the same record in clear: `FUN_822C4BA8` (choose), `FUN_822C53F8` (stand), `FUN_822C6868` (kneel),
-//! `FUN_822C6AA0` (prone), `FUN_822C7730` (the step aside).
+//! `FUN_822C6AA0` (prone), `FUN_822C7730` (the step aside), `FUN_822C57D8`, `FUN_822C5920`, `FUN_822C5C80`, `FUN_822C5E38`,
+//! `FUN_822C6028`, `FUN_822C6208`, `FUN_822C6728` and `FUN_822C6398` (cover).
 
 use mercs2_core::glam::Vec3;
 
+use crate::cover::{self, Cover, Request, Way};
 use crate::mind::{Command, Known, MindWorld, Own};
 
 /// The stances of the HumanStateMachine the mind asks about, by the hash of their names.
@@ -34,6 +37,7 @@ pub mod event {
     pub const SIDESTEP_LEFT: u32 = 0x9424_7D15;
     pub const SIDESTEP_RIGHT: u32 = 0x0C69_7AF4;
     pub const EXIT_COVER_IN_PLACE: u32 = 0x3B81_1F2C;
+    pub const EXIT_COVER: u32 = 0xE2BC_1DDE;
 }
 
 /// The actions a person is not disturbed in (`0x559C90` -> `0x592020`; the PC's one word in a data slot, `0x4809F990`, from
@@ -73,6 +77,11 @@ pub fn leave_cover(own: &Own, out: &mut Vec<Command>) -> bool {
     true
 }
 
+/// The weapon record's `+0x35` bit 0: a new magazine goes in. INFERRED from his action; the bit's writer is not read.
+fn reloads(own: &Own) -> bool {
+    matches!(own.action, crate::fight::RELOAD_IDLE | crate::fight::RELOAD_RUN)
+}
+
 /// `0x584F70`: he is in a stance of cover.
 pub fn in_cover(stance: u32) -> bool {
     matches!(stance, stance::CROUCH_COVER | stance::UPRIGHT_COVER_LEFT | stance::UPRIGHT_COVER_RIGHT)
@@ -88,6 +97,22 @@ enum State {
     Choose,
     /// 2 (`0x55EE20`, `0x55EE50`, `0x55EE80`): he stands where he sees his enemy, and goes after him when he does not.
     Stand,
+    /// 3 (`0x55F070`, `0x55FCE0`, `0x55F0C0`): to his place behind something; he shoots on the way.
+    GoTo,
+    /// 4 (`0x55F120`, `0x55FCE0`, `0x55F150`): he is behind it.
+    Behind,
+    /// 5 (`0x55F390`, `0x55FCE0`, `0x55F3C0`): he steps out.
+    StepOut,
+    /// 6 (`0x55F480`, `0x55FCE0`, `0x55F4B0`): outside, for one burst.
+    Outside,
+    /// 7 (`0x55F5C0`, `0x55FCE0`, `0x55F5F0`): he steps back in.
+    StepIn,
+    /// 8 (`0x55F6B0`, `0x55F700`, `0x55F730`): he throws himself out of it, and has it no more.
+    Dive,
+    /// 9 (`0x55FCE0`, `0x55FCE0`, `0x55FAD0`): it is no cover any more.
+    Lost,
+    /// id 0x11 (`0x55F7C0`, `0x55F7F0`, `0x55F830`): he kneels behind it and gets up for each burst.
+    Popup,
     /// 10 (`0x55FB20`, `0x55EE50`, `0x55FB60`): the same, on one knee.
     Kneel,
     /// 11 (`0x55FCB0`, `0x55FCE0`, `0x55FD10`): he lies down.
@@ -108,8 +133,33 @@ enum Side {
     Right,
 }
 
+/// How far [`State::Popup`] is (`+0xA4`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Up {
+    /// 0: down, behind it.
+    #[default]
+    Down,
+    /// 1: he is down, and waits.
+    Waits,
+    /// 2: up.
+    Rises,
+    /// 3: he is up, for one burst.
+    Stands,
+}
+
+/// The search for a place behind something (`+0x124` bit 4).
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Search {
+    #[default]
+    None,
+    /// Asked for: what [`Place::search`] answers until it is done.
+    Asked(Box<Request>),
+    /// Done, and what it found.
+    Done(Option<Cover>),
+}
+
 /// The record at `inner + 0x130`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     /// `+0x00`: where he wants to stand.
     pub at: Vec3,
@@ -139,8 +189,28 @@ pub struct Place {
     asked: bool,
     /// `+0x124` bit 9: the step has begun.
     stepped: bool,
-    /// `+0x124` bits 0 to 3, which every change of state sets.
+    /// `+0x124` bits 1 to 3, which every change of state sets.
     set: bool,
+    /// `+0x124` bit 0, which every change of state sets: the trigger may go down.
+    fires: bool,
+    /// `+0x10..+0x5C`: the place behind something he has.
+    cover: Option<Cover>,
+    search: Search,
+    /// `+0xB0`: no new search while this is above 0.
+    search_wait: f32,
+    /// `+0xAC`: until the place is looked at again.
+    look: f32,
+    /// `+0x124` bits 5 to 8: the event of the state has been taken.
+    acted: bool,
+    /// `+0x124` bit 14: his trigger has been down outside.
+    fired: bool,
+    up: Up,
+    /// `+0xE4..+0x124`: places he does not take again, and for how long.
+    given_up: [(Vec3, f32); 4],
+    /// `inner + 0x84C`, sixteen at most: where the others he knows were seen last. The fight puts them in.
+    pub others: Vec<Vec3>,
+    /// `inner + 0x50C`: where he was at his last think.
+    was: Vec3,
 }
 
 /// The least the wait of [`State::Choose`] is, and what chance adds (`0xBBB99C`).
@@ -171,6 +241,26 @@ const ASIDE_ROOM: f32 = 2.0;
 const ASIDE_FOR: f32 = 1.0;
 /// Nearer than this to the place (the square, `0xB92B58`) he is there.
 const THERE: f32 = 0.1;
+/// From one search for a place behind something to the next (`0xB9B700`).
+const SEARCH_EVERY: f32 = 5.0;
+/// How near (the square) he is to it when he gets there, and may be to stay, standing and kneeling (`0xB92B58`, `0xB9854C`,
+/// x360 `0x820DABDC`, `0x820B8054`).
+const ARRIVES: f32 = 0.1;
+const STAYS: f32 = 0.25;
+const STAYS_DOWN: f32 = 0.2;
+/// How long he stays behind it (`0xB92874`), and down (`0xBA8990`).
+const BEHIND_FOR: f32 = 2.0;
+const DOWN_FOR: f32 = 3.0;
+/// He gives a place up when he has not moved towards it for this long, and looks at it this often (`0xB92874`).
+const STUCK_FOR: f32 = 2.0;
+const LOOK_EVERY: f32 = 2.0;
+/// How long a place given up is not taken again, and one he dived out of (x360 `0x820BAEEC`, `0x820BB204`); another this near
+/// (the square, x360 `0x820B7B6C`) is the same.
+const GIVEN_UP_FOR: f32 = 10.0;
+const DIVED_FOR: f32 = 20.0;
+const SAME_PLACE: f32 = 4.0;
+/// What a claim is worth at the place itself (x360 `0x820D9F18`); the square of the way there is taken off.
+const CLAIM_WORTH: f32 = 100.0;
 /// The speeds of one without an `Ai` record (`0xDFDDD8`, written at `0x5577C9`).
 pub const PLAIN_SPEEDS: Speeds = Speeds { after: 0.7, fight: 0.7 };
 
@@ -222,6 +312,17 @@ impl Default for Place {
             asked: false,
             stepped: false,
             set: false,
+            fires: false,
+            cover: None,
+            search: Search::None,
+            search_wait: 0.0,
+            look: 0.0,
+            acted: false,
+            fired: false,
+            up: Up::Down,
+            given_up: [(Vec3::ZERO, 0.0); 4],
+            others: Vec::new(),
+            was: Vec3::ZERO,
         }
     }
 }
@@ -233,17 +334,34 @@ pub struct Shot {
     pub clear: bool,
     /// `inner + 0x128` is 4: he is too far away.
     pub far: bool,
+    /// `inner + 0x128` bits 8 to 11 are 3: the trigger is down.
+    pub down: bool,
+    /// `inner + 0x8C` is not above 0: the burst is over.
+    pub over: bool,
 }
 
 impl Place {
     /// The start of a fight at `0x54D1D0`: the first state is [`State::Choose`].
     pub fn start(own: &Own) -> Place {
-        Place { at: own.pos, speed: own.speeds.fight, next: Some((State::Choose, State::None)), ..Place::default() }
+        Place { at: own.pos, was: own.pos, speed: own.speeds.fight, next: Some((State::Choose, State::None)), ..Place::default() }
     }
 
     /// `inner + 0x254` bit 0: the trigger may go down.
     pub fn may_fire(&self) -> bool {
-        self.set
+        self.fires
+    }
+
+    /// The search he waits for: what the cover manager works on (`0x55E759`).
+    pub fn search(&self) -> Option<&Request> {
+        match &self.search {
+            Search::Asked(request) => Some(request),
+            _ => None,
+        }
+    }
+
+    /// The manager's answer.
+    pub fn found(&mut self, cover: Option<Cover>) {
+        self.search = Search::Done(cover);
     }
 
     /// The weapon is aimed, and he looks at his enemy: he stands at his place or moves (`0x54CE0A`..`0x54CE59`).
@@ -268,11 +386,15 @@ impl Place {
 
     /// `0x561490`: one think in the fight with `target`.
     pub fn run(&mut self, own: &Own, target: &Known, shot: Shot, dt: f32, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
-        self.aside -= dt;
+        for left in [&mut self.aside, &mut self.search_wait, &mut self.look].into_iter().chain(self.given_up.iter_mut().map(|g| &mut g.1)) {
+            *left -= dt;
+        }
+        let was = std::mem::replace(&mut self.was, own.pos);
         if self.state != State::None {
             // the posture he is to have against the one he has (`inner + 0x14` bits 17 to 20)
             let has = match own.stance {
-                stance::UPRIGHT => Some(0),
+                // the cover stances count as upright: the original posts no Stand in them (run 1213_070140)
+                stance::UPRIGHT | stance::UPRIGHT_COVER_LEFT | stance::UPRIGHT_COVER_RIGHT | stance::CROUCH_COVER => Some(0),
                 stance::CROUCHED => Some(1),
                 stance::PRONE => Some(2),
                 _ => None,
@@ -287,6 +409,42 @@ impl Place {
                 State::None => {}
                 State::Choose => self.choose(own, target, dt, world, out),
                 State::Stand | State::Kneel => self.stand(own, target, shot, world),
+                State::GoTo => {
+                    if !leave_cover(own, out) && !self.lost(own, target, world) && self.reached(own, was, ARRIVES) {
+                        self.go_on(State::Behind);
+                    }
+                }
+                State::Behind => self.behind(own, target, shot, was, world, out),
+                State::StepOut => {
+                    (self.at, self.away) = (own.pos, 0.0);
+                    let event = self.cover.map_or(0, |c| c.step_out);
+                    if !reloads(own) && self.act(event, own.action == event, out) && !busy(own.action) {
+                        self.go(State::Outside, State::None);
+                    }
+                }
+                State::Outside => self.outside(own, target, shot, world),
+                State::StepIn => {
+                    (self.at, self.away) = (own.pos, 0.0);
+                    let event = self.cover.map_or(0, |c| c.step_in);
+                    let was_in = self.acted;
+                    if self.act(event, own.action == event || in_cover(own.stance), out) && was_in && !busy(own.action) {
+                        self.go(State::Behind, State::None);
+                    }
+                }
+                State::Dive => {
+                    self.at = own.pos;
+                    let event = self.cover.map_or(0, |c| c.step_out);
+                    if self.act(event, own.action == event, out) && !busy(own.action) {
+                        self.go_on(State::Stand);
+                    }
+                }
+                State::Lost => {
+                    self.search_wait = 0.0;
+                    if !leave_cover(own, out) {
+                        self.go(State::Choose, State::None);
+                    }
+                }
+                State::Popup => self.popup(own, target, shot, was, world, out),
                 State::Prone => self.prone(own, target, shot),
                 State::StepAside => self.step_aside(own, target, world, out),
             }
@@ -296,13 +454,34 @@ impl Place {
         if !matches!(self.state, State::None | State::StepAside) {
             self.at = own.pos;
         }
+        match self.state {
+            State::Dive => self.cover = None,
+            State::Popup => out.push(Command::Act(event::EXIT_COVER)),
+            _ => {}
+        }
         (self.state, self.then) = (state, then);
         (self.in_state, self.away, self.held, self.blind) = (0.0, 0.0, 0.0, 0.0);
-        self.set = true;
+        (self.set, self.fires, self.acted) = (true, true, false);
         self.side = Side::Open;
         match state {
             State::None => {}
+            State::GoTo => {
+                self.at = self.cover.map_or(own.pos, |c| c.at);
+                self.speed = own.speeds.fight;
+            }
+            State::Behind | State::Lost => self.at = own.pos,
+            State::StepOut | State::StepIn => (self.at, self.fires) = (own.pos, false),
+            State::Outside => (self.at, self.fired) = (own.pos, false),
+            State::Dive => {
+                (self.at, self.fires) = (own.pos, false);
+                if let Some(c) = self.cover {
+                    self.give_up(c.at, DIVED_FOR);
+                }
+            }
+            State::Popup => (self.at, self.up) = (own.pos, Up::Down),
             State::Choose => {
+                self.search_wait = 0.0;
+                self.search = Search::None;
                 self.at = own.pos;
                 self.wait = (world.unit() + 1.0) * CHOOSE_WAIT;
             }
@@ -327,8 +506,13 @@ impl Place {
             self.wait -= dt;
             return;
         }
-        // `0x55E2B0`: asks for a place behind cover first
-        world.unported("the search for cover in a fight", 0x55_E2B0);
+        if self.seek(own, target) || self.cover.is_some() {
+            self.go(State::GoTo, State::None);
+            return;
+        }
+        if self.search != Search::None {
+            return;
+        }
         let draw = world.draw() % DRAWS;
         let distance = (target.pos - own.pos).with_y(0.0).length();
         let state = if draw < KNEEL_BELOW && distance >= KNEEL_FROM && !own.behavior.no_crouch {
@@ -341,8 +525,188 @@ impl Place {
         self.go(state, State::None);
     }
 
+    /// `0x55E2B0`: asks for a place behind something, one time in five seconds. True when one was found.
+    fn seek(&mut self, own: &Own, target: &Known) -> bool {
+        if own.anchor.is_some_and(|a| a.dist <= MOVES_AT_ALL) {
+            return false;
+        }
+        match std::mem::take(&mut self.search) {
+            Search::Done(found) => {
+                self.search_wait = SEARCH_EVERY;
+                self.cover = found.or(self.cover);
+                return found.is_some();
+            }
+            Search::None if self.cover.is_none() && self.search_wait <= 0.0 && !own.behavior.no_cover => {
+                let (center, radius) = own.anchor.map_or((own.bound_to, cover::FARTHEST), |a| (a.pos, a.dist.min(cover::FARTHEST)));
+                let avoid = self.given_up.iter().filter(|g| g.1 > 0.0).map(|g| g.0).chain(self.others.iter().copied()).take(15).collect();
+                self.search = Search::Asked(Box::new(Request { center, radius, enemy: target.seen_at, avoid }));
+            }
+            other => self.search = other,
+        }
+        false
+    }
+
+    /// `0x5611xx` (x360 `FUN_822C8370`): a place he does not take again for some time.
+    fn give_up(&mut self, at: Vec3, time: f32) {
+        let far = |g: &(Vec3, f32)| (g.0 - at).with_y(0.0).length_squared();
+        let near = (0..4).filter(|&i| self.given_up[i].1 > 0.0).min_by(|&a, &b| far(&self.given_up[a]).total_cmp(&far(&self.given_up[b])));
+        match near.filter(|&i| far(&self.given_up[i]) < SAME_PLACE) {
+            Some(i) => self.given_up[i].1 = time,
+            None => {
+                if let Some(free) = self.given_up.iter_mut().find(|g| g.1 <= 0.0) {
+                    *free = (at, time);
+                }
+            }
+        }
+    }
+
+    /// `0x560ED0` (x360 `FUN_822C7CF0`): what he has is no cover any more; he goes on without.
+    fn lost(&mut self, own: &Own, target: &Known, world: &mut dyn MindWorld) -> bool {
+        let Some(cover) = self.cover else { return false };
+        let worth = CLAIM_WORTH - (cover.at - own.pos).with_y(0.0).length_squared();
+        let keeps = self.away <= STUCK_FOR && cover::covers_from(&cover, target.seen_at) && world.claim(own.guid, &cover, worth);
+        if !keeps {
+            self.give_up(cover.at, GIVEN_UP_FOR);
+        } else {
+            if self.look >= 0.0 {
+                return false;
+            }
+            self.look = LOOK_EVERY;
+            let mut sees = |from: Vec3| world.sees(own.guid, target.guid, from, target.seen_at);
+            if !sees(cover.at) && sees(cover.out_at) {
+                return false;
+            }
+        }
+        self.cover = None;
+        self.go(State::Lost, State::None);
+        true
+    }
+
+    /// `0x563E50` and the square of a distance: he is at his place, or has just gone past it.
+    fn reached(&self, own: &Own, was: Vec3, near: f32) -> bool {
+        let Some(cover) = self.cover else { return false };
+        let past = (cover.at - was).normalize_or_zero().dot((cover.at - own.pos).normalize_or_zero()) < 0.0;
+        past || (cover.at - own.pos).with_y(0.0).length_squared() <= near
+    }
+
+    /// Posts the event of the state until it `took`; whether it has. A place without the event never does.
+    fn act(&mut self, event: u32, took: bool, out: &mut Vec<Command>) -> bool {
+        if !self.acted && event != 0 {
+            out.push(Command::Act(event));
+            self.acted = took;
+        }
+        self.acted
+    }
+
+    /// `0x55F150`
+    fn behind(&mut self, own: &Own, target: &Known, shot: Shot, was: Vec3, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
+        if self.lost(own, target, world) {
+            return;
+        }
+        if !self.reached(own, was, STAYS) {
+            self.go(State::Choose, State::None);
+        }
+        let Some(cover) = self.cover else { return };
+        if self.in_state < BEHIND_FOR || busy(own.action) || reloads(own) {
+            return;
+        }
+        if cover.behind != 0 {
+            self.fires = false;
+            if !self.act(cover.behind, own.action == cover.behind || in_cover(own.stance), out) {
+                return;
+            }
+        }
+        let Some(weapon) = own.weapon else { return };
+        if weapon.low {
+            out.push(Command::Reload { weapon: weapon.guid });
+        } else if !shot.far {
+            match cover.way {
+                Way::SideStep => self.go(State::StepOut, State::None),
+                Way::Dive => self.go(State::Dive, State::None),
+                Way::Popup => self.go(State::Popup, State::None),
+                Way::None => {}
+            }
+        }
+    }
+
+    /// `0x55F4B0`
+    fn outside(&mut self, own: &Own, target: &Known, shot: Shot, world: &mut dyn MindWorld) {
+        if self.lost(own, target, world) {
+            return;
+        }
+        self.at = own.pos;
+        if self.fired {
+            if shot.over {
+                self.grenade(own, world);
+                self.go(State::StepIn, State::None);
+            }
+        } else {
+            self.fired = shot.down;
+        }
+    }
+
+    /// `0x55F830`
+    fn popup(&mut self, own: &Own, target: &Known, shot: Shot, was: Vec3, world: &mut dyn MindWorld, out: &mut Vec<Command>) {
+        if self.lost(own, target, world) {
+            return;
+        }
+        if !self.reached(own, was, STAYS_DOWN) {
+            self.go(State::Lost, State::None);
+            return;
+        }
+        self.at = own.pos;
+        let down = own.stance == stance::CROUCH_COVER;
+        let hit = own.weapon.is_some_and(|w| w.empty) || reloads(own);
+        match self.up {
+            Up::Down => {
+                self.fires = true;
+                if !down {
+                    out.extend(self.cover.map(|c| Command::Act(c.behind)));
+                    self.held = 0.0;
+                } else if !busy(own.action) {
+                    (self.up, self.held) = (Up::Waits, 0.0);
+                }
+            }
+            Up::Waits => {
+                self.fires = false;
+                if self.held > DOWN_FOR && !hit {
+                    self.up = Up::Rises;
+                }
+            }
+            Up::Rises => {
+                self.fires = false;
+                if down {
+                    out.push(Command::Act(event::EXIT_COVER));
+                    self.held = 0.0;
+                } else if !busy(own.action) {
+                    (self.up, self.held, self.fired) = (Up::Stands, 0.0, false);
+                    self.grenade(own, world);
+                }
+            }
+            Up::Stands => {
+                self.fires = true;
+                let over = self.fired && shot.over;
+                self.fired |= shot.down;
+                if over || hit {
+                    self.up = Up::Down;
+                }
+            }
+        }
+    }
+
+    /// `0x55FDC0`
+    fn grenade(&self, own: &Own, world: &mut dyn MindWorld) {
+        if !own.behavior.no_grenades {
+            world.unported("the choice to throw a grenade", 0x55_FDC0);
+        }
+    }
+
     /// `0x55EE80`, `0x55FB60`
     fn stand(&mut self, own: &Own, target: &Known, shot: Shot, world: &mut dyn MindWorld) {
+        if self.state == State::Stand && self.seek(own, target) {
+            self.go(State::GoTo, State::None);
+            return;
+        }
         if shot.far || !shot.clear {
             // with his place out of his anchor's bounds he changes nothing: one under way goes on, and stops the moment he
             // has his shot, as `held` runs meanwhile
@@ -366,9 +730,7 @@ impl Place {
             }
             return;
         }
-        if !own.behavior.no_grenades {
-            world.unported("the choice to throw a grenade", 0x55_FDC0);
-        }
+        self.grenade(own, world);
         if self.in_state > STAND_BEFORE_STEP && self.aside < 0.0 {
             self.go(State::StepAside, State::Stand);
         } else if self.held > STAND_FOR {
