@@ -4871,6 +4871,12 @@ impl Mercs2Game {
         // (`0x4C9970`) and the scripts' pump (`0x4C99A9`), so what they queued this step goes this step. The weapon driver
         // (`0x4C9A1D`) runs in the tick above, before the population (departure). The listener table's population entry
         // `0x501ED0` is the ambient population's.
+        if let Some(sw) = &self.stream {
+            // `Object.Remove`'s placed branch (`0x5CDCED`..`0x4F82A0`) lands here, beside the delete consumer.
+            if let Err(e) = sw.borrow_mut().run_placed_removals() {
+                println!("[unported] Object.Remove placed branch 0x4F82A0: {e}");
+            }
+        }
         {
             let host = self.script_host.borrow();
             let (ambient, stream, reports) = (&mut self.ambient, &self.stream, &self.population_reports);
