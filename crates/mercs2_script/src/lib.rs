@@ -299,6 +299,12 @@ pub trait EngineHost {
         let _ = guid;
         [0.0; 3]
     }
+    /// `Pg.GetObjectsInArea` (`0x005D4910`): the keys of the objects in the box of half-side `radius` around
+    /// `centre`. `filtered` is whether the call passed its fifth argument. A host with no world has none.
+    fn objects_in_area(&mut self, centre: [f32; 3], radius: f32, filtered: bool) -> Vec<u64> {
+        let _ = (centre, radius, filtered);
+        Vec::new()
+    }
     /// `Object.GetYaw` (`0x005CC4E0`): the heading in degrees, `None` when GetTransform (`FUN_00665AF0`) finds no
     /// row for `guid`, which the binding pushes as nil (`0x005CC563` → `0x005CC5B0`).
     fn object_get_yaw(&mut self, guid: u64) -> Option<f32> {
