@@ -1065,9 +1065,6 @@ pub struct Mercs2Game {
     live_spawned: Vec<(mercs2_engine::particles::EmitterId, u32, bool)>,
     /// Effect requests already reported as unplayable, by effect name hash.
     fx_reported: std::collections::BTreeSet<u32>,
-    /// Debris templates a destruction machine asked for while the model was not resident. Counted
-    /// rather than dropped silently — a zero here means every requested piece actually spawned.
-    debris_unresident: usize,
     /// The unported listener completes the human-op drains logged ([`drain_human_ops`]), each once.
     unported_listeners: std::collections::BTreeSet<u32>,
     /// The unported code the controller pass reached ([`Mercs2Game::update_controllers`]), each logged once.
@@ -1418,7 +1415,6 @@ impl Mercs2Game {
             live_puffs: Vec::new(),
             live_spawned: Vec::new(),
             fx_reported: std::collections::BTreeSet::new(),
-            debris_unresident: 0,
             unported_listeners: std::collections::BTreeSet::new(),
             unported_in_controllers: std::collections::BTreeSet::new(),
             wadpath,
@@ -4855,6 +4851,16 @@ impl Mercs2Game {
             let Some((pos, quat)) = frame_of(key) else { continue };
             let deletes = red.auto_delete != 0;
             let starter = mercs2_engine::fx_sim::Starter { duration: if deletes { red.duration } else { 0.0 }, per_metre: red.particles_per_meter };
+            // What a state's script starts is in no list at the start: its effect is read when it is first asked for.
+            if !self.impact_effects.contains_key(&red.effect) && !self.fx_reported.contains(&red.effect) {
+                match stream.borrow_mut().read_effect(red.effect) {
+                    Ok(Some(effect)) => {
+                        self.impact_effects.insert(red.effect, effect);
+                    }
+                    Ok(None) => {}
+                    Err(e) => println!("[fx] the effect 0x{:08X} of template 0x{template:08X} does not read: {e}", red.effect),
+                }
+            }
             let started = match self.impact_effects.get(&red.effect) {
                 Some(effect) => ctx.scene.fx_start_effect(ctx.scope, effect, starter, pos, false),
                 None => Err("it is not in the archive".to_string()),
@@ -4966,41 +4972,10 @@ impl Mercs2Game {
         self.play_spawned_effects(ctx);
         // No port puff is left to show for an impact: its picture and its template's effects are above.
         drop(self.runtime.take_render_impacts());
-        // Destruction side effects. The leaf crate RECORDS these (it can neither spawn entities nor
-        // drive FX); this is where they happen. Both are positioned at the destroyed entity's own
-        // transform — retail resolves a hardpoint for emitters (`FUN_004D28C0`), which we do not have
-        // yet, so the object origin is a documented approximation, not the engine's placement.
-        for intent in self.runtime.gameplay.take_destruction_intents() {
-            let at = ctx
-                .world
-                .borrow()
-                .get::<&Transform>(intent.entity)
-                .map(|t| t.translation)
-                .unwrap_or(Vec3::ZERO);
-            match intent.kind {
-                mercs2_engine::destruction::IntentKind::StartEmitter => {
-                    ctx.scene.fx_start_desc(
-                        ctx.scope,
-                        mercs2_engine::particles::EmitterDesc::impact_fire(),
-                        at.to_array(),
-                    );
-                }
-                mercs2_engine::destruction::IntentKind::CreateObject => {
-                    // Debris — a shed hood, a blown-off turret. `CreateObject` carries five
-                    // arguments and the template slot is not confirmed; `template()` returns the
-                    // last, the only one observed to vary per spawn. We can only realize it if that
-                    // model is already resident; a not-yet-streamed template is counted rather than
-                    // silently dropped, because "debris quietly missing" is exactly the kind of gap
-                    // that reads as working.
-                    match intent.template() {
-                        Some(tpl) if ctx.scene.has_model(ctx.scope, tpl) => {
-                            let t = Transform::from_translation(at);
-                            ctx.world.borrow_mut().spawn((t, ModelRef { model: tpl }));
-                        }
-                        _ => self.debris_unresident += 1,
-                    }
-                }
-            }
+        // The nodes the objects' state machines switched: a wreck for a body, a door that came off.
+        for switches in self.runtime.gameplay.take_node_switches() {
+            let mut states = mercs2_engine::destruction::ScopedScene { scene: &mut *ctx.scene, scope: ctx.scope };
+            mercs2_engine::destruction::show_nodes(&mut states, &switches);
         }
 
         // Projected decals (W5): feed this frame's live decal pool into the `DecalNode` registered in
