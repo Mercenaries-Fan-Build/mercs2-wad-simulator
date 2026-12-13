@@ -97,6 +97,9 @@ pub const HUMAN_TYPE: i32 = 1;
 /// compares (`cmp eax, 2`, `0x44907D`, `0x44920F`).
 pub const CAR_KIND: i32 = 2;
 
+/// The debris owner's vtable (`_DebrisPhysics`: a piece that came off, an ammunition pickup).
+pub const DEBRIS_OWNER: u32 = 0x00BA_95E8;
+
 /// Why a [`ClassRecord`] slot of [`CLASS_RECORDS`] is unset.
 const NOT_IN_THE_CAPTURES: &str = "the captures do not establish";
 
@@ -148,7 +151,10 @@ pub struct ClassRecord {
 /// dynamic prop `0x6D5640` (0), car `0x646200` (2), aircraft `0x7A3100` (4), terrain `0x79F0A0` (0xD),
 /// rope/hook `0x722A30` (9); every captured owner of these classes answers the same (the owner census of
 /// the five captures).
-pub const CLASS_RECORDS: [ClassRecord; 7] = [
+pub const CLASS_RECORDS: [ClassRecord; 8] = [
+    // Read from its build slot `0x00438DF0`, the prop's `0x0043CCD0` but for the speed limit: index 1 (`0x438E51`), quality
+    // 3 (`0x438EC1`), two-pass 0 (`0x438EB5`..`0x438EBB`); `+0xE0` answers 14 (`0x438D90`), `+0xA4` yes.
+    ClassRecord { owner_vtable: DEBRIS_OWNER, name: "debris", layer_record: PROP_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: 14, two_pass: Some(false) },
     ClassRecord { owner_vtable: BOAT_OWNER, name: "boat", layer_record: BOAT_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: false, kind: 10, two_pass: Some(true) },
     ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: STATIC_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(STATIC_QUALITY), attaches_buoyancy: false, kind: 6, two_pass: Some(false) },
     ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: DYNAMIC_PROP_TYPE, two_pass: Some(false) },
@@ -240,6 +246,18 @@ const PROP_MAX_LINEAR_VELOCITY: f32 = 56.0;
 pub fn prop_record(row: &mercs2_formats::physics_components::PropPhysics) -> Result<ClassRecord, String> {
     let second = row.mass != 0.0 && row.has_real_physics != 1;
     Ok(ClassRecord { layer_record: PROP_LAYER_RECORDS[usize::from(second)], quality: Some(PROP_QUALITY), ..*class_record(DYNAMIC_PROP_OWNER)? })
+}
+
+/// The mass and the class record of a dynamic prop's owner, or of a debris owner's ([`DEBRIS_OWNER`]), whose build slot
+/// `0x00438DF0` takes the prop's course with its own record and mass and sets no speed limit. `0x00405F50` finds no
+/// `_PropPhysics` row for debris and keeps the first layer record, unless the entity has the `Label` `0x71246D6D` or
+/// `0x9B6005C0` or bit 3 of its SceneObject `+0x18`, which the port does not ask.
+pub fn movable_record(physics: &crate::worldutil::EntityPhysics) -> Result<(f32, ClassRecord), String> {
+    match (physics.prop, physics.debris_mass) {
+        (Some(row), _) => Ok((row.mass, prop_record(&row)?)),
+        (None, Some(mass)) => Ok((mass, *class_record(DEBRIS_OWNER)?)),
+        (None, None) => Err("built as a dynamic prop without a _PropPhysics row (the owner constructor 0x43CBE0 reads one)".to_string()),
+    }
 }
 
 /// The class record of the owner class whose vtable is `owner_vtable`; a class the table does not
@@ -493,7 +511,7 @@ pub fn fixed_unit(model: &UnitModel, record: &ClassRecord, matrix: Matrix, enabl
 pub const COMPONENT_OWNERS: [(&str, u32); 12] = [
     ("_PropPhysics", DYNAMIC_PROP_OWNER),
     ("_BuildingPhysics", STATIC_OWNER),
-    ("_DebrisPhysics", 0x00BA_95E8),
+    ("_DebrisPhysics", DEBRIS_OWNER),
     ("_BoatPhysics", BOAT_OWNER),
     ("_CarPhysicsV2", CAR_OWNER),
     ("_TankPhysics", 0x00BA_9F68),
@@ -526,6 +544,7 @@ pub fn placed_owner(physics: &crate::worldutil::EntityPhysics) -> PlacedOwner {
     match physics.owner_classes().as_slice() {
         [] | ["_BuildingPhysics"] => PlacedOwner::Static,
         ["_PropPhysics"] => PlacedOwner::Prop,
+        ["_DebrisPhysics"] if physics.debris_mass.is_some() => PlacedOwner::Prop,
         [class] => {
             let vtable = COMPONENT_OWNERS.iter().find(|(c, _)| c == class).map_or(0, |(_, v)| *v);
             PlacedOwner::Out(format!("its physics component {class} builds the owner class 0x{vtable:08X}, which the streamer does not build"))
@@ -584,16 +603,16 @@ pub enum PropUnit {
 /// whose agent is not ported ([`interim_unsupported_prop`]). The first link's body places the unit's
 /// entity ([`HavokGame::insert_unit`]).
 pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::EntityPhysics, matrix: Matrix, enable: EnableBits, groups: SystemGroups, crashable: &[mercs2_formats::physics_components::Crashable]) -> Result<PropUnit, String> {
-    let row = physics.prop.ok_or_else(|| format!("entity 0x{guid:08X} is built as a dynamic prop without a _PropPhysics row (the owner constructor 0x43CBE0 reads one)"))?;
-    let record = prop_record(&row)?;
+    let (mass, record) = movable_record(physics).map_err(|e| format!("entity 0x{guid:08X}: {e}"))?;
+    let debris = record.owner_vtable == DEBRIS_OWNER;
     if let Some(reason) = interim_unsupported(&model.physics, &record, &enable)? {
         return Ok(PropUnit::Interim(reason));
     }
     let (mut built, slots) = build_bodies(&model.physics, &build_args(&record, matrix, enable)?, groups)?;
-    if first_link_sets_motion_type(&built, row.mass) {
+    if first_link_sets_motion_type(&built, mass) {
         return Ok(PropUnit::Interim(format!("node {}: the _PropPhysics Mass is 0 on the first link's body, which moves, for which CreatePhysics calls FUN_0041D490 (hkpRigidBody::setMotionType(7), 0x8D50D0), which is not ported", built[0].node)));
     }
-    first_link_mass(&model.physics, &mut built, row.mass)?;
+    first_link_mass(&model.physics, &mut built, mass)?;
     if let Some(reason) = interim_transform_shape(&built) {
         return Ok(PropUnit::Interim(reason));
     }
@@ -601,7 +620,7 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
         return Ok(PropUnit::Interim(reason));
     }
     let mut bodies = Vec::new();
-    for b in &mut built {
+    for b in built.iter_mut().filter(|_| !debris) {
         b.body.motion.max_linear_velocity = mercs2_physics::hkp::ufloat8::encode(PROP_MAX_LINEAR_VELOCITY);
     }
     built_crash_properties(&model.physics, &mut built, crashable)?;
@@ -618,12 +637,12 @@ pub fn prop_unit(model: &UnitModel, guid: u32, physics: &crate::worldutil::Entit
         .iter()
         .map(|b| {
             let mut a = BuoyancyAction::new();
-            a.init(guid, Some(&b.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0)), &b.body.motion.get_inertia_local(), b.body.motion.mass(), component, Some(DYNAMIC_PROP_TYPE));
+            a.init(guid, Some(&b.shape.get_aabb(&IDENTITY_TRANSFORM, 0.0)), &b.body.motion.get_inertia_local(), b.body.motion.mass(), component, Some(record.kind));
             a
         })
         .collect();
     let gravity = bodies.iter().map(|b| physics.gravity_scale.filter(|_| gravity_scaler::attaches_to(b.body.motion.motion_type)).map(GravityScalerAction::new)).collect();
-    let owner = link_owner(guid, DYNAMIC_PROP_OWNER, physics.uncrushable)?;
+    let owner = link_owner(guid, record.owner_vtable, physics.uncrushable)?;
     Ok(PropUnit::Built(UnitBuild { bodies, groups: slots, buoyancy, gravity, owner, wake_on_add: physics.default_activate.is_some_and(|a| a != 0) }))
 }
 
@@ -14206,7 +14225,7 @@ mod retail {
                 let mut counter = 0;
                 Ok(match prop_unit(u, *key, physics, IDENTITY_MATRIX, u.enable_bits(&u.intact), groups(None, &mut counter), &[])? {
                     PropUnit::Built(b) => {
-                        let (n, moved) = links_reordered(u, &prop_record(&physics.prop.expect("a built dynamic prop has its _PropPhysics row"))?)?;
+                        let (n, moved) = links_reordered(u, &movable_record(physics)?.1)?;
                         if n > 1 {
                             multi_link.insert((*model, "dynamic prop"));
                         }
