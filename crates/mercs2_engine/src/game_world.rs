@@ -3616,7 +3616,14 @@ impl StreamingWorld {
         if nodes.is_empty() {
             return Ok(0);
         }
-        let model = world.get::<&mercs2_core::ModelRef>(e).map_err(|_| format!("part switch: 0x{key:08X} has no model"))?.model;
+        self.switch_nodes(scene, world, key, e, &nodes, on, part)
+    }
+
+    /// The enable of each node of `key`'s model named by `nodes` (hashes), in the entity's render state and the
+    /// `Destructible`'s node table when it has one ([`Self::switch_vehicle_part`]'s tail). `part` only keys the once-only
+    /// log of a node the model lacks. Returns how many nodes it set.
+    pub fn switch_nodes(&mut self, scene: &mut crate::scene::Scene, world: &mercs2_core::World, key: u32, e: mercs2_core::Entity, nodes: &[u32], on: bool, part: u32) -> Result<usize, String> {
+        let model = world.get::<&mercs2_core::ModelRef>(e).map_err(|_| format!("node switch: 0x{key:08X} has no model"))?.model;
         if !self.model_node_hashes.contains_key(&model) {
             let container = wad::extract_container(&mut self.wad, model).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
             let hashes = mercs2_formats::orchestrator::parse_hier(&container).iter().map(|n| n.hash).collect();
@@ -3629,10 +3636,10 @@ impl StreamingWorld {
             _ => vec![true; hashes.len()],
         };
         let mut set = 0;
-        for node in nodes {
+        for &node in nodes {
             let Some(i) = hashes.iter().position(|&h| h == node) else {
                 if self.part_switch_unbound.insert((node, part)) {
-                    eprintln!("[parts] 0x5139D0: model 0x{model:08X} has no node 0x{node:08X} that part {part} of 0x{parent:08X} names");
+                    eprintln!("[parts] model 0x{model:08X} has no node 0x{node:08X} (switch of 0x{key:08X}, part {part})");
                 }
                 continue;
             };
