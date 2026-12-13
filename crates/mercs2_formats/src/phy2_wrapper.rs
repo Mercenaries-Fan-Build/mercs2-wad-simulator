@@ -1,17 +1,18 @@
 //! The `PHY2` chunk's records past its Havok packfile, as pc-v10's body construction reads them: the node
 //! tree, each node's mass record and shape record, and the packfile objects the shape records name.
 //!
-//! A `PHY2` body is `[48-byte header][Havok 5.5 packfile][records][trailer]`. The records are three arrays
+//! A `PHY2` body is `[48-byte header][Havok 5.5 packfile][records][trailer]`. The records are four arrays
 //! back to back, their counts in the header:
 //!
 //! ```text
 //! header +0x08  node count     nodes, 68 B each,   framed 0xAAAAAAAA … 0xBBBBBBBB (+0x40)
 //! header +0x0C  mass count     masses, 108 B each, framed 0xCCCCCCCC … 0xDDDDDDDD (+0x68)
 //! header +0x10  shape count    shapes, 108 B each, framed 0xEEEEEEEE … 0xFFFFFFFF (+0x68)
+//! header +0x14  joint count    joints, 280 B each, framed 0xAAAABBBB … 0xAAAACCCC (+0x114)
 //! header +0x20  packfile size  the records start at 48 + this
 //! ```
 //!
-//! The trailer after the shape array holds the arrays some shape records point at (their `+0x04`,
+//! The trailer after the joint array holds the arrays some shape records point at (their `+0x04`,
 //! `+0x0C`, `+0x4C` words; the `WpMeshShape16` vertex pool, [`crate::havok::MeshShape`]); body
 //! construction reads none of it.
 //!
@@ -40,6 +41,8 @@ pub const NODE_LEN: usize = 68;
 pub const MASS_LEN: usize = 108;
 /// A shape record's size.
 pub const SHAPE_LEN: usize = 108;
+/// A joint record's size.
+pub const JOINT_LEN: usize = 280;
 
 const NODE_START: u32 = 0xAAAA_AAAA;
 const NODE_END: u32 = 0xBBBB_BBBB;
@@ -47,6 +50,8 @@ const MASS_START: u32 = 0xCCCC_CCCC;
 const MASS_END: u32 = 0xDDDD_DDDD;
 const SHAPE_START: u32 = 0xEEEE_EEEE;
 const SHAPE_END: u32 = 0xFFFF_FFFF;
+const JOINT_START: u32 = 0xAAAA_BBBB;
+const JOINT_END: u32 = 0xAAAA_CCCC;
 /// A pointer word that stands for null.
 const NULL: u32 = 0xFFFF_FFFF;
 
@@ -63,8 +68,10 @@ pub struct Phy2Header {
     pub mass_count: u32,
     /// `+0x10`.
     pub shape_count: u32,
-    /// `+0x14`, `+0x18`, `+0x1C`: not read by body construction.
-    pub words14: [u32; 3],
+    /// `+0x14`.
+    pub joint_count: u32,
+    /// `+0x18`, `+0x1C`: not read by body construction.
+    pub words18: [u32; 2],
     /// `+0x20`: the packfile's byte size.
     pub packfile_size: u32,
     /// `+0x24`..`+0x2F`.
@@ -86,8 +93,8 @@ pub struct Node {
     pub mass: Option<usize>,
     /// `+0x2C` the node's shape record.
     pub shape: Option<usize>,
-    /// `+0x30`: not read by body construction (null in every shipped node, `tests/phy2_wrapper_retail.rs`).
-    pub word30: u32,
+    /// `+0x30` the joint that holds the node's body to the body [`JointRecord::other`] names.
+    pub joint: Option<usize>,
     /// `+0x34`.
     pub parent: Option<usize>,
     /// `+0x38`.
@@ -158,6 +165,33 @@ impl ShapeRecord {
     }
 }
 
+/// A joint record (280 bytes), as `0x41A1D0` and its builders `0x418760` (kind 4) and `0x4194F0` (kind 5) read it. Its
+/// points and axes are in the space of the body of the node that names it (body A); body B is [`Self::other`]'s.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointRecord {
+    /// `+0x04` the node of body B.
+    pub other: Option<usize>,
+    /// `+0x08` the kind `0x41A1D0` switches on: 4 a hinge, 5 a ragdoll joint; 3, 7, 8 and 9 have other builders.
+    pub kind: u32,
+    /// `+0x0C` the pivot.
+    pub pivot: [f32; 3],
+    /// `+0x28`, `+0x2C` the twist's limits, `+0x30`, `+0x34` the cone's two sides, `+0x38`, `+0x3C` the plane's limits
+    /// (degrees, kind 5).
+    pub twist: [f32; 2],
+    pub cone: [f32; 2],
+    pub plane: [f32; 2],
+    /// `+0x40` the twist axis and `+0x4C` the plane axis (kind 5).
+    pub twist_axis: [f32; 3],
+    pub plane_axis: [f32; 3],
+    /// `+0x58` the friction torque.
+    pub friction: f32,
+    /// `+0x5C` nonzero: the hinge has limits (kind 4).
+    pub limited: bool,
+    /// `+0x60`, `+0x64` the hinge's range (degrees), `+0x68` its axis (kind 4; the builder negates it).
+    pub hinge: [f32; 2],
+    pub hinge_axis: [f32; 3],
+}
+
 /// The records of one `PHY2` body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Phy2Records {
@@ -165,6 +199,7 @@ pub struct Phy2Records {
     pub nodes: Vec<Node>,
     pub masses: Vec<MassRecord>,
     pub shapes: Vec<ShapeRecord>,
+    pub joints: Vec<JointRecord>,
     /// The body offset where the records start (48 + packfile size).
     pub records_start: usize,
     /// The trailer's length.
@@ -200,7 +235,8 @@ pub fn parse_phy2_records(body: &[u8]) -> Result<Phy2Records, String> {
         node_count: h(2)?,
         mass_count: h(3)?,
         shape_count: h(4)?,
-        words14: [h(5)?, h(6)?, h(7)?],
+        joint_count: h(5)?,
+        words18: [h(6)?, h(7)?],
         packfile_size: h(8)?,
         words24: [h(9)?, h(10)?, h(11)?],
     };
@@ -211,9 +247,10 @@ pub fn parse_phy2_records(body: &[u8]) -> Result<Phy2Records, String> {
     let records_start = HEADER_LEN + raw.size;
     let mass_start = records_start + NODE_LEN * header.node_count as usize;
     let shape_start = mass_start + MASS_LEN * header.mass_count as usize;
-    let records_end = shape_start + SHAPE_LEN * header.shape_count as usize;
+    let joint_start = shape_start + SHAPE_LEN * header.shape_count as usize;
+    let records_end = joint_start + JOINT_LEN * header.joint_count as usize;
     if records_end > body.len() {
-        return Err(format!("PHY2 0x{:08X}: {} nodes, {} masses, {} shapes end at {records_end}, past the {}-byte body", header.name_hash, header.node_count, header.mass_count, header.shape_count, body.len()));
+        return Err(format!("PHY2 0x{:08X}: {} nodes, {} masses, {} shapes, {} joints end at {records_end}, past the {}-byte body", header.name_hash, header.node_count, header.mass_count, header.shape_count, header.joint_count, body.len()));
     }
     let tag = format!("PHY2 0x{:08X}", header.name_hash);
     let index_of = |p: u32, start: usize, len: usize, count: u32, what: &str| -> Result<Option<usize>, String> {
@@ -247,7 +284,7 @@ pub fn parse_phy2_records(body: &[u8]) -> Result<Phy2Records, String> {
             hier_index: w(0x24)? as i32,
             mass: index_of(w(0x28)?, mass_start, MASS_LEN, header.mass_count, &format!("node {i} mass"))?,
             shape: index_of(w(0x2C)?, shape_start, SHAPE_LEN, header.shape_count, &format!("node {i} shape"))?,
-            word30: w(0x30)?,
+            joint: index_of(w(0x30)?, joint_start, JOINT_LEN, header.joint_count, &format!("node {i} joint"))?,
             parent: node_ptr(0x34, "parent")?,
             first_child: node_ptr(0x38, "first child")?,
             next_sibling: node_ptr(0x3C, "next sibling")?,
@@ -290,7 +327,29 @@ pub fn parse_phy2_records(body: &[u8]) -> Result<Phy2Records, String> {
         };
         shapes.push(ShapeRecord { words, materials });
     }
-    Ok(Phy2Records { header, nodes, masses, shapes, records_start, trailer_len: body.len() - records_end })
+    let mut joints = Vec::with_capacity(header.joint_count as usize);
+    for i in 0..header.joint_count as usize {
+        let o = joint_start + JOINT_LEN * i;
+        frame(o, JOINT_START, 0x114, JOINT_END, &format!("joint {i}"))?;
+        let w = |off: usize| u32_at(body, o + off, &tag);
+        let f = |off: usize| f32_at(body, o + off, &tag);
+        let f3 = |off: usize| -> Result<[f32; 3], String> { Ok([f(off)?, f(off + 4)?, f(off + 8)?]) };
+        joints.push(JointRecord {
+            other: index_of(w(0x04)?, records_start, NODE_LEN, header.node_count, &format!("joint {i} other body"))?,
+            kind: w(0x08)?,
+            pivot: f3(0x0C)?,
+            twist: [f(0x28)?, f(0x2C)?],
+            cone: [f(0x30)?, f(0x34)?],
+            plane: [f(0x38)?, f(0x3C)?],
+            twist_axis: f3(0x40)?,
+            plane_axis: f3(0x4C)?,
+            friction: f(0x58)?,
+            limited: w(0x5C)? != 0,
+            hinge: [f(0x60)?, f(0x64)?],
+            hinge_axis: f3(0x68)?,
+        });
+    }
+    Ok(Phy2Records { header, nodes, masses, shapes, joints, records_start, trailer_len: body.len() - records_end })
 }
 
 /// The packfile of a `PHY2` body: the slice from its magic to the body's end (the `WpMeshShape16` decode
