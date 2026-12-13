@@ -60,16 +60,105 @@ struct Person {
     /// Diagnostic: the widest a joint has opened (m), and whether his rest was reported.
     widest_gap: f32,
     reported: bool,
+    /// The seconds since it started (the controller's timer `+0x28` / `+0x2C`).
+    age: f32,
 }
+
+/// A shove a person's RagdollController holds (`+0x1BC` the impulse, `+0x1C8` the point, `+0x1D8` the frames it still keeps).
+#[derive(Clone, Copy, Debug)]
+struct Shove {
+    impulse: Vec3,
+    point: Vec3,
+    frames: u32,
+}
+
+/// `[0x00B9B724]`: the size of the shove a round's hit posts (`0x00525CE0`).
+pub const ROUND_SHOVE: f32 = 40.0;
+/// `[0x00DF9EF8]`, `[0x00DF9F00]`: a shove's factor and its most.
+const SHOVE_FACTOR: f32 = 1.5;
+const SHOVE_MOST: f32 = 120.0;
+/// `[0x00DF9EFC]` · `[0x00B97EEC]`: the least a shove points his way up.
+const SHOVE_UP: f32 = 50.0 * 0.01;
+/// `[0x00DF9F04]`: the share of the body nearest the point.
+const NEAREST_SHARE: f32 = 3.0;
+/// `[0x00B92B58]`: a shove's part a body takes for each kilogram; `[0x00BCDB94]`: the most it takes.
+const SHOVE_PER_MASS: f32 = 0.1;
+const SHOVE_MOST_PER_MASS: f32 = 150.0;
+/// `[0x00DF9F10]`, `[0x00DF9F08]`, `[0x00DF9F0C]`: in its first 0.8 s a ragdoll falls with 0.2 rising to 3 times the gravity more.
+const HEAVY_SECONDS: f32 = 0.8;
+const HEAVY_FROM: f32 = 0.2;
+const HEAVY_TO: f32 = 3.0;
 
 /// The process's ragdolls: the template `[0x1175070]` and every person's.
 #[derive(Default)]
 pub struct Ragdolls {
     template: Option<RagdollTemplate>,
     people: HashMap<u32, Person>,
+    shoves: HashMap<u32, Shove>,
 }
 
 impl Ragdolls {
+    /// Where `guid`'s ragdoll is: its hips' body.
+    pub fn position(&self, world: &HavokWorld, guid: u32) -> Option<Vec3> {
+        self.people.get(&guid).map(|p| world.motion(p.instance.bodies[0]).transform().0)
+    }
+
+    /// The up of `guid`'s entity while his ragdoll places it.
+    pub fn up(&self, world: &HavokWorld, guid: u32) -> Option<Vec3> {
+        self.people.get(&guid).map(|p| world.motion(p.instance.bodies[0]).transform().1 * Vec3::Y)
+    }
+
+    /// `0x006919A0` (RagdollController slot `+0x3C`): `guid` is shoved by `size` along `dir` at `point`. The controller keeps
+    /// the last shove for four frames, in which his ragdoll must be in the world. One that points too little along `up` is
+    /// turned towards it.
+    pub fn hit(&mut self, guid: u32, size: f32, dir: Vec3, point: Vec3, up: Vec3) {
+        let mut impulse = dir * (size * SHOVE_FACTOR).min(SHOVE_MOST);
+        let way = impulse.normalize_or_zero();
+        let along = way.dot(up);
+        if along < SHOVE_UP {
+            impulse = (way + up * (SHOVE_UP - along)).normalize_or_zero() * impulse.length();
+        }
+        self.shoves.insert(guid, Shove { impulse, point, frames: 4 });
+    }
+
+    /// `0x00691EE0` and `0x006920B0`, the part of the controllers' update `0x00691390` that moves the bodies: the added
+    /// gravity of a fresh ragdoll, then the kept shove. Every body takes a share of it by its distance from the body
+    /// nearest the point, that one the most, each at the middle between the two.
+    pub fn impulses(&mut self, world: &mut HavokWorld, dt: f32) {
+        let g = world.world.gravity;
+        for p in self.people.values_mut().filter(|p| p.instance.in_world()) {
+            if dt < SHOVE_PER_MASS && p.age < HEAVY_SECONDS {
+                let t = p.age / HEAVY_SECONDS;
+                let more = ((1.0 - t * t) * HEAVY_FROM + HEAVY_TO * t * t) * dt;
+                for &b in &p.instance.bodies {
+                    let m = world.motion_mut(b);
+                    let f = more * m.mass();
+                    m.apply_linear_impulse([g[0] * f, g[1] * f, g[2] * f, 0.0]);
+                }
+            }
+            p.age += dt;
+        }
+        self.shoves.retain(|guid, s| {
+            let Some(p) = self.people.get(guid).filter(|p| p.instance.in_world()) else {
+                s.frames -= 1;
+                return s.frames > 0;
+            };
+            let at: Vec<Vec3> = p.instance.bodies.iter().map(|&b| world.motion(b).center_of_mass()).collect();
+            let Some(near) = (0..at.len()).min_by(|&a, &b| at[a].distance_squared(s.point).total_cmp(&at[b].distance_squared(s.point))) else { return false };
+            for (k, &b) in p.instance.bodies.iter().enumerate() {
+                let share = if k == near { NEAREST_SHARE } else { (0.5 * (2.0 - at[k].distance(at[near]))).clamp(0.25, 1.0).powi(2) };
+                world.activate(b);
+                let m = world.motion_mut(b);
+                let mass = m.mass();
+                let j = (s.impulse * share * SHOVE_PER_MASS * mass).clamp_length_max(SHOVE_MOST_PER_MASS * mass);
+                let point = (at[k] + at[near]) * 0.5;
+                m.apply_point_impulse([j.x, j.y, j.z, 0.0], [point.x, point.y, point.z, 0.0]);
+            }
+            println!("[ragdoll] human 0x{guid:08X}: shoved by {:.1} along ({:.2}, {:.2}, {:.2}), hips now at {:.1} m/s", s.impulse.length(), s.impulse.x, s.impulse.y, s.impulse.z, world.motion(p.instance.bodies[0]).linear_velocity().length());
+            false
+        });
+    }
+
     /// Build the template from the shipped model ([`mercs2_physics::hkp::ragdoll::RAGDOLL_MODEL`]).
     pub fn load(&mut self, model: &ModelPhysics) -> Result<(), String> {
         self.template = Some(RagdollTemplate::build(model)?);
@@ -213,7 +302,7 @@ fn start(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, guid: u3
         instance.largest_gap(world),
         speeds.iter().flatten().map(|v| v.length()).fold(0.0, f32::max)
     );
-    game.ragdolls.people.insert(guid, Person { instance, to_person, rest_point: bodies[0].translation, still: 0.0, widest_gap: 0.0, reported: false });
+    game.ragdolls.people.insert(guid, Person { instance, to_person, rest_point: bodies[0].translation, still: 0.0, widest_gap: 0.0, reported: false, age: 0.0 });
     ecs.insert_one(entity, Ragdolled).map_err(|e| e.to_string())
 }
 
