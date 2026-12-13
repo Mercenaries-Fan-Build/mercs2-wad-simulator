@@ -1558,6 +1558,7 @@ mod tests {
             physical_recoil: lef(&p, 0x58),
             aim_cap_player: lef(&p, 0x5C),
             aim_cap_ai: lef(&p, 0x60),
+            shooter: le32(&p, 0x68),
         };
         let rth = RtHuman {
             facing: Vec3::from(v3(&h, 0x00)),
