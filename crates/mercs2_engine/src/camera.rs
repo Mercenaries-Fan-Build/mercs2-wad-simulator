@@ -849,6 +849,37 @@ pub fn car_pose(view: &crate::vehicle::camera::CarView) -> Pose {
 /// `FUN_00401630`), and the turret direction is not read.
 pub const REST_AIM_PITCH: f32 = 0.396_619_32;
 
+/// The offset of the pitch clamp (`FUN_00723750`'s last argument, `asin` of the turret direction's y): STAND-IN,
+/// the capture's `+0x61C` at the row's minimum, -0.16181274, less the row's -0.15.
+pub const PITCH_CLAMP_OFFSET: f32 = -0.011_812_74;
+
+/// The turret camera's aim, `+0x618` (yaw) and `+0x61C` (pitch).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TurretAim {
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl TurretAim {
+    /// A gunner takes the gun: yaw 0, pitch [`REST_AIM_PITCH`].
+    pub fn seated() -> TurretAim {
+        TurretAim { yaw: 0.0, pitch: REST_AIM_PITCH }
+    }
+
+    /// `FUN_00723140`: `+0x618 += YawSpeed * yaw_in * dt`, `+0x61C += PitchSpeed * pitch_in * dt`, then each
+    /// held to its row's limits (`FUN_00723750`, `0x723140` lines 92-113). `yaw_in` and `pitch_in` are
+    /// `+0x648` and `+0x630`: STAND-IN, the look records as they come (stick right / up positive, the mouse x
+    /// 0.25 held to +-1) with the sign the capture shows (`vehicles/gunner_turn`: LookRight holds the yaw at
+    /// -0.75, LookUp takes the pitch down to its minimum); the exe's response curve (`FUN_0070D4C0` with the
+    /// row's inertias, `FUN_007239C0`'s aim assist) is not ported. The pitch limits sit [`PITCH_CLAMP_OFFSET`]
+    /// off the row's (the clamp's offset is the turret direction's asin, `FUN_00401630`, not read); the yaw's is 0.
+    pub fn step(&mut self, gun: &crate::vehicle::GunMount, yaw_in: f32, pitch_in: f32, dt: f32) {
+        let c = &gun.camera;
+        self.yaw = (self.yaw - c.yaw_speed * yaw_in * dt).clamp(c.yaw_min, c.yaw_max);
+        self.pitch = (self.pitch - c.pitch_speed * pitch_in * dt).clamp(c.pitch_min + PITCH_CLAMP_OFFSET, c.pitch_max + PITCH_CLAMP_OFFSET);
+    }
+}
+
 /// The turret camera's place and look (class 9, `FUN_00723140` with `FUN_00723840`): the base look runs
 /// from `CameraOffset` to `FocusOffset` (`d`, its length `L`); the camera looks `aim_pitch - asin(d.y / L)`
 /// down (`0x723413`: the aim pitch plus `-asin(d.y / L)`, which the base returns with `[0xDFDB5C]` = -1),
@@ -865,9 +896,11 @@ pub fn turret_camera_pose(gun: &crate::vehicle::GunMount, pivot_local: Vec3, ent
     let base_pitch = if length > 0.0 { -(d.y / length).asin() } else { 0.0 };
     let pitch = aim_pitch + base_pitch;
     let forward = aim * Vec3::new(0.0, -pitch.sin(), pitch.cos());
-    // The focus is `FocusOffset` from the pivot; the camera sits `L` back along the look at the focus' height
-    // (INFERRED from the capture: the eye is the focus plus (0, 0, -L) in the gun's frame, not along the pitched look).
-    let eye = pivot + aim * Vec3::new(f.x, f.y, f.z - length);
+    // The focus is `FocusOffset` from the pivot, turned by the yaw; the camera sits `L` back along the look from it
+    // (`0x723140` lines 120-136: the focus less the look's forward times `L`). PROVEN against the capture
+    // `vehicles/gunner_turn`: the eye's height falls 0.96 m between the aim pitch 0.3966 and -0.1618, L times the
+    // change of the look's y.
+    let eye = pivot + aim * f - forward * length;
     (eye, forward)
 }
 
