@@ -211,13 +211,16 @@ pub type WorldSpawnRound<'s> = dyn FnMut(&mut World, u32, &WeaponFrame, &mut Rou
 /// What the fire path calls outside this crate: lookups of other records and the posts it makes, each the exe's
 /// call named on its method.
 pub trait FireHost {
-    /// `FUN_004350E0` on the RuntimeWeaponProjectile's handle `+0x00`: the weapon's RuntimeSceneObject record.
+    /// `FUN_004350E0` on the RuntimeWeaponProjectile's handle `+0x00`: the RuntimeSceneObject record of `weapon`, the
+    /// handle key the fire path passes ([`RuntimeWeaponProjectile::handle`], `+0x04`), which is the weapon's own key
+    /// except for a mounted gun with neither Equipment nor ModelName (its link owner's).
     fn weapon_record(&self, weapon: u32) -> Result<Option<WeaponRecord>, String>;
     /// The weapon's own frame: its RuntimeSceneObject record's, else its SceneObject row's (`FUN_00665AF0`).
     fn weapon_frame(&self, weapon: u32) -> Result<WeaponFrame, String> {
         Err(format!("weapon 0x{weapon:08X}: FUN_0051A4A0 0x0051A547: this host holds no frame of it"))
     }
-    /// `0x00688770` on the model instance of the weapon's RuntimeSceneObject record (`+0x30`): the node `hash`'s
+    /// `0x00688770` on the model instance of the RuntimeSceneObject record of `weapon` (the handle key, as
+    /// [`Self::weapon_record`]; `+0x30`): the node `hash`'s
     /// matrix, D3D row-major, when the lookup answers above 0.
     fn weapon_node(&mut self, weapon: u32, hash: u32) -> Result<Option<[f32; 16]>, String>;
     /// The owner's PhysicsActor row (`0x017BF888`, `0x0051A8D0`): whether it holds an object whose vtable `+0xE0`
@@ -478,20 +481,23 @@ pub fn can_fire_now(rw: &RuntimeWeapon, guard: u32) -> bool {
 }
 
 /// `FUN_0051A4A0(out, guid, hash)` (`eax` = the RuntimeWeaponProjectile): the muzzle frame. `hash` 0 takes the
-/// RWP's hard point (`+0x34`). With a hard point, the weapon's record's model answers the node
-/// ([`FireHost::weapon_node`]): its row 3 the position, counter 1, `FUN_008231D0` the rotation, copied into `out`
-/// (`FUN_00824790`). A hard point or flag `0x10` on a weapon without a record is retail's null read (`0x0051A4E9`,
-/// `0x0051A551`; retail defect catalog 86), an error. A hard point the model does not have (the Stinger's) leaves the weapon's
-/// own frame: the record's under RWP flag `0x10` (`0x0051A547`), else GetTransform's `FUN_00665AF0` with the counter one up
-/// (`0x0051A55F`–`0x0051A5AF`) ([`FireHost::weapon_frame`]).
+/// RWP's hard point (`+0x34`). The record, model and frame are those of the RWP's handle key (`rwp.handle`, `+0x04`),
+/// not of `guid`: a mounted gun with no ModelName row fires through its link owner's model and frame, as retail does
+/// by the same handle (`0x00666370`–`0x006663B4`). `guid` names the weapon in errors. With a hard point, the handle's
+/// record's model answers the node ([`FireHost::weapon_node`]): its row 3 the position, counter 1, `FUN_008231D0` the
+/// rotation, copied into `out` (`FUN_00824790`). A hard point or flag `0x10` on a handle without a record is retail's
+/// null read (`0x0051A4E9`, `0x0051A551`; retail defect catalog 86), an error. A hard point the model does not have (the
+/// Stinger's) leaves the handle's own frame: the record's under RWP flag `0x10` (`0x0051A547`), else GetTransform's
+/// `FUN_00665AF0` with the counter one up (`0x0051A55F`–`0x0051A5AF`) ([`FireHost::weapon_frame`]).
 pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u32, hash: u32, out: &mut WeaponFrame, host: &mut H) -> Result<(), String> {
-    let record = host.weapon_record(guid)?;
+    let handle = rwp.handle;
+    let record = host.weapon_record(handle)?;
     let hash = if hash != 0 { hash } else { rwp.hard_point };
     if hash != 0 {
         if record.is_none() {
-            return Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A4E9 reads the model instance of a RuntimeSceneObject record the weapon does not have, which retail reads through null"));
+            return Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A4E9 reads the model instance of the RuntimeSceneObject record of handle 0x{handle:08X}, which the weapon does not have; retail reads it through null"));
         }
-        if let Some(m) = host.weapon_node(guid, hash)? {
+        if let Some(m) = host.weapon_node(handle, hash)? {
             let node = WeaponFrame { pos: [m[12], m[13], m[14]], stamp: 1, quat: matrix_to_quaternion(&m) };
             copy_frame(out, &node);
             return Ok(());
@@ -499,12 +505,12 @@ pub fn muzzle_frame<H: FireHost + ?Sized>(rwp: &RuntimeWeaponProjectile, guid: u
     }
     if rwp.flags & RWP_SCENE_OBJECT != 0 {
         if record.is_none() {
-            return Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A551 copies the frame of a RuntimeSceneObject record the weapon does not have, which retail reads through null"));
+            return Err(format!("weapon 0x{guid:08X}: FUN_0051A4A0 0x0051A551 copies the frame of the RuntimeSceneObject record of handle 0x{handle:08X}, which the weapon does not have; retail reads it through null"));
         }
-        copy_frame(out, &host.weapon_frame(guid)?);
+        copy_frame(out, &host.weapon_frame(handle)?);
         return Ok(());
     }
-    let frame = host.weapon_frame(guid)?;
+    let frame = host.weapon_frame(handle)?;
     *out = WeaponFrame { stamp: out.stamp.wrapping_add(1), ..frame };
     Ok(())
 }
@@ -906,7 +912,7 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
     if rw.fire_delay > 0.0 {
         return Ok(false);
     }
-    let Some(record) = host.weapon_record(guid)? else { return Ok(false) };
+    let Some(record) = host.weapon_record(rwp.handle)? else { return Ok(false) };
     if rwp.barrel_cycle != 0xFF {
         return Err(format!("weapon 0x{guid:08X}: FUN_0051E550 0x0051E678: the barrel cycle is not ported"));
     }
@@ -1004,7 +1010,7 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
             let effects = host.weapon_effects(guid)?;
             if rwp.flags & 0x0200 != 0 {
                 if let Some(fx) = effects {
-                    if let Some(frame) = host.weapon_node(guid, fx.muzzle_flash_hardpoint)? {
+                    if let Some(frame) = host.weapon_node(rwp.handle, fx.muzzle_flash_hardpoint)? {
                         host.muzzle_flash(MuzzleFlash {
                             owner: rw.owner,
                             weapon: guid,
@@ -1017,7 +1023,7 @@ pub fn fire_rounds<H: FireHost + ?Sized>(
             }
             if rwp.flags & 0x0100 != 0 {
                 if let Some(fx) = effects {
-                    if let Some(frame) = host.weapon_node(guid, fx.shell_eject_hardpoint)? {
+                    if let Some(frame) = host.weapon_node(rwp.handle, fx.shell_eject_hardpoint)? {
                         host.shell_eject(guid, fx.shell_eject_template, frame)?;
                     }
                 }
@@ -1577,6 +1583,7 @@ mod tests {
             state: rw[0x32],
         };
         let rwp = RuntimeWeaponProjectile {
+            handle: le32(&p, 0x04),
             scatter: gate_weapon(scatter, w[1], line).scatter,
             ammo_template: le32(&p, 0x30),
             hard_point: le32(&p, 0x34),
