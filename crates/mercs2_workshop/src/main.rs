@@ -137,6 +137,7 @@ mod statenamer; // Name a clip's unnamed table values while it plays, written to
 mod texenc;
 mod texpng;
 mod ui_state;
+mod viewport_env; // The model viewport's sky: a level's atmosphere, read by the engine's own loaders (Workshop only)
 
 use mercs2_engine::{mesh, wad};
 
