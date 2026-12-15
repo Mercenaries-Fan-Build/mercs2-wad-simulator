@@ -6964,9 +6964,10 @@ impl StreamingWorld {
     ///    false → false (`0x53A04C`);
     /// 3. the third argument 0: no hijack (`0x53A067` → `0x53A081`; `0x6CD880` is not asked);
     /// 4. the seat's rider, its first RiderLink row (`0x648D80` on index 1 `0xDF843C`, attached `[0xDF8468]`): one other
-    ///    than `rider` goes to `FUN_00538F00` (`0x53A0BD`, `jmp [0x245F900]`: VM, `0x02469CD0` in the mid-mission capture,
-    ///    `0x024F1860` in the new-game one, `reads2.txt`; not read): the port stops there with an error naming it. None
-    ///    (or `rider` itself): [`Self::seat_bound_for`] true → false (`0x53A10B`);
+    ///    than `rider` is compared with `rider` by `FUN_00538F00` ([`Self::compare_players`], `0x53A0BD`; a negative answer
+    ///    refuses, `0x53A1F1` → false; otherwise the sitter is put out first by the immediate exit `0x53AD30(sitter, 1)`
+    ///    ([`Self::immediate_exit`], `0x53A0F3`) and the bound test is skipped).
+    ///    None (or `rider` itself): [`Self::seat_bound_for`] true → false (`0x53A10B`);
     /// 5. a seat of the rider's own other than `seat` ([`Self::seat_of_rider`], `0x53A111..0x53A13A`) is left first: the
     ///    immediate exit `0x53AD30(rider, 1)` ([`Self::immediate_exit`]);
     /// 6. the seat link ([`Self::seat_link`], `0x53A14D`);
@@ -12269,6 +12270,62 @@ mod terrain_texture_tests {
                 tile.terrainmesh_hash,
                 field.tile_count()
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod seat_taken_tests {
+    /// Game-gated: built by the `retail` feature, reads the retail `vz.wad` named by the repo-root
+    /// `.mercs2-local.toml`, and fails when it is absent.
+    #[cfg(feature = "retail")]
+    mod retail {
+        use super::super::*;
+        use std::{cell::RefCell, rc::Rc};
+
+        /// `FUN_00538F00` through the immediate seat (`0x53A0BD`, [`StreamingWorld::compare_players`]) on the placed
+        /// vehicle `0x00122502`'s seat and its rider (the layer `0x50B3FC92` fixture of the destroy test). A sitter with a
+        /// Players row keeps the seat from a rider with none: the answer is -1 and `immediate_seat` refuses (`0x53A1F1`),
+        /// the sitter stays. A sitter with no row gives way to a rider with one: the answer is 1, the sitter is put out
+        /// (`0x53AD30(sitter, 1)`) and the rider takes the seat.
+        #[test]
+        fn a_taken_seat_is_kept_or_given_up_by_the_players_rows() {
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            let links = Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new()));
+            sw.attach_links(links.clone());
+            sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
+            let players = Rc::new(RefCell::new(mercs2_player::PlayerWorld::single_player(0x4000_0001)));
+            sw.attach_players(players.clone());
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, 0x50B3_FC92, true);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let placed = 0x0012_2502u32;
+            let first = links.borrow().attached_under(placed).into_iter().filter(|&k| k >= 0x4000_0000).min().expect("a runtime child");
+            let (seat, rider) = (first + 2, first + 3);
+            assert_eq!(sw.rider_links().attached_under(seat), vec![rider], "the seat is taken by the rider");
+            let pos = [2349.77, -33.96, 1492.03];
+            let hero = sw.spawn_unit(0x8000_4381, pos, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            let set_slot0 = |c: u32| players.borrow_mut().roster.get_mut(0).expect("slot 0").character = u64::from(c);
+
+            // The sitter has a Players row; the rider has none: refused, the sitter stays.
+            set_slot0(rider);
+            assert_eq!(sw.compare_players(rider, hero).unwrap_or_else(|e| panic!("{e}")), -1, "a sitter with a row, a rider with none");
+            assert!(!sw.immediate_seat(hero, seat).unwrap_or_else(|e| panic!("{e}")), "the rider without a row is refused");
+            assert_eq!(sw.rider_links().attached_under(seat), vec![rider], "the sitter keeps the seat");
+            assert_eq!(sw.seat_of_rider(hero), None, "the refused rider takes no seat");
+
+            // The sitter has no Players row; the rider has one: the sitter is put out and the rider sits.
+            set_slot0(hero);
+            assert_eq!(sw.compare_players(rider, hero).unwrap_or_else(|e| panic!("{e}")), 1, "a sitter with no row, a rider with one");
+            assert!(sw.immediate_seat(hero, seat).unwrap_or_else(|e| panic!("{e}")), "the rider with a row takes the seat");
+            let riders = sw.rider_links().attached_under(seat);
+            assert!(riders.contains(&hero) && !riders.contains(&rider), "the rider sits and the sitter is out: {riders:?}");
+            assert_eq!(sw.seat_of_rider(hero), Some(seat));
         }
     }
 }
