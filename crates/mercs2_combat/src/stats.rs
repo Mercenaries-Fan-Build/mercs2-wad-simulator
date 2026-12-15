@@ -1156,7 +1156,7 @@ mod retail {
     fn the_carbine_builds_the_captured_firing_state() {
         use crate::components::RuntimeWeaponProjectile;
         let t = WeaponTemplates::read(&retail_worldentity()).unwrap_or_else(|e| panic!("{e}"));
-        let r = RuntimeWeaponProjectile::build(&t, 0x8000_7212, 0x4000_5257).unwrap_or_else(|e| panic!("{e}"));
+        let r = RuntimeWeaponProjectile::build(&t, 0x4000_5256, 0x8000_7212, 0x4000_5257).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((r.ammo_template, r.hard_point, r.magazine), (0x8000_AF92, 0xB148_6EF3, 0x4000_5257));
         assert_eq!(
             [r.interval.to_bits(), r.cone_player.to_bits(), r.cone_ai.to_bits(), r.scatter_cur.to_bits()],
@@ -1178,9 +1178,9 @@ mod retail {
         use crate::components::{RuntimeWeaponProjectile, RWP_HUMAN_HELD};
         let t = WeaponTemplates::read(&retail_worldentity()).unwrap_or_else(|e| panic!("{e}"));
         assert!(!t.equipment.contains_key(&0x8000_ACD0));
-        assert!(RuntimeWeaponProjectile::build(&t, 0x8000_ACD0, 0).is_err());
+        assert!(RuntimeWeaponProjectile::build(&t, 0x4000_0001, 0x8000_ACD0, 0).is_err());
         assert_eq!(RuntimeWeaponProjectile::unported_branch(&t, 0x8000_ACD0), None);
-        let r = RuntimeWeaponProjectile::build_mounted(&t, 0x8000_ACD0, 0, true, 0x4000_1234, None).unwrap_or_else(|e| panic!("{e}"));
+        let r = RuntimeWeaponProjectile::build_mounted(&t, 0x4000_0001, 0x8000_ACD0, 0, true, 0x4000_1234, None).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(r.flags & RWP_HUMAN_HELD, 0);
         assert_eq!(r.shooter, 0x4000_1234);
         assert_eq!(r.interval.to_bits(), crate::stats::round_interval(450.0).to_bits());
