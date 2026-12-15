@@ -688,7 +688,8 @@ impl EngineFireHost<'_> {
 }
 
 impl FireHost for EngineFireHost<'_> {
-    /// The weapon's RuntimeSceneObject record ([`GuidMap::runtime_scene`]). Its `+0x20` bit 0 is the muzzle gate
+    /// The RuntimeSceneObject record of `weapon`, which the fire path passes as the RuntimeWeaponProjectile's handle key
+    /// ([`mercs2_combat::components::RuntimeWeaponProjectile::handle`]; [`GuidMap::runtime_scene`]). Its `+0x20` bit 0 is the muzzle gate
     /// (`0x0051EB80`). In the exe the walk `FUN_00466A00` (`0x466A31`–`0x466A5D`) copies bit 3 of the render object's
     /// `+0x14` into it, and the render pass sets that bit after it draws the object (`0x467AAC`, `0x468C81`, `0x468E1A`).
     /// The port sets bit 0 when the colour pass drew the weapon in the last frame (INFERRED: the port's colour pass stands
