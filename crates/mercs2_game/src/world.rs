@@ -3234,8 +3234,10 @@ impl Mercs2Game {
                 // leaves his seat. Until the leave the rider's row stays, so the state is read from the row's exit states.
                 // A get-in broken off (the rider row goes without the leave having run: he was hit, or the enter was refused) gives
                 // the hidden weapons back; the visibility word goes with them.
+                // The flag is set by [`Self::seated_gun_step`] when it makes the gun row, and by hidden weapons; a seat
+                // lost by any other way (the car destroyed under him, `car_kill` with a gunner) unmounts the gun the same way.
                 if seated.is_some() {
-                    self.gun_row_seen = !self.hidden_weapons.is_empty();
+                    self.gun_row_seen |= !self.hidden_weapons.is_empty();
                 } else if std::mem::take(&mut self.gun_row_seen) {
                     self.unmount_gun(ctx.world, hero.and_then(|h| u32::try_from(h).ok()));
                 }
@@ -5303,6 +5305,7 @@ impl Mercs2Game {
                 rw.player = player;
             }
         }
+        self.gun_row_seen = true;
         let players = self.script_host.borrow().player().roster.iter().filter(|p| p.viewport != -1).count() as u32;
         let guids = self.guids.clone();
         let w = world.borrow();
