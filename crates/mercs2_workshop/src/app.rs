@@ -2083,6 +2083,8 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
     // What is loaded: the archive (base path, overlays) and the bundle's folder. Empty until a boot
     // brings them in; a changed chain is compared against these to decide what to reload.
     let mut wadpath = String::new();
+    // The model viewports' sky, sun, grain map and floor (`viewport_env`), loaded from the open archive.
+    let mut viewport_env = crate::viewport_env::ViewportEnv::default();
     let mut overlays: Vec<String> = Vec::new();
     // The open archive's pixel-shader samplers (`Archive::pixel_samplers`), for the offscreen renderer.
     let mut pixel_samplers: Option<mercs2_formats::shader_registrations::PixelSamplers> = None;
@@ -10197,6 +10199,13 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             capture_asked = true;
                         }
                     }
+                    // The sky and sun of every page that draws a model, set each frame because the Live mirror
+                    // clears the atmosphere when its page closes.
+                    if !wadpath.is_empty() {
+                        if let Err(e) = viewport_env.sky(&mut scene, &wadpath) {
+                            status = format!("the model viewport's sky: {e}");
+                        }
+                    }
                     let r = if wb == Workbench::Live {
                         match live_page.frame.filter(|_| live_page.mirror.ready()) {
                             Some(f) => {
@@ -10235,6 +10244,9 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                             [-0.45, -1.0, -0.35],
                             (cam_dist * 1.5).clamp(4.0, 400.0),
                         );
+                        if let Err(e) = viewport_env.floor(&mut scene, &mut world, world_scope) {
+                            status = format!("the model viewport's floor: {e}");
+                        }
                         scene.render_with(world_scope, &world, Some(&mut overlay))
                     };
                     match r {
