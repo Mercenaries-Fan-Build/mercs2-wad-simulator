@@ -586,6 +586,8 @@ struct ModelGpu {
     bounds: (glam::Vec3, f32),
     /// The half size of the model-space box around `bounds`' centre, which the shadow pass sweeps.
     half_box: glam::Vec3,
+    /// The height of the model-space lowest rest vertex ([`rest_bounds`]'s `lo.y`).
+    lowest: f32,
     /// A terrain model's draw calls, each its own box (low and high corner): the exe tests every low-res
     /// tile (vtable `0xBACB38`) and every cell of a hi-res one (`0xBACD98`) as a caster of its own, where one
     /// model here holds them all. Empty for any other model.
@@ -742,10 +744,10 @@ impl TinyPipelines {
 /// state. An unrigged model only ever draws where it rests.
 const RIGGED_BOUNDS_PAD: f32 = 1.5;
 
-/// The sphere around a model's vertices at rest, in model space, and the half size of their box around
-/// its centre: each vertex through its first weighted joint of the rest palette, as the vertex shader
-/// places it with no clip.
-fn rest_bounds(verts: &[Vertex], rest: &[[[f32; 4]; 4]], rigged: bool) -> (glam::Vec3, f32, glam::Vec3) {
+/// The sphere around a model's vertices at rest, in model space, the half size of their box around
+/// its centre, and the lowest rest vertex's height: each vertex through its first weighted joint of
+/// the rest palette, as the vertex shader places it with no clip.
+fn rest_bounds(verts: &[Vertex], rest: &[[[f32; 4]; 4]], rigged: bool) -> (glam::Vec3, f32, glam::Vec3, f32) {
     let at = |v: &Vertex| {
         let joint = v.weights.iter().position(|&w| w != 0).map_or(0, |k| v.joints[k] as usize);
         glam::Mat4::from_cols_array_2d(&rest[joint]).transform_point3(glam::Vec3::from(v.pos))
@@ -757,12 +759,12 @@ fn rest_bounds(verts: &[Vertex], rest: &[[[f32; 4]; 4]], rigged: bool) -> (glam:
         hi = hi.max(p);
     }
     if verts.is_empty() {
-        return (glam::Vec3::ZERO, 0.0, glam::Vec3::ZERO);
+        return (glam::Vec3::ZERO, 0.0, glam::Vec3::ZERO, 0.0);
     }
     let centre = (lo + hi) * 0.5;
     let radius = verts.iter().map(|v| at(v).distance(centre)).fold(0.0, f32::max);
     let pad = if rigged { RIGGED_BOUNDS_PAD } else { 1.0 };
-    (centre, radius * pad, (hi - lo) * 0.5 * pad)
+    (centre, radius * pad, (hi - lo) * 0.5 * pad, lo.y)
 }
 
 /// The six planes of a world-to-clip matrix (clip z 0..1), each with its inside positive and unit normal.
@@ -2651,6 +2653,13 @@ impl Scene {
         Some((mg.fit.transform_point3(mg.bounds.0), mg.bounds.1 * scale))
     }
 
+    /// The height of model `hash`'s lowest rest vertex as an entity at the origin draws it: [`rest_bounds`]'s
+    /// lowest point through the model's fit. The fit is a uniform scale and a shift, so `y` maps alone.
+    pub fn model_lowest_y(&self, scope: WorldScope, hash: u32) -> Option<f32> {
+        let mg = self.models.get(&(scope, hash))?;
+        Some(mg.fit.transform_point3(glam::Vec3::new(0.0, mg.lowest, 0.0)).y)
+    }
+
     /// Whether a terrain cell's texture `hash` is already uploaded in `scope`, so a later cell need not
     /// read it.
     pub fn has_terrain_view(&self, scope: WorldScope, hash: u32) -> bool {
@@ -2843,7 +2852,7 @@ impl Scene {
         // those verts read a zero matrix on the GPU and collapse onto the origin (the "smooshed spike").
         let rest = skin.rest_palette(verts).unwrap_or_else(|e| panic!("model 0x{hash:08X}: {e}"));
         let bone_count = rest.len();
-        let (centre, radius, half_box) = rest_bounds(verts, &rest, !skin.rig.is_empty());
+        let (centre, radius, half_box, lowest) = rest_bounds(verts, &rest, !skin.rig.is_empty());
 
         self.models.insert(
             (scope, hash),
@@ -2860,6 +2869,7 @@ impl Scene {
                 terrain_blend,
                 bounds: (centre, radius),
                 half_box,
+                lowest,
                 parts: terrain_parts(draws, verts, indices, !skin.rig.is_empty()),
             },
         );
@@ -5335,13 +5345,15 @@ mod tests {
         let vert = |x: f32| Vertex { pos: [x, 0.0, 0.0], color: [1.0; 4], uv: [0.0; 2], normal: [0.0, 1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], joints: [0; 4], weights: [255, 0, 0, 0] };
         let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
         let verts = [vert(-1.0), vert(1.0)];
-        assert_eq!(rest_bounds(&verts, &[identity], false), (glam::Vec3::ZERO, 1.0, glam::Vec3::X));
-        let (_, rigged, half_box) = rest_bounds(&verts, &[identity], true);
+        assert_eq!(rest_bounds(&verts, &[identity], false), (glam::Vec3::ZERO, 1.0, glam::Vec3::X, 0.0));
+        let low = [Vertex { pos: [0.0, -2.0, 0.0], ..vert(0.0) }, Vertex { pos: [0.0, 3.0, 0.0], ..vert(0.0) }];
+        assert_eq!(rest_bounds(&low, &[identity], false).3, -2.0, "the lowest rest vertex's height");
+        let (_, rigged, half_box, _) = rest_bounds(&verts, &[identity], true);
         assert_eq!((rigged, half_box), (RIGGED_BOUNDS_PAD, glam::Vec3::X * RIGGED_BOUNDS_PAD));
         let mut moved = identity;
         moved[3] = [10.0, 0.0, 0.0, 1.0]; // row-vector translation
         assert_eq!(rest_bounds(&verts, &[moved], false).0, glam::Vec3::new(10.0, 0.0, 0.0));
-        assert_eq!(rest_bounds(&[], &[identity], false), (glam::Vec3::ZERO, 0.0, glam::Vec3::ZERO));
+        assert_eq!(rest_bounds(&[], &[identity], false), (glam::Vec3::ZERO, 0.0, glam::Vec3::ZERO, 0.0));
     }
 
     /// A row is padded to the next 256-byte boundary, and an exact multiple is left as it is.
