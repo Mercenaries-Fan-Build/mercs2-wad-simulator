@@ -137,6 +137,13 @@ pub struct WeaponFrame {
 /// Offsets are the exe record's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeWeaponProjectile {
+    /// `+0x04` the handle key: the RuntimeSceneObject record, model and frame the fire path reads are those of this key,
+    /// not of the weapon (`FUN_004350E0` on `+0x00`, `0x0051A4A0`, `0x00688770`). It is the weapon's own key when flag `0x10`
+    /// is set (human-held, or a ModelName row: `0x00666370`, `0x006663A9`); else the key of the RuntimePhysicalLink owner
+    /// the weapon is attached under (`0x006663A5`, [`Self::shooter`]), `0` with no link row (`0x006663A5`–`0x006663B4`).
+    /// PROVEN from the listing `0x006662DB..0x006663CF` (`handoff/parity/ws-vehiclestops3v/v3j_rwp_mid.txt`); the owner
+    /// word is read by `owner_of` (`FUN_00648D80`, then `[0xDF9154]`).
+    pub handle: u32,
     /// `+0x10` the cached `WeaponScatter` handle (container `0x017BC7C8`), resolved to its record;
     /// `None` where the template has none (the fire path then skips decay and bloom, `0x0051A5EC`,
     /// `0x0051E519`, and uses CenterBias 0, `0x0051E300`).
@@ -185,6 +192,7 @@ impl Default for RuntimeWeaponProjectile {
     /// flags word keeps only bits it does not own, here zero). `+0x58`–`+0x60` are not written by it.
     fn default() -> Self {
         Self {
+            handle: 0,
             scatter: None,
             ammo_template: 0,
             hard_point: 0,
@@ -269,17 +277,18 @@ impl RuntimeWeaponProjectile {
     /// lookups, `0x0066665F`–`0x006666EE`) and SpecialCaseType 3 (the laser object, `0x0066698D`-on).
     /// A RateOfFire ≤ 0 is an error. Bits `0x0800`–`0x8000` of `+0x50` are neither written by
     /// `FUN_00519250` (`and 0xD800`) nor by this function.
-    pub fn build(t: &crate::stats::WeaponTemplates, key: u32, magazine: u32) -> Result<Self, String> {
+    pub fn build(t: &crate::stats::WeaponTemplates, weapon: u32, key: u32, magazine: u32) -> Result<Self, String> {
         if !t.equipment.contains_key(&key) {
             return Err(format!("template 0x{key:08X}: no Equipment record; this is the non-human-held path, Self::build_mounted"));
         }
-        Self::build_with(t, key, magazine, None)
+        Self::build_with(t, weapon, key, magazine, None)
     }
 
     /// `FUN_00666220` for a template without an `Equipment` record (flag `0x08` clear, `0x00666316`): a roof gun or
     /// other mounted weapon. Differences from the human-held build, each from the exe:
-    /// - flag `0x10` (own scene object) = `scene_object`, the container `0x00DF6C08` lookup of the weapon
-    ///   (`0x00666318..0x00666358`); the host answers it;
+    /// - flag `0x10` = `scene_object`, whether the weapon has its own ModelName row (`0x006496B0` on the container
+    ///   `0x00DF6C08`, `0x00666318..0x00666358`); the caller answers it (`GameWorld` passes `model_name_row(key).is_some()`).
+    ///   The same flag decides the handle key `+0x04`: the weapon's own key with it, else `shooter` (`0x006663A9..`);
     /// - the aim cones are the table cosine of MaxAimAngle / MaxAimAngleAi (the `0.98` default is human-held only,
     ///   `0x0066681B..`), and `+0x5C` / `+0x60` hold both angles in radians (`0x006667xx`, `· 0x3C8EFA35`);
     /// - `+0x58` PhysicalRecoil: the template's `WeaponRecoilVehicle` row (container `0x017BC6D8`), nonzero scaled
@@ -289,14 +298,14 @@ impl RuntimeWeaponProjectile {
     ///
     /// The linked-weapon walk (`0x00666566..0x0066661A`, flag `0x2000`) is the host's: it sets the flag when the
     /// relation `0x00DF9110` yields a linked weapon.
-    pub fn build_mounted(t: &crate::stats::WeaponTemplates, key: u32, magazine: u32, scene_object: bool, shooter: u32, body_scale: Option<f32>) -> Result<Self, String> {
+    pub fn build_mounted(t: &crate::stats::WeaponTemplates, weapon: u32, key: u32, magazine: u32, scene_object: bool, shooter: u32, body_scale: Option<f32>) -> Result<Self, String> {
         if t.equipment.contains_key(&key) {
             return Err(format!("template 0x{key:08X}: has an Equipment record; this is the human-held path, Self::build"));
         }
-        Self::build_with(t, key, magazine, Some((scene_object, shooter, body_scale)))
+        Self::build_with(t, weapon, key, magazine, Some((scene_object, shooter, body_scale)))
     }
 
-    fn build_with(t: &crate::stats::WeaponTemplates, key: u32, magazine: u32, mounted: Option<(bool, u32, Option<f32>)>) -> Result<Self, String> {
+    fn build_with(t: &crate::stats::WeaponTemplates, weapon: u32, key: u32, magazine: u32, mounted: Option<(bool, u32, Option<f32>)>) -> Result<Self, String> {
         let human_held = mounted.is_none();
         let wpb = t.projectile_base.get(&key).ok_or_else(|| format!("template 0x{key:08X} has no WeaponProjectileBase"))?;
         if let Some(e) = Self::unported_branch(t, key) {
@@ -341,7 +350,10 @@ impl RuntimeWeaponProjectile {
         } else {
             0xFF
         };
+        let shooter = mounted.map_or(0, |(_, s, _)| s);
+        let handle = if flags & RWP_SCENE_OBJECT != 0 { weapon } else { shooter };
         Ok(RuntimeWeaponProjectile {
+            handle,
             scatter,
             ammo_template: wpb.ammo_template,
             hard_point: t.barrel.get(&key).map_or(0, |b| b.hard_point),
@@ -366,7 +378,7 @@ impl RuntimeWeaponProjectile {
             },
             aim_cap_player: if human_held { 0.0 } else { wpb.max_aim_angle * f32::from_bits(0x3C8E_FA35) },
             aim_cap_ai: if human_held { 0.0 } else { wpb.max_aim_angle_ai * f32::from_bits(0x3C8E_FA35) },
-            shooter: mounted.map_or(0, |(_, s, _)| s),
+            shooter,
         })
     }
 }
@@ -753,3 +765,60 @@ impl CarriedBy {
 
 /// The carry-relation container global.
 pub const CARRY_RELATION_CONTAINER: u32 = 0x00DF_9510;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stats::{WeaponProjectileBase, WeaponTemplates};
+    use mercs2_core::{LinkRecord, RuntimePhysicalLinks};
+
+    /// A mounted gun's template: a RateOfFire and no Equipment record (`build_mounted`'s path).
+    fn mounted_gun(gun: u32) -> WeaponTemplates {
+        let mut t = WeaponTemplates::default();
+        t.projectile_base.insert(
+            gun,
+            WeaponProjectileBase {
+                fire_type: 0,
+                special_case_type: 0,
+                ammo_template: 0x8000_AF92,
+                hide_magazine_on_fire: 0,
+                tracer_round: 0,
+                bullets_per_shot: 1,
+                rounds_per_reload: 0,
+                rate_of_fire: 450.0,
+                max_aim_angle: 0.0,
+                max_aim_angle_ai: 0.0,
+                clip_size: 30,
+                max_ammo_reserve: 0,
+                fire_from_reticle: 0,
+                first_magazine: 0,
+                multiple_magazines: 0,
+                fake_ui_multiplier: 0,
+                max_ammo_reserve_modifier: 0,
+            },
+        );
+        t
+    }
+
+    /// The handle key `+0x04` (`FUN_00666220` `0x006663A9..0x006663B4`): a gun with no ModelName row, linked under a
+    /// vehicle as its RuntimePhysicalLink child, takes the vehicle's key; with a ModelName row it keeps its own.
+    /// A gun with no link row takes 0 (`0x006663A5`, the `[esp+0x10]` the link probe leaves at 0).
+    #[test]
+    fn a_gun_without_a_model_name_takes_its_vehicles_key() {
+        let (gun, vehicle) = (0x4000_91EAu32, 0x4000_FB01u32);
+        let t = mounted_gun(gun);
+        let mut links = RuntimePhysicalLinks::new();
+        links.insert(vehicle, gun, gun, LinkRecord::attached_at(0xA60A_3BDB, gun));
+        let owner = links.owner_of(gun);
+        assert_eq!(owner, Some(vehicle), "the gun is attached under the vehicle");
+
+        let no_model_name = RuntimeWeaponProjectile::build_mounted(&t, gun, gun, 0, false, owner.unwrap_or(0), None);
+        assert_eq!(no_model_name.map(|r| r.handle), Ok(vehicle), "no ModelName: the handle is the vehicle's key");
+
+        let with_model_name = RuntimeWeaponProjectile::build_mounted(&t, gun, gun, 0, true, owner.unwrap_or(0), None);
+        assert_eq!(with_model_name.map(|r| r.handle), Ok(gun), "a ModelName row: the handle is the gun's own key");
+
+        let unlinked = RuntimeWeaponProjectile::build_mounted(&t, gun, gun, 0, false, 0, None);
+        assert_eq!(unlinked.map(|r| r.handle), Ok(0), "no link row: the handle is 0");
+    }
+}
