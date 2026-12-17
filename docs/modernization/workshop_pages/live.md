@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_workshop/src/live.rs, crates/mercs2_workshop/src/live_world.rs, crates/mercs2_workshop/src/live_link.rs, crates/mercs2_workshop/src/live_overlay.rs]
+---
+
 # Live — behaviour contract (Live World, read-only free-cam)
 
 The design is the `Live` board of the Workshop Polish Pass canvas (`Live.dc.html`, "Live · read-only
@@ -18,7 +22,7 @@ runs were against v1.1 (`7a348847…`) under Wine, 2026-11-01.
 |---|---|---|
 | Every chunk's reply parses: pose, entities, world, mission (free roam), statics | Live page against the game, no fault shown | PROVEN |
 | Hero `2652.3, -13.7, -995.4`, then `2856.7, -24.7, -1214.1` as it drove: the mirror followed, world and vehicle drawn at the reported place | capture | PROVEN |
-| `M2Live.CameraEye`: eye 2.12 m above and 2.16 m behind the hero on foot, the on-foot boom of memory `camera-live-capture-and-mode-system`, on v1.1 | `eye 3791.84 452.18 -3888.77`, `hero 3791.89 450.06 -3886.61` | PROVEN |
+| `M2Live.CameraEye`: eye 2.12 m above and 2.16 m behind the hero on foot, on v1.1 | `eye 3791.84 452.18 -3888.77`, `hero 3791.89 450.06 -3886.61` | PROVEN |
 | `M2Live.Residency`: 10,708 records, 820 blocks. Manager pointer `0x1175630` | `m2-sdk.log` | PROVEN |
 | `M2Live.AssetStatus`: `pmc_hum_mattias_v4` `2:3` (resident, 3 refs); an unknown hash `-` | REPL | PROVEN |
 | A chunk grows the Lua stack often: 8 moves in 80 s, each survived; the stack is reallocated smaller between them by GC | `m2-sdk.log` | PROVEN |
@@ -54,7 +58,7 @@ runs were against v1.1 (`7a348847…`) under Wine, 2026-11-01.
 | Streaming state: `Sys.IsLoadingOrStreaming()`; load ladder: `Loader.GetLoadPhase()` | `wifvzatmosphere.lua:26`; bridge README | PROVEN |
 | No Lua read for: camera world position, resident chunks, per-asset residency, save or profile name, an act name, a frame counter | binding table; agent sweep | PROVEN for the bindings searched |
 | The workshop draws 3D behind egui on the whole surface; the camera is loose locals shared across pages; a `CentralPanel` takes the pointer | `scene.rs:2285,2296`; `app.rs:2138,8842`; `gui.rs:215` | PROVEN |
-| `StreamingWorld::step(scene, world, viewer, exempt)` streams around any point; `viewer` is ours to supply. `load_streaming_world_data` opens one WAD with no overlays | `game_world.rs:1197,1884` | PROVEN |
+| `StreamingWorld::step(scene, world, viewer, exempt)` streams around any point; `viewer` is ours to supply. `load_streaming_world_data` opens one WAD with no overlays | `mercs2_engine::game_world` | PROVEN |
 | The map image is `vz_lrterrain` (`0xA007B5B9`, block 3121), 2048 × 2048 DXT1, 8,000 × 8,000 m, `px = (4000 − x) / 8000 · W`, `py = (4000 − z) / 8000 · H` | `level_editor.md` facts | PROVEN |
 | The reimpl (`mercs2_game`) also answers the bridge, but replies `tostring(value)` with no `[ok]`, and `Player.GetCamera` returns nil | `world.rs:1806-1815`; `player.rs:972-974` | PROVEN |
 
@@ -134,7 +138,7 @@ at the position the game reports.
 
 | Element | Action → effect | Data / code | Missing | Proof |
 |---|---|---|---|---|
-| Mirror world | Starts on the first pose sample. `StreamingWorld::step` is driven with viewer = the hero. Requested layers come from retail's own lists, so the mirror shows the state the game is in, and a mission's layer swap appears in the mirror | `game_world.rs:1884`; world tier | Overlay stack on `load_streaming_world_data`; without it a modded game diverges | capture at two positions |
+| Mirror world | Starts on the first pose sample. `StreamingWorld::step` is driven with viewer = the hero. Requested layers come from retail's own lists, so the mirror shows the state the game is in, and a mission's layer swap appears in the mirror | `StreamingWorld::step`; world tier | Overlay stack on `load_streaming_world_data`; without it a modded game diverges | capture at two positions |
 | Trees | Every tree of the `foliage` chunk. Inside its species' range a tree is an entity of the species' template, the rest are billboards, and a tree keeps its billboard until its model has drawn | `mercs2_formats::foliage`, `StreamingWorld::step_trees` | Wind on the billboards; retail's far-plane fade is a constant here | `mercs2_probe foliage-check` over 2 captures: 112 / 112 rows on leaves |
 | Storage piles | The stock tier reads `WifPmcInterior._tStockpile` and `_tStockpileQty` and lists what `_SetStockpileCategoryQty` hid; the mirror hides those by name with `StreamingWorld::set_visible` | stock tier | — | capture; retail state from `mercs2_probe dump-near` |
 | Page hosting | Live registers no `CentralPanel`, so the camera keeps its input. It keeps its own camera | `app.rs:1078,3562,4241,6135,8842` | guards lifted | input test |
@@ -212,7 +216,7 @@ Decided with the user, 2026-11-01.
 
 | # | Question | Decision |
 |---|---|---|
-| D1 | Who runs the game for the proof | The session launches it: the modkit's `wine64` and prefix against `game-files/`. Memory `run-game-on-mac-modkit-wine` |
+| D1 | Who runs the game for the proof | The session launches it: the modkit's `wine64` and prefix against `game-files/` |
 | D2 | Mirror in-game needs the eye position, which Lua cannot read | `Object.GetPosition(uCamera)` returned nil on the real game, so `M2Live.CameraEye` in m2-sdk reads `*(P+0x1E0)+0x44`. Measured on v1.1 |
 | D3 | Resident chunks and the Shipment residency box | Built, in `M2Live`: `Residency` sums the registry's own counts, `AssetStatus` reads the tables. The box is per overlay file: `placement.json` lists placed files, and nothing deployed says which Shipment gave which asset. Hash collisions are not shown |
 | D4 | The save name has no read | Omitted from the session pill |
