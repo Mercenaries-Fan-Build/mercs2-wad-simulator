@@ -1,3 +1,7 @@
+---
+covers: [crates/wad_builder/src/main.rs, crates/wad_builder/src/bin/override_base_blocks.rs, crates/wad_builder/src/bin/stringdb_patch.rs]
+---
+
 # wad_builder
 
 `wad_builder` is the build-side editor for Mercenaries 2 engine assets: it edits
@@ -6,6 +10,11 @@ edits **whole `vz-patch` WADs** (list / dump / replace / filter / merge blocks),
 re-emits engine-valid output. Every write path re-parses its own output and re-verifies
 all container CSUMs (CRC-32/JAMCRC = `crc32_mercs2`) before touching disk, so a file that
 lands on disk has already round-tripped through the parser once.
+
+The crate also builds two further binaries with their own flags, `override_base_blocks` and
+`stringdb_patch`; they are documented under [Companion binaries](#companion-binaries) below. Neither
+is a `wad_builder` subcommand, and neither accepts `--help`: an unknown argument is the error
+`unknown arg <x>`.
 
 The crate began as a Lua-script replacer inside a multi-entry `scripts_vz` block
 (compile-from-source → re-wrap BINN/UCFX → fix CSUM + `chunk_size`) and grew to cover
@@ -607,3 +616,99 @@ I/O error (`read: <e>` / `write: <e>`) also lands here.
   round-trip mismatch` / `output scripts_vz LuaQ != edited bytecode` (`build-skin`) — the
   target lacks a `scripts_vz` block, the script isn't in it, or a self-check on the rebuilt
   WAD failed.
+
+## Companion binaries
+
+### `override_base_blocks` — a patch WAD that overrides resident base-game blocks
+
+Builds a patch WAD whose block paths equal `vz.wad`'s own, so WAD-overlay resolution
+(last-mounted-wins) shadows the base block in place. This is how an injected character replaces
+a **resident** base block: a model hosted in a block that is not resident takes the on-demand load
+path and wedges on the unreleased `STATE_WAITFORGAME` refcount (the source's account), whereas
+base costumes work because they are already resident. `replace-block` cannot do this, since it
+edits blocks already inside an existing patch WAD.
+
+```
+override_base_blocks --base-wad <vz.wad> --out <patch.wad>
+                     --replace <NAME|0xHASH>=<BLOCK.bin> [--replace ...]
+                     [--add-layer <NAME|0xHASH> ...]
+```
+
+| Flag | Value | Required | Repeatable | Meaning |
+|------|-------|----------|------------|---------|
+| `--base-wad` | path | yes | no | The base WAD (`vz.wad`) whose blocks are overridden. Parsed as an FFCS archive. |
+| `--out` | path | yes | no | The patch WAD written. |
+| `--replace` | `NAME=FILE` | yes, at least one | yes | `NAME` is `0x` plus hex, used as the hash, or any other text, hashed with `pandemic_hash_m2` (no leading `_` is stripped). The block that holds `NAME`'s **primary** ASET row in the base WAD is replaced by the contents of `FILE`, a **decompressed** block (`.bin`). Split at the first `=`. |
+| `--add-layer` | `NAME\|0xHASH` | no | yes | Appends one ASET row for a new layer of hash `H` (type id 9, primary, single-block) to the block of the most recent preceding `--replace`; given before any `--replace` it is an error (`--add-layer must follow a --replace`). Use it when that block gained a fresh layer sub-block whose entry-table name is `H`: the engine loads a layer by name-hash through the asset system, so the sub-block stays invisible until an ASET row advertises its name. |
+
+Each replaced block carries **every** ASET row of the base block it replaces, with the block
+index renumbered into the new WAD, then the `--add-layer` rows. The block keeps the base INDX row's
+tier byte; its page count is recomputed from the decompressed size. The WAD is written with a
+`csum_value` of `0` and the shipped cert blob.
+
+```
+override_base_blocks --base-wad vz.wad --out vz-patch.wad --replace pmc_hum_sarah=sarah.fixed.bin
+```
+
+Prints, per block, `base block <i> '<path>' <- <file>` with the decompressed size, the carried and
+new ASET row counts and the declared page count, then `Wrote <out> (<n> bytes, <k> blocks)`.
+
+Errors print `override_base_blocks: error: <message>` to stderr and exit `1`:
+`unknown arg <x>`; `--base-wad required` / `--out required` / `at least one --replace required`;
+`--replace needs NAME=FILE` / `--replace wants NAME=FILE`; `--add-layer needs a layer name or
+0xHASH`; `open <path>: <e>` / `parse <path>: <e>` (the base WAD); `<name> (0x<hash>): no primary
+ASET row in <base>`; `<name>: block <i> has no path`; `--add-layer 0x<hash>: block <i> already
+advertises this hash`; `read <file>: <e>`; `write <out>: <e>`.
+
+### `stringdb_patch` — a patch WAD that overrides a shipped string table
+
+Lifts one `stringdb` block out of a base WAD, rewrites individual strings, re-stamps the
+container CSUM and writes a single-block patch WAD. This is the text (T1) delivery route of the
+unofficial fix-pack. The source states the mount order as `Loading.wad → loading-patch.wad →
+<level>.wad → <level>-patch.wad → [gated] → English.wad → English-patch.wad`, and that `shell.wad`
+and `vz.wad` share one `<level>.wad` slot and ship a byte-identical English table, so
+`English-patch.wad`, mounted last in every session, can override both with one file.
+
+```
+stringdb_patch --source-wad <wad> --out <English-patch.wad> [--asset <NAME>] [--allow-resize]
+               [--set-text "<old text>=<new text>" ...] [--set 0x<KEYHASH>=<new text> ...]
+stringdb_patch --source-wad <wad> --out <unused> --dump-layout
+stringdb_patch --source-wad <wad> --out <unused> --selftest-resize
+```
+
+| Flag | Value | Required | Repeatable | Meaning |
+|------|-------|----------|------------|---------|
+| `--source-wad` | path | yes | no | The WAD holding the string table. Parsed as an FFCS archive. |
+| `--out` | path | yes | no | The patch WAD written. Required even with `--dump-layout` and `--selftest-resize`, which write nothing. |
+| `--asset` | name | no | no | Default `English`. The name hashed with `pandemic_hash_m2`; the block holding that hash's **primary** ASET row in the source is edited. |
+| `--set-text` | `OLD=NEW` | one of `--set-text` / `--set` unless a check mode is given | yes | Replaces the text of every entry whose current text is **exactly** `OLD`. Split at the first `=`, so `OLD` cannot contain `=`. A pair matching no entry is fatal. |
+| `--set` | `0xHASH=NEW` | as above | yes | Replaces the text of the entry with that key hash (hex, `0x` optional). A key absent from the table is fatal. |
+| `--allow-resize` | flag | no | no | Accept edits that change the length of the `KEYS` or `STRS` chunk. Without it such an edit is an error, which keeps the container layout byte-identical so that any difference after the edit is attributable to it alone. With it the container is re-laid-out (descriptor offsets and sizes), re-spliced into the block, and the entry table's `chunk_size` for that container is corrected. |
+| `--dump-layout` | flag | no | no | Prints the container's descriptor table (each chunk's relative offset, start, size, end, and any padding before it) and exits `0` without building a WAD. |
+| `--selftest-resize` | flag | no | no | Re-lays-out the shipped container with nothing substituted and requires the result byte-for-byte equal to the shipped one: `SELFTEST OK: no-op rebuild of <n> B is byte-identical`, exit `0`; otherwise `SELFTEST FAILED: …`, exit `1`. The check for `--allow-resize`; not required by it. Runs after `--dump-layout` is considered (`--dump-layout` wins when both are given). |
+
+The container's chunks are `KEYS` and `STRS`; a big-endian source's `SYEK`/`SRTS` is accepted
+too. The resize path requires the bodies to be contiguous and the container to end in exactly an
+8-byte `CSUM` trailer; a container with padding between bodies or another tail is refused rather than
+re-laid-out on a guess. Before writing, the patched container is validated (CSUM and descriptor
+bounds). The output block carries every ASET row of the source block, keeps its INDX tier byte, has
+its page count recomputed, and the WAD is written with a `csum_value` of `0`.
+
+```
+stringdb_patch --source-wad shell.wad --out English-patch.wad --set-text "Old exact text=New text"
+```
+
+Prints the asset's block, the container range, `parsed <n> keys, <b> B heap, <endian>`, one line per
+edit (`set-text …  (<n> entry|entries)` / `set 0x… -> …`), `re-stamped CSUM = 0x…`, `UCFX validation:
+OK (CSUM + descriptor bounds)`, either `<n> byte(s) differ from the shipped block` or, resized,
+`resized: KEYS … -> …` and `block <a> -> <b> B`, and `Wrote <out> (<n> bytes)`.
+
+Errors print `stringdb_patch: error: <message>` to stderr and exit `1`: `unknown arg <x>`;
+`--source-wad required` / `--out required` / `at least one --set-text or --set required`;
+`--asset needs a name`; `--set-text needs OLD=NEW` / `--set-text wants OLD=NEW`; `--set needs
+0xHASH=NEW` / `--set wants 0xHASH=NEW`; `bad hash: <e>`; `open <path>: <e>` / `parse <path>: <e>`;
+`asset '<name>' (0x<hash>): no primary ASET row in <source>`; `no stringdb container in that block`;
+`container has neither KEYS/STRS nor SYEK/SRTS`; `--set-text: no string exactly matches "<old>"`;
+`--set: key 0x<hash> not present in this stringdb`; `edit changes chunk sizes (KEYS a->b, STRS
+c->d) …` (without `--allow-resize`); `patched container failed UCFX validation (<n> issue(s))`;
+`write <out>: <e>`.
