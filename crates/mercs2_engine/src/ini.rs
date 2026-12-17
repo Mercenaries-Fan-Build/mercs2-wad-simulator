@@ -23,6 +23,16 @@ pub fn detail_level(value: i64) -> u8 {
     }
 }
 
+/// The file's text, empty when the file is not there (every key then takes its reader's default).
+pub fn text(vz_wad: &str) -> Result<String, String> {
+    let ini = path(vz_wad)?;
+    match std::fs::read(&ini) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{}: {e}", ini.display())),
+    }
+}
+
 /// An integer key, or `None` when the file or the key is not there (where `GetPrivateProfileIntA`
 /// hands back its caller's default).
 pub fn int(vz_wad: &str, section: &str, key: &str) -> Result<Option<i64>, String> {
