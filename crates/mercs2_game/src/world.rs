@@ -1072,9 +1072,6 @@ pub struct Mercs2Game {
     wadpath: String,
     /// The level the session plays: `wadpath` is its WAD (`pick_level`).
     level: String,
-    /// `FUN_004C2C20`'s record (baked blob, `multiplayer.ini`): `camera_shake_enabled`, `cheat_flags`,
-    /// `play_intro_movies` and every other key at its store address.
-    pub startup: mercs2_engine::startup_config::StartupConfig,
     start_tps: bool,
     load_cells: bool,
     load_placements: bool,
@@ -1400,8 +1397,13 @@ impl Mercs2Game {
         // registry is shared with the streaming world. Seed the economy from the save now.
         // The level the startup config names (`LevelName`, `FUN_004C2C20`): its WAD's name, and the name
         // its master script ships under. `Sys.SetLevelName` replaces it for the session ([`Mercs2Game::pick_level`]).
-        let startup = mercs2_engine::startup_config::StartupConfig::for_wad(&wadpath, None).unwrap_or_else(|e| panic!("[startup config] {e}"));
+        let startup = mercs2_engine::startup_config::StartupConfig::for_wad(&wadpath, None).unwrap_or_else(|e| {
+            eprintln!("mercs2_game: {e}");
+            std::process::exit(1);
+        });
         let default_level = startup.level_name();
+        // The camera-shake byte `[0xCFE8E7]` takes the record's `EnableCameraShake` at start (`0x4C34C5`).
+        let camera_shake_enabled = startup.camera_shake_enabled();
         let script_host = Rc::new(RefCell::new(mercs2_engine::script_host::GameScriptHost::new(&default_level)));
         script_host.borrow_mut().set_play_intro_movies(startup.play_intro_movies());
         let guids = script_host.borrow().guids();
@@ -1454,7 +1456,6 @@ impl Mercs2Game {
             unported_in_controllers: std::collections::BTreeSet::new(),
             wadpath,
             level: default_level,
-            startup,
             start_tps,
             load_cells,
             load_placements,
@@ -1549,7 +1550,7 @@ impl Mercs2Game {
             shot_view: None,
             camera_owners: Default::default(),
             camera_shake: Default::default(),
-            camera_shake_enabled: true,
+            camera_shake_enabled,
             view_distance,
             offscreen,
             hero_unported: Vec::new(),
