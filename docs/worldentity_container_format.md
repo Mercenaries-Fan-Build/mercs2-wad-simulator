@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/worldentity.rs, crates/mercs2_quartermaster/src/template.rs]
+---
+
 # The `worldentity` container
 
 **Status:** specification. Every byte rule below is checked against the retail container in PC
