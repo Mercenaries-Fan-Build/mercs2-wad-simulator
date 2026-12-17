@@ -14,48 +14,51 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use mercs2_formats::hash::pandemic_hash_m2_bytes;
-use sha2::Digest;
+use mercs2_formats::lua_sites::Pattern;
 
 /// The baked blob's length (`0xD36` bytes), and the line it opens with.
 pub const BAKED_LEN: usize = 0xD36;
 const BAKED_HEAD: &[u8] = b"mcb#DefaultLanguage english \n";
 
-/// Where each known build of the exe keeps the baked blob: the sha256 of the file, the build's id in
-/// the exemap `builds.tsv`, and the blob's virtual address (`0xBAF190` in the v1.0 code layout,
-/// `0xBAF180` in v1.1's). Each row was checked by finding the blob's bytes in the file and mapping
-/// the file offset back through the PE section headers.
-const BAKED_AT: [(&str, &str, u32); 11] = [
-    ("5e6011b0f2efbc4bac5c1a59e844d5464d4341018f1252ddaa76fc7bdeeef43c", "history-v10-drmfree-v1", 0xBAF190),
-    ("bb119233c5fca9a7b81556c0da80005e094d6b2e005e36d0d1d8531cdea880ae", "history-v10-drmfree-v2", 0xBAF190),
-    ("2ae4a2e06ce5408fa32eed9e85e1419ecfd5c173fabcb770b76b21578d08b9b9", "v10-securom-unwrap", 0xBAF190),
-    ("8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba", "dump-v10-pmcbb-unpacked", 0xBAF190),
-    ("23fe7f3816b7cc43b5b3499e8ae72e664df59c34498cd1d944b4c357918914ac", "archived-1-cracked-cruise", 0xBAF190),
-    ("ada5545526c4d09d8000f0e7600c0cbc24b7b360638fa2dde407cd7f976534d7", "archived-2-disk-dump", 0xBAF190),
-    ("958eb22776067c2dbb7d684e472c5045d419ec0ecfb49bfea7d23fcf4a83f115", "v10-cracked-pmcbb", 0xBAF190),
-    ("3a388d665d19f4ee42f0c7c78e2610fc7d96c7dc59d953893c9b5e57f310e564", "v10-drmfree-laa", 0xBAF190),
-    ("819a96db373e243589f0ceb1d4a92f3e50cd3301078466d51c0ddc08a9b64b4c", "dump-v11-securom-unpacked", 0xBAF180),
-    ("7a348847e103d71e8c17e7a51a0f3b4d4422e0c9cb46ec6acc9fe5e4e6be36b5", "v11-patched-securom", 0xBAF180),
-    ("a1532b4c7652fe9feee1191f5bd04aa073cd0f036e49831c754e7d895241dfa8", "v10-ea-signed", 0xBAF180),
-];
-
-/// The baked blob out of the exe's own image, as retail reads it (`0x4C22FA`): the build is told by
-/// its sha256, the blob's address mapped through that file's PE section headers.
+/// The baked blob out of the exe's own image, as retail reads it: `FUN_004C2190` takes it from the image
+/// at the address its one site stores (`mov [esp+0x34], imm32` at `0x4C22BD`; `0xBAF190` in the v1.0 layout,
+/// `0xBAF180` in v1.1's). The port finds the same bytes by their first line ([`BAKED_HEAD`]) in any
+/// section of the exe, and refuses an exe that does not hold exactly one. See [`baked_va`].
 pub fn baked_from_exe(exe: &Path) -> Result<Vec<u8>, String> {
+    baked_in_exe(exe).map(|(_, blob)| blob)
+}
+
+/// The blob's virtual address in the exe, by the same search as [`baked_from_exe`].
+pub fn baked_va(exe: &Path) -> Result<u32, String> {
+    baked_in_exe(exe).map(|(va, _)| va)
+}
+
+fn baked_in_exe(exe: &Path) -> Result<(u32, Vec<u8>), String> {
     let bytes = std::fs::read(exe).map_err(|e| format!("the game's exe {}: {e}", exe.display()))?;
-    let sha = format!("{:x}", sha2::Sha256::digest(&bytes));
-    let (_, build, va) = BAKED_AT.iter().find(|(known, _, _)| *known == sha).ok_or_else(|| {
-        format!("{} is an exe build this port does not know (sha256 {sha}); the startup config's baked blob lives at a build-specific address", exe.display())
-    })?;
-    let image = mercs2_formats::exe_image::Image::from_file(&bytes).map_err(|e| format!("{} ({build}): {e}", exe.display()))?;
+    let image = mercs2_formats::exe_image::Image::from_file(&bytes).map_err(|e| format!("{}: {e}", exe.display()))?;
+    let signature = BAKED_HEAD.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let head = Pattern::parse(&signature).map_err(|e| format!("the baked blob's signature {signature:?}: {e:?}"))?;
+    let hits: Vec<u32> = image.sections.iter().flat_map(|s| head.find_all(s.bytes).into_iter().map(move |at| s.va + at as u32)).collect();
+    let va = match hits.as_slice() {
+        [va] => *va,
+        [] => {
+            return Err(format!(
+                "{}: the startup config's baked blob is not in this exe (its first line {:?} is in no section). Use the Mercenaries2.exe of the retail install (v1.0 or v1.1); if it was modified, restore the original.",
+                exe.display(),
+                String::from_utf8_lossy(BAKED_HEAD)
+            ))
+        }
+        many => {
+            let places: Vec<String> = many.iter().map(|va| format!("{va:#X}")).collect();
+            return Err(format!("{}: the baked blob's first line is at {} places ({}), so the blob cannot be told apart. Use the Mercenaries2.exe of the retail install; if it was modified, restore the original.", exe.display(), many.len(), places.join(", ")));
+        }
+    };
     let blob = image
-        .bytes_at(*va)
+        .bytes_at(va)
         .and_then(|b| b.get(..BAKED_LEN))
-        .ok_or_else(|| format!("{} ({build}): the {BAKED_LEN:#X} bytes at {va:#X} are not in the file's sections", exe.display()))?
+        .ok_or_else(|| format!("{}: the {BAKED_LEN:#X} bytes at {va:#X} are not all in the blob's section. Use the Mercenaries2.exe of the retail install; if it was modified, restore the original.", exe.display()))?
         .to_vec();
-    if !blob.starts_with(BAKED_HEAD) {
-        return Err(format!("{} ({build}): the bytes at {va:#X} do not open with the baked blob's first line {:?}", exe.display(), String::from_utf8_lossy(BAKED_HEAD)));
-    }
-    Ok(blob)
+    Ok((va, blob))
 }
 
 /// Where retail stores a value: the static's address and, for a field of an object a static points
@@ -118,22 +121,28 @@ pub struct StartupConfig {
     /// The `0xFA0B8DBC` section's `0x76101666` name/float pairs, by name hash (`FUN_008242B0`
     /// index, `FUN_004F2660` append at fewer than `0x7F` entries).
     cooldowns: Vec<(u32, f32)>,
+    /// Each source the exe would skip (`FUN_004C2190`, `0x4C221D`..`0x4C2240`, `0x4C2262`..`0x4C226B`) and
+    /// the port skipped, as the line it logged.
+    skipped: Vec<String>,
 }
 
 impl StartupConfig {
     /// The exe's order over its sources: the baked blob out of `install_dir`'s `Mercenaries2.exe`,
     /// `multiplayer.ini` in `install_dir` if it is there, then `command_line_file` if it names an
-    /// existing file.
+    /// existing file. The one error is the exe's refusal (see [`baked_va`]); a source that cannot be read
+    /// or parsed is skipped with a logged line ([`Self::skipped`]), as the exe skips it.
     pub fn load(install_dir: &Path, command_line_file: Option<&Path>) -> Result<Self, String> {
-        let mut sources: Vec<Vec<u8>> = vec![baked_from_exe(&install_dir.join("Mercenaries2.exe"))?];
+        let baked = baked_from_exe(&install_dir.join("Mercenaries2.exe"))?;
+        let mut cfg = Self::default();
+        cfg.read_source("the baked blob", &baked);
         for path in [Some(install_dir.join("multiplayer.ini")), command_line_file.map(Path::to_path_buf)].into_iter().flatten() {
             match std::fs::read(&path) {
-                Ok(bytes) => sources.push(bytes),
+                Ok(bytes) => cfg.read_source(&path.display().to_string(), &bytes),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("{}: {e}", path.display())),
+                Err(e) => cfg.skip(&path.display().to_string(), &format!("it cannot be read: {e}")),
             }
         }
-        Self::from_sources(&sources.iter().map(Vec::as_slice).collect::<Vec<_>>())
+        Ok(cfg)
     }
 
     /// [`Self::load`] for the install whose `data` folder holds `vz_wad` (where `Mercs2.ini` sits).
@@ -143,14 +152,33 @@ impl StartupConfig {
         Self::load(install, command_line_file)
     }
 
-    /// `FUN_004C2C20` once per source, in order, on the one record.
-    pub fn from_sources(sources: &[&[u8]]) -> Result<Self, String> {
+    /// `FUN_004C2C20` once per source, in order, on the one record. A source that does not parse is
+    /// skipped whole, as [`Self::load`] skips one.
+    pub fn from_sources(sources: &[&[u8]]) -> Self {
         let mut cfg = Self::default();
-        for source in sources {
-            let mut parsed = Parsed::parse(source)?;
-            cfg.read(&mut parsed);
+        for (i, source) in sources.iter().enumerate() {
+            cfg.read_source(&format!("source {i}"), source);
         }
-        Ok(cfg)
+        cfg
+    }
+
+    /// The lines logged for the sources skipped while the record was read.
+    pub fn skipped(&self) -> &[String] {
+        &self.skipped
+    }
+
+    fn read_source(&mut self, what: &str, source: &[u8]) {
+        match Parsed::parse(source) {
+            Ok(mut parsed) => self.read(&mut parsed),
+            Err(why) => self.skip(what, &why),
+        }
+    }
+
+    /// One logged line for a skipped source: its name, the cause, and what the user can do about it.
+    fn skip(&mut self, what: &str, why: &str) {
+        let line = format!("[startup config] {what} skipped: {why}. The exe skips a source it cannot read or parse (FUN_004C2190, 0x4C221D..0x4C2240, 0x4C2262..0x4C226B); its keys are not set. Fix or remove the file.");
+        eprintln!("{line}");
+        self.skipped.push(line);
     }
 
     pub fn get(&self, va: u32) -> Option<&Stored> {
@@ -975,7 +1003,7 @@ mod tests {
     use super::*;
 
     fn cfg(text: &str) -> StartupConfig {
-        StartupConfig::from_sources(&[text.as_bytes()]).unwrap()
+        StartupConfig::from_sources(&[text.as_bytes()])
     }
 
     /// The first source's shape: its first line's key is the whole `mcb#DefaultLanguage`.
@@ -989,21 +1017,12 @@ mod tests {
     }
 
     #[test]
-    fn an_exe_of_an_unknown_build_is_an_error_naming_its_sha256() {
+    fn an_exe_without_the_baked_head_is_refused_by_name() {
         let path = std::env::temp_dir().join("mercs2_startup_config_unknown_build.exe");
         std::fs::write(&path, b"MZ not a known build").unwrap();
         let e = baked_from_exe(&path).unwrap_err();
-        assert!(e.contains(&format!("{:x}", sha2::Sha256::digest(b"MZ not a known build"))), "{e}");
+        assert!(e.contains("mercs2_startup_config_unknown_build.exe"), "{e}");
         std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn every_known_build_is_listed_once_at_one_of_the_two_addresses() {
-        let mut shas: Vec<&str> = BAKED_AT.iter().map(|r| r.0).collect();
-        shas.sort_unstable();
-        shas.dedup();
-        assert_eq!(shas.len(), BAKED_AT.len());
-        assert!(BAKED_AT.iter().all(|r| r.0.len() == 64 && (r.2 == 0xBAF190 || r.2 == 0xBAF180)));
     }
 
     #[test]
@@ -1027,7 +1046,7 @@ mod tests {
 
     #[test]
     fn the_first_source_sets_the_level_and_the_intro_movies() {
-        let c = StartupConfig::from_sources(&[FIRST]).unwrap();
+        let c = StartupConfig::from_sources(&[FIRST]);
         assert_eq!(c.level_name(), "first_level");
         assert!(c.play_intro_movies());
         assert_eq!(c.byte(0xCFE3A9), Some(1));
@@ -1036,7 +1055,7 @@ mod tests {
     #[test]
     fn the_mcb_prefixed_default_language_key_never_matches() {
         // The first line is `mcb#DefaultLanguage english`: the key is the whole `mcb#DefaultLanguage`.
-        let c = StartupConfig::from_sources(&[FIRST]).unwrap();
+        let c = StartupConfig::from_sources(&[FIRST]);
         assert_eq!(c.get(0xCF255C), None);
         assert_eq!(c.get(0x1176348), None);
         let fixed = cfg("DefaultLanguage german\n");
@@ -1045,7 +1064,7 @@ mod tests {
 
     #[test]
     fn later_sources_override_earlier_ones() {
-        let c = StartupConfig::from_sources(&[FIRST, b"LevelName dlc01\n", b"PlayIntroMovies 0\n"]).unwrap();
+        let c = StartupConfig::from_sources(&[FIRST, b"LevelName dlc01\n", b"PlayIntroMovies 0\n"]);
         assert_eq!(c.level_name(), "dlc01");
         assert!(!c.play_intro_movies());
     }
@@ -1068,7 +1087,7 @@ mod tests {
 
     #[test]
     fn camera_shake_is_on_when_no_source_names_it() {
-        assert!(StartupConfig::from_sources(&[FIRST]).unwrap().camera_shake_enabled());
+        assert!(StartupConfig::from_sources(&[FIRST]).camera_shake_enabled());
     }
 
     #[test]
@@ -1104,9 +1123,13 @@ mod tests {
     }
 
     #[test]
-    fn a_line_of_0x400_bytes_is_the_exes_buffer_overrun() {
-        let line = format!("LevelName {}\n", "a".repeat(0x400));
-        assert!(StartupConfig::from_sources(&[line.as_bytes()]).is_err());
+    fn a_line_of_0x400_bytes_skips_its_source_and_logs_the_overrun() {
+        let long = format!("LevelName {}\n", "a".repeat(0x400));
+        let c = StartupConfig::from_sources(&[FIRST, long.as_bytes()]);
+        // The overrunning source is skipped whole, so the first source's level stands.
+        assert_eq!(c.level_name(), "first_level");
+        assert_eq!(c.skipped().len(), 1);
+        assert!(c.skipped()[0].contains("FUN_00826580"), "{:?}", c.skipped());
     }
 
     /// A source whose keys carry the exe's hashes directly (most keys have no known name): one line
