@@ -81,14 +81,13 @@ in the manifest.
 cargo run -p mercs2_reassemble -- --corpus <corpus checkout>
 ```
 
-With an explicit output directory, and scraping an extra directory (e.g. the memory dir) for T2
-references:
+With an explicit output directory, and scraping an extra directory for T2 references:
 
 ```
 cargo run -p mercs2_reassemble -- \
-  --corpus C:/Users/Shadow/Desktop/notes-on-the-released-game \
-  --out C:/Users/Shadow/Desktop/notes-on-the-released-game/output/engine_reassembled \
-  --extra-refs C:/Users/Shadow/.claude/projects/c--Users-Shadow-Desktop-notes-on-the-released-game/memory
+  --corpus <corpus checkout> \
+  --out <corpus checkout>/output/engine_reassembled \
+  --extra-refs <directory of notes>
 ```
 
 `--extra-refs` may be repeated. Progress (per-source hit counts, inference counts, final
