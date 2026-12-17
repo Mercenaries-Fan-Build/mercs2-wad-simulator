@@ -4,6 +4,7 @@ evidence: proven
 verified_on: 2026-07-21
 witness: whole-WAD sweep (mercs2_probe --bin aset_decode) over 16,347 model+texture rows, cross-checked against independent geometry scans (model_blocks) for civ_hum_beachfemale_a and ch_veh_tank_ztz98
 supersedes: [docs/aset_format.md@2026-05-18]
+covers: [crates/mercs2_formats/src/ffcs.rs, crates/mercs2_formats/src/be_to_le/aset.rs]
 ---
 
 # ASET chunk — row layout (Mercenaries 2 `vz.wad`)
@@ -137,12 +138,16 @@ Two further traps in the 360 file:
   own numbers when more than half the rows show `type_id > 64`. A measurement that silently returns
   zeros is worse than one that fails.
 
-**Practical consequence.** `ucfx_byteswap::recompute_block_aset_subs` writes a physical entry-table
-ordinal into the low half. Under the PC rule that would be plainly wrong — but it operates on
-**Xbox** input, where that half is the primary block index and the converter's job is precisely to
-re-lay the pair for PC. It was reported as a latent shipping bug; **that report is not supported by
-evidence** and the function is unchanged pending a measurement of the Xbox semantics in their own
-terms.
+**Practical consequence.** The converter sets the PC low half per row
+(`recompute_block_aset_subs`, [`crates/mercs2_formats/src/be_to_le/aset.rs`](../crates/mercs2_formats/src/be_to_le/aset.rs),
+re-exported as `ucfx_byteswap::aset`), in this order:
+
+1. a primary row, or one whose Xbox sub is `0xFFFF`: `0xFFFF`;
+2. a hash the base game also holds: `0xFFFF`, so the asset resolves by hash to the base game's copy;
+3. a new body-less stub (no `BODY`, or a `BODY` offset of `0xFFFFFFFF`): its Xbox sub;
+4. a new row with a real body: the entry's ordinal in the block's entry table.
+
+Case 4 puts an ordinal where PC holds the `_P001` block index.
 
 ### What this corrects
 
@@ -150,7 +155,6 @@ terms.
   dependencies"*. They are **block indices**, and they are this asset's own finer LOD rungs.
 - `packed_block_ref` low16 was documented as *"a sub-entry offset within the block"*. It is a
   **block index**. Anything treating it as an intra-block ordinal is wrong — including
-  `ucfx_byteswap::recompute_block_aset_subs`, which writes a physical entry ordinal into it, and
   the `max_sub >= entry_count` check in [`tools/diagnose_patch_wad.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/diagnose_patch_wad.py), which validates against the
   wrong quantity entirely.
 - The claim that `_P002`/`_P003` blocks are *never referenced from ASET* is false: 8,449 and 5,537
