@@ -1,8 +1,5 @@
 # Mattias Locomotion Clips — Identification via Footstep Annotations
 
-**Status: walk + run clips identified (2026-07-01).** Source of record: memory
-`mattias-locomotion-clips-identified`.
-
 ## Source block
 
 Mattias animgroup = WAD block **3154** `characternameanimgroup_mattias_P000_Q3`, **97
@@ -35,18 +32,19 @@ Tooling: `anim_patch --list` prints per-clip `hash + havok_offset`; `anim_patch 
 `0x35E07B11`, `0x10912665`, `0xC41DBDD1`, `0xC044FA3E`, `0x389EC5A1`, `0x4215FC79`,
 `0x49478852`, `0xC49B7F23`, `0xE76E2740`, `0xFE34478E`.
 
-Variants = directions × stances, **not** distinguishable from annotations alone; that
-needs visual / RE follow-up.
+Which clip plays is not in the clip: the AnimationLookup (`0xE00B080C`) row for the handle and character,
+keyed by PrimaryEquipmentClass, lists it ([`human_animation_selection.md`](human_animation_selection.md)).
+`mercs2_probe anim-table 0xE00B080C --list Animation` gives for mattias (CharacterName `0x030E6C38`):
 
-## Currently wired in the engine
+| Handle | Bare `0xD20EC345` | `0x5434C7ED` |
+|---|---|---|
+| walk `0x695F945A` | `0xBBA47DC4` (row 962) | `0x53682784` (row 1012) |
+| run `0xB99AD3B3` | `0x193879AD` (row 963) | `0x867B166D` (row 1013) |
 
-The TPS mode uses idle `0x24F8C8E6` + walk `0x53682784` + run `0x867B166D` (see
-`world_terrain_loader.md`). Walk/run clips carry baked locomotion in the root track
-(GlobalSRT, up to 1.55 m) — the engine strips it via `pose::havok_palette_in_place` so the
-entity `Transform` drives movement instead.
+So `0x53682784` / `0x867B166D` are carry clips of equipment class `0x5434C7ED`, not the unarmed pair. Each
+handle also has rows for classes `0xD0459A41`, `0xD48C7D34` and `0x496D5A75`.
 
-## Historical note
+## Root motion
 
-The "head-fan" defect originally observed when rendering the walk clips was **not** a
-clip / track-binding problem — it was the per-group BLENDINDICES bug, since fixed (see
-`skinning_animation_spec.md` §1.4). The clips themselves decode correctly.
+Walk/run clips carry baked locomotion in the root track (GlobalSRT, up to 1.55 m) — the engine strips it via
+`pose::havok_palette_in_place` so the entity `Transform` drives movement instead.
