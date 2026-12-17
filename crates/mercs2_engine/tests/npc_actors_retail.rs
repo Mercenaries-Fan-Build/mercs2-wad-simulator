@@ -304,7 +304,7 @@ fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
     let mut created = HashMap::new();
     for &r in &riders {
         assert_eq!(sw.rider_links().record_of(r).map(|rec| rec.words), Some([0; 3]), "0x{r:08X}: the SeatLink Rider arm's row");
-        created.insert(r, sw.hsm_creation(r, false).unwrap_or_else(|e| panic!("{e}")));
+        created.insert(r, sw.hsm_creation(r).unwrap_or_else(|e| panic!("{e}")));
     }
     let copy = |ops: &[HavokOp]| -> Vec<HavokOp> {
         ops.iter()
