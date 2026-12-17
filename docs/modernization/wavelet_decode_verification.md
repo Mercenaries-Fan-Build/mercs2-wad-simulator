@@ -1,12 +1,8 @@
 # Havok Wavelet Skeletal-Animation Decode — Live-Capture Verification
 
-**Status: SOLVED + NUMERICALLY VALIDATED (2026-07-01).**
-Source of record: memory `wavelet-decode-solved-live-capture`.
-
-The wavelet skeletal-animation decode was the long-standing blocker that made the
-engine's `--animate` path explode into stretched-poly fans (formerly only ~25/64
-rotations matched). It is now re-ported from the decomp and validated numerically
-against a matched triple captured from the **running game**.
+The wavelet skeletal-animation decoder (`mercs2_formats/src/anim.rs`) is ported from the
+decomp and validated numerically against a matched triple captured from the **running
+game**.
 
 ## Why it needed a live oracle
 
@@ -37,7 +33,6 @@ Capture is the 2.5673-second clip. Fixtures live at
 | Stage 2 — `StRecomposeW` | `tests/wavelet_recompose.rs` | **660/660** pose floats ≤ 1e-4 |
 | Stage 1 — decompress + dequant + wavelet + interp | `tests/wavelet_decompress.rs` | **246/246** coeffs ≤ 1e-3 |
 | 64-track oracle clip | rotations | **64/64** |
-| Whole crate | `cargo test -p mercs2_formats` | 168/168 |
 
 ## The four decode bugs (all fixed in `mercs2_formats/src/anim.rs`)
 
@@ -61,14 +56,8 @@ path (prior `StStaticW` value).
 ## What is NOT yet verified
 
 - **`blockSize ≠ 8`** and **`preserved > 0`** decode paths — no fixture exercises them.
-- **Delta-compressed clips** — the decoder is header-only (see
-  `skinning_animation_spec.md` §5 open item #3). Census the animation `type` byte across
-  all animgroup Havok slices before assuming everything is wavelet.
+- **Delta-compressed clips** (56 of 4,232) — decoded by `anim::decode_delta`, not compared
+  against a live capture.
 
-## Relationship to the "warped hands" that persisted after this fix
-
-The residual hand/finger deformation seen after the decode was fixed was **not** a decode
-error — it was the per-group BLENDINDICES bug, since fixed. See
-`skinning_animation_spec.md` §1.4 and memory `blendindices-per-group-palette`. The
-compose side (sampleAndCombine / hkQsTransform) was verified separately via the
-`--poseoracle` isolation test.
+Hand or finger deformation with a correct decode is the per-group BLENDINDICES palette
+(`skinning_animation_spec.md` §1.4), not this decoder.
