@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_game/src/main.rs, crates/mercs2_game/src/world.rs]
+---
+
 # mercs2_game
 
 `mercs2_game` **is** the Mercenaries 2 game exe: it configures the asset-agnostic `mercs2_engine`
@@ -17,6 +21,8 @@ mercs2_game <SAVE.profile>                   # boot that save directly, no menu
 mercs2_game --plan [SAVE.profile]            # print boot-state banner, do not render
 mercs2_game --stream [SAVE.profile]          # alternate free-fly streaming world
 mercs2_game --interior-orbit                 # menu/world boot + debug orbit camera
+mercs2_game --dev-menu                       # native dev menu instead of the retail front end
+mercs2_game --shell-shot <SECONDS> <OUT.png> # run the front end that long, write that frame as a PNG, exit
 
 mercs2_game --game-dir <INSTALL> ...         # any of the above, against that install
 mercs2_game --saves-dir <FOLDER> ...         # any of the above, against that saves folder
@@ -39,7 +45,7 @@ shell menu.
 
 | Argument | Type | Default | Required | What it does |
 | --- | --- | --- | --- | --- |
-| `<SAVE.profile>` | path | newest `.profile` in the saves folder | no | The first argument that does **not** start with `--` (after argv[0]) and is not the value of `--game-dir`/`--wad`/`--saves-dir`/`--saves` is taken as an explicit save path. Its presence suppresses the shell menu and boots that save directly. If omitted (and not in menu mode), the newest `.profile` in the resolved saves folder (see [Root flags](#root-flags)) is used. |
+| `<SAVE.profile>` | path | newest `.profile` in the saves folder | no | The first argument that does **not** start with `--` (after argv[0]) and is not the value of `--game-dir`/`--wad`/`--saves-dir`/`--saves` or one of the two values of `--shell-shot` is taken as an explicit save path. Its presence suppresses the shell menu and boots that save directly. If omitted (and not in menu mode), the newest `.profile` in the resolved saves folder (see [Root flags](#root-flags)) is used. |
 
 ### Root flags
 
@@ -54,11 +60,13 @@ Both take the **next** argument as their value; a next argument that starts with
 
 | Flag | Value | Default | What it does |
 | --- | --- | --- | --- |
-| *(none)* | — | — | **Retail flow.** Scans `SaveGames\*.profile` (header-only) and opens the main menu (`menu::Menu`); the player picks Continue / New Game / Load Game / Quit and the chosen save drives the world boot in-loop. New Game uses Mattias in the default skin. Only reached when there is no explicit profile, no `--plan`, and no `--stream`. |
+| *(none)* | — | — | **Retail flow.** Scans `SaveGames\*.profile` (header-only), opens the shipped front end (`mercs2_engine::shell::Shell`, from the game's shell WADs), and the chosen save drives the world boot in-loop. New Game uses Mattias in the default skin. A front end that cannot start prints `mercs2_game: the front end did not start: <e>` and exits 1. Only reached when there is no explicit profile, no `--plan`, and no `--stream`. |
+| `--dev-menu` | — | off | In the menu boot, open the native menu (`menu::Menu`, built from the scanned save slots; its actions are boot a save, boot a new game, boot the test world, quit) instead of the retail front end. Read only in the menu boot. |
+| `--shell-shot <SECONDS> <OUT.png>` | seconds (f32), then a path | off | In the menu boot with the retail front end, run it for `<SECONDS>` of frame time, write that frame to `<OUT.png>`, print `[shell] captured <path>` and a frame-time summary, and exit. Both values are required: a missing or non-numeric one prints `mercs2_game: --shell-shot takes <seconds> <out.png>` and exits 2. Its two values are never taken as the positional profile. Ignored under `--dev-menu`, `--plan`, `--stream` and an explicit profile. |
 | `--plan` | — | off | Resolve the profile (explicit or newest), parse it to header + `SaveState`, print the boot-state banner (profile name, active contract, playtime/cash/fuel, flow chain, active missions, `vz_state` overlay layers, and the resume-branch spawn marker `Pmc_Entry1`), then **return without rendering**. No window opens. |
 | `--stream` | — | off | Boot the alternate **free-fly streaming world** (`mercs2_engine::game_world::run_game_world`) at the PMC-interior spawn with the save's overlay layers, populating the PMC interior via `populate_pmc_interior`. Suppresses the shell menu. |
 | `--interior-orbit` | — | off | Adds the engine's **debug orbit camera** to the interior. Read only in the shell-menu boot and the default full-world boot; **ignored under `--stream`** (that branch never consults it). |
-| `--interior` | — | off | **Skips the streaming world** (base streaming terrain, overlay-layer lights and the streamer) during the world boot (checked in `world.rs`, not `main.rs`). The interior room sits above the SE terrain peak and the exterior would occlude it, so the boot stays fully static. Active in the default full-world boot and the shell-menu boot. |
+| `--interior` | — | off | Keeps the exterior out of the scene during the world boot (checked in `world.rs`, not `main.rs`): the low-res streaming terrain is not loaded into the scene and the streaming world is not kept (the lights of the layers it loaded are presented once). The interior room sits above the SE terrain peak and the exterior would occlude it. Read by the world boot of the default full-world path and of the menu boot. |
 | `--markers` | — | off | Spawns the placement-marker **debug glyphs** for the loaded block (checked in `world.rs`). Only has an effect when the boot has placement data (`data.placements`); otherwise silently does nothing. |
 
 ### Environment variables
@@ -99,8 +107,8 @@ strictly first-match-wins and several flags shadow each other:
 
 3. **Shell-menu boot is taken only when all three are false**: no explicit profile **and** no
    `--plan` **and** no `--stream`. In other words, *any* of an explicit profile path, `--plan`, or
-   `--stream` **suppresses the retail menu** and forces a direct/dev path. `--interior-orbit` alone
-   does **not** suppress the menu (you still get the menu, now with the orbit camera).
+   `--stream` **suppresses the retail menu** and forces a direct/dev path. `--interior-orbit`,
+   `--dev-menu` and `--shell-shot` alone do **not** suppress the menu boot.
 
 4. **Otherwise the profile is resolved** (explicit path if given, else newest `.profile`), parsed,
    and the boot-state banner is printed. Then:
@@ -181,6 +189,9 @@ MERCS2_FURNDBG=1 mercs2_game "C:\...\SaveGames\slot1.profile"
 - **No save found.** In a direct boot with no explicit path and no `.profile` in the SaveGames
   folder, the tool prints `mercs2_game: no .profile save found …` and **exits 1**. (The shell-menu
   path tolerates zero saves — it just reports "0 save(s) available".)
+- **Front end did not start.** In the menu boot without `--dev-menu`, `mercs2_game: the front end did not
+  start: <e>` on stderr, **exit 1**.
+- **Bad `--shell-shot`.** `mercs2_game: --shell-shot takes <seconds> <out.png>` on stderr, **exit 2**.
 - **Read error on the profile.** `mercs2_game: read <path>: <io error>` then **exit 1**.
 - **Parse error on the profile.** `mercs2_game: parse <path>: <error>` then **exit 1** (the header
   could not be decoded). A profile whose header parses but whose Lua `SaveState` does not still boots
