@@ -131,12 +131,16 @@ pub fn terrainmesh_from_container(
 /// collision (retail authored none, or an undecoded-mesh decode gap), never a render-mesh substitute.
 /// `WpMeshShape16` is now decoded (`mercs2_formats::havok::MeshShape`), so the static world collides
 /// from its authored Havok mesh here.
-fn authored_collision_from_container(container: &[u8]) -> Option<Vec<[mercs2_core::glam::Vec3; 3]>> {
-    let body = mercs2_formats::ucfx::extract_chunk_body(container, b"PHY2")?;
-    let pf = mercs2_formats::havok::parse_phy2_body(&body).ok()?;
-    let records = mercs2_formats::phy2_records::Collider::parse(&body).ok()?;
-    let ac = crate::physics::phy2::authored_collision(&pf.shapes, &records);
-    ac.is_complete().then_some(ac.tris)
+/// `Ok(None)` when the container has no `PHY2` or no complete collider. A `PHY2` that does not parse is an
+/// `Err` naming the model's hash.
+fn authored_collision_from_container(hash: u32, container: &[u8]) -> Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String> {
+    let Some(body) = mercs2_formats::ucfx::extract_chunk_body(container, b"PHY2") else { return Ok(None) };
+    let named = |e: String| format!("model 0x{hash:08X}'s PHY2 does not parse: {e}");
+    let pf = mercs2_formats::havok::parse_phy2_body(&body).map_err(named)?;
+    let records = mercs2_formats::phy2_wrapper::parse_phy2_records(&body).map_err(named)?;
+    let boxes = crate::physics::phy2::placed_boxes(&body, &records, &pf).map_err(named)?;
+    let ac = crate::physics::phy2::authored_collision(&pf.shapes, &boxes);
+    Ok(ac.is_complete().then_some(ac.tris))
 }
 
 /// A template's `SeatLink` seats, each at the node of the model its `HardPoint` names (`nodes`:
@@ -181,9 +185,10 @@ pub fn node_places(rig: &[mesh::BoneRig]) -> Vec<(u32, [[f32; 4]; 4])> {
 /// Authored PHY2 collision for a streamed PROP model, by hash: extract its resident UCFX container (the
 /// primary/sub model ASET block) and triangulate its `PHY2` convex/box shapes (see
 /// [`authored_collision_from_container`]). `None` = no complete authored collider → NO collision.
-fn load_authored_collision(w: &mut wad::Wad, hash: u32) -> Option<Vec<[mercs2_core::glam::Vec3; 3]>> {
-    let container = wad::extract_container(w, hash).ok()?;
-    authored_collision_from_container(&container)
+fn load_authored_collision(w: &mut wad::Wad, hash: u32) -> Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String> {
+    // A hash the archive does not hold has no authored collider (unchanged from the `.ok()?` it replaces).
+    let Ok(container) = wad::extract_container(w, hash) else { return Ok(None) };
+    authored_collision_from_container(hash, &container)
 }
 
 /// Extract one model container by hash and build its renderable `LoadedModel` (verts/tris + draws +
@@ -2747,7 +2752,7 @@ enum AssetReady {
         tiny: Option<TinyStandIn>,
         /// Its authored collision ([`load_authored_collision`]) and its render-node sphere: both read
         /// the block the model is in.
-        collision: Option<Vec<[mercs2_core::glam::Vec3; 3]>>,
+        collision: Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String>,
         node: NodeSource,
         sphere: Option<mercs2_formats::render_node::Sphere>,
         /// Its container's Havok model ([`crate::havok::UnitModel::from_container`]).
@@ -3096,7 +3101,7 @@ pub struct StreamingWorld {
     /// no complete authored collider, so the unit gets NO collision — retail authored none (faithful) or
     /// its static mesh is an undecoded decode-gap. Never a render-mesh substitute. Computed once per
     /// model hash — the model→PHY2 linkage is the `PHY2` sub-chunk inside the model's UCFX container.
-    phy2_local: std::collections::HashMap<u32, Option<Vec<[mercs2_core::glam::Vec3; 3]>>>,
+    phy2_local: std::collections::HashMap<u32, Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String>>,
     /// Ordered log of the per-unit collision deltas produced this step (a PROP/building unit woke/loaded →
     /// `Insert`, or hibernated/unloaded → `Remove`), keyed per streamed unit (see `prop_key`). The
     /// consumer drains it each tick via [`take_collision_ops`](Self::take_collision_ops)
@@ -4222,7 +4227,7 @@ impl StreamingWorld {
         let before = self.havok_held.len();
         self.havok_insert_prop(key, model, &o.physics, pos, quat, Some(velocity), None, None)?;
         if Self::takes_static_collision(&o) {
-            self.insert_collision(key, model, Vec3::from(pos), Quat::from_xyzw(quat[0], quat[1], quat[2], quat[3]));
+            self.insert_collision(key, model, Vec3::from(pos), Quat::from_xyzw(quat[0], quat[1], quat[2], quat[3]))?;
         }
         Ok(self.havok_held.len() > before)
     }
@@ -4289,7 +4294,7 @@ impl StreamingWorld {
         };
         println!("[rebuild] prop 0x{key:08X}: {bodies} body(ies) from {} enabled node(s), dead {}, speeds {:?}", rebuilt.table.iter().filter(|&&b| b).count(), rebuilt.dead, speeds);
         if bodies > 0 && Self::takes_static_collision(&o) {
-            self.insert_collision(key, model, mercs2_core::glam::Vec3::from(at.0), mercs2_core::glam::Quat::from_array(at.1));
+            self.insert_collision(key, model, mercs2_core::glam::Vec3::from(at.0), mercs2_core::glam::Quat::from_array(at.1))?;
         }
         Ok(None)
     }
@@ -9413,7 +9418,7 @@ impl StreamingWorld {
             return Ok(());
         }
         if let (true, Some(model)) = (Self::takes_static_collision(&o), o.model) {
-            self.insert_collision(key, model, Vec3::from(o.pos), Quat::from_xyzw(o.quat[0], o.quat[1], o.quat[2], o.quat[3]));
+            self.insert_collision(key, model, Vec3::from(o.pos), Quat::from_xyzw(o.quat[0], o.quat[1], o.quat[2], o.quat[3]))?;
         }
         Ok(())
     }
@@ -9434,14 +9439,15 @@ impl StreamingWorld {
     /// `key`'s static collision: `model`'s AUTHORED PHY2 only, placed at `p` and `q`, computed once
     /// per model hash. `None` = no complete authored collider → no collision, as retail authored it.
     /// Never a render-mesh substitute.
-    fn insert_collision(&mut self, key: u32, model: u32, p: mercs2_core::glam::Vec3, q: mercs2_core::glam::Quat) {
-        if let Some(a) = self.authored_collision(model) {
+    fn insert_collision(&mut self, key: u32, model: u32, p: mercs2_core::glam::Vec3, q: mercs2_core::glam::Quat) -> Result<(), String> {
+        if let Some(a) = self.authored_collision(model)? {
             let tris = placed_tris(a, p, q);
             self.coll_authored += 1;
             self.collision_ops.push(CollisionOp::Insert(prop_key(key), tris));
         } else {
             self.coll_no_authored += 1;
         }
+        Ok(())
     }
 
     /// The static collision of the awake placed entity `key`, placed again at `p` and `q`: what the
@@ -9453,17 +9459,18 @@ impl StreamingWorld {
     /// and the copy follows the unit so that they meet a moved prop where its body is.
     pub fn moved_collision(&mut self, key: u32, p: mercs2_core::glam::Vec3, q: mercs2_core::glam::Quat) -> Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String> {
         let model = self.catalog.get(key).and_then(|o| o.model).ok_or_else(|| format!("0x{key:08X}: moved by its body, but not a catalogued entity with a model"))?;
-        Ok(self.authored_collision(model).map(|a| placed_tris(a, p, q)))
+        Ok(self.authored_collision(model)?.map(|a| placed_tris(a, p, q)))
     }
 
     /// `model`'s authored collision in model space, read once per model hash; `None` for a model
-    /// without a complete one.
-    fn authored_collision(&mut self, model: u32) -> Option<&Vec<[mercs2_core::glam::Vec3; 3]>> {
-        if !self.phy2_local.contains_key(&model) {
-            let a = load_authored_collision(&mut self.wad, model);
-            self.phy2_local.insert(model, a);
+    /// without a complete one. An error (a `PHY2` that does not parse) is kept with the model's entry and
+    /// returned to every caller that asks for it.
+    fn authored_collision(&mut self, model: u32) -> Result<Option<&Vec<[mercs2_core::glam::Vec3; 3]>>, String> {
+        let entry = self.phy2_local.entry(model).or_insert_with(|| load_authored_collision(&mut self.wad, model));
+        match entry {
+            Ok(a) => Ok(a.as_ref()),
+            Err(e) => Err(e.clone()),
         }
-        self.phy2_local.get(&model).and_then(|o| o.as_ref())
     }
 
     /// The boat entity `key` of `template` on `model` at `pos`, `quat`: its body by CreatePhysics with the
@@ -11874,7 +11881,7 @@ mod stream_collision_tests {
             let (mut authored, mut no_authored) = (0usize, 0usize);
             let mut example: Option<(u32, usize, usize)> = None; // hash, hull_tris, render_tris
             for &h in &hashes {
-                match load_authored_collision(&mut w, h) {
+                match load_authored_collision(&mut w, h).expect("the census reads every prop's PHY2") {
                     Some(tris) => {
                         authored += 1;
                         // Every authored triangle vertex is finite and in a plausible model-local range.
@@ -11917,7 +11924,7 @@ mod stream_collision_tests {
         fn the_pmc_hall_collides_with_its_whole_phy2() {
             let mut w = crate::worldutil::schema_wire_tests::retail::open_vz_wad();
             let hall = mercs2_formats::hash::pandemic_hash_m2("pmcoutpost_interior_hq");
-            let tris = load_authored_collision(&mut w, hall).expect("the hall has a complete authored collider");
+            let tris = load_authored_collision(&mut w, hall).expect("the hall's PHY2 parses").expect("the hall has a complete authored collider");
             assert_eq!(tris.len(), 3328 + 393 + 302 + 29);
         }
     }
