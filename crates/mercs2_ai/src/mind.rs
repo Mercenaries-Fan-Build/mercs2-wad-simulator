@@ -1014,11 +1014,39 @@ impl Mind {
     fn run(&mut self, action: &'static Action, fresh: bool, own: &Own, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
         match action.name {
             // `0x54B7B0`, `0x646200` and the vehicles' ones: he stands; what he does meanwhile is his animations'
-            "HumanIdle" | "MindIdle" | "CarIdle" | "CarPassengerIdle" | "TurretIdle" | "TankIdle" | "BoatIdle" | "HeliIdle" => {
+            "HumanIdle" | "MindIdle" | "CarIdle" | "CarPassengerIdle" | "TankIdle" | "BoatIdle" | "HeliIdle" => {
                 if fresh && own.start.kind == 0 {
                     out.push(Command::Move(Vec3::ZERO));
                 }
                 Outcome::Goes
+            }
+            // `0x551280`: the trigger of the seat's gun goes up when it is in use (`0x51DFA0` on the weapon in the slot
+            // `[edi+0x4E8]`). The idle's timer at `[edi+0x720]` and its two posts (`0x3A054530`, `+0x19A6E6D9`, `0x56AA70`)
+            // wait on `0x563C40`, which is not ported: one log line says so.
+            "TurretIdle" => {
+                if let Some(w) = own.weapon.filter(|w| w.held) {
+                    out.push(Command::Release { weapon: w.guid });
+                }
+                if fresh {
+                    world.unported("TurretIdle's timer and posts (gate 0x563C40)", 0x55_1280);
+                }
+                Outcome::Goes
+            }
+            // `0x5511C0`: the aim and trigger as on foot (`0x5627B0`), then `0x55BEA0` (the others of the vehicle hear of
+            // it: not ported) and the seat's own wait. He does not walk: the seat holds him.
+            "TurretAttack" => {
+                if fresh {
+                    self.aim = Aim::default();
+                    self.wander.begin();
+                }
+                let whom = self.goal().map_or(0, |g| g.target);
+                match self.known.iter().find(|k| k.guid == whom).copied() {
+                    Some(k) => {
+                        self.seated_fight(own, &k, dt, out, world);
+                        Outcome::Goes
+                    }
+                    None => Outcome::Failed,
+                }
             }
             "HumanCombat" => {
                 if fresh {
@@ -1281,6 +1309,21 @@ impl Mind {
         let there = self.place.there(own);
         out.push(if there { Command::Move(Vec3::ZERO) } else { Command::Walk { to: self.place.at, speed: self.place.speed } });
         self.place.away = if there || own.moving { 0.0 } else { self.place.away + dt };
+    }
+
+    /// `0x5511C0` in a gun seat: the same aim as on foot (the rifle's `fight`, `0x5627B0`) with the seat's weapon, the
+    /// wandering point first, then the enemy himself as his weapon's point. No place, no walk: the seat holds him.
+    fn seated_fight(&mut self, own: &Own, target: &Known, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) {
+        let _ = self.aim.run(own, target, true, dt, world, out);
+        if let (true, Some(w)) = (self.aim.wanders(), own.weapon) {
+            out.push(Command::AimAt { weapon: w.guid, point: self.wander.aim_at(own, target, self.aim.base(target), dt, world) });
+        }
+        let to = self.aim.base(target);
+        out.push(Command::Hold(2));
+        out.push(Command::Look((to - own.eyes).normalize_or_zero()));
+        if let Some(w) = own.weapon {
+            out.push(Command::AimAt { weapon: w.guid, point: to });
+        }
     }
 
     /// The search for a place behind something his fight waits for, and its answer.
