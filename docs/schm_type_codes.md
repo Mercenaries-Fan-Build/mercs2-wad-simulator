@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/schema.rs]
+---
+
 # schm Field Type Code Mapping
 
 Reverse-engineered from DLC block 18 (`dlc01_dlccon004_roads`) ECS_NODE COMP groups.
