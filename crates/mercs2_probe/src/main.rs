@@ -29,7 +29,7 @@
 //!
 //! The standalone tools (`block-neuter`, `c3-veg-forge`, `jc2-blockrt`, `jc2-script-probe`,
 //! `jc2-template-mint`, `lod-neuter`, `lua-vehicle-hashes`, `phy2-probe`, `place-forge`,
-//! `place-lift`, `probe-group`, `probe-mtrl`, `ragdoll-probe`, `shaderforge`,
+//! `place-lift`, `probe-group`, `probe-mtrl`, `ragdoll-probe`, `rpcs3-patch`, `shaderforge`,
 //! `survey-frankenstein`, `worldentity-probe`) are dispatched before `vz.wad` is resolved: each
 //! parses the arguments after its name itself and opens its own inputs, so `--wad` does not apply.
 //! Their usage is in each module's header.
@@ -94,6 +94,7 @@ mod terrain_cell;
 mod gfx_golden;
 mod gfx_swap;
 mod retail_movies;
+mod rpcs3_patch;
 mod prof_samples;
 mod splice_emu;
 mod stockpile_restore;
@@ -193,6 +194,7 @@ fn usage() -> ! {
          \x20 worldentity-probe [vz.wad] [0xHANDLE ...]      (worldentity COMP groups and template recipes)\n\
          \x20 ragdoll-probe [--hashes] [--extract-fixture]  (Havok physics classes across vz.wad)\n\
          \x20 lua-vehicle-hashes [out.csv]                  (vehicle names in the decompiled Lua; run from the notes repo root)\n\
+         \x20 rpcs3-patch <patch.yml> [--out <dir>]          (an RPCS3 patch file's caves and writes, one row each; --out writes each cave's bytes and text)\n\
          \x20 model-names [--names <names.json>] [--tsv P]   (each model's catalog name against its own templates and textures)\n\
          \x20 weapon-configs [--dir <dir>] [--names <names.json>]   (every weapon template and every template it reaches, field by field; writes weapon_tuning.tsv, weapon_fields.tsv and worldentity_enums.tsv, by default into docs/data/)\n\
          \x20 vehicle-tuning [--tsv P] [--out <dir>] [--fields A,B,...] [--names <names.json>]   (every vehicle template's physics record; the per-model table defaults to docs/data/vehicle_tuning.tsv)\n\
@@ -1444,6 +1446,7 @@ fn main() {
         "probe-group" => return probe_group::run(&args),
         "probe-mtrl" => return probe_mtrl::run(&args),
         "ragdoll-probe" => return ragdoll_probe::run(&args),
+        "rpcs3-patch" => return rpcs3_patch::run(&args),
         "shaderforge" => std::process::exit(shaderforge::run(&args)),
         "survey-frankenstein" => return survey_frankenstein::run(&args),
         "worldentity-probe" => return worldentity_probe::run(&args),
