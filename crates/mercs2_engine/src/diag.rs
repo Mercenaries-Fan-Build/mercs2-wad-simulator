@@ -2939,8 +2939,9 @@ pub fn scan_hash(wadpath: &str, hashes: &[u32]) {
     }
 }
 
-/// Scan EVERY block for a given hex hash (LE u32) and report which blocks reference it (skips the
-/// huge terrainmesh/geom blocks to bound cost). Was the inline `--find-ref` dispatch probe.
+/// Scan EVERY block for a given hex hash (LE u32) and report which blocks reference it: the first 10
+/// per hash, and an `unreadable` line for a block that does not decompress. Was the inline `--find-ref`
+/// dispatch probe.
 pub fn find_ref(wadpath: &str, wants: &[u32]) {
     if let Ok(mut w) = wad::open(wadpath) {
         let nblocks = wad::block_paths(&w).len();
