@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/skeleton.rs, crates/mercs2_formats/src/char_skin/, crates/mercs2_formats/src/anim.rs, crates/mercs2_formats/src/animgroup.rs]
+---
+
 # Skinning + Animation Spec (native 64-bit Rust/wgpu reimplementation)
 
 **Status:** spec draft for the modernization program (see `00_charter.md`).
@@ -12,8 +16,8 @@ divergent/unverified items are collected in **§5 Open Questions**.
 
 Evidence sources used:
 - [`tools/wad_simulator/crates/mercs2_formats/src/skeleton.rs`](../../crates/mercs2_formats/src/skeleton.rs) (HIER decode; world-rest)
-- `.../model_inject.rs` (`DECL64`, `encode_strm`, `collect_donor_skin_vertices`,
-  `repose_part_cross_skeleton`), `.../mannequin.rs`, `.../retarget.rs`
+- `.../model_inject.rs` (`DECL64`, `encode_strm`, `collect_donor_skin_vertices`), `.../char_skin/`,
+  `.../retarget.rs`, `.../animgroup.rs`
 - [`docs/skeleton_status.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/skeleton_status.md) (SKIN/vertex-buffer verified layout on `pmc_hum_mattias_v2`)
 - `output/_scratch/cj/donor_geometry_format.md` (real donor `obama_faithful4` byte parse)
 - [`tools/ucfx_mesh_codec.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/ucfx_mesh_codec.py) (`decode_prmg_skin_influences`, `parse_hier_inverse_bind_matrices`)
@@ -118,15 +122,9 @@ stream 0 unchanged.
 Weight decode: `w_i = byte_i / 255.0`. Up to 4 influences/vertex. Unused influences
 have weight byte 0 (their index byte is then don't-care; treat as bone 0).
 
-### 1.4 Bone-palette resolution — CORRECTED 2026-07-01: PER-GROUP palette-relative
+### 1.4 Bone-palette resolution: PER-GROUP palette-relative
 
-> **⚠️ SUPERSEDED.** The previous text of this section claimed BLENDINDICES are
-> **global** HIER indices ("CONFIRMED, 2 independent sources"). **That was WRONG.**
-> A screenshot-verified RCA on 2026-07-01 (memory `blendindices-per-group-palette`)
-> proved BLENDINDICES are **per-draw-group palette-relative**. The old claim is
-> preserved only as a caution at the bottom of this section.
-
-**FINDING (CORRECTED, screenshot-verified 2026-07-01): BLENDINDICES are PER-DRAW-GROUP
+**BLENDINDICES are PER-DRAW-GROUP
 palette-relative. Each PRMG group has its own bone palette = the concatenation of a
 range table stored in the group's `INFO(56)` leaf. Vertex joints index that palette,
 NOT the global HIER array.**
@@ -145,7 +143,7 @@ global_hier_index = resolve_palette(group.ranges, j)
 bone_matrix       = pose_matrix[ global_hier_index ]
 ```
 
-**Why the old "global" reading looked right but was wrong:** it is invisible at bind
+**Why a "global" reading looks right but is wrong:** it is invisible at bind
 (identity palette), so obama-in-the-wardrobe rendered fine at rest. It only diverges
 once a clip drives the bones — mis-indexed verts blend whatever bones the clip happens
 to move. This single root cause produced **two** long-standing symptoms: the idle
@@ -156,23 +154,12 @@ the first time. Evidence: Mattias `0xA3C1FABC` has no vertex index >45 yet rig=1
 (fingers 63–99 unreachable as-global); arm group `rc=4 [(4,1),(21,4),(58,26),(85,15)]`;
 post-fix mean vertex→bone distance 0.04–0.22 m (was up to 6344 far-verts/group).
 
-**SEGM is still not a bone palette.** SEGM is the 64-byte segment/LOD table (16 records
-× 4B: `00 00 seg_id lod_or_count`) paired 1:1 with the `GEOM`→`INDX` segment→sub-mesh
-map; it groups draw calls by LOD/segment. The bone palette lives in the per-group
-`INFO(56)` range table above, not in SEGM.
+**SEGM is not a bone palette.** SEGM is the draw table, 4-byte records
+`{i16 node, u8 seg_id, u8 state_mask}` reached through `INDX` ([`vehicle_model_spec.md`](vehicle_model_spec.md) §2).
+The bone palette lives in the per-group `INFO(56)` range table above, not in SEGM.
 
-**Kitbash-pipeline consequence (audit needed):** `mannequin.rs` /
-`collect_donor_skin_vertices` and the `model_inject`/`retarget` code authored verts
-assuming **global** indices. That assumption is invalid — audit the donor-injection
-kitbash path (relates to the sarah/obama DLC skin ports).
-
-<details><summary>Historical (DISPROVEN) claim, kept for context</summary>
-
-The section originally read: *"BLENDINDICES are GLOBAL HIER node indices … There is NO
-per-draw-group bone palette … `skeleton_status.md`: 'Joint indices = HIER node index' …
-`mannequin.rs` uses raw global 95/90-bone indices … proven in-game (obama)."* This was
-disproven by decomp oracle FUN_00479d90 + the screenshot-verified fix above.
-</details>
+**Authoring:** characters are written by `mercs2_formats::char_skin` (palette-relative BLENDINDICES plus
+the `INFO(56)` range table). Never author skinned characters with global indices.
 
 ### 1.5 The LBS math
 
@@ -199,13 +186,10 @@ n' = normalize( Σ_{k=0..3} (w_k/Σw) · ( n @ R3x3(Skin_{ BLENDINDICES[k] }) ) 
 where `w_k = BLENDWEIGHT[k]/255`. Because weights already sum to 255, `Σw≈1`; still
 normalize defensively (a stray 0-weight rig uses `[255,0,0,0]` → bone 0 rigid).
 
-This is the same math the kitbash re-pose driver applies at build time
-(`repose_part_cross_skeleton`: `v' = Σ w_b (World_M[map(b)] @ InvBind_S[b]) v`),
-which is independent confirmation of the row-vector LBS composition order.
-
 **GPU form (wgpu):** upload `Skin_b` as a bone-matrix palette (a storage buffer or a
 per-draw uniform array — the original exposes `BoneMatrixArray` per draw, see the
-`PgSkin*VP` shaders). The palette is indexed directly by BLENDINDICES (no remap). Skin
+`PgSkin*VP` shaders). BLENDINDICES index the group's palette (§1.4), so either lay the palette out
+per group or remap the joints to global HIER at read, as `model_cubeize` does. Skin
 in the vertex shader. Original decl is FLOAT16 for pos/normal/tangent — decode f16→f32
 (or feed as `Float16x4` vertex attributes, natively supported by wgpu). Winding note:
 IBUF is a **triangle STRIP** with degenerate stitches (odd-index triangles reversed),
@@ -223,8 +207,7 @@ Animation clips do **NOT** live in the model block. They live in a **separate
 geometry block. Example (Mi-26 helicopter):
 - geometry block `vz_veh_helicopter_mi26_wheels_P001_Q2` — meshes, INDX, no HIER
 - **animgroup block `vehiclenameanimgroup_mi26_P000_Q3`** — **43 Havok packfiles**,
-  `hkaSkeleton` (86 bones), **wavelet clips** (`opendoor`, `closedoor`, `ahj_gear_*`),
-  annotation/event tracks.
+  **wavelet clips** (`opendoor`, `closedoor`, `ahj_gear_*`), annotation/event tracks.
 
 CONFIRMED by: (a) `heli_rig_dissection.md` (block census above); (b) `format_reference.md`
 §11 animgroup carve + `skeleton_status.md` "track counts are per-animgroup: 60 for
@@ -240,29 +223,25 @@ Inside a UCFX anim wrapper the descriptor tags are `ASTO`/`ITEM`/`SINF`/`MANM`/`
 `count*4` alloc; `INFO`/`TYPE`/`VALU`/`TRCK` are read as inner sub-chunks — this is the
 Pandemic wrapper around the Havok payload, not the sample data itself.
 
-### 2.2 Havok packfile + skeleton mapping
+### 2.2 Havok packfile + track→bone binding
 
 The payload is a **Havok 5.5.0-r1 32-bit packfile** (same family as PHY2 collision,
 readable by the packfile walker in `havok.rs` / `hk_packfile.py`: three 48-byte section
 headers `__classnames__`/`__types__`/`__data__`, hashed classname table, chained
 local→global→virtual→finish fixups terminated by `0xFFFFFFFF`).
 
-Runtime binding (from the Xbox symbol evidence, `animation-skeleton.md`):
-- `hkaSkeleton` — bone list (`m_bones[].m_name`, `m_parentIndices`) + `referencePose`
-  (one **48-byte `hkQsTransform`** per bone = translation vec3 + quat + scale vec3;
-  confirmed by PC `FUN_0089d280` copying `poseCount * 0x30`).
-- `hkaAnimationBinding` — maps animation **transform tracks → skeleton bone indices**
-  (`transformTrackToBoneIndices` / `animationTrackToBoneIndices`), with separate
-  mirrored/un-mirrored bindings. So a clip is authored in *track space*; the binding
-  scatters sampled tracks onto skeleton bones.
-- Skinning skeleton (mesh HIER) and animation skeleton are related by
-  `hkaSkeletonMapper` (and a ragdoll skeleton via `animationTo/ragdollSkeletonMapper`).
+Animgroups carry no `hkaSkeleton` or `hkaAnimationBinding` object: over retail `vz.wad`'s 190 animation
+blocks and 4,232 clip packfiles the census finds one `hkaAnimationContainer` and one
+`hkaSkeletalAnimation` subclass per clip (wavelet 4,103, interleaved 73, delta 56), and the two class names
+appear in `__classnames__` with no virtual fixup pointing at them (`mercs2_formats::animgroup` module doc;
+retail test `live_human_animgroup_if_wad_present`).
 
-> **Caveat (OPEN, see §5):** the mesh HIER bone order and the animgroup `hkaSkeleton`
-> bone order are NOT proven identical. The vertex BLENDINDICES index the **mesh HIER**;
-> clips index the **hkaSkeleton** via `hkaAnimationBinding`/`hkaSkeletonMapper`. The
-> renderer must resolve each animated track onto the HIER bone it drives (by name-hash
-> match is the safe path, since everything is addressed by Pandemic node hash).
+A clip is authored in *track space*. The track→bone binding is the clip wrapper's **`trnm` chunk**
+(`animgroup::read_trnm`, [`anim_clip_format.md`](../anim_clip_format.md)): `count == numTransformTracks`
+Pandemic node name-hashes, the same hashes mesh `HIER` nodes carry at `+0`. Track `t` drives the HIER bone
+whose name-hash is `trnm[t]`. No separate animation skeleton exists in the data, and bones no track drives
+keep their HIER local bind. At run time the engine builds the 48-byte `hkQsTransform` per bone itself
+(PC `FUN_0089d280` copies `poseCount * 0x30`).
 
 ### 2.3 Clip compression variants (implementation status known)
 
@@ -273,7 +252,7 @@ are the spec for the format:
 |-------|--------------------------------------------------|---------|
 | `hkaInterleavedUncompressedAnimation` | `+8 duration f32`, `+0x10 numTransformTracks u16`, `+0x12 numFloatTracks u16`, `+0x14 numFrames u32`, `+0x30` frames: `numFrames × numTransformTracks × 40-byte hkQsTransform` (T:vec3 @+0, quat @+12, S:vec3 @+28), then float tracks | [`tools/hk_anim/interleaved.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/hk_anim/interleaved.py) — **complete** |
 | `hkaWaveletSkeletalAnimation` | 96-byte header: `+8 type(=3)`, `+12 duration f32`, `+16 numTransformTracks`, `+20 numFloatTracks`, `+36 numPoses`, `+40 blockSize`, `+44 QuantizationFormat(20B: numD, offsetIdx, scaleIdx, bitWidthIdx)`, `+64 staticMaskIdx`, `+68 staticDofsIdx`, `+72 blockIndexIdx`, `+76 blockIndexSize`, `+80 quantDataIdx`, `+84 quantDataSize`, `+92 numDataBuffer` | [`tools/hk_anim/wavelet.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/hk_anim/wavelet.py) — **complete** (static-mask classify → per-DOF quant offset/scale/bitWidth → per-block quantized coeffs → inverse-Haar lifting → per-frame TRS) |
-| `hkaDeltaCompressedSkeletalAnimation` | header/meta (duration, track count, frame count, quant format byte, block-size hint) | [`tools/hk_anim/delta.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/hk_anim/delta.py) — **header only**; full staticMask+quantizedData bitstream NOT implemented (see HKLib `HKAnimationData.Delta`) |
+| `hkaDeltaCompressedSkeletalAnimation` | 104-byte header, offsets in `anim.rs` `D_OFF_*` (sampler `LtSampleDelta`, vtable `0x00B6AB8C`) | `mercs2_formats::anim::decode_delta`, a transcription of `LtSampleDelta`; all 56 retail delta clips decode to unit rotations, not compared against a live capture |
 
 Vehicles/humans in the shipped game predominantly use **wavelet** clips (the
 fully-implemented path). Common shape: per-clip `duration`, `numTransformTracks`
@@ -302,8 +281,8 @@ sequence — see §5):
    `duration`; `fps = numFrames/duration`. Interpolate between adjacent frames (LERP
    translation/scale, NLERP/SLERP quaternion; `HACKRenormalizeQuats` marker in the
    binary implies quat renormalization after blending).
-3. **Bind** each sampled track to its skeleton bone via `hkaAnimationBinding`
-   (`transformTrackToBoneIndices`). Bones not driven by a track keep `referencePose`.
+3. **Bind** each sampled track to the HIER bone its `trnm` name-hash names (§2.2). Bones not driven by a
+   track keep their HIER local bind.
 4. **Build model-space transforms** by chaining local TRS through parents
    (`BuildModelSpaceTransforms`) → `WorldPose_M[b]` per bone.
 5. Apply post-sample **bone controllers** (`BoneCtrl*` — LookAt, LocalRotation for
@@ -326,20 +305,18 @@ no controllers/IK; controllers, blending, IK, ragdoll are later gated phases.
   TEXCOORD, COLOR, **BLENDINDICES (+16 u8×4)**, **BLENDWEIGHT (+20 u8×4n)** by the decl.
 - Skeleton: `Skeleton::from_block` (HIER) → `world_rest[b]` and `InvBind_M[b]` (from +80).
 - Set `WorldPose_M[b] = world_rest[b]` ⇒ every `Skin_b = Identity`.
-- Skin on GPU with the bone palette indexed directly by BLENDINDICES.
+- Skin on GPU with the group's bone palette (§1.4).
 - **Gate:** rendered frame == the current static bind-pose renderer (render-golden hash).
   This proves the whole skin path (decl decode, palette indexing, LBS) with the identity
   transform, isolating it from animation. De-strip IBUF correctly (triangle strip).
 
 **Phase B — single-clip playback.**
 - Load the paired **animgroup** block; carve the Havok packfile(s) (record table →
-  UCFX → `Havok-5.5.0-r1`); parse `hkaSkeleton` (`m_parentIndices`, name-hashes,
-  `referencePose`) + `hkaAnimationBinding` (`transformTrackToBoneIndices`).
-- Implement the **wavelet** decoder first (port `hk_anim/wavelet.py`; it covers the
-  shipped human/vehicle clips), then interleaved; delta is a stretch.
+  UCFX → `Havok-5.5.0-r1`) and each clip's `trnm` binding.
+- Decode wavelet, interleaved and delta clips (`mercs2_formats::anim`).
 - Sample one clip at time `t` (frame LERP + quat NLERP), scatter tracks onto bones via
   the binding, chain to model space, compose `Skin_b`, animate.
-- Resolve animgroup-skeleton ↔ mesh-HIER bone correspondence **by name-hash** (§5).
+- Resolve track ↔ mesh-HIER bone **by `trnm` name-hash** (§2.2).
 - **Gate:** a chosen clip (e.g. a door-open or an idle) matches the original exe's pose
   at the same `t` (struct-dump Surface-A diff of `BoneMatrixArray`, or perceptual
   render-golden of the animated frame).
@@ -357,19 +334,19 @@ no controllers/IK; controllers, blending, IK, ragdoll are later gated phases.
 - Skinned strides: **32** (no tangent) / **40** (tangent); f16 pos/normal/tangent.
 - BLENDINDICES = **per-group palette-relative** (index the group's `INFO(56)` range
   table `{u16 hier_base, u16 count}×rc` at +24, concatenated → global HIER). **NOT** a
-  global HIER index — see §1.4 (corrected 2026-07-01).
+  global HIER index — see §1.4.
 - `Skin_b = InvBind_M[b] @ WorldPose_M[b]`, row-vector (`p' = [p,1] @ Skin`).
 - IBUF = u16 **triangle strip** (degenerate-stitched; odd triangles reversed).
 - Clips: separate **animgroup** block, Havok-5.5.0-r1 packfile, hkQsTransform = **48 B**
   (T vec3 + quat + S vec3). Interleaved data starts @+0x30; wavelet header = 96 B (type=3).
-- Track counts: 60 human / 22 vehicle. Clips reference bones via `hkaAnimationBinding`.
+- Track counts: 60 human / 22 vehicle. Clips name bones through `trnm` (HIER name-hashes).
 
 ---
 
 ## 5. OPEN QUESTIONS (need manual review / verification)
 
-1. **[RESOLVED 2026-07-01] Mesh-HIER bone order vs animgroup hkaSkeleton bone order.**
-   The track→bone binding (trnm resolve) was fully EXONERATED: 60/60 + 64/64 tracks
+1. **[RESOLVED] Track→bone binding.** There is no animgroup skeleton (§2.2).
+   The `trnm` resolve is checked: 60/60 + 64/64 tracks
    resolve, and decoded track locals match bind-locals to <5e-5. The head-fan / hand-claw
    that were suspected here were actually the per-group BLENDINDICES bug (see §1.4). No
    runtime track→HIER remap divergence remains for the tested human rig (Mattias
@@ -387,14 +364,10 @@ no controllers/IK; controllers, blending, IK, ragdoll are later gated phases.
    frac is TIME not frame units; entropy-advance counts PRESENT not all codes; dequant
    `+0.5`/dc-sign hack removed; mult/addend arrays were swapped). See §2.3 and
    [`docs/modernization/wavelet_decode_verification.md`](wavelet_decode_verification.md).
-   *Still UNVERIFIED:* the `blockSize≠8` and `preserved>0` decode paths (no fixture
-   exercises them); delta-compressed clips (see #3 below).
+   *UNVERIFIED:* the `blockSize≠8` and `preserved>0` decode paths (no fixture exercises them).
 
-3. **[MED] Delta-compressed clips.** `delta.py` is header-only (emits identity TRS). If
-   any shipped human/vehicle clip is delta-compressed (not wavelet/interleaved), Phase B
-   is incomplete for it. **Verify:** census the animation `type` byte across all animgroup
-   Havok slices; if delta is present, port the full staticMask+quantizedData walk (HKLib
-   `HKAnimationData.Delta`).
+3. **[LOW] Delta-compressed clips.** 56 of 4,232 retail clips. Decoded (`anim::decode_delta`); not compared
+   against a live capture of the sampler.
 
 4. **[MED] hkQsTransform scale semantics + quaternion component order.** Interleaved uses
    T@+0, quat@+12 (x,y,z,w), S@+28. Whether scale is per-axis vs uniform in practice, and
@@ -412,7 +385,5 @@ no controllers/IK; controllers, blending, IK, ragdoll are later gated phases.
    different decl) — the decl terminator + UBYTE4 field caps it at 4, so this is likely
    closed, but worth a corpus scan.
 
-7. **[LOW] Reference/rest-pose source of truth.** Bones with no animation track fall back
-   to `referencePose` (48-B hkQsTransform per bone in the hkaSkeleton). Confirm this
-   equals the mesh HIER local transform (they should agree; if not, prefer the animgroup
-   referencePose for animated frames and the HIER for the static bind-pose gate).
+7. **[RESOLVED] Rest-pose source of truth.** No `referencePose` ships (§2.2): the HIER local transform is
+   the rest pose of a bone no track drives.
