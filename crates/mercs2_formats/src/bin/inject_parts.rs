@@ -170,8 +170,8 @@ fn run() -> i32 {
             }
             "--set-tex" => {
                 // <material_index>:<slot>:<0xTEXTURE> — set ANY texture slot. slot 0 = diffuse,
-                // 1 = NORMAL, 2 = specular. The donor's normal map sampled through our UVs is what
-                // makes a novel model look like crumpled foil; repoint slot 1 as well as slot 0.
+                // 1 = specular, 2 = NORMAL. The donor's normal map sampled through our UVs is what
+                // makes a novel model look like crumpled foil; repoint slot 2 as well as slot 0.
                 if let Some(v) = it.next() {
                     let mut p = v.split(':');
                     if let (Some(i), Some(sl), Some(t)) = (
