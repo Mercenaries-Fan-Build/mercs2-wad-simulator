@@ -78,6 +78,7 @@ does not apply to them. Their full usage is in each module's header (`src/<name>
 | `worldentity-probe [vz.wad] [0xHANDLE ...]` | the worldentity container's COMP groups and the component recipe of each handle |
 | `ragdoll-probe [--hashes] [--extract-fixture]` | Havok physics/ragdoll classes across every block of `vz.wad` (`MERCS2_GAME_DIR` / `VZ_WAD`, else `./.mercs2-local.toml`) |
 | `lua-vehicle-hashes [out.csv]` | vehicle names in the decompiled Lua corpora with their `pandemic_hash_m2`; reads the script corpora vendored in `mercs2_script` (`corpus/mercs2-luacd/src`, `corpus/mercs2-dlc-luacd/src`) and writes this repository's `docs/data/lua_vehicle_hashes.csv` by default; the example files are written relative to the repository root |
+| `rpcs3-patch <patch.yml> [--out <dir>]` | an RPCS3 game-patch file as rows: per patch, each code cave (hooked PS3 address, instruction count, how much of it is text), each in-place write and each allocation; `--out` also writes every cave's bytes and its printable runs |
 | `shaderforge <list\|static-vs\|consts\|splice\|bundle\|disasm\|roles> <shader3.bin> ...` / `shaderforge asm <in.asm> <out.sho> [--target T]` / `shaderforge store-id <stem> [--low]` | `shader3.bin` inventory, CTAB constants, SM3 disassembly and assembly, the instancing splice, store record ids |
 
 `<capture>` is either a capture folder (`<build>/<state>/` with `process.dmp`, `SHA256SUMS.txt`,
