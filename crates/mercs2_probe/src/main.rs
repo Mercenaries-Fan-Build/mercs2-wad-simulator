@@ -79,6 +79,7 @@ mod lod_neuter;
 mod lua_debug_live;
 mod lua_vehicle_hashes;
 mod model_chains;
+mod model_collision;
 mod model_names;
 mod mopp_census;
 mod mopp_selectivity;
@@ -103,6 +104,10 @@ mod we_tables;
 mod we_template;
 mod weapon_configs;
 mod worldentity_probe;
+mod mercs1_sw;
+mod playground;
+mod playground_layer;
+mod playground_script;
 
 use mercs2_engine::diag;
 use mercs2_engine::wad;
@@ -181,6 +186,8 @@ fn usage() -> ! {
          standalone tools (their own arguments and inputs; --wad does not apply):\n\
          \x20 block-neuter <block.bin> <out.bin>            (collapse every UCFX container's drawing groups in a block)\n\
          \x20 lod-neuter <rung.ucfx> <out.ucfx> --name-hash 0xH   (empty every drawing group of a finer LOD rung)\n\
+         \x20 model-collision report <container.ucfx>      (groups, bounds, CSUM and PHY2 of a model container)\n\
+         \x20 model-collision author <container.ucfx> <mesh.blob> <out.ucfx>   (hide neutralised groups, author one WpMeshShape16 + MOPP from the blob, gate, write)\n\
          \x20 phy2-probe <container.ucfx>                   (a container's PHY2 collision shapes)\n\
          \x20 probe-group <block.bin> <ord>...              (DECL64 groups: weights, dominant bones, Y range)\n\
          \x20 probe-mtrl <block.bin>                        (MTRL materials and each PRMG group's material)\n\
@@ -1440,6 +1447,7 @@ fn main() {
         "jc2-template-mint" => return jc2_template_mint::run(&args),
         "lod-neuter" => std::process::exit(lod_neuter::run(&args)),
         "lua-vehicle-hashes" => return lua_vehicle_hashes::run(&args),
+        "model-collision" => std::process::exit(model_collision::run(&args)),
         "phy2-probe" => return phy2_probe::run(&args),
         "place-forge" => std::process::exit(place_forge::run(&args)),
         "place-lift" => std::process::exit(place_lift::run(&args)),
@@ -1504,6 +1512,100 @@ fn main() {
         "terrain-probe" => run(diag::terrain_probe(&wadpath)),
         "terrain-consumer" => run(diag::terrain_consumer_scan(&wadpath)),
         "wad-list" => run(diag::wad_list(&wadpath)),
+        "mercs1-mesh-blob" => std::process::exit(mercs1_sw::mesh_blob(
+            &flag_val(&args, "--msh").unwrap_or_default(),
+            &flag_val(&args, "--out").unwrap_or_default(),
+        )),
+        "mercs1-mesh-inspect" => std::process::exit(mercs1_sw::mesh_inspect(
+            &flag_val(&args, "--msh").unwrap_or_default(),
+        )),
+        "mercs1-mesh-glb" => std::process::exit(mercs1_sw::mesh_glb(
+            &flag_val(&args, "--msh").unwrap_or_default(),
+            &flag_val(&args, "--out").unwrap_or_default(),
+            &flag_val(&args, "--blob").unwrap_or_default(),
+            flag_val(&args, "--lod").and_then(|s| s.parse::<usize>().ok()),
+        )),
+        "mercs1-tga-png" => std::process::exit(mercs1_sw::tga_png(
+            &flag_val(&args, "--tga").unwrap_or_default(),
+            &flag_val(&args, "--png").unwrap_or_default(),
+        )),
+        "mercs1-texture" => std::process::exit(mercs1_sw::texture(
+            &flag_val(&args, "--tga").unwrap_or_default(),
+            &flag_val(&args, "--name").unwrap_or_default(),
+            &flag_val(&args, "--out").unwrap_or_default(),
+            args.iter().any(|a| a == "--opaque"),
+        )),
+        "sw-placements" => std::process::exit(mercs1_sw::sw_placements(
+            &flag_val(&args, "--devkit").unwrap_or_default(),
+            &flag_val(&args, "--out").unwrap_or_default(),
+        )),
+        "playground-layer" => std::process::exit(playground_layer::run(
+            &wadpath,
+            flag_val(&args, "--out"),
+            flag_val(&args, "--describe"),
+            args.iter().any(|a| a == "--no-terrain"),
+        )),
+        "terrain-tiles" => std::process::exit(playground::terrain_tiles(
+            &wadpath,
+            &flag_val(&args, "--tsv").unwrap_or_default(),
+        )),
+        "playground-script" => std::process::exit(playground_script::playground_script(
+            &flag_val(&args, "--src").unwrap_or_default(),
+            &flag_val(&args, "--out").unwrap_or_default(),
+            flag_val(&args, "--compare-wad"),
+            flag_val(&args, "--compare-script"),
+        )),
+        "sw-terrain-check" => std::process::exit(mercs1_sw::terrain_check(
+            &flag_val(&args, "--ter").unwrap_or_default(),
+            &flag_val(&args, "--tsv").unwrap_or_default(),
+        )),
+        "terrainmesh-heightmap" => std::process::exit(mercs1_sw::terrainmesh_heightmap(
+            &flag_val(&args, "--cell").unwrap_or_default(),
+            &flag_val(&args, "--out").unwrap_or_default(),
+            flag_val(&args, "--size").and_then(|s| s.parse::<usize>().ok()).unwrap_or(256),
+            args.iter().any(|a| a == "--splat"),
+        )),
+        "sw-terrain-splat-apply" => {
+            let f = |k: &str| flag_val(&args, k).and_then(|v| v.parse::<f32>().ok());
+            let h = |k: &str| flag_val(&args, k).and_then(|v| parse_hash(&v)).unwrap_or(0);
+            std::process::exit(mercs1_sw::terrain_splat_apply(
+                &flag_val(&args, "--cell").unwrap_or_default(),
+                &flag_val(&args, "--ter").unwrap_or_default(),
+                [f("--center-x").unwrap_or(0.0), f("--center-z").unwrap_or(0.0)],
+                [h("--dirt"), h("--grass"), h("--concrete"), h("--stone")],
+                h("--hash"),
+                &flag_val(&args, "--out").unwrap_or_default(),
+            ));
+        }
+        "sw-terrain-splat" => {
+            let f = |k: &str| flag_val(&args, k).and_then(|v| v.parse::<f32>().ok());
+            std::process::exit(mercs1_sw::terrain_splat(
+                &flag_val(&args, "--ter").unwrap_or_default(),
+                [f("--center-x").unwrap_or(0.0), f("--center-z").unwrap_or(0.0)],
+                f("--radius").unwrap_or(200.0),
+                flag_val(&args, "--out"),
+            ));
+        }
+        "sw-terrain-displace" => {
+            let f = |k: &str| flag_val(&args, k).and_then(|v| v.parse::<f32>().ok());
+            let center = [f("--center-x").unwrap_or(0.0), f("--center-z").unwrap_or(0.0)];
+            let taper = f("--taper").unwrap_or(80.0);
+            let hash = flag_val(&args, "--hash").and_then(|h| parse_hash(&h)).unwrap_or(0);
+            std::process::exit(mercs1_sw::terrain_displace(
+                &flag_val(&args, "--cell").unwrap_or_default(),
+                &flag_val(&args, "--ter").unwrap_or_default(),
+                center,
+                taper,
+                hash,
+                &flag_val(&args, "--out").unwrap_or_default(),
+            ));
+        }
+        "donor-scan" => std::process::exit(mercs1_sw::donor_scan(
+            &wadpath,
+            flag_val(&args, "--names"),
+            &flag_val(&args, "--filter").unwrap_or_default(),
+            flag_val(&args, "--tsv"),
+        )),
         "wad-meshes" => run(diag::wad_meshes(&wadpath, model)),
         "placement-probe" => run(diag::placement_probe(&wadpath)),
         "world-index" => run(diag::world_index_probe(&wadpath)),
