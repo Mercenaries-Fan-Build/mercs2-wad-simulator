@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_workshop/src/settingspage.rs, crates/mercs2_workshop/src/chains.rs, crates/mercs2_workshop/src/settings.rs]
+---
+
 # Settings — behaviour contract
 
 Artboard: `Main.dc.html` ("Settings · Game archive") of the Workshop Polish Pass design.
@@ -31,8 +35,7 @@ happens, where the data comes from, what it writes, and what proves it.
 
 **An explicit source that is broken stops its chain.** `--wad`, this run's choice, the saved
 setting and the environment variables are things a person set, so a broken one is never passed
-over for the next source. Today `main.rs` and `index::data_home` both quietly move on to the next
-source. A broken explicit source with nothing above it in use leaves the chain **unresolved**.
+over for the next source (`index::data_home`). A broken explicit source with nothing above it in use leaves the chain **unresolved**.
 *Broken* means: the file or folder does not exist, a `vz.wad` does not open as a game archive
 (`settings::check_wad`), or a folder holds no `manifest.json` (`settings::check_data_dir`).
 
