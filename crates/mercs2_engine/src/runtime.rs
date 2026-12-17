@@ -754,7 +754,7 @@ impl GameRuntime {
                 let is_player = host.borrow().player().roster.iter().any(|p| p.character == u64::from(at.guid));
                 stream.borrow_mut().soldier_node(ecs, at, is_player, rng, rt_flags)
             };
-            let hsm_of = |guid: u32| stream.borrow().hsm_creation(guid, host.borrow().seat_of(u64::from(guid)).is_some());
+            let hsm_of = |guid: u32| stream.borrow().hsm_creation(guid);
             let mut equipment = |ecs: &mut mercs2_core::World, holder: mercs2_core::Entity| host.borrow_mut().equipment_link_complete(ecs, holder);
             crate::locomotion::apply_human_ops(
                 &mut world.borrow_mut(),
