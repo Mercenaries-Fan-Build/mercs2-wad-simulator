@@ -1107,6 +1107,21 @@ impl Prmg {
             }))
     }
 
+    /// Overwrite vertex `i`'s COLOR (the terrain splat weights, RGBA in 0..1) when the decl carries a
+    /// COLOR element; returns whether it did. Stored as `D3DCOLOR` (B, G, R, A), the inverse of [`color`].
+    pub fn set_color(&mut self, i: usize, rgba: [f32; 4]) -> Result<bool, String> {
+        let Some(off) = self.optional_offset(USAGE_COLOR, DECLTYPE_D3DCOLOR)? else {
+            return Ok(false);
+        };
+        let o = i * self.stride as usize + off;
+        let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        self.vertices[o] = b(rgba[2]); // B
+        self.vertices[o + 1] = b(rgba[1]); // G
+        self.vertices[o + 2] = b(rgba[0]); // R
+        self.vertices[o + 3] = b(rgba[3]); // A
+        Ok(true)
+    }
+
     /// Texture coordinate of vertex `i`, `None` when the decl has no TEXCOORD.
     pub fn texcoord(&self, i: usize) -> Result<Option<[f32; 2]>, String> {
         Ok(self
@@ -1365,17 +1380,28 @@ impl TerrainCell {
     /// * Cell-edge vertices are never written: a `dy` that would move one is an error, and their normals
     ///   and tangents are kept, so the seam with the neighbouring cell stays closed.
     ///
+    /// A moved vertex whose incident triangles are all degenerate (zero area, or UVs with no u gradient
+    /// off the new normal) keeps its stored normal and tangent — such vertices have no frame to recompute
+    /// and draw nothing (common in decal/overlay meshes).
+    ///
     /// Fails — leaving `self` unchanged — on a non-finite `dy`, a height outside the f16 range, a moved
-    /// cell-edge vertex, a recomputed normal with no area behind it, a tangent group without texture
-    /// coordinates, or a tangent with no u gradient left after orthogonalization.
+    /// cell-edge vertex, or a tangent group without texture coordinates.
     pub fn displace<F: Fn(f32, f32) -> f32>(&mut self, dy: F) -> Result<Displacement, String> {
+        self.displace_with_height(|x, z, _y| dy(x, z))
+    }
+
+    /// As [`Self::displace`], but the per-vertex height delta may depend on the vertex's current
+    /// cell-local height `y` as well as its `(x, z)`. This lets a caller REPLACE the ground shape —
+    /// stamp an absolute heightfield with `dy = target(x, z) − y` — instead of only adding relief on
+    /// top of the existing shape. Edge-pinning, renormalisation and taper behaviour are identical.
+    pub fn displace_with_height<F: Fn(f32, f32, f32) -> f32>(&mut self, dy: F) -> Result<Displacement, String> {
         let mut next = self.clone();
         let report = next.displace_in_place(&dy)?;
         *self = next;
         Ok(report)
     }
 
-    fn displace_in_place(&mut self, dy: &dyn Fn(f32, f32) -> f32) -> Result<Displacement, String> {
+    fn displace_in_place(&mut self, dy: &dyn Fn(f32, f32, f32) -> f32) -> Result<Displacement, String> {
         let (lo, hi) = self.edge_extent()?;
         let on_edge =
             |c: [f32; 3]| c[0] == lo[0] || c[0] == hi[0] || c[2] == lo[1] || c[2] == hi[1];
@@ -1393,11 +1419,12 @@ impl TerrainCell {
                 for (i, (m, e)) in moved.iter_mut().zip(edge.iter_mut()).enumerate() {
                     let c = self.cell_position(g, p, i);
                     *e = on_edge(c);
-                    let d = dy(c[0], c[2]);
+                    let old_y = self.geoms[g].prmgs[p].position(i)[1];
+                    let d = dy(c[0], c[2], old_y);
                     if !d.is_finite() {
                         return Err(format!("dy({}, {}) = {d} is not finite", c[0], c[2]));
                     }
-                    let local_y = self.geoms[g].prmgs[p].position(i)[1] + d;
+                    let local_y = old_y + d;
                     if local_y.abs() > 65504.0 {
                         return Err(format!(
                             "vertex at ({}, {}) would sit at y = {local_y}, outside f16",
@@ -1474,9 +1501,12 @@ impl TerrainCell {
                     let s = acc[i];
                     let len = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
                     if len.is_nan() || len <= 0.0 {
-                        return Err(format!(
-                            "GEOM[{g}] PRMG[{p}] vertex {i}: its incident triangles have no area, so it has no normal"
-                        ));
+                        // The vertex's incident triangles have no area (degenerate/filler overlay
+                        // geometry — common in decal meshes), so there is no face normal to average.
+                        // Keep its stored normal and tangent rather than failing: a zero-area triangle
+                        // draws nothing, so the kept normal is never shaded, and the position is already
+                        // moved with its (coincident) neighbours, so the triangle stays degenerate.
+                        continue;
                     }
                     let nrm = [s[0] / len, s[1] / len, s[2] / len];
                     let o = i * stride + nrm_off;
@@ -1493,9 +1523,12 @@ impl TerrainCell {
                     let t = [su[0] - d * nrm[0], su[1] - d * nrm[1], su[2] - d * nrm[2]];
                     let tl = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
                     if tl.is_nan() || tl <= 0.0 {
-                        return Err(format!(
-                            "GEOM[{g}] PRMG[{p}] vertex {i}: no texture-u gradient off the normal, so it has no tangent"
-                        ));
+                        // Degenerate UVs: no u-gradient off the new normal, so the vertex has no defined
+                        // tangent direction. Keep its stored tangent rather than failing — the same
+                        // choice the handedness branch makes when `side == 0`. A vertical move cannot
+                        // create texture variation where there was none; these are rare overlay vertices
+                        // whose tangent is meaningless anyway.
+                        continue;
                     }
                     let t = [t[0] / tl, t[1] / tl, t[2] / tl];
                     let bxn = [
@@ -2087,6 +2120,46 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(err.contains("cell-edge"), "{err}");
         assert_eq!(edited, cell);
+    }
+
+    #[test]
+    fn displace_with_height_replaces_the_height_and_wraps_displace() {
+        let cell = synthetic_cell();
+        let (lo, hi) = cell.edge_extent().unwrap();
+        let on_edge = |x: f32, z: f32| x == lo[0] || x == hi[0] || z == lo[1] || z == hi[1];
+
+        // (a) `displace(f)` is exactly `displace_with_height(|x, z, _| f(x, z))`.
+        let bump = |x: f32, z: f32| 4.0 * (1.0 - ((x - 50.0).abs().max((z + 50.0).abs()) / 20.0)).max(0.0);
+        let mut via_displace = cell.clone();
+        via_displace.displace(bump).unwrap();
+        let mut via_height = cell.clone();
+        via_height.displace_with_height(|x, z, _y| bump(x, z)).unwrap();
+        assert_eq!(via_displace.encode().unwrap(), via_height.encode().unwrap());
+
+        // (b) SET an absolute interior target (dy = target − old_y): interior vertices land on it,
+        // cell-edge vertices (gated to 0) stay put. This is the mode the SW reshape uses.
+        let target = 7.0f32;
+        let mut set = cell.clone();
+        set.displace_with_height(|x, z, old_y| if on_edge(x, z) { 0.0 } else { target - old_y })
+            .unwrap();
+        let (mut interior, mut edges) = (0, 0);
+        for (g, geom) in set.geoms.iter().enumerate() {
+            for (p, prmg) in geom.prmgs.iter().enumerate() {
+                for i in 0..prmg.vertex_count() {
+                    let c = set.cell_position(g, p, i);
+                    let y = prmg.position(i)[1];
+                    if on_edge(c[0], c[2]) {
+                        let orig = cell.geoms[g].prmgs[p].position(i)[1];
+                        assert!((y - orig).abs() < 1e-2, "edge vertex moved: {y} vs {orig}");
+                        edges += 1;
+                    } else {
+                        assert!((y - target).abs() < 1e-2, "interior vertex not set to target: {y}");
+                        interior += 1;
+                    }
+                }
+            }
+        }
+        assert!(interior > 0 && edges > 0, "interior {interior}, edges {edges}");
     }
 
     #[test]
