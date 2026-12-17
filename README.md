@@ -452,12 +452,74 @@ attributable to a specific crate.
 
 ## Crates
 
-- **`mercs2_formats`** — Shared file-format parsing library (WAD, FFCS, ASET, PTHS, UCFX, etc.). Used by all other crates.
-- **`wad_simulator`** — WAD consumption simulator binary.
-- **`ucfx_byteswap`** — Xbox BE→PC LE converter (binary + library).
-- **`dlc_port`** — DLC porter binary (work-in-progress).
-- **`loadprobe`** — Log analyzer binary.
-- **`mercs2_exemap`** — The cross-build exe map: the catalogue of known `Mercenaries2.exe` builds and dumps, their code layouts, the byte overlays that separate each build from its layout reference, and the `exemap` binary.
+Each crate's description is its `Cargo.toml` `description`. `mercs2_mod_runtime` is its own workspace
+(32-bit Windows only).
+
+<!-- generated:crates -->
+| Crate | What it is |
+|---|---|
+| `anim_patch` | Exports a base-game player animation block out of vz.wad and repacks it into a vz-patch.wad overlay. |
+| `densify` | Mercenaries 2 vegetation densifier — authors NOVEL canopy+understory scatter placements around existing treed areas (ground-snapped, water/road/slope/building aware) and emits a deployable overlay WAD + coverage report. Base vz.wad stays pristine. |
+| `destruction_extract` | Stage-2 destruction-state extractor — HIER/SWIT → intact/break_piece/static per model (mercs2_formats::orchestrator) |
+| `dlc_port` | Converts a console Mercenaries 2 DLC package (PS3 .pkg, Xbox 360 STFS/DOH) into PC-form level components. Its library is what qm's fetch_package kind runs on the player's machine. |
+| `havok_extract` | Stage-2 Havok collision extractor — exact LE packfile decode (replaces tools/havok_extractor.py) |
+| `loadprobe` | Mercenaries 2 modernization — world-load progress and forensic analyzer for pmc_blackbox.log (milestone scoring + end-state classification). |
+| `mercs2_ai` | Mercenaries 2 reimpl — AI (percept->goal planner, cover, squads, pedestrians, driving). |
+| `mercs2_anim` | Mercenaries 2 reimpl — animation runtime (controllers, IK, clip selection, ragdoll skeleton seam). |
+| `mercs2_audio` | Mercenaries 2 reimpl — audio backend, mixer, dual-deck music FSM, banks, 3D. |
+| `mercs2_autoplay` | Mercenaries 2 modernization — headless autoplay harness: runs the shipped game Lua on the engine's script host against the real world data, as the base for exhaustive path exploration and call tracing. |
+| `mercs2_bink` | Bink 1 (BIKi) movie decoding for the shipped Mercenaries 2 movies, written from the specifications beside it, which were read out of binkw32.dll. |
+| `mercs2_bridge` | Live link to a running Mercenaries 2 via Wally's lua-bridge ASI: a rate-limited raw-TCP client for its &lt;&lt;&lt;RUN>>>/&lt;&lt;&lt;END>>> REPL protocol, consumed by the Workshop and Modkit. |
+| `mercs2_combat` | Mercenaries 2 reimpl — weapons/combat (wpn_* stats, projectile lifecycle, homing FSM, damage/explosion applier). |
+| `mercs2_core` | Mercenaries 2 modernization — the simulation spine (World, fixed tick, ordered schedule, components). Renderer- and asset-agnostic. |
+| `mercs2_decal` | Mercenaries 2 reimpl — Decals: decaltable loader + decal instance pool/lifetime management. Render integration is a seam against mercs2_engine. |
+| `mercs2_destruction` | Mercenaries 2 reimpl — entity destruction: health → damage messages → per-node state machine → node-enable + debris/emitter intents. |
+| `mercs2_engine` | Mercenaries 2 modernization — native 64-bit engine (Rust/wgpu): asset-agnostic WAD/mesh/render/stream machinery with a typed API. |
+| `mercs2_exemap` | Mercenaries 2 modernization — cross-build exe map: the catalogue of known Mercenaries2.exe builds, their code layouts, and a per-section layout-membership checker. |
+| `mercs2_faction` | Mercenaries 2 reimpl — faction/reputation/pursuit: the combat->infraction->attitude->pursuit loop from faction_reputation_code_map.md. |
+| `mercs2_formats` | Mercenaries 2 modernization — asset format layer: WAD/sges/UCFX/mesh/texture/terrain container parsing and decompression. |
+| `mercs2_game` | Mercenaries 2 — the game exe: boots the engine from the player's save (profile → SaveState → world). Game-specific config lives here, driving the asset-agnostic engine. |
+| `mercs2_gfx` | Mercenaries 2 modernization — the Scaleform GFx movie player: timeline, display list and ActionScript 2, drawing nothing itself. |
+| `mercs2_jobs` | Mercenaries 2 reimpl — Pimp job system: worker pool + CS-guarded job ring, the engine's parallel-work spine. |
+| `mercs2_luac` | Mercenaries 2 Lua 5.1.5 — the workspace's single Lua. Vendors the game's VM flavour (float lua_Number, 32-bit size_t), emits LuaQ chunks the game accepts from any host, and exposes the whole VM as raw FFI (`sys`) so the engine's script host and the bytecode compiler share one library instead of colliding over unprefixed `lua_*` symbols. |
+| `mercs2_mesh` | Mercenaries 2 — model container → indexed triangle geometry (vertices, indices, per-material draw groups). Renderer-agnostic. |
+| `mercs2_net` | Mercenaries 2 reimpl — networking (Keystone-B replication, session/transport, FESL). |
+| `mercs2_physics` | Mercenaries 2 reimpl — Havok character controller, rigid bodies, collision queries, MOPP/heightfield. |
+| `mercs2_player` | Mercenaries 2 reimpl — player concern (Player namespace): cash/fuel economy + player-controller + character/disguise. |
+| `mercs2_poc` | Mercenaries 2 modernization — the `inject_character` CLI: bring a novel, externally-authored skinned character (Mixamo/glTF) into the game the FAITHFUL, RE-correct way via mercs2_formats::char_skin (palette-relative BLENDINDICES + INFO(56) range table + direction-aligned re-pose). Hosts the glTF adapter (gltf.rs) feeding char_skin's CharGlbData. |
+| `mercs2_population` | Mercenaries 2 reimpl — Population / spawners: SkirmishSpawnList, living-world crowd/traffic density, dynamic-road flow. Feeds AI actors through the spawn resolver. |
+| `mercs2_probe` | Mercenaries 2 modernization — headless WAD diagnostic/export tool. Runs the carved-out diagnostics from mercs2_engine::diag as subcommands (no window). |
+| `mercs2_profd` | Mercenaries 2 profiler capture service: runs tracy-capture for each session the profiler ASI starts and stops. |
+| `mercs2_quartermaster` | Mercenaries 2 Shipment format: reads a manifest.yaml/.json/.toml, lints it against the engine's HANG-class traps, and builds it into an overlay WAD. Ships the `qm` CLI. |
+| `mercs2_reassemble` | Reassemble the decompiled Mercs2 engine from the 27k-function Ghidra corpus by joining every attribution source (code maps, annotations, memory) onto the master function list, and flag the unmapped residue for manual review. |
+| `mercs2_script` | The engine's Lua script host: VM + module system (import/inherit) + the Sys.*/engine binding mechanism. Asset-agnostic; the game's Mercenaries Lua runs ON it. Runs the game's OWN Lua 5.1.5 VM (float lua_Number), so the shipped corpus executes as authored. |
+| `mercs2_smuggler` | Mercenaries 2 modernization — asset-injection / override patch builder: smuggles new or replacement model/texture assets into the game via a by-hash vz-patch.wad overlay. |
+| `mercs2_ue` | Mercenaries 2 game data for Unreal Engine: models, textures, layers and terrain cells behind a C interface, already in Unreal's space. |
+| `mercs2_ui` | Mercenaries 2 reimpl — GUI/HUD/Scaleform + input extensions. |
+| `mercs2_vehicle` | Mercenaries 2 reimpl — vehicle actors + custom raycast drive model + command-ring transport + camera modes. Exe is the oracle. |
+| `mercs2_water` | Mercenaries 2 reimpl — Water: watermap query, water zones/height, TPS swim-state FSM + buoyancy tunables. Render integration is a seam against mercs2_engine. |
+| `mercs2_workshop` | Mercenaries 2 modernization — native asset workshop (browse / inspect / remix) on the mercs2_engine renderer. |
+| `ps3_dlc_crypt` | The PS3 Blow It Up Again DLC decrypt chain as a CLI: PKG unpack, EDAT decrypt, SELF unseal, klicensee scan. |
+| `securom_unwrap` | Turn a decrypted Mercenaries 2 PC executable into a SecuROM-free one by restoring the original entry point and a clean import table, keeping every section byte-for-byte. |
+| `ucfx_byteswap` | Xbox 360 BE → PC LE UCFX block converter (library + CLI) |
+| `wad_builder` | Mercenaries 2 modernization — generic raw-asset to engine-format vz-patch.wad builder, with a byte-exact identity oracle for parse/serialize correctness. |
+| `wad_simulator` | Engine-accurate WAD consumption simulator for Mercenaries 2 |
+| `xtask` | The workspace's own commands: publish to crates.io, run the game-gated tests, check the documentation. |
+<!-- /generated -->
+
+## Documentation
+
+`cargo xtask docs check` runs on every pull request: links and anchors resolve, a `docs/cli/` page
+lists the flags its program accepts, generated sections (the crate table above) are fresh, and a
+document that declares `covers:` in its front matter changes with the files it covers. A pull request
+that changes a covered file without needing a documentation change says so in a commit trailer:
+
+```
+Docs-checked: docs/cli/smuggler.md: only the error's wording moved
+```
+
+`cargo xtask docs generate` rewrites the generated sections. The rules are the module header of
+[xtask/src/docs.rs](xtask/src/docs.rs).
 
 ## See also
 
