@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use mercs2_formats::ffcs::load_ffcs_archive;
+use mercs2_formats::havok::{parse_packfile, Shape};
 use mercs2_formats::phy2_wrapper::{mopp_object, parse_phy2_records, phy2_packfile, wp_array, Phy2Records};
 use mercs2_formats::sges::decompress_block;
 use mercs2_formats::ucfx::{extract_chunk_body, walk_decompressed_block};
@@ -169,4 +170,47 @@ fn every_phy2_record_set_in_vz_wad_decodes() {
         mopps_decoded: 4380,
     };
     assert_eq!(c, want);
+}
+
+/// The halfExtents (`+0x20`, x y z) of the boxes `0x2947A4B0`, `0x29F974A0`, `0x21C56FC0`, `0x296AE920` of the
+/// capture `20261021_chris-jacobs-flying-winch`, bit for bit as `mercs2_physics`'s retail test pins them
+/// (`body_construction_retail.rs`, `CAPTURED_BOX_HALF_EXTENTS`).
+const CAPTURED_BOX_HALF_EXTENTS: [[u32; 3]; 4] = [
+    [0x4049E791, 0x3FC43F32, 0x3F9EA690],
+    [0x3FCD9A8D, 0x3C8840DE, 0x3EB9948E],
+    [0x3F0B293D, 0x412DF464, 0x3F0B293D],
+    [0x403D0108, 0x3D9DEDF2, 0x3D04C059],
+];
+
+/// A `hkpBoxShape` reads its half extents at `+32` (its convex radius at `+16`), as the physics reader does: each
+/// captured box is found among the `vz.wad` packfiles' boxes bit for bit, and each shape's source names an
+/// `hkpBoxShape` object in the packfile's virtual fixups.
+#[test]
+fn a_retail_box_reads_its_half_extents_at_plus_32() {
+    let wad = mercs2_formats::game_paths::local_config_vz_wad(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{e}"));
+    let mut f = std::fs::File::open(&wad).unwrap_or_else(|e| panic!("open {}: {e}", wad.display()));
+    let size = f.metadata().expect("stat vz.wad").len();
+    let arch = load_ffcs_archive(&mut f, size).expect("read FFCS tables");
+    let mut boxes: Vec<[u32; 3]> = Vec::new();
+    for block in 0..arch.indx.len() {
+        let dec = decompress_block(&mut f, &arch.indx, block as u16).unwrap_or_else(|e| panic!("block {block}: {e}"));
+        let (parsed, _) = walk_decompressed_block(&dec, "boxes");
+        for (k, container) in parsed.containers.iter().enumerate() {
+            let Some(body) = extract_chunk_body(container, b"PHY2") else { continue };
+            let tag = format!("block {block} container {k} (0x{:08X})", parsed.entries[k].name_hash);
+            let (pk, raw) = phy2_packfile(&body).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            let pf = parse_packfile(pk).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            assert_eq!(pf.sources.len(), pf.shapes.len(), "{tag}: one source per shape");
+            for (shape, src) in pf.shapes.iter().zip(&pf.sources) {
+                let Shape::Box { half_extents } = shape else { continue };
+                let class = raw.vfixups.iter().find(|(s, _)| s == src).map(|(_, c)| c.as_str());
+                assert_eq!(class, Some("hkpBoxShape"), "{tag}: the source 0x{src:X} of a box");
+                boxes.push(half_extents.map(f32::to_bits));
+            }
+        }
+    }
+    assert!(!boxes.is_empty(), "no box in vz.wad's packfiles");
+    for he in CAPTURED_BOX_HALF_EXTENTS {
+        assert!(boxes.contains(&he), "no packfile box with the captured half extents {he:08X?}");
+    }
 }
