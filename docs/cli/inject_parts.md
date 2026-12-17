@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/bin/inject_parts.rs]
+---
+
 # inject_parts
 
 Conforms a **multi-part** novel model (body + turret + barrel + tracks + …, each its own mesh) into a
@@ -5,8 +9,9 @@ real vehicle **template** UCFX container, so it inherits the donor's HIER rig, S
 records, shaders and PHY2 collision hulls. Where `inject_static` hosts one rigid mesh in one drawing
 group, `inject_parts` binds each part to its own PRMG group, its own HIER node (moving parts spin; static
 parts ride the intact-body slot), and its own material — the per-group / per-node / per-material machinery
-a vehicle needs. It sits between mesh authoring and packaging: it takes MESH blobs + a donor `.ucfx` and
-emits a bare UCFX model container that `smuggler --inject-extra "0xHASH:19:out.bin"` mints as a new asset.
+a vehicle needs. It takes MESH blobs + a donor `.ucfx` and emits a bare UCFX model container. A mod ships
+that container as a [`level_asset`](../modding/manifest_format.md#level_asset) row of a `qm` Shipment; `smuggler`
+only builds scratch test patches from it (see *Input / output formats*).
 See `docs/modernization/vehicle_model_spec.md` §2/§4 for the binding chain this implements.
 
 ## Synopsis
@@ -41,10 +46,13 @@ Colon-delimited, 4 or 5 fields. `split(':')`; fewer than 4 fields → error + ex
   `1`. The part's `label` in the output report is the mesh's basename (last `/`- or `\`-separated segment).
 - **field 1 `<group>`** — `usize` PRMG drawing-group ordinal this part draws into. Parses via
   `.unwrap_or(0)` (a non-numeric value silently becomes `0`).
-- **field 2 `<node>`** — `i32` HIER node index that carries this part. `.unwrap_or(-1)`.
-  A **real, enabled, non-animated node** is required for a rigid MESH: `-1` indexes the node-matrix array
-  out of bounds → garbage transform (source docs the intact-body slot `0x255EAB53` as the correct static
-  host; the conform pre-multiplies by `inverse(node.world)` so the part still lands in model space).
+- **field 2 `<node>`** — `i32` HIER node **index** (not a name hash) that carries this part; an index
+  outside the template's HIER is the error `node N not in HIER`. A non-numeric value becomes `-1`.
+  A **real, enabled, non-animated node** is required for a rigid MESH: the source documents that `-1` makes
+  the engine index its node-matrix array out of bounds, giving a garbage transform. The source names the
+  intact-body node (name hash `0x255EAB53`) as the host for a static part; this tool takes the node's HIER
+  index, not the hash. The conform pre-multiplies by `inverse(node.world)` so the part still lands in model
+  space.
 - **field 3 `<mtrl_idx>`** — `u32` MTRL record index this group draws with (PRMT word 0). `.unwrap_or(0)`.
 - **field 4 `spin`** (optional) — the literal string `spin`. Sets `recenter_xz = true`: re-centres the
   part's X/Z bbox onto the node origin so a part on a **rotating** node spins in place instead of orbiting.
@@ -58,12 +66,14 @@ Stamped into the output container as its identity.
 
 ### `--scale S`  (optional, default `1.0`)
 
-`f32` uniform multiplier applied on top of the automatic template-fit scale. Unparseable → `1.0`.
-Also drives PHY2 collision-hull rescaling (reported as `PHY2: rescaled N hull(s) by Sx`).
+`f32` uniform multiplier applied on top of the automatic template-fit scale; a value `<= 0` counts as `1.0`.
+Unparseable → `1.0`. When it differs from `1.0` by more than `1e-4` it also rescales the PHY2 collision
+hulls (reported as `PHY2: rescaled N hull(s) by Sx`) and every HIER node's translation.
 
 ### `--y-offset Y`  (optional, default `0.0`)
 
-`f32` vertical shift in model space applied after fit. Unparseable → `0.0`.
+`f32` height of the model's lowest vertex above the model-space ground plane `y = 0` (negative sinks it).
+Unparseable → `0.0`.
 
 ### `--fit-percentile P`  (optional, default `100.0`)
 
@@ -96,15 +106,17 @@ hash. Recorded as `(mtrl, 0, tex)`. Non-parsing fields silently skip the entry.
 
 ### `--set-tex <mtrl>:<slot>:<0xTEX>`  (repeatable, optional)
 
-Set **any** texture slot of one MTRL record. `slot 0` = diffuse, `1` = NORMAL, `2` = specular. Three
-`:`-fields, all required (`<mtrl>` usize, `<slot>` usize, `<0xTEX>` hash). Malformed →
-`eprintln!("--set-tex needs <mtrl>:<slot>:<0xTEX>")` and exit `2`. (Repointing slot 1 as well as slot 0 is
-what makes a donor's normal map stop reading as crumpled foil on the novel UVs.)
+Set **any** texture slot of one MTRL record. `slot 0` = diffuse, `1` = specular, `2` = normal (DXT5nm).
+Three `:`-fields, all required (`<mtrl>` usize, `<slot>` usize, `<0xTEX>` hash). Malformed →
+`eprintln!("--set-tex needs <mtrl>:<slot>:<0xTEX>")` and exit `2`. A slot at or beyond the record's texture
+count, or an `<mtrl>` past the last record, changes nothing. (Repointing the normal slot as well as the
+diffuse is what stops a donor's normal map reading as crumpled foil on the novel UVs.)
 
 ### `--add-mtrl <src>:<0xTEX>`  (repeatable, optional)
 
-**Append** a material: clone record `<src>` (usize) and give the copy a new diffuse `<0xTEX>`. The new
-record's index is the old material count. Non-parsing fields silently skip. **Caution** (from source):
+**Append** a material: clone record `<src>` (usize) and give the copy a new diffuse `<0xTEX>` and its own
+name hash, `pandemic_hash_m2("mtrl_clone_<src>_<tex as 8 lowercase hex digits>")`. The new record's index
+is the old material count. Non-parsing fields, and a `<src>` past the last record, silently skip. **Caution** (from source):
 growing the material set past the donor's original count can leave a material with no shader-registry slot,
 faulting the renderer on a NULL shader at `0x00855691` when the model is drawn — prefer `--replace-mtrl`.
 
@@ -112,30 +124,37 @@ faulting the renderer on a NULL shader at `0x00855691` when the model is drawn �
 
 **Replace** material `<dst>` (usize) in place with a clone of `<src>` (usize) + new diffuse `<0xTEX>`,
 keeping `dst`'s own name hash and the record **count**. This is the count-preserving alternative to
-`--add-mtrl`. Non-parsing fields silently skip. Point `dst` at an unused/untextured record.
+`--add-mtrl`. Non-parsing fields, and a `dst` or `src` past the last record, silently skip. Point `dst` at
+an unused/untextured record.
 
 ## How the arguments combine
 
 - **Required set**: two positionals + `--name-hash` (non-zero) + at least one `--part`. Missing any →
   usage + exit `2`.
-- **Global fit**: all parts share ONE transform. The union bbox of every `--part` mesh is fit uniformly to
-  the template's model-space AABB, then `--scale` multiplies that, `--fit-percentile` trims outliers from
-  the *scale* measurement (not placement), `--y-offset` shifts vertically, and `--no-flip` toggles winding.
-  Parts must share the transform or they separate relative to each other; the report prints the final
-  `fit: scale …, model bbox …`.
-- **Per-part binding**: each `--part` writes geometry into its `group`, binds it to `node` (moving vs.
-  `-1`/static), draws with `material_index`, and optionally `spin`-recentres for rotating nodes. The report
-  lists `grp / node / mtrl / seg_id / verts / tris` and tags each `[node-local: spins with its node]` or
-  `[model space, all tiers]`.
+- **Global fit**: all parts share ONE transform. The scale is the tightest axis ratio of the template's
+  model-header AABB (descriptor row 0's INFO) to the union bbox of every `--part` mesh, times `--scale`;
+  `--fit-percentile` trims outliers from the *scale* measurement (not placement). Placement centres X/Z on
+  the template's model origin (0, 0) rather than its AABB centre and puts the lowest vertex at `y = --y-offset`.
+  `--no-flip` toggles winding. Parts must share the transform or they separate relative to each other; the
+  report prints the final `fit: scale …, model bbox …`.
+- **Per-part binding**: each `--part` writes geometry into its `group`, binds its SEGM row to `node` with
+  `lod_mask 0x7F` (every LOD tier), draws with `material_index`, and optionally `spin`-recentres for
+  rotating nodes. The report lists `grp / node / mtrl / seg_id / verts / tris` and tags each part
+  `[node-local: spins with its node]` when `node >= 0` or `[model space, all tiers]` when `node < 0`.
+  Each part's triangle strip must fit `u16` (at most 65534 vertices and 65534 strip indices).
 - **Rig retargeting**: `--node-at` moves donor nodes (and subtrees) onto the novel model's real axes,
   applied post-fit; reported as `node N RETARGETED -> (x,y,z)`.
 - **Material edits** are applied in this fixed pass order (it matters, because `--add-mtrl` grows the
   record count, so index-based edits that follow it see the appended records): **1.** `--replace-mtrl`
   (in-place clone of an existing record, no count change), **2.** `--add-mtrl` (append a new record),
   **3.** `--set-mtrl` / `--set-tex` (edit a slot on an existing record by index), **4.** `--repoint`
-  (raw diffuse-hash value rewrite, reported as `MTRL repoints: N`). Groups not fed by any part are
-  neutralised (reported as `neutralised N group(s)`).
-- **Collision**: `--scale` also rescales PHY2 convex hulls so the collision shape tracks the visual scale.
+  (rewrite of every MTRL u32 equal to `FROM`). `MTRL repoints: N` counts the changes of all four passes.
+  Every other drawing group is neutralised (reported as `neutralised N other group(s)`): its vertex
+  positions are collapsed to the origin and its PRMT primitive counts zeroed, with the buffers kept at
+  their original length.
+- **Collision and rig**: `--scale` also rescales PHY2 convex hulls so the collision shape tracks the visual
+  scale, and scales every HIER node's translation (hardpoints such as seats move with the model) before any
+  `--node-at` is applied. `--node-at` coordinates are final model-space points.
 
 ## Input / output formats
 
@@ -157,26 +176,33 @@ donor block carrying HIER/SEGM/INDX/MTRL/PRMG + PHY2. Not a WAD-wrapped block; t
 (joints/weights are left empty — these are rigid parts bound whole to HIER nodes, not skinned.)
 
 **Output (`<out.ucfx>`)** — a **bare UCFX model container** (contiguous bodies, recomputed offsets, CSUM),
-stamped with `--name-hash`. This is exactly what `smuggler --inject-extra` expects for a new single-asset
-block; the model **type_id is 19**. Feed it via `smuggler --inject-extra "0xHASH:19:out.bin"` (HASH must
-match `--name-hash`) to mint the asset into a patch WAD.
+stamped with `--name-hash`; the model **type_id is 19**. A mod ships it as a
+[`level_asset`](../modding/manifest_format.md#level_asset) row (`type: model`, `name:` the `--name-hash`
+value) of a `qm` Shipment. For a scratch test patch without a Shipment, `smuggler` takes it as a
+single-asset block (the hash must match `--name-hash`; see [`smuggler`](smuggler.md)):
+
+```
+smuggler --source-wad vz.wad -o data/vz-patch.wad --extra-only --inject-extra "0xHASH:19:out.bin"
+```
 
 ## Examples
 
-Single static part (a novel body) hosted on the intact-body slot, one skin:
+Single static part (a novel body) hosted on the intact-body node, one skin (`B` = the HIER index of the
+node whose name hash is `0x255EAB53` in the template):
 
 ```
 inject_parts tank_donor.ucfx custom_tank.bin --name-hash 0xC0FFEE01 \
-    --part meshes/body.mesh:0:626961235:0
+    --part meshes/body.mesh:0:B:0
 ```
-Produces `custom_tank.bin` — the donor rig with `body.mesh` drawing in group 0 on node `0x255EAB53`
-(626961235), material 0, in model space (all LOD tiers).
+Produces `custom_tank.bin` — the donor rig with `body.mesh` drawing in group 0 on node `B`, material 0,
+SEGM `lod_mask 0x7F` (all LOD tiers).
 
-Multi-part tank: static hull + spinning turret + a barrel, each its own group/material, turret re-rigged:
+Multi-part tank: static hull + spinning turret + a barrel, each its own group/material, turret re-rigged
+(nodes `42` and `57` stand for the template's turret and barrel HIER indices):
 
 ```
 inject_parts tank_donor.ucfx custom_tank.bin --name-hash 0xC0FFEE01 \
-    --part meshes/hull.mesh:0:626961235:0 \
+    --part meshes/hull.mesh:0:B:0 \
     --part meshes/turret.mesh:1:42:1:spin \
     --part meshes/barrel.mesh:2:57:2 \
     --node-at 42:0.0,1.8,0.0 \
@@ -188,10 +214,10 @@ Hull in group 0 (static), turret in group 1 on node 42 with `spin` (X/Z re-centr
 barrel in group 2 on node 57; nodes 42/57 retargeted onto our turret ring / trunnion; material 0 gets a new
 diffuse + normal; scale measured at the 99.5th percentile so an antenna doesn't squash the model.
 
-Package the result:
+Scratch test patch of the result (a mod ships it as a `level_asset` row instead):
 
 ```
-smuggler --inject-extra "0xC0FFEE01:19:custom_tank.bin" ...
+smuggler --source-wad vz.wad -o data/vz-patch.wad --extra-only --inject-extra "0xC0FFEE01:19:custom_tank.bin"
 ```
 Mints the conformed container as a new type-19 (model) asset under hash `0xC0FFEE01`.
 
@@ -211,6 +237,10 @@ Mints the conformed container as a new type-19 (model) asset under hash `0xC0FFE
 - **Not a UCFX / too small** — `inject_parts_into_template` returns `template is not a UCFX container`
   (len `<20` or magic ≠ `UCFX`), surfaced as `inject_parts: <e>`, exit `1`.
 - **Parts have no geometry** — empty union bbox → `inject_parts: parts have no geometry`, exit `1`.
+- **Binding errors** (each surfaced as `inject_parts: <e>`, exit `1`) — `group N out of range`;
+  `node N not in HIER`; `--node-at: node N not in HIER (M nodes)`; `group N has no INDX/SEGM binding`;
+  `<label>: V verts exceeds u16`; `<label>: strip S exceeds u16 - lower this part triangle budget`;
+  `template header INFO too small for an AABB`; `PHY2 scale: …`; `post-build drawing-group gate FAILED: …`.
 - **Any other conform error** — surfaced as `inject_parts: <e>`, exit `1`.
 - **Output write error** — `write <path>: <e>`, exit `1`.
 
