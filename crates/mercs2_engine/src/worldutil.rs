@@ -1348,8 +1348,7 @@ pub fn verify_heightmap(hmap: &HeightMap) {
 /// The exterior pool/back-door spawn (the `--props` centre; matches the default player spawn).
 pub const EXTERIOR_SPAWN: [f32; 3] = [2560.2646, -13.1779, -926.2511];
 
-/// c3 streaming-cell grid (ported from `game-scripts/mercs2_c3_grid.py`, GRID_LOGIC_VERSION 3):
-/// `c3####` names are linear slots (base 30001) in a 100×100 grid over game-world X/Z
+/// c3 streaming-cell grid: `c3####` names are linear slots (base 30001) in a 100×100 grid over game-world X/Z
 /// [-3900, 3850]; cell centre = min + (col|row + 0.5) · (7750 / 100).
 pub const C3_CELL_ID_BASE: u32 = 30001;
 pub const C3_GRID_COLS: u32 = 100;
