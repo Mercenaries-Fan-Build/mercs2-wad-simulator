@@ -65,6 +65,90 @@ pub struct ExternalMesh {
     pub weights: Vec<[u8; 4]>,
 }
 
+/// Serialise an [`ExternalMesh`] as the `MESH` blob that `inject_static` reads (layout in
+/// `docs/cli/inject_static.md`): `"MESH"`, u32 vertex count, u32 triangle count, then positions,
+/// normals, UVs and triangles, all little-endian. Rigid meshes only: joints and weights are not written.
+pub fn mesh_blob_bytes(m: &ExternalMesh) -> Result<Vec<u8>, String> {
+    let nv = m.positions.len();
+    if m.normals.len() != nv || m.uvs.len() != nv {
+        return Err(format!(
+            "mesh has {nv} positions, {} normals and {} uvs; they must match",
+            m.normals.len(),
+            m.uvs.len()
+        ));
+    }
+    if let Some(bad) = m.tris.iter().flatten().find(|&&i| i as usize >= nv) {
+        return Err(format!("triangle index {bad} is past the {nv} vertices"));
+    }
+    let mut out = Vec::with_capacity(12 + nv * 32 + m.tris.len() * 12);
+    out.extend_from_slice(b"MESH");
+    out.extend_from_slice(&(nv as u32).to_le_bytes());
+    out.extend_from_slice(&(m.tris.len() as u32).to_le_bytes());
+    for p in &m.positions {
+        for c in p {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    for n in &m.normals {
+        for c in n {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    for uv in &m.uvs {
+        for c in uv {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    for t in &m.tris {
+        for i in t {
+            out.extend_from_slice(&i.to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
+/// Read a `MESH` blob written by [`mesh_blob_bytes`] back into an [`ExternalMesh`] (rigid: joints and
+/// weights come back empty). Fails on a wrong tag, a length that is not exactly the counted arrays,
+/// or a triangle index past the vertex count.
+pub fn mesh_blob_parse(d: &[u8]) -> Result<ExternalMesh, String> {
+    if d.len() < 12 || &d[0..4] != b"MESH" {
+        return Err("not a MESH blob (no \"MESH\" tag)".into());
+    }
+    let nv = read_u32_le(d, 4) as usize;
+    let nt = read_u32_le(d, 8) as usize;
+    let want = 12 + nv * 32 + nt * 12;
+    if d.len() != want {
+        return Err(format!(
+            "MESH blob is {} bytes; {nv} vertices and {nt} triangles need exactly {want}",
+            d.len()
+        ));
+    }
+    let f = |o: usize| f32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
+    let mut o = 12;
+    let mut m = ExternalMesh::default();
+    for _ in 0..nv {
+        m.positions.push([f(o), f(o + 4), f(o + 8)]);
+        o += 12;
+    }
+    for _ in 0..nv {
+        m.normals.push([f(o), f(o + 4), f(o + 8)]);
+        o += 12;
+    }
+    for _ in 0..nv {
+        m.uvs.push([f(o), f(o + 4)]);
+        o += 8;
+    }
+    for _ in 0..nt {
+        let t = [read_u32_le(d, o), read_u32_le(d, o + 4), read_u32_le(d, o + 8)];
+        if let Some(bad) = t.iter().find(|&&i| i as usize >= nv) {
+            return Err(format!("triangle index {bad} is past the {nv} vertices"));
+        }
+        m.tris.push(t);
+        o += 12;
+    }
+    Ok(m)
+}
+
 /// MTRL diffuse-hash repoint: every 4-byte occurrence of `from` becomes `to`.
 #[derive(Debug, Clone, Copy)]
 pub struct MtrlRepoint {
@@ -2014,22 +2098,7 @@ pub fn collapse_drawing_groups_in_place(ucfx: &mut [u8]) -> Result<usize, String
         if !group_draws(ucfx, data_off, &rows, g) {
             continue;
         }
-        let stride = read_u32_le(leaf(ucfx, data_off, &rows[g.strm_info]), 4) as usize;
-        let vc = read_u32_le(leaf(ucfx, data_off, &rows[g.strm_info]), 8) as usize;
-        let decl = parse_decl(leaf(ucfx, data_off, &rows[g.strm_decl]));
-        let pos_off = decl.iter().find(|e| e.usage == 0).map(|e| e.offset);
-        let vb_abs = data_off + rows[g.strm_data].u0 as usize;
-        let vb_len = rows[g.strm_data].size as usize;
-        if let Some(po) = pos_off {
-            for v in 0..vc {
-                let o = v * stride + po;
-                if o + 6 <= vb_len {
-                    for k in 0..6 {
-                        writes.push((vb_abs + o + k, 0));
-                    }
-                }
-            }
-        }
+        queue_position_collapse(ucfx, data_off, &rows, g, &mut writes);
         let pr_abs = data_off + rows[g.prmt].u0 as usize;
         let pr_len = rows[g.prmt].size as usize;
         for r in 0..pr_len / 16 {
@@ -2047,7 +2116,33 @@ pub fn collapse_drawing_groups_in_place(ucfx: &mut [u8]) -> Result<usize, String
             ucfx[o] = v;
         }
     }
-    // Recompute the container CSUM: crc over everything up to the trailing `CSUM` tag.
+    restamp_csum_in_place(ucfx)?;
+    Ok(n)
+}
+
+/// Queue the byte writes that move every vertex POSITION of group `g` to the origin (the 6 bytes of
+/// the element's x/y/z halves; `w` is left alone). Shared by the in-place hiders.
+fn queue_position_collapse(ucfx: &[u8], data_off: usize, rows: &[Row], g: &Group, writes: &mut Vec<(usize, u8)>) {
+    let stride = read_u32_le(leaf(ucfx, data_off, &rows[g.strm_info]), 4) as usize;
+    let vc = read_u32_le(leaf(ucfx, data_off, &rows[g.strm_info]), 8) as usize;
+    let decl = parse_decl(leaf(ucfx, data_off, &rows[g.strm_decl]));
+    let pos_off = decl.iter().find(|e| e.usage == 0).map(|e| e.offset);
+    let vb_abs = data_off + rows[g.strm_data].u0 as usize;
+    let vb_len = rows[g.strm_data].size as usize;
+    if let Some(po) = pos_off {
+        for v in 0..vc {
+            let o = v * stride + po;
+            if o + 6 <= vb_len {
+                for k in 0..6 {
+                    writes.push((vb_abs + o + k, 0));
+                }
+            }
+        }
+    }
+}
+
+/// Recompute a container's CSUM in place: crc over everything up to the trailing `CSUM` tag.
+fn restamp_csum_in_place(ucfx: &mut [u8]) -> Result<(), String> {
     let tag = ucfx
         .windows(4)
         .rposition(|w| w == b"CSUM")
@@ -2057,7 +2152,100 @@ pub fn collapse_drawing_groups_in_place(ucfx: &mut [u8]) -> Result<usize, String
     }
     let csum = crate::crc32::crc32_mercs2(&ucfx[..tag]);
     ucfx[tag + 4..tag + 8].copy_from_slice(&csum.to_le_bytes());
-    Ok(n)
+    Ok(())
+}
+
+/// ★Hide the leftover geometry of every NEUTRALISED group of a UCFX container IN PLACE (byte-size
+/// preserving) — what a single-group [`inject_static_into_donor_block`] leaves behind.
+///
+/// The injector hides each group it does not fill by zeroing its PRMT draw counts only, so the
+/// group's vertex buffer still holds the DONOR's positions. Anything that reads vertices rather than
+/// draw counts — bounds checks, and readers that walk PRMT index spans, which neutralising leaves
+/// intact — still sees the donor's geometry.
+///
+/// For every group whose index buffer is non-empty but which does not draw ([`group_draws`] false),
+/// this moves every vertex position to the origin (so every triangle is degenerate), zeroes the
+/// group's `AREA` data (one f16 area per strip triangle; a degenerate triangle's area is 0), and sets
+/// the group's `PRMG` `INFO` cull bounds (center `+20`, radius `+32`, min `+36`, max `+48`, the
+/// layout the injector writes) to the model's header box (descriptor row 0's `INFO`, min `+4` /
+/// max `+16`), which encloses the collapsed vertices. The buffers keep their size: the engine binds
+/// every group's vertex buffer and a zero-size one is a null-surface AV at 0x0085C8D0
+/// ([`assert_no_empty_drawing_group`]). The CSUM is recomputed.
+///
+/// Fails when a position element is not `FLOAT16_4`, when a `PRMG` `INFO` is shorter than 60 bytes,
+/// or when the origin lies outside the model box (the collapsed vertices would then sit outside their
+/// own bounds). Returns the ordinals of the groups collapsed (empty when none is neutralised).
+pub fn collapse_undrawn_groups_in_place(ucfx: &mut [u8]) -> Result<Vec<usize>, String> {
+    if ucfx.len() < 20 || &ucfx[0..4] != b"UCFX" {
+        return Err("not a UCFX container".into());
+    }
+    let (data_off, _ndesc, rows) = parse_rows(ucfx);
+    if rows.is_empty() || &rows[0].tag != b"INFO" || rows[0].u0 == 0xFFFF_FFFF {
+        return Err("descriptor row 0 is not the model header INFO".into());
+    }
+    let top = leaf(ucfx, data_off, &rows[0]);
+    if top.len() < 28 {
+        return Err(format!("model header INFO is {} bytes; the box needs 28", top.len()));
+    }
+    let rf = |b: &[u8], o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let bmin = [rf(top, 4), rf(top, 8), rf(top, 12)];
+    let bmax = [rf(top, 16), rf(top, 20), rf(top, 24)];
+    if (0..3).any(|k| !(bmin[k] <= 0.0 && 0.0 <= bmax[k])) {
+        return Err(format!(
+            "the origin is outside the model box {bmin:?}..{bmax:?}; collapsed vertices would sit outside \
+             their bounds"
+        ));
+    }
+    let cen: [f32; 3] = std::array::from_fn(|k| (bmin[k] + bmax[k]) * 0.5);
+    let rad = (0..3).map(|k| ((bmax[k] - bmin[k]) * 0.5).powi(2)).sum::<f32>().sqrt();
+
+    let groups = find_groups(&rows);
+    let mut writes: Vec<(usize, u8)> = Vec::new();
+    let mut collapsed = Vec::new();
+    for (gi, g) in groups.iter().enumerate() {
+        let ic = read_u32_le(leaf(ucfx, data_off, &rows[g.ibuf_info]), 0);
+        if ic == 0 || group_draws(ucfx, data_off, &rows, g) {
+            continue;
+        }
+        let decl = parse_decl(leaf(ucfx, data_off, &rows[g.strm_decl]));
+        match decl.iter().find(|e| e.usage == 0) {
+            Some(e) if e.typ == 16 => {}
+            Some(e) => return Err(format!("group {gi}: position element type {} is not FLOAT16_4 (16)", e.typ)),
+            None => return Err(format!("group {gi}: its decl has no position element")),
+        }
+        queue_position_collapse(ucfx, data_off, &rows, g, &mut writes);
+        if let Some(ad) = g.area_data {
+            let a = data_off + rows[ad].u0 as usize;
+            writes.extend((a..a + rows[ad].size as usize).map(|o| (o, 0u8)));
+        }
+        let pir = (0..g.strm_info)
+            .rev()
+            .find(|&i| &rows[i].tag == b"INFO" && rows[i].u0 != 0xFFFF_FFFF)
+            .ok_or_else(|| format!("group {gi}: no PRMG INFO before its STRM"))?;
+        if rows[pir].size < 60 {
+            return Err(format!("group {gi}: PRMG INFO is {} bytes; the cull bounds need 60", rows[pir].size));
+        }
+        let pi = data_off + rows[pir].u0 as usize;
+        let mut put = |o: usize, v: f32| writes.extend(v.to_le_bytes().iter().enumerate().map(|(k, &b)| (pi + o + k, b)));
+        for k in 0..3 {
+            put(20 + k * 4, cen[k]);
+            put(36 + k * 4, bmin[k]);
+            put(48 + k * 4, bmax[k]);
+        }
+        put(32, rad);
+        collapsed.push(gi);
+    }
+    if collapsed.is_empty() {
+        return Ok(collapsed);
+    }
+    for (o, v) in writes {
+        if o >= ucfx.len() {
+            return Err(format!("write at {o} is past the container's {} bytes", ucfx.len()));
+        }
+        ucfx[o] = v;
+    }
+    restamp_csum_in_place(ucfx)?;
+    Ok(collapsed)
 }
 
 /// ★Empty EVERY drawing group in a model container — for the FINER LOD RUNGS of a model we have
@@ -2818,6 +3006,16 @@ pub fn inject_static_into_donor_block(
             bmax[k] = bmax[k].max(p[k]);
         }
     }
+    // The STRM stores positions as half-floats, so a stored vertex can round up to |v|*2^-11
+    // outside this f32 extent. The render-cull bounds (PRMG + top INFO) must contain the QUANTIZED
+    // geometry — the engine culls against this box and `model-collision author` refuses a vertex
+    // past it — so pad each axis by the half-float rounding bound. Enlarging the box never clips;
+    // the padding is sub-centimetre and shrinks to nothing on small models.
+    for k in 0..3 {
+        let pad = bmin[k].abs().max(bmax[k].abs()) * 2f32.powi(-11) + 1e-4;
+        bmin[k] -= pad;
+        bmax[k] += pad;
+    }
     let cen = [
         (bmin[0] + bmax[0]) * 0.5,
         (bmin[1] + bmax[1]) * 0.5,
@@ -3335,6 +3533,67 @@ mod tests {
         assert_eq!(read_u32_le(si, 4), 40);
     }
 
+    /// The top-INFO / PRMG render-cull box must bound the QUANTIZED (f16) geometry, not the f32
+    /// source. A 26 m building's stored verts rounded ~2.5 mm past an un-padded f32 box, so
+    /// `model-collision author`'s "no vertex past the header box" gate refused it. inject_static pads
+    /// the box by the half-float rounding bound; this proves every stored vertex of a large-extent
+    /// conform lands inside the box it wrote (±12.9999 m quantizes to ±13.0, outside the raw aabb).
+    #[test]
+    fn large_extent_box_bounds_the_quantized_geometry() {
+        let block = build_synthetic_donor();
+        let mesh = ExternalMesh {
+            positions: vec![
+                [-12.9999, 0.0, -12.9999],
+                [12.9999, 21.0, 12.9999],
+                [0.0, 10.5, 0.0],
+            ],
+            normals: vec![[0.0, 1.0, 0.0]; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+            tris: vec![[0, 1, 2]],
+            ..Default::default()
+        };
+        let (out, stats) = inject_static_into_donor_block(
+            &block,
+            &mesh,
+            0,     // target drawing group 0
+            &[],   // no repoint
+            0xC15489A1,
+            false, // --natural-scale: keep the large coordinates
+            false, // --no-flip
+            false, // keep_groups
+            false, // all_groups
+            &[],   // raw_targets
+            1.0,   // scale_mult
+            false, // neutralize_only
+        )
+        .expect("inject");
+        let _ = &out;
+        // The STRM stores each POSITION as a half-float, so this is the geometry that lands in the
+        // container. The box inject_static wrote (stats.bbox) must contain every quantized vertex —
+        // ±12.9999 quantizes to ±13.0, which an un-padded f32 box would exclude.
+        let quantize = |x: f32| read_f16_le(&f16_le(x), 0);
+        let mut saw_outward_rounding = false;
+        for p in &mesh.positions {
+            for k in 0..3 {
+                let stored = quantize(p[k]);
+                if (stored.abs() - p[k].abs()) > 1e-4 {
+                    saw_outward_rounding = true;
+                }
+                assert!(
+                    stored >= stats.bbox_min[k] && stored <= stats.bbox_max[k],
+                    "f16 vertex coord {stored} (from {}) axis {k} is outside the written box [{}, {}]",
+                    p[k],
+                    stats.bbox_min[k],
+                    stats.bbox_max[k]
+                );
+            }
+        }
+        // Guard that this case actually exercises the pad (a vertex rounds away from the f32 aabb).
+        assert!(saw_outward_rounding, "test no longer exercises f16 outward rounding");
+        // The pad is tight: sub-centimetre on a 26 m model.
+        assert!(stats.bbox_max[0] - 13.0 < 0.02, "pad too large: {}", stats.bbox_max[0]);
+    }
+
     /// Full byte round-trip for the faithful character path: inject PALETTE-RELATIVE
     /// BLENDINDICES + a SKIN `INFO(56)` range table, read the block back with
     /// `model_cubeize` (the proven reader), and assert the decoded GLOBAL joints equal the
@@ -3466,10 +3725,127 @@ mod tests {
         assert!(r.is_err(), "should reject insufficient capacity");
     }
 
+    /// `mesh_blob_parse` is the exact inverse of `mesh_blob_bytes`, and refuses a blob whose length
+    /// is not the counted arrays.
+    #[test]
+    fn mesh_blob_roundtrips() {
+        let m = ExternalMesh {
+            positions: vec![[0.0, 0.0, 0.0], [1.5, -2.0, 3.25], [-4.0, 5.0, 0.5]],
+            normals: vec![[0.0, 1.0, 0.0]; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+            tris: vec![[0, 1, 2], [2, 1, 0]],
+            ..Default::default()
+        };
+        let blob = mesh_blob_bytes(&m).expect("write");
+        let back = mesh_blob_parse(&blob).expect("read");
+        assert_eq!(back.positions, m.positions);
+        assert_eq!(back.normals, m.normals);
+        assert_eq!(back.uvs, m.uvs);
+        assert_eq!(back.tris, m.tris);
+        assert!(mesh_blob_parse(&blob[..blob.len() - 1]).is_err(), "short blob must be refused");
+    }
+
+    /// A single-group `inject_static` leaves the other group's donor positions in its buffer (only its
+    /// draw count is zeroed). `collapse_undrawn_groups_in_place` moves them to the origin, sets that
+    /// group's cull bounds to the model box, keeps every buffer size, leaves the injected group's bytes
+    /// alone, restamps the CSUM, and is idempotent.
+    #[test]
+    fn collapse_undrawn_hides_neutralised_donor_geometry() {
+        let block = build_synthetic_donor_with(60);
+        let mesh = ExternalMesh {
+            positions: vec![[0.0, 0.0, 0.0], [0.5, 1.0, 0.1], [-0.5, 0.8, -0.1]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+            tris: vec![[0, 1, 2]],
+            ..Default::default()
+        };
+        let (out, stats) = inject_static_into_donor_block(
+            &block, &mesh, 0, &[], 0xC15489A1, false, false, false, false, &[], 1.0, false,
+        )
+        .expect("inject");
+        assert_eq!(stats.emptied_groups, vec![1], "group 1 is neutralised by the injector");
+        let ulen = read_u32_le(&out, 16) as usize;
+        let mut ucfx = out[20..20 + ulen].to_vec();
+
+        // The synthetic donor's buffers are zero; plant donor positions (3, 4, 5) in group 1.
+        let (data_off, _n, rows) = parse_rows(&ucfx);
+        let groups = find_groups(&rows);
+        let (g0, g1) = (&groups[0], &groups[1]);
+        let stride = read_u32_le(leaf(&ucfx, data_off, &rows[g1.strm_info]), 4) as usize;
+        let vb = data_off + rows[g1.strm_data].u0 as usize;
+        for v in 0..3 {
+            for (k, c) in [3.0f32, 4.0, 5.0].iter().enumerate() {
+                let b = f16_le(*c);
+                ucfx[vb + v * stride + 2 * k] = b[0];
+                ucfx[vb + v * stride + 2 * k + 1] = b[1];
+            }
+        }
+        let before = ucfx.clone();
+
+        let got = collapse_undrawn_groups_in_place(&mut ucfx).expect("collapse");
+        assert_eq!(got, vec![1]);
+        assert_eq!(ucfx.len(), before.len(), "byte-size preserving");
+        for v in 0..3 {
+            let p = vb + v * stride;
+            assert!(ucfx[p..p + 6].iter().all(|&b| b == 0), "vertex {v} not at the origin");
+        }
+        let span = |i: usize| {
+            let s = data_off + rows[i].u0 as usize;
+            s..s + rows[i].size as usize
+        };
+        for i in [g0.strm_info, g0.strm_data, g0.ibuf_info, g0.ibuf_data, g0.prmt] {
+            assert_eq!(ucfx[span(i)], before[span(i)], "injected group row {i} changed");
+        }
+        let pir = (0..g1.strm_info)
+            .rev()
+            .find(|&i| &rows[i].tag == b"INFO" && rows[i].u0 != 0xFFFF_FFFF)
+            .unwrap();
+        let (pi, top) = (&ucfx[span(pir)], &ucfx[span(0)]);
+        assert_eq!(&pi[36..48], &top[4..16], "cull min = model box min");
+        assert_eq!(&pi[48..60], &top[16..28], "cull max = model box max");
+        let n = ucfx.len();
+        assert_eq!(crc32_mercs2(&ucfx[..n - 8]), read_u32_le(&ucfx, n - 4), "CSUM");
+
+        let mut blk = out[..20].to_vec();
+        blk.extend_from_slice(&ucfx);
+        assert_no_empty_drawing_group(&blk).expect("no zero-size buffer");
+
+        let mut again = ucfx.clone();
+        assert_eq!(collapse_undrawn_groups_in_place(&mut again).expect("second pass"), vec![1]);
+        assert_eq!(again, ucfx, "collapsing twice changes nothing");
+    }
+
+    /// The collapsed vertices sit at the origin, so a model box that does not hold the origin is refused.
+    #[test]
+    fn collapse_undrawn_refuses_a_box_without_the_origin() {
+        let block = build_synthetic_donor_with(60);
+        let mesh = ExternalMesh {
+            positions: vec![[10.0, 1.0, 10.0], [10.5, 2.0, 10.1], [9.5, 1.8, 9.9]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
+            tris: vec![[0, 1, 2]],
+            ..Default::default()
+        };
+        let (out, _) = inject_static_into_donor_block(
+            &block, &mesh, 0, &[], 0xC15489A1, false, false, false, false, &[], 1.0, false,
+        )
+        .expect("inject");
+        let ulen = read_u32_le(&out, 16) as usize;
+        let mut ucfx = out[20..20 + ulen].to_vec();
+        let err = collapse_undrawn_groups_in_place(&mut ucfx).expect_err("origin outside the box");
+        assert!(err.contains("origin"), "{err}");
+    }
+
     /// Build a 2-group synthetic UCFX model donor block for the e2e test. Layout
     /// per group: PRMG marker, INFO(56), STRM{info,decl,data}, IBUF{info,data},
     /// PRMT(16). Plus a top INFO(72) and an MTRL holding the repoint target.
     fn build_synthetic_donor() -> Vec<u8> {
+        build_synthetic_donor_with(56)
+    }
+
+    /// [`build_synthetic_donor`] with each group's `PRMG` `INFO` `prmg_info_len` bytes long (retail
+    /// model groups carry 60, the length that holds the cull bounds).
+    fn build_synthetic_donor_with(prmg_info_len: usize) -> Vec<u8> {
         // descriptor rows we will emit (tag, is_container, body)
         struct R {
             tag: [u8; 4],
@@ -3501,7 +3877,7 @@ mod tests {
             prmt.extend_from_slice(&(verts as u16).to_le_bytes());
             vec![
                 mk(b"PRMG", None),
-                mk(b"INFO", Some(vec![0u8; 56])),
+                mk(b"INFO", Some(vec![0u8; prmg_info_len])),
                 mk(b"STRM", None),
                 mk(b"info", Some(si)),
                 mk(b"decl", Some(decl.clone())),
