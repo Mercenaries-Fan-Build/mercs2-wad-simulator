@@ -315,85 +315,10 @@ fn recompute_normals(pos: &[V3], tris: &[[u32; 3]]) -> Vec<V3> {
 
 // ------------------------------------------------------------- GLB writer
 
-/// Write a self-contained binary glTF (POSITION + NORMAL + TEXCOORD_0 + u32 indices, one primitive).
+/// Write a self-contained binary glTF. Delegates to the shared writer in `mercs2_formats::mesh_import`
+/// (the inverse of the rigid reader `external_mesh_from_gltf`), so the GLB layout has one source.
 fn write_glb(path: &Path, pos: &[V3], nrm: &[V3], uv: &[[f32; 2]], tris: &[[u32; 3]]) -> Result<(), String> {
-    let v = pos.len();
-    let mut bin: Vec<u8> = Vec::with_capacity(v * 32 + tris.len() * 12);
-    let mut lo = [f32::MAX; 3];
-    let mut hi = [f32::MIN; 3];
-    for p in pos {
-        for k in 0..3 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-        bin.extend_from_slice(&p[0].to_le_bytes());
-        bin.extend_from_slice(&p[1].to_le_bytes());
-        bin.extend_from_slice(&p[2].to_le_bytes());
-    }
-    let nrm_off = bin.len();
-    for n in nrm {
-        for c in n {
-            bin.extend_from_slice(&c.to_le_bytes());
-        }
-    }
-    let uv_off = bin.len();
-    for t in uv {
-        bin.extend_from_slice(&t[0].to_le_bytes());
-        bin.extend_from_slice(&t[1].to_le_bytes());
-    }
-    let idx_off = bin.len();
-    for t in tris {
-        for i in t {
-            bin.extend_from_slice(&i.to_le_bytes());
-        }
-    }
-    let idx_count = tris.len() * 3;
-
-    let json = serde_json::json!({
-        "asset": { "version": "2.0", "generator": "mercs2_probe mesh_prep" },
-        "scene": 0,
-        "scenes": [ { "nodes": [0] } ],
-        "nodes": [ { "mesh": 0, "name": "prop" } ],
-        "meshes": [ { "primitives": [ {
-            "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
-            "indices": 3,
-            "mode": 4
-        } ] } ],
-        "buffers": [ { "byteLength": bin.len() } ],
-        "bufferViews": [
-            { "buffer": 0, "byteOffset": 0,       "byteLength": v * 12, "target": 34962 },
-            { "buffer": 0, "byteOffset": nrm_off, "byteLength": v * 12, "target": 34962 },
-            { "buffer": 0, "byteOffset": uv_off,  "byteLength": v * 8,  "target": 34962 },
-            { "buffer": 0, "byteOffset": idx_off, "byteLength": idx_count * 4, "target": 34963 }
-        ],
-        "accessors": [
-            { "bufferView": 0, "componentType": 5126, "count": v, "type": "VEC3",
-              "min": [lo[0], lo[1], lo[2]], "max": [hi[0], hi[1], hi[2]] },
-            { "bufferView": 1, "componentType": 5126, "count": v, "type": "VEC3" },
-            { "bufferView": 2, "componentType": 5126, "count": v, "type": "VEC2" },
-            { "bufferView": 3, "componentType": 5125, "count": idx_count, "type": "SCALAR" }
-        ]
-    });
-    let mut json_bytes = serde_json::to_vec(&json).map_err(|e| e.to_string())?;
-    while json_bytes.len() % 4 != 0 {
-        json_bytes.push(b' ');
-    }
-    while bin.len() % 4 != 0 {
-        bin.push(0);
-    }
-    let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
-    let mut out: Vec<u8> = Vec::with_capacity(total);
-    out.extend_from_slice(&0x4654_6C67u32.to_le_bytes()); // "glTF"
-    out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&(total as u32).to_le_bytes());
-    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes()); // "JSON"
-    out.extend_from_slice(&json_bytes);
-    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0x004E_4942u32.to_le_bytes()); // "BIN\0"
-    out.extend_from_slice(&bin);
-    std::fs::write(path, &out).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(())
+    mercs2_formats::mesh_import::write_rigid_glb(path, pos, nrm, uv, tris)
 }
 
 // ------------------------------------------------------------- rasterizer

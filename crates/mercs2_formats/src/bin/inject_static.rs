@@ -204,5 +204,36 @@ fn run() -> i32 {
         stats.bbox_max[0], stats.bbox_max[1], stats.bbox_max[2],
         stats.mtrl_repoints, pos[2], out_ucfx.len()
     );
+
+    // Report the drawn (target) group's slot-0 diffuse hash and textured flag. Without a repoint the
+    // conformed mesh wears the donor's skin; to repoint it the author needs its current diffuse hash,
+    // which `group_prmt_material_indices` / `parse_mtrl` read by PRMG ordinal (= stats.target_group).
+    // These are the same primitives qm's rigid add_model path uses (build.rs rigid_slot_froms).
+    if repoints.is_empty() {
+        use mercs2_formats::texture::{group_prmt_material_indices, parse_mtrl, MtrlSource};
+        let groups = group_prmt_material_indices(out_ucfx);
+        match parse_mtrl(out_ucfx, MtrlSource::Model) {
+            Ok(mats) => match groups.get(stats.target_group).and_then(|v| v.first()) {
+                Some(&mi) => match mats.get(mi) {
+                    Some(m) => {
+                        let diff = m.textures.first().copied().unwrap_or(0);
+                        let textured = m.flags & 0x0080 != 0;
+                        println!(
+                            "  target group {} -> MTRL material {mi}: flags 0x{:04X}{}, slot-0 diffuse 0x{diff:08X}",
+                            stats.target_group,
+                            m.flags,
+                            if textured { "" } else { "  (UNTEXTURED — flat-shaded; a repoint here would not draw, pick a textured --group)" },
+                        );
+                        if textured && diff != 0 {
+                            println!("  to wear a new skin, re-run with --diffuse-from 0x{diff:08X} --diffuse-to 0x<texture-hash>");
+                        }
+                    }
+                    None => eprintln!("  (target group names material {mi}, but MTRL holds {} records)", mats.len()),
+                },
+                None => eprintln!("  (target group {} binds no MTRL material to report a diffuse)", stats.target_group),
+            },
+            Err(e) => eprintln!("  (could not read MTRL to report the target diffuse: {e})"),
+        }
+    }
     0
 }

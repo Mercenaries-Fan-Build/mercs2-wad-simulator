@@ -384,6 +384,13 @@ contiguous** — 398 of 399 consecutive deltas are `+1`, with one large jump; th
 261,331 → 476,981. "Sequential" is right locally, not as a dense run.
 Repro: `cargo run --release -p mercs2_probe --bin docaudit -- part5`.
 
+**`+0x08` is the hi-res cell's `TerrainObject` entity key (2026-11-28).** All 400 records' `+0x08`
+words are distinct, and they are exactly the 400 `TerrainObject` keys of §2.9a, one each (the
+261,331 → 476,981 range above is `0x0003FCD3..0x00074735`, that layer's key range). Example: record
+`0x0013DCB0` is `b0dc1300 fcf96883 42460700`, low-res mesh `0x8368F9FC` (a 14,648-byte
+`lowresterrain` asset), hi-res entity `0x00074642`. Repro: `mercs2_probe playground-layer --describe
+<block 29 dump>`.
+
 Decoded by [`tools/terrain_extractor.py:_read_lrterrain_object_records`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/terrain_extractor.py) and
 used to drive the `lrterrain_rXX_cYY` → mesh-file-index mapping for terrain
 extraction. Recovers the correct world layout for all 400 tiles without
@@ -393,6 +400,31 @@ pairs); the remainder show up to ~400m residual mismatch because each tile
 is authored in its own bbox-centred local frame and the raw mesh boundaries
 were not designed to be C0-continuous (the original engine likely stitches
 them at runtime via skirts or material blending).
+
+### 2.9a TerrainObject COMP — hi-res cell placement
+
+Measured 2026-11-28 on `vz.wad` block 29 (`mercs2_probe playground-layer --describe <block 29 dump>`).
+One `layers_static` layer (entry name `0x19E05FEB`) carries the 400 hi-res cells. Its COMPs are
+`Name`, `TerrainObject` and `Transform`, in that order, each with 400 records and the same 400 keys.
+Its `CHDR`, `enum` and `flgt` (`4abbdae9`) are the same as the other layers'. `mercs2_probe
+layer-scaffold` finds one distinct body of each across the 923 layers.
+
+- **`info`** (30 bytes): `"TerrainObject\0"`, then `0x6C82EBE5`, `0`, the record count (`0x190`), and `0`.
+- **`schm`** (24 bytes): `01000000 04000000 06000000 7c227bc4 00000000 00000000`.
+- **`data`**: 8-byte records `{u32 key, u32 terrainmesh hash}`. The hash names a `0x7C569307`
+  `terrainmesh` asset. `placement::load_terrain_tiles` joins each record by key to the `Transform`
+  in the same layer, which gives the cell centre.
+- **`Transform`**: one value for all 400 records. `+0x10` is 0, the quaternion is identity, and the
+  six bytes at `+0x24` are `11 69 00 80 00 00`. Under §2.5 that is `Parent` `0x80006911`, which is the
+  key of the worldentity template `"New Terrain"`, with flags 0. Example: cell `0xA241BC0C`, key `0x00074642`, record
+  `42460700 00802245 00000000 00007ac4 00000000 00000000 00000000 00000000 0000803f 116900800000`,
+  which places its centre at (2600, 0, −1000).
+- **`Name`**: `"Terrain_rRR_cCC 0"` with flag byte 0. The name does not end in the key, unlike §2.7's
+  form. Example: `0x00074642` is `"Terrain_r07_c16 0"`.
+- **`flgs`**: one state for all 400, bit 213 alone (byte 26 = `0x20`).
+- **Low-res link**: each cell's key is the `+0x08` word of one `LowResTerrainObject` record (§2.9).
+
+`placement_build::insert_terrain` writes this form into a layer that has the three placement COMPs.
 
 ### 2.10 Verified Statistics
 

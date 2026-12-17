@@ -622,6 +622,25 @@ impl Surface {
     }
 }
 
+/// For each cell-local `(x, z)` of `points`, the height of every render triangle of `cell` over it
+/// (every draw group: the ground and the overlays drawn on it), highest first. A point outside the
+/// cell's triangles gets an empty list.
+pub fn surface_heights(cell: &TerrainCell, points: &[[f32; 2]]) -> Result<Vec<Vec<f64>>, String> {
+    let surface = Surface::of(cell)?;
+    Ok(points
+        .iter()
+        .map(|p| {
+            let mut h: Vec<f64> = surface
+                .under(cell, p[0], p[1])
+                .into_iter()
+                .map(|(id, w)| surface.height(cell, id, w))
+                .collect();
+            h.sort_by(|a, b| b.total_cmp(a));
+            h
+        })
+        .collect())
+}
+
 impl ScrubPack {
     /// For every instance (in patch order): its height above the render surface of `cell` it stands on
     /// (negative = sunk into it), or `None` for an instance outside the cell's footprint (it stands on a

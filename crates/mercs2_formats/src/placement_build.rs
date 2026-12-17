@@ -51,6 +51,17 @@ pub struct NewEntity {
 
 /// Build a `Transform` 42-byte record for one entity.
 fn transform_record(key: u32, pos: [f32; 3], quat: [f32; 4]) -> Vec<u8> {
+    transform_record_tail(key, pos, quat, [0u8; 6])
+}
+
+/// [`transform_record`] with its 6-byte tail given.
+fn transform_record_tail(key: u32, pos: [f32; 3], quat: [f32; 4], tail: [u8; 6]) -> Vec<u8> {
+    let mut r = transform_head(key, pos, quat);
+    r.extend_from_slice(&tail);
+    r
+}
+
+fn transform_head(key: u32, pos: [f32; 3], quat: [f32; 4]) -> Vec<u8> {
     let mut r = Vec::with_capacity(42);
     r.extend_from_slice(&key.to_le_bytes());
     for v in pos {
@@ -60,8 +71,7 @@ fn transform_record(key: u32, pos: [f32; 3], quat: [f32; 4]) -> Vec<u8> {
     for v in quat {
         r.extend_from_slice(&v.to_le_bytes());
     }
-    r.extend_from_slice(&[0u8; 6]); // tail
-    debug_assert_eq!(r.len(), 42);
+    debug_assert_eq!(r.len(), 36);
     r
 }
 
@@ -603,6 +613,15 @@ pub const FLGS_MODEL_PLACEMENT: [u8; 32] = {
 /// theirs alone: 55 placements of other models carry it too, 31 with no other bit.
 pub const FLGS_TINY_GEOMETRY_OBJECT: [u8; 32] = FLGS_MODEL_PLACEMENT;
 
+/// The `flgs` state of a hi-res terrain cell's entity (`Name`, `TerrainObject` and `Transform`
+/// records): bit 213 (byte 26, `0x20`) alone, as all 400 retail `TerrainObject` entities carry it
+/// (`mercs2_probe playground-layer --describe`).
+pub const FLGS_TERRAIN_OBJECT: [u8; 32] = {
+    let mut p = [0u8; 32];
+    p[26] = 0x20;
+    p
+};
+
 /// The COMPs a placement has records in, in the order a layer that has all three lists them.
 pub const PLACEMENT_COMPS: [&str; 3] = ["Name", "ModelName", "Transform"];
 
@@ -625,24 +644,7 @@ impl LayerScaffold {
         for c in layers {
             let roots = crate::ucfx::parse_ucfx_tree(c)?;
             for (i, comp) in PLACEMENT_COMPS.iter().enumerate() {
-                let Some(at) = comp_nodes(&roots, comp) else { continue };
-                let kids = &roots[at].children;
-                let mut info = kids.first().and_then(|n| n.body.clone()).ok_or_else(|| format!("{comp} COMP has no info"))?;
-                let o = comp.len() + 1 + 8;
-                if info.len() < o + 4 {
-                    return Err(format!("{comp} COMP info is {} bytes, short of its record count", info.len()));
-                }
-                info[o..o + 4].fill(0);
-                let schm = kids
-                    .iter()
-                    .find(|n| &n.tag == b"schm")
-                    .and_then(|n| n.body.clone())
-                    .ok_or_else(|| format!("{comp} COMP has no schm"))?;
-                match &found[i] {
-                    None => found[i] = Some((info, schm)),
-                    Some(f) if f.0 == info && f.1 == schm => {}
-                    Some(_) => return Err(format!("two layers give the {comp} COMP different info or schm bodies")),
-                }
+                merge_scaffold(&mut found[i], &roots, comp)?;
             }
         }
         let [name, model, transform] = found;
@@ -658,6 +660,128 @@ impl LayerScaffold {
             vec![UcfxNode::leaf(*b"info", info.clone()), UcfxNode::leaf(*b"schm", schm.clone()), UcfxNode::leaf(*b"data", Vec::new())],
         )
     }
+}
+
+/// Take the `info` (record count zeroed) and `schm` of `roots`' COMP named `comp` into `found`;
+/// a pair that differs from the one `found` holds is an error naming the COMP.
+fn merge_scaffold(found: &mut Option<(Vec<u8>, Vec<u8>)>, roots: &[crate::ucfx::UcfxNode], comp: &str) -> Result<(), String> {
+    let Some(at) = comp_nodes(roots, comp) else { return Ok(()) };
+    let kids = &roots[at].children;
+    let mut info = kids.first().and_then(|n| n.body.clone()).ok_or_else(|| format!("{comp} COMP has no info"))?;
+    let o = comp.len() + 1 + 8;
+    if info.len() < o + 4 {
+        return Err(format!("{comp} COMP info is {} bytes, short of its record count", info.len()));
+    }
+    info[o..o + 4].fill(0);
+    let schm = kids
+        .iter()
+        .find(|n| &n.tag == b"schm")
+        .and_then(|n| n.body.clone())
+        .ok_or_else(|| format!("{comp} COMP has no schm"))?;
+    match found {
+        None => *found = Some((info, schm)),
+        Some(f) if f.0 == info && f.1 == schm => {}
+        Some(_) => return Err(format!("two layers give the {comp} COMP different info or schm bodies")),
+    }
+    Ok(())
+}
+
+/// The `info` (record count zeroed) and `schm` bodies of the COMP named `comp`, read from `layers`
+/// as [`LayerScaffold::read`] reads the three placement COMPs. Two layers that differ in either, and
+/// a COMP no layer has, are errors naming the COMP.
+pub fn comp_scaffold<'a>(layers: impl IntoIterator<Item = &'a [u8]>, comp: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut found = None;
+    for c in layers {
+        merge_scaffold(&mut found, &crate::ucfx::parse_ucfx_tree(c)?, comp)?;
+    }
+    found.ok_or_else(|| format!("no layer has a {comp} COMP"))
+}
+
+/// The COMP that places a hi-res terrain cell: `{u32 key, u32 terrainmesh hash}` records, joined
+/// by key to the entity's `Transform` (`placement::load_terrain_tiles`). Retail carries its 400
+/// records in one `layers_static` layer whose COMPs are `Name`, `TerrainObject` and `Transform`
+/// (`mercs2_probe playground-layer --describe`).
+pub const TERRAIN_COMP: &str = "TerrainObject";
+
+/// A hi-res terrain cell to place: its entity key, the `0x7C569307` terrainmesh it draws, the cell
+/// centre and rotation, the `Transform` record's 6-byte tail (`Parent` template key and flags,
+/// `docs/placement_data_format.md` §2.5; every retail cell's is `11 69 00 80 00 00`, §2.9a), and
+/// its gameplay name.
+#[derive(Debug, Clone)]
+pub struct NewTerrain {
+    pub key: u32,
+    pub terrainmesh_hash: u32,
+    pub pos: [f32; 3],
+    pub quat: [f32; 4],
+    pub tail: [u8; 6],
+    pub name: String,
+}
+
+/// The `TerrainObject` records of a layer sub-block, `(key, terrainmesh hash)` in stored order.
+/// Its `info` record count must equal the records its `data` holds; a layer with no
+/// `TerrainObject` COMP has none.
+pub fn read_terrain_records(container: &[u8]) -> Result<Vec<(u32, u32)>, String> {
+    let roots = crate::ucfx::parse_ucfx_tree(container)?;
+    if comp_nodes(&roots, TERRAIN_COMP).is_none() {
+        return Ok(Vec::new());
+    }
+    let (data, stated) = comp_data(&roots, TERRAIN_COMP)?;
+    let recs = split_records(data, TERRAIN_COMP, Some(8))?;
+    if stated as usize != recs.len() {
+        return Err(format!("{TERRAIN_COMP} info counts {stated} records and its data holds {}", recs.len()));
+    }
+    Ok(recs.iter().map(|(k, r)| (*k, rd_u32(r, 4))).collect())
+}
+
+/// Add one hi-res terrain cell to a layer sub-block that has the [`PLACEMENT_COMPS`]: a record in its
+/// `Name`, `TerrainObject` and `Transform` COMPs and in `flgs` (state `flgs`), each at its key's place
+/// in ascending key order, each COMP's `info` record count raised by one; it has no `ModelName`
+/// record. A layer without a `TerrainObject` COMP is given one before its `flgt`, from `comp` (the
+/// `info`, count zeroed, and `schm` of [`comp_scaffold`]). Every other record keeps its bytes.
+/// Refuses a key the layer already has, and a `comp` whose `info` does not name `TerrainObject`.
+pub fn insert_terrain(
+    container: &[u8],
+    t: &NewTerrain,
+    form: StoredName,
+    comp: &(Vec<u8>, Vec<u8>),
+    flgs: [u8; 32],
+) -> Result<Vec<u8>, String> {
+    use crate::ucfx::UcfxNode;
+    let mut roots = crate::ucfx::parse_ucfx_tree(container)?;
+    if comp_nodes(&roots, TERRAIN_COMP).is_none() {
+        let (info, schm) = comp;
+        let named = info.len() >= TERRAIN_COMP.len() + 1 + 16 && info[..TERRAIN_COMP.len() + 1] == *format!("{TERRAIN_COMP}\0").as_bytes();
+        if !named {
+            return Err(format!("the {TERRAIN_COMP} scaffold's info does not name {TERRAIN_COMP}"));
+        }
+        let at = roots.iter().position(|n| &n.tag == b"flgt").ok_or("the layer has no flgt")?;
+        let node = UcfxNode::marker(
+            *b"COMP",
+            vec![UcfxNode::leaf(*b"info", info.clone()), UcfxNode::leaf(*b"schm", schm.clone()), UcfxNode::leaf(*b"data", Vec::new())],
+        );
+        roots.insert(at, node);
+    }
+    let mut r = raw_records(&roots)?;
+    let k = t.key;
+    let (data, stated) = comp_data(&roots, TERRAIN_COMP)?;
+    let mut terr = split_records(data, TERRAIN_COMP, Some(8))?;
+    if stated as usize != terr.len() {
+        return Err(format!("{TERRAIN_COMP} info counts {stated} records and its data holds {}", terr.len()));
+    }
+    if r.models.iter().any(|x| x.0 == k) {
+        return Err(format!("the layer already has an entity 0x{k:08X} (ModelName)"));
+    }
+    insert_sorted(&mut r.names, k, name_record(k, &t.name, form)?, "Name")?;
+    let mut rec = k.to_le_bytes().to_vec();
+    rec.extend_from_slice(&t.terrainmesh_hash.to_le_bytes());
+    insert_sorted(&mut terr, k, rec, TERRAIN_COMP)?;
+    insert_sorted(&mut r.transforms, k, transform_record_tail(k, t.pos, t.quat, t.tail), "Transform")?;
+    let mut fl = k.to_le_bytes().to_vec();
+    fl.extend_from_slice(&flgs);
+    insert_sorted(&mut r.flags, k, fl, "flgs")?;
+    write_records(&mut roots, &r)?;
+    set_comp(&mut roots, TERRAIN_COMP, terr.iter().flat_map(|(_, b)| b.iter().copied()).collect(), terr.len())?;
+    Ok(crate::ucfx::write_ucfx_tree(&roots))
 }
 
 /// `container` with each of [`PLACEMENT_COMPS`] it lacks added, with no records, from `scaffold`,
@@ -907,19 +1031,56 @@ fn insert_sorted(list: &mut Vec<(u32, Vec<u8>)>, key: u32, rec: Vec<u8>, comp: &
     Ok(())
 }
 
+/// How an inserted entity's `Name` record stores its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredName {
+    /// `"<name> 0x<key>"`, as 60,136 `layers_static` placements store theirs; the name index
+    /// registers the whole string, so a bare-name lookup does not reach the entity.
+    Suffixed,
+    /// The name alone, as retail `vz_base` stores the locations scripts look up by name
+    /// (`PlayerLocation_Start`, key `0x0009F304`). The name index registers it as-is
+    /// (`docs/reverse_engineer/object_entity_core_code_map.md` §4.0, `Pg.GetGuidByName`).
+    Bare,
+}
+
 /// Add one entity to a layer sub-block in place: a record in its `Name`, `ModelName` and
 /// `Transform` COMPs and in `flgs` (state `flgs`), each at its key's place in the ascending key
 /// order every retail layer keeps, with each COMP's `info` record count raised by one. Every other
 /// record keeps its bytes. The new `Transform` record's tail is zero. Refuses a key the layer
-/// already has.
+/// already has. The name is stored [`StoredName::Suffixed`].
 pub fn insert_entity(container: &[u8], e: &NewEntity, flgs: [u8; 32]) -> Result<Vec<u8>, String> {
+    insert_entity_as(container, e, StoredName::Suffixed, flgs)
+}
+
+/// A `Name` record for `key`: the key, the name stored as `form` says, its NUL and a zero flag
+/// byte. A bare name must be non-empty and hold no NUL, since the record ends at its first NUL.
+fn name_record(key: u32, name: &str, form: StoredName) -> Result<Vec<u8>, String> {
+    let stored = match form {
+        StoredName::Suffixed => stored_name(name, key),
+        StoredName::Bare => {
+            if name.is_empty() || name.contains('\0') {
+                return Err(format!("entity 0x{key:08X}: a bare name must be non-empty and hold no NUL, got {name:?}"));
+            }
+            name.to_string()
+        }
+    };
+    let mut r = key.to_le_bytes().to_vec();
+    r.extend_from_slice(stored.as_bytes());
+    r.extend_from_slice(&[0, 0]);
+    Ok(r)
+}
+
+/// [`insert_entity`] with the `Name` record stored as `form` says. A bare name must be non-empty
+/// and hold no NUL, since the record ends at its first NUL. A key the layer's `TerrainObject` COMP
+/// has is refused too.
+pub fn insert_entity_as(container: &[u8], e: &NewEntity, form: StoredName, flgs: [u8; 32]) -> Result<Vec<u8>, String> {
     let mut roots = crate::ucfx::parse_ucfx_tree(container)?;
     let mut r = raw_records(&roots)?;
     let k = e.key;
-    let mut name = k.to_le_bytes().to_vec();
-    name.extend_from_slice(stored_name(&e.name, k).as_bytes());
-    name.extend_from_slice(&[0, 0]);
-    insert_sorted(&mut r.names, k, name, "Name")?;
+    if read_terrain_records(container)?.iter().any(|x| x.0 == k) {
+        return Err(format!("the layer already has an entity 0x{k:08X} ({TERRAIN_COMP})"));
+    }
+    insert_sorted(&mut r.names, k, name_record(k, &e.name, form)?, "Name")?;
     let mut model = k.to_le_bytes().to_vec();
     model.extend_from_slice(&e.model_hash.to_le_bytes());
     insert_sorted(&mut r.models, k, model, "ModelName")?;
@@ -1175,6 +1336,102 @@ mod in_place_tests {
         assert_eq!((r.names.len(), r.models.len(), r.transforms.len(), r.flags.len()), (1, 1, 1, 1));
         let no_flgs = write_ucfx_tree(&[UcfxNode::leaf(*b"CHDR", vec![0; 8]), UcfxNode::leaf(*b"flgt", vec![0; 4])]);
         assert!(with_comps(&no_flgs, &scaffold()).unwrap_err().contains("no flgs"));
+    }
+
+    /// A new layer given two entities, the larger key first, one named bare and one suffixed, reads
+    /// back as exactly those two in key order, with a clean CSUM; an empty bare name is refused.
+    #[test]
+    fn a_new_layer_takes_a_suffixed_and_a_bare_named_entity() {
+        let fresh = empty_layer(&layer(), &scaffold()).unwrap();
+        let mut spawn = entity(0x00E0_0002);
+        spawn.name = "PlayerLocation_Start".into();
+        spawn.pos = [3.0, -13.5, 4.0];
+        let mut building = entity(0x00E0_0001);
+        building.name = "pydowntown_bld_apartment04".into();
+        building.model_hash = 0x8B8D_5168;
+        let one = insert_entity_as(&fresh, &spawn, StoredName::Bare, FLGS_MODEL_PLACEMENT).unwrap();
+        let out = insert_entity(&one, &building, FLGS_MODEL_PLACEMENT).unwrap();
+        assert!(crate::ucfx::verify_ucfx_container(&out, "new layer", crate::types::TYPE_HASH_LAYER).is_none());
+        assert_eq!(&out[out.len() - 8..out.len() - 4], b"CSUM");
+        assert_eq!(
+            u32::from_le_bytes(out[out.len() - 4..].try_into().unwrap()),
+            crc32_mercs2(&out[..out.len() - 8])
+        );
+        let r = read_layer_records(&out).unwrap();
+        assert_eq!(
+            r.names,
+            [(0x00E0_0001, "pydowntown_bld_apartment04 0x00e00001".to_string()), (0x00E0_0002, "PlayerLocation_Start".to_string())]
+        );
+        assert_eq!(r.models, [(0x00E0_0001, 0x8B8D_5168), (0x00E0_0002, 0xabcd)]);
+        assert_eq!(r.transforms[1], (0x00E0_0002, [3.0, -13.5, 4.0], [0.0, 0.0, 0.0, 1.0], [0; 6]));
+        assert_eq!(r.flags.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [(0x00E0_0001, FLGS_MODEL_PLACEMENT), (0x00E0_0002, FLGS_MODEL_PLACEMENT)]);
+        spawn.name.clear();
+        let e = insert_entity_as(&fresh, &spawn, StoredName::Bare, FLGS_MODEL_PLACEMENT).unwrap_err();
+        assert!(e.contains("bare name must be non-empty"), "{e}");
+    }
+
+    /// A layer given a model entity and then a terrain cell takes a `TerrainObject` COMP before its
+    /// `flgt` and reads back as both: the cell's `Name`, `TerrainObject`, `Transform` (with its tail)
+    /// and `flgs` records, no `ModelName` record, and `load_terrain_tiles` finds the tile. A second
+    /// cell goes into the same COMP in key order; a key the layer has is refused either way.
+    #[test]
+    fn a_terrain_cell_round_trips_beside_a_model_entity() {
+        let mut info = b"TerrainObject\0".to_vec();
+        for w in [0x6C82_EBE5u32, 0, 7, 0] {
+            info.extend_from_slice(&w.to_le_bytes());
+        }
+        let schm = vec![1, 0, 0, 0, 4, 0, 0, 0];
+        let shipped = layer_of(vec![comp("Name", 0, Vec::new()), UcfxNode::marker(
+            *b"COMP",
+            vec![UcfxNode::leaf(*b"info", info.clone()), UcfxNode::leaf(*b"schm", schm.clone()), UcfxNode::leaf(*b"data", Vec::new())],
+        )], &[]);
+        let tcomp = comp_scaffold([shipped.as_slice()], TERRAIN_COMP).unwrap();
+        assert_eq!(&tcomp.0[b"TerrainObject".len() + 1 + 8..][..4], [0, 0, 0, 0]);
+        assert_eq!(tcomp.1, schm);
+        assert!(comp_scaffold([layer().as_slice()], TERRAIN_COMP).unwrap_err().contains("no layer has a TerrainObject COMP"));
+
+        let fresh = empty_layer(&layer(), &scaffold()).unwrap();
+        let one = insert_entity(&fresh, &entity(0x00E0_0001), FLGS_MODEL_PLACEMENT).unwrap();
+        let state = FLGS_TERRAIN_OBJECT;
+        let set: Vec<usize> = (0..256).filter(|b| state[b / 8] >> (b % 8) & 1 == 1).collect();
+        assert_eq!(set, [213]);
+        let cell = NewTerrain {
+            key: 0x00E0_0003,
+            terrainmesh_hash: 0xA241_BC0C,
+            pos: [2600.0, 0.0, -1000.0],
+            quat: [0.0, 0.0, 0.0, 1.0],
+            tail: [0x11, 0x69, 0x00, 0x80, 0x00, 0x00],
+            name: "playground_terrain".into(),
+        };
+        let out = insert_terrain(&one, &cell, StoredName::Suffixed, &tcomp, state).unwrap();
+        assert!(crate::ucfx::verify_ucfx_container(&out, "terrain layer", crate::types::TYPE_HASH_LAYER).is_none());
+        assert_eq!(u32::from_le_bytes(out[out.len() - 4..].try_into().unwrap()), crc32_mercs2(&out[..out.len() - 8]));
+        let roots = crate::ucfx::parse_ucfx_tree(&out).unwrap();
+        assert_eq!(roots.iter().position(|n| &n.tag == b"flgt").unwrap() - 1, comp_nodes(&roots, TERRAIN_COMP).unwrap());
+        assert_eq!(read_terrain_records(&out).unwrap(), [(0x00E0_0003, 0xA241_BC0C)]);
+        let r = read_layer_records(&out).unwrap();
+        assert_eq!(r.names[1], (0x00E0_0003, "playground_terrain 0x00e00003".to_string()));
+        assert_eq!(r.models, [(0x00E0_0001, 0xabcd)]);
+        assert_eq!(r.transforms[1], (0x00E0_0003, [2600.0, 0.0, -1000.0], [0.0, 0.0, 0.0, 1.0], cell.tail));
+        assert_eq!(r.flags.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(), [(0x00E0_0001, FLGS_MODEL_PLACEMENT), (0x00E0_0003, state)]);
+        let block = append_entry(&0u32.to_le_bytes(), 1, crate::types::TYPE_HASH_LAYER, &out).unwrap();
+        let tiles = crate::placement::load_terrain_tiles(&block).unwrap();
+        assert_eq!(tiles.len(), 1);
+        assert_eq!((tiles[0].key, tiles[0].terrainmesh_hash, tiles[0].pos, tiles[0].quat), (cell.key, cell.terrainmesh_hash, cell.pos, cell.quat));
+
+        let mut second = cell.clone();
+        second.key = 0x00E0_0002;
+        second.terrainmesh_hash = 0x1234_5678;
+        let two = insert_terrain(&out, &second, StoredName::Suffixed, &tcomp, state).unwrap();
+        assert_eq!(read_terrain_records(&two).unwrap(), [(0x00E0_0002, 0x1234_5678), (0x00E0_0003, 0xA241_BC0C)]);
+        let e = insert_terrain(&out, &cell, StoredName::Suffixed, &tcomp, state).unwrap_err();
+        assert!(e.contains("already has an entity 0x00E00003"), "{e}");
+        let e = insert_terrain(&out, &NewTerrain { key: 0x00E0_0001, ..cell.clone() }, StoredName::Suffixed, &tcomp, state).unwrap_err();
+        assert!(e.contains("already has an entity 0x00E00001"), "{e}");
+        let e = insert_entity(&out, &entity(0x00E0_0003), FLGS_MODEL_PLACEMENT).unwrap_err();
+        assert!(e.contains("already has an entity 0x00E00003"), "{e}");
+        let e = insert_terrain(&one, &cell, StoredName::Suffixed, &scaffold().comps[0], state).unwrap_err();
+        assert!(e.contains("does not name TerrainObject"), "{e}");
     }
 
     /// A new layer keeps the carrier's `CHDR`, `enum` and `flgt`, drops its COMPs and records, and
