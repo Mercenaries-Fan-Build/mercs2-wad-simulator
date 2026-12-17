@@ -28,12 +28,13 @@
 //! * [`Shape::Capsule`] / [`Shape::Sphere`] — ragdoll-limb / character colliders, authored in a body's
 //!   local frame with no model-space transform in the shape itself; they are NOT static world geometry,
 //!   so they are counted and skipped rather than misplaced at the model origin.
-//! * [`Shape::Box`] — its half extents are in the shape, its centre and rotation in its leaf record
-//!   of the chunk's wrapper (`mercs2_formats::phy2_records`), which this module does not read. Counted
-//!   and skipped for the same reason ([`box_tris`] gives a box's triangles about its own origin).
+//! * [`Shape::Box`] — its half extents are in the shape (`+32`), its centre and rotation in its leaf
+//!   record of the chunk's wrapper ([`mercs2_formats::phy2_records`]). Each box is placed from its record:
+//!   [`box_tris`] gives its triangles about its own origin, and the record's frame takes them to the model.
 
 use mercs2_core::glam::Vec3;
 use mercs2_formats::havok::{ConvexHull, MeshShape, Shape};
+use mercs2_formats::phy2_records::{Collider, Solid};
 
 /// XZ-span threshold (m) above which a decoded `WpMeshShape16` is treated as a **terrain-scale** cell
 /// collider and kept OUT of the triangle set (the terrain heightfield covers it). A full c3 terrain cell
@@ -81,8 +82,9 @@ impl AuthoredCollision {
 /// Triangulate every authored shape in a decoded `PHY2` body into model-local collision tris.
 ///
 /// See the module docs for the per-shape policy. The returned [`AuthoredCollision::has_undecoded_mesh`]
-/// flag marks a body whose authored tris are not a complete collider.
-pub fn authored_collision(shapes: &[Shape]) -> AuthoredCollision {
+/// flag marks a body whose authored tris are not a complete collider. `collider` is the same body's
+/// wrapper ([`Collider::parse`]): it places each box from its leaf record.
+pub fn authored_collision(shapes: &[Shape], collider: &Collider) -> AuthoredCollision {
     let mut out = AuthoredCollision::default();
     // A `WpMeshShape16` that failed to decode (empty verts/indices) — a genuinely undecoded static mesh.
     let mut saw_undecoded_mesh = false;
@@ -92,10 +94,8 @@ pub fn authored_collision(shapes: &[Shape]) -> AuthoredCollision {
                 out.n_hulls += 1;
                 out.tris.extend(hull_tris(h));
             }
-            // A box's centre and rotation are not in the shape: they are its leaf record's, in the
-            // chunk's wrapper (`mercs2_formats::phy2_records`), which this function is not given. So a
-            // box is counted and not emitted, as a sphere is, never set down at the model origin.
-            Shape::Box { .. } => out.n_box += 1,
+            // A box's centre and rotation are its leaf record's: it is placed from the record below.
+            Shape::Box { .. } => {}
             // Decoded `WpMeshShape16`. Route by scale: a building-scale mesh drops its tris into the collider;
             // a terrain-scale mesh (full c3 cell) is skipped
             // — the terrain heightfield covers it, and flooding the collider with ~10k–18k tris per cell would
@@ -125,6 +125,16 @@ pub fn authored_collision(shapes: &[Shape]) -> AuthoredCollision {
             Shape::Sphere { .. } => out.n_sphere += 1,
             Shape::Capsule(_) => out.n_capsule += 1,
             Shape::Other(_) => {}
+        }
+    }
+    // Each box is a record's shape: its triangles about its own origin, taken through the record's frame
+    // (its rotation and translation, then each ancestor's) to the model's space.
+    for (record, r) in collider.records.iter().enumerate() {
+        let Some(place) = r.shape else { continue };
+        let Solid::Box { half_extents } = collider.shapes[place] else { continue };
+        out.n_box += 1;
+        for tri in box_tris(half_extents) {
+            out.tris.push(tri.map(|v| Vec3::from(collider.to_model(record, v.to_array()))));
         }
     }
     // Decide undecoded-static-mesh status ONCE, after seeing the whole body: a WpMesh that failed to
@@ -261,6 +271,9 @@ pub fn mesh_tris(mesh: &MeshShape) -> Vec<[Vec3; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body with no wrapper records: none of these shapes is a box.
+    const NO_RECORDS: Collider = Collider { records: Vec::new(), shapes: Vec::new() };
     use mercs2_formats::havok::{MeshSubpart, MeshTriangle};
 
     /// A unit cube expressed as an `hkpConvexVerticesShape` (8 verts, 6 axis planes) triangulates to
@@ -382,7 +395,7 @@ mod tests {
     fn a_building_mesh_of_many_triangles_is_in_the_collider() {
         let pool = vec![[0, 0, 0], [60, 0, 0], [60, 0, 60], [0, 0, 60]];
         let tris = (0..3328).map(|i| if i % 2 == 0 { [0, 1, 2] } else { [0, 2, 3] }).collect();
-        let hall = authored_collision(&[Shape::Mesh(unit_frame_mesh(pool, tris)), Shape::Mopp, Shape::Mopp]);
+        let hall = authored_collision(&[Shape::Mesh(unit_frame_mesh(pool, tris)), Shape::Mopp, Shape::Mopp], &NO_RECORDS);
         assert_eq!((hall.n_mesh, hall.n_terrain_mesh), (1, 0));
         assert_eq!(hall.tris.len(), 3328);
         assert!(hall.is_complete());
@@ -414,14 +427,14 @@ mod tests {
                 [0., -1., 0., -1.], [0., 0., 1., -1.], [0., 0., -1., -1.],
             ],
         };
-        let convex_only = authored_collision(&[Shape::Convex(cube.clone())]);
+        let convex_only = authored_collision(&[Shape::Convex(cube.clone())], &NO_RECORDS);
         assert!(convex_only.is_complete(), "a pure-convex body is a complete authored collider");
         assert_eq!(convex_only.n_hulls, 1);
         assert_eq!(convex_only.tris.len(), 12);
 
         // An UNDECODED mesh (no subparts, no pool) makes the collider incomplete.
         let empty_mesh = Shape::Mesh(MeshShape::undecoded());
-        let with_mesh = authored_collision(&[Shape::Convex(cube.clone()), empty_mesh]);
+        let with_mesh = authored_collision(&[Shape::Convex(cube.clone()), empty_mesh], &NO_RECORDS);
         assert!(!with_mesh.is_complete(), "an undecoded static mesh makes the collider incomplete");
         assert!(with_mesh.has_undecoded_mesh);
 
@@ -431,7 +444,7 @@ mod tests {
             vec![[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
             vec![[0, 1, 2], [0, 2, 3]],
         ));
-        let with_bldg = authored_collision(&[bldg]);
+        let with_bldg = authored_collision(&[bldg], &NO_RECORDS);
         assert!(with_bldg.is_complete(), "a decoded building mesh is a complete authored collider");
         assert_eq!(with_bldg.n_mesh, 1);
         assert_eq!(with_bldg.tris.len(), 2, "both building-mesh tris go into the collider");
@@ -439,7 +452,7 @@ mod tests {
         // A TERRAIN-scale decoded mesh (≈400 m XZ span) is recognised and kept OUT of the collider, yet still
         // counts as complete: the terrain heightfield covers the cell.
         let terrain = Shape::Mesh(unit_frame_mesh(vec![[0, 0, 0], [400, 0, 0], [400, 0, 400]], vec![[0, 1, 2]]));
-        let with_terrain = authored_collision(&[terrain]);
+        let with_terrain = authored_collision(&[terrain], &NO_RECORDS);
         assert!(with_terrain.tris.is_empty(), "a terrain-scale mesh must NOT flood the collider");
         assert_eq!(with_terrain.n_terrain_mesh, 1);
         assert!(with_terrain.is_complete(), "a terrain cell is complete (heightfield covers it), no fallback");
@@ -447,17 +460,17 @@ mod tests {
         // A MOPP alongside a DECODED building mesh is that mesh's BV-tree wrapper, NOT extra geometry — the
         // body stays complete (this is the real-data shape of a building prop: WpMesh + its MOPP pair).
         let bldg2 = Shape::Mesh(unit_frame_mesh(vec![[0, 0, 0], [1, 0, 0], [1, 0, 1]], vec![[0, 1, 2]]));
-        let wrapped = authored_collision(&[bldg2, Shape::Mopp, Shape::Mopp]);
+        let wrapped = authored_collision(&[bldg2, Shape::Mopp, Shape::Mopp], &NO_RECORDS);
         assert!(!wrapped.has_undecoded_mesh, "MOPP wrapping a decoded mesh is not undecoded geometry");
         assert!(wrapped.is_complete(), "mesh + its MOPP wrapper is a complete authored collider");
         assert_eq!((wrapped.n_mesh, wrapped.n_mopp), (1, 2));
 
         // A MOPP with NO decoded mesh IS an undecoded static mesh → the collider is incomplete.
-        let mopp_only = authored_collision(&[Shape::Mopp, Shape::Mopp]);
+        let mopp_only = authored_collision(&[Shape::Mopp, Shape::Mopp], &NO_RECORDS);
         assert!(mopp_only.has_undecoded_mesh, "a MOPP with no decoded WpMesh is an undecoded static mesh");
         assert!(!mopp_only.is_complete());
 
-        let ragdoll = authored_collision(&[Shape::Sphere { radius: 0.2 }]);
+        let ragdoll = authored_collision(&[Shape::Sphere { radius: 0.2 }], &NO_RECORDS);
         assert!(ragdoll.tris.is_empty(), "sphere/capsule colliders are not emitted as world tris");
         assert_eq!(ragdoll.n_sphere, 1);
         assert!(!ragdoll.is_complete());
@@ -511,7 +524,8 @@ mod tests {
             let n_hulls = pf.shapes.iter().filter(|s| matches!(s, Shape::Convex(_))).count();
             assert!(n_hulls >= 1, "block 789 PHY2 must carry a convex hull, got shapes {:?}", pf.shapes.len());
 
-            let ac = authored_collision(&pf.shapes);
+            let records = Collider::parse(&body).expect("block 789's PHY2 wrapper decodes");
+            let ac = authored_collision(&pf.shapes, &records);
             assert!(!ac.tris.is_empty(), "convex-radius hull must now triangulate (was 0 tris → fallback)");
             assert!(ac.is_complete(), "a pure-convex building body is a COMPLETE authored collider");
 
