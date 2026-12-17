@@ -9,7 +9,6 @@
 //! * [`Shape::Convex`] — the authored convex break-piece hull. Faithful: each authored plane is a face;
 //!   its on-plane vertices are ordered around the plane normal and fan-triangulated ([`hull_tris`]).
 //!   These hulls are far lower-poly than the render mesh (a crate: 6 hulls vs its full render shell).
-//! * [`Shape::Box`] — half-extents at the shape's local origin → 12 tris ([`box_tris`]).
 //!
 //! What is **not** wired here (an undecoded static mesh makes the collider incomplete —
 //! [`AuthoredCollision::is_complete`] — and the engine then gives the unit no collision, never a
@@ -28,6 +27,9 @@
 //! * [`Shape::Capsule`] / [`Shape::Sphere`] — ragdoll-limb / character colliders, authored in a body's
 //!   local frame with no model-space transform in the shape itself; they are NOT static world geometry,
 //!   so they are counted and skipped rather than misplaced at the model origin.
+//! * [`Shape::Box`] — its half extents are in the shape, its centre and rotation in its leaf record
+//!   of the chunk's wrapper (`mercs2_formats::phy2_records`), which this module does not read. Counted
+//!   and skipped for the same reason ([`box_tris`] gives a box's triangles about its own origin).
 
 use mercs2_core::glam::Vec3;
 use mercs2_formats::havok::{ConvexHull, MeshShape, Shape};
@@ -93,10 +95,10 @@ pub fn authored_collision(shapes: &[Shape]) -> AuthoredCollision {
                 out.n_hulls += 1;
                 out.tris.extend(hull_tris(h));
             }
-            Shape::Box { half_extents } => {
-                out.n_box += 1;
-                out.tris.extend(box_tris(*half_extents));
-            }
+            // A box's centre and rotation are not in the shape: they are its leaf record's, in the
+            // chunk's wrapper (`mercs2_formats::phy2_records`), which this function is not given. So a
+            // box is counted and not emitted, as a sphere is, never set down at the model origin.
+            Shape::Box { .. } => out.n_box += 1,
             // Decoded `WpMeshShape16`. Route by scale: a building-scale mesh drops its tris into the collider;
             // a terrain-scale mesh (full c3 cell) is skipped
             // — the terrain heightfield covers it, and flooding the collider with ~10k–18k tris per cell would
