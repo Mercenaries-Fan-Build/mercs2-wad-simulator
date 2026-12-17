@@ -274,7 +274,7 @@ fn mesh_under(pk: &[u8], raw: &RawPackfile, tree: usize) -> Result<MeshShape, St
         return Err(format!("its tree holds {class:?}, not a WpMeshShape16"));
     }
     let mesh = havok::decode_mesh_shape16(pk, raw, shape).ok_or("its WpMeshShape16 does not decode")?;
-    if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+    if mesh.pool.is_empty() || mesh.subparts.iter().all(|s| s.triangles.is_empty()) {
         return Err("its mesh is empty".into());
     }
     Ok(mesh)
