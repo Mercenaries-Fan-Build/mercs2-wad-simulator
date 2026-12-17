@@ -37,7 +37,9 @@ The retail PC exe is the oracle. The crate's source cites
 Key decoded facts the source records:
 
 - The drive model is a **custom raycast sim built from nine `hkpUnaryAction`-derived actor classes —
-  NOT the Havok Vehicle Kit** (there are zero `hkpVehicle*` classes on PC). `CarPhysicsV2` applyAction
+  NOT the Havok Vehicle Kit** (none of the 173 `.?AVhkp*` RTTI names in the v1.0 exe is an
+  `hkpVehicle*`; the 31 `hkpVehicle*` strings at `0xB36364`–`0xB36730` are Havok reflection
+  class names). `CarPhysicsV2` applyAction
   = `FUN_0044db60`, `TankPhysics` = `FUN_00454d80`, `BoatPhysics` = `FUN_00447260`,
   `HelicopterPhysics` = `FUN_00453760`.
 - A Ghidra **noreturn-on-sqrt defect** had previously truncated every physics function at its first
