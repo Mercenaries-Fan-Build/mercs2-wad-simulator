@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/be_to_le/audio.rs]
+---
+
 # Console UCFX wavebank container — byte-level layout
 
 **Status:** current · **Evidence:** proven (byte-level) on Xbox 360 and PS3
