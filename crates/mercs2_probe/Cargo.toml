@@ -1,6 +1,6 @@
 [package]
 name = "mercs2_probe"
-version = "6.1.0"
+version = "6.1.1"
 edition = "2021"
 description = "Mercenaries 2 modernization — headless WAD diagnostic/export tool. Runs the carved-out diagnostics from mercs2_engine::diag as subcommands (no window)."
 readme = "README.md"
@@ -49,6 +49,8 @@ unicorn-engine = "2.1.5"
 mercs2_quartermaster = { workspace = true }
 # `font-coverage` reads a font's character map (the same crate the engine draws text with).
 fontdue = "0.9"
+# `rpcs3-patch` reads an RPCS3 patch file (the YAML crate qm reads manifests with).
+serde_norway = "0.9"
 
 [features]
 # Builds the game-gated tests, which read the retail vz.wad named by the repo-root .mercs2-local.toml;
