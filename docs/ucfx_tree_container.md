@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/ucfx.rs]
+---
+
 # The UCFX tree container
 
 **Status:** specification. Every rule below was checked by re-encoding retail data byte for byte:
