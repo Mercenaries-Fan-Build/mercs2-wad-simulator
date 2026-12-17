@@ -139,7 +139,7 @@ The cyan burst plays at the exhaust.
 
 ### 2.3 With a script Shipment
 
-Uninstall both (§2.4), then repeat §2.1 with `/Volumes/Projects/mercs2-unofficial-patch` in the rows
+Uninstall both (§2.4), then repeat §2.1 with the unofficial patch's Shipment (`shipments/mercs2-unofficial-patch`) in the rows
 and `qm-fx-a`, `qm-fx-b` installed after it. Every outcome is **Applied**. The resident block in the
 final `vz-patch.wad` is link's and carries the unofficial patch's linked `mrxplayer` and both
 templates; `headless_deploy blocks --wad <R>/data/vz-patch.wad --overlay <link WAD>` reports each of
