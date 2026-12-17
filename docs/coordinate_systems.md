@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_ue/src/space.rs]
+---
+
 # Coordinate System Reference
 
 Complete documentation of coordinate system transformations between the game
@@ -128,23 +132,23 @@ The terrain atlas `vz_lrterrain.png` (2048×2048) has the following mapping:
 
 | Atlas position | Game coordinate | Cardinal |
 |---------------|-----------------|----------|
-| pixel (row=0, col=0) — top-left | (x=-4000, z=-4000) | Southwest |
-| pixel (row=0, col=2047) — top-right | (x=+4000, z=-4000) | Southeast |
-| pixel (row=2047, col=0) — bottom-left | (x=-4000, z=+4000) | Northwest |
-| pixel (row=2047, col=2047) — bottom-right | (x=+4000, z=+4000) | Northeast |
+| pixel (row=0, col=0) — top-left | (x=+4000, z=+4000) | Northeast |
+| pixel (row=0, col=2047) — top-right | (x=-4000, z=+4000) | Northwest |
+| pixel (row=2047, col=0) — bottom-left | (x=+4000, z=-4000) | Southeast |
+| pixel (row=2047, col=2047) — bottom-right | (x=-4000, z=-4000) | Southwest |
 
-**Image top = south (low Z), image bottom = north (high Z).**
+**Image left = east (high X), image top = north (high Z).** The evidence is in
+[`format_reference.md` §13.4.1](format_reference.md).
 
-This was verified by Pearson correlation of placement density vs atlas luma
-(r=+0.28 for original orientation; all rotations/flips scored worse).
-
-### UV synthesis for terrain
+### The atlas mapping
 
 ```python
-u = (x + 4000) / 8000                # u=0 at west, u=1 at east
-v = 1.0 - (z + 4000) / 8000          # V-flip for glTF convention
-                                      # v=1 at south (image top), v=0 at north (image bottom)
+u = (4000 - x) / 8000                # u=0 (image left) at east, u=1 at west
+v = (4000 - z) / 8000                # v=0 (image top) at north, v=1 at south
 ```
+
+`tools/terrain_extractor.py` and `mercs2_formats::terrain::planar_world_xz_to_uv` write
+`u = (x + 4000) / 8000`, which mirrors the atlas east–west.
 
 ---
 
@@ -188,8 +192,5 @@ A tire lying at an angle:
 | [`tools/mercs2_coords.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/mercs2_coords.py) | All coordinate conversion functions |
 | [`tools/gltf_exporter.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/gltf_exporter.py) | Applies mesh LH→RH transforms |
 | [`tools/terrain_extractor.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/terrain_extractor.py) | Terrain UV synthesis + direct GLB |
-| [`game-scripts/populate_world.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/game-scripts/populate_world.py) | `game_to_ue()` + `placement_to_rotator()` |
-| [`game-scripts/populate_pmc_base.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/game-scripts/populate_pmc_base.py) | Same as above for PMC subset |
+| [`crates/mercs2_ue/src/space.rs`](../crates/mercs2_ue/src/space.rs) | Game → Unreal position, direction, rotation and winding, with tests |
 | `viewer/placement-bbox-store.js` | `gameYawToUeYawDeg()` for web viewer |
-| [`game-scripts/setup_rotation_test_grid.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/game-scripts/setup_rotation_test_grid.py) | Empirical rotation test harness |
-| [`tools/validate_rotation_pipeline.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/validate_rotation_pipeline.py) | CLI rotation comparison tool |
