@@ -22,6 +22,11 @@
 //! `cargo xtask retail-test [nextest args…]` — run every game-gated test in the workspace against the
 //! retail `vz.wad` named by the repo-root `.mercs2-local.toml` (write it with
 //! `scripts/find-vz-wad.sh --write`). See [`retail_test`].
+//!
+//! `cargo xtask docs check|generate` — check the Markdown documentation against the code, and write
+//! its generated sections. See [`docs`].
+
+mod docs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, ExitCode};
@@ -37,9 +42,11 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("publish") => publish(args.iter().any(|a| a == "--dry-run")),
         Some("retail-test") => retail_test(&args[1..]),
+        Some("docs") => docs::run(&args[1..]),
         _ => {
             eprintln!("usage: cargo xtask publish [--dry-run]");
             eprintln!("       cargo xtask retail-test [extra cargo-nextest args]");
+            eprintln!("       cargo xtask docs check|generate [--repo DIR] [--wad DIR] [--base REF]");
             ExitCode::from(2)
         }
     }
