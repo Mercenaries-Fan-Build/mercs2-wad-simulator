@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/fxdict.rs]
+---
+
 # Mercenaries 2 effect container format
 
 **Status:** specification, measured against all 314 retail effects in PC `vz.wad`: every one
