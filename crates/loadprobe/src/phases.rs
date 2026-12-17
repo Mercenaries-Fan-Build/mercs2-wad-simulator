@@ -136,6 +136,12 @@ pub static KNOWN_EIPS: &[KnownEip] = &[
     KnownEip { eip: 0x0085C999, label: "D3D pool: a failed CreateTexture reached the tracker unchecked, v1.1 code (BUG-013; EAX=8007000E = out of memory)", teardown: false },
     KnownEip { eip: 0x0085CA50, label: "D3D pool: a failed CreateIndexBuffer reached the tracker unchecked, v1.1 code (BUG-013; EAX=8007000E = out of memory)", teardown: false },
     KnownEip { eip: 0x0085CAF0, label: "D3D pool: a failed CreateVertexBuffer reached the tracker unchecked, v1.1 code (BUG-013; EAX=8007000E = out of memory)", teardown: false },
+    // 0x004A2911: the tree step's batch query (the body `FUN_004A28F0` jumps to, v1.0): `mov ecx, [esi+0x28]`
+    // with ESI = the pointer at +4 of the batch record the step's round-robin cursor selects. AV READ
+    // target=00000028 = that pointer is NULL: the cursor is past the level's tree batches, left there by a
+    // level with more of them loaded earlier in the process (Venezuela 30, then a level with 10).
+    // BUG-017 in https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/fixpack/bug_register.md.
+    KnownEip { eip: 0x004A2911, label: "tree step: the round-robin cursor is past this level's tree batches, v1.0 code (BUG-017; a level with more batches was loaded earlier in the process)", teardown: false },
     // 0x00478E43: mesh-geometry handler (cluster of 0x00478F2A/0x004719C0). AV READ with ECX/ESI =
     // "CSUM" (0x4D555343) — the per-piece geometry read of a DESTRUCTIBLE model runs off the end of
     // the replaced geometry into the container's CSUM trailer. Seen when a custom mesh is injected
