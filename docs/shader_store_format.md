@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/shader3.rs, crates/mercs2_formats/src/sm3asm.rs]
+---
+
 # Shader store format (`shader3*.bin`, `shaderVT*.bin`, `shaderR2VB*.bin`)
 
 **Status:** complete for the retail PC build. Every structural claim below is checked against all six
