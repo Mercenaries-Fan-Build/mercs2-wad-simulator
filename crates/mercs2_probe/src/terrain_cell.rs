@@ -1,6 +1,7 @@
 //! `terrain-cell <0xH> [--at <x> <z>]` — one hi-res terrain cell as `mercs2_formats::terrainmesh` reads
 //! it: its materials, and every draw group of the patch holding a world point, with what each group's
-//! vertex stream carries and the `PRMT` records that draw it.
+//! vertex stream carries and the `PRMT` records that draw it, and the heights of the cell's render
+//! triangles over that point (`scrub::surface_heights`).
 
 use mercs2_engine::asset::AssetSource;
 use mercs2_formats::terrainmesh::{Prmg, TerrainCell};
@@ -43,6 +44,11 @@ pub fn terrain_cell(wadpath: &str, hash: u32, centre: Option<[f32; 2]>, at: Opti
     let c = assets.resolve(TYPE_HASH_TERRAIN_MESH, hash).ok_or_else(|| format!("0x{hash:08X}: no terrainmesh in {:?}", assets.paths()))?;
     let cell = TerrainCell::decode(&c)?;
     println!("cell 0x{hash:08X}: {} materials, {} patches", cell.mtrl.materials.len(), cell.geoms.len());
+    if let (Some(centre), Some(at)) = (centre, at) {
+        let local = [at[0] - centre[0], at[1] - centre[1]];
+        let heights = mercs2_formats::scrub::surface_heights(&cell, &[local])?.remove(0);
+        println!("surface heights at world ({}, {}) = cell-local {local:?}, highest first: {heights:.3?}", at[0], at[1]);
+    }
     for (i, m) in cell.mtrl.materials.iter().enumerate() {
         println!("  material {i}: word0 0x{:08X} flags 0x{:04X} tail {:08X?} textures {:08X?}", m.word_0, m.flags, m.tail, m.textures);
         println!("    params {:?}", m.params);
