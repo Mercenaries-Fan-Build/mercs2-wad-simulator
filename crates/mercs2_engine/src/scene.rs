@@ -65,16 +65,6 @@ const MAX_SPOT: usize = 16;
 /// per-fragment shader picks the SMALLEST cascade that contains the point (see `shader.wgsl`).
 const CASCADE_SPLIT_FACTORS: [f32; SHADOW_CASCADES] = [1.0, 2.5, 6.0, 15.0];
 
-/// Model hash of the merged low-res base terrain (`game_world::load_streaming_world`). Its diffuse is
-/// the `vz_lrterrain` composite OVERVIEW atlas — a pre-shaded, display-referred (already-lit) far-LOD
-/// ground map, not a linear surface albedo. Measured stored luma is only ~0.13–0.18 (sRGB-encoded);
-/// decoding it through the sRGB→linear hardware path (as we do for every other diffuse) collapses the
-/// albedo to ~0.014 linear, so re-lighting it renders the ground near-BLACK (only distance fog lifts
-/// the far terrain to grey). We therefore upload THIS atlas as LINEAR (`Bc1RgbaUnorm`), reading the
-/// authored ~0.17 value directly so the base terrain shows as a dim-but-visible lit ground. Keep in
-/// sync with the terrain hash in `game_world`.
-const BASE_TERRAIN_MODEL_HASH: u32 = 0x7E44_A100;
-
 /// Pure cascade-split helper: the four nested half-extents for a base extent. Exposed for unit tests
 /// (the split math is CPU-deterministic; the GPU projection is not testable headless).
 fn cascade_half_extents(base: f32) -> [f32; SHADOW_CASCADES] {
@@ -2035,10 +2025,9 @@ impl Scene {
             return;
         }
         // Decode each texture to a view (normal + specular maps linear, diffuse sRGB). The base
-        // terrain's overview atlas is the exception: it is a pre-shaded, display-referred far-LOD map
-        // (~0.17 authored luma) that must NOT go through sRGB→linear, or its albedo collapses to ~0.014
-        // and the ground renders near-black — so force its diffuse LINEAR. See BASE_TERRAIN_MODEL_HASH.
-        let terrain_atlas = hash == BASE_TERRAIN_MODEL_HASH;
+        // terrain's `vz_lrterrain` map is a diffuse map like any other: retail's low-res tiles draw it
+        // with `PgDiffSpecFP`, and it is the cells' own global maps at a twentieth of their size, which
+        // the ground branch decodes as sRGB.
         // What each draw binds, by its pixel shader's samplers (`render::material_slots`). A terrain
         // ground draw's stages are not a model material's: it binds its global map and layers in the
         // diffuse, normal and specular slots.
@@ -2077,7 +2066,7 @@ impl Scene {
         let own: HashSet<u32> = draws.iter().filter_map(|d| Some(d.ground.as_ref()?.global)).collect();
         let mut views: HashMap<u32, wgpu::TextureView> = HashMap::new();
         for (h, td) in textures {
-            let srgb = !terrain_atlas && !linear.contains(h);
+            let srgb = !linear.contains(h);
             if let Some(v) = make_bc_view(&self.device, &self.queue, td, srgb) {
                 if terrain_blend && !own.contains(h) {
                     self.terrain_views.insert((scope, *h), v);
