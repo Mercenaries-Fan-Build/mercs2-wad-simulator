@@ -5374,6 +5374,61 @@ impl Mercs2Game {
         }
     }
 
+    /// The gun of the seat each AI gunner sits in is his, as the hero's is ([`Self::seated_gun_step`]): his RuntimeInventory
+    /// `equipped_vehicle` is the gun and the gun's owner is him, so the mind's weapon is the gun (`minds::gun_of`). The mind
+    /// has given every agent its seat in this step; whoever is no gunner in a gun seat any more lets go of the gun (owner 0,
+    /// slot cleared). The hero is left to [`Self::seated_gun_step`]. Each frame: the state is the seat's, not a record kept.
+    fn join_soldier_guns(&mut self, world: &std::cell::RefCell<mercs2_core::World>) {
+        use mercs2_engine::combat::components::{RuntimeInventory, RuntimeWeapon};
+        let hero = self.script_host.borrow().local_character();
+        let mut wanted: Vec<(u32, Option<(u32, mercs2_core::Entity)>)> = Vec::new();
+        {
+            let ai = self.runtime.ai.borrow();
+            for handle in ai.agent_list.iter() {
+                let a = ai.agent(*handle);
+                if hero == Some(u64::from(a.guid)) {
+                    continue;
+                }
+                let gun = (a.kind() == mercs2_engine::minds::SEAT_GUN_KIND)
+                    .then(|| self.script_host.borrow().seat_of(u64::from(a.guid)))
+                    .flatten()
+                    .and_then(|(vehicle, kind)| Some((u32::try_from(vehicle).ok()?, kind)))
+                    .and_then(|(vehicle, kind)| self.seat_gun(&world.borrow(), vehicle, kind));
+                if gun.is_none() && a.kind() == mercs2_engine::minds::SEAT_GUN_KIND && self.action_logged.insert(format!("gunner without gun {:08X}", a.guid)) {
+                    println!("[mind] 0x{:08X}: a gunner's seat has no gun the world joins (seat_gun)", a.guid);
+                }
+                wanted.push((a.guid, gun));
+            }
+        }
+        let guids = self.guids.borrow();
+        let w = world.borrow();
+        for (guid, gun) in wanted {
+            let Some(rider) = guids.entity_of(guid) else { continue };
+            let Ok(mut inv) = w.get::<&mut RuntimeInventory>(rider) else { continue };
+            let want = gun.map(|(_, e)| e);
+            if inv.equipped_vehicle == want {
+                continue;
+            }
+            if let Some(old) = inv.equipped_vehicle {
+                if let Ok(mut rw) = w.get::<&mut RuntimeWeapon>(old) {
+                    rw.owner = 0;
+                    rw.player = 0;
+                }
+            }
+            inv.equipped_vehicle = want;
+            match gun {
+                Some((key, g)) => {
+                    println!("[mind] 0x{guid:08X}: joined the seat's gun 0x{key:08X}");
+                    if let Ok(mut rw) = w.get::<&mut RuntimeWeapon>(g) {
+                        rw.owner = guid;
+                        rw.player = 0;
+                    }
+                }
+                None => println!("[mind] 0x{guid:08X}: let go of the seat's gun"),
+            }
+        }
+    }
+
     /// The rider's seat slot lets go of the gun: `+0x08` 0 and the gun's owner 0 (`vehicles/gunner_weapons_seat`: both change in
     /// the frame the camera object leaves the turret class, 0.09 s after the exit press, 1.6 s before he stands on the
     /// ground). The visibility word and the hidden weapons stay ([`Self::unmount_gun`]).
@@ -5695,6 +5750,7 @@ impl Mercs2Game {
             self.script_host.borrow_mut().orders_over(mercs2_engine::minds::orders_over(&mut ai));
             orders
         };
+        self.join_soldier_guns(world);
         for event in mercs2_engine::minds::link_posts(&orders) {
             self.runtime.havok_game.post_link_event(&event);
         }
