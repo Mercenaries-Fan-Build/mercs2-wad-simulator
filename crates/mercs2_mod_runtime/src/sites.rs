@@ -9,6 +9,7 @@ use mercs2_formats::shader_sites::{self, ShaderSites};
 use mercs2_formats::display_mode_sites::{self, DisplayModeSites};
 use mercs2_formats::group_filter_sites::{self, Body, GroupFilterSites};
 use mercs2_formats::tree_sites::{self, TreeSites};
+use mercs2_formats::tree_step_sites::{self, TreeStepSites};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
@@ -24,6 +25,7 @@ static DEBUG: OnceLock<Result<mercs2_formats::lua_sites::DebugSites, String>> = 
 static REFS: OnceLock<Result<mercs2_formats::lua_sites::RefSites, String>> = OnceLock::new();
 static SHADERS: OnceLock<ShaderSites> = OnceLock::new();
 static TREES: OnceLock<TreeSites> = OnceLock::new();
+static TREE_STEP: OnceLock<TreeStepSites> = OnceLock::new();
 static MODES: OnceLock<DisplayModeSites> = OnceLock::new();
 static FILTERS: OnceLock<GroupFilterSites> = OnceLock::new();
 
@@ -129,6 +131,28 @@ pub(crate) fn trees_wait() -> Result<&'static TreeSites, String> {
             }
             Err(e) if Instant::now() >= deadline => {
                 return Err(format!("the game's tree sites did not resolve within {}s: {e}", WAIT.as_secs()));
+            }
+            Err(_) => std::thread::sleep(RETRY),
+        }
+    }
+}
+
+/// The per-frame tree step's sites (`mercs2_formats::tree_step_sites`), retrying until they resolve or
+/// [`WAIT`] runs out. Never call it under the loader lock.
+pub(crate) fn tree_step_wait() -> Result<&'static TreeStepSites, String> {
+    if let Some(t) = TREE_STEP.get() {
+        return Ok(t);
+    }
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match mapped().and_then(|img| tree_step_sites::resolve(&img).map_err(|e| e.to_string())) {
+            Ok(t) => {
+                let t = TREE_STEP.get_or_init(|| t);
+                rt_log::line(&format!("tree step sites: step {:#x}, cursor {:#x}, batches {:#x}", t.step, t.cursor, t.batches));
+                return Ok(t);
+            }
+            Err(e) if Instant::now() >= deadline => {
+                return Err(format!("the game's tree step sites did not resolve within {}s: {e}", WAIT.as_secs()));
             }
             Err(_) => std::thread::sleep(RETRY),
         }
