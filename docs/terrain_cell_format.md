@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/terrainmesh.rs]
+---
+
 # Terrain cell format (`terrainmesh`, `0x7C569307`) — PC retail
 
 **Scope:** the byte format of the 400 hi-res terrain cells in PC retail `vz.wad`, what an encoder must
