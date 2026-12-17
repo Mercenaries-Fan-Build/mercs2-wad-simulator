@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Convert a preprocessed npz (pos/nrm/uv/tris) to the raw MESH blob that
-`model_forge` reads, with optional uniform scale + target-size normalisation.
+`inject_static` and `inject_parts` read, with optional uniform scale + target-size normalisation.
 
 MESH blob (LE): "MESH" | u32 nverts | u32 ntris |
   pos f32[3*nv] | nrm f32[3*nv] | uv f32[2*nv] | tris u32[3*nt]
