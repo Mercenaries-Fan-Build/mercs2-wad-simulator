@@ -8,7 +8,13 @@
 //! * [`data`] — the engine's decoders, their output posed at rest and converted.
 //! * [`ffi`] — the C interface.
 
+pub mod anim;
 pub mod atmosphere;
+pub mod car;
+pub mod collision;
 pub mod data;
 pub mod ffi;
+pub mod human;
+pub mod kit;
+pub mod scrub;
 pub mod space;
