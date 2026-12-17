@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/watermap_codec.rs]
+---
+
 # Watermap (`0x4D7D30C4`) / `watr` Chunk
 
 **Verified:** retail PC `blocks\VZ\resident_P000_Q3.block` (2026-05-30)  
