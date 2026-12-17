@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_workshop/src/depot.rs, crates/mercs2_workshop/src/depotpage.rs, crates/mercs2_workshop/src/depotimport.rs]
+---
+
 # Depot — behaviour contract
 
 The design is the "Depot" row of the Workshop Polish Pass canvas: `DepotBrowser` (All items),
