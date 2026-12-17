@@ -58,8 +58,6 @@ mercs2_bink = { workspace = true }
 # The player concern (roster + profile singleton) the script host owns and the tick reaches.
 mercs2_player = { workspace = true }
 
-# The exe's build is told by its sha256 (`startup_config`).
-sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52" # discover the game install (vz.wad) from the EA Games registry key
