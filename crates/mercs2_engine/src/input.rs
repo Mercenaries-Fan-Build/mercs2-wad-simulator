@@ -152,8 +152,8 @@ impl Default for Bindings {
             keys,
             pads: default_pad_map(),
             invert_y: false,
-            mouse_rad_per_px: sensitivity_to_rad(10.0),
-            mouse_scale: sensitivity_to_scale(10.0),
+            mouse_rad_per_px: sensitivity_to_rad(crate::controls::MouseRecord::default().step as f32),
+            mouse_scale: crate::controls::MouseRecord::default().scale(),
             joy_invert: false,
         }
     }
@@ -193,8 +193,8 @@ impl Bindings {
         // `FUN_004FD740`: `InvertY` default 0; `Sensitivity` default 10, kept in 1..20. `[Joystick] Invert`
         // (`FUN_00753280`): default 0. Each is `GetPrivateProfileIntA`'s dword.
         let int = |section: &str, key: &str, default: i64| crate::ini::find(&text, section, key).map_or(default, crate::ini::profile_int);
-        let invert_y = int("Mouse", "InvertY", 0) != 0;
-        let sens = int("Mouse", "Sensitivity", 10).clamp(1, 20) as f32;
+        let mouse = crate::controls::MouseRecord::from_ini(&text);
+        let (invert_y, sens) = (mouse.invert_y, mouse.step as f32);
         let joy_invert = int("Joystick", "Invert", 0) != 0;
         if keys.is_empty() {
             eprintln!("[input] Mercs2.ini had no [Actions*] binds — using retail defaults");
@@ -213,7 +213,7 @@ impl Bindings {
             pads,
             invert_y,
             mouse_rad_per_px: sensitivity_to_rad(sens),
-            mouse_scale: sensitivity_to_scale(sens),
+            mouse_scale: mouse.scale(),
             joy_invert,
         }
     }
@@ -503,11 +503,6 @@ impl Input<'_> {
 /// `mercs2_game`'s `world.rs`; the exe's own use is [`sensitivity_to_scale`]). 9 maps to 0.0008 rad/px.
 fn sensitivity_to_rad(s: f32) -> f32 {
     0.0008 * (s.clamp(1.0, 20.0) / 9.0)
-}
-
-/// `[Mouse] Sensitivity`, clamped to 1–20, × 0.02 (`FUN_004FD740`).
-fn sensitivity_to_scale(s: f32) -> f32 {
-    s.clamp(1.0, 20.0).trunc() * 0.02
 }
 
 /// An XInput thumb `value` (−1 … 1) as the gamepad writer reads one direction of it: the magnitude's
