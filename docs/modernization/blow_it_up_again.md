@@ -6,7 +6,7 @@ what goes wrong and our own readers are not. The DLC is carried by a Shipment,
 `shipments/blow-it-up-again/`, built up piece by piece.
 
 The DLC is a level, not an overlay: `dlc01.lua` is a peer of `vz`, and the engine opens `data\dlc01.wad`
-by name (memory `dlc-level-boot-and-replacement-architecture`).
+by name ("What is measured", Live).
 
 Approved manifest changes: P1, P2, P3, P4a, P4b and P5 of
 [`workshop_pages/level_editor.md`](workshop_pages/level_editor.md).
