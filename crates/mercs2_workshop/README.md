@@ -121,8 +121,7 @@ exe subsystem. What its source explicitly claims as provenance:
   `model_inject::inject_into_donor_block`, the CJ donor recipe (take a real container the engine
   already accepts, rebuild the geometry, re-stamp the name, recompute CSUM). Never a from-scratch
   UCFX — that is the "sarah-hang". Each asset ships in a single-entry block with its own ASET row,
-  the shape `mercs2_smuggler` builds; no retail-block surgery. Milestone M3 of
-  `docs/modernization/workshop_publish_pipeline.md`.
+  the shape `mercs2_smuggler` builds; no retail-block surgery.
 - **Roadmap** — `docs/modernization/workshop_charter.md` (mission design, model import/fix, AV
   replacement, unlock auditing are the planned workbenches).
 
