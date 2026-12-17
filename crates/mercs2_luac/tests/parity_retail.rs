@@ -1,13 +1,8 @@
 //! Does `mercs2_luac` reproduce the bytecode the game actually ships?
 //!
-//! The claim that it emits byte-for-byte identical output to `lua51-mercs2/luac.exe` has been
-//! documentation-only: verified once by hand through `mercs2_luac/examples/golden.rs`, against a
-//! `luac.exe` that is not in this repo, with no automated regression. Anything built on top of the
-//! compiler — a Lua linker that concatenates mod source onto a base script and recompiles the
-//! `scripts_vz` block — inherits that unverified claim.
-//!
-//! This checks it against a better oracle than `luac.exe`: **the bytecode retail actually shipped**.
-//! Every ingredient is already in-tree or discoverable:
+//! Anything built on top of the compiler — a Lua linker that concatenates mod source onto a base
+//! script and recompiles the `scripts_vz` block — inherits its output. The oracle is **the bytecode
+//! retail shipped**, and every ingredient is in-tree or discoverable:
 //!
 //!   vendored corpus (`corpus::root()`, 370 decompiled scripts)
 //!     -> mercs2_luac::compile
