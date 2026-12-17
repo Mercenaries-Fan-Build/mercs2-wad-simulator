@@ -24,8 +24,12 @@ const WORLD_SPAN_M: f32 = 8000.0;
 /// Map a `TerrainMesh` into engine `Vertex`es. Positions are native game-space
 /// world metres (no flips). Because the source vertex UVs are not a texture
 /// atlas mapping (they carry normals), synthesize a planar XZ projection over the
-/// 8 km continent so the shared `vz_lrterrain` atlas lands on the terrain
-/// (mirrors `terrain_extractor.py::_world_xz_to_uv`, retail V-flip). normal =
+/// 8 km continent so the shared `vz_lrterrain` atlas lands on the terrain: the map
+/// runs against both axes, `u = (4000 − x) / 8000` and `v = (4000 − z) / 8000`, as
+/// each cell's own ground map does over its cell (`0.5 − x/400`). Under that mapping
+/// a sixteenth of a cell's own map and the atlas over the same ground correlate at
+/// 0.955 across retail's 400 cells, and at 0.37 or less under the three other
+/// orientations (`mercs2_ue`'s `the_distant_terrain_is_a_tile_under_every_cell`). normal =
 /// [0,1,0], color = white, tangent = [1,0,0,1], joints = 0, weights = [255,0,0,0]
 /// (binds every vertex to identity bone 0).
 pub fn terrain_to_vertices(tm: &mercs2_formats::terrain::TerrainMesh, textured: bool) -> Vec<Vertex> {
@@ -37,8 +41,8 @@ pub fn terrain_to_vertices(tm: &mercs2_formats::terrain::TerrainMesh, textured: 
         .enumerate()
         .map(|(i, &p)| {
             let uv = if textured {
-                let u = (p[0] - WORLD_MIN_M) / WORLD_SPAN_M;
-                let v = 1.0 - (p[2] - WORLD_MIN_M) / WORLD_SPAN_M; // retail V-flip
+                let u = 1.0 - (p[0] - WORLD_MIN_M) / WORLD_SPAN_M;
+                let v = 1.0 - (p[2] - WORLD_MIN_M) / WORLD_SPAN_M;
                 [u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)]
             } else {
                 [0.0, 0.0]
@@ -3356,6 +3360,27 @@ mod stream_collision_tests {
 
 #[cfg(test)]
 mod terrain_texture_tests {
+    /// The base terrain's map runs against both world axes: the corner at (−4000, −4000) is the
+    /// image's last texel and the corner at (4000, 4000) its first, which is the Workshop map's
+    /// `to_map`.
+    #[test]
+    fn the_base_terrain_maps_against_both_axes() {
+        let tm = mercs2_formats::terrain::TerrainMesh {
+            positions: vec![[-4000.0, 0.0, -4000.0], [4000.0, 0.0, 4000.0], [2000.0, 50.0, -1400.0]],
+            normals: vec![[0.0, 1.0, 0.0]; 3],
+            indices: vec![0, 1, 2],
+            tile_draws: Vec::new(),
+            tiles_placed: 0,
+            tiles_decoded: 0,
+            toc_entry_count: 0,
+            texture: None,
+        };
+        let uv: Vec<[f32; 2]> = super::terrain_to_vertices(&tm, true).iter().map(|v| v.uv).collect();
+        for (got, want) in uv.iter().zip([[1.0f32, 1.0], [0.0, 0.0], [0.25, 0.675]]) {
+            assert!((got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6, "{got:?} is not {want:?}");
+        }
+    }
+
     /// Game-gated: built by the `retail` feature, reads the retail `vz.wad` named by the repo-root
     /// `.mercs2-local.toml`, and fails when it is absent.
     #[cfg(feature = "retail")]
