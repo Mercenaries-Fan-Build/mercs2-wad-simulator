@@ -1034,58 +1034,58 @@ pub const KINDS: &[(&str, &[(&str, &str, &str)])] = &[
     (
         "Data",
         &[
-            ("add_outfit", "Wearable outfit", "A wearable outfit — model plus a wardrobe row"),
+            ("add_animation", "New animation", "Add a new animation clip"),
+            ("add_fx", "New effect", "Add a particle effect and the template that starts it"),
+            ("add_fx_sprite", "New effect sprite", "A sprite frame for effects, drawn into the vfx atlas"),
+            ("add_language", "New language", "Add a new selectable language (new base WAD)"),
+            ("add_layer", "New layer", "Mint a whole new placement layer"),
+            ("add_level", "New level", "Add a level the game boots by name (new base WAD)"),
             ("add_model", "New model", "A new model on a donor's rig"),
-            ("add_texture", "New texture", "A new texture under a name you choose"),
+            ("add_movie", "New movie", "A Scaleform movie"),
+            ("add_outfit", "Wearable outfit", "A wearable outfit — model plus a wardrobe row"),
+            ("add_placement", "New placement", "Add one entity to an existing layer"),
+            ("add_shader", "New shader", "Register new shaders and add them to the shader stores"),
             ("add_sound", "New sound bank", "A new sound bank encoded from WAV cues, loaded by the mod loader"),
+            ("add_stringdb_keys", "New text keys", "Add brand-new string-table keys"),
+            ("add_texture", "New texture", "A new texture under a name you choose"),
+            ("add_tiny_geometry", "Far stand-in", "A far-distance stand-in for one 200 m cell of a layer"),
+            ("add_ui", "New UI", "A Scaleform movie, wired up so it appears on screen"),
+            ("edit_state_machine", "Destruction states", "Rewrite a destructible's states"),
+            ("edit_stringdb", "Edit text", "Correct or localise UI text"),
+            ("edit_world", "Edit world", "Move / rotate / re-model a layer's placed entities"),
+            ("fetch_package", "Fetched package", "A package the player's machine downloads and converts at build"),
+            ("level_asset", "Level asset", "One asset of a level, in its PC form"),
+            ("replace_animation", "Replace animation", "Replace a shipped animation, same hash"),
+            ("replace_fx", "Edit effect", "Edit a shipped effect in place"),
+            ("replace_phy2", "Collision swap", "Swap a shipped model's collision (PHY2), same hash"),
+            ("replace_shader", "Replace shader", "Replace a shipped shader's bytecode in the shader stores"),
             ("replace_sound_bank", "Replace sound bank", "Replace every cue of a shipped sound bank, same entry name"),
             ("replace_sound_cue", "Replace sound cue", "Replace one cue of a shipped sound bank with a new WAV"),
             ("replace_sound_wave", "Replace a line", "Replace one line of a shipped wavebank wherever it plays"),
-            ("add_movie", "New movie", "A Scaleform movie"),
-            ("add_ui", "New UI", "A Scaleform movie, wired up so it appears on screen"),
-            ("replace_texture", "Replace texture", "Replace a shipped texture, same hash"),
-            ("edit_state_machine", "Destruction states", "Rewrite a destructible's states"),
-            ("edit_world", "Edit world", "Move / rotate / re-model a layer's placed entities"),
-            ("add_tiny_geometry", "Far stand-in", "A far-distance stand-in for one 200 m cell of a layer"),
-            ("edit_stringdb", "Edit text", "Correct or localise UI text"),
-            ("replace_phy2", "Collision swap", "Swap a shipped model's collision (PHY2), same hash"),
-            ("add_placement", "New placement", "Add one entity to an existing layer"),
-            ("add_layer", "New layer", "Mint a whole new placement layer"),
-            ("add_animation", "New animation", "Add a new animation clip"),
-            ("replace_animation", "Replace animation", "Replace a shipped animation, same hash"),
-            ("add_shader", "New shader", "Register new shaders and add them to the shader stores"),
-            ("replace_shader", "Replace shader", "Replace a shipped shader's bytecode in the shader stores"),
-            ("add_fx", "New effect", "Add a particle effect and the template that starts it"),
-            ("replace_fx", "Edit effect", "Edit a shipped effect in place"),
-            ("add_fx_sprite", "New effect sprite", "A sprite frame for effects, drawn into the vfx atlas"),
-            ("replace_terrain_cell", "Replace terrain cell", "Replace a terrain cell, same hash"),
-            ("add_stringdb_keys", "New text keys", "Add brand-new string-table keys"),
             ("replace_stringdb_text", "Rewrite text", "Rewrite strings by exact text match"),
-            ("add_language", "New language", "Add a new selectable language (new base WAD)"),
-            ("add_level", "New level", "Add a level the game boots by name (new base WAD)"),
-            ("level_asset", "Level asset", "One asset of a level, in its PC form"),
-            ("fetch_package", "Fetched package", "A package the player's machine downloads and converts at build"),
+            ("replace_terrain_cell", "Replace terrain cell", "Replace a terrain cell, same hash"),
+            ("replace_texture", "Replace texture", "Replace a shipped texture, same hash"),
         ],
     ),
     (
         "Script",
         &[
-            ("patch_lua", "Patch script", "Append to a shipped script"),
-            ("set_spawn_lists", "Spawn lists", "Set a shipped script's spawn-list calls to other lists"),
             ("activate_layer", "Activate layer", "Turn a hidden world-state layer on (permanent)"),
-            ("load_sound", "Load sound", "Load a soundbank, wavebank or stream the game or this Shipment ships, in sessions that do not load it"),
-            ("add_script", "New script", "Mint a new Lua module (import-able)"),
-            ("replace_lua", "Replace script", "Replace a shipped script's bytecode"),
-            ("add_shop_item", "New shop item", "Add a purchasable shop item"),
             ("add_menu_item", "New menu item", "An item on a retail menu page that runs a front-end Lua function"),
+            ("add_script", "New script", "Mint a new Lua module (import-able)"),
+            ("add_shop_item", "New shop item", "Add a purchasable shop item"),
+            ("load_sound", "Load sound", "Load a soundbank, wavebank or stream the game or this Shipment ships, in sessions that do not load it"),
+            ("patch_lua", "Patch script", "Append to a shipped script"),
+            ("replace_lua", "Replace script", "Replace a shipped script's bytecode"),
+            ("set_spawn_lists", "Spawn lists", "Set a shipped script's spawn-list calls to other lists"),
         ],
     ),
     (
         "Code",
         &[
+            ("add_runtime_dll", "Runtime DLL", "A runtime DLL in the game root, named after the Shipment"),
             ("native_hook", "Native hook", "An ASI plugin, or a symbol to detour"),
             ("place_file", "Companion file", "A companion file beside a plugin"),
-            ("add_runtime_dll", "Runtime DLL", "A runtime DLL in the game root, named after the Shipment"),
         ],
     ),
     ("Any", &[("raw", "Raw bytes", "Opaque bytes plus a declared blast radius")]),
@@ -5131,6 +5131,18 @@ mod tests {
             for (k, _, _) in *ks {
                 assert!(seen.insert(*k), "`{k}` is listed in more than one layer group");
             }
+        }
+    }
+
+    /// Each layer group lists its kinds alphabetically: the New item dialog and the queue's add
+    /// menu show them in `KINDS` order.
+    #[test]
+    fn each_layer_group_is_alphabetical() {
+        for (layer, ks) in KINDS {
+            let names: Vec<&str> = ks.iter().map(|(k, _, _)| *k).collect();
+            let mut sorted = names.clone();
+            sorted.sort_unstable();
+            assert_eq!(names, sorted, "the {layer} group is not in alphabetical order");
         }
     }
 
