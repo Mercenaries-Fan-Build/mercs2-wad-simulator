@@ -746,12 +746,19 @@ fn the_clean_load_camera_rays_through_the_port() {
     println!("[camera-capture] clean load: {bodies} bodies in the port's broadphase");
 }
 
-/// The clean load at the PMC headquarters: 54 entities in both worlds and 5 terrain owners only in the
-/// Havok world; 61 Havok bodies.
+/// The clean load at the PMC headquarters: 58 entities in both worlds and 5 terrain owners only in the
+/// Havok world; 65 Havok bodies (layer 18: 28, the four new props' one body each on top of the 24 the RPL walk gives).
+///
+/// The 58 are the 54 that the RuntimePhysicalLink walk alone activates, and four props that the four-container walk
+/// (`Activator::link_children`, the exe's cursors `0x4F72F6..0x4F7F71` on `0xDF9110`, `0xDF9210`, `0xDF8188`, `0xDF8408`)
+/// reaches: `0x40004381`, `0x40004382`, `0x40004383`, `0x40004385`. Each is a RuntimePhysicalLink child of rider
+/// `0x40004380`, which is the RiderLink child of seat `0x4000437F`, which is the SeatLink child of the placed entity
+/// `0x000C73AD` (active under both walks). Walk the RiderLink and SeatLink children and the chain is reached; the RPL-only
+/// walk stops at `0x000C73AD`.
 #[test]
 fn the_clean_load_census_of_the_havok_world_and_the_soup() {
     let (categories, layers) = census("clean_load");
-    let want: BTreeMap<&str, usize> = [("Havok bodies and soup triangles", 54), ("terrain cells: Havok only (the soup's ground is the heightfield)", 5)].into_iter().collect();
+    let want: BTreeMap<&str, usize> = [("Havok bodies and soup triangles", 58), ("terrain cells: Havok only (the soup's ground is the heightfield)", 5)].into_iter().collect();
     assert_eq!(categories, want);
-    assert_eq!(layers, [(0, 1), (1, 5), (3, 31), (18, 24)].into_iter().collect());
+    assert_eq!(layers, [(0, 1), (1, 5), (3, 31), (18, 28)].into_iter().collect());
 }
