@@ -64,7 +64,7 @@ class descriptor's `base+0x1c`. **Two dialects exist:**
 | SeatParameters | 0xa2d3ae72 | 0x017bd808 | 0x017bd844 | 0x14 | 0x00bbfd88 | FUN_006418f0 | *(none in dump)* | seat config (vtable-dialect; 20 B) |
 | EntranceParameters | 0x70d05913 | 0x017bd858 | 0x017bd894 | 0x1c | 0x00bbfe50 | FUN_006419b0 | *(none in dump)* | entrance config (vtable-dialect; 28 B) |
 | HumanInventory | 0xe672296c | 0x017bde48 | 0x017bde84 | 0x1c | 0x00bc0780 | FUN_00642740 | FUN_00661260 | **3 INT** (see below) |
-| ModelMixerProfile | 0x1611c502 | 0x017be708 | 0x017be744 | 0x04 | 0x00bc1748 | FUN_00643a40 | FUN_00663700 | 1 INT (profile/blend index) |
+| ModelMixerProfile | 0x1611c502 | 0x017be708 | 0x017be744 | 0x04 | 0x00bc1748 | FUN_00643a40 | FUN_00663700 | 1 u32 `ProfileHash` (a `MIXR` `PROF` profile) |
 | Carryable | 0x712af756 | 0x017be758 | 0x017be794 | 0x04 | 0x00bc1798 | FUN_00643af0 | FUN_00663810 | marker/tag (no scalar fields) |
 | GrappleParameters | 0x6ac5ee26 | 0x017be848 | 0x017be884 | 0x1c | 0x00bc1a68 | FUN_00643d50 | FUN_00664ca0 | 1 BoolEnum + 6 float tuning |
 | RuntimeHeadLookAt | 0x6b1666df | 0x017bf338 | 0x017bf374 | 0x2c | 0x00bc2980 | FUN_00645570 | *(none in dump)* | runtime head-look state (44 B) |
@@ -177,7 +177,10 @@ f7 `DAT_00bbb99c`, f8 `DAT_00d2d840`, f9 `DAT_00b9776c`) + 2 enums `HumanCameraB
 **VehicleAnimationSet — `FUN_0065b030` (stride 8):** int 0, int 0.
 
 ### ModelMixerProfile — `FUN_00663700` (stride 4)
-Single INT = 0 (profile / blend layer index).
+One u32, default 0: `ProfileHash`, the hash of a `PROF` profile in the template's kit model's `MIXR`
+chunk (0 = none). The retail `schm` names the field (`+0x00 Hash 0x1BECCF08 ProfileHash`,
+`mercs2_probe we-template --class ModelMixerProfile`); values are hashes, e.g. "Allied Soldier"
+`0x28FBBAA0`.
 
 ### Carryable — `FUN_00663810` (stride 4)
 No scalar fields (only the nested sub-struct register). Marker/tag component for
