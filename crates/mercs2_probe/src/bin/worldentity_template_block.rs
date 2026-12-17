@@ -3,10 +3,8 @@
 //! loader `FUN_00654940` over this block after world-load so the engine mints the dense index, inserts
 //! the reflection records + real signature, and makes a novel `0x8000xxxx` handle live & Pg.Spawn-able).
 //!
-//! This is the input side of the M2 mechanism (spawn-registry-runtime-injection). It is DISTINCT from
-//! `landingcraft_mint`, which edits the WHOLE 1.82 MB resident worldentity in place for the WAD-override
-//! route (inert — double-registration). Feeding that whole container to `FUN_00654940` post-load would
-//! re-process all ~58k records. M2 needs a block with ONLY the new handle's records so the additive
+//! This is the input side of the M2 mechanism (spawn-registry-runtime-injection). Feeding the WHOLE
+//! 1.82 MB resident worldentity to `FUN_00654940` post-load would re-process all ~58k records. M2 needs a block with ONLY the new handle's records so the additive
 //! loader adds exactly one entity (base's records are untouched — confirmed: the loader mints each key's
 //! dense index on demand and inserts per-key, it never reconstructs pools).
 //!
@@ -44,7 +42,7 @@ fn sha_full(b: &[u8]) -> String {
     h.finalize().iter().map(|x| format!("{x:02x}")).collect()
 }
 
-// ───────────────────────── UCFX container (parse/build; from landingcraft_mint) ─────────────────────
+// ───────────────────────── UCFX container (parse/build) ─────────────────────
 struct Ucfx {
     data_area_off: u32,
     w8: u32,
