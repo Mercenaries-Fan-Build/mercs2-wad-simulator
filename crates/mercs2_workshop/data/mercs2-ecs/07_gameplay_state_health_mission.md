@@ -53,7 +53,7 @@ Two deserialization styles are used:
 | ControlBinding | 0x3486768b | 0x017c00a8 | 0x00bc5d30 | 4 | FUN_? | raw-copy (4 B) | Control/input binding id (runtime) |
 | DamageKey | 0xef41976f | 0x017bdf38 | 0x00bc5348 | 4 | FUN_? | FUN_006616c0 | Damage classification: 1 enum `DamageKeyEnum` |
 | DangerousBuilding | 0x543977f7 | 0x017bdb28 | 0x00bc5208 | 4 | FUN_? | FUN_00660a90 | "Dangerous" flag/id: 1 int32 |
-| FactionMarker | 0x9b98cb09 | 0x017bd588 | 0x00bc5078 | 4 | FUN_? | FUN_0065c0f0 | Faction id tag on an entity: 1 int32 |
+| FactionMarker | 0x9b98cb09 | 0x017bd588 | 0x00bc5078 | 4 | FUN_? | FUN_0065c0f0 | Faction of a template: 1 u32 `MarkerTextureName`, the hash of the faction's HUD icon name |
 | FactionValue | 0x8bfc69d6 | 0x017bd7f4 | 0x00bc50f8 | 4 | FUN_? | FUN_0065c7d0 | Per-faction scalar (rep/value): 1 float |
 | FactionZone | 0x67267cc1 | 0x017bd628 | 0x00bb98c0 | 4 | FUN_? | FUN_0065c490 | Faction-owned zone id: 1 int32 |
 | FlightNoise | 0x10ed85af | 0x017bcbd8 | 0x00bc4dc0 | 0x18 | FUN_? | FUN_0065dd50 | Aircraft noise emitter: 5 floats + 1 int |
@@ -179,9 +179,9 @@ the component contracts use for their 768 state-machine pool slots (one record p
 
 ### Faction\* family
 
-- **FactionMarker** (0x9b98cb09, FUN_0065c0f0): 1 int32 default 0 — the **faction id** tagging an entity.
-  In retail `worldentity` the id is `pandemic_hash_m2` of the faction's HUD icon name (verified
-  2026-10-21 by hashing each name against the stored values): `HUD_faction_AN` 0x6AD45C01, `_CH`
+- **FactionMarker** (0x9b98cb09, FUN_0065c0f0): 1 u32 default 0 (`schm`: `+0x00 Hash MarkerTextureName`).
+  In retail `worldentity` it is `pandemic_hash_m2` of the faction's HUD icon name (verified
+  by hashing each name against the stored values): `HUD_faction_AN` 0x6AD45C01, `_CH`
   0x1A21DCED, `_CV` 0xF1FF0BB3, `_GR` 0x5D30A81B, `_OC` 0x41ED2636, `_PR` 0xC9CE166E, `_VZ` 0x443432FC,
   `_PMC` 0x9FADA550, and `global_pickupmarker` 0x5B9DE759 on the 14 police/taxi templates. It is a
   property of the template, not of its model: one kit model is worn by templates of different
