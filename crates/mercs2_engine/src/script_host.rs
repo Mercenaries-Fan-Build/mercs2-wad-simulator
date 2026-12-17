@@ -7862,16 +7862,17 @@ mod tests {
         /// 1)`). Set up so that no other listener wakes it: the car (the seat's SeatLink owner, the RuntimePhysicalLink
         /// row's owner and the link root) asleep, so the RuntimePhysicalLink listener's `== 2` rule (`0x4FD510`) and the
         /// grid listener `0x5182C0` (an asleep root) take nothing. Control: the same under an asleep seat leaves the rider
-        /// asleep. (A spawned vehicle is awake and its seat objects asleep: the port's activation walks the
-        /// RuntimePhysicalLink children only.)
+        /// asleep. (A spawned vehicle is awake and its seat objects with it: the port's activation walks the
+        /// RuntimePhysicalLink, RuntimeEntranceLink, SeatLink and RiderLink children, `Activator::link_children`.)
         #[test]
         fn a_rider_seated_in_a_waking_seat_wakes() {
             let (host, sh, sw, [car, _, hero]) = seat_world();
             let guids = host.borrow().guids();
             let state = |k: u32| guids.borrow().state(k);
             let seat = sw.borrow().seat_by_type(car, "d").expect("the car's driver seat");
-            assert_eq!((state(seat), state(car)), (Some(0), Some(2)), "an awake car with its seat asleep");
+            assert_eq!((state(seat), state(car)), (Some(2), Some(2)), "an awake car with its seat awake: the car's activation walks its SeatLink child");
             guids.borrow_mut().set_state(car, 0);
+            guids.borrow_mut().set_state(seat, 0);
             guids.borrow_mut().set_state(hero, 0);
             assert!(sh.eval::<bool>("return Vehicle.Enter(uCar, uHero, \"d\")").unwrap());
             assert_eq!(state(hero), Some(0), "an asleep seat wakes nobody");
