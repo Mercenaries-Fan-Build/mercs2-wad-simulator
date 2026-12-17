@@ -67,14 +67,14 @@ Each mounts into the same loop as a mode; the asset workbench is the pattern.
    (glTF base-color textures BC-compressed on the fly, `texenc.rs`); **F10** exports
    any preview (game asset / import) to `workshop_export/<label>/` OBJ+MTL+PNGs —
    round-trip verified geometry-exact on mattias_v3. Headless: `--import-check`, `--export`.
-   Remaining for "ship in-game": native UCFX-container export (today the OBJ hand-off goes
-   through `gltf_to_ucfx_model.py` + `cube_mod`), skinning import/weight transfer.
+   Containers are built by `mercs2_formats::model_inject` / `char_skin` and shipped by
+   `mercs2_quartermaster` (`add_model`, `add_outfit`).
 3. **AV / cutscenes** — list Bink movies + audio streams; convert/replace specific videos or
    audio (PS3 movies drop in; `.bik` via RAD tools; pws audio tooling exists in Rust).
 4. **Unlock / gating auditor** — identify act- or DLC-gated content (AddSupportData DLC gates,
    costume/tier unlocks, spawnable templates) and toggle them in a controlled way.
 5. **Debug interaction environment** — spawn actors with the human-animation SELECTION chain
-   (ActionTable→AnimationLookup→ASTO), drive states, watch real interactions in isolation —
+   ([`human_animation_selection.md`](human_animation_selection.md)), drive states, watch real interactions in isolation —
    the controlled debug environment for behaviour work.
 
 ## UI direction (user-set)
@@ -99,9 +99,8 @@ sheen, arc spinner, gold progress bar.
 
 Everything the workshop consults that is NOT a game-distributed file ships WITH the workshop, in
 formats it can query directly — the tool must run self-contained and its insight features must
-not depend on a repo checkout. `mercs2_workshop --pack-data <dir>` builds the bundle; resolution
-at runtime is `MERCS2_WORKSHOP_DATA` env → `workshop_data/` next to the exe → CWD walk-up
-(`index::data_home`), with the raw repo corpora as the dev-mode fallback.
+not depend on a repo checkout. `mercs2_workshop --pack-data <dir>` builds the bundle; the chain that
+finds it at runtime is in [`workshop_pages/settings.md`](workshop_pages/settings.md) (`index::data_home`).
 
 | Content | Format | Feeds |
 |---|---|---|
@@ -114,8 +113,7 @@ at runtime is `MERCS2_WORKSHOP_DATA` env → `workshop_data/` next to the exe �
 
 ## Conventions
 
-- New inspect/EDIT features go in the workshop, not as `mercs2_game` flags (memory:
-  `no-debug-probes-in-game-exe` applies to the retail exe; the workshop is the sanctioned home
-  for interactive dev tooling on the reimpl side).
-- The workshop must keep working from a plain `cargo run -p mercs2_workshop` with only the
-  registry-discovered install; extra data (names, rainbow table) degrade gracefully to hashes.
+- New inspect/EDIT features go in the workshop, not as `mercs2_game` flags; headless probes go in
+  `mercs2_probe`.
+- The workshop needs a game archive and a reference bundle; a broken one a person set is an error
+  ([`workshop_pages/settings.md`](workshop_pages/settings.md)).
