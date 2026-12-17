@@ -154,4 +154,4 @@ reproduces every golden record for its target byte-for-byte (mod the documented 
   the x32dbg bridge (read-only, paused) before locking the Rust comparison mask.
 - Optional: capture the `Chunk_Alloc` size the engine chose per material, to also gate the allocator
   size-class decision (Surface A extended to the streaming buffer-size chain — the `FUN_00875b00`
-  page-count boundary from `engine-streaming-buffer-sizing-chain`).
+  page-count boundary, [`engine_load_path_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/engine_load_path_map.md)).
