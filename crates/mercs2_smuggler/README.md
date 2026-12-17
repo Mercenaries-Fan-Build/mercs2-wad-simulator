@@ -15,7 +15,7 @@ after the base WAD, and the by-hash override is **last-opened-wins** — no bloc
 Four things it can build, composable in one invocation:
 
 * **Model override** — `--inject-container <file.ucfx>` replaces the model container in a donor
-  block with a pre-built UCFX container (e.g. the output of `tools/gltf_to_ucfx_model.py`).
+  block with a pre-built UCFX container (e.g. the output of `inject_parts` or [`gltf_to_ucfx_model.py`](../../scripts/mesh-pipeline/gltf_to_ucfx_model.py)).
 * **New asset** — `--inject-extra "0xHASH:TYPEID:file"` (repeatable) mints an extra single-asset
   override block from a raw UCFX container. Supported `TYPEID`s are the ones it can map to a UCFX
   type hash: `19` = model (`0x5B724250`), `27` = texture (`0xF011157A`), `35` = script
@@ -40,12 +40,12 @@ INDX block index, the sges block codec, the UCFX container entry table (`[u32 co
 entries][containers]`), and the ASET asset table. `mercs2_smuggler` is only the *composition* layer
 on top of those parsers.
 
-The by-hash override strategy exists specifically to sidestep the unsolved ASET name-hash problem
-(modding deep-dive Open Q#6) — you never need to know an asset's *name*, only its hash.
+Overriding by hash needs no asset *name*, only its hash. `smuggler` builds scratch test patches; a mod
+ships as a `qm` Shipment ([`docs/modding/field_guide.md`](../../docs/modding/field_guide.md),
+"Package it as a Shipment").
 
-The block-resolution rules encode hard-won facts about how the engine assembles a model, documented
-in `docs/modernization/vehicle_model_spec.md` §1 and used end-to-end in
-[`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md):
+The block-resolution rules encode how the engine assembles a model, documented in
+[`docs/modernization/vehicle_model_spec.md`](../../docs/modernization/vehicle_model_spec.md) §1:
 
 * By default the tool resolves a model's **ASET-primary block** rather than the block you named, so
   the HIER/structure the engine actually instantiates is the one you edit.
@@ -70,11 +70,10 @@ smuggler --source-wad vz.wad --block-index 3565 --dump-container donor.ucfx
 
 # override that model with a converted container -> a part WAD
 smuggler --source-wad vz.wad --block-index 3565 \
-  --inject-container custom.ucfx --output output/parts/tank.wad
+  --inject-container custom.ucfx --output scratch/tank.wad
 ```
 
-A full vehicle swap — an exact LOD rung, a bytecode-redirect script block and a skin texture, in one
-patch WAD (from [`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md) §5.1):
+A whole vehicle swap — an exact block, a script block and a skin texture, in one patch WAD:
 
 ```bash
 smuggler --source-wad vz.wad --exact-block --block-index 3565 \
@@ -108,6 +107,4 @@ Defaults worth knowing: `--target-name` is `deliverycrate,crateaid`, `--shape` i
 * A patch WAD's **block set** is the contract, not its block count: a vehicle swap is never just the
   model (the spawn-redirect script block and the model are two independent halves of one feature).
   Diff the block *paths* after a rebuild.
-* Per the project workflow, build each asset as its own part WAD and merge with `wad_builder
-  merge-blocks`; validate the combined WAD with `wad_simulator` and verify by sha256 before
-  deploying.
+* Validate the WAD with `wad_simulator` and verify it by sha256 before deploying it.
