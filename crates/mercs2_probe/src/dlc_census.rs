@@ -1614,7 +1614,7 @@ pub fn frame_capture(file: &Path, out: &Path) -> Result<(), String> {
 }
 
 /// One group's positions: `STRM` `decl` element of usage 0, as `FLOAT3` (type 2) or `FLOAT16_4` (type 16).
-fn group_positions(group: &[UcfxNode]) -> Result<Vec<[f32; 3]>, String> {
+pub(crate) fn group_positions(group: &[UcfxNode]) -> Result<Vec<[f32; 3]>, String> {
     let strm = group.iter().find(|n| &n.tag == b"STRM").ok_or("a group has no STRM")?;
     let row = |t: &str| strm.children.iter().find(|c| c.tag_str() == t).and_then(|c| c.body.as_ref());
     let (info, decl, data) = (row("info").ok_or("no STRM info")?, row("decl").ok_or("no STRM decl")?, row("data").ok_or("no STRM data")?);
