@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_workshop/src/vfxview.rs, crates/mercs2_workshop/src/movieview.rs, crates/mercs2_workshop/src/textpage.rs, crates/mercs2_workshop/src/layerview.rs]
+---
+
 # Inspect tabs — behaviour contract (Anims · VFX · UI · FaceFX · Text; the layer view)
 
 The Workshop Polish Pass design draws Inspect only on the Models tab (`Inspect.dc.html`); the other tabs
