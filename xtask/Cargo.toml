@@ -8,6 +8,7 @@
 name = "xtask"
 version = "0.0.0"
 edition = "2021"
+description = "The workspace's own commands: publish to crates.io, run the game-gated tests, check the documentation."
 publish = false
 
 [dependencies]
@@ -17,3 +18,5 @@ cargo_metadata = "0.18"
 # crates.io API (is-this-version-live / last-publish) — same queries the shell scripts made with curl.
 ureq = "2"
 serde_json = "1"
+# The registries the generated documentation sections are written from.
+mercs2_formats = { workspace = true }
