@@ -15,8 +15,8 @@ with the original.
 
 ## Governing principle
 
-> **Implementation is free; behavior is gated.** Nothing is off the table — newer Lua, a modern
-> renderer, different data structures, 64-bit everything — *as long as it passes its oracle gate*.
+> **Implementation is free; behavior is gated.** Nothing is off the table — a modern renderer,
+> different data structures, 64-bit everything — *as long as it passes its oracle gate*.
 > The constraint is **provable equivalence of behavior**, not fidelity of implementation.
 
 ## Locked decisions
@@ -27,16 +27,17 @@ with the original.
 | D2 | **Rust** engine, built on the existing `wad_simulator` workspace | Aligns with the standing "Rust not Python" tooling mandate; `wad_simulator` is already the asset layer. |
 | D3 | Renderer = **`wgpu`** (DX12 / Vulkan / Metal) | Exceeds the "DX11" ask, portable, modern. |
 | D4 | **No DXVK bridge.** Original exe kept purely as oracle | User chose engine-only; do not spend effort wrapping the 32-bit renderer. |
-| D5 | **Lua 5.4** via `mlua` (5.1 = conservative fallback) | Native 64-bit integers → money/economy is `i64` for free; migration surface is small (see below). |
+| D5 | **Lua 5.1.5**, the game's own VM flavour (float `lua_Number`, 32-bit `size_t`), vendored by `mercs2_luac` and hosted by `mercs2_script` | The shipped corpus runs as authored. 5.4 cannot run it: `resident/mrxtaskjob{destroy,verify}set.lua` use the implicit vararg `arg` table. `mlua` cannot host this VM: `mlua-sys` fixes `lua_Number` at `c_double` (`crates/mercs2_script/Cargo.toml`). One Lua in the workspace, because two builds export the same `lua_*` symbols. |
 | D6 | Original exe + Ghidra decomp + x32dbg = **oracle/spec** | We have spent months writing this spec already (see Assets). |
 
-## Why 64-bit is the point (and why the old money question dissolves)
+## Money
 
-The original currency is **signed int32** (cash @ `singleton+0x2C`, fuel @ `+0x30`), and the 1-billion
-cap is a *Lua soft-clamp* (`knBillion` in `mrxpmc.lua`), not a type limit. On the old binary, making
-money truly bigger was hard only because of artifacts — the float `lua_Number`, the packed struct, the
-save format. On a 64-bit foundation with Lua 5.4 integers, money is just `i64`. The hard problem
-disappears by construction. See memory `money-fuel-datatype-and-cap`.
+The original currency is **signed int32** on the profile singleton `[0x01176054]`: cash @ `+0x2C`
+(`SetCash` store `0x005DF4FE`, `AddCash` store `0x005DF585`), fuel @ `+0x30` (`SetFuel` `0x005DF651`,
+`AddFuel` `0x005DF6C7`); the getters convert with `cvtsi2ss`. The 1-billion cap is a *Lua soft-clamp*
+(`knBillion` in `MrxPmc.AddCashQty`, `mrxpmc.lua:46-57`), not a type limit. The engine keeps `i32`
+(`mercs2_player::PlayerProfile::cash`). Lua numbers are 32-bit floats, so cash beyond 2²⁴ is not
+integer-exact in a script, on retail and here.
 
 ## Head start — spec assets already on disk
 
@@ -55,8 +56,8 @@ Everything reduces to **same inputs at a boundary → same outputs at that bound
   known load points; assert Rust reimpl is byte-identical. (Already practiced: converter-vs-retail.)
 - **Surface B — script → engine bindings.** Capture the **ordered sequence of C-binding calls + args**
   the original scripts emit (extend `pmc_bb.dll` to a binding tracer → golden trace). Replay the same
-  scenario in the new VM; assert trace-equivalence. **This is what makes upgrading Lua safe** — we
-  don't care *how* 5.4 computes, only that it emits the same engine calls.
+  scenario on the engine's script host; assert trace-equivalence: the same scripts must emit the same
+  engine calls.
 
 Layered gates:
 - **Render golden tests** — render-target/frame hashes + perceptual diff w/ tolerance (extends the
@@ -67,18 +68,18 @@ Layered gates:
 
 **Rule:** nothing ships in the new engine until it passes its oracle gate.
 
-## Lua 5.1 → 5.4 migration surface (measured across 409 corpus files)
+## Lua 5.1 constructs the corpus uses (`crates/mercs2_script/corpus`, base + DLC)
 
-| Construct | Files | Fix |
-|-----------|-------|-----|
-| `setfenv` / `module` / `loadstring` / `table.setn` / `math.mod` / `string.gfind` | 0 | clean |
-| `unpack(` | 40 | compat alias `unpack = table.unpack` |
-| `table.getn` | 54 | compat alias `#t` |
-| `arg` (vararg table) | 4 | `...` / `table.pack` |
-| `%d` format | 16 | ensure integer subtype (free once money is `i64`) |
-| `getfenv` | 19 | **hand-review** — `_ENV` rework |
+| Construct | Files |
+|-----------|-------|
+| `setfenv` / `loadstring` / `table.setn` / `math.mod` / `string.gfind` | 0 |
+| `unpack(` | 40 |
+| `table.getn` | 54 |
+| `arg` (vararg table) | 4 |
+| `getfenv` | 19 |
 
-~73 file-touches absorbed by a tiny compat prelude (no codemod); 19 `getfenv` sites reviewed by hand.
+All are native to the 5.1.5 VM, so `mercs2_script` installs no compatibility prelude (the table on
+`PRELUDE` in its `lib.rs`).
 
 ## Phased roadmap (each phase ships value; each gated on parity)
 
@@ -88,8 +89,8 @@ Layered gates:
    in 64-bit. No gameplay. Validated by render-golden.
 2. **Deterministic core, oracle-diffed** — reimplement the streaming/load path (we have the map +
    `loadprobe`), function-by-function vs x32dbg (Surface A).
-3. **ECS + scripting** — Rust ECS matching the 220 component schemas; embed Lua 5.4; run migrated
-   scripts validated by binding-trace equivalence (Surface B). Money is `i64` here.
+3. **ECS + scripting** — Rust ECS matching the 220 component schemas; the game's Lua 5.1.5 VM; run the
+   shipped scripts validated by binding-trace equivalence (Surface B).
 4. **Gameplay → AI → physics → audio → net** — fold in systems; online stack already restored.
 
 Throughout: original exe = oracle, decomp = spec, x32dbg = judge of "faithful."
