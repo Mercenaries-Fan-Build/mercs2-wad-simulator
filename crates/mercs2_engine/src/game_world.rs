@@ -11665,7 +11665,9 @@ mod stream_collision_tests {
         ///
         /// Not covered here: a unit's entity and its Havok owner. Both are made only by a presented step (`sync_visual` →
         /// `spawn_visual`, which needs a [`crate::scene::Scene`]; `step_headless` passes none and clears the pending
-        /// visuals), so a headless run never has them to remove.
+        /// visuals), so a headless run never has them to remove. For the same reason a vehicle's or a person's Havok
+        /// unit is never there headlessly: `physics_on` builds only a `Prop` archetype's bodies, and a vehicle's and a
+        /// character's bodies come from `spawn_visual`.
         #[test]
         fn a_despawned_unit_leaves_its_row_links_and_population_rows_behind() {
             use crate::combat::projectile::ProjectileTable;
