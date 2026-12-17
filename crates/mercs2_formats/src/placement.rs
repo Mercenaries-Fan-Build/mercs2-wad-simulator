@@ -837,9 +837,8 @@ fn load_keyed_asset_placements(block: &[u8], comp: &str) -> KeyedPlacements {
 /// Transform, Name, HibernationControl), so the on-disk record stride is `4 + 0x34 = 56` bytes.
 ///
 /// The nine floats all default to `0.0` in the shipping `.rdata` (their live values arrive from the
-/// level stream); the semantic *names* below are INFERRED from the class purpose and corroborated by
-/// the UE port bindings ([`docs/ue_game_bindings.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/ue_game_bindings.md) → PointLight: color, `Intensity`,
-/// `AttenuationRadius`). We therefore keep all nine raw floats. The light's render node reads payload
+/// level stream); the semantic *names* below are INFERRED from the class purpose. We therefore keep
+/// all nine raw floats. The light's render node reads payload
 /// `+0x18` (`params[2]`) as its range and `+0x24` (`params[5]`) as its cone angle (`FUN_004A7120`,
 /// `FUN_004A7660`), and `+0x28`/`+0x2C`/`+0x30` (`params[6..9]`) are the runtime intensity / range /
 /// cone scales a LightAnimation writes (`0x4A80DA`; shipped 1.0).
