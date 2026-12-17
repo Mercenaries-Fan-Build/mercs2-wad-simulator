@@ -1,5 +1,5 @@
 //! `m2_render.h`: the game's render sites a fix detours or writes, resolved in the running image
-//! (`mercs2_formats::tree_sites`, `mercs2_formats::display_mode_sites`) so the fix arms on every build the
+//! (`mercs2_formats::tree_sites`, `mercs2_formats::tree_step_sites`, `mercs2_formats::display_mode_sites`) so the fix arms on every build the
 //! signatures match.
 
 use crate::{rt_log, sites};
@@ -77,6 +77,47 @@ pub extern "C" fn m2_render_tree_sites(out: *mut M2TreeSites) -> c_int {
         Ok(()) => 1,
         Err(e) => {
             fail(format!("m2_render_tree_sites: {e}"));
+            0
+        }
+    }
+}
+
+/// `m2_tree_step_sites`: every address is the running image's.
+#[repr(C)]
+pub struct M2TreeStepSites {
+    /// Set by the caller to `sizeof(m2_tree_step_sites)`, at least [`STEP_FIRST_SIZE`].
+    size: u32,
+    step: usize,
+    cursor: usize,
+    batches: usize,
+}
+
+/// The struct's size when it was introduced (0.6.5): the least a caller may ask for.
+const STEP_FIRST_SIZE: usize = core::mem::size_of::<M2TreeStepSites>();
+
+fn tree_step_sites(out: *mut M2TreeStepSites) -> Result<(), String> {
+    if out.is_null() {
+        return Err("out is NULL".into());
+    }
+    let size = unsafe { core::ptr::addr_of!((*out).size).read_unaligned() } as usize;
+    if size < STEP_FIRST_SIZE {
+        return Err(format!("out->size is {size}, less than the {STEP_FIRST_SIZE} bytes of m2_tree_step_sites"));
+    }
+    let t = sites::tree_step_wait()?;
+    let filled = M2TreeStepSites { size: size as u32, step: t.step as usize, cursor: t.cursor as usize, batches: t.batches as usize };
+    unsafe { core::ptr::copy_nonoverlapping((&filled as *const M2TreeStepSites).cast::<u8>(), out.cast::<u8>(), STEP_FIRST_SIZE) };
+    Ok(())
+}
+
+/// Fill `out` with the per-frame tree step's sites, resolving them first (waiting up to 30 s for SecuROM to
+/// decrypt the game's code). 1 on success; 0 with [`m2_render_last_error`] set and `out` untouched. Not
+/// from `DllMain`.
+#[unsafe(no_mangle)]
+pub extern "C" fn m2_render_tree_step_sites(out: *mut M2TreeStepSites) -> c_int {
+    match tree_step_sites(out) {
+        Ok(()) => 1,
+        Err(e) => {
+            fail(format!("m2_render_tree_step_sites: {e}"));
             0
         }
     }
