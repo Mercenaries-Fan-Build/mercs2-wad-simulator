@@ -1,3 +1,7 @@
+---
+covers: [crates/ucfx_byteswap/src/main.rs]
+---
+
 # ucfx_byteswap
 
 Converts a single **already-decompressed** Mercenaries 2 UCFX block from the Xbox 360 big-endian WAD format to the PC little-endian format. It is not a blind `u32` sweep: the entry/descriptor tables are re-emitted LE, ECS component bodies are swapped at their schema-declared field widths, and several embedded payloads (Havok packfiles, GPU-tiled DXT textures, wavebanks, Lua `BINN` bytecode, mesh vertex declarations, terrainmesh) are re-encoded rather than swapped, forcing container reframes and recomputed `CSUM` trailers.
@@ -47,14 +51,15 @@ ucfx_byteswap --stdin --aset-recompute < aset_protocol.bin > updated_u32_2.bin
 | `--tex-h <TEX_H>` | usize | none | With `--untile-tex` | No | Texture height in pixels. |
 | `--tex-fourcc <TEX_FOURCC>` | string | none | With `--untile-tex` | No | DXT FourCC, exactly 4 characters, e.g. `DXT1` or `DXT5`. |
 | `--tex-mips <TEX_MIPS>` | usize | none | With `--untile-tex` | No | Number of mip levels in the body. |
+| `--vz-wad <VZ_WAD>` | path | none | When the block holds a compact ECS container | No | A PC `vz.wad` whose `schm` chunks give the layout of compact ECS containers; every console `worldentity` holds one. A block that holds one fails to convert (`Conversion error: …`) without it. Read in default mode only, before conversion; a `vz.wad` that cannot be read prints `Error: <e>` and exits 1. Ignored by `--validate-only`, `--untile-tex` and `--aset-recompute`. |
 | `-h`, `--help` | flag | — | No | No | Print help and exit. |
 
 ## How the options combine
 
 **Mode selection is a fixed priority ladder.** After the input bytes are loaded (from `--stdin` or the positional file), exactly one mode runs, chosen in this order — an earlier flag wins and later flags/options are ignored:
 
-1. `--aset-recompute` — highest priority. If set, the tool interprets the input as the ASET protocol buffer and exits after writing the `u32_2` array to stdout. `--output`, `--stdout`, `--dry-run`, `--strict`, validation, and the `--untile-*`/`--tex-*` flags are all ignored.
-2. `--untile-tex` — if set (and `--aset-recompute` is not), the input is treated as a raw tiled DXT body. `--tex-w`, `--tex-h`, `--tex-fourcc`, `--tex-mips`, and `--output` are all consumed here; `--tex-fourcc` must be exactly 4 bytes. Missing `--tex-*` or `--output` values **panic** (unwrap), unlike the clean error paths elsewhere. Result is always written to the `--output` file (never stdout), followed by an `untile-tex: wrote N bytes` line on stdout.
+1. `--aset-recompute` — highest priority. If set, the tool interprets the input as the ASET protocol buffer and exits after writing the `u32_2` array to stdout. `--output`, `--stdout`, `--dry-run`, `--strict`, validation, `--untile-tex` and `--tex-w`, `--tex-h`, `--tex-fourcc`, `--tex-mips` are all ignored.
+2. `--untile-tex` — if set (and `--aset-recompute` is not), the input is treated as a raw tiled DXT body. `--tex-w`, `--tex-h`, `--tex-fourcc`, `--tex-mips`, and `--output` are all consumed here; `--tex-fourcc` must be exactly 4 bytes. A missing `--tex-w`, `--tex-h`, `--tex-fourcc`, `--tex-mips` or `--output` value **panics** (unwrap), unlike the clean error paths elsewhere. Result is always written to the `--output` file (never stdout), followed by an `untile-tex: wrote N bytes` line on stdout.
 3. `--validate-only` — if set (and neither above), the input is validated as an existing LE block; no conversion happens. This mode **rejects** `--dry-run`, `--report-schema-coverage`, and `--stdout` (combining any of them is a hard error, exit 1). It does honour `--strict` (exit 2 on issues) and `--stdin`.
 4. Default conversion — when none of the above flags are set.
 
@@ -68,7 +73,7 @@ ucfx_byteswap --stdin --aset-recompute < aset_protocol.bin > updated_u32_2.bin
 
 **`--report-schema-coverage` is conversion-only.** It attaches a coverage collector to `convert_block` and dumps it to stderr afterward, so it works in default mode (including with `--dry-run`, where the report still prints before the early return). It is rejected outright by `--validate-only`.
 
-**`--tex-*` flags are meaningful only under `--untile-tex`.** Outside that mode they are parsed but never read.
+**`--tex-w`, `--tex-h`, `--tex-fourcc` and `--tex-mips` are meaningful only under `--untile-tex`.** Outside that mode they are parsed but never read.
 
 ## Examples
 
@@ -134,8 +139,9 @@ Output on stdout: `n x [u32 updated_u32_2]` (little-endian), one per input entry
 | `Error: --validate-only cannot be combined with --dry-run, --report-schema-coverage, or --stdout` | Illegal flag combination with `--validate-only`. | 1 |
 | `aset-recompute: short input` / `truncated entry table` / `stdout write failed: ...` | `--aset-recompute` buffer smaller than the header, smaller than the declared entry table, or a stdout write error. | 1 |
 | `--tex-fourcc must be 4 chars` | `--untile-tex` with a FourCC that is not exactly 4 bytes. | 1 |
-| `untile-tex: conversion failed (body too short?)` | `--untile-tex` untile returned `None` (body shorter than the declared mip chain). | 1 |
+| `untile-tex: <e>` | `texture::untile_dxt_chain` returned an error for the body and parameters given. | 1 |
 | `Error writing <path>: ...` (untile) | `--untile-tex` output write failed. | 1 |
-| **panic** `--tex-w required` / `--tex-h required` / `--tex-fourcc required` / `--tex-mips required` / `--output required` | `--untile-tex` missing one of its mandatory parameters — these are `.expect()` unwraps, so the process panics rather than exiting cleanly. | panic |
+| **panic** `--tex-w required` / `--tex-h required` / `--tex-fourcc required` / `--tex-mips required` / `--output required` | `--untile-tex` missing one of its mandatory parameters — these are `.expect()` unwraps, so the process panics rather than exiting cleanly. `--output` is only read after a successful untile. | panic |
+| `Error: <e>` | `--vz-wad` could not be read as a `vz.wad`. | 1 |
 
 Note: validation issues without `--strict` are **not** failures — they print `WARN:` lines to stderr and the tool still writes its output and exits 0.
