@@ -36,7 +36,7 @@ use mercs2_physics::hkp::character::HumanPhysicsActor;
 use mercs2_physics::hkp::HavokWorld;
 
 /// The seat kind of a gun seat ([`crate::ai::SeatController::Weapon`]).
-const SEAT_GUN_KIND: u8 = 7;
+pub const SEAT_GUN_KIND: u8 = 7;
 
 /// The eyes' height over the feet (`0xBEAE28`, added to the place of the agent at `0x562C7C`).
 const EYES: f32 = 1.3;
@@ -460,13 +460,10 @@ pub fn think(
         let seated = sits.filter(|_| !climbs);
         let agent = ai.agent_mut(handle);
         agent.sits(seated.map_or(0, |s| s.0), seated.map_or(KIND_ON_FOOT, |s| s.1.kind()));
-        // A gunner's weapon is the seat's gun (`TurretAttack`, `0x5511C0`). The gun is not joined to an AI rider yet (`seated_gun_step`
-        // joins the hero's only), so he has no weapon in the seat: his rifle is not fired from it, and one log line says so.
+        // A gunner's weapon is the seat's gun (`TurretAttack`, `0x5511C0`), which `join_soldier_guns` puts in his
+        // RuntimeInventory `equipped_vehicle` while he sits in it; his rifle is not his weapon there.
         let weapon = if seated.is_some_and(|s| s.1.kind() == SEAT_GUN_KIND) {
-            if asks.reported.insert(0x55_11C0) {
-                println!("[unported] TurretAttack 0x5511C0: the seat's gun is not joined to a soldier (only the hero's is); the gunner does not fire");
-            }
-            None
+            gun_of(world, guids, stream, me.entity)
         } else {
             weapon_of(world, guids, stream, me.entity)
         };
@@ -581,6 +578,16 @@ fn walk<'a>(agent: &mut Agent, kneels: bool, path: &dyn Fn(u32) -> Option<(&'a [
 /// The primary weapon in someone's hands, with the AI's hint for it; none without a hint (the AI does not use it).
 fn weapon_of(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, owner: Entity) -> Option<WeaponFacts> {
     let weapon = world.get::<&RuntimeInventory>(owner).ok()?.equipped_primary?;
+    weapon_facts(world, guids, stream, weapon)
+}
+
+/// The seat's gun of a gunner (`equipped_vehicle`, the slot `seated_gun_step` fills for the hero), with its hint.
+fn gun_of(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, owner: Entity) -> Option<WeaponFacts> {
+    let gun = world.get::<&RuntimeInventory>(owner).ok()?.equipped_vehicle?;
+    weapon_facts(world, guids, stream, gun)
+}
+
+fn weapon_facts(world: &World, guids: &RefCell<GuidMap>, stream: &StreamingWorld, weapon: Entity) -> Option<WeaponFacts> {
     let (held, clip) = world.get::<&RuntimeWeapon>(weapon).map(|r| (r.flags & 0x10 != 0, r.clip)).ok()?;
     let guid = guids.borrow().key_of(weapon)?;
     let low = stream.clip_size(guid).is_some_and(|full| f32::from(clip) < f32::from(full) * LOW_MAGAZINE);
