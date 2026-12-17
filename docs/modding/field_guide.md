@@ -26,22 +26,21 @@ Three consequences you must internalise before you touch a byte:
    and the engine simply does nothing — no log line, no assert. Your mod appears not to have
    loaded. This is the single most common beginner failure, and it looks identical to "my
    tool is broken".
-2. **The hash is one-way and only 32 bits.** You cannot recover a name from a hash. The repo
-   ships a **733,594-entry rainbow table** (`tools/rainbow_table.json`, built by
-   [`tools/build_rainbow_table.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/build_rainbow_table.py)) that inverts most of the hashes the game actually uses, but
-   a hash match *alone is not evidence a name is real* — with ~13,000 unresolved target hashes,
-   any candidate list past ~6.7 million strings is *expected* to fabricate plausible names by
-   collision. Names in the corpus carry a second, independent witness (a block path, a texture
-   stem); guesses are marked as guesses.
+2. **The hash is one-way and only 32 bits.** You cannot recover a name from a hash. The committed
+   name files in [`crates/mercs2_workshop/data`](../../crates/mercs2_workshop/data/README.md) invert
+   most of the hashes the game actually uses (a larger local table, `tools/rainbow_table.json`, is
+   built by [`tools/build_rainbow_table.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/build_rainbow_table.py)), but
+   a hash match *alone is not evidence a name is real*: S candidate strings against T unresolved
+   hashes give S·T/2³² chance hits, so against 13,000 hashes every 330,000 strings fabricate one. A
+   name needs a second, independent witness (a block path, a texture stem).
 3. **For bones the hash is case-insensitive.** `Bone_RBicep` == `bone_rbicep`, because of the
    `|0x20` fold. Casing is not recoverable and is not evidence of anything.
 
 Everything below is a variation on "you handed the engine a number it could not use, and it
 did not tell you."
 
-Sources: [`docs/reverse_engineer/scripting_host_binding_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/scripting_host_binding_code_map.md) §4 ·
-`memory/rainbow-table-pipeline-and-sibling-tooling.md` · `memory/aset-name-export.md` ·
-`memory/model-hier-bone-naming.md` · [`docs/type_hash_registry.md`](../type_hash_registry.md)
+Sources: [`docs/reverse_engineer/scripting_host_binding_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/scripting_host_binding_code_map.md) §4 · [`docs/type_hash_registry.md`](../type_hash_registry.md) ·
+[`docs/reverse_engineer/bone_census.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/bone_census.md) §1 (the case fold)
 
 ### The resolution rules, running at once, in different directions
 
@@ -66,23 +65,27 @@ completely unchanged. No crash, no log line, nothing.
 
 **Why.** Almost always one of:
 - You hashed a name that does not exist (see above). The lookup misses and the engine moves on.
-- You minted a **new** asset hash but did not give it an **ASET row**. The loader wedges
-  *silently* at world-load — proven in the heli experiment: without the ASET entry (block index
-  + sub `0xFFFF` + type id) the load simply never completes.
-- You minted a new hash and expected it to appear in the world. **New asset hashes do not
-  resolve into `layers_static` placements.** Five novel static models were invisible *before*
-  any crash for exactly this reason. This is why skins ship as *wardrobe overrides*, not new
-  hashes.
+- You minted a **new** asset hash but did not give it an **ASET row**, so nothing resolves it. A
+  script chunk appended to the resident block and named in `mrxshop`'s `DEPS` with no ASET row hung
+  the world load with no log line of its own.
+- You made that hang another way: `mrxshop` and `mrxsupportdata` import each other
+  (`mrxshop.lua:2`, `mrxsupportdata.lua:36`), so a new script that imports one and is imported by the
+  other closes a cycle. Mint scripts with [`add_script`](manifest_format.md#add_script).
+- You minted a new hash and nothing in the world names it. Five novel static models were invisible
+  for exactly this reason.
 
-**The fix.** Prefer **overriding an existing, already-referenced hash** — that is the proven,
-last-wins path and needs no placement work. If you genuinely need a new asset, it needs its own
-ASET row *and* something that asks for it (a `Pg.Spawn` call, a wardrobe entry, a store item).
-`Pg.Spawn` accepts a **raw m2 hash as a number** natively — no patch needed.
+**The fix.** A new asset needs its own ASET row *and* something that asks for it: an
+[`add_placement`](manifest_format.md#add_placement-and-add_layer) entity naming the model, an
+[`add_outfit`](manifest_format.md#outfits-are-generated-by-the-link), an
+[`add_shop_item`](manifest_format.md#add_shop_item), or a template a script spawns. `qm` writes the row.
 
-**Source.** [`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md) §1 Stage C/D ·
-[`docs/heli_store_injection_experiment.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/heli_store_injection_experiment.md) ·
-`memory/from-scratch-models-rejected-conform-to-template.md` ·
-`memory/name-registry-spawn-by-hash.md`
+**`Pg.Spawn` takes a template, not a model.** Its first argument (`0x5D5D20`) is a template name, hashed
+and looked up in the name registry, or a GUID (`Pg.GetGuidByName`'s result, light userdata). A Lua
+*number* is not a hash to it: the string reader `0x59FA40` accepts number and string alike and converts
+the number to its text, so the digits are hashed as a name.
+
+**Source.** `FUN_005D5D20`, `FUN_0059FA40` (Lua types 3 and 4), `FUN_0059FF50` (types 2 and 7) ·
+[`valid_model_structure_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/valid_model_structure_map.md) §5
 
 ---
 
@@ -123,7 +126,9 @@ key and primitive-group vertex-shader word it emits against the registry (**M023
 `add_model` writes them by the retail convention
 ([`manifest_format.md` — the shader import](manifest_format.md#the-shader-import)).
 
-**Source.** `memory/mtrl-name-hash-shader-registry.md`
+**Source.** `FUN_00855420` (`0x855420`, the read quoted above) · [`inject_parts`](../cli/inject_parts.md)
+`--add-mtrl` / `--replace-mtrl` · the `0x00855691` entry of
+[`loadprobe`'s known crashes](../../crates/loadprobe/src/phases.rs)
 
 ---
 
@@ -146,11 +151,13 @@ points along the tangent, lighting explodes, and the tank renders **white**.
 - Slot 1 (specular) = DXT1, and it must carry `INFO byte[8] = 0x20` (the specular flag), which
   `wad_builder set-tex-specular --block <sm>.bin --out <sm>.spec.bin` sets. A missing flag faults
   the model bind.
-- Slot 2 (normal) = DXT5, packed DXT5nm. Encoder: [`tools/nm_to_ucfx_dxt5nm.py <nm.png> <name> <out.bin>`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/nm_to_ucfx_dxt5nm.py).
+- Slot 2 (normal) = DXT5, packed DXT5nm. A Shipment's `textures: normal:` map is encoded this way; by hand, [`scripts/mesh-pipeline/nm_to_ucfx_dxt5nm.py <nm.png> <name> <out.bin>`](../../scripts/mesh-pipeline/nm_to_ucfx_dxt5nm.py).
 - Write slots explicitly: `--set-tex <mtrl>:<slot>:<hash>`. `--set-mtrl` only writes slot 0.
 - A specular sheet for a matte vehicle wants to be **dark** (~26/255); 76/255 already reads as satin.
 
-**Source.** `memory/model-injection-full-checklist.md` §2
+**Source.** [`valid_model_structure_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/valid_model_structure_map.md) §2 (the slots) ·
+[`jc2_recon.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/jc2_recon.md) (the normal slot's DXT5nm) · the ztz98's own textures: slot 2 is DXT5
+(`0xE1F66E9B`)
 
 ---
 
@@ -161,17 +168,18 @@ validation. You replaced STRM/IBUF/PRMT and thought you were done.
 
 **Why.** The `AREA` chunk is **one f16 per strip triangle, `count == ibuf_index_count - 2`**.
 Each value is that triangle's world-space surface area as a half-float, and exactly `0.0` for
-the degenerate stitch triangles. (Proven: reinterpreted as f16, correlation with recomputed area
-is **0.995**, ratio median 1.00. As raw ints it only correlates 0.88 with sqrt(area) — do not be
-fooled into thinking it is an integer length.)
+the degenerate stitch triangles. On the ztz98's resident container (`0xF88147A1`, block 3565) the
+count holds on all 12 groups; the f16 values correlate 0.82–0.996 with the areas recomputed from
+`STRM`/`IBUF` (0.9956 on the 404-index group, 0.9938 on the 7,873-index one); and every degenerate
+triangle's value is exactly 0.
 
 Replace a group's geometry and this array still describes the **donor's** mesh and is the wrong
-length — the ztz98 hull ships 402 entries while the replacement hull has 62,995 triangles.
+length — that 404-index group ships 402 entries.
 
 **The fix.** Use `inject_parts`, which rebuilds AREA per group. If you are hand-rolling, rebuild
 it or you are shipping a lie about your mesh.
 
-**Source.** `memory/model-injection-full-checklist.md` §1
+**Source.** block 3565 of retail `vz.wad` (`mercs2_probe dump-block 3565`), decoded as above
 
 ---
 
@@ -206,15 +214,22 @@ patch. `--exact-block` is the **only** way to reach a vehicle's finer rungs — 
 Some rungs are **sub-entry** models with no ASET row of their own; those need
 `block_neuter <block.bin> <out.bin>` (byte-size preserving, CSUM recomputed).
 
+A finer rung has no `HIER`. A container taken from one and shipped as the model's resident container
+crashed with an AV write at **`0x004719C0`** when the engine instantiated it (the delivery crate
+`0xE6A22510`: 2 meshes and a `HIER` in `resident2_P000_Q3`, 11 meshes and none in its `P001_Q2`).
+`smuggler` sources the ASET-primary block for this reason unless told `--exact-block`.
+
 Two things that will mislead you:
 - `<model>_P003_Q0` and `resident2-<model>_tracks_*` are **texture** blocks (type `0xF011157A` =
   high mips), not geometry.
-- **Characters ship ONE block, no chain** (Mattias: 55,490 tri resident). That is why every
-  character looked right while every vehicle looked broken.
+- **Some characters ship one block, others a chain.** Of the 120 named `*_hum_*` models in
+  [`aset_export.csv`](../data/aset_export.csv) 39 are a single block (`pmc_hum_mattias`, block 1307);
+  `civ_hum_beachfemale_a` ships two rungs (blocks 2110 and 4587). Check both ASET words
+  ([`aset_format.md`](../aset_format.md), `AsetEntry::is_single_block()`).
 
 **Any "it renders fine" verdict taken from a distant screenshot is not evidence. Get close.**
 
-**Source.** `memory/model-lod-block-chain.md` · [`docs/modernization/vehicle_model_spec.md`](../modernization/vehicle_model_spec.md) ·
+**Source.** [`docs/aset_format.md`](../aset_format.md) · [`docs/modernization/vehicle_model_spec.md`](../modernization/vehicle_model_spec.md) ·
 [`tools/wad_simulator/crates/mercs2_smuggler/src/main.rs`](../../crates/mercs2_smuggler/src/main.rs)
 
 ---
@@ -242,28 +257,36 @@ non-first sub-strip.
 Verify with `cargo run -p mercs2_probe --bin mesh_probe -- 0x<hash>` — it dumps the full per-group
 PRMT material list and the post-fix draw count / distinct diffuse names.
 
-**Source.** `memory/multi-material-draw-groups.md`
+**Source.** the `mesh_probe` dump above ·
+[`valid_model_structure_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/valid_model_structure_map.md) §2 (the `PRMT` record)
 
 ---
 
 ## Trap 7 — Your reskin makes the game hang on the loading screen (not crash — hang)
 
-**The symptom.** You replaced a texture's `BODY` in place. World load never finishes. It is a
-**hang**, not a crash, so there is no faulting address to chase.
+**The symptom.** You replaced a texture's `BODY` in place, or shipped it in a block whose ASET row still
+names finer rungs. The world load never finishes (a hang, with no faulting address), or the texture
+faults at `0x750BD9`, comes out 1×1 or garbled, or samples black.
 
 **Why.** **9,562 of 13,339** retail textures are **streamed**. The inline BODY is only a small
 resident *tail* — a 1024² map can ship as a 32×32 stub — and the real mips live in *other blocks*
 entirely (the finer c3-cell LOD blocks of the texture's own subtree; each carries a lone `BODY`
 UCFX chunk = exactly one finer mip level, with no INFO/NAME).
 
-So you cannot reskin by overwriting the donor's body in place. A short BODY makes the engine
-over-read → `BUFFER_TOO_SMALL` → world-load livelock.
+So you cannot reskin by overwriting the donor's body in place. Which mips a rung's `BODY` holds comes
+from the four masks in `INFO[26..34]`, and the reader copies them with a bare `memcpy`: a body that
+disagrees with its mask faults or corrupts the texture. The body's size reaches no buffer sizing and
+cannot stall the load ([`format_reference.md`](../format_reference.md) §4.3 lists each case).
 
-**The fix.** Publish a **fully-resident** container under the same hash:
-`INFO[26..32] = 0`, `0xFFFF` sentinel at offset 32, and `BODY` = the exact `linear_mip_chain_size`.
-Fully-resident means read inline: no mip streaming, no livelock. This is what the shipped
-mattias_v5 / Obama skins do. Encode with [`tools/dds_to_ucfx_texture.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/dds_to_ucfx_texture.py) (or
-`mercs2_formats::texture::build_resident_texture`).
+What stalls the load is a rung. Rungs install coarsest first and one that arrives early is re-queued, so
+every block an ASET row names must hold the asset exactly once; a row whose `_P001`–`_P003` words still
+name base blocks that do not hold it is the hang (**M0001**; `aset_refcheck` finds it).
+
+**The fix.** [`replace_texture`](manifest_format.md#replace_texture), which ships a **fully-resident**
+container under the same hash: `INFO[26..32] = 0` (no finer rung holds a mip), the `_P000` mask at
+offset 32 = `0xFFFF`, and `BODY` = the exact `linear_mip_chain_size`
+(`mercs2_formats::texture::build_resident_texture`). The container is `{NAME, INFO, BODY}`: one
+without its `NAME` chunk loads and never binds, so the model samples black (wad commit `4691fbf`).
 
 Downscale sources to power-of-two, 1024² is the working default (2048² max). **Upscaling is not
 supported** — the dimensions are baked into the container's INFO.
@@ -284,10 +307,11 @@ supported** — the dimensions are baked into the container's INFO.
 **Bonus trap: shared textures.** `pmc_hum_chris_ub` is used by **both** `pmc_hum_chris` and
 `pmc_hum_mattias_v2` — reskinning it silently changes Mattias's Vacation outfit. Likewise
 `al_veh_tank_m1a1_dm` is used by the **m1a2** model. Check what else uses a texture before you
-touch it.
+touch it: `mercs2_probe --bin tex_users -- <texture>`.
 
-**Source.** `memory/modkit-merge-wardrobe-textures.md` · `memory/texture-high-mip-streaming.md` ·
-[`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md) §1 Stage B
+**Source.** [`docs/format_reference.md`](../format_reference.md) §4.3 ·
+[`crates/mercs2_formats/src/texsize.rs`](../../crates/mercs2_formats/src/texsize.rs) (the retail counts) ·
+[`world_streaming_spec.md`](../modernization/world_streaming_spec.md) (the finer mips)
 
 ---
 
@@ -303,7 +327,9 @@ it does **not** check that the read fits.
 
 So if `packed_field` is stale, too small, or byte-swapped:
 - **Under-claimed** → the read span exceeds the allocation → `STATUS_BUFFER_TOO_SMALL`
-  (`0xC0000023`) → the streaming node never reaches ready state 4 → **livelock**.
+  (`0xC0000023`) → the node's read never completes → **livelock**. (The page record's status nibble
+  has no "ready" value: 1 queued, 2 reading, 3 read, and 4 is the cancel that `0x875620` writes over a
+  dropped rung's finer blocks.)
 - **Hardcoded to 1** → a 32 KB buffer for any block → every block over 32 KB **overruns the heap**.
   This was a real, shipped library bug: `PatchBlock::new` left `packed_field = 1` while every
   *binary* recomputed it. The wardrobe's `scripts_vz` block is **49 pages** — it would have been
@@ -329,8 +355,9 @@ from the decompressed size; `wad_builder merge-blocks` **bumps it up** if the so
 only remove blocks). Use `PatchBlock::from_decompressed(...)` in library code, never
 `PatchBlock::new`.
 
-**Source.** `memory/engine-streaming-buffer-sizing-chain.md` ·
-`memory/modkit-merge-wardrobe-textures.md` · [`tools/wad_simulator/docs/cli/wad_builder.md`](../cli/wad_builder.md)
+**Source.** `FUN_00875760` (the page count), `FUN_00875B00` (the allocation and read), `FUN_008739E0` ·
+[`render_core_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/render_core_code_map.md) §8 ·
+[`docs/cli/wad_builder.md`](../cli/wad_builder.md)
 
 ---
 
@@ -351,15 +378,15 @@ Verified across **53,765 chunks at 100% match**. Any byte edit requires a recomp
 question in the corpus (Mercs1's source had no such check, so it may be build-only). The project's
 standing rule is **emit a correct JAMCRC anyway** — never rely on the engine not checking.
 
-**Coverage note:** the corpus records two readings of the span — "everything **before** the trailing
-`CSUM` tag" and "everything **through** the tag inclusive". Both appear in verified notes. The
-practical answer is: don't hand-roll it. Every `wad_builder` write path recomputes and re-verifies
+**The span** is everything **before** the trailing `CSUM` tag, the tag excluded: all 7,932 containers of
+retail blocks 29, 3121, 3183, 3185 and 3565 match that way and none matches with the tag included. Don't
+hand-roll it: every `wad_builder` write path recomputes and re-verifies
 CSUMs against its own output before touching disk, and `wad_builder identity-test --block <bin>`
 is the oracle — it proves the parse/serialize/CSUM model reproduces a real block byte-for-byte
 *before* you edit anything.
 
-**Source.** [`docs/modding_deep_dive.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/modding_deep_dive.md) · [`docs/reverse_engineer/valid_model_structure_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/valid_model_structure_map.md) ·
-`memory/model-injection-full-checklist.md` §3 · [`tools/wad_simulator/docs/cli/wad_builder.md`](../cli/wad_builder.md) ·
+**Source.** [`docs/format_reference.md`](../format_reference.md) §4.0 · [`docs/modding_deep_dive.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/modding_deep_dive.md) ·
+[`docs/cli/wad_builder.md`](../cli/wad_builder.md) ·
 [`docs/ui/shell_menu_lua_anatomy.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/ui/shell_menu_lua_anatomy.md)
 
 ---
@@ -381,6 +408,7 @@ the engine already accepts. Preserve the donor's decl, material binding, shader,
 HIER; swap only geometry (STRM/IBUF/PRMG/PRMT) + texture hashes, and recompute bounds + CSUM. Your
 appearance stays 100% novel; only the scaffolding is inherited.
 
+- A `.glb` in a Shipment → [`add_model`](manifest_format.md#add_model) (`donor:` names the template)
 - Rigid single mesh → `inject_static <template.ucfx> <mesh.blob> <out.ucfx> --name-hash 0xHASH`
 - Multi-part vehicle → `inject_parts <template.ucfx> <out.ucfx> --name-hash 0xH --part <mesh>:<group>:<node>:<mtrl_idx>[:spin] ...`
 
@@ -403,12 +431,14 @@ and `Mtrl_Parse` reads `+8` of a null entry. See
 **Related destructible trap.** Most buildings and all vehicles are destructibles — a `SWIT` node
 swap where each mesh group carries **twin/multi PRMT records** (a state/LOD pair). A converter that
 **collapses PRMT to one record** makes the state machine read off the end → AV into `CSUM` at
-`0x00478E43` **at model instantiation**. `gltf_to_ucfx_model.py` now preserves the donor's PRMT
-record count. `wad_simulator` does **not** catch this — it only shows up in-game.
+`0x00478E43` **at model instantiation**. A breakable supply crate re-packed to one mesh and one PRMT
+record loaded and spawned, then crashed **when hit** at `0x00478F2A`: the state machine swaps in the
+pieces then. Keep the donor's PRMT record count
+([`gltf_to_ucfx_model.py`](../../scripts/mesh-pipeline/gltf_to_ucfx_model.py) does). `wad_simulator` does **not** catch this — it only shows up in-game.
 
-**Source.** `memory/from-scratch-models-rejected-conform-to-template.md` ·
-[`docs/reverse_engineer/valid_model_structure_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/valid_model_structure_map.md) · `memory/asset-injection-playbook.md` ·
-[`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md) §1 Stage A
+**Source.** [`docs/reverse_engineer/valid_model_structure_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/valid_model_structure_map.md) ·
+[`docs/shader_store_format.md`](../shader_store_format.md) ·
+[`loadprobe`'s known crashes](../../crates/loadprobe/src/phases.rs)
 
 ---
 
@@ -424,29 +454,24 @@ triangles) and zeroing its PRMT draw-counts. Never resize the buffers to zero.
 `wad_builder unwrap-mesh --block <bin> --out <bin> [--drop-slots]` exists specifically to fix the
 zero-size vertex-buffer crash on static-`MESH` sub-meshes inside a skinned character.
 
-**Source.** `memory/model-injection-full-checklist.md` §3 ·
-[`tools/wad_simulator/docs/cli/wad_builder.md`](../cli/wad_builder.md)
+**Source.** [`docs/cli/wad_builder.md`](../cli/wad_builder.md) ·
+[`crates/wad_builder/README.md`](../../crates/wad_builder/README.md) ·
+[`d3d_resource_pool.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/d3d_resource_pool.md)
+§2 (`0x85C8D0` is the v1.0 vertex-buffer tracker reached with a NULL buffer)
 
 ---
 
 ## Trap 12 — Your character skin hangs the wardrobe preview (a count field, not a crash)
 
-**The symptom.** Textures resident, model loads, and then the wardrobe preview **hangs**. Live
-trace showed the main thread spinning forever in `FUN_005A0B60` — an open-addressing hash-table
-probe over a **1024-slot table that is 100% full**, so the linear probe visits every slot and never
-finds an empty terminator.
+**The symptom.** Textures resident, model loads, and then the wardrobe preview **hangs** in
+`FUN_005A0B60`.
 
-**Why.** A novel model structure that the converter **mis-formatted** (bad byte-swap, wrong-assumed
-field size) yields a **bogus COUNT**, the engine over-inserts, and a fixed resource hash table
-overflows. In the Sarah case the material counts were sane (3,3,3,1…) so it was *not* MTRL — the
-suspect was the geometry/group chunks (PRMG/STRM/IBUF/SEGM counts) of structures novel to that
-model (glasses, eyelashes, hair).
+**Why.** `0x5A0B60` is a hash lookup over a fixed table of 1,024 slots (`and eax,0x3FF`; keys at
+`+0x2000`). The probe ends only on the key or on a **zero** key, so when all 1,024 slots are used, a
+lookup of a key that is not there never returns. What fills the table is not established; every
+resource a screen has loaded at once counts, so a smaller resident set is the first thing to try.
 
-**The generalisable rule:** **any count field that reads huge is a hang, not a crash.** When the
-game hangs rather than faults, go looking for a count/size field the converter got wrong — not for
-a faulting pointer.
-
-The known concrete instance of this class: the `MTRL` `u16` texture-count at on-wire offset **106**,
+A related fault is a count field the converter got wrong: the `MTRL` `u16` texture-count at on-wire offset **106**,
 transposed by a blanket u32 swap. `Mtrl_Parse FUN_00858790` reads it as a u16 and writes `count`
 12-byte `{hash, 0xF011157A, 0}` records into a **fixed 10-slot array** at `material + 0xac` — so a
 valid count (≤10) becoming `0x0400` overruns into the pool arena → AV `0x0084DD5B`. Fix with
@@ -455,7 +480,7 @@ valid count (≤10) becoming `0x0400` overruns into the pool arena → AV `0x008
 MTRL on-wire layout, for reference:
 `[u32/f32 × 26 = 104B][u16 flags @104][u16 count @106][u32 hash × count @108][u32 × 2 tail]`
 
-**Source.** `memory/sarah-dlc-port-and-skin-pipeline.md` · [`docs/streaming_livelock_analysis.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/streaming_livelock_analysis.md) §1 ·
+**Source.** `0x5A0B60`–`0x5A0BB1` (v1.0) · [`docs/streaming_livelock_analysis.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/streaming_livelock_analysis.md) §1 ·
 [`docs/reverse_engineer/asset_formats_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/asset_formats_code_map.md) §4.1
 
 ---
@@ -478,14 +503,14 @@ Drop `scripts_vz` and the model is still in the WAD, still correct, still valida
 hands you Fiona's stock car, **because nothing ever asks for the tank**. The spawn redirect and the
 model are two independent halves of one feature.
 
-**The fix.** Always **diff the block PATHS** after a rebuild, never just the count — a dropped
-script block and an added texture both land on "8 blocks":
+**The fix.** Declare both halves in one Shipment (the model or placement, and the `patch_lua` or
+`add_shop_item` that asks for it), so they build and install together. When comparing WADs, **diff the
+block PATHS**, never just the count — a dropped script block and an added texture both land on
+"8 blocks":
 
 ```bash
 wad_builder list-blocks --patch-wad <new>.wad     # compare paths against the last good WAD
 ```
-
-**Source.** [`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md) §5.1
 
 ---
 
@@ -497,12 +522,9 @@ wad_builder list-blocks --patch-wad <new>.wad     # compare paths against the la
 **Why.** Naive per-hash last-wins resolution splits a mod apart. A real mod is a **set** of blocks
 (see Trap 13) and it only means anything as a whole.
 
-**The fix (modkit's model, worth copying).** Each operation emits one **`ClaimGroup`**, resolved
-**all-or-nothing**: identical claim sets → clean override; strict subset → allowed only if the
-overrider is `atomic: false`; **proper partial overlap → hard build error** (there is no correct
-automatic answer). Load order is **LAST-wins** — the engine's rule, and MO2/Vortex's.
-
-**Source.** `memory/modkit-merge-wardrobe-textures.md`
+**The fix.** Ship Shipments. `qm` gives every claim a class and refuses two Shipments that claim one
+target in a class that cannot be shared (**M0207**) before anything is built
+([Composition](manifest_format.md#composition)).
 
 ---
 
@@ -517,7 +539,7 @@ Or: two skin mods are installed and only one of them exists.
   outfits lives in a binary format. If you don't add an entry, the game never asks for your model.
 - `Player.SetOutfit` takes a **name string**, which it runs through `pandemic_hash_m2` → ASET. So
   **only named models work.** A perfectly good, well-rigged, unnamed model is *unusable* as a
-  wardrobe skin — 16 such models exist in retail.
+  wardrobe skin.
 - Two mods each shipping their own compiled `scripts_vz` block **silently annihilate each other**
   (per-hash last-wins: one whole block replaces the other).
 
@@ -541,10 +563,10 @@ hero animations play on it. Detect it by comparing HIER bone-hash sets against t
 *intersection*, or one hero's private extras become fake requirements. Retail has **127 models ≥50%
 rig, 25 at 100%**.
 
-Deploy the edit with `wad_builder build-skin --patch-wad <wad> [--script wifpmcinterior] --luac <new.luac> --out <wad>`.
+For a scratch test of one script, `wad_builder build-skin --patch-wad <wad> [--script wifpmcinterior] --luac <new.luac> --out <wad>` swaps its bytecode.
 
-**Source.** `memory/modkit-merge-wardrobe-textures.md` ·
-[`docs/mercs2-luacd/src/vz/wifpmcinterior.lua`](../../crates/mercs2_script/corpus/mercs2-luacd/src/vz/wifpmcinterior.lua) · [`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md) §1 Stage D
+**Source.** [`wifpmcinterior.lua`](../../crates/mercs2_script/corpus/mercs2-luacd/src/vz/wifpmcinterior.lua) ·
+[`mrxplayer.lua`](../../crates/mercs2_script/corpus/mercs2-luacd/src/resident/mrxplayer.lua)
 
 ---
 
@@ -554,12 +576,10 @@ Deploy the edit with `wad_builder build-skin --patch-wad <wad> [--script wifpmci
 
 **Why.** A bone is a **HIER node** (176 bytes; `+0` = `pandemic_hash_m2(name)`). The same node type
 is used for deform bones, hardpoints, attach points and destruction pieces — there is no separate
-ragdoll/Havok skeleton. The name is a one-way 32-bit hash, and brute force is **proven futile**: no
-affix+wildcard grammar is enriched above the collision null. Do not re-run it.
+ragdoll/Havok skeleton. The name is a one-way 32-bit hash, so a match alone names nothing.
 
-**The fix — the census already exists. Don't re-derive it.** All **1,314 distinct HIER node hashes**
-across every model in `vz.wad` + `vz-patch.wad` are enumerated in [`docs/data/bone_census.csv`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/data/bone_census.csv)
-(**338 named**). Report: [`docs/reverse_engineer/bone_census.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/bone_census.md).
+**The fix — the census already exists. Don't re-derive it.** [`docs/data/bone_census.csv`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/data/bone_census.csv)
+has **10,199 distinct HIER node hashes**, 5,014 of them with a name and its source. Report: [`docs/reverse_engineer/bone_census.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/bone_census.md).
 
 ```bash
 cargo run -p mercs2_probe -- bone-census [names.txt] [--csv <path>] [--wads a.wad,b.wad]
@@ -584,7 +604,7 @@ The confirmed grammar:
   witness anywhere** — they are hash-only guesses. The *families* are real; the leaf words are not.
   **Do not cite them as fact.**
 
-**Source.** `memory/model-hier-bone-naming.md` · [`docs/reverse_engineer/bone_census.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/bone_census.md) ·
+**Source.** [`docs/reverse_engineer/bone_census.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/bone_census.md) ·
 [`docs/data/bone_census.csv`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/data/bone_census.csv)
 
 ---
@@ -595,16 +615,16 @@ The confirmed grammar:
 
 **Why.** Sliding your geometry sideways to meet the donor's node ring displaces it. Also: fitting
 X/Z to the donor's **AABB centre** is wrong — the AABB centre is *not* the centreline. One
-protruding fitting skews it (the ztz98's box centre is `+0.168` while every rig node sits at `X = 0`).
+protruding fitting skews it.
 
 **The fix.** **Move the NODES to your model, not your model to the nodes.**
 `inject_parts --node-at <node>:<x>,<y>,<z>` rewrites a HIER node's local matrix (the subtree
 follows). Fit X/Z to the donor's **ORIGIN**.
 
-And do not waste time on f16 vertex precision: max round-trip error at tank scale is **1.3 mm**
-(mean 0.22 mm). It is not your problem.
+And do not waste time on f16 vertex precision: between 2 m and 4 m from the origin an f16 step is
+1.95 mm, so a coordinate is off by at most 0.98 mm. It is not your problem.
 
-**Source.** `memory/model-injection-full-checklist.md` §5, §6
+**Source.** [`docs/cli/inject_parts.md`](../cli/inject_parts.md)
 
 ---
 
@@ -666,7 +686,10 @@ cargo run -p mercs2_probe --bin texcmp -- 0xMODEL            # resident-vs-hires
 will confidently tell you "0 matches" for a string that is definitely in the data. The content-side
 counterpart is `cargo run -p mercs2_probe --bin block_content_grep -- <needle> [--swap]`.
 
-### Build a model container (conform — see Trap 10)
+### Build a model container by hand (conform — see Trap 10)
+
+A `.glb` needs none of this: `add_model` conforms it. These make a container for a multi-part vehicle,
+or one to take apart.
 
 ```bash
 # Rigid single mesh into a static/vehicle template
@@ -687,31 +710,86 @@ block_neuter <block.bin> <out.bin>          # for SUB-ENTRY rungs with no ASET r
 (`inject_static`, `inject_parts`, `lod_neuter`, `block_neuter` are bins of the `mercs2_formats`
 crate: `cargo run -p mercs2_formats --bin inject_parts -- ...`.)
 
-### Package it into a patch WAD
+### Package it as a Shipment
 
-```bash
-# Override an existing model by hash (the easy, proven path)
-smuggler --source-wad vz.wad --block-index 3565 \
-  --inject-container custom.ucfx --output output/parts/tank.wad
+A mod is a Shipment: a `manifest.yaml` and a `src/` folder that `qm` checks and builds into a patch WAD.
+[`manifest_format.md`](manifest_format.md) is the reference; `qm kinds` lists every kind.
 
-# --exact-block is the ONLY way to reach a vehicle's finer LOD rungs
-smuggler --source-wad vz.wad --exact-block --block-index 3565 \
-  --inject-container ct.ucfx \
-  --inject-block "scripts_vz:scripts_vz_ztz.bin" \
-  --inject-extra "0x21A2AFD1:27:skin.bin" \
-  --output output/parts/ztz98.wad
+| you have | kind | it needs |
+|---|---|---|
+| a `.glb` / `.gltf` of a prop or vehicle body | [`add_model`](manifest_format.md#add_model) | `name`, `model`, `donor`; `textures:` (PNG) for its own skin; `extras.pixel_shader` in the glTF (below). Rigid: one donor draw group (`group:`). `retarget:` takes the skinned path |
+| a `.glb` of a character | [`add_outfit`](manifest_format.md#outfits-are-generated-by-the-link) | `name`, `slug`, `display`, `wearer`; `retarget:` for a rigged mesh |
+| a finished container of any type (`.ucfx`) | [`level_asset`](manifest_format.md#level_asset) | `level` (`vz` for the main campaign), `type`, `name`, and `rungs` (each a `block` and a `file`, `_P000` first). `level: vz` only **adds**: a name and type `vz.wad` holds is refused |
+| a replacement for a texture the game ships | [`replace_texture`](manifest_format.md#replace_texture) | `target`, `image` (PNG, the target's own dimensions) |
+| something that should stand in the world | [`add_placement`](manifest_format.md#add_placement-and-add_layer) | `layer`, `entity` (key, model, position, yaw) |
+| something for sale | [`add_shop_item`](manifest_format.md#add_shop_item) | `id`, `name`, `icon`, `shops`, a behaviour |
 
-# A from-scratch asset that overrides nothing (needs its own ASET row — see Trap 1)
-smuggler --source-wad vz.wad --extra-only \
-  --inject-extra "0xDEADBEEF:19:model.bin" --output output/parts/new_model.wad
+A new crate and one placed in the world:
+
+```yaml
+# my-crate/manifest.yaml
+format: 2
+shipment: { name: my-crate, version: 1.0.0, target: retail, authors: [me], description: A crate. }
+contributions:
+  - kind: add_model
+    name: my_crate
+    model: src/crate.glb
+    donor: global_barrela
+    textures:                    # a map left out keeps the donor's: the barrel's dents on your crate
+      diffuse: src/crate_dm.png
+      specular: src/crate_sm.png
+      normal: src/crate_nm.png
+  - kind: add_placement
+    layer: vz_state_pmccon004
+    entity: src/crate.yaml
 ```
 
-Type ids for `--inject-extra`: **19 = model, 27 = texture, 35 = script**.
+```yaml
+# my-crate/src/crate.yaml
+- key: "0x0F00A001"
+  model: my_crate
+  pos: [1240.5, 12.0, -880.25]
+```
 
-`smuggler` was formerly called `cube_mod` ([`docs/cube_mod_poc.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/cube_mod_poc.md) is the enabling RE writeup; same
-CLI). It reads the source WAD, rebuilds the block, sges-compresses and emits a patch WAD with only
-the overridden/added blocks + their ASET entries — **nothing is ever injected into `vz.wad` itself.
-Reverting a mod = delete `vz-patch.wad`.**
+The barrel's material has a diffuse, a specular and a normal map, and retail draws that set with fifteen
+pixel shaders, so the model says which one it wants (else `qm build` stops with M0235). In
+`src/crate.glb`, the glTF's `materials` carry it as `extras`:
+
+```json
+"materials": [{ "extras": { "pixel_shader": "PgDiffSpecNormFP" } }]
+```
+
+[`manifest_format.md`](manifest_format.md#which-pixel-shader-and-how-to-declare-it) says which donors need
+it, how to find the name and how to put `extras` in a `.glb`.
+
+```bash
+qm lint  my-crate                     # no game needed; the shader is checked by the build
+qm build my-crate                     # -> my-crate/_build/my-crate.wad
+qm link  my-crate other-mod --out set # several Shipments: one set of linked blocks
+```
+
+`crates/mercs2_quartermaster/tests/cli_retail.rs` (`the_field_guide_example_builds`) lints and builds this
+example. A build recomputes the page counts, CSUMs and ASET rows (Traps 1, 8, 9) and checks the WAD before
+writing it. **Nothing is ever injected into `vz.wad` itself.**
+
+### `smuggler`: a scratch patch WAD
+
+[`smuggler`](../cli/smuggler.md) makes a test WAD out of one container, with no Shipment, to load in the
+Workshop or the game while working on the container itself:
+
+```bash
+# Override an existing model by hash
+smuggler --source-wad vz.wad --block-index 3565 \
+  --inject-container custom.ucfx --output scratch/tank.wad
+
+# --exact-block is the ONLY way to reach a vehicle's finer LOD rungs
+smuggler --source-wad vz.wad --exact-block --block-index 5335 \
+  --inject-container ct_P001.ucfx --output scratch/ztz98_p001.wad
+
+# An asset that overrides nothing, with its own ASET row (19 = model, 27 = texture, 35 = script)
+smuggler --source-wad vz.wad --extra-only \
+  --inject-extra "0xDEADBEEF:19:model.bin" --output scratch/new_model.wad
+```
 
 ### Edit blocks and whole WADs
 
@@ -733,9 +811,8 @@ containing "tex").
 
 ### Also available
 
-- **`mercs2-modkit`** — a Tauri/Vue GUI (separate repo, `C:\Users\Shadow\Desktop\mercs2-modkit`) that
-  wraps this: mod merging with ClaimGroups, the wardrobe, texture swap/browse, a 3D "where does this
-  texture land" viewer with UV overlay, and WAD deploy/undo. `memory/modkit-merge-wardrobe-textures.md`.
+- **`mercs2-modkit`** — a Tauri/Vue GUI (separate repo) that installs Shipments and deploys and undoes
+  the built WADs.
 
 ---
 
@@ -743,11 +820,11 @@ containing "tex").
 
 ```bash
 # 1. Offline: does it violate anything the simulator can see?
-wad_simulator --wad output/data/vz-patch.wad --base-wad vz.wad --skip-audio
-#    → expect VERDICT clean, 0 violations, model issues=0, ASET hash ownership verified
+wad_simulator --wad my-crate/_build/my-crate.wad --base-wad vz.wad --skip-audio
+#    → last line `VERDICT: PASS — no fatal findings (install ring, ASET, consumption)`, exit 0
 
 # 2. Confirm the artifact you tested is the artifact you shipped — BY HASH, not size/mtime.
-sha256sum output/data/vz-patch.wad
+sha256sum my-crate/_build/my-crate.wad
 
 # 3. Boot, then score the log with loadprobe — never by eye.
 #    (0x874E7D is a hard-close, not a crash; loadprobe knows this and you don't.)
@@ -763,9 +840,7 @@ Three standing rules:
    actually read back.
 3. **Get close.** A distant screenshot is not evidence (Trap 5).
 
-**Source.** [`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md) §5 ·
-`memory/verify-artifacts-by-hash-not-size-mtime.md` ·
-`memory/loadprobe-tool-and-0x874e7d-hardclose.md` · `memory/model-injection-full-checklist.md`
+**Source.** [`docs/cli/wad_simulator.md`](../cli/wad_simulator.md) · [`docs/cli/loadprobe.md`](../cli/loadprobe.md)
 
 ---
 
@@ -777,24 +852,28 @@ Three standing rules:
 | `0x00858DB8` | `Mtrl_Parse` pixel-shader key not registered — made-up key, or `tex_count` disagrees with the hashes | 10 |
 | `0x0084DD5B` | MTRL texture-count overrun of the fixed 10-slot array | 12 |
 | `0x004CC064` | Engine rejected a hand-authored (from-scratch) UCFX container | 10 |
-| `0x00478E43` | PRMT records collapsed to one on a destructible → state machine reads off the end | 10 |
-| `0x0085C8D0` | Zero-size vertex buffer (a group whose buffers you emptied) | 11 |
-| `STATUS_BUFFER_TOO_SMALL` (`0xC0000023`) → **livelock/hang** | `packed_field` page count wrong, or a streamed texture body too short | 7, 8 |
-| **Hang** (no fault) in `FUN_005A0B60` | A bogus count field overflowed a fixed 1024-slot hash table | 12 |
+| `0x00478E43`, `0x00478F2A` (on hit) | PRMT records collapsed to one on a destructible → state machine reads off the end | 10 |
+| `0x004719C0` | A resident container with no `HIER` (sourced from a finer rung) | 5 |
+| `0x00750BD9` | A texture rung whose mask names mips and whose `BODY` is empty | 7 |
+| `0x0085C8D0` | Zero-size vertex buffer (a group whose buffers you emptied), or a failed `CreateVertexBuffer` | 11 |
+| `STATUS_BUFFER_TOO_SMALL` (`0xC0000023`) → **livelock/hang** | `packed_field` page count wrong | 8 |
+| **Hang** (no fault) in `FUN_005A0B60` | A fixed 1024-slot hash table with no empty slot | 12 |
 | `0x874E7D` | **Not a crash** — a hard-close / force-quit | — |
 
 ---
 
 ## Adjacent knobs (not traps, but you will ask)
 
-- **`data/cdbsizes.ini`** presizes the engine's ECS component pools. A copy is at
-  [`docs/game_config/`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/tree/main/docs/game_config). Doubling the actor/population/vehicle pools has been applied to a live
-  install alongside `LARGE_ADDRESS_AWARE` on the three exes — but that was **not launch-tested**,
-  and the per-frame CPU cost and the crowd *density* question are both still open.
-  Sources: `memory/cdbsizes-component-pool-config.md`, `memory/entity-density-config-plus-laa-patch.md`.
-- **`ViewDistance` is fog only.** Its sole reader is the fog function `FUN_007140b0`; the menu
-  getter is a `return 1` stub. If you are trying to see further, that setting is not the lever.
-  Source: `memory/viewdistance-is-fog-only.md`, [`docs/reverse_engineer/render_distance_and_density_levers.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/render_distance_and_density_levers.md).
+- **`data/cdbsizes.ini`** presizes the engine's ECS component pools. It is a presize, not a cap: a full
+  pool grows by a page. A copy and its reading are at
+  [`docs/game_config/`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/game_config/README.md).
+- **`ViewDistance` is the camera far plane.** `FUN_007140B0` copies the camera's near, far and fov into
+  the view block and, when far is the sentinel 2400.0 (`[0xBEAEF8]`), replaces it with
+  `ViewDistance · 0.01 · 2000 + 400` metres (`[0xB97EEC]`, `[0xD2D8BC]`, `[0xBA874C]`): 2400 m at the
+  stock 100. `FUN_004665E0` stores it in the per-view record (`+0x54`) and the projection builder
+  `0x858F3C` builds the matrix from it (`0x85901F` loads it, `0x85921D`–`0x859239` forms `f / (f − n)`).
+  It moves no residency: objects wake and sleep by their own `HibernationControl`
+  ([`render_distance_and_density_levers.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/render_distance_and_density_levers.md)).
 
 ---
 
@@ -802,29 +881,16 @@ Three standing rules:
 
 - **Whether CSUM is enforced at runtime** is still an open question in the corpus (Trap 9). Emit a
   correct one regardless.
-- **The exact CSUM byte span** (before the `CSUM` tag vs. through it inclusive) is recorded both
-  ways in verified notes. Use the tools; don't hand-roll it.
-- **Skinned custom-model import** (weight transfer) — **now solved for characters** (2026-08-02); the
-  old "renders rigid, bound to bone 0 (A-pose)" limitation is lifted. A foreign skinned character
-  retargets onto a hero donor (`retarget:` on `add_outfit`) and renders **deformed + animated**. The
-  last holdout was **dense foreign rigs (>48 distinct bones)**: they are forced onto the multi-group
-  balanced-split injector, which neuters donor host groups and renders **unstably** (culls/teleports on
-  camera rotation). Fix — `add_outfit single_group: true` — skips donor transfer and forces the whole
-  mesh into **one** host group on its own retargeted weights (RuMerc1: 53 bones/5 groups → 40 bones/45
-  slots/1 group, shipped + persisted + rendered in-game; commit `b02a605`). Custom skins on the
-  injected character bind once shipped **fully-resident** (Trap 7 / `build_resident_texture`, commit
-  `4691fbf`) — a block missing its NAME chunk/`0xFFFF` sentinel loads but never binds → samples black.
-  Still true structurally: **BLENDINDICES are per-group palette-relative** — they index the group's
-  `INFO(56)` range-table concat, *not* the global HIER. Residual costs of `single_group`: per-material
-  textures collapse to one **baked diffuse atlas**, and donor-resampled limb polish is skipped. **Not
-  proven beyond characters** — `retarget` is character-only (humanoid Role → hero); arbitrary skinned
-  props/vehicles still take the template-conform geometry path. Sources:
-  [`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md) §Stage A′, `memory/dense-foreign-rig-needs-single-group.md`,
-  `memory/injected-texture-missing-name-chunk.md`, `memory/blendindices-per-group-palette.md`,
-  `memory/cj-foreign-model-import.md`.
+- **Skinned import beyond characters.** `retarget:` maps a humanoid rig onto a hero's
+  ([the skinned path](manifest_format.md#retarget--the-skinned-path-add_model-add_outfit)); an arbitrary
+  skinned prop or vehicle takes the rigid conform path. A skin whose weights name more than 48 bones is
+  split across donor draw groups; [`single_group:`](manifest_format.md#single_group-add_outfit) packs it
+  into one instead, at the price of one baked diffuse atlas. Either way **BLENDINDICES are per-group
+  palette-relative**: they index the concatenation of the group's `INFO(56)` bone ranges, not the global
+  HIER (`FUN_00479D90` uploads each range's matrices in turn).
 - **Texture upscaling is unsupported** — dimensions are baked into the container INFO.
-- **Injecting a new placement into retail `layers_static`** is **untested**, and there is **no
-  COMP-block writer** (`placement.rs` is read-only). Prefer Lua `Pg.Spawn` for new objects.
-  Source: [`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md) §2.5.
-- Retail **strips asset names** on the PC bake; **565 model hashes remain unnamed** and naming them
-  needs a dev/debug build, not a cleverer search. Source: `memory/aset-name-export.md`.
+- **Placing entities in `layers_static`.** `add_placement` takes one named layer; a block path such as
+  `layers_static` is a build error.
+- **16 of the 3,007 retail models have no name** in any of the committed name files
+  (`crates/mercs2_workshop/data/*names*.json` and `aset_names.tsv` against the `model` rows of
+  [`aset_export.csv`](../data/aset_export.csv)). Address those by hash.
