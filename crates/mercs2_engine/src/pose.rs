@@ -439,17 +439,11 @@ pub fn qs_to_local(qs: &QsTransform) -> [[f32; 4]; 4] {
     ]
 }
 
-/// Build the per-bone local transforms for a sampled animation frame. Mercs2 (like most humanoid
-/// skeletal animation) is ROTATION-DRIVEN: bones rotate but their offset from the parent is rigid,
-/// so each driven bone takes the clip's rotation (+scale) with its BIND local translation preserved.
-/// The root's world-space translation (locomotion) is handled separately, so the root stays at its
-/// bind local here — animating in place. Un-driven bones keep their HIER bind local.
-///
-/// This was verified by measurement (`--animdiag`): applying the clip's per-bone TRANSLATION blows
-/// the mesh apart (frame-0 bbox extent 3.3 vs bind 1.9, since small offset errors on near-root bones
-/// compound down the chain), while rotation-only + bind offsets reproduces the bind extent (1.98) as
-/// a correctly posed figure. The rotation convention (`qs_to_local`, quat xyzw, row-vector) is
-/// confirmed correct by the same test.
+/// Per-bone local transforms for a sampled frame with each driven bone's translation held at its bind
+/// offset: rotation (+scale) from the clip, translation from the HIER. The `parent < 0` root and
+/// un-driven bones keep their bind local. Only the `diag` probes use it. Retail does not do this: its
+/// clips carry a translation track and the engine applies the whole transform
+/// (docs/modding/character_kit.md §2), which is what `havok_locals` and the drawn palettes do.
 pub fn animate_locals(
     rig: &[BoneRig],
     sample: &[QsTransform],
