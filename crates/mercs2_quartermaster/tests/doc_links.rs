@@ -10,9 +10,11 @@
 
 mod common {
     pub mod doc_links;
+    pub mod github_anchor;
 }
 
-use common::doc_links::{every_rule, github_anchor};
+use common::doc_links::every_rule;
+use common::github_anchor::github_anchor;
 use std::path::{Path, PathBuf};
 
 /// This repository's root: the crate is `crates/mercs2_quartermaster` in it.
