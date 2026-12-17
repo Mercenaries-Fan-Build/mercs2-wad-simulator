@@ -368,3 +368,139 @@ fn csum_check(c: &[u8]) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::luachunk::{encode, Chunk, Constant, Proto};
+
+    const OP_LOADK: u32 = 1;
+    const OP_GETGLOBAL: u32 = 5;
+    const OP_SETGLOBAL: u32 = 7;
+    const OP_CALL: u32 = 28;
+    const OP_RETURN: u32 = 30;
+    const OP_CLOSURE: u32 = 36;
+
+    fn abc(op: u32, a: u32, b: u32, c: u32) -> u32 {
+        op | (a << 6) | (c << 14) | (b << 23)
+    }
+    fn abx(op: u32, a: u32, bx: u32) -> u32 {
+        op | (a << 6) | (bx << 14)
+    }
+
+    fn proto(source: Option<&str>, code: Vec<u32>, constants: Vec<Constant>, protos: Vec<Proto>) -> Proto {
+        Proto {
+            source: source.map(|s| s.as_bytes().to_vec()),
+            line_defined: 0,
+            last_line_defined: 0,
+            nups: 0,
+            num_params: 0,
+            is_vararg: 2,
+            max_stack: 2,
+            code,
+            constants,
+            protos,
+            line_info: vec![],
+            loc_vars: vec![],
+            upvalues: vec![],
+        }
+    }
+
+    fn s(v: &str) -> Constant {
+        Constant::String(v.as_bytes().to_vec())
+    }
+
+    /// `function f() end`, compiled under the chunk name `lvl`: no imports.
+    fn no_imports() -> Vec<u8> {
+        let f = proto(None, vec![abc(OP_RETURN, 0, 1, 0)], vec![], vec![]);
+        let main = proto(
+            Some("lvl"),
+            vec![abx(OP_CLOSURE, 0, 0), abx(OP_SETGLOBAL, 0, 0), abc(OP_RETURN, 0, 1, 0)],
+            vec![s("f")],
+            vec![f],
+        );
+        encode(&Chunk { endian: Endian::Little, main })
+    }
+
+    /// `import("MrxUtil")`, compiled under the chunk name `lvl`.
+    fn one_import() -> Vec<u8> {
+        let main = proto(
+            Some("lvl"),
+            vec![abx(OP_GETGLOBAL, 0, 0), abx(OP_LOADK, 1, 1), abc(OP_CALL, 0, 2, 1), abc(OP_RETURN, 0, 1, 0)],
+            vec![s("import"), s("MrxUtil")],
+            vec![],
+        );
+        encode(&Chunk { endian: Endian::Little, main })
+    }
+
+    /// Descriptor `d`'s `{tag, offset, size, after, last}`.
+    fn desc(c: &[u8], d: usize) -> (&[u8], u32, u32, u32, u32) {
+        let o = 20 + 20 * d;
+        (&c[o..o + 4], rd_u32(c, o + 4), rd_u32(c, o + 8), rd_u32(c, o + 12), rd_u32(c, o + 16))
+    }
+
+    #[test]
+    fn a_script_without_imports_wraps_into_info_and_binn_only() {
+        let luaq = no_imports();
+        let meta = script_meta::derive("lvl", &luaq).unwrap();
+        let info = meta.info_body();
+        let c = build_container(&meta, &luaq);
+
+        assert_eq!(&c[0..4], b"UCFX");
+        assert_eq!(rd_u32(&c, 4), 20 + 20 * 2, "data_base");
+        assert_eq!((rd_u32(&c, 8), rd_u32(&c, 12)), (0, 0));
+        assert_eq!(rd_u32(&c, 16), 2, "descriptor count");
+        assert_eq!(desc(&c, 0), (b"INFO".as_slice(), 0, info.len() as u32, 1, 0));
+        assert_eq!(desc(&c, 1), (b"BINN".as_slice(), info.len() as u32, luaq.len() as u32, 0, 0));
+        assert_eq!(c.len(), 60 + info.len() + luaq.len() + 8);
+        assert_eq!(&c[60..60 + info.len()], info.as_slice());
+
+        assert_eq!(container_chunk(&c, b"BINN").unwrap(), Some(luaq.as_slice()));
+        assert_eq!(container_chunk(&c, b"DEPS").unwrap(), None);
+        assert!(container_deps(&c).unwrap().is_empty());
+        let decoded = container_info(&c).unwrap();
+        assert_eq!((decoded.name.as_str(), decoded.tail_u16, decoded.tail_u8), ("lvl", 1, 0), "one global, f; no inherits");
+
+        let lay = parse_container(&c).unwrap();
+        assert_eq!(lay.luaq_off, 60 + info.len());
+        assert_eq!(lay.csum_off, c.len() - 8);
+        assert_eq!(lay.binn_body_size as usize, luaq.len());
+        csum_check(&c).unwrap();
+
+        // As the one entry of a block, through the block parser.
+        let block = ScriptsBlock {
+            entries: vec![Entry { name_hash: pandemic_hash_m2("lvl"), type_hash: crate::types::TYPE_HASH_SCRIPT, field_c: SCRIPT_FIELD_C, bytes: c.clone() }],
+        };
+        let parsed = ScriptsBlock::parse(&block.serialize()).unwrap();
+        assert_eq!(parsed.verify_csums().unwrap(), 1);
+        assert_eq!(parsed.entries[0].bytes, c);
+        assert_eq!(parsed.extract_lua(0).unwrap(), luaq);
+        assert_eq!(parsed.find_script_by_name("lvl"), Some(0));
+    }
+
+    #[test]
+    fn a_script_with_an_import_gets_a_deps_chunk_between_info_and_binn() {
+        let luaq = one_import();
+        let meta = script_meta::derive("lvl", &luaq).unwrap();
+        let (info, deps) = (meta.info_body(), meta.deps_body().unwrap());
+        let c = build_container(&meta, &luaq);
+
+        assert_eq!(rd_u32(&c, 4), 20 + 20 * 3, "data_base");
+        assert_eq!(rd_u32(&c, 16), 3, "descriptor count");
+        assert_eq!(desc(&c, 0), (b"INFO".as_slice(), 0, info.len() as u32, 2, 0));
+        assert_eq!(desc(&c, 1), (b"DEPS".as_slice(), info.len() as u32, 5, 1, 0));
+        assert_eq!(desc(&c, 2), (b"BINN".as_slice(), (info.len() + deps.len()) as u32, luaq.len() as u32, 0, 0));
+        assert_eq!(container_deps(&c).unwrap(), vec![pandemic_hash_m2("MrxUtil")]);
+        assert_eq!(container_chunk(&c, b"BINN").unwrap(), Some(luaq.as_slice()));
+        csum_check(&c).unwrap();
+    }
+
+    #[test]
+    fn a_changed_byte_fails_the_csum() {
+        let luaq = no_imports();
+        let mut c = build_container(&script_meta::derive("lvl", &luaq).unwrap(), &luaq);
+        let at = c.len() - 9;
+        c[at] ^= 1;
+        assert!(csum_check(&c).unwrap_err().contains("CSUM mismatch"));
+    }
+}
