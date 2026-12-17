@@ -41,6 +41,17 @@ pub struct Atmosphere {
     pub mie_g: f32,
     /// The entity whose record this is: a region, or [`GLOBAL_ENTITY`]. 0 for a captured moment.
     pub entity: u32,
+    /// The unit direction toward the sun at time 0, on the horizon. The sun's arc is the half circle
+    /// from it over straight up: at time `t`, toward the sun is `cos(π t) · sunrise + sin(π t) · up`
+    /// ([`sunrise`]).
+    pub sunrise: [f32; 3],
+}
+
+/// The direction toward the sun at time 0, in Unreal's axes: `(-cos A, 0, -sin A)` in the game's, A
+/// being [`LIGHT_ANGLE_DEGREES`]. The same fit as [`Setting::atmosphere`]'s sun.
+pub fn sunrise() -> [f32; 3] {
+    let angle = LIGHT_ANGLE_DEGREES.to_radians();
+    space::direction([-angle.cos(), 0.0, -angle.sin()])
 }
 
 /// The component class of an atmosphere setting.
@@ -123,6 +134,7 @@ impl Setting {
             ambient,
             mie_g: self.float("ScatterHGg")?,
             entity: self.entity,
+            sunrise: sunrise(),
         })
     }
 }
@@ -327,6 +339,7 @@ fn parse(table: &str) -> Result<Vec<Capture>, String> {
                 ambient: std::array::from_fn(|face| v3(10 + 3 * face)),
                 mie_g: n[28],
                 entity: 0,
+                sunrise: sunrise(),
             },
         });
     }
@@ -411,6 +424,15 @@ mod tests {
         // A face is its cube colour times the ambient colour.
         assert_eq!(a.ambient, [[color[0] * color[0], color[1] * color[1], color[2] * color[2]]; 6]);
         assert_eq!((a.time, a.mie_g, a.entity), (0.5, 0.7, 7));
+        // The arc from the sunrise direction over straight up gives the sun at any time.
+        for time in [0.1f32, 0.2, 0.5, 0.85] {
+            let (at, theta) = (record(time).atmosphere().unwrap(), std::f32::consts::PI * time);
+            assert!(at.sunrise[2].abs() < 1e-6 && (at.sunrise.iter().map(|c| c * c).sum::<f32>() - 1.0).abs() < 1e-6);
+            let arc = [theta.cos() * at.sunrise[0], theta.cos() * at.sunrise[1], theta.sin()];
+            for (got, want) in at.toward_sun.iter().zip(arc) {
+                assert!((got - want).abs() < 1e-6, "time {time}: {:?} vs {arc:?}", at.toward_sun);
+            }
+        }
         // Time 0.2 with the angle -150 degrees: the capture's direction, game (0.70058, 0.58793, 0.40439).
         let low = record(0.2).atmosphere().unwrap();
         for (got, want) in low.toward_sun.iter().zip([0.70058f32, 0.40439, 0.58793]) {
