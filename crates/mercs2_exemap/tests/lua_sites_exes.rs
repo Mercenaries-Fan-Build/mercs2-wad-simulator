@@ -454,3 +454,20 @@ fn tree_sites_resolve_in_every_reference_build() {
         assert_eq!(s, want, "{id} tree sites");
     }
 }
+
+#[test]
+fn tree_step_sites_resolve_in_every_reference_build() {
+    use mercs2_formats::tree_step_sites::{resolve as resolve_step, TreeStepSites};
+    for (id, v11, bytes) in images() {
+        let s = resolve_step(&Image::from_file(&bytes).unwrap_or_else(|e| panic!("{id}: {e}"))).unwrap_or_else(|e| panic!("{id}: {e}"));
+        // Read with radare2 from the in-world dumps of v10-cracked-pmcbb and v11-patched-securom: the step
+        // (`FUN_004A40C0` in v1.1; the two builds' 0x170 bytes differ only in the addresses they name), the
+        // cursor its round-robin reads, reloads and writes, the batch count it wraps by.
+        let want = if v11 {
+            TreeStepSites { step: 0x4a40c0, cursor: 0x198c884, batches: 0xe8f734 }
+        } else {
+            TreeStepSites { step: 0x4a4060, cursor: 0x198d884, batches: 0xe90734 }
+        };
+        assert_eq!(s, want, "{id} tree step sites");
+    }
+}
