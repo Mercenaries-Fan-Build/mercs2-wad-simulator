@@ -1,15 +1,25 @@
 # Lua binding burn-down — backed vs unbacked
 
-**Status metric (honest):** all 1086 `Required` engine cfuncs across 35 namespaces are installed and
+**Status metric (honest):** all 1092 `Required` engine cfuncs across 37 namespaces are installed and
 callable (`tests/binding_smoke.rs` enforces it), so the game's Lua never faults on a missing binding.
 But *callable ≠ implemented*. Each binding is one of:
 
 - **BACKED** (`b.real`) — wired to a real engine mechanism (`mercs2_ai`/`faction`/`population`/`audio`/
   `ui`/`core`/…), reads real host state, or records a real intent onto a runtime command/event log a
-  system drains. **1058 / 1086** (was 393 at session start). A wrong body here is a bug.
-- **UNBACKED** (`b.stub`) — **28 remain, all genuine faithful no-ops**: the PC-stripped debug menu, the
-  retail asset-dump dev stubs (`Pg.Dump*`), `PrintStateMachine`/`DebugStateMachine`, and the Lua
-  module-system internals. A no-op IS the correct body for these — they are not debt.
+  system drains. **1060 / 1092**. A wrong body here is a bug.
+- **UNBACKED** (`b.stub`) — **32**, sorted by the function pointer in each retail `luaL_Reg` table
+  (pc-v10 image):
+  - **15 faithful no-ops**, registered to the shared no-op `0x006D5640`: `Debug.{LogError,LogWarning,
+    LogInfo,Assert,GetCallstack}`, `ObjectState.{PrintStateMachine,DebugStateMachine}`,
+    `Junk.{Search,DescribeGuid,DumpAssets,DumpAssetsDiff,DumpTextures,DumpAssetMemory,DumpMemory,DumpStats}`.
+  - **17 with a retail body of their own**: `Movie.Start` `0x005C6510`, `.Stop` `0x005C6480`, `.Pause`
+    `0x005C64B0`, `.Resume` `0x005C64E0`; `Object.SetTransformToObject` `0x005CD1F0`;
+    `Junk.SpawnHomingProjectile` `0x005BF860`, `.SpawnWithModel` `0x005BFDF0`, `.GetModelBBoxExtents`
+    `0x005BFF90`, `.IsInstallable` `0x005C0340`; `_SYS._IMPORT` `0x005AE2D0`, `._INHERIT` `0x005AE3B0`,
+    `._DYNAMIC_IMPORT` `0x005AE580`, `._DYNAMIC_REMOVE` `0x005AEA50`, `._MODULEINDEX` `0x005AEB90`;
+    `socket.getaddrinfo` `0x009E294C`, `.getnameinfo` `0x009E2BC6`, `.freeaddrinfo` `0x009E2913`.
+
+`crates/mercs2_script/src/lib.rs` pins the counts (`EXPECTED_REQUIRED`, `EXPECTED_REAL`, `EXPECTED_STUB`).
 
 **How the surface got backed:** ~18 state-model verticals (each a real crate/host mechanism + behavioral
 test — Ai, Vehicle hijack FSM, Sound banks, **HUD widget tree + markers**, render-state, CameraFx,
@@ -47,12 +57,12 @@ Backing a namespace is a vertical, not a binding-file edit:
 
 ## Unbacked surface, grouped by required engine system (priority order)
 
-### 1. HUD — `Hud.*` / `Gui._Marker*` — STATE MODEL DONE (rasterization pending)
+### 1. HUD — `_GuiInternal.*` / `Gui._Marker*` — STATE MODEL DONE (rasterization pending)
 ✅ **Backed**: `mercs2_ui` fleshed out with a real retained-mode **`WidgetTree`** (`widget.rs`:
 container/image/text/sprite/movie/flash/minimap nodes — location/color/visibility/anchoring/children/
 z-order + per-kind data) and a **`MarkerSet`** (`marker.rs`: world blips/tripwires/discs/3D/objective
 markers tracking a location or followed GUID). Wired through the `EngineHost::hud`/`markers` seam:
-- `Hud.*` — create/delete, all widget transform+state setters+getters (`Set*`↔`Get*` round-trip),
+- `_GuiInternal.*` (the cfunc table, registry row 12 `0x00DFD508`; the Lua module `Hud` is built on it) — create/delete, all widget transform+state setters+getters (`Set*`↔`Get*` round-trip),
   parenting + z-order, image texture/rotation/texcoords, text text/font/wrapping/justification/scale
   (+ width/height estimate), sprite/movie/flash/minimap create+state. (real +55)
 - `Gui._Marker*` — add(5 kinds)/remove/location/color/follow/scale/pulse/blip-limit + `AddObjective`;
@@ -106,7 +116,7 @@ VO completion callbacks back into Lua, and `Face.*` facial animation (needs the 
 `FindDesignatorOwner`) + recorded ordnance/plane spawns (`SpawnOrdnance`/`Flyby`/`ConeSpawn`/… → a
 drainable airstrike-request log). Test `game_lua_pg_regions_and_airstrike`.
 Residue (unbacked): model-spawn-by-asset (`SpawnWithModel`/`SpawnHomingProjectile` — need the asset DB
-+ projectile system), install-manager, `GetModelBBoxExtents`/`Search`/`Describe`; `Dump*` family mirrors
++ projectile system), install-manager, `GetModelBBoxExtents`; `Search`, `DescribeGuid` and the `Dump*` family mirror
 retail dev stubs (genuinely-stripped, keep no-op).
 
 ### 6. Vehicle depth — `Vehicle` residue (seat transfer, ammo) — MOSTLY DONE
@@ -148,5 +158,5 @@ Back as the perception + traffic/spawn-list models grow in `mercs2_ai`/`mercs2_p
 ## Genuinely-stripped (stub IS faithful — do not "fix")
 Retail strips these to no-op/return-0 stubs; a no-op here is correct, not debt. Keep documented:
 - `Debug.*` menu (PC ships the shared return-0 stub `0x006D5640`).
-- `Pg.Dump*` / diagnostic dumps (retail dev-only stubs).
+- `Junk.Dump*`, `Junk.Search`, `Junk.DescribeGuid`, `ObjectState.{PrintStateMachine,DebugStateMachine}` (the same stub).
 Everything else above is real work.
