@@ -28,10 +28,8 @@ section below), not a blind live capture.
   guaranteed `WeaponProjectileBase` fields) appear **0×**. So the per-weapon stat *values* are not in
   this chunk; they live in a `vz_state` weapon overlay or a hand-rolled `.rdata` table
   (`combat_vehicle_economy_gaps.md`, `data-defaults.md §1.4`), OR the reflection stream is delta-encoded
-  and the field-mask is unread. The prior memory note [[weapon-definitions-wpn-blocks]] read those node
-  words as "stat floats at fixed offsets" and observed real per-weapon diffs — but those are diffs in
-  LOD/transform node values, and the note itself admitted the offsets "misalign after ~0x100".
-  Naming node words as stats would invent numbers, which this loader refuses to do.
+  and the field-mask is unread. The per-weapon differences among those node words are differences in
+  LOD/transform node values. Naming node words as stats would invent numbers, which this loader refuses to do.
   **CONFIRM-LIVE (the per-weapon stat source):** x32dbg BP on the `WeaponProjectileBase` `CopyFromStream`
   (`PTR_CopyFromStream_00bbe328`) / `FUN_0064a600` while a `wpn_*` block loads, read the freshly-written
   `0x28`-byte record, and cross-ref its `iClipSize`/`RateOfFire` against `stats::schema`. Until then a
