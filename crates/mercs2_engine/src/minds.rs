@@ -35,6 +35,9 @@ use mercs2_physics::hkp::broadphase::BroadphaseHandle;
 use mercs2_physics::hkp::character::HumanPhysicsActor;
 use mercs2_physics::hkp::HavokWorld;
 
+/// The seat kind of a gun seat ([`crate::ai::SeatController::Weapon`]).
+const SEAT_GUN_KIND: u8 = 7;
+
 /// The eyes' height over the feet (`0xBEAE28`, added to the place of the agent at `0x562C7C`).
 const EYES: f32 = 1.3;
 /// The hard point of someone's model that is looked at and aimed at (`Perception` `HardPoint` of every human template
@@ -442,7 +445,6 @@ pub fn think(
                 Person { guid: b.guid, pos: b.point, velocity: Vec3::ZERO, facing: b.facing, upright, relation, visibility: seen, audibility: heard, looked_at, in_view, dead: b.dead }
             })
             .collect();
-        let weapon = weapon_of(world, guids, stream, me.entity);
         let behavior = ai.behavior(handle, stream.ai_behavior(guid).unwrap_or_default());
         let speeds = stream.ai_speeds(guid).unwrap_or(PLAIN_SPEEDS);
         let way = ai.agent(handle).mind.way_wanted().and_then(|w| way_in(stream, asks, guid, me.pos, w));
@@ -458,6 +460,16 @@ pub fn think(
         let seated = sits.filter(|_| !climbs);
         let agent = ai.agent_mut(handle);
         agent.sits(seated.map_or(0, |s| s.0), seated.map_or(KIND_ON_FOOT, |s| s.1.kind()));
+        // A gunner's weapon is the seat's gun (`TurretAttack`, `0x5511C0`). The gun is not joined to an AI rider yet (`seated_gun_step`
+        // joins the hero's only), so he has no weapon in the seat: his rifle is not fired from it, and one log line says so.
+        let weapon = if seated.is_some_and(|s| s.1.kind() == SEAT_GUN_KIND) {
+            if asks.reported.insert(0x55_11C0) {
+                println!("[unported] TurretAttack 0x5511C0: the seat's gun is not joined to a soldier (only the hero's is); the gunner does not fire");
+            }
+            None
+        } else {
+            weapon_of(world, guids, stream, me.entity)
+        };
         let (posture, action) = world.get::<&mercs2_core::HumanState>(me.entity).map(|s| (s.stance, s.action)).unwrap_or((0, 0));
         let own = Own {
             guid,
