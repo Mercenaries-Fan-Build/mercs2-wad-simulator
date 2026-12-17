@@ -4804,6 +4804,16 @@ impl Mercs2Game {
                 }
             }
         }
+        // The removals the streaming step queued (an `Object.Remove` destroy, its delete consumer's deactivate) leave their
+        // actors here, before the link passes read the seated humans: the exe destroys the actor inside that deactivate, so
+        // no pass finds a human whose key the destroy took ([`mercs2_engine::game_world::StreamingWorld::take_removed_human_ops`]).
+        let removed = match &self.stream {
+            Some(sw) => sw.borrow_mut().take_removed_human_ops(),
+            None => Vec::new(),
+        };
+        if let (false, Some(stream)) = (removed.is_empty(), self.stream.clone()) {
+            self.apply_human_ops(ctx.world, &stream, removed);
+        }
         // Animation (idle/walk/run/swim + crossfade) at the fixed tick.
         // (a) The hero + AnimState-driven rigs, over the AssetStore.
         mercs2_engine::scene::animate_assetstore(
