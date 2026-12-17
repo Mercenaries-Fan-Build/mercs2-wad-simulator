@@ -328,10 +328,13 @@ impl HumanCamera {
     /// The camera set on the hero after one of class `before` (`0x719D40`): its yaw is that view's, its pitch parameter the middle
     /// (`0x71A1A9`..`0x71A1B9`, `[0xBBB99C]` = 0.5). After a binocular, human or turret camera (classes 4, 6, 9, `0x71A1AE`..`0x71A1D1`)
     /// `0x71A470` looks for the parameter that keeps the player's aim point instead; not ported: the view's own pitch `down` stands in.
+    /// With no camera before (`None`, the start of play) the parameter is the middle as well: the exe's hero takes it there
+    /// (the clean-load capture's `t` is 0.505 at rest, [`tests::the_capture_pose`]; INFERRED: the class of the camera before
+    /// the first human camera, which is not one of the three).
     pub fn after(before: Option<i32>, yaw: f32, down: f32) -> Self {
         use crate::camera_glide::class::{BINOCULARS, HUMAN, TURRET};
         let mut cam = HumanCamera::new(yaw, down);
-        if before.is_some_and(|class| ![BINOCULARS, HUMAN, TURRET].contains(&class)) {
+        if !before.is_some_and(|class| [BINOCULARS, HUMAN, TURRET].contains(&class)) {
             cam.t = 0.5;
         }
         cam
@@ -614,6 +617,19 @@ mod tests {
         assert!(((-view.forward.y).asin() - 0.130_705).abs() < 1e-4, "{:?}", view.forward);
         // Nothing between the camera and the hero: the near plane of the captures' cameras.
         assert_eq!(view.near, 1.0);
+    }
+
+    /// The hero's first camera, and one after any camera but a binocular, human or turret one, starts at the middle
+    /// (`[0xBBB99C]` = 0.5); after those three it keeps the pitch it was handed.
+    #[test]
+    fn the_first_camera_starts_at_the_middle() {
+        use crate::camera_glide::class::{BINOCULARS, HUMAN, TURRET};
+        assert_eq!(HumanCamera::after(None, 0.0, 0.12).t, 0.5);
+        assert_eq!(HumanCamera::after(Some(TURRET + 100), 0.0, 0.12).t, 0.5);
+        for class in [BINOCULARS, HUMAN, TURRET] {
+            let cam = HumanCamera::after(Some(class), 0.0, 0.12);
+            assert!((HumanCamera::pitch_of(&DEFAULT_POINTS, cam.t) - 0.12).abs() < 1e-4, "class {class}");
+        }
     }
 
     /// A new camera starts at the pitch it was handed.
