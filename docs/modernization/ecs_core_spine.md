@@ -1,7 +1,8 @@
-# `mercs2_core` — ECS Simulation Spine + Multi-Entity Scene
+---
+covers: [crates/mercs2_core/src/lib.rs, crates/mercs2_core/src/components.rs]
+---
 
-**Status: built + plumbing-verified (2026-07-01).** Source of record: memories
-`mercs2-core-ecs-spine`, `mercs2-engine-skeleton`.
+# `mercs2_core` — ECS Simulation Spine + Multi-Entity Scene
 
 [`tools/wad_simulator/crates/mercs2_core`](../../crates/mercs2_core) is the renderer/asset-agnostic **simulation
 spine** for the 64-bit native reimplementation (see
@@ -28,14 +29,12 @@ engine's architecture**, with an ECS crate as the substrate.
   - `AnimState { clip, time, speed, playing }` (+ `prev_clip/prev_time/blend` for
     crossfades, added with the locomotion work)
   - `SkinPalette { mats: Vec<[[f32;4];4]> }` — the **sim → render hand-off**
-- 2 unit tests pass (fixed-timestep drain; animation system writes the palette).
 
 ## Engine wiring
 
-- **`--ecs`** flag → `run_render_ecs()`: builds a `World`, spawns entities with
-  `{Transform, ModelRef, AnimState, SkinPalette}`, registers an `animation` system that
-  advances `AnimState.time` and samples the clip via `pose::havok_palette` into
-  `SkinPalette` each fixed tick.
+- **Clip playback** (`mercs2_engine::scene::animate_assetstore`): at the fixed tick, for every
+  entity with `{AnimState, SkinPalette, ModelRef}`, advances `AnimState.time` and samples the
+  clip through the `pose` Havok math into `SkinPalette`.
 - **Multi-entity Scene + asset store** (`mercs2_engine/src/scene.rs`): `Scene` owns
   shared GPU state once + a per-model GPU store (`ModelGpu`, keyed by hash) + per-entity
   GPU resources (`EntityGpu`: own MVP uniform group0 + bone-palette group2).
@@ -43,18 +42,8 @@ engine's architecture**, with an ECS crate as the substrate.
   `Rc`. `Scene::load_model(hash, …)` uploads once (idempotent per hash);
   `Scene::render(&World)` snapshots drawable `(Transform, ModelRef, SkinPalette)` entities
   and draws each model's groups with `view_proj · (entity_model · fit)`.
-- Verified: `--ecs` spawns two Mattias instances from **one** shared asset at x=±0.6 with
-  a half-duration animation phase offset (2 entities / 1 asset / independent phase).
-  `--model2 <hash>` adds a distinct second model. The legacy single-model Renderer
-  `--animate` path is untouched.
 
-**Scope of verification:** the ECS *mechanics* (entity → system → component → renderer,
-multi-entity, independent phase) are verified. Render correctness rode on the skinning
-fixes — the hand deformation present at the time this crate landed was later fixed via
-the per-group BLENDINDICES correction (`skinning_animation_spec.md` §1.4).
+## Related
 
-## Next bricks
-
-`mercs2_script` (Lua 5.4 behavior bound to components by type-hash), then physics / world
-streaming. Relates to `world_terrain_loader.md` (the first `World` consumer) and
-`modernization/00_charter.md`.
+`mercs2_script` (the script host, on the game's Lua 5.1.5 VM vendored by `mercs2_luac`) drives the
+shared `World` through the `EngineHost` seam. See `world_terrain_loader.md` and `00_charter.md`.
