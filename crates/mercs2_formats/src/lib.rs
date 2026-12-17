@@ -178,7 +178,6 @@ pub mod path;
 pub mod phy2_build;
 pub mod phy2_container;
 pub mod phy2_moppswap;
-pub mod phy2_records;
 pub mod phy2_wrapper;
 pub mod physical_link;
 pub mod placement;
