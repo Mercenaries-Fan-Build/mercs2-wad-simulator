@@ -2032,18 +2032,9 @@ struct Activator<'a> {
 }
 
 impl Activator<'_> {
-    /// The entity's link children in the walk order the exe's activation cursors use: its RuntimePhysicalLink,
-    /// RuntimeEntranceLink, SeatLink and RiderLink rows' attached keys, each container's in its cursor's order, 0 skipped.
+    /// The entity's link children ([`StreamingWorld::link_children`]).
     fn link_children(&self, key: u32) -> Vec<u32> {
-        let mut children = match &self.sw.links {
-            Some(links) => links.borrow().attached_under(key),
-            None => Vec::new(),
-        };
-        children.extend(self.sw.entrance_links.attached_under(key));
-        children.extend(self.sw.seat_links.attached_under(key));
-        children.extend(self.sw.rider_links.attached_under(key));
-        children.retain(|&c| c != 0);
-        children
+        self.sw.link_children(key)
     }
 
     /// The begin walk `0x4F7210`: nothing for an entity whose state is not 0, children included
@@ -3595,6 +3586,33 @@ impl StreamingWorld {
         std::mem::take(&mut self.human_ops)
     }
 
+    /// The removals among the queued human ops ([`HavokOp::RemoveHuman`]), taken in order; the activations stay queued
+    /// for [`Self::take_human_ops`]. The exe destroys a deactivated human's actor inside the deactivate that the delete
+    /// consumer runs before its destroy (`FUN_0066A3C0` from `FUN_004F6AB0`, called at `0x4F2B68`; the destroy
+    /// `FUN_006748C0` takes the key at `0x4F2B94`), so the streaming step, which queues the removal, drains it at once:
+    /// no later pass reads the actor of a key the destroy took.
+    pub fn take_removed_human_ops(&mut self) -> Vec<HavokOp> {
+        let (removed, kept): (Vec<HavokOp>, Vec<HavokOp>) =
+            std::mem::take(&mut self.human_ops).into_iter().partition(|op| matches!(op, HavokOp::RemoveHuman { .. }));
+        self.human_ops = kept;
+        removed
+    }
+
+    /// The entity's link children in the walk order the exe's activation cursors use: its RuntimePhysicalLink,
+    /// RuntimeEntranceLink, SeatLink and RiderLink rows' attached keys, each container's in its cursor's order, 0 skipped.
+    /// The same four containers `FUN_004F6AB0` recurses into (`0x4F6E59` is the RiderLink walk).
+    pub(crate) fn link_children(&self, key: u32) -> Vec<u32> {
+        let mut children = match &self.links {
+            Some(links) => links.borrow().attached_under(key),
+            None => Vec::new(),
+        };
+        children.extend(self.entrance_links.attached_under(key));
+        children.extend(self.seat_links.attached_under(key));
+        children.extend(self.rider_links.attached_under(key));
+        children.retain(|&c| c != 0);
+        children
+    }
+
     /// The `_HumanPhysics` record of the template the SceneObject row of `guid` names. A GUID without a row, or a
     /// template without the record, is an error.
     pub fn human_physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String> {
@@ -4681,13 +4699,10 @@ impl StreamingWorld {
     /// removes: those of `key`'s `Flags` bits among `[0x01176060]` .. + `[0x01176064]` (215..235 in both captures).
     pub(crate) fn delete_deactivate(&mut self, key: u32) -> Vec<i16> {
         let ids = self.flag_ids(key, 215..=235);
-        // Its link children go first (`0x004F6ACA` calls itself on them, `0x004F6C8F`..): a rocket back in the pool takes
-        // its light and its smoke with it.
-        let children: Vec<u32> = match &self.links {
-            Some(l) => l.try_borrow().map(|l| l.attached_under(key)).unwrap_or_default(),
-            None => Vec::new(),
-        };
-        for c in children {
+        // Its link children go first, all four containers (`0x004F6ACA` calls itself on them, `0x004F6C8F`..; the
+        // RiderLink walk `0x004F6E59`): a rocket back in the pool takes its light and its smoke with it, a seat's rider
+        // goes to state 0 with its seat before the destroy takes the rows.
+        for c in self.link_children(key) {
             if c as i32 > 0 && self.state(c) != 0 {
                 self.delete_deactivate(c);
             }
