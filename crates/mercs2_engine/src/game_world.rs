@@ -134,7 +134,8 @@ pub fn terrainmesh_from_container(
 fn authored_collision_from_container(container: &[u8]) -> Option<Vec<[mercs2_core::glam::Vec3; 3]>> {
     let body = mercs2_formats::ucfx::extract_chunk_body(container, b"PHY2")?;
     let pf = mercs2_formats::havok::parse_phy2_body(&body).ok()?;
-    let ac = crate::physics::phy2::authored_collision(&pf.shapes);
+    let records = mercs2_formats::phy2_records::Collider::parse(&body).ok()?;
+    let ac = crate::physics::phy2::authored_collision(&pf.shapes, &records);
     ac.is_complete().then_some(ac.tris)
 }
 
