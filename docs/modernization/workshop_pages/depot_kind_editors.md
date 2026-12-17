@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_workshop/src/kindform.rs, crates/mercs2_workshop/src/depotanim.rs, crates/mercs2_workshop/src/depotfx.rs]
+---
+
 # Depot — an editor and a preview for every kind
 
 Every kind `qm` reads gets, on its Depot item:
@@ -254,4 +258,4 @@ it), and a pairs line cannot hold a tab or a line break; such text is refused wi
 | `add_ui` | R `name`, `movie` | — | as `add_movie` |
 
 Host state a movie reads (owner-Lua callbacks, `_level0`, FSCommand replies) is supplied by the Workshop,
-as the Inspect ▸ UI tab supplies it (`.claude/plans/workshop-ui-tab.md`); input is faked, never captured.
+as the Inspect ▸ UI tab supplies it ([`inspect_tabs.md`](inspect_tabs.md)); input is faked, never captured.

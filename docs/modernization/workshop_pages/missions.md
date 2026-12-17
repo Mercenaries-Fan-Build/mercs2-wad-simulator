@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_workshop/src/missions_debug.rs, crates/mercs2_workshop/src/missions.rs, crates/mercs2_workshop/src/missions_layout.rs]
+---
+
 # Missions — behaviour contract (Debug run)
 
 The design is the `MissionsDebug` board of the Workshop Polish Pass canvas (`MissionsDebug.dc.html`,

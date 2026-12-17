@@ -73,7 +73,6 @@
 //!   Shader Model 3 assembler/exact disassembler.
 //!
 //! **Authoring / write side**
-//! - [`model_build`] — author a static model container from scratch (no donor).
 //! - [`model_inject`], [`model_cubeize`] — conform novel geometry into a *real* donor container.
 //!   The engine rejects a hand-built container's decl/material/shader bindings (`0x004CC064`), so
 //!   the donor path is the one that ships.
@@ -129,7 +128,6 @@ pub mod animgroup;
 pub mod aset_refcheck;
 pub mod aset_type_ids;
 pub mod atmosphere;
-pub mod bink;
 pub mod char_import;
 pub mod char_lower;
 pub mod char_skin;
@@ -172,7 +170,6 @@ pub mod mesh_import;
 pub mod mixr;
 pub mod mod_runtime;
 pub mod model;
-pub mod model_build;
 pub mod model_cubeize;
 pub mod model_inject;
 pub mod mopp;

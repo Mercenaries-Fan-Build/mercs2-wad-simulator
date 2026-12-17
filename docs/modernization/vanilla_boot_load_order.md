@@ -1,10 +1,9 @@
 # Vanilla boot — expected Lua script load/exec order (bisect reference)
 
 Reconstructed from the decompiled resident Lua ([`docs/mercs2-luacd/src/resident/`](../../crates/mercs2_script/corpus/mercs2-luacd/src/resident/)). This is the
-**expected order a vanilla boot runs**, to bisect against a live `pmc_bb` trace (`pmc_blackbox.log` —
-[[pmc-bb-native-lua-logging]]): run the retail game with `pmc_bb.dll`, then diff its `[lua]` print
-order against this. **Where our reimpl hardcodes a value, the vanilla source is called out** — those are
-the seams to wire so "that hardcoded shit" is gone.
+**expected order a vanilla boot runs**, to bisect against a live `pmc_bb` trace (`pmc_blackbox.log`): run
+the retail game with `pmc_bb.dll`, which writes every game `print`/`Printf` as a `[lua]` line, then diff the
+order against this.
 
 ## The chain
 
@@ -44,29 +43,13 @@ the seams to wire so "that hardcoded shit" is gone.
         if Sys.StartWithResources(): MrxPmc cheats (cash/fuel/support) — dev boots only
 ```
 
-`★` = a value our reimpl currently hardcodes. There are exactly three:
+`★` = a value the engine must take from the game's scripts or data, not from a constant.
 
-| ★ Seam | Vanilla source | Our reimpl today (the hardcode to kill) |
-|---|---|---|
-| Hero spawn location | `Player.GetPlayerStart()` (world player-start marker in the level data), else `_tSpawnLocations` | `PMC_INTERIOR_SPAWN = [3794.04, 450.75, -3911.03]` const (world.rs); exterior `[2560.26, -13.18, -926.25]` const |
-| Hero teleport | `Object.SetPosition(uHero, …)` — now **wired** (`a1e5820`: hero is Lua-addressable, `Object.SetPosition` records the spawn) | (consumer of the above; mechanism done, source pending) |
-| PMC interior blocks | `MrxHq:_LoadInterior` → `SpawnActor("HqInterior", {3750,450,-3840})` (Lua literal), realized via template→geometry | `load_world_data(spawn_interior)` loads the interior meshes DIRECTLY (`PMC_INTERIOR_ACTOR_ORIGIN` const); the `SpawnActor` intent is recorded but not realized (template→geometry unresolved) |
-
-## How our default boot diverges (what to bisect)
-
-Our `run_scene_world_loading` today short-circuits steps 2–7: it skips the `gamebootstrap → LoadLevel →
-mrxbootstrap → OnPlayerJoined` chain and instead **hardcodes** the hero spawn + **directly loads** the
-interior geometry. To match vanilla (and delete the hardcodes), the resident host (K1, live) must run
-this chain, and the engine must back the three bindings the chain bottoms out on:
-
-1. **`Player.GetPlayerStart()`** — return the level's player-start (decode the world player-start
-   marker / take it from the save). Then `MrxPlayer.OnPlayerJoined` spawns the hero there; our
-   `PlayerController` binds to `HERO_GUID` so `Object.SetPosition` moves it — **kills the spawn const**.
-2. **`Sys.RequiredAsset(level_base, "layer")` / `Sys.RequestGameState("Loading")`** — our streaming
-   loader is what services these (K2). Run `LoadLevel` → the streaming world loads as vanilla does.
-3. **`SpawnActor("HqInterior") → geometry`** — the template→geometry resolver (the open sub-problem):
-   once `"HqInterior"` resolves to the interior meshes, `MrxHq:_LoadInterior` spawns the blocks and the
-   direct `load_world_data(interior)` is deleted — **kills the interior const**.
+`mercs2_game`'s default boot hands the save to the resident script host (`Mercs2Game::apply_boot`), whose boot
+flow runs the master script; the script decides the start marker, and `new_game_and_resume_take_different_boot_branches` (`mercs2_engine::script_host`) pins it — new game
+`VzaCon001_Start1`, a hub save `Pmc_Entry1`, a mid-contract save its checkpoint marker (`PmcCon001_Start1`).
+`pmc::PMC_INTERIOR_SPAWN` seeds only the `--stream` free-fly camera, and the interior meshes are loaded by
+`mercs2_game::pmc` on a hub resume.
 
 ## Bisect procedure
 
@@ -74,14 +57,11 @@ this chain, and the engine must back the three bindings the chain bottoms out on
 2. Grep its `[lua]` prints for the `@@@@@@@@@@` markers (`MrxPlayer.CreatePlayerCharacter`,
    `MrxUtil._TeleportHero: Teleporting to X,Y,Z`, `MrxHq: Spawning interior for HQ`) — that gives the
    **real GetPlayerStart coord + teleport coord + interior origin + the exact call order**.
-3. Diff that order against this chain and against what our resident host actually executes (its own
-   `[lua]`/println trace). The first divergence is where to wire next; the captured coords are the
-   values our `Player.GetPlayerStart` must return (proving the const is dead, not guessed).
+3. Diff that order against this chain and against what our resident host executes (its own `[lua]` trace).
 
-## Live bisect — 3 `pmc_bb` traces (2026-07-07)
+## Live bisect — 3 `pmc_bb` traces
 
-Ran retail vz+`pmc_bb` on three saves. The boot chain matches the reconstruction above; the **spawn
-mechanism is now proven** — and it demolishes both our hardcodes.
+Retail vz+`pmc_bb` on three saves. The boot chain matches the reconstruction above.
 
 | Save | `SetSpawnLocations` (mrxplayer:208) | `CreatePlayerCharacter` location (mrxplayer:821) | `_TeleportHero` (mrxutil:490) |
 |---|---|---|---|
@@ -101,21 +81,5 @@ mechanism is now proven** — and it demolishes both our hardcodes.
    `(2560.2646, -13.1779, -926.2511)`. The coords come from the HQ/portal config data (`mrxhq.tPortal`),
    passed through `TeleportHeroesToLocations`.
 
-**Where we differ (the whole point):** our default boot **hardcodes a `_TeleportHero` *destination* as
-the spawn** and applies it unconditionally.
-- `PMC_INTERIOR_SPAWN = [3794.0427, 450.75, -3911.03]` is literally the **stage-2 teleport target**,
-  not a spawn — and only valid for an HQ-established save.
-- The exterior `[2560.2646, -13.1779, -926.2511]` is the **second** teleport target (leaving the HQ).
-- For a fresh game (chris 0%) there is **no teleport at all** — the hero spawns at `PmcCon001_Start1`.
-  Our const would drop a new player into the (not-yet-existing) HQ interior. Flat wrong.
-
-**The fix (kills both consts):** run the real chain in the resident host and back the two data lookups
-it bottoms out on —
-1. **Named-marker resolution.** Back `SetSpawnLocations`/`CreatePlayerCharacter(location=<name>)` and a
-   `ResolveNamedLocation(name) → [x,y,z]` over the level's named markers, so the hero spawns at the
-   contract/HQ marker the save implies (`active_contract` is already decoded in `save.rs`).
-2. **`_TeleportHero` → `Object.SetPosition`.** Already wired (`a1e5820`): once the flow runs, its
-   teleport moves `HERO_GUID`. The coords arrive from the HQ config Lua, not a const.
-
-Net: the two constants are deleted; the spawn is whatever the save-state's named marker resolves to,
-plus any teleport the HQ flow issues — exactly what vanilla does.
+So `[3794.0427, 450.75, -3911.03]` and `[2560.2646, -13.1779, -926.2511]` are teleport targets of an
+HQ-established save, not spawns; a fresh save has no teleport at all.

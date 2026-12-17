@@ -1,14 +1,15 @@
 # mercs2_jobs
 
-A faithful reimplementation of Mercenaries 2's in-house **"Pimp"** job system — the per-CPU worker pool and the CS-guarded job ring that were the engine's parallel-work spine.
+A faithful reimplementation of Mercenaries 2's in-house **"Pimp"** job system — the worker pool and the CS-guarded job ring that were the engine's parallel-work spine.
 
 ## What it is
 
 A small, dependency-light library with three moving parts:
 
-- **`WorkerPool`** — the per-CPU worker pool. Owns two priority rings (high / low) and the recovered
-  worker count (`pimp_num_cpus()`, the portable stand-in for the exe's `GetProcessAffinityMask`
-  popcount). Its drain policy is the engine's *asymmetric* one: the high-priority queue is drained
+- **`WorkerPool`** — the worker pool. Owns two priority rings (high / low) and a worker count, by
+  default `pimp_num_cpus()` (the portable stand-in for the exe's `GetProcessAffinityMask` popcount).
+  The exe starts one worker thread whatever the CPU count (the single `CreateThread` at `0x876834`,
+  cpu index 1). Its drain policy is the engine's *asymmetric* one: the high-priority queue is drained
   **fully**, then **exactly one** low-priority entry is serviced, per worker iteration.
 - **`JobRing`** — a bounded FIFO of 96-byte-stride job slots. Pushing into a full ring **rejects and
   hands the job back** (`Err(job)`) rather than dropping it, and counts the rejection.
@@ -21,7 +22,7 @@ semantics** rather than spawning OS threads. `WorkerPool::run_all()` is a determ
 linearization (all high FIFO, then the low queue one-per-iteration);
 `WorkerPool::run_worker_iteration()` reproduces the exact per-worker drain policy. Exclusive
 `&mut` access stands in for the critical section, and with one producer in flight the exe's
-multi-producer reservation spin is a no-op. Where the exe's N workers would interleave
+multi-producer reservation spin is a no-op. Where the exe's worker and main thread would interleave
 nondeterministically, the `CompletionFence` is how a submitter recovers an ordering guarantee — so
 it is modeled first-class.
 
@@ -56,7 +57,7 @@ use mercs2_jobs::{CompletionFence, Job, Priority, WorkerPool};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-// One worker per usable CPU (pimpGetNumCpus), or WorkerPool::with_workers(n).
+// Sized to the usable CPUs (pimpGetNumCpus), or WorkerPool::with_workers(n).
 let mut pool = WorkerPool::new();
 
 // Fork N jobs onto a shared fence under an authentic Jobtype hash (0xcd4a518c = an
@@ -105,10 +106,8 @@ The crate root owns `WorkerPool` and `pimp_num_cpus()`.
 - **The Jobtype handlers are not reimplemented.** `REGISTERED_JOBTYPES` records the hashes only —
   the handlers are engine `FUN_` bodies that belong to the animation/streaming crates. A caller can
   register its own work under the authentic hash.
-- **Deliberately not built** (the code map marks these unrecovered / *confirm-live*): the worker
-  `CreateThread` spawn site and per-CPU control-block alloc loop live in the SecuROM-relocated
-  `pimpInit` island — the crate models the pool *shape* the spawn produces, not the relocated spawn
-  code. The per-CPU RootTimer profiler node struct and the PC profiler-zone table global +
+- **Deliberately not built:** the worker thread itself and its per-CPU control blocks — the crate runs
+  the drain policy on the caller's thread. The per-CPU RootTimer profiler node struct and the PC profiler-zone table global +
   `SyncCPUGPU` fence have their name strings stripped, so no profiler tree is invented here.
 - **Backpressure, not blocking.** A push into a full ring returns `Err(job)`. The exe's in-CS
   producer would spin-wait for a slot; the caller here must decide to retry or drop.

@@ -7,7 +7,7 @@ Source of truth:
 - Descriptor structs resolved from the live builders (the `.data` descriptors are zero in the file image and are populated at load by per-class builder functions in the `0x0064xxxx` cluster, called from the global-ctor table at `0x00a7bxxx`).
 - Hashes: `python tools/pandemic_hash.py --m2 "<ClassName>"`
 
-> Cross-ref: `Model` m2 hash = **0x5b724250** — the same value the MEMORY note `chdr-dual-layout-mesh-vs-placement` calls the MESH `Model` CHDR class. The 4-byte **Model component** here is just a handle that references that mesh block class.
+> Cross-ref: `Model` m2 hash = **0x5b724250** — the same value as the MESH block's `Model` type hash. The 4-byte **Model component** here is just a handle that references that mesh block class.
 
 ---
 
@@ -61,7 +61,7 @@ Two finalize primitives exist and were sometimes conflated: `FUN_0064a600` = com
 | RtFlowControl | 0xb6cb89de | 0x017bfd58 | 0x017bfdc4 | 0x5c | 0xbc3790 | FUN_00646e90 | runtime traffic flow-control state |
 | RtFlowCycleTimer | 0xd4ca71da | 0x017bfda8 | 0x017bfe14 | 0x44 | 0xbc37e0 | FUN_00646f60 | runtime flow-cycle timer |
 | RtGenericLOD | 0x0c51b633 | 0x017c0708 | 0x017c0774 | 0x44 | 0xbc4710 | FUN_00648680 | runtime LOD tier array (gen) |
-| RtGenericLODProxy | 0xce91973d | 0x017c0758 | 0x017c07c4 | 0x04 ⚠ | 0xbc4760 | FUN_00648740 | runtime distance-LOD proxy handle |
+| RtGenericLODProxy | 0xce91973d | 0x017c0758 | 0x017c07c4 | 0x04 | 0xbc4760 | FUN_00648740 | runtime distance-LOD proxy handle |
 | RtRoadIntersection | 0x5e137672 | 0x017bfdf8 | 0x017bfe64 | 0xc4 | 0xbc3830 | FUN_00647040 | runtime traffic-signal phase scheduler |
 | RtSpeedLimit | 0xff142695 | 0x017c069c | 0x017c06d4 | 0x1c | 0xbc45f8 | FUN_006484f0 | runtime speed-limit (gen) |
 | RtTerrainChildren | 0x0ff1c703 | 0x017c06b8 | 0x017c0724 | 0x40 | 0xbc4648 | FUN_006485b0 | runtime terrain child-node array (gen) |
@@ -77,7 +77,7 @@ Two finalize primitives exist and were sometimes conflated: `FUN_0064a600` = com
 | TerrainKey | 0x0868b0cd | 0x017bdf58 | 0x017bdfc4 | 0x04 | 0xbc0b18 | FUN_00642a50 | terrain surface-key enum |
 | TerrainObject | 0x6c82ebe5 | 0x017bea48 | 0x017beab4 | 0x04 | 0xbc1e00 | FUN_00644260 | terrain cell/heightfield handle (1 int) |
 
-⚠ `RtGenericLODProxy` stride: builder field (`name-0x18`) = **0x04**; one analysis pass read an alternate init block as 0x68. The builder-resolved value 0x04 (a single proxy handle) is taken as canonical; flagged for re-check.
+`RtGenericLODProxy` stride: **0x04** (one proxy handle). `FUN_00648740` writes it to `0x017c07ac` (`name-0x18`), the field that holds `0x44` (`0x017c075c`) in `FUN_00648680`'s identical body for RtGenericLOD. The `0x68` it also writes (`0x017c0790`) is the slot that holds `8` (`0x017c0740`) there; it is not the stride.
 
 ---
 
@@ -108,7 +108,7 @@ per lane (×4):
 
 **IntersectionToIntersection — `FUN_00660580`**: `[0] INT=0, [1] INT=0`. A directed/undirected edge between two intersection indices (road-graph adjacency).
 
-**RoadIntersection — `FUN_006602c0`** (stride 0x7c = 124B = 31 dwords; consumer `FUN_0063d4b0`):
+**RoadIntersection — `FUN_006602c0`** (stride 0x7c = 124B = 31 dwords; stream loader `FUN_0063d4b0`, which reads one 0x7C record and registers it through `FUN_0064a600`):
 ```
 [0..6]   INT   ×7  = 0   (intersection id + connected-road/lane indices/counts)
 [7..12]  VEC3  ×6  = 0   (approach/corner world positions — intersection geometry)
@@ -143,7 +143,7 @@ The geometric + topological description of a road intersection. Ties directly to
 ### LOD (Rt\*, engine-runtime)
 
 - **RtGenericLOD — generator `FUN_0066ee80`** (0x44, builder `FUN_00648680`): zero-inits a 0x44 record then iterates a spatial-hash bucket writing per-tier entries `{dist0², dist1², handle, 0}` — LOD switch radii pre-squared for cheap distance compares. Payload = array of LOD tiers.
-- **RtGenericLODProxy** (0x04 ⚠, builder `FUN_00648740`): runtime distance-LOD proxy handle. Consumer `FUN_00490220` computes camera-distance² and, per LOD band (stride 0x10: near²/far²/handle), spawns a proxy and pool-inserts when in range, despawns (`FUN_004f30d0`) when out. The 4-byte payload = the spawned proxy entity handle. Distinct from `RtGenericLOD`.
+- **RtGenericLODProxy** (0x04, builder `FUN_00648740`): runtime distance-LOD proxy handle. Consumer `FUN_00490220` computes camera-distance² and, per LOD band (stride 0x10: near²/far²/handle), spawns a proxy and pool-inserts when in range, despawns (`FUN_004f30d0`) when out. The 4-byte payload = the spawned proxy entity handle. Distinct from `RtGenericLOD`.
 - **RtSpeedLimit — generator `FUN_0066e9b0`** (0x1c, builder `FUN_006484f0`): reads source via `FUN_005857e0`, copies 3 dwords, writes the runtime speed-limit record. The runtime-baked form of the serialized `SpeedLimit` component.
 
 ### Scene / placement / misc
@@ -176,6 +176,5 @@ The geometric + topological description of a road intersection. Ties directly to
 
 ## Unknowns / flags (not fabricated)
 
-- `RtGenericLODProxy` stride 0x04 vs 0x68 discrepancy (see ⚠ above) — builder field says 0x04; re-verify against init `FUN_00648740`.
 - Field-named schemas for **SceneObject (0x1c)**, **SpawnerAdjust (0x60)**, **RtFlowControl/RtFlowCycleTimer/RtRoadIntersection/RtTickDamage** are not recovered as named lists — these are thin/runtime pools whose `CopyFromStream` is a flat `memcpy(elemSize)`; intra-record offsets quoted (esp. RtRoadIntersection phase scheduler) are derived from consumer/tick code, not from a `FUN_00656xxx` field list.
 - The `CopyFromStream` method bodies live in `.rdata` vtables (`PTR_CopyFromStream_00bcXXXX`) not expanded in the decomp dump; flat-copy inferred from matching serializer + elemSize.

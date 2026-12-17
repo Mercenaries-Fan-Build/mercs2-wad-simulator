@@ -1,5 +1,5 @@
-//! Is INDX ever the identity map? `accessory_bone_binding_B.md` claims "the i-th GEOM child attaches
-//! to SEGM record i" — which is only true where INDX[i] == i. Print the raw rows.
+//! Is INDX ever the identity map? "The i-th GEOM child attaches to SEGM record i" is only true where
+//! INDX[i] == i (`docs/modernization/vehicle_model_spec.md` §2). Print the raw rows.
 //!
 //!   cargo run -p mercs2_probe --bin indx_dump -- pmc_hum_mattias_v3
 

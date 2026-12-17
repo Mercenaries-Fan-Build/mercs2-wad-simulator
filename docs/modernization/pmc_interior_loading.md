@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_game/src/pmc.rs]
+---
+
 # PMC HQ Interior — how the game assembles it (data-driven, de-hardcoded)
 
 **Purpose:** locate *where every piece of the PMC interior comes from in the shipped data*, so the
@@ -5,8 +9,7 @@ engine's interior loader can be driven from that data instead of the hand-writte
 `crates/mercs2_game/src/pmc.rs`. Nothing about the interior is invented at runtime — it is all present
 in the WAD + the live name registry + the save; this document says exactly where.
 
-Compiled 2026-07-04. Verified with `mercs2_probe --bin light_probe` / `--bin mesh_probe` and
-`mercs2_game --comps 667`.
+Verified with `mercs2_probe --bin light_probe` / `--bin mesh_probe` and a COMP dump of block 667.
 
 ## The three sources (none should be hardcoded)
 
@@ -29,7 +32,7 @@ The block numbers are **not** magic constants; they are the WAD's own `PTHS` pat
 The gating (base + each recruit's present/absent layer) is `_GetStarterLayers()` +
 `MrxLayerManager.Add(...)` in [`docs/mercs2-luacd/src/vz/wifpmcinterior.lua`](../../crates/mercs2_script/corpus/mercs2-luacd/src/vz/wifpmcinterior.lua) (`_tStarters`).
 
-**Block 667's data** (`--comps 667`): three COMP types in one sub-block — `Name` (3678 B), `ModelName`
+**Block 667's data**: three COMP types in one sub-block — `Name` (3678 B), `ModelName`
 (8 B = **1** record, the Custom Outfit Wardrobe), `Transform` (4368 B = **84** entities). So the
 furniture links to its mesh by **`pandemic_hash_m2(entity name, leading `_` stripped)`** — one
 `ModelName` record aside. Verified resolving: `electricBoxB/C`, `togoBox`, `icebox`, `generator`,

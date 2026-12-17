@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/anim_select.rs, crates/mercs2_anim/src/select.rs]
+---
+
 # Human animation selection — the engine's data-driven clip picker
 
 The base game never hardcodes a clip hash. It selects clips through a chain of **`animationtable`**

@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_quartermaster/src/manifest.rs, crates/mercs2_quartermaster/src/lint.rs, crates/mercs2_quartermaster/src/hooks.rs, crates/mercs2_quartermaster/src/compat.rs]
+---
+
 # Shipment manifest format
 
 The reference for `manifest.yaml` — the file that describes a Mercenaries 2 mod.
@@ -522,7 +526,11 @@ The engine references movies by **fixed name**, so how a movie reaches the scree
 
 - **Replace** a shipped movie by using its exact name (`SHELL`, `pause_menu`, `MINIMAP`, a
   `*_briefing`, …). Same name → same hash → last-wins, and every UI site that already names it now
-  serves yours.
+  serves yours. A movie that shares its retail block is loaded with its neighbours: retail's
+  `blocks\VZ\minimap_P000_Q3.block` (3234) holds exactly `MINIMAP` (`0x71A70B2A`) and the PDA's `Map`
+  (`0xA87F3101`). The game opens a movie by name without checking the lookup (v1.1 `FUN_0060D8C0`
+  reads `+0x18` of what `FUN_00874370` returned, which is 0 for a name not in memory), so a movie
+  nothing loaded crashes when it opens.
 - **Add a new** movie under a novel name and load it from Lua. The engine binds a movie to a
   `FlashWidget` by NAME — the shipped `loadingscreen_standalone` movie is loaded exactly this way
   (`mrxgui.lua`): `w = FlashWidget:new(); w:SetSwfFile("<name>"); w:Play(); w:SetVisible(true)`.
@@ -1131,8 +1139,10 @@ and state machine it borrows, read-only.
     donor: oc_veh_helicopter_md500
     group: 3                     # optional: the donor draw group that hosts the geometry
     collision: follow_geometry   # optional, rigid only: donor (default) | follow_geometry
-    textures:                    # optional: the model's own maps
+    textures:                    # optional: the model's own maps; a map left out keeps the donor's
       diffuse: src/crate_dm.png
+      specular: src/crate_sm.png
+      normal: src/crate_nm.png
 ```
 
 Without `retarget:` the model is lowered **rigidly**: the geometry goes into one donor draw group
@@ -1161,6 +1171,10 @@ slot:
 - **skinned** (`retarget:`) — every donor material's hash at that slot.
 
 Either way, a map with nothing to repoint onto, or a repoint that matches nothing, fails the build.
+A slot you give no map for **keeps the donor's texture**: a crate built on `global_barrela` with only
+`diffuse:` still binds the barrel's specular `0x0E4EFE6F` and normal `0xF71700F4`
+(`mercs2_workshop --overlay <your wad> --dump-mtrl my_crate`), and the barrel's dents show on it. Give
+`normal:` and `specular:` too; a flat normal map is the solid colour `(128, 128, 255)`.
 PNG only, 8-bit, dimensions a multiple of 4; normals are BC3/DXT5nm, diffuse and specular BC1 unless
 the source carries real alpha.
 
@@ -1208,6 +1222,36 @@ takes precedence over the convention.
 "materials": [{ "extras": { "pixel_shader": "PgDiffSpecNormFP" } }],
 "meshes": [{ "extras": { "shadow_vertex_shader": "PgMeshShadowVP" }, "primitives": [...] }]
 ```
+
+##### Which pixel shader, and how to declare it
+
+The input is the **donor's** host material, whatever maps you give: `mercs2_workshop --dump-mtrl <donor>`
+prints each material's texture count and slots. Only three slots with an empty first one (`3:011`)
+resolve alone; a host material with any other input needs `pixel_shader`. `qm lint` does not check this;
+`qm build` does, and lists the names:
+
+```
+error: contributions[0] (add_model): [M0235] my_crate: host material 0 of group 0: retail uses several pixel shaders for 3:111: PgDiffSpecMetalNormAmbOccFP, … PgDiffSpecNormFP, …. Declare one with `extras.pixel_shader` in the glTF
+```
+
+The donor's own shader draws its maps the way retail does, and is one of those names. Put the names in a
+file, one per line, and `model_materials` (from a checkout, on the `vz.wad` `.mercs2-local.toml` names)
+labels each material with the one it uses; a key none of the names hash to prints as hex:
+
+```bash
+cargo run -p mercs2_probe --bin model_materials -- global_barrela candidates.txt
+# mat0: flags 0x0080 shader PgDiffSpecNormFP slots [...]
+```
+
+An `AmbOcc` name goes with a host group whose vertices carry colour, as above.
+
+To put `extras` in a `.glb`:
+
+- **Blender** — on the material, *Material Properties → Custom Properties*, add a string property
+  `pixel_shader`; export glTF with *Include → Custom Properties* on (`export_extras=True`; it is off by
+  default, and the property is then dropped).
+- **by hand** — add `"extras"` to the material in the JSON of a `.gltf`. A `.glb`'s JSON is its first chunk:
+  pad it with spaces to a multiple of 4 and update the chunk length (byte 12) and the file length (byte 8).
 
 A declared or resolved name must be registered in every configuration: a retail registration, or
 an [`add_shader`](#add_shader) of this Shipment (at `qm link`, also of a Shipment it requires). A
@@ -2652,6 +2696,13 @@ entry (`DAT_01977a3c`, 0); the read through it at `0x00858DB8` is an access viol
 [`shader_store_format.md` §7](../shader_store_format.md#7-the-0x00858db8-crash)). The key must be a
 retail pixel registration made in every configuration, or light class 0 of an `add_shader` of the
 Shipment (at `qm link`, of it or a Shipment it requires).
+
+`qm build` checks it, in the `add_model` lowering and on the built WAD, and `qm link` checks the declared
+names of its set; `qm lint`, with or without `--with-game`, does not. The lowering also reports it for a
+host material whose shader must be declared and is not, naming the candidates
+([which pixel shader](#which-pixel-shader-and-how-to-declare-it)).
+
+Fix: declare `extras.pixel_shader` in the glTF with a registered name.
 
 ### M0236
 

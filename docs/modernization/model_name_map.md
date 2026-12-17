@@ -216,11 +216,9 @@ wordlists) and emits only verified preimages:
 ```
 cargo run --release -p wad_simulator --bin aset_external_mine -- \
     --names docs/data/aset_names.csv \
-    --source game-files/ps3-VZ.WAD --merge docs/data/aset_model_names.json \
-    --emit docs/data/aset_external_names.json
+    --source game-files/ps3-VZ.WAD --merge crates/mercs2_workshop/data/aset_model_names.json \
+    --emit crates/mercs2_workshop/data/aset_external_names.json
 ```
-
-This took model naming from **1,901/2,964 (64%)** to **2,442/3,007 (81%)**.
 
 ### Do NOT brute-force the grammar — the hash is only 32 bits
 
@@ -256,10 +254,17 @@ they were all short underscore-less gibberish (`cbjoxg`, `kdwjc`, `qxcvzq`, `rfw
 bare tokens are additionally required to contain `_` and be ≥8 chars. Read the `noise`
 column as "how many of this row's names are fiction".
 
-### The 565 that remain are not recoverable from anything we hold
+### What remains unnamed
 
-They live *inside* shared blocks — `c3xxxx` region model libraries, `resident2`, `effects`
-— rather than owning a block of their own, so no block path spells them, and they appear
-as a bare string in no artifact we have (PC WAD, PS3 WAD, Xbox WAD, Jul-2008 prototype ISO,
-`console-vz-wads.zip` — all mined, all exhausted). Naming them needs a *new source* (a dev
-or debug build), not a cleverer search of the old ones.
+`mercs2_probe model-names` against `crates/mercs2_workshop/data/production_names.json`: 2,991 of 3,007
+models have a name, 16 do not:
+
+```
+0x09A24E88 0x181A318F 0x2664B8A5 0x307D6AE1 0x45CC35FE 0x4D4F42B5 0x6050A315 0x64B36887
+0x6B12218F 0x845FD1E9 0xA86B5ECA 0xB9BAC8B5 0xC3830F29 0xE05A09A2 0xF33BD04B 0xF3439BB1
+```
+
+A model that lives inside a shared block (`c3xxxx` library, `resident2`, `effects`) owns no block path, so the
+console path table does not spell it. The second witness there is the model's own data: the templates whose
+`ModelName` is the model and the textures its `MTRL` cites. `model-names` grades every name against them:
+1,534 witnessed, 1,370 family, 87 unwitnessed, 0 contradicted.

@@ -172,8 +172,8 @@ Provenance the source itself records:
 * `action_table_probe` documents the container layout it verified in `ucfx_byteswap::convert` +
   `action_table.rs`, and targets the base-game ActionTable (type `animationtable 0x207359C7`,
   asset `0x6802C321`).
-* `mesh_probe` cross-references `docs/ucfx_tag_registry.md` §3/§6; `indx_dump` exists to falsify a
-  claim in `accessory_bone_binding_B.md`.
+* `mesh_probe` cross-references `docs/ucfx_tag_registry.md` §3/§6; `indx_dump` shows which
+  models' `INDX` is not the identity (`docs/modernization/vehicle_model_spec.md` §2c).
 * `swim_clip_probe` relies on state names being `pandemic_hash_m2(name)` — verified with
   `m2("Upright") = 0x12C07B18`, `m2("Fidget") = 0x0C0A7FA6`.
 * `save-dump` prints the `.profile` header fields this project pinned: character index `0x4D`,

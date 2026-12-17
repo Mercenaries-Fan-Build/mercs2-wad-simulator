@@ -11,7 +11,10 @@ Export a retail character, edit it in Blender, put it back in the game. This is 
 for new skins, faces and equipment.
 
 **One skeleton serves the whole game.** All 127 humanoid models in `vz.wad` share a single bind pose
-to the millimetre (leg 0.860 m, torso 0.483 m, head 1.659 m). There is no tall NPC and no short one.
+to the millimetre (leg 0.860 m, torso 0.483 m, head 1.659 m): of the 131 models of
+[`bone_skeleton.csv`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/data/bone_skeleton.csv)
+with the whole hips–thigh–shin–foot–neck–head chain, 126 agree to the millimetre and one differs by
+1 mm; the other 4 rows are not in world space (head at 0). There is no tall NPC and no short one.
 So one base kit covers every character, and a donor is chosen for its bone count and texture layout —
 **never** for its proportions, which carry no information.
 
@@ -52,30 +55,33 @@ arm geometry snapping back to stock. Mesh **shape** — bulk, silhouette, build 
 **A host draw group must be in LOD tier `0x01`.** Geometry on a `0x02` group previews perfectly and
 is invisible in game. That has shipped once already, as an invisible torso and arms.
 
-**The bone palette cap is 48 per draw group, and it counts BONES, not triangles.** A part may span
-several groups; a group must never span parts, because a draw group carries exactly one material.
+**A draw group addresses 64 bone matrices; retail weights at most 48 bones in one, and `qm` keeps to
+that.** A part may span several groups; a group must never span parts, because a draw group carries
+exactly one material.
 
-> **★MEASURED 2026-07-31** — this line was a bare assertion and is now backed by a census of the
-> whole shipped game: `skin_census --wad --per-group` over **3,007 model assets / 2,052 skinned
+> **The shader's limit is 64 slots.** All 57 vertex shaders of the v1.1 `shader3.bin` that declare
+> `BoneMatrixArray` declare it as `float4x3[64]` at `c0`–`c191` (their `CTAB`); `c192` on holds lights,
+> view and object constants. The upload `FUN_00479D90` writes each `INFO(56)` range at the running
+> offset and clamps each range to the array's own register count, not the total, so slots past 63 land
+> on those constants.
+>
+> **Retail's census:** `skin_census --wad --per-group` over **3,007 model assets / 2,052 skinned
 > drawing groups** ([`../data/palette_census.csv`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/data/palette_census.csv)). Distinct weighted
 > bones per group stop dead at 48 — the tail is 44:41 groups, 45:47, 46:32, 47:13, 48:8, then
 > nothing. No shipped group weights a 49th bone.
 >
-> **But BONES and palette SLOTS are different numbers, and conflating them was a live bug.** The
+> **BONES and palette SLOTS are different numbers.** The
 > `INFO(56)` table stores runs, and the packer bridges gaps between them to stay inside the 8-range
 > field, so a group ships more slots than it has bones. Retail's own `pmc_hum_mattias` group 3 is
 > `range_count=4, slots=49, bones=48`; the corpus maximum is **62 slots** (`gr_hum_elite` group 3 —
 > one run of 62 covering just 13 weighted bones, i.e. retail declares a wide contiguous window and
-> leaves most of it unweighted). Slot ceilings: `range_count <= 8` (field width) and `total <= 256`
-> (the engine reader's own gate, [`skinning_animation_spec.md`](../modernization/skinning_animation_spec.md) §150-155).
->
-> `mercs2_formats` gated SLOTS against this 48 until 2026-07-31 — so our own writer would have
-> refused the donor it was conforming to. Now `MAX_GROUP_BONES = 48` (measured), `MAX_PALETTE_SLOTS
-> = 256` (engine gate), `RETAIL_MAX_SLOTS = 62` (warn above; legal but unattested).
+> leaves most of it unweighted). `mercs2_formats` writes `range_count <= 8` (field width),
+> `MAX_GROUP_BONES = 48` (the census), `MAX_PALETTE_SLOTS = 256` (its reader's gate, above what the
+> shaders hold) and warns above `RETAIL_MAX_SLOTS = 62`.
 
 **Textures are fully resident, and the slot order is `0 = diffuse, 1 = SPECULAR, 2 = NORMAL`** — not
-the intuitive d/n/s. Characters ship the whole mip chain; a short BODY makes the engine over-read and
-the world-load livelocks. Normal maps are **BC3 / DXT5nm with GREEN FLIPPED** (glTF is +Y up, this
+the intuitive d/n/s. Characters ship the whole mip chain; a BODY that disagrees with its `INFO` mip
+masks faults or corrupts the texture ([`format_reference.md`](../format_reference.md) §4.3). Normal maps are **BC3 / DXT5nm with GREEN FLIPPED** (glTF is +Y up, this
 engine samples +Y down); getting that wrong turns every bump into a dent and is invisible in a
 diffuse-only preview.
 
@@ -95,13 +101,12 @@ mercs2_workshop --wad <vz.wad> --check    0xHASH    # must say "no model chunk"
 mercs2_workshop --wad <vz.wad> --tex-check 0xHASH   # must say "no ASET"
 ```
 
-**Ship additively, over the top.** New content goes in `vz-patch.wad` as an overlay. `vz.wad` stays
-pristine — always. If a patch WAD is already deployed, **merge** into it rather than replacing it:
+**Ship additively, as a Shipment.** [`add_outfit`](manifest_format.md#outfits-are-generated-by-the-link)
+(with `retarget:` for a rigged mesh) builds the model, its textures and its wardrobe entry; `qm link`
+composes every installed outfit. `vz.wad` stays pristine — always. Check the WAD before a scratch test:
 
 ```bash
-wad_builder merge-blocks --patch-wad <live vz-patch.wad> --from <yours.wad> \
-                         --block <your_block> --out merged.wad
-aset_refcheck merged.wad     # MUST print OK before you deploy
+aset_refcheck my-skin/_build/my-skin.wad     # MUST print OK before you deploy
 ```
 
 ---
@@ -162,9 +167,11 @@ yours as a control.
 during the bone-length test — offline preview and in-game matched. Prefer it to screenshots, which
 come from inconsistent camera angles and cannot be compared to each other.
 
-Then publish the model as a wardrobe outfit. `Player.SetOutfit` takes a **name string**, so only
-*named* models work, and `_tOutfits` in `wifpmcinterior.lua` is a plain global — mods compose by
-appending Lua source and compiling once. Exactly one thing must own `scripts_vz`.
+Then publish the model as a wardrobe outfit with `add_outfit`. `Player.SetOutfit` takes a **name
+string**, so only *named* models work. Do not append to `_tOutfits` yourself: the game saves the picked
+row's position and restores it through `mrxplayer`'s local `_tCharacterMap` (`mrxplayer.lua:20`), so an
+appended row restores as another model. `qm link` generates the lists and the map together
+([Outfits are generated by the link](manifest_format.md#outfits-are-generated-by-the-link)).
 
 ---
 
@@ -183,9 +190,8 @@ Honest about what is not done:
 
 ## Sources
 
-`memory/pandemic-shared-human-rig-mercs2-saboteur.md` (one skeleton, census) ·
-`memory/clips-carry-bone-lengths-body-size-blocked.md` (in-game proof) ·
-`memory/native-rig-roundtrip-and-modular-parts.md` (round trip, modular parts) ·
-`memory/character-texture-injection-solved.md` (MTRL slots, DXT5nm) ·
-`memory/workshop-render-is-the-iteration-loop.md` (draw gate, LOD tier) ·
-[`docs/modding/field_guide.md`](field_guide.md) (17 traps) · [`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md)
+`mercs2_probe --bin bindtrans` and `stretchrig` (clip translations, the bone-length test) ·
+`mercs2_workshop --export-bundle pmc_hum_mattias` (the rigid parts of §3) ·
+[`model_render_gate_spec.md`](../modernization/model_render_gate_spec.md) (draw gate, LOD tier) ·
+[`crates/mercs2_probe/src/bin/tex_build.rs`](../../crates/mercs2_probe/src/bin/tex_build.rs) (the normal map's green flip) ·
+[`docs/modding/field_guide.md`](field_guide.md) (MTRL slots, DXT5nm, the traps) · [`docs/asset_injection_playbook.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/asset_injection_playbook.md)

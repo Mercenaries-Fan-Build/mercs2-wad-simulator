@@ -945,7 +945,7 @@ pub fn load_clips_for_model(w: &mut wad::Wad, rig: &[mesh::BoneRig]) -> Vec<Clip
 /// the block/region decision manager, and the worldentity template records placed entities fall back
 /// to. Placed entities themselves arrive by layer loads ([`StreamingWorld`]).
 ///
-/// **Opaque cross-crate handle** (K2 unification, `docs/modernization/k2_streaming_unification_plan.md`):
+/// **Opaque cross-crate handle** (K2 unification):
 /// the type is `pub` so `mercs2_game`'s TPS boot can hold the loader output and hand it to the
 /// streaming executor, but the fields stay crate-private — the executor (this crate) is the only thing
 /// that reads them.
@@ -1238,8 +1238,7 @@ fn colr_peak(colr: &mercs2_formats::fxdict::Colr) -> ([f32; 3], f32) {
 /// Load the streaming world (the base terrain, the block/region `StreamingManager`, the template
 /// records, the WAD handle) on the background thread. Placed entities are not loaded here: they arrive
 /// by layer loads ([`StreamingWorld`]). `pub` for the K2 unification: `mercs2_game`'s playable boot
-/// calls this to get the same streaming runtime the free-fly path uses (see
-/// `k2_streaming_unification_plan.md`).
+/// calls this to get the same streaming runtime the free-fly path uses.
 pub fn load_streaming_world_data(
     wadpath: &str,
     cfg: mercs2_core::streaming::StreamingConfig,
@@ -1613,8 +1612,7 @@ impl TerrainHeightField {
     }
 }
 
-/// The reusable streaming-runtime **executor** (K2 unification,
-/// `docs/modernization/k2_streaming_unification_plan.md`). Owns the block/region [`StreamingManager`],
+/// The reusable streaming-runtime **executor** (K2 unification). Owns the block/region [`StreamingManager`],
 /// the hibernation grid every placed entity is registered in, the WAD handle (for on-demand
 /// activation extraction) and all live-executor bookkeeping, and performs the per-frame GPU/ECS work in
 /// [`step`](Self::step). Both the free-fly boot and the playable TPS boot drive this one path. The

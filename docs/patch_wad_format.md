@@ -1,9 +1,12 @@
+---
+covers: [crates/mercs2_formats/src/patch_wad.rs]
+---
+
 # Patch WAD System — Mercenaries 2 (PC)
 
-> Reverse-engineered analysis of the engine's built-in patch WAD overlay mechanism.
->
-> **Date:** 2026-05-18
-> **Status:** Binary analysis complete. Patch WAD system verified end-to-end — FFCS structure, ASET overlay, and sges round-trip are correct. Initial test crashes were traced to UCFX header bugs in the block data, not the WAD format itself.
+> The engine's built-in patch WAD overlay mechanism, and the file `mercs2_formats::patch_wad` reads and
+> writes. A mod does not build one by hand: it is a Shipment, which `qm build` turns into a patch WAD
+> ([`modding/manifest_format.md`](modding/manifest_format.md)).
 
 ---
 
@@ -15,11 +18,10 @@
 4. [Block Overlay / Replacement Mechanism](#4-block-overlay--replacement-mechanism)
 5. [The `loading-patch.wad` Special Case](#5-the-loading-patchwad-special-case)
 6. [Patch WAD vs Full WAD Patching](#6-patch-wad-vs-full-wad-patching)
-7. [Creating a Minimal Patch WAD](#7-creating-a-minimal-patch-wad)
+7. [Building a Patch WAD](#7-building-a-patch-wad)
 8. [SecuROM and DRM Implications](#8-securom-and-drm-implications)
 9. [PATCHES.CAB Analysis](#9-patchescab-analysis)
 10. [Open Questions](#10-open-questions)
-11. [Practical Modding Guide](#11-practical-modding-guide)
 
 ---
 
@@ -93,18 +95,22 @@ RedAssetRequest* RedVirtualDisk::RequestAsset(uint32 uiName, uint32 uiType)
 
 This **last-opened-wins** lookup is the core overlay mechanism. If a patch WAD contains an asset with the same `(name_hash, type_hash)` pair as the original WAD, the patch version is found first and the original is never loaded.
 
-### Mercs 2 WAD loading sequence (inferred)
+### Mercs 2 WAD loading sequence
 
-Based on the format strings and the Mercs 1 loading pattern:
+The mount state machine is `FUN_004BFAF0`:
 
 ```
-1. Open "%s\loading.wad"           (Loading.wad)
-2. Open "%s\loading-patch.wad"     (loading-patch.wad — if it exists)
-3. Open "%s\%s.wad"                (vz.wad, shell.wad, English.wad)
-4. Open "%s\%s-patch.wad"          (vz-patch.wad, shell-patch.wad, etc. — if they exist)
+0  Loading.wad
+1  loading-patch.wad        (if present)
+2  <level>.wad              (shell.wad or vz.wad)
+3  <level>-patch.wad        (if present)
+4  <extra>.wad              (config-gated; absent in retail)
+5  <language>.wad
+6  <language>-patch.wad     (if present)
 ```
 
-The patch WADs are opened **after** the corresponding base WADs, placing them later in the `_Library[]` array. Due to the reverse-order search, assets in patch WADs override those in base WADs.
+The highest-index (last-mounted) archive that owns an asset wins
+([`wad_duplicate_inventory.md` Part B](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/fixpack/wad_duplicate_inventory.md)).
 
 ### File existence check
 
@@ -115,7 +121,7 @@ FileExists = PblDiscFile::Exists(filename);
 if (!FileExists) return false;
 ```
 
-The error message strings ("unable to continue due to the missing file") are for **required** WADs, not patch WADs. The patch WAD path almost certainly has a soft existence check — if the file doesn't exist, loading continues normally without it.
+The error message strings ("unable to continue due to the missing file") are for **required** WADs; a missing patch WAD is skipped (retail ships none of `vz-patch.wad`, `shell-patch.wad` or `loading-patch.wad` and boots).
 
 ---
 
@@ -182,8 +188,8 @@ Offset  Size  Field
 +0      4     u32 record_count (N)
 +4      N*16  Asset records (16 bytes each):
               +0  u32 asset_hash
-              +4  u32 constant (0x42498680)
-              +8  u32 zero
+              +4  u32 type_hash (0x42498680 = script, 0xF011157A = texture, 0x5B724250 = model, …)
+              +8  u32 field_c (a model rung: the byte sum of the rungs before it; see aset_format.md)
               +12 u32 chunk_size
 ```
 
@@ -194,11 +200,11 @@ Each `asset_hash` identifies one UCFX container within the block. These hashes a
 | Offset | Field | Notes |
 |--------|-------|-------|
 | +0 | `u32_0` | **Asset hash** — primary lookup key |
-| +4 | `u32_1` | Dependency/mip block reference (0xFFFFFFFF = none) |
-| +8 | `u32_2` | Packed field: `(block_index << 16) | secondary_ref` |
-| +12 | `u32_3` | Small integer (type discriminator / LOD hint) |
+| +4 | `u32_1` | `_P002` block index in the high half, `_P003` in the low half (`0xFFFF` = absent) |
+| +8 | `u32_2` | `_P000` block index in the high half, `_P001` in the low half (`0xFFFF` = absent) |
+| +12 | `u32_3` | Type id ([`aset_format.md`](aset_format.md)) |
 
-The `u32_2` high 16 bits encode the **INDX block index** that contains this asset. This is how the engine resolves `asset_hash → block → file offset`.
+All four are **INDX block indices of the WAD that owns the row**. This is how the engine resolves `asset_hash → block → file offset`. Rows are not sorted by hash in retail `vz.wad`.
 
 ### Overlay logic
 
@@ -217,14 +223,7 @@ PTHS contains **null-terminated** path strings (one per INDX entry), concatenate
 
 ### PTHS trailer marker (CRITICAL)
 
-After all path strings, every WAD includes a mandatory **258-byte null-terminated ASCII marker string** (identical across all 8 tested WADs). The engine validates its presence — omitting it causes a black-screen hang during WAD loading.
-
-Verify on built patches:
-
-```bash
-make verify-patch-wad-structure OUTPUT=./output WAD_VARIANT=full WAD_EXPECT_BLOCKS=2197
-# or: .venv/bin/python3 tools/verify_patch_wad_structure.py --wad Data/vz-patch.wad
-```
+After all path strings, every WAD includes a mandatory **258-byte null-terminated ASCII marker string** (identical across all 8 tested WADs; `patch_wad::PTHS_TRAILER`). Omitting it causes a black-screen hang during WAD loading.
 
 ```
 xa37dd45ffe100bfffcc9753aabac325f07cb3fa231144fe2e33ae4783feead2
@@ -236,19 +235,15 @@ d4ex
 
 This marker is NOT counted in the PTHS `meta` field (which only counts block path strings). It appears as an extra null-terminated string immediately following the last path string's null terminator. The `PTHS.meta` value equals the number of INDX entries; the marker is always the `meta + 1`-th string in the PTHS data region.
 
-The marker content looks like a hex-encoded build certificate or hash, bookended by `x` characters. Its exact purpose is unknown but it may be a Pandemic build pipeline artifact that the engine's `RedVirtualDisk::Open()` validates before accepting a WAD.
+The marker content looks like a hex-encoded build certificate or hash, bookended by `x` characters. Its purpose is unknown.
 
 ---
 
 ## 5. The `loading-patch.wad` Special Case
 
-The `loading-patch.wad` string is separate from the generic `%s-patch.wad` pattern, suggesting the Loading WAD has special handling:
+The `loading-patch.wad` string is separate from the generic `%s-patch.wad` pattern because the Loading WAD has its own mount states (§2). It is mounted first and provides the assets of level transitions (loading screens, fonts, skulls).
 
-- Loading WAD provides assets needed during level transitions (loading screens, fonts, skulls)
-- It is likely loaded first, before the main game WADs
-- `loading-patch.wad` would override loading screen assets specifically
-
-This confirms that the patch system applies to **all** WAD types:
+The patch system applies to **all** WAD types:
 
 | Original WAD | Patch WAD | Contents |
 |-------------|-----------|----------|
@@ -267,10 +262,8 @@ This confirms that the patch system applies to **all** WAD types:
 |--------|-----------|---------------------|
 | File size | Tiny (only changed blocks) | Full WAD size (up to 2.4 GB) |
 | Original files | **Untouched** | Must backup/modify original |
-| SecuROM risk | **None** — original WAD intact | Could trigger integrity checks |
-| Multiple mods | Stack multiple patches | Only one version of WAD |
+| Multiple mods | One patch WAD per mount slot, so several mods' WADs are merged into it (`merge_patch_wads`); `qm link` writes the linked Lua of the set as one WAD merged last | Only one version of WAD |
 | Uninstall | Delete patch file | Restore from backup |
-| FFCS-level CSUM | Only for patch blocks | Must recompute for all blocks |
 
 ### Disadvantages
 
@@ -283,55 +276,58 @@ This confirms that the patch system applies to **all** WAD types:
 
 ---
 
-## 7. Creating a Minimal Patch WAD
-
-### Requirements
+## 7. Building a Patch WAD
 
 A valid patch WAD needs:
 
 1. **FFCS header** (256 bytes) with correct magic, version, chunk count, blob, and chunk rows
 2. **INDX chunk** — 12-byte entries for each block in the patch
 3. **ASET chunk** — 16-byte rows for each asset in the patch blocks
-4. **PTHS chunk** — null-terminated path strings for each block
+4. **PTHS chunk** — null-terminated path strings for each block, then the trailer
 5. **DATA region** — `sges`-compressed block data at the offsets specified by INDX
 
-### Step-by-step process
+### The writer
 
-#### 1. Prepare the modified block
+`mercs2_formats::patch_wad` is the one implementation; `qm`, `smuggler` and `wad_builder` all write
+through it.
 
-```bash
-# Decompress the target block from the original WAD
-.venv/bin/python3 tools/sges_decompress.py \
-  --input output/extracted/ffcs_vz/blocks/scripts_vz_P000_Q3.sges \
-  --output /tmp/scripts_vz.block.bin
+| function | what it does |
+|---|---|
+| `PatchBlock::from_decompressed` | sges-compresses a block and sets `packed_field` from its decompressed size, keeping the source's tier byte |
+| `build_patch_wad_multi` | lays out the WAD: block 0 at page `0x41`, each block page-aligned; `meta` from `csum_meta_for`; `_P000` re-pointed to the block's position in this WAD, and each rung through `source_block_index` (a rung the WAD does not carry becomes `0xFFFF`; with no `source_block_index`, only an out-of-range rung does); runs `validate_blocks` first |
+| `read_patch_wad` | blocks, paths, rows and the CSUM value of an existing one |
+| `merge_patch_wads` | appends or replaces blocks by path, with the new blocks' indices renumbered (`rebase_after`) |
 
-# Modify the decompressed block (e.g., replace Lua bytecode)
-# ... your modification tool here ...
-
-# Recompress
-.venv/bin/python3 tools/sges_compress.py \
-  --input /tmp/scripts_vz_modified.block.bin \
-  --output /tmp/scripts_vz_modified.sges
-```
-
-#### 2. Build the patch WAD
-
-The patch WAD builder needs to:
-
-1. Copy the original block's ASET entries (preserving all asset hashes)
-2. Copy the original block's PTHS entry
-3. Create a new INDX entry pointing to the compressed data offset
-4. Assemble the FFCS header with the 0x48 blob
-5. Write compressed block data at the DATA offset
-
-#### 3. Deploy
+### Commands
 
 ```bash
-# Place the patch WAD alongside the original
-cp vz-patch.wad "Mercenaries 2 World in Flames/data/vz-patch.wad"
+# a mod: check it, build it, link the Lua of the installed set
+qm lint  ./my-shipment
+qm build ./my-shipment                          # -> my-shipment/_build/my-shipment.wad
+qm link  ./mod-a ./mod-b --out set
+
+# a retail block, decompressed
+smuggler --source-wad vz.wad --block-index 3197 --dump-block scripts_vz.bin
+
+# edit a decompressed block, and one already in a patch WAD
+wad_builder identity-test --block scripts_vz.bin
+wad_builder replace-lua   --block scripts_vz.bin --script wifpmcinterior --luac new.luac --out scripts_vz.new.bin
+wad_builder list-blocks   --patch-wad vz-patch.wad
+wad_builder replace-block --patch-wad vz-patch.wad --path scripts_vz --data scripts_vz.new.bin --out out.wad
+
+# a patch WAD that replaces a retail block whole
+smuggler --source-wad vz.wad --extra-only --inject-block scripts_vz:scripts_vz.new.bin --output scratch.wad
+
+# check one
+wad_simulator --wad out.wad --base-wad vz.wad --skip-audio
+cargo run -p mercs2_probe --bin aset_refcheck -- out.wad
 ```
 
-### Minimum viable WAD structure
+[`cli/wad_builder.md`](cli/wad_builder.md), [`cli/smuggler.md`](cli/smuggler.md) and
+[`cli/wad_simulator.md`](cli/wad_simulator.md) document every flag. `aset_refcheck` takes one or more WADs
+and exits 1 on a violation. The file goes beside its base WAD in the game's `data/` (§5).
+
+### File layout
 
 For a patch containing a single block (e.g., `scripts_vz`):
 
@@ -347,19 +343,22 @@ For a patch containing a single block (e.g., `scripts_vz`):
                   Zero padding
 
 [0x8000]        INDX data: 1 entry × 12 bytes
-                  page_index=0x41, packed=segment_count, flags_and_pages
+                  page_index=0x41, packed=tier << 24 | decompressed pages,
+                  flags << 16 | compressed pages (flags 0x8000 = sges-compressed)
 
 [0x800C]        ASET data: N entries × 16 bytes
-                  (copied from original WAD's ASET for this block's assets)
+                  (the block's rows, block indices re-pointed into this WAD)
 
-[ASET_end]      PTHS data: 1 null-terminated path string
+[ASET_end]      PTHS data: 1 null-terminated path string, then the 258-byte trailer + \0
                   "blocks\VZ\scripts_vz_P000_Q3.block\0"
 
 [0x208000]      DATA: sges-compressed block data
-                  (output of sges_compress.py)
 
-[DATA_end]      End of file (pad to 0x8000 boundary if needed)
+[DATA_end]      End of file, padded to a 0x8000 boundary
 ```
+
+INDX, ASET and PTHS share the 2 MB below `0x208000`; overflowing it writes the path list into the
+payload, which `validate_blocks` refuses.
 
 ### Important: ASET hash preservation
 
@@ -405,93 +404,17 @@ This further supports the patch WAD system: the engine has built-in support for 
 
 ## 10. Open Questions
 
-### Critical (must resolve before shipping a patch WAD)
+1. **Who reads the CSUM row's value?** It is returned by the WAD class's vtable getter `0x00874D20`,
+   whose callers are not traced; patch WADs carrying 0 (the Modkit's merge) and the base's value (`qm`)
+   both load. The row's `meta` is the largest entry count of any block (`format_reference.md`, CSUM row).
 
-1. **Does the game validate the FFCS-level CSUM?** The CSUM "offset" field appears to be a hash rather than a file offset. For a patch WAD, what value should go here? Options:
-   - `0x00000000` (null)
-   - A computed hash of the patch's compressed block data
-   - A copy of the original WAD's CSUM value
+2. **Is the DATA `meta` field (always 36 / 0x24) validated?** Every WAD uses the value 36.
 
-   The row's `meta` is answered: the largest entry count of any block (see the CSUM row in
-   `format_reference.md`). The value is returned by the WAD class's vtable getter `0x00874D20`, whose
-   callers are not traced; patch WADs carrying 0 (the Modkit's merge) and the base's value (qm) both
-   load.
+3. **What do the low 15 bits of the INDX `flags` half hold?** Bit 15 is set on all 11,370 blocks of retail
+   `vz.wad`; the low bits take 709 values there. `FUN_00875760` shifts them left 12 into the stream
+   request (`node` geometry). `PatchBlock` writes them as 0, and those WADs load.
 
-2. **Is the DATA `meta` field (always 36 / 0x24) validated?** Every WAD uses the value 36. This may be a fixed constant or may encode something about the DATA region.
-
-3. **Does the INDX `packed` field need specific values?** The `packed` field (second u32 in each INDX entry) varies between 1-39 in observed data. It may encode segment count or compressed-size hints. Testing with value 1 is the safest starting point.
-
-4. **Does the engine require ASET entries to be sorted?** If the runtime does a binary search on ASET `u32_0`, the entries must be in ascending hash order.
-
-### Important (affects robustness)
-
-5. **What is the INDX `flags` high 16-bit?** Values like `0x8000`, `0x8001`, `0x8040`, `0x80F0`, `0x8130` appear. The `0x8000` bit is always set. Lower bits may encode compression flags, LOD tiers, or resource priorities.
-
-6. **Can a patch WAD have different block indices than the base WAD?** The ASET `u2_hi` field encodes block index. In a patch WAD with only 1 block, should this be index 0, or should it mirror the original WAD's block index?
-
-7. **Does the Precache system interfere?** The `Precache/` directory contains pre-baked GPU data. If a patch replaces mesh or texture blocks, stale precache may cause rendering issues. Testing whether deleting precache forces regeneration is needed.
-
-### Nice to know
-
-8. **Can patch WADs be chained?** With `MAX_NUM_ASSET_FILES = 64`, theoretically up to 62 patch WADs could be loaded alongside 2 base WADs. The reverse-search means later patches override earlier ones.
-
-9. **Does the loading order matter for cross-WAD dependencies?** If a patch WAD for `vz.wad` references textures from `shell.wad`, the dependency resolution may require `shell.wad` to be loaded first.
-
----
-
-## 11. Practical Modding Guide
-
-### Phase 1: Prove the concept (file presence test)
-
-Create a minimal empty patch WAD and verify the game doesn't crash:
-
-```bash
-# Build a patch WAD with a single modified block
-.venv/bin/python3 tools/build_patch_wad.py \
-  --source-wad "path/to/vz.wad" \
-  --block-index 1257 \
-  --modified-block /tmp/scripts_vz_modified.sges \
-  --output "data/vz-patch.wad"
-
-# Launch game and verify normal operation
-```
-
-### Phase 2: Single block replacement
-
-Replace the `scripts_vz` block with a modified version:
-
-1. Extract and decompress `scripts_vz` from original `vz.wad`
-2. Modify one Lua chunk (e.g., change a cash value in `wifpmcinterior`)
-3. Recompute per-UCFX CSUM trailers (CRC-32/JAMCRC, init=0)
-4. Update the block header table's `chunk_size` fields if sizes changed
-5. Recompress with `sges_compress.py`
-6. Build patch WAD containing only this block
-7. Place as `data/vz-patch.wad` and test
-
-### Phase 3: Multiple block replacement
-
-Once single-block works:
-
-1. Add texture blocks (DDS replacement)
-2. Add placement blocks (entity position edits)
-3. Test cross-block references (meshes referencing textures in other blocks)
-
-### Tool requirements
-
-| Tool | Status | Purpose |
-|------|--------|---------|
-| `sges_compress.py` | **Built** | Recompress modified blocks (raw deflate, multi-segment) |
-| `sges_decompress.py` | **Built** | Decompress sges blocks from WAD data |
-| `wad_patcher.py` | **Built** | In-place WAD modification (single block swap) |
-| `build_patch_wad.py` | **Built** | Build standalone patch WADs. Supports single-block, raw/pre-compressed input, and all-in-one `--build-string-mod-patch` mode |
-| `ffcs_patch_wad.py` | **Built** | Canonical FFCS layout module — shared by `build_patch_wad.py` and `dlc_port.py`. Provides `build_patch_wad_single()`, `build_patch_wad_multi()`, `merge_patch_wads()`, and `read_patch_wad()` |
-| `aset_decoder.py` | **Built** | Decode ASET chunk → `block_dependency_graph.json` (asset hash → block index mapping) |
-| `dlc_port.py` | **Built** | Xbox 360 DLC → PC `vz-patch.wad` conversion (multi-block, 2,197 blocks) |
-| `verify_patch_wad_structure.py` | **Built** | Validate PTHS trailer marker + FFCS structural integrity |
-| `verify_patch_wad_integrity.py` | **Built** | Verify per-block CSUM trailers and sges round-trip correctness |
-| `validate_patch_wad.py` | **Built** | End-to-end patch WAD validation (ASET overlay, block hashes) |
-| `diagnose_patch_wad.py` | **Built** | Diagnostic tool for patch WAD debugging (header dump, block inspection) |
-| `trim_patch_wad.py` | **Built** | Remove/trim blocks from an existing patch WAD |
+4. **Does the Precache system interfere?** The `Precache/` directory contains pre-baked GPU data.
 
 ---
 

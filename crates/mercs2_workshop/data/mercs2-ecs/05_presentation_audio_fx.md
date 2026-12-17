@@ -131,7 +131,7 @@ seven fields, in stream order:
 The `data` chunk is grouped `[u32 n][n × u32 entity key][7-word payload]`: 1,080 groups over 2,754
 entity keys, consuming its 11,394 words exactly. Word 4 names 63 of `vz.wad`'s 64 `veh_*` / `wpn_*`
 soundbanks, and the engine loads the named bank by it on the local player's equipment and seat
-changes ([`audio_code_map.md` §11.11](../reverse_engineer/audio_code_map.md#1111-the-banks-the-engine-loads-soundeffect)).
+changes ([`audio_code_map.md` §11.11](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/audio_code_map.md#1111-the-banks-the-engine-loads-soundeffect)).
 The schm order and types differ from the ordered list above, which is read from the deserialize
 template's defaults.
 

@@ -1,84 +1,92 @@
+---
+covers: [crates/mercs2_formats/src/tag_registry.rs]
+---
+
 # Mercenaries 2 FourCC tag registry
 
-Auto-generated from `crates/mercs2_formats/src/tag_registry.rs`.
-Invariants verified against `output/_ghidra/all_functions_decomp.txt` (Ghidra decomp, PC EXE) + retail vz.wad.
+Every FourCC the engine dispatches on: the tables of `mercs2_formats::tag_registry`, whose module header
+gives the provenance of the addresses and invariants. `cargo xtask docs generate` writes them.
 
-Totals: 232 — UcfxAsset=70, D3dFormat=7, EntityRuntime=30, NetworkProto=100, LuaReflection=17, Misc=8
-Status: Validated=42, Registered=27, NeedsInvestigation=163
+<!-- generated:tag-registry -->
+Totals: 235 — UcfxAsset=73, D3dFormat=7, EntityRuntime=30, NetworkProto=100, LuaReflection=17, Misc=8
 
+Status: Validated=45, Registered=27, NeedsInvestigation=163
 
 ## UCFX asset chunk (UcfxAsset)
 
 | Tag | VA | Status | Notes |
 |-----|-----|--------|-------|
+| `AINF` | 0x0068c7de | Registered |  |
+| `AKEY` | 0x00493150 | Validated | curve key, child of ANIM: 8 B {f32 time (0..100 in retail), f32 value}; read as a pair per key by FUN_00493150 (TRFM channels; PTYP curves go through the relocated handlers 0x024EEC10 / 0x024E2380). Read positionally, no FourCC compare — the VA is the reader's entry. Every retail AKEY is 8 B. Validated: body >= 8 |
+| `ANIM` | 0x00493150 | Validated | ATRB curve: 4 B u32 key count = its number of AKEY children (1,880 retail curves, count always equal); FUN_00493150 reads it, allocates count x 8 and walks the AKEYs. Read positionally, no FourCC compare — the VA is the reader's entry. Validated: body >= 4 |
 | `AREA` | 0x0047830a | Validated | container walk @0x4a4ab0; reads 4-byte 'info' header per child; no fixed array |
 | `ASTO` | 0x0067c780 | Validated | anim struct @FUN_0067c780 (decomp): reads u32 count then count*4 alloc (overflow-guarded). Validated: body >= 4 |
-| `ATRB` | 0x00492b1c | Validated | effect attribute @0x492b1c: reads a 4-byte inner hash then sub-dispatches to per-attribute readers. Validated: body >= 4 |
+| `ATRB` | 0x00492b1c | Validated | effect attribute @0x492b1c: 12 B {u32 hash, u32 flags, u32\|f32 value}; the hash selects the reader. Flag bit 0 = f32 value, bit 10 = owns an ANIM child (u32 key count) with AKEY children (8 B {f32 time, f32 value}); bits 7/8/9 authored. Every retail ATRB is 12 B. Validated: body >= 4 |
 | `BINN` | 0x0059d008 | Validated |  |
 | `BNDS` | 0x004a86dc | Validated |  |
 | `BODY` | 0x00750aa5 | Validated |  |
 | `BSHI` | 0x00478318 | Validated | blendshape index @FUN_00478270 (decomp): reads count*2 u16 array (count from INFO param_1[0x6a]); converter swaps u16. Validated: body % 2 == 0 |
-| `COLR` | 0x004930e5 | Validated | colour palette @0x4930e5: stores a fixed 0xC8 (200-byte) record into the effect palette heap. Validated: body >= 0xC8 |
-| `COMP` | 0x006549ef | Validated |  |
-| `DAMG` | 0x0045f558 | Validated | ECS damage ref array @0x45f558: count×4 u32 refs (count from INFO field, overflow-guarded). Validated: body % 4 == 0 |
-| `DEBR` | 0x0045f9a8 | Validated | ECS debris ref array @0x45f9a8: count×4 u32 refs (overflow-guarded). Validated: body % 4 == 0 |
-| `DEPS` | 0x0059d0d3 | Validated |  |
-| `DICT` | 0x00491386 | Validated |  |
-| `EMTR` | 0x00492402 | Validated | emitter @0x492402: reads a u16 count then count×4 alloc (overflow-guarded). Validated: body >= 2 |
-| `FRCE` | 0x00491c93 | Validated | force @0x491c93: reads a 4-byte inner hash then sub-dispatches per force type. Validated: body >= 4 |
-| `GEOM` | 0x0048ccbd | Validated |  |
-| `IBUF` | 0x00478311 | Validated |  |
-| `INFO` | 0x0045dc2b | Validated |  |
-| `INST` | 0x004a4e51 | Validated | renderable consumer @0x4a4c40: count×0x18 (24B) records, count @esi+0x28 (renderable INFO); alloc overflow-guarded. Validated: body % 0x18 == 0 |
-| `KEYS` | 0x004640a8 | Validated | keyframe list @0x4640a8: u32 count header then count×8 keyframe records. Validated: (body-4) % 8 == 0, body >= 4 |
-| `MINF` | 0x0068e5d0 | Validated | mesh/anim info @FUN_0068e5d0 (decomp): reads [u32 hash][u16] (6 bytes) per record. Validated: body >= 6 |
-| `MTRL` | 0x004a528d | Validated | tex count@106 -> fixed 10-slot array @+0xAC; >10 overruns (AV 0x84DD5B); parser FUN_00858790 |
-| `NODE` | 0x004cf48b | Validated | scene node @FUN_004cf340 (decomp): u32 hash + u32 child-count (8B header), then count*0x14 child array (overflow-guarded). Validated: body >= 8 |
-| `PART` | 0x0045f8e3 | Validated | ECS particle ref array @0x45f8e3: count×4 u32 refs (overflow-guarded). Validated: body % 4 == 0 |
-| `PHY2` | 0x004a845f | Validated | Havok 5.5 collision packfile @0x4a845f: u32 header prefix + embedded packfile (magic SEARCHED, palindromic 57E0E057 10C0C010) + trailing wrapper. Validated by recalculation (havok::validate_phy2): locate packfile, verify length + Havok version + __classnames__ it needs to convert; magic-less PHY2 is valid legacy form |
-| `POFF` | 0x004a9cf2 | Validated | effect consumer @0x4a9cf2: reads a fixed 0xC (Vec3) offset into @esi+0x30. Validated: body >= 0xC |
-| `PRMG` | 0x0047817e | Validated |  |
-| `PRMT` | 0x004783a5 | Validated |  |
-| `PTCH` | 0x004a4cbe | Validated | renderable consumer @0x4a4c40: count×0x38 (56B) records, count @esi+0x20 (renderable INFO). (0x1d0 belongs to SCRB.) Validated: body % 0x38 == 0 |
-| `PTMS` | 0x004a4e78 | Validated | renderable consumer @0x4a4c40: count×0x08 (8B) records, count @esi+0x30. Validated: body % 8 == 0 |
-| `PTYP` | 0x00491ba9 | Validated | particle consumer @0x491ba9: reads a single flags byte (bit0→+0x205, bit1→+0x206). Validated: body >= 1 |
-| `SOUN` | 0x0045f76d | Validated | ECS sound ref array @0x45f76d: count×4 u32 refs (overflow-guarded). Validated: body % 4 == 0 |
-| `STRM` | 0x004782fd | Validated |  |
-| `TEXT` | 0x00492fab | Validated | effect text/texture ref @0x492fab: reads a leading u32 (id/count) then variable data. Validated: body >= 4 |
-| `TRCK` | 0x0068e7c3 | Validated | anim track @0x68e7c3: 12-byte inline header (3×u32) then count×4 parallel arrays (overflow-guarded). Validated: body >= 12. In the 29 MANM containers the bytes decode as [u32 property hash][f32 divisor][u16 N] then N×[i16 time][i16 value], size 10+4N (manm.rs, 378 tracks) |
-| `TRFM` | 0x0048cd09 | Validated | transform @FUN_0048cc30 (decomp): unrolled read of 16x4-byte floats = one 4x4 matrix. Validated: body >= 64 |
-| `VALU` | 0x0067c9d7 | Validated | anim VALU @0x67c9d7: (count+1)×width value blob, u32 elements (overflow-guarded). Validated: body % 4 == 0 |
-| `data` | 0x004a47d6 | Validated |  |
-| `decl` | 0x004a47e2 | Validated |  |
-| `flgs` | 0x00654f16 | Validated |  |
-| `info` | 0x004a47ea | Validated |  |
-| `schm` | 0x00654b6e | Validated |  |
-| `AINF` | 0x0068c7de | Registered |  |
 | `BSHP` | 0x004a4770 | Registered | blendshape data @FUN_004a4770 (decomp): container-walker that finds a child data chunk (0x61746164) and resolves its offset (NOT a count*0x18 array). Recognized/benign |
 | `CEXE` | 0x004cf3d9 | Registered |  |
 | `CHAR` | 0x004ac8e0 | Registered | renderable sub-chunk @FUN_004ac8e0 (decomp): dispatched alongside INFO/MTRL; reads a count and stack-allocs count*2. Recognized/benign (was mis-classified Misc) |
 | `CHDR` | 0x004cf3bb | Registered |  |
+| `COLR` | 0x004930e5 | Validated | colour-over-life @0x4930e5: copies exactly 800 bytes (100 keys x 8 B: u8x4 colour, binary16, u16 0) into the effect stream table; the 0xC8 (200) it stores is the stream-word reservation, not the byte size. Every retail COLR is 800 B |
+| `COMP` | 0x006549ef | Validated |  |
+| `DAMG` | 0x0045f558 | Validated | ECS damage ref array @0x45f558: count×4 u32 refs (count from INFO field, overflow-guarded). Validated: body % 4 == 0 |
 | `DATA` | 0x0045f187 | Registered | ECS entity data @0x45f187: delegates body parse to template builder 0x631c90; no self-contained body invariant. Recognized/benign (distinct from lowercase data) |
+| `DEBR` | 0x0045f9a8 | Validated | ECS debris ref array @0x45f9a8: count×4 u32 refs (overflow-guarded). Validated: body % 4 == 0 |
 | `DECL` | 0x0045dbb0 | Registered | context-dependent: ECS-template DECL @FUN_0045dbb0 is count×0x24 ([u32 id][0x20 blob]), but DECL in other asset types (material/resident) has a different layout, so no context-blind body invariant (retail block 3185 has a 10000-byte DECL) |
-| `EMIT` | 0x00492703 | Registered | emitter timing @0x492703: delegates body parse to sub-reader 0x48cc30; no self-contained body invariant. Recognized/benign |
+| `DEPS` | 0x0059d0d3 | Validated |  |
+| `DICT` | 0x00491386 | Validated |  |
+| `EFCT` | 0x00491920 | Validated | effect root: 18 B = 9 x u16 read by FUN_00491920 before its child walk — [0] emitters, [1] magic 0x0226 (skipped), [2] forces, then three (entries, words) table reservations ([3],[4] linear curves; [5],[6] 0; [7],[8] COLR/TEXT/resampled curves). Computed, 314/314 retail match. u16 fields: a u32 swap breaks it (convert_efct_header_inplace). The VA is the reader's entry. Validated: body >= 18 |
+| `EMIT` | 0x00492703 | Registered | emitter @0x492703: a MARKER row (no body) whose children are TRFM (+ 9 channel ATRBs) and an optional 4-byte GEOM, walked by FUN_0048cc30. Every retail EMIT is a marker. Recognized/benign |
+| `EMTR` | 0x00492402 | Validated | emitter shapes @0x492402: 2 B u16 = number of GEOM children (allocates count×4 pointers, overflow-guarded); each GEOM child = u32 k + k × 13 f32. Every retail EMTR is 2 B. Validated: body >= 2 |
+| `FRCE` | 0x00491c93 | Validated | force @0x491c93: u32 kind hash then fixed parameters — wind 0xC9F7A9D7 / gravity 0x14BD1BBD (20 B), drag 0xED791C4B (8 B), attractor 0xC235456B (32 B), vortex 0xF4D85A49 (60 B); an unknown kind reads nothing. Children: the force's ATRBs. Validated: body >= 4 |
+| `GEOM` | 0x0048ccbd | Validated | effect-arm GEOM inside FUN_0048cc30: 4 B {u16 index into the EMTR shape table, u16}. The model GEOM is a marker walked by FUN_00478120 |
+| `IBUF` | 0x00478311 | Validated |  |
 | `INDX` | 0x004719f3 | Registered |  |
+| `INFO` | 0x0045dc2b | Validated |  |
+| `INST` | 0x004a4e51 | Validated | renderable consumer @0x4a4c40: count×0x18 (24B) records, count @esi+0x28 (renderable INFO); alloc overflow-guarded. Validated: body % 0x18 == 0 |
 | `ITEM` | 0x0067c315 | Registered |  |
+| `KEYS` | 0x004640a8 | Validated | keyframe list @0x4640a8: u32 count header then count×8 keyframe records. Validated: (body-4) % 8 == 0, body >= 4 |
 | `MANM` | 0x0067a844 | Registered | anim-name @0x67a844: allocates a fixed 0x34 in-memory struct; body read is smaller (16 bytes in retail) — no confirmed body invariant. Recognized/benign |
 | `MESH` | 0x00471923 | Registered | mesh dispatcher @0x471900: allocates a FIXED 0x10-byte renderable per descriptor, indexed by a u16; no body read, no count-driven array. Engine-safe; no self-contained body invariant |
+| `MINF` | 0x0068e5d0 | Validated | mesh/anim info @FUN_0068e5d0 (decomp): reads [u32 hash][u16] (6 bytes) per record. Validated: body >= 6 |
+| `MTRL` | 0x004a528d | Validated | tex count@106 -> fixed 10-slot array @+0xAC; >10 overruns (AV 0x84DD5B); parser FUN_00858790 |
 | `NAME` | 0x00750a8f | Registered |  |
+| `NODE` | 0x004cf48b | Validated | scene node @FUN_004cf340 (decomp): u32 hash + u32 child-count (8B header), then count*0x14 child array (overflow-guarded). Validated: body >= 8 |
+| `PART` | 0x0045f8e3 | Validated | ECS particle ref array @0x45f8e3: count×4 u32 refs (overflow-guarded). Validated: body % 4 == 0 |
+| `PHY2` | 0x004a845f | Validated | Havok 5.5 collision packfile @0x4a845f: u32 header prefix + embedded packfile (magic SEARCHED, palindromic 57E0E057 10C0C010) + trailing wrapper. Validated by recalculation (havok::validate_phy2): locate packfile, verify length + Havok version + __classnames__ it needs to convert; magic-less PHY2 is valid legacy form |
+| `POFF` | 0x004a9cf2 | Validated | consumer @0x4a9cf2: reads a fixed 0xC (Vec3) offset into @esi+0x30. Not part of the effect container: none of the 314 retail effects has a POFF, and 0x4a9cf2 is outside the effect loader (FUN_00491920 / FUN_00492af0 / FUN_0048cc30). Validated: body >= 0xC |
+| `PRMG` | 0x0047817e | Validated |  |
+| `PRMT` | 0x004783a5 | Validated |  |
+| `PTCH` | 0x004a4cbe | Validated | renderable consumer @0x4a4c40: count×0x38 (56B) records, count @esi+0x20 (renderable INFO). (0x1d0 belongs to SCRB.) Validated: body % 0x38 == 0 |
+| `PTMS` | 0x004a4e78 | Validated | renderable consumer @0x4a4c40: count×0x08 (8B) records, count @esi+0x30. Validated: body % 8 == 0 |
+| `PTYP` | 0x00491ba9 | Validated | particle type @0x491ba9: 4 B u32 flags (bit0→+0x205, bit1→+0x206; no other bit read). Children: 19 ATRB, COLR, 13 ATRB, TEXT. Every retail PTYP is 4 B. Validated: body >= 1 |
 | `SCRB` | 0x004a4cac | Registered |  |
 | `SINF` | 0x0067c30e | Registered |  |
 | `SKIN` | 0x0047192a | Registered |  |
+| `SOUN` | 0x0045f76d | Validated | ECS sound ref array @0x45f76d: count×4 u32 refs (overflow-guarded). Validated: body % 4 == 0 |
 | `STAT` | 0x004cf5cf | Registered |  |
+| `STRM` | 0x004782fd | Validated |  |
 | `STRS` | 0x004640a0 | Registered |  |
 | `SWIT` | 0x004cf5d7 | Registered |  |
+| `TEXT` | 0x00492fab | Validated | effect texture frames @0x492fab: u32 frame count n then n u32 fxdict frame keys (4 + 4n bytes in every retail TEXT). Validated: body >= 4 |
 | `TINY` | 0x00471a01 | Registered | low-LOD mesh @0x471a01: allocates a FIXED 0x18-byte renderable per descriptor, index-driven (like MESH); no body read. Engine-safe, no body invariant |
+| `TRCK` | 0x0068e7c3 | Validated | anim track @0x68e7c3: 12-byte inline header (3×u32) then count×4 parallel arrays (overflow-guarded). Validated: body >= 12. In the 29 MANM containers the bytes decode as [u32 property hash][f32 divisor][u16 N] then N×[i16 time][i16 value], size 10+4N (manm.rs, 378 tracks) |
 | `TREE` | 0x0045f629 | Registered | ECS tree/hierarchy @FUN_0045f3f0 (decomp): count (from INFO) variable-length records (4xu32 + u16 sub-count + sub_count xu16); 0x34 is the in-memory alloc, not an on-disk stride — no fixed body invariant |
+| `TRFM` | 0x0048cd09 | Validated | transform @FUN_0048cc30 (decomp): unrolled read of 16x4-byte floats = one 4x4 matrix. In an effect its children are the 9 channel ATRBs (posx..sclz). Validated: body >= 64 |
 | `TRNS` | 0x0068c7e5 | Registered |  |
 | `TYPE` | 0x0067c8f9 | Registered | anim TYPE @0x67c8f9: count×2 u16 read where count is caller-passed (external, not in body) — no self-contained body invariant. Recognized/benign (separate from Stance TYPE converter arm) |
 | `UNIQ` | 0x006549fb | Registered |  |
+| `VALU` | 0x0067c9d7 | Validated | anim VALU @0x67c9d7: (count+1)×width value blob, u32 elements (overflow-guarded). Validated: body % 4 == 0 |
+| `data` | 0x004a47d6 | Validated |  |
+| `decl` | 0x004a47e2 | Validated |  |
 | `enum` | 0x006549dd | Registered |  |
+| `flgs` | 0x00654f16 | Validated |  |
 | `flgt` | 0x00654f22 | Registered |  |
+| `info` | 0x004a47ea | Validated |  |
+| `schm` | 0x00654b6e | Validated |  |
 | `sequ` | 0x0067bfaa | Registered |  |
 | `trns` | 0x0067e4d5 | NeedsInvestigation |  |
 
@@ -268,3 +276,4 @@ Status: Validated=42, Registered=27, NeedsInvestigation=163
 | `kVAR` | 0x0041d612 | NeedsInvestigation | unclassified FourCC immediate - requires deeper investigation |
 | `uZmI` | 0x004f1ab2 | NeedsInvestigation | unclassified FourCC immediate - requires deeper investigation |
 | `udn8` | 0x004f19d8 | NeedsInvestigation | unclassified FourCC immediate - requires deeper investigation |
+<!-- /generated -->

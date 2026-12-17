@@ -1,3 +1,7 @@
+---
+covers: [crates/wad_simulator/src/main.rs]
+---
+
 # wad_simulator
 
 Engine-accurate WAD consumption simulator for Mercenaries 2. It walks the same load
@@ -49,13 +53,24 @@ default. Value types are as clap parses them.
 
 ## How the options combine
 
-This is the section that governs what the tool actually produces. The run has two top-level
-stages, each independently skippable, and the consumption stage has three passes plus a sweep.
+This is the section that governs what the tool actually produces. The run has three top-level
+stages: the Block-Entry Install Ring check, which always runs, and two independently skippable
+stages, ASET Hash Ownership and Asset Consumption. The consumption stage has three passes plus a sweep.
+
+**Install-ring check (always runs).** `--wad`, `--base-wad` (when given) and every WAD found through
+`--base-wad-dir` are read for their largest `CSUM` chunk `meta` value, the ring. A block whose entry
+count exceeds the ring is never installed by the engine, so its level never starts. The check prints
+`ring <n> (largest CSUM meta, from <wad>) over <k> WAD(s), <b> block(s)`, one `NEVER INSTALLED <block> in
+<wad>: <entries> entries, more than the ring's <n>` line per such block, and, without `--base-wad`, a
+note that the ring is the given WADs' only and the game also counts its base WADs'. Any overflow fails the
+verdict; a WAD that cannot be read (or has no `CSUM` row) prints `install-ring check failed: <error>` on
+stderr and fails it as `install-ring check could not run: <error>`. No flag skips it, and its WAD list is
+read before `--skip-aset` and `--skip-assets` apply.
 
 **Two stage gates.**
 - `--skip-aset` turns off the ASET Hash Ownership stage.
 - `--skip-assets` turns off the entire Asset Consumption stage.
-- Setting **both** leaves the tool doing essentially nothing but printing the banner. They are
+- Setting **both** leaves the tool printing the banner and the install-ring check. They are
   independent, not mutually exclusive; each simply drops its stage.
 
 **`--limit` vs `--asset-limit` are different knobs for different stages.** `--limit` bounds only

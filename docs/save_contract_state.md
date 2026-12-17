@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_workshop/src/save_flow.rs]
+---
+
 # Contract state in a save, and what the mission flow writes
 
 How a `.profile`'s Lua payload records each contract, and where every effect of the mission flow

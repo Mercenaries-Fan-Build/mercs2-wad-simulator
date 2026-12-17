@@ -254,8 +254,8 @@ fn main() {
     // up ahead of winit's event loop, and winit then panicked.)
     // `--shipment` CONFIGURES the GUI run rather than replacing it, so it belongs here: treating it
     // as a mode flag would open a Shipment into a window that never appears. `--ui-state` likewise.
-    const PASSIVE_FLAGS: [&str; 7] =
-        ["--wad", "--names", "--overlay", "--no-auto-patch", "--shipment", "--ui-state", "--level"];
+    const PASSIVE_FLAGS: [&str; 6] =
+        ["--wad", "--overlay", "--no-auto-patch", "--shipment", "--ui-state", "--level"];
     let headless =
         args[1..].iter().any(|a| a.starts_with("--") && !PASSIVE_FLAGS.contains(&a.as_str()));
     let shipment = get("--shipment").map(std::path::PathBuf::from);

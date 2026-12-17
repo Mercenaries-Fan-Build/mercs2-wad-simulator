@@ -9,7 +9,7 @@ For IDE autocomplete on the same surface, load the paired EmmyLua stub — see `
 See also:
 
 - [Master binding-surface index](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/scripting_host_binding_code_map.md) — every `luaL_Reg` table, its retail VA, and the representative cfuncs whose bodies are decoded.
-- [Modding field guide](../field_guide.md) — the 17 collected traps a Shipment author should read before touching any of these bindings.
+- [Modding field guide](../field_guide.md) — the collected traps a Shipment author should read before touching any of these bindings.
 
 ## Bindings
 

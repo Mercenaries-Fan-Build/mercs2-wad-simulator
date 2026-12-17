@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_smuggler/src/main.rs]
+---
+
 # smuggler
 
 `smuggler` (crate `mercs2_smuggler`) builds a `vz-patch.wad` overlay that overrides Mercenaries 2
@@ -9,6 +13,10 @@ unsolved ASET name-hash problem.
 
 The same binary also has read-only inspect/extract modes (`--list`, `--dump-container`,
 `--dump-block`) for pulling donor containers out of a WAD.
+
+`smuggler` builds scratch test patches. A mod ships as a `qm` Shipment: a new model through
+[`add_model`](../modding/manifest_format.md#add_model), any other asset (model, texture, script, …) of a level or
+of the main campaign through [`level_asset`](../modding/manifest_format.md#level_asset).
 
 ## Synopsis
 
@@ -46,7 +54,9 @@ smuggler --source-wad vz.wad -o data/vz-patch.wad --extra-only --inject-extra 0x
 | `--inject-container <PATH>` | path (UCFX) | — | no | no | Build mode: inject a pre-built model UCFX container in place of cube-izing. The file must start with `UCFX` and be ≥20 bytes. Applied to **every** targeted block (constrain with a single `--block-index`). Overrides `--no-cubeize` and `--shape`. Read at startup — a bad path errors before anything else runs. |
 | `--inject-extra <SPEC>` | `0xHASH:TYPEID:path` | — | no | **yes** | Mint an extra single-asset PRIMARY override block from a raw UCFX container. `TYPEID` = `19` model / `27` texture / `35` script. The container file must start with `UCFX` and be ≥20 bytes. E.g. `0x21A2AFD1:27:heart.bin`. Appended after any donor-override blocks. |
 | `--extra-only` | flag | off | no | — | Build ONLY the `--inject-extra` blocks; do NOT touch any donor block. For from-scratch assets that override nothing existing. Skips block-selection emptiness errors. |
-| `--inject-block <SPEC>` | `<path_substr>:<file>` | — | no | **yes** | Ship a raw DECOMPRESSED block override. Looks the source block up by path substring, carries its existing ASET entries + path forward, sges-compresses `<file>`, and overlays it. For content-additive overrides (augmented `layers_static` placements, edited resident-script blocks). Appended after donor + extra blocks. Composable with `--extra-only`. |
+| `--carry-block <SUBSTR>` | path substring | — | no | **yes** | Copy the first source block whose path contains `<SUBSTR>` (case-insensitive) into the patch unchanged: same payload, same path, its own ASET rows (one primary row per hash). For a block the patch already carries whose ASET rows name other base blocks as `_P001`/`_P002`/`_P003` rungs: without those blocks present the rungs cannot be remapped and are sentinelled, so the asset loads at its coarse tier only. Appended after the donor + extra blocks and before the `--inject-block` blocks. |
+| `--inject-block <SPEC>` | `<path_substr>:<file>[:0xHASH:TYPEID …]` | — | no | **yes** | Ship a raw DECOMPRESSED block override. Looks the source block up by path substring (first match, case-insensitive), carries its existing ASET entries + path forward, sges-compresses `<file>`, and overlays it. Each trailing `0xHASH:TYPEID` pair adds an ASET row for a new asset living in that block (skipped if the hash already has a primary row). For content-additive overrides (augmented `layers_static` placements, edited resident-script blocks). Appended after donor, extra and `--carry-block` blocks. Composable with `--extra-only`. |
+| `--strip-aset <HASHES>` | comma-separated `0xHEX` | none | no | no | Remove these asset hashes from the ASET rows every `--inject-block` carries, so they resolve from the base WAD instead of the patch block. Needed when overriding a resident block only for its scripts: re-registering the world-container singletons worldentity `0x50075B3B`, guidmap `0x385EA82C` and foliage `0x27E02A15` double-registers them and wedges the open-world stream. Does not touch `--carry-block` rows. |
 | `-v, --verbose` | flag | off | no | — | Print per-model cube-ize stats (mesh count, verts reshaped) during cube-ize builds. |
 | `-h, --help` | flag | — | — | — | Print help. |
 
@@ -69,7 +79,7 @@ every interaction.
 
 **1. Startup validation happens before the WAD is even opened.** `--shape` is parsed first (invalid
 value → error), then `--inject-container` is read from disk. This means a bad `--shape` or a missing
-`--inject-container` file will error out **even in `--list`/`--dump-*` modes**, before any listing or
+`--inject-container` file will error out **even in `--list`, `--dump-container` and `--dump-block` modes**, before any listing or
 dumping occurs.
 
 **2. Mode precedence — only one of these runs, and each early-exits:**
@@ -109,10 +119,10 @@ targeted donor block:
 **6. `--extra-only` suppresses all donor overrides.** With `--extra-only`, block selection is skipped
 entirely (no "no blocks matched" error) and only `--inject-extra` / `--inject-block` blocks are
 built. Without it, `--inject-extra` and `--inject-block` blocks are simply **appended** to the donor
-overrides — the three build sources compose in one WAD.
+overrides — the build sources compose in one WAD.
 
 **7. Output-block ordering** in the final WAD is: donor overrides (cube/inject-container/identity)
-first, then `--inject-extra` blocks, then `--inject-block` blocks. The build fails if, after all of
+first, then `--inject-extra` blocks, then `--carry-block` blocks, then `--inject-block` blocks. The build fails if, after all of
 this, zero blocks were produced.
 
 **Meaningful-only-together / mutually-exclusive summary:**
@@ -123,7 +133,7 @@ this, zero blocks were produced.
   explicit `--block-index` (that is how you name a specific finer rung), but it is not a no-op with
   `--target-name`.
 - `--inject-container` overrides `--no-cubeize` and `--shape`.
-- `--output` is meaningless (unused) in `--list`/`--dump-*` modes and required in every build mode.
+- `--output` is meaningless (unused) in `--list`, `--dump-container` and `--dump-block` modes and required in every build mode.
 - `--extra-only` makes donor-selection flags (`--target-name`, `--block-index`, `--no-cubeize`,
   `--shape`, `--inject-container`) inert.
 - `--list` uses only `--source-wad` + `--target-name`.
@@ -171,7 +181,7 @@ smuggler --source-wad vz.wad -o data/vz-patch.wad --inject-container custom_tank
 ```
 Replaces exactly block 12345's container with `custom_tank.ucfx`.
 
-Ship a from-scratch texture that overrides nothing existing:
+Build a test patch holding one texture that overrides nothing existing:
 ```
 smuggler --source-wad vz.wad -o data/vz-patch.wad --extra-only --inject-extra 0x21A2AFD1:27:heart.bin
 ```
@@ -186,12 +196,20 @@ smuggler --source-wad vz.wad -o data/vz-patch.wad \
 ```
 Emits a donor-override block (block 12345), plus a texture override, plus a raw edited layer block.
 
-Ship an edited raw block override:
+Overlay an edited raw block:
 ```
 smuggler --source-wad vz.wad -o data/vz-patch.wad --extra-only --inject-block ztz98_tracks:ztz98_tracks_edited.bin
 ```
 Looks up the first block whose path contains `ztz98_tracks`, carries its ASET entries forward, and
 overlays the edited decompressed bytes.
+
+Overlay a resident block for its scripts, leaving the world-container singletons to the base WAD:
+```
+smuggler --source-wad vz.wad -o data/vz-patch.wad --extra-only \
+  --inject-block <resident_block_path_substr>:resident.bin --strip-aset 0x50075B3B,0x385EA82C,0x27E02A15
+```
+Prints `stripped 3 ASET row(s) (resolve from base): …` and drops those three hashes from the carried
+ASET rows.
 
 ## Failure modes
 
@@ -214,13 +232,19 @@ All errors print `smuggler error: <msg>` to stderr and exit non-zero. Real paths
 | `bad hash in '<spec>': ...` / `bad type_id in '<spec>': ...` | Non-hex hash or non-numeric type_id in an `--inject-extra` spec. |
 | `unsupported type_id N (need 19 model / 27 texture / 35 script)` | `--inject-extra` type_id was not 19, 27, or 35. |
 | `<path> is not a UCFX container` | An `--inject-extra` container file is <20 bytes or lacks the `UCFX` magic. |
-| `--inject-block '<spec>' must be <path_substr>:<file>` | `--inject-block` had no `:` separator. |
+| `--inject-block '<spec>' must be <path_substr>:<file>[:0xHASH:TYPEID ...]` | `--inject-block` had no `:` separator. |
+| `--inject-block '<spec>': trailing extras must be HASH:TYPEID pairs` | The fields after `<file>` are an odd count. |
+| `bad extra-aset hash '<x>'` / `bad extra-aset type '<x>'` | A trailing pair of `--inject-block` has a non-hex hash or non-numeric type id. |
+| `read <file>: ...` | The `--inject-block` file (or an `--inject-extra` container) could not be read. |
 | `no block path contains '<needle>'` | `--inject-block` path substring matched no block in the source WAD. |
+| `--carry-block: no block path contains '<needle>'` | `--carry-block` path substring matched no block in the source WAD. |
+| `--carry-block decompress [N]: ...` | The matched `--carry-block` block could not be decompressed. |
+| `bad --strip-aset hash '<x>'` | An entry of `--strip-aset` is not hex. |
 | `block N (<path>) has no ASET entries` | The `--inject-block` source block carries no ASET entries to forward. |
 | `--output is required (unless --list, --dump-container or --dump-block)` | A build mode was requested without `-o/--output`. |
 | `no model-bearing blocks among the targets` | After building, zero blocks were produced (e.g. all targets lacked models and no extras). |
 
 **Note on paths with colons.** `--inject-extra` splits on the first two colons only, so a Windows
-absolute container path (`0xHASH:27:C:\assets\heart.bin`) works. `--inject-block` splits on the first
-colon only (`<path_substr>:<file>`), so its `<file>` may also contain a drive-letter colon; keep the
-path-substring needle colon-free.
+absolute container path (`0xHASH:27:C:\assets\heart.bin`) works. `--inject-block` splits on **every**
+colon: field 1 is the path substring, field 2 the file, and the rest `HASH:TYPEID` pairs, so its `<file>`
+and needle must contain no colon (a drive-letter path fails with the odd-pairs error above).

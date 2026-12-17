@@ -12,7 +12,9 @@
 //!  [0x1e..0x27] rear-wheel block (mirror +0x78..0x9c)
 //!  [0x3f,0x40] -> +0x1e8/+0x1ec DonutBoost / DonutSidePower
 //!  [0x48..0x4a] CenterOfMassOffset -> FUN_008d5290 setCenterOfMass
-//!  [0x4c..0x5b] 16-dword gear/engine table @+0x218 (consumer not yet read — §5)
+//!  [0x4c..0x5b] the 16 bike fields, record +0x130..+0x16C (BikeRollAngVelForMaxRoll ..
+//!               BikeAirControlPitch) -> @+0x218; the gearbox is [0x28..0x3e]
+//!  (field names: the `_CarPhysicsV2` rows of docs/data/weapon_fields.tsv, record order)
 //! ```
 //!
 //! ## How the default VALUES were recovered (this pass)
@@ -40,9 +42,9 @@
 //!   first slot (`0.1`). `0.42` is the physically-sane wheel radius, i.e. the scatter map's
 //!   "radius at block[0]" is likely off by one — but only block[0] differs front↔rear (a
 //!   steer/handling per-axle scalar), so the exact per-slot names are the live confirm.
-//! - **Gear/engine table** ([0x4c..0x5b]) is **all-zero in the schema** — per-vehicle drive torque
-//!   is authored in the per-vehicle WAD stream, not the schema default, so a drivable default here
-//!   is an explicit per-vehicle stand-in.
+//! - **Drive torque.** `EngineTorque` is `[0x11]` and the gearbox `[0x28..0x3e]`; the per-axle torque
+//!   here is an explicit per-vehicle stand-in. (`[0x4c..0x5b]`, the bike fields, is all-zero in the
+//!   schema.)
 //! - **`_TankPhysics` field map** — no §4 scatter map exists for the tank block; [`schema::TANK_BLOCK`]
 //!   records the raw recovered values, field identity inferred.
 
@@ -55,7 +57,7 @@ use glam::Vec3;
 pub mod schema {
     /// `_CarPhysicsV2` block — 99 dwords, stream order (== ctor `FUN_00449460` scatter index). Floats
     /// only (the 3 trailing enum fields are omitted). Verified against the scatter-map anchor at
-    /// `[0x48..0x4a]` (CenterOfMassOffset vec3). A handful of trailing gear-table slots are `0.0`.
+    /// `[0x48..0x4a]` (CenterOfMassOffset vec3). The trailing bike fields are `0.0`.
     pub const CAR_BLOCK: [f32; 92] = [
         /* 0x00 */ 1500.0, 1.0, 1.0, 0.0, 0.9, -1.0, 10.0, 5.0, // idx0=chassis mass
         /* 0x08 */ 30.0, 0.1, 0.5, 0.8, 0.0, 0.5, 0.5, 0.5, //
@@ -69,7 +71,7 @@ pub mod schema {
         /* 0x41 */ 5.0, 10.0, 2.0, 0.0, 2.0, 1.0, 1.5, //
         /* 0x48 CenterOfMassOffset vec3 */ 0.0, 0.0, 0.0,
         /* 0x4b */ 0.0,
-        /* 0x4c gear/engine table (16 dwords, all schema-zero) */ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        /* 0x4c bike fields (16 dwords, all schema-zero) */ 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ];
 
@@ -116,9 +118,8 @@ pub struct AxleTuning {
     pub friction_side: f32,
     /// Brake torque (`+0x6c`). Recovered block slot = `1.5` (engine units); model uses an N·m scale.
     pub brake_torque: f32,
-    /// Drive torque delivered to this axle's wheels. The schema gear/engine table `[0x4c..0x5b]` is
-    /// **all-zero** — real per-axle torque is authored per-vehicle in the WAD stream, so this is an
-    /// explicit per-vehicle stand-in (`// CONFIRM-LIVE:` per-vehicle WAD / live).
+    /// Drive torque delivered to this axle's wheels: an explicit per-vehicle stand-in for
+    /// `EngineTorque` `[0x11]` through the gearbox `[0x28..0x3e]`.
     pub drive_torque: f32,
 }
 

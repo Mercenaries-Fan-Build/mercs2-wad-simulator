@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_workshop/src/drivingpage.rs, crates/mercs2_workshop/src/drivingmath.rs]
+---
+
 # Driving — behaviour contract (a car's, a tank's, a boat's, a helicopter's and a plane's systems)
 
 The design is the "Driving" row of the Workshop Polish Pass canvas: `DrivingChassis`, `DrivingPowertrain`,

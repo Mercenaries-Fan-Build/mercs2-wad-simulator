@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/gfx_stream.rs, crates/mercs2_formats/src/gfx_tags.rs]
+---
+
 # GFx authoring feature spec — golden-set-backed guide for `.gfx` emitters
 
 **What this is.** A spec for adding the features a community authoring tool
@@ -19,7 +23,7 @@ cargo run -p mercs2_probe -- gfx-golden output/gfx_movies \
 ```
 
 **The runtime ceiling (fixed).** Retail is **Scaleform GFx 2.0.48 / Flash 8 / AVM1 (AS2)**
-([[scaleform-gfx-2048-lib-map]]). The loader rejects anything it flags
+([`scaleform_gfx_class_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/scaleform_gfx_class_map.md)). The loader rejects anything it flags
 `"incompatible GFX file, version 2.x expected"`, and it runs **no AS3** — the golden set confirms
 this empirically: **0 of 83** movies carry `DoABC` (AS3). So "supportable" = "whatever GFx 2.0.48
 implements", and the tag-loader map ([`scaleform_gfx_function_map.json`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/data/scaleform_gfx_function_map.json))
@@ -141,7 +145,7 @@ The golden set shows both halves of the shared-font model:
 - **Sprites / MovieClips** (`DefineSprite`, 60 movies): the host-addressable timeline. gfxforge
   already emits these; retail leans on them heavily (`SHELL` = 304). **Golden**: `SHELL`.
 - **Buttons**: **retail uses zero `DefineButton`.** Selection/clicks are driven from the **host**
-  (Lua `_HandleInputForFlashWidget` → `SendFlashInput`, [[scaleform-gfx-2048-lib-map]]) over
+  (Lua `_HandleInputForFlashWidget` → `SendFlashInput`) over
   host-moved MovieClips + AVM1 `fscommand`. So gfxforge's `button()`/`menu()` are valid GFx but not
   the retail idiom — the more faithful pattern is a named MovieClip the host drives (which gfxforge's
   `clip()`/`menu()` highlight already does). No golden button exists to diff against; use the host

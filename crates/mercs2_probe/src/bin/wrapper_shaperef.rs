@@ -1,8 +1,7 @@
 //! `wrapper_shaperef` — decode the PHY2 trailing wrapper's per-leaf records field-by-field and classify
-//! EVERY field (marker / wrapper-ptr / packfile-shape ptr naming the object / scalar / FF). The original
-//! `wrapper_reverse` only annotated u32s in `[pk_end, sz]` — BLIND to a field holding a body-absolute
-//! offset `< pk_end` that relocates onto a packfile shape at load, which is the per-leaf "shape
-//! back-pointer" the live A/B x32dbg proof showed our author wired all to shape[0].
+//! EVERY field (marker / wrapper-ptr / packfile-shape ptr naming the object / scalar / FF), including a field
+//! holding a body-absolute offset `< pk_end` that relocates onto a packfile shape at load: the
+//! per-leaf "shape back-pointer" the live A/B x32dbg proof showed our author wired all to shape[0].
 //!
 //! Runs on BOTH the retail floor container AND our authored `build_phy2_multi` output over the same 4
 //! decoded meshes, so `record[i] -> shape[i]` (retail) vs `record[i] -> shape[0]` (ours) is visible.

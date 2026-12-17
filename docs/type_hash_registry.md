@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/types.rs, crates/mercs2_formats/src/aset_type_ids.rs]
+---
+
 # Type Hash Registry — Mercenaries 2 ECS Component Types
 
 Complete enumeration of `type_hash` values from every block in the retail `vz.wad`.

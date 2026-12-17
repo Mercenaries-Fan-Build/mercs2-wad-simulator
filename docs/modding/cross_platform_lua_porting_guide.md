@@ -305,7 +305,7 @@ Full report: [`docs/mercs2-dlc-luacd/_ps3_xbox_structural_diff.md`](https://gith
 - **Lua compiler**: same as Xbox (BE, float, debug-stripped)
 - **Container**: SCFF BE inside an inner WAD; the inner WAD is wrapped in NPDRM EDAT (title klicensee `1896170d86be49b983b7135c96d6fb79`); the EDAT lives inside a PSN PKG
 - **Delivery**: PKG install via homebrew-enabled console
-- **Tooling**: [`tools/wad_simulator/crates/ps3_dlc_crypt`](../../crates/ps3_dlc_crypt) CLI handles PKG-unpack / EDAT-decrypt / SELF-unseal / klic-scan; reverse the chain for packaging. See `memory/ps3-dlc-crack-and-klicensee.md` (`../../.claude/projects/.../memory/ps3-dlc-crack-and-klicensee.md`).
+- **Tooling**: [`tools/wad_simulator/crates/ps3_dlc_crypt`](../../crates/ps3_dlc_crypt) CLI handles PKG-unpack / EDAT-decrypt / SELF-unseal / klic-scan; reverse the chain for packaging. `klic-scan` finds the klicensee as a 16-byte constant in the v1.03 patch EBOOT, confirmed by the EDAT's dev-hash CMAC.
 
 ### 8.4 Shared across all three
 

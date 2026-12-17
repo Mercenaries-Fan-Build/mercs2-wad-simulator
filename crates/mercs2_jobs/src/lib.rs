@@ -8,8 +8,9 @@
 //! a *"true novel system"* — **100% string-only on Xbox** (0 decomp hits). The PC build
 //! keeps the real architecture, recovered in the code map:
 //!
-//! - a **per-CPU worker pool** ([`WorkerPool`], §1) — one worker per CPU (`FUN_00876400`), CPU count
-//!   from `GetProcessAffinityMask` popcount (`pimpGetNumCpus FUN_008767b0`);
+//! - a **worker pool** ([`WorkerPool`], §1) — one worker thread (`FUN_00876400`): the single `CreateThread`
+//!   at `0x876834` passes cpu index 1, with no loop. The CPU count from the `GetProcessAffinityMask`
+//!   popcount (`pimpGetNumCpus FUN_008767b0`) is stored at `0x19f9298`;
 //! - a **CS-guarded bounded ring** ([`ring::JobRing`], §3) — the 360's lock-free VMX "a64" queue
 //!   degraded to a `CRITICAL_SECTION`-guarded 96-byte-element ring on x86;
 //! - **96-byte jobs** ([`Job`], §2) — `{Jobtype index, completion-fence LONG*, param ptr, inline params}`,
@@ -24,7 +25,7 @@
 //! critical section; a single producer-in-flight makes the multi-producer reservation spin a no-op
 //! (see [`ring`]). The default [`WorkerPool::run_all`] is a **deterministic** linearization (high
 //! before low, FIFO within each); [`WorkerPool::run_worker_iteration`] reproduces the exact per-worker
-//! drain policy. Where the exe's N workers give a nondeterministic interleave, the **fork/join
+//! drain policy. Where the exe's worker and main thread interleave nondeterministically, the **fork/join
 //! [`CompletionFence`]** is how a submitter recovers an ordering guarantee — modeled first-class.
 //!
 //! ## Where dispatch sits in the frame
@@ -40,9 +41,8 @@
 //!
 //! ## Deliberately NOT built (code map marks unrecovered / confirm-live)
 //!
-//! - the worker `CreateThread` spawn site + per-CPU control-block alloc loop live in the
-//!   **SecuROM-relocated `pimpInit`** island (§1 `callers=[]`, spawn site *confirm-live*) — we model the
-//!   pool shape the spawn produces, not the relocated spawn code;
+//! - the worker thread itself and its per-CPU control blocks — the model runs the drain policy on the
+//!   caller's thread;
 //! - the per-CPU **RootTimer profiler** node struct and the PC **profiler-zone table global** +
 //!   `SyncCPUGPU` fence have their name strings **stripped** (§4/§5, *confirm-live*) — the ms/µs QPC
 //!   scales prove the subsystem exists but the node layout is not string-grounded, so no profiler tree
@@ -66,7 +66,7 @@
 //! use std::cell::RefCell;
 //! use std::rc::Rc;
 //!
-//! let mut pool = WorkerPool::new();          // one worker per usable CPU (pimpGetNumCpus)
+//! let mut pool = WorkerPool::new();          // sized to the usable CPUs (pimpGetNumCpus)
 //! let fence = CompletionFence::new();
 //! let sum = Rc::new(RefCell::new(0u32));
 //! for i in 1..=5u32 {
@@ -89,19 +89,19 @@ pub use job::{CompletionFence, Job, Priority, JOB_ELEM_SIZE, REGISTERED_JOBTYPES
 pub use ring::{JobRing, RING_CAP_INIT, RING_CAP_WORKER_DRAIN, RING_CAP_WORKER_ITER};
 
 /// The recovered CPU-count query `pimpGetNumCpus` (`FUN_008767b0`): the exe does
-/// `GetProcessAffinityMask` then popcounts the mask to size the worker pool. The portable analog of
+/// `GetProcessAffinityMask` then popcounts the mask. The portable analog of
 /// "usable CPUs for this process" is [`std::thread::available_parallelism`]; we fall back to 1 when it
 /// is unavailable (a single-CPU pool is still a valid, if serial, Pimp pool).
 pub fn pimp_num_cpus() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
 
-/// The per-CPU **worker pool** (§1) — the parallel-work spine. Holds the two priority rings the
-/// worker drains (`+0x04` high-pri / `+0x08` low-pri) and the recovered worker count. In the exe each
-/// CPU owns its own pair of rings drained by its own `FUN_00876400` thread; the *observable* contract
-/// — jobs submitted at a priority are drained high-before-low, FIFO within a priority — is the same
-/// whether one thread or `num_workers` drain it, so the single-threaded model owns one pair and runs
-/// the identical drain policy.
+/// The **worker pool** (§1) — the parallel-work spine. Holds the two priority rings the
+/// worker drains (`+0x04` high-pri / `+0x08` low-pri) and a worker count. In the exe each CPU index has
+/// its own control block with a pair of ring pointers, and the one `FUN_00876400` thread drains the pair
+/// of CPU 1; the *observable* contract — jobs submitted at a priority are drained high-before-low, FIFO
+/// within a priority — is the same whether one thread or `num_workers` drain it, so the single-threaded
+/// model owns one pair and runs the identical drain policy.
 pub struct WorkerPool {
     /// `+0x04` high-priority queue — drained **fully** each worker iteration. Sized to the worker
     /// per-iteration ring capacity [`RING_CAP_WORKER_ITER`] (`0x1000`).
@@ -109,8 +109,8 @@ pub struct WorkerPool {
     /// `+0x08` low-priority queue — **one** entry serviced per worker iteration. Sized to the worker
     /// drain-ring capacity [`RING_CAP_WORKER_DRAIN`] (`0x400`).
     low: JobRing,
-    /// Worker count the exe would spawn (`pimpGetNumCpus` popcount). Recorded for fidelity; the
-    /// deterministic drain runs them as one linearization (see the crate docs).
+    /// Worker count: the usable CPUs (`pimpGetNumCpus` popcount) by default, where the exe starts one
+    /// worker. The deterministic drain runs them as one linearization (see the crate docs).
     num_workers: usize,
 }
 
@@ -121,7 +121,7 @@ impl Default for WorkerPool {
 }
 
 impl WorkerPool {
-    /// A pool sized to [`pimp_num_cpus`] — the faithful default (one worker per usable CPU).
+    /// A pool sized to [`pimp_num_cpus`]. The exe starts one worker whatever the CPU count.
     pub fn new() -> Self {
         WorkerPool::with_workers(pimp_num_cpus())
     }

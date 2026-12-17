@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/be_to_le/ps3_model.rs, crates/mercs2_formats/src/be_to_le/ps3_scrub.rs]
+---
+
 # PS3 `model` chunk geometry
 
 PS3 draws a group as segments for the SPUs, so its `model` chunks (type `0x5B724250`) hold geometry in a

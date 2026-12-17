@@ -202,7 +202,7 @@ fn render_page(global: &str, metas: &[&NamespaceMeta]) -> (String, usize) {
          — every `luaL_Reg` table, its retail VA, and the representative cfuncs whose bodies are decoded.\n",
     );
     s.push_str(
-        "- [Modding field guide](../field_guide.md) — the 17 collected traps a Shipment author \
+        "- [Modding field guide](../field_guide.md) — the collected traps a Shipment author \
          should read before touching any of these bindings.\n\n",
     );
 

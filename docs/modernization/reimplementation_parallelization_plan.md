@@ -81,7 +81,7 @@ map is in [`engine_support_inventory.md` §1a](engine_support_inventory.md#1a-pc
 
 | # | Silo | Rows | Namespaces | Deps | Home |
 |---|---|---|---|---|---|
-| **7** | Physics (Havok char controller, rigid bodies, queries, MOPP/heightfield) | 22 | — | E1 | `mercs2_physics` (new) |
+| **7** | Physics (Havok char controller, rigid bodies, queries, MOPP) | 22 | — | E1 | `mercs2_physics` (new) |
 | **8** | Animation runtime (controllers, IK, ragdoll, FaceFX; sampling ✅) | 20 | `Human.*` anim | E1, (ragdoll: 7) | `mercs2_engine::pose` → `mercs2_anim` (new) |
 | **9** | Vehicles + camera modes | 25, 19 | `Vehicle`, `Camera` | E1, 7 (raycast) | `mercs2_vehicle` (new), `mercs2_engine::camera` |
 | **10** | Weapons / combat (projectile, homing FSM, damage/explosion) | 26 | `Weapon`, `Airstrike`, `Munitions` | E1, 7, 13 | `mercs2_combat` (new) |

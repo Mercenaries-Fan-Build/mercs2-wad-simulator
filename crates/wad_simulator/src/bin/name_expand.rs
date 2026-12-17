@@ -9,7 +9,7 @@
 //!   * texture   — `japanese_20_8`, `pause_menu_i117` (enumerated grids/atlases)
 //!
 //! A slot-grammar is brute-forceable EXACTLY, which free-form name guessing is not
-//! (that failed: `aset_namehunt` scored 2/14,169). Two expansions, both seeded only
+//! (which scored 2 of 14,169). Two expansions, both seeded only
 //! by names we have already CONFIRMED:
 //!
 //!   1. numeric-slot expansion — swap each digit run for every value in range,

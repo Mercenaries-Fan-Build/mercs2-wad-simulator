@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/anim_container.rs]
+---
+
 # Animation asset container (`animation`, type 16)
 
 The on-disk shape of a Mercenaries 2 (PC) `animation` asset: ASET type id **16**, UCFX entry type

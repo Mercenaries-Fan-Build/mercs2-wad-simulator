@@ -96,7 +96,7 @@ The **n-th** `sges` in `data.bin` corresponds to the **n-th** line in `paths.txt
 **Deep mesh / texture layout:** [`tools/ucfx_mesh_codec.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/ucfx_mesh_codec.py), [`tools/mesh_extractor.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/mesh_extractor.py), [`tools/texture_extractor.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/texture_extractor.py)
 
 - **UCFX** root: magic + four u32 header fields (`u0`–`u3`); `data_base = ucfx_off + u0` for child chunks.
-- **Chunk table:** 20-byte rows: 4-byte tag + four u32s (`read_chunk_header`): `{tag@0, row_off@4, size@8, w3@0xc, w4@0x10}`. `row_off = 0xFFFFFFFF` ⇒ a container marker (no body); otherwise the body is at `data_base + row_off` for `size` bytes. Tags parsed in mesh path include **GEOM**, **MESH**, **PRMG**, **STRM**, **IBUF**, **INFO**, **MTRL**, **PRMT**, **HIER**, **SWIT**, **NAME**, **BODY** (texture). **SKIN** containers are markers (`u0 = 0xFFFFFFFF`); bone indices and weights live in the paired **STRM** vertex buffer (`BLENDINDICES` / `BLENDWEIGHT` at decl offsets +16/+20) — see [`docs/skeleton_status.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/skeleton_status.md) and [`tools/export_skinned_mesh.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/export_skinned_mesh.py). Others (**CHDR**, **STAT**, **CEXE**, **enum**, **flgt**, **flgs**, **INDX**, …) may appear in **`tag_occurrences`** without a dedicated decoder.
+- **Chunk table:** 20-byte rows: 4-byte tag + four u32s (`read_chunk_header`): `{tag@0, row_off@4, size@8, w3@0xc, w4@0x10}`. `row_off = 0xFFFFFFFF` ⇒ a container marker (no body); otherwise the body is at `data_base + row_off` for `size` bytes. Tags parsed in mesh path include **GEOM**, **MESH**, **PRMG**, **STRM**, **IBUF**, **INFO**, **MTRL**, **PRMT**, **HIER**, **SWIT**, **NAME**, **BODY** (texture). **SKIN** containers are markers (`u0 = 0xFFFFFFFF`); bone indices and weights live in the paired **STRM** vertex buffer (`BLENDINDICES` / `BLENDWEIGHT` at decl offsets +16/+20) — see [`docs/skeleton_status.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/skeleton_status.md) and the reader [`crates/mercs2_formats/src/model_cubeize.rs`](../crates/mercs2_formats/src/model_cubeize.rs). Others (**CHDR**, **STAT**, **CEXE**, **enum**, **flgt**, **flgs**, **INDX**, …) may appear in **`tag_occurrences`** without a dedicated decoder.
   - **Nav fields `w3`(+0xc) / `w4`(+0x10) — worldentity/ECS containers** (decoded 2026-08 from loader `FUN_00654940`, block 3185 `0x5647C35D`; used when authoring an additive block, e.g. `mercs2_probe --bin worldentity_template_block`): **`w4` = child count** — `0` for leaf/top-level rows (CHDR/enum/UNIQ/flgs/info/schm/data), **`3` for a COMP** grouping info+schm+data, **`2` for a Name COMP** (info+data). The loader reads `chunk+0x10` (w4) as a **descend gate**: `w4 == 0` ⇒ the group is not entered, so an authored COMP row MUST carry its child count. **`w3` = a countdown**: top-level rows = `T − index` (`T` = total top-level rows; base worldentity `T = 199`, so CHDR = 199), and a group child = remaining-children-after-it (info=2, schm=1, data=0). A COMP group = `COMP · info(classname) · schm(field schema) · data([u32 N][N u32 keys][payload]…)`; `flgs = [u32 count]{u32 handle, 32-byte signature}…` and is READ by the loader (inserted into the signature registry `0xDF6D08`).
 - **CONTAINER_SENTINEL** `0xFFFFFFFF` on chunk row `u0` marks nested-container boundaries in some walks.
 - **Stringdb chunks** (**SYEK**, **SRTS**): localized string database. On **PC** the bodies are **little-endian** (UTF-16LE text), ★corrected 2026-07-22 — the previous "natively big-endian on all platforms" claim was measured false. Descriptor fields (offset, size) follow normal UCFX LE convention. See §4.1.
@@ -505,7 +505,7 @@ soundbank cue → group → wavebank wave — is
 [`reverse_engineer/audio_code_map.md` §11](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/audio_code_map.md); the reference
 reader/writer (`mercs2_audio`) re-encodes every retail table in `vz.wad` byte-identically.
 
-UE5 index: [`audio_ue5_manifest.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/audio_ue5_manifest.py) → `ue5_import/metadata/audio_ue5_manifest.json` (`scan_decoded_wavebanks()` when WAV tree exists). Design: [`docs/pandemic_audio_system_design.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/pandemic_audio_system_design.md), plan: [`docs/audio_ue5_path.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/audio_ue5_path.md).
+Design: [`docs/pandemic_audio_system_design.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/pandemic_audio_system_design.md).
 
 ---
 
@@ -547,14 +547,11 @@ Global: **`texture_index.json`** (repo-relative default under `extracted/`) from
 ## 10. Related docs
 
 - [`tools/README.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/README.md) — commands, pipeline, artifact index, env vars.
-- [`docs/gameplay_data_ue5_mapping.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/gameplay_data_ue5_mapping.md) — non-mesh data → UE5 systems inventory.
-- [`docs/skeleton_status.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/skeleton_status.md), [`docs/watermap_format.md`](watermap_format.md), [`docs/fxdict_format.md`](fxdict_format.md), [`docs/audio_ue5_path.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/audio_ue5_path.md), [`docs/glue_gap_closeout.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/glue_gap_closeout.md) — recent decode tracks + integration gaps.
+- [`docs/skeleton_status.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/skeleton_status.md), [`docs/watermap_format.md`](watermap_format.md), [`docs/fxdict_format.md`](fxdict_format.md) — skeletons, the water map, effects.
 - [`docs/shader_store_format.md`](shader_store_format.md) — PC shader stores: layout, record ids, loader limits, material → pixel-shader binding.
 - [`tools/wad_simulator/README.md`](../README.md) — Rust consumption / byte-swap validation.
 - [`docs/game_extractor_notes.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/game_extractor_notes.md), [`docs/quickbms_notes.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/quickbms_notes.md) — external tooling workflows.
 - [`docs/modding_deep_dive.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/modding_deep_dive.md) — DRM analysis, hash system identification, Lua bytecode format, `vz.bin` decode, and modding feasibility roadmap.
-- `UnrealEngineGame/README.md` — Maracaibo demo list (`maracaibo_asset_list.json`).
-
 ---
 
 ## 11. Anim group block + Havok 5.5 packfile (skeletal pipeline)
@@ -571,11 +568,11 @@ Global: **`texture_index.json`** (repo-relative default under `extracted/`) from
 |--------|--------|----------------|
 | ``hkaInterleavedUncompressedAnimation`` | [`tools/hk_anim/interleaved.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/hk_anim/interleaved.py) | **Implemented:** ``numTransformTracks`` × ``numFrames`` × 40-byte ``hkQsTransform`` + optional float tracks. |
 | ``hkaDeltaCompressedSkeletalAnimation`` | [`tools/hk_anim/delta.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/hk_anim/delta.py) | **Header/meta only:** reads duration, transform track count, frame count, quantization format byte, and block size hint from the HK 5.5 struct. Emits **identity TRS** samples over the declared duration so downstream glTF/UE5 plumbing stays testable. Full ``staticMask`` + ``quantizedData`` bitstream walk is **not implemented** (see HKLib ``HKAnimationData.Delta``). |
-| ``hkaWaveletSkeletalAnimation`` | [`tools/hk_anim/wavelet.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/hk_anim/wavelet.py) | **Fully implemented:** locates wavelet struct via ``type=3`` scan, parses HK550 32-bit header (96-byte struct), reads ``StaticMask`` per track (identity/static/dynamic classification + per-axis sub-track bits), reads ``QuantizationFormat`` (offset/scale/bitWidth arrays), builds static DOF rest-pose values, maps dynamic DOFs → ``(track, component)``, decodes per-block quantized wavelet coefficients (preserved f32 values + packed bitstream via ``dequantize_bitstream``), applies inverse Haar wavelet (lifting) transform, and assembles per-frame TRS. Also provides ``peek_wavelet_header()`` for read-only header introspection. Debug hook stub at [`tools/hk_anim/_wavelet_debug.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/hk_anim/_wavelet_debug.py). |
+| ``hkaWaveletSkeletalAnimation`` | [`crates/mercs2_formats/src/anim.rs`](../crates/mercs2_formats/src/anim.rs) | **Implemented and validated** against a live capture: 660/660 recomposed pose floats and 246/246 coefficients ([`wavelet_decode_verification.md`](modernization/wavelet_decode_verification.md)). The Python decoder [`tools/hk_anim/wavelet.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/hk_anim/wavelet.py) is legacy and not a reference: that page lists its four decode bugs. |
 
 **Shared internals:** [`tools/hk_anim/_decompress_common.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/hk_anim/_decompress_common.py) — ``StaticMask``, ``MaskBit``, ``TrackType`` enums, ``read_static_masks()``, ``dequantize_bitstream()``, ``dequantize_values()``, ``fix_quat_w_sentinel()``. Used by both wavelet and (future) delta decoders.
 
-**Emit / import:** [`tools/mercs2_anim_pipeline.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/mercs2_anim_pipeline.py) → [`tools/anim_gltf_export.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/anim_gltf_export.py) (``pygltflib`` skeletal **.glb**). UE5 bundle copies into ``ue5_import/animations/`` and lists clips in ``metadata/manifest.json`` ([``tools/ue5_export.py``](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/ue5_export.py)).
+**Emit / import:** [`tools/mercs2_anim_pipeline.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/mercs2_anim_pipeline.py) → [`tools/anim_gltf_export.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/anim_gltf_export.py) (``pygltflib`` skeletal **.glb**).
 
 ---
 
@@ -691,18 +688,22 @@ vertex stride decomposes as `f16 pos.xyz (6) + f16 w (2) + f16 normal.xyz
 UVs. This rules out all three documented "case 1/2/3" UV conventions —
 there is nothing to remap from.
 
-[`tools/terrain_extractor.py::_world_xz_to_uv`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/terrain_extractor.py) synthesizes UVs from world
-position (planar XZ over the 8 000 m continent):
+The atlas runs against both world axes (image left = high X, image top = high Z):
 
 ```
-u = (world_x + 4000) / 8000
-v_raw = (world_z + 4000) / 8000
-v = 1 - v_raw   when _TEXTURE_V_FLIP is True (retail default)
+u = (4000 - world_x) / 8000
+v = (4000 - world_z) / 8000
 ```
 
-The `vz_lrterrain` atlas is authored D3D9-style (V=0 at image top = game
-north / high Z). Raw planar projection maps south (low Z) to low V (image
-bottom), so synthesis applies `v = 1 - v` via `_TEXTURE_V_FLIP = True`.
+Evidence: the tile heights of block 3121, placed by the `layers_static` records (seams agree to
+0.003 m on average), against the atlas's 4×4-block colours. Over the 8 orientations of the square, the
+mutual information of height and colour is 0.19 for this one and at most 0.11 for the others; and all 42
+POI points of `vz_poi_lineregions` land on their places (`crates/mercs2_workshop/src/live_map.rs`
+`to_map` uses the same mapping).
+
+[`tools/terrain_extractor.py::_world_xz_to_uv`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/terrain_extractor.py) and
+`mercs2_formats::terrain::planar_world_xz_to_uv` synthesize `u = (world_x + 4000) / 8000`, which
+mirrors the atlas east–west, and the `v` above (`1 - (world_z + 4000) / 8000`, `_TEXTURE_V_FLIP`).
 The PNG is **not** rotated at load time.
 
 `make extract-terrain` writes `mesh_scene.glb` via
@@ -760,9 +761,7 @@ into a GLB `bufferView` (MIME `image/png`) rather than as a sibling URI
   binds them to the material slot during import. URI references require
   the file to be co-located at import time and tend to break when the
   GLB is moved.
-- A self-contained GLB is the only artifact the rest of the pipeline
-  needs to ship to UE — there is no sibling-PNG copy step in
-  `regen_maracaibo_glbs` or `populate_world.py`.
+- A self-contained GLB needs no sibling-PNG copy step.
 - DXT1 is transcoded to PNG before embedding because UE's importer
   treats embedded DDS as opaque binary and yields a white material.
 

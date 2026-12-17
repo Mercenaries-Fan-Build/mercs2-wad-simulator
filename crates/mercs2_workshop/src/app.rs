@@ -6624,8 +6624,7 @@ fn open(opts: Options, event_loop: &ActiveEventLoop) -> impl FnMut(Event<()>, &A
                                         });
                                 }
                                 // ── Mod project: queue NOVEL new-hash assets and publish them
-                                // as a patch WAD (docs/modernization/workshop_publish_pipeline.md
-                                // M3). Flow: preview/select the donor model → drag-drop the
+                                // as a patch WAD (`publish`). Flow: preview/select the donor model → drag-drop the
                                 // import → name it → Add → Publish. ──
                                 theme::section(ui, "Mod project", Some(&format!("{} queued", mod_items.len())), false, |ui| {
                                     ui.horizontal(|ui| {

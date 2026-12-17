@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_bink/src/audio.rs, crates/mercs2_bink/src/container.rs]
+---
+
 # Bink 1 (`BIKi`) audio — clean-room specification
 
 Scope: everything a decoder needs to turn the audio tracks of the Mercenaries 2 PC movies into PCM,
@@ -9,7 +13,7 @@ container fields the audio path reads are cited here.
 | Input | Identity |
 |---|---|
 | `binkw32.dll` (install folder) | sha256 `8e669e9e5c920123a1350f6fa4f6e58b507165b93fd88c546ccaaffae68da829`, image base `0x18000000` |
-| Ghidra export of that DLL | `output/_ghidra_exports/binkw32.functions.jsonl` |
+| Ghidra export of that DLL | `output/_ghidra_binkw32/binkw32.functions.jsonl`, sha256 `0c506c747db7a3ed3f6e6229f10901d5bb217e7a2b5687910b5fd5100b1d98c1` |
 | Disassembly | radare2 6.2.0 on the DLL file (every VA below was read in r2 unless marked "decomp") |
 | `EA.bik` | sha256 `2ccbaf86bc1d86055ea92d02ca686f5cd9dd5f7e309d1361ab050cdc7ad20f06` |
 | `Pandemic.bik` | sha256 `0574408d620315a65bee21369780877a66f0ade51edb299b6cf8e8fbcc97347d` |

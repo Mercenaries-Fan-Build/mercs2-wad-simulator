@@ -1,14 +1,18 @@
+---
+covers: [crates/mercs2_formats/src/havok.rs, crates/mercs2_physics/src/lib.rs]
+---
+
 # Physics Layer Spec — Havok in Mercenaries 2, and the reimplementation plan
 
-**Status:** Research spec / recommendation (no engine code). Feeds [`docs/modernization/00_charter.md`](00_charter.md)
-open question: *"Physics: reimplement Havok-equivalent vs adopt a modern physics lib (parity-gate either way)."*
-**Date:** 2026-06-30
+§1 and §2 are the Havok reference. §3 and §4 recommend adopting `rapier3d`; the engine does not use it. It
+implements the query layer and the on-foot controller itself in `mercs2_physics` (`StaticCollision`,
+`CharacterController`) behind `mercs2_core::PhysicsQuery`, and the drive models in `mercs2_vehicle`.
 
 **Governing charter principle:** *implementation is free, behavior is gated by provable equivalence.*
 Exact Havok numerics are **not** required — behavior must match within tolerance at an oracle boundary.
 
 **Double-blind note:** every CONFIRMED claim below converges from **two independent sources** (e.g. the
-LE reader `mercs2_formats/src/havok.rs` **and** the BE→LE converter `ucfx_byteswap/src/havok.rs`; or the
+LE reader `mercs2_formats/src/havok.rs` **and** the BE→LE converter `mercs2_formats/src/be_to_le/havok.rs`; or the
 Xbox symbol/RTTI inventory **and** the PC Ghidra decomp). Single-source or inferred claims are marked **OPEN**.
 
 ---
@@ -25,8 +29,8 @@ Xbox symbol/RTTI inventory **and** the PC Ghidra decomp). Single-source or infer
   `hkx*` scene/export layer. ~918 `hk*` reflection symbols; ~95 vtable-resolved classes bridge to the PC decomp.
 
 ### 1.2 Where collision data lives: the `PHY2` chunk
-A `PHY2` chunk is a **three-part structure** (CONFIRMED — `ucfx_byteswap/src/havok.rs::convert_phy2_be_to_le`,
-`format_reference.md §15.2`, memory `phy2-havok-chunk-not-u32`):
+A `PHY2` chunk is a **three-part structure** (CONFIRMED — `mercs2_formats::be_to_le::havok`,
+[`format_reference.md`](../format_reference.md) §15.2):
 
 ```
 [ u32 header prefix ][ Havok 5.5 packfile ][ trailing engine collision-wrapper ]
@@ -62,8 +66,15 @@ CONFIRMED shape taxonomy (recognised in `mercs2_formats/src/havok.rs::Shape` + p
 | `hkpBoxShape` | Half extents at `+32`, convex radius at `+16` | The radius is 0.05 in each of retail's 669 placed boxes. The box is about its own origin: its centre and rotation are its leaf record's (§1.6). |
 | `hkpSphereShape` | Radius at `+16` | Two placed models hold one each. About its own origin, placed by its leaf record. |
 | `hkpMoppBvTreeShape` / `hkpMoppCode` | The tree's child at `+52` (a global fixup) is its mesh; the code is decoded by `mercs2_formats::mopp` | **Static non-convex mesh BV-tree** (Memory-Optimized Partial Polytope). Runtime layout pinned: `+0x34` = mopp code size, `+0x10` = mopp info ptr (from Xbox `TtrcMopp`/`MoppShape`). The mopp bytecode is a **u8 buffer** — must not be u32-swapped. |
-| `WpMeshShape16` | Decoded (`havok::decode_mesh_shape16`) | **Pandemic-custom** 16-bit-indexed static collision mesh (two u16 index arrays at `+80`/`+88`). A model's meshes share one vertex pool and each decodes with the whole of it: a mesh's own vertices are the ones its triangles name. |
+| `WpMeshShape16` | Decoded (`havok::decode_mesh_shape16`) | **Pandemic-custom** 16-bit-indexed static collision mesh (two u16 index arrays at `+80`/`+88`). `nsub` at `+32`; 48-byte subparts from `+48`, each with a triangle array of `{u16 a, b, c, pad}` (ptr `+32`, count `+36`) and a u16 vertex-index array (ptr `+40`, count `+44`). A model's meshes share one vertex pool and each decodes with the whole of it: a mesh's own vertices are the ones its triangles name. |
 | Other `*Shape*` | Counted by name | The full HK set exists in-inventory: sphere, capsule, cylinder, triangle, convexTransform/Translate, list, convexList, multiSphere, height-fields, etc. |
+| `hkpCapsuleShape` | Decoded | |
+
+Over `vz.wad`'s 1,964 `PHY2` packfiles (`mercs2_probe` `segm_collision_census`) the shapes are 18,638
+`hkpConvexVerticesShape`, 4,380 each of `WpMeshShape16`, `hkpMoppBvTreeShape` and `hkpMoppCode`, 724
+`hkpBoxShape`, 11 `hkpCapsuleShape` and 2 `hkpSphereShape`, under one `WpArray` each. No height-field shape
+is serialized: each of the 400 terrain cells collides with a `WpMeshShape16` + MOPP
+([`terrain_cell_format.md`](../terrain_cell_format.md) §8).
 
 **CONFIRMED important nuance:** convex hull vertices are **inset from their face planes by a uniform convex
 radius** (Havok's shape `m_radius` shrink) — `havok_extract::hull_faces` selects verts at each plane's
@@ -73,9 +84,10 @@ radius** (Havok's shape `m_radius` shrink) — `havok_extract::hull_faces` selec
 ### 1.5 Rigid bodies / constraints / motions in the packfiles
 - **Rigid bodies:** `hkpRigidBody` (+ `hkpEntity`, motions `hkpBoxMotion`/`hkpSphereMotion`/`hkpKeyframedRigidMotion`/
   `hkpFixedRigidMotion`/`hkpCharacterMotion`/stabilized/thin-box). CONFIRMED present (RTTI + PC vtable ctors
-  `FUN_008d4be0` etc.). **OPEN:** per-body mass/inertia/friction/restitution field offsets are **not** decoded
-  from the packfile yet — the ECS `PhysicsActor` component carries only a 4-byte handle; the real body is
-  Havok-side, sourced from the packfile/asset ([`docs/mercs2-ecs/03_controllers_physics.md`](../../crates/mercs2_workshop/data/mercs2-ecs/03_controllers_physics.md)).
+  `FUN_008d4be0` etc.). No `hkpRigidBody` is serialized in `vz.wad`'s PHY2 packfiles (class census above):
+  bodies are built at run time from the shapes and the wrapper's mass records
+  ([`body_construction.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/body_construction.md)).
+  The ECS `PhysicsActor` component carries a 4-byte handle ([`docs/mercs2-ecs/03_controllers_physics.md`](../../crates/mercs2_workshop/data/mercs2-ecs/03_controllers_physics.md)).
 - **Constraints:** the full Havok constraint set is present — `hkpBallAndSocketConstraintData`,
   `hkpHingeConstraintData`, `hkpLimitedHingeConstraintData`, `hkpRagdollConstraintData`/`RagdollLimitsData`,
   `hkpPrismaticConstraintData`, `hkpWheelConstraintData`, `hkpStiffSpringConstraintData`,
@@ -100,9 +112,18 @@ model container (a UCFX block)
 - **Shape → node:** the chunk's wrapper says it, in a tree of records (below). `SEGM` does not: the
   rule "`collision[i]` is the i-th SEGM node, descending" (`orchestrator::grounded_hulls`) agrees with
   the wrapper on 1,463 of 14,056 placed prop hulls and 50 of 2,505 vehicle hulls.
+- **SEGM does not select collision.** It is the render draw table: the draw loop `FUN_004722a0` walks its
+  records (`seg_id` → renderable, `state_mask` and node gate the draw). Collision is the `WpArray` of the
+  PHY2 packfile. Over `vz.wad` (`segm_collision_census`): of 1,396 mesh colliders, 400 have no SEGM at all
+  and only 45 have as many SEGM records as `WpMeshShape16`s; of 1,294 convex colliders only 276 have as many
+  distinct SEGM nodes as hulls. So the rule `orchestrator::grounded_hulls` applies (SEGM nodes sorted
+  descending, `node[i]` ↔ `hull[i]`), which fits the resident2 crate (nodes `{2,4,5,6,7,8}`, 6 hulls), is
+  not a general one. A shape binds to its HIER node through the
+  wrapper after the packfile: each 68-byte node record holds the HIER index (`+0x24`) and a shape record
+  (`+0x2C`) whose `+0x64` is the `WpArray` index in the file ([`body_construction.md` §1.1](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/body_construction.md)).
 - **Everything is addressed by HIER node name-hash (Pandemic hash)** — vehicles wire blades/gear/weapons/
   hardpoints by node hash, not by geometry embedded in the spawn definition. A vehicle = model (HIER+meshes)
-  + animgroup (Havok skeleton + clips) + ECS component set + a generic Lua class.
+  + animgroup (clips) + ECS component set + a generic Lua class.
 - **Destruction is a state switch, not a fracture solve at runtime:** the model *ships* both the intact
   mesh and its wreck; the engine switches which subtree is shown/collidable. The convex hulls in PHY2 are
   the break-piece colliders.
@@ -189,7 +210,7 @@ shared `CopyFromStream` registrar).
 | **Dynamic rigid bodies** | `hkpRigidBody` + motions; props/debris (`PgPhysicsActorProp/Debris`, ECS `RtDebris`). | CONFIRMED |
 | **Character locomotion** | `hkpCharacterProxy` + `hkpCharacterState{InAir,Jumping,OnGround}`; game side `HumanPhysics`, `HumanIntegrateJob`, `HumanLinearCastJob` (a character-controller, swept-capsule model — NOT a full ragdoll while alive). | CONFIRMED |
 | **Ragdoll (death/impact)** | `hkaRagdollInstance` + `hkpRagdollConstraintData`/`RagdollLimitsData`; `PgPhysicsActorRagdoll` + `RagdollController`; ragdoll↔animation skeleton mapper, bone-layer/frame fields. | CONFIRMED |
-| **Vehicles** | **Havok Vehicle SDK is fully linked**: `hkpVehicleInstance`/`Data`, DefaultEngine/Transmission/Brake/Steering/Suspension/Aerodynamics, `hkpVehicleRaycastWheelCollide` (raycast wheels), friction descriptor, tyremarks. Game side: `PgPhysicsActorCar/Tank/Helicopter/Jet/Boat` + ECS `ControllerCar/Tank/Boat/Helicopter/Vehicle/LW/Ladder`. **Handling tuning IS in named reflection fields** (`vehicles.md`): `EngineTorque`, `GearRatio1–5`, `SteerMaxAngle`, `SpringStrength`/`SpringDamp`, `WheelRadius`, bike `BikeRoll*`, boat `WaterDrag*`/`HullFriction`, heli `MaxFwdSpeed`/`PitchAccel`/`RollAccel`. Heli rotor spin = `BoneCtrlLocalRotation` fed by `ControllerHelicopter` (no anim clip). | CONFIRMED (SDK + named tuning fields); **OPEN** (per-instance numeric defaults are stream-loaded, not baked constants) |
+| **Vehicles** | **Not the Havok Vehicle SDK** on PC: no `hkpVehicle*` RTTI class exists (0 of the 173 `.?AVhkp*` type descriptors in pc-v10); the 31 `hkpVehicle*` strings at `0x00B36364`–`0x00B36730` are reflection class names. Game side: `PgPhysicsActorCar/Tank/Helicopter/Jet/Boat` + ECS `ControllerCar/Tank/Boat/Helicopter/Vehicle/LW/Ladder`. **Handling tuning IS in named reflection fields** (`vehicles.md`): `EngineTorque`, `GearRatio1–5`, `SteerMaxAngle`, `SpringStrength`/`SpringDamp`, `WheelRadius`, bike `BikeRoll*`, boat `WaterDrag*`/`HullFriction`, heli `MaxFwdSpeed`/`PitchAccel`/`RollAccel`. Heli rotor spin = `BoneCtrlLocalRotation` fed by `ControllerHelicopter` (no anim clip). | CONFIRMED (named tuning fields; their per-template values are `worldentity` component records, `mercs2_probe vehicle-tuning`) |
 | **Destruction** | Ship-both-states + `SWIT` switch; break-piece convex hulls in PHY2; `hkpBreakableConstraintData` + `hkpConvexPieceStreamData` for streamed break pieces; ECS `BuildingDestruction`/`DestructionLink`(+`DestructionDelay`/`Radius`), `BuildingCollapseAnim`; prop-material variants `PropRock/BrickPlaster/Brick/Glass/Wood/Metal/Generic/Fragile`; `MassiveComponent`/`Crusher`/`RtDebris`. Not a runtime fracture solver — pieces are authored/streamed. | CONFIRMED |
 | **Raycast/shapecast API** | `CastRay`, `CastRayShape{Box,Sphere,Capsule,Cylinder}`, `CastRayGroup`, delayed/queued casts, quota-limited (`Too many CastRay calls %i/%i`). Used by AI LOS, camera collision (5-camera record @ stride 0x620), weapons, floor probes. | CONFIRMED |
 | **Constraints (gameplay)** | `ConstraintLink` layer + `Create/BreakAllConstraints`; grappling hook (`PgSysGrapplingHook`), winch/tow (`PgPhysicsActorWinch`, `AttachCargoToWinch`), anchors/tethers. | CONFIRMED |
@@ -197,14 +218,12 @@ shared `CopyFromStream` registrar).
 | **Fluid "droplets"** | `PgPhysicsSystemDroplet` linked-particle/blob system (fuel/liquid). | **OPEN** (only debug-counter strings; no decoded body) |
 | **Threading** | `hkpMultiThreadedSimulation` + PIMP job system (`HavokIntegrateJob`, `HumanIntegrateJob`, `_CastRayWorkerMT`); simulation-islands with size alerts. | CONFIRMED |
 
-**OPEN — the per-step integrator call graph.** Neither the Xbox nor PC decomp exposes a named, fully-decoded
-`hkpWorld::stepWorld`/`integrate`. The actual VMX128/SSE integrator math does not decode. There is therefore
-**no numeric oracle for the integrator internals** — only for its *observable outputs* (positions/velocities
-at frame boundaries). This directly shapes the recommendation.
+**The per-step integrator** is read on pc-v10 (x87 code): the order of one step and both integrators are
+[`step_and_integrate.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/step_and_integrate.md).
 
 ---
 
-## 3. Recommendation: **(a) Adopt a modern Rust physics engine (rapier), driven by the game's collision data**
+## 3. The rapier recommendation (not adopted)
 
 **Do NOT reimplement Havok 5.5 semantics.** Parse the collision geometry + body/constraint/vehicle
 descriptors out of the WADs and feed them to `rapier3d` (already a Rust crate; aligns with D2 "Rust engine").
@@ -213,12 +232,9 @@ descriptors out of the WADs and feed them to `rapier3d` (already a Rust crate; a
 1. **Charter alignment (D1).** Reimplementing Havok's solver is the same trap as auto-lifting the binary:
    a faithful HK550 solver port is a multi-year effort producing an opaque, unmaintainable numeric clone.
    The charter explicitly says implementation is free; only behavior is gated.
-2. **There is no clean numeric oracle to reimplement *against*.** The integrator math is VMX/SSE and
-   undecoded in both builds (§2). We can't diff a reimplemented solver step-for-step against the original —
-   we can only diff *observable behavior*. That removes the main advantage a faithful reimplementation would
-   have had, and it is exactly the surface a modern engine can be gated on.
-3. **The hard, game-specific data is already extractable.** The binding chain (PHY2 hulls → SEGM → HIER →
-   model space), the convex-hull decode, MOPP/mesh shapes, and the ECS controller/property component set are
+2. **Observable behavior is the surface a modern engine can be gated on.**
+3. **The hard, game-specific data is already extractable.** The binding chain (PHY2 shapes → wrapper node →
+   HIER → model space), the convex-hull decode, MOPP/mesh shapes, and the ECS controller/property component set are
    understood or nearly so. Feeding convex hulls + trimesh colliders to rapier is a solved shape-mapping
    problem; rapier natively supports convex hulls, trimesh, compound, capsule (character), and has a
    built-in character controller and raycast/shapecast API that maps 1:1 onto `hkpCharacterProxy` and the
@@ -228,18 +244,15 @@ descriptors out of the WADs and feed them to `rapier3d` (already a Rust crate; a
    data" is the tuning/parity loop, not writing a rigid-body solver, MOPP VM, TOI/CCD, constraint solver,
    and a vehicle SDK from scratch.
 5. **Vehicles: NOT a Havok-vehicle problem at all** (CORRECTED 2026-07-06). Mercenaries 2 does **not**
-   use the Havok vehicle SDK — there are **zero `hkpVehicle*`** on PC; the shipped drive model is
+   use the Havok vehicle SDK — no `hkpVehicle*` RTTI class exists on PC (§2); the shipped drive model is
    **Pandemic's own custom raycast sim** (nine `hkpUnaryAction`-derived actors: `CarPhysicsV2` etc.),
    **now fully decoded** — per-axle raycast friction + linear torque falloff to MaxSpeed + donut LUT
    ([`../reverse_engineer/vehicle_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_code_map.md) §4). So the reimpl mirrors **that decoded algorithm**,
    not `hkpVehicleRaycastWheelCollide`, which lowers the risk (we have the real math, not a black box).
-   The tuning defaults are still data-driven (§2 OPEN). Gate on behavioral milestones for parity.
+   The tuning values are data (§5 item 3). Gate on behavioral milestones for parity.
 
 ### Why NOT reimplement Havok (weighing parity vs effort)
-- **Parity gain is illusory without an oracle.** A hand-written HK550 solver would *look* faithful but
-  still couldn't be proven equal step-for-step (undecoded integrator), and would drift from real Havok
-  anyway (we don't have Havok source). So it buys the same "behavior within tolerance" bar as rapier — at
-  10–50× the effort and with a worse maintainability story (D1).
+- **Effort.** A hand-written HK550 solver is a multi-year port with a worse maintainability story (D1).
 - **Determinism is the one real risk with either choice.** The charter's gold-standard gate is
   record/replay with identical RNG seeding. Physics determinism (cross-platform, frame-rate) must be
   designed in from day one regardless of engine. rapier is deterministic *within a build/platform* given
@@ -265,7 +278,7 @@ should land earlier (Phase 1–2) because it is pure asset→struct (Surface A) 
 
 - **P0 — Extraction hardening (do now; pure Surface-A, no physics engine yet).**
   1. Add HK550 **physics** class layouts to the converter registry so PHY2 `__data__` is class-aware (today
-     it degenerates to a u32 sweep — memory OPEN). Decode `hkpRigidBody` mass/inertia/friction/restitution,
+     only `hkpMoppCode` and `WpMeshShape16` are registered; the rest is a u32 sweep). Decode `hkpRigidBody` mass/inertia/friction/restitution,
      `hkpMoppCode` mesh, `WpMeshShape16`, and the constraint-data field layouts. Gate: byte-parity vs retail.
   2. Extend `havok_extract`/`destruction_extract` to emit a **complete per-model physics manifest**:
      grounded hulls + MOPP/mesh colliders + body descriptors + constraint graph + SEGM/HIER binding, keyed
@@ -298,22 +311,17 @@ should land earlier (Phase 1–2) because it is pure asset→struct (Surface A) 
 
 ## 5. OPEN questions (surfaced for manual review — not guessed)
 
-1. **Rigid-body / constraint field layouts in the packfile.** `hkpRigidBody` mass/inertia/friction/
-   restitution and the `hkp*ConstraintData` layouts are **not decoded** (no HK550 physics classes in the
-   converter registry; ECS `PhysicsActor` is only a 4-byte handle). Needed before P2/P3. Method: disassemble
-   the `PTR_CopyFromStream_*` targets and/or add HK550 physics layouts (HavokLib sibling tool referenced in
-   memory is a candidate source of these layouts — **verify against the on-disk packfile, don't trust blind**).
-2. **The per-step integrator call graph.** Undecoded (VMX/SSE) in both builds — so **no numeric oracle for
-   the solver internals exists.** Confirms "gate on observable outputs, not solver math," but flag it: if a
-   future need for step-level parity arises, it requires live x32dbg capture, not static decomp.
-3. **Vehicle handling numeric values.** The tuning **field set is known** — named reflection fields in
-   [`docs/mercs2-pdb-analysis/vehicles.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/vehicles.md) (`EngineTorque`, `GearRatio1–5`, `SpringStrength`, `WheelRadius`,
-   boat `WaterDrag*`, heli `MaxFwdSpeed`/`PitchAccel`, etc.). What is **OPEN** is the *numeric defaults per
-   vehicle*: they are stream-loaded per-instance from vehicle-definition assets, not baked constants. Must be
-   located/dumped before P4 (candidate: a vehicle-definition WAD reflection blob; the per-class stream
-   sizes are known — [`../reverse_engineer/vehicle_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/vehicle_code_map.md) §2). **Note (2026-07-06):** `hkpVehicleData`
-   is **dead SDK payload** on this title (the drive model is custom, not Havok), so it is not the source.
-   These named fields map onto the decoded custom sim's actor fields, not a Havok controller.
+1. **Constraint field layouts.** The `hkp*ConstraintData` layouts are not decoded here. Body construction
+   and the body cinfo are read in
+   [`body_construction.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/body_construction.md);
+   the exe carries Havok's own reflection tables for 224 classes
+   ([`havok_contact/`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/README.md) §0).
+2. **The per-step integrator.** Read on pc-v10 (x87): the order of one step and the two integrators
+   `FUN_008EC5B0` and `FUN_008EE2D0` are
+   [`step_and_integrate.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/step_and_integrate.md).
+3. **Vehicle handling numeric values.** Per-template component records in `worldentity`
+   (`_CarPhysicsV2`, `_CarWheel` and their siblings), read by `mercs2_probe vehicle-tuning`; field meanings
+   are in [`workshop_pages/driving.md`](workshop_pages/driving.md).
 4. **`PgPhysicsSystemDroplet` fluid model.** Single-source (debug counters only); the linked-particle reading
    is inference. Decide whether fuel/liquid physics needs faithful replication or can be a cosmetic modern
    particle system.

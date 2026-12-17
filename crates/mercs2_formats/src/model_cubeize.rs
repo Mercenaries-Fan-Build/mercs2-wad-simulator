@@ -419,7 +419,7 @@ pub struct SubMesh {
 
 /// Map each PRMG-marker row to its parent top-level sub-object: `(ordinal k, is_rigid)`. Walks
 /// GEOM's direct children (each marker consumes `1 + x3` rows); the k-th `SKIN`/`MESH` child is
-/// sub-object k → `SEGM` record k. See docs/modernization/accessory_bone_binding_A.md (double-blind).
+/// sub-object k → `SEGM` record `INDX[k]`. See docs/modernization/vehicle_model_spec.md §2.
 /// Number of top-level `MESH`/`SKIN` sub-objects under `GEOM` — the ordinal space `INDX` is keyed by.
 /// `INDX.len()` equals this in every container in the game (Mattias: 24 = 7 MESH + 17 SKIN), never
 /// the PRMG-group count, which is larger because a sub-object can own several drawing groups.

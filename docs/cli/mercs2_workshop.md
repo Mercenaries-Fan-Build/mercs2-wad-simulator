@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_workshop/src/main.rs]
+---
+
 # mercs2_workshop
 
 A native developer workshop built on the same `mercs2_engine` renderer the game boots: browse,
@@ -31,6 +35,9 @@ leading `_` before hashing (the `_dm`/`_nm`/`_sm` texture-suffix convention), so
 | `--wad <path>` | path (the install root, its `data` folder, or the file) | the game-archive chain's answer | See note | No | The base WAD every mode reads: the first step of the game-archive chain (`--wad` → this run's choice in Settings → the saved setting → an install the workshop sits inside (the exe's directory, then the working directory, when it holds `Mercenaries2.exe`) → `MERCS2_GAME_DIR` / `VZ_WAD` → the Windows registry key; first match wins). **A source that is set but broken (here, a `--wad` with no `vz.wad`) stops the chain: it is never passed over for the next source.** `--gpu-check` and `--pack-data` run before an archive is required; every other mode needs one — including `--hash` and `--hash-file`, which never open it. A headless mode with the chain unresolved exits 2 printing every step and why it was not used; the window opens on Settings instead. |
 | `--overlay <path>` | path | none | No | **Yes** | Opens a patch WAD *on top of* the base (the retail exe's `vz-patch.wad` last-opened-wins mechanism). Used to layer DLC-ported content (obama, sarah, DLC world blocks) into the workbench. Applied in argument order. Only consulted by the overlay-aware modes (see combining section). |
 | `--no-auto-patch` | flag | off (auto-patch on) | No | n/a | Disables the automatic loading of a `vz-patch.wad` found next to the base WAD. By default that sibling patch is auto-opened as the first overlay, exactly as the retail exe does. |
+| `--level <name>` | level name | the saved Settings level | No | No | The level the window opens with, among the levels found beside the base WAD: the base WAD's own, and every other `*.wad` there or named by an `--overlay` that holds a master script `<name>` and a layer `<name>_base` (a `<name>-patch.wad` is level `<name>`). Names match case-insensitively. For `--audio-export` it selects the level whose wavebanks are read; no such level prints `--level: no level "<name>" beside the game archive; found <names>` and exits 2. Does not make a run headless. |
+
+Any other `--` argument makes a run *headless* in one respect only: when the game-archive chain has no answer, a headless run exits 2 (see `--wad`) where a run with only these passive flags (`--wad`, `--overlay`, `--no-auto-patch`, `--shipment`, `--ui-state`, `--level`) opens the window on Settings. With the chain resolved, an argument that names no mode opens the window.
 
 ### Modes (choose one; each runs headless and exits)
 
@@ -59,8 +66,8 @@ leading `_` before hashing (the `_dm`/`_nm`/`_sm` texture-suffix convention), so
 | `--bones <name\|0xHASH>` | one asset | No | Prints the model's HIER bone names and positions in index order. Overlay-aware. |
 | `--gpu-check` | flag | n/a | Reports whether wgpu gets an adapter (real GPU, then software fallback). Runs before the game-archive chain is resolved; reads no WAD. |
 | `--import-check <file>` | one file | No | Parses a foreign `.obj`/`.gltf`/`.glb` and prints what *would* import (verts, tris, draw groups, textures, bbox). Does not write anything. Does not open the WAD. |
-| `--tex-check <name\|0xHASH>` | one asset | No | Prints one texture's dims / format / mip count / byte size. **Base WAD only — ignores overlays.** |
-| `--tex-png <name\|0xHASH> <out.png>` | asset + path | No | Decodes a texture to PNG, assembling the full mip chain from the finer LOD blocks (falls back to the resident tail). **Base WAD only.** |
+| `--tex-check <name\|0xHASH>` | one asset | No | Prints one texture's dims / format / mip count / byte size. Overlay-aware. Exits 0 when the texture is absent (the error is on stderr). |
+| `--tex-png <name\|0xHASH> <out.png>` | asset + path | No | Decodes a texture to PNG, assembling the full mip chain from the finer LOD blocks (falls back to the resident tail). Overlay-aware. |
 | `--tex-png-block <blk> <0xHASH> <out.png>` | block + asset + path | No | Decodes ONE block's texture chunk (a single mip level) to PNG. `blk` is a block index; an unparseable value becomes `0`. **Base WAD only.** |
 | `--tex-scan` | flag | n/a | Dims/format of every texture ASET in the base WAD, one pass. **Base WAD only.** |
 | `--tex-scan-blocks` | flag | n/a | Walks every block's entry table and reports each texture CHUNK (block, hash, dims, offset, field_c). Ground truth when ASET resolution dedupes to the wrong chunk. **Base WAD only.** |
@@ -108,10 +115,10 @@ order. Later overlays win on hash collisions (last-opened-wins).
 - **Overlay-aware** (resolve through the full stack): `--list`, `--inventory`, `--check`,
   `--states`, `--export`, `--export-bundle`, `--mod-new`, `--mod-skel`, `--dump-bindings`,
   `--dump-mtrl`, `--export-shipment`, `--faithful`, `--shot`, `--render`, `--rebind-check`,
-  `--bones`.
-- **Base-WAD-only** (overlays are ignored entirely — they open `wad::open(--wad)` directly): all the
-  texture modes — `--tex-check`, `--tex-png`, `--tex-png-block`, `--tex-scan`, `--tex-scan-blocks`.
-  To inspect a texture that lives in a patch WAD, pass that patch as `--wad`, not `--overlay`.
+  `--bones`, `--tex-check`, `--tex-png`.
+- **Base-WAD-only** (overlays are ignored entirely — they open `wad::open(--wad)` directly):
+  `--tex-png-block`, `--tex-scan`, `--tex-scan-blocks`. To inspect a patch WAD's blocks with them, pass
+  that patch as `--wad`, not `--overlay`.
 - **Partial**: `--block-strings` opens the overlay stack (and logs each overlay) but then dumps
   strings from the base WAD only.
 - **Beside the base WAD**: `--audio-export` is handed the base WAD's path alone (no overlays) and
@@ -177,7 +184,7 @@ mercs2_workshop --export civ_hum_beachfemale_a
 ```
 
 ```
-# Decode a texture's full mip chain to PNG (base WAD only — overlays are ignored here).
+# Decode a texture's full mip chain to PNG.
 mercs2_workshop --tex-png us_veh_abrams_dm abrams.png
 
 # Ground-truth every texture chunk per block when ASET dedup is suspect.
@@ -204,6 +211,12 @@ mercs2_workshop --wad D:/mercs2/vz.wad --pack-data workshop_data
 
 ## Failure modes
 
+**The exit code is not a verdict in most modes.** Only an unresolved archive chain, `--ui-state`,
+`--pack-data`, `--list`, `--inventory`, `--audio-export`, `--export-bundle`, `--render` and a missing
+reference bundle exit non-zero, and those only on the failures their rows name. Every other mode prints
+its error to stderr and exits 0: `--check` and `--tex-check` of an asset no WAD holds, `--states`,
+`--export`, `--mod-new`, `--tex-png`, …. `--bones` of an absent model prints `0 bones`. Read the output.
+
 - **`workshop: the game archive is not set and was not found`** /
   **`workshop: the game archive is not usable: <step> — <why>`**, followed by one line per chain step
   — the game-archive chain has no answer (exit 2). Emitted before mode dispatch, so it blocks even
@@ -226,7 +239,7 @@ mercs2_workshop --wad D:/mercs2/vz.wad --pack-data workshop_data
   load back cleanly. `--mod-skel` reports the same three ways, prefixed `--mod-skel`.
 - **`--import-check <file>: <err>`** — the foreign model would not parse.
 - **`--tex-check '<arg>' (0x...): <err>` / `--tex-png '<arg>' (0x...): <err>`** — no texture at that
-  hash in the **base** WAD (remember these modes ignore overlays). `--tex-png-block: no texture
+  hash in any open WAD. `--tex-png-block: no texture
   0x... in block <blk>` means that specific block carries no such chunk. `--tex-png[-block]: PNG
   write failed: <err>` is an output-path/IO error.
 - **`--tex-png-block <block> <0xHASH> <out.png>` / `--tex-png <name|0xHASH> <out.png>`** — required

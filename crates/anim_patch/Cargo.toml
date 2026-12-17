@@ -3,6 +3,7 @@ name = "anim_patch"
 version = "0.1.0"
 publish = false                # excluded from the crates.io release set
 edition = "2021"
+description = "Exports a base-game player animation block out of vz.wad and repacks it into a vz-patch.wad overlay."
 readme = "README.md"
 
 [[bin]]

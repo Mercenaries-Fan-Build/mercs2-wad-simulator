@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/texture.rs, crates/mercs2_formats/src/shader_registrations.rs]
+---
+
 # Material / Shader Spec — Textured, Lit Characters
 
 **Status:** Reimplementation spec (research-derived; not engine code)
@@ -16,14 +20,13 @@ normal-mapped, diffuse-lit** meshes, faithful enough to read as the real charact
   Cited byte offsets are **into the material runtime struct** (`param_1`) and,
   separately, **into the on-disk MTRL chunk body**.
 - **Vertex decl (DECL64) + tangent** — [`tools/wad_simulator/crates/mercs2_formats/src/model_inject.rs`](../../crates/mercs2_formats/src/model_inject.rs)
-  (`DECL64`, lines 37–46; `synth_tangents`, `encode_strm`), plus memory
-  `dec3n-tangent-layout-bug` (NORMAL=HEND3N 11-11-10, TANGENT=DEC3N 10-10-10-2).
+  (`DECL64`; `synth_tangents`, `encode_strm`). On Xbox NORMAL is HEND3N 11-11-10 and TANGENT DEC3N
+  10-10-10-2 ([`terrainmesh_reencode_implementation.md`](../terrainmesh_reencode_implementation.md) "The
+  DEC3N normal"; `mercs2_formats::be_to_le::convert`).
 - **Texture formats** — `texsize.rs::dxt_format` (DXT1 = 8 B/block, DXT5 = 16 B/block).
-- **Shader semantics (numeric)** — the actual pixel/vertex ALU is Xbox VMX128 micro-code
-  (`.sho`/`.updb`, [`docs/mercs2-pdb-analysis/rendering-shaders.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/rendering-shaders.md)) and does **not**
-  decode; the character surface model below is **reconstructed** from the MTRL inputs
-  the engine parses (diffuse+spec+normal slots, spec-power/IOR/fresnel preamble) and the
-  `PgSkin*`/normal-map shader family names. Treat the exact BRDF constants as tunable.
+- **Shader semantics** — §1d and §1e are read from PC's own programs (`shader3.bin`, vs_3_0/ps_3_0). The
+  surface model of §2 and §3 is a reconstruction from the MTRL inputs and the `PgSkin*`/normal-map family
+  names; its BRDF constants are tunable.
 
 ---
 
@@ -40,7 +43,7 @@ offset  size          field
 104     u16            flags        (material-type bits; low 16)
 106     u16            tex_count    (1..=10; number of texture-hash slots)
 108     tex_count×u32  texture asset hashes  (slot order: diffuse, specular, normal, …)
-...     rest           trailing float props (specular_power @ prop[16], spec_intensity @ prop[17])
+...     8             trailing words
 ```
 
 - **Inter-record stride = `116 + tex_count*4`** for >99.5% of records
@@ -51,8 +54,8 @@ offset  size          field
   low byte 1..10). `flags` is NOT bounded < 0x200 — real materials reach ~0x418.
 - **CAUTION (converter, not renderer):** a blanket u32 byteswap transposes the
   `[flags|count]` u16 pair → engine reads `count=128` and walks param-floats as hashes.
-  The Rust converter's `convert_mtrl` array-walker fixes this (memory
-  `mtrl-flags-count-transposition`). The reimpl reads **already-LE** data, so this is
+  The Rust converter's `convert_mtrl` walks the record array instead (`be_to_le/convert.rs`, test
+  `convert_mtrl_walks_three_material_array`). The reimpl reads **already-LE** data, so this is
   only a concern if reading Xbox-endian assets directly.
 
 ### 1b. Runtime material struct (how `Mtrl_Parse` binds it — the semantics)
@@ -217,7 +220,8 @@ color   = diffuse + spec*light_color + F*rim_tint       // (rim term optional)
 Notes / fidelity:
 - **Tangent-space normal mapping is the load-bearing effect** — getting the TBN right
   (from the DEC3N tangent) is what makes the character read as lit/detailed rather than
-  flat (memory `dec3n-tangent-layout-bug`: wrong tangent → ~125° error → "mangled").
+  flat. Decoding an Xbox tangent with the normal's bit split garbles it
+  ([`terrainmesh_reencode_implementation.md`](../terrainmesh_reencode_implementation.md)).
 - The real engine adds shadow-buffer shadows, the refraction source (runtime `flags&0x200`), rim,
   and HDR tonemap. **All optional for faithful-enough.** Start with diffuse+normal+one
   directional light; add spec + fresnel next; env/shadows last.
@@ -336,9 +340,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 }
 ```
 
-Uniform mapping from the parsed material: `base_color` ← preamble diffuse vector (default
-white); `spec_intensity` ← MTRL prop[17]; `spec_power` ← MTRL prop[16] (clamp ≥1);
-`f0` ← `(IOR-1)/(IOR+1)` (or a constant ~0.04 if IOR unavailable).
+Uniform mapping from the parsed material (§1c, §1e): `base_color` ← preamble words 1–3;
+`spec_intensity` ← words 4–6 (the specular colour); `spec_power` ← word 14 (`c98.z`);
+`f0` ← `((IOR-1)/(IOR+1))²`, IOR = word 16.
 
 ### 3d. Bring-up order (each an oracle-gated step)
 
@@ -357,6 +361,3 @@ white); `spec_intensity` ← MTRL prop[17]; `spec_power` ← MTRL prop[16] (clam
 - `output/_ghidra/all_functions_decomp.txt:641924` — `Mtrl_Parse` `FUN_00858790`.
 - [`tools/ucfx_mesh_codec.py::parse_mtrl`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/ucfx_mesh_codec.py), [`tools/material_probe.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/material_probe.py) — MTRL parse + slot naming.
 - [`docs/mercs2-pdb-analysis/rendering-shaders.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/rendering-shaders.md) — `PgSkin*`/normal-map shader family, pass structure.
-- Memory: `dec3n-tangent-layout-bug`, `mtrl-flags-count-transposition`,
-  `fun-858790-mtrl-parse-stdcall`, `xbox-pc-vertex-decl-mapping`,
-  `worldload-0x84dd5b-texhandle-corruption`.

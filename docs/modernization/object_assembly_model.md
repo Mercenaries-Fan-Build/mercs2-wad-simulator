@@ -5,10 +5,9 @@ one instead of parsing a model container flat and calling that the object. Writt
 three-front corpus investigation (class/instantiation, destructible behavior, cross-WAD assets) +
 the tank's live destruction state machine + live x32dbg reads.
 
-> Provenance note: every "clean separation" claim I made earlier this session (LOD vs destruction as
-> two orthogonal axes; SEGM-mask as the destruction selector; intact/ruin interleaved under one node)
-> was a flat-parse artifact that reality corrected. Treat the crisp parts below as load-bearing and
-> the one open question in §7 as genuinely open.
+> Provenance note: "SEGM masks select destruction state" and "intact and ruin submeshes interleave under
+> one node" were artifacts of binding `INDX` by group instead of by sub-object. The model is two axes, LOD
+> mask × node-enable (§6, §7).
 
 ## 0. The reframe (this is the important part)
 
@@ -23,9 +22,6 @@ So the user's instinct — shared class-level behavior, parameterized per vehicl
 substance; the *mechanism* is composition + shared systems, not an inheritance hierarchy. That makes
 reconstruction cleaner: `object = component set + the systems that read them + assets assembled by
 hash`.
-
-We have been reconstructing **only the geometry of the Model component** and treating it as the whole
-object. That is the root of every rendering surprise this session.
 
 ## 1. Three distinct "class" systems (not one)
 
@@ -64,7 +60,9 @@ object. That is the root of every rendering surprise this session.
 
 ## 3. Instantiation
 
-`Pg.Spawn(name|hash)` → hash → **name registry @`0xDF6B88`** (open-addr, `bucket=(0x9E3779B9*hash)%n`;
+`Pg.Spawn` (`0x005D5D20`) takes a template **name** — a string, hashed by `0x00824270` — or a GUID (light
+userdata, `0x0059FF50`). A Lua number is not a hash: the string reader `0x0059FA40` accepts type 3, converts
+it to text, and the digits are hashed. Name → hash → **name registry @`0xDF6B88`** (open-addr, `bucket=(0x9E3779B9*hash)%n`;
 value bit-31 = template handle) → **template = a COMP set on disk** → deserialize each COMP via its
 class `CopyFromStream` → attach to the entity's component table. The terminal spawn worker is
 SecuROM-thunked (`0x24F3200`, live-only).
@@ -108,7 +106,7 @@ Per-segment gate on the render node (`FUN_004722a0`/`FUN_00472a50`):
   read from the container's 72-byte model header (`+0x34` LOD count, `+0x38` distance; verified live).
 - **Destruction axis**: per-HIER-node state FSMs from the container's orchestrator chunk (SWIT).
 
-## 7. Destruction as a shared system — and the one open question
+## 7. Destruction as a shared system
 
 Health (native components) → damage **messages** (`0x1ED7AD78`/`0x3D0D4C99`) drained by `FUN_0059be00`
 → `SetStateOnMsg` rules → `SetState` (`FUN_004d3e10`) advances each node through a **global discrete
@@ -144,18 +142,15 @@ selector**. The two-axis gate (LOD mask × node-enable) fully accounts for it. S
 
 (The `texpng` BC1 alpha decoder is still broken, but it is no longer load-bearing for this question.)
 
-## 8. What our reimpl currently gets wrong
+## 8. Reconstruction
 
-We parse the **Model component's geometry flat** (SEGM groups, LOD × node-enable) and treat it as the
-object. Missing, in order of leverage:
-1. **The entity/component layer** — no entity, no component set, no `Health`. Destruction has no
-   *input* (health/damage-state), so we can only ever show one static state.
-2. **Correct HIER-subtree attribution** — our SEGM parse collapses distinct intact/wreck subtrees onto
-   one node; the engine gates whole subtrees. (This is the "flatten" that produced the overlap.)
-3. **Material blend/alpha state** — we render every submesh opaque; the engine alpha-tests/blends
-   (the `0x78AE5A1E` decal, cross-fade LOD transitions).
-4. **Separately-spawned sub-objects** — wreck bodies, debris, fire are `CreateObject`/`StartEmitter`,
-   not geometry in the container.
+1. **The entity/component layer** — `mercs2_core::{Health, Destructible}` drive destruction
+   (`mercs2_engine::destruction`).
+2. **HIER-subtree attribution** — `INDX` binds by sub-object ordinal (`vehicle_model_spec.md` §2); `SHOW`/`HIDE`
+   act on whole subtrees.
+3. **Material blend/alpha state** — retail alpha-tests and blends (`material_shader_spec.md` §1d).
+4. **Separately-spawned objects** — debris and fire are `CreateObject`/`StartEmitter`. The wreck body is
+   geometry in the container on its own HIER node (`vehicle_model_spec.md` §5).
 
 **Faithful target:** represent the object as `entity + component set + system state`, drive the
 Model component's render from (LOD rung from distance) × (node-enable from the destruction system at
@@ -165,6 +160,5 @@ orchestrator, not a mask picker.
 
 ## Live-read / follow-up TODO
 - Entity→render-node pointer offset; spawn worker `0x24F3200`; render-node ctor for `0x00BAB0F0`.
-- The §7 intact/ruin selector (the deciding tests above).
-- State-name hash plaintext; per-hit HP math (`ApplyDamageToPrimaryHealth`, string-only).
+- Per-hit HP math (`ApplyDamageToPrimaryHealth`, string-only).
 - Fix `texpng` BC1 alpha decode (currently emits transparent for opaque BC1).

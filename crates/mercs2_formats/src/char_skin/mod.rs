@@ -279,15 +279,3 @@ pub fn patch_skin_info56(info: &mut [u8], ranges: &[(u16, u16)]) -> Result<(), S
     }
     Ok(())
 }
-
-/// Build a fresh, reader-valid 56-byte SKIN `INFO` from a group hash + ranges. Header
-/// mirrors [`crate::model_build`]'s `build_skin_palette_info` (record/sub counts, group id);
-/// used by the round-trip test and from-scratch SKIN authoring.
-pub fn skin_info56(group_hash: u32, ranges: &[(u16, u16)]) -> Result<[u8; 56], String> {
-    let mut info = [0u8; 56];
-    info[0..4].copy_from_slice(&1u32.to_le_bytes()); // record count
-    info[4..8].copy_from_slice(&1u32.to_le_bytes()); // sub count
-    info[12..16].copy_from_slice(&group_hash.to_le_bytes());
-    patch_skin_info56(&mut info, ranges)?;
-    Ok(info)
-}

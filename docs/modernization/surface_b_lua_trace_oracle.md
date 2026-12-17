@@ -1,10 +1,9 @@
 # Surface B — `lua_trace.asi` Lua→Engine Binding-Call Oracle
 
-**Status: FULLY WORKING, lossless, live-validated (2026-06-30 / 2026-07-01).** Source of
-record: memory `lua-trace-asi-surface-b-oracle`. Pairs with `surface_a_oracle_design.md`
-(Surface A = engine bone-transform oracle); this is **Surface B** of the modernization
-regression harness — it proves a reimplemented / newer-Lua VM is **trace-equivalent** to
-the original by capturing the ordered Lua→engine C-binding call stream (name + args).
+Pairs with `surface_a_oracle_design.md` (Surface A = asset → struct); this is **Surface B** of the
+modernization regression harness — it proves the reimplementation's script host is
+**trace-equivalent** to the original by capturing the ordered Lua→engine C-binding call stream
+(name + args).
 
 ## Design
 
@@ -21,8 +20,12 @@ the original by capturing the ordered Lua→engine C-binding call stream (name +
 
 Built on the `resprobe.c` pattern + vendored `submodules/minhook`.
 
-**Surface:** ~1216 game bindings / 53 tables (Player 107, Hud 114, Object 87, World 80,
-Ai 66, …). Host reference: [`mods/lua_trace_asi/reference/binding_map.json`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/mods/lua_trace_asi/reference/binding_map.json).
+**Surface:** ~1216 game bindings / 53 tables (`_GuiInternal` 114, `Player` 107, `Net` 92, `Sound` 88,
+`Object` 87, `Pg` 80, `Ai` 66, …). Host reference: [`mods/lua_trace_asi/reference/binding_map.json`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/mods/lua_trace_asi/reference/binding_map.json),
+which lists tables by address. The engine's own names are the namespace registry at `0x00DFD478` in
+pc-v10: 31 rows of `{name, luaL_Reg*, Lua chunk}` ended by a zero row at `0x00DFD5EC`. It names table
+`0x00B99FF8` `_GuiInternal` (the `Hud` global is Lua's), `0x00B99328` `Pg` (there is no `World`),
+`0x00B99E28` `Junk` and `0x00B99C78` `LTILibName`.
 
 **Lua 5.1 offsets** (env-overridable for x32dbg tuning): `top @ L+8` (confirmed via
 dlc_enable), `base @ L+0xC`, `TString` data `@ +0x10`. `lua_Number = float`, so numeric
@@ -71,6 +74,6 @@ skip co-hooked fns later.
 
 ## Where it fits
 
-This is the **oracle half of Phase 0** of the modernization program. Per the locked order:
-Engine Skeleton (done — see `ecs_core_spine.md` / `world_terrain_loader.md`) → **Surface A
-oracle dump** → Lua 5.4 migration spike. Relates to `modernization/00_charter.md`.
+This is the script-side oracle of the charter's regression harness (`00_charter.md`). The reimplementation's
+side is `mercs2_script`, which runs the game's own Lua 5.1.5 VM; its binding tables are seeded from this
+trace (`crates/mercs2_script/README.md`).

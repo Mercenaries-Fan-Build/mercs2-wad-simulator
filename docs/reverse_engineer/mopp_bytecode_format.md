@@ -1,9 +1,14 @@
+---
+covers: [crates/mercs2_formats/src/mopp.rs]
+---
+
 # Havok 5.5 MOPP bytecode format — decoded & proven
 
 **Scope:** the on-disk `hkpMoppCode` MOPP (Memory-Optimized Partial Polytope) bytecode — the compressed
 spatial BV-tree that accelerates static-world collision ([`terrain_collision_regeneration.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/terrain_collision_regeneration.md)).
 This is the format a **native Rust MOPP compiler** must emit to regenerate collision for new geometry
-without the HCT/DCC toolchain (walled — see memory `mopp-bake-oracle-hct-recipe`). **Status:** decoder
+without the HCT/DCC toolchain (its state:
+[`terrain_collision_regeneration.md` §3](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/terrain_collision_regeneration.md)). **Status:** decoder
 PROVEN; split-plane geometry PROVEN (see "Split geometry"); encoder is **spatially conservative** and
 geometry-gated (`query_aabb` no-miss on synthetic + real meshes, FindAll + leaf-box gates on 43 real
 `vz.wad` MOPPs). Upgrades the long-standing "recognised, not decoded" note in

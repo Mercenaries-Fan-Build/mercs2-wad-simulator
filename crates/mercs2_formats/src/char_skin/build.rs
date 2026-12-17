@@ -1186,12 +1186,9 @@ pub fn build_character(inp: &BuildInput) -> Result<CharSkin, String> {
     //
     // Two separate problems live in the hand and this pass fixes both.
     //
-    // ORIENTATION: a finger is a LINE of joints and a palm is a flat PLANE, so the position-only fit
-    // in section 6 cannot resolve their rotation (`fit_similarity_weighted` returns rank<2), and the
-    // bone inherits a canted parent — compounding into a splayed claw. The donor knows each bone's
-    // real bind orientation (`TargetBone::rot`), which `pos` alone threw away, so the HAND bone is
-    // re-derived by forward kinematics: the target's parent->child bend `R_tgt[h] * R_tgt[parent]^-1`
-    // applied to the parent's already-conformed rotation.
+    // ORIENTATION: the HAND bone is fitted from the positions of the hand and its 15 finger joints, a
+    // 3D cloud (measured rank 3). Mapping the two rigs' bone-local axes instead turns the palm ~156
+    // deg: their hand-local axes differ by ~99-143 deg of roll about the finger axis.
     //
     // DISTORTION: giving each of the ~30 finger bones its OWN fitted transform and LBS-blending them
     // shears the surface, and a finger has far too few vertices to absorb it. Measured on 50 Cent

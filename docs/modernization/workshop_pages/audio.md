@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_workshop/src/audiopage.rs, crates/mercs2_workshop/src/audioroute.rs]
+---
+
 # Audio — behaviour contract
 
 Artboard: `Audio.dc.html` ("Audio · vo_Chris") of the Workshop Polish Pass design.

@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_core/src/streaming.rs, crates/mercs2_core/src/hibernation.rs, crates/mercs2_formats/src/world_index.rs]
+---
+
 # World Streaming Engine — Ground Truth Spec
 
 **Status:** Authoritative build reference. Every fact below is VERIFIED against retail `vz.wad` +
@@ -41,7 +45,7 @@ format_hash `0xE6B81A54`.
 | Class | Name pattern | Contents | Resolve path |
 |---|---|---|---|
 | **Model** | `*_bld_*`, props, `pmcoutpost_interior_*`, etc. | UCFX: HIER/MTRL/SEGM/GEOM/MESH/INDX (+ Havok) | `extract_container`+`build_indexed_from_container` |
-| **c3 cell** | `c3####[-c2###-c1###-c0###]_P#_Q#` | baked cell geometry (buildings/roads/props) OR streamed texture/BODY | §3, §4 |
+| **c3 cell** | `c3####[-c2###-c1###-c0###]_P#_Q#` | shared model/texture library, terrain cells, and their finer rungs (§5) | §2B, §3 |
 | **layers_static** | `00029_…layers_static` (**block 29**) | 173 UCFX sub-blocks of COMP records (Transform/Name/ModelName/…) — the always-loaded base placement layer | §2 |
 | **vz_state overlay** | `*_vz_state_*` (746 files) | conditional COMP overlays (mission/faction/destruction state, interiors) | §2, §5, §7 |
 | **low_res_terrain** | `03121_…low_res_terrain` (**block 3121**) | 401-entry TOC of 400 tile meshes + `vz_lrterrain` atlas | §3 |
@@ -51,7 +55,7 @@ format_hash `0xE6B81A54`.
 
 ## 2. Content resolution — the TWO PROVEN paths (the keystone)
 
-**This is the crux and it is SOLVED.** World content resolves two ways, no unknowns:
+World content resolves by placement (2A, 2B) and by terrain (2C):
 
 ### 2A. Placed entities (props, furniture, lights, gameplay objects) → `ModelName` recipe
 Placement blocks (layers_static block 29; vz_state overlays) are UCFX→CHDR→**COMP** composites.
@@ -63,7 +67,7 @@ matter:
 - **`Name` COMP** — `{u32 key}["EntityName 0xHEXID\0"]` → gameplay name.
 - **`ModelName` COMP** — **`{u32 entity_key, u32 model_hash}`** (8-byte stride). `model_hash` ==
   `pandemic_hash_m2(asset_name)` == the model ASET `asset_hash` → feed DIRECTLY to
-  `wad::extract_container`. **455/465 resolve.** COMP child offsets are RELATIVE to data_area_start
+  `wad::extract_container`. All 465 of blocks 29 and 667 resolve (`mercs2_probe comp-probe`). COMP child offsets are RELATIVE to data_area_start
   in layers_static, ABSOLUTE in vz_state (the walker in `placement.rs` handles both).
 
 **The recipe (per block):** build `key→(pos,quat)` from Transform and `key→name` from Name; for each
@@ -74,12 +78,19 @@ suffix**, hashed with `pandemic_hash_m2` (e.g. `_pmcoutpost_interior_recruitjet 
 `mercs2_formats::placement::{load_placements, load_model_placements(→ModelPlacement{key,model_hash,
 pos,quat,name}), comp_inventory}`.
 
-### 2B. Static world / buildings → **c3 cell geometry (baked)**
-Exterior BUILDINGS are NOT placed per-entity — they are **baked into c3 cell geometry** (tier B).
-PROVEN: 0 `_bld_` entries in ModelName; a test building resolves to its covering c3 cell. So "render
-the city" = load the c3 cells covering the area, NOT resolve building props. c3 cells are standard
-model-format (`0x5B724250`) containers → `build_indexed_from_container`. **~1,849 c3 blocks carry
-model-format geometry** (far more than an early ~60 estimate). Grid formula = §4.
+### 2B. Buildings and scenery → the same per-entity placements, models from the c3 library
+Buildings are placed per entity, by **name**: `_outskirt_bld_house05` (key `0x00097F0C`, at
+`(2900.6, 9.0, 364.0)`) hashes to the model `0xA517D4A3`, a c3 library model placed 5 times. A bare c3 block
+without a terrain cell is a **library of origin-local models**, not baked placed geometry. Measured with
+`mercs2_probe c3-meta`, `placement-hashes` and `placement-names` over retail `vz.wad`:
+- 994 such blocks hold 2,681 distinct model hashes; 711 have buildable geometry, and none of the 711 is
+  centred on its cell's grid position (§4).
+- All 446 distinct `ModelName` hashes are among the 2,681. 1,161 of the 2,681 (43 %) are referenced by
+  `layers_static`, through `ModelName` or a placement name's hash, for 45,807 placements; the most placed is
+  `jungle_env_plantlarge04` `0x6C2E7291`, 1,920 times.
+- Of 62,623 named placements 51,386 (82 %) resolve to a model by name hash. Of the 411 library models the
+  name table calls `*_bld_*`, 251 are placed by name (2,334 placements) and 2 by `ModelName`.
+- The other 57 % of the library is referenced by neither table of block 29.
 
 ### 2C. Terrain → `low_res_terrain` + `LowResTerrainObject`
 Already implemented: `mercs2_formats::terrain::load_terrain(low_res_block, layers_static_block) ->
@@ -98,11 +109,12 @@ SkinData)`. Critical VERIFIED rules the builder must not regress:
   leaf carries a bone-range table (`+20 u32 range_count`, then `{u16 hier_base, u16 count}×rc` from
   +24); vertex joints index the CONCATENATION of those ranges. Fixed in `model_cubeize.rs`; decomp
   `FUN_00479d90` confirms. (Getting this wrong = claw-hands / exploded faces.)
-- **Rigged static props need an identity SkinPalette sized to the mesh's bone count**
-  (`vec![IDENTITY; skin.bones.len().max(1)]`). A 1-bone palette makes verts weighted to bone≥1 read a
+- **An undriven rigged model needs its rest palette, sized to every joint its verts reference**
+  (`SkinData::rest_palette`: `invBind · (+16 chain)`; identity only for an unrigged model —
+  [`vehicle_model_spec.md`](vehicle_model_spec.md) §2a). A shorter palette makes verts weighted past it read a
   zero matrix and collapse to the origin.
 - Load placed meshes with **identity fit** (`skin.center=[0;3]; skin.scale=1`) so world placement is
-  the authored Transform (`load_model_by_hash` in main.rs already does this + extracts textures).
+  the authored Transform (`mercs2_engine::game_world::load_model_by_hash`).
 - Vertex decl Xbox→PC is a format translation; DEC3N tangent is 10-10-10-2 (not 11-11-10); PHY2 is a
   Havok packfile; CHDR is `{u16,u16,u32}` in placement but `{u32,u32}` in mesh. (All fixed already.)
 
@@ -112,9 +124,9 @@ SkinData)`. Critical VERIFIED rules the builder must not regress:
 
 The streaming manager needs "which blocks are near (x,z)". Each block's spatial extent comes from:
 - **c3 cells** — `mercs2_c3_grid.py` v3 (ported in `load_c3_cells`): IDs map to a **100×100 grid**,
-  cell **77.5 m**, X/Z ∈ **[-3900, 3850]**; verified anchor `c30123 → (-2156.25, -3783.75)`. The
-  `c3####-c2###-c1###-c0###` chain encodes the LOD tiers of the same cell (see §5). Cell meshes are
-  **cell-local** (origin-centred) → offset to the cell's grid-centre world position.
+  cell **77.5 m**, X/Z ∈ **[-3900, 3850]**; anchor `c30123 → (-2156.25, -3783.75)`. The grid places nothing:
+  library models are origin-local (§2B), and the 400 hi-res terrain cells are placed by `TerrainObject` records
+  on the 400 m grid ([`terrain_cell_format.md`](../terrain_cell_format.md) §2).
 - **lrterrain tiles** — 20×20, 400 m, center `(-3800+col*400, 0, -3800+row*400)`.
 - **Placement sub-blocks / vz_state** — spatial extent = the AABB of the block's Transform positions
   (compute at index time). vz_state overlays attach to a region/mission/faction state.
@@ -128,18 +140,15 @@ parse), and spatial extent (grid formula for c3/lrterrain, Transform-AABB for pl
 ## 5. LOD × destruction matrix (the "configured settings" the game honors)
 
 World detail is a 2-D matrix: **LOD tier × destruction state** — NOT one mesh.
-- **LOD tier** — CORRECTED 2026-07-02 (Layer-1 build, verified vs WAD): every c3 block name **LEADS
-  with a `c3####` token** (all 9,467 do — there is NO separate leading `c2/c1/c0` prefix). Finer LOD
-  is encoded by **how deep the hyphen-chain goes**: a bare `c30001` = the COARSE (c3) rep of a
-  quadtree cell; `c39998-c20482-c10053-c00008` = the FINE (c0) rep of that SAME cell (shared leading
-  `c3####` anchor). So: `tier` = the FINEST token the chain reaches (last `cN` = tier N, 0=finest);
-  `base_cell_id` = the leading `c3####`; group a cell's LODs by that anchor (7,195 of 9,467 are
-  chain-named; 2,272 are bare-c3 coarse-only). The `_P###_Q#` suffix is variant/quality and CORRELATES
-  with tier (fine=P3/Q0 … coarse=P0/Q3 — verified on cell 39998). Implemented in
-  `mercs2_formats::world_index::LodInfo` (`tier`, `base_cell_id`) + `WorldIndex::lod_chain(base_cell)`.
-  The streamer picks a tier by camera distance via `lod_chain`. `HibernationControl` COMP carries
-  per-entity LOD/visibility state. (vz_state faction tokens also include `jet`/`mec` beyond
-  `chi/pir/gur/oil/all/pmc`.)
+- **LOD rungs** — a rung chain belongs to an **asset**, not to a cell. Every c3 block name leads with a
+  `c3####` token (all 9,467); 7,195 chain finer tokens, 2,272 are bare. A block whose chain is one token
+  longer is the next rung, `_P00N_Q(3-N)`, of assets resident in the block it extends, and each asset's ASET
+  row names its own rung blocks. Over `vz.wad`'s model and texture rows, every named rung block carries
+  `_P00N` and extends the resident block's path: 10,798 of 10,798 `_P001`, 8,449 of 8,449 `_P002`, 5,537 of
+  5,537 `_P003` (`docs/data/aset_export.csv` against the PTHS names). One anchor's blocks hold many
+  assets. `LodInfo::tier` (`mercs2_formats::world_index`) is the last token's number; the streamer does not
+  pick blocks by it. `HibernationControl` COMP carries per-entity LOD/visibility state. (vz_state faction
+  tokens also include `jet`/`mec` beyond `chi/pir/gur/oil/all/pmc`.)
 - **Destruction state** — a SEPARATE overlay axis: `vz_state` files suffixed `_pristine`/`_destroyed`
   /`_captured`/`_staging`/`_defenses` + faction (`chi/pir/gur/oil/all/pmc`); `DestructionLink` and
   `DangerousBuilding` COMPs. The active state selects which overlay blocks load on top of the base.
@@ -163,10 +172,10 @@ resident `all_mips` = **2,728 B = exactly sum(mips 3..7)**; 512² Bc3 = 1,360 B 
   mip0. Assembly: gather every BODY the hash carries across its subtree (blocks whose cell prefix ==
   or starts-with the resident prefix), order by size DESCENDING, concatenate → full mip0..N chain (the
   geometric 4× ratio guarantees size-order == mip-order). `make_bc_view` uploads the full chain;
-  sampler `mipmap_filter=Linear`. The game's global registry "last write wins on hash collision" =
-  the finest streamed-in copy overwriting the coarse resident one (user's insight). Currently wired
-  into the interior SHELL loader (always-visible); extend to near/visible world cells with a
-  view-dependent trigger (only upgrade what the camera can see). Formats: BC1/BC3.
+  sampler `mipmap_filter=Linear`. The registry insert is **first-wins**: `FUN_004cc130` returns an occupied
+  cell untouched and creates only into an empty one (`mov eax,[eax]; test eax,eax; jne` at `0x004CC170`,
+  create through vtable `+0x1C`). The finer mips are separate `BODY` chunks joined into one chain, not later
+  copies overwriting the resident one. Formats: BC1/BC3.
 
 ---
 
@@ -188,11 +197,9 @@ Interiors are RUNTIME actors, not proximity-streamed placements:
   instances / 42k verts = bunks, racks, crates, barrels, + the recruit-bay meshes recruitjet
   `0x86D7CF92` 8,970v / recruitmechanic `0xE8EB75D7` 19,197v placed at the actor origin). Block 3490
   `pmc_interior` is FaceFX/cutscene, NOT geometry.
-- **OPEN:** the enclosing hall/floor SHELL mesh (the `HqInterior` template itself) is NOT
-  name-resolvable (its name is among the ~790 unreversed model hashes). A geometric ID is possible:
-  a large mesh whose local bbox contains the hardpoint `(±44,0,∓71)`. The streamer's actor/template
-  layer should resolve this by template→asset like the game does (via an actor-template table if we
-  can locate it) OR by the geometric scan.
+- The enclosing hall mesh (the `HqInterior` actor) is `pmcoutpost_interior_hq`, `0x39AF17DC`, placed at the
+  actor origin; every interior mesh is name-addressable with `pandemic_hash_m2`
+  ([`pmc_interior_loading.md`](pmc_interior_loading.md)).
 
 So the streamer needs a **zone/portal layer** on top of proximity streaming: named zones (interiors)
 loaded on trigger (door/`Enter`), with an actor-spawn + hardpoint-teleport mechanic, atmosphere swap
@@ -217,10 +224,10 @@ We decompiled the streaming path — USE IT as the behavior oracle:
   max **5037**, with **222 objects > 400** (the "may fall through terrain" band); `dist1..3` are the
   class defaults **160 / 60 / 20** in EVERY record (per-object override lands on `dist0` only here);
   `flag` always 0. Only **20 of 464 ModelName props** carry one — the other ~2,600 directives sit on
-  NON-prop entities (c3-baked buildings, destructibles, lights), so the streaming manager reads
-  hibernation **per entity-key regardless of how the entity renders**, and props without a directive
-  fall back to class defaults (100 / 160 / 60 / 20). `ModelPlacement.hibernation: Option<Hibernation>`
-  now carries it; inspect via `mercs2_engine --comp-dump HibernationControl`.
+  entities placed by name (buildings, destructibles, lights), so hibernation is read **per entity-key
+  regardless of how the entity renders**. Inspect with `mercs2_probe comp-dump HibernationControl`; the
+  rule retail applies to the record is [`hibernation_grid.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hibernation_grid.md),
+  ported as `mercs2_core::hibernation`.
 - World-load path debugging corpus: `loadprobe` tool + [`docs/engine_load_path_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/engine_load_path_map.md) +
   [`docs/mercs2-pdb-analysis/world-streaming.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/world-streaming.md).
 
@@ -228,14 +235,12 @@ We decompiled the streaming path — USE IT as the behavior oracle:
 
 ## 9. What already exists to BUILD ON (do not rewrite)
 
-- **`mercs2_core`** — ECS spine: `World` (hecs), `Time` (fixed tick), `Schedule` (ordered systems),
-  components `Transform`/`ModelRef`/`AnimState`/`SkinPalette`. The streaming manager is a new SYSTEM
-  in this schedule.
+- **`mercs2_core`** — ECS spine: `World` (hecs), `Time` (fixed tick), components
+  `Transform`/`ModelRef`/`AnimState`/`SkinPalette`; `hibernation` (the wake/sleep grid) and `streaming`
+  (`StreamingManager`, `RegionCache`).
 - **`mercs2_engine`** — `scene.rs` `Scene` (multi-model renderer: `load_model` idempotent by hash,
-  per-entity MVP+palette, `set_view`, sky+fog); `main.rs`: `load_model_by_hash`, `HeightMap` (exact
-  triangle ground), `load_c3_cells`, `load_model_props`, `load_pmc_interior`, `make_bc_view`
-  (streamed-mip fix), the loading-screen + camera + movement systems. **These bespoke loaders are the
-  reference behavior to fold INTO the streaming manager, then retire the ad-hoc flags.**
+  per-entity MVP+palette, `set_view`, sky+fog); `game_world::StreamingWorld` (layer loads, wake/sleep,
+  unload), driven by both boots; `worldutil::{PlacedCatalog, HeightMap}`; `render::make_bc_view`.
 - **`mercs2_formats`** — `placement` (`load_placements`, `load_model_placements`, `comp_inventory`,
   `Placement`, `ModelPlacement`, COMP walker for both offset conventions); `terrain` (`load_terrain`,
   `TerrainMesh`); `hash::pandemic_hash_m2`; `texture` (`extract_texture`, `TextureData`, `TexFormat`);
@@ -274,24 +279,11 @@ The Streaming Runtime (a `mercs2_core` system, per tick) is therefore:
    ~20 near) + LOD-tier distances (100/60/20). Per tick, by player distance: wake/hibernate the
    entity. THIS is what "respects the configured settings on the model" means; it is not a separate
    layer.
-2b. **Per-object geometry streaming — the c3 "tier" is a SIZE-keyed spatial index, NOT LOD (RCA
-   CORRECTED 2026-07-02, `mercs2_core::streaming::BlockUnit.stream_out`).** An earlier reading treated
-   a cell's coarse (`c3####`) vs fine (deeper-chain) blocks as LOD levels to swap; `--lod-probe` proved
-   that WRONG. Real per-tier geometry AABBs: **c0 = 0 geometry blocks; c1 median 6 m / max 53 m /
-   ~10.7k verts; c2 median 9 m / max 143 m / ~13.3k verts; c3 median 10 m / MAX 257 m but only ~1.2k
-   verts.** The coarse tier holds BIG SIMPLE objects (ground, landmarks, up to 257 m); fine tiers hold
-   small detailed props. A cell's blocks are DISTINCT objects at distinct positions (cell 39998: 39
-   blocks, 1×1–10×10 m, clustered — 10 distinct real footprints of 16 sampled), not detail levels of a
-   shared surface. So the c3/c2/c1 chain is a **loose quadtree keyed by object size** (a Havok/scene
-   cull structure), and the correct model is **per-object distance streaming**: each geometry block
-   loads/unloads independently, with a `stream_out` distance scaled by its tier (size proxy) —
-   `tier_stream_out = [350, 350, 700, 1200]` m for c0..c3, so big landmarks stay visible far and small
-   props cull up close. This is the same per-object-distance model as `HibernationControl`, applied to
-   baked geometry. NOT done: scaling `stream_out` by each block's TRUE geometry AABB (would need to
-   decompress all 1849 blocks at startup) — tier is the cheap proxy. Per-PROP alternate-LOD mesh swap
-   is NOT in the data (`--lod-probe`: 766 sub-objects at `state_mask=0x01`, only 2 of 446 prop models
-   have geometry needing a tier swap) — not built. Verified via `--stream-probe` (1849 blocks stream by
-   per-object tier distance) and `--lod-probe`.
+2b. **c3 blocks are not streamed as geometry.** A c3 block is a library of origin-local models and their
+   rungs (§2B, §5), so no block is loaded for its grid position: entities name the models, and an asset's
+   ASET row names its rung blocks. `worldutil::build_streaming_catalog` adds no block units
+   (`StreamingConfig::tier_stream_out` has no user). `mercs2_probe stream-probe` walks the placed catalog:
+   62,624 entities, 54,025 with a model, 400 terrain tiles.
 3. **State overlay selection:** the active destruction/mission/faction state picks which `vz_state`
    overlay blocks load on top of the base (`_pristine`/`_destroyed` + `DestructionLink`/
    `DangerousBuilding`).
@@ -323,15 +315,14 @@ identity fit for placed meshes (§3); streamed-mip texture decode (§6); wavelet
 placement rotation; the vz_state ABSOLUTE vs layers_static RELATIVE COMP-offset handling.
 
 ## 12. Open / TODO (honest gaps)
-- ~~Interior hall/floor SHELL mesh (unnamed hash) — geometric ID or actor-template table (§7).~~
-  RESOLVED 2026-07-03: the `HqInterior` actor mesh = `pmcoutpost_interior_hq` → **0x39AF17DC** (a
+- RESOLVED: the `HqInterior` actor mesh = `pmcoutpost_interior_hq` → **0x39AF17DC** (a
   non-primary type-19 model, 96,784v/131,834t — the ornate columned hall). Same `pmcoutpost_interior_<room>`
   naming as the recruit bays. NOT `_pmcoutpost_bld_hq_livedin` (that's the EXTERIOR building; see
   wifpmcinterior.lua:563-567 uRealPmc vs uFakePmc). Placed at actor origin (3750,450,-3840).
 - ~~High-mip texture streaming/upgrade (§6).~~ BUILT 2026-07-03 (`extract_texture_hires`); remaining:
   a view-dependent trigger so only near/visible world cells assemble hi-res (interior shells done).
 - Actor-template registry (SpawnActor `sTemplate` → asset) if we can locate it in the data.
-- ~790 of 1,771 model hashes are unreversed (rainbow-table gap) — spatial/geometric ID covers most.
+- 16 of 3,007 model hashes are unnamed (`mercs2_probe model-names`).
 
 ## 13. Cross-references (the full corpus)
 Charter [`docs/modernization/00_charter.md`](00_charter.md). Formats: [`docs/placement_data_format.md`](../placement_data_format.md),
@@ -339,5 +330,4 @@ Charter [`docs/modernization/00_charter.md`](00_charter.md). Formats: [`docs/pla
 Streaming RE: [`docs/engine_load_path_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/engine_load_path_map.md), [`docs/mercs2-pdb-analysis/world-streaming.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/world-streaming.md),
 [`scripts/mercs2_annotations.json`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/scripts/mercs2_annotations.json). ECS: [`docs/mercs2-ecs/`](../../crates/mercs2_workshop/data/mercs2-ecs/) (220 component classes incl.
 HibernationControl / DestructionLink / LowResTerrainObject / ModelName). Lua: [`docs/mercs2-luacd/`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/tree/main/docs/mercs2-luacd)
-(mrxhq, wifhqdata, wifpmcinterior, mrxutil, mrxstarter). Memory index summarises the live state of
-every subsystem.
+(mrxhq, wifhqdata, wifpmcinterior, mrxutil, mrxstarter).

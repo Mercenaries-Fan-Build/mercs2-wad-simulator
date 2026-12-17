@@ -1,6 +1,10 @@
+---
+covers: [crates/mercs2_formats/src/bin/inject_static.rs]
+---
+
 # inject_static
 
-Conforms a novel rigid (unskinned) mesh into a **real** static-prop / vehicle template UCFX container rather than authoring a model from scratch — the engine rejects hand-built UCFX models at `0x004CC064`. It replaces one drawing group's geometry with the mesh (re-encoded into the *template's own* vertex declaration), neutralises the other groups, and rewrites the host SEGM row to `{node:-1, lod_mask:0x7f}` so the mesh draws unconditionally, in model space, at every LOD tier. Decl / material / shader / chunk layout are preserved. Sits at the front of the model-injection pipeline: its output is a raw UCFX container that `smuggler` then smuggles into a WAD.
+Conforms a novel rigid (unskinned) mesh into a **real** static-prop / vehicle template UCFX container rather than authoring a model from scratch — the engine rejects hand-built UCFX models at `0x004CC064`. It replaces one drawing group's geometry with the mesh (re-encoded into the *template's own* vertex declaration), neutralises the other groups, and rewrites the host SEGM row to `{node:-1, lod_mask:0x7f}` so the mesh draws unconditionally, in model space, at every LOD tier. Decl / material / shader / chunk layout are preserved. Its output is a raw UCFX container. A mod ships that container as a `level_asset` row of a `qm` Shipment ([`level_asset`](../modding/manifest_format.md#level_asset)); `smuggler` only builds scratch test patches from it (see *Input / output formats*).
 
 ## Synopsis
 
@@ -41,7 +45,7 @@ If fewer or more than 3 positionals are given, or `--name-hash` is missing/zero,
 | `--diffuse-from` | hex u32 | none | no | last wins | Source diffuse-material name hash for a single MTRL repoint. |
 | `--diffuse-to` | hex u32 | none | no | last wins | Destination diffuse-material name hash. |
 
-A flag that expects a value but is last on the line (no following token) falls back to its default (`--name-hash`→`0`, `--group`→`0`, `--raw-group`→RAW ordinal 0 = `0x10000000`, `--scale`→`1.0`, `--diffuse-*`→`None`, `--raw-groups`→empty).
+A flag that expects a value but is last on the line (no following token) falls back to its default (`--name-hash`→`0`, `--group`→`0`, `--raw-group`→RAW ordinal 0 = `0x10000000`, `--scale`→`1.0`, `--diffuse-from` and `--diffuse-to`→unset, `--raw-groups`→empty). A flag's value is always the next token, even when it starts with `--`.
 
 ## How the arguments combine
 
@@ -52,9 +56,11 @@ A flag that expects a value but is last on the line (no following token) falls b
 3. else `--all-groups` → every drawing group.
 4. else → the single group chosen by `--group`/`--raw-group`/`largest` (the `target_gi`).
 
+The single group is resolved before any of these, so an out-of-range `--group N` / `--raw-group N` is an error even when `--raw-groups`, `--all-groups` or `--neutralize-only` would not use it.
+
 `--group`, `--raw-group`, and `--group largest` all write the same internal `group` value, so the **last** of them on the command line wins. `target_gi` is still resolved for the stats line even when `--raw-groups`/`--all-groups` widen the actual injection set.
 
-**Auto-fit** (`fit` = on unless `--natural-scale`) scales the mesh to the template's **model-header AABB** (descriptor row 0's INFO, min@+0x04 / max@+0x10 — the container's model-space bounds), then `--scale S` multiplies that scale. X/Z are centre-aligned to the envelope; Y is **bottom-aligned** (mesh min-Y → envelope min-Y) so skids/feet sit on the ground. With `--natural-scale`, the mesh is injected verbatim and `--scale` has no effect.
+**Auto-fit** (`fit` = on unless `--natural-scale`) scales the mesh to the template's **model-header AABB** (descriptor row 0's INFO, min@+0x04 / max@+0x10 — the container's model-space bounds), then `--scale S` multiplies that scale. X/Z are centre-aligned to the envelope; Y is **bottom-aligned** (mesh min-Y → envelope min-Y) so skids/feet sit on the ground. With `--natural-scale`, the mesh is injected verbatim and `--scale` has no effect. If the header AABB is empty or inverted (min X above max X), or the mesh has no vertices, the fit is skipped and the mesh is injected verbatim.
 
 **Winding** flips by default; `--no-flip` disables it. Flip happens before strip-ification.
 
@@ -80,13 +86,15 @@ off 12  : positions[nv]     each 3×f32  (x,y,z)          → 12·nv bytes
 
 Tangents are synthesised; joints/weights are empty (rigid mesh only). Hard limits: injected vertex count `<= 65534` (else error), and triangle-strip length `<= 65534` (else error).
 
-**Output (`<out.ucfx>`)** — a **raw UCFX container** (the injector's wrapper block, unwrapped back to just the UCFX payload). This is the same shape as the input template: a drop-in model container. It feeds the WAD-smuggling stage as a **model** — WAD `type_id 19` (`= pandemic_hash_m2("model")`, hash `0x5B724250`). In the pipeline that is:
+**Output (`<out.ucfx>`)** — a **raw UCFX container** (the injector's wrapper block, unwrapped back to just the UCFX payload). This is the same shape as the input template: a drop-in model container. It is a **model** container: WAD `type_id 19`, type hash `0x5B724250` (`pandemic_hash_m2("model")`), the type the tool writes into the wrapper header (`MODEL_TYPE_HASH`).
+
+**Shipping it.** A mod ships the container as a [`level_asset`](../modding/manifest_format.md#level_asset) row (`type: model`, `name:` the `--name-hash` value) of a `qm` Shipment; the build compiles the row into the patch of its level (for `level: vz`, the Shipment's overlay). To see it in the game without a Shipment, `smuggler` builds a scratch test patch (see [`smuggler`](smuggler.md)):
 
 ```
-smuggler --inject-extra "0xHASH:19:out.ucfx"
+smuggler --source-wad vz.wad -o data/vz-patch.wad --extra-only --inject-extra "0xHASH:19:out.ucfx"
 ```
 
-where `0xHASH` is the model name hash (match it to `--name-hash`). The tool's own doc-comment refers to this stage as `smuggler --inject-container`; both name the model-container smuggle step.
+where `0xHASH` is the model name hash (match it to `--name-hash`). `--inject-container out.ucfx --block-index N` instead replaces the model of an existing block.
 
 ## Examples
 
@@ -95,7 +103,7 @@ Replace a static-prop template's body with a novel crate mesh, exact fit, defaul
 ```
 inject_static barrel_template.ucfx my_crate.blob crate_out.ucfx --name-hash 0xDEADBEEF
 ```
-→ `crate_out.ucfx`: the mesh conformed into `barrel_template`'s **drawing group 0** (the default target — `drawing[0]`, *not* the largest; pass `--group largest` for that), other drawing groups emptied, SEGM unbound. Injects into the WAD via `smuggler --inject-extra "0xDEADBEEF:19:crate_out.ucfx"`.
+→ `crate_out.ucfx`: the mesh conformed into `barrel_template`'s **drawing group 0** (the default target — `drawing[0]`, *not* the largest; pass `--group largest` for that), other drawing groups emptied, SEGM unbound. For a scratch test patch: `smuggler --extra-only --inject-extra "0xDEADBEEF:19:crate_out.ucfx"`.
 
 Target the specific rendered body group of a helicopter template (raw ordinal 14), at 1.1× fit, remap the diffuse material:
 

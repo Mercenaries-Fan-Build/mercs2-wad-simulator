@@ -36,7 +36,7 @@ value is written to process-global `[0x01176078]`; the Transform record builder
 the two `u16` fields, zeroing the stride gate (`u16@+2 = 0`), which makes the
 engine stride 40, drifts every Transform record by 2 bytes, and crashes the
 spatial hash on save-load (AV `0x0248BBE2`). Implemented in
-`ucfx_be_to_le.py::_swap_chdr_header` and `convert.rs::swap_chdr_header_inplace`;
+`crates/mercs2_formats/src/be_to_le/convert.rs::swap_chdr_header_inplace`;
 see [`docs/spatial_hash_crash_analysis.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/spatial_hash_crash_analysis.md) §2026-06-01b.
 
 ### Stride determination
@@ -95,8 +95,12 @@ Decoded by `tools/ucfx_ecs_codec.decode_road_payload` and graphed by [`tools/roa
 Decoded by `decode_road_intersection_payload`. Graph **nodes** use placement Transform position;
 Vec3 fields are exported as `lane_hints` only.
 
-Related COMP types not yet harvested from `layers_static`: `IntersectionToIntersection` (stride 8),
-`LaneData`, `LaneZeroDirection` — see [`docs/gameplay_data_ue5_mapping.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/gameplay_data_ue5_mapping.md) §6.
+Related road components (record size without the key): `IntersectionToIntersection` 8, `LaneData` 64,
+`LaneZeroDirection` 4 — see
+[`06_world_terrain_roads_streaming.md`](../crates/mercs2_workshop/data/mercs2-ecs/06_world_terrain_roads_streaming.md).
+
+| COMP name | Payload stride | Fields | Notes |
+|-----------|---------------|--------|-------|
 | ModifierKey | 8 (stride 12) | modifier reference | 23 sub-blocks |
 | ScrubObject | 4 (stride 8) | scrub hash | 12 sub-blocks |
 | LineRegion | 4 (stride 8) | region ref | 16 sub-blocks |
@@ -168,58 +172,22 @@ the shared `entity_id` field.
 Not found as an explicit ASCII string in `layers_static` or `vz_base` blobs.
 May be hash-identified in `schm` tables without a plaintext `info` name.
 
-## resident / worldentity META — compact `info` + "keyed-group" data
+## Compact containers (console `worldentity` and layers)
 
-**Date:** 2026-06-01 · **Source:** DLC `blocks\dlc01\resident_P000_Q3.block`
-(Xbox 360 BE) · **Tools:** `tools/ucfx_be_to_le.py`,
-`tools/wad_simulator/crates/ucfx_byteswap/src/convert.rs`
+The converter is [`crates/mercs2_formats/src/be_to_le/ecs.rs`](../crates/mercs2_formats/src/be_to_le/ecs.rs);
+the container is specified in [`worldentity_container_format.md`](worldentity_container_format.md).
 
-The `resident` singleton (type_hash `0xE6B81A54` ECS_NODE, also `0x5647C35D`
-worldentity / `0x140E8728` guidmap) packs hundreds of components in **compact**
-`info` form. Two details broke the BE→LE port and are now handled:
-
-### 1. Compact `info` discriminator
-
-A compact `info` body is `[u32 comp_hash (BE)][12 bytes metadata]` (16 bytes).
-The component hash can be **coincidentally printable**, so "first bytes printable
-⇒ ASCII name" is wrong:
-
-| comp_hash (BE) | printable bytes | actual meaning |
-|----------------|-----------------|----------------|
-| `0x4E2B6C54` | `N+lT` | compact hash (unknown component) |
-| `0x69567E62` | `iV~b` | compact hash (unknown component) |
-
-Resolve in order: **(a)** recognized hash → named; **(b)** candidate is a valid
-C++-style identifier (`[A-Za-z_][A-Za-z0-9_]*`, len ≥ 2) → full-format name;
-**(c)** otherwise → compact `__hash_0x…`. Real names (`Transform`, `ModelName`,
-`PointLocation`, …) pass (b); hashes with `+`/`~` correctly fall to (c).
-
-### 2. "Keyed-group" data layout (mixed u8/u32)
-
-Some components store their `data` as a sequence of groups:
-
-```
-[ u32 count ][ count × record ][ u8 flag ]   (repeated until body end)
-```
-
-The per-group trailing **`u8` flag** is why these bodies are not u32-aligned; a
-blanket u32 sweep corrupts everything past the first flag. The converter
-(`_convert_keyed_group_records`) byte-reverses `count` and every 4-byte record
-field, copies the `u8` flag verbatim, and **requires exact consumption** (raises
-rather than emit a corrupt buffer).
-
-| comp_hash | name | record size | notes |
-|-----------|------|-------------|-------|
-| `0x60B7ABE0` | **PointLocation** | 36 B (key + 8×u32/f32) | docs list 2 entities in `layers_static`; resident sample: 1 group, flag=0 |
-| `0x2E2659F0` | *(name not in rainbow table)* | 4 B (entity-ref key) | resident sample: 26 groups, flag=1 — an entity-reference list |
-
-### 3. ModelName variable records
-
-Besides the fixed `(key, hash)` pairs (stride 8), `ModelName` also appears as
-variable records `[u32 count][count × u32 keys][u32 model_hash]` (u32- but not
-8-aligned). Every field is a u32, so the converter swaps the whole body as a
-u32 array (alignment requirement relaxed from `% 8` to `% 4`).
-
-With these three handlers the DLC resident block converts cleanly (933 UCFX
-entries, **0 errors, 0 blind u32 fallbacks**). Verified by
-`tools/test_ecs_comp_byteswap.py` (Python) and `convert::tests` (Rust).
+- **CHDR decides the form, and nothing else does.** Bit 2 of its flags set (every console
+  `worldentity`) is the compact form: no `schm`, no `enum`, and a 16-byte `info` of
+  `[u32 class hash][u32 version][u32 count][u32 flags]`. Clear is the named form. The bytes of `info`
+  do not tell them apart: a hash can be printable or valid UTF-8 (`EB A0 9B 1A` is `AiSkill`).
+- **A compact container's layouts are compiled into the exe** (native table `0x017C0B58`, by class
+  hash). The PC bake writes the same layouts as `schm`, so the converter reads them from the player's
+  `vz.wad` (`ComponentSchemas`, by class hash and `info` version).
+- **`data` is a run of records** that must consume it exactly. CHDR bit 0 set (a `worldentity`) makes
+  each one `[u32 n][n × u32 key][payload]`; clear (a layer), `[u32 key][payload]`. So a `ModelName`
+  record is `[u32 n][n keys][u32 model hash]` in a `worldentity` and `[u32 key][u32 model hash]` in a layer.
+- **Most payloads are fixed-size; four are not** (`RecordPayload`): `Name` (`[cstring][u8]`, or a
+  `u32` hash when compact), `PointLocation` (`[32 bytes][cstring]`, so its bodies are not u32-aligned),
+  the packed-`u16` class, and `Transform` (nine `u32` words, plus a `u16` when the CHDR gate is at
+  least `0x2A`). Every field swaps at its own width; a blanket `u32` sweep corrupts these.

@@ -4,7 +4,7 @@
 `mercs2_engine` implements today, so we implement *everything* per the reversed description instead of
 discovering the gap piecemeal. Cross-referenced to `docs/ucfx_tag_registry.md` (chunk formats),
 [`docs/mercs2-pdb-analysis/rendering-shaders.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/rendering-shaders.md) (pipeline), [`docs/mercs2-ecs/05_presentation_audio_fx.md`](../../crates/mercs2_workshop/data/mercs2-ecs/05_presentation_audio_fx.md)
-(components), and [`docs/ghidra_knowledge_inventory.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/ghidra_knowledge_inventory.md) (handlers). Compiled 2026-07-04.
+(components), and [`docs/reverse_engineer/ghidra_knowledge_inventory.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/ghidra_knowledge_inventory.md) (handlers). Compiled 2026-07-04.
 
 Status legend: ✅ done · 🟡 partial · ❌ not started.
 

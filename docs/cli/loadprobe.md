@@ -1,3 +1,7 @@
+---
+covers: [crates/loadprobe/src/main.rs]
+---
+
 # loadprobe
 
 Scores how far a Mercenaries 2 world-load got by grading `pmc_blackbox.log` against a
@@ -89,10 +93,8 @@ interchangeable:
 | `==== UNHANDLED EXCEPTION …` | last-chance filter | full — the banner names `module.dll+0xOFFSET`. The process is going down, so there is nothing left to perturb. |
 
 loadprobe anchors on **either** banner and takes the last one in the file, which for a
-fatal fault is the `UNHANDLED` record — the one that knows where the fault landed. Before
-this it anchored on `VEH EXCEPTION` alone, so a crash that produced only a fatal record was
-reported as TRUNCATED (exit `12`) rather than CRASH (exit `10`), and the module was never
-read at all.
+fatal fault is the `UNHANDLED` record — the one that knows where the fault landed. A crash
+whose only record is a fatal one is therefore CRASH (exit `10`), not TRUNCATED.
 
 `--json` exposes the resolved location as typed `crash.module` / `crash.offset` fields
 rather than leaving it to be scraped out of `crash.block[]`. Three states, all distinct:

@@ -2,7 +2,7 @@
 
 Reverse-engineered map of the engine's **native component classes** — the reflection types the
 engine registers at startup and deserializes from the level/WAD stream. This is the *native* side
-that complements [`../ecs_components.md`](../ecs_components.md) (which documents the *WAD placement*
+that complements [`docs/ecs_components.md`](../../../../docs/ecs_components.md) (which documents the *WAD placement*
 `COMP` record format). Source: the Ghidra decompilation of the game EXE (uncracked v1.1,
 ImageBase `0x400000`); hashes via `tools/pandemic_hash.py --m2 <Class>`.
 

@@ -21,6 +21,7 @@ witness: |
   vz_state placements are the same Transform COMP as layers_static, not a bespoke flgs record.
   §5.1 UE/glTF transform rows and the "units are metres" landmark check are NOT re-measurable from
   WAD data and remain unverified.
+covers: [crates/mercs2_formats/src/placement.rs, crates/mercs2_formats/src/physical_link.rs]
 ---
 
 # Mercenaries 2: World Placement Data Format — Complete Specification
@@ -703,8 +704,8 @@ height, which no probe here can check. Treat the unit as inferred, not measured.
 
 - Game geometry is **left-handed Y-up** (D3D9).
 - [`tools/gltf_exporter.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/gltf_exporter.py) writes game coordinates directly into the glTF buffer.  The only transform applied is the **UV V-flip** (`v = 1 - v`, D3D9 V=0-top → glTF V=0-bottom) via `convert_uvs_d3d_to_gltf`.
-- UE Interchange's Y-up→Z-up swap produces UE coordinates equivalent to `game_to_ue`.
-- Placement JSON and `game_to_ue` in populate scripts stay in **game LH** metres with `(x, y, z) → UE (100·x, 100·z, 100·y)`.
+- UE Interchange's Y-up→Z-up swap produces the same UE coordinates.
+- Placements stay in **game LH** metres, with `(x, y, z) → UE (100·x, 100·z, 100·y)`.
 
 **Rotation transforms:**
 
@@ -717,16 +718,8 @@ VERIFIED: `qx² + qy² + qz² + qw² ≈ 1.0` across all 62k records.  ~16% of r
 | Game quaternion (qx,qy,qz,qw) | `game_quat_to_ue_rotator_deg(qx,qy,qz,qw)` | UE Rotator (pitch, -yaw, roll) |
 | Game yaw (rad, from `2*atan2(qy,qw)`) | `game_yaw_to_ue_yaw_deg(rad)` → -degrees | UE yaw (around +Z) |
 
-- Both game (LH Y-up) and UE (LH Z-up) are left-handed. The basis swap `(x,y,z)→(x,z,y)` preserves handedness.
-- **Yaw is NEGATED**: game positive yaw (CW looking down +Y) is opposite to UE positive yaw.  UE yaw = -game_yaw.  Empirically verified against PMC HQ, pool, and estate wall landmarks.
-- The quaternion basis swap is: game `(qx, qy, qz, qw)` → UE `(qx, qz, qy, qw)` (swap Y/Z components).
-- Full pitch/roll is preserved in the quaternion path for tilted entities (tires, rocks, poles).
-- Implementation: [`tools/mercs2_coords.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/mercs2_coords.py) → `game_yaw_to_ue_yaw_deg()`, `game_quat_to_ue_rotator_deg()`.
-
-### 5.2 vz_state Data Layers
-
-Overlay taxonomy and UE Data Layer labels: [`game-scripts/mercs2_vz_taxonomy.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/game-scripts/mercs2_vz_taxonomy.py).  
-Manifest: `output/placements/vz_act_layer_manifest.json` (from [`tools/build_vz_act_manifest.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/build_vz_act_manifest.py)).
+- The basis swap `(x,y,z)→(x,z,y)` is a reflection, so a rotation's axis goes through it and its angle changes sign: yaw is negated, and the quaternion is `(qx, qy, qz, qw)` → `(-qx, -qz, -qy, qw)`.
+- Implementation: [`crates/mercs2_ue/src/space.rs`](../crates/mercs2_ue/src/space.rs) (`position`, `direction`, `rotation`), and [`coordinate_systems.md`](coordinate_systems.md).
 
 ---
 
@@ -863,19 +856,8 @@ vz.wad (2.57 GB)
 
 ---
 
-## 10. UE5 populate strategy (two-tier model)
+## 10. The c3 cell grid
 
-[`game-scripts/populate_world.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/game-scripts/populate_world.py) uses three tiers — do **not** spawn one StaticMesh per
-`layers_static` `entity_name` for world fill:
-
-| Tier | Source | UE5 action |
-|------|--------|------------|
-| **B — c3 cells** | `c3####` / `c3####-c####-c####-__shared__` blocks with `mesh_scene.gltf` | One `StaticMeshActor` per imported cell at grid origin ([`tools/c3_cell_grid.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/c3_cell_grid.py)) |
-| **A — hero blocks** | `*_veh_*`, `*_bld_*`, `pmcoutpost_*` GLBs | One actor per block at centroid of placement records whose names share the block prefix |
-| **C — placements JSON** | `layers_static` + `vz_state` | Point lights (ECS `LightObject`), skip env props when Tier B is active, vz overlays on data layers |
-
-Grid decode for Tier B: `c3####` IDs map linearly to a 100×100 grid over the world XZ
-extent (see [`tools/c3_cell_grid.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/tools/c3_cell_grid.py)). Cell meshes use `import_world.py` →
-`/Game/Mercs2/Meshes/WorldCells` (accepts `mesh_scene.gltf` when `.glb` is absent).
-
-PMC base uses `populate_pmc_base.py` + `import_pmc_base.py` for the outpost compound.
+`c3####` IDs map linearly to a 100×100 grid over world X/Z `[-3900, 3850]` (77.5 m cells, base ID
+30001, row-major with the row along Z): `c3_cell_centre` in
+[`crates/mercs2_engine/src/worldutil.rs`](../crates/mercs2_engine/src/worldutil.rs).

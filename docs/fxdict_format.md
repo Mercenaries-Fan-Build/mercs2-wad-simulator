@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/fxdict.rs]
+---
+
 # fxdict and effect binary formats
 
 **Date:** 2026-05-30; the fxdict record and the `vfx` atlas 2026-10-05  
@@ -154,20 +158,9 @@ Summary:
   of the name) + 16 / 4 / 16 / 28 / 56 bytes of parameters, then the force's `ATRB`s.
 - No retail effect contains `POFF`.
 
-## 5. UE5 mapping (downstream)
-
-| Game | UE5 target |
-|------|------------|
-| fxdict 630 sprite rectangles | Sub-UV rectangles of one atlas texture |
-| effect 314 defs | `UNiagaraSystem` per `asset_hash` |
-| TEXT frames | The fxdict rectangles of the `vfx` atlas, one texture for every effect |
-| placements `particle` / `fx_` | `ANiagaraActor` via future `populate_effects.py` |
-
-See [`audio_ue5_path.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/audio_ue5_path.md) §2.
-
 ---
 
-## 6. Confidence summary
+## 5. Confidence summary
 
 | Area | Confidence |
 |------|------------|
@@ -183,7 +176,7 @@ See [`audio_ue5_path.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-
 
 ---
 
-## 7. Encoder (Rust, native)
+## 6. Encoder (Rust, native)
 
 [`mercs2_formats::fxdict`](../crates/mercs2_formats/src/fxdict.rs) reads and
 writes both containers.
@@ -220,12 +213,7 @@ CSUM, flag rejection, an authored one-emitter `magenta_burst` effect that re-par
 the tree rules) and `tests/effect_retail_roundtrip.rs` (game-gated: 314/314 byte-identical,
 computed `EFCT` 314/314, fxdict container byte-identical, C4 effect name resolution).
 
-The previous encoder wrote a 16-byte `EFCT`, `EMTR` as count + refs, a float `EMIT` body, a `POFF`
-chunk, a 1-byte `PTYP`, a 200-byte `COLR` and FRCE params clamped to four, and padded bodies to
-4 bytes with `x2 = x3 = 0`; none of that is what retail contains.
-
-## 8. Related docs
+## 7. Related docs
 
 - [`type_hash_registry.md`](type_hash_registry.md) — type hashes
 - [`format_reference.md`](format_reference.md) — UCFX chunk header layout
-- [`audio_ue5_path.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/audio_ue5_path.md) §2 — Niagara conversion plan
