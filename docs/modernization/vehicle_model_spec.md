@@ -1,8 +1,12 @@
+---
+covers: [crates/mercs2_engine/src/model.rs, crates/mercs2_formats/src/orchestrator.rs, crates/mercs2_formats/src/model_cubeize.rs, crates/mercs2_formats/src/rotor.rs]
+---
+
 # The vehicle model — assembly, binding, and how to author a new one
 
 **Status:** authoritative as of 2026-07-12. Derived entirely from retail containers + the decomp;
 every rule below is backed by a probe you can re-run. Supersedes the "intact/ruin submesh
-interleaving" story in `model_render_gate_spec.md` §2c and `object_assembly_model.md` §7 — see
+interleaving" story that `model_render_gate_spec.md` §2c and `object_assembly_model.md` §7 retract — see
 [§9 Retracted](#9-retracted-claims).
 
 Read this before authoring a new tank/car/heli, or before touching the model loader.
@@ -41,8 +45,10 @@ are walked by `wad::extract_model_lods`.
 The resident `SEGM` is the **master segment table for the whole chain** — the ztz98's 130 records
 serve 12 + 35 + 63 groups across three blocks. A streamed rung's `INDX` names rows in *that* table.
 
-**Characters ship a single block and no chain** (Mattias: 55,490 tri resident). If you're testing a
-loader change, a character will not exercise any of this.
+**Some characters ship a single block and no chain** (Mattias: 55,490 tri resident); others ship rungs. Of
+the 120 named `*_hum_*` models of `vz.wad` 81 name a `_P001` block in their ASET row
+(`docs/data/aset_export.csv`; `civ_hum_beachfemale_a`: blocks 2110 and 4587). A single-block character will
+not exercise any of this.
 
 ---
 
@@ -111,6 +117,60 @@ so it must be multiplied by that bone's world-rest matrix. A `SKIN` sub-object i
 space. Vehicles are almost entirely rigid (a tank is ~100% `MESH`), which is exactly why a wrong bone
 throws parts across the map rather than merely mis-weighting them.
 
+### 2b. Walking the sub-objects
+
+The sub-objects are the `SKIN`/`MESH` marker rows directly under the `GEOM` marker, numbered `k = 0, 1, …`
+in row order. Rows are the tree of [`ucfx_tree_container.md`](../ucfx_tree_container.md) §1: a row at `+0x0C`
+holds how many siblings follow it (`x2`) and at `+0x10` how many rows its subtree has (`x3`).
+The `MESH`/`SKIN` reader `FUN_00478120` walks a sub-object's own children with exactly that rule: first
+child `i + 1` when `x3 != 0`, next sibling `i + 1 + x3` when `x2 != 0`. Its `INFO` is one `u32`, the count of
+`PRMG` groups (it allocates that many `0x1C4`-byte group records); each `PRMG` child goes to `FUN_00478270`.
+
+```
+child = g + 1;  end = g + 1 + x3[g];  k = 0          // g = the GEOM marker row
+while child < end:
+    if tag[child] is SKIN or MESH and it is a marker row:
+        row = SEGM[INDX[k]];  bone = row.bone
+        k += 1
+    child = child + 1 + x3[child]
+```
+
+`SEGM` has 4-byte rows; on the consoles only the `bone` u16 is byte-swapped
+(`mercs2_formats::be_to_le::convert`, the `SEGM` arm).
+
+**Where the binding is not.** None of these names the bone or the seg_id; each was tested against the bytes:
+
+| field | what it is |
+|---|---|
+| `PRMT` word 0 | the material index: in `pmc_hum_mattias_v3` sub-object 21 has words {15, 16, 17} and 22/23 have {18, 19}, the `MTRL` rows of the hat, glasses, eye and reflection textures |
+| `MESH`/`SKIN` `INFO` | the `PRMG` count (above) |
+| `PRMG` `INFO` | `FUN_00478270` reads up to `0x3C` bytes: the counts of two `PRMT` arrays and of the blend-shape index array, hashes, and a local-space bounding box |
+| row `x2` | counts down as `k` counts up (`x2 = last − k`), so it would reverse the mapping |
+
+### 2c. Worked example — `pmc_hum_mattias_v3` (`0xA3C1FABC`)
+
+100 nodes, 24 `SEGM` rows, 24 sub-objects (17 `SKIN`, 7 `MESH`), 29 `PRMG` groups. Its `INDX` is the identity,
+which no vehicle's is: `ch_veh_tank_ztz98` `P000` is `[0,1,2,3,4,5,6,17,20,23,73,80]`, so `SEGM[k]` and
+`SEGM[INDX[k]]` agree only on the character (`mercs2_probe --bin indx_dump`). Rows 0–16 name node 0
+(`GlobalSRT`), masks `1/2/4/8`: the skinned body tiers. Rows 17–23 are the rigid accessories, all mask `0x0F`:
+
+| sub-object | node | hash | world position | materials |
+|---|---|---|---|---|
+| 17 | 8 | `0x5663559D` | (−0.14, 1.08, −0.04) | `player_irish_default_body` (neck ring) |
+| 18 | 7 | `0xD8B06174` | (−0.12, 1.07, 0.09) | `player_irish_default_body` |
+| 19 | 6 | `0x1A8CEAD9` | (0.00, 1.08, −0.11) | `player_irish_default_body` |
+| 20 | 5 | `0x44DAC356` | (0.13, 1.08, −0.07) | `player_irish_default_body` |
+| 21 | 31 | `0x705C4508` `Bone_Head` | (0.00, 1.66, −0.04) | `…_hat`, `…_glasses` |
+| 22 | 42 | `0xB98D69C9` `bone_eyeball_right` | (−0.03, 1.71, 0.04) | `pmc_hum_fiona_eyes`, `reflection` |
+| 23 | 41 | `0xC65682D2` `bone_eyeball_left` | (0.03, 1.71, 0.04) | `pmc_hum_fiona_eyes`, `reflection` |
+
+The 10 rigid `PRMG` groups belong to 7 sub-objects (the hat and glasses share the head's, each eye's two
+materials share the eye's): the group ordinal is not the sub-object ordinal. Every accessory is on its
+anatomical node. A model whose draws are all rigid behaves the same: the destructible props
+`global_billboard_roof01` (`0xEEB8C3A8`, 24 rows) and `global_billboard06` (`0x89A8AC72`, 32 rows) give each
+movable piece up to three `SEGM` rows on one node, masks such as `3`, `4` and `7`, at a node position of its own
+(`cargo run -p mercs2_formats --example segm_probe -- <vz.wad> 0xEEB8C3A8 --tree`).
+
 ---
 
 ## 3. LOD: tiers, and how the rungs compose
@@ -134,10 +194,13 @@ body is on node 3 as **736 triangles in the resident block and 9,360 in P001**, 
 tier 0. Draw both and you get two detail levels of one panel fighting for the same pixels (that was
 11,604 of 19,107 triangles double-drawn).
 
-⇒ **For each `(node, tier)`, only the FINEST loaded rung survives.** `model::apply_supersede` bakes
-this into `lod_mask` at load, so downstream consumers just run the ordinary gate. Same relationship
-as the texture chain: a finer mip block *replaces* the top of the resident chain rather than adding
-to it.
+⇒ **A coarser draw on `(node, tier)` loses that tier when a finer rung's draws on the same
+`(node, tier)` cover its bounds** (at least 90 % of its extent on every axis, `COVERED_EXTENT`).
+`model::apply_supersede` bakes this into `lod_mask` at load, so downstream consumers just run the ordinary
+gate. A finer rung can also ADD to a node: `pmcoutpost_interior_hq` carries its walls and floor on node 6
+(75,686 triangles at every tier) and its `P001` puts 2,848 triangles of trim on the same node at tiers 0
+and 1; retail draws both (`view_state` 3 in the `23fe7f38_cracked-cruise/pmc` capture, walls on screen).
+The coverage measure is INFERRED; retail's own rule is not decoded.
 
 `lod_count` (= runtime `maxLOD`) is model-header `+0x34`; the LOD distance is `+0x38`. **`minLOD`
 (runtime `M+0x80`) has no known on-disk source** — header word `0x30` is 0 for every vehicle (and 4
@@ -324,7 +387,7 @@ Start from a real vehicle container of the same class and rewrite it.
 
 **Per streamed rung (`_P001_`, `_P002_`):** geometry + its own `INDX` only. No HIER/SEGM/MTRL.
 Its `INDX` rows index the **resident** SEGM. Give each rung a contiguous tier band and make sure the
-bands don't overlap on the same node — or `apply_supersede` will (correctly) drop the coarser copy.
+bands don't overlap on the same node — or `apply_supersede` will drop the coarser copy a finer one covers.
 
 **Class shapes to respect** (parts differ, base destruction doesn't):
 - **car** — body + 4 wheels; ~96–98% of near-tier geometry under the machine.
@@ -357,7 +420,7 @@ Regression tests: `crates/mercs2_engine/tests/model_assembly.rs`.
 - `INDX.len() == sub_object_count` for every rung.
 - Every group's `seg_id < SEGM.len()`, and `SEGM[seg_id].seg_id == seg_id`.
 - Every SEGM row whose `seg_id` has geometry in a loaded rung yields a draw — instance rows included.
-- No `(node, tier)` drawn by two rungs (0 double-drawn triangles).
+- No draw covered by a finer rung's draws on its `(node, tier)`.
 - Intact and wrecked draw **different** node sets; the wreck brings in ≥1 node the intact body lacks.
 
 ---
