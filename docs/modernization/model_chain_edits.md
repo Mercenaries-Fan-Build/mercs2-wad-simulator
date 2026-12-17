@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_quartermaster/src/game.rs, crates/mercs2_quartermaster/src/build.rs, crates/mercs2_formats/src/patch_wad.rs]
+---
+
 # Editing a model across its LOD chain
 
 How `qm` re-emits a shipped model it edits (`edit_state_machine`, `replace_phy2`) so that every LOD rung
