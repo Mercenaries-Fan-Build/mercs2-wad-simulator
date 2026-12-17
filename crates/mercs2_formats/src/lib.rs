@@ -167,6 +167,7 @@ pub mod live_reads;
 pub mod lua_literals;
 pub mod lua_sites;
 pub mod lua_stack;
+pub mod mercs1_msh;
 pub mod mesh_import;
 pub mod mixr;
 pub mod mod_runtime;
