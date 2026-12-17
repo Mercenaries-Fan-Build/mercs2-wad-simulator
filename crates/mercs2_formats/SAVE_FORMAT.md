@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/save.rs, crates/mercs2_formats/src/save_write.rs]
+---
+
 # Mercenaries 2 (PC) `.profile` save format
 
 Parser: [`src/save.rs`](src/save.rs) — `mercs2_formats::save::parse(&[u8]) -> Result<Profile, String>`.
