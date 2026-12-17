@@ -33,8 +33,10 @@ with whether it blocks a faithful reimplementation.
 
 These are *not* improvements — they are unread oracle values. Marked `// CONFIRM-LIVE:` in source.
 
-- Tuning engine→model unit bridge (MaxSpeed, suspension/friction/brake), the intra-wheel-block field
-  labels, the per-vehicle gear/engine table and the `_TankPhysics` field map — the schema defaults
+- Tuning engine→model unit bridge (MaxSpeed, suspension/friction/brake), the wheel-block and gearbox
+  fields (named in record order by the `_CarPhysicsV2` rows of
+  [`docs/data/weapon_fields.tsv`](../../docs/data/weapon_fields.tsv): the gearbox is dwords
+  `0x28`–`0x3E`, and `0x4C`–`0x5B` are the bike fields) and the `_TankPhysics` field map — the schema defaults
   themselves are recovered (`tuning::schema`, engine units), but the drive model runs on model-scale
   stand-ins; confirm the unit live (`bp 0x0044a970`, read `+0x180` vs chassis m/s).
   `[faithful-blocker: yes — model-unit stand-ins in `tuning.rs`]`
