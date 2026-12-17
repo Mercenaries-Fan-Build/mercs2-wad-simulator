@@ -2014,12 +2014,15 @@ pub fn listeners_of_signature(bits: &[u16]) -> Vec<u8> {
 /// headless activation (no presentation) loads and spawns nothing: an asset the archive carries counts
 /// as resident.
 ///
-/// Begin, CanActivate, complete and deactivate each walk the entity's link children, as the exe's do: the
-/// RuntimePhysicalLink rows under the entity (`FUN_006499F0`-style cursor on `0xDF9110`, its index-2 key
-/// `+0x60`, 0 skipped), in walk order ([`mercs2_core::RuntimePhysicalLinks::attached_under`]). The exe walks
-/// RuntimeEntranceLink `0xDF9210`, SeatLink `0xDF8188`, RiderLink `0xDF8408` and RuntimeEquipmentLink
-/// `0xDF9510` after RPL in each of them (begin `0x4F73CE..0x4F76E0`, CanActivate `0x4F78B6..0x4F7BE3`, complete
-/// `0x4F7D04..0x4F8016`, deactivate from `0x4F6CCE`); the port walks RPL only (inventory row 26).
+/// Begin, CanActivate, complete and deactivate each walk the entity's link children, as the exe's do: per container, an
+/// inline cursor keyed by the entity (climb byte 0: its own rows, never its template's; index 1, the owner keys), each
+/// row's attached key (`+0x60`), 0 skipped, in walk order, one container after the other: RuntimePhysicalLink `0xDF9110`,
+/// RuntimeEntranceLink `0xDF9210`, SeatLink `0xDF8188`, RiderLink `0xDF8408` (begin `0x4F72F6..0x4F763D`, CanActivate
+/// `0x4F77D9..0x4F7B3E`, complete `0x4F7C85..0x4F7F71`, deactivate from `0x4F6BFF`; listings
+/// `handoff/parity/ws-vehicles40/d4f7210.txt`, `d4f6ab0.txt`). The fifth, RuntimeEquipmentLink `0xDF9510` (`0x4F7644`,
+/// `0x4F7B40`, `0x4F7F78`), is not walked: its rows live as the weapons' `CarriedBy` edges in the ECS world, and every
+/// port writer of one writes the same (holder, weapon) RuntimePhysicalLink row, which the walk has visited (inventory
+/// row 26).
 struct Activator<'a> {
     sw: &'a mut StreamingWorld,
     present: Presentation<'a>,
@@ -2029,12 +2032,18 @@ struct Activator<'a> {
 }
 
 impl Activator<'_> {
-    /// The entity's RuntimePhysicalLink children, in the walk order the exe's activation cursors use.
+    /// The entity's link children in the walk order the exe's activation cursors use: its RuntimePhysicalLink,
+    /// RuntimeEntranceLink, SeatLink and RiderLink rows' attached keys, each container's in its cursor's order, 0 skipped.
     fn link_children(&self, key: u32) -> Vec<u32> {
-        match &self.sw.links {
-            Some(links) => links.borrow().attached_under(key).into_iter().filter(|&c| c != 0).collect(),
+        let mut children = match &self.sw.links {
+            Some(links) => links.borrow().attached_under(key),
             None => Vec::new(),
-        }
+        };
+        children.extend(self.sw.entrance_links.attached_under(key));
+        children.extend(self.sw.seat_links.attached_under(key));
+        children.extend(self.sw.rider_links.attached_under(key));
+        children.retain(|&c| c != 0);
+        children
     }
 
     /// The begin walk `0x4F7210`: nothing for an entity whose state is not 0, children included
@@ -3460,20 +3469,15 @@ impl StreamingWorld {
 
     /// The `(Stance, Action)` idx42 creates `human`'s HumanStateMachine in when it has none ([`crate::spawn::hsm_creation`],
     /// `0x667E18..0x667EE5`), from what it reads when the complete runs:
-    /// - the human's RiderLink row, by its rider index (`0x648D80` on `0xDF8458`, `0x667E32`). The port's RiderLink rows
-    ///   live in two homes: the spawn worker's ([`Self::rider_links`], the RiderLink and SeatLink loops), and the script
-    ///   host's seat map for `Vehicle.Enter`'s (`host_seated`), whose immediate seat link writes the record's `+8` entrance
-    ///   as 0 ([`Self::seat_complete`]), so its record reads `(0, 0, 0)`;
+    /// - the human's RiderLink row, by its rider index (`0x648D80` on `0xDF8458`, `0x667E32`; [`Self::rider_links`]'
+    ///   `record_of`, the row [`Self::seat_of_rider`] reads the seat of): the spawn worker's rows (the RiderLink and
+    ///   SeatLink loops) and the immediate seat's ([`Self::seat_link`], whose record is `(0, 0, 0)`);
     /// - the entrance's EntranceParameters `+0x18` bit 2 (`bLadder`, `0x667E79..0x667E87`; [`Self::entrance_parameters`]);
     /// - the Carryable row ([`crate::spawn::CARRIED`]) and the SceneObject row's `+0x1A` bit 0 (`0x667ED8`,
     ///   [`mercs2_core::GuidMap::scene_bits`]). The row is read with no null test (`0x667ED3`): a human without one is an
     ///   error naming the read.
-    pub fn hsm_creation(&self, human: u32, host_seated: bool) -> Result<(u32, u32), String> {
-        let rider = match self.rider_links.record_of(human) {
-            Some(r) => Some(r.words),
-            None if host_seated => Some([0; 3]),
-            None => None,
-        };
+    pub fn hsm_creation(&self, human: u32) -> Result<(u32, u32), String> {
+        let rider = self.rider_links.record_of(human).map(|r| r.words);
         let bits = self.guids.borrow().scene_bits(human).ok_or_else(|| format!("0x00667ED8: idx42 of 0x{human:08X} reads +0x1A of a null SceneObject row"))?;
         let ladder = |entrance: u32| self.entrance_parameters(entrance).is_some_and(|p| p.flags & 4 != 0);
         Ok(crate::spawn::hsm_creation(rider, &ladder, crate::spawn::CARRIED, bits.byte_1a & mercs2_core::SCENE_1A_DEAD != 0))
