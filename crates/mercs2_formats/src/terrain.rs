@@ -740,6 +740,26 @@ pub fn load_terrain(
     })
 }
 
+/// Every tile's material: the one `MTRL` record of each tile container, in the order
+/// [`load_terrain`] decodes the tiles (file order, not grid order). A tile whose `MTRL` does not
+/// parse, or holds another count of records than one, is an error.
+pub fn tile_materials(low_res_block: &[u8]) -> Result<Vec<crate::texture::MtrlMaterial>, String> {
+    let mut out = Vec::new();
+    for c in &iter_ucfx_containers(low_res_block) {
+        if !geom_child_row_slices(&c.chunks).iter().any(|rows| parse_prmg_body(rows).is_some()) {
+            continue; // not a mesh tile (load_terrain's per-tile gate)
+        }
+        let tile = out.len();
+        let mut materials = crate::texture::parse_mtrl(&low_res_block[c.ucfx_off..], crate::texture::MtrlSource::LowResTerrain)
+            .map_err(|e| format!("low-res terrain tile {tile}: MTRL: {e}"))?;
+        if materials.len() != 1 {
+            return Err(format!("low-res terrain tile {tile}: {} materials, expected 1", materials.len()));
+        }
+        out.extend(materials.pop());
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 //   Stage-1 RCA probe: per-tile MTRL materials + the @12 per-vertex scalar
 // ---------------------------------------------------------------------------

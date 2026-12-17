@@ -5,7 +5,13 @@
 //! [`m2ue_last_error`]. A panic inside a call is caught at the boundary and reported the same way.
 //! Returned buffers belong to their object and live until it is freed.
 
-use crate::data::{self, Game, Mesh, Placement, Section, Texture, Vertex};
+use crate::data::{self, Bone, DistantTerrain, Game, Mesh, Placement, Section, Skin, Texture, Vertex};
+use crate::anim::Clip;
+use crate::collision::{Collision, Counts};
+use crate::car::{CarTuning, CarWheel};
+use crate::human::{AirClips, Gait, Locomotion, Movement, OnFootCamera, Template};
+use crate::kit::Kit;
+use crate::scrub::{Run, Scrub, Tuft};
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -172,6 +178,529 @@ pub unsafe extern "C" fn m2ue_terrain_cell_load(game: *mut Game, hash: u32) -> *
 #[no_mangle]
 pub unsafe extern "C" fn m2ue_stand_in_load(game: *mut Game, hash: u32) -> *mut Mesh {
     boxed(guard(|| game.as_mut().ok_or("game is null")?.stand_in(hash)))
+}
+
+/// A model by asset hash to be skinned ([`Game::skinned_model`]): its vertices as authored, with
+/// [`m2ue_mesh_bones`] and [`m2ue_mesh_skin`]. Null with an error when the model has no skeleton.
+///
+/// # Safety
+/// As [`m2ue_model_load`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_model_load_skinned(game: *mut Game, hash: u32) -> *mut Mesh {
+    boxed(guard(|| game.as_mut().ok_or("game is null")?.skinned_model(hash)))
+}
+
+/// The skeleton of a mesh loaded to be skinned; null with a count of 0 for a mesh posed at rest.
+///
+/// # Safety
+/// As [`m2ue_mesh_vertices`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_mesh_bones(mesh: *const Mesh, count: *mut usize) -> *const Bone {
+    match guard(|| object(mesh, "mesh")) {
+        Some(m) => span(&m.bones, count),
+        None => span(&[], count),
+    }
+}
+
+/// One record per vertex of a mesh loaded to be skinned; null with a count of 0 for a mesh posed at
+/// rest.
+///
+/// # Safety
+/// As [`m2ue_mesh_vertices`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_mesh_skin(mesh: *const Mesh, count: *mut usize) -> *const Skin {
+    match guard(|| object(mesh, "mesh")) {
+        Some(m) => span(&m.skin, count),
+        None => span(&[], count),
+    }
+}
+
+/// The clip a character of the template `template` ([`Placement::template_key`]) stands in with nothing
+/// in its hands ([`Game::idle_clip`]). 0 with an error when the game's selection gives none.
+///
+/// # Safety
+/// As [`m2ue_model_load`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_idle_clip(game: *mut Game, template: u32) -> u32 {
+    guard(|| game.as_mut().ok_or("game is null")?.idle_clip(template)).unwrap_or(0)
+}
+
+/// The template named `name` ([`Game::template`]). Returns 1 and fills `out`, or 0 with an error.
+///
+/// # Safety
+/// `game` must be null or a live pointer; `name` null or a NUL-terminated string; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_template_find(game: *mut Game, name: *const c_char, out: *mut Template) -> u32 {
+    filled(out, guard(|| {
+        let name = name.as_ref().map(|n| CStr::from_ptr(n)).ok_or("name is null")?.to_str().map_err(|e| format!("name: {e}"))?;
+        game.as_mut().ok_or("game is null")?.template(name)
+    }))
+}
+
+/// How a character of the template `template` moves on foot ([`Game::human_movement`]). Returns 1
+/// and fills `out`, or 0 with an error.
+///
+/// # Safety
+/// `game` must be null or a live pointer; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_human_movement(game: *mut Game, template: u32, out: *mut Movement) -> u32 {
+    filled(out, guard(|| game.as_mut().ok_or("game is null")?.human_movement(template)))
+}
+
+/// The clips an unarmed character of the template `template` stands and moves in on the skeleton of
+/// `model` ([`Game::locomotion`]). Returns 1 and fills `out`, or 0 with an error.
+///
+/// # Safety
+/// `game` must be null or a live pointer; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_locomotion(game: *mut Game, template: u32, model: u32, out: *mut Locomotion) -> u32 {
+    filled(out, guard(|| game.as_mut().ok_or("game is null")?.locomotion(template, model)))
+}
+
+/// The tuning of the car template `template` ([`Game::car_tuning`]). Returns 1 and fills `out`, or
+/// 0 with an error.
+///
+/// # Safety
+/// `game` must be null or a live pointer; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_car_tuning(game: *mut Game, template: u32, out: *mut CarTuning) -> u32 {
+    filled(out, guard(|| game.as_mut().ok_or("game is null")?.car_tuning(template)))
+}
+
+/// The wheels of the car template `template` on the skeleton of `model` ([`Game::car_wheels`]).
+/// Writes `count` with how many there are and the first `capacity` of them to `out`. Returns 1, or
+/// 0 with an error.
+///
+/// # Safety
+/// `game` must be null or a live pointer; `out` null or writable for `capacity` wheels; `count`
+/// writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_car_wheels(game: *mut Game, template: u32, model: u32, out: *mut CarWheel, capacity: usize, count: *mut usize) -> u32 {
+    let wheels = guard(|| {
+        if count.is_null() {
+            return Err("count is null".into());
+        }
+        if out.is_null() && capacity > 0 {
+            return Err("out is null".into());
+        }
+        game.as_mut().ok_or("game is null")?.car_wheels(template, model)
+    });
+    let Some(wheels) = wheels else { return 0 };
+    *count = wheels.len();
+    for (i, wheel) in wheels.iter().take(capacity).enumerate() {
+        *out.add(i) = *wheel;
+    }
+    1
+}
+
+/// The clips an unarmed character of a template jumps, falls and lands in. Returns 1 and fills
+/// `out`, or 0 with an error.
+///
+/// # Safety
+/// `game` must be null or a live pointer; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_air_clips(game: *mut Game, template: u32, model: u32, out: *mut AirClips) -> u32 {
+    filled(out, guard(|| game.as_mut().ok_or("game is null")?.air_clips(template, model)))
+}
+
+/// The on-foot camera of the game's code. Returns 1 and fills `out`, or 0 with an error.
+///
+/// # Safety
+/// `out` must be null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_on_foot_camera(out: *mut OnFootCamera) -> u32 {
+    filled(out, guard(|| Ok(crate::human::on_foot_camera())))
+}
+
+/// Write `value` to `out`: 1 when there is a value and somewhere to put it, 0 otherwise, with an
+/// error when `out` is null.
+///
+/// # Safety
+/// `out` must be null or writable.
+unsafe fn filled<T>(out: *mut T, value: Option<T>) -> u32 {
+    match (value, out.as_mut()) {
+        (Some(v), Some(o)) => {
+            *o = v;
+            1
+        }
+        (Some(_), None) => {
+            set_error("out is null".into());
+            0
+        }
+        (None, _) => 0,
+    }
+}
+
+/// The clip `clip` posed on the skeleton of the model `model` ([`Game::clip`]). Null with an error
+/// when no animation group that binds to the model holds it.
+///
+/// # Safety
+/// As [`m2ue_model_load`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_clip_load(game: *mut Game, model: u32, clip: u32) -> *mut Clip {
+    boxed(guard(|| game.as_mut().ok_or("game is null")?.clip(model, clip)))
+}
+
+/// # Safety
+/// `clip` must be null or a live clip pointer.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_clip_free(clip: *mut Clip) {
+    if !clip.is_null() {
+        drop(Box::from_raw(clip));
+    }
+}
+
+/// A clip's length in seconds, key count and bone count. Returns 1, or 0 with an error for a null
+/// clip or a null output.
+///
+/// # Safety
+/// `clip` must be null or a live clip pointer; the outputs null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_clip_shape(clip: *const Clip, duration: *mut f32, frames: *mut u32, bones: *mut u32) -> u32 {
+    guard(|| {
+        let c = object(clip, "clip")?;
+        if duration.is_null() || frames.is_null() || bones.is_null() {
+            return Err("an output is null".into());
+        }
+        (*duration, *frames, *bones) = (c.duration, c.frames, c.bones);
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+/// `frames × bones` matrices of 16 floats, frame by frame: each bone relative to its parent, in the
+/// layout of [`Bone::reference`]. `count` is the number of matrices.
+///
+/// # Safety
+/// `clip` must be null or a live clip pointer; `count` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_clip_locals(clip: *const Clip, count: *mut usize) -> *const [f32; 16] {
+    match guard(|| object(clip, "clip")) {
+        Some(c) => span(&c.locals, count),
+        None => span(&[], count),
+    }
+}
+
+/// The low-resolution terrain of the whole map ([`Game::distant_terrain`]).
+///
+/// # Safety
+/// As [`m2ue_model_load`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_distant_terrain_load(game: *mut Game) -> *mut DistantTerrain {
+    boxed(guard(|| game.as_mut().ok_or("game is null")?.distant_terrain()))
+}
+
+/// # Safety
+/// `terrain` must be null or a live pointer from [`m2ue_distant_terrain_load`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_distant_terrain_free(terrain: *mut DistantTerrain) {
+    if !terrain.is_null() {
+        drop(Box::from_raw(terrain));
+    }
+}
+
+/// Every tile where it lies in the world, one section per tile. It belongs to the terrain.
+///
+/// # Safety
+/// `terrain` must be null or a live pointer.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_distant_terrain_mesh(terrain: *const DistantTerrain) -> *const Mesh {
+    guard(|| object(terrain, "terrain")).map_or(std::ptr::null(), |t| &t.mesh as *const Mesh)
+}
+
+/// Per section of the mesh: the centre of the tile's square, two floats (Unreal's X and Y).
+///
+/// # Safety
+/// `terrain` must be null or a live pointer; `count` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_distant_terrain_centres(terrain: *const DistantTerrain, count: *mut usize) -> *const [f32; 2] {
+    match guard(|| object(terrain, "terrain")) {
+        Some(t) => span(&t.centres, count),
+        None => span(&[], count),
+    }
+}
+
+/// A terrain cell's collision by terrainmesh hash, cell-local ([`Game::terrain_cell_collision`]).
+///
+/// # Safety
+/// As [`m2ue_model_load`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_terrain_cell_collision_load(game: *mut Game, hash: u32) -> *mut Collision {
+    boxed(guard(|| game.as_mut().ok_or("game is null")?.terrain_cell_collision(hash)))
+}
+
+/// A model's collision in its intact state by model hash, in the model's space
+/// ([`Game::model_collision`]). A model that ships no collider gives a collision with no triangle.
+///
+/// # Safety
+/// As [`m2ue_model_load`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_model_collision_load(game: *mut Game, hash: u32) -> *mut Collision {
+    boxed(guard(|| game.as_mut().ok_or("game is null")?.model_collision(hash)))
+}
+
+/// What the collision's triangles are made of. Returns 1 and fills `out`, or 0 with an error.
+///
+/// # Safety
+/// `collision` must be null or a live pointer; `out` must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_collision_counts(collision: *const Collision, out: *mut Counts) -> u32 {
+    match guard(|| Ok((object(collision, "collision")?, out.as_mut().ok_or("out is null")?))) {
+        Some((c, o)) => {
+            *o = c.counts;
+            1
+        }
+        None => 0,
+    }
+}
+
+/// # Safety
+/// `collision` must be null or a live pointer from a `_collision_load` function.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_collision_free(collision: *mut Collision) {
+    if !collision.is_null() {
+        drop(Box::from_raw(collision));
+    }
+}
+
+/// The collision's vertices: three floats each, in Unreal's space. They belong to the collision.
+///
+/// # Safety
+/// `collision` must be null or a live pointer; `count` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_collision_vertices(collision: *const Collision, count: *mut usize) -> *const [f32; 3] {
+    match guard(|| object(collision, "collision")) {
+        Some(c) => span(&c.vertices, count),
+        None => span(&[], count),
+    }
+}
+
+/// The collision's triangle list: three indices per triangle.
+///
+/// # Safety
+/// As [`m2ue_collision_vertices`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_collision_indices(collision: *const Collision, count: *mut usize) -> *const u32 {
+    match guard(|| object(collision, "collision")) {
+        Some(c) => span(&c.indices, count),
+        None => span(&[], count),
+    }
+}
+
+/// A model's shapes one by one, each a run of the collision's vertices ([`Collision::pieces`]).
+/// Returns a pointer to `count` pieces, valid until the collision is freed; none for a terrain cell.
+///
+/// # Safety
+/// As [`m2ue_collision_vertices`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_collision_pieces(collision: *const Collision, count: *mut usize) -> *const crate::collision::Piece {
+    match guard(|| object(collision, "collision")) {
+        Some(c) => span(&c.pieces, count),
+        None => span(&[], count),
+    }
+}
+
+/// 1 when a material with these on-disk flags ([`Section::material_flags`]) is drawn from both sides,
+/// 0 when the game culls its back faces (`mercs2_engine::render::material_cull`: `FUN_00858320` sets
+/// no culling for the two-sided bit and the default cull otherwise).
+#[no_mangle]
+pub extern "C" fn m2ue_material_two_sided(material_flags: u16) -> u32 {
+    u32::from(mercs2_engine::render::material_cull(material_flags).is_none())
+}
+
+/// 1 when the level archive ships a ground cover pack under this hash, 0 when it does not (a placed
+/// entity can name one the game does not ship), 0 with an error for a null game.
+///
+/// # Safety
+/// `game` must be null or a live [`m2ue_open`] pointer.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_scrub_exists(game: *const Game, hash: u32) -> u32 {
+    guard(|| Ok(u32::from(object(game, "game")?.has_scrub(hash)))).unwrap_or(0)
+}
+
+/// A ground cover pack by its hash ([`Game::scrub`]): its tufts and where each stands.
+///
+/// # Safety
+/// As [`m2ue_model_load`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_scrub_load(game: *mut Game, hash: u32) -> *mut Scrub {
+    boxed(guard(|| game.as_mut().ok_or("game is null")?.scrub(hash)))
+}
+
+/// # Safety
+/// `scrub` must be null or a live pack pointer.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_scrub_free(scrub: *mut Scrub) {
+    if !scrub.is_null() {
+        drop(Box::from_raw(scrub));
+    }
+}
+
+/// The pack's tufts as one mesh, one section per tuft, which belongs to the pack. Null with an error
+/// for a null pack.
+///
+/// # Safety
+/// `scrub` must be null or a live pack pointer.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_scrub_mesh(scrub: *const Scrub) -> *const Mesh {
+    guard(|| object(scrub, "scrub")).map_or(std::ptr::null(), |s| &s.mesh as *const Mesh)
+}
+
+/// One record per tuft: a section of the pack's mesh.
+///
+/// # Safety
+/// `scrub` must be null or a live pack pointer; `count` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_scrub_tufts(scrub: *const Scrub, count: *mut usize) -> *const Tuft {
+    match guard(|| object(scrub, "scrub")) {
+        Some(s) => span(&s.tufts, count),
+        None => span(&[], count),
+    }
+}
+
+/// One matrix of 16 floats per instance, in the layout of [`Bone::bind`], taking a tuft's vertex to
+/// the cell's space.
+///
+/// # Safety
+/// As [`m2ue_scrub_tufts`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_scrub_instances(scrub: *const Scrub, count: *mut usize) -> *const [f32; 16] {
+    match guard(|| object(scrub, "scrub")) {
+        Some(s) => span(&s.instances, count),
+        None => span(&[], count),
+    }
+}
+
+/// Which instances draw which tuft.
+///
+/// # Safety
+/// As [`m2ue_scrub_tufts`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_scrub_runs(scrub: *const Scrub, count: *mut usize) -> *const Run {
+    match guard(|| object(scrub, "scrub")) {
+        Some(s) => span(&s.runs, count),
+        None => span(&[], count),
+    }
+}
+
+/// 1 when the model under this asset hash is a character kit, 0 when it is a single model, -1 with an
+/// error when it could not be read ([`Game::is_kit`]).
+///
+/// # Safety
+/// As [`m2ue_model_load`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_model_is_kit(game: *mut Game, hash: u32) -> i32 {
+    guard(|| game.as_mut().ok_or("game is null")?.is_kit(hash)).map_or(-1, i32::from)
+}
+
+/// A character kit by its model's asset hash ([`Game::kit`]): the mesh with each section's part, and
+/// the rules for wearing parts together. Null with an error when the model is not a kit.
+///
+/// # Safety
+/// As [`m2ue_model_load`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_kit_load(game: *mut Game, hash: u32) -> *mut Kit {
+    boxed(guard(|| game.as_mut().ok_or("game is null")?.kit(hash)))
+}
+
+/// # Safety
+/// `kit` must be null or a live kit pointer.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_kit_free(kit: *mut Kit) {
+    if !kit.is_null() {
+        drop(Box::from_raw(kit));
+    }
+}
+
+/// The kit's mesh, which belongs to the kit and is not freed on its own. Null with an error for a
+/// null kit.
+///
+/// # Safety
+/// `kit` must be null or a live kit pointer.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_kit_mesh(kit: *const Kit) -> *const Mesh {
+    guard(|| object(kit, "kit")).map_or(std::ptr::null(), |k| &k.mesh as *const Mesh)
+}
+
+/// Per section of the kit's mesh: the part that shows it, or -1.
+///
+/// # Safety
+/// `kit` must be null or a live kit pointer; `count` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_kit_section_parts(kit: *const Kit, count: *mut usize) -> *const i16 {
+    match guard(|| object(kit, "kit")) {
+        Some(k) => span(&k.section_parts, count),
+        None => span(&[], count),
+    }
+}
+
+/// One skeleton node hash per part.
+///
+/// # Safety
+/// As [`m2ue_kit_section_parts`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_kit_parts(kit: *const Kit, count: *mut usize) -> *const u32 {
+    match guard(|| object(kit, "kit")) {
+        Some(k) => span(&k.parts, count),
+        None => span(&[], count),
+    }
+}
+
+/// `parts × parts` bytes, row-major: 1 when the row's part and the column's may be worn together.
+///
+/// # Safety
+/// As [`m2ue_kit_section_parts`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_kit_compatible(kit: *const Kit, count: *mut usize) -> *const u8 {
+    match guard(|| object(kit, "kit")) {
+        Some(k) => span(&k.compatible, count),
+        None => span(&[], count),
+    }
+}
+
+/// One hash per profile.
+///
+/// # Safety
+/// As [`m2ue_kit_section_parts`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_kit_profiles(kit: *const Kit, count: *mut usize) -> *const u32 {
+    match guard(|| object(kit, "kit")) {
+        Some(k) => span(&k.profiles, count),
+        None => span(&[], count),
+    }
+}
+
+/// One byte per part: 1 when profile `profile` (an index) allows it. Null with an error past the
+/// profiles.
+///
+/// # Safety
+/// As [`m2ue_kit_section_parts`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_kit_profile_allowed(kit: *const Kit, profile: usize, count: *mut usize) -> *const u8 {
+    match guard(|| {
+        let k = object(kit, "kit")?;
+        k.allowed.get(profile).ok_or_else(|| format!("profile {profile} of {}", k.allowed.len()))
+    }) {
+        Some(allowed) => span(allowed, count),
+        None => span(&[], count),
+    }
+}
+
+/// Every combination of parts the game enumerates for profile `profile` (an index), each a bit mask
+/// (`1 << part`), in the game's order. Null with an error past the profiles; null with a count of 0
+/// and no error for a profile with no combination.
+///
+/// # Safety
+/// As [`m2ue_kit_section_parts`].
+#[no_mangle]
+pub unsafe extern "C" fn m2ue_kit_outfits(kit: *const Kit, profile: usize, count: *mut usize) -> *const u32 {
+    match guard(|| {
+        let k = object(kit, "kit")?;
+        k.outfits.get(profile).ok_or_else(|| format!("profile {profile} of {}", k.outfits.len()))
+    }) {
+        Some(outfits) => span(outfits, count),
+        None => span(&[], count),
+    }
 }
 
 /// # Safety
@@ -488,13 +1017,29 @@ pub unsafe extern "C" fn m2ue_atmosphere_at(game: *mut Game, game_position: *con
 }
 
 // The header pins these sizes with `_Static_assert`; a record that changes here must change there.
-const _: () = assert!(std::mem::size_of::<crate::atmosphere::Atmosphere>() == 120);
+const _: () = assert!(std::mem::size_of::<crate::atmosphere::Atmosphere>() == 132);
 const _: () = assert!(std::mem::offset_of!(crate::atmosphere::Atmosphere, ambient) == 40);
 const _: () = assert!(std::mem::size_of::<Vertex>() == 72);
+const _: () = assert!(std::mem::size_of::<Bone>() == 136);
+const _: () = assert!(std::mem::offset_of!(Bone, bind) == 72);
+const _: () = assert!(std::mem::size_of::<Skin>() == 8);
+const _: () = assert!(std::mem::size_of::<Counts>() == 20);
+const _: () = assert!(std::mem::size_of::<Template>() == 12);
+const _: () = assert!(std::mem::size_of::<Movement>() == 132);
+const _: () = assert!(std::mem::size_of::<Gait>() == 8);
+const _: () = assert!(std::mem::size_of::<Locomotion>() == 36);
+const _: () = assert!(std::mem::size_of::<OnFootCamera>() == 56);
+const _: () = assert!(std::mem::size_of::<AirClips>() == 28);
+const _: () = assert!(std::mem::size_of::<crate::collision::Piece>() == 12);
+const _: () = assert!(std::mem::size_of::<CarTuning>() == 396);
+const _: () = assert!(std::mem::size_of::<CarWheel>() == 20);
+const _: () = assert!(std::mem::size_of::<Tuft>() == 12);
+const _: () = assert!(std::mem::size_of::<Run>() == 12);
 const _: () = assert!(std::mem::size_of::<data::Ground>() == 164);
 const _: () = assert!(std::mem::size_of::<Section>() == 344);
 const _: () = assert!(std::mem::offset_of!(Section, diffuse_map) == 28);
-const _: () = assert!(std::mem::size_of::<Placement>() == 128);
+const _: () = assert!(std::mem::size_of::<Placement>() == 132);
+const _: () = assert!(std::mem::offset_of!(Placement, mixer_profile) == 128);
 const _: () = assert!(std::mem::offset_of!(Placement, archetype) == 124);
 const _: () = assert!(std::mem::size_of::<TextureInfo>() == 16);
 const _: () = assert!(std::mem::size_of::<data::LayerInfo>() == 8);
@@ -555,7 +1100,7 @@ mod tests {
 
     #[test]
     fn an_atmosphere_without_a_game_is_an_error() {
-        let mut a = crate::atmosphere::Atmosphere { time: 0.0, toward_sun: [0.0; 3], light_color: [0.0; 3], rim_color: [0.0; 3], ambient: [[0.0; 3]; 6], mie_g: 0.0, entity: 0 };
+        let mut a = crate::atmosphere::Atmosphere { time: 0.0, toward_sun: [0.0; 3], light_color: [0.0; 3], rim_color: [0.0; 3], ambient: [[0.0; 3]; 6], mie_g: 0.0, entity: 0, sunrise: [0.0; 3] };
         let (at, name) = ([0.0f32; 3], CString::new("default").unwrap());
         unsafe {
             assert_eq!(m2ue_atmosphere_at(std::ptr::null_mut(), at.as_ptr(), name.as_ptr(), &mut a), 0);

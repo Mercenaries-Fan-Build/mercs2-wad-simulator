@@ -59,9 +59,10 @@ CONFIRMED shape taxonomy (recognised in `mercs2_formats/src/havok.rs::Shape` + p
 | Shape class | Decode status | Notes |
 |---|---|---|
 | `hkpConvexVerticesShape` | **Fully decoded** | Destructible **break-piece hulls**: `+64` rotatedVertices (FourVectors SoA, X[4]Y[4]Z[4] = 4 verts/48B), `+76` numVertices, `+80` planeEquations (`hkVector4` = `n.xyz, -support`), `+84` planeCount. Verified on the resident2 crate: 6 hulls `[19,24,35,12,36,10]` verts / `[12,15,22,8,22,7]` planes, real O(1)-metre coords. |
-| `hkpBoxShape` | Half-extents (best-effort `+16`) | |
-| `hkpMoppBvTreeShape` / `hkpMoppCode` | Recognised, not decoded | **Static non-convex mesh BV-tree** (Memory-Optimized Partial Polytope). Runtime layout pinned: `+0x34` = mopp code size, `+0x10` = mopp info ptr (from Xbox `TtrcMopp`/`MoppShape`). The mopp bytecode is a **u8 buffer** — must not be u32-swapped. |
-| `WpMeshShape16` | Recognised, not decoded | **Pandemic-custom** 16-bit-indexed static collision mesh (two u16 index arrays at `+80`/`+88`). |
+| `hkpBoxShape` | Half extents at `+32`, convex radius at `+16` | The radius is 0.05 in each of retail's 669 placed boxes. The box is about its own origin: its centre and rotation are its leaf record's (§1.6). |
+| `hkpSphereShape` | Radius at `+16` | Two placed models hold one each. About its own origin, placed by its leaf record. |
+| `hkpMoppBvTreeShape` / `hkpMoppCode` | The tree's child at `+52` (a global fixup) is its mesh; the code is decoded by `mercs2_formats::mopp` | **Static non-convex mesh BV-tree** (Memory-Optimized Partial Polytope). Runtime layout pinned: `+0x34` = mopp code size, `+0x10` = mopp info ptr (from Xbox `TtrcMopp`/`MoppShape`). The mopp bytecode is a **u8 buffer** — must not be u32-swapped. |
+| `WpMeshShape16` | Decoded (`havok::decode_mesh_shape16`) | **Pandemic-custom** 16-bit-indexed static collision mesh (two u16 index arrays at `+80`/`+88`). A model's meshes share one vertex pool and each decodes with the whole of it: a mesh's own vertices are the ones its triangles name. |
 | Other `*Shape*` | Counted by name | The full HK set exists in-inventory: sphere, capsule, cylinder, triangle, convexTransform/Translate, list, convexList, multiSphere, height-fields, etc. |
 
 **CONFIRMED important nuance:** convex hull vertices are **inset from their face planes by a uniform convex
@@ -92,14 +93,13 @@ This is the single most important reimplementation fact. From `mercs2_formats/sr
 model container (a UCFX block)
 ├── HIER  : node tree (parent indices)          → world_matrices(hier) = per-node local→model transform
 ├── SEGM  : {u16 bone (LE), u8 seg_id, u8 state_mask}  → attachment bone + LOD-TIER MASK  [★CORRECTED]
-├── PHY2  : embedded Havok packfile              → the convex hulls (in *node-local* space)
+├── PHY2  : prefix + Havok packfile + wrapper    → the shapes, each in its wrapper record's frame
 ├── INDX  : sub-object → seg_id (into SEGM)      → node = SEGM[INDX[k]].bone   [★CORRECTED]
 └── SWIT  : flat list of node hashes             → the destruction switch set (intact ⇆ break_piece)
 ```
-- **Hull → node:** ⚠ *this hull-binding rule was derived from the old SEGM reading and has NOT been
-  re-validated against the corrected layout — treat it as unconfirmed.* SEGM lists the collision nodes; sorted **descending**, `collision[i]` binds to
-  PHY2 `hull[i]`. Each hull's verts are then transformed by that node's HIER **world matrix** →
-  model-space collision (CONFIRMED on the crate: SEGM names nodes `{2,4,5,6,7,8}`, 6 hulls).
+- **Shape → node:** the chunk's wrapper says it, in a tree of records (below). `SEGM` does not: the
+  rule "`collision[i]` is the i-th SEGM node, descending" (`orchestrator::grounded_hulls`) agrees with
+  the wrapper on 1,463 of 14,056 placed prop hulls and 50 of 2,505 vehicle hulls.
 - **Everything is addressed by HIER node name-hash (Pandemic hash)** — vehicles wire blades/gear/weapons/
   hardpoints by node hash, not by geometry embedded in the spawn definition. A vehicle = model (HIER+meshes)
   + animgroup (Havok skeleton + clips) + ECS component set + a generic Lua class.
@@ -117,6 +117,62 @@ model container (a UCFX block)
   > machine never names are still hidden as *children* of a governed parent.
   > See [`vehicle_model_spec.md`](vehicle_model_spec.md) §5 and
   > [`../destruction_orchestrator_format.md`](../destruction_orchestrator_format.md).
+
+#### The wrapper's records (`mercs2_formats::phy2_records`)
+
+A model's `PHY2` body is a 48-byte prefix of 12 words, the packfile, and a wrapper that starts at
+`48 + w8`:
+
+| Prefix word | Is | Evidence |
+|---|---|---|
+| `w2` | records | loader |
+| `w3` | rigid bodies | loader's region size; each body block is named once in all 1,329 placed models |
+| `w4` | shapes = the `WpArray`'s size | loader's region size; data |
+| `w5` | constraints | loader's region size; data |
+| `w6` | the hulls' plane counts, summed | data, 1,329 of 1,329 |
+| `w7` | *not decoded* | |
+| `w8` | packfile size | loader |
+
+```text
+wrapper  w2 × 68 B records, then w3 × 108 B body blocks, then w4 × 108 B shape blocks,
+         then w5 × 280 B constraints, then the mesh vertex pools
+
+record   +0  AAAAAAAA            +40 body block, or FFFFFFFF
+         +4  translation x y z   +44 shape block, or FFFFFFFF
+         +16 rotation x y z w    +48 first constraint
+         +32 HIER node name hash +52 parent record
+         +36 HIER node index     +56 first child, +60 next sibling, +64 BBBBBBBB
+shape block  +100: the shape's place in the WpArray
+```
+
+Pointers are offsets into the chunk body. A record with a body block is one rigid piece; a record
+with a shape block is one shape of the piece it descends from; none has both. A shape's vertices are
+in its record's own frame: its record's rotation and translation, then each ancestor record's up to
+the root, take them to the model's space. A record's transform is relative to its **parent record**,
+not to its HIER parent.
+
+- **The loader** is at `0x0248BF10` (pc-v10). It takes the region sizes from the prefix (`[p+8]·68`,
+  `([p+0xC]+[p+0x10])·108`, `[p+0x14]·0x118`, base `p+0x30+[p+0x20]`), relocates each record's
+  `+0x28..+0x3C`, and for a record with a shape block indexes the `WpArray` with the block's `+0x64`
+  and writes the record into the shape's `+8` (its user data). For a MOPP shape it sets the child
+  mesh's `+0x28` to the end of the fixed regions, which is the vertex pool. It keeps a list of body
+  records at `obj+0x2C` and of records with constraints at `obj+0x34`. The code that turns the
+  records into Havok bodies is *not located*.
+- **Whole-archive checks** (every placed prop and vehicle model): each `WpArray` element hangs from
+  exactly one record; a body record's composed origin is its HIER node's model position for 14,979 of
+  14,979; its rotation is the node's for 1,039 of 1,039 vehicle and 13,895 of 13,940 prop bodies (the
+  45 others are nodes with scale or shear, which a record does not hold).
+- **Only boxes and spheres have a transform of their own**: every hull and mesh leaf is identity, so a
+  hull or mesh is authored in its piece's frame.
+- **A part can be there twice.** `civ_veh_semi_austin`'s door is a hull on the chassis body in model
+  space (record node `0xA529917E`) and the same hull on the door's own body (node `0x4205CFD0`,
+  translation −1.0046, 1.7770, 2.5727 from the chassis), joined to the chassis by a constraint. The
+  state machine shows one or the other: `PristineState` shows the first, the door-open state the
+  second, and `SetRootNode` + `DisableConstraint` free it. That collision follows a node's show and
+  hide is *inferred* from that; the consuming code is not located.
+- **A body block** holds a 3×3 inertia, a centre of mass, a mass and four floats of 0.3 (*inferred*
+  from the values: the Austin's chassis 54,980, a crate's intact body 1,320, `FLT_MAX` on props that
+  do not move).
 
 ---
 

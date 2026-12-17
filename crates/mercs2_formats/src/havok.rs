@@ -181,6 +181,9 @@ pub struct Packfile {
     pub version: String,
     pub size: usize,
     pub shapes: Vec<Shape>,
+    /// Per shape of `shapes`: its object's offset in the `__data__` section, which is how the fixup
+    /// tables and the `WpArray` name it ([`RawPackfile::vfixups`]).
+    pub sources: Vec<usize>,
     pub class_counts: BTreeMap<String, u32>,
 }
 
@@ -659,11 +662,16 @@ pub fn parse_packfile(pk: &[u8]) -> Result<Packfile, String> {
 
     // virtual fixups: object → class name. Decode each shape we recognise.
     let mut shapes = Vec::new();
+    let mut sources = Vec::new();
     let mut class_counts: BTreeMap<String, u32> = BTreeMap::new();
     for (src, cname) in &raw.vfixups {
         let (src, cname) = (*src, cname.as_str());
         *class_counts.entry(cname.to_string()).or_insert(0) += 1;
         let obj = data_pk + src;
+        // Each arm below pushes at most one shape for this object; an object that pushed none left
+        // its offset behind.
+        sources.truncate(shapes.len());
+        sources.push(src);
         match cname {
             CONVEX => {
                 let nv = (u32_le(pk, obj + 76) as usize).min(4096);
@@ -692,11 +700,13 @@ pub fn parse_packfile(pk: &[u8]) -> Result<Packfile, String> {
                 }
                 shapes.push(Shape::Convex(ConvexHull { vertices, planes }));
             }
+            // `hkpBoxShape`: the convex radius at +16 (0.05 in each of retail's 669 placed boxes), the
+            // half extents at +32.
             "hkpBoxShape" => shapes.push(Shape::Box {
                 half_extents: [
-                    f32_le(pk, obj + 16),
-                    f32_le(pk, obj + 20),
-                    f32_le(pk, obj + 24),
+                    f32_le(pk, obj + 32),
+                    f32_le(pk, obj + 36),
+                    f32_le(pk, obj + 40),
                 ],
             }),
             "hkpCapsuleShape" => shapes.push(Shape::Capsule(Capsule {
@@ -718,10 +728,13 @@ pub fn parse_packfile(pk: &[u8]) -> Result<Packfile, String> {
         }
     }
 
+    // An object that pushed no shape left its offset as the last entry.
+    sources.truncate(shapes.len());
     Ok(Packfile {
         version: raw.version,
         size,
         shapes,
+        sources,
         class_counts,
     })
 }

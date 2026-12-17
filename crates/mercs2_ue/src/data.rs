@@ -121,10 +121,59 @@ pub struct Section {
     pub ground: Ground,
 }
 
+/// One bone of a model's skeleton: a node of its `HIER`. Matrices are 4×4 row-major in the
+/// row-vector convention (`p' = p · M`, translation in the last row), in Unreal's space
+/// ([`space::transform`]).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bone {
+    /// The node's name hash. Animation binds its tracks to bones by this.
+    pub name: u32,
+    /// The parent bone's index, which is lower than this bone's; -1 for a root.
+    pub parent: i32,
+    /// The bone relative to its parent in the game's reference pose (`HIER` `+16`): where the bone
+    /// rests, and what a bone no clip drives keeps.
+    pub reference: [f32; 16],
+    /// The bone in model space in the pose the vertices were authored against: the inverse of the
+    /// node's inverse-bind matrix (`HIER` `+80`). The game skins a vertex `v` of bone `b` to
+    /// `v · bind[b]⁻¹ · pose[b]`. It is not the reference pose composed: a vehicle's part carries
+    /// its parent's (a turret's is the hull origin), and the reference pose is what puts the part in
+    /// its place.
+    pub bind: [f32; 16],
+}
+
+/// What moves one vertex: up to four bones and their weights, which need not sum to 255 (the game's
+/// shader divides by their sum). A weight of 0 names no bone.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Skin {
+    pub bones: [u8; 4],
+    pub weights: [u8; 4],
+}
+
+/// How a model's vertices are handed over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pose {
+    /// Posed at rest by the game's reference pose, with no skeleton: a mesh to draw as it stands.
+    Rest,
+    /// As authored, with the skeleton and each vertex's bones: a mesh to skin.
+    ///
+    /// Not the rest pose with its skeleton in that pose. A skeleton whose rest pose is its bind pose
+    /// skins a rested vertex `r` as `Σ wₖ · r · rest[k]⁻¹ · pose[k]`, which is the game's
+    /// `Σ wₖ · v · bind[k]⁻¹ · pose[k]` only where every bone of the vertex rests it at one place.
+    /// Measured over the 171 placed character and vehicle models of retail `vz.wad`: 18 character
+    /// models and 2 vehicles have a blended vertex whose bones rest it 0.1 to 72 mm apart.
+    Skinned,
+}
+
 /// A model or a terrain cell: one vertex buffer, one index buffer, its draws.
 #[derive(Debug)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
+    /// The skeleton, for a mesh loaded to be skinned; empty for one posed at rest.
+    pub bones: Vec<Bone>,
+    /// One per vertex when `bones` is not empty.
+    pub skin: Vec<Skin>,
     /// Triangle list.
     pub indices: Vec<u32>,
     pub sections: Vec<Section>,
@@ -186,6 +235,36 @@ pub struct Texture {
     pub data: Vec<u8>,
     /// The largest mip decoded to 8-bit RGBA, `width · height · 4` bytes, row-major from the top row.
     pub rgba: Vec<u8>,
+}
+
+fn texture_of(t: mercs2_formats::texture::TextureData) -> Result<Texture, String> {
+    let rgba = decode_top_mip(t.width, t.height, t.format, &t.all_mips)?;
+    Ok(Texture {
+        rgba,
+        width: t.width,
+        height: t.height,
+        format: match t.format {
+            TexFormat::Bc1 => TEXTURE_BC1,
+            TexFormat::Bc3 => TEXTURE_BC3,
+        },
+        mip_count: t.mip_count,
+        data: t.all_mips,
+    })
+}
+
+/// The low-resolution terrain of the whole map: 400 tiles of 400 m, which the game draws wherever a
+/// cell's own terrain is not drawn.
+#[derive(Debug)]
+pub struct DistantTerrain {
+    /// Every tile where it lies in the world, one section per tile. A section's material is the
+    /// tile's own: an ordinary lit material (retail's is `PgDiffSpecFP` with no highlight) whose
+    /// diffuse map is one map of the whole world, sampled by the vertex's place on it. That map is an
+    /// ordinary texture of the archive ([`Game::texture`]) and holds the cells' own ground maps
+    /// (`Section::ground`'s `global`) at a twentieth of their size.
+    pub mesh: Mesh,
+    /// Per section: the centre of the tile's square, Unreal's X and Y. A terrain cell's entity
+    /// ([`Placement::position`]) at the same centre is the cell the tile stands in for.
+    pub centres: Vec<[f32; 2]>,
 }
 
 /// The first mip of a block-compressed chain, decoded (`mercs2_formats::texture_encode::decode_dxt_surface`).
@@ -291,6 +370,9 @@ pub struct Placement {
     /// [`ARCHETYPE_CHARACTER`]): the physics component the template carries
     /// (`mercs2_engine::worldutil::TemplateRecords::archetypes`).
     pub archetype: u32,
+    /// The profile of its kit the entity's template draws parts from (the template's
+    /// `ModelMixerProfile`, one of [`crate::kit::Kit::profiles`]); 0 when the template names none.
+    pub mixer_profile: u32,
 }
 
 /// A rendered prop: a template with no vehicle or character physics component, or no template.
@@ -304,10 +386,16 @@ pub const ARCHETYPE_CHARACTER: u32 = 2;
 /// The game, opened: the WAD stack around a level archive.
 pub struct Game {
     pub(crate) assets: AssetSource,
-    /// Read from the `worldentity` at the first layer.
+    /// The `worldentity`, read at the first layer or template asked for ([`Game::world_templates`]).
+    worldentity: Option<mercs2_formats::worldentity::WorldEntity>,
+    /// Read from the `worldentity` with it.
     templates: Option<TemplateRecords>,
+    /// Each template's `ModelMixerProfile`, by template key. Read with [`Game::templates`].
+    mixer_profiles: std::collections::BTreeMap<u32, u32>,
+    /// The game's human animation selection, read at the first clip asked for.
+    pub(crate) humans: Option<mercs2_engine::game_world::HumanAnimData>,
     /// What each retail pixel shader samples, from `shader3.bin` beside the level archive.
-    samplers: PixelSamplers,
+    pub(crate) samplers: PixelSamplers,
     /// The atmosphere settings, read at the first [`Game::atmosphere_at`].
     pub(crate) atmosphere: Option<crate::atmosphere::Settings>,
 }
@@ -319,7 +407,7 @@ impl Game {
     pub fn open(level_wad: &str) -> Result<Game, String> {
         let assets = AssetSource::discover(level_wad, &[])?;
         let samplers = mercs2_engine::render::pixel_samplers(std::path::Path::new(level_wad))?;
-        Ok(Game { assets, templates: None, samplers, atmosphere: None })
+        Ok(Game { assets, worldentity: None, templates: None, mixer_profiles: Default::default(), samplers, atmosphere: None, humans: None })
     }
 
     /// Whether the level archive ships a model under this asset hash. A placed entity can name one it
@@ -334,15 +422,47 @@ impl Game {
         let model = Model::load(self.assets.base_mut(), hash).map_err(what)?;
         let enable = mercs2_formats::render_node::activation_enable(&model.resident).map_err(what)?;
         let state = RenderState { lod: 0, view_state: 0xFF, node_enable: enable };
+        self.mesh_of(&model, &|node| state.node_visible(node), Pose::Rest).map_err(what)
+    }
+
+    /// A model by asset hash to be skinned: its vertices as authored, its skeleton ([`Mesh::bones`])
+    /// and each vertex's bones ([`Mesh::skin`]). Posed by each bone's `bind` it is the authored
+    /// mesh; posed by the `reference` chain it stands as [`Game::model`] hands it over, and the
+    /// bounds are of that. An error when the model has no skeleton.
+    pub fn skinned_model(&mut self, hash: u32) -> Result<Mesh, String> {
+        let what = |e: String| format!("model 0x{hash:08X}: {e}");
+        let model = Model::load(self.assets.base_mut(), hash).map_err(what)?;
+        let enable = mercs2_formats::render_node::activation_enable(&model.resident).map_err(what)?;
+        let state = RenderState { lod: 0, view_state: 0xFF, node_enable: enable };
+        self.mesh_of(&model, &|node| state.node_visible(node), Pose::Skinned).map_err(what)
+    }
+
+    /// A loaded model as a mesh, `shown` saying whether a draw's node is enabled
+    /// ([`Section::node_enabled`]).
+    pub(crate) fn mesh_of(&self, model: &Model, shown: &dyn Fn(i16) -> bool, pose: Pose) -> Result<Mesh, String> {
         let (verts, indices, draws, stats) = model.flatten();
-        let palette = stats.skin_data().rest_palette(&verts).map_err(what)?;
-        let vertices = rest_vertices(&verts, &palette).map_err(what)?;
-        let sections = draws
-            .iter()
-            .map(|d| section(d, state.node_visible(d.node), maps(d, &self.samplers)?))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(what)?;
-        let mut mesh = finish(vertices, &indices, sections, model.lod_count()).map_err(what)?;
+        let skin = stats.skin_data();
+        let sections = draws.iter().map(|d| section(d, shown(d.node), maps(d, &self.samplers)?)).collect::<Result<Vec<_>, _>>()?;
+        let mut mesh = match pose {
+            Pose::Rest => finish(rest_vertices(&verts, &skin.rest_palette(&verts)?)?, &indices, sections, model.lod_count())?,
+            Pose::Skinned => {
+                let bones = bones(&skin.rig)?;
+                // The bounds are of the model as it stands at rest; the vertices stay where they
+                // were authored, which the identity palette leaves them.
+                let rested = finish(rest_vertices(&verts, &skin.rest_palette(&verts)?)?, &indices, Vec::new(), 1)?;
+                const IDENT: [[f32; 4]; 4] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+                let mut mesh = finish(rest_vertices(&verts, &vec![IDENT; skin.bones.len().max(1)])?, &indices, sections, model.lod_count())?;
+                (mesh.bounds_min, mesh.bounds_max) = (rested.bounds_min, rested.bounds_max);
+                mesh.skin = verts.iter().map(|v| Skin { bones: v.joints, weights: v.weights }).collect();
+                for (i, s) in mesh.skin.iter().enumerate() {
+                    if let Some(k) = (0..4).find(|&k| s.weights[k] > 0 && usize::from(s.bones[k]) >= bones.len()) {
+                        return Err(format!("vertex {i} is moved by bone {} of a skeleton of {}", s.bones[k], bones.len()));
+                    }
+                }
+                mesh.bones = bones;
+                mesh
+            }
+        };
         if let Some(header) = &model.header {
             mesh.lod_distance = space::length(header.lod_distance);
         }
@@ -444,18 +564,50 @@ impl Game {
     /// A texture by asset hash, with its streamed mips where the archives ship them.
     pub fn texture(&mut self, hash: u32) -> Result<Texture, String> {
         let t = self.assets.extract_texture_hires(hash)?;
-        let rgba = decode_top_mip(t.width, t.height, t.format, &t.all_mips).map_err(|e| format!("texture 0x{hash:08X}: {e}"))?;
-        Ok(Texture {
-            rgba,
-            width: t.width,
-            height: t.height,
-            format: match t.format {
-                TexFormat::Bc1 => TEXTURE_BC1,
-                TexFormat::Bc3 => TEXTURE_BC3,
-            },
-            mip_count: t.mip_count,
-            data: t.all_mips,
-        })
+        texture_of(t).map_err(|e| format!("texture 0x{hash:08X}: {e}"))
+    }
+
+    /// The low-resolution terrain of the whole map ([`DistantTerrain`]), from the level archive's
+    /// `low_res_terrain` block and the `LowResTerrainObject` records that place its tiles
+    /// (`mercs2_formats::terrain::load_terrain`).
+    pub fn distant_terrain(&mut self) -> Result<DistantTerrain, String> {
+        let what = |e: String| format!("low-res terrain: {e}");
+        let (low, layers_static) = mercs2_engine::worldutil::find_terrain_blocks(self.assets.base_mut()).map_err(what)?;
+        let terrain = mercs2_formats::terrain::load_terrain(&low, &layers_static).map_err(what)?;
+        // The tiles' materials come in file order and the tiles' draws in grid order, so a material
+        // can be given to a draw only when every tile has the same one, as retail's 400 do.
+        let materials = mercs2_formats::terrain::tile_materials(&low).map_err(what)?;
+        let material = materials.first().ok_or_else(|| what("no tile has a material".into()))?;
+        if let Some(other) = materials.iter().position(|m| m != material) {
+            return Err(what(format!("tile {other}'s material is not tile 0's; tiles that differ in material are not handled")));
+        }
+        // The engine's vertices: each tile where it lies in the world, mapped onto the one texture
+        // by its place on the map.
+        let verts = mercs2_engine::game_world::terrain_to_vertices(&terrain, true);
+        let palette = mesh::SkinData::identity().rest_palette(&verts).map_err(what)?;
+        let mut sections = Vec::with_capacity(terrain.tile_draws.len());
+        let mut centres = Vec::with_capacity(terrain.tile_draws.len());
+        for &(cell, index_start, index_count) in &terrain.tile_draws {
+            let d = DrawGroup {
+                index_start,
+                index_count,
+                diffuse: material.diffuse(),
+                specular: material.specular(),
+                normal: material.slot(2),
+                textures: material.textures.clone(),
+                material_flags: material.flags,
+                shader_key: material.shader_key,
+                material_data: material.material_data(),
+                ..Default::default()
+            };
+            sections.push(section(&d, true, maps(&d, &self.samplers).map_err(what)?).map_err(what)?);
+            // The tiles are a 20 × 20 grid of 400 m squares whose centres run from -3800 m to 3800 m;
+            // `cell` is row × 20 + column, columns along X and rows along Z.
+            let centre = space::position([-3800.0 + 400.0 * (cell % 20) as f32, 0.0, -3800.0 + 400.0 * (cell / 20) as f32]);
+            centres.push([centre[0], centre[1]]);
+        }
+        let mesh = finish(rest_vertices(&verts, &palette).map_err(what)?, &terrain.indices, sections, 1).map_err(what)?;
+        Ok(DistantTerrain { mesh, centres })
     }
 
     /// Every layer the mounted archives carry, ascending by name hash, each with the block that ships
@@ -484,19 +636,35 @@ impl Game {
         Ok(layers.into_values().collect())
     }
 
+    /// The `worldentity` and the template records read from it, read once: every template a placed
+    /// entity or a spawn can name, with its components' records.
+    pub(crate) fn world_templates(&mut self) -> Result<(&mercs2_formats::worldentity::WorldEntity, &TemplateRecords), String> {
+        if self.worldentity.is_none() {
+            use mercs2_formats::worldentity::{WorldEntity, RETAIL_WORLDENTITY_NAME_HASH, WORLDENTITY_TYPE_HASH};
+            let we = self
+                .assets
+                .ecs_container(WORLDENTITY_TYPE_HASH, RETAIL_WORLDENTITY_NAME_HASH)?
+                .ok_or("worldentity 0x50075B3B: in no open wad")?;
+            let we = WorldEntity::parse(&we).map_err(|e| format!("worldentity: {e}"))?;
+            self.mixer_profiles = mercs2_formats::mixr::kit_templates(&we)?.into_iter().filter(|t| t.profile != 0).map(|t| (t.key, t.profile)).collect();
+            self.templates = Some(TemplateRecords::from_worldentity(&we)?);
+            self.worldentity = Some(we);
+        }
+        Ok((self.worldentity.as_ref().expect("read above"), self.templates.as_ref().expect("read above")))
+    }
+
     /// Every placed entity of a layer, by layer name hash, in data order. A model, light or fade an
     /// entity does not carry itself comes from its worldentity template.
     pub fn layer(&mut self, hash: u32) -> Result<Vec<Placement>, String> {
         let what = |e: String| format!("layer 0x{hash:08X}: {e}");
-        if self.templates.is_none() {
-            self.templates = Some(TemplateRecords::load(&mut self.assets)?);
-        }
+        self.world_templates()?;
         let container = self
             .assets
             .ecs_container(LAYER_TYPE_HASH, hash)
             .map_err(what)?
             .ok_or_else(|| format!("layer 0x{hash:08X}: in no open wad ({:?})", self.assets.paths()))?;
         let templates = self.templates.as_ref().expect("loaded above");
+        let mixer_profiles = &self.mixer_profiles;
         let mut catalog = PlacedCatalog::default();
         let keys = catalog.add_block(&container, templates).map_err(what)?;
         let mut out = Vec::with_capacity(keys.len());
@@ -529,6 +697,7 @@ impl Game {
                     Some(mercs2_engine::spawn::Archetype::Vehicle(_)) => ARCHETYPE_VEHICLE,
                     Some(mercs2_engine::spawn::Archetype::Character) => ARCHETYPE_CHARACTER,
                 },
+                mixer_profile: mixer_profiles.get(&o.parent).copied().unwrap_or(0),
             };
             if o.is_static {
                 p.kinds |= PLACEMENT_STATIC;
@@ -584,6 +753,26 @@ pub fn save_layers(profile: &std::path::Path) -> Result<Vec<String>, String> {
 /// `pandemic_hash_m2` of an asset, layer or shader name.
 pub fn hash(name: &str) -> u32 {
     mercs2_formats::hash::pandemic_hash_m2(name)
+}
+
+/// A model's skeleton from its rig. An error when there is none, when it has more bones than a
+/// vertex's bone index can name, or when a bone comes before its parent.
+fn bones(rig: &[mesh::BoneRig]) -> Result<Vec<Bone>, String> {
+    if rig.is_empty() {
+        return Err("the model has no skeleton".into());
+    }
+    if rig.len() > 256 {
+        return Err(format!("a skeleton of {} bones; a vertex names its bones in a byte", rig.len()));
+    }
+    rig.iter()
+        .enumerate()
+        .map(|(i, b)| {
+            if b.parent < -1 || b.parent >= i as i32 {
+                return Err(format!("bone {i} has parent {}; a parent comes before its children", b.parent));
+            }
+            Ok(Bone { name: b.name_hash, parent: b.parent, reference: space::transform(b.local_bind), bind: space::transform(b.world_bind) })
+        })
+        .collect()
 }
 
 /// Pose `verts` with `palette` the way the engine's vertex shader does (`shader.wgsl` `vs_main`: linear
@@ -663,6 +852,21 @@ fn maps(d: &DrawGroup, samplers: &PixelSamplers) -> Result<Maps, String> {
         Slot1Role::Emissive => SLOT1_EMISSIVE,
     };
     Ok(Maps { diffuse: slots.diffuse.unwrap_or(0), slot1: slots.slot1.unwrap_or(0), normal: slots.normal.unwrap_or(0), slot1_role })
+}
+
+/// A ground cover pack's tufts as one mesh, one section per draw, in each tuft's own space.
+pub(crate) fn tuft_mesh(verts: &[mesh::Vertex], indices: &[u32], draws: &[DrawGroup], samplers: &PixelSamplers) -> Result<Mesh, String> {
+    // A section says nothing of a tuft's fade, which a model's or a cell's draw must not have: the
+    // pack hands the fade over beside the mesh ([`crate::scrub::Tuft`]).
+    let sections = draws
+        .iter()
+        .map(|d| {
+            let material = DrawGroup { scrub: None, ..d.clone() };
+            section(&material, true, maps(&material, samplers)?)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let palette = mesh::SkinData::identity().rest_palette(verts)?;
+    finish(rest_vertices(verts, &palette)?, indices, sections, 1)
 }
 
 fn section(d: &DrawGroup, node_enabled: bool, maps: Maps) -> Result<Section, String> {
@@ -756,7 +960,7 @@ fn finish(vertices: Vec<Vertex>, indices: &[u32], sections: Vec<Section>, lod_co
     if vertices.is_empty() {
         (lo, hi) = ([0.0; 3], [0.0; 3]);
     }
-    Ok(Mesh { vertices, indices, sections, lod_count, lod_distance: 0.0, bounds_min: lo, bounds_max: hi })
+    Ok(Mesh { vertices, bones: Vec::new(), skin: Vec::new(), indices, sections, lod_count, lod_distance: 0.0, bounds_min: lo, bounds_max: hi })
 }
 
 #[cfg(test)]
