@@ -15,12 +15,13 @@ RETRACTED-IN-BULK correction 2026-07-21, evidence: proven). A layer block is a U
 `COMP{info,schm,data}` tree of **entity placements**, one code path for both:
 
 - `layers_static` — the always-visible base world (block 29, 7.6 MB, 173 sub-UCFX entity groups).
-- `vz_state_*` — 746 conditional overlays, 3,501 placements, toggled by game state
-  ([`docs/gameplay_data_ue5_mapping.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/gameplay_data_ue5_mapping.md), [`docs/game_data_analysis.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/game_data_analysis.md) §5).
+- `vz_state_*` — 746 overlays, 37,867 placements, 744 of them with a `Transform` COMP
+  ([`docs/placement_data_format.md`](../placement_data_format.md) §3.6, `docaudit -- vzstate`).
 
-The visibility model ([`AGENTS.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/AGENTS.md), [`docs/ue_game_bindings.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/ue_game_bindings.md) §5): `layers_static` always on;
-`*_pristine` (~430) on by default; `*_ruined`/`*_destroyed` (~27), `*_staging`/`*_combat`/`*_defenses`
-(~890), `*_act1..3` (~270) all **hidden** until a script turns them on.
+The game's Lua decides which are loaded. A new game adds `_tStaticLayers` (170 layers) and
+`_tDefaultDynamicLayers` (246 layers: 126 `_pristine`, 83 `_staging`, 13 `_act1` with one counted in both, no `_defenses`,
+`_destroyed`, `_ruined` or `_captured`) through `MrxLayerManager.Add` (`vz/xQ!L.lua:1`, `:173`, `:700`,
+`:709`); every other `vz_state` layer is absent until a script adds it.
 
 ### The records (from [`docs/modernization/world_streaming_spec.md`](../modernization/world_streaming_spec.md) §2A)
 
@@ -56,7 +57,7 @@ Two tractable now, one harder — mirroring `edit_state_machine`'s "edit is easy
    copied, `source_block_index` set so `build_patch_wad_multi` recomputes refs).
 
 2. **`activate_layer`** (Script — LOW risk, reuses `add_ui`'s loader). Turn a normally-hidden overlay
-   (`*_ruined`, `*_staging`, an act layer) **on** permanently by emitting one
+   (`*_ruined`, `*_defenses`, a later act's layer) **on** permanently by emitting one
    `MrxLayerManager.MarkForAddition("<Vz_State_Name>")` registration into `qm_modloader` — the exact
    expandable-load-space + trampoline mechanism `add_ui` already ships. This is how retail missions
    do it (`vz/oiljob008.lua`: `sDestroyedLayer = "Vz_State_..._Ruined"`), so it is the proven path.
