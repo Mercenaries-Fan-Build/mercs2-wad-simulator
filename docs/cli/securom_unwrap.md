@@ -1,3 +1,7 @@
+---
+covers: [crates/securom_unwrap/src/main.rs]
+---
+
 # securom_unwrap
 
 Turns a SecuROM-cracked-**but-already-decrypted** Mercenaries 2 PC executable into a SecuROM-free one by repointing the PE entry to the real original entry point (OEP) and rebuilding a clean import directory, so none of the protection trigger code ever runs. Every section is preserved verbatim — including the SecuROM-named sections that hold relocated ("code-spliced") game code — so the output is byte-for-byte identical to the input apart from a handful of header/data-directory edits.
@@ -83,4 +87,4 @@ All errors are printed to stderr and the process exits non-zero.
 - `error: image has no import directory` — data directory 1 is empty, or its RVA does not map to a file offset.
 - `error: could not derive original entry point (pass --oep)` — the entry-stub walker did not reach a `WinMainCRTStartup` signature within 64 instructions (unrecognized stub, or the walk left mapped memory). Re-run with an explicit `--oep`.
 - `error: SecuROM imports interleaved with game imports (needs full rebuild)` — a SecuROM-tagged descriptor sits before a game one, so simple truncation would drop a real import. Check whether a `--securom-section` value is matching a section the game genuinely imports through; a true interleave needs a full import-table rebuild this tool does not perform.
-- `invalid hex '<v>': <parse error>` — the `--oep` value is not valid hexadecimal (clap argument-parse error, before any work is done).
+- `error: invalid value '<v>' for '--oep <OEP>': invalid hex '<v>': <parse error>` — the `--oep` value is not valid hexadecimal. This is clap's argument-parse error (`parse_hex` supplies the `invalid hex` text), raised before any file is read, and clap exits with code 2.
