@@ -87,6 +87,149 @@ fn build_emits_a_wad_and_its_digest() {
     assert!(out_dir.join("build.log").is_file());
 }
 
+// ---------------------------------------------------------------------------
+// The field guide's example
+// ---------------------------------------------------------------------------
+
+/// The fenced blocks of `section` (a `### ` heading's text) of `text`: language and body, in order.
+fn fences(text: &str, section: &str) -> Vec<(String, String)> {
+    let heading = format!("### {section}");
+    let mut lines = text.lines().skip_while(|l| *l != heading);
+    assert!(lines.next().is_some(), "no heading {heading:?}");
+    let mut out = Vec::new();
+    let mut open: Option<(String, String)> = None;
+    for line in lines {
+        match &mut open {
+            Some(_) if line == "```" => out.extend(open.take()),
+            Some((_, body)) => {
+                body.push_str(line);
+                body.push('\n');
+            }
+            None if line.starts_with("### ") => break,
+            None => open = line.strip_prefix("```").map(|lang| (lang.to_string(), String::new())),
+        }
+    }
+    assert!(open.is_none(), "{heading:?} has an unclosed fence");
+    out
+}
+
+/// A one-metre box as a `.glb` with its own faces, normals and UVs, whose glTF JSON holds the members of
+/// `json` (`"materials": [...]`).
+fn box_glb(json: &str) -> Vec<u8> {
+    let (mut pos, mut nrm, mut uv, mut idx) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for axis in 0..3 {
+        for sign in [-1.0f32, 1.0] {
+            let first = (pos.len() / 12) as u16;
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            for (a, b) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let (mut p, mut n) = ([0.0f32; 3], [0.0f32; 3]);
+                p[axis] = 0.5 * sign;
+                p[u] = 0.5 * a * sign;
+                p[v] = 0.5 * b;
+                p[1] += 0.5;
+                n[axis] = sign;
+                pos.extend(p.iter().flat_map(|f| f.to_le_bytes()));
+                nrm.extend(n.iter().flat_map(|f| f.to_le_bytes()));
+                uv.extend([(a + 1.0) / 2.0, (b + 1.0) / 2.0].iter().flat_map(|f| f.to_le_bytes()));
+            }
+            idx.extend([0u16, 1, 2, 0, 2, 3].iter().flat_map(|i| (first + i).to_le_bytes()));
+        }
+    }
+    let views: Vec<(usize, usize)> = [&pos, &nrm, &uv, &idx]
+        .iter()
+        .scan(0, |at, b| {
+            let view = (*at, b.len());
+            *at += b.len();
+            Some(view)
+        })
+        .collect();
+    let bin: Vec<u8> = [pos, nrm, uv, idx].concat();
+    let mut gltf: serde_json::Value = serde_json::from_str(&format!("{{{json}}}")).unwrap_or_else(|e| panic!("{json}: {e}"));
+    let views: Vec<_> = views.iter().map(|(at, len)| serde_json::json!({ "buffer": 0, "byteOffset": at, "byteLength": len })).collect();
+    gltf["asset"] = serde_json::json!({ "version": "2.0" });
+    gltf["scenes"] = serde_json::json!([{ "nodes": [0] }]);
+    gltf["nodes"] = serde_json::json!([{ "mesh": 0 }]);
+    gltf["meshes"] = serde_json::json!([{ "primitives": [{
+        "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 }, "indices": 3, "material": 0
+    }] }]);
+    gltf["buffers"] = serde_json::json!([{ "byteLength": bin.len() }]);
+    gltf["bufferViews"] = views.into();
+    gltf["accessors"] = serde_json::json!([
+        { "bufferView": 0, "componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.5, 0.0, -0.5], "max": [0.5, 1.0, 0.5] },
+        { "bufferView": 1, "componentType": 5126, "count": 24, "type": "VEC3" },
+        { "bufferView": 2, "componentType": 5126, "count": 24, "type": "VEC2" },
+        { "bufferView": 3, "componentType": 5123, "count": 36, "type": "SCALAR" },
+    ]);
+    let mut text = serde_json::to_vec(&gltf).unwrap();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let mut out = b"glTF".to_vec();
+    for word in [2, (12 + 8 + text.len() + 8 + bin.len()) as u32, text.len() as u32] {
+        out.extend(word.to_le_bytes());
+    }
+    out.extend(b"JSON");
+    out.extend(&text);
+    out.extend((bin.len() as u32).to_le_bytes());
+    out.extend(b"BIN\0");
+    out.extend(&bin);
+    out
+}
+
+/// Every string of `value`, at any depth.
+fn strings(value: &serde_norway::Value) -> Vec<&str> {
+    match value {
+        serde_norway::Value::String(s) => vec![s],
+        serde_norway::Value::Sequence(items) => items.iter().flat_map(strings).collect(),
+        serde_norway::Value::Mapping(map) => map.values().flat_map(strings).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// ★ The Shipment `docs/modding/field_guide.md` shows lints and builds as written. Its YAML is written to
+/// the path each fence's first line names, its one JSON fence goes into the model, and every other file
+/// the manifest names is made: a box for a `.glb`, a solid image for a `.png`.
+#[test]
+fn the_field_guide_example_builds() {
+    let vz = retail_vz_wad();
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/modding/field_guide.md");
+    let text = std::fs::read_to_string(&guide).unwrap_or_else(|e| panic!("{}: {e}", guide.display()));
+    let fences = fences(&text, "Package it as a Shipment");
+    let of = |lang: &str| fences.iter().filter(|(l, _)| l == lang).map(|(_, b)| b.as_str()).collect::<Vec<_>>();
+
+    let root = scratch("field-guide").join("my-crate");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    for body in of("yaml") {
+        let first = body.lines().next().unwrap_or_default();
+        let path = first.strip_prefix("# my-crate/").unwrap_or_else(|| panic!("the fence starts {first:?}, not with its file's path"));
+        std::fs::write(root.join(path), body).unwrap();
+    }
+    let [json] = of("json")[..] else { panic!("the example has {} json fences, not 1", of("json").len()) };
+    let manifest = std::fs::read_to_string(root.join("manifest.yaml")).expect("a fence for manifest.yaml");
+    let manifest: serde_norway::Value = serde_norway::from_str(&manifest).expect("the manifest is YAML");
+    for file in strings(&manifest).into_iter().filter(|s| s.starts_with("src/")) {
+        let path = root.join(file);
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("glb") => std::fs::write(&path, box_glb(json)).unwrap(),
+            Some("png") => std::fs::write(&path, solid_png(64, 64)).unwrap(),
+            _ => assert!(path.is_file(), "the example names {file} and no fence gives it"),
+        }
+    }
+
+    let shipment = root.to_str().unwrap();
+    let vz = vz.to_str().unwrap();
+    for args in [vec!["lint", shipment], vec!["lint", shipment, "--with-game", "--game", vz], vec!["build", shipment, "--game", vz]] {
+        let out = qm(&args);
+        assert_eq!(
+            code(&out),
+            0,
+            "qm {}\nstdout: {}\nstderr: {}",
+            args[0],
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(root.join("_build/my-crate.wad").is_file(), "the WAD the guide names is written");
+}
+
 /// The target texture's real dimensions in the retail stack.
 fn target_dimensions(vz: &Path, hash: u32) -> (u32, u32) {
     let mut stack = mercs2_quartermaster::GameStack::open(&[vz.to_path_buf()])
