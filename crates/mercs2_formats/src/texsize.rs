@@ -30,7 +30,7 @@ pub fn tex_mip_levels(width: usize, height: usize) -> usize {
 /// against base vz.wad: 64x64->5, 256->7, 512->8, 1024->9, 512x256->7), NOT the
 /// full chain to 1x1 (`tex_mip_levels`, which overshoots by 2 — the engine never
 /// instantiates the sub-4x4 levels, so claiming them mismatches its surface
-/// count). A reduced count (a DLC stub's 3) undershoots -> BUFFER_TOO_SMALL.
+/// count).
 pub fn dxt_mip_count(width: usize, height: usize) -> usize {
     let m = width.min(height).max(1) as u32;
     ((32 - m.leading_zeros()) as usize).saturating_sub(2).max(1)
