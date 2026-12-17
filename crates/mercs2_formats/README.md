@@ -20,12 +20,11 @@ rendering, no simulation and no I/O policy — just format code:
   FX dictionaries (`fxdict`), sky/HDR parameters (`atmosphere`), destruction state machines
   (`orchestrator`), Havok 5.5 collision (`havok`) and animation clips (`anim`, `animgroup`,
   `anim_select`), `.profile` saves (`save`, `save_write`), and Scaleform `.gfx` movies (`gfx`).
-* **Authoring / write side.** `model_build` (author a static model container from scratch),
-  `model_inject` and `model_cubeize` (conform novel geometry into a real donor container),
+* **Authoring / write side.** `model_inject` and `model_cubeize` (conform novel geometry into a real donor container),
   `placement_build` (append a new world placement), `patch_wad` (serialize a PC `vz-patch.wad`),
   `save_write`, and the DLC-port readers `dlc_input` / `dlc_stfs`.
 
-Three binaries and five examples in the crate drive those paths from the command line (see
+Two binaries and four examples in the crate drive those paths from the command line (see
 [Usage](#usage)).
 
 The crate's dependencies are `flate2`, `gltf` (the import readers), `loadprobe` (`load_ladder`), and
@@ -93,7 +92,7 @@ let _ = texture::parse_texture_container(&container)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-As tools — the crate's binaries (`model_forge`, `inject_parts`, `inject_static`) are
+As tools — the crate's binaries (`inject_parts`, `inject_static`) are
 auto-discovered from `src/bin/`; the probes built on this crate are `mercs2_probe` subcommands:
 
 ```sh
@@ -133,7 +132,6 @@ cargo run -p mercs2_probe -- shaderforge store-id PgSkyFP --low    # 0xa759fdb9,
 | `animgroup` | The `animation` WAD block (`0x18166555`): clips + track→bone mapping for GPU skinning. |
 | `anim_select` | The engine's data-driven clip picker (`animationtable` assets, `0x207359C7`). |
 | `retarget` | Foreign-rig retarget driver (uses the source glb's own `JOINTS_0`/`WEIGHTS_0`). |
-| `model_build` | Author a static UCFX model container from scratch (no donor). |
 | `model_cubeize` | Rewrite a real model container's geometry to a cube, in place. |
 | `model_inject` | Inject external mesh geometry into a real model donor container. |
 | `orchestrator` | Destruction: the per-model state machine (`SWIT`/`NODE`/`STAT`/`CHDR`/`CEXE`). |
