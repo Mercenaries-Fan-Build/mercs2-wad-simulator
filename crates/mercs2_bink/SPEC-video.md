@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_bink/src/video.rs, crates/mercs2_bink/src/rgb.rs]
+---
+
 # Bink 1 (`BIKi`) video — clean-room decoding specification
 
 Scope: everything a decoder needs to turn the video stream of the Mercenaries 2 PC movies
@@ -20,7 +24,7 @@ not checked against output), **SPECULATIVE** (a guess; flagged as such and never
 | Item | Value |
 |---|---|
 | DLL | `game-files/Mercenaries 2 World in Flames/binkw32.dll`, sha256 `8e669e9e5c920123a1350f6fa4f6e58b507165b93fd88c546ccaaffae68da829` (matches the `program_sha256` in the export), PE32 i386, compiled 2007-11-06, pdb `C:\devel\projects\bink\build\binkw32.pdb` |
-| Decompile | `output/_ghidra_exports/binkw32.functions.jsonl` (320 functions, 0 decompile failures) |
+| Decompile | `output/_ghidra_binkw32/binkw32.functions.jsonl`, sha256 `0c506c747db7a3ed3f6e6229f10901d5bb217e7a2b5687910b5fd5100b1d98c1` (320 functions, 0 decompile failures) |
 | Disassembly | r2 on the DLL, image base `0x18000000` (same VAs as Ghidra) |
 | Movies | `game-files/Mercenaries 2 World in Flames/data/Movies/` — `shell_mattias.bik` (600×720, 0 tracks), `title_logo.bik` (1280×720, 0 tracks), `EA.bik` (1280×720, 4 tracks) |
 
