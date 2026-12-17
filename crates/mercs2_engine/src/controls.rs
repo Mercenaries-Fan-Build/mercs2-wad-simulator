@@ -346,6 +346,34 @@ pub struct Controls {
 const MOUSE_SCALE: f32 = 0.02;
 const MOUSE_UNSCALE: f32 = 50.0;
 const SLIDER_TO_STEP: f32 = 0.2;
+/// The mouse device's record as `FUN_004FD740` reads it from `Mercs2.ini`, the one read of
+/// `[Mouse]`: `InvertY` (default 0, any non-zero dword) and `Sensitivity` (default 10, kept in 1..20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MouseRecord {
+    pub invert_y: bool,
+    /// `[Mouse] Sensitivity`, 1..20; the device keeps it as `step` x 0.02 (`+0x14`).
+    pub step: i32,
+}
+
+impl Default for MouseRecord {
+    /// The record when the file has neither key.
+    fn default() -> Self {
+        MouseRecord { invert_y: false, step: 10 }
+    }
+}
+
+impl MouseRecord {
+    pub fn from_ini(text: &str) -> MouseRecord {
+        let int = |key: &str, default: i64| crate::ini::find(text, "Mouse", key).map_or(default, crate::ini::profile_int);
+        MouseRecord { invert_y: int("InvertY", 0) != 0, step: int("Sensitivity", 10).clamp(1, 20) as i32 }
+    }
+
+    /// The device's `+0x14`.
+    pub fn scale(self) -> f32 {
+        self.step as f32 * MOUSE_SCALE
+    }
+}
+
 /// `0x00B98748`, `0x00BBB99C`, `0x00B9B980`: the joystick sensitivity's scale, offset and inverse.
 const JOY_SCALE: f32 = 0.05;
 const JOY_OFFSET: f32 = 0.5;
@@ -359,7 +387,7 @@ impl Controls {
     pub fn load(vz_wad: &str, strings: Rc<HashMap<u32, String>>) -> Result<Controls, String> {
         let keys = load_keys(vz_wad)?;
         let int = |section: &str, key: &str, default: i64| -> Result<i64, String> { Ok(crate::ini::int(vz_wad, section, key)?.unwrap_or(default)) };
-        let mouse_step = int("Mouse", "Sensitivity", 10)?.clamp(1, 20);
+        let mouse = MouseRecord::from_ini(&crate::ini::text(vz_wad)?);
         let joy_step = int("Joystick", "Sensitivity", 10)?.clamp(1, 20);
         Ok(Controls {
             vz_wad: vz_wad.to_string(),
@@ -372,8 +400,8 @@ impl Controls {
             armed: false,
             km_page: false,
             over_bound: OverBound::UNSET,
-            mouse_invert_y: int("Mouse", "InvertY", 0)? != 0,
-            mouse_sensitivity: mouse_step as f32 * MOUSE_SCALE,
+            mouse_invert_y: mouse.invert_y,
+            mouse_sensitivity: mouse.scale(),
             joy_sensitivity: joy_step as f32 * JOY_SCALE + JOY_OFFSET,
             devices: Vec::new(),
             joystick_page: false,
@@ -996,6 +1024,21 @@ mod tests {
             c.mouse_step()
         };
         assert_eq!((saved(&mut c, 9), saved(&mut c, 5)), (9, 4));
+    }
+
+    /// `FUN_004FD740` (`0x4FD7DF`): `[Mouse] Sensitivity` default 10, kept in 1..20 (`GetPrivateProfileIntA`'s
+    /// dword, so text with no digits is 0 and clamps to 1); `InvertY` default 0, any non-zero dword set.
+    #[test]
+    fn the_mouse_record_follows_the_exe_reader() {
+        let rec = |text: &str| MouseRecord::from_ini(text);
+        assert_eq!(rec("[Mouse]\nInvertY=1\nSensitivity=19\n"), MouseRecord { invert_y: true, step: 19 });
+        assert_eq!(rec("[Mouse]\nSensitivity=99\n").step, 20);
+        assert_eq!(rec("[Mouse]\nSensitivity=-4\n").step, 1);
+        assert_eq!(rec("[Mouse]\nSensitivity=abc\n").step, 1);
+        assert_eq!(rec("[Mouse]\nInvertY=2\n").invert_y, true);
+        assert_eq!(rec("[Mouse]\n"), MouseRecord::default());
+        assert_eq!(rec(""), MouseRecord::default());
+        assert_eq!(MouseRecord::default().scale(), 10.0 * 0.02);
     }
 
     /// Controls with an Xbox 360 pad (layout 4) and the joystick page open.
