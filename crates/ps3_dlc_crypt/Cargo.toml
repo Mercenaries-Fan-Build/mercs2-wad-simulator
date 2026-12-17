@@ -3,6 +3,7 @@ name = "ps3_dlc_crypt"
 version = "0.1.0"
 publish = false                # excluded from the crates.io release set
 edition = "2021"
+description = "The PS3 Blow It Up Again DLC decrypt chain as a CLI: PKG unpack, EDAT decrypt, SELF unseal, klicensee scan."
 readme = "README.md"
 
 [[bin]]
