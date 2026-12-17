@@ -282,17 +282,12 @@ fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
     sw.step_headless(pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
     let car = sw.spawn(CAR, pos, 0.0, false, false).unwrap_or_else(|e| panic!("{e}")).expect("a key");
     assert_eq!(guids.borrow().state(car), Some(2), "activated inside the call");
-    assert!(sw.take_human_ops().is_empty(), "the car's complete queued no human complete");
+    let ops = sw.take_human_ops();
     // its seats (SeatLink rows under the car) and their riders (RiderLink rows under each seat)
     let riders: Vec<u32> = sw.seat_links().attached_under(car).into_iter().flat_map(|seat| sw.rider_links().attached_under(seat)).collect();
     assert!(!riders.is_empty(), "the SeatLink loop's Rider arm made the car's riders");
-    // the port does not wake a rider with its seat (the RiderLink add's wake 0x538DF3 is not ported): each rider is
-    // activated here as the population's OnUnitSpawned activates a unit (0x4E1A79)
-    for &r in &riders {
-        assert_eq!(guids.borrow().state(r), Some(0), "0x{r:08X} asleep");
-        sw.on_unit_spawned(r).unwrap_or_else(|e| panic!("{e}"));
-    }
-    let ops = sw.take_human_ops();
+    // The car's complete walks its SeatLink children, and each seat its RiderLink children (the exe's RiderLink walk
+    // at 0x4F7EA8): the riders' completes are queued by the car's own complete, so the car's drain holds exactly them.
     let woke: Vec<u32> = ops
         .iter()
         .filter_map(|op| match op {
@@ -300,7 +295,10 @@ fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
             _ => None,
         })
         .collect();
-    assert_eq!(woke, riders, "each rider's complete reached the drain");
+    assert_eq!((ops.len(), woke), (riders.len(), riders.clone()), "the car's complete queues exactly its riders' completes");
+    for &r in &riders {
+        assert_eq!(guids.borrow().state(r), guids.borrow().state(car), "0x{r:08X}: activated by the car's walk, as the car is");
+    }
     let mut created = HashMap::new();
     for &r in &riders {
         assert_eq!(sw.rider_links().record_of(r).map(|rec| rec.words), Some([0; 3]), "0x{r:08X}: the SeatLink Rider arm's row");
