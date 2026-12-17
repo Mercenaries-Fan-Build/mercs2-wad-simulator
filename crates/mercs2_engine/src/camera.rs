@@ -133,7 +133,10 @@ impl CameraMode {
         }
     }
 
-    /// The reflected preset for this mode. `OnFoot` is RE-pinned; the vehicle modes carry the
+    /// The reflected preset for this mode. `OnFoot` is a fixed-offset approximation of the exe's on-foot
+    /// camera, two quadratic Beziers of one pitch parameter (`FUN_0070cca0`; eye control points at
+    /// `0xDFBE88`, look-at points at `0xDFBEAC`), at t = 0.5: eye 2.05 up and 2.16 back, 7.9° down. The
+    /// vehicle modes carry the
     /// **recovered `CameraCarPreset` scalars** (FOV 55, far 150, blend 0.1) — the only camera-preset
     /// reflection class on PC — with a `CONFIRM-LIVE` chase-boom stand-in (the schema offset vec3s are
     /// `(0,0,0)`; the real per-vehicle boom is WAD-stream data, pinned by a paused drive-trace).
