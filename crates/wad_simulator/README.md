@@ -147,7 +147,6 @@ Besides `wad_simulator` itself, the crate ships focused RE tools (`cargo run -p 
 |--------|---------|
 | `aset_export` | Export every ASET row of one or more WADs with rainbow-table name candidates |
 | `aset_external_mine` | Mine asset-name preimages from sources outside the PC WAD (the console name table) |
-| `aset_namehunt` | Brute-force the build-generated ASET hashes the rainbow table cannot resolve |
 | `aset_target_crack` | Crack one unnamed asset hash at a time from the corpus vocabulary |
 | `asset_gap_probe` | Find assets whose textures shipped but whose model did not; exploit the `X` / `X_dm` / `X_nm` / `X_sm` naming convention |
 | `block_string_harvest` | Harvest plaintext identifiers from decompressed block payloads, hash them against unresolved ASET hashes |
@@ -160,7 +159,7 @@ Besides `wad_simulator` itself, the crate ships focused RE tools (`cargo run -p 
 | `soundbank_probe` | Parse a VO character soundbank and find its wave table into `vo_stream.<lang>.pws` |
 | `wavebank_scan` | Find every wavebank container in a WAD by walking blocks rather than trusting ASET |
 | `wavebank_layout_probe` | Decide the wavebank clip-record layout against every shipped bank |
-| `sfx_namecrack` | Brute-force SFX cue names from the `<bank>_<action>` grammar; recovered names go into `tools/rainbow_table.json` |
+| `sfx_namecrack` | Brute-force SFX cue names from the `<bank>_<action>` grammar; recovered names go into [`aset_discovered_names.json`](../mercs2_workshop/data/aset_discovered_names.json) |
 | `sfx_route_probe` | Dump one block's full cue → track → sound-group → wave routing |
 
 ## SFX banks
@@ -217,8 +216,10 @@ named through whichever cue reaches it. A whole-WAD string sweep yields just **t
 (`wpn_covertpistol_fire_npc`, `wpn_tankgun_fire_npc`, plus `wpn_bomb_timer_01_armed`), but they
 expose the grammar `<bank>_<action>[_nn][_npc]`, which `sfx_namecrack` uses to recover 33 of 48
 unresolved weapon cue guids (26 distinct cue names). Verified: `wpn_pistol_fire` == `0x8BC8ABF3`.
-**Recovered names belong in `tools/rainbow_table.json`** — they are validated preimages, so once
-merged every tool that loads the table resolves them without re-running the cracker.
+**Recovered names belong in `crates/mercs2_workshop/data/aset_discovered_names.json`** (tracked,
+`indent=2`; its [README](../mercs2_workshop/data/README.md) lists the name files) — they are validated
+preimages, so every tool that loads it resolves them without re-running the cracker. The rainbow table
+`tools/rainbow_table.json` of the notes repo is gitignored there, so a name kept only in it is not shared.
 
 Do **not** point the cracker at wave hashes: 11.8M candidates across perspective/distance/layer
 variants recovered exactly one extra name. Wave hashes are not `<bank>_<action>`-shaped — a wave
