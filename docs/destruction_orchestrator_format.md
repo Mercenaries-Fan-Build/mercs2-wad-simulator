@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/orchestrator.rs]
+---
+
 # Destruction orchestrator chunk format — the ENGINE's state machine (from the decomp)
 
 **Source:** `FUN_004cf340 @0x004cf340` in `output/_ghidra/mercs2_unpacked.exe_decomp.txt`
