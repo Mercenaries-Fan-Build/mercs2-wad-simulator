@@ -1,3 +1,7 @@
+---
+covers: [crates/mercs2_formats/src/texture.rs, crates/mercs2_formats/src/texsize.rs]
+---
+
 # Texture / Material Extraction — Findings & Verification
 
 **Status:** Research-derived + empirically verified against retail `vz.wad`.
@@ -213,12 +217,11 @@ level-0 surface slice.
    `INFO[26:32]`). Examples: `player_irish_default_body` 512×512 body=2728 (not
    174760), `teeth` body=1360, `pmc_hum_fiona_eyes` body=2728. For these,
    `TextureData.all_mips`/`mip0` currently hold only the inline resident tail, and
-   `mip_count` falls back to `INFO@6`. **The renderer must either (a) treat these
-   as fully streamed and page the full chain from the streaming store, or (b) use
-   only the resident tail's smallest mips.** The current module returns the
-   resident bytes as-is; a `TextureData.fully_resident: bool` flag +
-   streaming-store reader is the clean follow-up. *(Does not affect the
-   fully-resident character body/head/ub/lb/hat/glasses maps, which are complete.)*
+   `mip_count` falls back to `INFO@6`. The higher mips are the lone BODY chunks of the
+   finer blocks in the same c3 cell subtree; `mercs2_engine::wad::extract_texture_hires`
+   gathers them and assembles the full chain, and returns the resident tail for a texture
+   outside a cell subtree. *(Does not affect the fully-resident character
+   body/head/ub/lb/hat/glasses maps, which are complete.)*
 2. **PRMT fields @4/@8/@12.** Only field @0 (material index) is needed for
    texturing and is confirmed. The remaining three words (index_start-like @4,
    plus two large values) are the vertex/index-range binding into the STRM/IBUF;
