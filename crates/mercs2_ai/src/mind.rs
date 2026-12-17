@@ -1038,6 +1038,7 @@ impl Mind {
                 if fresh {
                     self.aim = Aim::default();
                     self.wander.begin();
+                    world.unported("0x55BEA0: the others of the vehicle hear of the gun", 0x55_BEA0);
                 }
                 let whom = self.goal().map_or(0, |g| g.target);
                 match self.known.iter().find(|k| k.guid == whom).copied() {
@@ -1935,6 +1936,53 @@ pub(crate) mod tests {
         assert_eq!(worth(0xD124_7BFB), [0.0, 0.0, 1.0, 0.0]);
         assert_eq!(worth(0), [4.0, 2.0, 1.0, 0.0]);
         assert_eq!(worth(0x5C37_CE6A), [0.0, 2.0, 1.0, 0.0]);
+    }
+
+    /// A gunner in a gun seat (kind 7, `TurretAttack`) with an enemy 20 m away in view: he aims the seat's gun at him,
+    /// presses in bursts, and never walks, the seat holds him (`0x5511C0`). The original's gunner fires at 12.7 s, 5 hits
+    /// a second (`ws-aimind12q/gf_orig_changes.txt`); here only the presses are asked for.
+    #[test]
+    fn a_gunner_fires_the_seats_gun_and_does_not_walk() {
+        let mut m = Mind::default();
+        let seat = StartFacts { kind: 7, in_vehicle: true, targets: [true, false, false, false], weapon_ready: true, ..StartFacts::default() };
+        let mut held = false;
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let (mut presses, mut walks) = (Vec::new(), 0);
+        for i in 0..(12.0 / DT) as u32 {
+            let own = Own { start: seat, seat_link: true, vehicle: 0x1234, ..soldier(held) };
+            for c in m.think(&own, &[hero(-100.0, 20.0)], DT, &mut field) {
+                match c {
+                    Command::Press { weapon } => {
+                        assert_eq!(weapon, 7);
+                        held = true;
+                        presses.push(i as f32 * DT);
+                    }
+                    Command::Release { .. } => held = false,
+                    Command::Walk { .. } => walks += 1,
+                    Command::Move(v) => assert_eq!(v, Vec3::ZERO, "{v}"),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(m.action().map(|a| a.name), Some("TurretAttack"));
+        assert_eq!(walks, 0);
+        assert!(presses.len() >= 2, "{presses:?}");
+    }
+
+    /// The driver of the same car (kind 1, `CarAttack`) with the same enemy in view never presses: `CarAttack` is not
+    /// ported, so the mind gives him no fire at all (the original's driver never fires: `ai/soldier_gunner_fires`).
+    #[test]
+    fn a_driver_is_given_no_trigger() {
+        let mut m = Mind::default();
+        let driver = StartFacts { kind: 1, in_vehicle: true, targets: [true, false, false, false], weapon_ready: true, ..StartFacts::default() };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut presses = 0;
+        for _ in 0..(12.0 / DT) as u32 {
+            let own = Own { start: driver, seat_link: true, vehicle: 0x1234, ..soldier(false) };
+            presses += m.think(&own, &[hero(-100.0, 20.0)], DT, &mut field).iter().filter(|c| matches!(c, Command::Press { .. })).count();
+        }
+        assert_eq!(m.action().map(|a| a.name), Some("CarAttack"));
+        assert_eq!(presses, 0);
     }
 
     /// `0x5682B0`: four goals at most, heaviest first, the same one replaced in place.
