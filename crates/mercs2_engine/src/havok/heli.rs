@@ -128,7 +128,7 @@ impl HavokGame {
         let built: Vec<Entity> = ecs.query::<(Entity, &HeliBuilt)>().iter().map(|(e, _)| e).collect();
         for e in built {
             let at = ecs.get::<&mercs2_core::Transform>(e).map(|t| (t.translation, t.rotation)).map_err(|_| format!("helicopter entity {e:?} carries no Transform: where its body stands in its frame is not known"))?;
-            let b = ecs.remove_one::<HeliBuilt>(e).expect("the query found the entity's build");
+            let b = ecs.remove_one::<HeliBuilt>(e).map_err(|_| format!("helicopter entity {e:?}: its build is gone between the query and its removal"))?;
             self.put_heli(world, e, at, b)?;
         }
         let mut guids: Vec<u32> = self.helis.keys().copied().collect();
@@ -149,7 +149,7 @@ impl HavokGame {
             // The pilot setter `0x439670` (owner `+0x2C`, from the link event slot `0x433430`): on a change, the
             // record copied again (`0x439850`, `0x450BF0`).
             let flag = self.links.owner_flag_40(guid).unwrap_or(false);
-            let h = self.helis.get_mut(&guid).expect("listed above");
+            let h = self.helis.get_mut(&guid).ok_or_else(|| format!("helicopter 0x{guid:08X} left the world while its owners were synced"))?;
             if flag != h.pilot {
                 h.pilot = flag;
                 let rec = *h.record(flag);
@@ -307,7 +307,7 @@ impl HavokGame {
                         // Owner byte `+0xC4`: 0 on the terrain, static and aircraft owners of the flying-winch capture;
                         // the port holds no other value.
                         let ground = counts_as_ground(normal, [up[0], up[1], up[2]], mass, owner.map(|o| o.type_id), false);
-                        let h = self.helis.get_mut(&guid).expect("listed above");
+                        let h = self.helis.get_mut(&guid).ok_or_else(|| format!("helicopter 0x{guid:08X} left the world while its contacts were read"))?;
                         if ground {
                             h.slots.add(id);
                         }
@@ -323,7 +323,7 @@ impl HavokGame {
                         if a.is_some() && a == b {
                             continue;
                         }
-                        self.helis.get_mut(&guid).expect("listed above").slots.remove(id);
+                        self.helis.get_mut(&guid).ok_or_else(|| format!("helicopter 0x{guid:08X} left the world while its contacts were read"))?.slots.remove(id);
                     }
                     HeliContactEvent::Added { .. } => {
                         self.note_unported("0x450CF0: a helicopter's added contact (its rotor strike above +0xE0 and the knock-back of people, KickBack) is not ported".to_string());
