@@ -52,7 +52,7 @@ impl Reports {
     /// One line the first time `addr` is reached.
     pub fn once(&self, addr: u32, line: impl FnOnce() -> String) {
         if self.0.borrow_mut().insert(addr) {
-            println!("[unported] 0x{addr:08X}: {}", line());
+            println!("[unported] 0x{addr:08X} {}", line());
         }
     }
 }
