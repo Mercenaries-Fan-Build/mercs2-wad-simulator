@@ -157,13 +157,13 @@ impl EngineRoundHost<'_> {
     /// One `[unported]` line for the round spawn reaching `what` at `address`, once per address (user rule 2026-12-05).
     fn report(&self, address: u32, what: &str) {
         if self.reported.borrow_mut().insert(address) {
-            println!("[unported] FUN_00531850 0x{address:08X}: {what}: the engine answers nothing");
+            println!("[unported] 0x{address:08X} FUN_00531850: {what}: the engine answers nothing");
         }
     }
     /// [`DamageHost::unported`] through a shared borrow.
     fn unported_once(&self, address: u32, guid: u32, what: &str) {
         if self.reported.borrow_mut().insert(address) {
-            println!("[unported] hit path 0x{address:08X}: {what} (first met on 0x{guid:08X}): it does nothing");
+            println!("[unported] 0x{address:08X} hit path: {what} (first met on 0x{guid:08X}): it does nothing");
         }
     }
     fn kill_side(&mut self, guid: u32, what: &str) -> Result<&mut KillSide, String> {
@@ -676,7 +676,7 @@ const SHELL_DISTANCE: f32 = 20.0;
 impl EngineFireHost<'_> {
     fn report(&self, address: u32, what: &str) {
         if self.reported.borrow_mut().insert(address) {
-            println!("[unported] fire path 0x{address:08X}: {what}: it does nothing");
+            println!("[unported] 0x{address:08X} fire path: {what}: it does nothing");
         }
     }
 
