@@ -25,9 +25,9 @@
 //!
 //! A car's, a bike's and a tank's actor is the Havok world's action (`mercs2_engine::havok`), which takes
 //! the car ring's records for it ([`pump_car_ring`] hands them back); the boat's actor is the Havok
-//! world's too ([`boat`]).
-//! Helicopter / Jet are recognised for command-ring routing and camera-mode selection; their
-//! `applyAction` sims land in a later pass (`DEFERRED.md`).
+//! world's too ([`boat`]). The helicopter's actor is the Havok world's action too ([`heli`], applyAction
+//! `0x453760`). A Jet is recognised for command-ring routing and camera-mode selection; its flight is a
+//! later pass (`DEFERRED.md`).
 //!
 //! Wheel raycasts are grounded on `mercs2_core::PhysicsQuery`; this crate never
 //! depends on `mercs2_physics`.
