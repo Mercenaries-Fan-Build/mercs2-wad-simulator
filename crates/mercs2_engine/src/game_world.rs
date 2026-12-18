@@ -9009,6 +9009,13 @@ impl StreamingWorld {
                 Err(why) => println!("[havok] placed tank 0x{key:08X} has no body: {why}"),
             }
         }
+        // A helicopter's links by the aircraft owner's build slot `0x4393C0`, its actor by the activate `0x439540`
+        // when the Havok step puts it in the world (`HavokGame::sync_helis`).
+        if class == crate::vehicle::VehicleClass::Helicopter {
+            let destructible = world.get::<&mercs2_core::Destructible>(e).ok().map(|d| d.node_enable.clone()).filter(|t| !t.is_empty());
+            let built = self.heli(key, model, destructible, (o.pos, o.quat)).map_err(|e| format!("helicopter 0x{key:08X}: {e}"))?;
+            let _ = world.insert_one(e, built);
+        }
         // The door controllers of a car's `Door` records are built as its activation completes
         // (`FUN_006682F0` -> `FUN_00683D70`) and pose its door nodes with the wheels ([`Self::animate`]).
         // Other classes' nodes are posed by their own systems (rotors, turrets), which a runtime pose would overwrite.
@@ -9563,6 +9570,28 @@ impl StreamingWorld {
         self.unit_groups.insert(unit, build.groups);
         crate::havok::built_crash_properties(&m.physics, &mut build.bodies, &crashable).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
         Ok(crate::havok::TankBuilt(build))
+    }
+
+    /// The helicopter entity `key` on `model`: the aircraft owner's build slot `0x4393C0`
+    /// ([`crate::havok::heli::heli`]) with the template's two flight records, the node-enable bitset of `table` and the
+    /// entity's system groups; then the common owner setup's crash properties (`0x432060`).
+    fn heli(&mut self, key: u32, model: u32, table: Option<Vec<bool>>, at: ([f32; 3], [f32; 4])) -> Result<crate::havok::heli::HeliBuilt, String> {
+        let o = self.catalog.get(key).copied().ok_or_else(|| format!("helicopter 0x{key:08X} is not catalogued"))?;
+        let records = *self.templates.helis.get(&o.parent).ok_or_else(|| format!("template 0x{:08X} has no _HelicopterPhysics record", o.parent))?;
+        let m = self.havok_model(model)?.ok_or_else(|| format!("model 0x{model:08X} has no PHY2 to build a helicopter from"))?;
+        let enable = m.enable_bits(table.as_deref().unwrap_or(&m.intact));
+        let unit = prop_key(key);
+        let held = self.unit_groups.get(&unit).copied();
+        let crashable = self.catalog.crashable(key, &self.templates)?;
+        let mut built = {
+            let counter = self.group_counter.clone();
+            let mut counter = counter.borrow_mut();
+            crate::havok::heli::heli(records, &m, key, &o.physics, crate::havok::placed_entity_matrix(at.0, at.1), enable, crate::havok::groups(held, &mut counter))
+        }
+        .map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        self.unit_groups.insert(unit, built.groups);
+        crate::havok::built_crash_properties(&m.physics, &mut built.bodies, &crashable).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        Ok(built)
     }
 
     /// Give `e` the seats `template`'s `SeatLink` records name, each at its node of `model`, and the
