@@ -155,6 +155,11 @@ impl AiWorld {
         self.order_goal(guid, thinks, mind::Goal { weight, seats: mind::role_seats(role), ..mind::Goal::of(planner::kind::USE, target) })
     }
 
+    /// The same for `Ai.Deliver` (`0x5A8FF0`): kind 0x1A at `at`, weight 5.0 (`0xB9B700`), with the cargo's drop height.
+    pub fn give_deliver(&mut self, guid: u32, thinks: bool, at: [f32; 3], height: f32) -> i64 {
+        self.order_goal(guid, thinks, mind::Goal { weight: 5.0, at: Some(at.into()), drop_height: height, ..mind::Goal::of(planner::kind::DELIVER, 0) })
+    }
+
     /// The same for "PathMove" (`0x5A62E0`): along the path entity `path`, which he joins at `at`.
     pub fn give_path(&mut self, guid: u32, thinks: bool, path: u32, at: mercs2_core::glam::Vec3, along: mind::Along, weight: f32) -> i64 {
         self.order_goal(guid, thinks, mind::Goal { weight, at: Some(at), along: Some(along), ..mind::Goal::of(planner::kind::PATH, path) })
