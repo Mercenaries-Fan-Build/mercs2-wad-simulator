@@ -721,7 +721,7 @@ pub fn controllers_struck(
             continue;
         }
         if m.amount >= CAR_BLOW_AMOUNT && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] 0x68A450: human 0x{:08X} took {} (2.0 or more): the car's blow 0x68BE90 (KnockDown, RTHuman +0x38 from 0x68CE80) and 0x6ABD60 are not run; the stagger 0x68BA10 runs", m.guid, m.amount);
+            println!("[unported] 0x0068A450 human 0x{:08X} took {} (2.0 or more): the car's blow 0x68BE90 (KnockDown, RTHuman +0x38 from 0x68CE80) and 0x6ABD60 are not run; the stagger 0x68BA10 runs", m.guid, m.amount);
         }
         let mut c = ecs.get::<&mut HumanAnimationControllerNEW>(entity).map_err(|e| format!("0x68A450: {entity:?}: {e}"))?;
         let physics = world.physics(m.guid)?;
@@ -1814,7 +1814,7 @@ pub fn hsm_set_state(
         return Ok(false);
     }
     if !SETTER_ANNOUNCED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        eprintln!("[unported] 0x68CC00: the SecuROM VM call at 0x31C00E2 and the stamp +0x10 <- [0xDCBAD4] (0x31C00F7) are not modelled (stream anim: no ported reader); the setter goes on");
+        eprintln!("[unported] 0x0068CC00 the SecuROM VM call at 0x31C00E2 and the stamp +0x10 <- [0xDCBAD4] (0x31C00F7) are not modelled (stream anim: no ported reader); the setter goes on");
     }
     let record = crate::subscriber_queue::StateTransition { guid, stance, action, old_stance, old_action, word_14: 0 };
     queue.post(&record);
@@ -1899,7 +1899,7 @@ pub fn hsm_event(ecs: &World, queue: &mut crate::subscriber_queue::TransitionQue
     let Some(table) = records.table.clone() else { return Ok(()) };
     let at = records.current.ok_or_else(|| format!("0x247519A: human 0x{guid:08X}'s HumanStateMachine holds a table and a null +0x1C, which the event lookup 0x68D1E0 dereferences"))?;
     if event == HSM_EVENT_4B2DE0 {
-        eprintln!("[unported] 0x24751DB: human 0x{guid:08X}'s event 0x{event:08X} calls 0x4B2DE0([0xE90AFC], 0x{guid:08X}) (unassigned stream); the handler goes on");
+        eprintln!("[unported] 0x024751DB human 0x{guid:08X}'s event 0x{event:08X} calls 0x4B2DE0([0xE90AFC], 0x{guid:08X}) (unassigned stream); the handler goes on");
     }
     let current = table.action(at).ok_or_else(|| format!("0x24751A5: human 0x{guid:08X}'s +0x1C is not a record of its table"))?;
     let Some(t) = current.transition(event).copied() else { return Ok(()) };
@@ -1912,7 +1912,7 @@ pub fn hsm_event(ecs: &World, queue: &mut crate::subscriber_queue::TransitionQue
     let new_at = if t.stance != stance_name {
         let s = table.stances.iter().position(|r| r.name == t.stance).ok_or_else(|| miss(&format!("stance 0x{:08X}", t.stance), 0x0247_5230))?;
         if t.action != current.name {
-            announce_once(0, "[unported] 0x2475264: the SecuROM VM call 0x1A53F50 and the stamp +0x10 <- [0xDCBAD4] of the HumanStateMachine's event handler are not modelled (stream anim: no ported reader); the handler goes on");
+            announce_once(0, "[unported] 0x02475264 the SecuROM VM call 0x1A53F50 and the stamp +0x10 <- [0xDCBAD4] of the HumanStateMachine's event handler are not modelled (stream anim: no ported reader); the handler goes on");
         }
         let a = table.stances[s].actions.iter().position(|r| r.name == t.action).ok_or_else(|| miss(&format!("action 0x{:08X}", t.action), 0x0247_5290))?;
         mercs2_player::state_table::RecordAt { stance: s, action: a }
@@ -1921,7 +1921,7 @@ pub fn hsm_event(ecs: &World, queue: &mut crate::subscriber_queue::TransitionQue
             return Ok(());
         }
         let a = table.stances[at.stance].actions.iter().position(|r| r.name == t.action).ok_or_else(|| miss(&format!("action 0x{:08X}", t.action), 0x0247_52F3))?;
-        announce_once(1, "[unported] 0x2475306: the SecuROM VM call 0x1A551C0 and the stamp +0x10 <- [0xDCBAD4] of the HumanStateMachine's event handler are not modelled (stream anim: no ported reader); the handler goes on");
+        announce_once(1, "[unported] 0x02475306 the SecuROM VM call 0x1A551C0 and the stamp +0x10 <- [0xDCBAD4] of the HumanStateMachine's event handler are not modelled (stream anim: no ported reader); the handler goes on");
         mercs2_player::state_table::RecordAt { stance: at.stance, action: a }
     };
     records.current = Some(new_at);
