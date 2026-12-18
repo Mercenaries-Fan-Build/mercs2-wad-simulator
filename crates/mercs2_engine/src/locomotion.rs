@@ -361,8 +361,8 @@ pub fn log_unported_listener(guid: u32, template: u32, listener: u8, logged: &mu
         _ => "no stream assigned",
     };
     println!(
-        "[unported] human 0x{guid:08X} (template 0x{template:08X}): activation listener {listener} (name 0x{:08X}) complete 0x{:08X}: {system}; the complete goes on",
-        l.name, l.complete
+        "[unported] 0x{:08X} human 0x{guid:08X} (template 0x{template:08X}): activation listener {listener} (name 0x{:08X}) complete: {system}; the complete goes on",
+        l.complete, l.name
     );
 }
 
@@ -451,7 +451,7 @@ pub fn apply_human_ops(
                 if let Ok(c) = ecs.get::<&crate::spawn::HumanAnimationControllerNEW>(entity) {
                     if let Some(crate::spawn::StanceNode::Soldier(p)) = &c.node {
                         println!(
-                            "[unported] human 0x{:08X}: its soldier node (pool wrapper {}) goes with the entity; the soldier pool's release 0x68C070 (reached from the HumanAnimationSystem deactivate 0x6686F0, path not read) is not ported (stream anim); the pool's used list keeps the wrapper",
+                            "[unported] 0x0068C070 human 0x{:08X}: its soldier node (pool wrapper {}) goes with the entity; the soldier pool's release 0x68C070 (reached from the HumanAnimationSystem deactivate 0x6686F0, path not read) is not ported (stream anim); the pool's used list keeps the wrapper",
                             c.guid, p.wrapper
                         );
                     }
@@ -587,7 +587,7 @@ fn log_unported_pairs(refused: Vec<String>) {
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     for why in refused {
         if !said.contains(&why) {
-            println!("[unported] the character's cast 0x8217AF78: {why} (stream ground); the human passes through that shape");
+            println!("[unported] 0x8217AF78 (x360-retail; no pc-v10 twin in the match graph) the character's cast: {why} (stream ground); the human passes through that shape");
             said.insert(why);
         }
     }
