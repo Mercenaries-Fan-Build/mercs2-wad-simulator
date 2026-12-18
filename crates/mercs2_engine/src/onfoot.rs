@@ -187,7 +187,7 @@ impl MapperWeapons for EcsMapperWeapons<'_> {
     }
     fn report(&mut self, address: u32, what: &str) {
         if self.reported.insert(address) {
-            println!("[unported] on-foot mapper 0x{address:08X}: {what}");
+            println!("[unported] 0x{address:08X} on-foot mapper: {what}");
         }
     }
 }
