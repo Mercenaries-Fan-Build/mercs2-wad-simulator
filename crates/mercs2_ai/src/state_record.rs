@@ -233,7 +233,7 @@ mod tests {
     }
 
     fn no_world(_: u32) -> Result<AgentInputs, String> {
-        Ok(AgentInputs { transform: None, anchor: None, seat: None })
+        Ok(AgentInputs { transform: None, anchor: None, seat: None, perception: None, carrier: 0, carrier_perception: None })
     }
 
     #[test]
