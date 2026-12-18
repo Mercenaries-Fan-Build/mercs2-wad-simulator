@@ -53,6 +53,7 @@ pub mod lut;
 pub mod rotor;
 pub mod system;
 pub mod tuning;
+pub mod winch;
 
 pub use camera::{chase_pose, CameraMode, CameraPose, CameraPreset};
 pub use command::{cmd, handle_command, CommandRecord, CommandRing};
