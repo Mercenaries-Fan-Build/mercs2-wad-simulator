@@ -5971,9 +5971,10 @@ impl StreamingWorld {
                     // 0x00666318..: no Equipment record. The shooter is the weapon's owner in the physical-link
                     // relation (`owner_of` = FUN_00648D80 + [0xDF9154]); 0x006664D5.
                     let shooter = links.as_deref().and_then(|l| l.owner_of(key)).unwrap_or(0);
-                    // Flag 0x10 is the weapon's own ModelName row (0x00666318..0x00666358, `model_name_row`); the handle
-                    // key `+0x04` takes the shooter below when it is clear (0x006663A9..0x006663B4).
-                    let scene_object = self.model_name_row(key).is_some();
+                    // Flag 0x10 is the ModelName row of the weapon or of its template (0x00666318..0x00666358,
+                    // `model_name_row_climb`); the handle key `+0x04` takes the shooter below when it is clear
+                    // (0x006663A9..0x006663B4).
+                    let scene_object = self.model_name_row_climb(key).is_some();
                     if self.unported_listeners.insert(template ^ 0x8000_0000) {
                         println!("[unported] weapon 0x{key:08X}: FUN_00666220 0x0066652B: the owner body's FUN_00432740 vtable+0x60 scale of PhysicalRecoil is not answered (1.0 used); the linked-weapon walk 0x00666566 (flag 0x2000) is not run (stream weapons)");
                     }
@@ -8056,6 +8057,21 @@ impl StreamingWorld {
     /// `key`'s own ModelName row (`0x00DF6C08`, [`crate::worldutil::TemplateRecords::models`]), for the rounds' template climb.
     pub(crate) fn model_name_row(&self, key: u32) -> Option<u32> {
         self.templates.models.get(&key).copied()
+    }
+
+    /// `FUN_006496B0` on the ModelName container `0x00DF6C08` (called at `0x0066631E` from `FUN_00666220`): `key`'s own
+    /// row, else, for a key not below 0 (a runtime key), the same lookup on its SceneObject template (the exe's call
+    /// `0x006654B0` at `0x006496DA`, read as `scene_template` in `round_spawn`); a template key is below 0, so the climb
+    /// stops there. The container's `[+0x08]` bit 3 is clear in both captures (`round_spawn`'s `template_row`).
+    pub(crate) fn model_name_row_climb(&self, key: u32) -> Option<u32> {
+        if let Some(m) = self.model_name_row(key) {
+            return Some(m);
+        }
+        if (key as i32) < 0 {
+            return None;
+        }
+        let template = self.guids.borrow().scene(key).map_or(0, |r| r.template);
+        if template == 0 { None } else { self.model_name_row(template) }
     }
 
     /// Whether the PhysicalLink container `0x00DF6D88` has a row of `key`'s own, as the templates hold them.
