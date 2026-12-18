@@ -5271,17 +5271,12 @@ impl Mercs2Game {
     /// The roof gun of the seat `kind` of `vehicle`: the first attached child under the vehicle that has a RuntimeWeapon
     /// row, for a seat whose template has a `CameraTurret` row (the EXT's link: child `0x4000000B`, hardpoint `0xAA86A929`,
     /// run `ws-gunner17g`). INFERRED: the seat's gun is that one weapon (no vehicle with two gun seats was read).
-    fn seat_gun(&self, world: &mercs2_core::World, vehicle: u32, kind: &str, pilot: bool) -> Option<(u32, mercs2_core::Entity)> {
+    fn seat_gun(&self, world: &mercs2_core::World, vehicle: u32, kind: &str) -> Option<(u32, mercs2_core::Entity)> {
         use mercs2_engine::combat::components::RuntimeWeapon;
         let guids = self.guids.borrow();
         let e = guids.entity_of(vehicle)?;
         let seat = world.get::<&mercs2_engine::vehicle::Seats>(e).ok()?.of_type(kind)?.seat.name;
-        // A gunner's seat needs its camera-turret mount row; the helicopter's pilot has none (no CameraTurret names his
-        // seat), and his weapon is the vehicle's own gun (INFERRED: the exe's `[agent+0x3B8]` list resolves to the
-        // vehicle's weapons, see HANDOVER_HELI_GUNS_1).
-        if !pilot {
-            world.get::<&mercs2_engine::vehicle::GunMounts>(e).ok()?.of_seat(seat)?;
-        }
+        world.get::<&mercs2_engine::vehicle::GunMounts>(e).ok()?.of_seat(seat)?;
         let links = self.script_host.borrow().physical_links();
         let links = links.borrow();
         links.attached_under(vehicle).into_iter().find_map(|key| guids.entity_of(key).filter(|&g| world.get::<&RuntimeWeapon>(g).is_ok()).map(|g| (key, g)))
@@ -5301,7 +5296,7 @@ impl Mercs2Game {
         if seated_state != Some(mercs2_engine::game_world::rider_state::SEATED) {
             return;
         }
-        let Some((gun, gun_entity)) = self.seat_gun(&world.borrow(), vehicle, kind, false) else { return };
+        let Some((gun, gun_entity)) = self.seat_gun(&world.borrow(), vehicle, kind) else { return };
         let Some(rider) = self.guids.borrow().entity_of(hero) else { return };
         let player = self.script_host.borrow().player().roster.by_character(u64::from(hero)).and_then(|p| u32::try_from(p.guid).ok()).unwrap_or(0);
         {
@@ -5393,7 +5388,7 @@ impl Mercs2Game {
                     .then(|| self.script_host.borrow().seat_of(u64::from(a.guid)))
                     .flatten()
                     .and_then(|(vehicle, kind)| Some((u32::try_from(vehicle).ok()?, kind)))
-                    .and_then(|(vehicle, kind)| self.seat_gun(&world.borrow(), vehicle, kind, a.kind() == mercs2_engine::ai::heli::PILOT_KIND));
+                    .and_then(|(vehicle, kind)| self.seat_gun(&world.borrow(), vehicle, kind));
                 if gun.is_none() && mercs2_engine::minds::seat_has_gun(a.kind()) && self.action_logged.insert(format!("gunner without gun {:08X}", a.guid)) {
                     println!("[mind] 0x{:08X}: a gunner's seat has no gun the world joins (seat_gun)", a.guid);
                 }
