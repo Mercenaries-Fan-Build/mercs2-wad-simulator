@@ -374,6 +374,13 @@ impl HavokGame {
     }
 }
 
+impl HeliHavok {
+    /// The template's flight records and AI tuning, which the AI pilot's record takes (`0x556080`).
+    pub fn records(&self) -> &HeliRecords {
+        &self.records
+    }
+}
+
 /// The world's step's arm for a helicopter action: applyAction `0x453760` on link 0's body with the frame taken
 /// before the step.
 pub(super) fn apply(helis: &mut std::collections::BTreeMap<u32, HeliHavok>, frames: &HashMap<usize, HeliFrame>, world: &mut HavokWorld, action: usize, table: &[f32; 256], dt: f32) -> Result<(), String> {
