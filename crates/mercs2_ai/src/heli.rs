@@ -54,6 +54,38 @@ pub struct HeliFacts {
     pub flight: Option<[f32; 3]>,
     /// The template's `AiHelicopter` record (container `0x17BC8B8`, 9 words).
     pub tuning: Option<[f32; 9]>,
+    /// The helicopter's winch owner (pool `0x17BF8D8`, `0x5565C2`), `None` without one.
+    pub winch: Option<WinchFacts>,
+}
+
+/// What `0x5561F0` reads of the winch owner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WinchFacts {
+    /// `+0x140`
+    pub state: u32,
+    /// `+0x15C`: the record's `Length`.
+    pub length: f32,
+    /// `+0x1DC`: the winch bone in the world.
+    pub point: Vec3,
+    /// `0x443620`: where the cable ends, and how fast that moves (the owner's slots `+0x3C`, `+0x4C`).
+    pub hook: Vec3,
+    pub hook_velocity: Vec3,
+    /// `+0x170`: the cargo, 0 for none.
+    pub cargo: u32,
+    /// The cargo's owner (`0x432740`), `None` when the cargo has none.
+    pub load: Option<Load>,
+}
+
+/// A winch's cargo as `0x5561F0` and `0x549650` read it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Load {
+    /// Its slots `+0x3C` (place) and `+0x4C` (velocity).
+    pub pos: Vec3,
+    pub velocity: Vec3,
+    /// Its slot `+0x60`.
+    pub mass: f32,
+    /// `0x4315F0`: the size of its box on each axis.
+    pub size: Vec3,
 }
 
 /// The pilot's record (`inner + 0x960`).
@@ -100,6 +132,14 @@ pub struct Pilot {
     pub last_heading: f32,
     /// The answer of the query `0x54A7D0` sent the frame before (`+0x30`): the point was not free.
     pub blocked_before: bool,
+    /// `+0xA4`..`+0xAC`: where the winch's cable ends (his place without a winch).
+    pub hook: Vec3,
+    /// `+0xB0`..`+0xB8`: the winch bone in the world (his place without a winch).
+    pub winch_point: Vec3,
+    /// `+0xBC`: the winch's cargo, 0 for none.
+    pub cargo: u32,
+    /// `+0xC0`: the winch's `Length`, 0 without a winch.
+    pub rope: f32,
 }
 
 /// `+0x58`, `+0x5C`, `+0x60` and `+0x7C` in [`Pilot::tuning`].
@@ -129,8 +169,8 @@ impl Pilot {
         p
     }
 
-    /// `0x5561F0`: what the record learns of the helicopter every frame. Not ported: the winch (the owner's `+0x140`,
-    /// `+0x170`) and the owner's speed slot `+0x64` (`+0x1C`, read only by `0x54A230`).
+    /// `0x5561F0`: what the record learns of the helicopter every frame, its winch's words included ([`Self::winch`]).
+    /// Not ported: the owner's speed slot `+0x64` (`+0x1C`, read only by `0x54A230`).
     pub fn update(&mut self, f: &HeliFacts, dt: f32, world: &mut dyn MindWorld) {
         let [x, y, z] = axes(f.rotation);
         self.speed = [f.velocity.dot(x), f.velocity.dot(y), f.velocity.dot(z)];
@@ -140,8 +180,15 @@ impl Pilot {
         self.prev_y = self.y;
         self.flags &= 0xF1;
         self.y = f.pos.y;
+        self.winch_point = f.pos;
+        self.hook = f.pos;
+        self.rope = 0.0;
         self.flags &= 0xDF;
+        self.cargo = 0;
         self.scale = 1.0;
+        if let Some(w) = f.winch {
+            self.winch(f, &w, world);
+        }
         if let Some(g) = f.ground {
             self.ground = g;
         }
@@ -157,6 +204,47 @@ impl Pilot {
             self.tuning[HEIGHT] = t[2];
         }
         self.last_heading = heading_of(f.rotation);
+    }
+
+    /// `0x5565C2`–`0x556936`: the record's winch words. Bit 2 a cable out (deployed or deploying), bit 1 a cargo on it,
+    /// bit 3 that cargo being taken in; with a cargo his height is its bottom's (the helicopter's less `Length` and three
+    /// quarters of the cargo's largest size) and his share of the controls less by its mass; bit 5 the cargo (or the
+    /// cable's end) hangs still under him.
+    fn winch(&mut self, f: &HeliFacts, w: &WinchFacts, world: &mut dyn MindWorld) {
+        self.winch_point = w.point;
+        self.rope = w.length;
+        self.hook = w.hook;
+        if w.state == 1 || w.state == 2 {
+            self.flags |= 4;
+        }
+        if w.cargo != 0 {
+            self.flags |= 2;
+            if w.state == 3 {
+                self.flags |= 8;
+            }
+            self.cargo = w.cargo;
+            let Some(load) = w.load else {
+                // `0x55684D`: a cargo whose owner is gone: the pilot presses `SecondarySwitch` twice (`0x56B790`)
+                world.unported("0x55684D: the pilot's two presses for a winch cargo that has no owner", 0x55_684D);
+                return;
+            };
+            let share = (load.mass * 0.001).min(1.0);
+            self.scale = 0.8 - share * 0.2;
+            let largest = load.size.x.max(load.size.y).max(load.size.z);
+            self.y = f.pos.y - w.length - largest * 0.75;
+            let dv = load.velocity - f.velocity;
+            let (dx, dz) = (load.pos.x - w.point.x, load.pos.z - w.point.z);
+            if dv.length_squared() < 16.0 && dz * dz + dx * dx < 4.0 {
+                self.flags |= 0x20;
+            }
+        } else if self.flags & 4 != 0 {
+            self.y = f.pos.y - w.length;
+            let dv = w.hook_velocity - f.velocity;
+            let (dx, dz) = (w.hook.x - f.pos.x, w.hook.z - f.pos.z);
+            if dv.length_squared() < 1.0 && dz * dz + dx * dx < 4.0 {
+                self.flags |= 0x20;
+            }
+        }
     }
 }
 
@@ -563,6 +651,100 @@ pub fn takeoff(pilot: Option<&Pilot>, f: Option<&HeliFacts>, kind: u8, out: &mut
     }
 }
 
+/// The goal `HeliDeliver` works for (the agent's `+0x7F4`): its place (`+0x08`) and the cargo's drop height (`+0x3C`,
+/// 0.0 for a goal that gives none: a `MoveTo`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeliverGoal {
+    pub at: Vec3,
+    pub height: f32,
+}
+
+/// `0x549650`, `HeliDeliver` (the action of `Ai.Deliver`'s goal 0x1A and of a pilot's `MoveTo`): with a cargo on the winch
+/// (record bit 1) he flies the cargo to the goal and lets it go (`SecondarySwitch` twice, `0x56B790`) where it will
+/// land on the place; without one (`0x549560`) he flies on ahead. Always goes on (2).
+pub fn deliver(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal: Option<DeliverGoal>, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
+    if kind != PILOT_KIND {
+        return Outcome::Done;
+    }
+    let (Some(p), Some(f)) = (pilot, f) else { return Outcome::Done };
+    // `0x549675`: no goal is 4
+    let Some(g) = goal else { return Outcome::Failed };
+    if turns_in_place(p, world) {
+        return Outcome::Goes;
+    }
+    let mut fly = Fly { p, f, dt: 0.0, out, world };
+    if fly.p.flags & 2 == 0 {
+        // `0x549560`: straight ahead, 1000 m (`0xDFDDC8`) at his height
+        fly.p.flags &= 0xBF;
+        let (s, c) = sin_cos(heading_of(f.rotation));
+        let ahead = Vec3::new(f.pos.x + s * 1000.0, f.pos.y, f.pos.z + c * 1000.0);
+        fly.fly_to(ahead, 1.0);
+        return Outcome::Goes;
+    }
+    let release = |fly: &mut Fly| {
+        fly.post(SECONDARY_SWITCH, 1.0);
+        fly.post(SECONDARY_SWITCH, 1.0);
+    };
+    if g.height == 0.0 {
+        // `0x549A57`: to the place by the winch bone; there, steady and low enough, the cargo goes
+        let (dx, dz) = (g.at.x - fly.p.winch_point.x, g.at.z - fly.p.winch_point.z);
+        let far = (dz * dz + dx * dx).sqrt();
+        if far > f.radius {
+            fly.p.to_heading = heading_of(f.rotation);
+            fly.fly_to(g.at, 1.0);
+            return Outcome::Goes;
+        }
+        // `0x549AF6`: the goal's own height (`+0xD8`, when its `+0xE8` bit 4 is set) is not read: taken 0
+        if fly.p.flags & 0x20 != 0 && far <= 2.0 && fly.p.agl <= 0.0 {
+            release(&mut fly);
+            let floor = fly.p.tuning[FLOOR];
+            fly.hold(floor, true);
+            return Outcome::Goes;
+        }
+        fly.toward(g.at, 1.0);
+        return Outcome::Goes;
+    }
+    // `0x5496BD`: the cargo's place and velocity (his own without its owner)
+    let (cargo, v) = match f.winch.and_then(|w| w.load) {
+        Some(l) => (l.pos, Vec3::new(l.velocity.x, f.velocity.y, l.velocity.z)),
+        None => (f.pos, f.velocity),
+    };
+    let (dx, dz) = (g.at.x - f.pos.x, g.at.z - f.pos.z);
+    let way = Vec3::new(dx, 0.0, dz).normalize_or_zero();
+    let flat2 = dx * dx + dz * dz;
+    let flat = flat2.sqrt();
+    let lead = (flat * 0.75).min(50.0);
+    let base = Vec3::new(f.pos.x, g.at.y, f.pos.z);
+    if flat > 10.0 {
+        fly.fly_to(base + way * lead, 1.0);
+    } else {
+        fly.toward(g.at, 1.0);
+    }
+    // `0x5498BD`: where the cargo lands if let go now, falling `h` at 2/9 s² a metre (`0xBEB8D4`)
+    let h = cargo.y - g.at.y;
+    let t = (h * 0.222_222_22).sqrt();
+    let lands = Vec3::new(f.pos.x + v.x * t, f.pos.y, f.pos.z + v.z * t);
+    let slow = v.z * v.z + v.x * v.x < 1.0;
+    let near = |a: Vec3| {
+        let (x, z) = (a.x - g.at.x, a.z - g.at.z);
+        z * z + x * x
+    };
+    let drop = if slow && near(cargo) < 25.0 {
+        true
+    } else {
+        let toward = dz * v.z + dx * v.x > 0.0;
+        let past = (g.at.z - lands.z) * v.z + (g.at.x - lands.x) * v.x + (g.at.y - lands.y) * 0.0 < 0.0;
+        toward && past && h < 20.0 && flat2 < 900.0 && near(lands) < 225.0
+    };
+    if drop {
+        release(&mut fly);
+    }
+    Outcome::Goes
+}
+
+/// `0x56B790`: the press `SecondarySwitch` (`0xB422F25E`) of 1.0 for the helicopter (its winch's handler `0x445830`).
+const SECONDARY_SWITCH: u32 = 0xB422_F25E;
+
 /// `0x548FC0`, `HeliIdle`: no record yet (the agent's update makes it after the think) is done; otherwise he stays where
 /// he is: forward, right and yaw 0 and the climb that keeps him up.
 pub fn idle(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
@@ -619,6 +801,7 @@ mod tests {
             ground: Some(0.0),
             flight: Some([10.0, 30.0, 15.0]),
             tuning: Some([10.0, 80.0, 20.0, 30.0, 20.0, 5.0, 1.0, 0.0, 20.0]),
+            winch: None,
         }
     }
 
