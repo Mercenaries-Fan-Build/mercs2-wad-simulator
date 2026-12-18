@@ -3164,7 +3164,6 @@ impl Mercs2Game {
                         .is_some_and(|(_, w)| w[1] != mercs2_engine::game_world::rider_state::SEATED)
                 };
                 let input_on = !in_transit && self.script_host.borrow().player().roster.local().is_none_or(|p| p.input_enabled);
-                let (mx, my) = if input_on { inp.move_vec() } else { (0.0, 0.0) };
                 // This frame's input record (`FUN_004FB270`), for the state's mapper and its camera,
                 // read under the state's mask: the vehicle state's while seated, else the on-foot
                 // state's (`FUN_006AA740`).
@@ -3188,7 +3187,7 @@ impl Mercs2Game {
                 // the vehicle's controls when the seat is a control seat; the fixed step drives the
                 // vehicle and the link solve puts the hero at the seat (`link_tree::solve`). ──
                 use mercs2_engine::script::EngineHost;
-                use mercs2_engine::vehicle::{CommandRecord, Seats, Vehicle, VehicleClass, VehicleControls};
+                use mercs2_engine::vehicle::{Seats, Vehicle, VehicleClass, VehicleControls};
                 let use_edge = input_on && inp.held(Action::Use) && !self.use_prev;
                 self.use_prev = inp.held(Action::Use);
                 let hero = self.script_host.borrow().local_character();
@@ -3293,18 +3292,8 @@ impl Mercs2Game {
                             "ControllerCar" => map::map_car(&record, v.handle, hero, false),
                             "ControllerBoat" => map::map_boat(&record, v.handle),
                             "ControllerHelicopter" => map::map_helicopter(&record, v.handle),
-                            // The tank's records (`FUN_00699B40`, `map::map_tank`) go to a handler that
-                            // is not read; the tank keeps the stick's throttle and brake, through the
-                            // car handler that stands in for its own.
-                            "ControllerTank" => {
-                                let post = |id, payload| CommandRecord::new(v.handle, id, payload);
-                                let handbrake = if input_on && inp.held(Action::Jump) { 1.0 } else { 0.0 };
-                                use mercs2_engine::vehicle::cmd;
-                                map::Mapped {
-                                    commands: vec![post(cmd::ACCELERATE, my.max(0.0)), post(cmd::REVERSE, (-my).max(0.0)), post(cmd::TURN, -mx), post(cmd::HANDBRAKE, handbrake)],
-                                    camera: Vec::new(),
-                                }
-                            }
+                            // The tank's records go to its owner's command slot `0x441900` (`HavokGame::tank_command`).
+                            "ControllerTank" => map::map_tank(&record, v.handle, hero),
                             // `ControllerLW` (`FUN_006992D0`) and `ControllerLadder` (`FUN_0069A430`)
                             // are not read.
                             other => panic!("[vehicle] 0x{:08X}: no mapper for a {other} seat", v.handle),
