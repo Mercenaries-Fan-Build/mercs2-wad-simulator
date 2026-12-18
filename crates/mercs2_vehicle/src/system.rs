@@ -89,8 +89,20 @@ pub fn boat_transform_system(world: &mut World, physics: &mercs2_physics::hkp::H
 /// take them, for the seated rider's steering, which stands in for the ring's other subscriber
 /// `0x5402B0`.
 fn pump_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<Vec<CommandRecord>, String> {
+    Ok(pump_ring_with_winch(world, ring, channel)?.0)
+}
+
+/// [`pump_ring`], also handing back the records the winch owner's handler `0x445830` takes (its two ids, for a
+/// helicopter): the owner sits on the same guid as the aircraft owner, whose handler `0x4396C0` does not take them.
+fn pump_ring_with_winch(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<(Vec<CommandRecord>, Vec<CommandRecord>), String> {
     let records = ring.drain_channel(channel);
     let mut cars = Vec::new();
+    let mut winch = Vec::new();
+    for rec in &records {
+        if matches!(rec.id, crate::winch::msg::SECONDARY_SWITCH | crate::winch::msg::RETRACT) {
+            winch.push(*rec);
+        }
+    }
     for rec in records {
         for (veh, ctrl, rt) in world.query::<(&Vehicle, &mut VehicleControls, Option<&VehicleRuntime>)>().iter() {
             if veh.handle != rec.target {
@@ -110,7 +122,7 @@ fn pump_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<V
             }
         }
     }
-    Ok(cars)
+    Ok((cars, winch))
 }
 
 /// Pump the car/tank control ring (`0x011C0230`) for the drive model's subscriber channel: the records
@@ -132,7 +144,9 @@ pub fn pump_boat_heli_ring(world: &mut World, ring: &mut CommandRing, channel: u
     no_car_records("boat", pump_ring(world, ring, channel)?)
 }
 
-/// Pump the helicopter control ring (`0x011BF450`).
-pub fn pump_helicopter_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<(), String> {
-    no_car_records("helicopter", pump_ring(world, ring, channel)?)
+/// Pump the helicopter control ring (`0x011BF450`). The records for the winch owners' handler come back, in order.
+pub fn pump_helicopter_ring(world: &mut World, ring: &mut CommandRing, channel: u8) -> Result<Vec<CommandRecord>, String> {
+    let (cars, winch) = pump_ring_with_winch(world, ring, channel)?;
+    no_car_records("helicopter", cars)?;
+    Ok(winch)
 }
