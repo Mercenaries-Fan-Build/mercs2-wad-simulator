@@ -78,6 +78,7 @@ pub mod portindex;
 pub mod prx;
 pub mod rtti;
 pub mod starts;
+pub mod tables;
 pub mod wadscripts;
 pub mod xbox;
 pub mod xdvdfs;
