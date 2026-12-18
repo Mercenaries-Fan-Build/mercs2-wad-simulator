@@ -19,7 +19,6 @@ use crate::audio::AudioEngine;
 use mercs2_core::glam::Vec3;
 use mercs2_core::{EventBus, PhysicsQuery, World};
 use crate::physics::StaticCollision;
-use crate::vehicle::DonutLut;
 
 /// `guid`'s RuntimeNodeHealth row: the one it has, else a full one from its `NodeHealth` rows (its own, else its
 /// template's). The exe builds it when the object's activation completes (`FUN_004CFED0`); the port when it is first read.
@@ -43,8 +42,6 @@ pub struct GameplaySystems {
     ///
     /// [`take_impacts`]: GameplaySystems::take_impacts
     weapons: crate::combat::WeaponSystem,
-    /// The vehicle steering donut sine-LUT (built once).
-    lut: DonutLut,
     /// Shared audio engine — the loop ticks the SAME engine the Lua `Sound.*` cues into.
     audio: Rc<RefCell<AudioEngine>>,
     /// Per-model destruction machines + HIER. Empty until a loader populates it (see
@@ -76,8 +73,6 @@ pub struct GameplaySystems {
     lamp_channel: u8,
     /// The calls of `FUN_00514250` the last pump's batch holds ([`crate::vehicle::lamps::scan_batch`]).
     lamp_calls: Vec<crate::vehicle::lamps::LampCall>,
-    /// Each tank's actor `+0x28` (`FUN_00441900`: the `0x7D3B632C` payload, 0 on `0x6C5F1491`).
-    tank_throttle: std::collections::HashMap<u32, f32>,
     /// The vehicles' lamp flag bytes (the `RuntimeVehicleInventory` record's first byte, bits 3 and 5).
     lamp_flags: std::collections::HashMap<u32, u8>,
     /// The entity-key world, shared with the script host ([`crate::script_host::GameScriptHost::guids`]): the
@@ -200,7 +195,6 @@ impl GameplaySystems {
             physics: StaticCollision::new(Vec::new()),
             bus: EventBus::new(),
             weapons: crate::combat::WeaponSystem::default(),
-            lut: DonutLut::new(),
             audio,
             destruction: crate::destruction::DestructionStore::new(),
             part_messages: Vec::new(),
@@ -213,7 +207,6 @@ impl GameplaySystems {
             car_commands: Vec::new(),
             lamp_channel,
             lamp_calls: Vec::new(),
-            tank_throttle: std::collections::HashMap::new(),
             lamp_flags: std::collections::HashMap::new(),
             guids,
             delete_queue: Rc::new(RefCell::new(mercs2_core::delete_queue::DeleteQueue::default())),
@@ -867,29 +860,20 @@ impl GameplaySystems {
     }
 
     /// `FUN_00514250` for each call the pump's scan queued: the owner's kind and inputs (a car or bike: the Havok
-    /// world's actor, [`crate::havok::HavokGame::car_lamp_inputs`]; a tank: its ECS body and the throttle word the
-    /// ring set), the rule ([`crate::vehicle::lamps::lamp_wanted`]) and the change-only flag byte; the switches
-    /// `(key, part, on)` it sends to `0x5139D0`. Any other owner kind returns at once, as the exe does.
-    pub fn run_lamp_calls(&mut self, world: &World, havok: &mercs2_physics::hkp::HavokWorld, game: &crate::havok::HavokGame) -> Vec<(u32, u32, bool)> {
-        use crate::vehicle::lamps::{apply_wanted, lamp_wanted, OwnerInputs, TrackedInputs};
+    /// world's actor, [`crate::havok::HavokGame::car_lamp_inputs`]; a tank: its Havok actor's throttle and body,
+    /// [`crate::havok::HavokGame::tank_lamp_inputs`]), the rule ([`crate::vehicle::lamps::lamp_wanted`]) and the
+    /// change-only flag byte; the switches `(key, part, on)` it sends to `0x5139D0`. Any other owner kind returns at
+    /// once, as the exe does.
+    pub fn run_lamp_calls(&mut self, havok: &mercs2_physics::hkp::HavokWorld, game: &crate::havok::HavokGame) -> Vec<(u32, u32, bool)> {
+        use crate::vehicle::lamps::{apply_wanted, lamp_wanted, OwnerInputs};
         let mut out = Vec::new();
         for call in std::mem::take(&mut self.lamp_calls) {
             let inputs = if let Some(w) = game.car_lamp_inputs(havok, call.key) {
                 OwnerInputs::Wheeled(w)
+            } else if let Some(t) = game.tank_lamp_inputs(havok, call.key) {
+                OwnerInputs::Tracked(t)
             } else {
-                let mut tank = None;
-                for (veh, xf, body) in world.query::<(&crate::vehicle::Vehicle, &mercs2_core::Transform, &crate::vehicle::ChassisBody)>().iter() {
-                    if veh.handle == call.key && veh.class == crate::vehicle::VehicleClass::Tank {
-                        tank = Some(TrackedInputs {
-                            throttle: self.tank_throttle.get(&call.key).copied().unwrap_or(0.0),
-                            forward_speed: body.linvel.dot(xf.rotation * Vec3::Z),
-                        });
-                    }
-                }
-                match tank {
-                    Some(t) => OwnerInputs::Tracked(t),
-                    None => continue,
-                }
+                continue;
             };
             let (brake, reverse) = lamp_wanted(inputs, call.param_1, call.off);
             let flags = self.lamp_flags.entry(call.key).or_insert(0);
@@ -1078,29 +1062,16 @@ impl GameplaySystems {
         mercs2_player::player_roster_system(world, player, |_| None, dt);
         // Roster tick A's PlayerReticleUpdate (`0x006A0A56`): the last reticle ray's answer, this frame's submitted.
         self.reticle_pass(world, player, &frame.links.borrow(), dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
-        let phys: &dyn PhysicsQuery = &self.physics;
-        // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers; a car's go to its
-        // owner's slot `0x437300` from the runtime ([`Self::take_car_commands`]).
+        // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers; a car's and a tank's go to
+        // their owner's slot (`0x437300`, `0x441900`) from the runtime ([`Self::take_car_commands`]).
         let [car, boat, heli] = &mut self.rings;
         let cars = crate::vehicle::pump_car_ring(world, &mut car.0, car.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         self.car_commands.extend(cars);
         // `FUN_00514120`: its own subscriber of the same ring, scanned per batch.
         let batch = car.0.drain_channel(self.lamp_channel);
-        for rec in &batch {
-            match rec.id {
-                crate::vehicle::cmd::ACCELERATE => {
-                    self.tank_throttle.insert(rec.target, rec.payload);
-                }
-                crate::vehicle::cmd::CLEAR_CONTROLS => {
-                    self.tank_throttle.insert(rec.target, 0.0);
-                }
-                _ => {}
-            }
-        }
         self.lamp_calls.extend(crate::vehicle::lamps::scan_batch(&batch));
         crate::vehicle::pump_boat_heli_ring(world, &mut boat.0, boat.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
-        crate::vehicle::drive_step_system(world, phys, &self.lut, dt);
         // Instance tick (not the static `update`) so the impact channel accumulates for draining. The rounds'
         // host is built from the shared GuidMap (borrowed per call) for this step and lends the delete queue it keeps.
         if let Err(e) = self.weapon_pass(world, &*player, frame, water, damage, dt) {
@@ -1252,11 +1223,6 @@ mod tests {
         assert!(gp.run_front_lamp(0x4000_3333, msg(3), DRIVER, 0).is_empty(), "a vehicle with no rows does nothing");
     }
 
-    /// The wired vehicle system **acts**: a throttled tank (a car's drive is the Havok world's) spawned into the World moves forward when
-    /// driven purely through `GameplaySystems::tick` (which runs `drive_step_system` over the shared
-    /// `StaticCollision`). This is the end-to-end proof that the engine→system→entity edge is live —
-    /// spawn a fleet entity, tick the bundle, the entity moves. (Spawns are Lua/population-driven at
-    /// runtime; here we spawn directly to exercise the wire.)
     /// **The frame-loop wire.** A destroyed vehicle loses its governed geometry when driven purely
     /// through `GameplaySystems::tick` — no direct call to `destruction_system`. Destruction runs
     /// after the weapon system, so a kill this step is reflected the same step.
