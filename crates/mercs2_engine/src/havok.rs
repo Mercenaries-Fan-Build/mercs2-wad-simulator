@@ -6554,7 +6554,7 @@ impl HavokGame {
                     self.phantom_physics_off(world, p)?;
                     let _ = ecs.insert_one(e, PhysicsOff);
                 }
-                Err(_) => println!("[unported] Object.{}Physics: entity {e:?} has no car or human owner in this game's Havok world (0x5D0650 slots +0x1C/+0x90/+0x20 of its owner kind are not read); nothing is switched", if on { "Enable" } else { "Disable" }),
+                Err(_) => println!("[unported] 0x005D0650 Object.{}Physics: entity {e:?} has no car or human owner in this game's Havok world (0x5D0650 slots +0x1C/+0x90/+0x20 of its owner kind are not read); nothing is switched", if on { "Enable" } else { "Disable" }),
             }
         }
         Ok(())
