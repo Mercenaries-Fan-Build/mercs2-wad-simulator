@@ -133,7 +133,7 @@ pub fn terrainmesh_from_container(
 /// from its authored Havok mesh here.
 /// `Ok(None)` when the container has no `PHY2` or no complete collider. A `PHY2` that does not parse is an
 /// `Err` naming the model's hash.
-fn authored_collision_from_container(hash: u32, container: &[u8]) -> Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String> {
+fn authored_collision_from_container(hash: u32, container: &[u8]) -> AuthoredTris {
     let Some(body) = mercs2_formats::ucfx::extract_chunk_body(container, b"PHY2") else { return Ok(None) };
     let named = |e: String| format!("model 0x{hash:08X}'s PHY2 does not parse: {e}");
     let pf = mercs2_formats::havok::parse_phy2_body(&body).map_err(named)?;
@@ -182,10 +182,13 @@ pub fn node_places(rig: &[mesh::BoneRig]) -> Vec<(u32, [[f32; 4]; 4])> {
     (0..rig.len()).map(|i| (rig[i].name_hash, place(i, rig, &mut places).to_cols_array_2d())).collect()
 }
 
+/// A model's authored collider: its triangles (`Ok(None)` for none), or the error of a `PHY2` that does not parse.
+type AuthoredTris = Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String>;
+
 /// Authored PHY2 collision for a streamed PROP model, by hash: extract its resident UCFX container (the
 /// primary/sub model ASET block) and triangulate its `PHY2` convex/box shapes (see
 /// [`authored_collision_from_container`]). `None` = no complete authored collider → NO collision.
-fn load_authored_collision(w: &mut wad::Wad, hash: u32) -> Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String> {
+fn load_authored_collision(w: &mut wad::Wad, hash: u32) -> AuthoredTris {
     // A hash the archive does not hold has no authored collider (unchanged from the `.ok()?` it replaces).
     let Ok(container) = wad::extract_container(w, hash) else { return Ok(None) };
     authored_collision_from_container(hash, &container)
@@ -2752,7 +2755,7 @@ enum AssetReady {
         tiny: Option<TinyStandIn>,
         /// Its authored collision ([`load_authored_collision`]) and its render-node sphere: both read
         /// the block the model is in.
-        collision: Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String>,
+        collision: AuthoredTris,
         node: NodeSource,
         sphere: Option<mercs2_formats::render_node::Sphere>,
         /// Its container's Havok model ([`crate::havok::UnitModel::from_container`]).
@@ -3101,7 +3104,7 @@ pub struct StreamingWorld {
     /// no complete authored collider, so the unit gets NO collision — retail authored none (faithful) or
     /// its static mesh is an undecoded decode-gap. Never a render-mesh substitute. Computed once per
     /// model hash — the model→PHY2 linkage is the `PHY2` sub-chunk inside the model's UCFX container.
-    phy2_local: std::collections::HashMap<u32, Result<Option<Vec<[mercs2_core::glam::Vec3; 3]>>, String>>,
+    phy2_local: std::collections::HashMap<u32, AuthoredTris>,
     /// Ordered log of the per-unit collision deltas produced this step (a PROP/building unit woke/loaded →
     /// `Insert`, or hibernated/unloaded → `Remove`), keyed per streamed unit (see `prop_key`). The
     /// consumer drains it each tick via [`take_collision_ops`](Self::take_collision_ops)
