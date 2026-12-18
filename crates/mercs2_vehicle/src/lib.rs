@@ -45,6 +45,7 @@ pub mod camera;
 pub mod command;
 pub mod components;
 pub mod controls;
+pub mod heli;
 pub mod hijack;
 pub mod lamps;
 pub mod lua_surface;
