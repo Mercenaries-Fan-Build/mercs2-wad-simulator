@@ -38,6 +38,12 @@ use mercs2_physics::hkp::HavokWorld;
 /// The seat kind of a gun seat ([`crate::ai::SeatController::Weapon`]).
 pub const SEAT_GUN_KIND: u8 = 7;
 
+/// Whether a seated agent of this seat kind holds the seat's gun as his weapon: a gunner (`SEAT_GUN_KIND`) and the
+/// helicopter pilot (`heli::PILOT_KIND`, whose target list `0x54B1D0` indexes by `[agent+0x4E8]`).
+pub fn seat_has_gun(kind: u8) -> bool {
+    kind == SEAT_GUN_KIND || kind == crate::ai::heli::PILOT_KIND
+}
+
 /// The eyes' height over the feet (`0xBEAE28`, added to the place of the agent at `0x562C7C`).
 const EYES: f32 = 1.3;
 /// The hard point of someone's model that is looked at and aimed at (`Perception` `HardPoint` of every human template
@@ -466,7 +472,7 @@ pub fn think(
         agent.sits(seated.map_or(0, |s| s.0), seated.map_or(KIND_ON_FOOT, |s| s.1.kind()));
         // A gunner's weapon is the seat's gun (`TurretAttack`, `0x5511C0`), which `join_soldier_guns` puts in his
         // RuntimeInventory `equipped_vehicle` while he sits in it; his rifle is not his weapon there.
-        let weapon = if seated.is_some_and(|s| s.1.kind() == SEAT_GUN_KIND) {
+        let weapon = if seated.is_some_and(|s| seat_has_gun(s.1.kind())) {
             gun_of(world, guids, stream, me.entity)
         } else {
             weapon_of(world, guids, stream, me.entity)
