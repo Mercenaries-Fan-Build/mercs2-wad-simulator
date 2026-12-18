@@ -263,7 +263,7 @@ mod tests {
         assert!(ai.take_goal(7, true, 1) && !ai.take_goal(7, true, 1));
         ai.enable(7, true, true);
         ai.enable(7, true, false);
-        let inputs = |_: u32| -> Result<AgentInputs, String> { Ok(AgentInputs { transform: None, anchor: None, seat: None }) };
+        let inputs = |_: u32| -> Result<AgentInputs, String> { Ok(AgentInputs { transform: None, anchor: None, seat: None, perception: None, carrier: 0, carrier_perception: None }) };
         let mut rng = mercs2_core::random::Lcg::game();
         let mut build = AgentBuild { rng: &mut rng, inputs: &inputs };
         ai.request_full_agent(7, AgentReadiness::NotReady, &mut build).unwrap();
@@ -283,7 +283,7 @@ mod tests {
     fn a_state_said_before_he_has_an_agent_is_kept() {
         let mut ai = AiWorld::new();
         assert!(ai.set_state(7, "NoGrenades", true) && !ai.set_state(7, "NoSuchFlag", true));
-        let inputs = |_: u32| -> Result<AgentInputs, String> { Ok(AgentInputs { transform: None, anchor: None, seat: None }) };
+        let inputs = |_: u32| -> Result<AgentInputs, String> { Ok(AgentInputs { transform: None, anchor: None, seat: None, perception: None, carrier: 0, carrier_perception: None }) };
         let mut rng = mercs2_core::random::Lcg::game();
         ai.request_full_agent(7, AgentReadiness::Ready, &mut AgentBuild { rng: &mut rng, inputs: &inputs }).unwrap();
         let handle = ai.state_record(7).and_then(|r| r.agent).unwrap();
