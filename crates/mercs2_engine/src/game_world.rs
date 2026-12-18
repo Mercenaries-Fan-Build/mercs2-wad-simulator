@@ -8998,6 +8998,17 @@ impl StreamingWorld {
                 }
             }
         }
+        // A tank's links and actor by the tank owner's build slot `0x441BB0`, which the Havok step puts in the world
+        // (`HavokGame::sync_tanks`). A placed one whose tank cannot be built has no body: one line.
+        if class == crate::vehicle::VehicleClass::Tank {
+            match self.tank(key, model, (o.pos, o.quat)) {
+                Ok(built) => {
+                    let _ = world.insert_one(e, built);
+                }
+                Err(e) if runtime => return Err(format!("spawned tank 0x{key:08X}: {e}")),
+                Err(why) => println!("[havok] placed tank 0x{key:08X} has no body: {why}"),
+            }
+        }
         // The door controllers of a car's `Door` records are built as its activation completes
         // (`FUN_006682F0` -> `FUN_00683D70`) and pose its door nodes with the wheels ([`Self::animate`]).
         // Other classes' nodes are posed by their own systems (rotors, turrets), which a runtime pose would overwrite.
@@ -9525,6 +9536,33 @@ impl StreamingWorld {
         self.unit_groups.insert(unit, build.groups);
         crate::havok::built_crash_properties(&m.physics, &mut build.bodies, &crashable).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
         Ok(crate::havok::CarBuilt { build, template: records.physics })
+    }
+
+    /// The tank entity `key` on `model` at `at`: the tank owner's build slot `0x441BB0` ([`crate::havok::tank`]) with its
+    /// template's `_TankPhysics` record, the model's intact node-enable table, the entity's physics rows and its system
+    /// groups from the world's counter; then the common owner setup's crash properties (`0x432060`) from the entity's
+    /// `PhysicsPropertyCrashable` rows.
+    fn tank(&mut self, key: u32, model: u32, at: ([f32; 3], [f32; 4])) -> Result<crate::havok::TankBuilt, String> {
+        let o = self.catalog.get(key).copied().ok_or_else(|| format!("tank 0x{key:08X} is not catalogued"))?;
+        let template = o.parent;
+        let record = *self.templates.tanks.get(&template).ok_or_else(|| format!("template 0x{template:08X} has no _TankPhysics record"))?;
+        let m = self.havok_model(model)?.ok_or_else(|| format!("model 0x{model:08X} has no PHY2 to build a tank from"))?;
+        let enable = m.enable_bits(&m.intact);
+        let unit = prop_key(key);
+        let held = self.unit_groups.get(&unit).copied();
+        let crashable = self.catalog.crashable(key, &self.templates)?;
+        let mut build = {
+            let counter = self.group_counter.clone();
+            let mut counter = counter.borrow_mut();
+            // DEPARTURE: retail's PendingSceneObject bit 3 is there only when the activation completes from the pending
+            // queue, as a runtime spawn's does while its model is not resident (the AMX30 of `driving/tank_body_dump`);
+            // the port completes a runtime spawn at once, so it takes the bit as set for every runtime spawn.
+            crate::havok::tank(&record, &m, key, &o.physics, (crate::havok::placed_entity_matrix(at.0, at.1), enable), crate::havok::groups(held, &mut counter), o.runtime)
+        }
+        .map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        self.unit_groups.insert(unit, build.groups);
+        crate::havok::built_crash_properties(&m.physics, &mut build.bodies, &crashable).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        Ok(crate::havok::TankBuilt(build))
     }
 
     /// Give `e` the seats `template`'s `SeatLink` records name, each at its node of `model`, and the
