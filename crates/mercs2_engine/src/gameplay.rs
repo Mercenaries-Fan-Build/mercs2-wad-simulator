@@ -741,7 +741,7 @@ impl GameplaySystems {
             }
             if let Some(u) = t.unported {
                 if self.fire_reported.borrow_mut().insert(u.address) {
-                    println!("[unported] FUN_0051A740 0x{:08X}: {} (weapon 0x{:08X}, owner 0x{:08X}): the tick ends there", u.address, u.what, t.weapon, t.owner);
+                    println!("[unported] 0x{:08X} FUN_0051A740: {} (weapon 0x{:08X}, owner 0x{:08X}): the tick ends there", u.address, u.what, t.weapon, t.owner);
                 }
             }
         }
@@ -815,21 +815,21 @@ impl GameplaySystems {
             }
             if tick.hit_object != 0 && self.reticle_reported.insert(0x006A_270D) {
                 println!(
-                    "[unported] PlayerReticleUpdate 0x006A270D..0x006A2786: the reticle ray hit 0x{:08X}; the part under the reticle (0x00638740, 0x00649F00, the PhysicsActor answering 6, 0x00433690, 0x0041D3C0, 0x00690D10; stream weapons) is not ported: +0x120 stays the 0 written at 0x006A2703",
+                    "[unported] 0x006A270D PlayerReticleUpdate (..0x006A2786): the reticle ray hit 0x{:08X}; the part under the reticle (0x00638740, 0x00649F00, the PhysicsActor answering 6, 0x00433690, 0x0041D3C0, 0x00690D10; stream weapons) is not ported: +0x120 stays the 0 written at 0x006A2703",
                     tick.hit_object
                 );
             }
             if let Some(d) = tick.acquisition {
                 if self.reticle_reported.insert(0x006A_2C30) {
                     println!(
-                        "[unported] PlayerReticleUpdate 0x006A2AD8: the screen-space acquisition FUN_006A2C30(player 0x{:X}, {d}) (stream weapons) is not ported: it answers no object",
+                        "[unported] 0x006A2AD8 PlayerReticleUpdate: the screen-space acquisition FUN_006A2C30(player 0x{:X}, {d}) (stream weapons) is not ported: it answers no object",
                         p.guid
                     );
                 }
             }
             if tick.grapple && self.reticle_reported.insert(0x006A_2B39) {
                 println!(
-                    "[unported] PlayerReticleUpdate 0x006A2B39..0x006A2BD2: the grapple target of character 0x{character:08X} (GrappleParameters 0x017BE848, PhysicsActor +0x2F4 / +0x224, FUN_006A2420; no stream assigned) is not held: taken as no GrappleParameters row, +0x15C and +0x160 cleared (0x006A2C00)"
+                    "[unported] 0x006A2B39 PlayerReticleUpdate (..0x006A2BD2): the grapple target of character 0x{character:08X} (GrappleParameters 0x017BE848, PhysicsActor +0x2F4 / +0x224, FUN_006A2420; no stream assigned) is not held: taken as no GrappleParameters row, +0x15C and +0x160 cleared (0x006A2C00)"
                 );
             }
         }
@@ -968,7 +968,7 @@ impl GameplaySystems {
             }
             for (address, what) in asked.unported {
                 if self.round_reported.borrow_mut().insert(address) {
-                    println!("[unported] a state's script 0x{address:08X}: {what} (first 0x{guid:08X})");
+                    println!("[unported] 0x{address:08X} a state's script: {what} (first 0x{guid:08X})");
                 }
             }
             self.collected = asked.collected;
