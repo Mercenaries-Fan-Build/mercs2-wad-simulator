@@ -767,7 +767,7 @@ impl Mind {
         // `0x555851`: the agent's update after the think keeps the pilot's record of a helicopter seat (`0x556080`,
         // `0x5561F0`) and frees it in any other seat (`0x55581A`)
         match own.heli.filter(|_| own.start.kind == heli::PILOT_KIND) {
-            Some(f) => self.pilot.get_or_insert_with(|| heli::Pilot::new(&f, world)).update(&f, dt, world),
+            Some(f) => self.pilot.get_or_insert_with(|| heli::Pilot::new(&f, world)).update(&f, dt, &mut out, world),
             None => self.pilot = None,
         }
         self.goals.fade();
