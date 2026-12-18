@@ -513,6 +513,9 @@ pub fn think(
                 in_vehicle: agent.vehicle != 0,
                 weapon_ready: weapon.is_some(),
                 speed: me.velocity.length(),
+                // `outer + 0x1365` is `inner + 0x70D`: the agent's update clears its bit 0 every frame (`0x555807`)
+                // and the pilot's record update sets it (`0x556512`) before the plan is made
+                airborne: heli.as_ref().is_some_and(|h| h.airborne),
                 ..StartFacts::default()
             },
             seat_link: sits.is_some(),
@@ -572,10 +575,15 @@ pub fn think(
 }
 
 /// What the pilot of `vehicle` reads of it ([`crate::ai::heli::HeliFacts`]); `None` when it is no helicopter in the Havok
-/// world. INFERRED: the seated agent's turn (`inner + 0x290`) is the helicopter's, and his radius (`+0x2C0`) half his box's
-/// width.
+/// world. INFERRED: the seated agent's turn (`inner + 0x290`) is the helicopter's. His box is the helicopter's
+/// (`0x433EB0` at `0x55527F`, [`WayWorld::object`]) and his radius half its larger flat side (`0x5552FD`).
 fn heli_facts(world: &World, guids: &RefCell<GuidMap>, asks: &mut Asks, pos: Vec3, vehicle: u32) -> Option<crate::ai::heli::HeliFacts> {
-    let records = *asks.game.heli(vehicle)?.records();
+    let h = asks.game.heli(vehicle)?;
+    let records = *h.records();
+    // `0x5564F2`..`0x55651E`: in the air unless the owner's actor (`+0x140`) has been on the ground over 0.5 s
+    let airborne = !h.actor.as_ref().is_some_and(|a| a.ground_time > 0.5);
+    let b = WayWorld::object(asks, vehicle)?;
+    let radius = (b.max.x - b.min.x).max(b.max.z - b.min.z) * 0.5;
     let e = guids.borrow().entity_of(vehicle)?;
     let rotation = world.get::<&Transform>(e).ok()?.rotation;
     let velocity = world.get::<&crate::havok::BodyVelocity>(e).map_or(Vec3::ZERO, |v| v.0);
@@ -591,9 +599,10 @@ fn heli_facts(world: &World, guids: &RefCell<GuidMap>, asks: &mut Asks, pos: Vec
         pos,
         rotation,
         velocity,
-        box_min: PERSON_MIN,
-        box_max: PERSON_MAX,
-        radius: (PERSON_MAX.x - PERSON_MIN.x) * 0.5,
+        box_min: b.min,
+        box_max: b.max,
+        radius,
+        airborne,
         ground,
         water,
         flight: records.ai.map(|a| [a.max_elevation_speed, a.max_fwd_speed, a.max_right_speed]),
