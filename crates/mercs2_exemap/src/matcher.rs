@@ -11,6 +11,7 @@
 //! | `bytes` | the same masked-bytes hash (`mhash`), occurring once in each image (same Ghidra language only) |
 //! | `string` | the same referenced string, referenced by exactly one function in each image; on its own it does not accept a pair (see **corroborated** below) |
 //! | `callee` | the direct callees at the same position of an accepted pair whose call lists (in order) have the same length and agree at every position, where only two direct callees that are both function starts (keys of their image's fnsig export) form a candidate (same Ghidra language only) |
+//! | `table` | the same name and offset in a name table ([`crate::tables`]: a name held inline in a data record and a function pointer at a fixed offset after it, e.g. the AI action table), holding exactly one function in each image, each function under no other name and offset of its image; cross-language by construction |
 //! | `anchor` | a `data/anchors.tsv` row for exactly this pair of the two images (in either orientation); it is added to a candidate another rule proposed and never proposes a candidate itself. It is always applied and is not chosen in the evidence list |
 //!
 //! Every function of a fnsig export has a string `mhash` and a `callees` and a `strs` array of
@@ -80,6 +81,7 @@ pub enum Evidence {
     String,
     Callee,
     Anchor,
+    Table,
 }
 
 impl Evidence {
@@ -91,6 +93,7 @@ impl Evidence {
             Evidence::String => "string",
             Evidence::Callee => "callee",
             Evidence::Anchor => "anchor",
+            Evidence::Table => "table",
         }
     }
     pub fn parse(s: &str) -> Option<Evidence> {
@@ -101,6 +104,7 @@ impl Evidence {
             "string" => Some(Evidence::String),
             "callee" => Some(Evidence::Callee),
             "anchor" => Some(Evidence::Anchor),
+            "table" => Some(Evidence::Table),
             _ => None,
         }
     }
@@ -195,6 +199,8 @@ pub struct Exports {
     pub vtables: Vec<VtableSlot>,
     pub bindings: Vec<Binding>,
     pub signatures: Option<HashMap<u32, Signature>>,
+    /// `<id>.tables.tsv` ([`crate::tables`]), loaded by [`Exports::load_tables`] for `table` evidence.
+    pub tables: Vec<crate::tables::TableEntry>,
 }
 
 fn hex32(s: &str, what: &str) -> Result<u32, Error> {
@@ -261,7 +267,15 @@ impl Exports {
         } else {
             None
         };
-        Ok(Exports { vtables, bindings, signatures })
+        Ok(Exports { vtables, bindings, signatures, tables: Vec::new() })
+    }
+
+    /// Load `<dir>/<id>.tables.tsv` (`exemap tables`); a missing file is an error naming it.
+    pub fn load_tables(&mut self, dir: &Path, id: &str) -> Result<(), Error> {
+        let path = dir.join(format!("{id}.tables.tsv"));
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::new(format!("read {}: {e}", path.display())))?;
+        self.tables = crate::tables::parse_tsv(&text, &path.display().to_string())?;
+        Ok(())
     }
 }
 
@@ -478,6 +492,39 @@ fn lua_candidates(a: &Exports, b: &Exports, c: &mut Candidates) {
     }
 }
 
+/// `table`: the same name and offset in a name table of each image, holding one function in each.
+fn table_candidates(a: &Exports, b: &Exports, c: &mut Candidates) {
+    fn by_key(v: &[crate::tables::TableEntry]) -> HashMap<(&str, u32), BTreeSet<u32>> {
+        let mut m: HashMap<(&str, u32), BTreeSet<u32>> = HashMap::new();
+        for e in v {
+            m.entry((e.name.as_str(), e.offset)).or_default().insert(e.function);
+        }
+        m
+    }
+    // How many (name, offset) keys hold each function: one held under several (a shared stub such as a pure
+    // call in many vtables) identifies none of them.
+    fn keys_per_fn(m: &HashMap<(&str, u32), BTreeSet<u32>>) -> HashMap<u32, usize> {
+        let mut n: HashMap<u32, usize> = HashMap::new();
+        for fs in m.values() {
+            for f in fs {
+                *n.entry(*f).or_default() += 1;
+            }
+        }
+        n
+    }
+    let (ka, kb) = (by_key(&a.tables), by_key(&b.tables));
+    let (na, nb) = (keys_per_fn(&ka), keys_per_fn(&kb));
+    for (k, fa) in &ka {
+        if let Some(fb) = kb.get(k) {
+            if let ([x], [y]) = (&fa.iter().collect::<Vec<_>>()[..], &fb.iter().collect::<Vec<_>>()[..]) {
+                if na[*x] == 1 && nb[*y] == 1 {
+                    add(c, **x, **y, Evidence::Table);
+                }
+            }
+        }
+    }
+}
+
 fn unique_by<'a, F: Fn(&'a Signature) -> Vec<&'a str>>(s: &'a HashMap<u32, Signature>, f: F) -> HashMap<&'a str, u32> {
     let mut m: HashMap<&str, Vec<u32>> = HashMap::new();
     for (addr, sig) in s {
@@ -580,6 +627,9 @@ pub fn match_images(
     }
     if evidence.contains(&Evidence::Lua) {
         lua_candidates(a, b, &mut c);
+    }
+    if evidence.contains(&Evidence::Table) {
+        table_candidates(a, b, &mut c);
     }
     let sigs = match (&a.signatures, &b.signatures) {
         (Some(x), Some(y)) => Some((x, y)),
