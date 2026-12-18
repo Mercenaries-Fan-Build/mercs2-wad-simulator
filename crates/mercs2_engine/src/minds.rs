@@ -260,6 +260,10 @@ impl MindWorld for Asks<'_> {
             println!("[unported] 0x{address:08X} {what}: he does without");
         }
     }
+
+    fn ray(&mut self, from: Vec3, to: Vec3, layers: u32, ignore: u32) -> Option<Struck> {
+        WayWorld::ray(self, from, to, layers, ignore)
+    }
 }
 
 /// `0x537160`: the seat of `vehicle` worth the most to `own` who stands at `from`, with the entrance that leads to it
@@ -468,6 +472,7 @@ pub fn think(
             weapon_of(world, guids, stream, me.entity)
         };
         let (posture, action) = world.get::<&mercs2_core::HumanState>(me.entity).map(|s| (s.stance, s.action)).unwrap_or((0, 0));
+        let heli = (agent.kind() == crate::ai::heli::PILOT_KIND).then(|| heli_facts(world, guids, asks, me.pos, agent.vehicle)).flatten();
         let own = Own {
             guid,
             pos: me.pos,
@@ -502,6 +507,7 @@ pub fn think(
             anchor: (agent.anchor.dist >= 0.0 && agent.anchor.flags & ANCHOR_LOCK_LIFT == 0)
                 .then_some(Anchor { pos: agent.anchor.pos, dist: agent.anchor.dist }),
             bound_to: agent.anchor.pos,
+            heli,
         };
         (agent.body.pos, agent.body.quat, agent.body.velocity) = (me.pos, me.rotation.to_array(), me.velocity);
         (agent.body.box_min, agent.body.box_max) = (PERSON_MIN, PERSON_MAX);
@@ -537,6 +543,38 @@ pub fn think(
     ai.claims = std::mem::take(&mut asks.claims);
     ai.throw_wait = asks.throw_wait;
     orders
+}
+
+/// What the pilot of `vehicle` reads of it ([`crate::ai::heli::HeliFacts`]); `None` when it is no helicopter in the Havok
+/// world. INFERRED: the seated agent's turn (`inner + 0x290`) is the helicopter's, and his radius (`+0x2C0`) half his box's
+/// width.
+fn heli_facts(world: &World, guids: &RefCell<GuidMap>, asks: &mut Asks, pos: Vec3, vehicle: u32) -> Option<crate::ai::heli::HeliFacts> {
+    let records = *asks.game.heli(vehicle)?.records();
+    let e = guids.borrow().entity_of(vehicle)?;
+    let rotation = world.get::<&Transform>(e).ok()?.rotation;
+    let velocity = world.get::<&crate::havok::BodyVelocity>(e).map_or(Vec3::ZERO, |v| v.0);
+    // `0x5851B0`: the ground under him, from 1000 m above to 1000 m below (`0xDFDDC8`, `0xBEAAF4`)
+    let ground = WayWorld::ray(asks, Vec3::new(pos.x, 1000.0, pos.z), Vec3::new(pos.x, -1000.0, pos.z), crate::ai::heli::RAY_LAYERS, vehicle).map(|s| s.point.y);
+    Some(crate::ai::heli::HeliFacts {
+        vehicle,
+        pos,
+        rotation,
+        velocity,
+        box_min: PERSON_MIN,
+        box_max: PERSON_MAX,
+        radius: (PERSON_MAX.x - PERSON_MIN.x) * 0.5,
+        ground,
+        flight: records.ai.map(|a| [a.max_elevation_speed, a.max_fwd_speed, a.max_right_speed]),
+        tuning: records.tuning,
+    })
+}
+
+/// The pilots' posts for the helicopter ring (`0x538C00`), in order.
+pub fn heli_posts(orders: &[(u32, Vec<Command>)]) -> Vec<crate::vehicle::CommandRecord> {
+    orders
+        .iter()
+        .flat_map(|(_, c)| c.iter().filter_map(|c| if let Command::Heli { vehicle, control, value } = *c { Some(crate::vehicle::CommandRecord::new(vehicle, control, value)) } else { None }))
+        .collect()
 }
 
 /// A walk the mind ordered becomes the step of it: along the way that was found, and straight until there is one
