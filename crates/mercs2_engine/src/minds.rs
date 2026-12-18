@@ -581,6 +581,11 @@ fn heli_facts(world: &World, guids: &RefCell<GuidMap>, asks: &mut Asks, pos: Vec
     let velocity = world.get::<&crate::havok::BodyVelocity>(e).map_or(Vec3::ZERO, |v| v.0);
     // `0x5851B0`: the ground under him, from 1000 m above to 1000 m below (`0xDFDDC8`, `0xBEAAF4`)
     let ground = WayWorld::ray(asks, Vec3::new(pos.x, 1000.0, pos.z), Vec3::new(pos.x, -1000.0, pos.z), crate::ai::heli::RAY_LAYERS, vehicle).map(|s| s.point.y);
+    // `0x566990` -> `0x481710`: the water's height at his place, through the AI's water query (a STAND-IN with no water)
+    let water = WayWorld::water(asks, pos);
+    if water.is_none() {
+        MindWorld::unported(asks, "0x566990 -> 0x481710: the water under a pilot (the AI's water query answers none)", 0x56_6990);
+    }
     Some(crate::ai::heli::HeliFacts {
         vehicle,
         pos,
@@ -590,6 +595,7 @@ fn heli_facts(world: &World, guids: &RefCell<GuidMap>, asks: &mut Asks, pos: Vec
         box_max: PERSON_MAX,
         radius: (PERSON_MAX.x - PERSON_MIN.x) * 0.5,
         ground,
+        water,
         flight: records.ai.map(|a| [a.max_elevation_speed, a.max_fwd_speed, a.max_right_speed]),
         tuning: records.tuning,
         winch: asks.game.winch_facts(asks.havok, vehicle),
