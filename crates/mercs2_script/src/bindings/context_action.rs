@@ -128,7 +128,7 @@ pub fn choose<'a>(
         }
     }
     if box_range && !std::mem::replace(&mut store.logged_box, true) {
-        println!("[unported] context: a negative range grows the object's bounding box by 1 - range (0x4B34F5..0x4B3590, the model bounds 0x6496B0/0x874150): such actions are never in range");
+        println!("[unported] 0x004B34F5 context: a negative range grows the object's bounding box by 1 - range (0x4B34F5..0x4B3590, the model bounds 0x6496B0/0x874150): such actions are never in range");
     }
     best.map(|(i, _)| &store.records[i])
 }
