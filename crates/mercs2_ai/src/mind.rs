@@ -754,6 +754,11 @@ impl Mind {
             *self = Mind { off: true, behavior: self.behavior, pace: self.pace, ..Mind::default() };
             return out;
         }
+        // `0x587240` asks `0x5873E0` (a mounted gun's arc) first for every seat kind but 0 and 6, before it weighs the list
+        // (gate `[+0x70D]` bit 4 clear). Not run here: the call is logged and the list is weighed without it.
+        if own.weapon.is_some() && own.start.kind != 0 && own.start.kind != 6 {
+            world.unported("a mounted gun's arc of his seat (0x5873E0), asked before the weapon list is weighed", 0x0058_73E0);
+        }
         self.sense(own, people, dt);
         self.goals.push_standing();
         self.replan(own, people, &mut out, world);
