@@ -947,7 +947,7 @@ impl HavokGame {
         let built: Vec<Entity> = ecs.query::<(Entity, &TankBuilt)>().iter().map(|(e, _)| e).collect();
         for e in built {
             let at = ecs.get::<&mercs2_core::Transform>(e).map(|t| (t.translation, t.rotation)).map_err(|_| format!("tank entity {e:?} carries no Transform: where its body stands in its frame is not known"))?;
-            let TankBuilt(build) = ecs.remove_one::<TankBuilt>(e).expect("the query found the entity's build");
+            let TankBuilt(build) = ecs.remove_one::<TankBuilt>(e).map_err(|_| format!("tank entity {e:?}: its build is gone between the query and its removal"))?;
             let guid = build.owner.guid;
             self.note_built(guid);
             self.put_tank(world, build)?;
@@ -1047,8 +1047,8 @@ impl HavokGame {
     pub(super) fn tank_probe_casts(&mut self, world: &mut HavokWorld, guid: u32, dt: f32, first: bool) -> Result<(), String> {
         static HIT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let HavokGame { tanks, links, .. } = self;
-        let tank = tanks.get_mut(&guid).unwrap_or_else(|| panic!("the walker reaches tank 0x{guid:08X}'s actor, which is not in the world"));
-        let actor = tank.actor.as_mut().unwrap_or_else(|| panic!("tank 0x{guid:08X}: an actor action without an actor"));
+        let tank = tanks.get_mut(&guid).ok_or_else(|| format!("the walker reaches tank 0x{guid:08X}'s actor, which is not in the world"))?;
+        let actor = tank.actor.as_mut().ok_or_else(|| format!("tank 0x{guid:08X}: an actor action without an actor"))?;
         let b0 = tank.bodies[0];
         let body = {
             let b = &world.entities.bodies[b0];
@@ -1072,9 +1072,9 @@ impl HavokGame {
 
     /// The tank actor's applyAction `0x454D80` in the world's step, on link 0's body.
     pub(super) fn tank_apply(tanks: &mut std::collections::BTreeMap<u32, TankHavok>, world: &mut HavokWorld, guid: u32, dt: f32) -> Result<(), String> {
-        let tank = tanks.get_mut(&guid).expect("a tank action's tank");
+        let tank = tanks.get_mut(&guid).ok_or_else(|| format!("tank 0x{guid:08X}'s action, which is not in the world"))?;
         let body = tank.bodies[0];
-        let actor = tank.actor.as_mut().unwrap_or_else(|| panic!("tank 0x{guid:08X}: an actor action without an actor"));
+        let actor = tank.actor.as_mut().ok_or_else(|| format!("tank 0x{guid:08X}: an actor action without an actor"))?;
         actor.apply_action(&mut WorldCarBody { world, body }, dt).map_err(|e| format!("tank 0x{guid:08X}: {e}"))
     }
 
