@@ -206,12 +206,19 @@ pub struct RiderSeat {
 }
 
 /// What the constructor reads of the world for the agent's GUID: its transform (`FUN_823F8370`), its `Anchor`
-/// record (own else template, `FUN_823DAF68`), and its seat.
+/// record (own else template, `FUN_823DAF68`), its seat, and the `Perception` records `0x5709F0` reads.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AgentInputs {
     pub transform: Option<EntityTransform>,
     pub anchor: Option<AnchorRecord>,
     pub seat: Option<RiderSeat>,
+    /// The GUID's `Perception` record (`0x5857E0`, `0x570AAA`): `Vision`, `Hearing`, `VisionFOV` (degrees).
+    pub perception: Option<[f32; 3]>,
+    /// The GUID's RuntimePhysicalLink owner (`0x648D80` on index 2 `0xDF9160`, `0x570A89`; owner keys `[0xDF9154]`),
+    /// 0 without a row: a seated rider's vehicle (the immediate seat's seat link writes the row, `0x534B81`).
+    pub carrier: u32,
+    /// The carrier's `Perception` record (`0x570B54`), read when [`Self::carrier`] is not 0.
+    pub carrier_perception: Option<[f32; 3]>,
 }
 
 /// The full agent.
@@ -258,6 +265,11 @@ pub struct Agent {
     pub mind: crate::mind::Mind,
     /// `inner + 0xC48`: when he looks at whom.
     pub looks: crate::stimulus::Looks,
+    /// `outer + 0x7FC`, `+0x7F8` and the field of view `+0x800` is made from: the `Perception` record `0x5709F0` takes
+    /// ([`Agent::construct`]), `None` when neither record it reads exists (the fields keep the constructor's values).
+    pub perception: Option<[f32; 3]>,
+    /// `outer + 0x810`: whose `Perception` he senses with, his own GUID or his RuntimePhysicalLink owner's.
+    pub senses_from: u32,
     /// The name of the action last reported for him (the log's, not the exe's).
     pub doing: &'static str,
 }
@@ -480,6 +492,8 @@ impl Agent {
             mind: crate::mind::Mind::default(),
             looks: Default::default(),
             doing: "nothing",
+            perception: None,
+            senses_from: 0,
         };
 
         for t in agent.timers.iter_mut() {
@@ -489,6 +503,7 @@ impl Agent {
 
         agent.draw_528 = ((rng.next_unit() as f64) * DRAW_528_SCALE as f64) as f32;
         agent.guid = guid;
+        agent.sense_with(inputs);
         if let Some(seat) = inputs.seat {
             agent.mode = u32::from(seat.controller.kind());
             agent.vehicle = seat.vehicle;
@@ -507,6 +522,24 @@ impl Agent {
     }
 }
 
+impl Agent {
+    /// The `Perception` part of `0x5709F0` (the constructor's last call, `0x571758`; x360 `FUN_822D7D50`), once, at his
+    /// making: his own record (`0x570AAA`) into `+0x7F8..+0x80C`, `+0x810` his GUID; then, with a RuntimePhysicalLink
+    /// owner (`0x570A89`), the owner's record over the same fields when it has one (`0x570B54`) and `+0x810` the owner
+    /// whether or not it has one. Measured in the original: the helicopter's pilot holds the helicopter's record
+    /// (1.5, 1.0, 360°) and `+0x810` the helicopter (`handoff/parity/ws-heliguns4/mind_read.txt`).
+    fn sense_with(&mut self, inputs: &AgentInputs) {
+        self.perception = inputs.perception;
+        self.senses_from = self.guid;
+        if inputs.carrier != 0 {
+            if inputs.carrier_perception.is_some() {
+                self.perception = inputs.carrier_perception;
+            }
+            self.senses_from = inputs.carrier;
+        }
+    }
+}
+
 /// `outer + 0x17DD` bit 0 as `FUN_822BB608` reads it in the constructor ([`Agent::construct`]).
 const FRESH_17DD_BIT0: u8 = 0;
 
@@ -517,7 +550,7 @@ mod tests {
     use mercs2_core::glam::Quat;
 
     fn on_foot(anchor: Option<AnchorRecord>, transform: Option<EntityTransform>) -> AgentInputs {
-        AgentInputs { transform, anchor, seat: None }
+        AgentInputs { transform, anchor, seat: None, perception: None, carrier: 0, carrier_perception: None }
     }
 
     /// A first destination asks for a way; a small move of it does not, a large one does again. Without a way he goes
@@ -671,10 +704,37 @@ mod tests {
         let car = AnchorRecord { dist: -1.0, reset_dist: -1.0, flags: 0, threat_range: 0.0 };
         let at = EntityTransform { pos: Vec3::new(1.0, 2.0, 3.0), quat: [0.0, 0.0, 0.0, 1.0] };
         let seat = |controller| RiderSeat { vehicle: 0x4004_0002, controller, vehicle_anchor: Some(car), vehicle_transform: Some(at) };
-        let driver = Agent::construct(1, &AgentInputs { transform: Some(at), anchor: Some(own), seat: Some(seat(SeatController::Car)) }, &mut Lcg::new(1));
+        let driver = Agent::construct(
+            1,
+            &AgentInputs { transform: Some(at), anchor: Some(own), seat: Some(seat(SeatController::Car)), perception: None, carrier: 0, carrier_perception: None },
+            &mut Lcg::new(1),
+        );
         assert_eq!((driver.kind(), driver.vehicle, driver.anchor.dist), (1, 0x4004_0002, -1.0));
-        let gunner = Agent::construct(1, &AgentInputs { transform: Some(at), anchor: Some(own), seat: Some(seat(SeatController::Weapon)) }, &mut Lcg::new(1));
+        let gunner = Agent::construct(
+            1,
+            &AgentInputs { transform: Some(at), anchor: Some(own), seat: Some(seat(SeatController::Weapon)), perception: None, carrier: 0, carrier_perception: None },
+            &mut Lcg::new(1),
+        );
         assert_eq!((gunner.kind(), gunner.anchor.dist), (7, 50.0));
+    }
+
+    /// `0x5709F0` at his making: his own `Perception` and `+0x810` himself; with a RuntimePhysicalLink owner the owner's
+    /// record ("VZ Soldier" 1/1/180° under "Alouette3 Superiority" 1.5/1/360°, the captured pilot) and `+0x810` the owner,
+    /// also when the owner has no record (then his own fields stay).
+    #[test]
+    fn a_rider_senses_with_his_carriers_perception_from_his_making() {
+        let soldier = [1.0, 1.0, 180.0];
+        let heli = [1.5, 1.0, 360.0];
+        let make = |carrier, carrier_perception| {
+            let inputs = AgentInputs { transform: None, anchor: None, seat: None, perception: Some(soldier), carrier, carrier_perception };
+            Agent::construct(0x4000_0037, &inputs, &mut Lcg::new(1))
+        };
+        let on_foot = make(0, None);
+        assert_eq!((on_foot.perception, on_foot.senses_from), (Some(soldier), 0x4000_0037));
+        let pilot = make(0x4000_002A, Some(heli));
+        assert_eq!((pilot.perception, pilot.senses_from), (Some(heli), 0x4000_002A));
+        let carried = make(0x4000_002A, None);
+        assert_eq!((carried.perception, carried.senses_from), (Some(soldier), 0x4000_002A));
     }
 
     /// The heading of the identity quaternion is 0, and a quarter turn about +Y reads ±π/2.
