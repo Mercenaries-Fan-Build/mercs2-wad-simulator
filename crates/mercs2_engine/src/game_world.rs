@@ -2758,8 +2758,9 @@ enum AssetReady {
         collision: AuthoredTris,
         node: NodeSource,
         sphere: Option<mercs2_formats::render_node::Sphere>,
-        /// Its container's Havok model ([`crate::havok::UnitModel::from_container`]).
-        havok: Result<Option<crate::havok::UnitModel>, String>,
+        /// Its container's Havok model ([`crate::havok::UnitModel::from_container`]), boxed: it is the variant's
+        /// largest field.
+        havok: Box<Result<Option<crate::havok::UnitModel>, String>>,
         /// Its container's `MIXR` part mixer, when it is a kit ([`mercs2_formats::mixr::Mixr::find`]).
         mixr: Result<Option<mercs2_formats::mixr::Mixr>, String>,
     },
@@ -2854,7 +2855,7 @@ fn read_asset(
             let container = wad::extract_container(w, hash);
             let mixr = container.as_ref().map_err(|e| e.clone()).and_then(|c| mercs2_formats::mixr::Mixr::find(c)).map_err(|e| format!("model 0x{hash:08X}: MIXR: {e}"));
             let havok = container.and_then(|c| crate::havok::UnitModel::from_container(&c));
-            Ok(AssetReady::Model { model: Box::new(model), lod, tiny, collision: load_authored_collision(w, hash), node, sphere, havok, mixr })
+            Ok(AssetReady::Model { model: Box::new(model), lod, tiny, collision: load_authored_collision(w, hash), node, sphere, havok: Box::new(havok), mixr })
         }
         AssetJob::Scrub { hash } => {
             let (geometry, textures) = load_scrub(w, hash, &|h| uploaded.contains(&h))?;
