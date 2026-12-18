@@ -343,6 +343,9 @@ enum TopAgent {
     ShapeList(Vec<KeyEntry>),
     /// Command 4, agent3 #10 under the Nn TIM.
     Convex(Tim),
+    /// An agent3 type the port does not run ([`unported_agent`]): the entry is made, the pair makes no
+    /// contacts.
+    Unported(u8),
 }
 
 /// One agent entry of an island's track (`island + 0x58`, 0x80 bytes, `FUN_009090C0`): collA
@@ -583,10 +586,20 @@ fn create_convex(ctx: &Ctx, in3: &In3) -> Tim {
     Tim::new(create(&agent_input(ctx, in3, f32::NAN)))
 }
 
-/// The hard error for an agent3 type a stream or the track does not run.
-fn unported_agent(site: &str, t: u8, type_a: u8, type_b: u8) -> ! {
+/// The `[unported]` line (once per agent3 type and shape pair) for an agent3 type a stream or the
+/// track does not run; the caller makes an entry that makes no contacts.
+fn unported_agent(site: &str, t: u8, type_a: u8, type_b: u8) {
+    static SEEN: std::sync::Mutex<Vec<(u8, u8, u8)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seen.contains(&(t, type_a, type_b)) {
+        return;
+    }
+    seen.push((t, type_a, type_b));
     let r = agent3_record(t);
-    panic!("{site}: shape types ({type_a}, {type_b}) dispatch to agent3 #{t} (create 0x{:06X}, process 0x{:06X}), which is not ported", r.create, r.process)
+    println!(
+        "[unported] 0x{:08X} {site}: shape types ({type_a}, {type_b}) dispatch to agent3 #{t} (create 0x{:08X}, process 0x{:08X}), which is not ported; the pair makes no contacts",
+        r.create, r.create, r.process
+    );
 }
 
 /// The machine around a TIM entry.
@@ -788,7 +801,10 @@ impl Narrowphase {
                 let ctx = Ctx { input: &self.input, quality, filter: &self.filter };
                 TopAgent::Convex(create_convex(&ctx, &in3))
             }
-            _ => unported_agent("FUN_009090C0", t, ca.shape.shape_type(), cb.shape.shape_type()),
+            _ => {
+                unported_agent("FUN_009090C0", t, ca.shape.shape_type(), cb.shape.shape_type());
+                TopAgent::Unported(t)
+            }
         }
     }
 
@@ -823,6 +839,7 @@ impl Narrowphase {
                 }
             }
             TopAgent::Convex(t) => remove_points(&mut t.agent, &mut mgr),
+            TopAgent::Unported(_) => {}
         }
         for h in [ea, eb] {
             let list = &mut self.body_mut(h).collision_entries;
@@ -878,6 +895,7 @@ pub fn entry_kind(track: &[AgentEntry], a: usize, b: usize) -> (u8, u8) {
         TopAgent::ListList(_) => (2, AGENT_LIST_LIST),
         TopAgent::ShapeList(_) => (2, AGENT_SHAPE_LIST),
         TopAgent::Convex(_) => (4, AGENT_CONVEX),
+        TopAgent::Unported(t) => (if agent3_record(*t).sep_normal != 0 { 4 } else { 2 }, *t),
     }
 }
 
@@ -951,6 +969,7 @@ pub fn shift_times(track: &mut [AgentEntry], t_old: f32, t_new: f32) {
                 }
             }
             TopAgent::Convex(t) => t.shift_time(t_old, t_new),
+            TopAgent::Unported(_) => {}
         }
     }
 }
@@ -986,6 +1005,7 @@ impl Narrowphase {
             TopAgent::ListList(children) => list_list(&ctx, &in3, children, &mut output, &mut mgr),
             TopAgent::ShapeList(stream) => shape_list(&ctx, &in3, stream, &mut output, &mut mgr),
             TopAgent::Convex(tim) => tim_step(&ctx, &in3, tim, TimMachine::Nn, &mut output, &mut mgr),
+            TopAgent::Unported(_) => {}
         }
         if !output.points.is_empty() {
             let refreshed: Vec<ProcessEntry> = output.points.iter().map(|p| ProcessEntry { point: p.point, id: p.id as u16 }).collect();
@@ -1422,7 +1442,10 @@ fn new_agent(ctx: &Ctx, in3: &In3, site: &str, cmd5_site: &str) -> Child {
         AGENT_BV_TREE => Child::BvTree { flipped: false, stream: Vec::new() },
         AGENT_BV_TREE_FLIPPED => Child::BvTree { flipped: true, stream: Vec::new() },
         AGENT_LIST_LIST => Child::ListList { stream: Vec::new() },
-        _ => unported_agent(site, t, ta, tb),
+        _ => {
+            unported_agent(site, t, ta, tb);
+            Child::Null
+        }
     }
 }
 
