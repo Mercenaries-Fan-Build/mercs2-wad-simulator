@@ -9,7 +9,11 @@
 //!
 //! `slot-census` reads every `jmp [slot]` thunk of the image's Ghidra functions export (a thunk whose
 //! first bytes are not `FF 25` is a direct forwarder and is counted, not listed) and the slot's word in
-//! every dump given, and classes each dump's word:
+//! every dump given. It also takes every other `.text` function whose body is a short frame setup
+//! (at most four `push`/`mov esp,ebp`/`and esp,imm`/`sub esp,imm` instructions) followed by
+//! `jmp [slot]` with the slot in `0x024xxxxx` (SecuROM's slot range in pc-v10): its `prologue` column is
+//! the setup's byte count, and its native body runs in the same frame. A bare thunk has prologue 0.
+//! Each dump's word is classed:
 //! * `init`: the image's own word, and a stub (the slot was never written in that run);
 //! * `vm`: a stub entering SecuROM's VM (`68 imm32` three times, then `9C`, as the `ws-slots1` check);
 //! * `stub`: a first-call stub (`68 imm32; E8 rel32`);
@@ -103,6 +107,12 @@ impl Image {
         self.mapped.get(off..off + len)
     }
 
+    /// Up to `max` bytes from `va` (fewer at the end of the image).
+    fn code_at(&self, va: u32, max: usize) -> Option<&[u8]> {
+        let off = va.checked_sub(self.base)? as usize;
+        self.mapped.get(off..).map(|s| &s[..s.len().min(max)])
+    }
+
     fn u32(&self, va: u32) -> Option<u32> {
         self.read(va, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
@@ -174,12 +184,62 @@ fn label(path: &Path) -> String {
     }
 }
 
+/// The slot range the census takes behind a prologue: SecuROM's split slots in pc-v10 (`0x0245A460`,
+/// `0x02455B38`, `0x0245DFAC` …). The `0x02A30000` VM dispatcher sits outside it.
+pub const PROLOGUE_SLOT_RANGE: std::ops::Range<u32> = 0x0240_0000..0x0250_0000;
+
+/// The most frame-setup instructions a prologue may have before its `jmp [slot]`.
+pub const MAX_PROLOGUE_INSTRUCTIONS: usize = 4;
+
+/// Whether `ins` only sets up a frame: `push reg|imm`, `mov esp/ebp, reg`, `and esp, imm`, `sub esp, imm`.
+fn is_frame_setup(ins: &Instruction) -> bool {
+    let imm = |k: OpKind| matches!(k, OpKind::Immediate8 | OpKind::Immediate8to32 | OpKind::Immediate32);
+    match ins.mnemonic() {
+        Mnemonic::Push => matches!(ins.op0_kind(), OpKind::Register) || imm(ins.op0_kind()),
+        Mnemonic::Mov => ins.op0_kind() == OpKind::Register && ins.op1_kind() == OpKind::Register && matches!(ins.op0_register(), Register::ESP | Register::EBP),
+        Mnemonic::And | Mnemonic::Sub => ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::ESP && imm(ins.op1_kind()),
+        _ => false,
+    }
+}
+
+/// A function whose code is at most [`MAX_PROLOGUE_INSTRUCTIONS`] frame-setup instructions and then
+/// `jmp [slot]` with the slot in [`PROLOGUE_SLOT_RANGE`]: the setup's byte count and the slot. `ip` is the
+/// function's address; `code` the bytes at it (fewer than the setup needs means no match).
+pub fn prologue_jump(code: &[u8], ip: u32) -> Option<(usize, u32)> {
+    let mut dec = Decoder::with_ip(32, code, u64::from(ip), DecoderOptions::NONE);
+    let mut ins = Instruction::default();
+    let mut prologue = 0usize;
+    for _ in 0..=MAX_PROLOGUE_INSTRUCTIONS {
+        if !dec.can_decode() {
+            return None;
+        }
+        dec.decode_out(&mut ins);
+        if ins.is_invalid() {
+            return None;
+        }
+        if ins.mnemonic() == Mnemonic::Jmp {
+            if ins.op0_kind() != OpKind::Memory || ins.memory_base() != Register::None || ins.memory_index() != Register::None {
+                return None;
+            }
+            let slot = ins.memory_displacement32();
+            return PROLOGUE_SLOT_RANGE.contains(&slot).then_some((prologue, slot));
+        }
+        if !is_frame_setup(&ins) {
+            return None;
+        }
+        prologue += ins.len();
+    }
+    None
+}
+
 /// One row of the census.
 pub struct Row {
     pub thunk: u32,
     pub name: String,
     pub slot: u32,
     pub init: u32,
+    /// Bytes of frame setup before the `jmp [slot]` (0 for a bare thunk): the body runs in that frame.
+    pub prologue: usize,
     pub words: Vec<Word>,
 }
 
@@ -240,26 +300,36 @@ pub fn census_cli(args: &[String]) -> Result<(), String> {
     let fns = read_export(&functions)?;
     let img = Image::open(&image)?;
     let mut rows = Vec::new();
-    let (mut direct, mut thunks, mut securom) = (0usize, 0usize, 0usize);
+    let (mut direct, mut thunks, mut securom, mut bare, mut prologues) = (0usize, 0usize, 0usize, 0usize, 0usize);
     for Function { va, name, thunk, target, block } in &fns {
-        if !*thunk || target.is_none() {
-            continue;
-        }
         // A thunk in SecuROM's own sections (`Stext`, `.securom`) jumps between SecuROM's parts (the VM
         // dispatcher `0x2A30000` behind `0x1AAFF10`): not a split of game code.
-        if block != ".text" {
+        if *thunk && target.is_some() && block != ".text" {
             securom += 1;
             continue;
         }
-        thunks += 1;
-        let b = img.read(*va, 6).ok_or_else(|| format!("thunk 0x{va:08X} is outside the image"))?;
-        if b[0] != 0xFF || b[1] != 0x25 {
-            direct += 1;
+        if block != ".text" {
             continue;
         }
-        let slot = u32::from_le_bytes([b[2], b[3], b[4], b[5]]);
-        let init = img.u32(slot).ok_or_else(|| format!("thunk 0x{va:08X}: slot 0x{slot:08X} is outside the image"))?;
-        rows.push(Row { thunk: *va, name: name.clone(), slot, init, words: Vec::new() });
+        let is_thunk = *thunk && target.is_some();
+        if is_thunk {
+            thunks += 1;
+        }
+        let code = img.code_at(*va, 32).ok_or_else(|| format!("function 0x{va:08X} is outside the image"))?;
+        let (prologue, slot) = if is_thunk && code.len() >= 6 && code[0] == 0xFF && code[1] == 0x25 {
+            bare += 1;
+            (0, u32::from_le_bytes([code[2], code[3], code[4], code[5]]))
+        } else if let Some((len, slot)) = prologue_jump(code, *va) {
+            prologues += 1;
+            (len, slot)
+        } else {
+            if is_thunk {
+                direct += 1;
+            }
+            continue;
+        };
+        let init = img.u32(slot).ok_or_else(|| format!("function 0x{va:08X}: slot 0x{slot:08X} is outside the image"))?;
+        rows.push(Row { thunk: *va, name: name.clone(), slot, init, prologue, words: Vec::new() });
     }
     let mut labels = Vec::new();
     // The first bytes of each native body, from the first dump that holds it (the `head` column).
@@ -289,7 +359,7 @@ pub fn census_cli(args: &[String]) -> Result<(), String> {
     for (i, (l, d)) in labels.iter().zip(&dumps).enumerate() {
         let _ = writeln!(s, "# dump {i} {l} {}", d.display());
     }
-    let _ = writeln!(s, "thunk\tname\tslot\tinit\tcensus\thead\t{}", labels.join("\t"));
+    let _ = writeln!(s, "thunk\tname\tslot\tinit\tcensus\thead\tprologue\t{}", labels.join("\t"));
     let mut native_rows = 0;
     for r in &rows {
         let v = verdict(&r.words, &labels);
@@ -303,12 +373,11 @@ pub fn census_cli(args: &[String]) -> Result<(), String> {
             .find_map(|w| if let Word::Native(a) = w { heads.get(a) } else { None })
             .map(|c| format!("{} {}", head_shape(c), c.iter().map(|b| format!("{b:02x}")).collect::<String>()))
             .unwrap_or_else(|| "-".into());
-        let _ = writeln!(s, "0x{:08X}\t{}\t0x{:08X}\t0x{:08X}\t{v}\t{head}\t{}", r.thunk, r.name, r.slot, r.init, words.join("\t"));
+        let _ = writeln!(s, "0x{:08X}\t{}\t0x{:08X}\t0x{:08X}\t{v}\t{head}\t{}\t{}", r.thunk, r.name, r.slot, r.init, r.prologue, words.join("\t"));
     }
     std::fs::write(&out, s).map_err(|e| format!("{}: {e}", out.display()))?;
     println!(
-        "thunks     {thunks} with an address target: {securom} in SecuROM's sections (not listed); in .text {} jmp [slot], {direct} direct forwarders",
-        rows.len()
+        "thunks     {thunks} with an address target: {securom} in SecuROM's sections (not listed); {bare} bare jmp [slot], {prologues} prologue-then-jmp [slot] (the prologue column), {direct} direct forwarders"
     );
     let mut shapes: BTreeMap<&str, usize> = BTreeMap::new();
     for r in &rows {
@@ -484,6 +553,25 @@ mod tests {
         assert_eq!(class(0x20, 0x10, Some(&[0x68, 0x7a, 0x11, 0x4f, 0x02, 0xe8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), Word::Stub(0x20));
         assert_eq!(class(0x20, 0x10, Some(&[0x83, 0xec, 0x4c, 0x53, 0x55, 0x56, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), Word::Native(0x20));
         assert_eq!(class(0x20, 0x10, None), Word::Unread);
+    }
+
+    /// pc-v10 `0x5873E0`: `push ebp; mov ebp,esp; and esp,0xfffffff8; jmp [0x02455B38]`. The body runs in
+    /// the frame the prologue made, so the census records its 6 bytes and reads the slot's word.
+    #[test]
+    fn prologue_then_slot_jump() {
+        let case = [0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0xff, 0x25, 0x38, 0x5b, 0x45, 0x02];
+        assert_eq!(prologue_jump(&case, 0x0058_73E0), Some((6, 0x0245_5B38)));
+        // A bare thunk is a prologue of 0 bytes.
+        assert_eq!(prologue_jump(&[0xFF, 0x25, 0x38, 0x5B, 0x45, 0x02], 0x0055_BFD0), Some((0, 0x0245_5B38)));
+        // A call is not frame setup.
+        assert_eq!(prologue_jump(&[0x55, 0xE8, 0, 0, 0, 0, 0xFF, 0x25, 0x38, 0x5B, 0x45, 0x02], 0x0058_73E0), None);
+        // A slot outside 0x024xxxxx is not a SecuROM split (the VM dispatcher's 0x02A30000 is outside it too).
+        assert_eq!(prologue_jump(&[0x55, 0xFF, 0x25, 0x00, 0x00, 0x40, 0x00], 0x0058_73E0), None);
+        assert_eq!(prologue_jump(&[0x55, 0xFF, 0x25, 0x00, 0x00, 0x2A, 0x02], 0x0058_73E0), None);
+        // Five frame-setup instructions are more than a short prologue.
+        assert_eq!(prologue_jump(&[0x53, 0x56, 0x57, 0x55, 0x51, 0xFF, 0x25, 0x38, 0x5B, 0x45, 0x02], 0x0058_73E0), None);
+        // Code that is cut short before the jump is no match.
+        assert_eq!(prologue_jump(&[0x55, 0x8B], 0x0058_73E0), None);
     }
 
     #[test]
