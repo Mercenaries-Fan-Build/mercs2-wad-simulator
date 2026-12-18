@@ -1,0 +1,48 @@
+crate	role	why
+anim_patch	tooling	animation patch builder for mods
+densify	tooling	vegetation scatter builder for mods
+destruction_extract	tooling	asset extractor
+dlc_port	tooling	DLC byte-order porter
+havok_extract	tooling	asset extractor
+loadprobe	tooling	log scorer
+mercs2_ai	game	AI minds, plans and fights of the native port
+mercs2_anim	game	animation system of the native port
+mercs2_audio	game	audio system of the native port
+mercs2_autoplay	tooling	headless Lua recorder
+mercs2_bink	game	movie playback of the native port
+mercs2_bridge	tooling	live REPL into the original game
+mercs2_combat	game	weapons, rounds and damage of the native port
+mercs2_core	game	ECS spine of the native port
+mercs2_decal	game	decals of the native port
+mercs2_destruction	game	destruction of the native port
+mercs2_engine	game	engine and app loop of the native port
+mercs2_exemap	tooling	exe map and this index
+mercs2_faction	game	factions of the native port
+mercs2_formats	game	asset formats the native port loads through
+mercs2_game	game	the native game exe
+mercs2_gfx	game	Scaleform player of the native port
+mercs2_jobs	game	job system of the native port
+mercs2_luac	game	the Lua 5.1.5 VM the native port runs
+mercs2_mesh	game	mesh building of the native port
+mercs2_mod_runtime	tooling	m2-sdk.dll, the runtime of mods in the original game
+mercs2_net	game	networking of the native port
+mercs2_physics	game	Havok-equivalent physics of the native port
+mercs2_player	game	player control of the native port
+mercs2_poc	tooling	injection proofs of concept
+mercs2_population	game	population of the native port
+mercs2_probe	tooling	probes of the original's data and memory
+mercs2_profd	tooling	profiler capture service
+mercs2_quartermaster	tooling	qm mod pipeline
+mercs2_reassemble	tooling	decomp attribution joiner
+mercs2_script	game	Lua script host of the native port
+mercs2_smuggler	tooling	by-hash overlay builder
+mercs2_ue	tooling	Unreal prototype bridge
+mercs2_ui	game	UI widgets of the native port
+mercs2_vehicle	game	vehicles of the native port
+mercs2_water	game	water of the native port
+mercs2_workshop	tooling	asset browser and authoring
+ps3_dlc_crypt	tooling	PS3 DLC decryption
+securom_unwrap	tooling	SecuROM unwrapper
+ucfx_byteswap	tooling	UCFX byte-order swapper
+wad_builder	tooling	WAD builder
+wad_simulator	tooling	WAD consumption simulator

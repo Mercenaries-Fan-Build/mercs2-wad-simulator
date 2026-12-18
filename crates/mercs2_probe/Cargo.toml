@@ -1,6 +1,6 @@
 [package]
 name = "mercs2_probe"
-version = "6.3.0"
+version = "6.3.1"
 edition = "2021"
 description = "Mercenaries 2 modernization — headless WAD diagnostic/export tool. Runs the carved-out diagnostics from mercs2_engine::diag as subcommands (no window)."
 readme = "README.md"
@@ -42,6 +42,8 @@ sha2 = "0.10"
 mercs2_exemap = { workspace = true }
 # `dump-*` reads the retail game's memory out of the x32dbg captures in game-files/memory-dumps.
 minidump = "0.27"
+# `dump-disasm` disassembles the code behind a SecuROM slot out of a dump.
+iced-x86 = { version = "1", default-features = false, features = ["std", "decoder", "intel", "instr_info"] }
 # `splice-emulate` runs a SecuROM splice through the decrypted dump to see what its stolen code does.
 unicorn-engine = "2.1.5"
 # `qm_cycle_gate` links a live gate's Lua with qm's own link and WAD writer, reporting qm's import
