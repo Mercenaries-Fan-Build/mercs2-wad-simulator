@@ -78,12 +78,15 @@ pub struct Goal {
     pub along: Option<Along>,
     /// `+0x34`: the plan being run is for this goal.
     pub running: bool,
+    /// The cargo's drop height `Ai.Deliver` gives (`0x5A9117`); 0.0 for any other goal, which `HeliDeliver` (`0x549650`)
+    /// reads as "none".
+    pub drop_height: f32,
 }
 
 impl Goal {
     /// A goal as the exe makes one before it fills it in (`0x5A6183`): any seat will do.
     pub const fn of(kind: u32, target: u32) -> Goal {
-        Goal { kind, target, weight: 0.0, keep: 1.0, at: None, seats: ANY_SEAT, along: None, running: false }
+        Goal { kind, target, weight: 0.0, keep: 1.0, at: None, seats: ANY_SEAT, along: None, running: false, drop_height: 0.0 }
     }
 }
 
@@ -1045,6 +1048,10 @@ impl Mind {
             // the helicopter pilot's ([`heli`]): the posts of the flight controls
             "HeliTakeoff" => heli::takeoff(self.pilot.as_ref(), own.heli.as_ref(), own.start.kind, out),
             "HeliIdle" => heli::idle(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, out, world),
+            "HeliDeliver" => {
+                let goal = self.goal().and_then(|g| g.at.map(|at| heli::DeliverGoal { at, height: g.drop_height }));
+                heli::deliver(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, goal, out, world)
+            }
             "HeliAttack" => {
                 if fresh {
                     heli::attack_start(self.pilot.as_mut(), own.start.kind, world);
