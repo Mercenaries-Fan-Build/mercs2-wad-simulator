@@ -24,7 +24,11 @@
 //! exemap hash-join <image_id>... --hashes <dir> --annotations <dir> --candidates <tsv> --cracks <tsv>
 //! exemap lua-calls --functions <dir> --image <image_id>=<file>... --out <tsv>
 //! exemap binding-args <image_id> --functions <jsonl> --luareg <tsv> --out <tsv>
+//! exemap port-index --crates <dir> --functions <jsonl> --image <exe> --out <tsv>
 //! ```
+//!
+//! `port-index` lists every place the game crates' Rust names an address of the image (cites, code,
+//! unported, stand-in), with the function it falls in (`mercs2_exemap::portindex`).
 //!
 //! `binding-args` lists the arguments each Lua binding of an image reads: its stack position in the call
 //! that gives every argument, and what it takes, through the argument readers of `data/lua_readers.tsv`
@@ -330,6 +334,21 @@ enum Command {
         /// The image's luareg export.
         #[arg(long)]
         luareg: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Write one row per place the game crates' Rust names an exe address (cites, code, unported,
+    /// stand-in), classed against the image's functions; see `mercs2_exemap::portindex`.
+    PortIndex {
+        /// The workspace's crates directory; every crate in it must be listed in data/port_crates.tsv.
+        #[arg(long)]
+        crates: PathBuf,
+        /// The image's functions export (<image_id>.functions.jsonl).
+        #[arg(long)]
+        functions: PathBuf,
+        /// The image file itself (its sha256 must be the functions export's program_sha256).
+        #[arg(long)]
+        image: PathBuf,
         #[arg(long)]
         out: PathBuf,
     },
@@ -1188,6 +1207,59 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             let computed = bindings.iter().filter(|(_, _, r)| r.iter().any(|x| x.position.is_none())).count();
             write(&out, to_tsv(&image_id, &file.program_sha256, &mine, &bindings).as_bytes())?;
             println!("bindings   {} ({read} read arguments, {computed} with a computed position)", bindings.len());
+            println!("out        -> {}", out.display());
+        }
+        Command::PortIndex { crates, functions, image, out } => {
+            use mercs2_exemap::portindex::{self, Class, FunctionSpans, Kind};
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            };
+            let text = std::fs::read_to_string(&functions).map_err(|e| {
+                eprintln!("error: cannot read {}: {e}", functions.display());
+                ExitCode::from(2)
+            })?;
+            let file = mercs2_exemap::annotate::read_functions(&text, &functions.display().to_string()).map_err(fail)?;
+            let bytes = read(&image)?;
+            let sha = mercs2_exemap::sha256_hex(&bytes);
+            if sha != file.program_sha256 {
+                return Err(fail(mercs2_exemap::Error::new(format!(
+                    "{} has sha256 {sha}; {} is of {}",
+                    image.display(),
+                    functions.display(),
+                    file.program_sha256
+                ))));
+            }
+            let pe = mercs2_exemap::image::Image::parse(&bytes).map_err(fail)?;
+            let base = pe.pe.image_base;
+            let sections: Vec<(u32, u32)> =
+                pe.pe.sections.iter().map(|s| (base + s.vaddr, base + s.vaddr + s.vsize.max(s.raw_size))).collect();
+            let in_image = |va: u32| sections.iter().any(|&(a, b)| va >= a && va < b);
+            let roles = portindex::parse_roles(portindex::PORT_CRATES).map_err(fail)?;
+            let ix = portindex::index(&crates, &roles, &FunctionSpans::new(&file), &in_image).map_err(fail)?;
+            write(&out, portindex::to_tsv(&ix, &file.image_id, &crates).as_bytes())?;
+            let count = |k: Kind| ix.rows.iter().filter(|r| r.kind == k).count();
+            let mut fns: Vec<u32> = ix
+                .rows
+                .iter()
+                .filter_map(|r| match r.class {
+                    Class::Function => Some(r.va),
+                    Class::Inside(f) => Some(f),
+                    Class::Data => None,
+                })
+                .collect();
+            fns.sort();
+            fns.dedup();
+            println!("crates     {} game crates, {} files", ix.crates.len(), ix.files);
+            println!(
+                "sites      {} (cites {}, code {}, unported {}, stand-in {})",
+                ix.rows.len(),
+                count(Kind::Cites),
+                count(Kind::Code),
+                count(Kind::Unported),
+                count(Kind::StandIn)
+            );
+            println!("functions  {} named at their start or inside", fns.len());
             println!("out        -> {}", out.display());
         }
     }
