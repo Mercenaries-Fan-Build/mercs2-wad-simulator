@@ -296,7 +296,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // no-op (AI code map §5/§8). Each accepts a bare guid OR a `{AIGuid=…}` table (code map §5 form).
     for verb in [
         "Temp", "Squad", "Role", "Anchor", "SetFacing", "Water", "Feed", "Rest", "Talk",
-        "Admire", "Deliver", "HeliLand", "HeliTakeoff", "GoIn", "EveryoneOut", "Deploy",
+        "Admire", "HeliLand", "HeliTakeoff", "GoIn", "EveryoneOut", "Deploy",
         "SetHaste", "SetPriorityTarget", "PlanSetConditions", "PlanSetGoal", "Plan", "PlanIterate",
         "PlanClear",
     ] {
@@ -307,6 +307,17 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             Ok(h.borrow_mut().ai_order(guid.raw(), verb_name))
         })?)?;
     }
+    // `Ai.Deliver(driver, x, y, z, height, careless)` (`0x5A8FF0`): a goal of kind 0x1A at the place, weight 5.0
+    // (`0xB9B700`), with the drop height (argument 5, 0 when absent: `0x5A9117`) for the pilot's `HeliDeliver`. A place
+    // that is not three numbers gives nothing back (`0x5A9067`); otherwise false (the boolean 0 pushed at `0x5A9231`).
+    type DeliverArgs = (Value, Option<f32>, Option<f32>, Option<f32>, Option<f32>, Option<bool>);
+    let h = host.clone();
+    b.real("Deliver", lua.create_function(move |_, (first, x, y, z, height, careless): DeliverArgs| {
+        let guid = guid_of(&first);
+        let (Some(x), Some(y), Some(z)) = (x, y, z) else { return Ok(None) };
+        h.borrow_mut().ai_deliver(guid.raw(), [x, y, z], height.unwrap_or(0.0), careless.unwrap_or(false));
+        Ok(Some(false))
+    })?)?;
 
     // --- Faction/reputation → the recovered mood bridge (`mercs2_faction::FactionWorld`). ---
     // A **faction is a handle**, not an id: every shipped call site resolves it with
