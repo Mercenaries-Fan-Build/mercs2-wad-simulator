@@ -68,6 +68,8 @@ const KIND_OBJECT_HIBERNATION: i64 = 9;
 const KIND_OBJECT_PHYSICS_EVENT: i64 = 10;
 const KIND_BUTTON: i64 = 11;
 const KIND_CONTEXT_ACTION: i64 = 12;
+/// `Event.ObjectWinched`.
+const KIND_OBJECT_WINCHED: i64 = 27;
 /// Kind 14 of the exe's table (factory `0x5F4D90`, vtable `0xBBB554`); the port's id keeps the table's order.
 const KIND_HUMAN_STATE_TRANSITION: i64 = 17;
 /// Kind 13 of the exe's table (factory `0x5F58C0`, vtable `0xBBB590`).
@@ -898,6 +900,9 @@ struct EventReg {
     in_seat: Option<InSeatFilter>,
     // ContextAction (kind 6, factory `0x5F4880`): `{player, object}`; `subject` holds the player, this the object.
     context_object: Option<u64>,
+    // ObjectWinched (kind 27): `{cargo, winch owner, "Attach"|"Detach"}`; `subject` holds the cargo, this the owner and
+    // the event kind the winch posts (`0x4463E0`: 1 attach, 2 detach).
+    winched: Option<(Option<u64>, Option<u32>)>,
     // ObjectDeath: the filters of `{filter, [filter2], [filter3]}`; slot k tests record word k (`0x005F1960`).
     // HumanStateTransition: slot 0 is the person's filter (`+0x20`), tested by `0x5F8390` against the record's guid.
     death_filters: [Option<DeathFilter>; 3],
@@ -1132,6 +1137,7 @@ fn make(
     // Set only by the ObjectInSeat / ObjectHibernation arms; kept out of the tuple.
     let mut in_seat: Option<InSeatFilter> = None;
     let mut context_object: Option<u64> = None;
+    let mut winched: Option<(Option<u64>, Option<u32>)> = None;
     let mut death_filters: [Option<DeathFilter>; 3] = Default::default();
     let mut transition: Option<TransitionFilter> = None;
     let mut hibernation: Option<HibernationCondition> = None;
@@ -1234,6 +1240,24 @@ fn make(
         // action the chooser shows for that object. A missing guid is a wildcard.
         context_object = params.get::<Guid>(2).unwrap_or(Guid::NONE).opt();
         (None, None, None, None, params.get::<Guid>(1).unwrap_or(Guid::NONE).opt(), None)
+    } else if kind == KIND_OBJECT_WINCHED {
+        // params = { cargo, winch owner, "Attach" | "Detach" } (`mrxsupportdelivery.lua:195`), fired by
+        // `fire_object_winched` from the winch's post `0x4463E0`. A missing guid or word is a wildcard. INFERRED: the
+        // exe's factory for kind 27 is not read; the words are the two the shipped scripts pass.
+        let word = match params.get::<Option<String>>(3)? {
+            // `crate.lua:15` and `mrxtaskobjectivedeliver.lua:280` register "any", `wifpmcgarage.lua:418` "a" (INFERRED:
+            // either kind)
+            None => None,
+            Some(w) if w.eq_ignore_ascii_case("any") || w.eq_ignore_ascii_case("a") => None,
+            Some(w) if w.eq_ignore_ascii_case("attach") => Some(1),
+            Some(w) if w.eq_ignore_ascii_case("detach") => Some(2),
+            Some(w) => {
+                println!("[event] Event.ObjectWinched: the word \"{w}\" is neither Attach nor Detach; the registration never fires");
+                Some(0)
+            }
+        };
+        winched = Some((params.get::<Guid>(2).unwrap_or(Guid::NONE).opt(), word));
+        (None, None, None, None, params.get::<Guid>(1).unwrap_or(Guid::NONE).opt(), None)
     } else if GuiEvent::of_kind(kind).is_some() {
         // params = { uOwnerGuid } (`mrxguibase.lua:533`): the character the checker watches.
         let owner = params.get::<Guid>(1).unwrap_or(Guid::NONE);
@@ -1289,6 +1313,7 @@ fn make(
             hibernation,
             in_seat,
             context_object,
+            winched,
             death_filters,
             transition,
             death_logged: false,
@@ -2185,6 +2210,40 @@ pub fn fire_context_action(lua: &Lua, player: u64, object: u64) -> LuaResult<usi
     for (h, callback, mut cbargs, persistent) in fired {
         cbargs.push(Guid::from(player).into_lua(lua)?);
         call_handler(&callback, Variadic::from_iter(cbargs), "Event.ContextAction");
+        if !persistent {
+            mgr.borrow_mut().regs.remove(&h);
+        }
+    }
+    Ok(n)
+}
+
+/// Fire every `ObjectWinched` handler for the winch's post `0x4463E0` `{owner, cargo, kind}` (1 attach, 2 detach). The
+/// handler is called with its own arguments, then the cargo, the owner and "attach" or "detach": what
+/// `MrxTaskObjectiveDeliver._OnObjectWinched(self, uObject, uWincher, sState)` (`mrxtaskobjectivedeliver.lua:516`) takes
+/// and compares with `"attach"` (`:519`). INFERRED from the scripts: the exe's push of these is not read. Returns how
+/// many fired.
+pub fn fire_object_winched(lua: &Lua, owner: u64, cargo: u64, kind: u32) -> LuaResult<usize> {
+    let mgr: Mgr = match lua.app_data_ref::<Mgr>() {
+        Some(m) => (*m).clone(),
+        None => return Ok(0),
+    };
+    let fired: Vec<(i64, Function, Vec<Value>, bool)> = mgr
+        .borrow()
+        .regs
+        .iter()
+        .filter(|(_, r)| {
+            r.kind == KIND_OBJECT_WINCHED
+                && r.subject.is_none_or(|s| s == cargo)
+                && r.winched.is_some_and(|(o, k)| o.is_none_or(|o| o == owner) && k.is_none_or(|k| k == kind))
+        })
+        .map(|(h, r)| (*h, r.callback.clone(), r.cbargs.clone(), r.persistent))
+        .collect();
+    let n = fired.len();
+    for (h, callback, mut cbargs, persistent) in fired {
+        cbargs.push(Guid::from(cargo).into_lua(lua)?);
+        cbargs.push(Guid::from(owner).into_lua(lua)?);
+        cbargs.push((if kind == 1 { "attach" } else { "detach" }).into_lua(lua)?);
+        call_handler(&callback, Variadic::from_iter(cbargs), "Event.ObjectWinched");
         if !persistent {
             mgr.borrow_mut().regs.remove(&h);
         }
