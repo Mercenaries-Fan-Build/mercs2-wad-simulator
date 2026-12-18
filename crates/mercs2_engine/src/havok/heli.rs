@@ -24,6 +24,8 @@ pub struct HeliBuilt {
     pub owner: LinkOwner,
     /// The template's two records.
     pub records: HeliRecords,
+    /// With a `Winch` record: its bone's place in the model (`0x470620` on the node of `WinchBone`).
+    pub winch_point: Option<[f32; 3]>,
 }
 
 /// The build slot `0x4393C0` on `model`: CreatePhysics (vtable `+0x128`) with the aircraft class's layer record
@@ -47,7 +49,22 @@ pub fn heli(records: HeliRecords, model: &UnitModel, guid: u32, physics: &crate:
             buoyancy.push(a);
         }
     }
-    Ok(HeliBuilt { bodies, groups: slots, buoyancy, owner, records })
+    // `0x445CA0`: the owner's `+0x1D0` is the place `0x688720` finds for `WinchBone` on the helicopter, the zero vector
+    // `0x11766F0` when it finds none (`0x445CD9`). INFERRED: `0x688720` answers the model's `HIER` node of that hash.
+    let winch_point = match records.winch {
+        Some(w) => match model.hier.iter().find(|h| h.hash == w.bone) {
+            Some(h) => {
+                let m = car_bone_matrix(&model.hier, h.index)?;
+                Some([m[12], m[13], m[14]])
+            }
+            None => {
+                println!("[winch] helicopter 0x{guid:08X}: WinchBone 0x{:08X} is no node of its model; the winch hangs from the body's origin (0x445CD9)", w.bone);
+                Some([0.0; 3])
+            }
+        },
+        None => None,
+    };
+    Ok(HeliBuilt { bodies, groups: slots, buoyancy, owner, records, winch_point })
 }
 
 /// A helicopter in the world: its links' bodies, its actor and action, the listener and its slots.
@@ -172,10 +189,14 @@ impl HavokGame {
 
     /// The links and the actor of one built helicopter; its physics off until [`Self::sync_helis`] turns it on.
     fn put_heli(&mut self, world: &mut HavokWorld, entity: Entity, at: (Vec3, Quat), b: HeliBuilt) -> Result<(), String> {
-        let HeliBuilt { bodies, buoyancy, owner, records, .. } = b;
+        let HeliBuilt { bodies, buoyancy, owner, records, winch_point, .. } = b;
         let guid = owner.guid;
         if self.helis.contains_key(&guid) {
             return Err(format!("helicopter 0x{guid:08X} is put in the Havok world twice"));
+        }
+        // The winch component's activate `0x66A620`: an owner for a guid that has none in the pool `0x17BF8D8`.
+        if let (Some(rec), Some(point)) = (records.winch, winch_point) {
+            self.winches.borrow_mut().owners.entry(guid).or_insert_with(|| mercs2_vehicle::winch::Winch::new(guid, rec, point));
         }
         if !buoyancy.is_empty() && buoyancy.len() != bodies.len() {
             return Err(format!("helicopter 0x{guid:08X}: {} bodies and {} buoyancy actions", bodies.len(), buoyancy.len()));
@@ -251,9 +272,100 @@ impl HavokGame {
         })
     }
 
+    /// The winch owner's command handler (vtable `+0x134`, `0x445830`) for one record of the helicopter ring addressed to
+    /// its helicopter. A record for a guid with no winch owner goes nowhere, as the exe's dispatch finds no owner.
+    pub fn winch_command(&mut self, rec: &mercs2_vehicle::CommandRecord) {
+        let mut w = self.winches.borrow_mut();
+        let mercs2_vehicle::winch::Winches { owners, events, .. } = &mut *w;
+        if let Some(owner) = owners.get_mut(&rec.target) {
+            owner.message(rec.id, rec.payload, events);
+        }
+    }
+
+    /// The winch owners' per-frame update (vtable `+4`, `0x442C50`) after the owners' updates, then each cargo placed
+    /// under its owner's cable. STAND-IN for the cable (`mercs2_vehicle::winch`): the exe's cargo hangs from the last
+    /// body of a chain of Havok bodies; here its bodies are set straight under the winch bone, at the cable's length and
+    /// the gap `Object.AttachCargoToWinch` leaves over its box (`0x5D2129`), turned as they are, moving with the
+    /// helicopter's body. Said once in the log.
+    pub fn winch_updates(&mut self, world: &mut HavokWorld, dt: f32) -> Result<(), String> {
+        let owners: Vec<u32> = self.winches.borrow().owners.keys().copied().collect();
+        if owners.is_empty() {
+            return Ok(());
+        }
+        for guid in owners {
+            let Some(h) = self.helis.get(&guid) else { continue };
+            let body = h.bodies[0];
+            // `0x445D40`: the point in the world by link 0's body's transform (`+0xE0`..`+0x118`) → `+0x1DC`.
+            let (p, q) = world.motion(body).transform();
+            let velocity = world.motion(body).linear_velocity();
+            let mut w = self.winches.borrow_mut();
+            let mercs2_vehicle::winch::Winches { owners, events } = &mut *w;
+            let Some(winch) = owners.get_mut(&guid) else { continue };
+            // `0x443018`, `0x433690`: the cargo is held while its owner is in the world.
+            let held = winch.cargo != 0 && self.units.get(&u64::from(winch.cargo)).is_some_and(|u| !u.bodies.is_empty());
+            winch.update(dt, held, events);
+            if winch.cargo == 0 {
+                continue;
+            }
+            let Some(unit) = self.units.get(&u64::from(winch.cargo)) else { continue };
+            // `0x4315F0`: the top of the cargo's box over its first body, its bodies' shapes at the identity.
+            let (up, uq) = world.motion(unit.bodies[0]).transform();
+            let mut top = f32::MIN;
+            for &b in &unit.bodies {
+                let local = uq.inverse() * (world.motion(b).transform().0 - up);
+                let aabb = world.narrowphase.body(b).shape.get_aabb(&IDENTITY_TRANSFORM, 0.0);
+                top = top.max(local.y + aabb.max[1]);
+            }
+            let hook = p + q * Vec3::from(winch.point);
+            let at = hook - Vec3::new(0.0, winch.hook_offset(top), 0.0);
+            for &b in &unit.bodies.clone() {
+                let (bp, bq) = world.motion(b).transform();
+                let np = at + (bp - up);
+                world.activate(b);
+                let m = world.motion_mut(b);
+                m.set_position_and_rotation([np.x, np.y, np.z, 0.0], bq.to_array());
+                m.set_linear_velocity([velocity.x, velocity.y, velocity.z, 0.0]);
+                m.set_angular_velocity([0.0; 4]);
+            }
+        }
+        self.note_unported("0x4436B0: the winch's cable (a chain of Havok bodies under hkpBallSocketChainData) is not ported; its cargo is set straight under the winch bone at the cable's length".to_string());
+        Ok(())
+    }
+
+    /// What the pilot's record update `0x5561F0` reads of the winch owner of `heli` and of its cargo. The cable's end is
+    /// the STAND-IN's ([`Self::winch_updates`]): straight under the winch bone at the cable's length, moving with the body.
+    pub fn winch_facts(&self, world: &HavokWorld, heli: u32) -> Option<crate::ai::heli::WinchFacts> {
+        let w = self.winches.borrow();
+        let winch = w.owners.get(&heli)?;
+        let body = self.helis.get(&heli)?.bodies[0];
+        let (p, q) = world.motion(body).transform();
+        let velocity = world.motion(body).linear_velocity();
+        let point = p + q * Vec3::from(winch.point);
+        let load = self.units.get(&u64::from(winch.cargo)).filter(|u| winch.cargo != 0 && !u.bodies.is_empty()).map(|u| {
+            let b = u.bodies[0];
+            let aabb = world.narrowphase.body(b).shape.get_aabb(&IDENTITY_TRANSFORM, 0.0);
+            crate::ai::heli::Load {
+                pos: world.motion(b).transform().0,
+                velocity: world.motion(b).linear_velocity(),
+                mass: world.motion(b).mass(),
+                size: Vec3::new(aabb.max[0] - aabb.min[0], aabb.max[1] - aabb.min[1], aabb.max[2] - aabb.min[2]),
+            }
+        });
+        Some(crate::ai::heli::WinchFacts {
+            state: winch.state,
+            length: winch.record.length,
+            point,
+            hook: point - Vec3::new(0.0, winch.cable_length(), 0.0),
+            hook_velocity: velocity,
+            cargo: winch.cargo,
+            load,
+        })
+    }
+
     /// A helicopter's links, actions and bodies out of the world.
     fn remove_heli(&mut self, world: &mut HavokWorld, guid: u32) -> Result<(), String> {
         let h = self.helis.remove(&guid).ok_or_else(|| format!("helicopter 0x{guid:08X} is taken out of the Havok world without being in it"))?;
+        self.winches.borrow_mut().owners.remove(&guid);
         for e in h.bodies {
             self.physics_off(world, e);
             if let Some(link) = self.links.remove_body(e) {
