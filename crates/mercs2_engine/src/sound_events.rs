@@ -443,7 +443,7 @@ impl SoundTranslator {
     fn mounted_guns(&mut self, rider: u32, source: &dyn SoundSource, audio: &mut AudioEngine) {
         if !self.mounted_logged {
             self.mounted_logged = true;
-            println!("[unported] FUN_005FF230: the guns mounted at a seat are not walked (stream audio, mounted guns); their banks are not asked for");
+            println!("[unported] 0x005FF230 the guns mounted at a seat are not walked (stream audio, mounted guns); their banks are not asked for");
         }
         readied(rider, source, audio);
     }
@@ -457,7 +457,7 @@ impl SoundTranslator {
         let model = source.engine_reading(vehicle).and_then(|r| r.motion).map(|m| EngineModel::new(&m));
         let (Some(record), Some(model)) = (engines.and_then(|t| t.record(set)), model) else {
             if self.silent_logged.insert(set) {
-                println!("[unported] FUN_006044F0: no engine for 0x{vehicle:08X} (sound set 0x{set:08X}): only the boat's and the car's models are ported, over a loaded VehicleEngines row (stream audio, tanks and helicopters); it stays silent");
+                println!("[unported] 0x006044F0 no engine for 0x{vehicle:08X} (sound set 0x{set:08X}): only the boat's and the car's models are ported, over a loaded VehicleEngines row (stream audio, tanks and helicopters); it stays silent");
             }
             return false;
         };
@@ -531,7 +531,7 @@ impl SoundTranslator {
                 Some(surface) => surface,
                 None => {
                     if self.clip_silent_logged.insert((e.a, e.b)) {
-                        println!("[unported] FUN_005FCA00: clip event 0x{:08X} (sound_surface) of 0x{:08X} stays silent; the ground surface under the feet is not read here (the human object's slot +0x70, FUN_005FD210), only a terrain cell's material list is", e.b, e.guid);
+                        println!("[unported] 0x005FCA00 clip event 0x{:08X} (sound_surface) of 0x{:08X} stays silent; the ground surface under the feet is not read here (the human object's slot +0x70, FUN_005FD210), only a terrain cell's material list is", e.b, e.guid);
                     }
                     return;
                 }
@@ -611,7 +611,7 @@ impl SoundTranslator {
     fn own_layers(&mut self, weapon: u32, set: u32, region: u32, ground: u32) {
         if !self.own_layers_logged {
             self.own_layers_logged = true;
-            println!("[unported] FUN_005FF530: the sound region (0x608800) and the ground material (0x5FCD50) are not read; the player's shot layers use key 0 (stream audio, ambience)");
+            println!("[unported] 0x005FF530 the sound region (0x608800) and the ground material (0x5FCD50) are not read; the player's shot layers use key 0 (stream audio, ambience)");
         }
         self.post(Order::Start, weapon, set, region, 0);
         self.post(Order::Start, weapon, set, ground, 0);
