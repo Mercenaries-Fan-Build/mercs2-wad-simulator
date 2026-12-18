@@ -133,6 +133,8 @@ pub struct GameScriptHost {
     /// over the ECS world by the runtime, not here. One instance: the runtime ticks this same
     /// `AiWorld` ([`ai_world`](Self::ai_world)).
     ai: Rc<RefCell<crate::ai::AiWorld>>,
+    /// The winch owners of the Havok step ([`Self::attach_winches`]).
+    winches: Option<Rc<RefCell<mercs2_vehicle::winch::Winches>>>,
     /// Per-actor `AiBehavior` restriction flags set by `Ai.SetState` (keyed by actor GUID).
     ai_states: std::collections::HashMap<u64, crate::ai::AiBehavior>,
     /// The faction/reputation manager the game's `Ai.AddInfraction`/`SetInfractionMultiplier`/attitude
@@ -1191,6 +1193,7 @@ impl GameScriptHost {
             sound_assets: None,
             game_rng: Rc::new(RefCell::new(Lcg::game())),
             ai: Rc::new(RefCell::new(crate::ai::AiWorld::new())),
+            winches: None,
             ai_states: std::collections::HashMap::new(),
             faction: crate::faction::FactionWorld::with_default_relations(),
             population: Rc::new(RefCell::new(crate::population::PopulationWorld::new())),
@@ -1351,6 +1354,26 @@ impl GameScriptHost {
     /// Standalone (test) hosts never attach → shadow fallback.
     pub fn attach_world(&mut self, world: Rc<RefCell<World>>) {
         self.world = Some(world);
+    }
+
+    /// A winch owner's sound (`0x423AC0` with `{0, owner, 7, 0, -1.0, 0x27DE7135, sound, 0x27DE7135}`, `0x4458A3`,
+    /// `0x445908`, `0x44597D`): the message's category 7 is not one the port's sound translator reads. Said once per
+    /// sound (Audio's to receive).
+    fn note_winch_sound(&mut self, owner: u32, sound: u32) {
+        static SAID: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+        if let Ok(mut said) = SAID.lock() {
+            if !said.contains(&sound) {
+                said.push(sound);
+                println!("[unported] 0x00423AC0 the winch's sound 0x{sound:08X} for 0x{owner:08X} (category 7, sound set 0x27DE7135) is not posted: Audio's translator does not read that category");
+            }
+        }
+    }
+
+    /// Attach the winch owners the Havok step keeps (`crate::havok::HavokGame::winches`): the `Object.*Winch*` bindings
+    /// read and write them, and their posts fire `Event.ObjectWinched`. A host that never attaches answers as for a
+    /// guid without a winch owner.
+    pub fn attach_winches(&mut self, winches: Rc<RefCell<mercs2_vehicle::winch::Winches>>) {
+        self.winches = Some(winches);
     }
 
     /// Attach the streaming executor `Pg.Spawn` registers runtime entities in. It must share this
@@ -3292,6 +3315,51 @@ impl EngineHost for GameScriptHost {
         Some(self.player.borrow())
     }
 
+    fn winch_state(&self, guid: u64) -> Option<&'static str> {
+        let w = self.winches.as_ref()?.borrow();
+        w.owners.get(&u32::try_from(self.resolve_guid(guid)).ok()?).map(|o| o.state_name())
+    }
+    fn winch_set_state(&mut self, guid: u64, name: &str) {
+        let Some(winches) = self.winches.clone() else { return };
+        let Ok(key) = u32::try_from(self.resolve_guid(guid)) else { return };
+        let mut w = winches.borrow_mut();
+        if let Some(o) = w.owners.get_mut(&key) {
+            if !o.set_state_named(mercs2_formats::hash::pandemic_hash_m2(name)) {
+                println!("[winch] Object.SetWinchState(0x{key:08X}, \"{name}\"): not one of the four states (0x5D2350 changes nothing)");
+            }
+        }
+    }
+    fn winch_cargo(&self, guid: u64) -> Option<u64> {
+        let w = self.winches.as_ref()?.borrow();
+        w.owners.get(&u32::try_from(self.resolve_guid(guid)).ok()?).map(|o| u64::from(o.cargo)).filter(|&c| c != 0)
+    }
+    fn winched_by(&self, guid: u64) -> Option<u64> {
+        let w = self.winches.as_ref()?.borrow();
+        w.winched_by(u32::try_from(self.resolve_guid(guid)).ok()?).map(u64::from)
+    }
+    /// `0x5D1FE0`: the cargo's place under the cable is set by the Havok step that follows (DEPARTURE, see
+    /// `crate::havok::HavokGame::winch_updates`); the attach `0x443100` runs here.
+    fn winch_attach(&mut self, cargo: u64, owner: u64) {
+        let Some(winches) = self.winches.clone() else { return };
+        let (Ok(c), Ok(o)) = (u32::try_from(self.resolve_guid(cargo)), u32::try_from(self.resolve_guid(owner))) else { return };
+        let mut w = winches.borrow_mut();
+        let mercs2_vehicle::winch::Winches { owners, events } = &mut *w;
+        if let Some(winch) = owners.get_mut(&o) {
+            if let Err(why) = winch.attach(c, events) {
+                println!("[winch] Object.AttachCargoToWinch(0x{c:08X}, 0x{o:08X}): refused by 0x443100 ({why:?})");
+            }
+        }
+    }
+    fn winch_detach(&mut self, owner: u64) {
+        let Some(winches) = self.winches.clone() else { return };
+        let Ok(o) = u32::try_from(self.resolve_guid(owner)) else { return };
+        let mut w = winches.borrow_mut();
+        let mercs2_vehicle::winch::Winches { owners, events } = &mut *w;
+        if let Some(winch) = owners.get_mut(&o) {
+            winch.detach(events);
+        }
+    }
+
     /// `Object.SetYaw` (`0x5CD6A0`): the yaw is degrees (`× [0xBEAB18]` = π/180), then SetTransform.
     fn object_set_yaw(&mut self, guid: u64, yaw: f32) {
         let q = mercs2_core::glam::Quat::from_rotation_y(yaw.to_radians()).to_array();
@@ -3543,12 +3611,14 @@ impl EngineHost for GameScriptHost {
         self.ai_states.entry(guid).or_default().set_state(state, on)
     }
     fn ai_order(&mut self, guid: u64, verb: &str) -> bool {
-        // No port consumer of `Deliver` exists (`crates/mercs2_ai`, `crates/mercs2_engine/src/ai.rs`): the verb is posted to
-        // the action ring and nothing drains it. Named here for each order with a driver, so the gap is visible.
-        if verb == "Deliver" && guid != 0 {
-            println!("[ai] Ai.Deliver(0x{guid:08X}): the delivery behaviour is not ported (the audit points at the per-frame unit update 0x58E9C0); the order is posted and nothing drains it");
-        }
         self.ai.borrow_mut().order(guid as u32, verb)
+    }
+    /// `Ai.Deliver` (`0x5A8FF0` → `0x58F710`). The careless flag (the record's byte after the height) is kept by the
+    /// exe and read by no code of `HeliDeliver` (`0x549650`); the port does not keep it.
+    fn ai_deliver(&mut self, guid: u64, at: [f32; 3], height: f32, careless: bool) {
+        let _ = careless;
+        let thinks = self.thinks(guid);
+        self.ai.borrow_mut().give_deliver(guid as u32, thinks, at, height);
     }
     fn ai_add_infraction(&mut self, _offender: u64, faction: u64, amount: i64) {
         self.faction.add_scripted_infraction(faction as u32, amount as i32);
@@ -4737,10 +4807,6 @@ impl EngineHost for GameScriptHost {
                     self.request_sound_table(&name, &kind, verb == "Pg.LoadAsset");
                 }
             }
-            // The winch and rope physics are not ported: each call is recorded and nothing runs it. Named for the output.
-            "Object.SetWinchState" | "Object.AttachCargoToWinch" | "Object.DetachCargoFromWinch" => {
-                println!("[winch] {verb}({}): the winch and rope physics are not ported; the call is recorded only", args.join(", "));
-            }
             _ => {}
         }
         self.script_cmds.push((verb.to_string(), args));
@@ -5590,6 +5656,23 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     // never fired.
     const MAX_SEAT_CASCADE: usize = 8;
     drain_alarm_queue(sh, host);
+    // The winch owners' posts `0x4463E0` (`Event.ObjectWinched`) and their sounds (`0x423AC0`).
+    let winches = host.borrow().winches.clone();
+    if let Some(winches) = winches {
+        let events = std::mem::take(&mut winches.borrow_mut().events);
+        for e in events {
+            match e {
+                mercs2_vehicle::winch::WinchEvent::Winched { owner, cargo, kind } => {
+                    if let Err(e) = sh.fire_object_winched(u64::from(owner), u64::from(cargo), kind) {
+                        lua_error(format_args!("ObjectWinched callback (owner {owner:#x} cargo {cargo:#x} kind {kind}): {e:?}"));
+                    }
+                }
+                mercs2_vehicle::winch::WinchEvent::Sound { owner, sound } => {
+                    host.borrow_mut().note_winch_sound(owner, sound);
+                }
+            }
+        }
+    }
     for round in 0..MAX_SEAT_CASCADE {
         let seat_events = host.borrow_mut().take_pending_seat_events();
         if seat_events.is_empty() {
