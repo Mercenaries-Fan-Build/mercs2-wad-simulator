@@ -81,6 +81,61 @@ pub struct HeliRecords {
     /// The template's `AiHelicopter` record ([`AI_TUNING_CLASS`]): its 9 words as the pool holds them (stride 0x24), the
     /// pilot's `+0x58`..`+0x7C` (`0x5560C1`). `None` without one.
     pub tuning: Option<[f32; 9]>,
+    /// The template's `Winch` record ([`WINCH_CLASS`]). `None` without one.
+    pub winch: Option<WinchRecord>,
+}
+
+/// The winch's record class (container `0x17BC548`, 0x2C bytes): what the winch component's activate `0x66A620` hands
+/// the winch owner's constructor `0x442850`.
+pub const WINCH_CLASS: &str = "Winch";
+
+/// A `Winch` record, by the offsets the activate `0x66A620` reads from the pool row (`0x66A676`–`0x66A691`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WinchRecord {
+    /// `+0x00` `Length`: the owner's `+0x15C`; its segments are `Length · 6.25 + 1`, at least 7 (`0x442950`).
+    pub length: f32,
+    /// `+0x04` `WinchBone`: the node the cable hangs from (owner `+0x154`).
+    pub bone: u32,
+    /// `+0x08` `MagnetRadius` (owner `+0x164`).
+    pub magnet_radius: f32,
+    /// `+0x0C` other than 0: the owner starts deployed (`setne al` at `0x66A67C`, state `+0x140` = 1 at `0x44296F`).
+    pub deployed: bool,
+    /// `+0x28` `RetractAutodropWhenLengthShorterThan`: the owner's `+0x200` is this · 6.25 segments, at least 4.
+    pub autodrop_length: f32,
+}
+
+/// Every `Winch` record by template key. The named fields are checked against the offsets the activate reads.
+fn winches(we: &WorldEntity) -> Result<BTreeMap<u32, WinchRecord>, String> {
+    let word = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let mut out = BTreeMap::new();
+    for c in we.groups_of(WINCH_CLASS) {
+        for r in &c.records {
+            let Payload::Fixed(b) = &r.payload else {
+                return Err(format!("{WINCH_CLASS}: a record of keys {:08X?} is not fixed-size", r.keys));
+            };
+            if b.len() < 0x2C {
+                return Err(format!("{WINCH_CLASS}: a record of keys {:08X?} has {} bytes, not 44", r.keys, b.len()));
+            }
+            let rec = WinchRecord {
+                length: f32::from_bits(word(b, 0)),
+                bone: word(b, 4),
+                magnet_radius: f32::from_bits(word(b, 8)),
+                deployed: word(b, 0x0C) != 0,
+                autodrop_length: f32::from_bits(word(b, 0x28)),
+            };
+            let f = Named { class: WINCH_CLASS, keys: &r.keys, values: c.schema.read_payload(b) };
+            let named = (f.num("Length")?, f.word("WinchBone")?, f.num("MagnetRadius")?, f.num("RetractAutodropWhenLengthShorterThan")?);
+            if named != (rec.length, rec.bone, rec.magnet_radius, rec.autodrop_length) {
+                return Err(format!("{WINCH_CLASS}: keys {:08X?}: the named fields {named:?} are not at the offsets the activate 0x66A620 reads ({rec:?})", r.keys));
+            }
+            for &key in &r.keys {
+                if out.insert(key, rec).is_some() {
+                    return Err(format!("{WINCH_CLASS}: template 0x{key:08X} has two records"));
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The AI pilot's tuning class (container `0x17BC8B8`, registrar `0x65CF30`: defaults 10, 80, 20, 30, 20, 5, 1, -1, 20).
@@ -192,9 +247,10 @@ pub fn template_heli_physics(we: &WorldEntity) -> Result<BTreeMap<u32, HeliRecor
     let players = records_of(we, CLASS, true)?;
     let mut ai = records_of(we, AI_CLASS, false)?;
     let tunings = tunings(we)?;
+    let winches = winches(we)?;
     let mut out = BTreeMap::new();
     for (key, player) in players {
-        out.insert(key, HeliRecords { player, ai: ai.remove(&key), tuning: tunings.get(&key).copied() });
+        out.insert(key, HeliRecords { player, ai: ai.remove(&key), tuning: tunings.get(&key).copied(), winch: winches.get(&key).copied() });
     }
     if let Some(key) = ai.keys().next() {
         return Err(format!("{AI_CLASS}: template 0x{key:08X} has no {CLASS} record"));
