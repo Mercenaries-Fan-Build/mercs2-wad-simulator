@@ -270,6 +270,18 @@ impl MindWorld for Asks<'_> {
     fn ray(&mut self, from: Vec3, to: Vec3, layers: u32, ignore: u32) -> Option<Struck> {
         WayWorld::ray(self, from, to, layers, ignore)
     }
+
+    /// `0x5873E0`. STAND-IN: the port does not read the seat's ControllerWeapon records (`0x00DF7D88`), nor the weapon
+    /// record's `+0x5C` axes, the least range and cone of its `0x585840` record, nor the turret's axes, nor
+    /// `[agent+0x70D]` bit 4 (no source). Nothing is blocked: the call is logged once and the arc is not tested
+    /// ([`crate::ai::mount::arc_holds`] is the arc itself).
+    fn seat_arc_covers(&mut self, _own: u32, _target: &crate::ai::mind::Known, _scale: f32) -> bool {
+        self.unported(
+            "a mounted gun's arc of his seat: the ControllerWeapon records, the turret axes, the weapon record's facts and [agent+0x70D] bit 4 are not ported; nothing blocks",
+            0x0058_73E0,
+        );
+        true
+    }
 }
 
 /// `0x537160`: the seat of `vehicle` worth the most to `own` who stands at `from`, with the entrance that leads to it
