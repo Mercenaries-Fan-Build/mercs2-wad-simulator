@@ -527,6 +527,9 @@ mod tests {
         assert_eq!(names(kind::ATTACK, &attack(ON_FOOT)), ["HumanCombat"]);
         assert_eq!(names(kind::COVER, &ON_FOOT), ["HumanTakeCover"]);
         assert_eq!(names(kind::ATTACK, &attack(seated(7))), ["TurretAttack"]);
+        assert_eq!(names(kind::ATTACK, &attack(seated(3))), ["HeliTakeoff", "HeliAttack"]);
+        assert_eq!(names(kind::ATTACK, &attack(StartFacts { airborne: true, ..seated(3) })), ["HeliAttack"]);
+        assert_eq!(names(kind::IDLE, &seated(3)), ["HeliIdle"]);
         assert_eq!(names(kind::IDLE, &seated(7)), ["TurretIdle"]);
         assert_eq!(names(kind::ROADS, &seated(1)), ["CarDriveRoads"]);
         assert_eq!(names(kind::ATTACK, &attack(seated(1))), ["CarAttack"]);
