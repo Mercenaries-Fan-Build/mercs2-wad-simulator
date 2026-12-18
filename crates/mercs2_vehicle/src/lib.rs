@@ -17,20 +17,15 @@
 //!   `HandleCommand` switch.
 //! - [`controls`]  — the per-frame input record and the vehicle mappers that turn it into command
 //!   records and look records.
-//! - [`drive`]     — the decoded per-axle-friction + torque-falloff + donut-LUT drive math.
 //! - [`camera`]    — the data-driven camera modes (`CameraCarPreset`/`Tank`/`Turret`/`Helicopter`) and
 //!   the car camera ([`camera::CarCamera`]).
 //! - [`hijack`]    — the `Vehicle.Hijack*` lifecycle FSM ([`HijackFsm`]) + [`TurretAim`].
 //! - [`lua_surface`]— real engine bodies for the `Vehicle`/`Camera` Lua namespaces (binding seam).
-//! - [`system`]    — the ECS drive-step system + command pump.
+//! - [`system`]    — the command pump and the boat's systems.
 //!
-//! Runtime order (`vehicle_code_map.md` §1.4): pump the rings ([`pump_car_ring`] /
-//! [`pump_boat_heli_ring`]) FIRST, then [`drive_step_system`] — that is where the pump
-//! (`FUN_00532f80`) sits relative to the drive step in the master tick.
-//!
-//! Simulated here: [`VehicleClass::Tank`] ([`TankActor`]). A car's and a bike's actor is the Havok
-//! world's action (`mercs2_engine::havok`), which takes the car ring's records for it
-//! ([`pump_car_ring`] hands them back); the boat's actor is the Havok world's too ([`boat`]).
+//! A car's, a bike's and a tank's actor is the Havok world's action (`mercs2_engine::havok`), which takes
+//! the car ring's records for it ([`pump_car_ring`] hands them back); the boat's actor is the Havok
+//! world's too ([`boat`]).
 //! Helicopter / Jet are recognised for command-ring routing and camera-mode selection; their
 //! `applyAction` sims land in a later pass (`DEFERRED.md`).
 //!
@@ -50,7 +45,6 @@ pub mod camera;
 pub mod command;
 pub mod components;
 pub mod controls;
-pub mod drive;
 pub mod hijack;
 pub mod lamps;
 pub mod lua_surface;
@@ -65,46 +59,16 @@ pub use components::{
     CameraPresets, ChassisBody, Dormant, GunMount, GunMounts, Seat, SeatKind, SeatNode, Seating, Seats, Vehicle, VehicleClass, VehicleControls,
     VehicleRuntime, VehicleTuning, Wheel, WheelSet, DEFAULT_VEHICLE_HEALTH,
 };
-pub use drive::{DriveSim, TankActor, VehicleActor};
 pub use hijack::{HijackFsm, HijackState, TurretAim};
 pub use lut::DonutLut;
-pub use system::{boat_action_system, boat_place_system, boat_pre_step_system, boat_transform_system, boat_wake_system, drive_step_system, pump_boat_heli_ring, pump_car_ring, pump_helicopter_ring};
+pub use system::{boat_action_system, boat_place_system, boat_pre_step_system, boat_transform_system, boat_wake_system, pump_boat_heli_ring, pump_car_ring, pump_helicopter_ring};
 pub use tuning::AxleTuning;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use glam::{Quat, Vec3};
-    use mercs2_core::physics_query::ClosestPoint;
-    use mercs2_core::{PhysicsQuery, RayHit, Transform, World};
-
-    /// A flat ground plane at `y` for the wheel raycasts.
-    struct FlatGround {
-        y: f32,
-    }
-    impl PhysicsQuery for FlatGround {
-        fn raycast(&self, origin: Vec3, dir: Vec3, max: f32) -> Option<RayHit> {
-            if dir.y.abs() < 1e-6 {
-                return None;
-            }
-            let t = (self.y - origin.y) / dir.y;
-            if t < 0.0 || t > max {
-                return None;
-            }
-            Some(RayHit {
-                point: origin + dir * t,
-                normal: Vec3::Y,
-                distance: t,
-                entity: None,
-            })
-        }
-        fn closest_point(&self, _p: Vec3, _max: f32) -> Option<ClosestPoint> {
-            None
-        }
-        fn move_character(&self, pos: Vec3, delta: Vec3, _r: f32, _h: f32, _s: f32) -> Vec3 {
-            pos + delta
-        }
-    }
+    use mercs2_core::{Transform, World};
 
     /// A standard 4-wheel car: front (steered, unpowered) + rear (powered) at the four corners.
     fn car_wheels() -> WheelSet {
@@ -147,14 +111,13 @@ mod tests {
         );
     }
 
-    /// A car is no vehicle the drive step moves: its actor is the Havok world's. Throttled, steered and
-    /// moving, it stays where it is through a second of steps; a tank with the same controls moves (the
-    /// control). Its ring records come back from the pump for the car owner's slot, and its controls take
-    /// them too; a tank's record does not come back.
+    /// A car's and a tank's ring records come back from the pump, in order, for their owners' command slots
+    /// (`0x437300`, `0x441900`), and their controls take them too; a boat's does not come back (the control).
     #[test]
-    fn a_car_is_not_stepped_and_its_records_come_back() {
+    fn a_cars_and_a_tanks_records_come_back() {
         let mut world = World::new();
         let car = spawn_test_car(&mut world, 0x1000, 0.85);
+        let boat = world.spawn((Vehicle::new(VehicleClass::Boat, 0x1002), VehicleControls::default()));
         let tank = lua_surface::spawn_vehicle(
             &mut world,
             Transform::from_translation(Vec3::new(10.0, 0.85, 0.0)),
@@ -166,26 +129,11 @@ mod tests {
             VehicleRuntime::new(),
             lua_surface::default_car_seating(),
         );
-        for e in [car, tank] {
-            let mut c = world.get::<&mut VehicleControls>(e).unwrap();
-            c.accel = 1.0;
-            c.turn = 0.8;
-        }
-        world.get::<&mut ChassisBody>(car).unwrap().linvel = Vec3::new(0.0, 0.0, 10.0);
-        let at = |w: &World, e| *w.get::<&Transform>(e).unwrap();
-        let (car0, tank0) = (at(&world, car), at(&world, tank));
-        let ground = FlatGround { y: 0.0 };
-        let lut = DonutLut::new();
-        for _ in 0..60 {
-            drive_step_system(&mut world, &ground, &lut, 1.0 / 60.0);
-        }
-        assert_eq!(at(&world, car), car0, "the drive step leaves the car where it was");
-        assert_ne!(at(&world, tank), tank0, "the drive step moves the tank");
         let mut ring = CommandRing::car();
         let channel = ring.subscribe().unwrap();
-        let (to_car, to_tank) = (CommandRecord::new(0x1000, cmd::TURN, 0.25), CommandRecord::new(0x1001, cmd::TURN, 0.5));
-        assert!(ring.enqueue(to_car) && ring.enqueue(to_tank));
-        assert_eq!(pump_car_ring(&mut world, &mut ring, channel).unwrap(), vec![to_car], "only the car's record comes back");
+        let (to_car, to_tank, to_boat) = (CommandRecord::new(0x1000, cmd::TURN, 0.25), CommandRecord::new(0x1001, cmd::TURN, 0.5), CommandRecord::new(0x1002, cmd::TURN, 0.75));
+        assert!(ring.enqueue(to_car) && ring.enqueue(to_boat) && ring.enqueue(to_tank));
+        assert_eq!(pump_car_ring(&mut world, &mut ring, channel).unwrap(), vec![to_car, to_tank], "the car's and the tank's records come back");
         assert_eq!((world.get::<&VehicleControls>(car).unwrap().turn, world.get::<&VehicleControls>(tank).unwrap().turn), (-0.25, -0.5));
     }
 
@@ -225,64 +173,6 @@ mod tests {
         assert_eq!(ring.len(), 1); // still present for b (broadcast)
         assert_eq!(ring.drain_channel(b).len(), 1);
         assert!(ring.is_empty()); // now compacted
-    }
-
-    // The tank shares the actor abstraction and yaws by track differential.
-    #[test]
-    fn tank_turns_in_place_by_differential() {
-        let mut world = World::new();
-        let e = lua_surface::spawn_vehicle(
-            &mut world,
-            Transform::from_translation(Vec3::new(0.0, 0.8, 0.0)),
-            Vehicle::new(VehicleClass::Tank, 0x6000),
-            ChassisBody::new(30_000.0),
-            VehicleControls::default(),
-            car_wheels(),
-            VehicleTuning::tank_default(),
-            VehicleRuntime::new(),
-            lua_surface::default_car_seating(),
-        );
-        world.get::<&mut VehicleControls>(e).unwrap().turn = 1.0;
-        let ground = FlatGround { y: 0.0 };
-        let lut = DonutLut::new();
-        let yaw0 = (world.get::<&Transform>(e).unwrap().rotation * Vec3::Z).x;
-        for _ in 0..120 {
-            drive_step_system(&mut world, &ground, &lut, 1.0 / 60.0);
-        }
-        let yaw1 = (world.get::<&Transform>(e).unwrap().rotation * Vec3::Z).x;
-        assert!(
-            (yaw1 - yaw0).abs() > 0.05,
-            "tank should yaw in place ({yaw0} -> {yaw1})"
-        );
-    }
-
-    /// A positive-left Turn record through the car ring and the car handler (which stands in for the
-    /// tank's) yaws the tank toward +X, its left.
-    #[test]
-    fn a_left_turn_record_turns_the_tank_left() {
-        let mut world = World::new();
-        let e = lua_surface::spawn_vehicle(
-            &mut world,
-            Transform::from_translation(Vec3::new(0.0, 0.8, 0.0)),
-            Vehicle::new(VehicleClass::Tank, 0x6100),
-            ChassisBody::new(30_000.0),
-            VehicleControls::default(),
-            car_wheels(),
-            VehicleTuning::tank_default(),
-            VehicleRuntime::new(),
-            lua_surface::default_car_seating(),
-        );
-        let mut ring = CommandRing::car();
-        let channel = ring.subscribe().unwrap();
-        assert!(ring.enqueue(CommandRecord::new(0x6100, cmd::TURN, 1.0)));
-        pump_car_ring(&mut world, &mut ring, channel).unwrap();
-        let ground = FlatGround { y: 0.0 };
-        let lut = DonutLut::new();
-        for _ in 0..120 {
-            drive_step_system(&mut world, &ground, &lut, 1.0 / 60.0);
-        }
-        let forward = world.get::<&Transform>(e).unwrap().rotation * Vec3::Z;
-        assert!(forward.x > 0.05, "left turns toward +X: {forward:?}");
     }
 
     // Seat / enter-exit surface (the Vehicle Lua bodies).
