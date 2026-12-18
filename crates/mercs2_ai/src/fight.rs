@@ -383,6 +383,9 @@ mod tests {
                 0
             }
             fn unported(&mut self, _: &'static str, _: u32) {}
+            fn seat_arc_covers(&mut self, _: u32, _: &crate::mind::Known, _: f32) -> bool {
+                true
+            }
             fn ray(&mut self, _: Vec3, _: Vec3, _: u32, _: u32) -> Option<crate::search::Struck> {
                 None
             }
