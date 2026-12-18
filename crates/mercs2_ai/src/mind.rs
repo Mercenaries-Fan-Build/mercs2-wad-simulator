@@ -523,6 +523,9 @@ pub trait MindWorld {
     fn unported(&mut self, what: &'static str, address: u32);
     /// The first thing a ray from one point to the other meets on `layers`, but `ignore` and what it is made of.
     fn ray(&mut self, from: Vec3, to: Vec3, layers: u32, ignore: u32) -> Option<crate::search::Struck>;
+    /// `0x5873E0`: whether a mounted gun of `own`'s seat has `target` in its arc at `scale`. The world reads the seat's
+    /// ControllerWeapon records and their turrets ([`crate::mount::arc_holds`] is the arc).
+    fn seat_arc_covers(&mut self, own: u32, target: &Known, scale: f32) -> bool;
 }
 
 /// An order to the person's body or weapon. The first three are the records `0x4BDEE0` queues, by their kind.
@@ -754,12 +757,7 @@ impl Mind {
             *self = Mind { off: true, behavior: self.behavior, pace: self.pace, ..Mind::default() };
             return out;
         }
-        // `0x587240` asks `0x5873E0` (a mounted gun's arc) first for every seat kind but 0 and 6, before it weighs the list
-        // (gate `[+0x70D]` bit 4 clear). Not run here: the call is logged and the list is weighed without it.
-        if own.weapon.is_some() && own.start.kind != 0 && own.start.kind != 6 {
-            world.unported("a mounted gun's arc of his seat (0x5873E0), asked before the weapon list is weighed", 0x0058_73E0);
-        }
-        self.sense(own, people, dt);
+        self.sense(own, people, dt, world);
         self.goals.push_standing();
         self.replan(own, people, &mut out, world);
         self.step(own, dt, &mut out, world);
@@ -831,7 +829,7 @@ impl Mind {
 
     /// The sense group: who is noticed (`0x580560`), where he is (`0x56E4C0`), what he weighs (`0x578600`), and the goal
     /// the heaviest enemy gives (`0x578870`, `0x571830`).
-    fn sense(&mut self, own: &Own, people: &[Person], dt: f32) {
+    fn sense(&mut self, own: &Own, people: &[Person], dt: f32, world: &mut dyn MindWorld) {
         let gain = if self.alert > GOAL_GONE { ALERT_GAIN } else { 1.0 };
         for k in &mut self.known {
             k.unseen += dt;
@@ -854,7 +852,7 @@ impl Mind {
         }
         self.known.retain(|k| k.unseen <= FORGET);
         self.weigh(gain);
-        self.choose(own);
+        self.choose(own, world);
     }
 
     /// `0x580560`: what the agent's eyes and ears have of `p`.
@@ -917,7 +915,7 @@ impl Mind {
 
     /// `0x578870`: the heaviest enemy takes the target slot, one who is no enemy any more leaves it; `0x571830`: the slot
     /// gives the goal to attack him.
-    fn choose(&mut self, own: &Own) {
+    fn choose(&mut self, own: &Own, world: &mut dyn MindWorld) {
         let enemy = |k: &Known| relation_flags(k.relation) & MAY_ATTACK != 0;
         if self.target().is_some_and(|guid| !self.known.iter().any(|k| k.guid == guid && enemy(k))) {
             self.target = None;
@@ -927,7 +925,12 @@ impl Mind {
             self.target = None;
             return;
         };
+        // `0x587240` asks `0x5873E0` (a mounted gun's arc) for a seat that is neither on foot (0) nor kind 6
+        let mounted = own.start.kind != 0 && own.start.kind != 6;
         for k in self.known.iter().filter(|k| enemy(k) && k.threat > 0.0) {
+            if mounted && !world.seat_arc_covers(own.guid, k, 1.0) {
+                continue;
+            }
             let reach = if k.distance <= weapon.hint.range { 1.0 } else { 0.5 };
             let weight = k.threat * reach * SLOT_WEIGHT;
             let holds = self.target.is_some_and(|(guid, held)| guid != k.guid && weight <= held);
@@ -1555,6 +1558,10 @@ pub(crate) mod tests {
             if self.draws.len() > 1 { self.draws.remove(0) } else { self.draws[0] }
         }
         fn unported(&mut self, _: &'static str, _: u32) {}
+        /// No mounted gun is asked of the open field: nothing blocks.
+        fn seat_arc_covers(&mut self, _: u32, _: &Known, _: f32) -> bool {
+            true
+        }
         /// The ground is below everything.
         fn ray(&mut self, _: Vec3, _: Vec3, _: u32, _: u32) -> Option<crate::search::Struck> {
             None
