@@ -144,7 +144,8 @@ pub type HsmCreationRead<'a> = dyn Fn(u32) -> Result<(u32, u32), String> + 'a;
 /// drain runs before its visual is built, GetTransform `FUN_00665AF0`'s answer, its RuntimeSceneObject record else
 /// its SceneObject row, [`crate::link_tree::LinkFrame::get_transform`]; `None` with neither), its
 /// `Anchor` record ([`crate::game_world::StreamingWorld::anchor_record`]) and, for a rider, its seat
-/// ([`crate::riding::seat_controller`]) with the vehicle's record and transform.
+/// ([`crate::riding::seat_controller`]) with the vehicle's record and transform; its `Perception` record and its
+/// RuntimePhysicalLink owner's (`0x5709F0`: [`crate::game_world::StreamingWorld::physical_link_owner`]).
 pub fn agent_inputs(
     ecs: &mercs2_core::World,
     guids: &mercs2_core::GuidMap,
@@ -165,7 +166,15 @@ pub fn agent_inputs(
         vehicle_anchor: stream.anchor_record(vehicle),
         vehicle_transform: transform_of(vehicle),
     });
-    Ok(crate::ai::AgentInputs { transform: transform_of(guid), anchor: stream.anchor_record(guid), seat })
+    let carrier = stream.physical_link_owner(guid);
+    Ok(crate::ai::AgentInputs {
+        transform: transform_of(guid),
+        anchor: stream.anchor_record(guid),
+        seat,
+        perception: stream.perception(guid),
+        carrier,
+        carrier_perception: if carrier != 0 { stream.perception(carrier) } else { None },
+    })
 }
 
 /// The hash of the label `FUN_822FACE8` looks for on a rider: `pandemic_hash_m2("Vehicle")`.
