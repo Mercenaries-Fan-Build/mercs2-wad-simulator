@@ -242,6 +242,7 @@ pub mod camera_car_preset;
 pub mod camera_turret;
 pub mod car_physics;
 pub mod health;
+pub mod heli_physics;
 pub mod hibernation_control;
 pub mod human_physics;
 pub mod model_name;
