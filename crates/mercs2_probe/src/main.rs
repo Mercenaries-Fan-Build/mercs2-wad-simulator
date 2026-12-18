@@ -90,6 +90,7 @@ mod probe_group;
 mod probe_mtrl;
 mod ragdoll_probe;
 mod shaderforge;
+mod slots;
 mod survey_frankenstein;
 mod terrain_cell;
 mod gfx_golden;
@@ -172,6 +173,8 @@ fn usage() -> ! {
          \x20 dump-read <capture-dir> <0xVA> [len]          (retail memory from a v1.0 x32dbg capture, no WAD)\n\
          \x20 dump-chain <capture-dir> <0xVA> <0xOFF>...    ([[VA]+o0]+o1 ... ; last offset added, not read)\n\
          \x20 dump-find <capture-dir> <0xU32> [0xU32...]    (every aligned address holding a value)\n\
+         \x20 slot-census --functions <jsonl> --image <exe> --out <tsv> <dump>...   (every jmp [slot] thunk's slot in every dump: native body or stub)\n\
+         \x20 dump-disasm <dump> <0xVA>... [--functions <jsonl>] [--blocks N] [--bytes N]   (code from a dump, slots followed, call idioms folded)\n\
          \x20 dump-render <capture>                         (camera, wind and tree batches of the last frame)\n\
          \x20 foliage                                       (every tree species of the foliage chunk)\n\
          \x20 foliage-check <capture>                       (every tree entity of a capture against the decoded foliage chunk)\n\
@@ -652,6 +655,14 @@ fn main() {
                 std::process::exit(2);
             }
         }
+    }
+    if cmd == "slot-census" || cmd == "dump-disasm" {
+        let r = if cmd == "slot-census" { slots::census_cli(&args) } else { slots::disasm_cli(&args) };
+        if let Err(e) = r {
+            eprintln!("{cmd} failed: {e}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
     }
     if cmd == "dump-find-vec3" {
         std::process::exit(dump_vec3_cli(&args));
