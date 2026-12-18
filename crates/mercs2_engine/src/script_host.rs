@@ -840,7 +840,7 @@ impl ScriptLoadout<'_> {
             }
         }
         if !camera.is_empty() {
-            println!("[unported] fire path: {} camera message(s), the camera ring is not the loadout's: dropped", camera.len());
+            println!("[unported] 0x004BDC60 fire path: {} camera message(s), the camera ring is not the loadout's: dropped", camera.len());
         }
         out
     }
@@ -1041,7 +1041,7 @@ impl mercs2_combat::inventory::DropHost for ScriptLoadout<'_> {
             .ok_or_else(|| format!("0x528289: FUN_00432740(0x{key:08X}) reads the PhysicsActor rows, which the streaming world holds, and none is attached"))?;
         let mut stream = stream.try_borrow_mut().map_err(|_| format!("0x528289: FUN_00432740(0x{key:08X}): the streaming world is borrowed during the drop"))?;
         if world.get::<&crate::ragdoll::Ragdolled>(holder).is_ok() && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] 0x5282A4: the dropped weapon 0x{key:08X} of a man with a live ragdoll: FUN_004336D0 (the weapon's bodies against the ragdoll's) is not run");
+            println!("[unported] 0x005282A4 the dropped weapon 0x{key:08X} of a man with a live ragdoll: FUN_004336D0 (the weapon's bodies against the ragdoll's) is not run");
         }
         let (pos, quat) = stream.get_transform(key)?;
         stream.physics_actor_dropped(key, pos, quat, velocity)?;
@@ -1051,7 +1051,7 @@ impl mercs2_combat::inventory::DropHost for ScriptLoadout<'_> {
     fn scene_object_dropped(&mut self, weapon: Entity) -> Result<(), String> {
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] 0x528325: SceneObject (0x017C02D8) +0x1A |= 2 on the dropped weapon {weapon:?}: the port's SceneObject row holds no +0x1A (its reader is not read)");
+            println!("[unported] 0x00528325 SceneObject (0x017C02D8) +0x1A |= 2 on the dropped weapon {weapon:?}: the port's SceneObject row holds no +0x1A (its reader is not read)");
         }
         Ok(())
     }
@@ -1066,7 +1066,7 @@ impl mercs2_combat::inventory::DropHost for ScriptLoadout<'_> {
     fn primary_dropped_latch(&mut self) -> Result<(), String> {
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] 0x528347: [0x0198E180] |= 1 (a primary was dropped): the port holds no such word and its reader is not read");
+            println!("[unported] 0x00528347 [0x0198E180] |= 1 (a primary was dropped): the port holds no such word and its reader is not read");
         }
         Ok(())
     }
@@ -2133,7 +2133,7 @@ impl GameScriptHost {
                 };
                 if !SLOT_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     eprintln!(
-                        "[unported] GuiAmmoUpdate FUN_005EE1E0: FUN_00526F30 (VM slot 0x245F860, empty-slot pick) returns the candidate the exe passes it; FUN_004F68E0 (VM slot 0x245858C, 0x5EE52F / 0x5EE650) is not run"
+                        "[unported] 0x00526F30 GuiAmmoUpdate FUN_005EE1E0: FUN_00526F30 (VM slot 0x245F860, empty-slot pick) returns the candidate the exe passes it; FUN_004F68E0 (VM slot 0x245858C, 0x5EE52F / 0x5EE650) is not run"
                     );
                 }
                 if seated {
@@ -2146,7 +2146,7 @@ impl GameScriptHost {
                     let linked: Vec<Entity> = gun_key.map(|k| links.attached_under(k).into_iter().filter_map(|c| self.entity_of(u64::from(c))).filter(|&e| world.get::<&mercs2_combat::components::RuntimeWeapon>(e).is_ok()).collect()).unwrap_or_default();
                     let linked_clips: i32 = linked.iter().filter_map(|&e| world.get::<&mercs2_combat::components::RuntimeWeapon>(e).ok().map(|r| i32::from(r.clip))).sum();
                     if !linked.is_empty() && !LINKED_REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        eprintln!("[unported] GuiAmmoUpdate 0x5EE30C..0x5EE3D6: the gun has PhysicalLink children with a RuntimeWeapon row; their clips are added to the third value as the exe's walk reads them (INFERRED)");
+                        eprintln!("[unported] 0x005EE30C GuiAmmoUpdate (..0x5EE3D6): the gun has PhysicalLink children with a RuntimeWeapon row; their clips are added to the third value as the exe's walk reads them (INFERRED)");
                     }
                     let attached = u32::try_from(character).ok().and_then(|c| links.owner_of(c)).is_some_and(|o| o != 0);
                     crate::gui_ammo::observe_seated(gun_held, linked_clips, attached, slots.secondary.and_then(held), slots.last_primary.and_then(held), 1)
@@ -2316,7 +2316,7 @@ impl GameScriptHost {
                 };
                 if !self.reticle_target_reported.replace(true) {
                     println!(
-                        "[unported] GuiReticleUpdate FUN_005EF140 (0x5EF24A..0x5EF42F): player+0x11C = {:#x} (+0x120 {:#x}): the target's per-part health table (FUN_006657D0, SecuROM VM) is not read: its whole health is passed",
+                        "[unported] 0x006657D0 GuiReticleUpdate FUN_005EF140 (0x5EF24A..0x5EF42F): player+0x11C = {:#x} (+0x120 {:#x}): the target's per-part health table (FUN_006657D0, SecuROM VM) is not read: its whole health is passed",
                         f.target, f.part
                     );
                 }
@@ -2351,7 +2351,7 @@ impl GameScriptHost {
             Ok(tick) => {
                 if tick.vehicle_cast && self.reticle_casts_reported.borrow_mut().insert(record[1]) {
                     println!(
-                        "[unported] GuiReticleUpdate 0x5EF519..0x5EF6A6: the seated reticle's muzzle cast and screen projection (0x4159B0, 0x6A38A0, 0x46A5D0; no stream assigned) for character 0x{:08X} (player 0x{owner:X}); the record's screen position is left as it was and the tick goes on at 0x5EF6A8",
+                        "[unported] 0x005EF519 GuiReticleUpdate (..0x5EF6A6): the seated reticle's muzzle cast and screen projection (0x4159B0, 0x6A38A0, 0x46A5D0; no stream assigned) for character 0x{:08X} (player 0x{owner:X}); the record's screen position is left as it was and the tick goes on at 0x5EF6A8",
                         record[1]
                     );
                 }
@@ -2994,7 +2994,7 @@ impl EngineHost for GameScriptHost {
         }
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] Vehicle.Usable (0x5E96C0): the AiUnUsable rows (0x17C0558) are kept, but the AI's vehicle choice does not read them (AI stream)");
+            println!("[unported] 0x005E96C0 Vehicle.Usable: the AiUnUsable rows (0x17C0558) are kept, but the AI's vehicle choice does not read them (AI stream)");
         }
     }
 
@@ -3052,7 +3052,7 @@ impl EngineHost for GameScriptHost {
             None => {
                 static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                 if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    println!("[unported] Event.ObjectIsReady: the physics owners (0x17BF888) are not lent to this pump; no owner is read");
+                    println!("[unported] 0x005F2770 Event.ObjectIsReady: the physics owners (0x17BF888) are not lent to this pump; no owner is read");
                 }
                 None
             }
@@ -3111,10 +3111,10 @@ impl EngineHost for GameScriptHost {
         };
         let pos = [x, surface + spawn.altitude, z];
         if spawn.placement {
-            println!("[unported] Pg.SpawnFromCamera: placement sweep 0x5D55F0 (X360 0x82336528, clear-overlap) not ported; the cargo keeps the ground + altitude point {pos:?}");
+            println!("[unported] 0x005D55F0 Pg.SpawnFromCamera: placement sweep 0x5D55F0 (X360 0x82336528, clear-overlap) not ported; the cargo keeps the ground + altitude point {pos:?}");
         }
         if spawn.remove_alpha_animation {
-            println!("[unported] Pg.SpawnFromCamera: arg 6 RtAlphaAnimation removal 0x5E0580 not ported for template 0x{template:08X}");
+            println!("[unported] 0x005E0580 Pg.SpawnFromCamera: arg 6 RtAlphaAnimation removal 0x5E0580 not ported for template 0x{template:08X}");
         }
         let stream = self.stream.clone().ok_or("Pg.SpawnFromCamera: no streaming world is attached")?;
         let (net_enabled, net_client) = {
@@ -3142,14 +3142,14 @@ impl EngineHost for GameScriptHost {
             return Ok(None);
         };
         if point.angle != 0.0 {
-            println!("[unported] Pg.FindPointFromCamera: angle {} (0x823A00 rotation) not ported; the point is taken unrotated", point.angle);
+            println!("[unported] 0x00823A00 Pg.FindPointFromCamera: angle {} (0x823A00 rotation) not ported; the point is taken unrotated", point.angle);
         }
         let (x, z) = camera_ground_point(&pose, point.distance);
         let Some(surface) = self.lent_surface_height(x, z, "Pg.FindPointFromCamera")? else {
             return Ok(None);
         };
         if point.radius > 0.0 {
-            println!("[unported] Pg.FindPointFromCamera: sweep radius {} (0x5D55F0 clear-overlap) not ported; the point keeps its ground + altitude height", point.radius);
+            println!("[unported] 0x005D55F0 Pg.FindPointFromCamera: sweep radius {} (0x5D55F0 clear-overlap) not ported; the point keeps its ground + altitude height", point.radius);
         }
         Ok(Some([x, surface + point.altitude, z]))
     }
@@ -3214,7 +3214,7 @@ impl EngineHost for GameScriptHost {
         static LENT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let Some(lent) = self.ground_lent else {
             if !LENT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                println!("[unported] Pg.GetObjectsInArea: the physics owners (0x17BF888) are not lent to this pump; no owner is read, nothing is answered");
+                println!("[unported] 0x005D4910 Pg.GetObjectsInArea: the physics owners (0x17BF888) are not lent to this pump; no owner is read, nothing is answered");
             }
             return Vec::new();
         };
@@ -3223,7 +3223,7 @@ impl EngineHost for GameScriptHost {
         let owners = match lent.owners_in_box(lo, hi) {
             Ok(o) => o,
             Err(e) => {
-                println!("[unported] Pg.GetObjectsInArea: the broadphase box query 0x404480 failed: {e}; nothing is answered");
+                println!("[unported] 0x00404480 Pg.GetObjectsInArea: the broadphase box query 0x404480 failed: {e}; nothing is answered");
                 return Vec::new();
             }
         };
@@ -3243,7 +3243,7 @@ impl EngineHost for GameScriptHost {
         static LENT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let Some(lent) = self.ground_lent else {
             if !LENT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                println!("[unported] Pg.FastCollectBuildings: the physics owners (0x17BF888) are not lent to this pump; no class list is read, nothing is answered");
+                println!("[unported] 0x005D45A0 Pg.FastCollectBuildings: the physics owners (0x17BF888) are not lent to this pump; no class list is read, nothing is answered");
             }
             return Vec::new();
         };
@@ -3251,7 +3251,7 @@ impl EngineHost for GameScriptHost {
         let owners = match lent.owners_in_box(centre.map(|c| c - reach), centre.map(|c| c + reach)) {
             Ok(o) => o,
             Err(e) => {
-                println!("[unported] Pg.FastCollectBuildings: the broadphase box query 0x404480 failed: {e}; nothing is answered");
+                println!("[unported] 0x00404480 Pg.FastCollectBuildings: the broadphase box query 0x404480 failed: {e}; nothing is answered");
                 return Vec::new();
             }
         };
@@ -4193,7 +4193,7 @@ impl EngineHost for GameScriptHost {
             _ => false,
         };
         if !held && !NO_ENTITY.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] Object.SetInfiniteAmmo 0x5CE7E0: 0x{guid:08X} has no entity here; the exe's row by guid has no home, nothing is held");
+            println!("[unported] 0x005CE7E0 Object.SetInfiniteAmmo: 0x{guid:08X} has no entity here; the exe's row by guid has no home, nothing is held");
         }
         if on {
             // `0x5CE8AC`: `0x51FC40(guid)`; a holder of the `0x17BC228` row walks its inventory with flag 0 (`0x51FC89`..`0x51FCBC`).
@@ -4202,7 +4202,7 @@ impl EngineHost for GameScriptHost {
                 self.weapon_refill(w, 0);
             }
             if !AFTER_ADD.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                println!("[unported] Object.SetInfiniteAmmo 0x5CE7E0: 0x51FC40's owner kinds without an inventory (0x51FC55 pool [0x245D5EC], the vehicle walk 0x51FD04, the 0xDF9160 recursion) and 0x51FA60's FirstMagazine props (0x51FB10..0x51FBC3) and RWP +0x64 linked weapon (0x51FC01) are not ported");
+                println!("[unported] 0x0051FC40 Object.SetInfiniteAmmo 0x5CE7E0: 0x51FC40's owner kinds without an inventory (0x51FC55 pool [0x245D5EC], the vehicle walk 0x51FD04, the 0xDF9160 recursion) and 0x51FA60's FirstMagazine props (0x51FB10..0x51FBC3) and RWP +0x64 linked weapon (0x51FC01) are not ported");
             }
         }
     }
@@ -4437,13 +4437,13 @@ impl EngineHost for GameScriptHost {
         // layer's records rebuild them on its next load. A key with no SceneObject row has nothing to remove.
         if key & 0xC000_0000 != 0x4000_0000 {
             if self.guids.borrow().scene(key).is_none() {
-                println!("[unported] Object.Remove 0x5CDC00: guid 0x{key:08X} has no SceneObject row (FUN_006CF4A0 false, or a negative key: FUN_006B2EC0 not read); nothing is removed");
+                println!("[unported] 0x005CDC00 Object.Remove: guid 0x{key:08X} has no SceneObject row (FUN_006CF4A0 false, or a negative key: FUN_006B2EC0 not read); nothing is removed");
                 return;
             }
             let Some(stream) = self.stream.clone() else { return };
             match stream.try_borrow_mut() {
                 Ok(mut s) => s.remove_placed(key),
-                Err(_) => println!("[unported] Object.Remove 0x5CDC00: placed key 0x{key:08X}: the streaming world is borrowed"),
+                Err(_) => println!("[unported] 0x005CDC00 Object.Remove: placed key 0x{key:08X}: the streaming world is borrowed"),
             }
             return;
         }
@@ -4455,7 +4455,7 @@ impl EngineHost for GameScriptHost {
     fn object_fade_out(&mut self, guid: u64, duration: f32, flag: bool) {
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] Object.FadeOut 0x5CDD40 / FUN_00469200: no per-instance alpha in the renderer (render stream); 0x{guid:08X} fades over {duration} s (flag {flag}) in the original, stays opaque here");
+            println!("[unported] 0x005CDD40 Object.FadeOut / FUN_00469200: no per-instance alpha in the renderer (render stream); 0x{guid:08X} fades over {duration} s (flag {flag}) in the original, stays opaque here");
         }
     }
     /// `Object.SetVisible` (`0x5D03B0`): the render instance of the guid (`0x649C60`) gets bit 0 of its word `+0x10` cleared or
@@ -4470,7 +4470,7 @@ impl EngineHost for GameScriptHost {
         let Some(stream) = self.stream.clone() else { return true };
         match stream.try_borrow_mut() {
             Ok(mut s) => s.set_visible(key, on),
-            Err(_) => println!("[unported] Object.SetVisible 0x5D03B0: key 0x{key:08X}: the streaming world is borrowed"),
+            Err(_) => println!("[unported] 0x005D03B0 Object.SetVisible: key 0x{key:08X}: the streaming world is borrowed"),
         }
         true
     }
@@ -4549,7 +4549,7 @@ impl EngineHost for GameScriptHost {
             Err(_) => false,
         };
         if !held {
-            println!("[unported] 0x5BD8F5: Human.Knockdown(0x{guid:08X}, {duration}): the human has no RTHuman record to hold the duration");
+            println!("[unported] 0x005BD8F5 Human.Knockdown(0x{guid:08X}, {duration}): the human has no RTHuman record to hold the duration");
         }
         // `0x5BD94D`: the setter with (Upright, Knockdown), which the game does ([`HumanCommand::Knockdown`]).
         let guid = self.resolve_guid(guid);
@@ -5239,7 +5239,7 @@ pub fn drain_alarm_queue(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) {
     let uses = host.borrow_mut().take_alarm_uses();
     for (guid, script, on) in uses {
         let Some(script) = script else {
-            println!("[unported] alarm queue entry for 0x{guid:08X}: no ObjectScript activated for it (the reader at 0x2475430 is not ported past the pop)");
+            println!("[unported] 0x02475430 alarm queue entry for 0x{guid:08X}: no ObjectScript activated for it (the reader at 0x2475430 is not ported past the pop)");
             continue;
         };
         let args = mercs2_script::Guid(guid).into_lua(sh.lua()).map(|g| vec![g, Value::Boolean(on)]);
