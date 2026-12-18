@@ -141,9 +141,9 @@ impl WayWorld for Asks<'_> {
     }
 
     fn ray(&mut self, from: Vec3, to: Vec3, layers: u32, ignore: u32) -> Option<Struck> {
-        // DEPARTURE: a helicopter's winch cargo is passed over with it. The exe's pilot probes with a shape cast of the
-        // helicopter (`0x56C590`) that does not meet the cargo hanging under it; which filter keeps them apart is not
-        // read (the cable's last body takes the cargo's group, `0x4433B3`). The port's cargo hangs from no cable.
+        // A helicopter's winch cargo is passed over with it: the exe's pilot probes with the record's cargo (`+0xBC`) in
+        // the query's list of what to pass (`0x56C590`: `0x414E80` with two, the helicopter and the cargo), and the
+        // ground ray passes it too (`0x55693E`). DEPARTURE: every ray asked for the helicopter does.
         let cargo = self.game.winches.borrow().owners.get(&ignore).map_or(0, |w| w.cargo);
         let ignored = [ignore, cargo];
         let ignore = if cargo != 0 { &ignored[..] } else { &ignored[..1] };
