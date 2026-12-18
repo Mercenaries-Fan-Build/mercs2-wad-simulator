@@ -237,7 +237,7 @@ pub fn homing_flight_system(
 
     let mut n = 0u32;
     for (missile, point) in detonations {
-        println!("[unported] FUN_0052E1F0: a guided missile went off at {point}: its round's kill and SpawnOnDeath are not ported, nothing explodes");
+        println!("[unported] 0x0052E1F0 a guided missile went off at {point}: its round's kill and SpawnOnDeath are not ported, nothing explodes");
         let _ = world.despawn(missile);
         n += 1;
     }
