@@ -1463,7 +1463,7 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
             Readiness::Unknown(why) => {
                 if !r.ready_logged {
                     r.ready_logged = true;
-                    eprintln!("[unported] Event.ObjectIsReady {h} on {:#x}: {why}: the object is not answered ready", c.subject);
+                    eprintln!("[unported] 0x005F2770 Event.ObjectIsReady {h} on {:#x}: {why}: the object is not answered ready", c.subject);
                 }
                 return Ok(None);
             }
@@ -1518,7 +1518,7 @@ fn test_cat7(mgr: &Mgr, host: &SharedHost, h: i64) -> LuaResult<Option<Due>> {
                 // the registration stays as it is.
                 if !r.boundary_logged {
                     r.boundary_logged = true;
-                    eprintln!("[unported] Event.Boundary {h}: {e:?}: the registration is not evaluated");
+                    eprintln!("[unported] 0x005F3CE0 Event.Boundary {h}: {e:?}: the registration is not evaluated");
                 }
                 None
             }
