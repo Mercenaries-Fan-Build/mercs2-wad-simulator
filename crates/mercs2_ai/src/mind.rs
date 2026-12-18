@@ -1056,7 +1056,7 @@ impl Mind {
             }
             "HeliDeliver" => {
                 let goal = self.goal().and_then(|g| g.at.map(|at| heli::DeliverGoal { at, height: g.drop_height }));
-                heli::deliver(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, goal, out, world)
+                heli::deliver(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, goal, dt, out, world)
             }
             "HeliAttack" => {
                 if fresh {
