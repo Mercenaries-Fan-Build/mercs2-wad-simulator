@@ -78,6 +78,34 @@ pub struct HeliRecords {
     pub player: HeliPhysics,
     /// `None` for a template without a `_HelicopterPhysicsAi` record.
     pub ai: Option<HeliPhysics>,
+    /// The template's `AiHelicopter` record ([`AI_TUNING_CLASS`]): its 9 words as the pool holds them (stride 0x24), the
+    /// pilot's `+0x58`..`+0x7C` (`0x5560C1`). `None` without one.
+    pub tuning: Option<[f32; 9]>,
+}
+
+/// The AI pilot's tuning class (container `0x17BC8B8`, registrar `0x65CF30`: defaults 10, 80, 20, 30, 20, 5, 1, -1, 20).
+pub const AI_TUNING_CLASS: &str = "AiHelicopter";
+
+/// Every `AiHelicopter` record by template key: the 9 little-endian words of its fixed payload.
+fn tunings(we: &WorldEntity) -> Result<BTreeMap<u32, [f32; 9]>, String> {
+    let mut out = BTreeMap::new();
+    for c in we.groups_of(AI_TUNING_CLASS) {
+        for r in &c.records {
+            let Payload::Fixed(b) = &r.payload else {
+                return Err(format!("{AI_TUNING_CLASS}: a record of keys {:08X?} is not fixed-size", r.keys));
+            };
+            if b.len() < 36 {
+                return Err(format!("{AI_TUNING_CLASS}: a record of keys {:08X?} has {} bytes, not 36", r.keys, b.len()));
+            }
+            let words: [f32; 9] = std::array::from_fn(|i| f32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]));
+            for &key in &r.keys {
+                if out.insert(key, words).is_some() {
+                    return Err(format!("{AI_TUNING_CLASS}: template 0x{key:08X} has two records"));
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The fields of one record by name.
@@ -163,9 +191,10 @@ fn records_of(we: &WorldEntity, class: &str, with_mass: bool) -> Result<BTreeMap
 pub fn template_heli_physics(we: &WorldEntity) -> Result<BTreeMap<u32, HeliRecords>, String> {
     let players = records_of(we, CLASS, true)?;
     let mut ai = records_of(we, AI_CLASS, false)?;
+    let tunings = tunings(we)?;
     let mut out = BTreeMap::new();
     for (key, player) in players {
-        out.insert(key, HeliRecords { player, ai: ai.remove(&key) });
+        out.insert(key, HeliRecords { player, ai: ai.remove(&key), tuning: tunings.get(&key).copied() });
     }
     if let Some(key) = ai.keys().next() {
         return Err(format!("{AI_CLASS}: template 0x{key:08X} has no {CLASS} record"));
