@@ -74,6 +74,7 @@ pub mod luareg;
 pub mod matcher;
 pub mod membership;
 mod mem;
+pub mod portindex;
 pub mod prx;
 pub mod rtti;
 pub mod starts;
