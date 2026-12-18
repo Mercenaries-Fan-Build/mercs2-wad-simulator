@@ -3540,7 +3540,7 @@ impl Mercs2Game {
                     self.reload_ports.magazine.extend(frame.reload.magazine.iter().copied());
                     for u in &frame.reload.unported {
                         if self.mapper_reported.insert(u.address) {
-                            println!("[unported] reload 0x{:08X}: {}", u.address, u.what);
+                            println!("[unported] 0x{:08X} reload: {}", u.address, u.what);
                         }
                     }
                     for t in &frame.throws {
@@ -3692,7 +3692,7 @@ impl Mercs2Game {
                 }
                 None => {
                     if self.camera_class.take().is_some() {
-                        println!("[unported] camera glide: the seated camera's class (`vt + 0x2C`) is not read for this seat; no glide to or from it");
+                        println!("[unported] 0x0070AAC0 camera glide: the seated camera's class (`vt + 0x2C`) is not read for this seat; no glide to or from it");
                     }
                 }
             }
@@ -4127,7 +4127,7 @@ impl Mercs2Game {
             return;
         }
         if self.action_logged.insert("human 0x532DE0".to_string()) {
-            eprintln!("[unported] 0x532DE0: Human.DoAction publishes a RuntimeAnimationParams record (0x17BF428) for the animation system (stream anim); the ring message goes on");
+            eprintln!("[unported] 0x00532DE0 Human.DoAction publishes a RuntimeAnimationParams record (0x17BF428) for the animation system (stream anim); the ring message goes on");
         }
         let w = ctx.world.borrow();
         for c in commands {
@@ -4187,7 +4187,7 @@ impl Mercs2Game {
             }
             for u in ports.unported {
                 if self.mapper_reported.insert(u.address) {
-                    println!("[unported] reload 0x{:08X}: {}", u.address, u.what);
+                    println!("[unported] 0x{:08X} reload: {}", u.address, u.what);
                 }
             }
         }
@@ -4457,7 +4457,7 @@ impl Mercs2Game {
         let w = world.borrow();
         let hidden = w.get::<&mercs2_engine::player::state_table::HsmRecords>(entity).ok().and_then(|s| s.current_action().and_then(|a| a.byte(0x20).ok())).unwrap_or(0) != 0;
         if !hidden && w.get::<&mercs2_core::RtHuman>(entity).is_ok_and(|h| h.flags_3e & 1 != 0) && self.action_logged.insert("0x51C1D2".into()) {
-            println!("[unported] 0x51C1D2: man 0x{:08X} has RTHuman +0x3E bit 0, his weapons' visibility word would be 2; taken as 0", r.guid);
+            println!("[unported] 0x0051C1D2 man 0x{:08X} has RTHuman +0x3E bit 0, his weapons' visibility word would be 2; taken as 0", r.guid);
         }
         let word = WeaponVisibility(u32::from(hidden));
         let Ok(mut inv) = w.get::<&mut RuntimeInventory>(entity) else { return };
@@ -4558,7 +4558,7 @@ impl Mercs2Game {
             match name {
                 switch::CLIP_STOW_WEAPON_RIGHT | switch::CLIP_STOW_88B9740D | switch::CLIP_EQUIP_WEAPON_RIGHT | switch::CLIP_EQUIP_WEAPON_LEFT if !hero => {
                     if self.mapper_reported.insert(0x0052_7670) {
-                        println!("[unported] 0x527670 / 0x52A170: 0x{:08X}, who is no player, changes his weapon: only the hero's change is built", e.guid);
+                        println!("[unported] 0x00527670 (and 0x52A170) 0x{:08X}, who is no player, changes his weapon: only the hero's change is built", e.guid);
                     }
                 }
                 CLIP_RELOADWEAPON => {
@@ -4592,14 +4592,14 @@ impl Mercs2Game {
                 reload::CLIP_SHOW_MAG => self.switch_magazine(ctx, weapon, true),
                 _ => {
                     if self.mapper_reported.insert(0x0051_9C50) {
-                        println!("[unported] magazine 0x00519C50: the placements of weaponcreatemag / weapondestroymag (the magazine in the hand at bone_attach_lhand, its release) are not built");
+                        println!("[unported] 0x00519C50 magazine: the placements of weaponcreatemag / weapondestroymag (the magazine in the hand at bone_attach_lhand, its release) are not built");
                     }
                 }
             }
         }
         for u in ports.unported {
             if self.mapper_reported.insert(u.address) {
-                println!("[unported] reload 0x{:08X}: {}", u.address, u.what);
+                println!("[unported] 0x{:08X} reload: {}", u.address, u.what);
             }
         }
         for step in steps {
@@ -4637,7 +4637,7 @@ impl Mercs2Game {
         let Some(impact) = fall_impact(&physics, height) else { return };
         let character = self.script_host.borrow().local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
         if self.action_logged.insert("fall 0x6CDB70".to_string()) {
-            println!("[unported] 0x6CDB70: the player record whose +0x5C of 1 or 2 returns before a fall damages the hero is a SecuROM stub, not read; the fall damages as if it were another value");
+            println!("[unported] 0x006CDB70 the player record whose +0x5C of 1 or 2 returns before a fall damages the hero is a SecuROM stub, not read; the fall damages as if it were another value");
         }
         let message = mercs2_engine::combat::fall::fall_message(character, &impact);
         println!("[fall] hero 0x{character:08X}: damage {} event {:08X?}", impact.damage, impact.event);
@@ -4700,7 +4700,7 @@ impl Mercs2Game {
         self.reload_ports.posts.extend(ports.posts.iter().copied());
         for u in ports.unported {
             if self.mapper_reported.insert(u.address) {
-                println!("[unported] weapon change 0x{:08X}: {}", u.address, u.what);
+                println!("[unported] 0x{:08X} weapon change: {}", u.address, u.what);
             }
         }
     }
@@ -5000,7 +5000,7 @@ impl Mercs2Game {
         if let Some(sw) = &self.stream {
             // `Object.Remove`'s placed branch (`0x5CDCED`..`0x4F82A0`) lands here, beside the delete consumer.
             if let Err(e) = sw.borrow_mut().run_placed_removals() {
-                println!("[unported] Object.Remove placed branch 0x4F82A0: {e}");
+                println!("[unported] 0x004F82A0 Object.Remove placed branch: {e}");
             }
         }
         {
@@ -5157,7 +5157,7 @@ impl Mercs2Game {
         }
         if !self.exit_clips_resolve(hero_key) {
             if self.action_logged.insert("exit-no-clip".to_string()) {
-                println!("[unported] 0x53A9F0 the animated exit of a vehicle whose exit handles do not all resolve to a clip that plays once (a composite, a looping or a missing ActionTable row): the immediate exit 0x53AD30 runs");
+                println!("[unported] 0x0053A9F0 the animated exit of a vehicle whose exit handles do not all resolve to a clip that plays once (a composite, a looping or a missing ActionTable row): the immediate exit 0x53AD30 runs");
             }
             return false;
         }
@@ -5219,7 +5219,7 @@ impl Mercs2Game {
             };
             if !taken {
                 if self.action_logged.insert("scripted-exit-immediate".to_string()) {
-                    println!("[unported] Vehicle.Exit with a false bImmediate for a rider with no HumanStateMachine row, or whose exit handles do not resolve: the immediate exit 0x53AD30 runs");
+                    println!("[unported] 0x0053A9F0 Vehicle.Exit with a false bImmediate for a rider with no HumanStateMachine row, or whose exit handles do not resolve: the immediate exit 0x53AD30 runs");
                 }
                 let _ = self.script_host.borrow_mut().exit_now(rider);
                 self.apply_seat_changes(world);
@@ -5522,7 +5522,7 @@ impl Mercs2Game {
         if use_edge {
             if !self.use_logged {
                 self.use_logged = true;
-                println!("[unported] Use: the use query 0x69BE60 runs only its entrance kind: player+0x84 (0x10), the ladder 0x540500, the pick-up 0x5285C0 (2, 3) and player+0x15C (1) do not, and the kind 0x69B460 answers, the gate 0x6A1850 and 0x534350 are not read, so no ObjectScript gets `Use` (0x56B2E6, 0x699361, 0x6993A6)");
+                println!("[unported] 0x0069BE60 Use: the use query runs only its entrance kind: player+0x84 (0x10), the ladder 0x540500, the pick-up 0x5285C0 (2, 3) and player+0x15C (1) do not, and the kind 0x69B460 answers, the gate 0x6A1850 and 0x534350 are not read, so no ObjectScript gets `Use` (0x56B2E6, 0x699361, 0x6993A6)");
             }
             {
                 let sw = stream.borrow();
@@ -5567,10 +5567,10 @@ impl Mercs2Game {
         let health = |vehicle: u32| guids.entity_of(vehicle).and_then(|e| w.get::<&mercs2_core::Health>(e).ok().map(|h| h.cur));
         let (list, reached) = entrance_list(false, hero_view, &rows, &health);
         if reached.hijack_container && !std::mem::replace(&mut self.use_reached_logged.0, true) {
-            println!("[unported] 0x6A8332: a bHijackOnly entrance needs a row of 0x17C0418, which the port does not hold: such entrances are not listed");
+            println!("[unported] 0x006A8332 a bHijackOnly entrance needs a row of 0x17C0418, which the port does not hold: such entrances are not listed");
         }
         if reached.reach_branches && !std::mem::replace(&mut self.use_reached_logged.1, true) {
-            println!("[unported] 0x6A8392..0x6A84BD: the reach beyond the row's radius for a bLongSearchDistance or bLadder entrance (0x4271A0, 0x432740, the water query 0x480440): the reach is 1.0");
+            println!("[unported] 0x006A8392 (..0x6A84BD) the reach beyond the row's radius for a bLongSearchDistance or bLadder entrance (0x4271A0, 0x432740, the water query 0x480440): the reach is 1.0");
         }
         drop((w, guids));
         self.use_list = list;
@@ -5606,7 +5606,7 @@ impl Mercs2Game {
         }
         if kind != 0 && !self.prompt_logged {
             self.prompt_logged = true;
-            println!("[unported] 0x6A0C40: the 8th argument of the call and the kinds 1, 2, 3, 4, 5, 0x10 of the setter, and the kinds of 0x69B460 beyond Drive, Use and Enter (ride, pilot, board, hijack, take)");
+            println!("[unported] 0x006A0C40 the 8th argument of the call and the kinds 1, 2, 3, 4, 5, 0x10 of the setter, and the kinds of 0x69B460 beyond Drive, Use and Enter (ride, pilot, board, hijack, take)");
         }
     }
 
@@ -5674,7 +5674,7 @@ impl Mercs2Game {
                         println!("[entrance] rider 0x{:08X}: clip event 0x{:08X} (category 0x{:08X}): door 0x{name:08X} of 0x{vehicle:08X} {} posted on the door ring", p.guid, e.b, e.a, if kind == 0 { "open" } else { "close" });
                         self.script_host.borrow_mut().post_door(mercs2_engine::anim::bone_controllers::DoorMessage { kind, entity: vehicle, name, flag: 0 });
                     }
-                    None => println!("[unported] rider 0x{:08X}: clip event 0x{:08X} names a door but the rider has no entrance with a door", p.guid, e.b),
+                    None => println!("[unported] 0x004E57D0 rider 0x{:08X}: clip event 0x{:08X} names a door but the rider has no entrance with a door", p.guid, e.b),
                 }
             }
             for &stance in &p.dispatched {
@@ -5687,7 +5687,7 @@ impl Mercs2Game {
             for &a in &p.unported {
                 if self.unported_in_controllers.insert((p.guid, a)) {
                     let (_, what, owner) = mercs2_engine::spawn::UNPORTED_IN_UPDATE.iter().find(|u| u.0 == a).unwrap_or_else(|| panic!("[anim] unported 0x{a:08X} has no entry"));
-                    println!("[unported] human 0x{:08X}: controller Update reached 0x{a:08X}, {what}; stream {owner}; the Update goes on", p.guid);
+                    println!("[unported] 0x{a:08X} human 0x{:08X}: controller Update reached it, {what}; stream {owner}; the Update goes on", p.guid);
                 }
             }
         }
