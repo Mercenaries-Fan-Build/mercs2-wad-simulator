@@ -388,6 +388,8 @@ pub struct TemplateRecords {
     pub vehicle_parts: std::collections::BTreeMap<u32, Vec<mercs2_formats::vehicle_part::VehiclePart>>,
     /// `_BoatPhysics`: a boat template's handling record.
     pub boats: std::collections::BTreeMap<u32, mercs2_formats::boat_physics::BoatPhysics>,
+    /// `_HelicopterPhysics` with `_HelicopterPhysicsAi`: a helicopter template's two flight records.
+    pub helis: std::collections::BTreeMap<u32, mercs2_formats::heli_physics::HeliRecords>,
     /// `_CarPhysicsV2` with `_CarWheel`: a car template's records ([`crate::havok::car_templates`]).
     pub cars: std::collections::BTreeMap<u32, crate::havok::CarTemplate>,
     /// `_TankPhysics`: a tank template's handling record.
@@ -771,6 +773,7 @@ impl TemplateRecords {
             seats: mercs2_formats::seat_link::template_seats(we)?,
             vehicle_parts: mercs2_formats::vehicle_part::template_vehicle_parts(we)?,
             boats: mercs2_formats::boat_physics::template_boat_physics(we)?,
+            helis: mercs2_formats::heli_physics::template_heli_physics(we)?,
             cars: crate::havok::car_templates(we)?,
             tanks: mercs2_formats::tank_physics::template_tank_physics(we)?,
             physics,
