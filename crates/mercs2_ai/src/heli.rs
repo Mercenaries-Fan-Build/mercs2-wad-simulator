@@ -186,6 +186,11 @@ pub struct Pilot {
     pub cargo: u32,
     /// `+0xC0`: the winch's `Length`, 0 without a winch.
     pub rope: f32,
+    /// `+0x34`: the batch of eight rays `0x56C950` sent (`0x409FD0`, asynchronous through `[0x1175034]`), as what each
+    /// struck (the part of the way, 1.0 for nothing): sent this frame, and read in the next (`0x56C890` takes a handle
+    /// of the batch before only, `0x56C8B8`..`0x56C8D7`).
+    pub fan_sent: Option<[f32; 8]>,
+    pub fan: Option<[f32; 8]>,
 }
 
 /// `+0x58`, `+0x5C`, `+0x60` and `+0x7C` in [`Pilot::tuning`].
@@ -228,6 +233,8 @@ impl Pilot {
         let now = heading_of(f.rotation);
         self.last_heading = self.seen_heading.unwrap_or(now);
         self.seen_heading = Some(now);
+        // the avoidance rays of the frame before are answered now; older ones are no longer read
+        self.fan = self.fan_sent.take();
         let [x, y, z] = axes(f.rotation);
         self.speed = [f.velocity.dot(x), f.velocity.dot(y), f.velocity.dot(z)];
         // `0x5564CB`: bit 0 is the owner's word `+0x58`, which is not read
@@ -262,6 +269,22 @@ impl Pilot {
         if let Some(t) = f.tuning {
             self.tuning[HEIGHT] = t[2];
         }
+    }
+
+    /// `0x56C890`: which way the fan of the frame before is clearer: the mean of the first four rays against the mean of
+    /// the last four (`0x56C750`), each above one half doubled; their difference doubled. 0 without a fan.
+    fn fan_steer(&self) -> f32 {
+        let Some(fan) = self.fan else { return 0.0 };
+        let mean = |r: &[f32]| r.iter().sum::<f32>() / r.len() as f32;
+        let side = |m: f32| {
+            let x = m - 0.5;
+            if x > 0.0 {
+                x * 2.0
+            } else {
+                0.0
+            }
+        };
+        (side(mean(&fan[..4])) - side(mean(&fan[4..]))) * 2.0
     }
 
     /// `0x55693B`..`0x5569C5` with `0x5851B0`'s asynchronous path (the record's handle `+0x18`, `inner + 0x70F` bit 3
@@ -519,13 +542,64 @@ impl Fly<'_> {
         let ahead = from + dir * far;
         let reach = (tall * tall + size * size + size * size).sqrt() * 0.5;
         let probe = if 50.0 > far - reach { far - reach } else { 50.0 };
-        // `0x56C590`: a probe along the way; the port casts a ray for the exe's shape, clear when nothing is struck
-        let clear = self.world.ray(from, from + dir * probe, RAY_LAYERS, f.vehicle).is_none_or(|s| s.fraction >= 1.0);
-        if clear && self.p.timers[AVOID] <= 0.0 {
+        let struck = self.probe(from, dir, probe);
+        if struck >= 1.0 && self.p.timers[AVOID] <= 0.0 {
             self.toward(ahead, speed, face);
-        } else {
-            self.world.unported("the pilot's way around what is ahead (0x56C890, 0x56C950)", 0x56_D462);
+            return;
         }
+        // `0x56D462`: round what is ahead: the heading turns to the clearer side of the rays sent the frame before
+        // (`0x56C890`, by π a second, `0xB9285C`) and the pitch up by how near the struck point is (2π a second,
+        // `0xDF5988`); he flies on to the point ahead, and a new fan of rays goes out flat along the way, twice as far as
+        // the strike and 20 m at least (`0xB9B980`), over 90° (`0xDF598C`)
+        let steer = self.p.fan_steer();
+        self.p.heading += (-0.0 - steer) * dt * PI;
+        self.p.pitch += (1.0 - struck) * TAU * dt;
+        self.toward(ahead, speed, face);
+        let twice = struck * probe * 2.0;
+        let length = if twice > 20.0 { twice } else { 20.0 };
+        let flat = (dir.x * dir.x + dir.z * dir.z).sqrt();
+        let way = if flat == 0.0 { Vec3::ZERO } else { Vec3::new(dir.x * (1.0 / flat), 0.0, dir.z * (1.0 / flat)) };
+        self.send_fan(way, length, std::f32::consts::FRAC_PI_2);
+    }
+
+    /// `0x56C590`: the part of the way `length` along `dir` that is free; nothing is 1.0, and so is a way of no length.
+    /// A strike holds the avoidance for a second (`+0x9C`, `0x56C731`). The exe casts the helicopter's shape, past the
+    /// helicopter and its winch cargo (`+0xBC`: `0x414E80` with both, else `0x414DE0`); DEPARTURE: the port casts a ray
+    /// (the world's ray passes the cargo with the helicopter).
+    fn probe(&mut self, from: Vec3, dir: Vec3, length: f32) -> f32 {
+        if 0.0 >= length {
+            return 1.0;
+        }
+        match self.world.ray(from, from + dir * length, RAY_LAYERS, self.f.vehicle) {
+            Some(s) => {
+                self.p.timers[AVOID] = 1.0;
+                s.fraction
+            }
+            None => 1.0,
+        }
+    }
+
+    /// `0x56C950`: eight rays from his place (`inner + 0x280`) along `way` by `length`, turned round the up axis from
+    /// -`angle`/2 by `angle`/7 each (the sine table's half angles, `0x56C9B8` by 1/4 `0xBBC7EC`, `0x56C9C0` by 1/14
+    /// `0xBEB2E8`; `D3DXMatrixRotationQuaternion` `0x96BC82`), answered in the next frame ([`Pilot::fan`]). The exe's
+    /// rays pass the helicopter only (`0x56CC4A`); DEPARTURE: the world's ray passes its winch cargo too. INFERRED: a ray
+    /// that strikes nothing answers 1.0 (Havok's cast output starts at 1).
+    fn send_fan(&mut self, way: Vec3, length: f32, angle: f32) {
+        let a = SINES / TAU * angle;
+        let half = |i: i32| {
+            let i = i as u32;
+            Quat::from_xyzw(0.0, sine(i), 0.0, -0.0 - sine(i.wrapping_sub(0x800))).normalize()
+        };
+        let first = half((0.5 - a * 0.25) as i32);
+        let step = half((a * f32::from_bits(0x3D92_4925) + 0.5) as i32);
+        let mut v = first * (way * length);
+        let mut fan = [1.0; 8];
+        for struck in &mut fan {
+            let at = self.f.pos;
+            *struck = self.world.ray(at, at + v, RAY_LAYERS, self.f.vehicle).map_or(1.0, |s| s.fraction);
+            v = step * v;
+        }
+        self.p.fan_sent = Some(fan);
     }
 
     /// `0x56C410`: the point is at least `+0x58` over what is under it (a ray from 2 m above it).
@@ -702,8 +776,12 @@ pub fn attack(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, target
         Target::Known(k) => k,
     };
     if 0.5 > p.agl {
-        // `0x55C0F0` answers what `0x55BEA0` does (the others of the vehicle hear of the fight); not ported: no
-        world.unported("0x55C0F0 -> 0x55BEA0: the others of the vehicle hear of the fight", 0x55_BEA0);
+        // `0x55C0F0` (body `0x4D6B36`, then `0x55C0F7`): with a vehicle, `0x55BCB0(7)` when `inner + 0x1C` has 0x800, else
+        // `0x55BCB0(1)` when `inner + 0x70E` has bit 2 and (bit 0, or the square of the target's distance `+0x5C` under `[0xBEAAD0]`); then it
+        // answers `0x55BEA0`: whether the AI manager's list (`[0x1175E54] + 0x11400`) holds a record of kind 3 for his
+        // vehicle (each one he is hostile to, `0x544380`, gets `+0x1C` 0.5 and `+0x0C` the clock + 2). A yes ends the
+        // frame's attack. The list and `0x55BCB0` (slot `0x244FA48`) are not ported: no record, he goes on
+        world.unported("0x55C0F0: 0x55BCB0 and the AI manager's kind-3 records of his vehicle (0x55BEA0, [0x1175E54]+0x11400): none, he goes on", 0x55_BEA0);
     }
     let a = aim_at(f, k);
     if a.unseen > 5.0 {
@@ -761,7 +839,8 @@ pub struct DeliverGoal {
 /// `0x549650`, `HeliDeliver` (the action of `Ai.Deliver`'s goal 0x1A and of a pilot's `MoveTo`): with a cargo on the winch
 /// (record bit 1) he flies the cargo to the goal and lets it go (`SecondarySwitch` twice, `0x56B790`) where it will
 /// land on the place; without one (`0x549560`) he flies on ahead. Always goes on (2).
-pub fn deliver(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal: Option<DeliverGoal>, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
+/// The steering reads the agent's frame time (`inner + 0x508`, `0x56CD48`) whoever calls it: `dt`.
+pub fn deliver(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal: Option<DeliverGoal>, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
     if kind != PILOT_KIND {
         return Outcome::Done;
     }
@@ -771,7 +850,7 @@ pub fn deliver(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal:
     if turns_in_place(p, world) {
         return Outcome::Goes;
     }
-    let mut fly = Fly { p, f, dt: 0.0, out, world };
+    let mut fly = Fly { p, f, dt, out, world };
     if fly.p.flags & 2 == 0 {
         // `0x549560`: straight ahead, 1000 m (`0xDFDDC8`) at his height
         fly.p.flags &= 0xBF;
@@ -984,6 +1063,29 @@ mod tests {
         assert_eq!(takeoff(Some(&p), Some(&f), PILOT_KIND, &mut out), Outcome::Goes, "on the ground");
         f.airborne = true;
         assert_eq!(takeoff(Some(&p), Some(&f), PILOT_KIND, &mut out), Outcome::Done);
+    }
+
+    /// `0x56D462`: while the avoidance holds he still flies to the point ahead, turns his steering to the clearer side
+    /// of the fan sent the frame before, and sends a new fan of eight rays.
+    #[test]
+    fn avoidance_steers_and_sends_a_fan() {
+        let f = alouette();
+        let mut world = crate::mind::tests::field();
+        let mut p = Pilot::new(&f, &mut world);
+        p.update(&f, 1.0 / 60.0, &mut Vec::new(), &mut world);
+        p.timers[AVOID] = 1.0;
+        p.timers[STEER_HELD] = 1.0;
+        p.fan = Some([0.2, 0.2, 0.2, 0.2, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(p.fan_steer(), -2.0, "the last four are clear: (0 - 1) * 2");
+        let heading = p.heading;
+        let mut out = Vec::new();
+        Fly { p: &mut p, f: &f, dt: 1.0 / 60.0, out: &mut out, world: &mut world }.fly_to(Vec3::new(0.0, 20.0, -80.0), 1.0, false);
+        assert_eq!(out.len(), 3, "forward, right and climb to the point ahead: {out:?}");
+        assert!(p.fan_sent.is_some_and(|f| f == [1.0; 8]), "nothing struck in the field");
+        assert!(p.heading > heading - 1.0 && p.fan.is_some());
+        p.update(&f, 1.0 / 60.0, &mut Vec::new(), &mut world);
+        assert_eq!((p.fan, p.fan_sent), (Some([1.0; 8]), None), "read the frame after");
+        assert_eq!(p.fan_steer(), 0.0);
     }
 
     /// `0x555184`: the yaw post reads the heading the agent's update saw in the frame before.
