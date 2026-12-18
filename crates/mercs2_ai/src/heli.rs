@@ -201,13 +201,7 @@ fn wrap(x: f32) -> f32 {
 
 /// The clamp of the setters (`0x56B9C3`): below -1 is -1, above 1 is 1; NaN stays.
 fn clamp1(x: f32) -> f32 {
-    if -1.0 > x {
-        -1.0
-    } else if x > 1.0 {
-        1.0
-    } else {
-        x
-    }
+    x.clamp(-1.0, 1.0)
 }
 
 /// An entry of the sine table `0xCF2900`: the double sine of the f32 angle `i·(2π/8192)`, as f32 (entries 0, 1, 1000,
