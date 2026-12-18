@@ -2014,6 +2014,8 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // Marry the Lua host to the engine's live World (the one the renderer draws): now `Object.*` and
         // every spawn below land in the World that actually renders.
         self.script_host.borrow_mut().attach_world(ctx.world.clone());
+        // The winch owners the Havok step keeps, read and written by the `Object.*Winch*` bindings.
+        self.script_host.borrow_mut().attach_winches(self.runtime.havok_game.winches.clone());
         let scene = &mut *ctx.scene;
         let scope = ctx.scope;
         // Re-apply the sun now that the boot branch IS known (see `config`): a new game starts outdoors
