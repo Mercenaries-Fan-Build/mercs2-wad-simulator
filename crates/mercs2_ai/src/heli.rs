@@ -76,10 +76,15 @@ pub struct HeliFacts {
     pub rotation: Quat,
     /// The owner's velocity (its slot `+0x4C`, `0x556250`).
     pub velocity: Vec3,
-    /// `inner + 0x2A0`..`+0x2B4`, `+0x2C0`: his box and his radius.
+    /// `inner + 0x2A0`..`+0x2B4`, `+0x2C0`: his box and his radius. A seated agent of a kind other than 0, 6 and 7 takes
+    /// his vehicle's box (`0x555086`, `0x432740` -> `0x433EB0` at `0x55527F`), and the radius is half its larger flat
+    /// side (`0x5552FD`..`0x555345`, `0xBBB99C`).
     pub box_min: Vec3,
     pub box_max: Vec3,
     pub radius: f32,
+    /// `inner + 0x70D` bit 0, written by `0x5561F0` (`0x5564F2`..`0x55651E`): set unless the helicopter owner's actor
+    /// (`+0x140`) has been on the ground over half a second (its `+0x4C` over 0.5, `0xBBB99C`).
+    pub airborne: bool,
     /// The ground under him (`0x5851B0` from 1000 m down to -1000 m), when something was struck.
     pub ground: Option<f32>,
     /// The water's height at his place (`0x481710`, which `0x5851B0` asks through `0x566990` on a read strike while
@@ -167,9 +172,10 @@ pub struct Pilot {
     pub right_held: f32,
     /// `+0xD0`
     pub flags: u8,
-    /// `inner + 0x518`: his heading in the frame before (INFERRED: the yaw post `0x56B8A0` takes the turn since then off
-    /// the error).
+    /// `inner + 0x518`: his heading in the frame before (the yaw post `0x56B8A0` takes the turn since then off the error).
     pub last_heading: f32,
+    /// The heading of `inner + 0x290` as the agent's update last read it, which becomes `+0x518` in the next frame.
+    pub seen_heading: Option<f32>,
     /// The answer of the query `0x54A7D0` sent the frame before (`+0x30`): the point was not free.
     pub blocked_before: bool,
     /// `+0xA4`..`+0xAC`: where the winch's cable ends (his place without a winch).
@@ -212,15 +218,22 @@ impl Pilot {
 
     /// `0x5561F0`: what the record learns of the helicopter every frame, its winch's words included ([`Self::winch`]).
     /// The owner (pool `0x17BF888`) must answer 4 to its kind slot `+0xE0` (a helicopter: [`HeliFacts`] exist only for one
-    /// in the Havok world). Not ported: the owner's speed slot `+0x64` (`+0x1C`, read only by `0x54A230`) and
-    /// `inner + 0x70D` bit 0 (`0x556512`: set unless the owner's `+0x140` has a `+0x4C` over 0.5).
+    /// in the Havok world). Not ported: the owner's speed slot `+0x64` (`+0x1C`, read only by `0x54A230`). The agent's
+    /// update calls it before the think plans and runs its action (`0x5729CC` -> `0x571C80` -> `0x554E70`, the record at
+    /// `0x555884`/`0x55588A`; the plan `0x571E70` at `0x572C2B`, the action `0x572140` at `0x572CDE`), and saves the
+    /// heading of the agent's turn before it is read anew (`0x555184`, then `+0x290` at `0x5551CD`) as `inner + 0x518`.
     pub fn update(&mut self, f: &HeliFacts, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) {
+        // `0x555184`: INFERRED for the record's first frame: the agent's turn before he was seated is not read, the
+        // helicopter's is taken
+        let now = heading_of(f.rotation);
+        self.last_heading = self.seen_heading.unwrap_or(now);
+        self.seen_heading = Some(now);
         let [x, y, z] = axes(f.rotation);
         self.speed = [f.velocity.dot(x), f.velocity.dot(y), f.velocity.dot(z)];
         // `0x5564CB`: bit 0 is the owner's word `+0x58`, which is not read
         world.unported("the owner's word +0x58, the pilot record's bit 0 (taken 0)", 0x55_62F0);
         self.flags &= 0xFE;
-        world.unported("0x5564ED: the owner's speed slot +0x64 (record +0x1C) and 0x556512: inner+0x70D bit 0 from the owner's +0x140", 0x55_64ED);
+        world.unported("0x5564ED: the owner's speed slot +0x64 (record +0x1C)", 0x55_64ED);
         self.prev_y = self.y;
         self.flags &= 0xF1;
         self.rope = 0.0;
@@ -249,10 +262,6 @@ impl Pilot {
         if let Some(t) = f.tuning {
             self.tuning[HEIGHT] = t[2];
         }
-        // `inner + 0x518`, which the yaw post `0x56B8A0` reads, is not written by `0x5561F0`: the agent's update saves the
-        // heading of `+0x290` there at `0x555184` (0 at the agent's creation, `0x556F9C`). The port keeps this frame's
-        // heading for the next frame's posts (INFERRED: `+0x290` is not changed between `0x555184` and the actions)
-        self.last_heading = heading_of(f.rotation);
     }
 
     /// `0x55693B`..`0x5569C5` with `0x5851B0`'s asynchronous path (the record's handle `+0x18`, `inner + 0x70F` bit 3
@@ -714,21 +723,31 @@ pub fn attack(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, target
     Outcome::Goes
 }
 
-/// `0x5490F0`, `HeliTakeoff`: full climb (`0xB9B664`) until he is 10 m over the ground (`0xB9C174`) with `inner + 0x70D`
-/// bit 0 set (no winch load, `0x5561F0`; the winch is not ported, so it is set), then the climb is put to 0 by the climb
-/// setter (`0x549123`, `0x56B6D0`) and it is done.
+/// `0x5490F0`, `HeliTakeoff`: full climb (`0xB9B664`, posted to the ring at `0x54915E`) until he is 10 m over the ground
+/// (`0xB9C174`) and in the air ([`HeliFacts::airborne`], `0x549111`), then the climb is put to 0 by the climb setter
+/// (`0x549123`, `0x56B6D0`) and it is done.
 pub fn takeoff(pilot: Option<&Pilot>, f: Option<&HeliFacts>, kind: u8, out: &mut Vec<Command>) -> Outcome {
     if kind != PILOT_KIND {
         return Outcome::Done;
     }
     let (Some(p), Some(f)) = (pilot, f) else { return Outcome::Done };
-    let climb = if 10.0 > p.agl { 1.0 } else { 0.0 };
-    set_climb(out, f.vehicle, climb);
-    if climb == 0.0 {
-        Outcome::Done
-    } else {
-        Outcome::Goes
+    if 10.0 > p.agl || !f.airborne {
+        ring(out, f.vehicle, control::CLIMB, 1.0);
+        return Outcome::Goes;
     }
+    set_climb(out, f.vehicle, 0.0);
+    Outcome::Done
+}
+
+/// `0x548F70`, the start of `HeliIdle`: the record's bit 7 (hold where he is, [`idle`]) is set when he is in the air and
+/// over 0.2 m (`0xB9854C`) above the ground, and cleared otherwise.
+pub fn idle_start(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8) {
+    if kind != PILOT_KIND {
+        return;
+    }
+    let Some(p) = pilot else { return };
+    let hold = f.is_some_and(|f| f.airborne) && p.agl > 0.2;
+    p.flags = (p.flags & 0x7F) | if hold { 0x80 } else { 0 };
 }
 
 /// The goal `HeliDeliver` works for (the agent's `+0x7F4`): its place (`+0x08`) and the cargo's drop height (`+0x3C`,
@@ -831,8 +850,8 @@ pub fn deliver(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal:
 /// The control `SecondarySwitch` that [`press_secondary`] (`0x56B790`) posts.
 const SECONDARY_SWITCH: u32 = 0xB422_F25E;
 
-/// `0x548FC0`, `HeliIdle`: no record yet (the agent's update makes it after the think) is done; otherwise he stays where
-/// he is: forward, right and yaw 0 and the climb that keeps him up.
+/// `0x548FC0`, `HeliIdle`: no record is done (3, `0x548FD8`); with the record's bit 7 ([`idle_start`]) he holds his
+/// height over the ground (`0x56BB60` from `0x549011`); otherwise forward, right and yaw 0 and the climb that keeps him up.
 pub fn idle(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
     if kind != PILOT_KIND {
         return Outcome::Done;
@@ -886,6 +905,7 @@ mod tests {
             box_min: Vec3::ZERO,
             box_max: Vec3::new(1.0, 2.0, 1.0),
             radius: 0.5,
+            airborne: true,
             ground: Some(0.0),
             water: None,
             flight: Some([10.0, 30.0, 15.0]),
@@ -941,6 +961,44 @@ mod tests {
         f.water = Some(-2.0);
         p.update(&f, 1.0 / 60.0, &mut Vec::new(), &mut world);
         assert_eq!((p.ground, p.below), (7.0, -2.0), "the water's height takes the place of 10 m under the strike");
+    }
+
+    /// `0x548F70`: in the air and over 0.2 m up, HeliIdle holds (`0x56BB60`: climb, yaw, right, forward); on the ground
+    /// it posts the four setters. `0x5490F0` climbs while he is on the ground, however high.
+    #[test]
+    fn idle_holds_only_in_the_air() {
+        let mut f = alouette();
+        let mut world = crate::mind::tests::field();
+        let mut p = Pilot::new(&f, &mut world);
+        p.agl = 0.5;
+        let controls = |out: &[Command]| out.iter().filter_map(|c| if let Command::Heli { control, .. } = *c { Some(control) } else { None }).collect::<Vec<u32>>();
+        for (airborne, posts) in [(true, [control::CLIMB, control::YAW, control::RIGHT, control::FORWARD]), (false, [control::FORWARD, control::RIGHT, control::YAW, control::CLIMB])] {
+            f.airborne = airborne;
+            idle_start(Some(&mut p), Some(&f), PILOT_KIND);
+            let mut out = Vec::new();
+            assert_eq!(idle(Some(&mut p), Some(&f), PILOT_KIND, &mut out, &mut world), Outcome::Goes);
+            assert_eq!(controls(&out), posts, "airborne {airborne}");
+        }
+        p.agl = 30.0;
+        let mut out = Vec::new();
+        assert_eq!(takeoff(Some(&p), Some(&f), PILOT_KIND, &mut out), Outcome::Goes, "on the ground");
+        f.airborne = true;
+        assert_eq!(takeoff(Some(&p), Some(&f), PILOT_KIND, &mut out), Outcome::Done);
+    }
+
+    /// `0x555184`: the yaw post reads the heading the agent's update saw in the frame before.
+    #[test]
+    fn the_last_heading_is_the_frame_befores() {
+        let mut f = alouette();
+        let mut world = crate::mind::tests::field();
+        let mut p = Pilot::new(&f, &mut world);
+        p.update(&f, 1.0 / 60.0, &mut Vec::new(), &mut world);
+        assert_eq!(p.last_heading, 0.0);
+        f.rotation = Quat::from_rotation_y(0.5);
+        p.update(&f, 1.0 / 60.0, &mut Vec::new(), &mut world);
+        assert_eq!(p.last_heading, 0.0);
+        p.update(&f, 1.0 / 60.0, &mut Vec::new(), &mut world);
+        assert!((p.last_heading - 0.5).abs() < 1e-6);
     }
 
     /// `0x556105`: only an `AiHelicopter` word 7 below 0 is raised to 1.5; 0 and above are kept.
