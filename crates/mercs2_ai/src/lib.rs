@@ -46,6 +46,7 @@ pub mod bus;
 pub mod components;
 pub mod cover;
 pub mod fight;
+pub mod heli;
 pub mod lob;
 pub mod mind;
 pub mod nav;
