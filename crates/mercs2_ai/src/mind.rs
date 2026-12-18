@@ -760,16 +760,17 @@ impl Mind {
             *self = Mind { off: true, behavior: self.behavior, pace: self.pace, ..Mind::default() };
             return out;
         }
-        self.sense(own, people, dt, world);
-        self.goals.push_standing();
-        self.replan(own, people, &mut out, world);
-        self.step(own, dt, &mut out, world);
-        // `0x555851`: the agent's update after the think keeps the pilot's record of a helicopter seat (`0x556080`,
-        // `0x5561F0`) and frees it in any other seat (`0x55581A`)
+        // `0x5729CC` -> `0x571C80` -> `0x554E70`: the agent's update, before he senses, plans and acts, keeps the pilot's
+        // record of a helicopter seat (`0x555858`: made by `0x556080`, then `0x5561F0`) and frees it in any other seat
+        // (`0x55581A`)
         match own.heli.filter(|_| own.start.kind == heli::PILOT_KIND) {
             Some(f) => self.pilot.get_or_insert_with(|| heli::Pilot::new(&f, world)).update(&f, dt, &mut out, world),
             None => self.pilot = None,
         }
+        self.sense(own, people, dt, world);
+        self.goals.push_standing();
+        self.replan(own, people, &mut out, world);
+        self.step(own, dt, &mut out, world);
         self.goals.fade();
         // `0x572D83`..`0x572DE7`: it does not fall while he looks for someone who shot
         if self.target.is_some() {
@@ -1047,7 +1048,12 @@ impl Mind {
         match action.name {
             // the helicopter pilot's ([`heli`]): the posts of the flight controls
             "HeliTakeoff" => heli::takeoff(self.pilot.as_ref(), own.heli.as_ref(), own.start.kind, out),
-            "HeliIdle" => heli::idle(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, out, world),
+            "HeliIdle" => {
+                if fresh {
+                    heli::idle_start(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind);
+                }
+                heli::idle(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, out, world)
+            }
             "HeliDeliver" => {
                 let goal = self.goal().and_then(|g| g.at.map(|at| heli::DeliverGoal { at, height: g.drop_height }));
                 heli::deliver(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, goal, out, world)
