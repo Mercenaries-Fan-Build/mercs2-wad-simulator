@@ -747,61 +747,69 @@ pub fn install_all(lua: &Lua, host: &SharedHost) -> LuaResult<Vec<NsCoverage>> {
 /// Commands the port accepts and does nothing with (what a call does is recorded and never read).
 /// Each is written once, at its first call, as `[unported] <path>: …`. A command that gains a body
 /// leaves this list in the commit that gives it one.
-const UNPORTED_SILENT: &[&str] = &[
-    "Object.SetTransformToObject",
-    "Object.SetHibernationDistance", "Object.SetModelName", "Object.CloseGate",
-    "Object.OpenGate", "Object.PlayMaterialAnimation", "Object.StopMaterialAnimation", "Object.ApplyImpulse",
-    "Object.ApplyPointImpulse", "Object.AddToDisposer", "Object.PlayAnimation", "Object.AddQualityRef",
-    "Object.RemoveQualityRef", "Object.StopAllAnimation", "Object.StopAnimationChannel",
-    "Vehicle.EnableTurret", "Vehicle.SetCanPlayerUse", "Vehicle.ClearControls", "Debug.GetCallstack",
-    "Graphics.Atmosphere.SetSky", "Graphics.Atmosphere.SetAmbientCube", "Player.SetOutfit",
-    "Sound.FadeCategoryDown", "Sound.FadeCategoryUp", "Sound.StopAmbience", "Sound.SetVehicleEngineBoost",
-    "Sound.SetSurvivalMode", "Sound.SetTimerUpdateMusic", "Sound.AddCueToMusicSourcePlaylist",
-    "Sound.AddMusicSourcePlaylist", "Sound.ClearMusicSourcePlaylist", "Sound.ClearSourceMusicTransitions",
-    "Sound.PitchCategoryActivate", "Sound.PitchCategoryDeactivate", "Sound.RegisterReadyCallback",
-    "Sound.SetReverbPreset", "Sound.SetSourceMusicTransition",
-    "Sys.RequestAutosave", "Sys.SetSkipMission", "Sys.SetINIBriefing", "Sys.ForceNextAutosave",
-    "Disguise.Init", "FactionZone.Init", "Human.SetState", "Human.DoAction", "Human.PersistTransform",
-    "Human.Scrub", "Pg.Rumble", "Pg.SaveGame",
-    "Pg.AchievementAddCount", "Pg.EnableIntersection", "Pg.ResetSingletonDone", "Pg.ClearCustomPursuit",
-    "Pg.ClearPursuitLock", "Pg.LockPursuit", "Pg.SetCustomPursuit", "Pg.SetPursuit",
-    "Pg.SetPursuitLevelTimes", "Pg.SetPursuitSeconds", "Pg.ContractActivated", "Pg.ContractCancelled",
-    "Pg.ContractCompleted", "Pg.SetBoundaryRadius", "Pg.StartHeliWaveSpawner", "Pg.StopHeliWaveSpawner",
-    "LTILibName.ChangeShellState", "LTILibName.LTIPrecacheDone", "LTILibName.LTIPrecacheSmokeDone",
-    "LTILibName.LTIProfileEnter", "LTILibName.LTIProfileExit", "LTILibName.LTICamera",
-    "LTILibName.LTIChoseOnline", "LTILibName.LTIGetDateFormat", "LTILibName.LTIupdateSupportQuickSlot",
-    "Gui.EnablePlayerMarkers", "Gui.ShowLoadingHints", "Gui.OnShellLoaded", "Gui.SetPickupMarkerSize",
-    "Gui.SetPickupMarkerVisibleDistance", "Ai.SetLaneActive", "Ai.RemoveExclusionZone", "Ai.AddSubject",
-    "Ai.LivingWorld", "Ai.RemoveSubject", "Ai.SetFeeling", "Animation.SetUseBriefingLOD",
-    "Junk.InstallToHDD", "Junk.UseExistingInstall", "Junk.DrawPath", "VO.AddSequence", "VO.RemoveSequence",
+const UNPORTED_SILENT: &[(&str, u32)] = &[
+    ("Object.SetTransformToObject", 0x5C_D1F0), ("Object.SetHibernationDistance", 0x5C_F4F0), ("Object.SetModelName", 0x5C_CD00),
+    ("Object.CloseGate", 0x5D_19E0), ("Object.OpenGate", 0x5D_18E0), ("Object.PlayMaterialAnimation", 0x5D_1660),
+    ("Object.StopMaterialAnimation", 0x5D_17F0), ("Object.ApplyImpulse", 0x5C_FEE0), ("Object.ApplyPointImpulse", 0x5D_0060),
+    ("Object.AddToDisposer", 0x5D_2900), ("Object.PlayAnimation", 0x5D_0BD0), ("Object.AddQualityRef", 0x5D_1B00),
+    ("Object.RemoveQualityRef", 0x5D_1C70), ("Object.StopAllAnimation", 0x5D_0FD0), ("Object.StopAnimationChannel", 0x5D_0EE0),
+    ("Vehicle.EnableTurret", 0x5E_87A0), ("Vehicle.SetCanPlayerUse", 0x5E_7650), ("Vehicle.ClearControls", 0x5E_9C40),
+    ("Debug.GetCallstack", 0x6D_5640), ("Graphics.Atmosphere.SetSky", 0x6D_5640), ("Graphics.Atmosphere.SetAmbientCube", 0x5B_1A80),
+    ("Player.SetOutfit", 0x5D_F980), ("Sound.FadeCategoryDown", 0x5E_3910), ("Sound.FadeCategoryUp", 0x5E_3A20),
+    ("Sound.StopAmbience", 0x5E_3170), ("Sound.SetVehicleEngineBoost", 0x5E_3770), ("Sound.SetSurvivalMode", 0x5E_36E0),
+    ("Sound.SetTimerUpdateMusic", 0x5E_17A0), ("Sound.AddCueToMusicSourcePlaylist", 0x5E_23C0), ("Sound.AddMusicSourcePlaylist", 0x5E_2230),
+    ("Sound.ClearMusicSourcePlaylist", 0x5E_22D0), ("Sound.ClearSourceMusicTransitions", 0x6D_5640), ("Sound.PitchCategoryActivate", 0x5E_3B80),
+    ("Sound.PitchCategoryDeactivate", 0x5E_3C90), ("Sound.RegisterReadyCallback", 0x5E_3EE0), ("Sound.SetReverbPreset", 0x5E_34C0),
+    ("Sound.SetSourceMusicTransition", 0x6D_5640), ("Sys.RequestAutosave", 0x5E_61F0), ("Sys.SetSkipMission", 0x5E_5510),
+    ("Sys.SetINIBriefing", 0x5E_55D0), ("Sys.ForceNextAutosave", 0x5E_6670), ("Disguise.Init", 0x5E_0B50),
+    ("FactionZone.Init", 0x5E_0C80), ("Human.SetState", 0x5B_D760), ("Human.DoAction", 0x5B_D260),
+    ("Human.PersistTransform", 0x5B_DA70), ("Human.Scrub", 0x5B_E730), ("Pg.Rumble", 0x5D_8240),
+    ("Pg.SaveGame", 0x5D_7CB0), ("Pg.AchievementAddCount", 0x5D_8410), ("Pg.EnableIntersection", 0x5D_7BD0),
+    ("Pg.ResetSingletonDone", 0x5D_4BE0), ("Pg.ClearCustomPursuit", 0x5D_9C10), ("Pg.ClearPursuitLock", 0x5D_8620),
+    ("Pg.LockPursuit", 0x5D_84F0), ("Pg.SetCustomPursuit", 0x5D_9A30), ("Pg.SetPursuit", 0x5D_8690),
+    ("Pg.SetPursuitLevelTimes", 0x5D_94A0), ("Pg.SetPursuitSeconds", 0x5D_87D0), ("Pg.ContractActivated", 0x5D_7DB0),
+    ("Pg.ContractCancelled", 0x5D_7E40), ("Pg.ContractCompleted", 0x5D_7E40), ("Pg.SetBoundaryRadius", 0x5D_78B0),
+    ("Pg.StartHeliWaveSpawner", 0x5D_A4D0), ("Pg.StopHeliWaveSpawner", 0x5D_A790), ("LTILibName.ChangeShellState", 0x5C_3740),
+    ("LTILibName.LTIPrecacheDone", 0x5C_37C0), ("LTILibName.LTIPrecacheSmokeDone", 0x5C_37D0), ("LTILibName.LTIProfileEnter", 0x5C_3780),
+    ("LTILibName.LTIProfileExit", 0x5C_37A0), ("LTILibName.LTICamera", 0x5C_58B0), ("LTILibName.LTIChoseOnline", 0x5C_5800),
+    ("LTILibName.LTIGetDateFormat", 0x5C_5840), ("LTILibName.LTIupdateSupportQuickSlot", 0x6D_5640), ("Gui.EnablePlayerMarkers", 0x5B_4B20),
+    ("Gui.ShowLoadingHints", 0x5B_4C30), ("Gui.OnShellLoaded", 0x5B_4C10), ("Gui.SetPickupMarkerSize", 0x5B_4A30),
+    ("Gui.SetPickupMarkerVisibleDistance", 0x5B_4A90), ("Ai.SetLaneActive", 0x6D_5640), ("Ai.RemoveExclusionZone", 0x6D_5640),
+    ("Ai.AddSubject", 0x5A_A750), ("Ai.LivingWorld", 0x5A_8380), ("Ai.RemoveSubject", 0x5A_A810),
+    ("Ai.SetFeeling", 0x5A_ABE0), ("Animation.SetUseBriefingLOD", 0x5A_E0D0), ("Junk.InstallToHDD", 0x6D_5640),
+    ("Junk.UseExistingInstall", 0x6D_5640), ("Junk.DrawPath", 0x6D_5640), ("VO.AddSequence", 0x5E_A3C0),
+    ("VO.RemoveSequence", 0x5E_A470),
 ];
 
 /// Commands that answer a constant (or an empty table) where the exe reads something. Written once at
 /// the first call as `[unported] <path>: answers a constant`.
-const UNPORTED_CONSTANT: &[&str] = &[
-    "Vehicle.GetSeatByType",
-    "Vehicle.IsFlying", "Vehicle.GetSeatParams", "Vehicle.GetSeatToSeat", "Vehicle.IsHijackRemote",
-    "Vehicle.IsSeatALadder", "Vehicle.IsSeatBlocked",
-    "Object.GetPhysicsType", "Object.GetMass", "Object.GetCashValue",
-    "Object.IsDisguised", "Object.IsTemplate", "Object.InsideBoundary", "Object.IsWinched",
-    "Object.GetNodeHealth", "Object.OutsideBoundary",
-    "Sys.StartWithResources", "Sys.IsConfirmOnCircle", "Sys.GetINIBriefing", "Sys.AutoLoad",
-    "Sys.IsDemoMode", "Sys.IsGermanSKU", "Sys.SubtitlesEnabled", "Sys.GetLanguage", "Sys.GetPlatform",
-    "Sys.GetForceNewGame", "Sys.GetSkipMission", "Sys.HaveActiveProfile", "Sys.RumbleEnabled",
-    "Sys.YAxisInverted", "Sys.NoHud", "Sys.PlayIntroMovies", "Sys.GetVersion", "Sys.GetShellCode",
-    "Sys.IsFinalConfig", "Sys.GetAssetRequestMax", "Sys.GetCharacterTemplate", "Sys.LTIGetPrecacheBypass",
-    "Player.GetCamera", "Player.GetCameraXZHeading",
-    "_GuiInternal.GetWidgetHighlightId", "_GuiInternal.GetWidgetDownId",
-    "_GuiInternal.GetImageClockElapsed", "_GuiInternal.GetWidgetViewport", "ObjectState.GetLinkGuid",
-    "Pg.LoadIsRetry", "Pg.FastCollectHumans", "Pg.FastCollectBuildings", "Pg.FastCollectGroundVehicles",
-    "Pg.FastCollectFlying", "Pg.FastCollectHelicopters", "Pg.FastCollectTanks", "Pg.GetAwakeObjects",
-    "Pg.GetPursuitState", "Pg.AssetExists", "Pg.AchievementIsGranted", "Pg.IsPointInBoundary",
-    "Pg.LoadingStaticLayers", "Pg.GetLoadingStaticLayers", "Pg.LoadGame", "Pg.GetTetherDiameterStart",
-    "Pg.GetLineRegionPoints", "Pg.GetDistantSpawnPointOnPath",
-    "Gui.GetReticlePosition", "Gui.ControllerInUse", "Gui.IsXboxController", "Gui.IsPdaOnSelect",
-    "Gui.FindGuiLocation", "Gui.GetLanguageName", "Ai.TestDropZone", "Ai.GetState", "Ai.GetFeeling",
-    "Ai.GetFactionGuid", "Net.AutoClient", "Net.AutoLobby", "Net.AutoServer", "Junk.IsInstallable",
-    "Graphics.Atmosphere.IsInterpolating",
+const UNPORTED_CONSTANT: &[(&str, u32)] = &[
+    ("Vehicle.GetSeatByType", 0x5E_72D0), ("Vehicle.IsFlying", 0x5E_9090), ("Vehicle.GetSeatParams", 0x5E_7470),
+    ("Vehicle.GetSeatToSeat", 0x5E_7840), ("Vehicle.IsHijackRemote", 0x5E_9250), ("Vehicle.IsSeatALadder", 0x5E_7ED0),
+    ("Vehicle.IsSeatBlocked", 0x5E_7BA0), ("Object.GetPhysicsType", 0x5D_0760), ("Object.GetMass", 0x5C_F030),
+    ("Object.GetCashValue", 0x5C_C360), ("Object.IsDisguised", 0x5C_EF20), ("Object.IsTemplate", 0x5C_BD20),
+    ("Object.InsideBoundary", 0x5C_F790), ("Object.IsWinched", 0x5D_1EA0), ("Object.GetNodeHealth", 0x5C_C120),
+    ("Object.OutsideBoundary", 0x5C_F880), ("Sys.StartWithResources", 0x5E_5FB0), ("Sys.IsConfirmOnCircle", 0x5E_6350),
+    ("Sys.GetINIBriefing", 0x5E_55A0), ("Sys.AutoLoad", 0x5E_5490), ("Sys.IsDemoMode", 0x5E_5670),
+    ("Sys.IsGermanSKU", 0x5E_63D0), ("Sys.SubtitlesEnabled", 0x5E_5FE0), ("Sys.GetLanguage", 0x5E_6420),
+    ("Sys.GetPlatform", 0x5E_6390), ("Sys.GetForceNewGame", 0x5E_67E0), ("Sys.GetSkipMission", 0x5E_54F0),
+    ("Sys.HaveActiveProfile", 0x5E_6590), ("Sys.RumbleEnabled", 0x5E_6010), ("Sys.YAxisInverted", 0x5E_60F0),
+    ("Sys.NoHud", 0x5C_0340), ("Sys.PlayIntroMovies", 0x5E_5F80), ("Sys.GetVersion", 0x5E_6680),
+    ("Sys.GetShellCode", 0x5E_6720), ("Sys.IsFinalConfig", 0x5E_65C0), ("Sys.GetAssetRequestMax", 0x5E_53B0),
+    ("Sys.GetCharacterTemplate", 0x5E_5190), ("Sys.LTIGetPrecacheBypass", 0x5E_4F70), ("Player.GetCamera", 0x5D_AFF0),
+    ("Player.GetCameraXZHeading", 0x5D_AB50), ("_GuiInternal.GetWidgetHighlightId", 0x5B_6FB0), ("_GuiInternal.GetWidgetDownId", 0x5B_7010),
+    ("_GuiInternal.GetImageClockElapsed", 0x5B_7AA0), ("_GuiInternal.GetWidgetViewport", 0x5B_6610), ("ObjectState.GetLinkGuid", 0x5D_2DE0),
+    ("Pg.LoadIsRetry", 0x5D_7E70), ("Pg.FastCollectHumans", 0x5D_4180), ("Pg.FastCollectBuildings", 0x5D_45A0),
+    ("Pg.FastCollectGroundVehicles", 0x5D_4030), ("Pg.FastCollectFlying", 0x5D_3CA0), ("Pg.FastCollectHelicopters", 0x5D_3A60),
+    ("Pg.FastCollectTanks", 0x5D_3DF0), ("Pg.GetAwakeObjects", 0x5D_46C0), ("Pg.GetPursuitState", 0x5D_8D40),
+    ("Pg.AssetExists", 0x5D_53E0), ("Pg.AchievementIsGranted", 0x5D_8330), ("Pg.IsPointInBoundary", 0x5D_6D60),
+    ("Pg.LoadingStaticLayers", 0x6D_5640), ("Pg.GetLoadingStaticLayers", 0x6D_5640), ("Pg.LoadGame", 0x5D_7D30),
+    ("Pg.GetTetherDiameterStart", 0x5D_7A30), ("Pg.GetLineRegionPoints", 0x5D_7160), ("Pg.GetDistantSpawnPointOnPath", 0x5D_7EA0),
+    ("Gui.GetReticlePosition", 0x5B_2E70), ("Gui.ControllerInUse", 0x5B_2FA0), ("Gui.IsXboxController", 0x5B_2F50),
+    ("Gui.IsPdaOnSelect", 0x5B_2F10), ("Gui.FindGuiLocation", 0x5B_3010), ("Gui.GetLanguageName", 0x5B_4BC0),
+    ("Ai.TestDropZone", 0x5A_9B90), ("Ai.GetState", 0x5A_87C0), ("Ai.GetFeeling", 0x5A_AAF0),
+    ("Ai.GetFactionGuid", 0x5A_B010), ("Net.AutoClient", 0x5C_6850), ("Net.AutoLobby", 0x5C_6850),
+    ("Net.AutoServer", 0x5C_6890), ("Junk.IsInstallable", 0x5C_0340), ("Graphics.Atmosphere.IsInterpolating", 0x5B_1690),
 ];
 
 /// The one place that ends the silence: each listed command keeps its body and writes one
@@ -813,7 +821,7 @@ fn mark_unported(lua: &Lua) -> LuaResult<()> {
         (UNPORTED_SILENT, "accepted, nothing reads what it records"),
         (UNPORTED_CONSTANT, "answers a constant where the exe reads a value"),
     ] {
-        for &path in list {
+        for &(path, address) in list {
             let (ns_path, name) = match path.rsplit_once('.') {
                 Some(p) => p,
                 None => continue,
@@ -837,7 +845,7 @@ fn mark_unported(lua: &Lua) -> LuaResult<()> {
             let said = std::cell::Cell::new(false);
             let wrapped = lua.create_function(move |_, args: MultiValue| {
                 if !said.replace(true) {
-                    println!("[unported] {path}: {what}");
+                    println!("[unported] 0x{address:08X} {path}: {what}");
                 }
                 orig.call::<MultiValue>(args)
             })?;
