@@ -5850,6 +5850,9 @@ pub struct HavokGame {
     tank_entities: HashMap<Entity, CarEntity>,
     /// The helicopters in the world, by their owners' guids ([`Self::sync_helis`]).
     helis: std::collections::BTreeMap<u32, heli::HeliHavok>,
+    /// The winch owners of the helicopters that have a `Winch` record, shared with the script host
+    /// (`mercs2_vehicle::winch`; [`Self::winch_updates`]).
+    pub winches: std::rc::Rc<std::cell::RefCell<mercs2_vehicle::winch::Winches>>,
     /// Each helicopter actor's action, with its helicopter's guid.
     heli_actions: HashMap<usize, u32>,
     /// The placed cars that could not be built ([`CarUnbuilt`]), by guid, as [`Self::sync_cars`] last found them.
@@ -7253,6 +7256,7 @@ pub fn step<W: BuoyancyWater>(
         substep(world, game, ecs, around, sub, index == 0)?;
     }
     game.owner_updates(world, dt)?;
+    game.winch_updates(world, dt)?;
     seat_pump(world, game, ecs)?;
     crate::subscriber_queue::drain_frame_readers(&mut game.damage_queue, &mut game.link_queue)?;
     game.pump_pits(world)?;
