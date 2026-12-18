@@ -705,7 +705,7 @@ impl PlayerController {
         let hs = world.get::<&HumanState>(e).ok()?;
         if hs.action == 0x53AC_2C09 || hs.action == 0x3A05_4530 {
             println!(
-                "[unported] 0x426F48: the HumanStateMachine setter 0x68CC00(0x{:08X}, Idle) for the action 0x{:08X} (stream anim); kind 3 goes on",
+                "[unported] 0x00426F48 the HumanStateMachine setter 0x68CC00(0x{:08X}, Idle) for the action 0x{:08X} (stream anim); kind 3 goes on",
                 hs.stance, hs.action
             );
             return Some((hs.stance, SETTER_ACTION));
