@@ -343,7 +343,7 @@ impl FlashStage {
                 live.invoke("minimapInitialize", &[crate::widgets::MINIMAP_BASE, scale].map(|n| Value::Number(n as f64)))?;
             }
             if !std::mem::replace(&mut state.named, true) {
-                println!("[unported] Minimap widget {id}: tetherLocation 0x00621700 (the owner's GPS target marker, a second per send; owner: HUD stream) and the objective icons 0x0061FD10 send nothing");
+                println!("[unported] 0x00621700 Minimap widget {id}: tetherLocation (the owner's GPS target marker, a second per send; owner: HUD stream) and the objective icons 0x0061FD10 send nothing");
             }
             let point = [focus[0] + MINIMAP_OFFSET[0], focus[1] + MINIMAP_OFFSET[1]];
             let (dx, dy) = (state.last[0] - point[0], state.last[1] - point[1]);
