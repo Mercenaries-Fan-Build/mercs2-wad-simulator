@@ -69,6 +69,8 @@ pub struct GameplaySystems {
     /// The car ring's records whose target is a car, which the pump handed back for the car owner's slot
     /// `0x437300` (`crate::havok::HavokGame::car_command`); drained by [`Self::take_car_commands`].
     car_commands: Vec<crate::vehicle::CommandRecord>,
+    /// The helicopter ring's records for the winch owners' handler `0x445830`; drained by [`Self::take_winch_commands`].
+    winch_commands: Vec<crate::vehicle::CommandRecord>,
     /// The lamp scan's own subscriber channel of the car ring (`FUN_00514120`, channel `[0xD8A444]`).
     lamp_channel: u8,
     /// The calls of `FUN_00514250` the last pump's batch holds ([`crate::vehicle::lamps::scan_batch`]).
@@ -205,6 +207,7 @@ impl GameplaySystems {
             rebuild_list: Vec::new(),
             rings,
             car_commands: Vec::new(),
+            winch_commands: Vec::new(),
             lamp_channel,
             lamp_calls: Vec::new(),
             lamp_flags: std::collections::HashMap::new(),
@@ -899,6 +902,11 @@ impl GameplaySystems {
         std::mem::take(&mut self.car_commands)
     }
 
+    /// The helicopter ring's records for the winch owners since the last call, in order ([`Self::winch_commands`]).
+    pub fn take_winch_commands(&mut self) -> Vec<crate::vehicle::CommandRecord> {
+        std::mem::take(&mut self.winch_commands)
+    }
+
     /// The per-model destruction store, for a loader to populate as models come in
     /// (`store.insert_model(&model)`). Without this, `Destructible` entities never change state.
     pub fn destruction_store_mut(&mut self) -> &mut crate::destruction::DestructionStore {
@@ -1071,7 +1079,8 @@ impl GameplaySystems {
         let batch = car.0.drain_channel(self.lamp_channel);
         self.lamp_calls.extend(crate::vehicle::lamps::scan_batch(&batch));
         crate::vehicle::pump_boat_heli_ring(world, &mut boat.0, boat.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
-        crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
+        let winch = crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
+        self.winch_commands.extend(winch);
         // Instance tick (not the static `update`) so the impact channel accumulates for draining. The rounds'
         // host is built from the shared GuidMap (borrowed per call) for this step and lends the delete queue it keeps.
         if let Err(e) = self.weapon_pass(world, &*player, frame, water, damage, dt) {
