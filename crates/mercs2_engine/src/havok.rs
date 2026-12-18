@@ -66,6 +66,7 @@ use mercs2_vehicle::boat_havok::{BoatHavok, LINK_WAKES_ON_ADD};
 
 mod tank;
 pub use tank::*;
+pub mod heli;
 
 /// The boat owner's vtable (`0xBA9200`, written by the owner ctor `0x435460` at `0x435493`).
 pub const BOAT_OWNER: u32 = 0x00BA_9200;
@@ -166,7 +167,9 @@ pub const CLASS_RECORDS: [ClassRecord; 9] = [
     // Read from its build slot `0x441BB0`: index 0 (`xor ecx, ecx`, `0x441C21`), quality 3 (`0x441C4E`), two-pass 1
     // (`0x441C44`); `+0xE0` answers 3 (`0x69F800`), `+0xA4` yes (`0x772570`).
     ClassRecord { owner_vtable: TANK_OWNER, name: "tank", layer_record: OWNER_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: TANK_KIND, two_pass: Some(true) },
-    ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 4, two_pass: Some(true) },
+    // Read from its build slot `0x004393C0`: index 4 (`mov ecx, 4` at `0x43948B`), quality 3 (`0x4394BB`), two-pass 1
+    // (`0x4394B1`); the captured slot 2 (8) is the record's.
+    ClassRecord { owner_vtable: heli::AIRCRAFT_OWNER, name: "aircraft", layer_record: OWNER_LAYER_RECORDS[4], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: heli::AIRCRAFT_KIND, two_pass: Some(true) },
     ClassRecord { owner_vtable: TERRAIN_OWNER, name: "terrain", layer_record: [None, None, Some(1), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false, kind: TERRAIN_TYPE, two_pass: Some(false) },
     ClassRecord { owner_vtable: 0x00BA_A1D8, name: "rope/hook", layer_record: [None, None, Some(27), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: None, attaches_buoyancy: false, kind: 9, two_pass: None },
 ];
@@ -5845,6 +5848,10 @@ pub struct HavokGame {
     tanks: std::collections::BTreeMap<u32, TankHavok>,
     tank_actions: HashMap<usize, u32>,
     tank_entities: HashMap<Entity, CarEntity>,
+    /// The helicopters in the world, by their owners' guids ([`Self::sync_helis`]).
+    helis: std::collections::BTreeMap<u32, heli::HeliHavok>,
+    /// Each helicopter actor's action, with its helicopter's guid.
+    heli_actions: HashMap<usize, u32>,
     /// The placed cars that could not be built ([`CarUnbuilt`]), by guid, as [`Self::sync_cars`] last found them.
     unbuilt_cars: std::collections::BTreeMap<u32, String>,
     /// The cars a script switched with `Object.EnablePhysics` / `DisablePhysics` (`0x5D0650`), by guid: the owner's
@@ -7059,6 +7066,10 @@ impl HavokGame {
                     self.tank_probe_casts(world, guid, dt, first)?;
                     continue;
                 }
+                // The helicopter actor's slot 9 is `0x9AB820` (`ret 8`): nothing.
+                if self.heli_actions.contains_key(&action) {
+                    continue;
+                }
                 return Err(format!("the substep walker 0x416AD0 reaches action {action} on entity {body}, which is no boat's, car's, buoyancy action or gravity scaler: its slot 9 is not ported"));
             }
         }
@@ -7228,6 +7239,7 @@ pub fn step<W: BuoyancyWater>(
     game.sync_boats(ecs, world)?;
     game.sync_cars(ecs, world)?;
     game.sync_tanks(ecs, world)?;
+    game.sync_helis(ecs, world)?;
     game.script_physics(ecs, world)?;
     game.pump_pits(world)?;
     game.pump_link_events()?;
@@ -7250,6 +7262,7 @@ pub fn step<W: BuoyancyWater>(
     game.car_transforms(ecs, world);
     game.tank_transforms(ecs, world);
     game.car_wheels(ecs, world, dt);
+    game.heli_owner_ticks(ecs, world)?;
     // `0x403A9E`: the end of the world step empties the list of the owners built in it.
     game.built.clear();
     Ok(())
@@ -7259,7 +7272,10 @@ pub fn step<W: BuoyancyWater>(
 fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32, first: bool) -> Result<(), String> {
     game.walk(world, ecs, around, dt, first)?;
     game.car_partners()?;
-    let HavokGame { links, buoyancy, gravity, fake, buoyancy_events, cars, car_actions, car_grip, car_inputs, tanks, tank_actions, .. } = game;
+    let heli_frames = game.heli_frames()?;
+    let heli_sleep = game.heli_may_sleep();
+    let noise = mercs2_vehicle::heli::noise_table();
+    let HavokGame { links, buoyancy, gravity, fake, buoyancy_events, cars, car_actions, car_grip, car_inputs, tanks, tank_actions, helis, .. } = game;
     links.may_sleep.clear();
     for (boat, havok) in ecs.query::<(&Boat, &BoatHavok)>().iter() {
         links.may_sleep.insert(havok.action, boat.may_sleep());
@@ -7273,6 +7289,7 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
     for (&action, guid) in car_actions.iter() {
         links.may_sleep.insert(action, cars[guid].actor.as_ref().expect("a car action's actor").may_sleep());
     }
+    links.may_sleep.extend(heli_sleep);
     let clock = car_inputs.clock;
     // The owner each buoyancy action reads through its body's link (the step's listener holds the
     // links; no link changes owner inside the step).
@@ -7325,6 +7342,12 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
             }
             return;
         }
+        if heli_frames.contains_key(&action) {
+            if let Err(e) = heli::apply(helis, &heli_frames, w, action, &noise, step.info.delta_time) {
+                failed.get_or_insert(e);
+            }
+            return;
+        }
         match mercs2_vehicle::boat_action_system(ecs, w, action, &step.info) {
             Ok(true) => {}
             Ok(false) => {
@@ -7339,6 +7362,12 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
     for car in cars.values() {
         if let Some(e) = car.contacts.lock().failed.take() {
             failed.get_or_insert(format!("car 0x{:08X}: {e}", car.owner.guid));
+        }
+    }
+    // The helicopter listeners' callbacks of this step's collide, decided before the next step's actions read them.
+    if failed.is_none() {
+        if let Err(e) = game.heli_contacts(world) {
+            failed = Some(e);
         }
     }
     match failed {
