@@ -27,7 +27,7 @@ fn the_constructor_reproduces_the_captured_draws() {
     for r in &rows {
         assert_eq!(r.len(), 15, "{r:?}");
         let mut rng = Lcg::new(hex(r[2]));
-        let a = Agent::construct(0x4004_0000, &AgentInputs { transform: None, anchor: None, seat: None }, &mut rng);
+        let a = Agent::construct(0x4004_0000, &AgentInputs { transform: None, anchor: None, seat: None, perception: None, carrier: 0, carrier_perception: None }, &mut rng);
         for i in 0..10 {
             assert_eq!(a.timers[i].to_bits(), hex(r[3 + i]), "{} outer {} timer {i}", r[0], r[1]);
         }
