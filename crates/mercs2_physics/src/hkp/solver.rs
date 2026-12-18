@@ -293,7 +293,9 @@ pub(crate) fn deferred_new_point_pass(
         let d = [0, 1, 2].map(|k| ld(st(ld(va[k]) - ld(vb[k]))));
         let n = cp.separating_normal.map(ld);
         let projected = st((d[1] * n[1] + d[0] * n[0]) + d[2] * n[2]);
-        let mut event = ContactPointConfirmedEvent { body_a: a, body_b: b, point: cp, properties: &mut manager.atom.properties[i], projected_velocity: projected };
+        // `0x8D3AF0`: the id table searched from its end for the point's index (`0x8D3B0D`–`0x8D3B1C`).
+        let id = manager.id_table.iter().rposition(|&t| usize::from(t) == i).map_or(0xFFFF, |k| k as u16);
+        let mut event = ContactPointConfirmedEvent { body_a: a, body_b: b, id, point: cp, properties: &mut manager.atom.properties[i], projected_velocity: projected };
         for l in world_listeners.iter_mut().rev() {
             l.contact_point_confirmed(&mut event);
         }
