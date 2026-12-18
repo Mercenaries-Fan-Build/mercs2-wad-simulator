@@ -14,6 +14,7 @@ use mercs2_core::glam::Vec3;
 use crate::actions::Action;
 use crate::components::AiBehavior;
 use crate::fight::{Aim, WeaponFacts};
+use crate::heli;
 use crate::place::{self, Anchor, Place, Speeds};
 use crate::planner::{self, kind, StartFacts};
 
@@ -432,6 +433,8 @@ pub struct Own {
     pub on_way: bool,
     /// `inner + 0x328`: how long he has been off it, on a way of more than one point.
     pub off_way: f32,
+    /// What a pilot reads of his helicopter; `None` out of a helicopter seat.
+    pub heli: Option<heli::HeliFacts>,
 }
 
 /// The thrown weapon he carries.
@@ -518,6 +521,8 @@ pub trait MindWorld {
     fn draw(&mut self) -> u32;
     /// Something the exe does at `address` that the port does not.
     fn unported(&mut self, what: &'static str, address: u32);
+    /// The first thing a ray from one point to the other meets on `layers`, but `ignore` and what it is made of.
+    fn ray(&mut self, from: Vec3, to: Vec3, layers: u32, ignore: u32) -> Option<crate::search::Struck>;
 }
 
 /// An order to the person's body or weapon. The first three are the records `0x4BDEE0` queues, by their kind.
@@ -557,6 +562,8 @@ pub enum Command {
     Enter { entrance: u32, seat: u32 },
     /// `0x56B390`: he gets out of his seat, the link event of kind 4.
     GetOut,
+    /// `0x538C00`: a record `{vehicle, control, value, 0}` for the helicopter ring ([`heli::control`]).
+    Heli { vehicle: u32, control: u32, value: f32 },
 }
 
 /// What the run of an action answers (`0x581D60`).
@@ -632,6 +639,8 @@ pub struct Mind {
     /// The orders that are over since they were last asked for, and whether he did what they said: what `0x567DB0` tells
     /// their `Callback`.
     over: Vec<(u32, bool)>,
+    /// `inner + 0x960`: the record of a helicopter's pilot.
+    pilot: Option<heli::Pilot>,
 }
 
 /// How long and how much a seat is claimed (`0xB9B700`, `0xB9B724`: what is left of 40 m of way), and how far someone goes
@@ -749,6 +758,12 @@ impl Mind {
         self.goals.push_standing();
         self.replan(own, people, &mut out, world);
         self.step(own, dt, &mut out, world);
+        // `0x555851`: the agent's update after the think keeps the pilot's record of a helicopter seat (`0x556080`,
+        // `0x5561F0`) and frees it in any other seat (`0x55581A`)
+        match own.heli.filter(|_| own.start.kind == heli::PILOT_KIND) {
+            Some(f) => self.pilot.get_or_insert_with(|| heli::Pilot::new(&f, world)).update(&f, dt, world),
+            None => self.pilot = None,
+        }
         self.goals.fade();
         // `0x572D83`..`0x572DE7`: it does not fall while he looks for someone who shot
         if self.target.is_some() {
@@ -1013,8 +1028,23 @@ impl Mind {
 
     fn run(&mut self, action: &'static Action, fresh: bool, own: &Own, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
         match action.name {
+            // the helicopter pilot's ([`heli`]): the posts of the flight controls
+            "HeliTakeoff" => heli::takeoff(self.pilot.as_ref(), own.heli.as_ref(), own.start.kind, out),
+            "HeliIdle" => heli::idle(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, out, world),
+            "HeliAttack" => {
+                if fresh {
+                    heli::attack_start(self.pilot.as_mut(), own.start.kind, world);
+                }
+                let whom = self.goal().map_or(0, |g| g.target);
+                let target = match self.known.iter().find(|k| k.guid == whom) {
+                    _ if whom == 0 => heli::Target::None,
+                    Some(k) => heli::Target::Known(k),
+                    None => heli::Target::Unknown,
+                };
+                heli::attack(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, target, dt, out, world)
+            }
             // `0x54B7B0`, `0x646200` and the vehicles' ones: he stands; what he does meanwhile is his animations'
-            "HumanIdle" | "MindIdle" | "CarIdle" | "CarPassengerIdle" | "TankIdle" | "BoatIdle" | "HeliIdle" => {
+            "HumanIdle" | "MindIdle" | "CarIdle" | "CarPassengerIdle" | "TankIdle" | "BoatIdle" => {
                 if fresh && own.start.kind == 0 {
                     out.push(Command::Move(Vec3::ZERO));
                 }
@@ -1385,6 +1415,7 @@ pub(crate) mod tests {
             arrived: false,
             on_way: false,
             off_way: 0.0,
+            heli: None,
         }
     }
 
@@ -1476,10 +1507,15 @@ pub(crate) mod tests {
     }
 
     /// A world where each side is free or not, and the draws are given.
-    struct Field {
+    pub(crate) struct Field {
         free: [bool; 2],
         draws: Vec<u32>,
         wait: f32,
+    }
+
+    /// An open field: both sides free, every draw 0, no ray meets anything.
+    pub(crate) fn field() -> Field {
+        Field { free: [true; 2], draws: vec![0], wait: 0.0 }
     }
 
     impl MindWorld for Field {
@@ -1514,6 +1550,10 @@ pub(crate) mod tests {
             if self.draws.len() > 1 { self.draws.remove(0) } else { self.draws[0] }
         }
         fn unported(&mut self, _: &'static str, _: u32) {}
+        /// The ground is below everything.
+        fn ray(&mut self, _: Vec3, _: Vec3, _: u32, _: u32) -> Option<crate::search::Struck> {
+            None
+        }
     }
 
     /// Fights an enemy at `z` for some seconds with a body that does what it is told; the events it was told, with the time.
