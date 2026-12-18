@@ -141,7 +141,13 @@ impl WayWorld for Asks<'_> {
     }
 
     fn ray(&mut self, from: Vec3, to: Vec3, layers: u32, ignore: u32) -> Option<Struck> {
-        match (WorldRays { world: self.havok, game: self.game }).cast_ray(&WorldRay { from, to, layer_mask: layers, ignore: &[ignore], any_hit: false }) {
+        // DEPARTURE: a helicopter's winch cargo is passed over with it. The exe's pilot probes with a shape cast of the
+        // helicopter (`0x56C590`) that does not meet the cargo hanging under it; which filter keeps them apart is not
+        // read (the cable's last body takes the cargo's group, `0x4433B3`). The port's cargo hangs from no cable.
+        let cargo = self.game.winches.borrow().owners.get(&ignore).map_or(0, |w| w.cargo);
+        let ignored = [ignore, cargo];
+        let ignore = if cargo != 0 { &ignored[..] } else { &ignored[..1] };
+        match (WorldRays { world: self.havok, game: self.game }).cast_ray(&WorldRay { from, to, layer_mask: layers, ignore, any_hit: false }) {
             Ok(hit) => hit.map(|h| Struck { point: h.point, fraction: h.fraction, owner: h.owner_guid, kind: h.owner_kind }),
             Err(e) => {
                 if self.reported.insert(0x0057_B930) {
@@ -586,6 +592,7 @@ fn heli_facts(world: &World, guids: &RefCell<GuidMap>, asks: &mut Asks, pos: Vec
         ground,
         flight: records.ai.map(|a| [a.max_elevation_speed, a.max_fwd_speed, a.max_right_speed]),
         tuning: records.tuning,
+        winch: asks.game.winch_facts(asks.havok, vehicle),
     })
 }
 
