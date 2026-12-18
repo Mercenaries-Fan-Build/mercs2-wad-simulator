@@ -333,13 +333,16 @@ fn a_bare_hull_on_a_bare_hull_runs_the_nn_tim() {
     assert!(freed, "the box never rose past the tolerance");
 }
 
-/// Two bare boxes: tbl[5][5] = 12, the box-box agent, which is not ported.
+/// Two bare boxes: tbl[5][5] = 12, the box-box agent, which is not ported: the entry is made (one
+/// `[unported]` line) and the pair makes no contacts.
 #[test]
-#[should_panic(expected = "FUN_009090C0: shape types (5, 5) dispatch to agent3 #12 (create 0x902BA0, process 0x902C40), which is not ported")]
-fn box_on_box_is_refused_naming_agent_12() {
+fn box_on_box_makes_an_agent_12_entry_with_no_contacts() {
     let cube = || RootShape::Convex(Convex::Box(BoxShape { radius: RADIUS, half_extents: [0.5, 0.5, 0.5, 0.5] }));
     let (mut w, d, g, _) = scene(cube(), 2.0, cube());
     w.pair_added(d, g, &mut NoListener);
+    assert_eq!(w.entry_kind(d, g).1, 12);
+    w.step_without_broadphase(STEP);
+    assert_eq!(w.entities.managers[w.entry_manager(d, g)].atom.points.len(), 0);
 }
 
 /// Two moving bodies in two active islands whose pair is reported with the world unlocked:
@@ -486,13 +489,14 @@ fn destroying_the_nested_stream_removes_its_triangle_entries_points() {
 }
 
 /// A moving bare capsule on a fixed list of one MOPP: #8 (tbl[6][10]), its 1n child (6, 11) is #3, and
-/// the triangles under it are tbl[6][4] = 14, the capsule-triangle agent, which is not ported.
+/// the triangles under it are tbl[6][4] = 14, the capsule-triangle agent, which is not ported: their
+/// entries are made empty (one `[unported]` line) and the capsule makes no contacts.
 #[test]
-#[should_panic(expected = "FUN_0090C290: shape types (6, 4) dispatch to agent3 #14 (create 0x907390, process 0x907720), which is not ported")]
-fn capsule_on_triangles_is_refused_naming_agent_14() {
+fn capsule_on_triangles_makes_agent_14_entries_with_no_contacts() {
     let capsule = RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.3, vertex_a: [-1.0, 0.0, 0.0, 0.0], vertex_b: [1.0, 0.0, 0.0, 0.0] }));
     let (mut w, d, g, _) = scene(capsule, 0.35, list_of(floor_mopp()));
     w.pair_added(d, g, &mut NoListener);
     assert_eq!(w.entry_kind(d, g), (2, 8));
     w.step_without_broadphase(STEP);
+    assert_eq!(w.entities.managers[w.entry_manager(d, g)].atom.points.len(), 0);
 }
