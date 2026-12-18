@@ -516,8 +516,10 @@ impl GameRuntime {
         let mut seat_pump = |havok: &mut mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, world: &World| -> Result<(), String> {
             crate::riding::seat_pump(game, world, &guids.borrow()).map_err(|e| format!("[riding] {e}"))?;
             for rec in gameplay.take_car_commands() {
-                // A vehicle the port does not build (a tank, a motorcycle) and a command it has not ported: said once.
-                if let Err(e) = game.car_command(havok, rec.target, rec.id, rec.payload) {
+                // A tank's go to its owner's slot `0x441900`.
+                let r = if game.tank(rec.target).is_some() { game.tank_command(havok, rec.target, rec.id, rec.payload) } else { game.car_command(havok, rec.target, rec.id, rec.payload) };
+                // A vehicle the port does not build (a motorcycle) and a command it has not ported: said once.
+                if let Err(e) = r {
                     game.note_unported(e);
                 }
             }
@@ -531,7 +533,7 @@ impl GameRuntime {
         };
         crate::havok::step(&mut self.havok, &mut self.havok_game, world, &crate::riding::Waters { water: &self.water }, dt, &mut seat_pump).unwrap_or_else(|e| panic!("[havok] {e}"));
         // The lamp rule `FUN_00514250` on the batch the pump scanned (`FUN_00514120`).
-        let lamps = self.gameplay.run_lamp_calls(world, &self.havok, &self.havok_game);
+        let lamps = self.gameplay.run_lamp_calls(&self.havok, &self.havok_game);
         self.lamp_switches.extend(lamps);
         // The session's clock advances after the snapshot published it (`0x6CECF0`).
         self.session_clock += dt * SESSION_TICKS_PER_SECOND;
