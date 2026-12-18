@@ -359,7 +359,9 @@ impl AtmosphereRegions {
             Color(k, c) => target.set_color_value(k, c[0], c[1], c[2], c[3]),
         };
         if !stored {
-            println!("[unported] Graphics.Atmosphere {s:?}: the look has no field of that key");
+            // Graphics.Atmosphere.SetColorValue (`0x5B1430`) or SetValue (`0x5B1200`).
+            let at: u32 = if matches!(s, Color(..)) { 0x005B_1430 } else { 0x005B_1200 };
+            println!("[unported] 0x{at:08X} Graphics.Atmosphere {s:?}: the look has no field of that key");
         }
         stored
     }
