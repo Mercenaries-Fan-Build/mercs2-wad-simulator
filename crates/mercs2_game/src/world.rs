@@ -5384,12 +5384,12 @@ impl Mercs2Game {
                 if hero == Some(u64::from(a.guid)) {
                     continue;
                 }
-                let gun = (a.kind() == mercs2_engine::minds::SEAT_GUN_KIND)
+                let gun = mercs2_engine::minds::seat_has_gun(a.kind())
                     .then(|| self.script_host.borrow().seat_of(u64::from(a.guid)))
                     .flatten()
                     .and_then(|(vehicle, kind)| Some((u32::try_from(vehicle).ok()?, kind)))
                     .and_then(|(vehicle, kind)| self.seat_gun(&world.borrow(), vehicle, kind));
-                if gun.is_none() && a.kind() == mercs2_engine::minds::SEAT_GUN_KIND && self.action_logged.insert(format!("gunner without gun {:08X}", a.guid)) {
+                if gun.is_none() && mercs2_engine::minds::seat_has_gun(a.kind()) && self.action_logged.insert(format!("gunner without gun {:08X}", a.guid)) {
                     println!("[mind] 0x{:08X}: a gunner's seat has no gun the world joins (seat_gun)", a.guid);
                 }
                 wanted.push((a.guid, gun));
