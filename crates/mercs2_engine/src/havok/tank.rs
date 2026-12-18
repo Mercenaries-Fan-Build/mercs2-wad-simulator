@@ -837,7 +837,7 @@ impl TankActor {
         self.tread.engine = self.engine;
         self.tread.contacts = n;
         if !TREAD_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            println!("[unported] tank: the actor's +0x3D0 object (ctor 0x453EC0, vtables 0xBAA49C / 0xBAA4B0) holds the engine and the probes on the ground; who reads it is not read (owner: vehicles, the treads' look and sound)");
+            println!("[unported] 0x00453EC0 tank: the actor's +0x3D0 object (ctor 0x453EC0, vtables 0xBAA49C / 0xBAA4B0) holds the engine and the probes on the ground; who reads it is not read (owner: vehicles, the treads' look and sound)");
         }
         let (c0, c1, c2, w) = {
             let m = &car.body().motion;
@@ -1064,7 +1064,7 @@ impl HavokGame {
             world.activate(p.body);
             world.entities.bodies[p.body].motion.apply_point_impulse(p.impulse, p.point);
             if !HIT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                println!("[unported] tank 0x{guid:08X}: a probe pushed the dynamic body {} (speed along the tank {}): 0x4339D0 with the probe's surface words is not ported (owner: vehicles/damage)", p.body, p.speed);
+                println!("[unported] 0x004339D0 tank 0x{guid:08X}: a probe pushed the dynamic body {} (speed along the tank {}): 0x4339D0 with the probe's surface words is not ported (owner: vehicles/damage)", p.body, p.speed);
             }
         }
         Ok(())
