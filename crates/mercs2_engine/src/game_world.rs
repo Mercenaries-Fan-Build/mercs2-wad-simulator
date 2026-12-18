@@ -3657,8 +3657,8 @@ impl StreamingWorld {
             let l = ACTIVATION_LISTENERS[usize::from(i)];
             if i != LISTENER_HIBERNATION_CONTROL && i != LISTENER_MODEL_NAME && l.complete != DEFAULT_COMPLETE && self.unported_listeners.insert(l.complete) {
                 println!(
-                    "[unported] human 0x{key:08X} (template 0x{template:08X}): activation listener {i} (name 0x{:08X}) complete 0x{:08X} is not ported (no stream assigned); the complete goes on",
-                    l.name, l.complete
+                    "[unported] 0x{:08X} human 0x{key:08X} (template 0x{template:08X}): activation listener {i} (name 0x{:08X}) complete is not ported (no stream assigned); the complete goes on",
+                    l.complete, l.name
                 );
             }
         }
@@ -5830,7 +5830,7 @@ impl StreamingWorld {
     /// ready and its calls did nothing.
     fn object_script_unattached(&mut self, key: u32, script: u32) {
         if self.unported_listeners.insert(0x0066_C1F0) {
-            println!("[unported] object 0x{key:08X}: ObjectScript 0x{script:08X} and no script host is attached to the streaming world; no ObjectScript runs");
+            println!("[unported] 0x0066C1F0 object 0x{key:08X}: ObjectScript 0x{script:08X} and no script host is attached to the streaming world; no ObjectScript runs");
         }
     }
 
@@ -5967,7 +5967,7 @@ impl StreamingWorld {
                 };
                 if let Some(why) = RuntimeWeaponProjectile::unported_branch(t, template) {
                     if self.unported_listeners.insert(template) {
-                        println!("[unported] weapon 0x{key:08X}: {why} (stream weapons); no RuntimeWeaponProjectile, the complete goes on");
+                        println!("[unported] 0x00666220 weapon 0x{key:08X}: {why} (stream weapons); no RuntimeWeaponProjectile, the complete goes on");
                     }
                     continue;
                 }
@@ -5986,7 +5986,7 @@ impl StreamingWorld {
                     // (0x006663A9..0x006663B4).
                     let scene_object = self.model_name_row_climb(key).is_some();
                     if self.unported_listeners.insert(template ^ 0x8000_0000) {
-                        println!("[unported] weapon 0x{key:08X}: FUN_00666220 0x0066652B: the owner body's FUN_00432740 vtable+0x60 scale of PhysicalRecoil is not answered (1.0 used); the linked-weapon walk 0x00666566 (flag 0x2000) is not run (stream weapons)");
+                        println!("[unported] 0x0066652B weapon 0x{key:08X}: FUN_00666220: the owner body's FUN_00432740 vtable+0x60 scale of PhysicalRecoil is not answered (1.0 used); the linked-weapon walk 0x00666566 (flag 0x2000) is not run (stream weapons)");
                     }
                     RuntimeWeaponProjectile::build_mounted(t, key, template, magazine, scene_object, shooter, None)
                 }
@@ -7078,7 +7078,7 @@ impl StreamingWorld {
             self.entrance_links().attached_under(vehicle).into_iter().map(|k| self.entrance_parameters(k).is_some_and(|p| p.flags & 4 != 0)).collect();
         if ladders.len() > 1 {
             eprintln!(
-                "[unported] 0x535CC0: into seat 0x{seat:08X} of 0x{vehicle:08X}, whose entrances differ in bLadder: the entrance pick (stream vehicles) is not ported; the instant seat goes on as with no entrance (EnterVehicleImmediate)"
+                "[unported] 0x00535CC0 into seat 0x{seat:08X} of 0x{vehicle:08X}, whose entrances differ in bLadder: the entrance pick (stream vehicles) is not ported; the instant seat goes on as with no entrance (EnterVehicleImmediate)"
             );
             crate::riding::EVENT_ENTER_VEHICLE_IMMEDIATE
         } else if ladders.contains(&true) {
@@ -7112,7 +7112,7 @@ impl StreamingWorld {
     /// walk, `0x4F7D04`..`0x4F8016`) is not ported: a row exists while the entrance object does.
     pub fn entrance_usable_rows(&self) -> Vec<crate::entrance_use::UsableEntrance> {
         self.unported_once("entrance-activation", || {
-            "0x66A830 the EntranceParameters listener's complete / 0x66A960 deactivate: a RuntimeEntranceUsable row (0xDF9D90) exists while its entrance object does, not only while the vehicle's entrance walk has woken it (0x4F7D04..0x4F8016)".to_string()
+            "0x0066A830 the EntranceParameters listener's complete / 0x66A960 deactivate: a RuntimeEntranceUsable row (0xDF9D90) exists while its entrance object does, not only while the vehicle's entrance walk has woken it (0x4F7D04..0x4F8016)".to_string()
         });
         let guids = self.guids.borrow();
         self.entrance_links
@@ -7161,9 +7161,9 @@ impl StreamingWorld {
             let Some(p) = self.entrance_parameters(entrance) else { continue };
             let Some(vehicle) = self.entrance_links.owner_of(entrance) else { continue };
             if p.flags & crate::entrance_use::FLAG_LADDER != 0 {
-                self.unported_once("53e600", || "0x53E600 (the entrance choice's test of a bLadder entrance, a SecuROM split): taken as passing".to_string());
+                self.unported_once("53e600", || "0x0053E600 (the entrance choice's test of a bLadder entrance, a SecuROM split): taken as passing".to_string());
             }
-            self.unported_once("536590", || "0x536590 and 0x6C0A40 (the entrance choice's tests, SecuROM splits): taken as passing".to_string());
+            self.unported_once("536590", || "0x00536590 and 0x6C0A40 (the entrance choice's tests, SecuROM splits): taken as passing".to_string());
             if !crate::entrance_use::vehicle_upright(self.transform_of(vehicle).map(|t| t.1)) {
                 continue;
             }
@@ -7192,7 +7192,7 @@ impl StreamingWorld {
     pub fn entrance_seat(&self, entrance: u32, hero: u32) -> Option<u32> {
         let p = self.entrance_parameters(entrance)?;
         if p.flags & crate::entrance_use::FLAG_HIJACK_ONLY != 0 {
-            self.unported_once("533950", || "0x533950 (the seat of a bHijackOnly entrance, a VM body not read): no seat".to_string());
+            self.unported_once("533950", || "0x00533950 (the seat of a bHijackOnly entrance, a VM body not read): no seat".to_string());
             return None;
         }
         let vehicle = self.entrance_links.owner_of(entrance)?;
@@ -7204,7 +7204,7 @@ impl StreamingWorld {
             }
             let usable = hero == 0 || self.seat_flags(seat).is_some_and(|f| f.word & 0x1000 != 0);
             if !usable {
-                self.unported_once("5362e0", || "0x5362E0 / 0x6CD880 (the driver's hijack test for a seat the hero may not use): the seat is passed over".to_string());
+                self.unported_once("5362e0", || "0x005362E0 / 0x6CD880 (the driver's hijack test for a seat the hero may not use): the seat is passed over".to_string());
                 continue;
             }
             if self.entrance_to_seat(seat).iter().any(|r| r.can_enter && r.name == name) {
@@ -7273,13 +7273,13 @@ impl StreamingWorld {
         };
         if self.has_state_machine(rider)? {
             self.unported_once("538fe0-routes", || {
-                "0x538FE0's other routes: the hijack of an occupied seat 0x533950 / 0x53C970, the swim or jump-in enter 0x5393B0 (SwimToEnterBoat), the ladder 0x53E870, and the test 0x5347F0 (taken as false: not read)".to_string()
+                "0x00538FE0 other routes: the hijack of an occupied seat 0x533950 / 0x53C970, the swim or jump-in enter 0x5393B0 (SwimToEnterBoat), the ladder 0x53E870, and the test 0x5347F0 (taken as false: not read)".to_string()
             });
             if animated {
                 return Ok(if self.animated_enter(rider, seat, entrance)? { EntranceEntered::Seated(seat) } else { EntranceEntered::NotSeated });
             }
             self.unported_once("538fe0-no-clip", || {
-                "0x538FE0 the animated enter of a vehicle whose enter handles do not all resolve to a clip that plays once (a composite, a looping or a missing ActionTable row): the rider is seated by the immediate seat 0x539FF0".to_string()
+                "0x00538FE0 the animated enter of a vehicle whose enter handles do not all resolve to a clip that plays once (a composite, a looping or a missing ActionTable row): the rider is seated by the immediate seat 0x539FF0".to_string()
             });
         }
         Ok(if self.immediate_seat(rider, seat)? { EntranceEntered::Seated(seat) } else { EntranceEntered::NotSeated })
@@ -7383,7 +7383,7 @@ impl StreamingWorld {
             // `0x53A760` (`0x53F566`): the row is cleared and the kind-0x11 record posted; its `0x53A840` VM calls are not read.
             st::ENTER_CLOSE_DOOR => {
                 self.set_rider_row(seat, rider, [w[0], st::SEATED, w[2]]);
-                self.unported_once("53a840", || "0x53A840 (the tail of 0x53A760: three VM calls 0x32E0000, 0x24E8510 / 0x53AD30, 0x24BA1D0) and the kind-0x11 link record 0x4239F0 of 0x53A760: not read, not posted".to_string());
+                self.unported_once("53a840", || "0x0053A840 (the tail of 0x53A760: three VM calls 0x32E0000, 0x24E8510 / 0x53AD30, 0x24BA1D0) and the kind-0x11 link record 0x4239F0 of 0x53A760: not read, not posted".to_string());
                 Ok(())
             }
             // `0x53C0F0` (`0x53F576`): state 10, `ExitVehicle {rider, +8}`.
@@ -7402,7 +7402,7 @@ impl StreamingWorld {
             st::EXIT_BEGUN => self.exit_seat_animated(rider, seat, true),
             st::SEATED | 4 | 13 => Ok(()),
             other => {
-                self.unported_once("53f400-arm", || format!("0x53F400 the arm of RiderLink state {other} (3 / 11 / 12 / 14 / 15: 0x540B10, 0x53C2C0 with a3, the unlink and re-enter, the swim, the door close): not ported"));
+                self.unported_once("53f400-arm", || format!("0x0053F400 the arm of RiderLink state {other} (3 / 11 / 12 / 14 / 15: 0x540B10, 0x53C2C0 with a3, the unlink and re-enter, the swim, the door close): not ported"));
                 Ok(())
             }
         }
@@ -7463,7 +7463,7 @@ impl StreamingWorld {
         let ditch = self.seat_flags(seat).map_or(5.0, |f| f.min_ditch_speed());
         let fast = flags & 0x26 == 0 && speed_squared > ditch * ditch;
         if fast {
-            self.unported_once("53b600-ditch", || "0x53B600 (kind 2, ExitVehicleDitch): the Ditch link record's consumer 0x4F10D0 (launch velocity), the rider's ragdoll part (jointsB's work) and the placement tail 0x53C2C0's rest are not ported".to_string());
+            self.unported_once("53b600-ditch", || "0x0053B600 (kind 2, ExitVehicleDitch): the Ditch link record's consumer 0x4F10D0 (launch velocity), the rider's ragdoll part (jointsB's work) and the placement tail 0x53C2C0's rest are not ported".to_string());
             self.set_rider_row(seat, rider, [w[0], rider_state::EXIT_BEGUN, entrance]);
             self.seat_changes.push(SeatChange { rider, from: None, to: None, ring: Vec::new(), posts: vec![left] });
             self.exit_seat_with(rider, seat, false, Some(crate::riding::EVENT_EXIT_VEHICLE_DITCH))?;
@@ -7544,7 +7544,7 @@ impl StreamingWorld {
     /// dead one's), so the exit is the immediate leave `0x53C2C0` with the ragdoll event in place of `ExitVehicleComplete`.
     pub fn eject_rider(&mut self, rider: u32) -> Result<(), String> {
         let seat = self.seat_of_rider(rider).ok_or_else(|| format!("0x{rider:08X} sits in no seat"))?;
-        self.unported_once("dead-vehicle-eject", || "who asks for the ragdoll exit (0x53A9F0's mode 3, exit kind 4 of 0x53C660) when a vehicle dies is not found in the exe (no poster of a kind-4 link event writes mode 3): the port asks for it for each rider of a dead vehicle".to_string());
+        self.unported_once("dead-vehicle-eject", || "0x0053A9F0 who asks for the ragdoll exit (0x53A9F0's mode 3, exit kind 4 of 0x53C660) when a vehicle dies is not found in the exe (no poster of a kind-4 link event writes mode 3): the port asks for it for each rider of a dead vehicle".to_string());
         self.ragdoll_exit(rider, seat)
     }
 
@@ -8579,7 +8579,7 @@ impl StreamingWorld {
     fn road_begin(&mut self, key: u32) -> Result<(), String> {
         let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: &self.guids, paths: &self.road_paths };
         if crate::population::component_row(&src, crate::population::RoadContainer::PopulationDynamicRoad, key).is_some() && self.unported_listeners.insert(0x0050_8620) {
-            println!("[unported] 0x00508620: the PopulationDynamicRoad begin (population stream) of 0x{key:08X} is not ported; the activation goes on");
+            println!("[unported] 0x00508620 the PopulationDynamicRoad begin (population stream) of 0x{key:08X} is not ported; the activation goes on");
         }
         if crate::population::component_row(&src, crate::population::RoadContainer::Road, key).is_none() {
             return Ok(());
@@ -8599,7 +8599,7 @@ impl StreamingWorld {
     fn road_deactivate(&mut self, key: u32) -> Result<(), String> {
         let src = StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: &self.guids, paths: &self.road_paths };
         if crate::population::component_row(&src, crate::population::RoadContainer::PopulationDynamicRoad, key).is_some() && self.unported_listeners.insert(0x0050_86C0) {
-            println!("[unported] 0x005086C0: the PopulationDynamicRoad deactivate (population stream) of 0x{key:08X} is not ported; the deactivation goes on");
+            println!("[unported] 0x005086C0 the PopulationDynamicRoad deactivate (population stream) of 0x{key:08X} is not ported; the deactivation goes on");
         }
         // `0x67BB40` does nothing for a key with no `Road` row whatever `[0xDFBD77]` holds: the Net state is read only
         // for a key with one
@@ -9026,7 +9026,7 @@ impl StreamingWorld {
                     let _ = world.insert(e, (rt, mercs2_core::NodeMatrices { mats: posed.nodes }));
                 }
                 Ok(_) => {}
-                Err(why) => println!("[unported] car 0x{key:08X}: its door controllers are not built: {why}"),
+                Err(why) => println!("[unported] 0x006682F0 car 0x{key:08X}: its door controllers are not built: {why}"),
             }
         }
         // A placed vehicle stands where it was placed, solid, until a rider is seated in it
@@ -9775,7 +9775,7 @@ impl StreamingWorld {
             // An entity whose pose or door state cannot be had keeps its last pose and says why, once.
             if let Err(why) = advanced {
                 if self.door_pass_failed.borrow_mut().insert(entity) {
-                    println!("[unported] entity 0x{entity:08X}: its bone controllers do not advance: {why}");
+                    println!("[unported] 0x00683D70 entity 0x{entity:08X}: its bone controllers do not advance: {why}");
                 }
             }
         }
