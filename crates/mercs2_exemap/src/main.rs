@@ -212,7 +212,7 @@ enum Command {
         image_b: String,
         #[arg(long)]
         exports: PathBuf,
-        /// Comma-separated: vtable, lua, bytes, string, callee.
+        /// Comma-separated: vtable, lua, table (needs <id>.tables.tsv), bytes, string, callee.
         #[arg(long)]
         evidence: String,
         #[arg(long)]
@@ -334,6 +334,23 @@ enum Command {
         /// The image's luareg export.
         #[arg(long)]
         luareg: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Write the name tables of an image (a name inline in a data record, function pointers after it),
+    /// the input of `table` evidence; see `mercs2_exemap::tables`.
+    Tables {
+        image_id: String,
+        /// The image file (sha256 checked against images.tsv).
+        #[arg(long)]
+        image: PathBuf,
+        /// The image's functions export (<image_id>.functions.jsonl).
+        #[arg(long)]
+        functions: PathBuf,
+        /// The exports directory holding <image_id>.rtti.tsv (vtable slots are not record fields).
+        #[arg(long)]
+        exports: PathBuf,
+        /// Written as <image_id>.tables.tsv by convention, beside the other exports.
         #[arg(long)]
         out: PathBuf,
     },
@@ -802,13 +819,17 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             let mut ev = std::collections::BTreeSet::new();
             for e in evidence.split(',') {
                 ev.insert(Evidence::parse(e).ok_or_else(|| {
-                    eprintln!("error: unknown evidence {e:?}; expected vtable, lua, bytes, string or callee");
+                    eprintln!("error: unknown evidence {e:?}; expected vtable, lua, table, bytes, string or callee");
                     ExitCode::from(1)
                 })?);
             }
             let sigs = ev.iter().any(|e| matches!(e, Evidence::Bytes | Evidence::String | Evidence::Callee));
-            let a = Exports::load(&exports, &image_a, sigs).map_err(fail)?;
-            let b = Exports::load(&exports, &image_b, sigs).map_err(fail)?;
+            let mut a = Exports::load(&exports, &image_a, sigs).map_err(fail)?;
+            let mut b = Exports::load(&exports, &image_b, sigs).map_err(fail)?;
+            if ev.contains(&Evidence::Table) {
+                a.load_tables(&exports, &image_a).map_err(fail)?;
+                b.load_tables(&exports, &image_b).map_err(fail)?;
+            }
             let anchors = mercs2_exemap::matcher::anchors(&images).map_err(fail)?;
             let anchored = mercs2_exemap::matcher::anchor_pairs(&image_a, &image_b, &anchors);
             let o = match_images(&a, &b, ia.ghidra_language == ib.ghidra_language, &ev, &anchored).map_err(fail)?;
@@ -1207,6 +1228,51 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             let computed = bindings.iter().filter(|(_, _, r)| r.iter().any(|x| x.position.is_none())).count();
             write(&out, to_tsv(&image_id, &file.program_sha256, &mine, &bindings).as_bytes())?;
             println!("bindings   {} ({read} read arguments, {computed} with a computed position)", bindings.len());
+            println!("out        -> {}", out.display());
+        }
+        Command::Tables { image_id, image, functions, exports, out } => {
+            use mercs2_exemap::images::Platform;
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            };
+            let images = mercs2_exemap::images::Images::embedded(&catalogue).map_err(fail)?;
+            let img = images.image(&image_id).ok_or_else(|| fail(mercs2_exemap::Error::new(format!("images.tsv has no image {image_id}"))))?;
+            let big_endian = match img.platform {
+                Platform::Pc => false,
+                Platform::X360 => true,
+                Platform::Ps3 => return Err(fail(mercs2_exemap::Error::new("tables reads PE images (PC, Xbox 360); a PS3 ELF is not handled"))),
+            };
+            let bytes = read(&image)?;
+            let sha = mercs2_exemap::sha256_hex(&bytes);
+            if sha != img.sha256 {
+                return Err(fail(mercs2_exemap::Error::new(format!("{} has sha256 {sha}; images.tsv says {image_id} is {}", image.display(), img.sha256))));
+            }
+            let text = std::fs::read_to_string(&functions).map_err(|e| {
+                eprintln!("error: cannot read {}: {e}", functions.display());
+                ExitCode::from(2)
+            })?;
+            let file = mercs2_exemap::annotate::read_functions(&text, &functions.display().to_string()).map_err(fail)?;
+            if file.image_id != image_id {
+                return Err(fail(mercs2_exemap::Error::new(format!("{} is of image {}, not {image_id}", functions.display(), file.image_id))));
+            }
+            let starts: std::collections::HashSet<u32> = file.functions.iter().map(|f| f.va).collect();
+            let rtti = mercs2_exemap::matcher::Exports::load(&exports, &image_id, false).map_err(fail)?;
+            let slots: std::collections::HashSet<u32> = rtti.vtables.iter().map(|v| v.vtable + 4 * v.slot as u32).collect();
+            // Each section's raw bytes at its own address (the Xbox 360 `ghidra-pe` files' extents overlap, so
+            // the mapped-image layout of `image::Image` is not used).
+            let pe = securom_unwrap::Pe::parse(&bytes).map_err(|e| fail(mercs2_exemap::Error::new(format!("{}: PE parse: {e}", image.display()))))?;
+            let mut rows = Vec::new();
+            for s in pe.sections.iter().filter(|s| s.characteristics & 0x2000_0000 == 0) {
+                let len = s.raw_size as usize;
+                let data = bytes.get(s.raw_ptr as usize..s.raw_ptr as usize + len).ok_or_else(|| {
+                    fail(mercs2_exemap::Error::new(format!("section {} runs past the end of {}", s.name, image.display())))
+                })?;
+                rows.extend(mercs2_exemap::tables::scan(data, pe.image_base + s.vaddr, big_endian, &starts, &slots));
+            }
+            write(&out, mercs2_exemap::tables::to_tsv(&image_id, &rows).as_bytes())?;
+            let names: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+            println!("tables     {} function pointers after {} names", rows.len(), names.len());
             println!("out        -> {}", out.display());
         }
         Command::PortIndex { crates, functions, image, out } => {
