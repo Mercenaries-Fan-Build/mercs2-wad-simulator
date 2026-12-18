@@ -280,7 +280,7 @@ impl BlastHost for BlastWorld<'_> {
 
     fn unported(&mut self, address: u32, guid: u32, what: &str) {
         if self.reported.insert(address) {
-            println!("[unported] explosion 0x{address:08X}: {what} (first met on 0x{guid:08X}): it does nothing");
+            println!("[unported] 0x{address:08X} explosion: {what} (first met on 0x{guid:08X}): it does nothing");
         }
     }
 }
