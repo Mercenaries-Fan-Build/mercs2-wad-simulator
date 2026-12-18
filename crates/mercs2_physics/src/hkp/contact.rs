@@ -455,6 +455,8 @@ pub struct ContactPointAddedEvent<'a> {
 pub struct ContactPointConfirmedEvent<'a> {
     pub body_a: usize,
     pub body_b: usize,
+    /// The point's id as `0x8D3AF0(event)` answers it: the last id-table entry naming the point's index.
+    pub id: u16,
     pub point: ContactPoint,
     pub properties: &'a mut ContactPointProperties,
     pub projected_velocity: f32,
