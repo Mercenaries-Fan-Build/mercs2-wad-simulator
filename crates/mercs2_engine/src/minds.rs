@@ -447,7 +447,9 @@ pub fn think(
         let target = ai.agent(handle).mind.target();
         let due = ai.agent_mut(handle).looks.due(dt);
         let eyes = me.pos + Vec3::Y * EYES;
-        let [vision, hearing, view] = stream.perception(guid).unwrap_or(PLAIN_EYES);
+        // `outer + 0x7F8..+0x800` as `0x5709F0` set them at his making (his own `Perception`, or his RuntimePhysicalLink
+        // owner's: a seated rider senses with his vehicle's)
+        let [vision, hearing, view] = ai.agent(handle).perception.unwrap_or(PLAIN_EYES);
         let people: Vec<Person> = bodies
             .iter()
             .filter(|b| b.guid != guid)
