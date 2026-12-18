@@ -64,6 +64,9 @@ use mercs2_physics::hkp::{EntityListener, HavokWorld, DO_NOT_ACTIVATE};
 use mercs2_vehicle::boat::Boat;
 use mercs2_vehicle::boat_havok::{BoatHavok, LINK_WAKES_ON_ADD};
 
+mod tank;
+pub use tank::*;
+
 /// The boat owner's vtable (`0xBA9200`, written by the owner ctor `0x435460` at `0x435493`).
 pub const BOAT_OWNER: u32 = 0x00BA_9200;
 /// The car owner's vtable (`PgPhysicsActorCar`): its build slot `+0x120` is `0x436CC0` ([`car`]).
@@ -152,7 +155,7 @@ pub struct ClassRecord {
 /// dynamic prop `0x6D5640` (0), car `0x646200` (2), aircraft `0x7A3100` (4), terrain `0x79F0A0` (0xD),
 /// rope/hook `0x722A30` (9); every captured owner of these classes answers the same (the owner census of
 /// the five captures).
-pub const CLASS_RECORDS: [ClassRecord; 8] = [
+pub const CLASS_RECORDS: [ClassRecord; 9] = [
     // Read from its build slot `0x00438DF0`, the prop's `0x0043CCD0` but for the speed limit: index 1 (`0x438E51`), quality
     // 3 (`0x438EC1`), two-pass 0 (`0x438EB5`..`0x438EBB`); `+0xE0` answers 14 (`0x438D90`), `+0xA4` yes.
     ClassRecord { owner_vtable: DEBRIS_OWNER, name: "debris", layer_record: PROP_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: 14, two_pass: Some(false) },
@@ -160,6 +163,9 @@ pub const CLASS_RECORDS: [ClassRecord; 8] = [
     ClassRecord { owner_vtable: STATIC_OWNER, name: "static/building", layer_record: STATIC_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(STATIC_QUALITY), attaches_buoyancy: false, kind: 6, two_pass: Some(false) },
     ClassRecord { owner_vtable: DYNAMIC_PROP_OWNER, name: "dynamic prop", layer_record: PROP_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: DYNAMIC_PROP_TYPE, two_pass: Some(false) },
     ClassRecord { owner_vtable: CAR_OWNER, name: "car", layer_record: CAR_LAYER_RECORD, unset: RECORD_MINUS_ONE, quality: Some(CAR_QUALITY), attaches_buoyancy: true, kind: CAR_KIND, two_pass: Some(true) },
+    // Read from its build slot `0x441BB0`: index 0 (`xor ecx, ecx`, `0x441C21`), quality 3 (`0x441C4E`), two-pass 1
+    // (`0x441C44`); `+0xE0` answers 3 (`0x69F800`), `+0xA4` yes (`0x772570`).
+    ClassRecord { owner_vtable: TANK_OWNER, name: "tank", layer_record: OWNER_LAYER_RECORDS[0], unset: RECORD_MINUS_ONE, quality: Some(3), attaches_buoyancy: true, kind: TANK_KIND, two_pass: Some(true) },
     ClassRecord { owner_vtable: 0x00BA_9720, name: "aircraft", layer_record: [None, None, Some(8), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(3), attaches_buoyancy: true, kind: 4, two_pass: Some(true) },
     ClassRecord { owner_vtable: TERRAIN_OWNER, name: "terrain", layer_record: [None, None, Some(1), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: Some(1), attaches_buoyancy: false, kind: TERRAIN_TYPE, two_pass: Some(false) },
     ClassRecord { owner_vtable: 0x00BA_A1D8, name: "rope/hook", layer_record: [None, None, Some(27), None, None, None, None, None], unset: NOT_IN_THE_CAPTURES, quality: None, attaches_buoyancy: false, kind: 9, two_pass: None },
@@ -5834,6 +5840,11 @@ pub struct HavokGame {
     car_contacts: std::sync::Arc<std::sync::Mutex<CarContactShared>>,
     /// The car entities [`Self::sync_cars`] put in the world.
     car_entities: HashMap<Entity, CarEntity>,
+    /// The tanks in the world, by their owners' guids, each tank actor's action with its tank's guid, and the tank
+    /// entities ([`Self::sync_tanks`]).
+    tanks: std::collections::BTreeMap<u32, TankHavok>,
+    tank_actions: HashMap<usize, u32>,
+    tank_entities: HashMap<Entity, CarEntity>,
     /// The placed cars that could not be built ([`CarUnbuilt`]), by guid, as [`Self::sync_cars`] last found them.
     unbuilt_cars: std::collections::BTreeMap<u32, String>,
     /// The cars a script switched with `Object.EnablePhysics` / `DisablePhysics` (`0x5D0650`), by guid: the owner's
@@ -7044,6 +7055,10 @@ impl HavokGame {
                     self.car_wheel_casts(world, guid, dt, first)?;
                     continue;
                 }
+                if let Some(&guid) = self.tank_actions.get(&action) {
+                    self.tank_probe_casts(world, guid, dt, first)?;
+                    continue;
+                }
                 return Err(format!("the substep walker 0x416AD0 reaches action {action} on entity {body}, which is no boat's, car's, buoyancy action or gravity scaler: its slot 9 is not ported"));
             }
         }
@@ -7067,6 +7082,10 @@ impl HavokGame {
             return Ok(());
         }
         for guid in self.links.owners.clone() {
+            if self.tanks.contains_key(&guid) {
+                self.tank_owner_update(world, guid);
+                continue;
+            }
             let HavokGame { cars, links, car_inputs, .. } = self;
             let Some(car) = cars.get_mut(&guid) else { continue };
             let seats = car_inputs.seats.as_mut().ok_or_else(|| format!("car 0x{guid:08X}: the owner update 0x437E90 walks the seats (0x5362E0), which the frame has not supplied (HavokGame::car_inputs)"))?;
@@ -7208,6 +7227,7 @@ pub fn step<W: BuoyancyWater>(
     }
     game.sync_boats(ecs, world)?;
     game.sync_cars(ecs, world)?;
+    game.sync_tanks(ecs, world)?;
     game.script_physics(ecs, world)?;
     game.pump_pits(world)?;
     game.pump_link_events()?;
@@ -7228,6 +7248,7 @@ pub fn step<W: BuoyancyWater>(
     game.pump_owner_messages(world)?;
     mercs2_vehicle::boat_transform_system(ecs, world);
     game.car_transforms(ecs, world);
+    game.tank_transforms(ecs, world);
     game.car_wheels(ecs, world, dt);
     // `0x403A9E`: the end of the world step empties the list of the owners built in it.
     game.built.clear();
@@ -7238,7 +7259,7 @@ pub fn step<W: BuoyancyWater>(
 fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32, first: bool) -> Result<(), String> {
     game.walk(world, ecs, around, dt, first)?;
     game.car_partners()?;
-    let HavokGame { links, buoyancy, gravity, fake, buoyancy_events, cars, car_actions, car_grip, car_inputs, .. } = game;
+    let HavokGame { links, buoyancy, gravity, fake, buoyancy_events, cars, car_actions, car_grip, car_inputs, tanks, tank_actions, .. } = game;
     links.may_sleep.clear();
     for (boat, havok) in ecs.query::<(&Boat, &BoatHavok)>().iter() {
         links.may_sleep.insert(havok.action, boat.may_sleep());
@@ -7247,6 +7268,8 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
     // the body may sleep.
     // The fake-continuous action's slot 8 is the same `0x772570` (vtable `0xBAA3B0`).
     links.may_sleep.extend(buoyancy.keys().chain(gravity.keys()).chain(fake.keys()).map(|&a| (a, true)));
+    // The tank actor's slot 8 is `0x772570` too (vtable `0xBAA470`).
+    links.may_sleep.extend(tank_actions.keys().map(|&a| (a, true)));
     for (&action, guid) in car_actions.iter() {
         links.may_sleep.insert(action, cars[guid].actor.as_ref().expect("a car action's actor").may_sleep());
     }
@@ -7292,6 +7315,12 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
         if let Some(guid) = car_actions.get(&action) {
             let car = cars.get_mut(guid).expect("a car action's car");
             if let Err(e) = car.apply_action(w, flags_40[guid], step.info.delta_time, clock, car_grip) {
+                failed.get_or_insert(e);
+            }
+            return;
+        }
+        if let Some(&guid) = tank_actions.get(&action) {
+            if let Err(e) = HavokGame::tank_apply(tanks, w, guid, step.info.delta_time) {
                 failed.get_or_insert(e);
             }
             return;
