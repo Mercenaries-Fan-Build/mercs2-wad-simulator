@@ -176,7 +176,15 @@ pub fn scan_source(text: &str) -> Vec<Site> {
     let mut block: Option<Block> = None;
 
     let path = |stack: &[Open]| stack.iter().filter(|o| !o.item.is_empty()).map(|o| o.item.as_str()).collect::<Vec<_>>().join("::");
-    let in_unported = |stack: &[Open]| stack.iter().any(|o| o.callee.starts_with("unported"));
+    let in_call = |stack: &[Open]| stack.iter().any(|o| o.callee.starts_with("unported"));
+    // A `const`/`static` whose name starts with UNPORTED (a list of unported exe functions), and the
+    // depth its `;` closes at.
+    let mut unported_const: Option<usize> = None;
+    macro_rules! in_unported {
+        ($stack:expr) => {
+            in_call($stack) || unported_const.is_some()
+        };
+    }
 
     // Emit a finished comment block: a doc block waits for its item, a plain block cites where it sits.
     macro_rules! flush_block {
@@ -314,7 +322,7 @@ pub fn scan_source(text: &str) -> Vec<Site> {
         };
         if let Some(end) = string_end {
             let body = &text[i..end];
-            let kind = if body.contains("[unported]") || in_unported(&stack) {
+            let kind = if body.contains("[unported]") || in_unported!(&stack) {
                 Kind::Unported
             } else if body.contains("STAND-IN") {
                 Kind::StandIn
@@ -357,7 +365,7 @@ pub fn scan_source(text: &str) -> Vec<Site> {
             }
             let ident = &text[i..j];
             if let Some((_, va)) = addr_at(&b[i..j]).filter(|(len, _)| *len == j - i) {
-                let kind = if in_unported(&stack) { Kind::Unported } else { Kind::Code };
+                let kind = if in_unported!(&stack) { Kind::Unported } else { Kind::Code };
                 sites.push(Site { va, kind, line, item: path(&stack) });
             }
             if let Some(ids) = impl_idents.as_mut() {
@@ -372,6 +380,8 @@ pub fn scan_source(text: &str) -> Vec<Site> {
                 // `fn name`, `struct Name`, … (not `const fn`).
                 if prev_ident != "const" && prev_ident != "static" && prev_ident != "type" {
                     pending_item = ident.to_string();
+                } else if prev_ident != "type" && ident.to_ascii_lowercase().starts_with("unported") {
+                    unported_const = Some(stack.len());
                 }
                 if let Some(w) = waiting_doc.take() {
                     let p = path(&stack);
@@ -398,7 +408,7 @@ pub fn scan_source(text: &str) -> Vec<Site> {
                 j += 1;
             }
             if let Some((_, va)) = addr_at(&b[i..j]) {
-                let kind = if in_unported(&stack) { Kind::Unported } else { Kind::Code };
+                let kind = if in_unported!(&stack) { Kind::Unported } else { Kind::Code };
                 sites.push(Site { va, kind, line, item: path(&stack) });
             }
             i = j;
@@ -454,6 +464,9 @@ pub fn scan_source(text: &str) -> Vec<Site> {
                 }
             }
             b';' => {
+                if unported_const == Some(stack.len()) {
+                    unported_const = None;
+                }
                 pending_item.clear();
                 impl_idents = None;
                 if let Some(w) = waiting_doc.take() {
@@ -650,6 +663,8 @@ struct S {
     /// field at 0x017BF428
     pub pool: u32,
 }
+const UNPORTED_SILENT: &[(&str, u32)] = &[("Object.OpenGate", 0x5D_18E0)];
+const KNOWN: u32 = 0x5D_18E1;
 "#;
         let got: Vec<(u32, Kind, usize, String)> = scan_source(src).into_iter().map(|s| (s.va, s.kind, s.line, s.item)).collect();
         assert_eq!(
@@ -663,6 +678,8 @@ struct S {
                 (0xCE30263B, Kind::Code, 7, "seated_fight".into()),
                 (0x548FC0, Kind::StandIn, 10, "Fight::run".into()),
                 (0x17BF428, Kind::Cites, 14, "S::pool".into()),
+                (0x5D18E0, Kind::Unported, 17, String::new()),
+                (0x5D18E1, Kind::Code, 18, String::new()),
             ]
         );
     }
