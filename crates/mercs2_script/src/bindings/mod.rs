@@ -788,7 +788,7 @@ const UNPORTED_CONSTANT: &[(&str, u32)] = &[
     ("Vehicle.GetSeatToSeat", 0x5E_7840), ("Vehicle.IsHijackRemote", 0x5E_9250), ("Vehicle.IsSeatALadder", 0x5E_7ED0),
     ("Vehicle.IsSeatBlocked", 0x5E_7BA0), ("Object.GetPhysicsType", 0x5D_0760), ("Object.GetMass", 0x5C_F030),
     ("Object.GetCashValue", 0x5C_C360), ("Object.IsDisguised", 0x5C_EF20), ("Object.IsTemplate", 0x5C_BD20),
-    ("Object.InsideBoundary", 0x5C_F790), ("Object.IsWinched", 0x5D_1EA0), ("Object.GetNodeHealth", 0x5C_C120),
+    ("Object.InsideBoundary", 0x5C_F790), ("Object.GetNodeHealth", 0x5C_C120),
     ("Object.OutsideBoundary", 0x5C_F880), ("Sys.StartWithResources", 0x5E_5FB0), ("Sys.IsConfirmOnCircle", 0x5E_6350),
     ("Sys.GetINIBriefing", 0x5E_55A0), ("Sys.AutoLoad", 0x5E_5490), ("Sys.IsDemoMode", 0x5E_5670),
     ("Sys.IsGermanSKU", 0x5E_63D0), ("Sys.SubtitlesEnabled", 0x5E_5FE0), ("Sys.GetLanguage", 0x5E_6420),
