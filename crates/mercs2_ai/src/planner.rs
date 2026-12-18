@@ -411,6 +411,8 @@ pub mod kind {
     pub const COVER: u32 = 0x16;
     pub const INVESTIGATE: u32 = 0x17;
     pub const ALARM: u32 = 0x18;
+    /// A winch cargo to a place (`Ai.Deliver`, `0x5A8FF0`).
+    pub const DELIVER: u32 = 0x1A;
     pub const USE: u32 = 0x1C;
     pub const EXIT: u32 = 0x1D;
     pub const STOP: u32 = 0x1E;
@@ -454,7 +456,7 @@ pub fn goal_state(kind: u32, on_foot: bool) -> Option<State> {
         kind::COVER => (&[16], 1),
         kind::INVESTIGATE => (&[28], 1),
         kind::ALARM => (&[29], 1),
-        0x1A => (&[41], 1),
+        kind::DELIVER => (&[41], 1),
         0x1B => (&[38], 1),
         kind::EXIT => (&[5, 57], -1),
         kind::STOP => (&[21], -1),
