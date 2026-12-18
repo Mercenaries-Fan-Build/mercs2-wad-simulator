@@ -234,7 +234,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         if other == Some(true) {
             static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                println!("[unported] Object.GetLocalizedName 0x5CC250: the answer for a true second argument (0x03300000) is not read; the bracket text is given");
+                println!("[unported] 0x005CC250 Object.GetLocalizedName: the answer for a true second argument (0x03300000) is not read; the bracket text is given");
             }
         }
         Ok(h.borrow().object_localized_name(guid.raw()).map(|key| format!("[0x{key:08x}]")))
