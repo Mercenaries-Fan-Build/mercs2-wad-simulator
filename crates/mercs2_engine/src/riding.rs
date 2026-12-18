@@ -170,9 +170,9 @@ fn exit_spot_test(game: &crate::havok::HavokGame, havok: &mut mercs2_physics::hk
         Ok(Spot::Free) => println!("[exit] 0x{rider:08X} left 0x{vehicle:08X}: the spot {:.3?} is free (0x533EC0)", q.position),
         Ok(not_free) => {
             println!("[exit] 0x{rider:08X} left 0x{vehicle:08X}: the spot {:.3?} is not free ({not_free:?}, 0x533EC0)", q.position);
-            announce(0, "[unported] 0x53AEA0: the placement of a rider whose exit spot is not free is a SecuROM VM stub (0x24BA180), not read; the rider stays where he is".to_string());
+            announce(0, "[unported] 0x0053AEA0 the placement of a rider whose exit spot is not free is a SecuROM VM stub (0x24BA180), not read; the rider stays where he is".to_string());
         }
-        Err(e) => announce(1, format!("[unported] 0x533EC0 for rider 0x{rider:08X}: {e}; the rider stays where he is")),
+        Err(e) => announce(1, format!("[unported] 0x00533EC0 for rider 0x{rider:08X}: {e}; the rider stays where he is")),
     }
 }
 
