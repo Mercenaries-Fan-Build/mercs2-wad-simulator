@@ -2165,6 +2165,10 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
                 }
             }
         }
+        match &mut self.present {
+            Some((_, world)) => self.sw.lend(world, |sw| sw.rider_link_complete(key))?,
+            None => self.sw.rider_link_complete(key)?,
+        }
         self.sw.line_region_complete(key)?;
         self.sw.blast_complete(key);
         if self.sw.has_equipment_link(key) {
@@ -3752,6 +3756,12 @@ impl StreamingWorld {
     /// How well `guid` sees and hears, and his field of view in degrees (`Perception`).
     pub fn perception(&self, guid: u32) -> Option<[f32; 3]> {
         self.by_template(guid, &self.templates.perceptions)
+    }
+
+    /// `key`'s RuntimePhysicalLink owner (`0x648D80` on index 2 `0xDF9160`, the owner keys `[0xDF9154]`), 0 without a
+    /// row or without the relation attached.
+    pub fn physical_link_owner(&self, key: u32) -> u32 {
+        self.links.as_ref().and_then(|l| l.borrow().owner_of(key)).unwrap_or(0)
     }
 
     /// How fast `guid` goes in a fight (`Ai`).
@@ -7056,6 +7066,24 @@ impl StreamingWorld {
         Ok(true)
     }
 
+    /// The RiderLink listener's complete `0x66BF70(key)` (listener 77, signature bit 146 = RiderLink's id `0x92`), run
+    /// in the activation complete after the key's link children (`0x4F7CB9`): the first RiderLink row under the key
+    /// (`0x648D80` on index 1 `0xDF843C` from its home, `0x66BF7F`; attached `[0xDF8468]`, `0x66BF91..0x66BF96`), when
+    /// not 0, is seated by the immediate seat `0x539FF0(eax = rider, key, 0, 0)` (`0x66BFA2`), its answer dropped
+    /// (`0x66BFA7`). This seats the rider a seat spawns with (the SeatLink loop's `0x6744D0` row): measured in the
+    /// original, `0x539FF0(eax 0x40000037, 0x40000036, 0, 0)` from `0x66BFA7` in the spawn frame
+    /// (`handoff/parity/ws-heliguns4/rider_hits_calls.tsv`).
+    fn rider_link_complete(&mut self, key: u32) -> Result<(), String> {
+        let id = <mercs2_core::RiderLinkRecord as mercs2_core::LinkContainerRecord>::ID;
+        if !self.guids.borrow().signature_bits(key).contains(&(id as u16)) {
+            return Ok(());
+        }
+        if let Some(rider) = self.rider_links.first_attached_under(key).filter(|&r| r != 0) {
+            self.immediate_seat(rider, key)?;
+        }
+        Ok(())
+    }
+
     /// The instant seat `0x539FF0`'s message event for a rider with a HumanStateMachine record, after its seat change
     /// `0x534A50` (`0x53A14D`): `{rider, event, 0}` goes to the AI message ring (`0x423D10` at `0x53A262`,
     /// [`crate::havok::HavokGame::ai_ring`]), whose HumanStateMachine reader takes it after the seat pump
@@ -7090,10 +7118,16 @@ impl StreamingWorld {
 
     /// Whether `rider` has a HumanStateMachine record (`0x520EF0` on `0xDF9990`): the port's
     /// [`mercs2_core::HumanState`] on its entity (made at the human's spawn on this branch; ws-density25's request 251
-    /// makes it in the HumanAnimationSystem complete, as retail does).
+    /// makes it in the HumanAnimationSystem complete, as retail does). A rider whose complete queued its listeners from
+    /// `_HumanPhysics`' on ([`HavokOp::ActivateHuman`], not drained yet) with HumanAnimationSystem's (42) among them has
+    /// one: the exe ran that complete (`0x667E18` creates the record) inside the activation, before the listeners of the
+    /// seat it is a link child of (`0x4F7CB9`), so the RiderLink complete `0x66BF70`'s immediate seat finds it.
     fn has_state_machine(&mut self, rider: u32) -> Result<bool, String> {
         let entity = self.guids.borrow().entity_of(rider);
         let Some(e) = entity else { return Ok(false) };
+        if self.human_ops.iter().any(|op| matches!(op, HavokOp::ActivateHuman { entity, listeners, .. } if *entity == e && listeners.contains(&LISTENER_HUMAN_ANIMATION_SYSTEM))) {
+            return Ok(true);
+        }
         self.with_ecs(&format!("0x00520EF0 (0xDF9990, 0x{rider:08X})"), |_, world| Ok(world.get::<&mercs2_core::HumanState>(e).is_ok()))
     }
 
