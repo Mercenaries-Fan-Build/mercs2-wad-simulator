@@ -5749,6 +5749,10 @@ impl Mercs2Game {
         for event in mercs2_engine::minds::link_posts(&orders) {
             self.runtime.havok_game.post_link_event(&event);
         }
+        // the pilots' controls (`0x538C00`): the ring drops what does not fit (cap 100), as the exe's does
+        if let Err(e) = self.runtime.gameplay.post_controls(mercs2_engine::vehicle::VehicleClass::Helicopter, &mercs2_engine::minds::heli_posts(&orders)) {
+            println!("[mind] {e}");
+        }
         if orders.is_empty() {
             return;
         }
