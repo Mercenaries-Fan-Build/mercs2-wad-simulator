@@ -117,7 +117,7 @@ fn drain_with(
     let mut world = mercs2_engine::physics::hkp::HavokWorld::default();
     let mut ai = mercs2_engine::ai::AiWorld::new();
     let mut rng = mercs2_core::random::Lcg::game();
-    let no_world = |_: &mercs2_core::World, _: u32| Ok(mercs2_engine::ai::AgentInputs { transform: None, anchor: None, seat: None });
+    let no_world = |_: &mercs2_core::World, _: u32| Ok(mercs2_engine::ai::AgentInputs { transform: None, anchor: None, seat: None, perception: None, carrier: 0, carrier_perception: None });
     apply_human_ops(
         &mut ecs.borrow_mut(),
         game,
@@ -298,6 +298,18 @@ fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
     assert_eq!((ops.len(), woke), (riders.len(), riders.clone()), "the car's complete queues exactly its riders' completes");
     for &r in &riders {
         assert_eq!(guids.borrow().state(r), guids.borrow().state(car), "0x{r:08X}: activated by the car's walk, as the car is");
+    }
+    // Each seat's RiderLink listener complete `0x66BF70` ran after its rider's complete: the immediate seat `0x539FF0`
+    // linked the rider under the car (`0x534B81`, the RuntimePhysicalLink row `0x5709F0` reads at the rider's agent) and
+    // queued one seat change, with the EnterVehicleImmediate message for the machine idx42 makes in the queued complete
+    // and the link events of kinds 2 and 3.
+    let changes = sw.take_seat_changes();
+    let seats: Vec<Option<u32>> = riders.iter().map(|&r| sw.rider_links().owner_of(r)).collect();
+    assert_eq!(changes.iter().map(|c| (c.rider, c.from, c.to)).collect::<Vec<_>>(), riders.iter().zip(&seats).map(|(&r, &s)| (r, None, s)).collect::<Vec<_>>());
+    for c in &changes {
+        assert_eq!(sw.physical_link_owner(c.rider), car, "0x{:08X}: linked under the car", c.rider);
+        assert_eq!(c.ring, [[c.rider, mercs2_engine::riding::EVENT_ENTER_VEHICLE_IMMEDIATE, 0]], "0x{:08X}: the message", c.rider);
+        assert_eq!(c.posts.iter().map(|e| e.kind).collect::<Vec<_>>(), [2, 3]);
     }
     let mut created = HashMap::new();
     for &r in &riders {
