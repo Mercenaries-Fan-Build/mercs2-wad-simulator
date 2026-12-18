@@ -350,10 +350,37 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("InsideBoundary", lua.create_function(|_, _: MultiValue| Ok(true))?)?;
     b.real("OutsideBoundary", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
     b.real("GetHeightAboveTerrain", lua.create_function(|_, _: MultiValue| Ok(0.0f32))?)?;
-    b.real("HasWinch", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
-    b.real("IsWinching", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
-    b.real("IsWinched", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
-    b.real("GetWinchState", lua.create_function(|_, _: MultiValue| Ok(0i64))?)?;
+    // The winch owner (pool `0x17BF8D8`, by the helicopter's guid; `mercs2_vehicle::winch`).
+    // `0x5D1D30`: whether the guid has a winch owner (a boolean, false for none).
+    let h = host.clone();
+    b.real("HasWinch", lua.create_function(move |_, guid: Guid| Ok(h.borrow().winch_state(guid.raw()).is_some()))?)?;
+    // `0x5D1DE0`: the owner's cargo `+0x170` (`0x4B1270`), nil with none or without an owner.
+    let h = host.clone();
+    b.real("IsWinching", lua.create_function(move |_, guid: Guid| Ok(Guid::from(h.borrow().winch_cargo(guid.raw()).unwrap_or(0))))?)?;
+    // `0x5D1EA0`: the owner whose cargo is this object, nil for none.
+    let h = host.clone();
+    b.real("IsWinched", lua.create_function(move |_, guid: Guid| Ok(Guid::from(h.borrow().winched_by(guid.raw()).unwrap_or(0))))?)?;
+    // `0x5D2250`: the name of the owner's state `+0x140`, nil without an owner.
+    let h = host.clone();
+    b.real("GetWinchState", lua.create_function(move |_, guid: Guid| Ok(h.borrow().winch_state(guid.raw())))?)?;
+    // `0x5D2350`: the state named by the second argument's hash; a name not one of the four, or no owner, changes nothing.
+    let h = host.clone();
+    b.real("SetWinchState", lua.create_function(move |_, (guid, name): (Guid, String)| {
+        h.borrow_mut().winch_set_state(guid.raw(), &name);
+        Ok(())
+    })?)?;
+    // `0x5D1FE0`: the cargo (argument 1) placed under the owner's cable and hung (`0x443100`).
+    let h = host.clone();
+    b.real("AttachCargoToWinch", lua.create_function(move |_, (cargo, owner): (Guid, Guid)| {
+        h.borrow_mut().winch_attach(cargo.raw(), owner.raw());
+        Ok(())
+    })?)?;
+    // `0x5D21C0`: the owner lets its cargo go (`0x443450`).
+    let h = host.clone();
+    b.real("DetachCargoFromWinch", lua.create_function(move |_, owner: Guid| {
+        h.borrow_mut().winch_detach(owner.raw());
+        Ok(())
+    })?)?;
     // Hardpoint queries: faithful stand-in — return the object's own transform (no per-hardpoint rig yet).
     let h = host.clone();
     b.real("GetHardpointPosition", lua.create_function(move |_, (guid, _hp): (Guid, Option<String>)| { let p = h.borrow_mut().object_get_position(guid.raw()); Ok((p[0], p[1], p[2])) })?)?;
@@ -418,9 +445,6 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "StopMaterialAnimation",
         "OpenGate",
         "CloseGate",
-        "SetWinchState",
-        "AttachCargoToWinch",
-        "DetachCargoFromWinch",
         "ApplyImpulse",
         "ApplyPointImpulse",
         "ApplyAngularImpulse",
