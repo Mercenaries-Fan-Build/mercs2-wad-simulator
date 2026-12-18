@@ -41,6 +41,7 @@ struct Record {
     name: Option<String>,
     thunk: Option<bool>,
     thunk_target: Option<String>,
+    block: Option<String>,
 }
 
 fn hex(s: &str) -> Result<u32, String> {
@@ -54,6 +55,8 @@ struct Function {
     thunk: bool,
     /// The thunk's target when it is an address.
     target: Option<u32>,
+    /// The memory block Ghidra put it in (`.text` is the game's code).
+    block: String,
 }
 
 /// The export's functions.
@@ -67,7 +70,7 @@ fn read_export(path: &Path) -> Result<Vec<Function>, String> {
             "function" => {
                 let va = hex(r.va.as_deref().ok_or_else(|| format!("{} line {}: a function with no va", path.display(), i + 1))?)?;
                 let target = r.thunk_target.as_deref().filter(|t| t.starts_with("0x")).map(hex).transpose()?;
-                out.push(Function { va, name: r.name.unwrap_or_default(), thunk: r.thunk.unwrap_or(false), target });
+                out.push(Function { va, name: r.name.unwrap_or_default(), thunk: r.thunk.unwrap_or(false), target, block: r.block.unwrap_or_default() });
             }
             "end" => ended = true,
             _ => {}
@@ -127,6 +130,33 @@ pub fn class(value: u32, init: u32, code: Option<&[u8]>) -> Word {
         (true, false) if vm => Word::Vm(value),
         (true, false) => Word::Stub(value),
         (false, _) => Word::Native(value),
+    }
+}
+
+/// What a native body's first bytes are, from the census of every native body of pc-v10 (36 dumps, 2026-12-17):
+/// * `gated`: `dec dword [counter]; jz <far>` first (`FF 0D`, `55 FF 0D`, or `8D 05 … FF 88`/`2D … FF 08`), then
+///   game code: the body runs natively and enters SecuROM only when the counter reaches zero;
+/// * `idiom`: `push`/`mov eax, imm; push` first: an obfuscated call (`push R; jmp X`, `push R; push X; ret`), often
+///   the stack probe of a large frame;
+/// * `masked`: `pushfd` first: an obfuscated load (`mov r,[a]; xor r,[b]; mov r,[r]; popfd`);
+/// * `import`: `jmp [iat]`;
+/// * `plain`: anything else (a prologue: `sub esp`, `push ebp; mov ebp, esp`, `push ebx`…).
+pub fn head_shape(c: &[u8]) -> &'static str {
+    let at = |i: usize| c.get(i).copied();
+    let jz_far = |i: usize| at(i) == Some(0x0F) && at(i + 1) == Some(0x84);
+    if (at(0) == Some(0xFF) && at(1) == Some(0x0D) && jz_far(6))
+        || (at(0) == Some(0x55) && at(1) == Some(0xFF) && at(2) == Some(0x0D) && jz_far(7))
+        || (at(0) == Some(0x8D) && at(1) == Some(0x05) && (jz_far(12) || jz_far(13)))
+    {
+        "gated"
+    } else if at(0) == Some(0x68) || (at(0) == Some(0xB8) && at(5) == Some(0x68)) {
+        "idiom"
+    } else if at(0) == Some(0x9C) {
+        "masked"
+    } else if at(0) == Some(0xFF) && at(1) == Some(0x25) {
+        "import"
+    } else {
+        "plain"
     }
 }
 
@@ -210,9 +240,15 @@ pub fn census_cli(args: &[String]) -> Result<(), String> {
     let fns = read_export(&functions)?;
     let img = Image::open(&image)?;
     let mut rows = Vec::new();
-    let (mut direct, mut thunks) = (0usize, 0usize);
-    for Function { va, name, thunk, target } in &fns {
+    let (mut direct, mut thunks, mut securom) = (0usize, 0usize, 0usize);
+    for Function { va, name, thunk, target, block } in &fns {
         if !*thunk || target.is_none() {
+            continue;
+        }
+        // A thunk in SecuROM's own sections (`Stext`, `.securom`) jumps between SecuROM's parts (the VM
+        // dispatcher `0x2A30000` behind `0x1AAFF10`): not a split of game code.
+        if block != ".text" {
+            securom += 1;
             continue;
         }
         thunks += 1;
@@ -226,6 +262,8 @@ pub fn census_cli(args: &[String]) -> Result<(), String> {
         rows.push(Row { thunk: *va, name: name.clone(), slot, init, words: Vec::new() });
     }
     let mut labels = Vec::new();
+    // The first bytes of each native body, from the first dump that holds it (the `head` column).
+    let mut heads: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
     for d in &dumps {
         let cap = Capture::open(d)?;
         let mem = cap.mem()?;
@@ -233,7 +271,14 @@ pub fn census_cli(args: &[String]) -> Result<(), String> {
         for r in rows.iter_mut() {
             let w = match mem.u32(r.slot) {
                 Err(_) => Word::Unread,
-                Ok(v) => class(v, r.init, mem_read(&mem, v, 16).as_deref()),
+                Ok(v) => {
+                    let code = mem_read(&mem, v, 16);
+                    let w = class(v, r.init, code.as_deref());
+                    if let (Word::Native(a), Some(c)) = (&w, code) {
+                        heads.entry(*a).or_insert(c);
+                    }
+                    w
+                }
             };
             r.words.push(w);
         }
@@ -244,7 +289,7 @@ pub fn census_cli(args: &[String]) -> Result<(), String> {
     for (i, (l, d)) in labels.iter().zip(&dumps).enumerate() {
         let _ = writeln!(s, "# dump {i} {l} {}", d.display());
     }
-    let _ = writeln!(s, "thunk\tname\tslot\tinit\tcensus\t{}", labels.join("\t"));
+    let _ = writeln!(s, "thunk\tname\tslot\tinit\tcensus\thead\t{}", labels.join("\t"));
     let mut native_rows = 0;
     for r in &rows {
         let v = verdict(&r.words, &labels);
@@ -252,10 +297,27 @@ pub fn census_cli(args: &[String]) -> Result<(), String> {
             native_rows += 1;
         }
         let words: Vec<String> = r.words.iter().map(word_text).collect();
-        let _ = writeln!(s, "0x{:08X}\t{}\t0x{:08X}\t0x{:08X}\t{v}\t{}", r.thunk, r.name, r.slot, r.init, words.join("\t"));
+        let head = r
+            .words
+            .iter()
+            .find_map(|w| if let Word::Native(a) = w { heads.get(a) } else { None })
+            .map(|c| format!("{} {}", head_shape(c), c.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+            .unwrap_or_else(|| "-".into());
+        let _ = writeln!(s, "0x{:08X}\t{}\t0x{:08X}\t0x{:08X}\t{v}\t{head}\t{}", r.thunk, r.name, r.slot, r.init, words.join("\t"));
     }
     std::fs::write(&out, s).map_err(|e| format!("{}: {e}", out.display()))?;
-    println!("thunks     {thunks} with an address target: {} jmp [slot], {direct} direct forwarders", rows.len());
+    println!(
+        "thunks     {thunks} with an address target: {securom} in SecuROM's sections (not listed); in .text {} jmp [slot], {direct} direct forwarders",
+        rows.len()
+    );
+    let mut shapes: BTreeMap<&str, usize> = BTreeMap::new();
+    for r in &rows {
+        let head = r.words.iter().find_map(|w| if let Word::Native(a) = w { heads.get(a) } else { None });
+        if let Some(h) = head {
+            *shapes.entry(head_shape(h)).or_default() += 1;
+        }
+    }
+    println!("native     by first bytes: {}", shapes.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", "));
     println!("census     {native_rows} with a native body in some dump, {} without", rows.len() - native_rows);
     println!("out        -> {}", out.display());
     Ok(())
@@ -422,6 +484,18 @@ mod tests {
         assert_eq!(class(0x20, 0x10, Some(&[0x68, 0x7a, 0x11, 0x4f, 0x02, 0xe8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), Word::Stub(0x20));
         assert_eq!(class(0x20, 0x10, Some(&[0x83, 0xec, 0x4c, 0x53, 0x55, 0x56, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), Word::Native(0x20));
         assert_eq!(class(0x20, 0x10, None), Word::Unread);
+    }
+
+    #[test]
+    fn head_shapes() {
+        let h = |s: &str| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
+        assert_eq!(head_shape(&h("ff0dfb404f020f848abe10008b0785c0")), "gated");
+        assert_eq!(head_shape(&h("55ff0df7474f020f841643")), "gated");
+        assert_eq!(head_shape(&h("8d05febd4e02ff88f88400000f84a368")), "gated");
+        assert_eq!(head_shape(&h("8d05f1954f022d0c580000ff080f8413")), "gated");
+        assert_eq!(head_shape(&h("b80020010068b03648026850e89e00c3")), "idiom");
+        assert_eq!(head_shape(&h("9c8b0dccad4502330d01da6c008b099d")), "masked");
+        assert_eq!(head_shape(&h("83ec40568bb09c030000")), "plain");
     }
 
     #[test]
