@@ -305,6 +305,33 @@ pub trait EngineHost {
         let _ = guid;
         [0.0; 3]
     }
+    /// The name of the state of `guid`'s winch owner (`Object.GetWinchState`, `0x5D2250`); `None` when it has none.
+    fn winch_state(&self, guid: u64) -> Option<&'static str> {
+        let _ = guid;
+        None
+    }
+    /// `Object.SetWinchState` (`0x5D2350`).
+    fn winch_set_state(&mut self, guid: u64, name: &str) {
+        let _ = (guid, name);
+    }
+    /// The cargo `guid`'s winch owner holds (`Object.IsWinching`, `0x5D1DE0`).
+    fn winch_cargo(&self, guid: u64) -> Option<u64> {
+        let _ = guid;
+        None
+    }
+    /// The winch owner holding the cargo `guid` (`Object.IsWinched`, `0x5D1EA0`).
+    fn winched_by(&self, guid: u64) -> Option<u64> {
+        let _ = guid;
+        None
+    }
+    /// `Object.AttachCargoToWinch(cargo, owner)` (`0x5D1FE0`).
+    fn winch_attach(&mut self, cargo: u64, owner: u64) {
+        let _ = (cargo, owner);
+    }
+    /// `Object.DetachCargoFromWinch(owner)` (`0x5D21C0`).
+    fn winch_detach(&mut self, owner: u64) {
+        let _ = owner;
+    }
     /// `Pg.GetObjectsInArea` (`0x005D4910`): the keys of the objects in the box of half-side `radius` around
     /// `centre`. `filter` is the fifth argument when the call passed a string: a label expression. A host with no world
     /// has none.
@@ -1232,6 +1259,11 @@ pub trait EngineHost {
     fn ai_order(&mut self, guid: u64, verb: &str) -> bool {
         let _ = (guid, verb);
         false
+    }
+    /// `Ai.Deliver` (`0x5A8FF0`): the goal of kind 0x1A for `guid`'s agent at `at`, with the cargo's drop height and the
+    /// careless flag.
+    fn ai_deliver(&mut self, guid: u64, at: [f32; 3], height: f32, careless: bool) {
+        let _ = (guid, at, height, careless);
     }
     /// `Ai.AddInfraction(offender, faction, amount)` — accrue a scripted infraction against `faction`
     /// (weighted by its infraction multiplier) into the faction mood accumulator.
@@ -2982,6 +3014,11 @@ impl ScriptHost {
         action: &str,
     ) -> LuaResult<()> {
         crate::bindings::event::fire_object_in_seat(&self.lua, occupant, vehicle, seat, action)
+    }
+
+    /// Fire the `ObjectWinched` handlers for the winch's post `{owner, cargo, kind}` (1 attach, 2 detach).
+    pub fn fire_object_winched(&self, owner: u64, cargo: u64, kind: u32) -> LuaResult<usize> {
+        crate::bindings::event::fire_object_winched(&self.lua, owner, cargo, kind)
     }
 
     /// Fire the `HumanStateTransition` handlers a record of the transition queue passes
