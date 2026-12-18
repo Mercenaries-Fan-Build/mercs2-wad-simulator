@@ -257,7 +257,7 @@ impl MindWorld for Asks<'_> {
 
     fn unported(&mut self, what: &'static str, address: u32) {
         if self.reported.insert(address) {
-            println!("[mind] {what} (0x{address:X}) is not ported: he does without");
+            println!("[unported] 0x{address:08X} {what}: he does without");
         }
     }
 }
