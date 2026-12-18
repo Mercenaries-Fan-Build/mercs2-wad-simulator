@@ -491,6 +491,54 @@ fn a_seat_types_seats_and_rider_vulnerable() {
     assert_eq!(census, [("c", (57, 56, 0)), ("d", (805, 0, 0)), ("g", (385, 134, 44)), ("p", (785, 422, 24))]);
 }
 
+/// Every helicopter template's two records read by field name: 143 templates, 138 of them with an AI
+/// record, and the `Alouette3 Superiority (Driver)`'s
+/// (`0x800075E8`) fields are the words of its `mercs2_probe we-template` rows: player
+/// `44BB8000 41A00000 41F00000 …`, AI `41C80000 41F00000 41200000 …`.
+#[test]
+fn template_heli_physics_reads_by_name() {
+    use mercs2_formats::heli_physics::{template_heli_physics, HeliPhysics};
+    let (_, c) = retail_worldentity();
+    let we = WorldEntity::parse(&c).expect("typed parse");
+    let all = template_heli_physics(&we).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(all.len(), 143);
+    assert_eq!(all.values().filter(|r| r.ai.is_some()).count(), 138, "helicopter templates with an AI record");
+    let r = all[&0x8000_75E8];
+    let player = HeliPhysics {
+        mass: 1500.0,
+        max_elevation_speed: 20.0,
+        max_fwd_speed: 30.0,
+        max_right_speed: 30.0,
+        fwd_speed_acc: f32::from_bits(0x3F99_999A),
+        right_speed_acc: f32::from_bits(0x3F99_999A),
+        max_yaw_speed: 3.0,
+        yaw_acc: 4.0,
+        yaw_damp: 0.0,
+        max_pitch: f32::from_bits(0x3F19_999A),
+        pitch_accel: 1.5,
+        max_roll_fwd: f32::from_bits(0x3E99_999A),
+        max_roll_side: f32::from_bits(0x3ECC_CCCD),
+        roll_accel: 1.0,
+        low_speed_yaw_speed: 4.0,
+        low_speed_limit: 15.0,
+        hi_speed_yaw_loss: f32::from_bits(0x3E4C_CCCD),
+        bank_speed_limit: 25.0,
+        max_roll_bank: f32::from_bits(0x3E4C_CCCD),
+        bank_yaw_amplification: 4.0,
+        fwd_speed_no_input_inertia: f32::from_bits(0x3F19_999A),
+        kick_back: 1,
+    };
+    assert_eq!(r.player, player);
+    let ai = r.ai.expect("the AI record");
+    assert_eq!(
+        ai.flight_words().map(f32::to_bits),
+        [
+            0x41C8_0000, 0x41F0_0000, 0x4120_0000, 0x3F00_0000, 0x3F80_0000, 0x4000_0000, 0x41A0_0000, 0x4170_0000, 0x3F00_0000, 0x3FC0_0000, 0, 0, 0x3F80_0000, 0x3FC0_0000, 0, 0, 0, 0, 0, 0
+        ]
+    );
+    assert_eq!((ai.mass, ai.kick_back), (0.0, 0));
+}
+
 /// Every template's `_BoatPhysics` reads by field name: 110 templates, and the `Speed Boat`'s
 /// (`0x80006A22`) fields are the words of its `mercs2_probe we-template --class _BoatPhysics` row.
 #[test]
