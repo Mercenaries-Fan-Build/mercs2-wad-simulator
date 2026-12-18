@@ -920,18 +920,24 @@ impl Mind {
         if self.target().is_some_and(|guid| !self.known.iter().any(|k| k.guid == guid && enemy(k))) {
             self.target = None;
         }
-        // `0x587240`: without a weapon nobody is worth attacking; beyond its reach an enemy weighs half
-        let Some(weapon) = own.weapon.filter(|_| !own.behavior.pacifist) else {
+        // `0x544380` (`0x578944`): a driver's or a pilot's seat (a kind other than 0, 6 and 7) weighs an enemy by his
+        // threat alone; on foot, in a kind-6 seat and at a gun `0x587240` weighs him by the weapon (scene
+        // `vehicles/heli_guns_hits`: the original's pilot never runs `0x587240` and attacks the hero)
+        let weighs_weapon = matches!(own.start.kind, 0 | 6 | 7);
+        if own.behavior.pacifist || (weighs_weapon && own.weapon.is_none()) {
             self.target = None;
             return;
-        };
+        }
         // `0x587240` asks `0x5873E0` (a mounted gun's arc) for a seat that is neither on foot (0) nor kind 6
         let mounted = own.start.kind != 0 && own.start.kind != 6;
         for k in self.known.iter().filter(|k| enemy(k) && k.threat > 0.0) {
-            if mounted && !world.seat_arc_covers(own.guid, k, 1.0) {
-                continue;
-            }
-            let reach = if k.distance <= weapon.hint.range { 1.0 } else { 0.5 };
+            let reach = match own.weapon.filter(|_| weighs_weapon) {
+                None => 1.0,
+                Some(_) if mounted && !world.seat_arc_covers(own.guid, k, 1.0) => continue,
+                // `0x587240`: beyond the weapon's reach an enemy weighs half
+                Some(weapon) if k.distance <= weapon.hint.range => 1.0,
+                Some(_) => 0.5,
+            };
             let weight = k.threat * reach * SLOT_WEIGHT;
             let holds = self.target.is_some_and(|(guid, held)| guid != k.guid && weight <= held);
             if !holds {
@@ -2035,6 +2041,23 @@ pub(crate) mod tests {
         }
         assert_eq!(m.action().map(|a| a.name), Some("CarAttack"));
         assert_eq!(presses, 0);
+    }
+
+    /// `0x544380` in `0x578870`: a driver's seat (kind 1) weighs the enemy by his threat alone, so a driver with no weapon
+    /// still takes him (the original's helicopter pilot never runs `0x587240` and attacks the hero, scene
+    /// `vehicles/heli_guns_hits`); on foot `0x587240` weighs by the weapon, and without one nobody is taken.
+    #[test]
+    fn a_driver_takes_the_enemy_without_a_weapon_and_a_soldier_does_not() {
+        let driver = StartFacts { kind: 1, in_vehicle: true, targets: [true, false, false, false], ..StartFacts::default() };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut m = Mind::default();
+        let own = Own { start: driver, seat_link: true, vehicle: 0x1234, weapon: None, ..soldier(false) };
+        m.think(&own, &[hero(-100.0, 20.0)], DT, &mut field);
+        assert_eq!(m.target(), Some(hero(-100.0, 20.0).guid));
+        let mut m = Mind::default();
+        let own = Own { weapon: None, ..soldier(false) };
+        m.think(&own, &[hero(-100.0, 20.0)], DT, &mut field);
+        assert_eq!(m.target(), None);
     }
 
     /// `0x5682B0`: four goals at most, heaviest first, the same one replaced in place.
