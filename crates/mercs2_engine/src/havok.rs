@@ -7892,7 +7892,7 @@ mod tests {
 
         let mut ai = crate::ai::AiWorld::new();
         let mut rng = mercs2_core::random::Lcg::game();
-        let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None });
+        let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None, perception: None, carrier: 0, carrier_perception: None });
         let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: None, hsm_of: None, equipment: None };
         for (record, dead) in [(None, false), (Some(0), false), (Some(-3), false), (Some(1), true)] {
             ai_listener_complete(&mut r.ecs, &mut r.game, &mut r.world, &mut ai, a, 0x4004_B451, record, dead, None, &mut aw).unwrap_or_else(|e| panic!("{e}"));
@@ -7962,7 +7962,7 @@ mod tests {
         };
         let seat = |guid: u32| Ok(if guid == 0x4004_B452 { Some(SeatedIn { vehicle: 5, vehicle_label: true }) } else { None });
         let mut rng = mercs2_core::random::Lcg::game();
-        let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None });
+        let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None, perception: None, carrier: 0, carrier_perception: None });
         // every rider here has a RiderLink row of zeros (the SeatLink Rider arm's): idx42 creates it InVehicle
         let rider_row = |_: u32| Ok(crate::spawn::hsm_creation(Some([0; 3]), &|_| false, crate::spawn::CARRIED, false));
         let mut aw = crate::locomotion::AgentWorld { rng: &mut rng, inputs_of: &no_world, soldier: None, hsm_of: Some(&rider_row), equipment: None };
@@ -8032,7 +8032,7 @@ mod tests {
         let mut ai = crate::ai::AiWorld::new();
         let mut guids = mercs2_core::GuidMap::new();
         let mut rng = mercs2_core::random::Lcg::game();
-        let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None });
+        let no_world = |_: &mercs2_core::World, _: u32| Ok(crate::ai::AgentInputs { transform: None, anchor: None, seat: None, perception: None, carrier: 0, carrier_perception: None });
         // the on-foot hero's idx42 builds a soldier node: one from a pool of its own, no Init (gate A9 and the retail
         // tests hold Init; here the actor and the record are the check)
         let mut pool = mercs2_anim::soldier::SoldierPool::new().unwrap_or_else(|e| panic!("{e}"));
