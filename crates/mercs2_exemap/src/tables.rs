@@ -75,6 +75,12 @@ pub fn scan(bytes: &[u8], va: u32, big_endian: bool, functions: &HashSet<u32>, v
         if bytes[p + name.len()..p + first].iter().any(|&b| b != 0) {
             continue;
         }
+        // Three function pointers in a row are a vtable after a string (pc-v10 "Error" at 0x00BA8B24, a class
+        // with no rtti), not the fields of a named record.
+        let ks: HashSet<usize> = found.iter().map(|f| f.0).collect();
+        if ks.iter().any(|k| ks.contains(&(k + 4)) && ks.contains(&(k + 8))) {
+            continue;
+        }
         for (k, f) in found {
             out.push(TableEntry { record: va + p as u32, name: name.to_string(), offset: k as u32, function: f });
         }
@@ -170,6 +176,11 @@ mod tests {
         let mut lone = vec![0u8; 8];
         lone.extend(record(b"HeliIdle", [0x548FC0, 0x548F70], false));
         assert!(scan(&lone, 0, false, &fns, &none).is_empty());
+        // A name followed by three function pointers in a row (a vtable without rtti) is no record.
+        let mut vt = table(false, [0x548FC0, 0x548F70]);
+        vt[8 + 0x1C..8 + 0x20].copy_from_slice(&0x548F00u32.to_le_bytes());
+        let fns3: HashSet<u32> = [0x548FC0, 0x548F70, 0x548F00].into();
+        assert!(scan(&vt, 0x00D1AA90, false, &fns3, &none).is_empty());
         // A name followed by a vtable (its slots in rtti) is no record: its first pointer is a slot.
         assert!(scan(&pc, 0x00D1AA90, false, &fns, &[0x00D1AA98 + 0x18].into()).is_empty());
     }
