@@ -410,7 +410,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
                 Some(_) => {
                     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                     if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        eprintln!("[unported] Pg.GetObjectsInArea: a fifth argument that is neither a string nor nil/false (an ObjectFilter handle?) is not read (0x5F8330); it matches nothing");
+                        eprintln!("[unported] 0x005F8330 Pg.GetObjectsInArea: a fifth argument that is neither a string nor nil/false (an ObjectFilter handle?) is not read (0x5F8330); it matches nothing");
                     }
                     Some(String::new())
                 }
@@ -441,7 +441,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
                 Some(_) => {
                     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                     if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        eprintln!("[unported] Pg.FastCollectBuildings: a fifth argument that is not a string (an ObjectFilter handle, nil, false) is not read (0x5F8390); it matches nothing");
+                        eprintln!("[unported] 0x005F8390 Pg.FastCollectBuildings: a fifth argument that is not a string (an ObjectFilter handle, nil, false) is not read (0x5F8390); it matches nothing");
                     }
                     Some(String::new())
                 }
