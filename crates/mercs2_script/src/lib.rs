@@ -425,6 +425,11 @@ pub trait EngineHost {
     fn set_player_pda_widget(&mut self, player: u64, widget: u64) {
         let _ = (player, widget);
     }
+    /// `Player.ClearGPS` → `0x6A0FB0` after the player object's GPS target is cleared: the engine's half (the GUI's
+    /// `ClearGPSDest`). A host without a GUI has nothing to tell.
+    fn clear_gps(&mut self, player: u64) {
+        let _ = player;
+    }
     /// `SetFlashPauseMenu` (`0x5BB6C5`) / `RemoveFlashPauseMenu` (`0x5BB79D`): `[0x1175F4C]`, the Flash widget the
     /// pause menu runs in, or none.
     fn set_flash_pause_menu(&mut self, widget: Option<u64>) {
