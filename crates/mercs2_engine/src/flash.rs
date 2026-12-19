@@ -246,6 +246,8 @@ pub struct FlashStage {
     commands: Vec<(u64, String, String)>,
     /// The movies' playing cues by name, for their `Sound.Stop`.
     cues: HashMap<String, crate::audio::CueHandle>,
+    /// `0x00EDB0B0`: the preoperation that waits for its answer during play.
+    pending_operation: Option<String>,
     /// Where each widget's movie last drew in play, to log a movie once per place.
     placed: BTreeMap<u64, [f32; 4]>,
     /// What each Minimap widget's update (`0x620280`) has sent its movie.
@@ -274,6 +276,16 @@ impl Default for MinimapSend {
 const MINIMAP_OFFSET: [f32; 2] = [35.0, 40.0];
 /// `[0xB97744]`: the squared distance the focus must move from the last point sent.
 const MINIMAP_MOVE_SQ: f32 = 4.0;
+
+/// `FUN_0061C060`'s three sends: the platform (`0xBBC764`); the region, `US` while `[0xCFFBD3]` is set (1 in
+/// the captures; the install's registry key, which a copied data folder does not have); the territory by
+/// language, English's `EN`.
+pub const PLATFORM_CALLS: [(&str, &str); 3] = [("setPlatform", "PC"), ("setRegion", "US"), ("setTerritory", "EN")];
+
+/// The operations `FUN_00616A90` tells apart by their hash (`0x616B54..0x616B95`).
+const OP_LOAD: u32 = 0xE092_4DF9;
+const OP_SAVE: u32 = 0x1833_F446;
+const OP_DELETE: u32 = 0xB6D1_A320;
 
 /// The name `preopComplete` is told: what follows the first comma, else nothing (`0x616AB2..0x616B05`).
 pub fn preoperation_name(argument: &str) -> &str {
@@ -308,7 +320,7 @@ impl FlashStage {
         let strings = Rc::new(assets.strings(language)?);
         let font = if language == "russian" { "fonts_ru" } else { "fonts_enext" };
         let fonts = Rc::new(FontLib::from_movie(&read_movie(&mut assets, font)?)?);
-        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), cues: HashMap::new(), placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new() })
+        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), cues: HashMap::new(), pending_operation: None, placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new() })
     }
 
     /// `FUN_00620280`'s sends to the movie of each Minimap widget: the first movie child of its parent
@@ -406,19 +418,41 @@ impl FlashStage {
         }
     }
 
-    /// Answer the engine's commands of the movies during play: the sounds, and `preoperation`
-    /// (`FUN_00616A90`: `"<operation>,<name>"`, then `preopComplete(true, name)` lets the movie go on).
+    /// Answer the engine's commands of the movies during play: the sounds, and `preoperation`.
     pub fn answer_play_commands(&mut self, host: &Host) -> Result<(), String> {
         for (widget, command, argument) in self.take_commands() {
             match command.as_str() {
                 c if c.starts_with("Sound.") => self.sound(host, c, &argument),
-                "preoperation" => {
-                    let name = preoperation_name(&argument).to_string();
-                    let live = self.movies.get_mut(&widget).ok_or_else(|| format!("preoperation({argument}): widget {widget} holds no movie"))?;
-                    live.invoke("preopComplete", &[Value::Bool(true), Value::Str(name.into())])?;
-                }
+                "preoperation" => self.preoperation(widget, &argument)?,
                 other => println!("[unported] {other}({argument}) from the movie of widget {widget}: its engine answer during play (0x0060DE80 / 0x00614540, owner: profile and saves)"),
             }
+        }
+        Ok(())
+    }
+
+    /// `FUN_00616A90` during play: a second operation while one is pending is dropped; `load` and
+    /// `delete` complete at once (`0x616610(1)`, the save device not busy: `[[0xED565C]+0x3FE05]` is 0 in
+    /// all five captures, `b2_dr_savebusy.txt`); `save` waits on the save system (`0x616760`); any other
+    /// operation stays pending. The answer goes to the widget the profile manager holds (`+0xA884`), the
+    /// pause menu's (`0x636280`), which sent it.
+    fn preoperation(&mut self, widget: u64, argument: &str) -> Result<(), String> {
+        if self.pending_operation.is_some() {
+            return Ok(());
+        }
+        let operation = argument.split_once(',').map_or(argument, |(op, _)| op);
+        let name = preoperation_name(argument).to_string();
+        match mercs2_formats::hash::pandemic_hash_m2(operation) {
+            OP_LOAD | OP_DELETE => {
+                // `0x616692..0x6166C5`: `overwriteGame` is answered as `saveGame`.
+                let name = if name == "overwriteGame" { "saveGame".to_string() } else { name };
+                let live = self.movies.get_mut(&widget).ok_or_else(|| format!("preoperation({argument}): widget {widget} holds no movie"))?;
+                live.invoke("preopComplete", &[Value::Bool(true), Value::Str(name.into())])?;
+            }
+            OP_SAVE => {
+                println!("[unported] 0x00616760 preoperation({argument}): the save system's answer (owner: profile and saves); the operation stays pending");
+                self.pending_operation = Some(argument.to_string());
+            }
+            _ => self.pending_operation = Some(argument.to_string()),
         }
         Ok(())
     }
