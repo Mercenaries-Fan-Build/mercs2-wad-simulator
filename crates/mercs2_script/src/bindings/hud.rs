@@ -1287,7 +1287,16 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // The minimap owner is a **player handle**, not a widget id: `mrxguibase.lua:1419` is
     // `_GuiInternal.SetMinimapOwner(self.BasicData.uId, uGuid)` reached from `Widget:SetOwner(uGuid)`,
     // which gates on `"userdata" ~= type(uGuid)` at :853. An `i64` here raised on every owner set.
-    wset!("SetMinimapOwner", Guid, |w, v| { if let Some(m) = w.minimap.as_mut() { m.owner = v.raw(); } });
+    // `0x5B93C0`: a Minimap widget's owner; a player owner also takes the widget at its `+0x394` (`0x5B9493`).
+    let hh = host.clone();
+    b.real("SetMinimapOwner", lua.create_function(move |_, (wid, v): (i64, Guid)| {
+        let mut g = hh.borrow_mut();
+        let is_minimap = g.hud().and_then(|t| t.get_mut(wid as u64)).and_then(|w| w.minimap.as_mut()).map(|m| m.owner = v.raw()).is_some();
+        if is_minimap {
+            g.set_minimap_owner(wid as u64, v.raw());
+        }
+        Ok(())
+    })?)?;
     let hh = host.clone();
     b.real("MinimapSetPlayerLocation", lua.create_function(move |_, (wid, x, y): (Option<i64>, f32, f32)| {
         if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(slot(wid)) { if let Some(m) = w.minimap.as_mut() { m.player_location = [x, y]; } } }
