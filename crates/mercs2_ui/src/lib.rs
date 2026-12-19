@@ -34,7 +34,7 @@ pub use marker::{Marker, MarkerKind, MarkerSet};
 pub use pda_map::{PdaBlip, PdaBlipFields, PdaMap, PdaMapFrame};
 pub use widget::{
     rescale, Clock, DrawItem, FlashAction, FlashArg, FlashData, FlashRequest, Fullscreen, ImageData, MinimapData, MINIMAP_BASE, MovieData,
-    RescaleInputs, SpriteData, TextData, Widget, WidgetAnim, WidgetCall, WidgetKind, SHELL_MOVIE,
+    ROUTE_NEAR_SQ, ROUTE_POINTS, RescaleInputs, SpriteData, TextData, Widget, WidgetAnim, WidgetCall, WidgetKind, SHELL_MOVIE,
     ScreenEvent, ViewportSlot, ViewportTable, WidgetError, WidgetTree,
 };
 
