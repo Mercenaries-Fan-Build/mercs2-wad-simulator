@@ -12,6 +12,7 @@
 
 use super::contact::{ConstraintAccess, ContactManager, ContactPoint, ContactPointAddedEvent, ContactPointRemovedEvent, ContactProcessEvent, ProcessEntry};
 use super::entity::{ConstraintRef, ContactListener, RigidBody, RESPONSE_SIMPLE_CONTACT};
+use super::chain::{BallSocketChain, ChainInstance};
 use super::joint::{Joint, JointData, PositionMotor, IDENTITY};
 use super::slab::Slab;
 use super::x87::{ld, st};
@@ -55,6 +56,8 @@ pub struct Entities {
     pub managers: Slab<ContactManager>,
     /// The joints, in a world or out of one ([`Self::create_joint`]).
     pub joints: Slab<Joint>,
+    /// The ball-and-socket chains, in a world or out of one ([`Self::create_chain`]).
+    pub chains: Slab<ChainInstance>,
     /// The joints' motors, each living as long as a joint or its maker refers to it ([`Self::create_motor`]).
     pub motors: Slab<PositionMotor>,
     /// `hkpWorld` `+0x174`: fired before the bodies' listeners on every contact event.
@@ -128,6 +131,27 @@ impl Entities {
         Some([j.body_a, j.body_b])
     }
 
+    /// A chain instance over `entities`, outside the world, as the cable's rebuild `0x443FF0` makes one; it takes a
+    /// reference on each entity (the instance holds them, as the captured cable's `+0x2C` list does).
+    pub fn create_chain(&mut self, entities: Vec<usize>, data: BallSocketChain, priority: u8) -> usize {
+        for &b in &entities {
+            self.bodies[b].references += 1;
+        }
+        self.chains.insert(ChainInstance::new(entities, data, priority))
+    }
+
+    /// removeReference on a chain; at 0 it is freed and its entities and its action answered for their owner to
+    /// release.
+    pub(crate) fn release_chain(&mut self, chain: usize) -> Option<(Vec<usize>, Option<usize>)> {
+        let c = &mut self.chains[chain];
+        c.references -= 1;
+        if c.references != 0 {
+            return None;
+        }
+        let c = self.chains.remove(chain);
+        Some((c.entities, c.action))
+    }
+
     /// setMotor (`0x8DFB20` of the hinge, whose one slot is 0; `0x8E22A0(slot, motor)` of the ragdoll): the new
     /// motor's reference taken, the old one's dropped.
     pub fn set_joint_motor(&mut self, joint: usize, slot: usize, motor: Option<usize>) {
@@ -177,6 +201,10 @@ impl Entities {
                 let j = &self.joints[c];
                 ConstraintLink { body_a: j.body_a, body_b: j.body_b, priority: j.priority, island: j.island, master_is_b: j.master_is_b, slave_index: j.slave_index }
             }
+            ConstraintRef::Chain(c) => {
+                let j = &self.chains[c];
+                ConstraintLink { body_a: j.entities[0], body_b: j.entities[1], priority: j.priority, island: j.island, master_is_b: j.master_is_b, slave_index: j.slave_index }
+            }
         }
     }
 
@@ -189,6 +217,10 @@ impl Entities {
             }
             ConstraintRef::Joint(c) => {
                 let j = &mut self.joints[c];
+                (&mut j.island, &mut j.master_is_b, &mut j.slave_index)
+            }
+            ConstraintRef::Chain(c) => {
+                let j = &mut self.chains[c];
                 (&mut j.island, &mut j.master_is_b, &mut j.slave_index)
             }
         }
