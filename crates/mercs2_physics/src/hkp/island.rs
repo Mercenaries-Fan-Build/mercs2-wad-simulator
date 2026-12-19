@@ -16,6 +16,7 @@
 use super::entities::Entities;
 use super::contact::ContactManager;
 use super::entity::{ConstraintRef, RigidBody, NO_STORAGE_INDEX};
+use super::chain::{build_chain, ChainBody, ChainInstance};
 use super::joint::{build_joint, Joint, JointBody, PositionMotor};
 use super::integrate::{build_accumulator, integrate_from_solver};
 use super::motion::Motion;
@@ -199,7 +200,7 @@ pub fn solve_island(entities: &mut Entities, island: &Island, handle: usize, wor
     for &e in &island.entities {
         acc.push(build_accumulator(&step.info, &mut entities.bodies[e].motion));
     }
-    let Entities { bodies, managers, joints, motors, world_contact_listeners, .. } = &mut *entities;
+    let Entities { bodies, managers, joints, chains, motors, world_contact_listeners, .. } = &mut *entities;
     let index = |bodies: &Slab<RigidBody>, c: ConstraintRef, b: usize| -> usize {
         let body = &bodies[b];
         if body.is_fixed() {
@@ -212,7 +213,16 @@ pub fn solve_island(entities: &mut Entities, island: &Island, handle: usize, wor
     };
     let q = QueryIn::new(si, step);
     // The builder's dispatch on the record's atoms (`0x8FD4E0`, `0x8FD5E7`): a contact's, or a joint's stream.
-    let build = |c: ConstraintRef, bodies: &Slab<RigidBody>, managers: &mut Slab<ContactManager>, joints: &mut Slab<Joint>, motors: &Slab<PositionMotor>, schema: &mut Vec<SchemaRecord>| match c {
+    let build = |c: ConstraintRef, bodies: &Slab<RigidBody>, managers: &mut Slab<ContactManager>, joints: &mut Slab<Joint>, chains: &Slab<ChainInstance>, motors: &Slab<PositionMotor>, schema: &mut Vec<SchemaRecord>| match c {
+        // buildJacobian `0x8E8EA0` through the data's bridge atom: every chained entity's accumulator by its `+0x90`.
+        ConstraintRef::Chain(ci) => {
+            let chain = &chains[ci];
+            let parts: Vec<ChainBody> = chain.entities.iter().map(|&e| {
+                let k = index(bodies, c, e);
+                ChainBody::new(k, &acc[k], &bodies[e].motion)
+            }).collect();
+            schema.push(SchemaRecord::BallSocketChain(Box::new(build_chain(&chain.data, ci, &q, &parts))));
+        }
         ConstraintRef::Contact(mi) => {
             let ab = (index(bodies, c, managers[mi].body_a), index(bodies, c, managers[mi].body_b));
             build_constraint(&mut managers[mi], mi, &q, &acc, ab, schema);
@@ -242,20 +252,21 @@ pub fn solve_island(entities: &mut Entities, island: &Island, handle: usize, wor
                 }
                 // A joint's record asks for no callback (`0x8E10FD`).
                 ConstraintRef::Joint(j) => joints[j].priority,
+                ConstraintRef::Chain(j) => chains[j].priority,
             };
             if priority >= 3 {
                 later.push(c);
                 continue;
             }
-            build(c, bodies, managers, joints, motors, &mut schema);
+            build(c, bodies, managers, joints, chains, motors, &mut schema);
         }
     }
     for c in later {
-        build(c, bodies, managers, joints, motors, &mut schema);
+        build(c, bodies, managers, joints, chains, motors, &mut schema);
     }
     let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
     solve(si, step, &schema, &mut acc, &mut elem);
-    let breaches = export(si, step, &elem, &schema, &acc, managers, joints);
+    let breaches = export(si, step, &elem, &schema, &acc, managers, joints, chains);
     let inactive = with_motions(entities, &island.entities, |motions| integrate_from_solver(si, &step.info, &acc[1..], motions));
     (inactive, breaches)
 }
