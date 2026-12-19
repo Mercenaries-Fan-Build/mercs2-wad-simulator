@@ -55,6 +55,26 @@ pub struct PlayerProfile {
     /// (`FUN_00614540` `0x00614897 cmp byte [eax+0x25f], 0 / je`). Role inferred from position only,
     /// confidence **L**.
     pub autosave_enabled: bool,
+    /// `+0x10`, what the pause sends as `LTIServerOnline` (`0x5C3B23`); every profile reset writes 0
+    /// (`0x6345DF`, `0x6152FC`, `0x615CBE`, `0x616057`, `0x6161A1`).
+    pub server_online: u8,
+    /// The profile record's (`+0x10`) server and join-filter items, which the shell's item setter
+    /// `0x634A30` writes and a new profile's `0x634710` (slot body `0x3150000`) sets: `+0xB5` accept 2,
+    /// `+0xB7` EA agreement 0, `+0xC7` brightness 50, `+0x198` save slot 1, `+0x19C` friendly fire 3,
+    /// `+0x19E` map and `+0x1DE` mission filters empty (64 bytes each).
+    pub server_accept: u8,
+    pub ea_agreement: u8,
+    pub brightness: u8,
+    pub join_savegame: u32,
+    pub join_friendly_fire: u8,
+    pub join_filter_map: [u8; 64],
+    pub join_filter_mission: [u8; 64],
+}
+
+/// The text of a NUL-terminated record field.
+pub fn c_text(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    bytes[..end].iter().map(|&b| b as char).collect()
 }
 
 impl Default for PlayerProfile {
@@ -73,6 +93,14 @@ impl Default for PlayerProfile {
             // `+0x25F` must be non-zero for autosave to run at all; the shipped game autosaves, so the
             // resting state is enabled. Confidence L, per the field's own doc.
             autosave_enabled: true,
+            server_online: 0,
+            server_accept: 2,
+            ea_agreement: 0,
+            brightness: 50,
+            join_savegame: 1,
+            join_friendly_fire: 3,
+            join_filter_map: [0; 64],
+            join_filter_mission: [0; 64],
         }
     }
 }
@@ -315,5 +343,17 @@ mod tests {
         assert!(p.autosave_due(), "dirty + enabled");
         p.autosave_enabled = false;
         assert!(!p.autosave_due(), "+0x25F is a second, independent gate");
+    }
+
+    /// A new profile's server and join items, as `0x3150000` writes them.
+    #[test]
+    fn a_new_profile_holds_the_new_profile_server_and_join_items() {
+        let p = PlayerProfile::default();
+        assert_eq!((p.server_online, p.server_accept, p.ea_agreement, p.brightness), (0, 2, 0, 50));
+        assert_eq!((p.join_savegame, p.join_friendly_fire), (1, 3));
+        assert_eq!(c_text(&p.join_filter_map), "");
+        let mut m = [0u8; 64];
+        m[..9].copy_from_slice(b"VzaCon001");
+        assert_eq!(c_text(&m), "VzaCon001");
     }
 }
