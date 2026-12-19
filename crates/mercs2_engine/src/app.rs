@@ -101,6 +101,7 @@ pub struct GameConfig {
 
 /// The camera a `Game::update` produces for this frame. `pos` is exposed so a game that owns streaming
 /// can step it around the camera; `view` + near/far drive `Scene::set_view`.
+#[derive(Clone, Copy)]
 pub struct Camera {
     pub view: Mat4,
     pub pos: Vec3,
@@ -108,6 +109,7 @@ pub struct Camera {
 }
 
 /// How a [`Camera`]'s view is projected.
+#[derive(Clone, Copy)]
 pub enum CameraProjection {
     /// The game's camera: the per-view record `FUN_00858F30` builds the projection from
     /// ([`crate::projection`]).
