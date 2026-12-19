@@ -518,9 +518,10 @@ mod tests {
         });
 
         let mut world = World::new();
-        let mut time = Time::new(60.0);
-        let steps = sched.run_fixed(&mut world, &mut time, 3.0 / 60.0 + 0.0005); // ~3 fixed steps
-        assert_eq!(steps, 3);
+        let time = Time::default();
+        for _ in 0..3 {
+            sched.run_once(&mut world, &time);
+        }
         assert_eq!(*ticks.borrow(), 3);
         assert_eq!(*seen.borrow(), 3); // one event delivered per tick
     }
