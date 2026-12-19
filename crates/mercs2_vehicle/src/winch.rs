@@ -4,16 +4,17 @@
 //! (vtable `+4`, `0x442C50`: the state's arm, the length change `0x445710`, the cargo's release tests), its attach
 //! (`0x443100` → `0x4432F0`) and its detach (`0x443450`).
 //!
-//! What is not here: the cable itself. The exe builds it of Havok bodies (`0x4436B0`: one capsule body per segment,
-//! 0.16 m each, chained by an `hkpBallSocketChainData` under an `hkpConstraintChainInstance`, with `hkpRagdollLimitsData`
-//! between neighbours, vtables `0xB5995C`, `0xB599B8`, `0xB599F4`) and hangs the cargo from its last body (`0x444AC0`);
-//! the forces of `0x442C50` (`0x416C60`) and the magnet's pick-up (`0x4459E0`) act on those bodies. The port has no chain
-//! constraint, so the engine places the cargo under the cable's end as a stand-in ([`Winch::hook_offset`]); the segment
-//! count is the exe's.
+//! Here too: the cable's bodies (the build `0x4436B0`'s hook and segments) and the rebuild `0x443FF0`'s chain data and
+//! limits. Nothing builds the cable in the world yet, so the engine places the cargo under the cable's end as a stand-in
+//! ([`Winch::hook_offset`]); the segment count is the exe's.
 
 use mercs2_formats::heli_physics::WinchRecord;
+use mercs2_physics::hkp::body::{construct, set_center_of_mass, BodyShape, BuiltBody, Cinfo};
 use mercs2_physics::hkp::chain::BallSocketChain;
+use mercs2_physics::hkp::inertia::{shape_mass_properties, MassShape};
 use mercs2_physics::hkp::joint::RagdollLimits;
+use mercs2_physics::hkp::shape::{CapsuleShape, Convex};
+use mercs2_physics::hkp::Motion;
 
 /// The states of `+0x140`, as `Object.SetWinchState` (`0x5D2350`) names them (the hashes it compares, in index order).
 pub mod state {
@@ -212,6 +213,89 @@ const SEGMENT_INERTIA_MASS: f32 = 2500.0;
 /// `[0xDFDB58]`, `[0xB9C5D0]`.
 const CARGO_SHARE: f32 = 3.5;
 const CARGO_SHARE_MAX: f32 = 20000.0;
+
+/// `[0xB9B700]`, `[0xB9B688]`: a segment's mass and damping.
+const SEGMENT_MASS: f32 = 5.0;
+const SEGMENT_DAMPING: f32 = 0.3;
+/// `[0xBEB70C]`, `[0xD2D82C]`, `[0xD2D838]`: the hook's inertia mass, mass and damping.
+const HOOK_INERTIA_MASS: f32 = 102400.0;
+const HOOK_MASS: f32 = 320.0;
+const HOOK_DAMPING: f32 = f32::from_bits(0x3F7D_70A4);
+/// The build's cinfo (`0x443766`–`0x443783`): motion type 2, quality 4.
+const CABLE_MOTION_TYPE: u8 = 2;
+const CABLE_QUALITY: i8 = 4;
+
+/// The cable's collision filter info for a group (`0x443751`–`0x443758`): `(group << 16) | 0x1B`.
+pub fn cable_filter(group: u16) -> u32 {
+    (u32::from(group) << 16) | 0x1B
+}
+
+impl Winch {
+    /// `0x44396B`–`0x4439F0`: where the build's `i`-th body of `n` starts, under the winch point `at` (`+0x1DC`); `first`
+    /// is how far the first one reaches over its origin (`+0x1F4` in a first build, else `+0x150`).
+    pub fn segment_place(&self, i: i32, n: i32, first: f32, at: [f32; 3]) -> [f32; 4] {
+        let slide = HALF_SEGMENT * self.part * 2.0;
+        let y = if i == 0 { 0.0 } else { (i as f32 * 2.0 - 1.0) * HALF_SEGMENT + first };
+        let below = (n - 1) as f32 * HALF_SEGMENT * 2.0;
+        [at[0], ((y - first) - below) + slide + at[1], at[2], 0.0]
+    }
+}
+
+/// The build's segment body (`0x443D7D`–`0x443E19`): the build's cinfo with `filter` at `place`, the capsule's properties
+/// at 2500 kg (`0x94BC10`), mass 5 and both dampings 0.3; the body `0x8D5570`.
+pub fn segment_body(capsule: &CapsuleShape, filter: u32, place: [f32; 4]) -> Result<BuiltBody, String> {
+    let mp = shape_mass_properties(MassShape::Capsule(capsule), SEGMENT_INERTIA_MASS)?;
+    let c = Cinfo {
+        filter_info: filter,
+        shape: Some(BodyShape::Convex(Convex::Capsule(capsule.clone()))),
+        position: place,
+        inertia: mp.inertia,
+        com: mp.com,
+        mass: SEGMENT_MASS,
+        linear_damping: SEGMENT_DAMPING,
+        angular_damping: SEGMENT_DAMPING,
+        friction: 0.0,
+        motion_type: CABLE_MOTION_TYPE,
+        quality: CABLE_QUALITY,
+        ..Cinfo::new()
+    };
+    construct(c)
+}
+
+/// The hook's body from its model (`0x443BDB`–`0x443CAE`): the model's body is a sphere motion already (PROVEN for
+/// `0x42740E1B`), so its motion type 2 (`0x8D50D0` → `0x6B15E0`) returns at `0x6B1602`; its own shape's properties at
+/// 102400 kg give its inertia (`0x8D4C50`), then mass 320 (`0x8D4BF0`), centre of mass (0, `bottom`, 0) (`0x8D5290`),
+/// both dampings 0.99 and `filter`.
+pub fn hook_setup(b: &mut BuiltBody, bottom: f32, filter: u32) -> Result<(), String> {
+    let shape = b.shape.as_ref().ok_or("0x443C24: the hook's model built a body without a shape for 0x94BC10")?;
+    let mp = shape_mass_properties(mass_shape(shape), HOOK_INERTIA_MASS)?;
+    let m = &mut b.body.motion;
+    m.set_inertia_local([mp.inertia[0][0], mp.inertia[1][1], mp.inertia[2][2]]);
+    m.set_mass(HOOK_MASS);
+    b.set_center_of_mass_local([0.0, bottom, 0.0, 0.0])?;
+    let m = &mut b.body.motion;
+    m.linear_damping = HOOK_DAMPING;
+    m.angular_damping = HOOK_DAMPING;
+    b.collision_filter_info = filter;
+    Ok(())
+}
+
+/// The rebuild's step on a segment (`0x4443F0`–`0x44447E`): its shape's properties at `mass` give its inertia and its
+/// centre of mass.
+pub fn segment_inertia(motion: &mut Motion, shape: &BodyShape, mass: f32) -> Result<(), String> {
+    let mp = shape_mass_properties(mass_shape(shape), mass)?;
+    motion.set_inertia_local([mp.inertia[0][0], mp.inertia[1][1], mp.inertia[2][2]]);
+    set_center_of_mass(motion, Some(shape), mp.com)
+}
+
+/// A body's shape as the inertia computer `0x94AF80` takes it, by its type.
+fn mass_shape(shape: &BodyShape) -> MassShape<'_> {
+    match shape {
+        BodyShape::Convex(Convex::Capsule(c)) => MassShape::Capsule(c),
+        BodyShape::Convex(Convex::Vertices(v)) => MassShape::ConvexVertices(v),
+        s => MassShape::Other(s.shape_type()),
+    }
+}
 
 /// The mass the rebuild takes the segments' inertia at (`0x44436A`–`0x4443A5`): 2500, and with a cargo object of mass
 /// `m` min(3.5·m, 20000) + 2500. The compare is the x87's unrounded product, the value its f32 store.
@@ -518,6 +602,54 @@ mod tests {
         assert_eq!(segment_inertia_mass(None), 2500.0);
         assert_eq!(w.hook_center_of_mass(true)[1].to_bits(), 0xBE24_7302);
     }
+
+    /// The copter drop's 6000 ms dump: segment 1 `0x1EF11600` (`ws-release1/w4_seg1_body.txt`) after the rebuild at 3025
+    /// kg, on the helicopter's group 0x11; the hook `0x1EF15800` (`w4_hook_body.txt`) on the cargo's group 0x0D, its hull
+    /// the captured one (`0x1FD9D350`). Each word the build and the rebuild write.
+    #[test]
+    fn the_cable_bodies_are_the_captures() {
+        let r = f32::from_bits(0x3CF5_C28F);
+        let y = f32::from_bits(0x3DB8_51EB);
+        let capsule = CapsuleShape { radius: r, vertex_a: [0.0, y, 0.0, r], vertex_b: [0.0, -y, 0.0, r] };
+        let mut s = segment_body(&capsule, cable_filter(0x11), [1.0, 2.0, 3.0, 0.0]).unwrap();
+        let shape = s.shape.clone().unwrap();
+        segment_inertia(&mut s.body.motion, &shape, segment_inertia_mass(Some(150.0))).unwrap();
+        let m = &s.body.motion;
+        assert_eq!((s.collision_filter_info, s.quality_type, m.motion_type), (0x0011_001B, 4, 2));
+        assert_eq!(s.allowed_penetration_depth.to_bits(), 0x3C44_9BA6);
+        assert_eq!((s.body.material.friction.to_bits(), s.body.material.restitution.to_bits()), (0, 0x3ECC_CCCD));
+        assert_eq!((m.linear_damping.to_bits(), m.angular_damping.to_bits(), m.object_radius.to_bits()), (0x3E99_999A, 0x3E99_999A, 0x3E02_557C));
+        assert_eq!((m.max_linear_velocity, m.max_angular_velocity, m.deactivation_class), (0x7F, 0x7F, 2));
+        assert_eq!(m.inertia_and_mass_inv.map(f32::to_bits), [0x3D9D_76DD, 0x3D9D_76DD, 0x3D9D_76DD, 0x3E4C_CCCD]);
+        assert_eq!(m.com_local.map(f32::to_bits), [0, 0x2F96_CEA7, 0xA1B2_BBFF, 0]);
+
+        let hull = mercs2_physics::hkp::shape::ConvexVerticesShape {
+            radius: f32::from_bits(0x3D4C_CCCD),
+            aabb_half_extents: [0x3E4E_3382, 0x3E14_2CA1, 0x3E4E_3382, 0].map(f32::from_bits),
+            aabb_center: [0x349C_0000, 0x3CE5_B0F6, 0xB4BC_0000, 0].map(f32::from_bits),
+            rotated_vertices: HOOK_BLOCKS.iter().map(|b| b.map(|r| r.map(f32::from_bits))).collect(),
+            num_vertices: 24,
+            plane_equations: Vec::new(),
+        };
+        let c = Cinfo { shape: Some(BodyShape::Convex(Convex::Vertices(hull))), motion_type: 2, quality: 4, ..Cinfo::new() };
+        let mut h = construct(c).unwrap();
+        hook_setup(&mut h, f32::from_bits(0xBE24_7302), cable_filter(0x0D)).unwrap();
+        let m = &h.body.motion;
+        assert_eq!((h.collision_filter_info, m.motion_type), (0x000D_001B, 2));
+        assert_eq!((m.linear_damping.to_bits(), m.angular_damping.to_bits(), m.object_radius.to_bits()), (0x3F7D_70A4, 0x3F7D_70A4, 0x3F18_0D0D));
+        assert_eq!(m.inertia_and_mass_inv.map(f32::to_bits), [0x3A45_2C6B, 0x3A45_2C6B, 0x3A45_2C6B, 0x3B4C_CCCD]);
+        assert_eq!(m.com_local.map(f32::to_bits), [0, 0xBE24_7302, 0, 0]);
+    }
+
+    /// The hook's hull at `0x1FD9D3B0`: six blocks of four vertices.
+    const HOOK_BLOCKS: [[[u32; 4]; 3]; 6] = [
+        [[0xBE4E336E, 0xBE37BB28, 0xBE11CE56, 0xBE11CE55], [0xBD845F2C, 0xBDEEED05, 0xBD845F1E, 0xBD845F1F], [0x33175342, 0x32E62803, 0xBE11CE51, 0x3E11CE55]],
+        [[0xBE01EADC, 0xBE01EADC, 0xBDADFEEF, 0xBD761178], [0xBDEEED04, 0xBDEEED04, 0x3E30E2BF, 0x3E30E2C0], [0xBE01EAD7, 0x3E01EADC, 0x33186814, 0x3D761088]],
+        [[0xBD761176, 0xB5DB99AB, 0xB5D56D43, 0xB42D8D14], [0x3E30E2BF, 0xBD845E6A, 0xBD845F2B, 0xBDEEED04], [0xBD76107B, 0x3E4E336A, 0xBE4E3399, 0x3E37BB25]],
+        [[0xB34E7B1C, 0xB2039048, 0x32C4A8D4, 0x3D761084], [0x3E30E2BF, 0xBDEEED04, 0x3E30E2BD, 0x3E30E2BF], [0x3DADFEEE, 0xBE37BB25, 0xBDADFEEB, 0x3D76116D]],
+        [[0x3D761088, 0x3DADFEEE, 0x3E01EADB, 0x3E01EADE], [0x3E30E2BF, 0x3E30E2BE, 0xBDEEED04, 0xBDEEED03], [0xBD76116F, 0xB2B1F272, 0xBE01EADB, 0x3E01EAD6]],
+        [[0x3E11CE54, 0x3E11CE59, 0x3E37BB23, 0x3E4E3395], [0xBD845F36, 0xBD845F2F, 0xBDEEED04, 0xBD845E66], [0xBE11CE53, 0x3E11CE4E, 0x31A78427, 0xB2058BD1]],
+    ];
 
     /// Detach twice fires one event: the Lua `DetachCargoFromWinch` after the release finds no cargo.
     #[test]
