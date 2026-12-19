@@ -45,7 +45,7 @@ pub use category::{NetCategory, NetChannel, CATEGORY_HASH_SEED, CATEGORY_POOL_SI
 pub use message::{NetArg, NetMessage, WireError, FRAME_SLOT_CAP, MAX_ARGS};
 pub use module_pull::{pull_request, ModulePullState, IMPORT_MODULE_REGISTRY_HASH};
 pub use replicate::{deliver, frame_has_room, route, Dispatch};
-pub use session::{should_replicate, Role, Session, MAX_PLAYERS};
+pub use session::{should_replicate, Connection, Role, Session, MAX_PLAYERS};
 
 use mercs2_formats::hash::pandemic_hash_m2;
 
