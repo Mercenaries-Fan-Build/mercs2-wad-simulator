@@ -93,6 +93,7 @@ pub mod script_host;
 pub mod spawn;
 pub mod game_world;
 pub mod flash;
+pub mod gps;
 pub mod pda_map;
 pub mod gfx_pass;
 pub mod human_camera;
