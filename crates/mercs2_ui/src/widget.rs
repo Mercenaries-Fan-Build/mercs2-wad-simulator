@@ -8,7 +8,7 @@
 //! `Set*`→`Get*` round-trip for real (a HUD script that hides a widget actually hides it). The GFx
 //! *rasterization* (drawing the tree) is a separate render pass; here we own the scene-graph state.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 /// Widget node type (`Hud.Create*Widget`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,8 +276,8 @@ pub struct MinimapData {
     /// `+0x158..+0x164`: the four numbers `MinimapCreate` ends with (world x min, x max, z min, z max).
     pub world: [f32; 4],
     pub owner: u64,
-    /// Objective blips: id → world location.
-    pub objectives: HashMap<u64, [f32; 3]>,
+    /// `+0x7E4`, `+0x7E8` and the name table `+0x1DC`: the objectives `MinimapAddObjective` adds.
+    pub objectives: crate::objectives::Objectives,
     /// `+0x7EC..`: the GPS route's points (x, z), filled from the back: the route is `route[route_start..]`.
     pub route: Box<[[f32; 2]; ROUTE_POINTS]>,
     /// `+0xFF0`: the route's first point; [`ROUTE_POINTS`] for no route. The route draw `0x621060` moves it on as the
@@ -315,7 +315,7 @@ impl Default for MinimapData {
             radius: 50.0,
             world: [0.0; 4],
             owner: 0,
-            objectives: HashMap::new(),
+            objectives: crate::objectives::Objectives::default(),
             route: Box::new([[0.0; 2]; ROUTE_POINTS]),
             route_start: std::cell::Cell::new(ROUTE_POINTS),
             route_changed: false,
@@ -384,12 +384,57 @@ impl MinimapData {
         total
     }
 
+    /// `0x00621460`: a world point's offset from the focus, scaled by the radius over the range, turned by the
+    /// rotation, and (with `pin`) put at `radius + 2` from the centre when outside the radius; whether it was outside.
+    pub fn project(&self, f: &MinimapFrame, x: f32, z: f32, pin: bool) -> ([f32; 2], bool) {
+        f.project(self.focus, self.range, self.rotation, x, z, pin)
+    }
+
     /// The scroll step of `0x620710`: the dots move on by the frame's time and wrap below 1 (`x - floor(x)`,
     /// `0x407840`).
     pub fn scroll_route(&mut self, dt: f32) {
         let s = self.route_scroll + dt;
         self.route_scroll = if s > 1.0 { s - s.floor() } else { s };
     }
+}
+
+/// What [`MinimapData::project`] needs of the widget: the screen centre (`+0x13C`, `+0x140`; the corrected rect's
+/// centre), the radius (half the authored width), the viewport slot's scale `[slot+0x34]` and the pixel aspect
+/// `[[0xDFC2F8]+0x2BD0]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MinimapFrame {
+    pub centre: [f32; 2],
+    pub radius: f32,
+    pub scale: f32,
+    pub aspect: f32,
+}
+
+impl MinimapFrame {
+    /// [`MinimapData::project`] with the focus `+0x190`, range `+0x19C` and rotation `+0x148` given.
+    pub fn project(&self, focus: [f32; 3], range: f32, rotation: f32, x: f32, z: f32, pin: bool) -> ([f32; 2], bool) {
+        let k = self.radius / range;
+        let (dx, dz) = ((focus[0] - x) * k, (focus[2] - z) * k);
+        let step = ((-0.0f32 - rotation) * (8192.0 / std::f32::consts::TAU) + 0.5) as i32;
+        let (s, co) = (sine_step(step), 0.0 - sine_step(step.wrapping_sub(2048)));
+        let mut p = [s * dz + co * dx, co * dz - s * dx];
+        let d2 = p[0] * p[0] + p[1] * p[1];
+        let outside = d2 > self.radius * self.radius;
+        if outside && pin {
+            // `0x621552..0x621592`: `(r + 2) * (1 / sqrt(d2)) * p`, the root by x87 `fsqrt` stored as a float.
+            let (reach, inv) = (self.radius + MINIMAP_SIGN_SIZE, 1.0 / d2.sqrt());
+            p = [reach * inv * p[0], reach * inv * p[1]];
+        }
+        ([self.aspect * self.scale * p[0] + self.centre[0], self.scale * p[1] + self.centre[1]], outside)
+    }
+}
+
+/// `[0xB92874]`: the owner sign's size and the extra reach of a point pinned to the rim (`0x00621567`).
+pub const MINIMAP_SIGN_SIZE: f32 = 2.0;
+
+/// The sine table at `0xCF2900`, 8192 steps to the turn (`0x006214DA`). INFERRED: the table is the exact sine of
+/// its step; the exe fills it at start-up (`0x00823AE0`).
+pub fn sine_step(i: i32) -> f32 {
+    (f64::from(i & 0x1FFF) * std::f64::consts::TAU / 8192.0).sin() as f32
 }
 
 /// An in-flight `InterpolateWidget` animation.
@@ -1048,6 +1093,29 @@ impl WidgetTree {
         self.viewports.as_ref()
     }
 
+    /// `[[mgr+0x60]+4]`, `[[mgr+0x60]+8]`: the screen size the widget pass's context holds (1920, 1080 in the
+    /// original's rig, `ws-pda5/p5_dump_gui.txt`).
+    pub fn screen_size(&self) -> Option<[f32; 2]> {
+        self.screen_size
+    }
+
+    /// A Minimap widget's [`MinimapFrame`]; `None` for no such widget, no viewport slot, or a rect with no size.
+    pub fn minimap_frame(&self, handle: u64) -> Option<MinimapFrame> {
+        let w = self.widgets.get(&handle)?;
+        w.minimap.as_ref()?;
+        let scale = self.viewport_scale(w.viewport)?;
+        if w.location[2].partial_cmp(&w.location[0]) != Some(std::cmp::Ordering::Greater) {
+            return None;
+        }
+        let r = w.corrected_location;
+        Some(MinimapFrame {
+            centre: [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5],
+            radius: (w.location[2] - w.location[0]) * 0.5,
+            scale,
+            aspect: self.viewports.as_ref().map_or(1.0, |t| t.aspect),
+        })
+    }
+
     /// `[slot+0x34]` of the viewport slot: its height over the 480 design lines (`0x00622940` copies the same
     /// number into a Text widget). `None` for no slot, as a widget with no viewport has none.
     pub fn viewport_scale(&self, viewport: i32) -> Option<f32> {
@@ -1208,6 +1276,17 @@ impl WidgetTree {
             m.world = world;
         }
         Ok(())
+    }
+
+    /// The Minimap `handle`'s objectives with what placing one needs: the screen point of a world `(x, z)` (pinned or
+    /// not) through its frame. Without a frame (no viewport slot, a rect with no size) the point is the origin; only
+    /// the draw reads it, and the draw needs the frame. `None` for a widget that is not a Minimap.
+    pub fn minimap_objectives<R>(&mut self, handle: u64, f: impl FnOnce(&mut crate::objectives::Objectives, &dyn Fn(f32, f32, bool) -> [f32; 2]) -> R) -> Option<R> {
+        let frame = self.minimap_frame(handle);
+        let m = self.widgets.get_mut(&handle)?.minimap.as_mut()?;
+        let (focus, range, rotation) = (m.focus, m.range, m.rotation);
+        let project = move |x: f32, z: f32, pin: bool| frame.map_or([0.0; 2], |fr| fr.project(focus, range, rotation, x, z, pin).0);
+        Some(f(&mut m.objectives, &project))
     }
 
     /// `SetWidgetUseNewRescale` (`0x005B6EE0` → `0x00627C00`): the flag `+0xD1` is written on the widget and,
