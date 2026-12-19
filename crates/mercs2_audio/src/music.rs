@@ -583,6 +583,11 @@ impl MusicStateMachine {
         self.decks.attach(markers);
     }
 
+    /// `0x006004D0` from the sound player's pause change (`0x00607C44`): hold or resume the crossfading decks.
+    pub fn set_decks_paused(&mut self, paused: bool, cues: &mut dyn MusicCues) {
+        self.decks.set_paused(paused, cues);
+    }
+
     /// `0x00607C50` → `0x0082D6B0`: the music tables leave memory, which switches the decks off.
     pub fn detach_tables(&mut self, cues: &mut dyn MusicCues) {
         self.decks.detach(cues);
