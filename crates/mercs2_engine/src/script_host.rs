@@ -283,6 +283,27 @@ pub struct GameScriptHost {
     /// The current game state in play, as the scripts spelled it, with the ticks and the seconds it
     /// has been current ([`service_play_states`]).
     play_state: Option<(String, u32, f32)>,
+    /// `[0x1175A8D]`: the pause state's enter (`0x4B9424`) and the pda state's (`0x4BD7E7`) set it, their exits
+    /// (`0x4B94A6`, `0x4BD7FB`) clear it. The frame step (`0x4C1731` → `0x4F5530`) zeroes the game's dt while it is
+    /// set in a game that is not networked ([`Self::paused`]).
+    paused: bool,
+    /// The pda state's `+8`: its enter clears it (`0x4BD7D3`), its exit sets it (`0x4BD802`), and its update asks
+    /// for `ingame` while it is set (`0x4BD815`).
+    pda_state_left: bool,
+    /// `[0xED4574]+0x18`: the frames left in which the keyboard writes the menu actions 25..34 instead of the ini
+    /// actions (`0x4FA768`); the states that read menus set it to 2 ([`Self::menu_keys`]).
+    menu_key_frames: u32,
+    /// `[0x1176120]`: the player whose PDA widget `SetPlayerPDAWidget` (`0x5BA500`) last set, cleared by a 0 widget.
+    pda_player: Option<u64>,
+    /// The pause enter's pad reset (`0x4B940F` → `0x4FB580`): the next input record counts every button as
+    /// held before it ([`Self::take_menu_pad_reset`]).
+    menu_pad_reset: bool,
+    /// `[0x1175F4C]`: the Flash widget `SetFlashPauseMenu` made the pause menu.
+    pause_menu_widget: Option<u64>,
+    /// The boot completed a `WaitForStreaming`, whose update would have asked for `ingame` ([`service_play_states`]).
+    streaming_wait_done: bool,
+    /// The GUI's event queue (`[0x1175FB0]+0x5C`), taken by [`run_gui`].
+    gui_posts: Vec<GuiPost>,
     /// Generic engine-command log (Hud/Object/Camera/Lti/Sys/Gui action verbs) the runtime consumes.
     script_cmds: Vec<(String, Vec<String>)>,
     /// `Graphics.Camera.SetNearFar` / `RestoreNearFar` calls not yet taken by the camera owners
@@ -1271,6 +1292,14 @@ impl GameScriptHost {
             net_events: Vec::new(),
             loading_screen: None,
             play_state: None,
+            paused: false,
+            pda_state_left: false,
+            menu_key_frames: 0,
+            pda_player: None,
+            menu_pad_reset: false,
+            pause_menu_widget: None,
+            streaming_wait_done: false,
+            gui_posts: Vec::new(),
             script_cmds: Vec::new(),
             near_far: Vec::new(),
             camera_poses: [None; CAMERA_OWNERS],
@@ -2642,6 +2671,58 @@ impl GameScriptHost {
         std::mem::take(&mut self.pending_game_states)
     }
 
+    /// `[0x1175A8D]`: the pause or the pda state is current. In a game that is not networked the frame step
+    /// (`0x4F5530`, its third argument) then gives the simulation a dt of 0: the world's time stands while the
+    /// menus, their movies and the GUI's events go on.
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Whether this frame's input record takes the keyboard's menu actions 25..34 (`0x4FA768`: `[0xED4574]+0x18`
+    /// not 0), counting the frame off. The ingame state's update with a PDA widget set (`0x4BD50B`), the pause
+    /// state's (`0x4B9585`), the pda state's (`0x4BD83A`) and the pump while `[0x1175F2F]` is set (`0x4C09E9`)
+    /// write 2.
+    pub fn menu_keys(&mut self) -> bool {
+        let on = self.menu_key_frames > 0;
+        self.menu_key_frames = self.menu_key_frames.saturating_sub(1);
+        on
+    }
+
+    /// Whether the pause state's enter reset the pad (`0x4FB580`) since the last call: the next record's
+    /// previous held word is every button, so the first menu frame releases them all.
+    pub fn take_menu_pad_reset(&mut self) -> bool {
+        std::mem::take(&mut self.menu_pad_reset)
+    }
+
+    /// Queue an event for the GUI (`[0x1175FB0]+0x5C`). The posters (`0x6AB290`, `0x4B9510`, `0x6A0770`) add it
+    /// only while the queue holds at most 0x40 (`cmp [list+8], 0x40; jg`) and drop it otherwise.
+    pub fn post_gui(&mut self, post: GuiPost) -> bool {
+        if self.gui_posts.len() > GUI_QUEUE_CAP {
+            return false;
+        }
+        self.gui_posts.push(post);
+        true
+    }
+
+    /// `SetPlayerPDAWidget(player, id)` (`0x5BA500`): the player object's `+0x390` takes the widget and
+    /// `[0x1176120]` the player, before the id is checked (`0x5BA5E1`, `0x5BA5EB`). A widget asks for the `pda`
+    /// state (`0x5BA61B`, `0x4BDD10` with `0xFA62754E`); a 0 clears `[0x1176120]` and asks for `ingame` when the
+    /// player's last state change (`+0x450`, written by `0x6CD1E0`) was into `pda` (`0x5BA646`). The
+    /// `[player+0x398]` call (`0x4FF150`) and `[0xED9C7C] = 0x609AE0(app)` are the input device's.
+    pub fn set_player_pda_widget(&mut self, player: u64, widget: u64) {
+        if widget != 0 {
+            self.pda_player = Some(player);
+            self.pending_game_states.push("pda".to_string());
+            println!("[unported] 0x004FF150 / 0x00609AE0 SetPlayerPDAWidget({player:#x}, {widget}): the input device's PDA cursor (owner: input) is not set");
+        } else {
+            self.pda_player = None;
+            let in_pda = self.play_state.as_ref().is_some_and(|(s, _, _)| pandemic_hash_m2(s) == STATE_PDA);
+            if in_pda {
+                self.pending_game_states.push("ingame".to_string());
+            }
+        }
+    }
+
     /// The widget tree the scripts drive.
     pub fn widgets(&mut self) -> &mut crate::widgets::WidgetTree {
         &mut self.hud
@@ -2809,6 +2890,15 @@ impl EngineHost for GameScriptHost {
     }
     fn set_pad_bits(&mut self, pressed: u64, held: u64, released: u64) {
         self.pad_bits = (pressed, held, released);
+    }
+    fn set_player_pda_widget(&mut self, player: u64, widget: u64) {
+        GameScriptHost::set_player_pda_widget(self, player, widget);
+    }
+    fn set_flash_pause_menu(&mut self, widget: Option<u64>) {
+        self.pause_menu_widget = widget;
+    }
+    fn flash_pause_menu(&self) -> Option<u64> {
+        self.pause_menu_widget
     }
     fn log(&mut self, source: &str, msg: &str) {
         if source == "lua" {
@@ -5332,6 +5422,9 @@ pub fn service_game_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) 
         // the immediate mode on as the retail rows have it.
         if st.eq_ignore_ascii_case("WaitForStreaming") {
             host.borrow().atmosphere_regions().borrow_mut().world_loaded();
+            // The wait's update asks for `ingame` when it ends (`0x4BA200`); the boot completes the wait at once,
+            // so the play pump enters `ingame` first ([`service_play_states`]).
+            host.borrow_mut().streaming_wait_done = true;
         }
         // `{e:?}` deliberately, not `{e}`: a runtime error's Display carries the Lua traceback,
         // but a binding ARGUMENT-conversion failure (`Error::BadArgument`) prints only its cause
@@ -5367,13 +5460,45 @@ pub fn service_play_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, 
             lua_error(format_args!("GameStateChange({state}, {phase}): {e:?}"));
         }
     };
+    // The broadcast `0x4C9E70` carries the state's hash and the phase's; the GUI's parse of it (`0x5F0750`)
+    // names seven states and pushes the phase as `Enter` / `Exit` (`0xBBA710`, `0xBBA6F8`).
+    let gui = |state: &str, phase: &str| {
+        let mut args = Vec::new();
+        match gui_state_name(state) {
+            Some(name) => args.push(mercs2_script::GuiArg::Str(name.to_string())),
+            None => lua_error(format_args!("GuiGameStateChange: the GUI names no state {state} (0x5F0750 -> 0x4B2A50); its handlers get the phase alone")),
+        }
+        args.push(mercs2_script::GuiArg::Str(phase.to_string()));
+        if let Err(e) = sh.fire_gui_event(mercs2_script::GuiEvent::GameStateChange, None, &args) {
+            lua_error(format_args!("GuiGameStateChange({state}, {phase}): {e:?}"));
+        }
+    };
+    {
+        let mut h = host.borrow_mut();
+        if h.play_state.is_none() && std::mem::take(&mut h.streaming_wait_done) {
+            h.pending_game_states.insert(0, "ingame".to_string());
+        }
+    }
     let states = host.borrow_mut().take_pending_game_states();
     for st in states {
         let before = host.borrow_mut().play_state.replace((st.clone(), 0, 0.0));
+        // `0x4C0FA0`: the state's exit (`vt+8`), then the broadcast; `0x4C0F10`: `vt+0xC`, the enter (`vt+4`), then
+        // the broadcast.
         if let Some((old, _, _)) = before {
+            state_exit(host, &old);
             fire(&old, "exit");
+            gui(&old, "Exit");
         }
+        state_enter(host, &st);
         fire(&st, "enter");
+        gui(&st, "Enter");
+    }
+    let current = host.borrow().play_state.as_ref().map(|(s, _, _)| pandemic_hash_m2(s));
+    match current {
+        Some(STATE_PAUSE) => pause_update(host),
+        Some(STATE_PDA) => pda_update(host),
+        Some(STATE_INGAME) => ingame_update(host),
+        _ => {}
     }
     let mut h = host.borrow_mut();
     let done = match h.play_state.as_mut() {
@@ -5386,6 +5511,183 @@ pub fn service_play_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, 
     };
     if done {
         h.pending_game_states.push("ingame".to_string());
+    }
+}
+
+/// `pandemic_hash_m2("ingame")`, the state table's slot 14 (vtable `0xBB0368`).
+const STATE_INGAME: u32 = 0x57B5_E35A;
+/// `pandemic_hash_m2("pause")`, slot 0 (vtable `0xBB00D4`).
+const STATE_PAUSE: u32 = 0xC819_2FE5;
+/// `pandemic_hash_m2("pda")`, slot 19 (vtable `0xBB03A0`).
+const STATE_PDA: u32 = 0xFA62_754E;
+/// `cmp [list+8], 0x40; jg`: the GUI's queue takes an event while it holds no more than this many.
+const GUI_QUEUE_CAP: usize = 0x40;
+/// The pad's start button, `BUTTON_SYS1`.
+const BUTTON_START: u32 = 23;
+
+/// The names `0x5F0750` gives a state's hash for the GUI's `GuiGameStateChange`; every other state is the binder's
+/// error (`0x4B2A50`) and pushes no name.
+fn gui_state_name(state: &str) -> Option<&'static str> {
+    match pandemic_hash_m2(state) {
+        0xC549_813F => Some("SupportMenu"),
+        0x3463_CBBF => Some("SeatMenu"),
+        0x51BF_F7B1 => Some("Shell"),
+        0x96FB_0F27 => Some("Loading"),
+        STATE_PAUSE => Some("Pause"),
+        0xED87_E746 => Some("Precache"),
+        0xEE09_15FC => Some("Attract"),
+        _ => None,
+    }
+}
+
+/// One event the engine queues for the GUI: its `EventType`, the player it is for (`record+4`, which the scripts read
+/// as `uPlayerGuid`; none for every player) and its number fields in the order they were added (`0x60D4C0`, type 1
+/// at `+0x94`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuiPost {
+    pub event_type: &'static str,
+    pub player: Option<u64>,
+    pub fields: Vec<(String, f64)>,
+}
+
+impl GuiPost {
+    /// The `ControllerInput` event `0x6AB290` and `0x4B9510` build: `ButtonPress`, `ButtonPress1`, … for each
+    /// button newly down, `ButtonReleased`, `ButtonReleased1`, … for each released (the `%d` names count from the
+    /// second, `0xBAD3C0`, `0xBAD3DC`), then the analog fields; `None` when nothing went in.
+    pub fn controller_input(player: Option<u64>, pressed: &[u32], released: &[u32], analog: &[(&str, f32)]) -> Option<GuiPost> {
+        let mut fields = Vec::new();
+        for (base, buttons) in [("ButtonPress", pressed), ("ButtonReleased", released)] {
+            for (n, &b) in buttons.iter().enumerate() {
+                let name = if n == 0 { base.to_string() } else { format!("{base}{n}") };
+                fields.push((name, f64::from(b)));
+            }
+        }
+        fields.extend(analog.iter().map(|(name, v)| (name.to_string(), f64::from(*v))));
+        (!fields.is_empty()).then_some(GuiPost { event_type: "ControllerInput", player, fields })
+    }
+}
+
+/// The enter of a state (`vt+4`): the pause's `0x4B9260` and the pda's `0x4BD7D0` stop the game's time
+/// (`[0x1175A8D] = 1`).
+fn state_enter(host: &Rc<RefCell<GameScriptHost>>, state: &str) {
+    let mut h = host.borrow_mut();
+    match pandemic_hash_m2(state) {
+        STATE_PAUSE => {
+            // `0x4B92C3..0x4B9393`: two look posts of 0 for the local character, yaw then pitch, so the camera does
+            // not keep turning under the menu.
+            let character = h.local_character().and_then(|c| u32::try_from(c).ok()).unwrap_or(0);
+            for id in [crate::vehicle::controls::look::YAW, crate::vehicle::controls::look::PITCH] {
+                h.post_camera(crate::camera_shake::CameraPost {
+                    record: crate::vehicle::controls::CameraRecord { h0: character, h1: 0, id, value: 0.0 },
+                    f2: 0.0,
+                    pos: [0.0; 3],
+                    key: 0,
+                });
+            }
+            h.menu_pad_reset = true;
+            h.paused = true;
+            println!(
+                "[unported] 0x004B92BB pause enter: the command post 0x4BDEE0 to the local character, the pads' rumble records 0x14537F8 and [[0x1175F7C]+0x32] (owners: player, input)"
+            );
+        }
+        STATE_PDA => {
+            h.pda_state_left = false;
+            h.paused = true;
+            println!("[unported] 0x004BD7EC pda enter: [[0x1175F7C]+0x32] = 1 (owner: input)");
+        }
+        _ => {}
+    }
+}
+
+/// The exit of a state (`vt+8`): the pause's `0x4B9430` and the pda's `0x4BD7F0` let the time run again.
+fn state_exit(host: &Rc<RefCell<GameScriptHost>>, state: &str) {
+    let mut h = host.borrow_mut();
+    match pandemic_hash_m2(state) {
+        STATE_PAUSE => {
+            h.paused = false;
+            println!(
+                "[unported] 0x004B9445 pause exit: the profile manager's requestClose (0xBAD400) and save close 0x634070, the pads' restore 0x4FB600 (owners: profile, input)"
+            );
+        }
+        STATE_PDA => {
+            h.paused = false;
+            h.pda_state_left = true;
+        }
+        _ => {}
+    }
+}
+
+/// The ingame state's update (`0x4BD500`) and the pump's start check after it (`0x4C0B4D` → `0x4C0C70`, its body
+/// `0x2485CA0`): with a PDA widget set the keyboard reads the menu actions; a start press of a player who may press
+/// it (`0x4BEAB0` with code 23) asks for `pause`.
+fn ingame_update(host: &Rc<RefCell<GameScriptHost>>) {
+    let mut h = host.borrow_mut();
+    if h.pda_player.is_some() {
+        h.menu_key_frames = 2;
+    }
+    if mercs2_script::pad_pressed_slot(&*h, BUTTON_START as u8, 1).is_some() {
+        h.pending_game_states.push("pause".to_string());
+    }
+}
+
+/// The pause state's update (`0x4B9510`): a start press on the pause's pad asks for `ingame`
+/// (`0x4B9535..0x4B956D`, not while `[0x1175FBE]`, the profile manager's save is open); otherwise, with the GUI up,
+/// the buttons 1..31 newly down and released on that pad go to the GUI as one `ControllerInput` event for no
+/// player. The keyboard reads the menu actions.
+fn pause_update(host: &Rc<RefCell<GameScriptHost>>) {
+    let mut h = host.borrow_mut();
+    h.menu_key_frames = 2;
+    let (pressed, _, released) = h.pad_bits;
+    if pressed & 1 << BUTTON_START != 0 {
+        h.pending_game_states.push("ingame".to_string());
+        return;
+    }
+    let bits = |word: u64| (1..32u32).filter(|b| word & 1 << b != 0).collect::<Vec<_>>();
+    if let Some(post) = GuiPost::controller_input(None, &bits(pressed), &bits(released), &[]) {
+        h.post_gui(post);
+    }
+}
+
+/// The pda state's update (`0x4BD810`): once its exit has run it asks for `ingame`; the keyboard reads the menu
+/// actions.
+fn pda_update(host: &Rc<RefCell<GameScriptHost>>) {
+    let mut h = host.borrow_mut();
+    if h.pda_state_left {
+        h.pending_game_states.push("ingame".to_string());
+    }
+    h.menu_key_frames = 2;
+}
+
+/// The GUI's frame: the events the engine queued since the last one (`[0x1175FB0]+0x5C`) join the list the
+/// scripts' own `SentEvent`s are on (`MrxGuiBase.GetEventListTable`), then `MrxGuiBase.Run` works through it. The
+/// engine holds references to both (with `ProcessEventImmediate`), taken by name at `0x24831B0`.
+pub fn run_gui(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) {
+    use mercs2_script::mercs2_luac::rt;
+    let posts = std::mem::take(&mut host.borrow_mut().gui_posts);
+    let run = || -> rt::Result<bool> {
+        let lua = sh.lua();
+        let Ok(modules) = lua.globals().get::<rt::Table>("_MODULES") else { return Ok(false) };
+        let Ok(base) = modules.get::<rt::Table>("mrxguibase") else { return Ok(false) };
+        let list: rt::Table = base.get::<rt::Function>("GetEventListTable")?.call(())?;
+        for post in &posts {
+            let event = lua.create_table()?;
+            event.set("EventType", post.event_type)?;
+            if let Some(player) = post.player {
+                event.set("uPlayerGuid", rt::Value::LightUserData(rt::LightUserData(player as usize as *mut std::ffi::c_void)))?;
+            }
+            for (name, value) in &post.fields {
+                event.set(name.as_str(), *value)?;
+            }
+            list.set(list.len() + 1, event)?;
+        }
+        base.get::<rt::Function>("Run")?.call::<()>(())?;
+        Ok(true)
+    };
+    match run() {
+        Ok(true) => {}
+        Ok(false) if posts.is_empty() => {}
+        Ok(false) => println!("[gui] MrxGuiBase is not loaded: {} queued GUI event(s) dropped", posts.len()),
+        Err(e) => lua_error(format_args!("MrxGuiBase.Run: {e:?}")),
     }
 }
 
@@ -7218,6 +7520,87 @@ mod tests {
         let handler_errors = mercs2_script::attribution::handler_error_counts();
         assert!(handler_errors.iter().any(|(_, m, _)| m.contains("handler one fails")), "{handler_errors:?}");
         assert!(handler_errors.iter().any(|(_, m, _)| m.contains("timer fails")), "{handler_errors:?}");
+    }
+
+    /// The pause chain as the original plays it (`scenes/menus/pause_look`, `input_probe`): a start press in `ingame`
+    /// asks for `pause` (`0x2485CA0`), whose enter stops the game's time and tells the GUI `("Pause", "Enter")`; in
+    /// `pause` the pad's buttons go to the GUI as one `ControllerInput` for no player, and start asks for `ingame`,
+    /// whose change tells the GUI the pause exited and lets the time run.
+    #[test]
+    fn a_start_press_pauses_the_game_and_the_pause_sends_the_buttons_to_the_gui() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        *host.borrow_mut().player_mut() = mercs2_player::PlayerWorld::single_player(0x000A_0002);
+        let sh = resident_script_host(host.clone()).expect("resident host starts");
+        sh.exec(
+            r#"seen = {}
+               Event.CreatePersistent(Event.GuiGameStateChange, {}, function(a, b) table.insert(seen, tostring(a) .. ":" .. tostring(b)) end, {})
+               Sys.RequestGameState("ingame")"#,
+            "@t",
+        )
+        .unwrap();
+        let seen = || sh.eval::<String>(r#"return table.concat(seen, " ")"#).unwrap();
+        let dt = 1.0 / 60.0;
+        let press = |bits: u64| mercs2_script::EngineHost::set_pad_bits(&mut *host.borrow_mut(), bits, bits, 0);
+        service_play_states(&sh, &host, true, dt);
+        assert_eq!(seen(), "Enter:nil", "the GUI names no ingame state (0x5F0750): its handlers get the phase alone");
+        press(1 << 23);
+        service_play_states(&sh, &host, true, dt);
+        assert!(!host.borrow().paused(), "the request is served on the next pump");
+        press(0);
+        service_play_states(&sh, &host, true, dt);
+        assert!(host.borrow().paused());
+        assert_eq!(seen(), "Enter:nil Exit:nil Pause:Enter");
+        assert!(host.borrow_mut().take_menu_pad_reset(), "the pause enter resets the pad");
+        assert!(host.borrow_mut().menu_keys(), "the pause reads the menu keys");
+        // Down (12) and the confirm button (6) newly down, 8 let go.
+        mercs2_script::EngineHost::set_pad_bits(&mut *host.borrow_mut(), 1 << 12 | 1 << 6, 1 << 12 | 1 << 6, 1 << 8);
+        service_play_states(&sh, &host, true, dt);
+        let posts = std::mem::take(&mut host.borrow_mut().gui_posts);
+        assert_eq!(
+            posts,
+            [GuiPost {
+                event_type: "ControllerInput",
+                player: None,
+                fields: vec![("ButtonPress".into(), 6.0), ("ButtonPress1".into(), 12.0), ("ButtonReleased".into(), 8.0)],
+            }]
+        );
+        press(1 << 23);
+        service_play_states(&sh, &host, true, dt);
+        assert!(host.borrow().gui_posts.is_empty(), "a start press asks for ingame and sends nothing");
+        press(0);
+        service_play_states(&sh, &host, true, dt);
+        assert!(!host.borrow().paused());
+        assert_eq!(seen(), "Enter:nil Exit:nil Pause:Enter Pause:Exit Enter:nil");
+    }
+
+    /// `SetPlayerPDAWidget` asks for the `pda` state, whose enter stops the time; a 0 widget asks for `ingame` only
+    /// from `pda` (`0x5BA646`); the GUI's queue holds no more than 0x41 events.
+    #[test]
+    fn the_pda_widget_moves_the_game_state_and_the_gui_queue_is_capped() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = resident_script_host(host.clone()).expect("resident host starts");
+        sh.exec(r#"Sys.RequestGameState("ingame")"#, "@t").unwrap();
+        service_play_states(&sh, &host, true, 1.0 / 60.0);
+        host.borrow_mut().set_player_pda_widget(7, 0);
+        assert!(host.borrow().pending_game_states.is_empty(), "a 0 widget outside pda asks for nothing");
+        host.borrow_mut().set_player_pda_widget(7, 42);
+        service_play_states(&sh, &host, true, 1.0 / 60.0);
+        assert!(host.borrow().paused());
+        assert!(host.borrow_mut().menu_keys(), "the pda reads the menu keys");
+        host.borrow_mut().set_player_pda_widget(7, 0);
+        service_play_states(&sh, &host, true, 1.0 / 60.0);
+        assert!(!host.borrow().paused());
+        let post = || GuiPost { event_type: "TogglePDA", player: Some(7), fields: Vec::new() };
+        let taken = (0..70).filter(|_| host.borrow_mut().post_gui(post())).count();
+        assert_eq!(taken, 0x41);
+    }
+
+    #[test]
+    fn controller_input_names_its_fields_as_the_engine_counts_them() {
+        assert_eq!(GuiPost::controller_input(Some(3), &[], &[], &[]), None);
+        let post = GuiPost::controller_input(Some(3), &[10], &[1, 2], &[("LeftAnalogX", -0.25)]).unwrap();
+        let names: Vec<&str> = post.fields.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["ButtonPress", "ButtonReleased", "ButtonReleased1", "LeftAnalogX"]);
     }
 
     /// In play the state the scripts ask for becomes current, the one before it exiting; a current
