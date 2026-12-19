@@ -7307,6 +7307,10 @@ fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: 
         if fake.contains_key(&action) {
             return;
         }
+        // The winch cable's chain action (vtable `0xB59994`): its applyAction `0x8FC3B0` is `ret 4`, nothing.
+        if w.is_chain_action(action) {
+            return;
+        }
         if let Some((scaler, body)) = gravity.get(&action) {
             scaler.apply(&mut WorldTarget { world: w, body: *body }, &step.info);
             return;
