@@ -3975,12 +3975,21 @@ impl Mercs2Game {
     }
 
     /// A simulation step while the game is paused: the game states (the pause's own update reads the start button)
-    /// and the scripts' pump run with a dt of 0, so events and the GUI go on and no timer moves; then the GUI's frame.
+    /// and the scripts' pump run with a dt of 0, so events and the GUI go on and no timer moves; the sound runs on the
+    /// frame's time with the game's sounds held; then the GUI's frame.
     fn paused_step(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
         let ground = mercs2_engine::script_host::LentGround { havok_game: &self.runtime.havok_game, havok: &self.runtime.havok, water: &self.runtime.water };
         mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
             mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, 0.0)
         });
+        // `PgSound::Update` and `PgSoundPlayer::Update` run every paused frame on the frame's time (`[0xD26394]`, `0x5FAA30`):
+        // a game dt of 0 holds the game's sounds (`0x5FA9DA`, `0x607C00`) and skips the runtime pass (`0x5FAA65`).
+        self.runtime.gameplay.audio().borrow_mut().set_game_pause(true);
+        if let Err(e) = self.script_host.borrow_mut().update_sound_events(&mut self.runtime.havok_game, &self.runtime.havok, ctx.time.fixed_dt) {
+            println!("[sound] the link-event queue 0x11CA560: {e}");
+        }
+        self.script_host.borrow().update_sound_emitters(ctx.time.fixed_dt);
+        self.runtime.gameplay.tick_audio(ctx.time.fixed_dt);
         let world_settled = self.stream.as_ref().is_none_or(|s| s.borrow().settled());
         mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.time.fixed_dt);
         mercs2_engine::script_host::run_gui(&self.script, &self.script_host);
@@ -5135,7 +5144,8 @@ impl Mercs2Game {
             mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.fixed_dt)
         });
         // PgSound::Update (`0x004C9B78`): the engines run, and the frame's weapon and seat events become cues, just before
-        // the delete consumer.
+        // the delete consumer. A frame with time resumes what the pause held (`0x5FA9FA`).
+        self.runtime.gameplay.audio().borrow_mut().set_game_pause(false);
         if let Err(e) = self.script_host.borrow_mut().update_sound_events(&mut self.runtime.havok_game, &self.runtime.havok, ctx.time.fixed_dt) {
             println!("[sound] the link-event queue 0x11CA560: {e}");
         }
