@@ -1,10 +1,10 @@
-//! hkpInertiaTensorComputer (`0x94BC10` → `0x94BAF0` → `0x94AF80`): the capsule arm (`0x949B80`) and the convex
-//! vertices arm (`0x948870`). x87 code: `f64` between stores, [`super::x87`].
+//! hkpInertiaTensorComputer (`0x94BC10` → `0x94BAF0` → `0x94AF80`): the sphere arm (`0x9465C0`), the capsule arm
+//! (`0x949B80`) and the convex vertices arm (`0x948870`). x87 code: `f64` between stores, [`super::x87`].
 //!
 //! Departure: the capsule's rotation uses the host's `f64` sin, cos and acos for the x87's (equal for the cable's axis).
 
 use super::geometry::{convex_geometry, ConvexGeometry, Fpu};
-use super::shape::{CapsuleShape, ConvexVerticesShape};
+use super::shape::{CapsuleShape, ConvexVerticesShape, SphereShape};
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 use std::ops::{Index, IndexMut};
 
@@ -995,6 +995,8 @@ fn collision_spheres(s: &ConvexVerticesShape) -> Vec<[f32; 4]> {
 /// The shapes [`shape_mass_properties`] takes: the dispatcher's arm is chosen by the shape's type `+0xC` (byte table
 /// `0x94B6C0`, jumps `0x94B688`).
 pub enum MassShape<'a> {
+    /// Type 2, the arm `0x94B02F`: [`sphere`] of its radius `+0x10` at mass 1.
+    Sphere(&'a SphereShape),
     /// Type 6, the arm `0x94B4AC`.
     Capsule(&'a CapsuleShape),
     /// Type 7, the arm `0x94B093`.
@@ -1008,9 +1010,10 @@ pub enum MassShape<'a> {
 /// scaled to `mass` (`mass / volume`, `0x94BBD9`). A volume of 0 leaves the output zero (`0x94B511`, `0x94BBD7`).
 pub fn shape_mass_properties(shape: MassShape<'_>, mass: f32) -> Result<MassProperties, String> {
     let mp = match shape {
+        MassShape::Sphere(s) => sphere(s.radius, 1.0).unwrap_or_default(),
         MassShape::Capsule(c) => capsule(c.vertex_a, c.vertex_b, c.radius, 1.0).unwrap_or_default(),
         MassShape::ConvexVertices(s) => convex_vertices(&collision_spheres(s), 1.0)?.unwrap_or_default(),
-        MassShape::Other(t) => return Err(format!("0x94AF80: the mass properties of shape type {t} (its arm of the jump table 0x94B688) are not ported; the capsule's (type 6) and the convex vertices' (type 7) are")),
+        MassShape::Other(t) => return Err(format!("0x94AF80: the mass properties of shape type {t} (its arm of the jump table 0x94B688) are not ported; the sphere's (type 2), the capsule's (type 6) and the convex vertices' (type 7) are")),
     };
     if mp.volume == 0.0 {
         return Ok(MassProperties::default());
@@ -1093,7 +1096,21 @@ mod tests {
     /// Another shape type is named, not answered.
     #[test]
     fn another_arm_is_named() {
-        let e = shape_mass_properties(MassShape::Other(2), 320.0).unwrap_err();
-        assert!(e.contains("0x94AF80") && e.contains("type 2"), "{e}");
+        let e = shape_mass_properties(MassShape::Other(5), 320.0).unwrap_err();
+        assert!(e.contains("0x94AF80") && e.contains("type 5"), "{e}");
+    }
+
+    /// The sphere arm `0x94B02F` (`0x9465C0` at mass 1, then the tail's scale to the mass): 2/5·m·r² on the diagonal,
+    /// the centre of mass at the origin; the no-model winch hook's sphere (radius 0.3) at 102400 kg (`0x443D2E`).
+    #[test]
+    fn the_sphere_arm_gives_two_fifths_m_r_squared() {
+        let s = SphereShape { radius: 0.3 };
+        let mp = shape_mass_properties(MassShape::Sphere(&s), 102_400.0).unwrap();
+        let want = 0.4f64 * 102_400.0 * 0.09;
+        for k in 0..3 {
+            assert!((f64::from(mp.inertia[k][k]) - want).abs() < want * 1e-6, "{mp:?}");
+        }
+        assert_eq!(mp.com, [0.0; 4]);
+        assert_eq!(mp.mass, 102_400.0);
     }
 }
