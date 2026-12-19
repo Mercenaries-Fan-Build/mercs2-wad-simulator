@@ -344,8 +344,9 @@ impl MinimapData {
 
     /// `0x620AE0` (slot `[0x24501CC]`, never resolved in a capture; its moved first instruction is `mov ecx,[eax+0xFF0]`,
     /// as the `cmp ecx,0x100` at `0x620AE6` and the x360 twin `0x82388798` show): put `(x, z)` before the route's first
-    /// point, unless it lies within 30 of it. A full route first moves its first 0xF7 points back by 8 (the last 8 are
-    /// dropped, point 0xFF kept) and starts again at 8.
+    /// point, unless it lies within 30 of it. A full route is first moved back by 8 points with the forward
+    /// `rep movsd` of 0x1EE dwords at `0x620B3C` over the overlapping range, so points 8..0xFE become points 0..7
+    /// repeated (point 0xFF kept), and the route starts again at 8.
     pub fn add_route_point(&mut self, x: f32, z: f32) {
         let start = self.route_start.get();
         if start < ROUTE_POINTS {
@@ -356,7 +357,9 @@ impl MinimapData {
             }
         }
         if start == 0 {
-            self.route.copy_within(0..0xF7, 8);
+            for k in 0..0xF7 {
+                self.route[k + 8] = self.route[k];
+            }
             self.route_start.set(8);
         }
         let start = self.route_start.get() - 1;
@@ -2268,6 +2271,27 @@ mod tests {
         }
         t.tick_movies();
         assert!(t.take_movie_end_fires().is_empty(), "a stopped movie does not report completion");
+    }
+
+    /// `0x620AE0`: points go before the first; a full route is moved back by the forward `rep movsd`, which repeats
+    /// its first 8 points over 8..0xFE.
+    #[test]
+    fn a_full_route_moves_back_by_a_forward_copy() {
+        let mut m = MinimapData::default();
+        for i in 0..ROUTE_POINTS {
+            m.add_route_point(i as f32 * 100.0, 0.0);
+        }
+        assert_eq!(m.route_start.get(), 0);
+        assert_eq!(m.route_points()[0], [25500.0, 0.0], "the last added is first");
+        m.add_route_point(-50.0, 0.0);
+        assert_eq!(m.route_start.get(), 7);
+        assert_eq!(m.route[7], [-50.0, 0.0]);
+        for k in 8..0xFF {
+            assert_eq!(m.route[k], m.route[8 + (k - 8) % 8], "point {k} repeats the first 8");
+        }
+        assert_eq!(m.route[0xFF], [0.0, 0.0], "point 0xFF is kept");
+        m.add_route_point(-60.0, 0.0);
+        assert_eq!(m.route_start.get(), 7, "a point within 30 of the first is not added");
     }
 
     /// `MinimapSetRange` `0x5B92C0`: 260 / range * 100, sent again at every call.
