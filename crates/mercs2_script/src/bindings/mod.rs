@@ -229,20 +229,85 @@ impl Installed {
     }
 }
 
-/// The VM's game clock: seconds of simulated time, advanced only by the engine's tick into the VM
-/// (`Event.__pump(dt)`, the same call that counts `TimerRelative` handlers down). Every `Sys` time
-/// binding reads it, so script timers and `Sys.MainTime`/`TimeStamp*` always agree, and two runs fed
-/// the same ticks see the same times. Shared per VM through app data; see [`script_clock`].
+/// The VM's view of the frame step's two tick counters (`0x4C1762..0x4C17A0`): `[0xDCBAD4]`, 3000 a second of
+/// sim time, and `[0xDCBAE8]`, of frame time, each frame's fraction of a tick dropped. The engine drives them from
+/// its frame clock ([`ScriptClock::drive`]); a VM nobody drives counts them itself on `Event.__pump(dt)`. Every
+/// `Sys` time binding reads them. Shared per VM through app data; see [`script_clock`].
 #[derive(Clone, Default)]
-pub struct ScriptClock(std::rc::Rc<std::cell::Cell<f64>>);
+pub struct ScriptClock(std::rc::Rc<ClockTicks>);
+
+#[derive(Default)]
+pub struct ClockTicks {
+    main: std::cell::Cell<u32>,
+    real: std::cell::Cell<u32>,
+    driven: std::cell::Cell<bool>,
+}
+
+/// `[0xF800AC]` (from `0xBEA9C4`): seconds a tick.
+pub const SECONDS_PER_TICK: f32 = f32::from_bits(0x39AE_C33E);
 
 impl ScriptClock {
-    pub fn now(&self) -> f64 {
-        self.0.get()
+    /// `[0xDCBAD4]`.
+    pub fn main_ticks(&self) -> u32 {
+        self.0.main.get()
     }
 
-    pub(crate) fn advance(&self, dt: f64) {
-        self.0.set(self.0.get() + dt);
+    /// `[0xDCBAE8]`.
+    pub fn real_ticks(&self) -> u32 {
+        self.0.real.get()
+    }
+
+    /// `Sys.MainTime` (`0x5E5700`): `[0xDCBAD4]` less its base `[0xDCBAE0]` (0 from the static initializer,
+    /// `0xA781D5`), in seconds.
+    pub fn now(&self) -> f64 {
+        f64::from(self.main_ticks() as i32 as f32 * SECONDS_PER_TICK)
+    }
+
+    /// The engine's frame clock sets both counters; from now on the pump leaves them.
+    pub fn drive(&self, main: u32, real: u32) {
+        self.0.main.set(main);
+        self.0.real.set(real);
+        self.0.driven.set(true);
+    }
+
+    /// The pump's `dt` as the frame step adds it (`trunc(f32(trunc(dt · 3000)))`), to both counters, unless the
+    /// engine drives them.
+    pub(crate) fn advance(&self, dt: f32) {
+        if self.0.driven.get() {
+            return;
+        }
+        let ticks = (dt * 3000.0) as i32 as f32 as i32 as u32;
+        self.0.main.set(self.0.main.get().wrapping_add(ticks));
+        self.0.real.set(self.0.real.get().wrapping_add(ticks));
+    }
+}
+
+/// A stamp (`Sys.MainTimeStamp` `0x5E5780`, `Sys.RealTimeStamp` `0x5E57B0`): retail's 8-byte userdata of a
+/// counter's value and the counter it reads, held as the table `{ticks, counter}` (counter 0 main, 1 real) that
+/// `Sys.TimeStampMark` sets in place. The VM layer models no full userdata; no shipped script asks a stamp's type.
+#[derive(Clone, Copy, Debug)]
+pub struct TimeStamp {
+    pub ticks: u32,
+    pub real: bool,
+}
+
+impl TimeStamp {
+    pub fn into_table(self, lua: &Lua) -> LuaResult<Table> {
+        let t = lua.create_table()?;
+        t.raw_set(1, f64::from(self.ticks))?;
+        t.raw_set(2, if self.real { 1.0 } else { 0.0 })?;
+        Ok(t)
+    }
+
+    /// The stamp a value holds; anything else is none (`0x5E5830` answers nothing for it).
+    pub fn of(value: &mercs2_luac::rt::Value) -> Option<(Table, TimeStamp)> {
+        let mercs2_luac::rt::Value::Table(t) = value else { return None };
+        let ticks: Option<f64> = t.raw_get(1).ok();
+        let counter: Option<f64> = t.raw_get(2).ok();
+        match (ticks, counter) {
+            (Some(ticks), Some(counter)) if counter == 0.0 || counter == 1.0 => Some((t.clone(), TimeStamp { ticks: ticks as u32, real: counter == 1.0 })),
+            _ => None,
+        }
     }
 }
 
