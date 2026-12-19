@@ -60,7 +60,7 @@ pub mod bindings;
 /// implementation's `lua_State` through the other's functions.
 pub use mercs2_luac;
 pub use bindings::event::{
-    PadState, TransitionRecord,
+    pad_pressed_slot, PadState, TransitionRecord,
     parse_gui_record, reticle_payload, GuiArg, GuiEvent, GuiField, GuiObservation, GuiTick, ParseFault, EQUIPPED_INITIAL, EQUIPPED_WORDS,
     RETICLE_INITIAL, RETICLE_WORDS,
 };
@@ -418,6 +418,20 @@ pub trait EngineHost {
     /// The controller slot a player guid holds (`0xDF9B90`'s node `+0x30`); `None` for a guid that holds none.
     fn player_slot(&self, guid: u64) -> Option<u8> {
         let _ = guid;
+        None
+    }
+    /// `SetPlayerPDAWidget(player, id)` (`0x5BA500`) after its player resolved: the player's PDA widget, and the
+    /// game-state request it makes. A host without a game-state machine has nothing to set.
+    fn set_player_pda_widget(&mut self, player: u64, widget: u64) {
+        let _ = (player, widget);
+    }
+    /// `SetFlashPauseMenu` (`0x5BB6C5`) / `RemoveFlashPauseMenu` (`0x5BB79D`): `[0x1175F4C]`, the Flash widget the
+    /// pause menu runs in, or none.
+    fn set_flash_pause_menu(&mut self, widget: Option<u64>) {
+        let _ = widget;
+    }
+    /// `[0x1175F4C]`.
+    fn flash_pause_menu(&self) -> Option<u64> {
         None
     }
     /// The frame's pressed, held and released pad bits (`InputRecord`: bit `i` is the Lua `Joystick` pad index `i`),
