@@ -2712,6 +2712,11 @@ impl GameScriptHost {
         true
     }
 
+    /// `[0x1176120]`: the player whose PDA is open.
+    pub fn pda_player(&self) -> Option<u64> {
+        self.pda_player
+    }
+
     /// `0x6A0E30(player, argument, 0)`, the FSCommand `destinationMarker` (`0x61C2A2`): only with a PDA player
     /// (`[0x1176120]`). The argument is read with `sscanf("%d,%d")` (`0xBCE17C`); the player's GPS target takes the two
     /// as floats and 0 and is set (`+0x39C..+0x3A4`, `+0x398` = 1), and the GUI is told `SetGPSDest` with the player and
@@ -2739,12 +2744,11 @@ impl GameScriptHost {
         }
     }
 
-    /// `0x6A0FB0(player, 0)`, the FSCommand `removeDestinationMarker` (`0x61C32E`): only with a PDA player. The GPS
-    /// target is cleared (`+0x398` = 0) and the GUI is told `ClearGPSDest` with the player (posted while the GUI runs,
-    /// `0x6A107E`, with no cap). The PDA widget's input cursor (`0x4FF5E0`) and the player's minimap (`+0x394`,
-    /// `[w+0xFF0]` = 0x100) are logged.
-    pub fn clear_gps_target(&mut self) {
-        let Some(player) = self.pda_player else { return };
+    /// `0x6A0FB0(player, 0)`, from `Player.ClearGPS` and the FSCommand `removeDestinationMarker` (`0x61C32E`, the PDA
+    /// player). The GPS target is cleared (`+0x398` = 0) and the GUI is told `ClearGPSDest` with the player (posted while
+    /// the GUI runs, `0x6A107E`, with no cap). The PDA widget's input cursor (`0x4FF5E0`) and the player's minimap
+    /// (`+0x394`, `[w+0xFF0]` = 0x100) are logged.
+    pub fn clear_gps_target(&mut self, player: u64) {
         if let Some(p) = self.player_mut().roster.by_guid_mut(player) {
             p.gps_slot = 0;
         }
@@ -2977,6 +2981,9 @@ impl EngineHost for GameScriptHost {
     }
     fn set_player_pda_widget(&mut self, player: u64, widget: u64) {
         GameScriptHost::set_player_pda_widget(self, player, widget);
+    }
+    fn clear_gps(&mut self, player: u64) {
+        self.clear_gps_target(player);
     }
     /// `SetFlashPauseMenu` first hands the widget to the profile manager (`0x636280(widget, 0)` at
     /// `0x5BB693`): a widget it did not hold gets `0x61C060`'s sends and `profileName`.
@@ -7729,6 +7736,28 @@ mod tests {
         let post = || GuiPost { event_type: "TogglePDA", player: Some(7), fields: Vec::new() };
         let taken = (0..70).filter(|_| host.borrow_mut().post_gui(post())).count();
         assert_eq!(taken, 0x41);
+    }
+
+    /// The map's `destinationMarker` sets the PDA player's GPS target and posts `SetGPSDest` (`0x6A0E30`); `Player.ClearGPS`
+    /// reaches `0x6A0FB0` through the host seam and posts `ClearGPSDest`.
+    #[test]
+    fn the_beacon_sets_and_clear_gps_clears_the_gps_target() {
+        assert_eq!(scan_two_ints(" -2784,-1236"), (Some(-2784), Some(-1236)));
+        assert_eq!(scan_two_ints("7, 9"), (Some(7), Some(9)));
+        assert_eq!(scan_two_ints("[1,2]"), (None, None));
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = resident_script_host(host.clone()).expect("resident host starts");
+        host.borrow_mut().set_gps_target("4,8");
+        assert!(host.borrow().gui_posts.is_empty(), "no PDA player, nothing");
+        host.borrow_mut().pda_player = Some(7);
+        host.borrow_mut().set_gps_target("-2784,-1236");
+        let set = GuiPost { event_type: "SetGPSDest", player: Some(7), fields: vec![("PosX".into(), -2784.0), ("PosZ".into(), -1236.0)] };
+        assert_eq!(host.borrow().gui_posts.last(), Some(&set));
+        let before = host.borrow().gui_posts.len();
+        sh.exec("Player.ClearGPS(Player.GetLocalPlayer())", "@t").unwrap();
+        assert_eq!(host.borrow().gui_posts.len(), before, "a player the roster does not hold: the binding stops before 0x6A0FB0");
+        mercs2_script::EngineHost::clear_gps(&mut *host.borrow_mut(), 7);
+        assert_eq!(host.borrow().gui_posts.last(), Some(&GuiPost { event_type: "ClearGPSDest", player: Some(7), fields: Vec::new() }));
     }
 
     #[test]
