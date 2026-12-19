@@ -98,6 +98,7 @@ mod terrain_cell;
 mod gfx_golden;
 mod gfx_swap;
 mod retail_movies;
+mod road_graph_capture;
 mod prof_samples;
 mod splice_emu;
 mod stockpile_restore;
@@ -1516,6 +1517,15 @@ fn main() {
 
     match cmd.as_str() {
         "lua-debug" => std::process::exit(lua_debug_live::cli(&wadpath, &args)),
+        "road-graph-capture" => {
+            let pos: Vec<&String> = args.iter().enumerate().filter(|(i, a)| !a.starts_with("--") && (*i == 0 || args[i - 1] != "--wad")).map(|(_, a)| a).collect();
+            let [capture, out] = pos.as_slice() else {
+                eprintln!("road-graph-capture: usage: mercs2_probe road-graph-capture <capture> <out.tsv> [--no-assets] [--wad <path>]");
+                std::process::exit(2);
+            };
+            let assets = !args.iter().any(|a| a == "--no-assets");
+            run(road_graph_capture::road_graph_capture(&wadpath, std::path::Path::new(capture.as_str()), std::path::Path::new(out.as_str()), assets));
+        }
         "c3-meta" => {
             let out = first_positional(&args).unwrap_or_else(|| "c3_meta.ndjson".to_string());
             run(diag::c3_meta(&wadpath, &out));
