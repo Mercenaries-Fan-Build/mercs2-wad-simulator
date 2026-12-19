@@ -561,6 +561,11 @@ impl Controls {
         (self.mouse_sensitivity * MOUSE_UNSCALE) as i32
     }
 
+    /// A string of the table by its key hash.
+    pub(crate) fn string(&self, key: u32) -> Option<&str> {
+        self.strings.get(&key).map(String::as_str)
+    }
+
     /// The mouse device's `+0x10` and `+0x14`.
     pub(crate) fn mouse(&self) -> (bool, f32) {
         (self.mouse_invert_y, self.mouse_sensitivity)
@@ -571,8 +576,29 @@ impl Controls {
         (((self.joy_sensitivity - JOY_OFFSET) * JOY_UNSCALE) as i32).clamp(1, 20)
     }
 
+    /// `FUN_0082A960`: a step kept in 1..20.
+    pub(crate) fn set_joy_step(&mut self, step: i32) {
+        self.joy_sensitivity = step.clamp(1, 20) as f32 * JOY_SCALE + JOY_OFFSET;
+    }
+
+    pub(crate) fn set_mouse_invert(&mut self, invert: bool) {
+        self.mouse_invert_y = invert;
+    }
+
+    /// The mouse's `+0x14` from a step kept in 1..20 (`0x5C4622..0x5C4647`).
+    pub(crate) fn set_mouse_step(&mut self, step: i32) {
+        self.mouse_sensitivity = step.clamp(1, 20) as f32 * MOUSE_SCALE;
+    }
+
+    /// `FUN_004FBF20`: the joystick's sensitivity and its binds.
+    pub(crate) fn save_joystick(&self) -> Result<(), String> {
+        let mut entries = vec![("Joystick", "Sensitivity", self.joy_step().to_string())];
+        entries.extend(key_entries(&self.keys, 0));
+        crate::ini::write(&self.vz_wad, &entries)
+    }
+
     /// `FUN_004FD930`.
-    fn save_mouse(&self) -> Result<(), String> {
+    pub(crate) fn save_mouse(&self) -> Result<(), String> {
         crate::ini::write(
             &self.vz_wad,
             &[("Mouse", "InvertY", (self.mouse_invert_y as i32).to_string()), ("Mouse", "Sensitivity", self.mouse_step().to_string())],
@@ -646,11 +672,8 @@ impl Controls {
                     // `[cfg+0x1EC9]`, a byte nothing read here sets; the movie's next case, 5, saves
                     // `Invert` from the record (`ControlsApply` sends 1..5 in order).
                     3 => {
-                        let step = (atoi(value) / 5).clamp(1, 20);
-                        self.joy_sensitivity = step as f32 * JOY_SCALE + JOY_OFFSET;
-                        let mut entries = vec![("Joystick", "Sensitivity", self.joy_step().to_string())];
-                        entries.extend(key_entries(&self.keys, 0));
-                        crate::ini::write(&self.vz_wad, &entries)?;
+                        self.set_joy_step(atoi(value) / 5);
+                        self.save_joystick()?;
                     }
                     // `rep cmpsb` against `"true"`, so the case matters.
                     4 => {
