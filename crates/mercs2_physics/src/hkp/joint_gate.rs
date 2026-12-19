@@ -9,7 +9,7 @@
 //! (motors on, friction, strong motors, a slot without one, frames facing away, an angle turns away from its memory)
 //! are the generator's, made of the template's bytes.
 
-use super::joint::{build_joint, AngularFriction, AngularLimit, ConeLimit, Joint, JointBody, JointData, LimitedHinge, LocalFrames, PositionMotor, Ragdoll, Runtime, TwistLimit};
+use super::joint::{build_joint, AngularFriction, AngularLimit, ConeLimit, Joint, JointBody, JointData, LimitedHinge, LocalFrames, PositionMotor, Ragdoll, RagdollLimits, Runtime, TwistLimit};
 use super::integrate::{build_accumulator, integrate_from_solver, integrate_single_object};
 use super::motion::{Motion, MOTION_STABILIZED_BOX_INERTIA};
 use super::slab::Slab;
@@ -22,6 +22,7 @@ const WORLD: &str = include_str!("gate_data/joints/world.tsv");
 const ROWS: &str = include_str!("gate_data/joints/rows.tsv");
 const STABILIZED: &str = include_str!("gate_data/joints/stabilized.tsv");
 pub(super) const ISLAND: &str = include_str!("gate_data/joints/island.tsv");
+const LIMITS: &str = include_str!("gate_data/chain/limits.tsv");
 
 pub(super) fn words(s: &str) -> Vec<u32> {
     s.split(',').map(|w| u32::from_str_radix(w, 16).unwrap_or_else(|e| panic!("{w:?}: {e}"))).collect()
@@ -115,6 +116,14 @@ pub(super) fn parse(class: &str, o: &Object, motors: &[Option<usize>]) -> JointD
             cone: cone_of(o, 0x110),
             plane: cone_of(o, 0x124),
         }),
+        // `hkpRagdollLimitsData`: SET_LOCAL_ROTATIONS's axes at `+0x20` and `+0x50`, the limits at `+0x80`, `+0x94`,
+        // `+0xA8`.
+        "L" => JointData::RagdollLimits(RagdollLimits {
+            frames: LocalFrames { axes_a: o.axes(0x20), pivot_a: [0.0; 3], axes_b: o.axes(0x50), pivot_b: [0.0; 3] },
+            twist: TwistLimit { enabled: o.byte(0x82) != 0, twist_axis: o.byte(0x83), reference_axis: o.byte(0x84), min_angle: o.f(0x88), max_angle: o.f(0x8C), tau: o.f(0x90) },
+            cone: cone_of(o, 0x94),
+            plane: cone_of(o, 0xA8),
+        }),
         c => panic!("class {c:?}"),
     }
 }
@@ -180,6 +189,7 @@ fn object_of(data: &JointData, slots: &[u32]) -> Object {
             o.set(0x138, 5);
             o
         }
+        JointData::RagdollLimits(_) => unreachable!("the constructors' table holds hinges and ragdolls"),
     }
 }
 
@@ -230,6 +240,7 @@ fn the_atom_streams_are_the_exes() {
         let (on, friction) = match &data {
             JointData::LimitedHinge(h) => (h.motor_enabled, h.friction.enabled),
             JointData::Ragdoll(r) => (r.motors_enabled, r.friction.enabled),
+            JointData::RagdollLimits(_) => unreachable!("the constructors' table holds hinges and ragdolls"),
         };
         assert_ne!(on, friction, "{name}");
         motors_on += usize::from(on);
@@ -392,6 +403,22 @@ fn one_joints_rows_solve_and_results_are_the_exes() {
     println!("[joints] rows {} records {opcodes:?}", rows.len());
     assert_eq!([count("5"), count("B")], [3 * 125, 2 * 58], "a ball socket a joint, a 2D row pair a hinge");
     assert!(["3", "C", "D", "E"].iter().all(|op| count(op) > 20), "{opcodes:?}");
+}
+
+/// The winch cable's `hkpRagdollLimitsData` between its cargo (A) and its hook (B), from the copter-drop capture
+/// (`gate_data/chain/limits.tsv`, written by `handoff/parity/ws-release1/w1_limits_tr.py` as `joints.py` writes
+/// rows.tsv): the walk's SET_LOCAL_ROTATIONS case and three limits, the solve and the export, bit for bit, at the
+/// captured bodies and five random moves of them.
+#[test]
+fn the_cables_limits_rows_solve_and_results_are_the_exes() {
+    let rows = table(LIMITS, 6);
+    for r in &rows {
+        let got = run(&[Row { class: r[1], object: r[2], motors: r[3], idx: r[4], runtime: r[8] }], r[6], r[7], r[5]);
+        for (k, name) in COLUMNS.iter().enumerate() {
+            assert_eq!(got[k], r[9 + k], "{}: {name}", r[0]);
+        }
+        assert_eq!(r[9].split(';').filter(|x| x.starts_with("C:")).count(), 3, "{}: three limits", r[0]);
+    }
 }
 
 /// The whole template in one solve: its 11 joints over its 12 bodies, at rest, limp, powered to random targets, to the
