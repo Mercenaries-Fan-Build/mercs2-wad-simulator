@@ -526,6 +526,9 @@ pub trait MindWorld {
     fn unported(&mut self, what: &'static str, address: u32);
     /// The first thing a ray from one point to the other meets on `layers`, but `ignore` and what it is made of.
     fn ray(&mut self, from: Vec3, to: Vec3, layers: u32, ignore: u32) -> Option<crate::search::Struck>;
+    /// `0x414E80` (two to pass) / `0x414DE0` (one): the first thing a box of `size`, turned by `quat`, meets on `layers`
+    /// moved from one point to the other, but what `ignore` lists.
+    fn sweep_box(&mut self, size: Vec3, quat: mercs2_core::glam::Quat, from: Vec3, to: Vec3, layers: u32, ignore: &[u32]) -> Option<crate::search::Struck>;
     /// `0x5873E0`: whether a mounted gun of `own`'s seat has `target` in its arc at `scale`. The world reads the seat's
     /// ControllerWeapon records and their turrets ([`crate::mount::arc_holds`] is the arc).
     fn seat_arc_covers(&mut self, own: u32, target: &Known, scale: f32) -> bool;
@@ -1583,6 +1586,9 @@ pub(crate) mod tests {
         }
         /// The ground is below everything.
         fn ray(&mut self, _: Vec3, _: Vec3, _: u32, _: u32) -> Option<crate::search::Struck> {
+            None
+        }
+        fn sweep_box(&mut self, _: Vec3, _: mercs2_core::glam::Quat, _: Vec3, _: Vec3, _: u32, _: &[u32]) -> Option<crate::search::Struck> {
             None
         }
     }
