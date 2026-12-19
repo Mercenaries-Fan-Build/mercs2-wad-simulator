@@ -136,6 +136,8 @@ pub trait WinchCable {
     fn add_sphere_hook(&mut self, w: &Winch, place: [f32; 4], filter: u32) -> Result<(), String>;
     /// `0x443E5D`–`0x443EAE` on the last link's body.
     fn push_last(&mut self, velocity: [f32; 3]);
+    /// Link `index`'s body's place (`+0x38` → `+0x110`), the zero vector for a link with none.
+    fn link_place(&self, index: usize) -> [f32; 3];
     /// `+0x218` is set.
     fn has_chain(&self) -> bool;
     /// `0x432740(cargo)` found: its vtable `+0x60`.
@@ -234,6 +236,9 @@ pub struct Winch {
     /// `+0x1F4`, `+0x1F8`: the hook model's top and bottom (the first build's, `0x4437D7`, `0x443807`).
     pub hook_top: f32,
     pub hook_bottom: f32,
+    /// `+0x1FC`: seconds the deployed cable has been stretched ([`Self::stretch_check`]); 0.0 from the constructor
+    /// (`0x442915`).
+    pub stretched: f32,
 }
 
 impl Winch {
@@ -259,6 +264,7 @@ impl Winch {
             hang: [[0.0; 4]; 4],
             hook_top: 0.0,
             hook_bottom: 0.0,
+            stretched: 0.0,
         }
     }
 
@@ -503,10 +509,9 @@ impl Winch {
         Ok(())
     }
 
-    /// `0x44587F`: a retracting cable is deployed again by the press only while the owner's `+0x1FC` is 0.0. The
-    /// constructor writes it 0.0 (`0x442915`); no other writer is read, so it stays 0.0 here.
+    /// `0x44587F`: a retracting cable is deployed again by the press only while the owner's `+0x1FC` is 0.0.
     fn idle_part_zero(&self) -> bool {
-        true
+        self.stretched == 0.0
     }
 
     /// The attach `0x443100`: refused unless deployed or deploying (`0x443116`) and the cargo's gates pass
@@ -623,8 +628,53 @@ impl Winch {
         if self.cargo == 0 && self.state != state::RETRACTED {
             self.idle += dt;
         }
-        c.unported("0x4459E0: the winch owner's last per-frame call is not read");
+        self.stretch_check(dt, c, out)?;
         self.tail(c);
+        Ok(())
+    }
+
+    /// `0x4459E0`: a deployed cable of two links or more is stretched when one pair of neighbouring links is at least
+    /// twice its rest length apart (`[0xB97744]` = 4 on the squares) or the pairs' mean squared stretch is at least
+    /// `[0xBEB684]` (1.21); the rest length is `+0x150` · 2 for links 0 and 1 and `+0x1F4` + `+0x150` past them. While
+    /// stretched `+0x1FC` gathers the frame's time; else it is 0 unless the cable is retracting (0 too in state 0).
+    /// Past `[0xB9854C]` (0.2 s) the cargo is let go (`0x443450`) and `+0x1FC` is 0, or with no cargo the cable
+    /// retracts.
+    fn stretch_check(&mut self, dt: f32, c: &mut dyn WinchCable, out: &mut Vec<WinchEvent>) -> Result<(), String> {
+        let mut over = false;
+        let mut gather = false;
+        if self.state == state::DEPLOYED && self.segments > 1 {
+            let mut pairs = 0;
+            let mut sum = 0.0f32;
+            for i in 1..self.segments as usize {
+                let (a, b) = (c.link_place(i - 1), c.link_place(i));
+                let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+                let d2 = dz * dz + dy * dy + dx * dx;
+                let rest = if i == 1 { HALF_SEGMENT * 2.0 } else { self.hook_top + HALF_SEGMENT };
+                let ratio = d2 / (rest * rest);
+                if ratio >= 4.0 {
+                    over = true;
+                    break;
+                }
+                pairs += 1;
+                sum += ratio;
+            }
+            gather = over || (pairs > 0 && sum / pairs as f32 >= f32::from_bits(0x3F9A_E148));
+        } else if self.state == state::RETRACTED {
+            self.stretched = 0.0;
+        }
+        if gather {
+            self.stretched += dt;
+        } else if self.state != state::RETRACTING {
+            self.stretched = 0.0;
+        }
+        if self.stretched > f32::from_bits(0x3E4C_CCCD) {
+            if self.cargo != 0 {
+                self.detach(c, out)?;
+                self.stretched = 0.0;
+            } else {
+                self.state = state::RETRACTING;
+            }
+        }
         Ok(())
     }
 
@@ -860,6 +910,8 @@ mod tests {
         velocity: [f32; 3],
         no_model: bool,
         spheres: i32,
+        /// The links' places, by index; a link past them is at the origin.
+        places: Vec<[f32; 3]>,
     }
 
     impl WinchCable for Counted {
@@ -889,6 +941,9 @@ mod tests {
             Ok(())
         }
         fn push_last(&mut self, _: [f32; 3]) {}
+        fn link_place(&self, index: usize) -> [f32; 3] {
+            self.places.get(index).copied().unwrap_or([0.0; 3])
+        }
         fn has_chain(&self) -> bool {
             self.chain
         }
@@ -978,6 +1033,36 @@ mod tests {
         assert_eq!((w.hook_top, w.hook_bottom), (HANG_GAP, -HANG_GAP));
         let b = sphere_hook_body(w.hook_top, w.hook_bottom, 0x0011_001B, [0.0; 4]).unwrap();
         assert!(matches!(b.shape, Some(BodyShape::Convex(Convex::Sphere(SphereShape { radius }))) if radius == HANG_GAP));
+    }
+
+    /// `0x4459E0`: links 0 and 1 twice their rest length (`+0x150` · 2) apart stretch the cable; past 0.2 s of it the
+    /// cargo is let go and the time is 0 again, and a stretched cable with no cargo retracts. A slack cable keeps 0.
+    #[test]
+    fn a_stretched_cable_lets_the_cargo_go_then_retracts() {
+        let mut w = Winch::new(7, record(true), None);
+        let mut c = Counted::default();
+        let mut out = Vec::new();
+        w.update(0.1, &mut c, &mut out).unwrap();
+        w.attach(9, &mut c, &mut out).unwrap().unwrap();
+        assert_eq!(w.stretched, 0.0);
+        c.places = vec![[0.0; 3], [0.0, -HALF_SEGMENT * 4.0, 0.0]];
+        w.update(0.1, &mut c, &mut out).unwrap();
+        w.update(0.1, &mut c, &mut out).unwrap();
+        assert_eq!((w.cargo, w.stretched), (9, 0.2));
+        out.clear();
+        w.update(0.1, &mut c, &mut out).unwrap();
+        assert_eq!((w.cargo, w.stretched, w.state), (0, 0.0, state::DEPLOYED));
+        assert!(out.contains(&WinchEvent::Winched { owner: 7, cargo: 9, kind: 2 }));
+        for _ in 0..3 {
+            w.update(0.1, &mut c, &mut out).unwrap();
+        }
+        assert_eq!(w.state, state::RETRACTING);
+        let mut slack = Winch::new(7, record(true), None);
+        let mut d = Counted { places: vec![[0.0; 3], [0.0, -HALF_SEGMENT * 2.0, 0.0]], ..Counted::default() };
+        for _ in 0..5 {
+            slack.update(0.1, &mut d, &mut out).unwrap();
+        }
+        assert_eq!((slack.stretched, slack.state), (0.0, state::DEPLOYED));
     }
 
     /// The pilot's two presses: the first lets the cargo go only on a cable at the autodrop length or shorter, else it
