@@ -57,7 +57,7 @@
 
 use super::shape::ConvexVerticesShape;
 use super::sort::hoare_quicksort;
-use super::x87::{fadd, fdiv, fmul, fsub, ld, nan, st};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, nan, st};
 use std::cell::Cell;
 
 /// `[0xB5A20C]`: the tolerance block's `+4`, the squared distance under which [`weld`] merges two points.
@@ -209,15 +209,15 @@ fn fb(bits: u32) -> f32 {
 
 /// The status word's condition bits as `fnstsw ax` leaves them in ah: C0 `0x01`, C2 `0x04`, C3 `0x40`.
 #[derive(Clone, Copy)]
-struct Sw(u8);
+pub(super) struct Sw(u8);
 
 impl Sw {
     /// `test ah, m` then `jne`.
-    fn any(self, m: u8) -> bool {
+    pub(super) fn any(self, m: u8) -> bool {
         self.0 & m != 0
     }
     /// `test ah, m` then `jp`: an even number of the masked bits set.
-    fn even(self, m: u8) -> bool {
+    pub(super) fn even(self, m: u8) -> bool {
         (self.0 & m).count_ones().is_multiple_of(2)
     }
 }
@@ -238,18 +238,19 @@ fn compare(a: f64, b: f64) -> Sw {
 /// The x87 register stack at 53-bit precision (the main thread's control word `0x27F`): `st[len − 1]` is
 /// st(0). Each method is the instruction it is named after; a `dword` memory operand is an `f32`, a `qword`
 /// one an `f64`.
-struct Fpu {
+pub(super) struct Fpu {
     st: Vec<f64>,
 }
 
 impl Fpu {
-    fn new() -> Fpu {
+    pub(super) fn new() -> Fpu {
         Fpu { st: Vec::with_capacity(8) }
     }
     fn at(&self, i: usize) -> usize {
         self.st.len() - 1 - i
     }
-    fn g(&self, i: usize) -> f64 {
+    /// st(i), as `fst qword` stores it.
+    pub(super) fn g(&self, i: usize) -> f64 {
         self.st[self.at(i)]
     }
     fn s(&mut self, i: usize, v: f64) {
@@ -260,48 +261,49 @@ impl Fpu {
         assert!(self.st.len() < 8, "x87 stack overflow");
         self.st.push(v);
     }
-    fn pop(&mut self) -> f64 {
+    /// `fstp qword`.
+    pub(super) fn pop(&mut self) -> f64 {
         self.st.pop().expect("x87 stack underflow")
     }
-    fn fld(&mut self, m: f32) {
+    pub(super) fn fld(&mut self, m: f32) {
         self.push(ld(m));
     }
-    fn fldq(&mut self, m: f64) {
+    pub(super) fn fldq(&mut self, m: f64) {
         self.push(m);
     }
-    fn fldz(&mut self) {
+    pub(super) fn fldz(&mut self) {
         self.push(0.0);
     }
-    fn fld1(&mut self) {
+    pub(super) fn fld1(&mut self) {
         self.push(1.0);
     }
-    fn fld_st(&mut self, i: usize) {
+    pub(super) fn fld_st(&mut self, i: usize) {
         let v = self.g(i);
         self.push(v);
     }
     /// `fst dword`.
-    fn fst(&self) -> f32 {
+    pub(super) fn fst(&self) -> f32 {
         st(self.g(0))
     }
     /// `fstp dword`.
-    fn fstp(&mut self) -> f32 {
+    pub(super) fn fstp(&mut self) -> f32 {
         st(self.pop())
     }
     /// `fstp st(i)`.
-    fn fstp_st(&mut self, i: usize) {
+    pub(super) fn fstp_st(&mut self, i: usize) {
         let v = self.g(0);
         self.s(i, v);
         self.pop();
     }
-    fn fxch(&mut self, i: usize) {
+    pub(super) fn fxch(&mut self, i: usize) {
         let (a, b) = (self.at(0), self.at(i));
         self.st.swap(a, b);
     }
-    fn fabs(&mut self) {
+    pub(super) fn fabs(&mut self) {
         let v = self.g(0).abs();
         self.s(0, v);
     }
-    fn fchs(&mut self) {
+    pub(super) fn fchs(&mut self) {
         let v = -self.g(0);
         self.s(0, v);
     }
@@ -309,104 +311,111 @@ impl Fpu {
         self.s(0, v);
     }
     /// `fadd m`: st0 + m.
-    fn fadd(&mut self, m: f32) {
+    pub(super) fn fadd(&mut self, m: f32) {
         self.op0(fadd(self.g(0), ld(m)));
     }
     /// `fsub m`: st0 − m.
-    fn fsub(&mut self, m: f32) {
+    pub(super) fn fsub(&mut self, m: f32) {
         self.op0(fsub(self.g(0), ld(m)));
     }
-    fn fsubq(&mut self, m: f64) {
+    pub(super) fn fsubq(&mut self, m: f64) {
         self.op0(fsub(self.g(0), m));
     }
     /// `fsubr qword m`: m − st0.
-    fn fsubrq(&mut self, m: f64) {
+    pub(super) fn fsubrq(&mut self, m: f64) {
         self.op0(fsub(m, self.g(0)));
     }
     /// `fmul m`.
-    fn fmul(&mut self, m: f32) {
+    pub(super) fn fmul(&mut self, m: f32) {
         self.op0(fmul(self.g(0), ld(m)));
     }
-    fn fmulq(&mut self, m: f64) {
+    pub(super) fn fmulq(&mut self, m: f64) {
         self.op0(fmul(self.g(0), m));
     }
+    /// `fadd st, st(i)`.
+    pub(super) fn fadd_st(&mut self, i: usize) {
+        self.op0(fadd(self.g(0), self.g(i)));
+    }
+    pub(super) fn faddq(&mut self, m: f64) {
+        self.op0(fadd(self.g(0), m));
+    }
     /// `fmul st, st(i)`.
-    fn fmul_st(&mut self, i: usize) {
+    pub(super) fn fmul_st(&mut self, i: usize) {
         self.op0(fmul(self.g(0), self.g(i)));
     }
     /// `fmul st(i), st`.
-    fn fmul_to(&mut self, i: usize) {
+    pub(super) fn fmul_to(&mut self, i: usize) {
         let v = fmul(self.g(i), self.g(0));
         self.s(i, v);
     }
     /// `fsub st, st(i)`: st0 − st(i).
-    fn fsub_st(&mut self, i: usize) {
+    pub(super) fn fsub_st(&mut self, i: usize) {
         self.op0(fsub(self.g(0), self.g(i)));
     }
     /// `fsubr st, st(i)`: st(i) − st0.
-    fn fsubr_st(&mut self, i: usize) {
+    pub(super) fn fsubr_st(&mut self, i: usize) {
         self.op0(fsub(self.g(i), self.g(0)));
     }
     /// `fsub st(i), st`: st(i) − st0.
-    fn fsub_to(&mut self, i: usize) {
+    pub(super) fn fsub_to(&mut self, i: usize) {
         let v = fsub(self.g(i), self.g(0));
         self.s(i, v);
     }
-    fn faddp(&mut self, i: usize) {
+    pub(super) fn faddp(&mut self, i: usize) {
         let v = fadd(self.g(i), self.g(0));
         self.s(i, v);
         self.pop();
     }
-    fn fmulp(&mut self, i: usize) {
+    pub(super) fn fmulp(&mut self, i: usize) {
         let v = fmul(self.g(i), self.g(0));
         self.s(i, v);
         self.pop();
     }
     /// `fsubp st(i), st`: st(i) − st0.
-    fn fsubp(&mut self, i: usize) {
+    pub(super) fn fsubp(&mut self, i: usize) {
         let v = fsub(self.g(i), self.g(0));
         self.s(i, v);
         self.pop();
     }
     /// `fsubrp st(i), st`: st0 − st(i).
-    fn fsubrp(&mut self, i: usize) {
+    pub(super) fn fsubrp(&mut self, i: usize) {
         let v = fsub(self.g(0), self.g(i));
         self.s(i, v);
         self.pop();
     }
     /// `fdivp st(i), st`: st(i) / st0.
-    fn fdivp(&mut self, i: usize) {
+    pub(super) fn fdivp(&mut self, i: usize) {
         let v = fdiv(self.g(i), self.g(0));
         self.s(i, v);
         self.pop();
     }
     /// `fdivrp st(i), st`: st0 / st(i).
-    fn fdivrp(&mut self, i: usize) {
+    pub(super) fn fdivrp(&mut self, i: usize) {
         let v = fdiv(self.g(0), self.g(i));
         self.s(i, v);
         self.pop();
     }
-    fn fcom(&self, m: f32) -> Sw {
+    pub(super) fn fcom(&self, m: f32) -> Sw {
         compare(self.g(0), ld(m))
     }
-    fn fcomp(&mut self, m: f32) -> Sw {
+    pub(super) fn fcomp(&mut self, m: f32) -> Sw {
         let s = self.fcom(m);
         self.pop();
         s
     }
-    fn fcomq(&self, m: f64) -> Sw {
+    pub(super) fn fcomq(&self, m: f64) -> Sw {
         compare(self.g(0), m)
     }
     /// `fcom st(i)` / `fucom st(i)`.
-    fn fcom_st(&self, i: usize) -> Sw {
+    pub(super) fn fcom_st(&self, i: usize) -> Sw {
         compare(self.g(0), self.g(i))
     }
-    fn fcomp_st(&mut self, i: usize) -> Sw {
+    pub(super) fn fcomp_st(&mut self, i: usize) -> Sw {
         let s = self.fcom_st(i);
         self.pop();
         s
     }
-    fn fcompp(&mut self) -> Sw {
+    pub(super) fn fcompp(&mut self) -> Sw {
         let s = self.fcom_st(1);
         self.pop();
         self.pop();
@@ -515,11 +524,48 @@ fn build(verts: &[[f32; 4]], lo: i32, hi: i32, trace: &mut Trace) -> Result<Vec<
             0 => return Err(path(0x93F5AD)),
             1 => return Err(path(0x93FF30)),
             2 => base_hull(zero[0], zero[1]),
-            _ => return Err(path(0x940030)),
+            _ => three_point_hull(verts, zero[0], zero[1], zero[2]),
         }
     };
     trace.builds.push((lo, hi, out.clone()));
     Ok(out)
+}
+
+/// `0x940030(a, b, c)` (ecx = the hull): the hull of three points. When the unit edges a→b and b→c differ by a
+/// squared length below [`TOL_C`] (`0x9402B1`) the points are taken as a line: the two-point hull of the longest of
+/// a→b, b→c, c→a (squared over four lanes; none when no length equals the longest, `0x940357`). Otherwise the
+/// triangle's six edges (`0x940375`–`0x940506`).
+fn three_point_hull(verts: &[[f32; 4]], a: u16, b: u16, c: u16) -> Vec<Edge> {
+    let [pa, pb, pc] = [a, b, c].map(|i| verts[i as usize]);
+    let d = |p: [f32; 4], q: [f32; 4]| [0, 1, 2, 3].map(|k| st(fsub(ld(p[k]), ld(q[k]))));
+    let sq = |v: f32| fmul(ld(v), ld(v));
+    let len3 = |v: [f32; 4]| fadd(fadd(sq(v[0]), sq(v[1])), sq(v[2]));
+    let len4 = |v: [f32; 4]| st(fadd(sq(v[3]), len3(v)));
+    let unit = |v: [f32; 4]| {
+        let n = st(len3(v));
+        let inv = if n == 0.0 { 0.0 } else { st(fdiv(1.0, ld(st(fsqrt(n))))) };
+        [0, 1, 2].map(|k| st(fmul(ld(inv), ld(v[k]))))
+    };
+    let (d1, d2, d3) = (d(pb, pa), d(pc, pb), d(pa, pc));
+    let (u1, u2) = (unit(d1), unit(d2));
+    let diff = [0, 1, 2].map(|k| st(fsub(ld(u2[k]), ld(u1[k]))));
+    let q = st(fadd(fadd(sq(diff[0]), sq(diff[1])), sq(diff[2])));
+    if q < fb(TOL_C) {
+        let (l1, l2, l3) = (len4(d1), len4(d2), len4(d3));
+        let m = if l3 < l2 { l2 } else { l3 };
+        let m = if m < l1 { l1 } else { m };
+        return if m == l1 {
+            base_hull(a, b)
+        } else if m == l2 {
+            base_hull(b, c)
+        } else if m == l3 {
+            base_hull(c, a)
+        } else {
+            Vec::new()
+        };
+    }
+    let e = |v: u16, twin: u16, next: u16| Edge { v, twin, next, flags: 0 };
+    vec![e(a, 1, 2), e(b, 0, 5), e(b, 3, 4), e(c, 2, 1), e(c, 5, 0), e(a, 4, 3)]
 }
 
 /// One wrap entry's work in a merge: the face normal and both sides' candidates as [`advance`] gets them.
@@ -1619,7 +1665,7 @@ fn best(pr: &Pair, s: &Step, side: Side, e: usize, arr: &mut Vec<Cand>) -> Resul
         push_capped(&mut t, arr[i], 0x40, 0x93DB9F)?;
         i += 1;
         if i >= arr.len() {
-            return Err(path(0x93DBD5));
+            break;
         }
     }
     rekey(pr, s, side, k0, e, &mut t)?;
@@ -1812,18 +1858,21 @@ fn mark(pr: &mut Pair, side: Side, cyc: &[(usize, usize)]) -> Result<bool, Strin
             continue;
         }
         let mut qprev = sel(&cyc[0]);
+        let mut all_two = true;
         for d in cyc.iter().rev() {
             let q = sel(d);
             if q == qprev {
                 continue;
             }
             if h[q].flags != 2 {
-                return Err(path(0x93E21E));
+                all_two = false;
+                break;
             }
             qprev = q;
         }
-        if h.iter().any(|x| x.flags == 0) {
-            return Err(path(0x93E24A));
+        // 0x93E25A: a face still unmarked is filled with 3 from this edge
+        if all_two && h.iter().any(|x| x.flags == 0) {
+            fill(h, e, 3)?;
         }
     }
     // 0x93E2B6
@@ -1836,7 +1885,7 @@ fn mark(pr: &mut Pair, side: Side, cyc: &[(usize, usize)]) -> Result<bool, Strin
 /// `0x93DDF0(&out, &hull, &edge, value)` (SecuROM split `[0x244F4B0]` = `0x4FFD0C`, `sub esp, 0x20C`, back
 /// to `0x93DDF6`): a flood fill: from the edge's face (next(e) around to e), every edge gets `value`, and
 /// each face behind an edge whose twin is still 0 is filled the same way (a stack of 0x80 inline
-/// edges). A face edge already 1 or 3 must hold `value` (`0x93DF41`), and 2 is not ported (`0x93DF2E`).
+/// edges). A face edge already 1 or 3 must hold `value` (`0x93DF41`); a 2 stays 2 under 3 (`0x93DF2E`).
 fn fill(h: &mut [Edge], start: usize, value: u16) -> Result<(), String> {
     let mut stack = vec![start];
     while let Some(b) = stack.pop() {
@@ -1845,10 +1894,9 @@ fn fill(h: &mut [Edge], start: usize, value: u16) -> Result<(), String> {
             e = h[e].next as usize;
             match h[e].flags {
                 1 | 3 if h[e].flags != value => return Err(path(0x93DE68)),
-                2 => return Err(path(0x93DE56)),
-                _ => {}
+                2 if value == 3 => {}
+                _ => h[e].flags = value,
             }
-            h[e].flags = value;
             if e == b {
                 break;
             }
@@ -1903,10 +1951,8 @@ fn stitch(pr: &Pair, cyc: &[(usize, usize)]) -> Result<Vec<Edge>, String> {
     let mut out = Vec::new();
     let ml = keep(&pr.l, &mut out)?;
     let mr = keep(&pr.r, &mut out)?;
+    // 0x93D7AE: the array reserves room for 3n more edges (0x88CEA0)
     let n = cyc.len();
-    if out.len() + 3 * n > HULL_INLINE {
-        return Err(path(0x93D7AE));
-    }
     if n == 0 {
         return Err(path(0x93D7C3));
     }
@@ -2672,25 +2718,26 @@ fn triangles(hull: &[Edge]) -> Result<Vec<[u32; 3]>, String> {
     Ok(out)
 }
 
-/// What createConvexGeometry `0x906AD0` leaves that the ctor reads: the geometry's vertices (`+0`) and
-/// the planes (its third argument). Its triangles (`+0xC`, [`triangles`]) have no reader on this path:
-/// `0x4363A0` frees them (`0x436BEA` on).
-struct ConvexGeometry {
-    vertices: Vec<[f32; 4]>,
-    planes: Vec<[f32; 4]>,
+/// What createConvexGeometry `0x906AD0` leaves: the geometry's vertices (`+0`) and triangles (`+0xC`,
+/// [`triangles`]), and the planes (its third argument). The shape ctor reads the vertices and planes; the
+/// inertia computer `0x948370` the vertices and triangles.
+pub(super) struct ConvexGeometry {
+    pub(super) vertices: Vec<[f32; 4]>,
+    pub(super) triangles: Vec<[u32; 3]>,
+    pub(super) planes: Vec<[f32; 4]>,
 }
 
 /// createConvexGeometry `0x906AD0` on `points`: `0x905C00` → `0x93F7C0` ([`sorted_points`],
 /// [`welded_points`], [`hull_loop`], [`validity`]), then [`triangles`] (`0x906B43`) and `0x93D620`
 /// (`0x906BF9`: [`planes`] into the third argument; its face records are freed).
-fn convex_geometry(points: &[[f32; 4]]) -> Result<ConvexGeometry, String> {
+pub(super) fn convex_geometry(points: &[[f32; 4]]) -> Result<ConvexGeometry, String> {
     let sorted = sorted_points(points);
     let mut v = welded_points(points);
     let (h, _) = hull_loop(&mut v)?;
     validity(&sorted, &h, &v)?;
-    triangles(&h)?;
+    let triangles = triangles(&h)?;
     let (planes, _) = planes(&h, &v)?;
-    Ok(ConvexGeometry { vertices: v, planes })
+    Ok(ConvexGeometry { vertices: v, triangles, planes })
 }
 
 // ---------------------------------------------------------------------------------------------------------
