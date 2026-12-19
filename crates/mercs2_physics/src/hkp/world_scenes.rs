@@ -765,3 +765,48 @@ fn a_phantoms_new_filter_info_refilters_its_overlaps() {
     w.step_finish(&mut NoListener);
     assert_eq!((w.pending_operations(), w.phantom(p).references(), cached(&w, p)), (0, 2, vec![qh]));
 }
+
+/// updateCollisionFilterOnEntity `0x8D9FE0(entity, 0, 1)` on a body resting on the ground (the winch's call after
+/// each filter store): a layer the ground's refuses destroys the pair's agent; the old layer back, the re-query's
+/// pair makes it again; a phantom overlapping the body is re-filtered too; under the world lock the update is queued
+/// (operation 0x12) and runs at the unlock. No exe gate: the captures hold no update's before and after.
+#[test]
+fn an_entitys_new_filter_info_refilters_its_agents() {
+    use super::narrowphase::{GroupFilter, OPENING_LEVEL_LAYER_TABLE};
+    use super::phantom::CachingShapePhantom;
+    use super::shape::CapsuleShape;
+    let filter = GroupFilter { layer_table: OPENING_LEVEL_LAYER_TABLE };
+    let mut w = HavokWorld::new(World::default(), CollisionInput::opening_level(), QualityInputs::opening_level(), filter, Broadphase::opening_level());
+    let ground = w.create_entity(RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material(), 2, 0xFFFF), RootShape::Convex(Convex::Vertices(box_hull([0.0; 3], HALF))), 0x000B_0003, 1);
+    assert!(w.add_entity(ground, DO_NOT_ACTIVATE, &mut NoListener));
+    let c = cube(&mut w, [0.0, 0.95, 0.0]);
+    w.set_entity_filter_info(c, 0x0063_0015);
+    assert!(w.add_entity(c, DO_NOT_ACTIVATE, &mut NoListener));
+    assert!(w.narrowphase.find_entry(c, ground).is_some(), "the add's pair made the agent");
+    let at = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.6, 0.0, 0.0];
+    let p = w.create_phantom(CachingShapePhantom::new(RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.4, vertex_a: [0.0, 0.4, 0.0, 0.4], vertex_b: [0.0, -0.4, 0.0, 0.4] })), &at, 0x0064_0015));
+    assert!(w.add_phantom(p, &mut NoListener));
+    let cached = |w: &HavokWorld| w.phantom(p).collision_details().iter().map(|d| d.collidable).collect::<Vec<_>>();
+    let ce = BroadphaseHandle::Entity(c);
+    assert!(cached(&w).contains(&ce));
+
+    w.set_entity_filter_info(c, 0x0000_0019);
+    w.update_collision_filter_on_entity(c, true, true, &mut NoListener);
+    assert!(w.narrowphase.find_entry(c, ground).is_none(), "the refused pair's agent is destroyed");
+    assert!(cached(&w).contains(&ce), "layer 0x19 keeps the phantom's layer 0x15");
+
+    w.set_entity_filter_info(c, 0x0063_0015);
+    w.update_collision_filter_on_entity(c, true, true, &mut NoListener);
+    assert!(w.narrowphase.find_entry(c, ground).is_some(), "the re-query's pair makes the agent again");
+    assert!(cached(&w).contains(&ce));
+
+    let step = w.step_begin(STEP, &mut NoListener);
+    w.apply_actions(&step, &mut |_, _, _| {});
+    let refs = w.entities.bodies[c].references;
+    w.set_entity_filter_info(c, 0x0000_0019);
+    w.update_collision_filter_on_entity(c, true, true, &mut NoListener);
+    assert_eq!((w.pending_operations(), w.entities.bodies[c].references), (1, refs + 1), "queued under the lock");
+    w.step_finish(&mut NoListener);
+    assert_eq!((w.pending_operations(), w.entities.bodies[c].references), (0, refs));
+    assert!(w.narrowphase.find_entry(c, ground).is_none());
+}
