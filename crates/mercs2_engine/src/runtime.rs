@@ -525,7 +525,7 @@ impl GameRuntime {
             }
             // The winch owners' handler `0x445830` takes its records of the helicopter ring in the same pump.
             for rec in gameplay.take_winch_commands() {
-                game.winch_command(&rec);
+                game.winch_command(havok, &rec)?;
             }
             // The HumanStateMachine's event reader (0x4F90C0 at 0x4C9916, after the seat pump), then the AI message
             // ring's logging readers (DEPARTURE: all here, not at their own places in the frame; they only log).
