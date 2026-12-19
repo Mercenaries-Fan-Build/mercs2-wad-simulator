@@ -1922,7 +1922,10 @@ impl GameScriptHost {
         }
         let mut sounds = std::mem::take(&mut self.sounds);
         let (audio, rng) = (self.audio.clone(), self.game_rng.clone());
-        sounds.update_engines(dt, &*self, self.vehicle_engines.as_ref(), &audio.borrow());
+        // `0x5FAA65`: not while the game's time stands (`[0x1538698]`, the sound player's pause).
+        if !audio.borrow().game_paused() {
+            sounds.update_engines(dt, &*self, self.vehicle_engines.as_ref(), &audio.borrow());
+        }
         let mut rec = [[0u32; 4]];
         while self.weapon_events.consume(self.sound_channel, &mut rec) == 1 {
             sounds.weapon_event(rec[0], &*self, &mut audio.borrow_mut(), &mut rng.borrow_mut());
