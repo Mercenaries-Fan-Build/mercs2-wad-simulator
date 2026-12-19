@@ -381,7 +381,8 @@ impl Options {
         } else {
             (false, false)
         };
-        reply.unported.push("0x00616D55 [0x014A25DC] && ![0x014A0D6D]: written by the game states 0x4BE233 / 0x4BF875 / 0x4C1306, not in the port; read as 0 as in the captures (owner: menus)".into());
+        // `0x616D55`'s `[0x14A25DC] && ![0x14A0D6D]` is never true: the image holds 0 and its three writers
+        // (`0x4BE233`, `0x4BF875`, `0x4C1306`) store `bl` after `xor ebx,ebx`.
         if disable_save {
             reply.invoke("disableSave", vec![FlashArg::Bool(true)]);
         }
