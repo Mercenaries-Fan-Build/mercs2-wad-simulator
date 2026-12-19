@@ -49,6 +49,25 @@ pub struct BallSocketChain {
     pub max_error_distance: f32,
 }
 
+impl BallSocketChain {
+    /// The constructor `0x8E8DD0`: no link, tau `[0xB596B0]`, damping 1, cfm `[0xB59954]`, maxErrorDistance
+    /// `[0xB11FD8]`.
+    pub fn new() -> BallSocketChain {
+        BallSocketChain { links: Vec::new(), tau: f32::from_bits(0x3F19_999A), damping: 1.0, cfm: f32::from_bits(0x324C_CCCD), max_error_distance: f32::from_bits(0x3DCC_CCCD) }
+    }
+
+    /// `0x8E8D60`: a link with pivot `a` in its first body and `b` in the next.
+    pub fn add_link(&mut self, a: V3, b: V3) {
+        self.links.push(ChainLink { pivot_a: a, pivot_b: b });
+    }
+}
+
+impl Default for BallSocketChain {
+    fn default() -> BallSocketChain {
+        BallSocketChain::new()
+    }
+}
+
 /// `hkpConstraintChainInstance` (0x40 bytes): `+0x2C` its chained entities (handles of
 /// [`super::Entities::bodies`]), entity A and B (`+0x14`, `+0x18`) the first two; `+0x0C` its data; `+0x38` the action
 /// that holds all its entities in one island (added with it, `0x8DC05F`).
