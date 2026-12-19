@@ -497,9 +497,10 @@ impl Fly<'_> {
         self.forward(0.0);
     }
 
-    /// `0x56CD30`: fly to `to` at `speed` of the most, lifted to the least height over the ground first (`0x56C410`).
-    /// `face` (its third argument) goes on to `0x56C270` (`0x56D43F`, `0x56D471`).
-    fn fly_to(&mut self, to: Vec3, speed: f32, face: bool) {
+    /// `0x56CD30`: fly to `to` at `speed` of the most, lifted to the least height over the ground first (`0x56C410`) when
+    /// `lift_over_ground` (its fourth argument, `0x56CD6F`: 0 skips the call to `0x56CE46`). `face` (its third argument) goes on to
+    /// `0x56C270` (`0x56D43F`, `0x56D471`).
+    fn fly_to(&mut self, to: Vec3, speed: f32, face: bool, lift_over_ground: bool) {
         let f = *self.f;
         let dt = if self.dt > 0.033_333_34 { 0.033_333_34 } else { self.dt };
         let size = f.radius * 2.0;
@@ -507,7 +508,7 @@ impl Fly<'_> {
         let tall = (f.pos.y - self.p.y) + box_tall;
         let lift = tall * 0.5 - (tall - box_tall);
         let from = Vec3::new(f.pos.x, f.pos.y + lift, f.pos.z);
-        let to = self.lifted_over_ground(to);
+        let to = if lift_over_ground { self.lifted_over_ground(to) } else { to };
         let to = Vec3::new(to.x, to.y + lift, to.z);
         let d = to - from;
         let flat2 = d.x * d.x + d.z * d.z;
@@ -542,7 +543,7 @@ impl Fly<'_> {
         let ahead = from + dir * far;
         let reach = (tall * tall + size * size + size * size).sqrt() * 0.5;
         let probe = if 50.0 > far - reach { far - reach } else { 50.0 };
-        let struck = self.probe(from, dir, probe);
+        let struck = self.probe(from, dir, probe, Vec3::new(size, tall, size));
         if struck >= 1.0 && self.p.timers[AVOID] <= 0.0 {
             self.toward(ahead, speed, face);
             return;
@@ -563,14 +564,16 @@ impl Fly<'_> {
     }
 
     /// `0x56C590`: the part of the way `length` along `dir` that is free; nothing is 1.0, and so is a way of no length.
-    /// A strike holds the avoidance for a second (`+0x9C`, `0x56C731`). The exe casts the helicopter's shape, past the
-    /// helicopter and its winch cargo (`+0xBC`: `0x414E80` with both, else `0x414DE0`); DEPARTURE: the port casts a ray
-    /// (the world's ray passes the cargo with the helicopter).
-    fn probe(&mut self, from: Vec3, dir: Vec3, length: f32) -> f32 {
+    /// A strike holds the avoidance for a second (`+0x9C`, `0x56C731`). The cast is the helicopter's box `size` (the
+    /// caller's `+0x84`..`+0x8C`, `0x56D400`), turned as he is (`inner + 0x290`), past the helicopter and its winch cargo
+    /// (`+0xBC`: `0x414E80` with both, else `0x414DE0`).
+    fn probe(&mut self, from: Vec3, dir: Vec3, length: f32, size: Vec3) -> f32 {
         if 0.0 >= length {
             return 1.0;
         }
-        match self.world.ray(from, from + dir * length, RAY_LAYERS, self.f.vehicle) {
+        let both = [self.f.vehicle, self.p.cargo];
+        let ignore = if self.p.cargo != 0 { &both[..] } else { &both[..1] };
+        match self.world.sweep_box(size, self.f.rotation, from, from + dir * length, RAY_LAYERS, ignore) {
             Some(s) => {
                 self.p.timers[AVOID] = 1.0;
                 s.fraction
@@ -708,8 +711,8 @@ impl Fly<'_> {
                     }
                 }
             }
-            // `0x54AD09`: no face (its yaw is `0x54AD90`'s, to the target)
-            self.fly_to(at, 1.0, false);
+            // `0x54AD09`: no face (its yaw is `0x54AD90`'s, to the target), lifted
+            self.fly_to(at, 1.0, false, true);
         } else {
             // `0x54AB70`: another point of the circle, drawn
             self.p.angle = self.world.unit() * TAU;
@@ -856,8 +859,8 @@ pub fn deliver(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal:
         fly.p.flags &= 0xBF;
         let (s, c) = sin_cos(heading_of(f.rotation));
         let ahead = Vec3::new(f.pos.x + s * 1000.0, f.pos.y, f.pos.z + c * 1000.0);
-        // `0x549639`: face (`0x549612`)
-        fly.fly_to(ahead, 1.0, true);
+        // `0x549639`: face (`0x549612`), lifted (`0x5495EF`)
+        fly.fly_to(ahead, 1.0, true, true);
         return Outcome::Goes;
     }
     // `0x549A3B`, `0x549A46` (and `0x549B1C`, `0x549B27`): the press setter twice
@@ -871,8 +874,8 @@ pub fn deliver(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal:
         let far = (dz * dz + dx * dx).sqrt();
         if far > f.radius {
             fly.p.to_heading = heading_of(f.rotation);
-            // `0x549AC6`: face (`0x549AB5`)
-            fly.fly_to(g.at, 1.0, true);
+            // `0x549AC6`: face (`0x549AB5`), not lifted (`0x549AB3`)
+            fly.fly_to(g.at, 1.0, true, false);
             return Outcome::Goes;
         }
         // `0x549AF6`: the goal's own height (`+0xD8`, when its `+0xE8` bit 4 is set) is not read: taken 0
@@ -898,8 +901,8 @@ pub fn deliver(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal:
     let lead = (flat * 0.75).min(50.0);
     let base = Vec3::new(f.pos.x, g.at.y, f.pos.z);
     if flat > 10.0 {
-        // `0x54989A`: face (measured: the copter drop's `0x56C270` calls from `0x56D4D5` carry 1)
-        fly.fly_to(base + way * lead, 1.0, true);
+        // `0x54989A`: face (measured: the copter drop's `0x56C270` calls from `0x56D4D5` carry 1), not lifted (`0x549859`)
+        fly.fly_to(base + way * lead, 1.0, true, false);
     } else {
         // `0x5498B4`: no face (`0x5498AB`)
         fly.toward(g.at, 1.0, false);
@@ -1065,6 +1068,73 @@ mod tests {
         assert_eq!(takeoff(Some(&p), Some(&f), PILOT_KIND, &mut out), Outcome::Done);
     }
 
+    /// The open field with its ground at y 0: a ray down across it strikes there.
+    struct Floor(crate::mind::tests::Field);
+
+    impl MindWorld for Floor {
+        fn throw_wait(&mut self) -> &mut f32 {
+            self.0.throw_wait()
+        }
+        fn free(&mut self, own: u32, other: u32, from: Vec3, to: Vec3) -> bool {
+            self.0.free(own, other, from, to)
+        }
+        fn sees(&mut self, own: u32, other: u32, from: Vec3, to: Vec3) -> bool {
+            self.0.sees(own, other, from, to)
+        }
+        fn in_the_way(&mut self, own: u32, other: u32, from: Vec3, to: Vec3) -> Option<crate::search::Struck> {
+            self.0.in_the_way(own, other, from, to)
+        }
+        fn claim(&mut self, own: u32, c: &crate::cover::Cover, t: f32) -> bool {
+            self.0.claim(own, c, t)
+        }
+        fn claim_seat(&mut self, own: u32, seat: u32, a: f32, b: f32) -> bool {
+            self.0.claim_seat(own, seat, a, b)
+        }
+        fn unit(&mut self) -> f32 {
+            self.0.unit()
+        }
+        fn normal(&mut self, spare: &mut Option<f32>) -> f32 {
+            self.0.normal(spare)
+        }
+        fn draw(&mut self) -> u32 {
+            self.0.draw()
+        }
+        fn unported(&mut self, what: &'static str, at: u32) {
+            self.0.unported(what, at)
+        }
+        fn seat_arc_covers(&mut self, own: u32, target: &crate::mind::Known, scale: f32) -> bool {
+            self.0.seat_arc_covers(own, target, scale)
+        }
+        fn ray(&mut self, from: Vec3, to: Vec3, _: u32, _: u32) -> Option<crate::search::Struck> {
+            (from.y > 0.0 && 0.0 >= to.y).then(|| {
+                let t = from.y / (from.y - to.y);
+                crate::search::Struck { point: (from + (to - from) * t).with_y(0.0), fraction: t, owner: 1, kind: 0 }
+            })
+        }
+        /// An unturned box strikes the ground where its bottom reaches y 0.
+        fn sweep_box(&mut self, size: Vec3, _: Quat, from: Vec3, to: Vec3, layers: u32, ignore: &[u32]) -> Option<crate::search::Struck> {
+            let half = Vec3::Y * (size.y * 0.5);
+            self.ray(from - half, to - half, layers, ignore[0])
+        }
+    }
+
+    /// `0x56CD30`'s fourth argument: lifted, he steers at the point raised to `+0x58` (10 m) over the ground the ray
+    /// `0x56C410` strikes; not lifted (HeliDeliver's `0x54989A`, `0x549AC6`), at the point itself.
+    #[test]
+    fn the_point_is_lifted_over_the_ground_only_when_asked() {
+        let f = HeliFacts { pos: Vec3::new(0.0, 15.0, 0.0), ..alouette() };
+        let pitch = |lift: bool| {
+            let mut world = Floor(crate::mind::tests::field());
+            let mut p = Pilot::new(&f, &mut world);
+            p.update(&f, 1.0 / 60.0, &mut Vec::new(), &mut world);
+            Fly { p: &mut p, f: &f, dt: 1.0 / 60.0, out: &mut Vec::new(), world: &mut world }.fly_to(Vec3::new(0.0, 0.0, -30.0), 1.0, true, lift);
+            p.pitch
+        };
+        let (low, high) = (pitch(false), pitch(true));
+        assert!((low - (-15.0f32 / 30.0).atan()).abs() < 1e-6, "{low}");
+        assert!((high - (-5.0f32 / 30.0).atan()).abs() < 1e-6, "{high}");
+    }
+
     /// `0x56D462`: while the avoidance holds he still flies to the point ahead, turns his steering to the clearer side
     /// of the fan sent the frame before, and sends a new fan of eight rays.
     #[test]
@@ -1079,7 +1149,7 @@ mod tests {
         assert_eq!(p.fan_steer(), -2.0, "the last four are clear: (0 - 1) * 2");
         let heading = p.heading;
         let mut out = Vec::new();
-        Fly { p: &mut p, f: &f, dt: 1.0 / 60.0, out: &mut out, world: &mut world }.fly_to(Vec3::new(0.0, 20.0, -80.0), 1.0, false);
+        Fly { p: &mut p, f: &f, dt: 1.0 / 60.0, out: &mut out, world: &mut world }.fly_to(Vec3::new(0.0, 20.0, -80.0), 1.0, false, true);
         assert_eq!(out.len(), 3, "forward, right and climb to the point ahead: {out:?}");
         assert!(p.fan_sent.is_some_and(|f| f == [1.0; 8]), "nothing struck in the field");
         assert!(p.heading > heading - 1.0 && p.fan.is_some());
