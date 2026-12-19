@@ -14,6 +14,7 @@
 
 use super::contact::{ConstraintModifier, ContactAtom, ContactManager, ContactPointConfirmedEvent, ContactPointProperties, FLAG_NEW, FLAG_PAIRED, INFO_RADIUS_DIRTY};
 use super::entity::{ContactListener, RigidBody};
+use super::chain::{export_chain, solve_chain, ChainInstance, ChainSchema};
 use super::joint::Joint;
 use super::slab::Slab;
 use super::ufloat8;
@@ -224,6 +225,9 @@ pub enum SchemaRecord {
     /// Opcode 0xE (64 B), a motor: [0..3] angA (tagged), [3] 1/K, [4..7] angB, [7] rhs, [8] the most and [9] the
     /// least impulse, [10] the target velocity, [11] tau, [12] damping.
     AngularMotor([f32; 13]),
+    /// Opcode 0x1B, a ball-and-socket chain's record (`0xA251F0`, [`super::chain`]): its links' rows and the factor
+    /// the solve `0xA269D0` runs through; 3 elemTemps a link.
+    BallSocketChain(Box<ChainSchema>),
 }
 
 impl SchemaRecord {
@@ -237,6 +241,7 @@ impl SchemaRecord {
             SchemaRecord::Pair(_) | SchemaRecord::AngularFriction(_) => 2,
             SchemaRecord::Friction { .. } | SchemaRecord::AngularMotor(_) => 3,
             SchemaRecord::Rolling { .. } => 4,
+            SchemaRecord::BallSocketChain(c) => 3 * c.rows.len(),
         }
     }
 }
@@ -1037,6 +1042,8 @@ fn walk(si: &SolverInfo, schema: &[SchemaRecord], acc: &mut [Accumulator], elem:
                 let (a, b) = pair_mut(acc, ia, ib);
                 joint_row(si, record, a, b, &mut elem[e..], first_micro);
             }
+            // `0xA353B3`: the chain's own solve over its own accumulators.
+            SchemaRecord::BallSocketChain(c) => solve_chain(si, c, acc, &mut elem[e..]),
         }
         e += record.elem_temps();
     }
@@ -1105,7 +1112,7 @@ fn integrate_accumulator(si: &SolverInfo, a: &mut Accumulator, g: [f32; 4], last
 /// Jsum of a row in the export (`0xA3D2CF`–`0xA3D41C`): the row's Jacobian dotted with the final sums:
 /// per lane dl = f32(ΣvA − ΣvB), pa = f32(a·ΣωA), pb = f32(b·ΣωB), t = f32(f32(lin·dl) + f32(pb + pa)) (the
 /// rolling row t = f32(pb + pa)); Jsum = f32((t_y + t_x) + t_z).
-fn jsum(a: &Accumulator, b: &Accumulator, lin: Option<&[f32]>, ang_a: &[f32], ang_b: &[f32]) -> f32 {
+pub(crate) fn jsum(a: &Accumulator, b: &Accumulator, lin: Option<&[f32]>, ang_a: &[f32], ang_b: &[f32]) -> f32 {
     let (sa, sb) = (a.sum_angular_velocity(), b.sum_angular_velocity());
     let t = [0, 1, 2].map(|k| {
         let pa = st(ld(ang_a[k]) * ld(sa[k]));
@@ -1163,7 +1170,7 @@ fn joint_result(record: &SchemaRecord, a: &Accumulator, b: &Accumulator, elem: &
 /// row's position memory f32(rhs·dt − Jsum·T4) (one store; angular rows, `0xA3D60A`, `0xA3D611`), times the scale of the
 /// last walk for friction (`0xA3D708`) and the motor, whose rhs is first moved by the target it walked (`0xA3D6EB`),
 /// or f32(f32(rhs·kN) − f32(Jsum·T4)) for a ball-and-socket row (`0xA3D2C4`).
-pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord], acc: &[Accumulator], managers: &mut Slab<ContactManager>, joints: &mut Slab<Joint>) -> Vec<ImpulseLimitBreach> {
+pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord], acc: &[Accumulator], managers: &mut Slab<ContactManager>, joints: &mut Slab<Joint>, chains: &mut Slab<ChainInstance>) -> Vec<ImpulseLimitBreach> {
     let dt = ld(step.substep_delta_time);
     let kn = st(ld(si.damp_div_tau) * dt);
     let kf = st(ld(si.damp_div_friction_tau) * dt);
@@ -1245,6 +1252,7 @@ pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord
                 let (impulse, memory) = joint_result(record, &acc[ia], &acc[ib], &elem[e..], (dt, kn, t4));
                 joints[joint_of].runtime.set_result(&mut result, impulse, memory);
             }
+            SchemaRecord::BallSocketChain(c) => export_chain(c, acc, &elem[e..], step.substep_delta_time, t4, &mut chains[c.chain].runtime),
         }
         e += record.elem_temps();
     }
@@ -1441,7 +1449,7 @@ mod tests {
             }
             let mut managers = Slab::default();
             managers.insert(m);
-            export(si, &step, &elem, &schema, &acc, &mut managers, &mut Slab::default());
+            export(si, &step, &elem, &schema, &acc, &mut managers, &mut Slab::default(), &mut Slab::default());
             assert_eq!(managers[0].atom.properties[0].impulse, elem[0]);
         }
     }
