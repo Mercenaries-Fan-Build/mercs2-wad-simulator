@@ -5,9 +5,9 @@
 //!
 //! * **RunFrame `FUN_00630ef0`** — the 9-stage per-frame order (QPC dt → device-reinit gate →
 //!   timestep compute → fixed accumulator drain → master update → render → frame-time end →
-//!   vsync/cap → present). The host loop (winit) executes those stages in order; this module owns the
-//!   two pieces that are engine policy rather than platform glue: the fixed-sim [`crate::Time`]
-//!   accumulator (stages 3–4) and the [`LayerStack`] master update (stage 5).
+//!   vsync/cap → present). The host loop (winit) executes those stages in order; the engine policy
+//!   in them is the frame clock [`crate::Time`] (stage 3, one step a frame on the frame's measured
+//!   time) and this module's [`LayerStack`] master update (stage 5).
 //! * **The master tick `FUN_004c14f0 → FUN_004c15e0`** — a 5-slot application-layer stack ticked in
 //!   fixed index order 0→4. `cur` boots at 0 and climbs to `target` (= 4, the in-game/ECS mode),
 //!   firing an enter transition per slot; the top layer's `Update` ticks the gameplay systems.
