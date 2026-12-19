@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use mercs2_formats::gfx_def::Matrix;
+use mercs2_formats::gfx_def::{Matrix, MovieDef};
 
 use crate::stage::{Child, ClipId, Item, Movie, Node};
 
@@ -65,9 +65,9 @@ pub enum Kind {
     Native(Native),
     /// Milliseconds since the epoch.
     Date(f64),
-    /// A `flash.display.BitmapData`: the exported image character it holds (retail keeps the
-    /// resource at `GASBitmapData +0x30`, `FUN_007b5990`).
-    Bitmap(u16),
+    /// A `flash.display.BitmapData`: the level whose movie exported it and the image character it
+    /// holds (retail keeps the resource at `GASBitmapData +0x30`, `FUN_007b5990`).
+    Bitmap(u16, u16),
 }
 
 pub struct ObjectData {
@@ -272,6 +272,18 @@ pub struct Player {
     depth: u32,
     budget: u64,
     random: u64,
+    /// `loadMovie` requests waiting for the next advance: the level and the url, empty to unload.
+    loads: Vec<(u16, String)>,
+    /// The level of the clip whose script is running, whose definition the natives read.
+    pub level_now: u16,
+}
+
+/// A host's file opener: the movie definition a `loadMovie` url names.
+pub type MovieOpener<'a> = &'a mut dyn FnMut(&str) -> Result<Rc<MovieDef>, String>;
+
+/// The level a `loadMovie` target names: `_level<N>`.
+fn level_target(target: &str) -> Option<u16> {
+    target.strip_prefix("_level")?.parse().ok()
 }
 
 /// A text field on stage ([`Player::text_fields`]).
@@ -346,6 +358,8 @@ impl Player {
             depth: 0,
             budget: MAX_ACTIONS,
             random: 0x2545_F491_4F6C_DD1D,
+            loads: Vec::new(),
+            level_now: 0,
         };
         crate::builtins::install(&mut player);
         player.run_queued()?;
@@ -423,7 +437,7 @@ impl Player {
 
     fn clip_path(&self, clip: ClipId) -> Result<String, String> {
         match self.movie.child_of(clip)? {
-            None => Ok("_level0".into()),
+            None => Ok(format!("_level{}", self.movie.level_of(clip)?)),
             Some((parent, depth)) => {
                 let name = self.movie.clip(parent)?.children[&depth].name.clone().unwrap_or_default();
                 Ok(format!("{}.{name}", self.clip_path(parent)?))
@@ -495,9 +509,13 @@ impl Player {
                 Some((p, _)) => Value::Clip(p),
                 None => Value::Undefined,
             },
-            "_root" => Value::Clip(self.movie.root),
+            "_root" => match target {
+                Value::Clip(id) => Value::Clip(self.movie.root_of(*id)?),
+                Value::Field(p, _) => Value::Clip(self.movie.root_of(*p)?),
+                _ => Value::Clip(self.movie.root),
+            },
             "_global" => Value::Object(self.global.clone()),
-            "_level0" => Value::Clip(self.movie.root),
+            n if level_target(n).is_some() => self.level_value(n),
             "_xmouse" | "_ymouse" => {
                 let at = self.global_to_local(target)?.apply(self.mouse[0] * 20.0, self.mouse[1] * 20.0);
                 Value::Number(at[(name == "_ymouse") as usize] as f64 / 20.0)
@@ -533,7 +551,7 @@ impl Player {
         // A text field's size is its box: the text keeps its scale, the box's right or bottom edge moves.
         if (name == "_width" || name == "_height") && matches!(target, Value::Field(..)) {
             let child = self.field(parent, depth)?.clone();
-            let mut box_ = self.movie.edit_text(&child)?.bounds;
+            let mut box_ = self.movie.edit_text(parent, &child)?.bounds;
             let m = child.matrix;
             let (scale, lo, hi) = if name == "_width" { ((m.a * m.a + m.b * m.b).sqrt(), 0, 1) } else { ((m.c * m.c + m.d * m.d).sqrt(), 2, 3) };
             if scale > 0.0 {
@@ -620,7 +638,7 @@ impl Player {
                 let child = self.field(*p, *d)?.clone();
                 match &child.node {
                     Node::Text(_) => {
-                        let bounds = self.movie.edit_text(&child)?.bounds;
+                        let bounds = self.movie.edit_text(*p, &child)?.bounds;
                         let m = child.matrix;
                         let corners = [(bounds[0], bounds[2]), (bounds[1], bounds[3])].map(|(x, y)| m.apply(x as f32, y as f32));
                         return Ok([corners[0][0], corners[1][0], corners[0][1], corners[1][1]]);
@@ -756,10 +774,23 @@ impl Player {
         Ok(())
     }
 
+    /// `_level<N>`: the root of the movie in that level, `undefined` when none is loaded there.
+    fn level_value(&self, name: &str) -> Value {
+        match level_target(name).and_then(|n| self.movie.level_root(n)) {
+            Some(root) => Value::Clip(root),
+            None => Value::Undefined,
+        }
+    }
+
+    /// The `_root` of a script running on `clip`: its level's root.
+    fn root_for(&self, clip: ClipId) -> ClipId {
+        self.movie.root_of(clip).unwrap_or(self.movie.root)
+    }
+
     /// Resolve a `/a/b:c` or `a.b.c` path to the value it names.
     fn resolve_path(&mut self, frame: &Activation, path: &str) -> Result<Value, String> {
         if let Some(rest) = path.strip_prefix('/') {
-            let mut at = Value::Clip(self.movie.root);
+            let mut at = Value::Clip(self.root_for(frame.clip));
             for part in rest.split(['/', ':', '.']).filter(|p| !p.is_empty()) {
                 at = self.get_member(&at, part)?;
             }
@@ -786,7 +817,8 @@ impl Player {
         match name {
             "this" => return Ok(frame.this.clone()),
             "_global" => return Ok(Value::Object(self.global.clone())),
-            "_root" | "_level0" => return Ok(Value::Clip(self.movie.root)),
+            "_root" => return Ok(Value::Clip(self.root_for(frame.clip))),
+            n if level_target(n).is_some() => return Ok(self.level_value(n)),
             _ => {}
         }
         for scope in frame.scope.iter().rev() {
@@ -865,7 +897,7 @@ impl Player {
             match &child.node {
                 Node::Clip(c) => self.collect_fields(*c, out)?,
                 Node::Text(text) => {
-                    let def = self.movie.edit_text(child)?;
+                    let def = self.movie.edit_text(clip, child)?;
                     let name = child.name.clone().unwrap_or_else(|| format!("<depth {depth}>"));
                     out.push(FieldInfo {
                         parent: clip,
@@ -897,7 +929,7 @@ impl Player {
     fn assign_path(&mut self, frame: &Activation, path: &str, value: Value) -> Result<(), String> {
         match path.rfind(['.', ':', '/']) {
             Some(at) if at > 0 || path.starts_with('/') => {
-                let owner = if at == 0 { Value::Clip(self.movie.root) } else { self.resolve_path(frame, &path[..at])? };
+                let owner = if at == 0 { Value::Clip(self.root_for(frame.clip)) } else { self.resolve_path(frame, &path[..at])? };
                 self.set_member(&owner, &path[at + 1..], value)
             }
             _ => self.assign(frame, path, value),
@@ -950,7 +982,7 @@ impl Player {
             Some(flags) => {
                 let mut r = 1;
                 let parent = self.get_member(&Value::Clip(script.clip), "_parent").unwrap_or(Value::Undefined);
-                let root = Value::Clip(self.movie.root);
+                let root = Value::Clip(self.root_for(script.clip));
                 let global = Value::Object(self.global.clone());
                 // The register-preload order of `DefineFunction2`.
                 let preload = [
@@ -1200,6 +1232,39 @@ impl Player {
         Ok(if x.is_nan() || y.is_nan() { Value::Undefined } else { Value::Bool(x < y) })
     }
 
+    /// `getURL url target`: an FSCommand, or `loadMovieNum` into `_level<N>` (an empty url unloads that
+    /// level). The load waits for the next [`Self::advance`], as GFx's load queue does. Any other
+    /// target is not handled.
+    fn get_url(&mut self, url: &str, target: &str) -> Result<bool, String> {
+        if self.fscommand(url, target)? {
+            return Ok(true);
+        }
+        let Some(level) = level_target(target) else { return Ok(false) };
+        self.loads.push((level, url.to_string()));
+        Ok(true)
+    }
+
+    /// Run the queued `loadMovieNum` requests: each level gets its movie, placed at its first frame with
+    /// that frame's scripts run and its clips' `onLoad` sent. The levels loaded.
+    fn process_loads(&mut self, open: MovieOpener) -> Result<Vec<u16>, String> {
+        let mut loaded = Vec::new();
+        for (level, url) in std::mem::take(&mut self.loads) {
+            if url.is_empty() {
+                self.movie.unload(level)?;
+                continue;
+            }
+            let def = open(&url).map_err(|e| format!("loadMovie({url}, _level{level}): {e}"))?;
+            let root = self.movie.load(level, def)?;
+            self.run_queued()?;
+            for clip in self.clips_under(root)? {
+                self.clip_event(clip, "onLoad")?;
+                self.run_queued()?;
+            }
+            loaded.push(level);
+        }
+        Ok(loaded)
+    }
+
     /// `getURL "FSCommand:<command>" <argument>`. The host's handler runs here, inside the action, as
     /// GFx calls its `FSCommandHandler`: the functions it asks for run before the next action does.
     fn fscommand(&mut self, url: &str, target: &str) -> Result<bool, String> {
@@ -1243,7 +1308,18 @@ impl Player {
         Ok(if matches!(made, Value::Object(_)) { made } else { this })
     }
 
+    /// Run `frame` with the level of its clip as the one natives read definitions from.
     fn run(&mut self, frame: &mut Activation) -> Result<Value, String> {
+        let outer = self.level_now;
+        if let Ok(level) = self.movie.level_of(frame.clip) {
+            self.level_now = level;
+        }
+        let result = self.run_frame(frame);
+        self.level_now = outer;
+        result
+    }
+
+    fn run_frame(&mut self, frame: &mut Activation) -> Result<Value, String> {
         let code = frame.code.clone();
         let mut stack: Vec<Value> = Vec::new();
         while frame.pc < frame.end {
@@ -1535,7 +1611,7 @@ impl Player {
                     let mut parts = body.split(|b| *b == 0);
                     let url = String::from_utf8_lossy(parts.next().unwrap_or(&[])).into_owned();
                     let target = String::from_utf8_lossy(parts.next().unwrap_or(&[])).into_owned();
-                    if !self.fscommand(&url, &target)? {
+                    if !self.get_url(&url, &target)? {
                         return Err(format!("GetURL {url} {target}"));
                     }
                 }
@@ -1580,7 +1656,7 @@ impl Player {
                     let target = Self::pop(&mut stack);
                     let url = Self::pop(&mut stack);
                     let (url, target) = (self.to_text(&url)?, self.to_text(&target)?);
-                    if !self.fscommand(&url, &target)? {
+                    if !self.get_url(&url, &target)? {
                         return Err(format!("GetURL2 {url} {target}"));
                     }
                 }
@@ -1686,7 +1762,11 @@ impl Player {
     fn button_under_mouse(&mut self) -> Result<Option<ClipId>, String> {
         const HANDLERS: [&str; 6] = ["onPress", "onRelease", "onReleaseOutside", "onRollOver", "onRollOut", "onDragOut"];
         let mut order = Vec::new();
-        self.clips_back_to_front(self.movie.root, true, &mut order)?;
+        for level in self.movie.level_numbers() {
+            if let Some(root) = self.movie.level_root(level) {
+                self.clips_back_to_front(root, true, &mut order)?;
+            }
+        }
         let [x, y] = [self.mouse[0] * 20.0, self.mouse[1] * 20.0];
         for clip in order.into_iter().rev() {
             let vars = self.vars(clip);
@@ -1752,9 +1832,20 @@ impl Player {
         (self.last_key, self.last_ascii)
     }
 
-    /// Every live clip, parents first.
+    /// Every live clip of every level, lowest level first, parents first.
     fn all_clips(&self) -> Result<Vec<ClipId>, String> {
-        let mut out = vec![self.movie.root];
+        let mut out = Vec::new();
+        for level in self.movie.level_numbers() {
+            if let Some(root) = self.movie.level_root(level) {
+                out.extend(self.clips_under(root)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `root` and every clip under it, parents first.
+    fn clips_under(&self, root: ClipId) -> Result<Vec<ClipId>, String> {
+        let mut out = vec![root];
         let mut i = 0;
         while i < out.len() {
             for child in self.movie.clip(out[i])?.children.values() {
@@ -1782,9 +1873,16 @@ impl Player {
 
     /// One frame: `dt` milliseconds of movie time.
     pub fn advance(&mut self, dt: f64) -> Result<(), String> {
+        self.advance_with(dt, &mut |_| Err("this host opens no movie files".to_string()))
+    }
+
+    /// [`Self::advance`], with `open` answering the `loadMovie` requests made since the last one; they
+    /// load first, as GFx runs its load queue at the start of an advance.
+    pub fn advance_with(&mut self, dt: f64, open: MovieOpener) -> Result<(), String> {
+        let loaded = self.process_loads(open)?;
         self.now += dt;
         self.interval_due()?;
-        self.movie.advance()?;
+        self.movie.advance_except(&loaded)?;
         self.run_queued()?;
         for clip in self.all_clips()? {
             self.clip_event(clip, "onEnterFrame")?;
@@ -2106,6 +2204,69 @@ mod tests {
         p.run_action(0, Rc::new(label)).expect("run");
         assert_eq!(p.movie.clip(0).expect("root").frame, 1);
         assert!(!p.movie.clip(0).expect("root").playing);
+    }
+
+    fn get_url(code: &mut Vec<u8>, url: &str, target: &str) {
+        let body = [url.as_bytes(), &[0], target.as_bytes(), &[0]].concat();
+        code.push(0x83);
+        code.extend((body.len() as u16).to_le_bytes());
+        code.extend(body);
+    }
+
+    /// The PDA's topbar loads each page into `_level1` and the page reads the topbar's variables through
+    /// `_level0`: the load waits for the next advance, the page's `_root` is its own level, and an
+    /// empty url takes the level away.
+    #[test]
+    fn a_movie_loaded_into_a_level_reads_level0_and_keeps_its_own_root() {
+        let mut page = Vec::new();
+        set_var(&mut page, "_level0.got", |c| {
+            push_str(c, "_level0.v");
+            c.push(0x1C);
+        });
+        set_var(&mut page, "_root.mine", |c| push_num(c, 1));
+        let mut page_def = MovieDef::default();
+        page_def.timeline.frames = vec![vec![Control::Action(page)]];
+        let page_def = Rc::new(page_def);
+
+        let mut code = Vec::new();
+        set_var(&mut code, "v", |c| push_num(c, 7));
+        get_url(&mut code, "page.swf", "_level1");
+        set_var(&mut code, "seenEarly", |c| {
+            push_str(c, "_level1");
+            c.push(0x1C);
+        });
+        let mut p = player(vec![vec![Control::Action(code)]]);
+        let mut asked = Vec::new();
+        let mut open = |url: &str| {
+            asked.push(url.to_string());
+            Ok(page_def.clone())
+        };
+        assert!(matches!(get(&mut p, "seenEarly"), Value::Undefined), "the load waits for the next advance");
+        assert_eq!(p.movie.level_root(1), None);
+
+        p.advance_with(16.0, &mut open).expect("advance");
+        assert_eq!(asked, ["page.swf"]);
+        let page_root = p.movie.level_root(1).expect("the page is in _level1");
+        assert_eq!(num(get(&mut p, "got")), 7.0, "the page read _level0.v");
+        assert_eq!(num(p.get_member(&Value::Clip(page_root), "mine").unwrap()), 1.0, "its _root is _level1");
+        assert!(matches!(get(&mut p, "mine"), Value::Undefined));
+        assert_eq!(p.clip_path(page_root).unwrap(), "_level1");
+
+        let mut unload = Vec::new();
+        get_url(&mut unload, "", "_level1");
+        let root = p.movie.root;
+        p.run_action(root, Rc::new(unload)).expect("run");
+        p.advance(16.0).expect("advance");
+        assert_eq!(p.movie.level_root(1), None);
+        assert!(!p.movie.exists(page_root));
+    }
+
+    #[test]
+    fn a_load_with_no_file_opener_stops_the_advance() {
+        let mut code = Vec::new();
+        get_url(&mut code, "page.swf", "_level1");
+        let mut p = player(vec![vec![Control::Action(code)]]);
+        assert!(p.advance(16.0).is_err());
     }
 
     #[test]
