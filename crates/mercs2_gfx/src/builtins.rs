@@ -562,12 +562,14 @@ fn bitmap_load(p: &mut Player, _: &Value, args: &[Value]) -> Result<Value, Strin
     if scheme("img://") || scheme("imgps://") {
         return Err(format!("loadBitmap({linkage}): the host image callback is not built"));
     }
-    let def = &p.movie.def;
+    // The movie of the level whose script calls it.
+    let level = p.level_now;
+    let def = p.movie.level_def(level).ok_or_else(|| format!("loadBitmap({linkage}): _level{level} is not loaded"))?;
     let image = def.exports.get(&*linkage).copied().filter(|id| matches!(def.characters.get(id), Some(Character::Image(_))));
     Ok(match image {
         Some(id) => {
             let bitmap = p.new_object();
-            bitmap.0.borrow_mut().kind = Kind::Bitmap(id);
+            bitmap.0.borrow_mut().kind = Kind::Bitmap(level, id);
             Value::Object(bitmap)
         }
         None => Value::Null,
@@ -596,7 +598,7 @@ fn field_set_image_subs(p: &mut Player, this: &Value, args: &[Value]) -> Result<
         }
     };
     for (index, element) in elements.iter().enumerate() {
-        let Some(sub) = image_sub(p, &name, index, element)? else { continue };
+        let Some(sub) = image_sub(p, p.movie.level_of(parent)?, &name, index, element)? else { continue };
         let subs = &mut p.field_mut(parent, depth)?.image_subs;
         // `FUN_007e5000`: a key that starts with one already in is dropped.
         if subs.iter().any(|s| sub.key.starts_with(&s.key)) {
@@ -616,7 +618,7 @@ fn field_set_image_subs(p: &mut Player, this: &Value, args: &[Value]) -> Result<
 
 /// One element of `setImageSubstitutions`, checked in retail's order (`FUN_007a81e0`); `None` when it
 /// is left out.
-fn image_sub(p: &mut Player, name: &str, index: usize, element: &Value) -> Result<Option<ImageSub>, String> {
+fn image_sub(p: &mut Player, field_level: u16, name: &str, index: usize, element: &Value) -> Result<Option<ImageSub>, String> {
     if !matches!(element, Value::Object(_) | Value::Clip(_) | Value::Field(..)) {
         return Ok(None);
     }
@@ -637,13 +639,17 @@ fn image_sub(p: &mut Player, name: &str, index: usize, element: &Value) -> Resul
     }
     let image = match p.get_member(element, "image")? {
         Value::Object(o) => match o.0.borrow().kind {
-            Kind::Bitmap(id) => Some(id),
+            Kind::Bitmap(level, id) => Some((level, id)),
             _ => None,
         },
         _ => None,
     };
-    let Some(image) = image else { return fail(p, "'image' is not specified or not a BitmapData") };
-    let Some(Character::Image(info)) = p.movie.def.characters.get(&image) else {
+    let Some((level, image)) = image else { return fail(p, "'image' is not specified or not a BitmapData") };
+    if level != field_level {
+        return Err(format!("{name}.setImageSubstitutions(): a BitmapData of _level{level} in a field of _level{field_level}; the field draws with its own level's images"));
+    }
+    let def = p.movie.level_def(level).ok_or_else(|| format!("a BitmapData of _level{level}, which is not loaded"))?;
+    let Some(Character::Image(info)) = def.characters.get(&image) else {
         return Err(format!("a BitmapData holds character {image}, which is not an image"));
     };
     let natural = [info.width as f32 * 20.0, info.height as f32 * 20.0];
@@ -665,8 +671,8 @@ fn image_sub(p: &mut Player, name: &str, index: usize, element: &Value) -> Resul
 
 pub fn field_get(p: &mut Player, parent: usize, depth: i32, name: &str) -> Result<Value, String> {
     let child = p.field(parent, depth)?.clone();
-    let def = match p.movie.def.characters.get(&child.character) {
-        Some(Character::EditText(_)) => Some(p.movie.edit_text(&child)?),
+    let def = match p.movie.def_of(parent)?.characters.get(&child.character) {
+        Some(Character::EditText(_)) => Some(p.movie.edit_text(parent, &child)?),
         _ => None,
     };
     Ok(match (name, &child.node) {
@@ -678,7 +684,7 @@ pub fn field_get(p: &mut Player, parent: usize, depth: i32, name: &str) -> Resul
         ("variable", _) => Value::Str(def.map_or(String::new(), |d| d.variable).as_str().into()),
         ("textWidth" | "textHeight", Node::Text(text)) => {
             let field = def.ok_or("a text field without its definition")?;
-            let Some(font) = p.movie.font_of(&field)? else {
+            let Some(font) = p.movie.font_of(parent, &field)? else {
                 p.movie.fontless = true;
                 return Ok(Value::Number(0.0));
             };
@@ -720,8 +726,8 @@ fn fit_field(p: &mut Player, parent: usize, depth: i32) -> Result<(), String> {
     };
     let child = p.field(parent, depth)?.clone();
     let Node::Text(text) = &child.node else { return Ok(()) };
-    let field = p.movie.edit_text(&child)?;
-    let Some(font) = p.movie.font_of(&field)? else {
+    let field = p.movie.edit_text(parent, &child)?;
+    let Some(font) = p.movie.font_of(parent, &field)? else {
         p.movie.fontless = true;
         return Ok(());
     };
@@ -925,7 +931,7 @@ mod tests {
     fn load_bitmap_finds_an_exported_image_and_nothing_else() {
         let (mut p, _) = player();
         let Value::Object(o) = load(&mut p, "flag") else { panic!("a BitmapData") };
-        assert!(matches!(o.0.borrow().kind, Kind::Bitmap(5)));
+        assert!(matches!(o.0.borrow().kind, Kind::Bitmap(0, 5)));
         assert!(matches!(load(&mut p, "nope"), Value::Null));
         assert!(matches!(bitmap_load(&mut p, &Value::Undefined, &[]).expect("no argument"), Value::Null));
         assert!(bitmap_load(&mut p, &Value::Undefined, &[Value::Str("img://flag".into())]).is_err(), "no host image callback");
