@@ -191,6 +191,8 @@ pub enum Effect {
     Display { width: u32, height: u32, refresh: u32, present_immediate: bool },
     /// The keyboard binds were saved: the game reads `[Actions1]`/`[Actions2]` again.
     Bindings,
+    /// `pauseSave`'s `[[0x01175D3C]+0x10]`, what `Sys.TutorialsEnabled` reads.
+    Tutorials(bool),
 }
 
 /// What one command asks of the engine.
@@ -204,18 +206,18 @@ pub struct Reply {
 }
 
 /// What `loadPauseMenuVariables` reads from the profile manager (`[0x01176054]`) and the network
-/// session (`[0x01176170]`), as all five captures hold them (`b2_dr_profile_fields_vals.txt`):
-/// `+0x10` online 0, `+0xB5` accept 2; session `+0x158` 1 with `[0xDFBD78]` 1 and `[0xDFBD77]` 0;
-/// player 2's name `+0xF0E5` empty.
+/// manager (`[0x01176170]`), which the port does not have, as all five captures and the original in the
+/// rig hold them (`b2_dr_profile_fields_vals.txt`, `b2_pause_values_mem.tsv`): `+0x10` online 0, `+0xB5`
+/// accept 2, `+0x158` 1, player 2's name `+0xF0E5` empty.
 const SESSION_ONLINE: bool = false;
 const SESSION_ACCEPT: u8 = 2;
-const SESSION_HOST: bool = true;
-const SESSION_CLIENT: bool = false;
+const SESSION_158: bool = true;
 const SESSION_PLAYER2: &str = "";
 /// `[0x00BEB958]`.
 const MAXIMUM_PROFILES: f64 = 200.0;
-/// `[0x00B9B700]`: a 1..20 step to the slider's 0..100.
+/// `[0x00B9B700]`: a 1..20 step to the slider's 0..100, and `[0x00B9854C]` back.
 const STEP_TO_SLIDER: f32 = 5.0;
+const SLIDER_TO_STEP: f32 = 0.2;
 
 impl Reply {
     pub(crate) fn invoke(&mut self, name: &'static str, args: Vec<FlashArg>) {
@@ -249,6 +251,8 @@ pub struct Options {
     /// `[0x00CFBC19]`: `loadPauseMenuVariables` runs once per arming (`.data` 1; `SetFlashPauseMenu`
     /// sets it at `0x5BB6CB`).
     pause_variables_armed: bool,
+    /// `[0xDFBD78]` server and `[0xDFBD77]` client, the script host's `Net` state ([`Self::set_net`]).
+    net: (bool, bool),
 }
 
 /// `ShaderLevel` as the exe keeps it: the whole dword tested for non-zero (`0x753842`).
@@ -286,7 +290,18 @@ impl Options {
             device: None,
             controls: crate::controls::Controls::load(vz_wad, strings)?,
             pause_variables_armed: true,
+            net: (false, false),
         })
+    }
+
+    /// The session's server and client flags, before a command reads them.
+    pub fn set_net(&mut self, server: bool, client: bool) {
+        self.net = (server, client);
+    }
+
+    /// A string of the movies' table by its key hash (`0x464230`).
+    pub fn string(&self, key: u32) -> Option<&str> {
+        self.controls.string(key)
     }
 
     /// `SetFlashPauseMenu`'s `0x5BB6CB`.
@@ -536,12 +551,12 @@ impl Options {
         reply.invoke("LTIVideoSetVideoViewDistance", vec![num(self.live.view_distance as u32)]);
         reply.invoke("maximumProfiles", vec![num(MAXIMUM_PROFILES)]);
         reply.invoke("player2Name", vec![FlashArg::Text(SESSION_PLAYER2.into())]);
-        reply.invoke("multiplayerHost", vec![FlashArg::Bool(SESSION_HOST)]);
-        reply.invoke("multiplayerClient", vec![FlashArg::Bool(SESSION_CLIENT)]);
+        reply.invoke("multiplayerHost", vec![FlashArg::Bool(SESSION_158 && self.net.0)]);
+        reply.invoke("multiplayerClient", vec![FlashArg::Bool(SESSION_158 && self.net.1)]);
         reply.invoke("LTIServerOnline", vec![FlashArg::Bool(SESSION_ONLINE)]);
         reply.invoke("LTIServerAccept", vec![num(SESSION_ACCEPT)]);
         reply.unported.push(
-            "0x005C3A5E..0x005C3B80 loadPauseMenuVariables: the profile manager [0x01176054] +0x10/+0xB5 and the network session [0x01176170] +0x158/+0xF0E5 (owners: profile and saves, network) are sent as the captures hold them".into(),
+            "0x005C3A5E..0x005C3B80 loadPauseMenuVariables: the profile manager [0x01176054] +0x10/+0xB5 and the network manager [0x01176170] +0x158/+0xF0E5 (owners: profile and saves, network) are not in the port; their single-player values are sent".into(),
         );
         reply.invoke("serverFriendlyFire", vec![FlashArg::Bool(self.committed.friendly_fire)]);
         self.live.joy_sense = (self.controls.joy_step() * 5) as u8;
@@ -760,6 +775,73 @@ impl Options {
                 self.committed.joy_sense = (self.controls.joy_step() * 5) as u8;
                 self.live = self.committed;
             }
+            // `0x5C45CF..0x5C46B9`: the devices and the game take what changed, then the commit
+            // (`FUN_0074C7A0` on live) and the mouse and joystick saves (`FUN_004FD930`, `FUN_004FBF20`).
+            ("pauseSave", _) => {
+                let (live, committed) = (self.live, self.committed);
+                if live.joy_sense != committed.joy_sense {
+                    self.controls.set_joy_step((live.joy_sense as f32 * SLIDER_TO_STEP) as i32);
+                }
+                if live.mouse_invert != committed.mouse_invert {
+                    self.controls.set_mouse_invert(live.mouse_invert);
+                }
+                if live.mouse_sense != committed.mouse_sense {
+                    self.controls.set_mouse_step(live.mouse_sense.max(1) as i32);
+                }
+                if live.subtitles != committed.subtitles {
+                    reply.unported.push(format!("0x005C465F pauseSave: [[0x01175D3C]+0x11] = {} is what Sys.SubtitlesEnabled (0x5E5FE0) reads; the port's binding answers true (owner: script host)", committed.subtitles));
+                }
+                if live.tutorials != committed.tutorials {
+                    reply.effects.push(Effect::Tutorials(committed.tutorials));
+                }
+                if live.joy_invert != committed.joy_invert {
+                    reply.unported.push(format!("0x005C4685 pauseSave: [[0x011761B0]+0x1EC9] = {}; its one reader 0x4FBF2B reads [ecx+0x1EC9] with ecx left by this caller", committed.joy_invert));
+                }
+                reply.unported.push(format!("0x005C4698 pauseSave: the game's autosave flag [0x00CFFBD2] = {} (owner: profile and saves)", live.autosave));
+                self.committed = self.live;
+                self.in_use = self.mode_for_committed()?;
+                let r = self.committed;
+                reply.effects.push(Effect::Display { width: r.width, height: r.height, refresh: r.refresh, present_immediate: r.present_immediate });
+                self.controls.save_mouse()?;
+                self.controls.save_joystick()?;
+            }
+            // `0x5C46D5..0x5C478B`: the gamma and the three volumes go back to the committed ones.
+            ("pauseCancel", _) => {
+                let (live, committed) = (self.live, self.committed);
+                if live.gamma != committed.gamma {
+                    reply.effects.push(Effect::Gamma(committed.gamma));
+                }
+                for (category, now, saved) in [("sfx", live.sfx, committed.sfx), ("music", live.music, committed.music), ("vo", live.dialog, committed.dialog)] {
+                    if now != saved {
+                        reply.effects.push(volume(category, saved as u8 as i32));
+                    }
+                }
+            }
+            // The pause's own value keys (`b2_dec_5c37e0.txt:796-1073`).
+            ("gameInvertVar", _) => self.live.joy_invert = truth(),
+            ("gameSensitivityVar", _) => self.live.joy_sense = number() as u8,
+            ("gameRumbleVar", _) => self.live.rumble = truth(),
+            ("videoModeVar", _) => self.current.hi = (self.current.hi & 0x00FF_FFFF) | (truth() as u32) << 24,
+            ("videoGammaVar", _) => {
+                self.live.gamma = number();
+                reply.effects.push(Effect::Gamma(self.live.gamma));
+            }
+            ("videoAntiAliasLevel" | "controlsJoySensVar", _) => {}
+            ("advvideo1Var", _) => {
+                self.committed.water_effects = truth();
+                self.live.water_effects = truth();
+            }
+            ("advvideoSkyDetailVar", _) => self.live.sky_detail = number().clamp(0, 2) as u8,
+            ("advvideoWaterDetailVar", _) => self.live.water_detail = number().clamp(0, 2) as u8,
+            ("advvideoEnableShadowsVar", _) => self.live.shadows = truth(),
+            ("advvideoTreeShadowsVar", _) => self.live.model_detail = truth() as u8,
+            ("advvideoModelShadowsVar", _) => self.live.particle_detail = truth() as u8,
+            ("controlsMouseInvertVar", _) => self.live.mouse_invert = truth(),
+            ("controlsMouseSensVar", _) => self.live.mouse_sense = (number() as f32 * SLIDER_TO_STEP) as i32 as u8,
+            // Retail also sets the particle scale `[0xD2AE6C]` from the committed level; nothing in the port reads it.
+            ("advvideoParticleVar", _) => self.live.particle_detail = number().clamp(0, 2) as u8,
+            ("advvideoShaderVar", _) => self.live.high_shaders = truth(),
+            ("advvideoMotionblurVar", _) => self.live.motion_blur = truth(),
             // Game page.
             ("gameEnter", false) => {
                 self.live = self.committed;
@@ -1051,6 +1133,7 @@ pub(crate) mod tests {
             device: None,
             controls: crate::controls::Controls::detached(Default::default()),
             pause_variables_armed: true,
+            net: (false, false),
         }
     }
 
@@ -1074,6 +1157,17 @@ pub(crate) mod tests {
         assert!(o.pause_item_changed("loadPauseMenuVariables=1").unwrap().invokes.is_empty());
         o.arm_pause_variables();
         assert_eq!(o.pause_item_changed("loadPauseMenuVariables").unwrap().invokes.len(), 40);
+    }
+
+    #[test]
+    fn the_pause_cancel_puts_back_the_gamma_and_the_changed_volumes() {
+        let mut o = attached();
+        o.pause_item_changed("pauseOpen").unwrap();
+        o.pause_item_changed("videoGammaVar=80").unwrap();
+        o.pause_item_changed("audioMusicVolumeVar=10").unwrap();
+        let reply = o.pause_item_changed("pauseCancel").unwrap();
+        assert_eq!(reply.effects, vec![Effect::Gamma(50), volume("music", 29)]);
+        assert!(o.pause_item_changed("gameSensitivityVar=40").unwrap().invokes.is_empty());
     }
 
     #[test]
@@ -1175,6 +1269,6 @@ pub(crate) mod tests {
 
     #[test]
     fn an_unknown_key_is_an_error() {
-        assert!(options().pause_item_changed("videoGammaVar=3").is_err());
+        assert!(options().pause_item_changed("videoBrightnessVar=3").is_err());
     }
 }
