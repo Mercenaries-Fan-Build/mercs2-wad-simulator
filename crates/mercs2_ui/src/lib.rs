@@ -27,13 +27,15 @@
 //! Not implemented here: the GFx rasterizer, and the system's input-extension half (row 18).
 
 pub mod marker;
+pub mod objectives;
 pub mod pda_map;
 pub mod widget;
 
 pub use marker::{Marker, MarkerKind, MarkerSet};
 pub use pda_map::{PdaBlip, PdaBlipFields, PdaMap, PdaMapFrame};
 pub use widget::{
-    rescale, Clock, DrawItem, FlashAction, FlashArg, FlashData, FlashRequest, Fullscreen, ImageData, MinimapData, MINIMAP_BASE, MovieData,
+    rescale, sine_step, Clock, DrawItem, FlashAction, FlashArg, FlashData, FlashRequest, Fullscreen, ImageData, MinimapData, MinimapFrame, MINIMAP_BASE,
+    MINIMAP_SIGN_SIZE, MovieData,
     ROUTE_NEAR_SQ, ROUTE_POINTS, RescaleInputs, SpriteData, TextData, Widget, WidgetAnim, WidgetCall, WidgetKind, SHELL_MOVIE,
     ScreenEvent, ViewportSlot, ViewportTable, WidgetError, WidgetTree,
 };
