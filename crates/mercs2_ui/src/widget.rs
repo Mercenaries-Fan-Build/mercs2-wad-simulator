@@ -278,7 +278,24 @@ pub struct MinimapData {
     pub owner: u64,
     /// Objective blips: id → world location.
     pub objectives: HashMap<u64, [f32; 3]>,
+    /// `+0x7EC..`: the GPS route's points (x, z), filled from the back: the route is `route[route_start..]`.
+    pub route: Box<[[f32; 2]; ROUTE_POINTS]>,
+    /// `+0xFF0`: the route's first point; [`ROUTE_POINTS`] for no route. The route draw `0x621060` moves it on as the
+    /// focus passes points, so it is a cell the draw may write.
+    pub route_start: std::cell::Cell<usize>,
+    /// `+0xFF4`: a point was added.
+    pub route_changed: bool,
+    /// `+0xFEC`: the draw passed the route's last point; the next update clears the owner's GPS (`0x6205A8`).
+    pub route_arrived: std::cell::Cell<bool>,
+    /// `+0x1004`: the route's dots' scroll, 0..1 (`0x620710`).
+    pub route_scroll: f32,
 }
+
+/// The route's room: 0x100 points (`+0x7EC` to `+0xFEC`).
+pub const ROUTE_POINTS: usize = 0x100;
+/// `[0xBEAACC]` = 900: the squared distance at which a new point repeats the first one (`0x620AE0`) and at which the
+/// draw takes a point as passed (`0x621227`).
+pub const ROUTE_NEAR_SQ: f32 = 900.0;
 
 /// The constructor `0x0061F8E0`: range `[0xBCDB94]` = 150 (`+0x19C`), scale `[0xBEB630]` = 173.333 (`+0x134`), due
 /// (`+0x138`), radius `[0xB984AC]` = 50 (`+0x144`), rotation 0
@@ -299,6 +316,11 @@ impl Default for MinimapData {
             world: [0.0; 4],
             owner: 0,
             objectives: HashMap::new(),
+            route: Box::new([[0.0; 2]; ROUTE_POINTS]),
+            route_start: std::cell::Cell::new(ROUTE_POINTS),
+            route_changed: false,
+            route_arrived: std::cell::Cell::new(false),
+            route_scroll: 0.0,
         }
     }
 }
@@ -313,6 +335,57 @@ impl MinimapData {
         self.range = range;
         self.scale = MINIMAP_BASE / range * 100.0;
         self.initialize_due = true;
+    }
+
+    /// The route's points, first to last.
+    pub fn route_points(&self) -> &[[f32; 2]] {
+        &self.route[self.route_start.get().min(ROUTE_POINTS)..]
+    }
+
+    /// `0x620AE0` (slot `[0x24501CC]`, never resolved in a capture; its moved first instruction is `mov ecx,[eax+0xFF0]`,
+    /// as the `cmp ecx,0x100` at `0x620AE6` and the x360 twin `0x82388798` show): put `(x, z)` before the route's first
+    /// point, unless it lies within 30 of it. A full route first moves its first 0xF7 points back by 8 (the last 8 are
+    /// dropped, point 0xFF kept) and starts again at 8.
+    pub fn add_route_point(&mut self, x: f32, z: f32) {
+        let start = self.route_start.get();
+        if start < ROUTE_POINTS {
+            let [fx, fz] = self.route[start];
+            let (dx, dz) = (x - fx, z - fz);
+            if dx * dx + dz * dz < ROUTE_NEAR_SQ {
+                return;
+            }
+        }
+        if start == 0 {
+            self.route.copy_within(0..0xF7, 8);
+            self.route_start.set(8);
+        }
+        let start = self.route_start.get() - 1;
+        self.route_start.set(start);
+        self.route[start] = [x, z];
+        self.route_changed = true;
+    }
+
+    /// `0x620D80`: the route's length from the focus, `|dz| + |dx|` to the first point plus each leg's, summed in
+    /// float; `[0xBEABB0]` (1e10) with no route.
+    pub fn route_length(&self) -> f32 {
+        let start = self.route_start.get();
+        if start >= ROUTE_POINTS {
+            return 1e10;
+        }
+        let first = self.route[start];
+        let leg = |a: [f32; 2], b: [f32; 2]| f64::from((a[1] - b[1]).abs()) + f64::from((a[0] - b[0]).abs());
+        let mut total = leg([self.focus[0], self.focus[2]], first) as f32;
+        for w in self.route[start..].windows(2) {
+            total = (leg(w[0], w[1]) + f64::from(total)) as f32;
+        }
+        total
+    }
+
+    /// The scroll step of `0x620710`: the dots move on by the frame's time and wrap below 1 (`x - floor(x)`,
+    /// `0x407840`).
+    pub fn scroll_route(&mut self, dt: f32) {
+        let s = self.route_scroll + dt;
+        self.route_scroll = if s > 1.0 { s - s.floor() } else { s };
     }
 }
 
