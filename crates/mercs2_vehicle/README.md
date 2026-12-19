@@ -63,8 +63,9 @@ A leaf library crate. It owns everything a drivable vehicle is in the reimplemen
   `{target handle, command-id, float payload, aux}` records, plus the per-class `handle_command`
   switch that turns a command-id into a field write on `VehicleControls`: the car's `FUN_00437300`
   (Turn stored negated and clamped, so the drive holds positive right; throttle and reverse swapped
-  by the car's regime; handbrake `+0x34`; the `+0x38` channel), the boat's `FUN_00435790` and the
-  helicopter's `FUN_004396C0` (each payload as it comes). Three rings: car/tank, boat, helicopter.
+  by the car's regime; handbrake `+0x34`; the `+0x38` channel) and the boat's `FUN_00435790` (each
+  payload as it comes). Three rings: car/tank, boat, helicopter; the helicopter's records go to the
+  engine's physics owner queue, whose handler `FUN_004396C0` writes the actor.
 - **The input record and the vehicle mappers** (`controls.rs`) — the per-frame record the
   executable fills (`FUN_004FB270`: pad bytes through the 40/255 rescaled dead zone, a held key ORing
   255 into its pad byte, the mouse; `InputRecord::axis` = `FUN_005EDC40`), and one mapper per ridden
