@@ -224,6 +224,9 @@ struct Activation {
 const MAX_CALL_DEPTH: u32 = 256;
 const MAX_ACTIONS: u64 = 20_000_000;
 
+/// The frames a late `Advance` may catch up: the Flash widget's update passes 2 (`0x0061B6C3`).
+const FRAME_CATCH_UP: u32 = 2;
+
 pub struct Player {
     pub movie: Movie,
     pub global: Obj,
@@ -240,6 +243,8 @@ pub struct Player {
     next_interval: u32,
     /// Milliseconds of movie time.
     pub now: f64,
+    /// Seconds toward the next frame (`GFxMovieRoot+0xD0`).
+    frame_clock: f32,
     pub fscommands: Vec<(String, String)>,
     /// The host's FSCommand handler, run inside the `getURL` action that sends one.
     pub fscommand_hook: Option<FsCommandHook>,
@@ -339,6 +344,7 @@ impl Player {
             intervals: Vec::new(),
             next_interval: 1,
             now: 0.0,
+            frame_clock: 0.0,
             fscommands: Vec::new(),
             fscommand_hook: None,
             traces: Vec::new(),
@@ -1871,7 +1877,8 @@ impl Player {
         Ok(())
     }
 
-    /// One frame: `dt` milliseconds of movie time.
+    /// `GFxMovieRoot::Advance` (`FUN_007C9410`): `dt` milliseconds of movie time. The timeline steps at the
+    /// movie's frame rate, `FRAME_CATCH_UP` + 1 frames at most per call; the action queue runs either way.
     pub fn advance(&mut self, dt: f64) -> Result<(), String> {
         self.advance_with(dt, &mut |_| Err("this host opens no movie files".to_string()))
     }
@@ -1880,13 +1887,31 @@ impl Player {
     /// load first, as GFx runs its load queue at the start of an advance.
     pub fn advance_with(&mut self, dt: f64, open: MovieOpener) -> Result<(), String> {
         let loaded = self.process_loads(open)?;
+        let dt = dt.max(0.0);
         self.now += dt;
         self.interval_due()?;
-        self.movie.advance_except(&loaded)?;
+        let frame_time = 1.0 / self.movie.def.frame_rate;
+        self.frame_clock += (dt / 1000.0) as f32;
         self.run_queued()?;
-        for clip in self.all_clips()? {
-            self.clip_event(clip, "onEnterFrame")?;
+        if self.frame_clock < frame_time {
+            return Ok(());
+        }
+        let mut catch_up = FRAME_CATCH_UP;
+        loop {
+            self.frame_clock -= frame_time;
+            self.movie.advance_except(&loaded)?;
             self.run_queued()?;
+            for clip in self.all_clips()? {
+                self.clip_event(clip, "onEnterFrame")?;
+                self.run_queued()?;
+            }
+            if catch_up == 0 {
+                break;
+            }
+            catch_up -= 1;
+            if frame_time > self.frame_clock {
+                break;
+            }
         }
         Ok(())
     }
@@ -2348,6 +2373,23 @@ mod tests {
         assert!(p.traces.is_empty());
         p.advance(60.0).expect("advance");
         assert_eq!(p.traces, ["tick"]);
+    }
+
+    /// `FUN_007C9410`: a 30 frames a second movie steps once in two 60 Hz calls, and a long call steps at
+    /// most three frames and keeps the rest of its time.
+    #[test]
+    fn the_timeline_steps_at_the_movies_frame_rate() {
+        let def = MovieDef { frame_rate: 30.0, timeline: Timeline { frames: vec![vec![]; 10], ..Timeline::default() }, ..MovieDef::default() };
+        let mut p = Player::new(Movie::new(Rc::new(def)).expect("movie")).expect("player");
+        let frame = |p: &Player| p.movie.clip(0).expect("root").frame;
+        p.advance(1000.0 / 60.0).expect("advance");
+        assert_eq!(frame(&p), 0);
+        p.advance(1000.0 / 60.0).expect("advance");
+        assert_eq!(frame(&p), 1);
+        p.advance(150.0).expect("advance");
+        assert_eq!(frame(&p), 4, "three frames at most");
+        p.advance(0.0).expect("advance");
+        assert_eq!(frame(&p), 5, "the time left over steps the next call");
     }
 
     #[test]
