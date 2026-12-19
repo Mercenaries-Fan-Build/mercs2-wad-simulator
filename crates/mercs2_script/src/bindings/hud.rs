@@ -469,6 +469,194 @@ fn pda_widget(host: &SharedHost, id: i64, binding: &str, at: &str) -> Result<(u6
     }
 }
 
+/// The Minimap objective bindings `0x5B96E0` (add), `0x5B9A10` (size), `0x5B9C80` (alpha), `0x5B9E90` (sonar), `0x5BA1E0`
+/// (unanimate) and `0x5BA360` (remove), on [`mercs2_ui::objectives`]. Each answers nothing, or one nil when the id
+/// (`0x5A0000`) names no widget or a required argument does not read (`0x4B2A50`); a widget that is not a Minimap
+/// (type 3) is the same nil. The readers: a name is hashed (`0x59FB00`: a string or a number's text, a hash of 0 fails),
+/// a number (`0x59F780`), a vector three numbers (`0x59FC30`), a flag a boolean or nil as false (`0x59F6D0`), a guid a
+/// light userdata (`0x5A0100`); an optional one that does not read takes its default and is passed over.
+fn install_minimap_objectives(lua: &Lua, b: &mut NsBuilder, host: &SharedHost) -> LuaResult<()> {
+    use mercs2_ui::objectives::{AlphaAnim, Anim, AnimKind, ObjectiveArgs, SizeAnim, SonarAnim, SonarArgs};
+    use super::pg::lua_number;
+    struct Args {
+        v: MultiValue,
+    }
+    impl Args {
+        fn at(&self, i: usize) -> Option<Value> {
+            (i < self.v.len()).then(|| self.v.get(i))
+        }
+        fn number(&self, i: usize) -> Option<f32> {
+            lua_number(self.at(i).as_ref())
+        }
+        fn name(&self, lua: &Lua, i: usize) -> LuaResult<Option<u32>> {
+            let Some(v) = self.at(i) else { return Ok(None) };
+            Ok(lua.coerce_string(v)?.map(|s| mercs2_formats::hash::pandemic_hash_m2_bytes(&s.as_bytes())).filter(|&h| h != 0))
+        }
+        fn flag(&self, i: usize) -> Option<bool> {
+            match self.at(i)? {
+                Value::Boolean(b) => Some(b),
+                Value::Nil => Some(false),
+                _ => None,
+            }
+        }
+        fn vector(&self, i: usize) -> Option<[f32; 3]> {
+            Some([self.number(i)?, self.number(i + 1)?, self.number(i + 2)?])
+        }
+        /// `0x5B9805..0x5B987F`: each channel clamped to 0..255 (`[0xBEA9C0]`) and truncated, alpha 0xFF; not read, white.
+        fn colour(&self, i: usize) -> u32 {
+            match self.vector(i) {
+                Some(c) => {
+                    let [r, g, b] = c.map(|v| v.clamp(0.0, 255.0) as u32);
+                    0xFF00_0000 | (b << 16) | (g << 8) | r
+                }
+                None => 0xFFFF_FFFF,
+            }
+        }
+    }
+    let nil = || MultiValue::from_vec(vec![Value::Nil]);
+    // The id and the widget it names, when that is a Minimap.
+    let minimap = |hh: &SharedHost, args: &Args| -> Option<u64> {
+        let Some(Value::Number(n)) = args.at(0) else { return None };
+        let id = u64::try_from(n as i64).ok()?;
+        hh.borrow().hud_ref().and_then(|t| t.get(id)).and_then(|w| w.minimap.as_ref()).map(|_| id)
+    };
+    // `0x5B96E0` → `0x620830(widget, name, x, y, z, colour, w, h, texture, guid, sticky, rotate, oriented, layer)`.
+    let hh = host.clone();
+    b.real("MinimapAddObjective", lua.create_function(move |lua, v: MultiValue| {
+        let args = Args { v };
+        let Some(id) = minimap(&hh, &args) else { return Ok(nil()) };
+        let (Some(name), Some(pos)) = (args.name(lua, 1)?, args.vector(2)) else { return Ok(nil()) };
+        let guid = match args.at(8) {
+            Some(g @ Value::LightUserData(_)) => Guid::from_value(&g).raw(),
+            _ => 0,
+        };
+        // `0x5B98F3`: the texture's name, else a light userdata's own value (`0x5AE130`), else none.
+        let texture = match (args.name(lua, 11)?, args.at(11)) {
+            (Some(h), _) => h,
+            (None, Some(Value::LightUserData(ud))) => u32::try_from(ud.0 as usize).map_err(|_| {
+                mercs2_luac::rt::Error::RuntimeError(format!("MinimapAddObjective: the light userdata {:p} does not fit 0x5AE130's 32-bit read", ud.0))
+            })?,
+            _ => 0,
+        };
+        let a = ObjectiveArgs {
+            name,
+            pos,
+            colour: args.colour(5),
+            size: [args.number(9).unwrap_or(3.0), args.number(10).unwrap_or(3.0)],
+            texture,
+            guid,
+            sticky: args.flag(12).unwrap_or(true),
+            rotate: args.flag(13).unwrap_or(false),
+            oriented: args.flag(14).unwrap_or(false),
+            layer: args.number(15).map_or(7, |n| n as i32),
+        };
+        let at = if guid != 0 { hh.borrow().minimap_objective_place(guid) } else { None };
+        if let Some(t) = hh.borrow_mut().hud() {
+            t.minimap_objectives(id, |o, project| o.add(&a, &|_| at, project));
+        }
+        Ok(MultiValue::new())
+    })?)?;
+    // The three animations: the node by name (`0x620EB0`), its animation of the same kind ended (`0x61F440`), and the
+    // new one put at the head of its list.
+    for (name, kind) in [("MinimapAnimateObjectiveSize", 0u32), ("MinimapAnimateObjectiveAlpha", 1), ("MinimapAnimateObjectiveSonar", 2)] {
+        let hh = host.clone();
+        b.real(name, lua.create_function(move |lua, v: MultiValue| {
+            let args = Args { v };
+            let Some(id) = minimap(&hh, &args) else { return Ok(nil()) };
+            let Some(objective) = args.name(lua, 1)? else { return Ok(nil()) };
+            let Some(duration) = args.number(2) else { return Ok(nil()) };
+            // `0x5B9A10`: min w, min h, max w, max h, then one-way (false), speeds (`[0xB9C174]` = 10).
+            // `0x5B9C80`: min, max, then one-way (false), speed (`[0xBBB99C]` = 0.5).
+            // `0x5B9E90`: texture, total, visible, min, max, delay, alpha at min, alpha at max, then growth
+            // (`[0xDFDB60]`), colour (white).
+            enum New {
+                Size([f32; 2], [f32; 2], bool, [f32; 2]),
+                Alpha(f32, f32, bool, f32),
+                Sonar(SonarArgs),
+            }
+            let new = match kind {
+                0 => {
+                    let (Some(w0), Some(h0), Some(w1), Some(h1)) = (args.number(3), args.number(4), args.number(5), args.number(6)) else { return Ok(nil()) };
+                    New::Size([w0, h0], [w1, h1], args.flag(7).unwrap_or(false), [args.number(8).unwrap_or(10.0), args.number(9).unwrap_or(10.0)])
+                }
+                1 => {
+                    let (Some(a0), Some(a1)) = (args.number(3), args.number(4)) else { return Ok(nil()) };
+                    New::Alpha(a0, a1, args.flag(5).unwrap_or(false), args.number(6).unwrap_or(0.5))
+                }
+                _ => {
+                    let Some(texture) = args.name(lua, 3)? else { return Ok(nil()) };
+                    let n: Vec<f32> = match (4..11).map(|i| args.number(i)).collect::<Option<Vec<f32>>>() {
+                        Some(n) => n,
+                        None => return Ok(nil()),
+                    };
+                    // `[0xDFDB60]` = 6.0 in the file's .data and in the vz and mid-mission dumps (`ws-pda5/p5_dfdb60.txt`).
+                    let grow = args.number(11).unwrap_or(6.0);
+                    New::Sonar(SonarArgs {
+                        texture,
+                        total: n[0] as i32,
+                        visible: n[1] as i32,
+                        min: n[2],
+                        max: n[3],
+                        delay: n[4],
+                        alpha_at_min: n[5],
+                        alpha_at_max: n[6],
+                        grow,
+                        colour: args.colour(12),
+                    })
+                }
+            };
+            if let Some(t) = hh.borrow_mut().hud() {
+                t.minimap_objectives(id, |o, _| {
+                    let Some(node) = o.find_mut(objective) else { return };
+                    node.end_anims_of(kind);
+                    let kind = match new {
+                        New::Size(min, max, one_way, speed) => AnimKind::Size(SizeAnim::new(node.size, min, max, one_way, speed)),
+                        New::Alpha(min, max, one_way, speed) => AnimKind::Alpha(AlphaAnim::new(node.colour, min, max, one_way, speed)),
+                        New::Sonar(s) => AnimKind::Sonar(SonarAnim::new(s)),
+                    };
+                    node.anims.insert(0, Anim { duration, kind });
+                });
+            }
+            Ok(MultiValue::new())
+        })?)?;
+    }
+    // `0x5BA1E0`: the kind by `_stricmp` with `size`, `alpha`, `sonar` (`0x61F440`) or `all` (`0x61F410`); another
+    // word does nothing. The kind is read by `0x59FA40` (a string or a number's text).
+    let hh = host.clone();
+    b.real("MinimapUnanimateObjective", lua.create_function(move |lua, v: MultiValue| {
+        let args = Args { v };
+        let Some(id) = minimap(&hh, &args) else { return Ok(nil()) };
+        let Some(objective) = args.name(lua, 1)? else { return Ok(nil()) };
+        let Some(word) = args.at(2).map(|v| lua.coerce_string(v)).transpose()?.flatten() else { return Ok(nil()) };
+        let word = String::from_utf8_lossy(&word.as_bytes()).to_ascii_lowercase();
+        if let Some(t) = hh.borrow_mut().hud() {
+            t.minimap_objectives(id, |o, _| {
+                let Some(node) = o.find_mut(objective) else { return };
+                match word.as_str() {
+                    "size" => node.end_anims_of(0),
+                    "alpha" => node.end_anims_of(1),
+                    "sonar" => node.end_anims_of(2),
+                    "all" => node.end_all_anims(),
+                    _ => {}
+                }
+            });
+        }
+        Ok(MultiValue::new())
+    })?)?;
+    // `0x5BA360` → `0x620E60`: the node is marked; the merge `0x620710` frees it.
+    let hh = host.clone();
+    b.real("MinimapRemoveObjective", lua.create_function(move |lua, v: MultiValue| {
+        let args = Args { v };
+        let Some(id) = minimap(&hh, &args) else { return Ok(nil()) };
+        let Some(objective) = args.name(lua, 1)? else { return Ok(nil()) };
+        if let Some(t) = hh.borrow_mut().hud() {
+            t.minimap_objectives(id, |o, _| o.remove(objective));
+        }
+        Ok(MultiValue::new())
+    })?)?;
+    Ok(())
+}
+
 /// The PDA map's bindings: `AddPdaMapBlips` (`0x5BCE70`, body `0x2470290`), `UpdatePdaBlip` (`0x5BCF90`),
 /// `RemovePdaBlip` (`0x5BD0C0`) and `RegisterForPdaUpdate` (`0x5BC730`), on the store `WidgetTree` holds.
 fn install_pda_map(lua: &Lua, b: &mut NsBuilder, host: &SharedHost) -> LuaResult<()> {
@@ -1338,28 +1526,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         }
         Ok(())
     })?)?;
-    // `_GuiInternal.MinimapAddObjective(uId, sName, nX, nY, nZ, nR, nG, nB, uGuid, nWidth, nHeight,
-    //  sTexture, bSticky, bRotate, bOriented, nSortOrder)` — `mrxguibase.lua:1485` and the identical
-    // `:1516`, reached from `MinimapWidget:AddObjective` (:1484) and `:AddObjectiveWithGuid` (:1512),
-    // the latter gating on `"userdata" ~= type(uGuid)` at :1513 before it calls.
-    //
-    // Argument **2 is the objective's name**, and the handle is argument **9**. An earlier signature
-    // read arg 2 as the handle, so every objective landed under the same key and the colour channels
-    // were read as the position. Objectives are therefore keyed by the engine hash of their name —
-    // the same key `MinimapRemoveObjective(uId, sName)` (:1524) removes by.
-    let hh = host.clone();
-    #[allow(clippy::type_complexity)]
-    b.real("MinimapAddObjective", lua.create_function(move |_, (wid, name, x, y, z, _r, _g, _b, _guid, _rest): (Option<i64>, String, f32, f32, Option<f32>, Option<f32>, Option<f32>, Option<f32>, Guid, MultiValue)| {
-        let key = mercs2_formats::hash::pandemic_hash_m2(&name) as u64;
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(slot(wid)) { if let Some(m) = w.minimap.as_mut() { m.objectives.insert(key, [x, y, z.unwrap_or(0.0)]); } } }
-        Ok(())
-    })?)?;
-    let hh = host.clone();
-    b.real("MinimapRemoveObjective", lua.create_function(move |_, (wid, name): (Option<i64>, String)| {
-        let key = mercs2_formats::hash::pandemic_hash_m2(&name) as u64;
-        if let Some(t) = hh.borrow_mut().hud() { if let Some(w) = t.get_mut(slot(wid)) { if let Some(m) = w.minimap.as_mut() { m.objectives.remove(&key); } } }
-        Ok(())
-    })?)?;
+    install_minimap_objectives(lua, &mut b, host)?;
 
     // --- getters: read the real widget state (was fixed defaults) ---
     wget!("GetWidgetVisible", |w| w.visible, true);
@@ -1440,6 +1607,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "SetWidgetUpdateCallback", "SetWidgetUseResolutionCorrection", "SetWidgetUseNewRescale", "MinimapSetRotation",
         "MinimapSetRange", "SetMinimapRadius", "SetMinimapOwner", "MinimapSetPlayerLocation",
         "MinimapSetFocusLocation", "MinimapAddObjective", "MinimapRemoveObjective", "MinimapUpdate", "SetMinimapBorder",
+        "MinimapAnimateObjectiveSize", "MinimapAnimateObjectiveAlpha", "MinimapAnimateObjectiveSonar", "MinimapUnanimateObjective",
     ];
     // The non-backed widget residue (callbacks / interpolation / pie-slice / clock / text+sprite
     // animation / flash VM input) → recorded HUD commands the widget runtime drains.
