@@ -209,6 +209,8 @@ pub enum FlashArg {
     Bool(bool),
     Number(f64),
     Text(String),
+    /// Text the engine hands the movie with its name tokens expanded, as `0x5BC820` builds a blip's strings (`0x622DE0`).
+    Named(String),
 }
 
 /// What `Widget:SetFullscreen(sType)` asked for: the scripts pass `true`, `"pan and scan"` or
@@ -818,11 +820,22 @@ pub struct WidgetTree {
     layout_seen: u32,
     /// The empty parameter bags `0x00609EC0` queued on a viewport-count change, awaiting the scripts.
     viewport_count_bags: u32,
+    /// The PDA map's blip store `0x17BB288` and its driver's state.
+    pda_map: crate::pda_map::PdaMap,
 }
 
 impl WidgetTree {
     pub fn new() -> Self {
         WidgetTree::default()
+    }
+
+    /// The PDA map's blip store.
+    pub fn pda_map(&mut self) -> &mut crate::pda_map::PdaMap {
+        &mut self.pda_map
+    }
+
+    pub fn pda_map_ref(&self) -> &crate::pda_map::PdaMap {
+        &self.pda_map
     }
 
     /// Queue a script's request of a Flash widget for the engine's player.
