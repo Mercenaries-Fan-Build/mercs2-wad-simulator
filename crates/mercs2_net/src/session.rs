@@ -24,24 +24,76 @@ pub enum Role {
 
 /// The in-memory session — role plus the max-2 player-slot table. Slot 0 is the local player; when
 /// hosting, the local player is the authoritative host in slot 0.
+///
+/// It also holds the network manager's own fields (the static object `0x14CF228`, `[0x1176170]`).
 #[derive(Clone, Debug)]
 pub struct Session {
     role: Role,
     /// Up to [`MAX_PLAYERS`] occupied slots, each holding a player id (guid). `None` = empty slot.
     slots: [Option<u32>; MAX_PLAYERS],
+    /// `+0x158`: 1 after the reset `0x6C8A20` (`0x6C8A83`); `0x6C8DE0` clears it when `[0x17C0BC0]` is 0.
+    pub enabled: bool,
+    /// `+0xF0E5`: player 2's name, 64 bytes, cleared by the reset (`0x6C8BCD`) and by `0x6C8EC3`.
+    pub player2_name: String,
+    /// `+0x144`: the transport `0x6C8CD0` allocates (0x7450 bytes) when `[0x17C0BC8]` is 1. The port has
+    /// no transport, so this stays `None`.
+    pub connection: Option<Connection>,
+    /// `+0xF189`, what `0x6C9700` answers once connected.
+    pub server_online: bool,
+}
+
+/// What [`Session::connected`] reads of the transport: its mode `[0x17C0BC8]` (written with
+/// `[0x17C0BC0]` at `0x6B30A2`), `+0x9` and `[+0x3C]+0x24`. The captures hold mode 1, up, state 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Connection {
+    pub mode: u32,
+    pub up: bool,
+    pub state: u32,
+}
+
+impl Default for Session {
+    fn default() -> Session {
+        Session::new()
+    }
 }
 
 impl Session {
+    fn with(role: Role, slots: [Option<u32>; MAX_PLAYERS]) -> Session {
+        Session { role, slots, enabled: true, player2_name: String::new(), connection: None, server_online: false }
+    }
+
+    /// The network manager as its static constructor `0x6C8C60` and reset `0x6C8A20` leave it, before any
+    /// player joins: the host role, no slot taken.
+    pub fn new() -> Session {
+        Session::with(Role::Host, [None; MAX_PLAYERS])
+    }
+
     /// Start a session as **host** with the local player id in slot 0 (a solo host — one active slot
     /// until a client joins). This is the `Net.StartServer` state.
     pub fn host(local_player: u32) -> Session {
-        Session { role: Role::Host, slots: [Some(local_player), None] }
+        Session::with(Role::Host, [Some(local_player), None])
     }
 
     /// Start a session as **client** — slot 0 is the remote host, slot 1 the local player. This is the
     /// post-join `Net.ConnectToServer` state (a client is never alone; the host it joined fills slot 0).
     pub fn client(host_player: u32, local_player: u32) -> Session {
-        Session { role: Role::Client, slots: [Some(host_player), Some(local_player)] }
+        Session::with(Role::Client, [Some(host_player), Some(local_player)])
+    }
+
+    /// `0x6C8A20`: `+0x158` back to 1 and player 2's name cleared.
+    pub fn reset(&mut self) {
+        self.enabled = true;
+        self.player2_name.clear();
+    }
+
+    /// `0x6C96C0`: `[0xDFBD74]` (`net_enabled`), `+0x158`, and a transport in mode 1 that is up in state 2.
+    pub fn connected(&self, net_enabled: bool) -> bool {
+        net_enabled && self.enabled && self.connection.is_some_and(|c| c.mode == 1 && c.up && c.state == 2)
+    }
+
+    /// `0x6C9700`: `+0xF189` when [`connected`](Self::connected), else false.
+    pub fn online(&self, net_enabled: bool) -> bool {
+        self.connected(net_enabled) && self.server_online
     }
 
     /// The session role (`Net.IsServer`/`Net.IsClient`).
@@ -148,6 +200,30 @@ mod tests {
         assert!(s.is_client());
         assert_eq!(s.player_count(), 2);
         assert_eq!(s.players().collect::<Vec<_>>(), vec![0x1000, 0x2000]);
+    }
+
+    #[test]
+    fn the_network_manager_is_enabled_with_no_player_two_and_is_online_only_through_a_transport_in_state_2() {
+        let mut s = Session::new();
+        assert!(s.enabled);
+        assert_eq!(s.player2_name, "");
+        assert_eq!(s.player_count(), 0);
+        assert!(!s.online(true), "no transport");
+        s.server_online = true;
+        s.connection = Some(Connection { mode: 1, up: true, state: 0 });
+        assert!(!s.online(true), "the captures' transport: mode 1, up, state 0");
+        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        assert!(s.online(true));
+        assert!(!s.online(false));
+        s.connection = Some(Connection { mode: 0, up: true, state: 2 });
+        assert!(!s.online(true));
+        s.connection = Some(Connection { mode: 1, up: true, state: 2 });
+        s.enabled = false;
+        s.player2_name = "x".into();
+        assert!(!s.online(true));
+        s.reset();
+        assert!(s.enabled);
+        assert_eq!(s.player2_name, "");
     }
 
     #[test]
