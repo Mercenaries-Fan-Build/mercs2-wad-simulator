@@ -280,9 +280,10 @@ pub struct PlayerObject {
     /// `+0x390` — **this player's PDA widget id**, written by `_GuiInternal.SetPlayerPDAWidget`
     /// (`FUN_005BA500` `0x005BA5E1 mov [ecx+0x390], eax`). **H**.
     pub pda_widget: u64,
-    /// `+0x398` — GPS slot, cleared by `ClearGPS` → `FUN_006A0FB0` (which reads `+0x390` first).
-    /// Confidence **M**.
+    /// `+0x398` — the GPS target is set: 1 from `0x6A0E30`, 0 from `ClearGPS` → `FUN_006A0FB0`.
     pub gps_slot: u64,
+    /// `+0x39C`, `+0x3A0`, `+0x3A4` — the GPS target: x and z of the PDA's beacon, then 0 (`0x6A0E4B..0x6A0E72`).
+    pub gps_target: [f32; 3],
     /// `+0x148` — retry position (`GetRetryPosition` `0x005DF2B7 lea edi,[eax+0x148]`). Confidence
     /// **M**. `None` until a checkpoint sets one, so the binding pushes nil and the shipped
     /// `if not uX` flow stays authentic.
@@ -355,6 +356,7 @@ impl Default for PlayerObject {
             disguise: PlayerDisguise::default(),
             pda_widget: 0,
             gps_slot: 0,
+            gps_target: [0.0; 3],
             retry_position: None,
             target_markers: Vec::new(),
             widget_type: 0,
