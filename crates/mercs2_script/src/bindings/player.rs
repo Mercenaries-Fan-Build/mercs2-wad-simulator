@@ -660,7 +660,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     })?)?;
     let h = host.clone();
     b.real("ClearGPS", lua.create_function(move |_, player: Guid| {
-        on_player_mut(&h, player, mercs2_player::pda::clear_gps);
+        // `0x6A0FB0` runs on a player the binding resolved; its GUI post is the engine's.
+        let found = wm(&h, false, |w| w.roster.by_guid_mut(player.raw()).map(mercs2_player::pda::clear_gps).is_some());
+        if found {
+            h.borrow_mut().clear_gps(player.raw());
+        }
         Ok(())
     })?)?;
     let h = host.clone();
