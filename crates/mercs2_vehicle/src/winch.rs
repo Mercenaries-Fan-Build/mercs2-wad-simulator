@@ -4,16 +4,16 @@
 //! (vtable `+4`, `0x442C50`: the state's arm, the length change `0x445710`, the cargo's release tests), its attach
 //! (`0x443100` → `0x4432F0`) and its detach (`0x443450`).
 //!
-//! Here too: the cable's bodies (the build `0x4436B0`'s hook and segments) and the rebuild `0x443FF0`'s chain data and
-//! limits. Nothing builds the cable in the world yet, so the engine places the cargo under the cable's end as a stand-in
-//! ([`Winch::hook_offset`]); the segment count is the exe's.
+//! Here too: the cable's build `0x4436B0`, rebuild `0x443FF0` and reel `0x444700`, the placement `0x443F40` and the
+//! force arms of `0x442C50`, run on the world through [`WinchCable`]; the cable's bodies and the rebuild's chain data
+//! and limits.
 
 use mercs2_formats::heli_physics::WinchRecord;
 use mercs2_physics::hkp::body::{construct, set_center_of_mass, BodyShape, BuiltBody, Cinfo};
 use mercs2_physics::hkp::chain::BallSocketChain;
 use mercs2_physics::hkp::inertia::{shape_mass_properties, MassShape};
 use mercs2_physics::hkp::joint::RagdollLimits;
-use mercs2_physics::hkp::shape::{CapsuleShape, Convex};
+use mercs2_physics::hkp::shape::{CapsuleShape, Convex, SphereShape};
 use mercs2_physics::hkp::Motion;
 
 /// The states of `+0x140`, as `Object.SetWinchState` (`0x5D2350`) names them (the hashes it compares, in index order).
@@ -75,8 +75,106 @@ pub enum WinchEvent {
 pub enum AttachRefused {
     /// `+0x140` is neither deployed nor deploying (`0x443116`).
     NotDeployed,
+    /// The cargo has no physics owner, carries the refused `ConnectPoint` type, answers no to `+0xC0`, or has no first
+    /// link with a body (`0x443141`–`0x4431A8`).
+    NoCargo,
     /// The cable has fewer than 7 segments (`0x44331B`).
     ShortCable,
+}
+
+/// The helicopter's physics owner (`0x432740(+0x10)`) as the winch reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeliOwner {
+    /// `+0x16`, its system group.
+    pub group: u16,
+    /// Vtable `+0x4C` (`0x430400`): its first link's body's linear velocity.
+    pub velocity: [f32; 3],
+    /// Vtable `+0xF4` answers a link (`0x42C040`).
+    pub has_link: bool,
+    /// `0x442C89`–`0x442CBF`: `+0x15` clear, a first link, and that link's `+0x50` not over 0.0.
+    pub flying: bool,
+}
+
+/// What the attach `0x443100` finds of the cargo before it hangs it (`0x4432F0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CargoHold {
+    /// The hang matrix (`0x443620` and the `ConnectPoint` walk, else `0x4450B0`).
+    pub hang: [[f32; 4]; 4],
+    /// The first link's serial `+0x60` (`+0x174`).
+    pub serial: u32,
+    /// The cargo owner's `+0x16`.
+    pub group: u16,
+}
+
+/// What the rebuild `0x443FF0` makes in the world.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rebuild {
+    pub chain: BallSocketChain,
+    /// The limits between the cargo and the hook, when the cargo's body is found (`0x444121`).
+    pub limits: Option<RagdollLimits>,
+    pub hook_com: [f32; 3],
+    /// The segments' inertia mass.
+    pub inertia_mass: f32,
+}
+
+/// The world the winch owner's cable is in (the engine's Havok world).
+pub trait WinchCable {
+    /// `0x432740(+0x10)`: the helicopter's physics owner; `None` when there is none or it is of kind 9.
+    fn helicopter(&mut self) -> Option<HeliOwner>;
+    /// `0x445D40`: `local` (`+0x1D0`) in the world by the helicopter's first link's body.
+    fn to_world(&self, local: [f32; 3]) -> [f32; 3];
+    /// `0x4352B0(0x42740E1B)` found and `0x441810` true: the hook model's (`+0x2C`, `+0x20`).
+    fn hook_model(&mut self) -> Result<Option<(f32, f32)>, String>;
+    /// The room ray `0x4159B0` (mask `0x23363DA`, the helicopter ignored): a hit.
+    fn room_blocked(&mut self, from: [f32; 3], to: [f32; 3]) -> Result<bool, String>;
+    /// `0x443A3C`–`0x443CAE`: the hook from its model at `place`; false when `0x415FF0` gives the model no data.
+    fn add_hook(&mut self, w: &Winch, place: [f32; 4], filter: u32) -> Result<bool, String>;
+    /// `0x443D7D`–`0x443E54`: a segment at `place`.
+    fn add_segment(&mut self, w: &Winch, place: [f32; 4], filter: u32) -> Result<(), String>;
+    /// `0x443CC7`–`0x443D7B`, then `0x443DBB`–`0x443E54`: the first link of a cable without a hook model, or whose hook
+    /// model gave no body: [`sphere_hook_body`] at `place`, linked as a segment.
+    fn add_sphere_hook(&mut self, w: &Winch, place: [f32; 4], filter: u32) -> Result<(), String>;
+    /// `0x443E5D`–`0x443EAE` on the last link's body.
+    fn push_last(&mut self, velocity: [f32; 3]);
+    /// `+0x218` is set.
+    fn has_chain(&self) -> bool;
+    /// `0x432740(cargo)` found: its vtable `+0x60`.
+    fn cargo_mass(&self, cargo: u32) -> Option<f32>;
+    /// `0x433690(serial)` on the cargo's owner finds a link with a body.
+    fn cargo_link_found(&self, cargo: u32, serial: u32) -> bool;
+    /// The rebuild's world part.
+    fn rebuild(&mut self, w: &Winch, r: Rebuild) -> Result<(), String>;
+    /// `0x444660`.
+    fn release(&mut self);
+    /// `0x444748`–`0x4447F9` on the last link.
+    fn remove_last_link(&mut self);
+    /// Link `index`'s body `+0x2C` = `filter`, then `0x8D9FE0(body, 0, 1)` when it is in a world.
+    fn set_link_filter(&mut self, index: usize, filter: u32);
+    /// `0x44496A`–`0x444A8A`: the hook's render object and object go.
+    fn drop_hook(&mut self);
+    /// `0x443F5F`–`0x443FAE`: the chain data's last pivot B.
+    fn set_last_pivot(&mut self, pivot: [f32; 3]);
+    /// `0x40E060` on the first link.
+    fn hook_mass(&self) -> f32;
+    /// `[[0x117504C]+0x23C]+0x10`.
+    fn gravity(&self) -> [f32; 4];
+    /// `0x416C60` on the first link's body.
+    fn push_hook(&mut self, dt: f32, f: [f32; 4]);
+    /// `0x432740(cargo)` and its vtable `+0xF4` link: `Some` with the link's body's mass, `Some(None)` for a link with no body.
+    fn cargo_body(&self, cargo: u32) -> Option<Option<f32>>;
+    /// `0x416C60` on the cargo's first link's body.
+    fn push_cargo(&mut self, cargo: u32, dt: f32, f: [f32; 4]);
+    /// `0x41D780` / `0x41D730` on the cargo's first link.
+    fn cargo_velocity(&self, cargo: u32) -> [f32; 3];
+    fn set_cargo_velocity(&mut self, cargo: u32, v: [f32; 3]);
+    /// `0x432740(cargo)` found: its vtable `+0xC0`.
+    fn cargo_can_winch(&self, cargo: u32) -> Option<bool>;
+    /// `0x44312D`–`0x4432BE`: the cargo's hold, `None` at a refusing gate.
+    fn cargo_hold(&mut self, cargo: u32) -> Result<Option<CargoHold>, String>;
+    /// The cargo owner's `+0xC4` (`0x44341B`, `0x4434B9`); clearing it also wakes its bodies (vtable `+0x24`).
+    fn set_winched(&mut self, cargo: u32, on: bool);
+    /// A part of the path that is not ported, said once.
+    fn unported(&mut self, what: &str);
 }
 
 /// Every winch owner by its helicopter's guid (the pool `0x17BF8D8`), with what they did that the scripts have not heard
@@ -107,8 +205,14 @@ pub struct Winch {
     /// `+0x10`: the helicopter's guid.
     pub owner: u32,
     pub record: WinchRecord,
-    /// The winch bone's place in the helicopter's model (`+0x154`'s node; its world place is the owner's `+0x1DC`).
+    /// What `0x688720` answers for the winch bone `+0x154` on the helicopter (`0x445CB9`); `None` when it finds none.
+    pub bone: Option<[f32; 3]>,
+    /// `+0x1D0`: the winch bone's place as `0x445CA0` last stored it (the constructor's zero vector before).
     pub point: [f32; 3],
+    /// `+0x1DC`: that place in the world (`0x445D40`).
+    pub at: [f32; 3],
+    /// `+0x144`..`+0x14C`: the helicopter's velocity at the last update.
+    pub last_velocity: [f32; 3],
     /// `+0x140`
     pub state: u32,
     /// `+0x50`: the cable's segments.
@@ -121,6 +225,8 @@ pub struct Winch {
     pub part: f32,
     /// `+0x170`: the cargo's guid, 0 for none.
     pub cargo: u32,
+    /// `+0x174`: the serial of the cargo's link the cable holds.
+    pub cargo_link: u32,
     /// `+0x168`: seconds with no cargo on a cable that is out.
     pub idle: f32,
     /// `+0x180`..`+0x1BC`: the cargo's hang matrix, by rows (the attach `0x443100` writes it; read only with a cargo).
@@ -132,13 +238,17 @@ pub struct Winch {
 
 impl Winch {
     /// The constructor `0x442850` from the activate `0x66A620`.
-    pub fn new(owner: u32, record: WinchRecord, point: [f32; 3]) -> Winch {
+    pub fn new(owner: u32, record: WinchRecord, bone: Option<[f32; 3]>) -> Winch {
         let max_segments = ((record.length * SEGMENTS_PER_METRE + 1.0) as i32).max(MIN_SEGMENTS);
         let autodrop_segments = ((record.autodrop_length * SEGMENTS_PER_METRE) as i32).max(MIN_AUTODROP);
         Winch {
             owner,
             record,
-            point,
+            bone,
+            point: [0.0; 3],
+            at: [0.0; 3],
+            last_velocity: [0.0; 3],
+            cargo_link: 0,
             state: if record.deployed { state::DEPLOYED } else { state::RETRACTED },
             segments: 0,
             max_segments,
@@ -215,6 +325,15 @@ const SEGMENT_INERTIA_MASS: f32 = 2500.0;
 const CARGO_SHARE: f32 = 3.5;
 const CARGO_SHARE_MAX: f32 = 20000.0;
 
+/// `+0x158`, written 0x1B by the build (`0x443747`): the first link's filter after a detach (`0x4435DD`).
+const LINK_FILTER: u32 = 0x1B;
+/// `[0xDFDB50]`: a helicopter falling faster than this pulls its hook down (`0x442DB3`).
+const FALL_SPEED: f32 = -5.0;
+/// `[0xDFDB54]`: the most of the cargo's mass the force arm pulls (`0x442EED`).
+const CARGO_PULL_MASS: f32 = 1400.0;
+/// `[0xBB3E44]`, `[0xB92B58]`: the shares of the cargo's own and the helicopter's x and z velocity (`0x442F52`–`0x442F9A`).
+const CARGO_KEEP: f32 = 0.9;
+const CARGO_FOLLOW: f32 = 0.1;
 /// `[0xB9B700]`, `[0xB9B688]`: a segment's mass and damping.
 const SEGMENT_MASS: f32 = 5.0;
 const SEGMENT_DAMPING: f32 = 0.3;
@@ -263,22 +382,49 @@ pub fn segment_body(capsule: &CapsuleShape, filter: u32, place: [f32; 4]) -> Res
     construct(c)
 }
 
-/// The hook's body from its model (`0x443BDB`–`0x443CAE`): the model's body is a sphere motion already (PROVEN for
+/// The hook without a model (`0x443CC7`–`0x443D7B`): the owner's sphere `+0x1EC` (`0x8A92B0`, radius `top`, `+0x1F4`), its
+/// properties at 102400 kg (`0x94BC10`), mass 320, centre of mass (0, `bottom`, 0) (`+0x1F8`), both dampings 0.99; the
+/// build's cinfo with `filter` at `place`, then the body `0x8D5570` as a segment's.
+pub fn sphere_hook_body(top: f32, bottom: f32, filter: u32, place: [f32; 4]) -> Result<BuiltBody, String> {
+    let sphere = SphereShape { radius: top };
+    let mp = shape_mass_properties(MassShape::Sphere(&sphere), HOOK_INERTIA_MASS)?;
+    let c = Cinfo {
+        filter_info: filter,
+        shape: Some(BodyShape::Convex(Convex::Sphere(sphere))),
+        position: place,
+        inertia: mp.inertia,
+        com: [0.0, bottom, 0.0, 0.0],
+        mass: HOOK_MASS,
+        linear_damping: HOOK_DAMPING,
+        angular_damping: HOOK_DAMPING,
+        friction: 0.0,
+        motion_type: CABLE_MOTION_TYPE,
+        quality: CABLE_QUALITY,
+        ..Cinfo::new()
+    };
+    construct(c)
+}
+
+/// The hook's motion from its model (`0x443BDB`–`0x443C91`): the model's body is a sphere motion already (PROVEN for
 /// `0x42740E1B`), so its motion type 2 (`0x8D50D0` → `0x6B15E0`) returns at `0x6B1602`; its own shape's properties at
 /// 102400 kg give its inertia (`0x8D4C50`), then mass 320 (`0x8D4BF0`), centre of mass (0, `bottom`, 0) (`0x8D5290`),
-/// both dampings 0.99 and `filter`.
-pub fn hook_setup(b: &mut BuiltBody, bottom: f32, filter: u32) -> Result<(), String> {
-    let shape = b.shape.as_ref().ok_or("0x443C24: the hook's model built a body without a shape for 0x94BC10")?;
+/// both dampings 0.99. The filter (`0x443CA4`) is the caller's.
+pub fn hook_setup(m: &mut Motion, shape: &BodyShape, bottom: f32) -> Result<(), String> {
     let mp = shape_mass_properties(mass_shape(shape), HOOK_INERTIA_MASS)?;
-    let m = &mut b.body.motion;
     m.set_inertia_local([mp.inertia[0][0], mp.inertia[1][1], mp.inertia[2][2]]);
     m.set_mass(HOOK_MASS);
-    b.set_center_of_mass_local([0.0, bottom, 0.0, 0.0])?;
-    let m = &mut b.body.motion;
+    set_center_of_mass(m, Some(shape), [0.0, bottom, 0.0, 0.0])?;
     m.linear_damping = HOOK_DAMPING;
     m.angular_damping = HOOK_DAMPING;
-    b.collision_filter_info = filter;
     Ok(())
+}
+
+/// The winch owner's segment capsule `+0x1E8` (its constructor's, read in both captures, `ws-release1/w2_segshape.txt`):
+/// radius 0.03, vertices (0, ±0.09, 0).
+pub fn segment_capsule() -> CapsuleShape {
+    let r = f32::from_bits(0x3CF5_C28F);
+    let y = f32::from_bits(0x3DB8_51EB);
+    CapsuleShape { radius: r, vertex_a: [0.0, y, 0.0, r], vertex_b: [0.0, -y, 0.0, r] }
 }
 
 /// The rebuild's step on a segment (`0x4443F0`–`0x44447E`): its shape's properties at `mass` give its inertia and its
@@ -292,6 +438,7 @@ pub fn segment_inertia(motion: &mut Motion, shape: &BodyShape, mass: f32) -> Res
 /// A body's shape as the inertia computer `0x94AF80` takes it, by its type.
 fn mass_shape(shape: &BodyShape) -> MassShape<'_> {
     match shape {
+        BodyShape::Convex(Convex::Sphere(s)) => MassShape::Sphere(s),
         BodyShape::Convex(Convex::Capsule(c)) => MassShape::Capsule(c),
         BodyShape::Convex(Convex::Vertices(v)) => MassShape::ConvexVertices(v),
         s => MassShape::Other(s.shape_type()),
@@ -331,15 +478,8 @@ impl Winch {
         self.segments as f32 * HALF_SEGMENT * 2.0
     }
 
-    /// Where the cargo's origin hangs under the winch bone, for a cargo whose box reaches `top` over its origin: the
-    /// cable's end, then the gap and the box (`0x5D2129`–`0x5D2182`). STAND-IN: the exe's cargo hangs from the last
-    /// body of the cable's chain and swings; here it is straight under the bone.
-    pub fn hook_offset(&self, top: f32) -> f32 {
-        self.cable_length() + top + HANG_GAP
-    }
-
     /// The command handler `0x445830` for one record of the helicopter ring.
-    pub fn message(&mut self, id: u32, value: f32, out: &mut Vec<WinchEvent>) {
+    pub fn message(&mut self, id: u32, value: f32, c: &mut dyn WinchCable, out: &mut Vec<WinchEvent>) -> Result<(), String> {
         let owner = self.owner;
         match id {
             msg::SECONDARY_SWITCH if value > 0.0 => {
@@ -348,7 +488,7 @@ impl Winch {
                     self.state = state::DEPLOYING;
                 } else if self.cargo != 0 && self.segments <= self.autodrop_segments {
                     out.push(WinchEvent::Sound { owner, sound: sound::RELEASE });
-                    self.detach(out);
+                    self.detach(c, out)?;
                 } else if self.state == state::DEPLOYED || self.state == state::DEPLOYING {
                     out.push(WinchEvent::Sound { owner, sound: sound::TOGGLE });
                     self.state = state::RETRACTING;
@@ -360,6 +500,7 @@ impl Winch {
             }
             _ => {}
         }
+        Ok(())
     }
 
     /// `0x44587F`: a retracting cable is deployed again by the press only while the owner's `+0x1FC` is 0.0. The
@@ -368,66 +509,305 @@ impl Winch {
         true
     }
 
-    /// `0x44310C` → `0x4432F0`: the cargo `cargo` hangs from the cable, after the one it had is let go (`0x4432CB`).
-    pub fn attach(&mut self, cargo: u32, out: &mut Vec<WinchEvent>) -> Result<(), AttachRefused> {
+    /// The attach `0x443100`: refused unless deployed or deploying (`0x443116`) and the cargo's gates pass
+    /// ([`WinchCable::cargo_hold`]); the cargo it had is let go (`0x4432CB`), then `0x4432F0` hangs this one.
+    pub fn attach(&mut self, cargo: u32, c: &mut dyn WinchCable, out: &mut Vec<WinchEvent>) -> Result<Result<(), AttachRefused>, String> {
         if self.state != state::DEPLOYED && self.state != state::DEPLOYING {
-            return Err(AttachRefused::NotDeployed);
+            return Ok(Err(AttachRefused::NotDeployed));
         }
-        self.detach(out);
+        let Some(hold) = c.cargo_hold(cargo)? else { return Ok(Err(AttachRefused::NoCargo)) };
+        self.detach(c, out)?;
+        self.hang(cargo, hold, c, out)
+    }
+
+    /// `0x4432F0`: with the cable deployed or deploying and 7 segments or more, the hang matrix, cargo and link
+    /// (`0x443325`–`0x443345`); `0x444AC0` (logged); the release; the first link's filter the cargo's group
+    /// (`0x4433A6`–`0x443400`); the rebuild; the cargo owner's `+0xC4`; the event of kind 1.
+    fn hang(&mut self, cargo: u32, hold: CargoHold, c: &mut dyn WinchCable, out: &mut Vec<WinchEvent>) -> Result<Result<(), AttachRefused>, String> {
+        if self.state != state::DEPLOYED && self.state != state::DEPLOYING {
+            return Ok(Err(AttachRefused::NotDeployed));
+        }
         if self.segments < HANG_SEGMENTS {
-            return Err(AttachRefused::ShortCable);
+            return Ok(Err(AttachRefused::ShortCable));
         }
+        self.hang = hold.hang;
         self.cargo = cargo;
+        self.cargo_link = hold.serial;
+        c.unported("0x444AC0: the winch's attach and detach messages to the network session (0x6CDAC0, 0x6C1EE0) are not sent");
+        c.release();
+        if self.segments > 0 {
+            c.set_link_filter(0, cable_filter(hold.group));
+        }
+        self.rebuild(c)?;
+        c.set_winched(cargo, true);
         out.push(WinchEvent::Winched { owner: self.owner, cargo, kind: 1 });
+        Ok(Ok(()))
+    }
+
+    /// The detach `0x443450`: with a cargo, `0x444AC0` (logged), the event of kind 2 (`0x443498`), the cargo owner's
+    /// `+0xC4` cleared and its bodies woken (`0x4434B9`, vtable `+0x24`), `+0x170` and `+0x174` 0, the release, the
+    /// first link's filter `+0x158` (`0x4435DD`), the rebuild, and the time without cargo 0 (`0x443607`).
+    pub fn detach(&mut self, c: &mut dyn WinchCable, out: &mut Vec<WinchEvent>) -> Result<(), String> {
+        if self.cargo == 0 {
+            return Ok(());
+        }
+        out.push(WinchEvent::Winched { owner: self.owner, cargo: self.cargo, kind: 2 });
+        c.set_winched(self.cargo, false);
+        self.cargo = 0;
+        self.cargo_link = 0;
+        c.release();
+        if self.segments > 0 {
+            c.set_link_filter(0, LINK_FILTER);
+        }
+        self.rebuild(c)?;
+        self.idle = 0.0;
         Ok(())
     }
 
-    /// `0x443450`: the cargo goes (event kind 2 first, `0x443498`), the time without cargo starts at 0 (`0x443607`). No
-    /// cargo: nothing (`0x443466`).
-    pub fn detach(&mut self, out: &mut Vec<WinchEvent>) {
-        if self.cargo == 0 {
-            return;
+    /// The per-frame update `0x442C50`.
+    /// - The helicopter's owner missing, of kind 9, its `+0x15` set, with no first link or that link in water (`+0x50` over
+    ///   0.0): the whole cable is reeled in when there is one or the state is not 0 (`0x443083`).
+    /// - Else `0x445CA0` and, when the bone moved, the placement `0x443F40`; `0x445D40`; the state's arm (table `0x4430E8`);
+    ///   the force arms ([`Self::forces`]); `+0x144` the helicopter's velocity; the cargo's release tests
+    ///   (`0x442FDF`–`0x44303B`); `0x444B70`; the time without cargo; `0x4459E0`.
+    pub fn update(&mut self, dt: f32, c: &mut dyn WinchCable, out: &mut Vec<WinchEvent>) -> Result<(), String> {
+        let heli = c.helicopter().filter(|h| h.flying);
+        let Some(h) = heli else {
+            if self.state != state::RETRACTED || self.segments != 0 {
+                self.reel(-1, c, out)?;
+            }
+            self.tail(c);
+            return Ok(());
+        };
+        if self.find_bone() {
+            self.place(c);
         }
-        out.push(WinchEvent::Winched { owner: self.owner, cargo: self.cargo, kind: 2 });
-        self.cargo = 0;
-        self.idle = 0.0;
-    }
-
-    /// The per-frame update `0x442C50` for the state's arm and the cargo's release (`0x442CE4`–`0x443074`). `cargo_held`:
-    /// the cargo's owner still answers it can be winched (vtable `+0xC0`, `0x443018`) and its body is the one hung
-    /// (`0x433690`); a cargo that is gone answers `false`.
-    pub fn update(&mut self, dt: f32, cargo_held: bool, out: &mut Vec<WinchEvent>) {
+        self.at = c.to_world(self.point);
         match self.state {
             state::RETRACTED => {
                 if self.segments != 0 {
-                    self.take_in(-1, out);
+                    self.reel(-1, c, out)?;
                 }
                 self.part = 0.0;
             }
             state::DEPLOYED => {
                 if self.segments == 0 {
-                    self.pay_out(-1);
+                    self.build(-1, c)?;
                 }
             }
-            _ => self.change_length(dt, out),
+            _ => self.change_length(dt, c, out)?,
         }
+        if self.segments > 0 {
+            self.forces(dt, h.velocity, c);
+        }
+        self.last_velocity = h.velocity;
         if self.cargo != 0 {
             let short = self.state == state::RETRACTING && self.segments <= self.autodrop_segments;
-            if short || self.state == state::RETRACTED || !cargo_held {
-                self.detach(out);
+            if short || self.state == state::RETRACTED {
+                self.detach(c, out)?;
+            } else {
+                match c.cargo_can_winch(self.cargo) {
+                    None => self.detach(c, out)?,
+                    Some(can) => {
+                        if !can {
+                            self.detach(c, out)?;
+                        }
+                        if !c.cargo_link_found(self.cargo, self.cargo_link) {
+                            self.detach(c, out)?;
+                        }
+                    }
+                }
             }
         }
+        c.unported("0x444B70: the winch's magnet pick-up (a cargo near the hook of a cable out over 2 s) is not ported");
         if self.cargo == 0 && self.state != state::RETRACTED {
             self.idle += dt;
         }
+        c.unported("0x4459E0: the winch owner's last per-frame call is not read");
+        self.tail(c);
+        Ok(())
+    }
+
+    /// `0x44309A`: with no link, the owner's `+0x1C0` list through `0x445F30` / `0x446170` (not read).
+    fn tail(&self, c: &mut dyn WinchCable) {
+        if self.segments == 0 {
+            c.unported("0x4430A0: with no cable, the winch owner's +0x1C0 list (0x445F30, 0x446170) is not read");
+        }
+    }
+
+    /// `0x445CA0`: the bone's place (`0x688720`, the zero vector `0x11766F0` when there is none) stored in `+0x1D0`; true
+    /// when it differs from what was there (`ucomiss`).
+    fn find_bone(&mut self) -> bool {
+        let p = self.bone.unwrap_or([0.0; 3]);
+        if p == self.point {
+            return false;
+        }
+        self.point = p;
+        true
+    }
+
+    /// The placement `0x443F40` (body `0x50A0A7`): with a chain whose data has links, the last link's pivot B is the bone
+    /// slid by the part paid out; then deploying with part 0.0 and the most segments is deployed (`0x443FDC`).
+    fn place(&mut self, c: &mut dyn WinchCable) {
+        if c.has_chain() {
+            let [x, y, z] = self.point;
+            c.set_last_pivot([x, y + self.part * HALF_SEGMENT * 2.0, z]);
+        }
+        if self.state == state::DEPLOYING && self.part.to_bits() & 0x7FFF_FFFF == 0 && self.max_segments == self.segments {
+            self.state = state::DEPLOYED;
+        }
+    }
+
+    /// The force arms of `0x442C50` (`0x442D82`–`0x442FB0`), with m the first link's mass (`0x40E060`) and a the
+    /// helicopter's vertical acceleration ((v.y − `+0x148`)·(1/dt)):
+    /// - `0x442E56`: when v.y < −5 (`[0xDFDB50]`), or deploying with no cargo, gravity·m·3 (`[0xBA8990]`) on the hook;
+    /// - `0x442EA6`: when a < 0, (0, a·m·2, 0) on the hook; then with a cargo whose owner has a first link, `0x442F47`
+    ///   (0, a·min(m_c, 1400)·2, 0) on its body when it has one, and its x and z velocity 0.9 of its own and 0.1 of the
+    ///   helicopter's (`[0xBB3E44]`, `[0xB92B58]`).
+    fn forces(&self, dt: f32, v: [f32; 3], c: &mut dyn WinchCable) {
+        let m = c.hook_mass();
+        let a = (v[1] - self.last_velocity[1]) * (1.0 / dt);
+        if FALL_SPEED > v[1] || (self.state == state::DEPLOYING && self.cargo == 0) {
+            let g = c.gravity();
+            let k = m * RETRACT_SPEED;
+            c.push_hook(dt, [g[0] * k, g[1] * k, g[2] * k, g[3] * k]);
+        }
+        if 0.0 > a {
+            c.push_hook(dt, [0.0, a * m * 2.0, 0.0, 0.0]);
+            if self.cargo == 0 {
+                return;
+            }
+            let Some(body) = c.cargo_body(self.cargo) else { return };
+            if let Some(mc) = body {
+                let mc = if CARGO_PULL_MASS > mc { mc } else { CARGO_PULL_MASS };
+                c.push_cargo(self.cargo, dt, [0.0, a * mc * 2.0, 0.0, 0.0]);
+            }
+            let vc = c.cargo_velocity(self.cargo);
+            c.set_cargo_velocity(self.cargo, [v[0] * CARGO_FOLLOW + vc[0] * CARGO_KEEP, vc[1], v[2] * CARGO_FOLLOW + vc[2] * CARGO_KEEP]);
+        }
+    }
+
+    /// The build `0x4436B0`: `n` segments more (−1 for all there is room for; a first build makes 2, part 0). Nothing
+    /// without a helicopter that has links. Then the release; the cable's filter of the helicopter's group; on a first
+    /// build the hook model's top and bottom (else 0.3 and −0.3) and the room ray, which on a hit sets the state 0 and
+    /// builds nothing; each body placed ([`Self::segment_place`]): the first of a first build the hook from its model,
+    /// the others segments, each pushed with the helicopter's velocity; then the rebuild.
+    pub fn build(&mut self, n: i32, c: &mut dyn WinchCable) -> Result<(), String> {
+        let room = self.max_segments - self.segments;
+        let mut n = if n == -1 || n > room { room } else { n };
+        if n <= 0 {
+            return Ok(());
+        }
+        if n < 2 && self.segments == 0 {
+            n = 2;
+            self.part = 0.0;
+        }
+        let Some(h) = c.helicopter().filter(|h| h.has_link) else { return Ok(()) };
+        c.release();
+        let filter = cable_filter(h.group);
+        let mut model = false;
+        let first = if self.segments == 0 {
+            match c.hook_model()? {
+                Some((top, bottom)) => {
+                    self.hook_top = top;
+                    self.hook_bottom = bottom;
+                    model = true;
+                }
+                None => {
+                    self.hook_top = HANG_GAP;
+                    self.hook_bottom = -HANG_GAP;
+                }
+            }
+            self.find_bone();
+            self.at = c.to_world(self.point);
+            let [x, y, z] = self.at;
+            let drop = (f64::from(self.hook_top.abs()) + f64::from(self.hook_bottom.abs())) + f64::from(HALF_SEGMENT) * f64::from(SEGMENT_MASS);
+            let to = [x, (f64::from(y) - drop) as f32, z];
+            if c.room_blocked([x, y + LIMITS_TAU, z], to)? {
+                self.state = state::RETRACTED;
+                return Ok(());
+            }
+            self.hook_top
+        } else {
+            HALF_SEGMENT
+        };
+        for i in 0..n {
+            let place = self.segment_place(i, n, first, self.at);
+            if i == 0 && self.segments == 0 {
+                // `0x443BC7`: a model that gave no link falls to the sphere (`0x443CC7`, the links still 0).
+                if !(model && c.add_hook(self, place, filter)?) {
+                    c.add_sphere_hook(self, place, filter)?;
+                }
+            } else {
+                c.add_segment(self, place, filter)?;
+            }
+            self.segments += 1;
+            c.push_last(h.velocity);
+        }
+        self.rebuild(c)
+    }
+
+    /// The rebuild `0x443FF0`: nothing with a chain or no link, or without the helicopter's owner (kind 9 or no first link);
+    /// else the chain over the cargo (its body found, `0x444121`) and the links, the limits with that body, the hook's
+    /// centre of mass by `+0x170` (`0x4440F0`) and the segments' inertia mass by the cargo's object (`0x444109`).
+    pub fn rebuild(&mut self, c: &mut dyn WinchCable) -> Result<(), String> {
+        if c.has_chain() || self.segments == 0 {
+            return Ok(());
+        }
+        if !c.helicopter().is_some_and(|h| h.has_link) {
+            return Ok(());
+        }
+        let mass = if self.cargo != 0 { c.cargo_mass(self.cargo) } else { None };
+        let body = mass.is_some() && c.cargo_link_found(self.cargo, self.cargo_link);
+        let r = Rebuild { chain: self.chain_data(body), limits: body.then(|| self.cargo_limits()), hook_com: self.hook_center_of_mass(self.cargo != 0), inertia_mass: segment_inertia_mass(mass) };
+        c.rebuild(self, r)
+    }
+
+    /// The reel `0x444700`: `n` links fewer (−1, or leaving fewer than 2, all of them); the cargo goes when the cable is
+    /// left at the autodrop length or shorter (`0x444734`); the release; each link from the last off
+    /// ([`WinchCable::remove_last_link`]); the links that newly reach the last four take the helicopter's filter
+    /// (`0x4448C3`–`0x444938`); then the rebuild while a link is left, else the hook's render object goes, state 0, part 0.
+    pub fn reel(&mut self, n: i32, c: &mut dyn WinchCable, out: &mut Vec<WinchEvent>) -> Result<(), String> {
+        let n = if n == -1 || self.segments - n < 2 { self.segments } else { n };
+        if self.segments - n <= self.autodrop_segments {
+            self.detach(c, out)?;
+        }
+        c.release();
+        for _ in 0..n.max(0) {
+            if self.segments > 0 {
+                c.remove_last_link();
+                self.segments -= 1;
+            }
+        }
+        if let Some(h) = c.helicopter() {
+            let filter = cable_filter(h.group);
+            let first = 4 - n.min(4);
+            let mut k = self.segments - 1;
+            for i in 0..4 {
+                if k < 0 {
+                    break;
+                }
+                if i >= first {
+                    c.set_link_filter(k as usize, filter);
+                }
+                k -= 1;
+            }
+        }
+        if self.segments > 0 {
+            return self.rebuild(c);
+        }
+        c.drop_hook();
+        self.state = state::RETRACTED;
+        self.part = 0.0;
+        Ok(())
     }
 
     /// `0x445710`: the cable pays out (deploying) or is taken in (retracting) by its speed, a segment at a time.
-    fn change_length(&mut self, dt: f32, out: &mut Vec<WinchEvent>) {
+    fn change_length(&mut self, dt: f32, c: &mut dyn WinchCable, out: &mut Vec<WinchEvent>) -> Result<(), String> {
         let deploying = match self.state {
             state::DEPLOYING => true,
             state::RETRACTING => false,
-            _ => return,
+            _ => return Ok(()),
         };
         let speed = if deploying { DEPLOY_SPEED } else { RETRACT_SPEED };
         let left = if deploying { self.part } else { 1.0 - self.part };
@@ -435,11 +815,11 @@ impl Winch {
         if left > step {
             let rest = left - step;
             self.part = if deploying { rest } else { 1.0 - rest };
-            return;
+            return Ok(());
         }
         if deploying && self.max_segments == self.segments {
             self.part = 0.0;
-            return;
+            return Ok(());
         }
         let over = step - left;
         let mut n = over as i32;
@@ -452,43 +832,12 @@ impl Winch {
         }
         if n > 0 {
             if deploying {
-                self.pay_out(n);
+                self.build(n, c)?;
             } else {
-                self.take_in(n, out);
+                self.reel(n, c, out)?;
             }
         }
-    }
-
-    /// `0x4436B0`: `n` segments more, -1 for all there is room for; a first one is two (`0x4436E8`).
-    fn pay_out(&mut self, n: i32) {
-        let room = self.max_segments - self.segments;
-        let mut n = if n == -1 || n > room { room } else { n };
-        if n <= 0 {
-            return;
-        }
-        if n < 2 && self.segments == 0 {
-            n = 2;
-            self.part = 0.0;
-        }
-        self.segments += n;
-    }
-
-    /// `0x444700`: `n` segments fewer, -1 (or leaving fewer than 2) for all of them; the cargo goes when the cable is left
-    /// at the autodrop length or shorter (`0x444734`). A cable left with no segment is retracted (`0x44493E`: no first
-    /// segment, so not the chain's rebuild `0x443FF0`; `0x444A9A` state 0, `0x444AA4` part 0; the hook object `+0x1F0`
-    /// it lets go first, `0x444A85`, is not modelled: the port's cable has no hook object).
-    fn take_in(&mut self, n: i32, out: &mut Vec<WinchEvent>) {
-        let n = if n == -1 || self.segments - n < 2 { self.segments } else { n };
-        if self.segments - n <= self.autodrop_segments {
-            self.detach(out);
-        }
-        if n > 0 {
-            self.segments -= n;
-        }
-        if self.segments <= 0 {
-            self.state = state::RETRACTED;
-            self.part = 0.0;
-        }
+        Ok(())
     }
 }
 
@@ -500,49 +849,160 @@ mod tests {
         WinchRecord { length: 4.0, bone: 0x1234, magnet_radius: 2.0, deployed, autodrop_length: 1.0 }
     }
 
+    /// A world whose helicopter flies with room under it: its links counted, its chain a flag, its filter stores and
+    /// hook pushes kept.
+    #[derive(Default)]
+    struct Counted {
+        links: i32,
+        chain: bool,
+        filters: Vec<(usize, u32)>,
+        hook_forces: Vec<[f32; 4]>,
+        velocity: [f32; 3],
+        no_model: bool,
+        spheres: i32,
+    }
+
+    impl WinchCable for Counted {
+        fn helicopter(&mut self) -> Option<HeliOwner> {
+            Some(HeliOwner { group: 0x11, velocity: self.velocity, has_link: true, flying: true })
+        }
+        fn to_world(&self, local: [f32; 3]) -> [f32; 3] {
+            local
+        }
+        fn hook_model(&mut self) -> Result<Option<(f32, f32)>, String> {
+            Ok((!self.no_model).then(|| (f32::from_bits(0x3E65_1006), f32::from_bits(0xBE24_7302))))
+        }
+        fn room_blocked(&mut self, _: [f32; 3], _: [f32; 3]) -> Result<bool, String> {
+            Ok(false)
+        }
+        fn add_hook(&mut self, _: &Winch, _: [f32; 4], _: u32) -> Result<bool, String> {
+            self.links += 1;
+            Ok(true)
+        }
+        fn add_segment(&mut self, _: &Winch, _: [f32; 4], _: u32) -> Result<(), String> {
+            self.links += 1;
+            Ok(())
+        }
+        fn add_sphere_hook(&mut self, _: &Winch, _: [f32; 4], _: u32) -> Result<(), String> {
+            self.links += 1;
+            self.spheres += 1;
+            Ok(())
+        }
+        fn push_last(&mut self, _: [f32; 3]) {}
+        fn has_chain(&self) -> bool {
+            self.chain
+        }
+        fn cargo_mass(&self, _: u32) -> Option<f32> {
+            Some(150.0)
+        }
+        fn cargo_link_found(&self, _: u32, _: u32) -> bool {
+            true
+        }
+        fn rebuild(&mut self, _: &Winch, _: Rebuild) -> Result<(), String> {
+            self.chain = true;
+            Ok(())
+        }
+        fn release(&mut self) {
+            self.chain = false;
+        }
+        fn remove_last_link(&mut self) {
+            self.links -= 1;
+        }
+        fn set_link_filter(&mut self, index: usize, filter: u32) {
+            self.filters.push((index, filter));
+        }
+        fn drop_hook(&mut self) {}
+        fn set_last_pivot(&mut self, _: [f32; 3]) {}
+        fn hook_mass(&self) -> f32 {
+            320.0
+        }
+        fn gravity(&self) -> [f32; 4] {
+            [0.0, -9.8, 0.0, 0.0]
+        }
+        fn push_hook(&mut self, _: f32, f: [f32; 4]) {
+            self.hook_forces.push(f);
+        }
+        fn cargo_body(&self, _: u32) -> Option<Option<f32>> {
+            Some(Some(150.0))
+        }
+        fn push_cargo(&mut self, _: u32, _: f32, _: [f32; 4]) {}
+        fn cargo_velocity(&self, _: u32) -> [f32; 3] {
+            [0.0; 3]
+        }
+        fn set_cargo_velocity(&mut self, _: u32, _: [f32; 3]) {}
+        fn cargo_can_winch(&self, _: u32) -> Option<bool> {
+            Some(true)
+        }
+        fn cargo_hold(&mut self, _: u32) -> Result<Option<CargoHold>, String> {
+            Ok(Some(CargoHold { hang: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 1.0]], serial: 1, group: 0x0D }))
+        }
+        fn set_winched(&mut self, _: u32, _: bool) {}
+        fn unported(&mut self, _: &str) {}
+    }
+
     /// The constructor's counts: `Length · 6.25 + 1` segments (at least 7), the autodrop's `· 6.25` (at least 4).
     #[test]
     fn the_constructor_counts_segments_as_the_exe() {
-        let w = Winch::new(7, record(false), [0.0; 3]);
+        let w = Winch::new(7, record(false), None);
         assert_eq!((w.max_segments, w.autodrop_segments, w.state), (26, 6, state::RETRACTED));
-        let short = Winch::new(7, WinchRecord { length: 0.5, autodrop_length: 0.1, ..record(true) }, [0.0; 3]);
+        let short = Winch::new(7, WinchRecord { length: 0.5, autodrop_length: 0.1, ..record(true) }, None);
         assert_eq!((short.max_segments, short.autodrop_segments, short.state), (7, 4, state::DEPLOYED));
     }
 
-    /// A cable set deployed is built whole in its next update; the cargo hangs and the event says so (kind 1).
+    /// A cable set deployed is built whole in its next update, as many links as segments; the cargo hangs, the first
+    /// link takes the cargo's group (`0x4433EB`) and the event says so (kind 1).
     #[test]
     fn deployed_builds_the_whole_cable_and_hangs_the_cargo() {
-        let mut w = Winch::new(7, record(false), [0.0; 3]);
+        let mut w = Winch::new(7, record(false), None);
+        let mut c = Counted::default();
         assert!(w.set_state_named(0x07D7_44CF));
         let mut out = Vec::new();
-        assert_eq!(w.attach(9, &mut out), Err(AttachRefused::ShortCable));
-        w.update(0.01, true, &mut out);
-        assert_eq!(w.segments, 26);
-        assert_eq!(w.attach(9, &mut out), Ok(()));
+        assert_eq!(w.attach(9, &mut c, &mut out), Ok(Err(AttachRefused::ShortCable)));
+        w.update(0.01, &mut c, &mut out).unwrap();
+        assert_eq!((w.segments, c.links, c.chain), (26, 26, true));
+        assert_eq!(w.attach(9, &mut c, &mut out), Ok(Ok(())));
+        assert_eq!(c.filters, vec![(0, 0x000D_001B)]);
         assert_eq!(out, vec![WinchEvent::Winched { owner: 7, cargo: 9, kind: 1 }]);
         assert_eq!(w.state_name(), "deployed");
     }
 
+    /// Without the hook model the cable's first link is the sphere (`0x443CC7`): one, then segments; its radius and centre
+    /// are the no-model top and bottom, 0.3 and −0.3 (`0x4437E7`).
+    #[test]
+    fn without_the_hook_model_the_first_link_is_the_sphere() {
+        let mut w = Winch::new(7, record(false), None);
+        let mut c = Counted { no_model: true, ..Counted::default() };
+        assert!(w.set_state_named(0x07D7_44CF));
+        w.update(0.01, &mut c, &mut Vec::new()).unwrap();
+        assert_eq!((w.segments, c.links, c.spheres), (26, 26, 1));
+        assert_eq!((w.hook_top, w.hook_bottom), (HANG_GAP, -HANG_GAP));
+        let b = sphere_hook_body(w.hook_top, w.hook_bottom, 0x0011_001B, [0.0; 4]).unwrap();
+        assert!(matches!(b.shape, Some(BodyShape::Convex(Convex::Sphere(SphereShape { radius }))) if radius == HANG_GAP));
+    }
+
     /// The pilot's two presses: the first lets the cargo go only on a cable at the autodrop length or shorter, else it
-    /// retracts; retracting to the autodrop length lets the cargo go (`0x444734`).
+    /// retracts; retracting to the autodrop length lets the cargo go (`0x444734`), and the first link takes `+0x158` back.
     #[test]
     fn the_press_retracts_and_the_short_cable_drops_the_cargo() {
-        let mut w = Winch::new(7, record(true), [0.0; 3]);
+        let mut w = Winch::new(7, record(true), None);
+        let mut c = Counted::default();
         let mut out = Vec::new();
-        w.update(0.01, true, &mut out);
-        w.attach(9, &mut out).unwrap();
+        w.update(0.01, &mut c, &mut out).unwrap();
+        w.attach(9, &mut c, &mut out).unwrap().unwrap();
         out.clear();
-        w.message(msg::SECONDARY_SWITCH, 1.0, &mut out);
+        w.message(msg::SECONDARY_SWITCH, 1.0, &mut c, &mut out).unwrap();
         assert_eq!(w.state, state::RETRACTING);
         assert_eq!(w.cargo, 9);
         let mut t = 0.0;
         while w.cargo != 0 {
-            w.update(0.01, true, &mut out);
+            w.update(0.01, &mut c, &mut out).unwrap();
             t += 0.01;
             assert!(t < 10.0, "the cargo is never let go");
         }
         assert_eq!(out.last(), Some(&WinchEvent::Winched { owner: 7, cargo: 9, kind: 2 }));
+        assert!(c.filters.contains(&(0, LINK_FILTER)));
         assert!(w.segments <= w.autodrop_segments);
+        assert_eq!(w.segments, c.links);
     }
 
     /// A retracting cable taken in to its last segment is retracted (`0x444A9A`) and stays so: the original's winch
@@ -550,22 +1010,49 @@ mod tests {
     /// golden `1218_145816`).
     #[test]
     fn a_cable_taken_in_whole_is_retracted() {
-        let mut w = Winch::new(7, WinchRecord { length: 5.0, ..record(true) }, [0.0; 3]);
+        let mut w = Winch::new(7, WinchRecord { length: 5.0, ..record(true) }, None);
+        let mut c = Counted::default();
         let mut out = Vec::new();
-        w.update(1.0 / 60.0, true, &mut out);
+        w.update(1.0 / 60.0, &mut c, &mut out).unwrap();
         assert_eq!(w.segments, 32);
-        w.message(msg::SECONDARY_SWITCH, 1.0, &mut out);
+        w.message(msg::SECONDARY_SWITCH, 1.0, &mut c, &mut out).unwrap();
         assert_eq!(w.state, state::RETRACTING);
         let mut t = 0.0;
         while w.state == state::RETRACTING {
-            w.update(1.0 / 60.0, true, &mut out);
+            w.update(1.0 / 60.0, &mut c, &mut out).unwrap();
             t += 1.0 / 60.0;
             assert!(t < 10.0, "the cable is never retracted");
         }
-        assert_eq!((w.state, w.segments, w.part), (state::RETRACTED, 0, 0.0));
+        assert_eq!((w.state, w.segments, w.part, c.links, c.chain), (state::RETRACTED, 0, 0.0, 0, false));
         assert!((1.5..1.8).contains(&t), "taken in over {t} s");
-        w.update(1.0 / 60.0, true, &mut out);
+        w.update(1.0 / 60.0, &mut c, &mut out).unwrap();
         assert_eq!(w.state_name(), "retracted");
+    }
+
+    /// The reel by one link of a 26-link cable rewrites the one link that newly reaches the last four (`0x4448C3`): index
+    /// 21 of the 25 left, with the helicopter's group.
+    #[test]
+    fn the_reel_rewrites_the_link_that_reaches_the_last_four() {
+        let mut w = Winch::new(7, record(true), None);
+        let mut c = Counted::default();
+        let mut out = Vec::new();
+        w.update(0.01, &mut c, &mut out).unwrap();
+        w.reel(1, &mut c, &mut out).unwrap();
+        assert_eq!((w.segments, c.filters.as_slice()), (25, &[(21, 0x0011_001B)][..]));
+    }
+
+    /// The force arms: a helicopter falling faster than 5 m/s pulls the hook by gravity·m·3; one accelerating down
+    /// pulls it by (0, a·m·2, 0).
+    #[test]
+    fn the_force_arms_pull_the_hook() {
+        let mut w = Winch::new(7, record(true), None);
+        let mut c = Counted::default();
+        let mut out = Vec::new();
+        w.update(0.5, &mut c, &mut out).unwrap();
+        c.hook_forces.clear();
+        c.velocity = [0.0, -6.0, 0.0];
+        w.update(0.5, &mut c, &mut out).unwrap();
+        assert_eq!(c.hook_forces, vec![[0.0, -9.8 * 960.0, 0.0, 0.0], [0.0, -12.0 * 320.0 * 2.0, 0.0, 0.0]]);
     }
 
     /// The copter drop's 6000 ms dump (`copter_winch_dump/1218_213453`, `ws-release1/w4_owner.txt`): owner `0x1EDEC400`
@@ -575,7 +1062,7 @@ mod tests {
     /// gives the segments' 3025 kg.
     #[test]
     fn the_rebuilds_data_is_the_captures() {
-        let mut w = Winch::new(0x4000_002B, record(true), [0.0; 3]);
+        let mut w = Winch::new(0x4000_002B, record(true), None);
         w.segments = 32;
         w.hook_top = f32::from_bits(0x3E65_1006);
         w.hook_bottom = f32::from_bits(0xBE24_7302);
@@ -609,10 +1096,7 @@ mod tests {
     /// the captured one (`0x1FD9D350`). Each word the build and the rebuild write.
     #[test]
     fn the_cable_bodies_are_the_captures() {
-        let r = f32::from_bits(0x3CF5_C28F);
-        let y = f32::from_bits(0x3DB8_51EB);
-        let capsule = CapsuleShape { radius: r, vertex_a: [0.0, y, 0.0, r], vertex_b: [0.0, -y, 0.0, r] };
-        let mut s = segment_body(&capsule, cable_filter(0x11), [1.0, 2.0, 3.0, 0.0]).unwrap();
+        let mut s = segment_body(&segment_capsule(), cable_filter(0x11), [1.0, 2.0, 3.0, 0.0]).unwrap();
         let shape = s.shape.clone().unwrap();
         segment_inertia(&mut s.body.motion, &shape, segment_inertia_mass(Some(150.0))).unwrap();
         let m = &s.body.motion;
@@ -634,7 +1118,9 @@ mod tests {
         };
         let c = Cinfo { shape: Some(BodyShape::Convex(Convex::Vertices(hull))), motion_type: 2, quality: 4, ..Cinfo::new() };
         let mut h = construct(c).unwrap();
-        hook_setup(&mut h, f32::from_bits(0xBE24_7302), cable_filter(0x0D)).unwrap();
+        let shape = h.shape.clone().unwrap();
+        hook_setup(&mut h.body.motion, &shape, f32::from_bits(0xBE24_7302)).unwrap();
+        h.collision_filter_info = cable_filter(0x0D);
         let m = &h.body.motion;
         assert_eq!((h.collision_filter_info, m.motion_type), (0x000D_001B, 2));
         assert_eq!((m.linear_damping.to_bits(), m.angular_damping.to_bits(), m.object_radius.to_bits()), (0x3F7D_70A4, 0x3F7D_70A4, 0x3F18_0D0D));
@@ -655,13 +1141,14 @@ mod tests {
     /// Detach twice fires one event: the Lua `DetachCargoFromWinch` after the release finds no cargo.
     #[test]
     fn a_second_detach_is_silent() {
-        let mut w = Winch::new(7, record(true), [0.0; 3]);
+        let mut w = Winch::new(7, record(true), None);
+        let mut c = Counted::default();
         let mut out = Vec::new();
-        w.update(0.01, true, &mut out);
-        w.attach(9, &mut out).unwrap();
+        w.update(0.01, &mut c, &mut out).unwrap();
+        w.attach(9, &mut c, &mut out).unwrap().unwrap();
         out.clear();
-        w.detach(&mut out);
-        w.detach(&mut out);
+        w.detach(&mut c, &mut out).unwrap();
+        w.detach(&mut c, &mut out).unwrap();
         assert_eq!(out, vec![WinchEvent::Winched { owner: 7, cargo: 9, kind: 2 }]);
     }
 }
