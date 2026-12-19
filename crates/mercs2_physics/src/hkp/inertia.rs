@@ -1,22 +1,12 @@
-//! hkpInertiaTensorComputer as pc-v10 runs it for the winch cable's segment capsules: the mass properties of a shape
-//! (`0x94BC10` → `0x94BAF0` → `0x94AF80`), the capsule's (`0x949B80`: a cylinder and two hemispheres), and the
-//! combination of mass elements (`0x947B60`). x87 code throughout: every value is evaluated in `f64` and rounded where
-//! the code stores a float ([`super::x87`]).
+//! hkpInertiaTensorComputer (`0x94BC10` → `0x94BAF0` → `0x94AF80`): the capsule arm (`0x949B80`) and the convex
+//! vertices arm (`0x948870`). x87 code: `f64` between stores, [`super::x87`].
 //!
-//! A new file: the inertia computer is its own Havok utility (its own data, the mass properties and their elements),
-//! which no other module of `hkp` holds; `body.rs` refuses the path that asks it (`COMPUTE_INERTIA`).
-//!
-//! Ported: the capsule arm (shape type 6, `0x94B4AC`). The dispatcher's other arms are not: the convex-vertices arm
-//! (type 7, `0x94B093` → `0x948870`: the hull `0x906AD0`, then `0x948370` with `0x9471F0`, `0x946670`, `0x947F50`,
-//! `0x9470B0`) is what the winch's hook needs next; [`shape_mass_properties`] answers an error naming the arm for every
-//! type but the capsule.
-//!
-//! The capsule's rotation (`0x88D400`, `0x88D070`) takes the x87 `fsin`/`fcos` of half an angle and `0x41F110`'s
-//! `acos`; here they are the host's `f64` functions, whose result is stored as a float at once. For the cable's
-//! capsule, whose axis is the y axis, the angle is acos(0) and both agree with the exe ([`tests`]).
+//! Departure: the capsule's rotation uses the host's `f64` sin, cos and acos for the x87's (equal for the cable's axis).
 
-use super::shape::CapsuleShape;
-use super::x87::{fsqrt, ld, st};
+use super::geometry::{convex_geometry, ConvexGeometry, Fpu};
+use super::shape::{CapsuleShape, ConvexVerticesShape};
+use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
+use std::ops::{Index, IndexMut};
 
 /// A 3×4 matrix as the exe stores one: three rows of four floats (for a rotation, its three columns).
 pub type Mat34 = [[f32; 4]; 3];
@@ -317,11 +307,698 @@ fn combine(elements: &[Element]) -> Option<MassProperties> {
     Some(MassProperties { volume, mass, com, inertia })
 }
 
+/// qword `[0xB570B0]`: 1/3 as a float.
+const THIRD: f64 = f64::from_bits(0x3FD5_5555_6000_0000);
+/// qword `[0xB57F98]`: 0.1 as a float.
+const TENTH: f64 = f64::from_bits(0x3FB9_9999_A000_0000);
+/// qwords `[0xBEAB60]`, `[0xB57FD0]`, `[0xBEACF0]`.
+const TWO: f64 = 2.0;
+const FOUR: f64 = 4.0;
+const EIGHT: f64 = 8.0;
+
+/// Dwords by byte offset: a stack frame or an object of the exe's.
+struct Dwords<const N: usize>([f32; N]);
+
+impl<const N: usize> Index<usize> for Dwords<N> {
+    type Output = f32;
+    fn index(&self, o: usize) -> &f32 {
+        &self.0[o / 4]
+    }
+}
+
+impl<const N: usize> IndexMut<usize> for Dwords<N> {
+    fn index_mut(&mut self, o: usize) -> &mut f32 {
+        &mut self.0[o / 4]
+    }
+}
+
+/// `this` of `0x947F50`: the axes A, B, C (`+0`, `+4`, `+8`), then the projection integrals `+0xC`..`+0x30`, the face
+/// integrals `+0x34`..`+0x60` and the volume integrals T0, T1, T2, TP `+0x64`..`+0x88`.
+struct Integrals {
+    a: usize,
+    b: usize,
+    c: usize,
+    s: Dwords<35>,
+}
+
+/// `0x946A00(points)` (ecx = the integrals): P1, Pa, Pb, Paa, Pab, Pbb, Paaa, Paab, Pabb, Pbbb of the triangle on the
+/// A–B plane.
+fn projection_integrals(o: &mut Integrals, p: &[[f32; 4]; 3]) {
+    let (a, b) = (o.a, o.b);
+    let s = &mut o.s;
+    for k in (0xC..=0x30).step_by(4) {
+        s[k] = 0.0;
+    }
+    let mut m = Dwords([0.0f32; 26]);
+    let mut f = Fpu::new();
+    f.fldq(THREE);
+    for i in 0..3 {
+        if i > 0 {
+            f.fstp_st(0);
+        }
+        let j = (i + 1) % 3;
+        m[0x60] = st(ld(p[i][a]));
+        m[0x54] = st(ld(p[i][b]));
+        m[0x64] = st(ld(p[j][a]));
+        m[0x58] = st(ld(p[j][b]));
+        f.fld(m[0x64]);
+        f.fld_st(0);
+        f.fld(m[0x60]);
+        f.fld_st(0);
+        f.fsubp(2);
+        f.fxch(1);
+        m[0x24] = f.fstp();
+        f.fld(m[0x58]);
+        f.fld_st(0);
+        f.fld(m[0x54]);
+        f.fld_st(0);
+        f.fsubp(2);
+        f.fxch(1);
+        m[0x40] = f.fstp();
+        f.fld_st(2);
+        f.fmul_st(0);
+        m[0x64] = f.fstp();
+        f.fld(m[0x64]);
+        f.fld_st(0);
+        f.fmul_st(4);
+        m[0x18] = f.fstp();
+        f.fld_st(1);
+        f.fmul_st(0);
+        m[0x10] = f.fstp();
+        f.fld(m[0x10]);
+        f.fmul_st(2);
+        m[0x1c] = f.fstp();
+        f.fld_st(4);
+        f.fmul_st(0);
+        m[0x14] = f.fstp();
+        f.fld_st(2);
+        f.fmul_st(0);
+        m[0x20] = f.fstp();
+        f.fld(m[0x20]);
+        f.fmul_st(3);
+        m[0x44] = f.fstp();
+        f.fld_st(4);
+        f.fadd_st(4);
+        m[0x2c] = f.fstp();
+        f.fld(m[0x2c]);
+        f.fmul_st(5);
+        f.fadd_st(1);
+        m[0x30] = f.fstp();
+        f.fld(m[0x30]);
+        f.fmul_st(5);
+        f.fadd(m[0x18]);
+        m[0x64] = f.fstp();
+        f.fld_st(2);
+        f.fadd_st(2);
+        f.fmul_st(3);
+        f.fadd(m[0x10]);
+        m[0x34] = f.fstp();
+        f.fld(m[0x34]);
+        f.fmul_st(3);
+        f.fadd(m[0x1c]);
+        m[0x60] = f.fstp();
+        f.fld_st(4);
+        f.fadd_st(0);
+        f.fmul_st(4);
+        let q58 = f.g(0);
+        f.fld(m[0x14]);
+        f.fmul_st(7);
+        f.faddp(1);
+        f.fadd_st(1);
+        m[0x38] = f.fstp();
+        f.fld(m[0x14]);
+        f.faddq(q58);
+        f.fxch(1);
+        f.fmulp(6);
+        f.faddp(5);
+        f.fxch(4);
+        m[0x3c] = f.fstp();
+        f.fld(m[0x2c]);
+        f.fld(m[0x40]);
+        f.fld_st(0);
+        f.fmulp(2);
+        f.fld(s[0xc]);
+        f.faddp(2);
+        f.fxch(1);
+        m[0x2c] = f.fstp();
+        s[0xc] = m[0x2c];
+        f.fld(m[0x30]);
+        f.fmul_st(1);
+        f.fadd(s[0x10]);
+        m[0x30] = f.fstp();
+        s[0x10] = m[0x30];
+        f.fld(m[0x64]);
+        f.fld_st(0);
+        f.fmul_st(2);
+        f.fadd(s[0x18]);
+        m[0x50] = f.fstp();
+        s[0x18] = m[0x50];
+        f.fld(m[0x18]);
+        f.fmul_st(4);
+        m[0x64] = f.fstp();
+        f.fld_st(4);
+        f.fmulp(1);
+        f.fadd(m[0x64]);
+        m[0x64] = f.fstp();
+        f.fld(m[0x64]);
+        f.fmul_st(1);
+        f.fadd(s[0x24]);
+        m[0x54] = f.fstp();
+        s[0x24] = m[0x54];
+        f.fld(m[0x34]);
+        f.fld(m[0x24]);
+        f.fld_st(0);
+        f.fmulp(2);
+        f.fld(s[0x14]);
+        f.faddp(2);
+        f.fxch(1);
+        m[0x34] = f.fstp();
+        s[0x14] = m[0x34];
+        f.fld(m[0x60]);
+        f.fld_st(0);
+        f.fmulp(2);
+        f.fld(s[0x20]);
+        f.faddp(2);
+        f.fxch(1);
+        m[0x58] = f.fstp();
+        s[0x20] = m[0x58];
+        f.fld(m[0x1c]);
+        f.fmul_st(6);
+        m[0x64] = f.fstp();
+        f.fld_st(2);
+        f.fmulp(1);
+        f.fadd(m[0x64]);
+        m[0x64] = f.fstp();
+        f.fld(m[0x64]);
+        f.fmul(m[0x24]);
+        f.fadd(s[0x30]);
+        m[0x60] = f.fstp();
+        s[0x30] = m[0x60];
+        f.fld(m[0x38]);
+        f.fmul_st(2);
+        f.fld(m[0x3c]);
+        f.fmul_st(6);
+        f.faddp(1);
+        f.fmulp(1);
+        f.fadd(s[0x1c]);
+        m[0x64] = f.fstp();
+        s[0x1c] = m[0x64];
+        f.fld(m[0x14]);
+        f.fmul_st(3);
+        m[0x14] = f.fstp();
+        f.fld(m[0x14]);
+        f.fldq(FOUR);
+        f.fmul_to(1);
+        f.fld(m[0x38]);
+        f.fmul_st(4);
+        f.faddp(2);
+        f.fxch(1);
+        m[0x38] = f.fstp();
+        f.fld(m[0x38]);
+        f.fmul_st(2);
+        f.fld(m[0x3c]);
+        f.fmul_st(5);
+        f.fld(m[0x18]);
+        f.fmul_st(3);
+        f.faddp(1);
+        m[0x3c] = f.fstp();
+        f.fld(m[0x3c]);
+        f.fmul_st(6);
+        f.faddp(1);
+        f.fmul(m[0x40]);
+        f.fadd(s[0x28]);
+        m[0x40] = f.fstp();
+        s[0x28] = m[0x40];
+        f.fld(m[0x20]);
+        f.fldq(THREE);
+        f.fmul_to(1);
+        f.fld_st(6);
+        f.fmulp(2);
+        f.fld(m[0x44]);
+        f.fmulp(3);
+        f.fxch(1);
+        f.faddp(2);
+        f.fld_st(2);
+        f.fadd_st(0);
+        f.fmul(m[0x10]);
+        f.faddp(2);
+        f.fld(m[0x1c]);
+        f.fld_st(0);
+        f.faddp(3);
+        f.fxch(2);
+        m[0x3c] = f.fstp();
+        f.fld(m[0x3c]);
+        f.fmulp(5);
+        f.fld(m[0x20]);
+        f.fadd_st(0);
+        f.fmulp(6);
+        f.fld(m[0x44]);
+        f.faddp(6);
+        f.fmul_to(2);
+        f.fld(m[0x10]);
+        f.fmulp(3);
+        f.fxch(5);
+        f.faddp(2);
+        f.fmulq(FOUR);
+        f.faddp(1);
+        m[0x44] = f.fstp();
+        f.fmul(m[0x44]);
+        f.faddp(1);
+        f.fmul(m[0x24]);
+        f.fadd(s[0x2c]);
+        m[0x44] = f.fstp();
+        f.fld(m[0x44]);
+        s[0x2c] = f.fst();
+    }
+    f.fstp_st(1);
+    // 0x946D3F: each sum by its divisor (qwords [0xBEA940] ×, [0xB11F48], [0xB5A228], [0xBEAA38], [0xB5AD30],
+    // [0xB5AD28], [0xB5AD20], [0xBEB948], [0xBEB678], [0xB5AD18] ÷).
+    s[0xc] = st(fmul(ld(s[0xc]), HALF));
+    for (k, d) in [(0x10, 6.0), (0x18, 12.0), (0x24, 20.0), (0x14, -6.0), (0x20, -12.0), (0x30, -20.0), (0x1c, 24.0), (0x28, 60.0)] {
+        s[k] = st(fdiv(ld(s[k]), d));
+    }
+    s[0x2c] = st(fdiv(f.pop(), -60.0));
+}
+
+/// `0x946DD0(points, &normal)` (ecx = the integrals): [`projection_integrals`], then Fa, Fb, Fc, Faa, Fbb, Fcc, Faaa,
+/// Fbbb, Fccc, Faab, Fbbc, Fcca of the triangle.
+fn face_integrals(o: &mut Integrals, p: &[[f32; 4]; 3], n: &[f32; 4]) {
+    projection_integrals(o, p);
+    let (na, nb, nc) = (n[o.a], n[o.b], n[o.c]);
+    let s = &mut o.s;
+    let mut g = Dwords([0.0f32; 15]);
+    let mut f = Fpu::new();
+    f.fld(n[0]);
+    f.fchs();
+    f.fmul(p[0][0]);
+    f.fld(p[0][1]);
+    f.fmul(n[1]);
+    f.fsubp(1);
+    f.fld(p[0][2]);
+    f.fmul(n[2]);
+    f.fsubp(1);
+    g[0x38] = f.fstp();
+    f.fld(nc);
+    f.fld1();
+    f.fdivrp(1);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fld_st(0);
+    f.fmul_st(0);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fld_st(0);
+    f.fmul_st(2);
+    g[0x4] = f.fstp();
+    f.fld(s[0x10]);
+    f.fmul_st(2);
+    s[0x34] = f.fstp();
+    f.fld(s[0x14]);
+    f.fmul_st(2);
+    s[0x38] = f.fstp();
+    f.fld(s[0xc]);
+    f.fld(g[0x38]);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(2);
+    f.fchs();
+    g[0x8] = f.fstp();
+    f.fld(nb);
+    f.fmul(s[0x14]);
+    f.fld(na);
+    f.fmul(s[0x10]);
+    f.faddp(1);
+    f.fadd_st(1);
+    f.fmul(g[0x8]);
+    s[0x3c] = f.fstp();
+    f.fld(s[0x18]);
+    f.fmul_st(3);
+    s[0x40] = f.fstp();
+    f.fld(s[0x20]);
+    f.fmul_st(3);
+    s[0x44] = f.fstp();
+    g[0x34] = st(ld(na));
+    g[0x38] = st(ld(nb));
+    f.fld(g[0x34]);
+    f.fld(g[0x38]);
+    f.fld(na);
+    f.fldq(TWO);
+    f.fmul_to(1);
+    f.fld(nb);
+    f.fmulp(2);
+    f.fld(s[0x1c]);
+    f.fmulp(2);
+    f.fld_st(3);
+    f.fmulp(4);
+    f.fxch(3);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fmul(s[0x18]);
+    f.faddp(1);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.fxch(1);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fmul(s[0x20]);
+    f.faddp(1);
+    f.fld(nb);
+    f.fmul(s[0x14]);
+    f.fld(na);
+    f.fmul(s[0x10]);
+    f.faddp(1);
+    f.fmul_st(2);
+    f.fadd_st(3);
+    f.fmul_st(4);
+    f.faddp(1);
+    f.fmul(g[0x4]);
+    s[0x48] = f.fstp();
+    f.fld_st(3);
+    f.fmul(s[0x24]);
+    s[0x4c] = f.fstp();
+    f.fld_st(3);
+    f.fmul(s[0x30]);
+    s[0x50] = f.fstp();
+    g[0x34] = st(ld(na));
+    g[0xc] = st(ld(na));
+    g[0x14] = st(ld(nb));
+    g[0x38] = st(ld(nb));
+    g[0x1c] = st(ld(na));
+    g[0x24] = st(ld(nb));
+    f.fld(g[0xc]);
+    f.fld(g[0x34]);
+    f.fld(g[0x14]);
+    f.fld(g[0x38]);
+    let q14 = f.pop();
+    f.fld(g[0x1c]);
+    let q1c = f.pop();
+    f.fld(g[0x24]);
+    let qc = f.pop();
+    f.fxch(5);
+    let q28 = f.g(0);
+    f.fld_st(2);
+    f.fmulp(3);
+    f.fxch(2);
+    g[0x24] = f.fstp();
+    f.fld(g[0x24]);
+    f.fmulq(THREE);
+    f.fmul(nb);
+    f.fmul(s[0x28]);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.fld(g[0x34]);
+    f.fmulp(2);
+    f.fxch(1);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fmul(s[0x24]);
+    f.faddp(1);
+    f.fld_st(4);
+    f.fmulp(5);
+    f.fxch(4);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fld(na);
+    f.fmulq(THREE);
+    f.fmulp(1);
+    f.fmul(s[0x2c]);
+    f.faddp(4);
+    f.fldq(q14);
+    f.fmul_st(0);
+    f.fmul(g[0x38]);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fmul(s[0x30]);
+    f.faddp(4);
+    f.fld(na);
+    f.fmul_st(2);
+    f.fmul(nb);
+    f.fmul(s[0x1c]);
+    f.fldq(q1c);
+    f.fmul_st(0);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fmul(s[0x18]);
+    f.faddp(1);
+    f.fldq(qc);
+    f.fmul_st(0);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fmul(s[0x20]);
+    f.faddp(1);
+    f.fld_st(1);
+    f.fmulq(THREE);
+    f.fmulp(1);
+    f.faddp(4);
+    f.fld(nb);
+    f.fmul(s[0x14]);
+    f.fld(na);
+    f.fmul(s[0x10]);
+    f.faddp(1);
+    f.fmulq(THREE);
+    f.faddp(3);
+    f.fldq(q28);
+    f.fmul_st(0);
+    f.fmulp(3);
+    f.fxch(3);
+    f.faddp(2);
+    f.fld(g[0x4]);
+    f.fld_st(0);
+    f.fmul_st(5);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fchs();
+    f.fmulp(3);
+    f.fxch(2);
+    s[0x54] = f.fstp();
+    f.fld(s[0x28]);
+    f.fmulp(4);
+    f.fxch(3);
+    s[0x58] = f.fstp();
+    f.fld(nb);
+    f.fmul(s[0x30]);
+    f.fld(na);
+    f.fmul(s[0x2c]);
+    f.faddp(1);
+    f.fld(s[0x20]);
+    f.fmul_st(3);
+    f.faddp(1);
+    f.fmul(g[0x8]);
+    s[0x5c] = f.fstp();
+    g[0x34] = st(ld(na));
+    g[0x38] = st(ld(nb));
+    f.fld(g[0x34]);
+    f.fld(g[0x38]);
+    f.fld(na);
+    f.fmul_st(5);
+    f.fmul(nb);
+    f.fmul(s[0x28]);
+    f.fld_st(2);
+    f.fmulp(3);
+    f.fxch(2);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fmul(s[0x24]);
+    f.faddp(2);
+    f.fmul_st(0);
+    g[0x34] = f.fstp();
+    f.fld(g[0x34]);
+    f.fmul(s[0x2c]);
+    f.faddp(1);
+    f.fld(na);
+    f.fmul(s[0x18]);
+    f.fld(s[0x1c]);
+    f.fmul(nb);
+    f.faddp(1);
+    f.fmulp(4);
+    f.fld(s[0x10]);
+    f.fmul_st(3);
+    f.faddp(4);
+    f.fxch(3);
+    f.fmulp(2);
+    f.fxch(2);
+    f.faddp(1);
+    f.fmulp(1);
+    s[0x60] = f.fstp();
+}
+
+/// `0x947F50(&geometry, &shift)` (ecx = the integrals): the volume integrals of the geometry's triangles, each vertex
+/// moved by `shift`. A triangle whose normal's length is not above 0 adds nothing (`0x94811C`).
+fn volume_integrals(g: &ConvexGeometry, shift: [f32; 4]) -> Integrals {
+    let mut o = Integrals { a: 0, b: 0, c: 0, s: Dwords([0.0; 35]) };
+    let x = |a: f32, b: f32| fmul(ld(a), ld(b));
+    for t in &g.triangles {
+        let p = t.map(|i| {
+            let v = g.vertices[i as usize];
+            [0, 1, 2, 3].map(|k| st(fadd(ld(v[k]), ld(shift[k]))))
+        });
+        let e1 = [0, 1, 2].map(|k| st(fsub(ld(p[1][k]), ld(p[0][k]))));
+        let e2 = [0, 1, 2].map(|k| st(fsub(ld(p[2][k]), ld(p[0][k]))));
+        let n = [st(fsub(x(e1[1], e2[2]), x(e2[1], e1[2]))), st(fsub(x(e1[2], e2[0]), x(e2[2], e1[0]))), st(fsub(x(e1[0], e2[1]), x(e2[0], e1[1])))];
+        let len = st(fsqrt(st(fadd(fadd(x(n[0], n[0]), x(n[1], n[1])), x(n[2], n[2])))));
+        if len <= 0.0 || len.is_nan() {
+            continue;
+        }
+        let inv = ld(st(fdiv(1.0, ld(len))));
+        let n = [st(fmul(ld(n[0]), inv)), st(fmul(ld(n[1]), inv)), st(fmul(ld(n[2]), inv)), st(fmul(inv, 0.0))];
+        // 0x94815C: C is the axis of the largest |n|, A and B the next two.
+        let m = [n[0].abs(), n[1].abs(), n[2].abs()];
+        o.c = if m[1] < m[0] && m[2] < m[0] {
+            0
+        } else if m[1] > m[2] {
+            1
+        } else {
+            2
+        };
+        o.a = (o.c + 1) % 3;
+        o.b = (o.a + 1) % 3;
+        face_integrals(&mut o, &p, &n);
+        let axes = [o.a, o.b, o.c];
+        let s = &mut o.s;
+        let f0 = match axes {
+            [0, ..] => s[0x34],
+            [_, 0, _] => s[0x38],
+            _ => s[0x3c],
+        };
+        s[0x64] = st(fadd(x(n[0], f0), ld(s[0x64])));
+        for (t, face) in [(0x68, 0x40), (0x74, 0x4c), (0x80, 0x58)] {
+            for (k, axis) in axes.into_iter().enumerate() {
+                let at = t + 4 * axis;
+                s[at] = st(fadd(x(n[axis], s[face + 4 * k]), ld(s[at])));
+            }
+        }
+    }
+    let s = &mut o.s;
+    for k in 0..3 {
+        s[0x68 + 4 * k] = st(fmul(ld(s[0x68 + 4 * k]), HALF));
+        s[0x74 + 4 * k] = st(fdiv(ld(s[0x74 + 4 * k]), THREE));
+        s[0x80 + 4 * k] = st(fmul(ld(s[0x80 + 4 * k]), HALF));
+    }
+    o
+}
+
+/// `0x9470B0(mass, density, &com, &inertia)` (ecx = the integrals): the centre of mass T1/T0, and the tensor from T2
+/// and TP times the density, moved to that centre ([`shift_to_center`]).
+fn finish(o: &Integrals, mass: f32, density: f32, com: &mut [f32; 4], t: &mut Mat34) {
+    let s = &o.s;
+    for k in 0..3 {
+        com[k] = st(fdiv(ld(s[0x68 + 4 * k]), ld(s[0x64])));
+    }
+    let d = ld(density);
+    t[0][0] = st(fmul(fadd(ld(s[0x7c]), ld(s[0x78])), d));
+    t[1][1] = st(fmul(fadd(ld(s[0x7c]), ld(s[0x74])), d));
+    t[2][2] = st(fmul(fadd(ld(s[0x78]), ld(s[0x74])), d));
+    let nd = ld(st(-d));
+    for (k, (i, j)) in [(0, 1), (1, 2), (2, 0)].into_iter().enumerate() {
+        let v = st(fmul(ld(s[0x80 + 4 * k]), nd));
+        t[i][j] = v;
+        t[j][i] = v;
+    }
+    shift_to_center(*com, mass, t);
+}
+
+/// `0x9471F0(vertices, n, &center, &extent)`: the box of the vertices (four lanes): centre min·½ + max·½, extent
+/// max − min; zeros for no vertices.
+fn aabb(v: &[[f32; 4]]) -> ([f32; 4], [f32; 4]) {
+    if v.is_empty() {
+        return ([0.0; 4], [0.0; 4]);
+    }
+    let mut lo = [f32::from_bits(0x7F7F_FFEE); 4];
+    let mut hi = [f32::from_bits(0xFF7F_FFEE); 4];
+    for p in v {
+        for k in 0..4 {
+            if lo[k] > p[k] {
+                lo[k] = p[k];
+            }
+            if hi[k] < p[k] {
+                hi[k] = p[k];
+            }
+        }
+    }
+    let center = [0, 1, 2, 3].map(|k| st(fadd(fmul(ld(lo[k]), HALF), fmul(ld(hi[k]), HALF))));
+    let extent = [0, 1, 2, 3].map(|k| st(fsub(ld(hi[k]), ld(lo[k]))));
+    (center, extent)
+}
+
+/// `0x946670(&halfExtents, mass, &out)`: a box's properties, volume 8·x·y·z and Ixx = m/3·(y² + z²) etc.; `None` (the
+/// exe returns 1, writing nothing) for a mass below or equal to 0.
+fn box_properties(h: [f32; 4], m: f32) -> Option<MassProperties> {
+    if m <= 0.0 {
+        return None;
+    }
+    let k = ld(st(fmul(THIRD, ld(m))));
+    let sq = [0, 1, 2].map(|i| fmul(ld(h[i]), ld(h[i])));
+    let mut inertia = [[0.0f32; 4]; 3];
+    inertia[0][0] = st(fmul(fadd(sq[1], sq[2]), k));
+    inertia[1][1] = st(fmul(fadd(sq[2], sq[0]), k));
+    inertia[2][2] = st(fmul(fadd(sq[1], sq[0]), k));
+    let volume = st(fmul(fmul(fmul(ld(h[1]), ld(h[0])), ld(h[2])), EIGHT));
+    Some(MassProperties { volume, mass: m, com: [0.0; 4], inertia })
+}
+
+/// `0x948370(&geometry, mass, &out)`: the hull's properties by its triangles' integrals about its box's centre; its
+/// box's (passed the box's extent as half extents) when the hull's volume is not above 0. A diagonal below a tenth of the
+/// box's is raised to it, with the centre of mass on that axis the box's and the products on it raised to 0
+/// (`0x948507`).
+fn hull_properties(g: &ConvexGeometry, mass: f32) -> MassProperties {
+    let mass = if 0.0 < mass || mass.is_nan() { mass } else { 1.0 };
+    let (center, extent) = aabb(&g.vertices);
+    let mut boxed = box_properties(extent, mass).unwrap_or_default();
+    boxed.com = center;
+    let o = volume_integrals(g, center.map(|c| -c));
+    let volume = o.s[0x64];
+    if volume <= 0.0 {
+        return boxed;
+    }
+    let mut out = MassProperties { volume, mass, ..MassProperties::default() };
+    let density = st(fdiv(ld(mass), ld(volume)));
+    finish(&o, mass, density, &mut out.com, &mut out.inertia);
+    out.com = [0, 1, 2, 3].map(|k| st(fadd(ld(out.com[k]), ld(center[k]))));
+    for (i, &c) in center.iter().enumerate().take(3) {
+        let floor = fmul(ld(boxed.inertia[i][i]), TENTH);
+        if ld(out.inertia[i][i]) < floor {
+            out.inertia[i][i] = st(floor);
+            out.com[i] = c;
+            for j in (0..3).filter(|&j| j != i) {
+                let v = if out.inertia[i][j] < 0.0 { 0.0 } else { out.inertia[i][j] };
+                out.inertia[i][j] = v;
+                out.inertia[j][i] = v;
+            }
+        }
+    }
+    out
+}
+
+/// `0x948870(points, 0x10, n, mass, &out)`: the properties of the hull of `points` (createConvexGeometry `0x906AD0`,
+/// then [`hull_properties`]) with the mass `mass`; `None` for a mass not above 0. The copy it makes (`0x9488F1`) takes
+/// x, y and z; its w is not written (0 here).
+fn convex_vertices(points: &[[f32; 4]], mass: f32) -> Result<Option<MassProperties>, String> {
+    if !(0.0 < mass || mass.is_nan()) {
+        return Ok(None);
+    }
+    let copy: Vec<[f32; 4]> = points.iter().map(|p| [p[0], p[1], p[2], 0.0]).collect();
+    let mut mp = hull_properties(&convex_geometry(&copy)?, mass);
+    mp.mass = mass;
+    Ok(Some(mp))
+}
+
+/// getCollisionSpheres `0x8BAD00` of an `hkpConvexVerticesShape`: each vertex with w = the radius.
+fn collision_spheres(s: &ConvexVerticesShape) -> Vec<[f32; 4]> {
+    (0..s.num_vertices.max(0) as usize)
+        .map(|i| {
+            let b = &s.rotated_vertices[i / 4];
+            [b[0][i % 4], b[1][i % 4], b[2][i % 4], s.radius]
+        })
+        .collect()
+}
+
 /// The shapes [`shape_mass_properties`] takes: the dispatcher's arm is chosen by the shape's type `+0xC` (byte table
 /// `0x94B6C0`, jumps `0x94B688`).
 pub enum MassShape<'a> {
     /// Type 6, the arm `0x94B4AC`.
     Capsule(&'a CapsuleShape),
+    /// Type 7, the arm `0x94B093`.
+    ConvexVertices(&'a ConvexVerticesShape),
     /// Any other type, by its type byte: its arm is not ported.
     Other(u8),
 }
@@ -332,7 +1009,8 @@ pub enum MassShape<'a> {
 pub fn shape_mass_properties(shape: MassShape<'_>, mass: f32) -> Result<MassProperties, String> {
     let mp = match shape {
         MassShape::Capsule(c) => capsule(c.vertex_a, c.vertex_b, c.radius, 1.0).unwrap_or_default(),
-        MassShape::Other(t) => return Err(format!("0x94AF80: the mass properties of shape type {t} (its arm of the jump table 0x94B688) are not ported; only the capsule's (type 6, 0x949B80) is")),
+        MassShape::ConvexVertices(s) => convex_vertices(&collision_spheres(s), 1.0)?.unwrap_or_default(),
+        MassShape::Other(t) => return Err(format!("0x94AF80: the mass properties of shape type {t} (its arm of the jump table 0x94B688) are not ported; the capsule's (type 6) and the convex vertices' (type 7) are")),
     };
     if mp.volume == 0.0 {
         return Ok(MassProperties::default());
@@ -383,10 +1061,39 @@ mod tests {
         }
     }
 
+    /// The hook's hkpConvexVerticesShape in the copter drop's 6000 ms dump (`0x1FD9D350`): radius 0.05, 24 vertices in
+    /// six blocks at `0x1FD9D3B0`.
+    fn hook() -> ConvexVerticesShape {
+        const BLOCKS: [[[u32; 4]; 3]; 6] = [
+            [[0xBE4E336E, 0xBE37BB28, 0xBE11CE56, 0xBE11CE55], [0xBD845F2C, 0xBDEEED05, 0xBD845F1E, 0xBD845F1F], [0x33175342, 0x32E62803, 0xBE11CE51, 0x3E11CE55]],
+            [[0xBE01EADC, 0xBE01EADC, 0xBDADFEEF, 0xBD761178], [0xBDEEED04, 0xBDEEED04, 0x3E30E2BF, 0x3E30E2C0], [0xBE01EAD7, 0x3E01EADC, 0x33186814, 0x3D761088]],
+            [[0xBD761176, 0xB5DB99AB, 0xB5D56D43, 0xB42D8D14], [0x3E30E2BF, 0xBD845E6A, 0xBD845F2B, 0xBDEEED04], [0xBD76107B, 0x3E4E336A, 0xBE4E3399, 0x3E37BB25]],
+            [[0xB34E7B1C, 0xB2039048, 0x32C4A8D4, 0x3D761084], [0x3E30E2BF, 0xBDEEED04, 0x3E30E2BD, 0x3E30E2BF], [0x3DADFEEE, 0xBE37BB25, 0xBDADFEEB, 0x3D76116D]],
+            [[0x3D761088, 0x3DADFEEE, 0x3E01EADB, 0x3E01EADE], [0x3E30E2BF, 0x3E30E2BE, 0xBDEEED04, 0xBDEEED03], [0xBD76116F, 0xB2B1F272, 0xBE01EADB, 0x3E01EAD6]],
+            [[0x3E11CE54, 0x3E11CE59, 0x3E37BB23, 0x3E4E3395], [0xBD845F36, 0xBD845F2F, 0xBDEEED04, 0xBD845E66], [0xBE11CE53, 0x3E11CE4E, 0x31A78427, 0xB2058BD1]],
+        ];
+        ConvexVerticesShape {
+            radius: f32::from_bits(0x3D4C_CCCD),
+            aabb_half_extents: [0.0; 4],
+            aabb_center: [0.0; 4],
+            rotated_vertices: BLOCKS.iter().map(|b| b.map(|r| r.map(f32::from_bits))).collect(),
+            num_vertices: 24,
+            plane_equations: Vec::new(),
+        }
+    }
+
+    /// The cable's build `0x4436B0` takes the hook's properties at 102400 kg (`[0xBEB70C]`): its sphere motion's inverse
+    /// inertia is the copter drop's 0x3A452C6B (`0x1EF15990`).
+    #[test]
+    fn the_hooks_inertia_is_the_captures() {
+        let mp = shape_mass_properties(MassShape::ConvexVertices(&hook()), 102400.0).unwrap();
+        assert_eq!(sphere_inverse(&mp), 0x3A45_2C6B, "{mp:?}");
+    }
+
     /// Another shape type is named, not answered.
     #[test]
-    fn the_convex_vertices_arm_is_named() {
-        let e = shape_mass_properties(MassShape::Other(7), 320.0).unwrap_err();
-        assert!(e.contains("0x94AF80") && e.contains("type 7"), "{e}");
+    fn another_arm_is_named() {
+        let e = shape_mass_properties(MassShape::Other(2), 320.0).unwrap_err();
+        assert!(e.contains("0x94AF80") && e.contains("type 2"), "{e}");
     }
 }
