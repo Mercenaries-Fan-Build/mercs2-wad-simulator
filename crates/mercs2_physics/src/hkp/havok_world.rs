@@ -165,6 +165,9 @@ enum Operation {
     AddConstraint { joint: usize },
     /// 9: `FUN_008DC110`'s (`0x8DC12A`).
     RemoveConstraint { joint: usize },
+    /// 8 and 9 for a chain instance ([`HavokWorld::add_chain`], [`HavokWorld::remove_chain`]).
+    AddChain { chain: usize },
+    RemoveChain { chain: usize },
     /// 0x0A: `FUN_008DAE30`'s (`0x8DAE39`).
     AddAction { action: usize },
     /// 0x0C: `FUN_006B1200`'s (`0x32B0026`).
@@ -410,6 +413,7 @@ impl HavokWorld {
                 }
             }
             Operation::AddConstraint { joint } | Operation::RemoveConstraint { joint } => self.entities.joints[*joint].references += 1,
+            Operation::AddChain { chain } | Operation::RemoveChain { chain } => self.entities.chains[*chain].references += 1,
             Operation::AddAction { action } => self.actions[*action].references += 1,
             Operation::AddPhantom { phantom } | Operation::RemovePhantom { phantom } | Operation::SetPhantomAabb { phantom, .. } | Operation::UpdateFilterOnPhantom { phantom, .. } => *self.phantoms[*phantom].references_mut() += 1,
             Operation::MergeIslands { a, b } => {
@@ -491,6 +495,20 @@ impl HavokWorld {
                         self.remove_joint(joint, l);
                     }
                     self.release_joint(joint);
+                }
+                // Cases 8 and 9 for a chain, under the same tests (its entities A and B).
+                Operation::AddChain { chain } => {
+                    let c = &self.entities.chains[chain];
+                    if c.island.is_none() && c.entities[..2].iter().all(|&e| self.entities.bodies[e].in_world) {
+                        self.add_chain(chain, l);
+                    }
+                    self.release_chain(chain);
+                }
+                Operation::RemoveChain { chain } => {
+                    if self.entities.chains[chain].island.is_some() {
+                        self.remove_chain(chain, l);
+                    }
+                    self.release_chain(chain);
                 }
                 // Case 0x0A (`0x8F8DBE`): only an action outside the world whose entities are all in it.
                 Operation::AddAction { action } => {
@@ -895,6 +913,7 @@ impl HavokWorld {
                 m.callback_request_flags = chain_callback_flags(&m.modifiers);
             }
             ConstraintRef::Joint(c) => self.entities.joints[c].runtime = Runtime::ZERO,
+            ConstraintRef::Chain(c) => self.entities.chains[c].runtime.fill(0.0),
         }
     }
 
@@ -975,6 +994,80 @@ impl HavokWorld {
         self.release_joint(joint);
         self.unlock(l);
         true
+    }
+
+    /// removeReference on a chain; at 0 it is deleted, with its references on its entities and its action.
+    pub fn release_chain(&mut self, chain: usize) {
+        if let Some((entities, action)) = self.entities.release_chain(chain) {
+            if let Some(a) = action {
+                self.release_action(a);
+            }
+            for e in entities {
+                self.release_entity(e);
+            }
+        }
+    }
+
+    /// addConstraint `FUN_008DBFC0(world; instance)` for a chain instance outside the world whose entities A and B are
+    /// in it: queued while the world is locked (operation 8), else added under the lock as [`Self::add_joint`] adds a
+    /// joint (`0x6B0210`), then the chain's arm (`0x8DC05F`: the instance's type answer, vtable `+0x18`, is 1): its
+    /// action `+0x38` over all its entities (vtable `0xB59994`, applyAction `0x8FC3B0` empty) added when it is in no
+    /// world (`0x8DC067`, `0x8DAE30`), which holds them in one island; the data's slot `+0x30` (`0x8DC07F`) is not read.
+    pub fn add_chain(&mut self, chain: usize, l: &mut dyn EntityListener) -> bool {
+        if self.lock_count != 0 {
+            self.queue(Operation::AddChain { chain });
+            return false;
+        }
+        let c = &self.entities.chains[chain];
+        let (a, b) = (c.entities[0], c.entities[1]);
+        if c.island.is_some() || a == b || (self.fixed(a) && self.fixed(b)) || [a, b].iter().any(|&e| self.entities.bodies[e].island().is_none()) {
+            say_once(&ADD_REFUSED, || format!("0x8DBFC0: chain {chain} between entities {a} and {b} is left out: it is in the world already, or its bodies are not both in it, or neither moves"));
+            return false;
+        }
+        self.lock_count += 1;
+        self.entities.chains[chain].references += 1;
+        self.add_constraint(ConstraintRef::Chain(chain), l);
+        let action = match self.entities.chains[chain].action {
+            Some(a) => a,
+            None => {
+                let a = self.create_action(self.entities.chains[chain].entities.clone());
+                self.entities.chains[chain].action = Some(a);
+                a
+            }
+        };
+        if !self.actions[action].in_world {
+            self.add_action(action, l);
+        }
+        self.unlock(l);
+        true
+    }
+
+    /// removeConstraint `FUN_008DC110` for a chain in the world, as [`Self::remove_joint`]; its action leaves the world
+    /// with it (the instance's removal of its action, `0x8DAFB0`).
+    pub fn remove_chain(&mut self, chain: usize, l: &mut dyn EntityListener) -> bool {
+        if self.lock_count != 0 {
+            self.queue(Operation::RemoveChain { chain });
+            return false;
+        }
+        if self.entities.chains[chain].island.is_none() {
+            say_once(&REMOVE_REFUSED, || format!("0x8DC110: chain {chain} is in no island, so it is not taken out"));
+            return false;
+        }
+        self.lock_count += 1;
+        self.remove_constraint(ConstraintRef::Chain(chain));
+        if let Some(a) = self.entities.chains[chain].action {
+            if self.actions[a].in_world {
+                self.remove_action(a, l);
+            }
+        }
+        self.release_chain(chain);
+        self.unlock(l);
+        true
+    }
+
+    /// Whether `action` is a chain's (its applyAction `0x8FC3B0` does nothing).
+    pub fn is_chain_action(&self, action: usize) -> bool {
+        self.entities.chains.iter().any(|(_, c)| c.action == Some(action))
     }
 
     /// The constraint owner calls recorded since the last play, each at once: the island as owner
@@ -1471,8 +1564,10 @@ impl HavokWorld {
             let body = &self.entities.bodies[e];
             let Some(&c) = body.constraints_master.first().or(body.constraints_slave.first()) else { break };
             self.remove_constraint(c);
-            if let ConstraintRef::Joint(j) = c {
-                self.release_joint(j);
+            match c {
+                ConstraintRef::Joint(j) => self.release_joint(j),
+                ConstraintRef::Chain(j) => self.release_chain(j),
+                ConstraintRef::Contact(_) => {}
             }
         }
         while let Some(&a) = self.entities.bodies[e].actions.first() {
