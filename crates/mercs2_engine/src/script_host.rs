@@ -5699,6 +5699,8 @@ pub fn service_game_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) 
             // The wait's update asks for `ingame` when it ends (`0x4BA200`); the boot completes the wait at once,
             // so the play pump enters `ingame` first ([`service_play_states`]).
             host.borrow_mut().streaming_wait_done = true;
+            // `0x4B9AD7`: the enter ends with the road graph's build.
+            crate::gps::build_graph(host);
         }
         // `{e:?}` deliberately, not `{e}`: a runtime error's Display carries the Lua traceback,
         // but a binding ARGUMENT-conversion failure (`Error::BadArgument`) prints only its cause
