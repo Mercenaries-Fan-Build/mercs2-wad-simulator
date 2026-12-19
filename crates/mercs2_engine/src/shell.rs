@@ -128,8 +128,6 @@ pub struct Shell {
     /// What the running `preoperation` is for: `saveCompleteContinue` hands it back.
     operation: String,
     audio: Rc<RefCell<crate::audio::AudioEngine>>,
-    /// The movie's playing cues by name, for its `Sound.Stop`.
-    cues: std::collections::HashMap<String, crate::audio::CueHandle>,
     /// The controller buttons down now.
     held: std::collections::BTreeSet<i64>,
 }
@@ -180,7 +178,6 @@ impl Shell {
             saves,
             operation: String::new(),
             audio,
-            cues: std::collections::HashMap::new(),
             held: std::collections::BTreeSet::new(),
         })
     }
@@ -190,25 +187,6 @@ impl Shell {
     fn serve_banks(&mut self) -> Result<(), String> {
         let images = self.flash.images();
         self.audio.borrow_mut().serve_bank_requests(|ty, hash| images.sound_data(ty, hash))
-    }
-
-    /// The movie's sound FSCommands, which `FUN_0061C250` plays by the hash of their argument.
-    fn sound(&mut self, command: &str, cue: &str) {
-        let mut audio = self.audio.borrow_mut();
-        match command {
-            "Sound.Stop" => {
-                if let Some(handle) = self.cues.remove(cue) {
-                    audio.stop_sound(handle);
-                }
-            }
-            _ => {
-                // A refused cue is recorded by the engine (`AudioEngine::unplayed`).
-                let hash = audio.cue_hash(cue);
-                if let Ok(handle) = audio.cue_sound(hash, None) {
-                    self.cues.insert(cue.to_string(), handle);
-                }
-            }
-        }
     }
 
     fn call(&mut self, name: &str, args: &[Value]) -> Result<(), String> {
@@ -282,7 +260,7 @@ impl Shell {
             // the player has pressed start it does nothing: the movie sends one on its way there.
             "preoperation" if matches!(self.startup, Startup::WaitingForMovie | Startup::FirstLoad(_) | Startup::PressStart) => Ok(()),
             "preoperation" => {
-                let name = argument.split_once(',').map_or(argument, |(_, name)| name).to_string();
+                let name = crate::flash::preoperation_name(argument).to_string();
                 self.operation = name.clone();
                 self.call("preopComplete", &[Value::Bool(true), Value::Str(name.into())])
             }
@@ -333,9 +311,9 @@ impl Shell {
         }
         self.movies.advance(self.host.borrow_mut().widgets(), dt)?;
         self.step_startup(dt)?;
-        for (command, argument) in self.flash.take_commands() {
+        for (_, command, argument) in self.flash.take_commands() {
             if command.starts_with("Sound.") {
-                self.sound(&command, &argument);
+                self.flash.sound(&self.host, &command, &argument);
             } else {
                 self.answer(&command, &argument)?;
             }
