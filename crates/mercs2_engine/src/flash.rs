@@ -467,15 +467,7 @@ impl FlashStage {
     }
 
     fn open_movie(&mut self, name: &str) -> Result<Live, String> {
-        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_ascii_lowercase();
-        let def = match self.defs.get(&stem) {
-            Some(def) => def.clone(),
-            None => {
-                let def = Rc::new(read_movie(&mut self.assets, &stem)?);
-                self.defs.insert(stem, def.clone());
-                def
-            }
-        };
+        let def = movie_def(&mut self.assets, &mut self.defs, name)?;
         let mut movie = Movie::new(def.clone())?;
         movie.font_lib = Some(self.fonts.clone());
         movie.strings = Some(self.strings.clone());
@@ -552,7 +544,8 @@ impl FlashStage {
             live.analog()?;
             live.repeat(dt)?;
             if playing && visible {
-                live.player.advance((dt * speed) as f64 * 1000.0)?;
+                let (assets, defs) = (&mut self.assets, &mut self.defs);
+                live.player.advance_with((dt * speed) as f64 * 1000.0, &mut |url| movie_def(assets, defs, url))?;
             }
             for line in std::mem::take(&mut live.player.traces) {
                 println!("[flash] {line}");
@@ -606,7 +599,9 @@ impl FlashStage {
         for (id, live) in self.movies.iter_mut() {
             let Some(rank) = tree.draw_rank(*id) else { continue };
             if tree.shown(*id) {
-                out.push((rank, FlashDraw { def: live.def.clone(), items: live.player.movie.draw()?, place: crate::gfx_pass::FULL_TARGET, angle: self.turns.get(id).copied().unwrap_or(0.0) }));
+                for draw in level_draws(live, crate::gfx_pass::FULL_TARGET, self.turns.get(id).copied().unwrap_or(0.0))? {
+                    out.push((rank, draw));
+                }
             }
         }
         Ok(out)
@@ -627,7 +622,7 @@ impl FlashStage {
                     let name = tree.get(item.handle).and_then(|w| w.flash.as_ref()).map(|f| f.swf.as_str()).unwrap_or_default();
                     println!("[flash] widget {} {name} drawn at {:?} of {}x{}", item.handle, item.rect, screen[0], screen[1]);
                 }
-                out.push(FlashDraw { def: live.def.clone(), items: live.player.movie.draw()?, place, angle: self.turns.get(&item.handle).copied().unwrap_or(0.0) });
+                out.extend(level_draws(live, place, self.turns.get(&item.handle).copied().unwrap_or(0.0))?);
             }
         }
         Ok(out)
@@ -706,6 +701,40 @@ impl FlashStage {
         live.setup()?;
         Ok(LoadingScreen { live, speed: LOADING_FAST, closed: false })
     }
+}
+
+/// What a widget's movie draws this frame: each loaded level, lowest first, over `place`. Every level
+/// draws in `_level0`'s stage pixels (INFERRED: GFx renders all levels through the root's viewport), so
+/// a level whose own stage differs gets a place scaled to keep its pixels on `_level0`'s.
+fn level_draws(live: &mut Live, place: [f32; 4], angle: f32) -> Result<Vec<FlashDraw>, String> {
+    let size = |d: &MovieDef| [(d.stage[1] - d.stage[0]) as f32, (d.stage[3] - d.stage[2]) as f32];
+    let base = size(&live.def);
+    let mut out = Vec::new();
+    for level in live.player.movie.level_numbers() {
+        let def = live.player.movie.level_def(level).ok_or("a loaded level lost its movie")?;
+        let own = size(&def);
+        let [l, t, r, b] = place;
+        let place = if own == base || base[0] <= 0.0 || base[1] <= 0.0 {
+            place
+        } else {
+            [l, t, l + (r - l) * own[0] / base[0], t + (b - t) * own[1] / base[1]]
+        };
+        out.push(FlashDraw { def, items: live.player.movie.draw_level(level)?, place, angle });
+    }
+    Ok(out)
+}
+
+/// The movie a file name opens, as the engine's GFx file opener `0x60D930` finds it: the name past its
+/// last `/` or `\`, less its extension, is the asset name (hashed, `0x824270`). Read once, then kept.
+fn movie_def(assets: &mut WadImages, defs: &mut HashMap<String, Rc<MovieDef>>, name: &str) -> Result<Rc<MovieDef>, String> {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem).to_ascii_lowercase();
+    if let Some(def) = defs.get(&stem) {
+        return Ok(def.clone());
+    }
+    let def = Rc::new(read_movie(assets, &stem)?);
+    defs.insert(stem, def.clone());
+    Ok(def)
 }
 
 fn read_movie(assets: &mut WadImages, stem: &str) -> Result<MovieDef, String> {
