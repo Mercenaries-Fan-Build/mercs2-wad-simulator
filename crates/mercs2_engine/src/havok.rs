@@ -5900,6 +5900,9 @@ pub struct HavokGame {
     /// The winch owners of the helicopters that have a `Winch` record, shared with the script host
     /// (`mercs2_vehicle::winch`; [`Self::winch_updates`]).
     pub winches: std::rc::Rc<std::cell::RefCell<mercs2_vehicle::winch::Winches>>,
+    /// The physics owner queue `[0x1175038]` ([`OwnerQueue`]): the rings' records posted before the step, taken at
+    /// the start of its first substep.
+    pub owner_queue: OwnerQueue,
     /// Each winch owner's cable in the world, by its helicopter's guid ([`winch::Cable`]).
     cables: std::collections::BTreeMap<u32, winch::Cable>,
     /// The physics owners whose `+0xC4` a winch set (`0x44341B`): the cargo hung.
@@ -5940,6 +5943,51 @@ pub struct HavokGame {
     pub ai_ring: crate::subscriber_queue::AiRingGame,
     /// The people's ragdolls (PhysicsActorRagdoll `0x017BF928`, [`crate::ragdoll`]).
     pub ragdolls: crate::ragdoll::Ragdolls,
+}
+
+/// The physics owner queue `[0x1175038]`: subscriber 0 of the rings, taken off them and dispatched to the owners at
+/// the start of each substep `0x413F90` ([`HavokGame::dispatch_owner_queue`]). A drain sorts its records into lanes by
+/// `+0xC` clamped to `[[0x1175D34]+0x10] − 1` = 0, so lane 0 and substep 0 take them all.
+#[derive(Default)]
+pub struct OwnerQueue {
+    /// Sub-queue `+0`, the helicopter ring `0x011BF450` (drain `0x40E590`).
+    pub heli: Vec<mercs2_vehicle::CommandRecord>,
+    /// Sub-queue `+0x25A8`, the car/tank ring `0x011C0230` (drain `0x40E6D0`): the records whose target is a car, a
+    /// bike or a tank.
+    pub car: Vec<mercs2_vehicle::CommandRecord>,
+}
+
+impl HavokGame {
+    /// The owner queue's dispatch at substep 0's start (`0x413FDC`–`0x414004`, before the walker `0x41405E`): the
+    /// helicopter records to the helicopter owners' `0x4396C0` (`0x40EE00`), then to the winch owners' `0x445830`
+    /// (`0x40EE90`); the car ring's to the class-2 owners' `+0x138` `0x437300` (`0x40F000`), then to the class-3 (tank)
+    /// owners' `+0x134` `0x441900` (`0x40F080`).
+    fn dispatch_owner_queue(&mut self, world: &mut HavokWorld) -> Result<(), String> {
+        let heli = std::mem::take(&mut self.owner_queue.heli);
+        for rec in &heli {
+            self.heli_command(world, rec);
+        }
+        for rec in &heli {
+            self.winch_command(world, rec)?;
+        }
+        let car = std::mem::take(&mut self.owner_queue.car);
+        for rec in &car {
+            if self.tank(rec.target).is_none() {
+                // A vehicle the port does not build (a motorcycle) and a command it has not ported: said once.
+                if let Err(e) = self.car_command(world, rec.target, rec.id, rec.payload) {
+                    self.note_unported(e);
+                }
+            }
+        }
+        for rec in &car {
+            if self.tank(rec.target).is_some() {
+                if let Err(e) = self.tank_command(world, rec.target, rec.id, rec.payload) {
+                    self.note_unported(e);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub use crate::subscriber_queue::LinkEvent;
@@ -7244,18 +7292,18 @@ pub fn substeps(t: f32) -> u32 {
 /// 3. each boat's body placed where its entity is (`mercs2_vehicle::boat_place_system`);
 /// 4. the add queue's flush (`0x403694`: the frame function flushes before its job loop);
 /// 5. [`substeps`]`(dt)` substeps of `dt / n` (`divss` at `0x4037B2`), each (`0x4037F1`–`0x40398F`):
-///    the walker `FUN_00416AD0` (from `FUN_00413F90`, [`HavokGame::walk`]) over the links on the walker
-///    list, which runs each action's slot 9 with the substep time and (substep index == 0): the boats'
-///    pre-steps and the cars' wheel casts; each action's "may sleep" answer taken for the links
-///    ([`Links`]); then the world's step by the substep time with the links as its listeners; each
-///    action the world applies is a buoyancy action (`mercs2_physics::hkp::buoyancy`, on `around`'s
-///    two waterline queries; what it sends the game goes to its link's fraction and to
-///    [`HavokGame::buoyancy_events`]), a gravity scaler, a car actor (applyAction `0x44DB60`,
+///    in the first, the owner queue's records to their owners ([`HavokGame::dispatch_owner_queue`]); the walker
+///    `FUN_00416AD0` (from `FUN_00413F90`, [`HavokGame::walk`]) over the links on the walker list, which runs
+///    each action's slot 9 with the substep time and (substep index == 0): the boats' pre-steps and the cars'
+///    wheel casts; each action's "may sleep" answer taken for the links ([`Links`]); then the world's step by
+///    the substep time with the links as its listeners; each action the world applies is a buoyancy action
+///    (`mercs2_physics::hkp::buoyancy`, on `around`'s two waterline queries; what it sends the game goes to its
+///    link's fraction and to [`HavokGame::buoyancy_events`]), a gravity scaler, a car actor (applyAction `0x44DB60`,
 ///    [`CarActor::apply_action`]) or a boat's, and any other is an error;
 /// 6. the owner updates after the substeps (`0x4C98AA`: `0x4039A0` → `0x403BF0`, [`HavokGame::owner_updates`]);
 /// 7. `seat_pump`: what the master tick runs next that the port's caller holds, the seat pump `0x532F80`
-///    (`0x4C990C`; the runtime's: [`crate::riding::seat_pump`] and the rings' records to the cars' slot
-///    `0x437300`, the pump's later loops); a test with no seat path passes one that does nothing;
+///    (`0x4C990C`; the runtime's: [`crate::riding::seat_pump`]); a test with no seat path passes one that does
+///    nothing;
 /// 8. the logging readers of the damage queue and the link-event queue the master tick reaches before the
 ///    physics pump's second call, in its order ([`crate::subscriber_queue::drain_frame_readers`],
 ///    [`crate::subscriber_queue::FRAME_READERS`]: `0x4C9939` to `0x4C9C18`);
@@ -7305,6 +7353,10 @@ pub fn step<W: BuoyancyWater>(
     game.flush(world);
     let n = substeps(dt);
     let sub = dt / n as f32;
+    // A frame of no substep drains the owner queue (`0x40372B`) and dispatches nothing.
+    if n == 0 {
+        game.owner_queue = OwnerQueue::default();
+    }
     for index in 0..n {
         substep(world, game, ecs, around, sub, index == 0)?;
     }
@@ -7327,6 +7379,9 @@ pub fn step<W: BuoyancyWater>(
 
 /// One substep of [`step`]: the walker's pre-steps, then the world's step by `dt`.
 fn substep<W: BuoyancyWater>(world: &mut HavokWorld, game: &mut HavokGame, ecs: &mut World, around: &W, dt: f32, first: bool) -> Result<(), String> {
+    if first {
+        game.dispatch_owner_queue(world)?;
+    }
     game.walk(world, ecs, around, dt, first)?;
     game.car_partners()?;
     let heli_frames = game.heli_frames()?;
@@ -15367,8 +15422,8 @@ mod retail {
     /// The car through the game's own frame ([`crate::runtime::GameRuntime::tick`]): the step puts the spawned car's
     /// build in the world ([`HavokGame::sync_cars`]), the frame's inputs come from [`crate::runtime::GameRuntime::car_frame`]
     /// (the hero `"d"` in the car, the camera following the car) and the roster, and the throttle and the brake go
-    /// through the car control ring ([`crate::gameplay::GameplaySystems::post_controls`], the pump, the runtime's
-    /// hand-over to the owner's slot `0x437300` after the step). The motion is printed every half second.
+    /// through the car control ring ([`crate::gameplay::GameplaySystems::post_controls`], the pump, the owner queue's
+    /// dispatch to the owner's slot `0x437300` at the first substep's start). The motion is printed every half second.
     ///
     /// Asserted: the clock is the published session clock (0, then `f32(f32(1/60 · 60) / 60)`); the owner update took
     /// the player's arm (`+0x15C` clear: the hero drives and the table's entry 0 is the car); a second and a half of
