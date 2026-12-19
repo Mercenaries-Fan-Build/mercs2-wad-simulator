@@ -551,11 +551,13 @@ pub struct NetState {
     /// `Net.IsEnabled` (`[0xDFBD74]`), set in single player too
     /// ([`docs/reverse_engineer/hibernation_grid.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/hibernation_grid.md) §6 "Runtime spawns").
     pub enabled: bool,
+    /// The network manager `[0x01176170]`.
+    pub session: mercs2_net::Session,
 }
 
 impl Default for NetState {
     fn default() -> Self {
-        NetState { mode: NetMode::Server, active: false, multiplayer: false, host_name: String::new(), enabled: true }
+        NetState { mode: NetMode::Server, active: false, multiplayer: false, host_name: String::new(), enabled: true, session: mercs2_net::Session::new() }
     }
 }
 
@@ -2808,6 +2810,20 @@ impl GameScriptHost {
         String::from_utf16_lossy(&name.encode_utf16().take(31).collect::<Vec<u16>>())
     }
 
+    /// What the options' pause and profile pushes read from the profile, the network manager and `Net`.
+    fn option_sources(&self) -> crate::options::Sources {
+        let net = self.net.borrow();
+        crate::options::Sources {
+            profile: self.player.borrow().profile,
+            session: net.session.clone(),
+            net_enabled: net.enabled,
+            client: net.mode == NetMode::Client,
+            server: net.mode == NetMode::Server,
+            profile_name: self.profile_name(),
+            level: self.level.clone(),
+        }
+    }
+
     /// Push an options reply's values into the shell movie and make its changes: sound here, the
     /// display's through [`Self::take_display_effects`].
     /// The funnel's widget is the pause menu `[0x1175F4C]`, else the shell's (`0x5C38CC`, `0x5C4F00`).
@@ -2920,6 +2936,19 @@ impl EngineHost for GameScriptHost {
     /// `0x5BB693`): a widget it did not hold gets `0x61C060`'s sends and `profileName`.
     fn set_flash_pause_menu(&mut self, widget: Option<u64>) {
         if let Some(w) = widget {
+            // `0x5BB682`: the profile manager's push `0x616CC0(widget, 1)` comes first.
+            let sources = self.option_sources();
+            if let Some(options) = self.options.as_mut() {
+                options.set_sources(sources);
+                // The save device's busy byte: the boot clears it (`0x4C4196`) and no save runs in play.
+                let reply = options.profile_push(true, false);
+                for (name, args) in reply.invokes {
+                    self.hud.request_flash(w, mercs2_ui::FlashRequest::Invoke { name: name.into(), args });
+                }
+                for line in reply.unported {
+                    println!("[unported] {line}");
+                }
+            }
             if self.profile_widget != Some(w) {
                 self.profile_widget = Some(w);
                 for (name, value) in crate::flash::PLATFORM_CALLS {
@@ -4939,10 +4968,9 @@ impl EngineHost for GameScriptHost {
         self.script_cmds.push((verb.to_string(), args));
     }
     fn options_item_changed(&mut self, item: &str) -> Result<(), String> {
+        let sources = self.option_sources();
         let options = self.options.as_mut().ok_or_else(|| format!("PauseItemChanged {item:?}: no options loaded"))?;
-        let net = self.net.borrow();
-        options.set_net(net.mode == NetMode::Server, net.mode == NetMode::Client);
-        drop(net);
+        options.set_sources(sources);
         let reply = options.pause_item_changed(item)?;
         self.apply_options(reply);
         Ok(())
