@@ -69,8 +69,8 @@ pub struct GameplaySystems {
     /// The car ring's records whose target is a car, which the pump handed back for the car owner's slot
     /// `0x437300` (`crate::havok::HavokGame::car_command`); drained by [`Self::take_car_commands`].
     car_commands: Vec<crate::vehicle::CommandRecord>,
-    /// The helicopter ring's records for the winch owners' handler `0x445830`; drained by [`Self::take_winch_commands`].
-    winch_commands: Vec<crate::vehicle::CommandRecord>,
+    /// The helicopter ring's records for the owner queue (`0x4396C0`, `0x445830`); drained by [`Self::take_heli_commands`].
+    heli_commands: Vec<crate::vehicle::CommandRecord>,
     /// The lamp scan's own subscriber channel of the car ring (`FUN_00514120`, channel `[0xD8A444]`).
     lamp_channel: u8,
     /// The calls of `FUN_00514250` the last pump's batch holds ([`crate::vehicle::lamps::scan_batch`]).
@@ -207,7 +207,7 @@ impl GameplaySystems {
             rebuild_list: Vec::new(),
             rings,
             car_commands: Vec::new(),
-            winch_commands: Vec::new(),
+            heli_commands: Vec::new(),
             lamp_channel,
             lamp_calls: Vec::new(),
             lamp_flags: std::collections::HashMap::new(),
@@ -902,9 +902,9 @@ impl GameplaySystems {
         std::mem::take(&mut self.car_commands)
     }
 
-    /// The helicopter ring's records for the winch owners since the last call, in order ([`Self::winch_commands`]).
-    pub fn take_winch_commands(&mut self) -> Vec<crate::vehicle::CommandRecord> {
-        std::mem::take(&mut self.winch_commands)
+    /// The helicopter ring's records since the last call, in order ([`Self::heli_commands`]).
+    pub fn take_heli_commands(&mut self) -> Vec<crate::vehicle::CommandRecord> {
+        std::mem::take(&mut self.heli_commands)
     }
 
     /// The per-model destruction store, for a loader to populate as models come in
@@ -1070,8 +1070,9 @@ impl GameplaySystems {
         mercs2_player::player_roster_system(world, player, |_| None, dt);
         // Roster tick A's PlayerReticleUpdate (`0x006A0A56`): the last reticle ray's answer, this frame's submitted.
         self.reticle_pass(world, player, &frame.links.borrow(), dt).unwrap_or_else(|e| panic!("[weapons] {e}"));
-        // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers; a car's and a tank's go to
-        // their owner's slot (`0x437300`, `0x441900`) from the runtime ([`Self::take_car_commands`]).
+        // The control pump `FUN_00532F80`: every ring's records to their vehicles' handlers; a car's and a tank's, and
+        // every helicopter record, go to the physics owner queue from the runtime ([`Self::take_car_commands`],
+        // [`Self::take_heli_commands`]).
         let [car, boat, heli] = &mut self.rings;
         let cars = crate::vehicle::pump_car_ring(world, &mut car.0, car.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
         self.car_commands.extend(cars);
@@ -1079,8 +1080,8 @@ impl GameplaySystems {
         let batch = car.0.drain_channel(self.lamp_channel);
         self.lamp_calls.extend(crate::vehicle::lamps::scan_batch(&batch));
         crate::vehicle::pump_boat_heli_ring(world, &mut boat.0, boat.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
-        let winch = crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
-        self.winch_commands.extend(winch);
+        let helis = crate::vehicle::pump_helicopter_ring(world, &mut heli.0, heli.1).unwrap_or_else(|e| panic!("[vehicle] {e}"));
+        self.heli_commands.extend(helis);
         // Instance tick (not the static `update`) so the impact channel accumulates for draining. The rounds'
         // host is built from the shared GuidMap (borrowed per call) for this step and lends the delete queue it keeps.
         if let Err(e) = self.weapon_pass(world, &*player, frame, water, damage, dt) {
