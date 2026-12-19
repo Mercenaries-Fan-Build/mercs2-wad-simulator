@@ -22,6 +22,7 @@
 //! | [`split`] | the island split `0x6B0310` with its connectivity pass `0x8EB9A0` |
 //! | [`activation`] | the sleep's final energy test `FUN_008EBD70` and motion-state collapse `FUN_008978E0`, the time words `FUN_00896A20` |
 //! | [`entities`] | the world's rigid bodies, contact managers, joints and motors by handle, and the manager's addContactPoint, removeContactPoint and processContact |
+//! | [`chain`] | the ball-and-socket chain (`hkpBallSocketChainData` under `hkpConstraintChainInstance`): buildJacobian `0x8E8EA0` with its links `0xA23D10` and factor `0xA251F0`, the solver's opcode 0x1B `0xA269D0`, the export's `0xA3E368` |
 //! | [`joint`] | the joints: `hkpConstraintInstance` with the limited hinge and the ragdoll data, their motors, and the atom walk `FUN_00A1C940` over them |
 //! | [`ragdoll`] | a person's ragdoll `FUN_0043D800`: the twelve bodies and eleven joints of the shipped model `0xB9BAC8B5` |
 //! | [`slab`] | the store of the world's objects by handle |
@@ -72,6 +73,9 @@ pub mod buoyancy;
 #[cfg(test)]
 mod buoyancy_gate_n10;
 pub mod capsule_agent;
+pub mod chain;
+#[cfg(test)]
+mod chain_gate;
 pub mod character;
 #[cfg(test)]
 mod bvtree_gate_n8;
