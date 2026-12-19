@@ -873,191 +873,254 @@ impl Options {
         crate::ini::write(&self.vz_wad, &[("Render", key.0, key.1.to_string())])
     }
 
-    /// `LTILibName.LTIPauseItemChanged(s)`: `s` is a control word or `key=value`, split at the first
-    /// `=`; booleans are `_stricmp(value, "true") == 0`.
+    /// `LTILibName.LTIPauseItemChanged(s)` (`FUN_005C37E0`): `s` is a control word or `key=value`, split at
+    /// the first `=`. Keys are compared with `_stricmp` in the exe's order; `AdvAccept`, `videoEnter`,
+    /// `audioDefaults`, `VSyncOn` and `VSyncOff` go on to the later compares, a key nothing matches does
+    /// nothing. Booleans are `_stricmp(value, "true") == 0`.
     pub fn pause_item_changed(&mut self, s: &str) -> Result<Reply, String> {
         let mut reply = Reply::default();
         let (key, value) = match s.split_once('=') {
             Some((k, v)) => (k, Some(v)),
             None => (s, None),
         };
+        let is = |name: &str| key.eq_ignore_ascii_case(name);
         let truth = || value.is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let number = || atoi(value.unwrap_or(""));
-        match (key, value.is_some()) {
-            // `0x5C389A..0x5C418D`: the key alone is compared, so `loadPauseMenuVariables=1` is the same.
-            ("loadPauseMenuVariables", _) => {
-                if self.pause_variables_armed {
-                    self.pause_variables_armed = false;
-                    self.push_pause_variables(&mut reply)?;
-                }
+        if is("AdvAccept") {
+            self.advanced_accepted = true;
+        }
+        if is("loadPauseMenuVariables") {
+            // `0x5C389A..0x5C418D`.
+            if self.pause_variables_armed {
+                self.pause_variables_armed = false;
+                self.push_pause_variables(&mut reply)?;
             }
+            return Ok(reply);
+        }
+        if is("enterControllerDisplay") {
+            self.controls.controller_display(&mut reply);
+            return Ok(reply);
+        }
+        if is("pauseOpen") {
             // `0x5C4523..0x5C45BA`.
-            ("pauseOpen", _) => {
-                let (invert, mouse) = self.controls.mouse();
-                self.committed.mouse_invert = invert;
-                self.committed.mouse_sense = (mouse * STEP_TO_SLIDER) as i32 as u8;
-                self.committed.joy_sense = (self.controls.joy_step() * 5) as u8;
-                self.live = self.committed;
+            let (invert, mouse) = self.controls.mouse();
+            self.committed.mouse_invert = invert;
+            self.committed.mouse_sense = (mouse * STEP_TO_SLIDER) as i32 as u8;
+            self.committed.joy_sense = (self.controls.joy_step() * 5) as u8;
+            self.live = self.committed;
+            return Ok(reply);
+        }
+        if is("pauseSave") {
+            // `0x5C45CF..0x5C46B9`: the devices and the game take what changed, then the commit (`FUN_0074C7A0`
+            // on live), the mouse and joystick saves (`FUN_004FD930`, `FUN_004FBF20`) and the INI (`0x5C5770`).
+            let (live, committed) = (self.live, self.committed);
+            if live.joy_sense != committed.joy_sense {
+                self.controls.set_joy_step((live.joy_sense as f32 * SLIDER_TO_STEP) as i32);
             }
-            // `0x5C45CF..0x5C46B9`: the devices and the game take what changed, then the commit
-            // (`FUN_0074C7A0` on live) and the mouse and joystick saves (`FUN_004FD930`, `FUN_004FBF20`).
-            ("pauseSave", _) => {
-                let (live, committed) = (self.live, self.committed);
-                if live.joy_sense != committed.joy_sense {
-                    self.controls.set_joy_step((live.joy_sense as f32 * SLIDER_TO_STEP) as i32);
-                }
-                if live.mouse_invert != committed.mouse_invert {
-                    self.controls.set_mouse_invert(live.mouse_invert);
-                }
-                if live.mouse_sense != committed.mouse_sense {
-                    self.controls.set_mouse_step(live.mouse_sense.max(1) as i32);
-                }
-                if live.subtitles != committed.subtitles {
-                    reply.unported.push(format!("0x005C465F pauseSave: [[0x01175D3C]+0x11] = {} is what Sys.SubtitlesEnabled (0x5E5FE0) reads; the port's binding answers true (owner: script host)", committed.subtitles));
-                }
-                if live.tutorials != committed.tutorials {
-                    reply.effects.push(Effect::Tutorials(committed.tutorials));
-                }
-                if live.joy_invert != committed.joy_invert {
-                    reply.unported.push(format!("0x005C4685 pauseSave: [[0x011761B0]+0x1EC9] = {}; its one reader 0x4FBF2B reads [ecx+0x1EC9] with ecx left by this caller", committed.joy_invert));
-                }
-                reply.unported.push(format!("0x005C4698 pauseSave: the game's autosave flag [0x00CFFBD2] = {} (owner: profile and saves)", live.autosave));
-                self.committed = self.live;
-                self.in_use = self.mode_for_committed()?;
-                let r = self.committed;
-                reply.effects.push(Effect::Display { width: r.width, height: r.height, refresh: r.refresh, present_immediate: r.present_immediate });
-                self.controls.save_mouse()?;
-                self.controls.save_joystick()?;
+            if live.mouse_invert != committed.mouse_invert {
+                self.controls.set_mouse_invert(live.mouse_invert);
             }
+            if live.mouse_sense != committed.mouse_sense {
+                self.controls.set_mouse_step(live.mouse_sense.max(1) as i32);
+            }
+            if live.subtitles != committed.subtitles {
+                reply.unported.push(format!("0x005C465F pauseSave: [[0x01175D3C]+0x11] = {} is what Sys.SubtitlesEnabled (0x5E5FE0) reads; the port's binding answers true (owner: script host)", committed.subtitles));
+            }
+            if live.tutorials != committed.tutorials {
+                reply.effects.push(Effect::Tutorials(committed.tutorials));
+            }
+            if live.joy_invert != committed.joy_invert {
+                reply.unported.push(format!("0x005C4685 pauseSave: [[0x011761B0]+0x1EC9] = {}; its one reader 0x4FBF2B reads [ecx+0x1EC9] with ecx left by this caller", committed.joy_invert));
+            }
+            reply.unported.push(format!("0x005C4698 pauseSave: the game's autosave flag [0x00CFFBD2] = {} (owner: profile and saves)", live.autosave));
+            self.committed = self.live;
+            self.in_use = self.mode_for_committed()?;
+            let r = self.committed;
+            reply.effects.push(Effect::Display { width: r.width, height: r.height, refresh: r.refresh, present_immediate: r.present_immediate });
+            self.controls.save_mouse()?;
+            self.controls.save_joystick()?;
+            self.save()?;
+            return Ok(reply);
+        }
+        if is("pauseCancel") {
             // `0x5C46D5..0x5C478B`: the gamma and the three volumes go back to the committed ones.
-            ("pauseCancel", _) => {
-                let (live, committed) = (self.live, self.committed);
-                if live.gamma != committed.gamma {
-                    reply.effects.push(Effect::Gamma(committed.gamma));
-                }
-                for (category, now, saved) in [("sfx", live.sfx, committed.sfx), ("music", live.music, committed.music), ("vo", live.dialog, committed.dialog)] {
-                    if now != saved {
-                        reply.effects.push(volume(category, saved as u8 as i32));
-                    }
+            let (live, committed) = (self.live, self.committed);
+            if live.gamma != committed.gamma {
+                reply.effects.push(Effect::Gamma(committed.gamma));
+            }
+            for (category, now, saved) in [("sfx", live.sfx, committed.sfx), ("music", live.music, committed.music), ("vo", live.dialog, committed.dialog)] {
+                if now != saved {
+                    reply.effects.push(volume(category, saved as u8 as i32));
                 }
             }
-            // The pause's own value keys (`b2_dec_5c37e0.txt:796-1073`).
-            ("gameInvertVar", _) => self.live.joy_invert = truth(),
-            ("gameSensitivityVar", _) => self.live.joy_sense = number() as u8,
-            ("gameRumbleVar", _) => self.live.rumble = truth(),
-            ("videoModeVar", _) => self.current.hi = (self.current.hi & 0x00FF_FFFF) | (truth() as u32) << 24,
-            ("videoGammaVar", _) => {
-                self.live.gamma = number();
-                reply.effects.push(Effect::Gamma(self.live.gamma));
+            return Ok(reply);
+        }
+        if is("videoEnter") {
+            // `0x5C479F..0x5C47F5`: live = committed, the committed level's name to `AntiAliasText`.
+            self.live = self.committed;
+            let aa = AA_TEXT.get(self.committed.fsaa as usize).ok_or_else(|| format!("FSAA {} has no name", self.committed.fsaa))?;
+            reply.invoke("AntiAliasText", vec![FlashArg::Text((*aa).into())]);
+        }
+        if is("audioDefaults") {
+            // `0x5C4815..0x5C4936`: every volume to 75, each sent as a number.
+            for v in [&mut self.live.sfx, &mut self.live.music, &mut self.live.dialog, &mut self.live.in_voice, &mut self.live.out_voice] {
+                *v = DEFAULT_VOLUME;
             }
-            ("videoAntiAliasLevel" | "controlsJoySensVar", _) => {}
-            ("advvideo1Var", _) => {
-                self.committed.water_effects = truth();
-                self.live.water_effects = truth();
+            self.push_audio(&mut reply);
+        }
+        if is("audioEnter") {
+            self.live = self.committed;
+            self.push_audio(&mut reply);
+            return Ok(reply);
+        }
+        if is("audioApply") {
+            self.committed = self.live;
+            self.save()?;
+            return Ok(reply);
+        }
+        if is("audioCancel") {
+            let (live, committed) = (self.live, self.committed);
+            for (category, now, saved) in [("sfx", live.sfx, committed.sfx), ("music", live.music, committed.music), ("vo", live.dialog, committed.dialog)] {
+                if now != saved {
+                    reply.effects.push(volume(category, saved));
+                }
             }
-            ("advvideoSkyDetailVar", _) => self.live.sky_detail = number().clamp(0, 2) as u8,
-            ("advvideoWaterDetailVar", _) => self.live.water_detail = number().clamp(0, 2) as u8,
-            ("advvideoEnableShadowsVar", _) => self.live.shadows = truth(),
-            ("advvideoTreeShadowsVar", _) => self.live.model_detail = truth() as u8,
-            ("advvideoModelShadowsVar", _) => self.live.particle_detail = truth() as u8,
-            ("controlsMouseInvertVar", _) => self.live.mouse_invert = truth(),
-            ("controlsMouseSensVar", _) => self.live.mouse_sense = (number() as f32 * SLIDER_TO_STEP) as i32 as u8,
-            // Retail also sets the particle scale `[0xD2AE6C]` from the committed level; nothing in the port reads it.
-            ("advvideoParticleVar", _) => self.live.particle_detail = number().clamp(0, 2) as u8,
-            ("advvideoShaderVar", _) => self.live.high_shaders = truth(),
-            ("advvideoMotionblurVar", _) => self.live.motion_blur = truth(),
-            // Game page.
-            ("gameEnter", false) => {
-                self.live = self.committed;
-                self.push_game(&mut reply, |b| FlashArg::Number(b as i32 as f64));
+            return Ok(reply);
+        }
+        if is("gameEnter") {
+            self.live = self.committed;
+            self.push_game(&mut reply, |b| FlashArg::Number(b as i32 as f64));
+            return Ok(reply);
+        }
+        if is("gameCancel") {
+            return Ok(reply);
+        }
+        if is("gameApply") || is("gameAccept") {
+            // `0x5C5717..0x5C5770`: the committed (not yet the live) tutorials and subtitles flags go to the
+            // game, the autosave flag from live; then live is committed and the joystick and INI saves run.
+            let (live, committed) = (self.live, self.committed);
+            if live.tutorials != committed.tutorials {
+                reply.effects.push(Effect::Tutorials(committed.tutorials));
             }
-            ("gameTutorialsVar", true) => self.live.tutorials = truth(),
-            ("gameSubtitleVar", true) => self.live.subtitles = truth(),
-            ("gameAutoSaveVar", true) => self.live.autosave = truth(),
-            ("gameApply" | "gameAccept", false) => {
-                self.committed = self.live;
-                self.save()?;
+            if live.subtitles != committed.subtitles {
+                reply.unported.push(format!("0x005C573A gameApply: [[0x01175D3C]+0x11] = {} is what Sys.SubtitlesEnabled (0x5E5FE0) reads; the port's binding answers true (owner: script host)", committed.subtitles));
             }
-            ("gameCancel", false) => {}
-            ("gameDefaults", false) => {
-                self.committed.tutorials = true;
-                self.committed.subtitles = true;
-                self.committed.autosave = true;
-                self.live = self.committed;
-                self.push_game(&mut reply, FlashArg::Bool);
+            reply.unported.push(format!("0x005C574A gameApply: the game's autosave flag [0x00CFFBD2] = {} (owner: profile and saves)", live.autosave));
+            self.committed = self.live;
+            self.controls.save_joystick()?;
+            self.save()?;
+            return Ok(reply);
+        }
+        if is("gameDefaults") {
+            self.committed.tutorials = true;
+            self.committed.subtitles = true;
+            self.committed.autosave = true;
+            self.live = self.committed;
+            self.push_game(&mut reply, FlashArg::Bool);
+            return Ok(reply);
+        }
+        if is("serverFriendlyFireVar") {
+            // `0x5C4D8F..0x5C4DA5`: the committed record, then the INI.
+            self.committed.friendly_fire = truth();
+            self.save()?;
+            return Ok(reply);
+        }
+        if is("serverEnter") {
+            reply.invoke("serverFriendlyFire", vec![num(self.committed.friendly_fire as u8)]);
+            return Ok(reply);
+        }
+        // The pause's own value keys (`b2_dec_5c37e0.txt:796-1073`).
+        if is("gameInvertVar") {
+            self.live.joy_invert = truth();
+        } else if is("gameSensitivityVar") {
+            self.live.joy_sense = number() as u8;
+        } else if is("gameRumbleVar") {
+            self.live.rumble = truth();
+        } else if is("gameTutorialsVar") {
+            self.live.tutorials = truth();
+        } else if is("gameSubtitleVar") {
+            self.live.subtitles = truth();
+        } else if is("gameAutoSaveVar") {
+            self.live.autosave = truth();
+        } else if is("videoModeVar") {
+            self.current.hi = (self.current.hi & 0x00FF_FFFF) | (truth() as u32) << 24;
+        } else if is("videoGammaVar") {
+            self.live.gamma = number();
+            reply.effects.push(Effect::Gamma(self.live.gamma));
+        } else if is("videoAntiAliasLevel") {
+        } else if is("videoNextAntiAliasLevel") {
+            // `0x5C4FE3..`.
+            let levels = self.device()?.aa_levels;
+            self.live.fsaa += 1;
+            if self.live.fsaa >= levels {
+                self.live.fsaa = 0;
             }
-            // Audio page.
-            ("audioEnter", false) => {
-                self.live = self.committed;
-                self.push_audio(&mut reply);
+            self.push_aa(&mut reply)?;
+        } else if is("videoPrevAntiAliasLevel") {
+            if self.live.fsaa == 0 {
+                self.live.fsaa = self.device()?.aa_levels;
             }
-            ("audioSFXVolumeVar", true) => {
+            self.live.fsaa = self.live.fsaa.saturating_sub(1);
+            self.push_aa(&mut reply)?;
+        } else {
+            if is("VSyncOn") {
+                self.live.present_immediate = false;
+            }
+            if is("VSyncOff") {
+                self.live.present_immediate = true;
+            }
+            if is("videoVsyncVar") {
+                self.live.present_immediate = !truth();
+            } else if is("audioSFXVolumeVar") {
                 self.live.sfx = number();
                 reply.effects.push(volume("sfx", self.live.sfx));
-            }
-            ("audioMusicVolumeVar", true) => {
+            } else if is("audioMusicVolumeVar") {
                 self.live.music = number();
                 reply.effects.push(volume("music", self.live.music));
-            }
-            ("audioDialogVolumeVar", true) => {
+            } else if is("audioDialogVolumeVar") {
                 self.live.dialog = number();
                 reply.effects.push(volume("vo", self.live.dialog));
-            }
-            ("audioInVoiceVolumeVar", true) => self.live.in_voice = number(),
-            ("audioOutVoiceVolumeVar", true) => self.live.out_voice = number(),
-            ("audioApply", false) => {
-                self.committed = self.live;
-                self.save()?;
-            }
-            ("audioDefaults", false) => {
-                for v in [&mut self.live.sfx, &mut self.live.music, &mut self.live.dialog, &mut self.live.in_voice, &mut self.live.out_voice] {
-                    *v = DEFAULT_VOLUME;
-                }
-                self.push_audio(&mut reply);
-            }
-            ("audioCancel", false) => {
-                let (live, committed) = (self.live, self.committed);
-                for (category, now, saved) in [("sfx", live.sfx, committed.sfx), ("music", live.music, committed.music), ("vo", live.dialog, committed.dialog)] {
-                    if now != saved {
-                        reply.effects.push(volume(category, saved));
-                    }
-                }
-            }
-            // Video page (`0x005C4FE3`..`0x005C5620`).
-            ("videoNextAntiAliasLevel", false) => {
-                let levels = self.device()?.aa_levels;
-                self.live.fsaa += 1;
-                if self.live.fsaa >= levels {
-                    self.live.fsaa = 0;
-                }
-                self.push_aa(&mut reply)?;
-            }
-            ("videoPrevAntiAliasLevel", false) => {
-                if self.live.fsaa == 0 {
-                    self.live.fsaa = self.device()?.aa_levels;
-                }
-                self.live.fsaa = self.live.fsaa.saturating_sub(1);
-                self.push_aa(&mut reply)?;
-            }
-            ("VSyncOn", false) => self.live.present_immediate = false,
-            ("VSyncOff", false) => self.live.present_immediate = true,
-            ("videoVsyncVar", true) => self.live.present_immediate = !truth(),
-            ("videoVideoDetailVar", true) => {
+            } else if is("audioInVoiceVolumeVar") {
+                self.live.in_voice = number();
+            } else if is("audioOutVoiceVolumeVar") {
+                self.live.out_voice = number();
+            } else if is("advvideo1Var") {
+                self.committed.water_effects = truth();
+                self.live.water_effects = truth();
+            } else if is("advvideoSkyDetailVar") {
+                self.live.sky_detail = number().clamp(0, 2) as u8;
+            } else if is("advvideoWaterDetailVar") {
+                self.live.water_detail = number().clamp(0, 2) as u8;
+            } else if is("advvideoEnableShadowsVar") {
+                self.live.shadows = truth();
+            } else if is("advvideoTreeShadowsVar") {
+                self.live.model_detail = truth() as u8;
+            } else if is("advvideoModelShadowsVar") {
+                self.live.particle_detail = truth() as u8;
+            } else if is("controlsMouseInvertVar") {
+                self.live.mouse_invert = truth();
+            } else if is("controlsMouseSensVar") {
+                self.live.mouse_sense = (number() as f32 * SLIDER_TO_STEP) as i32 as u8;
+            } else if is("controlsJoySensVar") {
+            } else if is("videoVideoDetailVar") {
                 self.live.detail = number() as u8;
                 self.advanced_defaults(&mut reply)?;
                 self.apply_preset(self.live.detail as i32 + 1);
                 self.push_video(&mut reply)?;
-            }
-            ("videoViewDistance", true) => self.live.view_distance = number() + 10,
-            ("videoShaderSetting", true) => {
+            } else if is("videoViewDistance") {
+                self.live.view_distance = number() + 10;
+            } else if is("videoShaderSetting") {
+                // `0x5C55F7..0x5C560D`: the committed flag, then the INI.
                 self.committed.high_shaders = truth();
                 self.save()?;
+            } else if is("advvideoParticleVar") {
+                // Retail also sets the particle scale `[0xD2AE6C]` from the committed level; nothing in the port reads it.
+                self.live.particle_detail = number().clamp(0, 2) as u8;
+            } else if is("advvideoShaderVar") {
+                self.live.high_shaders = truth();
+            } else if is("advvideoMotionblurVar") {
+                self.live.motion_blur = truth();
             }
-            ("AdvAccept", false) => self.advanced_accepted = true,
-            // Server page (`0x005C4D7C`..`0x005C4E16`): the committed record, saved by the next Apply.
-            ("serverFriendlyFireVar", true) => self.committed.friendly_fire = truth(),
-            ("serverEnter", false) => reply.invoke("serverFriendlyFire", vec![num(self.committed.friendly_fire as u8)]),
-            _ => return Err(format!("PauseItemChanged {s:?} has no handler")),
         }
         Ok(reply)
     }
@@ -1421,8 +1484,42 @@ pub(crate) mod tests {
         assert_eq!((o.live.water_detail, o.live.shadows, o.live.scrub, o.live.motion_blur), (1, true, false, false));
     }
 
+    /// `_stricmp`: the pause movie's `VideoEnter` is `videoEnter`, which takes the committed record and names
+    /// its anti-aliasing level; a key the exe has no compare for does nothing.
     #[test]
-    fn an_unknown_key_is_an_error() {
-        assert!(options().pause_item_changed("videoBrightnessVar=3").is_err());
+    fn keys_ignore_case_and_an_unknown_key_does_nothing() {
+        let mut o = attached();
+        o.committed.fsaa = 2;
+        o.live.fsaa = 0;
+        let reply = o.pause_item_changed("VideoEnter").unwrap();
+        assert_eq!(o.live.fsaa, 2);
+        assert_eq!(reply.invokes, vec![("AntiAliasText", vec![FlashArg::Text("4x".into())])]);
+        let before = (o.live, o.committed);
+        let reply = o.pause_item_changed("videoBrightnessVar=3").unwrap();
+        assert_eq!(reply, Reply::default());
+        assert_eq!((o.live, o.committed), before);
+        o.pause_item_changed("GAMERUMBLEVAR=false").unwrap();
+        assert!(!o.live.rumble);
+    }
+
+    /// `VSyncOn` and `VSyncOff` go on to the later compares; `AdvAccept` marks the advanced page accepted.
+    #[test]
+    fn the_keys_that_fall_through_still_set_their_value() {
+        let mut o = attached();
+        o.pause_item_changed("VSyncOff").unwrap();
+        assert!(o.live.present_immediate);
+        o.pause_item_changed("AdvAccept").unwrap();
+        assert!(o.advanced_accepted);
+    }
+
+    /// `enterControllerDisplay` with the staging the captures hold (all 0, "Left Stick - Left"): every slot to
+    /// `-`, then slot 10 for each of the 24 labelled rows.
+    #[test]
+    fn the_controller_picture_names_the_staging_inputs() {
+        let reply = options().pause_item_changed("enterControllerDisplay").unwrap();
+        assert_eq!(reply.invokes.len(), 26 + 25);
+        assert_eq!(reply.invokes[0], ("controllerDisplay", vec![FlashArg::Number(0.0), FlashArg::Text("-".into())]));
+        assert_eq!(reply.invokes[26], ("controllerDisplay", vec![FlashArg::Number(10.0), FlashArg::Text("[0x841fc6c5]".into())]));
+        assert_eq!(reply.invokes[50], ("controllerDisplay", vec![FlashArg::Number(10.0), FlashArg::Text(String::new())]));
     }
 }
