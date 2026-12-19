@@ -1752,16 +1752,16 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         })?,
     )?;
 
-    // Engine-driven timer pump (not a game cfunc — the render/sim loop calls this each tick). It is
-    // also the one place game time advances: the clock moves first, so a timer callback that reads
-    // `Sys.MainTime` sees the tick it fired on. Then the category-7 walk (Boundary and ObjectHibernation).
+    // Engine-driven timer pump (not a game cfunc — the render/sim loop calls this each tick). A VM the
+    // engine's frame clock does not drive counts its `Sys` ticks here, first, so a timer callback that
+    // reads `Sys.MainTime` sees the tick it fired on. Then the category-7 walk (Boundary and ObjectHibernation).
     let m = mgr.clone();
     let clock = super::script_clock(lua);
     let h = host.clone();
     b.extra(
         "__pump",
         lua.create_function(move |lua, dt: f32| {
-            clock.advance(dt as f64);
+            clock.advance(dt);
             pump(&m, dt)?;
             poll_cat7(lua, &m, &h)
         })?,
