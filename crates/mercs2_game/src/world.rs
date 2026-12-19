@@ -1671,7 +1671,7 @@ impl Mercs2Game {
                     self.bindings = read_bindings(&self.wadpath, &self.shell_pads)?;
                     self.shell_bindings = Some(read_bindings(&self.wadpath, &self.shell_pads)?);
                 }
-                Effect::CategoryVolume { .. } => unreachable!("the script host plays volume changes itself"),
+                Effect::CategoryVolume { .. } | Effect::Tutorials(_) => unreachable!("the script host makes these changes itself"),
             }
         }
         Ok(())
@@ -1833,9 +1833,11 @@ impl Mercs2Game {
     }
 }
 
+type DisplayModes = (Vec<(u32, u32, u32)>, mercs2_engine::options::Device);
+
 /// The display's modes and the adapter for the video pages. The monitor's modes stand in for the
 /// adapter's (`IDirect3D9::EnumAdapterModes`).
-fn display_of(ctx: &mercs2_engine::app::Ctx) -> Result<(Vec<(u32, u32, u32)>, mercs2_engine::options::Device), String> {
+fn display_of(ctx: &mercs2_engine::app::Ctx) -> Result<DisplayModes, String> {
     let monitor = ctx.window.current_monitor().ok_or("the window is on no monitor")?;
     let modes = monitor.video_modes().map(|m| (m.size().width, m.size().height, (m.refresh_rate_millihertz() + 500) / 1000)).collect();
     let gpu = &ctx.scene.gpu;
