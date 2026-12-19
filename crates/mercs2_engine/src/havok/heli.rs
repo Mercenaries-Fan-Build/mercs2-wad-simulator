@@ -14,6 +14,32 @@ pub const AIRCRAFT_OWNER: u32 = 0x00BA_9720;
 /// The kind its slot `+0xE0` answers (`0x7A3100`).
 pub const AIRCRAFT_KIND: i32 = 4;
 
+/// `0x453800`: the entity's turn `q` tilted by the actor's sway angles (`+0x54`, `+0x58`): `q ⊗ a ⊗ b`, `a` the half
+/// angle of `+0x54` about the body's x column (`+0xE0`) and `b` of `+0x58` about its z column (`+0x100`), each half
+/// angle from the sine table (`(angle · [0xBEA9A8]/[0xD2FA5C] + 1) · 0.5` truncated; the cosine `-0 - [i - 0x800]`).
+pub fn sway_tilt(q: Quat, body: Quat, sway: [f32; 2]) -> Quat {
+    let steps = 8192.0f32 / std::f32::consts::TAU;
+    let half = |angle: f32| {
+        let i = ((angle * steps + 1.0) * 0.5) as i32;
+        (mercs2_core::sine::sine(i as u32), -0.0 - mercs2_core::sine::sine(i.wrapping_add(-0x800) as u32))
+    };
+    let (sa, ca) = half(sway[0]);
+    let (sb, cb) = half(sway[1]);
+    let (x, z) = (body * Vec3::X, body * Vec3::Z);
+    let (ax, ay, az) = (sa * x.x, x.y * sa, x.z * sa);
+    let (bx, by, bz) = (sb * z.x, z.y * sb, z.z * sb);
+    let (qx, qy, qz, qw) = (q.x, q.y, q.z, q.w);
+    let w1 = qw * ca - qx * ax - qy * ay - qz * az;
+    let x1 = ca * qx + qw * ax - qz * ay + qy * az;
+    let y1 = qw * ay + qy * ca + qz * ax - az * qx;
+    let z1 = qz * ca - qy * ax + qw * az + ay * qx;
+    let w2 = w1 * cb - x1 * bx - y1 * by - z1 * bz;
+    let x2 = cb * x1 + w1 * bx - z1 * by + y1 * bz;
+    let y2 = w1 * by + y1 * cb + z1 * bx - x1 * bz;
+    let z2 = z1 * cb - y1 * bx + w1 * bz + x1 * by;
+    Quat::from_xyzw(x2, y2, z2, w2)
+}
+
 /// What the build slot `0x4393C0` leaves on a helicopter's links, before its activate.
 pub struct HeliBuilt {
     /// The links' bodies, in link order.
@@ -364,9 +390,10 @@ impl HavokGame {
     }
 
     /// The owner's per-tick `+0xC8` (`0x439920`, from `0x50FCC0` at `0x4C9923`) of every helicopter not dormant whose
-    /// link 0 is in the world: the entity follows link 0's body (`0x42F8C0`), then the driver flag (`0x453610`, the
-    /// driver lookup `0x5362E0`). The sway's tilt of the entity (`0x453800`, `+0x110`) and the network arm
-    /// (`0x4399A2`) are not ported: logged.
+    /// link 0 is in the world: the entity follows link 0's body (`0x42F8C0`), then with an actor the driver flag
+    /// (`0x453610`, the driver lookup `0x5362E0`) and the entity's sway tilt ([`sway_tilt`], `0x453800`, set through
+    /// the owner's `+0x110`; the exe sets it twice from the same transform). The network arm (`0x4399A2`) is not
+    /// ported.
     pub fn heli_owner_ticks(&mut self, ecs: &mut World, world: &HavokWorld) -> Result<(), String> {
         let mut guids: Vec<u32> = self.helis.keys().copied().collect();
         guids.sort_unstable();
@@ -388,10 +415,14 @@ impl HavokGame {
             if has_actor {
                 let seats = self.car_inputs.seats.as_mut().ok_or_else(|| format!("helicopter 0x{guid:08X}: its owner's tick 0x453610 asks for the driver (0x5362E0), and the frame has not supplied the seats"))?;
                 let driver = car_driver(guid, seats) != 0;
+                let mut sway = None;
                 if let Some(a) = self.helis.get_mut(&guid).and_then(|h| h.actor.as_mut()) {
                     a.driver_update(driver);
+                    sway = Some(a.sway);
                 }
-                self.note_unported("0x453800: the helicopter's sway tilt of its entity (+0x54, +0x58 through owner +0x110) is not ported; the entity takes the body's rotation".to_string());
+                if let (Some(sway), Ok(mut t)) = (sway, ecs.get::<&mut mercs2_core::Transform>(entity)) {
+                    t.rotation = sway_tilt(t.rotation, world.motion(body).transform().1, sway);
+                }
             }
         }
         Ok(())
@@ -419,4 +450,28 @@ pub(super) fn apply(helis: &mut std::collections::BTreeMap<u32, HeliHavok>, fram
     let a = h.actor.as_mut().ok_or_else(|| format!("helicopter 0x{:08X}: an action without an actor", f.guid))?;
     a.apply_action(&mut WorldHeliBody { world, body }, &f.step, table, dt);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The original in flight (`copter_winch_mem/1219_145020`, frames 4758 and 4759): the body's columns (`+0xE0`,
+    /// `+0xF0`, `+0x100`) and the actor's sway (`+0x54`, `+0x58`) of one frame give the up axis the pilot's turn
+    /// (agent `+0x290`) holds in the next, within 0.02°; the untilted body is 3.2° off.
+    #[test]
+    fn the_sway_tilt_is_the_pilot_turn_of_the_original() {
+        let f = f32::from_bits;
+        let x = Vec3::new(f(0xBF7F_CBFB), f(0xB6BA_AC00), f(0x3D23_2E04));
+        let y = Vec3::new(f(0xBC43_9C4E), f(0x3F74_3E93), f(0xBE99_3FC2));
+        let z = Vec3::new(f(0xBD1B_AE00), f(0xBE99_5EF4), f(0xBF74_0CF2));
+        let body = Quat::from_mat3(&mercs2_core::glam::Mat3::from_cols(x, y, z)).normalize();
+        let sway = [f(0xBC17_BFE3), f(0x3D6D_025D)];
+        let agent = Quat::from_xyzw(f(0x3D02_F20D), f(0xBF7C_CD8D), f(0x3E1D_2F92), f(0x3C7B_E82B));
+        let up = |q: Quat| q * Vec3::Y;
+        let off = |a: Vec3, b: Vec3| a.normalize().dot(b.normalize()).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(off(up(sway_tilt(body, body, sway)), up(agent)) < 0.02, "{}", off(up(sway_tilt(body, body, sway)), up(agent)));
+        assert!(off(up(body), up(agent)) > 3.0);
+        assert_eq!(sway_tilt(body, body, [0.0, 0.0]), body);
+    }
 }
