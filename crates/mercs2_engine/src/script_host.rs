@@ -300,6 +300,8 @@ pub struct GameScriptHost {
     menu_pad_reset: bool,
     /// `[0x1175F4C]`: the Flash widget `SetFlashPauseMenu` made the pause menu.
     pause_menu_widget: Option<u64>,
+    /// `[[0x1176054]+0xA884]`: the widget the profile manager answers (`0x636280`).
+    profile_widget: Option<u64>,
     /// The boot completed a `WaitForStreaming`, whose update would have asked for `ingame` ([`service_play_states`]).
     streaming_wait_done: bool,
     /// The GUI's event queue (`[0x1175FB0]+0x5C`), taken by [`run_gui`].
@@ -1298,6 +1300,7 @@ impl GameScriptHost {
             pda_player: None,
             menu_pad_reset: false,
             pause_menu_widget: None,
+            profile_widget: None,
             streaming_wait_done: false,
             gui_posts: Vec::new(),
             script_cmds: Vec::new(),
@@ -2792,6 +2795,19 @@ impl GameScriptHost {
         Ok(())
     }
 
+    /// `0x634810`: the string of the profile's character (`[0x1176054]+0x61`), else `Player` (`0xBB9890`),
+    /// at most 31 characters.
+    fn profile_name(&self) -> String {
+        let key = match self.player.borrow().profile.character {
+            1 => 0xA50B_3199,
+            2 => 0x91B5_8829,
+            3 => 0xD2E6_FA12,
+            _ => 0xA64B_06B9,
+        };
+        let name = self.options.as_ref().and_then(|o| o.string(key)).unwrap_or("Player");
+        String::from_utf16_lossy(&name.encode_utf16().take(31).collect::<Vec<u16>>())
+    }
+
     /// Push an options reply's values into the shell movie and make its changes: sound here, the
     /// display's through [`Self::take_display_effects`].
     /// The funnel's widget is the pause menu `[0x1175F4C]`, else the shell's (`0x5C38CC`, `0x5C4F00`).
@@ -2806,6 +2822,7 @@ impl GameScriptHost {
         for effect in reply.effects {
             match effect {
                 crate::options::Effect::CategoryVolume { category, volume } => self.audio.borrow_mut().set_category_volume(category, volume, 0.0),
+                crate::options::Effect::Tutorials(on) => mercs2_script::EngineHost::sys_set_tutorials_enabled(self, on),
                 display => self.display_effects.push(display),
             }
         }
@@ -2899,8 +2916,18 @@ impl EngineHost for GameScriptHost {
     fn set_player_pda_widget(&mut self, player: u64, widget: u64) {
         GameScriptHost::set_player_pda_widget(self, player, widget);
     }
+    /// `SetFlashPauseMenu` first hands the widget to the profile manager (`0x636280(widget, 0)` at
+    /// `0x5BB693`): a widget it did not hold gets `0x61C060`'s sends and `profileName`.
     fn set_flash_pause_menu(&mut self, widget: Option<u64>) {
-        if widget.is_some() {
+        if let Some(w) = widget {
+            if self.profile_widget != Some(w) {
+                self.profile_widget = Some(w);
+                for (name, value) in crate::flash::PLATFORM_CALLS {
+                    self.hud.request_flash(w, mercs2_ui::FlashRequest::Invoke { name: name.into(), args: vec![mercs2_ui::FlashArg::Text(value.into())] });
+                }
+                let name = self.profile_name();
+                self.hud.request_flash(w, mercs2_ui::FlashRequest::Invoke { name: "profileName".into(), args: vec![mercs2_ui::FlashArg::Text(name)] });
+            }
             if let Some(options) = self.options.as_mut() {
                 options.arm_pause_variables();
             }
@@ -4913,6 +4940,9 @@ impl EngineHost for GameScriptHost {
     }
     fn options_item_changed(&mut self, item: &str) -> Result<(), String> {
         let options = self.options.as_mut().ok_or_else(|| format!("PauseItemChanged {item:?}: no options loaded"))?;
+        let net = self.net.borrow();
+        options.set_net(net.mode == NetMode::Server, net.mode == NetMode::Client);
+        drop(net);
         let reply = options.pause_item_changed(item)?;
         self.apply_options(reply);
         Ok(())
