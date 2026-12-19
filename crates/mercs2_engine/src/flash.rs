@@ -276,6 +276,8 @@ pub struct FlashStage {
     movies: BTreeMap<u64, Live>,
     /// The FSCommands the engine answers itself, by `FUN_0060DE80` and `FUN_00614540`.
     commands: Vec<(u64, String, String)>,
+    /// This advance's commands for the profile manager's message box ([`MESSAGE_COMMANDS`]).
+    messages: Vec<(String, String)>,
     /// The movies' playing cues by name, for their `Sound.Stop`.
     cues: HashMap<String, crate::audio::CueHandle>,
     /// `0x00EDB0B0`: the preoperation that waits for its answer during play.
@@ -324,6 +326,11 @@ pub fn preoperation_name(argument: &str) -> &str {
     argument.split_once(',').map_or("", |(_, name)| name)
 }
 
+/// The commands `0x60DE80` hands to the profile manager's message box during play: the six of `0x6168F0` by
+/// hash, and `messageButton` (`0xB7E232DE`, `0x615A10`).
+const MESSAGE_COMMANDS: [u32; 7] = [0x716F_2D21, 0x23A6_816A, 0xAE49_2F15, 0xCBEC_E190, 0xCFAD_7513, 0xF5D6_45DC, 0xB7E2_32DE];
+const MESSAGE_BUTTON: u32 = 0xB7E2_32DE;
+
 /// The commands [`FlashStage::take_commands`] hands over.
 const ENGINE_COMMANDS: [&str; 8] = [
     "onlineLTIIsConnected",
@@ -352,7 +359,7 @@ impl FlashStage {
         let strings = Rc::new(assets.strings(language)?);
         let font = if language == "russian" { "fonts_ru" } else { "fonts_enext" };
         let fonts = Rc::new(FontLib::from_movie(&read_movie(&mut assets, font)?)?);
-        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), cues: HashMap::new(), pending_operation: None, placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new() })
+        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), messages: Vec::new(), cues: HashMap::new(), pending_operation: None, placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new() })
     }
 
     /// `FUN_00620280`'s sends to the movie of each Minimap widget: the first movie child of its parent
@@ -467,6 +474,13 @@ impl FlashStage {
                 other => println!("[unported] {other}({argument}) from the movie of widget {widget}: its engine answer during play (0x0060DE80 / 0x00614540, owner: profile and saves)"),
             }
         }
+        for (command, argument) in std::mem::take(&mut self.messages) {
+            let mut host = host.borrow_mut();
+            let taken = if mercs2_formats::hash::pandemic_hash_m2(&command) == MESSAGE_BUTTON { host.message_button(&argument) } else { host.message_command(&command, &argument) };
+            if !taken {
+                println!("[unported] 0x0060E209 {command}({argument}): no box took it; 0x614540's answer (owner: profile and saves)");
+            }
+        }
         Ok(())
     }
 
@@ -526,7 +540,12 @@ impl FlashStage {
     /// runs its Lua handler from inside the movie, and that handler reaches the host itself.
     fn serve(&mut self, host: &Host, script: &Rc<ScriptHost>, widget: u64, request: FlashRequest) -> Result<(), String> {
         let widget = match widget {
-            mercs2_ui::SHELL_MOVIE => self.shell_widget(host.borrow().widgets_ref()).ok_or_else(|| format!("no shell movie for {request:?}"))?,
+            // The funnel's shell finder `0x609940` also keeps the profile manager's widget.
+            mercs2_ui::SHELL_MOVIE => {
+                let found = self.shell_widget(host.borrow().widgets_ref());
+                host.borrow_mut().profile_finder(found);
+                found.ok_or_else(|| format!("no shell movie for {request:?}"))?
+            }
             other => other,
         };
         match request {
@@ -567,6 +586,8 @@ impl FlashStage {
     /// script registered for it while the movie runs (see [`fscommand_hook`]); the ones the engine
     /// answers itself are kept for [`Self::take_commands`].
     pub fn advance(&mut self, host: &Host, script: &Rc<ScriptHost>, dt: f32, pointer: Pointer) -> Result<(), String> {
+        // Play answers them after each advance; the shell has its own boxes.
+        self.messages.clear();
         let requests = host.borrow_mut().widgets().take_flash_requests();
         for (widget, request) in requests {
             self.serve(host, script, widget, request)?;
@@ -602,6 +623,8 @@ impl FlashStage {
                 println!("[flash] fscommand {command}({argument})");
                 if ENGINE_COMMANDS.contains(&command.as_str()) {
                     self.commands.push((id, command, argument));
+                } else if MESSAGE_COMMANDS.contains(&mercs2_formats::hash::pandemic_hash_m2(&command)) {
+                    self.messages.push((command, argument));
                 }
             }
         }
