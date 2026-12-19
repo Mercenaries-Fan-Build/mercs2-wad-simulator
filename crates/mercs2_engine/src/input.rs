@@ -46,7 +46,34 @@ pub enum Action {
     Walk,
     Sprint,
     Start,
+    /// The menu actions 25..34, which the keyboard writes instead of the ini ones while a menu reads the pad
+    /// (`0x4FA768`): fixed binds ([`MENU_KEYS`]), no ini key.
+    MenuUp,
+    MenuDown,
+    MenuLeft,
+    MenuRight,
+    MenuAccept,
+    MenuBack,
+    MenuPda,
+    MenuPageUp,
+    MenuPageDown,
+    MenuTab,
 }
+
+/// The menu actions 25..34 in order, each with its two keyboard binds as the engine holds them (`0x14A3700 + 8k`,
+/// read in the mid-mission capture: no ini section names them) and the pad byte it writes (table T, `0xB9BCB0 + 4k`).
+pub const MENU_KEYS: [(Action, [u16; 2], u8); 10] = [
+    (Action::MenuUp, [0xC8, 0], 11),
+    (Action::MenuDown, [0xD0, 0], 12),
+    (Action::MenuLeft, [0xCB, 0], 9),
+    (Action::MenuRight, [0xCD, 0], 10),
+    (Action::MenuAccept, [crate::keys::ENTER, crate::keys::SPACE], 6),
+    (Action::MenuBack, [crate::keys::ESCAPE, 0x101], 8),
+    (Action::MenuPda, [0x32, 0], 24),
+    (Action::MenuPageUp, [crate::keys::MWUP, 0xC9], 15),
+    (Action::MenuPageDown, [crate::keys::MWDOWN, 0xD1], 16),
+    (Action::MenuTab, [0x0F, 0], 20),
+];
 
 impl Action {
     /// The ini key name in `[Actions*]` / `[Controller …]`.
@@ -77,11 +104,21 @@ impl Action {
             Action::Walk => "Walk",
             Action::Sprint => "Sprint",
             Action::Start => "Start",
+            Action::MenuUp => "MenuUp",
+            Action::MenuDown => "MenuDown",
+            Action::MenuLeft => "MenuLeft",
+            Action::MenuRight => "MenuRight",
+            Action::MenuAccept => "MenuAccept",
+            Action::MenuBack => "MenuBack",
+            Action::MenuPda => "MenuPda",
+            Action::MenuPageUp => "MenuPageUp",
+            Action::MenuPageDown => "MenuPageDown",
+            Action::MenuTab => "MenuTab",
         }
     }
-    /// The action the ini calls `name`.
+    /// The action the ini calls `name`, or a menu action by its name here.
     pub fn named(name: &str) -> Option<Action> {
-        Action::ALL.into_iter().find(|a| a.ini_name() == name)
+        Action::ALL.into_iter().chain(MENU_KEYS.map(|(a, _, _)| a)).find(|a| a.ini_name() == name)
     }
 
     const ALL: [Action; 25] = [
@@ -427,12 +464,14 @@ impl Input<'_> {
     /// Keyboard/mouse only (no gamepad) — for digital movement / keyboard look so analog sticks aren't
     /// double-counted.
     pub fn kb_held(&self, a: Action) -> bool {
-        self.scripted.contains(&a) || self.bindings.keys.get(&a).is_some_and(|bs| {
-            bs.iter().any(|&Bind(id)| {
-                self.keys.iter().any(|&k| crate::keys::of_key(k) == Some(id))
-                    || self.mouse.iter().any(|&m| crate::keys::of_mouse(m) == Some(id))
-            })
-        })
+        let down = |id: u16| {
+            id != crate::keys::NULL
+                && (self.keys.iter().any(|&k| crate::keys::of_key(k) == Some(id)) || self.mouse.iter().any(|&m| crate::keys::of_mouse(m) == Some(id)))
+        };
+        if let Some((_, binds, _)) = MENU_KEYS.iter().find(|(m, _, _)| *m == a) {
+            return self.scripted.contains(&a) || binds.iter().any(|&id| down(id));
+        }
+        self.scripted.contains(&a) || self.bindings.keys.get(&a).is_some_and(|bs| bs.iter().any(|&Bind(id)| down(id)))
     }
 
     fn gp_held(&self, a: Action) -> bool {
@@ -470,8 +509,9 @@ impl Input<'_> {
     /// y down as the window reports it; the record's y is negated unless `[Mouse] InvertY`) with its
     /// sensitivity, and the held / pressed / released bits against `previous_held`. `mask` is the
     /// state's (`0` while `Player.SetInputEnabled(false)`); `keys_on` false clears the keyboard's flags
-    /// with it.
-    pub fn record(&self, mask: u64, keys_on: bool, motion: (f32, f32), previous_held: u32) -> crate::vehicle::controls::InputRecord {
+    /// with it. `menu` is `[0xED4574]+0x18` set: the keyboard then writes the menu actions 25..34
+    /// ([`MENU_KEYS`], `0x4FA76D..0x4FA778`) and none of the ini ones, so `pad+0x58+k` stays clear.
+    pub fn record(&self, mask: u64, keys_on: bool, motion: (f32, f32), previous_held: u32, menu: bool) -> crate::vehicle::controls::InputRecord {
         use crate::vehicle::controls::{InputRecord, ACTION_PAD, PAD_LEN};
         let mut device = [0u8; PAD_LEN];
         let mut keys = [false; 25];
@@ -479,7 +519,14 @@ impl Input<'_> {
             let byte = self.bindings.pads.get(&a).map_or(0, |bs| bs.iter().map(|b| self.gamepad.pad_byte(b)).max().unwrap_or(0));
             let slot = &mut device[ACTION_PAD[k] as usize];
             *slot = (*slot).max(byte);
-            keys[k] = keys_on && self.kb_held(a);
+            keys[k] = keys_on && !menu && self.kb_held(a);
+        }
+        if menu && keys_on {
+            for (a, _, pad) in MENU_KEYS {
+                if self.kb_held(a) {
+                    device[pad as usize] = 0xFF;
+                }
+            }
         }
         let y = if self.bindings.invert_y { motion.1 } else { -motion.1 };
         InputRecord::new(device, keys, [motion.0, y], self.bindings.mouse_scale, mask, previous_held)
