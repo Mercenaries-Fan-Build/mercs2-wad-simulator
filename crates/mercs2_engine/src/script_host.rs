@@ -2794,9 +2794,14 @@ impl GameScriptHost {
 
     /// Push an options reply's values into the shell movie and make its changes: sound here, the
     /// display's through [`Self::take_display_effects`].
+    /// The funnel's widget is the pause menu `[0x1175F4C]`, else the shell's (`0x5C38CC`, `0x5C4F00`).
     fn apply_options(&mut self, reply: crate::options::Reply) {
+        let target = self.pause_menu_widget.unwrap_or(mercs2_ui::SHELL_MOVIE);
         for (name, args) in reply.invokes {
-            self.hud.request_flash(mercs2_ui::SHELL_MOVIE, mercs2_ui::FlashRequest::Invoke { name: name.into(), args });
+            self.hud.request_flash(target, mercs2_ui::FlashRequest::Invoke { name: name.into(), args });
+        }
+        for line in reply.unported {
+            println!("[unported] {line}");
         }
         for effect in reply.effects {
             match effect {
@@ -2895,6 +2900,11 @@ impl EngineHost for GameScriptHost {
         GameScriptHost::set_player_pda_widget(self, player, widget);
     }
     fn set_flash_pause_menu(&mut self, widget: Option<u64>) {
+        if widget.is_some() {
+            if let Some(options) = self.options.as_mut() {
+                options.arm_pause_variables();
+            }
+        }
         self.pause_menu_widget = widget;
     }
     fn flash_pause_menu(&self) -> Option<u64> {
