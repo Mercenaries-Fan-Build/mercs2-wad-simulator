@@ -479,6 +479,20 @@ pub fn split_text(s: &str) -> Vec<TextPiece> {
 /// (`0x00626890`). The filled text is expanded again (INFERRED: the exe's layout classifier meets the argument's own
 /// `[0x…]` token after this pass and shows its string).
 fn expand_names(s: &str, fonts: &mut dyn FontSource) -> Result<String, String> {
+    expand_names_by(s, &mut |key| match key {
+        NameKey::Name(name) => fonts.string(name),
+        NameKey::Hash(hash) => fonts.string_by_hash(hash),
+    })
+}
+
+/// A key of the language table: a name, or the hash a `[0x…]` token gives.
+pub(crate) enum NameKey<'a> {
+    Name(&'a str),
+    Hash(u32),
+}
+
+/// [`expand_names`] with the language table given as a lookup.
+pub(crate) fn expand_names_by(s: &str, string: &mut dyn FnMut(NameKey) -> Result<Option<String>, String>) -> Result<String, String> {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::new();
     let mut i = 0usize;
@@ -489,11 +503,11 @@ fn expand_names(s: &str, fonts: &mut dyn FontSource) -> Result<String, String> {
                 if is_name_token(&body) {
                     let (name, args) = split_name_args(&body);
                     let found = match name.strip_prefix("0x").or_else(|| name.strip_prefix("0X")) {
-                        Some(hex) => fonts.string_by_hash(u32::from_str_radix(hex, 16).unwrap_or(0))?,
-                        None => fonts.string(&name)?,
+                        Some(hex) => string(NameKey::Hash(u32::from_str_radix(hex, 16).unwrap_or(0)))?,
+                        None => string(NameKey::Name(&name))?,
                     };
                     match found {
-                        Some(v) if !args.is_empty() => out.push_str(&expand_names(&fill_template(&v, &args), fonts)?),
+                        Some(v) if !args.is_empty() => out.push_str(&expand_names_by(&fill_template(&v, &args), string)?),
                         Some(v) if v.contains('%') => return Err(format!("[{body}]: its text {v:?} has a format (0x00622DE0 %d/%s) and no arguments")),
                         Some(v) => out.push_str(&v),
                         None => out.extend(&chars[i..=close]),
