@@ -1044,6 +1044,55 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         }
         Ok(())
     })?)?;
+    // `SetFlashPauseMenu(uId, bInMission, sLastMission, nMissionTime, nPercentComplete)` (`0x5BB4E0`,
+    // `mrxguipausescreen.lua:206`): a widget that is not a Flash one is the binder's error (`0x5BB588` → `0x4B2A50`);
+    // the percent is clamped to 0..1, scaled to 0..100 and rounded into a byte (`0x5BB63F..0x5BB679`). The widget
+    // becomes the pause menu (`[0x1175F4C]`, `0x5BB6C5`) and its movie is told `doneLoadingFlash` through the
+    // funnel (`0x5BB6BE` → `0x61C550`).
+    let hh = host.clone();
+    b.real("SetFlashPauseMenu", lua.create_function(move |_, (wid, in_mission, last, time, percent): (i64, Option<bool>, Option<String>, Option<f32>, Option<f32>)| {
+        let mut g = hh.borrow_mut();
+        let is_flash = g.hud_ref().and_then(|t| t.get(wid as u64)).is_some_and(|w| w.flash.is_some());
+        if !is_flash {
+            g.log("hud", &format!("SetFlashPauseMenu({wid}): not a Flash widget (0x5BB588 -> 0x4B2A50)"));
+            return Ok(());
+        }
+        let percent = (percent.unwrap_or(0.0).clamp(0.0, 1.0) * 100.0 + 0.5) as u8;
+        g.log(
+            "unported",
+            &format!(
+                "0x00616CC0 / 0x00636280 / 0x005A4820 SetFlashPauseMenu({wid}, {in_mission:?}, {last:?}, {time:?}, {percent}): the profile manager's pause-menu variables (owner: profile and saves)"
+            ),
+        );
+        g.set_flash_pause_menu(Some(wid as u64));
+        if let Some(tree) = g.hud() {
+            tree.request_flash(wid as u64, mercs2_ui::FlashRequest::Invoke { name: "doneLoadingFlash".into(), args: Vec::new() });
+        }
+        Ok(())
+    })?)?;
+    // `RemoveFlashPauseMenu(uId)` (`0x5BB6F0`): the pause menu is cleared when it is this widget (`0x5BB795`).
+    let hh = host.clone();
+    b.real("RemoveFlashPauseMenu", lua.create_function(move |_, wid: Option<i64>| {
+        let mut g = hh.borrow_mut();
+        if g.flash_pause_menu() == Some(slot(wid)) {
+            g.set_flash_pause_menu(None);
+        }
+        Ok(())
+    })?)?;
+    // `SetPlayerPDAWidget(uPlayer, uId)` (`0x5BA500`): the player is resolved first (`0x59FF50`, the Players container);
+    // the widget is stored before it is checked (`0x5BA5E1`), and a widget that is not a Flash one is then the
+    // binder's error, which does not raise.
+    let hh = host.clone();
+    b.real("SetPlayerPDAWidget", lua.create_function(move |_, (player, wid): (Guid, Option<i64>)| {
+        let mut g = hh.borrow_mut();
+        let id = slot(wid);
+        if id != 0 && !g.hud_ref().and_then(|t| t.get(id)).is_some_and(|w| w.flash.is_some()) {
+            g.log("hud", &format!("SetPlayerPDAWidget({:#x}, {id}): not a Flash widget (0x5BA60F -> 0x4B2A50)", player.raw()));
+            return Ok(());
+        }
+        g.set_player_pda_widget(player.raw(), id);
+        Ok(())
+    })?)?;
     for (name, right) in [("SendFlashLeftAnalogInput", false), ("SendFlashRightAnalogInput", true)] {
         let hh = host.clone();
         b.real(name, lua.create_function(move |_, (wid, x, y): (i64, f32, f32)| {
@@ -1213,6 +1262,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "SetSpriteFrameSize", "SetMovieFile", "PlayMovie", "PauseMovie", "StopMovie", "SetFlashSwfFile",
         "SetFlashPlaySpeed", "PlayFlash", "PauseFlash", "RestartFlash", "SetFlashCallback",
         "CallFlashScriptFunction", "SendFlashInput", "SendFlashLeftAnalogInput", "SendFlashRightAnalogInput",
+        "SetFlashPauseMenu", "RemoveFlashPauseMenu", "SetPlayerPDAWidget",
         "SetWidgetUpdateCallback", "SetWidgetUseResolutionCorrection", "SetWidgetUseNewRescale", "MinimapSetRotation",
         "MinimapSetRange", "SetMinimapRadius", "SetMinimapOwner", "MinimapSetPlayerLocation",
         "MinimapSetFocusLocation", "MinimapAddObjective", "MinimapRemoveObjective", "MinimapUpdate", "SetMinimapBorder",
