@@ -57,8 +57,10 @@ pub struct Child {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
-    /// The sprite character; `None` for the root.
+    /// The sprite character; `None` for a level's root.
     pub character: Option<u16>,
+    /// The level whose movie defines it (`_level0`, `_level1`, …).
+    pub level: u16,
     pub parent: Option<ClipId>,
     /// Zero-based current frame.
     pub frame: u16,
@@ -93,13 +95,22 @@ pub struct Draw {
     pub blend: u8,
 }
 
+/// A movie loaded into a level: its definition, its root clip and the fonts it textured.
+struct Level {
+    def: Rc<MovieDef>,
+    root: ClipId,
+    local_fonts: HashMap<u16, Rc<FontLib>>,
+}
+
+/// The movies of one player: `_level0` is the movie it was made with ([`Self::def`], [`Self::root`]);
+/// `loadMovie` puts others in higher levels, which share its clip ids and draw above it.
 pub struct Movie {
     pub def: Rc<MovieDef>,
     clips: Vec<Option<Clip>>,
     pub root: ClipId,
     pub actions: VecDeque<Action>,
-    meshes: HashMap<(u16, u16), Arc<Vec<Part>>>,
-    local_fonts: HashMap<u16, Rc<FontLib>>,
+    levels: BTreeMap<u16, Level>,
+    meshes: HashMap<(u16, u16, u16), Arc<Vec<Part>>>,
     /// What `gfxfontlib.swf` resolves to: retail's `FUN_0060e9c0` picks the language's font movie.
     pub font_lib: Option<Rc<FontLib>>,
     /// The string table `[0x…]` keys read from.
@@ -113,21 +124,71 @@ const STAGE: Matrix = Matrix { a: 0.05, b: 0.0, c: 0.0, d: 0.05, tx: 0.0, ty: 0.
 
 impl Movie {
     pub fn new(def: Rc<MovieDef>) -> Result<Movie, String> {
-        let root = Clip { character: None, parent: None, frame: 0, playing: true, children: BTreeMap::new() };
-        let local_fonts = FontLib::all_in(&def)?.into_iter().map(|(id, font)| (id, Rc::new(font))).collect();
         let mut movie = Movie {
-            def,
-            clips: vec![Some(root)],
+            def: def.clone(),
+            clips: Vec::new(),
             root: 0,
             actions: VecDeque::new(),
+            levels: BTreeMap::new(),
             meshes: HashMap::new(),
-            local_fonts,
             font_lib: None,
             strings: None,
             fontless: false,
         };
-        movie.apply_frame(0, 0, true)?;
+        movie.root = movie.load(0, def)?;
         Ok(movie)
+    }
+
+    /// Put `def` in `level`, in place of the movie there, and place its first frame. The new root's id.
+    pub fn load(&mut self, level: u16, def: Rc<MovieDef>) -> Result<ClipId, String> {
+        self.unload(level)?;
+        let local_fonts = FontLib::all_in(&def)?.into_iter().map(|(id, font)| (id, Rc::new(font))).collect();
+        let root = self.clips.len();
+        self.clips.push(Some(Clip { character: None, level, parent: None, frame: 0, playing: true, children: BTreeMap::new() }));
+        self.levels.insert(level, Level { def, root, local_fonts });
+        self.meshes.retain(|(l, _, _), _| *l != level);
+        self.apply_frame(root, 0, true)?;
+        Ok(root)
+    }
+
+    /// Take the movie in `level` away with everything it placed.
+    pub fn unload(&mut self, level: u16) -> Result<(), String> {
+        if let Some(old) = self.levels.remove(&level) {
+            self.destroy(old.root)?;
+        }
+        Ok(())
+    }
+
+    /// The root clip of `level`, when a movie is loaded there.
+    pub fn level_root(&self, level: u16) -> Option<ClipId> {
+        self.levels.get(&level).map(|l| l.root)
+    }
+
+    /// The loaded levels, lowest first.
+    pub fn level_numbers(&self) -> Vec<u16> {
+        self.levels.keys().copied().collect()
+    }
+
+    /// The definition of the movie loaded in `level`.
+    pub fn level_def(&self, level: u16) -> Option<Rc<MovieDef>> {
+        self.levels.get(&level).map(|l| l.def.clone())
+    }
+
+    /// The level `clip` belongs to.
+    pub fn level_of(&self, clip: ClipId) -> Result<u16, String> {
+        Ok(self.clip(clip)?.level)
+    }
+
+    /// The root of the level `clip` belongs to: its `_root`.
+    pub fn root_of(&self, clip: ClipId) -> Result<ClipId, String> {
+        let level = self.level_of(clip)?;
+        self.level_root(level).ok_or_else(|| format!("level {level} of clip {clip} is not loaded"))
+    }
+
+    /// The definition whose characters `clip` places.
+    pub fn def_of(&self, clip: ClipId) -> Result<Rc<MovieDef>, String> {
+        let level = self.level_of(clip)?;
+        self.level_def(level).ok_or_else(|| format!("level {level} of clip {clip} is not loaded"))
     }
 
     pub fn clip(&self, id: ClipId) -> Result<&Clip, String> {
@@ -144,8 +205,7 @@ impl Movie {
 
     /// The timeline of `clip`, held through the definition so the clip can change while it is read.
     fn timeline(&self, clip: ClipId) -> Result<Rc<MovieDef>, String> {
-        self.clip(clip)?;
-        Ok(self.def.clone())
+        self.def_of(clip)
     }
 
     fn line<'a>(def: &'a MovieDef, character: Option<u16>) -> Result<&'a Timeline, String> {
@@ -160,17 +220,20 @@ impl Movie {
 
     /// The frames of a clip's timeline.
     pub fn frame_count(&self, clip: ClipId) -> Result<u16, String> {
-        Ok(Self::line(&self.def, self.clip(clip)?.character)?.frames.len() as u16)
+        let def = self.def_of(clip)?;
+        Ok(Self::line(&def, self.clip(clip)?.character)?.frames.len() as u16)
     }
 
     pub fn label(&self, clip: ClipId, label: &str) -> Result<Option<u16>, String> {
-        let line = Self::line(&self.def, self.clip(clip)?.character)?;
+        let def = self.def_of(clip)?;
+        let line = Self::line(&def, self.clip(clip)?.character)?;
         // Frame labels are case insensitive in AVM1.
         Ok(line.labels.iter().find(|(name, _)| name.eq_ignore_ascii_case(label)).map(|(_, f)| *f))
     }
 
     fn new_child(&mut self, parent: ClipId, depth: i32, place: &Place, character: u16) -> Result<(), String> {
-        let def = self.def.clone();
+        let def = self.def_of(parent)?;
+        let level = self.level_of(parent)?;
         let node = match def.characters.get(&character) {
             Some(Character::Shape(_)) => Node::Shape,
             Some(Character::Morph(_)) => Node::Morph,
@@ -178,6 +241,7 @@ impl Movie {
                 let id = self.clips.len();
                 self.clips.push(Some(Clip {
                     character: Some(character),
+                    level,
                     parent: Some(parent),
                     frame: 0,
                     playing: true,
@@ -217,7 +281,7 @@ impl Movie {
 
     /// `attachMovie`: a new child of an exported symbol.
     pub fn attach(&mut self, parent: ClipId, symbol: &str, name: &str, depth: i32) -> Result<Option<ClipId>, String> {
-        let Some(character) = self.def.exports.get(symbol).copied() else { return Ok(None) };
+        let Some(character) = self.def_of(parent)?.exports.get(symbol).copied() else { return Ok(None) };
         self.script_child(parent, character, name, depth, Matrix::IDENTITY, Cxform::IDENTITY)
     }
 
@@ -341,7 +405,7 @@ impl Movie {
 
     /// Build what frame `target` shows by replaying from the first frame, then make the list match.
     fn rewind(&mut self, clip: ClipId, target: u16) -> Result<(), String> {
-        let def = self.def.clone();
+        let def = self.def_of(clip)?;
         let line = Self::line(&def, self.clip(clip)?.character)?;
         let mut wanted: BTreeMap<i32, Place> = BTreeMap::new();
         for tags in &line.frames[..=target as usize] {
@@ -433,20 +497,35 @@ impl Movie {
         Ok(())
     }
 
-    /// One frame of the movie.
+    /// One frame of every level, lowest first.
     pub fn advance(&mut self) -> Result<(), String> {
-        self.step(self.root)
+        self.advance_except(&[])
     }
 
-    fn parts(&mut self, character: u16, ratio: u16) -> Result<Arc<Vec<Part>>, String> {
-        let key = match self.def.characters.get(&character) {
-            Some(Character::Morph(_)) => (character, ratio),
-            _ => (character, 0),
+    /// One frame of every level but those in `held`: a movie loaded this frame shows its first frame
+    /// before it moves on, as a new clip does.
+    pub fn advance_except(&mut self, held: &[u16]) -> Result<(), String> {
+        for level in self.level_numbers() {
+            if held.contains(&level) {
+                continue;
+            }
+            if let Some(root) = self.level_root(level) {
+                self.step(root)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn parts(&mut self, level: u16, character: u16, ratio: u16) -> Result<Arc<Vec<Part>>, String> {
+        let def = self.level_def(level).ok_or_else(|| format!("level {level} is not loaded"))?;
+        let key = match def.characters.get(&character) {
+            Some(Character::Morph(_)) => (level, character, ratio),
+            _ => (level, character, 0),
         };
         if let Some(parts) = self.meshes.get(&key) {
             return Ok(parts.clone());
         }
-        let parts = Arc::new(match self.def.characters.get(&character) {
+        let parts = Arc::new(match def.characters.get(&character) {
             Some(Character::Shape(s)) => tessellate(s).map_err(|e| format!("shape {character}: {e}"))?,
             Some(Character::Morph(m)) => tessellate_morph(m, ratio).map_err(|e| format!("morph {character}: {e}"))?,
             other => return Err(format!("character {character} has no shape: {other:?}")),
@@ -455,7 +534,8 @@ impl Movie {
         Ok(parts)
     }
 
-    fn draw_child(&mut self, child: &Child, matrix: Matrix, cxform: Cxform, blend: u8, out: &mut Vec<Item>) -> Result<(), String> {
+    /// Draw `child`, an object in `parent`'s list.
+    fn draw_child(&mut self, parent: ClipId, child: &Child, matrix: Matrix, cxform: Cxform, blend: u8, out: &mut Vec<Item>) -> Result<(), String> {
         if !child.visible {
             return Ok(());
         }
@@ -466,12 +546,12 @@ impl Movie {
         let blend = if child.blend > 2 { child.blend } else { blend };
         match &child.node {
             Node::Shape | Node::Morph => {
-                let parts = self.parts(child.character, child.ratio)?;
+                let parts = self.parts(self.level_of(parent)?, child.character, child.ratio)?;
                 out.push(Item::Draw(Draw { parts, matrix, cxform, blend }));
             }
             Node::Clip(id) => self.draw_clip(*id, matrix, cxform, blend, out)?,
             Node::Text(text) => {
-                let parts = self.text_parts(child, text)?;
+                let parts = self.text_parts(parent, child, text)?;
                 if !parts.is_empty() {
                     out.push(Item::Draw(Draw { parts: Arc::new(parts), matrix, cxform, blend }));
                 }
@@ -480,17 +560,20 @@ impl Movie {
         Ok(())
     }
 
-    /// The font a field draws with: its own when the movie textured it, else the library.
-    pub fn font_of(&self, field: &EditText) -> Result<Option<Rc<FontLib>>, String> {
-        if let Some(local) = field.font.and_then(|id| self.local_fonts.get(&id)) {
+    /// The font a field in `parent` draws with: its own when its movie textured it, else the library.
+    pub fn font_of(&self, parent: ClipId, field: &EditText) -> Result<Option<Rc<FontLib>>, String> {
+        let level = self.level_of(parent)?;
+        let local = self.levels.get(&level).and_then(|l| field.font.and_then(|id| l.local_fonts.get(&id)));
+        if let Some(local) = local {
             return Ok(Some(local.clone()));
         }
         Ok(self.font_lib.clone())
     }
 
-    /// A placed text field's definition, with the box a script gave it.
-    pub fn edit_text(&self, child: &Child) -> Result<EditText, String> {
-        let Some(Character::EditText(field)) = self.def.characters.get(&child.character) else {
+    /// The definition of the text field `child` placed in `parent`, with the box a script gave it.
+    pub fn edit_text(&self, parent: ClipId, child: &Child) -> Result<EditText, String> {
+        let def = self.def_of(parent)?;
+        let Some(Character::EditText(field)) = def.characters.get(&child.character) else {
             return Err(format!("character {} is not a text field", child.character));
         };
         let mut field = field.clone();
@@ -500,9 +583,9 @@ impl Movie {
         Ok(field)
     }
 
-    fn text_parts(&mut self, child: &Child, text: &str) -> Result<Vec<Part>, String> {
-        let field = self.edit_text(child)?;
-        let Some(font) = self.font_of(&field)? else {
+    fn text_parts(&mut self, parent: ClipId, child: &Child, text: &str) -> Result<Vec<Part>, String> {
+        let field = self.edit_text(parent, child)?;
+        let Some(font) = self.font_of(parent, &field)? else {
             self.fontless = true;
             return Ok(Vec::new());
         };
@@ -524,7 +607,7 @@ impl Movie {
             }
             if child.clip_depth != 0 {
                 let mut mask = Vec::new();
-                self.draw_child(child, matrix, cxform, blend, &mut mask)?;
+                self.draw_child(clip, child, matrix, cxform, blend, &mut mask)?;
                 let draws: Vec<Draw> = mask
                     .into_iter()
                     .filter_map(|item| match item {
@@ -537,7 +620,7 @@ impl Movie {
                 out.push(Item::MaskEnd);
                 masks.push((tag_depth(child.clip_depth), draws));
             } else {
-                self.draw_child(child, matrix, cxform, blend, out)?;
+                self.draw_child(clip, child, matrix, cxform, blend, out)?;
             }
         }
         while let Some((_, draws)) = masks.pop() {
@@ -553,10 +636,18 @@ impl Movie {
         Ok(out)
     }
 
-    /// The frame as a flat draw list, back to front, in stage pixels.
+    /// `_level0`'s frame as a flat draw list, back to front, in stage pixels.
     pub fn draw(&mut self) -> Result<Vec<Item>, String> {
         let mut out = Vec::new();
         self.draw_clip(self.root, STAGE, Cxform::IDENTITY, 0, &mut out)?;
+        Ok(out)
+    }
+
+    /// The frame of the movie in `level`, as [`Self::draw`]; empty when nothing is loaded there.
+    pub fn draw_level(&mut self, level: u16) -> Result<Vec<Item>, String> {
+        let Some(root) = self.level_root(level) else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        self.draw_clip(root, STAGE, Cxform::IDENTITY, 0, &mut out)?;
         Ok(out)
     }
 
@@ -570,7 +661,7 @@ impl Movie {
             at = slot.0;
         }
         chain.reverse();
-        let Some((&(parent, depth), above)) = chain.split_last() else { return self.draw() };
+        let Some((&(parent, depth), above)) = chain.split_last() else { return self.draw_level(self.level_of(clip)?) };
         let (mut matrix, mut cxform, mut blend) = (STAGE, Cxform::IDENTITY, 0u8);
         for &(p, d) in above {
             let c = &self.clip(p)?.children[&d];
@@ -585,7 +676,7 @@ impl Movie {
         }
         let child = self.clip(parent)?.children[&depth].clone();
         let mut out = Vec::new();
-        self.draw_child(&child, matrix, cxform, blend, &mut out)?;
+        self.draw_child(parent, &child, matrix, cxform, blend, &mut out)?;
         Ok(out)
     }
 }
