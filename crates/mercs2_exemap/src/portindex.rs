@@ -1,27 +1,8 @@
-//! The port index: every place the game crates' Rust names an exe address, so a system's packet can
-//! say which of the exe's functions the port cites, reports as unported, or stands in for.
-//!
-//! `exemap port-index` scans the `.rs` files of every crate that `data/port_crates.tsv` marks `game`
-//! (a crate directory that the file does not list is an error, so a new crate is classified before it
-//! is counted). An address is any of these spellings, any case: `0x54AEB0`, `0x0054_AEB0`,
-//! `0x54_AEB0`, `FUN_0054aeb0` (also `DAT_`, `LAB_`, `SUB_`): five to eight hex digits once the
-//! underscores are taken out. Only addresses inside a section of the image count; every other
-//! number (a hash, a mask, a size) is not an address.
-//!
-//! Each site gets one kind:
-//! * `unported`: inside the arguments of a call whose name starts with `unported`, or in a string
-//!   that holds `[unported]`;
-//! * `stand-in`: in a comment block or string that holds `STAND-IN`, the address the block opens with (the
-//!   code's convention for the exe function an item is: "`0x5873E0`. STAND-IN: …") and the addresses in each
-//!   sentence that holds `STAND-IN` (a sentence ends at a `.` followed by white space); the block's other
-//!   addresses stay `cites` (or `code` in a string). A STAND-IN sentence that names a helper still labels it;
-//! * `cites`: in a comment (a doc comment names the item it documents, a plain comment the item it
-//!   sits in);
-//! * `code`: a literal or string in the code itself (a table of exe addresses, an error message).
-//!
-//! Each address is also classed against the image's Ghidra functions export: `function` (a function
-//! starts there), `inside` (an address inside a function's body: the function's start is given) or
-//! `data`.
+//! Every exe address the game crates (`data/port_crates.tsv`) name, for system packets. Spellings:
+//! `0x54AEB0`, `0x0054_AEB0`, `FUN_0054aeb0` (`DAT_`/`LAB_`/`SUB_`); only addresses inside the image count.
+//! Kinds: `unported` (an `unported*` call's argument or an `[unported]` string), `stand-in` (a sentence
+//! holding `STAND-IN`, or the address its comment opens with), `cites` (other comments), `code` (other
+//! literals). Classes from the Ghidra export: `function`, `inside`, `data`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -149,9 +130,7 @@ struct Block {
     addrs: Vec<(usize, u32, usize)>,
 }
 
-/// The byte spans of `text` whose addresses are `stand-in`: when `text` holds `STAND-IN`, the first
-/// character after the comment markers (where an address the block opens with starts), and each sentence
-/// that holds `STAND-IN`. A sentence ends at a `.` followed by white space or the end of the text.
+/// Spans of `text` whose addresses are `stand-in`: each `STAND-IN` sentence and the leading address.
 fn stand_in_spans(text: &str) -> Vec<(usize, usize)> {
     let b = text.as_bytes();
     let ends_at = |q: usize| b[q] == b'.' && b.get(q + 1).is_none_or(|n| n.is_ascii_whitespace());
@@ -171,7 +150,6 @@ fn stand_in_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// `stand-in` for an address at `off` in a STAND-IN sentence of `text`, else `other`.
 fn kind_at(spans: &[(usize, usize)], off: usize, other: Kind) -> Kind {
     if spans.iter().any(|&(s, e)| (s..e).contains(&off)) {
         Kind::StandIn
@@ -718,8 +696,6 @@ const KNOWN: u32 = 0x5D_18E1;
 
     #[test]
     fn stand_in_labels_only_its_own_sentence() {
-        // The shape of game_world.rs's instant_seat_event doc: the block cites helpers, and one sentence,
-        // spread over two lines, says which exe function is stood in for.
         let src = r#"
 /// The event is posted when the record (`0x5857E0`) has bit 2 (`0x53A23E`), else `0x53A23C`.
 /// The entrance is `0x535CC0`'s. **STAND-IN** (row 20): `0x535CC0` is not ported; a vehicle
