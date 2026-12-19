@@ -266,6 +266,17 @@ impl WinchCable for CableWorld<'_> {
         }
     }
 
+    /// The body's transform translation (`+0x110`); every cable link has a body.
+    fn link_place(&self, index: usize) -> [f32; 3] {
+        match self.cable().links.get(index) {
+            Some(&(e, _)) => {
+                let t = self.world.motion(e).translation;
+                [t[0], t[1], t[2]]
+            }
+            None => [0.0; 3],
+        }
+    }
+
     fn has_chain(&self) -> bool {
         self.cable().chain.is_some()
     }
