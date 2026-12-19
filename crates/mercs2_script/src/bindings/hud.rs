@@ -388,11 +388,174 @@ fn install_input_capture(lua: &Lua, host: &SharedHost) -> LuaResult<()> {
     Ok(())
 }
 
+/// `strncpy(buf, s, 0xFE)` with the last byte zeroed: what `0x5BC8D0` keeps of a blip's texture.
+const BLIP_TEXT_MAX: usize = 0xFE;
+
+/// One blip table, or a table of them, as `0x5BC8D0(widget-if-Flash, table, add)` reads it. When element 1 is a table
+/// every element that is a table is a blip; otherwise the table holds the 15 fields: 1 name, 2 texture, 3 x, 4 z,
+/// 5 rotation, 6-9 strings, 10 a boolean, 11-12 strings, 13-15 booleans (13 is the record's sticky). The store
+/// changes at once (`0x60B840` / `0x60BF60`); a Flash widget's movie is then told `AddBlip` (every add) or `UpdateBlip`
+/// (an update the store did not take), with the 15 fields, the strings expanded (`0x5BC820`) and the numbers as the
+/// floats they were read into (`0x5BCA65`).
+fn pda_blips(lua: &Lua, host: &SharedHost, flash: Option<u64>, t: &mercs2_luac::rt::Table, add: bool) -> LuaResult<()> {
+    if matches!(t.get::<Value>(1)?, Value::Table(_)) {
+        for i in 1..=t.len() {
+            if let Value::Table(sub) = t.get::<Value>(i)? {
+                pda_blips(lua, host, flash, &sub, add)?;
+            }
+        }
+        return Ok(());
+    }
+    // The readers' answers for a field of another type are not read (INFERRED: empty text, 0, false).
+    let text = |i: usize| -> LuaResult<String> {
+        Ok(lua.coerce_string(t.get::<Value>(i)?)?.map(|s| s.to_string_lossy().to_string()).unwrap_or_default())
+    };
+    let number = |i: usize| -> LuaResult<f32> { Ok(super::pg::lua_number(Some(&t.get::<Value>(i)?)).unwrap_or(0.0)) };
+    let boolean = |i: usize| -> LuaResult<bool> { Ok(matches!(t.get::<Value>(i)?, Value::Boolean(true))) };
+    let name = text(1)?;
+    let full_texture = text(2)?;
+    let mut cut = full_texture.len().min(BLIP_TEXT_MAX);
+    while !full_texture.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let texture = full_texture[..cut].to_string();
+    let (x, z, rotation) = (number(3)?, number(4)?, number(5)?);
+    use mercs2_ui::FlashArg;
+    let args = vec![
+        FlashArg::Named(name.clone()),
+        FlashArg::Named(full_texture),
+        FlashArg::Number(x as f64),
+        FlashArg::Number(z as f64),
+        FlashArg::Number(rotation as f64),
+        FlashArg::Named(text(6)?),
+        FlashArg::Named(text(7)?),
+        FlashArg::Named(text(8)?),
+        FlashArg::Named(text(9)?),
+        FlashArg::Bool(boolean(10)?),
+        FlashArg::Named(text(11)?),
+        FlashArg::Named(text(12)?),
+        FlashArg::Bool(boolean(13)?),
+        FlashArg::Bool(boolean(14)?),
+        FlashArg::Bool(boolean(15)?),
+    ];
+    let fields = mercs2_ui::PdaBlipFields { name, texture, x, z, rotation, sticky: boolean(13)? };
+    let mut g = host.borrow_mut();
+    let Some(tree) = g.hud() else { return Ok(()) };
+    let invoke = if add {
+        // `0x5BCC35`: a `marker_mc` blip is not stored; its `AddBlip` still goes.
+        if !fields.texture.eq_ignore_ascii_case(mercs2_ui::pda_map::MARKER_TEXTURE) {
+            tree.pda_map().add(&fields);
+        }
+        Some("AddBlip")
+    } else {
+        (!tree.pda_map().update(&fields)).then_some("UpdateBlip")
+    };
+    if let (Some(widget), Some(name)) = (flash, invoke) {
+        tree.request_flash(widget, mercs2_ui::FlashRequest::Invoke { name: name.into(), args });
+    }
+    Ok(())
+}
+
+/// The widget a PDA binding's first argument names, and whether it is a Flash one (`0x5BCECB..0x5BCEFB`). `Err` names
+/// an id that resolves to no widget: retail reads `[0 + 0x10]` there and stops.
+fn pda_widget(host: &SharedHost, id: i64, binding: &str, at: &str) -> Result<(u64, bool), ()> {
+    let mut g = host.borrow_mut();
+    match g.hud_ref().and_then(|t| u64::try_from(id).ok().and_then(|id| t.get(id).map(|w| (id, w.flash.is_some())))) {
+        Some(found) => Ok(found),
+        None => {
+            g.log("hud", &format!("{binding}({id}): no widget has that id; retail reads [0+0x10] at {at} and crashes (retail defect)"));
+            Err(())
+        }
+    }
+}
+
+/// The PDA map's bindings: `AddPdaMapBlips` (`0x5BCE70`, body `0x2470290`), `UpdatePdaBlip` (`0x5BCF90`),
+/// `RemovePdaBlip` (`0x5BD0C0`) and `RegisterForPdaUpdate` (`0x5BC730`), on the store `WidgetTree` holds.
+fn install_pda_map(lua: &Lua, b: &mut NsBuilder, host: &SharedHost) -> LuaResult<()> {
+    let nil = || MultiValue::from_vec(vec![Value::Nil]);
+    let id_of = |args: &MultiValue| match (!args.is_empty()).then(|| args.get(0)) {
+        Some(Value::Number(n)) => Some(n as i64),
+        _ => None,
+    };
+    let hh = host.clone();
+    // `0x5BC730`: the id (`0x5A0000`) and the flag (`0x59F6D0`, nil reads false) or one nil; an id that names no widget is
+    // the binder's error (`0x4B2A50`, one nil). True registers (`0x60CD90`), false unregisters (`0x60CCF0`).
+    b.real("RegisterForPdaUpdate", lua.create_function(move |_, args: MultiValue| {
+        let Some(id) = id_of(&args) else { return Ok(nil()) };
+        let on = match (args.len() > 1).then(|| args.get(1)) {
+            Some(Value::Boolean(b)) => b,
+            Some(Value::Nil) => false,
+            _ => return Ok(nil()),
+        };
+        let mut g = hh.borrow_mut();
+        let known = g.hud_ref().is_some_and(|t| u64::try_from(id).ok().is_some_and(|id| t.get(id).is_some()));
+        if !known {
+            g.log("hud", &format!("RegisterForPdaUpdate({id}): no widget has that id (0x5BC7DF -> 0x4B2A50)"));
+            return Ok(nil());
+        }
+        if let Some(tree) = g.hud() {
+            if on {
+                tree.pda_map().register(id as u64);
+            } else {
+                tree.pda_map().unregister();
+            }
+        }
+        Ok(MultiValue::new())
+    })?)?;
+    for (name, add) in [("AddPdaMapBlips", true), ("UpdatePdaBlip", false)] {
+        let hh = host.clone();
+        // An id (`0x5A0000`) or one nil; fewer than two arguments or a second that is not a table does nothing.
+        b.real(name, lua.create_function(move |lua, args: MultiValue| {
+            let Some(id) = id_of(&args) else { return Ok(nil()) };
+            let Ok((widget, is_flash)) = pda_widget(&hh, id, name, if add { "0x5BCEEF" } else { "0x5BD00F" }) else { return Ok(MultiValue::new()) };
+            let Some(Value::Table(t)) = (args.len() > 1).then(|| args.get(1)) else { return Ok(MultiValue::new()) };
+            let flash = is_flash.then_some(widget);
+            if !add {
+                pda_blips(lua, &hh, flash, &t, false)?;
+                return Ok(MultiValue::new());
+            }
+            // `0x2470290`: each element that is a table is a blip; a table of one element that is not a table is itself
+            // the blip (`0x24702CB`, `[0x2460290]` = 1 in the capture, then `0x247031A`).
+            let n = t.len();
+            if n == 1 && !matches!(t.get::<Value>(1)?, Value::Table(_)) {
+                pda_blips(lua, &hh, flash, &t, true)?;
+                return Ok(MultiValue::new());
+            }
+            for i in 1..=n {
+                if let Value::Table(sub) = t.get::<Value>(i)? {
+                    pda_blips(lua, &hh, flash, &sub, true)?;
+                }
+            }
+            Ok(MultiValue::new())
+        })?)?;
+    }
+    let hh = host.clone();
+    // `0x5BD0C0`: the id or one nil; the name (`0x59FA40`) or one nil; the first record of that name goes (`0x60BFF0`), and
+    // a Flash widget's movie is told `RemoveBlip(name)`.
+    b.real("RemovePdaBlip", lua.create_function(move |lua, args: MultiValue| {
+        let Some(id) = id_of(&args) else { return Ok(nil()) };
+        let Ok((widget, is_flash)) = pda_widget(&hh, id, "RemovePdaBlip", "0x5BD139") else { return Ok(MultiValue::new()) };
+        let name = match (args.len() > 1).then(|| args.get(1)).map(|v| lua.coerce_string(v)).transpose()?.flatten() {
+            Some(s) => s.to_string_lossy().to_string(),
+            None => return Ok(nil()),
+        };
+        let mut g = hh.borrow_mut();
+        if let Some(tree) = g.hud() {
+            tree.pda_map().remove(&name);
+            if is_flash {
+                tree.request_flash(widget, mercs2_ui::FlashRequest::Invoke { name: "RemoveBlip".into(), args: vec![mercs2_ui::FlashArg::Named(name)] });
+            }
+        }
+        Ok(MultiValue::new())
+    })?)?;
+    Ok(())
+}
+
 /// HUD binding surface, wired to the retained-mode `mercs2_ui::WidgetTree` on the host (via the
 /// `EngineHost::hud`/`hud_ref` seam). Every widget/image/text/sprite/movie/flash/minimap node is real
 /// scene-graph state: create mints a handle, the mutators write the node's fields, and the getters read
 /// them back (`Set*`→`Get*` round-trip). The GFx rasterization of the tree is a separate render pass;
-/// the render/callback/animation-only cfuncs (callbacks, interpolation, pie-slice, PDA blips) stay
+/// the render/callback/animation-only cfuncs (callbacks, interpolation, pie-slice) stay
 /// faithful no-ops until that pass + the input/anim seams exist (see burn-down).
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
@@ -1093,6 +1256,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         g.set_player_pda_widget(player.raw(), id);
         Ok(())
     })?)?;
+    install_pda_map(lua, &mut b, host)?;
     for (name, right) in [("SendFlashLeftAnalogInput", false), ("SendFlashRightAnalogInput", true)] {
         let hh = host.clone();
         b.real(name, lua.create_function(move |_, (wid, x, y): (i64, f32, f32)| {
@@ -1263,12 +1427,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "SetFlashPlaySpeed", "PlayFlash", "PauseFlash", "RestartFlash", "SetFlashCallback",
         "CallFlashScriptFunction", "SendFlashInput", "SendFlashLeftAnalogInput", "SendFlashRightAnalogInput",
         "SetFlashPauseMenu", "RemoveFlashPauseMenu", "SetPlayerPDAWidget",
+        "RegisterForPdaUpdate", "AddPdaMapBlips", "UpdatePdaBlip", "RemovePdaBlip",
         "SetWidgetUpdateCallback", "SetWidgetUseResolutionCorrection", "SetWidgetUseNewRescale", "MinimapSetRotation",
         "MinimapSetRange", "SetMinimapRadius", "SetMinimapOwner", "MinimapSetPlayerLocation",
         "MinimapSetFocusLocation", "MinimapAddObjective", "MinimapRemoveObjective", "MinimapUpdate", "SetMinimapBorder",
     ];
     // The non-backed widget residue (callbacks / interpolation / pie-slice / clock / text+sprite
-    // animation / flash VM input / PDA blips) → recorded HUD commands the widget runtime drains.
+    // animation / flash VM input) → recorded HUD commands the widget runtime drains.
     let residue: Vec<&'static str> = STUB_NAMES.iter().copied().filter(|n| !BACKED.contains(n)).collect();
     super::record_all(&mut b, lua, host, "Hud", &residue)?;
 
