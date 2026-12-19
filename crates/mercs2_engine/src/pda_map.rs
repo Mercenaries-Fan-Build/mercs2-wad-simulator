@@ -131,9 +131,7 @@ fn frame(host: &Host, player: &mut Player, first: bool, name_text: &mut NameText
     let bottom = window[3] + y0 as f64;
     let cursor = [((x1 as f64 + x0 as f64) * HALF as f64) as f32, ((y0 as f64 + bottom) * HALF as f64) as f32];
     let now = mercs2_ui::PdaMapFrame { inside, scale: [scale; 2], map: map_at, cursor, x_range: [x0, x1], y_range: [y0, bottom as f32], header_visible: header };
-    if store(host, |m| std::mem::replace(&mut m.frame, now)) != now {
-        println!("[pda map] frame {now:?}");
-    }
+    store(host, |m| m.frame = now);
     if first {
         // `0x60C780` (body `0x3120000`).
         let n = store(host, |m| m.records().len());
