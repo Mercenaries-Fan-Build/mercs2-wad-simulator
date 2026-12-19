@@ -247,7 +247,11 @@ fn start_outside(h: &GameScriptHost, player: u64, at: [f32; 3]) -> bool {
     let w = h.player();
     let Some(slot) = w.roster.by_guid(player).map(|p| usize::from(p.slot)) else { return false };
     let Some(b) = w.boundaries.get(slot) else { return false };
-    !b.is_empty() && !b.any_holds(at)
+    if b.is_empty() {
+        return false;
+    }
+    println!("[unported] 0x0045EBB0 GPS start test of {player:#x}: the region test of the player's {} regions (+0x260) is answered by mercs2_player's boundary circles (owner: player boundaries)", b.len());
+    !b.any_holds(at)
 }
 
 /// A node's place for a leg; a node past the graph is read past its array in retail (undefined), 0 here.
