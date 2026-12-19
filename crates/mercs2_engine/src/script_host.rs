@@ -302,6 +302,11 @@ pub struct GameScriptHost {
     pause_menu_widget: Option<u64>,
     /// `[[0x1176054]+0xA884]`: the widget the profile manager answers (`0x636280`).
     profile_widget: Option<u64>,
+    /// `[[0x1176054]+0xA865]`: set when the widget came from the shell finder (`0x609940`), clear when a menu
+    /// handed it over (`0x636280(widget, 0)`); picks the `onlineError` family over `onlineMessage`.
+    profile_widget_found: bool,
+    /// The profile manager's message box, `[0x1175FBE..0x1175FE4]` ([`Self::message_box_open`]).
+    message_box: MessageBox,
     /// The boot completed a `WaitForStreaming`, whose update would have asked for `ingame` ([`service_play_states`]).
     streaming_wait_done: bool,
     /// The GUI's event queue (`[0x1175FB0]+0x5C`), taken by [`run_gui`].
@@ -1303,6 +1308,8 @@ impl GameScriptHost {
             menu_pad_reset: false,
             pause_menu_widget: None,
             profile_widget: None,
+            profile_widget_found: false,
+            message_box: MessageBox::default(),
             streaming_wait_done: false,
             gui_posts: Vec::new(),
             script_cmds: Vec::new(),
@@ -2847,6 +2854,131 @@ impl GameScriptHost {
         Ok(())
     }
 
+    /// `0x636280(widget, found)` (body `0x246EA60`): the profile manager takes `widget` (`+0xA884`) and the flag
+    /// (`+0xA865`), unless it holds a menu's widget and is asked to drop it for the finder's; a widget it did not
+    /// hold gets `0x61C060`'s sends and `profileName` (`0x246EAB1..`).
+    fn profile_manager_widget(&mut self, widget: Option<u64>, found: bool) {
+        if self.profile_widget.is_some() && !self.profile_widget_found && widget.is_none() && found {
+            return;
+        }
+        let changed = self.profile_widget != widget;
+        self.profile_widget = widget;
+        self.profile_widget_found = found;
+        if let (Some(w), true) = (widget, changed) {
+            for (name, value) in crate::flash::PLATFORM_CALLS {
+                self.hud.request_flash(w, mercs2_ui::FlashRequest::Invoke { name: name.into(), args: vec![mercs2_ui::FlashArg::Text(value.into())] });
+            }
+            let name = self.profile_name();
+            self.hud.request_flash(w, mercs2_ui::FlashRequest::Invoke { name: "profileName".into(), args: vec![mercs2_ui::FlashArg::Text(name)] });
+        }
+    }
+
+    /// The bookkeeping of the shell finder `0x609940` (`0x609A70..0x609AC8`): the shell's Flash widget, when up,
+    /// becomes the profile manager's with the flag set; with none, a finder's widget or none is dropped.
+    pub fn profile_finder(&mut self, found: Option<u64>) {
+        match found {
+            Some(w) => {
+                if self.profile_widget != Some(w) {
+                    println!("[unported] 0x00609A98 0x61C060 for the shell's widget {w} the finder took: the shell's own startup sends them (Shell::step_startup)");
+                }
+                self.profile_widget = Some(w);
+                self.profile_widget_found = true;
+            }
+            None if self.profile_widget.is_none() || self.profile_widget_found => {
+                self.profile_widget = None;
+                self.profile_widget_found = true;
+            }
+            None => {}
+        }
+    }
+
+    /// Whether the profile manager's message box is up (`[0x1175FBE]`).
+    pub fn message_box_open(&self) -> bool {
+        self.message_box.open
+    }
+
+    /// `0x615680`: the profile manager's message box, through `onlineError` when its widget came from the finder
+    /// (`+0xA865`), else `onlineMessage`, on its widget (`+0xA884`; with none the finder's, and none in play). A
+    /// box already up with the same keys, or with a higher priority, stays.
+    fn open_message_box(&mut self, ask: Ask, name: &str) -> bool {
+        let hash = pandemic_hash_m2(name);
+        let b = &self.message_box;
+        if b.open && ((b.ask.title, b.ask.text, b.ask.yes, b.ask.no, b.name, b.ask.buttons) == (ask.title, ask.text, ask.yes, ask.no, hash, ask.buttons) || b.ask.priority > ask.priority) {
+            return false;
+        }
+        let Some(widget) = self.profile_widget else { return false };
+        let key = |k: u32| if k == 0 { String::new() } else { format!("[0x{k:08X}]") };
+        use mercs2_ui::FlashArg::{Bool, Number, Text};
+        let args = vec![
+            Text(key(ask.title)),
+            Text(key(ask.text)),
+            Number(ask.buttons as f64),
+            Text(key(ask.yes)),
+            Text(key(ask.no)),
+            Text(name.into()),
+            Bool(ask.buttons == 2 && ask.cancel),
+            Bool(ask.last),
+        ];
+        let function = if self.profile_widget_found { "onlineError" } else { "onlineMessage" };
+        self.hud.request_flash(widget, mercs2_ui::FlashRequest::Invoke { name: function.into(), args });
+        self.message_box = MessageBox { open: true, ask, name: hash, id: self.message_box.id };
+        true
+    }
+
+    /// `0x6158C0`: the box closes (`onlineErrorClose` / `onlineMessageClose` by `+0xA865`) and its state clears.
+    fn close_message_box(&mut self) {
+        if let Some(widget) = self.profile_widget {
+            let function = if self.profile_widget_found { "onlineErrorClose" } else { "onlineMessageClose" };
+            self.hud.request_flash(widget, mercs2_ui::FlashRequest::Invoke { name: function.into(), args: Vec::new() });
+        }
+        self.message_box.open = false;
+        self.message_box.id = 0;
+    }
+
+    /// `0x6168F0`, which `0x60DE80` calls for six commands: each opens its question and the box's id
+    /// (`[0x1175FE4]`) records which. Answers whether `command` was one of them.
+    pub fn message_command(&mut self, command: &str, argument: &str) -> bool {
+        const YES: u32 = 0xAF4B_6E11;
+        const NO: u32 = 0xC9A7_EABD;
+        const SURE: u32 = 0x9B47_6854;
+        let ask = |title, text, buttons, yes, no| Ask { title, text, buttons, yes, no, cancel: true, priority: 0, last: false };
+        let (ask, id) = match pandemic_hash_m2(command) {
+            0xCBEC_E190 => (ask(SURE, 0x1C55_A948, 2, YES, NO), 0xE),
+            0x23A6_816A => (ask(SURE, 0x8BCB_D1D7, 2, YES, NO), 10),
+            // `messageQuitGame`: a client's quit asks its own question (`0x61698A`, `0x5A1580`).
+            0x716F_2D21 => {
+                println!("[unported] 0x0061698A 0x5A1580: the profile manager's client save flags +0xA86B / +0xA869 (owner: profile and saves); answers 0, as every capture holds");
+                (ask(SURE, 0xE5C9_F6C4, 2, YES, NO), 0x10)
+            }
+            0xAE49_2F15 => (ask(0x1A7C_4871, 0xFE38_7FDB, 1, 0x4C75_712E, 0), 0x33),
+            0xCFAD_7513 => (ask(SURE, 0xC7E9_B207, 2, YES, NO), 0xB),
+            0xF5D6_45DC => (ask(SURE, 0x2BC6_3A69, 2, YES, NO), 0x12),
+            _ => return false,
+        };
+        let name: String = argument.chars().take(63).collect();
+        if self.open_message_box(ask, &name) {
+            self.message_box.id = id;
+        }
+        true
+    }
+
+    /// `messageButton` (`0x60DE80` → `0x615A10`): the answer to the open box, by its id. Answers whether the box
+    /// took it; an id whose answer is not ported is named.
+    pub fn message_button(&mut self, argument: &str) -> bool {
+        let button = crate::options::atoi(argument);
+        match self.message_box.id {
+            0xF | 0x10 | 0x25 | 0x26 | 0x27 | 0x29 | 0x2A | 0x33 => self.close_message_box(),
+            10 | 0xB | 0xE => {
+                if button == 0 || button == 2 {
+                    self.close_message_box();
+                }
+            }
+            0 => return false,
+            id => println!("[unported] 0x00615A10 messageButton({argument}) for box {id:#x}: its answer (owner: profile and saves)"),
+        }
+        true
+    }
+
     /// `0x634810`: the string of the profile's character (`[0x1176054]+0x61`), else `Player` (`0xBB9890`),
     /// at most 31 characters.
     fn profile_name(&self) -> String {
@@ -3002,14 +3134,7 @@ impl EngineHost for GameScriptHost {
                     println!("[unported] {line}");
                 }
             }
-            if self.profile_widget != Some(w) {
-                self.profile_widget = Some(w);
-                for (name, value) in crate::flash::PLATFORM_CALLS {
-                    self.hud.request_flash(w, mercs2_ui::FlashRequest::Invoke { name: name.into(), args: vec![mercs2_ui::FlashArg::Text(value.into())] });
-                }
-                let name = self.profile_name();
-                self.hud.request_flash(w, mercs2_ui::FlashRequest::Invoke { name: "profileName".into(), args: vec![mercs2_ui::FlashArg::Text(name)] });
-            }
+            self.profile_manager_widget(Some(w), false);
             if let Some(options) = self.options.as_mut() {
                 options.arm_pause_variables();
             }
@@ -5641,6 +5766,9 @@ const STATE_INGAME: u32 = 0x57B5_E35A;
 const STATE_PAUSE: u32 = 0xC819_2FE5;
 /// `pandemic_hash_m2("pda")`, slot 19 (vtable `0xBB03A0`).
 const STATE_PDA: u32 = 0xFA62_754E;
+/// `pandemic_hash_m2("shell")` (vtable `0xBB00B8`) and `pandemic_hash_m2("lobby")` (vtable `0xBB0208`).
+const STATE_SHELL: u32 = 0x51BF_F7B1;
+const STATE_LOBBY: u32 = 0x9AC5_91FB;
 /// `cmp [list+8], 0x40; jg`: the GUI's queue takes an event while it holds no more than this many.
 const GUI_QUEUE_CAP: usize = 0x40;
 /// The pad's start button, `BUTTON_SYS1`.
@@ -5681,6 +5809,30 @@ fn scan_two_ints(s: &str) -> (Option<i32>, Option<i32>) {
     let Some((x, rest)) = int(s) else { return (None, None) };
     let z = rest.strip_prefix(',').and_then(int).map(|(z, _)| z);
     (Some(x), z)
+}
+
+/// One question of the profile manager's message box (`0x615680`'s arguments): string-table keys, 0 for none.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Ask {
+    title: u32,
+    text: u32,
+    buttons: i32,
+    yes: u32,
+    no: u32,
+    cancel: bool,
+    /// `[0x1175FD8]`: a box up with a higher one stays.
+    priority: i32,
+    last: bool,
+}
+
+/// `[0x1175FBE]` open, `[0x1175FC0..0x1175FD8]` the question and the hash of its name, `[0x1175FE4]` which
+/// command asked it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct MessageBox {
+    open: bool,
+    ask: Ask,
+    name: u32,
+    id: u32,
 }
 
 /// One event the engine queues for the GUI: its `EventType`, the player it is for (`record+4`, which the scripts read
@@ -5733,6 +5885,12 @@ fn state_enter(host: &Rc<RefCell<GameScriptHost>>, state: &str) {
                 "[unported] 0x004B92BB pause enter: the command post 0x4BDEE0 to the local character, the pads' rumble records 0x14537F8 and [[0x1175F7C]+0x32] (owners: player, input)"
             );
         }
+        // The lobby's enter `0x4BD060`: the shell finder's answer becomes the profile manager's widget
+        // (`0x4BD0AC..0x4BD0E1`); in play no Shell widget is up, so the answer is none.
+        STATE_LOBBY => {
+            h.profile_finder(None);
+            println!("[unported] 0x004BD069 lobby enter: the four records at [0xED1D08] and [0xED1D0C] (owner: network)");
+        }
         STATE_PDA => {
             h.pda_state_left = false;
             h.paused = true;
@@ -5747,14 +5905,33 @@ fn state_exit(host: &Rc<RefCell<GameScriptHost>>, state: &str) {
     let mut h = host.borrow_mut();
     match pandemic_hash_m2(state) {
         STATE_PAUSE => {
+            // `0x4B9445..0x4B9503`: a menu's widget the profile manager holds is told `requestClose(true)`; the
+            // manager lets go of it and its message box.
+            if let (Some(widget), false) = (h.profile_widget, h.profile_widget_found) {
+                if h.widgets_ref().get(widget).is_some_and(|w| w.flash.is_some()) {
+                    h.hud.request_flash(widget, mercs2_ui::FlashRequest::Invoke { name: "requestClose".into(), args: vec![mercs2_ui::FlashArg::Bool(true)] });
+                }
+            }
             h.paused = false;
-            println!(
-                "[unported] 0x004B9445 pause exit: the profile manager's requestClose (0xBAD400) and save close 0x634070, the pads' restore 0x4FB600 (owners: profile, input)"
-            );
+            println!("[unported] 0x004B94A6 pause exit: the profile manager's save close 0x634070 (owner: profile and saves), the pads' restore 0x4FB600 (owner: input)");
+            h.profile_widget = None;
+            h.profile_widget_found = false;
+            h.message_box = MessageBox::default();
         }
         STATE_PDA => {
             h.paused = false;
             h.pda_state_left = true;
+        }
+        // The shell's exit `0x4B8CD0` (vtable `0xBB00B8`), the lobby's `0x4BD100` (`0xBB0208`) and the exit
+        // `0x4BDC20` of state `0xED87E746` (`0xBB03F4`) end alike: a finder's widget, or none, is dropped.
+        STATE_SHELL | STATE_LOBBY | 0xED87_E746 => {
+            if h.profile_widget.is_none() || h.profile_widget_found {
+                h.profile_widget = None;
+                h.profile_widget_found = true;
+            }
+            if pandemic_hash_m2(state) == STATE_SHELL {
+                println!("[unported] 0x004B8CE1 shell exit: [0x1175F2F] and [0x1175A8D] to 0, the pads' restore 0x4FB600, the profile manager's save close 0x634070 (owners: input, profile and saves)");
+            }
         }
         _ => {}
     }
@@ -5781,7 +5958,7 @@ fn pause_update(host: &Rc<RefCell<GameScriptHost>>) {
     let mut h = host.borrow_mut();
     h.menu_key_frames = 2;
     let (pressed, _, released) = h.pad_bits;
-    if pressed & 1 << BUTTON_START != 0 {
+    if pressed & 1 << BUTTON_START != 0 && !h.message_box.open {
         h.pending_game_states.push("ingame".to_string());
         return;
     }
@@ -7663,6 +7840,38 @@ mod tests {
         let handler_errors = mercs2_script::attribution::handler_error_counts();
         assert!(handler_errors.iter().any(|(_, m, _)| m.contains("handler one fails")), "{handler_errors:?}");
         assert!(handler_errors.iter().any(|(_, m, _)| m.contains("timer fails")), "{handler_errors:?}");
+    }
+
+    /// `messageQuitGame` (`0x6168F0` → `0x615680`) asks through `onlineMessage` on the menu's widget the profile
+    /// manager holds (`0x636280(widget, 0)`), and through `onlineError` on a widget the shell finder gave it
+    /// (`+0xA865`); `messageButton` closes box `0x10` (`0x615A10`); while it is up start does not leave the pause.
+    #[test]
+    fn the_quit_question_goes_through_the_profile_managers_widget() {
+        let mut h = GameScriptHost::new("vz");
+        let invokes = |h: &mut GameScriptHost| -> Vec<(u64, String, usize)> {
+            h.widgets()
+                .take_flash_requests()
+                .into_iter()
+                .filter_map(|(w, r)| match r {
+                    mercs2_ui::FlashRequest::Invoke { name, args } => Some((w, name, args.len())),
+                    _ => None,
+                })
+                .collect()
+        };
+        h.profile_manager_widget(Some(7), false);
+        invokes(&mut h);
+        assert!(h.message_command("messageQuitGame", "true"));
+        assert!(h.message_box_open());
+        assert_eq!(invokes(&mut h), [(7, "onlineMessage".to_string(), 8)]);
+        assert!(h.message_command("messageQuitGame", "true"));
+        assert!(invokes(&mut h).is_empty(), "the same question stays up");
+        assert!(h.message_button("2"));
+        assert!(!h.message_box_open());
+        assert_eq!(invokes(&mut h), [(7, "onlineMessageClose".to_string(), 0)]);
+        h.profile_finder(Some(9));
+        h.message_command("messageQuitGame", "true");
+        assert_eq!(invokes(&mut h), [(9, "onlineError".to_string(), 8)]);
+        assert!(!h.message_command("closePause", "true"), "not one of 0x6168F0's commands");
     }
 
     /// The pause chain as the original plays it (`scenes/menus/pause_look`, `input_probe`): a start press in `ingame`
