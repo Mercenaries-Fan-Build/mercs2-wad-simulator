@@ -57,6 +57,8 @@ mercs2_gfx = { workspace = true }
 mercs2_bink = { workspace = true }
 # The player concern (roster + profile singleton) the script host owns and the tick reaches.
 mercs2_player = { workspace = true }
+# The network manager the pause and the profile manager read.
+mercs2_net = { workspace = true }
 
 
 [target.'cfg(windows)'.dependencies]
