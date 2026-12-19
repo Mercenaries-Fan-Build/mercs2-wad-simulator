@@ -3338,6 +3338,15 @@ impl Scene {
         Ok(())
     }
 
+    /// An entity whose render object no realisation reached (`FUN_00665DC0` not called): the base constructor's range
+    /// (`0x46E467`, `0x46E489`: start `[0xB984AC]` 50, range `[0xB9C174]` 10) until the steady-state writer rebuilds it
+    /// from `wake`.
+    pub fn set_entity_constructed_fade(&mut self, scope: WorldScope, e: Entity, wake: f32) {
+        const START: f32 = f32::from_bits(0x4248_0000);
+        const RANGE: f32 = f32::from_bits(0x4120_0000);
+        self.entity_fade.insert((scope, e), FadeState { start: START, range: RANGE, wake, copy: 0.0, changed: false });
+    }
+
     /// An entity's view-1 fade copy `ro+0x28`, as the colour driver last wrote it (`0x472AB9`).
     pub fn entity_fade_copy(&self, scope: WorldScope, e: Entity) -> Option<f32> {
         self.entity_fade.get(&(scope, e)).map(|f| f.copy)
