@@ -1061,7 +1061,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         g.log(
             "unported",
             &format!(
-                "0x00616CC0 / 0x005A4820 SetFlashPauseMenu({wid}, {in_mission:?}, {last:?}, {time:?}, {percent}): the profile manager's pause-menu variables (owner: profile and saves)"
+                "0x005A4820 SetFlashPauseMenu({wid}, {in_mission:?}, {last:?}, {time:?}, {percent}): the mission info into [0x1175F30]+0xC44..0xC6C (owner: profile and saves)"
             ),
         );
         g.set_flash_pause_menu(Some(wid as u64));
