@@ -165,8 +165,8 @@ pub(super) struct HeliFrame {
 impl HavokGame {
     /// The helicopters of `ecs` against the world, as [`Self::sync_cars`] does the cars: the ones gone are torn down,
     /// a built one is put in (links, buoyancy actions, then the activate `0x439540`'s actor on link 0 with its
-    /// listener), each one's physics follows its entity's Dormant, and each actor takes its entity's controls and
-    /// its owner's pilot flag.
+    /// listener), each one's physics follows its entity's Dormant, and each actor takes its owner's pilot flag. The
+    /// controls reach the actor in the seat pump ([`Self::heli_commands`]).
     pub fn sync_helis(&mut self, ecs: &mut World, world: &mut HavokWorld) -> Result<(), String> {
         let mut gone: Vec<u32> = self.helis.iter().filter(|(_, h)| !ecs.contains(h.entity) || ecs.get::<&mercs2_vehicle::components::Vehicle>(h.entity).is_err()).map(|(&g, _)| g).collect();
         gone.sort_unstable();
@@ -205,17 +205,26 @@ impl HavokGame {
                     a.set_record(&rec);
                 }
             }
-            // The command handler `0x4396C0`, here from the controls the helicopter ring wrote: each input the
-            // actor's word; a payload other than 0 wakes the body (`0x4396D8`).
-            let controls = ecs.get::<&mercs2_vehicle::components::VehicleControls>(entity).map(|c| c.heli).ok();
+        }
+        Ok(())
+    }
+
+    /// The command handler `0x4396C0` in the seat pump `0x532F80` (`0x4C990C`, after the world's step), from the
+    /// controls the helicopter ring wrote: each input the actor's word, so it reaches the next frame's step; a
+    /// payload other than 0 wakes the body (`0x4396D8`).
+    pub fn heli_commands(&mut self, ecs: &World, world: &mut HavokWorld) {
+        let mut guids: Vec<u32> = self.helis.keys().copied().collect();
+        guids.sort_unstable();
+        for guid in guids {
+            let Some(h) = self.helis.get_mut(&guid) else { continue };
+            let controls = ecs.get::<&mercs2_vehicle::components::VehicleControls>(h.entity).map(|c| c.heli).ok();
             if let (Some(c), Some(a)) = (controls, h.actor.as_mut()) {
                 a.inputs = c;
                 if c.iter().any(|&p| p != 0.0) {
-                    world.activate(bodies[0]);
+                    world.activate(h.bodies[0]);
                 }
             }
         }
-        Ok(())
     }
 
     /// The links and the actor of one built helicopter; its physics off until [`Self::sync_helis`] turns it on.
