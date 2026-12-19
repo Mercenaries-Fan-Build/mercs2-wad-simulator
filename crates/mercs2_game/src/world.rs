@@ -2318,9 +2318,8 @@ impl mercs2_engine::app::Game for Mercs2Game {
     }
 
     fn fixed_update(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
-        if self.script_host.borrow().paused() {
-            self.paused_step(ctx);
-        } else {
+        // While paused the frame's master update runs in `paused_frame`; the steps have nothing to move.
+        if !self.script_host.borrow().paused() {
             self.fixed_step(ctx);
         }
     }
@@ -3972,12 +3971,14 @@ impl Mercs2Game {
         };
         let inp = mercs2_engine::input::Input { scripted: &scripted, ..*ctx.input };
         self.player_input(&inp, if input_on { state_mask } else { 0 }, input_on, ctx.mouse_delta, ctx.dt);
+        self.paused_update(ctx);
     }
 
-    /// A simulation step while the game is paused: the game states (the pause's own update reads the start button)
-    /// and the scripts' pump run with a dt of 0, so events and the GUI go on and no timer moves; the sound runs on the
-    /// frame's time with the game's sounds held; then the GUI's frame.
-    fn paused_step(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+    /// The master update of a paused frame, once per frame as the exe runs it (one step a frame, `0x4F59AD`), so
+    /// the frame's pad presses reach the pause's update once: the game states (the pause's own update reads the
+    /// start button) and the scripts' pump run with a dt of 0, so events and the GUI go on and no timer moves; the
+    /// sound runs on the frame's time with the game's sounds held; then the GUI's frame.
+    fn paused_update(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
         let ground = mercs2_engine::script_host::LentGround { havok_game: &self.runtime.havok_game, havok: &self.runtime.havok, water: &self.runtime.water };
         mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
             mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, 0.0)
@@ -3985,13 +3986,13 @@ impl Mercs2Game {
         // `PgSound::Update` and `PgSoundPlayer::Update` run every paused frame on the frame's time (`[0xD26394]`, `0x5FAA30`):
         // a game dt of 0 holds the game's sounds (`0x5FA9DA`, `0x607C00`) and skips the runtime pass (`0x5FAA65`).
         self.runtime.gameplay.audio().borrow_mut().set_game_pause(true);
-        if let Err(e) = self.script_host.borrow_mut().update_sound_events(&mut self.runtime.havok_game, &self.runtime.havok, ctx.time.fixed_dt) {
+        if let Err(e) = self.script_host.borrow_mut().update_sound_events(&mut self.runtime.havok_game, &self.runtime.havok, ctx.dt) {
             println!("[sound] the link-event queue 0x11CA560: {e}");
         }
-        self.script_host.borrow().update_sound_emitters(ctx.time.fixed_dt);
-        self.runtime.gameplay.tick_audio(ctx.time.fixed_dt);
+        self.script_host.borrow().update_sound_emitters(ctx.dt);
+        self.runtime.gameplay.tick_audio(ctx.dt);
         let world_settled = self.stream.as_ref().is_none_or(|s| s.borrow().settled());
-        mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.time.fixed_dt);
+        mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.dt);
         mercs2_engine::script_host::run_gui(&self.script, &self.script_host);
         self.apply_seat_changes(ctx.world);
     }
