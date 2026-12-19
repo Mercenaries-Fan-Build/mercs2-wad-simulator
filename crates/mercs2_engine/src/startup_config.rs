@@ -121,6 +121,9 @@ pub struct StartupConfig {
     /// The `0xFA0B8DBC` section's `0x76101666` name/float pairs, by name hash (`FUN_008242B0`
     /// index, `FUN_004F2660` append at fewer than `0x7F` entries).
     cooldowns: Vec<(u32, f32)>,
+    /// `0x175186C..0x175189A`, the `[framerate]` settings: `0x4F4AA0`'s defaults (the static initializer jumps
+    /// there, `0xA78AE0`), then each source's section through `FUN_004F4DB0`.
+    frame_rate: mercs2_core::FrameRate,
     /// Each source the exe would skip (`FUN_004C2190`, `0x4C221D`..`0x4C2240`, `0x4C2262`..`0x4C226B`) and
     /// the port skipped, as the line it logged.
     skipped: Vec<String>,
@@ -221,6 +224,11 @@ impl StartupConfig {
         &self.cooldowns
     }
 
+    /// The `[framerate]` settings the frame clock steps with.
+    pub fn frame_rate(&self) -> mercs2_core::FrameRate {
+        self.frame_rate
+    }
+
     /// `LevelName` (`0x3D39511C`, buffer `0x1175AB8`): the level the config names. `null` stores an
     /// empty string (`0x4C2F3C`).
     pub fn level_name(&self) -> String {
@@ -288,8 +296,12 @@ impl StartupConfig {
             }
             self.put(0x1175E10, Stored::Float(ONE));
         }
-        for section in [0x1816_6555, 0x2B9C_6A3D, 0xCAC0_5101, 0x4948_83A5, 0xAFA2_4EB6, 0xE9ED_324A] {
+        for section in [0x1816_6555, 0x2B9C_6A3D, 0xCAC0_5101, 0x4948_83A5, 0xAFA2_4EB6] {
             p.enter(section);
+        }
+        // `[framerate]` (`0x4C4670..0x4C46A2`).
+        if p.enter(0xE9ED_324A) {
+            self.read_framerate(p);
         }
         if p.enter(0xFB31_F1EF) {
             if let Some(mut t) = p.lookup(0xC2A4_28B5, 0) {
@@ -707,6 +719,85 @@ impl StartupConfig {
                 self.store_flag(&mut t, va);
             }
         }
+    }
+
+    /// `FUN_004F4DB0`, the `[framerate]` reader, into `0x175186C..0x175189A`. A `Preset` it knows (`_stricmp`,
+    /// `[0xB052D8]`) resets the settings to its own (`0x4F53B0`) and ends the reader.
+    fn read_framerate(&mut self, p: &mut Parsed) {
+        const ADAPTIVE: &[u8] = b"Adaptive Framerate"; // 0xBB1500
+        const VARIABLE: &[u8] = b"Variable Framerate"; // 0xBB1514
+        const HYBRID: &[u8] = b"Hybrid Framerate"; // 0xBB1528
+        if let Some(mut t) = p.lookup(0xFC70_DCDC, 0) {
+            let name = t.string(0x100);
+            if let Some(i) = mercs2_core::FrameRate::PRESETS.iter().position(|n| n.as_bytes().eq_ignore_ascii_case(&name)) {
+                self.frame_rate = mercs2_core::FrameRate::preset(i as i32 + 1);
+                return;
+            }
+        }
+        let f = &mut self.frame_rate;
+        if let Some(mut t) = p.lookup(0x5F7D_3D47, 0) {
+            let name = t.string(0x100);
+            if name.eq_ignore_ascii_case(ADAPTIVE) {
+                f.mode = 1;
+            } else if name.eq_ignore_ascii_case(VARIABLE) {
+                f.mode = 0;
+            } else if name.eq_ignore_ascii_case(HYBRID) {
+                f.mode = 2;
+            }
+        }
+        if let Some(mut t) = p.lookup(0xC5B9_1DDA, 0) {
+            let name = t.string(0x100);
+            if name.eq_ignore_ascii_case(ADAPTIVE) {
+                f.net_mode = 1;
+            }
+            if name.eq_ignore_ascii_case(HYBRID) {
+                f.net_mode = 2;
+            }
+        }
+        let steps = |t: &mut Tokens| t.int().clamp(1, 6);
+        if let Some(mut t) = p.lookup(0xBDCA_C78A, 0) {
+            f.rate = t.float();
+        }
+        if let Some(mut t) = p.lookup(0xF752_EA8F, 0) {
+            f.net_max_steps = steps(&mut t);
+        }
+        if let Some(mut t) = p.lookup(0x0123_92F9, 0) {
+            f.net_min_steps = steps(&mut t);
+        }
+        if let Some(mut t) = p.lookup(0x4866_A2A1, 0) {
+            f.net_max_steps = steps(&mut t);
+        }
+        if let Some(mut t) = p.lookup(0x4AF3_DD27, 0) {
+            f.net_min_steps = steps(&mut t);
+        }
+        if let Some(mut t) = p.lookup(0x0867_7CC6, 0) {
+            f.max_steps = steps(&mut t);
+        }
+        if let Some(mut t) = p.lookup(0x3634_9378, 0) {
+            f.min_steps = steps(&mut t);
+        }
+        if let Some(mut t) = p.lookup(0x4DC1_DA13, 0) {
+            f.b898 = t.int() != 0;
+        }
+        if let Some(mut t) = p.lookup(0x008D_8B68, 0) {
+            f.no_wait = t.int() != 0;
+        }
+        if let Some(mut t) = p.lookup(0xCAFC_E4F8, 0) {
+            f.wait_down = t.float();
+        }
+        if let Some(mut t) = p.lookup(0x1E68_D02F, 0) {
+            f.wait_up = t.float();
+        }
+        if let Some(mut t) = p.lookup(0x6E8D_7A03, 0) {
+            f.margin_down = t.float();
+        }
+        if let Some(mut t) = p.lookup(0x11C4_080B, 0) {
+            f.margin_up = t.float();
+        }
+        if let Some(mut t) = p.lookup(0x452C_02FA, 0) {
+            f.strict = t.int() != 0;
+        }
+        f.clamp();
     }
 
     /// `FUN_00826990`, then `setne`.
@@ -1218,6 +1309,28 @@ mod tests {
     fn cooldown_pairs_key_by_name_hash_and_overwrite() {
         let c = hashed(Some(0xFA0B_8DBC), &[(0x7610_1666, "Throw 3.5"), (0x7610_1666, "Fire 1"), (0x7610_1666, "Throw 9")]);
         assert_eq!(c.cooldowns(), &[(pandemic_hash_m2_bytes(b"Throw"), 9.0), (pandemic_hash_m2_bytes(b"Fire"), 1.0)]);
+    }
+
+    /// The baked blob's `[framerate] Preset "Variable"` gives mode 0; without the section the settings are
+    /// `0x4F4AA0`'s, mode 2.
+    #[test]
+    fn the_shipped_preset_selects_the_variable_mode() {
+        let c = cfg("mcb#DefaultLanguage english \n[framerate] \nPreset \"Variable\"\t\t# \"Variable\", \"Basic VSYNC\" \n");
+        assert_eq!(c.frame_rate(), mercs2_core::FrameRate::preset(1));
+        assert_eq!(c.frame_rate().mode, 0);
+        assert_eq!(cfg("LevelName vz \n").frame_rate().mode, 2);
+    }
+
+    /// A known preset ends the reader (`0x4F4E03`); an unknown one falls through to the mode key and the
+    /// numbers, then the clamps (`0x4F52C3..0x4F53A2`).
+    #[test]
+    fn a_preset_ends_the_reader_and_the_keys_clamp() {
+        let fr = |keys: &[(u32, &str)]| hashed(Some(0xE9ED_324A), keys).frame_rate();
+        assert_eq!(fr(&[(0xFC70_DCDC, "\"fixed 30\""), (0xBDCA_C78A, "25")]), mercs2_core::FrameRate::preset(4));
+        let f = fr(&[(0xFC70_DCDC, "Other"), (0x5F7D_3D47, "\"Hybrid Framerate\""), (0xBDCA_C78A, "5"), (0x0867_7CC6, "9"), (0x3634_9378, "0"), (0x6E8D_7A03, "150"), (0xCAFC_E4F8, "-2")]);
+        assert_eq!((f.mode, f.rate, f.max_steps, f.min_steps, f.margin_down, f.wait_down), (2, 10.0, 6, 1, 100.0, 0.0));
+        let f = fr(&[(0x3634_9378, "5"), (0x0867_7CC6, "2"), (0xC5B9_1DDA, "\"adaptive framerate\"")]);
+        assert_eq!((f.min_steps, f.max_steps, f.net_mode), (5, 5, 1));
     }
 
     #[test]
