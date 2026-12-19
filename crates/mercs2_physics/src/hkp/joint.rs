@@ -321,6 +321,39 @@ pub struct RagdollLimits {
     pub plane: ConeLimit,
 }
 
+impl RagdollLimits {
+    /// The constructor `0x8E9940`: identity frames; twist axes 0 / 1, ±`[0xB596A8]`, tau `[0xB57FD8]`; the cone of axes
+    /// 0 / 0 from `[0xBEAAE8]` to 1, its offset memory 0x10 (`0x8E9870(1)`); the plane of axes 0 / 1, mode 1,
+    /// ±`[0xB58FCC]`; their taus that of the twist.
+    pub fn new() -> RagdollLimits {
+        let tau = f32::from_bits(0x3F4C_CCCD);
+        let twist_max = f32::from_bits(0x3F06_0AA6);
+        RagdollLimits {
+            frames: LocalFrames::ORIGIN,
+            twist: TwistLimit { enabled: true, twist_axis: 0, reference_axis: 1, min_angle: -twist_max, max_angle: twist_max, tau },
+            cone: ConeLimit { enabled: true, axis_a: 0, axis_b: 0, mode: 0, offset_memory: 0x10, min_angle: -100.0, max_angle: 1.0, tau },
+            plane: ConeLimit { enabled: true, axis_a: 0, axis_b: 1, mode: 1, offset_memory: 0, min_angle: f32::from_bits(0xBCCC_CCCD), max_angle: f32::from_bits(0x3CCC_CCCD), tau },
+        }
+    }
+
+    /// setInBodySpace `0x8E9450(planeA, planeB, twistA, twistB)`: each frame is the twist axis, the plane axis (both
+    /// normalized as [`normalize`] does, `0x8E946E`–`0x8E94E6`) and their cross product.
+    pub fn set_in_body_space(&mut self, plane_a: V3, plane_b: V3, twist_a: V3, twist_b: V3) {
+        let frame = |twist: V3, plane: V3| {
+            let (t, p) = (normalize(twist), normalize(plane));
+            [t, p, cross(t, p)]
+        };
+        self.frames.axes_a = frame(twist_a, plane_a);
+        self.frames.axes_b = frame(twist_b, plane_b);
+    }
+}
+
+impl Default for RagdollLimits {
+    fn default() -> RagdollLimits {
+        RagdollLimits::new()
+    }
+}
+
 /// A limited hinge's runtime: the byte set once the motor has run, the target it last ran for, and the limit's
 /// result (motor `+4`, `+6`, `+8` = 0x40, 0x44, 0x10).
 const HINGE_INITIALIZED: usize = 0x40;
