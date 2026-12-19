@@ -283,7 +283,12 @@ pub struct PlayerObject {
     /// `+0x398` — the GPS target is set: 1 from `0x6A0E30`, 0 from `ClearGPS` → `FUN_006A0FB0`.
     pub gps_slot: u64,
     /// `+0x39C`, `+0x3A0`, `+0x3A4` — the GPS target: x and z of the PDA's beacon, then 0 (`0x6A0E4B..0x6A0E72`).
+    /// `+0x3A4` is also the GPS update's wait before it asks again (`0x6A15F7` writes 15, `0x6A1608` counts it down).
     pub gps_target: [f32; 3],
+    /// `+0x38C` — the GPS's road path object, made at the first request (`0x6A5810` → `0x4FF620`).
+    pub gps_path: Option<mercs2_ai::road_graph::RoadPath>,
+    /// `+0x394` — this player's Minimap widget id, written by `SetMinimapOwner` (`0x5B9493`).
+    pub minimap_widget: u64,
     /// `+0x148` — retry position (`GetRetryPosition` `0x005DF2B7 lea edi,[eax+0x148]`). Confidence
     /// **M**. `None` until a checkpoint sets one, so the binding pushes nil and the shipped
     /// `if not uX` flow stays authentic.
@@ -357,6 +362,8 @@ impl Default for PlayerObject {
             pda_widget: 0,
             gps_slot: 0,
             gps_target: [0.0; 3],
+            gps_path: None,
+            minimap_widget: 0,
             retry_position: None,
             target_markers: Vec::new(),
             widget_type: 0,
