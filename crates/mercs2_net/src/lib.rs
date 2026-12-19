@@ -191,7 +191,7 @@ mod tests {
     /// Sanity: `mercs2_core` links (kept from the scaffold so the dependency stays exercised).
     #[test]
     fn core_dependency_links() {
-        let _ = mercs2_core::Time::new(60.0);
+        let _ = mercs2_core::Time::default();
     }
 }
 
