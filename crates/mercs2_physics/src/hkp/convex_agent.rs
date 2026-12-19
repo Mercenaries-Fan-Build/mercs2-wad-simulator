@@ -614,7 +614,14 @@ mod tests {
     }
 
     fn quality(w: [u32; 4]) -> QualityInfo {
-        QualityInfo { create_4d_contact: f32::from_bits(w[0]), create_contact: f32::from_bits(w[1]), manifold_tim_distance: f32::from_bits(w[2]), use_continuous_physics: 0, min_separation: f32::from_bits(w[3]) }
+        QualityInfo {
+            create_4d_contact: f32::from_bits(w[0]),
+            create_contact: f32::from_bits(w[1]),
+            manifold_tim_distance: f32::from_bits(w[2]),
+            use_continuous_physics: 0,
+            min_separation: f32::from_bits(w[3]),
+            ..QualityInputs::opening_level().info0()
+        }
     }
 
     /// Gate (`manifold_arithmetic.md` §1): the winch capture's sub-entry 0x1E35C270 (cmd 4, type 0x0A,
