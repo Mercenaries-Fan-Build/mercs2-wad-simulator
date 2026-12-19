@@ -394,6 +394,10 @@ pub struct AudioEngine {
     pump_accum: f64,
     /// System pause (`Sound.SetSystemPause`) — freezes the runtime-sound submit pass.
     paused: bool,
+    /// The sound player's pause byte `[[0x1175FAC]+0x15C]` (`0x5FABE0`): the game's time stands.
+    game_paused: bool,
+    /// The object cues that pause held (`+7` of each instance, `0x6BF210`).
+    game_held: Vec<CueHandle>,
     /// Survival-mode flag (`Sound.SetSurvivalMode`).
     survival: bool,
     /// The stream file table `Sound.OpenStreamFile` fills ([`crate::stream`]).
@@ -440,6 +444,8 @@ impl AudioEngine {
             has_device: false,
             pump_accum: 0.0,
             paused: false,
+            game_paused: false,
+            game_held: Vec::new(),
             survival: false,
             streams: StreamTable::default(),
         }
@@ -1744,6 +1750,35 @@ impl AudioEngine {
     pub fn set_system_pause(&mut self, paused: bool) {
         self.paused = paused;
     }
+    /// The game's time stopping (`true`) or going on: `PgSound::Update` (`0x5FA950`) sets the sound player's pause byte on
+    /// the change (`0x5FABE0`), and `PgSoundPlayer::Update` applies it once (`0x607C00`, the change byte `+0x15D`): every
+    /// object cue then playing is held or the ones it held resume (`0x6BF210` → `0x835680`), then the crossfading music
+    /// decks (`0x6004D0`). A cue started while the game stands is not held.
+    pub fn set_game_pause(&mut self, paused: bool) {
+        if self.game_paused == paused {
+            return;
+        }
+        self.game_paused = paused;
+        let handles: Vec<CueHandle> = if paused {
+            let held: Vec<CueHandle> = self.objects.iter().flat_map(|o| o.cues.iter().map(|c| c.handle)).collect();
+            self.game_held = held.clone();
+            held
+        } else {
+            std::mem::take(&mut self.game_held)
+        };
+        for h in handles {
+            MusicCues::set_paused(self, h, paused);
+        }
+        let mut music = std::mem::take(&mut self.music);
+        music.set_decks_paused(paused, self);
+        self.music = music;
+    }
+
+    /// Whether the game's time stands for the sound player ([`Self::set_game_pause`]).
+    pub fn game_paused(&self) -> bool {
+        self.game_paused
+    }
+
     /// `Sound._GetLibVersion` → 12.0.
     pub fn get_lib_version(&self) -> f32 {
         SOUND_LIB_VERSION
@@ -3167,6 +3202,23 @@ mod playback_tests {
         eng.update_object_emitters(0.1, &mut rng, |_| Some(p));
         assert_eq!(eng.object_emitter(7), None);
         assert_eq!(eng.emitter(e), None);
+    }
+
+    /// The game's pause holds the object cues playing at the change and resumes only those; a cue started while it stands
+    /// plays (`0x607C00` → `0x6BF210`).
+    #[test]
+    fn the_game_pause_holds_the_object_cues_playing_at_the_change() {
+        let mut eng = positional_engine();
+        let p = Vec3::new(3.0, 1.0, 2.0);
+        let before = eng.cue_sound_on_object(7, Some(p), m2("mod_3d")).unwrap();
+        let held = |eng: &AudioEngine, h: CueHandle| eng.playbacks.iter().find(|pb| pb.handle == h).map(|pb| pb.control.held);
+        eng.set_game_pause(true);
+        assert_eq!(held(&eng, before), Some(true));
+        let during = eng.cue_sound_on_object(8, Some(p), m2("mod_3d")).unwrap();
+        eng.set_game_pause(true);
+        assert_eq!(held(&eng, during), Some(false), "only the change holds");
+        eng.set_game_pause(false);
+        assert_eq!((held(&eng, before), held(&eng, during), eng.game_paused()), (Some(false), Some(false), false));
     }
 
     /// An object that leaves the table (no position) has its for-ever-looping cues stopped
