@@ -49,7 +49,7 @@ use super::convex_agent::{create, process, remove_points, AgentInput, ConvexAgen
 use super::dispatch::{agent3_record, agent3_type, AGENT_BRIDGE, AGENT_BV_TREE, AGENT_BV_TREE_FLIPPED, AGENT_CONVEX, AGENT_LIST_LIST, AGENT_SHAPE_LIST, FLIP};
 use super::entities::Entities;
 use super::entity::RESPONSE_SIMPLE_CONTACT;
-use super::input::{CollisionInput, ContactMgr, ProcessOutput, QualityInfo, QualityInputs, COLLISION_QUALITY_TABLE, INFO0_PRIORITY, OUTPUT_NO_TOI_BITS};
+use super::input::{CollisionInput, ContactMgr, ProcessOutput, QualityInfo, QualityInfos, QualityInputs, COLLISION_QUALITY_TABLE, OUTPUT_NO_TOI_BITS};
 use super::motion::Motion;
 use super::penetrations::{self, Collector, PenBody, PenInput};
 use super::shape::{
@@ -679,8 +679,8 @@ fn mirrored(site: &str, output: &mut ProcessOutput, run: impl FnOnce(&mut Proces
 pub struct Narrowphase {
     /// The world's collision input (`world + 0x6C`); its step info is set at each step begin.
     pub input: CollisionInput,
-    /// The quality infos' inputs (`FUN_008C4430`).
-    pub quality_inputs: QualityInputs,
+    /// The dispatcher's quality infos (`FUN_008C4430`).
+    pub quality_infos: QualityInfos,
     pub filter: GroupFilter,
     /// The collidables, each at its entity's handle.
     bodies: Vec<Option<CollisionBody>>,
@@ -697,7 +697,7 @@ impl Narrowphase {
         if input.flag68 != 0 {
             panic!("collisionInput+0x68 = {}: the potential-contact pass (0x9186B7, FUN_0090AED0) is not ported", input.flag68);
         }
-        Narrowphase { input, quality_inputs, filter, bodies: Vec::new(), next_entry_id: 0 }
+        Narrowphase { input, quality_infos: quality_inputs.infos(), filter, bodies: Vec::new(), next_entry_id: 0 }
     }
 
     /// Adds a body's collidable at its entity's handle. A handle already present is a hard error.
@@ -774,7 +774,7 @@ impl Narrowphase {
         let (ca, cb) = (self.body(a), self.body(b));
         let v = COLLISION_QUALITY_TABLE[usize::from(ca.quality_type) * 10 + usize::from(cb.quality_type)];
         let quality = self.quality_info(v);
-        let manager = island.create_contact_manager(a, b, INFO0_PRIORITY);
+        let manager = island.create_contact_manager(a, b, quality.priority_byte());
         let agent = self.create_top(island, t, a, b, &quality);
         let id = self.next_entry_id;
         self.next_entry_id += 1;
@@ -850,12 +850,9 @@ impl Narrowphase {
         manager
     }
 
-    /// The quality info of a quality byte v (info[v − 1]); only info[0] is built.
+    /// The quality info of a quality byte v: info[v − 1] ([`QualityInfos::for_quality`]).
     fn quality_info(&self, v: u8) -> QualityInfo {
-        if v != 1 {
-            panic!("collision quality {v}: only quality info[0] (FUN_008C4430 at dispatcher+0x1C60) is ported");
-        }
-        self.quality_inputs.info0()
+        *self.quality_infos.for_quality(v)
     }
 }
 
@@ -2072,7 +2069,7 @@ mod tests {
         let mut island = Entities::default();
         let a = island.add_body(RigidBody::new(Motion::new([0.0, 100.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 2), material, 1, 0));
         let b = island.add_body(RigidBody::new(Motion::new_fixed([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0x79, 0x51, 1), material, 2, 0xFFFF));
-        let manager = island.create_contact_manager(a, b, INFO0_PRIORITY);
+        let manager = island.create_contact_manager(a, b, quality.priority_byte());
 
         let mut merge = |old: &[(u32, u32)], pairs: &[(u32, u32)]| -> Vec<(u32, u32, bool)> {
             let agent = || ConvexAgent { cache: GskCache { vertex_ids: [0, 0, 1, 2], dim_a: 1, dim_b: 3, max_dims: 0x33, flags: 0 }, manifold: Manifold::empty() };
