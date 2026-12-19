@@ -290,19 +290,21 @@ pub struct FlashStage {
     turns: BTreeMap<u64, f32>,
 }
 
-/// `[+0x1010]`, `[+0x1014]` and `[+0x100c]` of the Minimap widget (whether `minimapInitialize` is due, `+0x138`, is in
-/// [`MinimapData`](crate::widgets::MinimapData)): whether what is not ported has been named in the log, the last point sent to `currentLocation`, and the draws left before the next send.
+/// `[+0x1010]`, `[+0x1014]`, `[+0x100c]` and `[+0x1000]` of the Minimap widget (whether `minimapInitialize` is due,
+/// `+0x138`, is in [`MinimapData`](crate::widgets::MinimapData)): whether what is not ported has been named in the log,
+/// the last point sent to `currentLocation`, the draws left before the next send, and the tether's clock.
 struct MinimapSend {
     named: bool,
     last: [f32; 2],
     wait: i32,
+    tether_clock: f32,
 }
 
 impl Default for MinimapSend {
     /// The constructor `0x61F720` (`0x61F925`, `0x61F948`, `0x61F963`, `0x61F98E`): the last point is
     /// `[0xBEAC90]`, `[0xBEB634]` (999999, -999999), so the first update sends.
     fn default() -> Self {
-        MinimapSend { named: false, last: [999999.0, -999999.0], wait: 0 }
+        MinimapSend { named: false, last: [999999.0, -999999.0], wait: 0, tether_clock: 0.0 }
     }
 }
 
@@ -364,9 +366,8 @@ impl FlashStage {
 
     /// `FUN_00620280`'s sends to the movie of each Minimap widget: the first movie child of its parent
     /// (`0x6216C0`) gets `minimapInitialize(+0x130, +0x134)` whenever it is due (`0x620410`, `0x62042A`), then `currentLocation(focus + offset)` whenever the
-    /// focus has moved past the threshold and the draws since the last send have run out (`0x6204C0`). The
-    /// `tetherLocation` send (`0x621700`, every second, needs the owner's GPS target) is not ported: no target
-    /// exists in this port, and the exe's `0x62178D` path then sends nothing unless a tether was shown before.
+    /// focus has moved past the threshold and the draws since the last send have run out (`0x6204C0`), and once a
+    /// second the co-op tether (`0x621700`). Then the objectives' update and the merge (`0x620710`).
     fn drive_minimaps(&mut self, host: &Host, dt: f32) -> Result<(), String> {
         let sends: Vec<(u64, u64, [f32; 2], f32)> = {
             let host = host.borrow();
@@ -400,9 +401,6 @@ impl FlashStage {
             if let Some(scale) = init {
                 live.invoke("minimapInitialize", &[crate::widgets::MINIMAP_BASE, scale].map(|n| Value::Number(n as f64)))?;
             }
-            if !std::mem::replace(&mut state.named, true) {
-                println!("[unported] 0x00621700 Minimap widget {id}: tetherLocation (the owner's GPS target marker, a second per send; owner: HUD stream) and the objective icons 0x0061FD10 send nothing");
-            }
             let point = [focus[0] + MINIMAP_OFFSET[0], focus[1] + MINIMAP_OFFSET[1]];
             let (dx, dy) = (state.last[0] - point[0], state.last[1] - point[1]);
             if state.wait < 1 && MINIMAP_MOVE_SQ < dx * dx + dy * dy {
@@ -410,18 +408,38 @@ impl FlashStage {
                 state.last = point;
                 live.invoke("currentLocation", &point.map(|n| Value::Number(n as f64)))?;
             }
+            // `0x620544`: `+0x1000` gathers the frame times; past 1 it restarts and `0x621700` runs. With one player
+            // (`0x6CDAC0`) that sends `tetherLocation` only to hide a tether shown before (`+0xFFC`, `0x621803`), which
+            // only the co-op path shows.
+            state.tether_clock += dt;
+            if state.tether_clock > 1.0 {
+                state.tether_clock = 0.0;
+                let players = host.borrow().player().roster.current_players();
+                if players > 1 && !std::mem::replace(&mut state.named, true) {
+                    println!("[unported] 0x0062173E Minimap widget {id}: with {players} players the co-op tether (players 0 and 1's midpoint, the partner record +0x180 and its state +0x5C that 0x6202D8 finds) is not sent (owner: Net stream)");
+                }
+            }
             // The owner's sign draw (`0x61FC90`, `0x61FEAC`) takes one off after each send's frame.
             state.wait -= 1;
         }
         let ids: Vec<(u64, u64)> = host.borrow().widgets_ref().iter().filter_map(|(id, w)| w.minimap.as_ref().map(|m| (id, m.owner))).collect();
         for (id, owner) in ids {
+            // `0x0062057A`: each drawn objective is placed (`0x00620620`) and its animations step (`0x0061F490`).
+            {
+                let mut h = host.borrow_mut();
+                let guids: Vec<u64> = h.widgets_ref().get(id).and_then(|w| w.minimap.as_ref()).map(|m| m.objectives.active.iter().map(|o| o.guid).filter(|&g| g != 0).collect()).unwrap_or_default();
+                let places: HashMap<u64, Option<([f32; 3], f32)>> = guids.into_iter().map(|g| (g, mercs2_script::EngineHost::minimap_objective_place(&*h, g))).collect();
+                h.widgets().minimap_objectives(id, |o, project| o.update(dt, &|g| places.get(&g).copied().flatten(), project));
+            }
             // `0x62059F`: the route's end passed in the last draw clears the owner's GPS (`0x6A0FB0`).
             let arrived = host.borrow_mut().widgets().get_mut(id).and_then(|w| w.minimap.as_mut()).is_some_and(|m| m.route_arrived.replace(false));
             if arrived && host.borrow().player().roster.by_guid(owner).is_some() {
                 host.borrow_mut().clear_gps_target(owner);
             }
-            // `0x620710` (vtable `0xBBC968` + 0xC), after the update: the route's dots scroll.
+            // `0x620710` (vtable `0xBBC968` + 0xC), after the update: the pending objectives join the drawn ones, the
+            // removed ones leave, and the route's dots scroll.
             if let Some(m) = host.borrow_mut().widgets().get_mut(id).and_then(|w| w.minimap.as_mut()) {
+                m.objectives.merge();
                 m.scroll_route(dt);
             }
         }
