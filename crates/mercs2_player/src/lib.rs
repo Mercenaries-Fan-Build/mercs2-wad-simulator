@@ -83,7 +83,7 @@ pub use object::{
 };
 pub use pda::PdaMapModeRequest;
 pub use possession::{CheatFlags, CHEAT_FLAG_HASHES};
-pub use profile::{PlayerProfile, NON_DIRTYING_SETTERS};
+pub use profile::{c_text, PlayerProfile, NON_DIRTYING_SETTERS};
 pub use system::{is_boundary_death_due, player_roster_system};
 pub use roster::{
     PlayerRoster, ANY_CHARACTER_SENTINEL, CURRENT_LOCAL_PLAYERS_CONST, MAX_LOCAL_PLAYERS_CONST,
