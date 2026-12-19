@@ -163,7 +163,8 @@ fn link_record(a: &Accumulator, b: &Accumulator, pa: V3, pb: V3, max_error_dista
     let (r0, r1, r2) = (ld(rows[0].rhs), ld(rows[1].rhs), ld(rows[2].rhs));
     let length = st(fsqrt(st((r1 * r1 + r0 * r0) + r2 * r2)));
     let max = st(ld(max_error_distance) * ld(inv_dt));
-    if !(max < length) {
+    // `max < length` false, a NaN included, keeps the rows.
+    if max.partial_cmp(&length) != Some(std::cmp::Ordering::Less) {
         return rows;
     }
     let s = st(fsqrt(st(fsqrt(st(ld(max) / ld(length))))));
@@ -289,9 +290,9 @@ pub fn build_chain(chain: &BallSocketChain, handle: usize, q: &QueryIn, bodies: 
         let coupling = prev_k.map(|c| [c[0], c[1], c[2], 0.0]);
         let m = mat_mul(&coupling, &prev_l);
         let mut inverse = [0, 1, 2].map(|c| [st(ld(d[c][0]) - ld(m[c][0])), st(ld(d[c][1]) - ld(m[c][1])), st(ld(d[c][2]) - ld(m[c][2])), 0.0]);
-        for c in 0..3 {
-            let x = inverse[c][c];
-            inverse[c][c] = if x > DIAGONAL_FLOOR { x } else { DIAGONAL_FLOOR };
+        for (c, column) in inverse.iter_mut().enumerate() {
+            let x = column[c];
+            column[c] = if x > DIAGONAL_FLOOR { x } else { DIAGONAL_FLOOR };
         }
         invert(&mut inverse);
         let kt = [0, 1, 2].map(|j| [k[0][j], k[1][j], k[2][j], 0.0]);
@@ -377,12 +378,10 @@ pub fn solve_chain(si: &SolverInfo, c: &ChainSchema, acc: &mut [Accumulator], el
                 let v = &mut acc[ib].linear_velocity[k];
                 *v = st(ld(*v) - ld(st(ld(jb[3]) * ld(row.lin[k]))));
             }
-            for k in 0..3 {
-                let w = &mut acc[ia].angular_velocity[k];
+            for (k, w) in acc[ia].angular_velocity.iter_mut().take(3).enumerate() {
                 *w = st(ld(st(ld(row.ang_a[k]) * ld(ja[k]))) + ld(*w));
             }
-            for k in 0..3 {
-                let w = &mut acc[ib].angular_velocity[k];
+            for (k, w) in acc[ib].angular_velocity.iter_mut().take(3).enumerate() {
                 *w = st(ld(*w) + ld(st(ld(row.ang_b[k]) * ld(jb[k]))));
             }
             let e = &mut elem[3 * i + r];
