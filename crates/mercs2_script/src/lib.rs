@@ -3143,10 +3143,15 @@ impl ScriptHost {
         bindings::script_rng(&self.lua).reseed(seed);
     }
 
-    /// Seconds of game time this VM has been ticked through (`Event.__pump(dt)` sums), as every
-    /// `Sys` time binding reports it (see [`bindings::ScriptClock`]).
+    /// `Sys.MainTime`: the sim-time tick counter in seconds (see [`bindings::ScriptClock`]).
     pub fn game_time(&self) -> f64 {
         bindings::script_clock(&self.lua).now()
+    }
+
+    /// The frame step's tick counters `[0xDCBAD4]` and `[0xDCBAE8]` this frame, which every `Sys` time binding
+    /// reads from now on.
+    pub fn drive_clock(&self, main_ticks: u32, real_ticks: u32) {
+        bindings::script_clock(&self.lua).drive(main_ticks, real_ticks);
     }
 
     /// Advance the `TimerRelative` handlers by `dt` seconds (the engine's per-tick `Event.__pump`).
@@ -3319,22 +3324,37 @@ mod tests {
         assert!(sh.eval::<bool>("return got == nil").unwrap(), "a callback runs once");
     }
 
-    /// `Sys` time is the VM's game clock: it starts at zero and moves only with `Event.__pump(dt)`.
+    /// `Sys` time is the tick counters: a VM nobody drives counts them on `Event.__pump(dt)`, each pump's
+    /// fraction of a tick dropped (`0x4C1762..0x4C1782`), and elapsed time is ticks · `[0xF800AC]` in f32.
     #[test]
-    fn sys_time_is_the_game_clock_advanced_by_the_pump() {
+    fn sys_time_is_the_tick_counter_the_pump_advances() {
         let sh = host_with_bindings();
         let t0: f64 = sh.eval("return Sys.MainTime()").unwrap();
         assert_eq!(t0, 0.0, "a fresh VM has seen no ticks");
-        sh.exec("__stamp = Sys.TimeStampMark()", "@t").unwrap();
+        sh.exec("__stamp = Sys.MainTimeStamp()", "@t").unwrap();
         sh.pump_events(0.5).unwrap();
-        sh.pump_events(0.25).unwrap();
+        sh.pump_events(0.010_05).unwrap();
         let (main, elapsed, real): (f64, f64, f64) = sh
-            .eval("return Sys.MainTime(), Sys.TimeStampGetElapsed(__stamp), Sys.RealTimeStamp()")
+            .eval("return Sys.MainTime(), Sys.TimeStampGetElapsed(__stamp), Sys.RealTime()")
             .unwrap();
-        assert_eq!(main, 0.75);
-        assert_eq!(elapsed, 0.75);
-        assert_eq!(real, 0.75);
-        assert_eq!(sh.game_time(), 0.75);
+        let expected = f64::from(1530.0f32 * bindings::SECONDS_PER_TICK);
+        assert_eq!((main, elapsed, real), (expected, expected, expected));
+        assert_eq!(sh.game_time(), expected);
+    }
+
+    /// `Sys.TimeStampMark` sets the stamp to its counter in place (`0x5E57E0`); a stamp of the real counter reads
+    /// the real counter; the engine's drive replaces the pump's count.
+    #[test]
+    fn a_marked_stamp_restarts_and_the_engine_drives_the_counters() {
+        let sh = host_with_bindings();
+        sh.exec("__m = Sys.MainTimeStamp() __r = Sys.RealTimeStamp()", "@t").unwrap();
+        sh.drive_clock(3000, 6000);
+        sh.pump_events(0.5).unwrap();
+        let (m, r): (f64, f64) = sh.eval("return Sys.TimeStampGetElapsed(__m), Sys.TimeStampGetElapsed(__r)").unwrap();
+        assert_eq!((m, r), (f64::from(3000.0f32 * bindings::SECONDS_PER_TICK), f64::from(6000.0f32 * bindings::SECONDS_PER_TICK)));
+        sh.exec("Sys.TimeStampMark(__m)", "@t").unwrap();
+        let (m, n): (f64, Option<f64>) = sh.eval("return Sys.TimeStampGetElapsed(__m), Sys.TimeStampGetElapsed(5)").unwrap();
+        assert_eq!((m, n), (0.0, None));
     }
 
     /// `math.random` and `Math.randi` draw from one per-VM state: two VMs give the same sequence, and
