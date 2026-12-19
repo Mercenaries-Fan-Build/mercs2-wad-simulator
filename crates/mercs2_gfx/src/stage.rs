@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use mercs2_formats::gfx_def::{Character, Control, Cxform, EditText, Matrix, MovieDef, Place, Timeline};
+use mercs2_formats::gfx_def::{Character, Control, Cxform, EditText, Fill, Line, Matrix, MovieDef, Place, Record, Shape, Timeline};
 
 use crate::tess::{tessellate, tessellate_morph, Part};
 use crate::text::{FontLib, ImageSub};
@@ -66,6 +66,72 @@ pub struct Clip {
     pub frame: u16,
     pub playing: bool,
     pub children: BTreeMap<i32, Child>,
+    /// Made by `createEmptyMovieClip`: no timeline.
+    pub empty: bool,
+    /// What the drawing API put in it, drawn under its children.
+    pub drawing: Option<Drawing>,
+}
+
+/// A clip's drawing (`lineStyle`, `moveTo`, `lineTo`, `beginFill`, `endFill`) as shape records in the clip's twips, so
+/// the shape tessellator draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    pub shape: Shape,
+    /// The pen, twips.
+    pub pen: (i32, i32),
+    /// Where the open fill began, while one is open.
+    pub fill_start: Option<(i32, i32)>,
+}
+
+impl Default for Drawing {
+    fn default() -> Self {
+        Drawing { shape: Shape { bounds: [0; 4], fills: Vec::new(), lines: Vec::new(), records: Vec::new() }, pen: (0, 0), fill_start: None }
+    }
+}
+
+impl Drawing {
+    fn style(&mut self, move_to: Option<(i32, i32)>, fill1: Option<u32>, line: Option<u32>) {
+        self.shape.records.push(Record::Style { move_to, fill0: None, fill1, line, styles: None });
+    }
+
+    /// `lineStyle`: a new line style from here on; `None` draws no line.
+    pub fn line_style(&mut self, line: Option<Line>) {
+        let index = line.map_or(0, |l| {
+            self.shape.lines.push(l);
+            self.shape.lines.len() as u32
+        });
+        self.style(None, None, Some(index));
+    }
+
+    /// `moveTo`, twips.
+    pub fn move_to(&mut self, at: (i32, i32)) {
+        self.pen = at;
+        self.style(Some(at), None, None);
+    }
+
+    /// `lineTo`, twips.
+    pub fn line_to(&mut self, to: (i32, i32)) {
+        self.shape.records.push(Record::Line { dx: to.0 - self.pen.0, dy: to.1 - self.pen.1 });
+        self.pen = to;
+    }
+
+    /// `beginFill`: an open fill is closed first; the new one starts at the pen.
+    pub fn begin_fill(&mut self, fill: Fill) {
+        self.end_fill();
+        self.shape.fills.push(fill);
+        let index = self.shape.fills.len() as u32;
+        self.style(Some(self.pen), Some(index), None);
+        self.fill_start = Some(self.pen);
+    }
+
+    /// `endFill`: the open fill is closed back to where it began.
+    pub fn end_fill(&mut self) {
+        let Some(start) = self.fill_start.take() else { return };
+        if self.pen != start {
+            self.line_to(start);
+        }
+        self.style(None, Some(0), None);
+    }
 }
 
 /// A script to run: the clip it belongs to and its bytecode.
@@ -144,7 +210,7 @@ impl Movie {
         self.unload(level)?;
         let local_fonts = FontLib::all_in(&def)?.into_iter().map(|(id, font)| (id, Rc::new(font))).collect();
         let root = self.clips.len();
-        self.clips.push(Some(Clip { character: None, level, parent: None, frame: 0, playing: true, children: BTreeMap::new() }));
+        self.clips.push(Some(Clip { character: None, level, parent: None, frame: 0, playing: true, children: BTreeMap::new(), empty: false, drawing: None }));
         self.levels.insert(level, Level { def, root, local_fonts });
         self.meshes.retain(|(l, _, _), _| *l != level);
         self.apply_frame(root, 0, true)?;
@@ -208,6 +274,15 @@ impl Movie {
         self.def_of(clip)
     }
 
+    /// The timeline of a clip; an empty clip's has no frames.
+    fn line_of<'a>(def: &'a MovieDef, clip: &Clip) -> Result<&'a Timeline, String> {
+        static NONE: std::sync::OnceLock<Timeline> = std::sync::OnceLock::new();
+        if clip.empty {
+            return Ok(NONE.get_or_init(Timeline::default));
+        }
+        Self::line(def, clip.character)
+    }
+
     fn line<'a>(def: &'a MovieDef, character: Option<u16>) -> Result<&'a Timeline, String> {
         match character {
             None => Ok(&def.timeline),
@@ -221,12 +296,12 @@ impl Movie {
     /// The frames of a clip's timeline.
     pub fn frame_count(&self, clip: ClipId) -> Result<u16, String> {
         let def = self.def_of(clip)?;
-        Ok(Self::line(&def, self.clip(clip)?.character)?.frames.len() as u16)
+        Ok(Self::line_of(&def, self.clip(clip)?)?.frames.len() as u16)
     }
 
     pub fn label(&self, clip: ClipId, label: &str) -> Result<Option<u16>, String> {
         let def = self.def_of(clip)?;
-        let line = Self::line(&def, self.clip(clip)?.character)?;
+        let line = Self::line_of(&def, self.clip(clip)?)?;
         // Frame labels are case insensitive in AVM1.
         Ok(line.labels.iter().find(|(name, _)| name.eq_ignore_ascii_case(label)).map(|(_, f)| *f))
     }
@@ -246,6 +321,8 @@ impl Movie {
                     frame: 0,
                     playing: true,
                     children: BTreeMap::new(),
+                    empty: false,
+                    drawing: None,
                 }));
                 self.apply_frame(id, 0, true)?;
                 Node::Clip(id)
@@ -303,6 +380,31 @@ impl Movie {
             Node::Clip(id) => Some(id),
             _ => None,
         })
+    }
+
+    /// `createEmptyMovieClip`: a clip with no timeline at `depth` of `parent`, in place of what was there.
+    pub fn empty_child(&mut self, parent: ClipId, name: &str, depth: i32) -> Result<ClipId, String> {
+        let level = self.level_of(parent)?;
+        self.remove(parent, depth)?;
+        let id = self.clips.len();
+        self.clips.push(Some(Clip { character: None, level, parent: Some(parent), frame: 0, playing: false, children: BTreeMap::new(), empty: true, drawing: None }));
+        let child = Child {
+            character: 0,
+            matrix: Matrix::IDENTITY,
+            cxform: Cxform::IDENTITY,
+            ratio: 0,
+            name: Some(name.to_string()),
+            clip_depth: 0,
+            blend: 0,
+            visible: true,
+            scripted: false,
+            timeline: false,
+            bounds: None,
+            image_subs: Vec::new(),
+            node: Node::Clip(id),
+        };
+        self.clip_mut(parent)?.children.insert(depth, child);
+        Ok(id)
     }
 
     /// The clip's depth and place in its parent.
@@ -371,7 +473,7 @@ impl Movie {
 
     fn apply_frame(&mut self, clip: ClipId, frame: u16, actions: bool) -> Result<(), String> {
         let def = self.timeline(clip)?;
-        let line = Self::line(&def, self.clip(clip)?.character)?;
+        let line = Self::line_of(&def, self.clip(clip)?)?;
         let Some(tags) = line.frames.get(frame as usize) else { return Ok(()) };
         for tag in tags {
             match tag {
@@ -406,9 +508,11 @@ impl Movie {
     /// Build what frame `target` shows by replaying from the first frame, then make the list match.
     fn rewind(&mut self, clip: ClipId, target: u16) -> Result<(), String> {
         let def = self.def_of(clip)?;
-        let line = Self::line(&def, self.clip(clip)?.character)?;
+        let line = Self::line_of(&def, self.clip(clip)?)?;
         let mut wanted: BTreeMap<i32, Place> = BTreeMap::new();
-        for tags in &line.frames[..=target as usize] {
+        // An empty clip has no frame to go to.
+        let Some(frames) = line.frames.get(..=target as usize) else { return Ok(()) };
+        for tags in frames {
             for tag in tags {
                 match tag {
                     Control::Place(p) => {
@@ -597,6 +701,12 @@ impl Movie {
     }
 
     fn draw_clip(&mut self, clip: ClipId, matrix: Matrix, cxform: Cxform, blend: u8, out: &mut Vec<Item>) -> Result<(), String> {
+        if let Some(drawing) = &self.clip(clip)?.drawing {
+            let parts = tessellate(&drawing.shape).map_err(|e| format!("the drawing of clip {clip}: {e}"))?;
+            if !parts.is_empty() {
+                out.push(Item::Draw(Draw { parts: Arc::new(parts), matrix, cxform, blend }));
+            }
+        }
         let children: Vec<(i32, Child)> = self.clip(clip)?.children.iter().map(|(d, c)| (*d, c.clone())).collect();
         // Masks in force: the depth each ends at and its draws, to take back down.
         let mut masks: Vec<(i32, Vec<Draw>)> = Vec::new();
@@ -732,6 +842,29 @@ mod tests {
 
     fn draws(m: &mut Movie) -> usize {
         m.draw().expect("draw").iter().filter(|i| matches!(i, Item::Draw(_))).count()
+    }
+
+    /// An empty clip has no timeline, steps without one and draws what the drawing API put in it: a stroke and a fill.
+    #[test]
+    fn an_empty_clip_draws_its_drawing() {
+        let mut m = movie(vec![vec![]]);
+        let root = m.root;
+        let line = m.empty_child(root, "myLine_mc", 2).expect("empty clip");
+        m.advance().expect("an empty clip steps");
+        assert_eq!(m.frame_count(line).expect("frames"), 0);
+        assert_eq!(draws(&mut m), 0, "nothing drawn yet");
+        let d = m.clip_mut(line).expect("clip").drawing.get_or_insert_with(Drawing::default);
+        d.line_style(Some(Line { width: 100, color: [235, 235, 235, 191], start_cap: 0, end_cap: 0, join: 0, miter: 1.0, fill: None, no_close: false }));
+        d.move_to((0, 0));
+        d.line_to((2000, 1000));
+        assert_eq!(draws(&mut m), 1);
+        let d = m.clip_mut(line).expect("clip").drawing.as_mut().expect("drawing");
+        d.begin_fill(Fill::Solid([1, 2, 3, 255]));
+        d.line_to((2000, 0));
+        d.end_fill();
+        let items = m.draw().expect("draw");
+        let Some(Item::Draw(draw)) = items.first() else { panic!("no draw") };
+        assert!(draw.parts.len() >= 2, "the stroke and the fill: {:?}", draw.parts.len());
     }
 
     #[test]
