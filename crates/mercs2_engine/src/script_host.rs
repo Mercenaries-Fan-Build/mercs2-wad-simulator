@@ -295,6 +295,10 @@ pub struct GameScriptHost {
     menu_key_frames: u32,
     /// `[0x1176120]`: the player whose PDA widget `SetPlayerPDAWidget` (`0x5BA500`) last set, cleared by a 0 widget.
     pda_player: Option<u64>,
+    /// `[0xED5578]`: the road graph the GPS asks for routes ([`crate::gps`]).
+    pub road_graph: mercs2_ai::road_graph::RoadGraph,
+    /// The GPS sends the engine owes a Flash movie, served by the stage in order ([`crate::gps::Send`]).
+    pub gps_sends: Vec<crate::gps::Send>,
     /// The pause enter's pad reset (`0x4B940F` → `0x4FB580`): the next input record counts every button as
     /// held before it ([`Self::take_menu_pad_reset`]).
     menu_pad_reset: bool,
@@ -1305,6 +1309,8 @@ impl GameScriptHost {
             pda_state_left: false,
             menu_key_frames: 0,
             pda_player: None,
+            road_graph: mercs2_ai::road_graph::RoadGraph::default(),
+            gps_sends: Vec::new(),
             menu_pad_reset: false,
             pause_menu_widget: None,
             profile_widget: None,
@@ -2753,13 +2759,22 @@ impl GameScriptHost {
 
     /// `0x6A0FB0(player, 0)`, from `Player.ClearGPS` and the FSCommand `removeDestinationMarker` (`0x61C32E`, the PDA
     /// player). The GPS target is cleared (`+0x398` = 0) and the GUI is told `ClearGPSDest` with the player (posted while
-    /// the GUI runs, `0x6A107E`, with no cap). The PDA widget's input cursor (`0x4FF5E0`) and the player's minimap
-    /// (`+0x394`, `[w+0xFF0]` = 0x100) are logged.
+    /// the GUI runs, `0x6A107E`, with no cap). Before that the player's PDA widget, when a Flash one, is sent `ClearGPS`
+    /// (`0x6A0FE9` → `0x4FF5E0`; the x360 twin `0x82439190` invokes `ClearGPS` with no argument there), and the player's
+    /// Minimap widget (`+0x394`) loses its route (`0x6A1016`).
     pub fn clear_gps_target(&mut self, player: u64) {
-        if let Some(p) = self.player_mut().roster.by_guid_mut(player) {
+        let widgets = self.player_mut().roster.by_guid_mut(player).map(|p| {
             p.gps_slot = 0;
+            (p.pda_widget, p.minimap_widget)
+        });
+        if let Some((pda, minimap)) = widgets {
+            if self.hud.get(pda).is_some_and(|w| w.flash.is_some()) {
+                self.gps_sends.push(crate::gps::Send::Clear { widget: pda });
+            }
+            if let Some(m) = self.hud.get_mut(minimap).and_then(|w| w.minimap.as_mut()) {
+                m.route_start.set(mercs2_ui::ROUTE_POINTS);
+            }
         }
-        println!("[unported] 0x006A0FE9 / 0x006A1016 ClearGPS of {player:#x}: the PDA widget's input cursor 0x4FF5E0 (owner: input) and the minimap's [w+0xFF0] = 0x100");
         self.gui_posts.push(GuiPost { event_type: "ClearGPSDest", player: Some(player), fields: Vec::new() });
         if self.net.borrow().multiplayer {
             println!("[unported] 0x006A10AE ClearGPSDest's network message 0x15 (owner: network)");
@@ -2769,13 +2784,21 @@ impl GameScriptHost {
     /// `SetPlayerPDAWidget(player, id)` (`0x5BA500`): the player object's `+0x390` takes the widget and
     /// `[0x1176120]` the player, before the id is checked (`0x5BA5E1`, `0x5BA5EB`). A widget asks for the `pda`
     /// state (`0x5BA61B`, `0x4BDD10` with `0xFA62754E`); a 0 clears `[0x1176120]` and asks for `ingame` when the
-    /// player's last state change (`+0x450`, written by `0x6CD1E0`) was into `pda` (`0x5BA646`). The
-    /// `[player+0x398]` call (`0x4FF150`) and `[0xED9C7C] = 0x609AE0(app)` are the input device's.
+    /// player's last state change (`+0x450`, written by `0x6CD1E0`) was into `pda` (`0x5BA646`). With the player's GPS
+    /// set (`+0x398`), its route goes to the new widget (`0x5BA623` → `0x4FF150`, [`crate::gps`]); `[0xED9C7C] =
+    /// 0x609AE0(app)` is the input device's.
     pub fn set_player_pda_widget(&mut self, player: u64, widget: u64) {
+        let gps = self.player_mut().roster.by_guid_mut(player).map(|p| {
+            p.pda_widget = widget;
+            p.gps_slot
+        });
         if widget != 0 {
             self.pda_player = Some(player);
+            if gps.is_some_and(|s| s != 0) {
+                self.gps_sends.push(crate::gps::Send::Route { player });
+            }
             self.pending_game_states.push("pda".to_string());
-            println!("[unported] 0x004FF150 / 0x00609AE0 SetPlayerPDAWidget({player:#x}, {widget}): the input device's PDA cursor (owner: input) is not set");
+            println!("[unported] 0x00609AE0 SetPlayerPDAWidget({player:#x}, {widget}): the input device's PDA cursor (owner: input) is not set");
         } else {
             self.pda_player = None;
             let in_pda = self.play_state.as_ref().is_some_and(|(s, _, _)| pandemic_hash_m2(s) == STATE_PDA);
@@ -3116,6 +3139,11 @@ impl EngineHost for GameScriptHost {
     }
     fn clear_gps(&mut self, player: u64) {
         self.clear_gps_target(player);
+    }
+    fn set_minimap_owner(&mut self, widget: u64, owner: u64) {
+        if let Some(p) = self.player_mut().roster.by_guid_mut(owner) {
+            p.minimap_widget = widget;
+        }
     }
     /// `SetFlashPauseMenu` first hands the widget to the profile manager (`0x636280(widget, 0)` at
     /// `0x5BB693`): a widget it did not hold gets `0x61C060`'s sends and `profileName`.
