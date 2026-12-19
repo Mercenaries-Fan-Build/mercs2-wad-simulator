@@ -184,6 +184,8 @@ enum Operation {
     SetPhantomAabb { phantom: usize, aabb: FloatAabb },
     /// 0x13: updateCollisionFilterOnPhantom `0x8D9DA0`'s (`0x8D9DC4`), with its mode byte (`+8`).
     UpdateFilterOnPhantom { phantom: usize, update_shape_collection_filter: bool },
+    /// 0x12: updateCollisionFilterOnEntity `0x8D9FE0`'s (`0x8DA01A`), with its mode (`+8`) and collection (`+9`) bytes.
+    UpdateFilterOnEntity { entity: usize, full_check: bool, update_shape_collection_filter: bool },
 }
 
 /// The task header of one island's integrate job (`FUN_009001B0` `0x900261`–`0x9002C9`), which its
@@ -406,7 +408,9 @@ impl HavokWorld {
     fn queue(&mut self, op: Operation) {
         self.pending_count += 1;
         match &op {
-            Operation::AddEntity { entity, .. } | Operation::RemoveEntity { entity } | Operation::ActivateEntity { entity } | Operation::DeactivateEntity { entity } => self.entities.bodies[*entity].references += 1,
+            Operation::AddEntity { entity, .. } | Operation::RemoveEntity { entity } | Operation::ActivateEntity { entity } | Operation::DeactivateEntity { entity } | Operation::UpdateFilterOnEntity { entity, .. } => {
+                self.entities.bodies[*entity].references += 1
+            }
             Operation::AddEntityBatch { entities, .. } => {
                 for &e in entities {
                     self.entities.bodies[e].references += 1;
@@ -566,6 +570,13 @@ impl HavokWorld {
                         self.update_collision_filter_on_phantom(phantom, update_shape_collection_filter, l);
                     }
                     self.release_phantom(phantom);
+                }
+                // Case 0x12 (`0x8F9086`): for an entity still in this world, with the record's bytes `+8`, `+9`.
+                Operation::UpdateFilterOnEntity { entity, full_check, update_shape_collection_filter } => {
+                    if self.entities.bodies[entity].in_world {
+                        self.update_collision_filter_on_entity(entity, full_check, update_shape_collection_filter, l);
+                    }
+                    self.release_entity(entity);
                 }
             }
             if !self.operations.is_empty() {
@@ -1840,6 +1851,72 @@ impl HavokWorld {
         }
         if update_shape_collection_filter {
             self.update_phantom_shape_collection_filter(p);
+        }
+        self.unlock(l);
+    }
+
+    /// The store of a body's collision filter info `+0x2C` (the winch's `mov [body+0x2C], …`, `0x443CA4`, `0x4433EB`,
+    /// `0x44491B`); the world re-filters it only through [`Self::update_collision_filter_on_entity`].
+    pub fn set_entity_filter_info(&mut self, e: usize, filter_info: u32) {
+        self.narrowphase.body_mut(e).collision_filter_info = filter_info;
+    }
+
+    /// updateCollisionFilterOnEntity `0x8D9FE0(entity, mode, collection)` (`ws-release1/w5_dis_8d9fe0.txt`). Locked,
+    /// it is queued (operation 0x12). Else under the lock:
+    /// 1. mode 0 (`full_check`): the broadphase re-query of the entity's handle; each pair whose other side is a phantom
+    ///    goes to `0x8D6010` ([`Self::update_phantom_overlap`]) and, with the collection flag, the phantom's slot
+    ///    `+0x2C`, and leaves the list by the last pair taking its place; removeDuplicates `0x8CD850` of the entity's
+    ///    agent pairs against what is left;
+    /// 2. each agent of the entity's collisionEntries: refused by the filter or of collision quality 0
+    ///    (`[world+0x74] + 0x1BB0`), destroyed (`0x8EB480`) with its island's split request (`+0x25` &= 0xFD, |= 1);
+    ///    else, with the collection flag, `0x908C00` ([`Narrowphase::update_entry_filter`]);
+    /// 3. the pairs left of step 1 through addPairs `0x8CD7A0`; the unlock.
+    pub fn update_collision_filter_on_entity(&mut self, e: usize, full_check: bool, update_shape_collection_filter: bool, l: &mut dyn EntityListener) {
+        if self.lock_count != 0 {
+            self.queue(Operation::UpdateFilterOnEntity { entity: e, full_check, update_shape_collection_filter });
+            return;
+        }
+        self.lock_count += 1;
+        let me = BroadphaseHandle::Entity(e);
+        let mut pairs: Vec<(BroadphaseHandle, BroadphaseHandle)> = Vec::new();
+        if full_check {
+            pairs = self.broadphase.requery(me).into_iter().collect();
+            let mut i = 0;
+            while i < pairs.len() {
+                if let BroadphaseHandle::Phantom(p) = pairs[i].1 {
+                    self.update_phantom_overlap(p, me);
+                    if update_shape_collection_filter {
+                        self.update_phantom_shape_collection_filter(p);
+                    }
+                    pairs.swap_remove(i);
+                    continue;
+                }
+                i += 1;
+            }
+            let mut existing: Vec<(BroadphaseHandle, BroadphaseHandle)> = self.narrowphase.body(e).collision_entries.iter().map(|&(_, other)| (me, BroadphaseHandle::Entity(other))).collect();
+            remove_duplicates(&mut existing, &mut pairs);
+        }
+        let mut i = 0;
+        while i < self.narrowphase.body(e).collision_entries.len() {
+            let (id, other) = self.narrowphase.body(e).collision_entries[i];
+            let enabled = self.narrowphase.filter.is_collision_enabled(self.filter_info(BroadphaseHandle::Entity(other)), self.filter_info(me));
+            if !enabled || self.narrowphase.pair_quality(e, other) == 0 {
+                let own = self.island_of(e);
+                self.destroy_agent(id, e, other, l);
+                self.islands[own].request_split();
+                continue;
+            }
+            if update_shape_collection_filter {
+                let t = self.entry_island(id, e, other);
+                let k = self.islands[t].track.iter().position(|x| x.id == id).unwrap_or_else(|| panic!("0x908C00: agent entry {id} of entity {e} is on no track"));
+                let HavokWorld { narrowphase, entities, islands, .. } = self;
+                narrowphase.update_entry_filter(entities, &mut islands[t].track[k]);
+                self.play_owner_calls(l);
+            }
+            i += 1;
+        }
+        if !pairs.is_empty() {
+            self.add_pairs(&pairs, l);
         }
         self.unlock(l);
     }
