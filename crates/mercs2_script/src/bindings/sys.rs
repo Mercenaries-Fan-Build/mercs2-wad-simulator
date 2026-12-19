@@ -159,25 +159,37 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         })?,
     )?;
 
-    // --- Time / timestamp surface: the VM's game clock (`super::ScriptClock`), advanced by the
-    // engine's `Event.__pump(dt)` tick — never the wall clock, so the same ticks give the same times.
-    // The game marks a stamp (Real/MainTimeStamp, TimeStampMark) and later reads the delta
-    // (TimeStampGetElapsed) — e.g. antiair.lua's lock-on blink. One clock keeps every stamp and elapsed
-    // value coherent. `RealTime*` is the same game clock; see DEFERRED.md.
+    // --- Time / timestamp surface: the frame step's tick counters (`super::ScriptClock`), never the
+    // wall clock. A stamp is a counter's ticks and the counter (`0x5E5780`, `0x5E57B0`; `super::TimeStamp`);
+    // `TimeStampMark` sets it to the counter again in place (`0x5E57E0`), `TimeStampGetElapsed` reads
+    // `(counter - ticks) · [0xF800AC]` in f32 (`0x5E5830`), so each frame's dropped fraction of a tick
+    // is dropped here too.
     let clock = super::script_clock(lua);
+    let seconds = |ticks: i32| f64::from(ticks as f32 * super::SECONDS_PER_TICK);
     let c = clock.clone();
     b.real("MainTime", lua.create_function(move |_, ()| Ok(c.now()))?)?;
     let c = clock.clone();
-    b.real("RealTime", lua.create_function(move |_, ()| Ok(c.now()))?)?;
+    // `0x5E5740`: `[0xDCBAE8]` less its base `[0xDCBAF4]` (0 from the static initializer, `0xA78225`).
+    b.real("RealTime", lua.create_function(move |_, ()| Ok(seconds(c.real_ticks() as i32)))?)?;
     let c = clock.clone();
-    b.real("MainTimeStamp", lua.create_function(move |_, ()| Ok(c.now()))?)?;
+    b.real("MainTimeStamp", lua.create_function(move |lua, ()| super::TimeStamp { ticks: c.main_ticks(), real: false }.into_table(lua))?)?;
     let c = clock.clone();
-    b.real("RealTimeStamp", lua.create_function(move |_, ()| Ok(c.now()))?)?;
+    b.real("RealTimeStamp", lua.create_function(move |lua, ()| super::TimeStamp { ticks: c.real_ticks(), real: true }.into_table(lua))?)?;
     let c = clock.clone();
-    b.real("TimeStampMark", lua.create_function(move |_, ()| Ok(c.now()))?)?;
+    let counter = move |real: bool| if real { c.real_ticks() } else { c.main_ticks() };
+    let mark = counter.clone();
+    b.real(
+        "TimeStampMark",
+        lua.create_function(move |_, ts: Value| {
+            if let Some((t, s)) = super::TimeStamp::of(&ts) {
+                t.raw_set(1, f64::from(mark(s.real)))?;
+            }
+            Ok(())
+        })?,
+    )?;
     let c = clock.clone();
     b.real("Clock", lua.create_function(move |_, ()| Ok(c.now()))?)?;
-    // `Option<f64>` in AND out, deliberately: the shipped binding tolerates a nil stamp, and the
+    // Nil in, nil out, deliberately: the shipped binding tolerates a nil stamp, and the
     // shipped Lua proves it. `MrxPlayState.GetTotalTimeElapsed` (`mrxplaystate.lua:100-107`) does
     //
     //     local nThisSession = Sys.TimeStampGetElapsed(_uSessionStartTimestamp)
@@ -190,10 +202,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // → `GenerateSaveData` chain reads `GetTotalTimeElapsed` while `_uSessionStartTimestamp` is
     // still nil — `StartSessionTimer()` is eight lines later, at `:869`. Declaring `ts: f64` made
     // that a hard `error converting Lua nil to f64` and stranded the resume boot mid-transition.
-    let c = clock.clone();
+    // A value that is not a stamp answers nothing (`0x5E5830` returns 0 values), which Lua reads as nil.
     b.real(
         "TimeStampGetElapsed",
-        lua.create_function(move |_, ts: Option<f64>| Ok(ts.map(|t| c.now() - t)))?,
+        lua.create_function(move |_, ts: Value| Ok(super::TimeStamp::of(&ts).map(|(_, s)| seconds(counter(s.real).wrapping_sub(s.ticks) as i32))))?,
     )?;
     b.real("DiffTime", lua.create_function(|_, (a, b): (f64, f64)| Ok(a - b))?)?;
     // `Time`/`Date` are whole seconds of the same game clock, not seconds since the Unix epoch: no
