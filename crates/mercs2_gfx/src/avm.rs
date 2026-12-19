@@ -622,7 +622,12 @@ impl Player {
                 m.d = c * sy;
             }
             "_alpha" => child.cxform.mul[3] = number as f32 / 100.0,
-            "_visible" => child.visible = to_bool(value),
+            // The timeline keeps moving a clip that script only shows or hides: SUPPORT's rows (`buttonHolderN_mc`,
+            // `_visible` set by `initializeButtons`/`updateCategoryList`) fade in with the root's frames 5..9.
+            "_visible" => {
+                child.visible = to_bool(value);
+                return Ok(true);
+            }
             _ => {}
         }
         child.scripted = true;
@@ -2341,6 +2346,18 @@ mod tests {
         assert_eq!(num(p.get_member(&kid, "_alpha").expect("get")), 50.0);
         assert!(matches!(p.get_member(&kid, "_visible").expect("get"), Value::Bool(false)));
         assert!(matches!(p.get_member(&kid, "_parent").expect("get"), Value::Clip(0)));
+    }
+
+    /// SUPPORT's rows: script sets only `_visible`, and the timeline's next move still places the clip.
+    #[test]
+    fn showing_a_clip_leaves_it_to_the_timeline() {
+        let place = Place { depth: 1, character: Some(2), name: Some("kid".into()), ..Place::default() };
+        let moved = Place { depth: 1, is_move: true, matrix: Some(Matrix { tx: 800.0, ..Matrix::IDENTITY }), ..Place::default() };
+        let mut p = player(vec![vec![Control::Place(place)], vec![Control::Place(moved)]]);
+        let kid = get(&mut p, "kid");
+        p.set_member(&kid, "_visible", Value::Bool(true)).expect("set");
+        p.movie.advance().expect("advance");
+        assert_eq!(num(p.get_member(&kid, "_x").expect("get")), 40.0);
     }
 
     #[test]
