@@ -8,5 +8,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+mercs2_ai = { workspace = true }
 mercs2_core = { workspace = true }
 mercs2_formats = { workspace = true }
