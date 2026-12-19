@@ -22,7 +22,7 @@ use super::integrate::{build_accumulator, integrate_from_solver};
 use super::motion::Motion;
 use super::slab::Slab;
 use super::narrowphase::AgentEntry;
-use super::solver::{build_constraint, deferred_new_point_pass, export, solve, Accumulator, ImpulseLimitBreach, QueryIn, SchemaRecord};
+use super::solver::{build_constraint, deferred_new_point_pass, export, solve, Accumulator, ExportTargets, ImpulseLimitBreach, QueryIn, SchemaRecord};
 use super::world::{Step, World};
 
 /// Simulation `+0xE8`: `FUN_009001B0` sends an island that has a constraint and at least this many
@@ -266,7 +266,7 @@ pub fn solve_island(entities: &mut Entities, island: &Island, handle: usize, wor
     }
     let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
     solve(si, step, &schema, &mut acc, &mut elem);
-    let breaches = export(si, step, &elem, &schema, &acc, managers, joints, chains);
+    let breaches = export(si, step, &elem, &schema, &acc, ExportTargets { managers, joints, chains });
     let inactive = with_motions(entities, &island.entities, |motions| integrate_from_solver(si, &step.info, &acc[1..], motions));
     (inactive, breaches)
 }
