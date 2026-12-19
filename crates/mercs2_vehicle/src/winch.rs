@@ -306,7 +306,9 @@ impl Winch {
     }
 
     /// `0x444700`: `n` segments fewer, -1 (or leaving fewer than 2) for all of them; the cargo goes when the cable is left
-    /// at the autodrop length or shorter (`0x444734`).
+    /// at the autodrop length or shorter (`0x444734`). A cable left with no segment is retracted (`0x44493E`: no first
+    /// segment, so not the chain's rebuild `0x443FF0`; `0x444A9A` state 0, `0x444AA4` part 0; the hook object `+0x1F0`
+    /// it lets go first, `0x444A85`, is not modelled: the port's cable has no hook object).
     fn take_in(&mut self, n: i32, out: &mut Vec<WinchEvent>) {
         let n = if n == -1 || self.segments - n < 2 { self.segments } else { n };
         if self.segments - n <= self.autodrop_segments {
@@ -314,6 +316,10 @@ impl Winch {
         }
         if n > 0 {
             self.segments -= n;
+        }
+        if self.segments <= 0 {
+            self.state = state::RETRACTED;
+            self.part = 0.0;
         }
     }
 }
@@ -369,6 +375,29 @@ mod tests {
         }
         assert_eq!(out.last(), Some(&WinchEvent::Winched { owner: 7, cargo: 9, kind: 2 }));
         assert!(w.segments <= w.autodrop_segments);
+    }
+
+    /// A retracting cable taken in to its last segment is retracted (`0x444A9A`) and stays so: the original's winch
+    /// answered "retracted" about 1.5 s after the copter drop's release (`0x444700` 31 times, frames 3198..3257 of
+    /// golden `1218_145816`).
+    #[test]
+    fn a_cable_taken_in_whole_is_retracted() {
+        let mut w = Winch::new(7, WinchRecord { length: 5.0, ..record(true) }, [0.0; 3]);
+        let mut out = Vec::new();
+        w.update(1.0 / 60.0, true, &mut out);
+        assert_eq!(w.segments, 32);
+        w.message(msg::SECONDARY_SWITCH, 1.0, &mut out);
+        assert_eq!(w.state, state::RETRACTING);
+        let mut t = 0.0;
+        while w.state == state::RETRACTING {
+            w.update(1.0 / 60.0, true, &mut out);
+            t += 1.0 / 60.0;
+            assert!(t < 10.0, "the cable is never retracted");
+        }
+        assert_eq!((w.state, w.segments, w.part), (state::RETRACTED, 0, 0.0));
+        assert!((1.5..1.8).contains(&t), "taken in over {t} s");
+        w.update(1.0 / 60.0, true, &mut out);
+        assert_eq!(w.state_name(), "retracted");
     }
 
     /// Detach twice fires one event: the Lua `DetachCargoFromWinch` after the release finds no cargo.
