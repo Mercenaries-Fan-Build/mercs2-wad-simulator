@@ -82,6 +82,7 @@ fn error(w: &HavokWorld, joint: usize) -> (f32, f32) {
     let f = match &j.data {
         JointData::LimitedHinge(h) => h.frames,
         JointData::Ragdoll(r) => r.frames,
+        JointData::RagdollLimits(r) => r.frames,
     };
     let ((ra, ta), (rb, tb)) = (place(w, j.body_a), place(w, j.body_b));
     let (pa, pb) = (out(&ra, f.pivot_a), out(&rb, f.pivot_b));
@@ -299,7 +300,7 @@ fn a_powered_hinge_goes_home_and_a_limp_one_to_its_limit() {
     w.add_joint(j, &mut NoListener);
     let state = |w: &HavokWorld| match &w.entities.joints[j].data {
         JointData::LimitedHinge(h) => (h.motor_enabled, h.friction.enabled, h.target_angle),
-        JointData::Ragdoll(_) => unreachable!(),
+        JointData::Ragdoll(_) | JointData::RagdollLimits(_) => unreachable!(),
     };
     assert_eq!(state(&w), (false, true, 0.0));
     w.entities.bodies[arm].motion.set_angular_velocity([0.0, 2.0, 0.0, 0.0]);
