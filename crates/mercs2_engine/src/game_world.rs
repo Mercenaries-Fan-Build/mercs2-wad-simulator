@@ -3192,6 +3192,8 @@ pub struct StreamingWorld {
     road_rows: crate::worldutil::RoadRows,
     /// The resident `path` assets the loaded `Road` rows name, by name hash ([`Self::load_road_paths`]).
     road_paths: std::collections::HashMap<u32, crate::population::PathSpline>,
+    /// The road graph's containers in their slot order ([`crate::worldutil::RoadSlots`]).
+    road_slots: crate::worldutil::RoadSlots,
     /// The runtime road table `0x1794908` and its pool.
     road_table: crate::population::RoadTable,
     /// The active roads `0xDCF030` / `0x175B8A8` the Road activation adds to and its deactivate takes from.
@@ -3235,6 +3237,34 @@ impl crate::population::RoadSource for StreamRoads<'_> {
     }
     fn path(&self, name: u32) -> Option<&crate::population::PathSpline> {
         self.paths.get(&name)
+    }
+}
+
+/// What the road graph reads ([`mercs2_ai::road_graph::GraphSource`]): the slots of its three containers, the lanes,
+/// `Road` rows, transforms and resident paths the population reads ([`StreamRoads`]); a resident path's state is 2
+/// (loaded, `0x460D07`).
+pub struct RoadGraphView<'a> {
+    slots: &'a crate::worldutil::RoadSlots,
+    roads: StreamRoads<'a>,
+}
+
+impl mercs2_ai::road_graph::GraphSource for RoadGraphView<'_> {
+    fn slots(&self, c: mercs2_ai::road_graph::GraphContainer) -> Vec<(u32, &[u32])> {
+        self.slots.slots(c)
+    }
+    fn lanes(&self, key: u32) -> Option<&[u32]> {
+        crate::population::component_row(&self.roads, crate::population::RoadContainer::LaneData, key)
+    }
+    fn road_path_name(&self, key: u32) -> Option<u32> {
+        crate::population::component_row(&self.roads, crate::population::RoadContainer::Road, key).and_then(|r| r.first().copied())
+    }
+    fn path(&self, name: u32) -> Option<mercs2_ai::road_graph::PathView<'_>> {
+        use crate::population::RoadSource;
+        self.roads.path(name).map(|p| mercs2_ai::road_graph::PathView { length: p.length, state: 2, points: &p.points })
+    }
+    fn transform(&self, key: u32) -> Option<([f32; 3], [f32; 4])> {
+        use crate::population::RoadSource;
+        self.roads.transform(key)
     }
 }
 
@@ -3324,7 +3354,9 @@ impl StreamingWorld {
             seat_links.insert(s.owner, s.attached, s.sub_key, mercs2_core::SeatLinkRecord { hardpoint: s.record[0], name: s.record[1] });
         }
         let seat_templates = templates.seats.values().flatten().map(|s| (s.template, s.clone())).collect();
+        let road_slots = templates.road_slots.clone();
         StreamingWorld {
+            road_slots,
             scope,
             wad,
             assets: None,
@@ -4564,6 +4596,7 @@ impl StreamingWorld {
         let roads = crate::worldutil::RoadRows::from_block(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
         self.load_road_paths(&roads).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
         self.road_rows.rows.extend(roads.rows);
+        self.road_slots.load_block(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
         let inventory = mercs2_formats::placement::light_inventory(&c);
         self.layer_lights.insert(layer, (placed_lights_to_gpu(&inventory), placed_spot_lights_to_gpu(&inventory)));
         self.lights_dirty = true;
@@ -5048,6 +5081,9 @@ impl StreamingWorld {
                     self.road_paths.remove(&row[0]);
                 }
             }
+        }
+        if let Err(e) = self.road_slots.remove(key) {
+            println!("[unported] 0x0064A0D0 road graph containers: removing 0x{key:08X}: {e}");
         }
         self.queue.remove(key);
         self.grid.remove(key);
@@ -8421,6 +8457,11 @@ impl StreamingWorld {
     /// The roads as the population reads them ([`StreamRoads`]).
     pub fn roads(&self) -> StreamRoads<'_> {
         StreamRoads { own: &self.road_rows, templates: &self.templates.road_rows, guids: &self.guids, paths: &self.road_paths }
+    }
+
+    /// The roads as the road graph reads them ([`RoadGraphView`]).
+    pub fn road_graph_view(&self) -> RoadGraphView<'_> {
+        RoadGraphView { slots: &self.road_slots, roads: self.roads() }
     }
 
     /// The road table and the active roads, with the source they read, for the population's driver and placer.
