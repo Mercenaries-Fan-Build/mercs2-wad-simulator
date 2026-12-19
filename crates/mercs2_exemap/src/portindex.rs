@@ -11,7 +11,10 @@
 //! Each site gets one kind:
 //! * `unported`: inside the arguments of a call whose name starts with `unported`, or in a string
 //!   that holds `[unported]`;
-//! * `stand-in`: in a comment block or string that holds `STAND-IN`;
+//! * `stand-in`: in a comment block or string that holds `STAND-IN`, the address the block opens with (the
+//!   code's convention for the exe function an item is: "`0x5873E0`. STAND-IN: …") and the addresses in each
+//!   sentence that holds `STAND-IN` (a sentence ends at a `.` followed by white space); the block's other
+//!   addresses stay `cites` (or `code` in a string). A STAND-IN sentence that names a helper still labels it;
 //! * `cites`: in a comment (a doc comment names the item it documents, a plain comment the item it
 //!   sits in);
 //! * `code`: a literal or string in the code itself (a table of exe addresses, an error message).
@@ -142,8 +145,39 @@ fn addr_at(b: &[u8]) -> Option<(usize, u32)> {
 struct Block {
     doc: bool,
     text: String,
-    /// (line, va) of each address in it.
-    addrs: Vec<(usize, u32)>,
+    /// (line, va, byte offset in `text`) of each address in it.
+    addrs: Vec<(usize, u32, usize)>,
+}
+
+/// The byte spans of `text` whose addresses are `stand-in`: when `text` holds `STAND-IN`, the first
+/// character after the comment markers (where an address the block opens with starts), and each sentence
+/// that holds `STAND-IN`. A sentence ends at a `.` followed by white space or the end of the text.
+fn stand_in_spans(text: &str) -> Vec<(usize, usize)> {
+    let b = text.as_bytes();
+    let ends_at = |q: usize| b[q] == b'.' && b.get(q + 1).is_none_or(|n| n.is_ascii_whitespace());
+    let mut spans: Vec<(usize, usize)> = text
+        .match_indices("STAND-IN")
+        .map(|(p, m)| {
+            let start = (0..p).rev().find(|&q| ends_at(q)).map_or(0, |q| q + 1);
+            let end = (p + m.len()..b.len()).find(|&q| ends_at(q)).map_or(b.len(), |q| q + 1);
+            (start, end)
+        })
+        .collect();
+    if !spans.is_empty() {
+        if let Some(lead) = b.iter().position(|c| !matches!(c, b'/' | b'!' | b'*' | b'`' | b'"' | b' ' | b'\t' | b'\r' | b'\n')) {
+            spans.push((lead, lead + 1));
+        }
+    }
+    spans
+}
+
+/// `stand-in` for an address at `off` in a STAND-IN sentence of `text`, else `other`.
+fn kind_at(spans: &[(usize, usize)], off: usize, other: Kind) -> Kind {
+    if spans.iter().any(|&(s, e)| (s..e).contains(&off)) {
+        Kind::StandIn
+    } else {
+        other
+    }
 }
 
 /// One open `(`, `[` or `{`, with what opened it.
@@ -194,17 +228,18 @@ pub fn scan_source(text: &str) -> Vec<Site> {
                     if !bl.addrs.is_empty() {
                         match waiting_doc.as_mut() {
                             Some(w) => {
+                                let shift = w.text.len();
                                 w.text.push_str(&bl.text);
-                                w.addrs.extend(bl.addrs);
+                                w.addrs.extend(bl.addrs.into_iter().map(|(l, va, off)| (l, va, off + shift)));
                             }
                             None => waiting_doc = Some(bl),
                         }
                     }
                 } else {
-                    let kind = if bl.text.contains("STAND-IN") { Kind::StandIn } else { Kind::Cites };
+                    let spans = stand_in_spans(&bl.text);
                     let item = path(&stack);
-                    for (l, va) in bl.addrs {
-                        sites.push(Site { va, kind, line: l, item: item.clone() });
+                    for (l, va, off) in bl.addrs {
+                        sites.push(Site { va, kind: kind_at(&spans, off, Kind::Cites), line: l, item: item.clone() });
                     }
                 }
             }
@@ -212,9 +247,9 @@ pub fn scan_source(text: &str) -> Vec<Site> {
     }
     // The documented item is known (or the doc block is inner): emit the waiting doc sites.
     let emit_doc = |w: Block, item: String, sites: &mut Vec<Site>| {
-        let kind = if w.text.contains("STAND-IN") { Kind::StandIn } else { Kind::Cites };
-        for (l, va) in w.addrs {
-            sites.push(Site { va, kind, line: l, item: item.clone() });
+        let spans = stand_in_spans(&w.text);
+        for (l, va, off) in w.addrs {
+            sites.push(Site { va, kind: kind_at(&spans, off, Kind::Cites), line: l, item: item.clone() });
         }
     };
 
@@ -230,10 +265,11 @@ pub fn scan_source(text: &str) -> Vec<Site> {
                 flush_block!();
             }
             let bl = block.get_or_insert(Block { doc, text: String::new(), addrs: Vec::new() });
+            let base = bl.text.len();
             bl.text.push_str(body);
             bl.text.push('\n');
-            for (_, va) in find_addrs(body) {
-                bl.addrs.push((line, va));
+            for (off, va) in find_addrs(body) {
+                bl.addrs.push((line, va, base + off));
             }
             if inner {
                 // An inner doc documents the item it sits in.
@@ -267,7 +303,7 @@ pub fn scan_source(text: &str) -> Vec<Site> {
             flush_block!();
             let mut bl = Block { doc, text: body.to_string(), addrs: Vec::new() };
             for (off, va) in find_addrs(body) {
-                bl.addrs.push((start_line + body[..off].matches('\n').count(), va));
+                bl.addrs.push((start_line + body[..off].matches('\n').count(), va, off));
             }
             line += body.matches('\n').count();
             block = Some(bl);
@@ -322,15 +358,11 @@ pub fn scan_source(text: &str) -> Vec<Site> {
         };
         if let Some(end) = string_end {
             let body = &text[i..end];
-            let kind = if body.contains("[unported]") || in_unported!(&stack) {
-                Kind::Unported
-            } else if body.contains("STAND-IN") {
-                Kind::StandIn
-            } else {
-                Kind::Code
-            };
+            let unported = body.contains("[unported]") || in_unported!(&stack);
+            let spans = stand_in_spans(body);
             let item = path(&stack);
             for (off, va) in find_addrs(body) {
+                let kind = if unported { Kind::Unported } else { kind_at(&spans, off, Kind::Code) };
                 sites.push(Site { va, kind, line: line + body[..off].matches('\n').count(), item: item.clone() });
             }
             line += body.matches('\n').count();
@@ -680,6 +712,44 @@ const KNOWN: u32 = 0x5D_18E1;
                 (0x17BF428, Kind::Cites, 14, "S::pool".into()),
                 (0x5D18E0, Kind::Unported, 17, String::new()),
                 (0x5D18E1, Kind::Code, 18, String::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn stand_in_labels_only_its_own_sentence() {
+        // The shape of game_world.rs's instant_seat_event doc: the block cites helpers, and one sentence,
+        // spread over two lines, says which exe function is stood in for.
+        let src = r#"
+/// The event is posted when the record (`0x5857E0`) has bit 2 (`0x53A23E`), else `0x53A23C`.
+/// The entrance is `0x535CC0`'s. **STAND-IN** (row 20): `0x535CC0` is not ported; a vehicle
+/// with none is taken as `0x535CC0` answering 0. The seat link writes 0 (`0x534A79`).
+fn instant_seat_event() {}
+// The rest pitch from `0x401630`. STAND-IN for 0x548FC0: posts nothing.
+fn rest() { log("STAND-IN 0x548FC1 picked. 0x548FC2 is read"); }
+/// `0x5873E0`. STAND-IN: the arc is not tested.
+/// The weapon is read by `0x585840`.
+fn arc() {}
+"#;
+        let mut got: Vec<(usize, u32, Kind)> = scan_source(src).into_iter().map(|s| (s.line, s.va, s.kind)).collect();
+        got.sort();
+        let got: Vec<(u32, Kind)> = got.into_iter().map(|(_, va, k)| (va, k)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (0x53A23C, Kind::Cites),
+                (0x53A23E, Kind::Cites),
+                (0x5857E0, Kind::Cites),
+                (0x535CC0, Kind::Cites),
+                (0x535CC0, Kind::StandIn),
+                (0x534A79, Kind::Cites),
+                (0x535CC0, Kind::StandIn),
+                (0x401630, Kind::Cites),
+                (0x548FC0, Kind::StandIn),
+                (0x548FC1, Kind::StandIn),
+                (0x548FC2, Kind::Code),
+                (0x5873E0, Kind::StandIn),
+                (0x585840, Kind::Cites),
             ]
         );
     }
