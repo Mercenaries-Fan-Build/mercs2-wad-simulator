@@ -228,7 +228,20 @@ fn is_shell_movie(file: &str) -> bool {
 fn fscommand_hook(host: &Host, script: &Rc<ScriptHost>, strings: &Rc<HashMap<u32, String>>, widget: u64, is_shell: bool) -> FsCommandHook {
     let (host, script, strings) = (host.clone(), script.clone(), strings.clone());
     Rc::new(move |command: &str, argument: &str| {
-        let callback = host.borrow().widgets_ref().get(widget).and_then(|w| w.flash.as_ref()?.callbacks.get(command).copied());
+        // `0x61C250` answers these two by their hash and returns before the scripts' handlers (`0x61C2A2`, `0x61C32E`).
+        let callback = match mercs2_formats::hash::pandemic_hash_m2(command) {
+            // `destinationMarker`
+            0xB0AE_7455 => {
+                host.borrow_mut().set_gps_target(argument);
+                None
+            }
+            // `removeDestinationMarker`
+            0xCC97_306D => {
+                host.borrow_mut().clear_gps_target();
+                None
+            }
+            _ => host.borrow().widgets_ref().get(widget).and_then(|w| w.flash.as_ref()?.callbacks.get(command).copied()),
+        };
         if let Some(callback) = callback {
             script.fire_flash_now(callback, Some(argument.to_string())).map_err(|e| format!("the {command} handler: {e:?}"))?;
         }
