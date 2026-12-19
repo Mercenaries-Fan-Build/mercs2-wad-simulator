@@ -155,6 +155,12 @@ impl BoundarySet {
         self.boundaries.iter().any(|b| b.excludes(point))
     }
 
+    /// Whether some registered boundary holds `point` (the region test `0x45EBB0` the GPS's start test `0x6A55E0` asks
+    /// of each, served by these boundaries' shape).
+    pub fn any_holds(&self, point: [f32; 3]) -> bool {
+        self.boundaries.iter().any(|b| !b.excludes(point))
+    }
+
     /// How many boundaries are registered.
     pub fn len(&self) -> usize {
         self.boundaries.len()
