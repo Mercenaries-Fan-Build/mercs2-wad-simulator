@@ -507,28 +507,16 @@ impl GameRuntime {
         self.havok_game.car_inputs = self.car_inputs(player).unwrap_or_else(|e| panic!("[havok] {e}"));
         // Boats float on this runtime's water and query the ground through the Havok world's terrain
         // cells; their bodies and the awake units' are the Havok world's.
+        // The rings' records of this frame for the physics owner queue `[0x1175038]`, which the step's first substep
+        // dispatches to the owners (`0x413F90`).
+        self.havok_game.owner_queue.car.extend(self.gameplay.take_car_commands());
+        self.havok_game.owner_queue.heli.extend(self.gameplay.take_heli_commands());
         // The seat pump `0x532F80` (`0x4C990C`), which the step runs where the master tick does: after the owner
         // updates (`0x4C98AA`) and before the physics pump's second call (`0x4C9C5B`). Its first loop takes the
-        // link events; its later loops take the rings' records, the cars' commands of this frame going to their
-        // owners' slot `0x437300`, so a command reaches the next frame's step.
+        // link events.
         let guids = self.gameplay.guids().clone();
-        let gameplay = &mut self.gameplay;
-        let mut seat_pump = |havok: &mut mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, world: &World| -> Result<(), String> {
+        let mut seat_pump = |_havok: &mut mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, world: &World| -> Result<(), String> {
             crate::riding::seat_pump(game, world, &guids.borrow()).map_err(|e| format!("[riding] {e}"))?;
-            for rec in gameplay.take_car_commands() {
-                // A tank's go to its owner's slot `0x441900`.
-                let r = if game.tank(rec.target).is_some() { game.tank_command(havok, rec.target, rec.id, rec.payload) } else { game.car_command(havok, rec.target, rec.id, rec.payload) };
-                // A vehicle the port does not build (a motorcycle) and a command it has not ported: said once.
-                if let Err(e) = r {
-                    game.note_unported(e);
-                }
-            }
-            // The helicopter owners' handler `0x4396C0`, then the winch owners' `0x445830`, take their records of the
-            // helicopter ring in the same pump.
-            game.heli_commands(world, havok);
-            for rec in gameplay.take_winch_commands() {
-                game.winch_command(havok, &rec)?;
-            }
             // The HumanStateMachine's event reader (0x4F90C0 at 0x4C9916, after the seat pump), then the AI message
             // ring's logging readers (DEPARTURE: all here, not at their own places in the frame; they only log).
             let g = guids.borrow();
