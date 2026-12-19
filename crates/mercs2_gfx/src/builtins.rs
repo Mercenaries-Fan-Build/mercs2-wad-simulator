@@ -352,6 +352,91 @@ fn clip_attach(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, St
     Ok(made.map_or(Value::Undefined, Value::Clip))
 }
 
+/// `createEmptyMovieClip(name, depth)`.
+fn clip_create_empty(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
+    let clip = clip_of(this)?;
+    let name = p.to_text(&arg(args, 0))?;
+    let depth = to_number(&arg(args, 1)) as i32;
+    Ok(Value::Clip(p.movie.empty_child(clip, &name, depth)?))
+}
+
+/// A colour argument `0xRRGGBB` with an alpha of 0..100.
+fn drawing_color(rgb: &Value, alpha: &Value) -> [u8; 4] {
+    let rgb = to_number(rgb) as i64 as u32;
+    let alpha = match alpha {
+        Value::Undefined => 100.0,
+        a => to_number(a).clamp(0.0, 100.0),
+    };
+    [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, (alpha * 2.55).round() as u8]
+}
+
+fn drawing_point(args: &[Value]) -> (i32, i32) {
+    let twips = |v: Value| (to_number(&v) * 20.0).round() as i32;
+    (twips(arg(args, 0)), twips(arg(args, 1)))
+}
+
+fn drawing<'a>(p: &'a mut Player, this: &Value) -> Result<&'a mut crate::stage::Drawing, String> {
+    let clip = clip_of(this)?;
+    Ok(p.movie.clip_mut(clip)?.drawing.get_or_insert_with(Default::default))
+}
+
+/// `lineStyle(thickness, rgb, alpha, pixelHinting, noScale, capsStyle, jointStyle, miterLimit)`: no thickness, no line.
+fn clip_line_style(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
+    let line = match arg(args, 0) {
+        Value::Undefined => None,
+        t => {
+            let cap = match &*p.to_text(&arg(args, 5))? {
+                "none" => 1,
+                "square" => 2,
+                _ => 0,
+            };
+            let join = match &*p.to_text(&arg(args, 6))? {
+                "bevel" => 1,
+                "miter" => 2,
+                _ => 0,
+            };
+            let miter = match arg(args, 7) {
+                Value::Undefined => 3.0,
+                m => to_number(&m) as f32,
+            };
+            Some(mercs2_formats::gfx_def::Line {
+                width: (to_number(&t).clamp(0.0, 255.0) * 20.0).round() as u16,
+                color: drawing_color(&arg(args, 1), &arg(args, 2)),
+                start_cap: cap,
+                end_cap: cap,
+                join,
+                miter,
+                fill: None,
+                no_close: false,
+            })
+        }
+    };
+    drawing(p, this)?.line_style(line);
+    Ok(Value::Undefined)
+}
+
+fn clip_move_to(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
+    drawing(p, this)?.move_to(drawing_point(args));
+    Ok(Value::Undefined)
+}
+
+fn clip_line_to(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
+    drawing(p, this)?.line_to(drawing_point(args));
+    Ok(Value::Undefined)
+}
+
+/// `beginFill(rgb, alpha)`.
+fn clip_begin_fill(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
+    let color = drawing_color(&arg(args, 0), &arg(args, 1));
+    drawing(p, this)?.begin_fill(mercs2_formats::gfx_def::Fill::Solid(color));
+    Ok(Value::Undefined)
+}
+
+fn clip_end_fill(p: &mut Player, this: &Value, _: &[Value]) -> Result<Value, String> {
+    drawing(p, this)?.end_fill();
+    Ok(Value::Undefined)
+}
+
 fn clip_duplicate(p: &mut Player, this: &Value, args: &[Value]) -> Result<Value, String> {
     let clip = clip_of(this)?;
     let Some((parent, depth)) = p.movie.child_of(clip)? else { return Ok(Value::Undefined) };
@@ -795,6 +880,12 @@ pub fn install(p: &mut Player) {
         ("removeMovieClip", clip_remove),
         ("getNextHighestDepth", clip_next_depth),
         ("hitTest", clip_hit_test),
+        ("createEmptyMovieClip", clip_create_empty),
+        ("lineStyle", clip_line_style),
+        ("moveTo", clip_move_to),
+        ("lineTo", clip_line_to),
+        ("beginFill", clip_begin_fill),
+        ("endFill", clip_end_fill),
     ] {
         method(p, &clip_proto, name, f);
     }
