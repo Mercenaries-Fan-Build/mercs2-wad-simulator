@@ -378,9 +378,9 @@ mod tests {
             })
             .unwrap();
 
-        let time = Time::new(1.0); // dt = 1.0s → one tick crosses the 1.0s interval
+        let time = Time { dt: 1.0, ..Time::default() }; // dt = 1.0s → one tick crosses the 1.0s interval
         tick(&mut pop, &mut world, &time,&[Vec3::ZERO]);
-        // The clock's dt is 1.0 (fixed_dt for 1 Hz); the spawner's countdown 1.0 - 1.0 <= 0 fires.
+        // The clock's dt is 1.0; the spawner's countdown 1.0 - 1.0 <= 0 fires.
         let reqs = pop.take_requests();
         assert_eq!(reqs.len(), 1, "the window spawner fired once");
         assert_eq!(reqs[0].template, PERSON, "the spawner's list chose the unit");
@@ -409,7 +409,7 @@ mod tests {
                 ..SimpleSpawner::default()
             })
             .unwrap();
-        let time = Time::new(1.0); // dt 1.0 would cross the 1.0s interval — IF the spawner were active.
+        let time = Time { dt: 1.0, ..Time::default() }; // dt 1.0 would cross the 1.0s interval — IF the spawner were active.
 
         // Hero far away: the spawner is cached-out — nothing fires no matter how long we wait, and its
         // countdown does not drain.
@@ -451,7 +451,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let time = Time::new(1.0); // dt 1.0 crosses each 1.0s interval → all 29 fire every tick
+        let time = Time { dt: 1.0, ..Time::default() }; // dt 1.0 crosses each 1.0s interval → all 29 fire every tick
 
         // Drive many ticks, draining emitted requests each tick as the runtime caller would.
         for _ in 0..200 {
@@ -494,7 +494,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        tick(&mut pop, &mut world, &Time::new(1.0), &[Vec3::ZERO]);
+        tick(&mut pop, &mut world, &Time { dt: 1.0, ..Time::default() }, &[Vec3::ZERO]);
         assert_eq!(pop.take_requests().len(), 29);
         assert_eq!(pop.live(), 29);
     }
@@ -520,7 +520,7 @@ mod tests {
                 })
                 .unwrap();
         }
-        let time = Time::new(1.0);
+        let time = Time { dt: 1.0, ..Time::default() };
         // Saturate to the cap.
         for _ in 0..10 {
             tick(&mut pop, &mut world, &time,&[Vec3::ZERO]);
@@ -554,7 +554,7 @@ mod tests {
             gate: 0,
             position: Vec3::new(1000.0, 0.0, 0.0),
         });
-        let time = Time::new(60.0);
+        let time = Time::default();
         tick(&mut pop, &mut world, &time,&[Vec3::ZERO]);
         assert_eq!(pop.take_retired(), vec![body]);
     }
@@ -580,7 +580,7 @@ mod tests {
     fn empty_world_tick_is_noop() {
         let mut world = World::new();
         let mut pop = pop_world();
-        let time = Time::new(60.0);
+        let time = Time::default();
         tick(&mut pop, &mut world, &time,&[]);
         assert!(pop.take_requests().is_empty());
         assert!(pop.take_retired().is_empty());
