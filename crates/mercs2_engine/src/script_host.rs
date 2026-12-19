@@ -325,6 +325,9 @@ pub struct GameScriptHost {
     camera_poses: [Option<crate::projection::CameraPose>; CAMERA_OWNERS],
     /// The ground reader lent for the Lua pump in progress ([`Self::lend_ground`]); `None` outside it.
     ground_lent: Option<&'static dyn GroundRead>,
+    /// The Havok world lent for the Lua pump in progress ([`Self::lend_havok`]), which the winch bindings change and the
+    /// ground reads read; `None` outside it.
+    havok_lent: Option<*mut LentHavok<'static>>,
     /// The camera message ring (`0x11C2B68`) as the posts of the scripts and other systems fill it, until the
     /// camera pump takes them ([`Self::take_camera_posts`]).
     camera_posts: Vec<crate::camera_shake::CameraPost>,
@@ -454,6 +457,29 @@ pub trait GroundRead {
     /// `LinkOwner.type_id` = vtable `+0xE0`) of every link of every handle whose broadphase box meets `lo`..`hi`, in the
     /// broadphase's order, each owner once.
     fn owners_in_box(&self, lo: [f32; 3], hi: [f32; 3]) -> Result<Vec<(u32, i32)>, String>;
+}
+
+/// The frame's live Havok world, game side and water lent to one Lua pump to change ([`GameScriptHost::lend_havok`]): the
+/// winch bindings `Object.AttachCargoToWinch` (`0x5D1FE0`) and `Object.DetachCargoFromWinch` (`0x5D21C0`) act on it as the
+/// exe's do inside the call, and the ground reads read it.
+pub struct LentHavok<'a> {
+    pub havok_game: &'a mut crate::havok::HavokGame,
+    pub havok: &'a mut mercs2_physics::hkp::HavokWorld,
+    pub water: &'a crate::water_sim::WaterWorld,
+}
+
+impl GroundRead for LentHavok<'_> {
+    fn surface_height(&self, x: f32, z: f32) -> Result<f32, String> {
+        LentGround { havok_game: self.havok_game, havok: self.havok, water: self.water }.surface_height(x, z)
+    }
+
+    fn owner_links(&self, guid: u32) -> Option<usize> {
+        LentGround { havok_game: self.havok_game, havok: self.havok, water: self.water }.owner_links(guid)
+    }
+
+    fn owners_in_box(&self, lo: [f32; 3], hi: [f32; 3]) -> Result<Vec<(u32, i32)>, String> {
+        LentGround { havok_game: self.havok_game, havok: self.havok, water: self.water }.owners_in_box(lo, hi)
+    }
 }
 
 /// The frame's live Havok ground and water, lent to one Lua pump. The world owns them; this borrows them for the call.
@@ -1322,6 +1348,7 @@ impl GameScriptHost {
             near_far: Vec::new(),
             camera_poses: [None; CAMERA_OWNERS],
             ground_lent: None,
+            havok_lent: None,
             camera_posts: Vec::new(),
             tiny_inits: 0,
             pending_game_states: Vec::new(),
@@ -2622,10 +2649,38 @@ impl GameScriptHost {
         f()
     }
 
+    /// Lends `lent` (the Havok world to change, and the ground) to the host while `f` runs (the Lua pump), as
+    /// [`Self::lend_ground`] lends the ground.
+    pub fn lend_havok<R>(host: &RefCell<Self>, lent: &mut LentHavok<'_>, f: impl FnOnce() -> R) -> R {
+        struct Lent<'a> {
+            host: &'a RefCell<GameScriptHost>,
+        }
+        impl Drop for Lent<'_> {
+            fn drop(&mut self) {
+                self.host.borrow_mut().havok_lent = None;
+            }
+        }
+        // SAFETY: the pointer is stored only while `f` runs and cleared when `f` returns or unwinds; the cfuncs that use it
+        // run only inside `f`, one at a time, and none holds a reference made from it past its own call.
+        let erased = (lent as *mut LentHavok<'_>).cast::<LentHavok<'static>>();
+        host.borrow_mut().havok_lent = Some(erased);
+        let _lent = Lent { host };
+        f()
+    }
+
+    /// The ground reader of the pump in progress: the lent Havok world's, else the lent ground's.
+    fn ground(&self) -> Option<&dyn GroundRead> {
+        match self.havok_lent {
+            // SAFETY: see [`Self::lend_havok`]; the pointer is live while it is set.
+            Some(p) => Some(unsafe { &*p }),
+            None => self.ground_lent,
+        }
+    }
+
     /// The surface height at (x, z) from the lent ground, or `None` (after one log line naming `0x4423A0`) when no ground
     /// is lent: the caller returns no object, never a default height.
     fn lent_surface_height(&self, x: f32, z: f32, caller: &str) -> Result<Option<f32>, String> {
-        match self.ground_lent {
+        match self.ground() {
             Some(ground) => ground.surface_height(x, z).map(Some),
             None => {
                 println!("[drop] {caller}: the ground query 0x4423A0 is not lent to the script pump (no ground to read); no object");
@@ -3432,7 +3487,7 @@ impl EngineHost for GameScriptHost {
     /// lent the owner is unread: one line, and no owner.
     fn object_physics_owner_links(&self, guid: u64) -> Option<usize> {
         let key = u32::try_from(self.resolve_guid(guid)).ok()?;
-        match self.ground_lent {
+        match self.ground() {
             Some(lent) => lent.owner_links(key),
             None => {
                 static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -3597,7 +3652,7 @@ impl EngineHost for GameScriptHost {
         const CLASSES: [i32; 7] = [0, 2, 3, 4, 6, 10, 12];
         const QUERY_CAP: usize = 0x100;
         static LENT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let Some(lent) = self.ground_lent else {
+        let Some(lent) = self.ground() else {
             if !LENT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 println!("[unported] 0x005D4910 Pg.GetObjectsInArea: the physics owners (0x17BF888) are not lent to this pump; no owner is read, nothing is answered");
             }
@@ -3626,7 +3681,7 @@ impl EngineHost for GameScriptHost {
     /// that passes the filter.
     fn objects_of_class_in_sphere(&mut self, class: i32, centre: [f32; 3], radius: f32, filter: Option<&str>) -> Vec<u64> {
         static LENT_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let Some(lent) = self.ground_lent else {
+        let Some(lent) = self.ground() else {
             if !LENT_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 println!("[unported] 0x005D45A0 Pg.FastCollectBuildings: the physics owners (0x17BF888) are not lent to this pump; no class list is read, nothing is answered");
             }
@@ -3699,26 +3754,38 @@ impl EngineHost for GameScriptHost {
         let w = self.winches.as_ref()?.borrow();
         w.winched_by(u32::try_from(self.resolve_guid(guid)).ok()?).map(u64::from)
     }
-    /// `0x5D1FE0`: the cargo's place under the cable is set by the Havok step that follows (DEPARTURE, see
-    /// `crate::havok::HavokGame::winch_updates`); the attach `0x443100` runs here.
+    /// `Object.AttachCargoToWinch` (`0x5D1FE0`) on the lent Havok world ([`crate::havok::HavokGame::winch_attach`]): the
+    /// cargo's GetTransform (`0x665AF0`: its live entity's, else its SceneObject row's), and the cargo's SetTransform
+    /// (`0x6658B0`) to where the binding put it.
     fn winch_attach(&mut self, cargo: u64, owner: u64) {
-        let Some(winches) = self.winches.clone() else { return };
         let (Ok(c), Ok(o)) = (u32::try_from(self.resolve_guid(cargo)), u32::try_from(self.resolve_guid(owner))) else { return };
-        let mut w = winches.borrow_mut();
-        let mercs2_vehicle::winch::Winches { owners, events } = &mut *w;
-        if let Some(winch) = owners.get_mut(&o) {
-            if let Err(why) = winch.attach(c, events) {
-                println!("[winch] Object.AttachCargoToWinch(0x{c:08X}, 0x{o:08X}): refused by 0x443100 ({why:?})");
-            }
+        let Some(p) = self.havok_lent else {
+            println!("[unported] 0x005D1FE0 Object.AttachCargoToWinch(0x{c:08X}, 0x{o:08X}): no Havok world is lent to this pump; nothing is attached");
+            return;
+        };
+        let at = match self.transform_of(cargo) {
+            Some(t) => Some((t.translation, t.rotation)),
+            None => self.guids.borrow().scene_frame(c).map(|(pos, q)| (mercs2_core::glam::Vec3::from(pos), mercs2_core::glam::Quat::from_array(q))),
+        };
+        // SAFETY: see [`Self::lend_havok`]; the pointer is live while it is set and nothing else uses it during this call.
+        let lent = unsafe { &mut *p };
+        match lent.havok_game.winch_attach(lent.havok, c, o, at) {
+            Ok(Some(to)) => self.set_transform(cargo, |pos, _| *pos = to.to_array()),
+            Ok(None) => {}
+            Err(e) => println!("[winch] Object.AttachCargoToWinch(0x{c:08X}, 0x{o:08X}): {e}"),
         }
     }
+    /// `Object.DetachCargoFromWinch` (`0x5D21C0`) on the lent Havok world.
     fn winch_detach(&mut self, owner: u64) {
-        let Some(winches) = self.winches.clone() else { return };
         let Ok(o) = u32::try_from(self.resolve_guid(owner)) else { return };
-        let mut w = winches.borrow_mut();
-        let mercs2_vehicle::winch::Winches { owners, events } = &mut *w;
-        if let Some(winch) = owners.get_mut(&o) {
-            winch.detach(events);
+        let Some(p) = self.havok_lent else {
+            println!("[unported] 0x005D21C0 Object.DetachCargoFromWinch(0x{o:08X}): no Havok world is lent to this pump; nothing is detached");
+            return;
+        };
+        // SAFETY: see [`Self::lend_havok`].
+        let lent = unsafe { &mut *p };
+        if let Err(e) = lent.havok_game.winch_detach(lent.havok, o) {
+            println!("[winch] Object.DetachCargoFromWinch(0x{o:08X}): {e}");
         }
     }
 
