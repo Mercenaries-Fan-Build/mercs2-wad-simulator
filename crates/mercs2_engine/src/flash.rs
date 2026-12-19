@@ -193,13 +193,26 @@ impl Live {
 /// The script host the movies' FSCommand handlers live in.
 pub type Host = Rc<RefCell<GameScriptHost>>;
 
-fn value_of(arg: FlashArg) -> Value {
-    match arg {
+fn value_of(arg: FlashArg, strings: &HashMap<u32, String>) -> Result<Value, String> {
+    Ok(match arg {
         FlashArg::Nil => Value::Undefined,
         FlashArg::Bool(b) => Value::Bool(b),
         FlashArg::Number(n) => Value::Number(n),
         FlashArg::Text(t) => Value::Str(t.into()),
-    }
+        FlashArg::Named(t) => Value::Str(name_text(&t, strings)?.into()),
+    })
+}
+
+/// `s` with its name tokens expanded from the language table (`0x622DE0`).
+fn name_text(s: &str, strings: &HashMap<u32, String>) -> Result<String, String> {
+    use crate::widget_pass::NameKey;
+    crate::widget_pass::expand_names_by(s, &mut |key| {
+        let hash = match key {
+            NameKey::Name(name) => mercs2_formats::hash::pandemic_hash_m2(name),
+            NameKey::Hash(hash) => hash,
+        };
+        Ok(strings.get(&hash).cloned())
+    })
 }
 
 /// Whether a movie file is the shell's, the one `SHELL_MOVIE` requests reach.
@@ -212,15 +225,18 @@ fn is_shell_movie(file: &str) -> bool {
 /// and the functions it has the engine call in this movie (`LTIAudioSFXVolume` for `audioEnter`, …)
 /// run before the movie's next action. The audio page needs that order: its first frame places the
 /// sliders from the values `audioEnter` sets in the frame before it.
-fn fscommand_hook(host: &Host, script: &Rc<ScriptHost>, widget: u64, is_shell: bool) -> FsCommandHook {
-    let (host, script) = (host.clone(), script.clone());
+fn fscommand_hook(host: &Host, script: &Rc<ScriptHost>, strings: &Rc<HashMap<u32, String>>, widget: u64, is_shell: bool) -> FsCommandHook {
+    let (host, script, strings) = (host.clone(), script.clone(), strings.clone());
     Rc::new(move |command: &str, argument: &str| {
         let callback = host.borrow().widgets_ref().get(widget).and_then(|w| w.flash.as_ref()?.callbacks.get(command).copied());
         if let Some(callback) = callback {
             script.fire_flash_now(callback, Some(argument.to_string())).map_err(|e| format!("the {command} handler: {e:?}"))?;
         }
         let invokes = host.borrow_mut().widgets().take_flash_invokes(widget, is_shell);
-        Ok(invokes.into_iter().map(|(name, args)| (name, args.into_iter().map(value_of).collect())).collect())
+        invokes
+            .into_iter()
+            .map(|(name, args)| Ok((name, args.into_iter().map(|a| value_of(a, &strings)).collect::<Result<Vec<_>, String>>()?)))
+            .collect()
     })
 }
 
@@ -377,6 +393,14 @@ impl FlashStage {
         Ok(())
     }
 
+    /// `[+0x1D8]` of a Flash widget: the hash of its movie's name as [`movie_def`] finds the movie.
+    fn swf_hash(&self, host: &Host, widget: u64) -> Option<u32> {
+        let host = host.borrow();
+        let swf = &host.widgets_ref().get(widget)?.flash.as_ref()?.swf;
+        let file = swf.rsplit(['/', '\\']).next().unwrap_or(swf);
+        Some(mercs2_formats::hash::pandemic_hash_m2(file.rsplit_once('.').map_or(file, |(stem, _)| stem)))
+    }
+
     /// The widget showing the shell's movie.
     fn shell_widget(&self, tree: &WidgetTree) -> Option<u64> {
         self.movies.keys().copied().find(|id| tree.get(*id).and_then(|w| w.flash.as_ref()).is_some_and(|f| is_shell_movie(&f.swf)))
@@ -477,7 +501,7 @@ impl FlashStage {
     /// A movie opened for `widget`, with the scripts' FSCommand handlers wired into its player.
     fn open_live(&mut self, host: &Host, script: &Rc<ScriptHost>, widget: u64, file: &str) -> Result<Live, String> {
         let mut live = self.open_movie(file)?;
-        live.player.fscommand_hook = Some(fscommand_hook(host, script, widget, is_shell_movie(file)));
+        live.player.fscommand_hook = Some(fscommand_hook(host, script, &self.strings, widget, is_shell_movie(file)));
         live.setup()?;
         Ok(live)
     }
@@ -511,7 +535,7 @@ impl FlashStage {
                 let live = self.movies.get_mut(&widget).ok_or_else(|| format!("a script drove flash widget {widget}, which holds no movie: {request:?}"))?;
                 match request {
                     FlashRequest::Invoke { name, args } => {
-                        let args: Vec<Value> = args.into_iter().map(value_of).collect();
+                        let args = args.into_iter().map(|a| value_of(a, &self.strings)).collect::<Result<Vec<Value>, String>>()?;
                         live.invoke(&name, &args)?;
                     }
                     FlashRequest::Input { button, action } => live.button(button, action)?,
@@ -547,6 +571,14 @@ impl FlashStage {
                 let (assets, defs) = (&mut self.assets, &mut self.defs);
                 live.player.advance_with((dt * speed) as f64 * 1000.0, &mut |url| movie_def(assets, defs, url))?;
             }
+            // `0x61B6CB`: after the `topbar` movie's advance, the PDA map's driver, on the registered widget's movie.
+            if self.swf_hash(host, id) == Some(crate::pda_map::TOPBAR) {
+                let registered = host.borrow().widgets_ref().pda_map_ref().widget;
+                let strings = self.strings.clone();
+                let player = registered.and_then(|w| self.movies.get_mut(&w)).map(|l| &mut l.player);
+                crate::pda_map::drive(host, player, &mut |name| name_text(name, &strings))?;
+            }
+            let live = self.movies.get_mut(&id).ok_or("a movie vanished mid-frame")?;
             for line in std::mem::take(&mut live.player.traces) {
                 println!("[flash] {line}");
             }
