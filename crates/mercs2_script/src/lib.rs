@@ -430,6 +430,11 @@ pub trait EngineHost {
     fn clear_gps(&mut self, player: u64) {
         let _ = player;
     }
+    /// `SetMinimapOwner(id, guid)` (`0x5B93C0`) on a Minimap widget: a guid the player table holds (`0x423DC0`) takes
+    /// the widget at its `+0x394` (`0x5B9493`), which its GPS fills.
+    fn set_minimap_owner(&mut self, widget: u64, owner: u64) {
+        let _ = (widget, owner);
+    }
     /// `SetFlashPauseMenu` (`0x5BB6C5`) / `RemoveFlashPauseMenu` (`0x5BB79D`): `[0x1175F4C]`, the Flash widget the
     /// pause menu runs in, or none.
     fn set_flash_pause_menu(&mut self, widget: Option<u64>) {
