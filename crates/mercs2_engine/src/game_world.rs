@@ -3095,6 +3095,8 @@ pub struct StreamingWorld {
     round_models: std::collections::BTreeSet<u32>,
     /// The keys of the rounds that have a render object ([`Self::round_model_test`]) and are drawn by [`Self::step_round_visuals`].
     round_nodes: Vec<u32>,
+    /// The winch hooks' drawn entities by their keys ([`Self::step_winch_hooks`]).
+    winch_hook_ents: std::collections::BTreeMap<u32, mercs2_core::Entity>,
     /// The keys with a RuntimeProjectile row (`0x017BED48`), and whether its `+0x9C` has `0x80`, the pool's rounds
     /// ([`Self::round_row`]): what the ModelName deactivate reads of it.
     round_rows: std::collections::BTreeMap<u32, bool>,
@@ -3445,6 +3447,7 @@ impl StreamingWorld {
             spawned_effects: Vec::new(),
             round_models: std::collections::BTreeSet::new(),
             round_nodes: Vec::new(),
+            winch_hook_ents: std::collections::BTreeMap::new(),
             round_rows: std::collections::BTreeMap::new(),
             local_tris: std::collections::HashMap::new(),
             phy2_local: std::collections::HashMap::new(),
@@ -3921,6 +3924,11 @@ impl StreamingWorld {
     /// spawn, R.
     fn gate_visual(&mut self, scene: &mut crate::scene::Scene, key: u32, e: mercs2_core::Entity, model: u32) -> Result<(), String> {
         self.gate_fade(scene, key, e, model)?;
+        self.gate_state(scene, key, e, model)
+    }
+
+    /// The render state of `e` from its render object's constructor (the second half of [`Self::gate_visual`]).
+    fn gate_state(&mut self, scene: &mut crate::scene::Scene, key: u32, e: mercs2_core::Entity, model: u32) -> Result<(), String> {
         self.read_model_machine(model)?;
         // A kit's key draws with the node table its machine was dressed with ([`Self::outfit_state`]); any other
         // model's entity with its model's InitState table.
@@ -9666,7 +9674,68 @@ impl StreamingWorld {
         .map_err(|e| format!("model 0x{model:08X}: {e}"))?;
         self.unit_groups.insert(unit, built.groups);
         crate::havok::built_crash_properties(&m.physics, &mut built.bodies, &crashable).map_err(|e| format!("model 0x{model:08X}: {e}"))?;
+        if records.winch.is_some() {
+            built.hook = self.winch_hook_model()?;
+        }
         Ok(built)
+    }
+
+    /// The winch hook's model for a cable's build (`0x4352B0(0x42740E1B)`, resident by `0x441810` when the archive holds
+    /// it): its physics, its resource box's top and bottom (`+0x2C`, `+0x20`), its resource flags, and the record radius
+    /// `0x517590` gives its key (no SceneObject row, no links: the default distance, the static branch). `None` when the
+    /// archive has no such model or it has no `PHY2`.
+    fn winch_hook_model(&mut self) -> Result<Option<crate::havok::winch::HookModel>, String> {
+        let model = crate::havok::winch::HOOK_MODEL;
+        if !wad::has_model(&self.wad, model) {
+            return Ok(None);
+        }
+        let Some(m) = self.havok_model(model)? else { return Ok(None) };
+        let physics = std::sync::Arc::new(crate::havok::UnitModel { physics: m.physics.clone(), intact: m.intact.clone(), hier: m.hier.clone() });
+        let c = wad::extract_container(&mut self.wad, model)?;
+        let h = mercs2_formats::model_cubeize::parse_model_header(&c).ok_or_else(|| format!("0x004437B0: model 0x{model:08X} has no INFO leaf for its resource's box"))?;
+        Ok(Some(crate::havok::winch::HookModel { physics, top: h.aabb_max[1], bottom: h.aabb_min[1], flags: h.flags, wake: self.grid.scale().record_radius(None, false) }))
+    }
+
+    /// The winch hooks' drawn models (`ws-release1`, the hook's Full render object on its runtime key): each key of
+    /// `hooks` with a render object is drawn in the hook model's bind pose at its RuntimeSceneObject frame; a key no longer
+    /// listed loses its drawn model.
+    pub fn step_winch_hooks(&mut self, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World, hooks: &[u32]) -> Result<(), String> {
+        use mercs2_core::glam::{Quat, Vec3};
+        use mercs2_core::{AnimState, ModelRef, SkinPalette, Transform};
+        let model = crate::havok::winch::HOOK_MODEL;
+        if !hooks.is_empty() {
+            self.hold_round_model(model, crate::worldutil::NodeSource::Model { model, tiny_geometry: false })?;
+        }
+        let gone: Vec<u32> = self.winch_hook_ents.keys().copied().filter(|k| !hooks.contains(k)).collect();
+        for key in gone {
+            if let Some(e) = self.winch_hook_ents.remove(&key) {
+                let _ = world.despawn(e);
+            }
+        }
+        for &key in hooks {
+            let Some(r) = self.guids.borrow().runtime_scene(key).copied().filter(|r| r.render_object != 0) else { continue };
+            let mut t = Transform::from_translation(Vec3::from(r.pos));
+            t.rotation = Quat::from_xyzw(r.quat[0], r.quat[1], r.quat[2], r.quat[3]);
+            match self.winch_hook_ents.get(&key).copied() {
+                Some(e) => {
+                    if let Ok(mut cur) = world.get::<&mut Transform>(e) {
+                        *cur = t;
+                    }
+                }
+                None if scene.has_model(self.scope, model) => {
+                    let rest = scene.model_rest_palette(self.scope, model);
+                    let e = world.spawn((t, ModelRef { model }, AnimState::default(), SkinPalette { mats: rest }));
+                    // The build makes the node itself (`0x84AC20`, `0x471FB0`, `0x443B8A`): no realisation fade.
+                    if scene.has_model_lod(self.scope, model) {
+                        scene.set_entity_constructed_fade(self.scope, e, crate::render_state::wake_radius(r.wake_radius, self.grid.scale().k));
+                    }
+                    self.gate_state(scene, key, e, model)?;
+                    self.winch_hook_ents.insert(key, e);
+                }
+                None => {}
+            }
+        }
+        Ok(())
     }
 
     /// Give `e` the seats `template`'s `SeatLink` records name, each at its node of `model`, and the
