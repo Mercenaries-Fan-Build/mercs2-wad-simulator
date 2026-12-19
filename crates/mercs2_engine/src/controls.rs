@@ -557,12 +557,17 @@ impl Controls {
     }
 
     /// `[Mouse]`'s step, as `FUN_004FD930` saves it.
-    fn mouse_step(&self) -> i32 {
+    pub(crate) fn mouse_step(&self) -> i32 {
         (self.mouse_sensitivity * MOUSE_UNSCALE) as i32
     }
 
+    /// The mouse device's `+0x10` and `+0x14`.
+    pub(crate) fn mouse(&self) -> (bool, f32) {
+        (self.mouse_invert_y, self.mouse_sensitivity)
+    }
+
     /// `[Joystick] Sensitivity`'s step, as `FUN_004FBF20` saves it.
-    fn joy_step(&self) -> i32 {
+    pub(crate) fn joy_step(&self) -> i32 {
         (((self.joy_sensitivity - JOY_OFFSET) * JOY_UNSCALE) as i32).clamp(1, 20)
     }
 
