@@ -14,7 +14,7 @@
 use super::chain::{build_chain, BallSocketChain, ChainBody, ChainInstance, ChainLink, ChainSchema};
 use super::joint_gate::{accumulator, accumulator_words, captured_step, words};
 use super::slab::Slab;
-use super::solver::{export, solve, Accumulator, QueryIn, SchemaRecord};
+use super::solver::{export, solve, Accumulator, ExportTargets, QueryIn, SchemaRecord};
 
 const TABLE: &str = include_str!("gate_data/chain/chain.tsv");
 
@@ -82,7 +82,7 @@ fn the_chain_builds_solves_and_exports_as_the_exe() {
         let schema = vec![SchemaRecord::BallSocketChain(Box::new(built))];
         let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
         solve(&world.solver_info, &step, &schema, &mut acc, &mut elem);
-        export(&world.solver_info, &step, &elem, &schema, &acc, &mut Slab::default(), &mut Slab::default(), &mut chains);
+        export(&world.solver_info, &step, &elem, &schema, &acc, ExportTargets { managers: &mut Slab::default(), joints: &mut Slab::default(), chains: &mut chains });
         let after = words(r[9]);
         for k in 0..n {
             let got: Vec<u32> = accumulator_words(&acc[k + 1]).collect();
