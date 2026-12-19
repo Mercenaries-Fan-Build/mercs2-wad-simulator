@@ -36,8 +36,14 @@ pub enum Send {
 /// A call into the movie of a Flash widget; a widget with no movie takes none (`0x620C38`: `[+0x1E0]` is 0).
 pub type Invoke<'a> = dyn FnMut(u64, &str, &[Value]) -> Result<(), String> + 'a;
 
-/// The owed sends, then each player's GPS update for the frame's `dt`.
+/// The owed sends, then each player's GPS update for the game's step: the frame's `dt`, 0 while the pause or the pda
+/// state stops the world in a game that is not networked (`0x4F5530`; the original's `+0x3A4` holds at 15 through
+/// the PDA, `p3_route_mem_sel.txt`).
 pub fn update(host: &Host, dt: f32, invoke: &mut Invoke) -> Result<(), String> {
+    let dt = {
+        let h = host.borrow();
+        if h.paused() && !h.net().borrow().multiplayer { 0.0 } else { dt }
+    };
     let sends = std::mem::take(&mut host.borrow_mut().gps_sends);
     for send in sends {
         match send {
@@ -109,6 +115,10 @@ fn request(h: &mut GameScriptHost, player: u64, from: [f32; 3], to: [f32; 3]) {
     }
     if to == [0.0; 3] {
         println!("[unported] 0x0042EE10 GPS request of {player:#x} to the origin: the end replaced by the player's view point (x360 0x8243E880: player +4, +0x38); the origin kept");
+    }
+    static GRAPH_NAMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !GRAPH_NAMED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        println!("[unported] 0x004FD9F0 the road graph [0xED5578] build at level load (0x4B9AD7; Road, RoadIntersection and dead-end rows, 0x4FE750, 0x4FE110): the port's graph is empty, so GPS route of {player:#x} is the target alone (owner: pda3)");
     }
     let graph = std::mem::take(&mut h.road_graph);
     let asked = h.player_mut().roster.by_guid_mut(player).map(|p| {
