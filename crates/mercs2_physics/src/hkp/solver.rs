@@ -1157,6 +1157,14 @@ fn joint_result(record: &SchemaRecord, a: &Accumulator, b: &Accumulator, elem: &
     (elem[0], memory)
 }
 
+/// The constraints [`export`] writes its results into: the contact managers' atoms, the joints' and the chains'
+/// runtimes.
+pub struct ExportTargets<'a> {
+    pub managers: &'a mut Slab<ContactManager>,
+    pub joints: &'a mut Slab<Joint>,
+    pub chains: &'a mut Slab<ChainInstance>,
+}
+
 /// `FUN_00A3CE20(si, elemTemp, schemas, accumulators)`, the export (through the thunk `0xA3EA20`):
 /// each contact row's impulse = its elemTemp sum and solverData = f32(f32(rhs·kN) − f32(Jsum·T4)),
 /// with kN = f32(dampDivTau·dt), T4 = f32(numSteps·dt) (`0xA3CE2F`–`0xA3CE89`); each friction record's
@@ -1170,7 +1178,8 @@ fn joint_result(record: &SchemaRecord, a: &Accumulator, b: &Accumulator, elem: &
 /// row's position memory f32(rhs·dt − Jsum·T4) (one store; angular rows, `0xA3D60A`, `0xA3D611`), times the scale of the
 /// last walk for friction (`0xA3D708`) and the motor, whose rhs is first moved by the target it walked (`0xA3D6EB`),
 /// or f32(f32(rhs·kN) − f32(Jsum·T4)) for a ball-and-socket row (`0xA3D2C4`).
-pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord], acc: &[Accumulator], managers: &mut Slab<ContactManager>, joints: &mut Slab<Joint>, chains: &mut Slab<ChainInstance>) -> Vec<ImpulseLimitBreach> {
+pub fn export(si: &SolverInfo, step: &Step, elem: &[f32], schema: &[SchemaRecord], acc: &[Accumulator], targets: ExportTargets<'_>) -> Vec<ImpulseLimitBreach> {
+    let ExportTargets { managers, joints, chains } = targets;
     let dt = ld(step.substep_delta_time);
     let kn = st(ld(si.damp_div_tau) * dt);
     let kf = st(ld(si.damp_div_friction_tau) * dt);
@@ -1449,7 +1458,7 @@ mod tests {
             }
             let mut managers = Slab::default();
             managers.insert(m);
-            export(si, &step, &elem, &schema, &acc, &mut managers, &mut Slab::default(), &mut Slab::default());
+            export(si, &step, &elem, &schema, &acc, ExportTargets { managers: &mut managers, joints: &mut Slab::default(), chains: &mut Slab::default() });
             assert_eq!(managers[0].atom.properties[0].impulse, elem[0]);
         }
     }
