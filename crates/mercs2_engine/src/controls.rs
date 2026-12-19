@@ -169,6 +169,12 @@ pub const PAD_NAMES: [&str; 54] = [
     "Button 31", "Button 32", "Button 33", "EMPTY",
 ];
 pub const PAD_EMPTY: u8 = 0x35;
+/// The controller picture's slot of each pad input (`enterControllerDisplay`'s switch, `0x5C43D6` through
+/// `0x5C57D8` / `0x5C5784`); 0 for an input the picture has no slot for.
+const DISPLAY_SLOT: [u8; PAD_EMPTY as usize] = [
+    10, 10, 12, 12, 14, 14, 16, 16, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 1, 2, 7, 6, 8, 5, 18, 21, 17, 20, 24, 23, 19, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+];
 /// The pad inputs that are the triggers on an XInput pad (`Other Left Stick - Left`/`Right`).
 pub const PAD_LEFT_TRIGGER: u8 = 8;
 pub const PAD_RIGHT_TRIGGER: u8 = 9;
@@ -405,7 +411,8 @@ impl Controls {
             joy_sensitivity: joy_step as f32 * JOY_SCALE + JOY_OFFSET,
             devices: Vec::new(),
             joystick_page: false,
-            pad_staging: [PAD_EMPTY; 25],
+            // `.bss`: 0 until the joystick page fills it (every in-game capture, `q_dr_edad28.txt`).
+            pad_staging: [0; 25],
             pad_backup: [PAD_EMPTY; 25],
             pad_doubles: Vec::new(),
         })
@@ -505,6 +512,28 @@ impl Controls {
         Ok(())
     }
 
+    /// `enterControllerDisplay` (`0x5C41AE..0x5C451E`): every slot of the controller picture to `-`, then
+    /// for each row the slot its staging input names (`0x5C57D8`), with the row's label (`0x00D1E578`;
+    /// one more row while the joystick page is open). The exe's loop runs to row 34 over a name buffer
+    /// filled for 25 rows; rows 25..34 read stack the first loop never wrote (retail defect), taken here
+    /// as an empty name, which names no slot.
+    pub(crate) fn controller_display(&self, reply: &mut Reply) {
+        for slot in 0..26 {
+            reply.invoke("controllerDisplay", vec![FlashArg::Number(slot as f64), FlashArg::Text("-".into())]);
+        }
+        let labelled = if self.joystick_page { 25 } else { 24 };
+        for row in 0..35 {
+            let name = self.pad_staging.get(row).map_or("", |&input| PAD_NAMES.get(input as usize).copied().unwrap_or(""));
+            let label = match row {
+                r if r < labelled && r < ROWS => CONFLICT_TEXT[r],
+                24 if labelled == 25 => ACTION_TEXT[0],
+                _ => "",
+            };
+            let Some(input) = PAD_NAMES[..PAD_EMPTY as usize].iter().position(|n| *n == name) else { continue };
+            reply.invoke("controllerDisplay", vec![FlashArg::Number(DISPLAY_SLOT[input] as f64), FlashArg::Text(label.into())]);
+        }
+    }
+
     /// `FUN_005C3500`: the staging binds back to the pad's layout.
     fn joystick_defaults(&mut self, reply: &mut Reply) -> Result<(), String> {
         let layout = PAD_LAYOUTS[self.device()?.layout];
@@ -550,7 +579,7 @@ impl Controls {
             joy_sensitivity: 10.0 * JOY_SCALE + JOY_OFFSET,
             devices: Vec::new(),
             joystick_page: false,
-            pad_staging: [PAD_EMPTY; 25],
+            pad_staging: [0; 25],
             pad_backup: [PAD_EMPTY; 25],
             pad_doubles: Vec::new(),
         }
