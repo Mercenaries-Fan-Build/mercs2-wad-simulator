@@ -45,6 +45,11 @@ pub struct Record {
     pub subtitles: bool,
     pub autosave: bool,
     pub tutorials: bool,
+    /// `+0x30` joystick sensitivity slider, `+0x33` mouse invert, `+0x34` mouse sensitivity: not read at
+    /// boot; `pauseOpen` and `loadPauseMenuVariables` fill them from the devices.
+    pub joy_sense: u8,
+    pub mouse_invert: bool,
+    pub mouse_sense: u8,
     /// `+0x35` `[Render] Subtitles`, `+0x36` `DetailLevel`, `+0x37` `WaterDetail`, `+0x38` `SkyDetail`.
     pub render_subtitles: bool,
     pub detail: u8,
@@ -194,7 +199,23 @@ pub struct Reply {
     /// Movie functions to call, in order, with their arguments.
     pub invokes: Vec<(&'static str, Vec<FlashArg>)>,
     pub effects: Vec<Effect>,
+    /// Reads of systems the port does not have, for the log.
+    pub unported: Vec<String>,
 }
+
+/// What `loadPauseMenuVariables` reads from the profile manager (`[0x01176054]`) and the network
+/// session (`[0x01176170]`), as all five captures hold them (`b2_dr_profile_fields_vals.txt`):
+/// `+0x10` online 0, `+0xB5` accept 2; session `+0x158` 1 with `[0xDFBD78]` 1 and `[0xDFBD77]` 0;
+/// player 2's name `+0xF0E5` empty.
+const SESSION_ONLINE: bool = false;
+const SESSION_ACCEPT: u8 = 2;
+const SESSION_HOST: bool = true;
+const SESSION_CLIENT: bool = false;
+const SESSION_PLAYER2: &str = "";
+/// `[0x00BEB958]`.
+const MAXIMUM_PROFILES: f64 = 200.0;
+/// `[0x00B9B700]`: a 1..20 step to the slider's 0..100.
+const STEP_TO_SLIDER: f32 = 5.0;
 
 impl Reply {
     pub(crate) fn invoke(&mut self, name: &'static str, args: Vec<FlashArg>) {
@@ -225,6 +246,9 @@ pub struct Options {
     device: Option<Device>,
     /// The control pages.
     controls: crate::controls::Controls,
+    /// `[0x00CFBC19]`: `loadPauseMenuVariables` runs once per arming (`.data` 1; `SetFlashPauseMenu`
+    /// sets it at `0x5BB6CB`).
+    pause_variables_armed: bool,
 }
 
 /// `ShaderLevel` as the exe keeps it: the whole dword tested for non-zero (`0x753842`).
@@ -261,7 +285,13 @@ impl Options {
             preferred_refresh: committed.refresh,
             device: None,
             controls: crate::controls::Controls::load(vz_wad, strings)?,
+            pause_variables_armed: true,
         })
+    }
+
+    /// `SetFlashPauseMenu`'s `0x5BB6CB`.
+    pub fn arm_pause_variables(&mut self) {
+        self.pause_variables_armed = true;
     }
 
     pub fn committed(&self) -> &Record {
@@ -305,6 +335,9 @@ impl Record {
             subtitles: flag("Game", "Subtitles", 1)?,
             autosave: flag("Game", "AutoSave", 1)?,
             tutorials: flag("Game", "Tutorials", 1)?,
+            joy_sense: 0,
+            mouse_invert: false,
+            mouse_sense: 0,
             render_subtitles: flag("Render", "Subtitles", 1)?,
             detail: int("Render", "DetailLevel", 2)? as u8,
             water_detail: level("WaterDetail", 2)?,
@@ -492,6 +525,69 @@ impl Options {
         FlashArg::Text(format!("{} x {}", self.live.width, self.live.height))
     }
 
+    /// `loadPauseMenuVariables` (`0x5C38EB..0x5C418D`): every value of the pause's pages, in the exe's order.
+    fn push_pause_variables(&mut self, reply: &mut Reply) -> Result<(), String> {
+        self.current = self.in_use;
+        let res = self.res_text();
+        reply.invoke("LTIVideoSetResolution", vec![res.clone()]);
+        reply.invoke("LTIVideoSetResolution2", vec![res]);
+        reply.invoke("LTIVideoSetRefresh", vec![num(self.live.refresh)]);
+        reply.invoke("LTIVideoSetRefresh2", vec![num(self.live.refresh)]);
+        reply.invoke("LTIVideoSetVideoViewDistance", vec![num(self.live.view_distance as u32)]);
+        reply.invoke("maximumProfiles", vec![num(MAXIMUM_PROFILES)]);
+        reply.invoke("player2Name", vec![FlashArg::Text(SESSION_PLAYER2.into())]);
+        reply.invoke("multiplayerHost", vec![FlashArg::Bool(SESSION_HOST)]);
+        reply.invoke("multiplayerClient", vec![FlashArg::Bool(SESSION_CLIENT)]);
+        reply.invoke("LTIServerOnline", vec![FlashArg::Bool(SESSION_ONLINE)]);
+        reply.invoke("LTIServerAccept", vec![num(SESSION_ACCEPT)]);
+        reply.unported.push(
+            "0x005C3A5E..0x005C3B80 loadPauseMenuVariables: the profile manager [0x01176054] +0x10/+0xB5 and the network session [0x01176170] +0x158/+0xF0E5 (owners: profile and saves, network) are sent as the captures hold them".into(),
+        );
+        reply.invoke("serverFriendlyFire", vec![FlashArg::Bool(self.committed.friendly_fire)]);
+        self.live.joy_sense = (self.controls.joy_step() * 5) as u8;
+        reply.invoke("LTIGameSensitivity", vec![num(self.live.joy_sense)]);
+        let r = self.live;
+        reply.invoke("LTIInputSetInvertJoystick", vec![FlashArg::Bool(r.joy_invert)]);
+        reply.invoke("LTIInputSetRumble", vec![FlashArg::Bool(r.rumble)]);
+        reply.invoke("LTIGameSetAutosave", vec![FlashArg::Bool(r.autosave)]);
+        reply.invoke("LTIGameSetTutorial", vec![FlashArg::Bool(r.tutorials)]);
+        reply.invoke("LTIvideoSubtitles", vec![FlashArg::Bool(self.committed.subtitles)]);
+        self.live.widescreen = self.current.widescreen();
+        reply.invoke("LTIVideoSetMode", vec![num(self.live.widescreen as u8)]);
+        let r = self.live;
+        reply.invoke("LTIVideoSetGamma", vec![num(r.gamma as u32)]);
+        reply.invoke("LTIVideoSetVsync", vec![num(r.present_immediate as u8)]);
+        for (name, v) in [
+            ("LTIAudioSFXVolume", r.sfx),
+            ("LTIAudioMusicVolume", r.music),
+            ("LTIAudioDialogVolume", r.dialog),
+            ("LTIAudioInVoiceVolume", r.in_voice),
+            ("LTIAudioOutVoiceVolume", r.out_voice),
+        ] {
+            reply.invoke(name, vec![num(v as u8)]);
+        }
+        reply.invoke("LTIVideoSetSwitchOpt1", vec![FlashArg::Bool(r.water_effects)]);
+        reply.invoke("LTIVideoSetSwitchOpt3", vec![num(r.water_detail)]);
+        reply.invoke("LTIVideoSetSwitchOpt7", vec![num(r.sky_detail)]);
+        reply.invoke("LTIVideoSetSwitchOpt4", vec![FlashArg::Bool(r.shadows)]);
+        reply.invoke("LTIVideoSetSwitchOpt5", vec![num(r.model_detail)]);
+        reply.invoke("LTIVideoSetSwitchOpt6", vec![num(r.particle_detail)]);
+        let (invert, _) = self.controls.mouse();
+        self.live.mouse_invert = invert;
+        reply.invoke("LTIControlsMouseInvert", vec![num(2 - invert as u8)]);
+        self.live.mouse_sense = (self.controls.mouse_step() as f32 * STEP_TO_SLIDER) as i32 as u8;
+        reply.invoke("LTIInputSetMouseSense", vec![num(self.live.mouse_sense)]);
+        let r = self.live;
+        reply.invoke("LTIVideoDetail", vec![num(r.detail)]);
+        let aa = AA_TEXT.get(r.fsaa as usize).ok_or_else(|| format!("FSAA {} has no name", r.fsaa))?;
+        reply.invoke("AntiAliasText", vec![FlashArg::Text((*aa).into())]);
+        reply.invoke("setAntiAliasVar", vec![num(r.fsaa)]);
+        reply.invoke("LTISetParticleVar", vec![num(r.particle_detail)]);
+        reply.invoke("LTISetShaderVar", vec![FlashArg::Bool(r.high_shaders)]);
+        reply.invoke("LTIVideoSetSwitchOpt8", vec![FlashArg::Bool(r.motion_blur)]);
+        Ok(())
+    }
+
     /// `FUN_005C0870`.
     fn push_video(&self, reply: &mut Reply) -> Result<(), String> {
         let r = self.live;
@@ -649,6 +745,21 @@ impl Options {
         let truth = || value.is_some_and(|v| v.eq_ignore_ascii_case("true"));
         let number = || atoi(value.unwrap_or(""));
         match (key, value.is_some()) {
+            // `0x5C389A..0x5C418D`: the key alone is compared, so `loadPauseMenuVariables=1` is the same.
+            ("loadPauseMenuVariables", _) => {
+                if self.pause_variables_armed {
+                    self.pause_variables_armed = false;
+                    self.push_pause_variables(&mut reply)?;
+                }
+            }
+            // `0x5C4523..0x5C45BA`.
+            ("pauseOpen", _) => {
+                let (invert, mouse) = self.controls.mouse();
+                self.committed.mouse_invert = invert;
+                self.committed.mouse_sense = (mouse * STEP_TO_SLIDER) as i32 as u8;
+                self.committed.joy_sense = (self.controls.joy_step() * 5) as u8;
+                self.live = self.committed;
+            }
             // Game page.
             ("gameEnter", false) => {
                 self.live = self.committed;
@@ -902,6 +1013,9 @@ pub(crate) mod tests {
             subtitles: false,
             autosave: true,
             tutorials: true,
+            joy_sense: 0,
+            mouse_invert: false,
+            mouse_sense: 0,
             render_subtitles: true,
             detail: 2,
             water_detail: 2,
@@ -936,6 +1050,7 @@ pub(crate) mod tests {
             preferred_refresh: 60,
             device: None,
             controls: crate::controls::Controls::detached(Default::default()),
+            pause_variables_armed: true,
         }
     }
 
@@ -946,6 +1061,19 @@ pub(crate) mod tests {
         o.device = Some(Device { vendor: 0x106B, device: 0, aa_levels: 3, high_shaders: true });
         o.in_use = find_mode(&o.modes, 1600, 900, 0x20, 60).expect("mode");
         o
+    }
+
+    #[test]
+    fn the_pause_pushes_its_values_once_per_arming() {
+        let mut o = attached();
+        o.pause_item_changed("pauseOpen").unwrap();
+        let first = o.pause_item_changed("loadPauseMenuVariables").unwrap();
+        assert_eq!(first.invokes.len(), 40);
+        assert_eq!(first.invokes[0], ("LTIVideoSetResolution", vec![FlashArg::Text("1600 x 900".into())]));
+        assert_eq!(first.invokes[39].0, "LTIVideoSetSwitchOpt8");
+        assert!(o.pause_item_changed("loadPauseMenuVariables=1").unwrap().invokes.is_empty());
+        o.arm_pause_variables();
+        assert_eq!(o.pause_item_changed("loadPauseMenuVariables").unwrap().invokes.len(), 40);
     }
 
     #[test]
