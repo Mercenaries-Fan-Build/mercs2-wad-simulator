@@ -1151,6 +1151,11 @@ impl mercs2_combat::inventory::DropHost for ScriptLoadout<'_> {
 /// The heading of a rotation in degrees, as `0x823BC0` reads it from a quaternion `(x, y, z, w)`:
 /// `atan2(2(xz + yw)/n, 2(z² + w²)/n − 1)` with `n` the squared length, 0 when both terms are 0.
 fn yaw_degrees(q: [f32; 4]) -> f32 {
+    heading(q) * 57.295_78
+}
+
+/// [`yaw_degrees`] in radians, as `0x823BC0` returns it.
+fn heading(q: [f32; 4]) -> f32 {
     let [x, y, z, w] = q;
     let s = 2.0 / (x * x + y * y + z * z + w * w);
     let (zs, ws) = (z * s, w * s);
@@ -1159,7 +1164,7 @@ fn yaw_degrees(q: [f32; 4]) -> f32 {
     if side == 0.0 && ahead == 0.0 {
         return 0.0;
     }
-    f64::from(side).atan2(f64::from(ahead)) as f32 * 57.295_78
+    f64::from(side).atan2(f64::from(ahead)) as f32
 }
 
 /// A step of the primary weapon change ([`GameScriptHost::weapon_switch`]).
@@ -3643,6 +3648,15 @@ impl EngineHost for GameScriptHost {
     fn boundary_transform(&self, guid: u64) -> Option<[f32; 3]> {
         self.position_of(guid)
     }
+    /// `0x00620620`'s reads: the position `object_get_position` reads and the heading `Object.GetYaw` reads, in radians.
+    fn minimap_objective_place(&self, guid: u64) -> Option<([f32; 3], f32)> {
+        let at = self.position_of(guid)?;
+        let quat = match self.transform_of(guid) {
+            Some(t) => t.rotation.to_array(),
+            None => u32::try_from(self.resolve_guid(guid)).ok().and_then(|key| self.guids.borrow().scene_frame(key).map(|(_, q)| q))?,
+        };
+        Some((at, heading(quat)))
+    }
     /// `Pg.GetObjectsInArea` (`0x5D4910`): the physics owners the broadphase box query `0x404480` answers for the box
     /// `centre ± radius` on all three axes (at most 0x100, `0x404480`'s cap), whose class (vtable `+0xE0`,
     /// `LinkOwner.type_id`) is 0, 2, 3, 4, 6, 10 or 12, then the fifth argument's filter (`FUN_005f8330`): a label
@@ -5182,8 +5196,29 @@ impl EngineHost for GameScriptHost {
     fn human_enter_seat(&mut self, human: u64, seat: u64) {
         self.human_seats.insert(human, seat);
     }
+    /// `Human.ForceExitSeatNoSnap(guid)` (`0x5BD1E0`): the immediate exit `0x53AD30(guid, 0)`, no placement and no spot
+    /// test ([`crate::game_world::StreamingWorld::immediate_exit_with`]); a guid in no seat does nothing.
     fn human_exit_seat(&mut self, human: u64) {
         self.human_seats.remove(&human);
+        let Some(stream) = self.stream.clone() else { return };
+        let Ok(r) = u32::try_from(human) else { return };
+        let Ok(mut sw) = stream.try_borrow_mut() else {
+            println!("[riding] 0x005BD249 Human.ForceExitSeatNoSnap({human:#x}): the streaming world is borrowed during the binding; the rider stays seated");
+            return;
+        };
+        let Some(seat) = sw.seat_of_rider(r) else { return };
+        let (veh, code) = (u64::from(sw.seat_vehicle(seat)), Self::seat_code_in(&sw, seat).to_string());
+        let left = match sw.immediate_exit_with(r, false) {
+            Ok(left) => left,
+            Err(e) => {
+                println!("[riding] 0x0053AD30 Human.ForceExitSeatNoSnap({human:#x}): {e}");
+                false
+            }
+        };
+        drop(sw);
+        if left {
+            self.pending_seat_events.push((human, veh, code, "x"));
+        }
     }
     fn human_seat(&self, human: u64) -> u64 {
         self.human_seats.get(&human).copied().unwrap_or(0)
