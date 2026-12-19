@@ -853,6 +853,13 @@ fn pad_edge_slot(host: &dyn EngineHost, code: u8, flag: u8, edge: ButtonEdge) ->
     })
 }
 
+/// `0x4BEAB0(code, &slot, flag)`: the first controller slot whose player may be asked for `code`, whose let-through
+/// mask holds it and whose state has it newly down; the engine's own callers (the pump's start check `0x2485CA0`)
+/// ask it as the `Event.Button` test does.
+pub fn pad_pressed_slot(host: &dyn EngineHost, code: u8, flag: u8) -> Option<u8> {
+    pad_edge_slot(host, code, flag, ButtonEdge::Press)
+}
+
 /// The slot the test's helpers answer with. An `Other` action calls press, release and held in turn; the last one that
 /// answers sets the number.
 fn pad_hit(host: &dyn EngineHost, code: u8, flag: u8, edge: ButtonEdge) -> Option<u8> {
