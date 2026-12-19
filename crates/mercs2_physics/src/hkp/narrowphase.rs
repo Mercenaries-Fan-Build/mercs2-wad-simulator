@@ -1015,6 +1015,90 @@ impl Narrowphase {
             panic!("FUN_008FDA80 0x8FDC59: the entry of entities ({}, {}) answered the ToI time {}; the ToI event 0x92B4D0 is not read", e.a, e.b, output.toi_time);
         }
     }
+
+    /// `0x908C00(entry, input, island)`: an entry of command 2, 4 or 6 calls its agent3 record's slot `+0x18`
+    /// (`dispatcher + 0x16C8 + 0x50·t`). Read in the flying-winch dump: #8 `0x9253C0` and #3/#2 `0x907E70` walk their
+    /// 1n stream ([`filter_one_n`]), #9 `0x925DC0` its child stream ([`filter_list_list`]); #10 holds 0.
+    pub fn update_entry_filter(&self, island: &mut Entities, e: &mut AgentEntry) {
+        if !matches!(e.agent, TopAgent::ShapeList(_) | TopAgent::ListList(_)) {
+            return;
+        }
+        let quality = self.quality_info(e.quality);
+        let Narrowphase { input, filter, .. } = self;
+        let (ca, cb) = (self.body(e.a), self.body(e.b));
+        let (ma, mb) = (island.bodies[e.a].motion.clone(), island.bodies[e.b].motion.clone());
+        let (ta, tb) = (motion_transform(&ma), motion_transform(&mb));
+        let ra = CdBody::root(CdShape::of_root(&ca.shape), &ta, ma.object_radius, ca.collision_filter_info, ca.child_aabbs.as_deref());
+        let rb = CdBody::root(CdShape::of_root(&cb.shape), &tb, mb.object_radius, cb.collision_filter_info, cb.child_aabbs.as_deref());
+        let in3 = In3 { a: &ra, b: &rb, a_t_b: a_inverse_times_b(&ta, &tb), lin: linear_tim_info(&ma, &mb, input.step_info.delta_time) };
+        let ctx = Ctx { input, quality: &quality, filter };
+        let mut mgr = IslandMgr { entities: island, manager: e.manager, cd_a: e.a, cd_b: e.b };
+        match &mut e.agent {
+            TopAgent::ShapeList(stream) => {
+                let CdShape::List(list) = in3.b.shape else { panic!("0x9253C0 on a cdBodyB of shape type {}", in3.b.shape.shape_type()) };
+                filter_one_n(&ctx, &in3, Container::List(list), stream, &mut mgr);
+            }
+            TopAgent::ListList(children) => filter_list_list(&ctx, &in3, children, &mut mgr),
+            TopAgent::Convex(_) | TopAgent::Unported(_) => {}
+        }
+    }
+}
+
+/// An accepted child's slot `+0x18`: a bv-tree child (#3, and #2 on the swapped input, `0x90BA9D`) `0x907E70`, the
+/// 1n walk over the MOPP's mesh; a list-vs-list child (#9) `0x925DC0`; a convex child (#10) and a null one have none.
+fn filter_child(ctx: &Ctx, in3: &In3, agent: &mut Child, mgr: &mut IslandMgr) {
+    match agent {
+        Child::BvTree { flipped: false, stream } => {
+            let CdShape::Mopp(m) = in3.b.shape else { panic!("0x907E70 on a cdBodyB of shape type {}", in3.b.shape.shape_type()) };
+            filter_one_n(ctx, in3, Container::Mesh(&m.mesh), stream, mgr);
+        }
+        Child::BvTree { flipped: true, stream } => {
+            let f = in3.flipped();
+            let CdShape::Mopp(m) = f.b.shape else { panic!("0x907E70 on a flipped cdBodyA of shape type {}", f.b.shape.shape_type()) };
+            filter_one_n(ctx, &f, Container::Mesh(&m.mesh), stream, &mut mgr.flipped());
+        }
+        Child::ListList { stream } => filter_list_list(ctx, in3, stream, mgr),
+        Child::Null | Child::Convex(_) => {}
+    }
+}
+
+/// `0x925DC0` → `0x90BC90` → the walker `0x90B6D0` with the visitor `0x90BB40` over a list-vs-list stream: per entry
+/// the pair's filter as [`new_child`] tests it; refused, the agent is destroyed and the entry dropped (`0x90BC87`);
+/// accepted, [`filter_child`] on the two child cdBodies.
+fn filter_list_list(ctx: &Ctx, in3: &In3, children: &mut Vec<ChildEntry>, mgr: &mut IslandMgr) {
+    let (cont_a, cont_b) = (container(in3.a), container(in3.b));
+    for mut e in std::mem::take(children) {
+        if !ctx.filter.is_collision_enabled(cont_b.collision_filter_info(e.key_b), cont_a.collision_filter_info(e.key_a)) {
+            e.agent.destroy(mgr);
+            continue;
+        }
+        let (child_a, child_b) = (cont_a.child(e.key_a), cont_b.child(e.key_b));
+        let cd_a = CdBody::child(in3.a, child_a.shape(), e.key_a);
+        let cd_b = CdBody::child(in3.b, child_b.shape(), e.key_b);
+        filter_child(ctx, &in3.with(&cd_a, &cd_b), &mut e.agent, mgr);
+        children.push(e);
+    }
+}
+
+/// `0x90BB20` → the walker `0x90B6D0` with the visitor `0x90BA10` over a 1n stream: per entry the collection filter
+/// `0x6AF110` as the stream's creation tests it ([`one_n`]); a refused entry's agent is destroyed (record `+0x04`) and
+/// the entry dropped (the visitor returns its write place, `0x90BB13`); an accepted one [`filter_child`].
+fn filter_one_n(ctx: &Ctx, in3: &In3, cont: Container, stream: &mut Vec<KeyEntry>, mgr: &mut IslandMgr) {
+    for mut e in std::mem::take(stream) {
+        let child = cont.child(e.key);
+        let cd_b = CdBody::child(in3.b, child.shape(), e.key);
+        let key_in3 = in3.with(in3.a, &cd_b);
+        let accept = match filter_info_a(in3.a) {
+            FilterA::Accept => true,
+            FilterA::Info(ia) => ctx.filter.is_collision_enabled(cont.collision_filter_info(e.key), ia),
+        };
+        if !accept {
+            e.agent.destroy(mgr);
+            continue;
+        }
+        filter_child(ctx, &key_in3, &mut e.agent, mgr);
+        stream.push(e);
+    }
 }
 
 /// The 1n PLANE test's predicted distance (`0x90CC3D`..`0x90CC70`): p = f32(((sep.y·lin.y +
