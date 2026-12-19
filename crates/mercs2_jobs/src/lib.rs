@@ -214,7 +214,7 @@ mod tests {
     /// The scaffold link the crate shipped with still holds (core is reachable).
     #[test]
     fn scaffold_links() {
-        let _ = mercs2_core::Time::new(60.0);
+        let _ = mercs2_core::Time::default();
     }
 
     /// The pool sizes to at least one worker, and the recovered Jobtype hashes are present.
