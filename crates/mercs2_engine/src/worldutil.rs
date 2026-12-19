@@ -527,6 +527,8 @@ pub struct TemplateRecords {
     pub crashable: std::collections::BTreeMap<u32, Vec<mercs2_formats::physics_components::Crashable>>,
     /// The road classes' template rows ([`RoadRows`]), which a placed road falls back to (`0x649C00`).
     pub road_rows: RoadRows,
+    /// The road graph's three containers as the templates leave them ([`RoadSlots`]).
+    pub road_slots: RoadSlots,
 }
 
 impl TemplateRecords {
@@ -839,6 +841,7 @@ impl TemplateRecords {
             signatures: we.flags.iter().map(|f| (f.key, f.bits.clone())).collect(),
             crashable: mercs2_formats::physics_components::template_crashable(we)?,
             road_rows: RoadRows::from_worldentity(we)?,
+            road_slots: RoadSlots::from_worldentity(we)?,
         })
     }
 
@@ -1567,6 +1570,91 @@ impl RoadRows {
     /// The row of class `c` for `key`, if this set holds one.
     pub fn get(&self, c: crate::population::RoadContainer, key: u32) -> Option<&[u32]> {
         self.rows.get(&(c, key)).map(|v| v.as_slice())
+    }
+}
+
+/// The C50 tables (`ComponentMap`: probe `0x64A090`, set-or-overwrite `0x64A600` with its grow, remove `0x64A0D0`) of
+/// the three containers the road graph build `0x4FD9F0` walks slot by slot, holding each row: `Road` (`0x17BD8F8`),
+/// `RoadIntersection` (`0x17BE9D8`) and `IntersectionToIntersection` (`0x17BD948`). Their sizes are the captures':
+/// first grow `+0x28` 0x1200, 0x900 and 0x100 slots, pages `+0x10` 0x100, multiplier `0x9E3779B9`. The templates'
+/// rows go in first, then each layer's in record order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoadSlots {
+    pub road: crate::population::ComponentMap<[u32; 10]>,
+    pub intersection: crate::population::ComponentMap<[u32; 31]>,
+    pub links: crate::population::ComponentMap<[u32; 2]>,
+}
+
+impl Default for RoadSlots {
+    fn default() -> Self {
+        fn table<V: Copy + Default>(initial: usize) -> crate::population::ComponentMap<V> {
+            crate::population::ComponentMap { initial, page: 0x100, flags: 0, ..crate::population::ComponentMap::new() }
+        }
+        RoadSlots { road: table(0x1200), intersection: table(0x900), links: table(0x100) }
+    }
+}
+
+/// A row of `N` words, or an error naming the class and key.
+fn row_of<const N: usize>(class: &str, key: u32, words: &[u32]) -> Result<[u32; N], String> {
+    words.try_into().map_err(|_| format!("{class} row of 0x{key:08X}: {} words, not {N}", words.len()))
+}
+
+impl RoadSlots {
+    /// The templates' rows of the three classes, in the worldentity's record order.
+    pub fn from_worldentity(we: &mercs2_formats::worldentity::WorldEntity) -> Result<RoadSlots, String> {
+        use mercs2_formats::worldentity::Payload;
+        let mut out = RoadSlots::default();
+        for class in ["Road", "RoadIntersection", "IntersectionToIntersection"] {
+            for g in we.groups_of(class) {
+                for r in &g.records {
+                    let Payload::Fixed(b) = &r.payload else { return Err(format!("{class}: payload {:?} is not words", r.payload)) };
+                    let words: Vec<u32> = b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+                    for &k in &r.keys {
+                        out.insert(class, k, &words)?;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn insert(&mut self, class: &str, key: u32, words: &[u32]) -> Result<(), String> {
+        match class {
+            "Road" => self.road.insert(key, row_of(class, key, words)?).map(drop),
+            "RoadIntersection" => self.intersection.insert(key, row_of(class, key, words)?).map(drop),
+            _ => self.links.insert(key, row_of(class, key, words)?).map(drop),
+        }
+    }
+
+    /// A layer's records of the three classes (`0x64A600` per record, set-or-overwrite), in record order.
+    pub fn load_block(&mut self, block: &[u8]) -> Result<(), String> {
+        for class in ["Road", "RoadIntersection", "IntersectionToIntersection"] {
+            for (k, words) in mercs2_formats::placement::component_rows(block, class)? {
+                self.insert(class, k, &words)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A destroyed key's rows out of the three tables (`0x64A0D0`).
+    pub fn remove(&mut self, key: u32) -> Result<(), String> {
+        self.road.remove(key)?;
+        self.intersection.remove(key)?;
+        self.links.remove(key)?;
+        Ok(())
+    }
+
+    /// A table's held slots in slot order with their rows.
+    pub fn slots(&self, c: mercs2_ai::road_graph::GraphContainer) -> Vec<(u32, &[u32])> {
+        use mercs2_ai::road_graph::GraphContainer;
+        fn held<const N: usize>(m: &crate::population::ComponentMap<[u32; N]>) -> Vec<(u32, &[u32])> {
+            m.keys.iter().zip(&m.rows).filter(|(&k, _)| k != u32::MAX).map(|(&k, r)| (k, r.as_slice())).collect()
+        }
+        match c {
+            GraphContainer::Road => held(&self.road),
+            GraphContainer::Intersection => held(&self.intersection),
+            GraphContainer::IntersectionToIntersection => held(&self.links),
+        }
     }
 }
 
