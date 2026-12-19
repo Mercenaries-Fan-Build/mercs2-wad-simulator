@@ -290,7 +290,7 @@ fn the_frames_set_in_the_world_are_the_exes() {
     }
 }
 
-fn accumulator(w: &[u32]) -> Accumulator {
+pub(super) fn accumulator(w: &[u32]) -> Accumulator {
     let f = |k: usize| [0, 1, 2, 3].map(|j| f32::from_bits(w[4 * k + j]));
     let kind = match w[0] & 0xFF {
         0 => AccumulatorKind::Dynamic { deactivation_class: w[1] as u8 },
@@ -300,7 +300,7 @@ fn accumulator(w: &[u32]) -> Accumulator {
     Accumulator { kind, matrix_is_identity: (w[0] >> 8) & 0xFF != 0, linear_velocity: f(1), angular_velocity: f(2), inv_inertia_and_mass: f(3), sum_linear_velocity: f(4), rotation: [f(5), f(6), f(7)] }
 }
 
-fn accumulator_words(a: &Accumulator) -> impl Iterator<Item = u32> + '_ {
+pub(super) fn accumulator_words(a: &Accumulator) -> impl Iterator<Item = u32> + '_ {
     [a.linear_velocity, a.angular_velocity, a.inv_inertia_and_mass, a.sum_linear_velocity, a.rotation[0], a.rotation[1], a.rotation[2]].into_iter().flatten().map(f32::to_bits)
 }
 
@@ -323,7 +323,7 @@ fn schema_text(schema: &[SchemaRecord]) -> String {
 }
 
 /// The step of the new-game capture, whose query and solver info the tables ran with.
-fn captured_step() -> (World, Step) {
+pub(super) fn captured_step() -> (World, Step) {
     let mut world = World { current_psi_time: f32::from_bits(0x4263_B9B8), ..World::default() };
     let step = world.step_begin(f32::from_bits(0x3C88_164F), &mut []);
     (world, step)
@@ -365,7 +365,7 @@ fn run(joints: &[Row], accumulators: &str, transforms: &str, fixed: &str) -> [St
     let (text, built) = (schema_text(&schema), runtimes(&held));
     let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
     solve(&world.solver_info, &step, &schema, &mut acc, &mut elem);
-    export(&world.solver_info, &step, &elem, &schema, &acc, &mut Slab::default(), &mut held);
+    export(&world.solver_info, &step, &elem, &schema, &acc, &mut Slab::default(), &mut held, &mut Slab::default());
     let solved = hexes(acc.iter().flat_map(accumulator_words));
     [text, built, solved, hexes(elem.iter().map(|x| x.to_bits())), runtimes(&held)]
 }
