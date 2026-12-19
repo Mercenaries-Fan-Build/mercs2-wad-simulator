@@ -1,0 +1,712 @@
+//! The Minimap's objectives (new file: the list, its three animations and their update are one system of the exe,
+//! `0x0061ECD0..0x00621600`, too large for `widget.rs`). The draw is `mercs2_engine::widget_pass`'s.
+//!
+//! A node (`0x44` bytes, `0x00620830`) lives on the pending list `+0x7E8` from its add until the merge `0x00620710`
+//! puts the pending list in front of the drawn list `+0x7E4`; both are newest first. The name table `+0x1DC` (count)
+//! indexes every node of both lists by its name's hash until the merge frees a node marked for removal.
+
+/// `[0xBEAA2C]`: the `-0.0` a speed is negated from (`0x0061ED93`) and a heading is taken off (`0x0062068C`).
+const NEG_ZERO: f32 = -0.0;
+/// `[0xBEAAD4]` = `0x437F0042`: the alpha's scale to a byte (`0x0061EF2B`).
+const ALPHA_TO_BYTE: f32 = f32::from_bits(0x437F_0042);
+/// `[0xBEAC5C]` = `0x3B80805F`: a byte's scale to 0..1 in the alpha and sonar animations (`0x0061EF04`, `0x005B9E3F`).
+pub const BYTE_TO_UNIT: f32 = f32::from_bits(0x3B80_805F);
+
+/// Node flags `+0x40`.
+pub mod flags {
+    /// The node has a texture (`0x00620960`); without one the draw puts a black square under it.
+    pub const TEXTURED: u8 = 1;
+    /// `bSticky`: drawn outside the radius, pinned to the rim (`0x0061FD52`, `0x006206AA`).
+    pub const STICKY: u8 = 2;
+    /// Set on each pending node by the merge (`0x00620725`).
+    pub const MERGED: u8 = 4;
+    /// `MinimapRemoveObjective` (`0x02483829`): the merge frees it.
+    pub const REMOVE: u8 = 8;
+    /// `bRotate`: turns with the map (`0x0061FD7D`).
+    pub const ROTATE: u8 = 0x10;
+    /// `bOriented`: takes its guid's heading (`0x00620659`).
+    pub const ORIENTED: u8 = 0x20;
+}
+
+/// `0x00620830`'s cap: no node is added while the name table holds `0xBF` (`0x00620897`).
+pub const OBJECTIVE_CAP: usize = 0xBF;
+
+/// What `MinimapAddObjective` (`0x005B96E0`) hands `0x00620830`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjectiveArgs {
+    pub name: u32,
+    pub pos: [f32; 3],
+    /// Bytes r, g, b, a from the low end; `0xFFFFFFFF` when the colour was not read.
+    pub colour: u32,
+    pub size: [f32; 2],
+    pub texture: u32,
+    pub guid: u64,
+    pub sticky: bool,
+    pub rotate: bool,
+    pub oriented: bool,
+    pub layer: i32,
+}
+
+/// One node of `0x00620830`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Objective {
+    /// `+0x00`: bytes r, g, b, a from the low end.
+    pub colour: u32,
+    /// `+0x04..+0x0C`: the place, or the offset from the guid's place.
+    pub pos: [f32; 3],
+    /// `+0x10`, `+0x14`: half width and half height, in viewport units.
+    pub size: [f32; 2],
+    /// `+0x18`: radians.
+    pub angle: f32,
+    /// `+0x1C`, `+0x20`: where `0x00620620` last put it on the screen.
+    pub screen: [f32; 2],
+    /// `+0x24`.
+    pub name: u32,
+    /// `+0x28`: the texture's name hash, 0 for none.
+    pub texture: u32,
+    /// `+0x2C`.
+    pub guid: u64,
+    /// `+0x30`: 1..7; the draw runs layer 7 first.
+    pub layer: i8,
+    /// `+0x3C`: newest first.
+    pub anims: Vec<Anim>,
+    /// `+0x40`: [`flags`].
+    pub flags: u8,
+}
+
+/// An animation (`+0x0C` duration, 0 or less for none; `+0x10` its kind).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Anim {
+    pub duration: f32,
+    pub kind: AnimKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AnimKind {
+    Size(SizeAnim),
+    Alpha(AlphaAnim),
+    Sonar(SonarAnim),
+}
+
+impl AnimKind {
+    /// `+0x10`: what `MinimapUnanimateObjective` names by `size`, `alpha` and `sonar`.
+    pub fn type_id(&self) -> u32 {
+        match self {
+            AnimKind::Size(_) => 0,
+            AnimKind::Alpha(_) => 1,
+            AnimKind::Sonar(_) => 2,
+        }
+    }
+}
+
+/// Vtable `0xBBC900` (`0x38` bytes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SizeAnim {
+    /// `+0x14`, `+0x18`.
+    pub min: [f32; 2],
+    /// `+0x1C`, `+0x20`.
+    pub max: [f32; 2],
+    /// `+0x24`, `+0x28`.
+    pub speed: [f32; 2],
+    /// `+0x2C`.
+    pub one_way: bool,
+    /// `+0x30`, `+0x34`: the node's size at the start, put back by the destructor `0x0061ECF0`.
+    pub saved: [f32; 2],
+}
+
+/// Vtable `0xBBC90C` (`0x38` bytes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlphaAnim {
+    /// `+0x14`.
+    pub min: f32,
+    /// `+0x18`.
+    pub max: f32,
+    /// `+0x1C`.
+    pub speed: f32,
+    /// `+0x20`.
+    pub one_way: bool,
+    /// `+0x24..+0x30`: the node's colour bytes at the start, put back by the destructor `0x0061EE50`.
+    pub saved: [u32; 4],
+    /// `+0x34`.
+    pub alpha: f32,
+}
+
+/// Vtable `0xBBC918` (`0x80` bytes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SonarAnim {
+    /// `+0x14`.
+    pub texture: u32,
+    /// `+0x18`.
+    pub total: i32,
+    /// `+0x1C`: at most 8.
+    pub visible: i32,
+    /// `+0x20`.
+    pub min: f32,
+    /// `+0x24`.
+    pub max: f32,
+    /// `+0x28`.
+    pub delay: f32,
+    /// `+0x2C`, clamped to 0..1.
+    pub alpha_at_min: f32,
+    /// `+0x30`, clamped to 0..1.
+    pub alpha_at_max: f32,
+    /// `+0x34`.
+    pub grow: f32,
+    /// `+0x40..+0x4C`.
+    pub rgba: [f32; 4],
+    /// `+0x50`.
+    pub timer: f32,
+    /// `+0x54`.
+    pub spawned: i32,
+    /// `+0x58`.
+    pub count: i32,
+    /// `+0x5C..+0x78`.
+    pub blips: [f32; 8],
+}
+
+/// What `MinimapAnimateObjectiveSonar` (`0x005B9E90`) hands the constructor `0x0061EF70`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SonarArgs {
+    pub texture: u32,
+    pub total: i32,
+    pub visible: i32,
+    pub min: f32,
+    pub max: f32,
+    pub delay: f32,
+    pub alpha_at_min: f32,
+    pub alpha_at_max: f32,
+    pub grow: f32,
+    pub colour: u32,
+}
+
+/// `[0xB9B664]`.
+const ONE: f32 = 1.0;
+
+/// `0 > v` gives 0, `v > 1` gives 1 (`0x0061EFB5`); a NaN stays, as it does through `clamp`.
+fn clamp_unit(v: f32) -> f32 {
+    v.clamp(0.0, ONE)
+}
+
+fn colour_bytes(c: u32) -> [u32; 4] {
+    [c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF, c >> 24]
+}
+
+impl SonarAnim {
+    /// The binding's zeroed object and the constructor `0x0061EF70`. With no growth and some visible blips the
+    /// blips are laid out from the largest down and every blip counts as spawned (`0x0061F075..0x0061F0AC`); the
+    /// drawn count `+0x58` stays 0.
+    pub fn new(a: SonarArgs) -> SonarAnim {
+        let [r, g, b, al] = colour_bytes(a.colour).map(|v| v as f32 * BYTE_TO_UNIT);
+        let mut s = SonarAnim {
+            texture: a.texture,
+            total: a.total,
+            visible: if a.visible > 8 { 8 } else { a.visible },
+            min: a.min,
+            max: a.max,
+            delay: a.delay,
+            alpha_at_min: clamp_unit(a.alpha_at_min),
+            alpha_at_max: clamp_unit(a.alpha_at_max),
+            grow: a.grow,
+            rgba: [r, g, b, al],
+            timer: 0.0,
+            spawned: 0,
+            count: 0,
+            blips: [0.0; 8],
+        };
+        if s.grow == 0.0 && s.visible > 0 {
+            let step = (s.max - s.min) / s.visible as f32;
+            let mut v = s.max;
+            for i in 0..s.visible as usize {
+                s.blips[i] = v;
+                v -= step;
+            }
+            s.spawned = s.visible;
+            s.total = s.visible;
+        }
+        s
+    }
+
+    /// `qsort` (MSVCR80) of the drawn blips with the comparator `0x0061F3F0` (1 when the second is above the first,
+    /// else 0). At most 8 elements, so the CRT's `shortsort` runs alone: each pass moves the first of the smallest
+    /// to the end, which leaves them largest first.
+    fn sort(&mut self) {
+        let n = self.count.clamp(0, 8) as usize;
+        if n < 2 {
+            return;
+        }
+        let mut hi = n - 1;
+        while hi > 0 {
+            let mut max = 0;
+            for p in 1..=hi {
+                if self.blips[max] > self.blips[p] {
+                    max = p;
+                }
+            }
+            self.blips.swap(max, hi);
+            hi -= 1;
+        }
+    }
+
+    /// The 7-float move `+0x60..+0x7B` to `+0x5C` (`0x0061F153`): the last blip stays.
+    fn shift(&mut self) {
+        self.blips.copy_within(1..8, 0);
+    }
+
+    /// The update `0x0061F0C0`.
+    fn step(&mut self, dt: f32) {
+        if self.count >= 2 {
+            self.sort();
+        }
+        for i in 0..self.count.clamp(0, 8) as usize {
+            self.blips[i] += self.grow * dt;
+        }
+        if self.spawned < self.total {
+            self.timer -= dt;
+            if 0.0 > self.timer {
+                self.spawned += 1;
+                self.timer = self.delay;
+                if self.count >= self.visible {
+                    if self.grow > 0.0 {
+                        self.shift();
+                    }
+                    self.count -= 1;
+                }
+                let v = if self.grow >= 0.0 { self.min } else { self.max };
+                match usize::try_from(self.count).ok().filter(|&i| i < 8) {
+                    Some(i) => self.blips[i] = v,
+                    None => println!(
+                        "[retail-defect] 0x0061F18D the sonar's blip {} is written outside its 8 (visible {}): the exe writes over its own count (catalog 111); not written",
+                        self.count, self.visible
+                    ),
+                }
+                self.count += 1;
+                if self.count >= 2 {
+                    self.sort();
+                }
+            }
+        }
+        if self.count > 0 {
+            while self.blips[0] > self.max {
+                self.count -= 1;
+                self.shift();
+                if self.count <= 0 {
+                    break;
+                }
+            }
+            while self.count > 0 && self.count <= 8 && self.min > self.blips[self.count as usize - 1] {
+                self.count -= 1;
+            }
+        }
+    }
+
+    /// The blips the draw `0x0061F230` shows: each blip's size and alpha, the alpha `(r - min) / (max - min)` of the
+    /// way from the alpha at the largest to the one at the smallest, clamped to 0..1.
+    pub fn drawn(&self) -> Vec<(f32, f32)> {
+        let span = self.alpha_at_min - self.alpha_at_max;
+        let inv = ONE / (self.max - self.min);
+        (0..self.count.clamp(0, 8) as usize)
+            .map(|i| {
+                let r = self.blips[i];
+                let a = (r - self.min) * inv * span + self.alpha_at_max;
+                (r, clamp_unit(a))
+            })
+            .collect()
+    }
+}
+
+impl Anim {
+    /// The update (vtable `+4`).
+    fn step(&mut self, node: &mut NodeFields, dt: f32) {
+        match &mut self.kind {
+            AnimKind::Size(s) => size_step(s, node.size, dt),
+            AnimKind::Alpha(a) => alpha_step(a, node.colour, dt),
+            AnimKind::Sonar(s) => s.step(dt),
+        }
+    }
+
+    /// The destructor (vtable `+0`).
+    fn finish(&self, node: &mut NodeFields) {
+        match &self.kind {
+            AnimKind::Size(s) => *node.size = s.saved,
+            AnimKind::Alpha(a) => *node.colour = (a.saved[3] << 24) | (a.saved[2] << 16) | (a.saved[1] << 8) | a.saved[0],
+            AnimKind::Sonar(_) => {}
+        }
+    }
+}
+
+/// The node fields an animation reads and writes.
+struct NodeFields<'a> {
+    size: &'a mut [f32; 2],
+    colour: &'a mut u32,
+}
+
+/// `0x0061ED20`: each axis grows by its speed; past the largest it starts again from the smallest (one way, growing)
+/// or turns back; under the smallest it starts again from the largest (one way, shrinking) or turns back.
+fn size_step(s: &mut SizeAnim, size: &mut [f32; 2], dt: f32) {
+    let axes = size.iter_mut().zip(s.speed.iter_mut()).zip(s.min.iter().zip(&s.max));
+    for ((v, speed), (&min, &max)) in axes {
+        *v += dt * *speed;
+        if *v > max {
+            if s.one_way && *speed >= 0.0 {
+                *v = min;
+            } else {
+                *speed = NEG_ZERO - speed.abs();
+            }
+        } else if min > *v {
+            if s.one_way && 0.0 > *speed {
+                *v = max;
+            } else {
+                *speed = speed.abs();
+            }
+        }
+    }
+}
+
+/// `0x0061EE90`: the alpha moves by its speed between the two bounds as the size does, and the node's colour is
+/// the saved r, g, b under the alpha's byte (`fistp` with truncation of `alpha * [0xBEAAD4]`).
+fn alpha_step(a: &mut AlphaAnim, colour: &mut u32, dt: f32) {
+    a.alpha += a.speed * dt;
+    if a.alpha > a.max {
+        if a.one_way && a.speed >= 0.0 {
+            a.alpha = a.min;
+        } else {
+            a.alpha = a.max;
+            a.speed = NEG_ZERO - a.speed.abs();
+        }
+    } else if a.min > a.alpha {
+        if a.one_way && 0.0 > a.speed {
+            a.alpha = a.max;
+        } else {
+            a.alpha = a.min;
+            a.speed = a.speed.abs();
+        }
+    }
+    let byte = (f64::from(a.alpha) * f64::from(ALPHA_TO_BYTE)).trunc() as i64 as u32;
+    *colour = (byte << 24) | (a.saved[2] << 16) | (a.saved[1] << 8) | a.saved[0];
+}
+
+impl Objective {
+    /// `0x0061F490`: each animation with a duration loses `dt` of it and ends (its destructor runs) when none is
+    /// left; the rest update.
+    pub fn step_anims(&mut self, dt: f32) {
+        let mut anims = std::mem::take(&mut self.anims);
+        let mut kept = Vec::with_capacity(anims.len());
+        for mut anim in anims.drain(..) {
+            let mut fields = NodeFields { size: &mut self.size, colour: &mut self.colour };
+            if anim.duration > 0.0 {
+                anim.duration -= dt;
+                if anim.duration <= 0.0 {
+                    anim.finish(&mut fields);
+                    continue;
+                }
+            }
+            anim.step(&mut fields, dt);
+            kept.push(anim);
+        }
+        self.anims = kept;
+    }
+
+    /// `0x0061F440(type)`: every animation of the kind ends, in list order.
+    pub fn end_anims_of(&mut self, type_id: u32) {
+        let anims = std::mem::take(&mut self.anims);
+        for anim in anims {
+            if anim.kind.type_id() == type_id {
+                anim.finish(&mut NodeFields { size: &mut self.size, colour: &mut self.colour });
+            } else {
+                self.anims.push(anim);
+            }
+        }
+    }
+
+    /// `0x0061F410`: every animation ends.
+    pub fn end_all_anims(&mut self) {
+        for anim in std::mem::take(&mut self.anims) {
+            anim.finish(&mut NodeFields { size: &mut self.size, colour: &mut self.colour });
+        }
+    }
+
+    /// `0x00620620`: the place is the node's own, offset by its guid's when that guid has one (`0x00665AF0`); an
+    /// oriented node takes `-0.0 - heading` (`0x00823BC0`); then the screen point (`0x00621460`, pinned to the rim
+    /// when sticky).
+    pub fn place(&mut self, place: &dyn Fn(u64) -> Option<([f32; 3], f32)>, project: &dyn Fn(f32, f32, bool) -> [f32; 2]) {
+        let (mut x, mut z) = (self.pos[0], self.pos[2]);
+        if self.guid != 0 {
+            if let Some((at, heading)) = place(self.guid) {
+                x += at[0];
+                z += at[2];
+                if self.flags & flags::ORIENTED != 0 {
+                    self.angle = NEG_ZERO - heading;
+                }
+            }
+        }
+        self.screen = project(x, z, self.flags & flags::STICKY != 0);
+    }
+}
+
+impl SizeAnim {
+    pub fn new(node_size: [f32; 2], min: [f32; 2], max: [f32; 2], one_way: bool, speed: [f32; 2]) -> SizeAnim {
+        SizeAnim { min, max, speed, one_way, saved: node_size }
+    }
+}
+
+impl AlphaAnim {
+    pub fn new(node_colour: u32, min: f32, max: f32, one_way: bool, speed: f32) -> AlphaAnim {
+        let saved = colour_bytes(node_colour);
+        AlphaAnim { min, max, speed, one_way, saved, alpha: saved[3] as f32 * BYTE_TO_UNIT }
+    }
+}
+
+/// The two lists of a Minimap.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Objectives {
+    /// `+0x7E4`, the drawn list, head first.
+    pub active: Vec<Objective>,
+    /// `+0x7E8`, head first.
+    pub pending: Vec<Objective>,
+}
+
+impl Objectives {
+    /// The name table's count `+0x1DC`.
+    pub fn count(&self) -> usize {
+        self.active.len() + self.pending.len()
+    }
+
+    /// `0x00620EB0` (slot body `0x03070000`): the node the name table holds for `name`.
+    pub fn find_mut(&mut self, name: u32) -> Option<&mut Objective> {
+        self.pending.iter_mut().chain(self.active.iter_mut()).find(|o| o.name == name)
+    }
+
+    /// `0x00620830`: a name the table holds is the same node again (its removal mark cleared, its animations kept);
+    /// otherwise a new node at the head of the pending list, unless the table is full. The fields are set, the
+    /// heading cleared, then it is placed (`0x00620620`) and its animations step by 0 (`0x0061F490`). (A texture is
+    /// also asked of the GUI's texture manager, `0x00618760`; the widget pass fetches by hash.)
+    pub fn add(&mut self, a: &ObjectiveArgs, place: &dyn Fn(u64) -> Option<([f32; 3], f32)>, project: &dyn Fn(f32, f32, bool) -> [f32; 2]) {
+        let full = self.count() >= OBJECTIVE_CAP;
+        let node = match self.find_mut(a.name) {
+            Some(node) => {
+                node.flags &= !flags::REMOVE;
+                node
+            }
+            None if full => return,
+            None => {
+                self.pending.insert(
+                    0,
+                    Objective { colour: 0, pos: [0.0; 3], size: [0.0; 2], angle: 0.0, screen: [0.0; 2], name: a.name, texture: 0, guid: 0, layer: 7, anims: Vec::new(), flags: 0 },
+                );
+                &mut self.pending[0]
+            }
+        };
+        node.name = a.name;
+        node.pos = a.pos;
+        node.size = a.size;
+        node.texture = a.texture;
+        node.colour = a.colour;
+        node.guid = a.guid;
+        let keep = node.flags & !(flags::TEXTURED | flags::STICKY | flags::ROTATE | flags::ORIENTED);
+        node.flags = keep
+            | if a.texture != 0 { flags::TEXTURED } else { 0 }
+            | if a.sticky { flags::STICKY } else { 0 }
+            | if a.rotate { flags::ROTATE } else { 0 }
+            | if a.oriented { flags::ORIENTED } else { 0 };
+        node.angle = 0.0;
+        node.layer = a.layer.clamp(1, 7) as i8;
+        node.place(place, project);
+        node.step_anims(0.0);
+    }
+
+    /// `MinimapRemoveObjective`'s `0x00620E60` (slot body `0x024837C0`): the node is marked; the merge frees it.
+    pub fn remove(&mut self, name: u32) {
+        if let Some(node) = self.find_mut(name) {
+            node.flags |= flags::REMOVE;
+        }
+    }
+
+    /// The part of the update `0x00620280` that walks the drawn list (`0x0062057A`): each node is placed and its
+    /// animations step.
+    pub fn update(&mut self, dt: f32, place: &dyn Fn(u64) -> Option<([f32; 3], f32)>, project: &dyn Fn(f32, f32, bool) -> [f32; 2]) {
+        for node in &mut self.active {
+            node.place(place, project);
+            node.step_anims(dt);
+        }
+    }
+
+    /// The list part of `0x00620710`: every pending node is marked merged and the pending list goes in front of the
+    /// drawn one; then each node marked for removal leaves the lists and the name table, its animations ending.
+    pub fn merge(&mut self) {
+        if !self.pending.is_empty() {
+            let mut list = std::mem::take(&mut self.pending);
+            for node in &mut list {
+                node.flags |= flags::MERGED;
+            }
+            list.append(&mut self.active);
+            self.active = list;
+        }
+        self.active.retain(|node| node.flags & flags::REMOVE == 0);
+    }
+
+    /// The draw's order (`0x0061FD10`): layer 7 down to 1, each in list order.
+    pub fn draw_order(&self) -> impl Iterator<Item = &Objective> {
+        (1..=7i8).rev().flat_map(move |layer| self.active.iter().filter(move |o| o.layer == layer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(name: u32) -> ObjectiveArgs {
+        ObjectiveArgs { name, pos: [1.0, 2.0, 3.0], colour: 0xFF00_80FF, size: [3.0, 3.0], texture: 0, guid: 0, sticky: true, rotate: false, oriented: false, layer: 7 }
+    }
+
+    fn no_place(_: u64) -> Option<([f32; 3], f32)> {
+        None
+    }
+
+    fn at(x: f32, z: f32, _: bool) -> [f32; 2] {
+        [x, z]
+    }
+
+    /// `0x00620830` then `0x00620710`: a new node waits on the pending list, is drawn after the merge, newest first;
+    /// a removed one leaves at the next merge, and a re-add before it keeps the node.
+    #[test]
+    fn nodes_are_drawn_after_the_merge_newest_first() {
+        let mut o = Objectives::default();
+        o.add(&args(1), &no_place, &at);
+        o.add(&args(2), &no_place, &at);
+        assert!(o.active.is_empty());
+        assert_eq!(o.count(), 2);
+        o.merge();
+        assert_eq!(o.active.iter().map(|n| n.name).collect::<Vec<_>>(), [2, 1]);
+        assert!(o.active.iter().all(|n| n.flags & flags::MERGED != 0));
+        o.remove(1);
+        o.add(&args(1), &no_place, &at);
+        o.merge();
+        assert_eq!(o.count(), 2, "the re-add cleared the mark");
+        o.remove(2);
+        o.merge();
+        assert_eq!(o.active.iter().map(|n| n.name).collect::<Vec<_>>(), [1]);
+    }
+
+    /// The cap `0xBF` (`0x00620897`): the table's count includes nodes marked for removal until the merge.
+    #[test]
+    fn the_table_holds_at_most_0xbf() {
+        let mut o = Objectives::default();
+        for n in 0..0xC0u32 {
+            o.add(&args(n + 1), &no_place, &at);
+        }
+        assert_eq!(o.count(), OBJECTIVE_CAP);
+    }
+
+    /// `0x00620620`: a guid's place offsets the node's; the screen point comes from the projection, pinned when sticky.
+    #[test]
+    fn a_guid_node_is_placed_from_its_guid() {
+        let mut o = Objectives::default();
+        let a = ObjectiveArgs { guid: 7, oriented: true, ..args(1) };
+        o.add(&a, &|g| (g == 7).then_some(([10.0, 0.0, 20.0], 0.5)), &|x, z, pin| [x + if pin { 100.0 } else { 0.0 }, z]);
+        let n = &o.pending[0];
+        assert_eq!(n.screen, [111.0, 23.0]);
+        assert_eq!(n.angle.to_bits(), (-0.5f32).to_bits());
+    }
+
+    /// `0x0061ED20` with `0x0061ECF0`: a two-way size bounces at the bounds; ending it puts the size back.
+    #[test]
+    fn a_size_animation_bounces_and_restores() {
+        let mut o = Objectives::default();
+        o.add(&args(1), &no_place, &at);
+        let n = &mut o.pending[0];
+        n.end_anims_of(0);
+        let s = SizeAnim::new(n.size, [2.0, 2.0], [4.0, 4.0], false, [10.0, 10.0]);
+        n.anims.insert(0, Anim { duration: 0.0, kind: AnimKind::Size(s) });
+        n.step_anims(0.2);
+        assert_eq!(n.size, [5.0, 5.0]);
+        let AnimKind::Size(s) = &n.anims[0].kind else { unreachable!() };
+        assert_eq!(s.speed, [-10.0, -10.0]);
+        n.end_anims_of(0);
+        assert_eq!(n.size, [3.0, 3.0]);
+        assert!(n.anims.is_empty());
+    }
+
+    /// `0x0061EE90`: the alpha byte is `trunc(alpha * 255.00101)` over the saved colour; a duration ends it.
+    #[test]
+    fn an_alpha_animation_writes_the_byte_and_ends_with_its_duration() {
+        let mut o = Objectives::default();
+        o.add(&args(1), &no_place, &at);
+        let n = &mut o.pending[0];
+        let a = AlphaAnim::new(n.colour, 0.0, 1.0, false, -0.5);
+        n.anims.insert(0, Anim { duration: 1.0, kind: AnimKind::Alpha(a) });
+        n.step_anims(0.5);
+        let AnimKind::Alpha(a) = &n.anims[0].kind else { unreachable!() };
+        let want = (f64::from(a.alpha) * f64::from(ALPHA_TO_BYTE)).trunc() as u32;
+        assert_eq!(n.colour, (want << 24) | 0x0000_80FF);
+        n.step_anims(0.5);
+        assert!(n.anims.is_empty());
+        assert_eq!(n.colour, 0xFF00_80FF);
+    }
+
+    /// `0x0061F0C0`: blips are born at the smallest size every `delay`, grow, are kept largest first, and leave past
+    /// the largest; at most `visible` are drawn.
+    #[test]
+    fn sonar_blips_are_born_grow_and_leave() {
+        let mut s = SonarAnim::new(SonarArgs { texture: 1, total: 999_999, visible: 2, min: 4.0, max: 32.0, delay: 0.5, alpha_at_min: 1.0, alpha_at_max: 1.0, grow: 32.0, colour: 0xFFFF_FFFF });
+        s.step(0.25);
+        assert_eq!((s.count, s.blips[0]), (1, 4.0));
+        s.step(0.25);
+        s.step(0.25);
+        assert_eq!(s.count, 1, "the timer reached 0, which is not below it");
+        s.step(0.25);
+        assert_eq!(s.count, 2);
+        assert!(s.blips[0] > s.blips[1]);
+        for _ in 0..40 {
+            s.step(0.25);
+            assert!(s.count <= 2);
+            assert!(s.drawn().iter().all(|&(r, _)| r <= 32.0));
+        }
+    }
+
+    /// `0x0061EF70`: with no growth the blips are laid out and all spawned, but none is drawn.
+    #[test]
+    fn a_still_sonar_draws_nothing() {
+        let s = SonarAnim::new(SonarArgs { texture: 1, total: 4, visible: 2, min: 2.0, max: 8.0, delay: 1.0, alpha_at_min: 0.0, alpha_at_max: 1.0, grow: 0.0, colour: 0xFFFF_FFFF });
+        assert_eq!((s.spawned, s.total, s.count), (2, 2, 0));
+        assert_eq!(&s.blips[..2], &[8.0, 5.0]);
+        assert!(s.drawn().is_empty());
+    }
+
+    /// The original's vz capture (`runs/menus/gps_route_vz/1219_160729`, dump at 12 s; `ws-pda5/p5_mm_obj.txt`,
+    /// `p5_mm_node1.txt`, `p5_mm_node2.txt`, `p5_slot2.txt`, `p5_ent_b3651.txt`): the Minimap `[0xEDB21C]` holds two
+    /// objectives, the GPS beacon (no guid) and a mission objective on guid `0xB3651` (offset `(0, 2, 0)` from its
+    /// SceneObject row). Both are sticky; their screen points `+0x1C/+0x20` come out bit for bit from the widget's
+    /// centre, radius, rotation, focus and range and the slot's scale.
+    #[test]
+    fn the_vz_capture_places_its_two_objectives() {
+        let frame = crate::widget::MinimapFrame { centre: [1641.0, 868.5], radius: 50.0, scale: 2.25, aspect: 1.0 };
+        // `+0x190..+0x198` (the owner's `+0x170` is (66, -36.48, 206)), `+0x148`.
+        let focus = [f32::from_bits(0x4280_AA49), f32::from_bits(0xC20D_FC9A), f32::from_bits(0x434B_F8FC)];
+        let rotation = f32::from_bits(0x3F30_32CB);
+        let project = |x: f32, z: f32, pin: bool| frame.project(focus, 150.0, rotation, x, z, pin).0;
+        let mut o = Objectives::default();
+        let gps = ObjectiveArgs { name: 0x9B05_7595, pos: [-200.0, 0.0, 164.0], colour: 0xFFFF_FFFF, size: [10.666667; 2], texture: 0x8E95_AED8, guid: 0, sticky: true, rotate: false, oriented: false, layer: 4 };
+        let mission = ObjectiveArgs { name: 0xC074_5706, pos: [0.0, 2.0, 0.0], colour: 0xFF00_C8FF, size: [10.666667; 2], texture: 0x58AD_0AD8, guid: 0xB3651, sticky: true, rotate: false, oriented: false, layer: 5 };
+        let row = [f32::from_bits(0xC4B8_BB49), f32::from_bits(0xC20D_AA80), f32::from_bits(0x4527_56B5)];
+        let place = |g: u64| (g == 0xB3651).then_some((row, 0.0));
+        o.add(&mission, &place, &project);
+        o.add(&gps, &place, &project);
+        o.merge();
+        let got: Vec<_> = o.active.iter().map(|n| (n.name, n.screen.map(f32::to_bits), n.flags & 7, n.layer, n.size[0].to_bits())).collect();
+        assert_eq!(
+            got,
+            [(0x9B05_7595, [0x44D6_EA7B, 0x446E_DA68], 7, 4, 0x412A_AAAB), (0xC074_5706, [0x44DA_FABE, 0x444F_C187], 7, 5, 0x412A_AAAB)]
+        );
+    }
+
+    /// The draw's order: layer 7 first, list order inside a layer.
+    #[test]
+    fn the_draw_runs_layer_seven_first() {
+        let mut o = Objectives::default();
+        o.add(&ObjectiveArgs { layer: 4, ..args(1) }, &no_place, &at);
+        o.add(&ObjectiveArgs { layer: 9, ..args(2) }, &no_place, &at);
+        o.add(&ObjectiveArgs { layer: 4, ..args(3) }, &no_place, &at);
+        o.merge();
+        assert_eq!(o.draw_order().map(|n| n.name).collect::<Vec<_>>(), [2, 3, 1]);
+    }
+}
