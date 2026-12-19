@@ -755,14 +755,16 @@ impl Narrowphase {
     /// Not ported, each a hard error: t = 1, the agent2 bridge (`0x8D20E0`), whose flip
     /// `FUN_00909000` reads from the agent2 record (`0x90904F`); every agent3 type but #8, #9 and #10.
     pub fn create_entry(&mut self, island: &mut Entities, track: &mut Vec<AgentEntry>, a: usize, b: usize) -> usize {
+        // The caller's collision input +0x10 is info[v − 1] +0x10 of the unswapped pair (0x8F7157, 0x8F7D77).
+        let continuous = self.quality_info(self.pair_quality(a, b)).use_continuous_physics != 0;
         let (ca, cb) = (self.body(a), self.body(b));
         let (ta, tb) = (ca.shape.shape_type(), cb.shape.shape_type());
-        let t = agent3_type(ta, tb);
+        let t = agent3_type(continuous, ta, tb);
         if t == AGENT_BRIDGE {
             panic!("FUN_00909000: shape types ({ta}, {tb}) dispatch to agent3 #1, the bridge 0x8D20E0 to the agent2 table +0x1A0, whose isFlipped byte (0x90904F) and agents are not ported");
         }
         let flip = agent3_record(t).flip == FLIP;
-        let t = if flip { agent3_type(tb, ta) } else { t };
+        let t = if flip { agent3_type(continuous, tb, ta) } else { t };
         for h in [a, b] {
             let r = island.bodies[h].material.response_type;
             if r != RESPONSE_SIMPLE_CONTACT {
@@ -1512,7 +1514,7 @@ fn new_child(ctx: &Ctx, in3: &In3, cont_a: Container, cont_b: Container) -> Chil
 /// (`site`).
 fn new_agent(ctx: &Ctx, in3: &In3, site: &str, cmd5_site: &str) -> Child {
     let (ta, tb) = (in3.a.shape.shape_type(), in3.b.shape.shape_type());
-    let t = agent3_type(ta, tb);
+    let t = agent3_type(ctx.quality.use_continuous_physics != 0, ta, tb);
     let r = agent3_record(t);
     let flip = r.flip == FLIP;
     if flip && r.sep_normal != 0 {
