@@ -243,7 +243,9 @@ pub struct FlashStage {
     defs: HashMap<String, Rc<MovieDef>>,
     movies: BTreeMap<u64, Live>,
     /// The FSCommands the engine answers itself, by `FUN_0060DE80` and `FUN_00614540`.
-    commands: Vec<(String, String)>,
+    commands: Vec<(u64, String, String)>,
+    /// The movies' playing cues by name, for their `Sound.Stop`.
+    cues: HashMap<String, crate::audio::CueHandle>,
     /// Where each widget's movie last drew in play, to log a movie once per place.
     placed: BTreeMap<u64, [f32; 4]>,
     /// What each Minimap widget's update (`0x620280`) has sent its movie.
@@ -273,6 +275,11 @@ const MINIMAP_OFFSET: [f32; 2] = [35.0, 40.0];
 /// `[0xB97744]`: the squared distance the focus must move from the last point sent.
 const MINIMAP_MOVE_SQ: f32 = 4.0;
 
+/// The name `preopComplete` is told: what follows the first comma, else nothing (`0x616AB2..0x616B05`).
+pub fn preoperation_name(argument: &str) -> &str {
+    argument.split_once(',').map_or("", |(_, name)| name)
+}
+
 /// The commands [`FlashStage::take_commands`] hands over.
 const ENGINE_COMMANDS: [&str; 8] = [
     "onlineLTIIsConnected",
@@ -301,7 +308,7 @@ impl FlashStage {
         let strings = Rc::new(assets.strings(language)?);
         let font = if language == "russian" { "fonts_ru" } else { "fonts_enext" };
         let fonts = Rc::new(FontLib::from_movie(&read_movie(&mut assets, font)?)?);
-        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new() })
+        Ok(FlashStage { assets, fonts, strings, defs: HashMap::new(), movies: BTreeMap::new(), commands: Vec::new(), cues: HashMap::new(), placed: BTreeMap::new(), minimaps: BTreeMap::new(), turns: BTreeMap::new() })
     }
 
     /// `FUN_00620280`'s sends to the movie of each Minimap widget: the first movie child of its parent
@@ -374,9 +381,46 @@ impl FlashStage {
         self.movies.get_mut(&id).ok_or("the shell's movie vanished")?.invoke(name, args)
     }
 
-    /// The FSCommands this frame that are the engine's to answer.
-    pub fn take_commands(&mut self) -> Vec<(String, String)> {
+    /// The FSCommands this frame that are the engine's to answer, each with the widget whose movie sent it.
+    pub fn take_commands(&mut self) -> Vec<(u64, String, String)> {
         std::mem::take(&mut self.commands)
+    }
+
+    /// The movies' sound FSCommands, which `FUN_0061C250` plays by the hash of their argument.
+    pub fn sound(&mut self, host: &Host, command: &str, cue: &str) {
+        let audio = host.borrow().audio();
+        let mut audio = audio.borrow_mut();
+        match command {
+            "Sound.Stop" => {
+                if let Some(handle) = self.cues.remove(cue) {
+                    audio.stop_sound(handle);
+                }
+            }
+            _ => {
+                // A refused cue is recorded by the engine (`AudioEngine::unplayed`).
+                let hash = audio.cue_hash(cue);
+                if let Ok(handle) = audio.cue_sound(hash, None) {
+                    self.cues.insert(cue.to_string(), handle);
+                }
+            }
+        }
+    }
+
+    /// Answer the engine's commands of the movies during play: the sounds, and `preoperation`
+    /// (`FUN_00616A90`: `"<operation>,<name>"`, then `preopComplete(true, name)` lets the movie go on).
+    pub fn answer_play_commands(&mut self, host: &Host) -> Result<(), String> {
+        for (widget, command, argument) in self.take_commands() {
+            match command.as_str() {
+                c if c.starts_with("Sound.") => self.sound(host, c, &argument),
+                "preoperation" => {
+                    let name = preoperation_name(&argument).to_string();
+                    let live = self.movies.get_mut(&widget).ok_or_else(|| format!("preoperation({argument}): widget {widget} holds no movie"))?;
+                    live.invoke("preopComplete", &[Value::Bool(true), Value::Str(name.into())])?;
+                }
+                other => println!("[unported] {other}({argument}) from the movie of widget {widget}: its engine answer during play (0x0060DE80 / 0x00614540, owner: profile and saves)"),
+            }
+        }
+        Ok(())
     }
 
     pub fn images(&mut self) -> &mut WadImages {
@@ -482,7 +526,7 @@ impl FlashStage {
             for (command, argument) in std::mem::take(&mut live.player.fscommands) {
                 println!("[flash] fscommand {command}({argument})");
                 if ENGINE_COMMANDS.contains(&command.as_str()) {
-                    self.commands.push((command, argument));
+                    self.commands.push((id, command, argument));
                 }
             }
         }
