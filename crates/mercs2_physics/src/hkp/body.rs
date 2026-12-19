@@ -616,12 +616,17 @@ impl BuiltBody {
     /// hkpRigidBody::setCenterOfMassLocal `0x8D5290`: the motion's slot 11 (`0x8DF3C0` → `0x896A40`), then
     /// `FUN_008D4D10` on the shape (objectRadius; the penetration depth is not recomputed).
     pub fn set_center_of_mass_local(&mut self, com: Vec4) -> Result<(), String> {
-        set_center_of_mass_in_local(&mut self.body.motion, com);
-        if let Some(s) = &self.shape {
-            self.body.motion.object_radius = extents_and_radius(s, &self.body.motion)?.1;
-        }
-        Ok(())
+        set_center_of_mass(&mut self.body.motion, self.shape.as_ref(), com)
     }
+}
+
+/// hkpRigidBody::setCenterOfMassLocal `0x8D5290` on the motion of a body of `shape`.
+pub fn set_center_of_mass(motion: &mut Motion, shape: Option<&BodyShape>, com: Vec4) -> Result<(), String> {
+    set_center_of_mass_in_local(motion, com);
+    if let Some(s) = shape {
+        motion.object_radius = extents_and_radius(s, motion)?.1;
+    }
+    Ok(())
 }
 
 /// `0x896A40(com, motionState)`: d = f32(com − comLocal) on four lanes, comLocal = com, r = d turned by the
@@ -739,21 +744,57 @@ pub(crate) fn dynamic_motion_is_sphere(inertia: &[[f32; 4]; 3]) -> bool {
 }
 
 /// The cinfo `FUN_00418320` fills and the ctor `FUN_008D5570` reads.
-struct Cinfo {
-    filter_info: u32,
-    shape: Option<BodyShape>,
-    position: Vec4,
-    rotation: [f32; 4],
-    inertia: [[f32; 4]; 3],
-    com: Vec4,
-    mass: f32,
-    angular_damping: f32,
-    friction: f32,
-    max_linear_velocity: f32,
-    max_angular_velocity: f32,
+pub struct Cinfo {
+    /// `+0x00`, `+0x04`, `+0x10`, `+0x20`.
+    pub filter_info: u32,
+    pub shape: Option<BodyShape>,
+    pub position: Vec4,
+    pub rotation: [f32; 4],
+    /// `+0x50`, `+0x80`, `+0x90`.
+    pub inertia: [[f32; 4]; 3],
+    pub com: Vec4,
+    pub mass: f32,
+    /// `+0x94`, `+0x98`, `+0x9C`, `+0xA0`, `+0xA4`, `+0xA8`.
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub friction: f32,
+    pub restitution: f32,
+    pub max_linear_velocity: f32,
+    pub max_angular_velocity: f32,
     /// `+0xB0` motionType.
-    motion_type: u8,
-    quality: i8,
+    pub motion_type: u8,
+    /// `+0xB3`.
+    pub quality: i8,
+}
+
+impl Cinfo {
+    /// The constructor `0x8D4AD0`: at the origin, unturned, the identity inertia, mass 1, damping 0 and `[0xB58A24]`,
+    /// friction `[0xB1499C]`, restitution `[0xB58A20]`, both limits `[0xB58A1C]`, motion type 1, quality 0.
+    pub fn new() -> Cinfo {
+        Cinfo {
+            filter_info: 0,
+            shape: None,
+            position: [0.0; 4],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            inertia: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            com: [0.0; 4],
+            mass: 1.0,
+            linear_damping: 0.0,
+            angular_damping: f32::from_bits(0x3D4C_CCCD),
+            friction: 0.5,
+            restitution: f32::from_bits(0x3ECC_CCCD),
+            max_linear_velocity: 200.0,
+            max_angular_velocity: 200.0,
+            motion_type: CINFO_MOTION_DYNAMIC,
+            quality: 0,
+        }
+    }
+}
+
+impl Default for Cinfo {
+    fn default() -> Cinfo {
+        Cinfo::new()
+    }
 }
 
 /// `FUN_008D4E90(type, position, rotation, mass, inertia, com, maxLin, maxAng, motion)`: the motion of the
@@ -844,8 +885,10 @@ fn cinfo(model: &ModelPhysics, n: usize, shape: Option<BodyShape>, matrix: &Matr
         inertia: [[0.0; 4]; 3],
         com: [cc.center_of_mass[0], cc.center_of_mass[1], cc.center_of_mass[2], 0.0],
         mass: cc.mass,
+        linear_damping: 0.0,
         angular_damping: if cc.angular_damping > floor { cc.angular_damping } else { floor },
         friction: cc.friction,
+        restitution: 0.0,
         max_linear_velocity: f32::from_bits(MAX_LINEAR_VELOCITY),
         max_angular_velocity: f32::from_bits(MAX_ANGULAR_VELOCITY),
         motion_type: if !above_zero(cc.mass) {
@@ -884,8 +927,8 @@ fn cinfo(model: &ModelPhysics, n: usize, shape: Option<BodyShape>, matrix: &Matr
 /// `0x896A40`, setMass, the two limits encoded); deactivation class 2; the velocities 0; penetration −1.
 /// Then setDeactivator (`0x8D52D0`, no world), the damping, `FUN_008D4D10` for objectRadius when there is a
 /// shape and `FUN_008D4C90` for the penetration depth when it is not above 0, the quality (the cinfo's, here
-/// always nonzero), friction and restitution 0.
-fn construct(c: Cinfo) -> Result<BuiltBody, String> {
+/// always nonzero), the friction and the restitution.
+pub fn construct(c: Cinfo) -> Result<BuiltBody, String> {
     let (motion, mut penetration) = if c.motion_type == MOTION_FIXED {
         let lin = ufloat8::encode(c.max_linear_velocity);
         let ang = ufloat8::encode(c.max_angular_velocity);
@@ -893,9 +936,9 @@ fn construct(c: Cinfo) -> Result<BuiltBody, String> {
     } else {
         (motion_factory(&c, 2)?, -1.0f32)
     };
-    let mut body = RigidBody::new(motion, Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: c.friction, restitution: 0.0 }, u32::MAX, 0xFFFF);
+    let mut body = RigidBody::new(motion, Material { response_type: RESPONSE_SIMPLE_CONTACT, friction: c.friction, restitution: c.restitution }, u32::MAX, 0xFFFF);
     body.set_deactivator(Deactivator::Spatial, None);
-    body.motion.linear_damping = 0.0;
+    body.motion.linear_damping = c.linear_damping;
     body.motion.angular_damping = c.angular_damping;
     if let Some(s) = &c.shape {
         let (ext, radius) = extents_and_radius(s, &body.motion)?;
@@ -1391,8 +1434,10 @@ mod tests {
             inertia: [[diagonal[0], 0.0, 0.0, 0.0], [0.0, diagonal[1], 0.0, 0.0], [0.0, 0.0, diagonal[2], 0.0]],
             com: [0.0; 4],
             mass: 4.0,
+            linear_damping: 0.0,
             angular_damping: 0.8,
             friction: 0.5,
+            restitution: 0.0,
             max_linear_velocity: f32::from_bits(MAX_LINEAR_VELOCITY),
             max_angular_velocity: f32::from_bits(MAX_ANGULAR_VELOCITY),
             motion_type,
