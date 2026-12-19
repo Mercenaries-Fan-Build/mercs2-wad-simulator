@@ -41,6 +41,8 @@ fn the_record_over_the_installed_exe_names_the_level_and_the_window() {
     assert_eq!(c.dword(0xD289F0), Some(1280));
     assert_eq!(c.dword(0xD289F4), Some(720));
     assert!(c.camera_shake_enabled());
+    // `[framerate] Preset "Variable"`: mode 0, as `[0x175186C]` holds in every capture.
+    assert_eq!(c.frame_rate(), mercs2_core::FrameRate::preset(1));
     // The first line's key is the whole `mcb#DefaultLanguage`: `DefaultLanguage` is never set.
     assert_eq!(c.get(0xCF255C), None);
     assert_eq!(c.get(0x1176348), None);
