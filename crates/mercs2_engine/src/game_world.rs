@@ -7567,9 +7567,14 @@ impl StreamingWorld {
     /// (`handoff/parity/ws-vehicles28/leave_flag.txt`). Before the leave the rider is put at its exit
     /// ([`Self::place_at_exit`]).
     pub fn immediate_exit(&mut self, rider: u32) -> Result<bool, String> {
+        self.immediate_exit_with(rider, true)
+    }
+
+    /// `0x53AD30(rider, snap)`: with `snap` the placement `0x53AE71` and the spot test of `0x53C2C0`'s fourth argument;
+    /// without (`Human.ForceExitSeatNoSnap`, `0x5BD249`) neither: the rider leaves where it sat.
+    pub fn immediate_exit_with(&mut self, rider: u32, snap: bool) -> Result<bool, String> {
         match self.seat_of_rider(rider) {
-            // `0x53AD30` with its second argument set: the placement `0x53AE71` and the spot test of `0x53C2C0`'s fourth.
-            Some(seat) => self.leave_seat(rider, seat, true, None, true, true).map(|()| true),
+            Some(seat) => self.leave_seat(rider, seat, true, None, snap, snap).map(|()| true),
             None => Ok(false),
         }
     }
