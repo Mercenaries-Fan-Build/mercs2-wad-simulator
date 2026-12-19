@@ -523,7 +523,9 @@ impl GameRuntime {
                     game.note_unported(e);
                 }
             }
-            // The winch owners' handler `0x445830` takes its records of the helicopter ring in the same pump.
+            // The helicopter owners' handler `0x4396C0`, then the winch owners' `0x445830`, take their records of the
+            // helicopter ring in the same pump.
+            game.heli_commands(world, havok);
             for rec in gameplay.take_winch_commands() {
                 game.winch_command(havok, &rec)?;
             }
