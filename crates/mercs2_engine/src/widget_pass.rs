@@ -892,20 +892,70 @@ pub fn text_quads(item: &DrawItem, t: &TextData, aspect: f32, fonts: &mut dyn Fo
     Ok(())
 }
 
-/// `[0xB92874]`: the owner sign's size and the extra reach of a sign pinned to the rim (`0x00621567`).
-const MINIMAP_SIGN_SIZE: f32 = 2.0;
+use crate::widgets::MINIMAP_SIGN_SIZE;
 
-/// The sine table at `0xCF2900`, 8192 steps to the turn (`0x006214DA`). INFERRED: the table is the exact sine of
-/// its step; the exe fills it at start-up (`0x00823AE0`).
-fn sine_step(i: i32) -> f32 {
-    (f64::from(i & 0x1FFF) * std::f64::consts::TAU / 8192.0).sin() as f32
+/// `[0xBAC8BC]` = `0x3B808081`: a colour byte's scale in the objective draw (`0x0061F638`).
+const BYTE_TO_COLOUR: f32 = f32::from_bits(0x3B80_8081);
+/// `[0xBEA95C]` = `0x3B088889` (1/480): the sonar's scale per line of the screen's height `[ctx+8]` (`0x0061F269`).
+const SONAR_PER_LINE: f32 = f32::from_bits(0x3B08_8889);
+/// `[0x19C6990..]`: the black of the square under an objective with no texture (`0x0061F532`).
+const OBJECTIVE_UNDER: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// The objectives of `0x0061FC90` (`0x0061FD10`): layer 7 down to 1, each node in list order. A node that is not
+/// sticky is drawn only inside the radius (`0x00621600`: its screen point within `scale * radius` of the centre). The
+/// node's draw `0x0061F510`: its animations' draws first (the sonar's `0x0061F230`; size and alpha draw nothing,
+/// `0x00848E20`), then, without a texture, a black square one unit larger, then the node's quad in its colour, turned
+/// by its heading (plus the map's turn when it turns with the map). Units are the viewport slot's scale (times the
+/// pixel aspect across); the sonar's are the screen's height over 480.
+fn objective_quads(handle: u64, m: &crate::widgets::MinimapData, f: &crate::widgets::MinimapFrame, screen_height: f32, out: &mut Vec<WidgetQuad>) {
+    use crate::widgets::objectives::{flags, AnimKind};
+    let (sx, sy) = (f.scale * f.aspect, f.scale);
+    let reach = f.scale * f.radius;
+    let quad = |texture: Option<TextureKey>, at: [f32; 2], half: [f32; 2], color: [f32; 4], rotation: f32| WidgetQuad {
+        widget: handle,
+        texture,
+        rect: [at[0] - half[0], at[1] - half[1], at[0] + half[0], at[1] + half[1]],
+        uv: [0.0, 0.0, 1.0, 1.0],
+        color,
+        rotation,
+        aspect: f.aspect,
+        over_flash: true,
+        pie: None,
+    };
+    for node in m.objectives.draw_order() {
+        let [x, y] = node.screen;
+        if node.flags & flags::STICKY == 0 {
+            let (dx, dy) = (x - f.centre[0], y - f.centre[1]);
+            if (reach * reach).partial_cmp(&(dy * dy + dx * dx)) != Some(std::cmp::Ordering::Greater) {
+                continue;
+            }
+        }
+        let angle = if node.flags & flags::ROTATE != 0 { m.rotation + node.angle } else { node.angle };
+        for anim in &node.anims {
+            let AnimKind::Sonar(s) = &anim.kind else { continue };
+            let lines = screen_height * SONAR_PER_LINE;
+            for (r, alpha) in s.drawn() {
+                let half = r * 0.5;
+                let colour = [s.rgba[0], s.rgba[1], s.rgba[2], alpha];
+                out.push(quad((s.texture != 0).then_some(TextureKey::Hash(s.texture)), [x, y], [half * (f.aspect * lines), lines * half], colour, 0.0));
+            }
+        }
+        if node.flags & flags::TEXTURED == 0 {
+            let half = [(node.size[0] + 1.0) * sx, (node.size[1] + 1.0) * sy];
+            out.push(quad(None, [x, y], half, OBJECTIVE_UNDER, angle));
+        }
+        let colour = [0, 8, 16, 24].map(|s| ((node.colour >> s) & 0xFF) as f32 * BYTE_TO_COLOUR);
+        let texture = (node.texture != 0).then_some(TextureKey::Hash(node.texture));
+        out.push(quad(texture, [x, y], [node.size[0] * sx, node.size[1] * sy], colour, angle));
+    }
 }
 
 /// The Minimap widget's own draws: the rim quad (`0x006201B0`: the border texture `SetMinimapBorder` named, `154`
 /// by `154` units scaled by the viewport, centred on the widget's corrected rect, turned by the map's rotation
-/// `+0x148`), and the owner's sign (`0x0061FC90`, from `0x0061FE50`: a black square `size + 1` and a white one `size`
-/// at the owner's place on the map, drawn over the movie). The movie is the child Flash widget. What the exe
-/// also draws and this does not is named once through [`FontSource::not_ported`].
+/// `+0x148`), then `0x0061FC90`, over the movie: the GPS route, the objectives ([`objective_quads`]) and, with an
+/// owner, the owner's sign (`0x0061FE50`: a black square `size + 1` and a white one `size` at the owner's place). The
+/// movie is the child Flash widget. What the exe also draws and this does not is named once through
+/// [`FontSource::not_ported`].
 fn minimap_quads(tree: &WidgetTree, item: &DrawItem, aspect: f32, fonts: &mut dyn FontSource, out: &mut Vec<WidgetQuad>) {
     let Some(w) = tree.get(item.handle) else { return };
     let Some(m) = w.minimap.as_ref() else { return };
@@ -924,9 +974,6 @@ fn minimap_quads(tree: &WidgetTree, item: &DrawItem, aspect: f32, fonts: &mut dy
         return;
     }
     let c = [(item.rect[0] + item.rect[2]) * 0.5, (item.rect[1] + item.rect[3]) * 0.5];
-    if !m.objectives.is_empty() {
-        fonts.not_ported(item.handle, "Minimap objective blips and icons (0x0061FD10 list at +0x7E4, 0x0061F510): not drawn".into());
-    }
     if let Some((name, bw, bh)) = &m.border {
         let (hw, hh) = (bw * aspect * scale * 0.5, bh * scale * 0.5);
         out.push(WidgetQuad {
@@ -941,27 +988,16 @@ fn minimap_quads(tree: &WidgetTree, item: &DrawItem, aspect: f32, fonts: &mut dy
             pie: None,
         });
     }
+    let frame = crate::widgets::MinimapFrame { centre: c, radius: (w.location[2] - w.location[0]) * 0.5, scale, aspect };
+    let project = |x: f32, z: f32| m.project(&frame, x, z, true);
+    route_quads(item.handle, m, aspect, &project, out);
+    match tree.screen_size() {
+        Some([_, height]) => objective_quads(item.handle, m, &frame, height, out),
+        None => fonts.not_ported(item.handle, "Minimap objectives: no screen size [[mgr+0x60]+8] for the sonar's scale (0x0061F264); the host gives none until its viewports".into()),
+    }
     if m.owner == 0 {
         return;
     }
-    // `0x00621460`: a world point's offset from the focus, scaled by the radius over the range, turned by the
-    // rotation, and pinned to `radius + 2` from the centre when outside the radius; whether it was outside.
-    let radius = (w.location[2] - w.location[0]) * 0.5;
-    let project = |x: f32, z: f32| {
-        let k = radius / m.range;
-        let (dx, dz) = ((m.focus[0] - x) * k, (m.focus[2] - z) * k);
-        let step = ((-0.0f32 - m.rotation) * (8192.0 / std::f32::consts::TAU) + 0.5) as i32;
-        let (s, co) = (sine_step(step), 0.0 - sine_step(step.wrapping_sub(2048)));
-        let mut p = [s * dz + co * dx, co * dz - s * dx];
-        let d2 = p[0] * p[0] + p[1] * p[1];
-        let outside = d2 > radius * radius;
-        if outside {
-            let f = (radius + MINIMAP_SIGN_SIZE) / d2.sqrt();
-            p = [p[0] * f, p[1] * f];
-        }
-        ([aspect * scale * p[0] + c[0], scale * p[1] + c[1]], outside)
-    };
-    route_quads(item.handle, m, aspect, &project, out);
     let ([px, py], _) = project(m.owner_position[0], m.owner_position[2]);
     for (size, color) in [(MINIMAP_SIGN_SIZE + 1.0, [0.0, 0.0, 0.0, 1.0]), (MINIMAP_SIGN_SIZE, [1.0; 4])] {
         out.push(WidgetQuad {
