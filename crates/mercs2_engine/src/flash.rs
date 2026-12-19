@@ -367,7 +367,7 @@ impl FlashStage {
     /// focus has moved past the threshold and the draws since the last send have run out (`0x6204C0`). The
     /// `tetherLocation` send (`0x621700`, every second, needs the owner's GPS target) is not ported: no target
     /// exists in this port, and the exe's `0x62178D` path then sends nothing unless a tether was shown before.
-    fn drive_minimaps(&mut self, host: &Host) -> Result<(), String> {
+    fn drive_minimaps(&mut self, host: &Host, dt: f32) -> Result<(), String> {
         let sends: Vec<(u64, u64, [f32; 2], f32)> = {
             let host = host.borrow();
             let tree = host.widgets_ref();
@@ -412,6 +412,18 @@ impl FlashStage {
             }
             // The owner's sign draw (`0x61FC90`, `0x61FEAC`) takes one off after each send's frame.
             state.wait -= 1;
+        }
+        let ids: Vec<(u64, u64)> = host.borrow().widgets_ref().iter().filter_map(|(id, w)| w.minimap.as_ref().map(|m| (id, m.owner))).collect();
+        for (id, owner) in ids {
+            // `0x62059F`: the route's end passed in the last draw clears the owner's GPS (`0x6A0FB0`).
+            let arrived = host.borrow_mut().widgets().get_mut(id).and_then(|w| w.minimap.as_mut()).is_some_and(|m| m.route_arrived.replace(false));
+            if arrived && host.borrow().player().roster.by_guid(owner).is_some() {
+                host.borrow_mut().clear_gps_target(owner);
+            }
+            // `0x620710` (vtable `0xBBC968` + 0xC), after the update: the route's dots scroll.
+            if let Some(m) = host.borrow_mut().widgets().get_mut(id).and_then(|w| w.minimap.as_mut()) {
+                m.scroll_route(dt);
+            }
         }
         Ok(())
     }
@@ -592,7 +604,9 @@ impl FlashStage {
         for (widget, request) in requests {
             self.serve(host, script, widget, request)?;
         }
-        self.drive_minimaps(host)?;
+        let movies = &mut self.movies;
+        crate::gps::update(host, dt, &mut |widget, name, args| movies.get_mut(&widget).map_or(Ok(()), |live| live.invoke(name, args)))?;
+        self.drive_minimaps(host, dt)?;
         let ids: Vec<u64> = self.movies.keys().copied().collect();
         for id in ids {
             let state = host.borrow().widgets_ref().get(id).and_then(|w| Some((w.visible, w.flash.as_ref()?.playing, w.flash.as_ref()?.play_speed)));
