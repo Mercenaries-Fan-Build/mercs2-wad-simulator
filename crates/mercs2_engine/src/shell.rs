@@ -198,11 +198,9 @@ impl Shell {
             Startup::WaitingForMovie => {
                 let up = self.state.as_deref() == Some("Shell") && self.flash.has_shell(self.host.borrow_mut().widgets());
                 if up {
-                    // `FUN_0061C060`. The region comes from the install's registry key, which a copied
-                    // data folder does not have; the image's own default is US.
-                    self.call("setPlatform", &[Value::Str("PC".into())])?;
-                    self.call("setRegion", &[Value::Str("US".into())])?;
-                    self.call("setTerritory", &[Value::Str("EN".into())])?;
+                    for (name, value) in crate::flash::PLATFORM_CALLS {
+                        self.call(name, &[Value::Str(value.into())])?;
+                    }
                     self.call("firstTimeLoad", &[Value::Bool(true)])?;
                     self.startup = Startup::FirstLoad(0.0);
                 }
