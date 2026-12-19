@@ -400,7 +400,7 @@ mod tests {
     /// its own.
     #[test]
     fn scaffold_links() {
-        let _ = mercs2_core::Time::new(60.0);
+        let _ = mercs2_core::Time::default();
     }
 }
 
