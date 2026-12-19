@@ -2733,7 +2733,8 @@ impl GameScriptHost {
             p.gps_slot = 1;
         }
         self.post_gui(GuiPost { event_type: "SetGPSDest", player: Some(player), fields: vec![("PosX".into(), f64::from(x)), ("PosZ".into(), f64::from(z))] });
-        if self.net.borrow().mode != NetMode::Offline {
+        // `[0xDFBD75]` (0 in single player, in the image and the captures), the byte after `Net.IsEnabled`'s.
+        if self.net.borrow().multiplayer {
             println!("[unported] 0x006A0F66 SetGPSDest's network message 0x14 (owner: network)");
         }
     }
@@ -2749,7 +2750,7 @@ impl GameScriptHost {
         }
         println!("[unported] 0x006A0FE9 / 0x006A1016 ClearGPS of {player:#x}: the PDA widget's input cursor 0x4FF5E0 (owner: input) and the minimap's [w+0xFF0] = 0x100");
         self.gui_posts.push(GuiPost { event_type: "ClearGPSDest", player: Some(player), fields: Vec::new() });
-        if self.net.borrow().mode != NetMode::Offline {
+        if self.net.borrow().multiplayer {
             println!("[unported] 0x006A10AE ClearGPSDest's network message 0x15 (owner: network)");
         }
     }
