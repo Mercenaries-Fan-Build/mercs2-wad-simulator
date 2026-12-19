@@ -2048,6 +2048,8 @@ impl mercs2_engine::app::Game for Mercs2Game {
         self.script_host.borrow_mut().attach_world(ctx.world.clone());
         // The winch owners the Havok step keeps, read and written by the `Object.*Winch*` bindings.
         self.script_host.borrow_mut().attach_winches(self.runtime.havok_game.winches.clone());
+        // The winch hooks' keys and render objects come from the game's guid map (`[[0x1176108]+0x10]`, `0x649CB0`).
+        self.runtime.havok_game.guids = Some(self.guids.clone());
         let scene = &mut *ctx.scene;
         let scope = ctx.scope;
         // Re-apply the sun now that the boot branch IS known (see `config`): a new game starts outdoors
@@ -5141,7 +5143,9 @@ impl Mercs2Game {
                 }
             });
         }
-        mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
+        // The pump changes the Havok world through the winch bindings: it is lent the world to change.
+        let mut lent = mercs2_engine::script_host::LentHavok { havok_game: &mut self.runtime.havok_game, havok: &mut self.runtime.havok, water: &self.runtime.water };
+        mercs2_engine::script_host::GameScriptHost::lend_havok(&self.script_host, &mut lent, || {
             mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.fixed_dt)
         });
         // PgSound::Update (`0x004C9B78`): the engines run, and the frame's weapon and seat events become cues, just before
@@ -6036,6 +6040,8 @@ impl Mercs2Game {
         if let Some(stream) = &self.stream {
             let rng = self.script_host.borrow().game_rng();
             stream.borrow_mut().step_round_visuals(&mut *ctx.scene, &mut ctx.world.borrow_mut()).unwrap_or_else(|e| println!("[rounds] {e}"));
+            let hooks: Vec<u32> = self.runtime.havok_game.winch_hooks(&self.runtime.havok).into_iter().map(|h| h.0).collect();
+            stream.borrow_mut().step_winch_hooks(&mut *ctx.scene, &mut ctx.world.borrow_mut(), &hooks).unwrap_or_else(|e| println!("[winch] {e}"));
             stream.borrow_mut().step_light_animations(ctx.dt, &mut || rng.borrow_mut().next_unit());
             stream.borrow().present_lights(&mut *ctx.scene);
             stream.borrow().present_flares(&mut *ctx.scene);
