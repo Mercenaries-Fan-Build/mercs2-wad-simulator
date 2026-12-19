@@ -12,6 +12,8 @@
 //! count is the exe's.
 
 use mercs2_formats::heli_physics::WinchRecord;
+use mercs2_physics::hkp::chain::BallSocketChain;
+use mercs2_physics::hkp::joint::RagdollLimits;
 
 /// The states of `+0x140`, as `Object.SetWinchState` (`0x5D2350`) names them (the hashes it compares, in index order).
 pub mod state {
@@ -120,6 +122,11 @@ pub struct Winch {
     pub cargo: u32,
     /// `+0x168`: seconds with no cargo on a cable that is out.
     pub idle: f32,
+    /// `+0x180`..`+0x1BC`: the cargo's hang matrix, by rows (the attach `0x443100` writes it; read only with a cargo).
+    pub hang: [[f32; 4]; 4],
+    /// `+0x1F4`, `+0x1F8`: the hook model's top and bottom (the first build's, `0x4437D7`, `0x443807`).
+    pub hook_top: f32,
+    pub hook_bottom: f32,
 }
 
 impl Winch {
@@ -138,8 +145,84 @@ impl Winch {
             part: 0.0,
             cargo: 0,
             idle: 0.0,
+            hang: [[0.0; 4]; 4],
+            hook_top: 0.0,
+            hook_bottom: 0.0,
         }
     }
+
+    /// The rebuild `0x443FF0`'s chain data over the cargo (when `cargo` is hung, `0x444129`) and the cable's links,
+    /// hook first, ending at the helicopter's winch point slid by the part paid out (`0x4444D1`–`0x444541`).
+    pub fn chain_data(&self, cargo: bool) -> BallSocketChain {
+        let mut d = BallSocketChain::new();
+        d.tau = CHAIN_TAU;
+        if cargo {
+            let t = self.hang[3];
+            d.add_link([t[0], t[1], t[2]], [0.0, self.hook_bottom - HOOK_PIVOT_GAP, 0.0]);
+        }
+        let n = self.segments;
+        for k in 0..n {
+            let length = if k == 0 { self.hook_top } else { HALF_SEGMENT };
+            let to = if k == n - 1 {
+                let [x, y, z] = self.point;
+                [x, y + self.part * HALF_SEGMENT * 2.0, z]
+            } else {
+                // `[0xBEAA2C]` (−0) − `+0x150`.
+                [0.0, -HALF_SEGMENT, 0.0]
+            };
+            d.add_link([0.0, length, 0.0], to);
+        }
+        d
+    }
+
+    /// The rebuild's limits between the cargo and the hook (`0x4441DE`–`0x4442F9`): the hang matrix's second row the
+    /// cargo's twist axis, its third its plane axis; the hook's (0, 1, 0) and (0, 0, 1); twist ±180°, cone to 1°,
+    /// plane 1°..1°, every tau `[0xB92B58]`.
+    pub fn cargo_limits(&self) -> RagdollLimits {
+        let row = |r: usize| [self.hang[r][0], self.hang[r][1], self.hang[r][2]];
+        let mut l = RagdollLimits::new();
+        l.set_in_body_space(row(2), [0.0, 0.0, 1.0], row(1), [0.0, 1.0, 0.0]);
+        l.twist.min_angle = DEGREE * -180.0;
+        l.twist.max_angle = DEGREE * 180.0;
+        l.cone.max_angle = DEGREE;
+        l.plane.min_angle = DEGREE;
+        l.plane.max_angle = DEGREE;
+        l.twist.tau = LIMITS_TAU;
+        l.cone.tau = LIMITS_TAU;
+        l.plane.tau = LIMITS_TAU;
+        l
+    }
+
+    /// The hook's centre of mass in its body (`0x4443AE`): its bottom, 1 m lower without a cargo object (`0x444410`).
+    pub fn hook_center_of_mass(&self, cargo: bool) -> [f32; 3] {
+        [0.0, self.hook_bottom + if cargo { 0.0 } else { -1.0 }, 0.0]
+    }
+}
+
+/// `[0xD2D840]`: the chain's tau.
+const CHAIN_TAU: f32 = 0.6;
+/// `[0xBEAB10]`: the hook's pivot of the cargo's link sits this far under its bottom.
+const HOOK_PIVOT_GAP: f32 = 0.005;
+/// `[0xD69BF4]`: one degree in radians.
+const DEGREE: f32 = f32::from_bits(0x3C8E_FA35);
+/// `[0xB92B58]`.
+const LIMITS_TAU: f32 = 0.1;
+/// `[0xBEAB3C]`: the segments' inertia mass, the cargo's share added.
+const SEGMENT_INERTIA_MASS: f32 = 2500.0;
+/// `[0xDFDB58]`, `[0xB9C5D0]`.
+const CARGO_SHARE: f32 = 3.5;
+const CARGO_SHARE_MAX: f32 = 20000.0;
+
+/// The mass the rebuild takes the segments' inertia at (`0x44436A`–`0x4443A5`): 2500, and with a cargo object of mass
+/// `m` min(3.5·m, 20000) + 2500. The compare is the x87's unrounded product, the value its f32 store.
+pub fn segment_inertia_mass(cargo_mass: Option<f32>) -> f32 {
+    let Some(m) = cargo_mass else { return SEGMENT_INERTIA_MASS };
+    let share = f64::from(m) * f64::from(CARGO_SHARE);
+    let share = if f64::from(CARGO_SHARE_MAX) > share { share as f32 } else { CARGO_SHARE_MAX };
+    share + SEGMENT_INERTIA_MASS
+}
+
+impl Winch {
 
     /// `Object.SetWinchState` (`0x5D2350`): the state whose name hashes to `name`; `false` for another name (then the
     /// binding pushes nothing and the state stays).
@@ -398,6 +481,42 @@ mod tests {
         assert!((1.5..1.8).contains(&t), "taken in over {t} s");
         w.update(1.0 / 60.0, true, &mut out);
         assert_eq!(w.state_name(), "retracted");
+    }
+
+    /// The copter drop's 6000 ms dump (`copter_winch_dump/1218_213453`, `ws-release1/w4_owner.txt`): owner `0x1EDEC400`
+    /// with 32 links, part 0, winch point 0, hook top 0x3E651006 and bottom 0xBE247302, the hang matrix the identity at
+    /// (0x3B2D9500, 0x3F8AA3AE, 0xBC6459C0). Its chain data `0x1ED87D40` (`w1_chain_inst.txt`), its 33 links at `0x1EDD6000`
+    /// (`w4_chain_links.txt`) and the limits data `0x1EE045C0` (`w1_limits_inst.txt`), word for word; the cargo of 150 kg
+    /// gives the segments' 3025 kg.
+    #[test]
+    fn the_rebuilds_data_is_the_captures() {
+        let mut w = Winch::new(0x4000_002B, record(true), [0.0; 3]);
+        w.segments = 32;
+        w.hook_top = f32::from_bits(0x3E65_1006);
+        w.hook_bottom = f32::from_bits(0xBE24_7302);
+        w.hang = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [f32::from_bits(0x3B2D_9500), f32::from_bits(0x3F8A_A3AE), f32::from_bits(0xBC64_59C0), 1.0]];
+        let d = w.chain_data(true);
+        assert_eq!([d.tau, d.damping, d.cfm, d.max_error_distance].map(f32::to_bits), [0x3F19_999A, 0x3F80_0000, 0x324C_CCCD, 0x3DCC_CCCD]);
+        let y = |b: u32| [0, b, 0];
+        let mut want = vec![([0x3B2D_9500, 0x3F8A_A3AE, 0xBC64_59C0], y(0xBE29_91BA)), (y(0x3E65_1006), y(0xBDA3_D70A))];
+        want.extend((2..32).map(|_| (y(0x3DA3_D70A), y(0xBDA3_D70A))));
+        want.push((y(0x3DA3_D70A), [0; 3]));
+        let got: Vec<([u32; 3], [u32; 3])> = d.links.iter().map(|l| (l.pivot_a.map(f32::to_bits), l.pivot_b.map(f32::to_bits))).collect();
+        assert_eq!(got, want);
+        let l = w.cargo_limits();
+        let f = f32::from_bits;
+        let axes = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        let want = RagdollLimits {
+            frames: mercs2_physics::hkp::joint::LocalFrames { axes_a: axes, pivot_a: [0.0; 3], axes_b: axes, pivot_b: [0.0; 3] },
+            twist: mercs2_physics::hkp::joint::TwistLimit { enabled: true, twist_axis: 0, reference_axis: 1, min_angle: f(0xC049_0FDB), max_angle: f(0x4049_0FDB), tau: f(0x3DCC_CCCD) },
+            cone: mercs2_physics::hkp::joint::ConeLimit { enabled: true, axis_a: 0, axis_b: 0, mode: 0, offset_memory: 0x10, min_angle: -100.0, max_angle: f(0x3C8E_FA35), tau: f(0x3DCC_CCCD) },
+            plane: mercs2_physics::hkp::joint::ConeLimit { enabled: true, axis_a: 0, axis_b: 1, mode: 1, offset_memory: 0, min_angle: f(0x3C8E_FA35), max_angle: f(0x3C8E_FA35), tau: f(0x3DCC_CCCD) },
+        };
+        assert_eq!(l, want);
+        assert_eq!(segment_inertia_mass(Some(150.0)), 3025.0);
+        assert_eq!(segment_inertia_mass(Some(6000.0)), 22500.0);
+        assert_eq!(segment_inertia_mass(None), 2500.0);
+        assert_eq!(w.hook_center_of_mass(true)[1].to_bits(), 0xBE24_7302);
     }
 
     /// Detach twice fires one event: the Lua `DetachCargoFromWinch` after the release finds no cargo.
