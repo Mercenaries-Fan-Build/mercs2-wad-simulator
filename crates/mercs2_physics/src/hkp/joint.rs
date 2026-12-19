@@ -307,6 +307,20 @@ pub struct Ragdoll {
     pub plane: ConeLimit,
 }
 
+/// `hkpRagdollLimitsData` (vtable `0xB599F4`, getType 0x13 `0x8E9930`): the ragdoll's three limits with no pivot, the
+/// one that keeps the winch's cargo turned with its hook (`0x444AC0`; the copter capture's `0x1EE045C0` between the
+/// cargo and the hook). Its stream (`+0x10`, 0xAC bytes, getConstraintInfo `0x8E9730`) is SET_LOCAL_ROTATIONS (type 4:
+/// `+0x20` the frame's axes in A, `+0x50` in B), the twist `+0x80`, the cone `+0x94` and the plane `+0xA8`; its
+/// buildJacobian slot (`0x9AB820`) is empty, so the walk builds it. getRuntimeInfo `0x8E9750`: 3 results, 0x1C bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RagdollLimits {
+    /// The frames' axes; the pivots stay 0 (the atom has none, and no row of the stream reads them).
+    pub frames: LocalFrames,
+    pub twist: TwistLimit,
+    pub cone: ConeLimit,
+    pub plane: ConeLimit,
+}
+
 /// A limited hinge's runtime: the byte set once the motor has run, the target it last ran for, and the limit's
 /// result (motor `+4`, `+6`, `+8` = 0x40, 0x44, 0x10).
 const HINGE_INITIALIZED: usize = 0x40;
@@ -420,6 +434,8 @@ pub enum JointData {
     LimitedHinge(LimitedHinge),
     /// 7 (`0x8E2360`).
     Ragdoll(Ragdoll),
+    /// 0x13 (`0x8E9930`).
+    RagdollLimits(RagdollLimits),
 }
 
 /// getConstraintInfo's counts (`FUN_008F5310` over the stream), which size the exe's solver buffers.
@@ -447,6 +463,8 @@ impl JointData {
         let atoms: &[(usize, usize, usize)] = match self {
             JointData::LimitedHinge(h) => &[(0x40, 1, 3), friction(&h.friction), limit, (0x60, 2, 2), ball],
             JointData::Ragdoll(r) => &[(0xC0, 3, 9), friction(&r.friction), limit, limit, limit, ball],
+            // SET_LOCAL_ROTATIONS takes nothing.
+            JointData::RagdollLimits(_) => &[limit, limit, limit],
         };
         atoms.iter().fold(ConstraintInfo { schema_bytes: 0x10, ..ConstraintInfo::default() }, |i, &(b, r, t)| ConstraintInfo { schema_bytes: i.schema_bytes + b, solver_results: i.solver_results + r, elem_temps: i.elem_temps + t })
     }
@@ -456,6 +474,7 @@ impl JointData {
         match self {
             JointData::LimitedHinge(_) => 0x50,
             JointData::Ragdoll(_) => 0x80,
+            JointData::RagdollLimits(_) => 0x1C,
         }
     }
 
@@ -463,6 +482,7 @@ impl JointData {
         match self {
             JointData::LimitedHinge(h) => &h.frames,
             JointData::Ragdoll(r) => &r.frames,
+            JointData::RagdollLimits(r) => &r.frames,
         }
     }
 
@@ -470,6 +490,7 @@ impl JointData {
         match self {
             JointData::LimitedHinge(h) => &mut h.frames,
             JointData::Ragdoll(r) => &mut r.frames,
+            JointData::RagdollLimits(r) => &mut r.frames,
         }
     }
 
@@ -478,6 +499,7 @@ impl JointData {
         let slots = match self {
             JointData::LimitedHinge(h) => [h.motor, None, None],
             JointData::Ragdoll(r) => r.motors,
+            JointData::RagdollLimits(_) => [None; 3],
         };
         slots.into_iter().flatten()
     }
@@ -568,6 +590,8 @@ impl Joint {
                 r.friction.enabled = !on;
                 0x30
             }
+            // The limits data has neither motor nor friction; nothing calls this on it.
+            JointData::RagdollLimits(_) => 0,
         };
         if self.island.is_some() {
             for o in (0..results).step_by(4) {
@@ -640,6 +664,14 @@ pub(crate) fn build_joint(data: &JointData, runtime: &mut Runtime, motors: &Slab
             w.twist_limit(&r.twist, schema);
             w.cone_limit(&r.cone, runtime, schema);
             w.cone_limit(&r.plane, runtime, schema);
+        }
+        // Case 4, SET_LOCAL_ROTATIONS (`0xA1D12F`–`0xA1D34D`): the frames' axes as case 2 turns them, no pivot; then
+        // the three limits, and no BALL_SOCKET.
+        JointData::RagdollLimits(r) => {
+            w.twist_limit(&r.twist, schema);
+            w.cone_limit(&r.cone, runtime, schema);
+            w.cone_limit(&r.plane, runtime, schema);
+            return;
         }
     }
     w.ball_socket(schema);
