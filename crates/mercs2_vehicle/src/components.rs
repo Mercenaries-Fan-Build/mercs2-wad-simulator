@@ -163,8 +163,7 @@ impl Wheel {
 pub struct WheelSet(pub Vec<Wheel>);
 
 /// The drive-object input fields the per-class `HandleCommand` switch writes into
-/// (`vehicle_code_map.md` §1.4). Car/tank use `+0x28..+0x38`; heli uses four words `+0x28..+0x34` of
-/// its own actor; boat uses four `+0xF8..+0x104`.
+/// (`vehicle_code_map.md` §1.4). Car/tank use `+0x28..+0x38`; boat uses four `+0xF8..+0x104`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VehicleControls {
     // ---- car / tank (drive obj `actor+0x158`; the handler `FUN_00437300`) ----
@@ -181,11 +180,6 @@ pub struct VehicleControls {
     /// `+0x38` (`0x574220AC`, clamped): the car mapper's gated stick y plus W − S + Space − C. What the
     /// drive reads it for is not determined, and the drive here does not read it.
     pub channel_38: f32,
-
-    // ---- helicopter (the owner's handler `FUN_004396C0` writes the actor at `owner+0x140`) ----
-    /// The actor's four input words at `+0x28`, `+0x2C`, `+0x30`, `+0x34`, each payload as it comes
-    /// (`0xE6FA6B1B`, `0x30FBBF64`, `0x330850A1`, `0x11C78A3C`). Which stick each is: not read.
-    pub heli: [f32; 4],
 
     // ---- boat (the owner's handler `FUN_00435790` writes the actor at `owner+0x140`; each payload
     // is stored as it comes) ----
