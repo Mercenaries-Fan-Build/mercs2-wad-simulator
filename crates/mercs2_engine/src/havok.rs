@@ -67,6 +67,7 @@ use mercs2_vehicle::boat_havok::{BoatHavok, LINK_WAKES_ON_ADD};
 mod tank;
 pub use tank::*;
 pub mod heli;
+pub mod winch;
 
 /// The boat owner's vtable (`0xBA9200`, written by the owner ctor `0x435460` at `0x435493`).
 pub const BOAT_OWNER: u32 = 0x00BA_9200;
@@ -78,6 +79,9 @@ pub const STATIC_OWNER: u32 = 0x00BA_9368;
 pub const TERRAIN_OWNER: u32 = 0x00BA_A0A0;
 /// The dynamic prop owner's vtable: the owner of every non-fixed prop body of the two captures.
 pub const DYNAMIC_PROP_OWNER: u32 = 0x00BA_9C28;
+/// The winch owner's vtable (`PgPhysicsActorWinch`), and the kind its `+0xE0` answers (`0x722A30`).
+pub const WINCH_OWNER: u32 = 0x00BA_A1D8;
+pub const WINCH_KIND: i32 = 9;
 
 /// The buoyancy action's vtable (`mercs2_physics::hkp::buoyancy`).
 pub const BUOYANCY_ACTION: u32 = mercs2_physics::hkp::buoyancy::VTABLE;
@@ -5143,6 +5147,9 @@ pub struct Links {
     by_phantom: HashMap<usize, Link>,
     /// Each owner's list, by the owner's guid ([`LinkOwner::guid`]).
     by_owner: HashMap<u32, Vec<BroadphaseHandle>>,
+    /// Each winch owner's list (kind [`WINCH_KIND`], pool `0x17BF8D8`), by its helicopter's guid, which is its `+0x10`
+    /// too: a winch owner is not the physics owner `0x432740` finds for that guid.
+    by_winch: HashMap<u32, Vec<BroadphaseHandle>>,
     /// Each owner's byte `+0x40`, by the owner's guid, for as long as the owner has a link here: 0 from the
     /// base ctor (`0x42F063`), written by the link event slot `0x433430` ([`HavokGame::link_event`]) through
     /// `+0x2C` = `0x42C0A0`, read through `+0x30` = `0x42C090` ([`Self::owner_flag_40`]). Every owner class's
@@ -5186,7 +5193,7 @@ impl Links {
         if self.by_phantom.contains_key(&phantom) {
             return Err(format!("phantom {phantom} is given a second game link"));
         }
-        self.join_owner(link.owner.guid, BroadphaseHandle::Phantom(phantom));
+        self.join_owner(&link.owner, BroadphaseHandle::Phantom(phantom));
         self.by_phantom.insert(phantom, link);
         Ok(())
     }
@@ -5195,7 +5202,7 @@ impl Links {
     /// error.
     pub fn remove_phantom(&mut self, phantom: usize) -> Result<Link, String> {
         let link = self.by_phantom.remove(&phantom).ok_or_else(|| format!("phantom {phantom} has no game link to take off"))?;
-        self.leave_owner(link.owner.guid, BroadphaseHandle::Phantom(phantom));
+        self.leave_owner(&link.owner, BroadphaseHandle::Phantom(phantom));
         Ok(link)
     }
 
@@ -5205,12 +5212,26 @@ impl Links {
         self.by_owner.get(&guid).map_or(&[], Vec::as_slice)
     }
 
+    /// The links of the winch owner of helicopter `guid`, in its list's order: the cable's hook first.
+    pub fn winch_links(&self, guid: u32) -> &[BroadphaseHandle] {
+        self.by_winch.get(&guid).map_or(&[], Vec::as_slice)
+    }
+
+    /// The list `owner`'s links are in.
+    fn list_of(&self, owner: &LinkOwner) -> &[BroadphaseHandle] {
+        if owner.type_id == WINCH_KIND {
+            self.winch_links(owner.guid)
+        } else {
+            self.owner_links(owner.guid)
+        }
+    }
+
     /// Link `+0x54` of the link on `handle`: its index in its owner's list, as `0x430D00` numbers the
     /// list (`link + 0x54` = i for each i below the count `+0x50`). An object without a link, or a link
     /// its owner's list does not hold, is an error.
     pub fn link_index(&self, handle: BroadphaseHandle) -> Result<u32, String> {
         let link = self.get_handle(handle).ok_or_else(|| format!("{handle:?} has no game link to number"))?;
-        let i = self.owner_links(link.owner.guid).iter().position(|&h| h == handle).ok_or_else(|| format!("owner 0x{:08X}'s link list does not hold {handle:?}", link.owner.guid))?;
+        let i = self.list_of(&link.owner).iter().position(|&h| h == handle).ok_or_else(|| format!("owner 0x{:08X}'s link list does not hold {handle:?}", link.owner.guid))?;
         u32::try_from(i).map_err(|_| format!("owner 0x{:08X}'s link index {i} is past u32", link.owner.guid))
     }
 
@@ -5238,11 +5259,17 @@ impl Links {
         Ok(())
     }
 
-    /// `handle` at the end of the list of owner `guid`; an owner's first link makes its record, whose
-    /// `+0x40` the base ctor zeroed (`0x42F063`). The link takes its serial ([`Self::serial`]).
-    fn join_owner(&mut self, guid: u32, handle: BroadphaseHandle) {
-        self.by_owner.entry(guid).or_default().push(handle);
-        self.flags_40.entry(guid).or_insert(false);
+    /// `handle` at the end of the list of `owner`; an owner's first link makes its record, whose
+    /// `+0x40` the base ctor zeroed (`0x42F063`). The link takes its serial ([`Self::serial`]). A winch owner's
+    /// links go in its own list.
+    fn join_owner(&mut self, owner: &LinkOwner, handle: BroadphaseHandle) {
+        let guid = owner.guid;
+        if owner.type_id == WINCH_KIND {
+            self.by_winch.entry(guid).or_default().push(handle);
+        } else {
+            self.by_owner.entry(guid).or_default().push(handle);
+            self.flags_40.entry(guid).or_insert(false);
+        }
         self.serial_counter = match self.serial_counter.wrapping_add(1) {
             0 => 1,
             n => n,
@@ -5262,7 +5289,7 @@ impl Links {
 
     /// Put `link` on `body`, at the end of its owner's list.
     fn insert_body(&mut self, body: usize, link: Link) {
-        self.join_owner(link.owner.guid, BroadphaseHandle::Entity(body));
+        self.join_owner(&link.owner, BroadphaseHandle::Entity(body));
         if self.by_body.insert(body, link).is_some() {
             panic!("entity {body} is given a second game link");
         }
@@ -5283,13 +5310,25 @@ impl Links {
     fn remove_body(&mut self, body: usize) -> Option<Link> {
         let link = self.by_body.remove(&body)?;
         self.walker.retain(|&b| b != body);
-        self.leave_owner(link.owner.guid, BroadphaseHandle::Entity(body));
+        self.leave_owner(&link.owner, BroadphaseHandle::Entity(body));
         Some(link)
     }
 
-    /// `0x41EED0`: `handle`'s link out of the list of owner `guid`, the last link into its place. With the
-    /// last link gone the owner is torn down, which takes it off the owner list (`0x42F407`).
-    fn leave_owner(&mut self, guid: u32, handle: BroadphaseHandle) {
+    /// `0x41EED0`: `handle`'s link out of the list of `owner`, the last link into its place. With the
+    /// last link gone the owner is torn down, which takes it off the owner list (`0x42F407`). A winch owner
+    /// stays (its pool's, `0x17BF8D8`).
+    fn leave_owner(&mut self, owner: &LinkOwner, handle: BroadphaseHandle) {
+        let guid = owner.guid;
+        if owner.type_id == WINCH_KIND {
+            let list = self.by_winch.get_mut(&guid).unwrap_or_else(|| panic!("winch owner 0x{guid:08X} has no link list to take {handle:?} out of"));
+            let k = list.iter().position(|&h| h == handle).unwrap_or_else(|| panic!("winch owner 0x{guid:08X}'s link list does not hold {handle:?}"));
+            list.swap_remove(k);
+            self.serials.remove(&handle);
+            if list.is_empty() {
+                self.by_winch.remove(&guid);
+            }
+            return;
+        }
         let list = self.by_owner.get_mut(&guid).unwrap_or_else(|| panic!("owner 0x{guid:08X} has no link list to take {handle:?} out of"));
         let k = list.iter().position(|&h| h == handle).unwrap_or_else(|| panic!("owner 0x{guid:08X}'s link list does not hold {handle:?}"));
         list.swap_remove(k);
@@ -5325,13 +5364,15 @@ impl EntityListener for Links {
 
     /// `0x41C3A0`: the link onto the walker list and its owner onto the owner list, each unless it is on it
     /// already.
+    /// A winch owner (vtable `0xBAA1D8`) is not put on the owner list here: its `+0xD0` is `0x42F910`, the box move that
+    /// returns without a phantom, and the list by guid would hold its helicopter's owner instead.
     fn entity_activated(&mut self, _world: &mut HavokWorld, entity: usize) {
-        let guid = self.of(entity, "activated").owner.guid;
+        let owner = self.of(entity, "activated").owner;
         if !self.walker.contains(&entity) {
             self.walker.push(entity);
         }
-        if !self.owners.contains(&guid) {
-            self.owners.push(guid);
+        if owner.type_id != WINCH_KIND && !self.owners.contains(&owner.guid) {
+            self.owners.push(owner.guid);
         }
     }
 
@@ -5342,12 +5383,16 @@ impl EntityListener for Links {
     fn entity_deactivated(&mut self, world: &mut HavokWorld, entity: usize) {
         self.walker.retain(|&b| b != entity);
         let link = self.of(entity, "put to sleep");
-        let (actions, guid) = (link.actions.clone(), link.owner.guid);
+        let (actions, owner) = (link.actions.clone(), link.owner);
+        let guid = owner.guid;
         for action in actions {
             let may_sleep = *self.may_sleep.get(&action).unwrap_or_else(|| panic!("0x41C2C0: action {action} on entity {entity} has no answer to its slot +0x20 (may the body sleep)"));
             if !may_sleep {
                 world.activate(entity);
             }
+        }
+        if owner.type_id == WINCH_KIND {
+            return;
         }
         let awake = self.owner_links(guid).iter().any(|&h| match h {
             BroadphaseHandle::Entity(b) if b != entity => world.entities.bodies[b].island().is_some_and(|i| world.island(i).is_marked_active()),
@@ -5777,6 +5822,8 @@ struct Unit {
     follows: Option<(usize, Vec3, Quat)>,
     /// A terrain owner's unit: its bodies are cells of [`HavokGame::cells`].
     terrain: bool,
+    /// The owner's `+0x16`, its first system-group slot, when the build gave the slots ([`HavokGame::insert_owner`]).
+    group: Option<u16>,
 }
 
 /// One buoyancy action of the world: the action, its body, and what the action writes through its
@@ -5853,6 +5900,12 @@ pub struct HavokGame {
     /// The winch owners of the helicopters that have a `Winch` record, shared with the script host
     /// (`mercs2_vehicle::winch`; [`Self::winch_updates`]).
     pub winches: std::rc::Rc<std::cell::RefCell<mercs2_vehicle::winch::Winches>>,
+    /// Each winch owner's cable in the world, by its helicopter's guid ([`winch::Cable`]).
+    cables: std::collections::BTreeMap<u32, winch::Cable>,
+    /// The physics owners whose `+0xC4` a winch set (`0x44341B`): the cargo hung.
+    winched: BTreeSet<u32>,
+    /// The guid map the winch's hook takes its key and render object from (`[[0x1176108]+0x10]`, `0x649CB0`).
+    pub guids: Option<Rc<RefCell<mercs2_core::GuidMap>>>,
     /// Each helicopter actor's action, with its helicopter's guid.
     heli_actions: HashMap<usize, u32>,
     /// The placed cars that could not be built ([`CarUnbuilt`]), by guid, as [`Self::sync_cars`] last found them.
@@ -6078,7 +6131,7 @@ impl HavokGame {
     /// read is the tail jump of `0x42F8C0`, vtable `+0xC8`): that the entity follows every step is
     /// INFERRED.
     pub fn insert_unit(&mut self, world: &mut HavokWorld, unit: u64, owner: LinkOwner, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<(), String> {
-        for e in self.create_unit(world, unit, owner, bodies, at)? {
+        for e in self.create_unit(world, unit, owner, bodies, at, None)? {
             self.physics_on(world, e);
         }
         Ok(())
@@ -6086,7 +6139,7 @@ impl HavokGame {
 
     /// [`Self::insert_unit`] before the owner's physics goes on: the unit's bodies as entities of
     /// `world`, each with its link to `owner`; their handles.
-    fn create_unit(&mut self, world: &mut HavokWorld, unit: u64, owner: LinkOwner, bodies: Vec<WorldBody>, at: (Vec3, Quat)) -> Result<Vec<usize>, String> {
+    fn create_unit(&mut self, world: &mut HavokWorld, unit: u64, owner: LinkOwner, bodies: Vec<WorldBody>, at: (Vec3, Quat), group: Option<u16>) -> Result<Vec<usize>, String> {
         if self.units.contains_key(&unit) {
             return Err(format!("unit 0x{unit:X} is put in the Havok world twice"));
         }
@@ -6103,7 +6156,7 @@ impl HavokGame {
             self.links.insert_body(e, Link { owner, actions: Vec::new(), wake_on_add: false, physics_on: false });
             handles.push(e);
         }
-        self.units.insert(unit, Unit { bodies: handles.clone(), follows, terrain: false });
+        self.units.insert(unit, Unit { bodies: handles.clone(), follows, terrain: false, group });
         Ok(handles)
     }
 
@@ -6190,13 +6243,13 @@ impl HavokGame {
     /// goes on the link's list `+0x08`; the link's entity-added callback adds the action when the body
     /// enters the world) and the build's `+0x5A`.
     pub fn insert_owner(&mut self, world: &mut HavokWorld, unit: u64, build: UnitBuild, at: (Vec3, Quat)) -> Result<(), String> {
-        let UnitBuild { bodies, buoyancy, gravity, fake, owner, wake_on_add, groups: _ } = build;
+        let UnitBuild { bodies, buoyancy, gravity, fake, owner, wake_on_add, groups } = build;
         if bodies.len() != buoyancy.len() || bodies.len() != gravity.len() || bodies.len() != fake.len() {
             return Err(format!("unit 0x{unit:X} has {} bodies, {} buoyancy actions, {} gravity scaler slots and {} fake-continuous slots", bodies.len(), buoyancy.len(), gravity.len(), fake.len()));
         }
         let guid = owner.guid;
         self.note_built(owner.guid);
-        let handles = self.create_unit(world, unit, owner, bodies, at)?;
+        let handles = self.create_unit(world, unit, owner, bodies, at, Some(groups[0]))?;
         for ((&body, action), scaler) in handles.iter().zip(buoyancy).zip(gravity) {
             let handle = world.create_action(vec![body]);
             self.buoyancy.insert(handle, LinkedBuoyancy { action, body, submerged: 0.0 });
