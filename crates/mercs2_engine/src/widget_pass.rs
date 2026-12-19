@@ -944,20 +944,25 @@ fn minimap_quads(tree: &WidgetTree, item: &DrawItem, aspect: f32, fonts: &mut dy
     if m.owner == 0 {
         return;
     }
-    // `0x00621460`: the owner's offset from the focus, scaled by the radius over the range, turned by the rotation,
-    // and pinned to `radius + 2` from the centre when outside the radius.
+    // `0x00621460`: a world point's offset from the focus, scaled by the radius over the range, turned by the
+    // rotation, and pinned to `radius + 2` from the centre when outside the radius; whether it was outside.
     let radius = (w.location[2] - w.location[0]) * 0.5;
-    let k = radius / m.range;
-    let (dx, dz) = ((m.focus[0] - m.owner_position[0]) * k, (m.focus[2] - m.owner_position[2]) * k);
-    let step = ((-0.0f32 - m.rotation) * (8192.0 / std::f32::consts::TAU) + 0.5) as i32;
-    let (s, co) = (sine_step(step), 0.0 - sine_step(step.wrapping_sub(2048)));
-    let mut p = [s * dz + co * dx, co * dz - s * dx];
-    let d2 = p[0] * p[0] + p[1] * p[1];
-    if d2 > radius * radius {
-        let f = (radius + MINIMAP_SIGN_SIZE) / d2.sqrt();
-        p = [p[0] * f, p[1] * f];
-    }
-    let (px, py) = (aspect * scale * p[0] + c[0], scale * p[1] + c[1]);
+    let project = |x: f32, z: f32| {
+        let k = radius / m.range;
+        let (dx, dz) = ((m.focus[0] - x) * k, (m.focus[2] - z) * k);
+        let step = ((-0.0f32 - m.rotation) * (8192.0 / std::f32::consts::TAU) + 0.5) as i32;
+        let (s, co) = (sine_step(step), 0.0 - sine_step(step.wrapping_sub(2048)));
+        let mut p = [s * dz + co * dx, co * dz - s * dx];
+        let d2 = p[0] * p[0] + p[1] * p[1];
+        let outside = d2 > radius * radius;
+        if outside {
+            let f = (radius + MINIMAP_SIGN_SIZE) / d2.sqrt();
+            p = [p[0] * f, p[1] * f];
+        }
+        ([aspect * scale * p[0] + c[0], scale * p[1] + c[1]], outside)
+    };
+    route_quads(item.handle, m, aspect, &project, out);
+    let ([px, py], _) = project(m.owner_position[0], m.owner_position[2]);
     for (size, color) in [(MINIMAP_SIGN_SIZE + 1.0, [0.0, 0.0, 0.0, 1.0]), (MINIMAP_SIGN_SIZE, [1.0; 4])] {
         out.push(WidgetQuad {
             widget: item.handle,
@@ -974,6 +979,79 @@ fn minimap_quads(tree: &WidgetTree, item: &DrawItem, aspect: f32, fonts: &mut dy
 }
 
 /// The quads of the widget pass for the viewports `0..viewports`, in draw order: every Image, Sprite and
+/// `global_radar_path` (`0x51C1774D`): the route's dotted texture (`0x6213C6`).
+const RADAR_PATH: u32 = 0x51C1_774D;
+/// `[0xBA8990]`: a leg drawn only when longer than this on screen.
+const ROUTE_MIN_LEG: f64 = 3.0;
+/// `[0xBEB490]`: the dots' `u` per pixel of leg.
+const ROUTE_U_PER_PIXEL: f64 = 0.03125;
+/// `[0xBAAFA4]`: the leg's thickness over the pixel aspect.
+const ROUTE_THICKNESS: f32 = 8.0;
+
+/// `0x00621060`, the first part of the owner's sign draw `0x0061FC90`: the GPS route from the focus, a quad of
+/// [`RADAR_PATH`] per leg, `u` running on from the scroll `1 - [+0x1004]`, turned to the leg (`atan2`), a leg shorter
+/// than 3 pixels merged into the next. The draw stops after the first point outside the radius (pinned to the rim).
+/// Points within 30 of the focus are passed (`+0xFF0` moves on); passing the last sets `+0xFEC` for the update. Before
+/// the walk the first point is passed when the focus is nearer the second than the first is.
+fn route_quads(handle: u64, m: &crate::widgets::MinimapData, aspect: f32, project: &dyn Fn(f32, f32) -> ([f32; 2], bool), out: &mut Vec<WidgetQuad>) {
+    use crate::widgets::{ROUTE_NEAR_SQ, ROUTE_POINTS};
+    let start = m.route_start.get();
+    if start >= ROUTE_POINTS {
+        return;
+    }
+    let (fx, fz) = (m.focus[0], m.focus[2]);
+    let (mut prev, _) = project(fx, fz);
+    if start + 1 < ROUTE_POINTS {
+        let ([ax, az], [bx, bz]) = (m.route[start], m.route[start + 1]);
+        let leg = (bx - ax) * (bx - ax) + (bz - az) * (bz - az);
+        let me = (bx - fx) * (bx - fx) + (bz - fz) * (bz - fz);
+        if leg > me {
+            m.route_start.set(start + 1);
+        }
+    }
+    let mut scroll = 1.0 - m.route_scroll;
+    let thick = 1.0 / aspect * ROUTE_THICKNESS;
+    let mut drawing = true;
+    for i in m.route_start.get()..ROUTE_POINTS {
+        let [x, z] = m.route[i];
+        let (dx, dz) = (x - fx, z - fz);
+        if dx * dx + dz * dz < ROUTE_NEAR_SQ {
+            m.route_start.set(i + 1);
+            if i + 1 == ROUTE_POINTS {
+                m.route_arrived.set(true);
+            }
+        }
+        if !drawing {
+            continue;
+        }
+        let (at, outside) = project(x, z);
+        let (lx, ly) = (at[0] - prev[0], at[1] - prev[1]);
+        let angle = if lx == 0.0 && ly == 0.0 { 0.0 } else { f64::from(ly).atan2(f64::from(lx)) as f32 };
+        let len = f64::from(ly * ly + lx * lx).sqrt();
+        if len > ROUTE_MIN_LEG {
+            let u = (len * ROUTE_U_PER_PIXEL + f64::from(scroll)) as f32;
+            let (mx, my) = ((prev[0] + at[0]) * 0.5, (prev[1] + at[1]) * 0.5);
+            let (hl, ht) = (len as f32 * 0.5, thick * 0.5);
+            out.push(WidgetQuad {
+                widget: handle,
+                texture: Some(TextureKey::Hash(RADAR_PATH)),
+                rect: [mx - hl, my - ht, mx + hl, my + ht],
+                uv: [scroll, 0.0, u, 1.0],
+                color: [1.0; 4],
+                rotation: angle,
+                aspect,
+                over_flash: true,
+                pie: None,
+            });
+            scroll = u;
+            prev = at;
+        }
+        if outside {
+            drawing = false;
+        }
+    }
+}
+
 /// Text [`WidgetTree::draw_items`] lists, interleaved as the pass draws them. Flash, Minimap and Movie
 /// widgets are other passes' (Movie is [`crate::movie_pass`]); they are not in the list.
 pub fn quads(tree: &WidgetTree, viewports: i32, fonts: &mut dyn FontSource) -> Result<Vec<WidgetQuad>, String> {
@@ -1176,6 +1254,9 @@ impl WidgetPass {
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("widget sampler"),
+            // D3D9's default address mode is wrap; the Minimap route's dots run `u` past 1 (`0x621342`).
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
