@@ -389,6 +389,9 @@ mod tests {
             fn ray(&mut self, _: Vec3, _: Vec3, _: u32, _: u32) -> Option<crate::search::Struck> {
                 None
             }
+            fn sweep_box(&mut self, _: Vec3, _: mercs2_core::glam::Quat, _: Vec3, _: Vec3, _: u32, _: &[u32]) -> Option<crate::search::Struck> {
+                None
+            }
         }
         let mut w = Wander { off: Vec2::new(-0.1935, 0.0496), to: Some(Vec2::new(0.0709, 0.5045)), ..Wander::default() };
         let own = Own { pos: Vec3::new(0.0, 1.66, 12.0), ..crate::mind::tests::own() };
