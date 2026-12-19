@@ -152,7 +152,7 @@ impl Winch {
         }
     }
 
-    /// The rebuild `0x443FF0`'s chain data over the cargo (when `cargo` is hung, `0x444129`) and the cable's links,
+    /// The rebuild `0x443FF0`'s chain data over the cargo (when its body `0x433690(+0x174)` is found, `0x444121`) and the cable's links,
     /// hook first, ending at the helicopter's winch point slid by the part paid out (`0x4444D1`–`0x444541`).
     pub fn chain_data(&self, cargo: bool) -> BallSocketChain {
         let mut d = BallSocketChain::new();
@@ -194,7 +194,8 @@ impl Winch {
         l
     }
 
-    /// The hook's centre of mass in its body (`0x4443AE`): its bottom, 1 m lower without a cargo object (`0x444410`).
+    /// The hook's centre of mass in its body (`0x4443AE`): its bottom, 1 m lower when `+0x170` holds no cargo guid
+    /// (`0x4440F0`, `0x444410`; a guid without an object keeps 0, `0x4440F6`).
     pub fn hook_center_of_mass(&self, cargo: bool) -> [f32; 3] {
         [0.0, self.hook_bottom + if cargo { 0.0 } else { -1.0 }, 0.0]
     }
