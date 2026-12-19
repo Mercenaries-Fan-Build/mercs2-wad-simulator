@@ -4990,6 +4990,11 @@ impl Mercs2Game {
                 &mut ctx.world.borrow_mut(), None, &assets, ctx.time.dt,
             );
         }
+        // The AI manager's update `0x58E660` (`0x4C978B`): the agents think on the state the last step left, before the
+        // physics step (`0x4C988F`) and the seat pump (`0x4C990C`) that applies their posts.
+        if let Some(sw) = self.stream.clone() {
+            self.think_minds(ctx.world, &sw, ctx.time.fixed_dt);
+        }
         // Fleet gameplay (player roster → vehicle/combat/physics/audio) + population, same fixed cadence.
         // The player concern is owned by the script host — Lua is its primary driver — so the tick
         // borrows it rather than holding its own copy. Scoped so the host borrow ends before the
@@ -5106,7 +5111,6 @@ impl Mercs2Game {
             let ops = sw.borrow_mut().take_human_ops();
             self.apply_human_ops(ctx.world, &sw, ops);
             self.retry_pending_agents(ctx.world);
-            self.think_minds(ctx.world, &sw, ctx.time.fixed_dt);
             // The animation controllers' Update (`0x689980`), after the activation window: where retail's update job
             // `0x695B00` runs in the frame is not read (INFERRED placement).
             self.update_controllers(ctx.world, &sw, ctx.time.fixed_dt);
