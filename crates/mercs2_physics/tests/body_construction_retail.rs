@@ -428,3 +428,31 @@ fn a_flying_winch_car_is_built_as_the_capture_holds_it() {
     assert_eq!(b.allowed_penetration_depth.to_bits(), 0x3DCC_CCCD);
     assert_eq!((b.body.motion.max_linear_velocity, b.body.motion.max_angular_velocity, b.body.motion.deactivation_class), (0x79, 0x51, 2));
 }
+
+/// The winch hook of the copter drop's 6000 ms dump (`copter_winch_dump/1218_213453`): the cable build `0x4436B0`
+/// builds model `0x42740E1B` with layer record {-1, -1, 0x1B, -1, ...} (`0x443AB7`), quality 4 (`0x443B03`) and all
+/// 1024 bits set (`0x443AF3`). Its shape `0x1FD9D350` is a hull of radius 0.05 with 24 vertices at `0x1FD9D3B0`.
+#[test]
+fn the_winch_hook_is_built_as_the_capture_holds_it() {
+    const BLOCKS: [[[u32; 4]; 3]; 6] = [
+        [[0xBE4E336E, 0xBE37BB28, 0xBE11CE56, 0xBE11CE55], [0xBD845F2C, 0xBDEEED05, 0xBD845F1E, 0xBD845F1F], [0x33175342, 0x32E62803, 0xBE11CE51, 0x3E11CE55]],
+        [[0xBE01EADC, 0xBE01EADC, 0xBDADFEEF, 0xBD761178], [0xBDEEED04, 0xBDEEED04, 0x3E30E2BF, 0x3E30E2C0], [0xBE01EAD7, 0x3E01EADC, 0x33186814, 0x3D761088]],
+        [[0xBD761176, 0xB5DB99AB, 0xB5D56D43, 0xB42D8D14], [0x3E30E2BF, 0xBD845E6A, 0xBD845F2B, 0xBDEEED04], [0xBD76107B, 0x3E4E336A, 0xBE4E3399, 0x3E37BB25]],
+        [[0xB34E7B1C, 0xB2039048, 0x32C4A8D4, 0x3D761084], [0x3E30E2BF, 0xBDEEED04, 0x3E30E2BD, 0x3E30E2BF], [0x3DADFEEE, 0xBE37BB25, 0xBDADFEEB, 0x3D76116D]],
+        [[0x3D761088, 0x3DADFEEE, 0x3E01EADB, 0x3E01EADE], [0x3E30E2BF, 0x3E30E2BE, 0xBDEEED04, 0xBDEEED03], [0xBD76116F, 0xB2B1F272, 0xBE01EADB, 0x3E01EAD6]],
+        [[0x3E11CE54, 0x3E11CE59, 0x3E37BB23, 0x3E4E3395], [0xBD845F36, 0xBD845F2F, 0xBDEEED04, 0xBD845E66], [0xBE11CE53, 0x3E11CE4E, 0x31A78427, 0xB2058BD1]],
+    ];
+    let (mut f, arch) = open_wad();
+    let m = model(&mut f, &arch, 0x4274_0E1B);
+    let a = construction::args([-1, -1, 0x1B, -1, -1, -1, -1, -1], 4, bits(&[]));
+    let (bodies, _) = build_bodies(&m, &a, SystemGroups::Owner(groups(0, 0))).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(bodies.len(), 1);
+    match &bodies[0].shape {
+        Some(BodyShape::Convex(Convex::Vertices(h))) => {
+            assert_eq!((h.radius.to_bits(), h.num_vertices), (0x3D4C_CCCD, 24));
+            let got: Vec<[[u32; 4]; 3]> = h.rotated_vertices.iter().map(|b| b.map(|r| r.map(f32::to_bits))).collect();
+            assert_eq!(got, BLOCKS);
+        }
+        other => panic!("the hook's shape: {other:?}"),
+    }
+}
