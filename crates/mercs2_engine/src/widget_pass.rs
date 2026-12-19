@@ -1166,11 +1166,14 @@ pub struct WidgetPass {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// For a quad whose texture coordinates leave 0..1 (the Minimap route's dots, `0x621342`): D3D9's default
+    /// address mode, wrap.
+    wrap_sampler: wgpu::Sampler,
     white: wgpu::TextureView,
     views: HashMap<TextureKey, wgpu::TextureView>,
-    groups: HashMap<Option<TextureKey>, wgpu::BindGroup>,
-    /// This frame's quads' textures, in draw order.
-    textures: Vec<Option<TextureKey>>,
+    groups: HashMap<(Option<TextureKey>, bool), wgpu::BindGroup>,
+    /// This frame's quads' textures and whether they wrap, in draw order.
+    textures: Vec<(Option<TextureKey>, bool)>,
     /// Each prepared quad's vertex range (a pie slice has more than four).
     ranges: Vec<std::ops::Range<u32>>,
     vertices: Option<wgpu::Buffer>,
@@ -1254,7 +1257,12 @@ impl WidgetPass {
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("widget sampler"),
-            // D3D9's default address mode is wrap; the Minimap route's dots run `u` past 1 (`0x621342`).
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let wrap_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("widget wrap sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
@@ -1278,7 +1286,7 @@ impl WidgetPass {
                 &[255; 4],
             )
             .create_view(&wgpu::TextureViewDescriptor::default());
-        WidgetPass { pipeline, layout, sampler, white, views: HashMap::new(), groups: HashMap::new(), textures: Vec::new(), ranges: Vec::new(), vertices: None }
+        WidgetPass { pipeline, layout, sampler, wrap_sampler, white, views: HashMap::new(), groups: HashMap::new(), textures: Vec::new(), ranges: Vec::new(), vertices: None }
     }
 
     /// Lay out this frame's quads on a target of `target` pixels, loading each texture the first time a
@@ -1303,17 +1311,19 @@ impl WidgetPass {
                     self.views.insert(name.clone(), view);
                 }
             }
-            if !self.groups.contains_key(&q.texture) {
+            let key = (q.texture.clone(), q.uv.iter().any(|c| !(0.0..=1.0).contains(c)));
+            if !self.groups.contains_key(&key) {
                 let view = q.texture.as_ref().map_or(&self.white, |n| &self.views[n]);
+                let sampler = if key.1 { &self.wrap_sampler } else { &self.sampler };
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("widget bind"),
                     layout: &self.layout,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
                     ],
                 });
-                self.groups.insert(q.texture.clone(), group);
+                self.groups.insert(key.clone(), group);
             }
             let first = (vertices.len() / 8) as u32;
             for (p, uv) in q.vertices() {
@@ -1321,7 +1331,7 @@ impl WidgetPass {
                 vertices.extend([n[0], n[1], uv[0], uv[1], q.color[0], q.color[1], q.color[2], q.color[3]]);
             }
             self.ranges.push(first..(vertices.len() / 8) as u32);
-            self.textures.push(q.texture.clone());
+            self.textures.push(key);
         }
         self.vertices = (!vertices.is_empty()).then(|| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
