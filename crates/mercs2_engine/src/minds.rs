@@ -277,6 +277,12 @@ impl MindWorld for Asks<'_> {
         WayWorld::ray(self, from, to, layers, ignore)
     }
 
+    /// `0x414E80` / `0x414DE0` for the pilot's probe `0x56C590`. Without an answer nothing is in the way (reported once).
+    fn sweep_box(&mut self, size: Vec3, quat: Quat, from: Vec3, to: Vec3, layers: u32, ignore: &[u32]) -> Option<Struck> {
+        let asker = if ignore.len() > 1 { 0x0041_4E80 } else { 0x0041_4DE0 };
+        self.box_cast(size, quat, from, to, layers, ignore, false, asker).ok().flatten()
+    }
+
     /// `0x5873E0`. STAND-IN: the port does not read the seat's ControllerWeapon records (`0x00DF7D88`), nor the weapon
     /// record's `+0x5C` axes, the least range and cone of its `0x585840` record, nor the turret's axes, nor
     /// `[agent+0x70D]` bit 4 (no source). Nothing is blocked: the call is logged once and the arc is not tested
