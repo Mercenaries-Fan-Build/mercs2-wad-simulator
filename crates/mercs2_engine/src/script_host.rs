@@ -2712,6 +2712,48 @@ impl GameScriptHost {
         true
     }
 
+    /// `0x6A0E30(player, argument, 0)`, the FSCommand `destinationMarker` (`0x61C2A2`): only with a PDA player
+    /// (`[0x1176120]`). The argument is read with `sscanf("%d,%d")` (`0xBCE17C`); the player's GPS target takes the two
+    /// as floats and 0 and is set (`+0x39C..+0x3A4`, `+0x398` = 1), and the GUI is told `SetGPSDest` with the player and
+    /// `PosX`, `PosZ` (`0x6A0E9C..0x6A0F40`).
+    pub fn set_gps_target(&mut self, argument: &str) {
+        let Some(player) = self.pda_player else { return };
+        let (x, z) = scan_two_ints(argument);
+        let (x, z) = match (x, z) {
+            (Some(x), Some(z)) => (x, z),
+            // An int sscanf did not read is the stack's (undefined); 0 here.
+            (x, z) => {
+                println!("[gps] 0x6A0E45: sscanf(\"%d,%d\") read {x:?} {z:?} from {argument:?}; an unread value is retail's uninitialised stack, 0 here (retail defect)");
+                (x.unwrap_or(0), z.unwrap_or(0))
+            }
+        };
+        let (x, z) = (x as f32, z as f32);
+        if let Some(p) = self.player_mut().roster.by_guid_mut(player) {
+            p.gps_target = [x, z, 0.0];
+            p.gps_slot = 1;
+        }
+        self.post_gui(GuiPost { event_type: "SetGPSDest", player: Some(player), fields: vec![("PosX".into(), f64::from(x)), ("PosZ".into(), f64::from(z))] });
+        if self.net.borrow().mode != NetMode::Offline {
+            println!("[unported] 0x006A0F66 SetGPSDest's network message 0x14 (owner: network)");
+        }
+    }
+
+    /// `0x6A0FB0(player, 0)`, the FSCommand `removeDestinationMarker` (`0x61C32E`): only with a PDA player. The GPS
+    /// target is cleared (`+0x398` = 0) and the GUI is told `ClearGPSDest` with the player (posted while the GUI runs,
+    /// `0x6A107E`, with no cap). The PDA widget's input cursor (`0x4FF5E0`) and the player's minimap (`+0x394`,
+    /// `[w+0xFF0]` = 0x100) are logged.
+    pub fn clear_gps_target(&mut self) {
+        let Some(player) = self.pda_player else { return };
+        if let Some(p) = self.player_mut().roster.by_guid_mut(player) {
+            p.gps_slot = 0;
+        }
+        println!("[unported] 0x006A0FE9 / 0x006A1016 ClearGPS of {player:#x}: the PDA widget's input cursor 0x4FF5E0 (owner: input) and the minimap's [w+0xFF0] = 0x100");
+        self.gui_posts.push(GuiPost { event_type: "ClearGPSDest", player: Some(player), fields: Vec::new() });
+        if self.net.borrow().mode != NetMode::Offline {
+            println!("[unported] 0x006A10AE ClearGPSDest's network message 0x15 (owner: network)");
+        }
+    }
+
     /// `SetPlayerPDAWidget(player, id)` (`0x5BA500`): the player object's `+0x390` takes the widget and
     /// `[0x1176120]` the player, before the id is checked (`0x5BA5E1`, `0x5BA5EB`). A widget asks for the `pda`
     /// state (`0x5BA61B`, `0x4BDD10` with `0xFA62754E`); a 0 clears `[0x1176120]` and asks for `ingame` when the
@@ -5609,6 +5651,28 @@ fn gui_state_name(state: &str) -> Option<&'static str> {
         0xEE09_15FC => Some("Attract"),
         _ => None,
     }
+}
+
+/// `sscanf(s, "%d,%d")`: each `%d` skips white space and reads a sign and digits (an overflow wraps: INFERRED, the
+/// movie sends map pixels × 4); the `,` must follow the first at once. `None` for a value not read.
+fn scan_two_ints(s: &str) -> (Option<i32>, Option<i32>) {
+    fn int(s: &str) -> Option<(i32, &str)> {
+        let s = s.trim_start();
+        let (neg, rest) = match s.as_bytes().first() {
+            Some(b'-') => (true, &s[1..]),
+            Some(b'+') => (false, &s[1..]),
+            _ => (false, s),
+        };
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let n = rest[..digits].bytes().fold(0i32, |n, d| n.wrapping_mul(10).wrapping_add(i32::from(d - b'0')));
+        Some((if neg { n.wrapping_neg() } else { n }, &rest[digits..]))
+    }
+    let Some((x, rest)) = int(s) else { return (None, None) };
+    let z = rest.strip_prefix(',').and_then(int).map(|(z, _)| z);
+    (Some(x), z)
 }
 
 /// One event the engine queues for the GUI: its `EventType`, the player it is for (`record+4`, which the scripts read
