@@ -358,6 +358,12 @@ pub trait EngineHost {
         let _ = guid;
         None
     }
+    /// What a Minimap objective with a guid reads (`0x00620620`): GetTransform (`FUN_00665AF0`)'s position and the
+    /// heading of its rotation (`0x00823BC0`, radians); `None` when it has no row.
+    fn minimap_objective_place(&self, guid: u64) -> Option<([f32; 3], f32)> {
+        println!("[unported] 0x00620620 Minimap objective of guid {guid:#x}: this host has no world for GetTransform 0x00665AF0, so the node is placed at its own point");
+        None
+    }
     /// The placed `LineRegion` shape of the region entity (the class lookup `0x45F050` for tag `0x6310807F`): `None`
     /// when the entity has no record or its asset is not placed, which the exe's lookup also reads as no record. A
     /// host with no world has no regions.
