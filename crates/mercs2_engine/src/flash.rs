@@ -237,7 +237,10 @@ fn fscommand_hook(host: &Host, script: &Rc<ScriptHost>, strings: &Rc<HashMap<u32
             }
             // `removeDestinationMarker`
             0xCC97_306D => {
-                host.borrow_mut().clear_gps_target();
+                let player = host.borrow().pda_player();
+                if let Some(player) = player {
+                    host.borrow_mut().clear_gps_target(player);
+                }
                 None
             }
             _ => host.borrow().widgets_ref().get(widget).and_then(|w| w.flash.as_ref()?.callbacks.get(command).copied()),
