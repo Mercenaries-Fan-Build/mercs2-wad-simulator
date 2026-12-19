@@ -1088,8 +1088,11 @@ pub struct Mercs2Game {
     test_world: bool,
     menu_gp_prev: [bool; 4],
     menu_open: std::time::Instant,
-    /// Whether the Start action was held last frame: its rising edge is the pause press.
-    start_held: bool,
+    /// The camera of the last frame that ran: a paused frame (the game's dt is 0) moves nothing and keeps it.
+    last_camera: Option<mercs2_engine::app::Camera>,
+    /// `[0xCFB963]`: the player update posts `TogglePDA` only while it is set (`0x6A07F0`). Its `.data` value is 1;
+    /// the startup config's key `0xD07F8898` sets it to whether that key reads 0 (`0x4C3B3B`).
+    pda_toggle_on: bool,
     /// The shipped front end, while it runs.
     shell: Option<mercs2_engine::shell::Shell>,
     shell_pad: [bool; 4],
@@ -1404,6 +1407,7 @@ impl Mercs2Game {
         let default_level = startup.level_name();
         // The camera-shake byte `[0xCFE8E7]` takes the record's `EnableCameraShake` at start (`0x4C34C5`).
         let camera_shake_enabled = startup.camera_shake_enabled();
+        let pda_toggle_on = startup.byte(0xCFB963).unwrap_or(1) != 0;
         let script_host = Rc::new(RefCell::new(mercs2_engine::script_host::GameScriptHost::new(&default_level)));
         script_host.borrow_mut().set_play_intro_movies(startup.play_intro_movies());
         let guids = script_host.borrow().guids();
@@ -1469,7 +1473,8 @@ impl Mercs2Game {
             test_world: false,
             menu_gp_prev: [false; 4],
             menu_open: std::time::Instant::now(),
-            start_held: false,
+            last_camera: None,
+            pda_toggle_on,
             shell: None,
             shell_pad: [false; 4],
             shell_shot: None,
@@ -2272,21 +2277,25 @@ impl mercs2_engine::app::Game for Mercs2Game {
     }
 
     fn update(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> mercs2_engine::app::Camera {
-        // Retail's pause is the Start action (`onfoot_findings.md` table T: action 24 -> pad 23 = `BUTTON_SYS1`),
-        // whose keyboard default is Escape. The pause screen is not ported: its rising edge is logged, and the
-        // game keeps running.
-        let start = ctx.input.held(mercs2_engine::input::Action::Start);
-        if start && !self.start_held {
-            println!(
-                "[pause] Start (Escape on the keyboard) pressed: the pause screen is not ported (retail: BUTTON_SYS1 -> TogglePAUSE, docs/mercs2-luacd/src/resident/mrxguipauselayout.lua:25); the game keeps running"
-            );
+        // Retail's pause is the Start action (pad 23, Escape on the keyboard): the pump's start check asks for the
+        // `pause` state, whose enter stops the game's time ([`mercs2_engine::script_host::service_play_states`]).
+        // While the pause or the pda state holds it, the frame step hands the world a dt of 0 (`0x4F5530`): the
+        // frame reads the input and the menus run, and the world, the hero and the camera stand.
+        if let Some(camera) = self.last_camera.filter(|_| self.script_host.borrow().paused()) {
+            self.paused_frame(ctx);
+            return camera;
         }
-        self.start_held = start;
-        self.frame_update(ctx)
+        let camera = self.frame_update(ctx);
+        self.last_camera = Some(camera);
+        camera
     }
 
     fn fixed_update(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
-        self.fixed_step(ctx);
+        if self.script_host.borrow().paused() {
+            self.paused_step(ctx);
+        } else {
+            self.fixed_step(ctx);
+        }
     }
 
     fn render_prep(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
@@ -3056,9 +3065,16 @@ impl Mercs2Game {
                 }
             }
         }
-        // ── Live bridge (see `bridge_host`): answer any REPL chunks the worker thread queued since the
-        // last frame, HERE on the main thread — the only one that may touch the Lua VM. Collect first
-        // so the immutable borrow of `self.bridge` is released before we reach for `self.script`. ──
+        self.serve_bridge();
+        self.apply_seat_changes(ctx.world);
+        let dt = ctx.dt;
+        self.frame_body(ctx, dt)
+    }
+
+    /// ── Live bridge (see `bridge_host`): answer any REPL chunks the worker thread queued since the
+    /// last frame, HERE on the main thread — the only one that may touch the Lua VM. Collect first
+    /// so the immutable borrow of `self.bridge` is released before we reach for `self.script`. ──
+    fn serve_bridge(&mut self) {
         let pending = self.bridge.as_ref().map(|b| b.take_pending()).unwrap_or_default();
         for req in pending {
             // `exec` runs the chunk in the game's own VM; the reply is what the console sees. A
@@ -3082,8 +3098,11 @@ impl Mercs2Game {
             };
             req.respond(out);
         }
-        self.apply_seat_changes(ctx.world);
-        let dt = ctx.dt;
+    }
+
+    /// The rest of a frame that is not paused, after the bridge and the seat changes.
+    fn frame_body(&mut self, ctx: &mut mercs2_engine::app::Ctx, dt: f32) -> mercs2_engine::app::Camera {
+        use mercs2_engine::input::Action;
         let look = 1.6 * dt;
         // Mouse-look: apply ini sensitivity + invert-Y to the engine-resolved delta.
         let sens = self.bindings.mouse_rad_per_px;
@@ -3175,14 +3194,7 @@ impl Mercs2Game {
                     mercs2_engine::onfoot::ON_FOOT_MASK
                 };
                 let mask = if input_on { state_mask } else { 0 };
-                let record = inp.record(mask, input_on, src, self.pad_held);
-                self.pad_held = record.held;
-                // The same record feeds the script host's button events (`Event.Button`, `0x5F5B00`).
-                self.script_host.borrow_mut().set_pad_bits(
-                    u64::from(record.pressed),
-                    u64::from(record.held),
-                    u64::from(record.released),
-                );
+                let record = self.player_input(inp, mask, input_on, src, dt);
                 // ── Vehicle ride. The hero's seat is the script host's: the scripts seat it
                 // (`Vehicle.Enter`), and so does `Use` here, through the same call, so a script
                 // watching the seat (`Event.ObjectInSeat`) sees either. While seated, the input goes to
@@ -3841,6 +3853,95 @@ impl Mercs2Game {
             mercs2_engine::app::CameraProjection::Perspective { near, .. } => (view, *near, None),
         });
         mercs2_engine::app::Camera { view, pos, projection }
+    }
+
+    /// The local player's input of a frame, as the player update `0x6A0770` takes it:
+    /// - the record (`FUN_004FB270`) with the keyboard's menu actions while a menu state asked for them, and with
+    ///   every button counted as held before it after the pause's pad reset (`0x4FB580`);
+    /// - `TogglePDA` to the GUI on a PDA press (`0x6A07F0..0x6A0850`: `[0xCFB963]`, the player's `+0x245`, the
+    ///   press of pad 24 under the mask of that bit alone);
+    /// - the GUI's input handler (`SetDialogBoxMode` / `SetSupportMenuMode`, vtable `0xBCE628`, list key 21 at
+    ///   `0x69F840`) sorts ahead of the state mappers (the insert `0x6A0610` keeps the list in falling key order), so
+    ///   it claims its buttons first and the mapper reads under its mask without them (`0x6A0734..0x6A073C`), and its
+    ///   update `0x6AB290` sends the GUI one `ControllerInput` for the player.
+    ///
+    /// The record's bits feed the script host's button events (`Event.Button`, `0x5F5B00`) and the game states.
+    fn player_input(&mut self, inp: &mercs2_engine::input::Input, mask: u64, input_on: bool, motion: (f32, f32), dt: f32) -> mercs2_engine::vehicle::controls::InputRecord {
+        let (menu, reset, capture, local) = {
+            let mut host = self.script_host.borrow_mut();
+            let menu = host.menu_keys();
+            let reset = host.take_menu_pad_reset();
+            let player = host.player();
+            let local = player.roster.local().map(|p| (p.guid, p.input_enabled_secondary));
+            (menu, reset, player.input_capture(), local)
+        };
+        // `0x4FB580`: the pad's last frame becomes every button 1..31.
+        let previous = if reset { 0xFFFF_FFFE } else { self.pad_held };
+        let mask = capture.map_or(mask, |c| mask & !u64::from(c.mask));
+        let record = inp.record(mask, input_on, motion, previous, menu);
+        self.pad_held = record.held;
+        let mut host = self.script_host.borrow_mut();
+        mercs2_engine::script::EngineHost::set_pad_bits(&mut *host, u64::from(record.pressed), u64::from(record.held), u64::from(record.released));
+        let Some((guid, pda_allowed)) = local else { return record };
+        const PDA_BUTTON: u32 = 24;
+        if self.pda_toggle_on && pda_allowed && record.pressed & 1 << PDA_BUTTON != 0 {
+            host.post_gui(mercs2_engine::script_host::GuiPost { event_type: "TogglePDA", player: Some(guid), fields: Vec::new() });
+        }
+        if let Some(capture) = capture {
+            let claim = u64::from(capture.mask);
+            let buttons = |word: u32| (1..26u32).filter(|b| claim & 1 << b != 0 && word & 1 << b != 0).collect::<Vec<_>>();
+            // `0x6AB3D4..`: each stick axis whose two pad bits the handler claims, `(pad[pos] − pad[neg]) / 255`, sent
+            // when its size is above 0.1 (`[0xB92B58]`), times the frame's time and 30 (`[0xD26394]`, `[0xB977D0]`).
+            let mut analog = Vec::new();
+            for (name, pos, neg) in [("LeftAnalogX", 9usize, 10usize), ("LeftAnalogY", 11, 12), ("RightAnalogX", 13, 14), ("RightAnalogY", 15, 16)] {
+                let value = if claim & 1 << pos != 0 && claim & 1 << neg != 0 {
+                    (f32::from(record.pad[pos]) - f32::from(record.pad[neg])) * (1.0 / 255.0)
+                } else {
+                    0.0
+                };
+                if value.abs() > 0.1 {
+                    analog.push((name, value * dt * 30.0));
+                }
+            }
+            if let Some(post) = mercs2_engine::script_host::GuiPost::controller_input(Some(guid), &buttons(record.pressed), &buttons(record.released), &analog) {
+                host.post_gui(post);
+            }
+        }
+        record
+    }
+
+    /// A frame while the game is paused: the input is read as every frame (the menus take it through the GUI), and
+    /// nothing that moves the world, the hero or the camera runs (its dt is 0, `0x4F5530`).
+    fn paused_frame(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        self.world_shot(ctx);
+        self.print_hold_trace(ctx);
+        self.play_frame += 1;
+        self.serve_bridge();
+        let input_on = self.script_host.borrow().player().roster.local().is_none_or(|p| p.input_enabled);
+        let state_mask = if self.script_host.borrow().hero_seat().is_some() {
+            mercs2_engine::vehicle::controls::VEHICLE_MASK
+        } else {
+            mercs2_engine::onfoot::ON_FOOT_MASK
+        };
+        let scripted = match (&self.offscreen, self.play_clock) {
+            (Some(run), Some(play)) => run.held_at(play.elapsed().as_secs_f32()),
+            _ => Vec::new(),
+        };
+        let inp = mercs2_engine::input::Input { scripted: &scripted, ..*ctx.input };
+        self.player_input(&inp, if input_on { state_mask } else { 0 }, input_on, ctx.mouse_delta, ctx.dt);
+    }
+
+    /// A simulation step while the game is paused: the game states (the pause's own update reads the start button)
+    /// and the scripts' pump run with a dt of 0, so events and the GUI go on and no timer moves; then the GUI's frame.
+    fn paused_step(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        let ground = mercs2_engine::script_host::LentGround { havok_game: &self.runtime.havok_game, havok: &self.runtime.havok, water: &self.runtime.water };
+        mercs2_engine::script_host::GameScriptHost::lend_ground(&self.script_host, &ground, || {
+            mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, 0.0)
+        });
+        let world_settled = self.stream.as_ref().is_none_or(|s| s.borrow().settled());
+        mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.time.fixed_dt);
+        mercs2_engine::script_host::run_gui(&self.script, &self.script_host);
+        self.apply_seat_changes(ctx.world);
     }
 
     /// `0x4E9030(dt)` (`0x5025C2`): the population lists' driver; then `0x503E20` (`0x5025CC`): the local player's
@@ -5027,6 +5128,7 @@ impl Mercs2Game {
         // change events `MrxState` never leaves a state it entered during play.
         let world_settled = self.stream.as_ref().is_none_or(|s| s.borrow().settled());
         mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.time.fixed_dt);
+        mercs2_engine::script_host::run_gui(&self.script, &self.script_host);
         // The physics listener's pushes of the scripts' SetTransforms, before the next move, and the link
         // tree's posts of them.
         let writes = mercs2_engine::locomotion::humans_take_row_writes(&ctx.world.borrow(), &mut self.guids.borrow_mut(), &mut self.runtime.havok_game, &mut self.runtime.havok);
