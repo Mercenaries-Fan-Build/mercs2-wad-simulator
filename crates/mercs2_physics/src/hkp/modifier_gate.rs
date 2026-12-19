@@ -256,7 +256,7 @@ fn accumulator_words(a: &Accumulator) -> Vec<String> {
 /// accumulators, elemTemp, properties, info) in the table's text.
 fn solve_island(x: &Base, y: &Base, ch: Vec<ConstraintModifier>, base_words: &[String], edit: impl Fn(&mut Vec<SchemaRecord>)) -> [String; 5] {
     use super::slab::Slab;
-    use super::solver::{export, solve};
+    use super::solver::{export, solve, ExportTargets};
     let mut world = World { current_psi_time: f32::from_bits(0x4263_B9B8), ..World::default() };
     let step = world.step_begin(f32::from_bits(0x3C88_164F), &mut []);
     let mut acc = x.acc["dyn"].0.clone();
@@ -273,7 +273,7 @@ fn solve_island(x: &Base, y: &Base, ch: Vec<ConstraintModifier>, base_words: &[S
     edit(&mut schema);
     let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
     solve(&world.solver_info, &step, &schema, &mut acc, &mut elem);
-    export(&world.solver_info, &step, &elem, &schema, &acc, &mut managers, &mut Slab::default(), &mut Slab::default());
+    export(&world.solver_info, &step, &elem, &schema, &acc, ExportTargets { managers: &mut managers, joints: &mut Slab::default(), chains: &mut Slab::default() });
     let mut accs = accumulator_words(&acc[0]);
     for (k, a) in acc[1..].iter().enumerate() {
         accs.extend(base_words[32 * k..32 * k + 4].iter().cloned());
