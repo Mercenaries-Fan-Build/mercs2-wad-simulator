@@ -166,7 +166,7 @@ impl HavokGame {
     /// The helicopters of `ecs` against the world, as [`Self::sync_cars`] does the cars: the ones gone are torn down,
     /// a built one is put in (links, buoyancy actions, then the activate `0x439540`'s actor on link 0 with its
     /// listener), each one's physics follows its entity's Dormant, and each actor takes its owner's pilot flag. The
-    /// controls reach the actor in the seat pump ([`Self::heli_commands`]).
+    /// controls reach the actor from the owner queue at the first substep's start ([`Self::heli_command`]).
     pub fn sync_helis(&mut self, ecs: &mut World, world: &mut HavokWorld) -> Result<(), String> {
         let mut gone: Vec<u32> = self.helis.iter().filter(|(_, h)| !ecs.contains(h.entity) || ecs.get::<&mercs2_vehicle::components::Vehicle>(h.entity).is_err()).map(|(&g, _)| g).collect();
         gone.sort_unstable();
@@ -209,22 +209,16 @@ impl HavokGame {
         Ok(())
     }
 
-    /// The command handler `0x4396C0` in the seat pump `0x532F80` (`0x4C990C`, after the world's step), from the
-    /// controls the helicopter ring wrote: each input the actor's word, so it reaches the next frame's step; a
-    /// payload other than 0 wakes the body (`0x4396D8`).
-    pub fn heli_commands(&mut self, ecs: &World, world: &mut HavokWorld) {
-        let mut guids: Vec<u32> = self.helis.keys().copied().collect();
-        guids.sort_unstable();
-        for guid in guids {
-            let Some(h) = self.helis.get_mut(&guid) else { continue };
-            let controls = ecs.get::<&mercs2_vehicle::components::VehicleControls>(h.entity).map(|c| c.heli).ok();
-            if let (Some(c), Some(a)) = (controls, h.actor.as_mut()) {
-                a.inputs = c;
-                if c.iter().any(|&p| p != 0.0) {
-                    world.activate(h.bodies[0]);
-                }
-            }
+    /// The helicopter owner's command handler `0x4396C0` for one record of the owner queue (`0x40EE00`): nothing for a
+    /// guid with no helicopter or a helicopter with no actor (`0x4396CC`); a payload other than 0, or a NaN, wakes the
+    /// actor's body (`0x4396DA`–`0x4396FD`) before the id is looked at; then the id's word ([`HeliActor::command`]).
+    pub fn heli_command(&mut self, world: &mut HavokWorld, rec: &mercs2_vehicle::CommandRecord) {
+        let Some(h) = self.helis.get_mut(&rec.target) else { return };
+        let Some(a) = h.actor.as_mut() else { return };
+        if rec.payload != 0.0 {
+            world.activate(h.bodies[0]);
         }
+        a.command(rec.id, rec.payload);
     }
 
     /// The links and the actor of one built helicopter; its physics off until [`Self::sync_helis`] turns it on.
