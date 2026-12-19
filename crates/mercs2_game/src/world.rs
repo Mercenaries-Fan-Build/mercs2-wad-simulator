@@ -1125,6 +1125,8 @@ pub struct Mercs2Game {
     /// The Flash widgets' movies during play, made when play first draws ([`Self::play_flash_frame`]).
     play_flash: Option<mercs2_engine::flash::FlashStage>,
     play_flash_tried: bool,
+    /// The script host has the option pages' record for the pause ([`Self::attach_play_options`]).
+    play_options: bool,
     audio: std::rc::Rc<std::cell::RefCell<mercs2_engine::audio::AudioEngine>>,
     store: std::rc::Rc<std::cell::RefCell<AssetStore>>,
     runtime: mercs2_engine::runtime::GameRuntime,
@@ -1549,6 +1551,7 @@ impl Mercs2Game {
             loading_flash: None,
             play_flash: None,
             play_flash_tried: false,
+            play_options: false,
             world_shots: Vec::new(),
             world_shot_pending: None,
             world_shots_armed: false,
@@ -1618,6 +1621,7 @@ impl Mercs2Game {
         self.script = std::rc::Rc::new(script);
         self.play_flash = None;
         self.play_flash_tried = false;
+        self.play_options = false;
         self.level = level.to_string();
         Ok(())
     }
@@ -1648,6 +1652,42 @@ impl Mercs2Game {
         // (`tLayerData`) are requested by `MrxLayerManager.LoadSingleton` during that boot.
         self.script_host.borrow_mut().set_boot_save_state(cfg.save);
         println!("[shell] boot: {} [contract {}]", cfg.label, cfg.contract);
+    }
+
+    /// Make the changes the option pages asked for, in the front end or in the pause.
+    fn apply_option_effects(&mut self, ctx: &mut mercs2_engine::app::Ctx, effects: Vec<mercs2_engine::options::Effect>) -> Result<(), String> {
+        use mercs2_engine::options::Effect;
+        for effect in effects {
+            match effect {
+                Effect::Display { width, height, present_immediate, .. } => {
+                    if ctx.window.fullscreen().is_some() {
+                        return Err(format!("a {width}x{height} display mode in fullscreen: rendering at a chosen size is not built"));
+                    }
+                    let _ = ctx.window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+                    ctx.scene.set_present_immediate(present_immediate)?;
+                }
+                Effect::Gamma(gamma) => println!("[options] gamma {gamma}: the gamma ramp is not drawn yet"),
+                Effect::Bindings => {
+                    self.bindings = read_bindings(&self.wadpath, &self.shell_pads)?;
+                    self.shell_bindings = Some(read_bindings(&self.wadpath, &self.shell_pads)?);
+                }
+                Effect::CategoryVolume { .. } => unreachable!("the script host plays volume changes itself"),
+            }
+        }
+        Ok(())
+    }
+
+    /// The option pages of the pause read the same `Mercs2.ini` record and display as the front end's
+    /// (retail has one record, `0x00DFC320`), once the in-play stage's string table is up.
+    fn attach_play_options(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> Result<(), String> {
+        let Some(stage) = self.play_flash.as_ref() else { return Ok(()) };
+        let options = mercs2_engine::options::Options::load(&self.wadpath, stage.strings())?;
+        let mut host = self.script_host.borrow_mut();
+        host.attach_options(options);
+        let (modes, device) = display_of(ctx)?;
+        host.attach_display(&modes, device)?;
+        self.play_options = true;
+        Ok(())
     }
 
     /// One frame of the shipped front end. Keys and the pad become the controller events its scripts
@@ -1718,17 +1758,7 @@ impl Mercs2Game {
         };
         let screen = [size.width as f32, size.height as f32];
         if !self.shell_display {
-            // The monitor's modes stand in for the adapter's (`IDirect3D9::EnumAdapterModes`).
-            let monitor = ctx.window.current_monitor().unwrap_or_else(|| fatal("the window is on no monitor".into()));
-            let modes: Vec<(u32, u32, u32)> =
-                monitor.video_modes().map(|m| (m.size().width, m.size().height, (m.refresh_rate_millihertz() + 500) / 1000)).collect();
-            let gpu = &ctx.scene.gpu;
-            let device = mercs2_engine::options::Device {
-                vendor: gpu.vendor,
-                device: gpu.device,
-                aa_levels: gpu.sample_counts.len() as u32,
-                high_shaders: true,
-            };
+            let (modes, device) = display_of(ctx).unwrap_or_else(|e| fatal(e));
             shell.attach_display(&modes, device).unwrap_or_else(|e| fatal(e));
             self.shell_display = true;
         }
@@ -1743,24 +1773,9 @@ impl Mercs2Game {
         }
         shell.pad_frame(&ctx.input.gamepad.retail_inputs()).unwrap_or_else(|e| fatal(e));
         let exit = shell.tick(ctx.dt, pointer, screen).unwrap_or_else(|e| fatal(e));
-        for effect in shell.take_display_effects() {
-            use mercs2_engine::options::Effect;
-            match effect {
-                Effect::Display { width, height, present_immediate, .. } => {
-                    if ctx.window.fullscreen().is_some() {
-                        fatal(format!("a {width}x{height} display mode in fullscreen: rendering at a chosen size is not built"));
-                    }
-                    let _ = ctx.window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
-                    ctx.scene.set_present_immediate(present_immediate).unwrap_or_else(|e| fatal(e));
-                }
-                Effect::Gamma(gamma) => println!("[options] gamma {gamma}: the gamma ramp is not drawn yet"),
-                Effect::Bindings => {
-                    self.bindings = read_bindings(&self.wadpath, &self.shell_pads).unwrap_or_else(|e| fatal(e));
-                    self.shell_bindings = Some(read_bindings(&self.wadpath, &self.shell_pads).unwrap_or_else(|e| fatal(e)));
-                }
-                Effect::CategoryVolume { .. } => unreachable!("the script host plays volume changes itself"),
-            }
-        }
+        let effects = shell.take_display_effects();
+        self.apply_option_effects(ctx, effects).unwrap_or_else(|e| fatal(e));
+        let shell = self.shell.as_mut().expect("shell_frame runs with a shell");
         let front = shell.draws().unwrap_or_else(|e| fatal(e));
         ctx.scene.prepare_front_end(&front.flash, front.images, &front.movies).unwrap_or_else(|e| fatal(e));
         let layers = front.layers;
@@ -1816,6 +1831,16 @@ impl Mercs2Game {
             }
         }
     }
+}
+
+/// The display's modes and the adapter for the video pages. The monitor's modes stand in for the
+/// adapter's (`IDirect3D9::EnumAdapterModes`).
+fn display_of(ctx: &mercs2_engine::app::Ctx) -> Result<(Vec<(u32, u32, u32)>, mercs2_engine::options::Device), String> {
+    let monitor = ctx.window.current_monitor().ok_or("the window is on no monitor")?;
+    let modes = monitor.video_modes().map(|m| (m.size().width, m.size().height, (m.refresh_rate_millihertz() + 500) / 1000)).collect();
+    let gpu = &ctx.scene.gpu;
+    let device = mercs2_engine::options::Device { vendor: gpu.vendor, device: gpu.device, aa_levels: gpu.sample_counts.len() as u32, high_shaders: true };
+    Ok((modes, device))
 }
 
 /// The install's binds, a pad's from the first pad's own section (its name), as the control pages
@@ -2546,6 +2571,19 @@ impl Mercs2Game {
             true => Self::play_flash_frame(&mut self.play_flash, &mut self.play_flash_tried, &self.wadpath, &self.script_host, &self.script, ctx.dt, screen),
             false => Vec::new(),
         };
+        if over_play {
+            if !self.play_options && self.play_flash.is_some() {
+                if let Err(e) = self.attach_play_options(ctx) {
+                    println!("[options] the pause's option pages have no record: {e}");
+                    self.play_options = true;
+                }
+            }
+            let effects = self.script_host.borrow_mut().take_display_effects();
+            if let Err(e) = self.apply_option_effects(ctx, effects) {
+                println!("[options] {e}");
+            }
+        }
+        let Some(movies) = self.movies.as_mut() else { return Vec::new() };
         let host = self.script_host.borrow();
         let mut draws = movies.draws(host.widgets_ref());
         draws.sort_by_key(|(z, _)| *z);
@@ -2636,6 +2674,9 @@ impl Mercs2Game {
         let Some(stage) = stage.as_mut() else { return Vec::new() };
         let started = std::time::Instant::now();
         if let Err(e) = stage.advance(host, script, dt, mercs2_engine::flash::Pointer::default()) {
+            println!("[flash] {e}");
+        }
+        if let Err(e) = stage.answer_play_commands(host) {
             println!("[flash] {e}");
         }
         let advanced = started.elapsed();
