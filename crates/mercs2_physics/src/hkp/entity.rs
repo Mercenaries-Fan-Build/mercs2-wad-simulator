@@ -141,6 +141,8 @@ pub enum ConstraintRef {
     Contact(usize),
     /// A joint (a handle of [`super::Entities::joints`]).
     Joint(usize),
+    /// A ball-and-socket chain (a handle of [`super::Entities::chains`]); its entity A and B are its first two.
+    Chain(usize),
 }
 
 /// `+0x94` of a body outside an island (`0x8EB56F`).
