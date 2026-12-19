@@ -155,12 +155,17 @@ impl Entities {
     /// setMotor (`0x8DFB20` of the hinge, whose one slot is 0; `0x8E22A0(slot, motor)` of the ragdoll): the new
     /// motor's reference taken, the old one's dropped.
     pub fn set_joint_motor(&mut self, joint: usize, slot: usize, motor: Option<usize>) {
+        // The limits data has no motor slot (its vtable has no setMotor): nothing to set.
+        if let JointData::RagdollLimits(_) = self.joints[joint].data {
+            return;
+        }
         if let Some(m) = motor {
             self.motors[m].references += 1;
         }
         let place = match &mut self.joints[joint].data {
             JointData::LimitedHinge(h) => &mut h.motor,
             JointData::Ragdoll(r) => &mut r.motors[slot],
+            JointData::RagdollLimits(_) => return,
         };
         if let Some(old) = std::mem::replace(place, motor) {
             self.release_motor(old);
@@ -180,6 +185,7 @@ impl Entities {
             match &mut joint.data {
                 JointData::LimitedHinge(h) => h.target_angle = 0.0,
                 JointData::Ragdoll(r) => r.set_target_orientation(&IDENTITY),
+                JointData::RagdollLimits(_) => {}
             }
         }
     }
