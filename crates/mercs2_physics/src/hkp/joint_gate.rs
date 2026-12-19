@@ -13,7 +13,7 @@ use super::joint::{build_joint, AngularFriction, AngularLimit, ConeLimit, Joint,
 use super::integrate::{build_accumulator, integrate_from_solver, integrate_single_object};
 use super::motion::{Motion, MOTION_STABILIZED_BOX_INERTIA};
 use super::slab::Slab;
-use super::solver::{export, solve, Accumulator, AccumulatorKind, QueryIn, SchemaRecord};
+use super::solver::{export, solve, Accumulator, AccumulatorKind, ExportTargets, QueryIn, SchemaRecord};
 use super::world::{Step, World};
 
 const DATA: &str = include_str!("gate_data/joints/data.tsv");
@@ -376,7 +376,7 @@ fn run(joints: &[Row], accumulators: &str, transforms: &str, fixed: &str) -> [St
     let (text, built) = (schema_text(&schema), runtimes(&held));
     let mut elem = vec![0.0f32; schema.iter().map(SchemaRecord::elem_temps).sum()];
     solve(&world.solver_info, &step, &schema, &mut acc, &mut elem);
-    export(&world.solver_info, &step, &elem, &schema, &acc, &mut Slab::default(), &mut held, &mut Slab::default());
+    export(&world.solver_info, &step, &elem, &schema, &acc, ExportTargets { managers: &mut Slab::default(), joints: &mut held, chains: &mut Slab::default() });
     let solved = hexes(acc.iter().flat_map(accumulator_words));
     [text, built, solved, hexes(elem.iter().map(|x| x.to_bits())), runtimes(&held)]
 }
