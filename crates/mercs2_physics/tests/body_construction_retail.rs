@@ -455,4 +455,10 @@ fn the_winch_hook_is_built_as_the_capture_holds_it() {
         }
         other => panic!("the hook's shape: {other:?}"),
     }
+    // The hook body `0x1EF15800` (`ws-release1/w4_hook_body.txt`): a sphere motion (so the build's motion type 2,
+    // `0x8D50D0`, changes nothing), quality 4, the model's friction, the penetration and the limits.
+    let b = &bodies[0];
+    assert_eq!((b.body.motion.motion_type, b.quality_type), (2, 4));
+    assert_eq!((b.body.material.friction.to_bits(), b.body.material.restitution.to_bits(), b.allowed_penetration_depth.to_bits()), (0x3E99_999A, 0, 0x3D9F_7FDD));
+    assert_eq!((b.body.motion.max_linear_velocity, b.body.motion.max_angular_velocity, b.body.motion.deactivation_class), (0x79, 0x51, 2));
 }
