@@ -54,6 +54,7 @@ pub mod nav;
 pub mod place;
 pub mod planner;
 pub mod relation;
+pub mod road_graph;
 pub mod search;
 pub mod state_record;
 pub mod stimulus;
