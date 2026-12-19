@@ -428,12 +428,12 @@ pub trait EngineHost {
     /// `Player.ClearGPS` → `0x6A0FB0` after the player object's GPS target is cleared: the engine's half (the GUI's
     /// `ClearGPSDest`). A host without a GUI has nothing to tell.
     fn clear_gps(&mut self, player: u64) {
-        let _ = player;
+        println!("[unported] 0x006A0FB0 ClearGPS of {player:#x}: this host has no GUI to tell ClearGPSDest, no PDA movie and no Minimap route");
     }
     /// `SetMinimapOwner(id, guid)` (`0x5B93C0`) on a Minimap widget: a guid the player table holds (`0x423DC0`) takes
     /// the widget at its `+0x394` (`0x5B9493`), which its GPS fills.
     fn set_minimap_owner(&mut self, widget: u64, owner: u64) {
-        let _ = (widget, owner);
+        println!("[unported] 0x005B93C0 SetMinimapOwner({widget}, {owner:#x}): this host has no player table, so no player's +0x394 takes the widget (0x5B9493)");
     }
     /// `SetFlashPauseMenu` (`0x5BB6C5`) / `RemoveFlashPauseMenu` (`0x5BB79D`): `[0x1175F4C]`, the Flash widget the
     /// pause menu runs in, or none.
