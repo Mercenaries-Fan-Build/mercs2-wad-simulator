@@ -205,14 +205,71 @@ pub struct Reply {
     pub unported: Vec<String>,
 }
 
-/// What `loadPauseMenuVariables` reads from the profile manager (`[0x01176054]`) and the network
-/// manager (`[0x01176170]`), which the port does not have, as all five captures and the original in the
-/// rig hold them (`b2_dr_profile_fields_vals.txt`, `b2_pause_values_mem.tsv`): `+0x10` online 0, `+0xB5`
-/// accept 2, `+0x158` 1, player 2's name `+0xF0E5` empty.
-const SESSION_ONLINE: bool = false;
-const SESSION_ACCEPT: u8 = 2;
-const SESSION_158: bool = true;
-const SESSION_PLAYER2: &str = "";
+/// What the pause and the profile manager's push read from other owners: the profile `[0x01176054]`, the
+/// network manager `[0x01176170]`, the `Net` globals, and the profile's name and the level's.
+#[derive(Clone, Debug, Default)]
+pub struct Sources {
+    pub profile: mercs2_player::PlayerProfile,
+    pub session: mercs2_net::Session,
+    /// `[0xDFBD74]` enabled, `[0xDFBD77]` client, `[0xDFBD78]` server.
+    pub net_enabled: bool,
+    pub client: bool,
+    pub server: bool,
+    /// `0x634810`.
+    pub profile_name: String,
+    /// `[0x01175AF8]`.
+    pub level: String,
+}
+
+/// `[0x00D121B8..=0x00D12248]`, the names the profile manager's push sends through: static `.data`
+/// (the exe file and the captures agree, `b2_xxd_d121b8.txt`, `b2_dr_d121b8.txt`).
+const PM_NAMES: [&str; 37] = [
+    "loadProfile",
+    "loadDefaultProfile",
+    "noDefaultProfile",
+    "getListProfiles",
+    "profileName",
+    "keyboardEntry",
+    "renameKeyboardEntry",
+    "AddProfile",
+    "ProfilesComplete",
+    "EnableUsingFakeProfile",
+    "serverOnline",
+    "serverAccept",
+    "serverEAagreement",
+    "profileCharacter",
+    "joingameSavegame",
+    "joingameFilterFriendlyFire",
+    "joingameFilterMission",
+    "joingameFilterMap",
+    "videoBrightness",
+    "gameSensitivity",
+    "gameInvert",
+    "gameRumble",
+    "gameAutoSave",
+    "gameAutosave",
+    "gameTutorials",
+    "videoSubtitles",
+    "gameSubtitles",
+    "audioSFX",
+    "audioMusic",
+    "audioDialog",
+    "addSaveGame",
+    "saveGameSlot",
+    "maximumProfiles",
+    "multiplayerHost",
+    "multiplayerClient",
+    "player2Name",
+    "videoWidescreen",
+];
+
+/// The name in `PM_NAMES` of the slot at `va`.
+fn pm_name(va: u32) -> &'static str {
+    PM_NAMES[((va - 0x00D1_21B8) / 4) as usize]
+}
+
+/// The key of the options title in the movies' table (`0x616E3B`).
+const OPTIONS_TITLE: u32 = 0x658E_B6D1;
 /// `[0x00BEB958]`.
 const MAXIMUM_PROFILES: f64 = 200.0;
 /// `[0x00B9B700]`: a 1..20 step to the slider's 0..100, and `[0x00B9854C]` back.
@@ -251,8 +308,8 @@ pub struct Options {
     /// `[0x00CFBC19]`: `loadPauseMenuVariables` runs once per arming (`.data` 1; `SetFlashPauseMenu`
     /// sets it at `0x5BB6CB`).
     pause_variables_armed: bool,
-    /// `[0xDFBD78]` server and `[0xDFBD77]` client, the script host's `Net` state ([`Self::set_net`]).
-    net: (bool, bool),
+    /// The other owners' state, as the host last gave it ([`Self::set_sources`]).
+    sources: Sources,
 }
 
 /// `ShaderLevel` as the exe keeps it: the whole dword tested for non-zero (`0x753842`).
@@ -290,18 +347,86 @@ impl Options {
             device: None,
             controls: crate::controls::Controls::load(vz_wad, strings)?,
             pause_variables_armed: true,
-            net: (false, false),
+            sources: Sources::default(),
         })
     }
 
-    /// The session's server and client flags, before a command reads them.
-    pub fn set_net(&mut self, server: bool, client: bool) {
-        self.net = (server, client);
+    /// The profile, the network manager and the `Net` globals, before a command reads them.
+    pub fn set_sources(&mut self, sources: Sources) {
+        self.sources = sources;
     }
 
     /// A string of the movies' table by its key hash (`0x464230`).
     pub fn string(&self, key: u32) -> Option<&str> {
         self.controls.string(key)
+    }
+
+    /// `0x616CC0`, the profile manager's push to a Flash widget, through the slots of [`PM_NAMES`] in the
+    /// exe's order. `load_default` is its argument (`SetFlashPauseMenu` passes 1, `0x5BB67E`); the save
+    /// device is `[[0xED565C]+0x3FE05]` (0 in all five captures). The slots at `0xD12238..0xD12248` hold
+    /// names one off from the values sent there; they are sent as the table names them.
+    pub fn profile_push(&self, load_default: bool, save_device_busy: bool) -> Reply {
+        let mut reply = Reply::default();
+        let s = &self.sources;
+        let p = &s.profile;
+        let c = &self.committed;
+        reply.invoke(pm_name(0xD1_223C), vec![num(MAXIMUM_PROFILES)]);
+        // `0x616D23..0x616D8F`: a save device that is not busy disables both; with it busy, a client's
+        // load is disabled and its save is when `0x5A1580` answers 0.
+        let (disable_save, disable_load) = if !save_device_busy {
+            (true, true)
+        } else if s.client {
+            reply.unported.push("0x00616D4B 0x5A1580(profile manager): a client's save check (owner: profile and saves); answers 0".into());
+            (true, true)
+        } else {
+            (false, false)
+        };
+        reply.unported.push("0x00616D55 [0x014A25DC] && ![0x014A0D6D]: written by the game states 0x4BE233 / 0x4BF875 / 0x4C1306, not in the port; read as 0 as in the captures (owner: menus)".into());
+        if disable_save {
+            reply.invoke("disableSave", vec![FlashArg::Bool(true)]);
+        }
+        if disable_load {
+            reply.invoke("disableLoad", vec![FlashArg::Bool(true)]);
+        }
+        reply.invoke("disableManageSaves", vec![FlashArg::Bool(false)]);
+        reply.invoke("disableOnline", vec![FlashArg::Bool(false)]);
+        if !s.profile_name.is_empty() {
+            let slot = if load_default { 0xD1_21BC } else { 0xD1_21B8 };
+            reply.invoke(pm_name(slot), vec![FlashArg::Text(s.profile_name.clone())]);
+        }
+        if let Some(title) = self.string(OPTIONS_TITLE) {
+            reply.invoke("optionsTitle", vec![FlashArg::Text(title.into())]);
+        }
+        reply.invoke(pm_name(0xD1_21EC), vec![num(p.character)]);
+        reply.invoke(pm_name(0xD1_21E0), vec![FlashArg::Bool(s.session.online(s.net_enabled))]);
+        if s.session.connection.is_none() {
+            reply.unported.push("0x00616E9B 0x6C9700: the network manager's transport (+0x144, made by 0x6C8CD0) is not in the port; no connection answers false (owner: network)".into());
+        }
+        reply.invoke(pm_name(0xD1_2240), vec![FlashArg::Bool(s.session.enabled && s.server)]);
+        reply.invoke(pm_name(0xD1_2244), vec![FlashArg::Bool(s.session.enabled && s.client)]);
+        reply.invoke(pm_name(0xD1_2248), vec![FlashArg::Text(s.session.player2_name.clone())]);
+        reply.invoke(pm_name(0xD1_21EC), vec![num(p.character)]);
+        reply.invoke(pm_name(0xD1_21F0), vec![num(p.join_savegame)]);
+        reply.invoke(pm_name(0xD1_21F4), vec![num(p.join_friendly_fire)]);
+        reply.invoke(pm_name(0xD1_21F8), vec![FlashArg::Text(mercs2_player::c_text(&p.join_filter_mission))]);
+        // `0x61701C..0x6170B5`: an empty map filter sends the level's name in lower case, 127 bytes at most.
+        let map = mercs2_player::c_text(&p.join_filter_map);
+        let map = if map.is_empty() { s.level.chars().take(127).collect::<String>().to_ascii_lowercase() } else { map };
+        reply.invoke(pm_name(0xD1_21FC), vec![FlashArg::Text(map)]);
+        reply.invoke(pm_name(0xD1_21E4), vec![num(p.server_accept)]);
+        reply.invoke(pm_name(0xD1_21E8), vec![FlashArg::Bool(p.ea_agreement != 0)]);
+        reply.invoke(pm_name(0xD1_2238), vec![FlashArg::Bool(c.widescreen)]);
+        reply.invoke(pm_name(0xD1_2200), vec![num(p.brightness)]);
+        reply.invoke(pm_name(0xD1_2204), vec![num(c.joy_sense)]);
+        reply.invoke(pm_name(0xD1_2208), vec![FlashArg::Bool(c.joy_invert)]);
+        reply.invoke(pm_name(0xD1_220C), vec![FlashArg::Bool(c.rumble)]);
+        reply.invoke(pm_name(0xD1_2218), vec![FlashArg::Bool(c.tutorials)]);
+        reply.invoke(pm_name(0xD1_221C), vec![FlashArg::Bool(c.render_subtitles)]);
+        reply.invoke(pm_name(0xD1_2224), vec![num(c.sfx as u8)]);
+        reply.invoke(pm_name(0xD1_2228), vec![num(c.music as u8)]);
+        reply.invoke(pm_name(0xD1_222C), vec![num(c.dialog as u8)]);
+        reply.unported.push("0x006172C1..0x00617386 the push's tail: the save list 0x617390, startShell, 0x614050 and autoContinue on the latches [0x1175FBC] / [0x1175FDF] / [0x1175A73] (owner: profile and saves)".into());
+        reply
     }
 
     /// `SetFlashPauseMenu`'s `0x5BB6CB`.
@@ -550,14 +675,12 @@ impl Options {
         reply.invoke("LTIVideoSetRefresh2", vec![num(self.live.refresh)]);
         reply.invoke("LTIVideoSetVideoViewDistance", vec![num(self.live.view_distance as u32)]);
         reply.invoke("maximumProfiles", vec![num(MAXIMUM_PROFILES)]);
-        reply.invoke("player2Name", vec![FlashArg::Text(SESSION_PLAYER2.into())]);
-        reply.invoke("multiplayerHost", vec![FlashArg::Bool(SESSION_158 && self.net.0)]);
-        reply.invoke("multiplayerClient", vec![FlashArg::Bool(SESSION_158 && self.net.1)]);
-        reply.invoke("LTIServerOnline", vec![FlashArg::Bool(SESSION_ONLINE)]);
-        reply.invoke("LTIServerAccept", vec![num(SESSION_ACCEPT)]);
-        reply.unported.push(
-            "0x005C3A5E..0x005C3B80 loadPauseMenuVariables: the profile manager [0x01176054] +0x10/+0xB5 and the network manager [0x01176170] +0x158/+0xF0E5 (owners: profile and saves, network) are not in the port; their single-player values are sent".into(),
-        );
+        let s = &self.sources;
+        reply.invoke("player2Name", vec![FlashArg::Text(s.session.player2_name.clone())]);
+        reply.invoke("multiplayerHost", vec![FlashArg::Bool(s.session.enabled && s.server)]);
+        reply.invoke("multiplayerClient", vec![FlashArg::Bool(s.session.enabled && s.client)]);
+        reply.invoke("LTIServerOnline", vec![FlashArg::Bool(s.profile.server_online != 0)]);
+        reply.invoke("LTIServerAccept", vec![num(s.profile.server_accept)]);
         reply.invoke("serverFriendlyFire", vec![FlashArg::Bool(self.committed.friendly_fire)]);
         self.live.joy_sense = (self.controls.joy_step() * 5) as u8;
         reply.invoke("LTIGameSensitivity", vec![num(self.live.joy_sense)]);
@@ -1133,7 +1256,7 @@ pub(crate) mod tests {
             device: None,
             controls: crate::controls::Controls::detached(Default::default()),
             pause_variables_armed: true,
-            net: (false, false),
+            sources: Sources::default(),
         }
     }
 
@@ -1157,6 +1280,36 @@ pub(crate) mod tests {
         assert!(o.pause_item_changed("loadPauseMenuVariables=1").unwrap().invokes.is_empty());
         o.arm_pause_variables();
         assert_eq!(o.pause_item_changed("loadPauseMenuVariables").unwrap().invokes.len(), 40);
+    }
+
+    #[test]
+    fn the_profile_push_sends_through_the_runtime_names_and_the_pause_reads_the_owners() {
+        let mut o = attached();
+        o.set_sources(Sources { server: true, net_enabled: true, profile_name: "Player".into(), level: "VZ".into(), ..Sources::default() });
+        let push = o.profile_push(true, false);
+        let names: Vec<&str> = push.invokes.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names[..7], ["multiplayerHost", "disableSave", "disableLoad", "disableManageSaves", "disableOnline", "loadDefaultProfile", "profileCharacter"]);
+        let sent = |name: &str| push.invokes.iter().find(|(n, _)| *n == name).map(|(_, a)| a.clone()).unwrap();
+        assert_eq!(sent("multiplayerHost"), vec![FlashArg::Number(200.0)]);
+        assert_eq!(sent("multiplayerClient"), vec![FlashArg::Bool(true)], "the host flag, one slot off");
+        assert_eq!(sent("player2Name"), vec![FlashArg::Bool(false)], "the client flag");
+        assert_eq!(sent("videoWidescreen"), vec![FlashArg::Text(String::new())], "player 2's name");
+        assert_eq!(sent("serverOnline"), vec![FlashArg::Bool(false)]);
+        assert_eq!(sent("joingameFilterMap"), vec![FlashArg::Text("vz".into())]);
+        assert_eq!(sent("serverAccept"), vec![FlashArg::Number(2.0)]);
+        assert_eq!(sent("videoBrightness"), vec![FlashArg::Number(50.0)]);
+        assert_eq!(names.iter().filter(|n| **n == "profileCharacter").count(), 2);
+        assert_eq!(*names.last().unwrap(), "audioDialog");
+        let busy = o.profile_push(false, true);
+        assert!(!busy.invokes.iter().any(|(n, _)| *n == "disableSave" || *n == "disableLoad"));
+        assert!(busy.invokes.iter().any(|(n, _)| *n == "loadProfile"));
+        o.pause_item_changed("pauseOpen").unwrap();
+        let vars = o.pause_item_changed("loadPauseMenuVariables").unwrap();
+        let var = |name: &str| vars.invokes.iter().find(|(n, _)| *n == name).map(|(_, a)| a.clone()).unwrap();
+        assert_eq!(var("multiplayerHost"), vec![FlashArg::Bool(true)]);
+        assert_eq!(var("multiplayerClient"), vec![FlashArg::Bool(false)]);
+        assert_eq!(var("LTIServerAccept"), vec![FlashArg::Number(2.0)]);
+        assert_eq!(var("LTIServerOnline"), vec![FlashArg::Bool(false)]);
     }
 
     #[test]
