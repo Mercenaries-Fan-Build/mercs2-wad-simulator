@@ -13,6 +13,7 @@
 //!   flash/minimap nodes with location/color/visibility/anchoring/children/z-order + per-kind data).
 //!   The engine owns this scene-graph state; the GFx rasterization is a separate render pass.
 //!   [`WidgetTree::draw_order`] yields the back-to-front handle list a renderer walks.
+//! - [`pda_map`] — the PDA map's blip store (`0x17BB288`), held by [`WidgetTree`].
 //! - [`marker`] — world-space **HUD markers** behind `Gui._Marker*` (blips/tripwires/discs/3D/objective
 //!   markers tracking a world location or a followed GUID), plus the `_MarkerSetBlipLimit` cap.
 //!
@@ -26,9 +27,11 @@
 //! Not implemented here: the GFx rasterizer, and the system's input-extension half (row 18).
 
 pub mod marker;
+pub mod pda_map;
 pub mod widget;
 
 pub use marker::{Marker, MarkerKind, MarkerSet};
+pub use pda_map::{PdaBlip, PdaBlipFields, PdaMap, PdaMapFrame};
 pub use widget::{
     rescale, Clock, DrawItem, FlashAction, FlashArg, FlashData, FlashRequest, Fullscreen, ImageData, MinimapData, MINIMAP_BASE, MovieData,
     RescaleInputs, SpriteData, TextData, Widget, WidgetAnim, WidgetCall, WidgetKind, SHELL_MOVIE,
