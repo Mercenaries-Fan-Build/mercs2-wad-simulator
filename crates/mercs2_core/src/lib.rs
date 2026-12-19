@@ -11,7 +11,7 @@
 //!
 //! # Module map
 //!
-//! At the crate root: the `hecs` [`World`]/[`Entity`] and `glam` re-exports, the fixed-step clock
+//! At the crate root: the `hecs` [`World`]/[`Entity`] and `glam` re-exports, the frame clock
 //! [`Time`], the ordered [`Schedule`], and the hot-path components ([`Transform`], [`ModelRef`],
 //! [`AnimState`], [`SkinPalette`]).
 //!
@@ -140,87 +140,16 @@ pub use event::{Event, EventArg, EventBus, EventError, SubId};
 
 /// Keystone C — the master frame spine (see `frame.rs`): the 5-layer application-layer stack the
 /// engine's master tick (`FUN_004c14f0 → FUN_004c15e0`) climbs 0→4 each frame, plus the recovered
-/// RunFrame stage order. Pairs with [`Time`] below (the decoupled fixed-sim accumulator).
+/// RunFrame stage order. Pairs with [`Time`] below (the frame clock).
 pub mod frame;
 pub use frame::{LayerStack, LayerTransition, LAYER_COUNT, LAYER_GAME};
 
-/// Fixed-timestep simulation clock. Real frame deltas are accumulated and drained in `fixed_dt`
-/// chunks so the sim advances deterministically regardless of render framerate — the way the
-/// original engine ticks its update (**decoupled fixed-sim + variable-render**, RunFrame stages 3–4,
-/// [`docs/reverse_engineer/scheduler_tick_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/scheduler_tick_code_map.md) §6). `dt` equals `fixed_dt` during a step;
-/// `elapsed`/`tick` count simulated time and steps.
-#[derive(Clone, Copy, Debug)]
-pub struct Time {
-    pub fixed_dt: f32,
-    pub dt: f32,
-    pub elapsed: f32,
-    pub tick: u64,
-    /// Cap on fixed steps run per frame, to avoid a spiral-of-death after a long stall.
-    pub max_steps: u32,
-    /// Sim time scale applied to each real frame delta before it is accumulated — the engine's
-    /// `dt * timescale` (`FUN_004c14f0`, `_DAT_0198dc48 += dt*timescale`). `1.0` = real time; `<1.0`
-    /// slow-motion, `0.0` a hard pause. Render stays variable-rate regardless.
-    pub timescale: f32,
-    accumulator: f32,
-}
+/// The frame clock (see `timestep.rs`): the timer step `0x4F5530` the frame step `0x4C16E0` runs once a frame
+/// on the frame's measured time, the master update's counters, and the `[framerate]` settings.
+pub mod timestep;
+pub use timestep::{FrameRate, Time};
 
-impl Time {
-    /// A clock ticking at `fixed_hz` (e.g. 60.0).
-    pub fn new(fixed_hz: f32) -> Self {
-        let fixed_dt = 1.0 / fixed_hz.max(1.0);
-        Self {
-            fixed_dt,
-            dt: fixed_dt,
-            elapsed: 0.0,
-            tick: 0,
-            max_steps: 8,
-            timescale: 1.0,
-            accumulator: 0.0,
-        }
-    }
-
-    /// Fold a real (variable) frame delta into the fixed-sim accumulator, scaled by [`timescale`]
-    /// (the engine's `dt * timescale`). Call once per rendered frame before draining steps.
-    ///
-    /// [`timescale`]: Time::timescale
-    pub fn begin_frame(&mut self, real_dt: f32) {
-        self.accumulator += real_dt.max(0.0) * self.timescale;
-    }
-
-    /// Consume one fixed step if the accumulator holds one and the per-frame budget isn't spent.
-    /// Advances `tick`/`elapsed` and sets `dt = fixed_dt`. `steps_done` = steps already taken this
-    /// frame (for the `max_steps` clamp). Private — callers use [`advance_frame`](Time::advance_frame)
-    /// or [`Schedule::run_fixed`].
-    fn try_step(&mut self, steps_done: u32) -> bool {
-        if self.accumulator >= self.fixed_dt && steps_done < self.max_steps {
-            self.accumulator -= self.fixed_dt;
-            self.dt = self.fixed_dt;
-            self.tick += 1;
-            self.elapsed += self.fixed_dt;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Fold in a real frame delta and return how many fixed sim steps to run this frame, draining the
-    /// accumulator (clamped to `max_steps`; the backlog is dropped on clamp to avoid a spiral of
-    /// death). Use when the **host** runs its own fixed-step body (streaming/animation) instead of a
-    /// [`Schedule`] — the loop calls `advance_frame` once, then runs its systems `n` times.
-    pub fn advance_frame(&mut self, real_dt: f32) -> u32 {
-        self.begin_frame(real_dt);
-        let mut steps = 0;
-        while self.try_step(steps) {
-            steps += 1;
-        }
-        if steps == self.max_steps {
-            self.accumulator = 0.0;
-        }
-        steps
-    }
-}
-
-/// A system: a stateful function run once per fixed tick against the whole `World`.
+/// A system: a stateful function run once per master update against the whole `World`.
 pub type BoxedSystem = Box<dyn FnMut(&mut World, &Time)>;
 
 /// An ordered list of systems. Registration order **is** execution order — that's how we mirror the
@@ -254,22 +183,6 @@ impl Schedule {
         }
     }
 
-    /// Advance `time` by a real frame delta and run the schedule at a fixed timestep, accumulating
-    /// leftover time across frames. Returns the number of fixed steps executed. Clamps to
-    /// `time.max_steps` and drops the backlog if the clamp is hit.
-    pub fn run_fixed(&mut self, world: &mut World, time: &mut Time, frame_dt: f32) -> u32 {
-        time.begin_frame(frame_dt);
-        let mut steps = 0;
-        while time.try_step(steps) {
-            self.run_once(world, time);
-            steps += 1;
-        }
-        if steps == time.max_steps {
-            time.accumulator = 0.0;
-        }
-        steps
-    }
-
     pub fn system_names(&self) -> impl Iterator<Item = &str> {
         self.systems.iter().map(|(n, _)| n.as_str())
     }
@@ -280,18 +193,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fixed_timestep_drains_accumulator() {
-        let mut world = World::new();
-        let mut time = Time::new(60.0);
-        let mut sched = Schedule::new();
-        sched.add_system("noop", |_w, _t| {});
-        // 1/60 + a hair -> exactly one step; leftover carries over.
-        let n = sched.run_fixed(&mut world, &mut time, 1.0 / 60.0 + 0.001);
-        assert_eq!(n, 1);
-        assert_eq!(time.tick, 1);
-    }
-
-    #[test]
     fn animation_system_advances_and_writes_palette() {
         let mut world = World::new();
         let e = world.spawn((
@@ -300,7 +201,7 @@ mod tests {
             AnimState::playing(0x1234),
             SkinPalette::default(),
         ));
-        let mut time = Time::new(60.0);
+        let time = Time::default();
         let mut sched = Schedule::new();
         sched.add_system("animation", |world, time| {
             for (st, pal) in world.query::<(&mut AnimState, &mut SkinPalette)>().iter() {
@@ -311,7 +212,7 @@ mod tests {
                 pal.mats = vec![[[1.0, 0.0, 0.0, 0.0]; 4]]; // stand-in for a real sampled palette
             }
         });
-        sched.run_fixed(&mut world, &mut time, 0.5); // many fixed steps
+        sched.run_once(&mut world, &time);
         let st = *world.get::<&AnimState>(e).unwrap();
         assert!(st.time > 0.0);
         assert_eq!(world.get::<&SkinPalette>(e).unwrap().mats.len(), 1);
