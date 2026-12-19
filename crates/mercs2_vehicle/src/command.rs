@@ -166,7 +166,7 @@ impl CommandRing {
 
 /// Per-class `HandleCommand` switch — writes a drained record into the vehicle's drive-obj fields.
 ///
-/// Car = `FUN_00437300`, heli = `FUN_004396C0`, boat = `FUN_00435790` (`FUN_00441900` is the tank
+/// Car = `FUN_00437300`, boat = `FUN_00435790` (`FUN_00441900` is the tank
 /// owner's; the car's handler stands in for it here). `payload` is the record's `+8` float. `reverse`
 /// is the car's reverse regime ([`crate::components::VehicleRuntime::reverse`]), which the car handler
 /// reads as its drive object's `+0x98 == 0`; the other classes do not read it. Returns `true` if the id
@@ -174,7 +174,9 @@ impl CommandRing {
 pub fn handle_command(class: VehicleClass, ctrl: &mut VehicleControls, reverse: bool, rec: &CommandRecord) -> bool {
     match class {
         VehicleClass::Car | VehicleClass::Bike | VehicleClass::Tank => handle_command_car(ctrl, reverse, rec),
-        VehicleClass::Helicopter => handle_command_heli(ctrl, rec),
+        // The helicopter ring's one subscriber is the physics owner queue (`[0x11BF454]` = 1), whose handler
+        // `0x4396C0` writes the actor (`mercs2_engine::havok::HavokGame::heli_command`).
+        VehicleClass::Helicopter => false,
         VehicleClass::Boat => handle_command_boat(ctrl, rec),
         VehicleClass::Jet => false,
     }
@@ -234,20 +236,6 @@ fn handle_command_car(ctrl: &mut VehicleControls, reverse: bool, rec: &CommandRe
     true
 }
 
-/// Heli `HandleCommand`: the helicopter owner's `FUN_004396C0`, which writes the helicopter actor at
-/// `owner+0x140` and stores each payload as it comes; the clear zeroes all four words.
-fn handle_command_heli(ctrl: &mut VehicleControls, rec: &CommandRecord) -> bool {
-    match rec.id {
-        cmd::HELI_28 => ctrl.heli[0] = rec.payload,   // actor +0x28
-        cmd::SPIN_HELI => ctrl.heli[1] = rec.payload, // actor +0x2C
-        cmd::HELI_30 => ctrl.heli[2] = rec.payload,   // actor +0x30
-        cmd::HELI_34 => ctrl.heli[3] = rec.payload,   // actor +0x34
-        cmd::CLEAR_CONTROLS => ctrl.heli = [0.0; 4],
-        _ => return false,
-    }
-    true
-}
-
 /// Boat `HandleCommand`: the boat owner's `FUN_00435790` (vtable `0xBA9200` slot 77), which writes
 /// the boat actor at `owner+0x140` and stores each payload as it comes (`0x435813`, `0x43593E`,
 /// `0x435955`, `0x43597A`; the clear at `0x435991`). Before the id is read, a payload that is not
@@ -285,20 +273,13 @@ mod tests {
         CommandRecord { target: 1, id, payload, aux: 0 }
     }
 
-    /// The helicopter's handler (`FUN_004396C0`) takes its own four ids, each to one word of the
-    /// actor as it comes, and none of the boat's; the clear zeroes the four.
+    /// No helicopter record changes the controls: the ring's one subscriber is the physics owner queue.
     #[test]
-    fn helicopter_commands_write_its_four_words() {
+    fn helicopter_records_leave_the_controls() {
         let mut c = VehicleControls::default();
-        for (id, payload) in [(cmd::HELI_28, 0.25), (cmd::SPIN_HELI, -0.5), (cmd::HELI_30, 0.75), (cmd::HELI_34, -1.0)] {
-            assert!(handle_command(VehicleClass::Helicopter, &mut c, false, &record(id, payload)));
+        for id in [cmd::HELI_28, cmd::SPIN_HELI, cmd::HELI_30, cmd::HELI_34, cmd::CLEAR_CONTROLS, cmd::HELI_SECONDARY_SWITCH] {
+            assert!(!handle_command(VehicleClass::Helicopter, &mut c, false, &record(id, 0.5)), "{id:#x}");
         }
-        assert_eq!(c.heli, [0.25, -0.5, 0.75, -1.0]);
-        for id in [cmd::ACCELERATE, cmd::REVERSE, cmd::TURN, cmd::HANDBRAKE, cmd::HELI_SECONDARY_SWITCH] {
-            assert!(!handle_command(VehicleClass::Helicopter, &mut c, false, &record(id, 1.0)), "{id:#x} is not the helicopter's");
-        }
-        assert!(handle_command(VehicleClass::Helicopter, &mut c, false, &record(cmd::CLEAR_CONTROLS, 0.0)));
-        assert_eq!(c.heli, [0.0; 4]);
     }
 
     /// The boat's handler stores each payload as it comes.
