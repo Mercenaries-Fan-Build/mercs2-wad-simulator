@@ -4,13 +4,15 @@
 //!
 //! The update's states on the player's `+0x398`: 1 asks for a route from the Minimap's focus to the target, 2 waits
 //! for the path object to be ready and sends the route (`0x4FF150`), 3 waits 15 seconds and asks again.
-//! `0x4FF150`'s slot `[0x245F478]` is never resolved in a capture; its body is the x360 twin `0x82260278`, whose
-//! fill and send the .text at `0x685D0C..0x685DB7` also holds (INFERRED: no splice row names that copy).
+//! `0x4FF150`'s slot `[0x245F478]` holds `0x685CF0` in the `gps_route_vz` capture: the fill and send at
+//! `0x685D0C..0x685DB7` (x360 `0x82260278`).
+//! Before the GPS update in the frame (`0x4C9861` before `0x4C9900`), the other player update `0x6A0770` runs the
+//! path object's search (`0x4FF970`, `0x6A0C00`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use mercs2_ai::road_graph::{Request, RoadPath, NO_NODE};
+use mercs2_ai::road_graph::{GraphSource, Request, RoadGraph, RoadPath, RoutePoint, NO_EDGE, NO_NODE};
 use mercs2_gfx::avm::Value;
 use mercs2_ui::ROUTE_POINTS;
 
@@ -36,9 +38,79 @@ pub enum Send {
 /// A call into the movie of a Flash widget; a widget with no movie takes none (`0x620C38`: `[+0x1E0]` is 0).
 pub type Invoke<'a> = dyn FnMut(u64, &str, &[Value]) -> Result<(), String> + 'a;
 
-/// The owed sends, then each player's GPS update for the game's step: the frame's `dt`, 0 while the pause or the pda
-/// state stops the world in a game that is not networked (`0x4F5530`; the original's `+0x3A4` holds at 15 through
-/// the PDA, `p3_route_mem_sel.txt`).
+/// The road graph and what it reads, for one pass: the graph is moved out of the host while the pass runs.
+fn with_graph<R>(h: &mut GameScriptHost, f: impl FnOnce(&mut GameScriptHost, &RoadGraph, &dyn GraphSource) -> R) -> R {
+    let graph = std::mem::take(&mut h.road_graph);
+    let stream = h.stream();
+    let r = match &stream {
+        Some(s) => {
+            let s = s.borrow();
+            let view = s.road_graph_view();
+            f(h, &graph, &view)
+        }
+        None => f(h, &graph, &NoWorld),
+    };
+    h.road_graph = graph;
+    r
+}
+
+/// The reads of a host with no streaming world: no slot, row, path or transform.
+struct NoWorld;
+
+impl GraphSource for NoWorld {
+    fn slots(&self, _: mercs2_ai::road_graph::GraphContainer) -> Vec<(u32, &[u32])> {
+        Vec::new()
+    }
+    fn lanes(&self, _: u32) -> Option<&[u32]> {
+        None
+    }
+    fn road_path_name(&self, _: u32) -> Option<u32> {
+        None
+    }
+    fn path(&self, _: u32) -> Option<mercs2_ai::road_graph::PathView<'_>> {
+        None
+    }
+    fn transform(&self, _: u32) -> Option<([f32; 3], [f32; 4])> {
+        None
+    }
+}
+
+/// `0x4FD9F0` from `0x4B9AD7`, the end of the `WaitForStreaming` enter `0x4B99A0`: the graph `[0xED5578]` built from
+/// the streaming world's road containers, its link edges keyed from the runtime counter `[0xD8A42C]`.
+pub fn build_graph(host: &Host) {
+    let mut h = host.borrow_mut();
+    let Some(stream) = h.stream() else {
+        println!("[unported] 0x004FD9F0 road graph build: no streaming world is attached; the graph stays empty");
+        return;
+    };
+    let guids = h.guids();
+    let graph = {
+        let s = stream.borrow();
+        let view = s.road_graph_view();
+        RoadGraph::build(&view, &mut || guids.borrow_mut().mint_runtime())
+    };
+    println!("[roads] road graph 0x4FD9F0: {} edges ({} searched), {} nodes", graph.edges.len(), graph.searched_edges, graph.nodes.len());
+    // Diagnostic: the graph in `mercs2_probe road-graph-capture`'s rows, to set beside a capture's.
+    if let Some(out) = std::env::var_os("MERCS2_ROAD_GRAPH_OUT") {
+        let mut t = format!("counts\t{}\t{}\t{}\n", graph.edges.len(), graph.searched_edges, graph.nodes.len());
+        for (i, e) in graph.edges.iter().enumerate() {
+            t += &format!("edge\t{i}\t{:08X}\t{:08X}\t{:08X}\t{:08X}\t{:08X}\n", e.key, e.ends[0], e.ends[1], e.lengths[0], e.lengths[1]);
+        }
+        for (i, n) in graph.nodes.iter().enumerate() {
+            let [x, y, z] = n.pos.map(f32::to_bits);
+            let [a, b, c, d] = n.edges;
+            t += &format!("node\t{i}\t{:08X}\t{x:08X}\t{y:08X}\t{z:08X}\t{a:08X}\t{b:08X}\t{c:08X}\t{d:08X}\n", n.key);
+        }
+        if let Err(e) = std::fs::write(&out, t) {
+            println!("[roads] MERCS2_ROAD_GRAPH_OUT {}: {e}", std::path::Path::new(&out).display());
+        }
+    }
+    h.road_graph = graph;
+}
+
+/// The owed sends, then for each player the path object's search (`0x4FF970`) and the GPS update for the game's step:
+/// the frame's `dt`, 0 while the pause or the pda state stops the world in a game that is not networked (`0x4F5530`;
+/// the original's `+0x3A4` holds at 15 through the PDA, `p3_route_mem_sel.txt`).
 pub fn update(host: &Host, dt: f32, invoke: &mut Invoke) -> Result<(), String> {
     let dt = {
         let h = host.borrow();
@@ -52,10 +124,24 @@ pub fn update(host: &Host, dt: f32, invoke: &mut Invoke) -> Result<(), String> {
         }
     }
     let players = host.borrow().player().roster.all_players();
+    for &player in &players {
+        search(&mut host.borrow_mut(), player);
+    }
     for player in players {
         step(host, player, dt, invoke)?;
     }
     Ok(())
+}
+
+/// `0x6A0770`'s `0x6A0BF6..0x6A0C00`: a player with a path object runs its search (`0x4FF970`).
+fn search(h: &mut GameScriptHost, player: u64) {
+    let Some(mut path) = h.player_mut().roster.by_guid_mut(player).and_then(|p| p.gps_path.take()) else { return };
+    with_graph(h, |_, graph, src| {
+        path.step(graph, src);
+    });
+    if let Some(p) = h.player_mut().roster.by_guid_mut(player) {
+        p.gps_path = Some(path);
+    }
 }
 
 /// `0x6A14B0(player, dt)`.
@@ -116,32 +202,14 @@ fn request(h: &mut GameScriptHost, player: u64, from: [f32; 3], to: [f32; 3]) {
     if to == [0.0; 3] {
         println!("[unported] 0x0042EE10 GPS request of {player:#x} to the origin: the end replaced by the player's view point (x360 0x8243E880: player +4, +0x38); the origin kept");
     }
-    static GRAPH_NAMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !GRAPH_NAMED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        println!("[unported] 0x004FD9F0 the road graph [0xED5578] build at level load (0x4B9AD7; Road, RoadIntersection and dead-end rows, 0x4FE750, 0x4FE110): the port's graph is empty, so GPS route of {player:#x} is the target alone (owner: pda3)");
+    let Some(mut path) = h.player_mut().roster.by_guid_mut(player).map(|p| p.gps_path.take().unwrap_or_default()) else { return };
+    let asked = with_graph(h, |_, graph, src| path.request(graph, src, from, to));
+    if asked == Request::Busy {
+        println!("[gps] request of {player:#x}: the path object is busy (0x4FF6B4)");
     }
-    let graph = std::mem::take(&mut h.road_graph);
-    let asked = h.player_mut().roster.by_guid_mut(player).map(|p| {
-        let path = p.gps_path.get_or_insert_with(RoadPath::default);
-        let asked = path.request(&graph, from, to, &|at| nearest_edge(&graph, at));
-        if asked == Request::Search {
-            path.ready = false;
-        }
-        (asked, path.start, path.goal)
-    });
-    h.road_graph = graph;
-    if let Some((Request::Search, start, goal)) = asked {
-        println!("[unported] 0x004FF900 GPS road search of {player:#x} from node {start} to node {goal} (slot [0x245DC80], x360 0x82260D88): the A* over the road graph; the path stays busy");
+    if let Some(p) = h.player_mut().roster.by_guid_mut(player) {
+        p.gps_path = Some(path);
     }
-}
-
-/// `0x4FE660`: the searched edge nearest `at` by the road distance `0x4FED00`.
-fn nearest_edge(graph: &mercs2_ai::road_graph::RoadGraph, at: [f32; 3]) -> Option<(usize, f32)> {
-    if graph.searched_edges == 0 {
-        return None;
-    }
-    println!("[unported] 0x004FED00 the road distance from {at:?} to each of {} road edges (the GPS's nearest edge 0x4FE660)", graph.searched_edges);
-    None
 }
 
 /// `0x4FF150` (x360 `0x82260278`): the player's Minimap (`+0x394`, a Minimap widget) takes the route, then the
@@ -172,28 +240,125 @@ fn route_send(host: &Host, player: u64, invoke: &mut Invoke) -> Result<(), Strin
     Ok(())
 }
 
-/// `0x4FF1C0(player, minimap)` (x360 `0x82260330`): with a ready path no longer than the route left
-/// (`0x620D80`, truncated, unsigned), the route is dropped and filled again from the path. With no start node, no
-/// edge and no reached node the route is the target alone (`0x4FF5BA`).
+/// `0x6A55E0` (`edi` = player; point; slot `[0x245A264]`, body `0x248DA20` in the `gps_route_vz` capture): true when
+/// the player has regions (`+0x260`, count `+0x2E8`) and none of them, resident (state 2 or 4), holds the point
+/// (`0x45EBB0`); false with none.
+fn start_outside(h: &GameScriptHost, player: u64, at: [f32; 3]) -> bool {
+    let w = h.player();
+    let Some(slot) = w.roster.by_guid(player).map(|p| usize::from(p.slot)) else { return false };
+    let Some(b) = w.boundaries.get(slot) else { return false };
+    !b.is_empty() && !b.any_holds(at)
+}
+
+/// A node's place for a leg; a node past the graph is read past its array in retail (undefined), 0 here.
+fn node_at(graph: &RoadGraph, node: u32) -> [f32; 3] {
+    graph.node_pos(node as u16).filter(|_| node <= 0xFFFF).unwrap_or_else(|| {
+        println!("[unported] 0x004FF4D1 GPS route leg: node {node:#x} past the graph's {} nodes (retail reads past its array); 0 used", graph.nodes.len());
+        [0.0; 3]
+    })
+}
+
+/// `0x4FF1C0(player, minimap)` (`esi` = graph): with a ready path no longer than the route left (`0x620D80`,
+/// truncated, unsigned), the route is dropped and filled again with the road legs of the path (`0x4FEE70`).
 fn route_fill(h: &mut GameScriptHost, player: u64, minimap: u64) {
     let Some(path) = h.player().roster.by_guid(player).and_then(|p| p.gps_path.clone()) else { return };
     if !path.ready {
         return;
     }
-    let Some(m) = h.widgets().get_mut(minimap).and_then(|w| w.minimap.as_mut()) else { return };
-    let left = (f64::from(m.route_length()).trunc() as i64) as u32;
+    let left = match h.widgets().get(minimap).and_then(|w| w.minimap.as_ref()) {
+        Some(m) => (f64::from(m.route_length()).trunc() as i64) as u32,
+        None => return,
+    };
     if path.length > left {
         return;
     }
-    m.route_start.set(ROUTE_POINTS);
-    if path.start == NO_NODE && path.edge_count == 0 && path.reached == NO_NODE {
-        m.add_route_point(path.to[0], path.to[2]);
-        return;
+    let outside = path.start != NO_NODE && with_graph(h, |h, graph, _| start_outside(h, player, node_at(graph, u32::from(path.start))));
+    let points = if outside { vec![[path.to[0], path.to[2]]] } else { with_graph(h, |_, graph, src| route_points(&path, graph, src)) };
+    println!("[gps] route of {player:#x}: {} edges, length {}, points {points:?}", path.edge_count, path.length);
+    if let Some(m) = h.widgets().get_mut(minimap).and_then(|w| w.minimap.as_mut()) {
+        m.route_start.set(ROUTE_POINTS);
+        for [x, z] in points {
+            m.add_route_point(x, z);
+        }
     }
-    println!(
-        "[unported] 0x004FF1C0 GPS route of {player:#x} along the road graph (start {}, reached {}, {} edges): the start test 0x6A55E0 and the road legs 0x4FEE70 / 0x4FE5C0; the route stays empty",
-        path.start, path.reached, path.edge_count
-    );
+}
+
+/// `0x4FF2E8..0x4FF5BA`: the legs of a ready path, from the goal's end to the start's, in `0x620AE0`'s order.
+fn route_points(path: &RoadPath, graph: &RoadGraph, src: &dyn GraphSource) -> Vec<RoutePoint> {
+    let mut out = Vec::new();
+    let n = path.edge_count as usize;
+    let target_alone = vec![[path.to[0], path.to[2]]];
+    if n == 0 && path.reached == NO_NODE {
+        return target_alone;
+    }
+    let edge = |i: u32| graph.edges.get(i as usize).copied();
+    let first = if n > 0 { path.edges[0] } else { graph.nearest_node_edge(src, path.start, path.from) };
+    let second = graph.nearest_node_edge(src, path.reached, path.to);
+    let mut from_index = 1;
+    let mut bx = match (n > 0).then(|| edge(path.edges[0])).flatten() {
+        Some(e) => (if e.ends[0] == u32::from(path.goal) { e.ends[1] } else { e.ends[0] }) & 0xFFFF,
+        None => u32::from(path.goal),
+    };
+    let leg = |key: u32, a: [f32; 3], b: [f32; 3], out: &mut Vec<RoutePoint>| {
+        RoadGraph::road_leg(src, key, a, b, out);
+    };
+    let mut skip_loop = false;
+    if second != NO_EDGE {
+        let key = edge(second).map_or(0, |e| e.key);
+        if first == second {
+            if n == 0 {
+                leg(key, path.to, path.from, &mut out);
+                skip_loop = true;
+            } else {
+                leg(key, path.to, node_at(graph, bx), &mut out);
+            }
+        } else {
+            bx = u32::from(path.reached);
+            leg(key, path.to, node_at(graph, bx), &mut out);
+            from_index = 0;
+        }
+    }
+    if !skip_loop && n > 0 {
+        for &e in &path.edges[from_index.min(n - 1)..n - 1] {
+            let Some(e) = edge(e) else { continue };
+            let next = (if e.ends[0] == bx { e.ends[1] } else { e.ends[0] }) & 0xFFFF;
+            leg(e.key, node_at(graph, bx), node_at(graph, next), &mut out);
+            bx = next;
+        }
+    }
+    let third = graph.nearest_node_edge(src, path.start, path.from);
+    if third == NO_EDGE || third == second {
+        return out;
+    }
+    let Some(t) = edge(third) else { return out };
+    if n == 0 {
+        leg(t.key, path.to, path.from, &mut out);
+        return out;
+    }
+    let last = path.edges[n - 1];
+    let Some(l) = edge(last) else { return out };
+    let shared = |o: &mercs2_ai::road_graph::RoadEdge| {
+        if t.ends[0] == o.ends[0] || t.ends[0] == o.ends[1] {
+            Some(t.ends[0])
+        } else if t.ends[1] == o.ends[0] || t.ends[1] == o.ends[1] {
+            Some(t.ends[1])
+        } else {
+            None
+        }
+    };
+    let Some(di) = shared(&l) else { return out };
+    if di & 0xFFFF == 0xFFFF {
+        return out;
+    }
+    let di = if last != third {
+        leg(l.key, node_at(graph, bx), node_at(graph, di), &mut out);
+        di
+    } else {
+        let other = if n > 1 { edge(path.edges[n - 2]) } else { edge(second) };
+        other.and_then(|o| shared(&o)).unwrap_or(0xFFFF)
+    };
+    leg(t.key, node_at(graph, di & 0xFFFF), path.from, &mut out);
+    out
 }
 
 /// `0x620B80(pda, minimap)`'s `AddGPSLine` calls after its `ClearGPS`: a line per leg of the route, the first flagged,
