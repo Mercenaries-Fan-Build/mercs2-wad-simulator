@@ -8,8 +8,8 @@
 //! `20261021_chris-jacobs-flying-winch.dmp` (`disp_wi.txt`); the two dumps are byte-identical (`cmp`
 //! rc 0). The registration that fills it (`FUN_008BF130`, with the alternate-type collapsing of
 //! `FUN_008BFAA0` / `FUN_008C4C20`) runs at world setup, so the tables are the captured bytes, not
-//! derived (`convex_convex.md` §1.1). The predictive table (`+0x12B0`) is read only when quality info
-//! `+0x10` ≠ 0, which the narrowphase refuses, so it is not held.
+//! derived (`convex_convex.md` §1.1). The predictive table (`+0x12B0`) replaces it when the collision
+//! input's `+0x10` (the pair's quality info `+0x10`) is nonzero.
 //!
 //! The two constants were written by `gen_tbl.py`
 //! ([`havok_contact/n7/gate/dispatch/`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/tree/main/docs/reverse_engineer/havok_contact/n7/gate/dispatch))
@@ -220,9 +220,50 @@ pub const AGENT_CONVEX: u8 = 10;
 /// #1: the bridge to the agent2 family.
 pub const AGENT_BRIDGE: u8 = 1;
 
-/// The agent3 type of (typeA, typeB) in the discrete table.
-pub fn agent3_type(type_a: u8, type_b: u8) -> u8 {
-    AGENT3_TABLE[usize::from(type_a)][usize::from(type_b)]
+/// `dispatcher + 0x12B0`: the predictive agent3 type of a shape pair, read in place of [`AGENT3_TABLE`] when the
+/// collision input's `+0x10` is nonzero (`0x909022`, `0x90C54A`, `0x90D21A`). Dispatcher `0x2021D930` of
+/// `20261103_new-game-first-mission-start.dmp` and `20261021_chris-jacobs-flying-winch.dmp`, the same bytes
+/// (`handoff/parity/ws-quality1/q1_capture_predictive_table.txt`).
+pub const PREDICTIVE_AGENT3_TABLE: [[u8; 32]; 32] = [
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [0, 10, 10, 11, 10, 10, 10, 10, 1, 3, 8, 3, 10, 10, 1, 1, 1, 1, 1, 10, 1, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 10, 10, 11, 10, 10, 10, 10, 1, 3, 8, 3, 10, 10, 1, 1, 1, 1, 1, 10, 1, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 11, 11, 11, 11, 11, 11, 11, 1, 3, 8, 3, 11, 11, 1, 1, 1, 1, 1, 11, 1, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 10, 10, 11, 10, 10, 10, 10, 1, 3, 8, 3, 10, 10, 1, 1, 1, 1, 1, 10, 1, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 10, 10, 11, 10, 10, 10, 10, 1, 3, 8, 3, 10, 10, 1, 1, 1, 1, 1, 10, 1, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 10, 10, 11, 10, 10, 10, 10, 1, 3, 8, 3, 10, 10, 1, 1, 1, 1, 1, 10, 1, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 10, 10, 11, 10, 10, 10, 10, 1, 3, 8, 3, 10, 10, 1, 1, 1, 1, 1, 10, 1, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 9, 9, 9, 9, 1, 1, 1, 9, 1, 1, 1, 1, 1, 1, 9, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 2, 2, 2, 2, 2, 2, 2, 9, 9, 9, 9, 2, 2, 2, 9, 2, 2, 2, 2, 2, 2, 9, 1, 2, 2, 2, 2, 1, 1, 2, 2],
+    [0, 7, 7, 7, 7, 7, 7, 7, 9, 9, 9, 9, 7, 7, 7, 9, 7, 7, 7, 7, 7, 7, 9, 7, 7, 7, 7, 7, 1, 1, 7, 7],
+    [0, 2, 2, 2, 2, 2, 2, 2, 9, 9, 9, 9, 2, 2, 2, 9, 2, 2, 2, 2, 2, 2, 9, 1, 2, 2, 2, 2, 1, 1, 2, 2],
+    [0, 10, 10, 11, 10, 10, 10, 10, 1, 3, 8, 3, 10, 10, 1, 1, 1, 1, 1, 10, 1, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 10, 10, 11, 10, 10, 10, 10, 1, 3, 8, 3, 10, 10, 1, 1, 1, 1, 1, 10, 1, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 9, 9, 9, 9, 1, 1, 1, 9, 1, 1, 1, 1, 1, 1, 9, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 10, 10, 11, 10, 10, 10, 10, 1, 3, 8, 3, 10, 10, 1, 1, 1, 1, 1, 10, 1, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 4, 4, 4, 4, 4, 4, 4, 1, 3, 8, 3, 4, 4, 1, 1, 1, 1, 1, 4, 1, 6, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 9, 9, 9, 9, 1, 1, 1, 9, 1, 1, 1, 1, 1, 1, 9, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 8, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+    [0, 1, 1, 1, 1, 1, 1, 1, 1, 3, 8, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+];
+
+/// The agent3 type of (typeA, typeB): the predictive table when the collision input's `+0x10` is set, the
+/// discrete one otherwise (`0x909022`, `0x90C54A`, `0x90D21A`).
+pub fn agent3_type(continuous: bool, type_a: u8, type_b: u8) -> u8 {
+    let table = if continuous { &PREDICTIVE_AGENT3_TABLE } else { &AGENT3_TABLE };
+    table[usize::from(type_a)][usize::from(type_b)]
 }
 
 /// The record of agent3 type `t`.
@@ -238,22 +279,43 @@ mod tests {
     /// The cells `convex_convex.md` §1.1 reads out of the dump, and the records' flips and TIM slots.
     #[test]
     fn the_cells_the_spec_names() {
-        assert_eq!(agent3_type(SHAPE_LIST, SHAPE_LIST), AGENT_LIST_LIST);
-        assert_eq!(agent3_type(SHAPE_LIST, SHAPE_CONVEX_VERTICES), AGENT_SHAPE_LIST_FLIPPED);
-        assert_eq!(agent3_type(SHAPE_CONVEX_VERTICES, SHAPE_LIST), AGENT_SHAPE_LIST);
-        assert_eq!(agent3_type(SHAPE_CONVEX_TRANSLATE, SHAPE_LIST), AGENT_SHAPE_LIST);
-        assert_eq!(agent3_type(SHAPE_CONVEX_VERTICES, SHAPE_CONVEX_VERTICES), AGENT_CONVEX);
-        assert_eq!(agent3_type(SHAPE_CONVEX_VERTICES, SHAPE_TRIANGLE), AGENT_CONVEX);
-        assert_eq!(agent3_type(SHAPE_CONVEX_VERTICES, SHAPE_MOPP), AGENT_BV_TREE);
-        assert_eq!(agent3_type(SHAPE_MOPP, SHAPE_CONVEX_VERTICES), AGENT_BV_TREE_FLIPPED);
-        assert_eq!(agent3_type(SHAPE_MOPP, SHAPE_MOPP), AGENT_LIST_LIST);
-        assert_eq!(agent3_type(SHAPE_BOX, SHAPE_BOX), 12);
-        assert_eq!(agent3_type(SHAPE_CAPSULE, SHAPE_TRIANGLE), 14);
-        assert_eq!(agent3_type(SHAPE_CONVEX_VERTICES, SHAPE_TRANSFORM), AGENT_BRIDGE);
+        assert_eq!(agent3_type(false, SHAPE_LIST, SHAPE_LIST), AGENT_LIST_LIST);
+        assert_eq!(agent3_type(false, SHAPE_LIST, SHAPE_CONVEX_VERTICES), AGENT_SHAPE_LIST_FLIPPED);
+        assert_eq!(agent3_type(false, SHAPE_CONVEX_VERTICES, SHAPE_LIST), AGENT_SHAPE_LIST);
+        assert_eq!(agent3_type(false, SHAPE_CONVEX_TRANSLATE, SHAPE_LIST), AGENT_SHAPE_LIST);
+        assert_eq!(agent3_type(false, SHAPE_CONVEX_VERTICES, SHAPE_CONVEX_VERTICES), AGENT_CONVEX);
+        assert_eq!(agent3_type(false, SHAPE_CONVEX_VERTICES, SHAPE_TRIANGLE), AGENT_CONVEX);
+        assert_eq!(agent3_type(false, SHAPE_CONVEX_VERTICES, SHAPE_MOPP), AGENT_BV_TREE);
+        assert_eq!(agent3_type(false, SHAPE_MOPP, SHAPE_CONVEX_VERTICES), AGENT_BV_TREE_FLIPPED);
+        assert_eq!(agent3_type(false, SHAPE_MOPP, SHAPE_MOPP), AGENT_LIST_LIST);
+        assert_eq!(agent3_type(false, SHAPE_BOX, SHAPE_BOX), 12);
+        assert_eq!(agent3_type(false, SHAPE_CAPSULE, SHAPE_TRIANGLE), 14);
+        assert_eq!(agent3_type(false, SHAPE_CONVEX_VERTICES, SHAPE_TRANSFORM), AGENT_BRIDGE);
         for (t, flip) in [(1, 0), (2, 2), (3, 1), (7, 2), (8, 1), (9, 0), (10, 0)] {
             assert_eq!(agent3_record(t).flip, flip, "agent3 #{t} +0x40");
         }
         assert_ne!(agent3_record(AGENT_CONVEX).sep_normal, 0);
         assert_eq!(agent3_record(AGENT_BV_TREE).sep_normal, 0);
+    }
+
+    /// The predictive table differs from the discrete one only where a convex pair's agent2 bridge or
+    /// box / capsule / sphere agent3 (#1, #12, #13, #14) becomes the convex agent #10; the hook's and the cable's
+    /// shapes against the terrain take the same list and bv-tree agents.
+    #[test]
+    fn the_predictive_table_takes_the_convex_agent() {
+        assert_eq!(agent3_type(true, SHAPE_CAPSULE, SHAPE_TRIANGLE), AGENT_CONVEX);
+        assert_eq!(agent3_type(true, SHAPE_BOX, SHAPE_BOX), AGENT_CONVEX);
+        assert_eq!(agent3_type(true, SHAPE_CONVEX_VERTICES, SHAPE_LIST), AGENT_SHAPE_LIST);
+        assert_eq!(agent3_type(true, SHAPE_CAPSULE, SHAPE_MOPP), AGENT_BV_TREE);
+        let mut changed = Vec::new();
+        for a in 0..32u8 {
+            for b in 0..32u8 {
+                let (d, p) = (agent3_type(false, a, b), agent3_type(true, a, b));
+                if d != p {
+                    changed.push((a, b, d, p));
+                }
+            }
+        }
+        assert!(changed.iter().all(|&(_, _, d, p)| p == AGENT_CONVEX && [AGENT_BRIDGE, 12, 13, 14].contains(&d)), "{changed:?}");
     }
 }
