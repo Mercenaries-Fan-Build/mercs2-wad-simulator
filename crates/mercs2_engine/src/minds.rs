@@ -104,6 +104,8 @@ pub struct Asks<'a> {
     pub vehicles: BTreeMap<u32, u32>,
     /// The players' characters, and the gait of each.
     pub players: BTreeMap<u32, u8>,
+    /// [`crate::ai::AiWorld::drop_zones`], which `HeliLand` asks while the agents think.
+    pub drop_zones: std::rc::Rc<RefCell<crate::ai::drop_zone::DropZoneQueue>>,
 }
 
 /// The layers that stop a step aside (`0x560A64`), and the box swept for it.
@@ -271,6 +273,10 @@ impl MindWorld for Asks<'_> {
         if self.reported.insert(address) {
             println!("[unported] 0x{address:08X} {what}: he does without");
         }
+    }
+
+    fn drop_zones(&mut self) -> std::rc::Rc<RefCell<crate::ai::drop_zone::DropZoneQueue>> {
+        self.drop_zones.clone()
     }
 
     fn ray(&mut self, from: Vec3, to: Vec3, layers: u32, ignore: u32) -> Option<Struck> {
@@ -615,6 +621,102 @@ fn heli_facts(world: &World, guids: &RefCell<GuidMap>, asks: &mut Asks, pos: Vec
         tuning: records.tuning,
         winch: asks.game.winch_facts(asks.havok, vehicle),
     })
+}
+
+/// `f32 [0xB92B58]` and `[0xCDB0FC]`: the drop-zone probe's cylinder, 0.1 tall from its foot, with the convex radius
+/// 0.05 (`0x5675F0`, `0x415030`).
+const PROBE_HEIGHT: f32 = 0.1;
+const PROBE_PADDING: f32 = 0.05;
+
+/// What the drop-zone search asks of the world ([`crate::ai::drop_zone::DropZoneWorld`]): the Havok world and its game
+/// side, the still water, and the streaming world's `Label` rows and RuntimePhysicalLink relation, each borrowed only for
+/// its question (a callback runs between the steps, [`crate::ai::drop_zone::run`]).
+pub struct DropZoneAsks<'a> {
+    pub havok: &'a HavokWorld,
+    pub game: &'a HavokGame,
+    pub water: &'a crate::water_sim::WaterWorld,
+    pub stream: &'a RefCell<StreamingWorld>,
+    pub links: &'a RefCell<mercs2_core::RuntimePhysicalLinks>,
+    pub guids: &'a std::rc::Rc<RefCell<GuidMap>>,
+}
+
+impl DropZoneAsks<'_> {
+    fn ray_height(&self, from: [f32; 3], to: [f32; 3], ignore: &[u32]) -> Result<Option<f32>, String> {
+        let ray = WorldRay { from: Vec3::from(from), to: Vec3::from(to), layer_mask: crate::ai::drop_zone::LAYERS, ignore, any_hit: false };
+        Ok((WorldRays { world: self.havok, game: self.game }).cast_ray(&ray)?.map(|h| h.point.y))
+    }
+}
+
+impl crate::ai::drop_zone::DropZoneWorld for DropZoneAsks<'_> {
+    /// `0x4157C0` with the collector `0x416C90` holds.
+    fn ray(&mut self, from: [f32; 3], to: [f32; 3], ignore: &[u32]) -> Result<Option<f32>, String> {
+        self.ray_height(from, to, ignore)
+    }
+
+    /// `0x414AA0` (SecuROM body `0x0248D680`): one collector `0x416F10` per ray (`0x1A0` apart), each ray's input clipped as
+    /// `0x4157C0`'s (`0x414850`: the broadphase's extents drawn in by 1.0, `0x414090`) and cast by `0x6B29B0`, each hit's
+    /// record by `0x414530` (`0x4146F0`). INFERRED: each ray answers as `0x4157C0` would; `0x6B29B0`'s group cast is not
+    /// read.
+    fn rays(&mut self, rays: &[([f32; 3], [f32; 3]); 3], ignore: &[u32]) -> Result<[Option<f32>; 3], String> {
+        let mut out = [None; 3];
+        for (o, (from, to)) in out.iter_mut().zip(rays) {
+            *o = self.ray_height(*from, *to, ignore)?;
+        }
+        Ok(out)
+    }
+
+    /// `0x481710` on the level's watermap.
+    fn water(&mut self, x: f32, z: f32) -> Option<f32> {
+        self.water.waterline().static_height(x, z)
+    }
+
+    /// `0x5675E0` → `0x415020` → `0x414CD0`: the cylinder from (0, 0, 0) to (0, 0.1, 0) of `radius`, from `bottom`
+    /// straight down by `drop`, unturned, mask [`crate::ai::drop_zone::LAYERS`], any hit (`0x4150AC`).
+    fn probe(&mut self, bottom: [f32; 3], radius: f32, drop: f32, ignore: &[u32]) -> Result<bool, String> {
+        let at = Vec3::from(bottom);
+        let cast = WorldShapeCast {
+            shape: CastShape::Cylinder { a: Vec3::ZERO, b: Vec3::new(0.0, PROBE_HEIGHT, 0.0), cylinder_radius: radius, radius: PROBE_PADDING },
+            position: at,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            end: Vec3::new(at.x, at.y - drop, at.z),
+            layer_mask: crate::ai::drop_zone::LAYERS,
+            ignore,
+            any_hit: true,
+        };
+        Ok((WorldShapeCasts { world: self.havok, links: &self.game.links }).shape_cast(&cast)?.is_some())
+    }
+
+    /// `0x404160`: the owners of the links of every handle whose broadphase box meets the box, in the query's order, each
+    /// once (as `BlastHost::in_box`).
+    fn objects_in_box(&mut self, lo: [f32; 3], hi: [f32; 3]) -> Result<Vec<(u32, i32)>, String> {
+        let mut met: Vec<(u32, i32)> = Vec::new();
+        for h in self.havok.in_aabb(lo, hi)? {
+            let Some(l) = self.game.links.get_handle(h) else { continue };
+            if !met.iter().any(|m| m.0 == l.owner.guid) {
+                met.push((l.owner.guid, l.owner.type_id));
+            }
+        }
+        Ok(met)
+    }
+
+    fn has_label(&mut self, guid: u32, label: u32) -> Result<bool, String> {
+        let stream = self.stream.try_borrow().map_err(|_| format!("0x5674AA: the Label rows of 0x{guid:08X} are asked while the streaming world is borrowed"))?;
+        Ok(stream.has_label(guid, label))
+    }
+
+    /// `0x24723A0`: each object attached under `guid` in RuntimePhysicalLink `0xDF9110` that holds a PhysicsActor row
+    /// (`0x432740`), as the projectiles' expander `0x62E540` keeps them.
+    fn linked(&mut self, guid: u32) -> Result<Vec<u32>, String> {
+        let rows = crate::runtime::AwakeActorRows(self.guids.clone());
+        let links = self.links.try_borrow().map_err(|_| format!("0x24723A0: the RuntimePhysicalLink rows under 0x{guid:08X} are asked while the relation is borrowed"))?;
+        let mut out = Vec::new();
+        for child in links.attached_under(guid) {
+            if child != 0 && crate::combat::PhysicsActorRows::holds_actor(&rows, child)? {
+                out.push(child);
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The pilots' posts for the helicopter ring (`0x538C00`), in order.
