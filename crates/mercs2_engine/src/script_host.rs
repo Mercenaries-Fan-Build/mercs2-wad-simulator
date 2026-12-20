@@ -2748,6 +2748,24 @@ impl GameScriptHost {
     pub fn take_part_switches(&mut self) -> Vec<(u32, u32, bool)> {
         std::mem::take(&mut self.pending_part_switches)
     }
+    /// The current play state's name hash ([`service_play_states`]); `None` before the first.
+    pub fn play_state_hash(&self) -> Option<u32> {
+        self.play_state.as_ref().map(|(s, _, _)| pandemic_hash_m2(s))
+    }
+
+    /// The word at `+2` of `guid`'s `RtDamageFlags` row, 0 without one (`0x5264F0`).
+    pub fn damage_flags_word(&self, guid: u64) -> u16 {
+        self.damage_flags.get(&guid).map_or(0, |w| w[1])
+    }
+
+    /// The `+0x3C` flag word of `guid`'s RTHuman record, `None` without one.
+    pub fn rt_human_flags(&self, guid: u64) -> Option<u16> {
+        let (Some(e), Some(world)) = (self.entity_of(guid), self.world.as_ref()) else { return None };
+        let world = world.try_borrow().ok()?;
+        let flags = world.get::<&mercs2_core::RtHuman>(e).ok().map(|r| r.flags_3c);
+        flags
+    }
+
     pub fn take_pending_game_states(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending_game_states)
     }
@@ -2815,7 +2833,7 @@ impl GameScriptHost {
             p.gps_target = [x, z, 0.0];
             p.gps_slot = 1;
         }
-        self.post_gui(GuiPost { event_type: "SetGPSDest", player: Some(player), fields: vec![("PosX".into(), f64::from(x)), ("PosZ".into(), f64::from(z))] });
+        self.post_gui(GuiPost { event_type: "SetGPSDest", player: Some(player), fields: vec![("PosX".into(), f64::from(x)), ("PosZ".into(), f64::from(z))], texts: Vec::new() });
         // `[0xDFBD75]` (0 in single player, in the image and the captures), the byte after `Net.IsEnabled`'s.
         if self.net.borrow().multiplayer {
             println!("[unported] 0x006A0F66 SetGPSDest's network message 0x14 (owner: network)");
@@ -2840,7 +2858,7 @@ impl GameScriptHost {
                 m.route_start.set(mercs2_ui::ROUTE_POINTS);
             }
         }
-        self.gui_posts.push(GuiPost { event_type: "ClearGPSDest", player: Some(player), fields: Vec::new() });
+        self.gui_posts.push(GuiPost { event_type: "ClearGPSDest", player: Some(player), fields: Vec::new(), texts: Vec::new() });
         if self.net.borrow().multiplayer {
             println!("[unported] 0x006A10AE ClearGPSDest's network message 0x15 (owner: network)");
         }
@@ -3739,6 +3757,20 @@ impl EngineHost for GameScriptHost {
         let key = u32::try_from(region).ok()?;
         let stream = self.stream.as_ref()?.borrow();
         stream.line_region_of(key).cloned()
+    }
+    fn boundary_region_add(&mut self, region: u64) -> Option<(mercs2_formats::lineregion::LineShape, Option<u32>)> {
+        let key = u32::try_from(region).ok()?;
+        let Some(stream) = self.stream.as_ref() else {
+            println!("[unported] 0x02D20000 AddBoundary of region 0x{key:08X}: no streaming world holds its LineRegion record");
+            return None;
+        };
+        match stream.borrow_mut().boundary_region(key) {
+            Ok(found) => found,
+            Err(e) => {
+                println!("[boundary] 0x02D20000 region 0x{key:08X}: {e}");
+                None
+            }
+        }
     }
     // ===== The player concern → `mercs2_player`. =====
     //
@@ -6017,6 +6049,8 @@ pub struct GuiPost {
     pub event_type: &'static str,
     pub player: Option<u64>,
     pub fields: Vec<(String, f64)>,
+    /// The string fields, set after the number fields (`TextBufferAddMessage`'s `sMessage`).
+    pub texts: Vec<(String, String)>,
 }
 
 impl GuiPost {
@@ -6032,7 +6066,7 @@ impl GuiPost {
             }
         }
         fields.extend(analog.iter().map(|(name, v)| (name.to_string(), f64::from(*v))));
-        (!fields.is_empty()).then_some(GuiPost { event_type: "ControllerInput", player, fields })
+        (!fields.is_empty()).then_some(GuiPost { event_type: "ControllerInput", player, fields, texts: Vec::new() })
     }
 }
 
@@ -6171,6 +6205,9 @@ pub fn run_gui(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) {
             }
             for (name, value) in &post.fields {
                 event.set(name.as_str(), *value)?;
+            }
+            for (name, value) in &post.texts {
+                event.set(name.as_str(), value.as_str())?;
             }
             list.set(list.len() + 1, event)?;
         }
@@ -8093,6 +8130,7 @@ mod tests {
                 event_type: "ControllerInput",
                 player: None,
                 fields: vec![("ButtonPress".into(), 6.0), ("ButtonPress1".into(), 12.0), ("ButtonReleased".into(), 8.0)],
+                texts: Vec::new(),
             }]
         );
         press(1 << 23);
@@ -8121,7 +8159,7 @@ mod tests {
         host.borrow_mut().set_player_pda_widget(7, 0);
         service_play_states(&sh, &host, true, 1.0 / 60.0);
         assert!(!host.borrow().paused());
-        let post = || GuiPost { event_type: "TogglePDA", player: Some(7), fields: Vec::new() };
+        let post = || GuiPost { event_type: "TogglePDA", player: Some(7), fields: Vec::new(), texts: Vec::new() };
         let taken = (0..70).filter(|_| host.borrow_mut().post_gui(post())).count();
         assert_eq!(taken, 0x41);
     }
@@ -8139,13 +8177,13 @@ mod tests {
         assert!(host.borrow().gui_posts.is_empty(), "no PDA player, nothing");
         host.borrow_mut().pda_player = Some(7);
         host.borrow_mut().set_gps_target("-2784,-1236");
-        let set = GuiPost { event_type: "SetGPSDest", player: Some(7), fields: vec![("PosX".into(), -2784.0), ("PosZ".into(), -1236.0)] };
+        let set = GuiPost { event_type: "SetGPSDest", player: Some(7), fields: vec![("PosX".into(), -2784.0), ("PosZ".into(), -1236.0)], texts: Vec::new() };
         assert_eq!(host.borrow().gui_posts.last(), Some(&set));
         let before = host.borrow().gui_posts.len();
         sh.exec("Player.ClearGPS(Player.GetLocalPlayer())", "@t").unwrap();
         assert_eq!(host.borrow().gui_posts.len(), before, "a player the roster does not hold: the binding stops before 0x6A0FB0");
         mercs2_script::EngineHost::clear_gps(&mut *host.borrow_mut(), 7);
-        assert_eq!(host.borrow().gui_posts.last(), Some(&GuiPost { event_type: "ClearGPSDest", player: Some(7), fields: Vec::new() }));
+        assert_eq!(host.borrow().gui_posts.last(), Some(&GuiPost { event_type: "ClearGPSDest", player: Some(7), fields: Vec::new(), texts: Vec::new() }));
     }
 
     #[test]
