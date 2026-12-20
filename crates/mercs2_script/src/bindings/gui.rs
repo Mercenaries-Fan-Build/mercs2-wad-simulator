@@ -155,8 +155,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "SetVehicleEntranceMarkerVisibleDistance", "EnableVehicleEntranceMarkers",
         "SetVehicleEntranceMarkerSize", "EnablePickupMarkers", "SetPickupMarkerSize",
         "SetPickupMarkerVisibleDistance", "EnablePlayerMarkers", "GetLanguageNum",
-        "OnShellLoaded", "OnGlobalExit", "ShowLoadingHints", "OutputToPIX",
+        "OnGlobalExit", "ShowLoadingHints", "OutputToPIX",
     ])?;
+    let h = host.clone();
+    b.real("OnShellLoaded", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| {
+        h.borrow_mut().gui_on_shell_loaded();
+        Ok(())
+    })?)?;
     // `0x5B4C00`: the press-start branch of `MrxGuiShell.HandleInput`; the engine runs the profile setup.
     let h = host.clone();
     b.real("DoSigninCheck", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| {
