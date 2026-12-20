@@ -193,7 +193,7 @@ impl Live {
 /// The script host the movies' FSCommand handlers live in.
 pub type Host = Rc<RefCell<GameScriptHost>>;
 
-fn value_of(arg: FlashArg, strings: &HashMap<u32, String>) -> Result<Value, String> {
+pub(crate) fn value_of(arg: FlashArg, strings: &HashMap<u32, String>) -> Result<Value, String> {
     Ok(match arg {
         FlashArg::Nil => Value::Undefined,
         FlashArg::Bool(b) => Value::Bool(b),
