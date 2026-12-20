@@ -33,8 +33,9 @@ fn press(shell: &mut Shell, button: i64, wait: u32) -> Option<ShellExit> {
     frames(shell, wait)
 }
 
-/// After a game, `[0xCFE3A9]` is clear (`0x4BC744`), so the front end opens on press start with no intros; select,
-/// five rows down to EXIT, select, left to YES, select: the shell asks for `Exiting`, which the game ends on.
+/// After a game, `[0xCFE3A9]` is clear (`0x4BC744`), so the front end opens with no intros. The first select passes
+/// the press start this shell opens on; then five rows down to EXIT, select, left to YES, select: the shell asks for
+/// `Exiting`, which the game ends on.
 #[test]
 fn exit_then_yes_on_the_front_end_after_a_leave_quits() {
     let vz = vz_wad();
