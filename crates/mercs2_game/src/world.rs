@@ -861,7 +861,7 @@ fn load_from_wad(
 //
 //   This is the relocation of `run_scene_world_loading`'s body onto the unified engine loop: the ~30
 //   `let mut` locals become fields; the world-realize block becomes `setup`; the variable-rate camera +
-//   player sim becomes `update`; the fixed sim tick becomes `fixed_update`; the per-frame FX/shadow
+//   player sim becomes `update`; the sim tick becomes `master_update`; the per-frame FX/shadow
 //   becomes `render_prep`; the shell menu becomes `menu`. Behaviour is preserved verbatim — the engine
 //   now owns the window / event loop / loading screen / render that this used to duplicate.
 // ===========================================================================
@@ -1198,7 +1198,7 @@ pub struct Mercs2Game {
     /// The hero template's `ControllerPlayer.TimeForAimState`, set when the scene is realized.
     time_for_aim_state: f32,
     /// The control records the hero's mapper made in the last frame, for its vehicle's ring: posted at
-    /// the next fixed step, before the pump.
+    /// the next master update, before the pump.
     pending_controls: Option<(mercs2_engine::vehicle::VehicleClass, Vec<mercs2_engine::vehicle::CommandRecord>)>,
     /// The units whose static-collision triangles were placed again because their bodies moved them,
     /// and the triangles placed, since the world began (the `[world] … havok:` line prints them).
@@ -1275,6 +1275,9 @@ pub struct Mercs2Game {
     hero_unported: Vec<u32>,
     world_clock: std::time::Instant,
     play_clock: Option<std::time::Instant>,
+    /// A `--play-frame-times` run: the play frames stepped on its times, and their sum, the run's play time.
+    play_frames: usize,
+    play_scripted: f64,
     /// Held until the `layers_static` block's layers load.
     static_block: Option<StaticBlock>,
     /// The low-res terrain's surface: the ground under the hero where no hi-res tile is, once the
@@ -1328,6 +1331,9 @@ pub(crate) struct OffscreenRun {
     /// `--round-series <from> <count> <folder>`: after `from` seconds of play, the first frame a round is in flight in and
     /// the `count - 1` after it, each a picture and a `[round]` line per round. The frames are 1/60 s apart from `from` on.
     rounds: Option<RoundSeries>,
+    /// `--play-frame-times <seconds,...|@file>`: from play's start, each frame's measured time is the next of these,
+    /// repeating, and the run's play time is their sum (a recorded frame clock, such as the original's `frame_dt`).
+    play_frame_times: Vec<f32>,
 }
 
 /// [`OffscreenRun::rounds`] as it stands.
@@ -1369,7 +1375,26 @@ impl OffscreenRun {
                 _ => panic!("--round-series takes <from> (seconds of play) <count> <folder>"),
             }
         });
-        Some(OffscreenRun { view, holds, rounds })
+        let play_frame_times = match args.iter().position(|a| a == "--play-frame-times") {
+            Some(at) => {
+                let arg = args.get(at + 1).unwrap_or_else(|| panic!("--play-frame-times takes <seconds,seconds,...> or @<file>"));
+                let text = match arg.strip_prefix('@') {
+                    Some(path) => std::fs::read_to_string(path).unwrap_or_else(|e| panic!("--play-frame-times {path}: {e}")),
+                    None => arg.clone(),
+                };
+                let times: Vec<f32> = text
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.parse::<f32>().unwrap_or_else(|e| panic!("--play-frame-times {s:?}: {e}")))
+                    .collect();
+                if times.is_empty() {
+                    panic!("--play-frame-times {arg}: no frame time");
+                }
+                times
+            }
+            None => Vec::new(),
+        };
+        Some(OffscreenRun { view, holds, rounds, play_frame_times })
     }
 
     /// The frame time the run sets itself `since_play` seconds into play: the picture series' step, until it is complete.
@@ -1564,6 +1589,8 @@ impl Mercs2Game {
             hero_unported: Vec::new(),
             world_clock: std::time::Instant::now(),
             play_clock: None,
+            play_frames: 0,
+            play_scripted: 0.0,
             static_block: None,
             hmap: None,
             watermap: None,
@@ -1919,12 +1946,25 @@ impl mercs2_engine::app::Game for Mercs2Game {
     }
 
     fn frame_dt(&self) -> Option<f32> {
-        self.offscreen.as_ref()?.frame_dt(self.play_clock?.elapsed().as_secs_f32())
+        let run = self.offscreen.as_ref()?;
+        let since_play = self.since_play()?;
+        match run.play_frame_times.as_slice() {
+            [] => run.frame_dt(since_play),
+            times => Some(times[self.play_frames % times.len()]),
+        }
+    }
+
+    fn pause_byte(&self) -> bool {
+        self.script_host.borrow().paused()
+    }
+
+    fn time_scale(&self) -> f32 {
+        self.script_host.borrow().time_scale()
     }
 
     /// An offscreen run ends once the last `--world-shot` is written.
     fn finished(&self) -> bool {
-        let series_due = self.frame_dt().is_some() || self.play_clock.is_none() && self.offscreen.as_ref().is_some_and(|o| o.rounds.as_ref().is_some_and(|r| r.folder.as_os_str() != "-"));
+        let series_due = self.offscreen.as_ref().zip(self.since_play()).is_some_and(|(o, t)| o.frame_dt(t).is_some()) || self.play_clock.is_none() && self.offscreen.as_ref().is_some_and(|o| o.rounds.as_ref().is_some_and(|r| r.folder.as_os_str() != "-"));
         self.offscreen.is_some() && self.world_shots_armed && self.world_shots.is_empty() && self.world_shot_pending.is_none() && !series_due
     }
 
@@ -2043,6 +2083,10 @@ impl mercs2_engine::app::Game for Mercs2Game {
 
     fn setup(&mut self, ctx: &mut mercs2_engine::app::Ctx, data: WorldData) {
         let WorldData { streaming, population_block, population, atmosphere, scene: scene_data } = data;
+        println!(
+            "[clock] the frame step 0x4C16E0 in [framerate] mode {}: one master update a frame on its sim dt; Sys time stamps read the tick counter [0xDCBAD4]",
+            ctx.time.frame_rate.mode
+        );
         // Marry the Lua host to the engine's live World (the one the renderer draws): now `Object.*` and
         // every spawn below land in the World that actually renders.
         self.script_host.borrow_mut().attach_world(ctx.world.clone());
@@ -2151,6 +2195,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
 
     fn settle(&mut self, ctx: &mut mercs2_engine::app::Ctx) -> mercs2_engine::app::Settle {
         use mercs2_engine::app::Settle;
+        self.script.drive_clock(ctx.time.main_ticks, ctx.time.real_ticks);
         self.world_shot(ctx);
         match self.settling.take() {
             None => Settle::Done,
@@ -2197,7 +2242,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                         settled
                     };
                     let now = std::time::Instant::now();
-                    let idle = flow.round(&self.script, &self.script_host, ctx.dt, &mut service);
+                    let idle = flow.round(&self.script, &self.script_host, ctx.time.dt, &mut service);
                     // The frame's link-tree pass `FUN_004FCD20` (`0x4C9A10`), which `FUN_004C9740` runs after
                     // the grid step (`0x4C998F`) and the scripts' pump (`0x4C99A9`): the roots the frame
                     // posted, the scripts' SetTransforms among them, have their children placed in it.
@@ -2237,7 +2282,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
                 {
                     let host = self.script_host.borrow();
                     if let Some(p) = host.hero_position() {
-                        host.atmosphere_regions().borrow_mut().tick([p[0], p[2]], ctx.dt);
+                        host.atmosphere_regions().borrow_mut().tick([p[0], p[2]], ctx.time.dt);
                     }
                 }
                 if !settled {
@@ -2310,7 +2355,17 @@ impl mercs2_engine::app::Game for Mercs2Game {
         // `pause` state, whose enter stops the game's time ([`mercs2_engine::script_host::service_play_states`]).
         // While the pause or the pda state holds it, the frame step hands the world a dt of 0 (`0x4F5530`): the
         // frame reads the input and the menus run, and the world, the hero and the camera stand.
-        if let Some(camera) = self.last_camera.filter(|_| self.script_host.borrow().paused()) {
+        if self.play_clock.is_some() && self.offscreen.as_ref().is_some_and(|o| !o.play_frame_times.is_empty()) {
+            self.play_frames += 1;
+            self.play_scripted += f64::from(ctx.time.real_dt);
+        }
+        // An offscreen run's frame clock, a line a play frame: the measured time the step read, the sim dt, the frame
+        // dt, the master update's milliseconds and the tick counter.
+        if self.offscreen.is_some() {
+            let t = ctx.time;
+            println!("[frame] {} real {:.7} sim {:.7} frame {:.7} ms {} ticks {}", t.tick, t.real_dt, t.dt, t.frame_dt, t.ms, t.main_ticks);
+        }
+        if let Some(camera) = self.last_camera.filter(|_| ctx.time.zero_dt) {
             self.paused_frame(ctx);
             return camera;
         }
@@ -2319,9 +2374,10 @@ impl mercs2_engine::app::Game for Mercs2Game {
         camera
     }
 
-    fn fixed_update(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
-        // While paused the frame's master update runs in `paused_frame`; the steps have nothing to move.
-        if !self.script_host.borrow().paused() {
+    fn master_update(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
+        // A frame whose step paused it (`[0x1175D2B]`) runs its master update in `paused_frame`.
+        self.script.drive_clock(ctx.time.main_ticks, ctx.time.real_ticks);
+        if !ctx.time.zero_dt {
             self.fixed_step(ctx);
         }
     }
@@ -2344,6 +2400,15 @@ impl mercs2_engine::app::Game for Mercs2Game {
 }
 
 impl Mercs2Game {
+    /// Seconds since play began: a `--play-frame-times` run's own clock, the frame times stepped since; else the wall's.
+    fn since_play(&self) -> Option<f32> {
+        let play = self.play_clock?;
+        Some(match self.offscreen.as_ref().is_some_and(|o| !o.play_frame_times.is_empty()) {
+            true => self.play_scripted as f32,
+            false => play.elapsed().as_secs_f32(),
+        })
+    }
+
     /// The `[world] shot view` line of a `--world-shot`: the eye and view direction of the frame, its
     /// near and fov, the chase camera's pitch, and under the eye the waterline (`FUN_00480440` flag 1
     /// at y = −1000, the surface height with the wave records) and the watermap cell the water mesh
@@ -2371,7 +2436,7 @@ impl Mercs2Game {
     /// controller Update the port does not run, its right hand's attach bone (`bone_attach_rhand`, the instance records'
     /// hardpoint in the world), and its primary weapon's position with the distance between the two.
     fn print_hold_trace(&self, ctx: &mercs2_engine::app::Ctx) {
-        let (Some(run), Some(play), Some(hero), Some(stream)) = (&self.offscreen, self.play_clock, self.player.entity, self.script_host.borrow().stream()) else { return };
+        let (Some(run), Some(play), Some(hero), Some(stream)) = (&self.offscreen, self.since_play(), self.player.entity, self.script_host.borrow().stream()) else { return };
         if run.holds.is_empty() {
             return;
         }
@@ -2392,18 +2457,18 @@ impl Mercs2Game {
         let apart = hand.zip(weapon).map(|(h, w)| (h - w).length());
         println!(
             "[hold] t {:.3} held {:?} aim {aim} stance 0x{posture:08X} action 0x{action:08X} hand {hand:.3?} weapon {weapon:.3?} apart {apart:.4?} unported {:08X?}",
-            play.elapsed().as_secs_f32(),
-            run.held_at(play.elapsed().as_secs_f32()),
+            play,
+            run.held_at(play),
             self.hero_unported,
         );
     }
 
     /// A run with a `--hold` prints, on every play frame after the frame's steps and before its draw, the eye the frame
-    /// draws from, the pose of the vehicle the hero sits in as the draw will take it, the fixed steps the frame took
+    /// draws from, the pose of the vehicle the hero sits in as the draw will take it, the master updates the frame ran
     /// and the frame's own time: the camera-to-vehicle distance per frame.
     fn print_camera_trace(&mut self, ctx: &mercs2_engine::app::Ctx) {
         let steps = ctx.time.tick - std::mem::replace(&mut self.camera_trace_tick, ctx.time.tick);
-        let (Some(run), Some(play), Some((view, ..))) = (&self.offscreen, self.play_clock, self.shot_view) else { return };
+        let (Some(run), Some(play), Some((view, ..))) = (&self.offscreen, self.since_play(), self.shot_view) else { return };
         if run.holds.is_empty() {
             return;
         }
@@ -2417,7 +2482,7 @@ impl Mercs2Game {
         let (right, up) = (Vec3::Y.cross(fwd).normalize_or_zero(), Vec3::Y);
         println!(
             "[camera] t {:.4} dt {:.4} steps {steps} eye {:.4} {:.4} {:.4} car {:.4} {:.4} {:.4} car_fwd {:.4} {:.4} {:.4} local {:.4} {:.4} {:.4} dist {:.4}",
-            play.elapsed().as_secs_f32(),
+            play,
             ctx.dt,
             eye.x,
             eye.y,
@@ -2441,7 +2506,7 @@ impl Mercs2Game {
             let v = self.runtime.havok.motion(body).linear_velocity();
             println!(
                 "[gearbox] t {:.4} gear {} rpm {:.2} wheel_rpm {:.3} net {:.3} throttle {:.3} brake {:.3} handbrake {:.3} clutch {:.4} up {:.1} down {:.1} speed_kmh {:.3} vel {:.4} {:.4} {:.4} fwd_speed {:.4}",
-                play.elapsed().as_secs_f32(),
+                play,
                 g.gear,
                 g.rpm,
                 g.rpm / (g.primary * ratio),
@@ -2495,7 +2560,7 @@ impl Mercs2Game {
     /// and every frame after that until the series is complete, with a line per round (its record, what is drawn of it).
     /// The folder `-` takes the lines without the pictures, at the run's own frame rate.
     fn round_series(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
-        let Some(since_play) = self.play_clock.map(|t| t.elapsed().as_secs_f32()) else { return };
+        let Some(since_play) = self.since_play() else { return };
         let Some(series) = self.offscreen.as_mut().and_then(|o| o.rounds.as_mut()) else { return };
         if since_play < series.from || series.asked >= series.count || self.world_shot_pending.is_some() {
             return;
@@ -2537,7 +2602,7 @@ impl Mercs2Game {
             println!("[world] held: {} entities, {} effects of shots and kills, [lights, ribbons, drawn, rounds, model references] {held:?}", ctx.world.borrow().len(), self.live_spawned.len());
             self.print_civ_palettes(ctx);
         }
-        let (since_setup, since_play) = (self.world_clock.elapsed().as_secs_f32(), self.play_clock.map(|t| t.elapsed().as_secs_f32()));
+        let (since_setup, since_play) = (self.world_clock.elapsed().as_secs_f32(), self.since_play());
         let due = self.world_shots.iter().position(|(from_play, at, _)| match from_play {
             false => since_setup >= *at,
             true => since_play.is_some_and(|t| t >= *at),
@@ -3023,7 +3088,7 @@ impl Mercs2Game {
         // (drain the ops the pre-warm steps accumulated). This is the SINGLE structure every consumer reads
         // — the fleet runtime's own fields AND the player/vehicle/camera/weapon via
         // `runtime.gameplay.physics()` — so the hero stands on streamed ground from frame 0 and later
-        // WAKE/HIBERNATE deltas mutate it in place (no clone/regrid). See `fixed_update`.
+        // WAKE/HIBERNATE deltas mutate it in place (no clone/regrid). See `master_update`.
         {
             let phys = self.runtime.gameplay.physics_mut();
             phys.clear();
@@ -3085,6 +3150,7 @@ impl Mercs2Game {
         }
         self.game_start = std::time::Instant::now();
         self.play_clock = Some(self.game_start);
+        (self.play_frames, self.play_scripted) = (0, 0.0);
         // The scripts' `Gui.OnGlobalExit` ended the load; the loading screen fades out from here,
         // over the world, not over the frames that stood the world up after that call.
         if let Some((_, loading)) = self.loading_flash.as_mut() {
@@ -3111,7 +3177,8 @@ impl Mercs2Game {
         }
         self.serve_bridge();
         self.apply_seat_changes(ctx.world);
-        let dt = ctx.dt;
+        // The look, the camera and the hero's frame run in the master update on its sim dt.
+        let dt = ctx.time.dt;
         self.frame_body(ctx, dt)
     }
 
@@ -3162,8 +3229,8 @@ impl Mercs2Game {
             self.free_cam.apply_mouse(mdx, mdy);
         }
 
-        let scripted = match (&self.offscreen, self.play_clock) {
-            (Some(run), Some(play)) => run.held_at(play.elapsed().as_secs_f32()),
+        let scripted = match (&self.offscreen, self.since_play()) {
+            (Some(run), Some(play)) => run.held_at(play),
             _ => Vec::new(),
         };
         let inp = &mercs2_engine::input::Input { scripted: &scripted, ..*ctx.input };
@@ -3967,8 +4034,8 @@ impl Mercs2Game {
         } else {
             mercs2_engine::onfoot::ON_FOOT_MASK
         };
-        let scripted = match (&self.offscreen, self.play_clock) {
-            (Some(run), Some(play)) => run.held_at(play.elapsed().as_secs_f32()),
+        let scripted = match (&self.offscreen, self.since_play()) {
+            (Some(run), Some(play)) => run.held_at(play),
             _ => Vec::new(),
         };
         let inp = mercs2_engine::input::Input { scripted: &scripted, ..*ctx.input };
@@ -4863,10 +4930,10 @@ impl Mercs2Game {
         }
     }
 
-    /// [`mercs2_engine::app::Game::fixed_update`].
+    /// [`mercs2_engine::app::Game::master_update`] of a frame with time.
     fn fixed_step(&mut self, ctx: &mut mercs2_engine::app::Ctx) {
         // The atmosphere regions at the hero (`mercs2_engine::atmosphere_regions`).
-        self.script_host.borrow().atmosphere_regions().borrow_mut().tick([self.player.pos.x, self.player.pos.z], ctx.time.fixed_dt);
+        self.script_host.borrow().atmosphere_regions().borrow_mut().tick([self.player.pos.x, self.player.pos.z], ctx.time.dt);
         // Streaming tick (K2 unification): decide + execute the LOAD/WAKE/UNLOAD/HIBERNATE diff around
         // the hero, then — only when the streamed collision set actually changed — rebuild the runtime
         // physics collider as the STATIC interior shells MERGED with the streamer's live world-space collider.
@@ -4939,7 +5006,7 @@ impl Mercs2Game {
                     }
                 }
             }
-            sw.animate(&mut ctx.world.borrow_mut(), ctx.time.fixed_dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
+            sw.animate(&mut ctx.world.borrow_mut(), ctx.time.dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
             for n in sw.take_door_notifications(&ctx.world.borrow()) {
                 self.script_host.borrow_mut().post_door(n);
             }
@@ -4967,7 +5034,7 @@ impl Mercs2Game {
         if let (false, Some(stream)) = (removed.is_empty(), self.stream.clone()) {
             self.apply_human_ops(ctx.world, &stream, removed);
         }
-        // Animation (idle/walk/run/swim + crossfade) at the fixed tick.
+        // Animation (idle/walk/run/swim + crossfade) on the sim dt.
         // (a) The hero + AnimState-driven rigs, over the AssetStore.
         mercs2_engine::scene::animate_assetstore(
             &mut ctx.world.borrow_mut(), &self.store.borrow(), ctx.time.dt, GAME_ANIM_BLEND_SEC,
@@ -4993,9 +5060,9 @@ impl Mercs2Game {
         // The AI manager's update `0x58E660` (`0x4C978B`): the agents think on the state the last step left, before the
         // physics step (`0x4C988F`) and the seat pump (`0x4C990C`) that applies their posts.
         if let Some(sw) = self.stream.clone() {
-            self.think_minds(ctx.world, &sw, ctx.time.fixed_dt);
+            self.think_minds(ctx.world, &sw, ctx.time.dt);
         }
-        // Fleet gameplay (player roster → vehicle/combat/physics/audio) + population, same fixed cadence.
+        // Fleet gameplay (player roster → vehicle/combat/physics/audio) + population, on the same sim dt.
         // The player concern is owned by the script host — Lua is its primary driver — so the tick
         // borrows it rather than holding its own copy. Scoped so the host borrow ends before the
         // mission-Lua pump below takes its own. The hero's mapper's last records go to its vehicle's
@@ -5011,7 +5078,7 @@ impl Mercs2Game {
         }
         // The fleet's step over the frame's viewers, seats and links ([`GameRuntime::step_gameplay`]); the interior boot has no
         // streaming world and so no hibernation grid.
-        self.runtime.step_gameplay(ctx.world, &self.script_host, self.stream.as_deref(), &self.guids, ctx.time.fixed_dt);
+        self.runtime.step_gameplay(ctx.world, &self.script_host, self.stream.as_deref(), &self.guids, ctx.time.dt);
         self.run_entrance_enters(ctx.world);
         self.run_seat_ring(ctx.world);
         // A streamed unit's entity follows its body in the Havok world. A unit whose body moved it
@@ -5060,11 +5127,11 @@ impl Mercs2Game {
         let viewport = mercs2_engine::projection::Viewport::full_screen(ctx.scene.size.width, ctx.scene.size.height);
         let projection = self.population_record.map(|r| mercs2_engine::projection::build(&viewport, Some(&r)));
         // 0x502542..0x50256F: the 10 Hz counter and the cell grid's step, before the client branch (0x502599)
-        self.ambient.tick_head(ctx.time.fixed_dt, &self.population_reports).unwrap_or_else(|e| panic!("[population] {e}"));
-        let anchors = self.population_lists_and_anchors(ctx.time.fixed_dt, projection);
+        self.ambient.tick_head(ctx.time.dt, &self.population_reports).unwrap_or_else(|e| panic!("[population] {e}"));
+        let anchors = self.population_lists_and_anchors(ctx.time.dt, projection);
         // The tick's gated block (`0x5025F6..0x50263D`) runs when `dt` > 0 (`comiss; jae`: a NaN runs it too) and
         // `[0x1175D41]` is 0 (no `waitforstreaming`, `GameScriptHost::streaming_wait`); a client returned at `0x5025A2`.
-        let dt = ctx.time.fixed_dt;
+        let dt = ctx.time.dt;
         let (client, net_enabled) = {
             let net = self.script_host.borrow().net();
             let n = net.borrow();
@@ -5083,7 +5150,7 @@ impl Mercs2Game {
             let stream = &self.stream;
             let chosen = self.runtime.tick_population(
                 &mut ctx.world.borrow_mut(),
-                ctx.time.fixed_dt,
+                ctx.time.dt,
                 self.player.pos,
                 &mut || rng.borrow_mut().next_draw(),
                 &|w, owner| mercs2_engine::runtime::spawner_owner_health(w, stream.as_ref().and_then(|s| s.borrow().entity_of_key(owner))),
@@ -5113,7 +5180,7 @@ impl Mercs2Game {
             self.retry_pending_agents(ctx.world);
             // The animation controllers' Update (`0x689980`), after the activation window: where retail's update job
             // `0x695B00` runs in the frame is not read (INFERRED placement).
-            self.update_controllers(ctx.world, &sw, ctx.time.fixed_dt);
+            self.update_controllers(ctx.world, &sw, ctx.time.dt);
         }
         // Persistent mission-Lua: advance the event/timer system. Its `Pg.Spawn`s register in the
         // streamer inside the call; their entities follow at its next step.
@@ -5150,12 +5217,13 @@ impl Mercs2Game {
         // The pump changes the Havok world through the winch bindings: it is lent the world to change.
         let mut lent = mercs2_engine::script_host::LentHavok { havok_game: &mut self.runtime.havok_game, havok: &mut self.runtime.havok, water: &self.runtime.water };
         mercs2_engine::script_host::GameScriptHost::lend_havok(&self.script_host, &mut lent, || {
-            mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.fixed_dt)
+            mercs2_engine::script_host::pump_resident(&self.script, &self.script_host, ctx.time.dt)
         });
         // PgSound::Update (`0x004C9B78`): the engines run, and the frame's weapon and seat events become cues, just before
         // the delete consumer. A frame with time resumes what the pause held (`0x5FA9FA`).
         self.runtime.gameplay.audio().borrow_mut().set_game_pause(false);
-        if let Err(e) = self.script_host.borrow_mut().update_sound_events(&mut self.runtime.havok_game, &self.runtime.havok, ctx.time.fixed_dt) {
+        // The sound update reads the frame dt `[0xD26394]` (`0x5FAA30`), not its argument.
+        if let Err(e) = self.script_host.borrow_mut().update_sound_events(&mut self.runtime.havok_game, &self.runtime.havok, ctx.dt) {
             println!("[sound] the link-event queue 0x11CA560: {e}");
         }
         // The delete queue's consumer (`0x004C9B7D`) where `FUN_004C9740` runs it: after the population update
@@ -5183,13 +5251,13 @@ impl Mercs2Game {
                 .unwrap_or_else(|e| panic!("[delete] {e}"));
             // PgSoundPlayer::Update (`0x004C9C0A`) after the consumer: the emitters follow their objects
             // (`FUN_006034B0`), then the audio tick.
-            host.update_sound_emitters(ctx.time.fixed_dt);
+            host.update_sound_emitters(ctx.dt);
         }
-        self.runtime.gameplay.tick_audio(ctx.time.fixed_dt);
+        self.runtime.gameplay.tick_audio(ctx.dt);
         // The game states the scripts asked for this tick (`Sys.RequestGameState`): without their
         // change events `MrxState` never leaves a state it entered during play.
         let world_settled = self.stream.as_ref().is_none_or(|s| s.borrow().settled());
-        mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.time.fixed_dt);
+        mercs2_engine::script_host::service_play_states(&self.script, &self.script_host, world_settled, ctx.time.dt);
         mercs2_engine::script_host::run_gui(&self.script, &self.script_host);
         // The physics listener's pushes of the scripts' SetTransforms, before the next move, and the link
         // tree's posts of them.
