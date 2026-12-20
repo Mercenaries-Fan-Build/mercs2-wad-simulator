@@ -602,16 +602,16 @@ fn unported_agent(site: &str, t: u8, type_a: u8, type_b: u8) {
     );
 }
 
-/// The `[unported]` line (once per site) for a quality info with `+0x10` set, which takes the continuous TIM
-/// update (agent slot 10 `0x9013E0`); the entry takes the discrete RESET instead (DEPARTURE).
-fn unported_continuous(site: &'static str) {
+/// The `[unported]` line (once per site) for a quality info with `+0x10` set, whose continuous path `what` is
+/// not ported; the caller goes on with the discrete path (`instead`), a DEPARTURE.
+pub(crate) fn unported_continuous(site: &'static str, what: &'static str, instead: &'static str) {
     static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if seen.contains(&site) {
         return;
     }
     seen.push(site);
-    println!("[unported] {site}: quality info +0x10 set takes the continuous TIM update (agent slot 10 0x9013E0), which is not ported; the entry takes the discrete reset");
+    println!("[unported] {site}: quality info +0x10 set takes {what}, which is not ported; {instead}");
 }
 
 /// The machine around a TIM entry.
@@ -655,7 +655,7 @@ fn tim_step(ctx: &Ctx, in3: &In3, tim: &mut Tim, machine: TimMachine, output: &m
                 TimMachine::OneN => "0x90CB1C (CONT 0x90CBAD)",
                 TimMachine::ListChild => "0x90D8F5 (CONT 0x90D9B6)",
             };
-            unported_continuous(site);
+            unported_continuous(site, "the continuous TIM update (agent slot 10 0x9013E0)", "the entry takes the discrete reset");
         }
         tim.time = ti.end_time;
         let d = match machine {
@@ -1452,7 +1452,7 @@ fn hit_list(input: &CollisionInput, tree: &CdBody, cont: Container, keys: &[u32]
 /// the child stream (`FUN_0090CF30` with A's and B's containers).
 fn list_list(ctx: &Ctx, in3: &In3, children: &mut Vec<ChildEntry>, output: &mut ProcessOutput, mgr: &mut IslandMgr) {
     if ctx.quality.use_continuous_physics != 0 {
-        panic!("FUN_00926900: quality info +0x10 = {} takes the swept expansion, which is not ported", ctx.quality.use_continuous_physics);
+        unported_continuous("FUN_00926900", "the swept expansion", "the lists take the discrete expansion");
     }
     let selection = select_tree(&tree_side(in3.a), &tree_side(in3.b));
     let (cont_a, cont_b) = (container(in3.a), container(in3.b));
