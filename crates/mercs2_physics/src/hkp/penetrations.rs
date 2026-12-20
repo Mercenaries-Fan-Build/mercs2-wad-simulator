@@ -259,6 +259,49 @@ pub fn capsule_query<'s, H: Copy + Eq + Hash + Ord + Debug, O: PartialEq>(
     Ok(BoxQueryAnswer { owners, pairs })
 }
 
+/// The sphere query of `0x4046E0`: the sphere's centre, its radius and the layer mask.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SphereQuery {
+    pub position: [f32; 3],
+    pub radius: f32,
+    pub layer_mask: u32,
+}
+
+/// The game's sphere query `0x4046E0` (the melee target search `0x4CDA66`): the sphere `0x8A92B0(radius)` at the
+/// identity-rotation transform (`0x88D070` of `[0xBF6360]`) whose translation is `position` (`0x4046EC`..`0x404718`, w 0), its
+/// collidable `0x4076D0` and the core `0x403EC0`, as [`capsule_query`] asks it.
+pub fn sphere_query<'s, H: Copy + Eq + Hash + Ord + Debug, O: PartialEq>(
+    bp: &Broadphase<H>,
+    filter: &mut GroupFilter,
+    tolerance: f32,
+    q: &SphereQuery,
+    collidable: &mut dyn FnMut(H) -> Result<Collidable<'s>, String>,
+    owner_of: &dyn Fn(H) -> Option<O>,
+) -> Result<BoxQueryAnswer<H, O>, String> {
+    let SphereQuery { position, radius, layer_mask } = *q;
+    let identity: Matrix = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, position[0], position[1], position[2], 1.0];
+    let transform = matrix_to_transform(&identity);
+    let convex = super::shape::Convex::Sphere(super::shape::SphereShape { radius });
+    let mut info = 0;
+    if layer_mask != 0 {
+        info = BOX_QUERY_FILTER_INFO;
+        box_query_filter(filter, layer_mask);
+    }
+    let query = PenBody { shape: CdShape::Convex(&convex), key: NO_KEY, transform, parent: None, root: Some((Side::Query, info)) };
+    let pairs = world_get_penetrations(bp, &query, &PenInput { tolerance, filter }, collidable)?;
+    let mut owners: Vec<O> = Vec::new();
+    for p in &pairs {
+        let Side::World(h) = p.b else {
+            return Err("0x45FCB0: a pair whose cdBodyB is the query's own collidable".to_string());
+        };
+        let Some(owner) = owner_of(h) else { continue };
+        if !owners.contains(&owner) {
+            owners.push(owner);
+        }
+    }
+    Ok(BoxQueryAnswer { owners, pairs })
+}
+
 /// What `0x403EC0` leaves: the owners it appended to the caller's list (`0x4077F0`), and the collector's
 /// pairs, whose count is its return (`mov eax, edi`, `0x45FD95`).
 #[derive(Clone, Debug, PartialEq)]
