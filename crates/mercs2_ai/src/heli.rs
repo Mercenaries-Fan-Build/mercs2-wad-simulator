@@ -1258,6 +1258,9 @@ mod tests {
         fn sees(&mut self, own: u32, other: u32, from: Vec3, to: Vec3) -> bool {
             self.0.sees(own, other, from, to)
         }
+        fn melee_sight(&mut self, target: u32, from: Vec3, to: Vec3) -> bool {
+            self.0.melee_sight(target, from, to)
+        }
         fn in_the_way(&mut self, own: u32, other: u32, from: Vec3, to: Vec3) -> Option<crate::search::Struck> {
             self.0.in_the_way(own, other, from, to)
         }
