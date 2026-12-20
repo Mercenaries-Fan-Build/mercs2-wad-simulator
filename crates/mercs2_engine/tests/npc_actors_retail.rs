@@ -208,7 +208,7 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     assert_eq!(rso.pos, pos, "at the spawn");
     // the negative control first, on a copy of the queued complete with EquipmentLink's moved before idx42
     let old_order = match &ops[0] {
-        HavokOp::ActivateHuman { guid, template, physics, position, rotation, ai_record, controller, state_table, .. } => HavokOp::ActivateHuman {
+        HavokOp::ActivateHuman { guid, template, physics, position, rotation, ai_record, dead, controller, state_table, .. } => HavokOp::ActivateHuman {
             entity: ecs.borrow_mut().spawn(()),
             guid: *guid ^ 0x0F00_0000,
             template: *template,
@@ -216,6 +216,7 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
             position: *position,
             rotation: *rotation,
             ai_record: *ai_record,
+            dead: *dead,
             listeners: vec![81, 16, 21, 42],
             controller: controller.clone(),
             state_table: state_table.clone(),
@@ -250,6 +251,98 @@ fn a_spawned_soldiers_complete_runs_its_listeners_in_the_arrays_order() {
     let boat_entity = guids.borrow().entity_of(boat).expect("the boat's entity is made at its activation (vehicle_body)");
     assert!(ecs.borrow().get::<&RuntimeInventory>(boat_entity).is_err(), "no listener of the boat's made a soldier's records");
     assert!(sw.take_human_ops().is_empty(), "the boat queued no human complete");
+}
+
+/// A placed person activates as a human, as a spawned one does: the opening's beach guard `vza_beachguard_1` (`0x00136951`,
+/// layer `0x5D31ED31`, template "VZ Deathsquad (Mook) w/ LMG" `0x800081C3`) woken by a viewer at its place queues its
+/// template's listeners from `_HumanPhysics`' on (the complete walks its own `Flags` record, which holds its template's
+/// listener bits, `every_humans_signature_is_its_templates_flgs_record`), and the drain builds its actor, its
+/// HumanStateMachine (Upright / Idle) and its soldier node. Killed (its RuntimeHealth below 0.01) and put to sleep, the
+/// ModelName deactivate latches it dead (`0x4D0892`) and drops the record; woken again, its complete carries the latch to
+/// the Ai complete. Negative control: a live guard's sleep leaves the latch clear (`0x4D0898`).
+#[test]
+fn a_placed_guard_activates_as_a_human_and_stays_dead_across_a_sleep() {
+    use mercs2_engine::game_world::HavokOp;
+    use std::{cell::RefCell, rc::Rc};
+    const GUARD: u32 = 0x0013_6951;
+    const LIVE_GUARD: u32 = 0x0013_6950;
+    const MOOK_LMG: u32 = 0x8000_81C3;
+    let start = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = mercs2_formats::game_paths::local_config_vz_wad(start).unwrap_or_else(|e| panic!("{e}"));
+    let path = path.to_str().expect("UTF-8 path").to_string();
+    let mut assets = AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+    let templates = mercs2_engine::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let template_listeners = templates.human_listeners.get(&MOOK_LMG).cloned().expect("a human template");
+    let data = mercs2_engine::game_world::load_streaming_world_data(&path, templates, &mercs2_engine::render::LoadProgress::new(8))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+    let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+    let (_, mut sw) = data.into_streaming_world(guids.clone(), Some(ecs.clone()), Rc::new(RefCell::new(0)), mercs2_engine::scene::WorldScope::new());
+    sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+    sw.attach_rng(Rc::new(RefCell::new(mercs2_core::random::Lcg::game())));
+    guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, 0x5D31_ED31, false);
+    let at = [-1476.04, -25.25, 2783.10];
+    let far = [2305.8, -33.7, 1516.1];
+    let mut ops = Vec::new();
+    for _ in 0..200 {
+        sw.step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        ops.extend(sw.take_human_ops());
+        if guids.borrow().state(GUARD) == Some(2) && guids.borrow().state(LIVE_GUARD) == Some(2) {
+            break;
+        }
+    }
+    assert_eq!(guids.borrow().state(GUARD), Some(2), "the guard woke");
+    let e = guids.borrow().entity_of(GUARD).expect("the complete bound an entity to the guard");
+    let from_physics: Vec<u8> = template_listeners.iter().copied().filter(|&i| i >= 16).collect();
+    let mine: Vec<&HavokOp> = ops.iter().filter(|op| matches!(op, HavokOp::ActivateHuman { guid, .. } if *guid == GUARD)).collect();
+    assert_eq!(mine.len(), 1, "one human complete queued for the placed guard");
+    match mine[0] {
+        HavokOp::ActivateHuman { entity, template, listeners, controller, dead, .. } => {
+            assert_eq!((*entity, *template), (e, MOOK_LMG));
+            assert_eq!(listeners, &from_physics, "its template's listeners from _HumanPhysics' on");
+            assert!(controller.is_some() && !*dead);
+        }
+        _ => unreachable!("matched above"),
+    }
+    let n = drain(&ecs, &mut mercs2_engine::havok::HavokGame::default(), ops, &mut wired(&mut sw));
+    assert!(n.activated >= 2, "both guards' completes ran: {n:?}");
+    assert!(ecs.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(e).is_ok(), "its actor");
+    assert!(holds_a_soldier_node(&ecs, e), "its soldier node");
+    {
+        let w = ecs.borrow();
+        let r = w.get::<&mercs2_player::state_table::HsmRecords>(e).expect("idx42's HumanStateMachine records");
+        assert_eq!(r.current_action().expect("an action").name, mercs2_formats::hash::pandemic_hash_m2("Idle"), "Upright / Idle");
+    }
+    // The headless complete builds no visual, so the RuntimeHealth the ModelName complete makes is put on by hand: the
+    // guard killed, his comrade alive.
+    ecs.borrow_mut().insert_one(e, mercs2_core::Health { max: 75.0, cur: 0.0 }).expect("the guard's RuntimeHealth");
+    let live = guids.borrow().entity_of(LIVE_GUARD).expect("the comrade's entity");
+    ecs.borrow_mut().insert_one(live, mercs2_core::Health::new(75.0)).expect("the comrade's RuntimeHealth");
+    for _ in 0..200 {
+        sw.step_headless(far, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        drop(sw.take_human_ops());
+        if guids.borrow().state(GUARD) == Some(0) && guids.borrow().state(LIVE_GUARD) == Some(0) {
+            break;
+        }
+    }
+    assert_eq!(guids.borrow().state(GUARD), Some(0), "the guard slept");
+    assert_eq!(sw.dead_latch(GUARD), Some(true), "0x4D0892: latched dead");
+    assert_eq!(sw.dead_latch(LIVE_GUARD), Some(false), "negative control, 0x4D0898: a live guard's latch stays clear");
+    assert_eq!(sw.runtime_health(GUARD, 75.0), mercs2_core::Health { max: 75.0, cur: 0.0 }, "the next RuntimeHealth is dead");
+    assert_eq!(sw.runtime_health(LIVE_GUARD, 75.0), mercs2_core::Health::new(75.0));
+    let mut again = Vec::new();
+    for _ in 0..200 {
+        sw.step_headless(at, &|_| false).unwrap_or_else(|e| panic!("{e}"));
+        again.extend(sw.take_human_ops());
+        if guids.borrow().state(GUARD) == Some(2) {
+            break;
+        }
+    }
+    let dead: Vec<bool> = again.iter().filter_map(|op| match op {
+        HavokOp::ActivateHuman { guid, dead, .. } if *guid == GUARD => Some(*dead),
+        _ => None,
+    }).collect();
+    assert_eq!(dead, [true], "the woken guard's complete carries the latch to the Ai complete");
 }
 
 /// A seated rider the spawn worker makes gets its HumanStateMachine at idx42 from its RiderLink row (`0x667E32`): the
@@ -319,7 +412,7 @@ fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
     let copy = |ops: &[HavokOp]| -> Vec<HavokOp> {
         ops.iter()
             .map(|op| match op {
-                HavokOp::ActivateHuman { guid, template, physics, position, rotation, ai_record, listeners, controller, state_table, .. } => HavokOp::ActivateHuman {
+                HavokOp::ActivateHuman { guid, template, physics, position, rotation, ai_record, dead, listeners, controller, state_table, .. } => HavokOp::ActivateHuman {
                     entity: ecs.borrow_mut().spawn(()),
                     guid: *guid,
                     template: *template,
@@ -327,6 +420,7 @@ fn a_spawned_vehicles_rider_is_created_in_vehicle_with_no_soldier_node() {
                     position: *position,
                     rotation: *rotation,
                     ai_record: *ai_record,
+                    dead: *dead,
                     listeners: listeners.clone(),
                     controller: controller.clone(),
                     state_table: state_table.clone(),
