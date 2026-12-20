@@ -2,14 +2,14 @@
 //!
 //! Both boots run on this one loop — `game_world::run_game_world` (dev free-fly, as `FreeFlyGame`) and
 //! `mercs2_game::world::Mercs2Game` (the TPS game). This module is the single home for their
-//! window/cursor/mouse/`LayerStack`/fixed-step/loading/render machinery: the
+//! window/cursor/mouse/`LayerStack`/frame clock/loading/render machinery: the
 //! engine owns the window, event loop, raw input plumbing, `Time`, the `LayerStack`, the background-load
 //! polling + loading-screen render, the shared `World`, and the per-frame render; a `Game` implementor
 //! supplies only POLICY (its config, its loaded data type, camera, sim, menu/HUD) through the hooks.
 //!
 //! Boundary rule (`docs/modernization/pangea_engine_alignment.md`): mechanism → engine; selection /
 //! content / tunables → game. `Game::setup` generalizes `run_game_world`'s one-shot `populate` closure;
-//! the per-frame stanzas become `update` / `fixed_update` / `render_prep` / `ui`. Anything whose *type*
+//! the per-frame stanzas become `update` / `master_update` / `render_prep` / `ui`. Anything whose *type*
 //! is game-specific — the loaded world data, an optional `StreamingWorld`, the asset handles — is owned
 //! by the `Game` (via the associated `LoadData` type and its own fields), so the engine loop stays fully
 //! generic over both the free-fly and TPS boots.
@@ -145,15 +145,17 @@ pub struct Ctx<'a> {
     /// This frame's selected-source mouse delta in pixels (dual-source raw/absolute already resolved).
     /// The game applies its own sensitivity/inversion.
     pub mouse_delta: (f32, f32),
+    /// The frame clock: `time.dt` the sim dt `[0x1175A90]` the master update's systems take.
     pub time: &'a Time,
     pub window: &'a Window,
-    /// Real (variable) delta seconds this frame — for camera/look smoothing in `update`.
+    /// The frame dt `[0xD26394]` (`time.frame_dt`): the frame's time before the time scale and the pause.
     pub dt: f32,
 }
 
 /// A game is content + per-frame policy over the engine's generic loop. The engine calls `setup` once
 /// on load completion, `settle` each loading frame after it until it answers true, then each frame
-/// `update` → `fixed_update` × N → `render_prep` → `ui` → render.
+/// the frame clock's step, `master_update` → `update` (the first play frame: `update` first) → `render_prep` → `ui`
+/// → render.
 pub trait Game {
     /// The game-specific result of the background load (e.g. `StreamingWorldData` or `WorldData`). Owned
     /// by the game; the engine only ferries it from the loader thread to `setup`.
@@ -194,14 +196,24 @@ pub trait Game {
         Settle::Done
     }
 
-    /// Variable-rate, once per rendered frame, BEFORE the fixed steps: drain input onto the camera rig +
+    /// Once per rendered frame, after the master update: drain input onto the camera rig +
     /// player look, run locomotion / streaming step, and return the view.
     fn update(&mut self, ctx: &mut Ctx) -> Camera;
 
-    /// One fixed simulation step; the engine calls it `steps` times at `ctx.time.fixed_dt`.
-    fn fixed_update(&mut self, ctx: &mut Ctx);
+    /// The master update `0x4C14F0`, once a frame on the frame's sim dt `ctx.time.dt` (0 while paused).
+    fn master_update(&mut self, ctx: &mut Ctx);
 
-    /// After the fixed steps: drain game→engine per-frame FX/render intents. Default no-op.
+    /// The pause byte `[0x1175A8D]` the frame's step reads: set, the sim dt is 0. The default never pauses.
+    fn pause_byte(&self) -> bool {
+        false
+    }
+
+    /// The time scale `[[0x1175CDC]+0x3C]` the frame's step multiplies the sim dt by. The default is 1.
+    fn time_scale(&self) -> f32 {
+        1.0
+    }
+
+    /// After the master update: drain game→engine per-frame FX/render intents. Default no-op.
     fn render_prep(&mut self, _ctx: &mut Ctx) {}
 
     /// The 2D pass over the engine `ui` overlay (shell menu + HUD). Default no-op.
@@ -260,7 +272,7 @@ struct FrameWork {
 
 impl FrameWork {
     const FRAMES: u32 = 60;
-    const STAGES: [&'static str; 6] = ["fixed_update", "update", "render_prep", "ui", "render", "wait_idle"];
+    const STAGES: [&'static str; 6] = ["master_update", "update", "render_prep", "ui", "render", "wait_idle"];
 
     fn new() -> FrameWork {
         FrameWork { frames: 0, work: 0.0, worst: 0.0, draws: 0, triangles: 0, shadow_draws: 0, shadow_triangles: 0, shadow_tiny_dropped: 0, stage: [0.0; 6], stage_worst: [0.0; 6] }
@@ -495,7 +507,7 @@ where
 }
 
 /// The single engine-owned event loop. Opens the window from `game.config()`, drives the background
-/// loader + loading screen, and once the world is realized runs the fixed-step frame spine, calling the
+/// loader + loading screen, and once the world is realized runs the frame spine, calling the
 /// game's hooks. This is the one home for the window/cursor/mouse/`LayerStack`/`Time`/render machinery
 /// that `run_game_world` and `run_scene_world_loading` each used to duplicate.
 ///
@@ -633,6 +645,15 @@ fn open<G: Game + 'static>(
         eprintln!("[app] radial_flare: {e}: the lamp flares are not drawn");
     }
 
+    // The device's present interval from `[Render] PresentImmediate` (`FUN_00755380`); an offscreen run presents nothing.
+    if !offscreen {
+        let presented = crate::ini::present_immediate(&cfg.vz_wad).and_then(|immediate| scene.set_present_immediate(immediate));
+        if let Err(e) = presented {
+            eprintln!("[app] [Render] PresentImmediate: {e}");
+            std::process::exit(1);
+        }
+    }
+
     let progress = Arc::new(LoadProgress::new(cfg.load_stages));
     // A menu boot defers the loader until the player picks a save (`StartLoad`); a direct boot starts it
     // now. `None` = not yet spawned.
@@ -652,7 +673,32 @@ fn open<G: Game + 'static>(
     let mut prev_held: std::collections::HashSet<KeyCode> = std::collections::HashSet::new();
     let mut mouse_btns: std::collections::HashSet<MouseButton> = std::collections::HashSet::new();
 
-    let mut time = Time::new(60.0);
+    // The timer on the `[framerate]` settings the startup config selects (`0x4F4DB0`); it runs from the first
+    // frame (`0x4F5BC0`; every capture, menus included, holds `[0x1175D2A]` = 1).
+    let frame_rate = crate::startup_config::StartupConfig::for_wad(&cfg.vz_wad, None).map(|c| c.frame_rate()).unwrap_or_else(|e| {
+        eprintln!("[app] the startup config: {e}");
+        std::process::exit(1);
+    });
+    let mut time = Time::new(frame_rate);
+    time.start();
+    // `[0x1176048]`: the time RunFrame measures from its start to the end of its render (`0x630EFF..0x631059`), the
+    // next frame's step reads it.
+    let mut measured = 0.0f32;
+    let mut flip_request_reported = false;
+    // The game state's vsync answer (its vtable `+0x18`), which the frame cap posts with the flip (`0x4F5B0A`): the
+    // shell (`0xDCBB8C`) and loading (`0xDCBB10`) states answer 1 (`0x772570`), ingame (`0xDCBC00`) and pause
+    // (`0xDCBAFC`) 0 (`0x4F2900`). A frame that asked for it waits for the display's next refresh before the next one.
+    let mut vsync_wanted = true;
+    let refresh_rate = crate::ini::refresh_rate(&cfg.vz_wad).unwrap_or_else(|e| {
+        eprintln!("[app] {e}");
+        std::process::exit(1);
+    });
+    let refresh_period = std::time::Duration::from_secs_f64(1.0 / f64::from(refresh_rate));
+    // `[0xDFDCC4]`, `[0xB9B700]`.
+    const KEEP_AWAKE_SECONDS: f32 = 5.0;
+    let mut keep_awake = KEEP_AWAKE_SECONDS;
+    let mut keep_awake_reported = false;
+    let mut master_unported_reported = false;
     let mut layers = LayerStack::at(if starts_at_menu { LAYER_MENU } else { LAYER_LOADING });
     // Whether `setup` has run and `settle` has not yet answered true.
     let mut settling = false;
@@ -661,29 +707,33 @@ fn open<G: Game + 'static>(
     let mut bar_shown = 0.0f32;
     let mut bar_last_t = 0.0f32;
     let mut last = std::time::Instant::now();
-    // `--frame-times <seconds,seconds,...>` on an offscreen run: each frame's time is the next of these, repeating
-    // (a real window's frames take 0, 1 or 2 fixed steps; the hidden run's steady cadence takes one).
+    // `--frame-times <seconds,seconds,...|@file>` on an offscreen run: each frame's measured time is the next of
+    // these, repeating (a file holds them separated by commas or white space).
     let frame_times: Vec<f32> = {
         let args: Vec<String> = std::env::args().collect();
         match args.iter().position(|a| a == "--frame-times") {
-            Some(at) => args
-                .get(at + 1)
-                .unwrap_or_else(|| panic!("--frame-times takes <seconds,seconds,...>"))
-                .split(',')
-                .map(|s| s.trim().parse::<f32>().unwrap_or_else(|e| panic!("--frame-times {s:?}: {e}")))
-                .collect(),
+            Some(at) => {
+                let arg = args.get(at + 1).unwrap_or_else(|| panic!("--frame-times takes <seconds,seconds,...> or @<file>"));
+                let text = match arg.strip_prefix('@') {
+                    Some(path) => std::fs::read_to_string(path).unwrap_or_else(|e| panic!("--frame-times {path}: {e}")),
+                    None => arg.clone(),
+                };
+                let times: Vec<f32> = text
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.parse::<f32>().unwrap_or_else(|e| panic!("--frame-times {s:?}: {e}")))
+                    .collect();
+                if times.is_empty() {
+                    panic!("--frame-times {arg}: no frame time");
+                }
+                times
+            }
             None => Vec::new(),
         }
     };
     let mut frame_number = 0usize;
     let mut first_game_frame = true;
     let mut fps = FpsMeter::new(last);
-    // Frames come no faster than `[Render] RefreshRate` a second, the rate retail presents at.
-    let refresh_rate = crate::ini::refresh_rate(&cfg.vz_wad).unwrap_or_else(|e| {
-        eprintln!("[app] {e}");
-        std::process::exit(1);
-    });
-    let frame_period = std::time::Duration::from_secs_f64(1.0 / refresh_rate as f64);
     // The look's mouse motion from both window sources (`MouseMotion`).
     let mut mouse = MouseMotion::new();
     mouse.grabbed(locked_at_open);
@@ -745,14 +795,40 @@ fn open<G: Game + 'static>(
                         return;
                     }
                     let now = std::time::Instant::now();
-                    let mut interval = (now - last).as_secs_f32();
-                    // A diagnostic of an offscreen run: the frame times a window's unsteady cadence has, in turn.
+                    let interval = (now - last).as_secs_f32();
+                    // RunFrame's step (`0x4C16E0`) on the frame before's measured time; a diagnostic run's own frame
+                    // times stand for the measured ones.
+                    let mut input = measured;
                     if offscreen && !frame_times.is_empty() {
-                        interval = frame_times[frame_number % frame_times.len()];
+                        input = frame_times[frame_number % frame_times.len()];
                         frame_number += 1;
                     }
                     let own_dt = game.frame_dt();
-                    let real_dt = own_dt.unwrap_or(interval.min(0.1));
+                    if let Some(dt) = own_dt {
+                        input = dt;
+                    }
+                    // The state flag (`0x4C1708`) is read only in a networked session, which a single-player game's
+                    // session never is (`[0xDFBD75]` = 0, `0x6CECF0`).
+                    time.timescale = game.time_scale();
+                    time.frame_step(input, game.pause_byte(), true);
+                    // RunFrame's keep-awake clock `[0xDFDCC4]` (`0x630F3D..0x630F5F`): at 0 or under, `0x630EA0`.
+                    keep_awake -= time.dt;
+                    if keep_awake.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                        keep_awake = KEEP_AWAKE_SECONDS;
+                        if !std::mem::replace(&mut keep_awake_reported, true) {
+                            println!("[unported] 0x00630EA0 the keep-awake key: every {KEEP_AWAKE_SECONDS} s of sim time the exe sends Windows one input record (the import called at 0x630EE2); the port sends none");
+                        }
+                    }
+                    // The master update `0x4C14F0`: its counters, then `0x84AE70` and the layer stack below.
+                    time.master_tick();
+                    if !std::mem::replace(&mut master_unported_reported, true) {
+                        println!("[unported] 0x0084AE70 the memory alert level (the heap thresholds of [pcwin_Memory], timed on the master update's milliseconds [0x11765CC]): owner the allocator; not run");
+                        println!("[unported] 0x006B4A70 the master update's tail (0x4C1550 at 0x4C1540): the debug bits [0xD8A3AC]/[0xD8A3C0]/[0xD8A3EC] calls 0x4B72D0, 0x4B7460, 0x4B1120, 0x872D30 and 0x4C2520; not run");
+                    }
+                    let real_dt = time.frame_dt;
+                    // The state's vsync answer for this frame's flip: the shell and loading states (the menu and loading
+                    // layers, and a play frame under the loading screen) answer 1, ingame and pause 0.
+                    vsync_wanted = layers.active() != LAYER_GAME || game.loading_screen();
                     scene.set_frame_dt(own_dt);
                     last = now;
                     fps.frame(now, interval);
@@ -774,6 +850,7 @@ fn open<G: Game + 'static>(
                             let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta: (0.0, 0.0), time: &time, window: &window, dt: real_dt };
                             game.menu(&mut ctx)
                         };
+                        measured = now.elapsed().as_secs_f32();
                         if let Some(read) = game.take_bindings() {
                             bindings = read;
                         }
@@ -834,6 +911,7 @@ fn open<G: Game + 'static>(
                                 Settle::Loading => settling = true,
                                 Settle::Drawn => {
                                     settling = true;
+                                    measured = now.elapsed().as_secs_f32();
                                     return;
                                 }
                                 Settle::Done => {
@@ -859,6 +937,7 @@ fn open<G: Game + 'static>(
                             game.draw_loading(&mut ctx)
                         };
                         if own {
+                            measured = now.elapsed().as_secs_f32();
                             return;
                         }
                         let t = load_start.elapsed().as_secs_f32();
@@ -871,12 +950,11 @@ fn open<G: Game + 'static>(
                             Err(SurfaceError::Occluded) => {}
                             Err(e) => eprintln!("surface error: {e:?}"),
                         }
+                        measured = now.elapsed().as_secs_f32();
                         return;
                     }
 
-                    // GAME layer: fixed-step spine + the game hooks.
-                    let steps = time.advance_frame(real_dt);
-                    // This frame's mouse delta, taken once whatever the number of fixed steps.
+                    // GAME layer: the game hooks, the master update once a frame (`0x630FAC`/`0x630FC2`).
                     let mouse_delta = mouse.take();
 
                     let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad, scripted: &[] };
@@ -892,16 +970,12 @@ fn open<G: Game + 'static>(
                         let cam = game.update(&mut ctx);
                         stages[1] = t.elapsed().as_secs_f32();
                         let t = std::time::Instant::now();
-                        for _ in 0..steps {
-                            game.fixed_update(&mut ctx);
-                        }
+                        game.master_update(&mut ctx);
                         stages[0] = t.elapsed().as_secs_f32();
                         cam
                     } else {
                         let t = std::time::Instant::now();
-                        for _ in 0..steps {
-                            game.fixed_update(&mut ctx);
-                        }
+                        game.master_update(&mut ctx);
                         stages[0] = t.elapsed().as_secs_f32();
                         let t = std::time::Instant::now();
                         let cam = game.update(&mut ctx);
@@ -916,6 +990,7 @@ fn open<G: Game + 'static>(
                     stages[3] = t.elapsed().as_secs_f32();
 
                     if game.loading_screen() && game.draw_loading(&mut ctx) {
+                        measured = now.elapsed().as_secs_f32();
                         return;
                     }
                     match cam.projection {
@@ -934,6 +1009,7 @@ fn open<G: Game + 'static>(
                         scene.render(scope, &world.borrow())
                     };
                     stages[4] = t.elapsed().as_secs_f32();
+                    measured = now.elapsed().as_secs_f32();
                     match drawn {
                         Ok(()) => {}
                         Err(SurfaceError::Lost | SurfaceError::Outdated) => scene.resize(scene.size),
@@ -944,6 +1020,9 @@ fn open<G: Game + 'static>(
                         let t = std::time::Instant::now();
                         scene.wait_idle().unwrap_or_else(|e| panic!("[app] offscreen: {e}"));
                         stages[5] = t.elapsed().as_secs_f32();
+                        // With no present, the wait for the GPU stands in the window for the driver's throttle that a
+                        // presented frame's next render calls meet (retail's window holds it: sum dt / wall 0.981).
+                        measured = now.elapsed().as_secs_f32();
                         work.frame(now.elapsed().as_secs_f32(), scene.frame_stats(), stages);
                     }
                 }
@@ -955,11 +1034,17 @@ fn open<G: Game + 'static>(
                 }
             }
             Event::AboutToWait => {
-                let next = last + frame_period;
-                if std::time::Instant::now() >= next {
-                    scene.window.request_redraw();
-                } else {
+                // The frame cap `0x4F59A0` spins only in mode 1 (`0x4F5A54..0x4F5AD7`); in modes 0 and 2 it posts the
+                // flip with the game state's vsync answer (`0x4F5B0A`). A frame whose state asked for vsync is followed
+                // at the display's next refresh (`[Render] RefreshRate`); otherwise the next frame starts at once.
+                if !std::mem::replace(&mut flip_request_reported, true) {
+                    println!("[unported] 0x004F5B0A the flip request's reader: the render view's +0x34 (0x8528B0) keeps the vsync answer at +0x2D10 and its reader is not read; the port waits one [Render] RefreshRate period after a frame that asked for vsync (INFERRED from the answer's name)");
+                }
+                let next = last + refresh_period;
+                if vsync_wanted && std::time::Instant::now() < next {
                     elwt.set_control_flow(ControlFlow::WaitUntil(next));
+                } else {
+                    scene.window.request_redraw();
                 }
             }
             _ => {}
