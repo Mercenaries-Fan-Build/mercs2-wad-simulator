@@ -5906,11 +5906,13 @@ impl Mercs2Game {
             let mut ai = self.runtime.ai.borrow_mut();
             let rng = self.script_host.borrow().game_rng();
             let players = self.script_host.borrow().player().roster.iter().filter(|p| p.character != 0).map(|p| (p.character as u32, self.player.gait as u8)).collect();
-            let mut asks = mercs2_engine::minds::Asks { havok: &self.runtime.havok, game: &self.runtime.havok_game, rng: &rng, reported: &mut self.mapper_reported, claims: Default::default(), throw_wait: 0.0, vehicles: Default::default(), players };
+            let drop_zones = ai.drop_zones.clone();
+            let mut asks = mercs2_engine::minds::Asks { havok: &self.runtime.havok, game: &self.runtime.havok_game, rng: &rng, reported: &mut self.mapper_reported, claims: Default::default(), throw_wait: 0.0, vehicles: Default::default(), players, drop_zones };
             let orders = mercs2_engine::minds::think(&world.borrow(), &self.guids, &mut stream.borrow_mut(), &mut ai, solid, dt, &shots, &mut asks);
             self.script_host.borrow_mut().orders_over(mercs2_engine::minds::orders_over(&mut ai));
             orders
         };
+        self.run_drop_zones(stream, dt);
         self.join_soldier_guns(world);
         for event in mercs2_engine::minds::link_posts(&orders) {
             self.runtime.havok_game.post_link_event(&event);
@@ -5942,6 +5944,28 @@ impl Mercs2Game {
         match done {
             Ok(ports) => self.reload_ports.posts.extend(ports.posts),
             Err(e) => println!("[mind] {e}"),
+        }
+    }
+
+    /// The AI manager's drop-zone run `0x567890` (`0x58E792`, once a frame: `[0xDFBD77]` is 0, [`mercs2_engine::ai::AiWorld::
+    /// networked_client`]): each request one search step; an ended one's callback runs in Lua at once, the ground lent as
+    /// to the other calls into Lua this step makes, and what a callback queues is stepped in the same run. INFERRED: the
+    /// place after the agents' think inside `0x58E660`.
+    fn run_drop_zones(&mut self, stream: &RefCell<StreamingWorld>, dt: f32) {
+        let queue = self.runtime.ai.borrow().drop_zones.clone();
+        let links = self.script_host.borrow().physical_links();
+        let mut asks = mercs2_engine::minds::DropZoneAsks { havok: &self.runtime.havok, game: &self.runtime.havok_game, water: &self.runtime.water, stream, links: &links, guids: &self.guids };
+        let ground = mercs2_engine::script_host::LentGround { havok_game: &self.runtime.havok_game, havok: &self.runtime.havok, water: &self.runtime.water };
+        let (script, host) = (&self.script, &self.script_host);
+        let mut deliver = |callback: (i32, i32), found: bool, at: [f32; 3]| {
+            mercs2_engine::script_host::GameScriptHost::lend_ground(host, &ground, || {
+                if let Err(e) = script.fire_drop_zone(callback, found, at) {
+                    eprintln!("[script] Ai.TestDropZone callback: {e:?}");
+                }
+            });
+        };
+        if let Err(e) = mercs2_engine::ai::drop_zone::run(&queue, dt, &mut asks, &mut deliver) {
+            println!("[dropzone] 0x567890: {e}");
         }
     }
 
