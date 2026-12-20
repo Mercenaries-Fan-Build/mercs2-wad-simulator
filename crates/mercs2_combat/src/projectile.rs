@@ -1248,7 +1248,8 @@ fn stopped_pose(pos: [f32; 3], n: [f32; 3]) -> WeaponFrame {
 /// `FUN_0051CFF0` pass C (`0x0051D144`–`0x0051D17E`): the hit ring's records for this consumer (`records`, popped from the
 /// ring by the caller: bit 2, the handle `[0x01532FC0]`), every message through the hit consumer
 /// `FUN_00525CE0` in order, which hands the damage it makes to `post` (the queue `0x1194470`'s post `0x406170`). Per message:
-/// 1. A hit guid above 0 posts the AI's struck stimulus (`0x00525D61`, not ported). No RuntimeProjectile row: nothing more.
+/// 1. A hit guid above 0 posts a knock record into the queue `0x42BD90` (`0x00525D61`; the engine's weapon pass posts it,
+///    `mercs2_engine::gameplay`). No RuntimeProjectile row: nothing more.
 /// 2. The round's stop cell (row DamageKey, column surface) above 0: the round goes to [`stopped_pose`] (`0x00525E50`), its
 ///    record's pose and its SceneObject.
 /// 3. A hero's round that passes the struck object's head ([`head_shot`]): the amount × 1000.
@@ -1272,9 +1273,6 @@ pub fn hit_pass(
     post: &mut dyn FnMut(DamageMessage),
 ) -> Result<(), String> {
     for h in records {
-        if h.hit as i32 > 0 {
-            host.unported(0x0052_5D61, h.hit, "the AI's struck stimulus 0x0042BD90");
-        }
         let Some(e) = table.entity(h.round) else { continue };
         let no_row = |_| format!("round 0x{:08X}: its entity {e:?} has no RuntimeProjectile", h.round);
         let (flags, association) = world.get::<&RuntimeProjectile>(e).map(|r| (r.flags, r.association)).map_err(no_row)?;
