@@ -247,7 +247,15 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("AutoLoad", lua.create_function(|_, ()| Ok(false))?)?;
     b.real("GetINIBriefing", lua.create_function(|_, ()| Ok(false))?)?;
     b.real("GetINILoadLastSave", lua.create_function(|_, ()| Ok(false))?)?;
-    b.real("GetSkipMission", lua.create_function(|_, ()| Ok(Value::Nil))?)?;
+    // `Sys.GetSkipMission` (`0x5E54F0`) pushes `[0x1175B38]`; `Sys.SetSkipMission(s)` (`0x5E5510`) copies `s` there,
+    // sets `[0xD002B9]` to whether it is empty, and pushes nil.
+    let h = host.clone();
+    b.real("GetSkipMission", lua.create_function(move |_, _: MultiValue| Ok(h.borrow().sys_skip_mission()))?)?;
+    let h = host.clone();
+    b.real("SetSkipMission", lua.create_function(move |_, name: String| {
+        h.borrow_mut().sys_set_skip_mission(&name);
+        Ok(Value::Nil)
+    })?)?;
     b.real("GetCharacterTemplate", lua.create_function(|_, _: MultiValue| Ok(Value::Nil))?)?;
     b.real("GetShellCode", lua.create_function(|_, ()| Ok(String::new()))?)?;
     // Sys.GetVersion() → (sCode, sData) — two strings (mrxguishell.lua:527).
@@ -338,7 +346,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // --- UNBACKED residue (burn-down): asset-preload/streaming controls + string-DB + intro movies +
     // mission-skip need the asset/streaming + localization subsystems. Honest no-ops. ---
     super::record_all(&mut b, lua, host, "Sys", &[
-        "Callback", "SetSkipMission", "SetINIBriefing", "DisableAssetPreload",
+        "Callback", "SetINIBriefing", "DisableAssetPreload",
         "FlushAssets", "AddStringDb", "ClearStringDb", "ForceNextAutosave",
     ])?;
 
