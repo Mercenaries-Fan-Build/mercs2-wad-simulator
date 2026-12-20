@@ -100,6 +100,11 @@ pub trait MeleeWorld {
     fn has_rt_human(&self, guid: u32) -> bool;
     /// `[[0x1176018]+0xCD]`.
     fn mask_flag_cd(&self) -> bool;
+    /// `[[0x1176158]+0x2A9]`: the players' rounds hurt players (0 in the mid-mission and new-game captures,
+    /// `ws-melee1/flag_2a9.txt`).
+    fn friendly_fire(&self) -> bool;
+    /// The owner `guid`'s byte `+0x40` (its `+0x30`, `0x42C090`); false for no owner.
+    fn owner_flag_40(&self, guid: u32) -> bool;
 }
 
 /// What the melee object hands on.
@@ -111,6 +116,8 @@ pub struct MeleeOut {
     pub targets: Vec<(u32, u32)>,
     /// RTHuman `+0x38` writes `(victim, lying time)` (`0x4CE655`).
     pub knock_times: Vec<(u32, f32)>,
+    /// The knock records (`0x42BD90`).
+    pub knocks: Vec<crate::subscriber_queue::KnockRecord>,
     /// `0x6658B0(guid, {position, rotation})`: the turn to the target.
     pub turns: Vec<(u32, [f32; 3], [f32; 4])>,
     /// The damage messages (`0x407B20` → `0x406170`).
@@ -248,7 +255,10 @@ pub fn bash_query(w: &mut dyn MeleeWorld, guid: u32, heading: Option<f32>, low: 
     ];
     let layer_mask = if w.mask_flag_cd() { b.layer_mask & !MASK_CD_BIT } else { b.layer_mask };
     let owners = w.box_query(&WorldBox { size: b.size.into(), matrix, layer_mask })?;
-    Ok(owners.into_iter().filter(|o| o.guid != guid).collect())
+    // `0x4CDD4E`..`0x4CDDA8`: a player's box, with the players' rounds not hurting players (`[[0x1176158]+0x2A9]`), also
+    // drops the owners whose `+0x30` (`0x42C090`, the owner's byte `+0x40`) answers true
+    let spare = !w.friendly_fire() && w.is_player(guid);
+    Ok(owners.into_iter().filter(|o| o.guid != guid && !(spare && w.owner_flag_40(o.guid))).collect())
 }
 
 /// `0x3270000` on one clip event: `MeleeBash` hits high, `MeleeBashLow` low (`0x327002B`..`0x3270052`).
@@ -294,7 +304,7 @@ pub fn hit_object(w: &mut dyn MeleeWorld, attacker: u32, low: bool, xf: ([f32; 3
             let d = [v[0] - xf.0[0], 0.0, v[2] - xf.0[2]];
             let r = (f64::from(d[0] * d[0] + d[2] * d[2])).sqrt() as f32;
             let dir = if r == 0.0 { [0.0; 3] } else { [d[0] * (1.0 / r), 0.0, (1.0 / r) * d[2]] };
-            knock(w, attacker, victim, low, dir, out);
+            knock(w, attacker, victim, low, dir, hit_pos, out);
         }
     } else {
         out.unported.push((0x004C_E670, format!("0x004CE670, the melee push of 0x{victim:08X} (no HumanStateMachine record; kind {}): not ported (melee stream)", o.kind)));
@@ -323,15 +333,16 @@ pub fn hit_object(w: &mut dyn MeleeWorld, attacker: u32, low: bool, xf: ([f32; 3
     Ok(())
 }
 
-/// `0x4CE590(&dir, victim, low, &attacker-side vector)`: the knock. Needs the attacker's MeleeCombatant record and the
-/// victim's RTHuman; posts `KnockDown` and the victim's lying time.
-fn knock(w: &mut dyn MeleeWorld, attacker: u32, victim: u32, low: bool, dir: [f32; 3], out: &mut MeleeOut) {
+/// `0x4CE590(&dir, victim, low, &at)`: the knock. Needs the attacker's MeleeCombatant record and the victim's RTHuman;
+/// posts the knock record `{victim, force, dir, at, 0, 0}` (`0x4CE5DB`..`0x4CE617`, the queue `0x42BD90`), `KnockDown`
+/// and the victim's lying time.
+fn knock(w: &mut dyn MeleeWorld, attacker: u32, victim: u32, low: bool, dir: [f32; 3], at: [f32; 3], out: &mut MeleeOut) {
     let Some(mc) = w.melee_combatant(attacker) else { return };
     if !w.has_rt_human(victim) {
         return;
     }
     let force = if low { mc.bash_human_force_height_low } else { mc.bash_human_force_height_high };
-    out.unported.push((0x0042_BD90, format!("0x0042BD90 the knock record {{0x{victim:08X}, force {force}, dir {dir:?}}} into the ring guarded by 0x11AECB8: its reader is not ported (physics / anim stream)")));
+    out.knocks.push(crate::subscriber_queue::KnockRecord { guid: victim, force, dir, point: at, link: 0, word_24: 0 });
     out.ai_posts.push([victim, KNOCK_DOWN, 0]);
     let unit = w.unit_draw();
     let time = crate::game_world::ragdoll_lying_time(w.player_record(victim), mc.bash_knockdown_seconds, unit);
@@ -422,6 +433,13 @@ impl MeleeWorld for EngineMelee<'_> {
     fn mask_flag_cd(&self) -> bool {
         false
     }
+    /// The single-player game's: the co-op option (`Network` `FriendlyFire`) is not held, as the rounds' hit host does not.
+    fn friendly_fire(&self) -> bool {
+        false
+    }
+    fn owner_flag_40(&self, guid: u32) -> bool {
+        self.game.links.owner_flag_40(guid).unwrap_or(false)
+    }
 }
 
 /// The melee object's tick (`0x4C98E4`..`0x4C98F3`) on the game's queues: the clip events of its bit, then the AI-ring
@@ -465,6 +483,7 @@ mod tests {
         answer_high: Vec<BoxOwner>,
         answer_low: Vec<BoxOwner>,
         sphere: Vec<BoxOwner>,
+        flag_40: Vec<u32>,
     }
 
     impl MeleeWorld for World {
@@ -529,6 +548,12 @@ mod tests {
         fn mask_flag_cd(&self) -> bool {
             false
         }
+        fn friendly_fire(&self) -> bool {
+            false
+        }
+        fn owner_flag_40(&self, guid: u32) -> bool {
+            self.flag_40.contains(&guid)
+        }
     }
 
     const HERO: u32 = 0x4000_0012;
@@ -543,6 +568,7 @@ mod tests {
             answer_high: Vec::new(),
             answer_low: Vec::new(),
             sphere: Vec::new(),
+            flag_40: Vec::new(),
         };
         w.actions.insert(HERO, 0xB4DA_003B);
         w.actions.insert(SOLDIER, 0xB4DA_003B);
@@ -592,6 +618,10 @@ mod tests {
         clip_event(&mut w, HERO, MELEE_BASH, &mut out).unwrap();
         assert_eq!(out.ai_posts, vec![[SOLDIER, KNOCK_DOWN, 0]]);
         assert_eq!(out.knock_times.len(), 1);
+        // the knock record: BashHumanForceHeightHigh along the flat way to him, at the hit's point (1 m up the hero)
+        let k = out.knocks[0];
+        assert_eq!((k.guid, k.force, k.point, k.link, k.word_24), (SOLDIER, 30.0, [200.0, 1.06, 200.0], 0, 0));
+        assert!(k.dir[0] == 0.0 && k.dir[1] == 0.0 && (k.dir[2] - 1.0).abs() < 1e-6, "{:?}", k.dir);
         let d = out.damage[0];
         assert_eq!((d.guid, d.amount, d.class(), d.words_18[0]), (SOLDIER, 150.0, 3, HERO));
         assert_eq!(d.vector_24, [0.0, 0.0, 1.0]);
@@ -613,6 +643,20 @@ mod tests {
         assert_eq!(heading, 0.0);
         w.players.push(SOLDIER);
         assert_eq!(target_search(&mut w, HERO).unwrap().1, 0);
+    }
+
+    /// `0x4CDD4E`: a player's box drops the owners whose `+0x40` is set (the players' rounds not hurting players); a
+    /// soldier's keeps them.
+    #[test]
+    fn a_players_box_spares_the_owners_whose_byte_40_is_set() {
+        let mut w = world();
+        let car = 0x4000_0050;
+        w.answer_high = vec![BoxOwner { guid: SOLDIER, kind: 1 }, BoxOwner { guid: car, kind: 2 }];
+        w.flag_40 = vec![car];
+        let hero: Vec<u32> = bash_query(&mut w, HERO, None, false).unwrap().iter().map(|o| o.guid).collect();
+        assert_eq!(hero, vec![SOLDIER]);
+        let soldier: Vec<u32> = bash_query(&mut w, SOLDIER, None, false).unwrap().iter().map(|o| o.guid).collect();
+        assert_eq!(soldier, vec![car], "his own owner is dropped, the car kept");
     }
 
     /// The heading quaternion is a turn about +Y by the heading, through the sine table.
