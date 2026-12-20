@@ -28,6 +28,7 @@
 //! | [`fight`] | [`fight::Aim`] (`0x5627B0`) and the weapon's [`fight::WeaponHint`]. |
 //! | [`place`] | [`place::Place`]: where and how a fighter stands (`0x561490`): upright, on one knee, lying, the step aside, behind something. |
 //! | [`cover`] | [`cover::find`]: the places behind the objects around him (`CoverHintOffset`), and [`cover::Claims`]. |
+//! | [`drop_zone`] | [`drop_zone::DropZoneQueue`] and [`drop_zone::run`]: the drop-zone queue (`0x567740`, `0x567890`) and its search (`0x566B80`). |
 //! | [`stimulus`] | [`stimulus::Stimuli`]: from how far each person is seen and heard, and how often he is looked at (`0x58B880`). |
 //! | [`nav`] | the agent route: [`nav::Route`] / [`nav::RouteNode`] and the authored-path builder [`nav::append_path`] (`FUN_0057D280`). |
 //! | [`search`] | [`search::Search`]: the A* that makes a way around things (`0x558270`, `0x57F840`). |
@@ -45,6 +46,7 @@ pub mod avoidance;
 pub mod bus;
 pub mod components;
 pub mod cover;
+pub mod drop_zone;
 pub mod fight;
 pub mod heli;
 pub mod lob;
@@ -110,6 +112,9 @@ pub struct AiWorld {
     /// The orders and the off word of those who have no full agent yet, as the scripts gave them: what the exe keeps in a
     /// small agent (state 2, 2000 bytes, `0x570370`). The state records do not show it.
     small: std::collections::BTreeMap<u32, (mind::Orders, bool)>,
+    /// The drop-zone queue (`[0x1175E54] + 0x40C8`), shared so that its run can lend the script host a callback while
+    /// the requests a callback adds go in ([`drop_zone::run`]).
+    pub drop_zones: std::rc::Rc<std::cell::RefCell<drop_zone::DropZoneQueue>>,
 }
 
 impl AiWorld {
