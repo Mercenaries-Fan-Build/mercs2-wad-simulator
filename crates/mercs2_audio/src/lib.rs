@@ -442,9 +442,11 @@ mod tests {
         }
         assert!(mixer::rms_i16(&eng.render(2048)) > 0.0);
         eng.stop_sound(h);
-        assert!(eng.unload_bank("mod_served", Some(4)));
+        assert!(eng.unload_bank("mod_served", BankKind::Sound, Some(4)));
+        assert!(eng.unload_bank("mod_served", BankKind::Wave, Some(5)));
+        assert!(!eng.unload_bank("mod_absent_never_asked", BankKind::Wave, Some(6)), "no slot, still answered");
         eng.serve_bank_requests(fetch).unwrap();
-        assert_eq!(eng.banks.drain_callbacks(), vec![4]);
+        assert_eq!(eng.banks.drain_callbacks(), vec![4, 5, 6]);
         assert!(eng.sounddb.find_cue_by_name("mod_served_tone").is_none(), "its cues left the catalog");
     }
 
