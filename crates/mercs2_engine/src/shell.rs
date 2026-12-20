@@ -336,7 +336,15 @@ impl Shell {
 
     fn change(&self, state: &str, action: &str) -> Result<(), String> {
         self.script.fire_state_change(state, action).map_err(|e| format!("GameStateChange({state}, {action}): {e:?}"))?;
-        self.script.fire_gui_state_change(state, action).map_err(|e| format!("GuiGameStateChange({state}, {action}): {e:?}"))
+        // The GUI names the state from its hash (`0x5F0750`): `Sys.RequestGameState("attract")` reaches the widgets
+        // as `Attract`. A state it does not name reaches them with the phase alone, as in play.
+        let mut args = Vec::new();
+        match crate::script_host::gui_state_name(state) {
+            Some(name) => args.push(mercs2_script::GuiArg::Str(name.to_string())),
+            None => crate::script_host::lua_error(format_args!("GuiGameStateChange: the GUI names no state {state} (0x5F0750 -> 0x4B2A50); its handlers get the phase alone")),
+        }
+        args.push(mercs2_script::GuiArg::Str(action.to_string()));
+        self.script.fire_gui_event(mercs2_script::GuiEvent::GameStateChange, None, &args).map(|_| ()).map_err(|e| format!("GuiGameStateChange({state}, {action}): {e:?}"))
     }
 
     /// A controller button went down or up.
