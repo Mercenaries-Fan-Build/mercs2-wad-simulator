@@ -383,6 +383,9 @@ mod tests {
                 0
             }
             fn unported(&mut self, _: &'static str, _: u32) {}
+            fn drop_zones(&mut self) -> std::rc::Rc<std::cell::RefCell<crate::drop_zone::DropZoneQueue>> {
+                Default::default()
+            }
             fn seat_arc_covers(&mut self, _: u32, _: &crate::mind::Known, _: f32) -> bool {
                 true
             }
