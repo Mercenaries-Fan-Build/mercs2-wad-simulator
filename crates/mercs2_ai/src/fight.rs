@@ -367,6 +367,9 @@ mod tests {
             fn sees(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> bool {
                 true
             }
+            fn melee_sight(&mut self, _: u32, _: Vec3, _: Vec3) -> bool {
+                true
+            }
             fn in_the_way(&mut self, _: u32, _: u32, _: Vec3, _: Vec3) -> Option<Struck> {
                 None
             }
