@@ -1468,7 +1468,7 @@ impl Mercs2Game {
         // `[0xCF281A]`, the boundaries on (key `0x74EB1432`, `0x4C3BC5`); 1 in the exe's data.
         let boundaries_on = startup.byte(0xCF281A).unwrap_or(1) != 0;
         let script_host = Rc::new(RefCell::new(mercs2_engine::script_host::GameScriptHost::new(&default_level)));
-        script_host.borrow_mut().set_play_intro_movies(startup.play_intro_movies());
+        script_host.borrow_mut().set_shell_latches(mercs2_engine::shell::ShellLatches::at_boot(&startup));
         let guids = script_host.borrow().guids();
         script_host.borrow_mut().set_cash(stockpile.cash);
         // The level's scripts are the ones its WAD stack ships, a patch archive's copy first.
@@ -1659,9 +1659,16 @@ impl Mercs2Game {
         }
     }
 
-    /// `[0xCFE3A9]`, what `Sys.PlayIntroMovies` answers: the startup config's value until a game load clears it.
-    pub(crate) fn play_intro_movies(&self) -> bool {
-        mercs2_engine::script::EngineHost::play_intro_movies(&*self.script_host.borrow())
+    /// The front end's process globals as this session holds them ([`mercs2_engine::shell::ShellLatches`]).
+    pub(crate) fn shell_latches(&self) -> mercs2_engine::shell::ShellLatches {
+        self.script_host.borrow().shell_latches()
+    }
+
+    /// The front end hands over to play: what it left in the process globals goes on with the session.
+    fn take_shell_latches(&mut self) {
+        if let Some(shell) = self.shell.as_ref() {
+            self.script_host.borrow_mut().set_shell_latches(shell.latches());
+        }
     }
 
     /// Open on the shipped front end instead of the native menu.
@@ -1882,11 +1889,13 @@ impl Mercs2Game {
             None => MenuOutcome::Stay,
             Some(ShellExit::Quit) => MenuOutcome::Exit("the shell requested Sys.RequestGameState(\"Exiting\")"),
             Some(ShellExit::Load(path)) => {
+                self.take_shell_latches();
                 self.shell = None;
                 self.apply_boot(Some(path));
                 MenuOutcome::StartLoad
             }
             Some(ShellExit::NewGame { character, level, master }) => {
+                self.take_shell_latches();
                 self.shell = None;
                 self.pick_level(&level, &master).unwrap_or_else(|e| panic!("[shell] the picked level {level:?} cannot start: {e}"));
                 self.apply_boot(None);
@@ -2018,8 +2027,8 @@ impl mercs2_engine::app::Game for Mercs2Game {
             return None;
         }
         let boot = self.boot.clone();
-        let intros = self.play_intro_movies();
-        let shell = crate::open_front_end(&boot.wadpath, intros).unwrap_or_else(|e| {
+        let latches = self.shell_latches();
+        let shell = crate::open_front_end(&boot.wadpath, latches).unwrap_or_else(|e| {
             eprintln!("mercs2_game: the front end did not start: {e}");
             std::process::exit(1);
         });
@@ -2039,7 +2048,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
             None,
         );
         self.free_camera_tool = free_camera_tool;
-        self.script_host.borrow_mut().set_play_intro_movies(intros);
+        self.script_host.borrow_mut().set_shell_latches(latches);
         self.set_shell(shell, None);
         Some(mercs2_engine::app::Leave::FrontEnd)
     }
