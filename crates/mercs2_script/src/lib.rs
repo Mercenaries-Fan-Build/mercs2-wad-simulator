@@ -1259,6 +1259,12 @@ pub trait EngineHost {
         let _ = (guid, handle);
         false
     }
+    /// `Ai.TestDropZone` (`0x5A9D84` → `0x567740`): the request onto the AI manager's drop-zone queue with its callback
+    /// pair; the serial, 0 when it is not queued. The answer goes to [`ScriptHost::fire_drop_zone`].
+    fn ai_test_drop_zone(&mut self, ask: &DropZoneRequest, callback: (i32, i32)) -> u32 {
+        println!("[unported] 0x00567740 the drop-zone queue (AI manager): no queue on this host; Ai.TestDropZone at {:?} with callback {callback:?} is not queued", ask.location);
+        0
+    }
     /// `Ai.Enable(guid, on)`: the agent of `guid` thinks or does not.
     fn ai_enable(&mut self, guid: u64, on: bool) {
         let _ = (guid, on);
@@ -1824,6 +1830,21 @@ pub enum AiPriority<'a> {
     Unsaid,
     Number(f32),
     Name(&'a str),
+}
+
+/// What `Ai.TestDropZone` read (`0x5A9C81`–`0x5A9D69`), in the source block's order (`0x5A9D7E`): where, and the sizes and
+/// tolerances of the search.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DropZoneRequest {
+    pub location: [f32; 3],
+    pub search_radius: f32,
+    pub inner_radius: f32,
+    pub outer_radius: f32,
+    pub inner_tolerance: f32,
+    pub outer_tolerance: f32,
+    pub height_max: f32,
+    pub water: bool,
+    pub no_height_restriction: bool,
 }
 
 /// What `Ai.Goal` is told with "PathMove" (`0x5A643A`..`0x5A6673`), the names as their hashes; 0 for one that is not there.
@@ -3033,6 +3054,12 @@ impl ScriptHost {
         crate::bindings::ai::fire_order_over(&self.lua, guid, handle, done)
     }
 
+    /// A drop-zone request ended: the callback `Ai.TestDropZone` queued with `callback` runs with `(found, x, y, z)`
+    /// ([`crate::bindings::ai::fire_drop_zone`]).
+    pub fn fire_drop_zone(&self, callback: (i32, i32), found: bool, at: [f32; 3]) -> LuaResult<()> {
+        crate::bindings::ai::fire_drop_zone(&self.lua, callback, found, at)
+    }
+
     /// Fire the `ObjectInSeat` handlers matching `(occupant, vehicle, seat, action)` — the engine calls
     /// this when a character takes (`action = "e"`) or leaves (`"x"`) a seat. `seat` is a real seat
     /// code (`"d"`/`"p"`); the `"a"` wildcard belongs to the filter, never to the event.
@@ -3190,8 +3217,15 @@ mod tests {
         teleports: Vec<[f32; 3]>,
         next_guid: u64,
         guids: Rc<RefCell<mercs2_core::GuidMap>>,
+        /// Every drop-zone request queued, with its callback pair.
+        drop_zones: Rc<RefCell<Vec<(DropZoneRequest, (i32, i32))>>>,
     }
     impl EngineHost for RecordingHost {
+        fn ai_test_drop_zone(&mut self, ask: &DropZoneRequest, callback: (i32, i32)) -> u32 {
+            let mut d = self.drop_zones.borrow_mut();
+            d.push((*ask, callback));
+            d.len() as u32
+        }
         fn log(&mut self, _source: &str, msg: &str) {
             self.logs.push(msg.to_string());
         }
@@ -3255,6 +3289,34 @@ mod tests {
         let sh = ScriptHost::bare().unwrap();
         sh.register_engine(Rc::new(RefCell::new(RecordingHost::default()))).unwrap();
         sh
+    }
+
+    /// `Ai.TestDropZone` (`0x5A9B90`): the designator's table is queued with every field and answers true; a Water that
+    /// is no boolean, a missing number or a Location that is no table answers false; a numeric string reads as its number;
+    /// the answer goes to the callback as (found, x, y, z), once.
+    #[test]
+    fn test_drop_zone_reads_its_table_and_answers_through_the_callback() {
+        let sh = ScriptHost::bare().unwrap();
+        let host = RecordingHost::default();
+        let queued = host.drop_zones.clone();
+        sh.register_engine(Rc::new(RefCell::new(host))).unwrap();
+        let t = |extra: &str| format!("return Ai.TestDropZone({{Callback = function(f, x, y, z) got = {{f, x, y, z}} end, Location = {{1, '2', 3}}, InnerRadius = 3, InnerHeightTolerance = 2, OuterRadius = 13, OuterHeightTolerance = 10.5, HeightMax = 24, SearchRadius = '6'{extra}}})");
+        assert!(sh.eval::<bool>(&t("")).unwrap(), "nil Water reads as false");
+        assert!(!sh.eval::<bool>(&t(", Water = 1")).unwrap(), "a Water that is no boolean fails the read");
+        assert!(sh.eval::<bool>(&t(", Water = true, NoHeightRestriction = 7")).unwrap(), "NoHeightRestriction's read may fail");
+        assert!(!sh.eval::<bool>("return Ai.TestDropZone({Callback = print, Location = {0, 0, 0}})").unwrap(), "missing numbers");
+        assert!(!sh.eval::<bool>("return Ai.TestDropZone({Callback = print, Location = 5, InnerRadius = 1, InnerHeightTolerance = 1, OuterRadius = 1, OuterHeightTolerance = 1, HeightMax = 1, SearchRadius = 1})").unwrap());
+        assert!(!sh.eval::<bool>("return Ai.TestDropZone()").unwrap());
+        let q = queued.borrow().clone();
+        assert_eq!(q.len(), 2);
+        let (ask, cb) = q[0];
+        assert_eq!(ask, DropZoneRequest { location: [1.0, 2.0, 3.0], search_radius: 6.0, inner_radius: 3.0, outer_radius: 13.0, inner_tolerance: 2.0, outer_tolerance: 10.5, height_max: 24.0, water: false, no_height_restriction: false });
+        assert!(q[1].0.water && !q[1].0.no_height_restriction);
+        sh.fire_drop_zone(cb, true, [4.0, 5.0, 6.0]).unwrap();
+        assert_eq!(sh.eval::<(bool, f32, f32, f32)>("return got[1], got[2], got[3], got[4]").unwrap(), (true, 4.0, 5.0, 6.0));
+        sh.exec("got = nil", "@t").unwrap();
+        sh.fire_drop_zone(cb, false, [0.0; 3]).unwrap();
+        assert!(sh.eval::<bool>("return got == nil").unwrap(), "a callback runs once");
     }
 
     /// `Sys` time is the VM's game clock: it starts at zero and moves only with `Event.__pump(dt)`.
