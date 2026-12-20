@@ -57,6 +57,8 @@ pub mod onfoot_pad {
     pub const PRIMARY_ATTACK: u8 = 20;
     /// `Walk`.
     pub const WALK: u8 = 25;
+    /// `MeleeAttack` (`0x69D599`).
+    pub const MELEE_ATTACK: u8 = 8;
     /// `PrimarySwitch` (`0x69DB11`).
     pub const PRIMARY_SWITCH: u8 = 21;
     /// `SelectUp` / `SelectDown` / `SelectRight` (the d-pad, `0x69DB21`..`0x69DB78`).
@@ -120,6 +122,8 @@ pub struct OnFootContext<'a> {
 pub const EVENT_CROUCH: u32 = 0xE861_BC73;
 /// The event the mapper posts to stand (`0xAB3B572B`, `pandemic_hash_m2("Stand")`).
 pub const EVENT_STAND: u32 = 0xAB3B_572B;
+/// The melee request the mapper posts on MeleeAttack pressed (`0x69D5B1`), which the melee object's reader `0x4CD2E0` takes.
+pub const EVENT_MELEE: u32 = 0xBC11_E4B7;
 
 /// What the mapper's weapon section reads and writes outside the mapper: the records of the fire path
 /// ([`crate::combat::firing`]), copied out and written back, its host, and the reports of the hand-offs it reaches.
@@ -331,6 +335,10 @@ impl OnFootMapper {
         // The weapon section `0x69D6B4`..`0x69DA8D`.
         let weapon = ctx.inventory.map_or(0, |i| i[0]);
         let mut ports = reload::ReloadPorts { owner_running: ctx.moving, owner_is_player_entry: ctx.player_entry, ..Default::default() };
+        // `0x69D599`..`0x69D5C1`: MeleeAttack pressed posts the melee request to the AI ring, for the melee object's reader.
+        if rec.pressed(onfoot_pad::MELEE_ATTACK) {
+            ports.posts.push([ctx.character, EVENT_MELEE, 0]);
+        }
         // `0x69D5CD`..`0x69D5EF`: Reload pressed, then CanReload on the primary, then Reload(weapon, 0).
         if rec.pressed(pad::RELOAD) {
             self.start_reload(weapon, weapons, &mut ports)?;
@@ -836,6 +844,23 @@ mod tests {
         assert_eq!(out.camera.last().map(|r| r.id), Some(message::CROUCH_RELEASED));
         let out = m.map(&record(&[action::FORWARD], 0), OnFootContext { posture: 0, ..ctx(&p) }, DT, &mut Unarmed).unwrap();
         assert!(out.reload.posts.is_empty(), "no HumanStateMachine record, no posture event");
+    }
+
+    /// MeleeAttack (ini action 9, pad 8) posts the melee request on the press frame only, and not under a mask without
+    /// bit 8 (`0x69D599`).
+    #[test]
+    fn melee_press_posts_the_request() {
+        let p = hero();
+        let mut m = OnFootMapper::default();
+        let melee = 9;
+        let out = m.map(&record(&[melee], 0), ctx(&p), DT, &mut Unarmed).unwrap();
+        assert_eq!(out.reload.posts, vec![[HERO, EVENT_MELEE, 0]]);
+        let out = m.map(&record(&[melee], 1 << onfoot_pad::MELEE_ATTACK), ctx(&p), DT, &mut Unarmed).unwrap();
+        assert!(out.reload.posts.is_empty(), "held is not pressed");
+        let mut keys = [false; 25];
+        keys[melee] = true;
+        let masked = InputRecord::new([0; PAD_LEN], keys, [0.0, 0.0], 0.18, ON_FOOT_MASK & !(1 << 8), 0);
+        assert!(m.map(&masked, ctx(&p), DT, &mut Unarmed).unwrap().reload.posts.is_empty(), "the in-PMC mask clears bit 8");
     }
 
     /// Sprint is requested with Sprint held and nothing blocking it.
