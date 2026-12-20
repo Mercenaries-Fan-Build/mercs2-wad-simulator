@@ -3119,15 +3119,11 @@ impl Scene {
         self.entity_lod.clear();
         let view_rows = view.to_cols_array();
         for (i, (e, entity_model, model_hash, _)) in items.iter().enumerate() {
-            let Some(lod) = self.model_lods.get(&(scope, *model_hash)) else { continue };
-            let fit = self.models.get(&(scope, *model_hash)).map(|m| m.fit).unwrap_or_else(|| panic!("model 0x{model_hash:08X} has LOD fields but is not loaded"));
-            let world = (*entity_model * fit).to_cols_array();
+            // The items of a LOD model are those with a render object, a loaded model and a fade (`draw_snapshot`).
+            let (Some(lod), Some(model), Some(f)) = (self.model_lods.get(&(scope, *model_hash)), self.models.get(&(scope, *model_hash)), self.entity_fade.get_mut(&(scope, *e))) else { continue };
+            let world = (*entity_model * model.fit).to_cols_array();
             let metric = rs::metric_box(&world, &view_rows, lod.posed_box.0, lod.posed_box.1);
             let sel = rs::select(metric, k, lod.rung_count, lod.min_lod, lod.unit, lod.spread);
-            let f = self
-                .entity_fade
-                .get_mut(&(scope, *e))
-                .unwrap_or_else(|| panic!("an entity of LOD model 0x{model_hash:08X} has no fade range (Scene::set_entity_fade)"));
             if f.changed && f.copy > FADE_FULL {
                 (f.start, f.range) = rs::fade_range(f.wake, lod.radius);
             }
@@ -4386,7 +4382,14 @@ impl Scene {
         }
 
         // Snapshot the drawable entities (copy out to release the world borrow before touching self).
-        let items = draw_snapshot(world, scope, self.terrain_hidden, &self.hidden_entities, |m| self.models.get(&(scope, m)).is_some_and(|g| g.terrain_blend));
+        let items = draw_snapshot(
+            world,
+            scope,
+            self.terrain_hidden,
+            &self.hidden_entities,
+            |m| self.models.get(&(scope, m)).is_some_and(|g| g.terrain_blend),
+            |e, m| !self.model_lods.contains_key(&(scope, m)) || (self.models.contains_key(&(scope, m)) && self.entity_fade.contains_key(&(scope, e))),
+        );
 
         // The colour pass draws what the camera can see, `items[..in_view]`, in the order they were
         // collected; the shadow, blob and node passes see every item, as a caster behind the camera
@@ -4780,16 +4783,22 @@ type DrawItem = crate::render_graph::RenderItem;
 
 /// The frame's drawable entities, in query order: the entities of a model with a transform, a model reference and a
 /// palette, less the terrain hide ([`Scene::set_terrain_hidden`]: its base model, and the terrain blends
-/// `terrain_blend`) and the entities marked do-not-draw ([`Scene::set_entity_hidden`]).
+/// `terrain_blend`) and the entities marked do-not-draw ([`Scene::set_entity_hidden`]). An entity of a LOD model is drawn
+/// once it has its render object (`render_object`): retail makes it in the ModelName complete (`0x6696A0`), its fade
+/// range with it (`0x669854`, [`Scene::set_entity_fade`]), so before its complete there is nothing to draw.
 fn draw_snapshot(
     world: &World,
     scope: WorldScope,
     terrain_hidden: Option<(WorldScope, u32)>,
     hidden_entities: &HashSet<(WorldScope, Entity)>,
     terrain_blend: impl Fn(u32) -> bool,
+    render_object: impl Fn(Entity, u32) -> bool,
 ) -> Vec<DrawItem> {
     let mut items: Vec<DrawItem> = Vec::new();
     for (e, xform, mref, pal) in world.query::<(Entity, &Transform, &ModelRef, &SkinPalette)>().iter() {
+        if !render_object(e, mref.model) {
+            continue;
+        }
         if let Some((_, base)) = terrain_hidden.filter(|(s, _)| *s == scope) {
             if mref.model == base || terrain_blend(mref.model) {
                 continue;
@@ -5227,11 +5236,26 @@ mod tests {
         let plain = world.spawn((Transform::IDENTITY, ModelRef { model: 2 }, SkinPalette { mats: Vec::new() }));
         let mut hidden = HashSet::new();
         hidden.insert((scope, marked));
-        let drawn: Vec<Entity> = draw_snapshot(&world, scope, None, &hidden, |_| false).iter().map(|i| i.0).collect();
+        let drawn: Vec<Entity> = draw_snapshot(&world, scope, None, &hidden, |_| false, |_, _| true).iter().map(|i| i.0).collect();
         assert_eq!(drawn, vec![plain], "the marked entity draws in neither pass; the unmarked one draws");
         hidden.clear();
-        let drawn: Vec<Entity> = draw_snapshot(&world, scope, None, &hidden, |_| false).iter().map(|i| i.0).collect();
+        let drawn: Vec<Entity> = draw_snapshot(&world, scope, None, &hidden, |_| false, |_, _| true).iter().map(|i| i.0).collect();
         assert_eq!(drawn.len(), 2, "unmarked: both draw");
+    }
+
+    /// An entity whose render object is not made yet (its ModelName complete `0x6696A0` has not run) is not drawn;
+    /// from the frame it has one, it is.
+    #[test]
+    fn an_entity_is_drawn_from_its_render_object_on() {
+        let scope = WorldScope::new();
+        let mut world = World::new();
+        let late = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }, SkinPalette { mats: Vec::new() }));
+        let made = world.spawn((Transform::IDENTITY, ModelRef { model: 1 }, SkinPalette { mats: Vec::new() }));
+        let hidden = HashSet::new();
+        let drawn: Vec<Entity> = draw_snapshot(&world, scope, None, &hidden, |_| false, |e, _| e == made).iter().map(|i| i.0).collect();
+        assert_eq!(drawn, vec![made]);
+        let drawn: Vec<Entity> = draw_snapshot(&world, scope, None, &hidden, |_| false, |_, _| true).iter().map(|i| i.0).collect();
+        assert_eq!(drawn, vec![late, made]);
     }
 
     /// The hero's model arrives by two loads: the boot's nearest-level upload (no LOD fields) and the
