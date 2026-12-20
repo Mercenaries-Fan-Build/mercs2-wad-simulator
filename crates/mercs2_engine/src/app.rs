@@ -681,9 +681,6 @@ fn open<G: Game + 'static>(
     });
     let mut time = Time::new(frame_rate);
     time.start();
-    // `[0x1176048]`: the time RunFrame measures from its start to the end of its render (`0x630EFF..0x631059`), the
-    // next frame's step reads it.
-    let mut measured = 0.0f32;
     let mut flip_request_reported = false;
     // The game state's vsync answer (its vtable `+0x18`), which the frame cap posts with the flip (`0x4F5B0A`): the
     // shell (`0xDCBB8C`) and loading (`0xDCBB10`) states answer 1 (`0x772570`), ingame (`0xDCBC00`) and pause
@@ -796,9 +793,10 @@ fn open<G: Game + 'static>(
                     }
                     let now = std::time::Instant::now();
                     let interval = (now - last).as_secs_f32();
-                    // RunFrame's step (`0x4C16E0`) on the frame before's measured time; a diagnostic run's own frame
-                    // times stand for the measured ones.
-                    let mut input = measured;
+                    // RunFrame's step (`0x4C16E0`) on the frame before's time `[0x1176048]`, start to start: in the
+                    // original's front end its steps add up to the wall clock (`integrator/flashclock/mem.tsv`).
+                    // A diagnostic run's own frame times stand for it.
+                    let mut input = interval;
                     if offscreen && !frame_times.is_empty() {
                         input = frame_times[frame_number % frame_times.len()];
                         frame_number += 1;
@@ -850,7 +848,6 @@ fn open<G: Game + 'static>(
                             let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta: (0.0, 0.0), time: &time, window: &window, dt: real_dt };
                             game.menu(&mut ctx)
                         };
-                        measured = now.elapsed().as_secs_f32();
                         if let Some(read) = game.take_bindings() {
                             bindings = read;
                         }
@@ -911,7 +908,6 @@ fn open<G: Game + 'static>(
                                 Settle::Loading => settling = true,
                                 Settle::Drawn => {
                                     settling = true;
-                                    measured = now.elapsed().as_secs_f32();
                                     return;
                                 }
                                 Settle::Done => {
@@ -937,7 +933,6 @@ fn open<G: Game + 'static>(
                             game.draw_loading(&mut ctx)
                         };
                         if own {
-                            measured = now.elapsed().as_secs_f32();
                             return;
                         }
                         let t = load_start.elapsed().as_secs_f32();
@@ -950,7 +945,6 @@ fn open<G: Game + 'static>(
                             Err(SurfaceError::Occluded) => {}
                             Err(e) => eprintln!("surface error: {e:?}"),
                         }
-                        measured = now.elapsed().as_secs_f32();
                         return;
                     }
 
@@ -990,7 +984,6 @@ fn open<G: Game + 'static>(
                     stages[3] = t.elapsed().as_secs_f32();
 
                     if game.loading_screen() && game.draw_loading(&mut ctx) {
-                        measured = now.elapsed().as_secs_f32();
                         return;
                     }
                     match cam.projection {
@@ -1009,7 +1002,6 @@ fn open<G: Game + 'static>(
                         scene.render(scope, &world.borrow())
                     };
                     stages[4] = t.elapsed().as_secs_f32();
-                    measured = now.elapsed().as_secs_f32();
                     match drawn {
                         Ok(()) => {}
                         Err(SurfaceError::Lost | SurfaceError::Outdated) => scene.resize(scene.size),
@@ -1022,7 +1014,6 @@ fn open<G: Game + 'static>(
                         stages[5] = t.elapsed().as_secs_f32();
                         // With no present, the wait for the GPU stands in the window for the driver's throttle that a
                         // presented frame's next render calls meet (retail's window holds it: sum dt / wall 0.981).
-                        measured = now.elapsed().as_secs_f32();
                         work.frame(now.elapsed().as_secs_f32(), scene.frame_stats(), stages);
                     }
                 }
