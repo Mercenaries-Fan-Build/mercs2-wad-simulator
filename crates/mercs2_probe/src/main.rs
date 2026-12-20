@@ -155,7 +155,7 @@ fn usage() -> ! {
          \x20 clip-names <review.tsv>       (name AnimationLookup clips from their rows; a review file, merges nothing)\n\
          \x20 lua-globals [--exe <unpacked exe>] <out.tsv>  (capitalised globals the level's scripts read that nothing defines)\n\
          \x20 facefx <name|0xH> | --all     (a FaceFX actor / anim set by name; --all reads every one and prints the census)\n\
-         \x20 layer <name|0xH> | --all | --frames <capture> | --loaded <capture> | --clips <capture> | --near <x> <z> <radius> | --catalog <out.tsv> [--also <archives>] [--overlay <wad>]  (a placement layer's entities with their models and classes; --all prints the census; --frames tests Transforms against a capture's live positions; --loaded measures which layers a capture holds; --clips lists each placed model's clips; --near lists what every layer places around a point; --catalog writes a row per layer, --overlay mounts a level such as the DLC above the base)\n\
+         \x20 layer <name|0xH> | --all | --humans | --frames <capture> | --loaded <capture> | --clips <capture> | --near <x> <z> <radius> | --catalog <out.tsv> [--also <archives>] [--overlay <wad>]  (a placement layer's entities with their models and classes; --all prints the census; --humans the placed people's own records by class; --frames tests Transforms against a capture's live positions; --loaded measures which layers a capture holds; --clips lists each placed model's clips; --near lists what every layer places around a point; --catalog writes a row per layer, --overlay mounts a level such as the DLC above the base)\n\
          \x20 we-template <name|0xKEY>... | --class <Class> | --uses <0xU32>   (worldentity templates / records)\n\
          \x20 ecs-survey <big-endian archive> <out.tsv> [--raw <dir>]   (a console archive's ECS containers as stored; no --wad)\n\
          \x20 ecs-compare <archive a> <archive b> <out.tsv> --vz-wad <pc vz.wad> [--diffs <file>]   (two archives' ECS containers, converted, record by record; no --wad)\n\
@@ -1807,6 +1807,8 @@ fn main() {
                 run(layer::layer_frames(&wadpath, std::path::Path::new(&capture)));
             } else if args.iter().any(|a| a == "--all") {
                 run(layer::layer_all(&wadpath));
+            } else if args.iter().any(|a| a == "--humans") {
+                run(layer::layer_humans(&wadpath));
             } else if args.iter().any(|a| a == "--paths") {
                 run(layer::layer_paths(&wadpath));
             } else if let Some(capture) = flag_val(&args, "--loaded") {
