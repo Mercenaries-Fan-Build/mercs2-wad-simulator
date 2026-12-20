@@ -602,6 +602,18 @@ fn unported_agent(site: &str, t: u8, type_a: u8, type_b: u8) {
     );
 }
 
+/// The `[unported]` line (once per site) for a quality info with `+0x10` set, which takes the continuous TIM
+/// update (agent slot 10 `0x9013E0`); the entry takes the discrete RESET instead (DEPARTURE).
+fn unported_continuous(site: &'static str) {
+    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seen.contains(&site) {
+        return;
+    }
+    seen.push(site);
+    println!("[unported] {site}: quality info +0x10 set takes the continuous TIM update (agent slot 10 0x9013E0), which is not ported; the entry takes the discrete reset");
+}
+
 /// The machine around a TIM entry.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TimMachine {
@@ -643,7 +655,7 @@ fn tim_step(ctx: &Ctx, in3: &In3, tim: &mut Tim, machine: TimMachine, output: &m
                 TimMachine::OneN => "0x90CB1C (CONT 0x90CBAD)",
                 TimMachine::ListChild => "0x90D8F5 (CONT 0x90D9B6)",
             };
-            panic!("{site}: quality info +0x10 = {} takes the continuous TIM update (agent slot 10 0x9013E0), which is not ported", ctx.quality.use_continuous_physics);
+            unported_continuous(site);
         }
         tim.time = ti.end_time;
         let d = match machine {
