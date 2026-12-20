@@ -426,7 +426,6 @@ impl Options {
         reply.invoke(pm_name(0xD1_2224), vec![num(c.sfx as u8)]);
         reply.invoke(pm_name(0xD1_2228), vec![num(c.music as u8)]);
         reply.invoke(pm_name(0xD1_222C), vec![num(c.dialog as u8)]);
-        reply.unported.push("0x006172C1..0x00617386 the push's tail: the save list 0x617390, startShell, 0x614050 and autoContinue on the latches [0x1175FBC] / [0x1175FDF] / [0x1175A73] (owner: profile and saves)".into());
         reply
     }
 
