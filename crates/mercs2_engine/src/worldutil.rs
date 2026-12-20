@@ -407,6 +407,8 @@ pub struct TemplateRecords {
     pub humans: std::collections::BTreeMap<u32, mercs2_formats::human_physics::HumanPhysics>,
     /// `ControllerPlayer`: a hero template's player-controller record.
     pub player_controllers: std::collections::BTreeMap<u32, mercs2_formats::human_physics::ControllerPlayer>,
+    /// `MeleeCombatant`: a character template's melee tuning (the pool `0x17BE168`).
+    pub melee_combatants: std::collections::BTreeMap<u32, mercs2_formats::human_physics::MeleeCombatant>,
     /// `AtmosphereBase`: the atmosphere settings the worldentity carries, among them the one outside
     /// every region ([`crate::atmosphere_regions::GLOBAL_DEFAULT_KEY`]).
     pub atmospheres: Vec<mercs2_formats::atmosphere_base::AtmosphereBase>,
@@ -778,6 +780,7 @@ impl TemplateRecords {
             turrets: mercs2_formats::camera_turret::template_turrets(we)?,
             humans: mercs2_formats::human_physics::template_human_physics(we)?,
             player_controllers: mercs2_formats::human_physics::template_controller_players(we)?,
+            melee_combatants: mercs2_formats::human_physics::template_melee_combatants(we)?,
             atmospheres: mercs2_formats::atmosphere_base::worldentity_atmosphere_bases(we)?,
             doors: mercs2_formats::bone_controllers::template_doors(we)?,
             door_couplings: mercs2_formats::bone_controllers::template_door_couplings(we)?,
