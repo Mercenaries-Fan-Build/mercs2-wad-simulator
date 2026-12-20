@@ -1084,13 +1084,13 @@ pub struct QueuedClipEvent {
     pub mask: u8,
 }
 
-/// The clip-event queue `0x67BE70` fills: 256 slots, a producer mask byte (`0x1211B4C`) and one
-/// counter per mask bit (`0x1211B50`), counting the queued events pushed while that bit was set.
+/// The clip-event queue `0x67BE70` fills: 256 slots, its subscriber mask (`0x1211B4C`, stamped on each entry) and one
+/// unread count per subscriber (`0x1211B50`). The game's queue is `mercs2_engine::subscriber_queue::ClipEventQueueGame`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClipEventQueue {
     entries: Vec<QueuedClipEvent>,
     counters: [u32; 8],
-    /// `0x1211B4C`: stamped on every entry pushed.
+    /// `0x1211B4C`, the subscribers: stamped on every entry pushed.
     pub mask: u8,
     /// `0x1212870`: while set the push does nothing.
     pub blocked: bool,
