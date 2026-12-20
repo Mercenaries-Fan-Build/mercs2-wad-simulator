@@ -135,6 +135,12 @@ fn set(text: &str, section: &str, key: &str, value: &str) -> String {
     out
 }
 
+/// `[Render] RefreshRate`, the display mode's refresh; 60 (`0x3C`) when absent, the default `FUN_00753280` passes.
+pub fn refresh_rate(vz_wad: &str) -> Result<u32, String> {
+    let rate = int(vz_wad, "Render", "RefreshRate")?.unwrap_or(0x3C);
+    u32::try_from(rate).ok().filter(|r| *r > 0).ok_or_else(|| format!("[Render] RefreshRate {rate} is not a rate"))
+}
+
 /// `[Render] PresentImmediate`: the device presents at once rather than on the vertical blank
 /// (`FUN_00755380`); 0 when absent, the default `FUN_00753280` passes.
 pub fn present_immediate(vz_wad: &str) -> Result<bool, String> {
