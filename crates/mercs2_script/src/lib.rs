@@ -371,6 +371,12 @@ pub trait EngineHost {
         let _ = region;
         None
     }
+    /// The region lookups of `AddBoundary`'s body `0x2D20000`: the region's `LineRegion` asset placed (`0x45F000`,
+    /// `0x45E970`) and its `BoundaryData` word; `None` when it has no record or asset, which the body answers false.
+    fn boundary_region_add(&mut self, region: u64) -> Option<(mercs2_formats::lineregion::LineShape, Option<u32>)> {
+        println!("[unported] 0x02D20000 AddBoundary of region {region:#x}: this host has no world for the LineRegion record 0x17BDC68 and BoundaryData 0x17BDCB8");
+        None
+    }
     /// `MrxUtil._TeleportHero` — move the player to a world position. (Lua binding wired in a later
     /// phase, once its C-binding bottom-out is pinned; the seam is final.)
     fn teleport_hero(&mut self, pos: [f32; 3]);
