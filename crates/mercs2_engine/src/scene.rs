@@ -3372,6 +3372,29 @@ impl Scene {
         self.tiny_models.remove(&(scope, hash));
     }
 
+    /// Drop everything a world's scope holds (its models, entities, terrain textures and scrub): the world has
+    /// ended ([`crate::app::Leave`]).
+    pub fn clear_world(&mut self, scope: WorldScope) {
+        self.terrain_views.retain(|k, _| k.0 != scope);
+        self.models.retain(|k, _| k.0 != scope);
+        self.entities.retain(|k, _| k.0 != scope);
+        self.hidden_draws.retain(|k, _| k.0 != scope);
+        self.entity_state.retain(|k, _| k.0 != scope);
+        self.model_lods.retain(|k, _| k.0 != scope);
+        self.entity_fade.retain(|k, _| k.0 != scope);
+        self.entity_lod.retain(|k, _| k.0 != scope);
+        self.fade_changes.retain(|c| c.0 != scope);
+        self.drawn_last.retain(|k| k.0 != scope);
+        self.tiny_models.retain(|k, _| k.0 != scope);
+        if self.terrain_hidden.is_some_and(|k| k.0 == scope) {
+            self.terrain_hidden = None;
+        }
+        self.hidden_entities.retain(|k| k.0 != scope);
+        self.unmade_logged.retain(|k| k.0 != scope);
+        self.scrub_packs.retain(|k, _| k.0 != scope);
+        self.scrub_placed.retain(|k, _| k.0 != scope);
+    }
+
     /// Drop a despawned entity's per-entity GPU resources (its MVP uniform + bone palette buffer).
     /// Call when the ECS entity is despawned so its buffers/bind groups are freed and the entity
     /// map does not leak. Safe to call for an unknown entity.
