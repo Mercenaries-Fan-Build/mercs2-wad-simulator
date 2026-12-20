@@ -1179,8 +1179,8 @@ pub trait EngineHost {
         false
     }
     /// `Sound.UnloadBank`/`UnloadSoundBank`/`UnloadWaveBank`/`UnloadTempBank` — release a bank.
-    fn sound_unload_bank(&mut self, name: &str) -> bool {
-        let _ = name;
+    fn sound_unload_bank(&mut self, name: &str, wave: bool) -> bool {
+        let _ = (name, wave);
         false
     }
     /// `Sound.LoadBankWithCallback(name, sType, fCallback, tData)` / `UnloadBankWithCallback`: the same
