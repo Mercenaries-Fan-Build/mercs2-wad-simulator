@@ -84,6 +84,8 @@ fn push_goal(host: &SharedHost, first: &Value, verb: Option<String>) -> Option<i
     let at = match verb.to_ascii_lowercase().as_str() {
         "moveto" => place("Location"),
         "movetopos" => place("Target"),
+        // `0x5A66A0`: a Target makes the goal about it; without one the Location, when it reads, is its place
+        "heliland" if target == Guid::NONE => place("Location"),
         _ => None,
     };
     host.borrow_mut().ai_goal(guid.raw(), &verb, target.raw(), at, priority)
@@ -121,6 +123,85 @@ pub fn fire_order_over(lua: &Lua, guid: u64, handle: u32, done: bool) -> LuaResu
     args.push(Guid::from(guid).into_lua(lua)?);
     args.push(Value::Number(if done { 1.0 } else { 0.0 }));
     call_handler(&f, MultiValue::from_vec(args), "Ai.Goal Callback");
+    Ok(())
+}
+
+/// The functions `Ai.TestDropZone` holds, by the reference it queued with them (the callback pair's low word), and
+/// the next reference.
+type DropZoneCallbacks = Rc<RefCell<(i32, BTreeMap<i32, Function>)>>;
+
+/// A number as `0x59E250` and `0x59FC30` read one: a number, or a string Lua's `tonumber` reads (`0x869B40`).
+fn number_of(lua: &Lua, v: Value) -> LuaResult<Option<f32>> {
+    Ok(match v {
+        Value::Number(n) => Some(n),
+        Value::String(_) => match lua.load("return tonumber(...)").call::<Value>(v)? {
+            Value::Number(n) => Some(n),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// `0x59E190` → `0x0291B000`: nil reads as false, a boolean as itself, anything else fails.
+fn flag_of(v: &Value) -> Option<bool> {
+    match v {
+        Value::Nil => Some(false),
+        Value::Boolean(b) => Some(*b),
+        _ => None,
+    }
+}
+
+/// `Ai.TestDropZone(t)` (`0x5A9B90`): the table's Callback (a function), Location ({x, y, z}), InnerRadius,
+/// InnerHeightTolerance, OuterRadius, OuterHeightTolerance, HeightMax and SearchRadius (numbers) and Water must read
+/// (`0x5A9C81`–`0x5A9D58`), NoHeightRestriction may; then the request is queued (`0x567740`). Answers whether it was:
+/// false for a read that fails, and for a full queue. The answer comes later, to the callback.
+fn test_drop_zone(lua: &Lua, host: &SharedHost, callbacks: &DropZoneCallbacks, args: MultiValue) -> LuaResult<bool> {
+    let Some(Value::Table(t)) = args.into_iter().next() else { return Ok(false) };
+    let callback = match t.get::<Value>("Callback")? {
+        Value::Function(f) => f,
+        Value::Table(_) => {
+            println!("[unported] 0x024731A3 Ai.TestDropZone: a Callback table ({{function, data}}) is not read; the request is refused");
+            return Ok(false);
+        }
+        _ => return Ok(false),
+    };
+    let Value::Table(place) = t.get::<Value>("Location")? else { return Ok(false) };
+    let mut location = [0.0f32; 3];
+    for (k, l) in location.iter_mut().enumerate() {
+        let Some(n) = number_of(lua, place.get::<Value>(k as i64 + 1)?)? else { return Ok(false) };
+        *l = n;
+    }
+    let mut numbers = [0.0f32; 6];
+    for (n, key) in numbers.iter_mut().zip(["InnerRadius", "InnerHeightTolerance", "OuterRadius", "OuterHeightTolerance", "HeightMax", "SearchRadius"]) {
+        let Some(v) = number_of(lua, t.get::<Value>(key)?)? else { return Ok(false) };
+        *n = v;
+    }
+    let Some(water) = flag_of(&t.get::<Value>("Water")?) else { return Ok(false) };
+    let no_height_restriction = flag_of(&t.get::<Value>("NoHeightRestriction")?).unwrap_or(false);
+    let [inner_radius, inner_tolerance, outer_radius, outer_tolerance, height_max, search_radius] = numbers;
+    let ask = crate::DropZoneRequest { location, search_radius, inner_radius, outer_radius, inner_tolerance, outer_tolerance, height_max, water, no_height_restriction };
+    let id = {
+        let mut c = callbacks.borrow_mut();
+        c.0 = c.0.wrapping_add(1).max(1);
+        let id = c.0;
+        c.1.insert(id, callback);
+        id
+    };
+    let queued = host.borrow_mut().ai_test_drop_zone(&ask, (id, 0)) != 0;
+    if !queued {
+        callbacks.borrow_mut().1.remove(&id);
+    }
+    Ok(queued)
+}
+
+/// `0x5A06B0` from the drop-zone run (`0x567979`): the callback of a request that ended is called with whether a place
+/// was found and the place (`0x566930`: the record's `+0x34` .. `+0x3C`).
+pub fn fire_drop_zone(lua: &Lua, callback: (i32, i32), found: bool, at: [f32; 3]) -> LuaResult<()> {
+    let Some(callbacks) = lua.app_data_ref::<DropZoneCallbacks>().map(|c| c.clone()) else { return Ok(()) };
+    let f = callbacks.borrow_mut().1.remove(&callback.0);
+    let Some(f) = f else { return Ok(()) };
+    let args = vec![Value::Boolean(found), Value::Number(at[0]), Value::Number(at[1]), Value::Number(at[2])];
+    call_handler(&f, MultiValue::from_vec(args), "Ai.TestDropZone Callback");
     Ok(())
 }
 
@@ -385,7 +466,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("GetFeeling", lua.create_function(|_, _: MultiValue| Ok(0i64))?)?;
     b.real("GetPerceivability", lua.create_function(|_, _: MultiValue| Ok(0i64))?)?;
     b.real("GetState", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
-    b.real("TestDropZone", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
+    let h = host.clone();
+    let drop_zones = DropZoneCallbacks::default();
+    lua.set_app_data(drop_zones.clone());
+    b.real("TestDropZone", lua.create_function(move |lua, args: MultiValue| test_drop_zone(lua, &h, &drop_zones, args))?)?;
     // GUID getter: `Guid::NONE` → nil so the game's `if not uFaction` control flow is authentic, and
     // so that when this gains a body it already pushes the lightuserdata handle the other faction
     // slots (`AddInfraction`, `SetRelation`) expect.
