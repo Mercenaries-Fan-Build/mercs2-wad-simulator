@@ -3612,7 +3612,19 @@ impl Mercs2Game {
                     let (inventory, state_record) = {
                         let w = ctx.world.borrow();
                         let guids = self.guids.borrow();
-                        let key = |e: Option<mercs2_core::Entity>| e.map_or(0, |e| guids.key_of(e).unwrap_or_else(|| panic!("[weapons] the hero's inventory slot {e:?} has no key")));
+                        // A slot whose object was deleted keeps its entity: the delete listeners that would clear it
+                        // (`0x6B7720`, `0x6C4EB0`, `0x540460`) are not ported, so the slot reads as empty.
+                        let key = |e: Option<mercs2_core::Entity>| {
+                            e.map_or(0, |e| {
+                                guids.key_of(e).unwrap_or_else(|| {
+                                    static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                                    if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                                        println!("[unported] 0x004F2B44 the delete listeners 0x6B7720, 0x6C4EB0, 0x540460: the hero's inventory slot {e:?} names a deleted object; the mapper reads it as empty");
+                                    }
+                                    0
+                                })
+                            })
+                        };
                         let inventory = self.player.entity.and_then(|pe| {
                             w.get::<&mercs2_engine::combat::components::RuntimeInventory>(pe).ok().map(|i| [key(i.equipped_primary), key(i.equipped_secondary), key(i.weapon_in_use)])
                         });
