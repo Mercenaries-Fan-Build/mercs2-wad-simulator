@@ -1553,8 +1553,8 @@ impl AudioEngine {
         self.banks.load(name, BankKind::Ambience, None)
     }
     /// `Sound.UnloadSoundBank` / `UnloadWaveBank` / `UnloadBankWithCallback`.
-    pub fn unload_bank(&mut self, name: &str, cb: Option<CallbackId>) -> bool {
-        self.banks.unload(name, cb)
+    pub fn unload_bank(&mut self, name: &str, kind: BankKind, cb: Option<CallbackId>) -> bool {
+        self.banks.unload(name, kind, cb)
     }
     /// Whether a bank is currently resident (`BankManager` slot).
     pub fn bank_is_loaded(&self, name: &str) -> bool {
@@ -2683,7 +2683,8 @@ mod playback_tests {
         let h = eng.cue_sound(cue, None).expect("the cue starts while its bank is resident");
         run(&mut eng, 2, 0.1);
         assert!(eng.cue_instances(h)[0].voice.is_some(), "the first sound plays");
-        assert!(eng.unload_bank(BANK, None));
+        assert!(eng.unload_bank(BANK, BankKind::Sound, None));
+        assert!(eng.unload_bank(BANK, BankKind::Wave, None));
         serve(&mut eng, &enc);
         assert!(!eng.bank_is_loaded(BANK));
         run(&mut eng, 10, 0.1);
@@ -2697,14 +2698,16 @@ mod playback_tests {
     fn released_banks_are_freed_as_guns_come_and_go() {
         let body = CueBodySpec::MultiTrack(multi(vec![track(vec![], vec![sound(0.0, 0)])], vec![], 1.0));
         let (mut eng, enc) = served_engine(vec![("mod_auto_cue", 1.0, body)], SHORT);
-        assert!(eng.unload_bank(BANK, None));
+        assert!(eng.unload_bank(BANK, BankKind::Sound, None));
+        assert!(eng.unload_bank(BANK, BankKind::Wave, None));
         serve(&mut eng, &enc);
         for round in 0..5 {
             assert!(eng.load_sound_bank(BANK, None), "round {round}");
             assert!(eng.load_wave_bank(BANK, None), "round {round}");
             serve(&mut eng, &enc);
             assert!(eng.bank_is_loaded(BANK), "round {round}");
-            assert!(eng.unload_bank(BANK, None), "round {round}");
+            assert!(eng.unload_bank(BANK, BankKind::Sound, None), "round {round}");
+            assert!(eng.unload_bank(BANK, BankKind::Wave, None), "round {round}");
             serve(&mut eng, &enc);
             assert!(!eng.bank_is_loaded(BANK), "round {round}");
             assert_eq!(eng.resident_wave_count(), 0, "round {round}");
