@@ -331,12 +331,19 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     for name in [
         "LoadingStaticLayers",
         "GetLoadingStaticLayers",
-        "LoadGame",
-        "LoadIsRetry",
         "AchievementIsGranted",
     ] {
         b.real(name, lua.create_function(|_, _: MultiValue| Ok(false))?)?;
     }
+    // `Pg.LoadIsRetry` (`0x5D7E70`): the save manager's `+0xC3D`, which every `Pg.LoadGame` writes.
+    let h = host.clone();
+    b.real("LoadIsRetry", lua.create_function(move |_, _: MultiValue| Ok(h.borrow().load_is_retry()))?)?;
+    // `Pg.LoadGame(sName)` (`0x5D7D30` → `0x5A4520`).
+    let h = host.clone();
+    b.real("LoadGame", lua.create_function(move |lua, name: Value| Ok(load_game(lua, &h, &name)))?)?;
+    // `Pg.SaveGame(sName)` (`0x5D7CB0` → `0x5A4050`).
+    let h = host.clone();
+    b.real("SaveGame", lua.create_function(move |lua, name: Value| Ok(save_game(lua, &h, &name)))?)?;
     // `Pg.IsPointInBoundary(x, y, z, region)` (`0x5D6D60`): the region's LineRegion asset (no placement here), kind 2 or
     // 4, its test `0x45EBB0` at `(x, z)`; false without a record or asset, nil for a missing argument.
     let h = host.clone();
@@ -634,8 +641,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         })?,
     )?;
 
+    // `Pg.ResetSingletonDone()` (`0x5D4BE0`): `[0x1175A7D]` and `[0x1175A7E]` to 1.
+    let h = host.clone();
+    b.real("ResetSingletonDone", lua.create_function(move |_, _: MultiValue| {
+        h.borrow_mut().reset_singleton_done();
+        Ok(())
+    })?)?;
     super::record_all(&mut b, lua, host, "Pg", &[
-        "ResetSingletonDone",
         "LoadAsset",
         "UnloadAsset",
         "ReloadAsset",
@@ -644,7 +656,6 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "Rumble",
         "EnableRoad",
         "EnableIntersection",
-        "SaveGame",
         "ContractActivated",
         "ContractCancelled",
         "ContractCompleted",
@@ -673,6 +684,146 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     ])?;
 
     b.install_global(GLOBAL)
+}
+
+/// The name a save call reads (`0x5D7D30`/`0x5D7CB0`): a string, or a number as `lua_tolstring` gives it.
+fn save_name(lua: &Lua, name: &Value) -> Option<String> {
+    String::from_lua(name.clone(), lua).ok()
+}
+
+/// The master script's module env (`[0x1175B78]`, the call by name `0x5A0CC0`), `None` when it is not loaded.
+fn master_env(lua: &Lua, host: &SharedHost) -> Option<Table> {
+    let name = host.borrow().sys_master_script_name().to_ascii_lowercase();
+    let modules: Table = lua.globals().get("_MODULES").ok()?;
+    modules.raw_get::<Option<Table>>(name).ok().flatten()
+}
+
+/// `Pg.LoadGame(sName)` (`0x5A4520`): the text the name selects ([`crate::EngineHost::load_game_source`]) after
+/// `"return "` is loaded as the chunk `LoadGame` (`0x5A1490`) and run (`0x85DF50`); a run that raised answers
+/// false. A run that did not runs the reset `0x5A4440`; then a table result goes to the master's
+/// `LoadSingleton(t)` (`0x5A47E0`), and the answer is whether that ran.
+fn load_game(lua: &Lua, host: &SharedHost, name: &Value) -> bool {
+    let Some(name) = save_name(lua, name) else {
+        println!("[retail-crash] 0x005A4531 Pg.LoadGame({name:?}): _stricmp on a name that is no string");
+        return false;
+    };
+    let Some(text) = host.borrow_mut().load_game_source(&name) else { return false };
+    let chunk = [b"return ".as_slice(), &text].concat();
+    let Ok(f) = lua.load(chunk).set_name("LoadGame").into_function() else { return false };
+    let Ok(result) = f.call::<MultiValue>(()) else { return false };
+    host.borrow_mut().load_game_reset();
+    let Some(Value::Table(save)) = result.into_iter().next() else { return false };
+    let Some(env) = master_env(lua, host) else { return false };
+    let Ok(load) = env.get::<mercs2_luac::rt::Function>("LoadSingleton") else { return false };
+    match load.call::<()>((save, env)) {
+        Ok(()) => true,
+        Err(e) => {
+            println!("[lua] Pg.LoadGame({name}): LoadSingleton: {e}");
+            false
+        }
+    }
+}
+
+/// `Pg.SaveGame(sName)` (`0x5A4050`). `retry`: the players' retry positions, then `0x5A4250`: the master's
+/// `SaveSingleton()` (`0x5A3C40`) as text ([`save_text`]), packed (`0x75AFE0`) into the retry buffer. Every other
+/// name is the profile save.
+fn save_game(lua: &Lua, host: &SharedHost, name: &Value) -> bool {
+    let Some(name) = save_name(lua, name) else {
+        println!("[retail-crash] 0x005A406B Pg.SaveGame({name:?}): _stricmp on a name that is no string");
+        return false;
+    };
+    if !name.eq_ignore_ascii_case("retry") {
+        return host.borrow_mut().save_game_profile(&name);
+    }
+    host.borrow_mut().save_retry_positions();
+    let Some(env) = master_env(lua, host) else { return false };
+    let Ok(save) = env.get::<mercs2_luac::rt::Function>("SaveSingleton") else { return false };
+    let table = match save.call::<Value>(env) {
+        Ok(Value::Table(t)) => t,
+        Ok(_) => return false,
+        Err(e) => {
+            println!("[lua] Pg.SaveGame(retry): SaveSingleton: {e}");
+            return false;
+        }
+    };
+    let text = save_text(&table);
+    if text.len() > SAVE_TEXT_BUFFER {
+        println!("[unported] 0x005A3C40 Pg.SaveGame(retry): {} bytes of save text overrun the writer's 0x18000-byte buffer (its writer 0xBE1358 is not read)", text.len());
+    }
+    match mercs2_formats::save_write::pack_save_blob(text.as_bytes()) {
+        Some(blob) => host.borrow_mut().store_retry_save(blob),
+        None => false,
+    }
+}
+
+/// The text writer `0x5A4250` gives `0x5A3C40`: `0x18000` bytes.
+const SAVE_TEXT_BUFFER: usize = 0x18000;
+
+/// `0x5A3C40` with `0x5A3A90`: a save table as the `{ … }` text the loader runs back. Each pair whose key is a
+/// light userdata, number or string and whose value is a boolean, light userdata, number, string or table is
+/// written `[key] = value`; other pairs are left out. Tables open `{` and close `},` (the outermost `}`), every
+/// other value ends `,`, each on its own line, in `lua_next` order.
+pub fn save_text(table: &Table) -> String {
+    fn scalar(v: &Value) -> Option<String> {
+        match v {
+            Value::Boolean(b) => Some(if *b { "true" } else { "false" }.to_string()),
+            Value::LightUserData(ud) => Some(format!("Sys.StringToGuid( '0x{:08X}' )", ud.0 as usize)),
+            Value::Number(n) => Some(format!("{:.6}", f64::from(*n))),
+            Value::String(s) => Some(format!("\"{}\"", s.to_string_lossy())),
+            _ => None,
+        }
+    }
+    fn walk(out: &mut String, table: &Table, depth: usize) {
+        out.push_str("{\n");
+        for (key, value) in table.pairs::<Value, Value>().flatten() {
+            if !matches!(key, Value::LightUserData(_) | Value::Number(_) | Value::String(_)) {
+                continue;
+            }
+            let Some(key) = scalar(&key) else { continue };
+            match &value {
+                Value::Table(t) => {
+                    out.push('[');
+                    out.push_str(&key);
+                    out.push_str("] = ");
+                    walk(out, t, depth + 1);
+                }
+                v => {
+                    let Some(v) = scalar(v) else { continue };
+                    out.push('[');
+                    out.push_str(&key);
+                    out.push_str("] = ");
+                    out.push_str(&v);
+                    out.push_str(",\n");
+                }
+            }
+        }
+        out.push_str(if depth > 0 { "},\n" } else { "}\n" });
+    }
+    let mut out = String::new();
+    walk(&mut out, table, 0);
+    out
+}
+
+#[cfg(test)]
+mod save_text_tests {
+    use super::*;
+
+    /// The capture's retry text (`20261103_new-game-first-mission-start`, `[[0xED565C]+0x40398]` inflated): keys in
+    /// brackets, numbers `%f`, a nested table `{` … `},`, the outermost `}`.
+    #[test]
+    fn a_save_table_is_written_as_the_capture_holds_it() {
+        let lua = Lua::new().unwrap();
+        let t: Table = lua.load("return { nTimeElapsed = 3, tCulled = { [1] = 'Start' }, bOn = true, f = print, [true] = 1 }").eval().unwrap();
+        let text = save_text(&t);
+        assert!(text.starts_with("{\n") && text.ends_with("}\n"), "{text}");
+        assert!(text.contains("[\"nTimeElapsed\"] = 3.000000,\n"), "{text}");
+        assert!(text.contains("[\"tCulled\"] = {\n[1.000000] = \"Start\",\n},\n"), "{text}");
+        assert!(text.contains("[\"bOn\"] = true,\n"), "{text}");
+        assert!(!text.contains("\"f\"") && !text.contains("[true]"), "a function value and a boolean key are left out: {text}");
+        let back: Table = lua.load(format!("return {text}")).eval().unwrap();
+        assert_eq!(back.get::<f32>("nTimeElapsed").unwrap(), 3.0);
+        assert_eq!(back.get::<Table>("tCulled").unwrap().get::<String>(1).unwrap(), "Start");
+    }
 }
 
 #[cfg(test)]
