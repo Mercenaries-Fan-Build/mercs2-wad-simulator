@@ -111,42 +111,7 @@ pub fn template_human_physics(we: &WorldEntity) -> Result<BTreeMap<u32, HumanPhy
             let Payload::Fixed(b) = &r.payload else {
                 return Err(format!("{CLASS}: a record of keys {:08X?} is not fixed-size", r.keys));
             };
-            let f = Named { class: CLASS, keys: &r.keys, values: c.schema.read_payload(b) };
-            let human = HumanPhysics {
-                mass: f.num("Mass")?,
-                proxy_capsule_radius: f.num("ProxyCapsuleRadius")?,
-                proxy_capsule_height: f.num("ProxyCapsuleHeight")?,
-                proxy_capsule_crouch_height: f.num("ProxyCapsuleCrouchHeight")?,
-                static_friction: f.num("StaticFriction")?,
-                dynamic_friction: f.num("DynamicFriction")?,
-                character_strength: f.num("CharacterStrength")?,
-                jump_height: f.num("JumpHeight")?,
-                upright_walk_speed: f.num("UprightWalkSpeed")?,
-                upright_jog_speed: f.num("UprightJogSpeed")?,
-                upright_run_speed: f.num("UprightRunSpeed")?,
-                upright_sprint_speed: f.num("UprightSprintSpeed")?,
-                swim_walk_speed: f.num("SwimWalkSpeed")?,
-                swim_jog_speed: f.num("SwimJogSpeed")?,
-                swim_run_speed: f.num("SwimRunSpeed")?,
-                swim_sprint_speed: f.num("SwimSprintSpeed")?,
-                carry_walk_speed: f.num("CarryWalkSpeed")?,
-                carry_jog_speed: f.num("CarryJogSpeed")?,
-                crouch_walk_speed: f.num("CrouchWalkSpeed")?,
-                max_air_speed: f.num("MaxAirSpeed")?,
-                max_fall_speed: f.num("MaxFallSpeed")?,
-                max_rotation_speed: f.num("MaxRotationSpeed")?,
-                gravity: f.num("Gravity")?,
-                impassable_slope_angle: f.num("ImpassableSlopeAngle")?,
-                fall_distance_light: f.num("FallDistanceLight")?,
-                fall_distance_heavy: f.num("FallDistanceHeavy")?,
-                fall_distance_death: f.num("FallDistanceDeath")?,
-                fall_damage_light: f.num("FallDamageLight")?,
-                fall_damage_heavy: f.num("FallDamageHeavy")?,
-                stagger_cooldown: f.num("StaggerCooldown")?,
-                stagger_reset_seconds: f.num("StaggerResetSeconds")?,
-                jump_grace_seconds: f.num("JumpGraceSeconds")?,
-                toss_getup_seconds: f.num("TossGetupSeconds")?,
-            };
+            let human = human_physics(&Named { class: CLASS, keys: &r.keys, values: c.schema.read_payload(b) })?;
             for &k in &r.keys {
                 if out.insert(k, human).is_some() {
                     return Err(format!("{CLASS}: template 0x{k:08X} has two records"));
@@ -155,6 +120,75 @@ pub fn template_human_physics(we: &WorldEntity) -> Result<BTreeMap<u32, HumanPhy
         }
     }
     Ok(out)
+}
+
+/// Every placed entity's own `_HumanPhysics` record of a placement block, by entity key, under the rules of
+/// [`template_human_physics`].
+pub fn placed_human_physics(block: &[u8]) -> Result<BTreeMap<u32, HumanPhysics>, String> {
+    let (containers, issues) = crate::ucfx::placement_containers(block, CLASS);
+    if !issues.is_empty() {
+        return Err(format!("{CLASS}: the UCFX walk reported {issues:?}"));
+    }
+    let mut out = BTreeMap::new();
+    for c in &containers {
+        for g in crate::schema::parse_comp_groups(c) {
+            if g.name.as_deref() != Some(CLASS) {
+                continue;
+            }
+            let schema = g.schema().ok_or_else(|| format!("{CLASS}: a COMP group has no readable schm"))?;
+            let Some(data) = g.data.as_deref() else { continue };
+            let recs = schema
+                .deserialize_records(data)
+                .ok_or_else(|| format!("{CLASS}: {} data bytes do not divide into {}-byte records", data.len(), schema.record_stride()))?;
+            for r in recs {
+                let keys = [r.entity_key];
+                let human = human_physics(&Named { class: CLASS, keys: &keys, values: r.fields })?;
+                if out.insert(r.entity_key, human).is_some() {
+                    return Err(format!("{CLASS}: placed entity 0x{:08X} has two records", r.entity_key));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One `_HumanPhysics` record by field name.
+fn human_physics(f: &Named) -> Result<HumanPhysics, String> {
+    Ok(HumanPhysics {
+        mass: f.num("Mass")?,
+        proxy_capsule_radius: f.num("ProxyCapsuleRadius")?,
+        proxy_capsule_height: f.num("ProxyCapsuleHeight")?,
+        proxy_capsule_crouch_height: f.num("ProxyCapsuleCrouchHeight")?,
+        static_friction: f.num("StaticFriction")?,
+        dynamic_friction: f.num("DynamicFriction")?,
+        character_strength: f.num("CharacterStrength")?,
+        jump_height: f.num("JumpHeight")?,
+        upright_walk_speed: f.num("UprightWalkSpeed")?,
+        upright_jog_speed: f.num("UprightJogSpeed")?,
+        upright_run_speed: f.num("UprightRunSpeed")?,
+        upright_sprint_speed: f.num("UprightSprintSpeed")?,
+        swim_walk_speed: f.num("SwimWalkSpeed")?,
+        swim_jog_speed: f.num("SwimJogSpeed")?,
+        swim_run_speed: f.num("SwimRunSpeed")?,
+        swim_sprint_speed: f.num("SwimSprintSpeed")?,
+        carry_walk_speed: f.num("CarryWalkSpeed")?,
+        carry_jog_speed: f.num("CarryJogSpeed")?,
+        crouch_walk_speed: f.num("CrouchWalkSpeed")?,
+        max_air_speed: f.num("MaxAirSpeed")?,
+        max_fall_speed: f.num("MaxFallSpeed")?,
+        max_rotation_speed: f.num("MaxRotationSpeed")?,
+        gravity: f.num("Gravity")?,
+        impassable_slope_angle: f.num("ImpassableSlopeAngle")?,
+        fall_distance_light: f.num("FallDistanceLight")?,
+        fall_distance_heavy: f.num("FallDistanceHeavy")?,
+        fall_distance_death: f.num("FallDistanceDeath")?,
+        fall_damage_light: f.num("FallDamageLight")?,
+        fall_damage_heavy: f.num("FallDamageHeavy")?,
+        stagger_cooldown: f.num("StaggerCooldown")?,
+        stagger_reset_seconds: f.num("StaggerResetSeconds")?,
+        jump_grace_seconds: f.num("JumpGraceSeconds")?,
+        toss_getup_seconds: f.num("TossGetupSeconds")?,
+    })
 }
 
 /// Every template's `ControllerPlayer` record, by template key, under the same rules as
