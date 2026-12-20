@@ -4695,11 +4695,27 @@ impl EngineHost for GameScriptHost {
 
     // ===== Health / damage → the live `mercs2_core::Health` component (shared with combat), with the
     // shadow HashMap as the pre-realize / no-entity fallback (like `spawns[].pos` for position). =====
+    /// `Object.GetHealth`: RuntimeHealth's `cur`; for a key without one (asleep), its `Health` record (own else template),
+    /// 0 when that is at or below `[0xB97EEC]` = 0.01 (`0x5CBE7D`) or when the SceneObject row's dead latch is set
+    /// (`0x5CBEAE`).
     fn object_health(&self, guid: u64) -> f32 {
         if let Some(h) = self.health_of(guid) {
             return h.cur;
         }
-        self.health.get(&guid).map(|&(c, _)| c).unwrap_or(DEFAULT_MAX_HEALTH)
+        if let Some(&(c, _)) = self.health.get(&guid) {
+            return c;
+        }
+        if let (Ok(key), Some(stream)) = (u32::try_from(self.resolve_guid(guid)), self.stream.as_ref()) {
+            let stream = stream.borrow();
+            let record = stream.health_record(key);
+            if record.is_some_and(|hp| hp <= crate::game_world::DEAD_BELOW) || stream.dead_latch(key) == Some(true) {
+                return 0.0;
+            }
+            if let Some(hp) = record {
+                return hp;
+            }
+        }
+        DEFAULT_MAX_HEALTH
     }
     /// A live entity with a `Health` component, or a shadow health entry (the pre-realize fallback above).
     fn object_has_health_record(&self, guid: u64) -> bool {
@@ -4718,12 +4734,21 @@ impl EngineHost for GameScriptHost {
         }
         self.health.get(&guid).map(|&(_, m)| m).unwrap_or(DEFAULT_MAX_HEALTH)
     }
+    /// `0x5CD8C0`: a key with RuntimeHealth is alive when its `cur` is above `[0xB97EEC]` = 0.01 (`0x5CD941`); one without,
+    /// asleep, by its SceneObject row: a `Health` record (own else template) at or below 0.01 answers nil (`0x5CD989`),
+    /// else alive unless the row's dead latch is set (`0x5CD99E`, [`crate::game_world::StreamingWorld::dead_latch`]).
     fn object_is_alive(&self, guid: u64) -> bool {
         if let Some(h) = self.health_of(guid) {
-            return h.cur > 0.0;
+            return h.cur > crate::game_world::DEAD_BELOW;
         }
         if let Some(&(c, _)) = self.health.get(&guid) {
             return c > 0.0;
+        }
+        if let (Ok(key), Some(stream)) = (u32::try_from(self.resolve_guid(guid)), self.stream.as_ref()) {
+            let stream = stream.borrow();
+            if let Some(dead) = stream.dead_latch(key) {
+                return !stream.health_record(key).is_some_and(|hp| hp <= crate::game_world::DEAD_BELOW) && !dead;
+            }
         }
         // `0x5CD8C0` finds no RuntimeHealth, Health or SceneObject row for a key the delete queue destroyed and answers
         // false (the original's IsAlive of a removed object is 0 one frame after the call).
