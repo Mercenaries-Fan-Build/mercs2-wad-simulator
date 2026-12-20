@@ -152,6 +152,55 @@ pub fn placed_human_physics(block: &[u8]) -> Result<BTreeMap<u32, HumanPhysics>,
     Ok(out)
 }
 
+/// The `MeleeCombatant` component class (hash `0xBF438E92`, runtime pool `0x17BE168`, stride 0x28).
+pub const MELEE_CLASS: &str = "MeleeCombatant";
+
+/// One `MeleeCombatant` record, the attacker's melee tuning the melee knock `0x4CE590` reads (`+0x04`, `+0x08`, `+0x0C`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeleeCombatant {
+    pub bash_range: f32,
+    pub bash_knockdown_seconds: f32,
+    pub bash_human_force_height_high: f32,
+    pub bash_human_force_height_low: f32,
+    pub bash_non_human_mass_min: f32,
+    pub bash_non_human_mass_min_force_mult_lin: f32,
+    pub bash_non_human_mass_min_force_mult_ang: f32,
+    pub bash_non_human_mass_max: f32,
+    pub bash_non_human_mass_max_force_mult_lin: f32,
+    pub bash_non_human_mass_max_force_mult_ang: f32,
+}
+
+/// Every template's `MeleeCombatant` record, by template key, under the same rules as [`template_human_physics`].
+pub fn template_melee_combatants(we: &WorldEntity) -> Result<BTreeMap<u32, MeleeCombatant>, String> {
+    let mut out = BTreeMap::new();
+    for c in we.groups_of(MELEE_CLASS) {
+        for r in &c.records {
+            let Payload::Fixed(b) = &r.payload else {
+                return Err(format!("{MELEE_CLASS}: a record of keys {:08X?} is not fixed-size", r.keys));
+            };
+            let f = Named { class: MELEE_CLASS, keys: &r.keys, values: c.schema.read_payload(b) };
+            let melee = MeleeCombatant {
+                bash_range: f.num("BashRange")?,
+                bash_knockdown_seconds: f.num("BashKnockdownSeconds")?,
+                bash_human_force_height_high: f.num("BashHumanForceHeightHigh")?,
+                bash_human_force_height_low: f.num("BashHumanForceHeightLow")?,
+                bash_non_human_mass_min: f.num("BashNonHumanMassMin")?,
+                bash_non_human_mass_min_force_mult_lin: f.num("BashNonHumanMassMinForceMultLin")?,
+                bash_non_human_mass_min_force_mult_ang: f.num("BashNonHumanMassMinForceMultAng")?,
+                bash_non_human_mass_max: f.num("BashNonHumanMassMax")?,
+                bash_non_human_mass_max_force_mult_lin: f.num("BashNonHumanMassMaxForceMultLin")?,
+                bash_non_human_mass_max_force_mult_ang: f.num("BashNonHumanMassMaxForceMultAng")?,
+            };
+            for &k in &r.keys {
+                if out.insert(k, melee).is_some() {
+                    return Err(format!("{MELEE_CLASS}: template 0x{k:08X} has two records"));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// One `_HumanPhysics` record by field name.
 fn human_physics(f: &Named) -> Result<HumanPhysics, String> {
     Ok(HumanPhysics {
