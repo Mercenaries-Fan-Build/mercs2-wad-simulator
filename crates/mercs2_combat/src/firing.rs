@@ -767,9 +767,23 @@ pub struct FireTicked {
     pub unported: Option<FireUnported>,
 }
 
-/// The owner's RuntimeInventory (`0x017BF3D8`) as [`InventoryWords`], its slots as keys.
+/// A RuntimeInventory slot as the exe's word: 0 when empty, and 0 when its object was deleted, since the delete
+/// listeners that clear the slot (`0x6B7720`, `0x6C4EB0`, `0x540460`) are not ported.
+pub fn slot_key(e: Option<Entity>, key_of: &dyn Fn(Entity) -> Option<u32>) -> u32 {
+    e.map_or(0, |e| {
+        key_of(e).unwrap_or_else(|| {
+            static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                println!("[unported] 0x004F2B44 the delete listeners 0x6B7720, 0x6C4EB0, 0x540460: a RuntimeInventory slot {e:?} names a deleted object; it reads as empty");
+            }
+            0
+        })
+    })
+}
+
+/// The owner's RuntimeInventory (`0x017BF3D8`) as [`InventoryWords`], its slots as keys ([`slot_key`]).
 pub fn inventory_words(inv: &crate::components::RuntimeInventory, key_of: &dyn Fn(Entity) -> Option<u32>) -> Result<InventoryWords, String> {
-    let word = |e: Option<Entity>| -> Result<u32, String> { e.map_or(Ok(0), |e| key_of(e).ok_or_else(|| format!("the RuntimeInventory slot {e:?} has no key"))) };
+    let word = |e: Option<Entity>| -> Result<u32, String> { Ok(slot_key(e, key_of)) };
     Ok(InventoryWords {
         primary: word(inv.equipped_primary)?,
         vehicle: word(inv.equipped_vehicle)?,
@@ -1271,6 +1285,21 @@ mod tests {
 
     fn hexf(s: &str, line: &str) -> f32 {
         f32::from_bits(hex(s, line))
+    }
+
+    /// A slot whose object was deleted (no key) reads as empty, beside a live slot and an empty one.
+    #[test]
+    fn a_deleted_slot_object_reads_as_empty() {
+        let mut world = World::new();
+        let live = world.spawn(());
+        let deleted = world.spawn(());
+        let inv = crate::components::RuntimeInventory {
+            equipped_primary: Some(live),
+            equipped_vehicle: Some(deleted),
+            ..Default::default()
+        };
+        let words = inventory_words(&inv, &|e| (e == live).then_some(0x4000_0010)).expect("words");
+        assert_eq!((words.primary, words.vehicle, words.in_use), (0x4000_0010, 0, 0));
     }
 
     /// The weapons the gate tables were generated from: the `#` lines of `g1_scatter_decay.tsv` (name,
