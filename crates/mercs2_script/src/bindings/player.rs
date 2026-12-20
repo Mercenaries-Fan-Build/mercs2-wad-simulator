@@ -43,7 +43,7 @@ use std::rc::Rc;
 use mercs2_luac::rt::{Function, IntoLua, Lua, MultiValue, Result as LuaResult, Table, Value};
 
 use mercs2_player::{
-    boundary::Boundary, callbacks::CallbackSlot, disguise::DisguiseRequest, pda::PdaMapModeRequest,
+    callbacks::CallbackSlot, disguise::DisguiseRequest, pda::PdaMapModeRequest,
     PlayerWorld,
 };
 
@@ -816,75 +816,101 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // Boundary — server-authoritative (§7): every mutation early-outs to `false` on a client.
     // ---------------------------------------------------------------------------------------
     let h = host.clone();
-    b.real("AddBoundary", lua.create_function(move |_, (owner, guid, x, y, z, radius): (Guid, Guid, Option<f32>, Option<f32>, Option<f32>, Option<f32>)| {
-        Ok(wm(&h, false, |w| {
-            let (net, Some(slot)) = (w.net, slot_of(w, owner.raw())) else { return false };
-            w.boundaries[slot as usize].add(net, Boundary {
-                guid: guid.raw(),
-                centre: [x.unwrap_or(0.0), y.unwrap_or(0.0), z.unwrap_or(0.0)],
-                radius: radius.unwrap_or(0.0),
-            })
-        }))
+    // `0x005DC900` → `0x6A48D0` (body `0x2D20000`): `(player, region[, bExclusion])`.
+    b.real("AddBoundary", lua.create_function(move |_, (owner, region, flag): (Guid, Guid, Option<bool>)| {
+        // `0x005DC903`: a client answers false before reading an argument.
+        if !wr(&h, true, |w| w.net.may_mutate_boundaries()) {
+            return Ok(Some(false));
+        }
+        let Some((net, slot, joined_local)) = wr(&h, None, |w| {
+            let p = w.roster.by_guid(owner.raw())?;
+            Some((w.net, usize::from(p.slot), p.is_local()))
+        }) else {
+            return Ok(None);
+        };
+        if net.is_server() && joined_local {
+            println!("[unported] 0x007009D0 AddBoundary({region:?}) to the clients (NetClientAddBoundary; owner: Net stream)");
+        }
+        let Some((shape, row)) = h.borrow_mut().boundary_region_add(region.raw()) else { return Ok(Some(false)) };
+        // `0x2D20082..0x2D200B1`: the argument, else the BoundaryData row being 1.
+        let exclusion = flag.unwrap_or(false) || row == Some(1);
+        let key = region.raw() as u32;
+        Ok(Some(wm(&h, false, |w| w.boundaries[slot].add(key, shape, exclusion))))
     })?)?;
     let h = host.clone();
-    b.real("RemoveBoundary", lua.create_function(move |_, (owner, guid): (Guid, Guid)| {
-        Ok(wm(&h, false, |w| {
-            let (net, Some(slot)) = (w.net, slot_of(w, owner.raw())) else { return false };
-            w.boundaries[slot as usize].remove(net, guid.raw())
+    b.real("RemoveBoundary", lua.create_function(move |_, (owner, region): (Guid, Guid)| {
+        Ok(wm(&h, None, |w| {
+            if !w.net.may_mutate_boundaries() {
+                return Some(false);
+            }
+            let slot = slot_of(w, owner.raw())?;
+            Some(w.boundaries[slot as usize].remove(region.raw() as u32))
         }))
     })?)?;
     let h = host.clone();
     b.real("RemoveAllBoundary", lua.create_function(move |_, owner: Guid| {
-        Ok(wm(&h, false, |w| {
-            let (net, Some(slot)) = (w.net, slot_of(w, owner.raw())) else { return false };
-            w.boundaries[slot as usize].remove_all(net)
+        Ok(wm(&h, None, |w| {
+            if !w.net.may_mutate_boundaries() {
+                return Some(false);
+            }
+            let p = w.roster.by_guid(owner.raw())?;
+            let (slot, joined_local) = (usize::from(p.slot), p.is_local());
+            if w.net.is_server() && joined_local {
+                println!("[unported] 0x00700AB0 RemoveAllBoundary to the clients (NetClientRemoveBoundary; owner: Net stream)");
+            }
+            w.boundaries[slot].clear();
+            Some(true)
         }))
     })?)?;
     let h = host.clone();
-    b.real("SetOutBoundary", lua.create_function(move |_, (owner, guid, x, y, z, radius): (Guid, Guid, Option<f32>, Option<f32>, Option<f32>, Option<f32>)| {
-        Ok(wm(&h, false, |w| {
-            let (net, Some(slot)) = (w.net, slot_of(w, owner.raw())) else { return false };
-            w.boundaries[slot as usize].set_out_boundary(net, Boundary {
-                guid: guid.raw(),
-                centre: [x.unwrap_or(0.0), y.unwrap_or(0.0), z.unwrap_or(0.0)],
-                radius: radius.unwrap_or(0.0),
-            })
+    // `0x005DC160` → `0x6A4340`: `(player, bOut)`, no client check.
+    b.real("SetOutBoundary", lua.create_function(move |_, (owner, on): (Guid, Option<bool>)| {
+        let Some(on) = on else { return Ok(None) };
+        Ok(wm(&h, None, |w| {
+            let p = w.roster.by_guid_mut(owner.raw())?;
+            let slot = p.slot;
+            if let Some(act) = mercs2_player::boundary::set_out_boundary(p, on) {
+                w.boundary_acts.push((slot, act));
+            }
+            Some(true)
         }))
     })?)?;
     let h = host.clone();
+    // `0x005DC720`: the camera's `+0x4F5`.
     b.real("GetOutBoundary", lua.create_function(move |_, owner: Guid| {
-        Ok(wr(&h, None, |w| {
-            let slot = slot_of(w, owner.raw())?;
-            w.boundaries[slot as usize].out_boundary().map(|b| Guid(b.guid))
-        }))
+        Ok(on_player(&h, owner, None, |p| Some(p.boundary.out_of_bounds)))
     })?)?;
     let h = host.clone();
     b.real("GetAllBoundaryGuid", lua.create_function(move |lua, owner: Guid| {
         let guids = wr(&h, Vec::new(), |w| {
             slot_of(w, owner.raw())
-                .map(|s| w.boundaries[s as usize].all_guids())
+                .map(|s| w.boundaries[s as usize].inclusion_keys())
                 .unwrap_or_default()
         });
-        lua.create_sequence_from(guids.into_iter().map(Guid))
+        lua.create_sequence_from(guids.into_iter().map(|k| Guid(u64::from(k))))
     })?)?;
     let h = host.clone();
-    b.real("IsPositionOutBoundary", lua.create_function(move |_, (owner, x, y, z): (Guid, Option<f32>, Option<f32>, Option<f32>)| {
-        Ok(wr(&h, false, |w| {
-            slot_of(w, owner.raw())
-                .map(|s| w.boundaries[s as usize].is_position_out([x.unwrap_or(0.0), y.unwrap_or(0.0), z.unwrap_or(0.0)]))
-                .unwrap_or(false)
+    // `0x005DCE90` → `0x6A55E0`: the inclusion list's test at `(x, z)`.
+    b.real("IsPositionOutBoundary", lua.create_function(move |_, (owner, x, _y, z): (Guid, Option<f32>, Option<f32>, Option<f32>)| {
+        Ok(wr(&h, None, |w| {
+            slot_of(w, owner.raw()).map(|s| w.boundaries[s as usize].is_position_out(x.unwrap_or(0.0), z.unwrap_or(0.0)))
         }))
     })?)?;
     let h = host.clone();
+    // `0x005DC810`: the camera's `+0x4F5` and `+0x4F7`.
     b.real("IsInWarningZone", lua.create_function(move |_, owner: Guid| {
-        Ok(on_player(&h, owner, false, |p| p.boundary.in_warning_zone))
+        Ok(on_player(&h, owner, None, |p| Some(p.boundary.out_of_bounds && p.boundary.in_warning_zone)))
     })?)?;
     let h = host.clone();
-    // ⚠ Takes a CHARACTER handle (`mrxplayer.lua:342,349`), resolved through `FUN_006CDB70`.
+    // ⚠ Takes a CHARACTER handle (`mrxplayer.lua:342,349`), resolved through `FUN_006CDB70`. The character's life is
+    // `0x6A1850`: its RuntimeHealth row (`[0x245D8C4]` = `0x17BEF78`) above 0.01, no row counting as alive.
     b.real("IsBoundaryDeath", lua.create_function(move |_, character: Guid| {
-        Ok(wr(&h, false, |w| {
-            w.roster.by_character(character.raw()).map(mercs2_player::boundary::is_boundary_death).unwrap_or(false)
-        }))
+        let c = character.raw();
+        let alive = {
+            let g = h.borrow();
+            !g.object_has_health_record(c) || g.object_health(c) > 0.01
+        };
+        Ok(wr(&h, None, |w| w.roster.by_character(c).map(|p| mercs2_player::boundary::is_boundary_death(p, alive))))
     })?)?;
     let h = host.clone();
     let cbs_b = cbs.clone();
