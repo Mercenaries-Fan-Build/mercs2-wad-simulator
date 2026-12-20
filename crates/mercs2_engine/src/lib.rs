@@ -90,6 +90,7 @@ pub mod light_animation;
 /// weapon templates.
 pub mod round_host;
 pub mod runtime;
+pub mod save_manager;
 pub mod script_host;
 pub mod spawn;
 pub mod game_world;
