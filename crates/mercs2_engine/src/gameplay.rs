@@ -143,8 +143,8 @@ pub struct GameplaySystems {
     explosions: crate::combat::explosion::Explosions,
     /// The pushes of the blasts ([`crate::explosion::Pushes`]), stepped by [`Self::push_step`].
     pushes: crate::explosion::Pushes,
-    /// The struck objects' shoves `(guid, direction, point)` of this step's rounds, taken by [`Self::push_step`].
-    shoves: Vec<(u32, [f32; 3], [f32; 3])>,
+    /// The knock records of this step's rounds (`0x525D61`), posted by [`Self::push_step`].
+    knocks: Vec<crate::subscriber_queue::KnockRecord>,
     /// What the explosions left out, by address (one line each).
     blast_reported: std::collections::BTreeSet<u32>,
 }
@@ -239,7 +239,7 @@ impl GameplaySystems {
             hit_sound_keys: std::collections::BTreeMap::new(),
             explosions: Default::default(),
             pushes: Default::default(),
-            shoves: Vec::new(),
+            knocks: Vec::new(),
             blast_reported: std::collections::BTreeSet::new(),
         }
     }
@@ -304,12 +304,12 @@ impl GameplaySystems {
         self.delete_queue.borrow_mut().push(mercs2_core::delete_queue::DeleteRecord { guid, bytes: [0; 4] });
     }
 
-    /// The world step's blast list (`0x00405B10`) and the ragdoll controllers' pending impulses (`0x00691390`), before the
-    /// Havok step. Retail runs the list inside the physics update and the controllers' update after it.
+    /// The rounds' knock records into the knock queue (`0x525D61`), and the world step's blast list (`0x00405B10`), before
+    /// the Havok step. Retail runs the list inside the physics update. The ragdoll controllers' update `0x691390` runs in the
+    /// animation slot ([`crate::runtime::FrameSlot::Animation`]).
     pub fn push_step(&mut self, world: &mut mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, dt: f32) {
-        for (guid, dir, at) in std::mem::take(&mut self.shoves) {
-            let up = game.ragdolls.up(world, guid).unwrap_or(Vec3::Y);
-            game.ragdolls.hit(guid, crate::ragdoll::ROUND_SHOVE, Vec3::from(dir), Vec3::from(at), up);
+        for k in std::mem::take(&mut self.knocks) {
+            game.knock_queue.post(k);
         }
         if !self.pushes.is_empty() {
             let (guids, templates) = (&self.guids, &self.templates);
@@ -323,7 +323,6 @@ impl GameplaySystems {
             let mut unit = || rng.as_deref_mut().unwrap_or(&mut idle).next_unit();
             self.pushes.step(dt, world, game, &fudge, &mut unit);
         }
-        game.ragdolls.impulses(world, dt);
     }
 
     /// Share `queue` as the deferred delete queue `0x016E9778`: the engine's one queue, which the script host's
@@ -602,9 +601,16 @@ impl GameplaySystems {
         let finished = self.weapons.finish_rounds(world, finish);
         crate::combat::round_spawn::RoundHost::lend_random(&mut finish_host, shared);
         finished?;
-        // The hit consumer posts each struck object the round's shove before anything else (`0x00525CE0`, 40 along the
-        // round), which only a ragdoll's controller takes.
-        self.shoves.extend(self.weapons.flight.hits.iter().filter(|h| h.hit as i32 > 0).map(|h| (h.hit, h.dir, h.pos)));
+        // The hit consumer `0x525CE0` first posts each struck object (`+0x04` above 0) a knock record (`0x525CFD`..`0x525D61`):
+        // `{hit, [0xB9B724] = 40, the round's direction +0x30, the hit position +0x24, the struck link +0x0C, 0}`.
+        self.knocks.extend(self.weapons.flight.hits.iter().filter(|h| h.hit as i32 > 0).map(|h| crate::subscriber_queue::KnockRecord {
+            guid: h.hit,
+            force: crate::ragdoll::ROUND_SHOVE,
+            dir: h.dir,
+            point: h.pos,
+            link: h.body as i32,
+            word_24: 0,
+        }));
         // Pass C, the damage queue's bit 3 and pass E, in the order of 0x51CFF0 (0x51D156, 0x51D1FF, 0x51D221). The passes
         // between them (0x525170, 0x524A10) are not ported and nothing feeds them.
         // The rounds' hit messages (the post `0x532D60`) go on the hit ring; its readers are subscribers: the damage consumer
