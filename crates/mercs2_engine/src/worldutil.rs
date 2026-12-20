@@ -640,9 +640,9 @@ impl TemplateRecords {
                             terrain_fade.insert(k, fade).is_some()
                         }
                         ("Ai", Payload::Fixed(b)) if b.len() == 48 => {
-                            let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-                            ai_speeds.insert(k, crate::ai::place::Speeds { after: word(0x18), fight: word(0x1C), hurries: word(0x20), wary: word(0x08), skill: crate::ai::fight::Skill { steady: word(0x0C), unfair: word(0x10) } });
-                            ai_words.insert(k, i32::from_le_bytes([b[0], b[1], b[2], b[3]])).is_some()
+                            let (word, speeds) = ai_record(b);
+                            ai_speeds.insert(k, speeds);
+                            ai_words.insert(k, word).is_some()
                         }
                         ("Anchor", Payload::Fixed(b)) if b.len() == 16 => {
                             let mut w = [0u8; 16];
@@ -658,10 +658,7 @@ impl TemplateRecords {
                             relationships.push((k, u32::from_le_bytes([b[0], b[1], b[2], b[3]]), f32::from_le_bytes([b[4], b[5], b[6], b[7]])));
                             false
                         }
-                        ("Perception", Payload::Fixed(b)) if b.len() == 20 => {
-                            let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-                            perceptions.insert(k, [word(0), word(4), word(12)]).is_some()
-                        }
+                        ("Perception", Payload::Fixed(b)) if b.len() == 20 => perceptions.insert(k, perception_record(b)).is_some(),
                         ("AiBehavior", Payload::Fixed(b)) if b.len() == 48 => {
                             let mut w = [0u8; 48];
                             w.copy_from_slice(b);
@@ -673,10 +670,7 @@ impl TemplateRecords {
                             cover_hints.entry(k).or_default().extend(crate::ai::cover::CoverHint::from_le(&w));
                             false
                         }
-                        ("Stimulus", Payload::Fixed(b)) if b.len() == 12 => {
-                            let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-                            stimuli.insert(k, [word(0), word(4)]).is_some()
-                        }
+                        ("Stimulus", Payload::Fixed(b)) if b.len() == 12 => stimuli.insert(k, stimulus_record(b)).is_some(),
                         ("StimulusModifier", Payload::Fixed(b)) if b.len() == 24 => {
                             let mut words = [0u8; 24];
                             words.copy_from_slice(b);
@@ -1098,6 +1092,103 @@ impl NodeSpheres {
     }
 }
 
+/// An `Ai` record (48 bytes): word 0 and how fast its people go.
+fn ai_record(b: &[u8]) -> (i32, crate::ai::place::Speeds) {
+    let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let speeds = crate::ai::place::Speeds { after: word(0x18), fight: word(0x1C), hurries: word(0x20), wary: word(0x08), skill: crate::ai::fight::Skill { steady: word(0x0C), unfair: word(0x10) } };
+    (i32::from_le_bytes([b[0], b[1], b[2], b[3]]), speeds)
+}
+
+/// A `Perception` record (20 bytes): `Vision`, `Hearing`, `VisionFOV`.
+fn perception_record(b: &[u8]) -> [f32; 3] {
+    let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    [word(0), word(4), word(12)]
+}
+
+/// A `Stimulus` record (12 bytes): `Visibility`, `Audibility`.
+fn stimulus_record(b: &[u8]) -> [f32; 2] {
+    let word = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    [word(0), word(4)]
+}
+
+/// The records of the human and AI classes a placed entity carries itself, which `FUN_005857E0` answers before its
+/// template's (the slow path `FUN_00649C00` climbs to the template only for a key with no row of its own). Read from the
+/// placement block's rows, whose payload is the container's record ([`placed_human_records`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnHumanRecords {
+    /// `Ai`: word 0 and the speeds.
+    pub ai: Option<(i32, crate::ai::place::Speeds)>,
+    pub anchor: Option<crate::ai::AnchorRecord>,
+    pub ai_behavior: Option<crate::ai::AiBehavior>,
+    pub perception: Option<[f32; 3]>,
+    pub stimulus: Option<[f32; 2]>,
+    pub stimulus_modifier: Option<crate::ai::stimulus::Modifier>,
+    /// `Association`, raw.
+    pub association: Option<u32>,
+    pub localized_name: Option<u32>,
+    /// `Label` rows in data order (the inherit walk `0x6499F0(0xDF8108, 1, 1)` reads these before the template's).
+    pub labels: Vec<u32>,
+    pub human_physics: Option<mercs2_formats::human_physics::HumanPhysics>,
+}
+
+/// Every placed entity's own [`OwnHumanRecords`] of a placement block, by key (only entities with any). A class whose
+/// stored record is not the container's size, or a key with two records of a one-record class, is an error.
+pub fn placed_human_records(block: &[u8]) -> Result<std::collections::HashMap<u32, OwnHumanRecords>, String> {
+    use mercs2_formats::placement::component_payloads;
+    let mut out: std::collections::HashMap<u32, OwnHumanRecords> = std::collections::HashMap::new();
+    let rows = |class: &str, size: usize| -> Result<Vec<(u32, Vec<u8>)>, String> {
+        let rows = component_payloads(block, class)?;
+        if let Some((k, p)) = rows.iter().find(|(_, p)| p.len() != size) {
+            return Err(format!("placed entity 0x{k:08X}: its {class} record is {} bytes, not the container's {size}", p.len()));
+        }
+        Ok(rows)
+    };
+    fn one<T>(slot: &mut Option<T>, v: T, class: &str, k: u32) -> Result<(), String> {
+        if slot.replace(v).is_some() {
+            return Err(format!("placed entity 0x{k:08X} has two {class} records"));
+        }
+        Ok(())
+    }
+    let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    for (k, b) in rows("Ai", 48)? {
+        one(&mut out.entry(k).or_default().ai, ai_record(&b), "Ai", k)?;
+    }
+    for (k, b) in rows("Anchor", 16)? {
+        let mut w = [0u8; 16];
+        w.copy_from_slice(&b);
+        one(&mut out.entry(k).or_default().anchor, crate::ai::AnchorRecord::from_le(&w), "Anchor", k)?;
+    }
+    for (k, b) in rows("AiBehavior", 48)? {
+        let mut w = [0u8; 48];
+        w.copy_from_slice(&b);
+        one(&mut out.entry(k).or_default().ai_behavior, crate::ai::AiBehavior::from_le(&w), "AiBehavior", k)?;
+    }
+    for (k, b) in rows("Perception", 20)? {
+        one(&mut out.entry(k).or_default().perception, perception_record(&b), "Perception", k)?;
+    }
+    for (k, b) in rows("Stimulus", 12)? {
+        one(&mut out.entry(k).or_default().stimulus, stimulus_record(&b), "Stimulus", k)?;
+    }
+    for (k, b) in rows("StimulusModifier", 24)? {
+        let mut w = [0u8; 24];
+        w.copy_from_slice(&b);
+        one(&mut out.entry(k).or_default().stimulus_modifier, crate::ai::stimulus::Modifier::from_le(&w), "StimulusModifier", k)?;
+    }
+    for (k, b) in rows("Association", 4)? {
+        one(&mut out.entry(k).or_default().association, word(&b), "Association", k)?;
+    }
+    for (k, b) in rows("LocalizedName", 4)? {
+        one(&mut out.entry(k).or_default().localized_name, word(&b), "LocalizedName", k)?;
+    }
+    for (k, b) in rows("Label", 4)? {
+        out.entry(k).or_default().labels.push(word(&b));
+    }
+    for (k, h) in mercs2_formats::human_physics::placed_human_physics(block)? {
+        one(&mut out.entry(k).or_default().human_physics, h, "_HumanPhysics", k)?;
+    }
+    Ok(out)
+}
+
 /// Every placed entity of the loaded layers, by key, in load order.
 #[derive(Default)]
 pub struct PlacedCatalog {
@@ -1107,6 +1198,8 @@ pub struct PlacedCatalog {
     own_records: std::collections::HashMap<u32, mercs2_formats::bone_controllers::OwnRecords>,
     /// The `PhysicsPropertyCrashable` rows a placed entity carries itself, in data order.
     own_crashable: std::collections::HashMap<u32, Vec<mercs2_formats::physics_components::Crashable>>,
+    /// The human and AI records a placed entity carries itself ([`placed_human_records`]).
+    own_human: std::collections::HashMap<u32, OwnHumanRecords>,
     /// The runtime spawns whose render node is a light ([`NodeSource::Light`]), in key order: the lights of
     /// spawned and attached entities, which a layer's lights (`add_block`) do not hold.
     runtime_lights: std::collections::BTreeSet<u32>,
@@ -1150,6 +1243,7 @@ impl PlacedCatalog {
         let own_building = pc::placed_building_physics(block)?;
         let mut own_records = mercs2_formats::bone_controllers::placed_own_records(block)?;
         let mut own_crashable = pc::placed_crashable(block)?;
+        let mut own_human = placed_human_records(block)?;
         let own_uncrushable = component_keys(block, pc::UNCRUSHABLE)?;
         let own_health = mercs2_formats::health::placed_health(block)?;
         let own_equipment = crate::combat::stats::read_placed_equipment(block)?;
@@ -1162,6 +1256,10 @@ impl PlacedCatalog {
             match own_crashable.remove(&e.key) {
                 Some(r) => self.own_crashable.insert(e.key, r),
                 None => self.own_crashable.remove(&e.key),
+            };
+            match own_human.remove(&e.key) {
+                Some(r) => self.own_human.insert(e.key, r),
+                None => self.own_human.remove(&e.key),
             };
             let own_physics = EntityPhysics {
                 debris_mass: None,
@@ -1288,6 +1386,13 @@ impl PlacedCatalog {
         self.flares.retain(|k, _| !gone.contains(k));
         self.own_records.retain(|k, _| !gone.contains(k));
         self.own_crashable.retain(|k, _| !gone.contains(k));
+        self.own_human.retain(|k, _| !gone.contains(k));
+    }
+
+    /// The human and AI records `key` carries itself ([`OwnHumanRecords`]); `None` for a key with none (a runtime spawn
+    /// has none: only the COMP loaders write own rows).
+    pub fn own_human(&self, key: u32) -> Option<&OwnHumanRecords> {
+        self.own_human.get(&key)
     }
 
     /// The `PhysicsPropertyCrashable` rows of `key` in the order the cursor `0x6499F0` with its climb byte set
@@ -2169,6 +2274,31 @@ pub(crate) mod schema_wire_tests {
             find_terrain_blocks(&mut w)
                 .unwrap_or_else(|e| panic!("the retail vz.wad's terrain blocks: {e}"))
                 .1
+        }
+
+        /// The opening's beach guards (layer `0x5D31ED31`) carry their own `AiBehavior` (all four) and `Anchor`
+        /// (`vza_beachguard_4`) records, which `FUN_005857E0` answers before their template's: the new-game capture's
+        /// containers hold exactly these (`mercs2_probe dump-entity 20261103_new-game-first-mission-start.dmp 0x136951` /
+        /// `0xAEF80`: AiBehavior `+0x20` = 1, the rest 0; Anchor `{15.0, 50.0, 0, 0}`, the template's `{50.0, 100.0, 0, 0}`).
+        #[test]
+        fn the_beach_guards_own_records_are_the_captures() {
+            let mut assets = crate::asset::AssetSource::discover(&vz_wad_path(), &[]).unwrap_or_else(|e| panic!("{e}"));
+            let block = assets.ecs_container(LAYER_TYPE_HASH, 0x5D31_ED31).unwrap_or_else(|e| panic!("{e}")).unwrap_or_else(|| panic!("no layer 0x5D31ED31"));
+            let own = placed_human_records(&block).unwrap_or_else(|e| panic!("{e}"));
+            let mut behavior = [0u8; 48];
+            behavior[0x20] = 1;
+            let behavior = crate::ai::AiBehavior::from_le(&behavior);
+            for g in [0x0013_6951, 0x0013_6950, 0x000A_EF7E, 0x000A_EF80] {
+                let r = own.get(&g).unwrap_or_else(|| panic!("guard 0x{g:08X} has no own records"));
+                assert_eq!(r.ai_behavior, Some(behavior), "0x{g:08X}");
+                assert_eq!(r.ai, None, "0x{g:08X}: its Ai is its template's");
+                assert!(r.labels.is_empty() && r.association.is_none() && r.human_physics.is_none(), "0x{g:08X}");
+            }
+            let mut anchor = [0u8; 16];
+            anchor[0..4].copy_from_slice(&15.0f32.to_le_bytes());
+            anchor[4..8].copy_from_slice(&50.0f32.to_le_bytes());
+            assert_eq!(own[&0x000A_EF80].anchor, Some(crate::ai::AnchorRecord::from_le(&anchor)));
+            assert_eq!(own[&0x0013_6951].anchor, None);
         }
 
         /// The PMC hall at the `view_state` retail draws it with (3, read off its render object in the
