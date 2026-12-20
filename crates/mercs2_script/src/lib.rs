@@ -2980,11 +2980,6 @@ impl ScriptHost {
         crate::bindings::event::fire_game_state_change(&self.lua, state, phase)
     }
 
-    /// Tell the widgets a game state changed (`GuiGameStateChange`); `action` is `"Enter"` or `"Exit"`.
-    pub fn fire_gui_state_change(&self, state: &str, action: &str) -> LuaResult<()> {
-        crate::bindings::event::fire_gui_game_state_change(&self.lua, state, action)
-    }
-
     /// Fire GUI event `event`'s handlers registered for `owner` (`None` = all) with `args` after
     /// their own callback args. Returns how many ran.
     pub fn fire_gui_event(
