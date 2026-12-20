@@ -105,6 +105,8 @@ pub struct MovieStage {
     unskippable: bool,
     /// The latest movie's refusal was logged; a skip button is held for many frames.
     refusal_logged: bool,
+    /// Bink's own clock (`BinkWait` reads the system timer), not the game's frame dt.
+    last: Option<std::time::Instant>,
 }
 
 impl MovieStage {
@@ -112,7 +114,7 @@ impl MovieStage {
     /// take the movie widgets of `tree` over from its stand-in. On a `first_run` nothing skips.
     pub fn new(dir: PathBuf, tree: &mut WidgetTree, first_run: bool) -> MovieStage {
         tree.attach_movie_player();
-        MovieStage { dir, playing: BTreeMap::new(), updates: 0, unskippable: first_run, refusal_logged: false }
+        MovieStage { dir, playing: BTreeMap::new(), updates: 0, unskippable: first_run, refusal_logged: false, last: None }
     }
 
     /// Whether a movie is open: playing or paused.
@@ -156,19 +158,23 @@ impl MovieStage {
 
     /// Start what the scripts started, drop what they stopped, and decode what came due. A movie that
     /// starts is placed at its widget's corrected rect.
-    pub fn advance(&mut self, tree: &mut WidgetTree, dt: f32) -> Result<(), String> {
+    pub fn advance(&mut self, tree: &mut WidgetTree) -> Result<(), String> {
+        let now = std::time::Instant::now();
+        let dt = self.last.replace(now).map_or(0.0, |t| (now - t).as_secs_f32());
         // Per widget: its file, whether it plays, and whether it was stopped (`StopMovie` sets the end
         // latch; `PauseMovie` only clears `playing`).
         let wanted: Vec<(u64, String, bool, bool, bool)> =
             tree.movies().map(|(id, m)| (id, m.file.clone(), m.playing, m.end_fired, m.looping)).collect();
         // A movie whose widget went, changed file or was stopped is closed; a paused one keeps its place.
         self.playing.retain(|id, p| wanted.iter().any(|(w, file, playing, stopped, _)| w == id && *file == p.file && (*playing || !*stopped)));
+        let mut opened = Vec::new();
         for (id, file, playing, _, looping) in &wanted {
             if *playing && !file.is_empty() && !self.playing.contains_key(id) {
                 // The widget's corrected rect `+0x40`, as the scripts' placement calls left it.
                 let rect = tree.get(*id).ok_or("a movie widget vanished")?.corrected_location;
                 self.playing.insert(*id, Playing::open(&self.dir, file, rect, *looping)?);
                 self.started();
+                opened.push(*id);
             }
         }
         let running: Vec<u64> = wanted.iter().filter(|w| w.2).map(|w| w.0).filter(|id| self.playing.contains_key(id)).collect();
@@ -177,7 +183,7 @@ impl MovieStage {
         }
         for id in running {
             let p = self.playing.get_mut(&id).ok_or("a movie vanished mid-frame")?;
-            p.advance(dt)?;
+            p.advance(if opened.contains(&id) { 0.0 } else { dt })?;
             if let Some(m) = tree.get_mut(id).and_then(|w| w.movie.as_mut()) {
                 m.frame = p.next;
             }
@@ -224,7 +230,7 @@ mod tests {
     use super::*;
 
     fn stage(first_run: bool) -> MovieStage {
-        MovieStage { dir: PathBuf::new(), playing: BTreeMap::new(), updates: 0, unskippable: first_run, refusal_logged: false }
+        MovieStage { dir: PathBuf::new(), playing: BTreeMap::new(), updates: 0, unskippable: first_run, refusal_logged: false, last: None }
     }
 
     /// Held on a screen with no movie (the menus), the skip does nothing on every frame.
