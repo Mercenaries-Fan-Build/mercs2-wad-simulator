@@ -201,3 +201,7 @@ required-features = ["retail"]
 [[test]]
 name = "startup_config_retail"
 required-features = ["retail"]
+
+[[test]]
+name = "shell_exit_after_leave_retail"
+required-features = ["retail"]
