@@ -930,6 +930,8 @@ pub struct Scene {
     /// The objects marked do-not-draw, the render object's flag bit 0 ([`Scene::set_entity_hidden`]): left out of the
     /// item snapshot, so neither the view nor a shadow caster draws them.
     hidden_entities: HashSet<(WorldScope, Entity)>,
+    /// The entities of a LOD model left out for want of a render object, logged once each.
+    unmade_logged: HashSet<(WorldScope, Entity)>,
     /// Directional-sun intensity + ambient fill, SCENE-controlled (see `set_sun`). Exterior defaults;
     /// the interior sets sun = 0 (no phantom outdoor sun indoors) + a higher ambient. Written into the
     /// per-entity camera uniform (`sun.w` / `cam_pos.w`).
@@ -1915,6 +1917,7 @@ impl Scene {
             view_record: None,
             terrain_hidden: None,
             hidden_entities: HashSet::new(),
+            unmade_logged: HashSet::new(),
             sun_intensity: 0.9, // exterior default (matches the previous hardcoded key light)
             ambient: 0.35,
             sky_enabled: false,
@@ -3378,6 +3381,7 @@ impl Scene {
         self.entity_fade.remove(&(scope, e));
         self.entity_lod.remove(&(scope, e));
         self.hidden_entities.remove(&(scope, e));
+        self.unmade_logged.remove(&(scope, e));
     }
 
     /// Mark entity `e` do-not-draw (`true`) or drawn (`false`): the render object's flag bit 0 (`0x10` of the exe's
@@ -4382,14 +4386,26 @@ impl Scene {
         }
 
         // Snapshot the drawable entities (copy out to release the world borrow before touching self).
+        let unmade = std::cell::RefCell::new(Vec::new());
         let items = draw_snapshot(
             world,
             scope,
             self.terrain_hidden,
             &self.hidden_entities,
             |m| self.models.get(&(scope, m)).is_some_and(|g| g.terrain_blend),
-            |e, m| !self.model_lods.contains_key(&(scope, m)) || (self.models.contains_key(&(scope, m)) && self.entity_fade.contains_key(&(scope, e))),
+            |e, m| {
+                let made = !self.model_lods.contains_key(&(scope, m)) || (self.models.contains_key(&(scope, m)) && self.entity_fade.contains_key(&(scope, e)));
+                if !made {
+                    unmade.borrow_mut().push((e, m));
+                }
+                made
+            },
         );
+        for (e, m) in unmade.into_inner() {
+            if self.unmade_logged.insert((scope, e)) {
+                println!("[render] entity {e:?} of LOD model 0x{m:08X} has no render object (no ModelName complete, 0x6696A0): not drawn until it has one");
+            }
+        }
 
         // The colour pass draws what the camera can see, `items[..in_view]`, in the order they were
         // collected; the shadow, blob and node passes see every item, as a caster behind the camera
