@@ -5985,7 +5985,7 @@ const BUTTON_START: u32 = 23;
 
 /// The names `0x5F0750` gives a state's hash for the GUI's `GuiGameStateChange`; every other state is the binder's
 /// error (`0x4B2A50`) and pushes no name.
-fn gui_state_name(state: &str) -> Option<&'static str> {
+pub(crate) fn gui_state_name(state: &str) -> Option<&'static str> {
     match pandemic_hash_m2(state) {
         0xC549_813F => Some("SupportMenu"),
         0x3463_CBBF => Some("SeatMenu"),
@@ -6328,7 +6328,7 @@ fn player_joined(host: &Rc<RefCell<GameScriptHost>>) {
 /// A Lua error in the running game: the exe pops it off the Lua stack and drops it (`0x5A06B0`'s callers
 /// read no result, `0x675E08..0x675E2C`), and the game goes on. The error is written once per context and
 /// message (the message carries the Lua traceback: script and line) and counted ([`lua_error_counts`]).
-fn lua_error(context: std::fmt::Arguments<'_>) {
+pub(crate) fn lua_error(context: std::fmt::Arguments<'_>) {
     let line = context.to_string();
     let first = LUA_ERRORS.with(|m| {
         let mut m = m.borrow_mut();
