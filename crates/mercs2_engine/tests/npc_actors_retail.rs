@@ -308,6 +308,15 @@ fn a_placed_guard_activates_as_a_human_and_stays_dead_across_a_sleep() {
     assert!(n.activated >= 2, "both guards' completes ran: {n:?}");
     assert!(ecs.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(e).is_ok(), "its actor");
     assert!(holds_a_soldier_node(&ecs, e), "its soldier node");
+    // its template's two EquipmentLink weapons (0x80008A0B, 0x8000436F) are carried by the guard, so a weapon's tick finds
+    // its owner's RTHuman
+    let carried: Vec<u32> = mercs2_engine::combat::inventory::carried(&ecs.borrow(), e)
+        .into_iter()
+        .filter_map(|(w, _)| guids.borrow().key_of(w).and_then(|k| guids.borrow().scene(k).map(|r| r.template)))
+        .collect();
+    assert_eq!(carried.len(), 2, "the guard carries his two weapons: {carried:08X?}");
+    assert!(carried.contains(&0x8000_8A0B) && carried.contains(&0x8000_436F), "{carried:08X?}");
+    assert!(ecs.borrow().get::<&mercs2_core::RtHuman>(e).is_ok(), "his RTHuman record");
     {
         let w = ecs.borrow();
         let r = w.get::<&mercs2_player::state_table::HsmRecords>(e).expect("idx42's HumanStateMachine records");
@@ -343,6 +352,69 @@ fn a_placed_guard_activates_as_a_human_and_stays_dead_across_a_sleep() {
         _ => None,
     }).collect();
     assert_eq!(dead, [true], "the woken guard's complete carries the latch to the Ai complete");
+}
+
+/// Every placed person of `vz.wad` (an entity of a template with `_HumanPhysics`, 4023 over 345 layers) has what its
+/// human complete reads ([`mercs2_engine::game_world::StreamingWorld`]'s `human_complete`): its template's listeners, a
+/// `_HumanPhysics` record (own or its template's), its template's HumanStateTable read, a `Health` record (own or its
+/// template's) and no listener the streaming world runs for other entities (the weapon listeners 24..26, LineRegion 79)
+/// after `_HumanPhysics`' 16.
+#[test]
+fn every_placed_person_has_what_its_human_complete_reads() {
+    use mercs2_engine::game_world::ACTIVATION_LISTENERS;
+    use mercs2_engine::worldutil::{placed_human_records, PlacedCatalog, TemplateRecords, LAYER_TYPE_HASH};
+    const STREAM_RUN: [u32; 4] = [0x0066_6220, 0x0066_6F00, 0x0066_70E0, 0x0045_E680];
+    let mut assets = assets();
+    let templates = TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+    let mut layers = std::collections::BTreeSet::new();
+    for path in assets.paths().to_vec() {
+        let mut f = std::fs::File::open(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let size = f.metadata().unwrap_or_else(|e| panic!("{path}: {e}")).len();
+        let arch = mercs2_formats::ffcs::load_ffcs_archive(&mut f, size).unwrap_or_else(|e| panic!("{path}: {e}"));
+        layers.extend(arch.aset.iter().filter(|e| e.type_id == mercs2_formats::types::TYPE_ID_LAYER).map(|e| e.asset_hash));
+    }
+    let (mut people, mut failures) = (0usize, Vec::new());
+    for &h in &layers {
+        let block = assets.ecs_container(LAYER_TYPE_HASH, h).unwrap_or_else(|e| panic!("{e}")).unwrap_or_else(|| panic!("0x{h:08X}: no container"));
+        let mut catalog = PlacedCatalog::default();
+        let keys = catalog.add_block(&block, &templates).unwrap_or_else(|e| panic!("0x{h:08X}: {e}"));
+        let own = placed_human_records(&block).unwrap_or_else(|e| panic!("0x{h:08X}: {e}"));
+        for k in keys {
+            let o = *catalog.get(k).expect("add_block returned the key");
+            let own_physics = own.get(&k).and_then(|r| r.human_physics);
+            if !templates.humans.contains_key(&o.parent) && own_physics.is_none() {
+                continue;
+            }
+            people += 1;
+            let mut why = Vec::new();
+            match templates.human_listeners.get(&o.parent) {
+                None => why.push("no listeners".to_string()),
+                Some(l) => {
+                    if let Some(&i) = l.iter().find(|&&i| i >= 16 && STREAM_RUN.contains(&ACTIVATION_LISTENERS[usize::from(i)].complete)) {
+                        why.push(format!("listener {i} after _HumanPhysics'"));
+                    }
+                    if l.contains(&42) && !templates.state_tables.contains_key(&o.parent) {
+                        why.push("no HumanStateTable read".to_string());
+                    }
+                }
+            }
+            if o.health.is_none() {
+                why.push("no Health record".to_string());
+            }
+            if !templates.health.contains_key(&o.parent) {
+                why.push("its template has no Health record (HumanTemplate::of)".to_string());
+            }
+            if o.model.is_none() {
+                why.push("no ModelName".to_string());
+            }
+            if !why.is_empty() {
+                failures.push(format!("layer 0x{h:08X} 0x{k:08X} (template 0x{:08X}): {}", o.parent, why.join(", ")));
+            }
+        }
+    }
+    eprintln!("{people} placed people in {} layers", layers.len());
+    assert!(people > 4000, "{people} placed people");
+    assert!(failures.is_empty(), "{} placed people lack what their complete reads:\n{}", failures.len(), failures.join("\n"));
 }
 
 /// A seated rider the spawn worker makes gets its HumanStateMachine at idx42 from its RiderLink row (`0x667E32`): the
