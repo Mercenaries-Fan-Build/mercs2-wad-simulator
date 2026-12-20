@@ -20,7 +20,8 @@
 //! The exe's lock (the AI ring's critical section) has no counterpart here: `&mut self` gives the same
 //! exclusion.
 
-/// Records a queue holds: `0x400` in every instantiation (`count < 0x400` in each post).
+/// Records a queue holds: `0x400` in the instantiations above (`count < 0x400` in each post); the clip-event queue
+/// `0x1211B70` holds `0x100` ([`BroadcastQueue::with_capacity`], `cmp eax, 0x100` at `0x67BE9E`).
 pub const CAPACITY: usize = 0x400;
 
 /// A per-record consumer mask: u8 (8 consumers) or u16 (16 consumers).
@@ -80,6 +81,7 @@ pub struct BroadcastQueue<R, M: ChannelMask> {
     subscribed: M,
     pending: Vec<i32>,
     closed: bool,
+    capacity: usize,
 }
 
 impl<R: Clone, M: ChannelMask> Default for BroadcastQueue<R, M> {
@@ -90,7 +92,12 @@ impl<R: Clone, M: ChannelMask> Default for BroadcastQueue<R, M> {
 
 impl<R: Clone, M: ChannelMask> BroadcastQueue<R, M> {
     pub fn new() -> Self {
-        BroadcastQueue { records: Vec::with_capacity(CAPACITY), subscribed: M::default(), pending: vec![0; M::BITS as usize], closed: false }
+        Self::with_capacity(CAPACITY)
+    }
+
+    /// A queue of `capacity` records.
+    pub fn with_capacity(capacity: usize) -> Self {
+        BroadcastQueue { records: Vec::with_capacity(capacity), subscribed: M::default(), pending: vec![0; M::BITS as usize], closed: false, capacity }
     }
 
     /// A queue in a given state (a capture's): its records with their masks, the subscribed set and the
@@ -102,7 +109,7 @@ impl<R: Clone, M: ChannelMask> BroadcastQueue<R, M> {
         if pending.len() != M::BITS as usize {
             return Err(format!("{} pending counts for {} channels", pending.len(), M::BITS));
         }
-        Ok(BroadcastQueue { records, subscribed, pending, closed: false })
+        Ok(BroadcastQueue { records, subscribed, pending, closed: false, capacity: CAPACITY })
     }
 
     /// Take the lowest free channel (`FUN_00407040`); `None` when every bit is taken (the exe returns 0).
@@ -118,7 +125,7 @@ impl<R: Clone, M: ChannelMask> BroadcastQueue<R, M> {
         if self.closed {
             return Posted::Closed;
         }
-        if self.records.len() >= CAPACITY {
+        if self.records.len() >= self.capacity {
             return Posted::Full;
         }
         let mask = self.subscribed;
