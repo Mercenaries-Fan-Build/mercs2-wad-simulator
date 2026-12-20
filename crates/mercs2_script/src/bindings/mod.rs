@@ -838,7 +838,7 @@ const UNPORTED_SILENT: &[(&str, u32)] = &[
     ("LTILibName.LTIPrecacheDone", 0x5C_37C0), ("LTILibName.LTIPrecacheSmokeDone", 0x5C_37D0), ("LTILibName.LTIProfileEnter", 0x5C_3780),
     ("LTILibName.LTIProfileExit", 0x5C_37A0), ("LTILibName.LTICamera", 0x5C_58B0), ("LTILibName.LTIChoseOnline", 0x5C_5800),
     ("LTILibName.LTIGetDateFormat", 0x5C_5840), ("LTILibName.LTIupdateSupportQuickSlot", 0x6D_5640), ("Gui.EnablePlayerMarkers", 0x5B_4B20),
-    ("Gui.ShowLoadingHints", 0x5B_4C30), ("Gui.OnShellLoaded", 0x5B_4C10), ("Gui.SetPickupMarkerSize", 0x5B_4A30),
+    ("Gui.ShowLoadingHints", 0x5B_4C30), ("Gui.SetPickupMarkerSize", 0x5B_4A30),
     ("Gui.SetPickupMarkerVisibleDistance", 0x5B_4A90), ("Ai.SetLaneActive", 0x6D_5640), ("Ai.RemoveExclusionZone", 0x6D_5640),
     ("Ai.AddSubject", 0x5A_A750), ("Ai.LivingWorld", 0x5A_8380), ("Ai.RemoveSubject", 0x5A_A810),
     ("Ai.SetFeeling", 0x5A_ABE0), ("Animation.SetUseBriefingLOD", 0x5A_E0D0), ("Junk.InstallToHDD", 0x6D_5640),
