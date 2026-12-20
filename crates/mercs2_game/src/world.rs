@@ -1093,6 +1093,8 @@ pub struct Mercs2Game {
     /// `[0xCFB963]`: the player update posts `TogglePDA` only while it is set (`0x6A07F0`). Its `.data` value is 1;
     /// the startup config's key `0xD07F8898` sets it to whether that key reads 0 (`0x4C3B3B`).
     pda_toggle_on: bool,
+    /// `[0xCF281A]`: the player update runs the boundary tick `0x6A4BB0` only while it is set (`0x6A0A74`).
+    boundaries_on: bool,
     /// The shipped front end, while it runs.
     shell: Option<mercs2_engine::shell::Shell>,
     shell_pad: [bool; 4],
@@ -1435,6 +1437,8 @@ impl Mercs2Game {
         // The camera-shake byte `[0xCFE8E7]` takes the record's `EnableCameraShake` at start (`0x4C34C5`).
         let camera_shake_enabled = startup.camera_shake_enabled();
         let pda_toggle_on = startup.byte(0xCFB963).unwrap_or(1) != 0;
+        // `[0xCF281A]`, the boundaries on (key `0x74EB1432`, `0x4C3BC5`); 1 in the exe's data.
+        let boundaries_on = startup.byte(0xCF281A).unwrap_or(1) != 0;
         let script_host = Rc::new(RefCell::new(mercs2_engine::script_host::GameScriptHost::new(&default_level)));
         script_host.borrow_mut().set_play_intro_movies(startup.play_intro_movies());
         let guids = script_host.borrow().guids();
@@ -1502,6 +1506,7 @@ impl Mercs2Game {
             menu_open: std::time::Instant::now(),
             last_camera: None,
             pda_toggle_on,
+            boundaries_on,
             shell: None,
             shell_pad: [false; 4],
             shell_shot: None,
@@ -3996,7 +4001,7 @@ impl Mercs2Game {
         let Some((guid, pda_allowed)) = local else { return record };
         const PDA_BUTTON: u32 = 24;
         if self.pda_toggle_on && pda_allowed && record.pressed & 1 << PDA_BUTTON != 0 {
-            host.post_gui(mercs2_engine::script_host::GuiPost { event_type: "TogglePDA", player: Some(guid), fields: Vec::new() });
+            host.post_gui(mercs2_engine::script_host::GuiPost { event_type: "TogglePDA", player: Some(guid), fields: Vec::new(), texts: Vec::new() });
         }
         if let Some(capture) = capture {
             let claim = u64::from(capture.mask);
@@ -5079,6 +5084,8 @@ impl Mercs2Game {
         // The fleet's step over the frame's viewers, seats and links ([`GameRuntime::step_gameplay`]); the interior boot has no
         // streaming world and so no hibernation grid.
         self.runtime.step_gameplay(ctx.world, &self.script_host, self.stream.as_deref(), &self.guids, ctx.time.dt);
+        // The player update's boundary (`0x6A0A62..0x6A0B1B`), after its reticle (`0x6A0A56`).
+        mercs2_engine::boundary::update(&self.script, &self.script_host, self.boundaries_on, ctx.time.dt);
         self.run_entrance_enters(ctx.world);
         self.run_seat_ring(ctx.world);
         // A streamed unit's entity follows its body in the Havok world. A unit whose body moved it
