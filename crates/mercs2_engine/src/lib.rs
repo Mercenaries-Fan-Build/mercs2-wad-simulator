@@ -9,9 +9,9 @@
 //! selection / content / tunables → game.**
 //!
 //! # Boot paths
-//! - [`app::run`] — the single winit event loop. It owns the window, GPU, `Time`, the fixed step, raw
+//! - [`app::run`] — the single winit event loop. It owns the window, GPU, `Time` (one step a frame), raw
 //!   input, the background-load poll and the loading screen; an [`app::Game`] implementor supplies only
-//!   policy through the hooks (`config` / `spawn_loader` / `setup` / `update` / `fixed_update` /
+//!   policy through the hooks (`config` / `spawn_loader` / `setup` / `update` / `master_update` /
 //!   `render_prep` / `ui`). Both the dev free-fly boot and the TPS game boot run on it.
 //! - [`game_world::run_game_world`] — the streaming world: background WAD loader plus the per-frame
 //!   executor that loads/unloads c3 cells + terrain tiles and wakes/hibernates `ModelName` props by
