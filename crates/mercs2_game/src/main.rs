@@ -137,6 +137,15 @@ fn save_games_dir() -> Option<PathBuf> {
     SAVES_DIR.get().and_then(|o| o.clone())
 }
 
+/// The shipped front end over the saves folder's slots: the menu boot opens it, and so does play's leave for the front
+/// end ([`world::Mercs2Game`]'s `leave`).
+pub(crate) fn open_front_end(wadpath: &str) -> Result<mercs2_engine::shell::Shell, String> {
+    let slots = menu::scan_slots(save_games_dir());
+    println!("[shell] {} save(s) available", slots.len());
+    let saves = menu::shell_saves(&slots);
+    mercs2_engine::shell::shell_wads(wadpath).and_then(|wads| mercs2_engine::shell::Shell::open(&wads, saves, wadpath))
+}
+
 /// The most-recently-modified `.profile` in `dir` (the game's autosave/continue slot).
 fn newest_profile(dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(dir)
@@ -240,10 +249,7 @@ fn main() {
     // direct no-menu boots (dev workflows).
     if explicit.is_none() && !plan_only && !args.iter().any(|a| a == "--stream") {
         let dev_menu = args.iter().any(|a| a == "--dev-menu");
-        let slots = menu::scan_slots(save_games_dir());
-        println!("[shell] {} save(s) available", slots.len());
-        let saves = menu::shell_saves(&slots);
-        let menu = dev_menu.then(|| menu::Menu::new(slots));
+        let menu = dev_menu.then(|| menu::Menu::new(menu::scan_slots(save_games_dir())));
         let wadpath = wadpath.clone();
         let orbit = args.iter().any(|a| a == "--interior-orbit");
         let mut game = world::Mercs2Game::new(
@@ -260,12 +266,10 @@ fn main() {
         );
         game.free_camera_tool = free_camera;
         if !dev_menu {
-            let shell = mercs2_engine::shell::shell_wads(&wadpath)
-                .and_then(|wads| mercs2_engine::shell::Shell::open(&wads, saves, &wadpath))
-                .unwrap_or_else(|e| {
-                    eprintln!("mercs2_game: the front end did not start: {e}");
-                    std::process::exit(1);
-                });
+            let shell = open_front_end(&wadpath).unwrap_or_else(|e| {
+                eprintln!("mercs2_game: the front end did not start: {e}");
+                std::process::exit(1);
+            });
             // A diagnostic: run the front end for this long, write that frame and exit.
             let shot = args.iter().position(|a| a == "--shell-shot").map(|at| {
                 let seconds = args.get(at + 1).and_then(|s| s.parse::<f32>().ok());
