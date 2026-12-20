@@ -845,6 +845,11 @@ impl GameplaySystems {
         self.templates = Some(templates);
     }
 
+    /// The weapon templates once loaded.
+    pub fn weapon_templates(&self) -> Option<&crate::combat::WeaponTemplates> {
+        self.templates.as_ref()
+    }
+
     /// The DamageKey row (`0x017BDF38`) of `template`; `None` when the templates are not loaded or hold no row.
     pub fn damage_key(&self, template: u32) -> Option<u32> {
         self.templates.as_ref()?.damage_key.get(&template).copied()
