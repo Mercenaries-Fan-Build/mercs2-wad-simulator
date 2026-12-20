@@ -524,6 +524,8 @@ pub trait MindWorld {
     fn draw(&mut self) -> u32;
     /// Something the exe does at `address` that the port does not.
     fn unported(&mut self, what: &'static str, address: u32);
+    /// The AI manager's drop-zone queue (`[0x1175E54] + 0x40C8`), which `HeliLand` asks ([`crate::heli::land`]).
+    fn drop_zones(&mut self) -> std::rc::Rc<std::cell::RefCell<crate::drop_zone::DropZoneQueue>>;
     /// The first thing a ray from one point to the other meets on `layers`, but `ignore` and what it is made of.
     fn ray(&mut self, from: Vec3, to: Vec3, layers: u32, ignore: u32) -> Option<crate::search::Struck>;
     /// `0x414E80` (two to pass) / `0x414DE0` (one): the first thing a box of `size`, turned by `quat`, meets on `layers`
@@ -1061,6 +1063,16 @@ impl Mind {
                 let goal = self.goal().and_then(|g| g.at.map(|at| heli::DeliverGoal { at, height: g.drop_height }));
                 heli::deliver(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, goal, dt, out, world)
             }
+            "HeliLand" => {
+                // `0x5491BF`: the goal's point (`Ai.Goal`'s Location, `0x5A6742`); one given a Target (`0x5A66B7`) is not read
+                let goal = self.goal().copied();
+                if goal.is_some_and(|g| g.target != 0 && g.at.is_none()) {
+                    world.unported("HeliLand's goal of a Target (0x5A66C0): where the goal record points the action is not read; it lands under him", 0x54_91BF);
+                }
+                let zones = world.drop_zones();
+                let goal = heli::LandGoal { point: goal.and_then(|g| g.at), zones: &zones };
+                heli::land(self.pilot.as_mut(), own.heli.as_ref(), own.start.kind, goal, dt, out, world)
+            }
             "HeliAttack" => {
                 if fresh {
                     heli::attack_start(self.pilot.as_mut(), own.start.kind, world);
@@ -1580,6 +1592,9 @@ pub(crate) mod tests {
             if self.draws.len() > 1 { self.draws.remove(0) } else { self.draws[0] }
         }
         fn unported(&mut self, _: &'static str, _: u32) {}
+        fn drop_zones(&mut self) -> std::rc::Rc<std::cell::RefCell<crate::drop_zone::DropZoneQueue>> {
+            Default::default()
+        }
         /// No mounted gun is asked of the open field: nothing blocks.
         fn seat_arc_covers(&mut self, _: u32, _: &Known, _: f32) -> bool {
             true
