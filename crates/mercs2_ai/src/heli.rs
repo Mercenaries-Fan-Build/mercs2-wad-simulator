@@ -164,6 +164,8 @@ pub struct Pilot {
     pub turn: f32,
     /// `+0x84`..`+0x9C`: seven timers that run down to 0 (`0x5569E0`).
     pub timers: [f32; 7],
+    /// `+0xA0`: the serial of the drop-zone request `HeliLand` made (0 for none).
+    pub drop_zone: u32,
     /// `+0xC4`: the share of the controls (1, a winch load lowers it).
     pub scale: f32,
     /// `+0xC8`: the heading to the point he flies to.
@@ -956,6 +958,141 @@ pub fn idle(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, out: &mu
     Outcome::Goes
 }
 
+/// `[0xB9B980]`: the search radius of `HeliLand`'s request, and how far its point may move before a new one.
+const LAND_SEARCH: f32 = 20.0;
+/// `[0xBEAE48]`, `[0xB9B688]`: the request's OuterRadius is the helicopter's flat diagonal times 0.375, its InnerRadius
+/// that times 0.3.
+const LAND_OUTER: f32 = 0.375;
+const LAND_INNER: f32 = 0.3;
+/// `[0xBA874C]`: farther from the point than this he flies to it while the search runs.
+const LAND_NEAR: f32 = 400.0;
+/// `[0xB9854C]`, `[0xB92B58]`, `[0xBB3E44]`, `[0xBBB99C]`, `[0xDFDB5C]`: the descent's climb (`0x56D5B0`).
+const DESCEND_FLOOR: f32 = 0.2;
+const DESCEND_RATE: f32 = 0.1;
+const DESCEND_CAP: f32 = 0.9;
+const DESCEND_MOST: f32 = 0.5;
+const DESCEND_DOWN: f32 = -1.0;
+
+/// What `HeliLand` works with: the goal's point (`inner + 0x7F4`, none without a Location) and the AI manager's
+/// drop-zone queue.
+pub struct LandGoal<'a> {
+    pub point: Option<Vec3>,
+    pub zones: &'a std::cell::RefCell<crate::drop_zone::DropZoneQueue>,
+}
+
+/// `0x549170`, `HeliLand`: a drop-zone request (`0x567740`) for a place to land around the goal's point (his own point on
+/// the ground without one); while it runs he hovers at his least height within 400 m of the point and flies to it from
+/// farther; a request that found nothing holds him where he is and the goal fails; one that found a place is kept alive
+/// (`0x567850`) while he flies over it and comes down on it (`0x56D5B0`); on the ground he lets go of the controls with
+/// the climb at -1 and it is done. A point moved more than 20 m from the request's asks again.
+pub fn land(pilot: Option<&mut Pilot>, f: Option<&HeliFacts>, kind: u8, goal: LandGoal, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
+    if kind != PILOT_KIND {
+        return Outcome::Done;
+    }
+    let (Some(p), Some(f)) = (pilot, f) else { return Outcome::Done };
+    if turns_in_place(p, world) {
+        return Outcome::Goes;
+    }
+    p.flags &= 0xBF;
+    let zones = goal.zones;
+    let point = goal.point.unwrap_or(Vec3::new(f.pos.x, f.pos.y - p.agl, f.pos.z));
+    let found = (p.drop_zone != 0).then(|| zones.borrow().find(p.drop_zone).copied()).flatten();
+    let mut fly = Fly { p, f, dt, out, world };
+    if let Some(r) = found {
+        let (dx, dz) = (r.ask.location[0] - point.x, r.ask.location[2] - point.z);
+        // the root `0x401740` is x87, compared there (`fcomip`)
+        if f64::from(dz * dz + dx * dx).sqrt() <= f64::from(LAND_SEARCH) {
+            return land_on(&mut fly, &r, point, zones);
+        }
+        // `0x5492B5`: the point moved; the old request goes
+        zones.borrow_mut().remove(fly.p.drop_zone);
+    }
+    // `0x5492C8`: the request: OuterRadius from his flat diagonal, the tolerances and the height from his `AiHelicopter`
+    // words, the helicopter and its cargo passed over, no water, no height test
+    let (bx, bz) = (f.box_max.x - f.box_min.x, f.box_max.z - f.box_min.z);
+    let diagonal = f64::from(bz * bz + bx * bx).sqrt() * f64::from(LAND_OUTER);
+    let ask = crate::drop_zone::DropZoneAsk {
+        location: point.to_array(),
+        search_radius: LAND_SEARCH,
+        inner_radius: (diagonal * f64::from(LAND_INNER)) as f32,
+        outer_radius: diagonal as f32,
+        inner_tolerance: fly.p.tuning[6],
+        outer_tolerance: fly.p.tuning[7],
+        height_max: (f.box_max.y - f.box_min.y) + fly.p.tuning[FLOOR],
+        key: f.vehicle,
+        key2: fly.p.cargo,
+        water: false,
+        no_height_restriction: true,
+    };
+    let serial = zones.borrow_mut().add(&ask, (0, 0));
+    if serial != 0 {
+        fly.p.drop_zone = serial;
+    }
+    Outcome::Goes
+}
+
+/// `0x54939F`..`0x549552`: what `HeliLand` does with the request `r` it holds.
+fn land_on(fly: &mut Fly, r: &crate::drop_zone::DropZoneRecord, point: Vec3, zones: &std::cell::RefCell<crate::drop_zone::DropZoneQueue>) -> Outcome {
+    if r.state >= 6 {
+        let agl = fly.p.agl;
+        fly.hold(agl, true);
+        zones.borrow_mut().remove(r.serial);
+        return Outcome::Failed;
+    }
+    if r.state <= 4 {
+        let (dx, dz) = (point.x - fly.f.pos.x, point.z - fly.f.pos.z);
+        if f64::from(LAND_NEAR) > f64::from(dz * dz + dx * dx).sqrt() {
+            let floor = fly.p.tuning[FLOOR];
+            fly.hold(floor, true);
+        } else {
+            fly.fly_to(point, 1.0, true, true);
+        }
+        return Outcome::Goes;
+    }
+    zones.borrow_mut().keep_alive(r.serial);
+    let at = Vec3::from(r.at);
+    let (dx, dz) = (at.x - fly.f.pos.x, at.z - fly.f.pos.z);
+    // `0x549491`: the x87 root against half the InnerRadius, its float against the OuterRadius
+    let far = f64::from(dz * dz + dx * dx).sqrt();
+    // `inner + 0x70D` bit 0 is [`HeliFacts::airborne`]: on the ground he is done
+    if !fly.f.airborne {
+        set_forward(fly.out, fly.f.vehicle, 0.0);
+        set_right(fly.out, fly.f.vehicle, 0.0);
+        set_climb(fly.out, fly.f.vehicle, DESCEND_DOWN);
+        return Outcome::Done;
+    }
+    // `[0xBBB99C]` = 0.5
+    if f64::from(r.ask.inner_radius) * 0.5 > far {
+        fly.descend();
+    } else if r.ask.outer_radius > far as f32 {
+        fly.toward(at, 1.0, false);
+    } else {
+        fly.fly_to(at, 1.0, true, false);
+    }
+    Outcome::Goes
+}
+
+impl Fly<'_> {
+    /// `0x56D5B0`: he keeps his heading and stops, and comes down the slower the lower he is (at a metre a second once
+    /// within 0.2 m of the ground).
+    fn descend(&mut self) {
+        self.yaw_to(heading_of(self.f.rotation));
+        let smooth = self.p.flags >> 6 & 1 != 0;
+        self.right(0.0, smooth);
+        self.forward(0.0);
+        let climb = if self.p.agl > DESCEND_FLOOR {
+            let a = (self.p.agl - DESCEND_FLOOR) * DESCEND_RATE;
+            let a = a * a;
+            let a = if a > DESCEND_CAP { DESCEND_CAP } else { a } + DESCEND_RATE;
+            -0.0 - if a > DESCEND_MOST { DESCEND_MOST } else { a }
+        } else {
+            DESCEND_DOWN
+        };
+        let climb = self.scaled(climb);
+        self.post(control::CLIMB, climb);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,6 +1205,46 @@ mod tests {
         assert_eq!(takeoff(Some(&p), Some(&f), PILOT_KIND, &mut out), Outcome::Done);
     }
 
+    /// `0x549170`: the first think asks the queue (`0x549380`) for a place around the goal's point, with the helicopter and
+    /// its cargo passed over and no height test; while it searches he hovers within 400 m; once found, in the air over it
+    /// he comes down (`0x56D5B0`), on the ground he is done with the climb at -1; a place not found fails the goal.
+    #[test]
+    fn heliland_asks_the_queue_then_comes_down_on_its_answer() {
+        let mut f = alouette();
+        let mut world = crate::mind::tests::field();
+        let mut p = Pilot::new(&f, &mut world);
+        p.cargo = 77;
+        p.agl = 5.0;
+        let zones = std::cell::RefCell::new(crate::drop_zone::DropZoneQueue::default());
+        let goal = Some(Vec3::new(0.0, 50.0, 12.0));
+        let mut out = Vec::new();
+        assert_eq!(land(Some(&mut p), Some(&f), PILOT_KIND, LandGoal { point: goal, zones: &zones }, 1.0 / 60.0, &mut out, &mut world), Outcome::Goes);
+        assert_eq!((p.drop_zone, zones.borrow().count()), (1, 1));
+        let r = *zones.borrow().find(1).unwrap();
+        // the box is 1 x 1 flat: OR = √2·0.375, IR = that ·0.3; HM = 2 m tall + the floor word 10
+        let d = 2f64.sqrt() * 0.375;
+        assert_eq!((r.ask.outer_radius, r.ask.inner_radius), (d as f32, (d * f64::from(0.3f32)) as f32));
+        assert_eq!((r.ask.search_radius, r.ask.height_max, r.ask.key, r.ask.key2), (20.0, 12.0, 9, 77));
+        assert!(r.ask.no_height_restriction && !r.ask.water);
+        // still searching, within 400 m: he holds his floor
+        out.clear();
+        assert_eq!(land(Some(&mut p), Some(&f), PILOT_KIND, LandGoal { point: goal, zones: &zones }, 1.0 / 60.0, &mut out, &mut world), Outcome::Goes);
+        assert_eq!(zones.borrow().count(), 1, "the same request");
+        // found right under him: he comes down, a climb only (the descent), and the request is kept alive
+        zones.borrow_mut().settle(1, 5, [0.0, 0.0, 12.0]);
+        out.clear();
+        assert_eq!(land(Some(&mut p), Some(&f), PILOT_KIND, LandGoal { point: goal, zones: &zones }, 1.0 / 60.0, &mut out, &mut world), Outcome::Goes);
+        let climb: Vec<f32> = out.iter().filter_map(|c| if let Command::Heli { control: control::CLIMB, value, .. } = *c { Some(value) } else { None }).collect();
+        // (5 - 0.2)·0.1 squared, + 0.1, at most 0.5: -0.3304
+        assert_eq!(climb, [-0.0 - (((5.0f32 - 0.2) * 0.1) * ((5.0f32 - 0.2) * 0.1) + 0.1)]);
+        f.airborne = false;
+        assert_eq!(land(Some(&mut p), Some(&f), PILOT_KIND, LandGoal { point: goal, zones: &zones }, 1.0 / 60.0, &mut Vec::new(), &mut world), Outcome::Done);
+        // a place not found: the goal fails and the request goes
+        zones.borrow_mut().settle(1, 6, [0.0, 0.0, 12.0]);
+        assert_eq!(land(Some(&mut p), Some(&f), PILOT_KIND, LandGoal { point: goal, zones: &zones }, 1.0 / 60.0, &mut Vec::new(), &mut world), Outcome::Failed);
+        assert_eq!(zones.borrow().count(), 0);
+    }
+
     /// The open field with its ground at y 0: a ray down across it strikes there.
     struct Floor(crate::mind::tests::Field);
 
@@ -1101,6 +1278,9 @@ mod tests {
         }
         fn unported(&mut self, what: &'static str, at: u32) {
             self.0.unported(what, at)
+        }
+        fn drop_zones(&mut self) -> std::rc::Rc<std::cell::RefCell<crate::drop_zone::DropZoneQueue>> {
+            self.0.drop_zones()
         }
         fn seat_arc_covers(&mut self, own: u32, target: &crate::mind::Known, scale: f32) -> bool {
             self.0.seat_arc_covers(own, target, scale)
