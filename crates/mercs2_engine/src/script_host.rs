@@ -658,7 +658,7 @@ fn log_binding(ns: &str, verb: &str, args: &[String]) {
 /// `Sys.TutorialsEnabled`/`GetMasterScriptName`/… read it). Retail-PC defaults.
 #[derive(Clone, Debug)]
 pub struct SysSettings {
-    /// `Sys.SetTimeScale` — global sim time multiplier (1.0 = real time). The fixed-tick reads this.
+    /// `Sys.SetTimeScale` — `[[0x1175CDC]+0x3C]`, the sim dt's multiplier the frame step reads (`0x4F5809`).
     pub time_scale: f32,
     /// `Sys.SetMasterScriptName` — the master boot script (`GetMasterScriptName`).
     pub master_script: String,
@@ -2752,6 +2752,11 @@ impl GameScriptHost {
         std::mem::take(&mut self.pending_game_states)
     }
 
+    /// `[[0x1175CDC]+0x3C]`, the time scale `Sys.SetTimeScale` stored, which the frame step multiplies the sim dt by.
+    pub fn time_scale(&self) -> f32 {
+        self.settings.time_scale
+    }
+
     /// `[0x1175A8D]`: the pause or the pda state is current. In a game that is not networked the frame step
     /// (`0x4F5530`, its third argument) then gives the simulation a dt of 0: the world's time stands while the
     /// menus, their movies and the GUI's events go on.
@@ -4179,8 +4184,20 @@ impl EngineHost for GameScriptHost {
             .as_ref()
             .is_some_and(|(state, _, _)| state.eq_ignore_ascii_case("loading") || state.eq_ignore_ascii_case("waitforstreaming"))
     }
+    /// `0x5E4E70`: under 1e-4 (`[0xB977F8]`) 0, over 1 1, and a scale whose 5 ms step (`[0xBEAB10]`) is 1e-4 or
+    /// less stores 0; `[[0x1175CDC]+0x3C]`.
     fn sys_set_time_scale(&mut self, scale: f32) {
-        self.settings.time_scale = scale.max(0.0);
+        use mercs2_core::timestep::{DT_FLOOR, DT_MIN};
+        let v = if DT_MIN <= scale {
+            if scale > 1.0 {
+                1.0
+            } else {
+                scale
+            }
+        } else {
+            0.0
+        };
+        self.settings.time_scale = if v * DT_FLOOR <= DT_MIN { 0.0 } else { v };
     }
     fn sys_time_scale(&self) -> f32 {
         self.settings.time_scale
@@ -7047,6 +7064,11 @@ mod tests {
         sh.exec("Sys.SetTimeScale(0.5); Sys.SetNumberOfViewports(2)", "@s").unwrap();
         assert_eq!(host.borrow().sys_time_scale(), 0.5);
         assert_eq!(host.borrow().settings.viewports, 2);
+        // `0x5E4E70`: over 1 is 1; at or under 0.02 (its 5 ms step at most 1e-4) is 0; under 1e-4 is 0.
+        for (v, stored) in [(3.0, 1.0), (0.02, 0.0), (0.021, 0.021), (0.00005, 0.0)] {
+            sh.exec(&format!("Sys.SetTimeScale({v})"), "@s").unwrap();
+            assert_eq!(host.borrow().time_scale(), stored, "SetTimeScale({v})");
+        }
     }
 
     /// `Sys.StartSingleplayer` (`FUN_005E4C50`) starts only with a string or number in each of its first
@@ -9214,7 +9236,7 @@ mod tests {
             host.borrow_mut().set_camera_pose(0, pose).unwrap_or_else(|e| panic!("[camera] {e}"));
         }
 
-        /// One driven frame, as the game runs one (`Mercs2Game`'s `update` then `fixed_update`, in the app loop's order,
+        /// One driven frame, as the game runs one (`Mercs2Game`'s `update` then `master_update`, in the app loop's order,
         /// `app.rs`): the gameplay camera's pose is published first; then the streaming world steps around the hero (or only
         /// applies its layer ops when there is no hero), its deltas go into the runtime (the collision, the Havok bodies, the
         /// human activations), the runtime steps ([`crate::runtime::GameRuntime::step_gameplay`]); and the game's per-tick
