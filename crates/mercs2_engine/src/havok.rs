@@ -957,17 +957,21 @@ fn unported(t: u8) -> String {
     format!("agent3 #{t} ({what}; create 0x{:06X}, process 0x{:06X}), which is not ported", r.create, r.process)
 }
 
+/// The walk's table: the discrete one. A boat or a prop (quality 3) against a fixed body (1) or a moving one
+/// (3, or 2 keyframed) selects quality info[0], whose `+0x10` is 0 (`mercs2_physics::hkp::input`).
+const WALK_CONTINUOUS: bool = false;
+
 /// The top level of a pair (a, b) in the broadphase's order (see [`interim_unsupported_boat`]).
 fn walk_top(a: &Side, b: &Side, filter: &GroupFilter) -> Result<(), String> {
     if !filter.is_collision_enabled(b.info, a.info) {
         return Ok(());
     }
-    let t = agent3_type(a.ty, b.ty);
+    let t = agent3_type(WALK_CONTINUOUS, a.ty, b.ty);
     if t == AGENT_BRIDGE {
         return Err(format!("shape types ({}, {}) dispatch to {}", a.ty, b.ty, unported(t)));
     }
     let flip = agent3_record(t).flip == FLIP;
-    let (a, b, t) = if flip { (b, a, agent3_type(b.ty, a.ty)) } else { (a, b, t) };
+    let (a, b, t) = if flip { (b, a, agent3_type(WALK_CONTINUOUS, b.ty, a.ty)) } else { (a, b, t) };
     match t {
         AGENT_LIST_LIST => {
             for &ca in &a.children {
@@ -995,7 +999,7 @@ fn walk_top(a: &Side, b: &Side, filter: &GroupFilter) -> Result<(), String> {
 /// A child pair (a, b), each (shape type, the filter info of its cdBody), as `FUN_0090CF30` or
 /// `FUN_0090C290` creates it.
 fn walk_child(a: (u8, u32), b: (u8, u32), filter: &GroupFilter) -> Result<(), String> {
-    let t = agent3_type(a.0, b.0);
+    let t = agent3_type(WALK_CONTINUOUS, a.0, b.0);
     let r = agent3_record(t);
     let (la, lb) = (a.1 & 31, b.1 & 31);
     if r.flip == FLIP && r.sep_normal != 0 {
@@ -1037,7 +1041,7 @@ fn triangles(c: (u8, u32), filter: &GroupFilter) -> Result<(), String> {
     if !filter.is_collision_enabled(TRIANGLE_COLLISION_FILTER_INFO, c.1) {
         return Ok(());
     }
-    let t = agent3_type(c.0, SHAPE_TRIANGLE);
+    let t = agent3_type(WALK_CONTINUOUS, c.0, SHAPE_TRIANGLE);
     let r = agent3_record(t);
     let l = c.1 & 31;
     if r.flip == FLIP && r.sep_normal != 0 {
