@@ -1238,7 +1238,8 @@ mod retail_tests {
                     tentacle.push((h, t));
                 }
             }
-            eprintln!("{name}: {named} containers with a flgt id; {} humans' listeners are their templates'", humans.len());
+            let placed: Vec<String> = humans.iter().filter(|r| r.key < 0x4000_0000).map(|r| format!("0x{:08X}", r.key)).collect();
+            eprintln!("{name}: {named} containers with a flgt id; {} humans' listeners are their templates', {} of them placed {placed:?}", humans.len(), placed.len());
             for ((extra, has_flgs), n) in &beyond {
                 eprintln!("  {n} templates {} hold the bits {extra:?} beyond it", if *has_flgs { "with a flgs record" } else { "without a flgs record" });
             }
