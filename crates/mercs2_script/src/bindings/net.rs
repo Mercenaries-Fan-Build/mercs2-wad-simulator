@@ -179,6 +179,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     }
     let h = host.clone();
     b.real("Stop", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| { h.borrow_mut().net_stop(); Ok(()) })?)?;
+    // `Net.QuitGame()` (`0x5C6D90`): posts the session's quit (event 5, `0x4BDE40`) and answers true.
+    let h = host.clone();
+    b.real("QuitGame", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| {
+        h.borrow_mut().net_quit_game();
+        Ok(true)
+    })?)?;
 
     // Offline platform/matchmaking getters — all false in an offline single-player boot.
     const OFFLINE_FALSE: &[&str] = &[
@@ -195,7 +201,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // (AddMarkerObjective/Teleport/Fanfare/Support/Revive/…) + achievements/presence as real intents.
     const BACKED: &[&str] = &[
         "IsServer", "IsClient", "IsActive", "IsMultiplayer", "IsLobby", "GetHostName", "StartServer",
-        "ConnectToServer", "EnterLobby", "AutoServer", "AutoClient", "AutoLobby", "Stop",
+        "ConnectToServer", "EnterLobby", "AutoServer", "AutoClient", "AutoLobby", "Stop", "QuitGame",
     ];
     for r in REQUIRED {
         if BACKED.contains(&r.name) || OFFLINE_FALSE.contains(&r.name) {
