@@ -3135,6 +3135,11 @@ impl GameScriptHost {
     }
 }
 
+/// The drop-zone record's `+0x28` from `Ai.TestDropZone`: the binding's `F+0x60`, which it never writes (`0x5A9B90`;
+/// retail-defect catalog 112). The rays pass over the object of that guid. The word all eight records held in the original's
+/// film `supply/drop_zone_answers2` (`1219_184502`, record words `+0x28`), a stack value that is no object's guid.
+const BINDING_KEY2: u32 = 0x1FBF_EF60;
+
 /// The weight of a script's goal (`0x5A4860`).
 fn goal_weight(priority: mercs2_script::AiPriority<'_>) -> f32 {
     use crate::ai::mind::{priority_weight, SCRIPT_WEIGHT};
@@ -4034,6 +4039,26 @@ impl EngineHost for GameScriptHost {
     fn ai_remove_goal(&mut self, guid: u64, handle: u32) -> bool {
         let thinks = self.thinks(guid);
         self.ai.borrow_mut().take_goal(guid as u32, thinks, handle)
+    }
+    /// `0x5A9D69`–`0x5A9D84`: the source block `F+0x38` onto the queue. Its `+0x24` is 0 (`F+0x5C`); its `+0x28`,
+    /// `F+0x60`, the binding never writes (unwritten stack, retail-defect catalog): [`BINDING_KEY2`].
+    fn ai_test_drop_zone(&mut self, r: &mercs2_script::DropZoneRequest, callback: (i32, i32)) -> u32 {
+        let ask = crate::ai::drop_zone::DropZoneAsk {
+            location: r.location,
+            search_radius: r.search_radius,
+            inner_radius: r.inner_radius,
+            outer_radius: r.outer_radius,
+            inner_tolerance: r.inner_tolerance,
+            outer_tolerance: r.outer_tolerance,
+            height_max: r.height_max,
+            key: 0,
+            key2: BINDING_KEY2,
+            water: r.water,
+            no_height_restriction: r.no_height_restriction,
+        };
+        let queue = self.ai.borrow().drop_zones.clone();
+        let serial = queue.borrow_mut().add(&ask, callback);
+        serial
     }
     fn ai_enable(&mut self, guid: u64, on: bool) {
         let thinks = self.thinks(guid);
