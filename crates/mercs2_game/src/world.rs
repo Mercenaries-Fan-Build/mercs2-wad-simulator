@@ -945,8 +945,8 @@ impl mercs2_engine::spawn::ControllerWorld for ControllerReads<'_> {
     }
 
     fn thrown(&self, _ecs: &mercs2_core::World, item: mercs2_core::Entity) -> Result<bool, String> {
-        let key = self.guids.borrow().key_of(item).ok_or_else(|| format!("0x6899AA: the primary item {item:?} has no key"))?;
-        Ok(self.stream.borrow().has_weapon_thrown(key))
+        let key = mercs2_engine::combat::firing::slot_key(Some(item), &|e| self.guids.borrow().key_of(e));
+        Ok(key != 0 && self.stream.borrow().has_weapon_thrown(key))
     }
 
     fn soldier(
@@ -3612,19 +3612,7 @@ impl Mercs2Game {
                     let (inventory, state_record) = {
                         let w = ctx.world.borrow();
                         let guids = self.guids.borrow();
-                        // A slot whose object was deleted keeps its entity: the delete listeners that would clear it
-                        // (`0x6B7720`, `0x6C4EB0`, `0x540460`) are not ported, so the slot reads as empty.
-                        let key = |e: Option<mercs2_core::Entity>| {
-                            e.map_or(0, |e| {
-                                guids.key_of(e).unwrap_or_else(|| {
-                                    static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                                    if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                                        println!("[unported] 0x004F2B44 the delete listeners 0x6B7720, 0x6C4EB0, 0x540460: the hero's inventory slot {e:?} names a deleted object; the mapper reads it as empty");
-                                    }
-                                    0
-                                })
-                            })
-                        };
+                        let key = |e: Option<mercs2_core::Entity>| mercs2_engine::combat::firing::slot_key(e, &|e| guids.key_of(e));
                         let inventory = self.player.entity.and_then(|pe| {
                             w.get::<&mercs2_engine::combat::components::RuntimeInventory>(pe).ok().map(|i| [key(i.equipped_primary), key(i.equipped_secondary), key(i.weapon_in_use)])
                         });
