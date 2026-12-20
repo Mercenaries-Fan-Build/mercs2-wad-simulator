@@ -5949,6 +5949,8 @@ pub struct HavokGame {
     /// instant seat posts into it ([`crate::riding::drain_seat_changes`]), and the HumanStateMachine's event reader
     /// takes its messages after the seat pump ([`crate::spawn::hsm_ring_reader`]).
     pub ai_ring: crate::subscriber_queue::AiRingGame,
+    /// The clip-event queue `0x1211B70` with retail's six subscribers ([`crate::subscriber_queue::ClipEventQueueGame`]).
+    pub clip_events: crate::subscriber_queue::ClipEventQueueGame,
     /// The people's ragdolls (PhysicsActorRagdoll `0x017BF928`, [`crate::ragdoll`]).
     pub ragdolls: crate::ragdoll::Ragdolls,
 }
@@ -13632,7 +13634,7 @@ mod retail {
         for (surface, name) in [(ASPHALT, "asphalt"), (GRASS, "grass")] {
             place(hero, ground(surface));
             for event in ["footstep_walk", "footstep_run", "footstep_jumpland", "footstep_jumptakeoff"] {
-                host.borrow_mut().post_clip_events(&[ev("sound_surface", event, hero)]);
+                r.game.clip_events.post(&[ev("sound_surface", event, hero)]);
                 let first = frames(&mut r, 1);
                 let now = cues(hero);
                 let peak = first.max(frames(&mut r, 30));
@@ -13654,7 +13656,7 @@ mod retail {
             frames(&mut r, 2);
             println!("weapon 0x{weapon:08X} (template 0x{template:08X}, param 0x{param:08X}): held {:#010X?}", crate::sound_events::SoundSource::held_weapon(&*host.borrow(), hero));
             for (event, cue) in [("reload", reload), ("stow", 0x8B16_BC2C)] {
-                host.borrow_mut().post_clip_events(&[ev("sound_weapon", event, hero)]);
+                r.game.clip_events.post(&[ev("sound_weapon", event, hero)]);
                 let first = frames(&mut r, 1);
                 let now = cues(hero);
                 let peak = first.max(frames(&mut r, 30));
@@ -13666,12 +13668,12 @@ mod retail {
         }
         // Controls: nothing posts for these.
         place(hero, ground(ASPHALT));
-        host.borrow_mut().post_clip_events(&[ev("sound_suface", "footstep_walk", hero), ev("camera", "footstep_walk", hero), ev("", "reload", hero), ev("sound_surface", "mod_nothing", hero)]);
+        r.game.clip_events.post(&[ev("sound_suface", "footstep_walk", hero), ev("camera", "footstep_walk", hero), ev("", "reload", hero), ev("sound_surface", "mod_nothing", hero)]);
         frames(&mut r, 1);
         assert!(cues(hero).is_empty(), "{:08X?}", cues(hero));
         // Off the ground the ray reaches, the footstep stays silent.
         place(hero, [start[0], start[1] + 50.0, start[2]]);
-        host.borrow_mut().post_clip_events(&[ev("sound_surface", "footstep_walk", hero)]);
+        r.game.clip_events.post(&[ev("sound_surface", "footstep_walk", hero)]);
         frames(&mut r, 1);
         assert!(cues(hero).is_empty(), "{:08X?}", cues(hero));
     }
