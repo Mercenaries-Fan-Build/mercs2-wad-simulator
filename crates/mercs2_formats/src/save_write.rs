@@ -195,9 +195,60 @@ pub fn set_lua_payload(p: &mut Profile, lua_source: &[u8]) -> Result<(), String>
     Ok(())
 }
 
+/// The engine's save blob, as `0x5A4250` packs it: `htonl(1)`, `htonl(compressed length)`,
+/// `htonl(text length)`, then the zlib stream of the text (`0x75AFE0`; every capture's stream opens
+/// `78 DA`, zlib's best level). `None` when the stream does not fit the `0x18000`-byte buffer it is
+/// written into.
+pub fn pack_save_blob(text: &[u8]) -> Option<Vec<u8>> {
+    const COMPRESS_BUFFER: usize = 0x18000;
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    enc.write_all(text).ok()?;
+    let stream = enc.finish().ok()?;
+    if stream.len() > COMPRESS_BUFFER {
+        return None;
+    }
+    let mut blob = Vec::with_capacity(12 + stream.len());
+    blob.extend_from_slice(&1u32.to_be_bytes());
+    blob.extend_from_slice(&(stream.len() as u32).to_be_bytes());
+    blob.extend_from_slice(&(text.len() as u32).to_be_bytes());
+    blob.extend_from_slice(&stream);
+    Some(blob)
+}
+
+/// The text of a save blob, as `0x5A45D5..0x5A471B` reads it: the version word must be 1, the stream
+/// inflates through `0x75B070` and must give exactly the text length the header names. `None`
+/// otherwise, which `Pg.LoadGame` answers false.
+pub fn unpack_save_blob(blob: &[u8]) -> Option<Vec<u8>> {
+    let word = |at: usize| blob.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    if word(0)? != 1 {
+        return None;
+    }
+    let (stream_len, text_len) = (word(4)? as usize, word(8)? as usize);
+    let stream = blob.get(12..12 + stream_len)?;
+    let mut text = Vec::with_capacity(text_len);
+    std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(stream), &mut text).ok()?;
+    (text.len() == text_len).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_blob_packs_and_unpacks_with_its_big_endian_header() {
+        let text = b"{\n[\"nTimeElapsed\"] = 3.000000,\n}\n";
+        let blob = pack_save_blob(text).unwrap();
+        assert_eq!(&blob[0..4], &[0, 0, 0, 1]);
+        assert_eq!(u32::from_be_bytes(blob[8..12].try_into().unwrap()) as usize, text.len());
+        assert_eq!(&blob[12..14], &[0x78, 0xDA]);
+        assert_eq!(unpack_save_blob(&blob).as_deref(), Some(&text[..]));
+        let mut wrong = blob.clone();
+        wrong[3] = 2;
+        assert_eq!(unpack_save_blob(&wrong), None, "a version other than 1 is no save");
+        let mut short = blob;
+        short[11] ^= 1;
+        assert_eq!(unpack_save_blob(&short), None, "a text length the stream does not give is no save");
+    }
     use crate::save::{parse, PROFILE_SIZE};
 
     /// The same eight vendored fixtures the reader uses — see `crate::save`'s `ALL_SAVES` and
