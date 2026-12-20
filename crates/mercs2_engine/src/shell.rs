@@ -307,7 +307,7 @@ impl Shell {
         if SKIP_BUTTONS.iter().any(|b| self.held.contains(b)) {
             self.movies.skip(self.host.borrow_mut().widgets());
         }
-        self.movies.advance(self.host.borrow_mut().widgets(), dt)?;
+        self.movies.advance(self.host.borrow_mut().widgets())?;
         self.step_startup(dt)?;
         for (_, command, argument) in self.flash.take_commands() {
             if command.starts_with("Sound.") {
