@@ -42,7 +42,15 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("Init", lua.create_function(move |_, _config: Option<mercs2_luac::rt::Table>| { h.borrow_mut().report_init(); Ok(()) })?)?;
     let h = host.clone();
-    b.real("SetDelay", lua.create_function(move |_, secs: f32| { h.borrow_mut().report_set_delay(secs); Ok(()) })?)?;
+    // `Report.SetDelay(faction, seconds)` (`0x5E0920`): the faction's guid first (`0x59FF50`; none answers nil), then
+    // the seconds (`0x59F780`, 15 when absent: `[0xB977CC]`).
+    b.real("SetDelay", lua.create_function(move |_, (faction, secs): (mercs2_luac::rt::Value, Option<f32>)| {
+        if !matches!(faction, mercs2_luac::rt::Value::LightUserData(_)) {
+            return Ok(());
+        }
+        h.borrow_mut().report_set_delay(secs.unwrap_or(15.0));
+        Ok(())
+    })?)?;
     let h = host.clone();
     b.real("Completed", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| { h.borrow_mut().report_finish(true); Ok(()) })?)?;
     let h = host.clone();
