@@ -56,6 +56,41 @@ pub struct ShellSave {
     pub contract: String,
 }
 
+/// The front end's state the exe keeps in globals for the whole process, so a leave's front end finds what the
+/// first one left: the session holds it ([`GameScriptHost::shell_latches`]) and hands it on to the next one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShellLatches {
+    /// `[0xCFE3A9]`, what `Sys.PlayIntroMovies` answers: the startup config's `PlayIntroMovies` until a game
+    /// load clears it (`0x4BC6D0` step 1, `0x4BC744`).
+    pub play_intro_movies: bool,
+    /// `[0x1175A7C]`: the first load's wait is over. The startup config writes `[0xCFE3AA] == 0` there
+    /// (`0x4C3170`); the shell update sets it after `[0xB97744]` seconds (`0x4B8E16`).
+    pub first_load_done: bool,
+    /// `[0x1175A6C]`: the pad that pressed start; below 0 the shell update looks for one (`0x4B8E55`). 0 in the
+    /// image and in every capture; -1 only from the message box arms `0x615D34` / `0x616129`.
+    pub start_pad: i32,
+    /// `[0x1175FB8]`: the sign-in, 4 once the sign-in check `0x6154B0` ran (`0x61551F`, `0x615435`); 0 in the image.
+    pub signin: u32,
+    /// `[0x1175FBC]`: the push's tail sent `startShell` (`0x617307`); the unloading's enter clears it (`0x4BB045`).
+    pub start_shell_sent: bool,
+}
+
+impl ShellLatches {
+    /// The image's static values: `[0xCFE3A9]` 1, the others 0.
+    pub const IMAGE: ShellLatches = ShellLatches { play_intro_movies: true, first_load_done: false, start_pad: 0, signin: 0, start_shell_sent: false };
+
+    /// The process's values at boot: the image's under what the startup config wrote.
+    pub fn at_boot(config: &crate::startup_config::StartupConfig) -> ShellLatches {
+        ShellLatches {
+            play_intro_movies: config.play_intro_movies(),
+            first_load_done: config.byte(0x1175A7C).unwrap_or(0) != 0,
+            start_pad: config.dword(0x1175A6C).map_or(0, |p| p as i32),
+            signin: 0,
+            start_shell_sent: false,
+        }
+    }
+}
+
 /// How far the movie's startup has gone. The order is retail's: `FUN_004B8D60` starts the movie on
 /// the shell state's first frame and ignores the controller for its first four seconds; pressing
 /// start runs the profile manager (`FUN_006154B0`, then `FUN_00635CF0`), whose last state, after two
@@ -140,9 +175,8 @@ impl Shell {
     /// Boot the shell from `wads`, the last mounted first, with `saves` newest first. `data_file` is a
     /// file in the install's `data` folder: its `Movies` folder holds the movies, and `Mercs2.ini`
     /// beside the folder holds the options and whether this is a first run (when no movie skips).
-    /// `play_intro_movies` is the byte `[0xCFE3A9]` `Sys.PlayIntroMovies` answers: the startup config's
-    /// `PlayIntroMovies` until a game load clears it (`0x4BC6D0` step 1, `0x4BC744`).
-    pub fn open(wads: &[String], saves: Vec<ShellSave>, data_file: &str, play_intro_movies: bool) -> Result<Shell, String> {
+    /// `latches` are the process's front-end globals ([`ShellLatches`]): the boot's, or those the play session left.
+    pub fn open(wads: &[String], saves: Vec<ShellSave>, data_file: &str, latches: ShellLatches) -> Result<Shell, String> {
         let movies = movies_dir(data_file)?;
         let first_run = first_run(data_file)?;
         let mut flash = FlashStage::open(wads, "english")?;
@@ -156,7 +190,7 @@ impl Shell {
         // Before any script runs: `Sound.OpenStreamFile` names its files relative to the game folder.
         let game_dir = crate::paths::game_dir_from(data_file).ok_or_else(|| format!("{data_file} is in no game folder, so stream files have nothing to resolve against"))?;
         host.borrow_mut().set_game_dir(game_dir);
-        host.borrow_mut().set_play_intro_movies(play_intro_movies);
+        host.borrow_mut().set_shell_latches(latches);
         // Before any script runs: the display the widgets are placed on is the configured one.
         host.borrow_mut().set_display(crate::ini::back_buffer(data_file)?).map_err(|e| format!("shell display: {e}"))?;
         // Before any script runs: the intros start as `ShellBootstrap` loads.
@@ -206,49 +240,88 @@ impl Shell {
                     for (name, value) in crate::flash::PLATFORM_CALLS {
                         self.call(name, &[Value::Str(value.into())])?;
                     }
-                    self.call("firstTimeLoad", &[Value::Bool(true)])?;
-                    self.startup = Startup::FirstLoad(0.0);
+                    // 0x4B8D9E: firstTimeLoad([0x1175A7C] == 0); with the first load over its wait is passed (0x4B8DC6)
+                    let done = self.host.borrow().shell_latches().first_load_done;
+                    self.call("firstTimeLoad", &[Value::Bool(!done)])?;
+                    self.startup = if done { Startup::PressStart } else { Startup::FirstLoad(0.0) };
                 }
             }
             Startup::FirstLoad(held) if held + dt >= FIRST_LOAD_SECONDS => {
                 self.call("firstTimeLoad", &[Value::Bool(false)])?;
+                self.latch(|l| l.first_load_done = true);
                 self.startup = Startup::PressStart;
             }
             Startup::FirstLoad(held) => self.startup = Startup::FirstLoad(held + dt),
             Startup::PressStart => {
                 if self.host.borrow_mut().widgets().take_signin() {
+                    // 0x6154B0: the sign-in becomes 4 (0x61551F), disableSave(false), then 0x615330's EnableUsingFakeProfile
+                    self.latch(|l| l.signin = 4);
                     self.call("disableSave", &[Value::Bool(false)])?;
                     self.call("EnableUsingFakeProfile", &[Value::Bool(false)])?;
                     self.startup = Startup::SigningIn(0.0);
                 }
             }
             Startup::SigningIn(held) if held + dt >= SIGNIN_SECONDS => {
+                // The profile manager's last sign-in state (0x635F4F): clearSaveGames(true), 0x6176F0's
+                // ProfilesComplete(1), then the push 0x616CC0 (0x635FB0) and its tail
                 self.call("clearSaveGames", &[Value::Bool(true)])?;
                 self.call("ProfilesComplete", &[Value::Number(1.0)])?;
-                self.call("disableManageSaves", &[Value::Bool(false)])?;
-                self.call("disableOnline", &[Value::Bool(false)])?;
-                for (index, save) in self.saves.clone().into_iter().enumerate() {
-                    self.call(
-                        "addSaveGame",
-                        &[
-                            Value::Number(index as f64 + 1.0),
-                            Value::Str(save.date.into()),
-                            Value::Number(save.character as f64),
-                            Value::Number(save.cash as f64),
-                            Value::Number(save.fuel as f64),
-                            Value::Str(save.play_time.into()),
-                            Value::Str(save.contract.into()),
-                            Value::Bool(false),
-                            Value::Number(0.0),
-                            Value::Bool(false),
-                        ],
-                    )?;
+                let reply = self.host.borrow_mut().signin_profile_push().ok_or("the profile manager's push 0x616CC0: the shell's host holds no options")?;
+                let strings = self.flash.strings();
+                for (name, args) in reply.invokes {
+                    let args = args.into_iter().map(|a| crate::flash::value_of(a, &strings)).collect::<Result<Vec<_>, _>>()?;
+                    self.call(name, &args)?;
                 }
-                self.call("startShell", &[Value::Bool(true)])?;
+                for line in reply.unported {
+                    println!("[unported] {line}");
+                }
+                self.push_tail()?;
                 self.startup = Startup::Running;
             }
             Startup::SigningIn(held) => self.startup = Startup::SigningIn(held + dt),
             Startup::Running => {}
+        }
+        Ok(())
+    }
+
+    /// The process globals as the front end leaves them for the session it starts.
+    pub fn latches(&self) -> ShellLatches {
+        self.host.borrow().shell_latches()
+    }
+
+    fn latch(&self, f: impl FnOnce(&mut ShellLatches)) {
+        let mut l = self.host.borrow().shell_latches();
+        f(&mut l);
+        self.host.borrow_mut().set_shell_latches(l);
+    }
+
+    /// The push's tail `0x6172C1..0x617386` on the front end. `[0x1175FE4]` is 0 in every capture, so the save list
+    /// `0x617390` (native `0x4F1446`) runs: a row per save. `startShell(true)` goes when `[0x1175FBC]` is clear and
+    /// `[[0x1175CDC]+0x61]` is set, which the mount of the `shell` level sets (`0x4BFABB`); it sets `[0x1175FBC]`.
+    /// `autoContinue`'s arm needs `[0x1175A73]`, which the image holds 0 and whose two writers store 0 (`0x6139B9`,
+    /// `0x617371`), so it is never taken.
+    fn push_tail(&mut self) -> Result<(), String> {
+        for (index, save) in self.saves.clone().into_iter().enumerate() {
+            self.call(
+                "addSaveGame",
+                &[
+                    Value::Number(index as f64 + 1.0),
+                    Value::Str(save.date.into()),
+                    Value::Number(save.character as f64),
+                    Value::Number(save.cash as f64),
+                    Value::Number(save.fuel as f64),
+                    Value::Str(save.play_time.into()),
+                    Value::Str(save.contract.into()),
+                    Value::Bool(false),
+                    Value::Number(0.0),
+                    Value::Bool(false),
+                ],
+            )?;
+        }
+        if !self.host.borrow().shell_latches().start_shell_sent {
+            self.latch(|l| l.start_shell_sent = true);
+            self.call("startShell", &[Value::Bool(true)])?;
+            println!("[unported] 0x0061731C the push's tail: on startShell's answer, [0x1175FDF] and 0x630E30([0x1176018]) choose 0x614050(1, 0) (slot 0x245EA98) (owner: profile and saves); nothing runs");
         }
         Ok(())
     }
