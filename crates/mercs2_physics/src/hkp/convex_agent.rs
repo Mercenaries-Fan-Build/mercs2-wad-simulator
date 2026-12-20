@@ -199,7 +199,7 @@ pub fn create(inp: &AgentInput) -> ConvexAgent {
 /// full path. entry[2] = np afterwards (`0x9019FA`).
 pub fn process(inp: &AgentInput, agent: &mut ConvexAgent, sep: &mut Vec4, output: &mut ProcessOutput, mgr: &mut dyn ContactMgr) {
     if inp.quality.use_continuous_physics != 0 {
-        panic!("0x90156B: quality info +0x10 = {} takes the continuous branch FUN_0091AAC0, which is not ported", inp.quality.use_continuous_physics);
+        super::narrowphase::unported_continuous("0x90156B", "the continuous branch FUN_0091AAC0", "the agent takes the discrete process");
     }
     let dt1 = inp.dist_at_t1;
     if inp.quality.manifold_tim_distance < dt1 && agent.cache.flags & WELD_FORCED == 0 {
