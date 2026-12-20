@@ -2430,10 +2430,13 @@ impl GameScriptHost {
             (Some(world), Some(ch)) => {
                 let world = world.borrow();
                 let held = if seated { mercs2_combat::inventory::vehicle_weapon(&world, ch) } else { mercs2_combat::inventory::primary_weapon(&world, ch) };
+                let held = match mercs2_combat::firing::slot_key(held, &|e| self.guids.borrow().key_of(e)) {
+                    0 => None,
+                    key => held.map(|w| (w, key)),
+                };
                 match held {
                     None => Weapon::None,
-                    Some(w) => {
-                        let key = self.guids.borrow().key_of(w).ok_or_else(|| format!("GuiReticleUpdate: the held weapon {w:?} has no key"))?;
+                    Some((w, key)) => {
                         let stream = self.stream().ok_or("GuiReticleUpdate: 0x5EF6AA reads the weapon's WeaponScatter row, and no streaming world is attached")?;
                         let scatter = stream.borrow().weapon_scatter_row(key)?.map(|s| (s.min, s.max));
                         let projectile = world
