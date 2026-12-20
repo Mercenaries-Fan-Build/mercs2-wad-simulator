@@ -3983,13 +3983,20 @@ impl EngineHost for GameScriptHost {
         let mut a = self.audio.borrow_mut();
         if wave { a.load_wave_bank(name, None) } else { a.load_sound_bank(name, None) }
     }
-    fn sound_unload_bank(&mut self, name: &str) -> bool {
-        self.audio.borrow_mut().unload_bank(name, None)
+    fn sound_unload_bank(&mut self, name: &str, wave: bool) -> bool {
+        let kind = if wave { crate::audio::banks::BankKind::Wave } else { crate::audio::banks::BankKind::Sound };
+        self.audio.borrow_mut().unload_bank(name, kind, None)
     }
     fn sound_bank_op_with_callback(&mut self, name: &str, wave: bool, load: bool, callback: u32) -> bool {
         let kind = if wave { crate::audio::banks::BankKind::Wave } else { crate::audio::banks::BankKind::Sound };
         let mut a = self.audio.borrow_mut();
-        if load { a.load_bank_with_callback(name, kind, callback) } else { a.unload_bank(name, Some(callback)) }
+        if load {
+            a.load_bank_with_callback(name, kind, callback)
+        } else {
+            // `0x602880` queues the callback whether or not a slot was held.
+            a.unload_bank(name, kind, Some(callback));
+            true
+        }
     }
     fn sound_take_bank_callbacks(&mut self) -> Vec<u32> {
         self.audio.borrow_mut().banks.drain_callbacks()
