@@ -860,7 +860,7 @@ const UNPORTED_CONSTANT: &[(&str, u32)] = &[
     ("Sys.GetPlatform", 0x5E_6390), ("Sys.GetForceNewGame", 0x5E_67E0),
     ("Sys.HaveActiveProfile", 0x5E_6590), ("Sys.RumbleEnabled", 0x5E_6010), ("Sys.YAxisInverted", 0x5E_60F0),
     ("Sys.NoHud", 0x5C_0340), ("Sys.PlayIntroMovies", 0x5E_5F80), ("Sys.GetVersion", 0x5E_6680),
-    ("Sys.GetShellCode", 0x5E_6720), ("Sys.IsFinalConfig", 0x5E_65C0), ("Sys.GetAssetRequestMax", 0x5E_53B0),
+    ("Sys.GetShellCode", 0x5E_6720), ("Sys.IsFinalConfig", 0x5E_65C0),
     ("Sys.GetCharacterTemplate", 0x5E_5190), ("Sys.LTIGetPrecacheBypass", 0x5E_4F70), ("Player.GetCamera", 0x5D_AFF0),
     ("Player.GetCameraXZHeading", 0x5D_AB50), ("_GuiInternal.GetWidgetHighlightId", 0x5B_6FB0), ("_GuiInternal.GetWidgetDownId", 0x5B_7010),
     ("_GuiInternal.GetImageClockElapsed", 0x5B_7AA0), ("_GuiInternal.GetWidgetViewport", 0x5B_6610), ("ObjectState.GetLinkGuid", 0x5D_2DE0),
