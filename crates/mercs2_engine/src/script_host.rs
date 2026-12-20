@@ -206,12 +206,8 @@ pub struct GameScriptHost {
     sounds: crate::sound_events::SoundTranslator,
     /// What the engine models read this frame, by vehicle.
     engine_readings: HashMap<u32, crate::audio::vehicle_engine::Reading>,
-    /// The clip-event queue's records (`0x1211B70`, 256 slots) waiting for the translator's drain
-    /// ([`GameScriptHost::post_clip_events`]).
-    clip_events: Vec<mercs2_anim::graph::QueuedClipEvent>,
     /// The surface under each character a `sound_surface` event of this frame names, read before the drain.
     ground_surfaces: HashMap<u32, u32>,
-    clip_events_full_logged: bool,
     /// The `VehicleEngines` table: the name the scripts have loaded, and the table once read.
     vehicle_engines_wanted: Option<String>,
     vehicle_engines: Option<mercs2_formats::vehicle_engines::VehicleEngines>,
@@ -1300,9 +1296,7 @@ impl GameScriptHost {
             ai_channel,
             sounds: Default::default(),
             engine_readings: HashMap::new(),
-            clip_events: Vec::new(),
             ground_surfaces: HashMap::new(),
-            clip_events_full_logged: false,
             vehicle_engines_wanted: None,
             vehicle_engines: None,
             sound_tables_wanted: [None, None],
@@ -1975,8 +1969,8 @@ impl GameScriptHost {
         while self.weapon_events.consume(self.sound_channel, &mut rec) == 1 {
             sounds.weapon_event(rec[0], &*self, &mut audio.borrow_mut(), &mut rng.borrow_mut());
         }
-        // The clip-event queue's records: every record carries the translator's mask bit in retail, so all are drained.
-        let clips = std::mem::take(&mut self.clip_events);
+        // The clip-event queue's records for the translator's bit (5).
+        let clips = game.clip_events.take(crate::subscriber_queue::CLIP_SOUND);
         self.ground_surfaces.clear();
         for e in clips.iter().filter(|e| e.a == mercs2_formats::hash::pandemic_hash_m2("sound_surface")) {
             if let Some(at) = self.position_of(u64::from(e.guid)) {
@@ -2700,22 +2694,6 @@ impl GameScriptHost {
         if self.weapon_events.post(rec) == mercs2_core::broadcast::Posted::Full && !self.weapon_events_full_logged {
             self.weapon_events_full_logged = true;
             println!("[weapon] event queue 0x01271990 full (0x400 records): dropped {rec:08X?}");
-        }
-    }
-
-    /// `0x67BE70` for the sound translator's mask bit: the clip events a sampler queued, in order, for the next
-    /// [`Self::update_sound_events`]. The queue holds 256 records (`0x1211B70`); a full one drops the push, as retail does,
-    /// and the first drop is logged.
-    pub fn post_clip_events(&mut self, events: &[mercs2_anim::graph::QueuedClipEvent]) {
-        for e in events {
-            if self.clip_events.len() >= mercs2_anim::graph::CLIP_EVENT_QUEUE_CAPACITY {
-                if !self.clip_events_full_logged {
-                    self.clip_events_full_logged = true;
-                    println!("[sound] clip-event queue 0x1211B70 full (0x100 records): dropped 0x{:08X} 0x{:08X}", e.a, e.b);
-                }
-                return;
-            }
-            self.clip_events.push(*e);
         }
     }
 
