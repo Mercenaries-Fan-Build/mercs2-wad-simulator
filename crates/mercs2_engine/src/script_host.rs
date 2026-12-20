@@ -41,17 +41,15 @@ use crate::script::{EngineHost, ScriptHost};
 /// a coordinate: the flow yields marker NAMES, which `CreatePlayerCharacter` resolves through
 /// `Pg.GetGuidByName` against live world entities.
 ///
-/// Retail's `Pg.LoadGame` (`FUN_005D7D30` → `FUN_005A4510`) hands `LoadSingleton` the table its save
-/// loader makes of the payload, a `return { … }` Lua chunk
-/// ([`docs/reverse_engineer/save_serialize_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/save_serialize_code_map.md) §1, §2.1); the boot does the same with
-/// [`payload`](Self::payload), so every manager's `LoadSingleton` reads exactly what its
-/// `SaveSingleton` wrote.
+/// Retail's `Pg.LoadGame("InitialSaveData")` (`0x5D7D30` → `0x5A4520`) with a profile loaded unpacks the
+/// profile's save (`[0x1176054]+0x470`) and hands `LoadSingleton` the table its `return { … }` chunk makes
+/// ([`docs/reverse_engineer/save_serialize_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/save_serialize_code_map.md) §1, §2.1);
+/// the save manager ([`crate::save_manager`]) holds [`packed`](Self::packed) for it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BootSaveState {
-    /// The Lua chunk the boot loads into the save table: `"return "` and the decompressed
-    /// `SaveSingleton` payload (a bare `{ … }`), as `FUN_005A4520` writes `s_return_00BB464C` into the
-    /// buffer ahead of the inflated stream.
-    pub payload: Vec<u8>,
+    /// The `.profile`'s packed save from `0x45C`: the `htonl` header and the zlib stream of the
+    /// `SaveSingleton` text (a bare `{ … }`).
+    pub packed: Vec<u8>,
     /// `tSaveData.tRetryLocations`, decoded — the active contract's retry-checkpoint marker(s). Present
     /// ONLY for a save taken mid-contract; a between-contracts (PMC hub) save omits it. The master
     /// script's `LoadSingleton` (`vz/xQ!L.lua:645-652`) branches on it from the payload; it is decoded
@@ -76,9 +74,8 @@ impl BootSaveState {
     pub fn from_profile(profile: &mercs2_formats::save::Profile) -> Result<BootSaveState, String> {
         let table = profile.decompress_lua()?;
         let state = mercs2_formats::save::parse_save_state(&String::from_utf8_lossy(&table))?;
-        let payload = [b"return ".as_slice(), &table].concat();
         Ok(BootSaveState {
-            payload,
+            packed: profile.raw_bytes()[mercs2_formats::save_write::OFF_BLOB_VERSION..].to_vec(),
             retry_locations: state.retry_locations,
             upgrade: profile.upgrade_index,
             costume: profile.costume_index,
@@ -289,6 +286,20 @@ pub struct GameScriptHost {
     /// `[0xED4574]+0x18`: the frames left in which the keyboard writes the menu actions 25..34 instead of the ini
     /// actions (`0x4FA768`); the states that read menus set it to 2 ([`Self::menu_keys`]).
     menu_key_frames: u32,
+    /// `[0x1175F2F]`: `ChangeShellState` (`0x5C3740`) writes it, the shell's enter sets it (`0x4B8B3E`), its exit
+    /// clears it (`0x4B8CE9`); the pump reads it at its start (`0x4C09CC`).
+    shell_state: bool,
+    /// The unloading state (vtable `0xBB01B4`): its step `+8`, seconds `+0xC` and frames `+0x10`.
+    unloading: Unloading,
+    /// `[0x1175A7D]`: `Pg.ResetSingletonDone` (`0x5D4BE0`) sets it; the unloading's third step clears it.
+    reset_singleton_done: bool,
+    /// `[0x1175A94]`: the unloading's 13th step asks RunFrame's device reset with 1; RunFrame answers 2 at its next
+    /// start (`0x630F02..0x630F26`), and the 14th step waits for that.
+    device_reset: u32,
+    /// The play session asked to leave for the front end: the `shell` state was entered (`0x4BBEA5`).
+    front_end_requested: bool,
+    /// `[0x1175B38]`: the mission to skip to (`Sys.SetSkipMission`); `[0xD002B9]` is whether it is empty.
+    skip_mission: String,
     /// `[0x1176120]`: the player whose PDA widget `SetPlayerPDAWidget` (`0x5BA500`) last set, cleared by a 0 widget.
     pda_player: Option<u64>,
     /// `[0xED5578]`: the road graph the GPS asks for routes ([`crate::gps`]).
@@ -351,6 +362,8 @@ pub struct GameScriptHost {
     /// NEW GAME. This is the single input that picks the master script's boot branch, so it is also what
     /// decides the hero's start position. See [`BootSaveState`] and [`run_boot_flow`].
     boot_save_state: Option<BootSaveState>,
+    /// The save manager `[0x1175F30]`: the retry save and the flags of the last load.
+    save: crate::save_manager::SaveManager,
     /// Seat transitions whose `ObjectInSeat` fires on the next pump: `(occupant, vehicle, seat, action)`.
     /// Deferred because `Vehicle.Enter` is called FROM Lua, so firing inline would reenter the host
     /// mid-borrow.
@@ -1333,6 +1346,12 @@ impl GameScriptHost {
             paused: false,
             pda_state_left: false,
             menu_key_frames: 0,
+            shell_state: false,
+            unloading: Unloading::default(),
+            reset_singleton_done: false,
+            device_reset: 0,
+            front_end_requested: false,
+            skip_mission: String::new(),
             pda_player: None,
             road_graph: mercs2_ai::road_graph::RoadGraph::default(),
             gps_sends: Vec::new(),
@@ -1360,6 +1379,7 @@ impl GameScriptHost {
             // No save until one is picked: a bare host boots the NEW-GAME branch, like the retail
             // engine with no profile to restore.
             boot_save_state: None,
+            save: crate::save_manager::SaveManager::default(),
             pending_seat_events: Vec::new(),
             door_ring,
             door_controller_category,
@@ -1634,6 +1654,9 @@ impl GameScriptHost {
         player.profile.upgrade = upgrade;
         player.profile.costume = costume;
         drop(player);
+        // The profile manager's load (`0x634196`) marks the save manager; the save is the profile's `+0x470`.
+        self.save.profile_loaded = save.is_some();
+        self.save.profile_save = save.as_ref().map(|s| s.packed.clone());
         self.boot_save_state = save;
     }
 
@@ -1651,6 +1674,42 @@ impl GameScriptHost {
     /// The immediate exit `0x53AD30` of `rider` ([`EngineHost::vehicle_exit`]).
     pub fn exit_now(&mut self, rider: u32) -> bool {
         <Self as EngineHost>::vehicle_exit(self, u64::from(rider))
+    }
+
+    /// `[0x1175B38]`, the mission to skip to.
+    fn skip_mission(&self) -> &str {
+        &self.skip_mission
+    }
+
+    /// Whether the play session has entered the `shell` state since the last call: the unloading's end
+    /// (`0x4BBEA5`), after which the front end takes over.
+    pub fn take_front_end_request(&mut self) -> bool {
+        std::mem::take(&mut self.front_end_requested)
+    }
+
+    /// `0x5A4440`, the reset a loaded save runs before its `LoadSingleton`: each joined player's character
+    /// leaves its seat at once (`0x53AD30(+0x20, 1)`), and a player in survival mode (`+0x180`) leaves it
+    /// (`+0x180 = 0`, `+0x198 = 1`).
+    pub fn load_reset(&mut self) {
+        println!("[unported] 0x005A444F load reset: 0x58EF80 on [0x1175E54], [0xED27D0] and [0xED27C4] to 0, 0x4D7420 (the tables at 0x16D16FC), 0x4DC700 ([0x11766B8..0x11766D5]), 0x4BBFC0, 0x4A4020 (the records of [0x1175A30]), 0x70F290 (the five camera owners of [0x11761B0]) (owners unassigned)");
+        let characters: Vec<(u64, u64)> = self.player_mut().roster.iter().filter(|p| p.is_joined()).map(|p| (p.guid, p.character)).collect();
+        for (player, character) in characters {
+            if let Ok(rider) = u32::try_from(character) {
+                self.exit_now(rider);
+            }
+            let left = self.player_mut().roster.by_guid_mut(player).is_some_and(|p| {
+                let on = p.survival.enabled;
+                if on {
+                    p.survival.enabled = false;
+                    p.survival.secondary = true;
+                }
+                on
+            });
+            if left {
+                println!("[unported] 0x005A44EB load reset: the camera [[0xE7ADFC]+0x104]+0x190 takes the player's +0x190 at +0x34 (owner: camera)");
+            }
+        }
+        println!("[unported] 0x005A44FF load reset: 0x531360 (slot 0x28F9000) and [0x1175A10] vtable +0x24 (owners unassigned)");
     }
 
     /// The link events the host's entrance enters posted since the last call.
@@ -4187,6 +4246,12 @@ impl EngineHost for GameScriptHost {
 
     // ===== Sys engine-config store (Set* ↔ Get* real roundtrips). =====
     fn sys_request_game_state(&mut self, state: &str) {
+        // `0x5E4AF0`: while the current state is `unloading` every request is dropped, and while it is
+        // `unloadshell` a request for `shell`; both still answer true.
+        let current = self.play_state.as_ref().map(|(s, _, _)| pandemic_hash_m2(s));
+        if current == Some(STATE_UNLOADING) || (current == Some(STATE_UNLOADSHELL) && pandemic_hash_m2(state) == STATE_SHELL) {
+            return;
+        }
         // Queue the requested state; the resident pump services it (fires Event.GameStateChange) so the
         // MrxState world-load chain advances (Loading → WaitForGame → GlobalEnter → … → GlobalExit).
         // The name is hashed without case (`0x005E4AF0`); `loading`'s enter shows the loading screen.
@@ -5370,6 +5435,61 @@ impl EngineHost for GameScriptHost {
         self.apply_options(reply);
         Ok(())
     }
+    fn lti_change_shell_state(&mut self, on: bool) {
+        // Off also clears the hover's highlight id `[0x1176034]` (`0x5C3764`), which the port answers as 0 already.
+        if on && !self.shell_state {
+            println!("[unported] 0x006270A0 ChangeShellState(true): the widgets' cursor hover test (vtable +0x44, the highlight id [0x1176034]) (owner: gui widgets)");
+        }
+        self.shell_state = on;
+    }
+    fn save_retry_positions(&mut self) {
+        // Each local player (`+0x30` not -1, `+0x58` 0): his character's place by GetTransform `0x665AF0`, zeros
+        // when it has none, into `+0x148..+0x150`.
+        let players: Vec<(u64, u64)> = self.player_mut().roster.iter().filter(|p| p.is_local()).map(|p| (p.guid, p.character)).collect();
+        for (player, character) in players {
+            let at = self.position_of(character).unwrap_or([0.0; 3]);
+            if let Some(p) = self.player_mut().roster.by_guid_mut(player) {
+                p.retry_position = Some(at);
+            }
+        }
+    }
+    fn store_retry_save(&mut self, blob: Vec<u8>) -> bool {
+        self.save.store_retry(blob)
+    }
+    fn save_game_profile(&mut self, name: &str) -> bool {
+        // `0x5A41A8`: a profile save runs only with `[0x1175CDC]+0x63` set, through `0x5A4250` into `+0x470` and the
+        // disk write `0x24EF560`; the answer is true either way unless that save fails.
+        println!("[unported] 0x005A41A8 Pg.SaveGame({name:?}): the profile save (owner: profile and saves); answered true");
+        true
+    }
+    fn load_game_source(&mut self, name: &str) -> Option<Vec<u8>> {
+        if name.eq_ignore_ascii_case("retry") && self.net.borrow().mode == NetMode::Server {
+            println!("[unported] 0x006C75B0 Pg.LoadGame(retry) on a server: the network manager's retry message (owner: network)");
+        }
+        match self.save.load_source(name) {
+            crate::save_manager::LoadSource::Packed(save) => mercs2_formats::save_write::unpack_save_blob(&save),
+            crate::save_manager::LoadSource::Raw => Some(Vec::new()),
+            crate::save_manager::LoadSource::None => None,
+        }
+    }
+    fn load_game_reset(&mut self) {
+        self.load_reset();
+    }
+    fn load_is_retry(&self) -> bool {
+        self.save.load_is_retry
+    }
+    fn reset_singleton_done(&mut self) {
+        self.reset_singleton_done = true;
+    }
+    fn sys_set_skip_mission(&mut self, name: &str) {
+        self.skip_mission = name.to_string();
+    }
+    fn sys_skip_mission(&self) -> String {
+        self.skip_mission.clone()
+    }
+    fn net_quit_game(&mut self) {
+        println!("[unported] 0x005C6D90 Net.QuitGame: the session's quit (event 5 through 0x4BDE40, drained by the session 0x6B4BB0) (owner: network)");
+    }
     fn options_call(&mut self, name: &str, arg: Option<String>) -> Result<(), String> {
         let options = self.options.as_mut().ok_or_else(|| format!("LTILibName.{name}: no options loaded"))?;
         let reply = options.call(name, arg.as_deref())?;
@@ -5502,21 +5622,6 @@ fn bind_resident(sh: ScriptHost, host: Rc<RefCell<GameScriptHost>>) -> Option<Sc
 /// ([`level_script_host`]) boots the script named after the level.
 pub const CORPUS_VZ_MASTER_SCRIPT: &str = "xQ!L";
 
-/// Publish the host's [`BootSaveState`] as the Lua global `__boot_save_state`: the table its payload
-/// loads to, which is what retail's `Pg.LoadGame` hands `xQ!L.LoadSingleton(tSaveData)`. Returns
-/// whether a save was published (`false` = new game, and the global is set to `nil` so `Pg.LoadGame`
-/// answers false).
-fn install_boot_save_state(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) -> mercs2_script::mercs2_luac::rt::Result<bool> {
-    let lua = sh.lua();
-    let Some(save) = host.borrow().boot_save_state().cloned() else {
-        lua.globals().set("__boot_save_state", mercs2_script::mercs2_luac::rt::Value::Nil)?;
-        return Ok(false);
-    };
-    let table: mercs2_script::mercs2_luac::rt::Table = lua.load(&save.payload).set_name("@save").eval()?;
-    lua.globals().set("__boot_save_state", table)?;
-    Ok(true)
-}
-
 /// Run the **real vanilla boot Lua flow** through the resident host (bisect against the pmc_bb
 /// `[lua]` trace). `MrxBootstrap.Start()` (mrxbootstrap.lua:14) imports the resident modules
 /// (MrxPlayer/MrxPmc/MrxState/MrxUtil/…), registers the GUI-loaded + local-player-joined callbacks, and
@@ -5542,8 +5647,8 @@ fn install_boot_save_state(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) 
 /// | `tSaveData.tRetryLocations` set (**resume mid-contract**) | the save's checkpoint marker(s), `_bLoadIntoWorld` | resume in the world at the checkpoint; NOT the PMC (a pre-PMC / in-progress save) |
 /// | `tSaveData ~= nil`, no `tRetryLocations` (**resume at hub**) | `{"Pmc_Entry1", "Pmc_Entry2"}`, `_bPmcRequired = true` | the PMC HQ entrance |
 ///
-/// This function's job is only to answer `Pg.LoadGame` truthfully from [`GameScriptHost::boot_save_state`]
-/// and let the branch run. It does **not** call `MrxPlayer.SetSpawnLocations` itself: doing that (with
+/// `Pg.LoadGame` answers from the save manager ([`crate::save_manager`]), which holds the boot's
+/// profile save ([`GameScriptHost::set_boot_save_state`]); this function lets the branch run. It does **not** call `MrxPlayer.SetSpawnLocations` itself: doing that (with
 /// `<contract>_Start1`) would overwrite the master script's answer a few lines after it is computed,
 /// and every New Game would start inside the PMC interior.
 ///
@@ -5940,6 +6045,16 @@ pub fn service_play_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, 
     };
     {
         let mut h = host.borrow_mut();
+        // `0x4C09CC..0x4C09E9`: with `[0x1175F2F]` set the keyboard writes the menu actions (`+0x18 = 2`); the
+        // `+0x88 = 1` beside it is not held by the port's input record.
+        if h.shell_state {
+            h.menu_key_frames = 2;
+        }
+        // RunFrame's start (`0x630F02..0x630F26`): the unloading's device-reset request 1 is answered 2.
+        if h.device_reset == 1 {
+            println!("[unported] 0x00630F0B the device reset the unloading asks for (0x74CC80, [0xDFC2F8] vtable +4/+0xC/+8) (owner: render)");
+            h.device_reset = 2;
+        }
         if h.play_state.is_none() && std::mem::take(&mut h.streaming_wait_done) {
             h.pending_game_states.insert(0, "ingame".to_string());
         }
@@ -5963,6 +6078,7 @@ pub fn service_play_states(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, 
         Some(STATE_PAUSE) => pause_update(host),
         Some(STATE_PDA) => pda_update(host),
         Some(STATE_INGAME) => ingame_update(host),
+        Some(STATE_UNLOADING) => unloading_update(host, dt),
         _ => {}
     }
     let mut h = host.borrow_mut();
@@ -5988,6 +6104,9 @@ const STATE_PDA: u32 = 0xFA62_754E;
 /// `pandemic_hash_m2("shell")` (vtable `0xBB00B8`) and `pandemic_hash_m2("lobby")` (vtable `0xBB0208`).
 const STATE_SHELL: u32 = 0x51BF_F7B1;
 const STATE_LOBBY: u32 = 0x9AC5_91FB;
+/// `pandemic_hash_m2("unloading")` (vtable `0xBB01B4`) and `pandemic_hash_m2("unloadshell")` (vtable `0xBB01D0`).
+const STATE_UNLOADING: u32 = 0x7D0B_162C;
+const STATE_UNLOADSHELL: u32 = 0x20BC_86EA;
 /// `cmp [list+8], 0x40; jg`: the GUI's queue takes an event while it holds no more than this many.
 const GUI_QUEUE_CAP: usize = 0x40;
 /// The pad's start button, `BUTTON_SYS1`.
@@ -6042,6 +6161,114 @@ struct Ask {
     /// `[0x1175FD8]`: a box up with a higher one stays.
     priority: i32,
     last: bool,
+}
+
+/// The unloading state's own fields: its step `+8` (1 at the enter, 17 once it has asked for the shell), the
+/// seconds `+0xC` and the frames `+0x10` the update counts (`0x4BB24C..0x4BB25E`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Unloading {
+    step: u32,
+    seconds: f32,
+    frames: u32,
+}
+
+/// The unloading state's update `0x4BB230`: its steps (the jump table `0x4BBED4`) take the play session down and
+/// end by asking for `shell`, or `unloadshell` while a mission to skip to is set (`[0x1175B38]`, `0x4BBE62`).
+fn unloading_update(host: &Rc<RefCell<GameScriptHost>>, dt: f32) {
+    let mut h = host.borrow_mut();
+    h.unloading.seconds += dt;
+    h.unloading.frames += 1;
+    let client = h.net.borrow().mode == NetMode::Client;
+    let u = h.unloading;
+    match u.step {
+        1 => {
+            if client {
+                println!("[unported] 0x004BB29D unloading step 1: a client's leave message 0x4BDDA0 (owner: network)");
+            }
+            h.unloading.step = 2;
+        }
+        2 => {
+            if client {
+                println!("[unported] 0x004BB2C6 unloading step 2: a client waits on 0x6CDAA0 (owner: network)");
+            }
+            h.unloading.step = 3;
+        }
+        3 => {
+            // `0x4BB2EC`: on with the loading screen up (`[0x1175FB0]+0x30`), or after 2 s (`[0xB92874]`), when the
+            // screen is forced (`0x60B2F0`). The port's loading screen is up from the enter.
+            println!("[unported] 0x004BB323 unloading step 3: the GUI's viewport flags, [0x117634C]+4, the movie 0x608590, 0x4BC530, 0x4BBFC0, the posts 0x4BDF80 (owners: gui, movies, unassigned)");
+            h.reset_singleton_done = false;
+            h.device_reset = 0;
+            if h.skip_mission().is_empty() {
+                println!("[unported] 0x004BB3B6 unloading step 3: the session events 5 and 4 through 0x4BDE40 (owner: network)");
+            }
+            h.save.unloading = true;
+            h.unloading.step = 4;
+        }
+        4 => {
+            // `0x4BB42E`: waits for the scripts' `Pg.ResetSingletonDone`.
+            if !h.reset_singleton_done {
+                return;
+            }
+            println!("[unported] 0x004BB45A unloading step 4: the client's save flags of [0x1176054], the master script's release 0x872F80 (owners: profile and saves, scripts)");
+            h.unloading.step = 5;
+        }
+        5 => {
+            // `0x4BB4A2`: waits for `[0x11759AC]` (no writer in the unpacked image) and an idle stream manager.
+            println!("[unported] 0x004BB4A2 unloading step 5: the wait on [0x11759AC] and the stream manager's queues, then 0x531360, 0x4A3FB0 (owners: streaming, unassigned)");
+            h.unloading.step = 6;
+        }
+        6..=10 => {
+            const STEPS: [u32; 5] = [0x4BB4E9, 0x4BB59B, 0x4BB625, 0x4BB6CB, 0x4BB934];
+            println!("[unported] 0x{:08X} unloading step {}: the play session's objects go with the session (the leave drops the world)", STEPS[(u.step - 6) as usize], u.step);
+            h.unloading.step += 1;
+        }
+        11 => {
+            // `0x4BBC47`: waits for the delete queue `0x4F2C30` to empty.
+            h.unloading.step = 12;
+        }
+        12 => {
+            println!("[unported] 0x004BBC6D unloading step 12: the movie wait 0x601CB0 and the GUI's [0x1175FB0]+4, [0xE7ADFC]+0x108 (owners: movies, gui)");
+            h.unloading.seconds = 0.0;
+            h.unloading.frames = 0;
+            h.unloading.step = 13;
+        }
+        13 => {
+            // `0x4BBCC7`: after 6 frames.
+            if u.frames <= 6 {
+                return;
+            }
+            println!("[unported] 0x004BBCD1 unloading step 13: 0x4C4920, 0x481BF0, 0x631D00, 0x43E110, 0x60AE10, 0x60E450, 0x619B50, 0x615970, 0x4C17B0 (owners: unassigned)");
+            h.unloading.step = 14;
+            h.device_reset = 1;
+        }
+        14 => {
+            // `0x4BBDA0`: RunFrame's device reset answers 2.
+            if h.device_reset != 2 {
+                return;
+            }
+            h.device_reset = 0;
+            h.unloading.seconds = 0.0;
+            h.unloading.frames = 0;
+            h.unloading.step = 15;
+        }
+        15 => {
+            // `0x4BBDE1`: after 1 frame or 0.5 s (`[0xBBB99C]`).
+            if u.frames <= 1 && u.seconds <= 0.5 {
+                return;
+            }
+            println!("[unported] 0x004BBDFC unloading step 15: 0x4B87A0(0, 0) (owner: unassigned)");
+            h.unloading.step = 16;
+        }
+        16 => {
+            // `0x4BBE1D`: the required assets (`0x4C29C0`) until none is pending (`[0x1175CDC]+0x54`).
+            println!("[unported] 0x004BBE1D unloading step 16: the required-asset pass 0x4C29C0 and [0xDFC2F8]+0x2B94 (owners: streaming, render)");
+            h.unloading.step = 17;
+            let next = if h.skip_mission().is_empty() { "shell" } else { "unloadshell" };
+            h.pending_game_states.push(next.to_string());
+        }
+        _ => {}
+    }
 }
 
 /// `[0x1175FBE]` open, `[0x1175FC0..0x1175FD8]` the question and the hash of its name, `[0x1175FE4]` which
@@ -6117,6 +6344,17 @@ fn state_enter(host: &Rc<RefCell<GameScriptHost>>, state: &str) {
             h.paused = true;
             println!("[unported] 0x004BD7EC pda enter: [[0x1175F7C]+0x32] = 1 (owner: input)");
         }
+        // The unloading's enter `0x4BB030`: the loading screen shows (`0x60AFA0`), the step is 1, the time stops.
+        STATE_UNLOADING => {
+            h.loading_screen = Some(true);
+            h.unloading = Unloading { step: 1, seconds: 0.0, frames: 0 };
+            h.paused = true;
+            println!("[unported] 0x004BB045 unloading enter: [0x1175A78] = 0, the profile manager's latch [0x1175FBC] = 0, the records of [0xED1D08] and [0xED1D0C] = 1 (owners: profile and saves, network)");
+        }
+        // The shell's enter in play is the session's end: the front end takes over (`0x4BBEA5` asked for it).
+        STATE_SHELL => {
+            h.front_end_requested = true;
+        }
         _ => {}
     }
 }
@@ -6143,6 +6381,12 @@ fn state_exit(host: &Rc<RefCell<GameScriptHost>>, state: &str) {
             h.paused = false;
             h.pda_state_left = true;
         }
+        // The unloading's exit `0x4BB0A0`: the time runs, the loading screen closes (`0x60B290`).
+        STATE_UNLOADING => {
+            h.paused = false;
+            h.loading_screen = Some(false);
+            println!("[unported] 0x004BB0A3 unloading exit: [0xED1D08] records, [0x1175FB0]+0xD/+0x10, the viewports' flags, [0x1175CDC]+0x62, the level and master names from [0x1175AF8] / [0x1175BB8] (owners: network, gui)");
+        }
         // The shell's exit `0x4B8CD0` (vtable `0xBB00B8`), the lobby's `0x4BD100` (`0xBB0208`) and the exit
         // `0x4BDC20` of state `0xED87E746` (`0xBB03F4`) end alike: a finder's widget, or none, is dropped.
         STATE_SHELL | STATE_LOBBY | 0xED87_E746 => {
@@ -6151,7 +6395,9 @@ fn state_exit(host: &Rc<RefCell<GameScriptHost>>, state: &str) {
                 h.profile_widget_found = true;
             }
             if pandemic_hash_m2(state) == STATE_SHELL {
-                println!("[unported] 0x004B8CE1 shell exit: [0x1175F2F] and [0x1175A8D] to 0, the pads' restore 0x4FB600, the profile manager's save close 0x634070 (owners: input, profile and saves)");
+                h.shell_state = false;
+                h.paused = false;
+                println!("[unported] 0x004B8D02 shell exit: the pads' restore 0x4FB600, the profile manager's save close 0x634070 (owners: input, profile and saves)");
             }
         }
         _ => {}
@@ -6237,8 +6483,9 @@ pub fn run_gui(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>) {
 
 fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: &str) {
     println!("[world] ===== vanilla boot Lua flow: MrxBootstrap.Start() =====");
-    // Publish the save (or nothing) for the `Pg.LoadGame` seam below to hand to `LoadSingleton`.
-    let resuming = install_boot_save_state(sh, host).unwrap_or_else(|e| boot_stop(format_args!("the save's payload: {e:?}")));
+    let resuming = host.borrow().boot_save_state().is_some();
+    // `[0x1175B78]`, the name `Pg.LoadGame` / `Pg.SaveGame` call the master's `LoadSingleton` / `SaveSingleton` by.
+    EngineHost::sys_set_master_script_name(&mut *host.borrow_mut(), master);
     println!(
         "[world] boot branch: {}",
         if resuming {
@@ -6259,34 +6506,8 @@ fn start_boot_flow(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, master: 
     // (MrxBootstrap, MrxPlayer, MrxPmc, …) runs in its pass, and its Init is the real boot:
     // MrxBootstrap.Start() registers the callbacks, the master decides the spawn markers, and the
     // player-joined path spawns the hero (CreatePlayerCharacter → Pg.GetGuidByName →
-    // Object.GetPosition → Pg.Spawn).
-    let module = master.to_ascii_lowercase();
-    let src = format!(
-        "-- The engine's save-restore role. Retail `Pg.LoadGame(sName)` reads the profile and hands it to\n\
-         -- the master script's LoadSingleton; returning false means \"no save\", which is the signal Init\n\
-         -- uses to call LoadSingleton(nil) itself (the NEW GAME branch). We must call LoadSingleton from\n\
-         -- INSIDE this call, because Init only sets `_bNewSession = true` around it -- and LoadSingleton\n\
-         -- checks that flag to decide between MrxPlayer.SetSpawnLocations (a fresh spawn) and\n\
-         -- `_tTeleportLocations` (moving an already-live hero).\n\
-         Pg.LoadGame = function(sName)\n\
-           local tSave = __boot_save_state\n\
-           if not tSave then return false end\n\
-           local M = _MODULES[\"{module}\"]\n\
-           if not (M and M.LoadSingleton) then return false end\n\
-           M.LoadSingleton(tSave)\n\
-           return true\n\
-         end\n\
-         -- The master's Init is the real boot: SetHandleStateTransitions(false) +\n\
-         --   MrxBootstrap.Start(_AttemptGameplaySetup) + MrxState.EnableFade(false) + MrxPlayer.Reset +\n\
-         --   Pg.LoadGame -> LoadSingleton -> _LoadLayers -> MrxLayerManager.Add -> the layer streaming the\n\
-         --   pump completes (Pg.LoadLayer callback) -> _AttemptGameplaySetup static/dynamic ->\n\
-         --   MrxPlayer.Start (spawn) + _CompleteGameplaySetup (act staging). `MrxBootstrap._GuiLoaded`\n\
-         --   fires from MrxGuiManager.CreateGui once the join has built the player's GUI\n\
-         --   (mrxguimanager.lua:75-79, via SetLoadingCompleteCallback).\n",
-    );
-    if let Err(e) = sh.exec(&src, "@boot_flow") {
-        boot_stop(format_args!("boot flow seam: {e}"));
-    }
+    // Object.GetPosition → Pg.Spawn). The master's Init calls `Pg.LoadGame("InitialSaveData")`, which hands
+    // `LoadSingleton` the profile's save from inside the call (`0x5A47E0`), while Init holds `_bNewSession`.
     // The stepper's request holds `gamebootstrap`'s one reference (the new-game capture: `+0x12` = 1,
     // and no script's DEPS names it).
     if let Err(e) = sh.add_script_ref("gamebootstrap").and_then(|()| sh.queue_script("gamebootstrap")) {
@@ -8071,6 +8292,49 @@ mod tests {
         assert!(handler_errors.iter().any(|(_, m, _)| m.contains("timer fails")), "{handler_errors:?}");
     }
 
+    /// `ChangeShellState(true)` (`0x5C3740`) makes the pump (`0x4C09CC`) hand the keyboard's menu actions to the
+    /// input record every frame; `false` stops it after the frames already given.
+    #[test]
+    fn change_shell_state_turns_the_menu_keys_on_in_the_pump() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = resident_script_host(host.clone()).expect("resident host starts");
+        service_play_states(&sh, &host, true, 1.0 / 60.0);
+        assert!(!host.borrow_mut().menu_keys(), "no menu keys before");
+        sh.exec("LTILibName.ChangeShellState(true)", "@t").unwrap();
+        service_play_states(&sh, &host, true, 1.0 / 60.0);
+        assert!(host.borrow_mut().menu_keys(), "the pump gives the menu keys");
+        sh.exec("LTILibName.ChangeShellState(false)", "@t").unwrap();
+        for _ in 0..3 {
+            host.borrow_mut().menu_keys();
+        }
+        service_play_states(&sh, &host, true, 1.0 / 60.0);
+        assert!(!host.borrow_mut().menu_keys(), "off: no more");
+    }
+
+    /// `unloading` (`0x4BB030` / `0x4BB230`): requests made while it is current are dropped (`0x5E4AF0`); it waits on
+    /// `Pg.ResetSingletonDone`, on 6 frames and on RunFrame's device answer, then asks for `shell` and play leaves.
+    #[test]
+    fn the_unloading_steps_end_in_the_shell() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = resident_script_host(host.clone()).expect("resident host starts");
+        sh.exec(r#"Sys.SetSkipMission("") Sys.RequestGameState("unloading")"#, "@t").unwrap();
+        service_play_states(&sh, &host, true, 1.0 / 60.0);
+        assert!(host.borrow().paused(), "the unloading stops the time");
+        assert_eq!(host.borrow().loading_screen(), Some(true), "and shows the loading screen");
+        sh.exec(r#"Sys.RequestGameState("ingame")"#, "@t").unwrap();
+        for _ in 0..20 {
+            service_play_states(&sh, &host, true, 1.0 / 60.0);
+        }
+        assert!(!host.borrow_mut().take_front_end_request(), "the reset of the scripts is waited for");
+        assert_eq!(host.borrow().play_state.as_ref().map(|s| s.0.clone()), Some("unloading".to_string()), "ingame was dropped");
+        sh.exec("Pg.ResetSingletonDone()", "@t").unwrap();
+        for _ in 0..30 {
+            service_play_states(&sh, &host, true, 1.0 / 60.0);
+        }
+        assert!(host.borrow_mut().take_front_end_request(), "the shell ends play");
+        assert!(!host.borrow().paused(), "the unloading's exit lets the time run");
+    }
+
     /// `messageQuitGame` (`0x6168F0` → `0x615680`) asks through `onlineMessage` on the menu's widget the profile
     /// manager holds (`0x636280(widget, 0)`), and through `onlineError` on a widget the shell finder gave it
     /// (`+0xA865`); `messageButton` closes box `0x10` (`0x615A10`); while it is up start does not leave the pause.
@@ -8296,18 +8560,19 @@ mod tests {
         assert_eq!(host.borrow().hero_position(), Some([3794.0, 451.0, -3911.0]));
     }
 
-    /// `install_boot_save_state` publishes the table the save's own payload loads to — and publishes
-    /// **nothing** for a new game, because "no save" is the signal that picks the new-game branch.
+    /// `Pg.LoadGame("InitialSaveData")` (`0x5A4520`) hands the master's `LoadSingleton` the table the profile's
+    /// own save loads to, and answers false for a new game, which picks the new-game branch. The load clears
+    /// the profile mark (`0x5A456F`), so a second load is a new game's.
     #[test]
-    fn boot_save_state_publishes_the_saves_own_table() {
+    fn the_initial_load_hands_load_singleton_the_saves_own_table() {
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
         let Some(sh) = resident_script_host(host.clone()) else {
             return eprintln!("[skip] decompiled Lua corpus not present");
         };
+        EngineHost::sys_set_master_script_name(&mut *host.borrow_mut(), "Master");
+        sh.exec("_MODULES.master = { LoadSingleton = function(t) __boot_save_state = t end }", "@t").unwrap();
 
-        // New game: the global is nil and the installer reports "not resuming".
-        assert!(!install_boot_save_state(&sh, &host).unwrap(), "no save = new game");
-        sh.exec("assert(__boot_save_state == nil, 'a new game must publish no save table')", "@t").unwrap();
+        sh.exec("assert(Pg.LoadGame('InitialSaveData') == false, 'no save = new game') assert(__boot_save_state == nil)", "@t").unwrap();
 
         // A hub save (Jen, after the PMC takeover): the flow tables as `SaveSingleton` wrote them,
         // including the in-progress PmcJob001's own save blob, and no `tRetryLocations`, so
@@ -8315,7 +8580,7 @@ mod tests {
         let hub = fixture_save("auto_6A447BF8.profile");
         assert!(hub.retry_locations.is_empty(), "a hub save carries no retry locations");
         host.borrow_mut().set_boot_save_state(Some(hub));
-        assert!(install_boot_save_state(&sh, &host).unwrap(), "a save = resume");
+        sh.exec("assert(Pg.LoadGame('InitialSaveData') == true, 'a save = resume') assert(Pg.LoadIsRetry() == false)", "@t").unwrap();
         sh.exec(
             "local s = __boot_save_state\n\
              assert(s, 'save table must be published')\n\
@@ -8327,15 +8592,42 @@ mod tests {
             "@t",
         )
         .unwrap();
+        sh.exec("__boot_save_state = nil assert(Pg.LoadGame('InitialSaveData') == false and __boot_save_state == nil, 'the mark is spent')", "@t").unwrap();
 
         // A mid-contract save (Chris, before the takeover): `tRetryLocations` is the save's checkpoint
         // marker array, so `LoadSingleton` takes its in-world checkpoint branch instead of `Pmc_Entry1`.
         host.borrow_mut().set_boot_save_state(Some(fixture_save("Chris Jacobs_6A499ED6.profile")));
-        assert!(install_boot_save_state(&sh, &host).unwrap(), "a mid-contract save = resume");
         sh.exec(
-            "local s = __boot_save_state\n\
+            "assert(Pg.LoadGame('InitialSaveData') == true, 'a mid-contract save = resume')\n\
+             local s = __boot_save_state\n\
              assert(s, 'save table must be published')\n\
              assert(s.tRetryLocations[1] == 'PmcCon001_Start1', 'checkpoint marker carried, 1-based')",
+            "@t",
+        )
+        .unwrap();
+    }
+
+    /// `Pg.SaveGame("retry")` (`0x5A4050`) packs the master's `SaveSingleton()` into the retry buffer; `Pg.LoadGame("retry")`
+    /// sets `Pg.LoadIsRetry` and hands `LoadSingleton` that table back. With no retry save the load answers false.
+    #[test]
+    fn the_retry_save_goes_round_through_the_master_script() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let Some(sh) = resident_script_host(host.clone()) else {
+            return eprintln!("[skip] decompiled Lua corpus not present");
+        };
+        EngineHost::sys_set_master_script_name(&mut *host.borrow_mut(), "Master");
+        sh.exec(
+            "_MODULES.master = { SaveSingleton = function() return { nTimeElapsed = 3, tLayerData = { 'vz_state_vzacon001' } } end,\n\
+                                 LoadSingleton = function(t) tGot = t end }",
+            "@t",
+        )
+        .unwrap();
+        sh.exec("assert(Pg.LoadGame('retry') == false and Pg.LoadIsRetry() == true, 'no retry save yet')", "@t").unwrap();
+        sh.exec("assert(Pg.SaveGame('retry') == true)", "@t").unwrap();
+        sh.exec(
+            "assert(Pg.LoadGame('retry') == true and Pg.LoadIsRetry() == true)\n\
+             assert(tGot.nTimeElapsed == 3 and tGot.tLayerData[1] == 'vz_state_vzacon001')\n\
+             assert(Pg.LoadGame('InitialSaveData') == false and Pg.LoadIsRetry() == false)",
             "@t",
         )
         .unwrap();
@@ -10476,7 +10768,8 @@ end
 
             // THE difference from the new-game test: a save is installed, so `Pg.LoadGame` answers true.
             let save = retail_resume_save();
-            let save_zone_count = mercs2_formats::save::parse_save_state(&String::from_utf8_lossy(&save.payload))
+            let text = mercs2_formats::save_write::unpack_save_blob(&save.packed).expect("the save's packed text unpacks");
+            let save_zone_count = mercs2_formats::save::parse_save_state(&String::from_utf8_lossy(&text))
                 .expect("the save's payload decodes")
                 .transit_zones
                 .len();
