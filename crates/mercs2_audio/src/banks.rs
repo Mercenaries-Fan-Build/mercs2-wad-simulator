@@ -415,20 +415,18 @@ impl BankManager {
         }
     }
 
-    /// `Sound.UnloadSoundBank`/`UnloadBankWithCallback`: request an unload (`FUN_00602880`) of every slot of this
-    /// name, whatever its owner (the exe's unload matches the name hash only).
-    pub fn unload(&mut self, name: &str, callback: Option<CallbackId>) -> bool {
-        let hash = pandemic_hash_m2(name);
-        let mut keys: Vec<SlotKey> = self.slots.keys().filter(|(h, _)| *h == hash).copied().collect();
-        keys.sort();
-        // One callback per unload request: it rides on the first of the bank's slots.
-        for (i, key) in keys.iter().enumerate() {
-            if let Some(s) = self.slots.get_mut(key) {
+    /// `Sound.UnloadSoundBank`/`UnloadBankWithCallback`: request an unload (`FUN_00602880`) of the slot of this
+    /// name and kind, whatever its owner. The request's callback is queued at once, slot or not (`0x602E90`).
+    /// Returns whether a slot was held.
+    pub fn unload(&mut self, name: &str, kind: BankKind, callback: Option<CallbackId>) -> bool {
+        self.fired.extend(callback);
+        match self.slots.get_mut(&(pandemic_hash_m2(name), kind)) {
+            Some(s) => {
                 s.state = LoadState::Unloading;
-                s.callbacks = if i == 0 { callback.into_iter().collect() } else { Vec::new() };
+                true
             }
+            None => false,
         }
-        !keys.is_empty()
     }
 
     /// Release completion for an `Unloading` slot — removes it, fires its callbacks.
