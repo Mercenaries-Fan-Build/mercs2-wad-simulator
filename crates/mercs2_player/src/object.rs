@@ -226,6 +226,12 @@ pub struct PlayerObject {
     /// (PPC strings 7507–7533); `PgPlayerPDAMapMode @825666a8` has a decompiled body in
     /// [`docs/mercs2-pdb-analysis/gui-hud.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/mercs2-pdb-analysis/gui-hud.md?plain=1#L244). **No name is invented here.**
     pub mode: PlayerMode,
+    /// `+0x65` — out of the play area (`0x6A4DD0` sets it, `0x6A4D20` clears it).
+    pub boundary_out: bool,
+    /// `+0x68` — seconds out of the play area, the boundary timer `0x6A4F20` counts.
+    pub boundary_time: f32,
+    /// `+0x388` / `+0x389` — the warning and out states the boundary callback last heard (`0x2477F50`).
+    pub boundary_reported: (bool, bool),
     /// `+0x1B4` — cinematic-mode **counter** (not a flag): `InCinematicMode` is
     /// `0x005DC146 cmp dword [eax+0x1b4], 0`. **H**.
     pub cinematic_depth: i32,
@@ -335,6 +341,9 @@ impl Default for PlayerObject {
             character: 0,
             control_source: 0,
             mode: PlayerMode::default(),
+            boundary_out: false,
+            boundary_time: 0.0,
+            boundary_reported: (false, false),
             cinematic_depth: 0,
             // Retail's input pair is enabled until a script disables it; the shipped load-state flow
             // (`mrxstate.lua:105,149`) disables then re-enables around loads, so the resting state
