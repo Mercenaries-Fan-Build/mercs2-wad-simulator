@@ -126,6 +126,87 @@ impl LineShape {
         }
         count & 1 == 1
     }
+
+    /// `Pg.GetLineRegionPoints`'s lists (`FUN_005D7160`): the x and the z of each point, `None` for 2 points or fewer
+    /// (`0x5D725F`). With `invert` the frame of [`Self::invert_frame`] goes in after the point it starts from; a shape
+    /// the frame cannot be made for gives its points alone (`0x5D7259`).
+    pub fn lua_point_lists(&self, invert: bool) -> Option<(Vec<f32>, Vec<f32>)> {
+        if self.points.len() <= 2 {
+            return None;
+        }
+        let frame = if invert { self.invert_frame() } else { None };
+        let (mut xs, mut zs) = (Vec::new(), Vec::new());
+        for (i, p) in self.points.iter().enumerate() {
+            if let Some((at, f)) = &frame {
+                if *at == i {
+                    xs.extend(f.iter().map(|q| q[0]));
+                    zs.extend(f.iter().map(|q| q[1]));
+                }
+            }
+            xs.push(p[0]);
+            zs.push(p[1]);
+        }
+        if let Some((at, f)) = &frame {
+            if *at == self.points.len() {
+                xs.extend(f.iter().map(|q| q[0]));
+                zs.extend(f.iter().map(|q| q[1]));
+            }
+        }
+        Some((xs, zs))
+    }
+
+    /// `FUN_005D6E90`: the seven points that turn the region into the world outside it. From the point of least z (the
+    /// first under 4096, `[0xBB903C]`) down to z -4096 (`[0xBEAC8C]`), round the ±4096 square on the side the outline
+    /// runs (the first x that differs after that point, else before it: falling x is +1, rising -1) and back; it goes
+    /// in after that point. `None` when no point is under 4096 or every x is the same.
+    pub fn invert_frame(&self) -> Option<(usize, [[f32; 2]; 7])> {
+        const FAR: f32 = 4096.0;
+        const NEAR: f32 = -4096.0;
+        let pts = &self.points;
+        let mut low = FAR;
+        let mut at = None;
+        for (i, p) in pts.iter().enumerate() {
+            if low > p[1] {
+                low = p[1];
+                at = Some(i);
+            }
+        }
+        let at = at?;
+        let mut dir: i32 = 0;
+        let mut prev = pts[at][0];
+        for p in &pts[at + 1..] {
+            if prev > p[0] {
+                dir = 1;
+            } else if p[0] > prev {
+                dir = -1;
+            }
+            if dir != 0 {
+                break;
+            }
+            prev = p[0];
+        }
+        if dir == 0 {
+            let mut later = pts[at][0];
+            for p in pts[..at].iter().rev() {
+                if later > p[0] {
+                    dir = -1;
+                } else if p[0] > later {
+                    dir = 1;
+                }
+                if dir != 0 {
+                    break;
+                }
+                later = p[0];
+            }
+        }
+        if dir == 0 {
+            return None;
+        }
+        let d = dir as f32;
+        let (x, z) = (pts[at][0], pts[at][1]);
+        let frame = [[x, NEAR], [d * FAR, NEAR], [d * FAR, FAR], [d * NEAR, FAR], [d * NEAR, NEAR], [x, NEAR], [x, z]];
+        Some((at + 1, frame))
+    }
 }
 
 #[cfg(test)]
@@ -171,5 +252,29 @@ mod tests {
         b.truncate(b.len() - 1);
         assert!(points(&b).is_err());
         assert!(points(&[2, 0]).is_err());
+    }
+
+    /// The vz capture's `BoundaryIntro` (`b_dr_vz_shape_points.txt`): its lowest point is the last, so the frame goes
+    /// after it, and the x before it is smaller (rising toward it), so the frame runs on the -x side first.
+    #[test]
+    fn the_inverted_lists_frame_the_world_after_the_lowest_point() {
+        let pts = [
+            [-1380.5635, 2052.3108],
+            [-1100.9775, 2349.0537],
+            [-1105.7427, 3392.768],
+            [-2061.672, 3363.058],
+            [-2024.0717, 2280.288],
+            [-1733.2983, 2017.4644],
+        ];
+        let s = LineShape::place(2, &pts, 0.0, 0.0);
+        let (xs, zs) = s.lua_point_lists(false).unwrap();
+        assert_eq!(xs, pts.iter().map(|p| p[0]).collect::<Vec<_>>());
+        assert_eq!(zs.len(), 6);
+        let (xs, zs) = s.lua_point_lists(true).unwrap();
+        assert_eq!(xs[6..], [-1733.2983, -4096.0, -4096.0, 4096.0, 4096.0, -1733.2983, -1733.2983]);
+        assert_eq!(zs[6..], [-4096.0, -4096.0, 4096.0, 4096.0, -4096.0, -4096.0, 2017.4644]);
+        assert!(LineShape::place(2, &pts[..2], 0.0, 0.0).lua_point_lists(true).is_none(), "two points");
+        let flat = LineShape::place(2, &[[1.0, 0.0], [1.0, 5.0], [1.0, 9.0]], 0.0, 0.0);
+        assert_eq!(flat.lua_point_lists(true).unwrap().0, vec![1.0, 1.0, 1.0], "no frame without an x that differs");
     }
 }
