@@ -79,13 +79,23 @@ pub struct GameRuntime {
     melee_logged: std::collections::BTreeSet<u32>,
 }
 
-/// What the master tick's slot at `0x4C98E4` is handed ([`GameRuntime::tick`]'s `after_owners`, inside the physics step
-/// after the owner updates): the Havok world and its game side, the ECS world, the players, the gameplay systems, and the
-/// hand-offs already logged once.
+/// The places in the master tick `0x4C9740`, inside the physics step, at which [`GameRuntime::tick`]'s `slots` is called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameSlot {
+    /// `0x4C98E4`: the melee object's tick, after the owner updates (`0x4C98AA`), before the seat pump (`0x4C990C`).
+    Melee,
+    /// `0x4C9939`: the animation pass `0x6955D0` → `0x694D80` → `0x694070` (its knock reader, then its transition reader),
+    /// after the HumanStateMachine's reader (`0x4C9916`), before the frame's logging readers and the pump's second call
+    /// (`0x4C9C5B`).
+    Animation,
+}
+
+/// What a [`FrameSlot`] is handed: the Havok world and its game side, the ECS world, the players, the gameplay systems,
+/// and the hand-offs already logged once.
 pub struct AfterOwners<'a> {
     pub havok: &'a mut mercs2_physics::hkp::HavokWorld,
     pub game: &'a mut crate::havok::HavokGame,
-    pub ecs: &'a World,
+    pub ecs: &'a mut World,
     pub player: &'a mercs2_player::PlayerWorld,
     pub gameplay: &'a GameplaySystems,
     pub logged: &'a mut std::collections::BTreeSet<u32>,
@@ -116,7 +126,7 @@ fn melee_tick(c: &mut AfterOwners<'_>, host: &crate::script_host::GameScriptHost
     if clips.is_empty() && requests.is_empty() {
         return;
     }
-    let ecs = c.ecs;
+    let ecs: &World = c.ecs;
     let out = {
         let mut w = crate::melee::EngineMelee {
             ecs,
@@ -144,6 +154,10 @@ fn melee_tick(c: &mut AfterOwners<'_>, host: &crate::script_host::GameScriptHost
         if !c.game.ai_ring.post(*m) {
             eprintln!("[melee] the AI message ring dropped {{0x{:08X}, 0x{:08X}, 0}}", m[0], m[1]);
         }
+    }
+    for k in &out.knocks {
+        println!("[melee] knock 0x{:08X} force {} dir {:?} at {:?}", k.guid, k.force, k.dir, k.point);
+        c.game.knock_queue.post(*k);
     }
     for d in &out.damage {
         println!("[melee] damage 0x{:08X} amount {} by 0x{:08X} class {}", d.guid, d.amount, d.words_18[0], d.class());
@@ -175,6 +189,71 @@ fn melee_tick(c: &mut AfterOwners<'_>, host: &crate::script_host::GameScriptHost
         if c.logged.insert(*address) {
             println!("[unported] {line}");
         }
+    }
+}
+
+/// The animation pass's `0x694070` in the master tick's slot `0x4C9939` ([`FrameSlot::Animation`]):
+/// 1. its knock reader (the knock queue's bit 1, `0x2463624`): each record to `0x696C20`, the struck man's bone controllers'
+///    `+0x3C`, of which only his RagdollController's does something (`0x6919A0`, [`crate::ragdoll::Ragdolls::knock`],
+///    with the up of his transform `0x665AF0`); an object that is no human has no RagdollController (INFERRED);
+/// 2. its transition reader ([`crate::spawn::drain_transitions`]), and for each record his RagdollController's `+0x34`
+///    ([`crate::ragdoll::transition`]);
+/// 3. the RagdollControllers' update `0x691390` (its added gravity `0x691EE0` and kept shove `0x6920B0`, called after the
+///    transitions in the hit's frame: `hits_calls.tsv` of `melee/hero_bash_knock_hits` `1219_223830`),
+///    [`crate::ragdoll::Ragdolls::impulses`].
+fn animation_slot(c: &mut AfterOwners<'_>, stream: Option<&RefCell<crate::game_world::StreamingWorld>>, guids: &Rc<RefCell<mercs2_core::GuidMap>>, dt: f32) {
+    animation_transitions(c, stream, guids);
+    c.game.ragdolls.impulses(c.havok, dt);
+}
+
+fn animation_transitions(c: &mut AfterOwners<'_>, stream: Option<&RefCell<crate::game_world::StreamingWorld>>, guids: &Rc<RefCell<mercs2_core::GuidMap>>) {
+    use mercs2_core::glam::{Quat, Vec3};
+    while let Some(r) = c.game.knock_queue.pop(crate::subscriber_queue::KNOCK_ANIM) {
+        let entity = guids.borrow().entity_of(r.guid);
+        if !entity.is_some_and(|e| c.ecs.get::<&crate::spawn::HumanAnimationControllerNEW>(e).is_ok()) {
+            continue;
+        }
+        let up = guids.borrow().scene(r.guid).map_or(Vec3::Y, |s| Quat::from_array(s.quat) * Vec3::Y);
+        c.game.ragdolls.knock(&r, up);
+    }
+    let t = match crate::spawn::drain_transitions(c.ecs, &mut c.game.transition_queue) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("[anim] the transition reader 0x694070: {e}");
+            return;
+        }
+    };
+    for &(guid, yaw) in &t.turns {
+        let actor = guids.borrow().entity_of(guid).and_then(|e| c.ecs.get::<&crate::physics::hkp::character::HumanPhysicsActor>(e).ok().map(|a| (*a).clone()));
+        if let Some(actor) = actor {
+            c.game.turn_human(c.havok, &actor, yaw);
+        }
+    }
+    let mut unported: Vec<(u32, u32)> = t.unported.into_iter().flat_map(|(g, a)| a.into_iter().map(move |a| (g, a))).collect();
+    unported.sort_unstable();
+    for (guid, a) in unported {
+        if c.logged.insert(a) {
+            let what = crate::spawn::UNPORTED_IN_UPDATE.iter().find(|u| u.0 == a).map_or("(no entry)", |u| u.1);
+            println!("[unported] 0x{a:08X} human 0x{guid:08X}: the transition reader reached it, {what}; the reader goes on");
+        }
+    }
+    if t.ragdolls.is_empty() {
+        return;
+    }
+    let Some(stream) = stream else {
+        c.game.note_unported("0x691CE0: a transition with no streaming world to build a ragdoll from".to_string());
+        return;
+    };
+    if let Err(e) = crate::ragdoll::load_template(c.game, stream) {
+        c.game.note_unported(format!("0x43D800: no ragdoll is built: {e}"));
+        return;
+    }
+    let entity_of = |guid: u32| guids.borrow().entity_of(guid);
+    let mut skeleton = |guid: u32| stream.borrow_mut().soldier_skeleton(guid);
+    let records = |guid: u32| crate::spawn::instance_pose_records(guids, guid);
+    let mut reads = crate::ragdoll::Reads { entity_of: &entity_of, skeleton: &mut skeleton, records: &records };
+    for guid in t.ragdolls {
+        crate::ragdoll::transition(c.ecs, c.game, c.havok, guid, &mut reads);
     }
 }
 
@@ -590,15 +669,15 @@ impl GameRuntime {
     ///
     /// `frame` is what the weapon tick reads from the rest of the game ([`Self::frame`]).
     ///
-    /// `after_owners` is the master tick's slot at `0x4C98E4` (the melee object's tick, `0x4C98E4`..`0x4C98F3`): after the
-    /// owner updates (`0x4C98AA`), before the seat pump (`0x4C990C`).
+    /// `slots` is called at each [`FrameSlot`] inside the physics step: [`FrameSlot::Melee`] after the owner updates,
+    /// [`FrameSlot::Animation`] after the HumanStateMachine's reader.
     pub fn tick(
         &mut self,
         world: &mut World,
         player: &mut mercs2_player::PlayerWorld,
         frame: &crate::combat::GameplayFrame,
         dt: f32,
-        after_owners: &mut dyn FnMut(&mut AfterOwners<'_>) -> Result<(), String>,
+        slots: &mut dyn FnMut(FrameSlot, &mut AfterOwners<'_>) -> Result<(), String>,
     ) {
         // The water clock first. The master tick `FUN_004C9740` waits at `0x4C9847` on the done flag
         // `0x014A2780` of frame-graph node 1, whose job `0x0E` is `0xE4FBF71F` (`0x46A2F0` → `0x46A8B0` →
@@ -628,15 +707,18 @@ impl GameRuntime {
         // link events.
         let guids = self.gameplay.guids().clone();
         let (gameplay, logged, player) = (&self.gameplay, &mut self.melee_logged, &*player);
-        let mut seat_pump = |havok: &mut mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, world: &World| -> Result<(), String> {
-            after_owners(&mut AfterOwners { havok, game: &mut *game, ecs: world, player, gameplay, logged: &mut *logged })?;
+        let mut seat_pump = |havok: &mut mercs2_physics::hkp::HavokWorld, game: &mut crate::havok::HavokGame, world: &mut World| -> Result<(), String> {
+            slots(FrameSlot::Melee, &mut AfterOwners { havok: &mut *havok, game: &mut *game, ecs: &mut *world, player, gameplay, logged: &mut *logged })?;
             crate::riding::seat_pump(game, world, &guids.borrow()).map_err(|e| format!("[riding] {e}"))?;
-            // The HumanStateMachine's event reader (0x4F90C0 at 0x4C9916, after the seat pump), then the AI message
-            // ring's logging readers (DEPARTURE: all here, not at their own places in the frame; they only log).
-            let g = guids.borrow();
-            let crate::havok::HavokGame { ai_ring, transition_queue, .. } = game;
-            crate::spawn::hsm_ring_reader(world, ai_ring, transition_queue, &|k| g.entity_of(k)).map_err(|e| format!("[anim] {e}"))?;
-            ai_ring.drain_logging_readers()?;
+            // The HumanStateMachine's event reader (0x4F90C0 at 0x4C9916, after the seat pump).
+            {
+                let g = guids.borrow();
+                let crate::havok::HavokGame { ai_ring, transition_queue, .. } = &mut *game;
+                crate::spawn::hsm_ring_reader(world, ai_ring, transition_queue, &|k| g.entity_of(k)).map_err(|e| format!("[anim] {e}"))?;
+            }
+            slots(FrameSlot::Animation, &mut AfterOwners { havok, game: &mut *game, ecs: world, player, gameplay, logged: &mut *logged })?;
+            // The AI message ring's logging readers (DEPARTURE: all here, not at their own places in the frame; they only log).
+            game.ai_ring.drain_logging_readers()?;
             Ok(())
         };
         crate::havok::step(&mut self.havok, &mut self.havok_game, world, &crate::riding::Waters { water: &self.water }, dt, &mut seat_pump).unwrap_or_else(|e| panic!("[havok] {e}"));
@@ -922,12 +1004,15 @@ impl GameRuntime {
             // The damage flags the scripts set ride on the entities the applier reads (`Object.SetInvincible` / `SetUnkillable`).
             host.sync_damage_flags(&mut world.borrow_mut());
             let host: &crate::script_host::GameScriptHost = &host;
-            // The melee object's tick in the master tick's slot `0x4C98E4`.
-            let mut melee = |c: &mut AfterOwners<'_>| {
-                melee_tick(c, host, stream, &guids.borrow(), &mut melee_camera);
+            // The melee object's tick in the master tick's slot `0x4C98E4`, the animation pass's `0x694070` in `0x4C9939`.
+            let mut slots = |slot: FrameSlot, c: &mut AfterOwners<'_>| {
+                match slot {
+                    FrameSlot::Melee => melee_tick(c, host, stream, &guids.borrow(), &mut melee_camera),
+                    FrameSlot::Animation => animation_slot(c, stream, guids, dt),
+                }
                 Ok(())
             };
-            self.tick(&mut world.borrow_mut(), &mut host.player_mut(), &frame, dt, &mut melee);
+            self.tick(&mut world.borrow_mut(), &mut host.player_mut(), &frame, dt, &mut slots);
         }
         // The melee's camera posts (`0x4BDC60` at `0x4CE552`, in the master tick's `0x4C98E4`) come before the fire path's
         // (the weapon tick `0x4C9A1D`) in the camera message ring `0x011C2B68`.
@@ -1090,7 +1175,7 @@ mod tests {
         let mut world = World::new();
         let links = std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new());
         let frame = rt.frame([None; mercs2_core::hibernation::MAX_VIEWERS], &links);
-        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &frame, 1.0 / 60.0, &mut |_: &mut AfterOwners<'_>| Ok(())); // decal.update runs inside tick
+        rt.tick(&mut world, &mut mercs2_player::PlayerWorld::new(), &frame, 1.0 / 60.0, &mut |_: FrameSlot, _: &mut AfterOwners<'_>| Ok(())); // decal.update runs inside tick
         assert_eq!(rt.decal.pool.live_count(), 1, "a fresh decal survives a short tick");
     }
 
