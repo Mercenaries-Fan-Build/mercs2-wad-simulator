@@ -1036,6 +1036,19 @@ pub fn component_words(block: &[u8], class: &str) -> Result<Vec<(u32, u32)>, Str
 /// `LaneZeroDirection`, `PopulationDynamicRoad`). A chunk that does not divide into records, or a payload that is not
 /// whole words, is an error.
 pub fn component_rows(block: &[u8], class: &str) -> Result<Vec<(u32, Vec<u32>)>, String> {
+    let mut out = Vec::new();
+    for (k, payload) in component_payloads(block, class)? {
+        if payload.is_empty() || !payload.len().is_multiple_of(4) {
+            return Err(format!("{class}: a {}-byte payload is not whole words", payload.len()));
+        }
+        out.push((k, payload.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()));
+    }
+    Ok(out)
+}
+
+/// Each record of component `class` in data order: its key and its payload bytes as stored (the schema's
+/// `payload_stride`). A chunk that does not divide into records is an error.
+pub fn component_payloads(block: &[u8], class: &str) -> Result<Vec<(u32, Vec<u8>)>, String> {
     let ucfx_positions = find_all(block, b"UCFX");
     let mut out = Vec::new();
     for (si, &ucfx_pos) in ucfx_positions.iter().enumerate() {
@@ -1047,12 +1060,12 @@ pub fn component_rows(block: &[u8], class: &str) -> Result<Vec<(u32, Vec<u32>)>,
             let Some((off, size)) = c.data else { continue };
             let payload = c.payload_stride.ok_or_else(|| format!("sub-block {si}: {class} has no schm"))? as usize;
             let stride = 4 + payload;
-            if payload == 0 || !payload.is_multiple_of(4) || !size.is_multiple_of(stride) || off + size > block.len() {
-                return Err(format!("sub-block {si}: {class} data of {size} bytes is not whole {stride}-byte records of words"));
+            if !size.is_multiple_of(stride) || off + size > block.len() {
+                return Err(format!("sub-block {si}: {class} data of {size} bytes is not whole {stride}-byte records"));
             }
             for i in 0..size / stride {
                 let at = off + i * stride;
-                out.push((read_u32_le(block, at), (0..payload / 4).map(|j| read_u32_le(block, at + 4 + 4 * j)).collect()));
+                out.push((read_u32_le(block, at), block[at + 4..at + stride].to_vec()));
             }
         }
     }
