@@ -3178,6 +3178,8 @@ pub struct StreamingWorld {
     /// The loaded entities' `LineRegion` records (the pool `0x17BDC68`): the `lineregion` asset each
     /// names, kept like [`Self::density_records`].
     line_records: std::collections::HashMap<u32, u32>,
+    /// The loaded entities' `BoundaryData` rows (the pool `0x17BDCB8`, its one word an enum), kept the same way.
+    boundary_records: std::collections::HashMap<u32, u32>,
     /// The `Path` rows of the loaded layers (`0xDF6C88`), by entity key, each with its asset. Like the roads' paths
     /// ([`Self::load_road_paths`]) they come with their layer.
     path_records: std::collections::HashMap<u32, crate::population::PathSpline>,
@@ -3312,6 +3314,20 @@ impl StreamingWorld {
     pub fn line_region_of(&self, key: u32) -> Option<&mercs2_formats::lineregion::LineShape> {
         let hash = self.line_records.get(&key)?;
         self.line_assets.get(hash)
+    }
+
+    /// The region lookups of `AddBoundary`'s body `0x2D20000`: the entity's `LineRegion` record (`0x5857E0` on
+    /// `0x17BDC68`; none, or an asset handle of 0, is `Ok(None)`), its `BoundaryData` row (`[0x245FABC]` =
+    /// `0x17BDCB8`), and the asset (`0x45F000`, read here as [`Self::line_region_begin`] reads it) placed (`0x45E970`,
+    /// [`Self::line_region_complete`]). An asset the archive does not carry is `Ok(None)` (`0x2D200D7`).
+    pub fn boundary_region(&mut self, key: u32) -> Result<Option<(mercs2_formats::lineregion::LineShape, Option<u32>)>, String> {
+        let Some(&hash) = self.line_records.get(&key) else { return Ok(None) };
+        if hash == 0 || !self.line_region_begin(key)? {
+            return Ok(None);
+        }
+        self.line_region_complete(key)?;
+        let shape = self.line_assets.get(&hash).cloned().ok_or_else(|| format!("0x{key:08X}: its lineregion 0x{hash:08X} vanished"))?;
+        Ok(Some((shape, self.boundary_records.get(&key).copied())))
     }
 
     /// Take ownership of the loaded streaming state. The caller has already uploaded the base terrain
@@ -3474,6 +3490,7 @@ impl StreamingWorld {
             door_pass_failed: Default::default(),
             density_records: std::collections::HashMap::new(),
             line_records: std::collections::HashMap::new(),
+            boundary_records: std::collections::HashMap::new(),
             path_records: std::collections::HashMap::new(),
             line_assets: std::collections::HashMap::new(),
             regions: crate::population::RegionPool::new(),
@@ -4601,6 +4618,9 @@ impl StreamingWorld {
         for (k, asset) in mercs2_formats::placement::component_words(&c, "LineRegion").map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
             self.line_records.insert(k, asset);
         }
+        for (k, word) in mercs2_formats::placement::component_words(&c, "BoundaryData").map_err(|e| format!("layer 0x{layer:08X}: {e}"))? {
+            self.boundary_records.insert(k, word);
+        }
         self.load_paths(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
         let roads = crate::worldutil::RoadRows::from_block(&c).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
         self.load_road_paths(&roads).map_err(|e| format!("layer 0x{layer:08X}: {e}"))?;
@@ -5083,6 +5103,7 @@ impl StreamingWorld {
         self.round_rows.remove(&key);
         self.density_records.remove(&key);
         self.line_records.remove(&key);
+        self.boundary_records.remove(&key);
         self.path_records.remove(&key);
         for (_, c) in crate::worldutil::ROAD_CLASSES {
             if let Some(row) = self.road_rows.rows.remove(&(c, key)) {
@@ -12367,6 +12388,42 @@ mod terrain_texture_tests {
             assert!(after > next + 2, "the dirty reload re-ran the link loops (next key 0x{after:08X} after 0x{next:08X})");
             let r = guids.borrow().layer(layer).cloned().unwrap();
             assert_eq!((r.status, r.reloading, r.dirty), (2, false, false), "OnLoad cleared bits 1 and 3");
+        }
+
+        /// `AddBoundary`'s lookups (`0x2D20000`) of the opening's region `BoundaryIntro` (`0x001369F4`, layer
+        /// `0x39046850`) give the record the vz captures hold in the player's list `+0x260`: the placed asset's kind, its
+        /// six points and its bounds bit for bit (`ws-boundary1/b_dr_vz_shape.txt`, `b_dr_vz_shape_points.txt`), and no
+        /// BoundaryData row, so an inclusion region.
+        #[test]
+        fn boundary_intro_is_the_captured_inclusion_region() {
+            const POINTS: [[u32; 2]; 6] = [
+                [0xC4AC_9208, 0x4500_44F9],
+                [0xC489_9F48, 0x4512_D0DC],
+                [0xC48A_37C4, 0x4554_0C4A],
+                [0xC500_DAC1, 0x4552_30EE],
+                [0xC4FD_024B, 0x450E_849C],
+                [0xC4D8_A98C, 0x44FC_2EDC],
+            ];
+            // `+0x3C` min x, `+0x34` max x, `+0x40` min z, `+0x38` max z.
+            const BOUNDS: [u32; 4] = [0xC500_DAC1, 0xC489_9F48, 0x44FC_2EDC, 0x4554_0C4A];
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8))
+                .unwrap_or_else(|e| panic!("{e}"));
+            let guids = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::GuidMap::new()));
+            let world = std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::World::new()));
+            let mut sw = data.into_streaming_world(guids.clone(), Some(world), std::rc::Rc::new(std::cell::RefCell::new(0)), crate::scene::WorldScope::new()).1;
+            sw.attach_links(std::rc::Rc::new(std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+            assert_eq!(sw.boundary_region(0x0013_69F4).unwrap_or_else(|e| panic!("{e}")), None, "no layer, no record");
+            guids.borrow_mut().request_layer(mercs2_core::LayerOp::Load, 0x3904_6850, false);
+            sw.apply_layer_ops(&|_| false).unwrap_or_else(|e| panic!("{e}"));
+            let (shape, row) = sw.boundary_region(0x0013_69F4).unwrap_or_else(|e| panic!("{e}")).expect("BoundaryIntro's LineRegion");
+            assert_eq!(row, None, "no BoundaryData row");
+            assert_eq!((shape.kind, shape.placed), (2, true));
+            let points: Vec<[u32; 2]> = shape.points.iter().map(|p| [p[0].to_bits(), p[1].to_bits()]).collect();
+            assert_eq!(points, POINTS);
+            assert_eq!([shape.min_x, shape.max_x, shape.min_z, shape.max_z].map(f32::to_bits), BOUNDS);
         }
 
         /// The population region of `vz_state_staging_oildepot`'s `PopulationDensity` entity
