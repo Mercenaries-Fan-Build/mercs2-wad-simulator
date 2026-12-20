@@ -99,7 +99,6 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "LTIMovieStop",
         "LTIMoviePause",
         "LTIMovieResume",
-        "ChangeShellState",
         "LTIProfileEnter",
         "LTIProfileExit",
         "LTIPrecacheDone",
@@ -172,6 +171,20 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("LTIPauseItemChanged", lua.create_function(move |_, item: String| {
         h.borrow_mut().options_item_changed(&item).map_err(mercs2_luac::rt::Error::RuntimeError)
+    })?)?;
+    // `FUN_005C3740`: the reader `0x59D730` takes a boolean or nil (`toboolean`) into `[0x1175F2F]`; any
+    // other argument is left on the stack, nothing is written, and the binding returns it.
+    let h = host.clone();
+    b.real("ChangeShellState", lua.create_function(move |_, args: mercs2_luac::rt::MultiValue| {
+        use mercs2_luac::rt::Value;
+        let first = args.into_iter().next().unwrap_or(Value::Nil);
+        match first {
+            Value::Nil | Value::Boolean(_) => {
+                h.borrow_mut().lti_change_shell_state(matches!(first, Value::Boolean(true)));
+                Ok(mercs2_luac::rt::MultiValue::new())
+            }
+            other => Ok(mercs2_luac::rt::MultiValue::from_vec(vec![other])),
+        }
     })?)?;
     // Shell first-boot gate: `if FirstRun() == 1` — report a normal (non-first) session.
     b.real(
