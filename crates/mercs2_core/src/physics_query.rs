@@ -153,11 +153,13 @@ pub trait WorldBoxQuery {
 }
 
 /// The shape a world shape cast sweeps, as the callers of the cast core `0x414CD0` build it: the car's sphere
-/// (`0x8A92B0` in `0x44CE10`), the box of `0x414E80` and the capsule of `0x6373E0`. Only the sphere is ported.
+/// (`0x8A92B0` in `0x44CE10`), the box of `0x414E80`, the capsule of `0x6373E0` and the drop-zone probe's cylinder
+/// (`0x8C2F20` in `0x415020`: its two ends, its own radius and the convex radius). The capsule is not ported.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CastShape {
     Box { half_extents: Vec3 },
     Capsule { a: Vec3, b: Vec3, radius: f32 },
+    Cylinder { a: Vec3, b: Vec3, cylinder_radius: f32, radius: f32 },
     Sphere { radius: f32 },
 }
 
