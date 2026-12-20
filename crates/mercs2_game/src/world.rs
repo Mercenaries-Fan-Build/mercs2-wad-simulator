@@ -5937,36 +5937,41 @@ impl Mercs2Game {
     /// The ragdolls of the dead ([`mercs2_engine::ragdoll::update`]), on the poses of `passes`; the model they are built from is
     /// read the first time.
     fn update_ragdolls(&mut self, world: &std::cell::RefCell<mercs2_core::World>, stream: &RefCell<StreamingWorld>, passes: &[mercs2_engine::spawn::ControllerPass], dt: f32) {
+        // The staggers' headings of the drain's records, to the human actors (`0x68A11C` → `0x42AB80`).
+        for p in passes {
+            for &yaw in &p.turns {
+                let entity = self.guids.borrow().entity_of(p.guid);
+                let actor = entity.and_then(|e| world.borrow().get::<&mercs2_engine::physics::hkp::character::HumanPhysicsActor>(e).ok().map(|a| (*a).clone()));
+                if let Some(actor) = actor {
+                    self.runtime.havok_game.turn_human(&mut self.runtime.havok, &actor, yaw);
+                }
+            }
+        }
         let starts: Vec<_> = passes.iter().filter_map(|p| p.ragdoll.map(|r| (p.guid, r))).collect();
+        let transitions: Vec<u32> = passes.iter().flat_map(|p| std::iter::repeat_n(p.guid, p.ragdoll_transitions)).collect();
         let rt = &mut self.runtime;
-        if starts.is_empty() && rt.havok_game.ragdolls.is_empty() {
+        if starts.is_empty() && transitions.is_empty() && rt.havok_game.ragdolls.is_empty() {
             return;
         }
-        if !rt.havok_game.ragdolls.loaded() {
-            let built = stream.borrow_mut().havok_model(mercs2_engine::physics::hkp::ragdoll::RAGDOLL_MODEL).and_then(|m| {
-                let m = m.ok_or("the ragdoll model 0xB9BAC8B5 has no PHY2 chunk")?;
-                rt.havok_game.ragdolls.load(&m.physics)
-            });
-            if let Err(e) = built {
-                rt.havok_game.note_unported(format!("0x43D800: no ragdoll is built: {e}"));
-                return;
-            }
+        if let Err(e) = mercs2_engine::ragdoll::load_template(&mut rt.havok_game, stream) {
+            rt.havok_game.note_unported(format!("0x43D800: no ragdoll is built: {e}"));
+            return;
         }
         let guids = &self.guids;
         let host = self.script_host.borrow();
         let mut reads = ControllerReads { stream, guids, host: &host, player: None, anim: self.human_anim.as_ref() };
-        let stands = mercs2_engine::ragdoll::update(
-            &mut world.borrow_mut(),
-            &mut rt.havok_game,
-            &mut rt.havok,
-            &starts,
-            dt,
-            &mut mercs2_engine::ragdoll::Reads {
-                entity_of: &|guid| guids.borrow().entity_of(guid),
-                skeleton: &mut |guid| mercs2_engine::spawn::ControllerWorld::skeleton(&mut reads, guid),
-                records: &|guid| mercs2_engine::spawn::instance_pose_records(guids, guid),
-            },
-        );
+        let mut skeleton = |guid| mercs2_engine::spawn::ControllerWorld::skeleton(&mut reads, guid);
+        let mut ragdoll_reads = mercs2_engine::ragdoll::Reads {
+            entity_of: &|guid| guids.borrow().entity_of(guid),
+            skeleton: &mut skeleton,
+            records: &|guid| mercs2_engine::spawn::instance_pose_records(guids, guid),
+        };
+        // The RagdollController's `+0x34` on the transitions the controller pass's own drain took (posted after the frame's
+        // animation slot).
+        for guid in transitions {
+            mercs2_engine::ragdoll::transition(&mut world.borrow_mut(), &mut rt.havok_game, &mut rt.havok, guid, &mut ragdoll_reads);
+        }
+        let stands = mercs2_engine::ragdoll::update(&mut world.borrow_mut(), &mut rt.havok_game, &mut rt.havok, &starts, dt, &mut ragdoll_reads);
         for m in stands {
             rt.havok_game.ai_ring.post(m);
         }
