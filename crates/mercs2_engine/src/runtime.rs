@@ -880,8 +880,7 @@ impl GameRuntime {
         next: &mut dyn FnMut() -> u32,
         owner_health: &dyn Fn(&World, u32) -> f32,
     ) -> Vec<crate::population::UnitSpawn> {
-        let mut time = mercs2_core::Time::new(60.0);
-        time.dt = dt;
+        let time = mercs2_core::Time { dt, ..mercs2_core::Time::default() };
         let (requests, retired) = {
             let mut population = self.population.borrow_mut();
             population.tick(world, &time, &[focus], next, owner_health);
