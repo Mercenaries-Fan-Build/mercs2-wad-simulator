@@ -138,12 +138,12 @@ fn save_games_dir() -> Option<PathBuf> {
 }
 
 /// The shipped front end over the saves folder's slots: the menu boot opens it, and so does play's leave for the front
-/// end ([`world::Mercs2Game`]'s `leave`). `play_intro_movies` is the session's `[0xCFE3A9]`.
-pub(crate) fn open_front_end(wadpath: &str, play_intro_movies: bool) -> Result<mercs2_engine::shell::Shell, String> {
+/// end ([`world::Mercs2Game`]'s `leave`). `latches` are the session's front-end globals.
+pub(crate) fn open_front_end(wadpath: &str, latches: mercs2_engine::shell::ShellLatches) -> Result<mercs2_engine::shell::Shell, String> {
     let slots = menu::scan_slots(save_games_dir());
     println!("[shell] {} save(s) available", slots.len());
     let saves = menu::shell_saves(&slots);
-    mercs2_engine::shell::shell_wads(wadpath).and_then(|wads| mercs2_engine::shell::Shell::open(&wads, saves, wadpath, play_intro_movies))
+    mercs2_engine::shell::shell_wads(wadpath).and_then(|wads| mercs2_engine::shell::Shell::open(&wads, saves, wadpath, latches))
 }
 
 /// The most-recently-modified `.profile` in `dir` (the game's autosave/continue slot).
@@ -266,7 +266,7 @@ fn main() {
         );
         game.free_camera_tool = free_camera;
         if !dev_menu {
-            let shell = open_front_end(&wadpath, game.play_intro_movies()).unwrap_or_else(|e| {
+            let shell = open_front_end(&wadpath, game.shell_latches()).unwrap_or_else(|e| {
                 eprintln!("mercs2_game: the front end did not start: {e}");
                 std::process::exit(1);
             });
