@@ -199,12 +199,16 @@ impl CastRay for ChildShape {
     }
 }
 
+/// No body of the game holds a cylinder ([`super::cylinder`]), so no ray meets one.
+const CYLINDER_CAST_RAY: &str = "hkpCylinderShape castRay 0x8C3410 is not ported: a ray met a cylinder, which no body of the game holds";
+
 impl CastRay for Convex {
     fn cast_ray_traced(&self, input: &RayInput, output: &mut RayOutput, trace: Option<&mut RayTrace>) -> Result<bool, String> {
         match self {
             Convex::Vertices(h) => hull_cast_ray(h, input, output, trace),
             Convex::Box(b) => box_cast_ray(b, input, output, trace),
             Convex::Capsule(c) => capsule_cast_ray(c, input, output, trace),
+            Convex::Cylinder(_) => Err(CYLINDER_CAST_RAY.to_string()),
             Convex::Translate(t) => translate_cast_ray(t, input, output, trace),
             Convex::Transform(t) => transform_cast_ray(t, input, output, trace),
             Convex::Sphere(s) => sphere_shape_cast_ray(s, input, output, trace),
@@ -839,6 +843,7 @@ impl CastRayWithCollector for Convex {
             Convex::Vertices(h) => convex_collect(|out| hull_cast_ray(h, input, out, trace), body, collector),
             Convex::Box(b) => convex_collect(|out| box_cast_ray(b, input, out, trace), body, collector),
             Convex::Capsule(c) => convex_collect(|out| capsule_cast_ray(c, input, out, trace), body, collector),
+            Convex::Cylinder(_) => Err(CYLINDER_CAST_RAY.to_string()),
             Convex::Translate(t) => translate_collect(t, input, body, collector, trace),
             Convex::Transform(t) => transform_collect(t, input, body, collector, trace),
             Convex::Sphere(s) => convex_collect(|out| sphere_shape_cast_ray(s, input, out, trace), body, collector),
