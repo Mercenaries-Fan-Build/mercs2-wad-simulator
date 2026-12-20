@@ -1805,13 +1805,6 @@ pub fn fire_game_state_change(lua: &Lua, state: &str, phase: &str) -> LuaResult<
     Ok(())
 }
 
-/// Fire `GuiGameStateChange` for `(state, action)` at every widget registered for it. `action` is the
-/// spelling the handlers compare, `"Enter"` or `"Exit"`.
-pub fn fire_gui_game_state_change(lua: &Lua, state: &str, action: &str) -> LuaResult<()> {
-    fire_gui_event(lua, GuiEvent::GameStateChange, None, &[GuiArg::Str(state.into()), GuiArg::Str(action.into())])?;
-    Ok(())
-}
-
 fn gui_arg_value(lua: &Lua, arg: &GuiArg) -> LuaResult<Value> {
     Ok(match arg {
         GuiArg::Num(n) => Value::Number(*n),
