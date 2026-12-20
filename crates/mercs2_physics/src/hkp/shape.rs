@@ -731,6 +731,8 @@ pub enum Convex {
     Box(BoxShape),
     Sphere(SphereShape),
     Capsule(CapsuleShape),
+    /// Only ever cast ([`super::cylinder`]).
+    Cylinder(super::cylinder::CylinderShape),
     Translate(Box<ConvexTranslateShape>),
     Transform(Box<ConvexTransformShape>),
 }
@@ -743,6 +745,7 @@ impl Convex {
             Convex::Box(_) => SHAPE_BOX,
             Convex::Sphere(_) => SHAPE_SPHERE,
             Convex::Capsule(_) => SHAPE_CAPSULE,
+            Convex::Cylinder(_) => super::cylinder::SHAPE_CYLINDER,
             Convex::Translate(_) => SHAPE_CONVEX_TRANSLATE,
             Convex::Transform(_) => SHAPE_CONVEX_TRANSFORM,
         }
@@ -755,6 +758,7 @@ impl Convex {
             Convex::Box(_) => "hkpBoxShape",
             Convex::Sphere(_) => "hkpSphereShape",
             Convex::Capsule(_) => "hkpCapsuleShape",
+            Convex::Cylinder(_) => "hkpCylinderShape",
             Convex::Translate(_) => "hkpConvexTranslateShape",
             Convex::Transform(_) => "hkpConvexTransformShape",
         }
@@ -767,6 +771,7 @@ impl Convex {
             Convex::Box(s) => s.get_aabb(t, tolerance),
             Convex::Sphere(s) => s.get_aabb(t, tolerance),
             Convex::Capsule(s) => s.get_aabb(t, tolerance),
+            Convex::Cylinder(s) => s.get_aabb(t, tolerance),
             Convex::Translate(s) => s.get_aabb(t, tolerance),
             Convex::Transform(s) => s.get_aabb(t, tolerance),
         }
@@ -778,6 +783,7 @@ impl Convex {
             Convex::Box(s) => s,
             Convex::Sphere(s) => s,
             Convex::Capsule(s) => s,
+            Convex::Cylinder(s) => s,
             Convex::Translate(s) => s.as_ref(),
             Convex::Transform(s) => s.as_ref(),
         }
