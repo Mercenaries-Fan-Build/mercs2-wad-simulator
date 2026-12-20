@@ -1738,6 +1738,49 @@ pub trait EngineHost {
         Err(format!("PauseItemChanged {item:?}: this host has no option pages"))
     }
 
+    /// `LTILibName.ChangeShellState(on)` (`0x5C3740`): `[0x1175F2F]`, the menu cursor's mode in play.
+    fn lti_change_shell_state(&mut self, on: bool) {
+        let _ = on;
+    }
+
+    // ===== The save manager `[0x1175F30]`: `Pg.SaveGame` (`0x5A4050`) / `Pg.LoadGame` (`0x5A4520`). =====
+    /// `0x5A4081..0x5A4141`: each local player's retry position (`+0x148`) from his character's place.
+    fn save_retry_positions(&mut self) {}
+    /// `0x5A4250`'s retry store: the packed save into `[[0xED565C]+0x40398]` when it fits the buffer.
+    fn store_retry_save(&mut self, blob: Vec<u8>) -> bool {
+        let _ = blob;
+        false
+    }
+    /// `Pg.SaveGame(name)` for a name other than `retry`: the profile save (`0x5A41A8..`).
+    fn save_game_profile(&mut self, name: &str) -> bool {
+        let _ = name;
+        true
+    }
+    /// `0x5A4520..0x5A471B`: the flags `+0xC3D` / `+0xC43` from the name, then the text the save named
+    /// holds (put after `"return "`), `None` when there is none to read.
+    fn load_game_source(&mut self, name: &str) -> Option<Vec<u8>> {
+        let _ = name;
+        None
+    }
+    /// `0x5A4440`: the reset a loaded save runs before its `LoadSingleton`.
+    fn load_game_reset(&mut self) {}
+    /// `Pg.LoadIsRetry` (`0x5D7E70`): the save manager's `+0xC3D`.
+    fn load_is_retry(&self) -> bool {
+        false
+    }
+    /// `Pg.ResetSingletonDone` (`0x5D4BE0`): the unloading state's wait on the master's reset ends.
+    fn reset_singleton_done(&mut self) {}
+    /// `Sys.SetSkipMission(name)` (`0x5E5510`): `[0x1175B38]`.
+    fn sys_set_skip_mission(&mut self, name: &str) {
+        let _ = name;
+    }
+    /// `Sys.GetSkipMission` (`0x5E54F0`): `[0x1175B38]`.
+    fn sys_skip_mission(&self) -> String {
+        String::new()
+    }
+    /// `Net.QuitGame` (`0x5C6D90`): the session's quit message (event 5 through `0x4BDE40`).
+    fn net_quit_game(&mut self) {}
+
     /// An option page's `LTILibName` call (`LTIVideoEnter`, `LTIVideoSwitchOpt1(n)`, …) with its one
     /// argument as text when it takes one. A host without option pages refuses it.
     fn options_call(&mut self, name: &str, arg: Option<String>) -> Result<(), String> {
