@@ -355,9 +355,9 @@ pub struct GameScriptHost {
     /// `[0x1175A72]`, what `Sys.FinishedShell` answers: set once the front end has handed over to
     /// the world ([`BootFlow::start`]).
     finished_shell: bool,
-    /// `[0xCFE3A9]`, what `Sys.PlayIntroMovies` answers (`FUN_005E5F80`): the startup config's
-    /// `PlayIntroMovies` ([`GameScriptHost::set_play_intro_movies`]).
-    play_intro_movies: bool,
+    /// The front end's process globals ([`crate::shell::ShellLatches`]), among them `[0xCFE3A9]`, what
+    /// `Sys.PlayIntroMovies` answers (`FUN_005E5F80`).
+    shell_latches: crate::shell::ShellLatches,
     /// The save the boot is resuming, in the shape `xQ!L.LoadSingleton(tSaveData)` reads — `None` for a
     /// NEW GAME. This is the single input that picks the master script's boot branch, so it is also what
     /// decides the hero's start position. See [`BootSaveState`] and [`run_boot_flow`].
@@ -1372,7 +1372,7 @@ impl GameScriptHost {
             required_assets: Vec::new(),
             required_level: None,
             finished_shell: false,
-            play_intro_movies: true,
+            shell_latches: crate::shell::ShellLatches::IMAGE,
             // No save until one is picked: a bare host boots the NEW-GAME branch, like the retail
             // engine with no profile to restore.
             boot_save_state: None,
@@ -2981,10 +2981,23 @@ impl GameScriptHost {
         self.hud.set_viewports(mercs2_ui::ViewportTable { slots: vec![slot, slot], primary: 0, aspect: 1.0, layout: 1 })
     }
 
-    /// The byte `[0xCFE3A9]` that `Sys.PlayIntroMovies` answers: the startup config's `PlayIntroMovies`
-    /// (`FUN_004C2C20`); the baked blob sets 1.
-    pub fn set_play_intro_movies(&mut self, on: bool) {
-        self.play_intro_movies = on;
+    /// The front end's process globals: the boot's ([`crate::shell::ShellLatches::at_boot`]) or those the last
+    /// session left.
+    pub fn set_shell_latches(&mut self, latches: crate::shell::ShellLatches) {
+        self.shell_latches = latches;
+    }
+
+    pub fn shell_latches(&self) -> crate::shell::ShellLatches {
+        self.shell_latches
+    }
+
+    /// The profile manager's push `0x616CC0` as the profile manager's last sign-in state calls it (`0x635FB0`:
+    /// argument 0; the sign-in check set the save device's busy byte, `0x615554`), with this session's sources.
+    pub fn signin_profile_push(&mut self) -> Option<crate::options::Reply> {
+        let sources = self.option_sources();
+        let options = self.options.as_mut()?;
+        options.set_sources(sources);
+        Some(options.profile_push(false, true))
     }
 
     pub fn widgets_ref(&self) -> &crate::widgets::WidgetTree {
@@ -3320,6 +3333,7 @@ impl EngineHost for GameScriptHost {
                 for line in reply.unported {
                     println!("[unported] {line}");
                 }
+                println!("[unported] 0x006172CF the push's tail in play: the save list 0x617390 reads the profile manager's enumerated saves (+0x37D8), which play does not hold (owner: profile and saves); startShell's latch [0x1175FBC] is set after a front end");
             }
             self.profile_manager_widget(Some(w), false);
             if let Some(options) = self.options.as_mut() {
@@ -5430,7 +5444,17 @@ impl EngineHost for GameScriptHost {
         self.finished_shell
     }
     fn play_intro_movies(&self) -> bool {
-        self.play_intro_movies
+        self.shell_latches.play_intro_movies
+    }
+    /// `Gui.OnShellLoaded` (`0x5B4C10` → `0x6153F0`): `[0x1175FBD]` has no setter in the image (only its clear at
+    /// `0x615402`), so its arm is not reached; with a pad that pressed start and a sign-in, the sign-in becomes 4 and
+    /// the sign-in check `0x6154B0` runs (`0x615435`), as `Gui.DoSigninCheck`'s.
+    fn gui_on_shell_loaded(&mut self) {
+        let l = &mut self.shell_latches;
+        if l.start_pad >= 0 && l.signin != 0 {
+            l.signin = 4;
+            self.hud.request_signin();
+        }
     }
     fn required_asset(&mut self, name: &str, kind: &str, priority: i64) -> Result<(), String> {
         log_binding("Sys", "RequiredAsset", &[name.to_string(), kind.to_string(), priority.to_string()]);
@@ -5757,7 +5781,7 @@ impl BootFlow {
         // the new-game capture), so `GameBootstrap.Init` returns before the intro movies. The same step of the
         // load (`0x4BC744`) clears `[0xCFE3A9]`: a front end opened after this game plays no intros.
         host.borrow_mut().finished_shell = true;
-        host.borrow_mut().play_intro_movies = false;
+        host.borrow_mut().shell_latches.play_intro_movies = false;
         start_boot_flow(sh, host, master);
         BootFlow { joined: false, idle_rounds: 0, idle_limit: Self::IDLE_ROUNDS, master: master.to_string(), level_requested: false }
     }
@@ -6391,7 +6415,9 @@ fn state_enter(host: &Rc<RefCell<GameScriptHost>>, state: &str) {
             h.loading_screen = Some(true);
             h.unloading = Unloading { step: 1, seconds: 0.0, frames: 0 };
             h.paused = true;
-            println!("[unported] 0x004BB045 unloading enter: [0x1175A78] = 0, the profile manager's latch [0x1175FBC] = 0, the records of [0xED1D08] and [0xED1D0C] = 1 (owners: profile and saves, network)");
+            // 0x4BB045: the push's startShell latch [0x1175FBC], so the next front end's push sends it again
+            h.shell_latches.start_shell_sent = false;
+            println!("[unported] 0x004BB045 unloading enter: [0x1175A78] = 0, the records of [0xED1D08] and [0xED1D0C] = 1 (owners: profile and saves, network)");
         }
         // The shell's enter in play is the session's end: the front end takes over (`0x4BBEA5` asked for it).
         STATE_SHELL => {
@@ -8374,9 +8400,12 @@ mod tests {
     fn the_unloading_steps_end_in_the_shell() {
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
         let sh = resident_script_host(host.clone()).expect("resident host starts");
+        host.borrow_mut().set_shell_latches(crate::shell::ShellLatches { start_shell_sent: true, signin: 4, ..crate::shell::ShellLatches::IMAGE });
         sh.exec(r#"Sys.SetSkipMission("") Sys.RequestGameState("unloading")"#, "@t").unwrap();
         service_play_states(&sh, &host, true, 1.0 / 60.0);
         assert!(host.borrow().paused(), "the unloading stops the time");
+        assert!(!host.borrow().shell_latches().start_shell_sent, "0x4BB045 clears [0x1175FBC]");
+        assert_eq!(host.borrow().shell_latches().signin, 4, "the sign-in stays");
         assert_eq!(host.borrow().loading_screen(), Some(true), "and shows the loading screen");
         sh.exec(r#"Sys.RequestGameState("ingame")"#, "@t").unwrap();
         for _ in 0..20 {
@@ -8390,6 +8419,24 @@ mod tests {
         }
         assert!(host.borrow_mut().take_front_end_request(), "the shell ends play");
         assert!(!host.borrow().paused(), "the unloading's exit lets the time run");
+    }
+
+    /// `Gui.OnShellLoaded` (`0x6153F0`): with no sign-in the front end waits for press start; after one (and a pad that
+    /// pressed start) it runs the sign-in check by itself; with the pad cleared to -1 it does not.
+    #[test]
+    fn a_loaded_shell_signs_in_again_only_after_a_sign_in() {
+        use crate::shell::ShellLatches;
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let sh = resident_script_host(host.clone()).expect("resident host starts");
+        sh.exec("Gui.OnShellLoaded()", "@t").unwrap();
+        assert!(!host.borrow_mut().widgets().take_signin(), "the boot: press start");
+        host.borrow_mut().set_shell_latches(ShellLatches { signin: 1, ..ShellLatches::IMAGE });
+        sh.exec("Gui.OnShellLoaded()", "@t").unwrap();
+        assert!(host.borrow_mut().widgets().take_signin(), "after a leave: the sign-in check");
+        assert_eq!(host.borrow().shell_latches().signin, 4, "0x615435");
+        host.borrow_mut().set_shell_latches(ShellLatches { signin: 4, start_pad: -1, ..ShellLatches::IMAGE });
+        sh.exec("Gui.OnShellLoaded()", "@t").unwrap();
+        assert!(!host.borrow_mut().widgets().take_signin(), "no pad: nothing");
     }
 
     /// `messageQuitGame` (`0x6168F0` → `0x615680`) asks through `onlineMessage` on the menu's widget the profile
