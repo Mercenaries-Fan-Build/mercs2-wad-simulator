@@ -3705,6 +3705,13 @@ impl StreamingWorld {
         self.templates.humans.get(&template).copied().ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no _HumanPhysics record"))
     }
 
+    /// The `MeleeCombatant` record (`0x5857E0` on `0x17BE168`) of the template the SceneObject row of `guid` names; `None`
+    /// without a row or a record.
+    pub fn melee_combatant(&self, guid: u32) -> Option<mercs2_formats::human_physics::MeleeCombatant> {
+        let template = self.guids.borrow().scene(guid)?.template;
+        self.templates.melee_combatants.get(&template).copied()
+    }
+
     /// The listeners of `key`'s complete when it is a human (an entity of a template with a `_HumanPhysics` record,
     /// [`crate::worldutil::TemplateRecords::human_listeners`]), placed or spawned, in the array's order; `None` for any other
     /// key. The complete walks the listeners of the entity's own `Flags` record, else its template's (`0x4F8071..0x4F80CA`);
