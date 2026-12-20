@@ -50,6 +50,14 @@ pub enum MenuOutcome {
     Exit(&'static str),
 }
 
+/// What a game asks the engine loop to do after a play frame ([`Game::leave`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leave {
+    /// The play session has ended for the front end (the `shell` state after `unloading`): the world goes and the
+    /// menu layer runs the front end again.
+    FrontEnd,
+}
+
 /// The line every exit of the loop prints, naming why the game ended.
 fn quit(reason: &str) {
     println!("[app] quit: {reason}");
@@ -249,6 +257,12 @@ pub trait Game {
     /// answers true. The default runs until the window closes.
     fn finished(&self) -> bool {
         false
+    }
+
+    /// Asked after every play frame: `Some` leaves play ([`Leave`]). A game that answers
+    /// [`Leave::FrontEnd`] has made its front end ready for [`Game::menu`].
+    fn leave(&mut self, _ctx: &mut Ctx) -> Option<Leave> {
+        None
     }
 }
 
@@ -663,7 +677,7 @@ fn open<G: Game + 'static>(
     // The ECS World is the single source of truth, a shared single-threaded handle so a game's script
     // host can hold its own clone (see `Ctx`).
     let world = Rc::new(RefCell::new(World::new()));
-    let scope = crate::scene::WorldScope::new();
+    let mut scope = crate::scene::WorldScope::new();
 
     let mut bindings = cfg.bindings;
     let grab_on_load = cfg.grab_cursor && !offscreen;
@@ -1015,6 +1029,33 @@ fn open<G: Game + 'static>(
                         // With no present, the wait for the GPU stands in the window for the driver's throttle that a
                         // presented frame's next render calls meet (retail's window holds it: sum dt / wall 0.981).
                         work.frame(now.elapsed().as_secs_f32(), scene.frame_stats(), stages);
+                    }
+                    // The play session's end: the world and its GPU content go, the next play is a new world, and the
+                    // menu layer runs the front end the game has made ready.
+                    let leave = {
+                        let input = Input { bindings: &bindings, keys: &held, mouse: &mouse_btns, gamepad: &gamepad, scripted: &[] };
+                        let mut ctx = Ctx { world: &world, scope, scene: &mut scene, input: &input, pressed: &pressed, released: &released, cursor, wheel_up, wheel_down, mouse_delta: (0.0, 0.0), time: &time, window: &window, dt: real_dt };
+                        game.leave(&mut ctx)
+                    };
+                    if leave == Some(Leave::FrontEnd) {
+                        println!("[app] leave: the play session ended; the front end runs");
+                        scene.clear_world(scope);
+                        *world.borrow_mut() = World::new();
+                        scope = crate::scene::WorldScope::new();
+                        first_game_frame = true;
+                        settling = false;
+                        rx = None;
+                        if grab_on_load {
+                            if let Err(e) = window.set_cursor_grab(CursorGrabMode::None) {
+                                eprintln!("[app] cursor release refused ({e})");
+                            }
+                            window.set_cursor_visible(true);
+                            mouse.grabbed(false);
+                        }
+                        layers.set_target(LAYER_MENU);
+                        while !layers.settled() {
+                            let _ = layers.advance();
+                        }
                     }
                 }
                 _ => {}
