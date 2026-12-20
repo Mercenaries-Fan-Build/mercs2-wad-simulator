@@ -2551,7 +2551,7 @@ fn the_gun_fires_through_the_runtime_tick() {
                 let actors = mercs2_engine::runtime::AwakeActorRows(guids.clone());
                 let mut frame = rt.frame(viewers, &links);
                 frame.actors = &actors;
-                rt.tick(&mut ecs.borrow_mut(), &mut player_world, &frame, DT);
+                rt.tick(&mut ecs.borrow_mut(), &mut player_world, &frame, DT, &mut |_: &mut mercs2_engine::runtime::AfterOwners<'_>| Ok(()));
             }
             let (events, camera) = rt.gameplay.take_fire_posts();
             posts.extend(events);
