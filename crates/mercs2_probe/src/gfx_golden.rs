@@ -601,7 +601,11 @@ pub fn gfx_shell(png_path: &Path, screen: [u32; 2], steps: &[String], wads: &[St
         contract: "PirCon003".into(),
     }];
     let base = wads.last().ok_or("no WAD to boot the shell from")?;
-    let mut shell = Shell::open(wads, saves, base)?;
+    // A first step `after-play` opens the shell as a game's leave does: a game load has cleared `[0xCFE3A9]`.
+    let after_play = steps.first().is_some_and(|s| s == "after-play");
+    let steps = if after_play { &steps[1..] } else { steps };
+    let intros = !after_play && mercs2_engine::startup_config::StartupConfig::for_wad(base, None)?.play_intro_movies();
+    let mut shell = Shell::open(wads, saves, base, intros)?;
     let screen_px = [screen[0] as f32, screen[1] as f32];
     // No window here: a stand-in display with the common 4:3 and 16:9 modes and the screen's.
     let modes = [(640, 480, 60), (800, 600, 60), (1024, 768, 60), (1280, 720, 60), (1280, 960, 60), (1600, 900, 60), (1920, 1080, 60), (screen[0], screen[1], 60)];
