@@ -554,22 +554,20 @@ impl HumanAnimationControllerNEW {
     ///    (`0x68B121..0x68B236`).
     ///
     /// Not run, each logged once by address: the composite handles and the partial body masks (`0x68AF63`), for which the
-    /// controller keeps what it plays; a living man's ragdoll (`0x690F50` for `KnockDown` and the melee falls). A dead man's starts here: for a `FULL` action
-    /// (`Die`, `Dead`) at once, for an `ON_END` one when two frames of its clip are left ([`crate::ragdoll::Start`]). The snapshot's capture
+    /// controller keeps what it plays. A `FULL` action's ragdoll starts at its transition ([`crate::ragdoll::transition`],
+    /// `0x691CE0`), and the action plays nothing; an `ON_END` one starts here when two frames of its clip are left
+    /// ([`crate::ragdoll::Start`]). The snapshot's capture
     /// flag of `0x68B7C7` and the stance node's event `0x238009A9` (`0x68ACA7`) are not modelled.
     fn action_update(&mut self, dt: f32, input: ActionInput, out: &mut ControllerUpdate) -> Result<(), String> {
         use mercs2_anim::graph::{GlobalSrt, TRACK_RELEASE};
         use mercs2_formats::anim_select::HANDLE_NONE;
         if input.ragdoll_now {
             if input.action == ACTION_KNOCKDOWN {
-                out.ragdoll = Some(crate::ragdoll::Start::Living);
                 let t = self.knock_time.get_or_insert(0.0);
                 *t += dt;
                 if *t >= KNOCKDOWN_COMPLETE_SECONDS {
                     out.posts.push([self.guid, EVENT_COMPLETE, 0]);
                 }
-            } else {
-                out.ragdoll = Some(crate::ragdoll::Start::Full);
             }
             return Ok(());
         }
@@ -955,16 +953,15 @@ pub struct ControllerUpdate {
 }
 
 /// The code the controller Update reaches that the port does not run, with what it is and the stream that owns it.
-pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 22] = [
+pub const UNPORTED_IN_UPDATE: [(u32, &str, &str); 21] = [
     (0x0074_3CE5, "an action whose handle has no AnimationLookup row (retail samples the \"no clip\" pose): the controller keeps what it plays", "anim"),
-    (0x0069_0F50, "the human's ragdoll (PhysicsActorRagdoll 0x17BF928): a living man's (KnockDown, the melee falls) and the way back out of it 0x6910A0 are not run, he keeps what he plays", "anim / physics"),
     (0x0068_AF63, "an ActionTable row that plays on a part of the body (its ActionMask and LocomotionMask, 0x7381D0) over a civilian stance node: not run, the controller keeps what it plays (a soldier node runs the split)", "anim"),
     (0x0068_ACF2, "an ActionTable row with one of the five composite handles (0x7437B0, 0x741250, 0x741950, 0x742D10): not run, the controller keeps what it plays", "anim"),
     (0x0068_A057, "the transition record's old action 0x502CD7E4: the event post 0x4F2280 of 0x689FF0 (its consumer is not read)", "unassigned"),
     (0x0068_A1DE, "the transition record's new action's event post 0x4F2280 (0x689FF0's action switch; its consumer is not read)", "unassigned"),
     (
-        0x0069_1CE0,
-        "0x696D00's walk of the BoneControllerRuntime +0x14 list past the controller: the vtable 0xBCDB98 object's +0x34 0x691CE0 (on every human's list in the captures) and the heroes' vtable 0xBCD280 objects' +0x34 0x677B00 (InVehicle in: +0xA4 &= ~3, +0xA8 = 0; out: +0xA4 |= 2) are not built (listener 48's 0x6682F0)",
+        0x0067_7B00,
+        "0x696D00's walk of the BoneControllerRuntime +0x14 list past the controller and the RagdollController: a hero's vtable 0xBCD280 objects' +0x34 0x677B00 (InVehicle in: +0xA4 &= ~3, +0xA8 = 0; out: +0xA4 |= 2) are not built (listener 48's 0x6682F0)",
         "anim",
     ),
     (0x0068_A8C0, "the ActionTable update (the action node +0xA0, its top track +0x8C, the action row +0xA4)", "anim"),
@@ -1969,12 +1966,14 @@ pub fn hsm_deactivate(ecs: &mut World, ring: &mut crate::subscriber_queue::AiRin
 /// record reached ([`UNPORTED_IN_UPDATE`]).
 ///
 /// **STAND-IN** (inventory row 20): the port has no BoneControllerRuntime records for humans (listener 48's `0x6682F0`),
-/// so the record is the human whose controller's guid is the record's, and its list is the controller alone
-/// ([`HumanAnimationControllerNEW::transition`]); the list's other objects, whose `+0x34` is not a no-op, are answered as
-/// `0x691CE0`. DEPARTURE: the logging readers drain here, not at their own places in the frame (they only log).
-pub fn drain_transitions(ecs: &World, q: &mut crate::subscriber_queue::TransitionQueueGame) -> Result<std::collections::HashMap<u32, Vec<u32>>, String> {
+/// so the record is the human whose controller's guid is the record's, and its list is the controller
+/// ([`HumanAnimationControllerNEW::transition`]) followed by his RagdollController (vtable `0xBCDB98`, on every human's
+/// list in the captures), whose `+0x34` `0x691CE0` the caller runs for each guid of [`Transitions::ragdolls`] in record
+/// order ([`crate::ragdoll::transition`]); the heroes' vtable `0xBCD280` objects' `+0x34` `0x677B00` is answered as
+/// unported. DEPARTURE: the logging readers drain here, not at their own places in the frame (they only log).
+pub fn drain_transitions(ecs: &World, q: &mut crate::subscriber_queue::TransitionQueueGame) -> Result<Transitions, String> {
     use crate::subscriber_queue::{TRANSITION_ANIM, TRANSITION_SUBSCRIBERS};
-    let mut out: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    let mut out = Transitions::default();
     loop {
         let records = q.pop(TRANSITION_ANIM, TRANSITION_SUBSCRIBERS[TRANSITION_ANIM].per_pop)?;
         let Some(r) = records.first() else { break };
@@ -1982,22 +1981,36 @@ pub fn drain_transitions(ecs: &World, q: &mut crate::subscriber_queue::Transitio
         let human = ecs.query::<(Entity, &HumanAnimationControllerNEW)>().iter().find(|(_, c)| c.guid == r.guid).map(|(e, _)| e);
         if let Some(e) = human {
             let mut c = ecs.get::<&mut HumanAnimationControllerNEW>(e).map_err(|err| format!("0x696D00: human 0x{:08X}: {err}", r.guid))?;
-            let unported = out.entry(r.guid).or_default();
-            // 0x68A11C: a stagger turns the body to the heading its direction was picked for
+            let unported = out.unported.entry(r.guid).or_default();
+            // 0x68A11C: a stagger hands the heading its direction was picked for to his human actor (the PhysicsActor map's
+            // owner, `+0xE0` = 1, its `+0x8C`), and `+0xBC` goes back to FLT_MAX
             if let (STAGGER_IN_PLACE | STAGGER_SHORT | STAGGER_LONG, Some(yaw)) = (r.action, c.stagger_heading.take()) {
-                if let Ok(mut t) = ecs.get::<&mut mercs2_core::Transform>(e) {
-                    t.rotation = glam::Quat::from_rotation_y(yaw);
+                if ecs.get::<&crate::physics::hkp::character::HumanPhysicsActor>(e).is_ok() {
+                    out.turns.push((r.guid, yaw));
                 }
             }
-            for a in c.transition(r).into_iter().chain([0x0069_1CE0]) {
+            for a in c.transition(r).into_iter().chain([0x0067_7B00]) {
                 if !unported.contains(&a) {
                     unported.push(a);
                 }
             }
+            out.ragdolls.push(r.guid);
         }
     }
     q.drain_logging_readers()?;
     Ok(out)
+}
+
+/// What [`drain_transitions`] did.
+#[derive(Debug, Default)]
+pub struct Transitions {
+    /// Per guid, the unported code its records reached ([`UNPORTED_IN_UPDATE`]).
+    pub unported: std::collections::HashMap<u32, Vec<u32>>,
+    /// The guid of each record whose human was found, in record order: his RagdollController's `+0x34` `0x691CE0` runs after
+    /// his controller's.
+    pub ragdolls: Vec<u32>,
+    /// The staggers' headings for the human actors (`0x68A11C` → `0x42AB80`, [`crate::havok::HavokGame::turn_human`]).
+    pub turns: Vec<(u32, f32)>,
 }
 
 /// What the per-frame controller pass ([`update_human_controllers`]) reads of the world beyond the ECS, and the soldier pool
@@ -2122,7 +2135,7 @@ fn action_input(
             } else {
                 clip = world.action_clip(ecs, entity, guid, row.handle, rng)?;
                 if clip.is_none() {
-                    held = Some(if ragdoll == RAGDOLL_FULL { 0x0069_0F50 } else { 0x0074_3CE5 });
+                    held = Some(0x0074_3CE5);
                 }
             }
         }
@@ -2168,7 +2181,7 @@ pub fn update_human_controllers(
     rng: &mut mercs2_core::random::Lcg,
     world: &mut dyn ControllerWorld,
 ) -> Result<Vec<ControllerPass>, String> {
-    let mut delivered = drain_transitions(ecs, queue)?;
+    let Transitions { unported: mut delivered, ragdolls: ragdoll_transitions, turns } = drain_transitions(ecs, queue)?;
     let entities: Vec<Entity> = ecs.query::<(Entity, &HumanAnimationControllerNEW)>().iter().map(|(e, _)| e).collect();
     let mut out = Vec::with_capacity(entities.len());
     for entity in entities {
@@ -2319,7 +2332,9 @@ pub fn update_human_controllers(
             released_wrappers.push(p.wrapper);
             world.release(p).map_err(|e| format!("0x6320B0 (human 0x{guid:08X}): {e}"))?;
         }
-        out.push(ControllerPass { guid, dispatched, released_wrappers, unported, clip_events, posts, ragdoll });
+        let ragdoll_transitions = ragdoll_transitions.iter().filter(|&&g| g == guid).count();
+        let turns = turns.iter().filter(|t| t.0 == guid).map(|t| t.1).collect();
+        out.push(ControllerPass { guid, dispatched, released_wrappers, unported, clip_events, posts, ragdoll, ragdoll_transitions, turns });
     }
     Ok(out)
 }
@@ -2629,7 +2644,7 @@ pub(crate) fn qs_of_bone(b: &mercs2_anim::graph::BonePose) -> mercs2_formats::an
 
 /// What [`update_human_controllers`] did for one human: its guid, the stance of each dispatch, the pool wrappers its
 /// release walk handed back (the nodes are the pool's again), and the unported code its Update reached.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ControllerPass {
     pub guid: u32,
     pub dispatched: Vec<u32>,
@@ -2641,6 +2656,11 @@ pub struct ControllerPass {
     pub posts: Vec<crate::subscriber_queue::AiMessage>,
     /// His action asks for his ragdoll ([`crate::ragdoll::update`]).
     pub ragdoll: Option<crate::ragdoll::Start>,
+    /// How many of his transition records the pass's own drain took ([`drain_transitions`]: those posted after the
+    /// frame's animation slot): each runs his RagdollController's `+0x34` ([`crate::ragdoll::transition`]).
+    pub ragdoll_transitions: usize,
+    /// His staggers' headings for his human actor (`0x68A11C`, [`crate::havok::HavokGame::turn_human`]), from the same drain.
+    pub turns: Vec<f32>,
 }
 
 /// A standard 4-wheel car layout (front steered/unpowered, rear powered) — the hardpoints
@@ -3073,7 +3093,8 @@ mod tests {
             crate::subscriber_queue::StateTransition { guid, stance: STANCE_IN_VEHICLE, action: DEFAULT_ACTION, old_stance: DEFAULT_STANCE, old_action: DEFAULT_ACTION, word_14: 0 }
         );
         let delivered = drain_transitions(&w, &mut q).unwrap();
-        assert_eq!(delivered[&guid], vec![0x0069_1CE0], "Idle: no action arm; the list's other objects logged");
+        assert_eq!(delivered.unported[&guid], vec![0x0067_7B00], "Idle: no action arm; a hero's objects logged");
+        assert_eq!(delivered.ragdolls, vec![guid], "his RagdollController's +0x34 follows");
         assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, STANCE_IN_VEHICLE);
         assert_eq!((q.queue.count, q.taken[TRANSITION_ANIM], q.taken[0]), (0, 1, 1), "every subscriber took it");
         // The same pair on a node that bound every clip: nothing.
@@ -3086,8 +3107,9 @@ mod tests {
         let other = w.spawn((mercs2_core::HumanState::default(), hsm_records(DEFAULT_STANCE, DEFAULT_ACTION)));
         assert!(hsm_set_state(&w, &mut q, other, 0x4000_0099, DEFAULT_STANCE, DEFAULT_ACTION).unwrap());
         let delivered = drain_transitions(&w, &mut q).unwrap();
-        assert_eq!(delivered[&guid], vec![0x0068_A1DE, 0x0069_1CE0]);
-        assert!(!delivered.contains_key(&0x4000_0099));
+        assert_eq!(delivered.unported[&guid], vec![0x0068_A1DE, 0x0067_7B00]);
+        assert!(!delivered.unported.contains_key(&0x4000_0099));
+        assert_eq!(delivered.ragdolls, vec![guid], "a guid with no controller has no list");
         assert_eq!(w.get::<&HumanAnimationControllerNEW>(e).unwrap().pending_stance, DEFAULT_STANCE, "InVehicle -> Upright sets +0xB0");
         let bare = w.spawn(());
         assert!(hsm_set_state(&w, &mut q, bare, 1, DEFAULT_STANCE, DEFAULT_ACTION).expect_err("no HumanStateMachine").contains("0x68CC00"));
@@ -3162,6 +3184,8 @@ mod tests {
         assert_eq!(*w.get::<&mercs2_core::HumanState>(bare).unwrap(), state);
         assert_eq!(ring.ring.len(), 4, "the five logging subscribers still hold them");
         ring.drain_logging_readers().unwrap();
+        // the melee object's reader (bit 2) takes its own
+        while !ring.pop(crate::subscriber_queue::AI_RING_MELEE, 1).unwrap().is_empty() {}
         assert!(ring.ring.is_empty());
         // Crouch: the same stance, another action.
         assert!(ring.post([guid, h("Crouch"), 0]));
