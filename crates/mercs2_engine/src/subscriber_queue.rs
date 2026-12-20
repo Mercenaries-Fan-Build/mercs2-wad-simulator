@@ -874,7 +874,8 @@ pub type AiMessage = [u32; 3];
 /// when all sixteen are taken), so this is also their order of registration:
 /// - bit 0: the event system's listeners (pop at `0x5ECAF4`, at most 0xAA);
 /// - bit 1: the seat pump `0x532F80`'s ring loop (pops at `0x532FEA` / `0x53301E`, 0x10, each to `0x53F400`);
-/// - bit 2: the object `0x4CD2E0`'s reader (pops at `0x4CD2FF` / `0x4CD7CF`, one);
+/// - bit 2: the melee object `0xD6CBD4`'s reader `0x4CD2E0` (pops at `0x4CD2FF` / `0x4CD7CF`, one): ported,
+///   [`crate::melee::Melee::requests`];
 /// - bit 3: the HumanStateMachine's event reader, moved code `0x2474FD0` (`0x4F90C0`, `jmp [0x2458CE0]`, called by the
 ///   master tick at `0x4C9916`; 0x10 a pop): ported, [`crate::spawn::hsm_ring_reader`];
 /// - bit 4: the animation system (moved `0x2463780`, one a pop, each to `0x696D70`);
@@ -882,7 +883,7 @@ pub type AiMessage = [u32; 3];
 pub const AI_RING_SUBSCRIBERS: [Subscriber; 6] = [
     Subscriber { bit: 0, reader: 0x5E_CAF4, name: "the event system's listeners", stream: "vehicles", per_pop: 0xAA },
     Subscriber { bit: 1, reader: 0x53_F400, name: "the seat pump's ring loop", stream: "vehicles", per_pop: 0x10 },
-    Subscriber { bit: 2, reader: 0x4C_D2E0, name: "the object 0x4CD2E0's reader", stream: "unassigned", per_pop: 1 },
+    Subscriber { bit: 2, reader: 0x4C_D2E0, name: "the melee object's reader", stream: "melee", per_pop: 1 },
     Subscriber { bit: 3, reader: 0x0247_4FD0, name: "the HumanStateMachine's event reader", stream: "anim", per_pop: 0x10 },
     Subscriber { bit: 4, reader: 0x69_6D70, name: "the bone controllers' +0x30", stream: "anim", per_pop: 1 },
     Subscriber { bit: 5, reader: 0x5F_DA10, name: "the AI's message reader", stream: "ai", per_pop: 1 },
@@ -890,6 +891,8 @@ pub const AI_RING_SUBSCRIBERS: [Subscriber; 6] = [
 
 /// [`AI_RING_SUBSCRIBERS`]' index of the HumanStateMachine's event reader (bit 3).
 pub const AI_RING_HSM: usize = 3;
+/// [`AI_RING_SUBSCRIBERS`]' index of the melee object's reader (bit 2).
+pub const AI_RING_MELEE: usize = 2;
 
 /// The AI message ring (post `0x423D10`, pop `0x4CEBA0`; [`mercs2_core::broadcast`], gated against the exe there)
 /// with retail's subscribers registered in their order ([`AI_RING_SUBSCRIBERS`]), their channels, and how many
@@ -955,7 +958,7 @@ impl AiRingGame {
     /// it popped.
     pub fn drain_reader(&mut self, sub: usize) -> Result<usize, String> {
         let s = AI_RING_SUBSCRIBERS.get(sub).ok_or_else(|| format!("the AI message ring has no subscriber {sub}"))?;
-        if sub == AI_RING_HSM {
+        if sub == AI_RING_HSM || sub == AI_RING_MELEE {
             return Err(format!("the AI message ring's subscriber bit {} ({}) is ported: its reader is not a logging drain", s.bit, s.name));
         }
         let mut taken = 0;
@@ -986,12 +989,89 @@ impl AiRingGame {
         Ok(taken)
     }
 
-    /// The five logging readers ([`Self::drain_reader`]) in bit order.
+    /// The four logging readers ([`Self::drain_reader`]) in bit order.
     pub fn drain_logging_readers(&mut self) -> Result<(), String> {
-        for sub in (0..AI_RING_SUBSCRIBERS.len()).filter(|&s| s != AI_RING_HSM) {
+        for sub in (0..AI_RING_SUBSCRIBERS.len()).filter(|&s| s != AI_RING_HSM && s != AI_RING_MELEE) {
             self.drain_reader(sub)?;
         }
         Ok(())
+    }
+}
+
+/// The clip-event queue `0x1211B70` (push `0x67BE70`, pop `0x4CE810`): 0x100 records, the subscriber mask `0x1211B4C`
+/// (`0x3F` in both captures) stamped on each record at `0x1212770 + i`, the unread counts at `0x1211B50`. Its
+/// subscribers in bit order, from the handle words of the mid-mission and new-game captures
+/// (`handoff/parity/ws-melee1/probe/clipq_*.txt`): bit 0 the event system (`[[0x14A5DBC]+0xBC]` = `~0`, pop `0x5EC914`),
+/// bit 1 the melee object (`[0xD6CBE4]` = `~1`, pop in `0x3270000`), bit 2 the animation system (INFERRED: a `~2` word of
+/// its handle block `0x14B7E30`, pop `0x6953EC`), bit 3 the camera (INFERRED: `[0x14A5D84]` = `~3`, pop `0x70F4C4`), bit 4
+/// the damage applier's object (`[0x1532FD8]` = `~4`, pop `0x51D0C6`), bit 5 the sound translator (`[[0x15386D0]+8]` =
+/// `~5`, pop `0x5FDAB4`).
+pub const CLIP_SUBSCRIBERS: [Subscriber; 6] = [
+    Subscriber { bit: 0, reader: 0x5E_C914, name: "the event system's clip events", stream: "vehicles", per_pop: 0xAA },
+    Subscriber { bit: 1, reader: 0x0327_0000, name: "the melee object's clip events", stream: "melee", per_pop: 1 },
+    Subscriber { bit: 2, reader: 0x69_53EC, name: "the animation system's clip events", stream: "anim", per_pop: 1 },
+    Subscriber { bit: 3, reader: 0x70_F4C4, name: "the camera's clip events", stream: "camera", per_pop: 1 },
+    Subscriber { bit: 4, reader: 0x51_D0C6, name: "the damage applier object's clip events", stream: "vehicles", per_pop: 0x80 },
+    Subscriber { bit: 5, reader: 0x5F_DAB4, name: "the sound translator's clip events", stream: "audio", per_pop: 1 },
+];
+
+/// [`CLIP_SUBSCRIBERS`]' index of the melee object (bit 1).
+pub const CLIP_MELEE: usize = 1;
+/// [`CLIP_SUBSCRIBERS`]' index of the sound translator (bit 5).
+pub const CLIP_SOUND: usize = 5;
+
+/// The clip-event queue `0x1211B70` with retail's six subscribers ([`CLIP_SUBSCRIBERS`]). The samplers' events go in
+/// ([`Self::post`]); the melee object and the sound translator each read every one; the other four take theirs and say
+/// once that they are not ported.
+pub struct ClipEventQueueGame {
+    pub queue: mercs2_core::broadcast::BroadcastQueue<mercs2_anim::graph::QueuedClipEvent, u8>,
+    pub channels: [mercs2_core::broadcast::Channel; 6],
+    full_logged: bool,
+    unported_logged: [bool; 6],
+}
+
+impl Default for ClipEventQueueGame {
+    fn default() -> Self {
+        let mut queue = mercs2_core::broadcast::BroadcastQueue::with_capacity(mercs2_anim::graph::CLIP_EVENT_QUEUE_CAPACITY);
+        let channels = CLIP_SUBSCRIBERS.map(|_| queue.subscribe().expect("a fresh queue has eight free bits"));
+        ClipEventQueueGame { queue, channels, full_logged: false, unported_logged: [false; 6] }
+    }
+}
+
+impl ClipEventQueueGame {
+    /// `0x67BE70` for each event in order; a full queue drops the push, as retail does, and the first drop is logged.
+    pub fn post(&mut self, events: &[mercs2_anim::graph::QueuedClipEvent]) {
+        for e in events {
+            if self.queue.post(*e) == mercs2_core::broadcast::Posted::Full && !self.full_logged {
+                self.full_logged = true;
+                println!("[clip] clip-event queue 0x1211B70 full (0x100 records): dropped 0x{:08X} 0x{:08X}", e.a, e.b);
+            }
+        }
+    }
+
+    /// Every record waiting for subscriber `sub` (an index of [`CLIP_SUBSCRIBERS`]), in post order.
+    pub fn take(&mut self, sub: usize) -> Vec<mercs2_anim::graph::QueuedClipEvent> {
+        let mut out = Vec::new();
+        let mut rec = [mercs2_anim::graph::QueuedClipEvent { a: 0, b: 0, guid: 0, mask: 0 }];
+        while self.queue.consume(self.channels[sub], &mut rec) == 1 {
+            out.push(rec[0]);
+        }
+        out
+    }
+
+    /// The four readers no stream has ported: their records are taken, and the first one each takes is logged.
+    pub fn drain_unported(&mut self) {
+        for sub in (0..CLIP_SUBSCRIBERS.len()).filter(|&s| s != CLIP_MELEE && s != CLIP_SOUND) {
+            let taken = self.take(sub);
+            if let Some(e) = taken.first().filter(|_| !self.unported_logged[sub]) {
+                self.unported_logged[sub] = true;
+                let s = &CLIP_SUBSCRIBERS[sub];
+                println!(
+                    "[unported] 0x{:08X} {} (clip-event queue bit {}, {} stream): first event 0x{:08X} 0x{:08X} of 0x{:08X} taken, nothing follows",
+                    s.reader, s.name, s.bit, s.stream, e.a, e.b, e.guid
+                );
+            }
+        }
     }
 }
 
