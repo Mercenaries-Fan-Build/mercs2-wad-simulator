@@ -195,6 +195,14 @@ rather than crash — the corpus can already be *executed* for coverage measurem
   is host-inline, not yet a registered system list mirroring `FUN_004c9740`; (2) the free-fly cam in
   `run_game_world` still reads hardcoded keys, not the `input.rs` action layer (`world.rs` already
   uses it).
+- **Play-area boundary (HANDOVER_BOUNDARY_1):** the player's region lists `+0x260` / `+0x2F0`, AddBoundary
+  `0x2D20000`, the tick `0x6A4BB0` (out timer, `SetBoundaryEffect`, messages, death `0x6A4E00`), the callback
+  `0x2477F50`, `Pg.GetLineRegionPoints` / `IsPointInBoundary` (`mercs2_player` boundary.rs, `mercs2_engine`
+  boundary.rs). Logged, not ported: `0x006A5086` (a seated player's vehicle push `0x6A507C..0x6A5385`),
+  `0x004F9E10` and `0x006A4E72` (the death's RTHuman bit-0x800 call and its ActionHijackCancel), `0x006BF3CC`
+  (a net session), `0x007009D0` / `0x00700AB0` (the server's client messages), `0x02D20000` (a host with no
+  world). The GUI byte `[0x1175FB0]+0x30` the tick gates on is read as 0 (its writer not found; 0 in both vz
+  captures). The GPS start test's `0x0045EBB0` line is gone.
 - **Retail-data realities:** props ship essentially no Havok clips (prop-anim layer is correct but
   idle on retail data) and ~no alternate LOD meshes (2/446) — so rows 10 and 20's "partial" is
   partly the *data's* fault, not the code's.
