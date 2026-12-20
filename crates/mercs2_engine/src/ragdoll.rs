@@ -80,6 +80,9 @@ struct Person {
     settled: f32,
     /// The seconds he has been in KnockedDown / Idle (`0x4FA264`: ticks since the state's stamp `+0x10` times `[0xF800AC]`).
     lying: Option<f32>,
+    /// The controller's `+0x30` and `+0xF0` lists: the knocks taken while his ragdoll is on, by link ([`Ragdolls::knock`]).
+    link_impulses: Vec<Vec3>,
+    link_impulses_f0: Vec<Vec3>,
 }
 
 /// A shove a person's RagdollController holds (`+0x1BC` the impulse, `+0x1C8` the point, `+0x1D8` the frames it still keeps).
@@ -128,6 +131,37 @@ impl Ragdolls {
         self.people.get(&guid).map(|p| world.motion(p.instance.bodies[0]).transform().1 * Vec3::Y)
     }
 
+    /// The bodies of `guid`'s ragdoll owner (`0xBA9E00`) in its link order, while it is in the world: the owner the knock
+    /// arm takes in place of his human actor ([`crate::havok::HavokGame::pump_knocks`]).
+    pub fn owner_bodies(&self, guid: u32) -> Option<Vec<usize>> {
+        self.people.get(&guid).filter(|p| p.instance.in_world()).map(|p| p.instance.bodies.clone())
+    }
+
+    /// `0x6919A0` (RagdollController slot `+0x3C`) on knock record `r`, `up` the up of his transform (`0x665AF0`, the
+    /// rotation's second column). Size = min(force · 1.5, 120) (`0x6919A9`..`0x6919D0`). With his ragdoll on (`+0x24`,
+    /// set by `0x690F50`, cleared by `0x6910A0`), D · force is added to link `+0x20`'s entry of the controller's
+    /// `+0x30` list (`+0xF0` for a record whose `+0x24` is set), which the update `0x691390` hands to `0x692C10` /
+    /// `0x6929B0` (`0x691C6A`..`0x691CC5`). Else a record with `+0x24` set, or a point all `FLT_MAX`, is passed over
+    /// (`0x6919DD`..`0x691A17`), and any other is kept as his shove ([`Self::hit`]).
+    pub fn knock(&mut self, r: &crate::subscriber_queue::KnockRecord, up: Vec3) {
+        let on = self.people.get(&r.guid).is_some_and(|p| p.instance.in_world());
+        let d = Vec3::from(r.dir);
+        if on {
+            let p = self.people.get_mut(&r.guid).expect("read above");
+            let list = if r.word_24 == 0 { &mut p.link_impulses } else { &mut p.link_impulses_f0 };
+            let Ok(at) = usize::try_from(r.link) else { return };
+            if list.len() <= at {
+                list.resize(at + 1, Vec3::ZERO);
+            }
+            list[at] += d * r.force;
+            return;
+        }
+        if r.word_24 != 0 || r.point.iter().all(|&c| c == f32::MAX) {
+            return;
+        }
+        self.hit(r.guid, r.force, d, Vec3::from(r.point), up);
+    }
+
     /// `0x006919A0` (RagdollController slot `+0x3C`): `guid` is shoved by `size` along `dir` at `point`. The controller keeps
     /// the last shove for four frames, in which his ragdoll must be in the world. One that points too little along `up` is
     /// turned towards it.
@@ -146,6 +180,34 @@ impl Ragdolls {
     /// nearest the point, that one the most, each at the middle between the two.
     pub fn impulses(&mut self, world: &mut HavokWorld, dt: f32) {
         let g = world.world.gravity;
+        let mut guids: Vec<u32> = self.people.keys().copied().collect();
+        guids.sort_unstable();
+        for guid in guids {
+            let pending = self.shoves.get(&guid).is_some_and(|s| s.frames > 0);
+            let Some(p) = self.people.get_mut(&guid) else { continue };
+            // `0x6913AC`..`0x691535`: with his ragdoll on and no shove kept (`+0x1D8` ≤ 0), the knocks of the `+0x30` list,
+            // spread by `0x692C10`, each to its link (`0x41C410`); the `+0xF0` list's (`0x6929B0`, `0x41C4E0`) are not
+            // ported, and nothing posts a record that fills it. Both lists are emptied every update.
+            if p.instance.in_world() && !pending {
+                if p.link_impulses_f0.iter().any(|v| *v != Vec3::ZERO) {
+                    println!("[unported] 0x006929B0 human 0x{guid:08X}: the RagdollController's +0xF0 list (knock records whose +0x24 is set) is not ported; dropped");
+                }
+                let mut list = std::mem::take(&mut p.link_impulses);
+                list.resize(p.instance.bodies.len(), Vec3::ZERO);
+                if spread_link_impulses(&mut list, &p.instance.bodies, world) {
+                    for (k, &b) in p.instance.bodies.iter().enumerate() {
+                        let j = list[k];
+                        let len = (j.x * j.x + j.y * j.y + j.z * j.z).sqrt();
+                        if len != 0.0 && !world.is_fixed(b) {
+                            world.activate(b);
+                            world.motion_mut(b).apply_linear_impulse([j.x, j.y, j.z, 0.0]);
+                        }
+                    }
+                }
+            }
+            p.link_impulses.clear();
+            p.link_impulses_f0.clear();
+        }
         for p in self.people.values_mut().filter(|p| p.instance.in_world()) {
             if dt < SHOVE_PER_MASS && p.age < HEAVY_SECONDS {
                 let t = p.age / HEAVY_SECONDS;
@@ -260,7 +322,7 @@ pub struct Reads<'a> {
 ///
 /// Returns the events the lying post to their state machines (`Stand`, [`EVENT_STAND`]).
 pub fn update(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, starts: &[(u32, Start)], dt: f32, reads: &mut Reads) -> Vec<[u32; 3]> {
-    let (mut posts, mut release) = (Vec::new(), Vec::new());
+    let mut posts = Vec::new();
     for &(guid, why) in starts {
         if game.ragdolls.active(guid) {
             continue;
@@ -294,18 +356,46 @@ pub fn update(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, sta
             continue;
         }
         person.lying = None;
-        let full = ecs.get::<&mercs2_player::state_table::HsmRecords>(entity).ok().and_then(|r| r.current_action().map(|a| a.ragdoll)) == Some(crate::spawn::RAGDOLL_FULL);
-        if !full && state.0 != 0 {
-            release.push(guid);
-        }
     }
-    for guid in release {
+    turn_back(ecs, game, dt, reads);
+    posts
+}
+
+/// The ragdoll model `0xB9BAC8B5`'s template, built the first time it is needed (`[0x1175070]`, `0x43D800`).
+pub fn load_template(game: &mut HavokGame, stream: &std::cell::RefCell<crate::game_world::StreamingWorld>) -> Result<(), String> {
+    if game.ragdolls.loaded() {
+        return Ok(());
+    }
+    let m = stream.borrow_mut().havok_model(mercs2_physics::hkp::ragdoll::RAGDOLL_MODEL)?;
+    let m = m.ok_or("the ragdoll model 0xB9BAC8B5 has no PHY2 chunk")?;
+    game.ragdolls.load(&m.physics)
+}
+
+/// The RagdollController's `+0x34`, `0x691CE0`, on a transition record of `guid` (from the transition reader, after his
+/// controller's `+0x34`): his HumanStateMachine record (`0xDF9990`; none: nothing); its current action record `+0x1C` with the
+/// ragdoll word `FULL` (`0x4294EBA2`, `0x691D44`) starts his ragdoll through `0x690F50` with the arguments of the
+/// controller's mode `+0x20` (2 from the ctor `0x690D6F` and after every call, `0x691D8E`: `(0, 0, 0, 0)`), which does
+/// nothing while it is on (`+0x24`, `0x690F6C`); any other action, or none, lets go of it (`0x6910A0`, which does
+/// nothing while it is off, `0x6910B0`). A `KnockDown` ragdoll is a living man's ([`Start::Living`]).
+pub fn transition(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, guid: u32, reads: &mut Reads) {
+    let Some(entity) = (reads.entity_of)(guid).filter(|&e| ecs.contains(e)) else { return };
+    let Ok(records) = ecs.get::<&mercs2_player::state_table::HsmRecords>(entity) else { return };
+    let full = records.current_action().map(|a| a.ragdoll) == Some(crate::spawn::RAGDOLL_FULL);
+    drop(records);
+    if full {
+        if game.ragdolls.active(guid) {
+            return;
+        }
+        let action = ecs.get::<&mercs2_core::HumanState>(entity).map_or(0, |s| s.action);
+        let why = if action == crate::spawn::ACTION_KNOCKDOWN { Start::Living } else { Start::Full };
+        if let Err(e) = start(ecs, game, world, guid, why, reads) {
+            game.note_unported(format!("0x690F50: the ragdoll of 0x{guid:08X} did not start: {e}"));
+        }
+    } else if game.ragdolls.active(guid) {
         if let Err(e) = release_one(ecs, game, world, guid, reads) {
             game.note_unported(format!("0x6910A0: the ragdoll of 0x{guid:08X} was not let go of: {e}"));
         }
     }
-    turn_back(ecs, game, dt, reads);
-    posts
 }
 
 /// RECORDED, not read from the exe: the original's men (`scenes/people/knockdown_heading`, two men) stand up facing the way of the release
@@ -440,8 +530,58 @@ fn start(ecs: &mut World, game: &mut HavokGame, world: &mut HavokWorld, guid: u3
         instance.largest_gap(world),
         speeds.iter().flatten().map(|v| v.length()).fold(0.0, f32::max)
     );
-    game.ragdolls.people.insert(guid, Person { instance, to_person, rest_point: bodies[0].translation, still: 0.0, widest_gap: 0.0, reported: false, age: 0.0, living: why == Start::Living, settled: 0.0, lying: None });
+    game.ragdolls.people.insert(guid, Person { instance, to_person, rest_point: bodies[0].translation, still: 0.0, widest_gap: 0.0, reported: false, age: 0.0, living: why == Start::Living, settled: 0.0, lying: None, link_impulses: Vec::new(), link_impulses_f0: Vec::new() });
     ecs.insert_one(entity, Ragdolled).map_err(|e| e.to_string())
+}
+
+/// `[0xDFDB60]` = 6.0 (`.data`, the same in the mid-mission and new-game captures): the most a link's share is.
+const LINK_SHARE_MOST: f32 = 6.0;
+
+/// `0x692C10(list, ragdoll owner)`: spreads the knocks a ragdoll took over its links. With m_k = |L_k| and M_k its body's
+/// mass (`0x8DF470`; 0 without a body), a = Σ(m_k / M_k) / n and S = ΣL_k; a = 0 answers false and leaves the list
+/// (`0x692D3B`..`0x692D5B`). Else each L_k = M_k · min(0.5 · m_k / M_k + 0.5 · a, 6) · (0.5 · L_k/|L_k| + 0.5 · S/|S|) (a zero
+/// vector normalises to 0), and true. SSE single products in the exe's order; the lengths through `0x401740`.
+pub(crate) fn spread_link_impulses(list: &mut [Vec3], bodies: &[usize], world: &HavokWorld) -> bool {
+    let n = bodies.len();
+    let len = |v: Vec3| ((v.x * v.x + v.y * v.y) + v.z * v.z).sqrt();
+    let unit = |v: Vec3| {
+        let l = len(v);
+        if l != 0.0 {
+            let k = 1.0 / l;
+            Vec3::new(v.x * k, v.y * k, v.z * k)
+        } else {
+            Vec3::ZERO
+        }
+    };
+    let (mut share, mut sum) = (0.0f32, Vec3::ZERO);
+    for (k, &b) in bodies.iter().enumerate() {
+        share += len(list[k]) / world.motion(b).mass();
+        sum = Vec3::new(list[k].x + sum.x, list[k].y + sum.y, list[k].z + sum.z);
+    }
+    let a = share / n as f32;
+    if a == 0.0 {
+        return false;
+    }
+    // `0x692D5E`: |S| sums z², y², x² in that order.
+    let total = ((sum.z * sum.z + sum.y * sum.y) + sum.x * sum.x).sqrt();
+    let s = if total != 0.0 {
+        let k = 1.0 / total;
+        Vec3::new(k * sum.x, sum.y * k, sum.z * k) * 0.5
+    } else {
+        Vec3::ZERO
+    };
+    let half_a = a * 0.5;
+    for (k, &b) in bodies.iter().enumerate() {
+        let mass = world.motion(b).mass();
+        let f = (len(list[k]) / mass) * 0.5 + half_a;
+        // `comiss; jbe`: a NaN is kept
+        let f = if f > LINK_SHARE_MOST { LINK_SHARE_MOST } else { f };
+        let u = unit(list[k]);
+        let v = Vec3::new(u.x * 0.5 + s.x, u.y * 0.5 + s.y, u.z * 0.5 + s.z);
+        let scale = mass * f;
+        list[k] = Vec3::new(v.x * scale, v.y * scale, v.z * scale);
+    }
+    true
 }
 
 /// `0x43E350`: a frame without a length gives no velocity (`+0x2A8` = 0).
