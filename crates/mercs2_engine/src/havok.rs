@@ -15428,7 +15428,7 @@ mod retail {
     fn runtime_frame(rt: &mut crate::runtime::GameRuntime, ecs: &mut World, player: &mut mercs2_player::PlayerWorld) {
         let links = std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new());
         let frame = rt.frame([None; mercs2_core::hibernation::MAX_VIEWERS], &links);
-        rt.tick(ecs, player, &frame, STEP);
+        rt.tick(ecs, player, &frame, STEP, &mut |_: &mut crate::runtime::AfterOwners<'_>| Ok(()));
     }
 
     /// The car through the game's own frame ([`crate::runtime::GameRuntime::tick`]): the step puts the spawned car's
