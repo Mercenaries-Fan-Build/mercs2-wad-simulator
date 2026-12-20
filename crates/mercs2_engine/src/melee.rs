@@ -307,7 +307,7 @@ pub fn hit_object(w: &mut dyn MeleeWorld, attacker: u32, low: bool, xf: ([f32; 3
         link_index: 0,
         record_24: 0,
         // `+0x14`'s high byte is an uninitialised stack byte (`sub esp, 8` at `0x4CE3CE` writes five of the struct's six
-        // bytes); 0 here (retail-defect catalog, as #89).
+        // bytes); 0 here (retail-defect catalog #115).
         record_28: 0,
         words_18: [attacker, w.template_of(attacker), 0],
         vector_24: forward,
@@ -339,14 +339,16 @@ fn knock(w: &mut dyn MeleeWorld, attacker: u32, victim: u32, low: bool, dir: [f3
 }
 
 /// [`MeleeWorld`] over the running game: the ECS world and the GuidMap, the Havok world and its game side, the streaming
-/// world, the script host, the ModifierKey matrix and the weapon templates.
+/// world (borrowed one read at a time: the relation tier reads it through the host), the script host, the players, the
+/// ModifierKey matrix and the weapon templates.
 pub struct EngineMelee<'a> {
     pub ecs: &'a mercs2_core::World,
     pub guids: &'a mercs2_core::GuidMap,
     pub havok: &'a mut mercs2_physics::hkp::HavokWorld,
     pub game: &'a crate::havok::HavokGame,
-    pub stream: Option<&'a mut crate::game_world::StreamingWorld>,
+    pub stream: Option<&'a std::cell::RefCell<crate::game_world::StreamingWorld>>,
     pub host: &'a crate::script_host::GameScriptHost,
+    pub players: &'a mercs2_player::PlayerWorld,
     pub matrix: &'a mercs2_combat::damage::ModifierMatrix,
     pub templates: Option<&'a crate::combat::WeaponTemplates>,
 }
@@ -360,10 +362,10 @@ impl MeleeWorld for EngineMelee<'_> {
         self.guids.scene(guid).map(|r| (r.pos, r.quat))
     }
     fn is_player(&self, guid: u32) -> bool {
-        self.host.player().roster.by_character(u64::from(guid)).is_some()
+        self.players.roster.by_character(u64::from(guid)).is_some()
     }
     fn labelled(&self, guid: u32, label: u32) -> bool {
-        self.stream.as_ref().is_some_and(|s| s.has_label(guid, label))
+        self.stream.is_some_and(|s| s.borrow().has_label(guid, label))
     }
     fn tier(&self, attacker: u32, target: u32) -> i32 {
         // `0x6C0A40` (player) and `0x588700` (INFERRED: the same relation bucket for any other attacker) against ±33.
@@ -386,17 +388,17 @@ impl MeleeWorld for EngineMelee<'_> {
         Ok(self.havok.sphere_query(position, radius, layer_mask, &owner_of).map_err(|e| format!("0x004046E0 (melee target sphere): {e}"))?.owners)
     }
     fn melee_combatant(&self, guid: u32) -> Option<MeleeCombatant> {
-        self.stream.as_ref()?.melee_combatant(guid)
+        self.stream?.borrow().melee_combatant(guid)
     }
     fn seat_flag_200(&self, guid: u32) -> Option<bool> {
-        let s = self.stream.as_ref()?;
+        let s = self.stream?.borrow();
         // a seat with no SeatParameters record goes on to the knock (`0x4CE1ED`)
         let seat = s.seat_of_rider(guid)?;
         Some(s.seat_flags(seat)?.word & 0x200 != 0)
     }
     fn immediate_exit(&mut self, guid: u32) -> Result<bool, String> {
-        match self.stream.as_mut() {
-            Some(s) => s.immediate_exit(guid),
+        match self.stream {
+            Some(s) => s.borrow_mut().immediate_exit(guid),
             None => Ok(false),
         }
     }
