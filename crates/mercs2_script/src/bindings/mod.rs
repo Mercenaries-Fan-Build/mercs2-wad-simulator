@@ -807,7 +807,7 @@ const UNPORTED_CONSTANT: &[(&str, u32)] = &[
     ("Pg.GetTetherDiameterStart", 0x5D_7A30), ("Pg.GetLineRegionPoints", 0x5D_7160), ("Pg.GetDistantSpawnPointOnPath", 0x5D_7EA0),
     ("Gui.GetReticlePosition", 0x5B_2E70), ("Gui.ControllerInUse", 0x5B_2FA0), ("Gui.IsXboxController", 0x5B_2F50),
     ("Gui.IsPdaOnSelect", 0x5B_2F10), ("Gui.FindGuiLocation", 0x5B_3010), ("Gui.GetLanguageName", 0x5B_4BC0),
-    ("Ai.TestDropZone", 0x5A_9B90), ("Ai.GetState", 0x5A_87C0), ("Ai.GetFeeling", 0x5A_AAF0),
+    ("Ai.GetState", 0x5A_87C0), ("Ai.GetFeeling", 0x5A_AAF0),
     ("Ai.GetFactionGuid", 0x5A_B010), ("Net.AutoClient", 0x5C_6850), ("Net.AutoLobby", 0x5C_6850),
     ("Net.AutoServer", 0x5C_6890), ("Junk.IsInstallable", 0x5C_0340), ("Graphics.Atmosphere.IsInterpolating", 0x5B_1690),
 ];
