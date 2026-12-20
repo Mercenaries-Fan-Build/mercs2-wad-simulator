@@ -140,7 +140,9 @@ impl Shell {
     /// Boot the shell from `wads`, the last mounted first, with `saves` newest first. `data_file` is a
     /// file in the install's `data` folder: its `Movies` folder holds the movies, and `Mercs2.ini`
     /// beside the folder holds the options and whether this is a first run (when no movie skips).
-    pub fn open(wads: &[String], saves: Vec<ShellSave>, data_file: &str) -> Result<Shell, String> {
+    /// `play_intro_movies` is the byte `[0xCFE3A9]` `Sys.PlayIntroMovies` answers: the startup config's
+    /// `PlayIntroMovies` until a game load clears it (`0x4BC6D0` step 1, `0x4BC744`).
+    pub fn open(wads: &[String], saves: Vec<ShellSave>, data_file: &str, play_intro_movies: bool) -> Result<Shell, String> {
         let movies = movies_dir(data_file)?;
         let first_run = first_run(data_file)?;
         let mut flash = FlashStage::open(wads, "english")?;
@@ -154,7 +156,7 @@ impl Shell {
         // Before any script runs: `Sound.OpenStreamFile` names its files relative to the game folder.
         let game_dir = crate::paths::game_dir_from(data_file).ok_or_else(|| format!("{data_file} is in no game folder, so stream files have nothing to resolve against"))?;
         host.borrow_mut().set_game_dir(game_dir);
-        host.borrow_mut().set_play_intro_movies(crate::startup_config::StartupConfig::for_wad(data_file, None)?.play_intro_movies());
+        host.borrow_mut().set_play_intro_movies(play_intro_movies);
         // Before any script runs: the display the widgets are placed on is the configured one.
         host.borrow_mut().set_display(crate::ini::back_buffer(data_file)?).map_err(|e| format!("shell display: {e}"))?;
         // Before any script runs: the intros start as `ShellBootstrap` loads.
