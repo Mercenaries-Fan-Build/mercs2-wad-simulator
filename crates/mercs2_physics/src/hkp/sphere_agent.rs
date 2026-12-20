@@ -2,12 +2,13 @@
 //! sphere cast reaches on the captured worlds besides the convex agent #29: the dispatcher's agent2 row of a
 //! sphere (type 2, `0x8A92C6`) names #35 for a triangle (type 4, [`super::dispatch::AGENT2_TABLE`]`[2][4]`), the
 //! leaves under the terrain and static MOPPs. Like the capsule pairs ([`super::capsule_agent`]) it hands the one
-//! point it finds to the collector [`super::convex_agent::linear_cast`] (`0x8CF700`) reads.
+//! point it finds to the collector [`super::convex_agent::linear_cast`] (`0x8CF700`) reads. Beside it, agent2 #33's
+//! getPenetrations `0x8B28D0` (sphere against capsule), which the melee target search's sphere `0x4046E0` reaches.
 //!
-//! Gated bit for bit against the exe's bytes run on the mid-mission capture (`world_cast_gate_n12.rs`, G10d).
+//! Gated bit for bit against the exe's bytes run on the mid-mission capture (`world_cast_gate_n12.rs`, G10d and G10f).
 
 use super::convex_agent::CastPoint;
-use super::shape::{transform_position, SphereShape, Transform, TriangleShape, Vec4};
+use super::shape::{transform_position, CapsuleShape, SphereShape, Transform, TriangleShape, Vec4};
 use super::x87::{fadd, fdiv, fmul, fsqrt, fsub, ld, st};
 
 /// `f64 [0xB12A58]` (bits `0x3F50624DE0000000`, the float 0.001 widened): the margin `0x9227B0` adds to the two
@@ -74,7 +75,7 @@ fn triangle_cache(v: &[Vec4; 3]) -> [f32; 4] {
 /// - t ≤ 0 (ordered): A, code 8;
 /// - else, L ≤ t (ordered): f32(A + d) in every lane, code 4;
 /// - else (L > t, or a NaN): s = f32(t / L), f32(d·s + A) in every lane, code 0.
-fn point_segment(p: &Vec4, a: &Vec4, b: &Vec4) -> (u32, Vec4) {
+pub(super) fn point_segment(p: &Vec4, a: &Vec4, b: &Vec4) -> (u32, Vec4) {
     let r = sub(p, a, 3).map(ld);
     let d = sub(b, a, 4);
     let dd = d.map(ld);
@@ -197,4 +198,23 @@ pub fn sphere_triangle_closest_points(a: &SphereShape, b: &TriangleShape, world_
         let position = [0, 1, 2, 3].map(|j| st(fadd(fmul(ld(n[j]), k), ld(p[j]))));
         CastPoint { position, normal: [n[0], n[1], n[2], st(fsub(dist, ld(sum_r)))] }
     })
+}
+
+/// agent2 #33's getPenetrations `0x8B28D0(cdBodyA, cdBodyB, input, collector)` (`hkpSphereCapsuleAgent`), whether it hands
+/// the pair to the collector: the capsule's vertexB then vertexA to the world by B's transform ([`transform_position`]'s
+/// grouping, w +0; `0x8B29AD`..`0x8B2A33`); the closest point q to the sphere's centre P (A's translation, `TA[12..15]`) on
+/// the segment vertexA..vertexB ([`point_segment`], `0x8B2A50`); D = f32(q − P) (three lanes); sumR = f32(rB + rA);
+/// len² = f32((D.y² + D.x²) + D.z²) and sumR² = f32(sumR·sumR), each stored and reloaded; the pair (A, B) to the collector's
+/// slot 1 (`0x8B2AD4`) only when sumR² > len² (`fcompp; test ah, 0x41; jne`: not on equal or a NaN). The input's tolerance is
+/// not read.
+pub fn sphere_capsule_penetrates(a: &SphereShape, b: &CapsuleShape, world_from_a: &Transform, world_from_b: &Transform) -> bool {
+    let p = [world_from_a[12], world_from_a[13], world_from_a[14], world_from_a[15]];
+    let wb = transform_position(world_from_b, &b.vertex_b);
+    let wa = transform_position(world_from_b, &b.vertex_a);
+    let (_, q) = point_segment(&p, &wa, &wb);
+    let d = [0, 1, 2].map(|k| ld(st(fsub(ld(q[k]), ld(p[k])))));
+    let sum_r = ld(st(fadd(ld(b.radius), ld(a.radius))));
+    let len2 = ld(st(fadd(fadd(fmul(d[1], d[1]), fmul(d[0], d[0])), fmul(d[2], d[2]))));
+    let sum_r2 = ld(st(fmul(sum_r, sum_r)));
+    sum_r2 > len2
 }
