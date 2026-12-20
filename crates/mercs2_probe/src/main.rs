@@ -132,7 +132,7 @@ fn usage() -> ! {
          \x20 gfx-golden <movies_dir> --md <report.md> --json <index.json>   (no WAD needed)\n\
          \x20 gfx-decode <movies_dir>                       (decode every movie's definitions; no WAD needed)\n\
          \x20 gfx-render <movie.gfx> <frames> <out.png> [--fonts <font.gfx>] [--goto <label>] <images.wad>...   (play a movie, write its last frame)\n\
-         \x20 gfx-shell <out.png> <width>x<height> [wait:<frames>|down:<button>|up:<button>|mouse:<x>,<y>,<buttons>|call:<name>|key:<id>|pad:<vendor>,<product>,<name>|held:<input>,...|get:<path>]... <wad, last mounted first>...   (boot the shipped shell headless, movies from the last WAD's Movies folder)\n\
+         \x20 gfx-shell <out.png> <width>x<height> [after-play] [wait:<frames>|down:<button>|up:<button>|mouse:<x>,<y>,<buttons>|call:<name>|key:<id>|pad:<vendor>,<product>,<name>|held:<input>,...|get:<path>]... <wad, last mounted first>...   (boot the shipped shell headless, movies from the last WAD's Movies folder)\n\
          \x20 gfx-actions <movie.gfx> <out.txt>   (write a movie's ActionScript as text)\n\
          \x20 gfx-tags <movie.gfx> <out.txt>   (write a movie's display lists as text: places, removes, scripts, labels per frame)\n\
          \x20 retail-movies <out.tsv> <wad>...   (every cfx_pack movie the vanilla WADs ship, by WAD: the table qm routes add_movie with)\n\
@@ -1398,7 +1398,7 @@ fn main() {
     if cmd == "gfx-shell" {
         let screen = args.get(1).and_then(|s| s.split_once('x')).and_then(|(w, h)| Some([w.parse::<u32>().ok()?, h.parse::<u32>().ok()?]));
         let (Some(out), Some(screen)) = (args.first(), screen) else {
-            eprintln!("gfx-shell: usage: mercs2_probe gfx-shell <out.png> <width>x<height> [wait:<frames>|down:<button>|up:<button>|mouse:<x>,<y>,<buttons>|call:<name>|key:<id>|pad:<vendor>,<product>,<name>|held:<input>,...|get:<path>]... <wad, last mounted first>...");
+            eprintln!("gfx-shell: usage: mercs2_probe gfx-shell <out.png> <width>x<height> [after-play] [wait:<frames>|down:<button>|up:<button>|mouse:<x>,<y>,<buttons>|call:<name>|key:<id>|pad:<vendor>,<product>,<name>|held:<input>,...|get:<path>]... <wad, last mounted first>...");
             std::process::exit(2);
         };
         let (wads, steps): (Vec<String>, Vec<String>) = args[2..].iter().cloned().partition(|a| a.ends_with(".wad"));
