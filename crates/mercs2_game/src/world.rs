@@ -1659,6 +1659,11 @@ impl Mercs2Game {
         }
     }
 
+    /// `[0xCFE3A9]`, what `Sys.PlayIntroMovies` answers: the startup config's value until a game load clears it.
+    pub(crate) fn play_intro_movies(&self) -> bool {
+        mercs2_engine::script::EngineHost::play_intro_movies(&*self.script_host.borrow())
+    }
+
     /// Open on the shipped front end instead of the native menu.
     pub(crate) fn set_shell(&mut self, shell: mercs2_engine::shell::Shell, shot: Option<(f32, std::path::PathBuf)>) {
         self.shell = Some(shell);
@@ -2013,7 +2018,8 @@ impl mercs2_engine::app::Game for Mercs2Game {
             return None;
         }
         let boot = self.boot.clone();
-        let shell = crate::open_front_end(&boot.wadpath).unwrap_or_else(|e| {
+        let intros = self.play_intro_movies();
+        let shell = crate::open_front_end(&boot.wadpath, intros).unwrap_or_else(|e| {
             eprintln!("mercs2_game: the front end did not start: {e}");
             std::process::exit(1);
         });
@@ -2033,6 +2039,7 @@ impl mercs2_engine::app::Game for Mercs2Game {
             None,
         );
         self.free_camera_tool = free_camera_tool;
+        self.script_host.borrow_mut().set_play_intro_movies(intros);
         self.set_shell(shell, None);
         Some(mercs2_engine::app::Leave::FrontEnd)
     }
