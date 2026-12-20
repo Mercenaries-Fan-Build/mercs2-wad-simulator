@@ -112,6 +112,7 @@ pub mod model;
 pub mod movie;
 pub mod movie_pass;
 pub mod widget_pass;
+pub mod melee;
 pub mod onfoot;
 pub mod options;
 pub mod startup_config;
