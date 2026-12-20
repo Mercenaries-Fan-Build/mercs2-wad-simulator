@@ -47,7 +47,7 @@ use super::island::{merge_tracks, solve_island, with_motions, Island, StepOutcom
 use super::joint::Runtime;
 use super::motion::Motion;
 use super::narrowphase::{self, AgentEntry, CollisionBody, GroupFilter, Narrowphase, OPENING_LEVEL_LAYER_TABLE};
-use super::penetrations::{box_query, capsule_query, BoxQuery, BoxQueryAnswer, CapsuleQuery};
+use super::penetrations::{box_query, capsule_query, sphere_query, BoxQuery, BoxQueryAnswer, CapsuleQuery};
 use super::phantom::{AabbPhantom, CachingShapePhantom, WorldPhantom};
 use super::body::IDENTITY_TRANSFORM;
 use super::raycast::{aabb_phantom_cast_ray, body_box_cast, game_ray, object_cast_filter, object_ray, phantom_link_transform, transform_matrix, world_cast_ray, Collidable, GameRay, GameRayHit, ObjectRayHit, PhantomRayCast, WorldRayCastInput, WorldRayHitCollector, NO_KEY};
@@ -2425,6 +2425,15 @@ impl HavokWorld {
     pub fn capsule_query<O: PartialEq>(&mut self, q: &CapsuleQuery, owner_of: &dyn Fn(BroadphaseHandle) -> Option<O>) -> Result<BoxQueryAnswer<BroadphaseHandle, O>, String> {
         let mut filter = self.narrowphase.filter.clone();
         let answer = capsule_query(&self.broadphase, &mut filter, self.narrowphase.input.tolerance, q, &mut |h| Ok(self.collidable(h)), owner_of);
+        self.narrowphase.filter = filter;
+        answer
+    }
+
+    /// The game's sphere query `0x4046E0` over this world ([`sphere_query`]), as [`Self::capsule_query`] asks its own.
+    pub fn sphere_query<O: PartialEq>(&mut self, position: [f32; 3], radius: f32, layer_mask: u32, owner_of: &dyn Fn(BroadphaseHandle) -> Option<O>) -> Result<BoxQueryAnswer<BroadphaseHandle, O>, String> {
+        let mut filter = self.narrowphase.filter.clone();
+        let q = super::penetrations::SphereQuery { position, radius, layer_mask };
+        let answer = sphere_query(&self.broadphase, &mut filter, self.narrowphase.input.tolerance, &q, &mut |h| Ok(self.collidable(h)), owner_of);
         self.narrowphase.filter = filter;
         answer
     }
