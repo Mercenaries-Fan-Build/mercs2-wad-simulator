@@ -679,8 +679,6 @@ pub struct SysSettings {
     pub lua_save_version: i64,
     /// `Sys.SetNumberOfViewports` — split-screen viewport count (1 on PC single-player).
     pub viewports: i64,
-    /// `Sys.SetAssetRequestMax` — the streaming asset-request budget.
-    pub asset_request_max: i64,
     /// `Sys.StartSingleplayer` — a single-player session has been started.
     pub singleplayer: bool,
 }
@@ -694,7 +692,6 @@ impl Default for SysSettings {
             autosave_enabled: true,
             lua_save_version: 0,
             viewports: 1,
-            asset_request_max: 0,
             singleplayer: false,
         }
     }
@@ -4349,8 +4346,15 @@ impl EngineHost for GameScriptHost {
     fn sys_set_viewports(&mut self, n: i64) {
         self.settings.viewports = n.max(1);
     }
-    fn sys_set_asset_request_max(&mut self, n: i64) {
-        self.settings.asset_request_max = n.max(0);
+    fn sys_asset_request_max(&self) -> i64 {
+        i64::from(self.save.asset_requests())
+    }
+    fn sys_set_asset_request_max(&mut self, n: i64) -> bool {
+        let Ok(n) = u32::try_from(n) else {
+            println!("[unported] 0x005E5366 Sys.SetAssetRequestMax({n}): a negative size is not read (0x5A22E0's signed compares; no shipped script passes one); the table is left");
+            return false;
+        };
+        self.save.resize_asset_requests(n, 0)
     }
     fn sys_start_singleplayer(&mut self) {
         self.settings.singleplayer = true;
