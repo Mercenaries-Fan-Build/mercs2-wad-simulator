@@ -351,6 +351,8 @@ pub struct Known {
     pub upright: bool,
     /// `+0x5C`
     pub distance: f32,
+    /// `+0x60`: the same on the ground plane, √(dz² + dx²) (`0x580640`).
+    pub flat: f32,
     /// `+0x64`: how much of him is sensed now.
     pub sensed: f32,
     /// `+0x68`
@@ -419,6 +421,8 @@ pub struct Own {
     pub stance: u32,
     /// The middle of his body.
     pub middle: Vec3,
+    /// `inner + 0x2C0`: half the larger flat side of his box (`0x5552FD`..`0x555345`).
+    pub radius: f32,
     /// What he may not do (`AiBehavior`).
     pub behavior: AiBehavior,
     /// `inner + 0x70D` bit 1: his body moves.
@@ -496,6 +500,10 @@ pub trait MindWorld {
     fn free(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool;
     /// Whether nothing solid but the two is between the points (the two rays of `0x560ED0`, layers `0x6008651E`).
     fn sees(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> bool;
+    /// `0x57B650` (`jmp [0x245FA78]` → `0x6BCF90`): the game's world ray `0x4157C0` from `from` to `to` with layers
+    /// `0x223F6FDA`, no ignore keys and the closest hit; true when it meets nothing, or the owner `0x432740` gives `target`
+    /// (`0x6BD04C`).
+    fn melee_sight(&mut self, target: u32, from: Vec3, to: Vec3) -> bool;
     /// What a round from one point to the other would meet first but the two and what they ride in (the ray of `0x562E51`,
     /// layers `0x223F6FDA`).
     fn in_the_way(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> Option<crate::search::Struck>;
@@ -575,6 +583,9 @@ pub enum Command {
     GetOut,
     /// `0x538C00`: a record `{vehicle, control, value, 0}` for the helicopter ring ([`heli::control`]).
     Heli { vehicle: u32, control: u32, value: f32 },
+    /// `0x56A920`: the melee request `{guid, 0xBC11E4B7, target}` into the AI message ring (`0x423D10` at `0x56A938`), as the
+    /// melee button posts it.
+    Melee { target: u32 },
 }
 
 /// What the run of an action answers (`0x581D60`).
@@ -592,6 +603,11 @@ pub enum Outcome {
 fn angle_to(facing: Vec3, way: Vec3) -> f32 {
     let off = way.x.atan2(way.z) - facing.x.atan2(facing.z);
     ((off + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs()
+}
+
+/// `0x580602`..`0x580640`: the ground-plane length of `away`, dz² + dx² in that order (SSE single), its root `sqrtss`.
+fn flat_distance(away: Vec3) -> f32 {
+    (away.z * away.z + away.x * away.x).sqrt()
 }
 
 /// `0x58069E`: how clearly someone is seen who is seen from `sight` away.
@@ -652,7 +668,39 @@ pub struct Mind {
     over: Vec<(u32, bool)>,
     /// `inner + 0x960`: the record of a helicopter's pilot.
     pilot: Option<heli::Pilot>,
+    /// `inner + 0x728`: the seconds since his last bash ([`MeleeTimer`]).
+    melee_timer: MeleeTimer,
 }
+
+/// `inner + 0x728`: `[0xB9C174]` = 10.0 from the agent's setup `0x557350` (`0x5573EE`, `0x55741E`), `+= dt` (`+0x508`) in
+/// each think with a plan (`0x557A87`, `0x5578F0` from `0x572C76`), 0 after a bash (`0x54CAA7`) and while his weapon's
+/// trigger is down in a fight (`0x5635BC`), 4.0 at most where the melee clamps it (`0x54CA41`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MeleeTimer(f32);
+
+impl Default for MeleeTimer {
+    fn default() -> Self {
+        MeleeTimer(10.0)
+    }
+}
+
+/// `0x54D0A0`: the reach of a bash beyond the two radii (`[0xB9C650]`), and a person's radius as a target (`[0xBA8724]`,
+/// `0x55794E`).
+const MELEE_REACH: f32 = 1.5;
+const PERSON_RADIUS: f32 = 0.4;
+/// `0x54C960`: `[0xDFDB58]` = 3.5 and `[0xB97744]` = 4.0 (the timer past which, or the square distance beyond which, he goes
+/// in at full speed and the timer is held at 4.0); `[0xBA8990]` = 3.0 and `[0xB9B664]` = 1.0 (the timer between which he backs
+/// off at `[0xDFDB5C]` = -1.0 over 1 + the square distance); `[0xB92874]` = 2.0 (the timer past which he bashes within
+/// 1.0² ); `[0xBBC7EC]` = 0.25 (the square distance within which he stands); `[0xB97EEC]` = 0.01 and `[0xB9B690]` = 0.0 (the
+/// step's divisor and its height).
+const MELEE_GO_IN: f32 = 3.5;
+const MELEE_HELD: f32 = 4.0;
+const MELEE_BACK_UNTIL: f32 = 3.0;
+const MELEE_BACK_FROM: f32 = 1.0;
+const MELEE_BASH_AFTER: f32 = 2.0;
+const MELEE_STAND_WITHIN: f32 = 0.25;
+const MELEE_STEP_DIVISOR: f32 = 0.01;
+const MELEE_STEP_UP: f32 = 0.0;
 
 /// How long and how much a seat is claimed (`0xB9B700`, `0xB9B724`: what is left of 40 m of way), and how far someone goes
 /// to one without an order (`0xBD2154`).
@@ -762,7 +810,7 @@ impl Mind {
         let mut out = Vec::new();
         if self.off {
             self.end_step(own, &mut out);
-            *self = Mind { off: true, behavior: self.behavior, pace: self.pace, ..Mind::default() };
+            *self = Mind { off: true, behavior: self.behavior, pace: self.pace, melee_timer: self.melee_timer, ..Mind::default() };
             return out;
         }
         // `0x5729CC` -> `0x571C80` -> `0x554E70`: the agent's update, before he senses, plans and acts, keeps the pilot's
@@ -775,6 +823,10 @@ impl Mind {
         self.sense(own, people, dt, world);
         self.goals.push_standing();
         self.replan(own, people, &mut out, world);
+        // `0x572C30`..`0x572C76`: with a plan, `0x5578F0` before the step; its timer `+0x728`
+        if self.plan.is_some() {
+            self.melee_timer.0 += dt;
+        }
         self.step(own, dt, &mut out, world);
         self.goals.fade();
         // `0x572D83`..`0x572DE7`: it does not fall while he looks for someone who shot
@@ -857,6 +909,7 @@ impl Mind {
             if k.sensed <= 0.0 {
                 k.pos = k.seen_at + k.velocity * (1.0 - 1.0 / (k.unseen + 1.0));
                 k.distance = (k.pos - own.eyes).length();
+                k.flat = flat_distance(k.pos - own.eyes);
             }
         }
         self.known.retain(|k| k.unseen <= FORGET);
@@ -894,6 +947,7 @@ impl Mind {
             facing: p.facing,
             upright: p.upright,
             distance,
+            flat: flat_distance(away),
             sensed: sensed.min(1.0),
             clearness: clearness(sight, distance),
             unseen: 0.0,
@@ -1011,6 +1065,7 @@ impl Mind {
             facing: p.facing,
             upright: p.upright,
             distance: (p.pos - own.eyes).length(),
+            flat: flat_distance(p.pos - own.eyes),
             sensed: 0.0,
             clearness: 0.0,
             unseen: 0.0,
@@ -1129,10 +1184,7 @@ impl Mind {
                 }
                 let whom = self.goal().map_or(0, |g| g.target);
                 match self.known.iter().find(|k| k.guid == whom).copied() {
-                    Some(k) => {
-                        self.fight(own, &k, dt, out, world);
-                        Outcome::Goes
-                    }
+                    Some(k) => self.combat(own, &k, dt, out, world),
                     None => Outcome::Failed,
                 }
             }
@@ -1359,10 +1411,94 @@ impl Mind {
         }
     }
 
+    /// `0x54D0A0`, HumanCombat's update, on the known record `target` of his goal (`inner + 0x7F4` and `+0x8D4` as `0x5578F0`
+    /// sets them; the port's known people are all persons, word 0 kind 2 and bit `0x20` clear, as the original's
+    /// `0x16000002` in `melee/soldier_bash_hero`): within reach, R = his radius + 0.4 + 1.5 against the flat distance
+    /// `+0x60`, and with his ray to him clear (`0x57B650` from 1.0 above his feet to `+0x08`), he leaves cover (`0x561260`)
+    /// and the melee answers (`0x54C960`). The known record's `+0x48` must be 0: no writer is read, 0 in every think of
+    /// the scene; the port holds none. Else with a weapon the fight (`0x54CD80`); without one, a stop and the goal given
+    /// up (`0x54D16E`..`0x54D1A9`).
+    fn combat(&mut self, own: &Own, target: &Known, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
+        let reach = (own.radius + PERSON_RADIUS) + MELEE_REACH;
+        let d2 = target.flat * target.flat;
+        if reach * reach > d2 && world.melee_sight(target.guid, Vec3::new(own.pos.x, own.pos.y + 1.0, own.pos.z), target.pos) {
+            place::leave_cover(own, out);
+            return self.melee(own, target, d2, out, world);
+        }
+        if own.weapon.is_some() {
+            self.fight(own, target, dt, out, world);
+            return Outcome::Goes;
+        }
+        out.push(Command::Move(Vec3::ZERO));
+        Outcome::Failed
+    }
+
+    /// `0x54C960`: the melee of a fight on foot, `d2` the square flat distance (`inner + 0x2B8`). He gives up on someone not
+    /// sensed for more than 0.5 s (`+0x8C`). The timer [`MeleeTimer`] says what he does:
+    /// - over 3.5, or farther than 2 m: in at full speed, and the timer held at 4.0;
+    /// - between 1.0 and 3.0: back off at -1 / (1 + d²); else stand.
+    ///
+    /// Within 1 m and past 2.0 he bashes (`0x56A920`, the event `0x56AF60`), the timer goes to 0, his weapon down: it goes
+    /// on. Within 0.5 m before that he stops, weapon down: done. Else, bound to his post (`0x559E00`), weapon down: the goal
+    /// is given up. Else he looks at him and steps at that speed, clamped to his fight speed (`+0x9A8`), over 0.01 + the flat
+    /// way; his weapon down without a fifth target slot (`+0x804`, which the port does not hold: its writer `0x559A40`'s
+    /// slots are not ported, 0 in the scene), ready with one.
+    fn melee(&mut self, own: &Own, target: &Known, d2: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) -> Outcome {
+        if target.unseen > 0.5 {
+            return Outcome::Failed;
+        }
+        let t = self.melee_timer.0;
+        let mut speed = 0.0;
+        if t > MELEE_GO_IN || d2 > MELEE_HELD {
+            speed = 1.0;
+            self.melee_timer.0 = MELEE_HELD;
+        } else if MELEE_BACK_UNTIL > t && t > MELEE_BACK_FROM {
+            speed = -1.0 / (d2 + 1.0);
+        }
+        if 1.0 > d2 {
+            if self.melee_timer.0 > MELEE_BASH_AFTER {
+                out.push(Command::Melee { target: target.guid });
+                world.unported("the bash's event 0x14B44807 (0x56AF60 -> 0x4F10D0, not read)", 0x56_AF60);
+                self.melee_timer.0 = 0.0;
+                out.push(Command::Hold(0));
+                return Outcome::Goes;
+            }
+            if MELEE_STAND_WITHIN > d2 {
+                out.push(Command::Move(Vec3::ZERO));
+                out.push(Command::Hold(0));
+                return Outcome::Done;
+            }
+        }
+        if own.anchor.is_some_and(|a| a.dist <= GOAL_GONE) {
+            out.push(Command::Hold(0));
+            return Outcome::Failed;
+        }
+        // `0x558EA0`: `+0x8D4`'s `+0x08`, where he is
+        let (dx, dz) = (target.pos.x - own.pos.x, target.pos.z - own.pos.z);
+        let way = (dz * dz + dx * dx).sqrt();
+        let cap = own.speeds.fight;
+        let speed = if -0.0 - cap > speed {
+            -0.0 - cap
+        } else if speed > cap {
+            cap
+        } else {
+            speed
+        };
+        let k = speed / (way + MELEE_STEP_DIVISOR);
+        out.push(Command::Look(Vec3::new(dx, 0.0, dz)));
+        out.push(Command::Move(Vec3::new(dx * k, k * MELEE_STEP_UP, dz * k)));
+        out.push(Command::Hold(0));
+        Outcome::Goes
+    }
+
     /// `0x54CD80`: one think of the fight on foot: the aim and the trigger, then where he stands, then what his body is
     /// told. The weapon is aimed at the enemy while he stands or moves; it is ready while he wants to go and does not yet.
     fn fight(&mut self, own: &Own, target: &Known, dt: f32, out: &mut Vec<Command>, world: &mut dyn MindWorld) {
         let shot = self.aim.run(own, target, self.place.may_fire(), dt, world, out);
+        // `0x5635A2`..`0x5635BC`: his weapon's trigger down (RuntimeWeapon `+0x26` bit 4) puts the melee timer to 0
+        if own.weapon.is_some_and(|w| w.held) {
+            self.melee_timer.0 = 0.0;
+        }
         // `0x5639E5`: the weapon gets the wandering point first
         if let (true, Some(w)) = (self.aim.wanders(), own.weapon) {
             out.push(Command::AimAt { weapon: w.guid, point: self.wander.aim_at(own, target, self.aim.base(target), dt, world) });
@@ -1448,6 +1584,7 @@ pub(crate) mod tests {
             action: 0xB4DA_003B,
             stance: stance::UPRIGHT,
             middle: Vec3::Y,
+            radius: 0.25,
             behavior: AiBehavior { no_grenades: true, ..AiBehavior::default() },
             moving: false,
             speeds: Speeds { after: 0.6, fight: 0.3, hurries: 1.0, wary: 0.5, skill: crate::fight::Skill { steady: 0.4, unfair: 0.8 } },
@@ -1468,7 +1605,7 @@ pub(crate) mod tests {
     /// An enemy in plain sight, 20 m away.
     pub(crate) fn known() -> Known {
         let at = Vec3::new(0.0, 1.0, 20.0);
-        Known { guid: HERO, pos: at, seen_at: at, velocity: Vec3::ZERO, facing: Vec3::NEG_Z, upright: true, distance: 20.0, sensed: 1.0, clearness: 1.0, unseen: 0.0, relation: -100.0, threat: 1.0 }
+        Known { guid: HERO, pos: at, seen_at: at, velocity: Vec3::ZERO, facing: Vec3::NEG_Z, upright: true, distance: 20.0, flat: 20.0, sensed: 1.0, clearness: 1.0, unseen: 0.0, relation: -100.0, threat: 1.0 }
     }
 
     /// He throws a grenade at an enemy 20 m away as the original does (scene `ai/soldier_throws`): his hand goes for it, the
@@ -1570,6 +1707,10 @@ pub(crate) mod tests {
         /// He is seen from the front of z = 2 on.
         fn sees(&mut self, _: u32, _: u32, from: Vec3, _: Vec3) -> bool {
             from.z > 2.0
+        }
+        /// Nothing stands between two people within reach.
+        fn melee_sight(&mut self, _: u32, _: Vec3, _: Vec3) -> bool {
+            true
         }
         /// A man stands at z = 10, on the way to an enemy at z = 22 and to nobody else.
         fn in_the_way(&mut self, _: u32, _: u32, from: Vec3, to: Vec3) -> Option<crate::search::Struck> {
@@ -1830,6 +1971,36 @@ pub(crate) mod tests {
         }
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert!((asked[0] - pressed[0] - 0.4).abs() < 0.05 && pressed.len() >= 3, "{asked:?} {pressed:?}");
+    }
+
+    /// `0x54D0A0` → `0x54C960` with the hero 0.9 m ahead (`melee/soldier_bash_hero`): he bashes in his first think (the
+    /// timer's 10.0 held at 4.0), stands while the timer is under 1.0, backs off at -1 / (1 + d²) at the fight speed's most
+    /// between 1.0 and 2.0, and bashes again in the first think past 2.0. Farther than 2.15 m he fights with his rifle.
+    #[test]
+    fn a_soldier_within_reach_bashes_the_hero() {
+        let mut m = Mind::default();
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let own = soldier(false);
+        let (mut bashes, mut backs) = (Vec::new(), Vec::new());
+        for i in 0..(3.0 / DT) as u32 {
+            for c in m.think(&own, &[hero(-100.0, 0.9)], DT, &mut field) {
+                match c {
+                    Command::Melee { target } => bashes.push((i, target)),
+                    Command::Move(v) if v.z < 0.0 => backs.push(i),
+                    Command::Press { .. } => panic!("no shot within reach"),
+                    _ => {}
+                }
+            }
+        }
+        let t = |i: u32| i as f32 * DT;
+        assert_eq!(bashes.first(), Some(&(0, HERO)), "{bashes:?}");
+        assert_eq!(bashes.len(), 2, "{bashes:?}");
+        assert!(t(bashes[1].0) > 2.0 && t(bashes[1].0) <= 2.0 + 2.0 * DT, "the second at {}", t(bashes[1].0));
+        assert!(backs.first().is_some_and(|&i| t(i) > 1.0 && t(i) <= 1.0 + 2.0 * DT) && backs.iter().all(|&i| i < bashes[1].0), "{backs:?}");
+        let mut m = Mind::default();
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let far = (0..(1.0 / DT) as u32).flat_map(|_| m.think(&own, &[hero(-100.0, 2.4)], DT, &mut field)).collect::<Vec<_>>();
+        assert!(!far.iter().any(|c| matches!(c, Command::Melee { .. })));
     }
 
     /// Who is no enemy is left alone: a friend, a neutral, one disliked less than -33; behind a wall or behind his back
