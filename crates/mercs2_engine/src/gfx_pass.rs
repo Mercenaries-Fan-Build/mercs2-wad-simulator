@@ -272,6 +272,15 @@ struct Build<'a> {
     batches: Vec<Batch>,
 }
 
+/// A stage point turned about the stage's centre by `0x61B420`'s matrix `[cos -sin; sin cos]` (`+0x1B0..+0x1C4`), which
+/// `0x61B5B6` hands the renderer as its user matrix. On the original's screen the map turns with the rim and the
+/// objectives (`0x621460`; scene `menus/minimap_turn_vz`), so on the y-down stage the turn is that matrix's transpose:
+/// a negative angle (`0 - [+0x148]`, `0x620F13`) turns the map clockwise.
+fn turn_about_centre(stage: [f32; 2], turn: [f32; 2], [px, py]: [f32; 2]) -> [f32; 2] {
+    let (dx, dy) = (px - stage[0] * 0.5, py - stage[1] * 0.5);
+    [stage[0] * 0.5 + dx * turn[0] + dy * turn[1], stage[1] * 0.5 - dx * turn[1] + dy * turn[0]]
+}
+
 /// A movie that fills the whole target.
 pub const FULL_TARGET: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
@@ -643,11 +652,7 @@ impl GfxPass {
             let base = build.vertices.len() as u32;
             let mul: [f32; 4] = std::array::from_fn(|k| color[k] * draw.cxform.mul[k]);
             for (i, [x, y]) in part.vertices.iter().enumerate() {
-                let [px, py] = draw.matrix.apply(*x, *y);
-                let [px, py] = {
-                    let (dx, dy) = (px - build.stage[0] * 0.5, py - build.stage[1] * 0.5);
-                    [build.stage[0] * 0.5 + dx * build.turn[0] - dy * build.turn[1], build.stage[1] * 0.5 + dx * build.turn[1] + dy * build.turn[0]]
-                };
+                let [px, py] = turn_about_centre(build.stage, build.turn, draw.matrix.apply(*x, *y));
                 build.vertices.push(Vertex {
                     position: {
                         let [l, t, r, b] = build.place;
@@ -826,5 +831,25 @@ mod tests {
         assert_eq!(blend_state(9).color.operation, O::ReverseSubtract);
         assert_eq!(blend_state(12).color, C { src_factor: F::Zero, dst_factor: F::One, operation: O::Add });
         assert_eq!((fragment_entry(3), fragment_entry(6), fragment_entry(4)), ("fs_toward_white", "fs_toward_white", "fs_main"));
+    }
+
+    /// The minimap's map (its movie, turned by `0 - [+0x148]`) puts a world point where the objectives' projection
+    /// `0x621460` puts it: the map art's offset from the focus is `(focus - point) / 4` on both axes, as the projection's.
+    /// 0.69 is the vz capture's `+0x148` (`runs/menus/pda_map_vz_start/1219_182623`). The bound is the projection's sine
+    /// table step (8192 to the turn) at these distances; the opposite turn misses by tens of units.
+    #[test]
+    fn the_map_turns_with_the_objectives() {
+        let frame = crate::widgets::MinimapFrame { centre: [0.0, 0.0], radius: 50.0, scale: 1.0, aspect: 1.0 };
+        let (focus, stage) = ([-1468.0, -33.0, 2715.0], [200.0, 200.0]);
+        for rotation in [0.69f32, 2.0, -1.0, 3.5] {
+            for (x, z) in [(-1450.0, 2700.0), (-1490.0, 2740.0), (-1468.0, 2760.0)] {
+                let (p, _) = frame.project(focus, 50.0, rotation, x, z, false);
+                let a = 0.0 - rotation;
+                let at = [stage[0] * 0.5 + (focus[0] - x), stage[1] * 0.5 + (focus[2] - z)];
+                let q = turn_about_centre(stage, [a.cos(), a.sin()], at);
+                let q = [q[0] - stage[0] * 0.5, q[1] - stage[1] * 0.5];
+                assert!((q[0] - p[0]).abs() < 0.05 && (q[1] - p[1]).abs() < 0.05, "rotation {rotation} ({x}, {z}): map {q:?}, objective {p:?}");
+            }
+        }
     }
 }
