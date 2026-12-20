@@ -4126,6 +4126,7 @@ impl StreamingWorld {
             let completed = self.guids.borrow().runtime_scene(key).is_some();
             if completed && scene.has_model_lod(self.scope, model) && scene.entity_fade_copy(self.scope, e).is_none() {
                 self.gate_fade(scene, key, e, model)?;
+                println!("[render] adopted 0x{key:08X} (model 0x{model:08X}) has its render object and fade: drawn from this frame");
             }
         }
         Ok(())
@@ -9874,7 +9875,7 @@ impl StreamingWorld {
         out
     }
 
-    /// The fixed-timestep animation pass: every entity with a [`crate::prop_runtime::PropRuntime`]
+    /// The animation pass: every entity with a [`crate::prop_runtime::PropRuntime`]
     /// is posed (`FUN_00695D10`: reference pose, the controllers' layers in priority order, model space)
     /// into its `SkinPalette` and `NodeMatrices`, then advances its controllers and clip controls by
     /// `sim_dt`.
@@ -10215,11 +10216,11 @@ where
         }
     }
 
-    fn fixed_update(&mut self, ctx: &mut crate::app::Ctx) {
-        // Animation pass (fixed-timestep): woken rigged props, via StreamingWorld::animate.
+    fn master_update(&mut self, ctx: &mut crate::app::Ctx) {
+        // Animation pass on the frame's sim dt: woken rigged props, via StreamingWorld::animate.
         if let Some(sw) = self.stream.as_ref() {
             let mut w = ctx.world.borrow_mut();
-            sw.animate(&mut w, ctx.time.fixed_dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
+            sw.animate(&mut w, ctx.time.dt).unwrap_or_else(|e| panic!("animation pass: {e}"));
         }
     }
 }
