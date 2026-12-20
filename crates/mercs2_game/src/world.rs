@@ -2637,7 +2637,7 @@ impl Mercs2Game {
                 movies.skip(host.widgets());
             }
             host.set_display([screen[0] as u32, screen[1] as u32]).unwrap_or_else(|e| panic!("[display] {e}"));
-            movies.advance(host.widgets(), ctx.dt).unwrap_or_else(|e| panic!("[movies] {e}"));
+            movies.advance(host.widgets()).unwrap_or_else(|e| panic!("[movies] {e}"));
         }
         // The scripts' Flash widgets (the round map, ...) step and draw where their widgets are.
         let play = match over_play {
