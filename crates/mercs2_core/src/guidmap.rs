@@ -559,6 +559,22 @@ impl GuidMap {
         Ok(true)
     }
 
+    /// The ModelName deactivate's write of `key`'s dead latch, `+0x1A` bit 0 ([`SCENE_1A_DEAD`]): set when `dead`
+    /// (`or byte [eax+0x1a], 1`), else cleared (`and byte [eax+0x1a], 0xfe`) (`0x4D0892` / `0x4D0898`, `0x66954B` /
+    /// `0x669551`). A key without a row is left alone (the `je` past the write, `0x4D0882` / `0x66953B`): `false`.
+    pub fn set_dead_latch(&mut self, key: u32, dead: bool) -> bool {
+        if !self.scene.contains_key(&key) {
+            return false;
+        }
+        let b = self.bits.entry(key).or_default();
+        if dead {
+            b.byte_1a |= SCENE_1A_DEAD;
+        } else {
+            b.byte_1a &= !SCENE_1A_DEAD;
+        }
+        true
+    }
+
     /// The enqueue's read of `key`'s `+0x18` bit 14 (`0x24788D7`: `mov dx, [eax+0x18]; shr dx, 0xe`, into the record's
     /// flag bit 1), then its clear (`0x24788F0`: `and word [eax+0x18], 0xbfff`). The enqueue reads the row `0x5857E0`
     /// answers with no null test, so a key without a row is an error naming the read.
@@ -925,6 +941,21 @@ mod tests {
         gm.remove(7);
         gm.set_scene(7, row(0));
         assert_eq!(gm.scene_bits(7), Some(SceneBits::default()), "a removal dropped them");
+    }
+
+    /// The ModelName deactivate's dead latch (`0x4D0892` / `0x4D0898`): set and cleared on a live row beside the other
+    /// `+0x1A` bits, nothing without a row (`0x4D0882`'s `je`).
+    #[test]
+    fn the_dead_latch_sets_and_clears() {
+        let mut gm = GuidMap::new();
+        assert!(!gm.set_dead_latch(7, true), "no row");
+        assert_eq!(gm.scene_bits(7), None);
+        gm.set_scene(7, row(0));
+        assert_eq!(gm.or_scene_bits(7, SCENE_1A_SPAWNED, 0), Ok(true));
+        assert!(gm.set_dead_latch(7, true));
+        assert_eq!(gm.scene_bits(7).map(|b| b.byte_1a), Some(SCENE_1A_SPAWNED | SCENE_1A_DEAD));
+        assert!(gm.set_dead_latch(7, false));
+        assert_eq!(gm.scene_bits(7).map(|b| b.byte_1a), Some(SCENE_1A_SPAWNED), "the clear leaves bit 1");
     }
 
     /// The earliest registration of a name wins; a removed key frees its names.
