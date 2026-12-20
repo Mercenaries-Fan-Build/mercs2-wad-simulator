@@ -5903,7 +5903,7 @@ impl Mercs2Game {
                 self.hero_unported.clone_from(&p.unported);
             }
             self.weapon_clip_events.extend_from_slice(&p.clip_events);
-            self.script_host.borrow_mut().post_clip_events(&p.clip_events);
+            self.runtime.havok_game.clip_events.post(&p.clip_events);
             // The `opendoor` / `closedoor` events of a rider's enter and exit clips send the open / close command of the entrance's door
             // (`DoorName`; INFERRED: the event names no door) through the door ring (`0x4E57D0`).
             let h = mercs2_formats::hash::pandemic_hash_m2;
