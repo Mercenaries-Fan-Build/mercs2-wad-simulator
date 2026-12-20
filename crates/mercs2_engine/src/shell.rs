@@ -151,6 +151,9 @@ impl Shell {
             .map_err(|e| format!("shell script host: {e}"))?;
         script.set_script_blocks(blocks).map_err(|e| format!("shell script blocks: {e:?}"))?;
         let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        // Before any script runs: `Sound.OpenStreamFile` names its files relative to the game folder.
+        let game_dir = crate::paths::game_dir_from(data_file).ok_or_else(|| format!("{data_file} is in no game folder, so stream files have nothing to resolve against"))?;
+        host.borrow_mut().set_game_dir(game_dir);
         host.borrow_mut().set_play_intro_movies(crate::startup_config::StartupConfig::for_wad(data_file, None)?.play_intro_movies());
         // Before any script runs: the display the widgets are placed on is the configured one.
         host.borrow_mut().set_display(crate::ini::back_buffer(data_file)?).map_err(|e| format!("shell display: {e}"))?;
