@@ -5951,6 +5951,9 @@ pub struct HavokGame {
     pub ai_ring: crate::subscriber_queue::AiRingGame,
     /// The clip-event queue `0x1211B70` with retail's six subscribers ([`crate::subscriber_queue::ClipEventQueueGame`]).
     pub clip_events: crate::subscriber_queue::ClipEventQueueGame,
+    /// The knock queue `0x11A4890` ([`crate::subscriber_queue::KnockQueueGame`]): the melee knock and the rounds' hits
+    /// post into it; the pump's arm ([`Self::pump_knocks`]) and the animation system's reader take each record.
+    pub knock_queue: crate::subscriber_queue::KnockQueueGame,
     /// The people's ragdolls (PhysicsActorRagdoll `0x017BF928`, [`crate::ragdoll`]).
     pub ragdolls: crate::ragdoll::Ragdolls,
 }
@@ -6077,6 +6080,20 @@ impl HavokGame {
     /// in the world the phantom's new box and its pair changes.
     pub fn move_human(&mut self, world: &mut HavokWorld, actor: &mercs2_physics::hkp::character::HumanPhysicsActor, position: Vec3) {
         actor.set_position(world, position, &mut self.links);
+    }
+
+    /// The human actor's vtable `+0x8C`, `0x42AB80`, with the turn by `yaw` about +Y (the stagger's heading `+0xBC`,
+    /// `0x68A11C`, made a quaternion by `0x40B470`): the actor's first link (`+0xF4`, `0x42C040`) is set to that rotation at
+    /// its place (`0x41DA50`); a human's link has no body (`+0x38` 0) and takes the phantom's setTransform `0x8E7800`
+    /// (`0x41DC3A`). The SceneObject is not written: what the player sees of his facing is his controller's. INFERRED:
+    /// the look-at the exe builds from the quaternion's flat forward (`0x825370`, `0x8231D0`, not read) is that turn.
+    pub fn turn_human(&mut self, world: &mut HavokWorld, actor: &mercs2_physics::hkp::character::HumanPhysicsActor, yaw: f32) {
+        let p = actor.phantom();
+        let q = Quat::from_rotation_y(yaw);
+        let (x, y, z) = (q * Vec3::X, q * Vec3::Y, q * Vec3::Z);
+        let at = world.phantom(p).motion.translation;
+        let t = [x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, z.x, z.y, z.z, 0.0, at[0], at[1], at[2], at[3]];
+        world.set_phantom_transform(p, &t, &mut self.links);
     }
 
     /// setLayerAndGroup `FUN_0041ECC0(key, layer, group)` on a human's one link (slot `+0xF4`
@@ -6784,6 +6801,63 @@ impl HavokGame {
         CarContactShared::lock(&self.car_contacts).pits.records().to_vec()
     }
 
+    /// The pump `0x404930`'s knock arm (`0x404C46`–`0x404E3C`, before the pit arm; [`step`] runs it in both pumps): each
+    /// record of the knock queue's bit 0 (`0x406200`, one a pop) to its owner, found by guid in the owner map
+    /// `0x17BF8A0` (the map's miss goes through `0x6654B0`, the guid's template, which keys no owner the port builds:
+    /// nothing). A human owner (vtable `+0xE0` = 1) whose PhysicsActorRagdoll record (`0x17BF928`) has `+0x130` set
+    /// gives way to the ragdoll (`0x404DEE`..`0x404E0D`; INFERRED: `+0x130` is the ragdoll being in the world). Then the
+    /// owner's `+0xF0`, `0x433370` in every owner vtable ([`Self::knock_owner`]).
+    pub fn pump_knocks(&mut self, world: &mut HavokWorld) {
+        while let Some(r) = self.knock_queue.pop(crate::subscriber_queue::KNOCK_PUMP) {
+            self.knock_owner(world, &r);
+        }
+    }
+
+    /// `0x433370(record)` on the owner of `r.guid`: J = D · force (`mulss`). `+0x24` set: `+0x18` `0x430120` (not read,
+    /// logged). P.x equal to `FLT_MAX` (`ucomiss`; a NaN is not equal): `+0x10`, `0x430060` (the ragdoll's is
+    /// `0x43D140`, not read, logged), the linear impulse J on link `+0x20`. Else `+0x14`, `0x4300E0` (every vtable's):
+    /// J at P on link `+0x20` through `0x41C460`. Both pick the owner's link (`+0x4C`, `+0x50` the count): an index at or
+    /// past the count does nothing; a negative one is retail's read of address `0x38` (logged, nothing).
+    fn knock_owner(&mut self, world: &mut HavokWorld, r: &crate::subscriber_queue::KnockRecord) {
+        let Some(kind) = self.links.owner_links(r.guid).first().and_then(|&h| self.links.get_handle(h)).map(|l| l.owner.type_id) else { return };
+        let bodies = if kind == HUMAN_TYPE { self.ragdolls.owner_bodies(r.guid) } else { None };
+        let ragdoll = bodies.is_some();
+        let list: Vec<BroadphaseHandle> = match bodies {
+            Some(bodies) => bodies.into_iter().map(BroadphaseHandle::Entity).collect(),
+            None => self.links.owner_links(r.guid).iter().copied().filter(|&h| self.links.get_handle(h).is_some_and(|l| l.owner.type_id == kind)).collect(),
+        };
+        let owner = if ragdoll { "ragdoll" } else { "owner" };
+        if r.word_24 != 0 {
+            self.note_unported(format!("0x00430120: the {owner} +0x18 of 0x{:08X} for a knock record whose +0x24 is set (not read; physics stream)", r.guid));
+            return;
+        }
+        let j = [r.dir[0] * r.force, r.dir[1] * r.force, r.dir[2] * r.force, 0.0];
+        let central = r.point[0] == f32::MAX;
+        if central && ragdoll {
+            self.note_unported(format!("0x0043D140: the ragdoll's +0x10 of 0x{:08X} (not read; physics stream)", r.guid));
+            return;
+        }
+        let Ok(at) = usize::try_from(r.link) else {
+            self.note_unported(format!("0x{:08X}: the knock record of 0x{:08X} names link {}: retail reads address 0x38 (0x41C469); nothing", if central { 0x0043_008A } else { 0x0041_C469 }, r.guid, r.link));
+            return;
+        };
+        // `0x41C469`: the link's `+0x38`, 0 on a human's phantom link (every one in `gate_data/crash_properties/links_MM.tsv`);
+        // `0x585F96`: motion type 7 is passed over.
+        let Some(&BroadphaseHandle::Entity(body)) = list.get(at) else { return };
+        if world.is_fixed(body) {
+            return;
+        }
+        // `0x8D5490` / `0x8D5CD0` with the world not locked (the pump runs outside the step): the wake `0x8DDA50`, then the
+        // motion's slot 18 / 19.
+        world.activate(body);
+        let m = &mut world.entities.bodies[body].motion;
+        if central {
+            m.apply_linear_impulse(j);
+        } else {
+            m.apply_point_impulse(j, [r.point[0], r.point[1], r.point[2], 0.0]);
+        }
+    }
+
     /// The pump `0x404930`'s arm for the pit queue (`0x404E42`–`0x40503C`). The master tick `0x4C9740` runs the
     /// pump twice a frame: in `0x403630` (`0x403675`, called at `0x4C987B`) before the substeps `0x4036F0`
     /// (`0x4C988F`), and at `0x4C9C5B` after them and the owner updates (`0x4039A0` at `0x4C98AA`), with no jump
@@ -7294,7 +7368,8 @@ pub fn substeps(t: f32) -> u32 {
 ///    (`0x4C9861` → `0x62E810` → `0x6A0770`) before the physics (`0x4C987B` / `0x4C988F`);
 /// 1. the boats against the world ([`HavokGame::sync_boats`]), then the cars ([`HavokGame::sync_cars`]): the
 ///    port's owners come into being here, where retail's exist from their build, so this goes before the pump
-///    `0x404930` (`0x403675`, before the flush `0x403694`): its pit arm ([`HavokGame::pump_pits`]), then its
+///    `0x404930` (`0x403675`, before the flush `0x403694`): its knock arm ([`HavokGame::pump_knocks`]), its pit arm
+///    ([`HavokGame::pump_pits`]), then its
 ///    link-event arm ([`HavokGame::pump_link_events`]), then its owner-message arm
 ///    ([`HavokGame::pump_owner_messages`]);
 /// 2. the wake the boat's command handler asks for (`mercs2_vehicle::boat_wake_system`: the handler
@@ -7328,7 +7403,7 @@ pub fn step<W: BuoyancyWater>(
     ecs: &mut World,
     around: &W,
     dt: f32,
-    seat_pump: &mut dyn FnMut(&mut HavokWorld, &mut HavokGame, &World) -> Result<(), String>,
+    seat_pump: &mut dyn FnMut(&mut HavokWorld, &mut HavokGame, &mut World) -> Result<(), String>,
 ) -> Result<(), String> {
     game.link_queue.drain_reader(crate::subscriber_queue::LINK_PLAYER_STATE)?;
     // DEPARTURE (step 28): the syncs run before the pump, where retail's owners exist from their build and its pump
@@ -7355,6 +7430,7 @@ pub fn step<W: BuoyancyWater>(
     game.sync_tanks(ecs, world)?;
     game.sync_helis(ecs, world)?;
     game.script_physics(ecs, world)?;
+    game.pump_knocks(world);
     game.pump_pits(world)?;
     game.pump_link_events()?;
     game.pump_owner_messages(world)?;
@@ -7374,6 +7450,7 @@ pub fn step<W: BuoyancyWater>(
     game.winch_updates(world, dt)?;
     seat_pump(world, game, ecs)?;
     crate::subscriber_queue::drain_frame_readers(&mut game.damage_queue, &mut game.link_queue)?;
+    game.pump_knocks(world);
     game.pump_pits(world)?;
     game.pump_link_events()?;
     game.pump_owner_messages(world)?;
@@ -7517,7 +7594,7 @@ pub fn frame<'a, W: BuoyancyWater + 'a>(
     water: &'a mut crate::water_sim::WaterWorld,
     around: impl FnOnce(&'a crate::water_sim::WaterWorld) -> W,
     dt: f32,
-    seat_pump: &mut dyn FnMut(&mut HavokWorld, &mut HavokGame, &World) -> Result<(), String>,
+    seat_pump: &mut dyn FnMut(&mut HavokWorld, &mut HavokGame, &mut World) -> Result<(), String>,
 ) -> Result<(), String> {
     water.advance_waterline_clock(dt);
     let water: &'a crate::water_sim::WaterWorld = water;
@@ -7732,6 +7809,50 @@ mod tests {
         let one = falling(&[1.0 / 30.0]);
         assert_eq!(one, falling(&[1.0 / 60.0, 1.0 / 60.0]));
         assert_ne!(one.0, falling(&[1.0 / 60.0]).0, "the cube moves");
+    }
+
+    /// The pump's knock arm (`0x404C46` → `0x433370`): a record with a point is J = D · force at P on the owner's link
+    /// `+0x20` (`0x4300E0` → `0x41C460`), which wakes it; a point of `FLT_MAX` is the linear impulse alone (`0x430060`); a
+    /// link past the owner's count, a record whose `+0x24` is set (`0x430120`, logged) and a fixed body take nothing; each
+    /// record is read once (bit 0 of the knock queue).
+    #[test]
+    fn the_pumps_knock_arm_pushes_the_owners_link() {
+        use crate::subscriber_queue::KnockRecord;
+        let mut r = Rig::default();
+        let unit = 0x0012_FBD0;
+        let b = r.unit(unit, vec![cube(Vec3::new(0.0, 5.0, 0.0), Vec3::ZERO), cube(Vec3::new(3.0, 5.0, 0.0), Vec3::ZERO)], ORIGIN);
+        r.step(&Dry);
+        let v = |r: &Rig, k: usize| (r.world.motion(b[k]).linear_velocity(), r.world.motion(b[k]).angular_velocity());
+        let before = [v(&r, 0), v(&r, 1)];
+        let k = KnockRecord { guid: unit as u32, force: 30.0, dir: [0.0, 0.0, 1.0], point: [3.0, 5.5, 0.0], link: 1, word_24: 0 };
+        r.game.knock_queue.post(k);
+        r.game.knock_queue.post(KnockRecord { link: 2, ..k });
+        r.game.knock_queue.post(KnockRecord { word_24: 1, ..k });
+        r.game.pump_knocks(&mut r.world);
+        assert_eq!(v(&r, 0), before[0], "link 0 is not the record's");
+        let near = |a: Vec3, b: Vec3| (a - b).length() < 1e-6;
+        let (lin, ang) = v(&r, 1);
+        assert!(near(lin - before[1].0, Vec3::new(0.0, 0.0, 0.3)), "30 / 100 kg along D: {:?}", lin - before[1].0);
+        assert!(ang.x != before[1].1.x, "a point above the centre turns it: {ang:?}");
+        assert!(r.game.knock_queue.pop(crate::subscriber_queue::KNOCK_PUMP).is_none(), "each record is read once");
+        assert_eq!(r.game.knock_queue.pop(crate::subscriber_queue::KNOCK_ANIM).map(|x| x.link), Some(1), "the animation system reads its own copy");
+        r.game.knock_queue.post(KnockRecord { point: [f32::MAX, 0.0, 0.0], link: 0, ..k });
+        r.game.pump_knocks(&mut r.world);
+        let (lin, ang) = v(&r, 0);
+        assert!(near(lin - before[0].0, Vec3::new(0.0, 0.0, 0.3)) && ang == before[0].1, "no point: the linear impulse alone");
+    }
+
+    /// `0x692C10` on two 100 kg links, the knock on the first: a = (30/100 + 0) / 2; the first keeps its way and takes
+    /// 100 · (0.5 · 0.3 + 0.075), the second the sum's way at 100 · 0.075 · 0.5; an empty list answers false.
+    #[test]
+    fn a_ragdolls_knocks_are_spread_over_its_links() {
+        let mut r = Rig::default();
+        let b = r.unit(0x0012_FBD1, vec![cube(Vec3::ZERO, Vec3::ZERO), cube(Vec3::new(3.0, 0.0, 0.0), Vec3::ZERO)], ORIGIN);
+        let mut list = [Vec3::new(0.0, 0.0, 30.0), Vec3::ZERO];
+        assert!(crate::ragdoll::spread_link_impulses(&mut list, &b, &r.world));
+        assert!((list[0] - Vec3::new(0.0, 0.0, 22.5)).length() < 1e-4 && (list[1] - Vec3::new(0.0, 0.0, 3.75)).length() < 1e-4, "{list:?}");
+        let mut empty = [Vec3::ZERO; 2];
+        assert!(!crate::ragdoll::spread_link_impulses(&mut empty, &b, &r.world));
     }
 
     /// The flush (`0x413E90`): six queued bodies are added one at a time, each asleep in an island of
@@ -15428,7 +15549,7 @@ mod retail {
     fn runtime_frame(rt: &mut crate::runtime::GameRuntime, ecs: &mut World, player: &mut mercs2_player::PlayerWorld) {
         let links = std::cell::RefCell::new(mercs2_core::RuntimePhysicalLinks::new());
         let frame = rt.frame([None; mercs2_core::hibernation::MAX_VIEWERS], &links);
-        rt.tick(ecs, player, &frame, STEP, &mut |_: &mut crate::runtime::AfterOwners<'_>| Ok(()));
+        rt.tick(ecs, player, &frame, STEP, &mut |_: crate::runtime::FrameSlot, _: &mut crate::runtime::AfterOwners<'_>| Ok(()));
     }
 
     /// The car through the game's own frame ([`crate::runtime::GameRuntime::tick`]): the step puts the spawned car's
