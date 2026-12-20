@@ -2061,8 +2061,8 @@ fn the_box_query_filter_rewrite_keeps_its_mask() {
 use super::capsule_agent::capsule_capsule_closest_points;
 use super::convex_agent::{get_closest_points, linear_cast, CastCollector, CastPoint, LinearCastInput, ShapeB};
 use super::input::AgentConfig;
-use super::shape::{SphereShape, TriangleShape};
-use super::sphere_agent::{sphere_triangle_closest_points, sphere_triangle_feature};
+use super::shape::{transform_position, SphereShape, TriangleShape};
+use super::sphere_agent::{point_segment, sphere_capsule_penetrates, sphere_triangle_closest_points, sphere_triangle_feature};
 
 /// agent2 #29's, #38's and #35's getClosestPoints, the ones the port answers; every other VA of the table is
 /// unported.
@@ -2557,6 +2557,101 @@ fn the_sphere_linear_cast_fails_each_negative_control() {
             (include_bytes!("gate_data/n12_world_raycast/sphere_cast_neg_sum_radius_welding.bin"), "sum_radius_welding"),
         ],
     );
+}
+
+// ---- G10f: agent2 #33's getPenetrations 0x8B28D0 (sphere A, capsule B), the melee target sphere's agent ----
+//
+// `sphere_penetrations.bin` is made by the notes repo's
+// [`gate_sphere_penetrations.py`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/havok_contact/n12_world_raycast/gates/gate_sphere_penetrations.py)
+// on the capture `20261021_chris-jacobs-mid-mission` (seed 3201, 3000 rows): 0x8B28D0 called directly, a stub collector
+// recording whether its slot 1 is called, and a tap after `call 0x921C90` recording that call's EAX and point. The rows
+// include |D|² equal to sumR² after rounding, capsules whose two vertices are one point, zero radii and the melee case
+// (a 2 m sphere at a man, an upright man's capsule). `sphere_penetrations_neg_*.bin` hold, for one changed exe
+// instruction each, the rows whose answer changes.
+
+struct G10fRow {
+    category: u8,
+    a: SphereShape,
+    b: CapsuleShape,
+    ta: [f32; 16],
+    tb: [f32; 16],
+    /// 0x921C90's EAX and point.
+    segment: [u32; 5],
+    added: bool,
+}
+
+fn g10f_table() -> Vec<G10fRow> {
+    let v4 = |w: [u32; 4]| w.map(f32::from_bits);
+    let mut r = Reader(include_bytes!("gate_data/n12_world_raycast/sphere_penetrations.bin"));
+    let n = r.header(b"N12P");
+    let rows = (0..n)
+        .map(|_| {
+            let category = r.u8();
+            let a = SphereShape { radius: r.f32() };
+            let ta = r.u32s::<16>().map(f32::from_bits);
+            let b = CapsuleShape { radius: r.f32(), vertex_a: v4(r.u32s()), vertex_b: v4(r.u32s()) };
+            let tb = r.u32s::<16>().map(f32::from_bits);
+            let _tolerance = r.f32();
+            let segment = r.u32s::<5>();
+            let added = r.u8() != 0;
+            G10fRow { category, a, b, ta, tb, segment, added }
+        })
+        .collect();
+    assert!(r.0.is_empty(), "{} bytes left in sphere_penetrations.bin", r.0.len());
+    rows
+}
+
+/// The port's answer for one G10f row: the point-segment's code and point on the sphere's centre and the capsule's world
+/// vertices, and whether 0x8B28D0 hands the pair on.
+fn g10f_answer(row: &G10fRow) -> ([u32; 5], bool) {
+    let p = [row.ta[12], row.ta[13], row.ta[14], row.ta[15]];
+    let (wa, wb) = (transform_position(&row.tb, &row.b.vertex_a), transform_position(&row.tb, &row.b.vertex_b));
+    let (code, q) = point_segment(&p, &wa, &wb);
+    let q = q.map(f32::to_bits);
+    ([code, q[0], q[1], q[2], q[3]], sphere_capsule_penetrates(&row.a, &row.b, &row.ta, &row.tb))
+}
+
+/// G10f: on every row the port's point-segment answer and its add-or-not equal the exe's, bit for bit.
+#[test]
+fn the_sphere_capsule_penetrations_equal_the_executable() {
+    let rows = g10f_table();
+    let (mut bad, mut added, mut codes) = (Vec::new(), 0usize, std::collections::BTreeMap::new());
+    for (i, row) in rows.iter().enumerate() {
+        let got = g10f_answer(row);
+        *codes.entry(row.segment[0]).or_insert(0usize) += 1;
+        added += usize::from(row.added);
+        if got != (row.segment, row.added) {
+            bad.push(format!("row {i} (category {}): port {got:08X?}\n  exe {:08X?} {}", row.category, row.segment, row.added));
+        }
+    }
+    println!("[n12-sphere-capsule] {} rows, {added} added, 0x921C90 codes {codes:?}, {} differ", rows.len(), bad.len());
+    assert!(bad.is_empty(), "{} of {} rows differ from the exe:\n{}", bad.len(), rows.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(added > 0 && added < rows.len() && codes.len() == 3, "the gate needs rows added and not, and every segment code");
+}
+
+/// G10f's negative controls: `0x8B2AC2` test ah, 0x41 → 0x01 (an equal |D|² and sumR² adds the pair) and `0x8B2A7C`
+/// fld [edi+0x10] → [eax+0x10] (sumR = rA + rA): the port differs from the changed exe on every row it changes.
+#[test]
+fn the_sphere_capsule_penetrations_fail_each_negative_control() {
+    let rows = g10f_table();
+    for (table, name) in [
+        (&include_bytes!("gate_data/n12_world_raycast/sphere_penetrations_neg_adds_on_equal.bin")[..], "adds_on_equal"),
+        (include_bytes!("gate_data/n12_world_raycast/sphere_penetrations_neg_radius_a_twice.bin"), "radius_a_twice"),
+    ] {
+        let mut r = Reader(table);
+        let n = r.header(b"N12M");
+        assert_eq!(r.name(), name);
+        assert!(n > 0, "{name}: no row changes");
+        for _ in 0..n {
+            let i = r.u32() as usize;
+            let mutated = r.u8() != 0;
+            let (_, got) = g10f_answer(&rows[i]);
+            assert_ne!(got, mutated, "{name}: row {i} answers as the changed exe");
+            assert_eq!(got, rows[i].added, "{name}: row {i}");
+        }
+        assert!(r.0.is_empty(), "{name}: bytes left");
+        println!("[n12-sphere-capsule] negative {name}: {n} rows");
+    }
 }
 
 // ---- G10b: the car's world sphere cast, 0x44CE10's call of 0x414CD0, end to end ----
