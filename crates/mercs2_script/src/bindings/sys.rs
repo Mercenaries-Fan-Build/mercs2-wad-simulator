@@ -240,7 +240,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `FUN_005E5F80` answers the byte `[0xCFE3A9]`, the startup config's `PlayIntroMovies`.
     let h = host.clone();
     b.real("PlayIntroMovies", lua.create_function(move |_, ()| Ok(h.borrow().play_intro_movies()))?)?;
-    b.real("GetAssetRequestMax", lua.create_function(|_, ()| Ok(0i64))?)?;
+    let h = host.clone();
+    b.real("GetAssetRequestMax", lua.create_function(move |_, ()| Ok(h.borrow().sys_asset_request_max() as f32))?)?;
     // Shell / flow getters — nothing to auto-load or skip. `FinishedShell` is the host's flag.
     let h = host.clone();
     b.real("FinishedShell", lua.create_function(move |_, ()| Ok(h.borrow().finished_shell()))?)?;
@@ -313,7 +314,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("SetNumberOfViewports", lua.create_function(move |_, n: i64| { h.borrow_mut().sys_set_viewports(n); Ok(()) })?)?;
     let h = host.clone();
-    b.real("SetAssetRequestMax", lua.create_function(move |_, n: i64| { h.borrow_mut().sys_set_asset_request_max(n); Ok(()) })?)?;
+    b.real("SetAssetRequestMax", lua.create_function(move |_, n: i64| Ok(h.borrow_mut().sys_set_asset_request_max(n)))?)?;
     let h = host.clone();
     // `FUN_005E4C50`: arguments 1 and 2 must each be a string or a number (`FUN_0059FA40`); otherwise it
     // returns nil and starts nothing. The level and master script it starts are the ones
