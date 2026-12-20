@@ -331,13 +331,20 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     for name in [
         "LoadingStaticLayers",
         "GetLoadingStaticLayers",
-        "IsPointInBoundary",
         "LoadGame",
         "LoadIsRetry",
         "AchievementIsGranted",
     ] {
         b.real(name, lua.create_function(|_, _: MultiValue| Ok(false))?)?;
     }
+    // `Pg.IsPointInBoundary(x, y, z, region)` (`0x5D6D60`): the region's LineRegion asset (no placement here), kind 2 or
+    // 4, its test `0x45EBB0` at `(x, z)`; false without a record or asset, nil for a missing argument.
+    let h = host.clone();
+    b.real("IsPointInBoundary", lua.create_function(move |_, (x, _y, z, region): (Option<f32>, Option<f32>, Option<f32>, Option<Guid>)| {
+        let (Some(x), Some(z), Some(region)) = (x, z, region) else { return Ok(None) };
+        let shape = h.borrow().boundary_region_shape(region.raw());
+        Ok(Some(shape.is_some_and(|s| s.kind_ok() && s.holds(x, z))))
+    })?)?;
 
     // `Pg.GetAllLandingZones(nSlot)` — the world's transit pads for **co-op player slot** `nSlot`,
     // keyed by **absolute landing-zone number**.
@@ -498,11 +505,20 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             })
         })?,
     )?;
-    // Pg.GetLineRegionPoints(region, invert) -> tX, tY (two coord lists) → two empty tables.
+    // Pg.GetLineRegionPoints(region, [bInvert]) -> tX, tY (`0x5D7160`): the region's placed points; nothing for a
+    // region with no record, no asset or 2 points or fewer.
+    let h = host.clone();
     b.real(
         "GetLineRegionPoints",
-        lua.create_function(|lua, _: MultiValue| {
-            Ok((lua.create_table()?, lua.create_table()?))
+        lua.create_function(move |lua, (region, invert): (Option<Guid>, Option<bool>)| {
+            let Some(region) = region else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+            let found = h.borrow_mut().boundary_region_add(region.raw());
+            let Some((xs, zs)) = found.and_then(|(shape, _)| shape.lua_point_lists(invert.unwrap_or(false))) else {
+                return Ok(MultiValue::new());
+            };
+            let tx = lua.create_sequence_from(xs)?;
+            let tz = lua.create_sequence_from(zs)?;
+            Ok(MultiValue::from_vec(vec![Value::Table(tx), Value::Table(tz)]))
         })?,
     )?;
     // Pg.GetDistantSpawnPointOnPath(...) -> res, x, y, z, yaw. res=false → callers take the backup point.
