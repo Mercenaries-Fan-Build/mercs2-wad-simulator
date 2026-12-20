@@ -1687,11 +1687,45 @@ impl GameScriptHost {
         std::mem::take(&mut self.front_end_requested)
     }
 
+    /// `0x538E50` with `al` = 1, the retry's revive in `Pg.LoadGame`: the flag byte `+0x5550` (a server) of the object
+    /// `[0x1176164]`, then each joined player's character is revived at full health by `0x6C7620`, then `+0x5552` = 0.
+    pub fn retry_revive(&mut self) {
+        println!("[unported] 0x00538E5A retry revive: [[0x1176164]+0x5550] = 1 and +0x5552 = 0 (owner: network)");
+        let characters: Vec<u64> = self.player_mut().roster.iter().filter(|p| p.is_joined() && p.character != 0).map(|p| p.character).collect();
+        for character in characters {
+            self.revive_full(character);
+        }
+    }
+
+    /// `0x6C7620(eax = guid)`: the RuntimeHealth row's current health = its max (0 below 0); the SceneObject row's dead
+    /// latch `+0x1A` bit 0 cleared; with a HumanStateMachine row, `{guid, 0x65D4B5AE, 0}` into the AI message ring
+    /// (`0x423D10`). Object.Revive's body (`0x5CE170`) at full health.
+    fn revive_full(&mut self, guid: u64) {
+        if !self.with_live_health(guid, |h| h.cur = h.max.max(0.0)) {
+            if let Some(e) = self.health.get_mut(&guid) {
+                e.0 = e.1.max(0.0);
+            }
+        }
+        println!("[unported] 0x006C7657 revive 0x{guid:08X}: SceneObject (0x017C02D8) +0x1A &= ~1, the dead latch; the port's SceneObject row holds no writer of it");
+        let guid = self.resolve_guid(guid);
+        self.human_commands.push(HumanCommand::Action { guid, event: crate::spawn::HSM_EVENT_4B2DE0 });
+    }
+
+    /// Mutate `guid`'s live `Health` when its entity carries one; false when it has none.
+    fn with_live_health(&self, guid: u64, f: impl FnOnce(&mut mercs2_core::Health)) -> bool {
+        let Some(e) = self.entity_of(guid) else { return false };
+        let Some(world_rc) = self.world.as_ref() else { return false };
+        let world = world_rc.borrow_mut();
+        let Ok(mut h) = world.get::<&mut mercs2_core::Health>(e) else { return false };
+        f(&mut h);
+        true
+    }
+
     /// `0x5A4440`, the reset a loaded save runs before its `LoadSingleton`: each joined player's character
     /// leaves its seat at once (`0x53AD30(+0x20, 1)`), and a player in survival mode (`+0x180`) leaves it
     /// (`+0x180 = 0`, `+0x198 = 1`).
     pub fn load_reset(&mut self) {
-        println!("[unported] 0x005A444F load reset: 0x58EF80 on [0x1175E54], [0xED27D0] and [0xED27C4] to 0, 0x4D7420 (the tables at 0x16D16FC), 0x4DC700 ([0x11766B8..0x11766D5]), 0x4BBFC0, 0x4A4020 (the records of [0x1175A30]), 0x70F290 (the five camera owners of [0x11761B0]) (owners unassigned)");
+        println!("[unported] 0x005A444F load reset: 0x58EF80 on [0x1175E54], [0xED27D0] and [0xED27C4] to 0, 0x4D7420 (the tables at 0x16D16FC), 0x4DC700 ([0x11766B8..0x11766D5]), 0x4BBFC0 (the RuntimeProjectile rows of 0x17BED48 and, by 0x4B6580/0x4B6730, the RtAlphaAnimation fades of 0x17BFD38), 0x4A4020 (the records of [0x1175A30]), 0x70F290 (the five camera owners of [0x11761B0]) (owners unassigned)");
         let characters: Vec<(u64, u64)> = self.player_mut().roster.iter().filter(|p| p.is_joined()).map(|p| (p.guid, p.character)).collect();
         for (player, character) in characters {
             if let Ok(rider) = u32::try_from(character) {
@@ -5463,8 +5497,10 @@ impl EngineHost for GameScriptHost {
         true
     }
     fn load_game_source(&mut self, name: &str) -> Option<Vec<u8>> {
+        // `0x5A457C`: a retry with `[0xDFBD78]` set (every single-player capture holds 1) calls `0x6C75B0([0x1176164], 1)`,
+        // whose body is native `0x538E50` in the captures.
         if name.eq_ignore_ascii_case("retry") && self.net.borrow().mode == NetMode::Server {
-            println!("[unported] 0x006C75B0 Pg.LoadGame(retry) on a server: the network manager's retry message (owner: network)");
+            self.retry_revive();
         }
         match self.save.load_source(name) {
             crate::save_manager::LoadSource::Packed(save) => mercs2_formats::save_write::unpack_save_blob(&save),
@@ -5714,8 +5750,10 @@ impl BootFlow {
         host.borrow().player.borrow_mut().profile.character =
             hero_index(character).unwrap_or_else(|| boot_stop(format_args!("the boot hero {character:?} is none of mattias, chris, jen")));
         // The world loads after the front end: `Sys.FinishedShell` answers true (`[0x1175A72]` = 1 in
-        // the new-game capture), so `GameBootstrap.Init` returns before the intro movies.
+        // the new-game capture), so `GameBootstrap.Init` returns before the intro movies. The same step of the
+        // load (`0x4BC744`) clears `[0xCFE3A9]`: a front end opened after this game plays no intros.
         host.borrow_mut().finished_shell = true;
+        host.borrow_mut().play_intro_movies = false;
         start_boot_flow(sh, host, master);
         BootFlow { joined: false, idle_rounds: 0, idle_limit: Self::IDLE_ROUNDS, master: master.to_string(), level_requested: false }
     }
@@ -8646,6 +8684,30 @@ mod tests {
             "@t",
         )
         .unwrap();
+    }
+
+    /// The retry's `Pg.LoadGame` on a server (`0x5A457C` → `0x538E50`) revives each joined player's character at full
+    /// health and posts the revive event; another load does not.
+    #[test]
+    fn a_retry_load_revives_the_joined_heroes() {
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let (hero, e) = place_named(&host, &world, 0x4000_4E98, "test_hero", [0.0, 0.0, 0.0]);
+        world.borrow_mut().insert_one(e, mercs2_core::Health { cur: 0.0, max: 120.0 }).unwrap();
+        {
+            let host = host.borrow_mut();
+            let mut players = host.player.borrow_mut();
+            players.roster = mercs2_player::roster::PlayerRoster::single_player(0x4000_0001);
+            mercs2_player::possession::attach_to_character(&mut players.roster, 0, hero, mercs2_player::CheatFlags::default());
+        }
+        let hp = |w: &Rc<RefCell<World>>| w.borrow().get::<&mercs2_core::Health>(e).unwrap().cur;
+        assert_eq!(EngineHost::load_game_source(&mut *host.borrow_mut(), "SaveData"), Some(Vec::new()));
+        assert_eq!(hp(&world), 0.0);
+        assert!(host.borrow_mut().take_human_commands().is_empty());
+        assert_eq!(EngineHost::load_game_source(&mut *host.borrow_mut(), "retry"), None);
+        assert_eq!(hp(&world), 120.0);
+        assert_eq!(host.borrow_mut().take_human_commands(), vec![HumanCommand::Action { guid: hero, event: crate::spawn::HSM_EVENT_4B2DE0 }]);
     }
 
     /// The core proof that this is real, not a shadow: `Object.GetPosition` reads the entity's LIVE
