@@ -3,7 +3,8 @@
 //! `layer <name|0xH>` prints every entity of the layer: its key, name, template, model and component
 //! classes (its own, then its template's). `layer --all` reads all of them and prints how many
 //! entities draw a model and which classes the rest carry, and fails when a layer does not read.
-//! `layer --frames <capture>` tests placed `Transform`s against a capture's live positions.
+//! `layer --frames <capture>` tests placed `Transform`s against a capture's live positions. `layer --humans` counts
+//! the placed people's own records by class.
 
 use glam::{Mat4, Quat, Vec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -180,6 +181,49 @@ pub fn layer_all(wadpath: &str) -> Result<(), String> {
     } else {
         Err(format!("{} layers did not read:\n{}", failed.len(), failed.join("\n")))
     }
+}
+
+/// `layer --humans`: the placed people, every layer's entities whose template carries `_HumanPhysics`: how many there
+/// are, and per class how many carry an own record of it, with the first key and layer that does.
+pub fn layer_humans(wadpath: &str) -> Result<(), String> {
+    let mut assets = AssetSource::discover(wadpath, &[])?;
+    let we = world(&mut assets)?;
+    let templates = TemplateRecords::from_worldentity(&we)?;
+    let classes = template_classes(&we);
+    let mut hashes = BTreeSet::new();
+    for path in assets.paths() {
+        let mut f = File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        let size = f.metadata().map_err(|e| format!("{path}: {e}"))?.len();
+        let arch = mercs2_formats::ffcs::load_ffcs_archive(&mut f, size).map_err(|e| format!("{path}: {e}"))?;
+        hashes.extend(arch.aset.iter().filter(|e| e.type_id == TYPE_ID_LAYER).map(|e| e.asset_hash));
+    }
+    let (mut humans, mut layers) = (0usize, 0usize);
+    let mut own_of: BTreeMap<String, (usize, u32, u32)> = BTreeMap::new();
+    for &h in &hashes {
+        let block = assets.ecs_container(LAYER_TYPE_HASH, h)?.ok_or_else(|| format!("0x{h:08X}: no container"))?;
+        let mut catalog = PlacedCatalog::default();
+        let keys = catalog.add_block(&block, &templates).map_err(|e| format!("0x{h:08X}: {e}"))?;
+        let own = entity_classes(&block).map_err(|e| format!("0x{h:08X}: {e}"))?;
+        let mut here = 0usize;
+        for k in keys {
+            let o = catalog.get(k).expect("add_block returned the key");
+            if !classes.get(&o.parent).is_some_and(|c| c.contains("_HumanPhysics")) {
+                continue;
+            }
+            here += 1;
+            for c in own.get(&k).into_iter().flatten() {
+                own_of.entry(c.clone()).or_insert((0, k, h)).0 += 1;
+            }
+        }
+        humans += here;
+        layers += usize::from(here > 0);
+    }
+    println!("{humans} placed people (template with _HumanPhysics) in {layers} of {} layers", hashes.len());
+    println!("own records by class: count, first key, its layer");
+    for (c, (n, k, l)) in &own_of {
+        println!("  {n:6} {c} 0x{k:08X} 0x{l:08X}");
+    }
+    Ok(())
 }
 
 /// `layer --near <x> <z> <radius>`: every placed entity of every layer within `radius` metres of the XZ
