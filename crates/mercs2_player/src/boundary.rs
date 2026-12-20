@@ -1,40 +1,27 @@
-//! The boundary cluster — the play-area fence (`player_code_map.md` §7).
+//! The play-area boundary (`player_code_map.md` §7): the player's two region lists and the per-frame test
+//! `0x6A4BB0` that the player update `0x6A0770` runs (`0x6A0A86`).
 //!
-//! Ten cfuncs spanning `0x005DC160`–`0x005DD040`. Two things about it are load-bearing and neither is
-//! obvious from the names:
+//! **The lists.** Each is 16 records `{region key, LineRegion shape}`: the inclusion list at `+0x260` (count `+0x2E8`,
+//! capacity `+0x2EC`, default record `+0x2E0`) and the exclusion list at `+0x2F0` (count `+0x378`, capacity `+0x37C`,
+//! default record `+0x370`), filled by `0x6A4850`. A point is out when an exclusion region holds it, or when there are
+//! inclusion regions and none holds it. The region test is `0x45EBB0` ([`LineShape::holds`]).
 //!
-//! **1. It is server-authoritative.** `AddBoundary` (`0x005DC903`), `RemoveBoundary` (`0x005DCA33`) and
-//! `RemoveAllBoundary` (`0x005DCB31`) all open with `cmp byte [0xdfbd77], 0` and, on a **client**, push
-//! boolean `false` and return without doing the work. `DAT_00DFBD77` is `Net.IsClient` — the engine
-//! names it itself, via five consecutive `Net` accessors over five consecutive bytes
-//! (`Net.IsEnabled` `0xDFBD74` … `Net.IsServer` `0xDFBD78`), all published once per frame by
-//! `FUN_006CECF0` from a single net-session role enum.
+//! **Server-authoritative.** `AddBoundary` (`0x005DC903`), `RemoveBoundary` (`0x005DCA33`) and `RemoveAllBoundary`
+//! (`0x005DCB31`) push `false` on a client (`cmp byte [0xdfbd77], 0`). `DAT_00DFBD77` is `Net.IsClient`.
 //!
-//! Modelled here as [`NetAuthority`] passed in, rather than read from a global, so the crate stays
-//! testable and does not reach into `mercs2_net`.
-//!
-//! **2. The state bits are on a sub-object, not the player.** `+0x4F5` (out of bounds) and `+0x4F7`
-//! (warning zone) live on the object at `player+0x08` — the bodies do `mov eax,[eax+8]` *then*
-//! `mov al,[eax+0x4f5]`. See [`crate::object::BoundaryState`].
-//!
-//! **What is behind a seam.** `SetOutBoundary` / `IsPositionOutBoundary` / `RemoveBoundary` delegate
-//! their *storage* into the SecuROM-adjacent boundary module (`024E3AB0` set, `024E3A20` point-test,
-//! `024E8030` remove), so the shape recovered here is the player-facing half: the set of boundaries and
-//! the callback pair.
+//! **The out state.** `+0x65` (out), `+0x66` (the step, [`PlayerMode`]), `+0x68` (seconds out) on the player, and the
+//! camera's `+0x4F5` (out) / `+0x4F7` (warning) behind `player+0x08` ([`crate::object::BoundaryState`]). The callback
+//! `{fn, ctx}` at `+0x380/+0x384` hears the edges of those two camera bytes (`0x6A5420`).
+
+use mercs2_formats::lineregion::LineShape;
 
 use crate::callbacks::{CallbackArg, CallbackRegistry, CallbackSlot};
-use crate::object::PlayerObject;
+use crate::object::{PlayerMode, PlayerObject};
 
-/// The net-session role, as published to `DAT_00DFBD74`–`0xDFBD78` by `FUN_006CECF0` from
-/// `[[edi+0x24] + 0x0C]`.
-///
-/// The boundary cfuncs only care about the client/not-client distinction, but the whole enum is
-/// modelled because the same byte block backs `Net.IsEnabled`/`IsActive`/`IsLobby`/`IsClient`/`IsServer`
-/// and splitting it would invite two sources of truth.
+/// The net-session role, as published to `DAT_00DFBD74`–`0xDFBD78` by `FUN_006CECF0`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NetAuthority {
-    /// Not in a networked session — the single-player case, which is **not** a client, so boundary
-    /// operations run.
+    /// Not in a networked session: not a client, so boundary operations run.
     #[default]
     Standalone,
     /// Role enum `1` → `Net.IsClient`. Boundary mutations early-out with `false`.
@@ -51,311 +38,485 @@ impl NetAuthority {
         self == NetAuthority::Client
     }
 
+    /// `DAT_00DFBD78` — the add (`0x2D20007`) and the remove-all (`0x6A4AB0`) tell the clients first.
+    pub fn is_server(self) -> bool {
+        self == NetAuthority::Server
+    }
+
     /// Whether this role may perform a boundary mutation, i.e. the `je` at `0x005DCA48` is taken.
     pub fn may_mutate_boundaries(self) -> bool {
         !self.is_client()
     }
 }
 
-/// One boundary in the play-area fence. The storage lives behind the SecuROM boundary module in retail,
-/// so the fields here are the ones the player-facing cfuncs supply and read.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Boundary {
-    /// The GUID the boundary is registered under — what `GetAllBoundaryGuid` returns.
-    pub guid: u64,
-    /// Centre, world space.
-    pub centre: [f32; 3],
-    /// Radius in metres. `Pg.SetBoundaryRadius(38.5)` is the shipped Lua analogue.
-    pub radius: f32,
+/// The records of one list (`+0x2EC` / `+0x37C` hold 16 in every capture, `b_dr_players_vz.txt`).
+pub const REGION_SLOTS: usize = 16;
+/// `GetAllBoundaryGuid`'s buffer: `0x6A53E0` copies at most 0x40 keys.
+pub const GUID_LIST_MAX: usize = 0x40;
+/// The out timer's steps (`0x6A4F20`): `[0xB9B700]` 5, `[0xB9C174]` 10, `[0xB977CC]` 15, `[0xB9BA6C]` 16 seconds.
+pub const OUT_STEPS: [f32; 4] = [5.0, 10.0, 15.0, 16.0];
+/// The messages of steps 1..3 (`0xBCE1D8`, `0xBCE1E8`, `0xBCE1F8`), given to `TextBufferAddMessage` (`0x60A120`).
+pub const OUT_MESSAGES: [&str; 3] = ["[0x79D6EC74]", "[0x53D4720B]", "[0xF1D1992E]"];
+/// `0x6A4FC0`: the effect's opacity is the time out times `[0xBEA9C8]` (1/16) ...
+pub const EFFECT_SCALE: f32 = 0.0625;
+/// ... no less than `[0xB9854C]` ...
+pub const EFFECT_MIN: f32 = 0.2;
+/// ... and no more than `[0xB9B664]`.
+pub const EFFECT_MAX: f32 = 1.0;
+
+/// One record `{key, shape}`: the region's key and its `LineRegion` asset, placed when it was added (`0x45E970`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    pub key: u32,
+    pub shape: LineShape,
 }
 
-impl Boundary {
-    /// Whether `point` lies outside this boundary — the point-test `024E3A20` delegates to.
-    pub fn excludes(&self, point: [f32; 3]) -> bool {
-        let dx = point[0] - self.centre[0];
-        let dy = point[1] - self.centre[1];
-        let dz = point[2] - self.centre[2];
-        (dx * dx + dy * dy + dz * dz) > self.radius * self.radius
+/// The region test of a record (`0x441810` kind 2 or 4, then `0x45EBB0`) at `(x, z)`.
+fn region_holds(r: &Region, x: f32, z: f32) -> bool {
+    r.shape.kind_ok() && r.shape.holds(x, z)
+}
+
+/// One list: its records in slot order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RegionList {
+    records: Vec<Region>,
+}
+
+impl RegionList {
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    pub fn records(&self) -> &[Region] {
+        &self.records
+    }
+
+    /// The key at `i`; past the count the default record's, 0 (`lea eax,[esi+0x2E0]` / `[esi+0x370]`).
+    fn key_at(&self, i: usize) -> u32 {
+        self.records.get(i).map_or(0, |r| r.key)
+    }
+
+    /// The removal of `0x6BC860` and `0x8243D770`: the last record moves into slot `i`.
+    fn remove_at(&mut self, i: usize) {
+        self.records.swap_remove(i);
     }
 }
 
-/// The per-player boundary set plus the callback pair at `player+0x380`/`+0x384`.
+/// The player's two lists.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BoundarySet {
-    boundaries: Vec<Boundary>,
-    /// The single "out boundary" set by `SetOutBoundary` — distinct from the [`boundaries`] list, which
-    /// `AddBoundary` appends to.
-    out_boundary: Option<Boundary>,
+    pub inclusion: RegionList,
+    pub exclusion: RegionList,
 }
 
 impl BoundarySet {
-    /// `Player.AddBoundary(...)` — `0x005DC900`.
-    ///
-    /// **Server-authoritative**: on a client this does nothing and returns `false`
-    /// (`0x005DC903 cmp byte [0xdfbd77], 0`).
-    pub fn add(&mut self, net: NetAuthority, b: Boundary) -> bool {
-        if !net.may_mutate_boundaries() {
-            return false;
-        }
-        self.boundaries.retain(|e| e.guid != b.guid);
-        self.boundaries.push(b);
-        true
-    }
-
-    /// `Player.RemoveBoundary(uGuid)` — `0x005DCA30`. Server-authoritative
-    /// (`0x005DCA33` / `0x005DCA48 je 0x005DCA78`).
-    pub fn remove(&mut self, net: NetAuthority, guid: u64) -> bool {
-        if !net.may_mutate_boundaries() {
-            return false;
-        }
-        let before = self.boundaries.len();
-        self.boundaries.retain(|e| e.guid != guid);
-        before != self.boundaries.len()
-    }
-
-    /// `Player.RemoveAllBoundary()` — `0x005DCB31`. Server-authoritative.
-    pub fn remove_all(&mut self, net: NetAuthority) -> bool {
-        if !net.may_mutate_boundaries() {
-            return false;
-        }
-        self.boundaries.clear();
-        self.out_boundary = None;
-        true
-    }
-
-    /// `Player.SetOutBoundary(...)` — the single out-of-play fence.
-    pub fn set_out_boundary(&mut self, net: NetAuthority, b: Boundary) -> bool {
-        if !net.may_mutate_boundaries() {
-            return false;
-        }
-        self.out_boundary = Some(b);
-        true
-    }
-
-    /// `Player.GetOutBoundary()` — `None` pushes nil, keeping the shipped `if not uX` flow authentic.
-    pub fn out_boundary(&self) -> Option<Boundary> {
-        self.out_boundary
-    }
-
-    /// `Player.GetAllBoundaryGuid()` — the GUIDs, in registration order.
-    pub fn all_guids(&self) -> Vec<u64> {
-        self.boundaries.iter().map(|b| b.guid).collect()
-    }
-
-    /// `Player.IsPositionOutBoundary(x, y, z)` — the point-test.
-    ///
-    /// A position is out when the out-boundary excludes it, or when any registered boundary does. With
-    /// no boundaries at all nothing is out, which is why the shipped default answer is `false`.
-    pub fn is_position_out(&self, point: [f32; 3]) -> bool {
-        if let Some(o) = self.out_boundary {
-            if o.excludes(point) {
+    /// `0x6A4760` (slot `[0x245F968]`, body `0x6BC860`): true when `key` is already in the list `exclusion` names. A key
+    /// found in the other list is taken out of it (the last record into its slot), and the walk goes on.
+    pub fn holds_or_moves(&mut self, key: u32, exclusion: bool) -> bool {
+        if let Some(i) = self.inclusion.records.iter().position(|r| r.key == key) {
+            if !exclusion {
                 return true;
             }
+            self.inclusion.remove_at(i);
         }
-        self.boundaries.iter().any(|b| b.excludes(point))
+        if let Some(i) = self.exclusion.records.iter().position(|r| r.key == key) {
+            if exclusion {
+                return true;
+            }
+            self.exclusion.remove_at(i);
+        }
+        false
     }
 
-    /// Whether some registered boundary holds `point` (the region test `0x45EBB0` the GPS's start test `0x6A55E0` asks
-    /// of each, served by these boundaries' shape).
-    pub fn any_holds(&self, point: [f32; 3]) -> bool {
-        self.boundaries.iter().any(|b| !b.excludes(point))
+    /// `0x6A4850` (`ecx` = player, `edi` = key, `esi` = shape): the record at the list's end; false when it is full.
+    pub fn push(&mut self, key: u32, shape: LineShape, exclusion: bool) -> bool {
+        let list = if exclusion { &mut self.exclusion } else { &mut self.inclusion };
+        if list.records.len() >= REGION_SLOTS {
+            return false;
+        }
+        list.records.push(Region { key, shape });
+        true
     }
 
-    /// How many boundaries are registered.
-    pub fn len(&self) -> usize {
-        self.boundaries.len()
+    /// The list part of `AddBoundary`'s body `0x2D20000` (`0x2D200D9..0x2D2012C`): already held answers true, a full
+    /// list false. The caller has looked the region up, chosen the list and placed the shape.
+    pub fn add(&mut self, key: u32, shape: LineShape, exclusion: bool) -> bool {
+        if self.holds_or_moves(key, exclusion) {
+            return true;
+        }
+        self.push(key, shape, exclusion)
     }
 
-    /// Whether no boundaries are registered.
-    pub fn is_empty(&self) -> bool {
-        self.boundaries.is_empty()
+    /// `RemoveBoundary`'s body `0x6A49A0` (slot `[0x245EBD0]`, a stub in every capture; read from the Xbox 360 twin
+    /// `0x8243D770`): the inclusion list, then the exclusion list walked as far as the INCLUSION count, a slot past the
+    /// exclusion count reading the default record (key 0). A found record is replaced by the last and true returned.
+    pub fn remove(&mut self, key: u32) -> bool {
+        let n = self.inclusion.len();
+        if let Some(i) = (0..n).find(|&i| self.inclusion.key_at(i) == key) {
+            self.inclusion.remove_at(i);
+            return true;
+        }
+        if let Some(i) = (0..n).find(|&i| self.exclusion.key_at(i) == key) {
+            if i < self.exclusion.len() {
+                self.exclusion.remove_at(i);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// `0x6A4AB0`: both counts to 0.
+    pub fn clear(&mut self) {
+        self.inclusion.records.clear();
+        self.exclusion.records.clear();
+    }
+
+    /// `0x6A53E0`: the inclusion keys, at most [`GUID_LIST_MAX`].
+    pub fn inclusion_keys(&self) -> Vec<u32> {
+        self.inclusion.records.iter().take(GUID_LIST_MAX).map(|r| r.key).collect()
+    }
+
+    /// `0x6A55E0` (`Player.IsPositionOutBoundary`, the GPS start test; slot `[0x245A264]`, body `0x248DA20`): true when
+    /// the player has inclusion regions and none holds `(x, z)`. The exclusion list is not read.
+    pub fn is_position_out(&self, x: f32, z: f32) -> bool {
+        !self.inclusion.is_empty() && !self.inclusion.records.iter().any(|r| region_holds(r, x, z))
+    }
+
+    /// `0x6A4B20`'s walk: an exclusion region holds `(x, z)`.
+    pub fn excluded(&self, x: f32, z: f32) -> bool {
+        self.exclusion.records.iter().any(|r| region_holds(r, x, z))
+    }
+
+    /// `0x6A4BB0`'s walk `0x6A4CB0..0x6A4CE3`: an inclusion region holds `(x, z)`.
+    pub fn included(&self, x: f32, z: f32) -> bool {
+        self.inclusion.records.iter().any(|r| region_holds(r, x, z))
     }
 }
 
-/// `Player.IsBoundaryDeath(uCharacter)` — cfunc entry `0x005DD040` (§3 row 32).
-///
-/// ⚠ Takes a **character** handle: it resolves through `FUN_006CDB70` (`GetPlayerForCharacter`) at
-/// `0x005DD0AC`, not the `Players` container — `mrxplayer.lua:342,349` pass `uChar`.
-///
-/// The body reads **two** things, and an earlier revision of this function read only the first:
-/// * `byte [player+0x66] == 4` (`0x005DD0C3`) — the mode gate;
-/// * the out-of-bounds bit on the sub-object at `player+0x08` — `0x005DD0D2 mov eax,[eax+8]` then
-///   `[eax+0x4F5]`, the same double-deref `GetOutBoundary` and `IsInWarningZone` perform (§2.2).
-///
-/// Mode 4 alone is not boundary death: a player can be in that mode while inside the fence.
-pub fn is_boundary_death(p: &PlayerObject) -> bool {
-    p.mode == crate::object::PlayerMode::BOUNDARY_DEATH && p.boundary.out_of_bounds
+/// `Player.IsBoundaryDeath(uCharacter)` (`0x005DD040`), on the player `FUN_006CDB70` finds for the character: true when
+/// the step `+0x66` is 4 unless the player is joined and remote (`0x005DD0B7..0x005DD0C7`), or when the character is
+/// not alive (`0x6A1850`: its health row above `[0xB97EEC]` 0.01, no row counting as alive) and the camera's out byte
+/// is set (`0x005DD0C9..0x005DD0DF`).
+pub fn is_boundary_death(p: &PlayerObject, character_alive: bool) -> bool {
+    (p.mode == PlayerMode::BOUNDARY_DEATH && !p.is_remote()) || (!character_alive && p.boundary.out_of_bounds)
 }
 
-/// Re-evaluate a player's boundary bits and fire its callback on a transition.
-///
-/// Retail keeps `out_of_bounds` / `in_warning_zone` on the sub-object at `player+0x08` and drives the
-/// callback stored at `+0x380`/`+0x384`. The callback fires on the *edge*, not every tick — firing every
-/// frame would flood a script that shows a "return to the battlefield" prompt.
-///
-/// `warning_margin` widens the fence to produce the warning band.
-pub fn update_boundary_state(
+/// What the tick asks of the engine, in the order the exe does it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BoundaryAct {
+    /// `MrxUtil.SetBoundaryEffect(bOutBoundary, fOpacity)` through `0x5A0CC0` (module `0xA8395434`, name at
+    /// `0xBB55DC`).
+    Effect { out: bool, opacity: f32 },
+    /// `0x6A4FC0`'s part for a player with a seat (`+0x24` > 0, `0x6A507C`): the push of the vehicle.
+    VehiclePush,
+    /// `TextBufferAddMessage` (`0x60A120`) with one of [`OUT_MESSAGES`].
+    Message(&'static str),
+    /// `0x6A4E00`, the boundary death.
+    Death,
+}
+
+/// The gates `0x6A4BB0` tests before anything (`0x6A4BB8..0x6A4C32`); any one closed and the tick does nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoundaryGates {
+    /// `[0x1175FB0]+0x30`, the GUI manager's byte, is set.
+    pub gui_byte: bool,
+    /// `+0x450` is `0x57B5E35A`, `pandemic_hash_m2("ingame")`.
+    pub in_game: bool,
+    /// The word at `+2` of the character's `RtDamageFlags` row (container `0x17C0238`; 0 without a row).
+    pub invincible: u16,
+}
+
+/// The `RtDamageFlags` bits that hold the tick: `0x200` (`MrxState`, tested inline at `0x6A4BFB`), `0x20` (`Fanfare`)
+/// and `0x100` (`HQ`) through `0x5264F0`.
+pub const GATE_INVINCIBLE_BITS: u16 = 0x200 | 0x20 | 0x100;
+
+impl BoundaryGates {
+    /// Whether the tick runs for `p`: a joined remote player (`+0x30` not -1, `+0x58` set) is skipped too.
+    pub fn open(&self, p: &PlayerObject) -> bool {
+        !p.is_remote() && !self.gui_byte && self.in_game && self.invincible & GATE_INVINCIBLE_BITS == 0
+    }
+}
+
+/// `0x6A5420` (slot `[0x2458FB0]`, body `0x2477F50`): with a callback (`+0x380` > 0), "warning" is camera `+0x4F5`
+/// and `+0x4F7`, "out" is `+0x4F5` without the warning; each edge against `+0x388` / `+0x389` fires the callback with
+/// `(player, "warning" | "out", "enter" | "exit")` (`0x6A54F0`, `0xBCE208` / `0xBCE210`, `0xBB3C00` / `0xBB3BF8`), and
+/// the two bytes are stored.
+pub fn report_edges(p: &mut PlayerObject, callbacks: &mut CallbackRegistry) {
+    let slot = CallbackSlot::Boundary(p.slot);
+    if callbacks.bound_to(slot).is_none() {
+        return;
+    }
+    let warn = p.boundary.out_of_bounds && p.boundary.in_warning_zone;
+    let out = p.boundary.out_of_bounds && !warn;
+    for (kind, now, before) in [("warning", warn, p.boundary_reported.0), ("out", out, p.boundary_reported.1)] {
+        if now != before {
+            let action = if now { "enter" } else { "exit" };
+            callbacks.fire(slot, vec![CallbackArg::Guid(p.guid), CallbackArg::Text(kind.into()), CallbackArg::Text(action.into())]);
+        }
+    }
+    p.boundary_reported = (warn, out);
+}
+
+/// `0x6A4D20`: back inside. The out state is cleared; a camera that was out gets `SetBoundaryEffect(false, 0)`; the
+/// callback hears the edge.
+fn inside(p: &mut PlayerObject, callbacks: &mut CallbackRegistry, acts: &mut Vec<BoundaryAct>) {
+    p.boundary_out = false;
+    p.boundary_time = 0.0;
+    p.mode = PlayerMode(0);
+    if p.boundary.out_of_bounds {
+        acts.push(BoundaryAct::Effect { out: false, opacity: 0.0 });
+    }
+    p.boundary.out_of_bounds = false;
+    report_edges(p, callbacks);
+}
+
+/// `0x6A4DD0` (and `0x6A4B79`, the same for an exclusion region): out. The effect at the time out so far
+/// (`0x6A4FC0`), the callback, then the timer (`0x6A4F20`).
+fn outside(p: &mut PlayerObject, dt: f32, callbacks: &mut CallbackRegistry, acts: &mut Vec<BoundaryAct>) {
+    p.boundary_out = true;
+    p.boundary.out_of_bounds = true;
+    // `comiss` both ways, so a NaN passes, as `clamp` passes it.
+    let opacity = (p.boundary_time * EFFECT_SCALE).clamp(EFFECT_MIN, EFFECT_MAX);
+    acts.push(BoundaryAct::Effect { out: true, opacity });
+    if p.control_source as i64 > 0 {
+        acts.push(BoundaryAct::VehiclePush);
+    }
+    report_edges(p, callbacks);
+    step_timer(p, dt, acts);
+}
+
+/// `0x6A4F20`: the time out grows by `dt`; one step a call, each when the time is past its bound (`comiss; jbe`):
+/// 0 → 1, 2, 3 with a message, 3 → 4 with the death; at 4 the time is put back to 0.
+fn step_timer(p: &mut PlayerObject, dt: f32, acts: &mut Vec<BoundaryAct>) {
+    let t = dt + p.boundary_time;
+    p.boundary_time = t;
+    match p.mode.0 {
+        0..=2 => {
+            let i = usize::from(p.mode.0);
+            if t > OUT_STEPS[i] {
+                p.mode = PlayerMode(p.mode.0 + 1);
+                acts.push(BoundaryAct::Message(OUT_MESSAGES[i]));
+            }
+        }
+        3 => {
+            if t > OUT_STEPS[3] {
+                p.mode = PlayerMode::BOUNDARY_DEATH;
+                acts.push(BoundaryAct::Death);
+            }
+        }
+        4 => p.boundary_time = 0.0,
+        _ => {}
+    }
+}
+
+/// `0x6A4BB0(player, dt)` at the character's place `at` (`0x665AF0`, the default point when it has no transform):
+/// exclusion first, then the inclusion list; a player with no inclusion region and outside every exclusion region is
+/// left as it is. Returns what the engine owes, in order.
+pub fn boundary_tick(
     p: &mut PlayerObject,
     set: &BoundarySet,
-    position: [f32; 3],
-    warning_margin: f32,
+    gates: BoundaryGates,
+    at: [f32; 3],
+    dt: f32,
     callbacks: &mut CallbackRegistry,
-) {
-    let out = set.is_position_out(position);
-    // The warning band is the region that would be out if the fence were `warning_margin` tighter.
-    let warn = !out && {
-        let mut tightened = set.clone();
-        for b in tightened.boundaries.iter_mut() {
-            b.radius = (b.radius - warning_margin).max(0.0);
-        }
-        if let Some(o) = tightened.out_boundary.as_mut() {
-            o.radius = (o.radius - warning_margin).max(0.0);
-        }
-        tightened.is_position_out(position)
-    };
-
-    let was_out = p.boundary.out_of_bounds;
-    p.boundary.out_of_bounds = out;
-    p.boundary.in_warning_zone = warn;
-
-    if out != was_out {
-        callbacks.fire(
-            CallbackSlot::Boundary(p.slot),
-            vec![CallbackArg::Guid(p.guid), CallbackArg::Bool(out)],
-        );
+) -> Vec<BoundaryAct> {
+    let mut acts = Vec::new();
+    if !gates.open(p) {
+        return acts;
     }
+    let (x, z) = (at[0], at[2]);
+    if set.excluded(x, z) {
+        outside(p, dt, callbacks, &mut acts);
+    } else if !set.inclusion.is_empty() {
+        if set.included(x, z) {
+            inside(p, callbacks, &mut acts);
+        } else {
+            outside(p, dt, callbacks, &mut acts);
+        }
+    }
+    acts
+}
+
+/// `0x6A0770`'s other branch (`0x6A0A90..0x6A0B1B`), with the boundaries off (`[0xCF281A]` 0): a camera still out
+/// gets `SetBoundaryEffect(false, 0)`.
+pub fn boundaries_off(p: &PlayerObject) -> Option<BoundaryAct> {
+    p.boundary.out_of_bounds.then_some(BoundaryAct::Effect { out: false, opacity: 0.0 })
+}
+
+/// `SetOutBoundary`'s body `0x6A4340` (slot `[0x2459FCC]`, `0x632740` in the mid-mission capture): the camera's out
+/// byte takes `on`; clearing a set byte first runs the camera's `0x714390(camera, 0)`, which is
+/// `SetBoundaryEffect(false, 0)` (`0x7143E7..0x714461`), the act returned.
+pub fn set_out_boundary(p: &mut PlayerObject, on: bool) -> Option<BoundaryAct> {
+    let owed = p.boundary.out_of_bounds != on && !on;
+    p.boundary.out_of_bounds = on;
+    owed.then_some(BoundaryAct::Effect { out: false, opacity: 0.0 })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn b(guid: u64, radius: f32) -> Boundary {
-        Boundary { guid, centre: [0.0, 0.0, 0.0], radius }
+    fn square(x: f32, z: f32, size: f32) -> LineShape {
+        LineShape::place(2, &[[0.0, 0.0], [size, 0.0], [size, size], [0.0, size]], x, z)
     }
 
-    /// **Every boundary mutation early-outs on a client** and reports `false`. Standalone and server
-    /// both proceed — single-player is not a client, so the fence must still work offline.
+    fn gates() -> BoundaryGates {
+        BoundaryGates { gui_byte: false, in_game: true, invincible: 0x1 }
+    }
+
     #[test]
-    fn boundary_mutations_are_server_authoritative() {
-        for role in [NetAuthority::Standalone, NetAuthority::Server, NetAuthority::Lobby] {
-            let mut s = BoundarySet::default();
-            assert!(s.add(role, b(1, 10.0)), "{role:?} may mutate");
-            assert_eq!(s.len(), 1);
+    fn a_key_in_the_other_list_moves_and_a_held_key_answers_true() {
+        let mut s = BoundarySet::default();
+        assert!(s.add(1, square(0.0, 0.0, 10.0), false));
+        assert!(s.add(2, square(0.0, 0.0, 10.0), false));
+        assert!(s.add(3, square(0.0, 0.0, 10.0), false));
+        assert!(s.add(2, square(0.0, 0.0, 10.0), false), "held");
+        assert_eq!(s.inclusion_keys(), vec![1, 2, 3]);
+        assert!(s.add(1, square(0.0, 0.0, 10.0), true), "moved");
+        assert_eq!(s.inclusion_keys(), vec![3, 2], "the last record took slot 0");
+        assert_eq!(s.exclusion.records()[0].key, 1);
+    }
+
+    #[test]
+    fn a_full_list_refuses() {
+        let mut s = BoundarySet::default();
+        for k in 0..REGION_SLOTS as u32 {
+            assert!(s.add(k + 1, square(0.0, 0.0, 1.0), false));
         }
-
-        let mut s = BoundarySet::default();
-        assert!(!s.add(NetAuthority::Client, b(1, 10.0)), "a client early-outs with false");
-        assert!(s.is_empty(), "and changes nothing");
-
-        // Same for the other three mutators, against a set the server populated.
-        let mut s = BoundarySet::default();
-        s.add(NetAuthority::Server, b(1, 10.0));
-        assert!(!s.remove(NetAuthority::Client, 1));
-        assert!(!s.remove_all(NetAuthority::Client));
-        assert!(!s.set_out_boundary(NetAuthority::Client, b(2, 5.0)));
-        assert_eq!(s.len(), 1, "the client changed nothing");
+        assert!(!s.add(99, square(0.0, 0.0, 1.0), false));
+        assert_eq!(s.inclusion.len(), REGION_SLOTS);
     }
 
-    /// With no fence, nothing is out — the reason the shipped neutral answer is `false`.
     #[test]
-    fn an_empty_fence_excludes_nothing() {
-        let s = BoundarySet::default();
-        assert!(!s.is_position_out([1000.0, 0.0, 1000.0]));
-    }
-
-    /// The point-test honours both the `AddBoundary` list and the separate out-boundary.
-    #[test]
-    fn the_point_test_covers_both_kinds_of_boundary() {
+    fn remove_walks_the_exclusion_list_only_as_far_as_the_inclusion_count() {
         let mut s = BoundarySet::default();
-        s.add(NetAuthority::Server, b(1, 10.0));
-        assert!(!s.is_position_out([5.0, 0.0, 0.0]), "inside");
-        assert!(s.is_position_out([50.0, 0.0, 0.0]), "outside the added boundary");
+        s.add(1, square(0.0, 0.0, 1.0), false);
+        s.add(7, square(0.0, 0.0, 1.0), true);
+        s.add(8, square(0.0, 0.0, 1.0), true);
+        assert!(!s.remove(8), "slot 0 only: the inclusion count is 1");
+        assert!(s.remove(7));
+        assert_eq!(s.exclusion.records()[0].key, 8);
+        s.clear();
+        assert!(!s.remove(0), "no inclusion record, no walk");
+    }
 
+    #[test]
+    fn the_position_test_reads_the_inclusion_list_only() {
         let mut s = BoundarySet::default();
-        s.set_out_boundary(NetAuthority::Server, b(9, 3.0));
-        assert!(s.is_position_out([5.0, 0.0, 0.0]), "outside the out-boundary");
-        assert_eq!(s.all_guids(), Vec::<u64>::new(), "the out-boundary is not in the guid list");
+        assert!(!s.is_position_out(500.0, 500.0), "no regions");
+        s.add(5, square(0.0, 0.0, 10.0), true);
+        assert!(!s.is_position_out(5.0, 5.0), "an exclusion region is not read");
+        s.add(6, square(100.0, 100.0, 10.0), false);
+        assert!(s.is_position_out(5.0, 5.0));
+        assert!(!s.is_position_out(105.0, 105.0));
     }
 
-    /// Re-adding the same guid replaces rather than duplicating.
     #[test]
-    fn adding_the_same_guid_twice_replaces() {
-        let mut s = BoundarySet::default();
-        s.add(NetAuthority::Server, b(1, 10.0));
-        s.add(NetAuthority::Server, b(1, 99.0));
-        assert_eq!(s.len(), 1);
-        assert!(!s.is_position_out([50.0, 0.0, 0.0]), "the second radius won");
-    }
-
-    /// `IsBoundaryDeath` reads **both** the `+0x66 == 4` mode gate and the out-of-bounds bit on the
-    /// `+0x08` sub-object. Either alone is not boundary death.
-    #[test]
-    fn boundary_death_needs_the_mode_and_the_out_of_bounds_bit() {
-        let mut p = PlayerObject::joined_local(0, 0x2);
-        assert!(!is_boundary_death(&p), "neither");
-
-        p.mode = crate::object::PlayerMode::BOUNDARY_DEATH;
-        assert!(!is_boundary_death(&p), "mode 4 while INSIDE the fence is not death");
-
-        p.boundary.out_of_bounds = true;
-        assert!(is_boundary_death(&p), "mode 4 AND out of bounds");
-
-        p.mode = crate::object::PlayerMode(3);
-        assert!(!is_boundary_death(&p), "out of bounds in another mode is not death either");
-    }
-
-    /// The callback fires on the **edge**, not every tick — and it carries the new state.
-    #[test]
-    fn the_boundary_callback_fires_on_transitions_only() {
-        let mut p = PlayerObject::joined_local(0, 0x2);
+    fn the_timer_steps_once_a_call_past_5_10_15_and_16_seconds() {
+        let mut p = PlayerObject::joined_local(0, 0x4000_0014);
         let mut set = BoundarySet::default();
-        set.add(NetAuthority::Server, b(1, 10.0));
+        set.add(1, square(0.0, 0.0, 10.0), false);
+        let mut cbs = CallbackRegistry::default();
+        let mut log = Vec::new();
+        let dt = 0.25;
+        for _ in 0..80 {
+            log.extend(boundary_tick(&mut p, &set, gates(), [50.0, 0.0, 50.0], dt, &mut cbs));
+        }
+        let msgs: Vec<_> = log.iter().filter_map(|a| if let BoundaryAct::Message(m) = a { Some(*m) } else { None }).collect();
+        assert_eq!(msgs, OUT_MESSAGES.to_vec());
+        assert_eq!(log.iter().filter(|a| **a == BoundaryAct::Death).count(), 1);
+        assert_eq!(p.mode, PlayerMode::BOUNDARY_DEATH);
+        // 0.25 * 65 = 16.25 > 16 at the 65th call: the death; the 66th puts the time back to 0 and every later adds dt.
+        assert!(p.boundary_time < 4.0);
+        let first = log.iter().find_map(|a| if let BoundaryAct::Effect { out: true, opacity } = a { Some(*opacity) } else { None });
+        assert_eq!(first, Some(EFFECT_MIN));
+    }
+
+    #[test]
+    fn the_effect_follows_the_time_out_and_coming_back_clears_it() {
+        let mut p = PlayerObject::joined_local(0, 0x4000_0014);
+        let mut set = BoundarySet::default();
+        set.add(1, square(0.0, 0.0, 10.0), false);
+        let mut cbs = CallbackRegistry::default();
+        p.boundary_time = 8.0;
+        let acts = boundary_tick(&mut p, &set, gates(), [50.0, 0.0, 50.0], 0.1, &mut cbs);
+        assert_eq!(acts[0], BoundaryAct::Effect { out: true, opacity: 0.5 });
+        let acts = boundary_tick(&mut p, &set, gates(), [5.0, 0.0, 5.0], 0.1, &mut cbs);
+        assert_eq!(acts, vec![BoundaryAct::Effect { out: false, opacity: 0.0 }]);
+        assert_eq!((p.boundary_out, p.boundary_time, p.mode), (false, 0.0, PlayerMode(0)));
+        let acts = boundary_tick(&mut p, &set, gates(), [5.0, 0.0, 5.0], 0.1, &mut cbs);
+        assert!(acts.is_empty(), "inside and not out: no effect");
+    }
+
+    #[test]
+    fn a_closed_gate_or_no_region_does_nothing() {
+        let mut p = PlayerObject::joined_local(0, 0x4000_0014);
+        let mut cbs = CallbackRegistry::default();
+        let set = BoundarySet::default();
+        assert!(boundary_tick(&mut p, &set, gates(), [50.0, 0.0, 50.0], 1.0, &mut cbs).is_empty());
+        let mut set = BoundarySet::default();
+        set.add(1, square(0.0, 0.0, 10.0), false);
+        let closed = BoundaryGates { in_game: false, ..gates() };
+        assert!(boundary_tick(&mut p, &set, closed, [50.0, 0.0, 50.0], 1.0, &mut cbs).is_empty());
+        for bit in [0x20, 0x100, 0x200] {
+            let held = BoundaryGates { invincible: bit, ..gates() };
+            assert!(boundary_tick(&mut p, &set, held, [50.0, 0.0, 50.0], 1.0, &mut cbs).is_empty());
+        }
+        assert!(!p.boundary_out);
+    }
+
+    #[test]
+    fn an_exclusion_region_is_out_even_with_no_inclusion_region() {
+        let mut p = PlayerObject::joined_local(0, 0x4000_0014);
+        let mut cbs = CallbackRegistry::default();
+        let mut set = BoundarySet::default();
+        set.add(9, square(0.0, 0.0, 10.0), true);
+        let acts = boundary_tick(&mut p, &set, gates(), [5.0, 0.0, 5.0], 0.1, &mut cbs);
+        assert!(matches!(acts[0], BoundaryAct::Effect { out: true, .. }));
+        assert!(p.boundary_out && p.boundary.out_of_bounds);
+    }
+
+    #[test]
+    fn the_callback_hears_out_enter_and_exit_once_each() {
+        let mut p = PlayerObject::joined_local(0, 0x4000_0014);
+        let mut set = BoundarySet::default();
+        set.add(1, square(0.0, 0.0, 10.0), false);
         let mut cbs = CallbackRegistry::default();
         let id = cbs.mint();
         cbs.bind(CallbackSlot::Boundary(0), id);
-
-        // Inside, twice: no transition, no fire.
-        update_boundary_state(&mut p, &set, [0.0, 0.0, 0.0], 2.0, &mut cbs);
-        update_boundary_state(&mut p, &set, [1.0, 0.0, 0.0], 2.0, &mut cbs);
+        boundary_tick(&mut p, &set, gates(), [5.0, 0.0, 5.0], 0.1, &mut cbs);
         assert!(cbs.take_fires().is_empty());
-
-        // Step outside: one fire carrying `true`.
-        update_boundary_state(&mut p, &set, [50.0, 0.0, 0.0], 2.0, &mut cbs);
+        boundary_tick(&mut p, &set, gates(), [50.0, 0.0, 5.0], 0.1, &mut cbs);
+        boundary_tick(&mut p, &set, gates(), [60.0, 0.0, 5.0], 0.1, &mut cbs);
         let fires = cbs.take_fires();
         assert_eq!(fires.len(), 1);
-        assert_eq!(fires[0].args, vec![CallbackArg::Guid(0x2), CallbackArg::Bool(true)]);
-        assert!(p.boundary.out_of_bounds);
-
-        // Stay outside: no further fires.
-        update_boundary_state(&mut p, &set, [60.0, 0.0, 0.0], 2.0, &mut cbs);
-        assert!(cbs.take_fires().is_empty(), "still out is not a transition");
-
-        // Return: one fire carrying `false`.
-        update_boundary_state(&mut p, &set, [0.0, 0.0, 0.0], 2.0, &mut cbs);
+        assert_eq!(fires[0].args, vec![CallbackArg::Guid(0x4000_0014), CallbackArg::Text("out".into()), CallbackArg::Text("enter".into())]);
+        boundary_tick(&mut p, &set, gates(), [5.0, 0.0, 5.0], 0.1, &mut cbs);
         let fires = cbs.take_fires();
-        assert_eq!(fires.len(), 1);
-        assert_eq!(fires[0].args[1], CallbackArg::Bool(false));
-        assert!(!p.boundary.out_of_bounds);
+        assert_eq!(fires[0].args[2], CallbackArg::Text("exit".into()));
     }
 
-    /// The warning zone is the band just inside the fence, and is mutually exclusive with being out.
     #[test]
-    fn the_warning_zone_is_the_band_inside_the_fence() {
+    fn boundary_death_is_the_step_or_a_dead_character_out() {
         let mut p = PlayerObject::joined_local(0, 0x2);
-        let mut set = BoundarySet::default();
-        set.add(NetAuthority::Server, b(1, 10.0));
-        let mut cbs = CallbackRegistry::default();
+        assert!(!is_boundary_death(&p, true));
+        p.mode = PlayerMode::BOUNDARY_DEATH;
+        assert!(is_boundary_death(&p, true), "step 4 of a local player");
+        p.mode = PlayerMode(0);
+        p.boundary.out_of_bounds = true;
+        assert!(!is_boundary_death(&p, true));
+        assert!(is_boundary_death(&p, false), "dead while out");
+    }
 
-        update_boundary_state(&mut p, &set, [0.0, 0.0, 0.0], 2.0, &mut cbs);
-        assert!(!p.boundary.in_warning_zone, "well inside");
-
-        update_boundary_state(&mut p, &set, [9.0, 0.0, 0.0], 2.0, &mut cbs);
-        assert!(p.boundary.in_warning_zone, "within 2 m of the 10 m fence");
-        assert!(!p.boundary.out_of_bounds);
-
-        update_boundary_state(&mut p, &set, [50.0, 0.0, 0.0], 2.0, &mut cbs);
-        assert!(p.boundary.out_of_bounds);
-        assert!(!p.boundary.in_warning_zone, "out and warning are mutually exclusive");
+    #[test]
+    fn set_out_boundary_owes_the_camera_call_only_when_clearing_a_set_byte() {
+        let mut p = PlayerObject::joined_local(0, 0x2);
+        assert_eq!(set_out_boundary(&mut p, true), None);
+        assert_eq!(set_out_boundary(&mut p, false), Some(BoundaryAct::Effect { out: false, opacity: 0.0 }));
+        assert_eq!(set_out_boundary(&mut p, false), None);
     }
 }
