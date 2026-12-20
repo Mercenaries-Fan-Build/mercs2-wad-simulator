@@ -366,10 +366,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
             Ok(h.borrow_mut().sound_load_bank(&name, is_wave))
         })?)?;
     }
-    for verb in ["UnloadBank", "UnloadSoundBank", "UnloadWaveBank", "UnloadTempBank"] {
+    for (verb, wave) in [("UnloadBank", false), ("UnloadSoundBank", false), ("UnloadWaveBank", true), ("UnloadTempBank", false)] {
         let h = host.clone();
         b.real(verb, lua.create_function(move |_, name: String| {
-            Ok(h.borrow_mut().sound_unload_bank(&name))
+            Ok(h.borrow_mut().sound_unload_bank(&name, wave))
         })?)?;
     }
     // `MrxSoundBanks._SubmitAssetRequest` (`mrxsoundbanks.lua:58`) passes the bank, its type and
