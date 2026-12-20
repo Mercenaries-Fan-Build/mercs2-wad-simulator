@@ -5476,6 +5476,10 @@ impl WorldShapeCastQuery for WorldShapeCasts<'_> {
             // `0x414E80`, `0x414DE0`: the box `0x8A86C0` of the half extents with the convex radius `[0xCDB0FC]`
             CastShape::Box { half_extents: h } => Convex::Box(BoxShape::new([h.x, h.y, h.z, 0.0], 0.05)),
             CastShape::Capsule { .. } => return Err("the capsule shape cast of 0x6373E0 is not ported (no gate holds its agents)".into()),
+            // `0x415020`: the cylinder `0x8C2F20` of the two ends (w 0), its radius and the convex radius
+            CastShape::Cylinder { a, b, cylinder_radius, radius } => {
+                Convex::Cylinder(mercs2_physics::hkp::cylinder::CylinderShape::new([a.x, a.y, a.z, 0.0], [b.x, b.y, b.z, 0.0], cylinder_radius, radius))
+            }
         };
         let cast = HkpShapeCast { shape: &shape, position: c.position.to_array(), rotation: c.rotation, end: c.end.to_array(), layer_mask: c.layer_mask };
         let owner = |h: BroadphaseHandle| self.links.get_handle(h).map_or(CastOwner::NoLink, |l| CastOwner::Link(Some(l.owner.guid)));
