@@ -1989,6 +1989,10 @@ pub enum ObjectScriptOp {
     Death { guid: u32, record: crate::worldutil::ObjectScriptRecord },
 }
 
+/// `[0xB97EEC]` = 0.01: the health below which an object counts as dead (the dead latch's write `0x4D0884`, `0x66953D`;
+/// `Object.IsAlive` `0x5CD941`; `Object.GetHealth` `0x5CBE7D`).
+pub const DEAD_BELOW: f32 = 0.01;
+
 /// The listeners' default complete `0x848E30` (`ret 4`).
 pub const DEFAULT_COMPLETE: u32 = 0x0084_8E30;
 
@@ -2215,6 +2219,17 @@ impl mercs2_core::activation::ActivationHost for Activator<'_> {
             if self.sw.sound_effect_row(key).is_some() {
                 self.sw.sound_objects.push((key, None));
             }
+            let latched = match &mut self.present {
+                Some((_, world)) => self.sw.model_name_health_latch(key, world),
+                None => match self.sw.world.clone() {
+                    Some(world) => match world.try_borrow_mut() {
+                        Ok(mut world) => self.sw.model_name_health_latch(key, &mut world),
+                        Err(_) => Err(format!("0x{key:08X}: the ModelName deactivate's RuntimeHealth part ran while the ECS world is borrowed")),
+                    },
+                    None => Ok(()),
+                },
+            };
+            latched.unwrap_or_else(|e| panic!("[stream] {e}"));
             self.sw.model_name_deactivate(key).unwrap_or_else(|e| panic!("[stream] {e}"));
             if !self.sw.weapon_listeners(key).is_empty() {
                 match &mut self.present {
@@ -2533,6 +2548,8 @@ pub enum HavokOp {
         position: mercs2_core::glam::Vec3,
         rotation: mercs2_core::glam::Quat,
         ai_record: Option<i32>,
+        /// The SceneObject row's dead latch (`+0x1A` bit 0) at the complete, which the Ai complete reads (`0x66B746`).
+        dead: bool,
         listeners: Vec<u8>,
         controller: Option<Box<crate::spawn::HumanAnimationControllerNEW>>,
         /// The HumanStateTable the HumanAnimationSystem complete installs ([`crate::worldutil::TemplateRecords::state_tables`]).
@@ -3601,12 +3618,11 @@ impl StreamingWorld {
         self.templates.player_controllers.get(&template).copied()
     }
 
-    /// How many `Label` rows `key` has through its template (`0x6499F0`'s walk, as [`Self::has_label`] reads them).
+    /// How many `Label` rows `key` has, its own and its template's (`0x6499F0`'s walk, [`Self::labels_of`]).
     /// `Pg.GetObjectsInArea`'s filter (`0x5F8E50`, `nLabels < 1` returns false) rejects an object with none, whatever
     /// the expression.
     pub fn label_count(&self, key: u32) -> usize {
-        let template = self.guids.borrow().scene(key).map_or(0, |r| r.template);
-        self.templates.labels.get(&template).map_or(0, |l| l.len())
+        self.labels_of(key).len()
     }
 
     /// The live entity of the awake streamed object with entity key `key`, if it is awake.
@@ -3679,27 +3695,33 @@ impl StreamingWorld {
         children
     }
 
-    /// The `_HumanPhysics` record of the template the SceneObject row of `guid` names. A GUID without a row, or a
-    /// template without the record, is an error.
+    /// The `_HumanPhysics` record `FUN_005857E0` finds for `guid`: its own ([`crate::worldutil::OwnHumanRecords`]), else
+    /// that of the template its SceneObject row names. A GUID without a row, or with neither record, is an error.
     pub fn human_physics(&self, guid: u32) -> Result<mercs2_formats::human_physics::HumanPhysics, String> {
+        if let Some(h) = self.catalog.own_human(guid).and_then(|o| o.human_physics) {
+            return Ok(h);
+        }
         let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
         self.templates.humans.get(&template).copied().ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no _HumanPhysics record"))
     }
 
-    /// The listeners of `key`'s complete when it is a runtime spawn of a human template (one with a `_HumanPhysics`
-    /// record, [`crate::worldutil::TemplateRecords::human_listeners`]), in the array's order; `None` for any other key. A
-    /// placed entity of a character template draws as a prop ([`Self::spawn_visual`]) and takes the other path.
+    /// The listeners of `key`'s complete when it is a human (an entity of a template with a `_HumanPhysics` record,
+    /// [`crate::worldutil::TemplateRecords::human_listeners`]), placed or spawned, in the array's order; `None` for any other
+    /// key. The complete walks the listeners of the entity's own `Flags` record, else its template's (`0x4F8071..0x4F80CA`);
+    /// a placed human's own record holds its template's listener bits and no other listener's (PROVEN for the placed
+    /// humans `0x000FF696`, `0x000DA1F7` of the mid-mission capture, `mercs2_probe`
+    /// `every_humans_signature_is_its_templates_flgs_record`), so its listeners are its template's.
     fn human_listeners(&self, key: u32) -> Option<Vec<u8>> {
-        let o = self.catalog.get(key).filter(|o| o.runtime && o.archetype == crate::spawn::Archetype::Character)?;
+        let o = self.catalog.get(key).filter(|o| o.archetype == crate::spawn::Archetype::Character)?;
         self.templates.human_listeners.get(&o.parent).cloned()
     }
 
-    /// A runtime human's complete past its ModelName listener: `listeners` ([`Self::human_listeners`]) up to
+    /// A human's complete past its ModelName listener: `listeners` ([`Self::human_listeners`]) up to
     /// `_HumanPhysics`' were run by the caller (HibernationControl's state 2, ModelName's record); any other before it
     /// with a complete of its own is logged once as unported. The rest go into the returned [`HavokOp::ActivateHuman`],
     /// on the entity bound to the key (a new one bound there when none is, which the visual joins and which keeps the
-    /// records past it, [`take_records`]), with the template's `_HumanPhysics` record, its Ai word 0, the SceneObject
-    /// row's transform and, for a signature with HumanAnimationSystem, the controller that listener builds
+    /// records past it, [`take_records`]), with its `_HumanPhysics` record and Ai word 0 (own, else its template's), the
+    /// SceneObject row's transform and, for a signature with HumanAnimationSystem, the controller that listener builds
     /// ([`Self::human_animation_controller`]). A listener the streaming world runs for other entities (the weapon
     /// listeners, LineRegion) among them is an error: the port runs those in this complete, before the human's.
     fn human_complete(&mut self, key: u32, listeners: &[u8], world: &mut mercs2_core::World) -> Result<HavokOp, String> {
@@ -3707,7 +3729,7 @@ impl StreamingWorld {
         let o = *self.catalog.get(key).ok_or_else(|| format!("human 0x{key:08X}: not in the catalog"))?;
         let row = self.guids.borrow().scene(key).copied().ok_or_else(|| format!("human 0x{key:08X} has no SceneObject row"))?;
         let template = row.template;
-        let physics = *self.templates.humans.get(&template).ok_or_else(|| format!("human 0x{key:08X}: template 0x{template:08X} has no _HumanPhysics record"))?;
+        let physics = self.human_physics(key)?;
         let (before, from_physics): (Vec<u8>, Vec<u8>) = listeners.iter().partition(|&&i| i < LISTENER_HUMAN_PHYSICS);
         for i in before {
             let l = ACTIVATION_LISTENERS[usize::from(i)];
@@ -3757,7 +3779,8 @@ impl StreamingWorld {
             physics,
             position: Vec3::from(frame.pos),
             rotation: Quat::from_array(frame.quat),
-            ai_record: self.templates.ai_words.get(&template).copied(),
+            ai_record: self.ai_word(key),
+            dead: self.dead_latch(key).unwrap_or(false),
             listeners: from_physics,
             controller,
             state_table,
@@ -3776,12 +3799,16 @@ impl StreamingWorld {
     }
 
     /// The `Anchor` record the agent constructor reads for `guid` (`FUN_822D7310`; own else template,
-    /// `FUN_823DAF68`): the record of the template its SceneObject row names, `None` without a row or a
-    /// record. STAND-IN: a placed entity's own `Anchor` record is not held (the placed own records carry
-    /// the bone-controller classes only), so a placed entity with one reads its template's.
+    /// `FUN_823DAF68`): its own ([`crate::worldutil::OwnHumanRecords`]), else that of the template its SceneObject row
+    /// names, `None` without either.
     pub fn anchor_record(&self, guid: u32) -> Option<crate::ai::AnchorRecord> {
-        let template = self.guids.borrow().scene(guid)?.template;
-        self.templates.anchors.get(&template).copied()
+        self.own_or_template(guid, |o| o.anchor, &self.templates.anchors)
+    }
+
+    /// `Ai` word 0 `FUN_005857E0` finds for `guid` (the Ai listener's complete `0x66B710` reads it): its own record's,
+    /// else its template's; `None` without either.
+    pub fn ai_word(&self, guid: u32) -> Option<i32> {
+        self.own_or_template(guid, |o| o.ai.map(|a| a.0), &self.templates.ai_words)
     }
 
     /// A record of `map` for the template `guid`'s SceneObject row names.
@@ -3790,9 +3817,23 @@ impl StreamingWorld {
         map.get(&template).copied()
     }
 
+    /// `FUN_005857E0`'s answer for one of the human and AI classes: `guid`'s own record (a placed entity's,
+    /// [`crate::worldutil::OwnHumanRecords`]), else the record of `map` for its template ([`Self::by_template`]).
+    fn own_or_template<T: Copy>(&self, guid: u32, own: impl Fn(&crate::worldutil::OwnHumanRecords) -> Option<T>, map: &std::collections::BTreeMap<u32, T>) -> Option<T> {
+        self.catalog.own_human(guid).and_then(own).or_else(|| self.by_template(guid, map))
+    }
+
+    /// `key`'s `Label` rows as the iterator `0x6499F0(0xDF8108, 1, 1)` walks them: its own rows, then its template's.
+    pub fn labels_of(&self, key: u32) -> Vec<u32> {
+        let mut out = self.catalog.own_human(key).map(|o| o.labels.clone()).unwrap_or_default();
+        let template = self.guids.borrow().scene(key).map_or(0, |r| r.template);
+        out.extend(self.templates.labels.get(&template).map_or(&[][..], Vec::as_slice));
+        out
+    }
+
     /// The string table's key of `guid`'s name (`LocalizedName` `0x17BD768`), `None` for none or 0.
     pub fn localized_name(&self, guid: u32) -> Option<u32> {
-        self.by_template(guid, &self.templates.localized_names).filter(|&key| key != 0)
+        self.own_or_template(guid, |o| o.localized_name, &self.templates.localized_names).filter(|&key| key != 0)
     }
 
     /// The `WeaponHint` of the weapon `guid`.
@@ -3807,7 +3848,7 @@ impl StreamingWorld {
 
     /// How well `guid` sees and hears, and his field of view in degrees (`Perception`).
     pub fn perception(&self, guid: u32) -> Option<[f32; 3]> {
-        self.by_template(guid, &self.templates.perceptions)
+        self.own_or_template(guid, |o| o.perception, &self.templates.perceptions)
     }
 
     /// `key`'s RuntimePhysicalLink owner (`0x648D80` on index 2 `0xDF9160`, the owner keys `[0xDF9154]`), 0 without a
@@ -3818,12 +3859,12 @@ impl StreamingWorld {
 
     /// How fast `guid` goes in a fight (`Ai`).
     pub fn ai_speeds(&self, guid: u32) -> Option<crate::ai::place::Speeds> {
-        self.by_template(guid, &self.templates.ai_speeds)
+        self.own_or_template(guid, |o| o.ai.map(|a| a.1), &self.templates.ai_speeds)
     }
 
-    /// What the AI of `guid` may not do, as his template says (`AiBehavior`).
+    /// What the AI of `guid` may not do (`AiBehavior`, own else template).
     pub fn ai_behavior(&self, guid: u32) -> Option<crate::ai::AiBehavior> {
-        self.by_template(guid, &self.templates.ai_behaviors)
+        self.own_or_template(guid, |o| o.ai_behavior, &self.templates.ai_behaviors)
     }
 
     /// Where one can stand behind `guid` (`CoverHintOffset`).
@@ -3840,17 +3881,17 @@ impl StreamingWorld {
 
     /// From how far `guid` is seen and heard (`Stimulus`).
     pub fn stimulus(&self, guid: u32) -> Option<[f32; 2]> {
-        self.by_template(guid, &self.templates.stimuli)
+        self.own_or_template(guid, |o| o.stimulus, &self.templates.stimuli)
     }
 
     /// How that changes with how `guid` goes (`StimulusModifier`).
     pub fn stimulus_modifier(&self, guid: u32) -> Option<crate::ai::stimulus::Modifier> {
-        self.by_template(guid, &self.templates.stimulus_modifiers)
+        self.own_or_template(guid, |o| o.stimulus_modifier, &self.templates.stimulus_modifiers)
     }
 
     /// The faction `guid` belongs to (`Association`), 0 for none.
     pub fn faction_of(&self, guid: u32) -> u32 {
-        self.by_template(guid, &self.templates.factions).unwrap_or(0)
+        self.own_or_template(guid, |o| o.association, &self.templates.factions).unwrap_or(0)
     }
 
     /// The entity of the streamed unit `unit` (a [`HavokOp`]'s key), when it is a placed entity that
@@ -4254,14 +4295,14 @@ impl StreamingWorld {
     /// the call). That a PhysicsActor row lives exactly while its key is awake is the port's model, INFERRED, not
     /// checked against the capture's 488 rows. An actor taken out stays out ([`Self::actors_out`]): the port puts a key's bodies in at its
     /// visual, after the activation that puts retail's in, so the out flag keeps them from going in later. A
-    /// runtime character's actor is the human's (`0x00426B30` and the ragdoll branch `0x00432768`): an error
+    /// character's actor, placed or spawned, is the human's (`0x00426B30` and the ragdoll branch `0x00432768`): an error
     /// naming them.
     pub fn physics_actor_given(&mut self, key: u32) -> Result<(), String> {
         if self.state(key) != 2 {
             return Ok(());
         }
         let Some(o) = self.catalog.get(key).copied() else { return Ok(()) };
-        if o.runtime && o.archetype == crate::spawn::Archetype::Character {
+        if o.archetype == crate::spawn::Archetype::Character {
             return Err(format!(
                 "0x5274A5: 0x{key:08X} is given as a weapon and its PhysicsActor is a human's: FUN_00432740's PhysicsActorRagdoll branch (0x00432768) and the human's vtable +0x20 0x00426B30 are not ported"
             ));
@@ -6198,10 +6239,9 @@ impl StreamingWorld {
         Ok((frame.pos, frame.quat))
     }
 
-    /// The `Ai` record (`0x017BD1C8`) `FUN_005857E0` finds for `key`: its template's (a runtime spawn has no row of its own).
+    /// The `Ai` record (`0x017BD1C8`) `FUN_005857E0` finds for `key`: its own, else its template's ([`Self::ai_word`]).
     pub fn has_ai_record(&self, key: u32) -> bool {
-        let template = self.guids.borrow().scene(key).map(|r| r.template);
-        template.is_some_and(|t| self.templates.ai_words.contains_key(&t))
+        self.ai_word(key).is_some()
     }
 
     /// `FUN_005857E0` on `WeaponProjectileBase` `0x17BC778` for the weapon `key`, as `GuiAmmoUpdate`'s checker calls it
@@ -8345,6 +8385,56 @@ impl StreamingWorld {
         Ok(())
     }
 
+    /// The ModelName deactivate's RuntimeHealth part, which [`Self::model_name_deactivate`] leaves to this call because it
+    /// reads the ECS world: the dead latch, SceneObject `+0x1A` bit 0, set when the key's RuntimeHealth (`0x17BEF78`,
+    /// the entity's [`mercs2_core::Health`]) `+4` is below `[0xB97EEC]` = 0.01 and cleared otherwise, then the record removed
+    /// (`0x5E0580`). It runs for a key with a model that is not a pool round: by `FUN_004D07B0` (`0x4D0862..0x4D08A3`)
+    /// when the RuntimeSceneObject `+0x30` instance's model has a state machine, else at `0x66951B..0x66955C` when the
+    /// record has its `+0x34` node. `FUN_004D07B0` acts only for a key with a row of the machine pool `0xDF9310`
+    /// (`0x4D07C1`), which the ModelName complete's machine start makes for every model with a machine (`0x669845`,
+    /// INFERRED: the start `FUN_004CFED0` is ported only for its kit outfit). A key with no RuntimeHealth keeps its latch.
+    /// Call it before [`Self::model_name_deactivate`], which clears the record it reads.
+    pub fn model_name_health_latch(&mut self, key: u32, world: &mut mercs2_core::World) -> Result<(), String> {
+        let Some(o) = self.catalog.get(key).copied() else { return Ok(()) };
+        let Some(model) = o.model.filter(|&m| m != 0) else { return Ok(()) };
+        if self.round_rows.get(&key) == Some(&true) {
+            return Ok(());
+        }
+        let Some(r) = self.guids.borrow().runtime_scene(key).copied() else { return Ok(()) };
+        let machine = r.model_instance != 0 && self.read_model_machine(model)?;
+        if !machine && r.render_object == 0 {
+            return Ok(());
+        }
+        let Some(e) = self.guids.borrow().entity_of(key).filter(|&e| world.contains(e)) else { return Ok(()) };
+        let Ok(health) = world.remove_one::<mercs2_core::Health>(e) else { return Ok(()) };
+        self.guids.borrow_mut().set_dead_latch(key, health.cur < DEAD_BELOW);
+        Ok(())
+    }
+
+    /// The RuntimeHealth `{max, cur}` the ModelName complete makes for `key` from its `Health` record's `hp` (own, else
+    /// its template's): `{hp, hp}` alive, `{max(hp, 0), 0}` dead, where dead is the SceneObject's latch (`+0x1A` bit 0,
+    /// [`Self::model_name_health_latch`]) or `hp` below [`DEAD_BELOW`] (`FUN_004CFED0` / `FUN_004D5A60`,
+    /// `entity_health_activation.md`; the threshold component of RuntimeHealth is not held by [`mercs2_core::Health`]).
+    pub fn runtime_health(&self, key: u32, hp: f32) -> mercs2_core::Health {
+        let latched = self.guids.borrow().scene_bits(key).is_some_and(|b| b.byte_1a & mercs2_core::SCENE_1A_DEAD != 0);
+        let mut h = mercs2_core::Health::new(hp.max(0.0));
+        if latched || hp < DEAD_BELOW {
+            h.cur = 0.0;
+        }
+        h
+    }
+
+    /// Whether `key`'s SceneObject row carries the dead latch (`+0x1A` bit 0); `None` without a row.
+    pub fn dead_latch(&self, key: u32) -> Option<bool> {
+        self.guids.borrow().scene_bits(key).map(|b| b.byte_1a & mercs2_core::SCENE_1A_DEAD != 0)
+    }
+
+    /// `key`'s `Health` record `+0` (own, else its template's), the value `Object.GetHealth` / `Object.IsAlive` read for a
+    /// key with no RuntimeHealth (`0x5CBE65..0x5CBE77`, `0x5CD96A..0x5CD978`); `None` for a key not catalogued or without one.
+    pub fn health_record(&self, key: u32) -> Option<f32> {
+        self.catalog.get(key).and_then(|o| o.health)
+    }
+
     /// The ModelName listener's deactivate `0x6693B0`. Its head (`0x6693B0`..`0x669452`,
     /// `handoff/parity/ws-weapons34/d_6693b0.asm`): the key's ModelName (`0x6496B0` on `0xDF6C08`, which answers a
     /// template's row for a key without its own: on NG the hero and `0x80000003` give the same record `0x1FC68404`;
@@ -8354,11 +8444,12 @@ impl StreamingWorld {
     /// RuntimeSceneObject part (`0x669452`–`0x669573`):
     /// 1. a RuntimeProjectile row with `+0x9C` bit `0x80`, a round of the pool, skips it all (`0x669462`): the pool entry
     ///    keeps its object ([`Self::round_instance_acquire`]);
-    /// 2. with a `+0x30` instance: a model with a state machine runs `FUN_004D07B0` (STAND-IN, one `[stand-in]` line
-    ///    per model), the instance is destroyed (`FUN_0061A9C0`) and `+0x30` cleared (`FUN_00649FF0`);
+    /// 2. with a `+0x30` instance: a model with a state machine runs `FUN_004D07B0` (its RuntimeHealth part is
+    ///    [`Self::model_name_health_latch`]; the rest STAND-IN, one `[stand-in]` line per model), the instance is destroyed
+    ///    (`FUN_0061A9C0`) and `+0x30` cleared (`FUN_00649FF0`);
     /// 3. with a `+0x34` node: the node goes on the render free list (`0x6694ED`–`0x669512`; the port drops it), the
-    ///    RuntimeHealth bit write `0x66951B`–`0x66955C` (NOT PORTED, as in `step_tiny`) and `+0x34` cleared
-    ///    (`FUN_00649DE0`), which leaves no record.
+    ///    RuntimeHealth bit write `0x66951B`–`0x66955C` ([`Self::model_name_health_latch`], called before this) and
+    ///    `+0x34` cleared (`FUN_00649DE0`), which leaves no record.
     ///
     /// The activation's deactivate (`Activator::deactivate`) calls it as listener 4.
     pub fn model_name_deactivate(&mut self, key: u32) -> Result<(), String> {
@@ -8530,22 +8621,19 @@ impl StreamingWorld {
     }
 
     /// `FUN_004F20D0` (`eax` = vehicle; `[0x245F2BC]` = `FUN_02465370`): the ambient driver's mode of a vehicle from its
-    /// `Label` rows (`0x6499F0(0xDF8108, 1, 1)`: own rows, then its template's) through
-    /// [`crate::population::label_mode`] (gate P23). A placed entity's own `Label` rows are not loaded: its template's
-    /// stand for them (INFERRED, as for the Civ flag; the new-game capture's `0x000B378F` reads exactly its template
-    /// `0x80006A22`'s four, P23's walk of both keys; a creator spawn's own row "disposable" `0xF956736B` is no mode).
+    /// `Label` rows (`0x6499F0(0xDF8108, 1, 1)`: own rows, then its template's, [`Self::labels_of`]) through
+    /// [`crate::population::label_mode`] (gate P23; the new-game capture's `0x000B378F` reads exactly its template
+    /// `0x80006A22`'s four, P23's walk of both keys). A runtime spawn's own rows are not held (the creator spawn's own
+    /// row "disposable" `0xF956736B` is no mode).
     pub fn vehicle_mode(&self, vehicle: u32) -> i32 {
-        let template = self.guids.borrow().scene(vehicle).map_or(0, |r| r.template);
-        crate::population::label_mode(self.templates.labels.get(&template).map(Vec::as_slice).unwrap_or(&[])).0
+        crate::population::label_mode(&self.labels_of(vehicle)).0
     }
 
     /// `0x649440(0xDF8108, label, key)` (the despawn walk's `0x5021F6`): `key` has `label` among its `Label` rows (the
-    /// iterator `0x6499F0`: own rows, then its template's). A placed or spawned entity's own `Label` rows are not
-    /// loaded: its template's stand for them (INFERRED, as in [`Self::vehicle_mode`]; the creator's own row
-    /// "disposable" `0xF956736B` is not modelled).
+    /// iterator `0x6499F0`: own rows, then its template's, [`Self::labels_of`]). A runtime spawn's own rows are not held
+    /// (the creator's own row "disposable" `0xF956736B` is not modelled).
     pub fn has_label(&self, key: u32, label: u32) -> bool {
-        let template = self.guids.borrow().scene(key).map_or(0, |r| r.template);
-        self.templates.labels.get(&template).is_some_and(|l| l.contains(&label))
+        self.labels_of(key).contains(&label)
     }
 
     /// The `SceneObject` row's byte `+0x1A` as the ambient driver's head reads it (`0x5033CE`, `test byte [eax+0x1A], 4`):
@@ -8923,10 +9011,9 @@ impl StreamingWorld {
 
     /// Spawn a placed entity's resident model at its authored transform. A prop's bodies enter the
     /// Havok world under the owner its physics components give it ([`Self::havok_insert_prop`]): a
-    /// static owner's fixed bodies, or a dynamic prop's with their buoyancy actions. A placed entity
-    /// of a character template draws as a prop and is no
-    /// Havok owner: the construction path of characters is not determined (`body_construction.md` §5b).
-    /// A placed vehicle stands dormant with static collision; a boat's body and a car's links and actor
+    /// static owner's fixed bodies, or a dynamic prop's with their buoyancy actions. An entity of a character template,
+    /// placed or spawned, is a human: its entity joins the one its complete bound ([`Self::human_complete`]), whose queued
+    /// listeners build its actor, controller and AI in the human-op drain. A placed vehicle stands dormant with static collision; a boat's body and a car's links and actor
     /// are the Havok world's once it is woken, and a tank and a helicopter keep their own drive models.
     fn spawn_visual(&mut self, key: u32, scene: &mut crate::scene::Scene, world: &mut mercs2_core::World) -> Result<(), String> {
         use mercs2_core::glam::{Quat, Vec3};
@@ -8970,13 +9057,16 @@ impl StreamingWorld {
         if carried {
             self.actors_out.insert(key);
         }
-        // An entity of a vehicle template, placed or spawned, and a runtime spawn of a character
-        // template are gameplay entities. A placed entity of a character template draws as a prop.
-        match (o.archetype, o.runtime) {
-            (crate::spawn::Archetype::Character, true) => {
-                let human = crate::spawn::HumanTemplate::of(&self.templates, o.parent).map_err(|e| format!("spawned human 0x{key:08X}: {e}"))?;
+        // An entity of a vehicle or a character template, placed or spawned, is a gameplay entity.
+        match o.archetype {
+            crate::spawn::Archetype::Character => {
+                let mut human = crate::spawn::HumanTemplate::of(&self.templates, o.parent).map_err(|e| format!("human 0x{key:08X}: {e}"))?;
+                // RuntimeHealth and the faction are the entity's own records, else its template's.
+                human.health = o.health.ok_or_else(|| format!("human 0x{key:08X}: no Health record"))?;
+                human.association = self.catalog.own_human(key).and_then(|r| r.association).or(human.association);
                 let e = crate::spawn::spawn_character(world, &human, model, t);
                 let e = self.onto_bound(world, key, e)?;
+                let _ = world.insert_one(e, self.runtime_health(key, human.health));
                 let _ = world.insert_one(e, SkinPalette { mats: rest });
                 self.attach_seats(world, e, o.parent, model);
                 self.gate_visual(scene, key, e, model)?;
@@ -8984,7 +9074,7 @@ impl StreamingWorld {
                 // The human's listeners from `_HumanPhysics`' on were queued by its complete ([`Self::human_complete`]).
                 return Ok(());
             }
-            (crate::spawn::Archetype::Vehicle(_), _) => {
+            crate::spawn::Archetype::Vehicle(_) => {
                 // The entity and its body are the activation's ([`Self::vehicle_body`]); the picture joins it here.
                 let e = match self.bodied.take(&key).and_then(|k| self.prop_ents.get(&k).copied()) {
                     Some(e) => e,
@@ -8996,21 +9086,12 @@ impl StreamingWorld {
                 self.bind_visual(key, model, e);
                 return Ok(());
             }
-            (crate::spawn::Archetype::Character, false) => {}
-            (crate::spawn::Archetype::Prop, _) => self.physics_on(key)?,
+            crate::spawn::Archetype::Prop => self.physics_on(key)?,
         }
         self.collision_on(key)?;
         self.ensure_model_anim(model)?;
-        // A placed entity of a character template: the rig-match stand-in below. Every other entity
-        // plays what its own records name ([`PropRuntime`]), or nothing.
-        let (anim, runtime) = if o.archetype == crate::spawn::Archetype::Character {
-            // A civilian's pose is its controller's (`update_human_controllers`): no stand-in clip plays it.
-            let civ = self.templates.labels.get(&o.parent).is_some_and(|l| l.contains(&crate::spawn::LABEL_CIV));
-            let anim = if civ { AnimState::default() } else { self.stand_in_character_anim(model) };
-            (anim, None)
-        } else {
-            (AnimState::default(), self.prop_runtime(key, model)?)
-        };
+        // A prop plays what its own records name ([`PropRuntime`]), or nothing.
+        let (anim, runtime) = (AnimState::default(), self.prop_runtime(key, model)?);
         let mut palette = rest;
         let mut posed = None;
         if let Some((rt, p)) = runtime {
@@ -9020,10 +9101,11 @@ impl StreamingWorld {
         let e = world.spawn((t, ModelRef { model }, anim, SkinPalette { mats: palette }));
         let e = self.onto_bound(world, key, e)?;
         // RuntimeHealth `{max, cur}` of an object with a model (`0x6696A0`'s listener; the producer `FUN_004CFED0`): the
-        // `Health` row of the object, else of its template (`FUN_006654B0`). An object whose rows have none gets no
-        // component here (the producer's default of 100.0 `[0xB92870]` is not applied to it).
+        // `Health` row of the object, else of its template (`FUN_006654B0`), dead by the latch ([`Self::runtime_health`]).
+        // An object whose rows have none gets no component here (the producer's default of 100.0 `[0xB92870]` is not
+        // applied to it).
         if let Some(h) = o.health {
-            let _ = world.insert_one(e, mercs2_core::Health::new(h));
+            let _ = world.insert_one(e, self.runtime_health(key, h));
         }
         if let Some(components) = posed {
             let _ = world.insert(e, components);
@@ -9074,7 +9156,7 @@ impl StreamingWorld {
         // RuntimeHealth is the object's `Health` row (see the model-bearing branch of [`Self::spawn_visual`]), not the vehicle bundle's
         // placeholder pool.
         if let Some(h) = o.health {
-        let _ = world.insert_one(e, mercs2_core::Health::new(h));
+        let _ = world.insert_one(e, self.runtime_health(key, h));
         }
         // A boat's body is built by CreatePhysics from its model and its template's record. A
         // placed one whose body cannot be built stands until it is woken, which is then refused.
@@ -9161,27 +9243,11 @@ impl StreamingWorld {
         Ok(())
     }
 
-    /// The clip the layer-placed Character arm of [`Self::spawn_visual`] plays: the first of the
-    /// rig-match picker's clips ([`load_clips_for_model`], in the map's order). The executable has no
-    /// such pick; a placed human plays what its human listener starts. This arm is the game's one
-    /// remaining caller of the picker, a stand-in the NPC stream's human-animation port replaces.
-    fn stand_in_character_anim(&mut self, model: u32) -> mercs2_core::AnimState {
-        let ma = self.anim_store.get_mut(&model).expect("ensure_model_anim ran");
-        if ma.clips.is_empty() {
-            let found = load_clips_for_model(&mut self.wad, &ma.rig);
-            ma.clips.extend(found.into_iter().map(|c| (c.name_hash, c)));
-        }
-        match ma.clips.keys().next() {
-            Some(&clip) => mercs2_core::AnimState::playing(clip),
-            None => mercs2_core::AnimState::default(),
-        }
-    }
-
-    /// The `HumanAnimationControllerNEW` of the spawned human `key` of template `template` and model `model`, with what its
+    /// The `HumanAnimationControllerNEW` of the human `key` of template `template` and model `model`, with what its
     /// activation's build reads of the world ([`crate::spawn::HumanAnimationControllerNEW::activate`]):
     ///
-    /// - the Civ flag: a [`crate::spawn::LABEL_CIV`] among the template's `Label` records. The exe walks the entity's own
-    ///   records then its template's (`0x6499F0(0xDF8108, 1, 1)`); a runtime spawn holds no own `Label` record when it
+    /// - the Civ flag: a [`crate::spawn::LABEL_CIV`] among its `Label` records, its own then its template's
+    ///   (`0x6499F0(0xDF8108, 1, 1)`, [`Self::labels_of`]). A runtime spawn holds no own `Label` record when it
     ///   activates in the port (the scripts' labels are added later, by its `OnActivate`, idx89), INFERRED to hold for the
     ///   exe's spawn worker too (its own-record writes are not read).
     /// - for a Civ human, the civilian node's reads ([`crate::spawn::CivInputs::read`]): the model's skeleton table, the
@@ -9190,7 +9256,7 @@ impl StreamingWorld {
     ///   assets of those rows ([`load_clip_asset`]).
     fn human_animation_controller(&mut self, key: u32, template: u32, model: u32) -> Result<crate::spawn::HumanAnimationControllerNEW, String> {
         use crate::spawn::{CivInputs, HumanAnimationControllerNEW, CIV_HANDLES, LABEL_CIV};
-        let civ = self.templates.labels.get(&template).is_some_and(|l| l.contains(&LABEL_CIV));
+        let civ = self.labels_of(key).contains(&LABEL_CIV);
         if !civ {
             return Ok(HumanAnimationControllerNEW::spawned(key, false, None));
         }
@@ -9241,7 +9307,7 @@ impl StreamingWorld {
 
     /// The soldier node of the human `at` ([`crate::spawn::SoldierBuilder`], what the human-op drain's builder runs): its
     /// reads at call time ([`crate::spawn::SoldierInputs::read`]) — the model's skeleton table and reference pose, its
-    /// template's `HumanAnimationSet`, `_HumanPhysics` and HumanAnimationSystem records, its RuntimeInventory in `ecs`
+    /// template's `HumanAnimationSet` and HumanAnimationSystem records, its `_HumanPhysics` ([`Self::human_physics`]), its RuntimeInventory in `ecs`
     /// ([`crate::spawn::inventory_reads`]), `is_player` — and [`crate::spawn::build_soldier_node`] over this world's soldier
     /// pool and lookup cache (built at the first call) and its clip assets ([`soldier_clip`]). A human without a
     /// SceneObject row, a ModelName, or one of those template records is an error, and so is a clip the archive holds that
@@ -9257,7 +9323,7 @@ impl StreamingWorld {
         let guid = at.guid;
         let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
         let model = self.catalog.get(guid).and_then(|o| o.model).ok_or_else(|| format!("human 0x{guid:08X}: no ModelName"))?;
-        let physics = *self.templates.humans.get(&template).ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no _HumanPhysics record"))?;
+        let physics = self.human_physics(guid)?;
         let animation_system = *self
             .templates
             .animation_systems
@@ -9375,10 +9441,9 @@ impl StreamingWorld {
         self.weapon_listeners(key).contains(&crate::combat::inventory::WeaponListener::Thrown)
     }
 
-    /// The `_HumanPhysics` upright walk, jog and run speeds of the human `guid`'s template (its SceneObject row's).
+    /// The `_HumanPhysics` upright walk, jog and run speeds of the human `guid` ([`Self::human_physics`]).
     pub fn human_speeds(&self, guid: u32) -> Result<[f32; 3], String> {
-        let template = self.guids.borrow().scene(guid).ok_or_else(|| format!("human 0x{guid:08X} has no SceneObject row"))?.template;
-        let p = self.templates.humans.get(&template).ok_or_else(|| format!("human 0x{guid:08X}: template 0x{template:08X} has no _HumanPhysics record"))?;
+        let p = self.human_physics(guid)?;
         Ok([p.upright_walk_speed, p.upright_jog_speed, p.upright_run_speed])
     }
 
@@ -9532,12 +9597,12 @@ impl StreamingWorld {
     }
 
     /// Whether [`Self::spawn_visual`] gives the placed entity `o` its model's static collision
-    /// ([`Self::insert_collision`]): every entity with a model except a runtime spawn of a character or
-    /// a vehicle template, or of one with no physics component, which has no PhysicsActor
-    /// ([`Self::physics_on`]): a carried weapon's own link children are such. Ground cover has none, and a terrain tile's ground is the heightfield
-    /// ([`Self::terrain_field`]).
+    /// ([`Self::insert_collision`]): every entity with a model except a human (its actor is its character proxy,
+    /// [`crate::locomotion::activate_human`]), a runtime spawn of a vehicle template, or of one with no physics component,
+    /// which has no PhysicsActor ([`Self::physics_on`]): a carried weapon's own link children are such. Ground cover has
+    /// none, and a terrain tile's ground is the heightfield ([`Self::terrain_field`]).
     fn takes_static_collision(o: &crate::worldutil::PlacedObject) -> bool {
-        let has_actor = !o.runtime || (o.archetype == crate::spawn::Archetype::Prop && !o.physics.owner_classes().is_empty());
+        let has_actor = o.archetype != crate::spawn::Archetype::Character && (!o.runtime || (o.archetype == crate::spawn::Archetype::Prop && !o.physics.owner_classes().is_empty()));
         o.scrub.is_none() && o.terrain_mesh.is_none() && o.model.is_some() && has_actor
     }
 
@@ -9900,9 +9965,8 @@ impl StreamingWorld {
     /// is posed (`FUN_00695D10`: reference pose, the controllers' layers in priority order, model space)
     /// into its `SkinPalette` and `NodeMatrices`, then advances its controllers and clip controls by
     /// `sim_dt`.
-    /// Then each layer-placed Character entity that plays a stand-in clip
-    /// ([`Self::stand_in_character_anim`]) advances it and poses it in place; a civilian is skipped, its palette being its
-    /// controller's pose.
+    /// Then each entity that plays an [`mercs2_core::AnimState`] clip advances it and poses it in place; a human whose
+    /// controller poses it is skipped, its palette being its controller's pose.
     pub fn animate(&self, world: &mut mercs2_core::World, sim_dt: f32) -> Result<(), String> {
         use mercs2_core::{AnimState, ModelRef, NodeMatrices, SkinPalette};
         // A car's wheels, the one pose of a car no other controller poses.
