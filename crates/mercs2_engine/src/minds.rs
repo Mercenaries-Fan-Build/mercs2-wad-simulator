@@ -238,6 +238,25 @@ impl MindWorld for Asks<'_> {
         }
     }
 
+    /// The struck link's owner against `target`'s owner of the map `0x17BF8A0` (`0x432740`): the owner of its first link.
+    /// Without an answer he does not see him.
+    fn melee_sight(&mut self, target: u32, from: Vec3, to: Vec3) -> bool {
+        let ray = WorldRay { from, to, layer_mask: GOAL_LAYERS, ignore: &[], any_hit: false };
+        match (WorldRays { world: self.havok, game: self.game }).cast_ray(&ray) {
+            Ok(None) => true,
+            Ok(Some(hit)) => {
+                let owner = self.game.links.owner_links(target).first().and_then(|&h| self.game.links.get_handle(h)).map(|l| (l.owner.guid, l.owner.type_id));
+                owner == Some((hit.owner_guid, hit.owner_kind))
+            }
+            Err(e) => {
+                if self.reported.insert(0x0057_B650) {
+                    println!("[mind] 0x57B650: the melee's ray to whom he fights has no answer: {e}");
+                }
+                false
+            }
+        }
+    }
+
     /// Without an answer nothing is in the way.
     fn in_the_way(&mut self, own: u32, target: u32, from: Vec3, to: Vec3) -> Option<Struck> {
         let within = |guid: u32| self.vehicles.get(&guid).copied().unwrap_or(guid);
@@ -538,6 +557,8 @@ pub fn think(
             action,
             stance: posture,
             middle: me.pos + Vec3::Y * me.middle,
+            // `0x5552FD`..`0x555345` on his box (the box `0x554E70` keeps, [`PERSON_MIN`]..[`PERSON_MAX`] on foot)
+            radius: (PERSON_MAX.x - PERSON_MIN.x).max(PERSON_MAX.z - PERSON_MIN.z) * 0.5,
             behavior,
             moving: me.velocity.length_squared() > MOVES,
             speeds,
@@ -814,9 +835,19 @@ pub fn order_bodies(world: &mut World, guids: &RefCell<GuidMap>, orders: &[(u32,
     Ok(())
 }
 
-/// The events the orders post to the HumanStateMachines (`0x423D10`), the ring records of the player's own posts.
+/// The AI message ring's records the orders post (`0x423D10`): the events for the HumanStateMachines, as the player's own
+/// posts, and the melee requests (`0x56A920`) for the melee object.
 pub fn state_posts(orders: &[(u32, Vec<Command>)]) -> Vec<[u32; 3]> {
-    orders.iter().flat_map(|(guid, c)| c.iter().filter_map(|c| if let Command::Act(event) = c { Some([*guid, *event, 0]) } else { None })).collect()
+    orders
+        .iter()
+        .flat_map(|(guid, c)| {
+            c.iter().filter_map(|c| match *c {
+                Command::Act(event) => Some([*guid, event, 0]),
+                Command::Melee { target } => Some([*guid, crate::melee::EVENT_MELEE, target]),
+                _ => None,
+            })
+        })
+        .collect()
 }
 
 /// The link events (`0x4239F0`) the orders post: the use of an entrance (kind 0, the player's Use) and the way out (kind 4,
