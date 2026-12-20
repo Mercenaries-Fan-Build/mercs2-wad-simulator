@@ -72,7 +72,7 @@ pub mod roster;
 pub mod state_table;
 pub mod system;
 
-pub use boundary::{Boundary, BoundarySet, NetAuthority};
+pub use boundary::{BoundaryAct, BoundaryGates, BoundarySet, NetAuthority, Region, RegionList};
 pub use callbacks::{CallbackArg, CallbackFire, CallbackId, CallbackRegistry, CallbackSlot};
 pub use components::{ControllerPlayer, GrappleParameters, ModelMixerProfile, VehicleDisguiseScale, CONTROL_BINDING_TYPES};
 pub use disguise::DisguiseRequest;
@@ -126,6 +126,8 @@ pub struct PlayerWorld {
     /// The play-area fence, per player slot. Indexed by slot rather than held on [`PlayerObject`] so the
     /// server-authority check has one place to live.
     pub boundaries: [BoundarySet; ROSTER_CAP],
+    /// What the boundary owes the engine (the tick's acts and `SetOutBoundary`'s), by player slot, in order.
+    pub boundary_acts: Vec<(u8, BoundaryAct)>,
     /// The retained-callback registry. The binding layer holds the `mlua::Function`s and maps them by
     /// [`CallbackId`]; this side only knows ids.
     pub callbacks: CallbackRegistry,
