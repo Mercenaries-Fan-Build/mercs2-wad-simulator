@@ -6786,6 +6786,21 @@ pub fn pump_resident(sh: &ScriptHost, host: &Rc<RefCell<GameScriptHost>>, dt: f3
     if let Err(e) = sh.pump_scripts() {
         lua_error(format_args!("script update: {e:?}"));
     }
+    // `0x5A18A8..0x5A18D7`: the save manager's `+0xC3E` (the unloading's third step sets it) calls the master's
+    // `ResetSingleton()` by name and is cleared.
+    if std::mem::take(&mut host.borrow_mut().save.unloading) {
+        println!("[unported] 0x005A18D2 the master's reset is followed by 0x5151A0 on [0x1175DBC] (owner: unassigned)");
+        let master = EngineHost::sys_master_script_name(&*host.borrow()).to_ascii_lowercase();
+        let reset = || -> mercs2_script::mercs2_luac::rt::Result<()> {
+            let modules: mercs2_script::mercs2_luac::rt::Table = sh.lua().globals().get("_MODULES")?;
+            let Some(env) = modules.raw_get::<Option<mercs2_script::mercs2_luac::rt::Table>>(master.as_str())? else { return Ok(()) };
+            let Ok(f) = env.get::<mercs2_script::mercs2_luac::rt::Function>("ResetSingleton") else { return Ok(()) };
+            f.call::<()>(env)
+        };
+        if let Err(e) = reset() {
+            lua_error(format_args!("{master}.ResetSingleton: {e:?}"));
+        }
+    }
     service_required_assets(sh, host);
     if let Err(e) = sh.poll_layer_requests() {
         lua_error(format_args!("layer request poll: {e:?}"));
