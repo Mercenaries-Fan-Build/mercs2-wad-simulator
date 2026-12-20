@@ -1051,7 +1051,24 @@ enum Settling {
     Prewarm { fx: SceneFx, steps: usize, frames: usize },
 }
 
+/// The arguments [`Mercs2Game::new`] was given: the session the front end's next game starts from is made from them
+/// again when play leaves for the front end ([`mercs2_engine::app::Game::leave`]).
+#[derive(Clone)]
+pub struct BootArgs {
+    pub wadpath: String,
+    pub start_tps: bool,
+    pub load_cells: bool,
+    pub load_placements: bool,
+    pub spawn_interior: bool,
+    pub load_props: bool,
+    pub interior_orbit: bool,
+    pub stockpile: crate::pmc::Stockpile,
+    pub player_models: Vec<String>,
+}
+
 pub struct Mercs2Game {
+    /// What the session was made from ([`BootArgs`]).
+    boot: BootArgs,
     /// The decal pictures the effect rows name, held from the load to the decal pass's enabling.
     impact_pictures: Vec<(u32, mercs2_formats::texture::TextureData)>,
     /// The templates the matrix cells' particle words name and their effect assets ([`SceneData::impact_puffs`]).
@@ -1424,6 +1441,17 @@ impl Mercs2Game {
         player_models: Vec<String>,
         menu: Option<crate::menu::Menu>,
     ) -> Self {
+        let boot = BootArgs {
+            wadpath: wadpath.clone(),
+            start_tps,
+            load_cells,
+            load_placements,
+            spawn_interior,
+            load_props,
+            interior_orbit,
+            stockpile: stockpile.clone(),
+            player_models: player_models.clone(),
+        };
         // Persistent mission-Lua host. The live World is attached in `setup` (it's owned by the engine
         // loop, not available at construction) so `Object.*` resolve real entities; the host's entity-key
         // registry is shared with the streaming world. Seed the economy from the save now.
@@ -1489,6 +1517,7 @@ impl Mercs2Game {
             fx_reported: std::collections::BTreeSet::new(),
             unported_listeners: std::collections::BTreeSet::new(),
             unported_in_controllers: std::collections::BTreeSet::new(),
+            boot,
             wadpath,
             level: default_level,
             start_tps,
@@ -1975,6 +2004,37 @@ impl mercs2_engine::app::Game for Mercs2Game {
 
     fn starts_at_menu(&self) -> bool {
         self.menu.is_some() || self.shell.is_some()
+    }
+
+    /// The `shell` state the unloading asked for ends the play session: a new session is made from the boot's
+    /// arguments and the shipped front end opens for it, as at a menu boot ([`crate::open_front_end`]).
+    fn leave(&mut self, _ctx: &mut mercs2_engine::app::Ctx) -> Option<mercs2_engine::app::Leave> {
+        if !self.script_host.borrow_mut().take_front_end_request() {
+            return None;
+        }
+        let boot = self.boot.clone();
+        let shell = crate::open_front_end(&boot.wadpath).unwrap_or_else(|e| {
+            eprintln!("mercs2_game: the front end did not start: {e}");
+            std::process::exit(1);
+        });
+        let free_camera_tool = self.free_camera_tool;
+        // The live bridge's port goes with the old session before the new one listens on it.
+        self.bridge = None;
+        *self = Mercs2Game::new(
+            boot.wadpath,
+            boot.start_tps,
+            boot.load_cells,
+            boot.load_placements,
+            boot.spawn_interior,
+            boot.load_props,
+            boot.interior_orbit,
+            boot.stockpile,
+            boot.player_models,
+            None,
+        );
+        self.free_camera_tool = free_camera_tool;
+        self.set_shell(shell, None);
+        Some(mercs2_engine::app::Leave::FrontEnd)
     }
 
     fn take_bindings(&mut self) -> Option<mercs2_engine::input::Bindings> {
