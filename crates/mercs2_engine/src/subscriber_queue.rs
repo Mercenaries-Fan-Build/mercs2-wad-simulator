@@ -1075,6 +1075,72 @@ impl ClipEventQueueGame {
     }
 }
 
+/// One 0x28-byte record of the knock queue: an impulse for an object's owner. The melee knock `0x4CE590` posts one at
+/// `0x4CE61C`, the round's hit `0x525CE0` one at `0x525D61`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct KnockRecord {
+    /// `+0x00` the object struck.
+    pub guid: u32,
+    /// `+0x04` the size.
+    pub force: f32,
+    /// `+0x08` the direction.
+    pub dir: [f32; 3],
+    /// `+0x14` the point; `x` = `FLT_MAX` (`[0xBEA9AC]`) for none.
+    pub point: [f32; 3],
+    /// `+0x20` the owner's link index.
+    pub link: i32,
+    /// `+0x24`: not 0 takes the owner's `+0x18` (`0x433370`) and makes the ragdoll controller pass it over (`0x6919DD`).
+    pub word_24: u32,
+}
+
+/// The knock queue's subscribers in bit order (PROVEN: mask `[0x11A4894]` = 3 in the mid-mission capture,
+/// `ws-melee1/knockq_mm.txt`; the animation system's handle `[0x14B7E3C]` = `~1`):
+/// - bit 0: the physics pump `0x404930`'s arm `0x404C46` (handle `+0x23E0`), [`crate::havok::HavokGame::pump_knocks`];
+/// - bit 1: the animation system's reader at `0x2463624` (the moved `0x694070`, at `0x4C9939`): each record to `0x696C20`,
+///   the struck man's bone controllers' `+0x3C`, of which only the RagdollController's is not `ret 4` (`0x6919A0`,
+///   [`crate::ragdoll::Ragdolls::knock`]).
+pub const KNOCK_SUBSCRIBERS: [Subscriber; 2] = [
+    Subscriber { bit: 0, reader: 0x40_4C46, name: "the physics pump's knock arm", stream: "physics", per_pop: 1 },
+    Subscriber { bit: 1, reader: 0x0246_3624, name: "the animation system's knock reader", stream: "anim", per_pop: 1 },
+];
+/// [`KNOCK_SUBSCRIBERS`]' index of the physics pump's arm.
+pub const KNOCK_PUMP: usize = 0;
+/// [`KNOCK_SUBSCRIBERS`]' index of the animation system's reader.
+pub const KNOCK_ANIM: usize = 1;
+
+/// The knock queue (post `0x42BD90` → `0x42BD96`, pop `0x406200`, compact `0x407170`, subscribe `0x406350`): count
+/// `[0x11A4890]`, mask `[0x11A4894]` (a byte), counts `0x11A4898`, 0x400 records of 0x28 bytes at `0x11A48B8`, flag
+/// bytes `0x11AE8B8`, gate byte `[0x11AECB8]`. A post to a full queue is dropped (`0x42BDC3`); each pop takes one record.
+pub struct KnockQueueGame {
+    pub queue: mercs2_core::broadcast::BroadcastQueue<KnockRecord, u8>,
+    pub channels: [mercs2_core::broadcast::Channel; 2],
+    full_logged: bool,
+}
+
+impl Default for KnockQueueGame {
+    fn default() -> Self {
+        let mut queue = mercs2_core::broadcast::BroadcastQueue::new();
+        let channels = KNOCK_SUBSCRIBERS.map(|_| queue.subscribe().expect("a fresh queue has eight free bits"));
+        KnockQueueGame { queue, channels, full_logged: false }
+    }
+}
+
+impl KnockQueueGame {
+    /// The post `0x42BD90`; a full queue drops it, the first drop is logged.
+    pub fn post(&mut self, r: KnockRecord) {
+        if self.queue.post(r) == mercs2_core::broadcast::Posted::Full && !self.full_logged {
+            self.full_logged = true;
+            println!("[knock] the knock queue 0x11A4890 is full (0x400 records): dropped the record of 0x{:08X}", r.guid);
+        }
+    }
+
+    /// One pop `0x406200` for subscriber `sub` (an index of [`KNOCK_SUBSCRIBERS`]).
+    pub fn pop(&mut self, sub: usize) -> Option<KnockRecord> {
+        let mut out = [KnockRecord::default()];
+        (self.queue.consume(self.channels[sub], &mut out) == 1).then_some(out[0])
+    }
+}
+
 /// The queue a logging reader pops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Queue {
