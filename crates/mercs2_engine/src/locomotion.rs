@@ -383,8 +383,7 @@ pub fn log_unported_listener(guid: u32, template: u32, listener: u8, logged: &mu
 /// and EquipmentLink (idx81, [`crate::combat::inventory::equipment_link_complete`], the `RuntimeInventory`), with the
 /// human's seat read when the drain runs: `riding_of(guid)` for the actor, the agents' `hsm_of(guid)` for the
 /// HumanStateMachine idx42 creates ([`AgentWorld`]), `seated_in(guid)` for the
-/// readiness. STAND-IN: the dead latch the Ai complete reads (SceneObject `+0x1A` bit 0) is not held by the port's rows;
-/// a human in its activation is passed as not dead. A removal takes the human's actor out of the Havok world
+/// readiness; the Ai complete reads the dead latch (SceneObject `+0x1A` bit 0) the op took at the complete. A removal takes the human's actor out of the Havok world
 /// ([`remove_human`]) and despawns the entity, unless it carries records, which stay bound under the same handle
 /// ([`crate::game_world::release_human`]). A body op here is an error: body ops are drained with the streamer's Havok
 /// deltas.
@@ -402,7 +401,7 @@ pub fn apply_human_ops(
     let mut n = HumanOpCounts::default();
     for op in ops {
         match op {
-            HavokOp::ActivateHuman { entity, guid, template, physics, position, rotation, ai_record, listeners, controller, state_table } => {
+            HavokOp::ActivateHuman { entity, guid, template, physics, position, rotation, ai_record, dead, listeners, controller, state_table } => {
                 let mut controller = controller;
                 let mut state_table = Some(state_table);
                 let mut riding = None;
@@ -414,7 +413,7 @@ pub fn apply_human_ops(
                         riding = Some(r);
                         activate_human(ecs, game, world, entity, guid, &physics, position, r)
                     }
-                    LISTENER_AI => ai_listener_complete(ecs, game, world, ai, entity, guid, ai_record, false, seated_in(guid)?, agents),
+                    LISTENER_AI => ai_listener_complete(ecs, game, world, ai, entity, guid, ai_record, dead, seated_in(guid)?, agents),
                     LISTENER_HUMAN_ANIMATION_SYSTEM => {
                         let hsm_of = agents.hsm_of.ok_or_else(|| format!("idx42 (0x667E18): human 0x{guid:08X}'s complete and no HumanStateMachine creation read attached to the drain"))?;
                         let created = hsm_of(guid)?;
