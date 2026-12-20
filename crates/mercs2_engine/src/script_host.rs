@@ -1392,7 +1392,7 @@ impl GameScriptHost {
     }
 
     /// Mutable [`player`](Self::player).
-    pub fn player_mut(&mut self) -> std::cell::RefMut<'_, mercs2_player::PlayerWorld> {
+    pub fn player_mut(&self) -> std::cell::RefMut<'_, mercs2_player::PlayerWorld> {
         self.player.borrow_mut()
     }
 
