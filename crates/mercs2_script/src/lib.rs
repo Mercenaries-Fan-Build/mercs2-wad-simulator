@@ -891,9 +891,14 @@ pub trait EngineHost {
     fn sys_set_viewports(&mut self, n: i64) {
         let _ = n;
     }
-    /// `Sys.SetAssetRequestMax(n)` — the streaming asset-request budget.
-    fn sys_set_asset_request_max(&mut self, n: i64) {
+    /// `Sys.GetAssetRequestMax` (`0x5E53B0`): the size of the save manager's asset-request table (`+0xC28`).
+    fn sys_asset_request_max(&self) -> i64 {
+        0
+    }
+    /// `Sys.SetAssetRequestMax(n)` (`0x5E5310` → `0x5A22E0`): that table resized to `n`; answers whether it was.
+    fn sys_set_asset_request_max(&mut self, n: i64) -> bool {
         let _ = n;
+        false
     }
     /// `Sys.StartSingleplayer` — mark a single-player session started.
     fn sys_start_singleplayer(&mut self) {}
