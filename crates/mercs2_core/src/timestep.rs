@@ -123,8 +123,7 @@ impl FrameRate {
         self.margin_down = within(self.margin_down, PERCENT_MAX);
         self.margin_up = within(self.margin_up, PERCENT_MAX);
         // `0x4F5371`: `0 > v` stores 0; `v > 10` stores `[0xB9C174]`; a NaN is kept.
-        let v = self.wait_down;
-        self.wait_down = if 0.0 > v { 0.0 } else if v > RATE_FLOOR { RATE_FLOOR } else { v };
+        self.wait_down = self.wait_down.clamp(0.0, RATE_FLOOR);
     }
 
     fn mode_for(&self, networked: bool) -> i32 {
@@ -300,15 +299,9 @@ impl Time {
         self.rate = cfg.rate;
         match mode {
             0 => {
-                let d = if DT_MIN > real_dt {
-                    DT_MIN
-                } else if real_dt > DT_MAX {
-                    DT_MAX
-                } else {
-                    real_dt
-                };
+                // `0x4F57C3..0x4F57DA`; a NaN passes as `clamp` passes it.
                 (self.steps, self.substeps) = (1, 1);
-                self.dt = d;
+                self.dt = real_dt.clamp(DT_MIN, DT_MAX);
             }
             1 => {
                 if !std::mem::replace(&mut self.mode_1_reported, true) {
@@ -330,13 +323,7 @@ impl Time {
                 }
                 if self.substeps > most {
                     self.substeps = most;
-                    self.dt = if DT_MIN > real_dt {
-                        DT_MIN
-                    } else if real_dt > DT_MAX {
-                        DT_MAX
-                    } else {
-                        real_dt
-                    };
+                    self.dt = real_dt.clamp(DT_MIN, DT_MAX);
                 }
             }
             _ => {}
