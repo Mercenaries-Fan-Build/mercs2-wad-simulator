@@ -75,6 +75,8 @@ pub struct GameRuntime {
     car_frame: Option<(crate::havok::ScriptSeats, Option<u64>)>,
     /// The part switches `(key, part, on)` the lamp rule `FUN_00514250` sent since the last [`Self::take_lamp_switches`].
     lamp_switches: Vec<(u32, u32, bool)>,
+    /// The melee hand-offs already named once ([`Self::melee_tick`]).
+    melee_logged: std::collections::BTreeSet<u32>,
 }
 
 /// The PhysicsActor (`0x017BF888`) rows as the port models them ([`crate::game_world::StreamingWorld::physics_actor_given`]):
@@ -440,6 +442,7 @@ impl GameRuntime {
             session_clock: 0.0,
             car_frame: None,
             lamp_switches: Vec::new(),
+            melee_logged: std::collections::BTreeSet::new(),
         }
     }
 
@@ -804,6 +807,9 @@ impl GameRuntime {
             let actors = AwakeActorRows(guids.clone());
             let mut frame = self.frame(viewers, &links);
             frame.actors = &actors;
+            // The melee object's tick. DEPARTURE: before the physics step; the master tick runs it after the owners' updates
+            // (`0x4C98E4`), before the seat pump.
+            self.melee_tick(&world.borrow(), &mut host, stream, &guids.borrow());
             // The damage flags the scripts set ride on the entities the applier reads (`Object.SetInvincible` / `SetUnkillable`).
             host.sync_damage_flags(&mut world.borrow_mut());
             self.tick(&mut world.borrow_mut(), &mut host.player_mut(), &frame, dt);
@@ -835,6 +841,88 @@ impl GameRuntime {
                 pos: [f(c[5]), f(c[6]), f(c[7])],
                 key: c[8],
             });
+        }
+    }
+
+    /// The melee object's tick ([`crate::melee`]) and what it hands on: the AI-ring posts, the damage messages, the RTHuman
+    /// writes, the turns, the camera posts, and one line for each unported hand-off.
+    fn melee_tick(&mut self, ecs: &mercs2_core::World, host: &mut crate::script_host::GameScriptHost, stream: Option<&RefCell<crate::game_world::StreamingWorld>>, guids: &mercs2_core::GuidMap) {
+        let (clips, requests) = match crate::melee::take_inputs(&mut self.havok_game) {
+            Ok(inputs) => inputs,
+            Err(e) => {
+                eprintln!("[melee] {e}");
+                return;
+            }
+        };
+        if clips.is_empty() && requests.is_empty() {
+            return;
+        }
+        let out = {
+            let mut sw = stream.map(|s| s.borrow_mut());
+            let mut w = crate::melee::EngineMelee {
+                ecs,
+                guids,
+                havok: &mut self.havok,
+                game: &self.havok_game,
+                stream: sw.as_deref_mut(),
+                host: &*host,
+                matrix: self.gameplay.modifier_matrix(),
+                templates: self.gameplay.weapon_templates(),
+            };
+            // A part the port lacks (a physics agent of a query) stops the frame's melee work: it is named and nothing of
+            // that frame's requests or hits is applied.
+            match crate::melee::run(&mut w, &clips, &requests) {
+                Ok(out) => out,
+                Err(e) => {
+                    eprintln!("[unported] [melee] the melee tick stopped: {e}");
+                    return;
+                }
+            }
+        };
+        for m in &out.ai_posts {
+            println!("[melee] post {{0x{:08X}, 0x{:08X}, 0}}", m[0], m[1]);
+            if !self.havok_game.ai_ring.post(*m) {
+                eprintln!("[melee] the AI message ring dropped {{0x{:08X}, 0x{:08X}, 0}}", m[0], m[1]);
+            }
+        }
+        for d in &out.damage {
+            println!("[melee] damage 0x{:08X} amount {} by 0x{:08X} class {}", d.guid, d.amount, d.words_18[0], d.class());
+            self.havok_game.damage_queue.queue.post(&d.to_slot());
+        }
+        let rt = |guid: u32, f: &mut dyn FnMut(&mut mercs2_core::RtHuman)| {
+            if let Some(e) = guids.entity_of(guid) {
+                if let Ok(mut r) = ecs.get::<&mut mercs2_core::RtHuman>(e) {
+                    f(&mut r);
+                }
+            }
+        };
+        for &(guid, target) in &out.targets {
+            rt(guid, &mut |r| r.words_40[1] = target);
+        }
+        for &(guid, time) in &out.knock_times {
+            println!("[melee] 0x{guid:08X} lies {time} s");
+            rt(guid, &mut |r| r.words_18[8] = time);
+        }
+        for &(guid, _, quat) in &out.turns {
+            if let Some(e) = guids.entity_of(guid) {
+                if let Ok(mut t) = ecs.get::<&mut mercs2_core::Transform>(e) {
+                    t.rotation = mercs2_core::glam::Quat::from_array(quat);
+                }
+            }
+        }
+        for c in &out.camera {
+            let f = f32::from_bits;
+            host.post_camera(crate::camera_shake::CameraPost {
+                record: crate::vehicle::controls::CameraRecord { h0: c[0], h1: c[1], id: c[2], value: f(c[3]) },
+                f2: f(c[4]),
+                pos: [f(c[5]), f(c[6]), f(c[7])],
+                key: c[8],
+            });
+        }
+        for (address, line) in &out.unported {
+            if self.melee_logged.insert(*address) {
+                println!("[unported] {line}");
+            }
         }
     }
 
