@@ -16,6 +16,7 @@
 //! exemap lua-pair <a.tsv> <b.tsv> --out <tsv>
 //! exemap lua-link <index.tsv> <image.luareg.tsv> --out <tsv>
 //! exemap match <image_a> <image_b> --exports <dir> --evidence <list> --out <tsv> --conflicts <tsv>
+//! exemap slots <image_id> --image <exe> --functions <jsonl> --exports <dir> [--object-cap <bytes>] --out <tsv>
 //! exemap translate <image> <address> --to <image> --matches <dir>
 //! exemap coverage --matches <dir> --out <tsv> --contradictions <tsv>
 //! exemap annotate <image_id> --functions <jsonl> --exports <dir> --matches <dir> --out <jsonl>
@@ -361,6 +362,26 @@ enum Command {
         #[arg(long)]
         exports: PathBuf,
         /// Written as <image_id>.tables.tsv by convention, beside the other exports.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Write the function-pointer tables of a PC image (every data object holding function pointers, and the
+    /// objects that hold their addresses), the input of `slot` evidence; see `mercs2_exemap::slots`.
+    Slots {
+        image_id: String,
+        /// The image file (sha256 checked against the functions export).
+        #[arg(long)]
+        image: PathBuf,
+        /// The image's functions export (<image_id>.functions.jsonl).
+        #[arg(long)]
+        functions: PathBuf,
+        /// The exports directory holding <image_id>.rtti.tsv (an RTTI vtable is marked, not matched by `slot`).
+        #[arg(long)]
+        exports: PathBuf,
+        /// The longest an object runs when no named address follows it.
+        #[arg(long, default_value_t = 65536)]
+        object_cap: u32,
+        /// Written as <image_id>.slots.tsv by convention, beside the other exports.
         #[arg(long)]
         out: PathBuf,
     },
@@ -964,7 +985,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             let mut ev = std::collections::BTreeSet::new();
             for e in evidence.split(',') {
                 ev.insert(Evidence::parse(e).ok_or_else(|| {
-                    eprintln!("error: unknown evidence {e:?}; expected vtable, lua, table, bytes, string or callee");
+                    eprintln!("error: unknown evidence {e:?}; expected vtable, lua, table, slot, bytes, string or callee");
                     ExitCode::from(1)
                 })?);
             }
@@ -974,6 +995,10 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             if ev.contains(&Evidence::Table) {
                 a.load_tables(&exports, &image_a).map_err(fail)?;
                 b.load_tables(&exports, &image_b).map_err(fail)?;
+            }
+            if ev.contains(&Evidence::Slot) {
+                a.load_slots(&exports, &image_a).map_err(fail)?;
+                b.load_slots(&exports, &image_b).map_err(fail)?;
             }
             let anchors = mercs2_exemap::matcher::anchors(&images).map_err(fail)?;
             let anchored = mercs2_exemap::matcher::anchor_pairs(&image_a, &image_b, &anchors);
@@ -1019,7 +1044,19 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                     r.mhash_b
                 ));
             }
+            // `slot` evidence: a rejected table pair, an ambiguous table, a slot clash or a candidate dropped for
+            // its signature: side is the reason, then the image_a table (or function), the image_b one, and the
+            // detail.
+            if let Some(s) = &o.slot {
+                for (reason, x, y, detail) in &s.rows {
+                    ctext.push_str(&format!("{reason}\t0x{x:08x}\t0x{y:08x}({detail})\n"));
+                }
+            }
             write(&conflicts, ctext.as_bytes())?;
+            if let Some(s) = &o.slot {
+                println!("slot       {} rounds; first round {:?}", s.rounds, s.first.clone().unwrap_or_default());
+                println!("slot       last round {:?}", s.last);
+            }
             println!("pairs      {} -> {}", o.pairs.len(), out.display());
             println!("evidence   {:?}", by_kind);
             println!(
@@ -1418,6 +1455,52 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             write(&out, mercs2_exemap::tables::to_tsv(&image_id, &rows).as_bytes())?;
             let names: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.name.as_str()).collect();
             println!("tables     {} function pointers after {} names", rows.len(), names.len());
+            println!("out        -> {}", out.display());
+        }
+        Command::Slots { image_id, image, functions, exports, object_cap, out } => {
+            use std::collections::{BTreeMap, BTreeSet};
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            };
+            let text = std::fs::read_to_string(&functions).map_err(|e| {
+                eprintln!("error: cannot read {}: {e}", functions.display());
+                ExitCode::from(2)
+            })?;
+            let header: serde_json::Value =
+                serde_json::from_str(text.lines().next().unwrap_or("")).map_err(|e| fail(mercs2_exemap::Error::new(format!("{}: first line: {e}", functions.display()))))?;
+            let bytes = read(&image)?;
+            let sha = mercs2_exemap::sha256_hex(&bytes);
+            if header["program_sha256"].as_str() != Some(sha.as_str()) {
+                return Err(fail(mercs2_exemap::Error::new(format!("{} has sha256 {sha}; {} is of {}", image.display(), functions.display(), header["program_sha256"]))));
+            }
+            let images = mercs2_exemap::images::Images::embedded(&catalogue).map_err(fail)?;
+            let img = images.image(&image_id).ok_or_else(|| fail(mercs2_exemap::Error::new(format!("images.tsv has no image {image_id}"))))?;
+            if img.platform != mercs2_exemap::images::Platform::Pc {
+                return Err(fail(mercs2_exemap::Error::new(format!("slots reads little-endian x86 PC images; {image_id} is not one"))));
+            }
+            let pe = mercs2_exemap::image::Image::parse(&bytes).map_err(fail)?;
+            let funcs = mercs2_exemap::reach::parse_functions(&text, &functions.display().to_string()).map_err(fail)?;
+            let rtti = mercs2_exemap::matcher::Exports::load(&exports, &image_id, false).map_err(fail)?;
+            // The program's own code is the block with most functions.
+            let mut per_block: BTreeMap<&str, usize> = BTreeMap::new();
+            for f in funcs.values() {
+                *per_block.entry(f.block.as_str()).or_default() += 1;
+            }
+            let text_block = per_block.iter().max_by_key(|(_, n)| **n).map(|(b, _)| b.to_string()).unwrap_or_default();
+            let entry = pe.pe.image_base + pe.pe.entry;
+            let text_probe = funcs.values().find(|f| f.block == text_block).map_or(entry, |f| f.va);
+            let starts: BTreeSet<u32> = funcs.keys().copied().collect();
+            let text_funcs: Vec<u32> = funcs.values().filter(|f| f.block == text_block).map(|f| f.va).collect();
+            let vtables: BTreeSet<u32> = rtti.vtables.iter().map(|v| v.vtable).collect();
+            let boundaries: Vec<u32> = vtables.iter().flat_map(|v| [*v, v.wrapping_sub(4)]).collect();
+            let started = std::time::Instant::now();
+            let scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap, text_probe);
+            let inv = mercs2_exemap::slots::inventory(&scan, &starts, &vtables);
+            write(&out, mercs2_exemap::slots::to_tsv(&inv).as_bytes())?;
+            let fns: usize = inv.tables.values().map(|t| t.slots.iter().filter(|s| matches!(s, mercs2_exemap::slots::Slot::Fn(_))).count()).sum();
+            println!("scan       {} functions decoded, {} named data addresses, {}s", scan.ops.len(), scan.data.named.len(), started.elapsed().as_secs());
+            println!("tables     {} objects ({} RTTI vtables), {fns} function pointers", inv.tables.len(), inv.tables.values().filter(|t| t.rtti).count());
             println!("out        -> {}", out.display());
         }
         Command::PortIndex { crates, functions, image, out } => {
