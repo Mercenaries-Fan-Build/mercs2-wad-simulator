@@ -21,6 +21,79 @@ pub const GLOBAL: &str = "Net";
 /// luaL_Reg table VA in the unpacked SecuROM image (`mercs2_unpacked.exe`, base 0x00400000).
 pub const TABLE_VA: u32 = 0x00b998d0;
 
+/// The verbs [`install`] records, with their original cfuncs.
+const RECORDED: &[(&str, u32)] = &[
+    ("IsEnabled", 0x005C6710),
+    ("IsDedicated", 0x005C6850),
+    ("ShouldPlayOnline", 0x005CAD50),
+    ("DialogBoxPlayOffline", 0x005CAD90),
+    ("DialogBoxMustBeSignInToLive", 0x005CAE40),
+    ("IsOnlineEnabled", 0x005CACC0),
+    ("DialogBoxPlayLocal", 0x005CAD90),
+    ("ResetServerList", 0x005C6A40),
+    ("EnterFriendsLobby", 0x005C6910),
+    ("ExitFriendsLobby", 0x005C6980),
+    ("SendEvent_ShowMessage", 0x005C6DF0),
+    ("SendEvent_AddObjective", super::NO_OP_BODY),
+    ("SendEvent_RemoveObjective", super::NO_OP_BODY),
+    ("SendEvent_AddRadarObjective", 0x005C7150),
+    ("SendEvent_RemoveRadarObjective", 0x005C79F0),
+    ("SendEvent_AddMarkerObjective", 0x005C74B0),
+    ("SendEvent_RemoveMarkerObjective", 0x005C7BA0),
+    ("SendEvent_AddPdaObjective", 0x005C77E0),
+    ("SendEvent_RemovePdaObjective", 0x005C7AC0),
+    ("SetLastHeroTeleportLocation", 0x005C8040),
+    ("SendEvent_TeleportPlayer", 0x005C7C70),
+    ("SendEvent_TeleportPlayerToHardPoint", 0x005C7E00),
+    ("SendEvent_Fanfare", 0x005C8180),
+    ("SendEvent_CloseFanfare", 0x005C84C0),
+    ("SendEvent_ObjectiveMessage", 0x005C8530),
+    ("SendEvent_Support", 0x005C8680),
+    ("SendEvent_RecruitsUnlocked", 0x005CB560),
+    ("SendEvent_RevivePlayer", 0x005C8900),
+    ("SendEvent_RequestPosition", 0x005C8A50),
+    ("SendEvent_SetObjectiveTraySlotText", 0x005C8A90),
+    ("SendEvent_SetObjectiveTraySlotImage", 0x005C8C20),
+    ("SendEvent_ClearObjectiveTraySlot", 0x005C8DF0),
+    ("SendEvent_ShowMovie", 0x005C8F50),
+    ("SendEvent_HideMovie", 0x005C9080),
+    ("BeginLayerEventGroup", 0x005C90F0),
+    ("EndLayerEventGroup", 0x005C9130),
+    ("GrantAchievement", 0x005C9170),
+    ("KickPlayer", 0x005C91E0),
+    ("ApplyCachedFactionRelations", 0x005C9210),
+    ("SendEvent_AddDangerousBuilding", 0x005C9290),
+    ("SendEvent_RemoveDangerousBuilding", 0x005C93B0),
+    ("SendEvent_SetOccupiedDangerousBuilding", 0x005C94C0),
+    ("SendEvent_AddRandomDangerousBuilding", 0x005C9560),
+    ("SendEvent_TextFanfare", 0x005C9600),
+    ("SendEvent_CardFanfare", 0x005C97D0),
+    ("SendEvent_HVTFanfare", 0x005C9990),
+    ("SendEvent_UnlockFanfare", 0x005C9B20),
+    ("SendEvent_BatchUnlockFanfare", 0x005C9CD0),
+    ("SendEvent_ForceClientTether", 0x005C9E80),
+    ("SendEvent_PursuitMessage", 0x005C9EF0),
+    ("SetPursuitReportingState", 0x005CA020),
+    ("SendEvent_AddHqPdaBlip", 0x005CA490),
+    ("SendEvent_RemoveHqPdaBlip", 0x005CA6B0),
+    ("SendEvent_AddPmcPdaBlip", 0x005CA760),
+    ("SendEvent_RemovePmcPdaBlip", 0x005CA900),
+    ("SendEvent_AddPDAMission", 0x005CA130),
+    ("SendEvent_RemovePDAMission", 0x005CA3F0),
+    ("LoadMissionSpiel", 0x005CAE80),
+    ("UnloadMissionSpiel", 0x005CAFF0),
+    ("SetBriefingInterior", 0x005CB080),
+    ("SetBriefingStarters", 0x005CB100),
+    ("SetBriefingCheapCinematic", 0x005CB370),
+    ("SetLoadingScreen", 0x005CB450),
+    ("SetShootingGalleryBorder", 0x005CB4D0),
+    ("SetTutorialMessage", 0x005CB880),
+    ("SendEvent_JoinPOForceRequest", 0x005CB800),
+    ("SendCustomEvent", 0x005CA990),
+    ("DoneReloadingLayers", 0x005CB900),
+    ("UpdatePresence", 0x005CB710),
+];
+
 pub const REQUIRED: &[Required] = &[
     Required { name: "IsPlatformConnected", corpus_calls: 2 },
     Required { name: "IsMultiplayer", corpus_calls: 20 },
@@ -195,23 +268,19 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         b.real(name, lua.create_function(|_, ()| Ok(false))?)?;
     }
 
-    // Replication / net-routed mission events / telemetry / presence → recorded onto the mission-event
-    // log the runtime realizes locally (SP applies these in-process rather than over the wire). The
-    // online-dialog helpers record too (harmless in SP). This backs the whole SendEvent_* surface
-    // (AddMarkerObjective/Teleport/Fanfare/Support/Revive/…) + achievements/presence as real intents.
-    const BACKED: &[&str] = &[
-        "IsServer", "IsClient", "IsActive", "IsMultiplayer", "IsLobby", "GetHostName", "StartServer",
-        "ConnectToServer", "EnterLobby", "AutoServer", "AutoClient", "AutoLobby", "Stop", "QuitGame",
-    ];
-    for r in REQUIRED {
-        if BACKED.contains(&r.name) || OFFLINE_FALSE.contains(&r.name) {
-            continue;
-        }
+    // `0x5C9250` pushes true and does nothing else.
+    for name in ["SendEvent_AddSupportItem", "SendEvent_RemoveSupportItem", "SendEvent_EnableHeroWeapons"] {
+        b.real(name, lua.create_function(|_, _: mercs2_luac::rt::MultiValue| Ok(true))?)?;
+    }
+
+    // Mission events, online dialogs, presence → recorded on `net_event`; nothing reads the log.
+    for &(name, cfunc) in RECORDED {
         let h = host.clone();
-        let verb = r.name;
-        b.real(r.name, lua.create_function(move |_, args: mercs2_luac::rt::MultiValue| {
+        let unported = super::UnportedVerb::new(&format!("Net.{name}"), cfunc);
+        b.real(name, lua.create_function(move |_, args: mercs2_luac::rt::MultiValue| {
             let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
-            h.borrow_mut().net_event(verb, sa);
+            let acted = h.borrow_mut().net_event(name, sa);
+            unported.note(acted);
             Ok(())
         })?)?;
     }
