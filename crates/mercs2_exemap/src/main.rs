@@ -552,6 +552,10 @@ struct ReachArgs {
     /// Written: each analysis-made function that is the continuation of another function whose export body ends before it.
     #[arg(long)]
     fragments: Option<PathBuf>,
+    /// A start list (one hex VA per line) to treat as created: each address becomes a function of the export, so the
+    /// walk can be rerun as it would be after Ghidra created them (the second run of a fixed point adds no start).
+    #[arg(long)]
+    assume_created: Option<PathBuf>,
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), ExitCode> {
@@ -1574,7 +1578,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("out        -> {}", out.display());
         }
         Command::Reach(args) => {
-            let ReachArgs { functions, image, rtti, luareg, links, tables, port_index, classification, systems, runs, carry_from, root, hits_from, out, holes, residue, frontier, seeds, seed_evidence, seed_refused, unread_slots, control, runtime_image, no_code_pointers, object_cap, created, created_kinds, created_bad, before_functions, fragments } = *args;
+            let ReachArgs { functions, image, rtti, luareg, links, tables, port_index, classification, systems, runs, carry_from, root, hits_from, out, holes, residue, frontier, seeds, seed_evidence, seed_refused, unread_slots, control, runtime_image, no_code_pointers, object_cap, created, created_kinds, created_bad, before_functions, fragments, assume_created } = *args;
             use mercs2_exemap::reach;
             use std::collections::{BTreeMap, BTreeSet};
             let fail = |e: mercs2_exemap::Error| {
@@ -1627,6 +1631,20 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             let text_probe = inp.functions.values().find(|f| f.block == text_block).map_or(entry, |f| f.va);
             inp.text_block = text_block.clone();
             inp.roots.push(("entry".to_string(), entry_function));
+            if let Some(p) = &assume_created {
+                use mercs2_exemap::reachscan::{decode_function, CodeMap};
+                let code = CodeMap::from_image(&pe);
+                let before: BTreeSet<u32> = inp.functions.keys().copied().collect();
+                for (i, l) in text(p)?.lines().enumerate() {
+                    let va = u32::from_str_radix(l.trim(), 16).map_err(|e| fail(mercs2_exemap::Error::new(format!("{} line {}: {e}", p.display(), i + 1))))?;
+                    if before.contains(&va) {
+                        return Err(fail(mercs2_exemap::Error::new(format!("{} line {}: 0x{va:08x} is a function of the export already", p.display(), i + 1))));
+                    }
+                    let o = decode_function(&code, va, &|a| before.contains(&a));
+                    let end = o.ranges.iter().find(|r| r.0 <= va && va < r.1).map_or(va + 1, |r| r.1);
+                    inp.functions.insert(va, reach::Function { va, name: format!("FUN_{va:08x}"), block: text_block.clone(), size: end - va, ..Default::default() });
+                }
+            }
             {
                 let starts: BTreeSet<u32> = inp.functions.keys().copied().collect();
                 let text_funcs: Vec<u32> = inp.functions.values().filter(|f| f.block == text_block).map(|f| f.va).collect();
@@ -1974,11 +1992,26 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                     let spans = reachcheck::Spans::new(sc.ops.iter().chain(o.external_ops.iter()));
                     let sizes: BTreeMap<u32, u32> = inp.functions.values().map(|f| (f.va, f.size)).collect();
                     let ranges: BTreeMap<u32, Vec<(u32, u32)>> = sc.ops.iter().chain(o.external_ops.iter()).map(|(f, ops)| (*f, ops.ranges.clone())).collect();
-                    let frags = reachcheck::fragments(&made_by_ghidra, &sizes, &ranges, &spans, &|a| sc.looks_like_start(a));
-                    let mut ft = String::from("va\tsize\tcuts\tcut_export_size\tcut_decoded_end\n");
+                    let jumps: BTreeMap<u32, Vec<u32>> = sc.ops.iter().chain(o.external_ops.iter()).map(|(f, ops)| (*f, ops.jumps.iter().map(|j| j.1).collect())).collect();
+                    let frags = reachcheck::fragments(&made_by_ghidra, &sizes, &ranges, &spans, &jumps, &|a| sc.looks_like_start(a));
+                    let mut ft = String::from("fragment\tisland\tcuts\tcut_export_size\tcut_decoded_end\tfragment_size\tlabel\n");
+                    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
                     for f in &frags {
-                        ft.push_str(&format!("0x{:08x}\t{}\t0x{:08x}\t{}\t0x{:08x}\n", f.va, f.size, f.cut, f.cut_size, f.cut_decoded_end));
+                        let label = if reachcheck::after_slot_jump(sc, &sizes, f.va).is_some() { "after-slot-jump" } else { "fragment" };
+                        *counts.entry(label).or_default() += 1;
+                        ft.push_str(&format!("0x{:08x}\t{}\t0x{:08x}\t{}\t0x{:08x}\t{}\t{label}\n", f.va, f.island.map_or("-".to_string(), |i| format!("0x{i:08x}")), f.cut, f.cut_size, f.cut_decoded_end, f.size));
                     }
+                    // A made function that follows a `jmp [slot]` and cuts nothing: the body of a thunked function.
+                    for (va, size) in &made_by_ghidra {
+                        if frags.iter().any(|f| f.va == *va) {
+                            continue;
+                        }
+                        if let Some(g) = reachcheck::after_slot_jump(sc, &sizes, *va) {
+                            *counts.entry("after-slot-jump").or_default() += 1;
+                            ft.push_str(&format!("0x{va:08x}\t-\t0x{g:08x}\t{}\t-\t{size}\tafter-slot-jump\n", sizes[&g]));
+                        }
+                    }
+                    println!("fragments  by label {counts:?}");
                     write(fp, ft.as_bytes())?;
                     println!("analysis   {} functions in the text block made by Ghidra's analysis after the list; {} cut another function short -> {}", made_by_ghidra.len(), frags.len(), fp.display());
                 }

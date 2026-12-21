@@ -536,9 +536,40 @@ struct State<'a> {
     /// The second walk (from the luareg functions the first did not reach) is running; the addresses it adds first.
     phase2: bool,
     p2: HashSet<u32>,
+    /// Reached `.text` addresses the export has no function at: code, so a start rule's "a function starts nearby"
+    /// holds within 0x2000 of one as it does of an export function.
+    anchors: BTreeSet<u32>,
+    /// Code addresses of the right shape that no function or anchor was near yet, with the edge that named them.
+    parked: BTreeMap<u32, (String, String, u8)>,
 }
 
 impl State<'_> {
+    /// A code address named by a table, a chain or an operand. When it has the shape of a start it is queued (an
+    /// anchor or export function within 0x2000 bytes) or parked until one is; false when it has no such shape.
+    fn code_start(&mut self, sc: &Scan, v: u32, root: &str, via: String, tier: u8) -> bool {
+        if !sc.start_shape(v) {
+            return false;
+        }
+        if sc.near_start(v, &self.anchors) {
+            self.add(v, root, via, tier);
+        } else {
+            self.parked.entry(v).or_insert((root.to_string(), via, tier));
+        }
+        true
+    }
+
+    /// Queue the parked addresses an anchor is near now; true when there were any. Repeated until none is, a run
+    /// reaches the start list a Ghidra round after round would, and a second round adds nothing.
+    fn unpark(&mut self, sc: &Scan) -> bool {
+        let now: Vec<u32> = self.parked.keys().copied().filter(|v| sc.near_start(*v, &self.anchors)).collect();
+        for v in &now {
+            if let Some((root, via, tier)) = self.parked.remove(v) {
+                self.add(*v, &root, via, tier);
+            }
+        }
+        !now.is_empty()
+    }
+
     /// Queue `va`. A function already queued by a weaker edge is moved to the stronger one's place and
     /// attribution; one already walked is left alone.
     fn add(&mut self, va: u32, root: &str, via: String, tier: u8) {
@@ -562,6 +593,9 @@ impl State<'_> {
             self.reached.insert(va, r);
         } else {
             self.ext.insert(va, r);
+            if self.inp.scan.as_deref().is_some_and(|sc| sc.in_text(va)) {
+                self.anchors.insert(va);
+            }
         }
     }
 }
@@ -599,7 +633,7 @@ fn make_live(st: &mut State, sc: &Scan, obj: u32, by: u32, site: u32, root: &str
                 st.add(v, root, format!("{kind} 0x{o:08x}+0x{off:x}{from} via 0x{by:08x} @0x{site:08x}"), tier);
             } else if sc.code.is_data(v) {
                 stack.push((v, Some(o), eh));
-            } else if sc.code_pointers && sc.looks_like_start(v) {
+            } else if sc.code_pointers {
                 let kind = if eh {
                     "eh-funclet-code"
                 } else if parent.is_some() {
@@ -607,7 +641,7 @@ fn make_live(st: &mut State, sc: &Scan, obj: u32, by: u32, site: u32, root: &str
                 } else {
                     "table-code"
                 };
-                st.add(v, root, format!("{kind} 0x{o:08x}+0x{off:x}{from} via 0x{by:08x} @0x{site:08x}"), tier);
+                st.code_start(sc, v, root, format!("{kind} 0x{o:08x}+0x{off:x}{from} via 0x{by:08x} @0x{site:08x}"), tier);
             }
         }
     }
@@ -658,6 +692,8 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         eh_funcinfo: 0,
         phase2: false,
         p2: HashSet::new(),
+        anchors: BTreeSet::new(),
+        parked: BTreeMap::new(),
     };
     let scan = inp.scan.as_deref();
     // The block of the entry function is the program's own code; its functions are decoded from the image up front.
@@ -673,6 +709,9 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
     let mut eh_first = 0;
     loop {
         let Some((_, _, va)) = st.queue.pop_first() else {
+            if scan.is_some_and(|sc| st.unpark(sc)) {
+                continue;
+            }
             if st.phase2 {
                 break;
             }
@@ -766,8 +805,7 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
             } else if let Some(sc) = scan {
                 if sc.code.is_data(v) {
                     make_live(&mut st, sc, v, va, site, &root);
-                } else if v != va && sc.code_pointers && decoded.is_some_and(|o| o.imms.contains(&(site, v))) && sc.looks_like_start(v) {
-                    st.add(v, &root, format!("takes-address-code 0x{va:08x} @0x{site:08x}"), TIER_ADDRESS);
+                } else if v != va && sc.code_pointers && decoded.is_some_and(|o| o.imms.contains(&(site, v))) && st.code_start(sc, v, &root, format!("takes-address-code 0x{va:08x} @0x{site:08x}"), TIER_ADDRESS) {
                 } else if sc.code.is_exec(v) {
                     out.code_values_not_starts += 1;
                 }
@@ -1872,11 +1910,11 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         assert!(by(0x401d00).what_would_reach_it.contains("0x00401c00 (unreferenced, ran 1)"));
     }
 
-    /// A `.text` of 0x1000 bytes at 0x401000 where each `(offset, bytes)` is placed, and a `.rdata` of 0x200
+    /// A `.text` of 0x6000 bytes at 0x401000 where each `(offset, bytes)` is placed, and a `.rdata` of 0x200
     /// bytes at 0x500000 with `(offset, dword)` entries. The export has one function per `starts` entry.
     fn bytes_fixture(text: &[(usize, Vec<u8>)], rdata: &[(usize, u32)], starts: &[u32], roots: &[u32]) -> Inputs {
         use crate::reachscan::{CodeMap, Sec};
-        let mut t = vec![0xccu8; 0x1000];
+        let mut t = vec![0xccu8; 0x6000];
         for (o, b) in text {
             t[*o..*o + b.len()].copy_from_slice(b);
         }
@@ -2050,6 +2088,26 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         let o = walk(&i);
         assert_eq!(o.external[&0x401100].via, "table-code 0x00500010+0x0 via 0x00401000 @0x00401000");
         assert!(!o.external.contains_key(&0x401181));
+    }
+
+    #[test]
+    fn starts_that_pass_the_rule_are_walked_in_the_run_and_reach_what_their_bodies_name() {
+        // The root names the table at 0x500010 holding 0x403100 (more than 0x2000 bytes from every export
+        // function; named first, so it waits), 0x401100 (near the root) and 0x401181 (unaligned: no start).
+        // 0x403100's body names the table at 0x500050 holding 0x405100, which is 0x2000 from 0x403100 only.
+        // 0x401181's body would name the table at 0x500070 holding 0x401400; it is no start and is not walked.
+        let i = bytes_fixture(
+            &[(0, mov_imm(0x500010)), (0x100, vec![0xc3]), (0x1ff, vec![0xc3, 0xc3]), (0x2100, mov_imm(0x500050)), (0x4100, vec![0xc3]), (0x181, mov_imm(0x500070)), (0x3ff, vec![0xc3, 0xc3])],
+            &[(0x10, 0x403100), (0x14, 0x401100), (0x18, 0x401181), (0x50, 0x405100), (0x70, 0x401400), (0x100, 0x500070)],
+            &[0x401000],
+            &[0x401000],
+        );
+        let o = walk(&i);
+        assert_eq!(o.external[&0x401100].via, "table-code 0x00500010+0x4 via 0x00401000 @0x00401000");
+        assert_eq!(o.external[&0x403100].via, "table-code 0x00500010+0x0 via 0x00401000 @0x00401000");
+        assert_eq!(o.external[&0x405100].via, "table-code 0x00500050+0x0 via 0x00403100 @0x00403100");
+        assert!(!o.external.contains_key(&0x401181), "a refused candidate is not walked");
+        assert!(!o.external.contains_key(&0x401400) && !o.live_objects.contains_key(&0x500070));
     }
 
     #[test]

@@ -172,6 +172,14 @@ pub fn start_flaw(sc: &Scan, va: u32, kind: &str, size: Option<u32>, cond: &BTre
     None
 }
 
+/// The function before `va` ends in `jmp [slot]` (`ff 25 <abs>`, a SecuROM thunk or the end of a stolen prologue)
+/// and `va` follows within 16 bytes of its end: what follows is the body the thunk stands for. Returns that function.
+pub fn after_slot_jump(sc: &Scan, functions: &BTreeMap<u32, u32>, va: u32) -> Option<u32> {
+    let (g, gs) = functions.range(..va).next_back()?;
+    let end = g.checked_add(*gs)?;
+    (*gs >= 6 && va >= end && va - end <= 16 && bytes_at(sc, end - 6, 2) == [0xff, 0x25]).then_some(*g)
+}
+
 /// One analysis-made function that cuts a real one short.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fragment {
@@ -181,6 +189,8 @@ pub struct Fragment {
     pub cut: u32,
     pub cut_size: u32,
     pub cut_decoded_end: u32,
+    /// The function between them: one the cut function jumps to and that jumps to `va` (the moved instruction).
+    pub island: Option<u32>,
 }
 
 /// Which of `made` (functions of the export that neither the old export nor the create list had) are the
@@ -192,6 +202,7 @@ pub fn fragments(
     functions: &BTreeMap<u32, u32>,
     ranges: &BTreeMap<u32, Vec<(u32, u32)>>,
     spans: &Spans,
+    jumps: &BTreeMap<u32, Vec<u32>>,
     looks_like_start: &dyn Fn(u32) -> bool,
 ) -> Vec<Fragment> {
     let mut out = Vec::new();
@@ -203,7 +214,8 @@ pub fn fragments(
             continue;
         }
         let end = ranges.get(&owner).and_then(|r| r.iter().map(|x| x.1).max()).unwrap_or(0);
-        out.push(Fragment { va, size, cut: owner, cut_size: owner_size, cut_decoded_end: end });
+        let island = jumps.get(&owner).and_then(|ts| ts.iter().copied().find(|i| *i != va && jumps.get(i).is_some_and(|j| j.contains(&va))));
+        out.push(Fragment { va, size, cut: owner, cut_size: owner_size, cut_decoded_end: end, island });
     }
     out
 }
@@ -300,6 +312,16 @@ mod tests {
     }
 
     #[test]
+    fn a_function_right_after_a_jmp_through_a_slot_is_the_body_of_the_thunked_function() {
+        let mut t = vec![0x90u8; 0x100];
+        put(&mut t, 0, &[0xff, 0x25, 0x00, 0x10, 0x50, 0x00]);
+        let sc = scan(t);
+        let functions: BTreeMap<u32, u32> = [(0x401000, 6), (0x401010, 20), (0x401050, 8)].into();
+        assert_eq!(after_slot_jump(&sc, &functions, 0x401010), Some(0x401000));
+        assert_eq!(after_slot_jump(&sc, &functions, 0x401050), None, "the function before it does not end in a slot jump");
+    }
+
+    #[test]
     fn a_function_the_analysis_made_after_the_end_of_a_decoded_body_is_a_fragment() {
         // Function 0x401000 has the export size 0x10 but its decoded code runs to 0x401040; 0x401030 is a function.
         let ops = Operands { ranges: vec![(0x401000, 0x401040)], ..Default::default() };
@@ -307,14 +329,19 @@ mod tests {
         let spans = Spans::new(all.iter());
         let functions: BTreeMap<u32, u32> = [(0x401000, 0x10), (0x401030, 0x8)].into();
         let ranges: BTreeMap<u32, Vec<(u32, u32)>> = [(0x401000, ops.ranges.clone())].into();
-        let f = fragments(&[(0x401030, 8), (0x401008, 4)], &functions, &ranges, &spans, &|_| true);
-        assert_eq!(f, vec![Fragment { va: 0x401030, size: 8, cut: 0x401000, cut_size: 0x10, cut_decoded_end: 0x401040 }]);
+        let f = fragments(&[(0x401030, 8), (0x401008, 4)], &functions, &ranges, &spans, &BTreeMap::new(), &|_| true);
+        assert_eq!(f, vec![Fragment { va: 0x401030, size: 8, cut: 0x401000, cut_size: 0x10, cut_decoded_end: 0x401040, island: None }]);
         // A function that begins where another's body ends and does not look like a start is its continuation;
         // one that looks like a start is not.
         let functions: BTreeMap<u32, u32> = [(0x401000, 0x16), (0x401016, 0x8)].into();
         let spans = Spans::new(std::iter::empty());
         let ranges = BTreeMap::new();
-        assert_eq!(fragments(&[(0x401016, 8)], &functions, &ranges, &spans, &|_| false).len(), 1);
-        assert!(fragments(&[(0x401016, 8)], &functions, &ranges, &spans, &|_| true).is_empty());
+        assert_eq!(fragments(&[(0x401016, 8)], &functions, &ranges, &spans, &BTreeMap::new(), &|_| false).len(), 1);
+        assert!(fragments(&[(0x401016, 8)], &functions, &ranges, &spans, &BTreeMap::new(), &|_| true).is_empty());
+        // The island: the cut function jumps to it and it jumps to the fragment.
+        let functions: BTreeMap<u32, u32> = [(0x401000, 0x16), (0x401016, 0x8), (0x402000, 0xb)].into();
+        let jumps: BTreeMap<u32, Vec<u32>> = [(0x401000, vec![0x402000]), (0x402000, vec![0x401016])].into();
+        let f = fragments(&[(0x401016, 8)], &functions, &ranges, &spans, &jumps, &|_| false);
+        assert_eq!(f[0].island, Some(0x402000));
     }
 }
