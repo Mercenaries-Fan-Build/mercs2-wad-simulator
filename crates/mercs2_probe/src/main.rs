@@ -263,6 +263,43 @@ fn first_positional(args: &[String]) -> Option<String> {
 /// `dump-read <capture-dir> <0xVA> [len]` / `dump-chain <capture-dir> <0xVA> <0xOFF>...`: read retail
 /// memory out of a verified v1.0 capture (see [`dump::Capture`]). Returns the process exit code:
 /// 0 read, 1 the capture or an address failed, 2 usage.
+/// `dump-image <capture.dmp> <out.bin> <0xEND>`: the process image from `0x400000` to `END` as the raw layout an
+/// `image.bin` of the x32dbg capture folders has; a page the dump did not capture is zero.
+fn dump_image_cli(args: &[String]) -> i32 {
+    let hex = |s: &String| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok();
+    let (Some(dmp), Some(out), Some(end)) = (args.first(), args.get(1), args.get(2).and_then(hex)) else {
+        eprintln!("dump-image: usage: mercs2_probe dump-image <capture.dmp> <out.bin> <0xEND>");
+        return 2;
+    };
+    let run = || -> Result<(), String> {
+        let cap = dump::Capture::open(std::path::Path::new(dmp))?;
+        let mem = cap.mem()?;
+        let base = 0x0040_0000u32;
+        let mut image = vec![0u8; (end - base) as usize];
+        let (mut pages, mut missing) = (0usize, 0usize);
+        let mut at = base;
+        while at < end {
+            let n = (end - at).min(4096) as usize;
+            pages += 1;
+            match mem.read(at, n) {
+                Ok(b) => image[(at - base) as usize..(at - base) as usize + n].copy_from_slice(&b),
+                Err(_) => missing += 1,
+            }
+            at += n as u32;
+        }
+        std::fs::write(out, &image).map_err(|e| format!("cannot write {out}: {e}"))?;
+        println!("[dump-image] {} (build {}): {pages} pages, {missing} not captured -> {out}", cap.path.display(), cap.build_id);
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("dump-image failed: {e}");
+            1
+        }
+    }
+}
+
 fn dump_cli(cmd: &str, args: &[String]) -> i32 {
     let hex = |s: &String| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok();
     let (Some(dir), Some(va)) = (args.first(), args.get(1).and_then(hex)) else {
@@ -666,6 +703,9 @@ fn main() {
     }
     if cmd == "dump-find-vec3" {
         std::process::exit(dump_vec3_cli(&args));
+    }
+    if cmd == "dump-image" {
+        std::process::exit(dump_image_cli(&args));
     }
     if cmd == "dump-read" || cmd == "dump-chain" || cmd == "dump-find" {
         std::process::exit(dump_cli(&cmd, &args));
