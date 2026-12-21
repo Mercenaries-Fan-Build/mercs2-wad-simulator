@@ -74,9 +74,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     })?)?;
 
     // Screenshot capture, frame-sync, shader reload, tiny-geometry debug viz → recorded Graphics
-    // commands the render device drains.
+    // commands; the host counts `InitTinyGeometry`, nothing reads the rest.
     super::record_all(&mut b, lua, host, "Graphics", &[
-        "ScreenShot", "SetNumFrameSync", "ReloadShaders", "InitTinyGeometry", "ShowTinyGeometryObject",
+        ("ScreenShot", 0x005B0060), ("SetNumFrameSync", 0x005B00B0), ("ReloadShaders", 0x005B03A0),
+        ("InitTinyGeometry", 0x005B0520), ("ShowTinyGeometryObject", 0x005B0530),
     ])?;
 
     // `Graphics.Camera` — a NESTED table, and a SEPARATE luaL_Reg from this one, so it is installed
@@ -96,18 +97,20 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // RESUME boot — which enters the PMC HQ interior — died there on "attempt to index a nil value
     // (field 'Camera')".
     let camera = lua.create_table()?;
-    for name in [
-        "SetNearFar", "RestoreNearFar",
-        "SetFovParams", "RestoreFovParams",
-        "SetFocusParams", "RestoreFocusParams",
+    for (name, cfunc) in [
+        ("SetNearFar", 0x005B0600), ("RestoreNearFar", 0x005B06F0),
+        ("SetFovParams", 0x005B07A0), ("RestoreFovParams", 0x005B08A0),
+        ("SetFocusParams", 0x005B0950), ("RestoreFocusParams", 0x005B0AA0),
     ] {
         let h = host.clone();
         let verb: std::rc::Rc<str> = std::rc::Rc::from(format!("Graphics.Camera.{name}").as_str());
+        let unported = super::UnportedVerb::new(&verb, cfunc);
         camera.set(
             name,
             lua.create_function(move |_, args: mercs2_luac::rt::MultiValue| {
                 let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
-                h.borrow_mut().script_cmd(&verb, sa);
+                let acted = h.borrow_mut().script_cmd(&verb, sa);
+                unported.note(acted);
                 Ok(())
             })?,
         )?;
