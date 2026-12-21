@@ -61,7 +61,7 @@ struct Args {
     #[arg(long)]
     functions: Option<PathBuf>,
     /// The image's slot inventory (`exemap slots`; default: <corpus>/output/_exemap_exports/<image_id>.slots.tsv),
-    /// read for the tables `data/function_tables.tsv` declares for the image.
+    /// read for the tables `crates/mercs2_exemap/data/function_tables.tsv` declares for the image.
     #[arg(long)]
     slots: Option<PathBuf>,
     /// Output directory (default: <corpus>/output/engine_reassembled). Written beside it first and
@@ -88,8 +88,8 @@ struct Func {
     body: String,           // decompiled text, or a one-line note when the decompiler failed
 }
 
-/// The reviewed tables of function pointers whose entries get a label of their own (`data/function_tables.tsv`).
-const FUNCTION_TABLES: &str = include_str!("../data/function_tables.tsv");
+/// The reviewed tables of function pointers whose entries get a label of their own (`crates/mercs2_exemap/data/function_tables.tsv`, shared with `exemap`).
+const FUNCTION_TABLES: &str = include_str!("../../mercs2_exemap/data/function_tables.tsv");
 
 /// One such table: the address range of its slots and what its entries are.
 #[derive(Debug, PartialEq, Eq)]
