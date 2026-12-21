@@ -1,0 +1,1125 @@
+//! `fn-vectors`: run one function of the original exe in an emulator on a set of input cases and write
+//! down what it did, so a port function can be tested against the exe's own machine code.
+//!
+//! ```text
+//! mercs2_probe fn-vectors <spec.yaml> --image <exe or image.bin> [--out <vectors.tsv>]
+//! ```
+//!
+//! # Spec (YAML, one per function)
+//!
+//! ```yaml
+//! function: 0x00407bc0          # entry address
+//! name: optional text
+//! convention: cdecl             # cdecl | stdcall | thiscall | fastcall
+//! pops: 8                       # optional: bytes the callee pops; default 0 for cdecl, the stack arguments otherwise
+//! fpu_cw: 0x027F                # x87 control word the case runs under: 0x027F = 53-bit (main thread), 0x017F = 24-bit (workers)
+//! mxcsr: 0x1F80                 # optional, SSE control/status at entry; this is the default
+//! image: {path: dump/image.bin, layout: raw}   # optional: replaces --image; layout pe (default) or raw (capture image.bin at 0x400000)
+//! poke: [{address: 0x00DF6B88, bytes: "00000000"}]   # image memory set before every case
+//! max_steps: 100000             # default 100000
+//! args:                         # left to right as the function's declaration
+//!   - {name: a, kind: f32, min: -10, max: 10}  # reg: st0 | xmm0..xmm7 puts a float there instead of the stack
+//!   - {name: n, kind: int, reg: eax}          # reg: eax|ecx|edx|ebx|esi|edi|ebp for int and pointer kinds
+//!   - {name: dst, kind: out, size: 16, fill: 0xCD}
+//!   - {name: src, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1, max: 1}]}
+//!   - {name: self, kind: this, size: 64, fields: [{name: arr, offset: 0x74, kind: ptr, to: items}]}
+//!   - {name: items, kind: heap, size: 48}     # in the pool, not passed: other fields point to it
+//!   - {name: seed, kind: global, address: 0x00DFCBAC, size: 4}   # written at its address before the call
+//! capture: [eax, "edx:eax", st0, fpsw, xmm0, xmm0_lo32, xmm0_lo64, "out:dst", this, "mem:0x00DF6B88:4"]
+//! cases:                                      # explicit cases
+//!   - [1.5, 3, "00…"]                         # a list: the call's arguments in order (out, global and heap take none)
+//!   - {a: 2.5, self: {arr: null}, seed: "01000000"}   # a map: any argument by name, the rest at their defaults
+//! generate: {seed: 7, count: 200, edges: true}  # edge cases first (unless edges: false), then `count` seeded random cases
+//! ```
+//!
+//! Arg kinds: `int` (4 bytes; `min`/`max` default the i32 range), `f32`, `f64` (default range ±1000),
+//! `in` / `out` / `inout` (a pointer to a `size`-byte buffer; `in` and `inout` are generated, `out` starts
+//! as `fill`, default 0xCD), `this` (as `inout`), `heap` and `global` (buffers that are not arguments). A
+//! buffer without `fields` is generated as raw bytes; with `fields` it starts as `fill` (default 0) and each
+//! field (`u8`, `u16`, `int`, `f32`, `f64` at `offset`; `ptr` holds the pool address of the argument named by
+//! `to`) is generated. Explicit-case values: a number, `"0x…"` (raw bits), `"inf"`, `"-inf"`, `"nan"`, `"-0"`;
+//! a buffer takes a hex string, or a map of field name to value over its default bytes; `null` makes a buffer
+//! pointer NULL. Buffers sit in a pool, each with unmapped-by-rule gaps: an access outside the case's buffers
+//! is a fault.
+//!
+//! Registers: `thiscall` puts the first non-`reg` 4-byte argument in ecx, `fastcall` the first two in ecx and
+//! edx; every other argument is on the stack in order, pushed so the first is nearest the return address.
+//! Registers a case does not set hold sentinels that point at unmapped memory; SSE registers are zero.
+//!
+//! # Generated cases
+//!
+//! Each generated slot (a scalar argument, a buffer field, a buffer without fields) takes each of its edge
+//! values with every other slot at its default (`default`, else the middle of its range, else 0); then every
+//! slot takes its i-th edge together; then `count` uniform draws from a splitmix64 stream seeded with `seed`.
+//! Identical cases are kept once. Edges: int 0, 1, -1, i32 min, i32 max (and the range's ends); f32/f64 ±0, ±1,
+//! the smallest and largest denormal, the smallest normal, ±max, ±inf, a quiet and a signalling NaN; a raw
+//! buffer all 0x00 and all 0xFF.
+//!
+//! # Output
+//!
+//! The vectors file documented in [`mercs2_formats::fn_vectors`]. A case that returns with a stack pointer
+//! other than the convention leaves ends `badstack`: the declared convention (or `pops`) is wrong.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use mercs2_formats::fn_vectors::{encode_hex, End};
+use serde::Deserialize;
+use serde_norway::Value;
+use sha2::{Digest, Sha256};
+
+use crate::fn_emu::{Machine, MappedImage, Reg, Run, Setup, Stop, POOL_BASE, STACK_TOP};
+
+const FORMAT: u32 = 1;
+const USAGE: &str = "usage: mercs2_probe fn-vectors <spec.yaml> --image <exe or image.bin> [--out <vectors.tsv>]";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Spec {
+    function: Num,
+    name: Option<String>,
+    convention: String,
+    pops: Option<u32>,
+    fpu_cw: Num,
+    mxcsr: Option<Num>,
+    image: Option<ImageSpec>,
+    #[serde(default)]
+    poke: Vec<PokeSpec>,
+    max_steps: Option<u64>,
+    args: Vec<ArgSpec>,
+    capture: Vec<String>,
+    #[serde(default)]
+    cases: Vec<Value>,
+    generate: Option<Generate>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageSpec {
+    path: String,
+    layout: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PokeSpec {
+    address: Num,
+    bytes: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Generate {
+    seed: Option<u64>,
+    count: Option<usize>,
+    edges: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArgSpec {
+    name: String,
+    kind: String,
+    reg: Option<String>,
+    size: Option<usize>,
+    address: Option<Num>,
+    fill: Option<Num>,
+    min: Option<Value>,
+    max: Option<Value>,
+    default: Option<Value>,
+    #[serde(default)]
+    fields: Vec<FieldSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FieldSpec {
+    name: String,
+    offset: usize,
+    kind: String,
+    min: Option<Value>,
+    max: Option<Value>,
+    default: Option<Value>,
+    /// For kind `ptr`: the name of the buffer, heap or `this` argument whose address the field holds.
+    to: Option<String>,
+}
+
+/// A number written as a YAML integer or a `"0x…"` / decimal string.
+#[derive(Deserialize, Clone)]
+#[serde(untagged)]
+enum Num {
+    Int(i64),
+    Str(String),
+}
+
+impl Num {
+    fn get(&self) -> Result<u64, String> {
+        match self {
+            Num::Int(i) => Ok(*i as u64),
+            Num::Str(s) => parse_u64(s),
+        }
+    }
+}
+
+fn parse_u64(s: &str) -> Result<u64, String> {
+    let t = s.trim();
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t),
+    };
+    let v = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        Some(h) => u64::from_str_radix(h, 16),
+        None => t.parse::<u64>(),
+    }
+    .map_err(|e| format!("number {s:?}: {e}"))?;
+    Ok(if neg { v.wrapping_neg() } else { v })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Int,
+    U8,
+    U16,
+    F32,
+    F64,
+}
+
+impl Kind {
+    fn parse(s: &str) -> Result<Kind, String> {
+        Ok(match s {
+            "int" | "u32" | "i32" => Kind::Int,
+            "u8" => Kind::U8,
+            "u16" => Kind::U16,
+            "f32" => Kind::F32,
+            "f64" => Kind::F64,
+            other => return Err(format!("no scalar kind {other:?} (int, u8, u16, f32, f64)")),
+        })
+    }
+
+    fn width(self) -> usize {
+        match self {
+            Kind::U8 => 1,
+            Kind::U16 => 2,
+            Kind::Int | Kind::F32 => 4,
+            Kind::F64 => 8,
+        }
+    }
+
+    fn is_float(self) -> bool {
+        matches!(self, Kind::F32 | Kind::F64)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Convention {
+    Cdecl,
+    Stdcall,
+    Thiscall,
+    Fastcall,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ArgKind {
+    Scalar(Kind),
+    In,
+    Out,
+    InOut,
+    This,
+    /// Not an argument: `size` bytes at `address` that the case writes before the call.
+    Global,
+    /// Not an argument: a `size`-byte object in the pool that `ptr` fields of other arguments point to.
+    Heap,
+}
+
+struct Arg {
+    name: String,
+    kind: ArgKind,
+    reg: Option<Reg>,
+    /// A float argument that enters on the x87 stack.
+    st0: bool,
+    /// A float argument that enters in this SSE register (0..8).
+    xmm: Option<usize>,
+    size: usize,
+    fill: u8,
+    address: u32,
+}
+
+/// One generated value: a scalar argument, a buffer field, or a buffer with no fields.
+struct Slot {
+    arg: usize,
+    offset: usize,
+    /// `None`: raw bytes of `len`.
+    kind: Option<Kind>,
+    len: usize,
+    min: Option<f64>,
+    max: Option<f64>,
+    default: Vec<u8>,
+    edges: Vec<Vec<u8>>,
+    /// The field's name for an explicit case's map.
+    field: Option<String>,
+    /// A `ptr` field: the argument whose buffer address it holds (set once every argument is known).
+    ptr_to: Option<usize>,
+    ptr_name: Option<String>,
+}
+
+fn value_f64(v: &Value) -> Result<f64, String> {
+    match v {
+        Value::Number(n) => n.as_f64().ok_or_else(|| format!("number {n}")),
+        Value::String(s) => {
+            let t = s.trim();
+            match t {
+                "inf" => Ok(f64::INFINITY),
+                "-inf" => Ok(f64::NEG_INFINITY),
+                _ => parse_u64(t).map(|u| u as i64 as f64).or_else(|_| t.parse::<f64>().map_err(|e| format!("{t:?}: {e}"))),
+            }
+        }
+        other => Err(format!("not a number: {other:?}")),
+    }
+}
+
+/// The little-endian bytes of a scalar from a spec or case value.
+fn scalar_bytes(kind: Kind, v: &Value) -> Result<Vec<u8>, String> {
+    let w = kind.width();
+    let bits: u64 = match v {
+        Value::String(s) => {
+            let t = s.trim();
+            match (kind, t) {
+                (Kind::F32, "nan") => 0x7FC0_0000,
+                (Kind::F64, "nan") => 0x7FF8_0000_0000_0000,
+                (Kind::F32, "-nan") => 0xFFC0_0000,
+                (Kind::F64, "-nan") => 0xFFF8_0000_0000_0000,
+                (Kind::F32, "inf") => f32::INFINITY.to_bits() as u64,
+                (Kind::F32, "-inf") => f32::NEG_INFINITY.to_bits() as u64,
+                (Kind::F64, "inf") => f64::INFINITY.to_bits(),
+                (Kind::F64, "-inf") => f64::NEG_INFINITY.to_bits(),
+                (Kind::F32, "-0") | (Kind::F32, "-0.0") => 0x8000_0000,
+                (Kind::F64, "-0") | (Kind::F64, "-0.0") => 0x8000_0000_0000_0000,
+                _ if t.starts_with("0x") || t.starts_with("0X") => parse_u64(t)?,
+                _ if kind.is_float() => from_f64(kind, t.parse::<f64>().map_err(|e| format!("{t:?}: {e}"))?),
+                _ => parse_u64(t)?,
+            }
+        }
+        Value::Number(n) if kind.is_float() => from_f64(kind, n.as_f64().ok_or_else(|| format!("number {n}"))?),
+        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => i as u64,
+            (_, Some(u)) => u,
+            _ => return Err(format!("{n} is not an integer")),
+        },
+        other => return Err(format!("not a scalar: {other:?}")),
+    };
+    Ok(bits.to_le_bytes()[..w].to_vec())
+}
+
+fn from_f64(kind: Kind, x: f64) -> u64 {
+    if kind == Kind::F32 {
+        (x as f32).to_bits() as u64
+    } else {
+        x.to_bits()
+    }
+}
+
+fn edge_bits(kind: Kind) -> Vec<Vec<u8>> {
+    let w = kind.width();
+    let list: Vec<u64> = match kind {
+        Kind::Int => vec![0, 1, 0xFFFF_FFFF, 0x8000_0000, 0x7FFF_FFFF],
+        Kind::U8 => vec![0, 1, 0xFF, 0x80, 0x7F],
+        Kind::U16 => vec![0, 1, 0xFFFF, 0x8000, 0x7FFF],
+        Kind::F32 => vec![
+            0x0000_0000,
+            0x8000_0000,
+            0x3F80_0000,
+            0xBF80_0000,
+            0x0000_0001,
+            0x007F_FFFF,
+            0x0080_0000,
+            0x7F7F_FFFF,
+            0xFF7F_FFFF,
+            0x7F80_0000,
+            0xFF80_0000,
+            0x7FC0_0000,
+            0x7FA0_0000,
+        ],
+        Kind::F64 => vec![
+            0,
+            0x8000_0000_0000_0000,
+            0x3FF0_0000_0000_0000,
+            0xBFF0_0000_0000_0000,
+            1,
+            0x000F_FFFF_FFFF_FFFF,
+            0x0010_0000_0000_0000,
+            0x7FEF_FFFF_FFFF_FFFF,
+            0xFFEF_FFFF_FFFF_FFFF,
+            0x7FF0_0000_0000_0000,
+            0xFFF0_0000_0000_0000,
+            0x7FF8_0000_0000_0000,
+            0x7FF4_0000_0000_0000,
+        ],
+    };
+    list.into_iter().map(|b| b.to_le_bytes()[..w].to_vec()).collect()
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+impl Slot {
+    fn scalar(arg: usize, offset: usize, kind: Kind, min: Option<&Value>, max: Option<&Value>, default: Option<&Value>, field: Option<String>) -> Result<Slot, String> {
+        let min = min.map(value_f64).transpose()?;
+        let max = max.map(value_f64).transpose()?;
+        let default = match default {
+            Some(v) => scalar_bytes(kind, v)?,
+            None => {
+                let mid = match (min, max) {
+                    (Some(a), Some(b)) => (a + b) / 2.0,
+                    (Some(a), None) => a,
+                    (None, Some(b)) => b,
+                    (None, None) => 0.0,
+                };
+                if kind.is_float() {
+                    from_f64(kind, mid).to_le_bytes()[..kind.width()].to_vec()
+                } else {
+                    (mid as i64 as u64).to_le_bytes()[..kind.width()].to_vec()
+                }
+            }
+        };
+        let mut edges = edge_bits(kind);
+        for bound in [min, max].into_iter().flatten() {
+            let b = if kind.is_float() { from_f64(kind, bound) } else { bound as i64 as u64 };
+            edges.push(b.to_le_bytes()[..kind.width()].to_vec());
+        }
+        Ok(Slot { arg, offset, kind: Some(kind), len: kind.width(), min, max, default, edges, field, ptr_to: None, ptr_name: None })
+    }
+
+    fn raw(arg: usize, len: usize, fill: u8) -> Slot {
+        Slot { arg, offset: 0, kind: None, len, min: None, max: None, default: vec![fill; len], edges: vec![vec![0; len], vec![0xFF; len]], field: None, ptr_to: None, ptr_name: None }
+    }
+
+    fn pointer(arg: usize, offset: usize, field: String, to: String) -> Slot {
+        Slot { arg, offset, kind: Some(Kind::Int), len: 4, min: None, max: None, default: vec![0; 4], edges: Vec::new(), field: Some(field), ptr_to: None, ptr_name: Some(to) }
+    }
+
+    fn draw(&self, rng: &mut Rng) -> Vec<u8> {
+        if self.ptr_name.is_some() {
+            return self.default.clone();
+        }
+        match self.kind {
+            None => (0..self.len).map(|_| rng.next() as u8).collect(),
+            Some(k) if k.is_float() => {
+                let (lo, hi) = (self.min.unwrap_or(-1000.0), self.max.unwrap_or(1000.0));
+                from_f64(k, lo + (hi - lo) * rng.unit()).to_le_bytes()[..k.width()].to_vec()
+            }
+            Some(k) => {
+                let full = match k {
+                    Kind::Int => (i32::MIN as f64, i32::MAX as f64),
+                    Kind::U16 => (0.0, 65535.0),
+                    _ => (0.0, 255.0),
+                };
+                let (lo, hi) = (self.min.unwrap_or(full.0) as i128, self.max.unwrap_or(full.1) as i128);
+                let span = (hi - lo + 1).max(1) as u128;
+                let v = lo + (rng.next() as u128 % span) as i128;
+                (v as i64 as u64).to_le_bytes()[..k.width()].to_vec()
+            }
+        }
+    }
+}
+
+/// Everything the spec says, resolved.
+struct Plan {
+    convention: Convention,
+    pops: u32,
+    entry: u32,
+    control_word: u16,
+    mxcsr: u32,
+    max_steps: u64,
+    args: Vec<Arg>,
+    slots: Vec<Slot>,
+    captures: Vec<Capture>,
+    pokes: Vec<(u32, Vec<u8>)>,
+}
+
+#[derive(Clone, Debug)]
+enum Capture {
+    Eax,
+    Ecx,
+    Edx,
+    EdxEax,
+    St0,
+    Fpsw,
+    Xmm0,
+    Xmm0Lo32,
+    Xmm0Lo64,
+    Buffer(usize),
+    Mem(u32, u32),
+}
+
+fn plan(spec: &Spec) -> Result<Plan, String> {
+    let convention = match spec.convention.as_str() {
+        "cdecl" => Convention::Cdecl,
+        "stdcall" => Convention::Stdcall,
+        "thiscall" => Convention::Thiscall,
+        "fastcall" => Convention::Fastcall,
+        other => return Err(format!("no convention {other:?} (cdecl, stdcall, thiscall, fastcall)")),
+    };
+    let mut args = Vec::new();
+    let mut slots = Vec::new();
+    for (i, a) in spec.args.iter().enumerate() {
+        let (kind, buffer) = match a.kind.as_str() {
+            "in" => (ArgKind::In, true),
+            "out" => (ArgKind::Out, true),
+            "inout" => (ArgKind::InOut, true),
+            "this" => (ArgKind::This, true),
+            "global" => (ArgKind::Global, true),
+            "heap" => (ArgKind::Heap, true),
+            s => (ArgKind::Scalar(Kind::parse(s)?), false),
+        };
+        let st0 = a.reg.as_deref() == Some("st0");
+        if st0 && !matches!(kind, ArgKind::Scalar(Kind::F32 | Kind::F64)) {
+            return Err(format!("arg {}: reg st0 is for f32 and f64 arguments", a.name));
+        }
+        let xmm = match a.reg.as_deref() {
+            Some(r) if r.starts_with("xmm") => {
+                let n: usize = r[3..].parse().map_err(|_| format!("arg {}: no register {r:?}", a.name))?;
+                if n > 7 || !matches!(kind, ArgKind::Scalar(Kind::F32 | Kind::F64)) {
+                    return Err(format!("arg {}: reg {r} is for f32 and f64 arguments, xmm0 to xmm7", a.name));
+                }
+                Some(n)
+            }
+            _ => None,
+        };
+        let reg = match &a.reg {
+            None => None,
+            Some(_) if st0 || xmm.is_some() => None,
+            Some(r) => {
+                let reg = Reg::parse(r).ok_or_else(|| format!("arg {}: no register {r:?}", a.name))?;
+                if matches!(kind, ArgKind::Scalar(Kind::F32 | Kind::F64)) {
+                    return Err(format!("arg {}: a float argument in a register is not supported", a.name));
+                }
+                Some(reg)
+            }
+        };
+        let fill = match &a.fill {
+            Some(n) => n.get()? as u8,
+            None if kind == ArgKind::Out => 0xCD,
+            None => 0,
+        };
+        let size = if buffer { a.size.ok_or_else(|| format!("arg {}: a buffer needs size", a.name))? } else { 0 };
+        if !buffer && (a.size.is_some() || !a.fields.is_empty()) {
+            return Err(format!("arg {}: size and fields belong to buffer kinds", a.name));
+        }
+        match kind {
+            ArgKind::Scalar(k) => slots.push(Slot::scalar(i, 0, k, a.min.as_ref(), a.max.as_ref(), a.default.as_ref(), None)?),
+            ArgKind::Out => {
+                if !a.fields.is_empty() {
+                    return Err(format!("arg {}: an out buffer has no input fields", a.name));
+                }
+            }
+            _ if a.fields.is_empty() => slots.push(Slot::raw(i, size, fill)),
+            _ => {
+                for f in &a.fields {
+                    if f.kind == "ptr" {
+                        let to = f.to.clone().ok_or_else(|| format!("arg {}: ptr field {} needs to", a.name, f.name))?;
+                        if f.offset + 4 > size {
+                            return Err(format!("arg {}: field {} runs past the {size}-byte buffer", a.name, f.name));
+                        }
+                        slots.push(Slot::pointer(i, f.offset, f.name.clone(), to));
+                        continue;
+                    }
+                    let k = Kind::parse(&f.kind)?;
+                    if f.offset + k.width() > size {
+                        return Err(format!("arg {}: field {} runs past the {size}-byte buffer", a.name, f.name));
+                    }
+                    slots.push(Slot::scalar(i, f.offset, k, f.min.as_ref(), f.max.as_ref(), f.default.as_ref(), Some(f.name.clone()))?);
+                }
+            }
+        }
+        let address = match (&a.address, kind) {
+            (Some(n), ArgKind::Global) => n.get()? as u32,
+            (None, ArgKind::Global) => return Err(format!("arg {}: a global needs address", a.name)),
+            (Some(_), _) => return Err(format!("arg {}: address belongs to the global kind", a.name)),
+            _ => 0,
+        };
+        args.push(Arg { name: a.name.clone(), kind, reg, st0, xmm, size, fill, address });
+    }
+    for si in 0..slots.len() {
+        if let Some(name) = slots[si].ptr_name.clone() {
+            let target = args.iter().position(|a| a.name == name).ok_or_else(|| format!("ptr field points to {name:?}: no such argument"))?;
+            if matches!(args[target].kind, ArgKind::Scalar(_) | ArgKind::Global) {
+                return Err(format!("ptr field points to {name:?}, which has no pool address"));
+            }
+            slots[si].ptr_to = Some(target);
+        }
+    }
+    let mut captures = Vec::new();
+    for c in &spec.capture {
+        captures.push(match c.as_str() {
+            "eax" => Capture::Eax,
+            "ecx" => Capture::Ecx,
+            "edx" => Capture::Edx,
+            "edx:eax" => Capture::EdxEax,
+            "st0" => Capture::St0,
+            "fpsw" => Capture::Fpsw,
+            "xmm0" => Capture::Xmm0,
+            "xmm0_lo32" => Capture::Xmm0Lo32,
+            "xmm0_lo64" => Capture::Xmm0Lo64,
+            "this" => Capture::Buffer(args.iter().position(|a| a.kind == ArgKind::This).ok_or("capture this: no `this` argument")?),
+            s if s.starts_with("out:") => {
+                let name = &s[4..];
+                let i = args.iter().position(|a| a.name == name).ok_or_else(|| format!("capture {s}: no argument {name:?}"))?;
+                if args[i].size == 0 {
+                    return Err(format!("capture {s}: {name} is not a buffer"));
+                }
+                if args[i].kind == ArgKind::Global { Capture::Mem(args[i].address, args[i].size as u32) } else { Capture::Buffer(i) }
+            }
+            s if s.starts_with("mem:") => {
+                let rest: Vec<&str> = s[4..].split(':').collect();
+                if rest.len() != 2 {
+                    return Err(format!("capture {s}: want mem:<address>:<length>"));
+                }
+                Capture::Mem(parse_u64(rest[0])? as u32, parse_u64(rest[1])? as u32)
+            }
+            other => return Err(format!("no capture {other:?}")),
+        });
+    }
+    let stack_bytes: u32 = {
+        let regs = register_args(convention, &args);
+        args.iter().enumerate().filter(|(i, a)| regs[*i].is_none() && !a.st0 && a.xmm.is_none() && !matches!(a.kind, ArgKind::Global | ArgKind::Heap)).map(|(_, a)| arg_width(a) as u32).sum()
+    };
+    let pops = spec.pops.unwrap_or(if convention == Convention::Cdecl { 0 } else { stack_bytes });
+    let mut pokes = Vec::new();
+    for p in &spec.poke {
+        pokes.push((p.address.get()? as u32, mercs2_formats::fn_vectors::decode_hex(&p.bytes)?));
+    }
+    Ok(Plan {
+        convention,
+        pops,
+        entry: spec.function.get()? as u32,
+        control_word: spec.fpu_cw.get()? as u16,
+        mxcsr: spec.mxcsr.as_ref().map_or(Ok(0x1F80), |n| n.get().map(|v| v as u32))?,
+        max_steps: spec.max_steps.unwrap_or(100_000),
+        args,
+        slots,
+        captures,
+        pokes,
+    })
+}
+
+fn arg_width(a: &Arg) -> usize {
+    match a.kind {
+        ArgKind::Scalar(k) => k.width(),
+        _ => 4,
+    }
+}
+
+/// The register each argument travels in, by the convention and its own `reg`.
+fn register_args(convention: Convention, args: &[Arg]) -> Vec<Option<Reg>> {
+    let mut out: Vec<Option<Reg>> = args.iter().map(|a| a.reg).collect();
+    let free: &[Reg] = match convention {
+        Convention::Thiscall => &[Reg::Ecx],
+        Convention::Fastcall => &[Reg::Ecx, Reg::Edx],
+        _ => &[],
+    };
+    let mut free = free.iter().filter(|r| !args.iter().any(|a| a.reg == Some(**r)));
+    for (i, a) in args.iter().enumerate() {
+        if out[i].is_none() && arg_width(a) == 4 && !a.st0 && a.xmm.is_none() && !matches!(a.kind, ArgKind::Global | ArgKind::Heap) {
+            if let Some(r) = free.next() {
+                out[i] = Some(*r);
+            }
+        }
+    }
+    out
+}
+
+/// One case: a value per slot.
+type Case = Vec<Vec<u8>>;
+
+fn generate(plan: &Plan, g: &Generate) -> Vec<Case> {
+    let mut out: Vec<Case> = Vec::new();
+    let defaults: Case = plan.slots.iter().map(|s| s.default.clone()).collect();
+    if g.edges != Some(false) {
+        for (i, s) in plan.slots.iter().enumerate() {
+            for e in s.edges.iter() {
+                let mut c = defaults.clone();
+                c[i] = e.clone();
+                out.push(c);
+            }
+        }
+        let longest = plan.slots.iter().map(|s| s.edges.len()).max().unwrap_or(0);
+        for k in 0..longest {
+            out.push(plan.slots.iter().map(|s| if s.edges.is_empty() { s.default.clone() } else { s.edges[k % s.edges.len()].clone() }).collect());
+        }
+    }
+    let mut rng = Rng(g.seed.unwrap_or(1));
+    for _ in 0..g.count.unwrap_or(0) {
+        out.push(plan.slots.iter().map(|s| s.draw(&mut rng)).collect());
+    }
+    out
+}
+
+/// An explicit case's values onto the slots; `None` marks a NULL pointer for that argument.
+struct Explicit {
+    values: Case,
+    null: Vec<bool>,
+}
+
+fn explicit(plan: &Plan, row: &Value, n: usize) -> Result<Explicit, String> {
+    // A list gives the call's arguments in order (out, global and heap arguments take none); a map gives
+    // any argument by name and leaves the rest at their defaults.
+    let positional: Vec<usize> = (0..plan.args.len()).filter(|i| !matches!(plan.args[*i].kind, ArgKind::Out | ArgKind::Global | ArgKind::Heap)).collect();
+    let given: Vec<(usize, &Value)> = match row {
+        Value::Sequence(list) => {
+            if list.len() != positional.len() {
+                return Err(format!("case {n}: {} values for {} arguments (out, global and heap arguments take none in a list)", list.len(), positional.len()));
+            }
+            positional.iter().copied().zip(list.iter()).collect()
+        }
+        Value::Mapping(m) => {
+            let mut v = Vec::new();
+            for (k, val) in m {
+                let name = k.as_str().ok_or_else(|| format!("case {n}: argument name {k:?}"))?;
+                let ai = plan.args.iter().position(|a| a.name == name).ok_or_else(|| format!("case {n}: no argument {name:?}"))?;
+                if plan.args[ai].kind == ArgKind::Out {
+                    return Err(format!("case {n}: {name} is an out argument"));
+                }
+                v.push((ai, val));
+            }
+            v
+        }
+        other => return Err(format!("case {n}: a list or a map, not {other:?}")),
+    };
+    let mut values: Case = plan.slots.iter().map(|s| s.default.clone()).collect();
+    let mut null = vec![false; plan.args.len()];
+    for (ai, v) in given {
+        let arg_slots: Vec<usize> = (0..plan.slots.len()).filter(|s| plan.slots[*s].arg == ai).collect();
+        if matches!(v, Value::Null) {
+            if matches!(plan.args[ai].kind, ArgKind::Scalar(_)) {
+                return Err(format!("case {n}: null for scalar {}", plan.args[ai].name));
+            }
+            null[ai] = true;
+            continue;
+        }
+        match plan.args[ai].kind {
+            ArgKind::Scalar(k) => values[arg_slots[0]] = scalar_bytes(k, v).map_err(|e| format!("case {n} {}: {e}", plan.args[ai].name))?,
+            _ => match v {
+                Value::String(h) => {
+                    let b = mercs2_formats::fn_vectors::decode_hex(h).map_err(|e| format!("case {n} {}: {e}", plan.args[ai].name))?;
+                    if b.len() != plan.args[ai].size {
+                        return Err(format!("case {n} {}: {} bytes for a {}-byte buffer", plan.args[ai].name, b.len(), plan.args[ai].size));
+                    }
+                    if arg_slots.len() == 1 && plan.slots[arg_slots[0]].kind.is_none() {
+                        values[arg_slots[0]] = b;
+                    } else {
+                        return Err(format!("case {n} {}: a hex string needs a buffer without fields", plan.args[ai].name));
+                    }
+                }
+                Value::Mapping(m) => {
+                    for (k, fv) in m {
+                        let key = k.as_str().ok_or_else(|| format!("case {n}: field name {k:?}"))?;
+                        let si = arg_slots
+                            .iter()
+                            .copied()
+                            .find(|s| plan.slots[*s].field.as_deref() == Some(key))
+                            .ok_or_else(|| format!("case {n} {}: no field {key:?}", plan.args[ai].name))?;
+                        values[si] = scalar_bytes(plan.slots[si].kind.expect("a field has a kind"), fv).map_err(|e| format!("case {n} {key}: {e}"))?;
+                    }
+                }
+                other => return Err(format!("case {n} {}: {other:?}", plan.args[ai].name)),
+            },
+        }
+    }
+    Ok(Explicit { values, null })
+}
+
+/// The bytes of buffer arg `ai` for a case.
+fn buffer_bytes(plan: &Plan, ai: usize, values: &Case, addr: &[u32]) -> Vec<u8> {
+    let a = &plan.args[ai];
+    let mut b = vec![a.fill; a.size];
+    for (si, s) in plan.slots.iter().enumerate().filter(|(_, s)| s.arg == ai) {
+        match s.ptr_to {
+            Some(t) => b[s.offset..s.offset + 4].copy_from_slice(&addr[t].to_le_bytes()),
+            None => b[s.offset..s.offset + s.len].copy_from_slice(&values[si]),
+        }
+    }
+    b
+}
+
+fn sanitize(s: &str) -> String {
+    s.replace(['\t', '\n', '\r'], " ")
+}
+
+/// Run one case and format its row.
+fn run_case(plan: &Plan, machine: &mut Machine, index: usize, ex: &Explicit) -> Result<String, String> {
+    let regs = register_args(plan.convention, &plan.args);
+    let mut reg_values = Vec::new();
+    let mut stack = Vec::new();
+    let mut buffers: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut buffer_addr: Vec<u32> = vec![0; plan.args.len()];
+    let mut pokes = plan.pokes.clone();
+    let mut inputs: Vec<String> = Vec::new();
+    let mut st0: Option<Vec<u8>> = None;
+    let mut xmm: Vec<(usize, [u8; 16])> = Vec::new();
+    let mut next = POOL_BASE + 0x100;
+    for (i, a) in plan.args.iter().enumerate() {
+        if matches!(a.kind, ArgKind::In | ArgKind::Out | ArgKind::InOut | ArgKind::This | ArgKind::Heap) && !ex.null[i] {
+            buffer_addr[i] = next;
+            next = (next + a.size as u32 + 0x100 + 0xF) & !0xF;
+        }
+    }
+    for (i, a) in plan.args.iter().enumerate() {
+        let word: Vec<u8> = match a.kind {
+            ArgKind::Scalar(_) => {
+                let si = plan.slots.iter().position(|s| s.arg == i).expect("a scalar has its slot");
+                let v = ex.values[si].clone();
+                inputs.push(encode_hex(&v));
+                v
+            }
+            ArgKind::Global => {
+                let bytes = buffer_bytes(plan, i, &ex.values, &buffer_addr);
+                inputs.push(encode_hex(&bytes));
+                pokes.push((a.address, bytes));
+                continue;
+            }
+            ArgKind::Heap => {
+                let bytes = buffer_bytes(plan, i, &ex.values, &buffer_addr);
+                inputs.push(if ex.null[i] { "null".into() } else { encode_hex(&bytes) });
+                if !ex.null[i] {
+                    buffers.push((buffer_addr[i], bytes));
+                }
+                continue;
+            }
+            _ => {
+                let bytes = buffer_bytes(plan, i, &ex.values, &buffer_addr);
+                if ex.null[i] {
+                    inputs.push("null".into());
+                    0u32.to_le_bytes().to_vec()
+                } else {
+                    inputs.push(if a.kind == ArgKind::Out { String::new() } else { encode_hex(&bytes) });
+                    let addr = buffer_addr[i];
+                    buffers.push((addr, bytes));
+                    addr.to_le_bytes().to_vec()
+                }
+            }
+        };
+        if a.st0 {
+            st0 = Some(word);
+            continue;
+        }
+        if let Some(n) = a.xmm {
+            let mut v = [0u8; 16];
+            v[..word.len()].copy_from_slice(&word);
+            xmm.push((n, v));
+            continue;
+        }
+        match regs[i] {
+            Some(r) => {
+                let mut w = [0u8; 4];
+                w.copy_from_slice(&word[..4]);
+                reg_values.push((r, u32::from_le_bytes(w)));
+            }
+            None => stack.extend_from_slice(&word),
+        }
+    }
+    let mut watch = Vec::new();
+    for c in &plan.captures {
+        match c {
+            Capture::Buffer(i) => watch.push((buffer_addr[*i], plan.args[*i].size as u32)),
+            Capture::Mem(a, n) => watch.push((*a, *n)),
+            _ => {}
+        }
+    }
+    let run = machine.run(&Setup { entry: plan.entry, regs: reg_values, stack, buffers, control_word: plan.control_word, max_steps: plan.max_steps, watch, pokes, st0, xmm, mxcsr: plan.mxcsr })?;
+    let (end, detail) = classify(plan, &run);
+    let outputs = if matches!(end, End::Returned | End::BadStack) { outputs(plan, &run) } else { "-".to_string() };
+    let inputs = if inputs.is_empty() { "-".to_string() } else { inputs.join(",") };
+    Ok(format!("{index}\t{}\t{}\t{inputs}\t{outputs}\n", end.name(), sanitize(&detail)))
+}
+
+fn classify(plan: &Plan, run: &Run) -> (End, String) {
+    match &run.stop {
+        Stop::Fault(t) => (End::Fault, t.clone()),
+        Stop::Left { target, import, from } => (End::Left, format!("0x{target:08X} {} from 0x{from:08X}", import.as_deref().unwrap_or("not in the import table"))),
+        Stop::Limit => (End::Limit, format!("{} instructions", plan.max_steps)),
+        Stop::Returned => {
+            let delta = run.esp.wrapping_sub(STACK_TOP);
+            let want = 4 + plan.pops;
+            if delta == want {
+                (End::Returned, "-".into())
+            } else {
+                (End::BadStack, format!("esp +{delta}, {:?} leaves +{want}", plan.convention))
+            }
+        }
+    }
+}
+
+fn outputs(plan: &Plan, run: &Run) -> String {
+    let mut mem = run.memory.iter();
+    let parts: Vec<String> = plan
+        .captures
+        .iter()
+        .map(|c| match c {
+            Capture::Eax => encode_hex(&run.eax.to_le_bytes()),
+            Capture::Ecx => encode_hex(&run.ecx.to_le_bytes()),
+            Capture::Edx => encode_hex(&run.edx.to_le_bytes()),
+            Capture::EdxEax => encode_hex(&[run.eax.to_le_bytes(), run.edx.to_le_bytes()].concat()),
+            Capture::St0 => encode_hex(&run.st0),
+            Capture::Fpsw => encode_hex(&run.fpsw.to_le_bytes()),
+            Capture::Xmm0 => encode_hex(&run.xmm0),
+            Capture::Xmm0Lo32 => encode_hex(&run.xmm0[..4]),
+            Capture::Xmm0Lo64 => encode_hex(&run.xmm0[..8]),
+            Capture::Buffer(_) | Capture::Mem(..) => encode_hex(mem.next().expect("a watched range per memory capture")),
+        })
+        .collect();
+    parts.join(",")
+}
+
+fn sha256_hex(b: &[u8]) -> String {
+    encode_hex(&Sha256::digest(b))
+}
+
+/// Everything `fn-vectors` writes, for a spec's text; the image comes from `default_image` unless the spec names one.
+pub fn vectors_text(spec_text: &str, spec_dir: &Path, default_image: Option<&Path>) -> Result<(String, Counts), String> {
+    let spec: Spec = serde_norway::from_str(spec_text).map_err(|e| format!("spec: {e}"))?;
+    let (image_path, layout): (PathBuf, String) = match (&spec.image, default_image) {
+        (Some(i), _) => (spec_dir.join(&i.path), i.layout.clone().unwrap_or_else(|| "pe".into())),
+        (None, Some(p)) => (p.to_path_buf(), "pe".into()),
+        (None, None) => return Err("no image: give --image or an image: in the spec".into()),
+    };
+    let image_bytes = std::fs::read(&image_path).map_err(|e| format!("read {}: {e}", image_path.display()))?;
+    let image = match layout.as_str() {
+        "pe" => MappedImage::pe(&image_bytes)?,
+        "raw" => MappedImage::raw(0x0040_0000, &image_bytes),
+        other => return Err(format!("image layout {other:?}: pe or raw")),
+    };
+    vectors_for(&spec, spec_text, &image, &sha256_hex(&image_bytes), &layout)
+}
+
+fn vectors_for(spec: &Spec, spec_text: &str, image: &MappedImage, image_sha: &str, layout: &str) -> Result<(String, Counts), String> {
+    let plan = plan(spec)?;
+    let mut machine = Machine::new(image)?;
+    text_for(spec, spec_text, &plan, &mut machine, image_sha, layout)
+}
+
+/// How many cases ended each way.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    pub returned: usize,
+    pub badstack: usize,
+    pub fault: usize,
+    pub left: usize,
+    pub limit: usize,
+}
+
+fn text_for(spec: &Spec, spec_text: &str, plan: &Plan, machine: &mut Machine, image_sha: &str, layout: &str) -> Result<(String, Counts), String> {
+    let mut cases: Vec<Explicit> = Vec::new();
+    for (n, row) in spec.cases.iter().enumerate() {
+        cases.push(explicit(plan, row, n)?);
+    }
+    if let Some(g) = &spec.generate {
+        for values in generate(plan, g) {
+            cases.push(Explicit { values, null: vec![false; plan.args.len()] });
+        }
+    }
+    if cases.is_empty() {
+        return Err("the spec has no cases and no generate".into());
+    }
+    let mut seen = HashSet::new();
+    cases.retain(|c| seen.insert((c.values.clone(), c.null.clone())));
+    let arg_list: Vec<String> = plan
+        .args
+        .iter()
+        .map(|a| {
+            let kind = match a.kind {
+                ArgKind::Scalar(k) => format!("{k:?}").to_lowercase(),
+                ArgKind::In => format!("in{}", a.size),
+                ArgKind::Out => format!("out{}", a.size),
+                ArgKind::InOut => format!("inout{}", a.size),
+                ArgKind::This => format!("this{}", a.size),
+                ArgKind::Global => format!("global{}@0x{:08x}", a.size, a.address),
+                ArgKind::Heap => format!("heap{}", a.size),
+            };
+            format!("{}:{kind}", a.name)
+        })
+        .collect();
+    let mut out = String::new();
+    out.push_str(&format!("# fn-vectors: {FORMAT}\n"));
+    out.push_str(&format!("# tool: mercs2_probe {}\n", env!("CARGO_PKG_VERSION")));
+    out.push_str(&format!("# image_sha256: {image_sha}\n# image_layout: {layout}\n"));
+    out.push_str(&format!("# function: 0x{:08x}\n", plan.entry));
+    if let Some(n) = &spec.name {
+        out.push_str(&format!("# name: {}\n", sanitize(n)));
+    }
+    out.push_str(&format!("# spec_sha256: {}\n", sha256_hex(spec_text.as_bytes())));
+    out.push_str(&format!("# convention: {}\n# pops: {}\n# fpu_cw: 0x{:04x}\n# mxcsr: 0x{:04x}\n", spec.convention, plan.pops, plan.control_word, plan.mxcsr));
+    out.push_str(&format!("# args: {}\n# captures: {}\n# cases: {}\n", arg_list.join(","), spec.capture.join(","), cases.len()));
+    let mut counts = Counts::default();
+    for (i, c) in cases.iter().enumerate() {
+        let row = run_case(plan, machine, i, c)?;
+        let end = row.split('\t').nth(1).unwrap_or("");
+        match End::parse(end)? {
+            End::Returned => counts.returned += 1,
+            End::BadStack => counts.badstack += 1,
+            End::Fault => counts.fault += 1,
+            End::Left => counts.left += 1,
+            End::Limit => counts.limit += 1,
+        }
+        out.push_str(&row);
+    }
+    Ok((out, counts))
+}
+
+/// `fn-vectors <spec.yaml> --image <path> [--out <path>]`.
+pub fn run(args: &[String]) -> Result<(), String> {
+    let mut spec_path = None;
+    let mut image = None;
+    let mut out = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--image" => image = Some(PathBuf::from(it.next().ok_or("--image needs a path")?)),
+            "--out" => out = Some(PathBuf::from(it.next().ok_or("--out needs a path")?)),
+            s if s.starts_with("--") => return Err(format!("no option {s}; {USAGE}")),
+            s if spec_path.is_none() => spec_path = Some(PathBuf::from(s)),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let spec_path = spec_path.ok_or(USAGE)?;
+    let spec_text = std::fs::read_to_string(&spec_path).map_err(|e| format!("read {}: {e}", spec_path.display()))?;
+    let dir = spec_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let started = std::time::Instant::now();
+    let (text, counts) = vectors_text(&spec_text, &dir, image.as_deref())?;
+    let elapsed = started.elapsed();
+    match out {
+        Some(p) => std::fs::write(&p, &text).map_err(|e| format!("write {}: {e}", p.display()))?,
+        None => print!("{text}"),
+    }
+    eprintln!(
+        "[fn-vectors] returned {} badstack {} fault {} left {} limit {} in {:.2?}",
+        counts.returned, counts.badstack, counts.fault, counts.left, counts.limit, elapsed
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fn_emu::fixture;
+    use mercs2_formats::fn_vectors::Vectors;
+
+    fn run_spec(text: &str) -> (String, Counts) {
+        let spec: Spec = serde_norway::from_str(text).expect("spec");
+        vectors_for(&spec, text, &fixture::image(), "00", "raw").expect("vectors")
+    }
+
+    const ADD: &str = "function: 0x00401000\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{name: a, kind: int}, {name: b, kind: int}]\ncapture: [eax]\ncases: [[40, 2], [-1, 1]]\ngenerate: {seed: 5, count: 20}\n";
+
+    #[test]
+    fn integer_add_is_written_and_read_back() {
+        let (text, counts) = run_spec(ADD);
+        let v = Vectors::parse(&text).expect("parse");
+        assert_eq!(v.header("function"), Some("0x00401000"));
+        assert_eq!(counts.returned, v.cases.len());
+        assert_eq!(v.cases[0].output_u32(0), 42);
+        assert_eq!(v.cases[1].output_u32(0), 0);
+        for c in &v.cases {
+            assert_eq!(c.output_u32(0), c.input_u32(0).wrapping_add(c.input_u32(1)), "case {}", c.index);
+        }
+        assert!(v.cases.len() > 20, "edge cases come with the draws: {}", v.cases.len());
+    }
+
+    #[test]
+    fn the_same_spec_gives_a_byte_identical_file() {
+        assert_eq!(run_spec(ADD).0, run_spec(ADD).0);
+        let other = ADD.replace("seed: 5", "seed: 6");
+        assert_ne!(run_spec(ADD).0, run_spec(&other).0);
+    }
+
+    #[test]
+    fn the_control_word_is_in_the_header_and_moves_the_low_bits() {
+        let spec = |cw: &str| format!("function: 0x00401020\nconvention: cdecl\nfpu_cw: {cw}\nargs: [{{name: a, kind: f32}}, {{name: b, kind: f32}}]\ncapture: [st0]\ncases: [[1.2345679, 3.1415927]]\n");
+        let (a, _) = run_spec(&spec("0x027F"));
+        let (b, _) = run_spec(&spec("0x037F"));
+        assert!(a.contains("# fpu_cw: 0x027f"));
+        let (va, vb) = (Vectors::parse(&a).unwrap(), Vectors::parse(&b).unwrap());
+        assert_ne!(va.cases[0].outputs, vb.cases[0].outputs);
+    }
+
+    #[test]
+    fn a_function_writing_through_a_pointer_is_captured() {
+        let text = "function: 0x00401040\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{name: p, kind: out, size: 4}, {name: v, kind: int}]\ncapture: [\"out:p\", \"mem:0x00402004:4\"]\ncases: [[0x12345678]]\n";
+        let v = Vectors::parse(&run_spec(text).0).unwrap();
+        assert_eq!(v.cases[0].outputs[0], 0x1234_5678u32.to_le_bytes());
+        assert_eq!(v.cases[0].outputs[1], 0x1234_5678u32.to_le_bytes());
+    }
+
+    #[test]
+    fn a_fault_a_departure_and_a_limit_each_get_a_row() {
+        let fault = "function: 0x00401060\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{name: p, kind: int}]\ncapture: [eax]\ncases: [[16]]\n";
+        let (t, c) = run_spec(fault);
+        assert_eq!((c.fault, c.returned), (1, 0), "{t}");
+        let leave = "function: 0x00401080\nconvention: cdecl\nfpu_cw: 0x027F\nargs: []\ncapture: [eax]\ncases: [[]]\n";
+        let (t, c) = run_spec(leave);
+        assert_eq!(c.left, 1, "{t}");
+        assert!(t.contains("kernel32.dll!Sleep"), "{t}");
+        let spin = "function: 0x004010C0\nconvention: cdecl\nfpu_cw: 0x027F\nmax_steps: 50\nargs: []\ncapture: [eax]\ncases: [[]]\n";
+        assert_eq!(run_spec(spin).1.limit, 1);
+    }
+
+    #[test]
+    fn a_wrong_convention_is_a_badstack_row() {
+        let stdcall = |conv: &str| format!("function: 0x004010A0\nconvention: {conv}\nfpu_cw: 0x027F\nargs: [{{name: a, kind: int}}, {{name: b, kind: int}}]\ncapture: [eax]\ncases: [[50, 8]]\n");
+        let (_, right) = run_spec(&stdcall("stdcall"));
+        assert_eq!((right.returned, right.badstack), (1, 0));
+        let (t, wrong) = run_spec(&stdcall("cdecl"));
+        assert_eq!((wrong.returned, wrong.badstack), (0, 1), "{t}");
+        assert!(t.contains("esp +12, Cdecl leaves +4"), "{t}");
+    }
+
+    #[test]
+    fn edge_values_cover_float_special_cases_unless_switched_off() {
+        let base = "function: 0x00401020\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{name: a, kind: f32}, {name: b, kind: f32}]\ncapture: [st0]\n";
+        let (t, c) = run_spec(&format!("{base}generate: {{seed: 1, count: 0}}\n"));
+        let v = Vectors::parse(&t).unwrap();
+        let ins: Vec<u32> = v.cases.iter().map(|c| c.input_u32(0)).collect();
+        for want in [0x8000_0000u32, 0x0000_0001, 0x7F80_0000, 0x7FC0_0000] {
+            assert!(ins.contains(&want), "edge {want:#x}");
+        }
+        assert_eq!(c.returned + c.badstack + c.fault + c.left + c.limit, v.cases.len());
+        let (_, c) = run_spec(&format!("{base}generate: {{seed: 1, count: 3, edges: false}}\n"));
+        assert_eq!(c.returned, 3);
+    }
+
+    #[test]
+    fn a_global_an_x87_argument_and_a_pointer_field_reach_the_function() {
+        let global = "function: 0x004010E0\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{name: g, kind: global, address: 0x00402008, size: 4}]\ncapture: [eax]\ncases: [{g: \"78563412\"}]\n";
+        assert_eq!(Vectors::parse(&run_spec(global).0).unwrap().cases[0].output_u32(0), 0x1234_5678);
+        let st0 = "function: 0x00401100\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{name: x, kind: f64, reg: st0}]\ncapture: [st0]\ncases: [[1.5]]\n";
+        let v = Vectors::parse(&run_spec(st0).0).unwrap();
+        let mut want = [0u8; 10];
+        want[..8].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0xC0]);
+        want[8..].copy_from_slice(&[0x00, 0x40]);
+        assert_eq!(v.cases[0].outputs[0], want, "1.5 doubled is 3.0 in extended precision");
+        // FAULT reads the dword a pointer names: the object's first field is a pointer to the heap.
+        let ptr = "function: 0x00401060\nconvention: cdecl\nfpu_cw: 0x027F\nargs: [{name: obj, kind: in, size: 8, fields: [{name: p, offset: 0, kind: ptr, to: heap}]}, {name: heap, kind: heap, size: 16, fill: 0x5A}]\ncapture: [eax]\ncases: [{}]\n";
+        let (t, c) = run_spec(ptr);
+        assert_eq!(c.returned, 1, "{t}");
+        assert_eq!(Vectors::parse(&t).unwrap().cases[0].output_u32(0), 0x0E00_0210, "the heap object sits after the 8-byte object, 0x100 and an alignment on: {t}");
+    }
+
+    #[test]
+    fn a_spec_with_a_misspelled_key_is_refused() {
+        let text = "function: 0x00401000\nconvention: cdecl\nfpu_cw: 0x027F\nargz: []\ncapture: []\n";
+        let err = serde_norway::from_str::<Spec>(text).err().expect("refused");
+        assert!(err.to_string().contains("argz") || err.to_string().contains("unknown"), "{err}");
+    }
+}
