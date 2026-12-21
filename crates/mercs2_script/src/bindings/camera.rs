@@ -37,15 +37,16 @@ pub const REQUIRED: &[Required] = &[
 /// with `camera_fx.rs`, which installs later and preserves these entries — see that file.)
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
-    // Camera near/far/FOV/focus/LOD param setters → recorded Camera commands the camera system applies.
+    // Camera near/far/FOV/focus/LOD param setters → recorded Camera commands; no camera reads them.
+    // The original's `Camera` table has none of these; its `Graphics.Camera` rows hold these cfuncs.
     super::record_all(&mut b, lua, host, "Camera", &[
-        "SetNearFar",
-        "RestoreNearFar",
-        "SetFovParams",
-        "RestoreFovParams",
-        "SetFocusParams",
-        "RestoreFocusParams",
-        "SetLodParams",
+        ("SetNearFar", 0x005B0600),
+        ("RestoreNearFar", 0x005B06F0),
+        ("SetFovParams", 0x005B07A0),
+        ("RestoreFovParams", 0x005B08A0),
+        ("SetFocusParams", 0x005B0950),
+        ("RestoreFocusParams", 0x005B0AA0),
+        ("SetLodParams", 0x005B0B50),
     ])?;
     b.install_global(GLOBAL)
 }
