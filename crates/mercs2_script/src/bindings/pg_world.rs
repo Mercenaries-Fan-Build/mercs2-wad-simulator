@@ -132,11 +132,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
 
-    // Install-manager + script/data loaders + misc actions → recorded Pg commands the world/install
-    // runtime drains.
+    // Install-manager + script/data loaders + misc actions → recorded Pg commands; no runtime reads them.
+    use super::NO_OP_BODY as NOP;
     super::record_all(&mut b, lua, host, "Pg", &[
-        "Subdue", "DrawPath", "InstallToHDD", "UseExistingInstall", "LoadScript", "LoadFunctions",
-        "LoadData", "SetQGrey",
+        ("Subdue", 0x005BFCC0), ("DrawPath", NOP), ("InstallToHDD", NOP), ("UseExistingInstall", NOP), ("LoadScript", NOP),
+        ("LoadFunctions", NOP), ("LoadData", NOP), ("SetQGrey", NOP),
     ])?;
     // Genuine retail dev-dump stubs (stripped/no-op on the PC build).
     for name in ["DumpAssets", "DumpAssetsDiff", "DumpTextures", "DumpAssetMemory", "DumpMemory", "DumpStats"] {
