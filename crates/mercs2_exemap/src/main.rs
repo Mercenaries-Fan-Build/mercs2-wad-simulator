@@ -1763,6 +1763,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("reached addresses with no function in the export {}", o.external.len());
             println!("bodies read from the dumps {}; reached addresses no dump holds {}", o.bodies_read, o.bodies_unread.len());
             println!("== walk evidence");
+            println!("scalar operands (byte, word or float reads into data) that name no object: {}; declared-table entries that are no code address: {}", o.scalar_operands, o.declared_skipped.len());
             println!("vtables {} live {}; class tokens with no rtti class {}; vftable_<addr> tokens with no vtable {}", inp.vtables.len(), o.live_vtables.len(), o.unknown_class_refs.len(), o.unknown_addr_refs.len());
             println!("walked functions with no decomp {}; unresolved (? / *stack:) calls {}; *0x calls no slot explains {}", o.no_decomp_reached, o.unresolved_calls, o.unresolved_indirect);
             println!("decoder: instructions that did not decode {}; switch tables read {}; export callees the decoder lacks {}; code addresses named that start no function {}", o.decode_invalid, o.switch_tables, o.export_only_calls, o.code_values_not_starts);
@@ -1979,7 +1980,12 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 }
                 let mut t = String::from("va\tkind\trule\tbytes\n");
                 let mut by_rule: BTreeMap<(String, &str), usize> = BTreeMap::new();
+                // Every non-null entry of a declared function table is a start by definition: no refusal applies.
+                let declared_entries: BTreeSet<u32> = inp.declared.iter().flat_map(|d| (d.0..d.1).step_by(4).filter_map(|a| sc.code.u32_at(a)).filter(|v| *v != 0)).collect();
                 for va in &list {
+                    if declared_entries.contains(va) && inp.functions.contains_key(va) {
+                        continue;
+                    }
                     let kind = kinds.get(va).cloned().unwrap_or_else(|| "unknown".to_string());
                     let size = inp.functions.get(va).map(|f| f.size);
                     let (rule, bytes) = if size.is_none() {
