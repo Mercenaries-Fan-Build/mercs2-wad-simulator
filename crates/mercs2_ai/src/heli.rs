@@ -1384,3 +1384,25 @@ mod tests {
         assert_eq!((p.flags & 6, p.cargo, p.scale), (6, 77, 1.0));
     }
 }
+
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// `0x54AB70`: one draw of `[0xDFCBAC]`, minus 1.0, times `[0xDF5808]`, stored at `+0x64` of the pilot block. The port's
+    /// `Fly::circle` stores `world.unit() * TAU` in `p.angle`: the draw is `Lcg::next_unit` (the `0x40DF10` test), and
+    /// this checks the multiplier is `TAU` bit for bit and the state moves as the exe's.
+    #[test]
+    fn fn_0054ab70_circle_angle_draw() {
+        let v = load(include_str!("../tests/fn_vectors/0054ab70.vec"), "0x0054ab70");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (154, 0));
+        for c in ok {
+            let mut rng = mercs2_core::random::Lcg::new(c.input_u32(1));
+            let angle = rng.next_unit() * TAU;
+            assert_eq!(word(&c.outputs[0], 0x64), angle.to_bits(), "case {} angle", c.index);
+            assert_eq!(c.output_u32(1), rng.state, "case {} [0xDFCBAC]", c.index);
+        }
+    }
+}
