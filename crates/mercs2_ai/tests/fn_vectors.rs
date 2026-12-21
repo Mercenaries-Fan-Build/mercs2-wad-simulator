@@ -154,6 +154,24 @@ fn fn_00559ef0_anchor_forbids() {
     assert!(gated > 0 && walked > 0, "gated {gated} walked {walked}");
 }
 
+/// `0x57B8A0`: the place is to the left of the way he faces; the exe's arguments are three points (the front point, his
+/// own, the place), the port's the two differences it takes of them.
+#[test]
+fn fn_0057b8a0_is_left_of() {
+    use mercs2_core::glam::Vec3;
+    let v = load(include_str!("fn_vectors/0057b8a0.vec"), "0x0057b8a0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (249, 0));
+    for c in ok {
+        let f = |arg: usize, off: usize| f32::from_bits(word(&c.inputs[arg], off));
+        // p1 `this` `[0]`, p2 `[1]`, the place `[2]`: x at 0 and z at 8 of each
+        let way = Vec3::new(f(2, 0) - f(1, 0), 0.0, f(2, 8) - f(1, 8));
+        let facing = Vec3::new(f(0, 0) - f(1, 0), 0.0, f(0, 8) - f(1, 8));
+        let exe = c.output_u32(0) as u8 != 0;
+        assert_eq!(mercs2_ai::mind::is_left_of(way, facing), exe, "case {}", c.index);
+    }
+}
+
 /// `0x823C90`: the unit XZ direction of a heading, `(sin, 0, cos)` from the sine table.
 #[test]
 fn fn_00823c90_heading_dir() {
