@@ -179,7 +179,7 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                         if in_image(v) {
                             // A pointer is read as a dword (or its address is taken); a byte, word or float read
                             // names a table of scalars, whose dwords are no addresses.
-                            if matches!(instr.memory_size(), MemorySize::Unknown | MemorySize::UInt32 | MemorySize::Int32) {
+                            if matches!(instr.memory_size(), MemorySize::Unknown | MemorySize::UInt32 | MemorySize::Int32 | MemorySize::DwordOffset) {
                                 out.values.push((site, v));
                             } else {
                                 out.scalars.push((site, v));
@@ -815,18 +815,20 @@ mod tests {
 
     #[test]
     fn a_byte_or_word_read_names_a_table_of_scalars_and_a_dword_read_names_pointers() {
-        // 0x401000: movzx eax, word ptr [ebp*2 + 0x500000]; movzx ecx, byte ptr [ebp + 0x500010]; mov edx, [ebp*4 + 0x500020]; ret
+        // 0x401000: movzx eax, word ptr [ebp*2 + 0x500000]; movzx ecx, byte ptr [ebp + 0x500010]; mov edx, [ebp*4 + 0x500020];
+        // call dword ptr [0x500030]; ret
         let mut t = vec![0xccu8; 0x100];
         let code: Vec<u8> = vec![
             0x0f, 0xb7, 0x04, 0x6d, 0x00, 0x00, 0x50, 0x00, //
             0x0f, 0xb6, 0x8d, 0x10, 0x00, 0x50, 0x00, //
             0x8b, 0x14, 0xad, 0x20, 0x00, 0x50, 0x00, //
+            0xff, 0x15, 0x30, 0x00, 0x50, 0x00, //
             0xc3,
         ];
         t[..code.len()].copy_from_slice(&code);
         let code = map(&[(".text", 0x401000, true, t), (".rdata", 0x500000, false, vec![0u8; 0x100])]);
         let o = decode_function(&code, 0x401000, &|_| false);
-        assert_eq!(o.values.iter().map(|v| v.1).collect::<Vec<_>>(), vec![0x500020], "{:?}", o.values);
+        assert_eq!(o.values.iter().map(|v| v.1).collect::<Vec<_>>(), vec![0x500020, 0x500030], "{:?}", o.values);
         assert_eq!(o.scalars.iter().map(|v| v.1).collect::<Vec<_>>(), vec![0x500000, 0x500010]);
     }
 
