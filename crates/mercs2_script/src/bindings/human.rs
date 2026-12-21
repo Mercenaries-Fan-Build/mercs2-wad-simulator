@@ -114,8 +114,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("ForceExitSeatNoSnap", lua.create_function(move |_, g: Guid| { h.borrow_mut().human_exit_seat(g.raw()); Ok(()) })?)?;
 
-    // Transform persistence + scrub → recorded Human commands the transform/cleanup runtime drains.
-    super::record_all(&mut b, lua, host, "Human", &["PersistTransform", "Scrub"])?;
+    // Transform persistence + scrub → recorded Human commands; nothing reads them.
+    super::record_all(&mut b, lua, host, "Human", &[("PersistTransform", 0x005BDA70), ("Scrub", 0x005BE730)])?;
 
     b.install_global(GLOBAL)
 }
