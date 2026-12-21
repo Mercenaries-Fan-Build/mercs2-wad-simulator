@@ -216,7 +216,7 @@ fn sin_cos(i: i32) -> (f32, f32) {
 }
 
 /// `0x823C90`: the unit XZ direction of a heading, `(sin, 0, cos)` from the table.
-fn heading_dir(h: f32) -> [f32; 3] {
+pub fn heading_dir(h: f32) -> [f32; 3] {
     let (s, c) = sin_cos(heading_index(h));
     [s, 0.0, c]
 }
