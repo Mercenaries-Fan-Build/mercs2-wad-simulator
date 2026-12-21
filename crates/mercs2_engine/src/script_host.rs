@@ -608,8 +608,6 @@ impl Default for NetState {
 /// Per-human runtime flags the `Human.*` action verbs toggle.
 #[derive(Clone, Copy, Debug)]
 pub struct HumanFlags {
-    pub weapons_enabled: bool,
-    pub fire_lock: bool,
     pub knocked_down: bool,
     pub ragdoll: bool,
     pub jostle_enabled: bool,
@@ -623,8 +621,6 @@ pub struct HumanFlags {
 impl Default for HumanFlags {
     fn default() -> Self {
         HumanFlags {
-            weapons_enabled: true,
-            fire_lock: false,
             knocked_down: false,
             ragdoll: false,
             jostle_enabled: true,
@@ -3127,7 +3123,7 @@ impl GameScriptHost {
 
     /// `0x6168F0`, which `0x60DE80` calls for six commands: each opens its question and the box's id
     /// (`[0x1175FE4]`) records which. Answers whether `command` was one of them.
-    pub fn message_command(&mut self, command: &str, argument: &str) -> bool {
+    pub fn message_command(&mut self, command: &str, _argument: &str) -> bool {
         const YES: u32 = 0xAF4B_6E11;
         const NO: u32 = 0xC9A7_EABD;
         const SURE: u32 = 0x9B47_6854;
@@ -3145,7 +3141,8 @@ impl GameScriptHost {
             0xF5D6_45DC => (ask(SURE, 0x2BC6_3A69, 2, YES, NO), 0x12),
             _ => return false,
         };
-        let name: String = argument.chars().take(63).collect();
+        // The box's name, the movie's `MessageGoTo`, is the command itself (`0x60E1A8`: `mov eax, edi`).
+        let name: String = command.chars().take(63).collect();
         if self.open_message_box(ask, &name) {
             self.message_box.id = id;
         }
@@ -5243,13 +5240,36 @@ impl EngineHost for GameScriptHost {
         self.human_flags.get(&guid).map(|f| f.grappling).unwrap_or(false)
     }
     fn human_enable_weapons(&mut self, guid: u64, on: bool) {
-        self.human_flags.entry(guid).or_default().weapons_enabled = on;
+        let (Some(world), Some(ch)) = (self.world.clone(), self.entity_of(guid)) else { return };
+        mercs2_combat::inventory::set_weapons_enabled(&mut world.borrow_mut(), ch, on);
     }
     fn human_weapons_enabled(&self, guid: u64) -> bool {
-        self.human_flags.get(&guid).map(|f| f.weapons_enabled).unwrap_or(true)
+        let (Some(world), Some(ch)) = (self.world.as_ref(), self.entity_of(guid)) else { return true };
+        let w = world.borrow();
+        w.get::<&mercs2_combat::components::RuntimeInventory>(ch).map_or(true, |i| !i.flags.locked())
     }
     fn human_set_fire_lock(&mut self, guid: u64, on: bool) {
-        self.human_flags.entry(guid).or_default().fire_lock = on;
+        let (Some(world), Some(ch)) = (self.world.clone(), self.entity_of(guid)) else { return };
+        let mut wd = world.borrow_mut();
+        let (guids, links, players, stream, queue) = (self.guids.clone(), self.links.clone(), self.player.clone(), self.stream.clone(), self.delete_queue.clone());
+        let players = players.borrow();
+        let mut host = ScriptLoadout {
+            guids: &guids,
+            events: &mut self.weapon_events,
+            full_logged: &mut self.weapon_events_full_logged,
+            fire_reported: &self.loadout_fire_reported,
+            players: &players,
+            links: &links,
+            stream: stream.as_deref(),
+            delete_queue: &queue,
+        };
+        let released = mercs2_combat::inventory::set_fire_lock(&mut wd, ch, on, |w, weapon| {
+            let key = guids.borrow().key_of(weapon).ok_or_else(|| format!("the weapon in use {weapon:?} has no key"))?;
+            host.release_trigger(w, key)
+        });
+        if let Some(Err(e)) = released {
+            println!("[inventory] SetFireLock(0x{guid:X}, {on}): 0x529D50's trigger release: {e}");
+        }
     }
     fn human_knockdown(&mut self, guid: u64, duration: f32) {
         let f = self.human_flags.entry(guid).or_default();
@@ -8091,11 +8111,23 @@ mod tests {
         install_guid_helper(&sh);
 
         let g: i64 = 0x1000;
+        use mercs2_combat::components::{InventoryFlags, RuntimeInventory};
+        let world = Rc::new(RefCell::new(World::new()));
+        let ch = world.borrow_mut().spawn((RuntimeInventory::default(), mercs2_core::HumanState::default()));
+        host.borrow().bind_entity(g as u64, ch);
+        host.borrow_mut().attach_world(world.clone());
+        let flags = || world.borrow().get::<&RuntimeInventory>(ch).unwrap().flags.0;
         assert!(host.borrow().human_weapons_enabled(g as u64), "weapons enabled by default");
         sh.exec(&format!("Human.DisableWeapons(__guid({g}))"), "@hu").unwrap();
-        assert!(!host.borrow().human_weapons_enabled(g as u64), "DisableWeapons persisted");
+        assert!(flags() & InventoryFlags::LOCKED != 0, "DisableWeapons sets the inventory's lock the fire path reads");
+        assert!(!host.borrow().human_weapons_enabled(g as u64));
         sh.exec(&format!("Human.EnableWeapons(__guid({g}))"), "@hu").unwrap();
+        assert!(flags() & InventoryFlags::LOCKED == 0);
         assert!(host.borrow().human_weapons_enabled(g as u64));
+        sh.exec(&format!("Human.SetFireLock(__guid({g}), true)"), "@hu").unwrap();
+        assert!(flags() & InventoryFlags::FIRE_LOCKED != 0, "SetFireLock sets +0x2C & 0x10 (0x529D50)");
+        sh.exec(&format!("Human.SetFireLock(__guid({g}), false)"), "@hu").unwrap();
+        assert!(flags() & InventoryFlags::FIRE_LOCKED == 0);
 
         sh.exec(&format!("Human.Knockdown(__guid({g}), 0.5)"), "@hu").unwrap();
         assert!(host.borrow().human_is_knocked_down(g as u64), "Knockdown ragdolls the human");
@@ -8459,7 +8491,17 @@ mod tests {
         invokes(&mut h);
         assert!(h.message_command("messageQuitGame", "true"));
         assert!(h.message_box_open());
-        assert_eq!(invokes(&mut h), [(7, "onlineMessage".to_string(), 8)]);
+        // The sixth argument is the movie's `MessageGoTo`: its YES sends `quitGame` only for "messageQuitGame".
+        let go_to: Vec<_> = h
+            .widgets()
+            .take_flash_requests()
+            .into_iter()
+            .filter_map(|(w, r)| match r {
+                mercs2_ui::FlashRequest::Invoke { name, args } => Some((w, name, args.len(), args.get(5).cloned())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(go_to, [(7, "onlineMessage".to_string(), 8, Some(mercs2_ui::FlashArg::Text("messageQuitGame".into())))]);
         assert!(h.message_command("messageQuitGame", "true"));
         assert!(invokes(&mut h).is_empty(), "the same question stays up");
         assert!(h.message_button("2"));
