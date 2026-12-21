@@ -99,6 +99,8 @@ mod retail_movies;
 mod rpcs3_patch;
 mod prof_samples;
 mod splice_emu;
+mod fn_emu;
+mod fn_vectors;
 mod stockpile_restore;
 mod vehicle_tuning;
 mod we_tables;
@@ -142,6 +144,7 @@ fn usage() -> ! {
          \x20 gfx-patch-actions <in.gfx> <out.gfx> <patches.tsv>   (find/replace whole actions in named action blocks; branches and function sizes remapped)\n\
          \x20 bink-audio <movie.bik> <track index> <out.s16> [<other.s16>]   (decode a track; compare with another decode)\n\
          \x20 bink-video <movie.bik> <frames> <reference.yuv>   (decode the first frames; compare with a yuv420p decode)\n\
+         \x20 fn-vectors <spec.yaml> --image <exe or image.bin> [--out <vectors.tsv>]   (run one exe function in an emulator on the spec's input cases and write what it returned, wrote and ended as: the vectors a port test compares against)\n\
          \x20 splice-emulate <image.bin> <start VA> [--reg name=value]... [--arg value]... [--byte address=value]... [--dword address=value]... [--steps N]   (run a SecuROM splice through a decrypted dump with sentinel registers; report what it read, wrote, called and returned)\n\
          \x20 bink-frame <movie.bik> <frame> <out.png>   (one frame as the game's movie widget draws it, with decode and colour-conversion times)\n\
          \x20 gfx-run <movies_dir> <frames>                 (play every movie; report script failures and gaps)\n\
@@ -1275,6 +1278,13 @@ fn main() {
         };
         if let Err(e) = gfx_golden::bink_video(std::path::Path::new(movie), frames, std::path::Path::new(against)) {
             eprintln!("bink-video failed: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cmd == "fn-vectors" {
+        if let Err(e) = fn_vectors::run(&args) {
+            eprintln!("fn-vectors failed: {e}");
             std::process::exit(1);
         }
         return;
