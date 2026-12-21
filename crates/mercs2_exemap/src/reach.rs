@@ -16,10 +16,13 @@
 //!   several vtables makes all of them live. A function with no decomp (`decomp_error`) shows no such
 //!   reference: [`Outcome::no_decomp_reached`] counts them.
 //!
+//! A function outside `.text` and an address with no function are read from a memory dump
+//! ([`walk_with`], `mercs2_probe dump-disasm`: it folds SecuROM's `push ret; jmp X` idiom into calls and
+//! follows `jmp [slot]`); the calls it lists are edges (`body 0x…`).
+//!
 //! SecuROM relocated game code into its own blocks (`Stext`, `.securom`, …; `docs/securom_splice_map.md`),
 //! reached by a `JMP [slot]` from `.text`; those bodies are walked like any other function, whatever their
-//! block. The one stop is SecuROM's own entry, the `terminal` address of `<image>.splices.tsv`: a function
-//! that reaches it is reached, and what runs after it is SecuROM's runtime, not walked.
+//! block. No block is a stop, SecuROM's own entry included.
 //!
 //! Classes: [`Class::Reached`] (with the root and the edge kind that first reached it, breadth-first
 //! from the roots in order), [`Class::AddressTaken`] (not reached; its address sits in a vtable slot,
@@ -294,20 +297,54 @@ pub fn parse_census(text: &str, what: &str) -> Result<BTreeMap<u32, BTreeSet<u32
     Ok(out)
 }
 
-/// `<image>.splices.tsv`: the SecuROM entries the splices end in (the distinct values of `terminal`).
-pub fn parse_splice_leaves(text: &str, what: &str) -> Result<BTreeSet<u32>, Error> {
-    let mut lines = text.lines();
-    let header = lines.next().ok_or_else(|| Error::new(format!("{what}: empty")))?;
-    let [ct] = columns(header, &["terminal"], what)?[..] else { unreachable!() };
-    let mut out = BTreeSet::new();
-    for (i, l) in lines.enumerate() {
-        let c: Vec<&str> = l.split('\t').collect();
-        let v = cell(&c, ct, what, i + 2)?;
-        if v != "-" {
-            out.insert(hex(v).ok_or_else(|| Error::new(format!("{what} line {}: terminal {v:?}", i + 2)))?);
+/// The image's address range: a call outside it (into a DLL) is not an edge.
+pub fn in_image(a: u32) -> bool {
+    (0x0040_0000..0x0320_0000).contains(&a)
+}
+
+/// What a `mercs2_probe dump-disasm` listing calls, in `corpus_system`'s grammar: `call 0x…`
+/// instructions, the folded `(call 0x…, returns to …)` of a return-address idiom, and `-> 0x…`
+/// (a followed `jmp [slot]`). Also the targets of plain `jmp 0x…` (a tail call into another function, or
+/// a jump inside this body: the caller keeps those that are functions), and the return addresses of
+/// `push 0x<R>; jmp [mem]` (a call through a slot, e.g. an import: the listing follows the slot out of the
+/// image and stops, so the code after the call at `R` is a start of its own). The three lists are in
+/// listing order, without repeats, in the image.
+pub fn listing_edges(listing: &str) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+    fn num(s: &str) -> Option<u32> {
+        let d: String = s.chars().take_while(char::is_ascii_hexdigit).collect();
+        u32::from_str_radix(&d, 16).ok().filter(|a| in_image(*a))
+    }
+    let (mut calls, mut jumps, mut returns) = (Vec::new(), Vec::new(), Vec::new());
+    let mut last_push: Option<u32> = None;
+    let push = |v: &mut Vec<u32>, a: Option<u32>| {
+        if let Some(a) = a {
+            if !v.contains(&a) {
+                v.push(a);
+            }
+        }
+    };
+    for l in listing.lines() {
+        let t = l.trim_start();
+        if let Some(r) = t.strip_prefix("(call 0x") {
+            push(&mut calls, num(r));
+        } else if let Some(i) = t.find("-> 0x") {
+            push(&mut calls, num(&t[i + 5..]));
+        } else if let Some((addr, ins)) = t.split_once(": ") {
+            if addr.chars().all(|c| c.is_ascii_hexdigit()) {
+                let pushed = last_push.take();
+                if let Some(r) = ins.strip_prefix("call 0x") {
+                    push(&mut calls, num(r));
+                } else if let Some(r) = ins.strip_prefix("jmp 0x") {
+                    push(&mut jumps, num(r));
+                } else if ins.starts_with("jmp dword ptr [") {
+                    push(&mut returns, pushed);
+                } else if let Some(r) = ins.strip_prefix("push 0x") {
+                    last_push = num(r);
+                }
+            }
         }
     }
-    Ok(out)
+    (calls, jumps, returns)
 }
 
 /// Everything the walk reads.
@@ -321,8 +358,6 @@ pub struct Inputs {
     pub census: BTreeMap<u32, BTreeSet<u32>>,
     /// Functions the luareg table holds.
     pub luareg: BTreeSet<u32>,
-    /// SecuROM's entry points: reached, not walked.
-    pub leaves: BTreeSet<u32>,
     /// Roots, in walk order: (label, function).
     pub roots: Vec<(String, u32)>,
 }
@@ -372,10 +407,21 @@ pub struct Outcome {
     pub unresolved_indirect: usize,
     /// Roots whose function the export lacks.
     pub roots_missing: Vec<(String, u32)>,
+    /// Bodies read from a dump (see [`walk_with`]) and the reached addresses no dump held.
+    pub bodies_read: usize,
+    pub bodies_unread: Vec<u32>,
 }
 
-/// Walk from the roots.
+/// Walk from the roots, with no code read from a dump.
 pub fn walk(inp: &Inputs) -> Outcome {
+    walk_with(inp, &mut |_| None)
+}
+
+/// Walk from the roots. `bodies(va)` answers the direct callees of the code at `va` read from a memory
+/// dump, or `None` when no dump holds it. It is asked for every reached address whose body the export
+/// does not hold whole: a function outside `.text` (SecuROM's relocated bodies, which Ghidra cuts at the
+/// return-address idiom) and an address with no function.
+pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Vec<u32>>) -> Outcome {
     let mut out = Outcome::default();
     let mut reached: BTreeMap<u32, Reach> = BTreeMap::new();
     let mut queue: VecDeque<u32> = VecDeque::new();
@@ -404,10 +450,10 @@ pub fn walk(inp: &Inputs) -> Outcome {
         let r = Reach { root: root.to_string(), via };
         if inp.functions.contains_key(&va) {
             reached.insert(va, r);
-            queue.push_back(va);
         } else {
             ext.insert(va, r);
         }
+        queue.push_back(va);
     };
 
     for (label, va) in &inp.roots {
@@ -418,11 +464,19 @@ pub fn walk(inp: &Inputs) -> Outcome {
     }
 
     while let Some(va) = queue.pop_front() {
-        let f = &inp.functions[&va];
-        let root = reached[&va].root.clone();
-        if inp.leaves.contains(&va) {
-            continue;
+        let Some(root) = reached.get(&va).or_else(|| out.external.get(&va)).map(|r| r.root.clone()) else { continue };
+        if inp.functions.get(&va).is_none_or(|f| f.block != ".text") {
+            match bodies(va) {
+                Some(callees) => {
+                    out.bodies_read += 1;
+                    for c in callees.into_iter().filter(|c| *c != va) {
+                        add(c, &root, format!("body 0x{va:08x}"), &mut reached, &mut queue, &mut out.external);
+                    }
+                }
+                None => out.bodies_unread.push(va),
+            }
         }
+        let Some(f) = inp.functions.get(&va) else { continue };
         if f.no_decomp {
             out.no_decomp_reached += 1;
         }
@@ -767,7 +821,6 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
             table_slots: tables.iter().map(|t| (t.record + t.offset, t.function)).collect(),
             census: parse_census(census, "census").unwrap(),
             luareg: BTreeSet::new(),
-            leaves: parse_splice_leaves("site\tterminal\n0x00401000\t0x01aaff10\n0x00401100\t-\n", "splices").unwrap(),
             roots: vec![("entry".into(), 0x401000)],
         }
     }
@@ -819,10 +872,43 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
     }
 
     #[test]
-    fn the_securom_entry_is_reached_and_not_walked() {
+    fn no_block_is_a_stop() {
         let o = walk(&fixture());
         assert_eq!(reach(&o, 0x01aaff10).via, "call 0x00401000");
-        assert_eq!(o.class[&0x401a80], Class::Unreferenced);
+        // 0x401a80 is called only from 0x01aaff10, a function in block `Stext`.
+        assert_eq!(reach(&o, 0x401a80).via, "call 0x01aaff10");
+    }
+
+    /// The moved body of `0x004599f0`'s slot in the mid-mission dump: `dump-disasm` follows the import and
+    /// stops, so the code after it is a second read at the pushed return address, where the main loop is called.
+    #[test]
+    fn a_moved_body_and_its_return_address_reach_the_main_loop() {
+        let rec = |va, block: &str, callees: &[&str]| rec(va, block, callees, "", None, &[]);
+        let mut j = vec![r#"{"kind":"image","image_id":"t"}"#.to_string()];
+        j.push(rec(0x4599f0, ".text", &[]).replace("\"thunk_target\":null", "\"thunk_target\":\"0x02484c60\""));
+        j.push(rec(0x02484c60, ".securom", &["0x0074b760"]));
+        j.push(rec(0x0074b760, ".text", &[]));
+        j.push(rec(0x00631b10, ".text", &["0x00631670"]));
+        j.push(rec(0x00631670, ".text", &["0x00630ef0"]));
+        j.push(rec(0x00630ef0, ".text", &[]));
+        j.push(r#"{"kind":"end","functions":6}"#.to_string());
+        let inp = Inputs { functions: parse_functions(&j.join("\n"), "fixture").unwrap(), roots: vec![("entry".into(), 0x4599f0)], ..Inputs::default() };
+        let first = LISTING.split("-- block 0x02484c86").next().unwrap();
+        let second = format!("-- block 0x02484c86\n{}", LISTING.split("-- block 0x02484c86\n").nth(1).unwrap());
+        let listing = |va: u32| match va {
+            0x02484c60 => Some(first),
+            0x02484c86 => Some(second.as_str()),
+            _ => None,
+        };
+        let o = walk_with(&inp, &mut |va| {
+            let (calls, _, returns) = listing_edges(listing(va)?);
+            Some(calls.into_iter().chain(returns).collect())
+        });
+        assert_eq!(reach(&o, 0x02484c60).via, "thunk 0x004599f0");
+        assert_eq!(o.external[&0x02484c86].via, "body 0x02484c60");
+        assert_eq!(reach(&o, 0x00631b10).via, "body 0x02484c86");
+        assert_eq!(reach(&o, 0x00630ef0).via, "call 0x00631670");
+        assert_eq!(reach(&o, 0x00630ef0).root, "entry");
     }
 
     #[test]
@@ -854,6 +940,72 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         let o = walk(&inp);
         assert_eq!(reach(&o, 0x401100).via, "import ext:D3DX9_36.DLL!Foo via 0x00401000");
         assert_eq!(o.class[&0x401200], Class::Unreferenced);
+    }
+
+    /// pc-v10 `0x02484c60` in the mid-mission dump, as `dump-disasm` lists it.
+    const LISTING: &str = "[dump-disasm] x.dmp (build v1.0)\n\
+-- block 0x02484c60 <FUN_02484c60>\n\
+  2484c60: push esi\n\
+  2484c61: push 0x2484c77\n\
+  2484c66: jmp 0x74b760 <FUN_0074b760>\n\
+     (call 0x74b760 <FUN_0074b760>, returns to 0x2484c77)\n\
+-- block 0x02484c77\n\
+  2484c77: push 0x2484c86\n\
+  2484c7c: jmp dword ptr [0xb05164]\n\
+     -> 0x77a8c0\n\
+-- block 0x02484c86\n\
+  2484c86: mov ecx,[esp+0x10]\n\
+  2484caa: call 0x631b10 <FUN_00631b10>\n\
+  2484caf: call dword ptr [0x12345]\n\
+  2484cb5: call 0x7ffff0000\n\
+  2484cb9: jmp 0x2484cd0\n";
+
+    #[test]
+    fn a_listing_gives_the_calls_of_a_moved_body() {
+        let (calls, jumps, returns) = listing_edges(LISTING);
+        assert_eq!(calls, vec![0x74b760, 0x77a8c0, 0x631b10]);
+        assert_eq!(jumps, vec![0x74b760, 0x2484cd0]);
+        // `push 0x2484c86; jmp [0xb05164]` is a call through a slot returning to 0x2484c86; the immediate
+        // `push 0x2484c77; jmp 0x74b760` is not (the listing already continues at its return address).
+        assert_eq!(returns, vec![0x2484c86]);
+    }
+
+    #[test]
+    fn a_body_read_from_a_dump_adds_its_calls_as_edges() {
+        let mut i = fixture();
+        // The moved body 0x02a30000 (block `.securom`) and an address with no function (0x777000) are read; the
+        // `.text` function 0x401600 is not.
+        i.census.get_mut(&0x401500).unwrap().insert(0x777000);
+        let mut asked = Vec::new();
+        let o = walk_with(&i, &mut |va| {
+            asked.push(va);
+            match va {
+                0x02a30000 => Some(vec![0x401a90]),
+                0x777000 => Some(vec![0x401aa0, 0x777000]),
+                _ => None,
+            }
+        });
+        asked.sort();
+        // Asked: the two, the two addresses their bodies call (no function either) and the function in
+        // `Stext`; never a `.text` function.
+        assert_eq!(asked, vec![0x401a90, 0x401aa0, 0x777000, 0x01aaff10, 0x02a30000]);
+        assert_eq!(o.bodies_read, 2);
+        let mut unread = o.bodies_unread.clone();
+        unread.sort();
+        assert_eq!(unread, vec![0x401a90, 0x401aa0, 0x01aaff10]);
+        assert_eq!(o.external[&0x777000].via, "slot-body 0x00401500");
+        assert_eq!(o.external[&0x401a90].via, "body 0x02a30000");
+        assert_eq!(o.external[&0x401aa0].via, "body 0x00777000");
+        assert_eq!(reach(&o, 0x401a80).via, "call 0x01aaff10");
+    }
+
+    #[test]
+    fn an_address_no_dump_holds_is_listed_unread() {
+        let o = walk_with(&fixture(), &mut |_| None);
+        let mut unread = o.bodies_unread.clone();
+        unread.sort();
+        assert_eq!(unread, vec![0x01aaff10, 0x02a30000]);
+        assert_eq!(o.bodies_read, 0);
     }
 
     #[test]
