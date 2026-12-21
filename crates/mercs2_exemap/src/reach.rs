@@ -280,12 +280,12 @@ pub fn parse_luareg(text: &str, what: &str) -> Result<Vec<u32>, Error> {
         .collect()
 }
 
-/// `<image>.luareg.tsv`: the dword that holds each row's function, `table + 8 * index + 4` (a `luaL_Reg` is
+/// `<image>.luareg.tsv`: where each row's function dword should be, `table + 8 * index + 4` (a `luaL_Reg` is
 /// `{name, function}`), with the function it should hold.
-pub fn parse_luareg_slots(text: &str, what: &str) -> Result<Vec<(u32, u32)>, Error> {
+pub fn parse_luareg_slots(text: &str, what: &str) -> Result<Vec<(u32, u32, String)>, Error> {
     let mut lines = text.lines();
     let header = lines.next().ok_or_else(|| Error::new(format!("{what}: empty")))?;
-    let [ct, ci, cf] = columns(header, &["table", "index", "function"], what)?[..] else { unreachable!() };
+    let [ct, ci, cn, cf] = columns(header, &["table", "index", "name", "function"], what)?[..] else { unreachable!() };
     lines
         .enumerate()
         .map(|(i, l)| {
@@ -295,7 +295,8 @@ pub fn parse_luareg_slots(text: &str, what: &str) -> Result<Vec<(u32, u32)>, Err
             let table = hex(t).ok_or_else(|| Error::new(format!("{what} line {n}: table {t:?}")))?;
             let index: u32 = x.parse().map_err(|_| Error::new(format!("{what} line {n}: index {x:?}")))?;
             let func = hex(f).ok_or_else(|| Error::new(format!("{what} line {n}: function {f:?}")))?;
-            Ok((table + 8 * index + 4, func))
+            let name = cell(&c, cn, what, n)?;
+            Ok((table + 8 * index + 4, func, name.rsplit('.').next().unwrap_or(name).to_string()))
         })
         .collect()
 }
@@ -429,6 +430,9 @@ pub struct Inputs {
     pub scan: Option<std::rc::Rc<Scan>>,
     /// The addresses of the dwords of the luareg tables that hold the functions (`table + 8 * index + 4`).
     pub luareg_slots: BTreeSet<u32>,
+    /// The block of the program's own code (the one with most functions): its functions are decoded up front, and
+    /// without a scan a function in another block is read from a dump.
+    pub text_block: String,
 }
 
 /// Why a function is class [`Class::Reached`].
@@ -507,6 +511,9 @@ pub struct Outcome {
     /// The first of them: (function, callee).
     pub export_only_sample: Vec<(u32, u32)>,
     pub code_values_not_starts: usize,
+    /// `jmp [slot]` functions reached whose slot holds, in the image and in every runtime image, a first-call or VM stub
+    /// (or no code address): function -> (site, slot, code words seen). Their bodies are in no capture.
+    pub unread_slots: BTreeMap<u32, (u32, u32, usize)>,
 }
 
 /// The strength of an edge; a function is attributed to the strongest edge that reaches it.
@@ -653,6 +660,8 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         p2: HashSet::new(),
     };
     let scan = inp.scan.as_deref();
+    // The block of the entry function is the program's own code; its functions are decoded from the image up front.
+    let text_block = inp.text_block.as_str();
     for (label, va) in &inp.roots {
         if !inp.functions.contains_key(va) {
             out.roots_missing.push((label.clone(), *va));
@@ -683,14 +692,14 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         // The code of this address: decoded from the image in `.text`, else listed from a dump.
         let mut owned: Option<Operands> = None;
         let mut listed: Vec<(u32, u32)> = Vec::new();
-        let in_text = scan.is_some_and(|s| s.in_text(va));
+        let in_text = scan.is_some_and(|s| s.code.is_exec(va));
         if let (Some(sc), true) = (scan, in_text) {
             if !sc.ops.contains_key(&va) {
                 let o = decode_function(&sc.code, va, &|a| inp.functions.contains_key(&a));
                 out.external_ops.insert(va, o.clone());
                 owned = Some(o);
             }
-        } else if f.is_none_or(|f| f.block != ".text") {
+        } else if f.is_none_or(|f| f.block != text_block) {
             match bodies(va) {
                 Some(b) => {
                     out.bodies_read += 1;
@@ -719,6 +728,33 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
                     st.add(t, &root, format!("jmp 0x{va:08x} @0x{site:08x}"), TIER_CALL);
                 }
             }
+            // The code after a `push R; jmp X` call is part of this body unless the export starts a function there.
+            for &(site, r) in &o.returns {
+                if r != va && sc.code.mapped(r) {
+                    st.add(r, &root, format!("return 0x{va:08x} @0x{site:08x}"), TIER_CALL);
+                }
+            }
+            // A `jmp [slot]` (a SecuROM thunk is one): the slot's word in the image, and the words the running game wrote there.
+            for &(site, slot) in &o.slots {
+                let image_word = sc.code.u32_at(slot).filter(|w| sc.code.is_exec(*w));
+                if let Some(w) = image_word {
+                    st.add(w, &root, format!("slot 0x{va:08x} [0x{slot:08x}] @0x{site:08x}"), TIER_CALL);
+                }
+                let mut words: Vec<u32> = image_word.into_iter().collect();
+                for i in 0..sc.runtime.len() {
+                    if let Some(w) = sc.runtime_u32(i, slot).filter(|w| sc.code.is_exec(*w) && Some(*w) != image_word) {
+                        st.add(w, &root, format!("slot-runtime 0x{va:08x} [0x{slot:08x}] @0x{site:08x}"), TIER_CALL);
+                        words.push(w);
+                    }
+                }
+                // A slot whose every word is a stub (or none is code) leaves the function's body unread.
+                if !words.is_empty() {
+                    let native = words.iter().any(|w| !sc.is_stub_at(*w));
+                    if !native {
+                        out.unread_slots.insert(va, (site, slot, words.len()));
+                    }
+                }
+            }
         }
         let values: &[(u32, u32)] = match decoded {
             Some(o) => &o.values,
@@ -730,7 +766,7 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
             } else if let Some(sc) = scan {
                 if sc.code.is_data(v) {
                     make_live(&mut st, sc, v, va, site, &root);
-                } else if v != va && sc.code_pointers && sc.looks_like_start(v) {
+                } else if v != va && sc.code_pointers && decoded.is_some_and(|o| o.imms.contains(&(site, v))) && sc.looks_like_start(v) {
                     st.add(v, &root, format!("takes-address-code 0x{va:08x} @0x{site:08x}"), TIER_ADDRESS);
                 } else if sc.code.is_exec(v) {
                     out.code_values_not_starts += 1;
@@ -878,6 +914,35 @@ pub fn port_state(rows: &[(String, String, String)]) -> &'static str {
     }
 }
 
+/// A `match` output (`<a>__<b>.tsv`): function of image `a` -> function of image `b`.
+pub fn parse_pairs(text: &str, what: &str) -> Result<BTreeMap<u32, u32>, Error> {
+    let mut out = BTreeMap::new();
+    for (i, l) in text.lines().enumerate().skip(1) {
+        let c: Vec<&str> = l.split('\t').collect();
+        let a = c.first().copied().and_then(hex).ok_or_else(|| Error::new(format!("{what} line {}: {:?}", i + 1, c.first())))?;
+        let b = c.get(1).copied().and_then(hex).ok_or_else(|| Error::new(format!("{what} line {}: {:?}", i + 1, c.get(1))))?;
+        out.entry(a).or_insert(b);
+    }
+    Ok(out)
+}
+
+/// `map` keyed by the other image's addresses, carried through `pairs`; where two keys pair to one address the
+/// lowest key wins. Keys with no pair are dropped; the count of those is returned.
+pub fn carry<V: Clone>(map: &HashMap<u32, V>, pairs: &BTreeMap<u32, u32>) -> (HashMap<u32, V>, usize) {
+    let mut keys: Vec<u32> = map.keys().copied().collect();
+    keys.sort_unstable();
+    let (mut out, mut dropped) = (HashMap::new(), 0);
+    for k in keys {
+        match pairs.get(&k) {
+            Some(b) => {
+                out.entry(*b).or_insert_with(|| map[&k].clone());
+            }
+            None => dropped += 1,
+        }
+    }
+    (out, dropped)
+}
+
 /// `<image>.port_index.tsv`: function -> state.
 pub fn parse_port_index(text: &str) -> Result<HashMap<u32, &'static str>, Error> {
     let mut rows: HashMap<u32, Vec<(String, String, String)>> = HashMap::new();
@@ -1022,10 +1087,12 @@ pub fn describe_refs(inp: &Inputs, out: &Outcome, va: u32, patterns: bool) -> St
             let held = block.map(|b| {
                 sc.refs_to(b).len() + sc.rel_sites(b, &starts).len()
             });
+            let thunk = [Some(f), block].into_iter().flatten().find_map(|g| out.unread_slots.get(&g).map(|u| (g, *u)));
             parts.push(format!(
-                "rel32 pattern @0x{site:08x} after function 0x{f:08x}, no instruction decoded there; its code block starts at {} with {} references in the bytes",
+                "rel32 pattern @0x{site:08x} after function 0x{f:08x}, no instruction decoded there; its code block starts at {} with {} references in the bytes{}",
                 block.map_or("-".to_string(), |b| format!("0x{b:08x}")),
-                held.map_or("-".to_string(), |h| h.to_string())
+                held.map_or("-".to_string(), |h| h.to_string()),
+                thunk.map_or(String::new(), |(g, (s, slot, n))| format!("; 0x{g:08x} is a `jmp [0x{slot:08x}]` thunk (@0x{s:08x}) whose slot holds only stubs in the image and every runtime image ({n} code words seen): the body behind it is in no capture"))
             ));
         }
     }
@@ -1397,7 +1464,7 @@ pub struct SeedRow {
     pub inside: Option<u32>,
     /// In the start list; else `not_listed` says why.
     pub listed: bool,
-    pub not_listed: &'static str,
+    pub not_listed: String,
 }
 
 /// The edge kinds whose addresses go in the start list: a call or jump target, a thunk target and the
@@ -1406,7 +1473,7 @@ pub struct SeedRow {
 const SEED_KINDS: [&str; 6] = ["call", "jmp", "thunk", "takes-address-code", "table-code", "data-chain-code"];
 
 /// The seed rows: every reached `.text` address with no export function, with the evidence for it.
-pub fn seeds(inp: &Inputs, out: &Outcome) -> Vec<SeedRow> {
+pub fn seeds(inp: &Inputs, out: &Outcome, refused: &BTreeMap<u32, String>) -> Vec<SeedRow> {
     let Some(sc) = inp.scan.as_deref() else { return Vec::new() };
     let mut rows = Vec::new();
     for (&va, r) in &out.external {
@@ -1443,6 +1510,10 @@ pub fn seeds(inp: &Inputs, out: &Outcome) -> Vec<SeedRow> {
             "inside an export function"
         } else {
             ""
+        };
+        let not_listed = match refused.get(&va) {
+            Some(why) if not_listed.is_empty() => format!("refused by a Ghidra dry run: {why}"),
+            _ => not_listed.to_string(),
         };
         rows.push(SeedRow { va, kind, via: r.via.clone(), preceded, ends, before, inside, listed: not_listed.is_empty(), not_listed });
     }
@@ -1548,6 +1619,7 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
             luareg: BTreeSet::new(),
             roots: vec![("entry".into(), 0x401000)],
             scan: None,
+            text_block: ".text".into(),
             luareg_slots: BTreeSet::new(),
         }
     }
@@ -1796,8 +1868,8 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         let functions = parse_functions(&j.join("\n"), "fixture").unwrap();
         let set: BTreeSet<u32> = starts.iter().copied().collect();
         let text_funcs: Vec<u32> = starts.to_vec();
-        let scan = Scan::build(code, &set, &text_funcs, &[], 0x1000);
-        Inputs { functions, roots: roots.iter().map(|r| ("entry".to_string(), *r)).collect(), scan: Some(std::rc::Rc::new(scan)), ..Inputs::default() }
+        let scan = Scan::build(code, &set, &text_funcs, &[], 0x1000, 0x401000);
+        Inputs { functions, roots: roots.iter().map(|r| ("entry".to_string(), *r)).collect(), scan: Some(std::rc::Rc::new(scan)), text_block: ".text".into(), ..Inputs::default() }
     }
 
     /// `mov eax, imm32; ret`
@@ -1827,7 +1899,7 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
     fn an_address_pushed_is_a_takes_address_edge() {
         let mut push = vec![0x68];
         push.extend_from_slice(&0x401100u32.to_le_bytes());
-        push.push(0xc3);
+        push.extend_from_slice(&[0x58, 0xc3]); // pop eax; ret
         let i = bytes_fixture(&[(0, push)], &[], &[0x401000, 0x401100], &[0x401000]);
         let o = walk(&i);
         assert_eq!(reach(&o, 0x401100).via, "takes-address 0x00401000 @0x00401000");
@@ -1970,12 +2042,55 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         root.push(0xc3);
         let i = bytes_fixture(&[(0, root), (0x100, vec![0xc3]), (0x1ff, vec![0xc3, 0xe9, 0, 0, 0, 0]), (0x2ff, vec![0xc3, 0xc3])], &[(0x10, 0x401200), (0x14, 0x401300)], &[0x401000], &[0x401000]);
         let o = walk(&i);
-        let rows = seeds(&i, &o);
+        let rows = seeds(&i, &o, &BTreeMap::new());
         let by = |va: u32| rows.iter().find(|r| r.va == va).unwrap();
         assert!(by(0x401100).listed && by(0x401100).kind == "call");
         assert!(by(0x401300).listed && by(0x401300).kind == "table-code" && by(0x401300).preceded == "ret" && by(0x401300).ends == "ret");
         assert!(!by(0x401200).listed && by(0x401200).ends == "jmp" && by(0x401200).not_listed.starts_with("a code-address kind must end in a ret"));
         assert_eq!(by(0x401100).before, "0x00401000 +0x100 (size 16)");
+    }
+
+    #[test]
+    fn a_jmp_slot_thunk_follows_the_images_word_and_the_words_a_capture_holds() {
+        // 0x401000: jmp [0x500010]. The image's word is 0x401100 (code); a capture holds 0x401200.
+        let thunk = vec![0xff, 0x25, 0x10, 0x00, 0x50, 0x00];
+        let mut i = bytes_fixture(&[(0, thunk), (0x100, vec![0xc3]), (0x200, vec![0xc3])], &[(0x10, 0x401100)], &[0x401000, 0x401100], &[0x401000]);
+        let mut runtime = vec![0u8; 0x200];
+        runtime[0x10..0x14].copy_from_slice(&0x401200u32.to_le_bytes());
+        let sc = std::rc::Rc::get_mut(i.scan.as_mut().unwrap()).unwrap();
+        sc.runtime = vec![runtime];
+        sc.image_base = 0x500000;
+        let o = walk(&i);
+        assert_eq!(reach(&o, 0x401100).via, "slot 0x00401000 [0x00500010] @0x00401000");
+        assert_eq!(o.external[&0x401200].via, "slot-runtime 0x00401000 [0x00500010] @0x00401000");
+        assert!(o.unread_slots.is_empty());
+    }
+
+    #[test]
+    fn a_slot_that_holds_only_stubs_leaves_the_thunk_s_body_unread() {
+        // The image's word is 0x401100: `push imm32; call rel32`, a first-call stub.
+        let thunk = vec![0xff, 0x25, 0x10, 0x00, 0x50, 0x00];
+        let stub = vec![0x68, 1, 2, 3, 4, 0xe8, 0, 0, 0, 0, 0xc3];
+        let i = bytes_fixture(&[(0, thunk), (0x100, stub)], &[(0x10, 0x401100)], &[0x401000, 0x401100], &[0x401000]);
+        let o = walk(&i);
+        assert_eq!(o.unread_slots.get(&0x401000), Some(&(0x401000, 0x500010, 1)));
+    }
+
+    #[test]
+    fn a_match_output_carries_the_rows_of_the_other_image() {
+        let pairs = parse_pairs("a\tb\tevidence\n0x401000\t0x402000\tbytes\n0x401100\t0x402000\tbytes\n0x401200\t0x402200\tbytes\n", "p").unwrap();
+        assert_eq!(pairs[&0x401100], 0x402000);
+        let map: HashMap<u32, &str> = [(0x401000, "first"), (0x401100, "second"), (0x401200, "third"), (0x401300, "unpaired")].into();
+        let (out, dropped) = carry(&map, &pairs);
+        assert_eq!(out[&0x402000], "first", "the lowest key wins");
+        assert_eq!(out[&0x402200], "third");
+        assert_eq!(dropped, 1);
+    }
+
+    #[test]
+    fn a_luareg_row_names_the_slot_it_expects() {
+        let rows = parse_luareg_slots("table\tnamespace\tindex\tname\tfunction\n0x00b923a8\t\t2\tByte.Name\t0x00863860\n", "t").unwrap();
+        assert_eq!(rows, vec![(0xb923a8 + 8 * 2 + 4, 0x863860, "Name".to_string())]);
     }
 
     #[test]
