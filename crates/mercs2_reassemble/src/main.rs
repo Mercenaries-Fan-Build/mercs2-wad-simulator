@@ -60,6 +60,10 @@ struct Args {
     /// The image's Ghidra functions export (default: <corpus>/output/_ghidra_exports/pc-v10.functions.jsonl)
     #[arg(long)]
     functions: Option<PathBuf>,
+    /// The image's slot inventory (`exemap slots`; default: <corpus>/output/_exemap_exports/<image_id>.slots.tsv),
+    /// read for the tables `data/function_tables.tsv` declares for the image.
+    #[arg(long)]
+    slots: Option<PathBuf>,
     /// Output directory (default: <corpus>/output/engine_reassembled). Written beside it first and
     /// swapped in when the run is complete; a failed run leaves the previous directory as it was.
     #[arg(long)]
@@ -82,6 +86,92 @@ struct Func {
     caller_addrs: Vec<u32>, // caller FUNCTION addresses (call sites no function holds are left out)
     callees: Vec<u32>,      // direct call targets that are addresses (calls through imports/slots are not)
     body: String,           // decompiled text, or a one-line note when the decompiler failed
+}
+
+/// The reviewed tables of function pointers whose entries get a label of their own (`data/function_tables.tsv`).
+const FUNCTION_TABLES: &str = include_str!("../data/function_tables.tsv");
+
+/// One such table: the address range of its slots and what its entries are.
+#[derive(Debug, PartialEq, Eq)]
+struct FnTable {
+    start: u32,
+    end: u32,
+    label: String,
+    what: String,
+}
+
+/// The tables declared for `image`. Columns: image, start, end, label, what, evidence (every cell
+/// non-empty; `start` and `end` are `0x` addresses, `end` exclusive; ranges of one image do not overlap).
+fn parse_tables(text: &str, image: &str) -> Result<Vec<FnTable>, String> {
+    let mut out: Vec<FnTable> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let n = i + 1;
+        if line.starts_with('#') || line.is_empty() {
+            continue;
+        }
+        let c: Vec<&str> = line.split('\t').collect();
+        if i == 0 || c[0] == "image" {
+            if c != ["image", "start", "end", "label", "what", "evidence"] {
+                return Err(format!("function_tables.tsv line {n}: header is not image, start, end, label, what, evidence"));
+            }
+            continue;
+        }
+        let [img, start, end, label, what, evidence] = c[..] else {
+            return Err(format!("function_tables.tsv line {n}: {} cells, not 6", c.len()));
+        };
+        if [img, start, end, label, what, evidence].iter().any(|s| s.is_empty()) {
+            return Err(format!("function_tables.tsv line {n}: an empty cell"));
+        }
+        if img != image {
+            continue;
+        }
+        let addr = |s: &str| u32::from_str_radix(s.strip_prefix("0x").unwrap_or(""), 16).map_err(|_| format!("function_tables.tsv line {n}: {s:?} is not a 0x address"));
+        let (start, end) = (addr(start)?, addr(end)?);
+        if start >= end || start % 4 != 0 || end % 4 != 0 {
+            return Err(format!("function_tables.tsv line {n}: {start:#x}..{end:#x} is not a range of 4-byte slots"));
+        }
+        if let Some(o) = out.iter().find(|o| start < o.end && o.start < end) {
+            return Err(format!("function_tables.tsv line {n}: overlaps the table {:#x}..{:#x}", o.start, o.end));
+        }
+        out.push(FnTable { start, end, label: label.to_string(), what: what.to_string() });
+    }
+    Ok(out)
+}
+
+/// The functions held by the declared tables: from the slot inventory (`exemap slots`: table, offset
+/// in bytes, kind, value), every `fn` slot whose address lies inside a declared table. A table is
+/// matched by the address of the slot, not by the inventory's own table start, because the inventory
+/// cuts a table at every slot that is not (yet) a function.
+fn held_by_tables(text: &str, tables: &[FnTable], what: &str) -> Result<HashMap<u32, usize>, String> {
+    let mut held: HashMap<u32, usize> = HashMap::new();
+    let mut slots_in = vec![0usize; tables.len()];
+    for (i, line) in text.lines().enumerate() {
+        let n = i + 1;
+        let at = |m: String| format!("{what} line {n}: {m}");
+        if i == 0 {
+            if line != "table\toffset\tkind\tvalue" {
+                return Err(at("header is not table, offset, kind, value".into()));
+            }
+            continue;
+        }
+        let c: Vec<&str> = line.split('\t').collect();
+        let [table, offset, kind, value] = c[..] else { return Err(at(format!("{} cells, not 4", c.len()))) };
+        if kind != "fn" {
+            continue;
+        }
+        let hex = |s: &str| u32::from_str_radix(s.strip_prefix("0x").unwrap_or(""), 16).map_err(|_| at(format!("{s:?} is not a 0x address")));
+        let slot = hex(table)?.wrapping_add(offset.parse::<u32>().map_err(|_| at(format!("offset {offset:?} is not a number")))?);
+        if let Some(t) = tables.iter().position(|t| t.start <= slot && slot < t.end) {
+            slots_in[t] += 1;
+            held.entry(hex(value)?).or_insert(t);
+        }
+    }
+    for (t, n) in tables.iter().zip(&slots_in) {
+        if *n == 0 {
+            return Err(format!("{what}: no function slot inside the {} table {:#x}..{:#x} (the inventory is for another export or image)", t.label, t.start, t.end));
+        }
+    }
+    Ok(held)
 }
 
 /// The PE sections that are SecuROM's own code and data, not the game's.
@@ -727,6 +817,28 @@ fn main() {
     let master_set: HashMap<u32, usize> =
         funcs.iter().enumerate().map(|(i, f)| (f.addr, i)).collect();
 
+    // 1-bis. function tables with a label of their own: function -> (label, note)
+    let tables = parse_tables(FUNCTION_TABLES, &info.image_id).unwrap_or_else(|e| panic!("{e}"));
+    let mut tabled: HashMap<u32, (String, String)> = HashMap::new();
+    if tables.is_empty() {
+        eprintln!("fn tables : none declared for {}", info.image_id);
+    } else {
+        let p = args.slots.clone().unwrap_or_else(|| root.join(format!("output/_exemap_exports/{}.slots.tsv", info.image_id)));
+        let text = fs::read_to_string(&p).unwrap_or_else(|e| panic!("read the slot inventory {}: {e}", p.display()));
+        let held = held_by_tables(&text, &tables, &p.display().to_string()).unwrap_or_else(|e| panic!("{e}"));
+        for (ti, t) in tables.iter().enumerate() {
+            let all = held.values().filter(|&&x| x == ti).count();
+            let mut n = 0;
+            for (f, _) in held.iter().filter(|(_, &x)| x == ti) {
+                if master_set.contains_key(f) {
+                    tabled.insert(*f, (t.label.clone(), format!("held by the table {:#010x}..{:#010x}: {}", t.start, t.end, t.what)));
+                    n += 1;
+                }
+            }
+            eprintln!("fn tables : {:#010x}..{:#010x} {:<12} {} functions held, {} of them in the master list", t.start, t.end, t.label, all, n);
+        }
+    }
+
     // 2. attribution hits ----------------------------------------------------
     let mut hits: HashMap<u32, Vec<Hit>> = HashMap::new();
 
@@ -1136,7 +1248,16 @@ fn main() {
     // 3-ter. classify the residue by address-locality + call-graph propagation.
     // Evidence-backed T1 functions are seeds; unlabeled functions inherit a *probable*
     // subsystem from their neighbours. Kept strictly separate from evidence (method field).
-    let inferred = classify_residue(&funcs, &primary, &master_set);
+    // A function with an evidence label keeps it and counts the table as one more source.
+    for (a, (label, _)) in &tabled {
+        if let Some(p) = primary.get_mut(a) {
+            if p.tier == 1 {
+                p.n_sources += 1;
+                p.evidence = Some(format!("{}; also held by the {} table", p.evidence.as_deref().unwrap_or("-"), label));
+            }
+        }
+    }
+    let inferred = classify_residue(&funcs, &primary, &master_set, &tabled);
     let inf_strong = inferred.values().filter(|i| i.method == "locality-strong").count();
     let inf_weak = inferred.values().filter(|i| i.method == "locality-weak").count();
     let inf_cg = inferred.values().filter(|i| i.method == "callgraph").count();
@@ -1285,6 +1406,7 @@ fn classify_residue(
     funcs: &[Func],
     primary: &HashMap<u32, Primary>,
     master_set: &HashMap<u32, usize>,
+    tabled: &HashMap<u32, (String, String)>,
 ) -> HashMap<u32, Inferred> {
     let n = funcs.len();
     // evidence seed system per function (canonical)
@@ -1293,7 +1415,9 @@ fn classify_residue(
     };
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by_key(|&i| funcs[i].addr);
-    let seed: Vec<Option<String>> = order.iter().map(|&i| ev_sys(funcs[i].addr)).collect();
+    // A table's entries lie in the order the linker laid the generated code out, not in the order of
+    // the systems they belong to, so an evidence label on one of them says nothing about its neighbours.
+    let seed: Vec<Option<String>> = order.iter().map(|&i| ev_sys(funcs[i].addr).filter(|_| !tabled.contains_key(&funcs[i].addr))).collect();
 
     // nearest previous / next evidence seed (system + its address)
     let mut prev: Vec<Option<(String, u32)>> = vec![None; n];
@@ -1316,10 +1440,21 @@ fn classify_residue(
     const GAP_WEAK: u32 = 0x2000; // 8 KB — a plausible same-region distance
     const GAP_STRONG: u32 = 0x8000; // both-sides-agree tolerates a larger run
     let mut inferred: HashMap<u32, Inferred> = HashMap::new();
+    // A function held by a declared table of function pointers (the compiler's static initializers)
+    // is that table's label, whatever its neighbours or callers are; only an evidence label stays.
+    for f in funcs {
+        if let Some((label, note)) = tabled.get(&f.addr) {
+            if ev_sys(f.addr).is_none() && !is_artifact(&f.body) {
+                inferred.insert(f.addr, Inferred { system: label.clone(), method: "table", note: note.clone() });
+            }
+        }
+    }
+    // Labels that carry no information about the code that calls them or lies beside them.
+    let quiet: HashSet<&str> = tabled.values().map(|(l, _)| l.as_str()).chain(["securom_drm"]).collect();
     // SecuROM's own sections hold no game subsystem: a function there without evidence is the DRM
     // layer by where it lies, whatever its neighbours or callers are labelled.
     for f in funcs {
-        if in_securom_block(f) && ev_sys(f.addr).is_none() && !is_artifact(&f.body) {
+        if in_securom_block(f) && ev_sys(f.addr).is_none() && !is_artifact(&f.body) && !inferred.contains_key(&f.addr) {
             inferred.insert(f.addr, Inferred {
                 system: "securom_drm".to_string(),
                 method: "securom-section",
@@ -1328,7 +1463,7 @@ fn classify_residue(
         }
     }
     for k in 0..n {
-        if seed[k].is_some() || is_artifact(&funcs[order[k]].body) || inferred.contains_key(&funcs[order[k]].addr) {
+        if ev_sys(funcs[order[k]].addr).is_some() || is_artifact(&funcs[order[k]].body) || inferred.contains_key(&funcs[order[k]].addr) {
             continue; // artifacts are not real functions — never infer a subsystem for them
         }
         let a = funcs[order[k]].addr;
@@ -1407,11 +1542,11 @@ fn classify_residue(
             if ev_sys(f.addr).is_some() || inferred.contains_key(&f.addr) || is_artifact(&f.body) {
                 continue;
             }
-            // The DRM layer does not vote: calls into it say nothing about the caller's subsystem.
+            // The DRM layer and the table labels do not vote: calls into them say nothing about the caller's subsystem.
             let mut votes: BTreeMap<String, usize> = BTreeMap::new();
             for &c in callees[i].iter().chain(callers[i].iter()) {
                 if let Some(s) = sys_of(c, &inferred) {
-                    if !is_utility_module(&s) && s != "securom_drm" {
+                    if !is_utility_module(&s) && !quiet.contains(s.as_str()) {
                         *votes.entry(s).or_insert(0) += 1;
                     }
                 }
@@ -2077,9 +2212,72 @@ mod tests {
     }
 
     fn classify(funcs: &[Func], seeds: &[(u32, &str)]) -> HashMap<u32, Inferred> {
+        classify_with(funcs, seeds, &[])
+    }
+
+    fn classify_with(funcs: &[Func], seeds: &[(u32, &str)], tabled: &[u32]) -> HashMap<u32, Inferred> {
         let primary: HashMap<u32, Primary> = seeds.iter().map(|(a, s)| (*a, evidence(s))).collect();
         let master: HashMap<u32, usize> = funcs.iter().enumerate().map(|(i, f)| (f.addr, i)).collect();
-        classify_residue(funcs, &primary, &master)
+        let tabled: HashMap<u32, (String, String)> = tabled.iter().map(|a| (*a, ("static_init".to_string(), "held by a table".to_string()))).collect();
+        classify_residue(funcs, &primary, &master, &tabled)
+    }
+
+    const TABLES: &str = "image\tstart\tend\tlabel\twhat\tevidence\npc-v10\t0x00b0569c\t0x00b0569c\tx\ty\tz\n";
+
+    #[test]
+    fn table_rows_are_checked() {
+        let ok = "image\tstart\tend\tlabel\twhat\tevidence\npc-v10\t0x00b00000\t0x00b00010\tstatic_init\tw\te\npc-v11\t0x00b00004\t0x00b00008\tother\tw\te\n";
+        let t = parse_tables(ok, "pc-v10").unwrap();
+        assert_eq!(t, vec![FnTable { start: 0xb0_0000, end: 0xb0_0010, label: "static_init".into(), what: "w".into() }]);
+        assert!(parse_tables(ok, "ps3-v100").unwrap().is_empty());
+        assert!(parse_tables(TABLES, "pc-v10").unwrap_err().contains("range"));
+        let overlap = format!("{ok}pc-v10\t0x00b00008\t0x00b00020\ta\tw\te\n");
+        assert!(parse_tables(&overlap, "pc-v10").unwrap_err().contains("overlaps"));
+        assert!(parse_tables("image\tstart\n", "pc-v10").unwrap_err().contains("header"));
+        assert!(parse_tables("image\tstart\tend\tlabel\twhat\tevidence\npc-v10\t0x1000\t0x1010\tl\t\te\n", "pc-v10").unwrap_err().contains("empty"));
+        // the shipped table parses for the image it names
+        assert_eq!(parse_tables(FUNCTION_TABLES, "pc-v10").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn slots_are_held_by_the_address_of_the_slot() {
+        let t = parse_tables("image\tstart\tend\tlabel\twhat\tevidence\npc-v10\t0x00b00000\t0x00b00010\tstatic_init\tw\te\n", "pc-v10").unwrap();
+        // two inventory tables cut where a slot was not a function; a slot outside, a non-function row
+        let inv = "table\toffset\tkind\tvalue\n0x00affff8\t8\tfn\t0x00401000\n0x00affff8\t12\tfn\t0x00401010\n0x00b00008\t0\tfn\t0x00401020\n0x00b00008\t4\tobj\t0x00401030\n0x00b00008\t8\tfn\t0x00401040\n";
+        let held = held_by_tables(inv, &t, "inv").unwrap();
+        let mut got: Vec<u32> = held.keys().copied().collect();
+        got.sort();
+        assert_eq!(got, vec![0x401000, 0x401010, 0x401020]);
+        // an inventory with nothing inside the table is for another export: loud
+        assert!(held_by_tables("table\toffset\tkind\tvalue\n0x00a00000\t0\tfn\t0x00401000\n", &t, "inv").unwrap_err().contains("no function slot"));
+        assert!(held_by_tables("a\tb\n", &t, "inv").unwrap_err().contains("header"));
+    }
+
+    #[test]
+    fn table_label_replaces_inference_keeps_evidence_and_does_not_spread() {
+        // 0x401000 player (evidence), 0x401020 an initializer beside it, 0x401040 an initializer with its own evidence
+        // label, 0x401060 an ordinary function between initializers.
+        let funcs = [
+            func(0x0040_1000, ".text", &[]),
+            func(0x0040_1020, ".text", &[]),
+            func(0x0040_1040, ".text", &[]),
+            func(0x0040_1060, ".text", &[]),
+            func(0x0040_1080, ".text", &[]),
+            // far from every anchor, calls the initializer twice
+            func(0x0090_0000, ".text", &[0x0040_1020, 0x0040_1020]),
+        ];
+        let seeds = [(0x0040_1000, "player"), (0x0040_1040, "audio"), (0x0040_1080, "player")];
+        let plain = classify_with(&funcs, &seeds, &[]);
+        assert_eq!(plain[&0x0040_1020].system, "player"); // the smear
+        let inf = classify_with(&funcs, &seeds, &[0x0040_1020, 0x0040_1040]);
+        assert_eq!((inf[&0x0040_1020].system.as_str(), inf[&0x0040_1020].method), ("static_init", "table"));
+        assert!(!inf.contains_key(&0x0040_1040)); // evidence stays: no inferred label at all
+        // two calls into the initializer do not make the caller one (the label does not vote), and an
+        // initializer's evidence label is not an anchor: 0x401060 takes the label of the anchors on
+        // both sides of the run, not "audio" from the initializer beside it
+        assert!(!inf.contains_key(&0x0090_0000));
+        assert_eq!(inf[&0x0040_1060].system, "player");
+        assert_eq!(plain[&0x0040_1060].system, "audio");
     }
 
     /// Propagation votes were counted in a `HashMap` whose order changes from one map to the next, so
