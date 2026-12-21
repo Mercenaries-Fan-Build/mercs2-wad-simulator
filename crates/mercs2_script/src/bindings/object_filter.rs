@@ -108,10 +108,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         lua.create_function(move |_, f: Guid| Ok(h.borrow().object_filter_coop_player_guid(f.raw()).map(Guid).unwrap_or(Guid::NONE)))?,
     )?;
 
-    // Filter-graph association/relation edges → recorded ObjectFilter commands (the filter-graph
-    // relation model consumes them).
+    // Filter-graph association/relation edges → recorded ObjectFilter commands; nothing reads them.
     super::record_all(&mut b, lua, host, "ObjectFilter", &[
-        "SetAssociation", "ClearAssociation", "SetRelation", "ClearRelation",
+        ("SetAssociation", 0x005F7390), ("ClearAssociation", 0x005F7460), ("SetRelation", 0x005F74E0), ("ClearRelation", 0x005F7650),
     ])?;
 
     b.install_global(GLOBAL)
