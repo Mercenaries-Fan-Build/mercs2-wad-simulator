@@ -433,28 +433,28 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("DisablePhysics", lua.create_function(move |_, guid: Guid| Ok(h.borrow_mut().object_set_physics_enabled(guid.raw(), false).then_some(true)))?)?;
 
-    // --- animation / winch / cargo / impulse / disposer / accel actions → recorded object commands
-    // the anim/physics/winch runtime drains (verb + args = the requested action). ---
+    // --- animation / gate / impulse / disposer / accel actions → recorded object commands; no
+    // runtime reads them. ---
     super::record_all(&mut b, lua, host, "Object", &[
-        "SetPositionToObject",
-        "PlayAnimation",
-        "StopAnimation",
-        "StopAnimationChannel",
-        "StopAllAnimation",
-        "PlayMaterialAnimation",
-        "StopMaterialAnimation",
-        "OpenGate",
-        "CloseGate",
-        "ApplyImpulse",
-        "ApplyPointImpulse",
-        "ApplyAngularImpulse",
-        "QueueAcceleration",
-        "BeginQueuedAcceleration",
-        "AddQualityRef",
-        "RemoveQualityRef",
-        "AddToDisposer",
-        "RemoveFromDisposer",
-        "RevertHibernationDistance",
+        ("SetPositionToObject", 0x005CCFF0),
+        ("PlayAnimation", 0x005D0BD0),
+        ("StopAnimation", 0x005D0DF0),
+        ("StopAnimationChannel", 0x005D0EE0),
+        ("StopAllAnimation", 0x005D0FD0),
+        ("PlayMaterialAnimation", 0x005D1660),
+        ("StopMaterialAnimation", 0x005D17F0),
+        ("OpenGate", 0x005D18E0),
+        ("CloseGate", 0x005D19E0),
+        ("ApplyImpulse", 0x005CFEE0),
+        ("ApplyPointImpulse", 0x005D0060),
+        ("ApplyAngularImpulse", 0x005D0230),
+        ("QueueAcceleration", 0x005D2480),
+        ("BeginQueuedAcceleration", 0x005D2700),
+        ("AddQualityRef", 0x005D1B00),
+        ("RemoveQualityRef", 0x005D1C70),
+        ("AddToDisposer", 0x005D2900),
+        ("RemoveFromDisposer", 0x005D29F0),
+        ("RevertHibernationDistance", 0x005CF600),
     ])?;
 
     b.install_global(GLOBAL)
