@@ -336,7 +336,7 @@ pub struct Anchor {
 
 impl Anchor {
     /// `0x559EF0`: a place is out of bounds.
-    fn forbids(&self, at: Vec3) -> bool {
+    pub fn forbids(&self, at: Vec3) -> bool {
         self.dist <= MOVES_AT_ALL || (self.pos - at).with_y(0.0).length_squared() > self.dist * self.dist
     }
 }
