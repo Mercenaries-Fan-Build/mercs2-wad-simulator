@@ -499,6 +499,18 @@ impl Scan {
     /// 0x2000 bytes (`.text` also holds data tables, where no function of the export lies). The export's own `.text` function
     /// starts are measured against this rule by [`Scan::start_rule_recall`].
     pub fn looks_like_start(&self, a: u32) -> bool {
+        self.start_shape(a) && self.near_start(a, &BTreeSet::new())
+    }
+
+    /// An export function, or an address of `extra` (code the walk has reached), starts within 0x2000 bytes of `a`.
+    pub fn near_start(&self, a: u32, extra: &BTreeSet<u32>) -> bool {
+        let r = a.saturating_sub(0x2000)..=a.saturating_add(0x2000);
+        self.starts.range(r.clone()).next().is_some() || extra.range(r).next().is_some()
+    }
+
+    /// [`Scan::looks_like_start`] without the distance to a function: in `.text`, 16-aligned, after padding or a
+    /// `ret`, not the head of a pointer table, and the instruction there decodes.
+    pub fn start_shape(&self, a: u32) -> bool {
         if !self.in_text(a) || !a.is_multiple_of(16) || !self.in_text(a - 3) {
             return false;
         }
@@ -515,7 +527,7 @@ impl Scan {
         let Some(bytes) = self.code.slice(a, 15) else { return false };
         let mut d = Decoder::with_ip(32, bytes, a as u64, DecoderOptions::NONE);
         let i = d.decode();
-        after_end && !i.is_invalid() && self.starts.range(a.saturating_sub(0x2000)..=a.saturating_add(0x2000)).next().is_some()
+        after_end && !i.is_invalid()
     }
 
     /// The code at `a` is a SecuROM stub, not a function body: `push imm32; call rel32` (a first-call stub) or
