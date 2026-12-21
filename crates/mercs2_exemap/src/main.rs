@@ -26,7 +26,7 @@
 //! exemap binding-args <image_id> --functions <jsonl> --luareg <tsv> --out <tsv>
 //! exemap port-index --crates <dir> --functions <jsonl> --image <exe> --out <tsv>
 //! exemap port-diff --base <tsv> --tip <tsv> [--accepted <tsv>] --out <tsv>
-//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --census <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> --probe <mercs2_probe> --dump <dmp>... --out <tsv> --holes <tsv>
+//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --census <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> --probe <mercs2_probe> --dump <dmp>... --out <tsv> --holes <tsv> --residue <tsv> --frontier <tsv> --control <tsv> [--body-cache <dir>] [--object-cap <bytes>]
 //! ```
 //!
 //! `reach` walks the image from its entry point and the bindings the shipped scripts look up, and
@@ -443,6 +443,27 @@ struct ReachArgs {
     /// The holes (functions a capture ran that the walk did not reach), one row each.
     #[arg(long)]
     holes: PathBuf,
+    /// The functions no walk reached whose address is held in the bytes, one row each, with what holds them.
+    #[arg(long)]
+    residue: PathBuf,
+    /// The nodes of the unreached graph that nothing points at (functions and data objects), one row each,
+    /// with how many unreached functions lie below them.
+    #[arg(long)]
+    frontier: PathBuf,
+    /// The functions nothing in the image references, one row each, with whether the walk reached them.
+    #[arg(long)]
+    control: PathBuf,
+    /// A directory where the `dump-disasm` listing of each address read is kept, so a rerun reads only
+    /// addresses it has not read before.
+    #[arg(long)]
+    body_cache: Option<PathBuf>,
+    /// Diagnostic: do not follow a code address that is no function of the export (`*-code` edges), to measure
+    /// what those edges add.
+    #[arg(long)]
+    no_code_pointers: bool,
+    /// The longest a data object runs when no named address follows it, in bytes.
+    #[arg(long, default_value_t = 65536)]
+    object_cap: u32,
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), ExitCode> {
@@ -1403,7 +1424,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("out        -> {}", out.display());
         }
         Command::Reach(args) => {
-            let ReachArgs { functions, image, rtti, luareg, links, census, tables, port_index, classification, systems, runs, probe, dump, out, holes } = *args;
+            let ReachArgs { functions, image, rtti, luareg, links, census, tables, port_index, classification, systems, runs, probe, dump, out, holes, residue, frontier, control, body_cache, no_code_pointers, object_cap } = *args;
             use mercs2_exemap::reach;
             use std::collections::{BTreeMap, BTreeSet};
             let fail = |e: mercs2_exemap::Error| {
@@ -1437,7 +1458,18 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 luareg: luareg_fns.iter().copied().collect(),
                 functions: functions_map,
                 roots: Vec::new(),
+                scan: None,
             };
+            {
+                let starts: BTreeSet<u32> = inp.functions.keys().copied().collect();
+                let text_funcs: Vec<u32> = inp.functions.values().filter(|f| f.block == ".text").map(|f| f.va).collect();
+                let boundaries: Vec<u32> = inp.vtables.keys().flat_map(|v| [*v, v.wrapping_sub(4)]).collect();
+                let started = std::time::Instant::now();
+                let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap);
+                scan.code_pointers = !no_code_pointers;
+                eprintln!("scan: {} .text functions decoded, {} named data addresses, {}s", scan.ops.len(), scan.data.named.len(), started.elapsed().as_secs());
+                inp.scan = Some(std::rc::Rc::new(scan));
+            }
             // The entry point may be inside a function.
             let entry_fn = inp.functions.range(..=entry).next_back().filter(|(v, f)| entry < **v + f.size.max(1)).map(|(v, _)| *v);
             match entry_fn {
@@ -1455,7 +1487,40 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             inp.roots.extend(binding_roots);
             // Bodies read from the dumps with `mercs2_probe dump-disasm`; a probe that fails stops the run.
             let export_starts: std::collections::HashSet<u32> = inp.functions.keys().copied().collect();
-            let read_body = |va: u32| -> Result<Option<Vec<u32>>, String> {
+            // The listings are kept in `--body-cache` (one file per address; the dumps they were read from are
+            // recorded in `dumps.txt` there, and a different list is an error), so a rerun reads only new addresses.
+            if let Some(dir) = &body_cache {
+                std::fs::create_dir_all(dir).map_err(|e| fail(mercs2_exemap::Error::new(format!("cannot create {}: {e}", dir.display()))))?;
+                let want: String = dump.iter().map(|d| format!("{}\n", d.display())).collect();
+                let manifest = dir.join("dumps.txt");
+                match std::fs::read_to_string(&manifest) {
+                    Ok(have) if have == want => {}
+                    Ok(_) => return Err(fail(mercs2_exemap::Error::new(format!("{} was made from other dumps than --dump gives", dir.display())))),
+                    Err(_) => write(&manifest, want.as_bytes())?,
+                }
+            }
+            let read_body = |va: u32| -> Result<Option<reach::Body>, String> {
+                let cached = body_cache.as_ref().map(|d| d.join(format!("{va:08x}.txt")));
+                if let Some(Ok(t)) = cached.as_ref().map(std::fs::read_to_string) {
+                    if t == "none" {
+                        return Ok(None);
+                    }
+                    let (calls, jumps, returns) = reach::listing_edges(&t);
+                    let mut edges = calls;
+                    for a in jumps.into_iter().filter(|j| export_starts.contains(&j.0)).chain(returns) {
+                        if !edges.iter().any(|e| e.0 == a.0) {
+                            edges.push(a);
+                        }
+                    }
+                    let values = mercs2_exemap::reachscan::listing_operands(&t, &|a| reach::in_image(a));
+                    return Ok(Some(reach::Body { edges, values }));
+                }
+                let keep = |s: &str| -> Result<(), String> {
+                    match &cached {
+                        Some(p) => std::fs::write(p, s).map_err(|e| format!("cannot write {}: {e}", p.display())),
+                        None => Ok(()),
+                    }
+                };
                 for d in &dump {
                     let run = std::process::Command::new(&probe)
                         .arg("dump-disasm")
@@ -1475,21 +1540,24 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                     if after_head.next().is_some_and(|l| l.trim() == "(not captured)") {
                         continue;
                     }
+                    keep(&text)?;
                     let (calls, jumps, returns) = reach::listing_edges(&text);
                     let mut edges = calls;
-                    for a in jumps.into_iter().filter(|j| export_starts.contains(j)).chain(returns) {
-                        if !edges.contains(&a) {
+                    for a in jumps.into_iter().filter(|j| export_starts.contains(&j.0)).chain(returns) {
+                        if !edges.iter().any(|e| e.0 == a.0) {
                             edges.push(a);
                         }
                     }
-                    return Ok(Some(edges));
+                    let values = mercs2_exemap::reachscan::listing_operands(&text, &|a| reach::in_image(a));
+                    return Ok(Some(reach::Body { edges, values }));
                 }
+                keep("none")?;
                 Ok(None)
             };
             // Each probe call opens a dump (seconds), so the walk runs against a cache and the addresses it
             // asked for and did not find are read concurrently, then it runs again, until it asks for nothing new.
-            let mut cache: std::collections::HashMap<u32, Option<Vec<u32>>> = std::collections::HashMap::new();
-            let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 6);
+            let mut cache: std::collections::HashMap<u32, Option<reach::Body>> = std::collections::HashMap::new();
+            let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 16);
             let (o, waves) = {
                 let mut waves = 0;
                 loop {
@@ -1509,7 +1577,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                     let next = std::sync::atomic::AtomicUsize::new(0);
                     let done = std::sync::atomic::AtomicUsize::new(0);
                     let started = std::time::Instant::now();
-                    type Read = (u32, Result<Option<Vec<u32>>, String>);
+                    type Read = (u32, Result<Option<reach::Body>, String>);
                     let got: std::sync::Mutex<Vec<Read>> = std::sync::Mutex::new(Vec::new());
                     std::thread::scope(|s| {
                         for _ in 0..workers {
@@ -1571,6 +1639,32 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("== walk evidence");
             println!("vtables {} live {}; class tokens with no rtti class {}; vftable_<addr> tokens with no vtable {}", inp.vtables.len(), o.live_vtables.len(), o.unknown_class_refs.len(), o.unknown_addr_refs.len());
             println!("walked functions with no decomp {}; unresolved (? / *stack:) calls {}; *0x calls no slot explains {}", o.no_decomp_reached, o.unresolved_calls, o.unresolved_indirect);
+            println!("decoder: instructions that did not decode {}; switch tables read {}; export callees the decoder lacks {}; code addresses named that start no function {}", o.decode_invalid, o.switch_tables, o.export_only_calls, o.code_values_not_starts);
+            if let Some(sc) = inp.scan.as_deref() {
+                let starts: BTreeSet<u32> = inp.functions.keys().copied().collect();
+                let (n, k) = sc.start_rule_recall(&starts);
+                println!("start rule (16-aligned, after padding or ret, decodes): {k} of {n} export .text function starts satisfy it");
+            }
+            if let Some(sc) = inp.scan.as_deref() {
+                let call_targets: std::collections::HashSet<u32> = sc.ops.values().chain(o.external_ops.values()).flat_map(|x| x.calls.iter().chain(&x.jumps).map(|e| e.1)).collect();
+                let mut by_kind: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+                for (va, r) in &o.external {
+                    let kind = r.via.split(' ').next().unwrap_or("").to_string();
+                    if kind.ends_with("-code") {
+                        let e = by_kind.entry(kind).or_default();
+                        e.0 += 1;
+                        if call_targets.contains(va) {
+                            e.1 += 1;
+                        }
+                    }
+                }
+                let exp_calls = inp.functions.keys().filter(|v| sc.in_text(**v) && call_targets.contains(v)).count();
+                let exp_text = inp.functions.keys().filter(|v| sc.in_text(**v)).count();
+                println!("code addresses accepted by the start rule, by edge (addresses, also a decoded call/jmp target): {by_kind:?}; export .text starts that are a decoded call/jmp target: {exp_calls} of {exp_text}");
+            }
+            let fi: Vec<u32> = inp.scan.as_ref().map(|s| s.funcinfos.clone()).unwrap_or_default();
+            let fi_live = fi.iter().filter(|a| o.live_objects.keys().any(|k| k == *a) || o.live_objects.range(..=**a).next_back().is_some_and(|(k, _)| **a - k < object_cap)).count();
+            println!("data: live objects {}; FuncInfo magics in data {} (in or at a live object {}); FuncInfo chains walked {}; object cap {object_cap} bytes", o.live_objects.len(), fi.len(), fi_live, o.eh_funcinfo);
             let reached_by_root: BTreeMap<&str, usize> = o.class.values().filter_map(|c| if let reach::Class::Reached(r) = c { Some(if r.root == "entry" { "entry" } else { "lua" }) } else { None }).fold(BTreeMap::new(), |mut m, k| { *m.entry(k).or_default() += 1; m });
             println!("reached by first root: {reached_by_root:?}");
             let mut vias: BTreeMap<String, usize> = BTreeMap::new();
@@ -1628,9 +1722,9 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             }
             let ran = hits.values().filter(|c| **c > 0).count();
             let hs = reach::holes(&inp, &o, &hits);
-            let mut t = String::from("va\tname\tcalls\tclass\tcause\thead\twhat_would_reach_it\n");
+            let mut t = String::from("va\tname\tcalls\tclass\tcause\thead\twhat_would_reach_it\tbytes\n");
             for h in &hs {
-                t.push_str(&format!("0x{:08x}\t{}\t{}\t{}\t{}\t{}\t{}\n", h.va, h.name, h.calls, h.class.unwrap_or("not-a-function"), h.cause, h.head, h.what_would_reach_it));
+                t.push_str(&format!("0x{:08x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", h.va, h.name, h.calls, h.class.unwrap_or("not-a-function"), h.cause, h.head, h.what_would_reach_it, h.bytes));
             }
             let mut by_cause: BTreeMap<&str, usize> = BTreeMap::new();
             for h in &hs {
@@ -1639,8 +1733,55 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("holes by cause {by_cause:?}");
             write(&holes, t.as_bytes())?;
             println!("hits files {}; addresses with calls above 0: {ran}; holes {} (heads {})", files.len(), hs.len(), hs.iter().filter(|h| h.head).count());
+            println!("== residue (unreached functions a decoded call, operand or data dword holds)");
+            let rs = reach::residue(&inp, &o);
+            let mut rt = String::from("va\tblock\tclass\tcause\tholders\n");
+            let mut by_res: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+            for r in &rs {
+                rt.push_str(&format!("0x{:08x}\t{}\t{}\t{}\t{}\n", r.va, r.block, r.class, r.cause, r.holders));
+                *by_res.entry((r.block.as_str(), r.cause.as_str())).or_default() += 1;
+            }
+            write(&residue, rt.as_bytes())?;
+            for ((b, c), k) in &by_res {
+                println!("residue\t{b}\t{c}\t{k}");
+            }
+            println!("residue rows {}", rs.len());
+            let (nf_counts, nf_sample) = reach::nofunction_sites(&inp, &o);
+            println!("export caller sites in no function: {nf_counts:?}");
+            println!("  first not-decoded-in-reached-function (site, callee, nearest function): {nf_sample:x?}");
+            println!("== frontier (nodes of the unreached graph nothing points at)");
+            let (heads, orphans) = reach::frontier(&inp, &o);
+            let mut ft = String::from("kind\tva\tplace\tfunctions_below\n");
+            let mut by_head: BTreeMap<(&str, &str), (usize, usize)> = BTreeMap::new();
+            for h in &heads {
+                ft.push_str(&format!("{}\t0x{:08x}\t{}\t{}\n", h.kind, h.va, h.place, h.below));
+                let e = by_head.entry((h.kind, h.place.as_str())).or_default();
+                e.0 += 1;
+                e.1 += h.below;
+            }
+            write(&frontier, ft.as_bytes())?;
+            for ((k, p), (n, b)) in &by_head {
+                println!("head\t{k}\t{p}\t{n}\tbelow-sum {b}");
+            }
+            println!("heads {}; unreached functions in a cycle no head enters {orphans}", heads.len());
+            println!("== control (functions nothing in the image references)");
+            let ctl = reach::unreferenced_control(&inp, &o);
+            let mut ct = String::from("va\tblock\tclass\troot\tvia\n");
+            let mut by_ctl: BTreeMap<(String, bool), usize> = BTreeMap::new();
+            for va in &ctl {
+                let (root, via, reached_it) = match &o.class[va] {
+                    reach::Class::Reached(r) => (r.root.clone(), r.via.clone(), true),
+                    _ => ("-".to_string(), "-".to_string(), false),
+                };
+                ct.push_str(&format!("0x{va:08x}\t{}\t{}\t{root}\t{via}\n", inp.functions[va].block, o.class[va].name()));
+                *by_ctl.entry((inp.functions[va].block.clone(), reached_it)).or_default() += 1;
+            }
+            write(&control, ct.as_bytes())?;
+            println!("control functions {} ({:?} by (block, reached))", ctl.len(), by_ctl);
             println!("out        -> {}", out.display());
             println!("holes      -> {}", holes.display());
+            println!("residue    -> {}", residue.display());
+            println!("control    -> {}", control.display());
         }
         Command::PortDiff { base, tip, accepted, out } => {
             use mercs2_exemap::portdiff;
