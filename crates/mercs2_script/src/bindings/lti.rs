@@ -93,20 +93,20 @@ pub const REQUIRED: &[Required] = &[
 pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let mut b = NsBuilder::new(lua)?;
     // The options-menu / shell-state navigation surface (video/input/joystick/profile/precache) →
-    // recorded LTI commands the shell state machine drains (menu transitions + applied settings).
+    // recorded LTI commands; nothing reads them.
     super::record_all(&mut b, lua, host, "Lti", &[
-        "LTIMovieStart",
-        "LTIMovieStop",
-        "LTIMoviePause",
-        "LTIMovieResume",
-        "LTIProfileEnter",
-        "LTIProfileExit",
-        "LTIPrecacheDone",
-        "LTIPrecacheSmokeDone",
-        "LTIChoseOnline",
-        "LTIGetDateFormat",
-        "LTICamera",
-        "LTIupdateSupportQuickSlot",
+        ("LTIMovieStart", super::NO_OP_BODY),
+        ("LTIMovieStop", 0x005C05A0),
+        ("LTIMoviePause", 0x005C0600),
+        ("LTIMovieResume", 0x005C0660),
+        ("LTIProfileEnter", 0x005C3780),
+        ("LTIProfileExit", 0x005C37A0),
+        ("LTIPrecacheDone", 0x005C37C0),
+        ("LTIPrecacheSmokeDone", 0x005C37D0),
+        ("LTIChoseOnline", 0x005C5800),
+        ("LTIGetDateFormat", 0x005C5840),
+        ("LTICamera", 0x005C58B0),
+        ("LTIupdateSupportQuickSlot", super::NO_OP_BODY),
     ])?;
     // `FUN_005C36D0`: hands the shell's movie the press-start line.
     let h = host.clone();
