@@ -1496,11 +1496,15 @@ pub fn seeds(inp: &Inputs, out: &Outcome, refused: &BTreeMap<u32, String>) -> Ve
         }
         None
     };
+    let cond = crate::reachcheck::conditional_targets(sc.ops.iter().chain(out.external_ops.iter()));
     for (&va, r) in &out.external {
         if !sc.in_text(va) {
             continue;
         }
-        let kind = r.via.split(' ').next().unwrap_or("").to_string();
+        let mut kind = r.via.split(' ').next().unwrap_or("").to_string();
+        if kind == "jmp" && crate::reachcheck::is_id_stub(sc, va) {
+            kind = "securom-id-stub".to_string();
+        }
         let prev = sc.code.slice(va - 1, 1).and_then(|b| b.first().copied()).unwrap_or(0);
         let two = sc.code.slice(va - 3, 1).and_then(|b| b.first().copied()).unwrap_or(0);
         let preceded = match prev {
@@ -1515,13 +1519,17 @@ pub fn seeds(inp: &Inputs, out: &Outcome, refused: &BTreeMap<u32, String>) -> Ve
         let before = nearest.map_or("-".to_string(), |(f, g)| format!("0x{f:08x} +0x{:x}", va - f) + &format!(" (size {})", g.size));
         let inside = nearest.filter(|(f, g)| va < **f + g.size).map(|(f, _)| *f).or_else(|| inside_decoded(va));
         let kind_ok = SEED_KINDS.contains(&kind.as_str());
+        let flaw = if kind_ok { crate::reachcheck::start_flaw(sc, va, &kind, None, &cond) } else { None };
         let code_kind = kind.ends_with("-code");
         let not_listed = if !kind_ok {
             match kind.as_str() {
                 "body" => "body: a return address inside a moved body",
                 "slot-body" => "slot-body: the live Ghidra sample found no instruction at either address",
+                "securom-id-stub" => "securom-id-stub: `mov [var], id; jmp <securom>`, a code entry and no game function",
                 _ => "kind",
             }
+        } else if let Some(f) = &flaw {
+            f.rule
         } else if !matches!(ends, "ret" | "jmp") {
             "does not decode to a ret or jmp"
         } else if code_kind && ends != "ret" {
