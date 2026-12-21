@@ -1325,6 +1325,36 @@ pub fn set_weapons_enabled(world: &mut World, holder: Entity, on: bool) -> Optio
     Some(true)
 }
 
+/// `Human.SetFireLock(uChar, bLock)` → `0x529D50`: when the fire-lock bit (`+0x2C & 0x10`) changes and the lock goes
+/// on with a weapon in use (`+0x20`), `release` runs on that weapon first (`0x51DFA0(weapon, [0xDFDB5C], 0)`); then
+/// the bit takes `on`. `None` for a character with no `RuntimeInventory`.
+pub fn set_fire_lock(
+    world: &mut World,
+    holder: Entity,
+    on: bool,
+    release: impl FnOnce(&World, Entity) -> Result<(), String>,
+) -> Option<Result<(), String>> {
+    let (flags, in_use) = {
+        let inv = world.get::<&RuntimeInventory>(holder).ok()?;
+        (inv.flags.0, inv.weapon_in_use)
+    };
+    if (flags & InventoryFlags::FIRE_LOCKED != 0) == on {
+        return Some(Ok(()));
+    }
+    if let (true, Some(weapon)) = (on, in_use) {
+        if let Err(e) = release(world, weapon) {
+            return Some(Err(e));
+        }
+    }
+    let mut inv = world.get::<&mut RuntimeInventory>(holder).ok()?;
+    if on {
+        inv.flags.0 |= InventoryFlags::FIRE_LOCKED;
+    } else {
+        inv.flags.0 &= !InventoryFlags::FIRE_LOCKED;
+    }
+    Some(Ok(()))
+}
+
 /// Gate site 2 (`FUN_0051C140`) — the weapon-visibility tick. A locked human's visibility does not
 /// advance.
 pub fn weapon_visibility_tick(world: &mut World, holder: Entity) -> bool {
