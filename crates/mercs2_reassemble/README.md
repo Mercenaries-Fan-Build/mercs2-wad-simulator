@@ -38,6 +38,7 @@ confidence, then `.json` over `.md`) and a tier:
 | `output/_ghidra/func_class_map.csv` (from `ExportFuncClass.java`) | Ghidra RTTI class → subsystem (`hkp*`→physics, `hka*`/`hkb*`→animation, `GFx*`→scaleform, D3D/DSOUND/DINPUT/WS2_32→render/audio/input/networking, …) |
 | `output/_ghidra/fid_matches.csv` (from `FidApplyExport.java`) | FID byte-signature library matches → real names + CRT/C++-runtime/networking bucket |
 | `mods/lua_trace_asi/reference/binding_map.json` | `luaL_Reg` entries → real Lua cfunc names, `scripting_host_binding` (`cfunc_rva` is an RVA: the image base is added) |
+| `data/function_tables.tsv` + `output/_exemap_exports/<image_id>.slots.tsv` (`--slots`) | tables of function pointers that get a label of their own: the reviewed table names an address range, its label and the evidence (pc-v10: the CRT initializer list `0x00b0569c..0x00b11aac`, walked by `initterm` in `___tmainCRTStartup`, label `static_init`); the slot inventory says which function each slot holds, matched by the slot's address. A function with an evidence label keeps it and gains a source; every other held function is inferred as the table's label (`method=table`) |
 | recovered symbol names | a function literally named `strlen` *is* the CRT — identity, not inference. Buckets: `crt`, `cpp_runtime`, `havok`, `scaleform_gfx` |
 | in-body binary signals | string-labels / imports / class-refs in the decompiled body vote for a subsystem. A decisive vote (top ≥3 hits and ≥2× the runner-up) is promoted to T1/med. One `FESL` reference alone ⇒ `networking` |
 | everything else under `docs/`, `mods/`, and `--extra-refs` | T2 "merely referenced" scrape |
@@ -47,9 +48,10 @@ evidence: address-locality (an unlabeled function inherits the subsystem of the 
 bracketing it — both sides agreeing within 0x8000 = `locality-strong`, nearest anchor within 0x2000
 = `locality-weak`), then call-graph majority propagation (≥2 neighbour votes, iterated up to 4
 passes), then a `securom_drm` region label for anything at/above `0x01000000` with no other signal.
-Functions in SecuROM's own sections (`Stext`, `Sitext`, `Sdata`, `Srdata`) without an evidence label
-are `securom_drm` (`securom-section`) before any of this runs, and the `securom_drm` label does not
-vote in propagation. Moved game code in `.securom` is labelled like `.text`. Equal votes, equal
+Functions held by a declared table (above) take the table's label, and functions in SecuROM's own
+sections (`Stext`, `Sitext`, `Sdata`, `Srdata`) without an evidence label are `securom_drm`
+(`securom-section`), before any of this runs. Neither label votes in propagation, and an evidence
+label on a table-held function is not a locality anchor (the entries lie in link order, not by system). Moved game code in `.securom` is labelled like `.text`. Equal votes, equal
 signal counts and equal-ranked citations resolve the same way on every run (alphabetically first
 subsystem; last source in file-name order). Ghidra bad-disassembly artifacts (`halt_baddata` /
 `Bad instruction` in the body) are never inferred.
@@ -112,6 +114,9 @@ tier1/tier2/tier3 headline) is written to stderr.
   every file is written, moves the old directory to `<out>.old`, the new one into place and deletes
   `<out>.old`. A run that fails part way leaves the previous directory untouched (and `<out>.new`).
   Do not keep hand-edits in `output/engine_reassembled/`.
+* The slot inventory is read when `data/function_tables.tsv` declares a table for the export's image;
+  a missing inventory, or one with no function slot inside a declared table, stops the run. Make it
+  from the same export (`exemap slots`) before the run.
 * The functions export is mandatory: a missing, truncated or malformed file stops the run naming the
   file and line.
 * Call-graph propagation uses the export's direct call targets (one per call site); callers are the
