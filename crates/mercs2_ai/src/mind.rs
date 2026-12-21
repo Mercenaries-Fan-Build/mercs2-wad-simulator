@@ -313,6 +313,13 @@ pub fn is_driver_seat(kind: u8) -> bool {
     !matches!(kind, 0 | 6 | 7)
 }
 
+/// `0x57B8A0(front, own, place)` for `way = place - own` and `facing = front - own`: the place is to the left of the way he
+/// faces. The exe answers `0 > (way.z * facing.x - way.x * facing.z)`; this is its negation (`a - b` against `b - a` are exact
+/// negatives), `> 0`, and a NaN is on neither side.
+pub fn is_left_of(way: Vec3, facing: Vec3) -> bool {
+    way.x * facing.z - way.z * facing.x > 0.0
+}
+
 /// `0x412850`: the flags of the band a relation is in.
 pub fn relation_flags(relation: f32) -> u32 {
     RELATION_BANDS.iter().find(|b| b.0 <= relation && relation < b.1).map_or(0, |b| b.2)
@@ -1051,9 +1058,22 @@ impl Mind {
         for (i, g) in self.goals.list.iter_mut().enumerate() {
             g.running = i == 0 && !ordered;
         }
-        self.goals.changed = ordered;
-        self.orders.changed = !ordered && !self.orders.list.is_empty();
+        self.mark_changed(ordered);
         self.plan = Some(Plan { steps, at: 0, fresh: true });
+    }
+
+    /// `0x569390(!ordered)`: the other of the two lists is planned for anew. The exe's `+0x718` (the orders' flag) is only ever
+    /// raised here, and only for a list that holds something: an empty list leaves it as it was.
+    fn mark_changed(&mut self, ordered: bool) {
+        if ordered {
+            self.goals.changed = true;
+            self.orders.changed = false;
+        } else {
+            self.goals.changed = false;
+            if !self.orders.list.is_empty() {
+                self.orders.changed = true;
+            }
+        }
     }
 
     /// `0x574BF0`: whoever a goal is about is known from then on. False when he is not in the world.
@@ -1345,9 +1365,7 @@ impl Mind {
     /// `0x54C110`: he looks around, beginning on the side where the goal's place is; without one he stands as he is.
     fn scan(&self, own: &Own, out: &mut Vec<Command>) {
         let Some(to) = self.goal_at(own) else { return };
-        // `0x57B8A0`: the side of the line he looks along
-        let way = to - own.pos;
-        let left = way.x * own.facing.z - way.z * own.facing.x > 0.0;
+        let left = is_left_of(to - own.pos, own.facing);
         out.push(Command::Act(if left { place::event::SCAN_LEFT } else { place::event::SCAN_RIGHT }));
     }
 
@@ -2288,5 +2306,39 @@ pub(crate) mod tests {
     #[test]
     fn an_enemy_is_below_minus_33() {
         assert_eq!([-100.0, -34.0, -32.0, 0.0, 34.0, 100.0].map(|r| relation_flags(r) & MAY_ATTACK != 0), [true, true, false, false, false, false]);
+    }
+}
+
+/// The exe's own bytes against the mind's small functions (`tests/fn_vectors/*.vec`, made by `mercs2_probe fn-vectors`).
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// `0x569390(flag)` on the agent: the goals' flag `+0x1E6` and the orders' `+0x718` (with the orders' count `+0x710`).
+    /// The exe's argument is 0 for the orders' plan (`ordered`). The orders' flag is raised for a list with something in it,
+    /// and an empty list leaves it as it was.
+    #[test]
+    fn fn_00569390_mark_changed() {
+        let v = load(include_str!("../tests/fn_vectors/00569390.vec"), "0x00569390");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (57, 0));
+        let mut kept = 0;
+        for c in ok {
+            let b = &c.inputs[0];
+            let mut m = Mind::default();
+            m.goals.changed = b[0x1E6] != 0;
+            m.orders.changed = b[0x718] != 0;
+            let n = word(b, 0x710) as i32;
+            m.orders.list = vec![(1, Goal::of(kind::MOVE, 1)); n.max(0) as usize];
+            // the exe compares the argument's low byte
+            let ordered = c.input_u32(1) as u8 == 0;
+            m.mark_changed(ordered);
+            let out = &c.outputs[0];
+            // the exe's flags are bytes (one it leaves keeps any value), the port's are bools
+            assert_eq!((m.goals.changed, m.orders.changed), (out[0x1E6] != 0, out[0x718] != 0), "case {} flag {}", c.index, !ordered);
+            kept += usize::from(!ordered && n <= 0 && b[0x718] != 0);
+        }
+        assert!(kept > 0, "no row where an empty list keeps a raised flag");
     }
 }
