@@ -107,25 +107,51 @@ mod vehicle;
 pub(crate) mod vo;
 mod weapon;
 
-/// Back a list of action cfuncs as **recorded commands** on the host's generic command log
-/// (`EngineHost::script_cmd`): each records `"Ns.Verb"` + its stringified args — a real intent the
-/// corresponding runtime system drains, not a dropped no-op. Use for animation/callback/menu/action
-/// verbs that have no queryable state of their own.
+/// The original's shared body `33 C0 C3` (`xor eax,eax; ret`): a cfunc bound to it does nothing there.
+pub(crate) const NO_OP_BODY: u32 = 0x006D_5640;
+
+/// A recorded verb's `[unported] <cfunc> <verb>` line, said the first time no engine system acts on
+/// the call; never for a cfunc whose original body is [`NO_OP_BODY`].
+pub(crate) struct UnportedVerb {
+    line: Option<String>,
+    said: std::cell::Cell<bool>,
+}
+
+impl UnportedVerb {
+    pub(crate) fn new(verb: &str, cfunc: u32) -> Self {
+        let line = (cfunc != NO_OP_BODY).then(|| format!("[unported] 0x{cfunc:08X} {verb}: recorded, no engine system acts on it"));
+        UnportedVerb { line, said: std::cell::Cell::new(false) }
+    }
+
+    pub(crate) fn note(&self, acted: bool) {
+        if let (false, Some(line)) = (acted, &self.line) {
+            if !self.said.replace(true) {
+                println!("{line}");
+            }
+        }
+    }
+}
+
+/// Back a list of cfuncs `(name, original cfunc)` as **recorded commands** on the host's generic
+/// command log (`EngineHost::script_cmd`): each records `"Ns.Verb"` + its stringified args and returns
+/// nothing. A verb the host does not act on says its [`UnportedVerb`] line.
 pub(crate) fn record_all(
     b: &mut NsBuilder,
     lua: &Lua,
     host: &SharedHost,
     ns: &'static str,
-    names: &[&'static str],
+    names: &[(&'static str, u32)],
 ) -> LuaResult<()> {
-    for &name in names {
+    for &(name, cfunc) in names {
         let h = host.clone();
         let verb: std::rc::Rc<str> = std::rc::Rc::from(format!("{ns}.{name}").as_str());
+        let unported = UnportedVerb::new(&verb, cfunc);
         b.real(
             name,
             lua.create_function(move |_, args: mercs2_luac::rt::MultiValue| {
                 let sa: Vec<String> = args.iter().map(stringify_arg).collect();
-                h.borrow_mut().script_cmd(&verb, sa);
+                let acted = h.borrow_mut().script_cmd(&verb, sa);
+                unported.note(acted);
                 Ok(())
             })?,
         )?;
@@ -1006,4 +1032,23 @@ pub fn coverage_json(cov: &[NsCoverage]) -> String {
     }
     out.push_str("  ]\n}\n");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UnportedVerb, NO_OP_BODY};
+
+    #[test]
+    fn a_recorded_verb_says_its_cfunc_once_unless_the_original_does_nothing() {
+        let fanfare = UnportedVerb::new("Net.SendEvent_Fanfare", 0x005C8180);
+        assert_eq!(
+            fanfare.line.as_deref(),
+            Some("[unported] 0x005C8180 Net.SendEvent_Fanfare: recorded, no engine system acts on it")
+        );
+        fanfare.note(true);
+        assert!(!fanfare.said.get(), "a call the engine acted on says nothing");
+        fanfare.note(false);
+        assert!(fanfare.said.get());
+        assert!(UnportedVerb::new("Ai.SetRoadSpawning", NO_OP_BODY).line.is_none());
+    }
 }
