@@ -1640,7 +1640,7 @@ pub(crate) mod tests {
         let behavior = AiBehavior { no_crouch: true, no_prone: true, ..AiBehavior::default() };
         let mut thrown = ThrownFacts { weapon: 9, held: false, free: true, in_hand: false };
         let mut own = Own { behavior, ..soldier(false) };
-        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let (mut began, mut log) = (f32::MAX, Vec::new());
         for i in 0..(25.0 / DT) as u32 {
             let now = i as f32 * DT;
@@ -1687,7 +1687,7 @@ pub(crate) mod tests {
         let behavior = AiBehavior { no_grenades: true, no_crouch: true, no_prone: true, ..AiBehavior::default() };
         for (anchor, stops) in [(Some(Anchor { pos: Vec3::ZERO, dist: 50.0 }), 77.0), (None, 74.5)] {
             let (mut m, mut own) = (Mind::default(), Own { behavior, anchor, ..soldier(false) });
-            let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+            let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
             let mut fastest = 0.0f32;
             for _ in 0..(10.0 / DT) as u32 {
                 own.moving = false;
@@ -1713,11 +1713,13 @@ pub(crate) mod tests {
         free: [bool; 2],
         draws: Vec<u32>,
         wait: f32,
+        /// The game's generator, when a test wants the draws of `unit` to be the exe's.
+        pub(crate) lcg: Option<mercs2_core::random::Lcg>,
     }
 
     /// An open field: both sides free, every draw 0, no ray meets anything.
     pub(crate) fn field() -> Field {
-        Field { free: [true; 2], draws: vec![0], wait: 0.0 }
+        Field { free: [true; 2], draws: vec![0], wait: 0.0, lcg: None }
     }
 
     impl MindWorld for Field {
@@ -1746,7 +1748,7 @@ pub(crate) mod tests {
             true
         }
         fn unit(&mut self) -> f32 {
-            0.0
+            self.lcg.as_mut().map_or(0.0, mercs2_core::random::Lcg::next_unit)
         }
         /// The middle of all normal draws: units that are all the same never make one.
         fn normal(&mut self, _: &mut Option<f32>) -> f32 {
@@ -1807,7 +1809,7 @@ pub(crate) mod tests {
         let (behind, out, back) = (0xD9CE_3342, event::EXIT_COVER, 0x4809_F990);
         let place = Vec3::new(0.0, 1.3, 1.5);
         let cover = Cover { at: place, out_at: place + Vec3::Z * 1.5, object: 9, step_in: back, behind, step_out: out, faces: None, way: Way::SideStep };
-        let (mut m, mut field) = (Mind::default(), Field { free: [false; 2], draws: vec![5000], wait: 0.0 });
+        let (mut m, mut field) = (Mind::default(), Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None });
         let mut own = Own { pos: place.with_y(0.0), ..soldier(false) };
         let (mut log, mut acts_until) = (Vec::new(), 0.0);
         for i in 0..(20.0 / DT) as u32 {
@@ -1846,7 +1848,7 @@ pub(crate) mod tests {
     #[test]
     fn he_steps_aside_where_there_is_room() {
         let free = AiBehavior { no_grenades: true, ..AiBehavior::default() };
-        let steps = |sides: [bool; 2], draw: u32| fight(&mut Field { free: sides, draws: vec![5000, draw], wait: 0.0 }, 12.0, 14.0, free);
+        let steps = |sides: [bool; 2], draw: u32| fight(&mut Field { free: sides, draws: vec![5000, draw], wait: 0.0, lcg: None }, 12.0, 14.0, free);
         for (sides, draw, step) in [([true, true], 5000, event::SIDESTEP_LEFT), ([true, true], 5001, event::SIDESTEP_RIGHT), ([true, false], 5001, event::SIDESTEP_LEFT), ([false, true], 5000, event::SIDESTEP_RIGHT)] {
             let log = steps(sides, draw);
             assert!(log.iter().all(|l| l.1 == step) && (log[0].0 - 5.55).abs() < 0.1 && log[log.len() - 1].0 < log[0].0 + 0.1, "{sides:?} {draw}: {log:X?}");
@@ -1858,7 +1860,7 @@ pub(crate) mod tests {
     /// past his man he stays and shoots (the original: scene `ai/soldier_own_side`).
     #[test]
     fn he_goes_past_his_own_man() {
-        let mut field = Field { free: [true; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [true; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let (mut m, mut own) = (Mind::default(), soldier(false));
         own.behavior.no_grenades = false;
         own.thrown = Some(ThrownFacts { weapon: 8, held: false, free: true, in_hand: false });
@@ -1886,7 +1888,7 @@ pub(crate) mod tests {
     #[test]
     fn he_kneels_or_lies_down_by_the_draw() {
         let free = AiBehavior { no_grenades: true, ..AiBehavior::default() };
-        let first = |draw: u32, z: f32, b: AiBehavior| fight(&mut Field { free: [true; 2], draws: vec![draw], wait: 0.0 }, z, 3.0, b).first().map(|l| l.1);
+        let first = |draw: u32, z: f32, b: AiBehavior| fight(&mut Field { free: [true; 2], draws: vec![draw], wait: 0.0, lcg: None }, z, 3.0, b).first().map(|l| l.1);
         assert_eq!(first(999, 12.0, free), Some(event::CROUCH));
         assert_eq!(first(999, 9.0, free), None);
         assert_eq!(first(1000, 12.0, free), None);
@@ -1910,7 +1912,7 @@ pub(crate) mod tests {
     #[test]
     fn his_weapon_ends_up_on_the_enemy_himself() {
         let mut m = Mind::default();
-        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let mut thinks = 0;
         for _ in 0..(6.0 / DT) as u32 {
             let points: Vec<Vec3> = m.think(&soldier(false), &[hero(-100.0, 20.0)], DT, &mut field).iter().filter_map(|c| if let Command::AimAt { point, .. } = c { Some(*point) } else { None }).collect();
@@ -1930,7 +1932,7 @@ pub(crate) mod tests {
     fn run(mind: &mut Mind, people: &[Person], seconds: f32) -> Vec<(f32, Command)> {
         let mut held = false;
         let mut log = Vec::new();
-        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         for i in 0..(seconds / DT) as u32 {
             for c in mind.think(&soldier(held), people, DT, &mut field) {
                 match c {
@@ -1963,7 +1965,7 @@ pub(crate) mod tests {
     #[test]
     fn an_empty_magazine_is_changed() {
         let mut m = Mind::default();
-        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let mut own = soldier(false);
         let gun = WeaponFacts { guid: 7, hint: RIFLE, held: false, empty: false, low: false };
         let (mut asked, mut pressed, mut reload_until) = (Vec::new(), Vec::new(), 0.0);
@@ -2002,7 +2004,7 @@ pub(crate) mod tests {
     #[test]
     fn a_soldier_within_reach_bashes_the_hero() {
         let mut m = Mind::default();
-        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let own = soldier(false);
         let (mut bashes, mut backs) = (Vec::new(), Vec::new());
         for i in 0..(3.0 / DT) as u32 {
@@ -2021,7 +2023,7 @@ pub(crate) mod tests {
         assert!(t(bashes[1].0) > 2.0 && t(bashes[1].0) <= 2.0 + 2.0 * DT, "the second at {}", t(bashes[1].0));
         assert!(backs.first().is_some_and(|&i| t(i) > 1.0 && t(i) <= 1.0 + 2.0 * DT) && backs.iter().all(|&i| i < bashes[1].0), "{backs:?}");
         let mut m = Mind::default();
-        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let far = (0..(1.0 / DT) as u32).flat_map(|_| m.think(&own, &[hero(-100.0, 2.4)], DT, &mut field)).collect::<Vec<_>>();
         assert!(!far.iter().any(|c| matches!(c, Command::Melee { .. })));
     }
@@ -2084,7 +2086,7 @@ pub(crate) mod tests {
     fn a_path_is_followed_as_the_script_says() {
         let along = |after, haste, timeout| Along { start: 2, after, reverse: true, haste, timeout };
         let goal = |a| Goal { weight: 14.0, at: Some(Vec3::ZERO), along: Some(a), ..Goal::of(kind::PATH, 9) };
-        let mut field = Field { free: [false; 2], draws: vec![1], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![1], wait: 0.0, lcg: None };
         let mut own = Own { on_way: true, goal_at: Some(Vec3::ZERO), ..soldier(false) };
         let mut m = Mind::default();
         m.orders.push(goal(along(PathEnd::Bounce, 0.25, 2.0)));
@@ -2121,7 +2123,7 @@ pub(crate) mod tests {
         assert!((shot(0.0).felt_at(Vec3::ZERO) - 30.0 / 31.4).abs() < 1e-4);
         assert_eq!((shot(120.1).felt_at(Vec3::ZERO), shot(30.0).felt_at(Vec3::new(0.0, 1.4, -40.0))), (0.0, 0.5), "the line has no ends");
         let mut m = Mind::default();
-        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let people = [hero(-100.0, -20.0)];
         m.think(&soldier(false), &people, DT, &mut field);
         assert_eq!(m.target(), None);
@@ -2139,7 +2141,7 @@ pub(crate) mod tests {
         let play = |relation| {
             let people = [hero(relation, -20.0)];
             let mut m = Mind::default();
-            let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+            let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
             let mut own = Own { goal_at: Some(Vec3::new(0.0, 1.0, -20.0)), ..soldier(false) };
             m.shot(&own, &people, &shot, &mut field);
             let mut log = Vec::new();
@@ -2183,7 +2185,7 @@ pub(crate) mod tests {
     fn he_gets_into_the_seat_he_is_told_to() {
         let car = 0x4000_0010;
         let way = WayIn { vehicle: car, seat: 3, entrance: 4, at: Vec3::new(0.0, 0.0, 10.0), facing: Vec3::X, reach: 2.0, open: true, speed: 0.0 };
-        let mut field = Field { free: [false; 2], draws: vec![1], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![1], wait: 0.0, lcg: None };
         let mut own = Own { way: Some(way), ..soldier(false) };
         let mut m = Mind::default();
         let order = |kind, target| Goal { weight: 14.0, seats: role_seats(0xBD19_5A80), ..Goal::of(kind, target) };
@@ -2232,7 +2234,7 @@ pub(crate) mod tests {
         let mut m = Mind::default();
         let seat = StartFacts { kind: 7, in_vehicle: true, targets: [true, false, false, false], weapon_ready: true, ..StartFacts::default() };
         let mut held = false;
-        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let (mut presses, mut walks) = (Vec::new(), 0);
         for i in 0..(12.0 / DT) as u32 {
             let own = Own { start: seat, seat_link: true, vehicle: 0x1234, ..soldier(held) };
@@ -2261,7 +2263,7 @@ pub(crate) mod tests {
     fn a_driver_is_given_no_trigger() {
         let mut m = Mind::default();
         let driver = StartFacts { kind: 1, in_vehicle: true, targets: [true, false, false, false], weapon_ready: true, ..StartFacts::default() };
-        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let mut presses = 0;
         for _ in 0..(12.0 / DT) as u32 {
             let own = Own { start: driver, seat_link: true, vehicle: 0x1234, ..soldier(false) };
@@ -2277,7 +2279,7 @@ pub(crate) mod tests {
     #[test]
     fn a_driver_takes_the_enemy_without_a_weapon_and_a_soldier_does_not() {
         let driver = StartFacts { kind: 1, in_vehicle: true, targets: [true, false, false, false], ..StartFacts::default() };
-        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0 };
+        let mut field = Field { free: [false; 2], draws: vec![5000], wait: 0.0, lcg: None };
         let mut m = Mind::default();
         let own = Own { start: driver, seat_link: true, vehicle: 0x1234, weapon: None, ..soldier(false) };
         m.think(&own, &[hero(-100.0, 20.0)], DT, &mut field);
