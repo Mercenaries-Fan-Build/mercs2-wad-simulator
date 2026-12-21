@@ -158,9 +158,10 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // and the wind/particle-rate emitters — the particle and rain systems own them. The host
     // records each call.
     super::record_all(&mut b, lua, host, "Graphics.Atmosphere", &[
-        "SetAtmosphere", "SetHaze", "SetRainSpeed", "SetRainDensity", "SetWindDirection", "SetParticlesPerSecond",
-        "Change", "GetLineRegionSetting", "GetLineRegion", "Restore", "GetCurrentSetting",
-        "SetIntValue", "GetIntValue", "GetColorValue",
+        ("SetAtmosphere", 0x005B1E10), ("SetHaze", 0x005B1ED0), ("SetRainSpeed", 0x005B2610), ("SetRainDensity", 0x005B2660),
+        ("SetWindDirection", 0x005B1F90), ("SetParticlesPerSecond", 0x005B25C0), ("Change", 0x005B0C50),
+        ("GetLineRegionSetting", 0x005B0E10), ("GetLineRegion", 0x005B0EC0), ("Restore", 0x005B1020),
+        ("GetCurrentSetting", 0x005B1090), ("SetIntValue", 0x005B15F0), ("GetIntValue", 0x005B1540), ("GetColorValue", 0x005B12A0),
     ])?;
 
     b.install_child("Graphics", "Atmosphere")
