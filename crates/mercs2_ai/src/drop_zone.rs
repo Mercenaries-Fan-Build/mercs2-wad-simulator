@@ -672,9 +672,9 @@ mod fn_vectors {
     use super::*;
     use crate::fn_vectors_support::{load, returned, word};
 
-    /// `0x5669B0`: a record of the request and its serial. The exe copies the floats through the x87 (`fld` / `fstp`; the
-    /// emulator the vectors come from keeps a signalling NaN's bits, real hardware quiets it: no retail input has one) and
-    /// leaves the grid's nine bytes `+0x40` as the slot held them, where the port clears them.
+    /// `0x5669B0`: a record of the request and its serial. The exe copies the floats through the x87 (`fld` / `fstp`; no row
+    /// holds a signalling NaN, so what the x87 does with one is not tested) and leaves the grid's nine bytes `+0x40` as the
+    /// slot held them, where the port clears them.
     #[test]
     fn fn_005669b0_record_set() {
         let v = load(include_str!("../tests/fn_vectors/005669b0.vec"), "0x005669b0");
@@ -727,14 +727,18 @@ mod fn_vectors {
         }
     }
 
-    /// The queue as the exe's block `B` holds it: the list `[B]` (a ninth word read past the count), the count `[B + 0xC00]`,
-    /// the records' serials `B + 0x80 + 0x50 * slot + 0x30` and the timeouts `B + 0xB80 + 4 * slot`.
+    /// The queue as the exe's block `B` holds it: the 32 list words `[B]` (the port's 33rd is the word at `B + 0x80`, which
+    /// the exe reads past a full list: the first word of record 0), the count `[B + 0xC00]`, the records' serials
+    /// `B + 0x80 + 0x50 * slot + 0x30` and the timeouts `B + 0xB80 + 4 * slot`. The exe's count is signed and both functions
+    /// leave at once for a count of 0 or less (`jle`): the port's count is taken as 0 then. Above 32 the exe goes on into
+    /// the records, reading their words as slot numbers; the port's list has 33 words and does not model that, so those
+    /// rows are not run through it (the tests count them).
     fn queue_of(b: &[u8]) -> DropZoneQueue {
         let mut q = DropZoneQueue::default();
-        for i in 0..9 {
+        for i in 0..=SLOTS {
             q.list[i] = word(b, 4 * i) as usize;
         }
-        q.count = word(b, 0xC00) as usize;
+        q.count = usize::try_from(word(b, 0xC00) as i32).unwrap_or(0).min(SLOTS + 1);
         for s in 0..SLOTS {
             q.records[s].serial = word(b, 0x80 + 0x50 * s + 0x30);
             q.timeouts[s] = f32::from_bits(word(b, 0xB80 + 4 * s));
@@ -745,42 +749,68 @@ mod fn_vectors {
     /// `0x5677D0`: the request of a serial leaves the list; the later ones move down, the word past the end moves too.
     #[test]
     fn fn_005677d0_remove() {
-        let v = load(include_str!("../tests/fn_vectors/005677d0.vec"), "0x005677d0");
-        let (ok, other) = returned(&v);
-        assert_eq!((ok.len(), other), (70, 0));
-        let mut found = 0;
-        for c in ok {
-            let mut q = queue_of(&c.inputs[0]);
-            let was = q.count;
-            let got = q.remove(c.input_u32(1));
-            let out = &c.outputs[0];
-            assert_eq!(got, c.output_u32(1) as u8 != 0, "case {}", c.index);
-            assert_eq!(q.count as u32, word(out, 0xC00), "case {} count", c.index);
-            for i in 0..9 {
-                assert_eq!(q.list[i] as u32, word(out, 4 * i), "case {} list[{i}]", c.index);
+        // two files: counts -4..8 and 9..34, list words over all 32 slots, serials 0..3 in all 32 records
+        let (mut found, mut empty, mut beyond, mut rows) = (0, 0, 0, 0);
+        for text in [include_str!("../tests/fn_vectors/005677d0.vec"), include_str!("../tests/fn_vectors/005677d0_b.vec")] {
+            let v = load(text, "0x005677d0");
+            let (ok, other) = returned(&v);
+            assert_eq!((ok.len(), other), (70, 0));
+            for c in ok {
+                rows += 1;
+                let count = word(&c.inputs[0], 0xC00) as i32;
+                let out = &c.outputs[0];
+                if count > SLOTS as i32 {
+                    beyond += 1;
+                    continue;
+                }
+                let mut q = queue_of(&c.inputs[0]);
+                let was = q.count;
+                let got = q.remove(c.input_u32(1));
+                assert_eq!(got, c.output_u32(1) as u8 != 0, "case {} count {count}", c.index);
+                if count <= 0 {
+                    empty += 1;
+                    assert_eq!(&c.inputs[0], out, "case {}: an empty list is left as it is", c.index);
+                }
+                assert_eq!(word(out, 0xC00) as i32, if got { count - 1 } else { count }, "case {} count", c.index);
+                for i in 0..SLOTS {
+                    assert_eq!(q.list[i] as u32, word(out, 4 * i), "case {} list[{i}]", c.index);
+                }
+                found += usize::from(got && q.count + 1 == was);
             }
-            found += usize::from(got && q.count + 1 == was);
         }
-        assert!(found > 10 && found < 70, "found {found}");
+        assert_eq!(rows, 140);
+        assert!(found > 10 && empty > 0 && beyond > 0, "found {found} empty {empty} beyond {beyond}");
     }
 
     /// `0x567850`: every listed request of a serial gets a timeout of 1 s; the others keep theirs.
     #[test]
     fn fn_00567850_keep_alive() {
-        let v = load(include_str!("../tests/fn_vectors/00567850.vec"), "0x00567850");
-        let (ok, other) = returned(&v);
-        assert_eq!((ok.len(), other), (70, 0));
-        let mut raised = 0;
-        for c in ok {
-            let mut q = queue_of(&c.inputs[0]);
-            let before = q.timeouts;
-            q.keep_alive(c.input_u32(1));
-            let out = &c.outputs[0];
-            for s in 0..SLOTS {
-                assert_eq!(q.timeouts[s].to_bits(), word(out, 0xB80 + 4 * s), "case {} timeout[{s}]", c.index);
+        // two files: counts -4..8 and 9..34, list words over all 32 slots, timeouts -5..5 (so one over 1.0 must come down)
+        let (mut changed, mut lowered, mut beyond, mut rows) = (0, 0, 0, 0);
+        for text in [include_str!("../tests/fn_vectors/00567850.vec"), include_str!("../tests/fn_vectors/00567850_b.vec")] {
+            let v = load(text, "0x00567850");
+            let (ok, other) = returned(&v);
+            assert_eq!((ok.len(), other), (70, 0));
+            for c in ok {
+                rows += 1;
+                let out = &c.outputs[0];
+                if word(&c.inputs[0], 0xC00) as i32 > SLOTS as i32 {
+                    beyond += 1;
+                    continue;
+                }
+                let mut q = queue_of(&c.inputs[0]);
+                let before = q.timeouts;
+                q.keep_alive(c.input_u32(1));
+                for s in 0..SLOTS {
+                    assert_eq!(q.timeouts[s].to_bits(), word(out, 0xB80 + 4 * s), "case {} timeout[{s}]", c.index);
+                }
+                assert_eq!(&out[..0xB80], &c.inputs[0][..0xB80], "case {}: list and records are left", c.index);
+                assert_eq!(word(out, 0xC00), word(&c.inputs[0], 0xC00), "case {} count", c.index);
+                changed += usize::from(q.timeouts != before);
+                lowered += (0..SLOTS).filter(|&s| before[s] > 1.0 && q.timeouts[s] == 1.0).count();
             }
-            raised += usize::from(q.timeouts != before);
         }
-        assert!(raised > 10 && raised < 70, "raised {raised}");
+        assert_eq!(rows, 140);
+        assert!(changed > 10 && lowered > 0 && beyond > 0, "changed {changed} lowered {lowered} beyond {beyond}");
     }
 }
