@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, MemorySize, Mnemonic, OpKind, Register};
 
 /// One mapped section.
 #[derive(Clone, Debug)]
@@ -120,6 +120,9 @@ pub struct Operands {
     pub ranges: Vec<(u32, u32)>,
     /// Every `jcc rel` target (site, target), whether or not it stays in the function.
     pub conditionals: Vec<(u32, u32)>,
+    /// Displacements of memory operands that read bytes, words or floats (site, value): the base of a table of
+    /// scalars, which holds no pointers, so it is not in `values`.
+    pub scalars: Vec<(u32, u32)>,
 }
 
 const MAX_INSTR: usize = 200_000;
@@ -174,7 +177,13 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                     OpKind::Memory if instr.memory_displ_size() == 4 || (instr.memory_displ_size() == 8 && instr.memory_base() == Register::None) => {
                         let v = instr.memory_displacement64() as u32;
                         if in_image(v) {
-                            out.values.push((site, v));
+                            // A pointer is read as a dword (or its address is taken); a byte, word or float read
+                            // names a table of scalars, whose dwords are no addresses.
+                            if matches!(instr.memory_size(), MemorySize::Unknown | MemorySize::UInt32 | MemorySize::Int32) {
+                                out.values.push((site, v));
+                            } else {
+                                out.scalars.push((site, v));
+                            }
                         }
                     }
                     _ => {}
@@ -333,11 +342,17 @@ pub struct DataIndex {
     pub named: BTreeSet<u32>,
     /// The longest an object runs when no named address follows it.
     pub cap: u32,
+    /// Ranges (`[start, end)`) of reviewed function tables ([`crate::functiontables`]): each is one object, whatever
+    /// addresses inside it something names.
+    pub declared: Vec<(u32, u32)>,
 }
 
 impl DataIndex {
     /// The extent `[a, end)` of the object at `a`: to the next named address, the end of its section or the cap.
     pub fn extent(&self, code: &CodeMap, a: u32) -> Option<(u32, u32)> {
+        if let Some(&(s, e)) = self.declared.iter().find(|d| d.0 <= a && a < d.1) {
+            return Some((s, e));
+        }
         let s = code.sec(a)?;
         let mut end = s.end().min(a.saturating_add(self.cap));
         if let Some(&n) = self.named.range(a + 1..).next() {
@@ -378,7 +393,7 @@ impl DataIndex {
                 k += 4;
             }
         }
-        DataIndex { named, cap }
+        DataIndex { named, cap, declared: Vec::new() }
     }
 }
 
@@ -481,6 +496,14 @@ impl Scan {
             }
         }
         Scan { code, data, ops, text, refs, windows, funcinfos, starts: starts.clone(), code_pointers: true, runtime: Vec::new(), image_base: lo }
+    }
+
+    /// Hold each `(start, end, _)` range ([`crate::functiontables`]) as one data object.
+    pub fn declare(&mut self, tables: &[(u32, u32, String)]) {
+        for t in tables {
+            self.data.declared.push((t.0, t.1));
+            self.data.named.insert(t.0);
+        }
     }
 
     /// The dword at `a` in the `i`th in-memory image.
@@ -788,6 +811,23 @@ mod tests {
         assert_eq!(o.calls.iter().filter(|c| c.1 == 0x401200).count(), 1, "{:?}", o.calls);
         assert!(o.calls.contains(&(0x401020, 0x401300)), "the code at the return address is read");
         assert!(o.jumps.is_empty(), "{:?}", o.jumps);
+    }
+
+    #[test]
+    fn a_byte_or_word_read_names_a_table_of_scalars_and_a_dword_read_names_pointers() {
+        // 0x401000: movzx eax, word ptr [ebp*2 + 0x500000]; movzx ecx, byte ptr [ebp + 0x500010]; mov edx, [ebp*4 + 0x500020]; ret
+        let mut t = vec![0xccu8; 0x100];
+        let code: Vec<u8> = vec![
+            0x0f, 0xb7, 0x04, 0x6d, 0x00, 0x00, 0x50, 0x00, //
+            0x0f, 0xb6, 0x8d, 0x10, 0x00, 0x50, 0x00, //
+            0x8b, 0x14, 0xad, 0x20, 0x00, 0x50, 0x00, //
+            0xc3,
+        ];
+        t[..code.len()].copy_from_slice(&code);
+        let code = map(&[(".text", 0x401000, true, t), (".rdata", 0x500000, false, vec![0u8; 0x100])]);
+        let o = decode_function(&code, 0x401000, &|_| false);
+        assert_eq!(o.values.iter().map(|v| v.1).collect::<Vec<_>>(), vec![0x500020], "{:?}", o.values);
+        assert_eq!(o.scalars.iter().map(|v| v.1).collect::<Vec<_>>(), vec![0x500000, 0x500010]);
     }
 
     #[test]
