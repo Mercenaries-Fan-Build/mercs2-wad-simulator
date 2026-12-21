@@ -90,6 +90,8 @@
 //!   triggers, kept here so it is tested on any host.
 //! - [`exe_image`], [`lua_sites`] — the game executable's sections (from a file or the mapped image);
 //!   the Lua host's code sites found by signature and by `luaL_Reg` name, never by per-build address.
+//! - [`fn_vectors`] — the reader of the vectors file `mercs2_probe fn-vectors` writes: the inputs and
+//!   outputs of one exe function run in an emulator, for a port test to compare against.
 //! - [`lua_exec`] — the result text and status rules of the DLL's chunk executor.
 //! - [`shader_sites`] — the shader registry's functions, pool, ShaderLevel and 45 family vtables, found in the
 //!   game image by signature and structure.
@@ -141,6 +143,7 @@ pub mod exe_image;
 pub mod donor;
 pub mod facefx;
 pub mod ffcs;
+pub mod fn_vectors;
 pub mod foliage;
 pub mod font;
 pub mod frame_capture;
