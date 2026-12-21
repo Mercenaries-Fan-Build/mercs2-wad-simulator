@@ -1,0 +1,9 @@
+name: 00584f70
+function: 0x00584f70
+fpu_cw: 0x027F
+convention: fastcall
+args:
+  - {name: x, kind: int}
+capture: [eax]
+cases: [[-0x467cd31e], [0x42c96259], [0x403991e8], [0x403991e9]]
+generate: {seed: 1, count: 20}
