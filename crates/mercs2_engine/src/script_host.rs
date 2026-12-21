@@ -5255,8 +5255,14 @@ impl EngineHost for GameScriptHost {
         self.human_flags.get(&guid).map(|f| f.grappling).unwrap_or(false)
     }
     fn human_enable_weapons(&mut self, guid: u64, on: bool) {
-        let (Some(world), Some(ch)) = (self.world.clone(), self.entity_of(guid)) else { return };
-        mercs2_combat::inventory::set_weapons_enabled(&mut world.borrow_mut(), ch, on);
+        let verb = if on { "EnableWeapons" } else { "DisableWeapons" };
+        let (Some(world), Some(ch)) = (self.world.clone(), self.entity_of(guid)) else {
+            println!("[inventory] Human.{verb}(0x{guid:08X}): no entity for the character; nothing changes");
+            return;
+        };
+        let done = mercs2_combat::inventory::set_weapons_enabled(&mut world.borrow_mut(), ch, on);
+        // `0x0246BF0F`: without a RuntimeInventory record retail pushes nil and changes nothing.
+        println!("[inventory] Human.{verb}(0x{guid:08X}): {}", if done.is_some() { "applied" } else { "no RuntimeInventory record yet; nothing changes" });
     }
     fn human_weapons_enabled(&self, guid: u64) -> bool {
         let (Some(world), Some(ch)) = (self.world.as_ref(), self.entity_of(guid)) else { return true };
