@@ -1115,7 +1115,7 @@ mod tests {
         assert_eq!(sine(4096), -8.742_278e-8);
     }
 
-    fn alouette() -> HeliFacts {
+    pub(super) fn alouette() -> HeliFacts {
         HeliFacts {
             vehicle: 9,
             pos: Vec3::new(0.0, 0.5, 12.0),
@@ -1391,18 +1391,28 @@ mod fn_vectors {
     use crate::fn_vectors_support::{load, returned, word};
 
     /// `0x54AB70`: one draw of `[0xDFCBAC]`, minus 1.0, times `[0xDF5808]`, stored at `+0x64` of the pilot block. The port's
-    /// `Fly::circle` stores `world.unit() * TAU` in `p.angle`: the draw is `Lcg::next_unit` (the `0x40DF10` test), and
-    /// this checks the multiplier is `TAU` bit for bit and the state moves as the exe's.
+    /// `Fly::circle` reaches it when the point is not free (`free_at` false: the block of the frame before): it draws once
+    /// from `world.unit()` and stores it times `TAU` in `p.angle`. The test drives `circle` with a world whose `unit` is the
+    /// game's generator seeded from the row, and compares the stored angle and the generator's state after. Before the draw
+    /// `circle` makes none (`turn` is kept positive so its half-turn branch is not taken); after it come `hold` and the
+    /// yaw, which draw none, so the one draw and the state after are the exe function's.
     #[test]
     fn fn_0054ab70_circle_angle_draw() {
         let v = load(include_str!("../tests/fn_vectors/0054ab70.vec"), "0x0054ab70");
         let (ok, other) = returned(&v);
         assert_eq!((ok.len(), other), (154, 0));
+        let f = tests::alouette();
+        let k = crate::mind::tests::known();
         for c in ok {
-            let mut rng = mercs2_core::random::Lcg::new(c.input_u32(1));
-            let angle = rng.next_unit() * TAU;
-            assert_eq!(word(&c.outputs[0], 0x64), angle.to_bits(), "case {} angle", c.index);
-            assert_eq!(c.output_u32(1), rng.state, "case {} [0xDFCBAC]", c.index);
+            let mut world = crate::mind::tests::field();
+            world.lcg = Some(mercs2_core::random::Lcg::new(c.input_u32(1)));
+            let mut p = Pilot::new(&f, &mut world);
+            p.turn = 20.0;
+            p.blocked_before = true;
+            let a = aim_at(&f, &k);
+            Fly { p: &mut p, f: &f, dt: 1.0 / 60.0, out: &mut Vec::new(), world: &mut world }.circle(&a);
+            assert_eq!(p.angle.to_bits(), word(&c.outputs[0], 0x64), "case {} angle", c.index);
+            assert_eq!(world.lcg.map(|l| l.state), Some(c.output_u32(1)), "case {} [0xDFCBAC]", c.index);
         }
     }
 }
