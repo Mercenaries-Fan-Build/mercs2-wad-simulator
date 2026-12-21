@@ -1,0 +1,13 @@
+name: 00412850
+function: 0x00412850
+fpu_cw: 0x027F
+convention: fastcall
+args:
+  - {name: x, kind: f32, reg: xmm0, min: -150, max: 150}
+  - name: obj
+    kind: this
+    size: 0x3b0
+    fields: [{name: t0, offset: 800, kind: f32, min: -100, max: -100, default: -100}, {name: t1, offset: 804, kind: f32, min: -33, max: -33, default: -33}, {name: t2, offset: 808, kind: f32, min: 0, max: 0, default: 0}, {name: t3, offset: 812, kind: f32, min: 33, max: 33, default: 33}, {name: t4, offset: 816, kind: f32, min: 100.1, max: 100.1, default: 100.1}, {name: last, offset: 928, kind: int, min: 5, max: 5, default: 5}, {name: v0, offset: 864, kind: int, min: 7, max: 7, default: 7}, {name: v1, offset: 868, kind: int, min: 4, max: 4, default: 4}, {name: v2, offset: 872, kind: int, min: 40, max: 40, default: 40}, {name: v3, offset: 876, kind: int, min: 56, max: 56, default: 56}]
+capture: [eax]
+cases: [{x: -100.0}, {x: -99.99}, {x: -33.0}, {x: -32.99}, {x: 0.0}, {x: "-0"}, {x: 33.0}, {x: 32.99}, {x: 100.0}, {x: 100.1}, {x: 100.11}, {x: -100.01}, {x: "inf"}, {x: "-inf"}]
+generate: {seed: 11, count: 120, edges: false}
