@@ -16,6 +16,23 @@
 //!   several vtables makes all of them live. A function with no decomp (`decomp_error`) shows no such
 //!   reference: [`Outcome::no_decomp_reached`] counts them.
 //!
+//! The image's own bytes add edges ([`crate::reachscan`]): every address in `.text` that is reached (an
+//! export function or not) is decoded, and
+//! - `call` / `jmp`: a direct near branch to another start (the site is in the `via`);
+//! - `takes-address`: an immediate or displacement that is a function start; `takes-address-code`: one that
+//!   is a code address with no export function but where the compiler starts a function
+//!   ([`crate::reachscan::Scan::looks_like_start`]);
+//! - `table`: an operand that names a data address makes the data object there live (it runs to the next
+//!   named address, [`crate::reachscan::DataIndex`]); each aligned dword in it that is a function start is an
+//!   edge; `luareg-table` when the function is one the luareg table holds, `table-code` when the dword is a
+//!   start-looking code address with no export function;
+//! - `data-chain` / `data-chain-code`: a dword in a live object that points into data makes that object live;
+//! - `eh-funclet` / `eh-funclet-code`: the same below an object whose first dword is the C++ exception
+//!   FuncInfo magic.
+//!
+//! A function is attributed to the strongest edge that reaches it: call, then takes-address, then table,
+//! then data-chain. A function with no `.text` bytes to decode is read from a dump (below).
+//!
 //! A function outside `.text` and an address with no function are read from a memory dump
 //! ([`walk_with`], `mercs2_probe dump-disasm`: it folds SecuROM's `push ret; jmp X` idiom into calls and
 //! follows `jmp [slot]`); the calls it lists are edges (`body 0x…`).
@@ -28,11 +45,12 @@
 //! from the roots in order), [`Class::AddressTaken`] (not reached; its address sits in a vtable slot,
 //! a name table or the luareg table: unknown, not dead) and [`Class::Unreferenced`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::reachscan::{decode_function, Operands, RefKind, Scan};
 use crate::Error;
 
 /// A vtable an exe function refers to.
@@ -64,11 +82,16 @@ pub struct Function {
     pub unresolved: u32,
     pub vtable_refs: Vec<VtableRef>,
     pub callers: Vec<u32>,
+    /// Caller records the export lists, with or without a function around the site.
+    pub caller_sites: u32,
+    /// The sites of those records that lie in no function of the export.
+    pub nofunction_sites: Vec<u32>,
     pub no_decomp: bool,
 }
 
 #[derive(Deserialize)]
 struct CallerRec {
+    site: Option<String>,
     function: Option<String>,
 }
 
@@ -171,7 +194,14 @@ pub fn parse_functions(text: &str, what: &str) -> Result<BTreeMap<u32, Function>
                         f.imports.push(c);
                     }
                 }
-                for c in r.callers.ok_or_else(|| at("function without callers".into()))? {
+                let callers = r.callers.ok_or_else(|| at("function without callers".into()))?;
+                f.caller_sites = callers.len() as u32;
+                for c in callers {
+                    if c.function.is_none() {
+                        if let Some(s) = c.site.as_deref().and_then(hex) {
+                            f.nofunction_sites.push(s);
+                        }
+                    }
                     if let Some(a) = c.function.as_deref().and_then(hex) {
                         f.callers.push(a);
                     }
@@ -302,42 +332,49 @@ pub fn in_image(a: u32) -> bool {
     (0x0040_0000..0x0320_0000).contains(&a)
 }
 
+/// `(target, site)` pairs.
+pub type Edges = Vec<(u32, u32)>;
+
 /// What a `mercs2_probe dump-disasm` listing calls, in `corpus_system`'s grammar: `call 0x…`
 /// instructions, the folded `(call 0x…, returns to …)` of a return-address idiom, and `-> 0x…`
 /// (a followed `jmp [slot]`). Also the targets of plain `jmp 0x…` (a tail call into another function, or
 /// a jump inside this body: the caller keeps those that are functions), and the return addresses of
 /// `push 0x<R>; jmp [mem]` (a call through a slot, e.g. an import: the listing follows the slot out of the
-/// image and stops, so the code after the call at `R` is a start of its own). The three lists are in
-/// listing order, without repeats, in the image.
-pub fn listing_edges(listing: &str) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+/// image and stops, so the code after the call at `R` is a start of its own). The three lists hold
+/// `(target, site)` in listing order, without repeated targets, in the image; the site is the address of the
+/// instruction the listing shows the edge on.
+pub fn listing_edges(listing: &str) -> (Edges, Edges, Edges) {
     fn num(s: &str) -> Option<u32> {
         let d: String = s.chars().take_while(char::is_ascii_hexdigit).collect();
         u32::from_str_radix(&d, 16).ok().filter(|a| in_image(*a))
     }
     let (mut calls, mut jumps, mut returns) = (Vec::new(), Vec::new(), Vec::new());
     let mut last_push: Option<u32> = None;
-    let push = |v: &mut Vec<u32>, a: Option<u32>| {
+    let mut last_site = 0u32;
+    let push = |v: &mut Vec<(u32, u32)>, a: Option<u32>, site: u32| {
         if let Some(a) = a {
-            if !v.contains(&a) {
-                v.push(a);
+            if !v.iter().any(|e| e.0 == a) {
+                v.push((a, site));
             }
         }
     };
     for l in listing.lines() {
         let t = l.trim_start();
         if let Some(r) = t.strip_prefix("(call 0x") {
-            push(&mut calls, num(r));
+            push(&mut calls, num(r), last_site);
         } else if let Some(i) = t.find("-> 0x") {
-            push(&mut calls, num(&t[i + 5..]));
+            push(&mut calls, num(&t[i + 5..]), last_site);
         } else if let Some((addr, ins)) = t.split_once(": ") {
             if addr.chars().all(|c| c.is_ascii_hexdigit()) {
+                let site = u32::from_str_radix(addr, 16).unwrap_or(0);
+                last_site = site;
                 let pushed = last_push.take();
                 if let Some(r) = ins.strip_prefix("call 0x") {
-                    push(&mut calls, num(r));
+                    push(&mut calls, num(r), site);
                 } else if let Some(r) = ins.strip_prefix("jmp 0x") {
-                    push(&mut jumps, num(r));
+                    push(&mut jumps, num(r), site);
                 } else if ins.starts_with("jmp dword ptr [") {
-                    push(&mut returns, pushed);
+                    push(&mut returns, pushed, site);
                 } else if let Some(r) = ins.strip_prefix("push 0x") {
                     last_push = num(r);
                 }
@@ -345,6 +382,14 @@ pub fn listing_edges(listing: &str) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
         }
     }
     (calls, jumps, returns)
+}
+
+/// What a body read from a dump lists: its edges `(target, site)` and the operands its instructions name
+/// `(site, value)` ([`crate::reachscan::listing_operands`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Body {
+    pub edges: Vec<(u32, u32)>,
+    pub values: Vec<(u32, u32)>,
 }
 
 /// Everything the walk reads.
@@ -360,6 +405,8 @@ pub struct Inputs {
     pub luareg: BTreeSet<u32>,
     /// Roots, in walk order: (label, function).
     pub roots: Vec<(String, u32)>,
+    /// What the image's bytes say: decoded code and the data objects. `None` walks the export alone.
+    pub scan: Option<std::rc::Rc<Scan>>,
 }
 
 /// Why a function is class [`Class::Reached`].
@@ -410,6 +457,110 @@ pub struct Outcome {
     /// Bodies read from a dump (see [`walk_with`]) and the reached addresses no dump held.
     pub bodies_read: usize,
     pub bodies_unread: Vec<u32>,
+    /// Live data objects: start -> the function whose operand started the chain that reached it.
+    pub live_objects: BTreeMap<u32, u32>,
+    /// Live objects that are an exception FuncInfo (magic `0x19930520..22`), counted once per chain root.
+    pub eh_funcinfo: usize,
+    /// Instructions that did not decode, switch tables read, `call`/`jmp` targets the export lists and the
+    /// decoder does not, and operands that are code addresses that start no function.
+    pub decode_invalid: usize,
+    pub switch_tables: usize,
+    pub export_only_calls: usize,
+    /// The operands of reached `.text` addresses that are no function of the export, decoded from the image.
+    pub external_ops: HashMap<u32, Operands>,
+    /// The first of them: (function, callee).
+    pub export_only_sample: Vec<(u32, u32)>,
+    pub code_values_not_starts: usize,
+}
+
+/// The strength of an edge; a function is attributed to the strongest edge that reaches it.
+const TIER_CALL: u8 = 0;
+const TIER_ADDRESS: u8 = 1;
+const TIER_TABLE: u8 = 2;
+const TIER_CHAIN: u8 = 3;
+
+struct State<'a> {
+    inp: &'a Inputs,
+    reached: BTreeMap<u32, Reach>,
+    ext: BTreeMap<u32, Reach>,
+    queue: BTreeSet<(u8, u64, u32)>,
+    pending: HashMap<u32, (u8, u64)>,
+    done: HashSet<u32>,
+    seq: u64,
+    /// Live data objects: start -> the function whose operand named the chain's first object.
+    live: BTreeMap<u32, u32>,
+    eh_funcinfo: usize,
+}
+
+impl State<'_> {
+    /// Queue `va`. A function already queued by a weaker edge is moved to the stronger one's place and
+    /// attribution; one already walked is left alone.
+    fn add(&mut self, va: u32, root: &str, via: String, tier: u8) {
+        if self.done.contains(&va) {
+            return;
+        }
+        if let Some(&(t, s)) = self.pending.get(&va) {
+            if t <= tier {
+                return;
+            }
+            self.queue.remove(&(t, s, va));
+        }
+        self.seq += 1;
+        self.queue.insert((tier, self.seq, va));
+        self.pending.insert(va, (tier, self.seq));
+        let r = Reach { root: root.to_string(), via };
+        if self.inp.functions.contains_key(&va) {
+            self.reached.insert(va, r);
+        } else {
+            self.ext.insert(va, r);
+        }
+    }
+}
+
+/// The data object at `obj`, named by the instruction at `site` of function `by`, goes live: every aligned
+/// dword of its extent that is a function start is an edge, one that points into data makes that object live too.
+fn make_live(st: &mut State, sc: &Scan, obj: u32, by: u32, site: u32, root: &str) {
+    let mut stack: Vec<(u32, Option<u32>, bool)> = vec![(obj, None, false)];
+    while let Some((o, parent, eh_in)) = stack.pop() {
+        if st.live.contains_key(&o) {
+            continue;
+        }
+        let Some((start, end)) = sc.data.extent(&sc.code, o) else { continue };
+        st.live.insert(o, by);
+        let eh = eh_in || sc.code.u32_at(start).is_some_and(|m| (0x1993_0520..=0x1993_0522).contains(&m));
+        if eh && !eh_in {
+            st.eh_funcinfo += 1;
+        }
+        let first = start.next_multiple_of(4);
+        let words: Vec<(u32, u32)> = (0..end.saturating_sub(first) / 4).filter_map(|k| sc.code.u32_at(first + 4 * k).map(|v| (first - start + 4 * k, v))).collect();
+        for (off, v) in words {
+            let tier = if parent.is_none() { TIER_TABLE } else { TIER_CHAIN };
+            let from = parent.map_or(String::new(), |p| format!(" from 0x{p:08x}"));
+            if st.inp.functions.contains_key(&v) {
+                let kind = if st.inp.luareg.contains(&v) {
+                    "luareg-table"
+                } else if eh {
+                    "eh-funclet"
+                } else if parent.is_some() {
+                    "data-chain"
+                } else {
+                    "table"
+                };
+                st.add(v, root, format!("{kind} 0x{o:08x}+0x{off:x}{from} via 0x{by:08x} @0x{site:08x}"), tier);
+            } else if sc.code.is_data(v) {
+                stack.push((v, Some(o), eh));
+            } else if sc.code_pointers && sc.looks_like_start(v) {
+                let kind = if eh {
+                    "eh-funclet-code"
+                } else if parent.is_some() {
+                    "data-chain-code"
+                } else {
+                    "table-code"
+                };
+                st.add(v, root, format!("{kind} 0x{o:08x}+0x{off:x}{from} via 0x{by:08x} @0x{site:08x}"), tier);
+            }
+        }
+    }
 }
 
 /// Walk from the roots, with no code read from a dump.
@@ -417,15 +568,17 @@ pub fn walk(inp: &Inputs) -> Outcome {
     walk_with(inp, &mut |_| None)
 }
 
-/// Walk from the roots. `bodies(va)` answers the direct callees of the code at `va` read from a memory
-/// dump, or `None` when no dump holds it. It is asked for every reached address whose body the export
-/// does not hold whole: a function outside `.text` (SecuROM's relocated bodies, which Ghidra cuts at the
-/// return-address idiom) and an address with no function.
-pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Vec<u32>>) -> Outcome {
+/// Walk from the roots. `bodies(va)` answers what the code at `va` read from a memory dump holds, or `None`
+/// when no dump holds it. It is asked for every reached address whose body the image scan does not read: a
+/// function outside `.text` (SecuROM's relocated bodies, which Ghidra cuts at the return-address idiom) and
+/// an address with no function outside `.text`.
+///
+/// An address in `.text` is read from the image (`Inputs::scan`): its calls and jumps are `call`/`jmp` edges,
+/// an operand that is a function start is `takes-address`, an operand into data makes that data object live
+/// (`table`, `data-chain`, `eh-funclet`, `luareg-table`). A function is attributed to the
+/// strongest edge that reaches it (call, then takes-address, table, data-chain).
+pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> Outcome {
     let mut out = Outcome::default();
-    let mut reached: BTreeMap<u32, Reach> = BTreeMap::new();
-    let mut queue: VecDeque<u32> = VecDeque::new();
-
     let mut slot_fn: HashMap<u32, (String, u32, u32)> = HashMap::new(); // slot addr -> (class, slot, fn)
     let mut by_class: HashMap<&str, Vec<u32>> = HashMap::new();
     for v in inp.vtables.values() {
@@ -443,67 +596,123 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Vec<u32>>) 
         }
     }
 
-    let add = |va: u32, root: &str, via: String, reached: &mut BTreeMap<u32, Reach>, queue: &mut VecDeque<u32>, ext: &mut BTreeMap<u32, Reach>| {
-        if reached.contains_key(&va) || ext.contains_key(&va) {
-            return;
-        }
-        let r = Reach { root: root.to_string(), via };
-        if inp.functions.contains_key(&va) {
-            reached.insert(va, r);
-        } else {
-            ext.insert(va, r);
-        }
-        queue.push_back(va);
+    let mut st = State {
+        inp,
+        reached: BTreeMap::new(),
+        ext: BTreeMap::new(),
+        queue: BTreeSet::new(),
+        pending: HashMap::new(),
+        done: HashSet::new(),
+        seq: 0,
+        live: BTreeMap::new(),
+        eh_funcinfo: 0,
     };
-
+    let scan = inp.scan.as_deref();
     for (label, va) in &inp.roots {
         if !inp.functions.contains_key(va) {
             out.roots_missing.push((label.clone(), *va));
         }
-        add(*va, label, "root".to_string(), &mut reached, &mut queue, &mut out.external);
+        st.add(*va, label, "root".to_string(), TIER_CALL);
     }
 
-    while let Some(va) = queue.pop_front() {
-        let Some(root) = reached.get(&va).or_else(|| out.external.get(&va)).map(|r| r.root.clone()) else { continue };
-        if inp.functions.get(&va).is_none_or(|f| f.block != ".text") {
+    while let Some((_, _, va)) = st.queue.pop_first() {
+        st.pending.remove(&va);
+        st.done.insert(va);
+        let Some(root) = st.reached.get(&va).or_else(|| st.ext.get(&va)).map(|r| r.root.clone()) else { continue };
+        let f = inp.functions.get(&va);
+        // The code of this address: decoded from the image in `.text`, else listed from a dump.
+        let mut owned: Option<Operands> = None;
+        let mut listed: Vec<(u32, u32)> = Vec::new();
+        let in_text = scan.is_some_and(|s| s.in_text(va));
+        if let (Some(sc), true) = (scan, in_text) {
+            if !sc.ops.contains_key(&va) {
+                let o = decode_function(&sc.code, va, &|a| inp.functions.contains_key(&a));
+                out.external_ops.insert(va, o.clone());
+                owned = Some(o);
+            }
+        } else if f.is_none_or(|f| f.block != ".text") {
             match bodies(va) {
-                Some(callees) => {
+                Some(b) => {
                     out.bodies_read += 1;
-                    for c in callees.into_iter().filter(|c| *c != va) {
-                        add(c, &root, format!("body 0x{va:08x}"), &mut reached, &mut queue, &mut out.external);
+                    for (c, site) in b.edges.into_iter().filter(|e| e.0 != va) {
+                        st.add(c, &root, format!("body 0x{va:08x} @0x{site:08x}"), TIER_CALL);
                     }
+                    listed = b.values;
                 }
                 None => out.bodies_unread.push(va),
             }
         }
-        let Some(f) = inp.functions.get(&va) else { continue };
+        let decoded: Option<&Operands> = match (scan, in_text) {
+            (Some(sc), true) => owned.as_ref().or_else(|| sc.ops.get(&va)),
+            _ => None,
+        };
+        if let (Some(o), Some(sc)) = (decoded, scan) {
+            out.decode_invalid += o.invalid as usize;
+            out.switch_tables += o.switch_tables as usize;
+            for &(site, t) in &o.calls {
+                if t != va && sc.code.mapped(t) {
+                    st.add(t, &root, format!("call 0x{va:08x} @0x{site:08x}"), TIER_CALL);
+                }
+            }
+            for &(site, t) in o.jumps.iter().chain(&o.strays) {
+                if t != va && sc.code.mapped(t) {
+                    st.add(t, &root, format!("jmp 0x{va:08x} @0x{site:08x}"), TIER_CALL);
+                }
+            }
+        }
+        let values: &[(u32, u32)] = match decoded {
+            Some(o) => &o.values,
+            None => &listed,
+        };
+        for &(site, v) in values {
+            if v != va && inp.functions.contains_key(&v) {
+                st.add(v, &root, format!("takes-address 0x{va:08x} @0x{site:08x}"), TIER_ADDRESS);
+            } else if let Some(sc) = scan {
+                if sc.code.is_data(v) {
+                    make_live(&mut st, sc, v, va, site, &root);
+                } else if v != va && sc.code_pointers && sc.looks_like_start(v) {
+                    st.add(v, &root, format!("takes-address-code 0x{va:08x} @0x{site:08x}"), TIER_ADDRESS);
+                } else if sc.code.is_exec(v) {
+                    out.code_values_not_starts += 1;
+                }
+            }
+        }
+        let Some(f) = f else { continue };
         if f.no_decomp {
             out.no_decomp_reached += 1;
         }
         out.unresolved_calls += f.unresolved as usize;
         if let Some(t) = f.thunk_target {
-            add(t, &root, format!("thunk 0x{va:08x}"), &mut reached, &mut queue, &mut out.external);
+            st.add(t, &root, format!("thunk 0x{va:08x}"), TIER_CALL);
         }
         for &c in &f.callees {
-            add(c, &root, format!("call 0x{va:08x}"), &mut reached, &mut queue, &mut out.external);
+            // The export lists a call through a thunk as a call to the thunk's target.
+            let covered = |e: &(u32, u32)| e.1 == c || inp.functions.get(&e.1).is_some_and(|g| g.thunk_target == Some(c));
+            if decoded.is_some_and(|o| !o.calls.iter().chain(&o.jumps).chain(&o.strays).any(covered)) {
+                out.export_only_calls += 1;
+                if out.export_only_sample.len() < 60 {
+                    out.export_only_sample.push((va, c));
+                }
+            }
+            st.add(c, &root, format!("call 0x{va:08x}"), TIER_CALL);
         }
         for i in &f.imports {
             for &t in import_stubs.get(i.as_str()).into_iter().flatten() {
-                add(t, &root, format!("import {i} via 0x{va:08x}"), &mut reached, &mut queue, &mut out.external);
+                st.add(t, &root, format!("import {i} via 0x{va:08x}"), TIER_CALL);
             }
         }
         for &s in &f.indirect {
             if let Some((class, slot, target)) = slot_fn.get(&s) {
-                add(*target, &root, format!("vtable-slot {class} {slot} via 0x{va:08x}"), &mut reached, &mut queue, &mut out.external);
+                st.add(*target, &root, format!("vtable-slot {class} {slot} via 0x{va:08x}"), TIER_CALL);
             } else if let Some(&target) = inp.table_slots.get(&s) {
-                add(target, &root, format!("table-slot 0x{s:08x} via 0x{va:08x}"), &mut reached, &mut queue, &mut out.external);
+                st.add(target, &root, format!("table-slot 0x{s:08x} via 0x{va:08x}"), TIER_CALL);
             } else {
                 out.unresolved_indirect += 1;
             }
         }
         if let Some(bodies) = inp.census.get(&va) {
             for &b in bodies {
-                add(b, &root, format!("slot-body 0x{va:08x}"), &mut reached, &mut queue, &mut out.external);
+                st.add(b, &root, format!("slot-body 0x{va:08x}"), TIER_CALL);
             }
         }
         for r in &f.vtable_refs {
@@ -531,11 +740,15 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Vec<u32>>) 
                 out.live_vtables.insert(v, va);
                 let t = &inp.vtables[&v];
                 for &(s, target) in &t.slots {
-                    add(target, &root, format!("vtable-live {} 0x{v:08x} slot {s} by 0x{va:08x}", t.class), &mut reached, &mut queue, &mut out.external);
+                    st.add(target, &root, format!("vtable-live {} 0x{v:08x} slot {s} by 0x{va:08x}", t.class), TIER_TABLE);
                 }
             }
         }
     }
+    let State { mut reached, ext, live, eh_funcinfo, .. } = st;
+    out.external = ext;
+    out.live_objects = live;
+    out.eh_funcinfo = eh_funcinfo;
 
     let mut held: HashMap<u32, Vec<String>> = HashMap::new();
     for v in inp.vtables.values() {
@@ -549,11 +762,25 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Vec<u32>>) 
     for &f in &inp.luareg {
         held.entry(f).or_default().push("luareg".to_string());
     }
+    if let Some(sc) = scan {
+        for (&f, refs) in &sc.refs {
+            for r in refs {
+                match r.kind {
+                    RefKind::Operand => held.entry(f).or_default().push(format!("operand @0x{:08x} in 0x{:08x}", r.site, r.owner)),
+                    RefKind::Dword => held.entry(f).or_default().push(format!("dword @0x{:08x} in object 0x{:08x}", r.site, r.owner)),
+                    _ => {}
+                }
+            }
+        }
+    }
     for &va in inp.functions.keys() {
         let c = match reached.remove(&va) {
             Some(r) => Class::Reached(r),
             None => match held.remove(&va) {
-                Some(h) => Class::AddressTaken(h),
+                Some(mut h) => {
+                    h.truncate(8);
+                    Class::AddressTaken(h)
+                }
                 None => Class::Unreferenced,
             },
         };
@@ -686,6 +913,63 @@ pub struct Hole {
     pub what_would_reach_it: String,
     /// No caller of it is itself a hole: fixing this one reaches the callers' subtree.
     pub head: bool,
+    /// The references to it in the image's bytes (up to 8): kind, site, holder and its state.
+    pub bytes: String,
+}
+
+/// What the image's bytes hold of `va`: `(kind, site, owner)`, from the decoded code and every aligned or
+/// unaligned occurrence of its address in a section.
+pub fn byte_refs(inp: &Inputs, va: u32) -> Vec<crate::reachscan::Ref> {
+    match inp.scan.as_deref() {
+        Some(sc) => match sc.refs.get(&va) {
+            Some(r) => r.clone(),
+            None => sc.refs_to(va),
+        },
+        None => Vec::new(),
+    }
+}
+
+/// `byte_refs` written for a reader: each reference with its holder's class or its object's state.
+pub fn describe_refs(inp: &Inputs, out: &Outcome, va: u32, patterns: bool) -> String {
+    let refs = byte_refs(inp, va);
+    let mut parts: Vec<String> = Vec::new();
+    for r in refs.iter().take(8) {
+        let kind = match r.kind {
+            RefKind::Call => "call",
+            RefKind::Jump => "jmp",
+            RefKind::Operand => "operand",
+            RefKind::Dword => "dword",
+            RefKind::Window => "window",
+        };
+        let state = match r.kind {
+            RefKind::Dword | RefKind::Window => match out.live_objects.contains_key(&r.owner) {
+                true => format!("object 0x{:08x} live", r.owner),
+                false => format!("object 0x{:08x} not live", r.owner),
+            },
+            _ => format!("in 0x{:08x} {}", r.owner, out.class.get(&r.owner).map_or("(no function)", |c| c.name())),
+        };
+        parts.push(format!("{kind} @0x{:08x} {state}", r.site));
+    }
+    if let (true, Some(sc)) = (patterns, inp.scan.as_deref()) {
+        let starts: BTreeSet<u32> = inp.functions.keys().copied().collect();
+        for (site, f, _) in sc.rel_sites(va, &starts).into_iter().filter(|r| !r.2).take(6) {
+            // The code block the site is in: the nearest start-looking address before it.
+            let block = (0..0x4000u32).map(|d| site - d).find(|a| sc.looks_like_start(*a));
+            let held = block.map(|b| {
+                sc.refs_to(b).len() + sc.rel_sites(b, &starts).len()
+            });
+            parts.push(format!(
+                "rel32 pattern @0x{site:08x} after function 0x{f:08x}, no instruction decoded there; its code block starts at {} with {} references in the bytes",
+                block.map_or("-".to_string(), |b| format!("0x{b:08x}")),
+                held.map_or("-".to_string(), |h| h.to_string())
+            ));
+        }
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join("; ")
+    }
 }
 
 /// The holes of `hits` (calls above 0) against `out`.
@@ -700,7 +984,7 @@ pub fn holes(inp: &Inputs, out: &Outcome, hits: &BTreeMap<u32, u64>) -> Vec<Hole
         .map(|&va| {
             let calls = hits[&va];
             let Some(f) = inp.functions.get(&va) else {
-                return Hole { va, name: "-".into(), calls, class: None, cause: "not-a-function".into(), what_would_reach_it: "an address with no function in the export: a function Ghidra did not make, or an address inside one".into(), head: true };
+                return Hole { va, name: "-".into(), calls, class: None, cause: "not-a-function".into(), what_would_reach_it: "an address with no function in the export: a function Ghidra did not make, or an address inside one".into(), head: true, bytes: describe_refs(inp, out, va, true) };
             };
             let c = &out.class[&va];
             let reached = |c: &u32| matches!(out.class.get(c), Some(Class::Reached(_)));
@@ -708,17 +992,29 @@ pub fn holes(inp: &Inputs, out: &Outcome, hits: &BTreeMap<u32, u64>) -> Vec<Hole
                 let cls = out.class.get(c).map_or("not-a-function", |x| x.name());
                 format!("0x{c:08x} ({cls}, ran {})", hits.get(c).copied().unwrap_or(0))
             };
+            let refs = byte_refs(inp, va);
             let mut seen_callers = BTreeSet::new();
-            let callers: Vec<u32> = f.callers.iter().copied().filter(|c| seen_callers.insert(*c)).collect();
+            let callers: Vec<u32> = f
+                .callers
+                .iter()
+                .copied()
+                .chain(refs.iter().filter(|r| matches!(r.kind, RefKind::Call | RefKind::Jump)).map(|r| r.owner))
+                .filter(|c| seen_callers.insert(*c))
+                .collect();
             let (rc, uc): (Vec<u32>, Vec<u32>) = callers.iter().partition(|c| reached(c));
+            let takers: Vec<u32> = refs.iter().filter(|r| r.kind == RefKind::Operand).map(|r| r.owner).collect();
+            let dword_live = refs.iter().any(|r| r.kind == RefKind::Dword && out.live_objects.contains_key(&r.owner));
+            let dword_dead = refs.iter().any(|r| r.kind == RefKind::Dword && !out.live_objects.contains_key(&r.owner));
             let mut cause = Vec::new();
             let mut why = Vec::new();
-            if !rc.is_empty() {
+            if !rc.is_empty() || takers.iter().any(reached) || dword_live {
                 cause.push("edge-missed");
-                why.push(format!("reached caller(s) {} call it by an edge the walk does not follow", rc.iter().map(show).collect::<Vec<_>>().join(" ")));
+                why.push(format!("reached caller(s) {} call it, or a reached function/object holds it, by an edge the walk does not follow", rc.iter().map(show).collect::<Vec<_>>().join(" ")));
             }
             if let Class::AddressTaken(h) = c {
-                cause.push("held-by-data");
+                if h.iter().any(|h| h.starts_with("vtable ") || h.starts_with("table slot") || h == "luareg") {
+                    cause.push("held-by-data");
+                }
                 for h in h {
                     if let Some(rest) = h.strip_prefix("vtable ") {
                         why.push(format!("a reached function referring to the vtable {rest}"));
@@ -726,6 +1022,14 @@ pub fn holes(inp: &Inputs, out: &Outcome, hits: &BTreeMap<u32, u64>) -> Vec<Hole
                         why.push(format!("a root or edge reaching its holder: {h}"));
                     }
                 }
+            }
+            if dword_dead {
+                cause.push("held-by-dead-object");
+                why.push("code naming the data object that holds its address".into());
+            }
+            if !takers.is_empty() && !takers.iter().any(reached) {
+                cause.push("taken-by-unreached");
+                why.push(format!("one of the functions that take its address reached: {}", takers.iter().take(6).map(show).collect::<Vec<_>>().join(" ")));
             }
             if rc.is_empty() && !uc.is_empty() {
                 cause.push("callers-unreached");
@@ -736,8 +1040,260 @@ pub fn holes(inp: &Inputs, out: &Outcome, hits: &BTreeMap<u32, u64>) -> Vec<Hole
                 why.push("a root: no caller and no data holds its address".into());
             }
             let head = !callers.iter().any(|c| hole_set.contains(c));
-            Hole { va, name: f.name.clone(), calls, class: Some(c.name()), cause: cause.join("+"), what_would_reach_it: why.join("; "), head }
+            Hole { va, name: f.name.clone(), calls, class: Some(c.name()), cause: cause.join("+"), what_would_reach_it: why.join("; "), head, bytes: describe_refs(inp, out, va, true) }
         })
+        .collect()
+}
+
+/// A function the walk did not reach whose address the bytes hold, and why the holder is not live.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Residue {
+    pub va: u32,
+    pub block: String,
+    pub class: &'static str,
+    /// `;`-joined, sorted: `called-by-unreached`, `taken-by-unreached`, `object-named-by-unreached-code`,
+    /// `object-held-by-dead-object`, `object-unnamed`, each with `(rtti vtable)` for a vtable; and
+    /// `edge-missed-…` where a reached function or live object holds it (the walk is wrong there).
+    pub cause: String,
+    pub holders: String,
+}
+
+/// The unreached functions that a decoded call, an operand or a data dword holds, grouped by cause.
+pub fn residue(inp: &Inputs, out: &Outcome) -> Vec<Residue> {
+    let Some(sc) = inp.scan.as_deref() else { return Vec::new() };
+    let operand_named: HashSet<u32> = sc.ops.values().flat_map(|o| o.values.iter().map(|v| v.1)).collect();
+    let mut dword_named: HashSet<u32> = HashSet::new();
+    for s in sc.code.secs.iter().filter(|s| !s.exec) {
+        for w in s.bytes.as_chunks::<4>().0 {
+            let v = u32::from_le_bytes(*w);
+            if sc.code.is_data(v) {
+                dword_named.insert(v);
+            }
+        }
+    }
+    let vtable_at: HashSet<u32> = inp.vtables.keys().copied().collect();
+    let reached = |c: &u32| matches!(out.class.get(c), Some(Class::Reached(_)));
+    let mut rows = Vec::new();
+    for (&va, f) in &inp.functions {
+        if reached(&va) {
+            continue;
+        }
+        let Some(refs) = sc.refs.get(&va) else { continue };
+        let mut causes: BTreeSet<String> = BTreeSet::new();
+        for r in refs {
+            let c = match r.kind {
+                RefKind::Call | RefKind::Jump => {
+                    if reached(&r.owner) {
+                        "edge-missed-call"
+                    } else {
+                        "called-by-unreached"
+                    }
+                }
+                RefKind::Operand => {
+                    if reached(&r.owner) {
+                        "edge-missed-operand"
+                    } else {
+                        "taken-by-unreached"
+                    }
+                }
+                RefKind::Dword | RefKind::Window => {
+                    let vt = if vtable_at.contains(&r.owner) { " (rtti vtable)" } else { "" };
+                    if out.live_objects.contains_key(&r.owner) {
+                        causes.insert("edge-missed-live-object".to_string());
+                        continue;
+                    } else if operand_named.contains(&r.owner) {
+                        causes.insert(format!("object-named-by-unreached-code{vt}"));
+                        continue;
+                    } else if dword_named.contains(&r.owner) {
+                        causes.insert(format!("object-held-by-dead-object{vt}"));
+                        continue;
+                    }
+                    causes.insert(format!("object-unnamed{vt}"));
+                    continue;
+                }
+            };
+            causes.insert(c.to_string());
+        }
+        rows.push(Residue {
+            va,
+            block: f.block.clone(),
+            class: out.class[&va].name(),
+            cause: causes.into_iter().collect::<Vec<_>>().join("; "),
+            holders: describe_refs(inp, out, va, false),
+        });
+    }
+    rows
+}
+
+/// A node of the unreached graph with nothing pointing at it: no decoded call, jump or operand, no data
+/// dword, no export caller record. Everything the walk did not reach is below one of these (or in a cycle
+/// none of them enter).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Head {
+    /// `function` or `object` (a data object nothing names and no dword points to).
+    pub kind: &'static str,
+    pub va: u32,
+    /// The block of a function, the section of an object.
+    pub place: String,
+    /// Export functions reachable from it through unreached nodes (itself included when it is one).
+    pub below: usize,
+}
+
+/// The heads of the unreached graph, most dependents first, and how many unreached export functions lie in
+/// a cycle no head enters.
+pub fn frontier(inp: &Inputs, out: &Outcome) -> (Vec<Head>, usize) {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    enum N {
+        F(u32),
+        O(u32),
+    }
+    let Some(sc) = inp.scan.as_deref() else { return (Vec::new(), 0) };
+    let reached = |c: &u32| matches!(out.class.get(c), Some(Class::Reached(_)));
+    let mut edges: HashMap<N, Vec<N>> = HashMap::new();
+    let mut has_pred: HashSet<N> = HashSet::new();
+    let mut nodes: BTreeSet<N> = BTreeSet::new();
+    for (&va, f) in &inp.functions {
+        if reached(&va) {
+            continue;
+        }
+        nodes.insert(N::F(va));
+        let mut to: Vec<N> = Vec::new();
+        if let Some(o) = sc.ops.get(&va) {
+            to.extend(o.calls.iter().chain(&o.jumps).map(|e| e.1).filter(|t| inp.functions.contains_key(t)).map(N::F));
+            for &(_, v) in &o.values {
+                if v != va && inp.functions.contains_key(&v) {
+                    to.push(N::F(v));
+                } else if sc.code.is_data(v) {
+                    to.push(N::O(v));
+                }
+            }
+        }
+        // A caller record whose site is in no function of the export has no node here.
+        if f.caller_sites as usize > f.callers.len() || inp.luareg.contains(&va) {
+            has_pred.insert(N::F(va));
+        }
+        edges.insert(N::F(va), to);
+    }
+    // The export's caller lists are edges too (callers outside `.text` are not decoded).
+    for (&va, f) in &inp.functions {
+        if reached(&va) {
+            continue;
+        }
+        for &c in &f.callers {
+            if !reached(&c) && c != va {
+                edges.entry(N::F(c)).or_default().push(N::F(va));
+            }
+        }
+    }
+    for &o in sc.data.named.iter().filter(|o| !out.live_objects.contains_key(o)) {
+        let Some((start, end)) = sc.data.extent(&sc.code, o) else { continue };
+        let mut to = Vec::new();
+        for k in 0..(end - start) / 4 {
+            let Some(v) = sc.code.u32_at(start + 4 * k) else { continue };
+            if inp.functions.contains_key(&v) {
+                to.push(N::F(v));
+            } else if sc.code.is_data(v) {
+                to.push(N::O(v));
+            }
+        }
+        nodes.insert(N::O(o));
+        edges.insert(N::O(o), to);
+    }
+    for (from, to) in &edges {
+        for t in to {
+            if t != from {
+                has_pred.insert(*t);
+            }
+        }
+    }
+    // A function is also held by the tables the export and the rtti know.
+    for v in inp.vtables.values() {
+        for &(_, f) in &v.slots {
+            has_pred.insert(N::F(f));
+        }
+    }
+    for &f in inp.table_slots.values().chain(inp.census.values().flatten()) {
+        has_pred.insert(N::F(f));
+    }
+    let head_nodes: Vec<N> = nodes.iter().copied().filter(|n| !has_pred.contains(n)).collect();
+    let mut covered: HashSet<N> = HashSet::new();
+    let mut heads = Vec::new();
+    for h in head_nodes {
+        let mut seen: HashSet<N> = HashSet::new();
+        let mut stack = vec![h];
+        let mut below = 0;
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            if matches!(n, N::F(_)) {
+                below += 1;
+            }
+            if let Some(next) = edges.get(&n) {
+                stack.extend(next.iter().copied().filter(|t| nodes.contains(t)));
+            }
+        }
+        covered.extend(seen);
+        let (kind, va, place) = match h {
+            N::F(v) => ("function", v, inp.functions[&v].block.clone()),
+            N::O(v) => ("object", v, sc.code.sec(v).map_or("-".to_string(), |s| s.name.clone())),
+        };
+        heads.push(Head { kind, va, place, below });
+    }
+    heads.sort_by(|a, b| b.below.cmp(&a.below).then(a.va.cmp(&b.va)));
+    let orphans = nodes.iter().filter(|n| matches!(n, N::F(_)) && !covered.contains(n)).count();
+    (heads, orphans)
+}
+
+/// Counts by kind of [`nofunction_sites`].
+pub type SiteCounts = BTreeMap<&'static str, usize>;
+
+/// The export's caller records whose site is in no function, by what the walk made of the code there:
+/// `decoded-in-reached-function` (the decoder read the instruction and the callee is still unreached: a
+/// bug), `not-decoded-in-reached-function` (the nearest function before the site is reached and the decoder
+/// never read the site), `after-unreached-function`, `outside-text`. The second kind lists (site, callee,
+/// function) for the first 40.
+pub fn nofunction_sites(inp: &Inputs, out: &Outcome) -> (SiteCounts, Vec<(u32, u32, u32)>) {
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut sample = Vec::new();
+    let Some(sc) = inp.scan.as_deref() else { return (counts, sample) };
+    for f in inp.functions.values() {
+        for &s in &f.nofunction_sites {
+            let kind = if !sc.in_text(s) {
+                "outside-text"
+            } else {
+                let ef = inp.functions.range(..=s).next_back().map(|(k, _)| *k);
+                let xf = out.external_ops.keys().filter(|k| **k <= s).max().copied();
+                let Some(nf) = ef.into_iter().chain(xf).max() else { continue };
+                let reached = matches!(out.class.get(&nf), Some(Class::Reached(_))) || out.external.contains_key(&nf);
+                let decoded = sc.ops.get(&nf).or_else(|| out.external_ops.get(&nf)).is_some_and(|o| o.calls.iter().chain(&o.jumps).chain(&o.strays).any(|e| e.0 == s));
+                match (reached, decoded) {
+                    (true, true) => "decoded-in-reached-function",
+                    (true, false) => {
+                        if sample.len() < 40 {
+                            sample.push((s, f.va, nf));
+                        }
+                        "not-decoded-in-reached-function"
+                    }
+                    (false, _) => "after-unreached-function",
+                }
+            };
+            *counts.entry(kind).or_default() += 1;
+        }
+    }
+    (counts, sample)
+}
+
+/// Functions nothing references: no decoded call, jump or operand, no data dword, no occurrence of the
+/// address bytes anywhere in the image, no caller record in the export, and not a root.
+pub fn unreferenced_control(inp: &Inputs, out: &Outcome) -> Vec<u32> {
+    let Some(sc) = inp.scan.as_deref() else { return Vec::new() };
+    let roots: HashSet<u32> = inp.roots.iter().map(|r| r.1).collect();
+    let from_externals: HashSet<u32> = out.external_ops.values().flat_map(|o| o.calls.iter().chain(&o.jumps).map(|e| e.1).chain(o.values.iter().map(|v| v.1))).collect();
+    inp.functions
+        .values()
+        .filter(|f| f.caller_sites == 0 && !sc.refs.contains_key(&f.va) && !sc.windows.contains_key(&f.va) && !roots.contains(&f.va) && !from_externals.contains(&f.va))
+        .map(|f| f.va)
         .collect()
 }
 
@@ -822,6 +1378,7 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
             census: parse_census(census, "census").unwrap(),
             luareg: BTreeSet::new(),
             roots: vec![("entry".into(), 0x401000)],
+            scan: None,
         }
     }
 
@@ -902,11 +1459,11 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         };
         let o = walk_with(&inp, &mut |va| {
             let (calls, _, returns) = listing_edges(listing(va)?);
-            Some(calls.into_iter().chain(returns).collect())
+            Some(Body { edges: calls.into_iter().chain(returns).collect(), values: Vec::new() })
         });
         assert_eq!(reach(&o, 0x02484c60).via, "thunk 0x004599f0");
-        assert_eq!(o.external[&0x02484c86].via, "body 0x02484c60");
-        assert_eq!(reach(&o, 0x00631b10).via, "body 0x02484c86");
+        assert_eq!(o.external[&0x02484c86].via, "body 0x02484c60 @0x02484c7c");
+        assert_eq!(reach(&o, 0x00631b10).via, "body 0x02484c86 @0x02484caa");
         assert_eq!(reach(&o, 0x00630ef0).via, "call 0x00631670");
         assert_eq!(reach(&o, 0x00630ef0).root, "entry");
     }
@@ -963,11 +1520,11 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
     #[test]
     fn a_listing_gives_the_calls_of_a_moved_body() {
         let (calls, jumps, returns) = listing_edges(LISTING);
-        assert_eq!(calls, vec![0x74b760, 0x77a8c0, 0x631b10]);
-        assert_eq!(jumps, vec![0x74b760, 0x2484cd0]);
+        assert_eq!(calls, vec![(0x74b760, 0x2484c66), (0x77a8c0, 0x2484c7c), (0x631b10, 0x2484caa)]);
+        assert_eq!(jumps, vec![(0x74b760, 0x2484c66), (0x2484cd0, 0x2484cb9)]);
         // `push 0x2484c86; jmp [0xb05164]` is a call through a slot returning to 0x2484c86; the immediate
         // `push 0x2484c77; jmp 0x74b760` is not (the listing already continues at its return address).
-        assert_eq!(returns, vec![0x2484c86]);
+        assert_eq!(returns, vec![(0x2484c86, 0x2484c7c)]);
     }
 
     #[test]
@@ -980,8 +1537,8 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         let o = walk_with(&i, &mut |va| {
             asked.push(va);
             match va {
-                0x02a30000 => Some(vec![0x401a90]),
-                0x777000 => Some(vec![0x401aa0, 0x777000]),
+                0x02a30000 => Some(Body { edges: vec![(0x401a90, 0x02a30004)], values: Vec::new() }),
+                0x777000 => Some(Body { edges: vec![(0x401aa0, 0x777002), (0x777000, 0x777003)], values: Vec::new() }),
                 _ => None,
             }
         });
@@ -994,8 +1551,8 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         unread.sort();
         assert_eq!(unread, vec![0x401a90, 0x401aa0, 0x01aaff10]);
         assert_eq!(o.external[&0x777000].via, "slot-body 0x00401500");
-        assert_eq!(o.external[&0x401a90].via, "body 0x02a30000");
-        assert_eq!(o.external[&0x401aa0].via, "body 0x00777000");
+        assert_eq!(o.external[&0x401a90].via, "body 0x02a30000 @0x02a30004");
+        assert_eq!(o.external[&0x401aa0].via, "body 0x00777000 @0x00777002");
         assert_eq!(reach(&o, 0x401a80).via, "call 0x01aaff10");
     }
 
@@ -1041,6 +1598,170 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         assert_eq!(by(0x401c00).cause, "no-entry");
         assert_eq!(by(0x401d00).cause, "callers-unreached");
         assert!(by(0x401d00).what_would_reach_it.contains("0x00401c00 (unreferenced, ran 1)"));
+    }
+
+    /// A `.text` of 0x1000 bytes at 0x401000 where each `(offset, bytes)` is placed, and a `.rdata` of 0x200
+    /// bytes at 0x500000 with `(offset, dword)` entries. The export has one function per `starts` entry.
+    fn bytes_fixture(text: &[(usize, Vec<u8>)], rdata: &[(usize, u32)], starts: &[u32], roots: &[u32]) -> Inputs {
+        use crate::reachscan::{CodeMap, Sec};
+        let mut t = vec![0xccu8; 0x1000];
+        for (o, b) in text {
+            t[*o..*o + b.len()].copy_from_slice(b);
+        }
+        let mut r = vec![0u8; 0x200];
+        for (o, v) in rdata {
+            r[*o..*o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let code = CodeMap {
+            secs: vec![
+                Sec { name: ".text".into(), start: 0x401000, exec: true, bytes: t },
+                Sec { name: ".rdata".into(), start: 0x500000, exec: false, bytes: r },
+            ],
+        };
+        let mut j = vec![r#"{"kind":"image","image_id":"t"}"#.to_string()];
+        for s in starts {
+            j.push(rec(*s, ".text", &[], "", None, &[]));
+        }
+        j.push(format!("{{\"kind\":\"end\",\"functions\":{}}}", starts.len()));
+        let functions = parse_functions(&j.join("\n"), "fixture").unwrap();
+        let set: BTreeSet<u32> = starts.iter().copied().collect();
+        let text_funcs: Vec<u32> = starts.to_vec();
+        let scan = Scan::build(code, &set, &text_funcs, &[], 0x1000);
+        Inputs { functions, roots: roots.iter().map(|r| ("entry".to_string(), *r)).collect(), scan: Some(std::rc::Rc::new(scan)), ..Inputs::default() }
+    }
+
+    /// `mov eax, imm32; ret`
+    fn mov_imm(v: u32) -> Vec<u8> {
+        let mut b = vec![0xb8];
+        b.extend_from_slice(&v.to_le_bytes());
+        b.push(0xc3);
+        b
+    }
+
+    /// `call rel32` from `at` to `to`, then `ret`.
+    fn call_to(at: u32, to: u32) -> Vec<u8> {
+        let mut b = vec![0xe8];
+        b.extend_from_slice(&to.wrapping_sub(at + 5).to_le_bytes());
+        b.push(0xc3);
+        b
+    }
+
+    #[test]
+    fn a_call_in_the_bytes_that_the_export_lacks_is_an_edge_with_its_site() {
+        let i = bytes_fixture(&[(0, call_to(0x401000, 0x401100))], &[], &[0x401000, 0x401100], &[0x401000]);
+        let o = walk(&i);
+        assert_eq!(reach(&o, 0x401100).via, "call 0x00401000 @0x00401000");
+    }
+
+    #[test]
+    fn an_address_pushed_is_a_takes_address_edge() {
+        let mut push = vec![0x68];
+        push.extend_from_slice(&0x401100u32.to_le_bytes());
+        push.push(0xc3);
+        let i = bytes_fixture(&[(0, push)], &[], &[0x401000, 0x401100], &[0x401000]);
+        let o = walk(&i);
+        assert_eq!(reach(&o, 0x401100).via, "takes-address 0x00401000 @0x00401000");
+    }
+
+    #[test]
+    fn a_function_is_attributed_to_the_strongest_edge_whatever_the_order() {
+        // 0x401000 takes 0x401200's address, then calls 0x401100, which calls 0x401200.
+        let mut a = vec![0x68];
+        a.extend_from_slice(&0x401200u32.to_le_bytes());
+        a.push(0xe8);
+        a.extend_from_slice(&0x401100u32.wrapping_sub(0x401000 + 10).to_le_bytes());
+        a.push(0xc3);
+        let i = bytes_fixture(&[(0, a), (0x100, call_to(0x401100, 0x401200))], &[], &[0x401000, 0x401100, 0x401200], &[0x401000]);
+        let o = walk(&i);
+        assert_eq!(reach(&o, 0x401200).via, "call 0x00401100 @0x00401100");
+    }
+
+    #[test]
+    fn an_operand_naming_a_data_object_reaches_the_functions_it_holds_up_to_the_next_named_address() {
+        // The object at 0x500010 holds 0x401100 and 0x401200; 0x500018 is named by another operand, so the
+        // object ends there and 0x401200 (at +0x8) is not part of it.
+        let i = bytes_fixture(&[(0, mov_imm(0x500010)), (0x20, mov_imm(0x500018))], &[(0x10, 0x401100), (0x14, 0x401300), (0x18, 0x401200)], &[0x401000, 0x401020, 0x401100, 0x401200, 0x401300], &[0x401000]);
+        let o = walk(&i);
+        assert_eq!(reach(&o, 0x401100).via, "table 0x00500010+0x0 via 0x00401000 @0x00401000");
+        assert!(reach(&o, 0x401300).via.starts_with("table 0x00500010+0x4"));
+        assert!(matches!(o.class[&0x401200], Class::AddressTaken(_)), "held by the next object, which nothing live names");
+        assert!(o.live_objects.contains_key(&0x500010) && !o.live_objects.contains_key(&0x500018));
+    }
+
+    #[test]
+    fn an_object_named_at_an_unaligned_address_is_read_by_its_aligned_dwords() {
+        let i = bytes_fixture(&[(0, mov_imm(0x500012))], &[(0x14, 0x401100)], &[0x401000, 0x401100], &[0x401000]);
+        let o = walk(&i);
+        assert_eq!(reach(&o, 0x401100).via, "table 0x00500012+0x2 via 0x00401000 @0x00401000");
+    }
+
+    #[test]
+    fn a_pointer_into_data_in_a_live_object_makes_that_object_live() {
+        let i = bytes_fixture(&[(0, mov_imm(0x500010))], &[(0x10, 0x500040), (0x40, 0x401100)], &[0x401000, 0x401100], &[0x401000]);
+        let o = walk(&i);
+        assert_eq!(reach(&o, 0x401100).via, "data-chain 0x00500040+0x0 from 0x00500010 via 0x00401000 @0x00401000");
+    }
+
+    #[test]
+    fn a_function_info_chain_reaches_its_funclets_apart_from_other_chains() {
+        // FuncInfo at 0x500010: magic, then a pointer to an unwind map at 0x500040 holding a funclet.
+        let i = bytes_fixture(&[(0, mov_imm(0x500010))], &[(0x10, 0x1993_0522), (0x14, 0x500040), (0x40, 0x401100)], &[0x401000, 0x401100], &[0x401000]);
+        let o = walk(&i);
+        assert!(reach(&o, 0x401100).via.starts_with("eh-funclet 0x00500040+0x0 from 0x00500010"));
+        assert_eq!(o.eh_funcinfo, 1);
+    }
+
+    #[test]
+    fn a_luareg_function_reached_by_a_table_is_labelled_apart() {
+        let mut i = bytes_fixture(&[(0, mov_imm(0x500010))], &[(0x10, 0x401100)], &[0x401000, 0x401100], &[0x401000]);
+        i.luareg.insert(0x401100);
+        let o = walk(&i);
+        assert!(reach(&o, 0x401100).via.starts_with("luareg-table 0x00500010+0x0"));
+    }
+
+    #[test]
+    fn an_operand_in_a_moved_body_makes_its_object_live() {
+        let mut i = bytes_fixture(&[], &[(0x10, 0x401100)], &[0x401000, 0x401100], &[0x401000]);
+        // 0x02a30000 is a function of the export outside `.text`, called from 0x401000's bytes.
+        let mut j = vec![r#"{"kind":"image","image_id":"t"}"#.to_string()];
+        j.push(rec(0x401000, ".text", &[], "", None, &[]));
+        j.push(rec(0x401100, ".text", &[], "", None, &[]));
+        j.push(rec(0x02a30000, ".securom", &[], "", None, &[]));
+        j.push(r#"{"kind":"end","functions":3}"#.to_string());
+        i.functions = parse_functions(&j.join("\n"), "fixture").unwrap();
+        i.roots = vec![("entry".into(), 0x02a30000)];
+        let o = walk_with(&i, &mut |va| (va == 0x02a30000).then(|| Body { edges: Vec::new(), values: vec![(0x02a30004, 0x500010)] }));
+        assert_eq!(reach(&o, 0x401100).via, "table 0x00500010+0x0 via 0x02a30000 @0x02a30004");
+    }
+
+    #[test]
+    fn a_table_entry_at_a_function_start_the_export_lacks_reaches_that_code() {
+        // 0x401100 follows a ret at 0x4010ff, is 16-aligned and holds `ret`: a function the export lacks, held
+        // in a live table; 0x401181 (unaligned) is not accepted.
+        let i = bytes_fixture(&[(0, mov_imm(0x500010)), (0xff, vec![0xc3, 0xc3])], &[(0x10, 0x401100), (0x14, 0x401181)], &[0x401000], &[0x401000]);
+        let o = walk(&i);
+        assert_eq!(o.external[&0x401100].via, "table-code 0x00500010+0x0 via 0x00401000 @0x00401000");
+        assert!(!o.external.contains_key(&0x401181));
+    }
+
+    #[test]
+    fn code_at_an_address_the_export_lacks_is_decoded_and_its_calls_followed() {
+        let mut i = bytes_fixture(&[(0, call_to(0x401000, 0x401100)), (0x100, call_to(0x401100, 0x401200))], &[], &[0x401000, 0x401200], &[0x401000]);
+        i.functions.get_mut(&0x401200).unwrap().block = ".text".into();
+        let o = walk(&i);
+        assert_eq!(o.external[&0x401100].via, "call 0x00401000 @0x00401000");
+        assert_eq!(reach(&o, 0x401200).via, "call 0x00401100 @0x00401100");
+    }
+
+    #[test]
+    fn a_dword_in_a_dead_object_is_residue_and_a_function_nothing_names_is_control() {
+        let i = bytes_fixture(&[], &[(0x10, 0x401100)], &[0x401000, 0x401100, 0x401200], &[0x401000]);
+        let o = walk(&i);
+        let r = residue(&i, &o);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].va, 0x401100);
+        assert_eq!(r[0].cause, "object-unnamed");
+        assert_eq!(unreferenced_control(&i, &o), vec![0x401200]);
     }
 
     #[test]
