@@ -105,11 +105,17 @@ pub struct Operands {
     pub jumps: Vec<(u32, u32)>,
     /// 32-bit immediates and displacements in the image that are not branch targets (site, value).
     pub values: Vec<(u32, u32)>,
+    /// The ones of `values` that are `imm32` operands (not a memory displacement, which reads the address).
+    pub imms: Vec<(u32, u32)>,
     /// Instructions that failed to decode, and switch tables read.
     pub invalid: u32,
     pub switch_tables: u32,
     /// Direct `jmp` targets that left the function's flow and are no function start (site, target).
     pub strays: Vec<(u32, u32)>,
+    /// Return addresses of `push R; jmp X` (SecuROM's call idiom, X a direct target or a slot): (site, R).
+    pub returns: Vec<(u32, u32)>,
+    /// Every `jmp [slot]` (an unconditional jump through an absolute address; a SecuROM thunk is one): (site, slot).
+    pub slots: Vec<(u32, u32)>,
 }
 
 const MAX_INSTR: usize = 200_000;
@@ -126,7 +132,10 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
     let mut instr = Instruction::default();
     let in_image = |a: u32| code.mapped(a);
     while let Some(mut a) = work.pop() {
+        let mut pushed: Option<u32> = None;
         loop {
+            // `push imm32` right before this instruction (SecuROM's `push R; jmp X` call).
+            let prev_push = pushed.take();
             if seen.len() > MAX_INSTR || a < hs || a >= he || seen.contains(&a) {
                 break;
             }
@@ -150,6 +159,7 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                         let v = instr.immediate(i) as u32;
                         if in_image(v) {
                             out.values.push((site, v));
+                            out.imms.push((site, v));
                         }
                     }
                     OpKind::Memory if instr.memory_displ_size() == 4 || (instr.memory_displ_size() == 8 && instr.memory_base() == Register::None) => {
@@ -165,6 +175,9 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                 let v = instr.immediate(1) as u32;
                 last_cmp = Some(v);
             }
+            if instr.mnemonic() == Mnemonic::Push && instr.op0_kind() == OpKind::Immediate32 {
+                pushed = Some(instr.immediate(0) as u32).filter(|r| code.is_exec(*r));
+            }
             match instr.flow_control() {
                 FlowControl::Next => {}
                 FlowControl::Call => {
@@ -174,6 +187,16 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                 }
                 FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch => {
                     let t = instr.near_branch_target() as u32;
+                    if let (FlowControl::UnconditionalBranch, true, Some(r)) = (instr.flow_control(), instr.op0_kind() == OpKind::NearBranch32, prev_push) {
+                        // `push R; jmp X` is a call of X that returns to R.
+                        out.calls.push((site, t));
+                        if is_start(r) || r < hs || r >= he {
+                            out.returns.push((site, r));
+                        } else {
+                            work.push(r);
+                        }
+                        break;
+                    }
                     if instr.op0_kind() == OpKind::NearBranch32 {
                         if t != va && is_start(t) {
                             out.jumps.push((site, t));
@@ -188,6 +211,19 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                     }
                 }
                 FlowControl::IndirectBranch => {
+                    let absolute = instr.op0_kind() == OpKind::Memory && instr.memory_base() == Register::None && instr.memory_index() == Register::None;
+                    if absolute && prev_push.is_none() {
+                        out.slots.push((site, instr.memory_displacement64() as u32));
+                    }
+                    if let (true, Some(r)) = (instr.op0_kind() == OpKind::Memory && instr.memory_index() == Register::None, prev_push) {
+                        // `push R; jmp [slot]`: a call through a slot (an import) that returns to R.
+                        if is_start(r) || r < hs || r >= he {
+                            out.returns.push((site, r));
+                        } else {
+                            work.push(r);
+                        }
+                        break;
+                    }
                     // `jmp [table + reg*4]`: the entries are branch targets of this function.
                     if instr.op0_kind() == OpKind::Memory && instr.memory_base() == Register::None && instr.memory_index() != Register::None && instr.memory_index_scale() == 4 {
                         let table = instr.memory_displacement64() as u32;
@@ -204,6 +240,18 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                                 work.push(t);
                             }
                         }
+                    }
+                    break;
+                }
+                FlowControl::Return if instr.op_count() == 0 && prev_push.is_some() => {
+                    // `push R; ret` is a jump to R.
+                    let r = prev_push.unwrap_or(0);
+                    if r != va && is_start(r) {
+                        out.jumps.push((site, r));
+                    } else if r >= hs && r < he {
+                        work.push(r);
+                    } else {
+                        out.strays.push((site, r));
                     }
                     break;
                 }
@@ -293,7 +341,7 @@ impl DataIndex {
             let mut k = 0;
             while k + 4 <= s.bytes.len() {
                 let v = u32::from_le_bytes([s.bytes[k], s.bytes[k + 1], s.bytes[k + 2], s.bytes[k + 3]]);
-                if v >= 0x0040_0000 && code.is_data(v) {
+                if code.is_data(v) {
                     named.insert(v);
                 }
                 k += 4;
@@ -345,12 +393,17 @@ pub struct Scan {
     /// satisfies [`Scan::looks_like_start`] (`table-code`, `data-chain-code`, `eh-funclet-code`,
     /// `takes-address-code`). Off only to measure what those edges add.
     pub code_pointers: bool,
+    /// In-memory images of the same build captured from the running game (raw layout from the image base):
+    /// read only for the words of SecuROM slots, which the running game writes.
+    pub runtime: Vec<Vec<u8>>,
+    pub image_base: u32,
 }
 
 impl Scan {
     /// Read the image: decode every export function in `.text`, then index the data.
-    pub fn build(code: CodeMap, starts: &BTreeSet<u32>, text_funcs: &[u32], boundaries: &[u32], cap: u32) -> Scan {
-        let text = code.secs.iter().find(|s| s.name == ".text").map_or((0, 0), |s| (s.start, s.end()));
+    pub fn build(code: CodeMap, starts: &BTreeSet<u32>, text_funcs: &[u32], boundaries: &[u32], cap: u32, entry: u32) -> Scan {
+        let text = code.sec(entry).map_or((0, 0), |s| (s.start, s.end()));
+        let lo = code.secs.first().map_or(0, |s| s.start);
         let is_start = |a: u32| starts.contains(&a);
         let mut ops: HashMap<u32, Operands> = HashMap::new();
         for &va in text_funcs {
@@ -385,7 +438,7 @@ impl Scan {
                 if (0x1993_0520..=0x1993_0522).contains(&v) && !s.exec && k % 4 == 0 {
                     funcinfos.push(s.start + k as u32);
                 }
-                if v < 0x0040_0000 || !starts.contains(&v) {
+                if v < lo || !starts.contains(&v) {
                     continue;
                 }
                 *windows.entry(v).or_default() += 1;
@@ -396,7 +449,14 @@ impl Scan {
                 }
             }
         }
-        Scan { code, data, ops, text, refs, windows, funcinfos, starts: starts.clone(), code_pointers: true }
+        Scan { code, data, ops, text, refs, windows, funcinfos, starts: starts.clone(), code_pointers: true, runtime: Vec::new(), image_base: lo }
+    }
+
+    /// The dword at `a` in the `i`th in-memory image.
+    pub fn runtime_u32(&self, i: usize, a: u32) -> Option<u32> {
+        let b = self.runtime.get(i)?;
+        let k = a.checked_sub(self.image_base)? as usize;
+        b.get(k..k + 4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
     }
 
     pub fn in_text(&self, a: u32) -> bool {
@@ -411,12 +471,26 @@ impl Scan {
         if !self.in_text(a) || !a.is_multiple_of(16) || !self.in_text(a - 3) {
             return false;
         }
+        // Three dwords in a row that are all addresses in this section are a table of pointers (a switch's jump
+        // table, a list of callbacks), not code.
+        if let Some(s) = self.code.sec(a) {
+            let word = |k: u32| self.code.u32_at(a + 4 * k).filter(|v| *v >= s.start && *v < s.end());
+            if (0..3).all(|k| word(k).is_some()) {
+                return false;
+            }
+        }
         let Some(p) = self.code.slice(a - 3, 3) else { return false };
         let after_end = matches!(p[2], 0xcc | 0x90 | 0xc3) || p[0] == 0xc2;
         let Some(bytes) = self.code.slice(a, 15) else { return false };
         let mut d = Decoder::with_ip(32, bytes, a as u64, DecoderOptions::NONE);
         let i = d.decode();
         after_end && !i.is_invalid() && self.starts.range(a.saturating_sub(0x2000)..=a.saturating_add(0x2000)).next().is_some()
+    }
+
+    /// The code at `a` is a SecuROM stub, not a function body: `push imm32; call rel32` (a first-call stub) or
+    /// `push imm32` again (its VM entry).
+    pub fn is_stub_at(&self, a: u32) -> bool {
+        self.code.slice(a, 6).is_some_and(|b| b.len() == 6 && b[0] == 0x68 && (b[5] == 0xe8 || b[5] == 0x68))
     }
 
     /// What the instruction run at `a` ends in, decoding straight on (no branch followed) for up to 4096 bytes:
@@ -454,7 +528,7 @@ impl Scan {
     /// is the last at or before the site, whether the decoder read an instruction there).
     pub fn rel_sites(&self, a: u32, starts: &BTreeSet<u32>) -> Vec<(u32, u32, bool)> {
         let mut out = Vec::new();
-        let Some(s) = self.code.secs.iter().find(|s| s.name == ".text") else { return out };
+        let Some(s) = self.code.sec(self.text.0) else { return out };
         for k in 0..s.bytes.len().saturating_sub(4) {
             if s.bytes[k] != 0xe8 && s.bytes[k] != 0xe9 {
                 continue;
@@ -626,6 +700,31 @@ mod tests {
         assert!(sc.looks_like_start(0x401070));
         assert!(!sc.looks_like_start(0x401090));
         assert!(!sc.looks_like_start(0x401031), "not 16-aligned");
+    }
+
+    #[test]
+    fn push_a_return_address_then_jmp_is_a_call_that_comes_back_and_push_then_ret_is_a_jump() {
+        // 0x401000: push 0x401020; jmp 0x401200 (call 0x401200, back at 0x401020: call 0x401300; ret)
+        // 0x401040: push 0x401400; ret (a jump to the function at 0x401400)
+        let mut t = vec![0xccu8; 0x500];
+        t[0] = 0x68;
+        t[1..5].copy_from_slice(&le(0x401020));
+        t[5] = 0xe9;
+        t[6..10].copy_from_slice(&le(0x401200u32.wrapping_sub(0x40100a)));
+        t[0x20] = 0xe8;
+        t[0x21..0x25].copy_from_slice(&le(0x401300u32.wrapping_sub(0x401025)));
+        t[0x25] = 0xc3;
+        t[0x40] = 0x68;
+        t[0x41..0x45].copy_from_slice(&le(0x401400));
+        t[0x45] = 0xc3;
+        let code = map(&[(".text", 0x401000, true, t)]);
+        let starts: BTreeSet<u32> = [0x401000, 0x401040, 0x401200, 0x401300, 0x401400].into();
+        let o = decode_function(&code, 0x401000, &|a| starts.contains(&a));
+        assert!(o.calls.contains(&(0x401005, 0x401200)), "{:?}", o.calls);
+        assert!(o.calls.contains(&(0x401020, 0x401300)), "the code at the return address is read");
+        let p = decode_function(&code, 0x401040, &|a| starts.contains(&a));
+        assert_eq!(p.jumps, vec![(0x401045, 0x401400)]);
+        assert!(p.calls.is_empty());
     }
 
     #[test]
