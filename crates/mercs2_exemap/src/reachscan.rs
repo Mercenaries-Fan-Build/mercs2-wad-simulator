@@ -116,6 +116,8 @@ pub struct Operands {
     pub returns: Vec<(u32, u32)>,
     /// Every `jmp [slot]` (an unconditional jump through an absolute address; a SecuROM thunk is one): (site, slot).
     pub slots: Vec<(u32, u32)>,
+    /// The bytes of the instructions read, as merged `[start, end)` ranges.
+    pub ranges: Vec<(u32, u32)>,
 }
 
 const MAX_INSTR: usize = 200_000;
@@ -127,6 +129,7 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
     let Some(home) = code.sec(va) else { return out };
     let (hs, he) = (home.start, home.end());
     let mut seen: HashSet<u32> = HashSet::new();
+    let mut lens: Vec<(u32, u32)> = Vec::new();
     let mut work: Vec<u32> = vec![va];
     let mut last_cmp: Option<u32> = None;
     let mut instr = Instruction::default();
@@ -150,6 +153,7 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                 break;
             }
             seen.insert(a);
+            lens.push((a, instr.len() as u32));
             let next = a.wrapping_add(instr.len() as u32);
             let site = a;
             // Operand values.
@@ -260,6 +264,14 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                 _ => {}
             }
             a = next;
+        }
+    }
+    // The bytes of the instructions read, as merged ranges.
+    lens.sort_unstable();
+    for (a, n) in lens {
+        match out.ranges.last_mut() {
+            Some(r) if r.1 >= a => r.1 = r.1.max(a + n),
+            _ => out.ranges.push((a, a + n)),
         }
     }
     out
