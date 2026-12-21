@@ -10,7 +10,8 @@
 //!   leave), `fault`, `left` (control went to an address outside the image) or `limit`;
 //! * `inputs` is one hex byte string per argument slot of the header's `args`, joined by `,`, each
 //!   little-endian as the emulator held it (an `int` is 4 bytes, an `f32` 4, an `f64` 8, a buffer its
-//!   bytes);
+//!   bytes); a buffer argument the case passed as NULL is `null` (read as no bytes), an `out` buffer is
+//!   empty;
 //! * `outputs` is one hex byte string per entry of the header's `captures`, joined by `,`, and `-` for a
 //!   case that neither returned nor came back with a bad stack.
 //!
@@ -95,7 +96,7 @@ pub fn encode_hex(b: &[u8]) -> String {
 }
 
 pub fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err(format!("odd-length hex {s:?}"));
     }
     (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|e| format!("{s:?}: {e}"))).collect()
@@ -105,7 +106,7 @@ fn list(s: &str) -> Result<Vec<Vec<u8>>, String> {
     if s == "-" || s.is_empty() {
         return Ok(Vec::new());
     }
-    s.split(',').map(decode_hex).collect()
+    s.split(',').map(|f| if f == "null" { Ok(Vec::new()) } else { decode_hex(f) }).collect()
 }
 
 impl Vectors {
@@ -157,6 +158,12 @@ mod tests {
         assert_eq!(v.cases[0].input_u32(0), 1);
         assert_eq!(v.cases[1].end, End::Fault);
         assert!(v.cases[1].outputs.is_empty());
+    }
+
+    #[test]
+    fn a_null_pointer_input_reads_as_no_bytes() {
+        let v = Vectors::parse("0\treturned\t-\t01000000,null,,0a\t00\n").unwrap();
+        assert_eq!(v.cases[0].inputs, vec![vec![1, 0, 0, 0], vec![], vec![], vec![10]]);
     }
 
     #[test]
