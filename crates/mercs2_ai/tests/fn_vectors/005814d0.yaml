@@ -1,0 +1,10 @@
+name: 005814d0
+function: 0x005814d0
+fpu_cw: 0x027F
+convention: stdcall
+args:
+  - {name: a, kind: in, size: 16, reg: eax, fields: [{name: care_lo, offset: 0, kind: int, min: 0, max: 2047}, {name: care_hi, offset: 4, kind: int, min: 0, max: 3}, {name: val_lo, offset: 8, kind: int, min: 0, max: 2047}, {name: val_hi, offset: 12, kind: int, min: 0, max: 3}]}
+  - {name: b, kind: in, size: 16, fields: [{name: care_lo, offset: 0, kind: int, min: 0, max: 2047}, {name: care_hi, offset: 4, kind: int, min: 0, max: 3}, {name: val_lo, offset: 8, kind: int, min: 0, max: 2047}, {name: val_hi, offset: 12, kind: int, min: 0, max: 3}]}
+  - {name: c, kind: int, min: 0, max: 1}
+capture: [eax]
+generate: {seed: 9, count: 400}
