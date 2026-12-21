@@ -347,8 +347,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // --- UNBACKED residue (burn-down): asset-preload/streaming controls + string-DB + intro movies +
     // mission-skip need the asset/streaming + localization subsystems. Honest no-ops. ---
     super::record_all(&mut b, lua, host, "Sys", &[
-        "Callback", "SetINIBriefing", "DisableAssetPreload",
-        "FlushAssets", "AddStringDb", "ClearStringDb", "ForceNextAutosave",
+        ("Callback", 0x005E5400), ("SetINIBriefing", 0x005E55D0), ("DisableAssetPreload", 0x005E56A0),
+        ("FlushAssets", 0x005E56D0), ("AddStringDb", 0x005E6180), ("ClearStringDb", 0x005E61E0), ("ForceNextAutosave", 0x005E6670),
     ])?;
 
     b.install_global(GLOBAL)
