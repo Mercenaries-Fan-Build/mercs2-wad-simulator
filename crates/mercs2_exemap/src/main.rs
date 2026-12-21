@@ -27,7 +27,7 @@
 //! exemap binding-args <image_id> --functions <jsonl> --luareg <tsv> --out <tsv>
 //! exemap port-index --crates <dir> --functions <jsonl> --image <exe> --out <tsv>
 //! exemap port-diff --base <tsv> --tip <tsv> [--accepted <tsv>] --out <tsv>
-//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> [--runtime-image <image.bin>]... [--root <label=0xVA>]... [--carry-from <pairs>] [--hits-from <pairs>] --out <tsv> --holes <tsv> --residue <tsv> --frontier <tsv> --seeds <txt> --seed-evidence <tsv> [--seed-refused <tsv>] --unread-slots <tsv> --control <tsv> [--object-cap <bytes>]
+//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> [--runtime-image <image.bin>]... [--root <label=0xVA>]... [--carry-from <pairs>] [--hits-from <pairs>] --out <tsv> --holes <tsv> --residue <tsv> --frontier <tsv> --seeds <txt> --seed-evidence <tsv> [--seed-refused <tsv>] --unread-slots <tsv> --control <tsv> [--object-cap <bytes>] [--created <txt> --created-kinds <tsv> --created-bad <tsv>] [--before-functions <jsonl> --fragments <tsv>]
 //! exemap reach-compare --a-reach <tsv> --b-reach <tsv> --a-seeds <tsv> --b-seeds <tsv> --a-image <exe> --b-image <exe> --pairs <match tsv> --out-classes <tsv> --out-seeds <tsv>
 //! ```
 //!
@@ -535,6 +535,23 @@ struct ReachArgs {
     /// The longest a data object runs when no named address follows it, in bytes.
     #[arg(long, default_value_t = 65536)]
     object_cap: u32,
+    /// The start list that was created as functions (one hex VA per line), to check against the start rule's
+    /// refusals; needs `--created-kinds` and `--created-bad`.
+    #[arg(long)]
+    created: Option<PathBuf>,
+    /// The `reach` seed evidence (`--seed-evidence` of the run that made the created list): the kind of each created start.
+    #[arg(long)]
+    created_kinds: Option<PathBuf>,
+    /// Written: each created function the refusals fail, with the rule and the bytes that show it.
+    #[arg(long)]
+    created_bad: Option<PathBuf>,
+    /// The functions export from before the list was created: a function of `--functions` that is in neither it nor
+    /// `--created` was made by Ghidra's analysis; needs `--fragments`.
+    #[arg(long)]
+    before_functions: Option<PathBuf>,
+    /// Written: each analysis-made function that is the continuation of another function whose export body ends before it.
+    #[arg(long)]
+    fragments: Option<PathBuf>,
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), ExitCode> {
@@ -1557,7 +1574,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("out        -> {}", out.display());
         }
         Command::Reach(args) => {
-            let ReachArgs { functions, image, rtti, luareg, links, tables, port_index, classification, systems, runs, carry_from, root, hits_from, out, holes, residue, frontier, seeds, seed_evidence, seed_refused, unread_slots, control, runtime_image, no_code_pointers, object_cap } = *args;
+            let ReachArgs { functions, image, rtti, luareg, links, tables, port_index, classification, systems, runs, carry_from, root, hits_from, out, holes, residue, frontier, seeds, seed_evidence, seed_refused, unread_slots, control, runtime_image, no_code_pointers, object_cap, created, created_kinds, created_bad, before_functions, fragments } = *args;
             use mercs2_exemap::reach;
             use std::collections::{BTreeMap, BTreeSet};
             let fail = |e: mercs2_exemap::Error| {
@@ -1908,6 +1925,64 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             }
             write(&control, ct.as_bytes())?;
             println!("control functions {} ({:?} by (block, reached))", ctl.len(), by_ctl);
+            if created.is_some() != created_kinds.is_some() || created.is_some() != created_bad.is_some() {
+                return Err(fail(mercs2_exemap::Error::new("--created, --created-kinds and --created-bad go together")));
+            }
+            if before_functions.is_some() != fragments.is_some() || (fragments.is_some() && created.is_none()) {
+                return Err(fail(mercs2_exemap::Error::new("--before-functions and --fragments go together and need --created")));
+            }
+            if let (Some(c), Some(k), Some(bad)) = (&created, &created_kinds, &created_bad) {
+                use mercs2_exemap::reachcheck;
+                let Some(sc) = inp.scan.as_deref() else { return Err(fail(mercs2_exemap::Error::new("no scan"))) };
+                let cond = reachcheck::conditional_targets(sc.ops.iter().chain(o.external_ops.iter()));
+                let list: Vec<u32> = text(c)?
+                    .lines()
+                    .enumerate()
+                    .map(|(i, l)| u32::from_str_radix(l.trim(), 16).map_err(|e| fail(mercs2_exemap::Error::new(format!("{} line {}: {e}", c.display(), i + 1)))))
+                    .collect::<Result<_, _>>()?;
+                let mut kinds: BTreeMap<u32, String> = BTreeMap::new();
+                for (i, l) in text(k)?.lines().enumerate().skip(1) {
+                    let f: Vec<&str> = l.split('\t').collect();
+                    let va = f.first().and_then(|v| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok());
+                    let (Some(va), Some(kind)) = (va, f.get(1)) else {
+                        return Err(fail(mercs2_exemap::Error::new(format!("{} line {}: not va<TAB>kind", k.display(), i + 1))));
+                    };
+                    kinds.insert(va, kind.to_string());
+                }
+                let mut t = String::from("va\tkind\trule\tbytes\n");
+                let mut by_rule: BTreeMap<(String, &str), usize> = BTreeMap::new();
+                for va in &list {
+                    let kind = kinds.get(va).cloned().unwrap_or_else(|| "unknown".to_string());
+                    let size = inp.functions.get(va).map(|f| f.size);
+                    let (rule, bytes) = if size.is_none() {
+                        ("no-export-function", String::new())
+                    } else if let Some(f) = reachcheck::start_flaw(sc, *va, &kind, size, &cond) {
+                        (f.rule, f.bytes)
+                    } else if reachcheck::is_id_stub(sc, *va) {
+                        ("securom-id-stub", String::new())
+                    } else {
+                        continue;
+                    };
+                    t.push_str(&format!("0x{va:08x}\t{kind}\t{rule}\t{bytes}\n"));
+                    *by_rule.entry((kind, rule)).or_default() += 1;
+                }
+                write(bad, t.as_bytes())?;
+                println!("created    {} starts checked; fail by (kind, rule): {:?} -> {}", list.len(), by_rule, bad.display());
+                if let (Some(bf), Some(fp)) = (&before_functions, &fragments) {
+                    let before = reach::parse_functions(&text(bf)?, &bf.display().to_string()).map_err(fail)?;
+                    let made_by_ghidra: Vec<(u32, u32)> = inp.functions.values().filter(|f| f.block == inp.text_block && !before.contains_key(&f.va) && !list.contains(&f.va)).map(|f| (f.va, f.size)).collect();
+                    let spans = reachcheck::Spans::new(sc.ops.iter().chain(o.external_ops.iter()));
+                    let sizes: BTreeMap<u32, u32> = inp.functions.values().map(|f| (f.va, f.size)).collect();
+                    let ranges: BTreeMap<u32, Vec<(u32, u32)>> = sc.ops.iter().chain(o.external_ops.iter()).map(|(f, ops)| (*f, ops.ranges.clone())).collect();
+                    let frags = reachcheck::fragments(&made_by_ghidra, &sizes, &ranges, &spans, &|a| sc.looks_like_start(a));
+                    let mut ft = String::from("va\tsize\tcuts\tcut_export_size\tcut_decoded_end\n");
+                    for f in &frags {
+                        ft.push_str(&format!("0x{:08x}\t{}\t0x{:08x}\t{}\t0x{:08x}\n", f.va, f.size, f.cut, f.cut_size, f.cut_decoded_end));
+                    }
+                    write(fp, ft.as_bytes())?;
+                    println!("analysis   {} functions in the text block made by Ghidra's analysis after the list; {} cut another function short -> {}", made_by_ghidra.len(), frags.len(), fp.display());
+                }
+            }
             println!("out        -> {}", out.display());
             println!("holes      -> {}", holes.display());
             println!("residue    -> {}", residue.display());
