@@ -26,7 +26,12 @@
 //! exemap binding-args <image_id> --functions <jsonl> --luareg <tsv> --out <tsv>
 //! exemap port-index --crates <dir> --functions <jsonl> --image <exe> --out <tsv>
 //! exemap port-diff --base <tsv> --tip <tsv> [--accepted <tsv>] --out <tsv>
+//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --census <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> --out <tsv> --holes <tsv>
 //! ```
+//!
+//! `reach` walks the image from its entry point and the bindings the shipped scripts look up, and
+//! classes every function reached, address-taken or unreferenced; it joins the systems and the port
+//! index, and lists each function a rig capture ran that the walk did not reach (`mercs2_exemap::reach`).
 //!
 //! `port-index` lists every place the game crates' Rust names an address of the image (cites, code,
 //! unported, stand-in), with the function it falls in (`mercs2_exemap::portindex`).
@@ -372,6 +377,44 @@ enum Command {
         image: PathBuf,
         #[arg(long)]
         out: PathBuf,
+    },
+    /// Walk the image from its entry point and the bindings the shipped scripts look up, and class every
+    /// function reached, address-taken or unreferenced; see `mercs2_exemap::reach`. Joins the systems and
+    /// the port index, and checks the walk against the functions the rig's original runs executed.
+    Reach {
+        /// The image's functions export (<image_id>.functions.jsonl).
+        #[arg(long)]
+        functions: PathBuf,
+        /// The image file (its sha256 must be the functions export's program_sha256); its entry point is a root.
+        #[arg(long)]
+        image: PathBuf,
+        #[arg(long)]
+        rtti: PathBuf,
+        #[arg(long)]
+        luareg: PathBuf,
+        /// The script links of the shipped corpus against this image (lua/links/<corpus>--<image>.tsv).
+        #[arg(long)]
+        links: PathBuf,
+        #[arg(long)]
+        census: PathBuf,
+        #[arg(long)]
+        tables: PathBuf,
+        #[arg(long)]
+        port_index: PathBuf,
+        /// engine_reassembled/CLASSIFICATION.csv
+        #[arg(long)]
+        classification: PathBuf,
+        /// handoff/parity/overview/systems.json
+        #[arg(long)]
+        systems: PathBuf,
+        /// The rig's runs directory; every original/hits.tsv under it is read.
+        #[arg(long)]
+        runs: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// The holes (functions a capture ran that the walk did not reach), one row each.
+        #[arg(long)]
+        holes: PathBuf,
     },
     /// Write the stand-in and unported sites the tip's port index adds to and removes from the
     /// base's; exit 1 when the tip adds a stand-in the accepted table does not hold.
@@ -1346,6 +1389,148 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             );
             println!("functions  {} named at their start or inside", fns.len());
             println!("out        -> {}", out.display());
+        }
+        Command::Reach { functions, image, rtti, luareg, links, census, tables, port_index, classification, systems, runs, out, holes } => {
+            use mercs2_exemap::reach;
+            use std::collections::{BTreeMap, BTreeSet};
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            };
+            let text = |p: &Path| {
+                std::fs::read_to_string(p).map_err(|e| {
+                    eprintln!("error: cannot read {}: {e}", p.display());
+                    ExitCode::from(2)
+                })
+            };
+            let ftext = text(&functions)?;
+            let header: serde_json::Value =
+                serde_json::from_str(ftext.lines().next().unwrap_or("")).map_err(|e| fail(mercs2_exemap::Error::new(format!("{}: first line: {e}", functions.display()))))?;
+            let bytes = read(&image)?;
+            let sha = mercs2_exemap::sha256_hex(&bytes);
+            if header["program_sha256"].as_str() != Some(sha.as_str()) {
+                return Err(fail(mercs2_exemap::Error::new(format!("{} has sha256 {sha}; {} is of {}", image.display(), functions.display(), header["program_sha256"]))));
+            }
+            let pe = mercs2_exemap::image::Image::parse(&bytes).map_err(fail)?;
+            let entry = pe.pe.image_base + pe.pe.entry;
+            let functions_map = reach::parse_functions(&ftext, &functions.display().to_string()).map_err(fail)?;
+            let luareg_fns = reach::parse_luareg(&text(&luareg)?, &luareg.display().to_string()).map_err(fail)?;
+            let (link_rows, resolved) = reach::parse_links(&text(&links)?, &links.display().to_string()).map_err(fail)?;
+            let tab = mercs2_exemap::tables::parse_tsv(&text(&tables)?, &tables.display().to_string()).map_err(fail)?;
+            let mut inp = reach::Inputs {
+                vtables: reach::parse_rtti(&text(&rtti)?, &rtti.display().to_string()).map_err(fail)?,
+                table_slots: tab.iter().map(|t| (t.record + t.offset, t.function)).collect(),
+                census: reach::parse_census(&text(&census)?, &census.display().to_string()).map_err(fail)?,
+                luareg: luareg_fns.iter().copied().collect(),
+                functions: functions_map,
+                roots: Vec::new(),
+            };
+            // The entry point may be inside a function.
+            let entry_fn = inp.functions.range(..=entry).next_back().filter(|(v, f)| entry < **v + f.size.max(1)).map(|(v, _)| *v);
+            match entry_fn {
+                Some(f) => inp.roots.push(("entry".to_string(), f)),
+                None => eprintln!("warning: the entry point 0x{entry:08x} is in no function of the export: no entry root"),
+            }
+            let mut seen = BTreeSet::new();
+            let mut binding_roots: Vec<(String, u32)> = Vec::new();
+            for (name, f) in &resolved {
+                if seen.insert(*f) {
+                    binding_roots.push((format!("lua:{name}"), *f));
+                }
+            }
+            binding_roots.sort_by_key(|r| r.1);
+            inp.roots.extend(binding_roots);
+            let o = reach::walk(&inp);
+
+            let (ids, module_system) = reach::parse_systems(&text(&systems)?).map_err(fail)?;
+            let sub = reach::parse_classification(&text(&classification)?).map_err(fail)?;
+            let port = reach::parse_port_index(&text(&port_index)?).map_err(fail)?;
+            let system_of = |va: u32| -> (String, String) {
+                match sub.get(&va) {
+                    Some(s) => (module_system.get(s).cloned().unwrap_or_else(|| "unassigned".to_string()), s.clone()),
+                    None => ("unassigned".to_string(), "-".to_string()),
+                }
+            };
+            let port_of = |va: u32| -> &'static str { port.get(&va).copied().unwrap_or("none") };
+            write(&out, reach::to_tsv(&inp, &o, &system_of, &port_of).as_bytes())?;
+
+            let n = |c: &str| o.class.values().filter(|x| x.name() == c).count();
+            println!("== checks");
+            let check = |what: &str, got: usize, want: usize| println!("{} {what}: {got} (expected {want})", if got == want { "ok      " } else { "MISMATCH" });
+            check("luareg rows", luareg_fns.len(), 1375);
+            check("luareg distinct functions", inp.luareg.len(), 1267);
+            check("link rows resolved", resolved.len(), 6933);
+            check("link distinct functions", seen.len(), 699);
+            println!("link rows total {link_rows}");
+            println!("entry      image 0x{entry:08x}, function {}", entry_fn.map_or("none".to_string(), |f| format!("0x{f:08x}")));
+            println!("roots      {} ({} missing from the export)", inp.roots.len(), o.roots_missing.len());
+            println!("== classes  functions {}", inp.functions.len());
+            println!("reached {} address-taken {} unreferenced {}", n("reached"), n("address-taken"), n("unreferenced"));
+            println!("reached addresses with no function in the export {}", o.external.len());
+            println!("== walk evidence");
+            println!("vtables {} live {}; class tokens with no rtti class {}; vftable_<addr> tokens with no vtable {}", inp.vtables.len(), o.live_vtables.len(), o.unknown_class_refs.len(), o.unknown_addr_refs.len());
+            println!("walked functions with no decomp {}; unresolved (? / *stack:) calls {}; *0x calls no slot explains {}", o.no_decomp_reached, o.unresolved_calls, o.unresolved_indirect);
+            let reached_by_root: BTreeMap<&str, usize> = o.class.values().filter_map(|c| if let reach::Class::Reached(r) = c { Some(if r.root == "entry" { "entry" } else { "lua" }) } else { None }).fold(BTreeMap::new(), |mut m, k| { *m.entry(k).or_default() += 1; m });
+            println!("reached by first root: {reached_by_root:?}");
+            let mut vias: BTreeMap<String, usize> = BTreeMap::new();
+            for c in o.class.values() {
+                if let reach::Class::Reached(r) = c {
+                    *vias.entry(r.via.split(' ').next().unwrap_or("").to_string()).or_default() += 1;
+                }
+            }
+            println!("reached by first edge kind: {vias:?}");
+
+            println!("== per system (subsystem labels of CLASSIFICATION.csv, grouped by systems.json)");
+            let states = ["none", "test-only", "unported", "stand-in", "partial", "cited", "named-in-code"];
+            let mut rows: Vec<String> = ids.clone();
+            rows.push("unassigned".to_string());
+            println!("system\tfunctions\treached\taddress-taken\tunreferenced\t{}", states.map(|s| format!("reached+{s}")).join("\t"));
+            let (mut tot, mut totp) = ([0usize; 4], [0usize; 7]);
+            for id in &rows {
+                let mut c = [0usize; 4];
+                let mut p = [0usize; 7];
+                for (&va, cl) in &o.class {
+                    if system_of(va).0 != *id {
+                        continue;
+                    }
+                    c[0] += 1;
+                    c[match cl { reach::Class::Reached(_) => 1, reach::Class::AddressTaken(_) => 2, reach::Class::Unreferenced => 3 }] += 1;
+                    if matches!(cl, reach::Class::Reached(_)) {
+                        let st = port_of(va);
+                        p[states.iter().position(|s| *s == st).unwrap_or(0)] += 1;
+                    }
+                }
+                for i in 0..4 { tot[i] += c[i]; }
+                for i in 0..7 { totp[i] += p[i]; }
+                println!("{id}\t{}\t{}\t{}\t{}\t{}", c[0], c[1], c[2], c[3], p.map(|x| x.to_string()).join("\t"));
+            }
+            println!("total\t{}\t{}\t{}\t{}\t{}", tot[0], tot[1], tot[2], tot[3], totp.map(|x| x.to_string()).join("\t"));
+            let unassigned_labels: BTreeMap<String, usize> = inp.functions.keys().filter(|v| system_of(**v).0 == "unassigned").fold(BTreeMap::new(), |mut m, v| { *m.entry(system_of(*v).1).or_default() += 1; m });
+            println!("unassigned labels {unassigned_labels:?}");
+
+            println!("== holes");
+            let files = reach::find_hits(&runs).map_err(fail)?;
+            let mut hits: BTreeMap<u32, u64> = BTreeMap::new();
+            for f in &files {
+                for (va, c) in reach::parse_hits(&text(f)?, &f.display().to_string()).map_err(fail)? {
+                    *hits.entry(va).or_default() += c;
+                }
+            }
+            let ran = hits.values().filter(|c| **c > 0).count();
+            let hs = reach::holes(&inp, &o, &hits);
+            let mut t = String::from("va\tname\tcalls\tclass\tcause\thead\twhat_would_reach_it\n");
+            for h in &hs {
+                t.push_str(&format!("0x{:08x}\t{}\t{}\t{}\t{}\t{}\t{}\n", h.va, h.name, h.calls, h.class.unwrap_or("not-a-function"), h.cause, h.head, h.what_would_reach_it));
+            }
+            let mut by_cause: BTreeMap<&str, usize> = BTreeMap::new();
+            for h in &hs {
+                *by_cause.entry(h.cause.as_str()).or_default() += 1;
+            }
+            println!("holes by cause {by_cause:?}");
+            write(&holes, t.as_bytes())?;
+            println!("hits files {}; addresses with calls above 0: {ran}; holes {} (heads {})", files.len(), hs.len(), hs.iter().filter(|h| h.head).count());
+            println!("out        -> {}", out.display());
+            println!("holes      -> {}", holes.display());
         }
         Command::PortDiff { base, tip, accepted, out } => {
             use mercs2_exemap::portdiff;
