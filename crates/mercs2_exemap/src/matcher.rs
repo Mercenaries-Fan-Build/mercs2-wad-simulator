@@ -12,6 +12,7 @@
 //! | `string` | the same referenced string, referenced by exactly one function in each image; on its own it does not accept a pair (see **corroborated** below) |
 //! | `callee` | the direct callees at the same position of an accepted pair whose call lists (in order) have the same length and agree at every position, where only two direct callees that are both function starts (keys of their image's fnsig export) form a candidate (same Ghidra language only) |
 //! | `table` | the same name and offset in a name table ([`crate::tables`]: a name held inline in a data record and a function pointer at a fixed offset after it, e.g. the AI action table), holding exactly one function in each image, each function under no other name and offset of its image; cross-language by construction |
+//! | `slot` | the same slot of the same table: tables ([`crate::slots`]) named by a function pair the matcher already has (the k-th table among the function's data references) or by a table pair's slot, whose slot counts agree and whose slots do not contradict an accepted pair, give a candidate for each slot whose two functions have the same mnemonic signature; RTTI vtables are left to `vtable`; rules and guards in [`crate::slotmatch`] (same-signature check: PC images only) |
 //! | `anchor` | a `data/anchors.tsv` row for exactly this pair of the two images (in either orientation); it is added to a candidate another rule proposed and never proposes a candidate itself. It is always applied and is not chosen in the evidence list |
 //!
 //! Every function of a fnsig export has a string `mhash` and a `callees` and a `strs` array of
@@ -57,6 +58,12 @@
 //!   either way. Every candidate with `callee` evidence is re-tested on each round against the
 //!   pairs accepted then.
 //!
+//! When `bytes` is chosen and the images share a Ghidra language, every candidate with no `bytes` and no
+//! `anchor` evidence must also pass a check of its own code: the two functions have the same non-empty
+//! `mhash`, or the pair lies between the partners of its nearest neighbours among the `bytes` pairs (by
+//! address in image `a`, strictly). A candidate that passes neither is rejected with
+//! `code-and-position-differ` (reported with both `mhash`) and never proposed again, whatever its evidence.
+//!
 //! An accepted pair propagates its callees when its call lists have equal lengths and agree with
 //! the accepted pairs; the bytes contradiction does not apply to that test.
 //!
@@ -71,6 +78,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+use crate::slotmatch::SlotReport;
 use crate::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -82,6 +90,7 @@ pub enum Evidence {
     Callee,
     Anchor,
     Table,
+    Slot,
 }
 
 impl Evidence {
@@ -94,6 +103,7 @@ impl Evidence {
             Evidence::Callee => "callee",
             Evidence::Anchor => "anchor",
             Evidence::Table => "table",
+            Evidence::Slot => "slot",
         }
     }
     pub fn parse(s: &str) -> Option<Evidence> {
@@ -105,6 +115,7 @@ impl Evidence {
             "callee" => Some(Evidence::Callee),
             "anchor" => Some(Evidence::Anchor),
             "table" => Some(Evidence::Table),
+            "slot" => Some(Evidence::Slot),
             _ => None,
         }
     }
@@ -201,6 +212,9 @@ pub struct Exports {
     pub signatures: Option<HashMap<u32, Signature>>,
     /// `<id>.tables.tsv` ([`crate::tables`]), loaded by [`Exports::load_tables`] for `table` evidence.
     pub tables: Vec<crate::tables::TableEntry>,
+    /// `<id>.slots.tsv` and the `sig`/`drefs` of `<id>.fnsig.json` ([`crate::slotmatch`]), loaded by
+    /// [`Exports::load_slots`] for `slot` evidence.
+    pub slots: Option<crate::slotmatch::SlotData>,
 }
 
 fn hex32(s: &str, what: &str) -> Result<u32, Error> {
@@ -267,7 +281,7 @@ impl Exports {
         } else {
             None
         };
-        Ok(Exports { vtables, bindings, signatures, tables: Vec::new() })
+        Ok(Exports { vtables, bindings, signatures, tables: Vec::new(), slots: None })
     }
 
     /// Load `<dir>/<id>.tables.tsv` (`exemap tables`); a missing file is an error naming it.
@@ -275,6 +289,19 @@ impl Exports {
         let path = dir.join(format!("{id}.tables.tsv"));
         let text = std::fs::read_to_string(&path).map_err(|e| Error::new(format!("read {}: {e}", path.display())))?;
         self.tables = crate::tables::parse_tsv(&text, &path.display().to_string())?;
+        Ok(())
+    }
+
+    /// Load `<dir>/<id>.slots.tsv` (`exemap slots`) and the `sig` and `drefs` of `<dir>/<id>.fnsig.json`; a
+    /// missing file or key is an error naming it.
+    pub fn load_slots(&mut self, dir: &Path, id: &str) -> Result<(), Error> {
+        let read = |name: String| {
+            let path = dir.join(name);
+            std::fs::read_to_string(&path).map(|t| (t, path.display().to_string())).map_err(|e| Error::new(format!("read {}: {e}", path.display())))
+        };
+        let (tsv, tsv_name) = read(format!("{id}.slots.tsv"))?;
+        let (sig, sig_name) = read(format!("{id}.fnsig.json"))?;
+        self.slots = Some(crate::slotmatch::SlotData::new(crate::slots::parse_tsv(&tsv, &tsv_name)?, crate::slotmatch::parse_fn_refs(&sig, &sig_name)?));
         Ok(())
     }
 }
@@ -344,6 +371,9 @@ pub enum Reason {
     ContradictedByBytes,
     /// A `callee`-derived pair whose own call lists, of the same length, disagree.
     CallListDisagrees,
+    /// A candidate with no `bytes` evidence whose two functions have different masked bytes and whose
+    /// position among the `bytes` pairs is not between its neighbours' partners.
+    CodeAndPositionDiffer,
 }
 
 impl Reason {
@@ -351,6 +381,7 @@ impl Reason {
         match self {
             Reason::ContradictedByBytes => "contradicted-by-bytes",
             Reason::CallListDisagrees => "call-list-disagrees",
+            Reason::CodeAndPositionDiffer => "code-and-position-differ",
         }
     }
 }
@@ -375,6 +406,8 @@ pub struct Outcome {
     pub uncorroborated: Vec<Pair>,
     /// Rejected `callee` derivations, by `(a, b)`.
     pub rejected: Vec<Rejected>,
+    /// What `slot` evidence found; `Some` only when it is chosen.
+    pub slot: Option<crate::slotmatch::SlotReport>,
 }
 
 /// The evidence behind one candidate pair, and how many distinct strings gave it `string`.
@@ -621,6 +654,11 @@ pub fn match_images(
     if evidence.contains(&Evidence::Anchor) {
         return Err(Error::new("anchor evidence comes from data/anchors.tsv and is always applied; it is not chosen in the evidence list"));
     }
+    if evidence.contains(&Evidence::Slot) && !same_language {
+        return Err(Error::new(
+            "slot evidence applies only to two images of one Ghidra language: its signature guard compares mnemonic signatures, which never agree across processors (0 of 2,817 pc-v10 / x360-retail pairs of match-v3, 0 of 1,700 pc-v10 / ps3-v100)",
+        ));
+    }
     let mut c = Candidates::new();
     if evidence.contains(&Evidence::Vtable) {
         vtable_candidates(a, b, &mut c);
@@ -649,8 +687,30 @@ pub fn match_images(
         _ => None,
     };
     let mut rejected: BTreeMap<(u32, u32), Rejected> = BTreeMap::new();
+    let checked = hashes.as_ref().map(|h| (h.sa, h.sb));
+    if let Some((sa, sb)) = checked {
+        guard_candidates(&mut c, sa, sb, &mut rejected);
+    }
     let mut out = resolve(&c);
-    if let (Some((sa, sb)), true, true) = (sigs, evidence.contains(&Evidence::Callee), same_language) {
+    let slot_data = if evidence.contains(&Evidence::Slot) {
+        match (&a.slots, &b.slots) {
+            (Some(x), Some(y)) => Some((x, y)),
+            _ => return Err(Error::new("slot evidence needs the slots table and the fnsig export of both images (Exports::load_slots)")),
+        }
+    } else {
+        None
+    };
+    let callee_on = sigs.is_some() && evidence.contains(&Evidence::Callee) && same_language;
+    let mut slot_report = SlotReport::default();
+    let mut slot_dead: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut slot_pairs: BTreeSet<(u32, u32)> = BTreeSet::new();
+    // Without `callee` evidence the callee steps of the loop see no signatures and do nothing.
+    let no_sigs: HashMap<u32, Signature> = HashMap::new();
+    let (sa, sb) = match sigs {
+        Some(s) if callee_on => s,
+        _ => (&no_sigs, &no_sigs),
+    };
+    if callee_on || slot_data.is_some() {
         let anchored: BTreeSet<(u32, u32)> = anchors.iter().copied().collect();
         let rejected_evidence = |k: &(u32, u32)| {
             let mut ev = BTreeSet::from([Evidence::Callee]);
@@ -703,15 +763,76 @@ pub fn match_images(
                     changed = true;
                 }
             }
+            if let Some((da, db)) = slot_data {
+                // The slot candidates are recomputed from the pairs accepted so far.
+                let now = crate::slotmatch::round(da, db, &fwd, &back, &mut slot_dead, &mut slot_report)?;
+                if now != slot_pairs {
+                    for k in &slot_pairs {
+                        if let Some(s) = c.get_mut(k) {
+                            s.evidence.remove(&Evidence::Slot);
+                            if s.evidence.iter().all(|e| *e == Evidence::Anchor) {
+                                c.remove(k);
+                            }
+                        }
+                    }
+                    for (x, y) in &now {
+                        add(&mut c, *x, *y, Evidence::Slot);
+                    }
+                    slot_pairs = now;
+                    changed = true;
+                }
+                if slot_report.rounds > 200 {
+                    return Err(Error::new("slot evidence: the match does not settle after 200 rounds"));
+                }
+            }
             if !changed {
                 break;
             }
             add_anchors(&mut c, anchors);
+            if let Some((sa, sb)) = checked {
+                guard_candidates(&mut c, sa, sb, &mut rejected);
+            }
             out = resolve(&c);
         }
     }
     out.rejected = rejected.into_values().collect();
+    out.slot = slot_data.map(|_| slot_report);
     Ok(out)
+}
+
+/// Drop every candidate with no `bytes` and no `anchor` evidence that fails both checks of its own code: its two
+/// functions have the same non-empty `mhash` (the same instruction stream with layout-dependent operands
+/// masked), or it lies between the partners of its nearest neighbours among the `bytes` pairs (the images
+/// share a code order). A candidate that fails both is recorded in `rejected` and is not proposed again.
+fn guard_candidates(
+    c: &mut Candidates,
+    sa: &HashMap<u32, Signature>,
+    sb: &HashMap<u32, Signature>,
+    rejected: &mut BTreeMap<(u32, u32), Rejected>,
+) {
+    let by_bytes: Vec<(u32, u32)> = c.iter().filter(|(_, s)| s.evidence.contains(&Evidence::Bytes)).map(|(k, _)| *k).collect();
+    let mut bad: Vec<((u32, u32), String, String)> = Vec::new();
+    for (k, s) in c.iter() {
+        if s.evidence.contains(&Evidence::Bytes) || s.evidence.contains(&Evidence::Anchor) {
+            continue;
+        }
+        let (ha, hb) = (sa.get(&k.0).map_or("", |x| x.mhash.as_str()), sb.get(&k.1).map_or("", |x| x.mhash.as_str()));
+        if !ha.is_empty() && ha == hb {
+            continue;
+        }
+        let i = by_bytes.partition_point(|p| p.0 < k.0);
+        let before = i.checked_sub(1).map(|j| by_bytes[j]);
+        let after = by_bytes[i..].iter().find(|p| p.0 > k.0).copied();
+        if before.is_none_or(|p| p.1 < k.1) && after.is_none_or(|p| k.1 < p.1) {
+            continue;
+        }
+        bad.push((*k, ha.to_string(), hb.to_string()));
+    }
+    for (k, ha, hb) in bad {
+        if let Some(s) = c.remove(&k) {
+            rejected.insert(k, Rejected { a: k.0, b: k.1, evidence: s.evidence, reason: Reason::CodeAndPositionDiffer, mhash_a: ha, mhash_b: hb });
+        }
+    }
 }
 
 /// Every function hash of each image, for the bytes contradiction.
@@ -1336,11 +1457,14 @@ mod tests {
             ..Default::default()
         };
         // lua proposes (1, 11) though 1 hashes as 12 does and 11 as 2 does; bytes proposes (1, 12)
-        // and (2, 11). Nothing is rejected: the candidates conflict.
+        // and (2, 11). The bytes contradiction rejects nothing; the lua candidate has other code than its
+        // partner and lies outside its neighbours' partners, so the code check rejects it and the two
+        // bytes pairs stand.
         let (a, b) = (img(1, &[(1, "x"), (2, "y")]), img(11, &[(11, "y"), (12, "x")]));
         let o = match_images(&a, &b, true, &ev(&[Evidence::Lua, Evidence::Bytes]), &[]).unwrap();
-        assert!(o.rejected.is_empty() && o.pairs.is_empty());
-        assert_eq!(o.conflicts.len(), 2);
+        assert_eq!(rejections(&o), vec![(1, 11, Reason::CodeAndPositionDiffer)]);
+        assert_eq!(pairs_of(&o), vec![(1, 12), (2, 11)]);
+        assert!(o.conflicts.is_empty());
     }
 
     /// A parent (hash `p`, bound to the Lua name `Root`) calls function 4 in image `a` and 14 in
@@ -1387,5 +1511,30 @@ mod tests {
     fn signature_evidence_without_signatures_is_an_error() {
         let e = match_images(&Exports::default(), &Exports::default(), true, &ev(&[Evidence::String]), &[]).unwrap_err();
         assert!(e.to_string().contains("fnsig"), "{e}");
+    }
+    /// Functions 10, 20, 30 of image `a` and 110, 120, 130 (and 200) of image `b`: the outer ones pair by bytes.
+    fn guard_fixture(hash_a: &str, hash_b: &str, target: u32) -> Outcome {
+        let sig = |h: &str| Signature { mhash: h.into(), callees: vec![], strs: vec![] };
+        let bind = |n: &str, f: u32| Binding { namespace: String::new(), name: n.into(), function: f };
+        let sa: HashMap<u32, Signature> = [(10, sig("h10")), (20, sig(hash_a)), (30, sig("h30"))].into();
+        let sb: HashMap<u32, Signature> = [(110, sig("h10")), (120, sig(hash_b)), (130, sig("h30")), (200, sig(hash_b))].into();
+        let a = Exports { bindings: vec![bind("F", 20)], signatures: Some(sa), ..Default::default() };
+        let b = Exports { bindings: vec![bind("F", target)], signatures: Some(sb), ..Default::default() };
+        match_images(&a, &b, true, &ev(&[Evidence::Bytes, Evidence::Lua]), &[]).unwrap()
+    }
+
+    #[test]
+    fn a_pair_without_bytes_evidence_needs_the_same_code_or_its_place() {
+        // Different code, between its neighbours' partners: kept.
+        assert!(pairs_of(&guard_fixture("x", "y", 120)).contains(&(20, 120)));
+        // Different code, past the last neighbour's partner: rejected, and reported with both hashes.
+        let o = guard_fixture("x", "y", 200);
+        assert!(!pairs_of(&o).contains(&(20, 200)));
+        assert_eq!(rejections(&o), vec![(20, 200, Reason::CodeAndPositionDiffer)]);
+        assert_eq!((o.rejected[0].mhash_a.as_str(), o.rejected[0].mhash_b.as_str()), ("x", "y"));
+        // The same code anywhere: kept.
+        assert!(pairs_of(&guard_fixture("z", "z", 200)).contains(&(20, 200)));
+        // Empty hashes are no code to compare.
+        assert!(rejections(&guard_fixture("", "", 200)).len() == 1);
     }
 }
