@@ -118,6 +118,8 @@ pub struct Operands {
     pub slots: Vec<(u32, u32)>,
     /// The bytes of the instructions read, as merged `[start, end)` ranges.
     pub ranges: Vec<(u32, u32)>,
+    /// Every `jcc rel` target (site, target), whether or not it stays in the function.
+    pub conditionals: Vec<(u32, u32)>,
 }
 
 const MAX_INSTR: usize = 200_000;
@@ -136,9 +138,12 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
     let in_image = |a: u32| code.mapped(a);
     while let Some(mut a) = work.pop() {
         let mut pushed: Option<u32> = None;
+        // The `push imm32` before the one right before this instruction (`push R; push X; ret`).
+        let mut pushed_before: Option<u32> = None;
         loop {
             // `push imm32` right before this instruction (SecuROM's `push R; jmp X` call).
             let prev_push = pushed.take();
+            let prev_before = pushed_before.take();
             if seen.len() > MAX_INSTR || a < hs || a >= he || seen.contains(&a) {
                 break;
             }
@@ -181,6 +186,7 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
             }
             if instr.mnemonic() == Mnemonic::Push && instr.op0_kind() == OpKind::Immediate32 {
                 pushed = Some(instr.immediate(0) as u32).filter(|r| code.is_exec(*r));
+                pushed_before = prev_push;
             }
             match instr.flow_control() {
                 FlowControl::Next => {}
@@ -191,6 +197,9 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                 }
                 FlowControl::UnconditionalBranch | FlowControl::ConditionalBranch => {
                     let t = instr.near_branch_target() as u32;
+                    if instr.flow_control() == FlowControl::ConditionalBranch && instr.op0_kind() == OpKind::NearBranch32 {
+                        out.conditionals.push((site, t));
+                    }
                     if let (FlowControl::UnconditionalBranch, true, Some(r)) = (instr.flow_control(), instr.op0_kind() == OpKind::NearBranch32, prev_push) {
                         // `push R; jmp X` is a call of X that returns to R.
                         out.calls.push((site, t));
@@ -248,8 +257,18 @@ pub fn decode_function(code: &CodeMap, va: u32, is_start: &dyn Fn(u32) -> bool) 
                     break;
                 }
                 FlowControl::Return if instr.op_count() == 0 && prev_push.is_some() => {
-                    // `push R; ret` is a jump to R.
                     let r = prev_push.unwrap_or(0);
+                    if let Some(back) = prev_before {
+                        // `push R; push X; ret` is a call of X that returns to R.
+                        out.calls.push((site, r));
+                        if is_start(back) || back < hs || back >= he {
+                            out.returns.push((site, back));
+                        } else {
+                            work.push(back);
+                        }
+                        break;
+                    }
+                    // `push R; ret` is a jump to R.
                     if r != va && is_start(r) {
                         out.jumps.push((site, r));
                     } else if r >= hs && r < he {
@@ -737,6 +756,26 @@ mod tests {
         let p = decode_function(&code, 0x401040, &|a| starts.contains(&a));
         assert_eq!(p.jumps, vec![(0x401045, 0x401400)]);
         assert!(p.calls.is_empty());
+    }
+
+    #[test]
+    fn push_a_return_address_then_push_a_target_then_ret_is_a_call_that_comes_back() {
+        // 0x401000: push 0x401020; push 0x401200; ret (call 0x401200, back at 0x401020: call 0x401300; ret)
+        let mut t = vec![0xccu8; 0x500];
+        t[0] = 0x68;
+        t[1..5].copy_from_slice(&le(0x401020));
+        t[5] = 0x68;
+        t[6..10].copy_from_slice(&le(0x401200));
+        t[10] = 0xc3;
+        t[0x20] = 0xe8;
+        t[0x21..0x25].copy_from_slice(&le(0x401300u32.wrapping_sub(0x401025)));
+        t[0x25] = 0xc3;
+        let code = map(&[(".text", 0x401000, true, t)]);
+        let starts: BTreeSet<u32> = [0x401000, 0x401200, 0x401300].into();
+        let o = decode_function(&code, 0x401000, &|a| starts.contains(&a));
+        assert_eq!(o.calls.iter().filter(|c| c.1 == 0x401200).count(), 1, "{:?}", o.calls);
+        assert!(o.calls.contains(&(0x401020, 0x401300)), "the code at the return address is read");
+        assert!(o.jumps.is_empty(), "{:?}", o.jumps);
     }
 
     #[test]
