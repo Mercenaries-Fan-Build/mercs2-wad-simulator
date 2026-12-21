@@ -81,6 +81,8 @@ pub mod reach;
 pub mod reachcmp;
 pub mod reachscan;
 pub mod rtti;
+pub mod slotmatch;
+pub mod slots;
 pub mod starts;
 pub mod tables;
 pub mod wadscripts;
