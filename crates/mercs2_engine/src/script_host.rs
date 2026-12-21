@@ -1455,6 +1455,17 @@ impl GameScriptHost {
         }
     }
 
+    /// Says `[unported] <cfunc> <what>` once per cfunc, for a binding whose value no engine system reads or writes.
+    fn unported_binding(cfunc: u32, what: &str) {
+        static SAID: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+        if let Ok(mut said) = SAID.lock() {
+            if !said.contains(&cfunc) {
+                said.push(cfunc);
+                println!("[unported] 0x{cfunc:08X} {what}");
+            }
+        }
+    }
+
     /// Attach the winch owners the Havok step keeps (`crate::havok::HavokGame::winches`): the `Object.*Winch*` bindings
     /// read and write them, and their posts fire `Event.ObjectWinched`. A host that never attaches answers as for a
     /// guid without a winch owner.
@@ -4977,8 +4988,9 @@ impl EngineHost for GameScriptHost {
     fn airstrike_designator_owner(&self) -> u64 {
         self.designators.keys().copied().min().unwrap_or(0)
     }
-    fn airstrike_spawn(&mut self, kind: &str, pos: [f32; 3]) {
+    fn airstrike_spawn(&mut self, kind: &str, pos: [f32; 3]) -> bool {
         self.airstrikes.push((kind.to_string(), pos));
+        false
     }
 
     // ===== RuntimePhysicalLink 0x00DF9110 (Attach/Detach/IsAttached/GetAttachedObjects); GetParent. =====
@@ -5231,12 +5243,15 @@ impl EngineHost for GameScriptHost {
         }
     }
     fn human_is_swimming(&self, guid: u64) -> bool {
+        Self::unported_binding(0x005BDC00, "Human.IsSwimming: nothing sets the swimming flag; answers false");
         self.human_flags.get(&guid).map(|f| f.swimming).unwrap_or(false)
     }
     fn human_is_carrying(&self, guid: u64) -> bool {
+        Self::unported_binding(0x005BDD10, "Human.IsCarrying: nothing sets the carrying flag; answers false");
         self.human_flags.get(&guid).map(|f| f.carrying).unwrap_or(false)
     }
     fn human_is_grappling(&self, guid: u64) -> bool {
+        Self::unported_binding(0x005BDF00, "Human.IsGrappling: nothing sets the grappling flag; answers false");
         self.human_flags.get(&guid).map(|f| f.grappling).unwrap_or(false)
     }
     fn human_enable_weapons(&mut self, guid: u64, on: bool) {
@@ -5293,6 +5308,7 @@ impl EngineHost for GameScriptHost {
         self.human_commands.push(HumanCommand::Knockdown { guid });
     }
     fn human_set_ragdoll(&mut self, guid: u64, on: bool) {
+        Self::unported_binding(0x005BD9B0, "Human.SetPreemptiveRagdoll: kept in the script host; no ragdoll reads it");
         self.human_flags.entry(guid).or_default().ragdoll = on;
     }
     fn human_is_knocked_down(&self, guid: u64) -> bool {
@@ -5305,12 +5321,16 @@ impl EngineHost for GameScriptHost {
         self.human_flags.entry(guid).or_default().carrying = false;
     }
     fn human_set_jostle(&mut self, guid: u64, on: bool) {
+        Self::unported_binding(0x005BE890, "Human.SetJostleEnabled: kept in the script host; nothing reads it");
         self.human_flags.entry(guid).or_default().jostle_enabled = on;
     }
     fn human_set_corpse_cleanup(&mut self, guid: u64, on: bool) {
+        Self::unported_binding(0x005BE5F0, "Human.SetAllowCorpseCleanup: kept in the script host; nothing reads it");
         self.human_flags.entry(guid).or_default().corpse_cleanup = on;
     }
     fn human_set_weapon_drawn(&mut self, guid: u64, drawn: bool) {
+        let (cfunc, verb) = if drawn { (0x005BE340, "Human.EquipWeapon") } else { (0x005BE4C0, "Human.StowWeapon") };
+        Self::unported_binding(cfunc, &format!("{verb}: kept in the script host; the held weapon does not change"));
         self.human_flags.entry(guid).or_default().weapon_drawn = drawn;
     }
 
@@ -5452,13 +5472,15 @@ impl EngineHost for GameScriptHost {
         w.clip = w.max_clip;
         w.reserve = w.max_reserve;
     }
-    fn sound_cmd(&mut self, verb: &str, args: Vec<String>) {
+    fn sound_cmd(&mut self, verb: &str, args: Vec<String>) -> bool {
         log_binding("Sound", verb, &args);
         self.sound_cmds.push((verb.to_string(), args));
+        false
     }
-    fn net_event(&mut self, verb: &str, args: Vec<String>) {
+    fn net_event(&mut self, verb: &str, args: Vec<String>) -> bool {
         log_binding("Net", verb, &args);
         self.net_events.push((verb.to_string(), args));
+        false
     }
     fn finished_shell(&self) -> bool {
         self.finished_shell
@@ -5481,22 +5503,27 @@ impl EngineHost for GameScriptHost {
         self.required_assets.push((name.to_string(), kind.to_string(), priority));
         Ok(())
     }
-    fn script_cmd(&mut self, verb: &str, args: Vec<String>) {
+    fn script_cmd(&mut self, verb: &str, args: Vec<String>) -> bool {
         // `verb` is already namespaced ("Ns.Verb"); split for a clean log line.
         let (ns, v) = verb.split_once('.').unwrap_or(("Script", verb));
         log_binding(ns, v, &args);
-        if verb == "Gui.OnGlobalExit" {
-            self.loading_screen = Some(false);
-        }
-        match verb {
+        let acted = match verb {
+            "Gui.OnGlobalExit" => {
+                self.loading_screen = Some(false);
+                true
+            }
             "Graphics.Camera.SetNearFar" | "Graphics.Camera.RestoreNearFar" => {
                 let call = NearFarCall::parse(verb, &args).unwrap_or_else(|e| panic!("[camera] {verb}({}): {e}", args.join(", ")));
                 // `0x5B06A0`/`0x5B06F0` reject a viewport of 5 or more and change nothing.
                 if call.viewport < CAMERA_OWNERS {
                     self.near_far.push(call);
                 }
+                true
             }
-            "Graphics.InitTinyGeometry" => self.tiny_inits += 1,
+            "Graphics.InitTinyGeometry" => {
+                self.tiny_inits += 1;
+                true
+            }
             // `MrxSoundBanks` loads the music tables and the sound tables this way; they are read with the banks.
             "Pg.LoadAsset" | "Pg.UnloadAsset" => {
                 if let [name, kind, ..] = args.as_slice() {
@@ -5504,10 +5531,12 @@ impl EngineHost for GameScriptHost {
                     let (name, kind) = (name.clone(), kind.clone());
                     self.request_sound_table(&name, &kind, verb == "Pg.LoadAsset");
                 }
+                true
             }
-            _ => {}
-        }
+            _ => false,
+        };
         self.script_cmds.push((verb.to_string(), args));
+        acted
     }
     fn options_item_changed(&mut self, item: &str) -> Result<(), String> {
         let sources = self.option_sources();
