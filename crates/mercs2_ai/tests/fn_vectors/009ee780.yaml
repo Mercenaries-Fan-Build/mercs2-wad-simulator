@@ -1,0 +1,23 @@
+name: 0x9EE780 _ftol2_sse on its cvttsd2si path ([0x19F9000] = 1), against mercs2_core x86.rs cvttsd2si
+function: 0x009EE780
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+args:
+  - {name: x, kind: f64, reg: st0}
+capture: [eax, edx, fpsw]
+cases:
+  - [-0.5]
+  - [-1.5]
+  - [2.9]
+  - ["nan"]
+  - ["inf"]
+  - ["-inf"]
+  - [2147483648.0]
+  - [2147483520.0]
+  - [-2147483648.0]
+  - [-2147483904.0]
+  - [2147483647.9]
+  - [-2147483648.9]
+  - [-2147483649.0]
+generate: {seed: 5, count: 100}
