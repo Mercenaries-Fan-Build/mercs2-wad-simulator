@@ -609,7 +609,7 @@ mod fn_vectors {
         assert_eq!((ok.len(), other), (455, 0));
         let mut yes = 0;
         for c in ok {
-            let search = Search { nodes: Vec::new(), open: Vec::new(), ring: Vec::new(), may_leave_seat: c.input_u32(2) != 0, depth: 0 };
+            let search = Search { nodes: Vec::new(), open: Vec::new(), ring: Vec::new(), may_leave_seat: c.input_u32(2) as u8 != 0, depth: 0 };
             let action = Action { name: "", key: 0, slots: [0; 5], cost: 0.0, weight: 0.0, pre: state_of(&c.inputs[0], 0), effect: State::NONE, all: State::NONE };
             let got = search.fits(&state_of(&c.inputs[1], 0), &action);
             assert_eq!(got, c.output_u32(0) as u8 != 0, "case {}", c.index);
