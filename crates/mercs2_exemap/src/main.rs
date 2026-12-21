@@ -450,6 +450,13 @@ struct ReachArgs {
     /// with how many unreached functions lie below them.
     #[arg(long)]
     frontier: PathBuf,
+    /// Start list for `CreateFunctions.java`: the reached `.text` addresses the export has no function at that
+    /// the evidence supports, one hex VA per line (the format of `exemap seeds`).
+    #[arg(long)]
+    seeds: PathBuf,
+    /// The evidence for each candidate of the start list, listed or not.
+    #[arg(long)]
+    seed_evidence: PathBuf,
     /// The functions nothing in the image references, one row each, with whether the walk reached them.
     #[arg(long)]
     control: PathBuf,
@@ -1424,7 +1431,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("out        -> {}", out.display());
         }
         Command::Reach(args) => {
-            let ReachArgs { functions, image, rtti, luareg, links, census, tables, port_index, classification, systems, runs, probe, dump, out, holes, residue, frontier, control, body_cache, no_code_pointers, object_cap } = *args;
+            let ReachArgs { functions, image, rtti, luareg, links, census, tables, port_index, classification, systems, runs, probe, dump, out, holes, residue, frontier, seeds, seed_evidence, control, body_cache, no_code_pointers, object_cap } = *args;
             use mercs2_exemap::reach;
             use std::collections::{BTreeMap, BTreeSet};
             let fail = |e: mercs2_exemap::Error| {
@@ -1449,6 +1456,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             let entry = pe.pe.image_base + pe.pe.entry;
             let functions_map = reach::parse_functions(&ftext, &functions.display().to_string()).map_err(fail)?;
             let luareg_fns = reach::parse_luareg(&text(&luareg)?, &luareg.display().to_string()).map_err(fail)?;
+            let luareg_slot_rows = reach::parse_luareg_slots(&text(&luareg)?, &luareg.display().to_string()).map_err(fail)?;
             let (link_rows, resolved) = reach::parse_links(&text(&links)?, &links.display().to_string()).map_err(fail)?;
             let tab = mercs2_exemap::tables::parse_tsv(&text(&tables)?, &tables.display().to_string()).map_err(fail)?;
             let mut inp = reach::Inputs {
@@ -1459,6 +1467,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 functions: functions_map,
                 roots: Vec::new(),
                 scan: None,
+                luareg_slots: luareg_slot_rows.iter().map(|s| s.0).collect(),
             };
             {
                 let starts: BTreeSet<u32> = inp.functions.keys().copied().collect();
@@ -1467,6 +1476,24 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 let started = std::time::Instant::now();
                 let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap);
                 scan.code_pointers = !no_code_pointers;
+                // Each luareg row's function sits in its table, normally at `table + 8 * index + 4`. Where it is not
+                // there, the nearest dword within 1 KB after that holding it is taken (a table with extra
+                // entries); a row whose function is nowhere in reach of its table is an error.
+                let mut slots: BTreeSet<u32> = BTreeSet::new();
+                let (mut plain, mut moved) = (0, 0);
+                for (s, f) in &luareg_slot_rows {
+                    if scan.code.u32_at(*s) == Some(*f) {
+                        slots.insert(*s);
+                        plain += 1;
+                    } else if let Some(a) = (0..256).map(|k| *s + 4 * k).find(|a| scan.code.u32_at(*a) == Some(*f)) {
+                        slots.insert(a);
+                        moved += 1;
+                    } else {
+                        return Err(fail(mercs2_exemap::Error::new(format!("luareg row for 0x{f:08x}: no dword within 1 KB after 0x{s:08x} holds it in the image"))));
+                    }
+                }
+                eprintln!("luareg slots: {} rows; {plain} hold their function at table+8*index+4, {moved} further on", luareg_slot_rows.len());
+                inp.luareg_slots = slots;
                 eprintln!("scan: {} .text functions decoded, {} named data addresses, {}s", scan.ops.len(), scan.data.named.len(), started.elapsed().as_secs());
                 inp.scan = Some(std::rc::Rc::new(scan));
             }
@@ -1633,7 +1660,8 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("entry      image 0x{entry:08x}, function {}", entry_fn.map_or("none".to_string(), |f| format!("0x{f:08x}")));
             println!("roots      {} ({} missing from the export)", inp.roots.len(), o.roots_missing.len());
             println!("== classes  functions {}", inp.functions.len());
-            println!("reached {} address-taken {} unreferenced {}", n("reached"), n("address-taken"), n("unreferenced"));
+            println!("reached {} lua-registered {} below-lua-registered {} address-taken {} unreferenced {}", n("reached"), n("lua-registered"), n("below-lua-registered"), n("address-taken"), n("unreferenced"));
+            println!("reached addresses with no function in the export, below lua-registered {}", o.external_below.len());
             println!("reached addresses with no function in the export {}", o.external.len());
             println!("bodies read from the dumps {}; reached addresses no dump holds {}", o.bodies_read, o.bodies_unread.len());
             println!("== walk evidence");
@@ -1688,27 +1716,27 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             let states = ["none", "test-only", "unported", "stand-in", "partial", "cited", "named-in-code"];
             let mut rows: Vec<String> = ids.clone();
             rows.push("unassigned".to_string());
-            println!("system\tfunctions\treached\taddress-taken\tunreferenced\t{}", states.map(|s| format!("reached+{s}")).join("\t"));
-            let (mut tot, mut totp) = ([0usize; 4], [0usize; 7]);
+            println!("system\tfunctions\treached\tlua-registered\tbelow-lua-registered\taddress-taken\tunreferenced\t{}", states.map(|s| format!("reached+{s}")).join("\t"));
+            let (mut tot, mut totp) = ([0usize; 6], [0usize; 7]);
             for id in &rows {
-                let mut c = [0usize; 4];
+                let mut c = [0usize; 6];
                 let mut p = [0usize; 7];
                 for (&va, cl) in &o.class {
                     if system_of(va).0 != *id {
                         continue;
                     }
                     c[0] += 1;
-                    c[match cl { reach::Class::Reached(_) => 1, reach::Class::AddressTaken(_) => 2, reach::Class::Unreferenced => 3 }] += 1;
+                    c[match cl { reach::Class::Reached(_) => 1, reach::Class::LuaRegistered(_) => 2, reach::Class::BelowLuaRegistered(_) => 3, reach::Class::AddressTaken(_) => 4, reach::Class::Unreferenced => 5 }] += 1;
                     if matches!(cl, reach::Class::Reached(_)) {
                         let st = port_of(va);
                         p[states.iter().position(|s| *s == st).unwrap_or(0)] += 1;
                     }
                 }
-                for i in 0..4 { tot[i] += c[i]; }
+                for i in 0..6 { tot[i] += c[i]; }
                 for i in 0..7 { totp[i] += p[i]; }
-                println!("{id}\t{}\t{}\t{}\t{}\t{}", c[0], c[1], c[2], c[3], p.map(|x| x.to_string()).join("\t"));
+                println!("{id}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", c[0], c[1], c[2], c[3], c[4], c[5], p.map(|x| x.to_string()).join("\t"));
             }
-            println!("total\t{}\t{}\t{}\t{}\t{}", tot[0], tot[1], tot[2], tot[3], totp.map(|x| x.to_string()).join("\t"));
+            println!("total\t{}\t{}\t{}\t{}\t{}\t{}\t{}", tot[0], tot[1], tot[2], tot[3], tot[4], tot[5], totp.map(|x| x.to_string()).join("\t"));
             let unassigned_labels: BTreeMap<String, usize> = inp.functions.keys().filter(|v| system_of(**v).0 == "unassigned").fold(BTreeMap::new(), |mut m, v| { *m.entry(system_of(*v).1).or_default() += 1; m });
             println!("unassigned labels {unassigned_labels:?}");
 
@@ -1764,6 +1792,24 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 println!("head\t{k}\t{p}\t{n}\tbelow-sum {b}");
             }
             println!("heads {}; unreached functions in a cycle no head enters {orphans}", heads.len());
+            println!("== seeds (reached .text addresses with no export function)");
+            let seed_rows = reach::seeds(&inp, &o);
+            let mut sev = String::from("va\tkind\tin_list\tnot_listed\tvia\tpreceded_by\tends_in\tnearest_export_before\tinside_export_function\n");
+            let mut start_list = String::new();
+            let mut seed_counts: BTreeMap<(String, bool), usize> = BTreeMap::new();
+            for r in &seed_rows {
+                sev.push_str(&format!("0x{:08x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.va, r.kind, if r.listed { "yes" } else { "no" }, if r.listed { "-" } else { r.not_listed }, r.via, r.preceded, r.ends, r.before, r.inside.map_or("-".to_string(), |f| format!("0x{f:08x}"))));
+                if r.listed {
+                    start_list.push_str(&format!("{:08x}\n", r.va));
+                }
+                *seed_counts.entry((r.kind.clone(), r.listed)).or_default() += 1;
+            }
+            write(&seeds, start_list.as_bytes())?;
+            write(&seed_evidence, sev.as_bytes())?;
+            for ((k, l), n) in &seed_counts {
+                println!("seed\t{k}\t{}\t{n}", if *l { "listed" } else { "not listed" });
+            }
+            println!("seeds listed {} of {} candidates", seed_rows.iter().filter(|r| r.listed).count(), seed_rows.len());
             println!("== control (functions nothing in the image references)");
             let ctl = reach::unreferenced_control(&inp, &o);
             let mut ct = String::from("va\tblock\tclass\troot\tvia\n");
