@@ -25,10 +25,14 @@
 //! exemap lua-calls --functions <dir> --image <image_id>=<file>... --out <tsv>
 //! exemap binding-args <image_id> --functions <jsonl> --luareg <tsv> --out <tsv>
 //! exemap port-index --crates <dir> --functions <jsonl> --image <exe> --out <tsv>
+//! exemap port-diff --base <tsv> --tip <tsv> [--accepted <tsv>] --out <tsv>
 //! ```
 //!
 //! `port-index` lists every place the game crates' Rust names an address of the image (cites, code,
 //! unported, stand-in), with the function it falls in (`mercs2_exemap::portindex`).
+//!
+//! `port-diff` lists the stand-in and unported sites a tip's port index adds to and removes from its
+//! base's, and fails when it adds a stand-in the accepted table does not hold (`mercs2_exemap::portdiff`).
 //!
 //! `binding-args` lists the arguments each Lua binding of an image reads: its stack position in the call
 //! that gives every argument, and what it takes, through the argument readers of `data/lua_readers.tsv`
@@ -366,6 +370,21 @@ enum Command {
         /// The image file itself (its sha256 must be the functions export's program_sha256).
         #[arg(long)]
         image: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Write the stand-in and unported sites the tip's port index adds to and removes from the
+    /// base's; exit 1 when the tip adds a stand-in the accepted table does not hold.
+    PortDiff {
+        /// The port index of the commit the branch was cut from.
+        #[arg(long)]
+        base: PathBuf,
+        /// The port index of the branch's tip.
+        #[arg(long)]
+        tip: PathBuf,
+        /// The stand-ins the user accepted: va, file, why.
+        #[arg(long)]
+        accepted: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -1327,6 +1346,40 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             );
             println!("functions  {} named at their start or inside", fns.len());
             println!("out        -> {}", out.display());
+        }
+        Command::PortDiff { base, tip, accepted, out } => {
+            use mercs2_exemap::portdiff;
+            use mercs2_exemap::portindex::Kind;
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            };
+            let text = |p: &Path| {
+                std::fs::read_to_string(p).map_err(|e| {
+                    eprintln!("error: cannot read {}: {e}", p.display());
+                    ExitCode::from(2)
+                })
+            };
+            let base_rows = portdiff::parse(&text(&base)?, &base.display().to_string()).map_err(fail)?;
+            let tip_rows = portdiff::parse(&text(&tip)?, &tip.display().to_string()).map_err(fail)?;
+            let accepted = match &accepted {
+                Some(p) => portdiff::parse_accepted(&text(p)?, &p.display().to_string()).map_err(fail)?,
+                None => Default::default(),
+            };
+            let changes = portdiff::diff(&base_rows, &tip_rows);
+            write(&out, portdiff::to_tsv(&changes, &accepted, &base.display().to_string(), &tip.display().to_string()).as_bytes())?;
+            let count = |added: bool, k: Kind| changes.iter().filter(|c| c.added == added && c.row.kind == k).count();
+            let refused: Vec<_> = changes.iter().filter(|c| portdiff::refused(c, &accepted)).collect();
+            println!("stand-in   +{} -{}", count(true, Kind::StandIn), count(false, Kind::StandIn));
+            println!("unported   +{} -{}", count(true, Kind::Unported), count(false, Kind::Unported));
+            println!("out        -> {}", out.display());
+            if !refused.is_empty() {
+                for c in &refused {
+                    eprintln!("refused: stand-in 0x{:08x} at {}:{} {}", c.row.va, c.row.file, c.row.line, c.row.item);
+                }
+                eprintln!("error: the tip adds {} stand-in site(s) the accepted table does not hold", refused.len());
+                return Err(ExitCode::from(1));
+            }
         }
     }
     Ok(())
