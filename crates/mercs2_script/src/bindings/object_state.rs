@@ -92,7 +92,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
 
     // Cross-object state-machine messaging → recorded ObjectState commands. The Print/Debug dumps are
     // genuine dev stubs (PC strips the debug menu).
-    super::record_all(&mut b, lua, host, "ObjectState", &["SendMessage"])?;
+    super::record_all(&mut b, lua, host, "ObjectState", &[("SendMessage", 0x005D2AE0)])?;
     b.stub("PrintStateMachine", lua.create_function(|_, _: MultiValue| Ok(()))?)?;
     b.stub("DebugStateMachine", lua.create_function(|_, _: MultiValue| Ok(()))?)?;
 
