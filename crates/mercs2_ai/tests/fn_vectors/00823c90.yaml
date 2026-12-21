@@ -1,0 +1,10 @@
+name: 00823c90
+function: 0x00823c90
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: x, kind: f32, min: -200, max: 200}
+  - {name: out, kind: inout, size: 12, reg: eax}
+capture: ["out:out"]
+cases: [{x: 0.0}, {x: 3.1415927}, {x: -3.1415927}, {x: 6.2831855}, {x: 1.5707964}, {x: 100000.0}, {x: -100000.0}, {x: 1.0e30}, {x: "nan"}]
+generate: {seed: 11, count: 150}
