@@ -10199,7 +10199,9 @@ end
             );
             // A completed load must still have run the game's Lua deep — `complete` alone could in
             // principle be reached by a state machine that skipped the content.
-            assert!(lines > 3_000, "a real load runs the game's Lua deep; got {lines} `[lua]` lines");
+            // 2,962 at 463. The 3,377 before it held 421 repeats of "Setting asset request max", printed while
+            // `Sys.GetAssetRequestMax` answered a constant; the original prints that line once a run.
+            assert!(lines > 2_900, "a real load runs the game's Lua deep; got {lines} `[lua]` lines");
         }
 
         /// The boot joins the player the way retail does: the engine calls the stored
