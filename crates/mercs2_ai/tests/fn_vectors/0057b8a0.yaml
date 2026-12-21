@@ -1,0 +1,11 @@
+name: 0057b8a0
+function: 0x0057b8a0
+fpu_cw: 0x027F
+convention: thiscall
+pops: 0
+args:
+  - {name: p1, kind: this, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100}, {name: y, offset: 8, kind: f32, min: -100, max: 100}]}
+  - {name: p2, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100}, {name: y, offset: 8, kind: f32, min: -100, max: 100}]}
+  - {name: e, kind: inout, size: 16, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100}, {name: y, offset: 8, kind: f32, min: -100, max: 100}]}
+capture: [eax]
+generate: {seed: 11, count: 150}
