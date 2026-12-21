@@ -1,0 +1,11 @@
+name: 00581fb0
+function: 0x00581fb0
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: obj, kind: inout, size: 8, reg: eax, fields: [{name: p, offset: 0, kind: ptr, to: q}]}
+  - {name: q, kind: heap, size: 8, fields: [{name: r, offset: 4, kind: ptr, to: r}]}
+  - {name: r, kind: heap, size: 0x30, fields: [{name: v, offset: 36, kind: f32, min: -100, max: 100}]}
+capture: [xmm0_lo32]
+cases: [{}, {q: null}, {r: null}]
+generate: {seed: 1, count: 10}
