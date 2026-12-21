@@ -1,0 +1,13 @@
+name: 00569390
+function: 0x00569390
+fpu_cw: 0x027F
+convention: stdcall
+args:
+  - name: obj
+    kind: inout
+    size: 0x730
+    reg: eax
+    fields: [{name: n, offset: 1808, kind: int, min: -2, max: 3}, {name: g, offset: 486, kind: u8, min: 0, max: 1}, {name: o, offset: 1816, kind: u8, min: 0, max: 1}]
+  - {name: flag, kind: int, min: 0, max: 1}
+capture: ["out:obj"]
+generate: {seed: 11, count: 100}
