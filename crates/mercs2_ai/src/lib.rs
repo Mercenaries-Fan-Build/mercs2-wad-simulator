@@ -47,6 +47,8 @@ pub mod bus;
 pub mod components;
 pub mod cover;
 pub mod drop_zone;
+#[cfg(test)]
+mod fn_vectors_support;
 pub mod fight;
 pub mod heli;
 pub mod lob;
