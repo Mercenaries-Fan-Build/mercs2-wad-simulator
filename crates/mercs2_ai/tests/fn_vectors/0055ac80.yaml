@@ -1,0 +1,12 @@
+name: 0055ac80
+function: 0x0055ac80
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - name: obj
+    kind: inout
+    size: 0x3a0
+    reg: eax
+    fields: [{name: a, offset: 684, kind: f32, min: -100, max: 100}, {name: b, offset: 672, kind: f32, min: -100, max: 100}, {name: c, offset: 692, kind: f32, min: -100, max: 100}, {name: d, offset: 680, kind: f32, min: -100, max: 100}, {name: q, offset: 924, kind: int, min: 0, max: 6}, {name: r, offset: 636, kind: int, min: -5, max: 5}]
+capture: ["out:obj"]
+generate: {seed: 11, count: 60}
