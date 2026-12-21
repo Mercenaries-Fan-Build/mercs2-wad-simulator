@@ -20,6 +20,8 @@ const STACK_SIZE: u32 = 0x0010_0000;
 pub const STACK_TOP: u32 = STACK_BASE + 0x000F_0000;
 /// The return address: control arriving here means the function returned.
 pub const RETURN_SENTINEL: u32 = 0x0EE0_0000;
+/// How far below the stack pointer each case clears.
+const STACK_WINDOW: u32 = 0x4000;
 const STUB_BASE: u32 = 0x0D00_0000;
 const STUB_DATA: u32 = STUB_BASE + 0x100;
 const PAGE: u64 = 0x1000;
@@ -106,10 +108,8 @@ impl MappedImage {
     pub fn pe(file: &[u8]) -> Result<MappedImage, String> {
         let image = mercs2_exemap::image::Image::parse(file).map_err(|e| format!("{e}"))?;
         let base = image.pe.image_base;
-        let mut spans: Vec<std::ops::Range<u32>> = vec![0..image.pe.size_of_headers];
-        for i in 0..image.pe.sections.len() {
-            spans.push(image.section_extent(i));
-        }
+        let headers = 0..image.pe.size_of_headers;
+        let mut spans: Vec<std::ops::Range<u32>> = std::iter::once(headers).chain((0..image.pe.sections.len()).map(|i| image.section_extent(i))).collect();
         spans.sort_by_key(|r| r.start);
         let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
         for r in spans {
@@ -368,7 +368,8 @@ impl Machine {
             let v = case.regs.iter().find(|(c, _)| *c == r).map_or(r.sentinel(), |(_, v)| *v);
             emu.reg_write(r.unicorn(), v as u64).map_err(fail("set a register"))?;
         }
-        // The stack below the arguments is zero from the first case; arguments are written fresh.
+        // Locals a case leaves below the stack pointer are cleared, so a case gives one row alone or in a batch.
+        emu.mem_write((STACK_TOP - STACK_WINDOW) as u64, &vec![0u8; (STACK_WINDOW + 0x1000) as usize]).map_err(fail("clear the stack"))?;
         let mut frame = RETURN_SENTINEL.to_le_bytes().to_vec();
         frame.extend_from_slice(&case.stack);
         emu.mem_write(STACK_TOP as u64, &frame).map_err(fail("write the stack"))?;
@@ -450,6 +451,9 @@ pub(crate) mod fixture {
     pub const LOOP: u32 = 0x0040_10C0;
     pub const READ_GLOBAL: u32 = 0x0040_10E0;
     pub const DOUBLE_ST0: u32 = 0x0040_1100;
+    pub const STALE: u32 = 0x0040_1120;
+    pub const FISTP: u32 = 0x0040_1140;
+    pub const CVTSS2SI: u32 = 0x0040_1160;
     pub const GLOBAL: u32 = 0x0040_2000;
 
     pub fn image() -> MappedImage {
@@ -476,6 +480,12 @@ pub(crate) mod fixture {
         put(READ_GLOBAL, &[0xA1, 0x08, 0x20, 0x40, 0x00, 0xC3]);
         // fadd st0,st0; ret   (the value arrives on the x87 stack)
         put(DOUBLE_ST0, &[0xD8, 0xC0, 0xC3]);
+        // mov eax,[esp-8]; mov dword [esp-8],0x1234; ret   (a local the next call must not see)
+        put(STALE, &[0x8B, 0x44, 0x24, 0xF8, 0xC7, 0x44, 0x24, 0xF8, 0x34, 0x12, 0x00, 0x00, 0xC3]);
+        // fld dword [esp+4]; fistp dword [esp+4]; mov eax,[esp+4]; ret   (rounds by the control word's RC)
+        put(FISTP, &[0xD9, 0x44, 0x24, 0x04, 0xDB, 0x5C, 0x24, 0x04, 0x8B, 0x44, 0x24, 0x04, 0xC3]);
+        // cvtss2si eax,[esp+4]; ret   (rounds by MXCSR's RC)
+        put(CVTSS2SI, &[0xF3, 0x0F, 0x2D, 0x44, 0x24, 0x04, 0xC3]);
         put(GLOBAL, &0.1f32.to_le_bytes());
         put(GLOBAL + 0x10, &0x7777_0000u32.to_le_bytes());
         let mut image = MappedImage::raw(BASE, &b);
@@ -517,7 +527,7 @@ mod tests {
     #[test]
     fn the_control_word_changes_the_low_bits_of_an_x87_product() {
         let mut m = Machine::new(&image()).unwrap();
-        let args = [1.2345679f32.to_bits(), 3.1415927f32.to_bits()];
+        let args = [1.2345679f32.to_bits(), 3.3333333f32.to_bits()];
         let mut st = Vec::new();
         for cw in [0x027Fu16, 0x037F, 0x007F] {
             let mut s = setup(FMUL, &args);
@@ -599,6 +609,34 @@ mod tests {
         assert_eq!(r.stop, Stop::Returned);
         assert_eq!(r.eax, 42);
         assert_eq!(r.esp, STACK_TOP + 4 + 8);
+    }
+
+    #[test]
+    fn the_rounding_control_bits_change_a_conversion_on_both_units() {
+        let mut m = Machine::new(&image()).unwrap();
+        let arg = [2.7f32.to_bits()];
+        let mut x87 = Vec::new();
+        for cw in [0x027Fu16, 0x0E7F] {
+            let mut s = setup(FISTP, &arg);
+            s.control_word = cw;
+            x87.push(m.run(&s).unwrap().eax);
+        }
+        assert_eq!(x87, [3, 2], "x87 round to nearest, then chop");
+        let mut sse = Vec::new();
+        for mxcsr in [0x1F80u32, 0x7F80] {
+            let mut s = setup(CVTSS2SI, &arg);
+            s.mxcsr = mxcsr;
+            sse.push(m.run(&s).unwrap().eax);
+        }
+        assert_eq!(sse, [3, 2], "SSE round to nearest, then chop");
+    }
+
+    #[test]
+    fn a_local_left_below_the_stack_pointer_is_not_seen_by_the_next_case() {
+        let mut m = Machine::new(&image()).unwrap();
+        let first = m.run(&setup(STALE, &[])).unwrap();
+        let second = m.run(&setup(STALE, &[])).unwrap();
+        assert_eq!((first.eax, second.eax), (0, 0));
     }
 
     #[test]
