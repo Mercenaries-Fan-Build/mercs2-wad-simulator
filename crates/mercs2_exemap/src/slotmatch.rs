@@ -10,6 +10,7 @@
 //! * a pair of functions the matcher has accepted, whose lists of table references (a function's data
 //!   references that are the start of a table or chain object, each table once, first occurrence first) have
 //!   the same length: the k-th table of one is the k-th table of the other;
+//! * two reviewed function tables of the same label (`data/function_tables.tsv`), one per image;
 //! * a table pair already found, whose slot `i` holds a table or chain object on both sides (the chain).
 //!
 //! A table pair is used when neither table has another partner proposed (otherwise it is reported as
@@ -49,6 +50,9 @@ pub struct SlotData {
     pub refs: HashMap<u32, FnRefs>,
     /// Each function's tables, once each, in the order of its data references; functions with none are absent.
     tables_of: HashMap<u32, Vec<u32>>,
+    /// The reviewed function tables of the image ([`crate::functiontables`]): `(start, label)`. Two images' tables of one
+    /// label are a table pair, with no function naming them.
+    pub declared: Vec<(u32, String)>,
 }
 
 impl SlotData {
@@ -61,7 +65,7 @@ impl SlotData {
                 tables_of.insert(*f, list);
             }
         }
-        SlotData { inventory, refs, tables_of }
+        SlotData { inventory, refs, tables_of, declared: Vec::new() }
     }
 }
 
@@ -166,6 +170,13 @@ pub fn round(
     let (mut agree, mut disagree, mut one_sided, mut fresh, mut sig_differs) =
         (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut base: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut declared_pairs: BTreeSet<(u32, u32)> = BTreeSet::new();
+    for (ta, la) in &a.declared {
+        for (tb, _) in b.declared.iter().filter(|d| d.1 == *la) {
+            base.insert((*ta, *tb));
+            declared_pairs.insert((*ta, *tb));
+        }
+    }
     for (fa, fb) in fwd {
         let (Some(ta), Some(tb)) = (a.tables_of.get(fa), b.tables_of.get(fb)) else { continue };
         if ta.len() != tb.len() {
@@ -221,6 +232,7 @@ pub fn round(
         }
         // The slots with a function on both sides, counted against the accepted pairs.
         let mut clash: Option<String> = None;
+        let mut skip: BTreeSet<usize> = BTreeSet::new();
         for (i, (sx, sy)) in x.slots.iter().zip(&y.slots).enumerate() {
             let (Slot::Fn(fa), Slot::Fn(fb)) = (sx, sy) else { continue };
             match (fwd.get(fa), back.get(fb)) {
@@ -229,16 +241,19 @@ pub fn round(
                 }
                 (Some(p), Some(q)) => {
                     disagree.insert((*fa, *fb));
+                    skip.insert(i);
                     clash.get_or_insert(format!("slot {i}: 0x{fa:08x} is paired with 0x{p:08x} and 0x{fb:08x} with 0x{q:08x}"));
                     report.rows.insert(("slot-disagrees", *ta, *tb, format!("slot {i}: 0x{fa:08x} paired with 0x{p:08x}, 0x{fb:08x} paired with 0x{q:08x}")));
                 }
                 (Some(p), None) => {
                     one_sided.insert((*fa, *fb));
+                    skip.insert(i);
                     clash.get_or_insert(format!("slot {i}: 0x{fa:08x} is paired with 0x{p:08x}"));
                     report.rows.insert(("slot-clash", *ta, *tb, format!("slot {i}: 0x{fa:08x} paired with 0x{p:08x}, 0x{fb:08x} unpaired")));
                 }
                 (None, Some(q)) => {
                     one_sided.insert((*fa, *fb));
+                    skip.insert(i);
                     clash.get_or_insert(format!("slot {i}: 0x{fb:08x} is paired with 0x{q:08x}"));
                     report.rows.insert(("slot-clash", *ta, *tb, format!("slot {i}: 0x{fa:08x} unpaired, 0x{fb:08x} paired with 0x{q:08x}")));
                 }
@@ -252,7 +267,9 @@ pub fn round(
         } else if fn_positions(x) != fn_positions(y) {
             Some(("slot-shape-differs", "the slots that hold a function are not the same slots".to_string()))
         } else {
-            clash.map(|c| ("slot-clash", c))
+            // A reviewed table is the same list in both images by definition: a slot an accepted pair contradicts
+            // is left out, the table is kept.
+            clash.filter(|_| !declared_pairs.contains(&(*ta, *tb))).map(|c| ("slot-clash", c))
         };
         if let Some((why, detail)) = reason {
             st.rejected_count += 1;
@@ -267,8 +284,11 @@ pub fn round(
             }
             continue;
         }
-        for (sx, sy) in x.slots.iter().zip(&y.slots) {
+        for (i, (sx, sy)) in x.slots.iter().zip(&y.slots).enumerate() {
             let (Slot::Fn(fa), Slot::Fn(fb)) = (sx, sy) else { continue };
+            if skip.contains(&i) && declared_pairs.contains(&(*ta, *tb)) {
+                continue;
+            }
             match (a.refs.get(fa), b.refs.get(fb)) {
                 (Some(r), Some(s)) if r.sig == s.sig => {
                     out.insert((*fa, *fb));
@@ -338,6 +358,43 @@ mod tests {
         let (o, rep) = run(&a, &b, &[(1, 101)]);
         assert_eq!(o, [(10, 110), (11, 111)].into());
         assert_eq!(rep.last.slots_new, 2);
+    }
+
+    #[test]
+    fn declared_tables_of_one_label_pair_with_no_function_naming_them() {
+        let (mut a, mut b) = images(&[Slot::Fn(10), Slot::Fn(11)], &[Slot::Fn(110), Slot::Fn(111)]);
+        a.refs.get_mut(&1).unwrap().drefs.clear();
+        let none = HashMap::new();
+        let (mut dead, mut rep) = (BTreeSet::new(), SlotReport::default());
+        assert!(round(&a, &b, &none, &none, &mut dead, &mut rep).unwrap().is_empty(), "no function pair, no declaration: nothing");
+        a.declared = vec![(0x100, "static_init".into())];
+        b.declared = vec![(0x200, "static_init".into())];
+        let o = round(&a, &b, &none, &none, &mut dead, &mut rep).unwrap();
+        assert_eq!(o, [(10, 110), (11, 111)].into());
+        b.declared = vec![(0x200, "other".into())];
+        assert!(round(&a, &b, &none, &none, &mut BTreeSet::new(), &mut SlotReport::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_declared_table_pair_survives_a_slot_an_accepted_pair_contradicts_and_leaves_that_slot_out() {
+        let (mut a, mut b) = images(&[Slot::Fn(10), Slot::Fn(11)], &[Slot::Fn(110), Slot::Fn(111)]);
+        a.declared = vec![(0x100, "static_init".into())];
+        b.declared = vec![(0x200, "static_init".into())];
+        let fwd: HashMap<u32, u32> = [(10, 111)].into();
+        let back: HashMap<u32, u32> = [(111, 10)].into();
+        let (mut dead, mut rep) = (BTreeSet::new(), SlotReport::default());
+        let o = round(&a, &b, &fwd, &back, &mut dead, &mut rep).unwrap();
+        assert_eq!(o, BTreeSet::new(), "slot 0 (10, 110) and slot 1 (11, 111) both clash with the pair 10-111");
+        assert!(dead.is_empty());
+        // Not declared: the same clash rejects the table pair.
+        a.declared.clear();
+        b.declared.clear();
+        a.refs.insert(1, fnrefs("s", &[0x100]));
+        let (mut dead, mut rep) = (BTreeSet::new(), SlotReport::default());
+        let fwd: HashMap<u32, u32> = [(1, 101), (10, 111)].into();
+        let back: HashMap<u32, u32> = [(101, 1), (111, 10)].into();
+        assert!(round(&a, &b, &fwd, &back, &mut dead, &mut rep).unwrap().is_empty());
+        assert_eq!(dead.len(), 1);
     }
 
     #[test]

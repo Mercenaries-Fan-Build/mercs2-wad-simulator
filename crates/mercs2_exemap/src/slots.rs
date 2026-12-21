@@ -46,20 +46,23 @@ pub struct Inventory {
 }
 
 /// Every table and chain object of the image `scan` read. `starts` are the export's function starts and `rtti`
-/// the addresses of its RTTI vtables.
+/// the addresses of its RTTI vtables. `scan.data.declared` are the reviewed function tables
+/// ([`crate::functiontables`]): each is one object whose every non-null entry is a function, a function of the export or not.
 pub fn inventory(scan: &Scan, starts: &BTreeSet<u32>, rtti: &BTreeSet<u32>) -> Inventory {
     // Every object with at least one function or object pointer, before the chain closure.
     let mut found: BTreeMap<u32, Vec<Slot>> = BTreeMap::new();
-    for &t in &scan.data.named {
-        if t % 4 != 0 {
+    let declared_starts: BTreeSet<u32> = scan.data.declared.iter().map(|d| d.0).collect();
+    for &t in scan.data.named.iter().chain(&declared_starts) {
+        if t % 4 != 0 || scan.data.declared.iter().any(|d| d.0 < t && t < d.1) {
             continue;
         }
+        let in_declared = declared_starts.contains(&t);
         let Some((_, end)) = scan.data.extent(&scan.code, t) else { continue };
         let mut slots = Vec::new();
         let mut a = t;
         while a + 4 <= end {
             let Some(v) = scan.code.u32_at(a) else { break };
-            slots.push(if starts.contains(&v) {
+            slots.push(if starts.contains(&v) || (in_declared && v != 0 && scan.code.is_exec(v)) {
                 Slot::Fn(v)
             } else if v != t && v % 4 == 0 && scan.data.named.contains(&v) {
                 Slot::Obj(v)
@@ -186,6 +189,18 @@ mod tests {
         let inv = inventory(&s, &starts, &BTreeSet::new());
         assert_eq!(inv.tables[&0x402000].slots, vec![Slot::Fn(0x401010), Slot::Fn(0x401020), Slot::Empty, Slot::Fn(0x401010)]);
         assert_eq!(inv.tables[&0x402010].slots, vec![Slot::Fn(0x401020)]);
+    }
+
+    #[test]
+    fn a_declared_table_is_one_object_whatever_inside_it_is_named_and_lists_every_non_null_entry() {
+        // 0x402000..0x402010 is declared: {f1, 0x401030 (no function of the export), 0, f2}. Something names 0x402008.
+        let starts: BTreeSet<u32> = [0x401010, 0x401020].into();
+        let code = image(&[0x401010, 0x401030, 0, 0x401020, 0x401010]);
+        let mut s = scan(code, &[0x402000, 0x402008, 0x402010], &starts);
+        s.data.declared = vec![(0x402000, 0x402010)];
+        let inv = inventory(&s, &starts, &BTreeSet::new());
+        assert_eq!(inv.tables[&0x402000].slots, vec![Slot::Fn(0x401010), Slot::Fn(0x401030), Slot::Empty, Slot::Fn(0x401020)]);
+        assert!(!inv.tables.contains_key(&0x402008), "an address inside the declared table is no object of its own");
     }
 
     #[test]

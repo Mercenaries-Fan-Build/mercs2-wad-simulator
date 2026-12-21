@@ -1,2 +1,0 @@
-image	start	end	label	what	evidence
-pc-v10	0x00b0569c	0x00b11aac	static_init	the CRT C++ static-initializer array that initterm walks: generated global constructors	FUN_009ee45b (___tmainCRTStartup, a Visual Studio 2008 library match) calls initterm(&DAT_00b0569c,&DAT_00b11aac); the exe holds 12547 distinct code pointers and one null in those 12548 slots

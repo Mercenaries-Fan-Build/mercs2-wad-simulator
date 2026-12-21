@@ -433,6 +433,8 @@ pub struct Inputs {
     /// The block of the program's own code (the one with most functions): its functions are decoded up front, and
     /// without a scan a function in another block is read from a dump.
     pub text_block: String,
+    /// The reviewed function tables of the image ([`crate::functiontables`]): `(start, end, label)`.
+    pub declared: Vec<(u32, u32, String)>,
 }
 
 /// Why a function is class [`Class::Reached`].
@@ -514,6 +516,11 @@ pub struct Outcome {
     /// `jmp [slot]` functions reached whose slot holds, in the image and in every runtime image, a first-call or VM stub
     /// (or no code address): function -> (site, slot, code words seen). Their bodies are in no capture.
     pub unread_slots: BTreeMap<u32, (u32, u32, usize)>,
+    /// Memory operands of walked `.text` code into data that read bytes, words or floats: a table of scalars, which does not
+    /// make its object live.
+    pub scalar_operands: usize,
+    /// Non-null entries of a declared function table that are no code address (not made starts).
+    pub declared_skipped: Vec<(u32, u32)>,
 }
 
 /// The strength of an edge; a function is attributed to the strongest edge that reaches it.
@@ -541,6 +548,7 @@ struct State<'a> {
     anchors: BTreeSet<u32>,
     /// Code addresses of the right shape that no function or anchor was near yet, with the edge that named them.
     parked: BTreeMap<u32, (String, String, u8)>,
+    declared_skipped: Vec<(u32, u32)>,
 }
 
 impl State<'_> {
@@ -609,7 +617,12 @@ fn make_live(st: &mut State, sc: &Scan, obj: u32, by: u32, site: u32, root: &str
             continue;
         }
         let Some((start, end)) = sc.data.extent(&sc.code, o) else { continue };
+        if start != o && st.live.contains_key(&start) {
+            continue;
+        }
         st.live.insert(o, by);
+        st.live.insert(start, by);
+        let declared = st.inp.declared.iter().find(|d| d.0 == start).map(|d| d.2.clone());
         let eh = eh_in || sc.code.u32_at(start).is_some_and(|m| (0x1993_0520..=0x1993_0522).contains(&m));
         if eh && !eh_in {
             st.eh_funcinfo += 1;
@@ -619,7 +632,14 @@ fn make_live(st: &mut State, sc: &Scan, obj: u32, by: u32, site: u32, root: &str
         for (off, v) in words {
             let tier = if parent.is_none() { TIER_TABLE } else { TIER_CHAIN };
             let from = parent.map_or(String::new(), |p| format!(" from 0x{p:08x}"));
-            if st.inp.functions.contains_key(&v) {
+            if let (Some(label), true) = (&declared, v != 0) {
+                // Every non-null entry of a declared table is a start, whatever its shape.
+                if sc.code.is_exec(v) {
+                    st.add(v, root, format!("declared-table 0x{o:08x}+0x{off:x} {label} via 0x{by:08x} @0x{site:08x}"), tier);
+                } else {
+                    st.declared_skipped.push((start + off, v));
+                }
+            } else if st.inp.functions.contains_key(&v) {
                 if st.inp.luareg_slots.contains(&(start + off)) {
                     continue;
                 }
@@ -694,6 +714,7 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         p2: HashSet::new(),
         anchors: BTreeSet::new(),
         parked: BTreeMap::new(),
+        declared_skipped: Vec::new(),
     };
     let scan = inp.scan.as_deref();
     // The block of the entry function is the program's own code; its functions are decoded from the image up front.
@@ -756,6 +777,7 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         };
         if let (Some(o), Some(sc)) = (decoded, scan) {
             out.decode_invalid += o.invalid as usize;
+            out.scalar_operands += o.scalars.iter().filter(|s| sc.code.is_data(s.1)).count();
             out.switch_tables += o.switch_tables as usize;
             for &(site, t) in &o.calls {
                 if t != va && sc.code.mapped(t) {
@@ -879,10 +901,11 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
             }
         }
     }
-    let State { mut reached, ext, p2, .. } = st;
+    let State { mut reached, ext, p2, declared_skipped: st_declared_skipped, .. } = st;
     let (below_ext, ext): (BTreeMap<u32, Reach>, BTreeMap<u32, Reach>) = ext.into_iter().partition(|(va, _)| p2.contains(va));
     out.external = ext;
     out.external_below = below_ext;
+    out.declared_skipped = st_declared_skipped;
     out.live_objects = live_first;
     out.eh_funcinfo = eh_first;
 
@@ -1508,7 +1531,7 @@ pub struct SeedRow {
 /// The edge kinds whose addresses go in the start list: a call or jump target, a thunk target and the
 /// code-address kinds. `body` addresses are return addresses inside moved bodies; `slot-body` ones are left out
 /// (nothing shows a function start there).
-const SEED_KINDS: [&str; 6] = ["call", "jmp", "thunk", "takes-address-code", "table-code", "data-chain-code"];
+const SEED_KINDS: [&str; 7] = ["call", "jmp", "thunk", "takes-address-code", "table-code", "data-chain-code", "declared-table"];
 
 /// The seed rows: every reached `.text` address with no export function, with the evidence for it.
 pub fn seeds(inp: &Inputs, out: &Outcome, refused: &BTreeMap<u32, String>) -> Vec<SeedRow> {
@@ -1535,12 +1558,21 @@ pub fn seeds(inp: &Inputs, out: &Outcome, refused: &BTreeMap<u32, String>) -> Ve
         None
     };
     let cond = crate::reachcheck::conditional_targets(sc.ops.iter().chain(out.external_ops.iter()));
+    // Every non-null entry of a declared function table is a start by definition.
+    let declared_entries: BTreeSet<u32> = inp
+        .declared
+        .iter()
+        .flat_map(|d| (d.0..d.1).step_by(4).filter_map(|a| sc.code.u32_at(a)).filter(|v| *v != 0 && sc.code.is_exec(*v)))
+        .collect();
     for (&va, r) in &out.external {
         if !sc.in_text(va) {
             continue;
         }
         let mut kind = r.via.split(' ').next().unwrap_or("").to_string();
-        if kind == "jmp" && crate::reachcheck::is_id_stub(sc, va) {
+        let is_declared = declared_entries.contains(&va);
+        if is_declared {
+            kind = "declared-table".to_string();
+        } else if kind == "jmp" && crate::reachcheck::is_id_stub(sc, va) {
             kind = "securom-id-stub".to_string();
         }
         let prev = sc.code.slice(va - 1, 1).and_then(|b| b.first().copied()).unwrap_or(0);
@@ -1557,9 +1589,15 @@ pub fn seeds(inp: &Inputs, out: &Outcome, refused: &BTreeMap<u32, String>) -> Ve
         let before = nearest.map_or("-".to_string(), |(f, g)| format!("0x{f:08x} +0x{:x}", va - f) + &format!(" (size {})", g.size));
         let inside = nearest.filter(|(f, g)| va < **f + g.size).map(|(f, _)| *f).or_else(|| inside_decoded(va));
         let kind_ok = SEED_KINDS.contains(&kind.as_str());
-        let flaw = if kind_ok { crate::reachcheck::start_flaw(sc, va, &kind, None, &cond) } else { None };
+        let flaw = if kind_ok && !is_declared { crate::reachcheck::start_flaw(sc, va, &kind, None, &cond) } else { None };
         let code_kind = kind.ends_with("-code");
-        let not_listed = if !kind_ok {
+        let not_listed = if is_declared {
+            if inside.is_some() {
+                "inside an export function"
+            } else {
+                ""
+            }
+        } else if !kind_ok {
             match kind.as_str() {
                 "body" => "body: a return address inside a moved body",
                 "slot-body" => "slot-body: the live Ghidra sample found no instruction at either address",
@@ -1689,6 +1727,7 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
             scan: None,
             text_block: ".text".into(),
             luareg_slots: BTreeSet::new(),
+            declared: Vec::new(),
         }
     }
 
@@ -2108,6 +2147,33 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         assert_eq!(o.external[&0x405100].via, "table-code 0x00500050+0x0 via 0x00403100 @0x00403100");
         assert!(!o.external.contains_key(&0x401181), "a refused candidate is not walked");
         assert!(!o.external.contains_key(&0x401400) && !o.live_objects.contains_key(&0x500070));
+    }
+
+    #[test]
+    fn a_declared_function_table_makes_every_non_null_entry_a_start_whatever_its_shape() {
+        // The root names the table at 0x500010 (declared 0x500010..0x500020): 0x401103 (unaligned, no padding before it),
+        // 0, 0x401200 (an export function), 0x401301. Something else names 0x500014 (a false address).
+        let mut i = bytes_fixture(
+            &[(0, mov_imm(0x500010)), (0x103, vec![0xc3]), (0x301, vec![0xc3])],
+            &[(0x10, 0x401103), (0x14, 0), (0x18, 0x401200), (0x1c, 0x401301), (0x100, 0x500014)],
+            &[0x401000, 0x401200],
+            &[0x401000],
+        );
+        i.declared = vec![(0x500010, 0x500020, "static_init".to_string())];
+        let mut sc = (*i.scan.clone().unwrap()).clone();
+        sc.declare(&i.declared);
+        i.scan = Some(std::rc::Rc::new(sc));
+        let o = walk(&i);
+        assert_eq!(o.external[&0x401103].via, "declared-table 0x00500010+0x0 static_init via 0x00401000 @0x00401000");
+        assert_eq!(o.external[&0x401301].via, "declared-table 0x00500010+0xc static_init via 0x00401000 @0x00401000");
+        assert!(reach(&o, 0x401200).via.starts_with("declared-table 0x00500010+0x8"));
+        // The same table not declared: the unaligned entries are no starts.
+        let mut j = bytes_fixture(&[(0, mov_imm(0x500010)), (0x103, vec![0xc3]), (0x301, vec![0xc3])], &[(0x10, 0x401103), (0x1c, 0x401301)], &[0x401000], &[0x401000]);
+        j.declared = Vec::new();
+        assert!(walk(&j).external.is_empty());
+        let rows = seeds(&i, &o, &BTreeMap::new());
+        let by = |va: u32| rows.iter().find(|r| r.va == va).unwrap();
+        assert!(by(0x401103).listed && by(0x401103).kind == "declared-table", "listed with no shape test");
     }
 
     #[test]

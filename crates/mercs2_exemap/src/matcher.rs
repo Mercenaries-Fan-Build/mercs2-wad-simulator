@@ -301,7 +301,9 @@ impl Exports {
         };
         let (tsv, tsv_name) = read(format!("{id}.slots.tsv"))?;
         let (sig, sig_name) = read(format!("{id}.fnsig.json"))?;
-        self.slots = Some(crate::slotmatch::SlotData::new(crate::slots::parse_tsv(&tsv, &tsv_name)?, crate::slotmatch::parse_fn_refs(&sig, &sig_name)?));
+        let mut data = crate::slotmatch::SlotData::new(crate::slots::parse_tsv(&tsv, &tsv_name)?, crate::slotmatch::parse_fn_refs(&sig, &sig_name)?);
+        data.declared = crate::functiontables::for_image(&crate::functiontables::embedded()?, id).into_iter().map(|d| (d.0, d.2)).collect();
+        self.slots = Some(data);
         Ok(())
     }
 }
