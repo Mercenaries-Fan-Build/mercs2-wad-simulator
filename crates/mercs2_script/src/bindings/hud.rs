@@ -1610,8 +1610,13 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "MinimapAnimateObjectiveSize", "MinimapAnimateObjectiveAlpha", "MinimapAnimateObjectiveSonar", "MinimapUnanimateObjective",
     ];
     // The non-backed widget residue (callbacks / interpolation / pie-slice / clock / text+sprite
-    // animation / flash VM input) → recorded HUD commands the widget runtime drains.
-    let residue: Vec<&'static str> = STUB_NAMES.iter().copied().filter(|n| !BACKED.contains(n)).collect();
+    // animation / flash VM input) → recorded HUD commands; no widget runtime reads them.
+    let residue: Vec<(&'static str, u32)> = STUB_NAMES
+        .iter()
+        .copied()
+        .filter(|n| !BACKED.contains(n))
+        .map(|n| (n, residue_cfunc(n)))
+        .collect();
     super::record_all(&mut b, lua, host, "Hud", &residue)?;
 
     let installed = b.install_global(GLOBAL)?;
@@ -1625,4 +1630,20 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         let _ = lua.globals().set("_GuiInternal", hud);
     }
     Ok(installed)
+}
+
+/// The original cfunc of a recorded residue name (`_GuiInternal` rows); 0 for a name not listed here.
+fn residue_cfunc(name: &str) -> u32 {
+    match name {
+        "SetImageTextureTransience" => 0x005B7770,
+        "SetImageClockAnimation" => 0x005B7840,
+        "SetImageClockCallback" => 0x005B7990,
+        "SplitText" => 0x005B8790,
+        "AnimateText" => 0x005B8AC0,
+        "HaltTextAnimation" => 0x005B8BE0,
+        "SetFlashTesselationAllowed" => 0x005BB0A0,
+        "AnimateSprite" => 0x005BBEC0,
+        "HaltSpriteAnimation" => 0x005BC000,
+        _ => 0,
+    }
 }
