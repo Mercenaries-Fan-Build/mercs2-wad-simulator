@@ -552,13 +552,13 @@ fn plan(spec: &Spec) -> Result<Plan, String> {
         };
         args.push(Arg { name: a.name.clone(), kind, reg, st0, xmm, size, fill, address });
     }
-    for si in 0..slots.len() {
-        if let Some(name) = slots[si].ptr_name.clone() {
+    for slot in slots.iter_mut() {
+        if let Some(name) = slot.ptr_name.clone() {
             let target = args.iter().position(|a| a.name == name).ok_or_else(|| format!("ptr field points to {name:?}: no such argument"))?;
             if matches!(args[target].kind, ArgKind::Scalar(_) | ArgKind::Global) {
                 return Err(format!("ptr field points to {name:?}, which has no pool address"));
             }
-            slots[si].ptr_to = Some(target);
+            slot.ptr_to = Some(target);
         }
     }
     let mut captures = Vec::new();
