@@ -1,7 +1,7 @@
 //! mercs2_reassemble — reassemble the decompiled Pangea engine from the Ghidra corpus.
 //!
-//! Joins every attribution source we have onto the master function list
-//! `output/_ghidra/all_functions_decomp.txt` (27k functions, keyed by virtual address).
+//! Joins every attribution source we have onto the master function list: the Ghidra functions export
+//! of the image (`output/_ghidra_exports/pc-v10.functions.jsonl`, keyed by virtual address).
 //!
 //! The join key is the virtual address, normalised to `0x{:08x}`, so every source
 //! (`FUN_00478120`, `0x478120`, `0x00478120`) collapses to one identity. Each address
@@ -53,11 +53,15 @@ use walkdir::WalkDir;
 #[derive(Parser)]
 #[command(about = "Reassemble the decompiled Mercs2 engine and flag the unmapped residue.")]
 struct Args {
-    /// The research corpus root: the checkout holding `output/_ghidra/all_functions_decomp.txt` and
-    /// the `docs/`, `scripts/` and `mods/` sources listed above.
+    /// The research corpus root: the checkout holding the `docs/`, `scripts/` and `mods/` sources
+    /// listed above and the `output/_ghidra/` CSVs.
     #[arg(long)]
     corpus: PathBuf,
-    /// Output directory (default: <corpus>/output/engine_reassembled)
+    /// The image's Ghidra functions export (default: <corpus>/output/_ghidra_exports/pc-v10.functions.jsonl)
+    #[arg(long)]
+    functions: Option<PathBuf>,
+    /// Output directory (default: <corpus>/output/engine_reassembled). Written beside it first and
+    /// swapped in when the run is complete; a failed run leaves the previous directory as it was.
     #[arg(long)]
     out: Option<PathBuf>,
     /// Also scrape this extra directory (e.g. the .claude memory dir) for T2 references.
@@ -72,10 +76,19 @@ struct Args {
 struct Func {
     addr: u32,
     name: String, // as printed in the export (FUN_.., thunk_.., or a real symbol)
+    block: String, // the PE section Ghidra holds the function in (.text, Stext, .securom, ...)
     size: u32,
-    caller_count: u32,
-    caller_addrs: Vec<u32>, // caller FUNCTION addresses (from the parenthesised FUN_ in callers=[])
-    body: String,           // raw decompiled text
+    caller_count: u32,      // every call site the export lists (not capped)
+    caller_addrs: Vec<u32>, // caller FUNCTION addresses (call sites no function holds are left out)
+    callees: Vec<u32>,      // direct call targets that are addresses (calls through imports/slots are not)
+    body: String,           // decompiled text, or a one-line note when the decompiler failed
+}
+
+/// The PE sections that are SecuROM's own code and data, not the game's.
+const SECUROM_BLOCKS: &[&str] = &["Stext", "Sitext", "Sdata", "Srdata"];
+
+fn in_securom_block(f: &Func) -> bool {
+    SECUROM_BLOCKS.contains(&f.block.as_str())
 }
 
 /// True if `name` is a real recovered symbol, not a Ghidra placeholder.
@@ -146,11 +159,12 @@ fn conf_weight(c: &Option<String>) -> u8 {
     }
 }
 
-/// Prefer lower tier number (1 best), then higher confidence, then json over md.
-fn hit_rank(h: &Hit) -> (u8, u8, u8) {
+/// Prefer lower tier number (1 best), then higher confidence, then json over md, then any source over
+/// the in-body token vote (a heuristic that must not take a verified citation's place on a tie).
+fn hit_rank(h: &Hit) -> (u8, u8, u8, u8) {
     let tier_score = 10 - h.tier;
     let json_bonus = u8::from(h.source.ends_with(".json"));
-    (tier_score, conf_weight(&h.confidence), json_bonus)
+    (tier_score, conf_weight(&h.confidence), json_bonus, u8::from(h.source != "body-signal"))
 }
 
 // ----------------------------------------------------------------------------
@@ -233,66 +247,129 @@ fn sanitize(s: &str) -> String {
 // Master parse
 // ----------------------------------------------------------------------------
 
-fn parse_master(path: &Path) -> Vec<Func> {
-    let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("read the master decomp {}: {e}", path.display()));
-    let mut funcs = Vec::new();
-    let mut cur: Option<Func> = None;
-    let mut body = String::new();
-    for line in text.lines() {
-        if line.starts_with("==== ") && line.contains("@0x") {
-            if let Some(mut f) = cur.take() {
-                f.body = std::mem::take(&mut body);
-                funcs.push(f);
+/// The records of a Ghidra functions export that the reassembly reads. `mercs2_exemap`'s reader keeps
+/// neither the decompiled text, the block nor the call lists (its module doc says so) and is a crate
+/// with the whole format-and-disassembly dependency set, so this crate reads the same file itself.
+#[derive(serde::Deserialize)]
+struct ExportRecord {
+    kind: String,
+    image_id: Option<String>,
+    program_sha256: Option<String>,
+    functions: Option<u64>,
+    va: Option<String>,
+    name: Option<String>,
+    block: Option<String>,
+    size: Option<u32>,
+    thunk_target: Option<String>,
+    callers: Option<Vec<ExportCaller>>,
+    callees: Option<Vec<String>>,
+    decomp: Option<String>,
+    decomp_error: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct ExportCaller {
+    function: Option<String>,
+}
+
+/// `0x` and eight lowercase hex digits.
+fn export_va(s: &str) -> Option<u32> {
+    let h = s.strip_prefix("0x")?;
+    if h.len() != 8 || !h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    u32::from_str_radix(h, 16).ok()
+}
+
+/// What the export says about the image, for the log.
+struct ExportInfo {
+    image_id: String,
+    program_sha256: String,
+}
+
+/// Read a functions export (JSON Lines: an image record, one function record per function, an end
+/// record). Fails on a first record that is not the image record, a missing or mistyped field, a `va`
+/// that is not `0x` and eight lowercase hex digits, a repeated `va`, a record after the end record, a
+/// missing end record (a truncated export) and a function count that differs from the image record's
+/// or the end record's.
+fn read_export(text: &str, what: &str) -> Result<(ExportInfo, Vec<Func>), String> {
+    let mut info: Option<(ExportInfo, u64)> = None;
+    let mut funcs: Vec<Func> = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut ended = false;
+    for (i, line) in text.lines().enumerate() {
+        let n = i + 1;
+        let at = |m: String| format!("{what} line {n}: {m}");
+        if ended {
+            return Err(at("a record after the end record".into()));
+        }
+        let r: ExportRecord = serde_json::from_str(line).map_err(|e| at(format!("not a record of the export: {e}")))?;
+        match (r.kind.as_str(), info.is_some()) {
+            ("image", false) => {
+                let id = r.image_id.ok_or_else(|| at("image record without image_id".into()))?;
+                let sha = r.program_sha256.ok_or_else(|| at("image record without program_sha256".into()))?;
+                let count = r.functions.ok_or_else(|| at("image record without functions".into()))?;
+                info = Some((ExportInfo { image_id: id, program_sha256: sha }, count));
             }
-            body.clear();
-            cur = parse_header(line);
-            continue;
-        }
-        if !line.is_empty() && line.chars().all(|c| c == '=') {
-            continue; // separator banner
-        }
-        if cur.is_some() {
-            body.push_str(line);
-            body.push('\n');
+            (_, false) => return Err(at("the first record is not the image record".into())),
+            ("image", true) => return Err(at("a second image record".into())),
+            ("function", true) => {
+                let va_s = r.va.ok_or_else(|| at("function record without va".into()))?;
+                let addr = export_va(&va_s).ok_or_else(|| at(format!("va {va_s:?} is not 0x and eight lowercase hex digits")))?;
+                if !seen.insert(addr) {
+                    return Err(at(format!("va {va_s} repeats")));
+                }
+                let name = r.name.ok_or_else(|| at("function record without name".into()))?;
+                let block = r.block.ok_or_else(|| at("function record without block".into()))?;
+                let size = r.size.ok_or_else(|| at("function record without size".into()))?;
+                let callers = r.callers.ok_or_else(|| at("function record without callers".into()))?;
+                let callee_tokens = r.callees.ok_or_else(|| at("function record without callees".into()))?;
+                let mut caller_addrs = Vec::new();
+                for c in &callers {
+                    if let Some(f) = &c.function {
+                        caller_addrs.push(export_va(f).ok_or_else(|| at(format!("caller function {f:?} is not a va")))?);
+                    }
+                }
+                // Direct call targets only: `ext:` (imports), `*0x` (table slots), `?`, `*stack:` and `sys:` are not addresses of functions.
+                let mut callees = Vec::new();
+                for t in &callee_tokens {
+                    if t.starts_with("0x") {
+                        callees.push(export_va(t).ok_or_else(|| at(format!("callee {t:?} is not a va")))?);
+                    }
+                }
+                // A thunk to an import has an `ext:` target; only a target address is an edge.
+                if let Some(t) = r.thunk_target.as_ref().filter(|t| t.starts_with("0x")) {
+                    let tv = export_va(t).ok_or_else(|| at(format!("thunk_target {t:?} is not a va")))?;
+                    if !callees.contains(&tv) {
+                        callees.push(tv);
+                    }
+                }
+                let body = match (r.decomp, r.decomp_error) {
+                    (Some(d), _) => d,
+                    (None, Some(e)) => format!("/* decompilation failed: {e} */\n"),
+                    (None, None) => return Err(at("function record with neither decomp nor decomp_error".into())),
+                };
+                funcs.push(Func { addr, name, block, size, caller_count: callers.len() as u32, caller_addrs, callees, body });
+            }
+            ("end", true) => {
+                let end_count = r.functions.ok_or_else(|| at("end record without functions".into()))?;
+                let head_count = info.as_ref().map(|i| i.1).unwrap_or(0);
+                if end_count != funcs.len() as u64 || head_count != funcs.len() as u64 {
+                    return Err(at(format!(
+                        "{} function records, the image record says {head_count} and the end record {end_count}",
+                        funcs.len()
+                    )));
+                }
+                ended = true;
+            }
+            (k, true) => return Err(at(format!("record kind {k:?}"))),
         }
     }
-    if let Some(mut f) = cur.take() {
-        f.body = body;
-        funcs.push(f);
+    let Some((info, _)) = info else { return Err(format!("{what}: empty")) };
+    if !ended {
+        return Err(format!("{what}: no end record (a truncated export)"));
     }
-    funcs
-}
-
-fn parse_header(line: &str) -> Option<Func> {
-    let inner = line.trim_start_matches("==== ").trim_end_matches("====").trim();
-    let at = inner.find("@0x")?;
-    let name = inner[..at].trim().to_string();
-    let rest = &inner[at + 3..];
-    let addr_str: String = rest.chars().take_while(|c| is_hex(*c)).collect();
-    let addr = u32::from_str_radix(&addr_str, 16).ok()?;
-    let size = field_usize(rest, "size=").unwrap_or(0) as u32;
-    let callers_str = between(rest, "callers=[", "]").unwrap_or("");
-    let caller_count = callers_str.matches('(').count() as u32;
-    // caller FUNCTION addr = the parenthesised FUN_ token in each `0xsite(FUN_owner)` entry.
-    let mut caller_addrs = Vec::new();
-    for (a, is_fun) in scan_addrs(callers_str) {
-        if is_fun {
-            caller_addrs.push(a);
-        }
-    }
-    Some(Func { addr, name, size, caller_count, caller_addrs, body: String::new() })
-}
-
-fn field_usize(s: &str, key: &str) -> Option<usize> {
-    let idx = s.find(key)? + key.len();
-    let digits: String = s[idx..].chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
-}
-
-fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
-    let start = s.find(a)? + a.len();
-    let end = s[start..].find(b)? + start;
-    Some(&s[start..end])
+    Ok((info, funcs))
 }
 
 // ----------------------------------------------------------------------------
@@ -536,7 +613,7 @@ const SIGNAL_RULES: &[(&str, &str)] = &[
 /// Extract a subsystem vote from a function body. Returns (top_subsystem, top_votes, runner_up_votes).
 fn body_signal(body: &str) -> Option<(String, u32, u32)> {
     let low = body.to_ascii_lowercase();
-    let mut votes: HashMap<&str, u32> = HashMap::new();
+    let mut votes: BTreeMap<&str, u32> = BTreeMap::new();
     for (needle, sys) in SIGNAL_RULES {
         // count non-overlapping occurrences of the (lowercased) needle
         let nlow = needle.to_ascii_lowercase();
@@ -556,6 +633,7 @@ fn body_signal(body: &str) -> Option<(String, u32, u32)> {
     if votes.is_empty() {
         return None;
     }
+    // `votes` iterates by subsystem name and the sort is stable, so equal counts rank by name.
     let mut v: Vec<(&&str, &u32)> = votes.iter().collect();
     v.sort_by(|a, b| b.1.cmp(a.1));
     let top = *v[0].1;
@@ -636,14 +714,16 @@ fn json_file_default(stem: &str) -> String {
 fn main() {
     let args = Args::parse();
     let root = args.corpus.clone();
-    let out_dir = args.out.clone().unwrap_or_else(|| root.join("output/engine_reassembled"));
+    let final_dir = args.out.clone().unwrap_or_else(|| root.join("output/engine_reassembled"));
     eprintln!("corpus    : {}", root.display());
-    eprintln!("out dir   : {}", out_dir.display());
+    eprintln!("out dir   : {}", final_dir.display());
 
     // 1. master list ---------------------------------------------------------
-    let master_path = root.join("output/_ghidra/all_functions_decomp.txt");
-    let funcs = parse_master(&master_path);
-    eprintln!("master    : {} functions parsed", funcs.len());
+    let master_path = args.functions.clone().unwrap_or_else(|| root.join("output/_ghidra_exports/pc-v10.functions.jsonl"));
+    let master_text = fs::read_to_string(&master_path).unwrap_or_else(|e| panic!("read the functions export {}: {e}", master_path.display()));
+    let (info, funcs) = read_export(&master_text, &master_path.display().to_string()).unwrap_or_else(|e| panic!("{e}"));
+    drop(master_text);
+    eprintln!("master    : {} functions of {} (sha256 {})", funcs.len(), info.image_id, info.program_sha256);
     let master_set: HashMap<u32, usize> =
         funcs.iter().enumerate().map(|(i, f)| (f.addr, i)).collect();
 
@@ -652,7 +732,7 @@ fn main() {
 
     // 2a. structured JSON code maps
     let mut json_maps = Vec::new();
-    for entry in WalkDir::new(root.join("docs/data")).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(root.join("docs/data")).sort_by_file_name().into_iter().filter_map(|e| e.ok()) {
         let p = entry.path();
         if p.extension().map(|e| e == "json").unwrap_or(false) {
             let name = p.file_name().unwrap().to_string_lossy().to_string();
@@ -799,14 +879,13 @@ fn main() {
                             Some(r) => r as u32,
                             None => continue,
                         };
-                        // resolve: value may be a VA already, or an RVA needing +image_base
-                        let addr = if master_set.contains_key(&raw) {
-                            raw
-                        } else if master_set.contains_key(&raw.wrapping_add(base)) {
-                            raw.wrapping_add(base)
-                        } else {
+                        // `cfunc_rva` is an RVA. (Taking a value that is already a function address as a
+                        // VA is wrong: with every function of the image in the master list, an RVA such
+                        // as 0x464710 is also the address of some other function.)
+                        let addr = raw.wrapping_add(base);
+                        if !master_set.contains_key(&addr) {
                             continue;
-                        };
+                        }
                         hits.entry(addr).or_default().push(Hit {
                             system: Some("scripting_host_binding".to_string()),
                             name: Some(name.to_string()),
@@ -852,7 +931,7 @@ fn main() {
     }
 
     // 2c. prose subsystem code maps -> T1/med
-    for entry in WalkDir::new(root.join("docs/reverse_engineer")).into_iter().filter_map(|e| e.ok()) {
+    for entry in WalkDir::new(root.join("docs/reverse_engineer")).sort_by_file_name().into_iter().filter_map(|e| e.ok()) {
         let p = entry.path();
         let fname = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         // subsystem code maps AND class/function maps (e.g. scaleform_gfx_class_map.md)
@@ -969,7 +1048,7 @@ fn main() {
         if !d.exists() {
             continue;
         }
-        for entry in WalkDir::new(d).into_iter().filter_map(|e| e.ok()) {
+        for entry in WalkDir::new(d).sort_by_file_name().into_iter().filter_map(|e| e.ok()) {
             let p = entry.path();
             let ext = p.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
             if !(ext == "md" || ext == "json" || ext == "txt") {
@@ -1015,6 +1094,8 @@ fn main() {
     // 3. reduce to a primary attribution per address -------------------------
     let mut primary: HashMap<u32, Primary> = HashMap::new();
     for (a, hs) in &hits {
+        // Equal ranks go to the last hit; sources are read in file-name order, so the same inputs
+        // always give the same winner.
         let best = hs.iter().max_by_key(|h| hit_rank(h)).unwrap();
         primary.insert(
             *a,
@@ -1068,7 +1149,12 @@ fn main() {
     );
 
     // 4. emit ----------------------------------------------------------------
-    let _ = fs::remove_dir_all(&out_dir);
+    // The run writes into `<out>.new` and swaps it in when every file is written, so a run that fails
+    // part way leaves the previous output as it was (and `<out>.new` for inspection).
+    let out_dir = sibling(&final_dir, "new");
+    if out_dir.exists() {
+        fs::remove_dir_all(&out_dir).unwrap_or_else(|e| panic!("remove the left-over {}: {e}", out_dir.display()));
+    }
     fs::create_dir_all(&out_dir).expect("mkdir out");
     let uncl_dir = out_dir.join("_unclassified");
     fs::create_dir_all(&uncl_dir).expect("mkdir unclassified");
@@ -1146,6 +1232,7 @@ fn main() {
     write_coverage(&out_dir, funcs.len(), t1, t2, t3, &per_system, off_image.len(), modules.len());
     write_utility_report(&out_dir, &funcs, &primary, &per_system, &spans);
     write_classification(&out_dir, &funcs, &primary, &inferred, &signals);
+    swap_in(&out_dir, &final_dir);
 
     eprintln!(
         "\nDONE. tier1(identified)={} tier2(referenced)={} tier3(unmapped)={} off-image-map-addrs={}",
@@ -1155,7 +1242,38 @@ fn main() {
         off_image.len()
     );
     eprintln!("wrote {} module(s) + {} unclassified shard(s)", modules.len(), uncl_shards.len());
-    eprintln!("output: {}", out_dir.display());
+    eprintln!("output: {}", final_dir.display());
+}
+
+/// `<dir>.<suffix>` beside `dir`.
+fn sibling(dir: &Path, suffix: &str) -> PathBuf {
+    let mut name = dir.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| "engine_reassembled".into());
+    name.push(".");
+    name.push(suffix);
+    dir.with_file_name(name)
+}
+
+/// Replace `dest` with the finished `staged` directory. The previous `dest` is moved to
+/// `<dest>.old` first and put back when the second move fails; it is deleted only after the new
+/// one is in place.
+fn swap_in(staged: &Path, dest: &Path) {
+    let old = sibling(dest, "old");
+    if old.exists() {
+        fs::remove_dir_all(&old).unwrap_or_else(|e| panic!("remove the left-over {}: {e}", old.display()));
+    }
+    let had_dest = dest.exists();
+    if had_dest {
+        fs::rename(dest, &old).unwrap_or_else(|e| panic!("move {} aside: {e}", dest.display()));
+    }
+    if let Err(e) = fs::rename(staged, dest) {
+        if had_dest {
+            let _ = fs::rename(&old, dest);
+        }
+        panic!("move {} to {}: {e}", staged.display(), dest.display());
+    }
+    if had_dest {
+        fs::remove_dir_all(&old).unwrap_or_else(|e| panic!("remove the previous output {}: {e}", old.display()));
+    }
 }
 
 /// Classify the un-attributed residue with two inferred signals:
@@ -1198,8 +1316,19 @@ fn classify_residue(
     const GAP_WEAK: u32 = 0x2000; // 8 KB — a plausible same-region distance
     const GAP_STRONG: u32 = 0x8000; // both-sides-agree tolerates a larger run
     let mut inferred: HashMap<u32, Inferred> = HashMap::new();
+    // SecuROM's own sections hold no game subsystem: a function there without evidence is the DRM
+    // layer by where it lies, whatever its neighbours or callers are labelled.
+    for f in funcs {
+        if in_securom_block(f) && ev_sys(f.addr).is_none() && !is_artifact(&f.body) {
+            inferred.insert(f.addr, Inferred {
+                system: "securom_drm".to_string(),
+                method: "securom-section",
+                note: format!("in SecuROM's own section {}, no evidence label", f.block),
+            });
+        }
+    }
     for k in 0..n {
-        if seed[k].is_some() || is_artifact(&funcs[order[k]].body) {
+        if seed[k].is_some() || is_artifact(&funcs[order[k]].body) || inferred.contains_key(&funcs[order[k]].addr) {
             continue; // artifacts are not real functions — never infer a subsystem for them
         }
         let a = funcs[order[k]].addr;
@@ -1251,11 +1380,11 @@ fn classify_residue(
     }
 
     // --- call-graph propagation for whatever locality left unlabeled ---
-    // build complete callee edges by scanning bodies (header caller lists are capped at 12).
+    // callee edges: the export's own direct call targets (one entry per call site) that are functions.
     let mut callees: Vec<Vec<u32>> = vec![Vec::new(); n];
     for (i, f) in funcs.iter().enumerate() {
-        for (a, is_fun) in scan_addrs(&f.body) {
-            if is_fun && a != f.addr && master_set.contains_key(&a) {
+        for &a in &f.callees {
+            if a != f.addr && master_set.contains_key(&a) {
                 callees[i].push(a);
             }
         }
@@ -1278,15 +1407,24 @@ fn classify_residue(
             if ev_sys(f.addr).is_some() || inferred.contains_key(&f.addr) || is_artifact(&f.body) {
                 continue;
             }
-            let mut votes: HashMap<String, usize> = HashMap::new();
+            // The DRM layer does not vote: calls into it say nothing about the caller's subsystem.
+            let mut votes: BTreeMap<String, usize> = BTreeMap::new();
             for &c in callees[i].iter().chain(callers[i].iter()) {
                 if let Some(s) = sys_of(c, &inferred) {
-                    if !is_utility_module(&s) {
+                    if !is_utility_module(&s) && s != "securom_drm" {
                         *votes.entry(s).or_insert(0) += 1;
                     }
                 }
             }
-            if let Some((s, v)) = votes.into_iter().max_by_key(|(_, v)| *v) {
+            // The most votes; a tie goes to the subsystem that sorts first (the map iterates by name
+            // and only a strictly higher count replaces the best so far).
+            let mut best: Option<(String, usize)> = None;
+            for (s, v) in votes {
+                if best.as_ref().is_none_or(|(_, bv)| v > *bv) {
+                    best = Some((s, v));
+                }
+            }
+            if let Some((s, v)) = best {
                 if v >= 2 {
                     adds.push((f.addr, s, v));
                 }
@@ -1857,5 +1995,173 @@ fn write_coverage(
     rows.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
     for (m, (c, sz)) in rows {
         writeln!(w, "| `{}` | {} | {} |", m, c, sz).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const IMAGE: &str = r#"{"kind":"image","image_id":"pc-v10","program_sha256":"ab","functions":FN}"#;
+
+    fn export(records: &[&str], count: usize) -> String {
+        let mut s = IMAGE.replace("FN", &count.to_string());
+        for r in records {
+            s.push('\n');
+            s.push_str(r);
+        }
+        s
+    }
+
+    fn rec(va: &str, block: &str, callers: &str, callees: &str, thunk_target: &str, decomp: &str, err: &str) -> String {
+        format!(
+            r#"{{"kind":"function","va":"{va}","name":"FUN_{}","name_source":"DEFAULT","block":"{block}","size":10,"thunk":false,"thunk_target":{thunk_target},"callers":[{callers}],"callees":[{callees}],"decomp":{decomp},"decomp_error":{err}}}"#,
+            &va[2..]
+        )
+    }
+
+    const END2: &str = r#"{"kind":"end","functions":2,"decompiled":1,"failed":1}"#;
+
+    #[test]
+    fn export_reader_keeps_what_the_reassembly_needs() {
+        let a = rec(
+            "0x00401000",
+            ".text",
+            r#"{"site":"0x00401100","function":"0x00401100"},{"site":"0x00402000","function":null}"#,
+            r#""0x00401200","ext:KERNEL32.DLL!Sleep","*0x00000008","?""#,
+            r#""ext:USER32.DLL!MessageBeep""#,
+            r#""void FUN_00401000(void)\n""#,
+            "null",
+        );
+        let b = rec("0x00401200", "Stext", "", "", r#""0x00401000""#, "null", r#""timeout""#);
+        let text = export(&[&a, &b, END2], 2);
+        let (info, funcs) = read_export(&text, "t").unwrap();
+        assert_eq!((info.image_id.as_str(), info.program_sha256.as_str()), ("pc-v10", "ab"));
+        assert_eq!(funcs.len(), 2);
+        // every call site counts, only functions are caller addresses
+        assert_eq!((funcs[0].caller_count, funcs[0].caller_addrs.clone()), (2, vec![0x401100]));
+        // addresses only: imports, slots and unresolved calls are not edges; an import thunk target is not one either
+        assert_eq!(funcs[0].callees, vec![0x401200]);
+        assert_eq!(funcs[0].block, ".text");
+        assert_eq!(funcs[0].body, "void FUN_00401000(void)\n");
+        // a thunk's target is an edge, and a failed decompile keeps its reason in the text
+        assert_eq!(funcs[1].callees, vec![0x401000]);
+        assert!(in_securom_block(&funcs[1]) && !in_securom_block(&funcs[0]));
+        assert_eq!(funcs[1].body, "/* decompilation failed: timeout */\n");
+    }
+
+    #[test]
+    fn export_reader_refuses_a_malformed_export() {
+        let a = rec("0x00401000", ".text", "", "", "null", r#""x""#, "null");
+        let b = rec("0x00401200", ".text", "", "", "null", r#""x""#, "null");
+        let err = |text: String| read_export(&text, "t").err().unwrap_or_else(|| "accepted".into());
+        assert!(err(export(&[&a, &b], 2)).contains("no end record"));
+        assert!(err(export(&[&a, &b, r#"{"kind":"end","functions":3}"#], 2)).contains("function records"));
+        assert!(err(export(&[&a, &b, r#"{"kind":"end","functions":2}"#], 3)).contains("function records"));
+        assert!(err(export(&[&a, &a, END2], 2)).contains("repeats"));
+        let bad_va = rec("0x401000", ".text", "", "", "null", r#""x""#, "null");
+        assert!(err(export(&[&bad_va, &b, END2], 2)).contains("eight lowercase hex digits"));
+        assert!(err(export(&[&a, &b, END2, &a], 2)).contains("after the end record"));
+        assert!(err(format!("{}\n{}", a, IMAGE.replace("FN", "1"))).contains("not the image record"));
+        let no_decomp = rec("0x00401000", ".text", "", "", "null", "null", "null");
+        assert!(err(export(&[&no_decomp, &b, END2], 2)).contains("neither decomp nor decomp_error"));
+        assert!(err(export(&[&a, "not json", END2], 2)).contains("not a record"));
+    }
+
+    fn func(addr: u32, block: &str, callees: &[u32]) -> Func {
+        Func { addr, name: format!("FUN_{addr:08x}"), block: block.into(), size: 8, caller_count: 0, caller_addrs: vec![], callees: callees.to_vec(), body: String::new() }
+    }
+
+    fn evidence(system: &str) -> Primary {
+        Primary { tier: 1, system: system.into(), name: None, role: None, confidence: Some("high".into()), evidence: None, source: "t.json".into(), n_sources: 1 }
+    }
+
+    fn classify(funcs: &[Func], seeds: &[(u32, &str)]) -> HashMap<u32, Inferred> {
+        let primary: HashMap<u32, Primary> = seeds.iter().map(|(a, s)| (*a, evidence(s))).collect();
+        let master: HashMap<u32, usize> = funcs.iter().enumerate().map(|(i, f)| (f.addr, i)).collect();
+        classify_residue(funcs, &primary, &master)
+    }
+
+    /// Propagation votes were counted in a `HashMap` whose order changes from one map to the next, so
+    /// a tie went to a different subsystem from run to run.
+    #[test]
+    fn call_graph_tie_goes_to_the_first_subsystem_by_name() {
+        let funcs = [
+            func(0x0040_1000, ".text", &[]),
+            func(0x0050_1000, ".text", &[]),
+            func(0x0060_1000, ".text", &[]),
+            func(0x0070_1000, ".text", &[]),
+            func(0x0090_1000, ".text", &[0x0040_1000, 0x0050_1000, 0x0060_1000, 0x0070_1000]),
+        ];
+        let seeds = [(0x0040_1000, "zzz"), (0x0050_1000, "zzz"), (0x0060_1000, "aaa"), (0x0070_1000, "aaa")];
+        for _ in 0..200 {
+            let inf = classify(&funcs, &seeds);
+            let f = &inf[&0x0090_1000];
+            assert_eq!((f.system.as_str(), f.method), ("aaa", "callgraph"));
+        }
+    }
+
+    #[test]
+    fn body_signal_tie_goes_to_the_first_subsystem_by_name() {
+        for _ in 0..200 {
+            let (sys, top, second) = body_signal("D3DXVec3 WSAStartup").unwrap();
+            assert_eq!((sys.as_str(), top, second), ("networking", 1, 1));
+        }
+    }
+
+    #[test]
+    fn securom_sections_are_labelled_by_where_they_lie_and_never_vote() {
+        let mut funcs = vec![
+            func(0x0040_1000, ".text", &[]),
+            func(0x0050_1000, ".text", &[]),
+            func(0x0060_1000, ".text", &[]),
+            func(0x0070_1000, "Stext", &[]),
+            func(0x0071_0000, "Stext", &[]),
+            // calls two functions of the DRM layer and one of the game: no vote from the DRM layer
+            func(0x0090_1000, ".text", &[0x0070_1000, 0x0071_0000, 0x0040_1000]),
+            // an Stext function beside game evidence is still the DRM layer; one with evidence keeps it
+            func(0x0040_1100, "Stext", &[]),
+            func(0x0040_1200, "Stext", &[]),
+        ];
+        funcs.sort_by_key(|f| f.addr);
+        let inf = classify(&funcs, &[(0x0040_1000, "player"), (0x0040_1200, "crt"), (0x0050_1000, "player"), (0x0060_1000, "player")]);
+        for a in [0x0070_1000, 0x0071_0000, 0x0040_1100] {
+            assert_eq!((inf[&a].system.as_str(), inf[&a].method), ("securom_drm", "securom-section"), "{a:#x}");
+        }
+        assert!(!inf.contains_key(&0x0040_1200));
+        assert!(!inf.contains_key(&0x0090_1000));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mercs2_reassemble_test_{}_{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_finished_output_replaces_the_previous_one() {
+        let d = scratch("swap_ok");
+        let (dest, staged) = (d.join("out"), sibling(&d.join("out"), "new"));
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("f"), "old").unwrap();
+        fs::create_dir_all(&staged).unwrap();
+        fs::write(staged.join("f"), "new").unwrap();
+        swap_in(&staged, &dest);
+        assert_eq!(fs::read_to_string(dest.join("f")).unwrap(), "new");
+        assert!(!staged.exists() && !sibling(&dest, "old").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_swap_leaves_the_previous_output_in_place() {
+        let d = scratch("swap_fail");
+        let dest = d.join("out");
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("f"), "old").unwrap();
+        let missing = sibling(&dest, "new"); // never written
+        assert!(std::panic::catch_unwind(|| swap_in(&missing, &dest)).is_err());
+        assert_eq!(fs::read_to_string(dest.join("f")).unwrap(), "old");
+        let _ = fs::remove_dir_all(&d);
     }
 }
