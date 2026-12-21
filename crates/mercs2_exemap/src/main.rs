@@ -26,7 +26,7 @@
 //! exemap binding-args <image_id> --functions <jsonl> --luareg <tsv> --out <tsv>
 //! exemap port-index --crates <dir> --functions <jsonl> --image <exe> --out <tsv>
 //! exemap port-diff --base <tsv> --tip <tsv> [--accepted <tsv>] --out <tsv>
-//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --census <tsv> --splices <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> --out <tsv> --holes <tsv>
+//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --census <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> --probe <mercs2_probe> --dump <dmp>... --out <tsv> --holes <tsv>
 //! ```
 //!
 //! `reach` walks the image from its entry point and the bindings the shipped scripts look up, and
@@ -381,44 +381,7 @@ enum Command {
     /// Walk the image from its entry point and the bindings the shipped scripts look up, and class every
     /// function reached, address-taken or unreferenced; see `mercs2_exemap::reach`. Joins the systems and
     /// the port index, and checks the walk against the functions the rig's original runs executed.
-    Reach {
-        /// The image's functions export (<image_id>.functions.jsonl).
-        #[arg(long)]
-        functions: PathBuf,
-        /// The image file (its sha256 must be the functions export's program_sha256); its entry point is a root.
-        #[arg(long)]
-        image: PathBuf,
-        #[arg(long)]
-        rtti: PathBuf,
-        #[arg(long)]
-        luareg: PathBuf,
-        /// The script links of the shipped corpus against this image (lua/links/<corpus>--<image>.tsv).
-        #[arg(long)]
-        links: PathBuf,
-        #[arg(long)]
-        census: PathBuf,
-        /// <image>.splices.tsv: its `terminal` addresses are SecuROM's entries, reached and not walked.
-        #[arg(long)]
-        splices: PathBuf,
-        #[arg(long)]
-        tables: PathBuf,
-        #[arg(long)]
-        port_index: PathBuf,
-        /// engine_reassembled/CLASSIFICATION.csv
-        #[arg(long)]
-        classification: PathBuf,
-        /// handoff/parity/overview/systems.json
-        #[arg(long)]
-        systems: PathBuf,
-        /// The rig's runs directory; every original/hits.tsv under it is read.
-        #[arg(long)]
-        runs: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
-        /// The holes (functions a capture ran that the walk did not reach), one row each.
-        #[arg(long)]
-        holes: PathBuf,
-    },
+    Reach(Box<ReachArgs>),
     /// Write the stand-in and unported sites the tip's port index adds to and removes from the
     /// base's; exit 1 when the tip adds a stand-in the accepted table does not hold.
     PortDiff {
@@ -434,6 +397,52 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+}
+
+/// The arguments of `exemap reach`.
+#[derive(clap::Args)]
+struct ReachArgs {
+    /// The image's functions export (<image_id>.functions.jsonl).
+    #[arg(long)]
+    functions: PathBuf,
+    /// The image file (its sha256 must be the functions export's program_sha256); its entry point is a root.
+    #[arg(long)]
+    image: PathBuf,
+    #[arg(long)]
+    rtti: PathBuf,
+    #[arg(long)]
+    luareg: PathBuf,
+    /// The script links of the shipped corpus against this image (lua/links/<corpus>--<image>.tsv).
+    #[arg(long)]
+    links: PathBuf,
+    #[arg(long)]
+    census: PathBuf,
+    #[arg(long)]
+    tables: PathBuf,
+    #[arg(long)]
+    port_index: PathBuf,
+    /// engine_reassembled/CLASSIFICATION.csv
+    #[arg(long)]
+    classification: PathBuf,
+    /// handoff/parity/overview/systems.json
+    #[arg(long)]
+    systems: PathBuf,
+    /// The rig's runs directory; every original/hits.tsv under it is read.
+    #[arg(long)]
+    runs: PathBuf,
+    /// mercs2_probe: `dump-disasm` reads the body of every reached address the export holds no complete
+    /// copy of (SecuROM's relocated bodies, addresses with no function).
+    #[arg(long)]
+    probe: PathBuf,
+    /// A memory dump of the running v1.0 game, read for those bodies; the first that holds an address
+    /// answers for it. Give the dumps in the order to try them.
+    #[arg(long, required = true)]
+    dump: Vec<PathBuf>,
+    #[arg(long)]
+    out: PathBuf,
+    /// The holes (functions a capture ran that the walk did not reach), one row each.
+    #[arg(long)]
+    holes: PathBuf,
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), ExitCode> {
@@ -1393,7 +1402,8 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("functions  {} named at their start or inside", fns.len());
             println!("out        -> {}", out.display());
         }
-        Command::Reach { functions, image, rtti, luareg, links, census, splices, tables, port_index, classification, systems, runs, out, holes } => {
+        Command::Reach(args) => {
+            let ReachArgs { functions, image, rtti, luareg, links, census, tables, port_index, classification, systems, runs, probe, dump, out, holes } = *args;
             use mercs2_exemap::reach;
             use std::collections::{BTreeMap, BTreeSet};
             let fail = |e: mercs2_exemap::Error| {
@@ -1425,7 +1435,6 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 table_slots: tab.iter().map(|t| (t.record + t.offset, t.function)).collect(),
                 census: reach::parse_census(&text(&census)?, &census.display().to_string()).map_err(fail)?,
                 luareg: luareg_fns.iter().copied().collect(),
-                leaves: reach::parse_splice_leaves(&text(&splices)?, &splices.display().to_string()).map_err(fail)?,
                 functions: functions_map,
                 roots: Vec::new(),
             };
@@ -1444,7 +1453,94 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             }
             binding_roots.sort_by_key(|r| r.1);
             inp.roots.extend(binding_roots);
-            let o = reach::walk(&inp);
+            // Bodies read from the dumps with `mercs2_probe dump-disasm`; a probe that fails stops the run.
+            let export_starts: std::collections::HashSet<u32> = inp.functions.keys().copied().collect();
+            let read_body = |va: u32| -> Result<Option<Vec<u32>>, String> {
+                for d in &dump {
+                    let run = std::process::Command::new(&probe)
+                        .arg("dump-disasm")
+                        .arg(d)
+                        .arg(format!("0x{va:08x}"))
+                        .arg("--functions")
+                        .arg(&functions)
+                        .output();
+                    let out = match run {
+                        Ok(o) if o.status.success() => o,
+                        Ok(o) => return Err(format!("{} dump-disasm {} 0x{va:08x}: {}: {}", probe.display(), d.display(), o.status, String::from_utf8_lossy(&o.stderr).trim())),
+                        Err(e) => return Err(format!("cannot run {}: {e}", probe.display())),
+                    };
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    let mut after_head = text.lines().skip_while(|l| !l.starts_with("-- block"));
+                    after_head.next();
+                    if after_head.next().is_some_and(|l| l.trim() == "(not captured)") {
+                        continue;
+                    }
+                    let (calls, jumps, returns) = reach::listing_edges(&text);
+                    let mut edges = calls;
+                    for a in jumps.into_iter().filter(|j| export_starts.contains(j)).chain(returns) {
+                        if !edges.contains(&a) {
+                            edges.push(a);
+                        }
+                    }
+                    return Ok(Some(edges));
+                }
+                Ok(None)
+            };
+            // Each probe call opens a dump (seconds), so the walk runs against a cache and the addresses it
+            // asked for and did not find are read concurrently, then it runs again, until it asks for nothing new.
+            let mut cache: std::collections::HashMap<u32, Option<Vec<u32>>> = std::collections::HashMap::new();
+            let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 6);
+            let (o, waves) = {
+                let mut waves = 0;
+                loop {
+                    let missing: std::cell::RefCell<BTreeSet<u32>> = std::cell::RefCell::new(BTreeSet::new());
+                    let o = reach::walk_with(&inp, &mut |va| match cache.get(&va) {
+                        Some(v) => v.clone(),
+                        None => {
+                            missing.borrow_mut().insert(va);
+                            None
+                        }
+                    });
+                    let missing: Vec<u32> = missing.into_inner().into_iter().collect();
+                    if missing.is_empty() {
+                        break (o, waves);
+                    }
+                    waves += 1;
+                    let next = std::sync::atomic::AtomicUsize::new(0);
+                    let done = std::sync::atomic::AtomicUsize::new(0);
+                    let started = std::time::Instant::now();
+                    type Read = (u32, Result<Option<Vec<u32>>, String>);
+                    let got: std::sync::Mutex<Vec<Read>> = std::sync::Mutex::new(Vec::new());
+                    std::thread::scope(|s| {
+                        for _ in 0..workers {
+                            s.spawn(|| loop {
+                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(&va) = missing.get(i) else { break };
+                                let r = read_body(va);
+                                let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                if n.is_multiple_of(25) {
+                                    eprintln!("wave {}: {n}/{} bodies read, {}s", waves, missing.len(), started.elapsed().as_secs());
+                                }
+                                let stop = r.is_err();
+                                got.lock().unwrap_or_else(|e| e.into_inner()).push((va, r));
+                                if stop {
+                                    break;
+                                }
+                            });
+                        }
+                    });
+                    for (va, r) in got.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                        match r {
+                            Ok(v) => {
+                                cache.insert(va, v);
+                            }
+                            Err(e) => return Err(fail(mercs2_exemap::Error::new(e))),
+                        }
+                    }
+                    eprintln!("wave {waves}: read {} bodies ({} cached)", missing.len(), cache.len());
+                }
+            };
+            println!("body-read waves {waves} (probe workers {workers})");
 
             let (ids, module_system) = reach::parse_systems(&text(&systems)?).map_err(fail)?;
             let sub = reach::parse_classification(&text(&classification)?).map_err(fail)?;
@@ -1471,6 +1567,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("== classes  functions {}", inp.functions.len());
             println!("reached {} address-taken {} unreferenced {}", n("reached"), n("address-taken"), n("unreferenced"));
             println!("reached addresses with no function in the export {}", o.external.len());
+            println!("bodies read from the dumps {}; reached addresses no dump holds {}", o.bodies_read, o.bodies_unread.len());
             println!("== walk evidence");
             println!("vtables {} live {}; class tokens with no rtti class {}; vftable_<addr> tokens with no vtable {}", inp.vtables.len(), o.live_vtables.len(), o.unknown_class_refs.len(), o.unknown_addr_refs.len());
             println!("walked functions with no decomp {}; unresolved (? / *stack:) calls {}; *0x calls no slot explains {}", o.no_decomp_reached, o.unresolved_calls, o.unresolved_indirect);
@@ -1491,7 +1588,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                     e.1 += 1;
                 }
             }
-            println!("reached by block (functions, reached): {blocks:?}; SecuROM entries (not walked) {:?}", inp.leaves.iter().map(|v| format!("0x{v:08x}")).collect::<Vec<_>>());
+            println!("reached by block (functions, reached): {blocks:?}");
 
             println!("== per system (subsystem labels of CLASSIFICATION.csv, grouped by systems.json)");
             let states = ["none", "test-only", "unported", "stand-in", "partial", "cited", "named-in-code"];
