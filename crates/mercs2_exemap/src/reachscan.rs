@@ -419,6 +419,31 @@ impl Scan {
         after_end && !i.is_invalid() && self.starts.range(a.saturating_sub(0x2000)..=a.saturating_add(0x2000)).next().is_some()
     }
 
+    /// What the instruction run at `a` ends in, decoding straight on (no branch followed) for up to 4096 bytes:
+    /// `ret`, `jmp` (an unconditional or indirect jump), `invalid` (a byte run that does not decode) or `long`.
+    pub fn linear_end(&self, a: u32) -> &'static str {
+        let mut at = a;
+        let mut instr = Instruction::default();
+        while at < a.saturating_add(4096) {
+            let Some(bytes) = self.code.slice(at, 15) else { return "invalid" };
+            if bytes.is_empty() {
+                return "invalid";
+            }
+            let mut d = Decoder::with_ip(32, bytes, at as u64, DecoderOptions::NONE);
+            d.decode_out(&mut instr);
+            if instr.is_invalid() {
+                return "invalid";
+            }
+            match instr.flow_control() {
+                FlowControl::Return => return "ret",
+                FlowControl::UnconditionalBranch | FlowControl::IndirectBranch => return "jmp",
+                _ => {}
+            }
+            at += instr.len() as u32;
+        }
+        "long"
+    }
+
     /// (export `.text` function starts, how many of them satisfy [`Scan::looks_like_start`]).
     pub fn start_rule_recall(&self, starts: &BTreeSet<u32>) -> (usize, usize) {
         let t: Vec<u32> = starts.iter().copied().filter(|a| self.in_text(*a)).collect();
