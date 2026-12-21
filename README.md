@@ -491,7 +491,7 @@ Each crate's description is its `Cargo.toml` `description`. `mercs2_mod_runtime`
 | `mercs2_probe` | Mercenaries 2 modernization — headless WAD diagnostic/export tool. Runs the carved-out diagnostics from mercs2_engine::diag as subcommands (no window). |
 | `mercs2_profd` | Mercenaries 2 profiler capture service: runs tracy-capture for each session the profiler ASI starts and stops. |
 | `mercs2_quartermaster` | Mercenaries 2 Shipment format: reads a manifest.yaml/.json/.toml, lints it against the engine's HANG-class traps, and builds it into an overlay WAD. Ships the `qm` CLI. |
-| `mercs2_reassemble` | Reassemble the decompiled Mercs2 engine from the 27k-function Ghidra corpus by joining every attribution source (code maps, annotations, memory) onto the master function list, and flag the unmapped residue for manual review. |
+| `mercs2_reassemble` | Reassemble the decompiled Mercs2 engine from the Ghidra functions export by joining every attribution source (code maps, annotations, memory) onto the master function list, and flag the unmapped residue for manual review. |
 | `mercs2_script` | The engine's Lua script host: VM + module system (import/inherit) + the Sys.*/engine binding mechanism. Asset-agnostic; the game's Mercenaries Lua runs ON it. Runs the game's OWN Lua 5.1.5 VM (float lua_Number), so the shipped corpus executes as authored. |
 | `mercs2_smuggler` | Mercenaries 2 modernization — asset-injection / override patch builder: smuggles new or replacement model/texture assets into the game via a by-hash vz-patch.wad overlay. |
 | `mercs2_ue` | Mercenaries 2 game data for Unreal Engine: models, textures, layers and terrain cells behind a C interface, already in Unreal's space. |
