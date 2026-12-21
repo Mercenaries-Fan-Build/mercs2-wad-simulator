@@ -1,0 +1,13 @@
+name: 005669b0
+function: 0x005669b0
+fpu_cw: 0x027F
+convention: thiscall
+args:
+  - name: src
+    kind: this
+    size: 0x30
+    fields: [{name: d0, offset: 0, kind: int, min: -1000, max: 1000}, {name: d1, offset: 4, kind: int, min: -1000, max: 1000}, {name: d3, offset: 12, kind: int, min: -1000, max: 1000}, {name: d5, offset: 20, kind: int, min: -1000, max: 1000}, {name: d6, offset: 24, kind: int, min: -1000, max: 1000}, {name: d7, offset: 28, kind: int, min: -1000, max: 1000}, {name: d8, offset: 32, kind: int, min: -1000, max: 1000}, {name: d9, offset: 36, kind: int, min: -1000, max: 1000}, {name: d10, offset: 40, kind: int, min: -1000, max: 1000}, {name: f2, offset: 8, kind: f32, min: -100, max: 100}, {name: f4, offset: 16, kind: f32, min: -100, max: 100}, {name: b, offset: 44, kind: u8, min: 0, max: 1, default: 0}, {name: b2, offset: 45, kind: u8, min: 0, max: 1, default: 0}]
+  - {name: arg, kind: int}
+  - {name: dst, kind: inout, size: 0x60, reg: eax, fill: 0xAB}
+capture: ["out:dst"]
+generate: {seed: 11, count: 150}
