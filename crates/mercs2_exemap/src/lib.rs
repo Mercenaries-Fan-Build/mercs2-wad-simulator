@@ -78,6 +78,7 @@ pub mod portdiff;
 pub mod portindex;
 pub mod prx;
 pub mod reach;
+pub mod reachcheck;
 pub mod reachcmp;
 pub mod reachscan;
 pub mod rtti;
