@@ -1476,6 +1476,26 @@ const SEED_KINDS: [&str; 6] = ["call", "jmp", "thunk", "takes-address-code", "ta
 pub fn seeds(inp: &Inputs, out: &Outcome, refused: &BTreeMap<u32, String>) -> Vec<SeedRow> {
     let Some(sc) = inp.scan.as_deref() else { return Vec::new() };
     let mut rows = Vec::new();
+    // The bytes every decoded function reads, by start: an address inside another function's code is a label of it.
+    let mut spans: Vec<(u32, u32, u32)> = sc.ops.iter().chain(out.external_ops.iter()).flat_map(|(o, ops)| ops.ranges.iter().map(move |r| (r.0, r.1, *o))).collect();
+    spans.sort_unstable();
+    let mut reach_end = Vec::with_capacity(spans.len());
+    let mut m = 0;
+    for s in &spans {
+        m = m.max(s.1);
+        reach_end.push(m);
+    }
+    let inside_decoded = |va: u32| -> Option<u32> {
+        let mut i = spans.partition_point(|s| s.0 <= va);
+        while i > 0 && reach_end[i - 1] > va {
+            i -= 1;
+            let (s, e, o) = spans[i];
+            if s <= va && va < e && o != va {
+                return Some(o);
+            }
+        }
+        None
+    };
     for (&va, r) in &out.external {
         if !sc.in_text(va) {
             continue;
@@ -1493,7 +1513,7 @@ pub fn seeds(inp: &Inputs, out: &Outcome, refused: &BTreeMap<u32, String>) -> Ve
         let ends = sc.linear_end(va);
         let nearest = inp.functions.range(..va).next_back();
         let before = nearest.map_or("-".to_string(), |(f, g)| format!("0x{f:08x} +0x{:x}", va - f) + &format!(" (size {})", g.size));
-        let inside = nearest.filter(|(f, g)| va < **f + g.size).map(|(f, _)| *f);
+        let inside = nearest.filter(|(f, g)| va < **f + g.size).map(|(f, _)| *f).or_else(|| inside_decoded(va));
         let kind_ok = SEED_KINDS.contains(&kind.as_str());
         let code_kind = kind.ends_with("-code");
         let not_listed = if !kind_ok {
@@ -1506,6 +1526,8 @@ pub fn seeds(inp: &Inputs, out: &Outcome, refused: &BTreeMap<u32, String>) -> Ve
             "does not decode to a ret or jmp"
         } else if code_kind && ends != "ret" {
             "a code-address kind must end in a ret (both jmp-ending ones sampled had no instruction in Ghidra)"
+        } else if kind == "jmp" && !sc.looks_like_start(va) {
+            "a jmp target that is no start: a continuation inside a split function (Ghidra refuses these as inside another function)"
         } else if inside.is_some() {
             "inside an export function"
         } else {
@@ -2091,6 +2113,42 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
     fn a_luareg_row_names_the_slot_it_expects() {
         let rows = parse_luareg_slots("table\tnamespace\tindex\tname\tfunction\n0x00b923a8\t\t2\tByte.Name\t0x00863860\n", "t").unwrap();
         assert_eq!(rows, vec![(0xb923a8 + 8 * 2 + 4, 0x863860, "Name".to_string())]);
+    }
+
+    #[test]
+    fn an_address_inside_another_functions_decoded_code_is_no_start() {
+        // 0x401100 is an export function whose code runs on to 0x401140; the root calls 0x401120 (a label of it) and
+        // 0x401200 (a function of its own the export lacks).
+        let mut root = vec![0xe8];
+        root.extend_from_slice(&0x401120u32.wrapping_sub(0x401005).to_le_bytes());
+        root.push(0xe8);
+        root.extend_from_slice(&0x401200u32.wrapping_sub(0x40100a).to_le_bytes());
+        root.push(0xc3);
+        let mut a = vec![0x90u8; 0x40];
+        a.push(0xc3);
+        let i = bytes_fixture(&[(0, root), (0x100, a), (0x200, vec![0xc3])], &[], &[0x401000, 0x401100], &[0x401000]);
+        let o = walk(&i);
+        let rows = seeds(&i, &o, &BTreeMap::new());
+        let by = |va: u32| rows.iter().find(|r| r.va == va).unwrap();
+        assert!(by(0x401200).listed);
+        assert!(!by(0x401120).listed);
+        assert_eq!(by(0x401120).inside, Some(0x401100));
+        assert_eq!(by(0x401120).not_listed, "inside an export function");
+    }
+
+    #[test]
+    fn a_jmp_target_that_is_no_aligned_start_is_a_continuation_not_a_function() {
+        // 0x401020 is mid-function code; 0x401100 is 16-aligned right after a ret.
+        let i = bytes_fixture(&[(0x24, vec![0x90, 0x90, 0xc3]), (0xff, vec![0xc3, 0xc3])], &[], &[0x401000], &[0x401000]);
+        let mut o = walk(&i);
+        for a in [0x401024u32, 0x401100] {
+            o.external.insert(a, Reach { root: "entry".into(), via: "jmp 0x02400000 @0x02400010".into() });
+        }
+        let rows = seeds(&i, &o, &BTreeMap::new());
+        let by = |va: u32| rows.iter().find(|r| r.va == va).unwrap();
+        assert!(by(0x401100).listed);
+        assert!(!by(0x401024).listed);
+        assert!(by(0x401024).not_listed.starts_with("a jmp target that is no start"));
     }
 
     #[test]
