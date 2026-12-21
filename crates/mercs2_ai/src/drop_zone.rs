@@ -665,3 +665,122 @@ mod tests {
         assert_eq!((q.borrow().count(), delivered), (0, 0));
     }
 }
+
+/// The exe's own bytes against the queue's small functions (`tests/fn_vectors/*.vec`, made by `mercs2_probe fn-vectors`).
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// `0x5669B0`: a record of the request and its serial. The exe copies the floats through the x87 (`fld` / `fstp`; the
+    /// emulator the vectors come from keeps a signalling NaN's bits, real hardware quiets it: no retail input has one) and
+    /// leaves the grid's nine bytes `+0x40` as the slot held them, where the port clears them.
+    #[test]
+    fn fn_005669b0_record_set() {
+        let v = load(include_str!("../tests/fn_vectors/005669b0.vec"), "0x005669b0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (261, 0));
+        for c in ok {
+            let (src, dst) = (&c.inputs[0], &c.outputs[0]);
+            let f = |off: usize| f32::from_bits(word(src, off));
+            let ask = DropZoneAsk {
+                location: [f(0), f(4), f(8)],
+                search_radius: f(0xC),
+                inner_radius: f(0x10),
+                outer_radius: f(0x14),
+                inner_tolerance: f(0x18),
+                outer_tolerance: f(0x1C),
+                height_max: f(0x20),
+                key: word(src, 0x24),
+                key2: word(src, 0x28),
+                water: src[0x2C] != 0,
+                no_height_restriction: src[0x2D] != 0,
+            };
+            let r = record_set(&ask, c.input_u32(1));
+            let floats = [
+                r.ask.location[0],
+                r.ask.location[1],
+                r.ask.location[2],
+                r.ask.search_radius,
+                r.ask.inner_radius,
+                r.ask.outer_radius,
+                r.ask.inner_tolerance,
+                r.ask.outer_tolerance,
+                r.ask.height_max,
+            ];
+            for (i, p) in floats.iter().enumerate() {
+                assert_eq!(p.to_bits(), word(dst, 4 * i), "case {} float {i}", c.index);
+            }
+            assert_eq!(r.height.to_bits(), word(dst, 4), "case {} height", c.index);
+            assert_eq!((r.ask.key, r.ask.key2), (word(dst, 0x24), word(dst, 0x28)), "case {}", c.index);
+            // the exe copies the two bytes as they are, the port holds them as bools
+            assert_eq!((r.ask.water, r.ask.no_height_restriction), (dst[0x2C] != 0, dst[0x2D] != 0), "case {}", c.index);
+            assert_eq!(r.serial, word(dst, 0x30), "case {} serial", c.index);
+            assert_eq!(r.at[0].to_bits(), word(dst, 0x34));
+            assert_eq!(r.at[1].to_bits(), word(dst, 0x38));
+            // `mulss` and `addss` of the exe's SSE unit: the host's default NaN aside, the same bits
+            let z = (r.at[2].to_bits(), word(dst, 0x3C));
+            assert!(z.0 == z.1 || (cfg!(not(target_arch = "x86_64")) && z.0 == 0x7FC0_0000 && z.1 == 0xFFC0_0000), "case {} z {z:x?}", c.index);
+            assert_eq!((r.phase, r.ring, r.state), (dst[0x49], dst[0x4A], word(dst, 0x4C) as i32), "case {}", c.index);
+            assert_eq!(&dst[0x40..0x49], &c.inputs[2][0x40..0x49], "the exe leaves the grid as the slot held it");
+            assert_eq!(r.cells, [0; 9], "the port starts it clear");
+        }
+    }
+
+    /// The queue as the exe's block `B` holds it: the list `[B]` (a ninth word read past the count), the count `[B + 0xC00]`,
+    /// the records' serials `B + 0x80 + 0x50 * slot + 0x30` and the timeouts `B + 0xB80 + 4 * slot`.
+    fn queue_of(b: &[u8]) -> DropZoneQueue {
+        let mut q = DropZoneQueue::default();
+        for i in 0..9 {
+            q.list[i] = word(b, 4 * i) as usize;
+        }
+        q.count = word(b, 0xC00) as usize;
+        for s in 0..SLOTS {
+            q.records[s].serial = word(b, 0x80 + 0x50 * s + 0x30);
+            q.timeouts[s] = f32::from_bits(word(b, 0xB80 + 4 * s));
+        }
+        q
+    }
+
+    /// `0x5677D0`: the request of a serial leaves the list; the later ones move down, the word past the end moves too.
+    #[test]
+    fn fn_005677d0_remove() {
+        let v = load(include_str!("../tests/fn_vectors/005677d0.vec"), "0x005677d0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (70, 0));
+        let mut found = 0;
+        for c in ok {
+            let mut q = queue_of(&c.inputs[0]);
+            let was = q.count;
+            let got = q.remove(c.input_u32(1));
+            let out = &c.outputs[0];
+            assert_eq!(got, c.output_u32(1) as u8 != 0, "case {}", c.index);
+            assert_eq!(q.count as u32, word(out, 0xC00), "case {} count", c.index);
+            for i in 0..9 {
+                assert_eq!(q.list[i] as u32, word(out, 4 * i), "case {} list[{i}]", c.index);
+            }
+            found += usize::from(got && q.count + 1 == was);
+        }
+        assert!(found > 10 && found < 70, "found {found}");
+    }
+
+    /// `0x567850`: every listed request of a serial gets a timeout of 1 s; the others keep theirs.
+    #[test]
+    fn fn_00567850_keep_alive() {
+        let v = load(include_str!("../tests/fn_vectors/00567850.vec"), "0x00567850");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (70, 0));
+        let mut raised = 0;
+        for c in ok {
+            let mut q = queue_of(&c.inputs[0]);
+            let before = q.timeouts;
+            q.keep_alive(c.input_u32(1));
+            let out = &c.outputs[0];
+            for s in 0..SLOTS {
+                assert_eq!(q.timeouts[s].to_bits(), word(out, 0xB80 + 4 * s), "case {} timeout[{s}]", c.index);
+            }
+            raised += usize::from(q.timeouts != before);
+        }
+        assert!(raised > 10 && raised < 70, "raised {raised}");
+    }
+}
