@@ -1,0 +1,43 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00584f70
+# name: 00584f70
+# spec_sha256: 5bfb29107d007fd0e606226c7b634a71a22c17f9a597045b27311dc2e3473a78
+# convention: fastcall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: x:int
+# captures: eax
+# cases: 29
+0	returned	-	e22c83b9	01000000
+1	returned	-	5962c942	01000000
+2	returned	-	e8913940	01000000
+3	returned	-	e9913940	00000000
+4	returned	-	00000000	00000000
+5	returned	-	01000000	00000000
+6	returned	-	ffffffff	00000000
+7	returned	-	00000080	00000000
+8	returned	-	ffffff7f	00000000
+9	returned	-	c15c0209	00000000
+10	returned	-	67ec8ee5	00000000
+11	returned	-	5e55327b	00000000
+12	returned	-	0bc9426e	00000000
+13	returned	-	b9b50151	00000000
+14	returned	-	80021510	00000000
+15	returned	-	a53c3657	00000000
+16	returned	-	75852792	00000000
+17	returned	-	a83d7eb5	00000000
+18	returned	-	966761f4	00000000
+19	returned	-	614f5681	00000000
+20	returned	-	fe8bcf94	00000000
+21	returned	-	c05daacb	00000000
+22	returned	-	8aa2d710	00000000
+23	returned	-	a8574cef	00000000
+24	returned	-	3b4a7925	00000000
+25	returned	-	630bfd37	00000000
+26	returned	-	f1aa2bd7	00000000
+27	returned	-	ee89afb0	00000000
+28	returned	-	0865eff3	00000000
