@@ -35,7 +35,7 @@ fn fn_00584f70_in_cover() {
     assert_eq!(other, 0);
     assert_eq!(ok.len(), 29);
     for c in ok {
-        // the exe answers in `al`; the rest of `eax` is the loop's index
+        // the exe answers in `al`; `eax` is exactly 0 or 1, and the port's bool is that bit
         let exe = c.output_u32(0) as u8 != 0;
         assert_eq!(mercs2_ai::place::in_cover(c.input_u32(0)), exe, "case {} stance {:#x}", c.index, c.input_u32(0));
     }
