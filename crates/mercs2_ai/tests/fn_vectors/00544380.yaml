@@ -1,0 +1,9 @@
+name: 00544380
+function: 0x00544380
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: obj, kind: inout, size: 0x20, reg: eax, fields: [{name: kind, offset: 20, kind: u8, min: 0, max: 255, default: 0}]}
+capture: [eax]
+cases: [{obj: {kind: 0}}, {obj: {kind: 1}}, {obj: {kind: 5}}, {obj: {kind: 6}}, {obj: {kind: 7}}, {obj: {kind: 8}}, {obj: {kind: 255}}]
+generate: {seed: 3, count: 40}
