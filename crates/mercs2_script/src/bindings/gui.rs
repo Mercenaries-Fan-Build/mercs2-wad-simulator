@@ -151,11 +151,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // --- UNBACKED residue (burn-down): faction/vehicle/pickup/player marker CATEGORY toggles (need a
     // marker-category config + the render pass), sign-in/shell lifecycle, loading hints, PIX. No-ops. ---
     super::record_all(&mut b, lua, host, "Gui", &[
-        "SetFactionMarkerVisibleDistance", "EnableFactionMarkers", "SetFactionMarkerSize",
-        "SetVehicleEntranceMarkerVisibleDistance", "EnableVehicleEntranceMarkers",
-        "SetVehicleEntranceMarkerSize", "EnablePickupMarkers", "SetPickupMarkerSize",
-        "SetPickupMarkerVisibleDistance", "EnablePlayerMarkers", "GetLanguageNum",
-        "OnGlobalExit", "ShowLoadingHints", "OutputToPIX",
+        ("SetFactionMarkerVisibleDistance", 0x005B46D0), ("EnableFactionMarkers", 0x005B4760), ("SetFactionMarkerSize", 0x005B48F0),
+        ("SetVehicleEntranceMarkerVisibleDistance", 0x005B47E0), ("EnableVehicleEntranceMarkers", 0x005B4870),
+        ("SetVehicleEntranceMarkerSize", 0x005B4950), ("EnablePickupMarkers", 0x005B49B0), ("SetPickupMarkerSize", 0x005B4A30),
+        ("SetPickupMarkerVisibleDistance", 0x005B4A90), ("EnablePlayerMarkers", 0x005B4B20), ("GetLanguageNum", 0x005B4B80),
+        ("OnGlobalExit", 0x005B4C20), ("ShowLoadingHints", 0x005B4C30), ("OutputToPIX", 0x005B4C90),
     ])?;
     let h = host.clone();
     b.real("OnShellLoaded", lua.create_function(move |_, _: mercs2_luac::rt::MultiValue| {
