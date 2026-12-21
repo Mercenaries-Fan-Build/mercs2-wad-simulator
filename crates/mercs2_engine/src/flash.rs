@@ -514,11 +514,11 @@ impl FlashStage {
         Ok(())
     }
 
-    /// `FUN_00616A90` during play: a second operation while one is pending is dropped; `load` and
-    /// `delete` complete at once (`0x616610(1)`, the save device not busy: `[[0xED565C]+0x3FE05]` is 0 in
-    /// all five captures, `b2_dr_savebusy.txt`); `save` waits on the save system (`0x616760`); any other
-    /// operation stays pending. The answer goes to the widget the profile manager holds (`+0xA884`), the
-    /// pause menu's (`0x636280`), which sent it.
+    /// `FUN_00616A90` during play: a second operation while one is pending is dropped; `load`, `delete`
+    /// and `save` complete at once (`0x616610(1)`, the save device not busy: `[[0xED565C]+0x3FE05]` is 0 in
+    /// all five captures, `b2_dr_savebusy.txt`; `save`'s `0x616760` tests that byte first); any
+    /// other operation stays pending. The answer goes to the widget the profile manager holds (`+0xA884`),
+    /// the pause menu's (`0x636280`), which sent it.
     fn preoperation(&mut self, widget: u64, argument: &str) -> Result<(), String> {
         if self.pending_operation.is_some() {
             return Ok(());
@@ -526,15 +526,11 @@ impl FlashStage {
         let operation = argument.split_once(',').map_or(argument, |(op, _)| op);
         let name = preoperation_name(argument).to_string();
         match mercs2_formats::hash::pandemic_hash_m2(operation) {
-            OP_LOAD | OP_DELETE => {
+            OP_LOAD | OP_DELETE | OP_SAVE => {
                 // `0x616692..0x6166C5`: `overwriteGame` is answered as `saveGame`.
                 let name = if name == "overwriteGame" { "saveGame".to_string() } else { name };
                 let live = self.movies.get_mut(&widget).ok_or_else(|| format!("preoperation({argument}): widget {widget} holds no movie"))?;
                 live.invoke("preopComplete", &[Value::Bool(true), Value::Str(name.into())])?;
-            }
-            OP_SAVE => {
-                println!("[unported] 0x00616760 preoperation({argument}): the save system's answer (owner: profile and saves); the operation stays pending");
-                self.pending_operation = Some(argument.to_string());
             }
             _ => self.pending_operation = Some(argument.to_string()),
         }
