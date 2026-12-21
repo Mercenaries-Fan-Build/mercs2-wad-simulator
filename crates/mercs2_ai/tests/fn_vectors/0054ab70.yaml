@@ -1,0 +1,9 @@
+name: 0054ab70
+function: 0x0054ab70
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: obj, kind: inout, size: 0x70}
+  - {name: lcg, kind: global, address: 0x00DFCBAC, size: 4}
+capture: ["out:obj", "mem:0x00DFCBAC:4"]
+generate: {seed: 11, count: 150}
