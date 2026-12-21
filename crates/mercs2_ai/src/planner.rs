@@ -584,3 +584,60 @@ mod tests {
         assert_eq!((s.care, s.value, s.target), ((1 << 59) - 1, 0x10_3011, -1));
     }
 }
+
+/// The exe's own bytes against the search's small functions (`tests/fn_vectors/*.vec`, made by `mercs2_probe fn-vectors`).
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    fn node(parent: Option<usize>, f: f32) -> Node {
+        Node { parent, state: State::NONE, action: None, f, refs: 0, hash: 0 }
+    }
+
+    /// A state from the exe's four words: care and value, low word then high.
+    fn state_of(b: &[u8], off: usize) -> State {
+        let two = |o: usize| u64::from(word(b, o)) | u64::from(word(b, o + 4)) << 32;
+        State { care: two(off), value: two(off + 8), target: -1 }
+    }
+
+    /// `0x5814D0(eax = the action's needs, state, may_leave_seat)`.
+    #[test]
+    fn fn_005814d0_fits() {
+        let v = load(include_str!("../tests/fn_vectors/005814d0.vec"), "0x005814d0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (455, 0));
+        let mut yes = 0;
+        for c in ok {
+            let search = Search { nodes: Vec::new(), open: Vec::new(), ring: Vec::new(), may_leave_seat: c.input_u32(2) != 0, depth: 0 };
+            let action = Action { name: "", key: 0, slots: [0; 5], cost: 0.0, weight: 0.0, pre: state_of(&c.inputs[0], 0), effect: State::NONE, all: State::NONE };
+            let got = search.fits(&state_of(&c.inputs[1], 0), &action);
+            assert_eq!(got, c.output_u32(0) as u8 != 0, "case {}", c.index);
+            yes += usize::from(got);
+        }
+        assert!(yes > 20 && yes < 400, "fits {yes}");
+    }
+
+    /// `0x581FB0(eax = the search)`: the cost of the best plan so far, or the limit while there is none. The one fault is the
+    /// search whose first node is NULL.
+    #[test]
+    fn fn_00581fb0_limit() {
+        let v = load(include_str!("../tests/fn_vectors/00581fb0.vec"), "0x00581fb0");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (26, 1));
+        let (mut best, mut none) = (0, 0);
+        for c in ok {
+            // [0] the search, [1] its first node `START` (its word `+4` the next step), [2] that node (its `f` at `+0x24`)
+            let has_parent = word(&c.inputs[1], 4) != 0;
+            let f = if has_parent { f32::from_bits(word(&c.inputs[2], 0x24)) } else { 0.0 };
+            let search = Search { nodes: vec![node(has_parent.then_some(1), 0.0), node(None, f)], open: Vec::new(), ring: Vec::new(), may_leave_seat: false, depth: 0 };
+            assert_eq!(search.limit().to_bits(), c.output_u32(0), "case {}", c.index);
+            if has_parent {
+                best += 1;
+            } else {
+                none += 1;
+            }
+        }
+        assert!(best > 0 && none > 0, "best {best} none {none}");
+    }
+}
