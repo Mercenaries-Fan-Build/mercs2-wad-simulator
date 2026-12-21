@@ -637,6 +637,8 @@ impl InventoryFlags {
     pub const DRAWING: u32 = 0x04;
     /// `| 0x02` — a holster/swap is in flight. Also cleared by the `&= 0xF9` failure path.
     pub const SWAPPING: u32 = 0x02;
+    /// `& 0x10` — fire-locked (`Human.SetFireLock` → `0x529D50`): a trigger press posts FireLock and is refused.
+    pub const FIRE_LOCKED: u32 = 0x10;
 
     pub fn locked(self) -> bool {
         self.0 & Self::LOCKED != 0
