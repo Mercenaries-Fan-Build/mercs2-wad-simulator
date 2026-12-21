@@ -62,18 +62,19 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("RefillDesignator", lua.create_function(move |_, p: Guid| { h.borrow_mut().airstrike_refill_designator(p.raw()); Ok(()) })?)?;
 
-    // Ordnance/plane spawns → recorded airstrike requests (kind + position) the runtime realizes.
-    for (name, kind) in [
-        ("SpawnOrdnance", "ordnance"),
-        ("SpawnTargettedOrdnance", "targetted_ordnance"),
-        ("SpawnCarpetBombLine", "carpet_bomb"),
-        ("SpawnPlaneNew", "plane"),
-        ("ConeSpawn", "cone"),
-        ("Flyby", "flyby"),
-        ("SpawnDirectedObject", "directed_object"),
+    // Ordnance/plane spawns → recorded airstrike requests (kind + position); nothing spawns them.
+    for (name, kind, cfunc) in [
+        ("SpawnOrdnance", "ordnance", 0x005AC550),
+        ("SpawnTargettedOrdnance", "targetted_ordnance", 0x005AC7A0),
+        ("SpawnCarpetBombLine", "carpet_bomb", 0x005ACB70),
+        ("SpawnPlaneNew", "plane", 0x005AD240),
+        ("ConeSpawn", "cone", 0x005ACA50),
+        ("Flyby", "flyby", 0x005AD650),
+        ("SpawnDirectedObject", "directed_object", 0x005AD860),
     ] {
         let h = host.clone();
         let k = kind;
+        let unported = super::UnportedVerb::new(&format!("Airstrike.{name}"), cfunc);
         b.real(name, lua.create_function(move |_, args: MultiValue| {
             // Pull the first three numeric args as the spawn position (common leading-arg shape).
             // Lua integers and floats both count (as_f32 only matches floats).
@@ -86,7 +87,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
                 nums.get(1).copied().unwrap_or(0.0),
                 nums.get(2).copied().unwrap_or(0.0),
             ];
-            h.borrow_mut().airstrike_spawn(k, pos);
+            let acted = h.borrow_mut().airstrike_spawn(k, pos);
+            unported.note(acted);
             Ok(())
         })?)?;
     }
