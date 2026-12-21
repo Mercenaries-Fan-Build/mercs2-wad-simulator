@@ -26,7 +26,8 @@
 //! exemap binding-args <image_id> --functions <jsonl> --luareg <tsv> --out <tsv>
 //! exemap port-index --crates <dir> --functions <jsonl> --image <exe> --out <tsv>
 //! exemap port-diff --base <tsv> --tip <tsv> [--accepted <tsv>] --out <tsv>
-//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --census <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> --probe <mercs2_probe> --dump <dmp>... --out <tsv> --holes <tsv> --residue <tsv> --frontier <tsv> --control <tsv> [--body-cache <dir>] [--object-cap <bytes>]
+//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> [--runtime-image <image.bin>]... [--root <label=0xVA>]... [--carry-from <pairs>] [--hits-from <pairs>] --out <tsv> --holes <tsv> --residue <tsv> --frontier <tsv> --seeds <txt> --seed-evidence <tsv> [--seed-refused <tsv>] --unread-slots <tsv> --control <tsv> [--object-cap <bytes>]
+//! exemap reach-compare --a-reach <tsv> --b-reach <tsv> --a-seeds <tsv> --b-seeds <tsv> --a-image <exe> --b-image <exe> --pairs <match tsv> --out-classes <tsv> --out-seeds <tsv>
 //! ```
 //!
 //! `reach` walks the image from its entry point and the bindings the shipped scripts look up, and
@@ -382,6 +383,9 @@ enum Command {
     /// function reached, address-taken or unreferenced; see `mercs2_exemap::reach`. Joins the systems and
     /// the port index, and checks the walk against the functions the rig's original runs executed.
     Reach(Box<ReachArgs>),
+    /// Compare two `reach` runs through a `match` output: the reach class of every paired function, and the seeds
+    /// of the two start lists paired by position (anchor function and distance).
+    ReachCompare(Box<ReachCompareArgs>),
     /// Write the stand-in and unported sites the tip's port index adds to and removes from the
     /// base's; exit 1 when the tip adds a stand-in the accepted table does not hold.
     PortDiff {
@@ -397,6 +401,35 @@ enum Command {
         #[arg(long)]
         out: PathBuf,
     },
+}
+
+/// The arguments of `exemap reach-compare`.
+#[derive(clap::Args)]
+struct ReachCompareArgs {
+    /// `<a>.reach.tsv` and `<b>.reach.tsv`.
+    #[arg(long)]
+    a_reach: PathBuf,
+    #[arg(long)]
+    b_reach: PathBuf,
+    /// `<a>.reach_seeds.tsv` and `<b>.reach_seeds.tsv`.
+    #[arg(long)]
+    a_seeds: PathBuf,
+    #[arg(long)]
+    b_seeds: PathBuf,
+    /// The two image files, read for the leading bytes of paired seeds.
+    #[arg(long)]
+    a_image: PathBuf,
+    #[arg(long)]
+    b_image: PathBuf,
+    /// The `match` output `<a>__<b>.tsv`.
+    #[arg(long)]
+    pairs: PathBuf,
+    /// Written: the pairs whose classes differ, with both chains.
+    #[arg(long)]
+    out_classes: PathBuf,
+    /// Written: every listed seed of `a` with its twin in `b`, then the listed seeds of `b` no `a` seed pairs to.
+    #[arg(long)]
+    out_seeds: PathBuf,
 }
 
 /// The arguments of `exemap reach`.
@@ -416,8 +449,6 @@ struct ReachArgs {
     #[arg(long)]
     links: PathBuf,
     #[arg(long)]
-    census: PathBuf,
-    #[arg(long)]
     tables: PathBuf,
     #[arg(long)]
     port_index: PathBuf,
@@ -427,17 +458,21 @@ struct ReachArgs {
     /// handoff/parity/overview/systems.json
     #[arg(long)]
     systems: PathBuf,
+    /// A `match` output (`<other>__<this>.tsv`) the classification and the port index are carried through, when they
+    /// are of another image: each of their rows moves to the address its function is paired with.
+    #[arg(long)]
+    carry_from: Option<PathBuf>,
+    /// An extra root `label=0xVA`: where the program's code starts when the PE entry is not it (an image whose entry
+    /// is still the protection stub). Repeatable.
+    #[arg(long)]
+    root: Vec<String>,
+    /// The same for the rig's hits, when the runs were taken on another image: the executed set is translated and the
+    /// holes check is cross-image.
+    #[arg(long)]
+    hits_from: Option<PathBuf>,
     /// The rig's runs directory; every original/hits.tsv under it is read.
     #[arg(long)]
     runs: PathBuf,
-    /// mercs2_probe: `dump-disasm` reads the body of every reached address the export holds no complete
-    /// copy of (SecuROM's relocated bodies, addresses with no function).
-    #[arg(long)]
-    probe: PathBuf,
-    /// A memory dump of the running v1.0 game, read for those bodies; the first that holds an address
-    /// answers for it. Give the dumps in the order to try them.
-    #[arg(long, required = true)]
-    dump: Vec<PathBuf>,
     #[arg(long)]
     out: PathBuf,
     /// The holes (functions a capture ran that the walk did not reach), one row each.
@@ -457,13 +492,21 @@ struct ReachArgs {
     /// The evidence for each candidate of the start list, listed or not.
     #[arg(long)]
     seed_evidence: PathBuf,
+    /// Starts a Ghidra `CreateFunctions.java` dry run refused: `va<TAB>reason` per line (the `created` table's rows with
+    /// result `failed` give them). They are kept out of the start list and the evidence says why.
+    #[arg(long)]
+    seed_refused: Option<PathBuf>,
+    /// Written: the `jmp [slot]` functions reached whose slot holds only SecuROM stubs (function, site, slot, code words seen).
+    #[arg(long)]
+    unread_slots: PathBuf,
     /// The functions nothing in the image references, one row each, with whether the walk reached them.
     #[arg(long)]
     control: PathBuf,
-    /// A directory where the `dump-disasm` listing of each address read is kept, so a rerun reads only
-    /// addresses it has not read before.
+    /// An in-memory image of the same build captured from the running game (`image.bin` of a capture folder: the
+    /// image from its base, raw layout). Read only for the words of `jmp [slot]` thunks, which the running game
+    /// writes; its `.text` must equal the image's for 99% of the pages.
     #[arg(long)]
-    body_cache: Option<PathBuf>,
+    runtime_image: Vec<PathBuf>,
     /// Diagnostic: do not follow a code address that is no function of the export (`*-code` edges), to measure
     /// what those edges add.
     #[arg(long)]
@@ -1431,7 +1474,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("out        -> {}", out.display());
         }
         Command::Reach(args) => {
-            let ReachArgs { functions, image, rtti, luareg, links, census, tables, port_index, classification, systems, runs, probe, dump, out, holes, residue, frontier, seeds, seed_evidence, control, body_cache, no_code_pointers, object_cap } = *args;
+            let ReachArgs { functions, image, rtti, luareg, links, tables, port_index, classification, systems, runs, carry_from, root, hits_from, out, holes, residue, frontier, seeds, seed_evidence, seed_refused, unread_slots, control, runtime_image, no_code_pointers, object_cap } = *args;
             use mercs2_exemap::reach;
             use std::collections::{BTreeMap, BTreeSet};
             let fail = |e: mercs2_exemap::Error| {
@@ -1462,46 +1505,86 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             let mut inp = reach::Inputs {
                 vtables: reach::parse_rtti(&text(&rtti)?, &rtti.display().to_string()).map_err(fail)?,
                 table_slots: tab.iter().map(|t| (t.record + t.offset, t.function)).collect(),
-                census: reach::parse_census(&text(&census)?, &census.display().to_string()).map_err(fail)?,
+                census: BTreeMap::new(),
                 luareg: luareg_fns.iter().copied().collect(),
                 functions: functions_map,
                 roots: Vec::new(),
                 scan: None,
-                luareg_slots: luareg_slot_rows.iter().map(|s| s.0).collect(),
+                luareg_slots: BTreeSet::new(),
+                text_block: String::new(),
             };
+            // The entry point may be inside a function.
+            let entry_fn = inp.functions.range(..=entry).next_back().filter(|(v, f)| entry < **v + f.size.max(1)).map(|(v, _)| *v);
+            let Some(entry_function) = entry_fn else {
+                return Err(fail(mercs2_exemap::Error::new(format!("the entry point 0x{entry:08x} is in no function of the export"))));
+            };
+            // The program's own code is the block with most functions; any one of them says where its section is.
+            let mut per_block: BTreeMap<&str, usize> = BTreeMap::new();
+            for f in inp.functions.values() {
+                *per_block.entry(f.block.as_str()).or_default() += 1;
+            }
+            let text_block = per_block.iter().max_by_key(|(_, n)| **n).map(|(b, _)| b.to_string()).unwrap_or_default();
+            let text_probe = inp.functions.values().find(|f| f.block == text_block).map_or(entry, |f| f.va);
+            inp.text_block = text_block.clone();
+            inp.roots.push(("entry".to_string(), entry_function));
             {
                 let starts: BTreeSet<u32> = inp.functions.keys().copied().collect();
-                let text_funcs: Vec<u32> = inp.functions.values().filter(|f| f.block == ".text").map(|f| f.va).collect();
+                let text_funcs: Vec<u32> = inp.functions.values().filter(|f| f.block == text_block).map(|f| f.va).collect();
                 let boundaries: Vec<u32> = inp.vtables.keys().flat_map(|v| [*v, v.wrapping_sub(4)]).collect();
                 let started = std::time::Instant::now();
-                let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap);
+                let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap, text_probe);
                 scan.code_pointers = !no_code_pointers;
-                // Each luareg row's function sits in its table, normally at `table + 8 * index + 4`. Where it is not
-                // there, the nearest dword within 1 KB after that holding it is taken (a table with extra
-                // entries); a row whose function is nowhere in reach of its table is an error.
+                scan.image_base = pe.pe.image_base;
+                // In-memory captures of this build: every executable section of the capture must equal the image's
+                // for 99% of its pages (the pages that differ are the slots the running game writes).
+                for p in &runtime_image {
+                    let b = read(p)?;
+                    let mut summary = Vec::new();
+                    let mut ok = true;
+                    for s in scan.code.secs.iter().filter(|s| s.exec) {
+                        let (mut same, mut pages) = (0usize, 0usize);
+                        let mut a = s.start;
+                        while a < s.end() {
+                            let n = (s.end() - a).min(4096) as usize;
+                            let k = (a - scan.image_base) as usize;
+                            pages += 1;
+                            if b.get(k..k + n) == scan.code.slice(a, n) {
+                                same += 1;
+                            }
+                            a += 4096;
+                        }
+                        summary.push(format!("{} {same}/{pages}", s.name));
+                        ok &= same * 100 >= pages * 99;
+                    }
+                    eprintln!("runtime image {}: pages equal to the image's, per executable section: {}", p.display(), summary.join(", "));
+                    if !ok {
+                        return Err(fail(mercs2_exemap::Error::new(format!("{} is not an in-memory image of this build: an executable section differs in more than 1% of its pages", p.display()))));
+                    }
+                    scan.runtime.push(b);
+                }
+                // Each luareg row's function sits in its table as `{name pointer, function}`, normally at
+                // `table + 8 * index + 4`. A table that holds entries of other namespaces between a namespace's rows has
+                // it further on: the row's slot is the first dword at or after that holding the function whose
+                // preceding dword points to the row's name. A row with no such dword is an error.
+                let cstr = |a: u32| -> Option<Vec<u8>> { scan.code.slice(a, 96).map(|b| b.iter().copied().take_while(|c| *c != 0).collect()) };
+                let named = |slot: u32, name: &str| scan.code.u32_at(slot.wrapping_sub(4)).and_then(&cstr).is_some_and(|s| s == name.as_bytes());
                 let mut slots: BTreeSet<u32> = BTreeSet::new();
                 let (mut plain, mut moved) = (0, 0);
-                for (s, f) in &luareg_slot_rows {
-                    if scan.code.u32_at(*s) == Some(*f) {
+                for (s, f, name) in &luareg_slot_rows {
+                    if scan.code.u32_at(*s) == Some(*f) && named(*s, name) {
                         slots.insert(*s);
                         plain += 1;
-                    } else if let Some(a) = (0..256).map(|k| *s + 4 * k).find(|a| scan.code.u32_at(*a) == Some(*f)) {
+                    } else if let Some(a) = (1..256).map(|k| *s + 4 * k).find(|a| scan.code.u32_at(*a) == Some(*f) && named(*a, name)) {
                         slots.insert(a);
                         moved += 1;
                     } else {
-                        return Err(fail(mercs2_exemap::Error::new(format!("luareg row for 0x{f:08x}: no dword within 1 KB after 0x{s:08x} holds it in the image"))));
+                        return Err(fail(mercs2_exemap::Error::new(format!("luareg row {name:?} (0x{f:08x}): no dword within 1 KB after 0x{s:08x} holds that function after a pointer to its name"))));
                     }
                 }
-                eprintln!("luareg slots: {} rows; {plain} hold their function at table+8*index+4, {moved} further on", luareg_slot_rows.len());
+                eprintln!("luareg slots: {} rows; {plain} at table+8*index+4, {moved} further on in their table; every one is preceded by a pointer to the row's name", luareg_slot_rows.len());
                 inp.luareg_slots = slots;
                 eprintln!("scan: {} .text functions decoded, {} named data addresses, {}s", scan.ops.len(), scan.data.named.len(), started.elapsed().as_secs());
                 inp.scan = Some(std::rc::Rc::new(scan));
-            }
-            // The entry point may be inside a function.
-            let entry_fn = inp.functions.range(..=entry).next_back().filter(|(v, f)| entry < **v + f.size.max(1)).map(|(v, _)| *v);
-            match entry_fn {
-                Some(f) => inp.roots.push(("entry".to_string(), f)),
-                None => eprintln!("warning: the entry point 0x{entry:08x} is in no function of the export: no entry root"),
             }
             let mut seen = BTreeSet::new();
             let mut binding_roots: Vec<(String, u32)> = Vec::new();
@@ -1510,136 +1593,27 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                     binding_roots.push((format!("lua:{name}"), *f));
                 }
             }
+            for r in &root {
+                let (label, va) = r
+                    .split_once('=')
+                    .and_then(|(l, v)| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok().map(|v| (l, v)))
+                    .ok_or_else(|| fail(mercs2_exemap::Error::new(format!("--root {r:?} is not label=0xVA"))))?;
+                inp.roots.push((label.to_string(), va));
+            }
             binding_roots.sort_by_key(|r| r.1);
             inp.roots.extend(binding_roots);
-            // Bodies read from the dumps with `mercs2_probe dump-disasm`; a probe that fails stops the run.
-            let export_starts: std::collections::HashSet<u32> = inp.functions.keys().copied().collect();
-            // The listings are kept in `--body-cache` (one file per address; the dumps they were read from are
-            // recorded in `dumps.txt` there, and a different list is an error), so a rerun reads only new addresses.
-            if let Some(dir) = &body_cache {
-                std::fs::create_dir_all(dir).map_err(|e| fail(mercs2_exemap::Error::new(format!("cannot create {}: {e}", dir.display()))))?;
-                let want: String = dump.iter().map(|d| format!("{}\n", d.display())).collect();
-                let manifest = dir.join("dumps.txt");
-                match std::fs::read_to_string(&manifest) {
-                    Ok(have) if have == want => {}
-                    Ok(_) => return Err(fail(mercs2_exemap::Error::new(format!("{} was made from other dumps than --dump gives", dir.display())))),
-                    Err(_) => write(&manifest, want.as_bytes())?,
-                }
-            }
-            let read_body = |va: u32| -> Result<Option<reach::Body>, String> {
-                let cached = body_cache.as_ref().map(|d| d.join(format!("{va:08x}.txt")));
-                if let Some(Ok(t)) = cached.as_ref().map(std::fs::read_to_string) {
-                    if t == "none" {
-                        return Ok(None);
-                    }
-                    let (calls, jumps, returns) = reach::listing_edges(&t);
-                    let mut edges = calls;
-                    for a in jumps.into_iter().filter(|j| export_starts.contains(&j.0)).chain(returns) {
-                        if !edges.iter().any(|e| e.0 == a.0) {
-                            edges.push(a);
-                        }
-                    }
-                    let values = mercs2_exemap::reachscan::listing_operands(&t, &|a| reach::in_image(a));
-                    return Ok(Some(reach::Body { edges, values }));
-                }
-                let keep = |s: &str| -> Result<(), String> {
-                    match &cached {
-                        Some(p) => std::fs::write(p, s).map_err(|e| format!("cannot write {}: {e}", p.display())),
-                        None => Ok(()),
-                    }
-                };
-                for d in &dump {
-                    let run = std::process::Command::new(&probe)
-                        .arg("dump-disasm")
-                        .arg(d)
-                        .arg(format!("0x{va:08x}"))
-                        .arg("--functions")
-                        .arg(&functions)
-                        .output();
-                    let out = match run {
-                        Ok(o) if o.status.success() => o,
-                        Ok(o) => return Err(format!("{} dump-disasm {} 0x{va:08x}: {}: {}", probe.display(), d.display(), o.status, String::from_utf8_lossy(&o.stderr).trim())),
-                        Err(e) => return Err(format!("cannot run {}: {e}", probe.display())),
-                    };
-                    let text = String::from_utf8_lossy(&out.stdout);
-                    let mut after_head = text.lines().skip_while(|l| !l.starts_with("-- block"));
-                    after_head.next();
-                    if after_head.next().is_some_and(|l| l.trim() == "(not captured)") {
-                        continue;
-                    }
-                    keep(&text)?;
-                    let (calls, jumps, returns) = reach::listing_edges(&text);
-                    let mut edges = calls;
-                    for a in jumps.into_iter().filter(|j| export_starts.contains(&j.0)).chain(returns) {
-                        if !edges.iter().any(|e| e.0 == a.0) {
-                            edges.push(a);
-                        }
-                    }
-                    let values = mercs2_exemap::reachscan::listing_operands(&text, &|a| reach::in_image(a));
-                    return Ok(Some(reach::Body { edges, values }));
-                }
-                keep("none")?;
-                Ok(None)
-            };
-            // Each probe call opens a dump (seconds), so the walk runs against a cache and the addresses it
-            // asked for and did not find are read concurrently, then it runs again, until it asks for nothing new.
-            let mut cache: std::collections::HashMap<u32, Option<reach::Body>> = std::collections::HashMap::new();
-            let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 16);
-            let (o, waves) = {
-                let mut waves = 0;
-                loop {
-                    let missing: std::cell::RefCell<BTreeSet<u32>> = std::cell::RefCell::new(BTreeSet::new());
-                    let o = reach::walk_with(&inp, &mut |va| match cache.get(&va) {
-                        Some(v) => v.clone(),
-                        None => {
-                            missing.borrow_mut().insert(va);
-                            None
-                        }
-                    });
-                    let missing: Vec<u32> = missing.into_inner().into_iter().collect();
-                    if missing.is_empty() {
-                        break (o, waves);
-                    }
-                    waves += 1;
-                    let next = std::sync::atomic::AtomicUsize::new(0);
-                    let done = std::sync::atomic::AtomicUsize::new(0);
-                    let started = std::time::Instant::now();
-                    type Read = (u32, Result<Option<reach::Body>, String>);
-                    let got: std::sync::Mutex<Vec<Read>> = std::sync::Mutex::new(Vec::new());
-                    std::thread::scope(|s| {
-                        for _ in 0..workers {
-                            s.spawn(|| loop {
-                                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                let Some(&va) = missing.get(i) else { break };
-                                let r = read_body(va);
-                                let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                                if n.is_multiple_of(25) {
-                                    eprintln!("wave {}: {n}/{} bodies read, {}s", waves, missing.len(), started.elapsed().as_secs());
-                                }
-                                let stop = r.is_err();
-                                got.lock().unwrap_or_else(|e| e.into_inner()).push((va, r));
-                                if stop {
-                                    break;
-                                }
-                            });
-                        }
-                    });
-                    for (va, r) in got.into_inner().unwrap_or_else(|e| e.into_inner()) {
-                        match r {
-                            Ok(v) => {
-                                cache.insert(va, v);
-                            }
-                            Err(e) => return Err(fail(mercs2_exemap::Error::new(e))),
-                        }
-                    }
-                    eprintln!("wave {waves}: read {} bodies ({} cached)", missing.len(), cache.len());
-                }
-            };
-            println!("body-read waves {waves} (probe workers {workers})");
+            let o = reach::walk(&inp);
 
             let (ids, module_system) = reach::parse_systems(&text(&systems)?).map_err(fail)?;
-            let sub = reach::parse_classification(&text(&classification)?).map_err(fail)?;
-            let port = reach::parse_port_index(&text(&port_index)?).map_err(fail)?;
+            let mut sub = reach::parse_classification(&text(&classification)?).map_err(fail)?;
+            let mut port = reach::parse_port_index(&text(&port_index)?).map_err(fail)?;
+            if let Some(p) = &carry_from {
+                let pairs = reach::parse_pairs(&text(p)?, &p.display().to_string()).map_err(fail)?;
+                let (s2, sd) = reach::carry(&sub, &pairs);
+                let (p2, pd) = reach::carry(&port, &pairs);
+                println!("carried through {}: classification {} -> {} rows ({sd} unpaired), port index {} -> {} rows ({pd} unpaired)", p.display(), sub.len(), s2.len(), port.len(), p2.len());
+                (sub, port) = (s2, p2);
+            }
             let system_of = |va: u32| -> (String, String) {
                 match sub.get(&va) {
                     Some(s) => (module_system.get(s).cloned().unwrap_or_else(|| "unassigned".to_string()), s.clone()),
@@ -1651,11 +1625,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
 
             let n = |c: &str| o.class.values().filter(|x| x.name() == c).count();
             println!("== checks");
-            let check = |what: &str, got: usize, want: usize| println!("{} {what}: {got} (expected {want})", if got == want { "ok      " } else { "MISMATCH" });
-            check("luareg rows", luareg_fns.len(), 1375);
-            check("luareg distinct functions", inp.luareg.len(), 1267);
-            check("link rows resolved", resolved.len(), 6933);
-            check("link distinct functions", seen.len(), 699);
+            println!("luareg rows {}; distinct functions {}; link rows resolved {}; distinct functions {}", luareg_fns.len(), inp.luareg.len(), resolved.len(), seen.len());
             println!("link rows total {link_rows}");
             println!("entry      image 0x{entry:08x}, function {}", entry_fn.map_or("none".to_string(), |f| format!("0x{f:08x}")));
             println!("roots      {} ({} missing from the export)", inp.roots.len(), o.roots_missing.len());
@@ -1693,6 +1663,12 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             let fi: Vec<u32> = inp.scan.as_ref().map(|s| s.funcinfos.clone()).unwrap_or_default();
             let fi_live = fi.iter().filter(|a| o.live_objects.keys().any(|k| k == *a) || o.live_objects.range(..=**a).next_back().is_some_and(|(k, _)| **a - k < object_cap)).count();
             println!("data: live objects {}; FuncInfo magics in data {} (in or at a live object {}); FuncInfo chains walked {}; object cap {object_cap} bytes", o.live_objects.len(), fi.len(), fi_live, o.eh_funcinfo);
+            println!("slots: {} reached `jmp [slot]` functions hold only SecuROM stubs in the image and in {} runtime image(s): their bodies are in no capture", o.unread_slots.len(), runtime_image.len());
+            let mut us = String::from("function\tsite\tslot\tcode_words_seen\n");
+            for (f, (site, slot, n)) in &o.unread_slots {
+                us.push_str(&format!("0x{f:08x}\t0x{site:08x}\t0x{slot:08x}\t{n}\n"));
+            }
+            write(&unread_slots, us.as_bytes())?;
             let reached_by_root: BTreeMap<&str, usize> = o.class.values().filter_map(|c| if let reach::Class::Reached(r) = c { Some(if r.root == "entry" { "entry" } else { "lua" }) } else { None }).fold(BTreeMap::new(), |mut m, k| { *m.entry(k).or_default() += 1; m });
             println!("reached by first root: {reached_by_root:?}");
             let mut vias: BTreeMap<String, usize> = BTreeMap::new();
@@ -1748,6 +1724,24 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                     *hits.entry(va).or_default() += c;
                 }
             }
+            if let Some(p) = &hits_from {
+                let pairs = reach::parse_pairs(&text(p)?, &p.display().to_string()).map_err(fail)?;
+                let ran_before = hits.values().filter(|c| **c > 0).count();
+                let mut moved: BTreeMap<u32, u64> = BTreeMap::new();
+                let mut unpaired = 0;
+                for (va, c) in &hits {
+                    match pairs.get(va) {
+                        Some(b) => *moved.entry(*b).or_default() += c,
+                        None => {
+                            if *c > 0 {
+                                unpaired += 1;
+                            }
+                        }
+                    }
+                }
+                println!("CROSS-IMAGE (INFERRED): the runs were taken on another image; {ran_before} executed addresses translated through {}: {} paired, {unpaired} with no pair", p.display(), moved.values().filter(|c| **c > 0).count());
+                hits = moved;
+            }
             let ran = hits.values().filter(|c| **c > 0).count();
             let hs = reach::holes(&inp, &o, &hits);
             let mut t = String::from("va\tname\tcalls\tclass\tcause\thead\twhat_would_reach_it\tbytes\n");
@@ -1793,12 +1787,19 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             }
             println!("heads {}; unreached functions in a cycle no head enters {orphans}", heads.len());
             println!("== seeds (reached .text addresses with no export function)");
-            let seed_rows = reach::seeds(&inp, &o);
+            let mut refused: BTreeMap<u32, String> = BTreeMap::new();
+            if let Some(p) = &seed_refused {
+                for (i, l) in text(p)?.lines().enumerate() {
+                    let (va, why) = l.split_once('\t').and_then(|(v, w)| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok().map(|v| (v, w.to_string()))).ok_or_else(|| fail(mercs2_exemap::Error::new(format!("{} line {}: not va<TAB>reason", p.display(), i + 1))))?;
+                    refused.insert(va, why);
+                }
+            }
+            let seed_rows = reach::seeds(&inp, &o, &refused);
             let mut sev = String::from("va\tkind\tin_list\tnot_listed\tvia\tpreceded_by\tends_in\tnearest_export_before\tinside_export_function\n");
             let mut start_list = String::new();
             let mut seed_counts: BTreeMap<(String, bool), usize> = BTreeMap::new();
             for r in &seed_rows {
-                sev.push_str(&format!("0x{:08x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.va, r.kind, if r.listed { "yes" } else { "no" }, if r.listed { "-" } else { r.not_listed }, r.via, r.preceded, r.ends, r.before, r.inside.map_or("-".to_string(), |f| format!("0x{f:08x}"))));
+                sev.push_str(&format!("0x{:08x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.va, r.kind, if r.listed { "yes" } else { "no" }, if r.listed { "-" } else { r.not_listed.as_str() }, r.via, r.preceded, r.ends, r.before, r.inside.map_or("-".to_string(), |f| format!("0x{f:08x}"))));
                 if r.listed {
                     start_list.push_str(&format!("{:08x}\n", r.va));
                 }
@@ -1828,6 +1829,78 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("holes      -> {}", holes.display());
             println!("residue    -> {}", residue.display());
             println!("control    -> {}", control.display());
+        }
+        Command::ReachCompare(args) => {
+            use mercs2_exemap::{reach, reachcmp};
+            use std::collections::BTreeMap;
+            let ReachCompareArgs { a_reach, b_reach, a_seeds, b_seeds, a_image, b_image, pairs, out_classes, out_seeds } = *args;
+            let fail = |e: mercs2_exemap::Error| {
+                eprintln!("error: {e}");
+                ExitCode::from(1)
+            };
+            let text = |p: &Path| {
+                std::fs::read_to_string(p).map_err(|e| {
+                    eprintln!("error: cannot read {}: {e}", p.display());
+                    ExitCode::from(2)
+                })
+            };
+            let pairs_map = reach::parse_pairs(&text(&pairs)?, &pairs.display().to_string()).map_err(fail)?;
+            let ra = reachcmp::parse_reach(&text(&a_reach)?, &a_reach.display().to_string()).map_err(fail)?;
+            let rb = reachcmp::parse_reach(&text(&b_reach)?, &b_reach.display().to_string()).map_err(fail)?;
+            let c = reachcmp::compare_classes(&ra, &rb, &pairs_map);
+            println!("== classes along {}: {} pairs compared, {} functions with no paired row, {} disagree", pairs.display(), c.matrix.values().sum::<usize>(), c.unpaired, c.disagreements.len());
+            for ((x, y), n) in &c.matrix {
+                println!("pair\t{x}\t{y}\t{n}");
+            }
+            let mut t = String::from("va_a\tva_b\tname_a\tclass_a\tclass_b\tblock_a\tblock_b\troot_a\troot_b\tvia_a\tvia_b\n");
+            let mut by_kind: BTreeMap<(String, String, String, String), usize> = BTreeMap::new();
+            for d in &c.disagreements {
+                t.push_str(&format!("0x{:08x}\t0x{:08x}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", d.a.va, d.b.va, d.a.name, d.a.class, d.b.class, d.a.block, d.b.block, d.a.root, d.b.root, d.a.via, d.b.via));
+                let kind = |v: &str| v.split(' ').next().unwrap_or("").to_string();
+                *by_kind.entry((d.a.class.clone(), d.b.class.clone(), kind(&d.a.via), kind(&d.b.via))).or_default() += 1;
+            }
+            write(&out_classes, t.as_bytes())?;
+            for ((x, y, vx, vy), n) in &by_kind {
+                println!("disagree\t{x}\t{y}\tvia {vx} | {vy}\t{n}");
+            }
+            // Seeds, by position.
+            let sa = reachcmp::parse_seeds(&text(&a_seeds)?, &a_seeds.display().to_string()).map_err(fail)?;
+            let sb = reachcmp::parse_seeds(&text(&b_seeds)?, &b_seeds.display().to_string()).map_err(fail)?;
+            let (ba, bb) = (read(&a_image)?, read(&b_image)?);
+            let (ia, ib) = (mercs2_exemap::image::Image::parse(&ba).map_err(fail)?, mercs2_exemap::image::Image::parse(&bb).map_err(fail)?);
+            let (ca, cb) = (mercs2_exemap::reachscan::CodeMap::from_image(&ia), mercs2_exemap::reachscan::CodeMap::from_image(&ib));
+            let lead = |c: &mercs2_exemap::reachscan::CodeMap, va: u32| c.slice(va, 16).map(<[u8]>::to_vec);
+            let fwd = reachcmp::pair_seeds(&sa, &sb, &pairs_map, &|v| lead(&ca, v), &|v| lead(&cb, v));
+            let mut inverse: BTreeMap<u32, u32> = BTreeMap::new();
+            for (a, b) in &pairs_map {
+                inverse.entry(*b).or_insert(*a);
+            }
+            let back = reachcmp::pair_seeds(&sb, &sa, &inverse, &|v| lead(&cb, v), &|v| lead(&ca, v));
+            let mut st = String::from("side\tseed\tkind\tanchor\tdistance\ttwin\tpairing\tnote\n");
+            let mut counts: BTreeMap<(&str, String), usize> = BTreeMap::new();
+            for (side, rows) in [("a", &fwd), ("b", &back)] {
+                for r in rows {
+                    let (pairing, note) = match &r.pairing {
+                        reachcmp::Pairing::Clean => ("clean".to_string(), "-".to_string()),
+                        reachcmp::Pairing::Mismatch => ("mismatch".to_string(), "twin is a seed, leading bytes differ".to_string()),
+                        reachcmp::Pairing::NoTwin(why) => ("no-twin".to_string(), (*why).to_string()),
+                    };
+                    *counts.entry((side, format!("{pairing} {note}"))).or_default() += 1;
+                    st.push_str(&format!(
+                        "{side}\t0x{:08x}\t{}\t{}\t{}\t{}\t{pairing}\t{note}\n",
+                        r.a,
+                        r.kind,
+                        r.anchor.map_or("-".to_string(), |(f, _)| format!("0x{f:08x}")),
+                        r.anchor.map_or("-".to_string(), |(_, d)| format!("0x{d:x}")),
+                        r.twin.map_or("-".to_string(), |t| format!("0x{t:08x}"))
+                    ));
+                }
+            }
+            write(&out_seeds, st.as_bytes())?;
+            println!("== seeds paired by position ({} listed in a, {} listed in b)", fwd.len(), back.len());
+            for ((side, what), n) in &counts {
+                println!("seedpair\t{side}\t{what}\t{n}");
+            }
         }
         Command::PortDiff { base, tip, accepted, out } => {
             use mercs2_exemap::portdiff;
