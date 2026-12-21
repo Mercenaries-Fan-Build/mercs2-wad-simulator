@@ -1,0 +1,11 @@
+name: 0040df10
+function: 0x0040df10
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: which, kind: int, min: 0, max: 1}
+  - {name: lcg_a, kind: global, address: 0x00DFCBB8, size: 4}
+  - {name: lcg_b, kind: global, address: 0x00DFCBAC, size: 4}
+capture: [xmm0_lo32, "mem:0x00DFCBB8:4", "mem:0x00DFCBAC:4"]
+cases: [[256], [255], [65536]]
+generate: {seed: 11, count: 150}
