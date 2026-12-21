@@ -51,7 +51,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // Stance/action translation table → nil until the anim DB is wired (faithful getter); briefing-LOD
     // toggle → recorded Face command.
     b.real("GetTranslationForStanceAndAction", lua.create_function(|_, _: MultiValue| Ok(Option::<i64>::None))?)?;
-    super::record_all(&mut b, lua, host, "Animation", &["SetUseBriefingLOD"])?;
+    super::record_all(&mut b, lua, host, "Animation", &[("SetUseBriefingLOD", 0x005AE0D0)])?;
 
     b.install_global(GLOBAL)
 }
