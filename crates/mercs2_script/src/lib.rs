@@ -820,9 +820,11 @@ pub trait EngineHost {
         0
     }
     /// The `Airstrike.Spawn*`/`Flyby`/`ConeSpawn` family — record an ordnance/plane spawn of `kind` at
-    /// `pos` for the projectile/airstrike system to realize.
-    fn airstrike_spawn(&mut self, kind: &str, pos: [f32; 3]) {
+    /// `pos`. Returns whether an engine system acted on it; `false` makes the binding say its
+    /// `[unported]` line.
+    fn airstrike_spawn(&mut self, kind: &str, pos: [f32; 3]) -> bool {
         let _ = (kind, pos);
+        false
     }
     /// `Object.SetInvincible(guid, on = true, reason)` (`0x005CE5E0`): sets or clears the `reason`'s bit of the object's
     /// invincible word (`RtDamageFlags` `+0x02`); `None` is the exe's default reason (bit 1).
@@ -1695,27 +1697,25 @@ pub trait EngineHost {
         let _ = weapon;
     }
 
-    /// Record a dynamic-music / DSP / audio-mode command (`Sound.AddFactionMusic`/`SetSourceMusic`/
-    /// `SetReverbPreset`/… — a command-queue the audio director consumes; the verb + stringified args
-    /// are the config the mixer/music FSM applies).
-    fn sound_cmd(&mut self, verb: &str, args: Vec<String>) {
+    /// Record a music / DSP / audio-mode command (`Sound.SetReverbPreset`/…). Returns whether an
+    /// engine system acted on it; `false` makes the binding say its `[unported]` line.
+    fn sound_cmd(&mut self, verb: &str, args: Vec<String>) -> bool {
         let _ = (verb, args);
+        false
     }
 
-    /// Record a replicated mission event (`Net.SendEvent_AddMarkerObjective`/`TeleportPlayer`/`Fanfare`/
-    /// `Support`/… + telemetry/presence) onto the drainable event log the runtime realizes (add/remove
-    /// objectives + markers, teleports, fanfares, support items, revives, achievements). In SP these are
-    /// applied locally rather than sent over the wire.
-    fn net_event(&mut self, verb: &str, args: Vec<String>) {
+    /// Record a `Net.*` mission event (`SendEvent_Fanfare`/`TeleportPlayer`/…, presence). Returns
+    /// whether an engine system acted on it; `false` makes the binding say its `[unported]` line.
+    fn net_event(&mut self, verb: &str, args: Vec<String>) -> bool {
         let _ = (verb, args);
+        false
     }
 
-    /// Record a generic engine command (`Hud` animation/callbacks, `Object` animation/winch/impulse,
-    /// `Camera` extras, `Lti` options-menu navigation, `Sys`/`Graphics` misc, `Gui` marker-category
-    /// toggles, …) onto the drainable command log the corresponding runtime system consumes. The verb
-    /// is namespaced (`"Ns.Verb"`) so one log serves every remaining action surface.
-    fn script_cmd(&mut self, verb: &str, args: Vec<String>) {
+    /// Record a namespaced (`"Ns.Verb"`) engine command. Returns whether an engine system acted on
+    /// it; `false` makes the binding say its `[unported]` line.
+    fn script_cmd(&mut self, verb: &str, args: Vec<String>) -> bool {
         let _ = (verb, args);
+        false
     }
 
     /// `Sys.FinishedShell()` (`0x5E54C0`): whether the byte `[0x1175A72]` is set. The new-game capture
