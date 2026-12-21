@@ -492,12 +492,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // --- UNBACKED residue → honest no-ops (NOT "faithful"): these want a perception-subject list, a
     // spawn-list channel model, exclusion zones, or road/lane spawning toggles the engine does not have
     // yet. Tracked in docs/modernization/binding_burndown.md — de-stub as those systems land. ---
+    use super::NO_OP_BODY as NOP;
     super::record_all(&mut b, lua, host, "Ai", &[
-        "LivingWorld", "SetPerceivability", "SetTrafficSpawning", "SetSidewalkSpawning",
-        "SetRoadSpawning", "SetLaneActive", "ShowObjectSpawners",
-        "ClearSpawnListChanges", "ResetAllSpawnLists", "SetExclusionZone", "AddRoadException",
-        "RemoveRoadException", "RemoveExclusionZone", "AddSubject", "RemoveSubject", "RemoveAllSubjects",
-        "ThreatPerception", "SetFeeling", "SetDriveThroughMassRatio",
+        ("LivingWorld", 0x005A8380), ("SetPerceivability", 0x005AA400), ("SetTrafficSpawning", NOP), ("SetSidewalkSpawning", NOP),
+        ("SetRoadSpawning", NOP), ("SetLaneActive", NOP), ("ShowObjectSpawners", NOP),
+        ("ClearSpawnListChanges", 0x005A56F0), ("ResetAllSpawnLists", 0x005A5860), ("SetExclusionZone", NOP), ("AddRoadException", NOP),
+        ("RemoveRoadException", NOP), ("RemoveExclusionZone", NOP), ("AddSubject", 0x005AA750), ("RemoveSubject", 0x005AA810),
+        ("RemoveAllSubjects", 0x005AA8D0), ("ThreatPerception", 0x005A8930), ("SetFeeling", 0x005AABE0),
+        ("SetDriveThroughMassRatio", 0x005A8D40),
     ])?;
 
     b.install_global(GLOBAL)
