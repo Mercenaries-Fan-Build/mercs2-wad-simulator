@@ -308,6 +308,11 @@ const RELATION_BANDS: [(f32, f32, u32); 4] = [(-100.0, -33.0, 0x07), (-33.0, 0.0
 /// The flag of a band that makes someone an enemy to attack (`0x5788D6`).
 pub const MAY_ATTACK: u32 = 0x02;
 
+/// `0x544380` (`eax` = the agent, its kind `+0x14`'s low byte): a driver's or a pilot's seat, a kind other than 0, 6 and 7.
+pub fn is_driver_seat(kind: u8) -> bool {
+    !matches!(kind, 0 | 6 | 7)
+}
+
 /// `0x412850`: the flags of the band a relation is in.
 pub fn relation_flags(relation: f32) -> u32 {
     RELATION_BANDS.iter().find(|b| b.0 <= relation && relation < b.1).map_or(0, |b| b.2)
@@ -986,7 +991,7 @@ impl Mind {
         // `0x544380` (`0x578944`): a driver's or a pilot's seat (a kind other than 0, 6 and 7) weighs an enemy by his
         // threat alone; on foot, in a kind-6 seat and at a gun `0x587240` weighs him by the weapon (scene
         // `vehicles/heli_guns_hits`: the original's pilot never runs `0x587240` and attacks the hero)
-        let weighs_weapon = matches!(own.start.kind, 0 | 6 | 7);
+        let weighs_weapon = !is_driver_seat(own.start.kind);
         if own.behavior.pacifist || (weighs_weapon && own.weapon.is_none()) {
             self.target = None;
             return;
