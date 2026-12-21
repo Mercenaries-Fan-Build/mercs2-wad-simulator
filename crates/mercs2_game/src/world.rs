@@ -4226,8 +4226,10 @@ impl Mercs2Game {
     /// `0x502280`, the density `0x5051A0` through the placer, the spawn and the creator, `0x50AC20`. Its seams are the
     /// streaming world (roads, regions, the spawn worker), the population lists' draw, the RuntimePhysicalLink relation,
     /// the seats, the hero's velocity, the ground and waterline queries.
-    fn ambient_frame(&mut self, world: &mercs2_core::World, anchors: &mercs2_engine::population::Anchors, dt: f32, client: bool, net_enabled: bool) {
+    fn ambient_frame(&mut self, ecs: &std::cell::RefCell<mercs2_core::World>, anchors: &mercs2_engine::population::Anchors, dt: f32, client: bool, net_enabled: bool) {
         let Some(stream) = self.stream.clone() else { return };
+        // Read here and released before the tick: a spawn's Equipment row is written into the world.
+        let world = ecs.borrow();
         let host = self.script_host.borrow();
         let links = host.physical_links();
         let characters = host.player().roster.all_characters();
@@ -4256,6 +4258,7 @@ impl Mercs2Game {
                 .filter_map(|&(_, key)| Some((key, sw.entity_of_key(key).and_then(|e| world.get::<&mercs2_engine::vehicle::ChassisBody>(e).ok().map(|c| c.linvel.to_array()))?)))
                 .collect()
         };
+        drop(world);
         let driver = crate::ambient::GameDriver {
             links: &links,
             seats: &seats,
@@ -5252,7 +5255,7 @@ impl Mercs2Game {
         }
         if let (true, Some((anchors, hero_owner))) = (gated, anchors) {
             self.population_select(&anchors.region, hero_owner, dt);
-            self.ambient_frame(&ctx.world.borrow(), &anchors, dt, client, net_enabled);
+            self.ambient_frame(ctx.world, &anchors, dt, client, net_enabled);
         }
         // The activation window: after the Havok step (`0x4C988F`) and the population update
         // (`0x4C9970`), the activation drain `FUN_004F8460` (`0x4C998F`) runs the queued activations'
