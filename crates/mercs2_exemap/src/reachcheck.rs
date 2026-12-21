@@ -172,6 +172,14 @@ pub fn start_flaw(sc: &Scan, va: u32, kind: &str, size: Option<u32>, cond: &BTre
     None
 }
 
+/// The function before `va` ends in `jmp [slot]` (`ff 25 <abs>`, a SecuROM thunk or the end of a stolen prologue)
+/// and `va` follows within 16 bytes of its end: what follows is the body the thunk stands for. Returns that function.
+pub fn after_slot_jump(sc: &Scan, functions: &BTreeMap<u32, u32>, va: u32) -> Option<u32> {
+    let (g, gs) = functions.range(..va).next_back()?;
+    let end = g.checked_add(*gs)?;
+    (*gs >= 6 && va >= end && va - end <= 16 && bytes_at(sc, end - 6, 2) == [0xff, 0x25]).then_some(*g)
+}
+
 /// One analysis-made function that cuts a real one short.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fragment {
@@ -301,6 +309,16 @@ mod tests {
         put(&mut sc.code.secs[0].bytes, 0x2b, &rel.to_le_bytes());
         assert!(is_id_stub(&sc, 0x401020));
         assert!(!is_id_stub(&sc, 0x401030));
+    }
+
+    #[test]
+    fn a_function_right_after_a_jmp_through_a_slot_is_the_body_of_the_thunked_function() {
+        let mut t = vec![0x90u8; 0x100];
+        put(&mut t, 0, &[0xff, 0x25, 0x00, 0x10, 0x50, 0x00]);
+        let sc = scan(t);
+        let functions: BTreeMap<u32, u32> = [(0x401000, 6), (0x401010, 20), (0x401050, 8)].into();
+        assert_eq!(after_slot_jump(&sc, &functions, 0x401010), Some(0x401000));
+        assert_eq!(after_slot_jump(&sc, &functions, 0x401050), None, "the function before it does not end in a slot jump");
     }
 
     #[test]
