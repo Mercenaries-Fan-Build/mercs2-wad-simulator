@@ -1,0 +1,21 @@
+name: 00559ef0
+function: 0x00559ef0
+fpu_cw: 0x027F
+convention: fastcall
+args:
+  - name: pt
+    kind: this
+    size: 16
+    fields: [{name: x, offset: 0, kind: f32, min: -100, max: 100}, {name: z, offset: 8, kind: f32, min: -100, max: 100}]
+  - name: obj
+    kind: inout
+    size: 0x280
+    reg: eax
+    fields: [{name: o2, offset: 0x274, kind: ptr, to: o2}]
+  - name: o2
+    kind: heap
+    size: 0x7d0
+    fields: [{name: px, offset: 1960, kind: f32, min: -100, max: 100}, {name: pz, offset: 1968, kind: f32, min: -100, max: 100}, {name: rad, offset: 1980, kind: f32, min: -5, max: 50}, {name: fl, offset: 1988, kind: u8, min: 0, max: 3, default: 0}]
+capture: [eax]
+cases: [{o2: {rad: 0.0, fl: 0}}, {o2: {rad: 0.0001, fl: 0}}, {o2: {rad: 0.00011, fl: 0}}, {o2: {rad: 1.0, fl: 2}}, {o2: {rad: -1.0, fl: 0}}, {o2: {rad: "nan", fl: 0}}, {o2: {rad: 5.0, fl: 1}}]
+generate: {seed: 11, count: 30}
