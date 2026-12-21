@@ -16,7 +16,10 @@
 //!   several vtables makes all of them live. A function with no decomp (`decomp_error`) shows no such
 //!   reference: [`Outcome::no_decomp_reached`] counts them.
 //!
-//! SecuROM's own code (a function whose block is not `.text`) is reached and not walked.
+//! SecuROM relocated game code into its own blocks (`Stext`, `.securom`, …; `docs/securom_splice_map.md`),
+//! reached by a `JMP [slot]` from `.text`; those bodies are walked like any other function, whatever their
+//! block. The one stop is SecuROM's own entry, the `terminal` address of `<image>.splices.tsv`: a function
+//! that reaches it is reached, and what runs after it is SecuROM's runtime, not walked.
 //!
 //! Classes: [`Class::Reached`] (with the root and the edge kind that first reached it, breadth-first
 //! from the roots in order), [`Class::AddressTaken`] (not reached; its address sits in a vtable slot,
@@ -291,6 +294,22 @@ pub fn parse_census(text: &str, what: &str) -> Result<BTreeMap<u32, BTreeSet<u32
     Ok(out)
 }
 
+/// `<image>.splices.tsv`: the SecuROM entries the splices end in (the distinct values of `terminal`).
+pub fn parse_splice_leaves(text: &str, what: &str) -> Result<BTreeSet<u32>, Error> {
+    let mut lines = text.lines();
+    let header = lines.next().ok_or_else(|| Error::new(format!("{what}: empty")))?;
+    let [ct] = columns(header, &["terminal"], what)?[..] else { unreachable!() };
+    let mut out = BTreeSet::new();
+    for (i, l) in lines.enumerate() {
+        let c: Vec<&str> = l.split('\t').collect();
+        let v = cell(&c, ct, what, i + 2)?;
+        if v != "-" {
+            out.insert(hex(v).ok_or_else(|| Error::new(format!("{what} line {}: terminal {v:?}", i + 2)))?);
+        }
+    }
+    Ok(out)
+}
+
 /// Everything the walk reads.
 #[derive(Clone, Debug, Default)]
 pub struct Inputs {
@@ -302,6 +321,8 @@ pub struct Inputs {
     pub census: BTreeMap<u32, BTreeSet<u32>>,
     /// Functions the luareg table holds.
     pub luareg: BTreeSet<u32>,
+    /// SecuROM's entry points: reached, not walked.
+    pub leaves: BTreeSet<u32>,
     /// Roots, in walk order: (label, function).
     pub roots: Vec<(String, u32)>,
 }
@@ -399,7 +420,7 @@ pub fn walk(inp: &Inputs) -> Outcome {
     while let Some(va) = queue.pop_front() {
         let f = &inp.functions[&va];
         let root = reached[&va].root.clone();
-        if f.block != ".text" {
+        if inp.leaves.contains(&va) {
             continue;
         }
         if f.no_decomp {
@@ -673,7 +694,7 @@ pub fn to_tsv(
     system_of: &dyn Fn(u32) -> (String, String),
     port_of: &dyn Fn(u32) -> &'static str,
 ) -> String {
-    let mut s = String::from("va\tname\tclass\troot\tvia\tsystem\tsubsystem\tport\theld_by\n");
+    let mut s = String::from("va\tname\tclass\troot\tvia\tsystem\tsubsystem\tport\theld_by\tblock\n");
     for (&va, f) in &inp.functions {
         let c = &out.class[&va];
         let (root, via, held) = match c {
@@ -682,11 +703,11 @@ pub fn to_tsv(
             Class::Unreferenced => ("-".into(), "-".into(), "-".into()),
         };
         let (sys, sub) = system_of(va);
-        s.push_str(&format!("0x{va:08x}\t{}\t{}\t{root}\t{via}\t{sys}\t{sub}\t{}\t{held}\n", f.name, c.name(), port_of(va)));
+        s.push_str(&format!("0x{va:08x}\t{}\t{}\t{root}\t{via}\t{sys}\t{sub}\t{}\t{held}\t{}\n", f.name, c.name(), port_of(va), f.block));
     }
     for (&va, r) in &out.external {
         let (sys, sub) = system_of(va);
-        s.push_str(&format!("0x{va:08x}\t(no function in the export)\treached\t{}\t{}\t{sys}\t{sub}\t{}\t-\n", r.root, r.via, port_of(va)));
+        s.push_str(&format!("0x{va:08x}\t(no function in the export)\treached\t{}\t{}\t{sys}\t{sub}\t{}\t-\t-\n", r.root, r.via, port_of(va)));
     }
     s
 }
@@ -708,10 +729,11 @@ mod tests {
 
     /// A -> B -> A (a cycle); B refers to Foo::vftable (slots C, D); A calls through Baz slot 0 (J);
     /// A calls slot thunk T whose native body is F; G is in a name table; H is in the vtable Bar nothing
-    /// refers to; I is held by nothing; S is a SecuROM function A calls; Z calls Y only.
+    /// refers to; I is held by nothing; S is a moved body in `.securom` that calls I and A calls it;
+    /// 0x01aaff10 is SecuROM's entry (a leaf) and calls X; C1 calls D1 only.
     fn fixture() -> Inputs {
         let mut j = vec![r#"{"kind":"image","image_id":"t"}"#.to_string()];
-        j.push(rec(0x401000, ".text", &["0x00401100", "*0x00a00000", "0x00401500", "0x02a30000"], "", None, &[0x401100]));
+        j.push(rec(0x401000, ".text", &["0x00401100", "*0x00a00000", "0x00401500", "0x02a30000", "0x01aaff10"], "", None, &[0x401100]));
         j.push(rec(0x401100, ".text", &["0x00401000"], "x = Foo::vftable;", None, &[0x401000]));
         j.push(rec(0x401300, ".text", &[], "", None, &[]));
         j.push(rec(0x401400, ".text", &[], "", None, &[]));
@@ -723,6 +745,8 @@ mod tests {
         j.push(rec(0x401a00, ".text", &[], "", None, &[0x401000]));
         j.push(rec(0x401b00, ".text", &[], "", None, &[]));
         j.push(rec(0x02a30000, ".securom", &["0x00401900"], "", None, &[0x401000]));
+        j.push(rec(0x01aaff10, "Stext", &["0x00401a80"], "", None, &[0x401000]));
+        j.push(rec(0x401a80, ".text", &[], "", None, &[0x01aaff10]));
         j.push(rec(0x401c00, ".text", &["0x00401d00"], "", None, &[]));
         j.push(rec(0x401d00, ".text", &[], "", None, &[0x401c00]));
         j.push(rec(0x401e00, ".text", &[], "", Some(0x401f00), &[]));
@@ -743,6 +767,7 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
             table_slots: tables.iter().map(|t| (t.record + t.offset, t.function)).collect(),
             census: parse_census(census, "census").unwrap(),
             luareg: BTreeSet::new(),
+            leaves: parse_splice_leaves("site\tterminal\n0x00401000\t0x01aaff10\n0x00401100\t-\n", "splices").unwrap(),
             roots: vec![("entry".into(), 0x401000)],
         }
     }
@@ -786,11 +811,18 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
     }
 
     #[test]
-    fn securom_code_is_reached_and_not_walked() {
+    fn a_moved_body_in_a_securom_block_is_walked_through() {
         let o = walk(&fixture());
         assert_eq!(reach(&o, 0x02a30000).via, "call 0x00401000");
-        // 0x401900 is called only from the SecuROM function, which is a leaf.
-        assert_eq!(o.class[&0x401900], Class::Unreferenced);
+        // 0x401900 is called only from the moved body in `.securom`.
+        assert_eq!(reach(&o, 0x401900).via, "call 0x02a30000");
+    }
+
+    #[test]
+    fn the_securom_entry_is_reached_and_not_walked() {
+        let o = walk(&fixture());
+        assert_eq!(reach(&o, 0x01aaff10).via, "call 0x00401000");
+        assert_eq!(o.class[&0x401a80], Class::Unreferenced);
     }
 
     #[test]
