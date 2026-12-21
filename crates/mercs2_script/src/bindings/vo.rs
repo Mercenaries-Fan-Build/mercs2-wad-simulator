@@ -168,8 +168,8 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     b.real("SetCinematicMode", lua.create_function(move |_, on: Option<bool>| { h.borrow_mut().vo_set_cinematic_mode(on.unwrap_or(true)); Ok(()) })?)?;
 
-    // VO sequence playlists → recorded VO commands the dialogue director drains.
-    super::record_all(&mut b, lua, host, "Vo", &["AddSequence", "RemoveSequence"])?;
+    // VO sequence playlists → recorded VO commands; no dialogue director reads them.
+    super::record_all(&mut b, lua, host, "Vo", &[("AddSequence", 0x005EA3C0), ("RemoveSequence", 0x005EA470)])?;
 
     b.install_global(GLOBAL)
 }
