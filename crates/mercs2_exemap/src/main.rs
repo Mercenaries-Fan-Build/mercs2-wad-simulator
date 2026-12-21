@@ -26,7 +26,7 @@
 //! exemap binding-args <image_id> --functions <jsonl> --luareg <tsv> --out <tsv>
 //! exemap port-index --crates <dir> --functions <jsonl> --image <exe> --out <tsv>
 //! exemap port-diff --base <tsv> --tip <tsv> [--accepted <tsv>] --out <tsv>
-//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --census <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> --out <tsv> --holes <tsv>
+//! exemap reach --functions <jsonl> --image <exe> --rtti <tsv> --luareg <tsv> --links <tsv> --census <tsv> --splices <tsv> --tables <tsv> --port-index <tsv> --classification <csv> --systems <json> --runs <dir> --out <tsv> --holes <tsv>
 //! ```
 //!
 //! `reach` walks the image from its entry point and the bindings the shipped scripts look up, and
@@ -397,6 +397,9 @@ enum Command {
         links: PathBuf,
         #[arg(long)]
         census: PathBuf,
+        /// <image>.splices.tsv: its `terminal` addresses are SecuROM's entries, reached and not walked.
+        #[arg(long)]
+        splices: PathBuf,
         #[arg(long)]
         tables: PathBuf,
         #[arg(long)]
@@ -1390,7 +1393,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             println!("functions  {} named at their start or inside", fns.len());
             println!("out        -> {}", out.display());
         }
-        Command::Reach { functions, image, rtti, luareg, links, census, tables, port_index, classification, systems, runs, out, holes } => {
+        Command::Reach { functions, image, rtti, luareg, links, census, splices, tables, port_index, classification, systems, runs, out, holes } => {
             use mercs2_exemap::reach;
             use std::collections::{BTreeMap, BTreeSet};
             let fail = |e: mercs2_exemap::Error| {
@@ -1422,6 +1425,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 table_slots: tab.iter().map(|t| (t.record + t.offset, t.function)).collect(),
                 census: reach::parse_census(&text(&census)?, &census.display().to_string()).map_err(fail)?,
                 luareg: luareg_fns.iter().copied().collect(),
+                leaves: reach::parse_splice_leaves(&text(&splices)?, &splices.display().to_string()).map_err(fail)?,
                 functions: functions_map,
                 roots: Vec::new(),
             };
@@ -1479,6 +1483,15 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 }
             }
             println!("reached by first edge kind: {vias:?}");
+            let mut blocks: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+            for (va, f) in &inp.functions {
+                let e = blocks.entry(f.block.as_str()).or_default();
+                e.0 += 1;
+                if matches!(o.class[va], reach::Class::Reached(_)) {
+                    e.1 += 1;
+                }
+            }
+            println!("reached by block (functions, reached): {blocks:?}; SecuROM entries (not walked) {:?}", inp.leaves.iter().map(|v| format!("0x{v:08x}")).collect::<Vec<_>>());
 
             println!("== per system (subsystem labels of CLASSIFICATION.csv, grouped by systems.json)");
             let states = ["none", "test-only", "unported", "stand-in", "partial", "cited", "named-in-code"];
