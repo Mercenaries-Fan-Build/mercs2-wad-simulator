@@ -1516,8 +1516,14 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
             let vtables: BTreeSet<u32> = rtti.vtables.iter().map(|v| v.vtable).collect();
             let boundaries: Vec<u32> = vtables.iter().flat_map(|v| [*v, v.wrapping_sub(4)]).collect();
             let started = std::time::Instant::now();
-            let scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap, text_probe);
+            let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap, text_probe);
+            let declared = mercs2_exemap::functiontables::for_image(&mercs2_exemap::functiontables::embedded().map_err(fail)?, &image_id);
+            scan.declare(&declared);
             let inv = mercs2_exemap::slots::inventory(&scan, &starts, &vtables);
+            for d in &declared {
+                let listed = inv.tables.get(&d.0).map_or(0, |t| t.slots.iter().filter(|s| matches!(s, mercs2_exemap::slots::Slot::Fn(_))).count());
+                println!("declared   {} 0x{:08x}..0x{:08x}: {listed} of {} slots listed", d.2, d.0, d.1, (d.1 - d.0) / 4);
+            }
             write(&out, mercs2_exemap::slots::to_tsv(&inv).as_bytes())?;
             let fns: usize = inv.tables.values().map(|t| t.slots.iter().filter(|s| matches!(s, mercs2_exemap::slots::Slot::Fn(_))).count()).sum();
             println!("scan       {} functions decoded, {} named data addresses, {}s", scan.ops.len(), scan.data.named.len(), started.elapsed().as_secs());
@@ -1600,6 +1606,8 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 return Err(fail(mercs2_exemap::Error::new(format!("{} has sha256 {sha}; {} is of {}", image.display(), functions.display(), header["program_sha256"]))));
             }
             let pe = mercs2_exemap::image::Image::parse(&bytes).map_err(fail)?;
+            let image_id = header["image_id"].as_str().unwrap_or("").to_string();
+            let declared = mercs2_exemap::functiontables::for_image(&mercs2_exemap::functiontables::embedded().map_err(fail)?, &image_id);
             let entry = pe.pe.image_base + pe.pe.entry;
             let functions_map = reach::parse_functions(&ftext, &functions.display().to_string()).map_err(fail)?;
             let luareg_fns = reach::parse_luareg(&text(&luareg)?, &luareg.display().to_string()).map_err(fail)?;
@@ -1616,6 +1624,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 scan: None,
                 luareg_slots: BTreeSet::new(),
                 text_block: String::new(),
+                declared: declared.clone(),
             };
             // The entry point may be inside a function.
             let entry_fn = inp.functions.range(..=entry).next_back().filter(|(v, f)| entry < **v + f.size.max(1)).map(|(v, _)| *v);
@@ -1651,6 +1660,7 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                 let boundaries: Vec<u32> = inp.vtables.keys().flat_map(|v| [*v, v.wrapping_sub(4)]).collect();
                 let started = std::time::Instant::now();
                 let mut scan = mercs2_exemap::reachscan::Scan::build(mercs2_exemap::reachscan::CodeMap::from_image(&pe), &starts, &text_funcs, &boundaries, object_cap, text_probe);
+                scan.declare(&declared);
                 scan.code_pointers = !no_code_pointers;
                 scan.image_base = pe.pe.image_base;
                 // In-memory captures of this build: every executable section of the capture must equal the image's
