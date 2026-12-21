@@ -1974,10 +1974,11 @@ fn run(cli: Cli) -> Result<(), ExitCode> {
                     let spans = reachcheck::Spans::new(sc.ops.iter().chain(o.external_ops.iter()));
                     let sizes: BTreeMap<u32, u32> = inp.functions.values().map(|f| (f.va, f.size)).collect();
                     let ranges: BTreeMap<u32, Vec<(u32, u32)>> = sc.ops.iter().chain(o.external_ops.iter()).map(|(f, ops)| (*f, ops.ranges.clone())).collect();
-                    let frags = reachcheck::fragments(&made_by_ghidra, &sizes, &ranges, &spans, &|a| sc.looks_like_start(a));
-                    let mut ft = String::from("va\tsize\tcuts\tcut_export_size\tcut_decoded_end\n");
+                    let jumps: BTreeMap<u32, Vec<u32>> = sc.ops.iter().chain(o.external_ops.iter()).map(|(f, ops)| (*f, ops.jumps.iter().map(|j| j.1).collect())).collect();
+                    let frags = reachcheck::fragments(&made_by_ghidra, &sizes, &ranges, &spans, &jumps, &|a| sc.looks_like_start(a));
+                    let mut ft = String::from("fragment\tisland\tcuts\tcut_export_size\tcut_decoded_end\tfragment_size\n");
                     for f in &frags {
-                        ft.push_str(&format!("0x{:08x}\t{}\t0x{:08x}\t{}\t0x{:08x}\n", f.va, f.size, f.cut, f.cut_size, f.cut_decoded_end));
+                        ft.push_str(&format!("0x{:08x}\t{}\t0x{:08x}\t{}\t0x{:08x}\t{}\n", f.va, f.island.map_or("-".to_string(), |i| format!("0x{i:08x}")), f.cut, f.cut_size, f.cut_decoded_end, f.size));
                     }
                     write(fp, ft.as_bytes())?;
                     println!("analysis   {} functions in the text block made by Ghidra's analysis after the list; {} cut another function short -> {}", made_by_ghidra.len(), frags.len(), fp.display());
