@@ -398,27 +398,50 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(h.borrow_mut().sound_request_ambience_bank(&name))
     })?)?;
 
-    // --- dynamic faction/action/source-music model + reverb/low-pass DSP + audio-mode toggles →
-    // recorded onto the real audio-command log the director/mixer consumes (verb + stringified args =
-    // the config the music FSM/DSP applies). EAX hardware reverb has no portable analog, but the preset
-    // params are real state. ---
-    for name in [
-        "SetTimerUpdateMusic",
-        "SetSourceEnterMusic", "SetSourceExitMusic", "SetSourceMusicTransition",
-        "ClearSourceMusicTransitions", "AddMusicSourcePlaylist", "ClearMusicSourcePlaylist",
-        "RemoveMusicSourcePlaylist", "AddCueToMusicSourcePlaylist", "SetStreamBlockDumping",
-        "SilenceAmbience", "SetMessageFiltering", "DefineReverbPreset", "SetReverbPreset", "SetReverb",
-        "SetLowPassFilterSettings", "SetLowPassFilter", "SetSurvivalMode", "SetVehicleEngineBoost",
-        "SetCinematicMode", "ForceActionTransition", "ClearFadeCategories", "AddFadeCategory",
-        "ClearPitchCategories", "AddPitchCategory", "PitchCategoryActivate", "PitchCategoryDeactivate",
-        "SetSystemPause", "SetPauseFilter", "RegisterReadyCallback",
-        "OverrideUserMusic", "RestoreUserMusic", "_SummonEd",
+    // --- source music, reverb/low-pass DSP, audio-mode toggles → recorded on `sound_cmd`; no mixer
+    // or music director reads the log. ---
+    use super::NO_OP_BODY as NOP;
+    for (name, cfunc) in [
+        ("SetTimerUpdateMusic", 0x005E17A0),
+        ("SetSourceEnterMusic", NOP),
+        ("SetSourceExitMusic", NOP),
+        ("SetSourceMusicTransition", NOP),
+        ("ClearSourceMusicTransitions", NOP),
+        ("AddMusicSourcePlaylist", 0x005E2230),
+        ("ClearMusicSourcePlaylist", 0x005E22D0),
+        ("RemoveMusicSourcePlaylist", 0x005E2340),
+        ("AddCueToMusicSourcePlaylist", 0x005E23C0),
+        ("SetStreamBlockDumping", 0x005E3010),
+        ("SilenceAmbience", 0x005E3080),
+        ("SetMessageFiltering", 0x005E31E0),
+        ("DefineReverbPreset", 0x005E3290),
+        ("SetReverbPreset", 0x005E34C0),
+        ("SetReverb", 0x005E3540),
+        ("SetLowPassFilterSettings", 0x005E35B0),
+        ("SetLowPassFilter", 0x005E3670),
+        ("SetSurvivalMode", 0x005E36E0),
+        ("SetVehicleEngineBoost", 0x005E3770),
+        ("SetCinematicMode", NOP),
+        ("ForceActionTransition", 0x005E3830),
+        ("ClearFadeCategories", 0x005E3900),
+        ("AddFadeCategory", NOP),
+        ("ClearPitchCategories", NOP),
+        ("AddPitchCategory", NOP),
+        ("PitchCategoryActivate", 0x005E3B80),
+        ("PitchCategoryDeactivate", 0x005E3C90),
+        ("SetSystemPause", 0x005E3DF0),
+        ("SetPauseFilter", 0x005E3E70),
+        ("RegisterReadyCallback", 0x005E3EE0),
+        ("OverrideUserMusic", 0x005E4180),
+        ("RestoreUserMusic", 0x005E41C0),
+        ("_SummonEd", NOP),
     ] {
         let h = host.clone();
-        let verb = name;
+        let unported = super::UnportedVerb::new(&format!("Sound.{name}"), cfunc);
         b.real(name, lua.create_function(move |_, args: MultiValue| {
             let sa: Vec<String> = args.iter().map(super::stringify_arg).collect();
-            h.borrow_mut().sound_cmd(verb, sa);
+            let acted = h.borrow_mut().sound_cmd(name, sa);
+            unported.note(acted);
             Ok(())
         })?)?;
     }
