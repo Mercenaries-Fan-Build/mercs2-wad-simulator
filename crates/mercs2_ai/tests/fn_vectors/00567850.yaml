@@ -1,0 +1,13 @@
+name: 00567850
+function: 0x00567850
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - name: obj
+    kind: inout
+    size: 0xc10
+    reg: eax
+    fields: [{name: a0, offset: 0, kind: int, min: 0, max: 3}, {name: a1, offset: 4, kind: int, min: 0, max: 3}, {name: a2, offset: 8, kind: int, min: 0, max: 3}, {name: a3, offset: 12, kind: int, min: 0, max: 3}, {name: a4, offset: 16, kind: int, min: 0, max: 3}, {name: a5, offset: 20, kind: int, min: 0, max: 3}, {name: a6, offset: 24, kind: int, min: 0, max: 3}, {name: a7, offset: 28, kind: int, min: 0, max: 3}, {name: k0, offset: 176, kind: int, min: 0, max: 3}, {name: k1, offset: 256, kind: int, min: 0, max: 3}, {name: k2, offset: 336, kind: int, min: 0, max: 3}, {name: k3, offset: 416, kind: int, min: 0, max: 3}, {name: cnt, offset: 3072, kind: int, min: 0, max: 8, default: 4}]
+  - {name: key, kind: int, reg: esi, min: 0, max: 3}
+capture: ["out:obj"]
+generate: {seed: 11, count: 70, edges: false}
