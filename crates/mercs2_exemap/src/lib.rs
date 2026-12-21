@@ -77,6 +77,7 @@ mod mem;
 pub mod portdiff;
 pub mod portindex;
 pub mod prx;
+pub mod reach;
 pub mod rtti;
 pub mod starts;
 pub mod tables;
