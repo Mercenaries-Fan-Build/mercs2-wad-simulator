@@ -280,6 +280,26 @@ pub fn parse_luareg(text: &str, what: &str) -> Result<Vec<u32>, Error> {
         .collect()
 }
 
+/// `<image>.luareg.tsv`: the dword that holds each row's function, `table + 8 * index + 4` (a `luaL_Reg` is
+/// `{name, function}`), with the function it should hold.
+pub fn parse_luareg_slots(text: &str, what: &str) -> Result<Vec<(u32, u32)>, Error> {
+    let mut lines = text.lines();
+    let header = lines.next().ok_or_else(|| Error::new(format!("{what}: empty")))?;
+    let [ct, ci, cf] = columns(header, &["table", "index", "function"], what)?[..] else { unreachable!() };
+    lines
+        .enumerate()
+        .map(|(i, l)| {
+            let c: Vec<&str> = l.split('\t').collect();
+            let n = i + 2;
+            let (t, x, f) = (cell(&c, ct, what, n)?, cell(&c, ci, what, n)?, cell(&c, cf, what, n)?);
+            let table = hex(t).ok_or_else(|| Error::new(format!("{what} line {n}: table {t:?}")))?;
+            let index: u32 = x.parse().map_err(|_| Error::new(format!("{what} line {n}: index {x:?}")))?;
+            let func = hex(f).ok_or_else(|| Error::new(format!("{what} line {n}: function {f:?}")))?;
+            Ok((table + 8 * index + 4, func))
+        })
+        .collect()
+}
+
 /// A binding lookup of the script links: (lookup name, function), for the rows with status `resolved`;
 /// and how many rows the file has.
 pub fn parse_links(text: &str, what: &str) -> Result<(usize, Vec<(String, u32)>), Error> {
@@ -407,6 +427,8 @@ pub struct Inputs {
     pub roots: Vec<(String, u32)>,
     /// What the image's bytes say: decoded code and the data objects. `None` walks the export alone.
     pub scan: Option<std::rc::Rc<Scan>>,
+    /// The addresses of the dwords of the luareg tables that hold the functions (`table + 8 * index + 4`).
+    pub luareg_slots: BTreeSet<u32>,
 }
 
 /// Why a function is class [`Class::Reached`].
@@ -419,15 +441,27 @@ pub struct Reach {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Class {
     Reached(Reach),
+    /// The luareg table holds it and no other edge reaches it: a script could call it only if something looks
+    /// the binding up at run time.
+    LuaRegistered(Reach),
+    /// Reached only through a [`Class::LuaRegistered`] function (a second walk from that set).
+    BelowLuaRegistered(Reach),
     /// Not reached; the address is held by a vtable slot, a name table or the luareg table.
     AddressTaken(Vec<String>),
     Unreferenced,
 }
 
 impl Class {
+    /// The walk entered it: reached, or reached only through the `lua-registered` functions.
+    pub fn is_walked(&self) -> bool {
+        matches!(self, Class::Reached(_) | Class::LuaRegistered(_) | Class::BelowLuaRegistered(_))
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Class::Reached(_) => "reached",
+            Class::LuaRegistered(_) => "lua-registered",
+            Class::BelowLuaRegistered(_) => "below-lua-registered",
             Class::AddressTaken(_) => "address-taken",
             Class::Unreferenced => "unreferenced",
         }
@@ -441,6 +475,8 @@ pub struct Outcome {
     /// Reached addresses with no function in the export (a slot body or call target Ghidra made no
     /// function at): reached, not walked.
     pub external: BTreeMap<u32, Reach>,
+    /// The same for addresses only the walk from the `lua-registered` functions reaches.
+    pub external_below: BTreeMap<u32, Reach>,
     /// Live vtables: address -> (the function that referred to it).
     pub live_vtables: BTreeMap<u32, u32>,
     /// Class tokens read from a decomp that no rtti class has.
@@ -490,6 +526,9 @@ struct State<'a> {
     /// Live data objects: start -> the function whose operand named the chain's first object.
     live: BTreeMap<u32, u32>,
     eh_funcinfo: usize,
+    /// The second walk (from the luareg functions the first did not reach) is running; the addresses it adds first.
+    phase2: bool,
+    p2: HashSet<u32>,
 }
 
 impl State<'_> {
@@ -508,6 +547,9 @@ impl State<'_> {
         self.seq += 1;
         self.queue.insert((tier, self.seq, va));
         self.pending.insert(va, (tier, self.seq));
+        if self.phase2 && !self.reached.contains_key(&va) && !self.ext.contains_key(&va) {
+            self.p2.insert(va);
+        }
         let r = Reach { root: root.to_string(), via };
         if self.inp.functions.contains_key(&va) {
             self.reached.insert(va, r);
@@ -537,9 +579,10 @@ fn make_live(st: &mut State, sc: &Scan, obj: u32, by: u32, site: u32, root: &str
             let tier = if parent.is_none() { TIER_TABLE } else { TIER_CHAIN };
             let from = parent.map_or(String::new(), |p| format!(" from 0x{p:08x}"));
             if st.inp.functions.contains_key(&v) {
-                let kind = if st.inp.luareg.contains(&v) {
-                    "luareg-table"
-                } else if eh {
+                if st.inp.luareg_slots.contains(&(start + off)) {
+                    continue;
+                }
+                let kind = if eh {
                     "eh-funclet"
                 } else if parent.is_some() {
                     "data-chain"
@@ -606,6 +649,8 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         seq: 0,
         live: BTreeMap::new(),
         eh_funcinfo: 0,
+        phase2: false,
+        p2: HashSet::new(),
     };
     let scan = inp.scan.as_deref();
     for (label, va) in &inp.roots {
@@ -615,7 +660,22 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
         st.add(*va, label, "root".to_string(), TIER_CALL);
     }
 
-    while let Some((_, _, va)) = st.queue.pop_first() {
+    let mut live_first: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut eh_first = 0;
+    loop {
+        let Some((_, _, va)) = st.queue.pop_first() else {
+            if st.phase2 {
+                break;
+            }
+            // The roots' walk is done. A second walk starts from the luareg functions it did not reach.
+            live_first = st.live.clone();
+            eh_first = st.eh_funcinfo;
+            st.phase2 = true;
+            for &f in &inp.luareg {
+                st.add(f, "lua-registered", "lua-registered".to_string(), TIER_CALL);
+            }
+            continue;
+        };
         st.pending.remove(&va);
         st.done.insert(va);
         let Some(root) = st.reached.get(&va).or_else(|| st.ext.get(&va)).map(|r| r.root.clone()) else { continue };
@@ -745,10 +805,12 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
             }
         }
     }
-    let State { mut reached, ext, live, eh_funcinfo, .. } = st;
+    let State { mut reached, ext, p2, .. } = st;
+    let (below_ext, ext): (BTreeMap<u32, Reach>, BTreeMap<u32, Reach>) = ext.into_iter().partition(|(va, _)| p2.contains(va));
     out.external = ext;
-    out.live_objects = live;
-    out.eh_funcinfo = eh_funcinfo;
+    out.external_below = below_ext;
+    out.live_objects = live_first;
+    out.eh_funcinfo = eh_first;
 
     let mut held: HashMap<u32, Vec<String>> = HashMap::new();
     for v in inp.vtables.values() {
@@ -775,7 +837,9 @@ pub fn walk_with(inp: &Inputs, bodies: &mut dyn FnMut(u32) -> Option<Body>) -> O
     }
     for &va in inp.functions.keys() {
         let c = match reached.remove(&va) {
-            Some(r) => Class::Reached(r),
+            Some(r) if !p2.contains(&va) => Class::Reached(r),
+            Some(r) if inp.luareg.contains(&va) => Class::LuaRegistered(r),
+            Some(r) => Class::BelowLuaRegistered(r),
             None => match held.remove(&va) {
                 Some(mut h) => {
                     h.truncate(8);
@@ -972,6 +1036,36 @@ pub fn describe_refs(inp: &Inputs, out: &Outcome, va: u32, patterns: bool) -> St
     }
 }
 
+/// The function an edge came from: the `via 0x…` or `by 0x…` address, else the first address of the `via`.
+fn via_origin(via: &str) -> Option<u32> {
+    let at = via.find(" via 0x").map(|i| i + 5).or_else(|| via.find(" by 0x").map(|i| i + 4)).or_else(|| via.find(" 0x").map(|i| i + 1))?;
+    u32::from_str_radix(via.get(at + 2..at + 10)?, 16).ok()
+}
+
+/// The chain of `via`s from `va` back to a root or to a `lua-registered` seed, nearest first.
+pub fn chain(out: &Outcome, va: u32) -> String {
+    let mut parts = Vec::new();
+    let mut cur = va;
+    for _ in 0..40 {
+        let r = match out.class.get(&cur) {
+            Some(Class::Reached(r) | Class::LuaRegistered(r) | Class::BelowLuaRegistered(r)) => r,
+            _ => match out.external.get(&cur).or_else(|| out.external_below.get(&cur)) {
+                Some(r) => r,
+                None => break,
+            },
+        };
+        parts.push(format!("0x{cur:08x} <- {}", r.via));
+        if r.via == "root" || r.via == "lua-registered" {
+            break;
+        }
+        match via_origin(&r.via) {
+            Some(n) if n != cur => cur = n,
+            _ => break,
+        }
+    }
+    parts.join(" | ")
+}
+
 /// The holes of `hits` (calls above 0) against `out`.
 pub fn holes(inp: &Inputs, out: &Outcome, hits: &BTreeMap<u32, u64>) -> Vec<Hole> {
     let hole_set: BTreeSet<u32> = hits
@@ -987,6 +1081,9 @@ pub fn holes(inp: &Inputs, out: &Outcome, hits: &BTreeMap<u32, u64>) -> Vec<Hole
                 return Hole { va, name: "-".into(), calls, class: None, cause: "not-a-function".into(), what_would_reach_it: "an address with no function in the export: a function Ghidra did not make, or an address inside one".into(), head: true, bytes: describe_refs(inp, out, va, true) };
             };
             let c = &out.class[&va];
+            if matches!(c, Class::LuaRegistered(_) | Class::BelowLuaRegistered(_)) {
+                return Hole { va, name: f.name.clone(), calls, class: Some(c.name()), cause: c.name().to_string(), what_would_reach_it: format!("chain: {}", chain(out, va)), head: true, bytes: describe_refs(inp, out, va, false) };
+            }
             let reached = |c: &u32| matches!(out.class.get(c), Some(Class::Reached(_)));
             let show = |c: &u32| {
                 let cls = out.class.get(c).map_or("not-a-function", |x| x.name());
@@ -1072,7 +1169,7 @@ pub fn residue(inp: &Inputs, out: &Outcome) -> Vec<Residue> {
         }
     }
     let vtable_at: HashSet<u32> = inp.vtables.keys().copied().collect();
-    let reached = |c: &u32| matches!(out.class.get(c), Some(Class::Reached(_)));
+    let reached = |c: &u32| out.class.get(c).is_some_and(Class::is_walked);
     let mut rows = Vec::new();
     for (&va, f) in &inp.functions {
         if reached(&va) {
@@ -1148,7 +1245,7 @@ pub fn frontier(inp: &Inputs, out: &Outcome) -> (Vec<Head>, usize) {
         O(u32),
     }
     let Some(sc) = inp.scan.as_deref() else { return (Vec::new(), 0) };
-    let reached = |c: &u32| matches!(out.class.get(c), Some(Class::Reached(_)));
+    let reached = |c: &u32| out.class.get(c).is_some_and(Class::is_walked);
     let mut edges: HashMap<N, Vec<N>> = HashMap::new();
     let mut has_pred: HashSet<N> = HashSet::new();
     let mut nodes: BTreeSet<N> = BTreeSet::new();
@@ -1284,6 +1381,74 @@ pub fn nofunction_sites(inp: &Inputs, out: &Outcome) -> (SiteCounts, Vec<(u32, u
     (counts, sample)
 }
 
+/// A reached `.text` address the export has no function at, as a candidate start for Ghidra.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeedRow {
+    pub va: u32,
+    pub kind: String,
+    /// The edge that reached it, in full (names the holder and the site).
+    pub via: String,
+    /// The byte before it: `int3`, `nop`, `ret`, `ret imm16` or `other 0x..`.
+    pub preceded: String,
+    /// What the instructions at it end in: `ret`, `jmp`, `invalid` or `long`.
+    pub ends: &'static str,
+    /// The nearest export function before it and the distance; the function whose body it is inside, if any.
+    pub before: String,
+    pub inside: Option<u32>,
+    /// In the start list; else `not_listed` says why.
+    pub listed: bool,
+    pub not_listed: &'static str,
+}
+
+/// The edge kinds whose addresses go in the start list: a call or jump target, a thunk target and the
+/// code-address kinds. `body` addresses are return addresses inside moved bodies; `slot-body` ones are left out
+/// (nothing shows a function start there).
+const SEED_KINDS: [&str; 6] = ["call", "jmp", "thunk", "takes-address-code", "table-code", "data-chain-code"];
+
+/// The seed rows: every reached `.text` address with no export function, with the evidence for it.
+pub fn seeds(inp: &Inputs, out: &Outcome) -> Vec<SeedRow> {
+    let Some(sc) = inp.scan.as_deref() else { return Vec::new() };
+    let mut rows = Vec::new();
+    for (&va, r) in &out.external {
+        if !sc.in_text(va) {
+            continue;
+        }
+        let kind = r.via.split(' ').next().unwrap_or("").to_string();
+        let prev = sc.code.slice(va - 1, 1).and_then(|b| b.first().copied()).unwrap_or(0);
+        let two = sc.code.slice(va - 3, 1).and_then(|b| b.first().copied()).unwrap_or(0);
+        let preceded = match prev {
+            0xcc => "int3".to_string(),
+            0x90 => "nop".to_string(),
+            0xc3 => "ret".to_string(),
+            _ if two == 0xc2 => "ret imm16".to_string(),
+            p => format!("other 0x{p:02x}"),
+        };
+        let ends = sc.linear_end(va);
+        let nearest = inp.functions.range(..va).next_back();
+        let before = nearest.map_or("-".to_string(), |(f, g)| format!("0x{f:08x} +0x{:x}", va - f) + &format!(" (size {})", g.size));
+        let inside = nearest.filter(|(f, g)| va < **f + g.size).map(|(f, _)| *f);
+        let kind_ok = SEED_KINDS.contains(&kind.as_str());
+        let code_kind = kind.ends_with("-code");
+        let not_listed = if !kind_ok {
+            match kind.as_str() {
+                "body" => "body: a return address inside a moved body",
+                "slot-body" => "slot-body: the live Ghidra sample found no instruction at either address",
+                _ => "kind",
+            }
+        } else if !matches!(ends, "ret" | "jmp") {
+            "does not decode to a ret or jmp"
+        } else if code_kind && ends != "ret" {
+            "a code-address kind must end in a ret (both jmp-ending ones sampled had no instruction in Ghidra)"
+        } else if inside.is_some() {
+            "inside an export function"
+        } else {
+            ""
+        };
+        rows.push(SeedRow { va, kind, via: r.via.clone(), preceded, ends, before, inside, listed: not_listed.is_empty(), not_listed });
+    }
+    rows
+}
+
 /// Functions nothing references: no decoded call, jump or operand, no data dword, no occurrence of the
 /// address bytes anywhere in the image, no caller record in the export, and not a root.
 pub fn unreferenced_control(inp: &Inputs, out: &Outcome) -> Vec<u32> {
@@ -1308,7 +1473,7 @@ pub fn to_tsv(
     for (&va, f) in &inp.functions {
         let c = &out.class[&va];
         let (root, via, held) = match c {
-            Class::Reached(r) => (r.root.clone(), r.via.clone(), "-".to_string()),
+            Class::Reached(r) | Class::LuaRegistered(r) | Class::BelowLuaRegistered(r) => (r.root.clone(), r.via.clone(), "-".to_string()),
             Class::AddressTaken(h) => ("-".into(), "-".into(), h.join("; ")),
             Class::Unreferenced => ("-".into(), "-".into(), "-".into()),
         };
@@ -1318,6 +1483,10 @@ pub fn to_tsv(
     for (&va, r) in &out.external {
         let (sys, sub) = system_of(va);
         s.push_str(&format!("0x{va:08x}\t(no function in the export)\treached\t{}\t{}\t{sys}\t{sub}\t{}\t-\t-\n", r.root, r.via, port_of(va)));
+    }
+    for (&va, r) in &out.external_below {
+        let (sys, sub) = system_of(va);
+        s.push_str(&format!("0x{va:08x}\t(no function in the export)\tbelow-lua-registered\t{}\t{}\t{sys}\t{sub}\t{}\t-\t-\n", r.root, r.via, port_of(va)));
     }
     s
 }
@@ -1379,6 +1548,7 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
             luareg: BTreeSet::new(),
             roots: vec![("entry".into(), 0x401000)],
             scan: None,
+            luareg_slots: BTreeSet::new(),
         }
     }
 
@@ -1712,12 +1882,48 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
     }
 
     #[test]
-    fn a_luareg_function_reached_by_a_table_is_labelled_apart() {
-        let mut i = bytes_fixture(&[(0, mov_imm(0x500010))], &[(0x10, 0x401100)], &[0x401000, 0x401100], &[0x401000]);
+    fn a_function_only_the_luareg_table_holds_is_lua_registered() {
+        // The object at 0x500010 holds 0x401100 (a luareg function) and 0x401200 (an ordinary table entry).
+        let mut i = bytes_fixture(&[(0, mov_imm(0x500010))], &[(0x10, 0x401100), (0x14, 0x401200)], &[0x401000, 0x401100, 0x401200], &[0x401000]);
         i.luareg.insert(0x401100);
+        i.luareg_slots.insert(0x500010);
         let o = walk(&i);
-        assert!(reach(&o, 0x401100).via.starts_with("luareg-table 0x00500010+0x0"));
+        match &o.class[&0x401100] {
+            Class::LuaRegistered(r) => assert_eq!(r.via, "lua-registered"),
+            c => panic!("{c:?}"),
+        }
+        assert!(reach(&o, 0x401200).via.starts_with("table 0x00500010+0x4"));
     }
+
+    #[test]
+    fn a_function_only_a_lua_registered_one_leads_to_is_below_it_and_a_hole_lists_the_chain() {
+        // Root 0x401000 names the table and calls 0x401300. 0x401100 (luareg) calls 0x401200 and 0x401300.
+        let mut root = vec![0xb8];
+        root.extend_from_slice(&0x500010u32.to_le_bytes());
+        root.push(0xe8);
+        root.extend_from_slice(&0x401300u32.wrapping_sub(0x401000 + 10).to_le_bytes());
+        root.push(0xc3);
+        let mut reg = vec![0xe8];
+        reg.extend_from_slice(&0x401200u32.wrapping_sub(0x401100 + 5).to_le_bytes());
+        reg.push(0xe8);
+        reg.extend_from_slice(&0x401300u32.wrapping_sub(0x401100 + 10).to_le_bytes());
+        reg.push(0xc3);
+        let mut i = bytes_fixture(&[(0, root), (0x100, reg)], &[(0x10, 0x401100)], &[0x401000, 0x401100, 0x401200, 0x401300], &[0x401000]);
+        i.luareg.insert(0x401100);
+        i.luareg_slots.insert(0x500010);
+        let o = walk(&i);
+        assert!(matches!(o.class[&0x401100], Class::LuaRegistered(_)));
+        match &o.class[&0x401200] {
+            Class::BelowLuaRegistered(r) => assert_eq!(r.via, "call 0x00401100 @0x00401100"),
+            c => panic!("{c:?}"),
+        }
+        assert_eq!(reach(&o, 0x401300).via, "call 0x00401000 @0x00401005", "a function a root's walk reaches stays reached");
+        let hits: BTreeMap<u32, u64> = [(0x401200, 3)].into();
+        let h = holes(&i, &o, &hits);
+        assert_eq!(h[0].cause, "below-lua-registered");
+        assert!(h[0].what_would_reach_it.contains("0x00401200 <- call 0x00401100 @0x00401100 | 0x00401100 <- lua-registered"), "{}", h[0].what_would_reach_it);
+    }
+
 
     #[test]
     fn an_operand_in_a_moved_body_makes_its_object_live() {
@@ -1751,6 +1957,25 @@ msvc\t.?AVBar@@\tBar\t0x00b00000\t0\t0\t0x00401800\t0\n";
         let o = walk(&i);
         assert_eq!(o.external[&0x401100].via, "call 0x00401000 @0x00401000");
         assert_eq!(reach(&o, 0x401200).via, "call 0x00401100 @0x00401100");
+    }
+
+    #[test]
+    fn the_start_list_holds_call_targets_and_code_addresses_that_end_in_a_ret() {
+        // The root calls 0x401100 and names the table at 0x500010 holding 0x401200 (a stub ending in `jmp`) and
+        // 0x401300 (`ret`); both are 16-aligned after a `ret`. 0x401100 is inside no export function.
+        let mut root = call_to(0x401000, 0x401100);
+        root.pop();
+        root.push(0xb8);
+        root.extend_from_slice(&0x500010u32.to_le_bytes());
+        root.push(0xc3);
+        let i = bytes_fixture(&[(0, root), (0x100, vec![0xc3]), (0x1ff, vec![0xc3, 0xe9, 0, 0, 0, 0]), (0x2ff, vec![0xc3, 0xc3])], &[(0x10, 0x401200), (0x14, 0x401300)], &[0x401000], &[0x401000]);
+        let o = walk(&i);
+        let rows = seeds(&i, &o);
+        let by = |va: u32| rows.iter().find(|r| r.va == va).unwrap();
+        assert!(by(0x401100).listed && by(0x401100).kind == "call");
+        assert!(by(0x401300).listed && by(0x401300).kind == "table-code" && by(0x401300).preceded == "ret" && by(0x401300).ends == "ret");
+        assert!(!by(0x401200).listed && by(0x401200).ends == "jmp" && by(0x401200).not_listed.starts_with("a code-address kind must end in a ret"));
+        assert_eq!(by(0x401100).before, "0x00401000 +0x100 (size 16)");
     }
 
     #[test]
