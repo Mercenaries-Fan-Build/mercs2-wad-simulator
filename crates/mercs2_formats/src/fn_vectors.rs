@@ -24,6 +24,9 @@
 //! * `# nan: <cases> | <kind>@0x<address>` the cases that met a place where the emulator is not the processor:
 //!   [`Vectors::marks`] and [`Vectors::is_evidence`] (see [`MarkKind`]). Every spec gets these lines, services or not.
 //!
+//! * `# fpsw: emulator …` a spec that captures `fpsw` gets this line: the x87 status word's exception flags are QEMU's,
+//!   not a processor's (an inexact result does not set the precision flag), so a test must not compare them.
+//!
 //! `<cases>` is a list like `0-3,7`. Only `std`; the file is meant to be read by a test with
 //! `Vectors::parse(include_str!(…))`.
 
