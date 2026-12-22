@@ -1,0 +1,18 @@
+name: "0x6FE900: key has a PhysicsActor owner (0x432740 answers 1)"
+function: 0x006fe900
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Entry: EAX = key. Saves EDI, EDI = EAX (0x6FE901); a key of 0 returns AL = 0 (0x6FE914) without a call; otherwise calls 0x432740 with
+#   EDI = key (`mov eax,edi; jmp 0x4B1131`: the stub stands for it) and returns AL = 1 for a non-zero answer, 0 for zero.
+# The stub answers 1 here, 0 in 006fe900_none.yaml. The result is AL (the callers test AL).
+stubs:
+  - {name: owner, convention: cdecl, args: [{name: edi, reg: edi}], returns: 1, at: 0x00432740}
+args:
+  - {name: key, kind: int, reg: eax}
+capture: ["eax", calls]
+cases:
+  - [0]
+  - [1]
+  - [0xFFFFFFFF]
+generate: {seed: 0x6FE900, count: 20, edges: true}
