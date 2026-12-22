@@ -760,11 +760,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let cbs_pda = cbs.clone();
     // `SetPDAMapModeCallback(owner, true, fn, {ctx})` — 4 args, and the ctx table is retained with the
     // function, which is retail's `{fn, ctx}` pair.
-    b.real("SetPDAMapModeCallback", lua.create_function(move |_, (owner, _on, f, ctx): (Guid, Option<bool>, Option<Function>, Option<Value>)| {
-        if let Some(f) = f {
+    // `FUN_005DB1E0`: the bool picks the slot, false `+0x30` (the satellite update) and true `+0x38` (the end).
+    b.real("SetPDAMapModeCallback", lua.create_function(move |_, (owner, on, f, ctx): (Guid, Option<bool>, Option<Function>, Option<Value>)| {
+        // `0x5DB1E0`: no bool argument, no store.
+        if let (Some(f), Some(on)) = (f, on) {
             let slot = wr(&h, None, |w| slot_of(w, owner.raw()).map(|s| s as u8));
             if let Some(slot) = slot {
-                register_callback(&h, &cbs_pda, CallbackSlot::PdaMapMode(slot), f, super::unpack_ctx(ctx));
+                let which = if on { CallbackSlot::PdaMapMode(slot) } else { CallbackSlot::PdaMapModeUpdate(slot) };
+                register_callback(&h, &cbs_pda, which, f, super::unpack_ctx(ctx));
             }
         }
         Ok(())
@@ -781,7 +784,19 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         Ok(())
     })?)?;
     let h = host.clone();
-    b.real("RequestPDAMapModeExit", lua.create_function(move |_, (owner, _f, _ctx): (Guid, Option<Function>, Option<Value>)| {
+    let cbs_exit = cbs.clone();
+    // `FUN_005DB470`: the call's `{fn, ctx}` is stored in the end slot (`[[player+0x1A8]+0x38]`) and the exit flag
+    // (`+0x48`) set; without a function it does nothing. The mode's update (`FUN_006A8E00`) fires the end slot.
+    b.real("RequestPDAMapModeExit", lua.create_function(move |_, (owner, f, ctx): (Guid, Option<Function>, Option<Value>)| {
+        let Some(f) = f else { return Ok(()) };
+        let active = wr(&h, false, |w| w.roster.by_guid(owner.raw()).is_some_and(|p| p.pda_map.active));
+        if !active {
+            return Ok(());
+        }
+        let slot = wr(&h, None, |w| slot_of(w, owner.raw()).map(|s| s as u8));
+        if let Some(slot) = slot {
+            register_callback(&h, &cbs_exit, CallbackSlot::PdaMapMode(slot), f, super::unpack_ctx(ctx));
+        }
         wm(&h, (), |w| {
             let mut cb = std::mem::take(&mut w.callbacks);
             if let Some(p) = w.roster.by_guid_mut(owner.raw()) { mercs2_player::pda::request_exit(p, &mut cb); }
