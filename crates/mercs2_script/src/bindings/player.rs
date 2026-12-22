@@ -613,7 +613,14 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // Refcounted (`+0x19C`, +1/-1 via `FUN_006A21E0`), not boolean: two enables need two disables.
     b.real("SetScopeEnabled", lua.create_function(move |_, (player, on): (Guid, Option<bool>)| {
         on_player_mut(&h, player, |p| {
-            if on.unwrap_or(true) { p.scope_refcount += 1 } else { p.scope_refcount -= 1 }
+            // 0x6A21E0: enable adds 1 (0x6A21F2), after writing [[+0x1B8]+0x10] = 1 when that object exists (0x6A21EE);
+            // disable subtracts 1 and clamps at 0 (0x6A220D..0x6A2217: SETLE/SUB 1/AND)
+            if on.unwrap_or(true) {
+                println!("[unported] 0x006A21EE SetScopeEnabled: the object at the player's +0x1B8 has no counterpart here, so its +0x10 byte is not set to 1");
+                p.scope_refcount += 1
+            } else {
+                p.scope_refcount = (p.scope_refcount - 1).max(0)
+            }
         });
         Ok(())
     })?)?;
