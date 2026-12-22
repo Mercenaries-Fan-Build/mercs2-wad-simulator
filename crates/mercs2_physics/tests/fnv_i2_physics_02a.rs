@@ -179,11 +179,12 @@ fn surface_rows(text: &str, function: &str, wet: bool) -> [usize; 3] {
 }
 
 /// `0x442290` with the water query answering wet: states 1 (water) and 0 (ground, where the ground is strictly above the
-/// water) and, from a NaN or an equal height, 2 are all in the rows.
+/// water) are in the generated rows, and state 2 (wet, the ground hit, the water at exactly the ground's height) in the
+/// explicit row whose x is the default cell's ground height.
 #[test]
 fn fn_00442290_surface_state_wet() {
     let c = surface_rows(include_str!("fn_vectors/00442290.vec"), "0x00442290", true);
-    assert!(c[SURFACE_WATER as usize] > 20 && c[SURFACE_GROUND as usize] > 5, "states ground {}, water {}, none {}", c[0], c[1], c[2]);
+    assert!(c[SURFACE_WATER as usize] > 20 && c[SURFACE_GROUND as usize] > 5 && c[SURFACE_NONE as usize] > 0, "states ground {}, water {}, none {}", c[0], c[1], c[2]);
 }
 
 /// `0x943CA0` (`FUN_00943ca0`, cdecl `(polyA, polyB, &dir, &faceA, &faceB)`): the nearest face pair of two polytopes' face
