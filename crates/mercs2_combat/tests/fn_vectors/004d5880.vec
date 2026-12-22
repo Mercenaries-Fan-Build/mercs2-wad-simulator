@@ -4,14 +4,14 @@
 # image_layout: pe
 # function: 0x004d5880
 # name: fn_004d5880
-# spec_sha256: ff2bc98a8cf2004d84bb24379a16ab816a55b4b7bc6fbd2e414a935a1df57168
+# spec_sha256: 3e7c8fdeeac0d0b3722a419514706b006ebf5c11a8e46524bfb0f4026be58737
 # convention: cdecl
 # pops: 16
 # fpu_cw: 0x027f
 # mxcsr: 0x1f80
 # args: node:int,rec:out12,health:f32,health2:f32,pass:f32,threshold:f32
 # captures: out:rec
-# cases: 30
+# cases: 33
 # imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model SetLastError=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model msvcr80.dll=library
 # library: msvcr80.dll base=0x6cd00000 size=0x9b000 sha256=3bd97d4115f1c22567d0fe5990d4fc64179c588c1e946ce8a65247cd109e1bb1 pages_not_captured=0 source=dump:chris-jacobs-mid-mission dump_sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
 # services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
@@ -24,7 +24,7 @@
 # via: 11,17,24 | msvcr80.dll!_errnox1
 # via: 11 | msvcr80.dll!floorx1
 # via: 17 | msvcr80.dll!floorx3
-# via: 0-10,12-16,18-29 | msvcr80.dll!floorx4
+# via: 0-10,12-16,18-32 | msvcr80.dll!floorx4
 0	returned	-	11000000,,00000000,00000000,0000003f,0000803e	11000000010001007f3fcdcd
 1	returned	-	11000000,,000080bf,000080bf,0000003f,0000803e	11000000010001007f3fcdcd
 2	returned	-	11000000,,0000003f,0000003f,0000003f,0000803e	11000000010001007f3fcdcd
@@ -55,3 +55,6 @@
 27	returned	-	33000000,,00000000,00000000,0000803f,9a99993e	3300000001000100ff4ccdcd
 28	returned	-	00000000,,00002042,00002042,0000803f,00000000	0000000028002800ff00cdcd
 29	returned	-	ffffff7f,,00002042,00002042,0000003f,0000003f	ffffff7f280028007f03cdcd
+30	returned	-	44000000,,00002841,00004040,0000003f,0000a040	440000000a000a007f79cdcd
+31	returned	-	55000000,,0000c842,00b88847,0000803e,9a99993e	55000000640064003f00cdcd
+32	returned	-	66000000,,0000c842,0000a0c0,0000803e,9a99993e	66000000640064003f00cdcd
