@@ -201,6 +201,8 @@ unsafe extern "C-unwind" fn get_s(_l: *mut lua_State, ud: *mut c_void, size: *mu
 const READER_GETS: u32 = 0x860220;
 const READER_NULL: u32 = 0x860240;
 const READER_EMPTY: u32 = 0x863200;
+/// Poked code (not a stub, so it records no call): writes size 0 and returns a buffer.
+const READER_ZERO: u32 = 0x860270;
 
 /// The vendored side of the recording stubs: what the reader was called with.
 struct RecReader {
@@ -290,16 +292,20 @@ fn port_zio(zc: &ZioCase, call: impl FnOnce(&mut Zio) -> i64) -> ZioOut {
     let buf1 = zc.buf1.clone();
     let buf2 = zc.buf2.clone();
     let mut ls = LoadS { s: buf2.as_ptr(), size: zc.ud_size as usize };
-    let mut rr = RecReader { empty_buffer: zc.reader == READER_EMPTY, calls: Vec::new() };
+    let mut rr = RecReader { empty_buffer: zc.reader == READER_EMPTY || zc.reader == READER_ZERO, calls: Vec::new() };
     let (reader, data): (lua_Reader, *mut c_void) = match zc.reader {
         READER_GETS => (get_s, (&mut ls as *mut LoadS).cast()),
-        READER_NULL | READER_EMPTY => (rec_reader, (&mut rr as *mut RecReader).cast()),
+        READER_NULL | READER_EMPTY | READER_ZERO => (rec_reader, (&mut rr as *mut RecReader).cast()),
         other => panic!("unknown reader {other:#x}"),
     };
     // Neither reader looks at `L`; the recording one notes which it got.
     let l = 0x1234 as *mut lua_State;
     let mut z = Zio { n: zc.n as usize, p: buf1.as_ptr(), reader: Some(reader), data, l };
     let ret = call(&mut z);
+    if zc.reader == READER_ZERO {
+        assert_eq!(rr.calls.len(), 1, "the reader was asked once");
+        rr.calls.clear();
+    }
     ZioOut {
         reader_calls: rr.calls.iter().map(|(got_l, got_data)| (*got_l == l, *got_data == data)).collect(),
         ret,
@@ -650,10 +656,10 @@ fn port_setinput(c: &Case) -> SetInput {
     let buf1 = zc.buf1.clone();
     let buf2 = zc.buf2.clone();
     let mut load = LoadS { s: buf2.as_ptr(), size: zc.ud_size as usize };
-    let mut rr = RecReader { empty_buffer: false, calls: Vec::new() };
+    let mut rr = RecReader { empty_buffer: zc.reader == READER_ZERO, calls: Vec::new() };
     let (reader, data): (lua_Reader, *mut c_void) = match zc.reader {
         READER_GETS => (get_s, (&mut load as *mut LoadS).cast()),
-        READER_NULL => (rec_reader, (&mut rr as *mut RecReader).cast()),
+        READER_NULL | READER_ZERO => (rec_reader, (&mut rr as *mut RecReader).cast()),
         other => panic!("unknown reader {other:#x}"),
     };
     let mut z = Zio { n: zc.n as usize, p: buf1.as_ptr(), reader: Some(reader), data, l: st.0 };
@@ -678,6 +684,10 @@ fn port_setinput(c: &Case) -> SetInput {
         luaX_setinput(st.0, &mut ls, &mut z, source);
         rec.on = false;
         let after = st.total_bytes();
+        if zc.reader == READER_ZERO {
+            assert_eq!(rr.calls.len(), 1, "the reader was asked once");
+            rr.calls.clear();
+        }
         let out = SetInput {
             current: ls.current,
             linenumber: ls.linenumber,
