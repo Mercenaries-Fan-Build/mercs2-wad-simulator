@@ -1,0 +1,28 @@
+name: "hkpCapsuleShape constructor, 0x8A9D00 (FUN_008a9d00): radius at +0x10; vertexA and vertexB copied whole (x, y, z, w) from the two pointers, then their w lanes set to the radius; vtable 0xB5701C at +0"
+function: 0x008a9d00
+convention: thiscall
+pops: 12
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x8A9D00..0x8A9D5F): ecx = this. [esp+4] = arg1 = vertexA pointer, [esp+8] = arg2 = vertexB pointer,
+#   [esp+0xC] = arg3 = radius (f32). FLD radius is kept in st0 across the copies.
+# Writes: [this] = 0xB5701C (vtable); [this+6] word = 1; [this+8] dword = 0; [this+0xC] dword = 6; [this+0x10] = radius (0x8A9D0A);
+#   [this+0x20..0x2C] = vertexA x, y, z, w (copied from arg1), [this+0x30..0x3C] = vertexB x, y, z, w (copied from arg2); then the
+#   final FST/FSTP at 0x8A9D59 and 0x8A9D5C store the radius into [this+0x2C] and [this+0x3C]: the two w lanes are the radius.
+# eax = this on return. ret 0xC pops the three stack arguments.
+# Branches: none (straight line). Every case reaches all of them.
+# FLD of a signalling NaN quiets it (the x87 rule): NaN rows are compared under the signalling-NaN rule (BRIEF_LANE.md).
+args:
+  - {name: self, kind: this, size: 0x40}
+  - {name: va, kind: in, size: 16, fields: [
+      {name: ax, offset: 0, kind: f32, min: -10, max: 10},
+      {name: ay, offset: 4, kind: f32, min: -10, max: 10},
+      {name: az, offset: 8, kind: f32, min: -10, max: 10},
+      {name: aw, offset: 12, kind: f32, min: -10, max: 10}]}
+  - {name: vb, kind: in, size: 16, fields: [
+      {name: bx, offset: 0, kind: f32, min: -10, max: 10},
+      {name: by, offset: 4, kind: f32, min: -10, max: 10},
+      {name: bz, offset: 8, kind: f32, min: -10, max: 10},
+      {name: bw, offset: 12, kind: f32, min: -10, max: 10}]}
+  - {name: radius, kind: f32, min: 0, max: 2}
+capture: [eax, this]
+generate: {seed: 1, count: 200, edges: true}
