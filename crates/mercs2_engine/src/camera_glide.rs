@@ -419,3 +419,69 @@ mod tests {
         }
     }
 }
+
+/// The exe functions this file ports, against the exe's own bytes: each test reads the vectors file
+/// `mercs2_probe fn-vectors` wrote for the function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`) and feeds the same
+/// inputs to the private item that does the function's work (private, so the test lives here).
+#[cfg(test)]
+mod fn_vectors {
+    use super::turn_x;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The signalling-NaN rule (brief, 2026-12-21): the harness's emulator keeps a signalling NaN's bits through `fld m32`,
+    /// where a real x87 quiets it at the load (Intel's manual, INFERRED here). On a row with a signalling-NaN float input
+    /// both sides have their NaN outputs quieted before comparing; every other row compares bit for bit. The NaN sign is
+    /// left to the host by IEEE 754: the exe's indefinite `0xFFC00000` may come out as arm64's `0x7FC00000`, and a NaN
+    /// that propagates an input keeps its payload while the sign of the result may differ (the port's `turn_x` on arm64:
+    /// LLVM rewrites `z * (−t)` as `−(z·t)`, which flips a propagated quiet NaN's sign; row 39 of `0042c150.vec`).
+    /// Both pairs are accepted when the payloads (the 23 mantissa bits) agree; a value, or a NaN of another payload, is exact.
+    fn same_float(rust: f32, exe_bits: u32, snan: bool) -> bool {
+        let (r, e) = if snan {
+            let q = |b: u32| if b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 { b | 0x0040_0000 } else { b };
+            (q(rust.to_bits()), q(exe_bits))
+        } else {
+            (rust.to_bits(), exe_bits)
+        };
+        let nan = |b: u32| b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0;
+        r == e || (nan(r) && nan(e) && r & 0x007F_FFFF == e & 0x007F_FFFF)
+    }
+
+    /// `0x42C150`, the vector turned about X by the sine table (`turn_x`, `table_sin_cos`): `[eax] = v.x`,
+    /// `[eax+4] = y·cos + z·sin`, `[eax+8] = z·cos − y·sin`, with `i = trunc(8192/2π · angle + 0.5)`, `sin = table[i & 0x1FFF]`,
+    /// `cos = −0 − table[(i − 0x800) & 0x1FFF]`. The vectors cover the index wrap (large angles), NaN and infinity.
+    #[test]
+    fn fn_0042c150_turn_x() {
+        let v = load(include_str!("../tests/fn_vectors/0042c150.vec"), "0x0042c150");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (371, 0));
+        for c in ok {
+            let (vin, angle) = (&c.inputs[1], c.input_f32(2));
+            let vec = [f32::from_bits(word(vin, 0)), f32::from_bits(word(vin, 4)), f32::from_bits(word(vin, 8))];
+            let snan = [word(vin, 0), word(vin, 4), word(vin, 8), angle.to_bits()].into_iter().any(is_snan);
+            let got = turn_x(vec, angle);
+            let out = &c.outputs[0];
+            for (i, g) in got.iter().enumerate() {
+                assert!(same_float(*g, word(out, 4 * i), snan), "case {} component {i}: rust {:#010x} exe {:#010x}", c.index, g.to_bits(), word(out, 4 * i));
+            }
+        }
+    }
+}
