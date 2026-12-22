@@ -1353,6 +1353,494 @@ fn decode_delta(blob: &[u8], obj: usize, duration: f32, n_tt: usize, n_ft: usize
     Ok(WaveletDecoded { duration, n_tt, n_poses, dofs: DofClip::new(blob, masks, n_tt, db + sd_idx, block_size, values)? })
 }
 
+/// The fields of a `hkaInterleavedUncompressedAnimation` its samplers read (offsets from the object).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InterleavedHeader {
+    /// `+0x0C`, the clip length in seconds.
+    pub duration: f32,
+    /// `+0x10`, `m_numberOfTransformTracks`.
+    pub num_transform_tracks: i32,
+    /// `+0x14`, `m_numberOfFloatTracks`.
+    pub num_float_tracks: i32,
+    /// `+0x24`, the address of the transforms array.
+    pub transforms: u32,
+    /// `+0x28`, the number of `hkQsTransform`s in it.
+    pub transform_count: i32,
+    /// `+0x2C`, the address of the floats array.
+    pub floats: u32,
+    /// `+0x30`, the number of floats in it.
+    pub float_count: i32,
+}
+
+/// What FUN_009f11b0 writes into its structure: `+4` is 0x40; `+0xC` and `+0x10` the frame's
+/// transforms (address and byte size, two frames' worth) when there are transform tracks; then the
+/// floats part (the aligned address of the frame's floats, the rounded size and the low four bits
+/// of the address as a byte) after the transforms part, or at `+0xC` when there are none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterleavedPoseSpans {
+    pub header_size: u32,
+    pub transforms: Option<(u32, u32)>,
+    pub floats: Option<DeltaBlockSpan>,
+}
+
+/// One track of the sampler FUN_009f1270 writes: twelve floats (the `hkQsTransform`'s three vectors
+/// with their `w` lanes).
+pub type TrackLanes = [f32; 12];
+
+/// The blend FUN_009f1270 makes of one track of two frames at `frac`, with `w = f32(1 - frac)`:
+/// every translation and scale lane `f32(a·w + b·frac)` (the `w` lanes too), the rotation as
+/// [`blend_interleaved`] does (the `frac` negated when the dot product is below zero, each lane
+/// `f32(a·w + f32(b·frac))`), then [`normalize_sse`] (0x9F1522).
+fn blend_track_lanes(a: &TrackLanes, b: &TrackLanes, frac: f32) -> TrackLanes {
+    let w = f64::from((1.0 - f64::from(frac)) as f32);
+    let f = f64::from(frac);
+    let lin = |k: usize| (f64::from(a[k]) * w + f64::from(b[k]) * f) as f32;
+    let (ra, rb) = ([4, 5, 6, 7].map(|k| f64::from(a[k])), [4, 5, 6, 7].map(|k| f64::from(b[k])));
+    let dot = (((ra[0] * rb[0] + ra[1] * rb[1]) + ra[2] * rb[2]) + ra[3] * rb[3]) as f32;
+    let fw = f64::from(if dot < 0.0 { -frac } else { frac });
+    let rot = normalize_sse([0, 1, 2, 3].map(|k| (ra[k] * w + f64::from((rb[k] * fw) as f32)) as f32));
+    [lin(0), lin(1), lin(2), lin(3), rot[0], rot[1], rot[2], rot[3], lin(8), lin(9), lin(10), lin(11)]
+}
+
+impl InterleavedHeader {
+    /// FUN_009f0f80, the number of frames (the animation's vtable slot 7, which FUN_009f0ee0 calls):
+    /// the transform count divided by the transform tracks, or, with no transform tracks, the float
+    /// count divided by the float tracks (signed `idiv`). `None` where it faults.
+    pub fn frame_count(&self) -> Option<i32> {
+        if self.num_transform_tracks != 0 {
+            self.transform_count.checked_div(self.num_transform_tracks)
+        } else {
+            self.float_count.checked_div(self.num_float_tracks)
+        }
+    }
+
+    /// The frame and fraction of `time` ([`frame_and_frac`] over [`Self::frame_count`]).
+    fn frame_at(&self, time: f32) -> Option<(u32, f32)> {
+        Some(frame_and_frac(time, self.duration, self.frame_count()? as u32))
+    }
+
+    /// FUN_009f11b0, where the samples for `time` lie: see [`InterleavedPoseSpans`]. The exe also
+    /// writes the object's address at `+0` of the structure. `None` where [`Self::frame_count`] faults.
+    pub fn pose_spans(&self, time: f32) -> Option<InterleavedPoseSpans> {
+        let (frame, _) = self.frame_at(time)?;
+        let frame = frame as i32;
+        let mut transforms = None;
+        if self.num_transform_tracks > 0 {
+            transforms = Some((
+                self.num_transform_tracks.wrapping_mul(frame).wrapping_mul(0x30).wrapping_add(self.transforms as i32) as u32,
+                (self.num_transform_tracks.wrapping_mul(0x60)) as u32,
+            ));
+        }
+        let mut floats = None;
+        if self.num_float_tracks > 0 {
+            let at = self.floats.wrapping_add((self.num_float_tracks.wrapping_mul(frame).wrapping_mul(4)) as u32);
+            let low = (at & 0xF) as u8;
+            floats = Some(DeltaBlockSpan {
+                start: at & !0xF,
+                size: u32::from(low).wrapping_add(0xF).wrapping_add((self.num_float_tracks as u32).wrapping_mul(8)) & !0xF,
+                misalignment: low,
+            });
+        }
+        Some(InterleavedPoseSpans { header_size: 0x40, transforms, floats })
+    }
+
+    /// FUN_009f0fd0, the float tracks named by the first `count` of `indices` blended between the two
+    /// frames of `time`: `out[i] = f32(v0·w + v1·frac)` with `w = f32(1 - frac)`, `v0` the track's value
+    /// in the frame and `v1` in the next. An index below 0 or at or above the float track count leaves
+    /// `out[i]` as it is. `floats` is the array at `+0x2C`. `None` where the exe reads or writes past
+    /// its buffers (or [`Self::frame_count`] faults).
+    pub fn sample_floats(&self, floats: &[f32], time: f32, indices: &[i16], count: u32, out: &mut [f32]) -> Option<()> {
+        let (frame, frac) = self.frame_at(time)?;
+        let w = f64::from((1.0 - f64::from(frac)) as f32);
+        let f = f64::from(frac);
+        let n = self.num_float_tracks;
+        for i in 0..count as usize {
+            let track = i32::from(*indices.get(i)?);
+            if track < 0 || track >= n {
+                continue;
+            }
+            // 32-bit address arithmetic: the element index wraps, and so does its byte offset
+            let at = n.wrapping_mul(frame as i32).wrapping_add(track);
+            let float_at = |e: i32| ((e as u32).wrapping_mul(4) / 4) as usize;
+            let v1 = *floats.get(float_at(at.wrapping_add(n)))?;
+            let v0 = *floats.get(float_at(at))?;
+            *out.get_mut(i)? = (f64::from(v0) * w + f64::from(v1) * f) as f32;
+        }
+        Some(())
+    }
+
+    /// FUN_009f1270, the transform tracks named by the first `count` of `indices` blended between the
+    /// two frames of `time` ([`blend_track_lanes`]), written to `out[i]`. An index below 0 or at or above
+    /// the transform track count leaves `out[i]` as it is. `transforms` is the array at `+0x24`, as floats. `None`
+    /// where the exe reads or writes past its buffers (or [`Self::frame_count`] faults).
+    pub fn sample_tracks(&self, transforms: &[f32], time: f32, indices: &[i16], count: u32, out: &mut [TrackLanes]) -> Option<()> {
+        let (frame, frac) = self.frame_at(time)?;
+        let n = self.num_transform_tracks;
+        for i in 0..count as usize {
+            let track = i32::from(*indices.get(i)?);
+            if track < 0 || track >= n {
+                continue;
+            }
+            // 32-bit address arithmetic: the element index wraps, and so does its byte offset (0x30 each)
+            let at = n.wrapping_mul(frame as i32).wrapping_add(track);
+            let lanes_at = |e: i32| -> Option<TrackLanes> {
+                let first = ((e as u32).wrapping_mul(0x30) / 4) as usize;
+                transforms.get(first..first.checked_add(12)?)?.try_into().ok()
+            };
+            let b = lanes_at(at.wrapping_add(n))?;
+            let a = lanes_at(at)?;
+            *out.get_mut(i)? = blend_track_lanes(&a, &b, frac);
+        }
+        Some(())
+    }
+}
+
+/// FUN_009f1190, how many parts a pose of an interleaved animation has: the header, plus one for
+/// transform tracks (`m_numberOfTransformTracks`, +0x10) when there are any, plus one for float
+/// tracks (+0x14) when there are any.
+pub fn interleaved_pose_part_count(num_transform_tracks: i32, num_float_tracks: i32) -> u32 {
+    1 + u32::from(num_transform_tracks > 0) + u32::from(num_float_tracks > 0)
+}
+
+/// FUN_009f1250, the byte size of one pose of an interleaved animation: `0x40` for the header,
+/// `0x60` per transform track and the float tracks' 4-byte values at 8 bytes each plus 0x1F, rounded
+/// down to 16: `((numFloatTracks * 8 + 0x1F) & !0xF) + numTransformTracks * 0x60 + 0x40`
+/// (32-bit wrapping).
+pub fn interleaved_pose_size(num_transform_tracks: u32, num_float_tracks: u32) -> u32 {
+    (num_float_tracks.wrapping_mul(8).wrapping_add(0x1F) & !0xF)
+        .wrapping_add(num_transform_tracks.wrapping_mul(0x60))
+        .wrapping_add(0x40)
+}
+
+/// The fields of a `hkaDeltaCompressedSkeletalAnimation` that locate its blocks in the data buffer
+/// (offsets from the object).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeltaBlockLayout {
+    /// `+0x24`, the number of poses.
+    pub num_poses: u32,
+    /// `+0x28`, the poses in one block.
+    pub block_size: u32,
+    /// `+0x40`, the offset of the quantized data in the data buffer.
+    pub quant_idx: u32,
+    /// `+0x58`, the byte size of a block.
+    pub total_block_size: u32,
+    /// `+0x5C`, the byte size of the last block.
+    pub last_block_size: u32,
+    /// `+0x60`, the address of the data buffer.
+    pub data: u32,
+}
+
+/// Where a block sits: a 16-byte aligned start, the rounded size and how far the block's own start
+/// lies past the aligned one (the three values FUN_009f1f00 writes at `+0`, `+4` and the byte at `+8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeltaBlockSpan {
+    pub start: u32,
+    pub size: u32,
+    pub misalignment: u8,
+}
+
+impl DeltaBlockLayout {
+    /// FUN_009f1f00, block `index` of `count`: the block starts at
+    /// `totalBlockSize * index + data + quantIdx`; the span starts at that rounded down to 16 with
+    /// the low four bits as the misalignment, and is `misalignment + size + 15` rounded down to 16 long,
+    /// `size` being the last block's size for the last index and the full block's otherwise.
+    pub fn block_span(&self, index: u32, count: u32) -> DeltaBlockSpan {
+        let at = self.total_block_size.wrapping_mul(index).wrapping_add(self.data).wrapping_add(self.quant_idx);
+        let misalignment = (at & 0xF) as u8;
+        let size = if index == count.wrapping_sub(1) { self.last_block_size } else { self.total_block_size };
+        DeltaBlockSpan {
+            start: at & !0xF,
+            size: u32::from(misalignment).wrapping_add(size).wrapping_add(0xF) & !0xF,
+            misalignment,
+        }
+    }
+
+    /// The signed `(numPoses - 1 + blockSize) / blockSize` of FUN_009f1f60 and FUN_009f1ff0: the
+    /// number of blocks. `None` where `idiv` faults (block size 0, or the quotient overflows).
+    fn block_count(&self) -> Option<u32> {
+        let n = (self.num_poses as i32).wrapping_sub(1).wrapping_add(self.block_size as i32);
+        n.checked_div(self.block_size as i32).map(|q| q as u32)
+    }
+
+    /// FUN_009f1ec0, the number of blocks a sample at `time` reads: 4 when its frame is the last of its
+    /// block, else 3. `None` where `div` by the block size faults.
+    pub fn blocks_read_at(&self, time: f32, duration: f32) -> Option<u32> {
+        let (frame, _) = frame_and_frac(time, duration, self.num_poses);
+        let rem = frame.checked_rem(self.block_size)?;
+        Some(if rem.wrapping_add(1) != self.block_size { 3 } else { 4 })
+    }
+
+    /// FUN_009f1ff0, the largest buffer a sample of any frame needs: for every block, the object header
+    /// (0x70), the quantized-data offset rounded up to 16, the block's span and, but for the last
+    /// block, the next block's span; the largest as a signed 32-bit value. 0 for no blocks, `None` where
+    /// the block count's `idiv` faults.
+    pub fn max_sample_buffer(&self) -> Option<i32> {
+        let count = self.block_count()?;
+        let quant = self.quant_idx.wrapping_add(0xF) & !0xF;
+        let mut max = 0i32;
+        let mut index = 0u32;
+        while index < count {
+            let mut total = (self.block_span(index, count).size.wrapping_add(quant).wrapping_add(0x70)) as i32;
+            if index < count.wrapping_sub(1) {
+                total = total.wrapping_add(self.block_span(index + 1, count).size as i32);
+            }
+            if total > max {
+                max = total;
+            }
+            index += 1;
+        }
+        Some(max)
+    }
+
+    /// FUN_009f1f60, what a sample at `time` reads: the data buffer and the quantized-data offset
+    /// rounded up to 16, the span of the block of its frame (`frame / blockSize`) and, when `mode` is
+    /// 4, of the block after it (wrapping at the block count). `None` where a division faults. The
+    /// exe also writes the object's address at `+0` and 0x70 at `+4` of the structure.
+    pub fn sample_spans(&self, time: f32, duration: f32, mode: u32) -> Option<DeltaSampleSpans> {
+        let (frame, _) = frame_and_frac(time, duration, self.num_poses);
+        let index = frame.checked_div(self.block_size)?;
+        let count = self.block_count()?;
+        let first = self.block_span(index, count);
+        let second = if mode == 4 { Some(self.block_span(index.wrapping_add(1).checked_rem(count)?, count)) } else { None };
+        Some(DeltaSampleSpans {
+            header_size: 0x70,
+            data: self.data,
+            quant_start: self.quant_idx.wrapping_add(0xF) & !0xF,
+            first,
+            second,
+        })
+    }
+}
+
+/// The structure FUN_009f1f60 fills: `+4` 0x70, `+0xC` the data buffer, `+0x10` the aligned
+/// quantized-data offset, `+0x18` the first block's span, `+0x24` the second's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeltaSampleSpans {
+    pub header_size: u32,
+    pub data: u32,
+    pub quant_start: u32,
+    pub first: DeltaBlockSpan,
+    pub second: Option<DeltaBlockSpan>,
+}
+
+/// FUN_009f2660, `count` identity `hkQsTransform`s of 12 floats each (translation `0 0 0 0`, rotation
+/// `0 0 0 1`, scale `1 1 1 1`) written to `dst`, as far as `dst` goes.
+pub fn fill_identity_transforms(dst: &mut [[f32; 12]], count: u32) {
+    const IDENTITY: [f32; 12] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    for slot in dst.iter_mut().take(count as usize) {
+        *slot = IDENTITY;
+    }
+}
+
+/// What FUN_009fadb0 works out about a wavelet or delta animation's static masks (the `int[14]` it
+/// fills; the offset of each field is in its doc).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MaskCounts {
+    /// `+0x00`, `3 * tracks - identityPos - dynamicPos`: static position floats.
+    pub static_pos: i32,
+    /// `+0x04`, `4 * tracks - dynamicRot - identityRot`: static rotation floats.
+    pub static_rot: i32,
+    /// `+0x08`, `3 * tracks - identityScale - dynamicScale`: static scale floats.
+    pub static_scale: i32,
+    /// `+0x0C`, `floatTracks - dynamicFloats`: static float-track values.
+    pub static_float: i32,
+    /// `+0x10`, 3 per track whose position group is the identity (`mask & 3 == 2`).
+    pub identity_pos: i32,
+    /// `+0x14`, 4 per track whose rotation group is the identity (`mask & 0xC == 8`).
+    pub identity_rot: i32,
+    /// `+0x18`, 3 per track whose scale group is the identity (`mask & 0x30 == 0x20`).
+    pub identity_scale: i32,
+    /// `+0x1C`, set bits 8, 7, 6 over the masks (FUN_009fa770).
+    pub dynamic_pos: i32,
+    /// `+0x20`, set bits 12, 11, 10, 9 over the masks (FUN_009fa770).
+    pub dynamic_rot: i32,
+    /// `+0x24`, set bits 15, 14, 13 over the masks (FUN_009fa770).
+    pub dynamic_scale: i32,
+    /// `+0x28`, float tracks whose mask is 0 (FUN_009fa810).
+    pub dynamic_floats: i32,
+    /// `+0x2C`, `10 * tracks`.
+    pub slots: u32,
+    /// `+0x30`, the float track count.
+    pub float_tracks: u32,
+    /// `+0x34`, `(floatTracks + slots) / (the four dynamic counts' sum)` as a float, 0 when the sum is 0.
+    pub ratio: f32,
+}
+
+/// FUN_009fa770, the dynamic position, rotation and scale DOF counts of `masks`: the set bits 8, 7, 6
+/// (position), 12, 11, 10, 9 (rotation) and 15, 14, 13 (scale) of each, summed. `None` where `masks`
+/// has fewer than `n` entries (the exe reads past its buffer).
+pub fn mask_dynamic_counts(masks: &[u16], n: u32) -> Option<[i32; 3]> {
+    let mut pos = 0i32;
+    let mut rot = 0i32;
+    let mut scale = 0i32;
+    for i in 0..n as usize {
+        let m = u32::from(*masks.get(i)?);
+        pos = pos.wrapping_add((((m >> 8) & 1) + ((m >> 7) & 1) + ((m >> 6) & 1)) as i32);
+        rot = rot.wrapping_add(((m >> 12) & 1) as i32 + ((m >> 11) & 1) as i32 + ((m >> 10) & 1) as i32 + ((m >> 9) & 1) as i32);
+        scale = scale.wrapping_add((m >> 15) as i32 + ((m >> 14) & 1) as i32 + ((m >> 13) & 1) as i32);
+    }
+    Some([pos, rot, scale])
+}
+
+/// FUN_009fa810, [`mask_dynamic_counts`] of the first `n` masks and the number of the `float_tracks`
+/// masks after them that are 0. `None` where `masks` has fewer than `n + float_tracks` entries.
+pub fn mask_dynamic_counts_with_floats(masks: &[u16], n: u32, float_tracks: u32) -> Option<([i32; 3], i32)> {
+    let counts = mask_dynamic_counts(masks, n)?;
+    let mut zero = 0i32;
+    for i in n as usize..n.wrapping_add(float_tracks) as usize {
+        if *masks.get(i)? == 0 {
+            zero = zero.wrapping_add(1);
+        }
+    }
+    Some((counts, zero))
+}
+
+/// The text at 0xBA8848 the evaluation key is checked against.
+pub const EVAL_KEY_TEXT: &[u8] = b"CLIENT.PhAn.Pandemic_CentralTechAndTools";
+
+/// The eight words at 0xB6B84C the evaluation key is checked against.
+pub const EVAL_KEY_TABLE: [u32; 8] =
+    [0x54EF_E34A, 0x6E45_3245, 0x3226_9FE2, 0x3641_E1EF, 0x159A_9FB2, 0x4F2A_6A81, 0xE227_FEC2, 0x3274_9123];
+
+/// FUN_009fdc80, the Havok evaluation-key check: the text after [`EVAL_KEY_TEXT`]'s second `.` is
+/// hashed (`h = h * 23 + c` over its characters after the first, then the terminator, `c` a signed
+/// byte), and each table word `t` is tried against `key`. With the key's top bit clear a word matches
+/// when `((h ^ t) & 0x7FFFFFFF) == key`. With it set (`now` is FUN_00A06220, the time) a word matches
+/// when `e = (key & 0x7FFFFFFF) ^ t` has `now < e < now + 0x209A5AD` (signed). A match sets the flag
+/// at 0xE76F04, which `flag` is on entry and the result is on return. When the flag is still clear at
+/// the end the exe reports through FUN_0088F440, which is not ported: that is logged once.
+pub fn evaluation_key_check(mut flag: u8, key: u32, mut now: impl FnMut() -> i32) -> u8 {
+    let text = EVAL_KEY_TEXT;
+    let after_second_dot = text
+        .iter()
+        .position(|&c| c == b'.')
+        .and_then(|first| text[first + 1..].iter().position(|&c| c == b'.').map(|second| first + 1 + second + 1));
+    let Some(start) = after_second_dot else {
+        eprintln!("[unported] 0x0088f440 Havok animation evaluation key report");
+        return flag;
+    };
+    let tail = &text[start..];
+    let mut hash = 0i32;
+    if !tail.is_empty() {
+        for &c in tail[1..].iter().chain(std::iter::once(&0u8)) {
+            hash = hash.wrapping_mul(23).wrapping_add(i32::from(c as i8));
+        }
+    }
+    for &word in &EVAL_KEY_TABLE {
+        if key & 0x8000_0000 != 0 {
+            let e = ((key & 0x7FFF_FFFF) ^ word) as i32;
+            let t = now();
+            if e > t && e.wrapping_sub(t) < 0x209_A5AD {
+                flag = 1;
+            }
+        } else if key == ((hash as u32 ^ word) & 0x7FFF_FFFF) {
+            flag = 1;
+        }
+    }
+    if flag == 0 {
+        eprintln!("[unported] 0x0088f440 Havok animation evaluation key report");
+    }
+    flag
+}
+
+/// FUN_009fadb0, [`MaskCounts`] of `n` transform tracks' masks and `float_tracks` float tracks'
+/// (the masks array holds the transform tracks' first). `None` where `masks` is shorter than
+/// `n + float_tracks`. The unsigned fix-ups add the float at 0xBEA950 (`0x4F800000`, 2^32), so the
+/// unsigned value converts exactly.
+pub fn mask_counts(masks: &[u16], n: u32, float_tracks: u32) -> Option<MaskCounts> {
+    let (mut identity_pos, mut identity_rot, mut identity_scale) = (0i32, 0i32, 0i32);
+    for i in 0..n as usize {
+        let low = *masks.get(i)? as u8;
+        if low & 3 == 2 {
+            identity_pos = identity_pos.wrapping_add(3);
+        }
+        if low & 0xC == 8 {
+            identity_rot = identity_rot.wrapping_add(4);
+        }
+        if low & 0x30 == 0x20 {
+            identity_scale = identity_scale.wrapping_add(3);
+        }
+    }
+    let ([dynamic_pos, dynamic_rot, dynamic_scale], dynamic_floats) = mask_dynamic_counts_with_floats(masks, n, float_tracks)?;
+    let n3 = (n as i32).wrapping_mul(3);
+    let slots = n.wrapping_mul(10);
+    let sum = dynamic_floats.wrapping_add(dynamic_scale).wrapping_add(dynamic_rot).wrapping_add(dynamic_pos);
+    // x87 at the game's 53-bit precision control: the unsigned operands convert exactly and the
+    // quotient is rounded as an f64 division, then stored as a float (0x9FAE98, 0x9FAE9B).
+    let ratio = if sum != 0 { (f64::from(float_tracks.wrapping_add(slots)) / f64::from(sum as u32)) as f32 } else { 0.0 };
+    Some(MaskCounts {
+        static_pos: n3.wrapping_sub(identity_pos).wrapping_sub(dynamic_pos),
+        static_rot: (n as i32).wrapping_mul(4).wrapping_sub(dynamic_rot).wrapping_sub(identity_rot),
+        static_scale: n3.wrapping_sub(identity_scale).wrapping_sub(dynamic_scale),
+        static_float: (float_tracks as i32).wrapping_sub(dynamic_floats),
+        identity_pos,
+        identity_rot,
+        identity_scale,
+        dynamic_pos,
+        dynamic_rot,
+        dynamic_scale,
+        dynamic_floats,
+        slots,
+        float_tracks,
+        ratio,
+    })
+}
+
+/// The fields of a `hkaDeltaCompressedSkeletalAnimation` FUN_009f2220 reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeltaSwapObject {
+    /// `+0x10`, the transform track count.
+    pub num_transform_tracks: i32,
+    /// `+0x14`, the float track count.
+    pub num_float_tracks: i32,
+    /// `+0x34`, the offset table's offset in the data buffer.
+    pub offset_idx: u32,
+    /// `+0x38`, the scale table's offset.
+    pub scale_idx: u32,
+    /// `+0x48`, the static masks' offset; the swap runs only for 4.
+    pub static_mask_idx: i32,
+    /// `+0x50`, the static DOFs' offset.
+    pub static_dofs_idx: u32,
+}
+
+fn swap_u32_at(data: &mut [u8], at: usize) -> Option<()> {
+    data.get_mut(at..at.checked_add(4)?)?.reverse();
+    Some(())
+}
+
+/// FUN_009f2220, the byte swap of a delta animation's data buffer after load, in place. When the
+/// static-mask offset is 4 and the buffer's first byte is not 0: the `numTransformTracks` 16-bit masks
+/// at `+4` are swapped; with the counts of [`mask_counts`] over them, the static DOF floats (static
+/// position, rotation and scale counts, from `staticDofsIdx`) and then the offset and scale tables
+/// (dynamic position, rotation and scale counts, from `offsetIdx` and `scaleIdx`, element by element
+/// in turn) are swapped as 32-bit words. Returns `None` where the exe reads or writes past `data`.
+pub fn delta_endian_swap(obj: &DeltaSwapObject, data: &mut [u8]) -> Option<()> {
+    if obj.static_mask_idx != 4 || *data.first()? == 0 {
+        return Some(());
+    }
+    for i in 0..obj.num_transform_tracks.max(0) as usize {
+        data.get_mut(4 + 2 * i..6 + 2 * i)?.reverse();
+    }
+    let total = (obj.num_transform_tracks.max(0) as usize).checked_add(obj.num_float_tracks.max(0) as usize)?;
+    let masks: Vec<u16> = (0..total)
+        .map(|i| data.get(4 + 2 * i..6 + 2 * i).map(|b| u16::from_le_bytes([b[0], b[1]])))
+        .collect::<Option<_>>()?;
+    let counts = mask_counts(&masks, obj.num_transform_tracks as u32, obj.num_float_tracks as u32)?;
+    let statics = counts.static_pos.wrapping_add(counts.static_rot).wrapping_add(counts.static_scale);
+    for k in 0..statics.max(0) as usize {
+        swap_u32_at(data, (obj.static_dofs_idx as usize).checked_add(4 * k)?)?;
+    }
+    let dynamics = counts.dynamic_pos.wrapping_add(counts.dynamic_rot).wrapping_add(counts.dynamic_scale);
+    if dynamics < 0 {
+        return None;
+    }
+    for k in 0..dynamics as usize {
+        swap_u32_at(data, (obj.offset_idx as usize).checked_add(4 * k)?)?;
+        swap_u32_at(data, (obj.scale_idx as usize).checked_add(4 * k)?)?;
+    }
+    Some(())
+}
+
 /// The bytes an animation's `sampleTracks` reads: the wavelet object's data buffer (`+0x58` pointer,
 /// `+0x5C` byte count), the delta object's (`+0x60`, `+0x64`), or the interleaved object's transforms
 /// (`+0x24` pointer, `+0x28` count of 48-byte `hkQsTransform`s). The serialized buffer follows the
