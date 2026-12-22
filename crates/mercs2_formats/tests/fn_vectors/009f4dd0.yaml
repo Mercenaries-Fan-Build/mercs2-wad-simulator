@@ -1,0 +1,32 @@
+# Written by hand: the wavelet twin of 0x9F1F60 (FUN_009f0ee0 calls the real vtable 0x00B6AEFC slot 7 = 0x9F4D10 `mov eax,[ecx+0x24]`).
+# Reads: ecx = the wavelet animation object: [+0x00] vtable, [+0x0C] duration f32, [+0x24] numPoses, [+0x28] blockSize (DIV
+# 0x9F4E14: 0 faults), [+0x4C] blockCount (DIV 0x9F4E31 for mode 4: 0 faults), [+0x48] 0, [+0x50] quantIdx, [+0x54] end,
+# [+0x58] the address of `tbl`, the u32 block table that FUN_009f4d70 reads; stack s0 = time f32, s1 = out pointer, s2 = mode (ret 0xC).
+# Writes out: [+0x00] = the object's address (the test takes it from the vectors), [+0x04] = 0x60, [+0x0C] = [+0x58],
+# [+0x10] = (quantIdx + 15) & ~15, [+0x18..] = FUN_009f4d70(frame / blockSize, out+0x18), and when mode == 4 [+0x24..] =
+# FUN_009f4d70((frame / blockSize + 1) % blockCount, out+0x24). The words at +0x08, +0x14 and the bytes not written stay 0xCD.
+# Branches: mode == 4 (0x9F4E25 falls through) and not (jumps to 0x9F4E40): explicit cases 1 and 2; faults: blockSize 0 (case 3)
+# and mode 4 with blockCount 0 (case 4).
+# The table holds 16 u32; frame / blockSize and blockCount are bounded so every table read stays inside it.
+function: 0x009f4dd0
+name: fn_009f4dd0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: vt, offset: 0, kind: int, default: 0x00b6aefc, min: 0x00b6aefc, max: 0x00b6aefc, edges: none}, {name: dur, offset: 12, kind: f32, default: 2.0, min: 0.5, max: 4}, {name: np, offset: 36, kind: int, default: 10, min: 0, max: 14, edges: bounded}, {name: bs, offset: 40, kind: int, default: 4, min: 0, max: 14, edges: bounded}, {name: tab, offset: 0x48, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: cnt, offset: 0x4c, kind: int, min: 0, max: 7, default: 3, edges: bounded}, {name: quant, offset: 0x50, kind: int, default: 0x13}, {name: end, offset: 0x54, kind: int, default: 0x300}, {name: data, offset: 0x58, kind: ptr, to: tbl}]}
+  - {name: tbl, kind: heap, size: 0x40}
+  - {name: time, kind: f32, min: -1, max: 5, default: 1.0}
+  - {name: out, kind: out, size: 0x40}
+  - {name: mode, kind: int, min: 0, max: 8, default: 4, edges: bounded}
+capture: ["out:out"]
+cases:
+  - {mode: 4}
+  - {mode: 3}
+  - {ecx: {bs: 0}, mode: 4}
+  - {ecx: {cnt: 0}, mode: 4}
+  - {ecx: {cnt: 0}, mode: 3}
+  - {ecx: {np: 1, bs: 1, cnt: 1}, mode: 4, time: 0.0}
+  - {ecx: {np: 12, bs: 4, cnt: 3}, mode: 4, time: 100.0}
+  - {ecx: {np: 12, bs: 4, cnt: 3}, mode: 4, time: -0.25}
+  - {ecx: {np: 12, bs: 4, cnt: 3}, mode: 4, time: nan}
+generate: {seed: 9, count: 120, edges: true}
