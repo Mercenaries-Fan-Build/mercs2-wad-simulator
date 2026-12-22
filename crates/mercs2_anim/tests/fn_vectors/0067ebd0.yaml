@@ -1,0 +1,22 @@
+name: "FUN_0067EBD0 (LocalTranslationController::update, vtable 0xBCD688 slot 2): ramp the slide out and back"
+function: 0x0067EBD0
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x67EBD0..0x67EC7F): ECX = the controller; stack: dt (f32 at [esp+4]) and a second argument at [esp+8]
+#   the function never reads (both returns are `ret 8`, 0x67EC24 and 0x67EC71).
+#   [this+0x2C] distance, [+0x30] time out, [+0x34] time back, byte [+0x38] repeats, byte [+0x40] out phase, [+0x44] amount;
+#   [0xB9B690] = 0.0 (bytes 00000000), the comparison constant of both phases.
+# Branches and the case that reaches each (the floats are drawn from -3..3 with the generator's edge values: 0, 1, -1, denormals,
+#   infinities and NaNs first):
+#   out phase (byte +0x40 != 0): time out > 0 (JBE 0x67EC03 not taken) ramps by dt / time_out * distance; time out <= 0 or NaN adds distance;
+#     amount < distance or NaN (JC 0x67EC71) leaves; else amount = distance and the byte clears (0x67EC1B..0x67EC20).
+#   back phase: time back > 0 (JBE 0x67EC4E not taken) subtracts dt / time_back * distance; else subtracts distance;
+#     0 < result or NaN (JC 0x67EC71) stores and leaves; else the amount is 0 (+0.0) and, with repeats (byte +0x38), the out phase byte is 1.
+# Writes: [this+0x44] and byte [this+0x40]. The whole 0x48-byte controller is captured.
+args:
+  - {name: self, kind: inout, reg: ecx, size: 72, fields: [{name: distance, offset: 44, kind: f32, min: -3, max: 3}, {name: time_out, offset: 48, kind: f32, min: -3, max: 3}, {name: time_back, offset: 52, kind: f32, min: -3, max: 3}, {name: repeats, offset: 56, kind: u8, min: 0, max: 1}, {name: out, offset: 64, kind: u8, min: 0, max: 1}, {name: amount, offset: 68, kind: f32, min: -3, max: 3}]}
+  - {name: dt, kind: f32, min: -3, max: 3}
+  - {name: unused, kind: int, min: 0, max: 0, edges: none}
+capture: ["out:self"]
+generate: {seed: 6782, count: 1500, edges: true}
