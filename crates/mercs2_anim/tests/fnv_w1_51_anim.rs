@@ -1,0 +1,226 @@
+//! Lane `w1_51_anim`: the exe functions of this lane checked against their own bytes. Each `fn_vectors/<va>.yaml`
+//! is run by `mercs2_probe fn-vectors` on `mercs2_unpacked.exe`; the `.vec` file it wrote is read here and fed to the
+//! port's own items, and every captured output is compared bit for bit.
+
+mod support {
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The little-endian word at `off` of a buffer.
+    pub fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    pub fn f32_at(b: &[u8], off: usize) -> f32 {
+        f32::from_bits(word(b, off))
+    }
+
+    /// Every row must have returned: a `fault`, `left`, `limit` or `badstack` row would mean the spec is wrong.
+    pub fn all_returned(cases: &[Case]) {
+        for c in cases {
+            assert_eq!(c.end, End::Returned, "case {} ended {:?}", c.index, c.end);
+        }
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan(bits: u32) -> bool {
+        (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 && (bits & 0x0040_0000) == 0
+    }
+
+    /// Signalling-NaN rows (main, 2026-12-21): the harness's emulator keeps a signalling NaN's bits through `fld`, and a
+    /// real x87 quiets it at the load (Intel's manual, INFERRED: nobody has run it on hardware). The port follows the
+    /// processor, so the port is never changed to match such a row. A row is one where a float input is a signalling NaN.
+    pub fn snan_row(float_inputs: &[u32]) -> bool {
+        float_inputs.iter().any(|&b| is_snan(b))
+    }
+
+    /// The bits of a float with its top mantissa bit set when it is a NaN (the quieting a real x87 does at a load).
+    fn quieted(bits: u32) -> u32 {
+        if f32::from_bits(bits).is_nan() {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    /// Compare one float output bit for bit. On a signalling-NaN row (see [`snan_row`]) both NaN sides are quieted
+    /// first, and every other value still compares exactly.
+    pub fn same_f32(what: &str, exe: u32, rust: u32, snan: bool) {
+        if snan {
+            assert_eq!(quieted(exe), quieted(rust), "{what} (a signalling-NaN row: both NaN sides quieted)");
+        } else {
+            assert_eq!(exe, rust, "{what}");
+        }
+    }
+}
+
+use mercs2_anim::graph::{BoneTable, GlobalSrt, Sampler, Track, WEIGHT_EPSILON};
+use support::{all_returned, f32_at, load, same_f32, snan_row, word};
+
+const FN_744460: &str = include_str!("fn_vectors/00744460.vec");
+const FN_745640: &str = include_str!("fn_vectors/00745640.vec");
+const FN_738360: &str = include_str!("fn_vectors/00738360.vec");
+const FN_7383C0: &str = include_str!("fn_vectors/007383c0.vec");
+
+/// `0x744460` (the GlobalSRT node init entry, with its jump into the body at `0x744479`): the node's bone, yaw, lean,
+/// offset, saved transform and counter after the call, against the port's `GlobalSrt::init`. Covers every write of the
+/// exe except the flag byte at `+0x1C` (`&= 0x87`), which no Rust item of `GlobalSrt` holds; the function stays open
+/// for that byte. The captured key `0x0245D88C` is the port's `GlobalSrt::BONE_HASH`.
+#[test]
+fn fn_744460_init_fields() {
+    let v = load(FN_744460, "0x00744460");
+    assert_eq!(v.cases.len(), 12, "the spec's twelve cases");
+    all_returned(&v.cases);
+    // The cases reach both outcomes of the probe: the key found (eight cases) and missing (four).
+    let found = v.cases.iter().filter(|c| word(&c.inputs[1], 36) != word(&c.outputs[0], 40)).count();
+    assert_eq!(found, 8, "the cases that find the key");
+    for case in &v.cases {
+        let node_in = &case.inputs[0];
+        let req = &case.inputs[1];
+        let count = word(req, 20) as usize;
+        let missing = word(req, 36);
+        let hashes: Vec<u32> = (0..count).map(|i| word(&case.inputs[2], 4 * i)).collect();
+        let values: Vec<u32> = (0..count).map(|i| word(&case.inputs[3], 4 * i)).collect();
+        let bones = BoneTable::new(hashes, values, missing).expect("a bone table of equal slot arrays");
+        let float_words: Vec<u32> =
+            [44usize, 48, 52, 64, 68, 72, 80, 84, 88, 92].iter().map(|&off| word(node_in, off)).collect();
+        let snan = snan_row(&float_words);
+        let mut srt = GlobalSrt {
+            bone: word(node_in, 40) as usize,
+            yaw: f32_at(node_in, 44),
+            lean: f32_at(node_in, 48),
+            y_offset: f32_at(node_in, 52),
+            saved_translation: [f32_at(node_in, 64), f32_at(node_in, 68), f32_at(node_in, 72)],
+            saved_rotation: [f32_at(node_in, 80), f32_at(node_in, 84), f32_at(node_in, 88), f32_at(node_in, 92)],
+            counter: word(node_in, 76),
+        };
+        srt.init(&bones);
+
+        let out = &case.outputs[0];
+        let what = format!("case {}", case.index);
+        assert_eq!(word(out, 40), srt.bone as u32, "{what}: the bone");
+        same_f32(&format!("{what}: yaw"), word(out, 44), srt.yaw.to_bits(), snan);
+        same_f32(&format!("{what}: lean"), word(out, 48), srt.lean.to_bits(), snan);
+        same_f32(&format!("{what}: y offset"), word(out, 52), srt.y_offset.to_bits(), snan);
+        for (i, off) in [64usize, 68, 72].into_iter().enumerate() {
+            same_f32(&format!("{what}: saved translation {i}"), word(out, off), srt.saved_translation[i].to_bits(), snan);
+        }
+        for (i, off) in [80usize, 84, 88, 92].into_iter().enumerate() {
+            same_f32(&format!("{what}: saved rotation {i}"), word(out, off), srt.saved_rotation[i].to_bits(), snan);
+        }
+        assert_eq!(word(out, 76), srt.counter, "{what}: the counter");
+        assert_eq!(case.outputs[1], GlobalSrt::BONE_HASH.to_le_bytes(), "{what}: the key global 0x0245D88C");
+    }
+}
+
+/// `0x745640` (`Sampler::SetRate`): the rate `+0x34` and its reciprocal `+0x38` (`1.0 / rate`, single precision) are
+/// what the port's `Sampler::set_rate` stores; the exe writes nothing else.
+#[test]
+fn fn_745640_set_rate() {
+    let v = load(FN_745640, "0x00745640");
+    all_returned(&v.cases);
+    for case in &v.cases {
+        let self_in = &case.inputs[0];
+        let rate_in = word(&case.inputs[1], 0);
+        let snan = snan_row(&[word(self_in, 48), word(self_in, 52), word(self_in, 56), rate_in]);
+        let mut s = Sampler::new();
+        s.time = f32_at(self_in, 48);
+        s.rate = f32_at(self_in, 52);
+        s.inv_rate = f32_at(self_in, 56);
+        s.set_rate(f32::from_bits(rate_in));
+        let out = &case.outputs[0];
+        let what = format!("case {}", case.index);
+        same_f32(&format!("{what}: the time (+0x30) is not written"), word(out, 48), s.time.to_bits(), snan);
+        same_f32(&format!("{what}: the rate (+0x34)"), word(out, 52), s.rate.to_bits(), snan);
+        same_f32(&format!("{what}: the reciprocal (+0x38)"), word(out, 56), s.inv_rate.to_bits(), snan);
+    }
+}
+
+/// `0x738360` (`Track::FadeIn`): the fade progress `+0x08`, rate `+0x0C`, eased weight `+0x10` and flag byte `+0x1E`
+/// the exe writes, against the port's `Track::fade_in`. Both branches are reached: the instant one (duration under the
+/// epsilon, which the exe reads from `[0x00B977F8]`, asserted to be the port's `WEIGHT_EPSILON`) and the fading one.
+#[test]
+fn fn_738360_fade_in() {
+    let v = load(FN_738360, "0x00738360");
+    all_returned(&v.cases);
+    let (mut instant, mut fading) = (0usize, 0usize);
+    for case in &v.cases {
+        let self_in = &case.inputs[0];
+        let dur_in = word(&case.inputs[1], 0);
+        let what = format!("case {}", case.index);
+        assert_eq!(word(&case.outputs[1], 0), WEIGHT_EPSILON.to_bits(), "{what}: [0x00B977F8] is WEIGHT_EPSILON");
+        let duration = f32::from_bits(dur_in);
+        if WEIGHT_EPSILON > duration {
+            instant += 1;
+        } else {
+            fading += 1;
+        }
+        let snan = snan_row(&[word(self_in, 8), word(self_in, 12), word(self_in, 16), dur_in]);
+        let mut t = Track {
+            source: None,
+            progress: f32_at(self_in, 8),
+            rate: f32_at(self_in, 12),
+            eased: f32_at(self_in, 16),
+            weight: 0.0,
+            mask: None,
+            flags: self_in[30],
+            owner: 0,
+        };
+        t.fade_in(duration);
+        let out = &case.outputs[0];
+        same_f32(&format!("{what}: progress (+0x08)"), word(out, 8), t.progress.to_bits(), snan);
+        same_f32(&format!("{what}: rate (+0x0C)"), word(out, 12), t.rate.to_bits(), snan);
+        same_f32(&format!("{what}: eased (+0x10)"), word(out, 16), t.eased.to_bits(), snan);
+        assert_eq!(out[30], t.flags, "{what}: the flag byte (+0x1E)");
+    }
+    assert!(instant >= 1 && fading >= 1, "the cases reach both branches: instant {instant}, fading {fading}");
+}
+
+/// `0x7383C0` (`Track::FadeOut`): the progress `+0x08`, eased weight `+0x10` (instant only), rate `+0x0C` and flag byte
+/// `+0x1E` the exe writes, against the port's `Track::fade_out`. Both branches are reached, as for `fn_738360_fade_in`.
+#[test]
+fn fn_7383c0_fade_out() {
+    let v = load(FN_7383C0, "0x007383c0");
+    all_returned(&v.cases);
+    let (mut instant, mut fading) = (0usize, 0usize);
+    for case in &v.cases {
+        let self_in = &case.inputs[0];
+        let dur_in = word(&case.inputs[1], 0);
+        let what = format!("case {}", case.index);
+        assert_eq!(word(&case.outputs[1], 0), WEIGHT_EPSILON.to_bits(), "{what}: [0x00B977F8] is WEIGHT_EPSILON");
+        let duration = f32::from_bits(dur_in);
+        if WEIGHT_EPSILON > duration {
+            instant += 1;
+        } else {
+            fading += 1;
+        }
+        let snan = snan_row(&[word(self_in, 8), word(self_in, 12), word(self_in, 16), dur_in]);
+        let mut t = Track {
+            source: None,
+            progress: f32_at(self_in, 8),
+            rate: f32_at(self_in, 12),
+            eased: f32_at(self_in, 16),
+            weight: 0.0,
+            mask: None,
+            flags: self_in[30],
+            owner: 0,
+        };
+        t.fade_out(duration);
+        let out = &case.outputs[0];
+        same_f32(&format!("{what}: progress (+0x08)"), word(out, 8), t.progress.to_bits(), snan);
+        same_f32(&format!("{what}: rate (+0x0C)"), word(out, 12), t.rate.to_bits(), snan);
+        same_f32(&format!("{what}: eased (+0x10)"), word(out, 16), t.eased.to_bits(), snan);
+        assert_eq!(out[30], t.flags, "{what}: the flag byte (+0x1E)");
+    }
+    assert!(instant >= 1 && fading >= 1, "the cases reach both branches: instant {instant}, fading {fading}");
+}
