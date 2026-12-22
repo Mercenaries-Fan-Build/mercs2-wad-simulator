@@ -1,0 +1,30 @@
+name: start a category's pitch fade, 0x606A30 (FUN_00606a30, categories::CategoryTable::start_pitch_fade)
+function: 0x00606A30
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Registers: ecx = the category guid. Stack: [esp+4] = length (f32); `ret 4`. Nothing is returned.
+# Globals: [0x011763FC] = M, the Pal machine (the spec points it at `mach`): +4 the slots object, +8 the record array, +0xC the record count,
+#   +0x10 the sound database D (u16 key count at D+0xA, u32 key table offset at D+0x14, 8-byte entries, key first).
+# Does: instruction for instruction as 0x6069F0 with 0x82FBB0 in place of 0x82FAF0: with D, the key's index (0x83C570, the exe's own code) below
+#   the count, and a record: the length passes through x87 FLD/FSTP (a signalling NaN is quieted) and 0x82FBB0 is called with edx = [M+4], esi = the
+#   record, stack = the length. 0x82FBB0 is stubbed; the caller's esi is saved and restored around it.
+# Branches (cases that reach each): no database: explicit case 0; index >= count: explicit case 1; record found, call: explicit cases 2-3 and the generated ones.
+# Control word 0x027F (INFERRED main thread; FLD/FSTP only).
+stubs:
+  - {name: fade, at: 0x0082FBB0, convention: stdcall, args: [{name: length}, {name: slots, reg: edx}, {name: record, reg: esi}], returns: 0}
+args:
+  - {name: guid, kind: int, reg: ecx, min: 0, max: 9, edges: bounded}
+  - {name: length, kind: f32, min: 0, max: 10}
+  - {name: palm, kind: global, address: 0x011763FC, size: 4, fields: [{name: m, offset: 0, kind: ptr, to: mach}]}
+  - {name: mach, kind: heap, size: 0x20, fields: [{name: slotp, offset: 4, kind: ptr, to: slots}, {name: recp, offset: 8, kind: ptr, to: recs}, {name: count, offset: 0xC, kind: int, min: 0, max: 5, edges: bounded, default: 5}, {name: dbp, offset: 0x10, kind: ptr, to: db}]}
+  - {name: slots, kind: heap, size: 0x30}
+  - {name: recs, kind: heap, size: 0x60}
+  - {name: db, kind: heap, size: 0x40, fields: [{name: n, offset: 0xA, kind: u16, min: 0, max: 4, edges: bounded, default: 4}, {name: off, offset: 0x14, kind: int, min: 0x20, max: 0x20, edges: bounded, default: 0x20}, {name: k0, offset: 0x20, kind: int, min: 0, max: 9, edges: bounded}, {name: k1, offset: 0x28, kind: int, min: 0, max: 9, edges: bounded}, {name: k2, offset: 0x30, kind: int, min: 0, max: 9, edges: bounded}, {name: k3, offset: 0x38, kind: int, min: 0, max: 9, edges: bounded}]}
+capture: ["out:mach", calls]
+cases:
+  - {guid: 3, length: 2.0, db: null}
+  - {guid: 4, length: 2.0, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {guid: 1, length: 0.5, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+  - {guid: 7, length: 0.0, db: {n: 4, k0: 1, k1: 3, k2: 5, k3: 7}}
+generate: {seed: 60630, count: 120, edges: true}
