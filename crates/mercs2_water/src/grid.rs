@@ -383,4 +383,48 @@ mod fn_vectors {
             assert_eq!(truncated_low_dword(z, origin, cell) as u32, c.output_u32(1), "edx, case {}", c.index);
         }
     }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_signalling(bits: u32) -> bool {
+        (bits & 0x7F80_0000) == 0x7F80_0000 && (bits & 0x007F_FFFF) != 0 && (bits & 0x0040_0000) == 0
+    }
+
+    /// Brief, signalling-NaN rule: the harness keeps a signalling NaN's bits through `fld`, and a real x87 quiets it at
+    /// the load, so on a row with a signalling-NaN input both sides get the top mantissa bit set on their NaN outputs.
+    fn quieten(bits: u32) -> u32 {
+        if f32::from_bits(bits).is_nan() { bits | 0x0040_0000 } else { bits }
+    }
+
+    /// Brief, invalid-operation rule: the exe's `0xFFC00000` (x86) and the port's `0x7FC00000` (arm64) for the same
+    /// invalid operation compare equal; nothing else is loosened.
+    fn same_f32(snan_row: bool, exe: u32, port: u32) -> bool {
+        let (e, p) = if snan_row { (quieten(exe), quieten(port)) } else { (exe, port) };
+        e == p || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+    }
+
+    /// `FUN_00480E90` (grid corner). Inputs: u (XMM1), v (XMM2), h (the stack argument), M (64 bytes, EDI), then the
+    /// out block (not read). Outputs: eax (the out pointer, not compared), out (four floats).
+    #[test]
+    fn fn_00480e90_grid_corner() {
+        let v = load(include_str!("../tests/fn_vectors/00480e90.vec"), "0x00480e90");
+        assert_eq!(v.cases.len(), 202, "rows");
+        let mut compared = 0usize;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let (u, vv, h) = (c.input_f32(0), c.input_f32(1), c.input_f32(2));
+            let mut m = [0.0f32; 16];
+            for (k, slot) in m.iter_mut().enumerate() {
+                *slot = f32::from_le_bytes(c.inputs[3][4 * k..4 * k + 4].try_into().expect("four bytes"));
+            }
+            let snan_row = [u.to_bits(), vv.to_bits(), h.to_bits()].iter().any(|&b| is_signalling(b))
+                || m.iter().any(|x| is_signalling(x.to_bits()));
+            let got = grid_corner(u, vv, h, &m);
+            for (k, &g) in got.iter().enumerate() {
+                let exe = u32::from_le_bytes(c.outputs[1][4 * k..4 * k + 4].try_into().expect("four bytes"));
+                assert!(same_f32(snan_row, exe, g.to_bits()), "case {}: out[{k}] exe {exe:#010x} port {:#010x}", c.index, g.to_bits());
+            }
+            compared += 1;
+        }
+        assert_eq!(compared, 202, "rows compared");
+    }
 }
