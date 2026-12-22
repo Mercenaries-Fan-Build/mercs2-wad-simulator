@@ -1,0 +1,40 @@
+name: hkpBallSocketChainData add link, 0x8E8D60 (BallSocketChain::add_link, chain.rs)
+function: 0x008e8d60
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Entry: ECX = this (the data), [esp+4] = pivotInA (a pointer to four f32), [esp+8] = pivotInB (the same); RET 8.
+# Reads: the links array record at this+0x18 (data pointer +0x18, size +0x1C, capacity and flags +0x20; the capacity is the low 30
+#   bits: AND 0x3FFFFFFF), the 32 words of the two pivots.
+# Calls: 0x88CF20(&this->links, 0x20) (cdecl, no pops) when size == capacity: the array grow. The harness models the entry
+#   (allocator `op: grow`): a block of max(1, 2*size) elements of 0x20 bytes, the old elements copied, the old block left alone
+#   because bit 31 (the "not owned" flag) is set in every row, the record's data := the new block and flags := (flags & 0x40000000)
+#   | the new capacity.
+# Writes: size := size + 1; the element at data[size] (after any grow) := pivotA's four words, then pivotB's four words (w
+#   lanes included). EAX is not set. Nothing else.
+# Branches (the case that reaches each): size < capacity, no grow (the generated rows: capacity 6 or 7, size 0..6, and the first
+#   explicit case); size == capacity, grow (the explicit cases 2..9, and a generated row with size = capacity = 6); a flags word
+#   with bit 30 set (the explicit cases 3 and 4) is masked out of the comparison. A size above its capacity is no state the
+#   exe reaches, so the generated rows keep the capacity at 6 or 7.
+# The old elements sit in `buf` (0x100 bytes: up to 8 elements); size is 0..6 so that the element at data[size] is inside it.
+args:
+  - {name: self, kind: this, size: 0x40, fields: [{name: data, offset: 0x18, kind: ptr, to: buf}, {name: size, offset: 0x1c, kind: int, min: 0, max: 6, edges: none}, {name: cap, offset: 0x20, kind: int, min: -2147483642, max: -2147483641, edges: none}]}
+  - {name: buf, kind: heap, size: 0x100}
+  - {name: a, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -10, max: 10}, {name: y, offset: 4, kind: f32, min: -10, max: 10}, {name: z, offset: 8, kind: f32, min: -10, max: 10}, {name: w, offset: 12, kind: f32, min: -10, max: 10}]}
+  - {name: b, kind: in, size: 16, fields: [{name: x, offset: 0, kind: f32, min: -10, max: 10}, {name: y, offset: 4, kind: f32, min: -10, max: 10}, {name: z, offset: 8, kind: f32, min: -10, max: 10}, {name: w, offset: 12, kind: f32, min: -10, max: 10}]}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CF20, op: grow, ptr: "stack:0", size: "stack:1"}
+capture: ["out:self", "out:buf", "mem:0x0C000000:0x200"]
+cases:
+  - {self: {size: 2, cap: -2147483640}}
+  - {self: {size: 3, cap: -2147483645}}
+  - {self: {size: 0, cap: -1073741824}}
+  - {self: {size: 5, cap: -1073741819}}
+  - {self: {size: 0, cap: -2147483648}}
+  - {self: {size: 1, cap: -2147483647}}
+  - {self: {size: 4, cap: -2147483644}}
+  - {self: {size: 6, cap: -2147483642}}
+  - {self: {size: 6, cap: -2147483641}}
+generate: {seed: 17, count: 120, edges: false}
