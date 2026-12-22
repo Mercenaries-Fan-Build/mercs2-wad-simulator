@@ -1,0 +1,21 @@
+# 0x583480: the squared distance from a point to a segment (search.rs `point_segment_distance_squared`).
+# Reads: eax -> point a (x, y, z at +0/+4/+8); ecx -> segment end b; the stack word [esp+4] -> segment start c (a pointer).
+# Uses no global. Returns the f32 in xmm0 (`ret`, pops 0).
+# With d = (b-c)·(a-c) summed as bx·ax, then bz·az, then by·ay (0x5834EC..0x583505) and L = |b-c|² summed x, z, y:
+#   d <= 0 (0x58350F `jc` not taken)       -> |a-c|² summed x, z, y                      (case {}: all zero gives d = 0)
+#   d > 0 or NaN and L > d (0x58354C)      -> |a-c|² (x + z, then y) - d * (d / L)        (generated cases)
+#   d > 0 or NaN and L <= d / unordered    -> |a-b|² summed z, y, then x                 (a beyond b; NaN rows)
+name: 00583480
+function: 0x00583480
+fpu_cw: 0x027F
+convention: thiscall
+pops: 0
+args:
+  - {name: b, kind: this, size: 0x10, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+  - {name: a, kind: in, size: 0x10, reg: eax, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+  - {name: c, kind: in, size: 0x10, fields: [{name: x, offset: 0, kind: f32, default: 0.0}, {name: y, offset: 4, kind: f32, default: 0.0}, {name: z, offset: 8, kind: f32, default: 0.0}]}
+capture: [xmm0_lo32]
+cases:
+  - {}
+  - {b: {x: "0x7f800000"}}
+generate: {seed: 1, count: 60, edges: true}
