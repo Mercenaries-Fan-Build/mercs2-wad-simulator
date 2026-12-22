@@ -1,0 +1,107 @@
+# FUN_005E3290 (pc-v10, 0x5E3290..0x5E34B0, 545 bytes): the Lua binding `Sound.DefineReverbPreset` (luareg 0x00B98C98 Sound #56).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10).
+#
+# Convention: cdecl. One stack argument, the lua_State L ([esp+0xC] after `push ecx; push ebx`). `ret` pops 0.
+#
+# PROVEN from the disassembly: the function reads its 17 arguments and stores none of them anywhere:
+#   0x5E32A6  0x59F820(ctx, 1, &local): argument 1 as a number (tag 3, or a string that converts: 0x869B40)
+#   0x5E32E9  0x59FB00 (eax = 2): argument 2 as a string (converted by 0x24F2990), hashed by 0x824270; a zero hash fails
+#   0x5E332C..0x5E3492  fifteen 0x59F780 reads of arguments 3..17 as numbers (`jmp [0x24550F0]`, a SecuROM slot)
+#   any read that fails: 0x4B2A50 (checkstack 1, push nil, return 1)  -> `eax` 1 with one nil pushed
+#   every read passes: `xor eax,eax; ret` (0x5E34AA)                  -> `eax` 0, nothing pushed
+# `ctx` is the address of the stack slot that holds L (`lea ecx,[esp+0x14]`).
+#
+# Branches and the cases that reach them:
+#   B1 all 17 reads pass: no value                                              the default case
+#   B2 argument 1 is not a number: nil                                          case a1 tag 0 / 1 / 5
+#   B3 argument 2 is not convertible to a string: nil                           case a2 tag 0 / 1 / 5
+#   Not run: argument 2 a NUMBER (tag 3, converted to a string by 0x24F2990 through the C runtime's sprintf): the row ends
+#   `left` at an import with no model (the case {t2: 3, v2: 0x40e00000} was run and ended `left`), so it is not in the file.
+#   B5 one of arguments 3..17 is not a number: nil                              cases a3, a10, a17 tag 0 / 1 / 5
+#   Not reached: an argument ABSENT (top below the slot): the lua_State's top is a fixed pointer; an absent argument's
+#   failure is the same nil as a nil argument. Strings that convert to numbers in the number slots (0x869B40).
+function: 0x005e3290
+name: fn_005e3290
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0xc8}
+      - {name: base, offset: 12, kind: ptr, to: stk, at: 0x40}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x1f0}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: str
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: len, offset: 0xc, kind: int, default: 3}
+      - {name: c0, offset: 0x10, kind: u8, default: 0x61}
+      - {name: c1, offset: 0x11, kind: u8, default: 0x62}
+      - {name: c2, offset: 0x12, kind: u8, default: 0x63}
+  - name: stk
+    kind: heap
+    size: 0x200
+    fields:
+      - {name: v1, offset: 0x40, kind: f32, default: 1.0, edges: none}
+      - {name: t1, offset: 0x44, kind: int, default: 3, edges: none}
+      - {name: v2, offset: 0x48, kind: ptr, to: str}
+      - {name: t2, offset: 0x4c, kind: int, default: 4, edges: none}
+      - {name: v3, offset: 0x50, kind: f32, default: 0.5, edges: none}
+      - {name: t3, offset: 0x54, kind: int, default: 3, edges: none}
+      - {name: v4, offset: 0x58, kind: f32, default: 0.5, edges: none}
+      - {name: t4, offset: 0x5c, kind: int, default: 3, edges: none}
+      - {name: v5, offset: 0x60, kind: f32, default: 0.5, edges: none}
+      - {name: t5, offset: 0x64, kind: int, default: 3, edges: none}
+      - {name: v6, offset: 0x68, kind: f32, default: 0.5, edges: none}
+      - {name: t6, offset: 0x6c, kind: int, default: 3, edges: none}
+      - {name: v7, offset: 0x70, kind: f32, default: 0.5, edges: none}
+      - {name: t7, offset: 0x74, kind: int, default: 3, edges: none}
+      - {name: v8, offset: 0x78, kind: f32, default: 0.5, edges: none}
+      - {name: t8, offset: 0x7c, kind: int, default: 3, edges: none}
+      - {name: v9, offset: 0x80, kind: f32, default: 0.5, edges: none}
+      - {name: t9, offset: 0x84, kind: int, default: 3, edges: none}
+      - {name: v10, offset: 0x88, kind: f32, default: 0.5, edges: none}
+      - {name: t10, offset: 0x8c, kind: int, default: 3, edges: none}
+      - {name: v11, offset: 0x90, kind: f32, default: 0.5, edges: none}
+      - {name: t11, offset: 0x94, kind: int, default: 3, edges: none}
+      - {name: v12, offset: 0x98, kind: f32, default: 0.5, edges: none}
+      - {name: t12, offset: 0x9c, kind: int, default: 3, edges: none}
+      - {name: v13, offset: 0xa0, kind: f32, default: 0.5, edges: none}
+      - {name: t13, offset: 0xa4, kind: int, default: 3, edges: none}
+      - {name: v14, offset: 0xa8, kind: f32, default: 0.5, edges: none}
+      - {name: t14, offset: 0xac, kind: int, default: 3, edges: none}
+      - {name: v15, offset: 0xb0, kind: f32, default: 0.5, edges: none}
+      - {name: t15, offset: 0xb4, kind: int, default: 3, edges: none}
+      - {name: v16, offset: 0xb8, kind: f32, default: 0.5, edges: none}
+      - {name: t16, offset: 0xbc, kind: int, default: 3, edges: none}
+      - {name: v17, offset: 0xc0, kind: f32, default: 0.5, edges: none}
+      - {name: t17, offset: 0xc4, kind: int, default: 3, edges: none}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {}
+  - {stk: {t1: 0}}
+  - {stk: {t1: 1}}
+  - {stk: {t1: 5}}
+  - {stk: {t2: 0}}
+  - {stk: {t2: 1}}
+  - {stk: {t2: 5}}
+  - {stk: {t3: 0}}
+  - {stk: {t3: 1}}
+  - {stk: {t3: 5}}
+  - {stk: {t10: 0}}
+  - {stk: {t10: 5}}
+  - {stk: {t17: 0}}
+  - {stk: {t17: 1}}
+  - {stk: {t17: 5}}
+  - {stk: {v1: "nan", v3: "inf", v17: "-inf"}}
