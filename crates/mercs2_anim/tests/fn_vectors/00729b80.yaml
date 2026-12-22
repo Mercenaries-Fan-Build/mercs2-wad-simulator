@@ -1,0 +1,184 @@
+name: "FaceFX node GetValue, base class, 0x729B80 (FUN_00729B80, port FaceRig::node_value)"
+function: 0x00729b80
+convention: thiscall
+pops: 0
+# 0x686CE0 calls it while it writes the local pose buffer. The one 24-bit thread of the game is the Direct3D device
+# thread (0x876400), which does no pose work (INFERRED): the 53-bit word.
+fpu_cw: 0x027F
+# Reads: ecx = node. Node: +0x0C value (returned at once unless it equals -2^31, [0xB97814]), +0x10 track, +0x14 min,
+# +0x18 max, +0x1C user value, +0x20 user operation, +0x24 input operation, +0x28 links, +0x30 link count. A link (0x28
+# bytes): +0x0C input node, +0x14 function, +0x18 parameter array (data, capacity, count). Each input's value comes from
+# its class's vtable +0x18, run as the image has it: 0xBD24B4 base (0x729B80), 0xBD2690 delta (0x731220), 0xBD2B9C
+# current time (0x7348A0). The function is the image's linear function object's vtable 0xBD29A8 (slot +0x20 is 0x731950);
+# its correction flag +0x20 is 0, as for every linear link, so 0x733DE0 is not reached.
+# Returns st0 = the value at +0x0C.
+# Branches: cached value; no links with track set/unset, user set/unset for operations 0, 1, 2, 3 (value set and unset);
+# links with sum / product, 1..3 links, 0, 1 and 2 parameters; track set/unset; user set for each operation; a result of
+# unset (0, unclamped); clamp above, below, NaN, max < min.
+args:
+  - name: n0
+    kind: this
+    size: 84
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BD24B4, max: 0x00BD24B4, default: 0x00BD24B4, edges: none}
+      - {name: value, offset: 12, kind: f32, min: -4, max: 4, default: -2147483648.0}
+      - {name: track, offset: 16, kind: f32, min: -4, max: 4, default: 0.3}
+      - {name: lo, offset: 20, kind: f32, min: -2, max: 0, default: -1.5}
+      - {name: hi, offset: 24, kind: f32, min: 0, max: 2, default: 1.5}
+      - {name: user, offset: 28, kind: f32, min: -4, max: 4, default: -2147483648.0}
+      - {name: uop, offset: 32, kind: int, min: 0, max: 3, default: 0, edges: bounded}
+      - {name: iop, offset: 36, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+      - {name: links, offset: 40, kind: ptr, to: lk}
+      - {name: count, offset: 48, kind: int, min: 0, max: 3, default: 2, edges: bounded}
+  - name: lk
+    kind: heap
+    size: 120
+    fields:
+      - {name: in0, offset: 12, kind: ptr, to: n1}
+      - {name: fn0, offset: 20, kind: ptr, to: fnobj}
+      - {name: d0, offset: 24, kind: ptr, to: p0}
+      - {name: c0, offset: 32, kind: int, min: 0, max: 2, default: 2, edges: bounded}
+      - {name: in1, offset: 52, kind: ptr, to: n2}
+      - {name: fn1, offset: 60, kind: ptr, to: fnobj}
+      - {name: d1, offset: 64, kind: ptr, to: p1}
+      - {name: c1, offset: 72, kind: int, min: 0, max: 2, default: 2, edges: bounded}
+      - {name: in2, offset: 92, kind: ptr, to: n3}
+      - {name: fn2, offset: 100, kind: ptr, to: fnobj}
+      - {name: d2, offset: 104, kind: ptr, to: p2}
+      - {name: c2, offset: 112, kind: int, min: 0, max: 2, default: 1, edges: bounded}
+  - name: fnobj
+    kind: heap
+    size: 36
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BD29A8, max: 0x00BD29A8, default: 0x00BD29A8, edges: none}
+      - {name: corr, offset: 32, kind: u8, min: 0, max: 0, default: 0, edges: none}
+  - name: p0
+    kind: heap
+    size: 8
+    fields:
+      - {name: a, offset: 0, kind: f32, min: -2, max: 2, default: 0.7}
+      - {name: b, offset: 4, kind: f32, min: -1, max: 1, default: 0.1}
+  - name: p1
+    kind: heap
+    size: 8
+    fields:
+      - {name: a, offset: 0, kind: f32, min: -2, max: 2, default: -0.3}
+      - {name: b, offset: 4, kind: f32, min: -1, max: 1, default: 0.2}
+  - name: p2
+    kind: heap
+    size: 8
+    fields:
+      - {name: a, offset: 0, kind: f32, min: -2, max: 2, default: 1.1}
+      - {name: b, offset: 4, kind: f32, min: -1, max: 1, default: -0.4}
+  - name: n1
+    kind: inout
+    size: 84
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BD24B4, max: 0x00BD24B4, default: 0x00BD24B4, edges: none}
+      - {name: value, offset: 12, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+      - {name: track, offset: 16, kind: f32, min: -4, max: 4, default: 0.9}
+      - {name: lo, offset: 20, kind: f32, min: -2, max: 0, default: -1.0, edges: none}
+      - {name: hi, offset: 24, kind: f32, min: 0, max: 2, default: 1.0, edges: none}
+      - {name: user, offset: 28, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+      - {name: uop, offset: 32, kind: int, min: 0, max: 3, default: 0, edges: none}
+      - {name: iop, offset: 36, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: links, offset: 40, kind: ptr, to: lk1}
+      - {name: count, offset: 48, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: previous, offset: 80, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+  - name: lk1
+    kind: heap
+    size: 40
+    fields:
+      - {name: in0, offset: 12, kind: ptr, to: n3}
+      - {name: fn0, offset: 20, kind: ptr, to: fnobj}
+      - {name: d0, offset: 24, kind: ptr, to: p2}
+      - {name: c0, offset: 32, kind: int, min: 0, max: 2, default: 2, edges: none}
+  - name: n2
+    kind: inout
+    size: 84
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BD24B4, max: 0x00BD24B4, default: 0x00BD24B4, edges: none}
+      - {name: value, offset: 12, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+      - {name: track, offset: 16, kind: f32, min: -4, max: 4, default: 0.45}
+      - {name: lo, offset: 20, kind: f32, min: -2, max: 0, default: -1.0, edges: none}
+      - {name: hi, offset: 24, kind: f32, min: 0, max: 2, default: 1.0, edges: none}
+      - {name: user, offset: 28, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+      - {name: uop, offset: 32, kind: int, min: 0, max: 3, default: 0, edges: none}
+      - {name: iop, offset: 36, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: count, offset: 48, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: previous, offset: 80, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+  - name: n3
+    kind: inout
+    size: 84
+    fields:
+      - {name: vt, offset: 0, kind: int, min: 0x00BD24B4, max: 0x00BD24B4, default: 0x00BD24B4, edges: none}
+      - {name: value, offset: 12, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+      - {name: track, offset: 16, kind: f32, min: -4, max: 4, default: -0.6}
+      - {name: lo, offset: 20, kind: f32, min: -2, max: 0, default: -1.0, edges: none}
+      - {name: hi, offset: 24, kind: f32, min: 0, max: 2, default: 1.0, edges: none}
+      - {name: user, offset: 28, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+      - {name: uop, offset: 32, kind: int, min: 0, max: 3, default: 0, edges: none}
+      - {name: iop, offset: 36, kind: int, min: 0, max: 1, default: 0, edges: none}
+      - {name: count, offset: 48, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: previous, offset: 80, kind: f32, min: -4, max: 4, default: -2147483648.0, edges: none}
+  # the addresses of the three input nodes, for the test's pointer-to-index mapping
+  - name: addrs
+    kind: heap
+    size: 12
+    fields:
+      - {name: a1, offset: 0, kind: ptr, to: n1}
+      - {name: a2, offset: 4, kind: ptr, to: n2}
+      - {name: a3, offset: 8, kind: ptr, to: n3}
+capture: [st0, this, "out:n1", "out:n2", "out:n3"]
+cases:
+  # cached value (also a NaN is cached)
+  - {n0: {value: 0.25}}
+  - {n0: {value: "nan"}}
+  # no links: track set; track unset; user with each operation on a set and an unset value
+  - {n0: {count: 0}}
+  - {n0: {count: 0, track: -2147483648.0}}
+  - {n0: {count: 0, track: -2147483648.0, user: 0.5, uop: 0}}
+  - {n0: {count: 0, track: -2147483648.0, user: 0.5, uop: 1}}
+  - {n0: {count: 0, track: -2147483648.0, user: 0.5, uop: 2}}
+  - {n0: {count: 0, track: -2147483648.0, user: 0.5, uop: 3}}
+  - {n0: {count: 0, user: 0.5, uop: 0}}
+  - {n0: {count: 0, user: 0.5, uop: 1}}
+  - {n0: {count: 0, user: 0.5, uop: 2}}
+  - {n0: {count: 0, user: 0.5, uop: 3}}
+  # no links, clamp: above, below, NaN track (max), max < min
+  - {n0: {count: 0, track: 9.0}}
+  - {n0: {count: 0, track: -9.0}}
+  - {n0: {count: 0, track: "nan"}}
+  - {n0: {count: 0, lo: 1.0, hi: 0.5}}
+  - {n0: {count: 0, hi: "nan"}}
+  - {n0: {count: 0, lo: "nan"}}
+  - {n0: {count: 0, track: "-0", hi: 0.0, lo: 0.0}}
+  - {n0: {count: 0, track: 0.0, hi: "-0", lo: "-0"}}
+  # links: 1, 2, 3; sum and product; 0, 1, 2 parameters
+  - {n0: {count: 1}}
+  - {n0: {count: 3}}
+  - {n0: {count: 2, iop: 1}}
+  - {n0: {count: 3, iop: 1}}
+  - {lk: {c0: 0, c1: 1}, n0: {count: 3}}
+  - {lk: {c0: 1, c1: 0}, n0: {count: 3, iop: 1}}
+  # the input chain (n1 links to n3)
+  - {n1: {count: 1}}
+  - {n1: {count: 1, iop: 1}, n0: {count: 3}}
+  # inputs of the delta and current-time classes
+  - {n1: {vt: 0x00BD2690, count: 1, previous: 0.2}, n0: {count: 2}}
+  - {n1: {vt: 0x00BD2690, count: 1}, n0: {count: 2}}
+  - {n2: {vt: 0x00BD2B9C, track: 2.5, user: 0.5, uop: 1}, n0: {count: 2}}
+  # link result exactly unset: 0 and no clamp (one parameterless link from an input whose value is cached at -2^31 is
+  # unreachable, so two parameters: x * 0 + -2^31)
+  - {p0: {a: 0.0, b: -2147483648.0}, n0: {count: 1, track: -2147483648.0, lo: 0.5, hi: 1.0}}
+  # links with track unset, and the user value with each operation
+  - {n0: {track: -2147483648.0}}
+  - {n0: {user: 0.5, uop: 0}}
+  - {n0: {user: 0.5, uop: 1}}
+  - {n0: {user: 0.5, uop: 2}}
+  - {n0: {user: 0.5, uop: 3}}
+  # values whose 53-bit sum differs from the f32-by-f32 sum
+  - {n0: {count: 2, track: -2147483648.0, lo: -100000000.0, hi: 100000000.0}, n1: {track: 0.3333333, hi: 100000000.0}, n2: {track: 0.142857, hi: 2.0}, p0: {a: 16777216.0, b: 1.0}, p1: {a: 3.0, b: 1.0}}
+  - {n0: {count: 3, lo: -100.0, hi: 100.0}, p0: {a: 1.0000001, b: 0.00000006}, p1: {a: 0.33333334, b: 16.0}, p2: {a: 3.0000002, b: -16.0}}
+  - {n0: {count: 3, iop: 1, lo: -100.0, hi: 100.0}, p0: {a: 1.0000001, b: 0.00000006}, p1: {a: 0.33333334, b: 16.0}, p2: {a: 3.0000002, b: -16.0}}
+generate: {seed: 729880, count: 150, edges: true}
