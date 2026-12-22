@@ -472,6 +472,14 @@ fn fn_00832470_fill_presets_v2() {
     assert!(fail.gets == fail.cases * PRESET_COUNT && fail.ret_false == fail.cases, "all-false");
 }
 
+// OPEN 0x00832470: a card whose Get writes nothing after an earlier answer.
+// The exe's 0x38-byte Get buffer lives at ESP+0x18 of its frame and is not cleared between rows (only the retlen word is zeroed,
+// at 0x8324E9); every row copies it (0x832517) whatever the card wrote. `00832470_stale.yaml` pokes a Get that writes dword 0 =
+// 0x11223344 and dword 13 = 0x55667788 on its first call and nothing on later calls: the exe's rows 0..25 ALL hold those two
+// dwords (`00832470_stale.vec`, both cases). The port's `fill_presets_v2` builds `out = [0u8; 0x38]` inside the loop
+// (reverb.rs:425), so rows 1..25 would be zero. Same difference for a Get that fails on every row, as soon as the stack buffer
+// is not zero: every row takes the one stale buffer. The fix is a buffer that lives across the loop.
+
 /// `0x832A80`: fill the EAX 5 preset table. The exe's lookup stub answers the 16 bytes of `gsrc1` for the first call (key
 /// `0xB6A790`) and `gsrc2` for the second (key `0xB6A760`). Three vectors files as for `0x832710`. A null first GUID skips the
 /// table, a null second GUID skips its two Sets; the return is true on every path. The port's
