@@ -172,38 +172,39 @@ impl Voice {
     }
 }
 
-/// The fixed-capacity voice pool. Mirrors the PC instance pool (`FUN_00833e80` inits `0xA0`=160 pool
-/// objects); the capacity is configurable here.
+/// The fixed-capacity voice pool: the port's side of the exe's sound instance pool. The capacity is configurable here.
 #[derive(Clone, Debug)]
 pub struct VoicePool {
     voices: Vec<Voice>,
-    /// The instance allocator whose `+0x7C` free ring hands slots out in release order (`FUN_0082D4B0` pops it,
-    /// `FUN_008345C0` pushes onto it). The ring holds a slot's index plus one: the exe's ring holds instance pointers
-    /// and returns 0 for an empty ring, so a slot id of 0 is held as 1.
+    /// The instance allocator whose `+0xAC` ring ([`InstanceAllocator::recycled`]) hands slots out in release order
+    /// (`FUN_00834660` pops it, `FUN_008346E0` pushes onto it). The ring holds a slot's index plus one: the exe's ring
+    /// holds instance pointers and returns 0 for an empty ring, so a slot id of 0 is held as 1. The `+0x7C` ring is
+    /// the stream region nodes' and the pool does not use it.
     alloc: InstanceAllocator,
 }
 
 impl VoicePool {
-    /// Instance-pool size in the PC build (`PalInstanceAllocator` inits 0xA0 objects).
+    /// The pool size the engine builds. It is not the exe's: the descriptor `FUN_006067B0` builds asks for `0x180` =
+    /// 384 sound instances (`+0x10A`, the capacity of the `+0xAC` ring).
     pub const DEFAULT_CAPACITY: usize = 160;
 
-    /// A pool with `capacity` slots, all [`InstanceState::Free`]. The free ring is filled in slot order, slot 0 at the
-    /// head: `FUN_00834850` creates the instances in order and pushes each onto the `+0x7C` ring (`FUN_00834930`); that
-    /// ring's capacity is the instance count (`FUN_00833950` gives the `+0x7C` ring and `+0x106` the same argument).
+    /// A pool with `capacity` slots, all [`InstanceState::Free`]. The instance ring is filled in slot order, slot 0 at
+    /// the head: `FUN_00833E80` builds the `[+0x10A]` instances in order and pushes each at the tail of the `+0xAC`
+    /// ring (inline, `0x834378..0x8343CA`); that ring's capacity is the instance count (`FUN_00833950` gives the `+0xAC`
+    /// ring and `+0x10A` the same argument).
     pub fn new(capacity: usize) -> VoicePool {
         let voices: Vec<Voice> = (0..capacity)
             .map(|i| Voice::free(VoiceId(i as u32)))
             .collect();
         let mut alloc = InstanceAllocator {
-            free: Ring::new(i32::try_from(capacity).unwrap_or(i32::MAX)),
-            recycled: Ring::new(0),
+            free: Ring::new(0),
+            recycled: Ring::new(i32::try_from(capacity).unwrap_or(i32::MAX)),
             destroy_on_release: 0,
             live: 0,
             outstanding: 0,
         };
         for v in &voices {
-            alloc.release(v.id.0.wrapping_add(1), &mut |_| {});
-            alloc.live = alloc.live.wrapping_add(1);
+            alloc.recycled.push(v.id.0.wrapping_add(1));
         }
         VoicePool { voices, alloc }
     }
@@ -221,12 +222,17 @@ impl VoicePool {
             .count()
     }
 
-    /// Immutable/mutable access to a voice.
+    /// Immutable access to a voice slot.
     pub fn get(&self, id: VoiceId) -> Option<&Voice> {
         self.voices.get(id.0 as usize)
     }
+    /// Mutable access to a voice in use; `None` for a [`Free`](InstanceState::Free) slot. A free slot is on the instance
+    /// ring already: taking it out of `Free` from outside would have [`tick`](Self::tick) push it a second time. This
+    /// also guards [`stop`](Self::stop), the `mark_*` signals and the engine's pause.
     pub fn get_mut(&mut self, id: VoiceId) -> Option<&mut Voice> {
-        self.voices.get_mut(id.0 as usize)
+        self.voices
+            .get_mut(id.0 as usize)
+            .filter(|v| v.state != InstanceState::Free)
     }
 
     /// Iterate active voices.
@@ -257,15 +263,15 @@ impl VoicePool {
 
     /// Acquire a voice for `req`.
     ///
-    /// 1. Take the slot at the head of the free ring (`FUN_00834550`, as `FUN_0082D4B0` does): the slot that has been
-    ///    free longest. A voice goes back on the ring's tail when it is reaped ([`tick`](Self::tick)).
+    /// 1. Take the slot at the head of the instance ring (`FUN_00834660`, as `FUN_00840280` and `FUN_0083BEC0` do): the
+    ///    slot that has been free longest. A voice goes back on the ring's tail when it is reaped ([`tick`](Self::tick)).
     /// 2. Otherwise pick the lowest-priority active voice (`get_lowest_priority`). If its priority is
     ///    **strictly less** than the request's, **steal** it (`StealWave` `FUN_00837c50`) and reuse
-    ///    the slot; if not, the request is denied (a higher- or equal-priority voice already owns
-    ///    every slot — the exe drops the new cue).
+    ///    the slot; if not, the request is denied. This step is the port's: on an empty ring `FUN_00834660` returns 0
+    ///    and `FUN_00840280` then starts nothing.
     pub fn acquire(&mut self, req: &VoiceRequest) -> Option<VoiceId> {
-        // 1. the head of the free ring
-        let popped = self.alloc.pop_free();
+        // 1. the head of the instance ring
+        let popped = self.alloc.pop_instance();
         if popped != 0 {
             if let Some(v) = self.voices.get_mut(popped.wrapping_sub(1) as usize) {
                 let id = v.id;
@@ -310,9 +316,6 @@ impl VoicePool {
     /// otherwise it goes straight to [`Stopping`]. (InstanceState `+0x88` → 2.)
     pub fn stop(&mut self, id: VoiceId, fade: bool) {
         if let Some(v) = self.get_mut(id) {
-            if v.state == InstanceState::Free {
-                return;
-            }
             v.state = if fade {
                 InstanceState::FadingOut
             } else {
@@ -367,8 +370,9 @@ impl VoicePool {
                 }
                 InstanceState::Reaped => {
                     *v = Voice::free(v.id);
-                    // `FUN_008345C0`: the released instance goes onto the free ring's tail.
-                    alloc.release(v.id.0.wrapping_add(1), &mut |_| {});
+                    // `FUN_008346E0` (and inline in `FUN_0083FEE0`, `0x84012B..0x84017E`): the released instance goes
+                    // onto the instance ring's tail.
+                    alloc.recycle(v.id.0.wrapping_add(1));
                 }
                 InstanceState::Free | InstanceState::Paused | InstanceState::Allocated => {}
             }
@@ -395,13 +399,14 @@ impl VoicePool {
 }
 
 /// A ring FIFO of `u32` ids, the exe's layout read from the ring's base: count `+0`, capacity `+4`, full byte `+8`,
-/// head `+0xC`, tail `+0x10`, data pointer `+0x14`. The instance allocator embeds five of them (bases `+4`, `+0x4C`,
-/// `+0x7C`, `+0x94`, `+0xC4`) and the automation node pool (`[0x1176400]`) is another.
+/// head `+0xC`, tail `+0x10`, data pointer `+0x14`. The instance allocator (at `[0x1176400]`) embeds nine of them, built
+/// by `FUN_00833950` (bases `+4`, `+0x1C`, `+0x34`, `+0x4C`, `+0x64`, `+0x7C`, `+0x94`, `+0xAC`, `+0xC4`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ring {
     /// Entries held (`+0`); signed, the exe adds and subtracts without a bound.
     pub count: i32,
-    /// Slots in `data` (`+4`); the exe divides by it, so zero faults there and the port never builds one.
+    /// Slots in `data` (`+4`); the exe divides by it, so a push or a pop that steps a zero-capacity ring faults there.
+    /// The one such ring the port builds is the pool's unused `+0x7C` ring ([`InstanceAllocator::free`]).
     pub cap: i32,
     /// Set when head meets tail after a push (`+8`).
     pub full: u8,
@@ -427,7 +432,8 @@ impl Ring {
     }
 
     /// The pop shared by `FUN_008344F0` (ring at `+4`), `FUN_00834520` (`+0x4C`), `FUN_00834550` (`+0x7C`, under the
-    /// lock at `+0x110`), `FUN_00834610` (`+0x94`) and `FUN_00834720` (`+0xC4`): 0 when the ring is not full and head
+    /// lock at `+0x110`), `FUN_00834610` (`+0x94`), `FUN_00834660` (`+0xAC`) and `FUN_00834720` (`+0xC4`): 0 when the
+    /// ring is not full and head
     /// equals tail, else the slot at head, head advanced modulo the capacity, count down one, full cleared.
     pub fn pop(&mut self) -> u32 {
         if self.full == 0 && self.tail == self.head {
@@ -464,31 +470,46 @@ impl Ring {
 }
 
 /// The parts of the instance allocator (`PalInstanceAllocator`, the object whose rings `FUN_008344F0` .. `FUN_00834930`
-/// work) that its release and recycle functions read and write.
+/// work) that its pop and release functions read and write. It pools two kinds of object here: stream region nodes
+/// (`+0x7C`: [`pop_free`](Self::pop_free), [`release`](Self::release)) and sound instances (`+0xAC`:
+/// [`pop_instance`](Self::pop_instance), [`recycle`](Self::recycle)). [`VoicePool`] uses the sound instances' half.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstanceAllocator {
-    /// The free-instance ring (`+0x7C`).
+    /// The stream region nodes' ring (`+0x7C`; the stream table's `FUN_0082D4B0` pops it). No port code uses it.
     pub free: Ring,
-    /// The ring at `+0xAC` that `FUN_008346E0` pushes recycled nodes onto.
+    /// The sound instances' ring (`+0xAC`): filled by `FUN_00833E80`, popped by `FUN_00834660`, and `FUN_008346E0`
+    /// pushes a recycled instance back onto it.
     pub recycled: Ring,
-    /// Pooling-disabled byte (`+0x128`): non-zero destroys a released instance, zero returns it to `free`.
+    /// Pooling-disabled byte (`+0x128`): non-zero destroys a released region node, zero returns it to `free`.
     pub destroy_on_release: u8,
-    /// Instances alive (`+0x130`, a `u16`).
+    /// Region nodes alive (`+0x130`, a `u16`).
     pub live: u16,
-    /// Nodes handed out and not yet recycled (`+0x148`).
+    /// Sound instances handed out and not yet recycled (`+0x148`).
     pub outstanding: u32,
 }
 
 impl InstanceAllocator {
-    /// `FUN_00834550`: the next free instance id from the ring at `+0x7C` (the critical section at `+0x110` around it
+    /// `FUN_00834550`: the next free region node from the ring at `+0x7C` (the critical section at `+0x110` around it
     /// has no counterpart in a single-threaded owner); 0 when none.
     pub fn pop_free(&mut self) -> u32 {
         self.free.pop()
     }
 
-    /// `FUN_008345C0` (instance in `eax`): with a non-null instance, `destroy_on_release` non-zero calls the instance's
-    /// destructor (vtable slot 0, argument 1; `destroy` here) and takes one off `live`; zero pushes the instance onto
-    /// the `free` ring. A null instance does nothing.
+    /// The allocator-side half of `FUN_00834660` (allocator in `ecx`, no lock): the sound instance at the head of the
+    /// `+0xAC` ring, 0 when the ring is empty. For a non-null instance one onto `outstanding`; the exe then also writes
+    /// -1.0 (`[0xDFDB5C]`) to the instance's `+0x84` and links its `+0x1C` node at the front of the list at `+0x13C`,
+    /// which lives in the instances' own memory.
+    pub fn pop_instance(&mut self) -> u32 {
+        let instance = self.recycled.pop();
+        if instance != 0 {
+            self.outstanding = self.outstanding.wrapping_add(1);
+        }
+        instance
+    }
+
+    /// `FUN_008345C0` (region node in `eax`): with a non-null node, `destroy_on_release` non-zero calls the node's
+    /// destructor (vtable slot 0, argument 1; `destroy` here) and takes one off `live`; zero pushes the node onto
+    /// the `free` ring. A null node does nothing.
     pub fn release(&mut self, instance: u32, destroy: &mut dyn FnMut(u32)) {
         if instance == 0 {
             return;
