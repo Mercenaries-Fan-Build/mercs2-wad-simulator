@@ -1,0 +1,61 @@
+# FUN_005C9080 (pc-v10, 0x5C9080..0x5C90E2, 98 bytes): the Lua binding `Net.SendEvent_HideMovie`. When the bytes
+# [0xDFBD74] and [0xDFBD78] are both non-zero it calls 0x700710 with eax = 0xBA8B09 (the empty string `DAT_00BA8B09`)
+# and stack words (object = [0x11761A0], 0.0f, 0.0f, 0); it then pushes the boolean true and returns 1.
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5C9080  cmp [0xDFBD74],0 ; jz skip ; 0x5C908A cmp [0xDFBD78],0 ; jz skip       B1/B2 either byte zero: no call
+#   0x5C9093  fldz; eax=[0x11761A0]; push 0; sub esp,8; fst [esp+4]; fstp [esp]; push eax; mov eax,0xBA8B09; call 0x700710
+#   0x5C90B1  eax = 1; ecx = L; call 0x85D5D0 (checkstack, run as code); push true.                  B3 both non-zero: the call
+# 0x700710 is of another area (the Scaleform movie hide); stood in for, its eax argument named `empty`. The word at
+# [0x11761A0] is the engine object the call receives (a pointer the spec poke sets to 0x01234560).
+# B4 (checkstack refusal) is not reached: it needs the Lua stack over 0x800 slots.
+function: 0x005c9080
+name: fn_005c9080
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x011761a0, bytes: "60452301"}
+stubs:
+  - name: hide_movie
+    convention: stdcall
+    args:
+      - {name: empty, reg: eax}
+      - {name: obj}
+      - {name: x}
+      - {name: y}
+      - {name: z}
+    returns: 0
+    at: 0x00700710
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 8
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+      - {name: b78, offset: 4, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0, b78: 0}}
+  - {gate: {b74: 1, b78: 0}}
+  - {gate: {b74: 0, b78: 1}}
+  - {gate: {b74: 1, b78: 1}}
+  - {gate: {b74: 255, b78: 255}}
+generate: {seed: 1, count: 2, edges: false}
