@@ -1,0 +1,56 @@
+name: hkTransform setMul, 0x893280 (shape.rs set_mul; out = A·B, the transform product)
+function: 0x00893280
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: ECX = out (sixteen f32 lanes, a transform), [esp+4] = A (a transform), [esp+8] = B (a transform). ret 8 pops A and B.
+# Body: for j = 3, 2, 1, 0 (0x8932E8..0x893365, the loop runs four times): column j of out = column j of B turned by A (x = (A4·y + A0·x) + A8·z,
+#   y = (A5·y + A1·x) + A9·z, z = (A6·y + A2·x) + A10·z, each stored as f32; w = +0 at +0xC, +0x1C, +0x2C, +0x3C).
+#   Then out.t_k = f32(A.t_k + out.t_k) for k = 0..3 (A's translation at +0x30, +0x34, +0x38, +0x3C; the w lane is A.w + 0).
+#   The A and B w lanes of the columns (+0xC, +0x1C, +0x2C of A; +0xC, +0x1C, +0x2C of B) are not read.
+# Branches: none. Every case takes the one path.
+args:
+  - {name: out, kind: inout, size: 64, reg: ecx}
+  - {name: a, kind: in, size: 64, fields: [
+      {name: a0, offset: 0x00, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: a1, offset: 0x04, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a2, offset: 0x08, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a3, offset: 0x0C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a4, offset: 0x10, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a5, offset: 0x14, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: a6, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a7, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a8, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a9, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a10, offset: 0x28, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: a11, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: a12, offset: 0x30, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: a13, offset: 0x34, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: a14, offset: 0x38, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: a15, offset: 0x3C, kind: f32, min: -10, max: 10, default: 1.0}]}
+  - {name: b, kind: in, size: 64, fields: [
+      {name: b0, offset: 0x00, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: b1, offset: 0x04, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b2, offset: 0x08, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b3, offset: 0x0C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b4, offset: 0x10, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b5, offset: 0x14, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: b6, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b7, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b8, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b9, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b10, offset: 0x28, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: b11, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: b12, offset: 0x30, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: b13, offset: 0x34, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: b14, offset: 0x38, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: b15, offset: 0x3C, kind: f32, min: -10, max: 10, default: 1.0}]}
+capture: ["out:out"]
+cases:
+  - {a: {}, b: {}}
+  - {a: {a1: 1.0, a4: -1.0, a12: 10.0, a13: 20.0, a14: 30.0}, b: {b12: 1.0, b13: 2.0, b14: 3.0}}
+  - {a: {a0: "inf", a4: "-inf"}, b: {b0: 1.0, b12: "nan"}}
+  - {a: {a0: "0x7fa00000"}, b: {b5: "0x7fb00000", b11: "-0"}}
+  - {a: {a3: "nan", a15: "-0"}, b: {b15: "-0", b8: "nan"}}
+  - {a: {a12: "-0", a13: "-0", a14: "-0"}, b: {b4: "-0"}}
+generate: {seed: 7, count: 200, edges: true}
