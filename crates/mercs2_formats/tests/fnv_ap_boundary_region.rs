@@ -77,13 +77,22 @@ fn fn_0045ee50_edge_nearest() {
 #[test]
 fn fn_0045eda0_nearest_point() {
     let v = support::load(include_str!("fn_vectors/0045eda0.vec"), "0x0045eda0");
-    let (mut found, mut none) = (0, 0);
+    let (mut found, mut none, mut ties) = (0, 0, 0);
     for c in &v.cases {
         // The inputs in the spec's order: place, shape, out, pts, seed.
         let (place, record, pts) = (&c.inputs[0], &c.inputs[1], &c.inputs[3]);
         let shape = support::shape(record, pts);
         let at = [support::f32_at(place, 0), support::f32_at(place, 4), support::f32_at(place, 8)];
         let (distance, point) = shape.nearest_point(at);
+        // A tie the `best > distance` test decides: two edges at the least distance with different points.
+        let mut tied = Vec::new();
+        for i in 0..shape.points.len() {
+            let mut p = [0.0; 2];
+            if shape.edge_nearest(i, [at[0], at[2]], &mut p).is_some_and(|d| d.to_bits() == distance.to_bits() && distance != f32::MAX) {
+                tied.push(p.map(f32::to_bits));
+            }
+        }
+        ties += usize::from(tied.iter().any(|t| *t != tied[0]));
         assert_eq!(distance.to_bits(), c.output_u32(0), "the distance in xmm0, case {}", c.index);
         let out_exe = &c.outputs[1];
         let words = point.map(f32::to_bits);
@@ -94,5 +103,5 @@ fn fn_0045eda0_nearest_point() {
             found += 1;
         }
     }
-    assert!(found >= 40 && none >= 2, "both outcomes are reached: {found} found, {none} none");
+    assert!(found >= 40 && none >= 2 && ties >= 1, "both outcomes and a tie of two edges are reached: {found} found, {none} none, {ties} ties");
 }
