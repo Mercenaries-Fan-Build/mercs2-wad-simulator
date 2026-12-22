@@ -627,6 +627,31 @@ fn sort_cands(c: &mut [Cand]) {
     }
 }
 
+/// `0x937E10(x, y)` (cdecl, st0): the planar hull builder's pseudo-angle of a direction whose cosine-like
+/// part is `x` and sine-like part is `y`. An `x` below 0 answers 2.0 − `y` (`[0xBEAB60]`, `0x937E1D`–`0x937E29`);
+/// otherwise (`x` zero, above zero or NaN, `0x937E32`) a `y` above 0 answers `y` and any other `y` (zero, below
+/// zero, NaN) answers 4.0 − `y` (`[0xB57FD0]`, `0x937E41`). The answer is stored as an f32 (`0x937E29`,
+/// `0x937E47`).
+pub fn pseudo_angle(x: f32, y: f32) -> f32 {
+    let mut f = Fpu::new();
+    f.fldz();
+    if f.fcom(x).any(0x41) {
+        f.fld(y);
+        let above = !f.fcom_st(1).any(0x41);
+        f.fstp_st(1);
+        if !above {
+            f.fsubrq(4.0);
+        }
+    } else {
+        f.pop();
+        f.fld(y);
+        f.fsubrq(2.0);
+    }
+    let r = f.fstp();
+    f.fld(r);
+    f.fstp()
+}
+
 /// `0x937E60(a, b, &out)`: a unit vector perpendicular to a − b, in the plane of a − b and the y axis
 /// (w 0).
 fn perpendicular(a: &[f32; 4], b: &[f32; 4]) -> Result<[f32; 4], String> {
@@ -2465,6 +2490,177 @@ fn face_plane(p0: &[f32; 4], p1: &[f32; 4], p2: &[f32; 4]) -> Result<[f32; 4], S
     f.fchs();
     plane[3] = f.fstp();
     Ok(plane)
+}
+
+/// `[0xBEAB0C]` (1e-6), the bound `0x939750` tests its flip dot against (`0x939844`).
+const FLIP_BOUND: u32 = 0x3586_37BD;
+/// `[0xBEAA2C]` (-0.0), the w `0x939750` writes on a flipped plane (`0x939863`).
+const FLIPPED_W: u32 = 0x8000_0000;
+/// `qword [0xB58930]`: a plane whose squared normal length (an f32) is not above it is dropped (`0x939892`).
+const PLANE_MIN_LEN2: u64 = 0x3F1A_36E2_E000_0000;
+
+/// `0x939750(&v, &p, &q, &r, &planes)` (cdecl; the second half `0x93976D` is reached through the SecuROM hop
+/// `0x4DD6FB`, `and eax,[0x245D730]` = `0x3FFFFFFF`, the capacity mask of the hkArray): appends to the planes
+/// the plane through the edge p–q whose normal is (p − q) × v, flipped toward r, normalized (`0x939750`
+/// builds the planar hull's side planes).
+/// - `0x939785`–`0x939805`: d = p − q; n = (d₂·v₁ − d₁·v₂, v₂·d₀ − v₀·d₂, v₀·d₁ − v₁·d₀) each lane stored as an
+///   f32, w 0.
+/// - `0x93980A`–`0x939869`: e = r − q; when n·e is above `[0xBEAB0C]` (`fcomp`, `test ah, 0x41`) the lanes are
+///   negated and w is `[0xBEAA2C]`.
+/// - `0x939872`–`0x939892`: l = |n|² (an f32); not above `[0xB58930]` (or a NaN): the plane is dropped again
+///   (`0x939937`, the size is the old size).
+/// - `0x9398A3`–`0x939930`: n scaled by 1/√l (`_CIsqrt`; 0 for an l of 0, `0x9398CD`), w = −(n·p).
+///
+/// `planes` is the hkArray's items; the array's growth (`0x88CEA0`, new capacity the larger of twice the
+/// capacity and the new size, `0x93976D`–`0x939777`) is the Vec's own.
+pub fn planar_face_plane(v: &[f32; 3], p: &[f32; 4], q: &[f32; 4], r: &[f32; 4], planes: &mut Vec<[f32; 4]>) -> Result<(), String> {
+    let mut f = Fpu::new();
+    // 0x939793: d = p − q
+    f.fld(p[0]);
+    f.fsub(q[0]);
+    let d0 = f.fstp();
+    f.fld(p[1]);
+    f.fsub(q[1]);
+    let d1 = f.fstp();
+    f.fld(p[2]);
+    f.fsub(q[2]);
+    let d2 = f.fstp();
+    // 0x9397B2
+    f.fld(v[2]);
+    f.fld(d0);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fld(v[0]);
+    f.fld(d2);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fxch(3);
+    f.fsubrp(1);
+    let n1 = f.fstp();
+    // 0x9397CF
+    f.fld(v[0]);
+    f.fld(d1);
+    f.fld_st(0);
+    f.fmulp(2);
+    f.fld(v[1]);
+    f.fmulp(3);
+    f.fxch(1);
+    f.fsubrp(2);
+    f.fxch(1);
+    let n2 = f.fstp();
+    // 0x9397E8
+    f.fld(v[1]);
+    f.fmulp(2);
+    f.fmul(v[2]);
+    f.fsubp(1);
+    let n0 = f.fstp();
+    let mut n = [n0, n1, n2, 0.0];
+    f.fld(n1);
+    f.fld(n2);
+    f.fldz();
+    // 0x93980A: e = r − q
+    f.fld(r[0]);
+    f.fsub(q[0]);
+    let e0 = f.fstp();
+    f.fld(r[1]);
+    f.fsub(q[1]);
+    let e1 = f.fstp();
+    f.fld(r[2]);
+    f.fsub(q[2]);
+    let e2 = f.fstp();
+    f.fld(n[0]);
+    f.fmul(e0);
+    f.fld(e1);
+    f.fmul_st(4);
+    f.faddp(1);
+    f.fld(e2);
+    f.fmul_st(3);
+    f.faddp(1);
+    let dot = f.fstp();
+    f.fld(dot);
+    if !f.fcomp(fb(FLIP_BOUND)).any(0x41) {
+        f.fld(n[0]);
+        f.fchs();
+        n[0] = f.fstp();
+        f.fxch(2);
+        f.fchs();
+        n[1] = f.fstp();
+        f.fchs();
+        n[2] = f.fstp();
+        n[3] = fb(FLIPPED_W);
+    } else {
+        f.fstp_st(2);
+        f.pop();
+    }
+    // 0x939872: l = (n1·n1 + n0·n0) + n2·n2
+    f.fld(n[1]);
+    f.fld(n[0]);
+    f.fld(n[2]);
+    f.fld_st(1);
+    f.fmulp(2);
+    f.fld_st(2);
+    f.fmulp(3);
+    f.fxch(1);
+    f.faddp(2);
+    f.fmul_st(0);
+    f.faddp(1);
+    let l = f.fstp();
+    f.fld(l);
+    if !f.fcomq(f64::from_bits(PLANE_MIN_LEN2)).any(0x41) {
+        let l = f.fstp();
+        f.fld_st(0);
+        f.fld(l);
+        let sw = f.fcom_st(1);
+        f.fstp_st(1);
+        if sw.even(0x44) {
+            f.fstp_st(1);
+            f.cisqrt()?;
+            let t = f.fstp();
+            f.fld(t);
+            f.fld1();
+            f.fdivrp(1);
+        } else {
+            f.pop();
+        }
+        // 0x9398CF
+        let inv = f.fstp();
+        f.fld(n[0]);
+        f.fld(inv);
+        f.fld_st(0);
+        f.fmulp(2);
+        f.fxch(1);
+        let x = f.fstp();
+        f.fld(x);
+        n[0] = f.fst();
+        f.fld(n[1]);
+        f.fmul_st(2);
+        let y = f.fstp();
+        f.fld(y);
+        n[1] = f.fst();
+        f.fld_st(2);
+        f.fmul(n[2]);
+        let z = f.fstp();
+        f.fld(z);
+        n[2] = f.fst();
+        f.fld(n[3]);
+        f.fmulp(4);
+        f.fxch(3);
+        n[3] = f.fstp();
+        // 0x939913: w = −((x·p₀ + y·p₁) + z·p₂)
+        f.fld(p[0]);
+        f.fmulp(2);
+        f.fmul(p[1]);
+        f.faddp(1);
+        f.fld(p[2]);
+        f.fmulp(2);
+        f.faddp(1);
+        let d = f.fstp();
+        f.fld(d);
+        f.fchs();
+        n[3] = f.fstp();
+        planes.push(n);
+    }
+    Ok(())
 }
 
 /// `0x93C0B0`'s check of every pair of faces i < j (`0x93C54D`–`0x93C911`): the four lanes of their
