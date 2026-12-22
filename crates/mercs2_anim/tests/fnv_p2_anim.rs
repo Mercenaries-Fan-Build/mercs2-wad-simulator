@@ -30,7 +30,7 @@ mod support {
 
     /// A buffer of little-endian floats, bit for bit.
     pub fn floats(b: &[u8]) -> Vec<u32> {
-        b.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
+        b.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect()
     }
 
     /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
@@ -138,6 +138,13 @@ fn fn_00744fd0_offset() {
         let dt = word(&c.inputs[2], 0);
         let snan = snan_row(&[offset_in, target, dt]);
         let exe_enabled = c.outputs[0][0x65] != 0;
+        // The exe writes the offset (+0x3C), the position and stamp and orientation (+0x44..+0x64) and the enabled byte (+0x65)
+        // and nothing else of the object: every other byte is the input's.
+        for (i, (&o, &x)) in c.outputs[0].iter().zip(c.inputs[0].iter()).enumerate() {
+            if !((0x3C..0x64).contains(&i) || i == 0x65) {
+                assert_eq!(o, x, "case {}: byte 0x{i:X} is not written by the exe", c.index);
+            }
+        }
         let mut f = FootPlacement::constructed();
         f.offset = f32::from_bits(offset_in);
         f.target = f32::from_bits(target);
