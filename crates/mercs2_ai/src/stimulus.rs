@@ -138,6 +138,160 @@ impl Looks {
     }
 }
 
+/// `0x822D40`: whether any of three floats is an infinity or a NaN (its exponent bits are all ones).
+pub fn any_non_finite(v: &[f32; 3]) -> bool {
+    v.iter().any(|x| x.to_bits() & 0x7F80_0000 == 0x7F80_0000)
+}
+
+/// The object at `[0x1175E4C]` (16 bytes) that `0x5F96B0` builds through the thunk `0x588980`: the pool of ids the stimulus
+/// records are numbered from. 4096 entries of 2 bytes, each holding the index after its own; a record's id is `base` plus
+/// the index taken from `first` (`0x589060`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdPool {
+    /// `+0x00`: the entries, entry `i` holds `i + 1`.
+    pub next: Vec<u16>,
+    /// `+0x04`: `0xFFFFF000`, the id of index 0.
+    pub base: i32,
+    /// `+0x08`: the first free index.
+    pub first: u32,
+    /// `+0x0C`: the last free index.
+    pub last: u32,
+}
+
+impl IdPool {
+    /// `0x5F96B0`: 4096 entries, entry `i` holding `i + 1`; `base` -0x1000, `first` 0, `last` 0xFFF.
+    pub fn new() -> IdPool {
+        IdPool { next: (1..=0x1000u16).collect(), base: -0x1000, first: 0, last: 0xFFF }
+    }
+}
+
+impl Default for IdPool {
+    fn default() -> IdPool {
+        IdPool::new()
+    }
+}
+
+/// What `0x58B540` makes for each of its seven slots `[0xED9C60 + 4 * i]`, and the function that makes it.
+const QUEUE_MAKERS: [u32; 7] = [0x4B2370, 0x4B6C50, 0x520270, 0x4F4190, 0x4066C0, 0x58C720, 0x58C8E0];
+/// What `0x58B5D0` (its body at `0x246E940`) calls for each slot that is set, in this order: slot, function.
+const QUEUE_DROPS: [(usize, u32); 7] =
+    [(2, 0x5202A0), (1, 0x4B6C80), (0, 0x4B23A0), (3, 0x4F41D0), (4, 0x406700), (5, 0x58C750), (6, 0x58C910)];
+
+/// The globals `0x58B410`, `0x58B450`, `0x58B4F0` and `0x58B5D0` work on: the system's switch, its id pool and the seven
+/// handles `0x58B540` fills.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StimulusSystem {
+    /// `[0x1175DD7]`: the system is running (set by the code that starts the world's AI, not here).
+    pub running: bool,
+    /// `[0x1175E48]`: how many stimulus records exist.
+    pub records: i32,
+    /// `[0x1175E4C]`: the id pool, or none.
+    pub pool: Option<IdPool>,
+    /// `[0xED9C60]`, `[0xED9C64]` .. `[0xED9C78]`: the seven objects `0x58B540` makes, 0 where none.
+    pub queues: [u32; 7],
+    /// `[0x1175E50]`: `0x58B540` has run and `0x58B5D0` has not.
+    pub ready: bool,
+}
+
+impl StimulusSystem {
+    /// `0x58B410`: makes the id pool when there is none, then `0x58B540`: each of the seven objects that is not there is
+    /// made. The seven makers are not ported: each is logged and its slot stays 0. `[0x1175E50]` is set as the exe does.
+    pub fn start(&mut self) {
+        if self.pool.is_none() {
+            self.pool = Some(IdPool::new());
+        }
+        for (i, maker) in QUEUE_MAKERS.iter().enumerate() {
+            if self.queues[i] == 0 {
+                println!("[unported] 0x{maker:08X} makes the stimulus system's object for slot 0x{:08X}", 0xED9C60 + 4 * i);
+            }
+        }
+        self.ready = true;
+    }
+
+    /// `0x58B5D0`: every one of the seven objects that is set is let go (the seven functions are not ported: each is logged),
+    /// every slot becomes 0, and `ready` is cleared.
+    pub fn release(&mut self) {
+        for (slot, drop_fn) in QUEUE_DROPS {
+            if self.queues[slot] != 0 {
+                println!("[unported] 0x{drop_fn:08X} lets go of the stimulus system's object 0x{:08X}", self.queues[slot]);
+            }
+        }
+        self.queues = [0; 7];
+        self.ready = false;
+    }
+
+    /// `0x58B450`: `0x58B5D0`, then the id pool is freed.
+    pub fn stop(&mut self) {
+        self.release();
+        self.pool = None;
+    }
+
+    /// `0x58B4F0` (the body at `0x4F1700`): while running, with records left `0x58B340` goes first (not ported, logged),
+    /// then `0x58B5D0`, the pool is freed, and the system stops running.
+    pub fn shutdown(&mut self) {
+        if !self.running {
+            return;
+        }
+        if self.records > 0 {
+            println!("[unported] 0x0058B340 clears the {} stimulus records", self.records);
+        }
+        self.stop();
+        self.running = false;
+    }
+}
+
+/// The audio listener at `[0x1175E3C]`, as `0x58AF00` asks it.
+pub trait Listener {
+    /// The virtual method at vtable `+0x4C`: where it is.
+    fn position(&self) -> [f32; 3];
+    /// `0x433EB0`: its box in its own frame, minimum then maximum.
+    fn local_box(&self) -> [f32; 6];
+}
+
+/// The fields of a stimulus record `0x58AF00` reads and writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Emitter {
+    /// `+0x44`: whose record it is.
+    pub owner: u32,
+    /// `+0x28`, `+0x2C`, `+0x30`: where it sounds from.
+    pub at: [f32; 3],
+    /// `+0x68`, `+0x6C`, `+0x70`: the middle of the listener's box.
+    pub centre: [f32; 3],
+    /// `+0x74`: the middle has been taken.
+    pub centred: bool,
+}
+
+/// `[0x11766F0]`, `+4`, `+8`: the position used when the listener's is not finite.
+const NO_POSITION: [f32; 3] = [0.0; 3];
+
+/// `0x58AF00`: where a stimulus record sounds from, into `at`. With a listener (`[0x1175E3C]` set) it is the listener's
+/// position, or [`NO_POSITION`] when that is an infinity or a NaN; the middle of the listener's box is taken once; the
+/// answer is false. Without one, the owner's row (`0x5857E0` on the table `0x17BCB38`; `row_scale` is the row's `+8`) turns
+/// the third column of the frame's rotation (`rotation`, the frame's `+0x10..+0x1C`) into the position, scaled by it; the
+/// answer is true, false when the owner has no row.
+pub fn emitter_position(rotation: [f32; 4], e: &mut Emitter, listener: Option<&dyn Listener>, row_scale: &dyn Fn(u32) -> Option<f32>) -> bool {
+    if let Some(l) = listener {
+        let p = l.position();
+        e.at = if any_non_finite(&p) { NO_POSITION } else { p };
+        if !e.centred {
+            let b = l.local_box();
+            e.centre = [(b[3] + b[0]) * 0.5, (b[4] + b[1]) * 0.5, (b[5] + b[2]) * 0.5];
+            e.centred = true;
+        }
+        return false;
+    }
+    let Some(scale) = row_scale(e.owner) else { return false };
+    let [a, b, c, d] = rotation;
+    let n = ((a * a + b * b) + c * c) + d * d;
+    let s = 2.0f32 / n;
+    let (cs, ds) = (c * s, d * s);
+    let z = (c * cs + d * ds) - 1.0f32;
+    let x = a * cs + b * ds;
+    let y = b * cs - a * ds;
+    e.at = [x * scale, y * scale, z * scale];
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
