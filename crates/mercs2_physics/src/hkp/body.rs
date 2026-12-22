@@ -1500,3 +1500,148 @@ mod tests {
         assert_eq!(penetration_depth(&[2.0, 0.5, 1.0, 0.0]).to_bits(), PENETRATION_DEPTH);
     }
 }
+
+/// The lane p2_physics_1's tests of this file's private items: each runs the exe's bytes (`tests/fn_vectors/<va>.vec`,
+/// written by `mercs2_probe fn-vectors`) and compares the port's item on the same inputs, every returned row, bit for bit
+/// (the NaN rules of the lane brief are in [`assert_agree`]).
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The quiet bit of a single-precision NaN.
+    const QUIET: u32 = 0x0040_0000;
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// Every row of the file returned: a `fault`, `limit`, `left` or `badstack` row is a failure of the vectors.
+    fn returned(v: &Vectors) -> Vec<&Case> {
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case of the vectors file returned");
+        ok
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// Four lanes of floats at `off`.
+    fn lanes(b: &[u8], off: usize) -> [f32; 4] {
+        core::array::from_fn(|k| f32::from_bits(word(b, off + 4 * k)))
+    }
+
+    /// Writes four lanes of floats at `off`.
+    fn put(b: &mut [u8], off: usize, v: [f32; 4]) {
+        for (k, lane) in v.iter().enumerate() {
+            b[off + 4 * k..off + 4 * k + 4].copy_from_slice(&lane.to_bits().to_le_bytes());
+        }
+    }
+
+    fn is_nan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0
+    }
+
+    /// A row is a signalling-NaN row when a float input is a signalling NaN (exponent all ones, mantissa not zero,
+    /// quiet bit clear): the harness keeps those bits and the processor quiets them (lane brief, NaN section one).
+    fn signalling_nan_row(c: &Case) -> bool {
+        c.inputs.iter().any(|b| (0..b.len()).step_by(4).any(|off| is_nan(word(b, off)) && word(b, off) & QUIET == 0))
+    }
+
+    /// The exe's and the port's dword agree: bit for bit, or on a signalling-NaN row both NaNs with the quiet bit set
+    /// (lane brief, NaN section one), or the exe's invalid-operation NaN `0xFFC00000` against the arm64 `0x7FC00000`
+    /// (lane brief, NaN section two: this machine is not an x86).
+    fn same_float(exe: u32, port: u32, snan_row: bool) -> bool {
+        if exe == port {
+            return true;
+        }
+        let quiet = |x: u32| if snan_row && is_nan(x) { x | QUIET } else { x };
+        if quiet(exe) == quiet(port) {
+            return true;
+        }
+        exe == 0xFFC0_0000 && port == 0x7FC0_0000
+    }
+
+    /// Every dword of the captured buffer `exe` agrees with `port`, as [`same_float`] says.
+    fn assert_agree(exe: &[u8], port: &[u8], snan_row: bool) {
+        assert_eq!(exe.len(), port.len());
+        for off in (0..exe.len()).step_by(4) {
+            let (e, p) = (word(exe, off), word(port, off));
+            assert!(same_float(e, p, snan_row), "dword at {off:#x}: exe {e:#010x}, port {p:#010x}");
+        }
+    }
+
+    /// The motion's hkMotionState at `s` (the motion's `+0x10`, 0x90 bytes) as the fields of a [`Motion`]: the three
+    /// rotation columns (`+0x00`, `+0x10`, `+0x20`), the translation (`+0x30`), com0 (`+0x40`), com1 (`+0x50`), rot0
+    /// (`+0x60`), rot1 (`+0x70`), comLocal (`+0x80`).
+    fn motion_from_state(s: &[u8]) -> Motion {
+        let mut m = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+        m.rotation = [lanes(s, 0x00), lanes(s, 0x10), lanes(s, 0x20)];
+        m.translation = lanes(s, 0x30);
+        m.com0 = lanes(s, 0x40);
+        m.com1 = lanes(s, 0x50);
+        m.rot0 = lanes(s, 0x60);
+        m.rot1 = lanes(s, 0x70);
+        m.com_local = lanes(s, 0x80);
+        m
+    }
+
+    /// The inverse of [`motion_from_state`].
+    fn state_of(m: &Motion, s: &mut [u8]) {
+        put(s, 0x00, m.rotation[0]);
+        put(s, 0x10, m.rotation[1]);
+        put(s, 0x20, m.rotation[2]);
+        put(s, 0x30, m.translation);
+        put(s, 0x40, m.com0);
+        put(s, 0x50, m.com1);
+        put(s, 0x60, m.rot0);
+        put(s, 0x70, m.rot1);
+        put(s, 0x80, m.com_local);
+    }
+
+    /// `0x00896A40(com, state)`, cdecl, void. Its captures are `eax` and the state. `eax` is not compared: after
+    /// `lea eax,[esp+0x10]` (0x896AA4) it holds a stack address of the exe's own temporary, and the function returns
+    /// nothing. The test covers the state (every byte the function writes, and the rest left as they were): the
+    /// port's [`set_center_of_mass_in_local`] on the same motion.
+    #[test]
+    fn fn_00896a40_sets_com_local_and_turns_the_delta_into_com0_and_com1() {
+        let v = load(include_str!("../../tests/fn_vectors/00896a40.vec"), "0x00896a40");
+        let ok = returned(&v);
+        assert_eq!(ok.len(), 64);
+        for c in ok {
+            let mut state = c.inputs[1].clone();
+            let mut m = motion_from_state(&state);
+            set_center_of_mass_in_local(&mut m, lanes(&c.inputs[0], 0));
+            state_of(&m, &mut state);
+            assert_agree(&c.outputs[1], &state, signalling_nan_row(c));
+        }
+    }
+
+    /// `0x008DF3C0(com)` on the motion (thiscall, `ret 4`): it passes `[esp+4]` and `this+0x10` to `0x896A40`. The port
+    /// has no item of its own for the forwarder: the port calls [`set_center_of_mass_in_local`] on the motion
+    /// (`set_center_of_mass`). The captures are `eax` (the com pointer it was given, passed through) and the motion's
+    /// 0xA0 bytes: `+0x00..+0x10` and `+0xA0..` are the exe's, unchanged; `+0x10..+0xA0` is the state. `eax` is
+    /// compared only for being the same in every row (a harness address, not a value of the port).
+    #[test]
+    fn fn_008df3c0_hands_the_com_and_the_state_to_the_centre_of_mass_update() {
+        let v = load(include_str!("../../tests/fn_vectors/008df3c0.vec"), "0x008df3c0");
+        let ok = returned(&v);
+        assert_eq!(ok.len(), 64);
+        let eax0 = word(&ok[0].outputs[0], 0);
+        for c in ok {
+            assert_eq!(word(&c.outputs[0], 0), eax0, "eax is the com pointer passed through, the same in every row");
+            let mut motion = c.inputs[0].clone();
+            let mut m = motion_from_state(&motion[0x10..0xA0]);
+            set_center_of_mass_in_local(&mut m, lanes(&c.inputs[1], 0));
+            state_of(&m, &mut motion[0x10..0xA0]);
+            assert_agree(&c.outputs[1], &motion, signalling_nan_row(c));
+        }
+    }
+}
