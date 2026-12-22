@@ -1,0 +1,25 @@
+function: 0x0071a780
+name: StickBlock::gain (FUN_0071A780), human_camera.rs:222; the exe's block (esi) at the offsets the gain reads and writes; xmm1 = the other axis's raw input o; the stack holds u, the flag byte, dt
+# The exe reads +0x04 (in a branch), +0x08 (the timer's threshold), +0x0C, +0x10 (the rate when the input does not hold), +0x14 (the gain's maximum), +0x18 (the gain g, read and written), +0x1C (the timer, read and written) and +0x20 (the last input, read and written). The retention step FUN_00714D90 and the helpers FUN_00401740 (sqrt) are run as the exe has them. Its constants (0.25 at 0xBBC7EC, 0.9604 at 0xBEAC0C, 0.01 at 0xBA9050, 0.1 at 0xB92B58, 0.0 at 0xB9B690) are read from the dump, not poked.
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, reg: esi, size: 36, fields: [{name: f4, offset: 4, kind: f32, min: -1.0, max: 1.0, default: 0.0, edges: bounded}, {name: f8, offset: 8, kind: f32, min: 0.0, max: 10.0, default: 1.0, edges: bounded}, {name: fc, offset: 12, kind: f32, min: 0.0, max: 10.0, default: 1.0, edges: bounded}, {name: f10, offset: 16, kind: f32, min: 0.0, max: 10.0, default: 1.0, edges: bounded}, {name: f14, offset: 20, kind: f32, min: 0.0, max: 10.0, default: 1.0, edges: bounded}, {name: g, offset: 24, kind: f32, min: -1.0, max: 1.0, default: 0.0, edges: bounded}, {name: timer, offset: 28, kind: f32, min: 0.0, max: 5.0, default: 0.0, edges: bounded}, {name: u_prev2, offset: 32, kind: f32, min: -1.0, max: 1.0, default: 0.0, edges: bounded}]}
+  - {name: o, kind: f32, reg: xmm1, min: -1.0, max: 1.0, default: 0.0, edges: bounded}
+  - {name: u, kind: f32, min: -1.0, max: 1.0, default: 0.0, edges: bounded}
+  - {name: flag, kind: int, min: 0, max: 1, default: 0, edges: bounded}
+  - {name: dt, kind: f32, min: 0.0, max: 0.1, default: 0.0166, edges: bounded}
+capture: [this]
+cases:
+  # u and o both 0: no input, the not-continuing branch
+  - {this: {g: 0.5, timer: 0.0, u_prev2: 0.0}, o: 0.0, u: 0.0, flag: 0, dt: 0.0166}
+  # a steady full tilt, the timer below the threshold
+  - {this: {f8: 1.0, f10: 2.0, f14: 0.8, g: 0.05, timer: 0.0, u_prev2: 0.9}, o: 0.0, u: 0.99, flag: 0, dt: 0.0166}
+  # a full tilt that has run its time: the gain goes to its maximum
+  - {this: {f8: 0.1, f10: 2.0, f14: 0.8, g: 0.5, timer: 0.0, u_prev2: 0.9}, o: 0.0, u: 0.99, flag: 0, dt: 0.0166}
+  # the flag set
+  - {this: {f8: 0.1, f10: 2.0, f14: 0.8, g: 0.5, timer: 0.5, u_prev2: 0.9}, o: 0.6, u: 0.4, flag: 1, dt: 0.02}
+  # opposite signs: not continuing
+  - {this: {f8: 1.0, f10: 2.0, f14: 0.8, g: 0.3, timer: 0.2, u_prev2: -0.9}, o: 0.1, u: 0.3, flag: 0, dt: 0.0166}
+generate: {seed: 7, count: 300, edges: true}
