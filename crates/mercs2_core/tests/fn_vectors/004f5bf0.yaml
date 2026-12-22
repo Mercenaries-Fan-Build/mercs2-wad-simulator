@@ -1,0 +1,19 @@
+name: ring init 0x4F5BF0 (FrameRing::new), the 16 weights through x87 sqrt and MSVCR80 __libm_sse2_pow
+function: 0x004f5bf0
+convention: cdecl
+# x87 (fld/fsqrt/fmul/fdivrp in the first lines) runs under 0x027F, the main thread's control word: the only caller chain is
+# 0x4F5530 <- 0x4C16E0 <- 0x630EF0 <- 0x631670 (WinMain), 004f5530.yaml. The weights come from `pow` (0xA74BA0 = the import
+# thunk `jmp [0xB052BC]`, MSVCR80!__libm_sse2_pow), which the harness runs from the memory dump (`libraries: [msvcr80.dll]`).
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+# Register argument: esi = the ring (the controller's +0x20 for the caller 0x4F4B30, `lea esi,[edi+0x20]`); the stack is not
+# read; `ret` pops 0; eax = esi on return (0x4F5D35). The caller's ecx is pushed and popped at 0x4F5C0D / 0x4F5C37.
+# Writes: +0 byte 0, +4 f32 0.0, +8 +0xC +0x10 words 0, +0x14 byte 0, +0x58..+0x98 the 16 weights. +0x15..+0x17 and
+# +0x18..+0x58 (the 16 data slots) are not written: the case's bytes come back as given.
+args:
+  - {name: ring, kind: inout, size: 0x98, reg: esi}
+capture: ["out:ring", eax]
+cases:
+  - {}
+generate: {seed: 5, count: 20, edges: false}
