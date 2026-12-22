@@ -1,0 +1,31 @@
+name: "0x885DA0 (add a listener to a control)"
+function: 0x00885da0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX = control, [esp+4] = listener. The list is +0x2C (data), +0x30 (count), +0x34 (capacity | 0x80000000). When the
+# count equals the capacity it grows the array first (0x88CF20: the bump allocator's grow; the old data is not freed,
+# bit 31 being set). The count stays within the 4 words of the buffer.
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CF20, op: grow, ptr: "stack:0", size: "stack:1"}
+args:
+  - {name: self, kind: this, size: 0x40, fields: [
+      {name: data, offset: 0x2C, kind: ptr, to: arr},
+      {name: count, offset: 0x30, kind: int, min: 0, max: 3, edges: none},
+      {name: cap, offset: 0x34, kind: int, default: "0x80000004", edges: none, min: "-2147483647", max: "-2147483647"}]}
+  - {name: listener, kind: int}
+  - {name: arr, kind: heap, size: 16, fields: [
+      {name: e0, offset: 0, kind: int},
+      {name: e1, offset: 4, kind: int},
+      {name: e2, offset: 8, kind: int},
+      {name: e3, offset: 12, kind: int}]}
+capture: [this, "out:arr", "mem:0x0C000000:0x20"]
+cases:
+  - {self: {count: 0, cap: "0x80000004"}, listener: 7}
+  - {self: {count: 2, cap: "0x80000004"}, listener: 8, arr: {e0: 1, e1: 2}}
+  - {self: {count: 3, cap: "0x80000004"}, listener: 9, arr: {e0: 1, e1: 2, e2: 3}}
+  - {self: {count: 2, cap: "0x80000002"}, listener: 10, arr: {e0: 11, e1: 12}}
+  - {self: {count: 3, cap: "0xC0000003"}, listener: 13, arr: {e0: 21, e1: 22, e2: 23}}
+  - {self: {count: 1, cap: "0x80000001"}, listener: 0, arr: {e0: 31}}
