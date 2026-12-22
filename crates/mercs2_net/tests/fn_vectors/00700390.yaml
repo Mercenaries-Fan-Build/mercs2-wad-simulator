@@ -1,0 +1,116 @@
+name: "0x700390 (vtable 0xBD1DB8 slot +0x14): the manager's per-slot init over a manager buffer built with every element's vtable word"
+function: 0x00700390
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+# Entry: ECX = the manager (0x14E87E0 size 0x11768). Calls vtable slot +4 of each element in this order: 0x80 records of 0x1D8 from +0x18, 0x28 of 0x28 from +0xEC18, 0xC of 8 from +0xF258,
+#   the singletons +0xF2B8, +0xF2F4, +0xF304, 0x40 of 0x78 from +0xF364, 0x40 of 0x18 from +0x11164 (bodies 0x6FEDB0, 0x4C9F60, 0x4CA210, 0x4C9FE0, 0x4CA010, 0x4CA030, 0x4CA0B0, 0x4C9FA0).
+#   Then reads the mask [0x124AF14]: the lowest clear bit index i (0..0x1F) is set in the mask and [ECX + 0x11764] = ~i; all 32 bits set stores 0 there and leaves the mask. Writes the
+#   elements, +0x11764 and the mask.
+# The manager is a buffer filled with 0xA5 (so a byte a clear leaves alone stays visible) whose fields are the vtable word of each element (the exe's constructor 0x700180 wrote
+#   them; vectors 00700180.vec): the memset model writes only inside an argument buffer, so the manager is the `this` buffer (the exe's static is not one). Cases: mask 0
+#   (bit 0 free), 0xFFFFFFFF (no free bit), 0x7FFFFFFF (bit 31 free).
+args:
+  - name: mgr
+    kind: this
+    size: 0x11768
+    fill: 0xA5
+    fields: [
+  # 0x18 x128 stride 0x1D8 vtable 0xBB0794
+        {name: v, offset: 0x18, kind: int, default: 0xBB0794}, {name: v, offset: 0x1F0, kind: int, default: 0xBB0794}, {name: v, offset: 0x3C8, kind: int, default: 0xBB0794}, {name: v, offset: 0x5A0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x778, kind: int, default: 0xBB0794}, {name: v, offset: 0x950, kind: int, default: 0xBB0794}, {name: v, offset: 0xB28, kind: int, default: 0xBB0794}, {name: v, offset: 0xD00, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xED8, kind: int, default: 0xBB0794}, {name: v, offset: 0x10B0, kind: int, default: 0xBB0794}, {name: v, offset: 0x1288, kind: int, default: 0xBB0794}, {name: v, offset: 0x1460, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x1638, kind: int, default: 0xBB0794}, {name: v, offset: 0x1810, kind: int, default: 0xBB0794}, {name: v, offset: 0x19E8, kind: int, default: 0xBB0794}, {name: v, offset: 0x1BC0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x1D98, kind: int, default: 0xBB0794}, {name: v, offset: 0x1F70, kind: int, default: 0xBB0794}, {name: v, offset: 0x2148, kind: int, default: 0xBB0794}, {name: v, offset: 0x2320, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x24F8, kind: int, default: 0xBB0794}, {name: v, offset: 0x26D0, kind: int, default: 0xBB0794}, {name: v, offset: 0x28A8, kind: int, default: 0xBB0794}, {name: v, offset: 0x2A80, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x2C58, kind: int, default: 0xBB0794}, {name: v, offset: 0x2E30, kind: int, default: 0xBB0794}, {name: v, offset: 0x3008, kind: int, default: 0xBB0794}, {name: v, offset: 0x31E0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x33B8, kind: int, default: 0xBB0794}, {name: v, offset: 0x3590, kind: int, default: 0xBB0794}, {name: v, offset: 0x3768, kind: int, default: 0xBB0794}, {name: v, offset: 0x3940, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x3B18, kind: int, default: 0xBB0794}, {name: v, offset: 0x3CF0, kind: int, default: 0xBB0794}, {name: v, offset: 0x3EC8, kind: int, default: 0xBB0794}, {name: v, offset: 0x40A0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x4278, kind: int, default: 0xBB0794}, {name: v, offset: 0x4450, kind: int, default: 0xBB0794}, {name: v, offset: 0x4628, kind: int, default: 0xBB0794}, {name: v, offset: 0x4800, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x49D8, kind: int, default: 0xBB0794}, {name: v, offset: 0x4BB0, kind: int, default: 0xBB0794}, {name: v, offset: 0x4D88, kind: int, default: 0xBB0794}, {name: v, offset: 0x4F60, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x5138, kind: int, default: 0xBB0794}, {name: v, offset: 0x5310, kind: int, default: 0xBB0794}, {name: v, offset: 0x54E8, kind: int, default: 0xBB0794}, {name: v, offset: 0x56C0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x5898, kind: int, default: 0xBB0794}, {name: v, offset: 0x5A70, kind: int, default: 0xBB0794}, {name: v, offset: 0x5C48, kind: int, default: 0xBB0794}, {name: v, offset: 0x5E20, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x5FF8, kind: int, default: 0xBB0794}, {name: v, offset: 0x61D0, kind: int, default: 0xBB0794}, {name: v, offset: 0x63A8, kind: int, default: 0xBB0794}, {name: v, offset: 0x6580, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x6758, kind: int, default: 0xBB0794}, {name: v, offset: 0x6930, kind: int, default: 0xBB0794}, {name: v, offset: 0x6B08, kind: int, default: 0xBB0794}, {name: v, offset: 0x6CE0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x6EB8, kind: int, default: 0xBB0794}, {name: v, offset: 0x7090, kind: int, default: 0xBB0794}, {name: v, offset: 0x7268, kind: int, default: 0xBB0794}, {name: v, offset: 0x7440, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x7618, kind: int, default: 0xBB0794}, {name: v, offset: 0x77F0, kind: int, default: 0xBB0794}, {name: v, offset: 0x79C8, kind: int, default: 0xBB0794}, {name: v, offset: 0x7BA0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x7D78, kind: int, default: 0xBB0794}, {name: v, offset: 0x7F50, kind: int, default: 0xBB0794}, {name: v, offset: 0x8128, kind: int, default: 0xBB0794}, {name: v, offset: 0x8300, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x84D8, kind: int, default: 0xBB0794}, {name: v, offset: 0x86B0, kind: int, default: 0xBB0794}, {name: v, offset: 0x8888, kind: int, default: 0xBB0794}, {name: v, offset: 0x8A60, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x8C38, kind: int, default: 0xBB0794}, {name: v, offset: 0x8E10, kind: int, default: 0xBB0794}, {name: v, offset: 0x8FE8, kind: int, default: 0xBB0794}, {name: v, offset: 0x91C0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x9398, kind: int, default: 0xBB0794}, {name: v, offset: 0x9570, kind: int, default: 0xBB0794}, {name: v, offset: 0x9748, kind: int, default: 0xBB0794}, {name: v, offset: 0x9920, kind: int, default: 0xBB0794},
+        {name: v, offset: 0x9AF8, kind: int, default: 0xBB0794}, {name: v, offset: 0x9CD0, kind: int, default: 0xBB0794}, {name: v, offset: 0x9EA8, kind: int, default: 0xBB0794}, {name: v, offset: 0xA080, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xA258, kind: int, default: 0xBB0794}, {name: v, offset: 0xA430, kind: int, default: 0xBB0794}, {name: v, offset: 0xA608, kind: int, default: 0xBB0794}, {name: v, offset: 0xA7E0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xA9B8, kind: int, default: 0xBB0794}, {name: v, offset: 0xAB90, kind: int, default: 0xBB0794}, {name: v, offset: 0xAD68, kind: int, default: 0xBB0794}, {name: v, offset: 0xAF40, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xB118, kind: int, default: 0xBB0794}, {name: v, offset: 0xB2F0, kind: int, default: 0xBB0794}, {name: v, offset: 0xB4C8, kind: int, default: 0xBB0794}, {name: v, offset: 0xB6A0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xB878, kind: int, default: 0xBB0794}, {name: v, offset: 0xBA50, kind: int, default: 0xBB0794}, {name: v, offset: 0xBC28, kind: int, default: 0xBB0794}, {name: v, offset: 0xBE00, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xBFD8, kind: int, default: 0xBB0794}, {name: v, offset: 0xC1B0, kind: int, default: 0xBB0794}, {name: v, offset: 0xC388, kind: int, default: 0xBB0794}, {name: v, offset: 0xC560, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xC738, kind: int, default: 0xBB0794}, {name: v, offset: 0xC910, kind: int, default: 0xBB0794}, {name: v, offset: 0xCAE8, kind: int, default: 0xBB0794}, {name: v, offset: 0xCCC0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xCE98, kind: int, default: 0xBB0794}, {name: v, offset: 0xD070, kind: int, default: 0xBB0794}, {name: v, offset: 0xD248, kind: int, default: 0xBB0794}, {name: v, offset: 0xD420, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xD5F8, kind: int, default: 0xBB0794}, {name: v, offset: 0xD7D0, kind: int, default: 0xBB0794}, {name: v, offset: 0xD9A8, kind: int, default: 0xBB0794}, {name: v, offset: 0xDB80, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xDD58, kind: int, default: 0xBB0794}, {name: v, offset: 0xDF30, kind: int, default: 0xBB0794}, {name: v, offset: 0xE108, kind: int, default: 0xBB0794}, {name: v, offset: 0xE2E0, kind: int, default: 0xBB0794},
+        {name: v, offset: 0xE4B8, kind: int, default: 0xBB0794}, {name: v, offset: 0xE690, kind: int, default: 0xBB0794}, {name: v, offset: 0xE868, kind: int, default: 0xBB0794}, {name: v, offset: 0xEA40, kind: int, default: 0xBB0794},
+  # 0xEC18 x40 stride 0x28 vtable 0xBB07B4
+        {name: v, offset: 0xEC18, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEC40, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEC68, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEC90, kind: int, default: 0xBB07B4},
+        {name: v, offset: 0xECB8, kind: int, default: 0xBB07B4}, {name: v, offset: 0xECE0, kind: int, default: 0xBB07B4}, {name: v, offset: 0xED08, kind: int, default: 0xBB07B4}, {name: v, offset: 0xED30, kind: int, default: 0xBB07B4},
+        {name: v, offset: 0xED58, kind: int, default: 0xBB07B4}, {name: v, offset: 0xED80, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEDA8, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEDD0, kind: int, default: 0xBB07B4},
+        {name: v, offset: 0xEDF8, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEE20, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEE48, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEE70, kind: int, default: 0xBB07B4},
+        {name: v, offset: 0xEE98, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEEC0, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEEE8, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEF10, kind: int, default: 0xBB07B4},
+        {name: v, offset: 0xEF38, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEF60, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEF88, kind: int, default: 0xBB07B4}, {name: v, offset: 0xEFB0, kind: int, default: 0xBB07B4},
+        {name: v, offset: 0xEFD8, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF000, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF028, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF050, kind: int, default: 0xBB07B4},
+        {name: v, offset: 0xF078, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF0A0, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF0C8, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF0F0, kind: int, default: 0xBB07B4},
+        {name: v, offset: 0xF118, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF140, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF168, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF190, kind: int, default: 0xBB07B4},
+        {name: v, offset: 0xF1B8, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF1E0, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF208, kind: int, default: 0xBB07B4}, {name: v, offset: 0xF230, kind: int, default: 0xBB07B4},
+  # 0xF258 x12 stride 0x8 vtable 0xBB07D4
+        {name: v, offset: 0xF258, kind: int, default: 0xBB07D4}, {name: v, offset: 0xF260, kind: int, default: 0xBB07D4}, {name: v, offset: 0xF268, kind: int, default: 0xBB07D4}, {name: v, offset: 0xF270, kind: int, default: 0xBB07D4},
+        {name: v, offset: 0xF278, kind: int, default: 0xBB07D4}, {name: v, offset: 0xF280, kind: int, default: 0xBB07D4}, {name: v, offset: 0xF288, kind: int, default: 0xBB07D4}, {name: v, offset: 0xF290, kind: int, default: 0xBB07D4},
+        {name: v, offset: 0xF298, kind: int, default: 0xBB07D4}, {name: v, offset: 0xF2A0, kind: int, default: 0xBB07D4}, {name: v, offset: 0xF2A8, kind: int, default: 0xBB07D4}, {name: v, offset: 0xF2B0, kind: int, default: 0xBB07D4},
+  # 0xF2B8 x1 stride 0x3C vtable 0xBB0814
+        {name: v, offset: 0xF2B8, kind: int, default: 0xBB0814},
+  # 0xF2F4 x1 stride 0x10 vtable 0xBB0834
+        {name: v, offset: 0xF2F4, kind: int, default: 0xBB0834},
+  # 0xF304 x1 stride 0x60 vtable 0xBB0854
+        {name: v, offset: 0xF304, kind: int, default: 0xBB0854},
+  # 0xF364 x64 stride 0x78 vtable 0xBB0874
+        {name: v, offset: 0xF364, kind: int, default: 0xBB0874}, {name: v, offset: 0xF3DC, kind: int, default: 0xBB0874}, {name: v, offset: 0xF454, kind: int, default: 0xBB0874}, {name: v, offset: 0xF4CC, kind: int, default: 0xBB0874},
+        {name: v, offset: 0xF544, kind: int, default: 0xBB0874}, {name: v, offset: 0xF5BC, kind: int, default: 0xBB0874}, {name: v, offset: 0xF634, kind: int, default: 0xBB0874}, {name: v, offset: 0xF6AC, kind: int, default: 0xBB0874},
+        {name: v, offset: 0xF724, kind: int, default: 0xBB0874}, {name: v, offset: 0xF79C, kind: int, default: 0xBB0874}, {name: v, offset: 0xF814, kind: int, default: 0xBB0874}, {name: v, offset: 0xF88C, kind: int, default: 0xBB0874},
+        {name: v, offset: 0xF904, kind: int, default: 0xBB0874}, {name: v, offset: 0xF97C, kind: int, default: 0xBB0874}, {name: v, offset: 0xF9F4, kind: int, default: 0xBB0874}, {name: v, offset: 0xFA6C, kind: int, default: 0xBB0874},
+        {name: v, offset: 0xFAE4, kind: int, default: 0xBB0874}, {name: v, offset: 0xFB5C, kind: int, default: 0xBB0874}, {name: v, offset: 0xFBD4, kind: int, default: 0xBB0874}, {name: v, offset: 0xFC4C, kind: int, default: 0xBB0874},
+        {name: v, offset: 0xFCC4, kind: int, default: 0xBB0874}, {name: v, offset: 0xFD3C, kind: int, default: 0xBB0874}, {name: v, offset: 0xFDB4, kind: int, default: 0xBB0874}, {name: v, offset: 0xFE2C, kind: int, default: 0xBB0874},
+        {name: v, offset: 0xFEA4, kind: int, default: 0xBB0874}, {name: v, offset: 0xFF1C, kind: int, default: 0xBB0874}, {name: v, offset: 0xFF94, kind: int, default: 0xBB0874}, {name: v, offset: 0x1000C, kind: int, default: 0xBB0874},
+        {name: v, offset: 0x10084, kind: int, default: 0xBB0874}, {name: v, offset: 0x100FC, kind: int, default: 0xBB0874}, {name: v, offset: 0x10174, kind: int, default: 0xBB0874}, {name: v, offset: 0x101EC, kind: int, default: 0xBB0874},
+        {name: v, offset: 0x10264, kind: int, default: 0xBB0874}, {name: v, offset: 0x102DC, kind: int, default: 0xBB0874}, {name: v, offset: 0x10354, kind: int, default: 0xBB0874}, {name: v, offset: 0x103CC, kind: int, default: 0xBB0874},
+        {name: v, offset: 0x10444, kind: int, default: 0xBB0874}, {name: v, offset: 0x104BC, kind: int, default: 0xBB0874}, {name: v, offset: 0x10534, kind: int, default: 0xBB0874}, {name: v, offset: 0x105AC, kind: int, default: 0xBB0874},
+        {name: v, offset: 0x10624, kind: int, default: 0xBB0874}, {name: v, offset: 0x1069C, kind: int, default: 0xBB0874}, {name: v, offset: 0x10714, kind: int, default: 0xBB0874}, {name: v, offset: 0x1078C, kind: int, default: 0xBB0874},
+        {name: v, offset: 0x10804, kind: int, default: 0xBB0874}, {name: v, offset: 0x1087C, kind: int, default: 0xBB0874}, {name: v, offset: 0x108F4, kind: int, default: 0xBB0874}, {name: v, offset: 0x1096C, kind: int, default: 0xBB0874},
+        {name: v, offset: 0x109E4, kind: int, default: 0xBB0874}, {name: v, offset: 0x10A5C, kind: int, default: 0xBB0874}, {name: v, offset: 0x10AD4, kind: int, default: 0xBB0874}, {name: v, offset: 0x10B4C, kind: int, default: 0xBB0874},
+        {name: v, offset: 0x10BC4, kind: int, default: 0xBB0874}, {name: v, offset: 0x10C3C, kind: int, default: 0xBB0874}, {name: v, offset: 0x10CB4, kind: int, default: 0xBB0874}, {name: v, offset: 0x10D2C, kind: int, default: 0xBB0874},
+        {name: v, offset: 0x10DA4, kind: int, default: 0xBB0874}, {name: v, offset: 0x10E1C, kind: int, default: 0xBB0874}, {name: v, offset: 0x10E94, kind: int, default: 0xBB0874}, {name: v, offset: 0x10F0C, kind: int, default: 0xBB0874},
+        {name: v, offset: 0x10F84, kind: int, default: 0xBB0874}, {name: v, offset: 0x10FFC, kind: int, default: 0xBB0874}, {name: v, offset: 0x11074, kind: int, default: 0xBB0874}, {name: v, offset: 0x110EC, kind: int, default: 0xBB0874},
+  # 0x11164 x64 stride 0x18 vtable 0xBB07F4
+        {name: v, offset: 0x11164, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1117C, kind: int, default: 0xBB07F4}, {name: v, offset: 0x11194, kind: int, default: 0xBB07F4}, {name: v, offset: 0x111AC, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x111C4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x111DC, kind: int, default: 0xBB07F4}, {name: v, offset: 0x111F4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1120C, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x11224, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1123C, kind: int, default: 0xBB07F4}, {name: v, offset: 0x11254, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1126C, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x11284, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1129C, kind: int, default: 0xBB07F4}, {name: v, offset: 0x112B4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x112CC, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x112E4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x112FC, kind: int, default: 0xBB07F4}, {name: v, offset: 0x11314, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1132C, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x11344, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1135C, kind: int, default: 0xBB07F4}, {name: v, offset: 0x11374, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1138C, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x113A4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x113BC, kind: int, default: 0xBB07F4}, {name: v, offset: 0x113D4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x113EC, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x11404, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1141C, kind: int, default: 0xBB07F4}, {name: v, offset: 0x11434, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1144C, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x11464, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1147C, kind: int, default: 0xBB07F4}, {name: v, offset: 0x11494, kind: int, default: 0xBB07F4}, {name: v, offset: 0x114AC, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x114C4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x114DC, kind: int, default: 0xBB07F4}, {name: v, offset: 0x114F4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1150C, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x11524, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1153C, kind: int, default: 0xBB07F4}, {name: v, offset: 0x11554, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1156C, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x11584, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1159C, kind: int, default: 0xBB07F4}, {name: v, offset: 0x115B4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x115CC, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x115E4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x115FC, kind: int, default: 0xBB07F4}, {name: v, offset: 0x11614, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1162C, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x11644, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1165C, kind: int, default: 0xBB07F4}, {name: v, offset: 0x11674, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1168C, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x116A4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x116BC, kind: int, default: 0xBB07F4}, {name: v, offset: 0x116D4, kind: int, default: 0xBB07F4}, {name: v, offset: 0x116EC, kind: int, default: 0xBB07F4},
+        {name: v, offset: 0x11704, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1171C, kind: int, default: 0xBB07F4}, {name: v, offset: 0x11734, kind: int, default: 0xBB07F4}, {name: v, offset: 0x1174C, kind: int, default: 0xBB07F4},
+    ]
+  - {name: g_mask, kind: global, address: 0x0124AF14, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+capture: [this, "mem:0x0124AF14:4"]
+cases:
+  - {g_mask: {v: 0}}
+  - {g_mask: {v: 0xFFFFFFFF}}
+  - {g_mask: {v: 0x7FFFFFFF}}
+# A vectors file stays under 1 MB: each row carries the 0x11768-byte manager twice, so three masks (bit 0 free, no bit free, bit 31 free).
+# No `generate:`: a random draw would also draw the vtable-word fields.
