@@ -1,0 +1,22 @@
+name: event queue init, 0x6C8230 (EventQueue::init)
+function: 0x006c8230
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx = the queue (the static 0x14FF4A0, ebx); [0x124AF14] (the id mask).
+# For each of the 0x200 entries (0x88 bytes from +0x18) calls the entry's vtable +4 (0x6FA550 for the element vtable 0xBB0A74); every
+#   entry's first word is 0x01010101 (the queue's fill), the address of a fake vtable global whose +4 and +8 are the recording stub.
+# Then takes the lowest clear bit of the mask (sets it; stores ~index at +0x11018), or with all 32 bits set stores 0 (0x6C826F..0x6C8273).
+# Branches: a clear bit found (masks with a hole at bit 0, 1, 31) and none (0xFFFFFFFF).
+stubs:
+  - {name: entry_init, convention: thiscall, args: [{name: entry}], returns: 0}
+args:
+  - {name: this, kind: int, reg: ecx, edges: bounded, min: 0x014FF4A0, max: 0x014FF4A0, default: 0x014FF4A0}
+  - {name: queue, kind: global, address: 0x014FF4A0, size: 0x11020, fill: 0x01, fields: [{name: id, offset: 0x11018, kind: int, default: 0x55AA55AA}]}
+  - {name: vt, kind: global, address: 0x01010101, size: 0x20, fields: [{name: s1, offset: 4, kind: stub, to: entry_init}, {name: s2, offset: 8, kind: stub, to: entry_init}]}
+  - {name: mask, kind: global, address: 0x0124AF14, size: 4, fields: [{name: v, offset: 0, kind: int}]}
+capture: ["mem:0x015104B8:4", "mem:0x0124AF14:4", calls]
+cases:
+  - {mask: {v: 0}}
+  - {mask: {v: "0xFFFFFFFF"}}
+  - {mask: {v: "0xFFFFFFFD"}}
+  - {mask: {v: "0x7FFFFFFF"}}
