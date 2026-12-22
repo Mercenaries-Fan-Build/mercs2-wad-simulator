@@ -1,0 +1,24 @@
+# FUN_00930760 (`Broadphase::handle_aabb`, thiscall, `ret 8` through the jump at 0x930773, 24 bytes; slot +0x38 getAabbFromHandle), x87.
+# Reads: ecx = this: [this+0xA0] (the node array), then everything 0x9300C0 reads (see 009300c0.yaml). Stack: [esp+4] = handle (a pointer;
+#   the dword it points to is the id: `mov eax,[edx]` at 0x930764), [esp+8] = out. The id is shifted left 4 and added to [this+0xA0]
+#   (0x930766..0x930769), the node's address replaces [esp+4] (0x93076F) and the jump enters 0x9300C0, whose `ret 8` returns.
+# Writes: out (eight f32) as 0x9300C0 writes them. No branch of its own: the 0x930760 body is straight line; the 0x9300C0 body is the same
+#   straight line as in 009300c0.yaml.
+# The node array is four nodes (ids 0..3); the id is 0..3 and every node word 0..7 (`edges: bounded`) so every read is inside the arrays.
+function: 0x00930760
+name: fn_00930760
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0xD0, fields: [{name: f40, offset: 64, kind: f32, default: 0.0}, {name: f44, offset: 68, kind: f32, default: 0.0}, {name: f48, offset: 72, kind: f32, default: 0.0}, {name: f4c, offset: 76, kind: f32, default: 0.0}, {name: f60, offset: 96, kind: f32, default: 1.0}, {name: f64, offset: 100, kind: f32, default: 1.0}, {name: f68, offset: 104, kind: f32, default: 1.0}, {name: pn, offset: 160, kind: ptr, to: nodes}, {name: pex, offset: 172, kind: ptr, to: ex}, {name: pey, offset: 184, kind: ptr, to: ey}, {name: pez, offset: 196, kind: ptr, to: ez}]}
+  - {name: handle, kind: in, size: 4, fields: [{name: id, offset: 0, kind: int, min: 0, max: 3, edges: bounded}]}
+  - {name: o, kind: out, size: 32}
+  - {name: nodes, kind: heap, size: 64, fields: [{name: n0_0, offset: 0, kind: u16, min: 0, max: 7, edges: bounded}, {name: n0_1, offset: 2, kind: u16, min: 0, max: 7, edges: bounded}, {name: n0_2, offset: 4, kind: u16, min: 0, max: 7, edges: bounded}, {name: n0_3, offset: 6, kind: u16, min: 0, max: 7, edges: bounded}, {name: n0_4, offset: 8, kind: u16, min: 0, max: 7, edges: bounded}, {name: n0_5, offset: 10, kind: u16, min: 0, max: 7, edges: bounded}, {name: n1_0, offset: 16, kind: u16, min: 0, max: 7, edges: bounded}, {name: n1_1, offset: 18, kind: u16, min: 0, max: 7, edges: bounded}, {name: n1_2, offset: 20, kind: u16, min: 0, max: 7, edges: bounded}, {name: n1_3, offset: 22, kind: u16, min: 0, max: 7, edges: bounded}, {name: n1_4, offset: 24, kind: u16, min: 0, max: 7, edges: bounded}, {name: n1_5, offset: 26, kind: u16, min: 0, max: 7, edges: bounded}, {name: n2_0, offset: 32, kind: u16, min: 0, max: 7, edges: bounded}, {name: n2_1, offset: 34, kind: u16, min: 0, max: 7, edges: bounded}, {name: n2_2, offset: 36, kind: u16, min: 0, max: 7, edges: bounded}, {name: n2_3, offset: 38, kind: u16, min: 0, max: 7, edges: bounded}, {name: n2_4, offset: 40, kind: u16, min: 0, max: 7, edges: bounded}, {name: n2_5, offset: 42, kind: u16, min: 0, max: 7, edges: bounded}, {name: n3_0, offset: 48, kind: u16, min: 0, max: 7, edges: bounded}, {name: n3_1, offset: 50, kind: u16, min: 0, max: 7, edges: bounded}, {name: n3_2, offset: 52, kind: u16, min: 0, max: 7, edges: bounded}, {name: n3_3, offset: 54, kind: u16, min: 0, max: 7, edges: bounded}, {name: n3_4, offset: 56, kind: u16, min: 0, max: 7, edges: bounded}, {name: n3_5, offset: 58, kind: u16, min: 0, max: 7, edges: bounded}]}
+  - {name: ex, kind: heap, size: 32}
+  - {name: ey, kind: heap, size: 32}
+  - {name: ez, kind: heap, size: 32}
+capture: ["out:o"]
+cases:
+  - {this: {f40: -4096.0, f44: -1000.0, f48: -4096.0, f4c: 0.0, f60: 7.9993e0, f64: 32.0, f68: 7.9993e0}, handle: {id: 2}}
+generate: {seed: 5, count: 120, edges: true}
