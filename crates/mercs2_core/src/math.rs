@@ -494,6 +494,210 @@ fn asin_tail(x: f64) -> f64 {
     f(xb | add(0.0, x).to_bits())
 }
 
+/// `__libm_sse2_atan2` (`0x6CD55D38`; the exe calls it through `0xA74B6C`, which jumps through `[0xB052B4]`): y in xmm0's
+/// low lane, x in xmm1's, the result in xmm0's. Inputs whose exponents are both in `0x387..=0x477` run the table
+/// reduction ([`atan2_core`]); others are scaled into that range by their exponent difference (`0x6CD56033`), or answered
+/// at once: ±0, ±∞, NaN (a NaN operand comes back as it is, unquieted), an exponent difference past `0x800`.
+/// The reduction's first step is `rcpss`; this function takes the exact single-precision reciprocal, as the harness's
+/// emulator does, where a processor gives its own 12-bit approximation: the coarse ratio `c` it feeds is rounded
+/// to four mantissa bits, so a processor's approximation moves `c` to a neighbouring table row only where `y/x` sits at
+/// a rounding boundary of that grid.
+pub fn libm_sse2_atan2(y: f64, x: f64) -> f64 {
+    let (yb, xb) = (y.to_bits(), x.to_bits());
+    if atan2_exp16(yb).wrapping_sub(0x3870) > 0xF00 || atan2_exp16(xb).wrapping_sub(0x3870) > 0xF00 {
+        return atan2_scaled(y, x);
+    }
+    atan2_core(y, x, yb, xb)
+}
+
+/// The exponent field of a double times 16 (`pextrw eax, xmm0, 3` then `and eax, 0x7FF0`).
+fn atan2_exp16(bits: u64) -> u32 {
+    ((bits >> 48) as u32) & 0x7FF0
+}
+
+/// The words of the atan2 table (`0x6CD6CB60`, `0xBC0` bytes, read from the captures' MSVCR80): `[0, 328)` 164 pairs
+/// (head, tail) of atan at the grid of `c` (`0x6CD6CB60`), then the constants named below.
+mod at {
+    pub const HALF_PI: usize = 328; // 0x6CD6D5A0, head and tail
+    pub const PI: usize = 330; // 0x6CD6D5B0
+    pub const QUARTER_PI: usize = 332; // 0x6CD6D5C0
+    pub const SIGN_MASK: usize = 334; // 0x6CD6D5D0
+    pub const ADD: usize = 336; // 0x6CD6D5E0: per sign pair (y, x), two words each
+    pub const SIGN: usize = 344; // 0x6CD6D620
+    pub const TINY: usize = 352; // 0x6CD6D660
+    pub const KEEP: usize = 360; // 0x6CD6D6A0
+    pub const C0: usize = 368; // 0x6CD6D6E0
+    pub const C1: usize = 369; // 0x6CD6D6E8
+    pub const C2: usize = 370; // 0x6CD6D6F0
+    pub const C3: usize = 371; // 0x6CD6D6F8
+    pub const EXP_CLEAR: usize = 372; // 0x6CD6D700
+    pub const TWO54: usize = 373; // 0x6CD6D708
+    pub const ONE: usize = 374; // 0x6CD6D710
+}
+
+fn atan2_k(i: usize) -> u64 {
+    ATAN2_TABLE[i]
+}
+
+/// `0x6CD55FC9`: the exponent of y above x's gives ±π/2, x negative ±π, else y / x (the ratio is below the table).
+fn atan2_by_exponent(y: f64, x: f64) -> f64 {
+    let (yb, xb) = (y.to_bits(), x.to_bits());
+    if (atan2_exp16(yb) as i32) > (atan2_exp16(xb) as i32) {
+        return f((yb & atan2_k(at::SIGN_MASK)) ^ atan2_k(at::HALF_PI));
+    }
+    if (xb >> 48) as i32 > 0x7FFF {
+        return f((yb & atan2_k(at::SIGN_MASK)) ^ atan2_k(at::PI));
+    }
+    div(y, x)
+}
+
+/// `0x6CD55D7B`: y and x (the original pair, for the by-exponent answer) and their bits as the reduction takes them.
+fn atan2_core(oy: f64, ox: f64, yb: u64, xb: u64) -> f64 {
+    // c: 1/x by `rcpss` of x's bits with 0x800 added to the top word (`paddw`), shifted by 29 into a double's
+    // layout (`psllq`, `paddw` 0x3800), times y, rounded (`paddd` 0x8000 into the high dword) and cut to the top 16 bits.
+    let w5 = (xb & 0x0000_FFFF_FFFF_FFFF) | (u64::from(((xb >> 48) as u16).wrapping_add(0x800)) << 48);
+    let rcp = (1.0f32 / f32::from_bits((w5 >> 29) as u32)).to_bits();
+    let r3 = u64::from(rcp) << 29;
+    let r3 = (r3 & 0x0000_FFFF_FFFF_FFFF) | (u64::from(((r3 >> 48) as u16).wrapping_add(0x3800)) << 48);
+    let p = mul(f(r3), f(yb)).to_bits();
+    let p = (p & 0xFFFF_FFFF) | (u64::from(((p >> 32) as u32).wrapping_add(0x8000)) << 32);
+    let raw = f(p & 0x7FFF_0000_0000_0000);
+    let coarse = atan2_exp16(p);
+    let c = if raw < 32.0 { raw } else { 32.0 };
+    let in_range = raw <= 32.0;
+    let sign_index = ((yb >> 63) | ((xb >> 63) << 1)) as usize;
+    let (ay, ax) = (yb & !(1 << 63), xb & !(1 << 63));
+    // The split of |x| at its low 16 bits keeps c·|x| exact enough to subtract from |y|.
+    let x_hi = f(ax & !0xFFFF);
+    let x_lo = sub(f(ax), x_hi);
+    let (m_hi, m_y, m_lo) = (mul(x_hi, c), mul(f(ay), c), mul(x_lo, c));
+    let y_in = if in_range { f(ay) } else { f(0) };
+    let x_in = if in_range { f(ax) } else { f(0) };
+    let num = sub(sub(y_in, m_hi), m_lo);
+    let den = add(m_y, x_in);
+    let rel = coarse.wrapping_sub(0x3F9E);
+    if rel <= 0x461 {
+        let r = div(num, den);
+        let row = (((c.to_bits() >> 48) as u32).wrapping_sub(0x3F9E) + u32::from(!in_range)) as usize * 2;
+        let s = sign_index * 2;
+        let sign = [atan2_k(at::SIGN + s), atan2_k(at::SIGN + s + 1)];
+        let head = add(f(atan2_k(row) ^ sign[0]), f(atan2_k(at::ADD + s)));
+        let tail = add(f(atan2_k(row + 1) ^ sign[1]), f(atan2_k(at::ADD + s + 1)));
+        let sr = f(sign[0] ^ r.to_bits());
+        let r2 = mul(r, r);
+        let a = mul(f(atan2_k(at::C0)), r2);
+        let b = add(f(atan2_k(at::C2)), r2);
+        let top = add(sr, head);
+        let rest = add(add(sub(head, top), sr), tail);
+        let a = add(a, f(atan2_k(at::C1)));
+        let b = mul(b, r2);
+        let sr3 = mul(sr, r2);
+        let a = mul(a, sr3);
+        let b = add(b, f(atan2_k(at::C3)));
+        let a = mul(a, b);
+        return add(top, add(a, rest));
+    }
+    // 0x6CD55F16: c below the grid.
+    if rel.wrapping_add(0x3AE) > 0x3AE {
+        return atan2_by_exponent(oy, ox);
+    }
+    let inv = div(f(atan2_k(at::ONE)), x_in);
+    let s = sign_index * 2;
+    let sign = [atan2_k(at::SIGN + s), atan2_k(at::SIGN + s + 1)];
+    let keep = [atan2_k(at::KEEP + s), atan2_k(at::KEEP + s + 1)];
+    let n = mul(f(num.to_bits() ^ sign[0]), inv);
+    let t = mul(f(ay ^ sign[0]), inv);
+    let cs = [f((c.to_bits() ^ sign[0]) & keep[0]), f((c.to_bits() ^ sign[1]) & keep[1])];
+    let t2 = mul(t, t);
+    let a = mul(f(atan2_k(at::C0)), t2);
+    let b = add(f(atan2_k(at::C2)), t2);
+    let t3 = mul(t, t2);
+    let a = add(a, f(atan2_k(at::C1)));
+    let b = mul(b, t2);
+    let v0 = add(add(f(atan2_k(at::TINY + s)), n), cs[0]);
+    let v1 = add(f(atan2_k(at::TINY + s + 1)), cs[1]);
+    let a = mul(a, t3);
+    let b = add(b, f(atan2_k(at::C3)));
+    let b = mul(b, a);
+    add(add(b, v0), v1)
+}
+
+/// `0x6CD56033`: an exponent outside `0x387..=0x477` in y or x.
+fn atan2_scaled(y: f64, x: f64) -> f64 {
+    let (yb, xb) = (y.to_bits(), x.to_bits());
+    let (mut ecx, mut eax) = (atan2_exp16(yb), atan2_exp16(xb));
+    let sign_of_y = yb & (1 << 63);
+    if ecx == 0x7FF0 {
+        // 0x6CD560F9: y is ∞ or NaN.
+        if yb & 0x000F_FFFF_FFFF_FFFF != 0 {
+            return y;
+        }
+        if eax < 0x7FF0 {
+            return f(sign_of_y | atan2_pair_sum(at::HALF_PI).to_bits());
+        }
+        // 0x6CD56141: x is ∞ or NaN.
+        if xb & 0x000F_FFFF_FFFF_FFFF != 0 {
+            return x;
+        }
+        if xb >> 63 == 0 {
+            return f(sign_of_y | atan2_pair_sum(at::QUARTER_PI).to_bits());
+        }
+        // 0x6CD5618C: 3π/4 as the two parts of π/4 and π/2 added, then their sum.
+        let head = add(f(atan2_k(at::QUARTER_PI)), f(atan2_k(at::HALF_PI)));
+        let tail = add(f(atan2_k(at::QUARTER_PI + 1)), f(atan2_k(at::HALF_PI + 1)));
+        return f(sign_of_y | add(head, tail).to_bits());
+    }
+    if eax == 0x7FF0 {
+        // 0x6CD561B1: x is ∞ or NaN, y finite.
+        if xb & 0x000F_FFFF_FFFF_FFFF != 0 {
+            return x;
+        }
+        if xb >> 63 == 0 {
+            return f(sign_of_y);
+        }
+        return f(sign_of_y | atan2_pair_sum(at::PI).to_bits());
+    }
+    let mut edx: u32 = 0x400;
+    let (mut yv, mut xv) = (y, x);
+    if ecx == 0 {
+        // 0x6CD560BA: y is zero or denormal, scaled by 2^54.
+        edx = edx.wrapping_sub(0x370);
+        yv = mul(y, f(atan2_k(at::TWO54)));
+        ecx = atan2_exp16(yv.to_bits());
+        if ecx == 0 {
+            // 0x6CD56202: y is ±0.
+            if xb >> 63 == 0 {
+                return yv;
+            }
+            return f(yv.to_bits() | atan2_pair_sum(at::PI).to_bits());
+        }
+    }
+    if eax == 0 {
+        // 0x6CD560DA: x is zero or denormal.
+        edx = edx.wrapping_add(0x370);
+        xv = mul(x, f(atan2_k(at::TWO54)));
+        eax = atan2_exp16(xv.to_bits());
+        if eax == 0 {
+            // 0x6CD5622B: x is ±0.
+            return f((yv.to_bits() & (1 << 63)) | atan2_pair_sum(at::HALF_PI).to_bits());
+        }
+    }
+    edx = edx.wrapping_add(ecx).wrapping_sub(eax);
+    if edx > 0x800 {
+        return atan2_by_exponent(y, x);
+    }
+    edx = edx.wrapping_add(0x3BF0);
+    let keep = atan2_k(at::EXP_CLEAR);
+    let ys = (yv.to_bits() & keep) | (u64::from(edx & 0xFFFF) << 48);
+    let xs = (xv.to_bits() & keep) | (atan2_k(at::ONE) & 0xFFFF_0000_0000_0000);
+    atan2_core(y, x, ys, xs)
+}
+
+/// A table pair's head plus its tail (`pshufd` `0xEE`, `addsd`).
+fn atan2_pair_sum(i: usize) -> f64 {
+    add(f(atan2_k(i)), f(atan2_k(i + 1)))
+}
+
 /// MSVCR80 `floor` (`0x6CD5B3A0`; the exe calls it through `0xA73A62`, from `0x407840`): the double on the stack,
 /// the result in st0 (`fld qword`, exact). Positive |x| < 1 gives +0 (`fldz`), negative −1 (−0 for −0); an exponent
 /// up to 52 clears the fraction bits (`psrlq` / `psllq` by 0x433 − exponent), a negative one less 1 when that
@@ -724,6 +928,104 @@ static ASIN_SINGLES: [u64; 256] = [
     0x3FDA8351E7BE222C, 0x3FD962C20E982FEB, 0x3FD83220FB335650, 0x3FD6EEEE8953BE07,
     0x3FD595E8EDE2700D, 0x3FD422AEBA618156, 0x3FD28F1C6C540FBA, 0x3FD0D21C6AEB7150,
     0x3FCDBA59D10BFE08, 0x3FC92CA4F0107011, 0x3FC389D6226C1299, 0x3FB69AF589B35963,
+];
+
+/// `__libm_sse2_atan2`'s table (`0x6CD6CB60`, `0xBC0` bytes): the words of the module `at`.
+static ATAN2_TABLE: [u64; 376] = [
+    0x3F9DFDCDCA1CBE00, 0x3CBBF1AF541BEEEB, 0x3F9EFD93B1FA8F00, 0x3CAEC28B7C82240F,
+    0x3F9FFD55BBA97600, 0x3CA2542779D776DE, 0x3FA0FE66DA9B9480, 0x3CCB774D8C4158A7,
+    0x3FA1FE1A5C2EC480, 0x3CA76218247A3F13, 0x3FA2FDC4E3737D80, 0x3CC72E1A1BC72F46,
+    0x3FA3FD65F169C980, 0x3CC645C8C29C5918, 0x3FA4FCFD072DFF00, 0x3CCE56D85BEC38D0,
+    0x3FA5FC89A5FA3B00, 0x3CB6A576E77E9CFF, 0x3FA6FC0B4F27D580, 0x3CBD84466AC1FA70,
+    0x3FA7FB818430DA00, 0x3CB4FCF220E10D62, 0x3FA8FAEBC6B17A80, 0x3CBD35BE8E7991AF,
+    0x3FA9FA4998698480, 0x3CC7D322907AF0AC, 0x3FAAF99A7B3DD400, 0x3CB7B4EADFF556F1,
+    0x3FABF8DDF139C400, 0x3CC0E7601CB4D580, 0x3FACF8137C90A100, 0x3CCDDE0567596F06,
+    0x3FADF73A9F9F1880, 0x3C6F6D7251DF7A1A, 0x3FAEF652DCECA480, 0x3CC6FAC53BA41C56,
+    0x3FAFF55BB72CFD80, 0x3CCA71B6593C96E0, 0x3FB0F99EA71D5280, 0x3CC37B7E58044F28,
+    0x3FB1F86DBF082D40, 0x3CB8DED447119A21, 0x3FB2F719318A4A80, 0x3CBA027FA2EF3730,
+    0x3FB3F59F0E7C5580, 0x3CBD6B1338A177E1, 0x3FB4F3FD677292C0, 0x3CCD9008D3626498,
+    0x3FB5F2324FD2D780, 0x3CC93151B4880263, 0x3FB6F03BDCEA4B00, 0x3CA9D81FE35DA0BD,
+    0x3FB7EE182602F100, 0x3CAD1824D59F9E13, 0x3FB8EBC54478FB00, 0x3CC41732880CAD25,
+    0x3FB9E94153CFDCC0, 0x3CC8B4665C3AD389, 0x3FBAE68A71C72280, 0x3CCC1C014E6910BA,
+    0x3FBBE39EBE6F07C0, 0x3C8BEF71E5340B31, 0x3FBCE07C5C3CCA00, 0x3CC91138E6425919,
+    0x3FBDDD21701EBA40, 0x3CC7329DFF9AEDFC, 0x3FBED98C21900400, 0x3CCD7B1699E9B4E1,
+    0x3FBFD5BA9AAC2F40, 0x3CC6E32C897989F4, 0x3FC0E6ADCCF40880, 0x3C88A39739119CBD,
+    0x3FC1E1FAFB043720, 0x3CAB92DE9BAC94C2, 0x3FC2DCBDB2FBA1E0, 0x3CCF31E50E0AAC2A,
+    0x3FC3D6EEE8C66260, 0x3CB8B0D1D8674941, 0x3FC4D087A9DA4F00, 0x3CC747CC8FC6B7C6,
+    0x3FC5C9811E3EC260, 0x3CB3BEAD534FFBC3, 0x3FC6C1D4898933C0, 0x3CC8DAD56B13F878,
+    0x3FC7B97B4BCE5B00, 0x3C91347B0B4F881D, 0x3FC8B06EE2879C20, 0x3CB17739967E7B9E,
+    0x3FC9A6A8E96C8620, 0x3CA873D8079ED0D2, 0x3FCA9C231B403260, 0x3CC943A2EFA2732A,
+    0x3FCB90D7529260A0, 0x3C9022F621A5C1CB, 0x3FCC84BF8A742E60, 0x3CBB9A908BE5F457,
+    0x3FCD77D5DF205720, 0x3CC671923454D166, 0x3FCE6A148E96EC40, 0x3CBAC33591014FBB,
+    0x3FCF5B75F92C80C0, 0x3CCD62ADB8F3DEBF, 0x3FD09DC597D86360, 0x3CA2C5C8E721970D,
+    0x3FD18BF5A30BF170, 0x3CC04C3291D22C70, 0x3FD278372057EF40, 0x3CB6F88322C92038,
+    0x3FD362773707EBC0, 0x3CC79A716AED2634, 0x3FD44AA436C2AF00, 0x3CC35150DE1D5262,
+    0x3FD530AD9951CD40, 0x3CC3B6A66DFDDEFE, 0x3FD614840309CFE0, 0x3C99636A3AA3B840,
+    0x3FD6F61941E4DEF0, 0x3C81CE2A8C848B74, 0x3FD7D5604B63B3F0, 0x3CBD69C885C2B24A,
+    0x3FD8B24D394A1B20, 0x3CB5B6D0BA3748FB, 0x3FD98CD5454D6B10, 0x3CC0CF364C47E854,
+    0x3FDA64EEC3CC23F0, 0x3CC96D909F257A40, 0x3FDB3A911DA65C60, 0x3CC8D70C3D8E5282,
+    0x3FDC0DB4C94EC9E0, 0x3CCF19F18C7B659E, 0x3FDCDE53432C1350, 0x3C82E982DDF3872A,
+    0x3FDDAC670561BB40, 0x3CCED15BF9117B2F, 0x3FDF40DD0B541410, 0x3CBF2E33691E3EAF,
+    0x3FE0657E94DB30C8, 0x3CCF1525B504E5B1, 0x3FE1255D9BFBD2A8, 0x3C9ED42511E3F11D,
+    0x3FE1E00BABDEFEB0, 0x3CBF9B5C835E1666, 0x3FE2958E59308E30, 0x3C9BD86313CE4FDE,
+    0x3FE345F01CCE37B8, 0x3CBA204226F8E220, 0x3FE3F13FB89E96F0, 0x3CC0F67C5A493228,
+    0x3FE4978FA3269EE0, 0x3CA2483350FE548B, 0x3FE538F57B890618, 0x3CCAE448B5425ADF,
+    0x3FE5D58987169B18, 0x3C60028E4BC5E7CA, 0x3FE66D663923E080, 0x3CCB48AC80A0BA22,
+    0x3FE700A7C5784630, 0x3CBE73CB2DA55211, 0x3FE78F6BBD5D3158, 0x3CC9406A08980374,
+    0x3FE819D0B7158A48, 0x3CC32044EEB16238, 0x3FE89FF5FF57F1F0, 0x3CCEAA465A1E885E,
+    0x3FE921FB54442D18, 0x3C81A62633145C07, 0x3FEA1A25F2C82500, 0x3CC79D2CF27BB9F4,
+    0x3FEB034F38649C80, 0x3CCE4177296C907D, 0x3FEBDE70ED439FE0, 0x3CCB2EA54E469FD0,
+    0x3FECAC7C57846F98, 0x3CC90DAE13AD18A7, 0x3FED6E57CF4F0AC8, 0x3CAA2711AEA54664,
+    0x3FEE24DD44C855D0, 0x3CA7DEB184AACCF6, 0x3FEED0D97C9041C8, 0x3C9ED9D61C4A25B7,
+    0x3FEF730BD281F698, 0x3CB9007887AF0CBC, 0x3FF006132E34D614, 0x3CCB6687BF50D1B2,
+    0x3FF04E67277A01D4, 0x3CC85C45525B04FB, 0x3FF092CE471853CC, 0x3C8269F9B3E200C2,
+    0x3FF0D38F2C5BA09C, 0x3CC485E47B9C8052, 0x3FF110EB007F39F4, 0x3CC5DA9A00F43560,
+    0x3FF14B1DD5F90CE0, 0x3CADBDA551EB380C, 0x3FF1825F074030D8, 0x3CAF356E07A87962,
+    0x3FF1B6E192EBBE44, 0x3C9B1B466A88828E, 0x3FF21862F3FADE34, 0x3CC2910EC51AD0E9,
+    0x3FF270EF55A53A24, 0x3CA2CCA728503D82, 0x3FF2C1A241D66DC0, 0x3CCB0565AB16D51D,
+    0x3FF30B6D796A4DA8, 0x3C96254CB03BB199, 0x3FF34F1FBB19EB08, 0x3CB301AF3699EC3B,
+    0x3FF38D6A6CE13350, 0x3CC6ED3881757F0A, 0x3FF3C6E650B38044, 0x3CCAD6C766B1CE8E,
+    0x3FF3FC176B7A855C, 0x3CCFEBBE5C42C0EF, 0x3FF42D70411F9EC0, 0x3CB25611B6FE2113,
+    0x3FF45B54837351A0, 0x3C79E4A72EEDACC4, 0x3FF4861B4CFBE70C, 0x3CCFAA60B0B69B35,
+    0x3FF4AE10FC6589A4, 0x3CA627E0BAEC0556, 0x3FF4D378C1999A0C, 0x3CAE37A859C6ABE3,
+    0x3FF4F68DEA672614, 0x3CCB269F3E560042, 0x3FF51784FA1544B8, 0x3CBB72470DEA0FFA,
+    0x3FF5368C951E9CFC, 0x3CA3485C35BAB308, 0x3FF56F6F33A3E6A4, 0x3CC710489148709E,
+    0x3FF5A25052114E60, 0x3C78C2D0C89DE218, 0x3FF5D013C41ADABC, 0x3CB7E0AEE8653757,
+    0x3FF5F97315254854, 0x3CC6CEEAE5BC4AE4, 0x3FF61F06C6A92B88, 0x3CAADE0ABD0C5397,
+    0x3FF6414D44094C78, 0x3CCC7413EB34718D, 0x3FF660B02C736A04, 0x3CBE5349504CCD5F,
+    0x3FF67D8863BC99BC, 0x3CA3242168F0B9B2, 0x3FF698213A9D5050, 0x3CC48CF8DEF5CEC4,
+    0x3FF6B0BAE830C06C, 0x3CCD05CA8FA0091F, 0x3FF6C78C7EDEB194, 0x3CB648E6B5883FF8,
+    0x3FF6DCC57BB565FC, 0x3CA6B1BCDDC36B8D, 0x3FF6F08F07435FE8, 0x3CCE6A858E8F20FF,
+    0x3FF7030CF9403194, 0x3CC71A0F3B4EEF50, 0x3FF7145EAC2088A0, 0x3CCC04B50D099ABF,
+    0x3FF7249FAA996A20, 0x3CB6A33079D2031A, 0x3FF7424DE90454D0, 0x3CCD8B145CFA3CB4,
+    0x3FF75CBAD2A40BD4, 0x3CB482F22BCD7135, 0x3FF77467E364F600, 0x3CA2012DD8656424,
+    0x3FF789BD2C160050, 0x3CCC1755F866A5B5, 0x3FF79D0F3FAD1C90, 0x3CC138727DC4FB7D,
+    0x3FF7AEA38C1ACBD0, 0x3CB6207522B9B7A4, 0x3FF7BEB396C56998, 0x3CBD846D2C703B93,
+    0x3FF7CD6F6DC59DB4, 0x3C969C1FED612CFC, 0x3FF7DAFF85A63058, 0x3C91EE9BCCA84EB2,
+    0x3FF7E7862AA01578, 0x3CCD4E6C15369FAE, 0x3FF7F320A0F9F584, 0x3CC89C6DD9049B28,
+    0x3FF7FDE80870C29C, 0x3CCFF7FB944F9B3B, 0x3FF807F2112987C4, 0x3CCA2F1C8E9D918D,
+    0x3FF811518CDE39A4, 0x3CC05447FA03EEC9, 0x3FF81A16E43F1908, 0x3CC4329F1998F8A6,
+    0x3FF82250768AC528, 0x3CAF0C39B497D282, 0x3FF831516233F560, 0x3CA436C0009D0312,
+    0x3FF83EA8EDB40F70, 0x3CC3574074ADFB81, 0x3FF84A99FE251868, 0x3CCA92990C33A178,
+    0x3FF8555A2787981C, 0x3CC89784728BB18A, 0x3FF85F14D43D81BC, 0x3CC037F0EE14ED60,
+    0x3FF867ED918AB138, 0x3C7CA07933F18E43, 0x3FF87001C35928D0, 0x3CCC968AF3EA4B1B,
+    0x3FF87769EB8E9568, 0x3CC85BDDFEE6EBAE, 0x3FF87E3AA32878AC, 0x3CB993C70F110E4C,
+    0x3FF884855A158B24, 0x3CB54D73B9F2246F, 0x3FF88A58EC949D14, 0x3C9B07443DD06AD8,
+    0x3FF88FC218ACE9D8, 0x3CCBFC41F4FC3D28, 0x3FF894CBDB6BEDF8, 0x3CCFF00257350652,
+    0x3FF8997FBB8B19C0, 0x3C97652F3D7700A3, 0x3FF89DE605ACDBB0, 0x3CC43AA751E2A7F8,
+    0x3FF8A205FD55873C, 0x3CCD9FBAE7ECADCA, 0x3FF921FB54442D18, 0x3C91A62633145C07,
+    0x3FF921FB54442D18, 0x3C91A62633145C07, 0x400921FB54442D18, 0x3CA1A62633145C07,
+    0x3FE921FB54442D18, 0x3C81A62633145C07, 0x8000000000000000, 0x8000000000000000,
+    0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+    0x400921FB54442D18, 0x3CA1A62633145C07, 0xC00921FB54442D18, 0xBCA1A62633145C07,
+    0x0000000000000000, 0x0000000000000000, 0x8000000000000000, 0x8000000000000000,
+    0x8000000000000000, 0x8000000000000000, 0x0000000000000000, 0x0000000000000000,
+    0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000,
+    0x3CA1A62633145C07, 0x400921FB54442D18, 0xBCA1A62633145C07, 0xC00921FB54442D18,
+    0x0000000000000000, 0xFFFFFFFFFFFFFFFF, 0x0000000000000000, 0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF, 0x0000000000000000, 0xFFFFFFFFFFFFFFFF, 0x0000000000000000,
+    0x3FBC638F779524C9, 0xBFC4BEB38C93153F, 0x3FC62D29E534FA10, 0x4000742DA8A97A2D,
+    0x800FFFFFFFFFFFFF, 0x4360000000000000, 0x3FF0000000000000, 0x0000000000000000,
 ];
 
 #[cfg(test)]
