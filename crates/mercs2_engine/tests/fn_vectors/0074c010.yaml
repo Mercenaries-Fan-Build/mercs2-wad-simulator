@@ -1,0 +1,15 @@
+# 0x0074C010: EAX = adapter record; reads dword [eax+0x42C], returns 1 for 0x7186 or 0x718D (0x74C016, 0x74C01D), else 0.
+function: 0x0074c010
+name: fn_0074c010
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: in, size: 0x430, reg: eax, fields: [{name: f42c, offset: 1068, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {eax: {f42c: 0x7186}}
+  - {eax: {f42c: 0x718D}}
+  - {eax: {f42c: 0x7187}}
+  - {eax: {f42c: 0x718C}}
+generate: {seed: 14, count: 30, edges: true}
