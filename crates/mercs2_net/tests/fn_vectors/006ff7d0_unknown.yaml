@@ -1,0 +1,27 @@
+name: "0x6FF7D0 (class 0xBB0834 apply): 0x7002D0 refuses the event; as 006ff7d0_known.yaml"
+function: 0x006ff7d0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+stubs:
+  - {name: begin, convention: cdecl, args: [{name: eax, reg: eax}], returns: 0, at: 0x0059DD70}
+  - {name: known, convention: stdcall, args: [{name: hash}], returns: 0, at: 0x007002D0}
+  - {name: nil, convention: cdecl, args: [{name: esi, reg: esi}], returns: 0, at: 0x004B2A50}
+  - {name: key, convention: cdecl, args: [{name: esi, reg: esi}, {name: edi, reg: edi}], returns: 0, at: 0x004B1270}
+  - {name: post, convention: stdcall, args: [{name: eax, reg: eax}, {name: ecx, reg: ecx}, {name: frame}, {name: count}, {name: a}, {name: b}], returns: 0, at: 0x005A0CC0}
+args:
+  - name: rec
+    kind: this
+    size: 0x10
+    fields:
+      - {name: w8, offset: 8, kind: int}
+      - {name: wc, offset: 0xC, kind: int}
+  - {name: ep, kind: heap, size: 0x20, fields: [{name: stack, offset: 0x18, kind: int}]}
+  - {name: g_srv, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, default: 0}]}
+  - {name: g_ep, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: ep}]}
+capture: [this, calls]
+cases:
+  - {g_srv: {v: 1}}
+  - {rec: {w8: 5, wc: 5}}
+  - {rec: {w8: 5, wc: 6}}
+generate: {seed: 0x6FF7D1, count: 20, edges: true}
