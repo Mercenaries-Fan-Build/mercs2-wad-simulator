@@ -1,0 +1,26 @@
+name: queue a category change, 0x607960 (FUN_00607960, categories::PendingQueue::enqueue)
+function: 0x00607960
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Registers: edx = the owner (the sound script object, the spec's `owner`); xmm0 = the value (f32). Stack: [esp+4] = kind, [esp+8] = guid (both words),
+#   [esp+0xC] = length (f32); `ret 0xC`. Nothing is returned (esi is saved and restored).
+# Owner: +0x134 / +0x138 = the two entry arrays (10 entries of 16 bytes each), +0x13C / +0x140 = their counts, +0x144 = the index of the buffer being drained.
+# Does: c = (index + 1) % 2 (signed; the spec keeps index 0 or 1, so c is 1 or 0); n = [owner + 0x13C + 4c]; n >= 10 (signed) -> return; else the entry
+#   at array[c] + 16 n gets +0 = kind, +4 = guid, +8 = xmm0, +0xC = length, and the count is n + 1.
+# Not reached: index outside 0..1 (c = -1 reads the word at +0x138, an array pointer, as a count): the exe's writer of +0x144 is not read here; a negative count.
+# Branches (cases that reach each): count < 10: the generated cases with counts 0..9 and explicit case 0; count >= 10: the counts 10, 11 (edges) and explicit case 1; index 0 and 1: both in the generated cases.
+args:
+  - {name: owner, kind: this, size: 0x150, reg: edx, fields: [{name: a0, offset: 0x134, kind: ptr, to: buf0}, {name: a1, offset: 0x138, kind: ptr, to: buf1}, {name: n0, offset: 0x13C, kind: int, min: 0, max: 11, edges: bounded}, {name: n1, offset: 0x140, kind: int, min: 0, max: 11, edges: bounded}, {name: index, offset: 0x144, kind: int, min: 0, max: 1, edges: bounded}]}
+  - {name: value, kind: f32, reg: xmm0, min: -2, max: 2}
+  - {name: kind, kind: int}
+  - {name: guid, kind: int}
+  - {name: length, kind: f32, min: 0, max: 10}
+  - {name: buf0, kind: heap, size: 0xB0}
+  - {name: buf1, kind: heap, size: 0xB0}
+capture: ["out:owner", "out:buf0", "out:buf1"]
+cases:
+  - {owner: {n0: 3, n1: 3, index: 1}, kind: 3, guid: 0x1234, value: 0.5, length: 2.0}
+  - {owner: {n0: 10, n1: 10, index: 0}, kind: 1, guid: 0x99, value: 0.25, length: 0.0}
+  - {owner: {n0: 0, n1: 0, index: 0}, kind: 7, guid: 0x77, value: 1.0, length: 1.0}
+generate: {seed: 607960, count: 200, edges: true}
