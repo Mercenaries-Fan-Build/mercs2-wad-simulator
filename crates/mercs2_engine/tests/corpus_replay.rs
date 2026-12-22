@@ -182,30 +182,35 @@ fn disguise_protocol_parses_named_tables_and_retains_its_callback() {
     set_guid(&sh, "uCh", ch);
     assert_ne!(ch, 0, "the boot roster possesses the hero");
 
-    sh.exec(
-        &format!(
-            "_replay_fired = false\n\
-             Player.VehicleDisguise({{Player = uCh, Callback = function() _replay_fired = true end}})"
-        ),
-        "@replay",
-    )
-    .expect("the named-table form must parse");
+    // `0x005E02A0`: a resolved player and a `Callback` store the callback and answer true.
+    sh.exec("_replay_fired = false", "@replay").unwrap();
+    let armed: bool = sh.eval("return Player.VehicleDisguise({Player = uCh, Callback = function() _replay_fired = true end})").expect("the named-table form must parse");
+    assert!(armed, "0x005E02A0 answers true once the callback is stored");
 
+    // The callback is stored, not fired: the machine calls it only when bit 1 changes (`0x006AC775`).
+    let fired: bool = sh.eval("return _replay_fired").unwrap();
+    assert!(!fired, "arming the disguise does not call the callback");
+
+    // The state is `[0x01176106] && [player+0x438] & 2` (`0x006ABC30`): bit 1 sets only at the top of the ramp
+    // (`0x006AC020`), so it is false right after arming. This replay host has no vehicle with a seated hero to tick the
+    // ramp, so the true half (state true, callback called with the character, 1 and the root faction) is the retail
+    // test `the_disguise_reads_the_shipped_scale_row_and_the_seated_riders` in `game_world.rs`.
     let state: bool =
         sh.eval(&format!("return Player.GetVehicleDisguiseState({{Player = uCh}})")).unwrap();
-    assert!(state, "the setter is observable by the getter, as a boolean");
+    assert!(!state, "bit 1 is clear until the ramp tops out, so the getter answers a boolean false");
 
     // `tostring()` on the state is what the shipped script compares against "true"/"false" — pushing an
     // integer here stringifies to "0" and kills both branches at :37/:41.
     let s: String =
         sh.eval(&format!("return tostring(Player.GetVehicleDisguiseState({{Player = uCh}}))")).unwrap();
-    assert_eq!(s, "true", "the script compares tostring(...) against \"true\"");
+    assert_eq!(s, "false", "the script compares tostring(...) against \"true\"/\"false\"");
 
-    // `Remove = true` is the teardown form.
-    sh.exec(&format!("Player.VehicleDisguise({{Player = uCh, Remove = true}})"), "@replay").unwrap();
+    // `Remove = true` is the teardown form (`0x005E0389`): the stored callback is cleared and no value is answered.
+    let answers: i64 = sh.eval("return select('#', Player.VehicleDisguise({Player = uCh, Remove = true}))").unwrap();
+    assert_eq!(answers, 0, "Remove answers no value");
     let after: bool =
         sh.eval(&format!("return Player.GetVehicleDisguiseState({{Player = uCh}})")).unwrap();
-    assert!(!after, "Remove clears the per-player disguise");
+    assert!(!after, "the state stays false after the teardown");
 
     // The per-player state and the global gate are independent mechanisms.
     let gate: bool = sh.eval("return Player.GetVehicleDisguise()").unwrap();
