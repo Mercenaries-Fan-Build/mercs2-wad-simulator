@@ -1,0 +1,89 @@
+# FUN_005DD830 (pc-v10, 0x5DD830..0x5DD894, 101 bytes): the Lua cfunc `Player.IsCoopMultiplayer()`: pushes true when the roster's
+# slot 0 and slot 1 players both exist and both have a join id other than -1 (`+0x30 != -1`), else false. The port's item is
+# `mercs2_player::roster::PlayerRoster::both_joined`. (The cfunc's name is INFERRED from the port's Lua binding of that name
+# at mercs2_script bindings/player.rs, whose body asks "more than one joined"; the corpus has 5 calls.)
+#
+# Convention: cdecl, the lua_State L the one stack argument (`mov esi,[esp+0xc]` after two pushes at 0x5DD85F); `ret` pops 0.
+#
+# PROVEN from the disassembly (ghidra_disassemble 0x5DD830):
+#   0x5DD836  eax = 0x6CDAF0(0)  (the roster's player of slot 0, 0 when none)        0 -> bl stays 0, jump 0x5DD85F
+#   0x5DD845  cmp [eax+0x30], -1                                                     equal (not joined) -> bl stays 0
+#   0x5DD84C  eax = 0x6CDAF0(1) ; 0 -> bl 0 ; 0x5DD858 cmp [eax+0x30], -1 ; equal -> bl 0 ; else bl = 1 (0x5DD85D)
+#   0x5DD86A  0x85D5D0(1) with ecx = L (the stack check for one slot; the spec's L has room so it returns 1)
+#   0x5DD876  the boolean bl is stored at L.top: value (ecx = bl != 0), tag 1 at +4; L.top += 8; eax = 1
+# Neither player's remote byte is read: a remote joined player counts.
+#
+# 0x6CDAF0 (the roster's player of a slot, a scan of the container) is NOT run as the exe has it: the poke replaces it with
+# `mov eax,[esp+4]; cmp dword [0x00DF7010+eax*4],0; jne L; xor eax,eax; ret; L: mov eax,[0x00DF7000+eax*4]; ret`
+# (8B 44 24 04  83 3C 85 10 70 DF 00 00  75 03  33 C0  C3  8B 04 85 00 70 DF 00  C3): `present[slot]` at 0x00DF7010 + 4*slot says
+# whether the slot has a player; when it does the answer is the pointer `gp[slot]` at 0x00DF7000 + 4*slot. What is compared is this
+# function's own decision and its push. 0x85D5D0 runs as the exe has it.
+#
+# Branches and the cases that reach them (join id -1 / 0 / 1 / 7, player absent or not for each slot):
+#   B1 slot 0 absent                        explicit case 1 (gp0 null)
+#   B2 slot 0 present, not joined (-1)      explicit case 2
+#   B3 slot 1 absent                        explicit case 3
+#   B4 slot 1 present, not joined (-1)      explicit case 4
+#   B5 both joined (true)                   explicit cases 5, 6 and the generated rows
+#   NOT reached: the stack check refusing (0x5DD873: L.top near stack_last), which the cfunc answers with 0 values.
+function: 0x005dd830
+name: fn_005dd830
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x006CDAF0, bytes: "8B442404833C851070DF0000750333C0C38B04850070DF00C3"}
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 8}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+  - name: p0
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: viewport, offset: 0x30, kind: int, min: -1, max: 7, edges: bounded, default: 0}
+      - {name: remote, offset: 0x58, kind: u8, default: 0}
+  - name: p1
+    kind: heap
+    size: 0x60
+    fields:
+      - {name: viewport, offset: 0x30, kind: int, min: -1, max: 7, edges: bounded, default: 1}
+      - {name: remote, offset: 0x58, kind: u8, default: 0}
+  - name: gp
+    kind: global
+    address: 0x00DF7000
+    size: 8
+    fields:
+      - {name: gp0, offset: 0, kind: ptr, to: p0}
+      - {name: gp1, offset: 4, kind: ptr, to: p1}
+  - name: present
+    kind: global
+    address: 0x00DF7010
+    size: 8
+    fields:
+      - {name: pr0, offset: 0, kind: int, min: 0, max: 1, edges: bounded, default: 1}
+      - {name: pr1, offset: 4, kind: int, min: 0, max: 1, edges: bounded, default: 1}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {}
+  - {present: {pr0: 0}}
+  - {p0: {viewport: -1}}
+  - {present: {pr1: 0}}
+  - {p1: {viewport: -1}}
+  - {p0: {viewport: 0, remote: 1}, p1: {viewport: 1, remote: 1}}
+  - {p0: {viewport: 7}, p1: {viewport: 3}}
+  - {present: {pr0: 0, pr1: 0}}
+  - {p0: {viewport: -1}, p1: {viewport: -1}}
+generate: {seed: 11, count: 200, edges: true}
