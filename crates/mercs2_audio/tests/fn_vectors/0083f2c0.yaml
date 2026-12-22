@@ -1,0 +1,18 @@
+name: the biquad's byte getter, 0x83F2C0 (FUN_0083F2C0, filter::Biquad::flag)
+function: 0x0083f2c0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Slot 6 of the vtables 0xBE265C and 0xBE2678 and of 0xBE1318 (xrefs 0xBE2674, 0xBE2690, 0xBE1320 and the data words
+# 0xB61434, 0xB614A4, 0xB613C4, 0xB64C8C, 0xB5F24C). ecx = the object.
+# Reads: the byte [ecx+4] (MOV AL,[ECX+4]). Returns it in AL; the rest of eax is not a result (the caller's own bits).
+# Writes nothing. One path.
+args:
+  - {name: self, kind: this, size: 0x20, fields: [{name: flag, offset: 4, kind: u8, default: 0}]}
+capture: [eax, this]
+cases:
+  - {self: {flag: 0}}
+  - {self: {flag: 1}}
+  - {self: {flag: 255}}
+  - {self: {flag: 128}}
+generate: {seed: 23, count: 30, edges: true}
