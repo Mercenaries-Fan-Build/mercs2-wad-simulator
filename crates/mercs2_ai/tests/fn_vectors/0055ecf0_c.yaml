@@ -1,0 +1,63 @@
+# 0x55ECF0: the run of the place state with id 13 (row 0xD17D10: enter 0x55EC30, leave 0x55EC90, run 0x55ECF0, id 13). Ghidra has
+# no function here; the code runs from 0x55ECF0 to its `ret 4` at 0x55EE1B.
+# thiscall: ecx = the place record (inner + 0x130, 0x130 bytes), [esp+4] = the agent's inner block (edi), `ret 4`.
+# Reads: the record's +0x60 (the target record, 0 for none), +0x124; the agent's +0x0C (action), +0x14 (a byte), +0x27C (guid);
+# the target's +0x08..+0x10 and +0x50..+0x5C. Writes: the record's +0x124, +0x90, +0x8C, +0x7C..+0x8C; the agent's +0x74..+0x7C.
+# Calls: 0x561260 (leave cover, edx = the agent, al = an event was posted; poked to answer 0 here), 0x56A830 (ecx = the guid,
+# eax = a pointer to the target's +0x50..+0x5C; stubbed and recorded), 0x56AA70 (the post of an event, eax = the guid; stubbed
+# and recorded).
+# This file: a target, leave cover 0. The cases cross the agent's action (the two that set bit 11, the three that leave for the
+# state none, and another), the byte at +0x14 (0 and 1) and the flags (bits 11 and 12 clear and set), so every branch is reached:
+# byte 0 with an action of the first pair (bit 11 set, no post), byte 0 with another (posture 1, the post of 0x7F124A6E), byte not
+# 0; bit 11 clear (-> the flags' bit 1 cleared, bit 2 set, the copy) and set with an action of the second three (the go to the
+# state none, bit 12 cleared) and with another (the copy). The other files: `_a` (no target) and `_b` (leave cover answers 1).
+name: run 0x0055ecf0 leave 0
+function: 0x0055ecf0
+fpu_cw: 0x027F
+convention: thiscall
+poke:
+  - {address: 0x00561260, bytes: "b000c3"}
+stubs:
+  - {name: look, convention: cdecl, args: [{name: guid, reg: ecx}, {name: at, reg: eax, bytes: 12}], returns: 0, at: 0x0056A830}
+  - {name: post, convention: cdecl, args: [{name: guid, reg: eax}, {name: event}], returns: 0, at: 0x0056AA70}
+args:
+  - {name: obj, kind: this, size: 0x130, fields: [
+      {name: target, offset: 0x60, kind: ptr, to: tgt},
+      {name: posture, offset: 0x90, kind: int, min: 7, max: 7, edges: bounded},
+      {name: flags, offset: 0x124, kind: int}]}
+  - {name: agent, kind: inout, size: 0x280, fields: [
+      {name: action, offset: 0xc, kind: int}, {name: kind, offset: 0x14, kind: u8}, {name: guid, offset: 0x27c, kind: int}]}
+  - {name: tgt, kind: heap, size: 0x60, fields: [
+      {name: x, offset: 8, kind: f32}, {name: y, offset: 0xc, kind: f32}, {name: z, offset: 0x10, kind: f32},
+      {name: fx, offset: 0x50, kind: f32}, {name: fy, offset: 0x54, kind: f32}, {name: fz, offset: 0x58, kind: f32}]}
+capture: ["out:obj", "out:agent", calls]
+cases:
+  - {obj: {flags: 0}, agent: {action: "0xDF8BB242", kind: 0}}
+  - {obj: {flags: 0x800}, agent: {action: "0xDF8BB242", kind: 0}}
+  - {obj: {flags: 0x1000}, agent: {action: "0xDF8BB242", kind: 0}}
+  - {obj: {flags: 0x1800}, agent: {action: "0xDF8BB242", kind: 0}}
+  - {obj: {flags: 0}, agent: {action: "0xDF8BB242", kind: 1}}
+  - {obj: {flags: 0x800}, agent: {action: "0xDF8BB242", kind: 1}}
+  - {obj: {flags: 0}, agent: {action: "0xF996F684", kind: 0}}
+  - {obj: {flags: 0x1000}, agent: {action: "0xF996F684", kind: 0}}
+  - {obj: {flags: 0x1800}, agent: {action: "0xF996F684", kind: 1}}
+  - {obj: {flags: 0}, agent: {action: "0x03CAA640", kind: 0}}
+  - {obj: {flags: 0x800}, agent: {action: "0x03CAA640", kind: 0}}
+  - {obj: {flags: 0x1800}, agent: {action: "0x03CAA640", kind: 0}}
+  - {obj: {flags: 0x800}, agent: {action: "0x03CAA640", kind: 1}}
+  - {obj: {flags: 0}, agent: {action: "0x3EB62604", kind: 0}}
+  - {obj: {flags: 0x800}, agent: {action: "0x3EB62604", kind: 0}}
+  - {obj: {flags: 0x1800}, agent: {action: "0x3EB62604", kind: 0}}
+  - {obj: {flags: 0x800}, agent: {action: "0x3EB62604", kind: 1}}
+  - {obj: {flags: 0}, agent: {action: "0x9DFC6A70", kind: 0}}
+  - {obj: {flags: 0x800}, agent: {action: "0x9DFC6A70", kind: 0}}
+  - {obj: {flags: 0x1800}, agent: {action: "0x9DFC6A70", kind: 0}}
+  - {obj: {flags: 0x800}, agent: {action: "0x9DFC6A70", kind: 1}}
+  - {obj: {flags: 0}, agent: {action: "0x11111111", kind: 0}}
+  - {obj: {flags: 0x800}, agent: {action: "0x11111111", kind: 0}}
+  - {obj: {flags: 0x1000}, agent: {action: "0x11111111", kind: 0}}
+  - {obj: {flags: 0x1800}, agent: {action: "0x11111111", kind: 0}}
+  - {obj: {flags: 0}, agent: {action: "0x11111111", kind: 1}}
+  - {obj: {flags: 0x800}, agent: {action: "0x11111111", kind: 1}}
+  - {obj: {flags: 0x1800}, agent: {action: "0x11111111", kind: 1}}
+generate: {seed: 9, count: 40}
