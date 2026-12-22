@@ -1,0 +1,29 @@
+# FUN_005E4340 (pc-v10): `String.GetHash` called with NO argument (L->top == L->base): 0x59FA40 refuses (index 1 beyond the count 0),
+# lua_checkstack(1), a nil pushed at the stack's first slot, return 1. See `005e4340.yaml` for the disassembly notes. Branch B4.
+function: 0x005e4340
+name: fn_005e4340_n0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: L
+    kind: inout
+    size: 0x50
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 0x14, kind: ptr, to: cib}
+      - {name: stack_last, offset: 0x1C, kind: ptr, to: stk, at: 0x100}
+  - name: cib
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: int, default: 0x12345678}
+      - {name: tag, offset: 4, kind: int, default: 4, edges: none}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {}
