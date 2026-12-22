@@ -4,6 +4,7 @@
 //! table in [`docs/reverse_engineer/population_spawner_code_map.md`](https://github.com/Mercenaries-Fan-Build/notes-on-the-released-game/blob/main/docs/reverse_engineer/population_spawner_code_map.md) §6). Each field names its retail
 //! offset; each helper names its function.
 
+use mercs2_core::d3dx;
 use mercs2_core::glam::Vec3;
 use mercs2_core::random::Lcg;
 use mercs2_formats::spawner_record::SpawnerRecord;
@@ -67,6 +68,80 @@ pub struct DoorRequest {
 /// `0x2A792A6B`: the door value the Window creator writes so window spawners never post door requests.
 pub const NO_DOOR: u32 = 0x2A79_2A6B;
 
+/// `[0xB9B980]` = 20.0: `0x4E0EB0` releases a spawner's unit while this is above the spawner's `+0x58`.
+const RELEASE_BELOW: f32 = 20.0;
+
+/// The capacity the respawn array's cap word `[0xDCCAF8]` holds in the image.
+pub const RESPAWN_CAP: i32 = 0x100;
+
+/// What the unit-side routines of the retail spawner read and call outside the spawner object: the `RuntimeHealth` pool
+/// and the rider table, and the callees `mercs2_population` has no port of.
+pub trait SpawnerUnits {
+    /// `0x5857E0` on the `RuntimeHealth` pool (`ecx` = `0x17BEF78`, `eax` = the handle): the row's `cur` (`+4`), or
+    /// `None` when the pool has no row for the handle.
+    fn health_cur(&mut self, handle: u32) -> Option<f32>;
+    /// `0x648D80` on the rider table (`esi` = `0xDF8458`, `eax` = -1, `[esp]` = the handle), then the two table reads
+    /// `[[0xDF844C] + [[0xDF846C] + idx * 4] * 4]`: the unit's seat key; 0 when `0x648D80` answers below 0.
+    fn rider_seat(&mut self, handle: u32) -> i32;
+    /// A callee the port has no code for, with the words it was given (registers and stack, in the order the doc of the
+    /// calling function lists them). The default logs it and does nothing else.
+    fn unported(&mut self, va: u32, _args: &[u32]) {
+        eprintln!("[unported] 0x{va:08X}");
+    }
+}
+
+/// `[0xBBC7EC]` = 0.25 and `[0xBEAB38]` = 1.4: the x and y of the offset `0x4E0CA0` rotates by the effect transform (its z is
+/// 0, `0x4E0D2F`).
+const WINDOW_OFFSET: [f32; 3] = [f32::from_bits(0x3E80_0000), f32::from_bits(0x3FB3_3333), 0.0];
+/// `[0xB92874]` = 2.0 and `[0xB9B664]` = 1.0 (`0x4E0D50`, `0x4E0DC8`).
+const TWO: f32 = 2.0;
+const ONE: f32 = 1.0;
+/// `0x9620FEB7`: the effect key `0x4E0CA0` hands the hit-effect call `0x497180` (`0x4E0DF4`).
+pub const WINDOW_HIT_EFFECT: u32 = 0x9620_FEB7;
+
+/// The transform the wakeup effect plays at (the 0x20-byte block `0x824790` copies or `0x4E3CD0` fills): the position at
+/// `+0x00`, a count word at `+0x0C` that `0x4E0CA0` never reads and the rotation quaternion `(x, y, z, w)` at `+0x10`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectTransform {
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+}
+
+/// What `0x4E0CA0` asks of the world outside the spawner.
+pub trait WakeupEffects {
+    /// `0x649440` (`eax` = `0xDF8108`, `ecx` = `0x9FA60C2C`, `[esp]` = the owner): whether the pool holds a row for the owner.
+    fn window_marker(&mut self, owner: u32) -> bool;
+    /// `0x497180` (stdcall: a zero word's address, the position, the normal, [`WINDOW_HIT_EFFECT`], the owner, 0, 0): the hit
+    /// effect at a window. Unported: the default logs it.
+    fn hit_effect(&mut self, _position: [f32; 3], _normal: [f32; 3], _owner: u32) {
+        eprintln!("[unported] 0x00497180");
+    }
+    /// `0x6746D0` (stdcall: `[0x1176108]`, the effect key, the transform, 0, 0, 0): play `effect` at the transform.
+    /// Unported: the default logs it.
+    fn spawn_effect(&mut self, _effect: u32, _at: &EffectTransform) {
+        eprintln!("[unported] 0x006746D0");
+    }
+    /// `0x4E3CD0` (cdecl: the transform block, the spawner): the owner's transform when no transform is given. Unported: the
+    /// default logs it.
+    fn owner_transform(&mut self, _spawner: u32) {
+        eprintln!("[unported] 0x004E3CD0");
+    }
+}
+
+/// The respawn array `[0xDCC6F0 + 4 * i]` with its count `[0xDCCAF4]` and cap `[0xDCCAF8]`: the spawners
+/// `0x4E0EB0` queued, each by its identity (the retail word is the spawner's address).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RespawnArray {
+    pub items: Vec<u32>,
+    pub cap: i32,
+}
+
+impl Default for RespawnArray {
+    fn default() -> Self {
+        RespawnArray { items: Vec::new(), cap: RESPAWN_CAP }
+    }
+}
+
 /// One runtime spawner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RuntimeSpawner {
@@ -88,6 +163,15 @@ pub struct RuntimeSpawner {
     pub squad_name: u32,
     /// `+0x3C`: the record's WakeupEffect.
     pub wakeup_effect: u32,
+    /// `+0x40`: the handle of the unit this spawner spawned, 0 for none (0 at init, `0x4E2AD9`). The name is INFERRED from
+    /// `0x4E0F50`, which clears it when the unit's health row or seat no longer answers for it.
+    pub unit: u32,
+    /// `+0x50`: the handle `0x4E0EB0` moved out of [`Self::unit`] before it let the unit go (0 at init, `0x4E2AD6`);
+    /// `0x4E2C10` reads it. INFERRED name.
+    pub released_unit: u32,
+    /// `+0x58`: a float, 0.0 at init (`0x4E2AEE`); `0x4E0EB0` releases a unit while `20.0` (`[0xB9B980]`) is above it.
+    /// What it counts is not read.
+    pub unit_timer: f32,
     /// `+0x48`: the node-health key — −1 for whole-object health (IgnoreModel and the NoModel/Path
     /// creators); the Window/Hardpoint creators set it from the HardPoint node.
     pub node_key: i32,
@@ -176,6 +260,9 @@ impl RuntimeSpawner {
             door: record.door,
             squad_name: record.squad_name,
             wakeup_effect: record.wakeup_effect,
+            unit: 0,
+            released_unit: 0,
+            unit_timer: 0.0,
             node_key: whole_object,
             seat: whole_object,
             cycle: 0.0,
@@ -305,6 +392,76 @@ impl RuntimeSpawner {
         }
     }
 
+    /// `FUN_004E0F50` (`edi` = the spawner): whether the spawner has no unit. A unit whose `RuntimeHealth` row has
+    /// `cur` at or below 0 (a NaN does not count), or whose rider seat is not [`Self::seat`], is dropped from the
+    /// spawner first (`+0x40` = 0). Returns `+0x40 == 0` (in `al`).
+    pub fn unit_gone(&mut self, units: &mut impl SpawnerUnits) -> bool {
+        if self.unit != 0 {
+            let dead = units.health_cur(self.unit).is_some_and(|cur| 0.0 >= cur);
+            if dead || units.rider_seat(self.unit) != self.seat {
+                self.unit = 0;
+            }
+        }
+        self.unit == 0
+    }
+
+    /// `FUN_004E0EB0` (`eax` = the spawner, `id` its identity): lets the spawner's unit go and queues the spawner in the
+    /// respawn array. A spawner with a unit releases it when `20.0` is above [`Self::unit_timer`] or the seat key is
+    /// not -1: `+0x50` takes the handle, `0x4E2C10` runs (`edi` = the spawner), `0x5087E0(unit)` runs unless
+    /// [`flags::TRAFFIC`], and `+0x40` is cleared. Then `0x4E2650` runs (`esi` = the spawner) and the spawner is
+    /// appended to `respawn` while its count is below the cap. The three callees are unported: each is reported
+    /// through [`SpawnerUnits::unported`] and what they write is left out (`0x4E2650` also clears `+0x40` and `+0x89`).
+    /// The exe's null spawner returns before any of this; here the spawner is always there.
+    pub fn release_unit(&mut self, id: u32, units: &mut impl SpawnerUnits, respawn: &mut RespawnArray) {
+        if self.unit != 0 && (RELEASE_BELOW > self.unit_timer || self.seat != -1) {
+            self.released_unit = self.unit;
+            units.unported(0x4E2C10, &[id]);
+            if self.flags & flags::TRAFFIC == 0 {
+                units.unported(0x5087E0, &[self.unit]);
+            }
+            self.unit = 0;
+        }
+        units.unported(0x4E2650, &[id]);
+        if respawn.items.len() as i32 >= respawn.cap {
+            return;
+        }
+        respawn.items.push(id);
+    }
+
+    /// `FUN_004E0CA0` (`eax` = the spawner, `ecx` = `transform`, `id` the spawner's identity): plays the spawner's effects at
+    /// `transform`. Nothing happens for a spawner that is neither a [`flags::WINDOW`] one nor has a
+    /// [`Self::wakeup_effect`]. With no transform the owner's (`0x4E3CD0`, unported: reported through
+    /// [`WakeupEffects::owner_transform`] and the rest, which needs it, is left out). A window spawner whose owner has no
+    /// marker row ([`WakeupEffects::window_marker`]) plays the hit effect [`WINDOW_HIT_EFFECT`] at the transform's position
+    /// moved by `(0.25, 1.4, 0)` rotated by the normalised rotation (`0x824EF0`: `D3DXQuaternionNormalize`,
+    /// `D3DXMatrixRotationQuaternion`, `D3DXVec3TransformNormal`), with the forward axis of the raw rotation as its normal
+    /// (`2 / |q|²` times `(qy qw + qx qz, qy qz - qx qw, qw² + qz²) - (0, 0, 1)`); then the wakeup effect plays at the
+    /// transform when there is one.
+    pub fn play_wakeup_effect(&self, id: u32, transform: Option<&EffectTransform>, world: &mut impl WakeupEffects) {
+        let window = self.flags & flags::WINDOW != 0;
+        if !window && self.wakeup_effect == 0 {
+            return;
+        }
+        let Some(at) = transform else {
+            world.owner_transform(id);
+            return;
+        };
+        if window && !world.window_marker(self.owner) {
+            let [qx, qy, qz, qw] = at.rotation;
+            let m = d3dx::matrix_rotation_quaternion(d3dx::quaternion_normalize(at.rotation));
+            let matrix = [m[0][0], m[0][1], m[0][2], 0.0, m[1][0], m[1][1], m[1][2], 0.0, m[2][0], m[2][1], m[2][2], 0.0, 0.0, 0.0, 0.0, 1.0];
+            let offset = d3dx::vec3_transform_normal(WINDOW_OFFSET, &matrix);
+            let scale = TWO / (qx * qx + qy * qy + qz * qz + qw * qw);
+            let (a, b) = (qw * scale, qz * scale);
+            let normal = [qy * a + qx * b, qy * b - qx * a, (qw * a + qz * b) - ONE];
+            let position = [at.position[0] + offset[0], at.position[1] + offset[1], at.position[2] + offset[2]];
+            world.hit_effect(position, normal, self.owner);
+        }
+        if self.wakeup_effect != 0 {
+            world.spawn_effect(self.wakeup_effect, at);
+        }
+    }
+
     /// `FUN_004E38D0`: whether `pos` is in this spawner's active range of the camera anchors
     /// (`cameras`) or the local players (`players`) by SpawnerRadiusType, against ActiveRadius²;
     /// both comparisons inclusive. With no anchors the minimum distance is 0.
@@ -388,6 +545,7 @@ mod tests {
         assert_eq!((s.owner, s.unit_list, s.group, s.state, s.spawner_type, s.weighting), (0x0013_C338, 0x8000_B00D, 3, 1, 2, 1));
         assert_eq!((s.seconds_per_cycle, s.escape_radius, s.active_radius), (10.0, 40.0, 100.0));
         assert_eq!((s.cycle, s.wakeup, s.node_key, s.seat, s.flags), (0.0, 0.0, 0, 0, 0));
+        assert_eq!((s.unit, s.released_unit, s.unit_timer), (0, 0, 0.0), "+0x40, +0x50 and +0x58 start at 0 (0x4E2AD6..0x4E2AEE)");
     }
 
     #[test]
