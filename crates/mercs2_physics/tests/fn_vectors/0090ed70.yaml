@@ -16,9 +16,9 @@ fpu_cw: 0x027F
 #   (2,1) (2,2) (3,1) rows and the rest reach the not-taken codes):
 #   0x90EE1E hint kept (|d|^2 > 1000 hint.d): the row 'p9 hint'; sqrt path: the row 'p9 sqrt' and random rows.
 #   0x90F0C8 |n|^2 = 0 (inv = 0): the row 'tri degenerate'; 0x90F12C flip: 'tri flip'; no flip: 'tri'.
-#   0x90F3B3 hint kept in arm 0x12: every (2,2) row. The branch that normalizes the cross product (0x90F3B9..0x90F466) takes
-#   |n|^2 * 0.001 > (|d1|^2 + |d2|^2)^2 where |n|^2 <= |d1|^2 |d2|^2 <= S^2 / 4: no float input reaches it (INFERRED from the algebra;
-#   no vectors row can); the port follows the exe's instructions there.
+#   0x90F3B3 hint kept in arm 0x12: every generated (2,2) row. The branch that normalizes the cross product (0x90F3B9..0x90F466) takes
+#   |n|^2 * 0.001 > (|d1|^2 + |d2|^2)^2: |n|^2 is stored as a float at 0x90F397 and overflows to +inf for |d1|,|d2| ~ 1e10 while
+#   (|d1|^2 + |d2|^2) stays finite; the rows with a1x/b1y of 1e10 and 1.3e19 reach it (the test counts them).
 libraries: [msvcr80.dll]
 imports: auto
 thread:
@@ -73,4 +73,22 @@ cases:
   - {a: {a0x: 1.0}, type_a: 4, type_b: 0, hint: {h0x: 1.0}}
   - {a: {a0x: 1.0}, type_a: 2, type_b: 3, hint: {h0x: 1.0}}
   - {a: {a0x: 1.0}, type_a: 1, type_b: 4, hint: {h0x: 1.0}}
+  # arm 0x12 normalize branch (0x90F3B9..0x90F466): |n|^2 stored as a float overflows to +inf (0x90F397) while (|d1|^2+|d2|^2) stays finite,
+  #   so the compare |n|^2 * 0.001 > s^2 holds: d1 = (1e10,0,0), d2 = (0,1e10,0), n = (0,0,1e20); hint.n zero, positive, negative
+  - {a: {a1x: 1.0e10}, b: {b1y: 1.0e10}, type_a: 2, type_b: 2, hint: {h0x: 1.0, h0y: 0.5, h0w: 2.0}}
+  - {a: {a1x: 1.0e10}, b: {b1y: 1.0e10}, type_a: 2, type_b: 2, hint: {h0z: 1.0, h0w: 2.0}}
+  - {a: {a1x: 1.0e10}, b: {b1y: 1.0e10}, type_a: 2, type_b: 2, hint: {h0z: -1.0, h0w: 2.0}}
+  - {a: {a0x: 3.0, a0y: -2.0, a0z: 1.0, a1x: 1.3e19, a1y: -2.0, a1z: 1.0}, b: {b0x: 0.5, b1x: 0.5, b1y: 1.3e19, b1z: 7.0}, type_a: 2, type_b: 2, hint: {h0z: -1.0, h0w: 2.0}}
+  # just below the overflow: |n|^2 = 1e36, s^2 = 4e36: the hint is kept
+  - {a: {a1x: 1.0e9}, b: {b1y: 1.0e9}, type_a: 2, type_b: 2, hint: {h0z: -1.0, h0w: 2.0}}
+  # |n|^2 overflows and so does s: the compare is inf > inf, the hint is kept
+  - {a: {a1x: 1.0e20}, b: {b1y: 1.0e20}, type_a: 2, type_b: 2, hint: {h0z: -1.0, h0w: 2.0}}
+  # infinite and NaN edge vectors
+  - {a: {a1x: .inf}, b: {b1y: 1.0}, type_a: 2, type_b: 2, hint: {h0z: -1.0}}
+  - {a: {a1x: .nan}, b: {b1y: 1.0}, type_a: 2, type_b: 2, hint: {h0z: -1.0}}
+  # overflow in the other arms: point/point |d|^2 and the triangle's |n|^2
+  - {a: {a0x: 1.0e30, a0y: 1.0e30}, type_a: 1, type_b: 1, hint: {h0x: 1.0}}
+  - {a: {a0x: 1.0e30, a0y: 1.0e30}, type_a: 1, type_b: 1, hint: {h0x: -1.0}}
+  - {a: {a0x: 0.5, a0y: 0.5, a0z: 2.0}, b: {b1x: 1.0e20, b2y: 1.0e20}, type_a: 1, type_b: 3, hint: {h0z: -1.0}}
+  - {a: {a1x: 1.0e20, a2y: 1.0e20}, b: {b0x: 0.5, b0y: 0.5, b0z: 2.0}, type_a: 3, type_b: 1, hint: {h0z: 1.0}}
 generate: {seed: 3, count: 400, edges: true}
