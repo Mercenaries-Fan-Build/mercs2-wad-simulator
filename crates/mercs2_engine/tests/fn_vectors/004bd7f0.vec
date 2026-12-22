@@ -1,0 +1,16 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x004bd7f0
+# name: pda state exit, 0x4BD7F0 (script_host.rs state_exit, STATE_PDA arm)
+# spec_sha256: 0b091f3bebb46e1c252311405e095d9142d8e657cdec5d157eb6f91f16ac8a0b
+# convention: thiscall
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: self:this12
+# captures: this,mem:0x01175A78:4,mem:0x01175A8D:1
+# cases: 2
+0	returned	-	000000000000000000000000	000000000000000001000000,00000000,00
+1	returned	-	000000000000000001000000	000000000000000001000000,00000000,00
