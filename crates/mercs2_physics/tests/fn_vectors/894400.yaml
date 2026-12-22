@@ -1,0 +1,20 @@
+name: "mat_mul 0x894400 (out = A*B for two 3-column matrices; port chain.rs mat_mul)"
+function: 0x00894400
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x894400..0x8944EB): [ebp+8] = out (ESI), [ebp+0xC] = A (EAX), [ebp+0x10] = B (EDI). cdecl:
+#   RET with no pops. A's and B's xyz of each column at 0x00, 0x04, 0x08 / 0x10, 0x14, 0x18 / 0x20, 0x24, 0x28 (the
+#   fields below); the fourth floats of A and B are not read by the arithmetic.
+# Writes out (PROVEN, 0x8944D7..0x8944E0): three columns, column j's xyz at 0x10*j (the loop stores the column from
+#   B's column j times A) and its fourth float at 0x10*j + 0xC set to +0.0 (FLDZ at 0x8944DB).
+# Calls: none. Branches: the loop over the three columns (counter EDX 2..0, JGE 0x894467); no other branch.
+# Captures: out only. EAX and EDX are not captured: the function is void and the exe leaves them as its loop left them.
+args:
+  - {name: o, kind: out, size: 0x30}
+  - {name: a, kind: in, size: 0x30, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}]}
+  - {name: b, kind: in, size: 0x30, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}]}
+capture: ["out:o"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
