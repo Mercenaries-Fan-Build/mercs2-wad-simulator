@@ -1,0 +1,35 @@
+# FUN_00869600 `luaH_new` with an empty array part: setarrayvector (0x869180) still calls luaM_realloc_ (L, 0, 0, 0, ...) and the allocator answers NULL, as the real
+# one does for a size of 0; the table block and, when nhash > 0, the node block are answered by the stub. Convention, reads and writes as in 00869600.yaml.
+# Cases: (narray, nhash) = (0, 0) (dummy node vector), (0, 1), (0, 5) (5 nodes -> 8), (0, 16).
+function: 0x00869600
+name: fn_00869600_zero
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: realloc
+    convention: cdecl
+    args: [{name: L}, {name: block}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
+    returns: [0x0e0003c0, 0, 0x0e000700]
+    at: 0x0086d390
+args:
+  - {name: L, kind: in, size: 0x40, fields: [{name: g, offset: 0x10, kind: ptr, to: g}]}
+  - {name: narray, kind: int, default: 0, edges: none}
+  - {name: nhash, kind: int, default: 4, edges: none}
+  - name: g
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: cw, offset: 0x14, kind: u8, default: 0x01, edges: none}
+      - {name: root, offset: 0x1c, kind: int, default: "0x0e000007", edges: none}
+      - {name: ptb, offset: 0x60, kind: ptr, to: tb}
+      - {name: pab, offset: 0x64, kind: ptr, to: ab}
+      - {name: pnb, offset: 0x68, kind: ptr, to: nb}
+  - {name: tb, kind: inout, size: 0x40, fill: 0xCD}
+  - {name: ab, kind: inout, size: 0x100, fill: 0xCD}
+  - {name: nb, kind: inout, size: 0x400, fill: 0xCD}
+capture: [eax, "out:g", "out:tb", "out:ab", "out:nb", calls]
+cases:
+  - {narray: 0, nhash: 0}
+  - {narray: 0, nhash: 1}
+  - {narray: 0, nhash: 5}
+  - {narray: 0, nhash: 16}
