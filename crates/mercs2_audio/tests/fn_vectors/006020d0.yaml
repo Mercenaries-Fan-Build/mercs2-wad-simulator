@@ -1,0 +1,98 @@
+name: the bank manager's clear of one wanted entry by hash, type and owner (FUN_006020D0, BankManager::wanted_clear_matching)
+function: 0x006020d0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads: eax = the bank manager (`DAT_01175F9C`); esi = the owner; edi = the type hash; [esp+4] = the name hash (the one stack
+#   argument, `ret 4`). The wanted table: 20 entries of 12 bytes at manager+0x728, each {name hash, type hash, owner}; the loop
+#   starts at +0x730 (the owner of entry 0) and reads [eax-8] (hash), [eax-4] (type), [eax] (owner).
+# Writes: for every entry whose owner == esi AND hash == the stack argument AND type == edi: hash = 0, type = 0, owner = 4 (the
+#   free entry, `OWNER_SCRIPT`). Nothing else. Returns nothing (eax is left advanced; not captured).
+# Branches: 0x6020E3 owner differs (entry kept); 0x6020E8 hash differs; 0x6020ED type differs; 0x6020EF all three equal (cleared).
+#   Cases: the explicit cases below reach each; the generated ones draw small domains so entries match often.
+args:
+  - name: mgr
+    kind: inout
+    reg: eax
+    size: 0x820
+    fields:
+      - {name: h0, offset: 1832, kind: int, min: 0, max: 2, default: 0}
+      - {name: t0, offset: 1836, kind: int, min: 0, max: 2, default: 0}
+      - {name: o0, offset: 1840, kind: int, min: 0, max: 4, default: 4}
+      - {name: h1, offset: 1844, kind: int, min: 0, max: 2, default: 0}
+      - {name: t1, offset: 1848, kind: int, min: 0, max: 2, default: 0}
+      - {name: o1, offset: 1852, kind: int, min: 0, max: 4, default: 4}
+      - {name: h2, offset: 1856, kind: int, min: 0, max: 2, default: 0}
+      - {name: t2, offset: 1860, kind: int, min: 0, max: 2, default: 0}
+      - {name: o2, offset: 1864, kind: int, min: 0, max: 4, default: 4}
+      - {name: h3, offset: 1868, kind: int, min: 0, max: 2, default: 0}
+      - {name: t3, offset: 1872, kind: int, min: 0, max: 2, default: 0}
+      - {name: o3, offset: 1876, kind: int, min: 0, max: 4, default: 4}
+      - {name: h4, offset: 1880, kind: int, min: 0, max: 2, default: 0}
+      - {name: t4, offset: 1884, kind: int, min: 0, max: 2, default: 0}
+      - {name: o4, offset: 1888, kind: int, min: 0, max: 4, default: 4}
+      - {name: h5, offset: 1892, kind: int, min: 0, max: 2, default: 0}
+      - {name: t5, offset: 1896, kind: int, min: 0, max: 2, default: 0}
+      - {name: o5, offset: 1900, kind: int, min: 0, max: 4, default: 4}
+      - {name: h6, offset: 1904, kind: int, min: 0, max: 2, default: 0}
+      - {name: t6, offset: 1908, kind: int, min: 0, max: 2, default: 0}
+      - {name: o6, offset: 1912, kind: int, min: 0, max: 4, default: 4}
+      - {name: h7, offset: 1916, kind: int, min: 0, max: 2, default: 0}
+      - {name: t7, offset: 1920, kind: int, min: 0, max: 2, default: 0}
+      - {name: o7, offset: 1924, kind: int, min: 0, max: 4, default: 4}
+      - {name: h8, offset: 1928, kind: int, min: 0, max: 2, default: 0}
+      - {name: t8, offset: 1932, kind: int, min: 0, max: 2, default: 0}
+      - {name: o8, offset: 1936, kind: int, min: 0, max: 4, default: 4}
+      - {name: h9, offset: 1940, kind: int, min: 0, max: 2, default: 0}
+      - {name: t9, offset: 1944, kind: int, min: 0, max: 2, default: 0}
+      - {name: o9, offset: 1948, kind: int, min: 0, max: 4, default: 4}
+      - {name: h10, offset: 1952, kind: int, min: 0, max: 2, default: 0}
+      - {name: t10, offset: 1956, kind: int, min: 0, max: 2, default: 0}
+      - {name: o10, offset: 1960, kind: int, min: 0, max: 4, default: 4}
+      - {name: h11, offset: 1964, kind: int, min: 0, max: 2, default: 0}
+      - {name: t11, offset: 1968, kind: int, min: 0, max: 2, default: 0}
+      - {name: o11, offset: 1972, kind: int, min: 0, max: 4, default: 4}
+      - {name: h12, offset: 1976, kind: int, min: 0, max: 2, default: 0}
+      - {name: t12, offset: 1980, kind: int, min: 0, max: 2, default: 0}
+      - {name: o12, offset: 1984, kind: int, min: 0, max: 4, default: 4}
+      - {name: h13, offset: 1988, kind: int, min: 0, max: 2, default: 0}
+      - {name: t13, offset: 1992, kind: int, min: 0, max: 2, default: 0}
+      - {name: o13, offset: 1996, kind: int, min: 0, max: 4, default: 4}
+      - {name: h14, offset: 2000, kind: int, min: 0, max: 2, default: 0}
+      - {name: t14, offset: 2004, kind: int, min: 0, max: 2, default: 0}
+      - {name: o14, offset: 2008, kind: int, min: 0, max: 4, default: 4}
+      - {name: h15, offset: 2012, kind: int, min: 0, max: 2, default: 0}
+      - {name: t15, offset: 2016, kind: int, min: 0, max: 2, default: 0}
+      - {name: o15, offset: 2020, kind: int, min: 0, max: 4, default: 4}
+      - {name: h16, offset: 2024, kind: int, min: 0, max: 2, default: 0}
+      - {name: t16, offset: 2028, kind: int, min: 0, max: 2, default: 0}
+      - {name: o16, offset: 2032, kind: int, min: 0, max: 4, default: 4}
+      - {name: h17, offset: 2036, kind: int, min: 0, max: 2, default: 0}
+      - {name: t17, offset: 2040, kind: int, min: 0, max: 2, default: 0}
+      - {name: o17, offset: 2044, kind: int, min: 0, max: 4, default: 4}
+      - {name: h18, offset: 2048, kind: int, min: 0, max: 2, default: 0}
+      - {name: t18, offset: 2052, kind: int, min: 0, max: 2, default: 0}
+      - {name: o18, offset: 2056, kind: int, min: 0, max: 4, default: 4}
+      - {name: h19, offset: 2060, kind: int, min: 0, max: 2, default: 0}
+      - {name: t19, offset: 2064, kind: int, min: 0, max: 2, default: 0}
+      - {name: o19, offset: 2068, kind: int, min: 0, max: 4, default: 4}
+  - {name: owner, kind: int, reg: esi, min: 0, max: 4, default: 0}
+  - {name: type_hash, kind: int, reg: edi, min: 0, max: 2, default: 1}
+  - {name: hash, kind: int, min: 0, max: 2, default: 1}
+capture: ["out:mgr"]
+cases:
+  # All three equal in entry 0 and entry 19 (cleared); the others keep their words.
+  - {mgr: {h0: 1, t0: 1, o0: 0, h19: 1, t19: 1, o19: 0}, owner: 0, type_hash: 1, hash: 1}
+  # Owner differs (0x6020E3).
+  - {mgr: {h3: 1, t3: 1, o3: 1}, owner: 0, type_hash: 1, hash: 1}
+  # Hash differs (0x6020E8).
+  - {mgr: {h3: 2, t3: 1, o3: 0}, owner: 0, type_hash: 1, hash: 1}
+  # Type differs (0x6020ED).
+  - {mgr: {h3: 1, t3: 2, o3: 0}, owner: 0, type_hash: 1, hash: 1}
+  # A free entry (0, 0, 4) is matched by (0, 0, 4): cleared to the same words.
+  - {mgr: {}, owner: 4, type_hash: 0, hash: 0}
+  # A free entry with owner 0 and hash 0 is matched by (0, 0, 0): the exe sets owner 4.
+  - {mgr: {o5: 0}, owner: 0, type_hash: 0, hash: 0}
+  # Two equal entries at once.
+  - {mgr: {h7: 2, t7: 2, o7: 4, h8: 2, t8: 2, o8: 4}, owner: 4, type_hash: 2, hash: 2}
+generate: {seed: 11, count: 90, edges: false}
