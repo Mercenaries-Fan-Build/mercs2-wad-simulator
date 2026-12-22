@@ -1199,10 +1199,35 @@ mod fn_vectors {
         }
     }
 
+    /// The signalling-NaN allowance (BRIEF_LANE.md, "Signalling NaNs"): the harness's emulator keeps a signalling NaN's bits
+    /// through `fld m32` and a processor quiets it at the load, and the port follows the processor. A row is a
+    /// signalling-NaN row when a float input is one (exponent all ones, fraction non-zero, top fraction bit clear); on such a
+    /// row only, [`snan_rule`] sets the top fraction bit of every NaN word before two words are compared.
+    fn row_has_snan(words: impl Iterator<Item = u32>) -> bool {
+        words.into_iter().any(|b| b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0 && b & 0x0040_0000 == 0)
+    }
+
+    /// The little-endian dwords of a row's buffer.
+    fn le_words(b: &[u8]) -> impl Iterator<Item = u32> + '_ {
+        (0..b.len() / 4).map(|i| u32::from_le_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]))
+    }
+
+    /// One word under the signalling-NaN allowance: a NaN word gets its top fraction bit set when `loosen`; any other word,
+    /// and every word of an ordinary row, is unchanged.
+    fn snan_rule(bits: u32, loosen: bool) -> u32 {
+        if loosen && bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
     /// `0x42C650` (`FUN_0042c650`, addMaxSlopePlane) as `add_max_slope_plane`: the return (`al`), the vector's count and
     /// capacity words, and the element array (the upright copy at the end of the vector, every lane of it), bit for bit.
-    /// Rows with the index at or past the count are counted, not compared: the vector holds `count` elements, and the exe
-    /// reads the element at the index whatever the count is. The rows that run cover both returns, with and without `add`.
+    /// Every row has its index below its count and is compared. `add` is the byte at `[E+0xC]` (`cmp byte`, 0x42C6AA), so a
+    /// row with the word 0x100 is a row without `add`. A lane the x87-free SSE code makes from an invalid operation
+    /// (infinity times the zero scale) is `0xFFC00000` in the exe and `0x7FC00000` on the arm64 test machine: that exact
+    /// pair compares equal and nothing wider does (BRIEF_LANE.md, "The NaN an invalid operation gives").
     #[test]
     fn fn_0042c650_add_max_slope_plane() {
         let v = Vectors::parse(include_str!("../../tests/fn_vectors/0042c650.vec")).expect("vectors file parses");
@@ -1211,19 +1236,16 @@ mod fn_vectors {
         let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
         let f = |b: &[u8], o: usize| f32::from_bits(word(b, o));
         assert!(!v.cases.is_empty());
-        let (mut compared, mut skipped, mut added, mut refused) = (0, 0, 0, 0);
+        let (mut compared, mut added, mut refused, mut invalid_nan) = (0, 0, 0, 0);
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {}", c.index);
             assert_eq!(c.outputs.len(), 3, "captures: eax, vec, arr");
             let index = word(&c.inputs[4], 0) as usize;
             let count = word(&c.inputs[1], 4) as usize;
-            if index >= count {
-                skipped += 1;
-                continue;
-            }
+            assert!(index < count, "case {} index {index} count {count}", c.index);
             let arr = &c.inputs[2];
             let up: Vec4 = std::array::from_fn(|k| f(&c.inputs[3], 4 * k));
-            let add = word(&c.inputs[5], 0) != 0;
+            let add = c.inputs[5][0] != 0;
             let mut cons: Vec<SurfaceConstraint> = (0..count)
                 .map(|k| SurfaceConstraint { plane: std::array::from_fn(|j| f(arr, 0x40 * k + 4 * j)), ..Default::default() })
                 .collect();
@@ -1242,11 +1264,20 @@ mod fn_vectors {
             assert_eq!(c.outputs[0][0] != 0, ret, "case {} return (al)", c.index);
             assert_eq!(word(&c.outputs[1], 4) as usize, count + usize::from(ret && add), "case {} count", c.index);
             assert_eq!(word(&c.outputs[1], 8), word(&c.inputs[1], 8), "case {} capacity", c.index);
-            assert_eq!(c.outputs[2], expect, "case {} element array (index {index}, count {count}, add {add})", c.index);
+            for o in (0..expect.len()).step_by(4) {
+                let (exe, port) = (word(&c.outputs[2], o), word(&expect, o));
+                invalid_nan += usize::from(exe != port);
+                assert!(
+                    exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000),
+                    "case {} element array word at {o:#x}: exe {exe:#010x}, port {port:#010x} (index {index}, count {count}, add {add})",
+                    c.index
+                );
+            }
             compared += 1;
         }
-        eprintln!("0x42C650 rows: compared {compared}, with the copy {added}, refused {refused}, skipped (index past count) {skipped}");
-        assert!(compared > 0 && added > 0 && refused > 0, "rows: compared {compared}, with the copy {added}, refused {refused}, skipped {skipped}");
+        eprintln!("0x42C650 rows: compared {compared}, with the copy {added}, refused {refused}, invalid-operation NaN words {invalid_nan}");
+        assert!(compared == v.cases.len() && added > 0 && refused > 0, "rows: compared {compared}, with the copy {added}, refused {refused}");
+        assert!(invalid_nan > 0, "the w lane of infinity times the zero scale is in the rows");
     }
 
     /// `0x94D9F0` (`FUN_0094d9f0`): the cast hits' distances along the path, as `distances_along`. The block after the exe's
@@ -1259,7 +1290,7 @@ mod fn_vectors {
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
         let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
         assert!(!v.cases.is_empty());
-        let (mut unrolled, mut tail) = (0, 0);
+        let (mut unrolled, mut tail, mut snan_rows) = (0, 0, 0);
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {}", c.index);
             let count = word(&c.inputs[1], 0) as usize;
@@ -1282,9 +1313,14 @@ mod fn_vectors {
                 expect[0x30 * k + 0xC..0x30 * k + 0x10].copy_from_slice(&h.position[3].to_le_bytes());
                 expect[0x30 * k + 0x1C..0x30 * k + 0x20].copy_from_slice(&h.normal[3].to_le_bytes());
             }
-            assert_eq!(c.outputs[0], expect, "case {} (count {count})", c.index);
+            let loosen = row_has_snan(le_words(&c.inputs[0]).chain(le_words(&c.inputs[2])));
+            snan_rows += usize::from(loosen);
+            for o in (0..expect.len()).step_by(4) {
+                assert_eq!(snan_rule(word(&c.outputs[0], o), loosen), snan_rule(word(&expect, o), loosen), "case {} (count {count}) word at {o:#x}", c.index);
+            }
         }
         assert!(unrolled > 0 && tail > 0, "rows cover the four-way unroll ({unrolled}) and the tail ({tail})");
+        assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
     }
 
     /// `0x8A9D00` (`FUN_008a9d00`), the capsule constructor: radius at `+0x10`, vertexA and vertexB copied whole from the two
@@ -1298,14 +1334,6 @@ mod fn_vectors {
         assert_eq!(v.header("function"), Some("0x008a9d00"));
         assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
         let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-        let snan = |bits: u32| bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0;
-        let quieted = |bits: u32| {
-            if bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
-                bits | 0x0040_0000
-            } else {
-                bits
-            }
-        };
         assert!(!v.cases.is_empty());
         let mut snan_rows = 0;
         for c in &v.cases {
@@ -1314,11 +1342,11 @@ mod fn_vectors {
             let lanes = |b: &[u8]| -> [u32; 4] { std::array::from_fn(|k| word(b, 4 * k)) };
             let (a, b) = (lanes(&c.inputs[1]), lanes(&c.inputs[2]));
             let radius = word(&c.inputs[3], 0);
-            let row_snan = a.iter().chain(b.iter()).chain(std::iter::once(&radius)).any(|&w| snan(w));
+            let row_snan = row_has_snan(a.iter().chain(b.iter()).chain(std::iter::once(&radius)).copied());
             if row_snan {
                 snan_rows += 1;
             }
-            let norm = |bits: u32| if row_snan { quieted(bits) } else { bits };
+            let norm = |bits: u32| snan_rule(bits, row_snan);
             let port = capsule(a.map(f32::from_bits), b.map(f32::from_bits), f32::from_bits(radius));
             let want: Vec<u32> = std::iter::once(port.radius.to_bits())
                 .chain(port.vertex_a.iter().chain(port.vertex_b.iter()).map(|x| x.to_bits()))
@@ -1361,6 +1389,12 @@ mod fn_vectors {
     fn ext80_to_f32(b: &[u8]) -> f32 {
         let m = u64::from_le_bytes(b[0..8].try_into().expect("8 bytes"));
         let se = u16::from_le_bytes([b[8], b[9]]);
+        if se & 0x7FFF == 0x7FFF {
+            // infinity (fraction zero) or a NaN: the f32 keeps the sign and the top 23 fraction bits (`fstp dword`)
+            let frac = (m >> 40) as u32 & 0x007F_FFFF;
+            assert!(m << 1 == 0 || frac != 0, "a NaN whose top 23 fraction bits are zero is not an f32 value");
+            return f32::from_bits((u32::from(se >> 15) << 31) | 0x7F80_0000 | frac);
+        }
         assert_eq!(m & 0xFF_FFFF_FFFF, 0, "st0 is an f32 value: its low significand bits are zero");
         if m == 0 {
             return if se & 0x8000 != 0 { -0.0 } else { 0.0 };
@@ -1431,7 +1465,7 @@ mod fn_vectors {
         assert!(!v.cases.is_empty());
         let f = f32_at;
         let contact = contact_point;
-        let (mut moving_rows, mut entity_rows) = (0usize, 0usize);
+        let (mut moving_rows, mut entity_rows, mut snan_rows) = (0usize, 0usize, 0usize);
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {}", c.index);
             // inputs: [0] = the controller, [1] = contact a, [2] = contact b, [3] = a's collidable, [4] = b's; outputs: [0] = st0
@@ -1440,13 +1474,16 @@ mod fn_vectors {
             let a = contact(&mut world, &c.inputs[1], &c.inputs[3], 0);
             let b = contact(&mut world, &c.inputs[2], &c.inputs[4], 1);
             let got = ctrl.apart(&world, &a, &b);
-            assert_eq!(got.to_bits(), ext80_to_f32(&c.outputs[0]).to_bits(), "case {}", c.index);
+            let loosen = row_has_snan(c.inputs.iter().flat_map(|b| le_words(b)));
+            snan_rows += usize::from(loosen);
+            assert_eq!(snan_rule(got.to_bits(), loosen), snan_rule(ext80_to_f32(&c.outputs[0]).to_bits(), loosen), "case {}", c.index);
             let moving = |p: &ManifoldPoint| matches!(p.body, BroadphaseHandle::Entity(e) if world.motion(e).point_velocity(p.position) != [0.0; 4]);
             moving_rows += usize::from(moving(&a) && moving(&b));
             entity_rows += usize::from(matches!(a.body, BroadphaseHandle::Entity(_)) && matches!(b.body, BroadphaseHandle::Entity(_)));
         }
         assert!(entity_rows > 0, "some rows have two entity bodies");
         assert!(moving_rows > 0, "some rows have both bodies moving (a nonzero point velocity on each)");
+        assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
     }
 
     /// `0x94E450` (`FUN_0094e450`), `nearest`: the index of the array's point nearest `p` under 0.1 (the f32 at 0xB11FD8), or -1,
