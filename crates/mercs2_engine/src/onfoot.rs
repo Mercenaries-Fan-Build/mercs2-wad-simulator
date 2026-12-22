@@ -32,7 +32,7 @@
 //! Not modelled, for the reads they rest on are not done: the state graph's action gate on sprint
 //! (Action `Idle`), the second jump gate (`FUN_004244E0`, ≥ 1 s between jumps while `proxy+0xC4` >
 //! 0.3), the scripted move-to and the in-vehicle posture's branches, the underwater facing, the
-//! in-PMC mask (`player+0x463`), the reticle's offset in the aim ray (`Player+0x118`: the aim is the
+//! reticle's offset in the aim ray (`Player+0x118`: the aim is the
 //! camera's look here), and the jump's lag behind the press (the take-off waits for the jump
 //! animation's "Jump" event, `FUN_0068A2C0`, whose source is not read: here it is the same frame).
 
@@ -48,6 +48,20 @@ use crate::vehicle::controls::{look, pad, CameraRecord, InputRecord};
 /// The mask the on-foot state's mapper reads under (`FUN_006AA740`, the state's `vt+0x3C`): bits 1–22
 /// and 25 (Walk).
 pub const ON_FOOT_MASK: u64 = 0x027F_FFFE;
+
+/// The mask bits `FUN_006AA740` clears while `player+0x463` (`Player.SetInPmc`) is set (`AND 0xFF89FE3F`, `0x6AA761`):
+/// bits 6 Jump, 7 Reload, 8 MeleeAttack, 17 Crouch, 18 SecondaryAttack, 20 PrimaryAttack, 21 PrimarySwitch, 22 Binoculars.
+pub const IN_PMC_CLEARED: u32 = 0x0076_01C0;
+
+/// The record the on-foot mapper is called with (`0x6AA761`..`0x6AA78B`): with `in_pmc` the record's mask word
+/// (`+0x48`) is ANDed with `0xFF89FE3F` and its high word (`+0x4C`) is 0 for the call; the exe writes the original
+/// back after the call (`0x6AA78D`, `0x6AA791`), which here is the caller keeping `rec`.
+pub fn in_pmc_record(rec: &InputRecord, in_pmc: bool) -> InputRecord {
+    if !in_pmc {
+        return *rec;
+    }
+    InputRecord { mask: u64::from(rec.mask as u32 & !IN_PMC_CLEARED), ..*rec }
+}
 
 /// The pad bytes the on-foot mapper reads besides the vehicle mappers' ([`pad`]).
 pub mod onfoot_pad {
@@ -861,6 +875,25 @@ mod tests {
         keys[melee] = true;
         let masked = InputRecord::new([0; PAD_LEN], keys, [0.0, 0.0], 0.18, ON_FOOT_MASK & !(1 << 8), 0);
         assert!(m.map(&masked, ctx(&p), DT, &mut Unarmed).unwrap().reload.posts.is_empty(), "the in-PMC mask clears bit 8");
+    }
+
+    /// `FUN_006AA740` (`0x6AA761`): with `player+0x463` set the mask loses bits 6-8, 17, 18 and 20-22 for the
+    /// mapper only; melee, jump and fire go dead, move and sprint do not.
+    #[test]
+    fn in_pmc_mask_drops_the_eight_bits() {
+        let p = hero();
+        let mut m = OnFootMapper::default();
+        let melee = 9;
+        let rec = record(&[melee], 0);
+        assert_eq!(in_pmc_record(&rec, false), rec);
+        let masked = in_pmc_record(&rec, true);
+        assert_eq!(masked.mask, 0x027F_FFFE & 0xFF89_FE3F, "AND 0xFF89FE3F, high word 0");
+        assert_eq!(masked.held, rec.held, "the pad's held bits are not the mask");
+        assert_eq!(IN_PMC_CLEARED, !0xFF89_FE3Fu32);
+        assert!(m.map(&masked, ctx(&p), DT, &mut Unarmed).unwrap().reload.posts.is_empty(), "melee is masked in the PMC");
+        assert_eq!(m.map(&rec, ctx(&p), DT, &mut Unarmed).unwrap().reload.posts, vec![[HERO, EVENT_MELEE, 0]], "and not outside it");
+        let walk = record(&[action::FORWARD], 0);
+        assert_eq!(in_pmc_record(&walk, true).axis(pad::FORWARD, pad::BACKWARD), walk.axis(pad::FORWARD, pad::BACKWARD));
     }
 
     /// Sprint is requested with Sprint held and nothing blocking it.
