@@ -1,0 +1,45 @@
+name: network manager lobby name select, 0x6CA470, 0x609940 answers a pointer (Session::lobby_name_select)
+function: 0x006ca470
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+imports: auto
+# Reads: ecx = manager + 0x14 (this), one stack word `name` = a pointer to a name (ret 4), [0xDFBD74] byte, [0x17C0BC8] dword == 1,
+#   +0x158 byte, the transport pointer +0x144, [transport+9] byte, [[transport+0x3C]+0x24] == 2. When all hold: byte this+0x1A8
+#   (manager +0x1BC) = 0, memset(this+0xDA51 = manager +0xDA65, 0, 0x1680) (a recording stub), strncpy(this+0x164 = manager +0x178,
+#   name, 0x40) (the C runtime import 0xB052EC, model on), dword this+0x1A4 (+0x1B8) = 0, dword this+0x15C (+0x170) = 2, then
+#   eax = [transport+0x3C] + 0x38 and 0x846760 is called with (eax, name, 0) (the callee pops three). Then
+#   0x609940([0x1175FB0]) (stdcall, one word) answers a pointer p, here the constant 0x14D8000 (the image page the global g_obj
+#   sits in): when p != 0 and [p+0x1E8] == 3 it calls 0x61C550 with esi = p, edi = 0xBCFD80 and three zero stack words (popped by the callee).
+# The manager is a buffer argument here (`mgr`, 0x200 bytes, in edx, which the function does not read): the harness's strncpy model
+#   refuses a write into the image where the static manager lives. `this` is mgr + 0x14. The function reads and writes manager
+#   offsets only below 0x1C0 and calls the memset with the address +0xDA65 without touching it.
+# Branches: the six guards (as 0x6CA3F0), [p+0x1E8] == 3 and not.
+stubs:
+  - {name: memset, convention: cdecl, args: [{name: dst}, {name: val}, {name: n}], returns: 0, at: 0x009EE8D8}
+  - {name: fwd, convention: stdcall, args: [{name: inner}, {name: nm, bytes: 0x40}, {name: z}], returns: 0, at: 0x00846760}
+  - {name: world, convention: stdcall, args: [{name: w}], returns: 0x014D8000, at: 0x00609940}
+  - {name: sel, convention: stdcall, args: [{name: a}, {name: b}, {name: c}, {name: s, reg: esi}, {name: e, reg: edi}], returns: 0, at: 0x0061C550}
+args:
+  - {name: self, kind: ptr, to: mgr, at: 0x14, reg: ecx}
+  - {name: name, kind: in, size: 0x50}
+  - {name: trn, kind: heap, size: 0x50, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, edges: bounded, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x50, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, edges: bounded, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_flag, kind: global, address: 0x017C0BC0, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_world, kind: global, address: 0x01175FB0, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x1234}]}
+  - {name: g_obj, kind: global, address: 0x014D81E8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 5, edges: bounded, default: 3}]}
+  - {name: mgr, kind: inout, size: 0x200, reg: edx, fill: 0xAA, fields: [{name: tr, offset: 0x144, kind: ptr, to: trn}, {name: en, offset: 0x158, kind: u8, min: 0, max: 1, edges: bounded, default: 1}]}
+capture: ["out:mgr", calls]
+cases:
+  - {}
+  - {g_obj: {v: 2}}
+  - {g_obj: {v: 4}}
+  - {g_net: {v: 0}}
+  - {g_mode: {v: 0}}
+  - {mgr: {en: 0}}
+  - {trn: null}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+generate: {seed: 514, count: 40, edges: true}
