@@ -1,0 +1,54 @@
+# FUN_005E6070 (pc-v10, 0x5E6070..0x5E60E8, 120 bytes): the Lua binding `Sys.SetTutorialsEnabled` (luareg 0x00B98A78 Sys #45).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10), the ROWS THAT REFUSE THE ARGUMENT.
+#
+# Convention: cdecl. One stack argument, the lua_State L (`mov ebx,[esp+0xc]` after two pushes). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5E608A  call 0x59F6D0 (register arguments esi = index 1, edi = &L, stack: the out byte): argument 1 in range and a boolean (tag 1) or
+#             nil (tag 0) gives eax 1 and the byte (true for a boolean true, false for false and nil); any other type, or no argument, gives 0.
+#   0x5E608F  eax < 1: lua_checkstack(1) (0x85D5D0, ecx = L; eax 0 returns 0 values), push nil, return 1.
+#   0x5E60B5  eax >= 1: esi = "true" (0xBB45A4) for a set byte else "false" (0xBB45AC); edx = "gameTutorials" (0xBB7514); the name hash
+#             0x824270(edx); 0x634A30(eax = esi, ecx = [0x1176054] + 0x10, hash on the stack): the settings setter (a register-argument
+#             function that calls through an import); return 0 values.
+#
+# This file holds the rows that END AT THE REFUSAL: the rows that reach 0x634A30 are not run (a register-argument callee that calls an
+# import with no model; the harness cannot stub it).
+#
+# Branches and the cases that reach them:
+#   B1 not a boolean or nil (number, string, table, function, userdata, light userdata): nil          tag cases 2, 3, 4, 5, 6, 7
+#   B2 a boolean or nil: 0x634A30 runs                                                               NOT reached (see above)
+#   B3 no argument: nil                                                                              `005e6070_n0.yaml`
+function: 0x005e6070
+name: fn_005e6070
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 8}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: int, default: 1}
+      - {name: tag, offset: 4, kind: int, default: 3, edges: none}
+capture: [eax, "out:L", "out:stk"]
+cases:
+  - {stk: {tag: 2}}
+  - {stk: {tag: 3}}
+  - {stk: {tag: 4}}
+  - {stk: {tag: 5}}
+  - {stk: {tag: 6}}
+  - {stk: {tag: 7}}
+  - {stk: {tag: 3, val: 0}}
+  - {stk: {tag: 4, val: 0}}
