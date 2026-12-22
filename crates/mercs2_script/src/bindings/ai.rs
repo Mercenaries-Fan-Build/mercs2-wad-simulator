@@ -348,6 +348,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("Enable", lua.create_function(move |_, args: MultiValue| {
         let Some((guid, on)) = enable_args(&args) else { return Ok(false) };
         h.borrow_mut().ai_enable(guid, on);
+        // `0x5A8BC2`: the exe pushes false when the lookup `0x58F5D0` answers 0; `ai_enable` does not say, so true is pushed
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            println!("[unported] 0x0058F5D0 Ai.Enable: whether the agent lookup found an agent is not known to the host; true is pushed");
+        }
         Ok(true)
     })?)?;
 
