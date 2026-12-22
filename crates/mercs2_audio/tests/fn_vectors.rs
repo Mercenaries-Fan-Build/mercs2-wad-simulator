@@ -8,7 +8,7 @@
 
 mod fn_vectors_support;
 
-use fn_vectors_support::{load, returned, word};
+use fn_vectors_support::{load, quiet_if, returned, snan_row, word};
 
 /// `0x83F670`, `Biquad::set_param`: parameter 0 writes the cutoff from the nyquist (`this+0x14`), parameter 1 the
 /// resonance term `q` (`this+0xC`), both set the stale byte (`this+0x144`) to 1; any other parameter writes nothing. The
@@ -39,7 +39,17 @@ fn fn_0083f670_set_param() {
         want[0x8..0xC].copy_from_slice(&cutoff.to_bits().to_le_bytes());
         want[0xC..0x10].copy_from_slice(&q.to_bits().to_le_bytes());
         want[0x144] = f.stale_byte();
-        assert_eq!(out, &want, "case {} param {param} v {level:?}", c.index);
+        // Signalling-NaN rule: on a row with a signalling-NaN float input, the float outputs (cutoff, q) are quieted on both sides.
+        let snan = snan_row(&[word(inp, 0x8), word(inp, 0xC), word(inp, 0x14), word(&c.inputs[2], 0)]);
+        let fix = |buf: &[u8]| {
+            let mut b = buf.to_vec();
+            for off in [0x8usize, 0xC] {
+                let quieted = quiet_if(snan, word(&b, off));
+                b[off..off + 4].copy_from_slice(&quieted.to_le_bytes());
+            }
+            b
+        };
+        assert_eq!(fix(&out[..]), fix(&want[..]), "case {} param {param} v {level:?}", c.index);
         match param {
             0 => cutoff_rows += 1,
             1 => q_rows += 1,
@@ -93,9 +103,10 @@ fn fn_0083f860_oscillator() {
         let depth = f32::from_bits(word(inp, 0x18));
         let t = f32::from_bits(word(&c.inputs[1], 0));
         let want = oscillator(t, start, mode, period, depth);
+        let snan = snan_row(&[t.to_bits(), start.to_bits(), period.to_bits(), depth.to_bits()]);
         assert_eq!(
-            c.output_u32(0),
-            want.to_bits(),
+            quiet_if(snan, c.output_u32(0)),
+            quiet_if(snan, want.to_bits()),
             "case {} t {t:?} start {start:?} period {period:?} depth {depth:?} mode {mode}",
             c.index
         );
@@ -106,6 +117,63 @@ fn fn_0083f860_oscillator() {
         }
     }
     assert!(flat > 0 && wave > 0, "both branches: {flat} flat, {wave} wave");
+}
+
+/// `0x83F7E0`, the automation curve (`automation.rs`): the port's [`curve`] takes the record's points, the exe reads them
+/// from the record: the count at `+0x8` and the points at `+0x10` offset. Each row's points are read from the record
+/// exactly as the exe reads them. A row whose count or offset reaches past the record is outside the table the port reads,
+/// and the harness faults or reads memory outside the record; those rows are counted, not compared. A row where the port
+/// returns `PastLastPoint` is one where the exe reads the word after the last point; that is checked against the exe's
+/// own search.
+#[test]
+fn fn_0083f7e0_curve() {
+    use mercs2_audio::automation::{curve, AutomationError};
+    use mercs2_formats::fn_vectors::End;
+    let v = load(include_str!("fn_vectors/0083f7e0.vec"), "0x0083f7e0");
+    let in_record = |inp: &[u8]| {
+        let at = word(inp, 0x10) as i32 as i64;
+        let n = i64::from(inp[0x8]);
+        at >= 0 && at + 8 * n + 4 <= inp.len() as i64
+    };
+    for c in &v.cases {
+        if c.end != End::Returned {
+            assert!(!in_record(&c.inputs[0]), "case {} faulted inside its record", c.index);
+        }
+    }
+    let (ok, _) = returned(&v);
+    let (mut compared, mut past_end, mut skipped) = (0, 0, 0);
+    for c in ok {
+        let inp = &c.inputs[0];
+        if !in_record(inp) {
+            skipped += 1;
+            continue;
+        }
+        let at = word(inp, 0x10) as usize;
+        let n = inp[0x8] as usize;
+        let points: Vec<(f32, f32)> = (0..n)
+            .map(|i| (f32::from_bits(word(inp, at + 8 * i)), f32::from_bits(word(inp, at + 8 * i + 4))))
+            .collect();
+        let x = f32::from_bits(word(&c.inputs[1], 0));
+        let snan = snan_row(&points.iter().flat_map(|&(a, b)| [a.to_bits(), b.to_bits()]).chain([x.to_bits()]).collect::<Vec<u32>>());
+        match curve(&points, 0, x) {
+            Ok(val) => {
+                assert_eq!(quiet_if(snan, c.output_u32(0)), quiet_if(snan, val.to_bits()), "case {} x {x:?} points {points:?}", c.index);
+                compared += 1;
+            }
+            Err(AutomationError::PastLastPoint { .. }) => {
+                // The exe's own search: no segment has `x0 < x` (unordered counts as "below") and `x_i < x <= x_{i+1}`.
+                let search = match points.first() {
+                    None => true,
+                    Some(&(x0, _)) => !(x0 >= x),
+                };
+                let found = points.windows(2).any(|w| x > w[0].0 && w[1].0 >= x);
+                assert!(search && !found, "case {} x {x:?}: the port reports past the end where the exe finds a segment", c.index);
+                past_end += 1;
+            }
+            Err(e) => panic!("case {}: unexpected {e}", c.index),
+        }
+    }
+    assert!(compared > 0 && past_end > 0, "both answers: {compared} values, {past_end} past the end ({skipped} rows outside the record)");
 }
 
 /// `0x834A80`, the generator's draw (`select.rs:4`): the port's [`PalRng`] is `mercs2_core::random::Lcg`, and the draw in
