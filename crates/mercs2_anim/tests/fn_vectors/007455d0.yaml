@@ -1,0 +1,40 @@
+# 0x7455D0: the sampler's scalar deleting destructor (vtable 0xBD34B0 slot 1). Registers: ecx = the node (esi, 0x7455D1);
+# stack: arg1 = the delete flags (test byte [esp+8], 1 at 0x7455D8); `ret 4` (stdcall); eax = the node (0x7455E4).
+# Calls: 0x745800 (the destructor body: the asset's hold given back, the map freed, header reset; see 00745800.yaml), then with
+# bit 0 of the flags 0x84ACD0 (the free, esi = the node).
+# Stubs: 0x873F80 (release) and 0x84ACD0 (free) record their calls. The slot behind 0x745800 runs natively (`slots: auto`).
+# Cases: flags 0, 1, 2 (bit 0 clear, other bits set), 3, 0xFF, with the map set and not set.
+function: 0x007455d0
+name: fn_007455d0_sampler_scalar_delete
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+stubs:
+  - name: release
+    convention: stdcall
+    at: 0x00873F80
+    args: [{name: prio, reg: ecx}, {name: asset, reg: esi, bytes: 0x20}, {name: mgr}]
+    returns: 0
+  - name: free
+    convention: cdecl
+    at: 0x0084ACD0
+    args: [{name: p, reg: esi}]
+    returns: 0
+args:
+  - {name: node, kind: inout, size: 0x44, reg: ecx, fields: [
+      {name: head, offset: 8, kind: u16, default: 0x000B},
+      {name: held, offset: 0x28, kind: ptr, to: asset},
+      {name: map, offset: 0x2C, kind: int, default: 0x00ABCD00}]}
+  - {name: flags, kind: int, default: 0, edges: none}
+  - {name: asset, kind: heap, size: 0x20, fields: [{name: id, offset: 0x1C, kind: int, default: 0x1001}]}
+  - {name: mgr, kind: global, address: 0x01176630, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x5A5A1234}]}
+capture: [eax, "out:node", calls]
+cases:
+  - {flags: 0}
+  - {flags: 1}
+  - {flags: 2}
+  - {flags: 3}
+  - {flags: "0xFF"}
+  - {flags: 1, node: {map: 0}}
+  - {flags: 0, node: {map: 0}}
