@@ -1,0 +1,13 @@
+name: network manager event 0x58 post, 0x6CC0E0 (Session::post_event_58)
+function: 0x006cc0e0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads nothing (no register, no stack word, no global). Builds an event on its stack with the dword 0x58 at +0 and posts it through
+#   0x4BDDA0 (stdcall, one word): a recording stub, 4 bytes behind the pointer recorded. One path.
+stubs:
+  - {name: post, convention: stdcall, args: [{name: ev, bytes: 4}], returns: 0, at: 0x004BDDA0}
+args: []
+capture: [calls]
+cases:
+  - {}
