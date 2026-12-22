@@ -1,0 +1,17 @@
+name: "FaceFX actor instance constructor, 0x727320 (FUN_00727320, port FxActorInstance::new)"
+function: 0x00727320
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: esi = this (0x68 bytes). Writes +0 vtable 0xBD2674 then 0xBD2460, +4 the null name's handle ([0x17CF0E0], whose count at
+# [[handle]+4] it raises), +8 actor 0, +0xC active 0, the player at +0x10 (0x728E10, run as the exe's code), +0x50..+0x64 zeros;
+# then calls 0x7274C0 with eax = 0 (it tests `[this+8] == 0` then `eax == 0` and returns), pushing this. Returns eax = this.
+# Globals poked as in 00728e10.yaml: [0x17CF0E0] = 0x17CF100, [0x17CF100] = 0x17CF120, [0x17CF124] = 16.
+poke:
+  - {address: 0x017CF0E0, bytes: "00f17c01"}
+  - {address: 0x017CF100, bytes: "20f17c01"}
+  - {address: 0x017CF124, bytes: "10000000"}
+args:
+  - {name: self, kind: inout, size: 104, reg: esi}
+capture: [eax, "out:self"]
+generate: {seed: 41, count: 40, edges: true}
