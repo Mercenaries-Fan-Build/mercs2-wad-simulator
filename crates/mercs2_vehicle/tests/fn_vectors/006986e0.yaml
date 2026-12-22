@@ -1,0 +1,60 @@
+name: "0x6986E0 (input mapper: step the hint timer)"
+function: 0x006986e0
+# Entry: EAX = this + 8 (the hint record {timer f32 +0, key +4}), [esp+4] = dt; ret 4. Reads the context [0xE90AFC] and the
+# relation at 0xDF9BE0 through 0x648D80 as 0x698680 does (same table, see 00698680.yaml).
+# Body: timer <= 0 (comiss 0, timer; jnc; a NaN timer goes on) -> return, nothing written. Else timer -= dt, stored; new timer
+# > 0 or NaN (comiss; jc) -> return. Else the entity of the key (0 when none) and, with context and entity both nonzero,
+# 0x4B2BA0(context, entity, 0xF) (stub). The active byte is not read or written.
+# Reached: timer <= 0 and NaN; dt that leaves it positive / exactly 0 / negative / NaN; the key cases of 0x698680.
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+stubs:
+  - name: prompt
+    at: 0x004b2ba0
+    convention: stdcall
+    args:
+      - {name: context}
+      - {name: entity}
+      - {name: kind}
+    returns: 0
+args:
+  - {name: eax, kind: inout, size: 0x10, reg: eax, fields: [
+      {name: timer, offset: 0, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: key, offset: 4, kind: int, default: 1}]}
+  - {name: dt, kind: f32, min: -10, max: 10, default: 1.0}
+  - {name: context, kind: global, address: 0x00E90AFC, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0x4444}]}
+  - {name: tab, kind: global, address: 0x00DF9BD4, size: 0x60, fields: [
+      {name: values_ptr, offset: 0x00, kind: int, default: 0x00DF9C00},
+      {name: count, offset: 0x0C, kind: int, default: 3},
+      {name: buckets, offset: 0x14, kind: int, default: 4},
+      {name: mult, offset: 0x18, kind: int, default: 0x9E3779B9},
+      {name: keys_ptr, offset: 0x1C, kind: int, default: 0x00DF9C10},
+      {name: slots_ptr, offset: 0x20, kind: int, default: 0x00DF9C20},
+      {name: v0, offset: 0x2C, kind: int, default: 0xA1},
+      {name: v1, offset: 0x30, kind: int, default: 0xB2},
+      {name: v2, offset: 0x34, kind: int, default: 0},
+      {name: k0, offset: 0x3C, kind: int, default: 1},
+      {name: k1, offset: 0x40, kind: int, default: 5},
+      {name: k2, offset: 0x44, kind: int, default: 9},
+      {name: s0, offset: 0x4C, kind: int, default: 0xFFFFFFFF},
+      {name: s1, offset: 0x50, kind: int, default: 0},
+      {name: s2, offset: 0x54, kind: int, default: 1},
+      {name: s3, offset: 0x58, kind: int, default: 2}]}
+capture: [calls, "out:eax"]
+cases:
+  - {eax: {timer: 0.0}, dt: 1.0}
+  - {eax: {timer: -3.0}, dt: 1.0}
+  - {eax: {timer: "-0"}, dt: 1.0}
+  - {eax: {timer: "nan"}, dt: 1.0}
+  - {eax: {timer: 2.0}, dt: 0.5}
+  - {eax: {timer: 2.0}, dt: 2.0}
+  - {eax: {timer: 2.0}, dt: 3.0}
+  - {eax: {timer: 2.0}, dt: -1.0}
+  - {eax: {timer: 2.0}, dt: "nan"}
+  - {eax: {timer: 2.0}, dt: 3.0, context: {v: 0}}
+  - {eax: {timer: 2.0, key: 5}, dt: 3.0}
+  - {eax: {timer: 2.0, key: 9}, dt: 3.0}
+  - {eax: {timer: 2.0, key: 13}, dt: 3.0}
+  - {eax: {timer: 2.0, key: 2}, dt: 3.0}
+  - {eax: {timer: 2.0}, dt: 3.0, tab: {count: 0}}
