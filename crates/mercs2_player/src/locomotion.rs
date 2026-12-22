@@ -462,11 +462,13 @@ impl PlayerController {
     }
 
     /// `FUN_00426AC0`, the actor's vtable slot `+0x1C` (`PlayerController` constructor `0x4255C0`, vtable `0xBA8D90`):
-    /// puts the actor's air bookkeeping back to the ground. `physics_on` is what `FUN_004301A0` returned (the phantom
-    /// physics switched on; the port's is `HavokGame::phantom_physics_on`, in `mercs2_engine`): false returns false
-    /// and changes nothing. Otherwise `air_state` and `air_previous` go to 0, `limit` (the float at `+0x28` of the object
+    /// puts the actor's air bookkeeping back to the ground. `physics_on` is what `FUN_004301A0` returned: true after
+    /// it switched the phantom physics on, false when the actor's byte `+0x130` was already set (the engine's
+    /// `HavokGame::phantom_physics_on` returns `Ok` in both cases, so its result does not carry this bit): false returns
+    /// false and changes nothing. Otherwise `air_state` and `air_previous` go to 0, `limit` (the float at `+0x28` of the object
     /// at `PA+0x2DC`) to `f32::MAX` (`[0xBEA9AC]`, `0x7F7FFFFF`); a controller that was airborne (`PA+0x178`) lands first
-    /// (`FUN_0042AD40`, `Mercs2Game::land`; `land` is called with the controller before the flags below clear);
+    /// (`FUN_0042AD40`, which takes the actor and derives the fall itself; `Mercs2Game::land` takes `(world, height)`, so a
+    /// caller derives that height as `0x42AD40` does; `land` is called with the controller before the flags below clear);
     /// then `airborne`, `flag_41a` clear, `word_1cc` becomes `i32::MAX`, `float_1d0` 0, and the result is true.
     pub fn reset_air(&mut self, physics_on: bool, limit: &mut f32, land: impl FnOnce(&mut Self)) -> bool {
         if !physics_on {
