@@ -1,0 +1,59 @@
+# 0x40BE70: the push's sound follows its age (`explosion.rs fade_voice`). Pass-2 spec by hand from the disassembly. This file is
+# the run where the voice lookup 0x4B0D00 ANSWERS a voice (the stub returns the address of the `slot` range); 0040be70_none.yaml is the
+# run where it answers 0.
+# Entry 0x40BE70 is the tail of 0x40BB80 (no prologue): edi = the push; the code ends in a plain `ret` (the `push esi` at 0x40BECE
+# is popped on both exits that follow it).
+# Reads: [edi+0x234] (the handle; -1 returns at 0x40BE79), [edi+8] (age), [edi+0x23C] (length), constants [0xB9B664] = 1.0,
+# [0xB977F8] = 0x38D1B717 (1e-4), [0xBA8990] = 0x40400000 (3.0); [0xE7ADFC] -> A, [A+0x104] -> B, [B+0x178] -> the table (edx).
+# Writes: [edi+0x234] = -1 (0x40BEDE) on the stop path and on the no-voice path; [voice+0xC] = the volume (0x40BEF9).
+# Calls: 0x4B0CC0 (esi = handle, edx = table; stub: the port has no voice table), 0x4B0D00 (esi = table, edx = handle; stub).
+# Branches and their cases: handle -1 (case "no handle"), x < 0 (age past length), 0 <= x <= 1, x > 1 (negative age), NaN x (age 0,
+# length 0), volume below 1e-4 -> stop (age = length), volume >= 1e-4 -> set volume (age 0), voice found (this file) / not found
+# (0040be70_none.yaml). Boundary: x = 0.005 -> 7.5e-5 (stop), x = 0.0058 -> 1.009e-4 (set).
+function: 0x0040BE70
+name: fn_0040be70
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+stubs:
+  - {name: stop, at: 0x004B0CC0, convention: cdecl, args: [{name: handle, reg: esi}, {name: table, reg: edx}], returns: 0}
+  - {name: slot_of, at: 0x004B0D00, convention: cdecl, args: [{name: table, reg: esi}, {name: handle, reg: edx}], returns: 0x1C9D2000}
+args:
+  - name: self
+    kind: inout
+    reg: edi
+    size: 0x240
+    edges: none
+    fields:
+      - {name: age, offset: 0x08, kind: f32, min: -2, max: 6}
+      - {name: handle, offset: 0x234, kind: int, min: -1, max: 9}
+      - {name: length, offset: 0x23C, kind: f32, min: 0.1, max: 5}
+  - {name: root, kind: global, address: 0x00E7ADFC, size: 4, fields: [{name: a, offset: 0, kind: ptr, to: mgr}]}
+  - {name: mgr, kind: heap, size: 0x200, fields: [{name: b, offset: 0x104, kind: ptr, to: ctx}]}
+  - {name: ctx, kind: heap, size: 0x200, fields: [{name: table, offset: 0x178, kind: ptr, to: voices}]}
+  - {name: voices, kind: heap, size: 0x100}
+  - {name: slot, kind: dump, address: 0x1C9D2000, size: 0x1000, fields: [{name: volume, offset: 0xC, kind: int, default: 0x5A5A5A5A, min: 0x5A5A5A5A, max: 0x5A5A5A5A}]}
+capture: [calls, "out:self", "out:slot"]
+cases:
+  # no handle: returns at once, nothing written
+  - {self: {age: 1.0, handle: -1, length: 2.0}}
+  # age 0: x = 1, volume 3.0, the voice's volume is set
+  - {self: {age: 0.0, handle: 3, length: 2.0}}
+  # half: x = 0.5, volume 0.75
+  - {self: {age: 1.0, handle: 0, length: 2.0}}
+  # age = length: x = 0, volume 0: stop, handle forgotten
+  - {self: {age: 2.0, handle: 4, length: 2.0}}
+  # age past length: x < 0, held to 0: stop
+  - {self: {age: 5.0, handle: 7, length: 2.0}}
+  # negative age: x > 1, held to 1: volume 3.0
+  - {self: {age: -1.0, handle: 2, length: 2.0}}
+  # length 0 and age 0: x is NaN, kept; the volume is NaN, not below 1e-4: the volume is set
+  - {self: {age: 0.0, handle: 1, length: 0.0}}
+  # length 0, age > 0: x = -inf, held to 0: stop
+  - {self: {age: 1.0, handle: 1, length: 0.0}}
+  # on either side of the 1e-4 threshold: x = 0.005 -> 7.5e-5 (stop), x = 0.0058 -> 1.0092e-4 (set)
+  - {self: {age: 0.995, handle: 6, length: 1.0}}
+  - {self: {age: 0.9942, handle: 6, length: 1.0}}
+  # a quiet NaN age
+  - {self: {age: "nan", handle: 5, length: 1.0}}
+generate: {seed: 11, count: 120, edges: false}
