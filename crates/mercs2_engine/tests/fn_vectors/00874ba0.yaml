@@ -1,0 +1,52 @@
+name: "0x874BA0 (mount stack: slot 13 of the first reader whose id matches; five readers with recording id and slot-13 stubs)"
+function: 0x00874BA0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: EDI = the manager; [esp+4] = id (EBX), [esp+8] = block, [esp+0xC] = state; ret 0xC.
+# Body: ESI = count - 1 walking down; CALL [[reader]+0x40]() (slot 16) with ECX = reader; eax == id (0x874BBD) -> pushes state then block
+#   and CALL [[reader]+0x34](block, state) (slot 13, 0x8755F0); the walk ends; none left -> returns (0x874BC4). Returns nothing.
+# Reader k's id: r0=7, r1=5, r2=7, r3=9, r4=5.
+# The readers' real slots: 0x8753B0 ends `ret`, 0x8755F0 ends `ret 8` (two arguments).
+stubs:
+  - {name: id0, convention: thiscall, args: [{name: this}], returns: 7}
+  - {name: id1, convention: thiscall, args: [{name: this}], returns: 5}
+  - {name: id2, convention: thiscall, args: [{name: this}], returns: 7}
+  - {name: id3, convention: thiscall, args: [{name: this}], returns: 9}
+  - {name: id4, convention: thiscall, args: [{name: this}], returns: 5}
+  - {name: put0, convention: thiscall, args: [{name: this}, {name: block}, {name: state}], returns: 0}
+  - {name: put1, convention: thiscall, args: [{name: this}, {name: block}, {name: state}], returns: 0}
+  - {name: put2, convention: thiscall, args: [{name: this}, {name: block}, {name: state}], returns: 0}
+  - {name: put3, convention: thiscall, args: [{name: this}, {name: block}, {name: state}], returns: 0}
+  - {name: put4, convention: thiscall, args: [{name: this}, {name: block}, {name: state}], returns: 0}
+args:
+  - {name: mgr, kind: in, size: 0x104, reg: edi, fields: [
+      {name: r0, offset: 0x00, kind: ptr, to: rd0},
+      {name: r1, offset: 0x04, kind: ptr, to: rd1},
+      {name: r2, offset: 0x08, kind: ptr, to: rd2},
+      {name: r3, offset: 0x0C, kind: ptr, to: rd3},
+      {name: r4, offset: 0x10, kind: ptr, to: rd4},
+      {name: count, offset: 0x100, kind: int, min: 0, max: 5, edges: bounded}]}
+  - {name: id, kind: int, min: 3, max: 9, edges: bounded}
+  - {name: block, kind: int}
+  - {name: state, kind: int}
+  - {name: rd0, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt0}]}
+  - {name: rd1, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt1}]}
+  - {name: rd2, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt2}]}
+  - {name: rd3, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt3}]}
+  - {name: rd4, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt4}]}
+  - {name: vt0, kind: heap, size: 0x48, fields: [{name: s13, offset: 0x34, kind: stub, to: put0}, {name: s16, offset: 0x40, kind: stub, to: id0}]}
+  - {name: vt1, kind: heap, size: 0x48, fields: [{name: s13, offset: 0x34, kind: stub, to: put1}, {name: s16, offset: 0x40, kind: stub, to: id1}]}
+  - {name: vt2, kind: heap, size: 0x48, fields: [{name: s13, offset: 0x34, kind: stub, to: put2}, {name: s16, offset: 0x40, kind: stub, to: id2}]}
+  - {name: vt3, kind: heap, size: 0x48, fields: [{name: s13, offset: 0x34, kind: stub, to: put3}, {name: s16, offset: 0x40, kind: stub, to: id3}]}
+  - {name: vt4, kind: heap, size: 0x48, fields: [{name: s13, offset: 0x34, kind: stub, to: put4}, {name: s16, offset: 0x40, kind: stub, to: id4}]}
+capture: [calls]
+cases:
+  - {mgr: {count: 0}, id: 5, block: 1, state: 2}
+  - {mgr: {count: 5}, id: 5, block: 0x11, state: 0x21}
+  - {mgr: {count: 5}, id: 7, block: 0x22, state: 0x32}
+  - {mgr: {count: 5}, id: 9, block: 0x33, state: 0x43}
+  - {mgr: {count: 5}, id: 3, block: 0x44, state: 0x54}
+  - {mgr: {count: 3}, id: 7, block: "0xFFFFFFFF", state: "0xFFFFFFFF"}
+  - {mgr: {count: 1}, id: 7, block: 0, state: 0}
+generate: {seed: 8, count: 20, edges: true}
