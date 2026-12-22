@@ -1,0 +1,21 @@
+function: 0x0070c9d0
+name: euler (FUN_0070C9D0) in camera_glide.rs line 176, the rotation matrix RotationZ(roll) times RotationX(pitch) times RotationY(yaw), written to the matrix at esi (set by the caller)
+# The exe takes no pointer argument of its own: esi is the caller's output matrix, and the function writes the product there through D3DXMatrixMultiply. The three D3DX rotations and the multiply are imports (services_all.yaml); the harness runs them as the exe calls them.
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+libraries: [d3dx9_36.dll, msvcr80.dll]
+args:
+  - {name: out, kind: out, reg: esi, size: 64}
+  - {name: roll, kind: f32, min: -3.2, max: 3.2, default: 0.0, edges: bounded}
+  - {name: pitch, kind: f32, min: -3.2, max: 3.2, default: 0.0, edges: bounded}
+  - {name: yaw, kind: f32, min: -3.2, max: 3.2, default: 0.0, edges: bounded}
+capture: ["out:out"]
+cases:
+  - {roll: 0.0, pitch: 0.0, yaw: 0.0}
+  - {roll: 0.5, pitch: 0.0, yaw: 0.0}
+  - {roll: 0.0, pitch: 0.5, yaw: 0.0}
+  - {roll: 0.0, pitch: 0.0, yaw: 0.5}
+  - {roll: 0.3, pitch: -0.7, yaw: 1.2}
+generate: {seed: 7, count: 200, edges: true}
