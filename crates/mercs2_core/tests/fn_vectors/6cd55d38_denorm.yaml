@@ -1,0 +1,12 @@
+name: __libm_sse2_atan2 0x6CD55D38, both operands denormal (0x6CD560BA and 0x6CD560DA scaling by 2^54)
+function: 0x6CD55D38
+convention: cdecl
+fpu_cw: 0x027F
+# Same routine and conventions as 6cd55d38.yaml; the draws are below the smallest normal double (about 2.2e-308).
+args:
+  - {name: y, kind: f64, reg: xmm0, min: -2e-308, max: 2e-308}
+  - {name: x, kind: f64, reg: xmm1, min: -2e-308, max: 2e-308}
+capture: [xmm0_lo64]
+generate: {seed: 23, count: 600}
+libraries: [msvcr80.dll]
+imports: auto
