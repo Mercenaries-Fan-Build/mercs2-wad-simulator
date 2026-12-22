@@ -1,0 +1,23 @@
+name: event queue pump, 0x6C86B0 (EventQueue::pump), server with one player
+function: 0x006c86b0
+convention: cdecl
+fpu_cw: 0x027F
+# Reads: [0xDFBD74] (net enabled), [0xDFBD78] (server), [0xDFBD77] (client), the entries from 0x14FF4B8 (0x88 bytes, 0x200 of them, end
+#   0x15104B8): +0x40 and +0x80 bytes, the vtable word (+0), and 0x6CDAC0 (the player count, a recording stub returning 1).
+# [0xDFBD74] == 0 returns at once (0x6C86B7). Server: 0x6CDAC0() <= 1 returns (0x6C86CB) without calling an entry.
+# This file: players = 1; _two.yaml: players = 2 (every entry's +0x18 method is called); _cli.yaml: the client branch.
+stubs:
+  - {name: players, convention: cdecl, args: [], returns: [1, 1, 1, 1], at: 0x006CDAC0}
+  - {name: serve, convention: thiscall, args: [{name: entry}], returns: 0}
+  - {name: receive, convention: thiscall, args: [{name: entry}], returns: 0}
+args:
+  - {name: entries, kind: global, address: 0x014FF4B8, size: 0x11000, fill: 0x01}
+  - {name: vt, kind: global, address: 0x01010101, size: 0x20, fields: [{name: s18, offset: 0x18, kind: stub, to: serve}, {name: s1c, offset: 0x1C, kind: stub, to: receive}]}
+  - {name: net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: client, kind: global, address: 0x00DFBD77, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: server, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+capture: [calls]
+cases:
+  - {net: {v: 1}, server: {v: 1}, client: {v: 0}}
+  - {net: {v: 0}, server: {v: 1}, client: {v: 1}}
+  - {net: {v: 255}, server: {v: 255}, client: {v: 0}}
