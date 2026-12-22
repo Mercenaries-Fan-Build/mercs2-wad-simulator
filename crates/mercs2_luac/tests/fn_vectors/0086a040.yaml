@@ -1,0 +1,24 @@
+# FUN_0086A040 (pc-v10, 0x86A040..0x86A08C): `luaT_init` (ltm.c:33). Convention (PROVEN, disassembly): EDI = L; `ret` pops 0; it saves EBX/EBP/ESI.
+# For i in 0..17 (ESI = 0xA0 + 4*i up to 0xE4, `cmp esi,0xe4` at 0x86A081): name = the C string pointer at 0xB921A8 + ESI (0xB92248 + 4*i, the exe's luaT_eventname[]),
+# its length by the strlen loop at 0x86A058, then `luaS_newlstr(L, name, len)` (0x86A2B0, cdecl, three stack words, popped by `add esp,0xc`) stored at G+ESI
+# (G = [L+0x10]), then `OR byte [ts+5], 0x20` (luaS_fix: the FIXEDBIT of the new string's `marked` byte).
+# luaS_newlstr is a recording stub (0x86A2B0): it answers the address of the heap block `ts` in every call, so the OR lands in a block the spec captures.
+# The stub records the L word, the name's bytes (12 behind the pointer: the longest name is 10 characters) and the length: 17 calls in order.
+# Every call is made, one string per event (TM_INDEX .. TM_CALL), in order; G+0xA0.. receive the stub's answer each; `ts+5` has bit 0x20 set.
+function: 0x0086a040
+name: fn_0086a040
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: newlstr
+    convention: cdecl
+    args: [{name: L}, {name: str, bytes: 12}, {name: len}]
+    returns: 0x0e000440
+    at: 0x0086a2b0
+args:
+  - {name: L, kind: in, reg: edi, size: 0x40, fields: [{name: g, offset: 0x10, kind: ptr, to: g}]}
+  - {name: g, kind: in, size: 0x100, fields: [{name: p, offset: 0, kind: ptr, to: ts}]}
+  - {name: ts, kind: inout, size: 0x20, fill: 0}
+capture: [calls, "out:g", "out:ts"]
+cases:
+  - {}
