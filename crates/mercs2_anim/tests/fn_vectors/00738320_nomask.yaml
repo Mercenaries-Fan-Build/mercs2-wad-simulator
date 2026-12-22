@@ -1,0 +1,28 @@
+# 0x738320 with no mask (the JZ at 0x738327 falls through to 0x738335): the same function as 00738320.yaml; here the mask
+# pointer field is a plain word (0), because a `ptr` field cannot be set to NULL in a case. The count word is kept in the
+# input (a non-zero count with no mask: the exe tests the pointer first, 0x738323).
+# Registers, stack and writes: see 00738320.yaml. 0x738290 allocates bones*4 through 0x84AC20 (bump), stores the count word =
+# bones, fills mask[0..bones) with 1.0, then mask[index] = weight. 0x84ACD0 is not reached (no old mask).
+function: 0x00738320
+name: fn_00738320_set_bone_weight_nomask
+convention: stdcall
+fpu_cw: 0x027F
+args:
+  - {name: track, kind: inout, size: 0x20, reg: ecx, fields: [{name: mask, offset: 24, kind: int, default: 0}, {name: count, offset: 28, kind: u16, default: 0}]}
+  - {name: blk, kind: in, size: 0x10, reg: eax, fields: [{name: skel, offset: 4, kind: ptr, to: skel}]}
+  - {name: index, kind: int, default: 0}
+  - {name: weight, kind: f32, default: 0.0}
+  - {name: skel, kind: heap, size: 0x20, fields: [{name: bones, offset: 16, kind: int, default: 0}]}
+capture: ["out:track", "mem:0x0C000000:64", calls]
+stubs:
+  - {name: free, convention: cdecl, args: [{name: p, reg: esi}], returns: 0, at: 0x0084ACD0}
+imports: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+cases:
+  - {track: {count: 0}, skel: {bones: 4}, index: 2, weight: 0.25}
+  - {track: {count: 9}, skel: {bones: 4}, index: 0, weight: 1.0}
+  - {track: {count: 0}, skel: {bones: 1}, index: 0, weight: -0.5}
+  - {track: {count: 0}, skel: {bones: 16}, index: 15, weight: "-0"}
