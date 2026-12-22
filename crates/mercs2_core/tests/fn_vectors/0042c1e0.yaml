@@ -1,0 +1,16 @@
+name: "identity transform, 0x42C1E0 (the record Object.Attach builds: LinkRecord::attached_at)"
+function: 0x0042c1e0
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# Reads: eax (the transform object), its dword +0xC (the counter `add dword [eax+0xC], 1` reads before it writes), the
+# constant 1.0f at [0xB9B664]. The one stack argument (the child key, `ret 4`) is not read.
+# Writes: [eax+0..0xC] = (0, 0, 0) (the position), [eax+0x10..0x18] = (0, 0) and [eax+0x18..0x20] = (0, 1.0f) (the
+# rotation quaternion (x, y, z, w) = (0, 0, 0, 1)), [eax+0xC] = its old value + 1. Nothing else of the object.
+# The `obj` buffer is raw (32 bytes), so the counter, the position and the rotation take the all-0x00, all-0xFF and seeded
+# bytes; every byte is captured after the call.
+args:
+  - {name: obj, kind: inout, size: 32, reg: eax}
+  - {name: child, kind: int}
+capture: ["out:obj"]
+generate: {seed: 31, count: 60}
