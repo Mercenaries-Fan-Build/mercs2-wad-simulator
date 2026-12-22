@@ -2081,6 +2081,7 @@ mod fn_vectors_gsk_c053 {
         let v = load(include_str!("../../tests/fn_vectors/0090ed70.vec"), "0x0090ed70");
         let mut arms = std::collections::BTreeMap::new();
         let mut untouched = 0;
+        let mut normalized = 0;
         for c in &v.cases {
             assert_eq!(c.end, End::Returned, "case {} returned", c.index);
             assert_eq!((c.inputs.len(), c.outputs.len()), (7, 2), "case {}: inputs a b type_a type_b hint out_a plane; outputs out_a plane", c.index);
@@ -2093,6 +2094,10 @@ mod fn_vectors_gsk_c053 {
             match feature_direction(&a, &b, type_a, type_b, &hint) {
                 Some((out_a, plane)) => {
                     *arms.entry((type_a * 8) | type_b).or_insert(0) += 1;
+                    // arm 0x12 answers the hint's own xyz unless it takes the normalizing branch (0x90F3B9..0x90F466).
+                    if ((type_a * 8) | type_b) == 0x12 && (0..3).any(|k| norm(word(&c.outputs[1], 4 * k)) != norm(word(&c.inputs[4], 4 * k))) {
+                        normalized += 1;
+                    }
                     for (name, port, exe) in [("out_a", out_a, &c.outputs[0]), ("plane", plane, &c.outputs[1])] {
                         for (k, x) in port.iter().enumerate() {
                             let (p, e) = (norm(x.to_bits()), norm(word(exe, 4 * k)));
@@ -2111,5 +2116,6 @@ mod fn_vectors_gsk_c053 {
             assert!(arms.get(&code).copied().unwrap_or(0) > 20, "arm {code:#x} is reached by the rows: {arms:?}");
         }
         assert!(untouched > 0, "some rows take no arm");
+        assert!(normalized >= 3, "the edge/edge normalizing branch is reached by the rows ({normalized})");
     }
 }
