@@ -1,0 +1,49 @@
+# 0x490bf5: the effect attribute reader with the per-particle variance (entered by `jmp` from 0x4ccc5c, which loads edx with the
+# byte at [esp+8] first: `movzx edx, byte [esp+8]`). Registers: ecx = the curve store (+0x60 -> the record table, +0x64 -> the
+# float pool), eax = the attribute (+0x00 constant value, +0x04 record index, +0x08 flag byte, +0x0C variance), edx = the
+# particle's random byte. Stack: arg 0 = the age (f32), arg 1 = the byte (read by the thunk; unread here), `ret 8`.
+# The variance term is ((0.5 - edx · [0xBAC8BC]) · variance) · 2.0 (0.5 = [0xBBB99C], [0xBAC8BC] = 0x3B808081, 2.0 = [0xB92874]);
+# the result is the curve's value (the same three forms as 0x490ab0: flag bit 4 clear = the constant; bits 4 and 2 clear of bit 1
+# = the key list at the age · [0xD2D898] = 60; bits 4, 2, 1 = the table at the age · [0xBEAEE0] = -99) plus the term.
+# Branches as in 0x490ab0's spec: constant (flags 0), table (flags 6, explicit cases), key list (flags 4: n <= 0, n = 1, n >= 2 with
+# the unrolled scan, the tail and the past-the-end read).
+function: 0x00490bf5
+name: fn_00490bf5
+convention: cdecl
+pops: 8
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: in, size: 0x10, reg: eax, fields: [{name: value, offset: 0, kind: f32, default: 0.0}, {name: index, offset: 4, kind: int, min: 0, max: 0, edges: bounded, default: 0}, {name: flags, offset: 8, kind: int, min: 4, max: 4, edges: bounded, default: 4}, {name: variance, offset: 12, kind: f32, default: 0.0}]}
+  - {name: ecx, kind: this, size: 0x68, reg: ecx, fields: [{name: f60, offset: 0x60, kind: ptr, to: table}, {name: f64, offset: 0x64, kind: ptr, to: pool}]}
+  - {name: edx, kind: int, reg: edx, min: 0, max: 255, edges: bounded, default: 0}
+  - {name: age, kind: f32, default: 0.0}
+  - {name: rnd, kind: int, min: 0, max: 255, edges: bounded, default: 0}
+  - {name: table, kind: heap, size: 0x40, fields: [{name: count, offset: 0, kind: int, min: -1, max: 14, edges: bounded, default: 0}, {name: start, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 0}]}
+  - {name: pool, kind: heap, size: 0x1a0, fields: [{name: k0, offset: 0, kind: f32, default: 0.0}, {name: k1, offset: 4, kind: f32, default: 0.0}, {name: k2, offset: 8, kind: f32, default: 0.0}, {name: k3, offset: 12, kind: f32, default: 0.0}, {name: k4, offset: 16, kind: f32, default: 0.0}, {name: k5, offset: 20, kind: f32, default: 0.0}, {name: k6, offset: 24, kind: f32, default: 0.0}, {name: k7, offset: 28, kind: f32, default: 0.0}, {name: k8, offset: 32, kind: f32, default: 0.0}, {name: k9, offset: 36, kind: f32, default: 0.0}, {name: k10, offset: 40, kind: f32, default: 0.0}, {name: k11, offset: 44, kind: f32, default: 0.0}, {name: k12, offset: 48, kind: f32, default: 0.0}, {name: k13, offset: 52, kind: f32, default: 0.0}, {name: k14, offset: 56, kind: f32, default: 0.0}]}
+capture: [xmm0_lo32]
+cases:
+  - {eax: {flags: 0, value: 2.5, variance: 1.0}, edx: 0}
+  - {eax: {flags: 0, value: 2.5, variance: 1.0}, edx: 255}
+  - {eax: {flags: 0, value: .nan, variance: 1.0}, edx: 7}
+  - {eax: {flags: 6, variance: 0.5}, table: {start: 0}, age: 0.0, edx: 100}
+  - {eax: {flags: 6, variance: 0.5}, table: {start: 1}, age: 0.5, edx: 200}
+  - {eax: {flags: 6, variance: 0.5}, table: {start: 2}, age: 1.0, edx: 255}
+  - {table: {count: -1}, age: 0.5, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 0}, age: 0.5, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 1}, age: 0.5, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 2}, pool: {k0: 0.25, k1: 7.0}, age: 0.1, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 2}, pool: {k0: 0.25, k1: 7.0}, age: 5.0, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 4}, pool: {k0: 0.5, k1: 1.0, k2: 1.5, k3: 3.0}, age: 0.0, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 4}, pool: {k0: 0.5, k1: 1.0, k2: 1.5, k3: 3.0}, age: 0.01, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 4}, pool: {k0: 0.5, k1: 1.0, k2: 1.5, k3: 3.0}, age: 1.0, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: 0.0, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: 0.03, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: 0.05, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: 0.07, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: 0.09, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: 0.5, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: .inf, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: .nan, eax: {variance: 2.0}, edx: 10}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, age: 0.03, eax: {variance: .inf}, edx: 128}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: .inf, k2: 2.0, k3: 20.0}, age: 0.0, eax: {variance: 2.0}, edx: 10}
+generate: {seed: 5, count: 150, edges: true}
