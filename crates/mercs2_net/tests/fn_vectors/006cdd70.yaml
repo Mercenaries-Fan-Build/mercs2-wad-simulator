@@ -1,0 +1,18 @@
+name: "0x6CDD70 member holder: open the member (virtual +4), +0x58 = 0x60CF90()"
+function: 0x006cdd70
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads ecx (this), [this+0x18] (the member's vtable pointer), [vtable+4]. Calls [vtable+4] with ecx = this+0x18 (stub slot4), then
+# 0x60CF90() (stub claim) and stores eax at [this+0x58]. One path.
+stubs:
+  - {name: slot4, convention: thiscall, args: [{name: self}], returns: 0}
+  - {name: slot8, convention: thiscall, args: [{name: self}], returns: 0}
+  - {name: claim, convention: cdecl, returns: 0xC3C30003, at: 0x0060CF90}
+args:
+  - {name: self, kind: this, size: 0x5C, fields: [{name: vt, offset: 0x18, kind: ptr, to: vtbl}]}
+  - {name: vtbl, kind: heap, size: 0x10, fields: [{name: s4, offset: 4, kind: stub, to: slot4}, {name: s8, offset: 8, kind: stub, to: slot8}]}
+capture: [this, calls]
+cases:
+  - {}
+generate: {seed: 0x6CDD70, count: 3, edges: false}
