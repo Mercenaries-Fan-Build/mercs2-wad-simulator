@@ -1,0 +1,49 @@
+# 0x8C25B0: hkpCylinderShape slot 12 (vtable 0xB57FE4 + 0x30), getSupportingVertex(direction, out), thiscall, `ret 8`.
+# Reads: ecx = this: cylinder radius +0x14, A +0x20, B +0x30, perp1 +0x40, perp2 +0x50 (x, y, z); [esp+4] = the direction
+#   (x, y, z); [esp+8] = out (16 bytes). Globals: f32 [0xCDBC88] = 0x402BFE8D (scale), [0xCDBC8C] = 0x3EBE8495 (step),
+#   [0xCDBC90] = 0x3EFAE14E (the round-up threshold the first cylinder constructor sets, `0x8C2320`) - all three are the
+#   values of the flying-winch and mid-mission captures (cylinder.rs: SEGMENT_SCALE, SEGMENT_STEP, the threshold test);
+#   f64 [0xB57FB8] (0.05 as a float) and f32 [0xB57FC0] (the on-axis limit) and f64 [0xBEA940] (0.5) are the image's.
+#   The roots (0x9EE730, _CIsqrt of msvcr80.dll) run as the dump holds them, with the domain-error path's thread block as
+#   in 008c2900.yaml.
+# Writes: out (x, y, z, w = bits(id | 0x3F000000)). Branches: on axis (q below [0xB57FC0]: the case with the direction
+#   along the axis and the zero direction), c versus s, the signs of c and s, the dot with B - A (bit 7), the round-up.
+function: 0x008c25b0
+name: fn_008c25b0
+convention: thiscall
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00cdbc88, bytes: "8dfe2b40"}
+  - {address: 0x00cdbc8c, bytes: "9584be3e"}
+  - {address: 0x00cdbc90, bytes: "4ee1fa3e"}
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+args:
+  - {name: ecx, kind: this, size: 0x60, fields: [{name: cr, offset: 0x14, kind: f32, min: -4, max: 4, default: 1.0}, {name: ax, offset: 0x20, kind: f32, min: -4, max: 4}, {name: ay, offset: 36, kind: f32, min: -4, max: 4}, {name: az, offset: 40, kind: f32, min: -4, max: 4}, {name: bx, offset: 0x30, kind: f32, min: -4, max: 4}, {name: by, offset: 52, kind: f32, min: -4, max: 4}, {name: bz, offset: 56, kind: f32, min: -4, max: 4}, {name: p1x, offset: 0x40, kind: f32, min: -4, max: 4}, {name: p1y, offset: 68, kind: f32, min: -4, max: 4}, {name: p1z, offset: 72, kind: f32, min: -4, max: 4}, {name: p2x, offset: 0x50, kind: f32, min: -4, max: 4}, {name: p2y, offset: 84, kind: f32, min: -4, max: 4}, {name: p2z, offset: 88, kind: f32, min: -4, max: 4}]}
+  - {name: dir, kind: in, size: 0x10, fields: [{name: dx, offset: 0, kind: f32, min: -4, max: 4}, {name: dy, offset: 4, kind: f32, min: -4, max: 4}, {name: dz, offset: 8, kind: f32, min: -4, max: 4}]}
+  - {name: out, kind: out, size: 0x10}
+capture: ["out:out"]
+cases:
+  - {}
+  - {ecx: {bx: 0.0, by: 0.0, bz: 4.0, p1x: 1.0, p2y: 1.0}, dir: {dz: 1.0}}
+  - {ecx: {bz: 4.0, p1x: 1.0, p2y: 1.0}, dir: {dx: 1.0, dy: 0.5}}
+  - {ecx: {bz: 4.0, p1x: 1.0, p2y: 1.0}, dir: {dx: -1.0, dy: 0.5}}
+  - {ecx: {bz: 4.0, p1x: 1.0, p2y: 1.0}, dir: {dx: 0.3, dy: -1.5, dz: -1.0}}
+  - {ecx: {ay: "inf", bz: 4.0, p1x: 1.0, p2y: 1.0}, dir: {dx: 1.0, dy: 1.0}}
+  - {ecx: {ay: "-inf", bz: 4.0, p1x: 1.0, p2y: 1.0}, dir: {dx: -1.0, dy: 1.0}}
+  - {ecx: {by: "inf", p1x: 1.0, p2y: 1.0}, dir: {dx: 1.0, dy: -1.0}}
+  - {ecx: {by: "-inf", p1x: 1.0, p2y: 1.0}, dir: {dz: 1.0}}
+  - {ecx: {ay: "inf", by: "inf", p1x: 1.0, p2y: 1.0}, dir: {dx: 1.0, dy: 1.0}}
+  - {ecx: {bz: 4.0, p1x: 1.0, p2y: 1.0}, dir: {dx: "nan", dy: 1.0}}
+  - {ecx: {bz: 4.0, p1x: "inf", p2y: 1.0}, dir: {dx: 1.0, dy: 1.0}}
+  - {ecx: {bz: 4.0, p1x: 1.0, p2y: "-inf"}, dir: {dx: -1.0, dy: 1.0}}
+generate: {seed: 31, count: 200, edges: true}
