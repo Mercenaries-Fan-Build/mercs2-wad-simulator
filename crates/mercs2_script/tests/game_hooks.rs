@@ -1878,3 +1878,84 @@ fn the_stored_disguise_callback_is_called_with_the_state_and_reaches_the_tutoria
     pump(&sh);
     assert_eq!(sh.eval::<i64>("return popups").unwrap(), 1, "AutoRemove makes the call one-shot");
 }
+
+/// What the ramp reads of a hero seated in a faction vehicle (`0x006AC740`, `0x005857E0`, `0x00537340`, `0x0058C5D0`,
+/// `0x00588350`), as the engine's world answers it.
+struct SeatedWorld {
+    hero: u32,
+    car: u32,
+    faction: u32,
+    record: Option<u8>,
+}
+
+impl mercs2_player::disguise::DisguiseWorld for SeatedWorld {
+    fn link_owner(&self, character: u32) -> u32 {
+        if character == self.hero {
+            self.car
+        } else {
+            0
+        }
+    }
+    fn scale_row(&self, _: u32) -> Option<Option<[f32; 3]>> {
+        Some(Some([30.0, 10.0, 40.0]))
+    }
+    fn riders(&self, _: u32) -> Option<Vec<u32>> {
+        Some(vec![self.hero])
+    }
+    fn awareness_record(&self, _: u32) -> Option<u8> {
+        self.record
+    }
+    fn faction_root(&self, key: u32) -> Option<u32> {
+        Some(if key == self.car { self.faction } else { 0 })
+    }
+}
+
+/// The tutorial's popup is reached from the running ramp: the per-player system ticks a seated hero (no `notify_changed`
+/// call by the test) and `ActivateTutorial` is called when bit 1 sets, not before, with the third argument the callback is
+/// given. The shipped `wiftutorialvehicledisguise.lua` is not loaded: it `inherit`s `MrxTutorial` and `import`s
+/// `MrxTutorialManager` and `MrxFactionManager`, and reads `Vehicle.GetFromRider`, none of which this bare harness has,
+/// and the file lies outside this repository; the callback body (lines 25-35, 49-52) is embedded with the tutorial manager
+/// replaced by a counter.
+#[test]
+fn the_running_ramp_reaches_the_tutorial_popup_when_bit1_sets() {
+    let (sh, h) = setup();
+    let shared: mercs2_script::SharedHost = h.clone();
+    sh.exec(
+        r#"uRider = Player.GetLocalCharacter()
+           popups = 0
+           uFactionArg = nil
+           oSelf = {_bDoOnce = nil, ActivateTutorial = function(self, b) popups = popups + 1 return true end}
+           function DisguiseChangedCallback(playerGuid, nDisguiseState, uFaction)
+             uFactionArg = uFaction
+             if not Player.GetVehicleDisguise() then return end
+             local bDisguiseState = Player.GetVehicleDisguiseState({Player = uRider})
+             local bUpdate = false
+             if tostring(bDisguiseState) == "true" then bUpdate = true
+             elseif tostring(bDisguiseState) == "false" then bUpdate = true end
+             if not bUpdate then return end
+             if not oSelf._bDoOnce then
+               if oSelf:ActivateTutorial(true) then oSelf._bDoOnce = true end
+             end
+           end
+           Player.VehicleDisguise({Player = uRider, Callback = DisguiseChangedCallback})
+           Player.SetVehicleDisguise(true)"#,
+        "@ramp_cb",
+    )
+    .unwrap();
+    let hero = h.borrow().player.borrow().roster.get(0).unwrap().disguise.base as u32;
+    let world = SeatedWorld { hero, car: 0x4004_9FBC, faction: 0x8000_8F19, record: Some(0x40) };
+    let mut set_at = None;
+    for tick in 0..60 {
+        mercs2_player::disguise::disguise_system(&mut h.borrow().player.borrow_mut(), &world, 0.5);
+        sh.pump_callbacks(&shared, 0.5).unwrap();
+        let popups = sh.eval::<i64>("return popups").unwrap();
+        if set_at.is_none() && h.borrow().player.borrow().roster.get(0).unwrap().disguise.flag_bit1 {
+            set_at = Some(tick);
+            assert_eq!(popups, 1, "the popup is reached on the tick bit 1 sets");
+            break;
+        }
+        assert_eq!(popups, 0, "no popup before bit 1 sets (tick {tick})");
+    }
+    assert!(set_at.is_some(), "the ramp reached the top");
+    assert_eq!(sh.eval::<f64>("return uFactionArg").unwrap(), f64::from(0x8000_8F19u32 as i32 as f32), "the third argument is the root faction");
+}
