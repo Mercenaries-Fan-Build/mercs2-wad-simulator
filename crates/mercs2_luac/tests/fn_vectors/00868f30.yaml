@@ -1,0 +1,97 @@
+# FUN_00868F30 (pc-v10, 0x868F30..0x868FC1, with the pieces the compiler moved: the hash-part loop at 0x868F69..0x868FEF reached through
+# a `jmp 0x4CC3F0`): `luaH_next` (ltable.c:170). Convention (PROVEN, disassembly): EAX = L, EDI = Table*, ECX = key (StkId: the key
+# slot at +0..7 and the value slot at +8..0xF); result in EAX (1: an entry was written, 0: the traversal ended); `ret` pops 0.
+# Body: findindex(L, t) (0x868E50, the exe's code, EAX = L, ESI = key) + 1 = i; array part: while i < sizearray (+0x1C): slot
+# [arr(+0xC) + i*8] with a non-nil tag ([+4]) writes key = (i+1) as a float with tag 3 and value = the slot, returns 1; hash part
+# (0x868F69, from i - sizearray): node j (0x14 bytes, value at +0, tag at +4) with a non-nil value tag writes key = node key (+8, +0xC),
+# value = node value, returns 1; past the end returns 0 (key slot untouched).
+# The key slot is captured (the exe writes 16 bytes into it). The invalid-key error is the stubbed luaG_runerror of findindex (it
+# does not return in the game; the row records the call and the rest of its result is not read).
+# Tables as in 00868e50.yaml (lsizenode 2: four nodes; chain: nodes 0..2 -> node 3); array of 3 slots, array tags 0 nil / 3 number.
+# Cases: nil key (first entry, from the array or from the hash), a key at the end of the array part, array slot nil skipped, hash
+# node with nil value skipped (a dead key still found), the last entry (0), a key in the array whose slot is nil, absent key (error).
+function: 0x00868f30
+name: fn_00868f30
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: runerror
+    convention: cdecl
+    args: [{name: L}, {name: fmt, bytes: 22}]
+    returns: 0
+    at: 0x0085ef30
+args:
+  - {name: L, kind: int, reg: eax, default: 0x1234, edges: none}
+  - name: key
+    kind: inout
+    size: 0x10
+    reg: ecx
+    fields:
+      - {name: kv, offset: 0, kind: int, default: 0, edges: none}
+      - {name: kt, offset: 4, kind: int, default: 0, edges: none}
+      - {name: vv, offset: 8, kind: int, default: 0xCCCCCCCC, edges: none}
+      - {name: vt, offset: 12, kind: int, default: 0xDDDDDDDD, edges: none}
+  - name: tab
+    kind: in
+    size: 0x40
+    reg: edi
+    fields:
+      - {name: lsize, offset: 7, kind: u8, default: 2, edges: none}
+      - {name: arr, offset: 0xc, kind: ptr, to: arr}
+      - {name: node, offset: 0x10, kind: ptr, to: nodes}
+      - {name: sizearray, offset: 0x1c, kind: int, default: 3, edges: none}
+  - name: arr
+    kind: in
+    size: 0x20
+    fields:
+      - {name: a0v, offset: 0, kind: int, default: 0, edges: none}
+      - {name: a0t, offset: 4, kind: int, default: 0, edges: none}
+      - {name: a1v, offset: 8, kind: int, default: 0, edges: none}
+      - {name: a1t, offset: 12, kind: int, default: 0, edges: none}
+      - {name: a2v, offset: 16, kind: int, default: 0, edges: none}
+      - {name: a2t, offset: 20, kind: int, default: 0, edges: none}
+  - name: nodes
+    kind: in
+    size: 0x50
+    fields:
+      - {name: v0v, offset: 0, kind: int, default: 0, edges: none}
+      - {name: v0t, offset: 4, kind: int, default: 0, edges: none}
+      - {name: k0, offset: 8, kind: int, default: 0, edges: none}
+      - {name: t0, offset: 12, kind: int, default: 0, edges: none}
+      - {name: n0, offset: 16, kind: ptr, to: nodes, at: 0x3c}
+      - {name: v1v, offset: 0x14, kind: int, default: 0, edges: none}
+      - {name: v1t, offset: 0x18, kind: int, default: 0, edges: none}
+      - {name: k1, offset: 0x1c, kind: int, default: 0, edges: none}
+      - {name: t1, offset: 0x20, kind: int, default: 0, edges: none}
+      - {name: n1, offset: 0x24, kind: ptr, to: nodes, at: 0x3c}
+      - {name: v2v, offset: 0x28, kind: int, default: 0, edges: none}
+      - {name: v2t, offset: 0x2c, kind: int, default: 0, edges: none}
+      - {name: k2, offset: 0x30, kind: int, default: 0, edges: none}
+      - {name: t2, offset: 0x34, kind: int, default: 0, edges: none}
+      - {name: n2, offset: 0x38, kind: ptr, to: nodes, at: 0x3c}
+      - {name: v3v, offset: 0x3c, kind: int, default: 0, edges: none}
+      - {name: v3t, offset: 0x40, kind: int, default: 0, edges: none}
+      - {name: k3, offset: 0x44, kind: int, default: 0, edges: none}
+      - {name: t3, offset: 0x48, kind: int, default: 0, edges: none}
+capture: [eax, "out:key", calls]
+cases:
+  # Layout P: array [10.0, nil, 30.0]; nodes 7.0=1.0 | 6.0=nil (dead) | 8.0=2.0 | 9.0=3.0
+  - {key: {kt: 0}, tab: {sizearray: 3}, arr: {a0v: "0x41200000", a0t: 3, a2v: "0x41f00000", a2t: 3}, nodes: {k0: "0x40e00000", t0: 3, v0v: "0x3f800000", v0t: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, v2v: "0x40000000", v2t: 3, k3: "0x41100000", t3: 3, v3v: "0x40400000", v3t: 3}}
+  - {key: {kv: "0x3f800000", kt: 3}, tab: {sizearray: 3}, arr: {a0v: "0x41200000", a0t: 3, a2v: "0x41f00000", a2t: 3}, nodes: {k0: "0x40e00000", t0: 3, v0v: "0x3f800000", v0t: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, v2v: "0x40000000", v2t: 3, k3: "0x41100000", t3: 3, v3v: "0x40400000", v3t: 3}}
+  - {key: {kv: "0x40000000", kt: 3}, tab: {sizearray: 3}, arr: {a0v: "0x41200000", a0t: 3, a2v: "0x41f00000", a2t: 3}, nodes: {k0: "0x40e00000", t0: 3, v0v: "0x3f800000", v0t: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, v2v: "0x40000000", v2t: 3, k3: "0x41100000", t3: 3, v3v: "0x40400000", v3t: 3}}
+  - {key: {kv: "0x40400000", kt: 3}, tab: {sizearray: 3}, arr: {a0v: "0x41200000", a0t: 3, a2v: "0x41f00000", a2t: 3}, nodes: {k0: "0x40e00000", t0: 3, v0v: "0x3f800000", v0t: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, v2v: "0x40000000", v2t: 3, k3: "0x41100000", t3: 3, v3v: "0x40400000", v3t: 3}}
+  - {key: {kv: "0x40e00000", kt: 3}, tab: {sizearray: 3}, arr: {a0v: "0x41200000", a0t: 3, a2v: "0x41f00000", a2t: 3}, nodes: {k0: "0x40e00000", t0: 3, v0v: "0x3f800000", v0t: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, v2v: "0x40000000", v2t: 3, k3: "0x41100000", t3: 3, v3v: "0x40400000", v3t: 3}}
+  - {key: {kv: "0x40c00000", kt: 3}, tab: {sizearray: 3}, arr: {a0v: "0x41200000", a0t: 3, a2v: "0x41f00000", a2t: 3}, nodes: {k0: "0x40e00000", t0: 3, v0v: "0x3f800000", v0t: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, v2v: "0x40000000", v2t: 3, k3: "0x41100000", t3: 3, v3v: "0x40400000", v3t: 3}}
+  - {key: {kv: "0x41000000", kt: 3}, tab: {sizearray: 3}, arr: {a0v: "0x41200000", a0t: 3, a2v: "0x41f00000", a2t: 3}, nodes: {k0: "0x40e00000", t0: 3, v0v: "0x3f800000", v0t: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, v2v: "0x40000000", v2t: 3, k3: "0x41100000", t3: 3, v3v: "0x40400000", v3t: 3}}
+  - {key: {kv: "0x41100000", kt: 3}, tab: {sizearray: 3}, arr: {a0v: "0x41200000", a0t: 3, a2v: "0x41f00000", a2t: 3}, nodes: {k0: "0x40e00000", t0: 3, v0v: "0x3f800000", v0t: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, v2v: "0x40000000", v2t: 3, k3: "0x41100000", t3: 3, v3v: "0x40400000", v3t: 3}}
+  - {key: {kv: "0x40a00000", kt: 3}, tab: {sizearray: 3}, arr: {a0v: "0x41200000", a0t: 3, a2v: "0x41f00000", a2t: 3}, nodes: {k0: "0x40e00000", t0: 3, v0v: "0x3f800000", v0t: 3, k1: "0x40c00000", t1: 3, k2: "0x41000000", t2: 3, v2v: "0x40000000", v2t: 3, k3: "0x41100000", t3: 3, v3v: "0x40400000", v3t: 3}}
+  # Layout Q: no array part; keys 1.5 | 3.5 | 6.5 all nil values, 2.5 (node 3) = 5.0
+  - {key: {kt: 0}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3, v3v: "0x40a00000", v3t: 3}}
+  - {key: {kv: "0x40200000", kt: 3}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3, v3v: "0x40a00000", v3t: 3}}
+  - {key: {kv: "0x40600000", kt: 3}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3, k3: "0x40200000", t3: 3, v3v: "0x40a00000", v3t: 3}}
+  # Layout R: every value nil
+  - {key: {kt: 0}, tab: {sizearray: 0}, nodes: {k0: "0x3fc00000", t0: 3, k1: "0x40600000", t1: 3, k2: "0x40d00000", t2: 3}}
+  # Layout S: booleans and a light userdata as keys with values
+  - {key: {kt: 0}, tab: {sizearray: 0}, nodes: {k0: 0, t0: 1, v0v: "0x3f800000", v0t: 3, k1: 1, t1: 1, v1v: "0x40000000", v1t: 3, k2: "0x40d00000", t2: 3, v2v: "0x40400000", v2t: 3, k3: "0x1234", t3: 2, v3v: "0x40800000", v3t: 3}}
+  - {key: {kv: 1, kt: 1}, tab: {sizearray: 0}, nodes: {k0: 0, t0: 1, v0v: "0x3f800000", v0t: 3, k1: 1, t1: 1, v1v: "0x40000000", v1t: 3, k2: "0x40d00000", t2: 3, v2v: "0x40400000", v2t: 3, k3: "0x1234", t3: 2, v3v: "0x40800000", v3t: 3}}
+  - {key: {kv: "0x1234", kt: 2}, tab: {sizearray: 0}, nodes: {k0: 0, t0: 1, v0v: "0x3f800000", v0t: 3, k1: 1, t1: 1, v1v: "0x40000000", v1t: 3, k2: "0x40d00000", t2: 3, v2v: "0x40400000", v2t: 3, k3: "0x1234", t3: 2, v3v: "0x40800000", v3t: 3}}
