@@ -1,0 +1,73 @@
+name: the hibernation grid's radius walk, 0x517710 (FUN_00517710), every key's template is key 0x101 (0x6654B0 answers 0x101)
+function: 0x00517710
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# The same function and the same memory as 00517710.yaml (its comments are the reading of the instructions); the one difference is the stub
+# at 0x6654B0 (the template of a key, SceneObject +0x14): it answers 0x101, a key the container holds (slot 1, row 1), so every key without
+# its own row, with flags bit 3 CLEAR, takes the row of key 0x101 (0x517888..0x5178E0: the second probe, then 0x517905 the row address).
+# With bit 3 SET the template step is not taken (0x517795..0x5177D1), and with a size of 0 neither probe runs.
+# Branches this file reaches that 00517710.yaml does not: the template's non-zero answer (0x517895 `jz` not taken), the second probe's hit.
+stubs:
+  - name: template
+    convention: cdecl
+    args: [{name: key}]
+    returns: 257
+    at: 0x006654B0
+args:
+  - {name: g_grid, kind: global, address: 0x0179C7B0, size: 0x10, fields: [
+      {name: heads_p, offset: 0, kind: ptr, to: heads},
+      {name: dim, offset: 6, kind: u16, min: 2, max: 2, default: 2, edges: bounded},
+      {name: nrows, offset: 8, kind: u16, min: 1, max: 1, default: 1, edges: bounded}]}
+  - {name: g_scale, kind: global, address: 0x01175DC4, size: 8, fields: [
+      {name: min_distance, offset: 0, kind: f32, min: 0, max: 400, default: 50.0},
+      {name: radius_factor, offset: 4, kind: f32, min: 0, max: 4, default: 1.2}]}
+  - {name: g_invk, kind: global, address: 0x00D1BF34, size: 4, fields: [{name: inv_k, offset: 0, kind: f32, min: 0, max: 4, default: 1.0}]}
+  - {name: g_rs, kind: global, address: 0x0179C7E4, size: 4, fields: [{name: rec_scale, offset: 0, kind: f32, min: 1.2000000476837158, max: 1.2000000476837158, default: 1.2000000476837158}]}
+  - {name: g_flags, kind: global, address: 0x017BD180, size: 4, fields: [{name: flags, offset: 0, kind: int, min: 0, max: 15, default: 0, edges: bounded}]}
+  - {name: g_cont, kind: global, address: 0x017BD198, size: 0x1C, fields: [
+      {name: csize, offset: 0, kind: int, min: 4, max: 4, default: 4, edges: bounded},
+      {name: stride, offset: 4, kind: u16, min: 16, max: 16, default: 16, edges: bounded},
+      {name: shift, offset: 6, kind: u8, min: 2, max: 2, default: 2, edges: bounded},
+      {name: cap, offset: 8, kind: int, min: 4, max: 4, default: 4, edges: bounded},
+      {name: mult, offset: 0xC, kind: int, min: 1, max: 1, default: 1, edges: bounded},
+      {name: keys_p, offset: 0x14, kind: ptr, to: tbl},
+      {name: chunks_p, offset: 0x18, kind: ptr, to: chunks}]}
+  - {name: tbl, kind: heap, size: 16, fields: [
+      {name: t0, offset: 0, kind: int, min: 256, max: 256, default: 256, edges: bounded},
+      {name: t1, offset: 4, kind: int, min: 257, max: 257, default: 257, edges: bounded},
+      {name: t2, offset: 8, kind: int, min: 258, max: 258, default: 258, edges: bounded},
+      {name: t3, offset: 12, kind: int, min: -1, max: -1, default: -1, edges: bounded}]}
+  - {name: chunks, kind: heap, size: 4, fields: [{name: chunk0, offset: 0, kind: ptr, to: rowbuf}]}
+  - {name: rowbuf, kind: heap, size: 64, fields: [
+      {name: d0, offset: 0, kind: u16, default: 100},
+      {name: d1, offset: 16, kind: u16, default: 200},
+      {name: d2, offset: 32, kind: u16, default: 300},
+      {name: d3, offset: 48, kind: u16, default: 400}]}
+  - {name: heads, kind: heap, size: 992, fields: [
+      {name: a_k0, offset: 0x000, kind: int, min: 256, max: 261, default: 256, edges: bounded}, {name: a_k1, offset: 0x004, kind: int, min: 256, max: 261, default: 257, edges: bounded},
+      {name: a_k2, offset: 0x008, kind: int, min: 256, max: 261, default: 258, edges: bounded}, {name: a_k3, offset: 0x00C, kind: int, min: 256, max: 261, default: 259, edges: bounded},
+      {name: a_l0, offset: 0x0A0, kind: u16}, {name: a_h0, offset: 0x0A2, kind: u16}, {name: a_l1, offset: 0x0A4, kind: u16}, {name: a_h1, offset: 0x0A6, kind: u16},
+      {name: a_l2, offset: 0x0A8, kind: u16}, {name: a_h2, offset: 0x0AA, kind: u16}, {name: a_l3, offset: 0x0AC, kind: u16}, {name: a_h3, offset: 0x0AE, kind: u16},
+      {name: a_mask, offset: 0x1E0, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: a_cnt, offset: 0x1E4, kind: u16, min: 0, max: 4, default: 4, edges: bounded},
+      {name: a_next, offset: 0x1E8, kind: ptr, to: ov},
+      {name: b_k0, offset: 0x1F0, kind: int, min: 256, max: 261, default: 260, edges: bounded}, {name: b_k1, offset: 0x1F4, kind: int, min: 256, max: 261, default: 261, edges: bounded},
+      {name: b_k2, offset: 0x1F8, kind: int, min: 256, max: 261, default: 256, edges: bounded}, {name: b_k3, offset: 0x1FC, kind: int, min: 256, max: 261, default: 257, edges: bounded},
+      {name: b_l0, offset: 0x290, kind: u16}, {name: b_h0, offset: 0x292, kind: u16}, {name: b_l1, offset: 0x294, kind: u16}, {name: b_h1, offset: 0x296, kind: u16},
+      {name: b_l2, offset: 0x298, kind: u16}, {name: b_h2, offset: 0x29A, kind: u16}, {name: b_l3, offset: 0x29C, kind: u16}, {name: b_h3, offset: 0x29E, kind: u16},
+      {name: b_mask, offset: 0x3D0, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: b_cnt, offset: 0x3D4, kind: u16, min: 0, max: 4, default: 4, edges: bounded}]}
+  - {name: ov, kind: heap, size: 496, fields: [
+      {name: o_k0, offset: 0x00, kind: int, min: 256, max: 261, default: 258, edges: bounded}, {name: o_k1, offset: 0x04, kind: int, min: 256, max: 261, default: 259, edges: bounded},
+      {name: o_k2, offset: 0x08, kind: int, min: 256, max: 261, default: 260, edges: bounded}, {name: o_k3, offset: 0x0C, kind: int, min: 256, max: 261, default: 261, edges: bounded},
+      {name: o_l0, offset: 0xA0, kind: u16}, {name: o_h0, offset: 0xA2, kind: u16}, {name: o_l1, offset: 0xA4, kind: u16}, {name: o_h1, offset: 0xA6, kind: u16},
+      {name: o_l2, offset: 0xA8, kind: u16}, {name: o_h2, offset: 0xAA, kind: u16}, {name: o_l3, offset: 0xAC, kind: u16}, {name: o_h3, offset: 0xAE, kind: u16},
+      {name: o_mask, offset: 0x1E0, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: o_cnt, offset: 0x1E4, kind: u16, min: 0, max: 4, default: 4, edges: bounded}]}
+capture: ["out:heads", "out:ov"]
+cases:
+  # bit 3 clear, every key in the default blocks: 256..258 own rows, 259..261 the template's (key 257, row 1).
+  - {g_flags: {flags: 0}, heads: {a_mask: 5, b_mask: 10}, ov: {o_mask: 6}}
+  # bit 3 set: the template step is skipped, the misses take 100.0.
+  - {g_flags: {flags: 8}, heads: {a_mask: 5, b_mask: 10}, ov: {o_mask: 6}}
+  # size 0: neither probe runs.
+  - {g_flags: {flags: 0}, g_cont: {csize: 0}, heads: {a_mask: 5, b_mask: 10}, ov: {o_mask: 6}}
+generate: {seed: 517711, count: 60, edges: false}
