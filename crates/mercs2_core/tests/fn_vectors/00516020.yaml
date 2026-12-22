@@ -1,0 +1,12 @@
+name: this frame's viewers become last frame's, 0x516020 (FUN_00516020, the tail of HibernationGrid::step)
+function: 0x00516020
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads the viewer table at 0x179C800 (four positions of twelve bytes, 0x800..0x82F) and its four active bytes (0x830..0x833).
+# Writes the copy at 0x179C834: the four positions (0x834..0x863) and the four active bytes (0x864..0x867), each copied raw.
+# Nothing else is read or written. The global is random per case, so every copied byte is shown to come from the input.
+args:
+  - {name: mem, kind: global, address: 0x0179C800, size: 104}
+capture: ["mem:0x0179C834:52"]
+generate: {seed: 43, count: 100}
