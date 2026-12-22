@@ -1,0 +1,29 @@
+# 0x005F4AF0: vtable slot 2 of 0xBBB540, the test of an Event.AnimationEvent registration (factory 0x5F4B20, parse 0x5F4AB0).
+# thiscall, `ret 8`: ECX = the registration record, [esp+4] = unused first argument, [esp+8] = the message record.
+# Reads: record +0x20 (subject word), record +0x24 (event word), message +0x00, message +0x08. Writes nothing.
+# Returns al (eax's upper bytes are leftovers of the loaded words; the test compares al only).
+# Branches: subject == 0 (case 1), message word 0 == 0 (case 2), subject == message word 0 (case 3: all three hit the
+# event compare), subject != message word 0 with both non-zero (case 4: returns 0 without the event compare), and the
+# event compare equal / not equal (cases 3, 5).
+function: 0x005f4af0
+name: fn_005f4af0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 32, kind: int, default: 0}, {name: f24, offset: 36, kind: int, default: 0}]}
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: s1, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: int, default: 0}, {name: f8, offset: 8, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {ecx: {f20: "0x80000000"}}
+  - {ecx: {f20: "0x80000000"}, s1: {f0: "0x80000000"}}
+  - {ecx: {f20: "0x80000000"}, s1: {f0: 256}}
+  - {ecx: {f20: 7, f24: 9}, s1: {f0: 0, f8: 9}}
+  - {ecx: {f20: 0, f24: 9}, s1: {f0: 5, f8: 9}}
+  - {ecx: {f20: 7, f24: 9}, s1: {f0: 7, f8: 9}}
+  - {ecx: {f20: 7, f24: 9}, s1: {f0: 7, f8: 10}}
+  - {ecx: {f20: 7, f24: 9}, s1: {f0: 8, f8: 9}}
+  - {ecx: {f20: 0, f24: 0}, s1: {f0: 0, f8: 0}}
+  - {ecx: {f20: "0xffffffff", f24: "0xffffffff"}, s1: {f0: "0xffffffff", f8: "0xffffffff"}}
+generate: {seed: 1, count: 60, edges: true}
