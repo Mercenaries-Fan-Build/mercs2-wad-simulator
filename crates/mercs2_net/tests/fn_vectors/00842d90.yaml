@@ -1,0 +1,26 @@
+# 0x00842D90: PacketBuffer::read_u32. ecx = the buffer, one stack argument (a pointer to the word that receives the value), ret 4.
+# Reads [ecx+8] (u16 cursor), [ecx+0xA] (u16 capacity), [ecx+0x1C] (data pointer) and four data bytes.
+# Branches: cap < pos + 4 -> [ecx+0x20] = 1, returns eax = 0, writes no word: the cases with cap < pos + 4.
+# Otherwise *s0 = the four bytes LE, [ecx+8] += 4, eax = 1: the cases with cap >= pos + 4. The word's buffer starts as 0xCD bytes.
+function: 0x00842D90
+name: fn_00842d90
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [
+      {name: id0, offset: 0, kind: int}, {name: id1, offset: 4, kind: int},
+      {name: pos, offset: 8, kind: u16, min: 0, max: 0x100, edges: bounded, default: 0}, {name: cap, offset: 0xA, kind: u16, min: 0, max: 0x108, edges: bounded, default: 0},
+      {name: f0c, offset: 0xC, kind: int}, {name: f10, offset: 0x10, kind: int},
+      {name: f14, offset: 0x14, kind: u8}, {name: f18, offset: 0x18, kind: int},
+      {name: data, offset: 0x1C, kind: ptr, to: block}, {name: f20, offset: 0x20, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: f24, offset: 0x24, kind: int}, {name: f28, offset: 0x28, kind: int}, {name: f2c, offset: 0x2C, kind: int}]}
+  - {name: s0, kind: out, size: 4}
+  - {name: block, kind: heap, size: 0x120}
+capture: [eax, "out:ecx", "out:s0"]
+cases:
+  - {}
+  - {ecx: {pos: 0, cap: 4}}
+  - {ecx: {pos: 1, cap: 4}}
+  - {ecx: {pos: 0x10, cap: 0x20}}
+generate: {seed: 14, count: 40, edges: true}
