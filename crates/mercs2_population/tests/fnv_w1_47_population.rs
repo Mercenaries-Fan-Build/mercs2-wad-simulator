@@ -71,7 +71,8 @@ mod support {
 use mercs2_core::random::Lcg;
 use mercs2_population::anchors::flat_forward;
 use mercs2_population::density::MAX_PLAYERS;
-use mercs2_population::spawn::{nearest_eye, turn_about_y, SpawnInputs};
+use mercs2_formats::fn_vectors::Case;
+use mercs2_population::spawn::{nearest_eye, nearest_eye_rise, turn_about_y, SpawnInputs};
 use support::{load, returned, same_float, signalling_row, word};
 
 /// The float at `off` of a captured or input buffer.
@@ -110,32 +111,58 @@ fn fn_00505d20_nearest_eye() {
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (16, 0));
     for c in ok {
-        assert_eq!(c.inputs.len(), 2 + MAX_PLAYERS, "case {} is one count and one block per eye", c.index);
-        let pt = &c.inputs[0];
-        let views = word(&c.inputs[1], 0) as usize;
-        assert!(views <= MAX_PLAYERS, "case {} count {views} is past the port's eyes", c.index);
-        let mut eyes = [[0.0f32; 3]; MAX_PLAYERS];
-        let mut words = vec![word(pt, 0), word(pt, 8)];
-        for (n, eye) in eyes.iter_mut().enumerate() {
-            let b = &c.inputs[2 + n];
-            *eye = [f32_at(b, 0), f32_at(b, 4), f32_at(b, 8)];
-            words.extend([word(b, 0), word(b, 4), word(b, 8)]);
-        }
-        let inp = SpawnInputs {
-            views,
-            eyes,
-            look_ahead: [[0.0; 3]; MAX_PLAYERS],
-            turned: [0; MAX_PLAYERS],
-            view_angle: [0.0; MAX_PLAYERS],
-            flag: 0,
-            camera_test: false,
-            camera: [0.0; 3],
-            grid: false,
-            alternate_create: false,
-        };
-        let got = nearest_eye(&inp, [f32_at(pt, 0), 0.0, f32_at(pt, 8)]);
+        let (inp, p, words) = spawn_inputs(c);
+        let got = nearest_eye(&inp, p);
         let sig = signalling_row(&words);
         same_float(got, word(&c.outputs[0], 0), sig, &format!("case {} xmm0", c.index));
+    }
+}
+
+/// The spawn's inputs from one nearest-eye case: the eyes and the count from the eye and count blocks, and the point
+/// from the `eax` block (x at +0, y at +4, z at +8). The words are the input floats the signalling rule looks at. The
+/// count is the first block after the point, then one block per eye.
+fn spawn_inputs(c: &Case) -> (SpawnInputs, [f32; 3], Vec<u32>) {
+    assert!(c.inputs.len() >= 2 + MAX_PLAYERS, "case {} has a point, a count and the eyes", c.index);
+    let pt = &c.inputs[0];
+    let views = word(&c.inputs[1], 0) as usize;
+    assert!(views <= MAX_PLAYERS, "case {} count {views} is past the port's eyes", c.index);
+    let mut eyes = [[0.0f32; 3]; MAX_PLAYERS];
+    let mut words = vec![word(pt, 0), word(pt, 4), word(pt, 8)];
+    for (n, eye) in eyes.iter_mut().enumerate() {
+        let b = &c.inputs[2 + n];
+        *eye = [f32_at(b, 0), f32_at(b, 4), f32_at(b, 8)];
+        words.extend([word(b, 0), word(b, 4), word(b, 8)]);
+    }
+    let inp = SpawnInputs {
+        views,
+        eyes,
+        look_ahead: [[0.0; 3]; MAX_PLAYERS],
+        turned: [0; MAX_PLAYERS],
+        view_angle: [0.0; MAX_PLAYERS],
+        flag: 0,
+        camera_test: false,
+        camera: [0.0; 3],
+        grid: false,
+        alternate_create: false,
+    };
+    (inp, [f32_at(pt, 0), f32_at(pt, 4), f32_at(pt, 8)], words)
+}
+
+/// `0x00505B80`, cdecl (`eax` = `&point`, the point's x, y and z at +0, +4 and +8; `edi` = `&rise`; `ret` pops 0): the
+/// smallest squared ground distance from the point to an eye in xmm0, and the point's y less that eye's y at `[edi]`;
+/// both 0 with no eyes. The port's item is `mercs2_population::spawn::nearest_eye_rise`. The rows are counts
+/// 0..=`MAX_PLAYERS`, as for `0x00505D20`.
+#[test]
+fn fn_00505b80_nearest_eye_rise() {
+    let v = load(include_str!("fn_vectors/00505b80.vec"), "0x00505b80");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (16, 0));
+    for c in ok {
+        let (inp, p, words) = spawn_inputs(c);
+        let (dist, rise) = nearest_eye_rise(&inp, p);
+        let sig = signalling_row(&words);
+        same_float(dist, word(&c.outputs[0], 0), sig, &format!("case {} xmm0", c.index));
+        same_float(rise, word(&c.outputs[1], 0), sig, &format!("case {} [edi]", c.index));
     }
 }
 
