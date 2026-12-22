@@ -1,0 +1,26 @@
+# 0x58B410 StimulusSystem::start (stimulus.rs): no arguments. When [0x1175E4C] is 0 it allocates 16 bytes (0x84AC20, push 1; push 0x10),
+# builds the id pool in them with 0x588980 (a slot, body 0x5F96B0) and stores the pointer; either way it then runs 0x58B540: each of
+# the seven slots [0xED9C60..0xED9C78] that is 0 is made by a function (not ported; the spec sets every slot non-zero so none is
+# called), and [0x1175E50] = 1.
+# Reads: [0x1175E4C], the seven slots. Writes: [0x1175E4C], the 16-byte object and its 0x2000-byte block (the bump allocator's first
+# two blocks, 0x0C000000 and 0x0C000020), [0x1175E50].
+# Branches: 0x58B418 JNZ: pool already set (case 1); not set (case 0). The alloc-failed branch (0x58B42C JZ) cannot be reached with the bump allocator.
+name: fn_0058b410
+function: 0x0058b410
+fpu_cw: 0x027F
+convention: cdecl
+slots: auto
+imports: auto
+args:
+  - {name: g_pool, kind: global, address: 0x01175E4C, size: 4, fields: [{name: p, offset: 0, kind: int, min: 0, max: 0, default: 0, edges: none}]}
+  - {name: g_ready, kind: global, address: 0x01175E50, size: 1, fields: [{name: r, offset: 0, kind: u8, min: 0, max: 1, default: 0, edges: bounded}]}
+  - {name: g_queues, kind: global, address: 0x00ED9C60, size: 0x1C, fields: [{name: q0, offset: 0, kind: int, min: 0x1111, max: 0x1111, default: 0x1111, edges: none}, {name: q1, offset: 4, kind: int, min: 0x1112, max: 0x1112, default: 0x1112, edges: none}, {name: q2, offset: 8, kind: int, min: 0x1113, max: 0x1113, default: 0x1113, edges: none}, {name: q3, offset: 12, kind: int, min: 0x1114, max: 0x1114, default: 0x1114, edges: none}, {name: q4, offset: 16, kind: int, min: 0x1115, max: 0x1115, default: 0x1115, edges: none}, {name: q5, offset: 20, kind: int, min: 0x1116, max: 0x1116, default: 0x1116, edges: none}, {name: q6, offset: 24, kind: int, min: 0x1117, max: 0x1117, default: 0x1117, edges: none}]}
+capture: ["mem:0x01175E4C:4", "mem:0x01175E50:1", "mem:0x00ED9C60:0x1C", "mem:0x0C000000:0x10", "mem:0x0C000020:0x2000"]
+cases:
+  - {}
+  - {g_ready: {r: 1}}
+  - {g_pool: {p: 0x1234}}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
