@@ -1,0 +1,52 @@
+name: the bank manager's queue of an unload callback (FUN_00602E90, BankManager::queue_callback)
+function: 0x00602e90
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+# Reads: ecx = the bank manager (`DAT_01175F9C`); four stack arguments (`ret 0x10`), in the order the caller pushes them:
+#   [esp+4] = callback word A, [esp+8] = callback word B, [esp+0xC] = the bank's name hash, [esp+0x10] = its type hash
+#   (the caller 0x602880 pushes ESI = type, EDX = hash, ECX = B, EAX = A, and calls only when A | B is not 0).
+#   The callback table: 128 entries of 16 bytes from manager+0x8B8, {+0 hash, +4 type, +8 A, +0xC B}; an entry is free when its
+#   first word (the hash) is 0. The count byte is manager+0x10B8.
+# Writes: the first free entry (lowest index) gets hash, type, A, B from the arguments, and the count byte goes up by one (it is
+#   not the number of occupied entries: a stored hash of 0 leaves the entry free). A table with no free entry: `ret 0x10` at
+#   0x602EAA, nothing written. Returns nothing.
+# Branches: 0x602E9B first word zero (a free entry found); 0x602EA8 all 128 entries tried (full: 0x602EAA).
+# The buffer is filled with 0x01 bytes, so every entry is occupied (its first word 0x01010101) unless a case sets the field to 0;
+#   fields e<i> are the first word of entry i for i in 0, 1, 2, 63, 64, 126, 127 (a drawn 0 frees it, 1 keeps it occupied; the
+#   count byte is at 0x10B8, after entry 127 whose words end at 0x10B7). The hash argument is never 0.
+args:
+  - name: mgr
+    kind: this
+    size: 0x10C0
+    fill: 0x01
+    fields:
+      - {name: e0, offset: 0x8B8, kind: int, min: 0, max: 1, default: 0x01010101}
+      - {name: e1, offset: 0x8C8, kind: int, min: 0, max: 1, default: 0x01010101}
+      - {name: e2, offset: 0x8D8, kind: int, min: 0, max: 1, default: 0x01010101}
+      - {name: e63, offset: 0xCA8, kind: int, min: 0, max: 1, default: 0x01010101}
+      - {name: e64, offset: 0xCB8, kind: int, min: 0, max: 1, default: 0x01010101}
+      - {name: e126, offset: 0x1098, kind: int, min: 0, max: 1, default: 0x01010101}
+      - {name: e127, offset: 0x10A8, kind: int, min: 0, max: 1, default: 0x01010101}
+      - {name: count, offset: 0x10B8, kind: u8, min: 0, max: 200, default: 1}
+  - {name: cb_a, kind: int, min: 1, max: 100000, default: 11}
+  - {name: cb_b, kind: int, min: 0, max: 100000, default: 22}
+  - {name: hash, kind: int, min: 1, max: 100000, default: 33}
+  - {name: type_hash, kind: int, min: 1, max: 100000, default: 44}
+capture: ["out:mgr"]
+cases:
+  # Full table (every entry occupied): dropped.
+  - {mgr: {}, cb_a: 11, cb_b: 22, hash: 33, type_hash: 44}
+  # Entry 0 free: stored at 0.
+  - {mgr: {e0: 0}, cb_a: 11, cb_b: 22, hash: 33, type_hash: 44}
+  # Entries 0 and 1 occupied, 2 free.
+  - {mgr: {e2: 0}, cb_a: 11, cb_b: 22, hash: 33, type_hash: 44}
+  # Entry 63 free (the lowest free).
+  - {mgr: {e63: 0, e64: 0}, cb_a: 5, cb_b: 6, hash: 7, type_hash: 8}
+  # Only entry 126 free.
+  - {mgr: {e126: 0}, cb_a: 5, cb_b: 0, hash: 7, type_hash: 8}
+  # Only the last entry (127) free; the count byte (0x10B8, the byte after the table) goes up from 0.
+  - {mgr: {e127: 0, count: 0}, cb_a: 5, cb_b: 6, hash: 7, type_hash: 8}
+  # Several free: the lowest wins.
+  - {mgr: {e1: 0, e2: 0, e64: 0}, cb_a: 9, cb_b: 9, hash: 9, type_hash: 9}
+generate: {seed: 31, count: 30, edges: false}
