@@ -601,6 +601,21 @@ impl Widget {
             update_callback: None,
         }
     }
+
+    /// `0x006275B0` (a slot of the widget vtables `0xBBC824`, `0xBBC8A4`, `0xBBC994`, `0xBBCA14`, `0xBBCA94`,
+    /// `0xBBCE94`, `0xBBCF14`): the authored rect's height set from the vertical anchor `+0x70`. A bottom anchor (4)
+    /// keeps the bottom edge and moves the top to `y1 - h`; a top anchor (3) keeps the top and moves the bottom to
+    /// `y0 + h`; a centre anchor (2) stores `h * 0.5 + (y1 + y0) * 0.5` in the top edge (`[0xBBB99C]` = 0.5);
+    /// any other anchor writes nothing.
+    pub fn set_height(&mut self, h: f32) {
+        const HALF: f32 = 0.5;
+        match self.v_anchor {
+            4 => self.location[1] = self.location[3] - h,
+            3 => self.location[3] = self.location[1] + h,
+            2 => self.location[1] = h * HALF + (self.location[3] + self.location[1]) * HALF,
+            _ => {}
+        }
+    }
 }
 
 /// What the rescale core `0x00627DA0` reads, in the exe's encodings.
@@ -1492,11 +1507,37 @@ impl WidgetTree {
         self.link_for_update(handle);
     }
 
+    /// The tests in front of the link call `0x0060A1A0` (`0x00627BB7..0x00627BE7`, `0x00627D50..0x00627D82`): an
+    /// update reference held (`+0xE4`), on the draw list (vtable `+0x64`, `+0x63`), not skipped (`+0xE0`), awake
+    /// (vtable `+0x6C`, `+0x21`) and not being deactivated (`+0x64`).
+    fn qualifies_for_update(w: &Widget) -> bool {
+        w.update_refs != 0 && w.active && !w.no_update && !w.sleep && !w.deactivating
+    }
+
+    /// `0x00627D50` (the shared tail `0x00618D50`, `0x00618DFA` and `0x00618CF0` call): the deactivation byte
+    /// `+0x64` is stored and the widget is linked on the update list when it still qualifies. Returns `false` for
+    /// an unknown handle.
+    pub fn set_deactivating(&mut self, handle: u64, on: bool) -> bool {
+        let Some(w) = self.widgets.get_mut(&handle) else { return false };
+        w.deactivating = on;
+        self.link_for_update(handle);
+        true
+    }
+
+    /// `0x00627C40` (called by the delete `0x00618D50` at `0x00618DAB`): the skipped byte `+0xE0` is set. The
+    /// tests the exe runs behind the store read it back as set, so no link follows. Returns `false` for an
+    /// unknown handle.
+    pub fn mark_skipped(&mut self, handle: u64) -> bool {
+        let Some(w) = self.widgets.get_mut(&handle) else { return false };
+        w.no_update = true;
+        true
+    }
+
     /// `0x0060A1A0` behind its tests (`0x00627BB0`): link the widget on the update list (the staging list
     /// during a pass) when it qualifies and is not on it.
     fn link_for_update(&mut self, handle: u64) {
         let Some(w) = self.widgets.get_mut(&handle) else { return };
-        if w.update_refs != 0 && w.active && !w.no_update && !w.sleep && !w.deactivating && !w.on_update_list {
+        if Self::qualifies_for_update(w) && !w.on_update_list {
             w.on_update_list = true;
             if self.in_update_pass {
                 self.update_staging.push(handle);
