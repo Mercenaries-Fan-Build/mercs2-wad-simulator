@@ -1,0 +1,36 @@
+name: the cue hash index lookup, 0x83C760 (FUN_0083c760, sounddb::HashIndex::find)
+function: 0x0083c760
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Stack argument [esp+4] = the index object's address (`index`, 0x00DF0100: a global object at that address).
+# Key in edi. Object: +0x0 int count (signed; JG: a count of zero or less finds nothing); +0x8 the values table address
+#   (u16 per slot, 0x00DF0200); +0xC the keys table address (u32 per slot, 0x00DF0300).
+# Search (PROVEN, disassembly): key 0 -> not found. mask = count-1; i = key & mask; probe: if keys[i] == 0 -> not found;
+#   if keys[i] == key -> found at i; else i = (i+1) & mask.
+# Returns eax = values + 2*i (the slot's cue index word) when found, else object + 0x10 (0x00DF0110).
+# The three globals are not arguments: the test reads them from the `mem:` captures, which the search does not write.
+# Explicit cases only: a full table with an absent key loops in the exe (the harness's `limit`), so no such row is listed.
+args:
+  - {name: index, kind: int, default: 0x00DF0100}
+  - {name: obj, kind: global, address: 0x00DF0100, size: 0x20, fields: [{name: count, offset: 0x0, kind: int, default: 0}, {name: values, offset: 0x8, kind: int, default: 0x00DF0200}, {name: keys, offset: 0xC, kind: int, default: 0x00DF0300}]}
+  - {name: table, kind: global, address: 0x00DF0200, size: 0x10, fields: [{name: v0, offset: 0x0, kind: u16, default: 0}, {name: v1, offset: 0x2, kind: u16, default: 0}, {name: v2, offset: 0x4, kind: u16, default: 0}, {name: v3, offset: 0x6, kind: u16, default: 0}, {name: v4, offset: 0x8, kind: u16, default: 0}, {name: v5, offset: 0xA, kind: u16, default: 0}, {name: v6, offset: 0xC, kind: u16, default: 0}, {name: v7, offset: 0xE, kind: u16, default: 0}]}
+  - {name: slots, kind: global, address: 0x00DF0300, size: 0x20, fields: [{name: k0, offset: 0x0, kind: int, default: 0}, {name: k1, offset: 0x4, kind: int, default: 0}, {name: k2, offset: 0x8, kind: int, default: 0}, {name: k3, offset: 0xC, kind: int, default: 0}, {name: k4, offset: 0x10, kind: int, default: 0}, {name: k5, offset: 0x14, kind: int, default: 0}, {name: k6, offset: 0x18, kind: int, default: 0}, {name: k7, offset: 0x1C, kind: int, default: 0}]}
+  - {name: key, kind: int, reg: edi}
+capture: ["eax", "mem:0x00DF0100:32", "mem:0x00DF0200:16", "mem:0x00DF0300:32"]
+cases:
+  - {obj: {count: 0}, key: 5}
+  - {obj: {count: 0}, key: 0}
+  - {obj: {count: 0xFFFFFFFF}, key: 5}
+  - {obj: {count: 4}, table: {v1: 7}, slots: {k1: 5}, key: 5}
+  - {obj: {count: 4}, table: {v1: 7, v2: 11}, slots: {k1: 9, k2: 5}, key: 5}
+  - {obj: {count: 4}, table: {v1: 1}, slots: {k1: 9}, key: 5}
+  - {obj: {count: 4}, table: {v0: 20, v3: 30}, slots: {k0: 7, k3: 3}, key: 7}
+  - {obj: {count: 4}, table: {v1: 7}, slots: {k1: 5}, key: 0}
+  - {obj: {count: 8}, table: {v3: 9}, slots: {k3: 3}, key: 3}
+  - {obj: {count: 8}, table: {v3: 9}, slots: {k3: 3}, key: 11}
+  - {obj: {count: 1}, table: {v0: 2}, slots: {k0: 5}, key: 5}
+  - {obj: {count: 4}, table: {v3: 1}, slots: {k3: 0xFFFFFFFF}, key: 0xFFFFFFFF}
+  - {obj: {count: 2}, table: {v0: 4, v1: 6}, slots: {k0: 2, k1: 3}, key: 3}
+  - {obj: {count: 2}, table: {v0: 4, v1: 6}, slots: {k0: 2, k1: 3}, key: 2}
+generate: {seed: 1, count: 0, edges: false}
