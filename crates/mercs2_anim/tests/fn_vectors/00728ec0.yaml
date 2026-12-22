@@ -1,0 +1,114 @@
+name: "FxPlayer update, the state machine, 0x728EC0 (FUN_00728EC0, port FxPlayer::update)"
+function: 0x00728ec0
+convention: stdcall
+pops: 16
+# Only SSE except the x87 FABS inside 0x401750 (exact on any control word); the caller 0x7278f0 runs on the main thread.
+fpu_cw: 0x027F
+# Reads (stack): [esp+4] = player, [esp+8] = f32 anim time (negative: follow the clock), [esp+0xC] = f64 clock.
+# Player: +8 actor, +0xC / +0x10 names, +0x14 anim, +0x18 f64 start, +0x20 / +0x28 f64 (Stop resets), +0x30 f32 anim time,
+#   +0x34 f32 lead-in, +0x38 started, +0x39 looping, +0x3A flag3a, +0x3C state. Returns eax = the state or 1.
+# Actor: +0x34 = 0 and +0x18 = 0 (the two node loops run zero times), +0x44 = -1 (no time-node group): the three graph blocks
+#   0x728EE0..0x7290E4, 0x7290EA..0x72919C are not ported and do nothing here. Anim: +0x14 = 0 curves (nothing evaluated),
+#   +0x30 = 0 bone weights, +0x18 start and +0x1C end as f32.
+# Globals poked: 0x17CF0E0 holds E = 0x17CF100 (the null name's handle), [E] = T = 0x17CF120, [T+4] = 16 (its reference
+#   count; the exe's own value at run time is a heap pointer, 0x1FFF1030 in the mid-mission dump, with a count above 1). Stop's
+#   name assignment (0x728160, run as it is) then stores E at player+0xC and +0x10.
+# Branches and the cases that reach them (explicit cases below, each commented with its branch; the generated cases add
+# every combination of states 0..5 and -1, the flags and the edge values of every float):
+#   early exit: actor null, anim null.   state 0 -> 2.   state 1: looping 0 returns 1, looping 1 returns 2.   state 3 -> 4.
+#   state 4 and any other (5, -1): unchanged.
+#   state 2: start unset (|start + 2^31| < 2^-23: only the exact -2^31 is, a double there is 2^-22 or more apart) with the
+#     anim start < 0 and flag3a 0 (lead-in = |start|), flag3a 1, anim start >= 0; start set; start NaN.
+#     clock mode (anim time < 0) and explicit mode (>= 0), NaN anim time; in range and past the end; past the end in clock
+#     mode with looping 0 (Stop) and 1 (state 3); the first non-negative time returns 1; already started returns the state.
+poke:
+  - {address: 0x017CF0E0, bytes: "00f17c01"}
+  - {address: 0x017CF100, bytes: "20f17c01"}
+  - {address: 0x017CF124, bytes: "10000000"}
+args:
+  - name: self
+    kind: inout
+    size: 64
+    fields:
+      - {name: actor, offset: 8, kind: ptr, to: actor}
+      - {name: gname, offset: 12, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: aname, offset: 16, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: anim, offset: 20, kind: ptr, to: anim}
+      - {name: start, offset: 24, kind: f64, min: -10, max: 50, default: -2147483648.0}
+      - {name: t20, offset: 32, kind: f64, min: -5, max: 5, default: 1.5, edges: none}
+      - {name: t28, offset: 40, kind: f64, min: -5, max: 5, default: -2.5, edges: none}
+      - {name: atime, offset: 48, kind: f32, min: -5, max: 5, default: 0.25, edges: none}
+      - {name: lead, offset: 52, kind: f32, min: 0, max: 5, default: 0.0, edges: none}
+      - {name: started, offset: 56, kind: u8, min: 0, max: 1, default: 0}
+      - {name: looping, offset: 57, kind: u8, min: 0, max: 1, default: 0}
+      - {name: flag3a, offset: 58, kind: u8, min: 0, max: 1, default: 0}
+      - {name: state, offset: 60, kind: int, min: -1, max: 6, default: 2, edges: bounded}
+  - {name: anim_time, kind: f32, min: -3, max: 6, default: -1.0}
+  - {name: clock, kind: f64, min: 0, max: 100, default: 10.0}
+  - name: actor
+    kind: heap
+    size: 80
+    fields:
+      - {name: nodes, offset: 24, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: n2, offset: 52, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: group, offset: 68, kind: int, min: -1, max: -1, default: -1, edges: none}
+  - name: anim
+    kind: heap
+    size: 64
+    fields:
+      - {name: curves, offset: 20, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: astart, offset: 24, kind: f32, min: -4, max: 4, default: -1.0, edges: none}
+      - {name: aend, offset: 28, kind: f32, min: 0.5, max: 8, default: 2.0, edges: none}
+      - {name: weights, offset: 48, kind: int, min: 0, max: 0, default: 0, edges: none}
+capture: [eax, "out:self"]
+cases:
+  # 0, 1: early exits, state 2 and a clock-mode time
+  - {actor: null}
+  - {anim: null}
+  # 2: state 0
+  - {self: {state: 0}}
+  # 3, 4: state 1 (looping 0 sets started and returns 1; looping 1 returns 2)
+  - {self: {state: 1, looping: 0}}
+  - {self: {state: 1, looping: 1}}
+  # 5: state 3
+  - {self: {state: 3}}
+  # 6, 7, 8: state 4, 5, -1 (other values come back unchanged)
+  - {self: {state: 4}}
+  - {self: {state: 5}}
+  - {self: {state: -1}}
+  # 9: state 2, start unset, anim starts before 0, clock mode: lead-in = 1, start = clock
+  - {self: {state: 2}, anim_time: -1.0}
+  # 10: the same with flag3a set: lead-in 0
+  - {self: {state: 2, flag3a: 1}, anim_time: -1.0}
+  # 11: anim start >= 0
+  - {self: {state: 2}, anim: {astart: 0.5}, anim_time: -1.0}
+  # the doubles next to -2^31 (outside the band: not unset)
+  - {self: {state: 2, start: "0xC1DFFFFFFFFFFFFF"}, anim_time: -1.0}
+  - {self: {state: 2, start: "0xC1E0000000000001"}, anim_time: -1.0}
+  # 14: start NaN
+  - {self: {state: 2, start: "nan"}, anim_time: -1.0}
+  # 15: start set (5.0), clock mode, time = (10 - 5) - 0
+  - {self: {state: 2, start: 5.0}, anim_time: -1.0}
+  # 16: explicit time 0.5, start unset: lead-in 1, start = clock - 0.5 - 1; first non-negative time returns 1
+  - {self: {state: 2}, anim_time: 0.5}
+  # 17: explicit time with start set and a lead-in
+  - {self: {state: 2, start: 5.0, lead: 0.75}, anim_time: 1.5}
+  # 18: NaN anim time
+  - {self: {state: 2, start: 5.0}, anim_time: "nan"}
+  # 19: explicit time past the end (end 2.0): nothing stops
+  - {self: {state: 2, start: 5.0}, anim_time: 4.0}
+  # 20: clock mode past the end, not looping: Stop (names become the null name), returns 4
+  - {self: {state: 2, start: 0.0, gname: 0x017CF100, aname: 0x017CF100}, clock: 50.0, anim_time: -1.0}
+  # 21: looping: state 3, then the first non-negative time returns 1
+  - {self: {state: 2, start: 0.0, looping: 1}, clock: 50.0, anim_time: -1.0}
+  # 22: already started
+  - {self: {state: 2, start: 5.0, started: 1}, anim_time: 1.5}
+  # 23: clock mode, in range, started, time >= 0 (anim time 3 s after start 7, clock 10, end 8)
+  - {self: {state: 2, start: 7.0, started: 1}, anim: {aend: 8.0}, anim_time: -1.0}
+  # 24: clock mode in range, not started: first non-negative time returns 1
+  - {self: {state: 2, start: 7.0}, anim: {aend: 8.0}, anim_time: -1.0}
+  # 25: infinite clock (start - clock is inf - inf on a set start: the invalid-operation NaN)
+  - {self: {state: 2, start: "inf"}, clock: "inf", anim_time: -1.0}
+  - {self: {state: 2, start: 5.0}, clock: "inf", anim_time: -1.0}
+  - {self: {state: 2, start: 5.0}, clock: "-inf", anim_time: 1.0}
+generate: {seed: 11, count: 400, edges: true}
