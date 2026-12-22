@@ -145,6 +145,11 @@ pub struct Agent2Record {
 }
 
 /// The dispatcher's agent2 records 0..=46 (every type the table names, and #10, which it does not).
+///
+/// Four of the registration's record fillers are these rows as code: `0x8AEB70` writes the row whose create is
+/// `0x8AEB20` (words 0..3, and `+0x10` / `+0x11` = 1, 1), `0x8B27A0` the row of create `0x8B2000` (words 0..3),
+/// `0x8B8E00` the row of create `0x8B7870` (words 0..3, `+0x10` / `+0x11` = 0, 0) and `0x8B8E30` the row of create
+/// `0x8B7920` (words 0..3, `+0x10` / `+0x11` = 1, 0).
 pub const AGENT2_RECORDS: [Agent2Record; 47] = [
     Agent2Record { create: 0x8D2240, get_penetrations: 0x8D2220, get_closest_points: 0x8D2210, linear_cast: 0x8D2230, flags: 0x00000100 },
     Agent2Record { create: 0x8C09C0, get_penetrations: 0x8C0B40, get_closest_points: 0x8C0B80, linear_cast: 0x8C0BC0, flags: 0x00000101 },
