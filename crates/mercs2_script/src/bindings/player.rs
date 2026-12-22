@@ -698,9 +698,19 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // CHARACTER handle out of a named table.
     // ---------------------------------------------------------------------------------------
     let h = host.clone();
-    b.real("SetVehicleDisguise", lua.create_function(move |_, on: Option<bool>| {
-        wm(&h, (), |w| w.set_vehicle_disguise_gate(on.unwrap_or(true)));
-        Ok(())
+    // `0x005E00B0`: the boolean reader `0x0059F6D0` at index 1. No argument (`0x005E00D7..0x005E00ED`) or one it does not
+    // read (neither nil nor boolean) leaves the gate and answers one nil; a nil or a boolean is stored (`0x005E0100`,
+    // nil reads false) and answers true (`0x005E0112`).
+    b.real("SetVehicleDisguise", lua.create_function(move |_, args: MultiValue| {
+        let on = match args.get(0) {
+            _ if args.is_empty() => None,
+            Value::Nil => Some(false),
+            Value::Boolean(b) => Some(b),
+            _ => None,
+        };
+        let Some(on) = on else { return Ok(MultiValue::from_vec(vec![Value::Nil])) };
+        wm(&h, (), |w| w.set_vehicle_disguise_gate(on));
+        Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
     })?)?;
     let h = host.clone();
     // Zero arguments, and the result must be a real boolean — `wiftutorialvehicledisguise.lua:26`
@@ -709,29 +719,48 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     let h = host.clone();
     let cbs_vd = cbs.clone();
     // ⚠ A NAMED TABLE: `{Player = uCharacter, Callback = fn, Remove = bool}`.
+    // `0x005E02A0`: no table, no `Player` key or a player that does not resolve answers no value. `Remove` clears the
+    // stored callback (`+0x430` / `+0x434`, `0x005E0389`) and answers no value. Otherwise a `Callback` is required (none:
+    // no value, nothing stored); bit 3 of `+0x438` := `AutoRemove`, the callback is stored, and the answer is true.
     b.real("VehicleDisguise", lua.create_function(move |_, t: Option<Table>| {
-        let Some(t) = t else { return Ok(()) };
+        let none = MultiValue::new();
+        let Some(t) = t else { return Ok(none) };
         let character = table_player_key(&t);
+        let slot = if character == 0 { None } else { wr(&h, None, |w| w.roster.by_character(character).map(|p| p.slot)) };
+        let Some(slot) = slot else { return Ok(none) };
         let remove = t.get::<Option<bool>>("Remove").ok().flatten().unwrap_or(false);
-        if let Ok(Some(f)) = t.get::<Option<Function>>("Callback") {
-            let slot = wr(&h, None, |w| w.roster.by_character(character).map(|p| p.slot));
-            if let Some(slot) = slot {
-                register_callback(&h, &cbs_vd, CallbackSlot::DisguiseChanged(slot), f, Vec::new());
-            }
+        if remove {
+            wm(&h, (), |w| {
+                w.callbacks.unbind(CallbackSlot::DisguiseChanged(slot));
+            });
+            return Ok(none);
         }
+        let Ok(Some(f)) = t.get::<Option<Function>>("Callback") else { return Ok(none) };
+        let auto_remove = t.get::<Option<bool>>("AutoRemove").ok().flatten().unwrap_or(false);
         wm(&h, (), |w| {
-            let mut cb = std::mem::take(&mut w.callbacks);
-            mercs2_player::disguise::apply(&mut w.roster, DisguiseRequest { character, remove }, 0, &mut cb);
-            w.callbacks = cb;
+            mercs2_player::disguise::apply(&mut w.roster, DisguiseRequest { character, remove: false, auto_remove });
         });
-        Ok(())
+        register_callback(&h, &cbs_vd, CallbackSlot::DisguiseChanged(slot), f, Vec::new());
+        println!("[unported] 0x005E041B VehicleDisguise: the callback stored at the player's +0x430/+0x434 is called by exe code this port has not located; it is stored and never called");
+        Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
     })?)?;
     let h = host.clone();
     // ⚠ Also a named table, and the result is consumed as `tostring(...) == "true"`, so it must be a
     // BOOLEAN — pushing `0` (the previous body) stringifies to "0" and kills both branches.
+    // `0x005E0470`: a player that does not resolve answers no value. A resolved one answers two values: a boolean
+    // (`0x006ABC30` through `0x004B86E0`) and a number (`0x006ABC50` through `0x004B29C0`). The number comes from the
+    // object row of the character's guid through `0x00588350` (a SecuROM slot body) and is not ported: only the boolean
+    // is answered.
     b.real("GetVehicleDisguiseState", lua.create_function(move |_, t: Option<Table>| {
         let character = t.map(|t| table_player_key(&t)).unwrap_or(0);
-        Ok(wr(&h, false, |w| w.roster.by_character(character).map(mercs2_player::disguise::state).unwrap_or(false)))
+        let state = if character == 0 {
+            None
+        } else {
+            wr(&h, None, |w| w.roster.by_character(character).map(|p| mercs2_player::disguise::state(p, w.vehicle_disguise_gate())))
+        };
+        let Some(state) = state else { return Ok(MultiValue::new()) };
+        println!("[unported] 0x006ABC50 GetVehicleDisguiseState: the second value (a number from the object row of the character's guid, 0x00588350) is not answered");
+        Ok(MultiValue::from_vec(vec![Value::Boolean(state)]))
     })?)?;
 
     // ---------------------------------------------------------------------------------------
