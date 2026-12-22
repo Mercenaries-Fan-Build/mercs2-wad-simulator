@@ -33,15 +33,12 @@
 //!
 //! ## The state's type
 //!
-//! `GetVehicleDisguiseState` sums two sub-queries off `player+0x3A8`
-//! (`FUN_006ABC30`/`FUN_006ABC50` → `FUN_004B86E0`/`FUN_004B29C0`) into what the map calls an integer.
-//! Those sub-queries were **not read**, and the only shipped consumer `tostring()`s the result against
-//! `"true"`/`"false"` (`wiftutorialvehicledisguise.lua:37,41`) — so a **boolean** is what actually
-//! satisfies the contract. Pushing `0` (what an earlier revision did) stringifies to `"0"` and both
-//! branches go dead.
+//! `GetVehicleDisguiseState` (`0x005E0470`) returns **two Lua values** (the sum of the two push counts at
+//! `0x005E0551`): a boolean from `FUN_006ABC30` through `FUN_004B86E0` — the global gate and bit 1 of `+0x438`, and
+//! a number from `FUN_006ABC50` through `FUN_004B29C0`. The first is what `tostring(state) == "true"`
+//! (`wiftutorialvehicledisguise.lua:37,41`) reads. A player that does not resolve answers no value.
 // CONFIRM-LIVE: bp at 0x005E0527 to read the real return, which also closes FUN_006CDB70's M→H.
 
-use crate::callbacks::{CallbackArg, CallbackRegistry, CallbackSlot};
 use crate::object::PlayerObject;
 
 /// The parsed `{Player = …, Callback = …, Remove = …}` table `Player.VehicleDisguise` takes.
@@ -54,41 +51,33 @@ pub struct DisguiseRequest {
     pub character: u64,
     /// Whether `Remove = true` was set (the teardown call at `wiftutorialvehicledisguise.lua:97`).
     pub remove: bool,
+    /// The `AutoRemove = ` key (a boolean, false when absent): stored in bit 3 of `+0x438`.
+    pub auto_remove: bool,
 }
 
-/// Apply a [`DisguiseRequest`] to the player possessing `request.character`.
+/// Apply a [`DisguiseRequest`] to the player possessing `request.character`: `FUN_005E02A0`.
 ///
-/// Returns whether a player was found — a miss must push nil and **not** raise, per the map's note that
-/// `FUN_004B2A50` is `push nil; return 1` and shipped scripts rely on `if ... then`.
+/// Returns the slot of the player found, `None` for a miss (the exe answers no value then: `0x005E02A0` returns 0).
 ///
-/// Fires [`CallbackSlot::DisguiseChanged`] on an actual state change, with the shipped contract
-/// `(playerGuid, nDisguiseState, uFaction)`.
-pub fn apply(
-    roster: &mut crate::roster::PlayerRoster,
-    request: DisguiseRequest,
-    faction: u64,
-    callbacks: &mut CallbackRegistry,
-) -> bool {
-    let Some(p) = roster.by_character_mut(request.character) else { return false };
-    let before = p.disguise.flag_bit3;
-    // `FUN_005E02A0` toggles bit 3 of `+0x438`: `^= (v << 3 ^ cur) & 8`.
-    p.disguise.flag_bit3 = !request.remove;
-    let (slot, guid, after) = (p.slot, p.guid, p.disguise.flag_bit3);
-
-    if after != before {
-        callbacks.fire(
-            CallbackSlot::DisguiseChanged(slot),
-            vec![CallbackArg::Guid(guid), CallbackArg::Bool(after), CallbackArg::Guid(faction)],
-        );
+/// `Remove` clears the stored callback pair `+0x430` / `+0x434` and nothing else (`0x005E0389`); the caller unbinds
+/// [`crate::callbacks::CallbackSlot::DisguiseChanged`] for it. Without `Remove`, `+0x438` bit 3 is **set** to `AutoRemove`
+/// (`0x005E040F..0x005E0424`: `add cl,cl` x3, `xor`, `and 8`, `xor`) and the callback pair is stored
+/// (`0x005E041B`, `0x005E0431`; the caller binds it). Nothing is called here: the exe's reader of the stored pair is
+/// not ported, so [`crate::callbacks::CallbackSlot::DisguiseChanged`] is never fired by this crate.
+pub fn apply(roster: &mut crate::roster::PlayerRoster, request: DisguiseRequest) -> Option<u8> {
+    let p = roster.by_character_mut(request.character)?;
+    if !request.remove {
+        p.disguise.flag_bit3 = request.auto_remove;
     }
-    true
+    Some(p.slot)
 }
 
-/// `Player.GetVehicleDisguiseState({Player = uChar})` — the per-player disguise state.
-///
-/// Returns a **boolean**, not the integer the map's prose suggests; see the module docs.
-pub fn state(p: &PlayerObject) -> bool {
-    p.disguise.flag_bit3
+/// `Player.GetVehicleDisguiseState({Player = uChar})` — the first value it answers: `FUN_006ABC30` (`0x006ABC30`) is
+/// the global gate `[0x01176106]` and `+0x438` bit 1 (`[+0x3A8 object + 0x90]`, `0x006ABC39`), pushed as a boolean by
+/// `0x004B86E0`. The second value (`FUN_006ABC50` into `0x004B29C0`, a number from the object row of the character's
+/// guid through `0x00588350`) is not ported: the binding says so.
+pub fn state(p: &PlayerObject, gate: bool) -> bool {
+    gate && p.disguise.flag_bit1
 }
 
 #[cfg(test)]
@@ -108,63 +97,48 @@ mod tests {
     #[test]
     fn the_request_resolves_through_a_character_handle() {
         let mut r = possessed(0xC0FFEE);
-        let mut cbs = CallbackRegistry::default();
         let player_guid = r.get(0).unwrap().guid;
 
-        assert!(
-            apply(&mut r, DisguiseRequest { character: 0xC0FFEE, remove: false }, 0, &mut cbs),
-            "a character handle resolves"
-        );
-        assert!(
-            !apply(&mut r, DisguiseRequest { character: player_guid, remove: false }, 0, &mut cbs),
+        assert_eq!(apply(&mut r, DisguiseRequest { character: 0xC0FFEE, ..Default::default() }), Some(0), "a character handle resolves");
+        assert_eq!(
+            apply(&mut r, DisguiseRequest { character: player_guid, ..Default::default() }),
+            None,
             "a PLAYER handle must not resolve — typing these as player handles fails silently"
         );
     }
 
-    /// A miss is `false`, never a panic, so the binding can push nil and keep `if ... then` working.
+    /// A miss is `None`, never a panic, so the binding answers no value.
     #[test]
     fn an_unresolvable_character_is_a_miss_not_a_panic() {
         let mut r = PlayerRoster::single_player(0x4000_0001);
-        let mut cbs = CallbackRegistry::default();
-        assert!(!apply(&mut r, DisguiseRequest { character: 0xBAD, remove: false }, 0, &mut cbs));
+        assert_eq!(apply(&mut r, DisguiseRequest { character: 0xBAD, ..Default::default() }), None);
     }
 
-    /// Apply then `Remove = true` round-trips, and the state reads back as a **boolean** — the shape
-    /// `tostring(...) == "true"` at `wiftutorialvehicledisguise.lua:37` actually needs.
+    /// READ from `0x005E02A0`, not run against the exe: bit 3 of `+0x438` is set to `AutoRemove` when there is no
+    /// `Remove` (the tutorial's call, with a Callback only, leaves it 0) and `Remove` leaves it alone.
     #[test]
-    fn disguise_round_trips_and_reads_back_as_a_boolean() {
+    fn bit3_is_set_to_auto_remove_and_remove_leaves_it() {
         let mut r = possessed(0xC0FFEE);
-        let mut cbs = CallbackRegistry::default();
-
-        assert!(!state(r.get(0).unwrap()), "starts undisguised");
-        apply(&mut r, DisguiseRequest { character: 0xC0FFEE, remove: false }, 0, &mut cbs);
-        assert!(state(r.get(0).unwrap()), "the setter is observable by the getter");
-
-        apply(&mut r, DisguiseRequest { character: 0xC0FFEE, remove: true }, 0, &mut cbs);
-        assert!(!state(r.get(0).unwrap()), "Remove = true clears it");
+        let on = DisguiseRequest { character: 0xC0FFEE, remove: false, auto_remove: true };
+        apply(&mut r, DisguiseRequest { auto_remove: false, ..on });
+        assert!(!r.get(0).unwrap().disguise.flag_bit3, "the tutorial's Callback-only call gives bit 3 = 0");
+        apply(&mut r, on);
+        assert!(r.get(0).unwrap().disguise.flag_bit3, "AutoRemove = true sets it");
+        apply(&mut r, DisguiseRequest { auto_remove: false, ..on });
+        assert!(!r.get(0).unwrap().disguise.flag_bit3, "a set, not a toggle: AutoRemove = false clears it");
+        apply(&mut r, on);
+        apply(&mut r, DisguiseRequest { remove: true, ..on });
+        assert!(r.get(0).unwrap().disguise.flag_bit3, "Remove touches the callback pair only");
     }
 
-    /// The callback fires on a change, carrying the shipped three-argument contract, and does **not**
-    /// fire when the state is unchanged.
+    /// READ from `0x006ABC30` (`0x006ABC37`, `0x006ABC39`): the first value is the gate and bit 1 of `+0x438`, never bit 3.
     #[test]
-    fn the_disguise_callback_carries_the_shipped_contract() {
+    fn state_is_the_gate_and_bit1_not_bit3() {
         let mut r = possessed(0xC0FFEE);
-        let mut cbs = CallbackRegistry::default();
-        let id = cbs.mint();
-        cbs.bind(CallbackSlot::DisguiseChanged(0), id);
-        let player_guid = r.get(0).unwrap().guid;
-
-        apply(&mut r, DisguiseRequest { character: 0xC0FFEE, remove: false }, 0x7, &mut cbs);
-        let fires = cbs.take_fires();
-        assert_eq!(fires.len(), 1);
-        assert_eq!(
-            fires[0].args,
-            vec![CallbackArg::Guid(player_guid), CallbackArg::Bool(true), CallbackArg::Guid(0x7)],
-            "DisguiseChangedCallback(playerGuid, nDisguiseState, uFaction)"
-        );
-
-        // Re-applying the same state is not a change.
-        apply(&mut r, DisguiseRequest { character: 0xC0FFEE, remove: false }, 0x7, &mut cbs);
-        assert!(cbs.take_fires().is_empty(), "no change, no callback");
+        r.get_mut(0).unwrap().disguise.flag_bit3 = true;
+        assert!(!state(r.get(0).unwrap(), true), "bit 3 is not read");
+        r.get_mut(0).unwrap().disguise.flag_bit1 = true;
+        assert!(state(r.get(0).unwrap(), true));
+        assert!(!state(r.get(0).unwrap(), false), "the gate off answers false");
     }
 }
