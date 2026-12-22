@@ -1,0 +1,22 @@
+name: "0x847450 (ecx = SDK object, eax = user, stack: arg1, arg2): sends a request with a callback block"
+function: 0x00847450
+convention: stdcall
+fpu_cw: 0x027F
+imports: auto
+# Entry: ecx = object S (0x017D0000, vtable 0x017D0100), eax = user, [esp+4] = arg1, [esp+8] = arg2; ret 8.
+# Builds on its stack {+0 = 0x9C3720, +4 = user, +8 = arg2, +0xC.. = 0}, calls S slot 8 (stub s08) with ecx = S and the stack
+#   arg1, &block, 0, 0x2710. Straight-line; the generated cases vary user, arg1, arg2 over their edges.
+stubs:
+  - {name: s08, convention: thiscall, args: [{name: this}, {name: a1}, {name: blk, bytes: 24}, {name: z}, {name: t}], returns: 0}
+args:
+  - {name: obj, kind: int, reg: ecx, min: 0x017D0000, max: 0x017D0000, edges: bounded, default: 0x017D0000}
+  - {name: user, kind: int, reg: eax}
+  - {name: arg1, kind: int}
+  - {name: arg2, kind: int}
+  - {name: obj_s, kind: global, address: 0x017D0000, size: 0x10, fields: [{name: vt, offset: 0, kind: int, min: 0x017D0100, max: 0x017D0100, edges: bounded, default: 0x017D0100}]}
+  - {name: vt_s, kind: global, address: 0x017D0100, size: 0x60, fields: [{name: v08, offset: 8, kind: stub, to: s08}]}
+capture: [calls]
+cases:
+  - {user: 0, arg1: 0, arg2: 0}
+  - {user: 0xFFFFFFFF, arg1: 0xFFFFFFFF, arg2: 0xFFFFFFFF}
+generate: {seed: 0x847450, count: 12, edges: true}
