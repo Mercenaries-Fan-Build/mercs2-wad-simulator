@@ -1513,7 +1513,8 @@ mod fn_vectors {
 
     /// `0x948870` (`convex_vertices`), the refusal path only. The exe refuses when its mass is not above 0 (`fcomp` of 0
     /// with the mass, `test ah, 1`, `jnz 0x948889` at 0x948875..0x94887E): it returns EAX = 1 and writes nothing to
-    /// `out`. The port returns `None`. The rows whose mass is above 0 end `left` at the allocator (`import:allocator`)
+    /// `out` (the path 0x948870..0x948888 holds no store; `sub esp, 0x40` only moves the stack pointer, and the points
+    /// buffer is never written). The port returns `None`. The rows whose mass is above 0 end `left` at the allocator (`import:allocator`)
     /// and are not compared here: the 103 returned rows must be exactly the refusals, each compared on EAX, on the
     /// untouched `out` and on the port's `None`.
     #[test]
