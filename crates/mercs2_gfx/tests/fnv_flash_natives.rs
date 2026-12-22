@@ -139,6 +139,18 @@ fn fn_0078b760_compares_two_numbers() {
 }
 
 #[test]
+fn fn_0078b710_reads_a_whole_number() {
+    let v = load(include_str!("fn_vectors/0078b710.vec"), "0x0078b710");
+    for c in &v.cases {
+        let bytes = &c.inputs[0];
+        let end = bytes.iter().position(|b| *b == 0).expect("a terminated string");
+        let text = std::str::from_utf8(&bytes[..end]).expect("ascii");
+        let exe = (c.output_u32(0) & 0xFF != 0).then(|| double(&c.outputs[1], 0).to_bits());
+        assert_eq!(exe, natives::whole_number(text).map(f64::to_bits), "case {}: {text:?}", c.index);
+    }
+}
+
+#[test]
 fn fn_0078ee90_sorts_in_the_exes_order() {
     const SLOTS: usize = 24;
     let v = load(include_str!("fn_vectors/0078ee90.vec"), "0x0078ee90");
@@ -153,7 +165,8 @@ fn fn_0078ee90_sorts_in_the_exes_order() {
         let first = *pointers.iter().min().expect("pointers");
         let exe: Vec<usize> = pointers.iter().map(|at| ((at - first) / 16) as usize).collect();
         let mut port: Vec<usize> = (0..SLOTS).collect();
-        natives::quick_sort(&mut port[..n], |a, b| Ok(natives::compare(&mut p, &values[*a], &values[*b], options)? < 0)).expect("sort");
+        let done = natives::quick_sort(&mut port[..n], |a, b| Ok(natives::compare(&mut p, &values[*a], &values[*b], options)? < 0)).expect("sort");
+        assert!(done, "case {}: the sort stays in the array", c.index);
         assert_eq!(exe, port, "case {}: {n} elements", c.index);
     }
 }
@@ -221,6 +234,18 @@ fn scripts_reach_the_four_built_ins() {
     assert_eq!(text(&mut p, "asNumbers"), "1,9,10");
     assert!(matches!(p.get_variable("after").expect("after"), Value::Undefined));
     assert!(p.missing.is_empty(), "missing: {:?}", p.missing);
+}
+
+#[test]
+fn an_elements_failing_to_string_stops_the_sort() {
+    fn fails(_: &mut Player, _: &Value, _: &[Value]) -> Result<Value, String> {
+        Err("toString failed".into())
+    }
+    let mut p = player();
+    let element = p.new_object();
+    element.set("toString", p.native(fails));
+    let array = p.new_array(vec![Value::Object(element.clone()), Value::Object(element)]);
+    assert_eq!(natives::array_sort(&mut p, &array, &[]).expect_err("the script's error"), "toString failed");
 }
 
 #[test]
