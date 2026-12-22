@@ -1,0 +1,21 @@
+# 0x006A1650: eax = the player record, xmm1 = dt. Reads and writes [eax+0x194]; answers in xmm0.
+# Branches: t < 0.3 (dt 0.1, clock 0), 0.3 <= t < 0.6 (dt 0.4), t >= 0.6 (dt 0.7), NaN (dt nan); the constants' neighbours.
+function: 0x006a1650
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: dt, kind: f32, reg: xmm1, min: -1, max: 1}
+  - {name: player, kind: inout, size: 0x198, reg: eax, fields: [{name: pulse, offset: 0x194, kind: f32, min: -1, max: 1}]}
+capture: [xmm0_lo32, "out:player"]
+cases:
+  - {dt: 0.1}
+  - {dt: 0.4}
+  - {dt: 0.7}
+  - {dt: "0x3e99999a"}
+  - {dt: "0x3e999999"}
+  - {dt: "0x3f19999a"}
+  - {dt: "0x3f199999"}
+  - {dt: "nan"}
+  - {dt: 0.25, player: {pulse: 0.25}}
+  - {dt: 0.3, player: {pulse: -0.5}}
+generate: {seed: 7, count: 100, edges: true}
