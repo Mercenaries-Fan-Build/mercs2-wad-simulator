@@ -965,4 +965,95 @@ mod fn_vectors {
             assert_eq!(outb[0x40..], inb[0x40..], "case {} bytes after the rotor", c.index);
         }
     }
+
+    /// `0x453670`, `HeliActor::check_rest(m, contacts)`. The exe reads the listener at `this+0xD8` and counts its slots
+    /// (`+0x10`..`+0x1E`) through `0x451400`, which is `HeliPointSlots::count`; it reads the link at `this+0x18`. When the
+    /// int at `link+0x28` is 1 the motion is at `ESI = link+0x10 + sign-extend(byte at link+0x20)` (`0x453684`–`0x453694`),
+    /// else at 0 (and the exe faults on it, so no returned row takes that path). Its velocities are at `ESI+0x1A0` (linear)
+    /// and `ESI+0x1B0` (angular). The exe writes `this+0xE4` only when the count is above 0, and otherwise keeps the byte.
+    /// PART ONLY: the port's `rest_check` is a `bool`, so this test compares the rest byte on the rows where its entry value
+    /// is 0 or 1. The one row whose entry byte is 200 with no contacts (the exe keeps 200; the port holds `true`) is
+    /// counted and not compared: it is the open difference, named in the handover. All 311 returned rows run; the spec's
+    /// comments name the case that reaches each branch.
+    #[test]
+    fn fn_00453670_check_rest_byte_0_or_1() {
+        fn half(b: &[u8], off: usize) -> u16 {
+            u16::from_le_bytes([b[off], b[off + 1]])
+        }
+        fn float(b: &[u8], off: usize) -> f32 {
+            f32::from_bits(word(b, off))
+        }
+        let (v, other) = returned_cases(include_str!("../tests/fn_vectors/00453670.vec"), "0x00453670");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), other), (311, 0));
+        let mut seen = [0usize; 5];
+        let mut excluded = 0usize;
+        for c in ok {
+            let (this_in, this_out) = (&c.inputs[0], &c.outputs[0]);
+            let (listener_in, link_in) = (&c.inputs[1], &c.inputs[2]);
+            // The exe writes nothing but `this+0xE4`: the listener and the link come back as they went in.
+            assert_eq!(&c.outputs[1], listener_in, "case {} listener bytes", c.index);
+            assert_eq!(&c.outputs[2], link_in, "case {} link bytes", c.index);
+
+            let slots = HeliPointSlots(std::array::from_fn(|i| half(listener_in, 0x10 + 2 * i)));
+            let flag = word(link_in, 0x28) as i32;
+            assert_eq!(flag, 1, "case {} the flag is always 1 on a returned row", c.index);
+            let esi = 0x10 + i64::from(link_in[0x20] as i8);
+            let lin = usize::try_from(esi + 0x1A0).expect("motion inside the link");
+            let ang = usize::try_from(esi + 0x1B0).expect("motion inside the link");
+            let mut m = Motion::new([0.0; 4], [0.0, 0.0, 0.0, 1.0], 0, 0, 0);
+            m.linear_velocity = [float(link_in, lin), float(link_in, lin + 4), float(link_in, lin + 8), 0.0];
+            m.angular_velocity = [float(link_in, ang), float(link_in, ang + 4), float(link_in, ang + 8), 0.0];
+
+            let mut a = HeliActor {
+                inputs: [0.0; 4],
+                climb: 0.0,
+                rotor: 0.0,
+                spin: 0,
+                state: 0,
+                crashing: false,
+                hit: false,
+                ground_time: 0.0,
+                air_time: 0.0,
+                sway: [0.0; 2],
+                drift: [0.0; 3],
+                has_driver: false,
+                record: [0.0; 20],
+                kick_back: false,
+                sway_params: [0.0; 5],
+                hit_time: 0.0,
+                rotor_height: 0.0,
+                rest_check: this_in[0xE4] != 0,
+                flag_e5: this_in[0xE5] != 0,
+                guid: 0,
+            };
+            a.check_rest(&m, slots.count());
+            if this_in[0xE4] > 1 && slots.count() <= 0 {
+                excluded += 1;
+            } else {
+                assert_eq!(u8::from(a.rest_check), this_out[0xE4], "case {} rest byte (count {})", c.index, slots.count());
+            }
+            assert_eq!(this_out[..0xE4], this_in[..0xE4], "case {} bytes before the rest byte", c.index);
+            assert_eq!(this_out[0xE5..], this_in[0xE5..], "case {} bytes after the rest byte", c.index);
+
+            // The branches of the exe function, labelled from the same inputs (the test's own reading of the rule).
+            let lin = f64::from(m.linear_velocity[0] * m.linear_velocity[0] + m.linear_velocity[1] * m.linear_velocity[1] + m.linear_velocity[2] * m.linear_velocity[2]).sqrt();
+            let ang = f64::from(m.angular_velocity[0] * m.angular_velocity[0] + m.angular_velocity[1] * m.angular_velocity[1] + m.angular_velocity[2] * m.angular_velocity[2]).sqrt();
+            let branch = if slots.count() <= 0 {
+                if this_in[0xE4] > 1 { 4 } else { 0 }
+            } else if lin > 5.0 {
+                1
+            } else if ang > 3.0 {
+                2
+            } else {
+                3
+            };
+            seen[branch] += 1;
+        }
+        for (b, name) in ["count 0 (returns, no write)", "linear speed above 5 (flag 1)", "angular speed above 3 (flag 1)", "still (flag 0)", "count 0 with a byte other than 0 or 1"].iter().enumerate() {
+            assert!(seen[b] > 0, "branch not reached: {name}");
+        }
+        assert_eq!(excluded, seen[4], "the excluded rows are exactly the count-0 rows with a byte above 1");
+        assert_eq!(excluded, 1, "the open part is the one explicit case (byte 200)");
+    }
 }
