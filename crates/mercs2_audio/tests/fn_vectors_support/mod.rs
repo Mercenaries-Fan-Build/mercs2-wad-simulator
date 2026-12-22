@@ -48,3 +48,16 @@ pub fn quiet_if(snan: bool, bits: u32) -> u32 {
         bits
     }
 }
+
+/// The host's default NaN, against the exe's (main, 2026-12-21). An invalid operation with no NaN operand (`inf - inf`,
+/// `0 * inf`, `0 / 0`) gives `0xFFC00000` on x86 (SSE and x87 alike), which the exe runs on; this arm64 host gives
+/// `0x7FC00000` for the same Rust operation. The port's arithmetic is IEEE and is not changed for it. So a port word of
+/// `0x7FC00000` is taken as the exe's `0xFFC00000` when the exe's word is that, and only that pair: any other NaN payload,
+/// or the pair the other way round, is still a difference. Returns the port's word with that one pair mapped.
+pub fn host_default_nan(exe: u32, port: u32) -> u32 {
+    if exe == 0xFFC0_0000 && port == 0x7FC0_0000 {
+        exe
+    } else {
+        port
+    }
+}
