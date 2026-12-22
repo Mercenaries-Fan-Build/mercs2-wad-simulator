@@ -177,18 +177,35 @@ impl Voice {
 #[derive(Clone, Debug)]
 pub struct VoicePool {
     voices: Vec<Voice>,
+    /// The instance allocator whose `+0x7C` free ring hands slots out in release order (`FUN_0082D4B0` pops it,
+    /// `FUN_008345C0` pushes onto it). The ring holds a slot's index plus one: the exe's ring holds instance pointers
+    /// and returns 0 for an empty ring, so a slot id of 0 is held as 1.
+    alloc: InstanceAllocator,
 }
 
 impl VoicePool {
     /// Instance-pool size in the PC build (`PalInstanceAllocator` inits 0xA0 objects).
     pub const DEFAULT_CAPACITY: usize = 160;
 
-    /// A pool with `capacity` slots, all [`InstanceState::Free`].
+    /// A pool with `capacity` slots, all [`InstanceState::Free`]. The free ring is filled in slot order, slot 0 at the
+    /// head: `FUN_00834850` creates the instances in order and pushes each onto the `+0x7C` ring (`FUN_00834930`); that
+    /// ring's capacity is the instance count (`FUN_00833950` gives the `+0x7C` ring and `+0x106` the same argument).
     pub fn new(capacity: usize) -> VoicePool {
-        let voices = (0..capacity)
+        let voices: Vec<Voice> = (0..capacity)
             .map(|i| Voice::free(VoiceId(i as u32)))
             .collect();
-        VoicePool { voices }
+        let mut alloc = InstanceAllocator {
+            free: Ring::new(i32::try_from(capacity).unwrap_or(i32::MAX)),
+            recycled: Ring::new(0),
+            destroy_on_release: 0,
+            live: 0,
+            outstanding: 0,
+        };
+        for v in &voices {
+            alloc.release(v.id.0.wrapping_add(1), &mut |_| {});
+            alloc.live = alloc.live.wrapping_add(1);
+        }
+        VoicePool { voices, alloc }
     }
 
     /// Total slot count.
@@ -240,21 +257,21 @@ impl VoicePool {
 
     /// Acquire a voice for `req`.
     ///
-    /// 1. Reuse a [`Free`](InstanceState::Free) slot if one exists.
+    /// 1. Take the slot at the head of the free ring (`FUN_00834550`, as `FUN_0082D4B0` does): the slot that has been
+    ///    free longest. A voice goes back on the ring's tail when it is reaped ([`tick`](Self::tick)).
     /// 2. Otherwise pick the lowest-priority active voice (`get_lowest_priority`). If its priority is
     ///    **strictly less** than the request's, **steal** it (`StealWave` `FUN_00837c50`) and reuse
     ///    the slot; if not, the request is denied (a higher- or equal-priority voice already owns
     ///    every slot — the exe drops the new cue).
     pub fn acquire(&mut self, req: &VoiceRequest) -> Option<VoiceId> {
-        // 1. free slot
-        if let Some(v) = self
-            .voices
-            .iter_mut()
-            .find(|v| v.state == InstanceState::Free)
-        {
-            let id = v.id;
-            Self::start_voice(v, req);
-            return Some(id);
+        // 1. the head of the free ring
+        let popped = self.alloc.pop_free();
+        if popped != 0 {
+            if let Some(v) = self.voices.get_mut(popped.wrapping_sub(1) as usize) {
+                let id = v.id;
+                Self::start_voice(v, req);
+                return Some(id);
+            }
         }
         // 2. steal the lowest-priority voice if we outrank it
         let victim = self.get_lowest_priority()?;
@@ -310,6 +327,7 @@ impl VoicePool {
     /// end-of-wave `CheckFinished` signal come from the mixer, which flips a voice to
     /// [`Finished`](InstanceState::Finished) via [`mark_finished`](Self::mark_finished).
     pub fn tick(&mut self, dt: f32) {
+        let alloc = &mut self.alloc;
         for v in &mut self.voices {
             match v.state {
                 InstanceState::StartDelay => {
@@ -349,6 +367,8 @@ impl VoicePool {
                 }
                 InstanceState::Reaped => {
                     *v = Voice::free(v.id);
+                    // `FUN_008345C0`: the released instance goes onto the free ring's tail.
+                    alloc.release(v.id.0.wrapping_add(1), &mut |_| {});
                 }
                 InstanceState::Free | InstanceState::Paused | InstanceState::Allocated => {}
             }
@@ -394,11 +414,11 @@ pub struct Ring {
 }
 
 impl Ring {
-    /// An empty ring of `cap` slots, all zero: `FUN_00834988` after its allocation (`count`, `full`, `head`, `tail`
-    /// zero, every slot written 0). `cap` below 1 is held at 1.
+    /// An empty ring of `cap` slots, all zero: `FUN_00834988` (reached through the splice `0x834980`, which stores `cap`
+    /// at `+4`) after its allocation (`count`, `full`, `head`, `tail` zero, slots `0..cap` written 0). A `cap` of zero
+    /// or below is kept as given and writes no slots, as the exe's signed loop (`jle` at `0x8349AB`) does.
     pub fn new(cap: i32) -> Ring {
-        let cap = cap.max(1);
-        Ring { count: 0, cap, full: 0, head: 0, tail: 0, data: vec![0; cap as usize] }
+        Ring { count: 0, cap, full: 0, head: 0, tail: 0, data: vec![0; cap.max(0) as usize] }
     }
 
     /// `(i + 1) mod cap` with the signed divide the exe uses; a zero capacity (a fault in the exe) leaves `i + 1`.
