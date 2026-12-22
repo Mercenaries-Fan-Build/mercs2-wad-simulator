@@ -1,0 +1,26 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00745800
+# name: fn_00745800_sampler_destruct_nohold
+# spec_sha256: a0378712ccba0ffa83099e4a75aeac7a5d5feb2b5035fbf5803449e313dbde68
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: node:inout68,mgr:global4@0x01176630
+# captures: out:node,calls
+# cases: 2
+# imports: DeleteCriticalSection=model EnterCriticalSection=model FlsGetValue=model GetCurrentThreadId=model GetLastError=model GetTickCount=model InitializeCriticalSection=model InitializeCriticalSectionAndSpinCount=model LeaveCriticalSection=model QueryPerformanceCounter=model QueryPerformanceFrequency=model TlsGetValue=model TlsSetValue=model TryEnterCriticalSection=model memcpy=model memmove=model memset=model strlen=model strncpy=model
+# stub: 0 release at=0x00873f80 args=prio:word,asset:32,mgr:word
+# stub: 1 free at=0x0084acd0 args=p:word
+# services: thread=true qpc=0x1000 qpf=10000000 thread_id=1 tick=0
+# slots: census_sha256=584261029106b07b38b8ca786fd189cfc48739a462d20f07db27d891edf1fecb dump=chris-jacobs-mid-mission sha256=90ba9ef29c7209670b24178d949df31ff8479738fa2884bf333d998f1d2f0c49
+# stub_args: 0 release unchecked the exe's code at 0x00873f80 does not settle it: an indirect jump at 0x00873fa4: where it goes is not in the code
+# stub_args: 1 free unchecked cdecl: the caller cleans the stack, so the plain `ret` of the function at 0x0084acd0 does not say how many arguments its callers push
+# via: 1 | slot 0x024551A8 -> 0x0041AF32 (dump chris-jacobs-mid-mission)
+# via: 0 | slot 0x024551A8 -> 0x0041AF32 (dump chris-jacobs-mid-mission, 0 bytes of body differ from the file)
+# via: 0 | stub freex1
+0	returned	-	00000000000000000b000000000000000000000000000000000000000000000000000000000000000000000000cdab000000000000000000000000000000000000000000,34125a5a	cc2cbd000000000008000000000000000000000000000000000000000000000000000000000000000000000000cdab000000000000000000000000000000000000000000,01000000010000004558740000cdab00
+1	returned	-	00000000000000000b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,34125a5a	cc2cbd0000000000080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,00000000
