@@ -1,0 +1,25 @@
+name: timer stop, 0x4F5BD0 (Time::stop, the timer vtable +0x18), null controller branch
+function: 0x004f5bd0
+convention: thiscall
+fpu_cw: 0x027F
+# Reads: ecx (the timer object), [ecx+0x28] (the mode controller pointer; the exe tests it at 0x4F5BD6).
+# Writes: [0x1175D2A] = 0 (the timer stops) on every path; then, only when [ecx+0x28] is non-zero, it calls 0x4F5960 (the
+#   controller's teardown) and writes [ecx+0x28] = 0. The non-zero branch is NOT covered by these cases: the port has no
+#   controller object (the mode-1 controller is `[unported] 0x004F4BC0`), so a case with a controller would run code the
+#   port does not hold. The field list leaves +0x28 out, so the harness keeps it at its fill 0 in every case (its edge
+#   values would otherwise set it: a non-zero controller ran 0x4F5960 and faulted on unmapped memory in 12 of 111 rows).
+#   The bytes before and after +0x28 must come back as they went in.
+# Ret pops 0 (thiscall, no stack argument).
+args:
+  - {name: timer, kind: this, size: 64, fields: [{name: a10, offset: 0x10, kind: int, min: -100, max: 100}, {name: elapsed, offset: 0x18, kind: f32, min: -1000, max: 1000}, {name: tail, offset: 0x2C, kind: int, min: -100, max: 100}]}
+  - {name: running, kind: global, address: 0x01175D2A, size: 1}
+capture: ["this", "mem:0x01175D2A:1"]
+cases:
+  - {timer: {a10: 0, elapsed: "0x7F800000", tail: 0}, running: "00"}
+  - {timer: {a10: 0, elapsed: "0x7F800000", tail: 0}, running: "01"}
+  - {timer: {a10: 1, elapsed: "0xFF800000", tail: 1}, running: "01"}
+  - {timer: {a10: -1, elapsed: "0x7FC00000", tail: -1}, running: "00"}
+  - {timer: {a10: 100, elapsed: "0x80000000", tail: 100}, running: "ff"}
+  - {timer: {a10: -100, elapsed: 1, tail: -100}, running: "01"}
+  - {timer: {a10: 7, elapsed: 0.5, tail: 9}, running: "02"}
+generate: {seed: 11, count: 60}
