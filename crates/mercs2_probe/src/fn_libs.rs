@@ -83,16 +83,161 @@ pub fn module_list(cap: &Capture) -> Result<Vec<(String, u32, u32)>, String> {
     Ok(list.iter().map(|m| (m.code_file().rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase(), m.base_address() as u32, m.size() as u32)).collect())
 }
 
-/// What `GetModuleHandleA(name)` answers in the captured process: the base of the module the list holds under that
-/// name (`.dll` is appended to a name with no extension, as Windows does), `None` when the process had no such module.
+/// The modules the process had loaded: `(full path as the process had it, base)`.
+pub fn module_paths(cap: &Capture) -> Result<Vec<(String, u32)>, String> {
+    let list = cap.dump.get_stream::<MinidumpModuleList>().map_err(|e| format!("{}: no module list ({e})", cap.path.display()))?;
+    Ok(list.iter().map(|m| (m.code_file().to_string(), m.base_address() as u32)).collect())
+}
+
+/// What `GetModuleHandleA(name)` answers in the captured process (see [`resolve_module_name`]).
 pub fn module_handle(cap: &Capture, name: &str) -> Result<Option<u32>, String> {
-    let mut want = name.to_ascii_lowercase();
-    if !want.contains('.') {
-        want.push_str(".dll");
-    } else if let Some(stripped) = want.strip_suffix('.') {
-        want = stripped.to_string();
+    resolve_module_name(name, &module_paths(cap)?)
+}
+
+/// What `GetModuleHandleA(name)` answers for the loaded `modules` (`(full path, base)`): the base of the module the name
+/// designates, `None` (Windows' NULL with `ERROR_MOD_NOT_FOUND`) when no loaded module does, and an `Err`, which ends the row,
+/// for a form whose answer Microsoft's page does not give.
+///
+/// The rules are those of <https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-getmodulehandlea>
+/// (`lpModuleName`): "If the file name extension is omitted, the default library extension .dll is appended. The file name
+/// string can include a trailing point character (.) to indicate that the module name has no extension. The string does not have
+/// to specify a path. When specifying a path, be sure to use backslashes (\), not forward slashes (/). The name is compared
+/// (case independently) to the names of modules currently mapped", and, under Remarks, "If lpModuleName does not include a path
+/// and there is more than one loaded module with the same base name and extension, you cannot predict which module handle will
+/// be returned". So:
+///
+/// * the file-name part (after the last `\`) gets `.dll` when it has no `.`, loses a trailing `.`, and is compared with the
+///   loaded modules' file names without regard to case (ASCII; how Windows folds other letters is not on the page);
+/// * a name with a path names a loaded module when the whole path equals that module's full path, without regard to case;
+/// * ends the row: a path whose directory differs from the directory of the loaded module of that file name (the page says
+///   nothing of what Windows answers), forward slashes, a relative path (`.`, `..`, no drive), an empty name or file part,
+///   non-ASCII letters, and a bare name that two loaded modules share (the page says it cannot be predicted).
+pub fn resolve_module_name(name: &str, modules: &[(String, u32)]) -> Result<Option<u32>, String> {
+    let undocumented = |what: &str| Err(format!("{what}: the GetModuleHandle page (learn.microsoft.com, libloaderapi) does not say what Windows answers, so the row ends instead of a guess"));
+    if name.is_empty() {
+        return undocumented("an empty name");
     }
-    Ok(module_list(cap)?.into_iter().find(|(n, _, _)| *n == want).map(|(_, b, _)| b))
+    if !name.is_ascii() {
+        return undocumented("a name with non-ASCII letters (how the case-independent comparison treats them is not documented)");
+    }
+    if name.contains('/') {
+        return undocumented("a name with a forward slash (the page says to use backslashes)");
+    }
+    let (dir, file) = match name.rfind('\\') {
+        Some(i) => (Some(&name[..=i]), &name[i + 1..]),
+        None => (None, name),
+    };
+    if let Some(d) = dir {
+        let b = d.as_bytes();
+        let full = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
+        // after the drive, every directory name is non-empty and neither `.` nor `..` (the directory part ends in `\`, so the last piece is empty)
+        let plain = full && {
+            let pieces: Vec<&str> = d[3..].split('\\').collect();
+            pieces[..pieces.len() - 1].iter().all(|c| !c.is_empty() && *c != "." && *c != "..")
+        };
+        if !plain {
+            return undocumented("a path that is not a full path with a drive and plain directory names (relative, UNC, `.` or `..` forms)");
+        }
+    } else if file.contains(':') {
+        return undocumented("a drive-relative or stream name");
+    }
+    if file.is_empty() {
+        return undocumented("a path with no file name");
+    }
+    let file = match file.strip_suffix('.') {
+        Some(stripped) => stripped.to_string(),
+        None if file.contains('.') => file.to_string(),
+        None => format!("{file}.dll"),
+    };
+    if file.is_empty() || file.trim_start_matches('.').is_empty() {
+        return undocumented("a name with no file part");
+    }
+    let file_of = |p: &str| p.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+    let named: Vec<&(String, u32)> = modules.iter().filter(|(p, _)| file_of(p).eq_ignore_ascii_case(&file)).collect();
+    match dir {
+        None => match named.len() {
+            0 => Ok(None),
+            1 => Ok(Some(named[0].1)),
+            n => Err(format!("{n} loaded modules are named {file}: the page says which handle a name without a path gets cannot be predicted, so the row ends")),
+        },
+        Some(d) => {
+            if named.is_empty() {
+                return Ok(None);
+            }
+            let want = format!("{d}{file}");
+            match named.iter().find(|(p, _)| p.eq_ignore_ascii_case(&want)) {
+                Some((_, base)) => Ok(Some(*base)),
+                None => undocumented(&format!("the path {want:?} names another directory than the loaded {} (the process had {:?})", file, named.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>())),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_module_name as resolve;
+
+    fn mods() -> Vec<(String, u32)> {
+        vec![("C:\\Windows\\System32\\kernel32.dll".into(), 0x7680_0000), ("C:\\Windows\\System32\\ntdll.dll".into(), 0x77C0_0000), ("C:\\Game\\bink.dll".into(), 0x1000_0000)]
+    }
+
+    #[test]
+    fn a_name_matches_as_the_documentation_says() {
+        let m = mods();
+        for name in ["kernel32.dll", "KERNEL32.DLL", "kernel32", "Kernel32", "C:\\Windows\\System32\\kernel32.dll", "c:\\windows\\system32\\KERNEL32", "C:\\WINDOWS\\SYSTEM32\\kernel32.DLL"] {
+            assert_eq!(resolve(name, &m), Ok(Some(0x7680_0000)), "{name}");
+        }
+        assert_eq!(resolve("ntdll", &m), Ok(Some(0x77C0_0000)));
+        assert_eq!(resolve("C:\\Game\\bink", &m), Ok(Some(0x1000_0000)));
+    }
+
+    #[test]
+    fn a_module_that_is_not_loaded_is_not_found() {
+        let m = mods();
+        for name in ["user32.dll", "kernel32.", "kernel32.exe", "C:\\Windows\\System32\\user32.dll", "kernel32.dll.dll"] {
+            assert_eq!(resolve(name, &m), Ok(None), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_extension_is_judged_on_the_file_name_not_the_directories() {
+        let m = vec![("C:\\a.b\\mod.dll".to_string(), 0x4000_0000), ("C:\\a.b\\noext".to_string(), 0x5000_0000)];
+        assert_eq!(resolve("C:\\a.b\\mod", &m), Ok(Some(0x4000_0000)), "`.dll` is appended although a directory has a `.`");
+        assert_eq!(resolve("C:\\a.b\\noext.", &m), Ok(Some(0x5000_0000)), "a trailing point names a module with no extension");
+        assert_eq!(resolve("noext.", &m), Ok(Some(0x5000_0000)));
+    }
+
+    #[test]
+    fn a_form_the_page_does_not_answer_ends_the_row() {
+        let m = mods();
+        for name in [
+            "C:\\Other\\kernel32.dll",
+            "C:\\Windows\\SysWOW64\\kernel32.dll",
+            "C:/Windows/System32/kernel32.dll",
+            "..\\System32\\kernel32.dll",
+            ".\\kernel32.dll",
+            "\\Windows\\System32\\kernel32.dll",
+            "C:\\Windows\\..\\Windows\\System32\\kernel32.dll",
+            "C:\\\\Windows\\System32\\kernel32.dll",
+            "\\\\?\\C:\\Windows\\System32\\kernel32.dll",
+            "\\\\server\\share\\kernel32.dll",
+            "C:kernel32.dll",
+            "",
+            "C:\\Windows\\System32\\",
+            "kernel32.dll\u{e9}",
+        ] {
+            assert!(resolve(name, &m).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_bare_name_two_modules_share_is_not_guessed() {
+        let mut m = mods();
+        m.push(("C:\\Other\\KERNEL32.dll".into(), 0x6000_0000));
+        let e = resolve("kernel32", &m).unwrap_err();
+        assert!(e.contains("cannot be predicted"), "{e}");
+        assert_eq!(resolve("c:\\other\\kernel32.dll", &m), Ok(Some(0x6000_0000)), "a path picks one of them");
+    }
 }
 
 /// How a caller names an export.
