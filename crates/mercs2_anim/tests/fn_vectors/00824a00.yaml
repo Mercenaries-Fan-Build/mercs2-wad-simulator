@@ -1,0 +1,24 @@
+# 0x00824A00 (pose.rs `rigid_inverse`): the inverse of a rigid transform. Disassembled 2026-12-22 (pc-v10, 0x824A0D..0x824B10;
+# the head at 0x824A00 jumps through the SecuROM slot [0x24554F4], which holds 0x41EA0D in the dump: `mov [esi+0xC], 1; jmp
+# 0x824A0D`, run here by `slots: auto`). ECX = the input transform {translation f32[3] at +0, counter u32 at +0xC, rotation
+# x y z w at +0x10}, ESI = the 32-byte output, returned in EAX. The input is copied to the output (the counter becomes
+# max(counter, 1) + 1); the rotation's x y z become SUBSS from [0xBEAA2C] (-0.0), i.e. -0.0 - q (0x824A49..0x824A8A, the
+# conjugate), D3DXQuaternionNormalize / D3DXMatrixRotationQuaternion / D3DXVec3TransformNormal (0x824A9B, 0x824AA6, 0x824AD9)
+# turn the conjugate and the translation into R(conj)*t, and the translation is stored as -0.0 - that (0x824ADE..0x824B06).
+function: 0x00824a00
+name: rigid_inverse
+convention: stdcall
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+imports: auto
+slots: auto
+args:
+  - {name: src, kind: in, size: 32, reg: ecx, fields: [{name: tx, offset: 0, kind: f32, min: -1000, max: 1000}, {name: ty, offset: 4, kind: f32, min: -1000, max: 1000}, {name: tz, offset: 8, kind: f32, min: -1000, max: 1000}, {name: n, offset: 12, kind: int, min: 0, max: 5}, {name: qx, offset: 16, kind: f32, min: -1, max: 1}, {name: qy, offset: 20, kind: f32, min: -1, max: 1}, {name: qz, offset: 24, kind: f32, min: -1, max: 1}, {name: qw, offset: 28, kind: f32, min: -1, max: 1}]}
+  - {name: dst, kind: out, size: 32, reg: esi}
+capture: ["out:dst"]
+cases:
+  - {src: {tx: 0, ty: 0, tz: 0, n: 0, qx: 0, qy: 0, qz: 0, qw: 1}}
+  - {src: {tx: 1, ty: 2, tz: 3, n: 1, qx: 0, qy: 0, qz: 0.70710677, qw: 0.70710677}}
+  - {src: {tx: 1, ty: 2, tz: 3, n: 2, qx: 0, qy: 0, qz: 0, qw: 0}}
+  - {src: {tx: 4, ty: -5, tz: 6, n: 3, qx: 0.2, qy: -0.3, qz: 0.4, qw: 0.8}}
+generate: {seed: 824, count: 200, edges: true}
