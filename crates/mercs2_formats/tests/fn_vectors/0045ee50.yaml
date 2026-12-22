@@ -1,0 +1,106 @@
+# FUN_0045EE50 (pc-v10, 0x45EE50..0x45EFC2, 371 bytes): the nearest point of one edge of a LineRegion polygon to a point.
+# Port: `LineShape::edge_nearest` (lineregion.rs). Porter ap_boundary_region's spec, signed by hand from the disassembly
+# (ghidra_disassemble 0x45EE50, evidence/ap_boundary_region/).
+#
+# Convention: eax = the shape record, edx = the point (x at +0, z at +4); stack: edge index, out pointer; `ret 8` pops them.
+# The squared distance comes back in xmm0.
+#
+# PROVEN from the disassembly:
+#   0x45EE69  edi = i + 1; `cmp edi,[shape+0x1C]; setge` -> edi := 0 when i + 1 >= count (the last edge ends at point 0)
+#   0x45EE7E  eax = [shape+0x20] (the points, 8 bytes each: x at +0, z at +4); a = points[i] (ecx = 8i), b = points[next]
+#   0x45EE81  xmm3 = p.x - a.x, xmm4 = p.z - a.z, xmm1 = b.z - a.z, xmm0 = b.x - a.x
+#   0x45EEB6  xmm2 = (b.z-a.z)*(p.z-a.z) + (p.x-a.x)*(b.x-a.x)   ("dot")
+#   0x45EEBD  `comiss 0,dot; jc 0x45EEEA`: dot <= 0 (ordered) -> out := a (fld/fstp), answer (dz*dz + dx*dx) of p - a
+#   0x45EEEA  xmm3 = ez*ez + ex*ex (the length squared); `comiss dot,len2; jc 0x45EF40`: dot >= len2 (ordered) -> out := b,
+#             answer (p.z-b.z)^2 + (p.x-b.x)^2
+#   0x45EF40  `ucomiss len2,0; lahf; test ah,0x44; jnp 0x45EFB6`: len2 == 0 (ordered) -> xmm0 := [0xBEA9AC] (FF FF 7F 7F),
+#             out untouched
+#   0x45EF49  else t = [0xB9B664] (1.0) / len2; out := (a.x + t*(ex*dot), a.z + (ez*dot)*t); answer (p.z-o.z)^2 + (p.x-o.x)^2
+# The index is kept below the count by the spec (the exe reads past the points otherwise): the generated rows have count 8
+# and an index 0..7, the explicit rows put the last index of counts 1..8 and the wrap to point 0.
+#
+# Branches and the cases that reach them:
+#   dot <= 0 (start)       explicit rows 1, 2 and generated
+#   dot >= len2 (end)      explicit rows 3, 4 and generated
+#   interior               explicit rows 5, 6 and generated
+#   len2 == 0 (answer f32::MAX, out untouched)   explicit row 8 (dot is NaN with a repeated point; with dot > 0 and
+#                          len2 == 0 the end branch is taken first, row 9 a denormal edge)
+#   wrap (i + 1 >= count) explicit rows 10..12 (count 1, 2, 8 at the last index)
+#   NaN dot / NaN len2     explicit rows 13..15
+function: 0x0045ee50
+name: fn_0045ee50
+convention: cdecl
+pops: 8
+fpu_cw: 0x027F
+args:
+  - name: shape
+    kind: in
+    size: 0x48
+    reg: eax
+    fields:
+      - {name: count, offset: 28, kind: int, min: 8, max: 8, edges: none, default: 8}
+      - {name: pts, offset: 32, kind: ptr, to: pts}
+  - name: pt
+    kind: in
+    size: 8
+    reg: edx
+    fields:
+      - {name: x, offset: 0, kind: f32, min: -60, max: 60, default: 0.0}
+      - {name: z, offset: 4, kind: f32, min: -60, max: 60, default: 0.0}
+  - {name: idx, kind: int, min: 0, max: 7, edges: none, default: 0}
+  - {name: out, kind: inout, size: 8}
+  - name: pts
+    kind: in
+    size: 64
+    fields:
+      - {name: p0x, offset: 0, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p0z, offset: 4, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p1x, offset: 8, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p1z, offset: 12, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p2x, offset: 16, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p2z, offset: 20, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p3x, offset: 24, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p3z, offset: 28, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p4x, offset: 32, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p4z, offset: 36, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p5x, offset: 40, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p5z, offset: 44, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p6x, offset: 48, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p6z, offset: 52, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p7x, offset: 56, kind: f32, min: -50, max: 50, default: 0.0}
+      - {name: p7z, offset: 60, kind: f32, min: -50, max: 50, default: 0.0}
+capture: ["xmm0", "out:out"]
+cases:
+  # 1: before the start of edge 0 (0,0)-(10,0): the point (-5, 3): dot < 0
+  - {shape: {count: 4}, pt: {x: -5.0, z: 3.0}, idx: 0, pts: {p1x: 10.0}}
+  # 2: dot == 0 exactly (the point straight above the start): the start is taken
+  - {shape: {count: 4}, pt: {x: 0.0, z: 3.0}, idx: 0, pts: {p1x: 10.0}}
+  # 3: past the end (15, 3): dot > len2
+  - {shape: {count: 4}, pt: {x: 15.0, z: 3.0}, idx: 0, pts: {p1x: 10.0}}
+  # 4: dot == len2 exactly (straight above the end): the end is taken
+  - {shape: {count: 4}, pt: {x: 10.0, z: 3.0}, idx: 0, pts: {p1x: 10.0}}
+  # 5: interior (4, 3) of (0,0)-(10,0): the foot is (4, 0)
+  - {shape: {count: 4}, pt: {x: 4.0, z: 3.0}, idx: 0, pts: {p1x: 10.0}}
+  # 6: interior of a slanted edge
+  - {shape: {count: 4}, pt: {x: 7.0, z: 1.0}, idx: 1, pts: {p1x: 10.0, p1z: 0.0, p2x: 8.0, p2z: 9.0}}
+  # 7: a repeated point (length 0) with a finite place: dot is 0, the start is taken
+  - {shape: {count: 4}, pt: {x: 3.0, z: 3.0}, idx: 0}
+  # 8: length 0 with dot NaN (a NaN place): dot <= 0 and dot >= len2 both fail, len2 == 0 -> f32::MAX, out untouched
+  - {shape: {count: 4}, pt: {x: "nan", z: 3.0}, idx: 2, pts: {p2x: 5.0, p2z: 5.0, p3x: 5.0, p3z: 5.0}}
+  - {shape: {count: 4}, pt: {x: 3.0, z: "nan"}, idx: 0}
+  # 9: denormal edge: ex = ez = 1e-30 (bits 0x0DA24260): ex*ex underflows to 0 (len2 == 0), dot = 6e-30 >= len2: the end
+  - {shape: {count: 4}, pt: {x: 3.0, z: 3.0}, idx: 0, pts: {p1x: "0x0DA24260", p1z: "0x0DA24260"}}
+  # 10: the last edge of 1 point: next = 0 (itself)
+  - {shape: {count: 1}, pt: {x: 3.0, z: 3.0}, idx: 0, pts: {p0x: 1.0, p0z: 1.0}}
+  # 11: the last edge of 2 points runs back to point 0
+  - {shape: {count: 2}, pt: {x: 3.0, z: 3.0}, idx: 1, pts: {p0x: 1.0, p0z: 1.0, p1x: 9.0, p1z: 1.0}}
+  # 12: the last edge of 8 points
+  - {shape: {count: 8}, pt: {x: -3.0, z: 3.0}, idx: 7, pts: {p7x: 9.0, p7z: 9.0, p0x: -9.0, p0z: 1.0}}
+  # 13: NaN point
+  - {shape: {count: 4}, pt: {x: "nan", z: 3.0}, idx: 0, pts: {p1x: 10.0}}
+  # 14: NaN edge end
+  - {shape: {count: 4}, pt: {x: 4.0, z: 3.0}, idx: 0, pts: {p1x: "nan"}}
+  # 15: infinite edge end
+  - {shape: {count: 4}, pt: {x: 4.0, z: 3.0}, idx: 0, pts: {p1x: "inf"}}
+  - {shape: {count: 4}, pt: {x: 4.0, z: 3.0}, idx: 0, pts: {p1x: "-inf"}}
+generate: {seed: 31, count: 120, edges: false}
