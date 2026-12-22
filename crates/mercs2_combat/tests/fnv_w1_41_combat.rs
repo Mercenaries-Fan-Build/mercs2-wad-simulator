@@ -65,3 +65,22 @@ fn fn_0051a710_can_fire_now_nonnull_rows() {
     assert_eq!((nulls, nonnull), (1, 90), "the spec has one NULL row and 90 weapon rows");
     assert!(trues > 0 && trues < nonnull, "both answers are reached: true {trues}, false {}", nonnull - trues);
 }
+
+/// Euler angles to quaternion `0x00823370` (stdcall, three float stack arguments, the output buffer in `eax`). The spec
+/// is `tests/fn_vectors/00823370.yaml`: its constants and the 8192-entry sine table are read from the image, not poked.
+/// The port's item is `mercs2_core::sine::euler`, which the exe's routine is the port of (`sine.rs:31`). The exe's edx and
+/// xmm0 at return are residue and are not compared: the port returns only the quaternion.
+#[test]
+fn fn_00823370_euler_matches_the_exe_bit_for_bit() {
+    use support::{load, returned};
+    let v = load(include_str!("fn_vectors/00823370.vec"), "0x00823370");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (111, 0));
+    for c in ok {
+        let angles = [c.input_f32(1), c.input_f32(2), c.input_f32(3)];
+        let port = mercs2_core::sine::euler(angles);
+        let exe = &c.outputs[0];
+        let port_bytes: Vec<u8> = port.iter().flat_map(|f| f.to_le_bytes()).collect();
+        assert_eq!(exe.as_slice(), port_bytes.as_slice(), "case {}: angles {:?}", c.index, angles);
+    }
+}
