@@ -1,0 +1,36 @@
+# 0x004EAEA0: unpacks a colour word into four floats (port: atmosphere_base.rs:262 unpack). Instructions read (pc-v10,
+# disassembled 2026-12-22):
+#   ecx  -> the destination, four float32 at +0, +4, +8, +0xC (the `this` buffer).
+#   eax  the packed word. Lanes, low byte first: b0 = AL, b1 = bits 8..15, b2 = bits 16..23, b3 = EAX >> 24.
+#   Each lane is converted to float (FILD) and multiplied by the float32 at 0x00BAC8BC, which the exe holds as 0x3B808081
+#   (1/255 as float32, the same bits as the port's ONE_255TH; read from the image with ghidra_read_bytes). The poke below
+#   sets that same constant, so the spec does not depend on the harness's read of .rdata.
+#   The multiply is done with the x87 in 53-bit precision (fpu_cw 0x027F): a byte times a 24-bit mantissa is exact in
+#   double, so one rounding to float32 at FSTP gives the same value as the port's f32 multiply.
+#   Branch: JGE at 0x004EAEED is always taken (TEST EAX,EAX after SHR EAX,0x18 leaves 0..255, never negative), so the
+#   FADD at 0x004EAEEF is unreachable: it is the one instruction the generated cases cannot reach (31 of 32 reached).
+#   Registers at return: EAX = b3, EDX = b2, ECX = the value POP ECX reloads from the slot ([ESP] held b3): scratch residue,
+#   captured here and not compared (the port returns the four floats, not registers).
+function: 0x004eaea0
+name: unpack_colour
+convention: thiscall
+fpu_cw: 0x027F
+poke: [{address: 0x00bac8bc, bytes: "8180803b"}]
+args:
+  - {name: ecx, kind: this, size: 0x10}
+  - {name: eax, kind: int, reg: eax, default: 0}
+capture: [eax, edx, this]
+cases:
+  - {}
+  - {eax: 0}
+  - {eax: 0xFFFFFFFF}
+  - {eax: 0x000000FF}
+  - {eax: 0x0000FF00}
+  - {eax: 0x00FF0000}
+  - {eax: 0xFF000000}
+  - {eax: 0x80000000}
+  - {eax: 0x7FFFFFFF}
+  - {eax: 0x3F800000}
+  - {eax: 0x40302010}
+  - {eax: 0xC0B0A090}
+generate: {seed: 1, count: 60, edges: true}
