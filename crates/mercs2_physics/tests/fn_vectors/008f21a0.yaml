@@ -28,4 +28,11 @@ args:
   - {name: hi, kind: int, min: 0, max: 15, default: 15, edges: bounded}
   - {name: arg4, kind: int, min: 0, max: 0, default: 0, edges: none}
 capture: ["out:pairs"]
+# Review (p2_physics_5): the generated keys are -4..4, so the sign bit and the 32-bit width were only seen as "large unsigned
+# against small". The explicit cases give keys across 0x7FFFFFFF / 0x80000000 / 0xFFFFFFFF (the unsigned order puts 0x80000000
+# above 0x7FFFFFFF; a signed compare puts it below), with distinct values so every move is seen, and an all-equal row.
+cases:
+  - {pairs: {k0: -2147483648, k1: 2147483647, k2: -1, k3: 1, k4: -2147483647, k5: 0, k6: 2147483647, k7: -2147483648, k8: -1, k9: 2147483646, k10: -2, k11: 1, k12: 0, k13: -2147483648, k14: 2147483647, k15: -1, v0: 0, v1: 1, v2: 2, v3: 3, v4: 4, v5: 5, v6: 6, v7: 7, v8: 8, v9: 9, v10: 10, v11: 11, v12: 12, v13: 13, v14: 14, v15: 15}, hi: 15}
+  - {pairs: {k0: -1, k1: -2, k2: -2147483648, k3: 2147483647, k4: 2147483646, k5: 5, k6: 3, k7: 1, k8: 0, k9: -3, v0: 0, v1: 1, v2: 2, v3: 3, v4: 4, v5: 5, v6: 6, v7: 7, v8: 8, v9: 9}, hi: 9}
+  - {pairs: {k0: -2147483648, k1: -2147483648, k2: -2147483648, k3: -2147483648, k4: -2147483648, k5: -2147483648, k6: -2147483648, k7: -2147483648, k8: -2147483648, k9: -2147483648, k10: -2147483648, k11: -2147483648, k12: -2147483648, k13: -2147483648, k14: -2147483648, k15: -2147483648, v0: 0, v1: 1, v2: 2, v3: 3, v4: 4, v5: 5, v6: 6, v7: 7, v8: 8, v9: 9, v10: 10, v11: 11, v12: 12, v13: 13, v14: 14, v15: 15}, hi: 15}
 generate: {seed: 1, count: 300, edges: true}
