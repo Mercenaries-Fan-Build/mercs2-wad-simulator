@@ -1,0 +1,14 @@
+name: source music, queue entry constructor, 0x5F9400 (FUN_005f9400; the element constructor of the 8 x 0x10-byte table at +0xD350 of the music block)
+function: 0x005f9400
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = the entry (`this`), no stack arguments, plain `ret`.
+# Writes: [+0] = 0, [+4] = 0, float [+8] = the float at 0x00BD2154 (25.0), byte [+0xC] = 0. Bytes +0xD..+0xF are not written.
+# Straight-line code: every row reaches every instruction. The input bytes are random so a write of 0 shows.
+args:
+  - {name: entry, kind: this, size: 0x10}
+capture: ["out:entry"]
+cases:
+  - {}
+generate: {seed: 6263808, count: 12, edges: false}
