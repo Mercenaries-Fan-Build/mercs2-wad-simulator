@@ -1,0 +1,37 @@
+name: hkpTransform rotation transpose copy, 0x893AD0 (the 3x3 part of FUN_008931E0's rigid inverse; port is shape.rs inverse, rotation lanes)
+function: 0x00893ad0
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Entry: ECX = out (a 64-byte transform), [esp+4] = t (a 64-byte transform). Body: EAX = t; twelve FLD float / FSTP float
+#   pairs write out[0..12] as the transpose of t's 3x3 rotation (out[4c+r] = t[4r+c] for c, r in 0..3, with out[4c+3] = +0,
+#   the FLDZ/FST writes at +0xC, +0x1C, +0x2C); out[12..16] (the translation) is not written. ret 4 pops t.
+# Note: FLD of a signalling NaN makes it quiet on x87 (sets bit 22), so the copy is not a bit copy for sNaN lanes. The explicit
+#   rows are: S1 signalling NaN 0x7FA00000 in t lane 0 (f0), S2 signalling NaN 0x7F800001 in t lane 4 (f4), Q1 quiet NaN
+#   0x7FC00000 in t lane 1 (f1).
+# Branches: none. Every case takes the one path.
+args:
+  - {name: out, kind: inout, size: 64, reg: ecx}
+  - {name: t, kind: in, size: 64, fields: [
+      {name: f0, offset: 0x00, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f1, offset: 0x04, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f2, offset: 0x08, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f3, offset: 0x0C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f4, offset: 0x10, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f5, offset: 0x14, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f6, offset: 0x18, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f7, offset: 0x1C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f8, offset: 0x20, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f9, offset: 0x24, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f10, offset: 0x28, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f11, offset: 0x2C, kind: f32, min: -10, max: 10, default: 0.0},
+      {name: f12, offset: 0x30, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: f13, offset: 0x34, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: f14, offset: 0x38, kind: f32, min: -100, max: 100, default: 0.0},
+      {name: f15, offset: 0x3C, kind: f32, min: -10, max: 10, default: 0.0}]}
+capture: ["out:out"]
+cases:
+  - {t: {f0: "0x7fa00000"}}
+  - {t: {f4: "0x7f800001"}}
+  - {t: {f1: "0x7fc00000"}}
+generate: {seed: 7, count: 200, edges: true}
