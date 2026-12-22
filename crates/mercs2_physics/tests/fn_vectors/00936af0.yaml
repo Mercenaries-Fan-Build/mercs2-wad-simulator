@@ -1,0 +1,62 @@
+# 0x00936AF0 Hoare quicksort of 16-byte points with a comparator passed in (PC v1.0). cdecl, pops 0.
+# Stack: [ebp+8] points (base; point k is 16 bytes at 16k: x, y, z, w f32), [ebp+0xC] lo, [ebp+0x10] hi (inclusive),
+# [ebp+0x14] the comparator (called through `call esi` with three stack args: out byte, a, b; out = a < b).
+# The spec passes the comparator 0x938740 (`less_xyz`: x, then y, then z; w is not compared).
+#
+# Listing (the frame at 0x936AF0, the same shape as 0x93FD80): pivot = copy of point (lo + hi) >> 1 (0x936B00..0x936B1D,
+# SAR at 0x936B0F); i = lo, j = hi; loop: while cmp(point_i, pivot) i++ (0x936B32..0x936B73, `CMP byte [EAX],0` at
+# 0x936B78); while cmp(pivot, point_j) j-- (0x936B97..0x936BBB); if j < i end the pass (JL 0x936C3A); if i == j nothing
+# is exchanged, else the two points are exchanged whole (0x936BCB..0x936C25); then j--, i++, repeat while i <= j
+# (JLE 0x936B32). Recursion on (lo, j) when lo < j (0x936C45); loop on (i, hi) when i < hi (0x936C56..0x936C59).
+#
+# The cases: one and two points, sub-ranges, all-equal x, y and z with distinct w (the equal keys take the i == j and
+# swap paths and the w lanes show the order the exchanges leave), equal x with distinct y, and generated orders (edges
+# off: the coordinates are finite). The generated lo is 0..2 and hi 3..5, so every generated row sorts a sub-range.
+# EAX and ECX are scratch; the function returns nothing and writes only the points.
+function: 0x00936af0
+name: fn_00936af0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: points
+    kind: inout
+    size: 0x60
+    fields:
+      - {name: x0, offset: 0x00, kind: f32, min: -3, max: 3}
+      - {name: y0, offset: 0x04, kind: f32, min: -3, max: 3}
+      - {name: z0, offset: 0x08, kind: f32, min: -3, max: 3}
+      - {name: w0, offset: 0x0C, kind: f32, min: -3, max: 3}
+      - {name: x1, offset: 0x10, kind: f32, min: -3, max: 3}
+      - {name: y1, offset: 0x14, kind: f32, min: -3, max: 3}
+      - {name: z1, offset: 0x18, kind: f32, min: -3, max: 3}
+      - {name: w1, offset: 0x1C, kind: f32, min: -3, max: 3}
+      - {name: x2, offset: 0x20, kind: f32, min: -3, max: 3}
+      - {name: y2, offset: 0x24, kind: f32, min: -3, max: 3}
+      - {name: z2, offset: 0x28, kind: f32, min: -3, max: 3}
+      - {name: w2, offset: 0x2C, kind: f32, min: -3, max: 3}
+      - {name: x3, offset: 0x30, kind: f32, min: -3, max: 3}
+      - {name: y3, offset: 0x34, kind: f32, min: -3, max: 3}
+      - {name: z3, offset: 0x38, kind: f32, min: -3, max: 3}
+      - {name: w3, offset: 0x3C, kind: f32, min: -3, max: 3}
+      - {name: x4, offset: 0x40, kind: f32, min: -3, max: 3}
+      - {name: y4, offset: 0x44, kind: f32, min: -3, max: 3}
+      - {name: z4, offset: 0x48, kind: f32, min: -3, max: 3}
+      - {name: w4, offset: 0x4C, kind: f32, min: -3, max: 3}
+      - {name: x5, offset: 0x50, kind: f32, min: -3, max: 3}
+      - {name: y5, offset: 0x54, kind: f32, min: -3, max: 3}
+      - {name: z5, offset: 0x58, kind: f32, min: -3, max: 3}
+      - {name: w5, offset: 0x5C, kind: f32, min: -3, max: 3}
+  - {name: lo, kind: int, min: 0, max: 2, default: 0}
+  - {name: hi, kind: int, min: 3, max: 5, default: 5}
+  - {name: cmp, kind: int, min: 9668416, max: 9668416, default: 9668416}
+capture: ["out:points"]
+cases:
+  - {}
+  - {lo: 0, hi: 0}
+  - {lo: 0, hi: 1}
+  - {lo: 2, hi: 5}
+  - {lo: 1, hi: 4}
+  - {points: {x0: "0x3F800000", y0: "0x0", z0: "0x0", w0: "0x40000000", x1: "0x3F800000", y1: "0x0", z1: "0x0", w1: "0x40400000", x2: "0x3F800000", y2: "0x0", z2: "0x0", w2: "0x40800000", x3: "0x3F800000", y3: "0x0", z3: "0x0", w3: "0x40A00000", x4: "0x3F800000", y4: "0x0", z4: "0x0", w4: "0x40C00000", x5: "0x3F800000", y5: "0x0", z5: "0x0", w5: "0x40E00000"}}
+  - {points: {x0: "0x3F800000", y0: "0x3FC00000", z0: "0x0", w0: "0x0", x1: "0x3F800000", y1: "0xBFC00000", z1: "0x0", w1: "0x0", x2: "0x3F800000", y2: "0x3F000000", z2: "0x0", w2: "0x0", x3: "0x3F800000", y3: "0xBF000000", z3: "0x0", w3: "0x0", x4: "0x3F800000", y4: "0x40200000", z4: "0x0", w4: "0x0", x5: "0x3F800000", y5: "0xC0200000", z5: "0x0", w5: "0x0"}}
+  - {points: {x0: "0xBF800000", y0: "0x3F800000", z0: "0x3F800000", w0: "0x0", x1: "0x3F800000", y1: "0xBF800000", z1: "0x0", w1: "0x0", x2: "0xBF800000", y2: "0x3F800000", z2: "0x0", w2: "0x0", x3: "0x3F800000", y3: "0x3F800000", z3: "0xBF800000", w3: "0x0", x4: "0xBF800000", y4: "0xBF800000", z4: "0x40000000", w4: "0x0", x5: "0x3F800000", y5: "0xBF800000", z5: "0xBF800000", w5: "0x0"}}
+generate: {seed: 9, count: 200, edges: false}
