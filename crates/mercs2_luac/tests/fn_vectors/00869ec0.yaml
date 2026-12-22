@@ -1,0 +1,80 @@
+# FUN_00869EC0 (pc-v10, 0x869EC0..0x869ED1) `luaO_pushfstring` (lobject.c:172) -> FUN_00869C50 `luaO_pushvfstring` (lobject.c:111, ECX = L, EAX = fmt,
+# stack: the va_list) -> FUN_00869BE0 `pushstr` (lobject.c:104, EAX = L, EDX = str; its `incr_top` half sits behind the SecuROM slot 0x02455C08).
+# Convention (PROVEN, disassembly): ECX = L, stack: fmt then the variable arguments (0x869EC0 leaves ECX alone, puts [esp+4] in EAX and the address of
+# [esp+8] on the stack for 0x869C50); result in EAX (the chars of the string at top-1).
+# Callees, recording stubs: 0x86A2B0 `luaS_newlstr` (L, str, len; records 16 bytes behind str; answers 0x1000, 0x1020, ... one per call), 0x866430
+# `luaV_concat` (L, total, last), 0x868160 `luaD_reallocstack` (L, size). The C runtime's strchr and sprintf run as library code.
+# Stack: L +8 top, +0xC base, +0x1C stack_last, +0x2C stacksize; 8-byte TValues in `stk`.
+# The format and argument strings are poked at 0x00BE9E40.. (16 bytes each): "" , "abc", "%s", "a%sb%d", "%c!", "%d%%", "x%qy", "%p", "%d:%s", "hello".
+# Branches / the cases that reach each: no '%' (0, 1); %s with a string and NULL -> "(null)" (2, 3); %d (4, 5, 10..13); %c (7, 8); %% (10..12); an unknown
+# conversion (13); %p (14, 15); the stack growth is in 00869ec0_grow.yaml.
+# `%f` is not run here: the vendored function reads it with `va_arg(argp, float)`, which C leaves undefined.
+function: 0x00869ec0
+name: fn_00869ec0
+convention: cdecl
+fpu_cw: 0x027F
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+slots: auto
+thread: {fls: {6: block}}
+poke:
+  - {address: 0x00be9e40, bytes: "00"}
+  - {address: 0x00be9e50, bytes: "61626300"}
+  - {address: 0x00be9e60, bytes: "257300"}
+  - {address: 0x00be9e70, bytes: "61257362256400"}
+  - {address: 0x00be9e80, bytes: "25632100"}
+  - {address: 0x00be9e90, bytes: "2564252500"}
+  - {address: 0x00be9ea0, bytes: "7825717900"}
+  - {address: 0x00be9eb0, bytes: "257000"}
+  - {address: 0x00be9ec0, bytes: "25643a257300"}
+  - {address: 0x00be9ed0, bytes: "68656c6c6f00"}
+stubs:
+  - name: newlstr
+    convention: cdecl
+    args: [{name: L}, {name: str, bytes: 16}, {name: len}]
+    returns: [0x1000, 0x1020, 0x1040, 0x1060, 0x1080, 0x10a0, 0x10c0, 0x10e0]
+    at: 0x0086a2b0
+  - name: concat
+    convention: cdecl
+    args: [{name: L}, {name: total}, {name: last}]
+    returns: 0
+    at: 0x00866430
+  - name: growstack
+    convention: cdecl
+    args: [{name: size}]
+    returns: 0
+    at: 0x00868160
+args:
+  - name: L
+    kind: inout
+    reg: ecx
+    size: 0x40
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk}
+      - {name: base, offset: 0xc, kind: ptr, to: stk}
+      - {name: last, offset: 0x1c, kind: ptr, to: stk, at: 0xf0}
+      - {name: stacksize, offset: 0x2c, kind: int, default: 45, edges: none}
+  - {name: fmt, kind: int, default: "0x00be9e40", edges: none}
+  - {name: a1, kind: int, default: 0, edges: none}
+  - {name: a2, kind: int, default: 0, edges: none}
+  - {name: stk, kind: heap, size: 0x100}
+  - {name: locale, kind: dump, address: 0x05890000, size: 0x4000}
+capture: [eax, calls, "out:stk", "out:L"]
+cases:
+  - {fmt: "0x00be9e40"}
+  - {fmt: "0x00be9e50"}
+  - {fmt: "0x00be9e60", a1: "0x00be9ed0"}
+  - {fmt: "0x00be9e60", a1: 0}
+  - {fmt: "0x00be9e70", a1: "0x00be9ed0", a2: 7}
+  - {fmt: "0x00be9e70", a1: "0x00be9e40", a2: -5}
+  - {fmt: "0x00be9e70", a1: 0, a2: 2147483647}
+  - {fmt: "0x00be9e80", a1: 65}
+  - {fmt: "0x00be9e80", a1: 0}
+  - {fmt: "0x00be9e80", a1: "0x00000241"}
+  - {fmt: "0x00be9e90", a1: 100}
+  - {fmt: "0x00be9e90", a1: 16777217}
+  - {fmt: "0x00be9e90", a1: -2147483648}
+  - {fmt: "0x00be9ea0"}
+  - {fmt: "0x00be9eb0", a1: "0x1234abcd"}
+  - {fmt: "0x00be9eb0", a1: 0}
+  - {fmt: "0x00be9ec0", a1: 12, a2: "0x00be9ed0"}
