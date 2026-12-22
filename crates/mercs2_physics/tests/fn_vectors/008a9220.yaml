@@ -1,0 +1,26 @@
+name: hkpSphereShape::getAabb, 0x8A9220 (SphereShape::get_aabb, shape.rs)
+function: 0x008a9220
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: ECX = this (the sphere), [esp+4] = t (the transform: translation at +0x30..0x3C), [esp+8] = tol (f32), [esp+0xC] = out.
+#   It realigns the stack (AND ESP,-16) and keeps an 0x10 temp. r = f32(radius + tol) (this+0x10, 0x8A9229..0x8A9235).
+#   Then per lane: min_k = f32(t_k - r) at out+4k, and max_k = f32(t_k + r) at out+0x10+4k (the x87 adds with the 53-bit
+#   control word; the w lane is written too). ret 0xC pops t, tol, out.
+# Reads: this+0x10 (radius), t+0x30..0x3C, the stack args. Writes: out+0..0x20. Branches: none.
+args:
+  - {name: self, kind: inout, size: 32, reg: ecx, fields: [{name: radius, offset: 0x10, kind: f32, min: 0, max: 100, default: 1.0}]}
+  - {name: t, kind: in, size: 64, fields: [
+      {name: tx, offset: 0x30, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: ty, offset: 0x34, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: tz, offset: 0x38, kind: f32, min: -1000, max: 1000, default: 0.0},
+      {name: tw, offset: 0x3C, kind: f32, min: -1000, max: 1000, default: 1.0}]}
+  - {name: tol, kind: f32, min: 0, max: 10, default: 0.0}
+  - {name: out, kind: out, size: 32, fill: 0xCD}
+capture: ["out:out"]
+cases:
+  - {self: {radius: 1.0}, t: {tx: 0.0, ty: 0.0, tz: 0.0, tw: 1.0}, tol: 0.0}
+  - {self: {radius: 0.0}, t: {tx: 5.0, ty: -5.0, tz: 2.0, tw: 0.0}, tol: 0.0}
+  - {self: {radius: 2.0}, t: {tx: 100.0, ty: 200.0, tz: 300.0, tw: 1.0}, tol: 0.25}
+  - {self: {radius: "nan"}, t: {tx: 1.0, ty: 2.0, tz: 3.0, tw: 1.0}, tol: 0.5}
+generate: {seed: 7, count: 120, edges: true}
