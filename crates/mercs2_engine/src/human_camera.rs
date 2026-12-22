@@ -152,6 +152,34 @@ fn interpolate(s: f32, [lo, mid, hi]: &[BlockSet; 3]) -> BlockSet {
     }
 }
 
+/// `FUN_0071BAF0` (cdecl, `xmm0` = `x`; stack `from`, `to`, `k`; the float returned in `xmm0`): the value `to` pulled
+/// back toward `from`. With `d = to − from`, `s` = −1 for a negative or NaN `d` and 1 otherwise, the step is
+/// `r = ((0 − |d|)·4 + s·((x − from)·k)·0)·s·k + to` (`[0xB97744]` = 4, `[0x198DABC]` = 0, a runtime global the exe never writes;
+/// the product with 0 keeps a NaN or an infinity of `x`). `r` that overshoots `from` (`from > to` and `r > from`, or `to > from` and
+/// `from > r`) gives `from`. Otherwise, with `e = from − r` taken at 53 bits and stored as a float, `|e| > 100` (`[0xB92870]`,
+/// the x87 `FCOMIP`: a NaN is not) gives `from − (e / |e|)·100` and anything else `r`. Caller: the update `0x71DC40` (`0x71DFA2`).
+pub fn pull_toward(x: f32, from: f32, to: f32, k: f32) -> f32 {
+    const FOUR: f32 = 4.0;
+    const FAR: f32 = 100.0;
+    // `[0x198DABC]`: read by this function only, written by none (the image holds 0).
+    const ZERO: f32 = 0.0;
+    let d = to - from;
+    let t = (x - from) * k;
+    let a = d.abs();
+    let s: f32 = if d < 0.0 || d.is_nan() { -1.0 } else { 1.0 };
+    let r = ((ZERO - a) * FOUR + (s * t) * 0.0) * s * k + to;
+    if (from > to && r > from) || (to > from && from > r) {
+        return from;
+    }
+    let e = (f64::from(from) - f64::from(r)) as f32;
+    let abs_e = e.abs();
+    if f64::from(abs_e) > f64::from(FAR) {
+        from - (e / abs_e) * FAR
+    } else {
+        r
+    }
+}
+
 /// `sign(v)·f(|v|)`.
 fn signed(v: f32, f: impl Fn(f32) -> f32) -> f32 {
     let m = f(v.abs());
@@ -164,7 +192,7 @@ fn signed(v: f32, f: impl Fn(f32) -> f32) -> f32 {
 
 /// One stick block (0x38 bytes at `+0x620` / `+0x658` / `+0x690` / `+0x6C8`).
 #[derive(Clone, Copy, Debug, Default)]
-struct StickBlock {
+pub struct StickBlock {
     /// `+0x00`, `+0x04`: the smoothed signed square and the last input.
     s: f32,
     u_prev: f32,
@@ -177,6 +205,23 @@ struct StickBlock {
 }
 
 impl StickBlock {
+    /// `FUN_0071ADA0` (fastcall, `ecx` = the block): the block's reset. Words `+0x00`..`+0x0C` (the smoothed square, the
+    /// last input and the press and release rates), `+0x24`..`+0x30` (the minimum rise, the gain, the timer and the
+    /// gain's last input) become 0; `+0x1C` (the rise rate) takes `[0xDFDDE0]` = 0.975 and `+0x20` (the fall rate) takes
+    /// `[0xBB3E44]` = 0.9. `+0x10`, `+0x14` and `+0x18` are left as they are.
+    pub fn reset(&mut self) {
+        self.s = 0.0;
+        self.u_prev = 0.0;
+        self.set[0] = 0.0;
+        self.set[1] = 0.0;
+        self.set[5] = f32::from_bits(0x3F79_999A);
+        self.set[6] = f32::from_bits(0x3F66_6666);
+        self.set[7] = 0.0;
+        self.g = 0.0;
+        self.timer = 0.0;
+        self.u_prev2 = 0.0;
+    }
+
     fn f_press(&self) -> f32 {
         self.set[0]
     }
@@ -317,9 +362,35 @@ pub struct HumanCamera {
     eye_y: Option<f32>,
     /// What kept the last update's rays from an answer.
     pub fault: Option<String>,
+    /// `+0x964`: set while the point at `+0x968` has not been taken yet (`0x71D570` clears it).
+    target_flag: bool,
+    /// `+0x968`, `+0x96C`, `+0x970`: the point `0x71D570` stores.
+    target_point: Vec3,
 }
 
+/// `[0xBBC7EC]` = 0.25: the collision pull `+0x4D8` at or under which `0x71D570` takes a point.
+const TARGET_PULL_LIMIT: f32 = f32::from_bits(0x3E80_0000);
+
 impl HumanCamera {
+    /// `FUN_0071D570` (`ecx` = the point, `eax` = the camera): takes the point `p` into `+0x968`..`+0x970` and clears `+0x964`
+    /// when the collision pull `+0x4D8` is at most 0.25 (a NaN pull is not over it, `0x71D578`, `JBE`) or `+0x964` is set.
+    pub fn take_target_point(&mut self, p: Vec3) {
+        if !(self.collision.pull > TARGET_PULL_LIMIT) || self.target_flag {
+            self.target_point = p;
+            self.target_flag = false;
+        }
+    }
+
+    /// The point `0x71D570` last took (`+0x968`).
+    pub fn target_point(&self) -> Vec3 {
+        self.target_point
+    }
+
+    /// `+0x964`.
+    pub fn target_flag(&self) -> bool {
+        self.target_flag
+    }
+
     /// A camera at `yaw`, its pitch parameter where the view pitches down by `down` radians.
     pub fn new(yaw: f32, down: f32) -> Self {
         let mut cam = HumanCamera {
@@ -329,12 +400,19 @@ impl HumanCamera {
             mouse: [0.0; 2],
             crouch_held: false,
             sensitivity: 0.0,
-            blocks: [StickBlock::default(); 4],
+            // `FUN_0071AA60` builds the four blocks with `FUN_00401860(.., 0x38, 2, FUN_0071ADA0)` twice.
+            blocks: std::array::from_fn(|_| {
+                let mut block = StickBlock::default();
+                block.reset();
+                block
+            }),
             points: None,
             fov: BASE_FOV,
             collision: crate::camera::CameraCollision::default(),
             eye_y: None,
             fault: None,
+            target_flag: false,
+            target_point: Vec3::ZERO,
         };
         cam.t = cam.parameter_of_pitch(down);
         cam
@@ -865,5 +943,89 @@ mod fn_vectors {
             assert_eq!(c.outputs[0], want, "case {}", c.index);
         }
         assert_eq!(ran, 219, "rows run with the flag clear");
+    }
+}
+
+/// The exe's own bytes for the private items `i2_engine_03` ported (`tests/fn_vectors/<va>.vec`).
+#[cfg(test)]
+mod fn_vectors_i2_engine_03 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert!(v.cases.iter().all(|c| c.end == End::Returned), "every row returned");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// `0x71ADA0`: the 0x40-byte buffer behind `ecx`, its words `+0x00`..`+0x30` mapped onto a [`StickBlock`] by the
+    /// offsets of its doc (`+0x10`, `+0x14`, `+0x18` are `set[2]`..`set[4]`), reset by [`StickBlock::reset`] and written
+    /// back; the whole buffer compares.
+    #[test]
+    fn fn_0071ada0_stick_block_reset() {
+        let v = load(include_str!("../tests/fn_vectors/0071ada0.vec"), "0x0071ada0");
+        assert_eq!(v.cases.len(), 62);
+        for c in &v.cases {
+            let this = &c.inputs[0];
+            assert_eq!(this.len(), 0x40);
+            let f = |o: usize| f32::from_bits(word(this, o));
+            let mut b = StickBlock {
+                s: f(0x00),
+                u_prev: f(0x04),
+                set: [f(0x08), f(0x0C), f(0x10), f(0x14), f(0x18), f(0x1C), f(0x20), f(0x24)],
+                g: f(0x28),
+                timer: f(0x2C),
+                u_prev2: f(0x30),
+            };
+            b.reset();
+            let mut want = this.clone();
+            let words = [b.s, b.u_prev, b.set[0], b.set[1], b.set[2], b.set[3], b.set[4], b.set[5], b.set[6], b.set[7], b.g, b.timer, b.u_prev2];
+            for (i, w) in words.iter().enumerate() {
+                want[4 * i..4 * i + 4].copy_from_slice(&w.to_bits().to_le_bytes());
+            }
+            assert_eq!(c.outputs[0], want, "case {}", c.index);
+        }
+    }
+
+    /// `0x71D570`: the camera block behind `eax` (`+0x4D8` the collision pull, `+0x964` the flag byte, `+0x968`..`+0x970` the
+    /// point) and the three floats behind `ecx`, against [`HumanCamera::take_target_point`]; the whole 0x980-byte block compares.
+    #[test]
+    fn fn_0071d570_take_target_point() {
+        let v = load(include_str!("../tests/fn_vectors/0071d570.vec"), "0x0071d570");
+        assert_eq!(v.cases.len(), 67);
+        let (mut took, mut kept) = (0, 0);
+        for c in &v.cases {
+            let (point, block) = (&c.inputs[0], &c.inputs[1]);
+            let mut cam = HumanCamera::new(0.0, 0.0);
+            cam.collision.pull = f32::from_bits(word(block, 0x4D8));
+            cam.target_flag = block[0x964] != 0;
+            cam.target_point = Vec3::new(f32::from_bits(word(block, 0x968)), f32::from_bits(word(block, 0x96C)), f32::from_bits(word(block, 0x970)));
+            cam.take_target_point(Vec3::new(f32::from_bits(word(point, 0)), f32::from_bits(word(point, 4)), f32::from_bits(word(point, 8))));
+            let mut want = block.clone();
+            // The exe writes the byte 0 when it takes the point and leaves it alone otherwise.
+            if !cam.target_flag() {
+                want[0x964] = 0;
+            }
+            let p = cam.target_point();
+            for (i, x) in [p.x, p.y, p.z].iter().enumerate() {
+                want[0x968 + 4 * i..0x96C + 4 * i].copy_from_slice(&x.to_bits().to_le_bytes());
+            }
+            assert_eq!(c.outputs[0], want, "case {}", c.index);
+            if *block != c.outputs[0] {
+                took += 1;
+            } else {
+                kept += 1;
+            }
+        }
+        assert!(took > 0 && kept > 0, "the rows take the point ({took}) and keep the old one ({kept})");
     }
 }
