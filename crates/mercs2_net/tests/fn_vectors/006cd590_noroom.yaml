@@ -1,0 +1,43 @@
+name: "0x6CD590 roster: a player leaves (noroom; the network flag set)"
+function: 0x006cd590
+convention: thiscall
+fpu_cw: 0x027F
+# ecx = roster + 0x14, [esp+4] = p (the leaving player's record: [p+0x40] slot, [p+0x44] byte; the record itself is the string
+# pushed). [0x17C0BC8] != 0 here: the branch where it is 0 formats text through _snprintf ([0xB05304]) and calls 0x60A120 and is
+# not run. ([this+0x14] | [this+0x18]) != 0: L = [[0x1175F30]+0x18]; 0x59DD70(eax = &frame) (stub); 0x85D5D0(eax = 1, ecx = L) (stub,
+# answers 0) gates three pushes: float([p+0x40]) type 3, string p (0x85D9F0, stub), boolean [p+0x44] != 0 type 1; then
+# 0x5A06B0(eax = 3; &frame, this+0x14, 0, 0) (stub). [this-4] == 0: byte [this+0x20+0x4C*[p+0x40]] = 0. Then with
+# t = [0x1175DA0]: three floats [t+0x14+12*s] = 0 and byte [t+0x10+s] = 0 (s = [p+0x40], 0 or 1 in the cases).
+stubs:
+  - {name: begin, convention: cdecl, args: [{name: frame, reg: eax, bytes: 4}], returns: 0, at: 0x0059DD70}
+  - {name: room, convention: cdecl, args: [{name: n, reg: eax}, {name: l, reg: ecx}], returns: 0, at: 0x0085D5D0}
+  - {name: pushstr, convention: cdecl, args: [{name: s}], returns: 0, at: 0x0085D9F0}
+  - {name: cb, convention: stdcall, args: [{name: eax3, reg: eax}, {name: frame, bytes: 4}, {name: pair, bytes: 8}, {name: a}, {name: b}], returns: 0, at: 0x005A06B0}
+args:
+  - {name: self, kind: ptr, to: roster, at: 0x14}
+  - {name: p, kind: in, size: 0x48, fields: [{name: slot, offset: 0x40, kind: int, min: 0, max: 1, edges: bounded}, {name: flag, offset: 0x44, kind: u8}]}
+  - name: roster
+    kind: heap
+    size: 0xCC
+    fields:
+      - {name: b10, offset: 0x10, kind: u8}
+      - {name: w28, offset: 0x28, kind: int}
+      - {name: w2c, offset: 0x2C, kind: int}
+      - {name: b34, offset: 0x34, kind: u8}
+      - {name: b80, offset: 0x80, kind: u8}
+  - {name: g_online, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 1, max: 0x7FFFFFFF, edges: bounded}]}
+  - {name: g_ptr, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: gl}]}
+  - {name: g_pos, kind: global, address: 0x01175DA0, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: pos}]}
+  - {name: gl, kind: heap, size: 0x20, fields: [{name: lp, offset: 0x18, kind: ptr, to: ls}]}
+  - {name: ls, kind: heap, size: 0x20, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 0x10}, {name: lim, offset: 0xC, kind: ptr, to: stk, at: 0x20}]}
+  - {name: stk, kind: heap, size: 0x80, fill: 0xEE}
+  - {name: pos, kind: heap, size: 0x2C, fill: 0xEE}
+capture: ["out:roster", "out:pos", "out:ls", "out:stk", calls]
+cases:
+  - {p: {slot: 0, flag: 0}, roster: {b10: 0, w28: 1, w2c: 0, b34: 77, b80: 99}}
+  - {p: {slot: 1, flag: 1}, roster: {b10: 0, w28: 0, w2c: 0, b34: 77, b80: 99}}
+  - {p: {slot: 0, flag: 0}, roster: {b10: 0, w28: 1, w2c: 0}}
+  - {p: {slot: 1, flag: 1}, roster: {b10: 1, w28: 0, w2c: 1}}
+  - {p: {slot: 1, flag: 255}, roster: {b10: 0, w28: 0, w2c: 0}}
+  - {p: {slot: 0, flag: 2}, roster: {b10: 1, w28: 0, w2c: 0}}
+generate: {seed: 0x6CD590, count: 8, edges: false}
