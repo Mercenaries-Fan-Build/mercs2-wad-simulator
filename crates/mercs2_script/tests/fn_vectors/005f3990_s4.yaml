@@ -1,0 +1,40 @@
+# FUN_005F3990 (pc-v10), scenario 4: the LINE-REGION pool answers, the class lookup 0x45F050 answers 0 (no record): mode 0,
+# the row word stays in +0x28, al = 1. Everything else as 005f3990_s3.yaml.
+function: 0x005f3990
+name: fn_005f3990_s4
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: row
+    convention: cdecl
+    args: [{name: pool, reg: ecx}, {name: key, reg: eax}]
+    returns: [0, 0, 0x00f800ac]
+    at: 0x005857e0
+  - name: rec
+    convention: cdecl
+    args: [{name: q, reg: eax, bytes: 8}]
+    returns: [0]
+    at: 0x0045f050
+  - name: kind
+    convention: cdecl
+    args: [{name: r, reg: eax}]
+    returns: [1]
+    at: 0x00441810
+args:
+  - name: record
+    kind: inout
+    reg: esi
+    size: 0x30
+    fields:
+      - {name: key, offset: 0x20, kind: int, default: 0x12345678}
+      - {name: radius2, offset: 0x28, kind: int, default: 0xAAAAAAAA, edges: none}
+  - name: shape
+    kind: inout
+    reg: edi
+    size: 4
+    fill: 0xCD
+capture: [eax, "out:record", "out:shape", calls]
+cases:
+  - {}
+  - {record: {key: 0}}
+  - {record: {key: 4294967295}}
