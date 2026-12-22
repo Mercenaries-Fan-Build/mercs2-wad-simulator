@@ -1,0 +1,38 @@
+# 0x58AF00 emitter_position (stimulus.rs), the listener path. Called as `call 0x58AF00` with EAX = the frame object (its
+# quaternion at +0x10..+0x1C) and one stack argument, the record (EBP at 0x58AF0B), RET 4. Reads: [0x1175E3C] the listener
+# (this = ECX); [listener] its vtable, method +0x4C `ret 4` writes three floats to the pointer it is given; 0x822D40 on them;
+# record +0x74 (centre taken), 0x433EB0 (a slot; body 0x50DBA7 in the dump): [listener+0xE0] against [listener+0x3C], then the
+# six floats [listener+0xC8..+0xDC]. Writes: record +0x28..+0x30 (position), +0x68..+0x70 (centre), +0x74 = 1; returns AL = 0.
+# The vtable's +0x4C method is a 24-byte stub (heap block `stub`, the bytes of `mov eax,[esp+4]; mov edx,[ecx+8]; mov [eax],edx;
+# mov edx,[ecx+0xC]; mov [eax+4],edx; mov edx,[ecx+0x10]; mov [eax+8],edx; ret 4`): the listener's position is its fields +8, +0xC, +0x10.
+# The origin used for a non-finite position is [0x11766F0..] = 0,0,0 (xrefs: never written; file bytes 0).
+# Branches: 0x58AF34 position finite (0x822D40 = 0): copy; non-finite: origin. 0x58AF7F record +0x74 non-zero: leave; zero: take the centre.
+# 0x433EB7: [listener+0xE0] equal to [listener+0x3C] (no recompute, kept: the spec holds them equal) .
+# Cases: generated floats with edges (infinities and NaNs in the position reach the origin branch); +0x74 is a byte field (0 and 1, then edges).
+name: fn_0058af00
+function: 0x0058af00
+fpu_cw: 0x027F
+convention: cdecl
+pops: 4
+slots: auto
+imports: auto
+args:
+  - {name: frame, kind: in, reg: eax, size: 0x20, fields: [{name: q0, offset: 0x10, kind: f32, min: -1, max: 1, default: 0.0}]}
+  - {name: rec, kind: inout, size: 0x80, fields: [{name: at_x, offset: 0x28, kind: f32, min: -5, max: 5, default: 7.0}, {name: at_y, offset: 0x2C, kind: f32, min: -5, max: 5, default: 7.0}, {name: at_z, offset: 0x30, kind: f32, min: -5, max: 5, default: 7.0}, {name: c_x, offset: 0x68, kind: f32, min: -5, max: 5, default: 7.0}, {name: c_y, offset: 0x6C, kind: f32, min: -5, max: 5, default: 7.0}, {name: c_z, offset: 0x70, kind: f32, min: -5, max: 5, default: 7.0}, {name: centred, offset: 0x74, kind: u8, min: 0, max: 1, default: 0}]}
+  - {name: lg, kind: global, address: 0x01175E3C, size: 4, fields: [{name: l, offset: 0, kind: ptr, to: lis}]}
+  - {name: lis, kind: heap, size: 0xF0, fields: [{name: vt, offset: 0, kind: ptr, to: vt}, {name: px, offset: 8, kind: f32, min: -50, max: 50, default: 1.5}, {name: py, offset: 0xC, kind: f32, min: -50, max: 50, default: 2.5}, {name: pz, offset: 0x10, kind: f32, min: -50, max: 50, default: 3.5}, {name: ver, offset: 0x3C, kind: int, min: 5, max: 5, default: 5, edges: none}, {name: bver, offset: 0xE0, kind: int, min: 5, max: 5, default: 5, edges: none}, {name: b0, offset: 0xC8, kind: f32, min: -10, max: 10, default: -1.0}, {name: b1, offset: 0xCC, kind: f32, min: -10, max: 10, default: -2.0}, {name: b2, offset: 0xD0, kind: f32, min: -10, max: 10, default: -3.0}, {name: b3, offset: 0xD4, kind: f32, min: -10, max: 10, default: 1.0}, {name: b4, offset: 0xD8, kind: f32, min: -10, max: 10, default: 2.0}, {name: b5, offset: 0xDC, kind: f32, min: -10, max: 10, default: 5.0}]}
+  - {name: vt, kind: heap, size: 0x60, fields: [{name: m, offset: 0x4C, kind: ptr, to: stub}]}
+  - name: stub
+    kind: heap
+    size: 0x20
+    fields:
+      - {name: s0, offset: 0, kind: int, default: 0x0424448B, edges: none, min: 0x0424448B, max: 0x0424448B}
+      - {name: s1, offset: 4, kind: int, default: 0x8908518B, edges: none, min: 0x8908518B, max: 0x8908518B}
+      - {name: s2, offset: 8, kind: int, default: 0x0C518B10, edges: none, min: 0x0C518B10, max: 0x0C518B10}
+      - {name: s3, offset: 12, kind: int, default: 0x8B045089, edges: none, min: 0x8B045089, max: 0x8B045089}
+      - {name: s4, offset: 16, kind: int, default: 0x50891051, edges: none, min: 0x50891051, max: 0x50891051}
+      - {name: s5, offset: 20, kind: int, default: 0x0004C208, edges: none, min: 0x0004C208, max: 0x0004C208}
+capture: [eax, "out:rec"]
+cases:
+  - {}
+generate: {seed: 5, count: 80, edges: true}
