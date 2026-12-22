@@ -964,6 +964,11 @@ impl GameplaySystems {
             }
             let Some(moved) = mercs2_destruction::deliver(world, &self.destruction, e, node, message)? else { continue };
             println!("[machine] 0x{guid:08X} (model 0x{model:08X}) part 0x{node:08X} gets 0x{message:08X}: {} node(s) switched, {} command(s)", moved.nodes.len(), moved.commands.len());
+            if let Some(stream) = &stream {
+                for &(node, state) in &moved.state_changes {
+                    stream.borrow_mut().queue_object_script_state_change(guid, node, state);
+                }
+            }
             let count = world.get::<&mercs2_core::Destructible>(e).map_or(0, |d| d.node_enable.len());
             // Show and Hide mark the instance (`0x4D1C02`); the port reads the mark as a node whose enable changed.
             if !moved.nodes.is_empty() && !self.node_marks.contains(&guid) {
