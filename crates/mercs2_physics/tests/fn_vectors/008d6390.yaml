@@ -1,0 +1,50 @@
+# 0x8D6390 queue an operation record: `mov ecx,[ecx+0x7C]; jmp 0x8F8530` (the queue object Q = [world+0x7C]).
+# thiscall(world, record), the record 0x14 bytes copied to [Q.arr + Q.cnt*20] (0x8F8560..0x8F8597), Q.cnt (+4) rises,
+# [[Q+0xC]+0x80] (the world's pending count) rises (0x8F8578), and the record's type byte picks the reference taken:
+# types 0x12 (updateCollisionFilterOnEntity) and 0x13 (on a phantom) add 1 to the u16 at [obj+6] when [obj+4] != 0
+# (obj = [record+4]); 0x14 (on the world) names no object. The queue is entered through TryEnterCriticalSection and left
+# through LeaveCriticalSection (0x8F853E, 0x8F8906), which the harness models (`imports: auto`).
+# Not reached here: the grow call 0x88CF20 (Q.cnt == capacity) and the other types' cases.
+function: 0x008d6390
+name: queue an operation record
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+args:
+  - name: self
+    kind: this
+    size: 0x100
+    fields:
+      - {name: queue, offset: 0x7C, kind: ptr, to: q}
+      - {name: pending, offset: 0x80, kind: int, min: 0, max: 3, edges: bounded}
+  - name: rec
+    kind: in
+    size: 0x14
+    fields:
+      - {name: type, offset: 0, kind: u8, min: 0x12, max: 0x14, edges: bounded}
+      - {name: scan, offset: 1, kind: u8, min: 0, max: 1, edges: bounded}
+      - {name: coll, offset: 2, kind: u8, min: 0, max: 2, edges: bounded}
+      - {name: obj, offset: 4, kind: ptr, to: ent}
+  - name: q
+    kind: inout
+    size: 0x48
+    fields:
+      - {name: arr, offset: 0x00, kind: ptr, to: qa}
+      - {name: cnt, offset: 0x04, kind: int, min: 0, max: 2, edges: bounded}
+      - {name: cap, offset: 0x08, kind: int, min: 0x10, max: 0x10, edges: bounded}
+      - {name: world, offset: 0x0C, kind: ptr, to: self}
+  - {name: qa, kind: inout, size: 0x100, fill: 0}
+  - name: ent
+    kind: inout
+    size: 0x10
+    fields:
+      - {name: flags, offset: 4, kind: u16, min: 0, max: 1, edges: bounded}
+      - {name: refs, offset: 6, kind: u16, min: 0, max: 5, edges: bounded}
+capture: [this, "out:q", "out:qa", "out:ent"]
+imports: auto
+thread:
+  tls_slots: {0x15: block, 0x16: block}
+poke:
+  - {address: 0x00DFE750, bytes: "15000000"}
+  - {address: 0x00DFE754, bytes: "16000000"}
+generate: {seed: 5, count: 40, edges: true}
