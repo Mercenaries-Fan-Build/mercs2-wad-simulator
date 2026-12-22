@@ -1,0 +1,40 @@
+# fn_0068b520: which side of the man's middle the hit is (exe 0x0068B520, 139 bytes, cdecl, no stack arguments).
+# eax = the HumanHit record, read at these offsets (ghidra_disassemble, pc-v10):
+#   +0x08 at.x, +0x10 at.z (the man's middle), +0x14 yaw, +0x18 pos.x, +0x20 pos.z (the hit).
+# Instructions: xmm1 = yaw + [0x00DF9EE8] (= 0x3FC90FDB, pi/2, image data read this session); xmm2 = pos.x - at.x;
+#   xmm0 = pos.z - at.z; xmm3 = [0x00BEA9A8] / [0x00D2FA5C] (8192 / 2pi); i = cvttss2si(yaw' * xmm3 + [0x00BBB99C] (0.5));
+#   sin = table[i & 0x1FFF] (table 0x00CF2900, image data); cos' = -0.0 - table[(i - 0x800) & 0x1FFF];
+#   sum = sin * (pos.x - at.x) + (pos.z - at.z) * cos'; comiss sum, [0x00B9B690] (= 0.0): CF set (sum < 0 or unordered)
+#   gives eax = 1, else eax = 0. The exe returns the full eax (0 or 1).
+# The table and the constants are image data: nothing is poked.
+# cvttss2si gives 0x80000000 for an out-of-range or NaN angle; the index then is (0x80000000 & 0x1FFF) = 0.
+function: 0x0068b520
+name: fn_0068b520
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: rec, kind: in, size: 0x28, reg: eax, fields: [
+      {name: at_x, offset: 0x08, kind: f32, default: 0.0},
+      {name: at_z, offset: 0x10, kind: f32, default: 0.0},
+      {name: yaw, offset: 0x14, kind: f32, default: 0.0},
+      {name: pos_x, offset: 0x18, kind: f32, default: 0.0},
+      {name: pos_z, offset: 0x20, kind: f32, default: 0.0}]}
+capture: [eax]
+cases:
+  # sin(yaw + pi/2) is 1 at yaw 0; the sign of the sum picks the answer.
+  - {rec: {yaw: 0.0, pos_x: 1.0}}
+  - {rec: {yaw: 0.0, pos_x: -1.0}}
+  # The sum is zero: not below zero, so 0 (the -0.0 of cos' does not make it negative).
+  - {rec: {yaw: 0.0, pos_x: 0.0, pos_z: 1.0}}
+  # NaN in the sum: comiss is unordered, CF set, so 1.
+  - {rec: {yaw: 0.0, pos_x: "nan"}}
+  # NaN yaw: cvttss2si gives 0x80000000, the index is 0 (the same as the port's i32 0).
+  - {rec: {yaw: "nan", pos_x: 1.0}}
+  # A yaw so large that the index does not fit an i32: the exe's cvttss2si gives 0x80000000 (index 0), not the
+  # saturated i32::MAX.
+  - {rec: {yaw: 1000000000.0, pos_x: 1.0}}
+  - {rec: {yaw: -1000000000.0, pos_x: 1.0, pos_z: 0.5}}
+  - {rec: {yaw: 3.14159265, pos_z: 1.0}}
+  - {rec: {yaw: -1.5707963, pos_x: 0.5, pos_z: -1.0}}
+  - {rec: {yaw: 0.0, at_x: 2.0, at_z: -2.0, pos_x: 2.5, pos_z: -2.0}}
+generate: {seed: 1, count: 60, edges: true}
