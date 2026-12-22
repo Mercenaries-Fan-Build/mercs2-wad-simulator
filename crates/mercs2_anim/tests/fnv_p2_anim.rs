@@ -71,11 +71,12 @@ mod support {
 
 use mercs2_anim::graph::{BoneTable, BonePose, Track};
 use mercs2_anim::foot_placement::{EntityTransform, FootPlacement};
-use mercs2_anim::pose::{quat_axis_angle, quat_from_rotation, HkaPose};
+use mercs2_anim::pose::{quat_axis_angle, quat_from_rotation, rigid_inverse, HkaPose};
 use support::{all_returned, floats, load, same_f32, snan_row, word};
 
 const FN_8781C0: &str = include_str!("fn_vectors/008781c0.vec");
 const FN_88D400: &str = include_str!("fn_vectors/0088d400.vec");
+const FN_824A00: &str = include_str!("fn_vectors/00824a00.vec");
 const FN_738290: &str = include_str!("fn_vectors/00738290.vec");
 const FN_744FD0: &str = include_str!("fn_vectors/00744fd0.vec");
 const FN_88D4F0: &str = include_str!("fn_vectors/0088d4f0.vec");
@@ -330,4 +331,37 @@ fn fn_008781c0_from_local() {
         assert_eq!(pose.local_in_sync as u8, this[41], "case {}: local_in_sync", c.index);
     }
     assert!(zero_bones > 0 && some_bones > 0, "both the no-bone case (the loop not run) and the bone cases are reached");
+}
+
+/// `0x824A00` (the inverse of a rigid transform, `pose::rigid_inverse`) against the exe under the mid-mission dump
+/// (`tests/fn_vectors/00824a00.yaml`; the SecuROM head slot and the three D3DX calls run from the dump). The output block
+/// (ESI, 32 bytes): translation words 0..2, the counter word `max(in, 1) + 1`, the conjugate quaternion words 4..7. The
+/// conjugate and the negated translation are `SUBSS` from `-0.0`, which keeps a NaN input's sign (0x824A5F..0x824A75 and
+/// 0x824AE9..0x824AF7). A row the harness marks is not evidence (`Vectors::is_evidence`) and is skipped by that rule only.
+#[test]
+fn fn_00824a00_rigid_inverse() {
+    let v = load(FN_824A00, "0x00824a00");
+    assert_eq!(v.cases.len(), 315, "the spec's cases");
+    all_returned(&v.cases);
+    let mut compared = 0;
+    for c in &v.cases {
+        if !v.is_evidence(c.index) {
+            continue;
+        }
+        let src = floats(&c.inputs[0]);
+        let t = [f32::from_bits(src[0]), f32::from_bits(src[1]), f32::from_bits(src[2])];
+        let q = [f32::from_bits(src[4]), f32::from_bits(src[5]), f32::from_bits(src[6]), f32::from_bits(src[7])];
+        let snan = snan_row(&src);
+        let (gt, gq) = rigid_inverse(t, q);
+        let exe = floats(&c.outputs[0]);
+        for (k, g) in gt.iter().enumerate() {
+            same_f32(&format!("case {} translation {k}", c.index), exe[k], g.to_bits(), snan);
+        }
+        assert_eq!(exe[3], src[3].max(1) + 1, "case {}: the exe's counter word", c.index);
+        for (k, g) in gq.iter().enumerate() {
+            same_f32(&format!("case {} quaternion {k}", c.index), exe[4 + k], g.to_bits(), snan);
+        }
+        compared += 1;
+    }
+    assert!(compared >= 300, "{compared} rows compared");
 }
