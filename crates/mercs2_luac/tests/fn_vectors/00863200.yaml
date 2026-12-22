@@ -1,0 +1,22 @@
+# FUN_00863200 (pc-v10, 0x863200..0x86321B): `luaopen_table` (ltablib.c):
+#   luaL_register(L, LUA_TABLIBNAME, tab_funcs); return 1;
+# cdecl, one stack argument L (`mov ecx,[esp+4]`), `ret` pops 0 (PROVEN, disassembly). The call is 0x85F500 (luaL_register's entry:
+# EAX = libname PTR 0xBE909C, ECX = L, stack = the luaL_Reg array PTR 0xB92428); luaL_register is a recording stub here (its
+# second half is behind a SecuROM-split jump). The array's 9 {name, function} rows and the NUL row are 80 bytes recorded behind
+# the pointer; the names' bytes are captured from the image ranges the rows point to (0xBDAD10.. and 0xBE8FF0..).
+# One case: the function has no input but L.
+function: 0x00863200
+name: fn_00863200
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: register
+    convention: cdecl
+    args: [{name: libname, reg: eax, bytes: 16}, {name: L, reg: ecx}, {name: l, bytes: 80}]
+    returns: 0
+    at: 0x0085f500
+args:
+  - {name: L, kind: in, size: 0x20}
+capture: [eax, calls, "mem:0x00bdad10:0x50", "mem:0x00be8ff0:0x50"]
+cases:
+  - {}
