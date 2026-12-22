@@ -1,0 +1,32 @@
+name: the automation curve, 0x83F7E0 (FUN_0083f7e0, automation::curve)
+function: 0x0083f7e0
+convention: cdecl
+fpu_cw: 0x027F
+# Register arguments: edx = the curve record (`in`), xmm1 = x (f32). No stack arguments, plain `RET`.
+# Reads from the record:
+#   [edx+0x8] byte = count n of points.
+#   [edx+0x10] dword = the points' offset from the record. The port reads the points at 0x20 (its layout), and the spec
+#     fixes this field at 0x20 so the buffer the port reads is the one the exe reads. The exe honours any offset; the
+#     port's slice interface does not carry one (named difference, see the handover).
+#   points i: x at [edx+off+8i], y at [edx+off+8i+4], f32.
+# Algorithm (PROVEN, disassembly): if not (x0 >= x) (COMISS, JC also on unordered): search i in 0..n-1 for
+#   x > x_i and x_{i+1} >= x (JBE / JNC) and return y_i + (y_{i+1} - y_i) / (x_{i+1} - x_i) * (x - x_i); when no
+#   segment matches, or n-1 <= 0, the function reads the word after the last point (`[ecx+esi*8+4]`), outside the curve.
+#   If x0 >= x: return y0.
+# Points the exe reads past n are the record's own bytes (zero-filled here). Those rows are the port's PastLastPoint.
+# Returns: xmm0 (f32). No other register or memory is written.
+args:
+  - {name: curve, kind: in, size: 0xC0, reg: edx, fields: [{name: n, offset: 0x8, kind: u8, min: 0, max: 16, default: 2}, {name: at, offset: 0x10, kind: int, min: 32, max: 32, default: 32}, {name: x0, offset: 0x20, kind: f32, min: -2, max: 3, default: 0.0}, {name: y0, offset: 0x24, kind: f32, min: -2, max: 3, default: 0.0}, {name: x1, offset: 0x28, kind: f32, min: -2, max: 3, default: 0.0}, {name: y1, offset: 0x2C, kind: f32, min: -2, max: 3, default: 0.0}, {name: x2, offset: 0x30, kind: f32, min: -2, max: 3, default: 0.0}, {name: y2, offset: 0x34, kind: f32, min: -2, max: 3, default: 0.0}, {name: x3, offset: 0x38, kind: f32, min: -2, max: 3, default: 0.0}, {name: y3, offset: 0x3C, kind: f32, min: -2, max: 3, default: 0.0}, {name: x4, offset: 0x40, kind: f32, min: -2, max: 3, default: 0.0}, {name: y4, offset: 0x44, kind: f32, min: -2, max: 3, default: 0.0}, {name: x5, offset: 0x48, kind: f32, min: -2, max: 3, default: 0.0}, {name: y5, offset: 0x4C, kind: f32, min: -2, max: 3, default: 0.0}, {name: x6, offset: 0x50, kind: f32, min: -2, max: 3, default: 0.0}, {name: y6, offset: 0x54, kind: f32, min: -2, max: 3, default: 0.0}, {name: x7, offset: 0x58, kind: f32, min: -2, max: 3, default: 0.0}, {name: y7, offset: 0x5C, kind: f32, min: -2, max: 3, default: 0.0}, {name: x8, offset: 0x60, kind: f32, min: -2, max: 3, default: 0.0}, {name: y8, offset: 0x64, kind: f32, min: -2, max: 3, default: 0.0}, {name: x9, offset: 0x68, kind: f32, min: -2, max: 3, default: 0.0}, {name: y9, offset: 0x6C, kind: f32, min: -2, max: 3, default: 0.0}, {name: x10, offset: 0x70, kind: f32, min: -2, max: 3, default: 0.0}, {name: y10, offset: 0x74, kind: f32, min: -2, max: 3, default: 0.0}, {name: x11, offset: 0x78, kind: f32, min: -2, max: 3, default: 0.0}, {name: y11, offset: 0x7C, kind: f32, min: -2, max: 3, default: 0.0}, {name: x12, offset: 0x80, kind: f32, min: -2, max: 3, default: 0.0}, {name: y12, offset: 0x84, kind: f32, min: -2, max: 3, default: 0.0}, {name: x13, offset: 0x88, kind: f32, min: -2, max: 3, default: 0.0}, {name: y13, offset: 0x8C, kind: f32, min: -2, max: 3, default: 0.0}, {name: x14, offset: 0x90, kind: f32, min: -2, max: 3, default: 0.0}, {name: y14, offset: 0x94, kind: f32, min: -2, max: 3, default: 0.0}, {name: x15, offset: 0x98, kind: f32, min: -2, max: 3, default: 0.0}, {name: y15, offset: 0x9C, kind: f32, min: -2, max: 3, default: 0.0}]}
+  - {name: x, kind: f32, reg: xmm1, min: -2, max: 3, default: 0.5}
+capture: ["xmm0_lo32"]
+cases:
+  - {curve: {n: 0}, x: 0.5}
+  - {curve: {n: 1, x0: 0.0, y0: 1.0}, x: 0.5}
+  - {curve: {n: 2, x0: 0.0, y0: 1.0, x1: 1.0, y1: 3.0}, x: 0.5}
+  - {curve: {n: 2, x0: 0.0, y0: 1.0, x1: 1.0, y1: 3.0}, x: "-inf"}
+  - {curve: {n: 2, x0: 0.0, y0: 1.0, x1: 1.0, y1: 3.0}, x: 0.0}
+  - {curve: {n: 2, x0: 0.0, y0: 1.0, x1: 1.0, y1: 3.0}, x: 1.0}
+  - {curve: {n: 2, x0: 0.0, y0: 1.0, x1: 1.0, y1: 3.0}, x: 2.0}
+  - {curve: {n: 3, x0: 0.0, y0: 1.0, x1: 1.0, y1: 3.0, x2: 2.0, y2: 0.0}, x: 1.5}
+  - {curve: {n: 2, x0: 0.0, y0: 1.0, x1: 1.0, y1: 3.0}, x: "nan"}
+generate: {seed: 23, count: 200, edges: true}
