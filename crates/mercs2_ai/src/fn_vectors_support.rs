@@ -31,6 +31,15 @@ pub(crate) fn word(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
+/// Whether the exe's float output word `exe` and the port's `port` agree. Bit for bit, with one exception: the NaN an invalid
+/// operation gives (`0·∞`, `∞−∞`, `0/0`, the root of a negative) is `0xFFC00000` on any x86 processor, which is what the exe
+/// gives, and `0x7FC00000` on the arm64 machine the tests run on, for the same Rust. So the exe's `0xFFC00000` and the port's
+/// `0x7FC00000` compare equal, and nothing else is loosened: any other NaN payload, or the pair the other way round, differs
+/// (main, 2026-12-22).
+pub(crate) fn same_f32(exe: u32, port: f32) -> bool {
+    exe == port.to_bits() || (exe == 0xFFC0_0000 && port.to_bits() == 0x7FC0_0000)
+}
+
 /// The goal record of `0x38` bytes at `off`, as the port's [`Goal`] carries it: kind `+0x00`, target `+0x04`, weight
 /// `+0x08`, keep `+0x0C`, the place `+0x10..+0x1C`, seats `+0x1C`, the path's start (low word of `+0x20`), haste `+0x24`,
 /// timeout `+0x28`, running `+0x34`. Not mapped: `+0x2C`, `+0x30`, `+0x35` and the 12 bytes after an order's goal (their
