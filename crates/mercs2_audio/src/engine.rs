@@ -3680,6 +3680,7 @@ mod fn_vectors_e_pal_lists {
         let (mut hits, mut misses, mut duplicates) = (0, 0, 0);
         for c in returned(&v, 8) {
             let w = World::of_inputs(c, SOUNDBANK_SLOTS);
+            assert_eq!(c.outputs[1], c.inputs[8], "case {} the holder of addresses is unchanged", c.index);
             let order = w.list(0x30);
             assert_eq!(order, [0, 1, 2], "case {} list", c.index);
             let mut eng = AudioEngine::default();
@@ -3730,6 +3731,7 @@ mod fn_vectors_e_pal_lists {
         let (mut hits, mut misses, mut duplicates) = (0, 0, 0);
         for c in returned(&v, 12) {
             let w = World::of_inputs(c, SOUNDBANK_SLOTS);
+            assert_eq!(c.outputs[1], c.inputs[8], "case {} the holder of addresses is unchanged", c.index);
             let eng = engine_of_soundbanks(&w);
             let q = &c.inputs[1];
             let port = (!q.is_empty())
@@ -3840,6 +3842,7 @@ mod fn_vectors_e_pal_lists {
         let (mut streamed, mut embedded, mut absent, mut differs) = (0, 0, 0, 0);
         for c in returned(&v, 7) {
             let w = World::of_inputs(c, slots);
+            assert_eq!(c.outputs[1], c.inputs[8], "case {} the holder of addresses is unchanged", c.index);
             let eng = engine_of_wavebanks(&w);
             let q = &c.inputs[0];
             let exe = c.output_u32(0) & 0xFF;
