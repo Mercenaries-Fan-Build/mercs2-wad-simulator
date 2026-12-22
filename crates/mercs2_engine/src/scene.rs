@@ -141,6 +141,201 @@ pub fn draw_light_class(gate: bool, context_class: u32) -> u32 {
     if gate { context_class } else { 0 }
 }
 
+/// The three view slots of a light node's per-view arrays (distance at `+0x18`, fade at `+0x24`, each three floats
+/// before the next array starts).
+pub const LIGHT_VIEW_SLOTS: usize = 3;
+
+/// The fade a light's view update stores (`0x4A71B0` at `0x4A7273..0x4A73DC`, `0x4A7770` at `0x4A7822..0x4A786E`):
+/// `raw` is `1 - (distance - start) / span`. With the node's clamp bit (`[+0x10]` bit 7) clear the fade is 1 when
+/// `raw` is at least 1 (or NaN: `comiss; jbe`) and 0 below; with it set the fade is `raw` limited to `0..=1`, a NaN
+/// and a negative zero passing through.
+pub fn light_view_fade(raw: f32, clamp: bool) -> f32 {
+    if !clamp {
+        return if 1.0 > raw { 0.0 } else { 1.0 };
+    }
+    if 0.0 > raw {
+        0.0
+    } else if raw > 1.0 {
+        1.0
+    } else {
+        raw
+    }
+}
+
+/// `1 - (distance - start) / span` at the main thread's 53-bit x87 precision (`0x4A7233..0x4A725B`: `fst` of the
+/// distance, `fsub m32`, `fdiv m32`, `fld1`, `fsubrp`, `fstp m32`), the distance being `0x401740`'s `fsqrt` of the
+/// float `sum` (`(dz² + dy²) + dx²`, SSE) kept in the x87 register. Returns the distance as the float `fst` stores
+/// it and the raw fade as the float `fstp` stores it.
+fn light_distance_and_raw_fade(sum: f32, start: f32, span: f32) -> (f32, f32) {
+    let root = (sum as f64).sqrt();
+    let raw = 1.0 - (root - start as f64) / span as f64;
+    (root as f32, raw as f32)
+}
+
+/// What a light's view update leaves in the node besides its 16-byte record: the per-view distance (`+0x18 + view * 4`)
+/// and fade (`+0x24 + view * 4`) arrays, the changed-view mask (`u16` at `+0x16`) and the node's own fade window
+/// (`+0x1B0` start, `+0x1B4` span) and clamp bit (`+0x10` bit 7).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightViewState {
+    /// `[+0x10] >> 7 & 1`.
+    pub fade_clamp: bool,
+    /// `+0x16`: bit `view` is set when the fade for that view changed.
+    pub changed_views: u16,
+    /// `+0x18`: the camera-to-light distance of each view.
+    pub distance: [f32; LIGHT_VIEW_SLOTS],
+    /// `+0x24`: the fade stored for each view.
+    pub fade: [f32; LIGHT_VIEW_SLOTS],
+    /// `+0x1B0`.
+    pub fade_start: f32,
+    /// `+0x1B4`.
+    pub fade_span: f32,
+    /// `+0x1E4..+0x1F0`: the colour.
+    pub colour: [f32; 3],
+    /// `+0x1F0`.
+    pub intensity: f32,
+    /// `+0x200`.
+    pub range_near: f32,
+    /// `+0x204`.
+    pub range_far: f32,
+    /// `+0x208`.
+    pub range_third: f32,
+    /// `+0x70..+0x7C`: the node's position.
+    pub position: [f32; 3],
+}
+
+impl LightViewState {
+    /// The distance and fade steps both update functions share: stores the distance of `view`, computes the clamped
+    /// fade, and returns it. `previous` is the position the node cached at its last update (the distance is to
+    /// that, not to `position`); `camera` is the view's camera position. `None` when `view` is not a slot.
+    fn measure(&mut self, camera: [f32; 3], previous: [f32; 3], view: usize) -> Option<f32> {
+        if view >= LIGHT_VIEW_SLOTS {
+            return None;
+        }
+        let dz = camera[2] - previous[2];
+        let dy = camera[1] - previous[1];
+        let dx = camera[0] - previous[0];
+        let sum = (dz * dz + dy * dy) + dx * dx;
+        let (distance, raw) = light_distance_and_raw_fade(sum, self.fade_start, self.fade_span);
+        self.distance[view] = distance;
+        Some(light_view_fade(raw, self.fade_clamp))
+    }
+
+    /// The tail both update functions share: when `fade` differs from the stored one (a NaN always differs) the view's
+    /// bit in `changed_views` is set and the fade stored (`ucomiss; lahf; test ah, 0x44; jnp`).
+    fn store_fade(&mut self, fade: f32, view: usize) {
+        if fade != self.fade[view] {
+            self.changed_views |= 1u16.checked_shl(view as u32).unwrap_or(0);
+            self.fade[view] = fade;
+        }
+    }
+}
+
+/// A point light node (vtable `0x00BACA38`), the fields `0x004A71B0` works on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointLightNode {
+    pub state: LightViewState,
+    /// `+0x210..+0x240`: the per-view record. Words 0..3 are the position cached at the last update (the next update's
+    /// distance is taken to it), word 3 is 1.0, 4..7 the colour times intensity times fade, 7 intensity times fade,
+    /// 8 `-1 / (far - near)`, 9 the third range float, 10 `far / (far - near)`, 11 `1 / far`.
+    pub record: [f32; 12],
+}
+
+/// The `-1.0` at `0x00DFDB5C` (every reference to it reads; the image holds `0xBF800000`).
+const LIGHT_NEG_ONE: f32 = -1.0;
+
+impl PointLightNode {
+    /// `0x004A71B0`: the point light's per-view update. `camera` is the position of view `view` (the view table's
+    /// floats at `+0xB20`, `[0xDFC2F8]`'s `u16` at `+0x2B92` choosing the view). Measures the distance to the cached
+    /// position, derives the fade, and rewrites the record: the position, the colour and intensity scaled by the
+    /// fade, and the range terms. Returns false, writing nothing, when `view` is outside the node's slots.
+    pub fn update_view(&mut self, camera: [f32; 3], view: usize) -> bool {
+        let previous = [self.record[0], self.record[1], self.record[2]];
+        let Some(fade) = self.state.measure(camera, previous, view) else {
+            return false;
+        };
+        let s = &self.state;
+        let reciprocal = 1.0f32 / (s.range_far - s.range_near);
+        let r = &mut self.record;
+        r[0] = s.position[0];
+        r[1] = s.position[1];
+        r[2] = s.position[2];
+        r[3] = 1.0;
+        r[4] = s.colour[0] * s.intensity * fade;
+        r[5] = s.colour[1] * s.intensity * fade;
+        r[6] = s.colour[2] * s.intensity * fade;
+        r[7] = s.intensity * fade;
+        r[8] = reciprocal * LIGHT_NEG_ONE;
+        r[9] = s.range_third;
+        r[10] = reciprocal * s.range_far;
+        r[11] = 1.0 / s.range_far;
+        self.state.store_fade(fade, view);
+        true
+    }
+}
+
+/// A spot light node (vtable `0x00BACA80`), the fields `0x004A7770` works on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpotLightNode {
+    pub state: LightViewState,
+    /// `+0x60..+0x6C`: the spot's axis.
+    pub axis: [f32; 3],
+    /// `+0x20C`: the inner cone angle.
+    pub cone_inner: f32,
+    /// `+0x210`: the outer cone angle.
+    pub cone_outer: f32,
+    /// `+0x220..+0x260`: the per-view record. Words 0..3 the cached position (the next distance is to it), 3 the cosine
+    /// of half the outer angle, 4..7 the axis, 7 the cosine of half the inner angle, 8..11 the colour times intensity
+    /// times fade, 11 intensity times fade, 12 `+0x200`, 13 `+0x208`, 14 `+0x204`, 15 `1 / (cos inner - cos outer)`.
+    pub record: [f32; 16],
+}
+
+/// A cone angle's half, the float product by 0.5 (`0x00BBB99C`) then msvcr80's `cos` in double rounded to a float
+/// (`0x4A7889..0x4A789D`).
+fn half_angle_cos(angle: f32) -> f32 {
+    ((angle * 0.5f32) as f64).cos() as f32
+}
+
+impl SpotLightNode {
+    /// `0x004A7770`: the spot light's per-view update, as [`PointLightNode::update_view`] with the cone: the inner angle is
+    /// limited to `0..=outer` (a NaN passing), both give the cosine of their half, and the record holds the axis, the
+    /// two cosines and `1 / (cos inner - cos outer)`. The cosine is the host's `f64::cos`, not msvcr80's.
+    pub fn update_view(&mut self, camera: [f32; 3], view: usize) -> bool {
+        let previous = [self.record[0], self.record[1], self.record[2]];
+        let Some(fade) = self.state.measure(camera, previous, view) else {
+            return false;
+        };
+        let inner = if 0.0 > self.cone_inner {
+            0.0
+        } else if self.cone_outer < self.cone_inner {
+            self.cone_outer
+        } else {
+            self.cone_inner
+        };
+        let cos_outer = half_angle_cos(self.cone_outer);
+        let cos_inner = half_angle_cos(inner);
+        let s = &self.state;
+        let r = &mut self.record;
+        r[0] = s.position[0];
+        r[1] = s.position[1];
+        r[2] = s.position[2];
+        r[3] = cos_outer;
+        r[4] = self.axis[0];
+        r[5] = self.axis[1];
+        r[6] = self.axis[2];
+        r[7] = cos_inner;
+        r[8] = s.colour[0] * s.intensity * fade;
+        r[9] = s.colour[1] * s.intensity * fade;
+        r[10] = s.colour[2] * s.intensity * fade;
+        r[11] = s.intensity * fade;
+        r[12] = s.range_near;
+        r[13] = s.range_third;
+        r[14] = s.range_far;
+        r[15] = 1.0 / (cos_inner - cos_outer);
+        self.state.store_fade(fade, view);
+        true
+    }
+}
+
 /// One dynamic SPOT light — the `_sl` / `_pl_sl` per-pixel light class (`LightObject` type field ≠
 /// point). Complements [`crate::render::GpuLight`] (the omni point set) without changing that shared
 /// 32 B point record: spot lights carry the extra cone axis + angles the `_sl` shader path needs, and
