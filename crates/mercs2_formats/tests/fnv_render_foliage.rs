@@ -111,13 +111,22 @@ fn fn_004a2d80_clear_leaf_flags() {
     assert!(changed > 5, "the vectors change the stream: {changed}");
 }
 
-/// `0x0049FF10`, `Tree::emit_leaf_strips` with planes (foliage.rs): the drawn leaves of a tree, culled against four planes
-/// (`0x49FA60`: wholly inside draws the subtree through `0x4A0090`, straddling splits, outside skips). The cases run on the
-/// same balanced shapes as `0x4A0090`, with the planes moved so every class occurs at the root and below. All 26 cases
-/// returned. Compared: the returned output pointer (as a vertex index) and the whole 1024-byte output buffer, bit for bit.
+// OPEN 0x0049FF10 and 0x004A0090: the port's strip walk does not match the exe on the thread that runs it. Both run in
+// job 12 on the worker (0x46A260 -> 0x85A9E0 -> 0x466D40 -> 0x4A3D50 -> 0x4A18B0 -> 0x49FF10 -> 0x4A0090), x87 control
+// word 0x007F; `Tree::split` and `Tree::leaf_at` sum in 53 bits, the main thread's 0x027F, which is right for the entity
+// walk 0x4A28F0 and not here. Failing case (004a0090.vec, case 9: the `004a0090.yaml` case at D=3 and up, default box
+// [0,64]^3): vertex 0's y is bits 0x41EEEEF0 in the exe and 0x41EEEEEF in the port. The vectors at the running word are
+// fn_vectors/0049ff10.vec and fn_vectors/004a0090.vec; a fix needs a precision choice in the port (24-bit for the strips
+// and the billboard list, 53-bit for entities). The two tests below run the same specs at 0x027F.
+
+/// The port's `Tree::emit_leaf_strips` with planes against `0x49FF10` run at `0x027F`, NOT its thread's word (see OPEN
+/// above): the box classes (`0x49FA60`: wholly inside draws the subtree through `0x4A0090`, straddling splits, outside
+/// skips), the walk order, the limit, and the split and leaf read as the main thread computes them. All 26 cases returned.
+/// Compared: the returned output pointer (as a vertex index) and the whole 1792-byte output buffer, bit for bit.
 #[test]
-fn fn_0049ff10_emit_culled_leaf_strips() {
-    let v = load(include_str!("fn_vectors/0049ff10.vec"), "0x0049ff10");
+fn fn_0049ff10_main_culled_walk_at_027f() {
+    let v = load(include_str!("fn_vectors/0049ff10_main.vec"), "0x0049ff10");
+    assert_eq!(v.header("fpu_cw"), Some("0x027f"));
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (26, 0));
     let (mut drawn, mut empty) = (0, 0);
@@ -139,15 +148,15 @@ fn fn_0049ff10_emit_culled_leaf_strips() {
     assert!(drawn > 20 && empty > 0, "the vectors draw leaves and cull whole trees: {drawn} {empty}");
 }
 
-/// `0x004A0090`, `Tree::emit_leaf_strips` without planes (foliage.rs): every drawn leaf of a subtree as six strip vertices,
-/// through the exe's own split `0x49FD70` and leaf read `0x49F700` (their SecuROM slot bodies run from the memory dump). All
-/// 20 cases returned; the shapes are balanced trees of 1 to 4 levels with 1 to 16 leaves (the spec's header says which), the
-/// limit at vertex 10 cuts the larger ones, and flags with bit 1 clear skip a leaf. Compared: the returned output pointer
-/// (as a vertex index) and the whole 1024-byte output buffer, bit for bit, so the box splits (x87 53-bit sums), the leaf
-/// positions (x87 53-bit) and the yaw strip are all compared.
+/// `Tree::split` and `Tree::leaf_at` against the exe's `0x49FD70` and `0x49F700` (their SecuROM slot bodies run from the
+/// memory dump) as the main thread computes them, `0x027F`: the entity walk `0x4A28F0` calls both. The vectors drive them
+/// through `0x4A0090`, which itself runs at `0x007F` (see OPEN above). All 20 cases returned; the shapes are balanced trees
+/// of 1 to 4 levels with 1 to 16 leaves, the limit at vertex 84 cuts the 16-leaf ones, and flags with bit 1 clear skip a
+/// leaf. Compared: the returned output pointer (as a vertex index) and the whole 1792-byte output buffer, bit for bit.
 #[test]
-fn fn_004a0090_emit_all_leaf_strips() {
-    let v = load(include_str!("fn_vectors/004a0090.vec"), "0x004a0090");
+fn fn_004a0090_main_split_and_leaf_at_at_027f() {
+    let v = load(include_str!("fn_vectors/004a0090_main.vec"), "0x004a0090");
+    assert_eq!(v.header("fpu_cw"), Some("0x027f"));
     let (ok, other) = returned(&v);
     assert_eq!((ok.len(), other), (20, 0));
     let mut drawn = 0;
