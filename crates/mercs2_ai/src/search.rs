@@ -152,7 +152,24 @@ pub struct Search {
     steps: u32,
     result: Option<usize>,
     running: bool,
+    /// `+0x137C..+0x153C` and the count at `+0x153C`: what the way keeps clear of ([`Search::add_avoid`]).
+    avoid: Vec<Avoid>,
 }
+
+/// An entry of the search's list of things to keep clear of (`+0x137C`, 0x1C bytes each): `0x558790` puts in the place of
+/// each other one he knows and where it is going, with his id.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Avoid {
+    /// `+0x00`
+    pub at: Vec3,
+    /// `+0x0C`
+    pub to: Vec3,
+    /// `+0x18`
+    pub id: u32,
+}
+
+/// The places of the list of things to keep clear of (`0x57F496`: a count of 16 or more is full).
+const AVOID_MOST: usize = 16;
 
 /// FNV-1a over two words, 0 made 1 (x360 `0x82855980`).
 fn pair(a: u32, b: u32) -> u32 {
@@ -311,9 +328,17 @@ impl Search {
             steps: 0,
             result: None,
             running: true,
+            avoid: Vec::new(),
         };
         s.put(1);
         s
+    }
+
+    /// `0x57F490`: one more thing to keep clear of, unless the list is full.
+    pub fn add_avoid(&mut self, at: Vec3, to: Vec3, id: u32) {
+        if self.avoid.len() < AVOID_MOST {
+            self.avoid.push(Avoid { at, to, id });
+        }
     }
 
     pub fn progress(&self) -> Progress {
@@ -637,5 +662,91 @@ mod tests {
         let up = Vec3::Y * 1.15;
         let (l, drop) = ledge(&mut yard, Vec3::new(0.0, 5.0, 0.0) + up, Vec3::new(0.0, 0.0, 20.0) + up).expect("an edge");
         assert!((drop + 5.0).abs() < 1e-3 && (l.point.z - 5.0).abs() < 1e-3, "{drop} {l:?}");
+    }
+}
+
+/// The exe's functions of this file against the exe's own bytes (`tests/fn_vectors/<va>.yaml`, run by `mercs2_probe
+/// fn-vectors` on the PC v1.0 image into `<va>.vec`).
+#[cfg(test)]
+mod fn_vectors_i2_ai_02 {
+    use super::*;
+    use crate::fn_vectors_support::{load, returned, word};
+
+    /// A world with nothing in it: the tests only need a [`Search`] to put entries into.
+    struct Nothing;
+
+    impl WayWorld for Nothing {
+        fn sweep(&mut self, _: Vec3, _: Quat, _: Vec3, _: Vec3, _: u32) -> Option<Struck> {
+            None
+        }
+        fn ray(&mut self, _: Vec3, _: Vec3, _: u32, _: u32) -> Option<Struck> {
+            None
+        }
+        fn object(&mut self, _: u32) -> Option<ObjectBox> {
+            None
+        }
+        fn water(&mut self, _: Vec3) -> Option<f32> {
+            None
+        }
+        fn hints(&mut self, _: u32) -> Vec<(u32, Vec3)> {
+            Vec::new()
+        }
+    }
+
+    fn vec3(b: &[u8], off: usize) -> Vec3 {
+        Vec3::new(f32::from_bits(word(b, off)), f32::from_bits(word(b, off + 4)), f32::from_bits(word(b, off + 8)))
+    }
+
+    fn bits(v: Vec3) -> [u32; 3] {
+        [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()]
+    }
+
+    /// A search with `n` entries of zeros, as the record's zeroed list with a count of `n` reads.
+    fn search_with(n: usize) -> Search {
+        let body = AgentBody { pos: Vec3::ZERO, quat: [0.0, 0.0, 0.0, 1.0], box_min: Vec3::ZERO, box_max: Vec3::ZERO, velocity: Vec3::ZERO };
+        let mut s = Search::new(&mut Nothing, &body, Vec3::ZERO, 0, false, 0, 0.0);
+        s.avoid = vec![Avoid { at: Vec3::ZERO, to: Vec3::ZERO, id: 0 }; n];
+        s
+    }
+
+    /// `0x57F490`: the entry (`+0x137C + 0x1C * count`: the stack vector, the `edx` vector, the word) and the count + 1,
+    /// when the count is below 16; nothing else of the record changes, and a full list is not written.
+    #[test]
+    fn fn_0057f490_add_avoid() {
+        let v = load(include_str!("../tests/fn_vectors/0057f490.vec"), "0x0057f490");
+        let (ok, other) = returned(&v);
+        assert_eq!(other, 0);
+        assert_eq!(ok.len(), 28);
+        let (mut full, mut room) = (0, 0);
+        for c in ok {
+            let (before, after) = (&c.inputs[0], &c.outputs[0]);
+            let count = word(before, 0x153C) as usize;
+            let mut s = search_with(count.min(AVOID_MOST));
+            s.add_avoid(vec3(&c.inputs[2], 0), vec3(&c.inputs[1], 0), c.input_u32(3));
+            // the count of the exe's record is the port's length while the list has room; a full list stays as it was
+            let want = if count < AVOID_MOST { count + 1 } else { count };
+            assert_eq!(word(after, 0x153C) as usize, want, "case {}: count", c.index);
+            if count < AVOID_MOST {
+                room += 1;
+                assert_eq!(s.avoid.len(), want, "case {}", c.index);
+            } else {
+                full += 1;
+                assert_eq!(s.avoid.len(), AVOID_MOST, "case {}", c.index);
+            }
+            for (i, e) in s.avoid.iter().enumerate() {
+                let o = 0x137C + 0x1C * i;
+                assert_eq!(bits(e.at), [word(after, o), word(after, o + 4), word(after, o + 8)], "case {} entry {i} at", c.index);
+                assert_eq!(bits(e.to), [word(after, o + 12), word(after, o + 16), word(after, o + 20)], "case {} entry {i} to", c.index);
+                assert_eq!(e.id, word(after, o + 24), "case {} entry {i} id", c.index);
+            }
+            // nothing else of the record moves
+            for off in (0..0x153C).step_by(4) {
+                let in_list = (0x137C..0x137C + 0x1C * AVOID_MOST).contains(&off);
+                if !in_list {
+                    assert_eq!(word(before, off), word(after, off), "case {}: +{off:#x}", c.index);
+                }
+            }
+        }
+        assert!(full > 0 && room > 0, "both branches are reached: {full} {room}");
     }
 }
