@@ -1,0 +1,32 @@
+name: the ring constructor (splice 0x834980 -> 0x4B6F19 -> body 0x834988; Ring::new)
+function: 0x00834980
+convention: cdecl
+fpu_cw: 0x027F
+# Entry 0x834980 is the splice the callers reach: `mov [esi+4],eax; jmp 0x4B6F19`; 0x4B6F19 keeps ebx and flags, leaves one
+#   junk word on the stack and jumps to the body 0x834988 (REVIEW_r2_voice.md Q2). The run starts at the splice so the stack
+#   is the one the body's `add esp,0xC` expects.
+# Reads: esi = the ring (cap is written to +4 by the splice from eax), eax = cap.
+# Calls: [0xCF1318] (the allocator callback, set by 0x82E6C0) with (size = cap*4, align = 0x10), cdecl, caller cleans.
+#   The callback word [0xCF1318] holds the harness stub at 0x0D200000, which answers the fixed block `blk` (a global at
+#   0x0179C800, filled 0xCD so a slot the exe zeroes shows as 0). The stub's two stack arguments are the spec's word:
+#   the body pushes 0x10 then eax and `add esp,0xC` after the call (0x83499A).
+# Writes: [esi+0x14] = the returned block, [esi+8] = 0 (byte), [esi+0xC] = 0, [esi+0x10] = 0, block[i] = 0 for i in 0..cap
+#   while i < cap (signed: `jle` skips when cap <= 0), [esi] = 0; returns eax = esi.
+# Branches: cap <= 0 (JLE taken at 0x8349AB) = cases cap -3, -1, 0; cap > 0 (loop, JL at 0x8349BC taken and not taken) = rest.
+slots: auto
+stubs:
+  - {name: alloc, convention: cdecl, args: [{name: size}, {name: align}], returns: 0x0179C800}
+args:
+  - {name: cap, kind: int, reg: eax}
+  - {name: ring, kind: inout, size: 0x18, reg: esi, fill: 0xCD}
+  - {name: blk, kind: global, address: 0x0179C800, size: 0x40, fill: 0xCD}
+  - {name: cb, kind: global, address: 0x00CF1318, size: 4, fields: [{name: fn, offset: 0, kind: stub, to: alloc}]}
+capture: [eax, "out:ring", "out:blk", calls]
+cases:
+  - {cap: 1}
+  - {cap: 2}
+  - {cap: 5}
+  - {cap: 8}
+  - {cap: 0}
+  - {cap: -1}
+  - {cap: -3}
