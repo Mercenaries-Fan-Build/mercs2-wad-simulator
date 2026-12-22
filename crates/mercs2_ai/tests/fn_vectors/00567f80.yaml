@@ -1,0 +1,102 @@
+# The timer tick (PC v1.0, `0x00567F80`), thiscall-like, plain `ret`. Reads before any write: ECX = the timer list (the goal
+# stack's `+0xE0`: entries of 0x10 bytes {kind u32 +0, target u32 +4, flag dword +8, seconds left f32 +0xC}, the count a
+# dword at +0x100), XMM1 = dt (the caller 0x568640 holds it there). Writes: every entry's seconds `-= dt` (SUBSS), and
+# an entry whose result is below 0 (`0x567F9A`: COMISS 0,x; JBE skips unless 0 > x, so a NaN stays) is removed: the later
+# entries move up by 16 bytes each (MOVQ x2, `0x567FC0..0x567FDF`) and the count (+0x100) goes down by one; the loop index
+# moves on past the place, so the entry that moved up is not looked at in this call. Entries above the new count keep their
+# old bytes (not compared). Returns nothing; EAX, EDX are scratch, ESI/EDI are saved.
+# Branches: count <= 0 (JLE 0x567F89): the case with count 0. Entry kept (JBE 0x567FA1 taken): remaining >= dt. Entry
+# removed: remaining < dt, with entries after it (the shift loop runs) and as the last entry (the shift loop is skipped,
+# `CMP ESI,EAX; JGE`). NaN stays (COMISS unordered).
+# Globals: none. Callees: none.
+function: 0x00567f80
+name: fn_00567f80
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - name: list
+    kind: this
+    size: 0x110
+    fields:
+      - {name: count, offset: 0x100, kind: int, min: 0, max: 16, edges: bounded}
+      - {name: k0, offset: 0x00, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t0, offset: 0x04, kind: int, min: 0, max: 20, edges: none}
+      - {name: f0, offset: 0x08, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r0, offset: 0x0C, kind: f32, min: -0.5, max: 3.0}
+      - {name: k1, offset: 0x10, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t1, offset: 0x14, kind: int, min: 0, max: 20, edges: none}
+      - {name: f1, offset: 0x18, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r1, offset: 0x1C, kind: f32, min: -0.5, max: 3.0}
+      - {name: k2, offset: 0x20, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t2, offset: 0x24, kind: int, min: 0, max: 20, edges: none}
+      - {name: f2, offset: 0x28, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r2, offset: 0x2C, kind: f32, min: -0.5, max: 3.0}
+      - {name: k3, offset: 0x30, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t3, offset: 0x34, kind: int, min: 0, max: 20, edges: none}
+      - {name: f3, offset: 0x38, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r3, offset: 0x3C, kind: f32, min: -0.5, max: 3.0}
+      - {name: k4, offset: 0x40, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t4, offset: 0x44, kind: int, min: 0, max: 20, edges: none}
+      - {name: f4, offset: 0x48, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r4, offset: 0x4C, kind: f32, min: -0.5, max: 3.0}
+      - {name: k5, offset: 0x50, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t5, offset: 0x54, kind: int, min: 0, max: 20, edges: none}
+      - {name: f5, offset: 0x58, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r5, offset: 0x5C, kind: f32, min: -0.5, max: 3.0}
+      - {name: k6, offset: 0x60, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t6, offset: 0x64, kind: int, min: 0, max: 20, edges: none}
+      - {name: f6, offset: 0x68, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r6, offset: 0x6C, kind: f32, min: -0.5, max: 3.0}
+      - {name: k7, offset: 0x70, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t7, offset: 0x74, kind: int, min: 0, max: 20, edges: none}
+      - {name: f7, offset: 0x78, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r7, offset: 0x7C, kind: f32, min: -0.5, max: 3.0}
+      - {name: k8, offset: 0x80, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t8, offset: 0x84, kind: int, min: 0, max: 20, edges: none}
+      - {name: f8, offset: 0x88, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r8, offset: 0x8C, kind: f32, min: -0.5, max: 3.0}
+      - {name: k9, offset: 0x90, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t9, offset: 0x94, kind: int, min: 0, max: 20, edges: none}
+      - {name: f9, offset: 0x98, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r9, offset: 0x9C, kind: f32, min: -0.5, max: 3.0}
+      - {name: k10, offset: 0xA0, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t10, offset: 0xA4, kind: int, min: 0, max: 20, edges: none}
+      - {name: f10, offset: 0xA8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r10, offset: 0xAC, kind: f32, min: -0.5, max: 3.0}
+      - {name: k11, offset: 0xB0, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t11, offset: 0xB4, kind: int, min: 0, max: 20, edges: none}
+      - {name: f11, offset: 0xB8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r11, offset: 0xBC, kind: f32, min: -0.5, max: 3.0}
+      - {name: k12, offset: 0xC0, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t12, offset: 0xC4, kind: int, min: 0, max: 20, edges: none}
+      - {name: f12, offset: 0xC8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r12, offset: 0xCC, kind: f32, min: -0.5, max: 3.0}
+      - {name: k13, offset: 0xD0, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t13, offset: 0xD4, kind: int, min: 0, max: 20, edges: none}
+      - {name: f13, offset: 0xD8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r13, offset: 0xDC, kind: f32, min: -0.5, max: 3.0}
+      - {name: k14, offset: 0xE0, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t14, offset: 0xE4, kind: int, min: 0, max: 20, edges: none}
+      - {name: f14, offset: 0xE8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r14, offset: 0xEC, kind: f32, min: -0.5, max: 3.0}
+      - {name: k15, offset: 0xF0, kind: int, min: 0, max: 0x40, edges: none}
+      - {name: t15, offset: 0xF4, kind: int, min: 0, max: 20, edges: none}
+      - {name: f15, offset: 0xF8, kind: u8, min: 0, max: 1, edges: none}
+      - {name: r15, offset: 0xFC, kind: f32, min: -0.5, max: 3.0}
+  - {name: dt, kind: f32, reg: xmm1, min: 0.0, max: 2.0}
+capture: ["out:list"]
+cases:
+  # count 0: the JLE at 0x567F89 (nothing runs)
+  - {list: {count: 0, r0: 1.0}, dt: 0.5}
+  # one entry kept, one removed with others after it (the shift loop), the last entry removed (no shift)
+  - {list: {count: 3, k0: 1, t0: 1, r0: 5.0, k1: 2, t1: 2, f1: 1, r1: 0.25, k2: 3, t2: 3, r2: 0.1}, dt: 0.5}
+  - {list: {count: 3, k0: 1, t0: 1, r0: 5.0, k1: 2, t1: 2, r1: 5.0, k2: 3, t2: 3, f2: 1, r2: 0.1}, dt: 0.5}
+  # exactly 0 left: kept (0 > 0 is false)
+  - {list: {count: 2, k0: 1, t0: 1, r0: 0.5, k1: 2, t1: 2, r1: 0.5}, dt: 0.5}
+  # two removed one after the other: the one that moves up into the place is skipped for this call
+  - {list: {count: 4, k0: 1, t0: 1, r0: 0.1, k1: 2, t1: 2, r1: 0.1, k2: 3, t2: 3, f2: 1, r2: 9.0, k3: 4, t3: 4, r3: 9.0}, dt: 0.5}
+  # a full list, the first removed
+  - {list: {count: 16, k0: 7, t0: 7, r0: 0.1, k15: 9, t15: 9, f15: 1, r15: 4.0}, dt: 0.5}
+  # NaN seconds stay
+  - {list: {count: 2, r0: "nan", r1: "-inf"}, dt: 0.5}
+generate: {seed: 21, count: 200}
