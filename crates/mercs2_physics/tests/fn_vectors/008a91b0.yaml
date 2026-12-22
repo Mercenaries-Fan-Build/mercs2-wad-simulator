@@ -1,0 +1,28 @@
+name: hkpSphereShape::convertVertexIdsToVertices, 0x8A91B0 (SphereShape::convert_vertex_ids, shape.rs)
+function: 0x008a91b0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: [esp+4] = ids (a pointer; never read), [esp+8] = n (ECX), [esp+0xC] = out (EAX).
+#   ECX = n - 1; `js` (0x8A91B7) skips the loop when that is negative, so n <= 0 writes nothing (n = 0 and every negative n).
+#   Otherwise the loop writes four dwords of +0.0 at out + 16·k for k = 0..n-1 (0x8A91BF..0x8A91CE, `jns` 0x8A91D1),
+#   i.e. n vectors. ret 0xC pops the three pointers and count.
+# Branches: n < 0 (the js) and n = 0 (skip, reached as ECX = -1), n = 1 (one pass: the loop's single pass falls
+#   through `jns`), n >= 2 (the back edge). The out buffer holds 9 vectors; the fill 0xCD marks what the exe leaves.
+args:
+  - {name: ids, kind: in, size: 4}
+  - {name: n, kind: int, min: -1, max: 9, default: 1}
+  - {name: out, kind: out, size: 144, fill: 0xCD}
+capture: ["out:out"]
+cases:
+  - {n: 0}
+  - {n: 1}
+  - {n: 2}
+  - {n: 3}
+  - {n: 8}
+  - {n: 9}
+  - {n: -1}
+  - {n: -2}
+generate: {seed: 7, count: 40, edges: false}
+# n = i32::MIN or i32::MAX is not in the spec: the loop then writes 2^31 vectors and faults on the 144-byte out (rows 7 to 9
+#   of the first run). The port's count is a slice length (usize), so no caller can pass such an n.
