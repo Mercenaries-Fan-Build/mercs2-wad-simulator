@@ -155,8 +155,8 @@ fn fn_00826f90_insert_by_priority() {
         want_new[0x34..0x38].copy_from_slice(&own.to_le_bytes());
         assert_eq!(out_new, &want_new, "case {} new node (place {at})", c.index);
         assert_eq!(&c.outputs[1], &qo, "case {} head (place {at})", c.index);
-        for i in 0..3 {
-            assert_eq!(&c.outputs[2 + i], &no[i], "case {} node {i} (place {at})", c.index);
+        for (i, want) in no.iter().enumerate() {
+            assert_eq!(&c.outputs[2 + i], want, "case {} node {i} (place {at})", c.index);
         }
         let exe_calls = calls(&c.outputs[5], 1);
         assert_eq!(exe_calls.len(), 1, "case {} wakes the worker once", c.index);
@@ -236,8 +236,8 @@ fn fn_008273f0_create_request() {
         assert_eq!(c.output_u32(0), 0x0C00_0000, "case {} the node the exe returns", c.index);
         assert_eq!(&c.outputs[5], &want_node, "case {} node (place {at})", c.index);
         assert_eq!(&c.outputs[1], &qo, "case {} head (place {at})", c.index);
-        for i in 0..3 {
-            assert_eq!(&c.outputs[2 + i], &no[i], "case {} node {i} (place {at})", c.index);
+        for (i, want) in no.iter().enumerate() {
+            assert_eq!(&c.outputs[2 + i], want, "case {} node {i} (place {at})", c.index);
         }
         // Calls: stub 0 wakes the worker (one word), stub 1 is the buffer allocator (one word); the words differ in
         // number, so read the list by its own layout.
