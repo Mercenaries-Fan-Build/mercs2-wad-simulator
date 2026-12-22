@@ -30,13 +30,14 @@ fn log_unported_node(address: u32, name: &str) {
     }
 }
 
-/// The exe's `ObjectState.StartEmitter` / `StopEmitter` with handle arguments: logged once per binding, nothing done.
-fn log_unported_emitter(address: u32, name: &str) {
+/// `0x5D2FA0` / `0x5D3090` read `(guid, node, effect)` and, when an argument is not a handle, report it through `0x4B2A50`
+/// and answer nothing; the port says so once per binding and answers nothing.
+fn log_bad_emitter_arguments(address: u32, name: &str) {
     use std::sync::atomic::{AtomicU8, Ordering};
     static LOGGED: AtomicU8 = AtomicU8::new(0);
     let bit = if name == "StartEmitter" { 1 } else { 2 };
     if LOGGED.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
-        println!("[unported] 0x{address:08X} ObjectState.{name}(guid, node, effect): the object's emitter is not started or stopped by a script's call");
+        println!("[script] 0x{address:08X} ObjectState.{name}: the node and the effect must be handles (0x4B2A50 reports the argument): nothing is done");
     }
 }
 
@@ -103,9 +104,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("StartEmitter", lua.create_function(move |_, (guid, node, rest): (Guid, Value, MultiValue)| {
         match (node, rest.len()) {
             (Value::String(name), 0) => h.borrow_mut().object_start_emitter(guid.raw(), &name.to_string_lossy()),
-            // The exe's binding `0x5D2FA0` reads `(guid, node, effect)` as handles and calls `0x4D28C0`, which the
-            // machine's StartEmitter command also reaches; the script side of it is not ported.
-            _ => log_unported_emitter(0x005D_2FA0, "StartEmitter"),
+            // The exe's binding `0x5D2FA0` reads `(guid, node, effect)` as handles (`0x59FF50`, then `0x5A0000` twice) and
+            // calls `0x4D28C0(guid, node, effect)`, which the machine's StartEmitter command also reaches.
+            (node, _) => match (hash_arg(&node), rest.into_iter().next().as_ref().and_then(hash_arg)) {
+                (Some(node), Some(effect)) => h.borrow_mut().object_start_emitter_at(guid.raw(), node as u32, effect as u32),
+                _ => log_bad_emitter_arguments(0x005D_2FA0, "StartEmitter"),
+            },
         }
         Ok(())
     })?)?;
@@ -113,7 +117,12 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     b.real("StopEmitter", lua.create_function(move |_, (guid, node, rest): (Guid, Value, MultiValue)| {
         match (node, rest.len()) {
             (Value::String(name), 0) => h.borrow_mut().object_stop_emitter(guid.raw(), &name.to_string_lossy()),
-            _ => log_unported_emitter(0x005D_3090, "StopEmitter"),
+            // `0x5D3090` reads the same three handles (the node is overwritten by the effect in the same slot, so only its
+            // type is checked) and calls `0x4D2AF0(guid, effect)`.
+            (node, _) => match (hash_arg(&node), rest.into_iter().next().as_ref().and_then(hash_arg)) {
+                (Some(_), Some(effect)) => h.borrow_mut().object_stop_emitter_of(guid.raw(), effect as u32),
+                _ => log_bad_emitter_arguments(0x005D_3090, "StopEmitter"),
+            },
         }
         Ok(())
     })?)?;
