@@ -131,18 +131,20 @@ mod support {
 
     /// The calls a recording stub saw, one word per call: the layout `mercs2_probe`'s `fn_vectors` module doc gives for
     /// the `calls` output (`u32 count`, per call `u32 stub index, u32 return address`, then the argument words).
-    pub fn calls(out: &[u8], words_per_call: usize) -> Vec<Vec<u32>> {
+    /// `words[stub]` is the number of argument words stub `stub` records; each call comes back as `(stub, words)`.
+    pub fn calls(out: &[u8], words: &[usize]) -> Vec<(u32, Vec<u32>)> {
         let n = word(out, 0) as usize;
         let mut at = 4;
         let mut v = Vec::new();
         for _ in 0..n {
+            let stub = word(out, at);
             at += 8;
             let mut w = Vec::new();
-            for _ in 0..words_per_call {
+            for _ in 0..words[stub as usize] {
                 w.push(word(out, at));
                 at += 4;
             }
-            v.push(w);
+            v.push((stub, w));
         }
         assert_eq!(at, out.len(), "the calls output is decoded to its end");
         v
@@ -155,8 +157,72 @@ use support::*;
 /// The transport the exe bytes `t` hold: the count at `+0x7410`, each slot's `+0x70` and `+0x71` bytes.
 fn transport(t: &[u8]) -> Transport {
     let count = word(t, 0x7410) as usize;
-    let slots = (0..count).map(|i| Slot { taken: t[0x80 + i * 0x74], open: t[0x81 + i * 0x74] }).collect();
+    let slots = (0..count)
+        .map(|i| Slot { taken: t[0x80 + i * 0x74], open: t[0x81 + i * 0x74], state: 0, substate: 0 })
+        .collect();
     Transport { slots }
+}
+
+/// One `0x842430` vectors file; `ready` and `busy` are what the two stubs answer (every call).
+fn slot_status_cases(text: &str, name: &str, ready: bool, busy: bool) -> Vec<u32> {
+    let v = load(text, name);
+    let mut seen = Vec::new();
+    for c in returned(&v) {
+        let t = &c.inputs[1];
+        // The vectors hold a 0x400-byte transport: the slots the function can reach are the first four.
+        let slots = (0..4)
+            .map(|i| Slot { taken: 0, open: 0, state: word(t, 0x6C + i * 0x74), substate: word(t, 0x70 + i * 0x74) })
+            .collect();
+        let index = c.input_u32(2);
+        let (mut ready_calls, mut busy_calls) = (Vec::new(), Vec::new());
+        let r = Transport { slots }.slot_status(
+            index,
+            || {
+                ready_calls.push(());
+                ready
+            },
+            |i| {
+                busy_calls.push(i);
+                busy
+            },
+        );
+        assert_eq!(r, c.output_u32(0), "case {} status", c.index);
+        let calls = calls(&c.outputs[1], &[1, 2]);
+        let want: Vec<(u32, Option<u32>)> = ready_calls
+            .iter()
+            .map(|_| (0, None))
+            .chain(busy_calls.iter().map(|i| (1, Some(*i))))
+            .collect();
+        assert_eq!(calls.len(), want.len(), "case {} number of calls", c.index);
+        for (call, w) in calls.iter().zip(&want) {
+            assert_eq!(call.0, w.0, "case {} which call", c.index);
+            if let Some(i) = w.1 {
+                assert_eq!(call.1[1], i, "case {} index passed", c.index);
+            }
+        }
+        seen.push(r);
+    }
+    seen
+}
+
+#[test]
+fn fn_00842430_slot_status_reads_the_slot() {
+    let seen = slot_status_cases(include_str!("fn_vectors/00842430_slots.vec"), "0x00842430", true, false);
+    for want in [0, 1, 3, 4] {
+        assert!(seen.contains(&want), "status {want} reached: {seen:?}");
+    }
+}
+
+#[test]
+fn fn_00842430_slot_status_not_ready() {
+    let seen = slot_status_cases(include_str!("fn_vectors/00842430_ready_false.vec"), "0x00842430", false, true);
+    assert!(seen.iter().all(|r| *r == 0));
+}
+
+#[test]
+fn fn_00842430_slot_status_busy() {
+    let seen = slot_status_cases(include_str!("fn_vectors/00842430_busy.vec"), "0x00842430", true, true);
+    assert!(seen.iter().all(|r| *r == 2));
 }
 
 #[test]
@@ -280,7 +346,7 @@ fn fn_00842410_slot_open_flag() {
     for c in returned(&v) {
         // The vectors hold a 0x400-byte transport: the slots the function can reach are the first eight.
         let t = &c.inputs[0];
-        let slots = (0..8).map(|i| Slot { taken: 0, open: t[0x81 + i * 0x74] }).collect();
+        let slots = (0..8).map(|i| Slot { taken: 0, open: t[0x81 + i * 0x74], state: 0, substate: 0 }).collect();
         let r = Transport { slots }.slot_open_flag(c.input_u32(1));
         // The exe answers in `al`; the rest of `eax` is `index * 0x74`.
         assert_eq!(u32::from(r), c.output_u32(0) & 0xFF, "case {}", c.index);
@@ -353,10 +419,10 @@ fn poll_next_case(text: &str, name: &str, answers: &[bool]) -> (usize, usize) {
         });
         assert_eq!(u32::from(r), c.output_u32(0) & 0xFF, "case {} result", c.index);
         assert_eq!((s.cursor as u32).to_le_bytes().to_vec(), c.outputs[1], "case {} cursor", c.index);
-        let calls = calls(&c.outputs[3], 1);
+        let calls = calls(&c.outputs[3], &[1]);
         assert_eq!(calls.len(), seen.len(), "case {} number of polls", c.index);
         for (k, call) in calls.iter().enumerate() {
-            assert_eq!(call[0], seen[k], "case {} poll {k}", c.index);
+            assert_eq!(call.1[0], seen[k], "case {} poll {k}", c.index);
         }
         if r {
             yes += 1;
