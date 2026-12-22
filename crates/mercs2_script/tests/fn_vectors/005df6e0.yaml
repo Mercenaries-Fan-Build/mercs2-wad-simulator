@@ -13,7 +13,8 @@
 #
 # State the function reads: the singleton pointer at 0x01176054 (the spec's `global`, holding the pointer to the `prof`
 # block; the dump holds 88 8A 57 01 there, dump-read) and the word at +0x30C of that block (the spec's `fc`). The spec
-# gives `fc` a range; the test sets the port's profile fuel_capacity to the same word.
+# gives `fc` the whole i32 range (its edges, values past 2^24 where `cvtsi2ss` rounds, and seeded draws); the test sets the
+# port's profile fuel_capacity to the same word.
 #
 # Branches and the cases that reach them:
 #   B1 the stack check passes: pushed                               case 1 and generated
@@ -46,7 +47,7 @@ args:
     kind: in
     size: 0x310
     fields:
-      - {name: fc, offset: 0x30c, kind: int, min: -1000000, max: 1000000, edges: bounded, default: 0}
+      - {name: fc, offset: 0x30c, kind: int, default: 0}
   - name: singleton
     kind: global
     address: 0x01176054
@@ -59,4 +60,11 @@ cases:
   - {prof: {fc: 0}}
   - {prof: {fc: -1}}
   - {prof: {fc: 1000000}}
+  - {prof: {fc: 16777217}}
+  - {prof: {fc: 16777219}}
+  - {prof: {fc: -16777217}}
+  - {prof: {fc: 2147483647}}
+  - {prof: {fc: -2147483648}}
+  - {prof: {fc: 2147483520}}
+  - {prof: {fc: 1073741825}}
 generate: {seed: 1, count: 8, edges: true}
