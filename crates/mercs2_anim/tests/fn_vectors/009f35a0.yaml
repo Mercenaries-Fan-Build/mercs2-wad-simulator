@@ -1,0 +1,14 @@
+# 0x9F35A0: hkaDefaultAnimatedReferenceFrame slot 5 (vtable 0xB6AC2C): `fld dword [ecx+0x30]; ret` (PROVEN, 2 instructions).
+# thiscall, ecx = the object, no stack argument, no pop; the duration is returned in st0. No branch: every case runs the same path.
+# Cases: the generator's float edges (zeros, ones, denormals, extremes, infinities, NaNs) and seeded values for the one field.
+function: 0x009f35a0
+name: fn_009f35a0_reference_frame_duration
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 0x40, fields: [{name: duration, offset: 0x30, kind: f32, default: 0.0}]}
+capture: [st0]
+cases:
+  - {}
+  - {self: {duration: 2.5}}
+generate: {seed: 5, count: 60, edges: true}
