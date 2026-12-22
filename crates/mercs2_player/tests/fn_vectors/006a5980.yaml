@@ -1,0 +1,27 @@
+# 0x006A5980: as 0x006A5960 (see 006a5960.yaml) with the object's slot +0x14.
+function: 0x006a5980
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: no_object, convention: cdecl, args: [], returns: 0, at: 0x006d5640}
+  - {name: slot14, convention: thiscall, args: [{name: this}], returns: 0x5678}
+args:
+  - {name: player, kind: inout, size: 0x24, reg: eax, fields: [{name: head, offset: 4, kind: ptr, to: mode}]}
+  - {name: mode, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: int, default: 0x00BCE838}, {name: obj, offset: 0x14, kind: ptr, to: object}]}
+  - {name: object, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: ovt}]}
+  - {name: ovt, kind: heap, size: 0x20, fields: [{name: s, offset: 0x14, kind: stub, to: slot14}]}
+capture: [eax, calls]
+cases:
+  - {}
+  - {object: null}
+  - {mode: null}
+  - {mode: {vt: 0x00BB3B08}}
+  - {mode: {vt: 0x00BCE578}}
+  - {mode: {vt: 0x00BCE5D0}}
+  - {mode: {vt: 0x00BCE628}}
+  - {mode: {vt: 0x00BCE680}}
+  - {mode: {vt: 0x00BCE6D8}}
+  - {mode: {vt: 0x00BCE730}}
+  - {mode: {vt: 0x00BCE788}}
+  - {mode: {vt: 0x00BCE7E0}}
+  - {mode: {vt: 0x00BCE890}}
