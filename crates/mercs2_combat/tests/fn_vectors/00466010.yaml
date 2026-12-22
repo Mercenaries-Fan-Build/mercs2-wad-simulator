@@ -1,0 +1,42 @@
+# fn_00466010: CRT double pow wrapper (exe 0x00466010, 27 bytes, cdecl, no stack arguments).
+# Instructions (ghidra_disassemble, pc-v10, read this session):
+#   0x466010 push ebp; mov ebp,esp; and esp,-8
+#   0x466016 cvtss2sd xmm0,xmm0        ; x (float in xmm0) to double
+#   0x46601A cvtss2sd xmm1,xmm1        ; y (float in xmm1) to double
+#   0x46601E call 0x00A74BA0           ; the import thunk: jmp [IAT] to MSVCR80.dll!__libm_sse2_pow
+#   0x466023 cvtsd2ss xmm0,xmm0        ; pow result back to float
+#   0x466027 mov esp,ebp; pop ebp; ret
+# Reads before writing: xmm0 (x), xmm1 (y). Writes: xmm0 (the rounded result). The ret pops 0 bytes.
+# The result is captured as xmm0's low 32 bits. No globals, no pointers, no stack slots.
+# Imports: the pow thunk is served by msvcr80.dll (libraries/imports auto); the C runtime's pow runs as the code the
+# game ran, from the memory dump.
+function: 0x00466010
+name: fn_00466010
+convention: cdecl
+fpu_cw: 0x027F
+libraries: [msvcr80.dll]
+imports: auto
+args:
+  - {name: x, kind: f32, reg: xmm0, default: 0.0}
+  - {name: y, kind: f32, reg: xmm1, default: 0.0}
+capture: [xmm0_lo32]
+cases:
+  # Edge values first: zeros, one, the signs of zero, infinities, NaNs, a subnormal, the largest float.
+  - {x: 0.0, y: 0.0}
+  - {x: "-0", y: 0.5}
+  - {x: 0.0, y: -1.0}
+  - {x: 1.0, y: "nan"}
+  - {x: "nan", y: 0.0}
+  - {x: -2.0, y: 0.5}
+  - {x: -2.0, y: 3.0}
+  - {x: 2.0, y: 0.5}
+  - {x: 0.5, y: 2.0}
+  - {x: "inf", y: -1.0}
+  - {x: "-inf", y: 3.0}
+  - {x: 10.0, y: 39.0}
+  - {x: 1e-30, y: 2.0}
+  - {x: "0x00000001", y: 0.5}
+  - {x: "0x7FC00001", y: 2.0}
+  - {x: 1.0, y: 0.0}
+  - {x: 0.0, y: "nan"}
+generate: {seed: 1, count: 60, edges: true}
