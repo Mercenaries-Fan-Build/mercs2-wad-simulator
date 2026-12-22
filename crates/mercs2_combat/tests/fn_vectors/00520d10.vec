@@ -1,0 +1,119 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x00520d10
+# name: fn_00520d10
+# spec_sha256: dc1fcc9ad38dacbe0c2c8e0f5afd0c7b4911cdf90908f616b7b298004b13a47f
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: mask:global1@0x0126a504
+# captures: eax,mem:0x0126A504:1
+# cases: 105
+0	returned	-	00	ffffffff,01
+1	returned	-	01	feffffff,03
+2	returned	-	03	fdffffff,07
+3	returned	-	07	fcffffff,0f
+4	returned	-	0f	fbffffff,1f
+5	returned	-	1f	faffffff,3f
+6	returned	-	3f	f9ffffff,7f
+7	returned	-	7f	f8ffffff,ff
+8	returned	-	ff	00000000,ff
+9	returned	-	80	ffffffff,81
+10	returned	-	fe	ffffffff,ff
+11	returned	-	fd	feffffff,ff
+12	returned	-	fb	fdffffff,ff
+13	returned	-	f7	fcffffff,ff
+14	returned	-	ef	fbffffff,ff
+15	returned	-	df	faffffff,ff
+16	returned	-	bf	f9ffffff,ff
+17	returned	-	55	feffffff,57
+18	returned	-	aa	ffffffff,ab
+19	returned	-	9e	ffffffff,9f
+20	returned	-	db	fdffffff,df
+21	returned	-	ac	ffffffff,ad
+22	returned	-	32	ffffffff,33
+23	returned	-	ee	ffffffff,ef
+24	returned	-	d3	fdffffff,d7
+25	returned	-	43	fdffffff,47
+26	returned	-	4a	ffffffff,4b
+27	returned	-	c9	feffffff,cb
+28	returned	-	0b	fdffffff,0f
+29	returned	-	d9	feffffff,db
+30	returned	-	0a	ffffffff,0b
+31	returned	-	a8	ffffffff,a9
+32	returned	-	ab	fdffffff,af
+33	returned	-	d7	fcffffff,df
+34	returned	-	9b	fdffffff,9f
+35	returned	-	2d	feffffff,2f
+36	returned	-	e4	ffffffff,e5
+37	returned	-	4b	fdffffff,4f
+38	returned	-	78	ffffffff,79
+39	returned	-	59	feffffff,5b
+40	returned	-	0d	feffffff,0f
+41	returned	-	3b	fdffffff,3f
+42	returned	-	6f	fbffffff,7f
+43	returned	-	e2	ffffffff,e3
+44	returned	-	77	fcffffff,7f
+45	returned	-	24	ffffffff,25
+46	returned	-	cd	feffffff,cf
+47	returned	-	58	ffffffff,59
+48	returned	-	bc	ffffffff,bd
+49	returned	-	51	feffffff,53
+50	returned	-	60	ffffffff,61
+51	returned	-	62	ffffffff,63
+52	returned	-	be	ffffffff,bf
+53	returned	-	7c	ffffffff,7d
+54	returned	-	f5	feffffff,f7
+55	returned	-	22	ffffffff,23
+56	returned	-	88	ffffffff,89
+57	returned	-	16	ffffffff,17
+58	returned	-	49	feffffff,4b
+59	returned	-	66	ffffffff,67
+60	returned	-	f6	ffffffff,f7
+61	returned	-	44	ffffffff,45
+62	returned	-	14	ffffffff,15
+63	returned	-	6e	ffffffff,6f
+64	returned	-	02	ffffffff,03
+65	returned	-	54	ffffffff,55
+66	returned	-	c3	fdffffff,c7
+67	returned	-	70	ffffffff,71
+68	returned	-	ce	ffffffff,cf
+69	returned	-	47	fcffffff,4f
+70	returned	-	57	fcffffff,5f
+71	returned	-	f0	ffffffff,f1
+72	returned	-	13	fdffffff,17
+73	returned	-	33	fdffffff,37
+74	returned	-	2f	fbffffff,3f
+75	returned	-	3c	ffffffff,3d
+76	returned	-	3e	ffffffff,3f
+77	returned	-	35	feffffff,37
+78	returned	-	b6	ffffffff,b7
+79	returned	-	31	feffffff,33
+80	returned	-	dd	feffffff,df
+81	returned	-	4c	ffffffff,4d
+82	returned	-	5e	ffffffff,5f
+83	returned	-	c6	ffffffff,c7
+84	returned	-	0e	ffffffff,0f
+85	returned	-	46	ffffffff,47
+86	returned	-	40	ffffffff,41
+87	returned	-	48	ffffffff,49
+88	returned	-	53	fdffffff,57
+89	returned	-	8e	ffffffff,8f
+90	returned	-	ec	ffffffff,ed
+91	returned	-	4d	feffffff,4f
+92	returned	-	30	ffffffff,31
+93	returned	-	81	feffffff,83
+94	returned	-	2a	ffffffff,2b
+95	returned	-	af	fbffffff,bf
+96	returned	-	b2	ffffffff,b3
+97	returned	-	85	feffffff,87
+98	returned	-	7d	feffffff,7f
+99	returned	-	2e	ffffffff,2f
+100	returned	-	09	feffffff,0b
+101	returned	-	e6	ffffffff,e7
+102	returned	-	c1	feffffff,c3
+103	returned	-	65	feffffff,67
+104	returned	-	28	ffffffff,29
