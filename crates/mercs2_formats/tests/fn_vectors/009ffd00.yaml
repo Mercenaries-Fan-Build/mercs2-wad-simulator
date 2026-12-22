@@ -1,0 +1,23 @@
+# FUN_009ffd00 (entry 4 of the rotation unpacker table 0xCDF5F4, kind 4): the 2 bytes at src -> a quaternion at dst, normalised.
+# Convention: cdecl, src at [esp+4] (read into ecx), dst at [esp+0x10] after `push esi; push edi`, plain ret; it ends in `jmp 0x423EB0`
+#   (quat_normalize, thiscall with ecx = dst), so the exe's own 0x423EB0 runs, with its call 0x401740 (fld; fsqrt), no imports.
+# Reads: bytes 0..1 of src; the double 0xB6BA28 (the float 1/7). Writes dst[0..4].
+# Branches (in 0x423EB0): the squared length 0 gives factor 0 (case "7777": every nibble 7), else 1/sqrt (all others).
+function: 0x009ffd00
+name: fn_009ffd00_spline_unpack_straight16
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: src, kind: in, size: 4}
+  - {name: dst, kind: out, size: 16}
+capture: ["out:dst"]
+cases:
+  - {src: "77770000"}
+  - {src: "00000000"}
+  - {src: "ffff0000"}
+  - {src: "f0000000"}
+  - {src: "0f000000"}
+  - {src: "00f00000"}
+  - {src: "000f0000"}
+  - {src: "77780000"}
+generate: {seed: 15, count: 200, edges: true}
