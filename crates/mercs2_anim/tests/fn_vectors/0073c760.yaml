@@ -1,0 +1,17 @@
+# 0x0073C760: LandMovement fidget delays. The entry 0x73C760 is `push ecx; jmp 0x538E2F`; 0x538E2F loads the LCG state
+# (`mov eax, [0xDFCBAC]`) and jumps to 0x73C766, whose body steps the LCG twice (`imul 0x19660D; add 0x3C6EF35F`), stores
+# the state back to [0xDFCBAC], builds a float in [1, 2) from the state, stores ((f - 1.0) + 1.0) * [0xB977CC] at
+# [this+0x1590] and [0xBA8990] at [this+0x1594], then `pop ecx; ret`. Constants: [0xB977CC] = 15.0 (bytes 00007041),
+# [0xBA8990] = 3.0 (bytes 00004040). Reads: the state global [0xDFCBAC], the two constants. Writes: [0xDFCBAC] (4 bytes),
+# this+0x1590, this+0x1594. The `ret` pops no argument bytes. One path, no branch. Port: crates/mercs2_anim/src/soldier.rs
+# `fidget_delays` (pub(crate)); in-file test `fn_vectors` in the same file.
+function: 0x0073c760
+name: "LandMovement fidget delays (LCG at 0xDFCBAC drawn twice, +0x1590 = f*15, +0x1594 = 3.0)"
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: self, kind: this, size: 5528, reg: edx}
+  - {name: seed, kind: global, address: 0x00DFCBAC, size: 4}
+capture: [this, "mem:0x00DFCBAC:4"]
+generate: {seed: 5, count: 30, edges: false}
