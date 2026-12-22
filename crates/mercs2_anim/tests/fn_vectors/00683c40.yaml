@@ -1,0 +1,16 @@
+name: "FUN_00683C40 (DoorController::message): a door's open or close message, against its runtime model state"
+function: 0x00683C40
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x683C40..0x683D6A): ECX on entry = the controller (EBP). One stack argument = the message
+#   (EBX): {u32 kind @0, u32 entity @4, u32 name @8, u8 flag @12}. Returns unless name == this+0x14 and kind is 0 or 1.
+# Model state (PROVEN): ESI = `CALL 0x520EF0`(entity); when that is 0 the door gets flags |= 0x20 and no post. Otherwise
+#   `CALL 0x4D4680` (GetState of this+0x18) is compared with 0x381BE6A4 (DanglingState) and 0xCA261E5B (GoneState); equal
+#   takes the no-post branch, else the door posts `CALL 0x4E57D0` (kind 2 opening for OPEN, kind 4 closing for CLOSE).
+# The lookups `0x520EF0` and `0x4D4680` run the exe's own tables; the harness may end a row at one of them.
+args:
+  - {name: msg, kind: in, size: 16, fields: [{name: kind, offset: 0, kind: int, min: 0, max: 3}, {name: entity, offset: 4, kind: int, min: 0, max: 3}, {name: name, offset: 8, kind: int, min: 0, max: 3}, {name: flag, offset: 12, kind: u8, min: 0, max: 1}]}
+  - {name: self, kind: inout, reg: ecx, size: 80, fields: [{name: name, offset: 20, kind: int, min: 0, max: 3}, {name: node, offset: 24, kind: int, min: 0, max: 3}, {name: flags, offset: 72, kind: int, min: 0, max: 255}]}
+capture: ["out:self"]
+generate: {seed: 683, count: 60, edges: false}
