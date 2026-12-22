@@ -1,0 +1,169 @@
+name: "FxPlayer Start with groups in the added list, 0x729320 (FUN_00729320, port FxPlayer::start_in)"
+function: 0x00729320
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+dump: /Volumes/Projects/mercenaries-game/game-files/memory-dumps/updated-chris-exports/20261021_chris-jacobs-mid-mission.dmp
+# Same function and layout as 00729320.yaml (read its comments), with the list at actor+0x68 holding two groups.
+# 0x687B50 (slot, native 0x6D3A80) is begin() = [sentinel+0x14]; 0x726DF0 is end() = the sentinel; both create the sentinel
+# when [actor+0x68] is 0. A list node is 0x1C bytes: +4 name handle, +8 anims, +0x10 anim count, +0x14 next, +0x18 prev.
+# The walk (0x729370..0x7293A8) compares each node's name handle through [handle], follows +0x14, and stops at the sentinel.
+# Found in the list at position p: the group is node p, its anims +8 / count +0x10 (0x7294C3..0x729528, stride 0x58, name at +4).
+# Branches: list hit (cases 0-3, 6), list walk to the end without a hit then the array (4), then the default group (5), the list group
+# found with the anim missing (2, returns 0 without searching the array), list before array of the same name (6), list before the
+# default group of the same name (7), array count 0 with a list hit (8). The empty list is in 00729320.yaml.
+# Names: N_k = 0x17CF200 + 0x10*k; this spec adds N4 (0x17CF240) and N5 (0x17CF250).
+poke:
+  - {address: 0x017CF0E0, bytes: "00f17c01"}
+  - {address: 0x017CF100, bytes: "20f17c01"}
+  - {address: 0x017CF124, bytes: "10000000"}
+  - {address: 0x017CF200, bytes: "00f47c01"}
+  - {address: 0x017CF210, bytes: "10f47c01"}
+  - {address: 0x017CF220, bytes: "20f47c01"}
+  - {address: 0x017CF230, bytes: "30f47c01"}
+  - {address: 0x017CF240, bytes: "40f47c01"}
+  - {address: 0x017CF250, bytes: "50f47c01"}
+  - {address: 0x017CF260, bytes: "60f47c01"}
+  - {address: 0x017CF270, bytes: "70f47c01"}
+  - {address: 0x017CF280, bytes: "80f47c01"}
+  - {address: 0x017CF290, bytes: "90f47c01"}
+  - {address: 0x017CF404, bytes: "05000000"}
+  - {address: 0x017CF414, bytes: "05000000"}
+  - {address: 0x017CF424, bytes: "05000000"}
+  - {address: 0x017CF434, bytes: "05000000"}
+  - {address: 0x017CF444, bytes: "05000000"}
+  - {address: 0x017CF454, bytes: "05000000"}
+  - {address: 0x017CF464, bytes: "05000000"}
+  - {address: 0x017CF474, bytes: "05000000"}
+  - {address: 0x017CF484, bytes: "05000000"}
+  - {address: 0x017CF494, bytes: "05000000"}
+args:
+  - name: self
+    kind: inout
+    size: 64
+    fields:
+      - {name: actor, offset: 8, kind: ptr, to: actor}
+      - {name: gname, offset: 12, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: aname, offset: 16, kind: int, min: 0, max: 0, default: 0, edges: none}
+      - {name: anim, offset: 20, kind: int, min: 0, max: 0x7fffffff, default: 0x1000, edges: none}
+      - {name: start, offset: 24, kind: f64, min: -10, max: 50, default: 7.0, edges: none}
+      - {name: t20, offset: 32, kind: f64, min: -5, max: 5, default: 1.5, edges: none}
+      - {name: t28, offset: 40, kind: f64, min: -5, max: 5, default: -2.5, edges: none}
+      - {name: atime, offset: 48, kind: f32, min: -5, max: 5, default: 0.25, edges: none}
+      - {name: lead, offset: 52, kind: f32, min: 0, max: 5, default: 0.5, edges: none}
+      - {name: started, offset: 56, kind: u8, min: 0, max: 1, default: 1}
+      - {name: looping, offset: 57, kind: u8, min: 0, max: 1, default: 0}
+      - {name: flag3a, offset: 58, kind: u8, min: 0, max: 1, default: 1}
+      - {name: state, offset: 60, kind: int, min: -1, max: 6, default: 3, edges: bounded}
+  - {name: aname_var, kind: in, size: 4, fields: [{name: h, offset: 0, kind: int, min: 0, max: 0, default: 0x017CF290, edges: none}]}
+  - {name: gname_var, kind: in, size: 4, fields: [{name: h, offset: 0, kind: int, min: 0, max: 0, default: 0x017CF240, edges: none}]}
+  - name: actor
+    kind: heap
+    size: 128
+    fields:
+      - {name: dname, offset: 76, kind: int, min: 0, max: 0, default: 0x017CF200, edges: none}
+      - {name: danims, offset: 80, kind: ptr, to: a0}
+      - {name: dcount, offset: 88, kind: int, min: 0, max: 0, default: 2, edges: none}
+      - {name: garr, offset: 92, kind: ptr, to: groups}
+      - {name: gcount, offset: 100, kind: int, min: 0, max: 0, default: 2, edges: none}
+      - {name: list, offset: 104, kind: ptr, to: sentinel}
+  - name: sentinel
+    kind: heap
+    size: 32
+    fields:
+      - {name: next, offset: 20, kind: ptr, to: n0}
+      - {name: prev, offset: 24, kind: ptr, to: n1}
+  - name: n0
+    kind: heap
+    size: 32
+    fields:
+      - {name: name, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF240, edges: none}
+      - {name: anims, offset: 8, kind: ptr, to: la0}
+      - {name: count, offset: 16, kind: int, min: 0, max: 0, default: 2, edges: none}
+      - {name: next, offset: 20, kind: ptr, to: n1}
+      - {name: prev, offset: 24, kind: ptr, to: sentinel}
+  - name: n1
+    kind: heap
+    size: 32
+    fields:
+      - {name: name, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF250, edges: none}
+      - {name: anims, offset: 8, kind: ptr, to: la1}
+      - {name: count, offset: 16, kind: int, min: 0, max: 0, default: 1, edges: none}
+      - {name: next, offset: 20, kind: ptr, to: sentinel}
+      - {name: prev, offset: 24, kind: ptr, to: n0}
+  - name: groups
+    kind: heap
+    size: 40
+    fields:
+      - {name: n1, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF210, edges: none}
+      - {name: p1, offset: 8, kind: ptr, to: a1}
+      - {name: c1, offset: 16, kind: int, min: 0, max: 0, default: 2, edges: none}
+      - {name: n2, offset: 24, kind: int, min: 0, max: 0, default: 0x017CF220, edges: none}
+      - {name: p2, offset: 28, kind: ptr, to: a2}
+      - {name: c2, offset: 36, kind: int, min: 0, max: 0, default: 1, edges: none}
+  - name: a0
+    kind: heap
+    size: 176
+    fields:
+      - {name: n0, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF260, edges: none}
+      - {name: l0, offset: 52, kind: u8, min: 1, max: 1, default: 1, edges: none}
+      - {name: n1, offset: 92, kind: int, min: 0, max: 0, default: 0x017CF270, edges: none}
+      - {name: l1, offset: 140, kind: u8, min: 1, max: 1, default: 1, edges: none}
+  - name: a1
+    kind: heap
+    size: 176
+    fields:
+      - {name: n0, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF260, edges: none}
+      - {name: l0, offset: 52, kind: u8, min: 1, max: 1, default: 1, edges: none}
+      - {name: n1, offset: 92, kind: int, min: 0, max: 0, default: 0x017CF280, edges: none}
+      - {name: l1, offset: 140, kind: u8, min: 1, max: 1, default: 1, edges: none}
+  - name: a2
+    kind: heap
+    size: 176
+    fields:
+      - {name: n0, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF290, edges: none}
+      - {name: l0, offset: 52, kind: u8, min: 1, max: 1, default: 1, edges: none}
+      - {name: n1, offset: 92, kind: int, min: 0, max: 0, default: 0x017CF260, edges: none}
+      - {name: l1, offset: 140, kind: u8, min: 1, max: 1, default: 1, edges: none}
+  - name: la0
+    kind: heap
+    size: 176
+    fields:
+      - {name: n0, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF260, edges: none}
+      - {name: l0, offset: 52, kind: u8, min: 1, max: 1, default: 1, edges: none}
+      - {name: n1, offset: 92, kind: int, min: 0, max: 0, default: 0x017CF290, edges: none}
+      - {name: l1, offset: 140, kind: u8, min: 1, max: 1, default: 1, edges: none}
+  - name: la1
+    kind: heap
+    size: 176
+    fields:
+      - {name: n0, offset: 4, kind: int, min: 0, max: 0, default: 0x017CF270, edges: none}
+      - {name: l0, offset: 52, kind: u8, min: 1, max: 1, default: 1, edges: none}
+capture: [eax, "out:self"]
+cases:
+  # 0: list node 0 (N4), its second anim N9
+  - {}
+  # 1: list node 1 (N5, the second node), its anim N7
+  - {aname_var: {h: 0x017CF270}, gname_var: {h: 0x017CF250}}
+  # 2: list node 0 found, the anim N8 is not in it: false, the array is not searched
+  - {aname_var: {h: 0x017CF280}}
+  # 3: list node 0, first anim N6; looping
+  - {self: {looping: 1}, aname_var: {h: 0x017CF260}}
+  # 4: no list node of the name: the array's group N2, anim N9
+  - {gname_var: {h: 0x017CF220}}
+  # 5: no list node of the name: the default group N0, anim N7
+  - {aname_var: {h: 0x017CF270}, gname_var: {h: 0x017CF200}}
+  # 6: list node 0 named like the array's group N1, anim N9 (only the list's group has it)
+  - {n0: {name: 0x017CF210}, gname_var: {h: 0x017CF210}}
+  # 7: list node 0 named like the default group N0, anim N9 (only the list's group has it)
+  - {n0: {name: 0x017CF200}, gname_var: {h: 0x017CF200}}
+  # 8: array count 0 with a list hit
+  - {actor: {gcount: 0}}
+  # 9: a group in no list, array or default
+  - {gname_var: {h: 0x017CF230}}
+  # 10: a player that had names: Stop clears them before the search
+  - {self: {gname: 0x017CF100, aname: 0x017CF100, started: 0, flag3a: 0, state: 0}}
+  # 11: the actor null
+  - {actor: null}
