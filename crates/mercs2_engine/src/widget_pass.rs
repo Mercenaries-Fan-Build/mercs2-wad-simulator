@@ -346,6 +346,31 @@ pub fn control_glyph(code: u8) -> Result<u16, &'static str> {
     })
 }
 
+/// The token text of classifier codes `0x01..=0x4D`, in code order (`0x00BBCAFC..0x00BBCE48`, `0x624690`'s switch): the
+/// text before the token's closing bracket, which the exe's strings do not carry.
+const TOKEN_TEXT: [&str; 0x4D] = [
+    "[red", "[green", "[white", "[yellow", "[ctrl", "[neut", "[objt", "[2ndobjt", "[blip", "[flagpmc", "[flagallies", "[flagchina", "[flagpirates",
+    "[flagguerillas", "[flagoil", "[flagvz", "[flagcivilian", "[objaction", "[objdefend", "[objdeliver", "[objdestroy", "[objoutpost", "[objverify",
+    "[objaction2", "[objdefend2", "[objdelivery2", "[objdestroy2", "[objoutpost2", "[objverify2", "[vehboat", "[vehmheavy", "[vehheli", "[supply",
+    "[vehmlight", "[airstrike", "[vehcivilian", "[fuel", "[fuelsilo", "[cash", "[contract", "[shop", "[check0", "[check1", "[indent", "[move",
+    "[left stick", "[aim", "[right stick", "[zoom", "[crouch", "[bash", "[honk", "[jump", "[reload", "[sprint", "[sfire", "[sswitch", "[pfire",
+    "[pswitch", "[pda", "[pause", "[support", "[action", "[confirm", "[cancel", "[l-stick left", "[l-stick right", "[l-stick up", "[l-stick down",
+    "[r-stick left", "[r-stick right", "[r-stick up", "[r-stick down", "[dpad left", "[dpad right", "[dpad up", "[dpad down",
+];
+
+/// `0x624690` (`eax` = the classifier code, `ecx` = the value, stack argument = the destination, which the port returns): the
+/// text of a code's token. Codes `0x01..=0x4D` give their [`TOKEN_TEXT`] string; `0x4E` the bar with the value held to
+/// 0..=100 (`"[bar%d"`); `0x50` the value as `"[0x%08x"`; code 0, `0x4F` and everything above `0x50` the empty string. The exe copies
+/// the string out only when it is at most `0x40` characters (`0x624AEB`), which every one of these is.
+pub fn token_text(code: u32, value: i32) -> String {
+    match code {
+        1..=0x4D => TOKEN_TEXT[code as usize - 1].to_string(),
+        0x4E => format!("[bar{}", value.clamp(0, 100)),
+        0x50 => format!("[0x{:08x}", value as u32),
+        _ => String::new(),
+    }
+}
+
 /// One piece of a text string, as the exe's classifier `0x02F50000` splits it (`0x00624C70` jumps there;
 /// `map_classifier.md` in the ws-icons1 evidence folder has the reads).
 #[derive(Clone, Debug, PartialEq)]
