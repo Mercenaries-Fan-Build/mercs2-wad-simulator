@@ -1,0 +1,30 @@
+# FUN_009f8de0 (cdecl, plain ret): s0 = a (eax), s1 = b (returned by branch 2), s2 = t (the low byte, BL), s3 = the knot bytes.
+# Reads knots[a + 1], knots[0] and, in the bisection, knots[mid], knots[mid + 1], mid = (lo + hi) halved toward zero. Returns eax.
+# Branches: t >= knots[a + 1] returns a (0x9F8DF2: the cases with t = 0xFF and the zero-filled generated buffers); t <= knots[0] returns b
+# (0x9F8DF6); else the bisection: t < knots[mid] (0x9F8E17, upper = mid), t < knots[mid + 1] returns mid (0x9F8E1D), else lower = mid
+# (0x9F8E21). The explicit cases give a sorted 32-byte vector (0x00, 0x08 .. 0xF8) so the bisection ends; rows with unsorted random
+# knots may end `limit` (the exe loops): the test pins those as `None`. max_steps keeps them short.
+function: 0x009f8de0
+name: fn_009f8de0_spline_knot_span
+convention: cdecl
+fpu_cw: 0x027F
+max_steps: 3000
+args:
+  - {name: a, kind: int, min: 0, max: 30, default: 14, edges: bounded}
+  - {name: b, kind: int, min: 0, max: 30, default: 0, edges: bounded}
+  - {name: t, kind: int, min: 0, max: 255, default: 100, edges: bounded}
+  - {name: knots, kind: in, size: 32}
+capture: [eax]
+cases:
+  - {a: 14, b: 0, t: 0, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+  - {a: 14, b: 0, t: 1, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+  - {a: 14, b: 0, t: 9, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+  - {a: 14, b: 0, t: 0x39, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+  - {a: 14, b: 0, t: 0x70, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+  - {a: 30, b: 0, t: 0xE9, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+  - {a: 30, b: 0, t: 0xF8, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+  - {a: 30, b: 0, t: 0xF0, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+  - {a: 20, b: 3, t: 0x55, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+  - {a: 5, b: 0, t: 0x20, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+  - {a: 0, b: 0, t: 0, knots: "0008101820283038404850586068707880889098a0a8b0b8c0c8d0d8e0e8f0f8"}
+generate: {seed: 21, count: 150, edges: true}
