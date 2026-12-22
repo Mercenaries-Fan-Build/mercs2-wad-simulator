@@ -367,4 +367,27 @@ mod fn_vectors {
         assert!(zero > 0, "the rows reach n = 0 (no loop)");
         assert!(appended > 0, "a row appends to an output that already holds sizes");
     }
+
+    /// `0x8965D0` (`UnionFind::add_edge`, the root walk and the path compression inline): the edge (i, j) on the forests
+    /// of `008965d0.yaml`. The rows reach the swap of i and j, a root and a chain on either side, equal roots, and both
+    /// merge directions (into the lower root, and the JGE path into the upper). The parent array is compared bit for
+    /// bit, and the bytes past n are compared as they came in.
+    #[test]
+    fn fn_008965d0_add_edge() {
+        let v = load(include_str!("../../tests/fn_vectors/008965d0.vec"), "0x008965d0");
+        assert_eq!(v.cases.len(), 11, "the eleven rows of the spec");
+        for c in &v.cases {
+            assert!(c.end == End::Returned, "case {} returned", c.index);
+            let n = word(&c.inputs[0], 4) as usize;
+            let (i, j) = (word(&c.inputs[1], 0) as usize, word(&c.inputs[2], 0) as usize);
+            assert!(i < n && j < n, "case {} i and j are nodes", c.index);
+            assert_eq!(c.outputs[0], c.inputs[0], "case {} this is not written", c.index);
+            let mut uf = UnionFind { parent: (0..n).map(|k| word(&c.inputs[4], 4 * k) as i32).collect() };
+            uf.add_edge(i, j);
+            for (k, p) in uf.parent.iter().enumerate() {
+                assert_eq!(word(&c.outputs[1], 4 * k) as i32, *p, "case {} parent {k}", c.index);
+            }
+            assert_eq!(c.outputs[1][4 * n..], c.inputs[4][4 * n..], "case {} parent bytes past n unchanged", c.index);
+        }
+    }
 }
