@@ -87,12 +87,17 @@ struct Host {
     rows: HashMap<u32, HashSet<u32>>,
     projectiles: HashMap<u32, HomingProjectileRow>,
     weapon_counts: HashMap<u32, u32>,
+    /// The row words of `0x5857E0`, by container and key.
+    row_words: HashMap<(u32, u32), u32>,
     events: Vec<Event>,
 }
 
 impl ListenerPools for Host {
     fn has_row(&self, pool: u32, key: u32) -> Result<bool, String> {
         Ok(self.rows.get(&pool).is_some_and(|k| k.contains(&key)))
+    }
+    fn row_word(&self, pool: u32, key: u32) -> Result<Option<u32>, String> {
+        Ok(self.row_words.get(&(pool, key)).copied())
     }
     fn remove_row(&mut self, pool: u32, key: u32) -> Result<(), String> {
         self.events.push(Event::Remove { pool, key });
@@ -236,10 +241,24 @@ fn fn_0066b910_living_world_deactivate() {
     }
 }
 
-// OPEN 0x0066B620: `0x4DD9A0` takes the SkirmishZone row in `eax` (`0x5857E0`'s answer, untouched at the call `0x66B636`;
-// tested at `0x4DD9B6`, `[eax+4]` read at `0x4DD9C9`) beside the key on the stack. Vectors case 1 (key 1): the exe calls
-// `0x4DD9A0` with (eax = 0x0E000010, the row; key = 1); `game_world::skirmish_zone_begin` hands the host `[1]`, and
-// `ListenerPools` has no way to give the row (`has_row` answers bool). `fn_vectors/0066b620.yaml` / `.vec` record both words.
+/// `0x66B620`: with a SkirmishZone row of the key, `0x4DD9A0` with the row in `eax` and the key (listener row 75,
+/// `+0x0C`). The host holds the rows where the spec's container has them: the first block's address (the `blockptrs`
+/// input's first word) plus the spec's stride `0x20` times the key's index in the key array, which is the key.
+#[test]
+fn fn_0066b620_skirmish_zone_begin() {
+    let v = load(include_str!("fn_vectors/0066b620.vec"), "0x0066b620");
+    let setup = |c: &Case| {
+        let rows = u32::from_le_bytes(c.inputs[3][..4].try_into().expect("a word"));
+        let mut h = Host::default();
+        h.row_words.extend(SPEC_KEYS.map(|k| ((pool::SKIRMISH_ZONE, k), rows + 0x20 * k)));
+        h
+    };
+    let (n, calling) = run_cases(&v, 0, setup, game_world::skirmish_zone_begin::<Host>, nothing_after);
+    assert_eq!(n, 38);
+    let expected = v.cases.iter().filter(|c| SPEC_KEYS.contains(&c.input_u32(0))).count();
+    assert_eq!(calling, expected, "calls only for keys with a row");
+    assert!(calling > 0 && calling < n);
+}
 
 /// `0x66BEE0`: with a row of the key in container `0x17BDA38`, `0x636D90(0, key)` (listener row 55, `+0x1C`).
 #[test]
