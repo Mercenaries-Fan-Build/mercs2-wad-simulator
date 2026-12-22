@@ -1,0 +1,19 @@
+# 0x0074BBF0: EAX = adapter record; reads dword [eax+0x42C] (the device id), returns 1 when it is 0x400 or 0x403 (cmp/jz
+# at 0x74BBF6, 0x74BBFD), else 0 (0x74BC04). No globals, no calls, no stack arguments, plain ret.
+# Branches: id 0x400 -> hit at 0x74BBFB; id 0x403 -> hit at 0x74BC02; any other id (default 0, generated) -> fall to xor.
+function: 0x0074bbf0
+name: fn_0074bbf0
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: eax, kind: in, size: 0x430, reg: eax, fields: [{name: f42c, offset: 1068, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {}
+  - {eax: {f42c: 0x400}}
+  - {eax: {f42c: 0x403}}
+  - {eax: {f42c: 0x3FF}}
+  - {eax: {f42c: 0x401}}
+  - {eax: {f42c: 0x402}}
+  - {eax: {f42c: 0x404}}
+generate: {seed: 1, count: 40, edges: true}
