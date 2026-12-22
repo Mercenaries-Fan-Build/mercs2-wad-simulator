@@ -2088,3 +2088,29 @@ pub mod perturb {
         Ok(new_pk.len())
     }
 }
+
+/// The exe's bit budget, FUN_009fd810, against the vectors the exe returned (`tests/fn_vectors/009fd810.vec`).
+#[cfg(test)]
+mod fn_vectors {
+    use super::wv_bit_budget;
+    use crate::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// The inputs are `s0` (the count, a 4-byte int) and `s1` (the 16-byte buffer whose byte 0 is the bit width
+    /// and byte 1 the preserved count). The result is `eax`. Every row must have returned.
+    #[test]
+    fn fn_009fd810_wv_bit_budget() {
+        let v = Vectors::parse(include_str!("../tests/fn_vectors/009fd810.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x009fd810"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            let count = c.input_u32(0) as usize;
+            let (bw, preserved) = (c.inputs[1][0] as u32, c.inputs[1][1] as usize);
+            assert_eq!(wv_bit_budget(count, bw, preserved) as u32, c.output_u32(0), "case {}: count {count:#x}, bw {bw}, preserved {preserved}", c.index);
+        }
+    }
+}
