@@ -132,7 +132,9 @@ impl Search {
         }
     }
 
-    /// `FUN_822EAFB8`: a reference less; the last one frees the node, and with it one of its continuation's.
+    /// PC `0x582460`, x360 `FUN_822EAFB8`: a reference less; the last one frees the node, and with it one of its continuation's.
+    /// The exe also takes the open list's reference of a freed node that is on it (a second decrement, of a node that is gone)
+    /// and puts the node on the pool's free list (`[[this + 0x14] + 0x9260] + 0x118`); `0x582930` runs for each freed node.
     fn release(&mut self, node: Option<usize>) {
         let mut next = node;
         while let Some(n) = next {
@@ -307,7 +309,9 @@ impl Search {
 /// `0x6A48E0` with `FUN_822EA340` before and `FUN_822EA598` after it: the cheapest row of actions that makes
 /// `goal` true from `start`, in the order they are run; `None` when there is none. `chain` is a list of action
 /// names a goal may bring with it (goal kinds 0x07 and 0x25): the search then starts from what the first needs.
-/// `may_leave_seat`: [`Search::fits`].
+/// `may_leave_seat`: [`Search::fits`]. The START and GOAL nodes are made as `0x582640` makes them (a node off the pool's free
+/// list at `[this + 0x9260] + 0x118`, its state copied from the argument, the continuation, action, cost, references and hash
+/// zero) with the reference of the plan's own hold on top.
 pub fn plan(start: &State, goal: &State, chain: &[u32], may_leave_seat: bool) -> Option<Vec<&'static Action>> {
     let fixed = |state: &State| Node { parent: None, state: *state, action: None, f: 0.0, refs: 1, hash: 0 };
     let mut s = Search { nodes: vec![fixed(start), fixed(goal)], open: Vec::new(), ring: Vec::new(), may_leave_seat, depth: 0 };
