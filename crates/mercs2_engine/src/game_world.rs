@@ -1987,6 +1987,8 @@ pub enum ObjectScriptOp {
     Deactivate { guid: u32, record: crate::worldutil::ObjectScriptRecord },
     /// The kill handler's call `0x5246E9`: `OnDeath(guid, (float)Param, env)`.
     Death { guid: u32, record: crate::worldutil::ObjectScriptRecord },
+    /// The machine's state change `0x4D41BA`: `OnStateChange(guid, node, state, env)`.
+    StateChange { guid: u32, node: u32, state: u32, record: crate::worldutil::ObjectScriptRecord },
 }
 
 /// `[0xB97EEC]` = 0.01: the health below which an object counts as dead (the dead latch's write `0x4D0884`, `0x66953D`;
@@ -5545,6 +5547,24 @@ impl StreamingWorld {
         links.attached_under(owner).into_iter().filter(|c| at(c) && of(c)).collect()
     }
 
+    /// The objects `owner` has link rows for, in the cursor's order (`0x6499F0`).
+    pub(crate) fn linked_under(&self, owner: u32) -> Vec<u32> {
+        let Some(links) = self.links.as_ref().and_then(|l| l.try_borrow().ok()) else { return Vec::new() };
+        links.attached_under(owner)
+    }
+
+    /// The `+4` word of `attached`'s link row: what `0x4D3310`, `0x4D33E0` and `0x4D4D20` match against the popped
+    /// argument (`cmp [eax+4], ecx` at `0x4D3382`, `0x4D3453`, `0x4D4D9F`). `Object.Attach` writes the child's key there
+    /// (`0x5D11ED`), the spawn worker's PhysicalLink loop the template row's NAME (`0x67323D`).
+    pub(crate) fn link_word(&self, attached: u32) -> Option<u32> {
+        self.links.as_ref().and_then(|l| l.try_borrow().ok()).and_then(|l| l.record_of(attached).map(|r| r.child))
+    }
+
+    /// The objects under `owner` whose link row has `+4` word `link`, in the cursor's order.
+    pub(crate) fn linked_by_word(&self, owner: u32, link: u32) -> Vec<u32> {
+        self.linked_under(owner).into_iter().filter(|c| self.link_word(*c) == Some(link)).collect()
+    }
+
     /// `StartEmitter` (`FUN_004D28C0`): the template named `effect` through the spawn worker (flags 0) at `owner`'s node
     /// `node`, then linked to it there with the identity record, so it goes where the node goes. `None`: no such template
     /// or node, where the exe does nothing.
@@ -5997,6 +6017,17 @@ impl StreamingWorld {
         if let Some(record) = self.object_script(key) {
             if self.script_refs.is_some() {
                 self.script_ops.push(ObjectScriptOp::Death { guid: key, record });
+            }
+        }
+    }
+
+    /// The state change a machine made (`0x4D4010`, call `0x4D41BA`): for an object whose `ObjectScript` record the
+    /// machine's `0x5857E0` lookup finds (its own, else its template's: [`Self::object_script`]), `OnStateChange(guid,
+    /// node, state)` queued for the drain.
+    pub fn queue_object_script_state_change(&mut self, key: u32, node: u32, state: u32) {
+        if let Some(record) = self.object_script(key) {
+            if self.script_refs.is_some() {
+                self.script_ops.push(ObjectScriptOp::StateChange { guid: key, node, state, record });
             }
         }
     }
@@ -12174,6 +12205,52 @@ mod stream_collision_tests {
             sw.step_headless(first.pos, &|_| false).unwrap_or_else(|e| panic!("{e}"));
             assert!(sw.wants_visual(placed).unwrap_or_else(|e| panic!("{e}")), "0x{placed:08X} keeps its visual once detached");
             assert!(!sw.physical_link_remove(parent, placed).unwrap_or_else(|e| panic!("{e}")), "no row left");
+        }
+
+        /// `0x4D3310`, `0x4D33E0` and `0x4D4D20` match the link row's `+4` word against the script's argument
+        /// (`cmp [eax+4], ecx` at `0x4D3382`, `0x4D3453`, `0x4D4D9F`), not its hardpoint `+0`; the delete goes on from
+        /// each object it deleted (`0x4D4DB3`). Rows of the shipped shape: a spawn row's `+4` is a template NAME
+        /// (`0x4E2D1534` in 266 rows of the captures `ws-vehicles38/c_*_0xDF9110.tsv`), the hardpoint another word.
+        #[test]
+        fn the_link_commands_match_the_rows_plus_4_word() {
+            use std::{cell::RefCell, rc::Rc};
+            let path = crate::worldutil::schema_wire_tests::retail::vz_wad_path();
+            let mut assets = crate::asset::AssetSource::discover(&path, &[]).unwrap_or_else(|e| panic!("{e}"));
+            let templates = crate::worldutil::TemplateRecords::load(&mut assets).unwrap_or_else(|e| panic!("{e}"));
+            let data = load_streaming_world_data(&path, templates, &crate::render::LoadProgress::new(8)).unwrap_or_else(|e| panic!("{e}"));
+            let guids = Rc::new(RefCell::new(mercs2_core::GuidMap::new()));
+            let ecs = Rc::new(RefCell::new(mercs2_core::World::new()));
+            let (_, mut sw) = data.into_streaming_world(guids, Some(ecs), Rc::new(RefCell::new(0)), crate::scene::WorldScope::new());
+            sw.attach_links(Rc::new(RefCell::new(mercs2_core::RuntimePhysicalLinks::new())));
+            let at = [0.0, 0.0, 0.0];
+            let mut unit = |sw: &mut StreamingWorld| sw.spawn_unit(0x8000_7212, at, [0.0, 0.0, 0.0, 1.0], 1).unwrap_or_else(|e| panic!("{e}")).expect("a key");
+            let (owner, a, b, c) = (unit(&mut sw), unit(&mut sw), unit(&mut sw), unit(&mut sw));
+            const HP: u32 = 0x1111_1111;
+            const NAME_A: u32 = 0x4E2D_1534;
+            let row = |hardpoint: u32, word: u32| mercs2_core::LinkRecord { hardpoint, child: word, position: [0.0; 3], serial: 1, rotation: [0.0, 0.0, 0.0, 1.0] };
+            sw.physical_link_insert(owner, a, NAME_A, row(HP, NAME_A)).unwrap_or_else(|e| panic!("{e}"));
+            sw.physical_link_insert(owner, b, b, row(0x2222_2222, a)).unwrap_or_else(|e| panic!("{e}"));
+            sw.physical_link_insert(owner, c, c, row(0x3333_3333, 0x5555_5555)).unwrap_or_else(|e| panic!("{e}"));
+            let store = crate::destruction::DestructionStore::new();
+            let mut world = mercs2_core::World::new();
+            let mut run = |sw: &mut StreamingWorld, command: mercs2_destruction::Command| {
+                let mut asked = crate::destruction::Asked::default();
+                crate::destruction::Scripted { guid: owner, model: 0, stream: sw, store: &store, templates: None }.perform(&command, &mut world, &mut asked).unwrap_or_else(|e| panic!("{e}"));
+                asked
+            };
+            // The hardpoint's value matches nothing: no row carries it at `+4`.
+            assert!(run(&mut sw, mercs2_destruction::Command::CollectLinked { link: HP }).collected.is_empty());
+            assert_eq!(run(&mut sw, mercs2_destruction::Command::CollectLinked { link: NAME_A }).collected, [a]);
+            let others = sw.linked_under(owner).into_iter().filter(|k| ![a, b, c].contains(k)).count();
+            run(&mut sw, mercs2_destruction::Command::Unlink { link: HP });
+            assert_eq!(sw.linked_under(owner).len(), others + 3, "a hardpoint is no link word");
+            run(&mut sw, mercs2_destruction::Command::Unlink { link: 0x5555_5555 });
+            let left = sw.linked_under(owner);
+            assert!(left.contains(&a) && left.contains(&b) && !left.contains(&c), "c's row went and a's, b's stayed");
+            // The delete takes the row named, then the row whose word is the key of the object just deleted.
+            let asked = run(&mut sw, mercs2_destruction::Command::DeleteLinked { link: NAME_A });
+            assert_eq!(asked.deletes, [a, b]);
+            assert_eq!(sw.linked_under(owner).len(), others);
         }
 
         /// Live: authored PHY2 convex collision loads for a real streamed prop, triangulates to a SANE,
