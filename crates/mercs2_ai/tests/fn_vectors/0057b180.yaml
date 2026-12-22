@@ -1,0 +1,46 @@
+# 0x0057B180: how far the objects between two points reach along the way from b to a (the float comes back in xmm0).
+# Reads: eax = a (vec3), ecx = b (vec3); no stack arguments, plain `ret`. Globals: [0x01175028] (the lazy-initialisation flag:
+#   set here, so 0x407AC0 does not run), [0x0117504C] (the world 0x404630 is handed; the stub records it), the constants
+#   0xB977F8 (1e-4), 0xB9852C (0.8), 0xB9C650 (1.5), 0xB9B890 (1.05), 0xBBB99C (0.5), 0xBEAA50 (-FLT_MAX), 0xBEAA2C (-0).
+# Calls: 0x401740 (x87 sqrt), 0x825540 (aim frame), 0x96BC76 (D3DXVec3TransformNormal: libraries), 0x404630 (the world's box query:
+#   a recording stub, which leaves the owner list at [esp+0x4C] empty), and in the owner loop 0x665AF0, 0x433EB0, 0x824F50, 0x96BC7C/82.
+# The stub records the box matrix (eax, 64 bytes), the size (ecx, 12 bytes), the world word, the list record and the mask: the port's
+#   WorldBox is compared with them. With an empty list the loop does not run (see 0057b180_world.yaml, which runs the real query).
+# Branches and the cases that reach them:
+#   0x57B1E8 `1e-4 > d`: a = b (zero distance), points 1e-5 apart, vs. every other row;
+#   0x825540 `len == 0` is not reachable with d >= 1e-4 (the root of a sum over 1e-4^2 is not 0); `s2 < 1e-4` (the identity frame)
+#     is reached by a distance whose square is inf (len inf, k 0, the direction 0*d = 0): a = (1e30, 0, 0);
+#     `x^2 + z^2 < 1e-4` (the vertical frame): a = (0, 5, 0), b = 0, and near-vertical;
+#   the NaN rows: generated edge values (NaN, inf) in a and b.
+# Thread: the agent's frame runs on the main thread: 0x027F.
+function: 0x0057b180
+name: fn_0057b180
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01175028, bytes: "01"}
+  - {address: 0x0117504C, bytes: "78563412"}
+imports: auto
+libraries: [d3dx9_36.dll]
+stubs:
+  - name: box_query
+    convention: stdcall
+    args: [{name: matrix, reg: eax, bytes: 64}, {name: size, reg: ecx, bytes: 12}, {name: world}, {name: list, bytes: 12}, {name: mask, bytes: 4}]
+    returns: 0
+    at: 0x00404630
+args:
+  - {name: a, kind: in, size: 12, reg: eax, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
+  - {name: b, kind: in, size: 12, reg: ecx, fields: [{name: x, offset: 0, kind: f32, min: -50, max: 50}, {name: y, offset: 4, kind: f32, min: -50, max: 50}, {name: z, offset: 8, kind: f32, min: -50, max: 50}]}
+capture: [xmm0_lo32, calls]
+cases:
+  - {a: {x: 0, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0.00001, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0.0001, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 1, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 1, y: 1, z: 1}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0, y: 5, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0, y: -5, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 0.001, y: 5, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: 1.0e30, y: 0, z: 0}, b: {x: 0, y: 0, z: 0}}
+  - {a: {x: -3, y: 2, z: 7}, b: {x: 4, y: -1, z: 0.5}}
+generate: {seed: 3, count: 150, edges: true}
