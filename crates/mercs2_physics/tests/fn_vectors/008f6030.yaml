@@ -1,0 +1,20 @@
+# 0x008F6030 hkpBoxMotion constructor, thiscall (ret 8): ECX = the motion (0x120 bytes of the buffer, the motion is
+# 0x118 of it), [esp+4] = position, [esp+8] = rotation (quaternion), both 16-byte vectors.
+# Listing (ghidra_disassemble, pc-v10): eax = [esp+8] (the rotation pointer); push esi; push 0; esi = this;
+# push eax (rotation); push [esp+0xc] (position); ecx = esi; call the base motion constructor 0x8DF590
+# (thiscall, the two vectors and the deactivation flag 0); then vtable 0xB5921C at [esi]; [esi+0xC0..0xCC] = 1.0
+# (inertiaAndMassInv); eax = esi (0x8F605A); byte [esi+8] = 4 (the box's motion type); ret 8.
+# The bytes +0xBC, +0xBD, +0xBE are not written here (the caller's, as the port's Motion::new takes them).
+# Captures: eax (ends as the motion pointer, a harness address: compared as constant across rows) and the buffer.
+function: 0x008f6030
+name: fn_008f6030
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: motion, kind: this, size: 0x120}
+  - {name: position, kind: in, size: 0x10}
+  - {name: rotation, kind: in, size: 0x10}
+capture: [eax, "out:motion"]
+cases:
+  - {}
+generate: {seed: 1, count: 60, edges: true}
