@@ -1,0 +1,21 @@
+name: UnionFind::new, 0x896590 (FUN_00896590, split.rs:27)
+function: 0x00896590
+convention: thiscall
+pops: 8
+fpu_cw: 0x027F
+# Reads: ecx = this (the union-find object). [esp+4] = holder (arg1): [holder] = the data pointer. [esp+8] = n (int).
+# Writes: [this] = holder (the pointer itself); [this+4] = n; then, when n > 0, dword [data + 4*i] = -1 for i in 0..n,
+# with data = [holder]. Nothing else is written. RET 8.
+# Branches: n <= 0 (JLE, no fill); n > 0 (the fill loop). The rows use n in 0..16 (n = 0 and n = 1 and n = 16 are edges).
+# The data buffer is a 64-byte heap, generated: the bytes past 4n must come back as they went in, which the test checks.
+args:
+  - {name: this, kind: this, size: 8}
+  - {name: holder, kind: in, size: 4, fields: [{name: data, offset: 0, kind: ptr, to: data}]}
+  - {name: n, kind: int, min: 0, max: 16, default: 0}
+  - {name: data, kind: heap, size: 64}
+capture: [this, "out:data"]
+cases:
+  - {n: 0}
+  - {n: 1}
+  - {n: 16}
+generate: {seed: 9, count: 120, edges: false}
