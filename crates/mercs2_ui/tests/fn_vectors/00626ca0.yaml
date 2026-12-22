@@ -1,0 +1,45 @@
+# 0x00626CA0: a byte string copied to a 16-bit buffer, at most limit-1 units. Register arguments: EAX = the limit (-1: none),
+# EDX = the byte string (may be NULL); one stack argument, the destination; EAX = the count. Plain RET (pops nothing).
+# Read from the exe (pc-v10, ghidra_disassemble 0x00626CA0..0x00626CF8):
+#   TEST EDX,EDX; JNZ; (NULL) POP ESI; XOR EAX,EAX; POP EBX; RET        (case: src null)
+#   the length loop to the zero byte (EAX = n); CMP ESI(limit),-1; JNZ; LEA ESI,[EAX+1]   (case: limit -1)
+#   CMP ESI,EAX; JG skip; LEA EAX,[ESI-1]                            limit <= n: n = limit-1  (cases: limit 1..n)
+#   XOR ECX,ECX; TEST EAX,EAX; JLE 626CF0                            n = 0: only the terminator
+#   MOVZX SI,[ECX+EDX]; MOV [EBX+ECX*2],SI ... JL                    the units
+#   MOV word [EBX+EAX*2],0                                           the terminator
+# A limit of 0 or below other than -1 makes n negative and the terminator is stored at [dest-2]: the harness faults
+# there (the access is before the buffer), so the spec's limits start at 1 and the negative one is only -1.
+# Reads: the string's bytes up to its zero. Writes: dest units 0..n. No global.
+function: 0x00626ca0
+name: fn_00626ca0_narrow_to_wide
+convention: cdecl
+fpu_cw: 0x027F
+pops: 0
+args:
+  - {name: limit, kind: int, reg: eax, min: 1, max: 12, default: 12, edges: bounded}
+  - {name: src, kind: in, size: 0x240, reg: edx, fill: 0x41, fields: [
+      {name: b0, offset: 0, kind: u8, min: 0, max: 0xFF, default: 0x41, edges: bounded},
+      {name: b1, offset: 1, kind: u8, min: 0, max: 3, default: 0x42, edges: bounded},
+      {name: b2, offset: 2, kind: u8, min: 0, max: 3, default: 0x43, edges: bounded},
+      {name: b3, offset: 3, kind: u8, min: 0, max: 3, default: 0x44, edges: bounded},
+      {name: b4, offset: 4, kind: u8, min: 0, max: 3, default: 0x45, edges: bounded},
+      {name: b5, offset: 5, kind: u8, min: 0, max: 3, default: 0x46, edges: bounded},
+      {name: b6, offset: 6, kind: u8, min: 0, max: 3, default: 0x47, edges: bounded},
+      {name: b7, offset: 7, kind: u8, min: 0, max: 3, default: 0x48, edges: bounded},
+      {name: b8, offset: 8, kind: u8, min: 0, max: 0, default: 0, edges: bounded}]}
+  - {name: d, kind: out, size: 0x120, fill: 0xCD}
+capture: [eax, "out:d"]
+cases:
+  - {limit: 1, src: null}
+  - {limit: "0xffffffff", src: null}
+  - {limit: "0xffffffff"}
+  - {limit: "0xffffffff", src: {b0: 0}}
+  - {limit: "0xffffffff", src: {b3: 0}}
+  - {limit: "0xffffffff", src: {b0: 0xFF}}
+  - {limit: 1}
+  - {limit: 3}
+  - {limit: 8}
+  - {limit: 9}
+  - {limit: 10}
+  - {limit: 2, src: {b0: 0}}
+generate: {seed: 9, count: 60, edges: true}
