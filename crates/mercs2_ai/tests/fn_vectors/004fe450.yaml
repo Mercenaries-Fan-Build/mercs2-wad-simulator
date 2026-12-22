@@ -4,11 +4,12 @@
 # `from` (ecx), each by |dz| + |dx| (x87 fabs 0x401750, fadd, fistp with the control word's rounding set to truncate, low
 # word kept), the first of equals kept (`cmp ebp, eax; jbe` skips an equal or larger one).
 # The graph is 0x1CE9A bytes and a case's buffer is 118 KB in the vectors file (118 KB again in the capture): the file holds
-# three hand-made cases and stays under 1 MB, which a seeded sweep of the node array cannot.
+# four hand-made cases and stays under 1 MB, which a seeded sweep of the node array cannot.
 # Branches: count 0 (`jbe 0x4FE5AE`, case 0); both outs updated and not updated (case 1: nodes farther than the best so far
 # and nodes nearer); an equal distance after truncation (case 1: nodes 2 and 3 truncate to the same distance from `from`, the
 # first stays); the out-of-range fistp (case 2: an infinite x and a huge z give the integer indefinite, whose low word is 0,
-# so that node is the nearest; a NaN sum too).
+# so that node is the nearest; a NaN sum too); a finite sum over 16 bits (case 3: 65537 + 0 wraps to 1 and beats a node at 100,
+# 1.0e9 wraps to 0xCA00: the low word of the truncated integer, not its saturation).
 function: 0x004fe450
 name: nearest_nodes
 convention: fastcall
@@ -40,3 +41,4 @@ cases:
   - {from: {fx: 1.0, fz: 1.0}, to: {tx: 2.0, tz: 2.0}, graph: {n: 0, x0: 1.0, z0: 1.0}}
   - {from: {fx: 0.0, fz: 0.0}, to: {tx: 20.0, tz: 20.0}, graph: {n: 6, x0: 10.0, z0: 10.0, x1: 3.9, z1: 4.1, x2: 3.2, z2: 4.7, x3: 7.2, z3: 0.5, x4: 19.5, z4: 19.9, x5: 0.25, z5: 30.0}}
   - {from: {fx: 0.0, fz: 0.0}, to: {tx: 20.0, tz: 20.0}, graph: {n: 4, x0: 10.0, z0: 10.0, x1: "inf", z1: 5.0, x2: 3.0, z2: 1.0e30, x3: "nan", z3: 1.0}}
+  - {from: {fx: -100.0, fz: 0.0}, to: {tx: 0.0, tz: 0.0}, graph: {n: 3, x0: 65537.0, z0: 0.0, x1: 100.0, z1: 0.0, x2: 1.0e9, z2: 0.0}}
