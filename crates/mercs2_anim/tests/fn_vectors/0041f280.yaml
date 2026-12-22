@@ -1,0 +1,30 @@
+# 0x41F280 (FUN_0041f280, matrix_to_quaternion_41f280), 0x41F280..0x41F2BB, 15 instructions.
+# Convention: no stack argument; ESI = the matrix (4x4 D3D, passed through untouched to 0x8231D0), EDI = the output (4 floats);
+#   plain `ret` (pops 0); eax = edi on return. `sub esp,0x14` makes the scratch the callee's out pointer (`lea eax,[esp]; push eax`).
+# Reads: through 0x8231D0, the nine floats of the 3x3 rotation at ESI+0, +4, +8, +0x10, +0x14, +0x18, +0x20, +0x24, +0x28; the
+#   scratch's four floats (movss at 0x41F28C..0x41F2AB). Row 3 (+0x30..) is never read.
+# Writes: [edi+0], +4, +8, +0xC (movss), the four floats 0x8231D0 left in the scratch. Compared: out, all 16 bytes.
+# Calls: 0x8231D0 (the matrix to quaternion; constants f32 [0xB9B664] = 1.0, [0xB9B690] = 0.0, [0xBBB99C] = 0.5,
+#   [0xBEAA2C] = -0.0, i32 [0xCF28F4] = {1, 2, 0}, f32 [0xDFDCA4] = -0.5, the same pokes as mercs2_core's 008231d0.yaml; its
+#   square root is 0x401740, x87 fsqrt).
+# Branches of this function: none. Those of 0x8231D0 (trace above 0; else largest diagonal 0, 1, 2) are reached by the cases.
+# Control word 0x027F: the main thread. Callers 0x41DF4C (in 0x41DE30) and 0x438A3D (in 0x4388F0) are the player/character code.
+function: 0x0041f280
+name: fn_0041f280_matrix_to_quaternion
+convention: cdecl
+fpu_cw: 0x027F
+poke: [{address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00b9b690, bytes: "00000000"}, {address: 0x00bbb99c, bytes: "0000003f"}, {address: 0x00beaa2c, bytes: "00000080"}, {address: 0x00cf28f4, bytes: "010000000200000000000000"}, {address: 0x00dfdca4, bytes: "000000bf"}]
+args:
+  - {name: esi, kind: in, size: 0x30, reg: esi, fields: [{name: f0, offset: 0, kind: f32, default: 0.0}, {name: f4, offset: 4, kind: f32, default: 0.0}, {name: f8, offset: 8, kind: f32, default: 0.0}, {name: f10, offset: 16, kind: f32, default: 0.0}, {name: f14, offset: 20, kind: f32, default: 0.0}, {name: f18, offset: 24, kind: f32, default: 0.0}, {name: f20, offset: 32, kind: f32, default: 0.0}, {name: f24, offset: 36, kind: f32, default: 0.0}, {name: f28, offset: 40, kind: f32, default: 0.0}]}
+  - {name: out, kind: out, size: 0x10, reg: edi}
+capture: ["out:out"]
+cases:
+  - {}
+  - {esi: {f0: 0.5}}
+  - {esi: {f0: -0.5}}
+  - {esi: {f0: -0.5, f14: -0.5}}
+  - {esi: {f0: -1.0, f14: -1.0, f28: 1.0}}
+  - {esi: {f0: 1.0, f14: -1.0, f28: -1.0}}
+  - {esi: {f0: -1.0, f14: 1.0, f28: -1.0}}
+  - {esi: {f0: -1.0, f14: -1.0, f28: -1.0}}
+generate: {seed: 2, count: 60, edges: true}
