@@ -1,0 +1,129 @@
+# 0x4FB890: `resolve_conflicts` (`controls.rs:116`, the port's `resolve_conflicts(keys)`). Pass-2 spec, written by hand from
+# the disassembly (dis_4fb890.txt in the lane evidence). The function is a leaf (no call); it works on the controls object
+# whose pointer is its one stack argument (`ret 4`).
+# The keyboard table is 70 dwords at object +0xEA0: 35 rows of two columns, row-major (dword 2*row + col). The function
+# copies the 70 dwords to a local frame (0x4FB8AC), works on the local, and writes the local back only when it changed
+# (0x4FB99C, eax != 0). Then it rebuilds rows 24..34 from the static table at 0x00B9BB98 (0x4FB9D7); the row 31 entry
+# (PDA_COPY_ROW) copies row 14 instead (0x4FB9C8, [esi-0x88]; PDA_ROW).
+# Stage 1 (0x4FB8D0): for rows 0..23, column 0 and 1: a zero entry is skipped; an ESCAPE (1) is zeroed and sets the
+# changed flag (eax = 1).
+# Stage 2 (0x4FB8F7..0x4FB964): every pair (mine, other) of rows 0..23 and columns 0..1 that is not the same entry:
+# mine == other, or mine == MWHEEL (0x10A) with other MWUP (0x108) or MWDOWN (0x109), sets the flag and zeroes one of the
+# two: the other when mine's column <= other's column (JL/JLE at 0x4FB935), else mine (0x4FB939). The loop reads mine
+# afresh each time, so a zeroed entry is no longer mine.
+# eax = the changed flag (0 or 1).
+#
+# Output: the whole 0x1000-byte object (the input's bytes after the region when unchanged) and eax.
+#
+# Model difference, named: the exe's table entries are dwords; the port's `Keys` is `[[u16; 2]; 35]`. The domain of the
+# spec is the key ids the port can hold (0..=0x10A, NULL 0, ESCAPE 1, MWUP 0x108, MWDOWN 0x109, MWHEEL 0x10A); values
+# outside that are not generated. The test compares the dwords.
+#
+# Branches and the cases that reach them: changed = 0 (no ESCAPE, no duplicates: "nothing to resolve"); ESCAPE (stage
+# 1); equal entries in the same column and across columns (stage 2, both `column <= other` and `column > other`); the
+# MWHEEL pair; the PDA row copy and the menu rows rebuilt (any changed case).
+function: 0x004FB890
+name: fn_004fb890
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+args:
+  - name: obj
+    kind: inout
+    size: 0x1000
+    fields:
+      - {name: d0, offset: 0xea0, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d1, offset: 0xea4, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d2, offset: 0xea8, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d3, offset: 0xeac, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d4, offset: 0xeb0, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d5, offset: 0xeb4, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d6, offset: 0xeb8, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d7, offset: 0xebc, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d8, offset: 0xec0, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d9, offset: 0xec4, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d10, offset: 0xec8, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d11, offset: 0xecc, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d12, offset: 0xed0, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d13, offset: 0xed4, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d14, offset: 0xed8, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d15, offset: 0xedc, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d16, offset: 0xee0, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d17, offset: 0xee4, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d18, offset: 0xee8, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d19, offset: 0xeec, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d20, offset: 0xef0, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d21, offset: 0xef4, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d22, offset: 0xef8, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d23, offset: 0xefc, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d24, offset: 0xf00, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d25, offset: 0xf04, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d26, offset: 0xf08, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d27, offset: 0xf0c, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d28, offset: 0xf10, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d29, offset: 0xf14, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d30, offset: 0xf18, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d31, offset: 0xf1c, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d32, offset: 0xf20, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d33, offset: 0xf24, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d34, offset: 0xf28, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d35, offset: 0xf2c, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d36, offset: 0xf30, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d37, offset: 0xf34, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d38, offset: 0xf38, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d39, offset: 0xf3c, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d40, offset: 0xf40, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d41, offset: 0xf44, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d42, offset: 0xf48, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d43, offset: 0xf4c, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d44, offset: 0xf50, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d45, offset: 0xf54, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d46, offset: 0xf58, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d47, offset: 0xf5c, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d48, offset: 0xf60, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d49, offset: 0xf64, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d50, offset: 0xf68, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d51, offset: 0xf6c, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d52, offset: 0xf70, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d53, offset: 0xf74, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d54, offset: 0xf78, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d55, offset: 0xf7c, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d56, offset: 0xf80, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d57, offset: 0xf84, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d58, offset: 0xf88, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d59, offset: 0xf8c, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d60, offset: 0xf90, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d61, offset: 0xf94, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d62, offset: 0xf98, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d63, offset: 0xf9c, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d64, offset: 0xfa0, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d65, offset: 0xfa4, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d66, offset: 0xfa8, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d67, offset: 0xfac, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d68, offset: 0xfb0, kind: int, min: 0, max: 266, edges: bounded}
+      - {name: d69, offset: 0xfb4, kind: int, min: 0, max: 266, edges: bounded}
+capture: ["eax", "out:obj"]
+cases:
+  # nothing to resolve: no ESCAPE, no equal pair; the flag stays 0 and the object is unchanged
+  - {obj: {d0: 0x2A, d2: 0x2B, d4: 0x2C}}
+  # ESCAPE at row 0 column 0: zeroed, the flag is 1, the menu rows rebuilt
+  - {obj: {d0: 1}}
+  # ESCAPE in a menu row (row 30 column 1, dword 61): the rebuild writes the static table over it
+  - {obj: {d61: 1}}
+  # equal entries, column 0 against column 1 (mine column 0 <= other column 1: the other is zeroed)
+  - {obj: {d0: 0x50, d11: 0x50}}
+  # equal entries, mine in column 1 against other in column 0 (mine column 1 > other column 0: mine is zeroed)
+  - {obj: {d5: 0x33, d14: 0x33}}
+  # equal entries in the same column (column 0 <= column 0: the other is zeroed)
+  - {obj: {d2: 0x44, d18: 0x44}}
+  # MWHEEL with MWUP in column 0 (MWHEEL mine, the MWUP other is zeroed)
+  - {obj: {d20: 0x10A, d2: 0x108}}
+  # MWHEEL in column 1 with MWDOWN in column 0 (mine zeroed)
+  - {obj: {d21: 0x10A, d14: 0x109}}
+  # the PDA row: row 14 (dwords 28, 29) copied to row 31 (dwords 62, 63) by the rebuild after a change
+  - {obj: {d0: 1, d28: 0x20, d29: 0x21}}
+  # a duplicate of a menu row entry that stage 1 changes: ESCAPE at row 0 column 1 and a repeat of the value at row 24
+  - {obj: {d1: 1, d48: 0x15, d49: 0x15}}
+  # all zero: nothing is a key, the flag stays 0
+  - {obj: {d0: 0}}
+generate: {seed: 1, count: 200, edges: true}
