@@ -1,0 +1,34 @@
+name: ingame state update, 0x4BD500 (script_host.rs ingame_update, the menu-action half)
+function: 0x004bd500
+convention: stdcall
+pops: 4
+fpu_cw: 0x027F
+# Reads, PROVEN from the bytes (0x4BD500..0x4BD52A):
+#   [0x01176054] = the profile manager, passed to 0x00635CF0 (one stack argument, callee pops it);
+#   [0x01176120] = a dword compared with 0 (0x4BD50B): the PDA widget the port holds as `pda_player`;
+#   [0x00ED4574] = the input record pointer (0x4BD514).
+# Writes: with [0x01176120] != 0, [[0x00ED4574]+0x88] = 1 and [[0x00ED4574]+0x18] = 2 (0x4BD519, 0x4BD523); else nothing.
+# Calls: 0x00635CF0(profile manager), the profile manager's per-frame step (not in the port: the stub records the call).
+# The stack argument (ret 4) is not read.
+# Cases: case 0: [0x01176120] = 0 (JZ taken: no write); case 1: 1; case 2: 0x80000000 (the compare is on the whole dword);
+#   case 3: 0x00010000 (low half zero).
+stubs:
+  - name: profile_step
+    convention: stdcall
+    at: 0x00635CF0
+    args:
+      - {name: mgr}
+    returns: 0
+poke:
+  - {address: 0x01176120, bytes: "00000000"}
+args:
+  - {name: s0, kind: int, min: 0, max: 0, default: 0}
+  - {name: pda_global, kind: global, address: 0x01176120, size: 4, fields: [{name: pda, offset: 0, kind: int, edges: none, default: 0}]}
+  - {name: input_global, kind: global, address: 0x00ED4574, size: 4, fields: [{name: input, offset: 0, kind: ptr, to: input}]}
+  - {name: input, kind: inout, size: 0x90, fill: 0}
+capture: ["out:input", calls]
+cases:
+  - {pda_global: {pda: 0}}
+  - {pda_global: {pda: 1}}
+  - {pda_global: {pda: "0x80000000"}}
+  - {pda_global: {pda: "0x10000"}}
