@@ -1,0 +1,30 @@
+# 0x624690: the token text of a text-widget code. Registers: eax = the code (1..0x50: the switch at 0x6246a3 over eax-1,
+# `ja` past 0x4f -> the empty string), ecx = the value (the bar's percent for code 0x4e, the word for code 0x50), stack arg 0 =
+# the destination (0x44 bytes read at [esp+0x44] after the 0x40-byte frame). Builds the string in a 0x40-byte local with MSVCR80
+# sprintf (import, run as the C runtime's code: `libraries: [msvcr80.dll]`), copies it to the destination when its length is
+# at most 0x40, and returns the length (0 for the empty string or a longer one). `ret` pops nothing (cdecl, regs eax/ecx).
+# Branches: code 0 / 0x4f / above 0x50 -> "" (cases 0 and 0x4f and the bounded edge 0x52); codes 1..0x4d the format strings;
+# 0x4e the bar with the value clamped to 0..100 (cases ecx -1, 0, 50, 100, 101); 0x50 "[0x%08x]" (explicit cases).
+function: 0x00624690
+name: fn_00624690
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: eax, kind: int, reg: eax, min: 0, max: 0x52, edges: bounded, default: 0}
+  - {name: ecx, kind: int, reg: ecx, min: -300, max: 300, edges: bounded, default: 0}
+  - {name: dst, kind: out, size: 0x44}
+capture: [eax, "out:dst"]
+cases:
+  - {eax: 0}
+  - {eax: 0x4f}
+  - {eax: 0x4e, ecx: -1}
+  - {eax: 0x4e, ecx: 0}
+  - {eax: 0x4e, ecx: 50}
+  - {eax: 0x4e, ecx: 100}
+  - {eax: 0x4e, ecx: 101}
+  - {eax: 0x50, ecx: 0}
+  - {eax: 0x50, ecx: 0x12345678}
+  - {eax: 0x50, ecx: -1}
+generate: {seed: 1, count: 700, edges: true}
