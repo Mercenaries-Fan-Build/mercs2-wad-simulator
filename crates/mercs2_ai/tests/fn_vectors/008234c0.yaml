@@ -1,0 +1,27 @@
+# 0x008234C0: rotate_by (avoidance.rs, `fn rotate_by(q, v)`). Disassembled 2026-12-22 (pc-v10, 0x8234C0..0x823516):
+#   stack arg 1 (stdcall, `ret 4`) = v, a pointer to three float32 (the vector to turn).
+#   EAX = q, a pointer to four float32 (the quaternion x, y, z, w).
+#   ESI = the output pointer, a three-float buffer; the function returns ESI in EAX.
+#   Calls, in order: D3DXQuaternionNormalize(out = frame slot E0, q), D3DXMatrixRotationQuaternion(out = E0+0x10, E0),
+#   then the three MOVSS stores of zero and DAT_00B9B664 into the matrix's row 3 and past it (no effect on the normal
+#   transform, which reads the upper 3x3 only), then D3DXVec3TransformNormal(out = ESI, v, m = E0+0x10).
+#   The three D3DX calls run from libraries d3dx9_36.dll in the dump (the image imports them through thunks).
+# The reads of the image: nothing else; the output is the three words at ESI.
+function: 0x008234c0
+name: rotate_by
+convention: stdcall
+fpu_cw: 0x027F
+libraries: [d3dx9_36.dll]
+args:
+  - {name: v, kind: in, size: 12, fields: [{name: x, offset: 0, kind: f32, min: -1000, max: 1000}, {name: y, offset: 4, kind: f32, min: -1000, max: 1000}, {name: z, offset: 8, kind: f32, min: -1000, max: 1000}]}
+  - {name: q, kind: in, size: 16, reg: eax, fields: [{name: qx, offset: 0, kind: f32, min: -1, max: 1}, {name: qy, offset: 4, kind: f32, min: -1, max: 1}, {name: qz, offset: 8, kind: f32, min: -1, max: 1}, {name: qw, offset: 12, kind: f32, min: -1, max: 1}]}
+  - {name: dst, kind: out, size: 12, reg: esi}
+capture: ["out:dst"]
+cases:
+  - {v: {x: 0, y: 0, z: 0}, q: {qx: 0, qy: 0, qz: 0, qw: 1}}
+  - {v: {x: 1, y: 0, z: 0}, q: {qx: 0, qy: 0, qz: 0, qw: 1}}
+  - {v: {x: 0, y: 1, z: 0}, q: {qx: 0, qy: 0, qz: 0.70710677, qw: 0.70710677}}
+  - {v: {x: 0, y: 0, z: 1}, q: {qx: 0.5, qy: 0.5, qz: 0.5, qw: 0.5}}
+  - {v: {x: 3, y: 4, z: 5}, q: {qx: 0, qy: 0, qz: 0, qw: 0}}
+  - {v: {x: 3, y: 4, z: 5}, q: {qx: 0.2, qy: -0.3, qz: 0.4, qw: 0.8}}
+generate: {seed: 1, count: 150, edges: true}
