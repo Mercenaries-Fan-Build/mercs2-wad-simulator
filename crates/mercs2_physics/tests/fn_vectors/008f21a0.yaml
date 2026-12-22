@@ -1,0 +1,31 @@
+name: "Hoare partition sort of 8-byte {key, value} pairs by unsigned key, 0x8F21A0 (FUN_008f21a0), recursive"
+function: 0x008f21a0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Disassembly (ghidra_disassemble pc-v10, 0x8F21A0..0x8F2247). cdecl, RET pops nothing. Stack arguments, as the exe reads them:
+#   [ebp+8] = base (the pairs), [ebp+0xC] = lo, [ebp+0x10] = hi, [ebp+0x14] = a fourth argument that the function only passes on
+#   to its recursive call (0x8F222A) and never reads: it does not change the output.
+# Reads before writing: base, lo, hi; every pair in lo..hi through the loops. Pairs are 8 bytes: key dword at +0, value at +4.
+# Pivot (0x8F21B2..0x8F21BD): mid = (lo + hi) >> 1 (arithmetic shift), the pair at mid is copied (key ECX, value EDX).
+# i loop (0x8F21C7..0x8F21D6): i from lo while key[i] < pivot.key (unsigned: JNC/JC on CMP).
+# j loop (0x8F21D8..0x8F21E6): j from hi while pivot.key < key[j] (unsigned).
+# j < i (JL 0x8F221F): end of pass, no exchange. j == i (JZ 0x8F2215): no exchange. Otherwise items i and j exchanged whole
+#   (0x8F21EE..0x8F220D, both dwords of each pair).
+# Then j--, i++ (0x8F2215..0x8F221B), and while i <= j (JLE 0x8F21C7) the inner loop repeats.
+# After the pass: recursion on (base, lo, j, arg4) when lo < j (0x8F221F..0x8F222F); then, when i < hi, lo = i and the pass repeats
+#   from the pivot (0x8F2232..0x8F223C); otherwise return.
+# Writes: the pairs of lo..hi only (whole pairs), nothing else. eax, ecx, edx and the stack are scratch.
+# Branches: (a) i loop advances, (b) j loop advances, (c) j < i, (d) j == i, (e) j > i (exchange), (f) i > j ends the inner loop,
+#   (g) lo < j recursion, (h) i < hi repeats the pass, (i) return. Unsigned compares: the key range below includes negative
+#   values (they are large unsigned), so an unsigned/signed mix-up is a difference. Duplicate keys (from the bounded
+#   range -4..4) reach (d) and the non-stable order.
+# The spec's lo is fixed at 0 (the callers sort from 0: aabb.rs:547 `hoare_quicksort(&mut pairs, ..., 0, n - 1)`); the
+#   recursion covers every other lo. hi is 0..15 (a single pair up to sixteen pairs).
+args:
+  - {name: pairs, kind: inout, size: 128, fields: [{name: k0, offset: 0, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v0, offset: 4, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k1, offset: 8, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v1, offset: 12, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k2, offset: 16, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v2, offset: 20, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k3, offset: 24, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v3, offset: 28, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k4, offset: 32, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v4, offset: 36, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k5, offset: 40, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v5, offset: 44, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k6, offset: 48, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v6, offset: 52, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k7, offset: 56, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v7, offset: 60, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k8, offset: 64, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v8, offset: 68, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k9, offset: 72, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v9, offset: 76, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k10, offset: 80, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v10, offset: 84, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k11, offset: 88, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v11, offset: 92, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k12, offset: 96, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v12, offset: 100, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k13, offset: 104, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v13, offset: 108, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k14, offset: 112, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v14, offset: 116, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: k15, offset: 120, kind: int, min: -4, max: 4, default: 0, edges: bounded}, {name: v15, offset: 124, kind: int, min: 0, max: 15, default: 0, edges: bounded}]}
+  - {name: lo, kind: int, min: 0, max: 0, default: 0, edges: none}
+  - {name: hi, kind: int, min: 0, max: 15, default: 15, edges: bounded}
+  - {name: arg4, kind: int, min: 0, max: 0, default: 0, edges: none}
+capture: ["out:pairs"]
+generate: {seed: 1, count: 300, edges: true}
