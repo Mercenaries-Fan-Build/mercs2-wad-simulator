@@ -1,0 +1,158 @@
+# 0x909B50 merge two islands' agent tracks: cdecl(dst, src), objects {+0 bytes used in the last sector (0x200: none or
+# full), +4 sector-pointer array, +8 sector count, +0xC capacity | flags}. While dst's last sector is not full and src has
+# entries, src's last entry is copied to dst's end by 0x9093D0 (which also points both of the entry's entities' tables
+# [[entity+0x4C] + index*8] at the copy, 0x909407..); src's emptied sector is freed (0x88CBD0, tag 0x27); then src's remaining
+# sector pointers are appended to dst's array (0x90A930), dst's bytes used becomes src's, src is left empty (0x200, 0 sectors).
+# A src sector the moves empty is freed by the real pool free 0x88CBD0, which needs the game's pool (the bump model refuses a
+# block it did not hand out): no case here empties a src sector, so that branch is not run (see the handover).
+# Capacity words are 0x80000010 (not owned, room for 16), so neither the shrink 0x88CFC0 nor the grow runs.
+# Entries are 0x80 bytes: +0x10 and +0x14 the two entities (here one object whose +0x4C points at a table), +0x20 an id the
+# test follows. Branches: dst used 0x200 or no src sector (explicit cases 1-4), dst filled with src entries left (the rest;
+# the moves stop when dst's last sector is full), several sectors in either track.
+function: 0x00909b50
+name: merge two agent tracks
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: dst
+    kind: inout
+    size: 0x10
+    fields:
+      - {name: used, offset: 0x00, kind: int, default: 0x200}
+      - {name: arr, offset: 0x04, kind: ptr, to: darr}
+      - {name: n, offset: 0x08, kind: int, default: 0}
+      - {name: cap, offset: 0x0C, kind: int, default: 0x80000010}
+  - name: src
+    kind: inout
+    size: 0x10
+    fields:
+      - {name: used, offset: 0x00, kind: int, default: 0x200}
+      - {name: arr, offset: 0x04, kind: ptr, to: sarr}
+      - {name: n, offset: 0x08, kind: int, default: 0}
+      - {name: cap, offset: 0x0C, kind: int, default: 0x80000010}
+  - name: darr
+    kind: inout
+    size: 0x40
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: d0}
+      - {name: p1, offset: 4, kind: ptr, to: d1}
+  - name: sarr
+    kind: inout
+    size: 0x40
+    fields:
+      - {name: p0, offset: 0, kind: ptr, to: s0}
+      - {name: p1, offset: 4, kind: ptr, to: s1}
+      - {name: p2, offset: 8, kind: ptr, to: s2}
+  - name: d0
+    kind: inout
+    size: 0x200
+    fields:
+      - {name: a0, offset: 0x010, kind: ptr, to: ent}
+      - {name: b0, offset: 0x014, kind: ptr, to: ent}
+      - {name: i0, offset: 0x020, kind: int}
+      - {name: a1, offset: 0x090, kind: ptr, to: ent}
+      - {name: b1, offset: 0x094, kind: ptr, to: ent}
+      - {name: i1, offset: 0x0A0, kind: int}
+      - {name: a2, offset: 0x110, kind: ptr, to: ent}
+      - {name: b2, offset: 0x114, kind: ptr, to: ent}
+      - {name: i2, offset: 0x120, kind: int}
+      - {name: a3, offset: 0x190, kind: ptr, to: ent}
+      - {name: b3, offset: 0x194, kind: ptr, to: ent}
+      - {name: i3, offset: 0x1A0, kind: int}
+  - name: d1
+    kind: inout
+    size: 0x200
+    fields:
+      - {name: a0, offset: 0x010, kind: ptr, to: ent}
+      - {name: b0, offset: 0x014, kind: ptr, to: ent}
+      - {name: i0, offset: 0x020, kind: int}
+      - {name: a1, offset: 0x090, kind: ptr, to: ent}
+      - {name: b1, offset: 0x094, kind: ptr, to: ent}
+      - {name: i1, offset: 0x0A0, kind: int}
+      - {name: a2, offset: 0x110, kind: ptr, to: ent}
+      - {name: b2, offset: 0x114, kind: ptr, to: ent}
+      - {name: i2, offset: 0x120, kind: int}
+      - {name: a3, offset: 0x190, kind: ptr, to: ent}
+      - {name: b3, offset: 0x194, kind: ptr, to: ent}
+      - {name: i3, offset: 0x1A0, kind: int}
+  - name: s0
+    kind: inout
+    size: 0x200
+    fields:
+      - {name: a0, offset: 0x010, kind: ptr, to: ent}
+      - {name: b0, offset: 0x014, kind: ptr, to: ent}
+      - {name: i0, offset: 0x020, kind: int}
+      - {name: a1, offset: 0x090, kind: ptr, to: ent}
+      - {name: b1, offset: 0x094, kind: ptr, to: ent}
+      - {name: i1, offset: 0x0A0, kind: int}
+      - {name: a2, offset: 0x110, kind: ptr, to: ent}
+      - {name: b2, offset: 0x114, kind: ptr, to: ent}
+      - {name: i2, offset: 0x120, kind: int}
+      - {name: a3, offset: 0x190, kind: ptr, to: ent}
+      - {name: b3, offset: 0x194, kind: ptr, to: ent}
+      - {name: i3, offset: 0x1A0, kind: int}
+  - name: s1
+    kind: inout
+    size: 0x200
+    fields:
+      - {name: a0, offset: 0x010, kind: ptr, to: ent}
+      - {name: b0, offset: 0x014, kind: ptr, to: ent}
+      - {name: i0, offset: 0x020, kind: int}
+      - {name: a1, offset: 0x090, kind: ptr, to: ent}
+      - {name: b1, offset: 0x094, kind: ptr, to: ent}
+      - {name: i1, offset: 0x0A0, kind: int}
+      - {name: a2, offset: 0x110, kind: ptr, to: ent}
+      - {name: b2, offset: 0x114, kind: ptr, to: ent}
+      - {name: i2, offset: 0x120, kind: int}
+      - {name: a3, offset: 0x190, kind: ptr, to: ent}
+      - {name: b3, offset: 0x194, kind: ptr, to: ent}
+      - {name: i3, offset: 0x1A0, kind: int}
+  - name: s2
+    kind: inout
+    size: 0x200
+    fields:
+      - {name: a0, offset: 0x010, kind: ptr, to: ent}
+      - {name: b0, offset: 0x014, kind: ptr, to: ent}
+      - {name: i0, offset: 0x020, kind: int}
+      - {name: a1, offset: 0x090, kind: ptr, to: ent}
+      - {name: b1, offset: 0x094, kind: ptr, to: ent}
+      - {name: i1, offset: 0x0A0, kind: int}
+      - {name: a2, offset: 0x110, kind: ptr, to: ent}
+      - {name: b2, offset: 0x114, kind: ptr, to: ent}
+      - {name: i2, offset: 0x120, kind: int}
+      - {name: a3, offset: 0x190, kind: ptr, to: ent}
+      - {name: b3, offset: 0x194, kind: ptr, to: ent}
+      - {name: i3, offset: 0x1A0, kind: int}
+  - name: ent
+    kind: inout
+    size: 0x80
+    fields:
+      - {name: tab, offset: 0x4C, kind: ptr, to: tab}
+  - {name: tab, kind: inout, size: 0x80}
+capture: ["out:dst", "out:src", "out:darr", "out:d0", "out:d1", "out:s0", "out:s1", "out:s2"]
+imports: auto
+thread:
+  tls_slots: {0x15: block, 0x16: block}
+poke:
+  - {address: 0x00DFE750, bytes: "15000000"}
+  - {address: 0x00DFE754, bytes: "16000000"}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+cases:
+  - {dst: {used: 0x200, n: 0}, src: {used: 0x200, n: 0}}
+  - {dst: {used: 0x200, n: 0}, src: {used: 0x80, n: 1}}
+  - {dst: {used: 0x200, n: 0}, src: {used: 0x200, n: 2}}
+  - {dst: {used: 0x80, n: 1}, src: {used: 0x200, n: 0}}
+  - {dst: {used: 0x80, n: 1}, src: {used: 0x200, n: 1}}
+  - {dst: {used: 0x80, n: 1}, src: {used: 0x200, n: 2}}
+  - {dst: {used: 0x100, n: 1}, src: {used: 0x200, n: 1}}
+  - {dst: {used: 0x180, n: 1}, src: {used: 0x200, n: 2}}
+  - {dst: {used: 0x200, n: 1}, src: {used: 0x100, n: 1}}
+  - {dst: {used: 0x180, n: 2}, src: {used: 0x100, n: 1}}
+  - {dst: {used: 0x180, n: 2}, src: {used: 0x200, n: 3}}
+  - {dst: {used: 0x100, n: 2}, src: {used: 0x200, n: 2}}
+  - {dst: {used: 0x200, n: 2}, src: {used: 0x80, n: 2}}
+  - {dst: {used: 0x180, n: 1}, src: {used: 0x200, n: 3}}
+  - {dst: {used: 0x80, n: 2}, src: {used: 0x200, n: 3}}
