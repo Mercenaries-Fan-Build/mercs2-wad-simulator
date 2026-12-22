@@ -57,18 +57,19 @@ fn get(m: &Mat34, k: usize) -> f64 {
     ld(m[k / 4][k % 4])
 }
 
-/// `0x894390` (`this` = the matrix, the factor): each of the twelve floats times the factor. `fmul` is the x87's product:
-/// 0 times an infinity is the x87's real indefinite (negative), which a plain `*` on arm64 does not give.
+/// `0x894390` (`this` = the matrix, the factor): each of the twelve floats times the factor.
 fn scale(m: &mut Mat34, s: f32) {
     for row in m.iter_mut() {
         for v in row.iter_mut() {
-            *v = st(fmul(ld(*v), ld(s)));
+            *v = st(ld(*v) * ld(s));
         }
     }
 }
 
 /// `0x9469E0` (EAX = the properties, the factor): the mass and the inertia times the factor.
 fn scale_properties(mp: &mut MassProperties, s: f32) {
+    // `fmul`: with a NaN factor and a NaN mass the exe keeps the larger significand (the x87 rule, [`super::x87::nan`]); a
+    // plain `*` keeps the first operand.
     mp.mass = st(fmul(ld(s), ld(mp.mass)));
     scale(&mut mp.inertia, s);
 }
@@ -89,7 +90,8 @@ fn transform_point(r: &Mat34, t: [f32; 4], p: [f32; 4]) -> [f32; 4] {
 
 /// The row loop of `0x8945F0` and `0x894500`: row `c` (three floats) times the matrix `m` (rows of four), with the
 /// exe's grouping per column: ((c0·m00 + c1·m10) + c2·m20), ((c1·m11 + c0·m01) + c2·m21), ((c0·m02 + c1·m12) +
-/// c2·m22); w 0. Each product and sum is the x87's (`fmul`, `fadd`): an invalid one is the x87's real indefinite.
+/// c2·m22); w 0. Each product and sum is the x87's (`fmul`, `fadd`): where two NaNs meet, the exe keeps the one with the
+/// larger significand ([`super::x87::nan`]), which a plain `*` or `+` does not.
 fn row_times(c: [f32; 3], m: &Mat34) -> [f32; 4] {
     let (c0, c1, c2) = (ld(c[0]), ld(c[1]), ld(c[2]));
     let a = |j: usize, k: usize| ld(m[j][k]);
@@ -120,17 +122,16 @@ fn rotate_tensor(l: &Mat34, r: &Mat34) -> Mat34 {
 /// m·(the other two squared), the products more m·(their two); each written to both of its places.
 fn shift_to_center(v: [f32; 4], m: f32, t: &mut Mat34) {
     let (x, y, z, m) = (ld(v[0]), ld(v[1]), ld(v[2]), ld(m));
-    let (xx, yy, zz) = (fmul(x, x), fmul(y, y), fmul(z, z));
-    t[0][0] = st(fsub(ld(t[0][0]), fmul(fadd(zz, yy), m)));
-    t[1][1] = st(fsub(ld(t[1][1]), fmul(fadd(zz, xx), m)));
-    t[2][2] = st(fsub(ld(t[2][2]), fmul(fadd(yy, xx), m)));
-    let xy = st(fadd(fmul(fmul(x, m), y), ld(t[0][1])));
+    t[0][0] = st(ld(t[0][0]) - (y * y + z * z) * m);
+    t[1][1] = st(ld(t[1][1]) - (x * x + z * z) * m);
+    t[2][2] = st(ld(t[2][2]) - (x * x + y * y) * m);
+    let xy = st(((x * m) * y) + ld(t[0][1]));
     t[0][1] = xy;
     t[1][0] = xy;
-    let yz = st(fadd(fmul(fmul(m, y), z), ld(t[1][2])));
+    let yz = st(((m * y) * z) + ld(t[1][2]));
     t[1][2] = yz;
     t[2][1] = yz;
-    let zx = st(fadd(fmul(fmul(m, z), x), ld(t[2][0])));
+    let zx = st(((m * z) * x) + ld(t[2][0]));
     t[2][0] = zx;
     t[0][2] = zx;
 }
@@ -139,16 +140,16 @@ fn shift_to_center(v: [f32; 4], m: f32, t: &mut Mat34) {
 /// squared), the products less m·(their two).
 fn shift_from_center(d: [f32; 4], m: f32, t: &mut Mat34) {
     let (x, y, z, m) = (ld(d[0]), ld(d[1]), ld(d[2]), ld(m));
-    t[0][0] = st(fadd(ld(t[0][0]), fmul(fadd(fmul(y, y), fmul(z, z)), m)));
-    t[1][1] = st(fadd(ld(t[1][1]), fmul(fadd(fmul(x, x), fmul(z, z)), m)));
-    t[2][2] = st(fadd(ld(t[2][2]), fmul(fadd(fmul(x, x), fmul(y, y)), m)));
-    let xy = st(fsub(ld(t[0][1]), fmul(fmul(x, m), y)));
+    t[0][0] = st(ld(t[0][0]) + (y * y + z * z) * m);
+    t[1][1] = st(ld(t[1][1]) + (x * x + z * z) * m);
+    t[2][2] = st(ld(t[2][2]) + (x * x + y * y) * m);
+    let xy = st(ld(t[0][1]) - (x * m) * y);
     t[0][1] = xy;
     t[1][0] = xy;
-    let yz = st(fsub(ld(t[1][2]), fmul(fmul(y, m), z)));
+    let yz = st(ld(t[1][2]) - (y * m) * z);
     t[1][2] = yz;
     t[2][1] = yz;
-    let zx = st(fsub(ld(t[2][0]), fmul(fmul(z, m), x)));
+    let zx = st(ld(t[2][0]) - (z * m) * x);
     t[2][0] = zx;
     t[0][2] = zx;
 }
@@ -161,13 +162,12 @@ fn sphere(r: f32, m: f32) -> Option<MassProperties> {
         return None;
     }
     let (rr, mm) = (ld(r), ld(m));
-    let i = st(fmul(fmul(fmul(rr, mm), rr), TWO_FIFTHS));
+    let i = st(((rr * mm) * rr) * TWO_FIFTHS);
     let mut inertia = [[0.0f32; 4]; 3];
     for (k, row) in inertia.iter_mut().enumerate() {
         row[k] = i;
     }
-    let volume = st(fmul(rr, fmul(fmul(rr, SPHERE_VOLUME), rr)));
-    Some(MassProperties { volume, mass: m, com: [0.0; 4], inertia })
+    Some(MassProperties { volume: st(((rr * SPHERE_VOLUME) * rr) * rr), mass: m, com: [0.0; 4], inertia })
 }
 
 /// `0x88D400` then `0x88D070`: the rotation of `angle` about `axis` (its w lane included in the sine's product, as the
@@ -1166,17 +1166,32 @@ mod fn_vectors {
         (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 && (w & 0x0040_0000) == 0
     }
 
+    /// The NaN an invalid operation gives (0 times an infinity, infinity minus infinity, 0/0): `0xFFC00000` on the exe's
+    /// x86 and `0x7FC00000` on this arm64 machine for the same Rust (brief, "The NaN an invalid operation gives"). Only
+    /// that exact pair is taken as equal, and only where the exe wrote it.
+    fn invalid_operation_pair(exe: u32, port: u32) -> bool {
+        exe == 0xFFC0_0000 && port == 0x7FC0_0000
+    }
+
     /// Compare a port result with the exe's captured bytes, bit for bit. The signalling-NaN rule (main's note on this
     /// lane, 2026-12-21): the harness keeps a signalling NaN's bits through `fld m32`, and a real x87 quiets it at the
     /// load, as the port's `ld` does. On a row whose float inputs include a signalling NaN, the top fraction bit of every
     /// NaN float at `float_offsets` is set on both sides before the comparison; on every other row nothing is changed.
     fn compare(port: &[u8], exe: &[u8], input_words: &[u32], float_offsets: &[usize], case: u32) {
         let snan_row = input_words.iter().any(|&w| is_snan(w));
+        let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let mut port = port.to_vec();
+        for &o in float_offsets {
+            let (p, e) = (word(&port, o), word(exe, o));
+            if invalid_operation_pair(e, p) {
+                port[o..o + 4].copy_from_slice(&e.to_le_bytes());
+            }
+        }
         let quiet = |b: &[u8]| {
             let mut b = b.to_vec();
             if snan_row {
                 for &o in float_offsets {
-                    let mut w = u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+                    let mut w = word(&b, o);
                     if (w & 0x7F80_0000) == 0x7F80_0000 && (w & 0x007F_FFFF) != 0 {
                         w |= 0x0040_0000;
                     }
@@ -1185,7 +1200,7 @@ mod fn_vectors {
             }
             b
         };
-        assert_eq!(quiet(port), quiet(exe), "case {case}");
+        assert_eq!(quiet(&port), quiet(exe), "case {case}");
     }
 
     /// 0x894390 (`inertia::scale`): the matrix at ecx, each float times the factor on the stack.
