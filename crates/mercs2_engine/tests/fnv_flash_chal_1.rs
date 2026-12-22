@@ -176,7 +176,7 @@ fn fn_004ae6c0_select_blend() {
         let blend = BlendWords { by_mode: [g16(0), g16(1), g16(2), g16(3)] };
         let at = |i: usize| 0x50 + i * 0x1B0 + 0x182;
         let elements: Vec<Element> =
-            (0..6).map(|i| Element { blend: u16::from_le_bytes([obj[at(i)], obj[at(i) + 1]]) }).collect();
+            (0..6).map(|i| Element { blend: u16::from_le_bytes([obj[at(i)], obj[at(i) + 1]]), ..Default::default() }).collect();
         let mut g = PgScaleform { buffer_index: w[4], element_counts: [w[5], w[6]], elements, ..Default::default() };
         g.select_blend(mode, &blend);
         let mut out = obj.clone();
