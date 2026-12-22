@@ -1,0 +1,38 @@
+name: hardpoint_node_key, FUN_004DF5D0 (the owner has no scene-object row, 0x649F00 answers 0)
+function: 0x004df5d0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# (owner, hpHash) -> the node-health key of the nearest ancestor of the hardpoint node whose name hash the owner's RuntimeNodeHealth row holds
+# (docs/reverse_engineer/population_spawner/hardpoint_family.md section C). Reads [esp+4] = owner, [esp+8] = the hardpoint hash. The byte [0x198E17C] gets bit 0
+# set at 0x4DF5E9 (the static-init guard); nothing reads it back here.
+# 0x649F00 (eax = owner) -> p = the scene-object row (stub, answers 0 or the global P); [p] = p0 (the case: null or a heap buffer q) ends with 0 when 0; [[p0+4]+0x10] = N
+#   (read at 0x4DF65E..0x4DF66A, only when the node is found).
+# 0x423DC0 (eax = owner, esi = 0xDF6C08) -> E, mh = [E] (0x4DF61B); 0x4352B0 (eax = mh) -> M or 0 (0 ends with 0); [M+0x14] (u16) must be 2 or 4 (0x4DF630..0x4DF63E), else 0.
+# 0x470520 (ecx = M, push hash; ret 4) -> the node index (stub, a constant of the spec); < 0 ends with -1 (0x4DF69D). nodes = [M+0x60], stride 0xB0, word 0 the hash, i16 at +4 the parent.
+# First loop (0x4DF670..0x4DF68B): par = parent(idx); while par >= N: idx = par; par = parent(idx). The spec keeps N in 0..5 and parents in -1..i-1, so par is never read below 0.
+# 0x6657D0 (eax = owner) -> X (stub: 0x1234 or 0); 0 ends with -1; par < 0 ends with -1 (0x4DF6A7..0x4DF6A9).
+# Second loop (0x4DF6C0..0x4DF6F5): e = 0x435140(ecx = nodes[par].hash, eax = edi = X) (stub: answers K or 0 per call from the list); e != 0 returns [e] (0x4DF701);
+#   else idx = par, par = parent(idx); par < 0 returns -1 (0x4DF6F7).
+stubs:
+  - {name: scene, convention: cdecl, args: [{name: owner, reg: eax}], returns: 0, at: 0x00649F00}
+  - {name: names, convention: cdecl, args: [{name: owner, reg: eax}, {name: table, reg: esi}], returns: 0x017C1100, at: 0x00423DC0}
+  - {name: model, convention: cdecl, args: [{name: mh, reg: eax}], returns: 0x017C1200, at: 0x004352B0}
+  - {name: find, convention: thiscall, args: [{name: model}, {name: hash}], returns: 4, at: 0x00470520}
+  - {name: health, convention: cdecl, args: [{name: owner, reg: eax}], returns: 0x1234, at: 0x006657D0}
+  - {name: key, convention: cdecl, args: [{name: hash, reg: ecx}, {name: x, reg: eax}], returns: [0x017C1300], at: 0x00435140}
+args:
+  - {name: owner, kind: int}
+  - {name: hash, kind: int}
+  - {name: P, kind: global, address: 0x017C1000, size: 8, fields: [{name: p0, offset: 0, kind: ptr, to: q}]}
+  - {name: q, kind: heap, size: 8, fields: [{name: r, offset: 4, kind: ptr, to: r}]}
+  - {name: r, kind: heap, size: 0x20, fields: [{name: n, offset: 0x10, kind: int, min: 0, max: 5, edges: bounded}]}
+  - {name: E, kind: global, address: 0x017C1100, size: 4}
+  - {name: M, kind: global, address: 0x017C1200, size: 0x70, fields: [{name: kind, offset: 0x14, kind: u16, min: 0, max: 5, edges: bounded}, {name: nodes, offset: 0x60, kind: ptr, to: nodes}]}
+  - {name: K, kind: global, address: 0x017C1300, size: 4}
+  - {name: nodes, kind: heap, size: 0x580, fields: [{name: h0, offset: 0x0, kind: int}, {name: p0, offset: 0x4, kind: int, min: -1, max: -1, edges: bounded}, {name: h1, offset: 0xB0, kind: int}, {name: p1, offset: 0xB4, kind: int, min: -1, max: 0, edges: bounded}, {name: h2, offset: 0x160, kind: int}, {name: p2, offset: 0x164, kind: int, min: -1, max: 1, edges: bounded}, {name: h3, offset: 0x210, kind: int}, {name: p3, offset: 0x214, kind: int, min: -1, max: 2, edges: bounded}, {name: h4, offset: 0x2C0, kind: int}, {name: p4, offset: 0x2C4, kind: int, min: -1, max: 3, edges: bounded}, {name: h5, offset: 0x370, kind: int}, {name: p5, offset: 0x374, kind: int, min: -1, max: 4, edges: bounded}, {name: h6, offset: 0x420, kind: int}, {name: p6, offset: 0x424, kind: int, min: -1, max: 5, edges: bounded}, {name: h7, offset: 0x4D0, kind: int}, {name: p7, offset: 0x4D4, kind: int, min: -1, max: 6, edges: bounded}]}
+capture: [eax, calls]
+cases:
+  - {}
+  - {P: {p0: 0}}
+generate: {seed: 31, count: 40, edges: true}
