@@ -1,0 +1,25 @@
+name: "0x6CDEE0 net entity table: clear (edx = table)"
+function: 0x006cdee0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# edx = the table. For each of 0x400 records (stride 0x4C): a non-zero first dword is set to 0 (a zero one is left). Then 0x800
+# dwords from +0x15008 = 0 and [+0x13000] = 0. Reaches: non-zero-record branch (r0, r1, rn random non-zero), zero-record
+# branch (every other record, zero in every case).
+args:
+  - name: tbl
+    kind: inout
+    reg: edx
+    size: 0x17008
+    fields:
+      - {name: r0, offset: 0, kind: int, edges: none}
+      - {name: r1, offset: 0x4C, kind: int, edges: none}
+      - {name: rn, offset: 0x12FB4, kind: int, edges: none}
+      - {name: w13000, offset: 0x13000, kind: int, edges: none}
+      - {name: w13004, offset: 0x13004, kind: int, edges: none}
+      - {name: wa, offset: 0x15008, kind: int, edges: none}
+      - {name: wb, offset: 0x16000, kind: int, edges: none}
+      - {name: wc, offset: 0x17004, kind: int, edges: none}
+capture: ["out:tbl"]
+cases: []
+generate: {seed: 0x6CDEE0, count: 2, edges: false}
