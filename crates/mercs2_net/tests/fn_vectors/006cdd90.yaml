@@ -1,0 +1,18 @@
+name: "0x6CDD90 member holder: release +0x58, +0x58 = 0, member virtual +8 (tail jump)"
+function: 0x006cdd90
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads ecx, [this+0x58], [this+0x18], [vtable+8]. Calls 0x60CFC0(&this+0x58) (stub, stdcall one pointer), writes [this+0x58] = 0,
+# then jumps to [vtable+8] with ecx = this+0x18 (stub slot8, whose return is the function's return). One path.
+stubs:
+  - {name: slot4, convention: thiscall, args: [{name: self}], returns: 0}
+  - {name: slot8, convention: thiscall, args: [{name: self}], returns: 0}
+  - {name: release, convention: stdcall, args: [{name: slot, bytes: 4}], returns: 0, at: 0x0060CFC0}
+args:
+  - {name: self, kind: this, size: 0x5C, fields: [{name: vt, offset: 0x18, kind: ptr, to: vtbl}, {name: id, offset: 0x58, kind: int}]}
+  - {name: vtbl, kind: heap, size: 0x10, fields: [{name: s4, offset: 4, kind: stub, to: slot4}, {name: s8, offset: 8, kind: stub, to: slot8}]}
+capture: [this, calls]
+cases:
+  - {}
+generate: {seed: 0x6CDD90, count: 3, edges: true}
