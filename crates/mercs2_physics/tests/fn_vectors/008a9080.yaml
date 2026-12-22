@@ -1,0 +1,16 @@
+name: "physics entity AABB invalidate-and-jump, 0x8A9080: eax = this; word [this+0x20] = 0; dword [this+0x24] = 0; jmp [0x02455A98] (SecuROM slot)"
+function: 0x008a9080
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+# Reads (PROVEN, disassembly 0x8A9080..0x8A908B): ecx = this. Writes: eax = ecx; cx = 0; word [eax+0x20] = 0 (0x8A9084);
+#   dword [eax+0x24] = 0 (0x8A9088). Then JMP dword ptr [0x02455A98]: the slot leads to the function's native body, which
+#   runs with the same stack (its return goes straight to our caller, so its own ret pops what it pops).
+# The slot word is taken from the memory dump (the harness's slots: rule 1), the body's bytes from the same dump.
+# Branches: none in this function; the body's branches are the slot body's own.
+args:
+  - {name: self, kind: this, size: 0x30}
+capture: [eax, this]
+generate: {seed: 1, count: 60, edges: true}
