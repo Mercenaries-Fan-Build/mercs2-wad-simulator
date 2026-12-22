@@ -1,0 +1,48 @@
+# 0x54A690 Fly::circle_point (heli.rs), the point on the circle round the target.
+# Reads, all from the exe's own code (disassembly, 2026-12-22):
+#   eax      = the agent (`inner`); `[eax+0x960]` = the pilot record (ECX).
+#   pilot +0x5C radius (RADIUS), +0x60 height (HEIGHT), +0x64 angle.
+#   [esp+4]  = aim (param_3): [0] at.x, [4] at.y, [8] at.z, [0xC] lead.x, [0x14] lead.z (lead.y is not read).
+#   edx      = the output point (param_2): x at +0, y at +4, z at +8.
+# Constants read from the image's own bytes (ghidra_read_bytes on pc-v10, not poked):
+#   0xB9854C = 0.2 (3E4CCCCD), 0xB9B700 = 5.0, 0xBBB99C = 0.5, 0xBEA9A8 = 8192.0, 0xBEAA2C = -0.0 (80000000),
+#   0xD2FA5C = TAU (40C90FDB), 0xDFCB9C = 0.0, 0xDFCBA0 = 1.0, 0xDFCBA4 = 0.0,
+#   sine table 0xCF2900 (index 1 = 3A490FDA).
+# Branches (the only jump is `UCOMISS` + `LAHF` + `JP` at 0x54A6A1..0x54A6AD; the rest is straight-line code):
+# Case numbers below are the explicit cases in the order written (index 0 is `{}`, the generator's defaults).
+#   zero branch (0x54A6AF..0x54A6DB, height == 0 and ordered): case 1 (zeros, -0 everywhere), cases 6 to 10 (at.y NaN,
+#     3e9, -3e9, -0.7, 6.0: the CVTTSS2SI of at.y·0.2 in range and out of range), case 16 (radius +inf, height 0).
+#   else branch (0x54A6E3..0x54A6F9, height != 0 or NaN, JP taken): cases 2 (height 1.5), 3 (height NaN), 4 (+inf),
+#     5 (-inf), 11 to 15 and 17 (angle and radius edges; lead edges in 17).
+#   The sine index CVTTSS2SI (0x54A74C): angle 1e7 (11), -1e7 (12), 3e9 (13), NaN (14) give out-of-range or NaN indices.
+#   Products of zero with infinity or NaN: height inf (4, 5) gives 0·inf in x and z; radius NaN (15) and inf (16).
+name: fn_0054a690
+function: 0x0054a690
+fpu_cw: 0x027F
+convention: cdecl
+args:
+  - {name: eax, kind: in, size: 0x970, reg: eax, fields: [{name: f960, offset: 2400, kind: ptr, to: pilot}]}
+  - {name: edx, kind: out, size: 0x10, reg: edx}
+  - {name: s0, kind: in, size: 0x20, fields: [{name: at_x, offset: 0, kind: f32, min: -100, max: 100}, {name: at_y, offset: 4, kind: f32, min: -10, max: 400}, {name: at_z, offset: 8, kind: f32, min: -100, max: 100}, {name: lead_x, offset: 12, kind: f32, min: -100, max: 100}, {name: lead_z, offset: 20, kind: f32, min: -100, max: 100}]}
+  - {name: pilot, kind: heap, size: 0x70, fields: [{name: radius, offset: 92, kind: f32, min: -5, max: 50}, {name: height, offset: 96, kind: f32, min: -5, max: 50}, {name: angle, offset: 100, kind: f32, min: -20, max: 20}]}
+capture: [eax, xmm0_lo32, "out:edx"]
+cases:
+  - {}
+  - {pilot: {radius: -0.0, height: 0.0, angle: -0.0}, s0: {at_x: -0.0, at_y: -0.0, at_z: -0.0, lead_x: -0.0, lead_z: -0.0}}
+  - {pilot: {radius: 2.0, height: 1.5, angle: 0.0}, s0: {at_x: 1.0, at_y: 2.0, at_z: 3.0, lead_x: 4.0, lead_z: 5.0}}
+  - {pilot: {radius: 2.0, height: "nan", angle: 0.0}, s0: {at_x: 1.0, at_y: 2.0, at_z: 3.0, lead_x: 4.0, lead_z: 5.0}}
+  - {pilot: {radius: 2.0, height: "inf", angle: 0.5}, s0: {at_x: 1.0, at_y: 2.0, at_z: 3.0, lead_x: 4.0, lead_z: 5.0}}
+  - {pilot: {radius: 2.0, height: "-inf", angle: 0.5}, s0: {at_x: 1.0, at_y: 2.0, at_z: 3.0, lead_x: 4.0, lead_z: 5.0}}
+  - {pilot: {radius: 2.0, height: 0.0, angle: 0.5}, s0: {at_x: 1.0, at_y: "nan", at_z: 3.0, lead_x: 4.0, lead_z: 5.0}}
+  - {pilot: {radius: 2.0, height: 0.0, angle: 0.5}, s0: {at_x: 1.0, at_y: 3.0e9, at_z: 3.0, lead_x: 4.0, lead_z: 5.0}}
+  - {pilot: {radius: 2.0, height: 0.0, angle: 0.5}, s0: {at_x: 1.0, at_y: -3.0e9, at_z: 3.0, lead_x: 4.0, lead_z: 5.0}}
+  - {pilot: {radius: 2.0, height: 0.0, angle: 0.5}, s0: {at_x: 1.0, at_y: -0.7, at_z: 3.0, lead_x: 4.0, lead_z: 5.0}}
+  - {pilot: {radius: 2.0, height: 0.0, angle: 0.5}, s0: {at_x: 1.0, at_y: 6.0, at_z: 3.0, lead_x: 4.0, lead_z: 5.0}}
+  - {pilot: {radius: 2.0, height: 1.5, angle: 1.0e7}, s0: {}}
+  - {pilot: {radius: 2.0, height: 1.5, angle: -1.0e7}, s0: {}}
+  - {pilot: {radius: 2.0, height: 1.5, angle: 3.0e9}, s0: {}}
+  - {pilot: {radius: 2.0, height: 1.5, angle: "nan"}, s0: {}}
+  - {pilot: {radius: "nan", height: 1.5, angle: 0.5}, s0: {}}
+  - {pilot: {radius: "inf", height: 0.0, angle: 0.5}, s0: {}}
+  - {pilot: {radius: 2.0, height: 1.5, angle: 0.5}, s0: {lead_x: "nan", lead_z: "inf", at_x: "-inf"}}
+generate: {seed: 1, count: 60, edges: false}
