@@ -1372,6 +1372,7 @@ pub fn create_physics(model: &ModelPhysics, args: &BuildArgs, groups: SystemGrou
 /// first link's body ([`first_link_sets_motion_type`] is the case that calls `FUN_0041D490`, an error).
 pub fn first_link_mass(model: &ModelPhysics, bodies: &mut [BuiltBody], mass: f32) -> Result<(), String> {
     if first_link_sets_motion_type(bodies, mass) {
+        println!("[unported] 0x006B15E0 setMotionType(7) of CreatePhysics with mass 0 (0x41D490 -> 0x8D50D0)");
         return Err("CreatePhysics with mass 0 calls FUN_0041D490 (setMotionType 7), which is not ported".into());
     }
     if let Some(b) = bodies.first_mut() {
