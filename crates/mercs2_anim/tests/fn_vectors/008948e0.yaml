@@ -1,0 +1,66 @@
+name: "0x8948E0 (divide a blended pose by its weights and normalise the rotations)"
+function: 0x008948e0
+convention: cdecl
+fpu_cw: 0x027F
+# cdecl (pose, weights, n). Translations and scales: blocks of four (0x894918) then singles (0x894A73). Rotations:
+# blocks of four (0x894AF0) through _CIsqrt (0x9EE730, the runtime's import), the last n & 3 through 0x423EB0 (0x894CD0).
+args:
+  - {name: pose, kind: inout, size: 288, fields: [
+      {name: a0, offset: 0x00, kind: f32, min: -10, max: 10, default: 1.5},
+      {name: a1, offset: 0x08, kind: f32, min: -10, max: 10, default: -2.5},
+      {name: ar0, offset: 0x10, kind: f32, min: -2, max: 2, default: 0.3},
+      {name: ar1, offset: 0x14, kind: f32, min: -2, max: 2, default: -0.4},
+      {name: ar2, offset: 0x18, kind: f32, min: -2, max: 2, default: 0.5},
+      {name: ar3, offset: 0x1C, kind: f32, min: -2, max: 2, default: 0.6},
+      {name: as0, offset: 0x20, kind: f32, min: -10, max: 10, default: 1.0},
+      {name: as3, offset: 0x2C, kind: f32, min: -10, max: 10},
+      {name: b1, offset: 0x34, kind: f32, min: -10, max: 10},
+      {name: br0, offset: 0x40, kind: f32, min: -2, max: 2, default: 0.1},
+      {name: br1, offset: 0x44, kind: f32, min: -2, max: 2, default: 0.2},
+      {name: br2, offset: 0x48, kind: f32, min: -2, max: 2, default: 0.3},
+      {name: br3, offset: 0x4C, kind: f32, min: -2, max: 2, default: 0.9},
+      {name: bs1, offset: 0x54, kind: f32, min: -10, max: 10},
+      {name: c3, offset: 0x6C, kind: f32, min: -10, max: 10},
+      {name: cr0, offset: 0x70, kind: f32, min: -2, max: 2, default: -0.7},
+      {name: cr1, offset: 0x74, kind: f32, min: -2, max: 2, default: 0.11},
+      {name: cr2, offset: 0x78, kind: f32, min: -2, max: 2, default: 0.13},
+      {name: cr3, offset: 0x7C, kind: f32, min: -2, max: 2, default: 0.17},
+      {name: cs2, offset: 0x88, kind: f32, min: -10, max: 10},
+      {name: dr0, offset: 0xA0, kind: f32, min: -2, max: 2, default: 0.21},
+      {name: dr1, offset: 0xA4, kind: f32, min: -2, max: 2, default: 0.23},
+      {name: dr2, offset: 0xA8, kind: f32, min: -2, max: 2, default: -0.29},
+      {name: dr3, offset: 0xAC, kind: f32, min: -2, max: 2, default: 0.31},
+      {name: e0, offset: 0xC0, kind: f32, min: -10, max: 10},
+      {name: er0, offset: 0xD0, kind: f32, min: -2, max: 2, default: 0.37},
+      {name: er1, offset: 0xD4, kind: f32, min: -2, max: 2, default: 0.41},
+      {name: er2, offset: 0xD8, kind: f32, min: -2, max: 2, default: 0.43},
+      {name: er3, offset: 0xDC, kind: f32, min: -2, max: 2, default: 0.47},
+      {name: es0, offset: 0xE0, kind: f32, min: -10, max: 10},
+      {name: fr0, offset: 0x100, kind: f32, min: -2, max: 2, default: 0.53},
+      {name: fr1, offset: 0x104, kind: f32, min: -2, max: 2, default: -0.59},
+      {name: fr2, offset: 0x108, kind: f32, min: -2, max: 2, default: 0.61},
+      {name: fr3, offset: 0x10C, kind: f32, min: -2, max: 2, default: 0.67}]}
+  - {name: weights, kind: in, size: 24, fields: [
+      {name: w0, offset: 0, kind: f32, min: 0.01, max: 3, default: 0.3},
+      {name: w1, offset: 4, kind: f32, min: 0.01, max: 3, default: 0.7},
+      {name: w2, offset: 8, kind: f32, min: 0.01, max: 3, default: 1.1},
+      {name: w3, offset: 12, kind: f32, min: 0.01, max: 3, default: 1.3},
+      {name: w4, offset: 16, kind: f32, min: 0.01, max: 3, default: 1.7},
+      {name: w5, offset: 20, kind: f32, min: 0.01, max: 3, default: 1.9}]}
+  - {name: n, kind: int, min: 0, max: 6, edges: none}
+imports: auto
+libraries: [msvcr80.dll]
+capture: ["out:pose"]
+cases:
+  - {n: 0}
+  - {n: 1}
+  - {n: 3}
+  - {n: 4}
+  - {n: 5}
+  - {n: 6}
+  - {n: 6, weights: {w0: 0.0, w1: "-0", w4: 0.0, w5: "inf"}}
+  - {n: 6, weights: {w0: "0x00000001", w2: "-1", w3: "0x7F7FFFFF"}}
+  - {n: 6, pose: {ar0: 0.0, ar1: 0.0, ar2: 0.0, ar3: 0.0, fr0: 0.0, fr1: 0.0, fr2: 0.0, fr3: 0.0}}
+  - {n: 5, pose: {ar0: "0x1E3CE508", ar1: "0x1E3CE508", er0: "0x1E3CE508", er1: 0.0, er2: 0.0, er3: 0.0}}
+  - {n: 5, pose: {br0: "inf", er0: "inf"}}
+generate: {seed: 19, count: 70, edges: false}
