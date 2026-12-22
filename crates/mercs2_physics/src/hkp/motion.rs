@@ -758,7 +758,7 @@ pub fn transform_approximately_equal(a: &super::shape::Transform, b: &super::sha
 
 #[cfg(test)]
 mod fn_vectors {
-    use super::quat_to_matrix;
+    use super::{matrix_to_quat, quat_to_matrix};
     use mercs2_formats::fn_vectors::{Case, End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -816,6 +816,25 @@ mod fn_vectors {
             for (col, lanes) in m.iter().enumerate() {
                 check_lanes(&c.outputs[0], 16 * col, lanes, c.index, snan);
             }
+        }
+    }
+
+    /// `0x88D690` (the forwarder) and `0x88D4F0` (the quaternion it calls), run as one item: `matrix_to_quat`
+    /// (`hkQuaternion::set(const hkRotation&)`). The rotation is three columns of four lanes at +0, +0x10 and +0x20
+    /// of the input; the quaternion is four lanes at +0 of `out`. Every returned row compares bit for bit; a row with
+    /// a signalling-NaN input compares after [`quieted`] on both sides.
+    #[test]
+    fn fn_0088d690_matrix_to_quat() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/0088d690.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x0088d690"), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (352, 0));
+        for c in ok {
+            let m: [[f32; 4]; 3] = core::array::from_fn(|col| core::array::from_fn(|row| f32::from_bits(word(&c.inputs[1], 16 * col + 4 * row))));
+            let q = matrix_to_quat(&m);
+            let snan = (0..12).any(|k| is_snan(word(&c.inputs[1], 4 * k)));
+            check_lanes(&c.outputs[0], 0, &q, c.index, snan);
         }
     }
 }
