@@ -1,0 +1,30 @@
+# 0x006A5960: eax = the player. No head mode [eax+4], or the head's slot +0x48 answering null: eax 0; else the object's
+# slot +0x10. The mode vtables are the exe's own: slot +0x48 is 0x006D5640 (`xor eax,eax; ret` in the running game; the
+# static image holds other bytes there, so it is replaced by a stub answering 0) in every class but the seated one
+# (0x00BCE838), whose 0x009933D0 answers [mode+0x14]. The object and its slot are made by the spec.
+function: 0x006a5960
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - {name: no_object, convention: cdecl, args: [], returns: 0, at: 0x006d5640}
+  - {name: slot10, convention: thiscall, args: [{name: this}], returns: 0x1234}
+args:
+  - {name: player, kind: inout, size: 0x24, reg: eax, fields: [{name: head, offset: 4, kind: ptr, to: mode}]}
+  - {name: mode, kind: heap, size: 0x20, fields: [{name: vt, offset: 0, kind: int, default: 0x00BCE838}, {name: obj, offset: 0x14, kind: ptr, to: object}]}
+  - {name: object, kind: heap, size: 0x10, fields: [{name: vt, offset: 0, kind: ptr, to: ovt}]}
+  - {name: ovt, kind: heap, size: 0x20, fields: [{name: s, offset: 0x10, kind: stub, to: slot10}]}
+capture: [eax, calls]
+cases:
+  - {}
+  - {object: null}
+  - {mode: null}
+  - {mode: {vt: 0x00BB3B08}}
+  - {mode: {vt: 0x00BCE578}}
+  - {mode: {vt: 0x00BCE5D0}}
+  - {mode: {vt: 0x00BCE628}}
+  - {mode: {vt: 0x00BCE680}}
+  - {mode: {vt: 0x00BCE6D8}}
+  - {mode: {vt: 0x00BCE730}}
+  - {mode: {vt: 0x00BCE788}}
+  - {mode: {vt: 0x00BCE7E0}}
+  - {mode: {vt: 0x00BCE890}}
