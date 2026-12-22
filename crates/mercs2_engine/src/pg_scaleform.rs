@@ -410,6 +410,48 @@ impl CommandStream {
     }
 }
 
+/// The first `0x60` bytes of the `0x180`-byte state record `0x4B0B60` allocates, as 24 little-endian words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StateRecord {
+    /// Word `n` is at offset `4n`.
+    pub words: [u32; 0x18],
+}
+
+impl StateRecord {
+    /// `0x004B0B60` (after the allocation, which is Rust's here): `1.0` at `+8`, `+0xC`, `+0x20`, `+0x34`, `+0x48`, `+0x5C`;
+    /// `0.0` at `+0`, `+4`, `+0x10`, `+0x24..+0x30`, `+0x38..+0x44`, `+0x4C..+0x58`; the words at `+0x14..+0x1C` are not
+    /// written. The ten `0x1C`-byte elements the array constructor `0x401860` builds at `+0x60` with `0x40B500` are not
+    /// ported: its line is printed and the elements are left out.
+    pub fn construct(&mut self) {
+        for i in [0, 1, 4, 9, 10, 11, 12, 14, 15, 16, 17, 19, 20, 21, 22] {
+            self.words[i] = 0;
+        }
+        for i in [2, 3, 8, 13, 18, 23] {
+            self.words[i] = ONE_BITS;
+        }
+        println!("[unported] 0x0040B500 element constructor of the ten 0x1C-byte elements at +0x60");
+    }
+}
+
+/// A two-word slot that holds an object (`0x4AFC60`'s first argument): `+0` is not touched, `+4` holds the object.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeldSlot {
+    /// `+0`.
+    pub word0: u32,
+    /// `+4`: the held object, zero for none.
+    pub held: u32,
+}
+
+/// `0x004AFC60` (stack = the slot and one word the function ignores): when the slot holds an object, its first vtable
+/// entry (the scalar-deleting destructor) runs on it with the flag `1`, here `destroy(object, 1)`, and the slot is
+/// cleared; an empty slot is left alone.
+pub fn release_held(slot: &mut HeldSlot, destroy: &mut dyn FnMut(u32, u32)) {
+    if slot.held != 0 {
+        destroy(slot.held, 1);
+        slot.held = 0;
+    }
+}
+
 /// A buffer cache: a hash table of `0x1400` slots (`0x4B0750`'s `ecx`): `+0` the number of entries, values from `+8`,
 /// keys from `+0x5008`, a zero key marking a free slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
