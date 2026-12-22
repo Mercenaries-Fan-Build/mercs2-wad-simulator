@@ -1,0 +1,15 @@
+# fn-vectors: 1
+# tool: mercs2_probe 6.4.0
+# image_sha256: 8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba
+# image_layout: pe
+# function: 0x008c2320
+# name: least_rounding_up, 0x8C2320 (FUN_008c2320): the least float counted up from 0 by 0.01 that rounds to an integer other than 0, or 1.0 once the end is reached
+# spec_sha256: 4eca37a30911bbdd56660a40bc9963811929751c21cf2aa919b0397c40dd24c6
+# convention: cdecl
+# pops: 0
+# fpu_cw: 0x027f
+# mxcsr: 0x1f80
+# args: 
+# captures: st0
+# cases: 1
+0	returned	-	-	0000000000598f82fe3f
