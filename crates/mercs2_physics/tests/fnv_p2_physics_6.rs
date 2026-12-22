@@ -77,7 +77,7 @@ mod support {
 
 use support::{f32_at, harness_addresses, load, returned, same_word, u32_at};
 use mercs2_physics::hkp::cylinder::{round_up_threshold, CylinderShape};
-use mercs2_physics::hkp::shape::{ConvexShape, ConvexVerticesShape};
+use mercs2_physics::hkp::shape::{ConvexShape, ConvexVerticesShape, TriangleShape};
 
 /// `0x8DE6B0` (`hkpAabbPhantom` calcAabb, `AabbPhantom::calc_aabb`): the eight floats of the box at `this+0xA0..0xBC`
 /// copied to `out`, min then max. Every returned row is compared bit for bit on all eight words.
@@ -225,4 +225,39 @@ fn fn_008bb230_convert_vertex_ids() {
             }
         }
     }
+}
+
+/// `0x8AB120` (the triangle's support, `ConvexShape::support` of `TriangleShape`, shape.rs:374): the vertex with the largest
+/// dot with the direction (ties to 1, then 2, then 0), copied, extruded by `extrusion` when `dot(extrusion, dir)` is above the
+/// threshold, and with w = the vertex id (i, or i + 3 when extruded). The exe's inputs: the triangle object (vertices at
+/// +0x20, +0x30, +0x40, extrusion at +0x50), the direction, the output (written), and the global `[0xB11AD0]` (the threshold
+/// the exe reads; the image holds 0.0 there, and the generated rows vary it, which the port takes as `support_above`'s
+/// argument). Every returned row is compared on the four output words, bit for bit. The object's word +0x2C (vertex 0's w)
+/// and +0x17 (is_extruded, read by `num_support_vertices` only) are not inputs of this function.
+#[test]
+fn fn_008ab120_triangle_support() {
+    let v = load(include_str!("fn_vectors/8ab120.vec"), "0x008ab120");
+    let ok = returned(&v);
+    assert_eq!((ok.len(), v.cases.len()), (289, 289), "every row returns");
+    let (mut extruded, mut plain) = (0, 0);
+    for c in ok {
+        assert_eq!(c.inputs.len(), 4, "case {}: obj, dir, out, global", c.index);
+        let (obj, dir) = (&c.inputs[0], &c.inputs[1]);
+        let threshold = f32_at(&c.inputs[3], 0);
+        let vertices: [[f32; 4]; 3] = core::array::from_fn(|i| core::array::from_fn(|k| f32_at(obj, 0x20 + 0x10 * i + 4 * k)));
+        let extrusion: [f32; 4] = core::array::from_fn(|k| f32_at(obj, 0x50 + 4 * k));
+        let shape = TriangleShape { radius: 0.0, welding_info: 0, welding_type: 0, is_extruded: false, vertices, extrusion };
+        let d: [f32; 4] = core::array::from_fn(|k| f32_at(dir, 4 * k));
+        let got = shape.support_above(&d, threshold);
+        let float_words: Vec<u32> = (0..12).map(|k| u32_at(obj, 0x20 + 4 * k)).chain((0..4).map(|k| u32_at(obj, 0x50 + 4 * k))).chain((0..4).map(|k| u32_at(dir, 4 * k))).collect();
+        let snan_row = float_words.iter().any(|&w| support::is_snan(w));
+        let norm = |w: u32| if snan_row { support::quieted(w) } else { w };
+        for (k, x) in got.iter().enumerate() {
+            let (port, exe) = (norm(x.to_bits()), norm(u32_at(&c.outputs[0], 4 * k)));
+            assert!(support::same_word(port, exe), "case {}: word {k}: port {port:#010x}, exe {exe:#010x}", c.index);
+        }
+        let ext_dot = extrusion[0] * d[0] + extrusion[1] * d[1] + extrusion[2] * d[2];
+        if ext_dot > threshold { extruded += 1 } else { plain += 1 }
+    }
+    assert!(extruded > 0 && plain > 0, "rows with and without the extruded copy ({extruded}, {plain}) both occur");
 }
