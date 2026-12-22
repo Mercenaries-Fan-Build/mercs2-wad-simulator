@@ -1,0 +1,24 @@
+# Draft by fn-spec (coverage 65/65 instructions); numPoses and blockSize bounded so the block loop (one pass per block,
+# `(numPoses - 1 + blockSize) / blockSize`, signed idiv) stays short: a negative count is a loop of 4 billion passes.
+# Reads: ecx = the delta animation object: [+0x24] numPoses, [+0x28] blockSize (0 faults at the idiv), [+0x40] quantIdx,
+# [+0x58] totalBlockSize, [+0x5C] lastBlockSize, [+0x60] data. Calls FUN_009f1f00(index, count, &span) for each block and for
+# the next block of every block but the last; per block: span.size + 0x70 + ((quantIdx + 15) & ~15) (+ the next span's size),
+# kept if larger (signed). Returns that maximum in eax (0 for no blocks: 0x9F2085). Writes only its own stack.
+# Case 1 {numPoses 0} the zero-block exit; numPoses 1 the one-block loop with no next block; numPoses 9, blockSize 4 three
+# blocks (the next-block add on the first two, the last not); the signed compare is exercised by the random totals.
+function: 0x009f1ff0
+name: fn_009f1ff0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: f24, offset: 36, kind: int, min: 0, max: 40, default: 9, edges: bounded}, {name: f28, offset: 40, kind: int, min: 0, max: 40, default: 4, edges: bounded}, {name: f40, offset: 64, kind: int, default: 0}, {name: f58, offset: 88, kind: int, default: 0}, {name: f5c, offset: 92, kind: int, default: 0}, {name: f60, offset: 96, kind: int, default: 0}]}
+capture: [eax]
+cases:
+  - {ecx: {f24: 0, f28: 4}}
+  - {ecx: {f24: 1, f28: 4, f40: 0x13, f58: 0x300, f5c: 0x210, f60: 0x1001}}
+  - {ecx: {f24: 9, f28: 4, f40: 0x13, f58: 0x300, f5c: 0x210, f60: 0x1001}}
+  - {ecx: {f24: 9, f28: 4, f40: 0x13, f58: 0x300, f5c: 0x4000, f60: 0x1001}}
+  - {ecx: {f24: 9, f28: 0, f40: 0x13, f58: 0x300, f5c: 0x210, f60: 0x1001}}
+  - {ecx: {f24: 9, f28: 4, f40: 0x13, f58: 0x7FFFFFF0, f5c: 0x7FFFFFF0, f60: 0x7FFFFFF0}}
+  - {ecx: {f24: 9, f28: 4, f40: 0x13, f58: 0x80000000, f5c: 0x80000000, f60: 0xFFFFFFF0}}
+generate: {seed: 5, count: 100, edges: true}
