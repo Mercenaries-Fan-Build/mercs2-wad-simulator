@@ -1,0 +1,97 @@
+# FUN_005BA430 (pc-v10): the Lua binding `_GuiInternal.MinimapDelete` (luareg `_GuiInternal` row 79). Porter's spec (script_c020).
+#
+# Convention: cdecl, one stack argument, the lua_State L. `ret` pops 0.
+# Reads: id via 0x5A0000 (argument 1, tag 2) -> [[0x1175FB0]+0x68] manager: +0x44 slot array, +0x4C last index;
+#   entry [slot]; [entry+0x10] must be 3 (Minimap). Then 0x618CF0(widget) with EDI = the manager (the exe's code): the
+#   widget's own index [widget+0x18] (the spec gives 0, whose slot is empty, so no virtual call is made) is cleared in
+#   the slot array and set to -1, and [manager+0x41] = 1. Then the widget's destructor, vtable slot 0, with argument 1: a
+#   recording stub (thiscall: this, flag).
+# Branches: no id (t0 0) -> checkstack + nil; id<0 / id>cap / null entry -> nil; entry type != 3 (id 2) -> 0x4B2A50 nil;
+#   Minimap (id 1 / 3) -> unlink, destructor stub, return 0.
+function: 0x005ba430
+name: fn_005ba430
+convention: cdecl
+fpu_cw: 0x027F
+slots: auto
+imports: auto
+stubs:
+  - name: dtor
+    convention: thiscall
+    args:
+      - {name: widget}
+      - {name: flag}
+    returns: 0
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x28}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: v0, offset: 0, kind: int, min: -2, max: 5, edges: bounded}
+      - {name: t0, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 2}
+  - name: objA
+    kind: heap
+    size: 0x6C
+    fields:
+      - {name: mgr, offset: 0x68, kind: ptr, to: mgr}
+  - name: mgr
+    kind: heap
+    size: 0x50
+    fields:
+      - {name: arr, offset: 0x44, kind: ptr, to: arr}
+      - {name: cap, offset: 0x4C, kind: int, min: 0, max: 3, edges: bounded, default: 3}
+  - name: arr
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: e1, offset: 4, kind: ptr, to: w1}
+      - {name: e2, offset: 8, kind: ptr, to: w2}
+      - {name: e3, offset: 12, kind: ptr, to: w1}
+  - name: vt
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: dtor, offset: 0, kind: stub, to: dtor}
+  - name: w1
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: type, offset: 0x10, kind: int, min: 0, max: 8, edges: bounded, default: 3}
+      - {name: index, offset: 0x18, kind: int, min: 0, max: 0, edges: bounded, default: 0}
+  - name: w2
+    kind: heap
+    size: 0x40
+    fields:
+      - {name: vt, offset: 0, kind: ptr, to: vt}
+      - {name: type, offset: 0x10, kind: int, default: 2}
+      - {name: index, offset: 0x18, kind: int, min: 0, max: 0, edges: bounded, default: 0}
+  - name: gmgr
+    kind: global
+    address: 0x01175FB0
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: ptr, to: objA}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {stk: {t0: 0}}
+  - {stk: {v0: -1}}
+  - {stk: {v0: 5}}
+  - {stk: {v0: 0}}
+  - {stk: {v0: 2}}
+  - {stk: {v0: 1}}
+  - {stk: {v0: 3}}
+  - {stk: {v0: 1, t0: 1}}
+generate: {seed: 9, count: 20, edges: false}
