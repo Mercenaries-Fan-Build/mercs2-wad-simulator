@@ -762,7 +762,7 @@ mod fn_vectors_r2_planner {
     /// on a graph of four nodes, the open list, the table of finalized nodes and the pool's free list. Inputs: `[0]` node, `[1]` S,
     /// `[2]` word `+0x9260`, `[3]` Q, `[4..8]` the nodes, `[8]` the directory; outputs: S, Q, the nodes. Not compared: a freed
     /// node's own `+0x28` when the exe took the open list's reference of it (`0x58249B`: the port's one less, see
-    /// [`Search::release`]), the table's count `[S+0x18]` and the slots a cluster's entries sit in (the table compares as a set).
+    /// [`Search::release`]) and the slots a cluster's entries sit in (the table compares as a set).
     fn release_vectors(vec: &str, spec: &str) {
         let v = load(vec, "0x00582460");
         let (ok, other) = returned(&v);
@@ -786,6 +786,9 @@ mod fn_vectors_r2_planner {
             a.sort_unstable();
             b.sort_unstable();
             assert_eq!(a, b, "{spec} case {}: the finalized nodes", c.index);
+            // `[S+0x18]`, the table's count: one less per entry taken out
+            let removed = (before.search.ring.len() - port.ring.len()) as u32;
+            assert_eq!(word(&c.outputs[0], 0x18), word(s, 0x18).wrapping_sub(removed), "{spec} case {}: the table's count", c.index);
             let mut pushed: Vec<usize> = freed.clone();
             pushed.reverse();
             assert_eq!(pushed, exe.free, "{spec} case {}: the free list, last freed first", c.index);
@@ -814,6 +817,11 @@ mod fn_vectors_r2_planner {
         assert!(freed_rows > 10 && survived > 3 && nothing > 0 && on_open > 0 && deep > 0, "{spec}: freed {freed_rows} survived {survived} nothing {nothing} on open {on_open} deep {deep} by key {by_key}");
         println!("{spec}: rows {} freed {freed_rows} survived {survived} null node {nothing} freed from the open list {on_open} more than one freed {deep} entry of another node removed {by_key}", ok.len());
     }
+
+    // OPEN 0x00582460: a table that holds two entries of one key (`tests/fn_vectors/00582460_d.yaml` and `.vec`: slot 5 =
+    // (0x1005, n0), slot 6 = (0x1005, n1), 0x5086 -> n3, 0x3010 -> n2). Row 1 (n0 with 1 reference, n1 with 2): the exe's
+    // 0x582930 clears the one slot its lookup finds and keeps (0x1005, n1), 0x5086 and 0x3010, count 3; the port's
+    // `ring.retain` takes out both entries of 0x1005 and keeps 0x5086 and 0x3010.
 
     /// The open list `n1, n2, n0, n3` and the parents `n0 -> n1 -> n2 -> n3`.
     #[test]
