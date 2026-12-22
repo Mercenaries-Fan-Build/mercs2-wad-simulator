@@ -197,6 +197,19 @@ pub struct GridEntry {
     pub state: u8,
 }
 
+impl GridEntry {
+    /// `FUN_005180A0`, the slot rewrite under `FUN_00516F00`: the entry's quantised position, radius, base radius and
+    /// static bit are replaced (the exe writes the word at `+0xA0+4j` with the position bytes, `bx`, `bz` and the radius
+    /// word `r14 | yhi << 14`; the byte at `+0x120+j`, `ylo`; the word at `+0x1A0+2j`, `base`; bit `j` of the mask at
+    /// `+0x1E0`, `is_static`). The key, the rings and the state stay as they were.
+    pub fn rewrite(&mut self, q: Quantized, r14: u16, base: u16, is_static: bool) {
+        self.q = q;
+        self.r14 = r14;
+        self.base = base;
+        self.is_static = is_static;
+    }
+}
+
 /// A viewer: a player's camera target position; `local` = a joined local player (only those raise
 /// the ring tier).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -220,7 +233,10 @@ impl HibernationEvent {
     }
 }
 
-/// The grid: entries by cell, viewers and last frame's viewers, and the scale.
+/// The grid: entries by cell, viewers and last frame's viewers, and the scale. The exe keeps a cell's entries in a chain of
+/// 0x1F0-byte blocks of 32 slots each (the first block of every cell is in the array at `[0x179C7B0]`, the rest come from a
+/// fixed pool at `[0x1175DD8]` through the allocator `FUN_005161E0`, which pops a block index off the free stack, and
+/// `FUN_00516240`, which pushes it back); a cell's `Vec` is that chain in order.
 #[derive(Clone, Debug)]
 pub struct HibernationGrid {
     scale: HibernationScale,
@@ -308,7 +324,8 @@ impl HibernationGrid {
     }
 
     /// A registered entity moved or changed (`FUN_00516F00`): recompute its radius and position; same
-    /// cell → rewritten in place; another cell → moved there keeping its state and rings.
+    /// cell → rewritten in place ([`GridEntry::rewrite`], `FUN_005180A0`); another cell → moved there keeping its state
+    /// and rings (the slot removed with the last entry moved into the hole, `FUN_00517EC0`, appended in the new cell).
     pub fn moved(&mut self, r: &Registration) {
         let Some(&old_cell) = self.index.get(&r.key) else { return };
         let q = quantize(r.position);
@@ -316,26 +333,21 @@ impl HibernationGrid {
         let list = self.cells.get_mut(&old_cell).expect("indexed cell");
         let i = list.iter().position(|e| e.key == r.key).expect("indexed entry");
         if q.cell == old_cell {
-            let e = &mut list[i];
-            e.q = q;
-            e.r14 = r14;
-            e.base = r.base;
-            e.is_static = r.is_static;
+            list[i].rewrite(q, r14, r.base, r.is_static);
             return;
         }
         let mut e = list.swap_remove(i);
         if list.is_empty() {
             self.cells.remove(&old_cell);
         }
-        e.q = q;
-        e.r14 = r14;
-        e.base = r.base;
-        e.is_static = r.is_static;
+        e.rewrite(q, r14, r.base, r.is_static);
         self.cells.entry(q.cell).or_default().push(e);
         self.index.insert(r.key, q.cell);
     }
 
-    /// Remove an entity from the grid (`0x5181B0` / `0x517010`); returns its last state.
+    /// Remove an entity from the grid (`0x5181B0` / `0x517010`); returns its last state. The last entry of the cell takes
+    /// the removed one's place (`swap_remove`), as `FUN_00517EC0` moves the last slot of the cell's last block into the
+    /// hole; the exe's emptied block goes back to its pool (`FUN_00516240`), which a `Vec` has no counterpart of.
     pub fn remove(&mut self, key: u32) -> Option<u8> {
         let cell = self.index.remove(&key)?;
         let list = self.cells.get_mut(&cell)?;
@@ -412,6 +424,47 @@ impl HibernationGrid {
         }
         events
     }
+
+    /// The entries of grid cell `cell` (`32 · row + col`) in the order the exe's block chain holds them: a cell's first
+    /// block's slots in order, then the next block's. Registration appends and removal moves the last entry into the
+    /// hole (`FUN_00517ec0`), as the `Vec` does.
+    pub fn cell_entries(&self, cell: i32) -> &[GridEntry] {
+        self.cells.get(&cell).map_or(&[], |v| v.as_slice())
+    }
+
+    /// `FUN_00517710`, the walk `FUN_0050C830` makes after it has stored a new hibernation scale: every entry of every
+    /// cell, in cell order, gets its radius `r14` (the low 14 bits of the word at `+0xA2` of its slot) recomputed from
+    /// the new scale and its `HibernationControl` distance; the entry's other fields are left as they are. `distance_of`
+    /// answers the entry's key with that distance (its own row, else its template's: the exe's `0x6654B0` climb), `None`
+    /// for a key with neither, which takes [`RECORD_DEFAULT_DISTANCE`] (`[0xB92870]`, `0x51791D..0x517932`).
+    ///
+    /// - non-static entry (mask bit `+0x1E0` clear, `0x517947..0x51796E`): `cvtt(d · [0x1175DC8])`, taken as `0x3FFF` from
+    ///   `0x3FFF` up (`cmp eax,0x3FFF; jl`), then the low 14 bits;
+    /// - static entry (bit set, `0x517973..0x5179AB`): [`HibernationScale::record_radius`] with the bit clear, then the
+    ///   low 14 bits.
+    pub fn rescale(&mut self, scale: HibernationScale, mut distance_of: impl FnMut(u32) -> Option<u16>) {
+        self.scale = scale;
+        for list in self.cells.values_mut() {
+            for e in list.iter_mut() {
+                let dist = distance_of(e.key);
+                let r = if e.is_static {
+                    scale.record_radius(dist, false)
+                } else {
+                    let d = dist.map_or(RECORD_DEFAULT_DISTANCE, f32::from);
+                    let v = cvtt(d * scale.radius_factor);
+                    (if v >= 0x3FFF { 0x3FFF } else { v }) as u16
+                };
+                e.r14 = r & 0x3FFF;
+            }
+        }
+    }
+}
+
+/// `FUN_005187B0` (called by `0x5171D0`'s quaternion check): whether any of the four floats at `esi` is a NaN. The exe
+/// widens each float to a double and asks the C runtime's `_isnan` (`[0x00B052F0]`), in order `+0`, `+4`, `+8`, `+0xC`,
+/// answering 1 at the first that is.
+pub fn any_nan(q: [f32; 4]) -> bool {
+    q.iter().any(|v| v.is_nan())
 }
 
 /// `cvttsd2si`: truncate toward zero; out of range → `i32::MIN`.
