@@ -1,0 +1,18 @@
+name: wave object, base constructor, 0x83D8C0 (FUN_0083d8c0; called per pooled object from 0x833E80, which then sets the wave vtable 0xBE2240)
+function: 0x0083d8c0
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+# esi = the object (`this`), no stack arguments, plain `ret`, returns esi in eax.
+# Writes: [+0] vtable 0xBE24D0; zero words +0x08..+0x28, +0x2C, +0x30, +0x34, +0x38, +0x3C, +0x40, +0x44, +0x48, +0x50, +0x54, +0x58,
+#   +0x5C..+0x74 (qwords), +0x74..+0x80, +0x9C (= [+0x78]); +0x84 critical section (import InitializeCriticalSection, modelled);
+#   floats from 0xB9B664 (1.0) at +0x60, +0x68, +0x6C, +0x70, +0xA0..+0xB4, +0xD4, +0xD8..+0xEC, +0x100..+0x118; +0x64 from 0xBEA9B0,
+#   +0xFC from 0xBEA9AC; zero words +0xB8, +0xBC, +0xC8, +0xCC, word +0xD0, +0xE0.. qwords +0xD8..+0xF0, bytes +0xF4..+0xF8;
+#   -1 at +0xC0, +0xC4; word 1 at +0x11C.
+# Straight-line code: every row reaches every instruction. The object's input bytes are random, so a write of 0 shows.
+args:
+  - {name: obj, kind: in, reg: esi, size: 0x120}
+capture: ["out:obj"]
+generate: {seed: 8639680, count: 12, edges: false}
+cases:
+  - {}
