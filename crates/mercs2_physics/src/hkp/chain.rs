@@ -158,8 +158,9 @@ fn to_world(b: &ChainBody, p: V3) -> V3 {
 
 /// The three rows of a link with world pivots `pa`, `pb` (`0xA18A20`, and the same rows at `0xA23EC5`–`0xA241D5`):
 /// row k's axis the world's k; the arms f32(p − centre of mass); A's angular row A·(rA × axis), B's B·(axis × rB);
-/// K = f32(sum + FLT_EPSILON), 1/K; rhs = f32(f32(((d.y·a.y + d.x·a.x) + d.z·a.z)) · 1/dt) with d = f32(pB − pA).
-fn link_rows(a: &Accumulator, b: &Accumulator, pa: V3, pb: V3, inv_dt: f32) -> [ChainRow; 3] {
+/// K = f32(sum + FLT_EPSILON), f32(virt / K); rhs = f32(f32(((d.y·a.y + d.x·a.x) + d.z·a.z)) · 1/dt) with d = f32(pB − pA).
+/// `virt` is the query's `+0x20` and `inv_dt` its `+0x1C`.
+pub fn link_rows(a: &Accumulator, b: &Accumulator, pa: V3, pb: V3, inv_dt: f32, virt: f32) -> [ChainRow; 3] {
     let (ca, cb) = (a.center_of_mass(), b.center_of_mass());
     let ra = [0, 1, 2].map(|k| st(ld(pa[k]) - ld(ca[k])));
     let rb = [0, 1, 2].map(|k| st(ld(pb[k]) - ld(cb[k])));
@@ -169,7 +170,7 @@ fn link_rows(a: &Accumulator, b: &Accumulator, pa: V3, pb: V3, inv_dt: f32) -> [
         let ang_b = b.rotate(cross(axis, rb));
         let k = st(ld(effective_mass_sum(a, b, &ang_a, &ang_b, true)) + EPS);
         let along = st((ld(d[1]) * ld(axis[1]) + ld(d[0]) * ld(axis[0])) + ld(d[2]) * ld(axis[2]));
-        ChainRow { lin: axis, rhs: st(ld(along) * ld(inv_dt)), ang_a, inv_k: st(1.0 / ld(k)), ang_b, k }
+        ChainRow { lin: axis, rhs: st(ld(along) * ld(inv_dt)), ang_a, inv_k: st(ld(virt) / ld(k)), ang_b, k }
     })
 }
 
@@ -177,8 +178,8 @@ fn link_rows(a: &Accumulator, b: &Accumulator, pa: V3, pb: V3, inv_dt: f32) -> [
 /// f32(maxErrorDistance · 1/dt) (`0xA23DA6`: not when equal or unordered), the pivots are drawn to the centres of
 /// mass by s = √√(max / length): p' = f32(com·(1 − s) + p·s), the rows built again on them, and each row's rhs set
 /// to f32(first rhs · s) (`0xA23DAC`–`0xA241FB`).
-fn link_record(a: &Accumulator, b: &Accumulator, pa: V3, pb: V3, max_error_distance: f32, inv_dt: f32) -> [ChainRow; 3] {
-    let rows = link_rows(a, b, pa, pb, inv_dt);
+pub fn link_record(a: &Accumulator, b: &Accumulator, pa: V3, pb: V3, max_error_distance: f32, inv_dt: f32, virt: f32) -> [ChainRow; 3] {
+    let rows = link_rows(a, b, pa, pb, inv_dt, virt);
     let (r0, r1, r2) = (ld(rows[0].rhs), ld(rows[1].rhs), ld(rows[2].rhs));
     let length = st(fsqrt(st((r1 * r1 + r0 * r0) + r2 * r2)));
     let max = st(ld(max_error_distance) * ld(inv_dt));
@@ -191,7 +192,7 @@ fn link_record(a: &Accumulator, b: &Accumulator, pa: V3, pb: V3, max_error_dista
     let (ca, cb) = (a.center_of_mass(), b.center_of_mass());
     let pa = [0, 1, 2].map(|k| st(ld(ca[k]) * ld(w) + ld(pa[k]) * ld(s)));
     let pb = [0, 1, 2].map(|k| st(ld(cb[k]) * ld(w) + ld(pb[k]) * ld(s)));
-    let mut drawn = link_rows(a, b, pa, pb, inv_dt);
+    let mut drawn = link_rows(a, b, pa, pb, inv_dt, virt);
     // `0xA241EB`–`0xA241FB`: each row's rhs is the first rows' times s.
     for (d, r) in drawn.iter_mut().zip(&rows) {
         d.rhs = st(ld(r.rhs) * ld(s));
@@ -279,7 +280,8 @@ pub fn build_chain(chain: &BallSocketChain, handle: usize, q: &QueryIn, bodies: 
             let (a, b) = (&bodies[i], &bodies[i + 1]);
             let pa = to_world(a, chain.links[i].pivot_a);
             let pb = to_world(b, chain.links[i].pivot_b);
-            link_record(a.accumulator, b.accumulator, pa, pb, chain.max_error_distance, inv_dt)
+            // The query copy `0x8E8EA0` hands `0xA23D10` has `+0x1C` = the substep's 1/dt and `+0x20` = 1.0 (`0x3F800000`).
+            link_record(a.accumulator, b.accumulator, pa, pb, chain.max_error_distance, inv_dt, 1.0)
         })
         .collect();
     let mut blocks = Vec::with_capacity(n);
