@@ -136,11 +136,11 @@ fn fn_004b07d0_trim_cache() {
             &mut |object, address, flag| seen.borrow_mut().push((1, vec![object, address, flag])),
         );
 
-        for k in 0..3 {
-            let age = order.iter().position(|&o| o == k).map_or(nodes[k][3], |i| r.cache[i].age);
+        for (k, node) in nodes.iter().enumerate() {
+            let age = order.iter().position(|&o| o == k).map_or(node[3], |i| r.cache[i].age);
             let out = words(&c.outputs[k]);
             // next, holder, key and data are not written
-            assert_eq!([out[2], out[3], out[4], out[9]], [nodes[k][0], nodes[k][1], nodes[k][2], nodes[k][4]], "case {} node {k}", c.index);
+            assert_eq!([out[2], out[3], out[4], out[9]], [node[0], node[1], node[2], node[4]], "case {} node {k}", c.index);
             assert_eq!(out[7], age, "case {} node {k} age", c.index);
         }
         for j in 0..3u32 {
