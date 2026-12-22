@@ -963,6 +963,10 @@ pub fn activation_node_enable(sm: &StateMachine, hier: &[HierNode]) -> Result<Ve
 /// `(command hash, its arguments in push order)`, for the object's owner to perform.
 pub type MachineCommand = (u32, Vec<u32>);
 
+/// A state change of a switch node the machine made: `(node name hash, state hash)`, the last two arguments of the
+/// object script's `OnStateChange(guid, node, state)` (`0x004D4010`, call `0x4D41BA`).
+pub type StateChange = (u32, u32);
+
 /// `pandemic_hash_m2("SetRootNode")`, handler `0x004D30F0`: pops a node; the instance draws that node's subtree only
 /// (`0x00690950`).
 pub const CMD_SET_ROOT_NODE: u32 = 0xC20A_B66F;
@@ -1004,11 +1008,12 @@ impl ModelState {
     }
 
     /// A message `[node, message]` of the queue `0x0123B040`: the first rule on for the pair names the state the switch
-    /// node enters (`FUN_004D4010`). Answers the commands that ran, in order; none when no rule is on.
-    pub fn message(&mut self, sm: &StateMachine, hier: &[HierNode], template: &TemplateStates, node: u32, message: u32) -> Result<Vec<MachineCommand>, String> {
-        let Some(&[_, _, state]) = self.rules.iter().find(|r| r[0] == node && r[1] == message) else { return Ok(Vec::new()) };
+    /// node enters (`FUN_004D4010`). Answers the commands that ran, in order, and the state changes made (each one the
+    /// object's script is told of, [`StateChange`]); none when no rule is on.
+    pub fn message(&mut self, sm: &StateMachine, hier: &[HierNode], template: &TemplateStates, node: u32, message: u32) -> Result<(Vec<MachineCommand>, Vec<StateChange>), String> {
+        let Some(&[_, _, state]) = self.rules.iter().find(|r| r[0] == node && r[1] == message) else { return Ok((Vec::new(), Vec::new())) };
         let mut m = Machine::new(sm, hier, template);
-        let Some(&i) = m.nodes.get(&node) else { return Ok(Vec::new()) };
+        let Some(&i) = m.nodes.get(&node) else { return Ok((Vec::new(), Vec::new())) };
         if self.states.len() == m.cur.len() && self.shown.len() == m.shown.len() {
             m.cur.clone_from(&self.states);
             m.shown.clone_from(&self.shown);
@@ -1016,9 +1021,10 @@ impl ModelState {
         m.rules.clone_from(&self.rules);
         m.root = self.root;
         m.enter(i, state)?;
+        let changes = std::mem::take(&mut m.changes);
         let (state, commands) = m.leave();
         *self = state;
-        Ok(commands)
+        Ok((commands, changes))
     }
 
     /// The per-node enable table of this state ([`machine_node_enable`]'s); with a root node, nothing outside its subtree.
@@ -1072,6 +1078,8 @@ struct Machine<'a> {
     root: Option<usize>,
     /// The other commands run, in order.
     commands: Vec<MachineCommand>,
+    /// The state changes made, in the order `0x004D4010` reports them to the object's script.
+    changes: Vec<StateChange>,
 }
 
 impl<'a> Machine<'a> {
@@ -1095,6 +1103,7 @@ impl<'a> Machine<'a> {
             rules: Vec::new(),
             root: None,
             commands: Vec::new(),
+            changes: Vec::new(),
         }
     }
 
@@ -1123,6 +1132,9 @@ impl<'a> Machine<'a> {
         if let Some(e) = enter {
             self.run(&e)?;
         }
+        // `0x004D4010`: after the new state's Enter (`0x4D40BD..0x4D40E0`) the object's script is told
+        // (`OnStateChange(guid, node, state)`, call `0x4D41BA`).
+        self.changes.push((self.sm.nodes[node].name_hash, state));
         self.depth -= 1;
         Ok(())
     }
