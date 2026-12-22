@@ -320,18 +320,16 @@ fn wrap(a: f32, inv: f32) -> f32 {
     (a as f64 - fl * TAU as f64) as f32
 }
 
-/// The CRT `atan2` (`0xA74B6C`, MSVCR80's `__libm_sse2_atan2`: [`mercs2_core::math::libm_sse2_atan2`]) and `asin` on
-/// the floats as doubles, the result stored as a float.
+/// The CRT `atan2` (`0xA74B6C`, MSVCR80's `__libm_sse2_atan2`: [`mercs2_core::math::libm_sse2_atan2`]) on the floats as
+/// doubles, the result stored as a float.
 fn atan2f(y: f32, x: f32) -> f32 {
     mercs2_core::math::libm_sse2_atan2(f64::from(y), f64::from(x)) as f32
 }
 
+/// The CRT `asin` (`0xA74BA6`, the import `[0xB052C0]` of MSVCR80's `__libm_sse2_asin`:
+/// [`mercs2_core::math::libm_sse2_asin`]) on the float as a double, the result stored as a float.
 fn asinf(v: f32) -> f32 {
-    if (-1.0..=1.0).contains(&v) {
-        (v as f64).asin() as f32
-    } else {
-        f32::NAN
-    }
+    mercs2_core::math::libm_sse2_asin(f64::from(v)) as f32
 }
 
 /// `−0 − atan2(P.x − F.x, F.z − P.z)`, the atan2 skipped (0) when both its arguments are 0.
@@ -888,19 +886,19 @@ pub fn gun_pitch_for(aim_pitch: f32) -> f32 {
 }
 
 /// The turret camera's own state beside its aim ([`TurretAim`]): the collision every camera class keeps ([`CameraCollision`],
-/// `+0x4D0..+0x50C`) and the float at `+0x5FC` that `FUN_007239A0` clears.
+/// `+0x4D0..+0x50C`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TurretCamera {
     pub collision: CameraCollision,
-    /// `+0x5FC`: set to 0 by the turret camera's water slot; no other reader is known.
-    pub field_5fc: f32,
 }
 
 impl TurretCamera {
-    /// `FUN_007239A0` (`thiscall(ecx = camera; dt)`, `ret 4`; a vtable slot, the turret class's `+0x4C`): `+0x5FC` = 0,
-    /// then `FUN_00714B80` ([`CameraCollision::time_water`]) with `dt` through the x87 stack (a signalling NaN quieted).
-    pub fn time_water(&mut self, eye: Vec3, water: &dyn Fn([f32; 3]) -> (bool, Option<f32>), dt: f32) -> Result<(), String> {
-        self.field_5fc = 0.0;
+    /// `FUN_007239A0` (`thiscall(ecx = camera; dt)`, `ret 4`; a vtable slot, the turret class's `+0x4C`, vtable
+    /// `0xBD2200`): the fifth of the camera's record params (`+0x5FC`) = 0, then `FUN_00714B80`
+    /// ([`CameraCollision::time_water`]) with `dt` through the x87 stack (a signalling NaN quieted). `params` is the
+    /// camera's own `+0x5EC..+0x5FC`, as [`crate::projection::water_blend`] takes them.
+    pub fn time_water(&mut self, params: &mut [f32; 5], eye: Vec3, water: &dyn Fn([f32; 3]) -> (bool, Option<f32>), dt: f32) -> Result<(), String> {
+        params[4] = 0.0;
         self.collision.time_water(eye, water, x87_copy(dt))
     }
 }
@@ -970,7 +968,7 @@ pub fn window_flags(a: f32, lo: f32, hi: f32, center: f32, inv_tau: f32) -> (boo
 /// One pose record of the base camera, the 0x20 bytes `FUN_00665AF0` copies out of a transform and `FUN_0070FD40` keeps
 /// twice (`+0x24` the frame's, `+0x44` the previous): the position (`+0x00..+0x08`), a counter (`+0x0C`) and the
 /// rotation as a quaternion `(x, y, z, w)` (`+0x10..+0x1C`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraState {
     pub position: [f32; 3],
     pub stamp: u32,
@@ -1092,7 +1090,7 @@ pub fn camera_velocity(velocity: &mut CameraVelocity, frame: &CameraState, previ
 /// The base camera object as `FUN_0070FD40` reads and writes it: the frame's pose `+0x24` and the previous pose `+0x44`
 /// (the pose the camera's shake and glide work on and the views are built from), the velocities `+0x64..+0x78` and the byte
 /// `+0x4FC` that keeps the collision slot called.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BaseCamera {
     pub frame: CameraState,
     pub previous: CameraState,
