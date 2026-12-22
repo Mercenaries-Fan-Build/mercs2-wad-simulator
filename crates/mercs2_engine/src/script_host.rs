@@ -96,6 +96,9 @@ pub struct GameScriptHost {
     object_names: HashMap<u64, String>,
     /// The template name each `Pg.Spawn` by name was given.
     spawn_templates: HashMap<u64, String>,
+    /// The worldentity's `NodeHealth` rows by guid or template ([`Self::set_node_health_rows`]): what an object's
+    /// RuntimeNodeHealth row is made of (`0x4CFED0`).
+    node_health_rows: std::collections::BTreeMap<u32, Vec<crate::combat::damage::PartHealth>>,
     /// The streaming executor `Pg.Spawn` registers runtime entities in; `None` until the loop attaches
     /// it, and `Pg.Spawn` is then an error.
     stream: Option<Rc<RefCell<crate::game_world::StreamingWorld>>>,
@@ -1251,6 +1254,7 @@ impl GameScriptHost {
             pad_bits: (0, 0, 0),
             object_names: HashMap::new(),
             spawn_templates: HashMap::new(),
+            node_health_rows: Default::default(),
             stream: None,
             level: level.into(),
             world: None, // attached by the loop via `attach_world`; None in standalone tests
@@ -1978,6 +1982,11 @@ impl GameScriptHost {
     #[allow(dead_code)]
     pub fn audio(&self) -> Rc<RefCell<AudioEngine>> {
         self.audio.clone()
+    }
+
+    /// The `NodeHealth` rows of the loaded level's worldentity ([`crate::combat::WeaponTemplates::node_health`]).
+    pub fn set_node_health_rows(&mut self, rows: std::collections::BTreeMap<u32, Vec<crate::combat::damage::PartHealth>>) {
+        self.node_health_rows = rows;
     }
 
     /// The game folder the stream files `Sound.OpenStreamFile` names are relative to: the exe's working
@@ -4833,6 +4842,25 @@ impl EngineHost for GameScriptHost {
     /// A live entity with a `Health` component, or a shadow health entry (the pre-realize fallback above).
     fn object_has_health_record(&self, guid: u64) -> bool {
         self.health_of(guid).is_some() || self.health.contains_key(&guid)
+    }
+    /// `0x5F12D0`'s RuntimeNodeHealth row: the one the object holds in the ECS (a kill leaves it at 0), else a full one made
+    /// from its `NodeHealth` rows, its own or its template's (as `gameplay::part_health` does for a kill).
+    fn object_part_healths(&self, guid: u64) -> Option<Vec<(u32, f32)>> {
+        let key = u32::try_from(self.resolve_guid(guid)).ok()?;
+        let held = self.entity_of(guid).and_then(|e| {
+            let world = self.world.as_ref()?.borrow();
+            let row = world.get::<&crate::combat::damage::RuntimeNodeHealth>(e).ok().map(|r| (*r).clone());
+            row
+        });
+        let row = match held {
+            Some(row) => row,
+            None => {
+                let template = self.guids.borrow().scene(key).map(|s| s.template);
+                let rows = self.node_health_rows.get(&key).or_else(|| template.and_then(|t| self.node_health_rows.get(&t)))?;
+                crate::combat::damage::RuntimeNodeHealth::new(rows)
+            }
+        };
+        Some(row.0.iter().map(|p| (p.node, f32::from(p.cur))).collect())
     }
     fn object_set_health(&mut self, guid: u64, hp: f32) {
         if self.with_health(guid, DEFAULT_MAX_HEALTH, |h| h.cur = hp.clamp(0.0, h.max)) {
@@ -8894,6 +8922,24 @@ mod tests {
         assert_eq!(EngineHost::load_game_source(&mut *host.borrow_mut(), "retry"), None);
         assert_eq!(hp(&world), 120.0);
         assert_eq!(host.borrow_mut().take_human_commands(), vec![HumanCommand::Action { guid: hero, event: crate::spawn::HSM_EVENT_4B2DE0 }]);
+    }
+
+    /// `0x5F12D0`'s row: an object with `NodeHealth` rows answers a full row; the row its kill left in the ECS answers 0s.
+    #[test]
+    fn an_objects_part_healths_are_its_rows_until_a_kill_leaves_zeros() {
+        use crate::combat::damage::{PartHealth, RuntimeNodeHealth};
+        let host = Rc::new(RefCell::new(GameScriptHost::new("vz")));
+        let world = Rc::new(RefCell::new(World::new()));
+        host.borrow_mut().attach_world(world.clone());
+        let (guid, e) = place_named(&host, &world, 0x4000_5A01, "test_gate", [0.0, 0.0, 0.0]);
+        assert_eq!(EngineHost::object_part_healths(&*host.borrow(), guid), None, "no NodeHealth rows: no row");
+        let rows = vec![PartHealth::new(0x11, 100.0, 1.0, 0.0), PartHealth::new(0x22, 40.0, 1.0, 0.0)];
+        host.borrow_mut().set_node_health_rows([(guid as u32, rows.clone())].into());
+        assert_eq!(EngineHost::object_part_healths(&*host.borrow(), guid), Some(vec![(0x11, 100.0), (0x22, 40.0)]));
+        let mut dead = RuntimeNodeHealth::new(&rows);
+        dead.kill();
+        world.borrow_mut().insert_one(e, dead).unwrap();
+        assert_eq!(EngineHost::object_part_healths(&*host.borrow(), guid), Some(vec![(0x11, 0.0), (0x22, 0.0)]));
     }
 
     /// The core proof that this is real, not a shadow: `Object.GetPosition` reads the entity's LIVE
