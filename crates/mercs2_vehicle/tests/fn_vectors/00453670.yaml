@@ -1,0 +1,44 @@
+name: helicopter rest check, 0x453670 (FUN_00453670, HeliActor::check_rest)
+function: 0x00453670
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: edi = the actor. [edi+0xD8] = the listener (the arg `listener`, passed in ebx: the exe does not read ebx, the pointer
+#   is reached through the actor's field). [edi+0x18] = the owner's link (the arg `link`, passed in ebp, same reason).
+#   The listener's count is the call `0x451400`, a JMP through the slot [0x0245DB60] (slot census: body 0x40E170,
+#   HeliPointSlots::count), which the harness follows: it counts the listener's slots at +0x10..+0x1E (8 u16) that are not 0xFFFF.
+#   Link: E = link+0x10 (0x453684); if the int at E+0x18 (= link+0x28, 0x45368A) == 1 then ESI = E + movsx(byte [E+0x10])
+#   (the byte at link+0x20, 0x453690–0x453694; the spec does not set it, the test applies the same rule to whatever the
+#   harness wrote); otherwise ESI = 0 (0x453698) and the exe reads 0x1A0 (a fault: that state is not a case of the spec,
+#   so the flag is always 1).
+#   Velocities at ESI+0x1A0 (linear x, y, z) and ESI+0x1B0 (angular x, y, z): link+0x1B0.. and link+0x1C0...
+# Constants (read from the image): [0xB9B700] = 5.0 (0x40A00000), the linear limit (0x4536DA); [0xBA8990] = 3.0, the angular
+#   limit (0x45372B, the same compare as the linear one at 0x4536E5–0x4536E9 and 0x453736–0x45373A).
+# Writes: the byte [edi+0xE4] only (0 or 1), and only when the count is above 0 (0x453751 returns with no write).
+# Steps: count <= 0: return (0x45367E JLE to 0x453751). Else: speed = sqrt((x*x + y*y) + z*z) of the linear velocity
+#   (the sqrt is the call 0x401740 at 0x4536D5; its body is not read here, the port uses f64 sqrt and the compare settles
+#   it); speed > 5.0 (0x4536E9 JA): flag 1 (0x453746). Else the angular speed (same sum) > 3.0 (0x45373A JA):
+#   flag 1. Else flag 0 (0x45373C).
+# The cases that reach each branch (explicit cases, in order): 0 count 0 (listener all 0xFFFF): no write; 1 count 1, linear
+#   x 6.0: linear branch flag 1; 2 count 1, angular x 4.0 and linear 0: angular branch flag 1; 3 count 1, all zero: flag 0;
+#   4 linear x exactly 5.0 (not above): angular branch, flag 0; 5 angular x exactly 3.0 (not above): flag 0; 6 linear x NaN:
+#   not above 5.0, angular zero: flag 0; 7 count 3 with linear 0 and angular 4.0: flag 1; 8 count 8, linear -6.0 in x (the
+#   square is positive): flag 1. The seeded rows (no edges: the flag must stay 1) cover the rest with speeds spanning 0 to 10.
+args:
+  - {name: this, kind: inout, size: 256, reg: edi, fields: [{name: link, offset: 0x18, kind: ptr, to: link}, {name: listener, offset: 0xD8, kind: ptr, to: listener}, {name: rest, offset: 0xE4, kind: u8, min: 0, max: 255, default: 0}]}
+  - {name: listener, kind: inout, size: 64, reg: ebx, fields: [{name: s0, offset: 0x10, kind: u16, min: 0, max: 65535, default: 65535}, {name: s1, offset: 0x12, kind: u16, min: 0, max: 65535, default: 65535}, {name: s2, offset: 0x14, kind: u16, min: 0, max: 65535, default: 65535}, {name: s3, offset: 0x16, kind: u16, min: 0, max: 65535, default: 65535}, {name: s4, offset: 0x18, kind: u16, min: 0, max: 65535, default: 65535}, {name: s5, offset: 0x1A, kind: u16, min: 0, max: 65535, default: 65535}, {name: s6, offset: 0x1C, kind: u16, min: 0, max: 65535, default: 65535}, {name: s7, offset: 0x1E, kind: u16, min: 0, max: 65535, default: 65535}]}
+  - {name: link, kind: inout, size: 1024, reg: ebp, fields: [{name: flag, offset: 0x28, kind: int, min: 1, max: 1, default: 1}, {name: lx, offset: 0x1B0, kind: f32, min: -10, max: 10, default: 0.0}, {name: ly, offset: 0x1B4, kind: f32, min: -10, max: 10, default: 0.0}, {name: lz, offset: 0x1B8, kind: f32, min: -10, max: 10, default: 0.0}, {name: ax, offset: 0x1C0, kind: f32, min: -10, max: 10, default: 0.0}, {name: ay, offset: 0x1C4, kind: f32, min: -10, max: 10, default: 0.0}, {name: az, offset: 0x1C8, kind: f32, min: -10, max: 10, default: 0.0}]}
+capture: ["out:this", "out:listener", "out:link"]
+cases:
+  - {this: {rest: 0}, listener: {s0: 65535}, link: {}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {lx: 6.0}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {ax: 4.0}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {lx: 5.0}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {ax: 3.0}}
+  - {this: {rest: 0}, listener: {s0: 1}, link: {lx: "nan"}}
+  - {this: {rest: 0}, listener: {s0: 1, s1: 2, s2: 3}, link: {ax: 4.0}}
+  - {this: {rest: 0}, listener: {s0: 1, s1: 2, s2: 3, s3: 4, s4: 5, s5: 6, s6: 7, s7: 8}, link: {lx: -6.0}}
+  - {this: {rest: 200}, listener: {s0: 65535}, link: {}}
+  - {this: {rest: 1}, listener: {s0: 65535}, link: {lx: 6.0}}
+generate: {seed: 453670, count: 300, edges: false}
