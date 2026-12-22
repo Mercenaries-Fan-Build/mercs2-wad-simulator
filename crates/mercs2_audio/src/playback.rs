@@ -279,6 +279,8 @@ pub struct TrackPlayback {
     pub sounds: SoundList,
     /// The child cue it started (`+0xCC`; `None` = −1).
     pub child: Option<CueHandle>,
+    /// The stop flag the track's owner last set (`+0xD6`), see [`TrackPlayback::set_stop_flag`].
+    pub stop_flag: bool,
 }
 
 impl TrackPlayback {
@@ -292,7 +294,19 @@ impl TrackPlayback {
             last: AutomationOutput::default(),
             sounds: SoundList::new(),
             child: None,
+            stop_flag: false,
         }
+    }
+
+    /// `0x0083C430` (a track vtable slot, no direct caller): store the flag at `+0xD6`, set the same flag on
+    /// the track's sounds (`0x00840310`: the list's byte `+0x19`, and on every live instance `+0x81` and its
+    /// wave's vtable `+0x50`), and hand it on to the child cue through the cue table (`0x0082EBC0`, with
+    /// `EDX` = `+0xCC`) when the track has one (`+0xCC` is not −1). Returns the child the flag is to be
+    /// handed on to, `None` when the track has none. The sounds' part is not done here: it is logged.
+    pub fn set_stop_flag(&mut self, flag: bool) -> Option<CueHandle> {
+        self.stop_flag = flag;
+        println!("[unported] 0x00840310");
+        self.child
     }
 }
 
