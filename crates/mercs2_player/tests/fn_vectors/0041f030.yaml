@@ -1,0 +1,32 @@
+# FUN_0041F030 (pc-v10, 0x41F030..0x41F088, 89 bytes): does a 3-float vector hold a NaN. esi = a pointer to the vector (implicit
+# register argument); returns al (1: some component is a NaN, 0: none). No stack argument, plain `ret`; edi saved.
+# For x, y, z in turn: movss xmm0,[esi+4i]; cvtps2pd; the double is pushed (8 bytes) and `call edi` with edi = [0xB052F0], the
+# C runtime's `_isnan` (cdecl, double argument, returns nonzero for a NaN) which the loader wrote into the image; the stack is
+# cleaned (`add esp,8`), a nonzero result jumps to `mov al,1`. All three clear -> `xor al,al`.
+# `libraries: [msvcr80.dll]` with `imports: auto` runs that routine as the dump has it (--dump on the command line).
+#   B1 x is NaN / y is NaN (x not) / z is NaN (x, y not) / none      explicit cases below; the f32 edges of the generator
+function: 0x0041f030
+name: fn_0041f030
+convention: cdecl
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll]
+args:
+  - {name: v, kind: in, size: 12, reg: esi, fields: [
+      {name: x, offset: 0, kind: f32, min: -10, max: 10, default: 0},
+      {name: y, offset: 4, kind: f32, min: -10, max: 10, default: 0},
+      {name: z, offset: 8, kind: f32, min: -10, max: 10, default: 0}]}
+capture: [eax]
+cases:
+  - {v: {x: 1, y: 2, z: 3}}
+  - {v: {x: nan, y: 2, z: 3}}
+  - {v: {x: 1, y: nan, z: 3}}
+  - {v: {x: 1, y: 2, z: nan}}
+  - {v: {x: "0xFFC00000", y: 0, z: 0}}
+  - {v: {x: "0x7F800001", y: 0, z: 0}}
+  - {v: {x: 0, y: "0xFF800001", z: 0}}
+  - {v: {x: 0, y: 0, z: "0x7FA00000"}}
+  - {v: {x: inf, y: -inf, z: inf}}
+  - {v: {x: -0, y: "0x00000001", z: "0x7F7FFFFF"}}
+  - {v: {x: nan, y: nan, z: nan}}
+generate: {seed: 29, count: 80, edges: true}
