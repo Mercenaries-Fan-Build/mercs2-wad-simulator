@@ -1651,33 +1651,15 @@ mod fn_vectors {
         exe == port || (exe == 0xFFC0_0000 && port == 0x7FC0_0000)
     }
 
-    fn is_nan(b: u32) -> bool {
-        (b >> 23) & 0xFF == 0xFF && b & 0x007F_FFFF != 0
-    }
-
-    fn is_snan(b: u32) -> bool {
-        is_nan(b) && b & 0x0040_0000 == 0
-    }
-
-    /// The signalling-NaN rule (brief, main 2026-12-21): the x87 quiets a signalling NaN at its load, so on a
-    /// row with a signalling-NaN input both sides get the top mantissa bit set on every NaN output.
-    fn quiet_if(row_snan: bool, b: u32) -> u32 {
-        if row_snan && is_nan(b) { b | 0x0040_0000 } else { b }
-    }
-
     fn word_at(b: &[u8], off: usize) -> u32 {
         u32::from_le_bytes(b[off..off + 4].try_into().expect("a word is 4 bytes"))
-    }
-
-    /// Every float input of a row: the physics record's speeds (`ecx+0x20..+0x48`) and the state record's two maxima.
-    fn float_inputs(ecx: &[u8], state: &[u8]) -> Vec<u32> {
-        (0x20..=0x48).step_by(4).map(|off| word_at(ecx, off)).chain([word_at(state, 0x258), word_at(state, 0x25C)]).collect()
     }
 
     /// Covers the first set of the exe's outputs only: `eax+0x260..+0x26C` (the four fractions) and
     /// `eax+0x280..+0x28C` (their midpoints), from `ecx+0x20..+0x2C` and `eax+0x258`. The second set
     /// (`eax+0x270..+0x29C`), `eax+0x2A0..+0x2A8` and their inputs (`ecx+0x30..+0x48`, `eax+0x25C`) are not in
-    /// the port, so `0x0042BB50` stays open.
+    /// the port, so `0x0042BB50` stays open. The function is SSE only (no x87 load), so a signalling NaN is
+    /// quieted by the arithmetic on both sides and no NaN loosening is needed beyond [`same_bits`].
     #[test]
     fn fn_0042bb50_first_set_fractions_and_midpoints_part() {
         let v = Vectors::parse(VECTORS).expect("the 0042bb50 vectors parse");
@@ -1688,7 +1670,8 @@ mod fn_vectors {
         for case in &v.cases {
             assert_eq!(case.end.name(), "returned", "row {} ended", case.index);
             let (ecx, state, out) = (&case.inputs[0], &case.inputs[1], &case.outputs[0]);
-            let row_snan = float_inputs(ecx, state).into_iter().any(is_snan);
+            // The function writes only 0x260..0x2AC of the state record: the rest is the input, byte for byte.
+            assert!(out[..0x260] == state[..0x260] && out[0x2AC..] == state[0x2AC..], "row {} wrote outside 0x260..0x2AC", case.index);
             let (s, t) = speed_fractions(
                 f32::from_bits(word_at(ecx, 0x20)),
                 f32::from_bits(word_at(ecx, 0x24)),
@@ -1698,8 +1681,7 @@ mod fn_vectors {
             );
             let port = [s[0], s[1], s[2], s[3], t[0], t[1], t[2], t[3]];
             for (&off, p) in outputs.iter().zip(port) {
-                let exe = quiet_if(row_snan, word_at(out, off));
-                let got = quiet_if(row_snan, p.to_bits());
+                let (exe, got) = (word_at(out, off), p.to_bits());
                 assert!(
                     same_bits(exe, got),
                     "row {} +{off:#x}: exe {exe:#010x} port {got:#010x} (inputs ecx+0x28 {:#010x}, max {:#010x})",
