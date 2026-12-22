@@ -1,0 +1,38 @@
+name: network manager server online, 0x6C9700 (Session::online)
+function: 0x006c9700
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the network manager, the static object 0x14CF228 (no caller in the image calls it directly: it is reached
+#   through a vtable). Nothing is pushed.
+# The body of 0x6C96C0 is repeated inline (ecx instead of eax): [0xDFBD74] byte, [0x17C0BC8] dword == 1, +0x158 byte,
+#   +0x144 pointer, then [+0x9] byte, [+0x3C] pointer, [[+0x3C]+0x24] == 2. Only when all hold does it return AL = byte +0xF189.
+# The manager is static data inside the image (page 0x14CF000 is mapped), so its fields are globals at their addresses.
+# Returns AL: 0 (`xor al,al`, 0x6C9739) or the byte at +0xF189 (0x6C973C). The byte is any value 0..255 here; the port's
+#   answer is a bool, so the test compares AL != 0.
+# Branches: net_enabled 0, mode != 1, enabled 0, transport null, up 0, state != 2 (the edge and explicit cases),
+#   all pass with +0xF189 = 0 / 1 / other (explicit cases and the generated ones).
+args:
+  - {name: self, kind: int, reg: ecx, edges: bounded, min: 0x014CF228, max: 0x014CF228, default: 0x014CF228}
+  - {name: trn, kind: heap, size: 0x40, fields: [{name: up, offset: 9, kind: u8, min: 0, max: 2, default: 1}, {name: st, offset: 0x3C, kind: ptr, to: stt}]}
+  - {name: stt, kind: heap, size: 0x28, fields: [{name: state, offset: 0x24, kind: int, min: 0, max: 4, edges: bounded, default: 2}]}
+  - {name: g_net, kind: global, address: 0x00DFBD74, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, default: 1}]}
+  - {name: g_mode, kind: global, address: 0x017C0BC8, size: 4, fields: [{name: v, offset: 0, kind: int, min: 0, max: 3, edges: bounded, default: 1}]}
+  - {name: g_en, kind: global, address: 0x014CF380, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 2, default: 1}]}
+  - {name: g_tr, kind: global, address: 0x014CF36C, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: trn}]}
+  - {name: g_srv, kind: global, address: 0x014DE3B1, size: 1, fields: [{name: v, offset: 0, kind: u8, min: 0, max: 255, default: 1}]}
+capture: [eax]
+cases:
+  - {}
+  - {g_srv: {v: 0}}
+  - {g_srv: {v: 1}}
+  - {g_srv: {v: 2}}
+  - {g_srv: {v: 255}}
+  - {g_net: {v: 0}}
+  - {g_mode: {v: 2}}
+  - {g_en: {v: 0}}
+  - {g_tr: {p: 0}}
+  - {trn: {up: 0}}
+  - {stt: {state: 3}}
+  - {stt: {state: 2}, trn: {up: 2}, g_net: {v: 2}, g_en: {v: 2}}
+generate: {seed: 97, count: 120, edges: true}
