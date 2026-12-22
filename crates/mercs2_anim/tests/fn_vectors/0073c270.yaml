@@ -1,0 +1,78 @@
+# 0x73C270: the destructor of the soldier land-movement node (0x1610 bytes, vtable 0xBD2FE0), the one 0x73C270 body the delete
+# path of vtable slot 1 reaches. Registers: ecx = the node (edi, 0x73C275); no stack arguments; plain `ret`.
+# Order: the Result-side node at +0x1534 (link word [+0x1560]; unlink 0x736950 with esi = +0x155C when set), Foot Placement 0x744F40
+# (ecx = +0x14C4; the anchor that gives the node's address), the GlobalSrt-side node at +0x1464 (link word [+0x14A0], esi = +0x149C),
+# the blend at +0x13F0 (track array [+0x1418]), Hand Fixup 0x748B90 (ecx = +0x1230), the blends at +0x11B8 (array [+0x11E0]), +0x1124
+# ([+0x114C]), 0x7460A0 (ecx = +0x10EC), the samplers +0x109C, +0x104C, the blend +0xFD0 ([+0xFF8]), 0x7460A0 (ecx = +0xF98), the
+# blends +0xF18 ([+0xF40]), +0xE94 ([+0xEBC]), the samplers +0xE44 ... +0xD54, the blends +0xCD0 ([+0xCF8]), the samplers +0xC80 ...
+# +0xB90, the blend +0xB0C ([+0xB34]), samplers +0xABC ... +0x9CC, the blend +0x93C ([+0x964]), samplers +0x8EC ... +0x70C, the blend
+# +0x674 ([+0x69C]), samplers +0x624 ... +0x3A4, the blend +0x30C ([+0x334]), samplers +0x2BC ... +0x3C: 0x745800 once each.
+# Each blend: when its track array word is non-zero, 0x407A20(array, 0x24, [array-4], 0x738190) then the free 0x84ACD0 (esi = array - 4);
+# header word &= 0xFFFC; vtable = 0xBD2CCC. Last: header +0x08 &= 0xFFFC and vtable +0x00 = 0xBD2CCC.
+# Every callee is a recording stub (0x745800 is the sampler destructor body, tested in 00745800.yaml).
+# This file: no track array anywhere, the two link words clear and set, header words with their low bits clear and set.
+# The array path is 0073c270_array.yaml.
+function: 0x0073c270
+name: fn_0073c270_soldier_destruct
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: unlink
+    convention: stdcall
+    at: 0x00736950
+    args: [{name: src, reg: ecx}, {name: slot}]
+    returns: 0
+  - name: foot
+    convention: cdecl
+    at: 0x00744F40
+    args: [{name: this, reg: ecx}]
+    returns: 0
+  - name: arrdel
+    convention: stdcall
+    at: 0x00407A20
+    args: [{name: p}, {name: size}, {name: count}, {name: dtor}]
+    returns: 0
+  - name: free
+    convention: cdecl
+    at: 0x0084ACD0
+    args: [{name: p, reg: esi}]
+    returns: 0
+  - name: sampler
+    convention: cdecl
+    at: 0x00745800
+    args: [{name: this, reg: ecx}]
+    returns: 0
+  - name: hand
+    convention: cdecl
+    at: 0x00748B90
+    args: [{name: this, reg: ecx}]
+    returns: 0
+  - name: sub
+    convention: cdecl
+    at: 0x007460A0
+    args: [{name: this, reg: ecx}]
+    returns: 0
+args:
+  - {name: node, kind: inout, size: 0x1610, reg: ecx, fields: [
+      {name: h00, offset: 0x08, kind: u16, default: 0x000B},
+      {name: h01, offset: 0x314, kind: u16, default: 0x000B},
+      {name: h02, offset: 0x67C, kind: u16, default: 0x000B},
+      {name: h03, offset: 0x944, kind: u16, default: 0x000B},
+      {name: h04, offset: 0xB14, kind: u16, default: 0x000B},
+      {name: h05, offset: 0xCD8, kind: u16, default: 0x000B},
+      {name: h06, offset: 0xE9C, kind: u16, default: 0x000B},
+      {name: h07, offset: 0xF20, kind: u16, default: 0x000B},
+      {name: h08, offset: 0xFD8, kind: u16, default: 0x000B},
+      {name: h09, offset: 0x112C, kind: u16, default: 0x000B},
+      {name: h10, offset: 0x11C0, kind: u16, default: 0x000B},
+      {name: h11, offset: 0x13F8, kind: u16, default: 0x000B},
+      {name: h12, offset: 0x146C, kind: u16, default: 0x000B},
+      {name: h13, offset: 0x153C, kind: u16, default: 0x000B},
+      {name: link1, offset: 0x1560, kind: int, default: 0, edges: none},
+      {name: link2, offset: 0x14A0, kind: int, default: 0, edges: none}]}
+capture: ["out:node", calls]
+cases:
+  - {}
+  - {node: {link1: 5}}
+  - {node: {link2: 6}}
+  - {node: {link1: 5, link2: 6, h00: "0xFFFF", h01: "0xFFFF", h02: "0xFFFF", h03: "0xFFFF", h04: "0xFFFF", h05: "0xFFFF", h06: "0xFFFF", h07: "0xFFFF", h08: "0xFFFF", h09: "0xFFFF", h10: "0xFFFF", h11: "0xFFFF", h12: "0xFFFF", h13: "0xFFFF"}}
