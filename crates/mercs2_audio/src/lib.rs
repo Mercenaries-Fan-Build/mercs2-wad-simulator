@@ -86,7 +86,6 @@ pub mod automation;
 pub mod banks;
 pub mod categories;
 pub mod filter;
-mod fpu;
 pub mod components;
 pub mod decks;
 pub mod duration;
