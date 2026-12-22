@@ -1,0 +1,75 @@
+//! The lane w1_55_core's exe functions against the exe's own bytes: each test reads the vectors file that
+//! `mercs2_probe fn-vectors` wrote for one function's spec (`tests/fn_vectors/<va>.yaml` -> `<va>.vec`: the exe's
+//! machine code run in the emulator on the spec's cases), feeds the same inputs to the port's own item that does the
+//! function's work, and compares every captured output bit for bit.
+//!
+//! Regenerate a file with
+//! `mercs2_probe fn-vectors tests/fn_vectors/<va>.yaml --image <mercs2_unpacked.exe> --out tests/fn_vectors/<va>.vec`.
+
+mod support {
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    pub const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    /// Parse a vectors file and check it is for `function` and for the image above.
+    pub fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    /// The cases that returned, and how many did not: the exe's `fault`, `limit`, `left` and `badstack` rows.
+    pub fn returned(v: &Vectors) -> (Vec<&Case>, usize) {
+        let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        let other = v.cases.len() - ok.len();
+        (ok, other)
+    }
+}
+
+use mercs2_core::timestep::FrameRate;
+
+/// The framerate settings a `most_steps` case gives: the globals its spec sets, in the spec's argument order
+/// (`nw`, `nmode`, `mode`, `smin`, `smax`, `nsmin`, `nsmax`). The other settings are the defaults, which the body never reads.
+fn frame_rate_of(c: &mercs2_formats::fn_vectors::Case) -> FrameRate {
+    FrameRate {
+        mode: c.input_u32(2) as i32,
+        net_mode: c.input_u32(1) as i32,
+        min_steps: c.input_u32(3) as i32,
+        max_steps: c.input_u32(4) as i32,
+        net_min_steps: c.input_u32(5) as i32,
+        net_max_steps: c.input_u32(6) as i32,
+        ..FrameRate::default()
+    }
+}
+
+/// `0x4F54B0`, `FrameRate::most_steps`: no arguments; it reads `[0xDFBD75]` (networked), then the mode (`[0x1751870]`
+/// networked, `[0x175186C]` otherwise) and, for modes 1 and 2, the most steps (`[0x1751884]` / `[0x175187C]`); any other
+/// mode gives 1. The body is a SecuROM slot (`jmp [0x0245A2C4]` to the thunk at `0x024E3C50`), run here as the exe has it.
+/// The 40 cases reach both arms of the networked test and each arm of the mode match (1|2 while networked, 1|2, and the
+/// default 1), with mode values 0, 1, 2, 3 and -1 and net modes 0, 1, 2, 5.
+#[test]
+fn fn_004f54b0_most_steps() {
+    let v = support::load(include_str!("fn_vectors/004f54b0.vec"), "0x004f54b0");
+    let (ok, other) = support::returned(&v);
+    assert_eq!((ok.len(), other), (40, 0));
+    for c in ok {
+        let nw = c.inputs[0][0] != 0;
+        assert_eq!(frame_rate_of(c).most_steps(nw) as u32, c.output_u32(0), "case {}", c.index);
+    }
+}
+
+/// `0x024E3C50`, the 26-byte thunk the slot at `0x0245A2C4` points to: `push` three words, `pushfd`, `sub [esp+4]`, `popfd`,
+/// `ret`, which enters the SecuROM VM body (`0x01AB0F10`, not a static function). Run as its own entry with the same
+/// globals, the VM returns the same steps as the body `0x4F54B0` above, so the port's `most_steps` answers for this entry.
+#[test]
+fn fn_024e3c50_most_steps_entry() {
+    let v = support::load(include_str!("fn_vectors/024e3c50.vec"), "0x024e3c50");
+    let (ok, other) = support::returned(&v);
+    assert_eq!((ok.len(), other), (40, 0));
+    for c in ok {
+        let nw = c.inputs[0][0] != 0;
+        assert_eq!(frame_rate_of(c).most_steps(nw) as u32, c.output_u32(0), "case {}", c.index);
+    }
+}
