@@ -1,0 +1,19 @@
+name: "0x6FFE40 (ESI = the 0x3C-byte singleton of class 0xBB0814): 0x700650 refuses; as 006ffe40_accept.yaml"
+function: 0x006ffe40
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+stubs:
+  - {name: accept, convention: stdcall, args: [{name: a}], returns: 0, at: 0x00700650}
+args:
+  - name: rec
+    kind: inout
+    reg: esi
+    size: 0x3C
+    fields:
+      - {name: b38, offset: 0x38, kind: u8, min: 0, max: 255, default: 1}
+capture: ["out:rec", calls]
+cases:
+  - {rec: {b38: 0}}
+  - {rec: {b38: 1}}
+generate: {seed: 0x6FFE41, count: 12, edges: true}
