@@ -1,0 +1,19 @@
+name: RuntimeSpawner::deactivates_after_spawn, FUN_004E26F0 (whether the spawner stops after this spawn)
+function: 0x004e26f0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: edx = the spawner block (0x94 bytes). Reads DeactivateChance [edx+0x80] (f32) and SpawnerType [edx+0x8A] (u8).
+#   The draw state is the game's global at 0x00DFCBAC (DAT_00DFCBAC); the spec gives it a random value.
+# DeactivateChance > 0.0 (0x4E26F9 COMISS with 0x00B9B690 = 0.0, JBE -> 0x4E2757 without a draw): one draw U (the two
+#   LCG steps, 0x4E2702..0x4E271F, the store to 0x00DFCBAC at 0x4E271F; U = bits ((x & 0xFFFF01FF) | (u >> 16)) >> 9 | 0x3F800000
+#   minus 1.0 with 0x00B9B664 = 1.0). Return 1 when DeactivateChance > U (0x4E274E COMISS XMM1,XMM0, JBE -> 0x4E2757 otherwise).
+# Else SpawnerType (0x4E2757): 2 (ONCE) returns 1 (0x4E275D JZ); otherwise AL = (type == 5) (SEAT_ONCE, SETZ at 0x4E2765 after
+#   CMP DL,5). The port's constants: spawner_type::ONCE = 2, SEAT_ONCE = 5 (runtime_spawner.rs:31, 34).
+# Writes nothing in the block. The function sets AL only (MOV AL,1 / SETZ AL) and clobbers DL; the spec compares AL.
+# Calls: none. The harness's eax is a sentinel on entry on the no-draw paths; the spec does not compare its high bits.
+args:
+  - {name: self, kind: this, size: 148, fill: 0xA5, reg: edx, fields: [{name: deactivate_chance, offset: 0x80, kind: f32, min: -1, max: 2}, {name: spawner_type, offset: 0x8A, kind: u8}]}
+  - {name: rng, kind: global, address: 0x00DFCBAC, size: 4}
+capture: [this, eax, "mem:0x00DFCBAC:4"]
+generate: {seed: 29, count: 300, edges: true}
