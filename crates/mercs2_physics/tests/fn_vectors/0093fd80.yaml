@@ -1,0 +1,48 @@
+# 0x0093FD80 Hoare quicksort of 8-byte items with a comparator passed in (PC v1.0). cdecl, pops 0.
+# Stack: [ebp+8] items (base; item k is 8 bytes at 8k), [ebp+0xC] lo, [ebp+0x10] hi (inclusive), [ebp+0x14] the comparator
+# (an exe function address, called through `call [ebp+0x14]` with three stack args: out byte, a, b; out = a < b).
+# The spec passes the comparator 0x9387B0 (`less_key`: out = the f32 at +4 of a is below that of b).
+#
+# Listing (the frame at 0x93FD80): pivot = copy of item (lo + hi) >> 1 (SAR of the sum, 0x93FD96..0x93FD9E); i = lo,
+# j = hi; loop: while cmp(item_i, pivot) i++ (0x93FDB0..0x93FDBE; `CMP byte [EAX],0` at 0x93FDC4 chooses the path); while
+# cmp(pivot, item_j) j-- (0x93FDD0..0x93FDF2 and 0x93FDF4..0x93FE34); if j < i end the pass (JL 0x93FE66); if i == j
+# nothing is exchanged, else items i and j are exchanged whole (0x93FE3C..0x93FE54); then j--, i++, repeat while i <= j
+# (JLE 0x93FDB0). Recursion on (lo, j) when lo < j (0x93FE74); loop on (i, hi) when i < hi (0x93FE7C..0x93FE84).
+#
+# Branches: the explicit cases give the whole array, one item, two items, sub-ranges and an all-equal array (the equal
+# keys take the i == j and the swap paths); the generated rows give distinct and repeated keys. Keys are finite: edges off.
+# EAX and ECX are scratch; the function returns nothing and writes only the items.
+function: 0x0093fd80
+name: fn_0093fd80
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - name: items
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: k0, offset: 0x00, kind: int, min: 0, max: 0, default: 0}
+      - {name: key0, offset: 0x04, kind: f32, min: -3, max: 3}
+      - {name: k1, offset: 0x08, kind: int, min: 0, max: 0, default: 0}
+      - {name: key1, offset: 0x0C, kind: f32, min: -3, max: 3}
+      - {name: k2, offset: 0x10, kind: int, min: 0, max: 0, default: 0}
+      - {name: key2, offset: 0x14, kind: f32, min: -3, max: 3}
+      - {name: k3, offset: 0x18, kind: int, min: 0, max: 0, default: 0}
+      - {name: key3, offset: 0x1C, kind: f32, min: -3, max: 3}
+      - {name: k4, offset: 0x20, kind: int, min: 0, max: 0, default: 0}
+      - {name: key4, offset: 0x24, kind: f32, min: -3, max: 3}
+      - {name: k5, offset: 0x28, kind: int, min: 0, max: 0, default: 0}
+      - {name: key5, offset: 0x2C, kind: f32, min: -3, max: 3}
+  - {name: lo, kind: int, min: 0, max: 0, default: 0}
+  - {name: hi, kind: int, min: 5, max: 5, default: 5}
+  - {name: cmp, kind: int, min: 9668528, max: 9668528, default: 9668528}
+capture: ["out:items"]
+cases:
+  - {}
+  - {lo: 0, hi: 0}
+  - {lo: 0, hi: 1}
+  - {lo: 2, hi: 5}
+  - {lo: 1, hi: 4}
+  - {items: {key0: "0x3F800000", key1: "0x3F800000", key2: "0x3F800000", key3: "0x3F800000", key4: "0x3F800000", key5: "0x3F800000"}}
+  - {items: {key0: "0xBF800000", key1: "0x3F800000", key2: "0xBF800000", key3: "0x3F800000", key4: "0xBF800000", key5: "0x3F800000"}}
+generate: {seed: 5, count: 200, edges: false}
