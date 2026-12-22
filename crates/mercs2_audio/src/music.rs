@@ -2165,6 +2165,84 @@ mod fn_vectors_i1_audio {
         assert!(listening > 0 && quiet > 0 && picked > 0 && stopped > 0 && cleared > 0, "{listening} {quiet} {picked} {stopped} {cleared}");
     }
 
+    /// `0x00600790` against `MusicStateMachine::update_source_music` with GetTransform (`0x00665AF0`) answering true: the
+    /// spec `00600790_pos.yaml` maps the entity tables the real function reads (handles 1..3 are records 0..2 of the array at
+    /// `0x01194500`, their position at record `+0`), so the entering and leaving branches run. Compared: every word of the
+    /// block the exe writes, with the two pointer words (`+0x80`, `+0x524`) as the address they hold, the region's request
+    /// word and pending byte, and the random state. The events pushed to the engine queue are not compared.
+    #[test]
+    fn fn_00600790_pos_update_source_music_transform_true() {
+        let v = load(include_str!("../tests/fn_vectors/00600790_pos.vec"), "0x00600790");
+        assert_eq!(v.cases.len(), 102);
+        let (mut entered, mut left, mut resumed, mut no_playlist, mut in_range_rows) = (0, 0, 0, 0, 0);
+        for c in &v.cases {
+            let (i, o) = (&c.inputs[3], &c.outputs[0]);
+            let (reg, state_hash) = (&c.inputs[4], word(&c.inputs[5], 0));
+            let mut m = MusicStateMachine::new();
+            m.add_faction_music("a").unwrap();
+            m.add_music_state("s", MusicStateParams::default()).unwrap();
+            m.regions[0].states[0].name_hash = state_hash;
+            m.regions[0].progress.state = Some(StateRef { region: 0, state: 0 });
+            m.regions[0].held = (word(reg, 0x24) != 0).then(|| Progress { state: Some(StateRef { region: 0, state: 0 }), ..Progress::default() });
+            m.regions[0].requested = word(reg, 0);
+            m.regions[0].request_pending = reg[7] != 0;
+            m.source_music = word(i, 0x88);
+            m.source_entry_states = (0..i[0xA0] as usize).map(|k| word(i, 0x8C + 4 * k)).collect();
+            let b = &mut m.source;
+            b.queue = queue_from(&i[..0x80]);
+            b.active_entry = (word(i, 0x80) != 0).then(|| ((word(i, 0x80) - BLOCK) / 0x10) as usize);
+            b.resume_state = word(i, 0x9C);
+            b.playlists = playlists_from(&i[0xA4..0x524]);
+            b.active_playlist = (word(i, 0x524) != 0).then(|| ((word(i, 0x524) - PLAYLISTS) / 0x30) as usize);
+            b.listener = word(i, 0x528);
+            b.cue = word(i, 0x52C);
+            b.sent = i[0x530] != 0;
+            b.playlist_time = f32::from_bits(word(i, 0x534));
+            b.range_time = f32::from_bits(word(i, 0x538));
+            b.last_state = word(i, 0x53C);
+            b.in_range = i[0x540] != 0;
+            let (entry_before, playlist_before) = (b.active_entry, b.active_playlist);
+            let at = (word(&c.inputs[7], 0) as i32 > 0).then(|| std::array::from_fn(|k| f32::from_bits(word(&c.inputs[8], 4 * k))));
+            let recs = &c.inputs[15];
+            let mut rng = Lcg::new(word(&c.inputs[9], 0));
+            let mut transform = |h: u32| -> Option<[f32; 3]> {
+                (1..=3).contains(&h).then(|| std::array::from_fn(|k| f32::from_bits(word(recs, (h as usize - 1) * 0x38 + 4 * k))))
+            };
+            m.update_source_music(c.input_f32(1), 0, at, &mut transform, &mut rng);
+            let b = &m.source;
+            assert_eq!(word(o, 0x80), b.active_entry.map_or(0, |e| BLOCK + 0x10 * e as u32), "case {} active entry", c.index);
+            assert_eq!(word(o, 0x524), b.active_playlist.map_or(0, |p| PLAYLISTS + 0x30 * p as u32), "case {} playing playlist", c.index);
+            assert_eq!(
+                [word(o, 0x88), word(o, 0x9C), word(o, 0x528), word(o, 0x52C), u32::from(o[0x530]), word(o, 0x534), word(o, 0x538), word(o, 0x53C), u32::from(o[0x540])],
+                [m.source_music, b.resume_state, b.listener, b.cue, u32::from(b.sent), b.playlist_time.to_bits(), b.range_time.to_bits(), b.last_state, u32::from(b.in_range)],
+                "case {} block words",
+                c.index
+            );
+            for (n, p) in b.playlists.iter().enumerate() {
+                assert_eq!(word(o, 0xA4 + 0x30 * n + 0x2C), p.current, "case {} playlist {n} current cue", c.index);
+            }
+            assert_eq!(word(&c.outputs[1], 0), m.regions[0].requested, "case {} request word", c.index);
+            assert_eq!(c.outputs[1][7], u8::from(m.regions[0].request_pending), "case {} pending byte", c.index);
+            assert_eq!(word(&c.outputs[2], 0), rng.state, "case {} random state", c.index);
+            if entry_before.is_none() && b.active_entry.is_some() {
+                entered += 1;
+            }
+            if entry_before.is_some() && b.active_entry.is_none() && playlist_before.is_some() {
+                left += 1;
+            }
+            if b.resume_state != word(i, 0x9C) {
+                resumed += 1;
+            }
+            if entry_before.is_none() && b.active_entry.is_none() && at.is_some() && b.in_range {
+                no_playlist += 1;
+            }
+            if b.in_range {
+                in_range_rows += 1;
+            }
+        }
+        assert!(entered > 0 && left > 0 && resumed > 0 && no_playlist > 0 && in_range_rows > 0, "{entered} {left} {resumed} {no_playlist} {in_range_rows}");
+    }
+
     /// `0x006005A0` against `MusicStateMachine::reset_source_music`: every word it writes; everything else as it was.
     #[test]
     fn fn_006005a0_reset_source_music() {
