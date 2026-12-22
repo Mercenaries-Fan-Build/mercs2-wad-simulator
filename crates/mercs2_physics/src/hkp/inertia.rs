@@ -120,16 +120,17 @@ fn rotate_tensor(l: &Mat34, r: &Mat34) -> Mat34 {
 /// m·(the other two squared), the products more m·(their two); each written to both of its places.
 fn shift_to_center(v: [f32; 4], m: f32, t: &mut Mat34) {
     let (x, y, z, m) = (ld(v[0]), ld(v[1]), ld(v[2]), ld(m));
-    t[0][0] = st(ld(t[0][0]) - (y * y + z * z) * m);
-    t[1][1] = st(ld(t[1][1]) - (x * x + z * z) * m);
-    t[2][2] = st(ld(t[2][2]) - (x * x + y * y) * m);
-    let xy = st(((x * m) * y) + ld(t[0][1]));
+    let (xx, yy, zz) = (fmul(x, x), fmul(y, y), fmul(z, z));
+    t[0][0] = st(fsub(ld(t[0][0]), fmul(fadd(zz, yy), m)));
+    t[1][1] = st(fsub(ld(t[1][1]), fmul(fadd(zz, xx), m)));
+    t[2][2] = st(fsub(ld(t[2][2]), fmul(fadd(yy, xx), m)));
+    let xy = st(fadd(fmul(fmul(x, m), y), ld(t[0][1])));
     t[0][1] = xy;
     t[1][0] = xy;
-    let yz = st(((m * y) * z) + ld(t[1][2]));
+    let yz = st(fadd(fmul(fmul(m, y), z), ld(t[1][2])));
     t[1][2] = yz;
     t[2][1] = yz;
-    let zx = st(((m * z) * x) + ld(t[2][0]));
+    let zx = st(fadd(fmul(fmul(m, z), x), ld(t[2][0])));
     t[2][0] = zx;
     t[0][2] = zx;
 }
@@ -1120,7 +1121,7 @@ mod tests {
 /// each returned case's inputs go to the port's item, and every captured output is compared bit for bit.
 #[cfg(test)]
 mod fn_vectors {
-    use super::{rotate_tensor, scale, scale_properties, shift_from_center, MassProperties, Mat34};
+    use super::{rotate_tensor, scale, scale_properties, shift_from_center, shift_to_center, MassProperties, Mat34};
     use mercs2_formats::fn_vectors::{End, Vectors};
 
     /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
@@ -1272,6 +1273,27 @@ mod fn_vectors {
             let mut t = mat_from(t_bytes);
             shift_from_center(d, c.input_f32(1), &mut t);
             let mut input_words = words(d_bytes);
+            input_words.push(c.input_u32(1));
+            input_words.extend(words(t_bytes));
+            let float_offsets: Vec<usize> = (0..48).step_by(4).collect();
+            compare(&mat_bytes(&t), &c.outputs[0], &input_words, &float_offsets, c.index);
+        }
+    }
+
+    /// 0x946890 (`inertia::shift_to_center`): the tensor carried by the mass to its centre of mass (the inverse of
+    /// `shift_from_center`). Inputs: the position v (three floats), the mass m, the tensor; the output is the tensor.
+    #[test]
+    fn fn_00946890_shift_to_center() {
+        let v = load(include_str!("../../tests/fn_vectors/00946890.vec"), "0x00946890");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!(ok.len(), v.cases.len(), "every case returns");
+        assert!(!ok.is_empty());
+        for c in ok {
+            let (v_bytes, t_bytes) = (&c.inputs[0], &c.inputs[2]);
+            let vv = [f32_at(v_bytes, 0), f32_at(v_bytes, 4), f32_at(v_bytes, 8), 0.0];
+            let mut t = mat_from(t_bytes);
+            shift_to_center(vv, c.input_f32(1), &mut t);
+            let mut input_words = words(v_bytes);
             input_words.push(c.input_u32(1));
             input_words.extend(words(t_bytes));
             let float_offsets: Vec<usize> = (0..48).step_by(4).collect();
