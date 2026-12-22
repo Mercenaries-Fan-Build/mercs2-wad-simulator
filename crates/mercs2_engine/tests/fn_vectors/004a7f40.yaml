@@ -1,0 +1,31 @@
+function: 0x004a7f40
+name: LightAnimation scales (FUN_004A7F40) in light_animation.rs line 103, the three scales of range, cone and intensity now, written to the block at ecx
+# ecx is the caller's output block (three floats, returned in eax). edx is the animation state: the least values at +0x00..+0x08, the most values at +0x0C..+0x14, the at-state int at +0x18 (0 least, 1 most, 2 rising, 3 falling), left at +0x20 and span at +0x24. The exe makes no calls; its constants are read from the dump.
+convention: fastcall
+pops: 0
+fpu_cw: 0x027f
+args:
+  - {name: out, kind: out, reg: ecx, size: 12}
+  - name: state
+    kind: in
+    reg: edx
+    size: 0x28
+    fields:
+      - {name: l0, offset: 0, kind: f32, min: -10.0, max: 10.0, default: 0.0, edges: bounded}
+      - {name: l1, offset: 4, kind: f32, min: -10.0, max: 10.0, default: 0.0, edges: bounded}
+      - {name: l2, offset: 8, kind: f32, min: -10.0, max: 10.0, default: 0.0, edges: bounded}
+      - {name: m0, offset: 12, kind: f32, min: -10.0, max: 10.0, default: 0.0, edges: bounded}
+      - {name: m1, offset: 16, kind: f32, min: -10.0, max: 10.0, default: 0.0, edges: bounded}
+      - {name: m2, offset: 20, kind: f32, min: -10.0, max: 10.0, default: 0.0, edges: bounded}
+      - {name: at, offset: 24, kind: int, min: 0, max: 3, default: 0, edges: bounded}
+      - {name: left, offset: 32, kind: f32, min: 0.0, max: 10.0, default: 0.0, edges: bounded}
+      - {name: span, offset: 36, kind: f32, min: 0.0, max: 10.0, default: 1.0, edges: bounded}
+capture: ["out:out"]
+cases:
+  - {state: {at: 0, span: 2.0, left: 1.0}}
+  - {state: {at: 1, span: 2.0, left: 1.0}}
+  - {state: {at: 2, span: 2.0, left: 0.5}}
+  - {state: {at: 3, span: 2.0, left: 0.5}}
+  - {state: {at: 2, span: 0.0, left: 0.5}}
+  - {state: {at: 0, span: 0.0, left: 0.0}}
+generate: {seed: 3, count: 300, edges: true}
