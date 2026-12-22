@@ -133,6 +133,66 @@ impl SyncHost for SessionHost<'_> {
 
 }
 
+/// The net object the senders `0x6F5260` and `0x6F5940` reach through the chain `[0x01176184]` -> `+0x24` -> `+0x5EC4` -> `+0x64`
+/// (the local player's network object), and the call `0x6BB060` that sends through it.
+pub trait ChainHost: SyncHost {
+    /// `[[0x01176184] + 0x24]` is non-zero: the chain leads to a net object. Zero makes the senders treat the message as delivered.
+    fn net_object_present(&mut self) -> bool;
+    /// `[[[[0x01176184] + 0x24] + 0x5EC4] + 0x64]` is the net object `o`; `o->vtable[+0x1C](1)` answers `AL` != 0 when it cannot take a message.
+    fn net_object_busy(&mut self) -> bool;
+    /// `0x006BB060` (`eax` = `o`, `edi` = the message, a jump through the SecuROM slot `0x2455940`): `AL` != 0 when `o` accepts the message.
+    fn net_object_send(&mut self, message: &ChainMessage) -> bool;
+}
+
+impl ChainHost for SessionHost<'_> {
+    fn net_object_present(&mut self) -> bool {
+        println!("[unported] 0x01176184 local net object chain: absent");
+        false
+    }
+
+    fn net_object_busy(&mut self) -> bool {
+        println!("[unported] 0x01176184 net object vtable +0x1C: busy");
+        true
+    }
+
+    fn net_object_send(&mut self, _message: &ChainMessage) -> bool {
+        println!("[unported] 0x006BB060 net object send of a synced-state message: not accepted");
+        false
+    }
+}
+
+/// The message `0x6BB060` is handed (`edi`): `0x28` bytes on the sender's stack. `+0` the type word, `+4` a word the senders leave
+/// as the stack held it (the port keeps it 0), `+8..+0x28` the payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainMessage {
+    pub bytes: [u8; CHAIN_MESSAGE_SIZE],
+}
+
+/// The size of a [`ChainMessage`]: `esp+0x10..esp+0x38` of the sender's frame.
+pub const CHAIN_MESSAGE_SIZE: usize = 0x28;
+
+impl ChainMessage {
+    /// A message of zero payload with `kind` at `+0`.
+    pub fn new(kind: u32) -> ChainMessage {
+        let mut bytes = [0u8; CHAIN_MESSAGE_SIZE];
+        bytes[0..4].copy_from_slice(&kind.to_le_bytes());
+        ChainMessage { bytes }
+    }
+}
+
+/// The call `0x7004A0` makes outside the manager.
+pub trait ManagerHost {
+    /// `0x0060CFC0(&slot)` (a jump through the SecuROM slot `0x245DFA0` to `0x49A330`, `ret 4`): releases the mask bit the slot word
+    /// `slot` (`[manager + 0x11764]`, `~index`) names, when it is not 0.
+    fn release_slot(&mut self, slot: u32);
+}
+
+impl ManagerHost for SessionHost<'_> {
+    fn release_slot(&mut self, slot: u32) {
+        println!("[unported] 0x0060CFC0 release of manager slot 0x{slot:08X}");
+    }
+}
+
 /// `0x6FE900` (`eax` = `key`): true when `key` is not 0 and `0x432740(key)` finds its PhysicsActor owner.
 pub fn has_physics_owner(host: &mut impl SyncHost, key: u32) -> bool {
     key != 0 && host.physics_owner_exists(key)
@@ -423,6 +483,346 @@ impl Record3C {
     pub fn clear_accepted(&mut self, host: &mut impl SyncHost) {
         if self.u8_at(0x38) != 0 && host.accept_700650() {
             self.set_u8(0x38, 0);
+        }
+    }
+
+    /// `0x4C9FE0` (vtable `0xBB0814` slots `+4` and `+8`): zeroes `+8..+0x38`.
+    pub fn clear(&mut self) {
+        self.bytes[0x08..0x38].fill(0);
+    }
+}
+
+/// The record of class `0xBB0994` (the static `0x14E8730`, `0x50` bytes: the next static is `0x14E8780`): `+8` is the dirty byte.
+pub type Record50 = Record<0x50>;
+
+/// The tail `0x6F5260` and `0x6F5940` share: `true` when the sender clears its dirty byte. Two players or fewer leave it set;
+/// a chain without a net object counts as delivered; a busy net object leaves it set; otherwise `0x6BB060` decides.
+fn deliver_through_chain(host: &mut impl ChainHost, message: &ChainMessage) -> bool {
+    if host.player_count() <= 1 {
+        return false;
+    }
+    if !host.net_object_present() {
+        return true;
+    }
+    if host.net_object_busy() {
+        return false;
+    }
+    host.net_object_send(message)
+}
+
+impl Record50 {
+    /// `0x6F5260` (vtable `0xBB0994` slot `+0x18`): with `+8` set, sends type `4` carrying `+0x30..+0x50` through the net object chain
+    /// and clears `+8` when it is delivered.
+    pub fn send_chain(&mut self, host: &mut impl ChainHost) {
+        if self.u8_at(8) == 0 {
+            return;
+        }
+        let mut m = ChainMessage::new(4);
+        m.bytes[8..0x28].copy_from_slice(&self.bytes[0x30..0x50]);
+        if deliver_through_chain(host, &m) {
+            self.set_u8(8, 0);
+        }
+    }
+}
+
+impl Record08 {
+    /// `0x6F5940` (vtable `0xBB0974` slot `+0x18`): with `+4` set, sends type `3` carrying the byte at `+6` through the net object chain
+    /// and clears `+4` when it is delivered.
+    pub fn send_chain(&mut self, host: &mut impl ChainHost) {
+        if !self.dirty() {
+            return;
+        }
+        let mut m = ChainMessage::new(3);
+        m.bytes[8] = self.u8_at(6);
+        if deliver_through_chain(host, &m) {
+            self.set_u8(4, 0);
+        }
+    }
+
+    /// `0x4CA210` (vtable `0xBB07D4` and `0xBB0974` slots `+4` and `+8`): zeroes `+5` and `+6`.
+    pub fn clear(&mut self) {
+        self.set_u8(5, 0);
+        self.set_u8(6, 0);
+    }
+
+    /// `0x700290` (the element constructor of the array at manager `+0xF258`): `+4` = 0, vtable word [`VTABLE_08`].
+    pub fn construct(&mut self) {
+        self.construct_with(VTABLE_08);
+    }
+}
+
+impl Record28 {
+    /// `0x4C9F60` (vtable `0xBB07B4` slots `+4` and `+8`): zeroes `+8..+0x28`.
+    pub fn clear(&mut self) {
+        self.bytes[0x08..0x28].fill(0);
+    }
+
+    /// `0x700280` (the element constructor of the array at manager `+0xEC18`): `+4` = 0, vtable word [`VTABLE_28`].
+    pub fn construct(&mut self) {
+        self.construct_with(VTABLE_28);
+    }
+}
+
+impl Record18 {
+    /// `0x4C9FA0` (vtable `0xBB07F4` slots `+4` and `+8`): zeroes `+8..+0x18`.
+    pub fn clear(&mut self) {
+        self.bytes[0x08..0x18].fill(0);
+    }
+
+    /// `0x7002B0` (the element constructor of the array at manager `+0x11164`): `+4` = 0, vtable word [`VTABLE_18`].
+    pub fn construct(&mut self) {
+        self.construct_with(VTABLE_18);
+    }
+}
+
+impl Record10 {
+    /// `0x4CA010` (vtable `0xBB0834` slots `+4` and `+8`): zeroes the words `+8` and `+0xC`.
+    pub fn clear(&mut self) {
+        self.set_u32(8, 0);
+        self.set_u32(0xC, 0);
+    }
+}
+
+impl Record60 {
+    /// `0x4CA030` (vtable `0xBB0854` slots `+4` and `+8`): zeroes `+8..+0x34` and `+0x34..+0x60`.
+    pub fn clear(&mut self) {
+        self.bytes[0x08..0x34].fill(0);
+        self.bytes[0x34..0x60].fill(0);
+    }
+}
+
+impl Record78 {
+    /// `0x4CA0B0` (vtable `0xBB0874` slots `+4` and `+8`): zeroes `+8..+0x40` and `+0x40..+0x78`.
+    pub fn clear(&mut self) {
+        self.bytes[0x08..0x40].fill(0);
+        self.bytes[0x40..0x78].fill(0);
+    }
+
+    /// `0x7002A0` (the element constructor of the array at manager `+0xF364`): `+4` = 0, vtable word [`VTABLE_78`].
+    pub fn construct(&mut self) {
+        self.construct_with(VTABLE_78);
+    }
+}
+
+impl Record1D8 {
+    /// `0x700270` (the element constructor of the array at manager `+0x18`): `+4` = 0, vtable word [`VTABLE_1D8`].
+    pub fn construct(&mut self) {
+        self.construct_with(VTABLE_1D8);
+    }
+}
+
+impl<const N: usize> Record<N> {
+    /// The body every element constructor shares: the dirty byte `+4` = 0, then the vtable word at `+0`.
+    fn construct_with(&mut self, vtable: u32) {
+        self.set_u8(4, 0);
+        self.set_u32(0, vtable);
+    }
+}
+
+/// The vtable of the manager (`0x14E87E0 + 0`).
+pub const VTABLE_MANAGER: u32 = 0x00BD_1DB8;
+/// The second vtable word at manager `+0x14`.
+pub const VTABLE_MANAGER_2: u32 = 0x00BD_1DE8;
+/// The element vtables, by record size.
+pub const VTABLE_1D8: u32 = 0x00BB_0794;
+pub const VTABLE_28: u32 = 0x00BB_07B4;
+pub const VTABLE_08: u32 = 0x00BB_07D4;
+pub const VTABLE_3C: u32 = 0x00BB_0814;
+pub const VTABLE_10: u32 = 0x00BB_0834;
+pub const VTABLE_60: u32 = 0x00BB_0854;
+pub const VTABLE_78: u32 = 0x00BB_0874;
+pub const VTABLE_18: u32 = 0x00BB_07F4;
+
+/// The size of the manager static `0x14E87E0`: the slot word at `+0x11764` is its last.
+pub const MANAGER_SIZE: usize = 0x11768;
+
+/// The manager, `0x14E87E0` (vtable `0xBD1DB8`), laid out as the exe lays it out:
+/// `+0` vtable, `+4` flag byte, `+0x10` byte, `+0x14` second vtable word, `+0x18` 0x80 records of 0x1D8, `+0xEC18` 0x28 of 0x28,
+/// `+0xF258` 0xC of 8, the singletons `+0xF2B8` (0x3C), `+0xF2F4` (0x10), `+0xF304` (0x60), `+0xF364` 0x40 of 0x78,
+/// `+0x11164` 0x40 of 0x18, `+0x11764` the slot word (`~index` of the bit taken in the mask `[0x124AF14]`, 0 when none).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Manager {
+    /// `+0..+0x18`.
+    pub head: [u8; 0x18],
+    /// `+0x18`, 0x80 records.
+    pub r1d8: Vec<Record1D8>,
+    /// `+0xEC18`, 0x28 records.
+    pub r28: Vec<Record28>,
+    /// `+0xF258`, 0xC records.
+    pub r08: Vec<Record08>,
+    /// `+0xF2B8`.
+    pub r3c: Record3C,
+    /// `+0xF2F4`.
+    pub r10: Record10,
+    /// `+0xF304`.
+    pub r60: Record60,
+    /// `+0xF364`, 0x40 records.
+    pub r78: Vec<Record78>,
+    /// `+0x11164`, 0x40 records.
+    pub r18: Vec<Record18>,
+    /// `+0x11764`.
+    pub slot: u32,
+}
+
+impl Manager {
+    /// A manager of zero bytes (the static before `0x700180` runs).
+    pub fn zeroed() -> Manager {
+        Manager {
+            head: [0; 0x18],
+            r1d8: vec![Record1D8::zeroed(); 0x80],
+            r28: vec![Record28::zeroed(); 0x28],
+            r08: vec![Record08::zeroed(); 0xC],
+            r3c: Record3C::zeroed(),
+            r10: Record10::zeroed(),
+            r60: Record60::zeroed(),
+            r78: vec![Record78::zeroed(); 0x40],
+            r18: vec![Record18::zeroed(); 0x40],
+            slot: 0,
+        }
+    }
+
+    /// The manager of the exe's bytes `bytes` (`MANAGER_SIZE` of them); `None` for any other length.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Manager> {
+        if bytes.len() != MANAGER_SIZE {
+            return None;
+        }
+        let mut m = Manager::zeroed();
+        m.head.copy_from_slice(&bytes[0..0x18]);
+        for (i, r) in m.r1d8.iter_mut().enumerate() {
+            r.bytes.copy_from_slice(&bytes[0x18 + i * 0x1D8..0x18 + (i + 1) * 0x1D8]);
+        }
+        for (i, r) in m.r28.iter_mut().enumerate() {
+            r.bytes.copy_from_slice(&bytes[0xEC18 + i * 0x28..0xEC18 + (i + 1) * 0x28]);
+        }
+        for (i, r) in m.r08.iter_mut().enumerate() {
+            r.bytes.copy_from_slice(&bytes[0xF258 + i * 8..0xF258 + (i + 1) * 8]);
+        }
+        m.r3c.bytes.copy_from_slice(&bytes[0xF2B8..0xF2B8 + 0x3C]);
+        m.r10.bytes.copy_from_slice(&bytes[0xF2F4..0xF2F4 + 0x10]);
+        m.r60.bytes.copy_from_slice(&bytes[0xF304..0xF304 + 0x60]);
+        for (i, r) in m.r78.iter_mut().enumerate() {
+            r.bytes.copy_from_slice(&bytes[0xF364 + i * 0x78..0xF364 + (i + 1) * 0x78]);
+        }
+        for (i, r) in m.r18.iter_mut().enumerate() {
+            r.bytes.copy_from_slice(&bytes[0x11164 + i * 0x18..0x11164 + (i + 1) * 0x18]);
+        }
+        m.slot = u32::from_le_bytes([bytes[0x11764], bytes[0x11765], bytes[0x11766], bytes[0x11767]]);
+        Some(m)
+    }
+
+    /// The manager's `MANAGER_SIZE` bytes, as the exe holds them.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut b = Vec::with_capacity(MANAGER_SIZE);
+        b.extend_from_slice(&self.head);
+        for r in &self.r1d8 {
+            b.extend_from_slice(&r.bytes);
+        }
+        for r in &self.r28 {
+            b.extend_from_slice(&r.bytes);
+        }
+        for r in &self.r08 {
+            b.extend_from_slice(&r.bytes);
+        }
+        b.extend_from_slice(&self.r3c.bytes);
+        b.extend_from_slice(&self.r10.bytes);
+        b.extend_from_slice(&self.r60.bytes);
+        for r in &self.r78 {
+            b.extend_from_slice(&r.bytes);
+        }
+        for r in &self.r18 {
+            b.extend_from_slice(&r.bytes);
+        }
+        b.extend_from_slice(&self.slot.to_le_bytes());
+        b
+    }
+
+    /// `0x700180` (the constructor, `0x401860` once per array): the flag byte at `+4` loses its low two bits, `+0x10` = 0, the vtable
+    /// words `+0` and `+0x14` are set; each array's elements run their constructor; the singletons take `+4` = 0 and their vtable
+    /// word; the slot word `+0x11764` = 0.
+    pub fn construct(&mut self) {
+        self.head[4] &= 0xFC;
+        self.head[0x10] = 0;
+        self.head[0..4].copy_from_slice(&VTABLE_MANAGER.to_le_bytes());
+        self.head[0x14..0x18].copy_from_slice(&VTABLE_MANAGER_2.to_le_bytes());
+        for r in &mut self.r1d8 {
+            r.construct();
+        }
+        for r in &mut self.r28 {
+            r.construct();
+        }
+        for r in &mut self.r08 {
+            r.construct();
+        }
+        self.r3c.construct_with(VTABLE_3C);
+        self.r10.construct_with(VTABLE_10);
+        self.r60.construct_with(VTABLE_60);
+        for r in &mut self.r78 {
+            r.construct();
+        }
+        for r in &mut self.r18 {
+            r.construct();
+        }
+        self.slot = 0;
+    }
+
+    /// `0x700390` (vtable `0xBD1DB8` slot `+0x14`): runs the `+4` method of every element in the order 0x1D8, 0x28, 8 records, the
+    /// three singletons, 0x78, 0x18 records; then takes the lowest clear bit of `mask` (`[0x124AF14]`): sets it and stores `~index` in
+    /// the slot word, or stores 0 and leaves `mask` when all 32 bits are set.
+    pub fn init(&mut self, mask: &mut u32) {
+        for r in &mut self.r1d8 {
+            r.reset();
+        }
+        for r in &mut self.r28 {
+            r.clear();
+        }
+        for r in &mut self.r08 {
+            r.clear();
+        }
+        self.r3c.clear();
+        self.r10.clear();
+        self.r60.clear();
+        for r in &mut self.r78 {
+            r.clear();
+        }
+        for r in &mut self.r18 {
+            r.clear();
+        }
+        let mut index = 0u32;
+        let mut bit = 1u32;
+        while index < 0x20 {
+            if bit & *mask == 0 {
+                *mask |= bit;
+                self.slot = !index;
+                return;
+            }
+            index += 1;
+            bit = bit.wrapping_add(bit);
+        }
+        self.slot = 0;
+    }
+
+    /// `0x7004A0` (vtable `0xBD1DB8` slot `+0x18`): hands the slot word to `0x60CFC0`, stores 0 in it, then runs the `+8` method of
+    /// every element in the order 8, 0x28, 0x1D8 records, the three singletons, 0x78, 0x18 records.
+    pub fn teardown(&mut self, host: &mut impl ManagerHost) {
+        host.release_slot(self.slot);
+        self.slot = 0;
+        for r in &mut self.r08 {
+            r.clear();
+        }
+        for r in &mut self.r28 {
+            r.clear();
+        }
+        for r in &mut self.r1d8 {
+            r.reset();
+        }
+        self.r3c.clear();
+        self.r10.clear();
+        self.r60.clear();
+        for r in &mut self.r78 {
+            r.clear();
+        }
+        for r in &mut self.r18 {
+            r.clear();
         }
     }
 }
