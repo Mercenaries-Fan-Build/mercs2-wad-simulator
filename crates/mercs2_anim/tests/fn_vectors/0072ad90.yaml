@@ -1,0 +1,25 @@
+name: "FaceFX anim constructor, 0x72AD90 (FUN_0072ad90, port FxAnimObject::new)"
+function: 0x0072ad90
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Reads: eax = this (0x58 bytes, the exe's `new` result; filled 0xCD before the call so a word the exe leaves alone shows).
+# [0x17CF0E0] the null-name handle (0 or a handle whose count at [[handle]+4] the exe raises), [0xB9B664] = 1.0,
+# [0xBEAFA4] = 0.16f (0x3E23D70A), [0xBEB588] = 0.22f (0x3E6147AE): the bytes are in the image, none is poked.
+# Writes: +0 vtable 0xBD2674 then 0xBD24FC; +4 the null-name handle (count raised when non-zero, 0x72AD96..0x72ADA9); +8 0;
+# +0xC/+0x10/+0x14 0 (curve array: data, capacity, count); +0x18 0.0 (xorps, 0x72ADAD/0x72ADC2); +0x1C 1.0; +0x20 0.16; +0x24 0.22;
+# +0x28/+0x2C/+0x30 0 (bone-weight array); +0x34 byte 0 (the link flag); +0x38/+0x3C/+0x40 0 and +0x44/+0x48/+0x4C 0 (two FxStrings:
+# data, capacity, length); +0x50 0xFFFFFFFF; +0x54 0. Every word of the 0x58 bytes is written. Returns nothing (eax is the input).
+# Branch: handle == 0 skips the count (0x72ADA5 JZ): case 0; handle != 0 raises it: cases 1-3 (the handle block is the global's
+# own memory at 0x017CF100, poked below, so the increment reads and writes mapped bytes).
+poke:
+  - {address: 0x017CF100, bytes: "20f17c0100000000"}
+args:
+  - {name: self, kind: out, size: 0x58, reg: eax, fill: 0xCD}
+  - {name: handle, kind: global, address: 0x017CF0E0, size: 4}
+  - {name: node, kind: global, address: 0x017CF120, size: 8}
+capture: ["out:self", "out:node"]
+cases:
+  - {handle: "00000000"}
+  - {handle: "00f17c01"}
+  - {handle: "00f17c01", node: "0000000005000000"}
