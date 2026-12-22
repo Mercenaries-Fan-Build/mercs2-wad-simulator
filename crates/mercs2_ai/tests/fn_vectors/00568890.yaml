@@ -1,0 +1,24 @@
+# The weight of the first goal (PC v1.0, `0x00568890`), plain `ret`, register ECX = the goal stack (goals of 0x38 bytes from
+# +0, the count a u16 at +0x1E4). Reads before any write: the count (MOVSX at +0x1E4); with a count above 0 it returns
+# XMM0 = the float at +0x08 (the first goal's weight) unchanged. With a count of 0 or less it reads
+# `[ecx + count*0x38 - 0x30]`, a float outside the stack, subtracts [0xB929D8] and holds the result between 0 and
+# [0xB97EEC]: not reachable here (the buffer ends at +0 and the harness faults on it), so every row has a goal.
+# Writes nothing. Callers: 0x568D19 and 0x568D2B (in 0x568C30, each only with a count above 0).
+# Branches: count 1..4 (the return at 0x5688A0), any weight including NaN and infinities.
+function: 0x00568890
+name: fn_00568890
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - name: list
+    kind: in
+    reg: ecx
+    size: 0x1F0
+    fields:
+      - {name: count, offset: 0x1E4, kind: u16, min: 1, max: 4, edges: bounded}
+      - {name: w, offset: 0x08, kind: f32, min: -2.0, max: 20.0}
+capture: [xmm0_lo32]
+cases:
+  - {list: {count: 1, w: 0.05}}
+  - {list: {count: 4, w: "nan"}}
+generate: {seed: 71, count: 60}
