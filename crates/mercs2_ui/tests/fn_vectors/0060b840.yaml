@@ -1,0 +1,65 @@
+# fn_0060b840: the PDA map store's add, 0x60B840 (FUN_0060b840, 198 bytes, stdcall-shaped: `ret 0x1c`, seven stack arguments).
+# Read this session (ghidra_disassemble pc-v10 0x60B840..0x60B903, 0x60B430, 0x60CD90):
+#   [esp+4]  store    ebx: 0x17BB288 in the game; +0x000..+0x7FF record pointers, +0x800 count, +0x804 intern table
+#   [esp+8]  name     ebp: the blip's name (UTF-16, stored by pointer at record+8, freed by 0x84ACD0 when the store is full)
+#   [esp+0xC] texture the texture name, ASCII; hashed by 0x60D0F0 (intern) then looked up by the key probe 0x8242B0
+#   [esp+0x10] x, [esp+0x14] z, [esp+0x18] rotation (floats, through fld/fstp), [esp+0x1C] sticky (a byte stored at record+0x25)
+# Flow: table == 0 -> return (0x60B84B). count >= 0x200 -> 0x84ACD0(esi = name) and return (0x60B85A..0x60B871).
+# Else 0x60D0F0(table, texture) interns and answers the hash, 0x8242B0 probes keys table+0x180C (count 0x200) for it: a
+# negative answer takes the absent value [table+0x1008] (0 as the register 0x60CD90 leaves it), else values [table+0x100C+i*4].
+# Then 0x84AC20(0x28, 1) makes the record (a bump block here: zeroed, the first at 0x0C000000), 0x60B430 fills it (null record
+# when the allocation fails: not reached here), store[count] = record, count += 1.
+# Cases and the branch each reaches: table null (no_table), count 0x200 and 0x300 (full), count 0 / 1 / 0x1FF with a texture
+# (interned: found), the empty texture and a null texture pointer (hash 0: nothing interned, absent value), the five unhoverable
+# textures and a case-folded one, a hoverable one, NaN / infinite floats, sticky 0 and 1.
+function: 0x0060b840
+name: fn_0060b840
+convention: stdcall
+pops: 28
+fpu_cw: 0x027F
+poke: [{address: 0x024608B0, bytes: "00020000"}]
+slots: auto
+imports: auto
+libraries: [msvcr80.dll, ntdll.dll]
+stubs:
+  - {name: free_name, convention: cdecl, args: [{name: ptr, reg: esi}], returns: 0, at: 0x0084ACD0}
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+args:
+  - {name: store, kind: inout, size: 0x808, fields: [
+      {name: count, offset: 0x800, kind: int, min: 0, max: 0},
+      {name: table, offset: 0x804, kind: ptr, to: table}]}
+  - {name: name, kind: in, size: 16}
+  - {name: texture, kind: in, size: 16}
+  - {name: x, kind: f32}
+  - {name: z, kind: f32}
+  - {name: rotation, kind: f32}
+  - {name: sticky, kind: int, min: 0, max: 1}
+  - {name: table, kind: inout, size: 0x200C}
+capture: ["out:store", "out:table", "mem:0x0C000000:40", calls]
+cases:
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: 1.5, z: -2.5, rotation: 0.25, sticky: 1}
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: 0.0, z: 0.0, rotation: 0.0, sticky: 0}
+  - {store: {count: 1}, name: "42006c00690070003100000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: 100.0, z: 200.0, rotation: 3.0, sticky: 1}
+  - {store: {count: 0x1FF}, name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {store: {count: 0x200}, name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {store: {count: 0x300}, name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {store: {count: 0, table: 0}, name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 1}
+  - {store: {count: 5, table: 0}, name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 1}
+  # empty texture (first byte 0 -> hash 0, nothing interned, absent value) and a null texture pointer
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "00000000000000000000000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 1}
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: null, x: 1.0, z: 2.0, rotation: 3.0, sticky: 1}
+  # the five textures the hover never picks, and the same names in other case (the hash folds case)
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "706c61796572315f6d63000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "706c61796572325f6d63000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "6d61726b65725f6d6300000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "746172676574315f6d63000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "746172676574325f6d63000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "504c41594552315f4d43000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "4d61726b65725f4d4300000000000000", x: 1.0, z: 2.0, rotation: 3.0, sticky: 0}
+  # floats: infinities, quiet and signalling NaN, a denormal, minus zero
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: "inf", z: "-inf", rotation: "nan", sticky: 1}
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: "0x7F800001", z: "0xFFC00001", rotation: "0x00000001", sticky: 0}
+  - {store: {count: 0}, name: "61000000000000000000000000000000", texture: "69636f6e5f79656c6c6f775f6d630000", x: "-0", z: 3.4028235e38, rotation: -3.4028235e38, sticky: 1}
