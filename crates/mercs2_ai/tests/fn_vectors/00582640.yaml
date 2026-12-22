@@ -19,8 +19,8 @@ args:
   - {name: p, kind: dump, address: 0x05890000, size: 0xA000, fields: [{name: pool, offset: 0x9260, kind: ptr, to: q}]}
   - {name: q, kind: heap, size: 0x120, fields: [
       {name: blocks, offset: 0x100, kind: int, min: 0, max: 0, edges: none},
-      {name: esize, offset: 0x104, kind: int, min: 0x34, max: 0x34, edges: none},
-      {name: bsize, offset: 0x10C, kind: int, min: 0xD0, max: 0xD0, edges: none},
+      {name: esize, offset: 0x104, kind: int, min: 0x30, max: 0x30, edges: none},
+      {name: bsize, offset: 0x10C, kind: int, min: 0x3000, max: 0x3000, edges: none},
       {name: free, offset: 0x118, kind: ptr, to: n1}]}
   - {name: n1, kind: heap, size: 0x34, fields: [{name: next, offset: 0, kind: ptr, to: n2}, {name: junk, offset: 4, kind: int}, {name: f8, offset: 8, kind: int}, {name: f20, offset: 0x20, kind: int}, {name: f24, offset: 0x24, kind: int}, {name: f28, offset: 0x28, kind: int}, {name: f2c, offset: 0x2C, kind: int}]}
   - {name: n2, kind: heap, size: 0x34}
