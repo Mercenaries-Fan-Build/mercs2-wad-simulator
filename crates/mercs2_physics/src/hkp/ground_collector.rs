@@ -1,0 +1,436 @@
+//! The character's ground collector: the 0x1E0-byte object (vtable `0xBA8FA0`, destructor `0x424E70`)
+//! the human physics actor keeps twice, at actor `+0x430` (owner = the actor, `0x42596E`) and `+0x610`
+//! (owner 0, `0x42597B`), both built by `FUN_004255C0`, and that `FUN_00428380` builds on its stack (owner 0,
+//! `0x4283E6`) for one call of `0x9500F0`. It gathers the contacts under the character's feet: the points
+//! a cast gives it (`+0x10`, eight inline 0x30-byte points), and of them the one whose normal is most
+//! upright, with the surface that body stands for (`+0x1A8`) and the body's game object (`+0x1B4`).
+//!
+//! Layout (read from the constructor `0x424E00`, the reset `0x424ED0`, the ground record `0x425410`
+//! and the add `0x425510`): `+0x00` vtable `0xBA8FA0` (slot 0 `0x424E70`, slot `+4` `0x424F50`, slot `+8`
+//! `0x425510`), `+0x04` the early-out distance (float `[0xBEAB40]` = `0x7F7FFFEE`), `+0x10` the points'
+//! data pointer (`this + 0x20`), `+0x14` their count, `+0x18` the capacity word (`0x80000008`: eight
+//! inline, not owned), `+0x20..+0x1A0` the inline points, `+0x1A0` the owner, `+0x1A4` a count the slot
+//! `+4` function `0x424F50` adds one to, `+0x1A8` / `+0x1AA` the two surface words (`0xFFFF` / `0xFFFF`
+//! after a reset, `0xFFFF` / `0xEEEE` when the best contact's component refuses), `+0x1AC` / `+0x1AD`
+//! the two bytes of the property's second word, `+0x1B0` the component's id word, `+0x1B4` the game
+//! object, `+0x1B8` the largest `normal . up` seen (float, `[0xBEAA50]` = `0xFF7FFFFF` after a
+//! reset), `+0x1BC` and `+0x1C8` two more array headers (`0x80000000` capacity words), `+0x1D4`,
+//! `+0x1D8`, `+0x1DC` three floats the slot `+4` function adds into.
+
+use super::shape::Vec4;
+use super::sse::{add, mul};
+
+/// The vtable the constructor `0x424E00` stores at `+0x00` (`0x424E00` / `0x424E25`).
+pub const VTABLE: u32 = 0x00BA_8FA0;
+
+/// `float [0xBEAB40]`, the early-out distance the constructor stores at `+0x04`.
+pub const EARLY_OUT_DISTANCE: f32 = f32::from_bits(0x7F7F_FFEE);
+
+/// `float [0xBEAA50]`, the least `normal . up` a reset leaves at `+0x1B8`.
+pub const LEAST_DOT: f32 = f32::from_bits(0xFF7F_FFFF);
+
+/// The capacity word of the points array: eight points inline, the storage not the array's own.
+pub const POINTS_CAPACITY_WORD: u32 = 0x8000_0008;
+
+/// The capacity word of the two other arrays at `+0x1BC` and `+0x1C8` (empty, not owned).
+pub const EMPTY_CAPACITY_WORD: u32 = 0x8000_0000;
+
+/// The two surface words a reset leaves at `+0x1A8` and `+0x1AA` (`0x424EE2`, `0x424EE7`).
+pub const NO_SURFACE: [u16; 2] = [0xFFFF, 0xFFFF];
+
+/// The surface words `0x425410` stores when the component refuses (`0x4254C8`, `0x4254CF`).
+pub const REFUSED_SURFACE: [u16; 2] = [0xFFFF, 0xEEEE];
+
+/// One 0x30-byte point of the points array (an `hkpRootCdPoint`): the contact point's position and
+/// normal (the normal's w lane the distance or fraction), and the two bodies' collidable and shape key.
+/// `0x8CDBE0` makes it from a [`ContactRecord`]: the collidables are the roots of the records' two bodies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CollectorPoint {
+    /// `+0x00`: the position.
+    pub position: Vec4,
+    /// `+0x10`: the separating normal, its w lane the distance.
+    pub normal: Vec4,
+    /// `+0x20`: the root collidable of the first body.
+    pub root_a: u32,
+    /// `+0x24`: its shape key.
+    pub key_a: u32,
+    /// `+0x28`: the root collidable of the second body.
+    pub root_b: u32,
+    /// `+0x2C`: its shape key.
+    pub key_b: u32,
+}
+
+/// The 0x28-byte record `0x425510` builds and hands to slot `+4` (an `hkpCdPoint`): the contact's eight
+/// floats, then `+0x20` the first body and `+0x24` the second, as the event names them (`[event + 0x20]`
+/// and `[event + 0x28]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactRecord {
+    /// `+0x00`: the position.
+    pub position: Vec4,
+    /// `+0x10`: the separating normal.
+    pub normal: Vec4,
+    /// `+0x20`: the event's `+0x20` word.
+    pub body_a: u32,
+    /// `+0x24`: the event's `+0x28` word.
+    pub body_b: u32,
+}
+
+/// What `0x425410` reads of the game object under the best contact: the value of the body's property
+/// `0x2001` (`0x407BC0`: entry `+8`, the word `EDI` holds, and entry `+0xC`, the second word the function's
+/// two bytes at `+0x1AC` come from) and the component at `[object + 0x40]`. The port has no such object, so
+/// the caller names what the exe finds in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroundHit {
+    /// The property's value word (`EDI`), not 0.
+    pub object: u32,
+    /// The property's second word (`out[1]` of `0x407BC0`).
+    pub extra: u32,
+    /// `[object + 0x40]`; `None` for a null pointer.
+    pub component: Option<GroundComponent>,
+}
+
+/// The component at `[object + 0x40]`: its word at `+0x10` and what its virtual `+0xB8` answers (`al`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroundComponent {
+    /// `[component + 0x10]`.
+    pub id: u32,
+    /// `al` of `call [[component] + 0xB8]`.
+    pub accepts: bool,
+}
+
+/// An `hkArray` header the port holds as the exe's three words: `+0` data pointer, `+4` count, `+8`
+/// capacity word. The two at `+0x1BC` and `+0x1C8` have no reader here, so their elements are not modelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArrayHeader {
+    pub data: u32,
+    pub count: u32,
+    pub capacity_word: u32,
+}
+
+/// The ground collector, vtable `0xBA8FA0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroundCollector {
+    /// `+0x04`.
+    pub early_out_distance: f32,
+    /// `+0x10` (data), `+0x14` (count), `+0x18` (capacity word `0x80000008`): the points.
+    pub points: Vec<CollectorPoint>,
+    /// `+0x1A0`: the owner (the actor; 0 for the second and the stack collector).
+    pub owner: u32,
+    /// `+0x1A4`: the counter slot `+4` adds one to; a reset writes 0.
+    pub added: u32,
+    /// `+0x1A8`, `+0x1AA`: the surface words.
+    pub surface: [u16; 2],
+    /// `+0x1AC`: a reset writes 0, `0x425410` the low byte 0.
+    pub flag: u8,
+    /// `+0x1AD`: `0x425410` writes byte 1 of the property's second word. A reset writes the word at `+0x1AC`
+    /// from `dx`, whose high byte is the stack byte `[esp + 7]` of `0x424ED0` (`0x424F01`, `0x424F05`,
+    /// `0x424F1C`): not a value, so the port's reset leaves this byte as it was.
+    pub flag_high: u8,
+    /// `+0x1B0`: `[component + 0x10]`; a reset writes 0.
+    pub component_id: u32,
+    /// `+0x1B4`: the game object (the property's value word); a reset writes 0.
+    pub object: u32,
+    /// `+0x1B8`: the largest `normal . up` the points had.
+    pub top_dot: f32,
+    /// `+0x1BC`, `+0x1C0`, `+0x1C4`.
+    pub array_b: ArrayHeader,
+    /// `+0x1C8`, `+0x1CC`, `+0x1D0`.
+    pub array_c: ArrayHeader,
+    /// `+0x1D4`, `+0x1D8`, `+0x1DC`.
+    pub accum: [f32; 3],
+}
+
+impl GroundCollector {
+    /// The constructor `0x424E00` (`eax` = the collector, `edx` = the owner; no stack argument, plain `ret`):
+    /// the vtable, the early-out distance, an empty points array over its inline storage, the owner, the two
+    /// empty arrays at `+0x1BC` and `+0x1C8`, then the reset `0x424ED0` (a `jmp`).
+    pub fn new(owner: u32) -> GroundCollector {
+        let mut c = GroundCollector {
+            early_out_distance: EARLY_OUT_DISTANCE,
+            points: Vec::new(),
+            owner,
+            added: 0,
+            surface: [0, 0],
+            flag: 0,
+            flag_high: 0,
+            component_id: 0,
+            object: 0,
+            top_dot: LEAST_DOT,
+            array_b: ArrayHeader { data: 0, count: 0, capacity_word: EMPTY_CAPACITY_WORD },
+            array_c: ArrayHeader { data: 0, count: 0, capacity_word: EMPTY_CAPACITY_WORD },
+            accum: [0.0; 3],
+        };
+        c.reset();
+        c
+    }
+
+    /// The reset `0x424ED0` (`eax` = the collector, plain `ret`): the surface words to [`NO_SURFACE`], the least
+    /// dot, the `+0x1A4` counter, both extra counts, the flag byte, the component id and the object to 0, and
+    /// the three accumulated floats to 0.0. The points array and its count are not touched.
+    pub fn reset(&mut self) {
+        self.surface = NO_SURFACE;
+        self.top_dot = LEAST_DOT;
+        self.added = 0;
+        self.array_b.count = 0;
+        self.array_c.count = 0;
+        self.flag = 0;
+        self.component_id = 0;
+        self.object = 0;
+        self.accum = [0.0; 3];
+    }
+
+    /// The ground record `0x425410` (`eax` = the point, `edx` = its second collidable, `esi` = the
+    /// collector, `[esp+4]` = the point's `+0x2C` word, `ret 4`). `dot` is the normal's `(nz*0 + nx*0) + ny`
+    /// in SSE (`0x42541C`..`0x425437`; the exe's `up` is `(0, 1, 0)` and the products with its zeros keep a
+    /// NaN or an infinity), and it goes on only when the stored `top_dot` is not `>=` it (`comiss`, `jnc`:
+    /// less, or unordered). `hit` is what the exe reads from the body under the second collidable: `None` for
+    /// a null owner (`0x42545A`) or a property `0x2001` that is missing or has value 0 (`0x425473`); a hit
+    /// whose component is `None` stops at `0x42547E`. A component that accepts gives the surface words `0`
+    /// and `key >> 24`; one that refuses [`REFUSED_SURFACE`]. Either way `+0x1AC` / `+0x1AD` take `0` and
+    /// byte 1 of the property's second word, `top_dot` the dot, `component_id` and `object` their words.
+    pub fn record_ground(&mut self, normal: [f32; 3], key: u32, hit: Option<GroundHit>) {
+        let dot = add(add(mul(normal[2], 0.0), mul(normal[0], 0.0)), normal[1]);
+        // comiss held, dot ; jnc: not taken only when held < dot or the pair is unordered
+        let held_is_less = self.top_dot < dot;
+        let unordered = self.top_dot.is_nan() || dot.is_nan();
+        if !(held_is_less || unordered) {
+            return;
+        }
+        let Some(hit) = hit else { return };
+        let Some(component) = hit.component else { return };
+        self.surface = if component.accepts { [0, (key >> 24) as u16] } else { REFUSED_SURFACE };
+        self.flag = 0;
+        self.flag_high = (hit.extra >> 8) as u8;
+        self.top_dot = dot;
+        self.component_id = component.id;
+        self.object = hit.object;
+    }
+
+    /// The add `0x425510` (slot `+8`; `edi` = the 0x30-byte event, `ecx` = the collector, `ret 4`): the event's
+    /// eight contact floats and its `+0x20` / `+0x28` words become a [`ContactRecord`] that slot `+4` takes
+    /// (`contact_added`: the game's `0x424F50`, which the port has not got; it calls the base add `0x8CDBE0`
+    /// and so grows the points array), and when the points' count is higher after that call
+    /// the ground record runs on the event: its normal, its `+0x28` collidable (`ground` gives the body's
+    /// [`GroundHit`]) and its `+0x2C` word.
+    pub fn add_point(&mut self, event: &CollectorPoint, contact_added: impl FnOnce(&mut GroundCollector, &ContactRecord), ground: impl FnOnce(u32) -> Option<GroundHit>) {
+        let record = ContactRecord { position: event.position, normal: event.normal, body_a: event.root_a, body_b: event.root_b };
+        let before = self.points.len();
+        contact_added(self, &record);
+        if self.points.len() > before {
+            let hit = ground(event.root_b);
+            self.record_ground([event.normal[0], event.normal[1], event.normal[2]], event.key_b, hit);
+        }
+    }
+}
+
+/// The tests of the collector the infill job `proxy1` added: each runs the port against the vectors the exe's own bytes gave.
+#[cfg(test)]
+mod fn_vectors_proxy1 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn put(b: &mut [u8], off: usize, v: u32) {
+        b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    fn load(text: &'static str, function: &str) -> Vec<Case> {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+        }
+        v.cases
+    }
+
+    /// The collector as the exe's 0x1E0 bytes hold it (`data` is the value of the pointer at `+0x10`).
+    fn read(b: &[u8]) -> GroundCollector {
+        let f = |o: usize| f32::from_bits(word(b, o));
+        let points = (0..word(b, 0x14) as usize)
+            .map(|i| {
+                let o = 0x20 + 0x30 * i;
+                CollectorPoint {
+                    position: [f(o), f(o + 4), f(o + 8), f(o + 12)],
+                    normal: [f(o + 16), f(o + 20), f(o + 24), f(o + 28)],
+                    root_a: word(b, o + 32),
+                    key_a: word(b, o + 36),
+                    root_b: word(b, o + 40),
+                    key_b: word(b, o + 44),
+                }
+            })
+            .collect();
+        GroundCollector {
+            early_out_distance: f(4),
+            points,
+            owner: word(b, 0x1A0),
+            added: word(b, 0x1A4),
+            surface: [u16::from_le_bytes([b[0x1A8], b[0x1A9]]), u16::from_le_bytes([b[0x1AA], b[0x1AB]])],
+            flag: b[0x1AC],
+            flag_high: b[0x1AD],
+            component_id: word(b, 0x1B0),
+            object: word(b, 0x1B4),
+            top_dot: f(0x1B8),
+            array_b: ArrayHeader { data: word(b, 0x1BC), count: word(b, 0x1C0), capacity_word: word(b, 0x1C4) },
+            array_c: ArrayHeader { data: word(b, 0x1C8), count: word(b, 0x1CC), capacity_word: word(b, 0x1D0) },
+            accum: [f(0x1D4), f(0x1D8), f(0x1DC)],
+        }
+    }
+
+    /// Writes every field the exe's functions write onto `b` at the exe's offsets; `vtable` and `data` are the two words the port
+    /// has no object for: the vtable constant, and the exe's pointer to the inline points.
+    fn write(c: &GroundCollector, b: &mut [u8], data: u32) {
+        put(b, 0, VTABLE);
+        put(b, 4, c.early_out_distance.to_bits());
+        put(b, 0x10, data);
+        put(b, 0x14, c.points.len() as u32);
+        put(b, 0x18, POINTS_CAPACITY_WORD);
+        for (i, p) in c.points.iter().enumerate() {
+            let o = 0x20 + 0x30 * i;
+            for (k, v) in p.position.iter().chain(p.normal.iter()).enumerate() {
+                put(b, o + 4 * k, v.to_bits());
+            }
+            put(b, o + 32, p.root_a);
+            put(b, o + 36, p.key_a);
+            put(b, o + 40, p.root_b);
+            put(b, o + 44, p.key_b);
+        }
+        put(b, 0x1A0, c.owner);
+        put(b, 0x1A4, c.added);
+        b[0x1A8..0x1AA].copy_from_slice(&c.surface[0].to_le_bytes());
+        b[0x1AA..0x1AC].copy_from_slice(&c.surface[1].to_le_bytes());
+        b[0x1AC] = c.flag;
+        b[0x1AD] = c.flag_high;
+        put(b, 0x1B0, c.component_id);
+        put(b, 0x1B4, c.object);
+        put(b, 0x1B8, c.top_dot.to_bits());
+        put(b, 0x1BC, c.array_b.data);
+        put(b, 0x1C0, c.array_b.count);
+        put(b, 0x1C4, c.array_b.capacity_word);
+        put(b, 0x1C8, c.array_c.data);
+        put(b, 0x1CC, c.array_c.count);
+        put(b, 0x1D0, c.array_c.capacity_word);
+        for (k, v) in c.accum.iter().enumerate() {
+            put(b, 0x1D4 + 4 * k, v.to_bits());
+        }
+    }
+
+    /// Every word equals, but byte `+0x1AD`: the reset writes the word at `+0x1AC` from `dx`, whose high byte is an uninitialised
+    /// stack byte of `0x424ED0` (`0x424F01`, `0x424F05`, `0x424F1C`), not a value.
+    fn same(got: &[u8], want: &[u8], case: u32) {
+        assert_eq!(got.len(), 0x1E0);
+        let (mut g, mut w) = (got.to_vec(), want.to_vec());
+        g[0x1AD] = 0;
+        w[0x1AD] = 0;
+        for o in (0..0x1E0).step_by(4) {
+            assert_eq!(word(&g, o), word(&w, o), "case {case} word at {o:#x}");
+        }
+    }
+
+    /// `0x424E00` (`FUN_00424e00`), `GroundCollector::new`: every word of the 0x1E0 bytes the exe leaves equals the port's; the
+    /// words it does not write equal their input (the fill). The pointer at `+0x10` is the exe's own `this + 0x20`, which only
+    /// the exe's buffer address gives: it is checked to be 0x20 past a 0x10-aligned block.
+    #[test]
+    fn fn_00424e00_new() {
+        let mut owners = std::collections::BTreeSet::new();
+        for c in load(include_str!("../../tests/fn_vectors/00424e00.vec"), "0x00424e00") {
+            let owner = word(&c.inputs[1], 0);
+            let got = &c.outputs[0];
+            let data = word(got, 0x10);
+            assert_eq!(data.wrapping_sub(0x20) % 16, 0, "case {} points pointer {data:#x}", c.index);
+            let mut want = c.inputs[0].clone();
+            write(&GroundCollector::new(owner), &mut want, data);
+            same(got, &want_masked(&want, &c.inputs[0]), c.index);
+            owners.insert(owner);
+        }
+        assert!(owners.len() > 3);
+    }
+
+    /// The words the port has no field for stay as the exe's input: `+0x08`, `+0x0C`, `+0x1C` and the two bytes after `+0x1AD`.
+    fn want_masked(want: &[u8], input: &[u8]) -> Vec<u8> {
+        let mut w = want.to_vec();
+        for o in [0x08usize, 0x0C, 0x1C, 0x1AC] {
+            if o == 0x1AC {
+                w[0x1AE..0x1B0].copy_from_slice(&input[0x1AE..0x1B0]);
+            } else {
+                put(&mut w, o, word(input, o));
+            }
+        }
+        w
+    }
+
+    /// `0x424ED0` (`FUN_00424ed0`), `GroundCollector::reset`: every word of the block, the points array and its count included,
+    /// equals the port's after the reset of the same block read back from the input.
+    #[test]
+    fn fn_00424ed0_reset() {
+        for c in load(include_str!("../../tests/fn_vectors/00424ed0.vec"), "0x00424ed0") {
+            let input = &c.inputs[0];
+            let mut port = read(input);
+            port.reset();
+            let mut want = input.clone();
+            write(&port, &mut want, word(input, 0x10));
+            // the reset writes neither the vtable nor the points array's capacity word: they stay as the input has them
+            put(&mut want, 0, word(input, 0));
+            put(&mut want, 0x18, word(input, 0x18));
+            put(&mut want, 4, word(input, 4));
+            put(&mut want, 0x1BC, word(input, 0x1BC));
+            put(&mut want, 0x1C4, word(input, 0x1C4));
+            put(&mut want, 0x1C8, word(input, 0x1C8));
+            put(&mut want, 0x1D0, word(input, 0x1D0));
+            same(&c.outputs[0], &want, c.index);
+        }
+    }
+
+    /// What `0x407BC0` and the objects under the point's second collidable give, read from the vector's buffers: the property
+    /// array has three entries (the value of 0 and 2 is the object with the component, of 1 the all-zero object).
+    fn hit_of(coll: &[u8], props: &[u8], comp: &[u8]) -> Option<GroundHit> {
+        let count = word(coll, 0x98) as usize;
+        let k = (0..count.min(3)).find(|&k| word(props, 16 * k) == 0x2001)?;
+        let component = (k != 1).then(|| GroundComponent { id: word(comp, 0x10), accepts: word(comp, 0x3F8) & 0xFF != 0 });
+        Some(GroundHit { object: word(props, 16 * k + 8), extra: word(props, 16 * k + 12), component })
+    }
+
+    /// `0x425410` (`FUN_00425410`), `GroundCollector::record_ground`: every word of the 0x1E0-byte collector equals the port's
+    /// (the dot goes through the port's SSE helpers, so a NaN dot has the exe's bits).
+    #[test]
+    fn fn_00425410_record_ground() {
+        let (mut taken, mut skipped, mut accepted, mut refused, mut no_component, mut not_found, mut nan) = (0, 0, 0, 0, 0, 0, 0);
+        for c in load(include_str!("../../tests/fn_vectors/00425410.vec"), "0x00425410") {
+            let (rec, coll, col, key) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], word(&c.inputs[3], 0));
+            let mut port = read(col);
+            let before = port.clone();
+            let normal = [f32::from_bits(word(rec, 0x10)), f32::from_bits(word(rec, 0x14)), f32::from_bits(word(rec, 0x18))];
+            let hit = hit_of(coll, &c.inputs[4], &c.inputs[7]);
+            port.record_ground(normal, key, hit);
+            let mut want = col.clone();
+            write(&port, &mut want, word(col, 0x10));
+            for o in [0usize, 0x18] {
+                put(&mut want, o, word(col, o));
+            }
+            assert_eq!(c.outputs[0].len(), 0x1E0);
+            for o in (0..0x1E0).step_by(4) {
+                assert_eq!(word(&c.outputs[0], o), word(&want, o), "case {} word at {o:#x}", c.index);
+            }
+            if port == before {
+                skipped += 1;
+                not_found += usize::from(hit.is_none());
+            } else {
+                taken += 1;
+                match hit.and_then(|h| h.component) {
+                    Some(k) if k.accepts => accepted += 1,
+                    Some(_) => refused += 1,
+                    None => no_component += 1,
+                }
+            }
+            nan += usize::from(normal.iter().any(|v| v.is_nan()));
+        }
+        assert!(taken > 10 && skipped > 10 && accepted > 5 && refused > 0 && not_found > 0 && nan > 0, "taken {taken} skipped {skipped} accepted {accepted} refused {refused} no component {no_component} not found {not_found} nan {nan}");
+    }
+}
