@@ -1,0 +1,30 @@
+name: hkpEntity::setDeactivator with a NULL world, 0x8D52D0 (RigidBody::set_deactivator, entity.rs)
+function: 0x008d52d0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# The same function as 008d52d0.yaml, with the entity's world pointer [entity+8] = 0 (a body outside any world): the
+# Spatial path takes 0x8D531D and runs the stamp on (sel0, sel1, frame) = (0, 0, 0) after the counter is written.
+# The world pointer is a constant zero here because a `ptr` field can only hold a pool address (never NULL).
+args:
+  - name: e
+    kind: this
+    size: 0xE0
+    fill: 0x3C
+    fields:
+      - {name: uid, offset: 0xC0, kind: u8, min: 0, max: 255}
+      - {name: wz, offset: 8, kind: u32, min: 0, max: 0}
+      - {name: mcount, offset: 0xD9, kind: u8, min: 0, max: 255}
+      - {name: mframes0, offset: 0xDA, kind: u16, min: 0, max: 65535}
+      - {name: mframes1, offset: 0xDC, kind: u16, min: 0, max: 65535}
+  - name: d
+    kind: int
+    min: 0
+    max: 3
+capture: [this]
+cases:
+  # case 1: type 2 (Spatial), NULL world: the counter takes uid & 0xF (0xB), the stamp runs on (0, 0, 0).
+  - {e: {uid: 0xEB, mcount: 0, mframes0: 0xFFFF, mframes1: 0xFFFF}, d: 2}
+  # case 2: type 1 (Never) ignores the world.
+  - {e: {uid: 0x77, mcount: 3, mframes0: 0x1234, mframes1: 0x4321}, d: 1}
+generate: {seed: 12, count: 120, edges: true}
