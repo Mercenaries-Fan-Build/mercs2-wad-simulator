@@ -1,0 +1,39 @@
+# 0x0057A710: `jmp [0x0245EB9C]`, a SecuROM slot whose native body is 0x035C0000 in the dumps (slot census). The body, stdcall with one stack
+# argument (`ret 4`): ebx = the pair {A record, B record} (agent +0x2C4 / +0x2C8); esi = A, edi = B;
+#   call 0x57DEF0 (the link, run as it is: B's nodes go in front of A's), then B.first = 0, then, B being non-null, the release 0x57C750 (eax = B)
+#   and the free 0x84ACD0 (esi = B), then pair.B = 0.
+# 0x57C750 (a slot into the node pool's release) and 0x84ACD0 (the allocator's free) are recording stubs: their arguments are the evidence that the
+# nodes B handed over are not released with B (B.first is 0 when the release runs).
+# Reads: the pair, A's and B's records, the nodes as 0057def0.yaml says, [0x01175E28].
+# Branches and the cases that reach them: those of 0x57DEF0 (0057def0.yaml: the edges null each pointer); the body has no branch of its own but the null test of
+#   B at 0x35C0004 (`je 0x35C003B`): a null B reads [B] in the exe's body before the test (`mov edi,[ebx+4]` ... `mov eax,[ebx+4]; mov [eax],edi`), so B is
+#   never null here (both callers pass a pair whose +4 is non-null: 0x5588F0 checks `[ebx+0x2C8]`).
+# Thread: main (0x027F).
+function: 0x0057a710
+name: fn_0057a710
+convention: stdcall
+fpu_cw: 0x027F
+slots: auto
+stubs:
+  - name: release
+    convention: cdecl
+    args: [{name: rec, reg: eax, bytes: 8}]
+    returns: 0
+    at: 0x0057C750
+  - name: free
+    convention: cdecl
+    args: [{name: obj, reg: esi}]
+    returns: 0
+    at: 0x0084ACD0
+args:
+  - {name: pair, kind: inout, size: 8, fields: [{name: a, offset: 0, kind: ptr, to: rec_a}, {name: b, offset: 4, kind: ptr, to: rec_b}]}
+  - {name: rec_a, kind: heap, size: 0x10, fields: [{name: first, offset: 0, kind: ptr, to: a0}, {name: last, offset: 4, kind: int, default: 0}]}
+  - {name: rec_b, kind: heap, size: 0x10, fields: [{name: first, offset: 0, kind: ptr, to: b0}, {name: last, offset: 4, kind: ptr, to: b1}]}
+  - {name: a0, kind: heap, size: 0x60, fields: [{name: f2c, offset: 44, kind: int, default: 0}, {name: f50, offset: 80, kind: int, default: 0}]}
+  - {name: b1, kind: heap, size: 0x60, fields: [{name: f2c, offset: 44, kind: int, default: 0}, {name: f50, offset: 80, kind: int, default: 0}]}
+  - {name: b0, kind: heap, size: 0x60, fields: [{name: f2c, offset: 44, kind: int, default: 0}, {name: f50, offset: 80, kind: int, default: 0}]}
+  - {name: stamp, kind: global, address: 0x01175E28, size: 4, fields: [{name: v, offset: 0, kind: int, default: 0}]}
+capture: ["out:pair", "out:rec_a", "out:rec_b", "out:a0", "out:b1", "out:b0", calls]
+cases:
+  - {}
+generate: {seed: 11, count: 100, edges: true}
