@@ -9,10 +9,33 @@
 //! `b.stub(..)` for a deliberate faithful no-op), then `b.install_global("Sys")`. Nothing else in
 //! the crate changes — the coverage harness (see `super`) picks up the delta automatically.
 
-use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Value};
+use mercs2_luac::rt::{Lua, MultiValue, Result as LuaResult, Table, Value};
 
 use super::{Installed, NsBuilder, Required};
 use crate::{Guid, SharedHost};
+
+/// A stamp's tick word into its table. The VM's number is an f32, which keeps 24 bits: slot 1 holds the word as the stamp's
+/// readers of [`super::TimeStamp`] see it, and slots 3 and 4 hold its two 16-bit halves, which are exact.
+fn set_stamp_ticks(t: &Table, ticks: u32) -> LuaResult<()> {
+    t.raw_set(1, f64::from(ticks))?;
+    t.raw_set(3, f64::from(ticks >> 16))?;
+    t.raw_set(4, f64::from(ticks & 0xFFFF))
+}
+
+/// The stamp's tick word as `0x5E5830` reads it from the 8-byte userdata: exact from the halves, else `approx`.
+fn stamp_ticks(t: &Table, approx: u32) -> u32 {
+    match (t.raw_get::<Option<f64>>(3), t.raw_get::<Option<f64>>(4)) {
+        (Ok(Some(hi)), Ok(Some(lo))) => ((hi as u32) << 16) | lo as u32,
+        _ => approx,
+    }
+}
+
+/// `0x5E5780` / `0x5E57B0`: a stamp of `ticks` on the main or real counter.
+fn new_stamp(lua: &Lua, ticks: u32, real: bool) -> LuaResult<Table> {
+    let t = super::TimeStamp { ticks, real }.into_table(lua)?;
+    set_stamp_ticks(&t, ticks)?;
+    Ok(t)
+}
 
 /// Stable coverage key (unique per luaL_Reg table; two tables may share a Lua global).
 pub const NAMESPACE: &str = "Sys";
@@ -172,9 +195,9 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // `0x5E5740`: `[0xDCBAE8]` less its base `[0xDCBAF4]` (0 from the static initializer, `0xA78225`).
     b.real("RealTime", lua.create_function(move |_, ()| Ok(seconds(c.real_ticks() as i32)))?)?;
     let c = clock.clone();
-    b.real("MainTimeStamp", lua.create_function(move |lua, ()| super::TimeStamp { ticks: c.main_ticks(), real: false }.into_table(lua))?)?;
+    b.real("MainTimeStamp", lua.create_function(move |lua, ()| new_stamp(lua, c.main_ticks(), false))?)?;
     let c = clock.clone();
-    b.real("RealTimeStamp", lua.create_function(move |lua, ()| super::TimeStamp { ticks: c.real_ticks(), real: true }.into_table(lua))?)?;
+    b.real("RealTimeStamp", lua.create_function(move |lua, ()| new_stamp(lua, c.real_ticks(), true))?)?;
     let c = clock.clone();
     let counter = move |real: bool| if real { c.real_ticks() } else { c.main_ticks() };
     let mark = counter.clone();
@@ -182,7 +205,7 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
         "TimeStampMark",
         lua.create_function(move |_, ts: Value| {
             if let Some((t, s)) = super::TimeStamp::of(&ts) {
-                t.raw_set(1, f64::from(mark(s.real)))?;
+                set_stamp_ticks(&t, mark(s.real))?;
             }
             Ok(())
         })?,
@@ -205,7 +228,11 @@ pub fn install(lua: &Lua, host: &SharedHost) -> LuaResult<Installed> {
     // A value that is not a stamp answers nothing (`0x5E5830` returns 0 values), which Lua reads as nil.
     b.real(
         "TimeStampGetElapsed",
-        lua.create_function(move |_, ts: Value| Ok(super::TimeStamp::of(&ts).map(|(_, s)| seconds(counter(s.real).wrapping_sub(s.ticks) as i32))))?,
+        lua.create_function(move |_, ts: Value| {
+            let Some((t, s)) = super::TimeStamp::of(&ts) else { return Ok(MultiValue::new()) };
+            let ticks = stamp_ticks(&t, s.ticks);
+            Ok(MultiValue::from_vec(vec![Value::Number(seconds(counter(s.real).wrapping_sub(ticks) as i32) as f32)]))
+        })?,
     )?;
     b.real("DiffTime", lua.create_function(|_, (a, b): (f64, f64)| Ok(a - b))?)?;
     // `Time`/`Date` are whole seconds of the same game clock, not seconds since the Unix epoch: no
