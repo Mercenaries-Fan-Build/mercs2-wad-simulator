@@ -1715,6 +1715,7 @@ mod fn_vectors_i1_audio {
         let (mut counts, mut flags, mut gates) = ([0usize; 5], [0usize; 2], [0usize; 2]);
         for c in &v.cases {
             let count = word(&c.inputs[2], 0) as i32;
+            assert!(count <= 4096, "case {}: {count} states would size the machine", c.index);
             let flag = c.inputs[1][0] != 0;
             let mut m = MusicStateMachine::new();
             for i in 0..count.max(0) {
@@ -1745,6 +1746,7 @@ mod fn_vectors_i1_audio {
         let (mut counts, mut flags, mut gates) = ([0usize; 5], [0usize; 2], [0usize; 2]);
         for c in &v.cases {
             let count = word(&c.inputs[2], 0) as i32;
+            assert!(count <= 4096, "case {}: {count} states would size the machine", c.index);
             let flag = c.inputs[1][0] != 0;
             let mut m = MusicStateMachine::new();
             for i in 0..count.max(0) {
