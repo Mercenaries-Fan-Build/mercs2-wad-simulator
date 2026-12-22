@@ -1,0 +1,57 @@
+# 0x004FB090: the pad record's held, pressed and released bits (bit i = pad byte i above 0x80, i < 0x1A),
+# with the menu flag byte [esi+0x1A] and two globals. Draft: mercs2_probe fn-spec 0x004fb090 (182 cases, 81/81
+# instructions reached); the spec below is signed by the lane porter from the instructions (disassembly, 2026-12-22).
+#
+# Caller: FUN_004FB270 at 0x4FB503 (UNCONDITIONAL_CALL, xrefs_to). ESI is the player's input record
+# (player+0x38, crates/mercs2_vehicle/src/controls.rs:4).
+#
+# Read before written:
+#  - pad bytes [esi+0 .. esi+0x19]: the loop reads them two at a time, EDI = 0, 2 .. 0x18 (0x4FB0A0, 0x4FB0B8, 0x4FB0D5).
+#  - [esi+0x28] (previous held, low word) and [esi+0x2C] (high word): read at 0x4FB0DA/0x4FB0DD. Written by this
+#    function: [esi+0x28] = EBX (held, low) at 0x4FB108 and [esi+0x2C] = EBP (held, high, always 0) at 0x4FB10B, so
+#    after one call the high word is 0 in game.
+#  - [0x014A3830] (byte): written by FUN_004FB270 at 0x4FB287 and 0x4FB4F1, read at 0x4FB10E into [esi+0x1A].
+#  - [0x014A3818] (dword) and [0x014A381C] (byte): written only by this function (0x4FB13D, 0x4FB150, 0x4FB165, 0x4FB17E
+#    and the 0x4FB130 store of 1 into 0x014A381C); the spec gives them as inputs.
+#  - [0x00ED3B1C] (pointer): written at 0x4C02BD in FUN_004C00E0; read at 0x4FB137. The spec pokes it to a block at
+#    0x014A2860 (the dump's value); the block's dword at +0x3B4 (address 0x014A2C14) is read at 0x4FB147 (cmp -1).
+#
+# Written: the pressed, held and released 64-bit words at [esi+0x20], [esi+0x28], [esi+0x30] (low and high halves),
+# [esi+0x1A], the dword 0x014A3818 and the byte 0x014A381C.
+#
+# Branches (the exe's, by address):
+#  - 0x4FB0A0 / 0x4FB0B8: pad byte above 0x80 (the held bit); taken by pad bytes 0x81 and 0x80 edges.
+#  - 0x4FB0D8: the loop; 0x4FB0E8..0x4FB0FC: pressed and released words.
+#  - 0x4FB116 (JA on [esi+0x24]) and 0x4FB120 (JA on EBP): test the HIGH word. The high word of the held bits is
+#    always 0 (EBP is only OR-ed with 1<<i for i < 26, and its CALL 0xA74B40 gets EDX = 0), so pressed-high is 0 and
+#    the JA at 0x4FB116 is never taken; JA at 0x4FB120 is never taken either. Those two branches are unreachable.
+#  - 0x4FB118 (cmp pressed-low, 0) and 0x4FB11E..0x4FB125 (cmp held-low, 1): reached by the cases below.
+#  - 0x4FB127..0x4FB15E: the menu flag path (g_014a3830 nonzero or zero); 0x4FB147 / 0x4FB14E: the +0x3B4 global
+#    (-1 falls through to 0x4FB15A; any other value sets 0x014A3818 to 2). Both sides reached by the cases below.
+#  - 0x4FB173..0x4FB189: the path with g_014a381c zero.
+#
+# Convention: cdecl, no stack arguments (RET only). ESI is the only register argument.
+convention: cdecl
+function: 0x004fb090
+name: fn_004fb090
+fpu_cw: 0x027F
+poke: [{address: 0x00ed3b1c, bytes: "60284a01"}]
+args:
+  - {name: esi, kind: inout, size: 0x40, reg: esi, fields: [{name: f0, offset: 0, kind: u8, default: 0}, {name: f1, offset: 1, kind: u8, default: 0}, {name: f2, offset: 2, kind: u8, default: 0}, {name: f3, offset: 3, kind: u8, default: 0}, {name: f4, offset: 4, kind: u8, default: 0}, {name: f5, offset: 5, kind: u8, default: 0}, {name: f6, offset: 6, kind: u8, default: 0}, {name: f7, offset: 7, kind: u8, default: 0}, {name: f8, offset: 8, kind: u8, default: 0}, {name: f9, offset: 9, kind: u8, default: 0}, {name: fa, offset: 10, kind: u8, default: 0}, {name: fb, offset: 11, kind: u8, default: 0}, {name: fc, offset: 12, kind: u8, default: 0}, {name: fd, offset: 13, kind: u8, default: 0}, {name: fe, offset: 14, kind: u8, default: 0}, {name: ff, offset: 15, kind: u8, default: 0}, {name: f10, offset: 16, kind: u8, default: 0}, {name: f11, offset: 17, kind: u8, default: 0}, {name: f12, offset: 18, kind: u8, default: 0}, {name: f13, offset: 19, kind: u8, default: 0}, {name: f14, offset: 20, kind: u8, default: 0}, {name: f15, offset: 21, kind: u8, default: 0}, {name: f16, offset: 22, kind: u8, default: 0}, {name: f17, offset: 23, kind: u8, default: 0}, {name: f18, offset: 24, kind: u8, default: 0}, {name: f19, offset: 25, kind: u8, default: 0}, {name: f28, offset: 40, kind: int, default: 0}, {name: f2c, offset: 44, kind: int, default: 0}]}
+  - {name: g_014a3818, kind: global, address: 0x014a3818, size: 5}
+  - {name: g_014a3830, kind: global, address: 0x014a3830, size: 1}
+  - {name: g_014a2c14, kind: global, address: 0x014a2c14, size: 4}
+capture: [eax, edx, "out:esi", "mem:0x014a3818:5"]
+cases:
+  - {}
+  - {esi: {f0: 129}}
+  - {esi: {f1: 129}}
+  - {esi: {f0: 128}}
+  - {esi: {f0: 255, f19: 255}}
+  - {esi: {f19: 129, f28: 4294967295}}
+  - {g_014a3818: "ffffffffff"}
+  - {g_014a3830: "01", esi: {f1: 129}}
+  - {g_014a2c14: "ffffffff"}
+  - {g_014a2c14: "ffffffff", g_014a3830: "01", esi: {f0: 129, f19: 200}}
+  - {g_014a2c14: "00000001", esi: {f0: 129}}
+generate: {seed: 1, count: 60, edges: true}
