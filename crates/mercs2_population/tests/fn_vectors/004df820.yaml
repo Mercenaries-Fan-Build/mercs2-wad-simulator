@@ -1,0 +1,47 @@
+name: route list add_entry, FUN_004DF820 (edi = the list; road, from, to, depth byte, heading word, direction byte; ret 0x18)
+function: 0x004df820
+convention: stdcall
+pops: 24
+fpu_cw: 0x027F
+# The list object at edi (0x1218 bytes): +0 the entry count (word; `ADD [EDI],1` on an insert, `CMP [EDI],0x80` refuses at 128);
+#   entry i at +0x10+16i (i = 0..count-1): from f32 at +0, to f32 at +4, road dword at +8, the byte at +0xC (depth, from the
+#   stack's 0x14 slot), the byte at +0xD (direction, the stack's 0x1C slot), the word at +0xE (heading, the stack's 0x18 slot).
+#   The visited table: keys at +0xE18+4s (`0x008242B0` probes them, 0x100 slots, the hash is key mod 0x100, key 0 = empty),
+#   values at +0xA18+4s (the entry's address, `MOV ESI,[EBX+EAX*4+8]` with EBX = edi+0xA10). An insert (`0x632250`) puts the key
+#   at its free slot and the address of the new entry (edi + 16(count+1)) as the value.
+# The sentinel: entry 0 carries road 0xFFFFFF01, and its key sits in slot 1 (keys +0xE1C) with its address (a `ptr` to the list's
+#   +0x10) as the value (+0xA1C). That makes every row start with one known entry and gives the test the list's base address
+#   (base = the sentinel's value - 0x10). Every other slot is empty. The sentinel road is never a generated road.
+# Reads: the stack's six arguments and edi. Code (0x4DF820..0x4DF8DF): AL = 0 when |from - to| < 1e-4 is false (`ANDPS` with
+#   0x7FFFFFFF, `COMISS` with 0xB977F8); a road the table holds (0x008242B0 on the key at +0xE18, EAX = slot, `JL` when absent)
+#   is rewritten in its entry (0x4DF874 COMISS from vs the entry's from, `JBE` writes; `JA` refuses); a new road refuses at
+#   count >= 0x80 (`CMP EAX,0x80; JGE`), else count + 1, the entry at count+1 written (`0x4DF8B0..0x4DF8C9`: from, to, road,
+#   depth byte, direction byte, heading word), the key and value inserted (`0x632250`). AL = 1 on every write. Ret 0x18.
+# Writes: the list (count, the entry, the visited key and value), AL. Branches: the gap refusal (from == to, from - to 1e-4, a
+#   NaN gap), the held road (from <= held from: rewrite; from > held: refuse), a new road below 0x80 and at 0x80 (refuse).
+args:
+  - {name: list, kind: this, size: 4632, reg: edi, fields: [
+      {name: count, offset: 0, kind: int, min: 1, max: 128, default: 1, edges: bounded},
+      {name: road0, offset: 24, kind: int, min: -255, max: -255, default: -255, edges: bounded},
+      {name: from0, offset: 16, kind: f32, min: -2, max: 2, default: 0},
+      {name: to0, offset: 20, kind: f32, min: -2, max: 2, default: 0},
+      {name: skey, offset: 3612, kind: int, min: -255, max: -255, default: -255, edges: bounded},
+      {name: sval, offset: 2588, kind: ptr, to: list, at: 16, edges: none},
+      {name: tcount, offset: 2576, kind: int, min: 1, max: 1, default: 1, edges: bounded}]}
+  - {name: road, kind: int, default: 0}
+  - {name: from, kind: f32, min: -2, max: 2, default: 0}
+  - {name: to, kind: f32, min: -2, max: 2, default: 0}
+  - {name: depth, kind: int, min: 0, max: 255, default: 0}
+  - {name: heading, kind: int, min: 0, max: 65535, default: 0}
+  - {name: direction, kind: int, min: 0, max: 255, default: 0}
+capture: [eax, this]
+cases:
+  - {road: 33, from: 1.0, to: 2.0, depth: 1, heading: 90, direction: 1}
+  - {road: 33, from: 0.0, to: 0.0, depth: 1, heading: 90, direction: 1}
+  - {road: 33, from: 1.0, to: 1.00001, depth: 1, heading: 90, direction: 1}
+  - {road: 4294967041, from: -1.0, to: 5.0, depth: 2, heading: 7, direction: 0}
+  - {road: 4294967041, from: 0.5, to: 0.25, depth: 2, heading: 7, direction: 0}
+  - {road: 4294967041, from: -1.5, to: 0.5, depth: 3, heading: 8, direction: 1, list: {count: 128}}
+  - {road: 77, from: 3.0, to: 0.0, depth: 4, heading: 0, direction: 255, list: {count: 128}}
+  - {road: 77, from: 3.0, to: 0.0, depth: 4, heading: 0, direction: 255, list: {count: 127}}
+generate: {seed: 53, count: 24, edges: false}
