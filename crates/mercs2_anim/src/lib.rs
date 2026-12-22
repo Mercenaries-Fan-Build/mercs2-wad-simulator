@@ -50,6 +50,7 @@ pub mod bone_controllers;
 pub mod civ;
 pub mod controller;
 pub mod facefx;
+pub mod facefx_actor;
 pub mod foot_placement;
 pub mod foot_select;
 pub mod graph;
