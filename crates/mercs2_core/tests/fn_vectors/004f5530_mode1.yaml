@@ -13,6 +13,8 @@ fpu_cw: 0x027F
 # case; the rows with no controller (null there) are 004f5530_mode1_new.yaml. The first row of every run through the slot
 # 0x4F5DD0 ends `fault` at 0x024F02DA (the handover); `0x4F5960` (the teardown, a VM entry) runs from the image, and writes nothing.
 # `0x6CECF0` is replaced by the identity on the steps as in 004f5530.yaml.
+# Flag bytes: the controller's strict byte takes every edge value; the ring's full byte is bounded to 0 and 1 (every writer in
+# the exe stores 0 or 1: 0x4F5C1A, 0x4F4C4F, 0x4F4C6C), and the `[framerate]` flag bytes are the port's bools (FrameRate).
 imports: auto
 libraries: [msvcr80.dll]
 slots: auto
@@ -31,7 +33,7 @@ args:
       {name: mb, offset: 0x10, kind: f32, min: 0, max: 0.05, edges: none, default: 0.001},
       {name: wf, offset: 0x14, kind: f32, min: 0, max: 200, edges: none, default: 60},
       {name: wm, offset: 0x18, kind: f32, min: 0, max: 200, edges: none, default: 0},
-      {name: strict, offset: 0x1c, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: strict, offset: 0x1c, kind: u8, min: 0, max: 1},
       {name: head, offset: 0x28, kind: int, min: 0, max: 15, edges: bounded},
       {name: tail, offset: 0x2c, kind: int, min: 0, max: 15, edges: bounded},
       {name: full, offset: 0x34, kind: u8, min: 0, max: 1, edges: bounded},
@@ -72,6 +74,10 @@ args:
   - {name: r6c, kind: global, address: 0x00D1EA6C, size: 4, fields: [{name: v, offset: 0, kind: f32, min: 0, max: 100, default: 9.0, edges: none}]}
 capture: ["out:timer", "out:ctl", "mem:0x01175D2A:2", "mem:0x01175D38:4", "mem:0x00D1E63C:4", "mem:0x00D1EA6C:4", "mem:0x00DFDC98:4"]
 cases:
+  # Rows 0 and 1 are the two the harness spends resolving the VM's own slots (the handover); they are not compared. Every
+  # case below them is.
+  - {real_dt: 0.0111}
+  - {real_dt: 0.0112}
   - {}
   - {real_dt: 0.05}
   - {cfg: {smin: 2, smax: 2}}
