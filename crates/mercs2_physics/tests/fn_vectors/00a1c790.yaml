@@ -1,0 +1,20 @@
+name: "joint header record, opcode 1, 0xA1C790"
+function: 0x00a1c790
+convention: cdecl
+fpu_cw: 0x027F
+# Main thread: the physics step runs there at 0x027F (handoff/parity/lanes/i1/READ_PHYSICS_THREAD.md points 1-2).
+# Reads: arg1 q (dwords +0x48, +0x50, +0x54), arg2 the cursor, arg3 a word stored at +8, arg4 whose low byte is byte 1; the
+#   float already at *cursor. Writes: 16 bytes at *cursor, *cursor += 0x10. Globals: [0xBEAA68]. No branch, no call.
+args:
+  - {name: q, kind: in, size: 0x60, fields: [{name: f48, offset: 72, kind: int}, {name: f50, offset: 80, kind: int}, {name: f54, offset: 84, kind: int}]}
+  - {name: cursor, kind: inout, size: 0x10, fields: [{name: f0, offset: 0, kind: ptr, to: rows}]}
+  - {name: runtime, kind: int}
+  - {name: stride, kind: int}
+  - {name: rows, kind: heap, size: 0x20, fields: [{name: first, offset: 0, kind: f32, min: -100, max: 100}]}
+poke: [{address: 0x00beaa68, bytes: "000000000000803e"}]
+capture: ["out:cursor", "out:rows"]
+cases:
+  - {rows: {first: "0x7FC00001"}, runtime: 1, stride: 8, q: {f48: 2, f50: 3, f54: 4}}
+  - {rows: {first: "0x7F800000"}, runtime: -1, stride: 0x1234, q: {f48: -1, f50: 0x12345, f54: 0x54321}}
+  - {rows: {first: "0x7FA00000"}, runtime: 0, stride: 0, q: {f48: 0, f50: 0, f54: 0}}
+generate: {seed: 18, count: 60, edges: true}
