@@ -142,6 +142,9 @@ impl DecalDef {
     /// per-category to be plausible, NOT recovered retail values — [`DecalTable::load_resident_block`]
     /// overwrites them from a live capture. The category *set* and the size>tire, permanent-shadow
     /// *shape* are recovered (§1/§4); the scalars are the confirm-live remainder.
+    ///
+    /// This is not `0x004CB1F0`: that function looks a resource up by key in the type class's slot table and reads no row
+    /// ([`DecalTypeClass::resolve`]).
     pub fn for_category(ty: DecalType) -> Self {
         // (size_m, lifetime_s, super) per recovered category. Permanent = lifetime <= 0.
         let (size, lifetime, sup) = match ty {
@@ -318,6 +321,90 @@ pub fn hash_probe(keys: &[u32], size: u32, key: u32) -> Option<usize> {
         }
     }
     None
+}
+
+/// `[0x00BAA740]`: the vtable the decaltable resource carries after `0x0045DB00` (`0x0045DB32`).
+pub const DECALTABLE_RESOURCE_VTABLE: u32 = 0x00BA_A740;
+/// `[0x00BAA668]`: the base class's vtable `0x0045DB00` writes first (`0x0045DB00`); the object leaves it as
+/// [`DECALTABLE_RESOURCE_VTABLE`].
+pub const DECALTABLE_RESOURCE_BASE_VTABLE: u32 = 0x00BA_A668;
+/// The decaltable resource's size: `0x004CB1C2` allocates this many bytes.
+pub const DECALTABLE_RESOURCE_SIZE: usize = 0x50;
+/// `0x0045DB20`: the bits `0x0045DB00` sets in the flags word `+0x16`, beside the two it keeps from the new block's
+/// own word ([`DECALTABLE_RESOURCE_KEPT_FLAGS`]).
+pub const DECALTABLE_RESOURCE_FLAGS: u16 = 0x1918;
+/// `0x0045DB1B`: the bits of the new block's `+0x16` word `0x0045DB00` keeps.
+pub const DECALTABLE_RESOURCE_KEPT_FLAGS: u16 = 0x0600;
+
+/// The decaltable resource, the `0x50`-byte object `0x004CB1C0` makes and `0x0045DB00` initialises: the asset key, the
+/// flags word and the slots its other virtual methods fill (all zero here). Every field not named is zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecalTableResource {
+    /// `+0x04`, `+0x08`: the two words of the key the resource was asked for (`[ecx]`, `[ecx+4]`, `0x0045DB06`..`0x0045DB0E`).
+    pub key: [u32; 2],
+    /// `+0x16`: `old & 0x600 | 0x1918`; [`DecalTypeClass::resolve`] ORs [`DECALTABLE_RESIDENT_FLAG`] in.
+    pub flags: u16,
+}
+
+impl DecalTableResource {
+    /// `0x0045DB00(this = EAX, key = ECX)`: `old_flags` is the word at `+0x16` of the block it was given (the block's
+    /// own allocator state, the only input of the object besides `key`).
+    pub fn new(key: [u32; 2], old_flags: u16) -> Self {
+        DecalTableResource { key, flags: (old_flags & DECALTABLE_RESOURCE_KEPT_FLAGS) | DECALTABLE_RESOURCE_FLAGS }
+    }
+
+    /// `0x004CB1C0(key)`, the type class's create slot (vtable `0x00BB0E90`): the block `0x0084AC20(0x50, 1)` hands out,
+    /// initialised by [`DecalTableResource::new`]. The exe also stores the object's address in `[0x01175984]` (`0x0045DB62`):
+    /// the caller holds the object here. The block's allocation failure (`0x004CB1E0`, answer 0) is the allocator's, which Rust
+    /// does not have.
+    pub fn create(key: [u32; 2], old_flags: u16) -> Self {
+        DecalTableResource::new(key, old_flags)
+    }
+
+    /// The object's `0x50` bytes as the exe lays them out.
+    pub fn to_bytes(&self) -> [u8; DECALTABLE_RESOURCE_SIZE] {
+        let mut b = [0u8; DECALTABLE_RESOURCE_SIZE];
+        b[0..4].copy_from_slice(&DECALTABLE_RESOURCE_VTABLE.to_le_bytes());
+        b[4..8].copy_from_slice(&self.key[0].to_le_bytes());
+        b[8..12].copy_from_slice(&self.key[1].to_le_bytes());
+        b[0x16..0x18].copy_from_slice(&self.flags.to_le_bytes());
+        b
+    }
+}
+
+/// An ASET type class's slot table, the `this` of `0x004CB1F0`: `+0x08` the entry a key that is not in the table gets,
+/// `+0x0C` `0x400` entries, `+0x100C` the `0x400` keys they are filed under (probed by [`hash_probe`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecalTypeClass {
+    /// `+0x08`.
+    pub default: Option<usize>,
+    /// `+0x100C`: the keys, 0 for an empty slot.
+    pub keys: Vec<u32>,
+    /// `+0x0C`: the entry of each slot, an index into the resources the class holds.
+    pub slots: Vec<Option<usize>>,
+    /// The resources the entries name.
+    pub resources: Vec<DecalTableResource>,
+}
+
+impl DecalTypeClass {
+    /// The slot count of the class's table (`0x004CB20C` pushes it).
+    pub const SLOTS: usize = 0x400;
+
+    /// `0x004CB1F0(desc = [esp+4], this = ECX)`: `type_hash` is the descriptor's `+4` word, `key` its `+0` word. A
+    /// descriptor of another type answers 0 (`0x004CB23F`). Otherwise the entry of `key`'s slot, the default entry when the
+    /// key is not in the table; an empty entry answers 0 (`0x004CB241`). The entry found gets [`DECALTABLE_RESIDENT_FLAG`] in
+    /// its flags word (`0x004CB232`). Answers the resource's index in [`DecalTypeClass::resources`].
+    pub fn resolve(&mut self, type_hash: u32, key: u32) -> Option<usize> {
+        if type_hash != DECALTABLE_TYPE_HASH {
+            return None;
+        }
+        let entry = match hash_probe(&self.keys, Self::SLOTS as u32, key) {
+            Some(slot) => self.slots.get(slot).copied().flatten(),
+            None => self.default,
+        }?;
+        self.resources.get_mut(entry)?.flags |= DECALTABLE_RESIDENT_FLAG;
+        Some(entry)
+    }
 }
 
 /// One row of the effect table the exe holds at `DAT_01175984` (`+0x20` rows, 0x20 bytes each): the decal's footprint and
