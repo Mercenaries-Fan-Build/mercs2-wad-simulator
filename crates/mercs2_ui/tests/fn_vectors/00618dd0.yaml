@@ -1,0 +1,69 @@
+# 0x00618DD0: ActivateWidget's body, `0x005B5B50` -> `0x00618DD0` (WidgetTree::activate); the row 0x00618DFA is its middle,
+# where the jump back from the SecuROM slot lands. Register: EAX = the widget id; stack: the manager, then the flag (only its
+# low byte is read); RET 8; nothing returned.
+# Read from the exe (pc-v10, ghidra_disassemble 0x00618DD0..0x00618E88; the slot path: dump-disasm 0x00618DD0, 0x004E5B3B
+# is `cmp byte [esp+0x10],0 ; jmp 0x00618DFA`):
+#   TEST EAX,EAX; JL ret; CMP EAX,[mgr+0x4C]; JG ret      the id check; an id equal to the count passes   (ids -1, 0)
+#   ESI = [[mgr+0x44]+id*4]; TEST ESI,ESI; JZ ret          the slot is empty                                 (id 1)
+#   0x618DFA (flag != 0):   CALL [vt+0x64]  (the base getter 0x61B030: +0x63); if set, or +0x65 set -> 0x618E5D:
+#                           AL = 0; CALL 0x627D50 (set_deactivating(0)); ret            (active/pending widget, flag 1)
+#                           else: CALL [vt+0x5C](mgr) (the rescale; a recording stub here); AL = 0; CALL 0x627D50;
+#                           EnterCriticalSection(mgr+0x6C); +0x65 = 1; [mgr+0x1C] += 1; the widget's node (+0x100) is
+#                           linked at the tail of the list at mgr+0x10; LeaveCriticalSection
+#   0x618E69 (flag == 0):   CALL [vt+0x64]; if clear and +0x65 clear -> ret; else [mgr+0x41] = 1; CALL 0x627D50 with AL = 1
+# 0x627D50 runs for real: it stores AL at +0x64 and calls the update-list link 0x60A1A0 (a recording stub) when the widget
+# holds a reference, is on the draw list, is not skipped, is awake and +0x64 is 0. The vtable slots +0x64 / +0x6C are the real
+# getters 0x61B030 / 0x61B040; +0x5C is the recording stub. The slot's callee leaves its one stack argument (EDI, pushed at
+# 0x618E13) for the caller: the `pop edi` at 0x618E57 / the path's end removes it, so the stub pops 0 bytes (`pops: 0`).
+# Reads: mgr +0x44, +0x4C, +0x10..+0x1C, +0x6C (the critical section); the widget's +0x21, +0x63, +0x64, +0x65, +0xE0, +0xE4.
+# Writes: widget +0x64, +0x65, +0x100..+0x10C; mgr +0x41, +0x1C, the tail node's first word.
+function: 0x00618dd0
+name: fn_00618dd0_activate
+convention: cdecl
+fpu_cw: 0x027F
+pops: 8
+imports: auto
+slots: auto
+stubs:
+  - {name: rescale, convention: thiscall, args: [{name: self}, {name: view}], pops: 0, returns: 0}
+  - {name: link, convention: cdecl, args: [], returns: 0, at: 0x0060a1a0}
+args:
+  - {name: id, kind: int, reg: eax, min: -1, max: 1, default: 0, edges: bounded}
+  - {name: m, kind: inout, size: 0xA0, fields: [
+      {name: slots, offset: 0x44, kind: ptr, to: slots},
+      {name: cap, offset: 0x4C, kind: int, min: 0, max: 2, default: 2, edges: bounded},
+      {name: flag, offset: 0x41, kind: u8, min: 0, max: 0, default: 0, edges: bounded},
+      {name: tail, offset: 0x14, kind: ptr, to: tailnode},
+      {name: pcount, offset: 0x1C, kind: int, min: 0, max: 0, default: 0, edges: bounded}]}
+  - {name: on, kind: int, min: 0, max: 1, default: 1, edges: bounded}
+  - {name: w, kind: inout, size: 0x110, fields: [
+      {name: vt, offset: 0, kind: ptr, to: vt},
+      {name: sleep, offset: 0x21, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: active, offset: 0x63, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: deactivating, offset: 0x64, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: activating, offset: 0x65, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: no_update, offset: 0xE0, kind: u8, min: 0, max: 1, edges: bounded},
+      {name: refs, offset: 0xE4, kind: int, min: 0, max: 2, edges: bounded},
+      {name: on_list, offset: 0xE8, kind: u8, min: 0, max: 1, edges: bounded}]}
+  - {name: vt, kind: heap, size: 0x70, fields: [
+      {name: s5c, offset: 0x5C, kind: stub, to: rescale},
+      {name: s64, offset: 0x64, kind: int, min: 0x0061B030, max: 0x0061B030, edges: bounded},
+      {name: s6c, offset: 0x6C, kind: int, min: 0x0061B040, max: 0x0061B040, edges: bounded}]}
+  - {name: slots, kind: heap, size: 0x20, fields: [
+      {name: e0, offset: 0, kind: ptr, to: w}]}
+  - {name: tailnode, kind: heap, size: 0x10}
+capture: ["out:m", "out:w", calls, "out:tailnode"]
+cases:
+  - {id: 0, on: 1, w: {active: 0, activating: 0, deactivating: 0}}
+  - {id: 0, on: 1, w: {active: 0, activating: 0, deactivating: 1, refs: 1}}
+  - {id: 0, on: 1, w: {active: 1, activating: 0, deactivating: 1, refs: 1, no_update: 0, sleep: 0, on_list: 0}}
+  - {id: 0, on: 1, w: {active: 0, activating: 1, deactivating: 1, refs: 1}}
+  - {id: 0, on: 1, w: {active: 1, activating: 0, deactivating: 0, refs: 0}}
+  - {id: 0, on: 256, w: {active: 1, activating: 0, deactivating: 0}}
+  - {id: 0, on: 0, w: {active: 1, activating: 0, deactivating: 0, refs: 1, no_update: 0, sleep: 0}}
+  - {id: 0, on: 0, w: {active: 0, activating: 1, deactivating: 0}}
+  - {id: 0, on: 0, w: {active: 0, activating: 0, deactivating: 0}}
+  - {id: 1, on: 1}
+  - {id: -1, on: 1}
+  - {id: 2, on: 1, m: {cap: 2}}
+generate: {seed: 21, count: 150, edges: true}
