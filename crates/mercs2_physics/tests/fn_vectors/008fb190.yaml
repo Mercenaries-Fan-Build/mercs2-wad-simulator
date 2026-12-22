@@ -1,0 +1,23 @@
+name: ConstraintModifier callback flags, 0x8FB190 (FUN_008fb190, contact.rs:174 callback_flags)
+function: 0x008fb190
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Reads: ecx = the modifier atom; word [ecx] = its type. [esp+4] = the info record (inout).
+# Type u = word - 0x17 (ADD EDX,-0x17); if u > 4 (unsigned) return 0 with no write.
+# Jump table 0x8FB1BC[u]: u=0 (0x17) -> 0x8FB1A4: eax = 2, return. u=1 (0x18) -> 0x8FB1AC: [info+4] += 0x50,
+#   eax stays 0, return. u=2 (0x19) -> 0x8FB1A4: eax = 2. u=3 (0x1A) -> 0x8FB1AC: [info+4] += 0x50, eax 0.
+#   u=4 (0x1B) -> 0x8FB1B7: JMP 0x8FB130, the chain walk (reads [ecx+0x12] and the child [ecx+0x14]): not in these rows
+#   (its child is not in this spec's atom, so a row would chase a zero pointer).
+# Writes: [info+4] only (on 0x18 and 0x1A). Returns eax = flags (2 for 0x17 and 0x19, else 0), RET 4.
+# Branches: the default (types outside 0x17..0x1B), each of the four table targets. The rows here are the types 0..0x1A
+# and 0xFFFF; the generated rows draw types from 0..0x1A and the info size from the edges and draws.
+args:
+  - {name: atom, kind: this, size: 32, fields: [{name: type, offset: 0, kind: u16, min: 0, max: 26, default: 23}]}
+  - {name: info, kind: inout, size: 32, fields: [{name: size, offset: 4, kind: int, min: 0, max: 1000, default: 0}]}
+capture: [eax, this, "out:info"]
+cases:
+  - {atom: {type: 65535}, info: {size: 0}}
+  - {atom: {type: 28}, info: {size: 0}}
+  - {atom: {type: 22}, info: {size: 7}}
+generate: {seed: 5, count: 120, edges: true}
