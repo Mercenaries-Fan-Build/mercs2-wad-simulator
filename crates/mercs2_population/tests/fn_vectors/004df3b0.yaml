@@ -1,0 +1,35 @@
+name: "placer lane_bounds, FUN_004DF3B0 (per lane: present, and its two bounds across the road)"
+function: 0x004df3b0
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# Arguments: arg0 = the mask pointer [E+4] (EBP, bytes: `MOV byte [esi+ebp],1 / 0`, 0x4DF3F5 / 0x4DF4B3); arg1 = the lo pointer
+#   [E+8] (EBX, floats at 4i: `MOVSS [ebx+esi*4]`, 0x4DF418 / 0x4DF470 / 0x4DF499 / ...). Registers: ecx = the lanes block (16 dwords,
+#   lane i's words at 16i + 4k: k=0 the type, k=1 the offset word, k=2 the width (f32), k=3 the centre (f32)), edi = the hi pointer
+#   (floats at 4i, `MOVSS [edi+esi*4]`). Nothing else is read.
+# The lane test: `CALL 0x4DF360` with EAX = i (0x4DF3E5), AL = present (the callee reads lanes[4i] against 3; the harness runs it).
+# Lane 0 (jump table at 0x4DF4D8 entry 0, 0x4DF406): lo = centre - width * 0.5, hi = width * 0.5 + centre (XMM3 = 0.5 at 0xBBB99C,
+#   read in the image as 0.5 f32: `MOVSS XMM3,[0xBBB99C]`). The stored hi is re-read as the running outer bound (XMM1, 0x4DF42E).
+# Lanes 1, 2 (0x4DF438 / 0x4DF461): a = the centre `lanes[4i+3]`, plus the outer bound when the lane's offset word
+#   lanes[4i+1] is 0 (`CMP [ecx+0x14/0x24],0`; JNZ skips the add); lo = a; hi = lanes[4i+2] + a.
+# Lane 3 (0x4DF48A): the offset word it tests is lanes[9] (lane 2's word, `CMP [ecx+0x24],0`), not its own.
+# An absent lane (type 3, or the lane test false): mask 0, lo = 0, hi = 0 (XMM2 = 0.0 at 0x4DF4B7 / 0x4DF4BC), and the running
+#   outer bound is not moved (XMM1 stays).
+# Returns AL = 1 (0x4DF4CF) with every pointer non-null. Ret pops 0.
+# Branches: lane 0 present (case 0), lane 1 absent (case 2), offset word zero for lane 1 (add) and non-zero (no add) (cases 0 and 3),
+#   lane 3 test via lanes[9] (case 4), all absent (case 1). The generated rows reach the rest.
+args:
+  - {name: mask, kind: out, size: 4}
+  - {name: lo, kind: out, size: 16}
+  - {name: lanes, kind: this, size: 64, reg: ecx, fields: [{name: t0, offset: 0, kind: int, min: 0, max: 4, default: 0}, {name: o0, offset: 4, kind: int, min: 0, max: 1, default: 0}, {name: w0, offset: 8, kind: f32, min: -10, max: 10, default: 2}, {name: c0, offset: 12, kind: f32, min: -10, max: 10, default: 0}, {name: t1, offset: 16, kind: int, min: 0, max: 4, default: 0}, {name: o1, offset: 20, kind: int, min: 0, max: 1, default: 0}, {name: w1, offset: 24, kind: f32, min: -10, max: 10, default: 2}, {name: c1, offset: 28, kind: f32, min: -10, max: 10, default: 0}, {name: t2, offset: 32, kind: int, min: 0, max: 4, default: 0}, {name: o2, offset: 36, kind: int, min: 0, max: 1, default: 0}, {name: w2, offset: 40, kind: f32, min: -10, max: 10, default: 2}, {name: c2, offset: 44, kind: f32, min: -10, max: 10, default: 0}, {name: t3, offset: 48, kind: int, min: 0, max: 4, default: 0}, {name: o3, offset: 52, kind: int, min: 0, max: 1, default: 0}, {name: w3, offset: 56, kind: f32, min: -10, max: 10, default: 2}, {name: c3, offset: 60, kind: f32, min: -10, max: 10, default: 0}]}
+  - {name: hi, kind: out, size: 16, reg: edi}
+capture: [this, eax, "out:mask", "out:lo", "out:hi"]
+cases:
+  - {lanes: {t0: 0, t1: 0, t2: 0, t3: 0, o0: 0, o1: 0, o2: 0, o3: 0, w0: 2, c0: 0, w1: 2, c1: 5, w2: 2, c2: 9, w3: 2, c3: 13}}
+  - {lanes: {t0: 3, t1: 3, t2: 3, t3: 3}}
+  - {lanes: {t0: 0, t1: 3, t2: 0, t3: 0, o0: 0, o1: 0, o2: 0, o3: 0, w0: 2, c0: 0, w2: 2, c2: 4, w3: 2, c3: 6}}
+  - {lanes: {t0: 0, t1: 0, t2: 0, t3: 0, o1: 1, o2: 0, w0: 2, c0: 0, w1: 2, c1: 5, w2: 2, c2: 3, w3: 2, c3: 4}}
+  - {lanes: {t0: 0, t1: 0, t2: 0, t3: 0, o0: 0, o1: 0, o2: 1, o3: 0, w0: 2, c0: 0, w1: 2, c1: 5, w2: 2, c2: 9, w3: 2, c3: 13}}
+  - {lanes: {t0: 0, t1: 0, t2: 3, t3: 0, o0: 0, o1: 0, o2: 0, o3: 0, w0: 2, c0: 1, w1: 1, c1: 4, w2: 1, c2: 7, w3: 2, c3: 6}}
+  - {lanes: {t0: 0, t1: 0, t2: 0, t3: 0, o0: 1, o1: 0, o2: 0, o3: 0, w0: "nan", c0: 0, w1: 2, c1: 5, w2: 2, c2: 3, w3: 2, c3: 4}}
+generate: {seed: 43, count: 300, edges: true}
