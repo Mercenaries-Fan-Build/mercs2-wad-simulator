@@ -1,0 +1,32 @@
+name: the ring push (FUN_00834930; Ring::push)
+function: 0x00834930
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# Reads: ecx = the ring (count +0, cap +4, full byte +8, head +0xC, tail +0x10, data pointer +0x14), edi = the value to push.
+# Writes: if full != 0: head = (head+1) % cap and the old slot is returned; data[tail] = edi; tail = (tail+1) % cap;
+#   count += 1; full = 1 when head == the new tail. Returns eax = the dropped slot, else 0 (esi is saved and restored).
+# Branches: full set (JZ not taken at 0x834937) = the cases with full non-zero; full clear = the rest; head meets tail
+#   (JNZ not taken at 0x83496A) = the cases where head == (tail+1) % cap after the full step, e.g. cap 1 and cap 2 ones.
+# cap is held to 1..8 (zero is a #DE in the exe); head and tail to the 8 data words. ret pops 0.
+args:
+  - {name: ring, kind: this, size: 0x18, fields: [
+      {name: count, offset: 0, kind: int, min: -4, max: 20, edges: bounded, default: 3},
+      {name: cap, offset: 4, kind: int, min: 1, max: 8, edges: bounded, default: 8},
+      {name: full, offset: 8, kind: u8, min: 0, max: 255, edges: bounded, default: 0},
+      {name: head, offset: 0xC, kind: int, min: 0, max: 7, edges: bounded, default: 2},
+      {name: tail, offset: 0x10, kind: int, min: 0, max: 7, edges: bounded, default: 5},
+      {name: data, offset: 0x14, kind: ptr, to: slots}]}
+  - {name: slots, kind: heap, size: 0x20}
+  - {name: value, kind: int, reg: edi}
+capture: [eax, this, "out:slots"]
+cases:
+  - {ring: {full: 0, head: 2, tail: 5, cap: 8}, value: 0x11111111}
+  - {ring: {full: 0, head: 6, tail: 5, cap: 8}, value: 0x22222222}
+  - {ring: {full: 0, head: 0, tail: 0, cap: 1}, value: 0x33333333}
+  - {ring: {full: 0, head: 1, tail: 0, cap: 2}, value: 0x44444444}
+  - {ring: {full: 1, head: 2, tail: 2, cap: 8}, value: 0x55555555}
+  - {ring: {full: 255, head: 7, tail: 7, cap: 8}, value: 0x66666666}
+  - {ring: {full: 1, head: 0, tail: 0, cap: 1}, value: 0x77777777}
+  - {ring: {full: 0, head: 0, tail: 3, cap: 4}, value: 0}
+generate: {seed: 87, count: 150, edges: true}
