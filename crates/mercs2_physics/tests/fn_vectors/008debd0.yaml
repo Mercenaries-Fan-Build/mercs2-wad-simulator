@@ -1,0 +1,26 @@
+name: "hkpAabbPhantom removeOverlappingCollidable, 0x8DEBD0 (FUN_008debd0): first entry naming the collidable is removed, the last entry takes its place"
+function: 0x008debd0
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# Disassembly (ghidra_disassemble pc-v10, 0x8DEBD0..0x8DEC38): thiscall, ECX = this (ESI), one stack argument: the collidable
+#   (EBX, [esp+8] after the pushes), RET 4 pops it.
+# Reads: [this+0xC4] = count (ECX), [this+0xC0] = overlap array base (EDX), EBX = collidable.
+# Scan (0x8DEBF0..0x8DEBFC): i from 0 to count-1, the dword at base+4i is compared with EBX; the first equal index is EDI
+#   (0x8DEC36 MOV EDI,EAX). No match: EDI = -1 (0x8DEBFE OR EDI,-1).
+# Listeners (0x8DEC01..0x8DEC13): the flag (EDI >= 0, a byte) is stored into the pushed count slot, then the listener walk
+#   0x8DF260 runs with ECX = this and the collidable. The walk reads [this+0x84] (the listener count) and calls each listener
+#   from the end down; with the count 0 (the port holds no listeners, its comment at phantom.rs:199) it does nothing.
+#   The spec sets [this+0x84] = 0 as the captured car phantoms hold (MM 19 of 19, phantom.rs:199).
+# Found (0x8DEC17..0x8DEC2D): count -= 1; the last entry (base+4·count) is moved into base+4·EDI.
+# Not found: nothing changes. The array's entries are read and written only in its first count dwords.
+# Writes: the count, and the entry at the found index; nothing else in the object. The entries live in the object
+#   (`+0x100`, the pointer `+0xC0` holds `this + 0x100`) so the capture of `this` covers them.
+# Branches: (a) count <= 0, (b) found at the first entry, (c) found at a later entry, (d) not found. Both the flag and
+#   the swap are straight-line after the scan.
+args:
+  - {name: self, kind: this, size: 0x120, fields: [{name: listeners_ptr, offset: 0x80, kind: ptr, to: listeners}, {name: listener_count, offset: 0x84, kind: int, min: 0, max: 0, default: 0, edges: none}, {name: entries_ptr, offset: 0xC0, kind: ptr, to: self, at: 0x100}, {name: count, offset: 0xC4, kind: int, min: 0, max: 8, default: 0, edges: bounded}, {name: e0, offset: 0x100, kind: int, min: 0, max: 3, default: 0}, {name: e1, offset: 0x104, kind: int, min: 0, max: 3, default: 0}, {name: e2, offset: 0x108, kind: int, min: 0, max: 3, default: 0}, {name: e3, offset: 0x10C, kind: int, min: 0, max: 3, default: 0}, {name: e4, offset: 0x110, kind: int, min: 0, max: 3, default: 0}, {name: e5, offset: 0x114, kind: int, min: 0, max: 3, default: 0}, {name: e6, offset: 0x118, kind: int, min: 0, max: 3, default: 0}, {name: e7, offset: 0x11C, kind: int, min: 0, max: 3, default: 0}]}
+  - {name: collidable, kind: int, min: 0, max: 3, default: 0}
+  - {name: listeners, kind: heap, size: 0x10}
+capture: ["out:self"]
+generate: {seed: 1, count: 300, edges: true}
