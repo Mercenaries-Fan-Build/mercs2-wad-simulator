@@ -401,3 +401,48 @@ fn fn_0070bac0_reset_part() {
         }
     }
 }
+
+/// `0x50F5E0`, `TinyRecord::set_drawn` (`render_state.rs`): the record in `ecx` (the key at +4, the drawn count a u8 at +9),
+/// the drawn flag in `dl`, the slot's float at `[edi]`, one stack argument the exe never reads. The exe leaves the slot and the
+/// count alone when the slot's shown state (1.0 or 3.0) already equals the flag; else it writes the new slot value and moves the
+/// count by one. A count that reaches 1 after a draw, or 0 after an undraw, calls `0x50F9E0` (the stand-in visibility notify).
+/// In the harness that call returns for most rows; the rows where it faults at `0x004E8E38` (the notify's own body reads a
+/// global through `esi`, not set by the harness) are the count transitions the port also reports as a notify. The notify's
+/// arguments and effect are not compared.
+#[test]
+fn fn_0050f5e0_set_drawn() {
+    use mercs2_engine::render_state::TinyRecord;
+    use mercs2_formats::fn_vectors::End;
+    let v = load(include_str!("fn_vectors/0050f5e0.vec"), "0x0050f5e0");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (226, 3));
+    for c in &v.cases {
+        let rec_in = &c.inputs[0];
+        let (key, count_in) = (word(rec_in, 4), rec_in[9]);
+        let drawn = word(&c.inputs[1], 0) == 1;
+        let slot_in = word(&c.inputs[2], 0);
+        let mut rec = TinyRecord::new(1);
+        rec.floats[0] = f32::from_bits(slot_in);
+        rec.drawn = count_in;
+        let notify = rec.set_drawn(0, drawn);
+        let snan = snan_row(&[slot_in]);
+        if c.end == End::Returned {
+            let rec_out = &c.outputs[0];
+            let count_out = rec_out[9];
+            assert_eq!(word(rec_out, 4), key, "case {} key", c.index);
+            assert!(same_float(rec.floats[0], word(&c.outputs[1], 0), snan), "case {} slot {slot_in:#010x} drawn {drawn}: rust {:#010x} exe {:#010x}", c.index, rec.floats[0].to_bits(), word(&c.outputs[1], 0));
+            assert_eq!(rec.drawn, count_out, "case {} count {count_in} drawn {drawn}", c.index);
+            let expect = if count_out == count_in {
+                None
+            } else if drawn {
+                (count_out == 1).then_some(true)
+            } else {
+                (count_out == 0).then_some(false)
+            };
+            assert_eq!(notify, expect, "case {} notify, count {count_in} -> {count_out} drawn {drawn}", c.index);
+        } else {
+            assert!(c.end == End::Fault, "case {} ended other than a fault or a return", c.index);
+            assert_eq!(notify, Some(drawn), "case {} faulted but the port makes no notify here", c.index);
+        }
+    }
+}
