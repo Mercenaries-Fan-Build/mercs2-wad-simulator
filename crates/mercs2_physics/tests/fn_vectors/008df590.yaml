@@ -1,0 +1,53 @@
+name: hkpMotion base constructor, 0x8DF590 (Motion::new base, motion.rs)
+function: 0x008df590
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Entry: ECX = this (the motion), [esp+4] = position (a pointer, four f32), [esp+8] = rotation (a pointer, four f32, a unit
+#   quaternion in the callers' use), [esp+0xC] = flag (a 4-byte value pushed by value, read as its low byte by
+#   `cmp byte [esp+0x14], cl` after the callees return).
+# Body: vtable store `mov [esi], 0xB58B94` (the base's; the derived constructor overwrites it, so the port has no field for it);
+#   word [esi+6] = 1 (no port field); byte [esi+8] = 0 (type: the derived constructor sets it, so the port's type is not compared);
+#   the float zeroes FST of st0 = 0 at [esi+0xB4], [+0xB8], [+0xD0..+0xDC], [+0xE0..+0xEC], [+0xF0..+0xFC], [+0x100..+0x10C];
+#   `call 0xA071D0` with ECX = esi+0x10, pushes (EAX = [esp+8] = rotation, EDI = [esp+4] = position): the motion state init
+#   (translation = position, com0 and com1 and rot0 and rot1 and comLocal by 0xA06F60, the rotation matrix by 0x88D070,
+#   deltaAngle = 0, objectRadius = 1.0; ret 8 pops both).
+# Flag: `cmp byte [flag], 0` (low byte only). Zero (jz 0x8DF629): byte [esi+9] = 0xFF (the port's NEVER_DEACTIVATE; Motion::new
+#   passes 0 here, `push 0` in 0x8F6035). Non-zero (0x8DF5FD..0x8DF623): FLD [position.x], FISTP with the round-toward-zero
+#   control word, byte [esi+9] = (int)position.x & 0xF. The non-zero path has no port item: it is open.
+# Then word [esi+0xA] = 0 and [esi+0xC] = 0 (deactivationNumInactiveFrames), dwords [esi+0x110] = [esi+0x114] = 0.
+# Not written by this function: [esi+0xBC..0xBE] (the caller's max velocities and class), [esi+0xC0..0xCF] (the box or keyframed
+#   constructor's inertia); the exe leaves the fill 0xCD there and the port's Motion::new takes the caller's values.
+# Writes: out (the object's first 0x118 bytes; the fill 0xCD is the bytes nothing writes).
+# Branches: the flag's low byte (zero: byte +9 = 0xFF; non-zero: byte +9 = low nibble of (int)position.x).
+args:
+  - {name: self, kind: out, size: 0x118, reg: ecx, fill: 0xCD}
+  - {name: pos, kind: in, size: 16, fields: [
+      {name: px, offset: 0x0, kind: f32, min: -100, max: 100, default: 1.0},
+      {name: py, offset: 0x4, kind: f32, min: -100, max: 100, default: 2.0},
+      {name: pz, offset: 0x8, kind: f32, min: -100, max: 100, default: 3.0},
+      {name: pw, offset: 0xC, kind: f32, min: -10, max: 10, default: 0.0}]}
+  - {name: rot, kind: in, size: 16, fields: [
+      {name: qx, offset: 0x0, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: qy, offset: 0x4, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: qz, offset: 0x8, kind: f32, min: -1, max: 1, default: 0.0},
+      {name: qw, offset: 0xC, kind: f32, min: -1, max: 1, default: 1.0}]}
+  - {name: flag, kind: int, min: 0, max: 3, default: 0}
+capture: ["out:self"]
+# Explicit rows, in order: 1 identity rotation, position (1, 2, 3), flag 0 (the zero path, the box's call); 2 flag 1 (non-zero
+#   path: byte +9 = (int)1.0 & 0xF = 1); 3 flag 256 (low byte 0, so the zero path); 4 flag -1 (low byte 0xFF, non-zero path);
+#   5 position +inf and -inf with flag 0; 6 rotation NaN lanes with flag 0; 7 position.x a signalling NaN with flag 1 (the
+#   FLD quiets it; FISTP of NaN gives the integer indefinite, low nibble 0); 8 position.w a signalling NaN with flag 0 (w is
+#   copied to translation.w and com0.w is then zero); 9 rotation -0 lanes with flag 0.
+# Generated rows: seed 7, 200 rows, edges on (the flag edges include 0, 1, -1 and INT_MIN, INT_MAX through the integer edges).
+cases:
+  - {pos: {px: 1.0, py: 2.0, pz: 3.0, pw: 0.0}, rot: {qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, flag: 0}
+  - {pos: {px: 1.0, py: 2.0, pz: 3.0, pw: 0.0}, rot: {qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, flag: 1}
+  - {pos: {px: 1.0, py: 2.0, pz: 3.0, pw: 0.0}, rot: {qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, flag: 256}
+  - {pos: {px: 1.0, py: 2.0, pz: 3.0, pw: 0.0}, rot: {qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, flag: -1}
+  - {pos: {px: "inf", py: "-inf", pz: 3.0, pw: 0.0}, rot: {qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, flag: 0}
+  - {pos: {px: 1.0, py: 2.0, pz: 3.0, pw: 0.0}, rot: {qx: "nan", qy: 0.0, qz: 0.0, qw: "nan"}, flag: 0}
+  - {pos: {px: "0x7fa00000", py: 2.0, pz: 3.0, pw: 0.0}, rot: {qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, flag: 1}
+  - {pos: {px: 1.0, py: 2.0, pz: 3.0, pw: "0x7fa00000"}, rot: {qx: 0.0, qy: 0.0, qz: 0.0, qw: 1.0}, flag: 0}
+  - {pos: {px: 1.0, py: 2.0, pz: 3.0, pw: 0.0}, rot: {qx: "-0", qy: "-0", qz: "-0", qw: 1.0}, flag: 0}
+generate: {seed: 7, count: 200, edges: true}
