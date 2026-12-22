@@ -3851,8 +3851,10 @@ mod fn_vectors_e_pal_lists {
             let want_exe = matches.first().is_some_and(|&m| w.body(m)[0xA] != 0);
             assert_eq!(exe == 1, want_exe, "case {} the exe answers for the first bank of the hash", c.index);
             let port = !q.is_empty() && eng.wavebank_streamed(word(q, 0));
-            if matches.len() > 1 && port != want_exe {
-                differs += 1;
+            if matches.len() > 1 {
+                let last = *matches.last().expect("a match");
+                assert_eq!(port, w.body(last)[0xA] != 0, "case {} the port answers for the last bank registered", c.index);
+                differs += u32::from(port != want_exe);
             } else {
                 assert_eq!(port, exe == 1, "case {} streamed", c.index);
             }
@@ -3995,8 +3997,9 @@ mod fn_vectors_e_pal_lists {
     /// (allocating the record and, in `0x82E370`, the selection-state arrays) and answers the hash the body repeats at
     /// `+0x0C`, or 0 for a version byte other than `0x1D`; the port is given the same list and the same body (parsed by
     /// [`Soundbank::parse`]) and must answer the same hash and hold the banks of the exe's list afterwards. The exe's
-    /// state arrays (count word, then every state `0xFFFFFFFF`) correspond to the port's lazily-initialised state maps,
-    /// which hold nothing for the new bank. The exe's record words are checked against the body and the arrays.
+    /// group state array (count word, then every state `0xFFFFFFFF`) corresponds to the port's lazily-initialised state
+    /// maps, which hold nothing for the new bank. Of the exe's per-cue array (0x18-byte elements) only the count word is
+    /// compared: the port has no such element. The exe's record words are checked against the body and the arrays.
     #[test]
     fn fn_0082f5e0_insert_soundbank() {
         let slots = Slots { eng: 1, rec: [2, 3, 4], body: &[5, 6, 0], holder: 9 };
@@ -4022,7 +4025,15 @@ mod fn_vectors_e_pal_lists {
                     let groups = bank.groups.len() as u32;
                     let hash = bank.bank_hash;
                     assert_ne!(r, 0, "case {} the exe adds the bank", c.index);
+                    // States left under this hash and under another one: the insert drops the first kind only.
+                    let other = hash ^ 1;
+                    for h in [hash, other] {
+                        eng.group_state.insert((h, 0), 7);
+                        eng.slot_state.insert((h, 0, 0), 7);
+                    }
                     assert_eq!(eng.insert_soundbank(bank), r, "case {} answer", c.index);
+                    assert!(eng.group_state.contains_key(&(other, 0)), "case {} another bank keeps its group state", c.index);
+                    assert!(eng.slot_state.contains_key(&(other, 0, 0)), "case {} another bank keeps its slot state", c.index);
                     assert_eq!(exe_list, [0, 1, 2], "case {} list after", c.index);
                     assert_eq!(word(post.bufs[1], 0x3C), 3, "case {} count after", c.index);
                     let rec = post.bufs[4];
