@@ -1,0 +1,18 @@
+name: "FUN_00825B90 (skeleton_reference_local): a bone's reference translation and rotation from its HIER local matrix"
+function: 0x00825B90
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x825B90..0x825D78): EAX on entry = the matrix m (16 floats, row-major; ESI = EAX). EDI on entry =
+#   a 12-byte scratch the function writes (three lengths, [EDI], [EDI+4]) and reads back; it is an input register.
+# Stack: [ebp+8] = the translation output (EBX, 3 floats written); [ebp+0xC] = the rotation output (EAX after the call, 16 bytes).
+# Lengths (PROVEN): row 0 = sqrt((m0*m0 + m1*m1) + m2*m2), row 1 = sqrt((m4*m4 + m5*m5) + m6*m6), row 2 =
+#   sqrt(((m10*m10 + m9*m9) + m8*m8)); each root is `CALL 0x401740` (in-exe `fld; fsqrt`, not an import).
+# Rotation: `CALL 0x8231D0` is given the copy at [esp+0x30] (copy helper `CALL 0x835E80`) through ESI = [esp+0x34] (PROVEN).
+args:
+  - {name: t, kind: out, size: 12}
+  - {name: q, kind: out, size: 16}
+  - {name: m, kind: in, reg: eax, size: 64, fields: [{name: m0, offset: 0, kind: f32, min: -2.0, max: 2.0}, {name: m1, offset: 4, kind: f32, min: -2.0, max: 2.0}, {name: m2, offset: 8, kind: f32, min: -2.0, max: 2.0}, {name: m3, offset: 12, kind: f32, min: -2.0, max: 2.0}, {name: m4, offset: 16, kind: f32, min: -2.0, max: 2.0}, {name: m5, offset: 20, kind: f32, min: -2.0, max: 2.0}, {name: m6, offset: 24, kind: f32, min: -2.0, max: 2.0}, {name: m7, offset: 28, kind: f32, min: -2.0, max: 2.0}, {name: m8, offset: 32, kind: f32, min: -2.0, max: 2.0}, {name: m9, offset: 36, kind: f32, min: -2.0, max: 2.0}, {name: m10, offset: 40, kind: f32, min: -2.0, max: 2.0}, {name: m11, offset: 44, kind: f32, min: -2.0, max: 2.0}, {name: m12, offset: 48, kind: f32, min: -2.0, max: 2.0}, {name: m13, offset: 52, kind: f32, min: -2.0, max: 2.0}, {name: m14, offset: 56, kind: f32, min: -2.0, max: 2.0}, {name: m15, offset: 60, kind: f32, min: -2.0, max: 2.0}]}
+  - {name: scratch, kind: out, reg: edi, size: 12}
+capture: ["out:t", "out:q"]
+generate: {seed: 825, count: 40, edges: false}
