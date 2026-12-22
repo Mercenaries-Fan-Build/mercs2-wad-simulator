@@ -1,0 +1,89 @@
+name: "0x883140 (hkaDefaultAnimationControl::update)"
+function: 0x00883140
+convention: thiscall
+pops: 4
+fpu_cw: 0x027F
+# ECX = control, [esp+4] = dt. Paths: no binding (0x883157) keeps the period FLT_MAX-ish [0xBEAB40]; a negative period
+# is 0 (0x883180); a period of 0 (0x883443) only re-adds the crop; wrap forward (0x8831E3) and backward (0x883246);
+# the max_cycles stop (0x8832AF, 0x8832C5); the ease (0x8832E1) and its end (0x883307); the curve by status (0x88331F);
+# the listener calls for loops (0x883394: slot 0 forward, slot 1 backward) and for the ease's end (0x8833F4: slot 2
+# for status 0 or 1, else slot 3). Listener list at +0x84 / +0x88. [0x19F9000] = 1: _ftol2 takes cvttsd2si.
+poke: [{address: 0x019F9000, bytes: "01000000"}]
+stubs:
+  - {name: overflow, convention: thiscall, args: [{name: self}, {name: control}, {name: dt}, {name: loops}], returns: 0}
+  - {name: underflow, convention: thiscall, args: [{name: self}, {name: control}, {name: dt}, {name: loops}], returns: 0}
+  - {name: eased_in, convention: thiscall, args: [{name: self}, {name: control}, {name: dt}], returns: 0}
+  - {name: eased_out, convention: thiscall, args: [{name: self}, {name: control}, {name: dt}], returns: 0}
+args:
+  - {name: self, kind: this, size: 0x90, fields: [
+      {name: time, offset: 0x08, kind: f32, min: -1, max: 5, default: 0.5},
+      {name: weight, offset: 0x0C, kind: f32, default: 0.25, min: 0.25, max: 0.25},
+      {name: binding, offset: 0x28, kind: ptr, to: bind},
+      {name: master, offset: 0x3C, kind: f32, min: -0.5, max: 1.5, default: 0.9},
+      {name: speed, offset: 0x40, kind: f32, min: -3, max: 3, default: 1.0},
+      {name: over, offset: 0x44, kind: int, min: 0, max: 6, edges: none},
+      {name: under, offset: 0x48, kind: int, min: 0, max: 6, edges: none},
+      {name: max, offset: 0x4C, kind: int, min: -1, max: 8, edges: none},
+      {name: in0, offset: 0x50, kind: f32, min: -0.5, max: 1.5, default: 0.0},
+      {name: in1, offset: 0x54, kind: f32, min: -0.5, max: 1.5, default: 0.1},
+      {name: in2, offset: 0x58, kind: f32, min: -0.5, max: 1.5, default: 0.7},
+      {name: in3, offset: 0x5C, kind: f32, min: -0.5, max: 1.5, default: 1.0},
+      {name: out0, offset: 0x60, kind: f32, min: -0.5, max: 1.5, default: 1.0},
+      {name: out1, offset: 0x64, kind: f32, min: -0.5, max: 1.5, default: 0.8},
+      {name: out2, offset: 0x68, kind: f32, min: -0.5, max: 1.5, default: 0.3},
+      {name: out3, offset: 0x6C, kind: f32, min: -0.5, max: 1.5, default: 0.0},
+      {name: inv, offset: 0x70, kind: f32, min: 0, max: 12, default: 2.0},
+      {name: t, offset: 0x74, kind: f32, min: -0.25, max: 1.25, default: 0.3},
+      {name: status, offset: 0x78, kind: int, min: 0, max: 3, edges: none},
+      {name: cs, offset: 0x7C, kind: f32, min: 0, max: 0.4, default: 0.1},
+      {name: ce, offset: 0x80, kind: f32, min: 0, max: 0.4, default: 0.2},
+      {name: ldata, offset: 0x84, kind: ptr, to: list},
+      {name: lcount, offset: 0x88, kind: int, min: 0, max: 2, edges: none}]}
+  - {name: dt, kind: f32, min: -6, max: 6, default: 0.1}
+  - {name: bind, kind: heap, size: 0x18, fields: [{name: anim, offset: 0, kind: ptr, to: anim}]}
+  - {name: anim, kind: heap, size: 0x20, fields: [
+      {name: duration, offset: 0x0C, kind: f32, min: 0.2, max: 4, default: 2.0}]}
+  - {name: list, kind: heap, size: 8, fields: [
+      {name: l0, offset: 0, kind: ptr, to: la},
+      {name: l1, offset: 4, kind: ptr, to: lb}]}
+  - {name: la, kind: heap, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: lb, kind: heap, size: 4, fields: [{name: vt, offset: 0, kind: ptr, to: vt}]}
+  - {name: vt, kind: heap, size: 16, fields: [
+      {name: s0, offset: 0, kind: stub, to: overflow},
+      {name: s1, offset: 4, kind: stub, to: underflow},
+      {name: s2, offset: 8, kind: stub, to: eased_in},
+      {name: s3, offset: 12, kind: stub, to: eased_out}]}
+capture: [this, calls]
+cases:
+  - {}
+  - {self: {lcount: 2}, dt: 5.0}
+  - {self: {lcount: 2}, dt: -5.0}
+  - {self: {lcount: 2, status: 0, t: 0.9}, dt: 0.5}
+  - {self: {lcount: 2, status: 2, t: 0.9}, dt: 0.5}
+  - {self: {lcount: 2, status: 1, t: 0.9}, dt: 0.5}
+  - {self: {lcount: 2, status: 3, t: 0.9}, dt: -0.5}
+  - {self: {lcount: 1, status: 0, t: 0.0, inv: 10.0}, dt: 0.01}
+  - {self: {lcount: 2, status: 2, t: 0.0, inv: 10.0}, dt: 0.01}
+  - {self: {t: 1.0}}
+  - {self: {t: "nan"}}
+  - {self: {t: "inf", inv: 0.0}}
+  - {anim: {duration: 0.3}, self: {lcount: 2, t: 0.5}}
+  - {anim: {duration: 0.1}, self: {lcount: 2, t: 0.5}, dt: 1.0}
+  - {anim: {duration: "nan"}, self: {lcount: 2}}
+  - {anim: {duration: "inf"}, self: {lcount: 2}}
+  - {bind: null, self: {lcount: 2}, dt: 5.0}
+  - {dt: 5.0, self: {max: 1, lcount: 2}}
+  - {dt: 5.0, self: {max: 7, over: 6, lcount: 2}}
+  - {dt: -5.0, self: {max: 1, lcount: 2}}
+  - {dt: -5.0, self: {max: 7, under: 6, lcount: 2}}
+  - {dt: 0.0, self: {max: 2, over: 2}}
+  - {dt: 0.0, self: {max: 2, under: 3}}
+  - {dt: 1.6, self: {time: 0.1, cs: 0.1, ce: 0.2, lcount: 2}}
+  - {dt: 0.0, self: {time: "-0", cs: 0.0, ce: 0.0}}
+  - {dt: "inf", self: {lcount: 2}}
+  - {dt: "-inf", self: {lcount: 2}}
+  - {dt: "nan", self: {lcount: 2, t: 0.5}}
+  - {dt: "1e30", self: {max: 2, lcount: 2}}
+  - {self: {time: -3.0, lcount: 2}, dt: -0.5}
+  - {self: {speed: 0.0, lcount: 2}, dt: 3.0}
+generate: {seed: 43, count: 300, edges: false}
