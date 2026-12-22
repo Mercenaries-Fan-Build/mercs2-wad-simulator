@@ -1,0 +1,51 @@
+# FUN_008679E0 (pc-v10, 0x8679E0..0x867A54): `luaF_newCclosure` (lfunc.c:23). Convention (PROVEN, disassembly): cdecl, stack arguments
+# L (+8), nelems (+0xC), e (+0x10, the environment Table*); result in EAX; `ret` pops 0.
+#   size = 8*nelems + 0x14 (sizeCclosure: `lea edi,[edi*8+0x14]`)
+#   p = G->frealloc(G->ud, 0, 0, size, "<file>", 0)      (G = L->l_G at +0x10; frealloc at G+0xC, ud at G+0x10): the exe's allocator
+#       0x5A15A0 runs as exe code and calls the game allocator 0x84AC20 (the harness's bump allocator, first block at 0x0C000000)
+#   p == NULL && size != 0 -> luaD_throw(L, LUA_ERRMEM)        not reached: the bump allocator does not fail
+#   G->totalbytes (+0x44) += size
+#   p->next (+0) = G->rootgc (G+0x1C); G->rootgc = p; p->marked (+5) = G->currentwhite (G+0x14) & 3; p->tt (+4) = 6 (LUA_TFUNCTION)
+#   p->isC (+6) = 1; p->env (+0xC) = e; p->nupvalues (+7) = (byte)nelems
+# The new object is captured from the allocator's first block (`mem:0x0C000000`).
+function: 0x008679e0
+name: fn_008679e0
+convention: cdecl
+fpu_cw: 0x027F
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+args:
+  - name: L
+    kind: in
+    size: 0x80
+    fields:
+      - {name: g, offset: 16, kind: ptr, to: g}
+  - {name: nelems, kind: int, edges: none, min: 0, max: 255, default: 1}
+  - {name: e, kind: ptr, to: env}
+  - name: g
+    kind: inout
+    size: 0x100
+    fields:
+      - {name: frealloc, offset: 0xc, kind: int, default: "0x005a15a0", edges: none, min: 0x005a15a0, max: 0x005a15a0}
+      - {name: ud, offset: 0x10, kind: int, default: 0, edges: none, min: 0, max: 0}
+      - {name: currentwhite, offset: 0x14, kind: int, default: 0x21, edges: none}
+      - {name: rootgc, offset: 0x1c, kind: ptr, to: root}
+      - {name: totalbytes, offset: 0x44, kind: int, default: 0x1000, edges: none}
+  - {name: env, kind: heap, size: 0x40}
+  - {name: root, kind: heap, size: 0x20}
+capture: [eax, "out:g", "mem:0x0C000000:0x60"]
+cases:
+  - {nelems: 0}
+  - {nelems: 1}
+  - {nelems: 2}
+  - {nelems: 3}
+  - {nelems: 8}
+  - {nelems: 60}
+  - {nelems: 255}
+  - {nelems: 1, g: {currentwhite: 0x02}}
+  - {nelems: 1, g: {currentwhite: 0x01}}
+  - {nelems: 1, g: {currentwhite: 0x23}}
+  - {nelems: 1, g: {currentwhite: 0x00}}
+  - {nelems: 4, g: {totalbytes: 0}}
