@@ -2462,4 +2462,37 @@ mod fn_vectors {
         }
         assert!(raised > 0 && replaced > 0, "raised {raised} replaced {replaced}");
     }
+
+    /// `0x568640(list, dt)` on the goal list (stdcall, `RET 8`): the bubble sort by weight, heaviest first, with the first
+    /// entry kept against the next by a 1.05 margin. Every row has `dt` 0, so the fade is skipped (`[0xB9B690]` is 0.0 in the
+    /// dump). Not compared: `+0x1E8` (the accumulator, not in `Goal`), and the timer list at `+0x1E0` (0 in every row, so its
+    /// tick does nothing).
+    #[test]
+    fn fn_00568640_goal_sort() {
+        let v = load(include_str!("../tests/fn_vectors/00568640.vec"), "0x00568640");
+        let (ok, other) = returned(&v);
+        assert_eq!((ok.len(), other), (7, 0));
+        let mut swapped = 0;
+        for c in ok {
+            let b = &c.inputs[0];
+            let n = u16::from_le_bytes([b[0x1E4], b[0x1E5]]) as usize;
+            assert!(n <= GOAL_CAP, "case {} count {n}", c.index);
+            assert!((0..n).all(|j| word(b, 0x38 * j + 0x20) >> 16 == 0), "case {} path bits of a goal", c.index);
+            let list: Vec<Goal> = (0..n).map(|j| goal_at(b, 0x38 * j)).collect();
+            let before = list.clone();
+            let mut goals = Goals { list, changed: b[0x1E6] != 0 };
+            goals.sort();
+            let out = &c.outputs[0];
+            let m = u16::from_le_bytes([out[0x1E4], out[0x1E5]]) as usize;
+            assert_eq!(m, goals.all().len(), "case {} count", c.index);
+            assert_eq!(out[0x1E6] != 0, goals.changed, "case {} +0x1E6", c.index);
+            for (j, g) in goals.all().iter().enumerate() {
+                assert!(same_goal(&goal_at(out, 0x38 * j), g), "case {} entry {j}", c.index);
+            }
+            if goals.all().iter().zip(&before).any(|(a, b)| a != b) {
+                swapped += 1;
+            }
+        }
+        assert!(swapped > 0, "no row swapped entries");
+    }
 }
