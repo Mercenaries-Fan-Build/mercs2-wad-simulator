@@ -1,0 +1,61 @@
+name: "cast hits: distances along the path, 0x94D9F0 (FUN_0094d9f0): each record's position w takes its normal w, and its normal w becomes -(normal . path) * normal w; every record 0..count-1 in order"
+function: 0x0094d9f0
+convention: stdcall
+pops: 12
+fpu_cw: 0x027F
+# Reads (PROVEN, disassembly 0x94D9F0..0x94DB60, scratchpad dis94d9f0.txt):
+#   [esp+4] = the records (0x30 bytes each), [esp+8] = the count, [esp+0xC] = the path (3 f32), `ret 0xC`.
+#   Record k at 0x30*k: position w at +0x0C (written with normal w), normal x, y, z, w at +0x10, +0x14, +0x18, +0x1C.
+#   dot = ((n0*p0 + n1*p1) + n2*p2) in x87 53-bit, stored as one float ([esp+0x10], fstp dword); then
+#   normal w = (-dot) * n3 in x87, stored as one float. The four-way unrolled loop (0x94DA25..0x94DB16) and the tail
+#   (0x94DB23..0x94DB5B) visit each record once, in order (the group count is count >> 2 by the shr at 0x94DA10).
+#   Output compared: the whole block (capture out:block).
+args:
+  - {name: block, kind: inout, size: 0x180, fields: [
+      {name: r0_pw, offset: 0x0C, kind: f32, min: -10, max: 10},
+      {name: r0_n0, offset: 0x10, kind: f32, min: -1, max: 1},
+      {name: r0_n1, offset: 0x14, kind: f32, min: -1, max: 1},
+      {name: r0_n2, offset: 0x18, kind: f32, min: -1, max: 1},
+      {name: r0_n3, offset: 0x1C, kind: f32, min: -10, max: 10},
+      {name: r1_pw, offset: 0x3C, kind: f32, min: -10, max: 10},
+      {name: r1_n0, offset: 0x40, kind: f32, min: -1, max: 1},
+      {name: r1_n1, offset: 0x44, kind: f32, min: -1, max: 1},
+      {name: r1_n2, offset: 0x48, kind: f32, min: -1, max: 1},
+      {name: r1_n3, offset: 0x4C, kind: f32, min: -10, max: 10},
+      {name: r2_pw, offset: 0x6C, kind: f32, min: -10, max: 10},
+      {name: r2_n0, offset: 0x70, kind: f32, min: -1, max: 1},
+      {name: r2_n1, offset: 0x74, kind: f32, min: -1, max: 1},
+      {name: r2_n2, offset: 0x78, kind: f32, min: -1, max: 1},
+      {name: r2_n3, offset: 0x7C, kind: f32, min: -10, max: 10},
+      {name: r3_pw, offset: 0x9C, kind: f32, min: -10, max: 10},
+      {name: r3_n0, offset: 0xA0, kind: f32, min: -1, max: 1},
+      {name: r3_n1, offset: 0xA4, kind: f32, min: -1, max: 1},
+      {name: r3_n2, offset: 0xA8, kind: f32, min: -1, max: 1},
+      {name: r3_n3, offset: 0xAC, kind: f32, min: -10, max: 10},
+      {name: r4_pw, offset: 0xCC, kind: f32, min: -10, max: 10},
+      {name: r4_n0, offset: 0xD0, kind: f32, min: -1, max: 1},
+      {name: r4_n1, offset: 0xD4, kind: f32, min: -1, max: 1},
+      {name: r4_n2, offset: 0xD8, kind: f32, min: -1, max: 1},
+      {name: r4_n3, offset: 0xDC, kind: f32, min: -10, max: 10},
+      {name: r5_pw, offset: 0xFC, kind: f32, min: -10, max: 10},
+      {name: r5_n0, offset: 0x100, kind: f32, min: -1, max: 1},
+      {name: r5_n1, offset: 0x104, kind: f32, min: -1, max: 1},
+      {name: r5_n2, offset: 0x108, kind: f32, min: -1, max: 1},
+      {name: r5_n3, offset: 0x10C, kind: f32, min: -10, max: 10},
+      {name: r6_pw, offset: 0x12C, kind: f32, min: -10, max: 10},
+      {name: r6_n0, offset: 0x130, kind: f32, min: -1, max: 1},
+      {name: r6_n1, offset: 0x134, kind: f32, min: -1, max: 1},
+      {name: r6_n2, offset: 0x138, kind: f32, min: -1, max: 1},
+      {name: r6_n3, offset: 0x13C, kind: f32, min: -10, max: 10},
+      {name: r7_pw, offset: 0x15C, kind: f32, min: -10, max: 10},
+      {name: r7_n0, offset: 0x160, kind: f32, min: -1, max: 1},
+      {name: r7_n1, offset: 0x164, kind: f32, min: -1, max: 1},
+      {name: r7_n2, offset: 0x168, kind: f32, min: -1, max: 1},
+      {name: r7_n3, offset: 0x16C, kind: f32, min: -10, max: 10}]}
+  - {name: count, kind: int, min: 0, max: 8}
+  - {name: path, kind: in, size: 16, fields: [
+      {name: x, offset: 0, kind: f32, min: -1, max: 1},
+      {name: y, offset: 4, kind: f32, min: -1, max: 1},
+      {name: z, offset: 8, kind: f32, min: -1, max: 1}]}
+capture: [out:block]
+generate: {seed: 1, count: 200, edges: false}
