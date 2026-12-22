@@ -130,15 +130,25 @@ fn bezier(t: f32, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     a.lerp(b, t).lerp(b.lerp(c, t), t)
 }
 
-/// `FUN_0071BC10`: a set between the lo, mid and hi tables by `s`.
+/// `FUN_0071BC10` (`0x71BC10`–`0x71BD56`): a set between the lo, mid and hi tables by `s`. The
+/// exe's registers are `esi` = lo, `eax` = mid, `edx` = hi. `s > 0.5` (`0x71BC55`, a NaN `s` is not) takes the upper
+/// pair: `w = clamp((s − 0.5)·2, 0, 1)` and each word is `mid·(1 − w) + hi·w` (`0x71BC75`). Otherwise the lower pair:
+/// `w = clamp(s·2, 0, 1)` with `s < 0` giving `w = 0` (`0x71BC24`), each word `mid·w + lo·(1 − w)` (`0x71BD56`).
+/// The constant 2 is `[0xB92874]` (`0x40000000`), 0.5 is `[0xBBB99C]`, 1 is `[0xB9B664]`.
 fn interpolate(s: f32, [lo, mid, hi]: &[BlockSet; 3]) -> BlockSet {
-    let lerp = |a: &BlockSet, b: &BlockSet, w: f32| -> BlockSet { std::array::from_fn(|i| a[i] + (b[i] - a[i]) * w) };
-    if s < 0.0 {
-        *lo
-    } else if s <= 0.5 {
-        lerp(lo, mid, (2.0 * s).clamp(0.0, 1.0))
+    fn clamp_unit(w: f32) -> f32 {
+        if w > 1.0 {
+            1.0
+        } else {
+            w
+        }
+    }
+    if s > 0.5 {
+        let w = clamp_unit((s - 0.5) * 2.0);
+        std::array::from_fn(|i| mid[i] * (1.0 - w) + hi[i] * w)
     } else {
-        lerp(mid, hi, (2.0 * (s - 0.5)).clamp(0.0, 1.0))
+        let w = clamp_unit(if s < 0.0 { 0.0 } else { s * 2.0 });
+        std::array::from_fn(|i| mid[i] * w + lo[i] * (1.0 - w))
     }
 }
 
@@ -701,5 +711,109 @@ mod tests {
         }
         assert!((view.eye.z + 1.0).abs() < 1e-4 && view.eye.z < 0.0, "at the wall: {}", view.eye.z);
         assert!(view.near < free.near, "near {} against {} unobstructed", view.near, free.near);
+    }
+}
+
+/// The exe's own bytes for the private items of this file (`tests/fn_vectors/<va>.vec`, from `mercs2_probe fn-vectors`).
+#[cfg(test)]
+mod fn_vectors {
+    use super::*;
+    use mercs2_formats::fn_vectors::{End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn load(text: &str, function: &str) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        v
+    }
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    /// A signalling NaN: exponent all ones, mantissa not zero, top mantissa bit clear.
+    fn is_snan(bits: u32) -> bool {
+        bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The signalling-NaN rule (`handoff/parity/lanes/BRIEF_LANE.md`, "Signalling NaNs"): the harness keeps a
+    /// signalling NaN's bits through `fld`, a real x87 quiets it at the load, and the port follows the processor. On a
+    /// row with a signalling-NaN float input only, the top mantissa bit of every NaN float at `offsets` is set on both
+    /// sides before comparing; every other row compares bit for bit.
+    fn quiet_nan_at(b: &mut [u8], offsets: &[usize]) {
+        for &o in offsets {
+            let w = word(b, o);
+            if w & 0x7F80_0000 == 0x7F80_0000 && w & 0x007F_FFFF != 0 {
+                b[o..o + 4].copy_from_slice(&(w | 0x0040_0000).to_le_bytes());
+            }
+        }
+    }
+
+    /// An 8-float block (`0x20` bytes) of a buffer.
+    fn block_at(b: &[u8]) -> BlockSet {
+        std::array::from_fn(|i| f32::from_bits(word(b, 4 * i)))
+    }
+
+    /// `0x71BC10`, `interpolate` (human_camera.rs:138), the rows with a finite `s`: `s` in xmm0, the blocks `mid` (eax),
+    /// `hi` (edx), `lo` (esi), the result written to the out pointer's eight floats. Bit for bit.
+    #[test]
+    fn fn_0071bc10_interpolate_finite_s() {
+        let v = load(include_str!("../tests/fn_vectors/0071bc10.vec"), "0x0071bc10");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (425, 0));
+        let out_offs: Vec<usize> = (0..8).map(|i| 4 * i).collect();
+        let mut bad = Vec::new();
+        let mut nan_rows = 0;
+        for c in ok {
+            let s = c.input_f32(0);
+            if s.is_nan() {
+                nan_rows += 1;
+                continue;
+            }
+            let (mid, hi, lo) = (block_at(&c.inputs[1]), block_at(&c.inputs[2]), block_at(&c.inputs[3]));
+            let got = interpolate(s, &[lo, mid, hi]);
+            let mut want: Vec<u8> = got.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect();
+            let mut have = c.outputs[0].clone();
+            // The signalling-NaN rule: a float input of the row is `s` or a word of one of the three blocks.
+            let snan_row = is_snan(c.input_f32(0).to_bits())
+                || (1..=3).any(|k| (0..8).any(|i| is_snan(word(&c.inputs[k], 4 * i))));
+            if snan_row {
+                quiet_nan_at(&mut want, &out_offs);
+                quiet_nan_at(&mut have, &out_offs);
+            }
+            if have != want {
+                bad.push(format!("case {} s {s:e} ({:08x})", c.index, c.input_f32(0).to_bits()));
+            }
+        }
+        assert!(bad.is_empty(), "{} rows differ: {}", bad.len(), bad.join("; "));
+        assert!(nan_rows > 0, "the vectors hold rows with a NaN s, checked by fn_0071bc10_interpolate_nan_s_is_nan");
+    }
+
+    /// `0x71BC10` with a NaN `s`: `w` is NaN, so every output word is NaN on the exe and on the port. Which NaN payload
+    /// comes out when two NaN operands meet is the host's choice (x86 SSE keeps the first operand's; the port's
+    /// arithmetic runs on the host), so only NaN-ness is compared on these rows. Part of `interpolate`: the handover
+    /// leaves it open on this part.
+    #[test]
+    fn fn_0071bc10_interpolate_nan_s_is_nan() {
+        let v = load(include_str!("../tests/fn_vectors/0071bc10.vec"), "0x0071bc10");
+        let ok: Vec<_> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
+        let mut nan_rows = 0;
+        for c in ok {
+            let s = c.input_f32(0);
+            if !s.is_nan() {
+                continue;
+            }
+            nan_rows += 1;
+            let (mid, hi, lo) = (block_at(&c.inputs[1]), block_at(&c.inputs[2]), block_at(&c.inputs[3]));
+            let got = interpolate(s, &[lo, mid, hi]);
+            for i in 0..8 {
+                assert!(f32::from_bits(word(&c.outputs[0], 4 * i)).is_nan(), "case {} word {i} on the exe", c.index);
+                assert!(got[i].is_nan(), "case {} word {i} on the port", c.index);
+            }
+        }
+        assert!(nan_rows > 0, "the vectors hold rows with a NaN s");
     }
 }
