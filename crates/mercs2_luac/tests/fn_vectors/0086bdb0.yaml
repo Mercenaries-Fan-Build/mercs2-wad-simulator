@@ -11,12 +11,14 @@ function: 0x0086bdb0
 name: fn_0086bdb0
 convention: cdecl
 fpu_cw: 0x027F
+poke: [{address: 0x00860270, bytes: "8b4c240cc70100000000b800500000c3"}]
 stubs:
   - name: alloc
     convention: cdecl
     args: [{name: ud}, {name: ptr}, {name: osize}, {name: nsize}, {name: file}, {name: line}]
     returns: 0x5000
-  # The last case's reader: a recording stub returning NULL, so the reader's arguments are compared.
+  # A case's reader is this recording stub returning NULL, so the reader's arguments are compared. The last case's reader is
+  # the poked code below, which writes size 0 and returns a buffer (the size-0 branch after the call).
   - name: rnull
     convention: cdecl
     args: [{name: L}, {name: data}, {name: size}]
@@ -97,3 +99,4 @@ cases:
   - {zio: {n: 0}, ud: {size: 1}, mbuf: {buffer: 0x7000, buffsize: 0x20}}
   - {zio: {n: 0}, buf2: {w0: 0x332211ff}}
   - {zio: {n: 0, reader: 0x860240}}
+  - {zio: {n: 0, reader: 0x860270}}
