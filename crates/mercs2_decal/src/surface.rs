@@ -300,12 +300,13 @@ mod fn_vectors {
     }
 
     /// `0x49A7A0`, `inside(tri, c)`: the exe takes the point `c` in EAX and the triangle on the stack (three corners, the
-    /// first at byte 0). Every returned row is compared (557), the answer as `AL`.
+    /// first at byte 0). Every returned row is compared (620, of which 60 are points where the earlier three-edge form
+    /// answered otherwise), the answer as `AL`.
     #[test]
     fn fn_0049a7a0_inside() {
         let v = load(include_str!("../tests/fn_vectors/0049a7a0.vec"), "0x0049a7a0");
         let ok: Vec<&Case> = v.cases.iter().filter(|c| c.end == End::Returned).collect();
-        assert_eq!((ok.len(), v.cases.len() - ok.len()), (560, 0));
+        assert_eq!((ok.len(), v.cases.len() - ok.len()), (620, 0));
         for c in ok {
             let p = c.inputs[0].as_slice();
             let t = c.inputs[1].as_slice();
