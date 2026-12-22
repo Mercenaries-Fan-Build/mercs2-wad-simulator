@@ -295,10 +295,14 @@ pub struct HumanPhysicsActor {
     pub gravity: f32,
 }
 
-/// hkpCapsuleShape's constructor `0x8A9D00(vertexA, vertexB, radius)`: radius `+0x10`, the two
-/// vertices with their w lanes the radius.
-fn capsule(a_y: f32, b_y: f32, radius: f32) -> CapsuleShape {
-    CapsuleShape { radius, vertex_a: [0.0, a_y, 0.0, radius], vertex_b: [0.0, b_y, 0.0, radius] }
+/// hkpCapsuleShape's constructor `0x8A9D00(vertexA, vertexB, radius)`: radius `+0x10`, the two vertices copied whole
+/// (x, y, z, w) with their w lanes then set to the radius (`0x8A9D21`..`0x8A9D59`).
+fn capsule(vertex_a: [f32; 4], vertex_b: [f32; 4], radius: f32) -> CapsuleShape {
+    CapsuleShape {
+        radius,
+        vertex_a: [vertex_a[0], vertex_a[1], vertex_a[2], radius],
+        vertex_b: [vertex_b[0], vertex_b[1], vertex_b[2], radius],
+    }
 }
 
 /// The larger of `a` and `b` as the listing picks it: `comiss a, b; ja` keeps `a` only when it is
@@ -328,7 +332,14 @@ impl HumanPhysicsActor {
         let stand = above(physics.proxy_capsule_height, two_r);
         let crouch = above(physics.proxy_capsule_crouch_height, two_r);
         let low = r + TENTH;
-        let capsules = [capsule(stand - r, r, r), capsule(crouch - r, r, r), capsule(low, r, r), capsule(r, low, r), capsule(SHOULDER, r, r), capsule(SHOULDER, r, r)];
+        let capsules = [
+            capsule([0.0, stand - r, 0.0, 0.0], [0.0, r, 0.0, 0.0], r),
+            capsule([0.0, crouch - r, 0.0, 0.0], [0.0, r, 0.0, 0.0], r),
+            capsule([0.0, low, 0.0, 0.0], [0.0, r, 0.0, 0.0], r),
+            capsule([0.0, r, 0.0, 0.0], [0.0, low, 0.0, 0.0], r),
+            capsule([0.0, SHOULDER, 0.0, 0.0], [0.0, r, 0.0, 0.0], r),
+            capsule([0.0, SHOULDER, 0.0, 0.0], [0.0, r, 0.0, 0.0], r),
+        ];
         let groups = [next_system_group(counter), next_system_group(counter)];
         let identity: Transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         let filter = (u32::from(groups[0]) << 16) | HUMAN_LAYER;
@@ -1155,6 +1166,51 @@ mod fn_vectors {
                 assert_eq!(h.root_b, word(&c.outputs[0], 0x30 * k + 0x20), "case {} tag {k}", c.index);
             }
         }
+    }
+
+    /// `0x8A9D00` (`FUN_008a9d00`), the capsule constructor: radius at `+0x10`, vertexA and vertexB copied whole from the two
+    /// pointers with their w lanes set to the radius, and the shape type word `+0xC` = 6. The port's item is `capsule`. The
+    /// vtable at `+0` and the words at `+6` and `+8` are the exe's object header, which the port's `CapsuleShape` does not hold:
+    /// not compared. Signalling-NaN rule (BRIEF_LANE.md): on a row with a signalling NaN among the float inputs, the NaN outputs
+    /// get the top fraction bit on both sides (the x87 load quiets it; the copy keeps the bits).
+    #[test]
+    fn fn_008a9d00_capsule_ctor() {
+        let v = Vectors::parse(include_str!("../../tests/fn_vectors/008a9d00.vec")).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some("0x008a9d00"));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let word = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+        let snan = |bits: u32| bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0;
+        let quieted = |bits: u32| {
+            if bits & 0x7F80_0000 == 0x7F80_0000 && bits & 0x007F_FFFF != 0 {
+                bits | 0x0040_0000
+            } else {
+                bits
+            }
+        };
+        assert!(!v.cases.is_empty());
+        let mut snan_rows = 0;
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+            // inputs: [0] = the object, [1] = vertexA, [2] = vertexB, [3] = radius; outputs: [0] = eax, [1] = the object
+            let lanes = |b: &[u8]| -> [u32; 4] { std::array::from_fn(|k| word(b, 4 * k)) };
+            let (a, b) = (lanes(&c.inputs[1]), lanes(&c.inputs[2]));
+            let radius = word(&c.inputs[3], 0);
+            let row_snan = a.iter().chain(b.iter()).chain(std::iter::once(&radius)).any(|&w| snan(w));
+            if row_snan {
+                snan_rows += 1;
+            }
+            let norm = |bits: u32| if row_snan { quieted(bits) } else { bits };
+            let port = capsule(a.map(f32::from_bits), b.map(f32::from_bits), f32::from_bits(radius));
+            let want: Vec<u32> = std::iter::once(port.radius.to_bits())
+                .chain(port.vertex_a.iter().chain(port.vertex_b.iter()).map(|x| x.to_bits()))
+                .map(norm)
+                .collect();
+            let exe = &c.outputs[1];
+            let got: Vec<u32> = [0x10, 0x20, 0x24, 0x28, 0x2C, 0x30, 0x34, 0x38, 0x3C].iter().map(|&o| norm(word(exe, o))).collect();
+            assert_eq!(got, want, "case {} the radius and both vertices", c.index);
+            assert_eq!(word(exe, 0xC), u32::from(Convex::Capsule(port.clone()).shape_type()), "case {} the shape type", c.index);
+        }
+        assert!(snan_rows > 0, "the signalling-NaN rule is exercised by some rows");
     }
 }
 
