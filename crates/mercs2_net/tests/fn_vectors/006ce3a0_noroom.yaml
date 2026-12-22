@@ -1,0 +1,29 @@
+name: "0x6CE3A0 state block: post event 0xDA4C2151 (noroom)"
+function: 0x006ce3a0
+convention: stdcall
+fpu_cw: 0x027F
+# Inputs: [0xDFBD78] byte (server flag), [esp+4] = obj (reads dword [obj+0x40], signed), [0x1175F30] -> +0x18 -> Lua stack
+# object L (words +8 top, +0xC limit; here only +8 is read/written). With flag 0 or [obj+0x40] <= 0 returns at once (ret 4).
+# Else: 0x59DD70(eax = &frame) (stub), 0x85D5D0(eax = 1, ecx = L) (stub answering 0): non-zero -> [[L+8]+4] = 0, [L+8] += 8;
+# then 0x5A0CC0(&frame, 0, 0, 0) with eax = 0xDA4C2151, ecx = 0xBD02B4 (stub). Reaches: flag 0; count <= 0; room; no room.
+stubs:
+  - {name: begin, convention: cdecl, args: [{name: frame, reg: eax, bytes: 4}], returns: 0, at: 0x0059DD70}
+  - {name: room, convention: cdecl, args: [{name: n, reg: eax}, {name: l, reg: ecx}], returns: 0, at: 0x0085D5D0}
+  - {name: post, convention: stdcall, args: [{name: hash, reg: eax}, {name: table, reg: ecx}, {name: frame, bytes: 4}, {name: a}, {name: b}, {name: c}], returns: 0, at: 0x005A0CC0}
+args:
+  - {name: obj, kind: in, size: 0x48, fields: [{name: n, offset: 0x40, kind: int}]}
+  - {name: g_srv, kind: global, address: 0x00DFBD78, size: 1, fields: [{name: v, offset: 0, kind: u8}]}
+  - {name: g_ptr, kind: global, address: 0x01175F30, size: 4, fields: [{name: p, offset: 0, kind: ptr, to: gl}]}
+  - {name: gl, kind: heap, size: 0x20, fields: [{name: lp, offset: 0x18, kind: ptr, to: ls}]}
+  - {name: ls, kind: heap, size: 0x20, fields: [{name: top, offset: 8, kind: ptr, to: stk, at: 0x10}, {name: lim, offset: 0xC, kind: int}]}
+  - {name: stk, kind: heap, size: 0x40, fill: 0xEE}
+capture: [calls, "out:ls", "out:stk"]
+cases:
+  - {g_srv: {v: 0}, obj: {n: 5}}
+  - {g_srv: {v: 1}, obj: {n: 0}}
+  - {g_srv: {v: 1}, obj: {n: "0xFFFFFFFF"}}
+  - {g_srv: {v: 1}, obj: {n: "0x80000000"}}
+  - {g_srv: {v: 1}, obj: {n: 1}}
+  - {g_srv: {v: 1}, obj: {n: "0x7FFFFFFF"}}
+  - {g_srv: {v: 255}, obj: {n: 2}}
+generate: {seed: 0x6CE3A0, count: 4, edges: false}
