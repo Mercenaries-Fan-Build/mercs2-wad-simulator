@@ -154,3 +154,30 @@ fn fn_00531620_pool_add_matches_the_exe_bit_for_bit() {
         assert_eq!(pool.next_key, c.output_u32(2), "case {}: the next key", c.index);
     }
 }
+
+/// `FUN_0068B520` (cdecl, `eax` = the HumanHit record, ret pops 0): which side of the man's middle the hit sits on. The spec
+/// is `tests/fn_vectors/0068b520.yaml`. The exe's record is the port's `HumanHit` from `+0x40` on: its `+0x08` is the
+/// struct's `at` (`+0x48`), `+0x14` its `yaw` (`+0x54`), `+0x18` and `+0x20` its `pos` (`+0x58`, `+0x60`). The exe reads
+/// no other field; the port's `hit_side` reads `at[0]`, `at[2]`, `yaw`, `pos[0]` and `pos[2]`.
+#[test]
+fn fn_0068b520_hit_side_matches_the_exe_bit_for_bit() {
+    use mercs2_combat::human_hit::HumanHit;
+    let v = load(include_str!("fn_vectors/0068b520.vec"), "0x0068b520");
+    let (ok, other) = returned(&v);
+    assert_eq!((ok.len(), other), (139, 0));
+    for c in ok {
+        let r = &c.inputs[0];
+        assert_eq!(r.len(), 0x28, "case {}: the record is 0x28 bytes", c.index);
+        let f = |at: usize| f32::from_le_bytes([r[at], r[at + 1], r[at + 2], r[at + 3]]);
+        let hit = HumanHit {
+            age: f(0),
+            at: [f(0x08), f(0x0C), f(0x10)],
+            yaw: f(0x14),
+            pos: [f(0x18), f(0x1C), f(0x20)],
+            dir: [0.0; 3],
+            head: false,
+        };
+        let port = hit.hit_side() as u32;
+        assert_eq!(c.output_u32(0), port, "case {}: yaw {} pos {:?} at {:?}", c.index, f(0x14), [f(0x18), f(0x20)], [f(0x08), f(0x10)]);
+    }
+}
