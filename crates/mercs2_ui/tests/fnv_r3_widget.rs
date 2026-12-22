@@ -182,6 +182,42 @@ fn fn_00626d60_wide_eq() {
     assert!(equal > 0 && unequal > 0 && null > 0, "every outcome is reached: {equal} {unequal} {null}");
 }
 
+/// `0x0061F860`, the Minimap data's part of the destructor (`MinimapData::destroy`): the exe calls the objectives'
+/// destroy `0x006209F0` once on the widget, stores `0x100` at `+0xFF0` and writes no other byte of it but the vtable;
+/// the port ends with both objective lists empty and that route start. The registry slot, the two resource releases,
+/// the `+0xFF8` object and the base destructor are not the port item's and are not compared.
+#[test]
+fn fn_0061f860_minimap_destroy_data() {
+    use mercs2_ui::objectives::Objective;
+    use mercs2_ui::widget::MinimapData;
+    let text = include_str!("fn_vectors/0061f860.vec");
+    let v = support::load(text, "0x0061f860");
+    let (ok, other) = support::returned(&v);
+    assert_eq!(other, 0, "every row of the vectors returns");
+    assert!(ok.len() >= 60, "the explicit rows and the seeded rows");
+    let word = |b: &[u8], off: usize| u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]);
+    let mut moved = 0;
+    for c in ok {
+        let (m, out) = (&c.inputs[0], &c.outputs[0]);
+        let mut data = MinimapData::default();
+        let node = Objective { colour: 0, pos: [0.0; 3], size: [0.0; 2], angle: 0.0, screen: [0.0; 2], name: c.index, texture: 0, guid: 0, layer: 7, anims: Vec::new(), flags: 0 };
+        data.objectives.active.push(node.clone());
+        data.objectives.pending.push(node);
+        data.route_start.set(word(m, 0xFF0) as usize);
+        data.destroy();
+        assert!(data.objectives.active.is_empty() && data.objectives.pending.is_empty(), "case {}: the objectives go", c.index);
+        assert_eq!(data.route_start.get(), word(out, 0xFF0) as usize, "case {} route start", c.index);
+        assert_eq!((&out[4..0xFF0], &out[0xFF4..]), (&m[4..0xFF0], &m[0xFF4..]), "case {}: the exe writes no other byte", c.index);
+        let calls = v.calls(c.index as usize, 2).expect("the recorded calls");
+        let named = |stub: &str| calls.iter().filter(|k| k.stub == stub).collect::<Vec<_>>();
+        let (clear, base) = (named("clear"), named("base"));
+        assert_eq!((clear.len(), base.len()), (1, 1), "case {}: one objectives destroy, one base destructor", c.index);
+        assert_eq!(clear[0].args[0].word, base[0].args[0].word, "case {}: both on the widget", c.index);
+        moved += usize::from(word(m, 0xFF0) != word(out, 0xFF0));
+    }
+    assert!(moved > 0, "rows whose route start changes");
+}
+
 /// `0x0061AF90`, the corrected rect stored (`Widget::set_corrected_location`): the exe's bytes `+0x40..+0x50` are the
 /// port's four words bit for bit, the exe writes nothing else, and the port's other fields do not move.
 #[test]
