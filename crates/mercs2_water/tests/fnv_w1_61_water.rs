@@ -58,6 +58,10 @@ fn fn_004861f0_time_store() {
     let mut negative_zero_rows = 0;
     for c in &v.cases {
         assert_eq!(c.end, mercs2_formats::fn_vectors::End::Returned, "case {}", c.index);
+        // The exe writes only inside 0xCA0..0xCBC (time, two cursors, one table slot): every other byte of the
+        // object comes back as it went in, so the port has nothing else to model.
+        assert_eq!(c.outputs[0][..0xCA0], c.inputs[0][..0xCA0], "bytes below +0xCA0, case {}", c.index);
+        assert_eq!(c.outputs[0][0xCBC..], c.inputs[0][0xCBC..], "bytes from +0xCBC, case {}", c.index);
         let t_bits = c.inputs[1].as_slice();
         let t_bits = u32::from_le_bytes(t_bits[..4].try_into().expect("four bytes"));
         if t_bits == (-0.0f32).to_bits() {
@@ -118,15 +122,19 @@ fn fn_004800a0_wave_record() {
 /// `FUN_00481B30` (`Ripples::add`), the null-watermap branch only. With `[0x01175A00]` null the exe does not
 /// reach its allocation: it returns with `ret 0x10` and writes nothing. The port's `add` returns `false` and
 /// the list stays as it was. The non-null branch (`FUN_0084AC20`, a pool allocation that takes a KERNEL32
-/// critical section the harness cannot run) is not covered: the function is open for it. The position's y is
-/// not an input of the exe (it reads x and z only on the non-null branch), so the port is given `0.0` for it,
-/// which the null branch never reads. The captured EAX is the caller's own value, not an output, and is not compared.
+/// critical section the harness cannot run) is not covered: the function is open for it. The exe's captured
+/// outputs are the position buffer after the call (equal to the input: the exe wrote nothing to it) and the
+/// watermap pointer (still 0). On the null branch the exe reads none of the position (the non-null branch reads
+/// x, y and z: `MOVQ [EDI]` at 0x481B76 and `[EDI+8]` at 0x481B7F), so the port is given the case's x and z and
+/// `0.0` for y, and its result does not depend on them. The captured EAX is the caller's own value and is not captured.
 #[test]
 fn fn_00481b30_add_null_map() {
     let v = support::load(include_str!("fn_vectors/00481b30.vec"), "0x00481b30");
     assert!(!v.cases.is_empty());
     for c in &v.cases {
         assert_eq!(c.end, mercs2_formats::fn_vectors::End::Returned, "case {}", c.index);
+        assert_eq!(c.outputs[0], c.inputs[0], "case {}: the exe leaves the position buffer as it was", c.index);
+        assert_eq!(c.outputs[1], vec![0u8; 4], "case {}: the exe leaves the watermap pointer null", c.index);
         let x = f32::from_bits(u32::from_le_bytes(c.inputs[0][0..4].try_into().expect("four bytes")));
         let z = f32::from_bits(u32::from_le_bytes(c.inputs[0][8..12].try_into().expect("four bytes")));
         let (t0, amp_scale, speed, life) = (c.input_f32(1), c.input_f32(2), c.input_f32(3), c.input_f32(4));
