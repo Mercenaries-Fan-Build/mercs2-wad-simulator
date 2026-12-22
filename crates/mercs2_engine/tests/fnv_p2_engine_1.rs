@@ -331,3 +331,56 @@ fn fn_00407310_transition_compact() {
         }
     }
 }
+
+/// `0x407270`: the link-event queue's compactor (`SubscriberQueue::<Link>::compact`): the slots whose flag is not 0 move
+/// down in order, each with its floats, words and the bytes `+0x20` / `+0x21`, and the count becomes the number kept.
+/// Compared over every returned case: the count, the first four slots' 0x24 bytes (their position floats under the
+/// signalling-NaN rule of the lane brief: the emulator's `fld` keeps a signalling NaN, the processor quiets it) and the
+/// flags.
+#[test]
+fn fn_00407270_link_compact() {
+    use mercs2_engine::subscriber_queue::{LinkEvent, LinkQueue};
+
+    let v = support::load(include_str!("fn_vectors/00407270.vec"), "0x00407270");
+    let (ok, other) = support::returned(&v);
+    assert_eq!(other, 0);
+    assert_eq!(ok.len(), 429);
+    let word = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().expect("four bytes"));
+    let short = |b: &[u8], o: usize| u16::from_le_bytes(b[o..o + 2].try_into().expect("two bytes"));
+    let mut snan_rows = 0;
+    for c in ok {
+        let count_in = word(&c.inputs[0], 0) as i32;
+        let flags_in: &[u8] = &c.inputs[1];
+        let slots_in: &[u8] = &c.inputs[2];
+        let snan_row = (0..4).any(|i| (0..3).any(|p| support::is_snan_f32(word(slots_in, 0x24 * i + 4 * p))));
+        snan_rows += usize::from(snan_row);
+
+        // The port's state from the exe's bytes: the count, the first four slots and their flags.
+        let mut q = LinkQueue::default();
+        q.count = count_in;
+        for i in 0..4 {
+            q.flags[i] = short(flags_in, 2 * i);
+            let bytes: [u8; 0x24] = slots_in[0x24 * i..0x24 * i + 0x24].try_into().expect("0x24 bytes");
+            q.slots[i] = LinkEvent::from_bytes(&bytes);
+        }
+        q.compact();
+
+        assert_eq!(word(&c.outputs[0], 0) as i32, q.count, "case {}: the count", c.index);
+        let slots_out: &[u8] = &c.outputs[1];
+        for i in 0..4 {
+            let port = q.slots[i].to_bytes();
+            for w in 0..9 {
+                let exe = word(slots_out, 0x24 * i + 4 * w);
+                let rust = word(&port, 4 * w);
+                let same = if w < 3 { support::same_f32(exe, rust, snan_row) } else { exe == rust };
+                assert!(same, "case {}: slot {i} word {w}: exe {exe:#010x} rust {rust:#010x}", c.index);
+            }
+            assert_eq!(&slots_out[0x24 * i + 0x20..0x24 * i + 0x24], &port[0x20..0x24], "case {}: slot {i} bytes 0x20..0x23", c.index);
+        }
+        let flags_out: &[u8] = &c.outputs[2];
+        for (i, f) in q.flags.iter().take(4).enumerate() {
+            assert_eq!(short(flags_out, 2 * i), *f, "case {}: flag {i}", c.index);
+        }
+    }
+    assert!(snan_rows > 0, "a signalling NaN reached the copy: {snan_rows}");
+}
