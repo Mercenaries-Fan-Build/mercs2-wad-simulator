@@ -1,0 +1,19 @@
+# 0x005F4790: the parse of an Event.Player registration (factory 0x5F4760, vtable 0xBBB504 slot 0).
+# thiscall, `ret 4`: ECX = the registration record, [esp+4] = the argument table (a pointer to a word that holds the lua_State).
+# The filter reader 0x5A00A0 (ecx = index, edi = the argument table, pushes the record's field address) is called twice:
+# index 1 into +0x20, then index (first answer + 1) into +0x24. It runs as a STUB here (the real reader builds a userdata
+# in a full lua global state this spec does not have): the filter records it writes are not compared. The function
+# returns false when the first answer is below 1 and otherwise (second answer >= 1).
+# The stub answers 1 then 1: only the path where both reads succeed is reached; both failing branches are not.
+function: 0x005f4790
+name: fn_005f4790
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x30, fields: [{name: f20, offset: 0x20, kind: int, default: 0}, {name: f24, offset: 0x24, kind: int, default: 0}]}
+  - {name: args, kind: in, size: 4, fields: [{name: L, offset: 0, kind: int, default: 0}]}
+stubs:
+  - {name: filter_reader, convention: thiscall, args: [{name: index}, {name: out}, {name: argtab, reg: edi}], returns: [1, 1], at: 0x005A00A0}
+capture: [eax, calls]
+cases:
+  - {}
