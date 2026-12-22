@@ -1,0 +1,28 @@
+name: "0x6CC880 (posts event 0x60: +8 arg0, +0xC arg1, +0x10 float arg2, +0x14 strncpy(arg3), +0x50 strncpy(arg4) through 0x4BDDA0; short names)"
+function: 0x006cc880
+convention: stdcall
+pops: 20
+fpu_cw: 0x027F
+# Entry: arg0 = [ebp+8], arg1 = [ebp+0xC], arg2 = [ebp+0x10] (movss), arg3 = [ebp+0x14] and arg4 = [ebp+0x18] string pointers. Body: strncpy(event+0x14, arg3, 0x3F), strncpy(event+0x50, arg4, 0x3F) through the import 0xB052EC, post 0x4BDDA0.
+# This spec: both name buffers zero-filled with random bytes at 0..3 and 0x3E..0x40.
+imports: auto
+stubs:
+  - {name: post_wide, convention: stdcall, args: [{name: ev, bytes: 0x120}], returns: 0, at: 0x004BDDA0}
+args:
+  - {name: arg0, kind: int}
+  - {name: arg1, kind: int}
+  - {name: arg2, kind: f32}
+  - {name: name_a, kind: in, size: 0x80, fields: [
+      {name: c0, offset: 0, kind: u8}, {name: c1, offset: 1, kind: u8}, {name: c2, offset: 2, kind: u8}, {name: c3, offset: 3, kind: u8},
+      {name: e0, offset: 0x3E, kind: u8}, {name: e1, offset: 0x3F, kind: u8}, {name: e2, offset: 0x40, kind: u8}]}
+  - {name: name_b, kind: in, size: 0x80, fields: [
+      {name: c0, offset: 0, kind: u8}, {name: c1, offset: 1, kind: u8}, {name: c2, offset: 2, kind: u8}, {name: c3, offset: 3, kind: u8},
+      {name: e0, offset: 0x3E, kind: u8}, {name: e1, offset: 0x3F, kind: u8}, {name: e2, offset: 0x40, kind: u8}]}
+capture: [calls]
+cases:
+  - {arg0: 0, arg1: 0, arg2: 0.0}
+  - {arg0: "0xFFFFFFFF", arg1: "0x80000000", arg2: "-0", name_a: {c0: 0x61, c1: 0x62, c2: 0}, name_b: {c0: 0x78, c1: 0}}
+  - {arg0: 1, arg1: 2, arg2: "nan", name_a: {c0: 0x61, c1: 0, c2: 0x63}, name_b: {c0: 0, c1: 0x79}}
+  - {arg0: 3, arg1: 4, arg2: "0x7FA00001", name_a: {c0: 1, c1: 2, c2: 3, c3: 4, e0: 0, e1: 0, e2: 0}, name_b: {c0: 5, c1: 6, c2: 7, c3: 8, e0: 9, e1: 10, e2: 11}}
+  - {arg0: 5, arg1: 6, arg2: "inf", name_a: {c0: 0x41, c1: 0x42, c2: 0x43, c3: 0x44, e0: 0x45, e1: 0x46, e2: 0x47}}
+generate: {seed: 7, count: 30, edges: false}
