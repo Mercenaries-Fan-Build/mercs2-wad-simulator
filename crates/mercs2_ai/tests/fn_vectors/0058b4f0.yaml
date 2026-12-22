@@ -1,0 +1,23 @@
+# 0x58B4F0 StimulusSystem::shutdown (stimulus.rs): a thunk `jmp [0x245EC44]`; the slot census names its body 0x4F1700 (read with
+# `mercs2_probe dump-disasm`). When [0x1175DD7] is set: with [0x1175E48] > 0 it calls 0x58B340 (not ported: the spec keeps the count
+# at or below 0); then 0x58B5D0 (seven slots, left 0 here), then frees the pool block and the object when [0x1175E4C] is set (the
+# spec leaves it 0: the bump allocator cannot free a block it did not make), then [0x1175DD7] = 0.
+# Reads: [0x1175DD7], [0x1175E48], [0x1175E4C], the seven slots. Writes: [0x1175DD7] = 0 (when it was set), [0xED9C60..+0x1C], [0x1175E50].
+# Branches: 0x4F1707 JE: not running (cases with r 0); running with no pool (0x4F1736 JE -> 0x4F1771); count 0, -1 and 5 are all <= or > 0:
+# 0x4F1710 JLE takes count <= 0; a count above 0 would call 0x58B340 and is not in the spec.
+name: fn_0058b4f0
+function: 0x0058b4f0
+fpu_cw: 0x027F
+convention: cdecl
+slots: auto
+imports: auto
+args:
+  - {name: g_running, kind: global, address: 0x01175DD7, size: 1, fields: [{name: r, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+  - {name: g_count, kind: global, address: 0x01175E48, size: 4, fields: [{name: n, offset: 0, kind: int, min: -3, max: 0, default: 0, edges: bounded}]}
+  - {name: g_ready, kind: global, address: 0x01175E50, size: 1, fields: [{name: r, offset: 0, kind: u8, min: 0, max: 1, default: 1, edges: bounded}]}
+capture: ["mem:0x01175DD7:1", "mem:0x01175E48:4", "mem:0x01175E4C:4", "mem:0x01175E50:1", "mem:0x00ED9C60:0x1C"]
+cases:
+  - {}
+  - {g_running: {r: 0}}
+  - {g_count: {n: -1}}
+generate: {seed: 2, count: 12, edges: true}
