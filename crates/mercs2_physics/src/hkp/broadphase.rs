@@ -108,6 +108,23 @@ const SENTINEL_MAX: u16 = 0xFFFD;
 /// The last endpoint of each of an AABB cache's arrays (`FUN_00935130`: the dword `0xFFFC`, value
 /// 0xFFFC, node 0).
 const CACHE_SENTINEL_MAX: u16 = 0xFFFC;
+/// `0x9315E0`'s test of an endpoint value that moves: `v - 2 > 0xFFF9` (unsigned, `cmp edi, 0xfff9` at `0x9316AE`) keeps
+/// it, so only `2..=0xFFFB` moves.
+const ENDPOINT_MOVABLE_SPAN: u32 = 0xFFF9;
+/// `0x9315E0`'s upper bound of a moved endpoint (`cmp edi, 0xfffc` at `0x931705`): a larger sum is reported and set to
+/// `(v & 1) | 0xFFFC` (`or eax, 0xfffc` at `0x931716`).
+const ENDPOINT_WORLD_LIMIT: i32 = 0xFFFC;
+
+/// `fistp dword` under the control word's round to nearest even: the integer indefinite for a NaN or a value that
+/// rounds out of the 32-bit range.
+fn fistp(x: f64) -> i32 {
+    if x.is_nan() || !(-2_147_483_648.5..2_147_483_647.5).contains(&x) {
+        i32::MIN
+    } else {
+        x.round_ties_even() as i32
+    }
+}
+
 /// The uint32 → u16 endpoint shift (`shr r, 0xf`, `0x9321DE`..`0x932215`).
 const UINT32_TO_16_SHIFT: u32 = 15;
 /// The packed index-overlap mask of the X pass, the single add, the batch sweep, the re-query and
@@ -434,6 +451,63 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
         }
         self.offset_high32[3] = st(fadd(1.0, ld(self.offset_low32[3])));
         effective.map(|e| -e)
+    }
+
+    /// Slot `+0x48` `0x9315E0(negatedShift, effectiveOut, handlesOut)`, in x87 (control word `0x027F`): the shift
+    /// is quantised to endpoint units and every endpoint moves by it.
+    ///
+    /// Per axis k (x, y, z; the w lane passes): p = f32(`+0x60`_k · s_k), q_k = `fistp`(p) & ~1 (round to nearest even;
+    /// the integer indefinite `0x80000000` for a NaN or a value out of range), e_k = f32(q_k / `+0x60`_k); e_w = s_w. Then,
+    /// for each axis array (`+0xAC`, `+0xB8`, `+0xC4`) with more than two entries, each endpoint from index 1 to the one
+    /// before the last whose value v lies in `2..=0xFFFB` becomes n = q + v (32-bit): n < 0 makes it `v & 1` and reports
+    /// the node's handle word `+0xC`; 0 <= n < `0xFFFC` makes it n; larger makes it `(v & 1) | 0xFFFC` and reports the
+    /// handle. The handles are appended in endpoint order (axis X, Y, Z). An endpoint outside `2..=0xFFFB` stays.
+    ///
+    /// Returns (e, the handles reported). A reported endpoint whose node has no handle (only the sentinel node 0 has
+    /// none, and its endpoints are outside `2..=0xFFFB`) is an error.
+    pub fn shift_endpoints(&mut self, negated: Vec4) -> Result<(Vec4, Vec<H>), String> {
+        let mut e = negated.map(|s| st(ld(s)));
+        let mut q = [0i32; 3];
+        for k in 0..3 {
+            let p = st(fmul(ld(self.scale[k]), ld(negated[k])));
+            q[k] = fistp(ld(p)) & !1;
+            e[k] = st(ld(st(fdiv(f64::from(q[k]), ld(self.scale[k])))));
+        }
+        let mut left = Vec::new();
+        for (axis, &shift) in q.iter().enumerate() {
+            let n = self.axes[axis].len();
+            for j in 1..n.saturating_sub(1) {
+                let v = u32::from(self.axes[axis][j].value);
+                if v.wrapping_sub(2) > ENDPOINT_MOVABLE_SPAN {
+                    continue;
+                }
+                let moved = shift.wrapping_add(v as i32);
+                let (value, reports) = if moved < 0 {
+                    (v & 1, true)
+                } else if moved < ENDPOINT_WORLD_LIMIT {
+                    (moved as u32, false)
+                } else {
+                    (v & 1 | ENDPOINT_WORLD_LIMIT as u32, true)
+                };
+                if reports {
+                    let node = self.axes[axis][j].node;
+                    match self.nodes.get(usize::from(node)).and_then(|n| n.handle) {
+                        Some(h) => left.push(h),
+                        None => return Err(format!("hkp3AxisSweep 0x9315E0: endpoint {j} of axis {axis} left the world and its node {node} has no handle word")),
+                    }
+                }
+                self.axes[axis][j].value = value as u16;
+            }
+        }
+        Ok((e, left))
+    }
+
+    /// Slot `+0x4C` `0x92F7B0(shift, effectiveOut, handlesOut)`, shiftBroadPhase: the shift's four lanes are negated
+    /// (`fchs`, stored as f32), slot `+0x48` ([`Self::shift_endpoints`]) moves the endpoints and gives the effective shift e,
+    /// then [`Self::apply_effective_shift`] moves the object's offsets by e. Returns (−e, the handles that left the world).
+    pub fn shift(&mut self, shift: Vec4) -> Result<(Vec4, Vec<H>), String> {
+        let (effective, left) = self.shift_endpoints(shift.map(|s| st(-ld(s))))?;
+        Ok((self.apply_effective_shift(effective), left))
     }
 
     /// `0x9300C0(node, out)`, x87: the box of one node as two four-lane vectors (min, max), from the
@@ -1363,6 +1437,23 @@ impl<H: Copy + Eq + Hash + Ord + std::fmt::Debug> Broadphase<H> {
         Ok((1..self.nodes.len()).filter(|&n| overlap(n)).map(|n| self.handle_of(n as u16)).collect())
     }
 
+    /// Slot `+0x6C` `0x930E30(aabb, listener)`, the box query with a callback: the same nodes as [`Self::query_aabb`] (the
+    /// same quantisation of `aabb`'s min at `+0x00` and max at `+0x10` with `+0x40`/`+0x50` and `+0x60`, the same X
+    /// toggles, `0x92F750` bounds and packed Y/Z test, `0x930E83`..`0x931434`), each reported in ascending node index by a
+    /// call of the listener's slot `+4` with (the node's handle word, 0) instead of an append. A handle word with bit 0 set
+    /// (a marker) is not reported; the port has none. The sentinel node 0 in the result is an error, as in
+    /// [`Self::query_aabb`], before any call.
+    pub fn query_aabb_each(&self, min: Vec4, max: Vec4, hit: &mut dyn FnMut(H)) -> Result<(), String> {
+        let overlap = self.box_overlap(min, max);
+        if overlap(0) {
+            return Err("hkp3AxisSweep 0x930E30: the box reports the sentinel node 0, whose handle word +0xC the constructor leaves unwritten".to_string());
+        }
+        for n in (1..self.nodes.len()).filter(|&n| overlap(n)) {
+            hit(self.handle_of(n as u16));
+        }
+        Ok(())
+    }
+
     /// Slot `+0x18` `FUN_00935790(handles, aabbs, newPairs)`, the batch add (nothing when `aabbs` is
     /// empty, decomp line 76): each object's values min = value(min, `+0x40`) & 0xFFFE and max =
     /// value(max, `+0x50`) | 1 with scale `+0x60` ([`Self::batch_value`], X, Y, Z), then
@@ -2284,5 +2375,251 @@ mod fn_vectors_i2_physics_01a {
                 assert!(same_bits(word(out_eff, 4 * k), p.to_bits(), snan), "case {} output word {k}: exe {:#010x}, port {:#010x}", c.index, word(out_eff, 4 * k), p.to_bits());
             }
         }
+    }
+}
+
+/// Job bp_c058: the exe's own bytes (`tests/fn_vectors/<va>.vec`) against `0x9315E0` (`shift_endpoints`), `0x92F7B0` (`shift`,
+/// with the real `0x9315E0` run by the exe) and `0x930E30` (`query_aabb_each`). Control word `0x027F`: the physics step runs on
+/// the main thread (`handoff/parity/lanes/i1/READ_PHYSICS_THREAD.md`).
+#[cfg(test)]
+mod fn_vectors_bp_c058 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+    /// The harness's first bump block (`allocator: kind: bump`).
+    const BUMP_BASE: u32 = 0x0C00_0000;
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn half(b: &[u8], off: usize) -> u16 {
+        u16::from_le_bytes([b[off], b[off + 1]])
+    }
+
+    fn is_nan_bits(b: u32) -> bool {
+        b & 0x7F80_0000 == 0x7F80_0000 && b & 0x007F_FFFF != 0
+    }
+
+    /// A row is a signalling-NaN row when any float input is a signalling NaN (exponent all ones, mantissa not zero, top
+    /// mantissa bit clear): the harness's emulator keeps such a NaN's bits through `fld m32` where the processor quiets it
+    /// at the load (main, 2026-12-21; INFERRED from Intel's manual, not run on hardware).
+    fn snan_row(floats: &[u32]) -> bool {
+        floats.iter().any(|&b| is_nan_bits(b) && b & 0x0040_0000 == 0)
+    }
+
+    /// One output word of the exe against the port's. On a signalling-NaN row both sides' NaNs get the top mantissa bit
+    /// set (the emulator/processor difference above). An invalid operation gives `0xFFC00000` on any x86 processor and
+    /// `0x7FC00000` on the arm64 machine the tests run on (main, 2026-12-22): that pair compares equal. Nothing else is
+    /// loosened.
+    fn same_bits(exe: u32, port: u32, snan: bool) -> bool {
+        let quiet = |b: u32| if snan && is_nan_bits(b) { b | 0x0040_0000 } else { b };
+        let (e, p) = (quiet(exe), quiet(port));
+        e == p || (e == 0xFFC0_0000 && p == 0x7FC0_0000)
+    }
+
+    fn vectors(text: &str, function: &str, rows: usize) -> Vectors {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function), "vectors file is for another function");
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256), "vectors file was made on another image");
+        assert_eq!(v.cases.len(), rows);
+        v
+    }
+
+    /// The port's object for a spec's `this` buffer: its eight four-lane rows `+0x20`..`+0x9F`, the nodes (16 bytes each,
+    /// the handle word at `+0xC` is the node's handle) and the three endpoint arrays, cut to the counts the object holds
+    /// (`+0xB0`, `+0xBC`, `+0xC8`).
+    fn broadphase(this: &[u8], nodes: &[u8], node_count: usize, arrays: [&[u8]; 3]) -> Broadphase<usize> {
+        let fields: [[u32; 4]; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|k| [0, 4, 8, 12].map(|o| word(this, 0x20 + 0x10 * k + o)));
+        let nodes: Vec<Node<usize>> = (0..node_count)
+            .map(|k| Node { index: [0, 1, 2, 3, 4, 5].map(|j| half(nodes, 16 * k + 2 * j)), handle: Some(word(nodes, 16 * k + 12) as usize) })
+            .collect();
+        let counts = [word(this, 0xB0) as usize, word(this, 0xBC) as usize, word(this, 0xC8) as usize];
+        let axes = [0, 1, 2].map(|a| (0..counts[a]).map(|i| Endpoint { value: half(arrays[a], 4 * i), node: half(arrays[a], 4 * i + 2) }).collect::<Vec<_>>());
+        Broadphase::from_parts(fields, nodes, axes)
+    }
+
+    /// The scale words and the shift words of a `0x9315E0` / `0x92F7B0` row, for the signalling-NaN test.
+    fn shift_floats(this: &[u8], shift: &[u8]) -> Vec<u32> {
+        let mut f: Vec<u32> = [0x60, 0x64, 0x68].map(|o| word(this, o)).to_vec();
+        f.extend([0, 4, 8, 12].map(|o| word(shift, o)));
+        f
+    }
+
+    /// The endpoint arrays after the call: every entry of the exe's array (the spec's six, entries past the object's
+    /// count unchanged) against the port's, whose node field stays.
+    fn check_axes(c: &Case, what: &str, bp: &Broadphase<usize>, count: [usize; 3], before: [&[u8]; 3], after: [&[u8]; 3]) {
+        for a in 0..3 {
+            for j in 0..6 {
+                let (value, node) = (half(after[a], 4 * j), half(after[a], 4 * j + 2));
+                if j < count[a] {
+                    assert_eq!((bp.axis(a)[j].value, bp.axis(a)[j].node), (value, node), "case {} {what} axis {a} endpoint {j}", c.index);
+                } else {
+                    assert_eq!((value, node), (half(before[a], 4 * j), half(before[a], 4 * j + 2)), "case {} {what} axis {a} endpoint {j} is past the count and stays", c.index);
+                }
+            }
+        }
+    }
+
+    /// The handles the exe appended: the size word, then that many words from the array's data.
+    fn check_handles(c: &Case, size_word: u32, data: &[u8], left: &[usize]) {
+        assert_eq!(size_word as usize, left.len(), "case {} the number of handles that left the world", c.index);
+        for (i, h) in left.iter().enumerate() {
+            assert_eq!(word(data, 4 * i) as usize, *h, "case {} handle {i}", c.index);
+        }
+    }
+
+    /// Per row of a `0x9315E0` vectors file (`inputs`: this, shift, eff, handles, nodes, hbuf, ex, ey, ez; `outputs`:
+    /// eff, handles, the handle data, ex, ey, ez). The handle data is the spec's `hbuf`, or the bump block the exe's array grow
+    /// `0x88CF20` made when `grown` (the data pointer is the handles' first word).
+    fn check_shift_endpoints(v: &Vectors, grown: bool) -> (usize, usize, usize, usize) {
+        let (mut reporting, mut quiet, mut short, mut many) = (0, 0, 0, 0);
+        // The exe's own endpoint values classify each endpoint: kept (outside 2..=0xFFFB), moved inside, left below, left above.
+        let (mut kept, mut inside, mut below, mut above) = (0, 0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (this, shift, nodes) = (&c.inputs[0], &c.inputs[1], &c.inputs[4]);
+            let before = [&c.inputs[6][..], &c.inputs[7][..], &c.inputs[8][..]];
+            let counts = [word(this, 0xB0) as usize, word(this, 0xBC) as usize, word(this, 0xC8) as usize];
+            let mut bp = broadphase(this, nodes, 4, before);
+            let negated = [0, 4, 8, 12].map(|o| f32::from_bits(word(shift, o)));
+            let (e, left) = bp.shift_endpoints(negated).expect("every node has a handle");
+            let snan = snan_row(&shift_floats(this, shift));
+            for (k, p) in e.iter().enumerate() {
+                assert!(same_bits(word(&c.outputs[0], 4 * k), p.to_bits(), snan), "case {} effective shift word {k}: exe {:#010x}, port {:#010x}", c.index, word(&c.outputs[0], 4 * k), p.to_bits());
+            }
+            let handles = &c.outputs[1];
+            if grown {
+                let at = (word(handles, 0).wrapping_sub(BUMP_BASE)) as usize;
+                let block = &c.outputs[5][..];
+                if !left.is_empty() {
+                    check_handles(c, word(handles, 4), &block[at..], &left);
+                } else {
+                    assert_eq!(word(handles, 4), 0, "case {} no handle", c.index);
+                }
+            } else {
+                check_handles(c, word(handles, 4), &c.outputs[2], &left);
+            }
+            let after = if grown { [&c.outputs[2][..], &c.outputs[3][..], &c.outputs[4][..]] } else { [&c.outputs[3][..], &c.outputs[4][..], &c.outputs[5][..]] };
+            check_axes(c, "0x9315E0", &bp, counts, before, after);
+            for a in 0..3 {
+                for j in 1..counts[a].saturating_sub(1) {
+                    let (v0, v1) = (half(before[a], 4 * j), half(after[a], 4 * j));
+                    if v0.wrapping_sub(2) > 0xFFF9 {
+                        kept += 1;
+                    } else if v1 < 2 {
+                        below += 1;
+                    } else if v1 >= 0xFFFC {
+                        above += 1;
+                    } else {
+                        inside += 1;
+                    }
+                }
+            }
+            if left.is_empty() { quiet += 1 } else { reporting += 1 }
+            if counts.iter().any(|&n| n <= 2) {
+                short += 1;
+            }
+            if left.len() > 4 {
+                many += 1;
+            }
+        }
+        assert!((grown || kept > 0) && inside > 0 && below > 0 && above > 0, "every endpoint branch occurs: kept {kept}, moved inside {inside}, left below {below}, left above {above}");
+        (reporting, quiet, short, many)
+    }
+
+    /// `0x9315E0` (`FUN_009315e0`), `Broadphase::shift_endpoints`: the effective shift (four words), the number and values of the
+    /// handles appended to the array, and every endpoint of the three arrays, on every row. The exe's handle array has room for
+    /// every report here (capacity 32, not owned); `fn_009315e0_grow_handle_array` is the rows where it grows.
+    #[test]
+    fn fn_009315e0_shift_endpoints() {
+        let v = vectors(include_str!("../../tests/fn_vectors/009315e0.vec"), "0x009315e0", 533);
+        let (reporting, quiet, short, many) = check_shift_endpoints(&v, false);
+        assert!(reporting > 50 && quiet > 50, "rows that report ({reporting}) and rows that do not ({quiet}) both occur");
+        assert!(short >= 2, "arrays at or below the loop bound ({short}) occur");
+        assert!(many > 5, "rows with five or more reports ({many}) occur");
+    }
+
+    /// `0x9315E0` with the handle array at capacity (size 0, capacity 0): the exe grows it through `0x88CF20` at each full
+    /// step; the port's `Vec` replaces the array, so the data is read from the bump block the grow made.
+    #[test]
+    fn fn_009315e0_grow_handle_array() {
+        let v = vectors(include_str!("../../tests/fn_vectors/009315e0_grow.vec"), "0x009315e0", 122);
+        let (reporting, _quiet, _short, many) = check_shift_endpoints(&v, true);
+        assert!(reporting > 50 && many > 5, "rows that grow the array repeatedly ({many} of {reporting}) occur");
+    }
+
+    /// `0x92F7B0` (`FUN_0092f7b0`), `Broadphase::shift`, END TO END: the exe runs its own `0x9315E0` through the object's vtable;
+    /// the port gets the shift only. Compared: `+0x40..+0x4F`, `+0x50..+0x5F`, `+0x70..+0x7F`, `+0x80..+0x8F`, the four output
+    /// words (−e), the handles that left and every endpoint.
+    #[test]
+    fn fn_0092f7b0_shift_end_to_end() {
+        let v = vectors(include_str!("../../tests/fn_vectors/0092f7b0_shift.vec"), "0x0092f7b0", 442);
+        let (mut reporting, mut moved) = (0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (this, shift, nodes) = (&c.inputs[0], &c.inputs[1], &c.inputs[5]);
+            let before = [&c.inputs[7][..], &c.inputs[8][..], &c.inputs[9][..]];
+            let counts = [word(this, 0xB0) as usize, word(this, 0xBC) as usize, word(this, 0xC8) as usize];
+            let mut bp = broadphase(this, nodes, 4, before);
+            let (out, left) = bp.shift([0, 4, 8, 12].map(|o| f32::from_bits(word(shift, o)))).expect("every node has a handle");
+            let mut floats = shift_floats(this, shift);
+            floats.extend([0x40, 0x44, 0x48, 0x4C, 0x70, 0x74, 0x78, 0x7C, 0x90, 0x94, 0x98].map(|o| word(this, o)));
+            let snan = snan_row(&floats);
+            let out_this = &c.outputs[0];
+            let rows: [(usize, Vec4); 4] = [(0x40, bp.offset_low), (0x50, bp.offset_high), (0x70, bp.offset_low32), (0x80, bp.offset_high32)];
+            for (off, lanes) in rows {
+                for (k, p) in lanes.iter().enumerate() {
+                    assert!(same_bits(word(out_this, off + 4 * k), p.to_bits(), snan), "case {} word {:#x}: exe {:#010x}, port {:#010x}", c.index, off + 4 * k, word(out_this, off + 4 * k), p.to_bits());
+                }
+            }
+            for (k, p) in out.iter().enumerate() {
+                assert!(same_bits(word(&c.outputs[1], 4 * k), p.to_bits(), snan), "case {} output word {k}: exe {:#010x}, port {:#010x}", c.index, word(&c.outputs[1], 4 * k), p.to_bits());
+            }
+            check_handles(c, word(&c.outputs[2], 4), &c.outputs[3], &left);
+            check_axes(c, "0x92F7B0", &bp, counts, before, [&c.outputs[4][..], &c.outputs[5][..], &c.outputs[6][..]]);
+            if !left.is_empty() {
+                reporting += 1;
+            }
+            if (0..3).any(|a| (0..counts[a]).any(|j| bp.axis(a)[j].value != half(before[a], 4 * j))) {
+                moved += 1;
+            }
+        }
+        assert!(reporting > 30 && moved > 30, "rows that report ({reporting}) and rows that move endpoints ({moved}) occur");
+    }
+
+    /// `0x930E30` (`FUN_00930e30`), `Broadphase::query_aabb_each`: the handles the listener was called with, in order, on
+    /// every row. The listener is code in the spec's heap that records each handle word (the spec's comment has its bytes).
+    /// A row whose box reports the sentinel node 0 (its handle word `0x1000` first) is an error of the port's, and the exe's
+    /// list must then start with that word.
+    #[test]
+    fn fn_00930e30_query_aabb_each() {
+        let v = vectors(include_str!("../../tests/fn_vectors/00930e30.vec"), "0x00930e30", 450);
+        let (mut empty, mut some, mut multi, mut sentinel) = (0, 0, 0, 0);
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {} returned", c.index);
+            let (this, boxx, nodes) = (&c.inputs[0], &c.inputs[1], &c.inputs[6]);
+            let bp = broadphase(this, nodes, 4, [&c.inputs[7], &c.inputs[8], &c.inputs[9]]);
+            let min = [0, 4, 8, 12].map(|o| f32::from_bits(word(boxx, o)));
+            let max = [16, 20, 24, 28].map(|o| f32::from_bits(word(boxx, o)));
+            let listener = &c.outputs[0];
+            let count = word(listener, 4) as usize;
+            let exe: Vec<usize> = (0..count).map(|i| word(listener, 8 + 4 * i) as usize).collect();
+            let mut got = Vec::new();
+            match bp.query_aabb_each(min, max, &mut |h| got.push(h)) {
+                Ok(()) => assert_eq!(got, exe, "case {} the handles reported", c.index),
+                Err(_) => {
+                    sentinel += 1;
+                    assert!(got.is_empty() && exe.first() == Some(&0x1000), "case {} the port refuses a box the exe reports node 0 for: exe {exe:x?}", c.index);
+                }
+            }
+            match exe.len() {
+                0 => empty += 1,
+                1 => some += 1,
+                _ => multi += 1,
+            }
+        }
+        assert!(empty > 20 && some > 20 && multi > 20, "boxes that report none ({empty}), one ({some}) and several ({multi}) occur; node 0 rows {sentinel}");
     }
 }
