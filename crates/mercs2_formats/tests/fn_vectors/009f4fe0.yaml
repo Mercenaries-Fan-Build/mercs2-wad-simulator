@@ -1,0 +1,26 @@
+# Written by hand (the wavelet twin of 0x9F2220; the draft cannot give it a data buffer behind +0x58).
+# Reads: ecx = the wavelet animation object (fastcall in the decompile, the exe passes it in ecx): [+0x10] numTransformTracks,
+# [+0x14] numFloatTracks, [+0x34] offsetIdx, [+0x38] scaleIdx, [+0x40] staticMaskIdx (the whole body runs only for 4), [+0x44]
+# staticDofsIdx, [+0x48] block table offset, [+0x4C] block count, [+0x58] data pointer; data[0] (a byte; 0 skips the body).
+# Calls FUN_009fadb0(data+4, numTT, numFT, &counts).
+# Writes (all in the data buffer, captured whole as `out:data`): the numTT 16-bit masks at data+4 byte-swapped; then
+# counts[0]+counts[1]+counts[2] 32-bit words from data+staticDofsIdx; then counts[7]+counts[8]+counts[9] words from data+offsetIdx
+# and from data+scaleIdx, alternately; then blockCount words from data+blockTableIdx. Every word byte-reversed in place.
+# numTT <= 3 and numFT <= 2 keep every region inside the 0x400-byte data buffer (at most 30 words each, indices below 0x280, at
+# most 16 block words from an index below 0x280). Branches: staticMaskIdx != 4 (cases 2, 3), data[0] == 0 (case 4 and the all-zero
+# edge buffer), the unrolled 4-at-a-time loops and the 1-at-a-time tails (the random counts), the block loop (random counts).
+function: 0x009f4fe0
+name: fn_009f4fe0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x70, fields: [{name: ntt, offset: 16, kind: int, min: 0, max: 3, default: 2, edges: bounded}, {name: nft, offset: 20, kind: int, min: 0, max: 2, default: 1, edges: bounded}, {name: oidx, offset: 52, kind: int, min: 0x20, max: 0x280, default: 0x100, edges: bounded}, {name: sidx, offset: 56, kind: int, min: 0x20, max: 0x280, default: 0x180, edges: bounded}, {name: midx, offset: 64, kind: int, min: 4, max: 4, default: 4, edges: none}, {name: didx, offset: 68, kind: int, min: 0x20, max: 0x280, default: 0x40, edges: bounded}, {name: bidx, offset: 72, kind: int, min: 0x20, max: 0x280, default: 0x200, edges: bounded}, {name: nblk, offset: 76, kind: int, min: 0, max: 16, default: 4, edges: bounded}, {name: data, offset: 88, kind: ptr, to: data}]}
+  - {name: data, kind: heap, size: 0x400}
+capture: ["out:data"]
+cases:
+  - {}
+  - {ecx: {midx: 0}}
+  - {ecx: {midx: 5}}
+  - {ecx: {ntt: 0, nft: 0, nblk: 0}}
+  - {ecx: {ntt: 0, nft: 0, nblk: 16}}
+generate: {seed: 11, count: 100, edges: true}
