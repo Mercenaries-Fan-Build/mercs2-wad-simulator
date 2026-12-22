@@ -1,0 +1,30 @@
+name: level frame from a forward vector, 0x825370 (FUN_00825370, boat level_frame)
+function: 0x00825370
+convention: cdecl
+pops: 4
+fpu_cw: 0x027F
+# Reads: eax = the forward vector's pointer (`mov edi,eax`, 0x82537A): x at +0, y at +4, z at +8 (f32). Its normalised copy is
+#   made by the helper 0x401630 (called at 0x825380 with esi = esp+0xC, the temp of three floats).
+# Stack: the out pointer is the one argument, [esp+4] on entry (0x825374 `mov ebx,[esp+0x20]` after the three pushes).
+# Branches (each reached by an explicit case below):
+#   the reference: forward.x != 0 or forward.z != 0 (0x82538C–0x825393, 0x82539A–0x8253A1) gives (0, 1, 0); otherwise
+#   (−forward.y, 0, 0) (0x8253A3–0x8253AB, `sub(-0.0, y)` as the port has it);
+#   the root of the cross product zero (the right row is zero, the port's `root == 0.0`): the zero vector case.
+# Writes: twelve f32 (0x8254B7–0x82552D), three vec4 rows: row 0 at +0 (x, y, z, then the pad lane +0xC = 0), row 1 at +0x10
+#   (the pad lane +0x1C = 0), row 2 at +0x20 (the lane +0x2C = 0). The first and second rows are the frame's right and up, the
+#   third the normalised forward (`0x825515`–`0x825520` reads [esp+0x10], [esp+0x14] of the temp). The test reads the nine
+#   values of the port's three rows at the vec4 offsets and checks the pad lanes are zero.
+args:
+  - {name: forward, kind: in, size: 12, reg: eax, fields: [{name: x0, offset: 0, kind: f32, min: -10, max: 10}, {name: x1, offset: 4, kind: f32, min: -10, max: 10}, {name: x2, offset: 8, kind: f32, min: -10, max: 10}]}
+  - {name: out, kind: out, size: 48, fill: 0xCD}
+capture: ["out:out"]
+cases:
+  - {forward: {x0: 0.0, x1: 2.0, x2: 0.0}}
+  - {forward: {x0: 0.0, x1: -3.0, x2: 0.0}}
+  - {forward: {x0: 0.0, x1: -0.0, x2: 0.0}}
+  - {forward: {x0: 1.0, x1: 0.0, x2: 0.0}}
+  - {forward: {x0: 0.0, x1: 0.0, x2: 5.0}}
+  - {forward: {x0: 0.0, x1: 0.0, x2: 0.0}}
+  - {forward: {x0: 3.0, x1: 4.0, x2: 0.0}}
+  - {forward: {x0: "nan", x1: 1.0, x2: 0.0}}
+generate: {seed: 825370, count: 300, edges: true}
