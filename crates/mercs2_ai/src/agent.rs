@@ -221,6 +221,49 @@ pub struct AgentInputs {
     pub carrier_perception: Option<[f32; 3]>,
 }
 
+/// The seven kinds of infraction an agent keeps, in the order of the record at `outer + 0x1624` (`0x56A540(record, kind)`
+/// adds to slot `kind`; `0x575BD0` records kind 6). Each slot is two dwords, a float sum (even) and an int count (odd).
+pub const INFRACTION_KINDS: usize = 7;
+/// `Report.GetInfractions` (`0x5E0720`, leaf `0x59F470`) puts the slots in the table under these keys, in this order, as
+/// `{ [1] = (float)(int) count, [2] = sum }`: the key, and the slot of the record it reads.
+pub const INFRACTION_KEYS: [(&str, usize); INFRACTION_KINDS] = [
+    ("DamagePerson", 0),
+    ("DestroyPerson", 2),
+    ("DamageObject", 1),
+    ("DestroyObject", 3),
+    ("Hijack", 4),
+    ("Trespassing", 5),
+    ("SpecialEvent", 6),
+];
+
+/// What an agent holds of the infractions he has witnessed: `outer + 0x1624`, seven `{ float sum, int count }`. The
+/// record is read by `Report.GetInfractions` through the manager's agent of the guid (`0x58DBB0`, x360 `FUN_822F8900`)
+/// and zeroed for every agent of a faction by `0x58DC00` when a report of that faction completes. The constructor's own
+/// write of it is not read: it starts at zero, as `0x58DC00` leaves it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Infractions(pub [(f32, i32); INFRACTION_KINDS]);
+
+impl Infractions {
+    /// `0x56A540` after its gate `0x56A590`: the sum takes the amount, and the count goes up by one unless it is at
+    /// `i32::MAX` (`0x56A574`). The gate, which of the offender's records `+0xA8` the table `[0xED9C58]` lets through, is not
+    /// ported: the witness path `0x575BD0` that calls it is not either.
+    pub fn record(&mut self, kind: usize, amount: f32) {
+        let slot = &mut self.0[kind];
+        slot.0 += amount;
+        slot.1 = slot.1.saturating_add(1);
+    }
+
+    /// `0x58DC00`: every sum and count zero.
+    pub fn clear(&mut self) {
+        *self = Infractions::default();
+    }
+
+    /// `0x5E0720`: the table the script gets, as `(key, [count, sum])` in the exe's order.
+    pub fn table(&self) -> [(&'static str, [f32; 2]); INFRACTION_KINDS] {
+        INFRACTION_KEYS.map(|(key, slot)| (key, [self.0[slot].1 as f32, self.0[slot].0]))
+    }
+}
+
 /// The full agent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
@@ -270,6 +313,8 @@ pub struct Agent {
     pub perception: Option<[f32; 3]>,
     /// `outer + 0x810`: whose `Perception` he senses with, his own GUID or his RuntimePhysicalLink owner's.
     pub senses_from: u32,
+    /// `outer + 0x1624`: what he has witnessed ([`Infractions`]).
+    pub infractions: Infractions,
     /// The name of the action last reported for him (the log's, not the exe's).
     pub doing: &'static str,
 }
@@ -494,6 +539,7 @@ impl Agent {
             doing: "nothing",
             perception: None,
             senses_from: 0,
+            infractions: Infractions::default(),
         };
 
         for t in agent.timers.iter_mut() {
@@ -551,6 +597,28 @@ mod tests {
 
     fn on_foot(anchor: Option<AnchorRecord>, transform: Option<EntityTransform>) -> AgentInputs {
         AgentInputs { transform, anchor, seat: None, perception: None, carrier: 0, carrier_perception: None }
+    }
+
+    /// `0x56A540` adds the amount to the slot's sum and one to its count, which stops at `i32::MAX` (`0x56A574`); `0x58DC00`
+    /// zeroes all seven; `0x5E0720` reads count then sum under the keys in its order. Computed by hand from the listing.
+    #[test]
+    fn the_infraction_record_adds_clears_and_reads_in_the_exes_order() {
+        let mut r = Infractions::default();
+        assert!(r.table().iter().all(|(_, pair)| *pair == [0.0, 0.0]), "nothing witnessed: seven zero pairs");
+        assert_eq!(r.table().map(|(key, _)| key), ["DamagePerson", "DestroyPerson", "DamageObject", "DestroyObject", "Hijack", "Trespassing", "SpecialEvent"]);
+        r.record(6, 1.0);
+        r.record(6, 2.5);
+        r.record(2, 4.0);
+        let table = r.table();
+        assert_eq!(table[6], ("SpecialEvent", [2.0, 3.5]));
+        assert_eq!(table[1], ("DestroyPerson", [1.0, 4.0]), "slot 2 of the record is the second key");
+        assert_eq!(table[0].1, [0.0, 0.0]);
+        let mut full = Infractions::default();
+        full.0[6].1 = i32::MAX;
+        full.record(6, 1.0);
+        assert_eq!(full.0[6], (1.0, i32::MAX), "the count is not raised past i32::MAX, the sum is");
+        r.clear();
+        assert_eq!(r, Infractions::default());
     }
 
     /// A first destination asks for a way; a small move of it does not, a large one does again. Without a way he goes
