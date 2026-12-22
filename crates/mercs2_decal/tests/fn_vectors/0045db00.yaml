@@ -1,0 +1,25 @@
+# 0x45DB00: the decaltable resource's initialiser (89 bytes with its epilogue; one caller, 0x4CB1C0 at 0x4CB1D8).
+# Registers: EAX = the new 0x50-byte block, ECX = a pointer to the 8-byte key {k0, k1}. No stack argument, plain `ret`.
+# Reads before writing: ECX, [ECX], [ECX+4], word [EAX+0x16] (the block's own flags word). No global is read.
+# Writes (every one of the 0x50 bytes; the spec fills the block with 0xCD first so an unwritten byte shows):
+#   0x45DB00 [eax+0]    = 0xBAA668            (the base class's vtable; replaced at 0x45DB32)
+#   0x45DB08 [eax+4]    = [ecx]               0x45DB0E [eax+8] = [ecx+4]
+#   0x45DB17 word [eax+0x14] = 0
+#   0x45DB1B..0x45DB25 word [eax+0x16] = (old & 0x600) | 0x1918
+#   0x45DB2D qword [eax+0xC] = 0
+#   0x45DB32 [eax+0]    = 0xBAA740            (the decaltable resource's vtable)
+#   0x45DB38..0x45DB5F  [eax+0x18..0x4F] = 0  (words +0x18 +0x1C +0x20 +0x24, qwords +0x28 +0x30 +0x38 +0x40, words +0x48 +0x4C)
+#   0x45DB62 [0x01175984] = eax               (the current decaltable resource; captured below)
+# No branch. Cases: the old flags word's edge values (0, 0x600 and each of its two bits, 0xFFFF, a word with none of the
+# kept bits), then seeded ones; keys with every bit pattern edge.
+# Thread: not read to a thread (INFERRED: it runs inside the ASET type class's create slot, on the thread that loads the
+# resident asset); the function holds no x87 or SSE arithmetic (PXOR/MOVQ only), so 0x027F and 0x007F give the same rows.
+function: 0x0045db00
+name: decaltable resource initialiser (FUN_0045DB00)
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 8, fields: [{name: k0, offset: 0, kind: int}, {name: k1, offset: 4, kind: int}]}
+  - {name: eax, kind: inout, size: 0x50, reg: eax, fill: 0xCD, fields: [{name: old, offset: 0x16, kind: u16}]}
+capture: ["out:eax", "mem:0x01175984:4"]
+generate: {seed: 3, count: 80, edges: true}
