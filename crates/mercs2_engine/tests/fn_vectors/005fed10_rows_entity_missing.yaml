@@ -1,0 +1,27 @@
+# 0x005FED10 with the first row lookup (msg+4's) answering P1 = 0x0122E000 and the second (msg+0's, the entity itself) answering 0:
+# the paths through 0x5FED6E / 0x5FEDC2 / 0x5FEE0B / 0x5FEE45 that load the wildcard 0x27DE7135 for the SoundSet. See
+# 005fed10_rows.yaml for the function's reads, calls and writes.
+function: 0x005FED10
+name: fn_005fed10_rows_entity_missing
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+slots: auto
+thread: {tls_array: {0: block}}
+poke:
+  - {address: 0x01228CB0, bytes: "00000000000000000000000000000000"}
+  - {address: 0x0122CED8, bytes: "00"}
+stubs:
+  - {name: row, convention: cdecl, at: 0x005857E0, args: [{name: key, reg: eax}, {name: table, reg: ecx}], returns: [0x0122E000, 0]}
+args:
+  - {name: msg, kind: in, size: 12, fields: [{name: entity, offset: 0, kind: int, default: 0x1111AAAA}, {name: other, offset: 4, kind: int, default: 0x2222BBBB}, {name: kind, offset: 8, kind: int, default: 1}]}
+  - {name: row_a, kind: global, address: 0x0122E000, size: 4}
+capture: [eax, calls, "mem:0x01228CB0:0x28", "mem:0x01228CD8:0x20", "mem:0x0122CCD8:1"]
+cases:
+  - {msg: {kind: 1}, row_a: "AA00AA00"}
+  - {msg: {kind: 2}, row_a: "AA00AA00"}
+  - {msg: {kind: 3}, row_a: "AA00AA00"}
+  - {msg: {kind: 4}, row_a: "AA00AA00"}
+  - {msg: {kind: 0}, row_a: "AA00AA00"}
+  - {msg: {kind: 5}, row_a: "AA00AA00"}
+  - {msg: {kind: 4, entity: 0, other: 0}, row_a: "00000000"}
