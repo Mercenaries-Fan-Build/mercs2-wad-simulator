@@ -1,0 +1,103 @@
+# FUN_006A56A0 (pc-v10, 0x6A56A0..0x6A5805, 360 bytes): the nearest point of the player's boundary regions to a place,
+# `BoundarySet::nearest_boundary_point` in mercs2_player boundary.rs (the only caller is 0x6A5650 at 0x6A5673).
+# Porter ap_player_boundary's spec, signed by hand from the disassembly (evidence/ap_player_boundary/).
+#
+# Convention: three stack arguments (player block, place pointer, out pointer); `ret 0xC` pops them; the distance comes back
+# in xmm0.
+#
+# PROVEN from the disassembly:
+#   0x6A56A8  best = [0xBEA9AC] (f32::MAX, bytes FF FF 7F 7F); a local point = [0x11766F0..8]
+#   0x6A56C0  inclusion list: count [player+0x2E8]; each record i (the default record at +0x2E0 past the count, unreachable): shape
+#             [record+4]; non-null and word [shape+0x14] 2 or 4 -> 0x45EDA0(eax = place, shape, &local) -> distance in xmm0;
+#             `comiss best,d; jbe skip`: best > d (ordered) -> best := d and the out point := the local point (three floats)
+#   0x6A575A  exclusion list: count [player+0x378]; the same, but only for a shape that holds the place (0x45EBB0, eax = shape,
+#             ecx = place)
+#   0x6A57FE  xmm0 := best
+# 0x45EDA0 (nearest point on one region, a polygon walk over 0x45EE50) and 0x45EBB0 are recorders:
+#   0x45EDA0: out[0] := [shape+0x18]; out[1] := 0; out[2] := [shape+0x1C]; xmm0 := [shape+0x20]; ret 8
+#       8B 4C 24 04  mov ecx,[esp+4]    8B 54 24 08  mov edx,[esp+8]    8B 41 18  mov eax,[ecx+0x18]    89 02  mov [edx],eax
+#       31 C0  xor eax,eax    89 42 04  mov [edx+4],eax    8B 41 1C  mov eax,[ecx+0x1C]    89 42 08  mov [edx+8],eax
+#       F3 0F 10 41 20  movss xmm0,[ecx+0x20]    C2 08 00  ret 8
+#   0x45EBB0: mov al,[eax+0x16]; ret
+function: 0x006a56a0
+name: fn_006a56a0
+convention: cdecl
+pops: 12
+fpu_cw: 0x027F
+poke:
+  - {address: 0x0045EDA0, bytes: "8B4C24048B5424088B4118890231C08942048B411C894208F30F104120C20800"}
+  - {address: 0x0045EBB0, bytes: "8A4016C3"}
+args:
+  - name: player
+    kind: in
+    size: 0x380
+    fields:
+      - {name: ikey0, offset: 0x260, kind: int, min: 1, max: 1, edges: none, default: 1}
+      - {name: ishape0, offset: 0x264, kind: ptr, to: si0}
+      - {name: ikey1, offset: 0x268, kind: int, min: 2, max: 2, edges: none, default: 2}
+      - {name: ishape1, offset: 0x26C, kind: ptr, to: si1}
+      - {name: icount, offset: 0x2E8, kind: int, min: 0, max: 2, edges: bounded, default: 0}
+      - {name: xkey0, offset: 0x2F0, kind: int, min: 3, max: 3, edges: none, default: 3}
+      - {name: xshape0, offset: 0x2F4, kind: ptr, to: sx0}
+      - {name: xkey1, offset: 0x2F8, kind: int, min: 4, max: 4, edges: none, default: 4}
+      - {name: xshape1, offset: 0x2FC, kind: ptr, to: sx1}
+      - {name: xcount, offset: 0x378, kind: int, min: 0, max: 2, edges: bounded, default: 0}
+  - name: place
+    kind: in
+    size: 12
+    fields:
+      - {name: x, offset: 0, kind: f32, min: 0.5, max: 0.5, edges: none, default: 0.5}
+      - {name: y, offset: 4, kind: f32, min: 0.0, max: 0.0, edges: none, default: 0.0}
+      - {name: z, offset: 8, kind: f32, min: 0.5, max: 0.5, edges: none, default: 0.5}
+  - {name: out, kind: inout, size: 12}
+  - name: si0
+    kind: heap
+    size: 0x28
+    fields: &shape
+      - {name: kind, offset: 0x14, kind: u16, min: 0, max: 4, edges: bounded, default: 2}
+      - {name: holds, offset: 0x16, kind: u8, min: 0, max: 1, edges: bounded, default: 0}
+      - {name: px, offset: 0x18, kind: f32, min: -100.0, max: 100.0, default: 1.0}
+      - {name: pz, offset: 0x1C, kind: f32, min: -100.0, max: 100.0, default: 2.0}
+      - {name: d, offset: 0x20, kind: f32, min: 0.0, max: 1000.0, default: 50.0}
+  - name: si1
+    kind: heap
+    size: 0x28
+    fields: *shape
+  - name: sx0
+    kind: heap
+    size: 0x28
+    fields: *shape
+  - name: sx1
+    kind: heap
+    size: 0x28
+    fields: *shape
+capture: ["xmm0", "out:out"]
+cases:
+  - {}
+  # inclusion: one region
+  - {player: {icount: 1}, si0: {kind: 2, d: 10.0}}
+  - {player: {icount: 1}, si0: {kind: 4, d: 0.0}}
+  - {player: {icount: 1}, si0: {kind: 3, d: 10.0}}
+  - {player: {icount: 1}, si0: {kind: 0, d: 10.0}}
+  # inclusion: two regions, the nearer second / first / equal
+  - {player: {icount: 2}, si0: {d: 10.0, px: 1.0, pz: 2.0}, si1: {d: 5.0, px: 3.0, pz: 4.0}}
+  - {player: {icount: 2}, si0: {d: 5.0, px: 1.0, pz: 2.0}, si1: {d: 10.0, px: 3.0, pz: 4.0}}
+  - {player: {icount: 2}, si0: {d: 5.0, px: 1.0, pz: 2.0}, si1: {d: 5.0, px: 3.0, pz: 4.0}}
+  # a NaN distance never improves, the largest distance equals the start
+  - {player: {icount: 2}, si0: {d: "nan", px: 1.0, pz: 2.0}, si1: {d: 7.0, px: 3.0, pz: 4.0}}
+  - {player: {icount: 2}, si0: {d: 7.0}, si1: {d: "nan", px: 3.0, pz: 4.0}}
+  - {player: {icount: 1}, si0: {d: "0x7F7FFFFF"}}
+  - {player: {icount: 1}, si0: {d: "inf"}}
+  - {player: {icount: 1}, si0: {d: "-inf"}}
+  - {player: {icount: 1}, si0: {d: "0x80000000"}}
+  # exclusion: only the regions that hold the place
+  - {player: {xcount: 1}, sx0: {kind: 2, holds: 1, d: 3.0}}
+  - {player: {xcount: 1}, sx0: {kind: 2, holds: 0, d: 3.0}}
+  - {player: {xcount: 1}, sx0: {kind: 3, holds: 1, d: 3.0}}
+  - {player: {xcount: 2}, sx0: {kind: 2, holds: 1, d: 3.0}, sx1: {kind: 4, holds: 1, d: 2.0, px: 8.0, pz: 9.0}}
+  - {player: {xcount: 2}, sx0: {kind: 2, holds: 1, d: 3.0}, sx1: {kind: 4, holds: 0, d: 2.0, px: 8.0, pz: 9.0}}
+  # both lists: the exclusion one nearer / farther
+  - {player: {icount: 1, xcount: 1}, si0: {d: 9.0}, sx0: {holds: 1, d: 4.0, px: 5.0, pz: 6.0}}
+  - {player: {icount: 1, xcount: 1}, si0: {d: 4.0}, sx0: {holds: 1, d: 9.0, px: 5.0, pz: 6.0}}
+  - {player: {icount: 2, xcount: 2}, si0: {d: 9.0}, si1: {kind: 3, d: 1.0}, sx0: {holds: 0, d: 2.0}, sx1: {holds: 1, d: 6.0, px: 5.0, pz: 6.0}}
+generate: {seed: 21, count: 40, edges: false}
