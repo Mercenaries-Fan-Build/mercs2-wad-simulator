@@ -1,0 +1,37 @@
+# Draft from fn-spec (its coverage, 13/13 instructions, was measured on the draft); the cases below are hand-written.
+# The sign bias (+7 when v = (n-p)*bw + 7 is negative, done without a branch) is taken in rows 7, 8, 10, 11
+# (0-based rows of the .vec); rows 0-6 and 9 have v >= 0.
+# Reads (PROVEN from the bytes, 0x9FD810..0x9FD833): [esp+4] = s0 (int: the count n, the code computes
+# n - [s1+1]), [esp+8] = s1, a pointer to two bytes: [s1+0] = bw (zero-extended, multiplies), [s1+1] =
+# preserved p (zero-extended). Result = ((n-p)*bw + 7 + sign bias) >> 3 (arithmetic), + 4*p. Writes nothing.
+# Pure arithmetic: no branch, no global, no call. The register edx is clobbered (CDQ / AND) and is not
+# compared; only eax is the function's result.
+function: 0x009fd810
+name: fn_009fd810
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: s0, kind: int, default: 0}
+  - {name: s1, kind: in, size: 0x10, fields: [{name: f0, offset: 0, kind: u8, default: 0}, {name: f1, offset: 1, kind: u8, default: 0}]}
+capture: [eax]
+cases:
+  - {s0: 0, s1: {f0: 0, f1: 0}}
+  - {s0: 1, s1: {f0: 0, f1: 0}}
+  - {s0: 8, s1: {f0: 8, f1: 0}}
+  - {s0: 8, s1: {f0: 1, f1: 0}}
+  - {s0: 8, s1: {f0: 255, f1: 0}}
+  - {s0: 8, s1: {f0: 0, f1: 255}}
+  - {s0: 255, s1: {f0: 255, f1: 255}}
+  - {s0: 0, s1: {f0: 255, f1: 255}}
+  - {s0: 3, s1: {f0: 11, f1: 5}}
+  - {s0: 5, s1: {f0: 11, f1: 2}}
+  - {s0: 2, s1: {f0: 9, f1: 5}}
+  - {s0: 0xFFFFFFFF, s1: {f0: 8, f1: 0}}
+  - {s0: 0x7FFFFFFF, s1: {f0: 255, f1: 0}}
+  - {s0: 0x80000000, s1: {f0: 255, f1: 0}}
+  - {s0: 0x80000000, s1: {f0: 1, f1: 255}}
+  - {s0: 0x7FFFFFFF, s1: {f0: 255, f1: 255}}
+  - {s0: 0xFFFFFFF9, s1: {f0: 16, f1: 3}}
+  - {s0: 0x00000007, s1: {f0: 1, f1: 0}}
+  - {s0: 0x00000009, s1: {f0: 1, f1: 0}}
+generate: {seed: 1, count: 60, edges: true}
