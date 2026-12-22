@@ -1,0 +1,52 @@
+name: "0x874C30 (mount stack: slot 8 of the first reader whose lookup answers 1; five readers with recording lookup and slot-8 stubs)"
+function: 0x00874C30
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Entry: EDI = the manager; [esp+4] = key pointer, [esp+8] = count; ret 8. As 0x874BF0 with the reader's slot 8 (+0x20, 0x8756C0) in place of slot 7.
+# Reader k's lookup answer: r0=0, r1=1, r2=-1, r3=2, r4=1 (only exactly 1 stops).
+# Reached by count: 0 = nothing; 1 = r0 answers 0, exhausted; 2 = r1 stops; 3 = r2 (-1) goes on, r1 stops; 4 = r3 (2) goes on, r2, r1 stops; 5 = r4 stops.
+# The readers' real slots: 0x874E20 ends `ret 4`, 0x8756C0 ends `ret 8` (key, count).
+stubs:
+  - {name: lookup0, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0}
+  - {name: lookup1, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 1}
+  - {name: lookup2, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 0xFFFFFFFF}
+  - {name: lookup3, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 2}
+  - {name: lookup4, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}], returns: 1}
+  - {name: lower0, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: count}], returns: 0}
+  - {name: lower1, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: count}], returns: 0}
+  - {name: lower2, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: count}], returns: 0}
+  - {name: lower3, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: count}], returns: 0}
+  - {name: lower4, convention: thiscall, args: [{name: this}, {name: key, bytes: 8}, {name: count}], returns: 0}
+args:
+  - {name: mgr, kind: in, size: 0x104, reg: edi, fields: [
+      {name: r0, offset: 0x00, kind: ptr, to: rd0},
+      {name: r1, offset: 0x04, kind: ptr, to: rd1},
+      {name: r2, offset: 0x08, kind: ptr, to: rd2},
+      {name: r3, offset: 0x0C, kind: ptr, to: rd3},
+      {name: r4, offset: 0x10, kind: ptr, to: rd4},
+      {name: count, offset: 0x100, kind: int, min: 0, max: 5, edges: bounded}]}
+  - {name: key, kind: in, size: 8, fields: [
+      {name: k0, offset: 0, kind: int},
+      {name: k1, offset: 4, kind: int}]}
+  - {name: n, kind: int}
+  - {name: rd0, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt0}]}
+  - {name: rd1, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt1}]}
+  - {name: rd2, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt2}]}
+  - {name: rd3, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt3}]}
+  - {name: rd4, kind: heap, size: 8, fields: [{name: vt, offset: 0, kind: ptr, to: vt4}]}
+  - {name: vt0, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup0}, {name: s8, offset: 0x20, kind: stub, to: lower0}]}
+  - {name: vt1, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup1}, {name: s8, offset: 0x20, kind: stub, to: lower1}]}
+  - {name: vt2, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup2}, {name: s8, offset: 0x20, kind: stub, to: lower2}]}
+  - {name: vt3, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup3}, {name: s8, offset: 0x20, kind: stub, to: lower3}]}
+  - {name: vt4, kind: heap, size: 0x48, fields: [{name: s1, offset: 0x04, kind: stub, to: lookup4}, {name: s8, offset: 0x20, kind: stub, to: lower4}]}
+capture: [calls]
+cases:
+  - {mgr: {count: 0}, n: 3}
+  - {mgr: {count: 1}, n: 3}
+  - {mgr: {count: 2}, n: 3}
+  - {mgr: {count: 3}, n: 4}
+  - {mgr: {count: 4}, n: 5}
+  - {mgr: {count: 5}, n: 6}
+  - {mgr: {count: 5}, n: "0xFFFFFFFF", key: {k0: "0x11223344", k1: "0x55667788"}}
+generate: {seed: 10, count: 20, edges: true}
