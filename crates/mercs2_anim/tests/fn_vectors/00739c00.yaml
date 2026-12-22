@@ -1,0 +1,25 @@
+# 0x739C00: civilian speed band. thiscall (ecx = this), `ret 4` (one float argument on the stack).
+# Reads: [ecx+0x320] (threshold 0) and [ecx+0x324] (threshold 1), the float speed at [esp+4].
+# Writes: eax only (no store to memory, xmm0 untouched).
+# Branches:
+#   0x739C11 JBE taken when th0 <= speed (falls through to 0x739C13 = return 0 when th0 > speed)
+#   0x739C28 JA  taken when th1 > speed  (eax = 1), else eax = 2 at 0x739C2A
+# Case reaching each branch: edge cases with th0 > speed (return 0); th0 <= speed < th1 (return 1);
+# speed >= th1 (return 2); NaN speed or NaN threshold (COMISS sets CF, so JBE is taken and JA is not: 2).
+function: 0x00739c00
+name: fn_00739c00_speed_band
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x330, fields: [{name: th0, offset: 800, kind: f32, default: 0.0}, {name: th1, offset: 804, kind: f32, default: 0.0}]}
+  - {name: speed, kind: f32, default: 0.0}
+capture: [eax]
+cases:
+  - {}
+  - {ecx: {th0: 0.5, th1: 1.5}, speed: 0.25}
+  - {ecx: {th0: 0.5, th1: 1.5}, speed: 0.5}
+  - {ecx: {th0: 0.5, th1: 1.5}, speed: 1.5}
+  - {ecx: {th0: 0.5, th1: 1.5}, speed: 2.0}
+  - {ecx: {th0: 0.5, th1: 1.5}, speed: "nan"}
+  - {ecx: {th0: "nan", th1: 1.5}, speed: 0.25}
+generate: {seed: 1, count: 200, edges: true}
