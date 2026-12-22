@@ -1,0 +1,11 @@
+name: "0x6CEBA0 driver tail clear"
+function: 0x006ceba0
+convention: thiscall
+pops: 0
+fpu_cw: 0x027F
+# ecx = object: dwords +0x1C, +0x20, +0x24 = 0, bytes +0x28, +0x29 = 0.
+args:
+  - {name: self, kind: this, size: 0x2A}
+capture: [this]
+cases: []
+generate: {seed: 0x6CEBA0, count: 6, edges: true}
