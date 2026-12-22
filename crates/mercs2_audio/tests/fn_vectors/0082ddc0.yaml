@@ -1,0 +1,65 @@
+name: the entry-position count of a cue's MusicMarkers record (FUN_0082DDC0, called by 0x0082E140)
+function: 0x0082ddc0
+convention: stdcall
+pops: 8
+fpu_cw: 0x027F
+# Reads: arg1 = a (a pointer), [a+4] = t, the table body; arg2 = the cue hash. [t+4] = the cue count n (read as a signed word, JLE
+#   0x82DDF6 returns 0 for n <= 0), [t+8] = the base, [t+0xC] = the offset of the offsets array (one u32 per cue, relative to the
+#   base: record i is at t + base + offsets[i]); the loop compares [record+0] with the hash from index 0 up and stops at the first match.
+# Writes: nothing. Returns eax = [record+4] of the matched record (its entry-position count, read through the same offsets array
+#   of [a+4], 0x82DE03..0x82DE13), or 0 when no record matches (or n <= 0). `ret 8`, pops 8.
+# Layout the spec builds (the port's own table parser reads the same bytes): t+4 = n (0..4), t+8 = 0x40, t+0xC = 0x10; the
+#   offsets array at t+0x10 = 0, 0x30, 0x60, 0x90; record i at t+0x40+0x30*i: hash, entry count (0..2), exit count 0, entries list
+#   offset 0x14, exits list offset 0x14 (the entries' times are the zero words after, 12 bytes each, time at +8). The layout words
+#   other than n, the hashes and the entry counts are fixed (`edges: none`): a pointer that leaves the table is not an input of the
+#   function's branches, it only faults.
+# Branches: n <= 0 (case n 0) -> 0; the loop with no match (cases with distinct hashes) -> 0; a match at index 0, 1, 2, 3 (the
+#   explicit cases with the hash equal to h_i); a hash repeated in two records (the first one wins, the cases with a repeated hash).
+args:
+  - {name: a, kind: in, size: 8, fields: [{name: t, offset: 4, kind: ptr, to: tbl}]}
+  - {name: hash, kind: int}
+  - name: tbl
+    kind: heap
+    size: 0x100
+    fields:
+      - {name: n, offset: 0x04, kind: int, min: 0, max: 4, edges: bounded, default: 3}
+      - {name: base, offset: 0x08, kind: int, min: 0x40, max: 0x40, edges: none, default: 0x40}
+      - {name: offs, offset: 0x0C, kind: int, min: 0x10, max: 0x10, edges: none, default: 0x10}
+      - {name: o0, offset: 0x10, kind: int, min: 0, max: 0, edges: none, default: 0}
+      - {name: o1, offset: 0x14, kind: int, min: 0x30, max: 0x30, edges: none, default: 0x30}
+      - {name: o2, offset: 0x18, kind: int, min: 0x60, max: 0x60, edges: none, default: 0x60}
+      - {name: o3, offset: 0x1C, kind: int, min: 0x90, max: 0x90, edges: none, default: 0x90}
+      - {name: h0, offset: 0x40, kind: int, default: 0x11111111}
+      - {name: c0, offset: 0x44, kind: int, min: 0, max: 2, edges: bounded, default: 2}
+      - {name: l0, offset: 0x4C, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+      - {name: x0, offset: 0x50, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+      - {name: h1, offset: 0x70, kind: int, default: 0x22222222}
+      - {name: c1, offset: 0x74, kind: int, min: 0, max: 2, edges: bounded, default: 1}
+      - {name: l1, offset: 0x7C, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+      - {name: x1, offset: 0x80, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+      - {name: h2, offset: 0xA0, kind: int, default: 0x33333333}
+      - {name: c2, offset: 0xA4, kind: int, min: 0, max: 2, edges: bounded, default: 0}
+      - {name: l2, offset: 0xAC, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+      - {name: x2, offset: 0xB0, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+      - {name: h3, offset: 0xD0, kind: int, default: 0x44444444}
+      - {name: c3, offset: 0xD4, kind: int, min: 0, max: 2, edges: bounded, default: 2}
+      - {name: l3, offset: 0xDC, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+      - {name: x3, offset: 0xE0, kind: int, min: 0x14, max: 0x14, edges: none, default: 0x14}
+capture: [eax]
+cases:
+  - {hash: "0x11111111"}
+  - {hash: "0x22222222"}
+  - {hash: "0x33333333"}
+  - {hash: "0x44444444"}
+  - {hash: "0x55555555"}
+  - {hash: 0}
+  - {hash: "0x11111111", tbl: {n: 0}}
+  - {hash: "0x11111111", tbl: {n: 1}}
+  - {hash: "0x22222222", tbl: {n: 1}}
+  - {hash: "0x44444444", tbl: {n: 3}}
+  - {hash: "0x44444444", tbl: {n: 4}}
+  - {hash: "0x22222222", tbl: {n: 4, h3: "0x22222222", c3: 2, c1: 1}}
+  - {hash: "0x33333333", tbl: {n: 4, h0: "0x33333333", c0: 1, c2: 2}}
+  - {hash: "0x00000000", tbl: {n: 4, h2: "0x00000000"}}
+  - {hash: "0xffffffff", tbl: {n: 4, h1: "0xffffffff", c1: 2}}
+generate: {seed: 21, count: 80, edges: true}
