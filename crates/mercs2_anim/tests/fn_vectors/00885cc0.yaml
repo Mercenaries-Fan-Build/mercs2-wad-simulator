@@ -1,0 +1,25 @@
+name: "0x885CC0 (hkaAnimatedSkeleton slot 8: sample listed bones)"
+function: 0x00885cc0
+convention: thiscall
+pops: 16
+fpu_cw: 0x027F
+# ECX = the skeleton; stack: out, bones, count, cache. Calls 0x884270 (a recording stub) with (count, bones, out, 0, 0,
+# 0, cache). `list` holds the indices: the stub records its first 8 bytes.
+stubs:
+  - name: combine
+    convention: thiscall
+    at: 0x00884270
+    args: [{name: self}, {name: nb}, {name: bones, bytes: 8}, {name: out}, {name: nf}, {name: slots}, {name: fout}, {name: cache}]
+    returns: 0
+args:
+  - {name: self, kind: this, size: 0x28}
+  - {name: out, kind: int}
+  - {name: bones, kind: ptr, to: list}
+  - {name: count, kind: int, min: 0, max: 4, edges: bounded}
+  - {name: cache, kind: int}
+  - {name: list, kind: heap, size: 8}
+capture: [calls]
+cases:
+  - {out: "0x11111111", count: 4, cache: "0x22222222", list: "0100020003000400"}
+  - {out: 0, count: 0, cache: 0, list: "ffffffff00000000"}
+generate: {seed: 71, count: 10, edges: false}
