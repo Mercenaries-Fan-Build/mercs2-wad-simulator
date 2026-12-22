@@ -1,0 +1,36 @@
+name: "0x938520(out, edges, e3, e4, e5, e6, planeA, planeB): the planar arm's edge-pair test (variant a: four distinct edges 0, 1, 2, 3)"
+function: 0x00938520
+# cdecl, `ret` pops 0 (the caller 0x93C0B0 pushes eight words and cleans 0x20; the last two, the face planes, are not read).
+# Reads: [esp+4] out (one byte written), [esp+8] the hull's edge array (8-byte edges {v u16 +0, twin u16 +2, next u16 +4, flags u16 +6}),
+# [esp+0xC..0x18] four edge pointers e3, e4, e5, e6. Writes the byte at out (1 when the two pairs (e3, e4) and (e5, e6) are
+# both pairs of distinct edges leaving one vertex whose twins leave two vertices, and the second check 0x938565..0x938707 passes), and
+# returns eax = out. Branches: the pair tests (e3 == e4; v(e3) != v(e4); the twins' vertices equal), the early out (0x93860F),
+# the two arms of each of the checks on (e3, e5, e6) and (e3, e5, e4) (0x93862D..0x938707). The variants a to d of this spec
+# (00938520.yaml, _b, _c, _d) fix which edges the four pointers name (a: 0 1 2 3, b: 0 1 2 0, c: 0 1 1 2, d: 0 0 1 1), so that every
+# pointer equality is met; the edge table (v 0..2, twin 0..3, next 0, flags 0) is random, small, so that vertex equalities are common.
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+args:
+  - {name: out, kind: out, size: 1, fill: 0xCD}
+  - {name: base, kind: ptr, to: edges}
+  - {name: e3, kind: ptr, to: edges, at: 0}
+  - {name: e4, kind: ptr, to: edges, at: 8}
+  - {name: e5, kind: ptr, to: edges, at: 16}
+  - {name: e6, kind: ptr, to: edges, at: 24}
+  - {name: pa, kind: int, min: 0, max: 0}
+  - {name: pb, kind: int, min: 0, max: 0}
+  - name: edges
+    kind: heap
+    size: 32
+    fields:
+      - {name: v0, offset: 0, kind: u16, min: 0, max: 2, edges: bounded}
+      - {name: t0, offset: 2, kind: u16, min: 0, max: 3, edges: bounded}
+      - {name: v1, offset: 8, kind: u16, min: 0, max: 2, edges: bounded}
+      - {name: t1, offset: 10, kind: u16, min: 0, max: 3, edges: bounded}
+      - {name: v2, offset: 16, kind: u16, min: 0, max: 2, edges: bounded}
+      - {name: t2, offset: 18, kind: u16, min: 0, max: 3, edges: bounded}
+      - {name: v3, offset: 24, kind: u16, min: 0, max: 2, edges: bounded}
+      - {name: t3, offset: 26, kind: u16, min: 0, max: 3, edges: bounded}
+capture: ["out:out", eax]
+generate: {seed: 938520, count: 1500, edges: true}
