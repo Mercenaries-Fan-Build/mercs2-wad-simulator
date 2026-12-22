@@ -1,0 +1,45 @@
+# FUN_00866350 (pc-v10) `luaV_equalval` (lvm.c), the tags whose value word is a raw value: nil (0), boolean (1), light userdata (2) and
+# number (3). See 00866350.yaml for the convention. Nil is equal whatever the word; boolean and light userdata compare the words;
+# a number uses `ucomiss` (a NaN is unequal, 0 equals -0).
+function: 0x00866350
+name: fn_00866350r
+convention: cdecl
+fpu_cw: 0x027F
+args:
+  - {name: L, kind: in, reg: eax, size: 0x80}
+  - name: t1
+    kind: in
+    size: 8
+    fields:
+      - {name: v, offset: 0, kind: f32, default: 0.0, edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, edges: none}
+  - name: t2
+    kind: in
+    size: 8
+    fields:
+      - {name: v, offset: 0, kind: f32, default: 0.0, edges: none}
+      - {name: t, offset: 4, kind: int, default: 3, edges: none}
+capture: [eax]
+cases:
+  # numbers
+  - {t1: {v: "0x3f800000"}, t2: {v: "0x3f800000"}}   # 1 == 1
+  - {t1: {v: "0x3f800000"}, t2: {v: "0x40000000"}}   # 1 == 2
+  - {t1: {v: "0x80000000"}, t2: {v: "0x00000000"}}   # -0 == 0
+  - {t1: {v: "0x7fc00000"}, t2: {v: "0x7fc00000"}}   # NaN == NaN
+  - {t1: {v: "0x7fc00000"}, t2: {v: "0x3f800000"}}   # NaN == 1
+  - {t1: {v: "0x3f800000"}, t2: {v: "0x7fc00000"}}   # 1 == NaN
+  - {t1: {v: "0x7f800000"}, t2: {v: "0x7f800000"}}   # inf == inf
+  - {t1: {v: "0x7f800000"}, t2: {v: "0xff800000"}}   # inf == -inf
+  - {t1: {v: "0x00000001"}, t2: {v: "0x00000001"}}   # denormal == denormal
+  # nil: the words are ignored
+  - {t1: {t: 0, v: "0x00000000"}, t2: {t: 0, v: "0x00000000"}}
+  - {t1: {t: 0, v: "0x3f800000"}, t2: {t: 0, v: "0x40000000"}}
+  # boolean: 1 / 0 words (what `lua_pushboolean` stores)
+  - {t1: {t: 1, v: "0x00000001"}, t2: {t: 1, v: "0x00000001"}}
+  - {t1: {t: 1, v: "0x00000000"}, t2: {t: 1, v: "0x00000000"}}
+  - {t1: {t: 1, v: "0x00000001"}, t2: {t: 1, v: "0x00000000"}}
+  - {t1: {t: 1, v: "0x00000000"}, t2: {t: 1, v: "0x00000001"}}
+  # light userdata: the pointer words
+  - {t1: {t: 2, v: "0x00001000"}, t2: {t: 2, v: "0x00001000"}}
+  - {t1: {t: 2, v: "0x00001000"}, t2: {t: 2, v: "0x00002000"}}
+  - {t1: {t: 2, v: "0x00000000"}, t2: {t: 2, v: "0x00000000"}}
