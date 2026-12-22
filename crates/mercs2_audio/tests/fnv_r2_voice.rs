@@ -119,7 +119,7 @@ fn fn_00834720_ring_pop_at_c4() {
     check_pop(include_str!("fn_vectors/00834720.vec"), "0x00834720", 0xC4);
 }
 
-/// `0x834550`: the free ring at `+0x7C` popped through [`InstanceAllocator::pop_free`]; the allocator's other fields stay
+/// `0x834550`: the region node ring at `+0x7C` popped through [`InstanceAllocator::pop_free`]; the allocator's other fields stay
 /// as the exe left them (compared whole).
 #[test]
 fn fn_00834550_pop_free() {
@@ -190,9 +190,9 @@ fn calls(raw: &[u8], args_per_call: usize) -> Vec<Vec<u32>> {
         .collect()
 }
 
-/// `0x8345C0`: [`InstanceAllocator::release`]: the instance is destroyed (the exe's vtable-slot-0 call with 1, the
-/// closure here) and `live` drops by one, or it goes onto the free ring. The allocator and slots are compared whole, and
-/// the stub's recorded calls are the closure's.
+/// `0x8345C0`: [`InstanceAllocator::release`]: the region node is destroyed (the exe's vtable-slot-0 call with 1, the
+/// closure here) and `live` drops by one, or it goes onto the region node ring. The allocator and slots are compared
+/// whole, and the stub's recorded calls are the closure's.
 #[test]
 fn fn_008345c0_release() {
     let v = load(include_str!("fn_vectors/008345c0.vec"), "0x008345c0");
