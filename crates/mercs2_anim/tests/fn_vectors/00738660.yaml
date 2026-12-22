@@ -1,0 +1,30 @@
+# 0x738660: the Blend node's description of one active track, vtable 0xBD2DA0 slot 8 (0xBD2DC0, the only reference).
+# thiscall (ecx = the node), one stack argument (the active-list index, `ret 4`).
+# Reads: the active track pointer [this+0x2C+index*4] (0x738664), its eased weight [track+0x10] and weight [track+0x14]; the
+# product is one single-precision `mulss` (0x73866D), widened with `cvtps2pd` (0x738675).
+# Does: sprintf(0x19C5E10, "Track weight=%.3f" (0xBD2D8C), double) through the import 0x9EE344 (the C runtime's sprintf, run
+# from msvcr80.dll as the dump has it) and returns the buffer address 0x19C5E10 in eax (0x73868F).
+# Captures: eax and the text buffer's first 128 bytes (a global in .data).
+# Cases: the active index 0 and 1, the weight and eased weight over the float edge values (zeros, ones, denormals, the largest
+# finite, infinities, quiet and signalling NaNs) and seeded values.
+function: 0x00738660
+name: fn_00738660_track_describe
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: this, kind: this, size: 0x40, fields: [{name: t0, offset: 0x2C, kind: ptr, to: track0}, {name: t1, offset: 0x30, kind: ptr, to: track1}]}
+  - {name: index, kind: int, min: 0, max: 1, edges: bounded, default: 0}
+  - {name: track0, kind: heap, size: 0x24, fields: [{name: eased, offset: 0x10, kind: f32, default: 1.0}, {name: weight, offset: 0x14, kind: f32, default: 1.0}]}
+  - {name: track1, kind: heap, size: 0x24, fields: [{name: eased, offset: 0x10, kind: f32, default: 0.5}, {name: weight, offset: 0x14, kind: f32, default: 0.5}]}
+  - {name: text, kind: global, address: 0x019C5E10, size: 0x80}
+  # The C runtime's locale record the dump's per-process pointers lead to (read and its reference count incremented by sprintf).
+  - {name: crt, kind: dump, address: 0x05890000, size: 0x10000}
+capture: [eax, "out:text"]
+imports: [auto, GetModuleHandleA, GetProcAddress, InterlockedIncrement, InterlockedDecrement, InterlockedExchange, InterlockedExchangeAdd, InterlockedCompareExchange]
+libraries: [msvcr80.dll, ntdll.dll]
+# The C runtime's per-thread data (_getptd): FlsGetValue is cached in TLS slot 15, __flsindex = 6, the thread's block is zeroed
+# (as in ws-harness2/specs/r2_cisqrt_errno.yaml).
+thread:
+  tls_slots: {15: fls_get_value}
+  fls: {6: block}
+generate: {seed: 11, count: 24, edges: true}
