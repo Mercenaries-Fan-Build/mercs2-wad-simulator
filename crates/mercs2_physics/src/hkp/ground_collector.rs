@@ -19,6 +19,7 @@
 
 use super::shape::Vec4;
 use super::sse::{add, mul};
+use super::x87;
 
 /// The vtable the constructor `0x424E00` stores at `+0x00` (`0x424E00` / `0x424E25`).
 pub const VTABLE: u32 = 0x00BA_8FA0;
@@ -204,6 +205,34 @@ impl GroundCollector {
         self.top_dot = dot;
         self.component_id = component.id;
         self.object = hit.object;
+    }
+
+    /// The base add `0x8CDBE0` (`ecx` = the collector, `[esp+4]` = the record, `ret 4`; it is what the collector's slot `+4`
+    /// `0x424F50` calls to keep a point): the points array grows by one 0x30-byte point (the grow `0x88CF20` is a `Vec`
+    /// push), the record's eight floats are copied through the x87 (`fld dword` / `fstp dword`, `0x8CDC0C`..`0x8CDC3C`: a
+    /// signalling NaN comes out quiet), `+0x20` / `+0x28` are the roots of the record's two collidables (the `+0xC` parent
+    /// chain walked to its end, `parent_of` answers 0 at the end) and `+0x24` / `+0x2C` their own `[collidable + 4]`
+    /// (`shape_key_of`), the leaf's key and not the root's (`0x8CDC5C`, `0x8CDC7C` reload the record's words).
+    pub fn add_contact(&mut self, record: &ContactRecord, parent_of: impl Fn(u32) -> u32, shape_key_of: impl Fn(u32) -> u32) {
+        let root_of = |leaf: u32| {
+            let mut root = leaf;
+            loop {
+                let up = parent_of(root);
+                if up == 0 {
+                    return root;
+                }
+                root = up;
+            }
+        };
+        let copy = |v: Vec4| v.map(|x| x87::st(x87::ld(x)));
+        self.points.push(CollectorPoint {
+            position: copy(record.position),
+            normal: copy(record.normal),
+            root_a: root_of(record.body_a),
+            key_a: shape_key_of(record.body_a),
+            root_b: root_of(record.body_b),
+            key_b: shape_key_of(record.body_b),
+        });
     }
 
     /// The add `0x425510` (slot `+8`; `edi` = the 0x30-byte event, `ecx` = the collector, `ret 4`): the event's
@@ -432,5 +461,200 @@ mod fn_vectors_proxy1 {
             nan += usize::from(normal.iter().any(|v| v.is_nan()));
         }
         assert!(taken > 10 && skipped > 10 && accepted > 5 && refused > 0 && not_found > 0 && nan > 0, "taken {taken} skipped {skipped} accepted {accepted} refused {refused} no component {no_component} not found {not_found} nan {nan}");
+    }
+}
+
+/// The tests of the collector the infill job `proxy2` added.
+#[cfg(test)]
+mod fn_vectors_proxy2 {
+    use super::*;
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn put(b: &mut [u8], off: usize, v: u32) {
+        b[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    fn load(text: &'static str, function: &str) -> (Vec<Case>, Vec<usize>) {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        assert!(!v.cases.is_empty());
+        for c in &v.cases {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+        }
+        (v.cases, Vec::new())
+    }
+
+    /// The signalling-NaN rule (BRIEF_LANE.md, main 2026-12-21): the harness's emulator keeps a signalling NaN's bits through
+    /// `fld dword`, a real x87 quiets it at the load. On a row with such an input, every NaN float output is compared with its
+    /// top fraction bit set, on both sides.
+    fn quiet(bits: u32, row_snan: bool) -> u32 {
+        if row_snan && (bits >> 23) & 0xFF == 0xFF && bits & 0x007F_FFFF != 0 {
+            bits | 0x0040_0000
+        } else {
+            bits
+        }
+    }
+
+    fn is_snan(bits: u32) -> bool {
+        (bits >> 23) & 0xFF == 0xFF && bits & 0x007F_FFFF != 0 && bits & 0x0040_0000 == 0
+    }
+
+    /// The collector the exe's 0x1E0 bytes hold.
+    fn read(b: &[u8]) -> GroundCollector {
+        let f = |o: usize| f32::from_bits(word(b, o));
+        let points = (0..word(b, 0x14) as usize)
+            .map(|i| {
+                let o = 0x20 + 0x30 * i;
+                CollectorPoint {
+                    position: [f(o), f(o + 4), f(o + 8), f(o + 12)],
+                    normal: [f(o + 16), f(o + 20), f(o + 24), f(o + 28)],
+                    root_a: word(b, o + 32),
+                    key_a: word(b, o + 36),
+                    root_b: word(b, o + 40),
+                    key_b: word(b, o + 44),
+                }
+            })
+            .collect();
+        GroundCollector {
+            early_out_distance: f(4),
+            points,
+            owner: word(b, 0x1A0),
+            added: word(b, 0x1A4),
+            surface: [u16::from_le_bytes([b[0x1A8], b[0x1A9]]), u16::from_le_bytes([b[0x1AA], b[0x1AB]])],
+            flag: b[0x1AC],
+            flag_high: b[0x1AD],
+            component_id: word(b, 0x1B0),
+            object: word(b, 0x1B4),
+            top_dot: f(0x1B8),
+            array_b: ArrayHeader { data: word(b, 0x1BC), count: word(b, 0x1C0), capacity_word: word(b, 0x1C4) },
+            array_c: ArrayHeader { data: word(b, 0x1C8), count: word(b, 0x1CC), capacity_word: word(b, 0x1D0) },
+            accum: [f(0x1D4), f(0x1D8), f(0x1DC)],
+        }
+    }
+
+    /// Writes the fields the functions under test change onto the block `b` (the exe's offsets): the points, the surface words,
+    /// the ground record's fields; every other word stays as `b` has it.
+    fn write(c: &GroundCollector, b: &mut [u8]) {
+        put(b, 0x14, c.points.len() as u32);
+        for (i, p) in c.points.iter().enumerate() {
+            let o = 0x20 + 0x30 * i;
+            for (k, v) in p.position.iter().chain(p.normal.iter()).enumerate() {
+                put(b, o + 4 * k, v.to_bits());
+            }
+            put(b, o + 32, p.root_a);
+            put(b, o + 36, p.key_a);
+            put(b, o + 40, p.root_b);
+            put(b, o + 44, p.key_b);
+        }
+        b[0x1A8..0x1AA].copy_from_slice(&c.surface[0].to_le_bytes());
+        b[0x1AA..0x1AC].copy_from_slice(&c.surface[1].to_le_bytes());
+        b[0x1AC] = c.flag;
+        b[0x1AD] = c.flag_high;
+        put(b, 0x1B0, c.component_id);
+        put(b, 0x1B4, c.object);
+        put(b, 0x1B8, c.top_dot.to_bits());
+    }
+
+    /// The event the exe's buffer holds, as the port's point.
+    fn event_of(b: &[u8]) -> CollectorPoint {
+        let f = |o: usize| f32::from_bits(word(b, o));
+        CollectorPoint {
+            position: [f(0), f(4), f(8), f(12)],
+            normal: [f(16), f(20), f(24), f(28)],
+            root_a: word(b, 0x20),
+            key_a: word(b, 0x24),
+            root_b: word(b, 0x28),
+            key_b: word(b, 0x2C),
+        }
+    }
+
+    /// What `0x407BC0` and the objects under the point's second collidable give: the property array has three entries (entries
+    /// 0 and 2 point at the object with the component, entry 1 at the all-zero object).
+    fn hit_of(coll: &[u8], props: &[u8], comp: &[u8]) -> Option<GroundHit> {
+        let count = word(coll, 0x98) as usize;
+        let k = (0..count.min(3)).find(|&k| word(props, 16 * k) == 0x2001)?;
+        let component = (k != 1).then(|| GroundComponent { id: word(comp, 0x10), accepts: word(comp, 0x3F8) & 0xFF != 0 });
+        Some(GroundHit { object: word(props, 16 * k + 8), extra: word(props, 16 * k + 12), component })
+    }
+
+    /// `0x425510` (`FUN_00425510`), `GroundCollector::add_point`, with the collector's slot `+4` pointed at the exe's
+    /// `0x8CDBE0` (the base add, which the port's [`GroundCollector::add_contact`] does) or at `0x848E30` (`ret 4`, which keeps
+    /// no point, so the count does not rise): every word of the 0x1E0-byte collector, the points array with its `+0x20` /
+    /// `+0x24` / `+0x28` / `+0x2C` words and the ground record's fields, equals the port's. The slot `0x424F50` the game
+    /// stores there is not ported, so this is the add, the base add and the ground record together, not the game's filter.
+    /// The grow branch of `0x8CDBE0` (count equal to the capacity) is not in the vectors (no allocator model for `0x88CF20`).
+    #[test]
+    fn fn_00425510_add_point() {
+        let (cases, _) = load(include_str!("../../tests/fn_vectors/00425510.vec"), "0x00425510");
+        let (mut grew, mut kept, mut null_parent, mut parent, mut snan_rows, mut grounded) = (0, 0, 0, 0, 0, 0);
+        for c in &cases {
+            // inputs: col, ev, cvt, a, pa, coll, pb, props, obj, obj0, comp, vt
+            let (col, ev, cvt, a, coll, props, comp) = (&c.inputs[0], &c.inputs[1], &c.inputs[2], &c.inputs[3], &c.inputs[5], &c.inputs[7], &c.inputs[10]);
+            let event = event_of(ev);
+            let (a_ptr, b_ptr) = (event.root_a, event.root_b);
+            let (pa_ptr, pb_ptr) = (word(a, 0xC), word(coll, 0xC));
+            // the chains: a collidable's parent word; the parents' own parent words are 0 in every row
+            let parent_of = |p: u32| match p {
+                p if p == a_ptr => pa_ptr,
+                p if p == b_ptr => pb_ptr,
+                _ => 0,
+            };
+            let key_of = |p: u32| if p == a_ptr { word(a, 4) } else { word(coll, 4) };
+            let mut port = read(col);
+            let before = port.points.len();
+            let base = word(cvt, 4) == 0x008C_DBE0;
+            assert!(base || word(cvt, 4) == 0x0084_8E30, "case {} slot {:#x}", c.index, word(cvt, 4));
+            port.add_point(
+                &event,
+                |this, rec| {
+                    if base {
+                        this.add_contact(rec, parent_of, key_of);
+                    }
+                },
+                |edx| {
+                    assert_eq!(edx, b_ptr);
+                    hit_of(coll, props, comp)
+                },
+            );
+            grew += usize::from(port.points.len() > before);
+            kept += usize::from(port.points.len() == before);
+            null_parent += usize::from(base && (pa_ptr == 0 || pb_ptr == 0));
+            parent += usize::from(base && pa_ptr != 0 && pb_ptr != 0);
+            grounded += usize::from(port.object != 0);
+            let row_snan = (0..8).any(|k| is_snan(word(ev, 4 * k))) || is_snan(word(col, 0x1B8));
+            snan_rows += usize::from(row_snan);
+            let mut want = col.clone();
+            write(&port, &mut want);
+            let got = &c.outputs[0];
+            assert_eq!(got.len(), 0x1E0);
+            let mut float_words: Vec<usize> = vec![4, 0x1B8, 0x1D4, 0x1D8, 0x1DC];
+            for i in 0..port.points.len() {
+                float_words.extend((0..8).map(|k| 0x20 + 0x30 * i + 4 * k));
+            }
+            for o in (0..0x1E0).step_by(4) {
+                if o == 0 || o == 0x10 || o == 0x18 || (0x1AC..0x1B0).contains(&o) {
+                    // the vtable pointer, the points pointer and the capacity word are the exe's own; +0x1AC is compared below
+                    if o == 0x1AC {
+                        assert_eq!(&got[0x1AC..0x1AE], &want[0x1AC..0x1AE], "case {} +0x1AC", c.index);
+                    } else {
+                        assert_eq!(word(got, o), word(col, o), "case {} word at {o:#x} stays", c.index);
+                    }
+                    continue;
+                }
+                let float = float_words.contains(&o);
+                let (g, w) = (word(got, o), word(&want, o));
+                let (g, w) = if float { (quiet(g, row_snan), quiet(w, row_snan)) } else { (g, w) };
+                assert_eq!(g, w, "case {} word at {o:#x}", c.index);
+            }
+        }
+        assert!(grew > 30 && kept > 1 && null_parent > 1 && parent > 20 && snan_rows > 0 && grounded > 5, "grew {grew} kept {kept} null {null_parent} parent {parent} snan {snan_rows} grounded {grounded}");
     }
 }
