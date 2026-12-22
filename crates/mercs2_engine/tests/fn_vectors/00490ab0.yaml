@@ -1,0 +1,51 @@
+# 0x490ab0: the effect attribute reader. Registers: ecx = the curve store (+0x20 -> the record table, +0x24 -> the float pool),
+# eax = the attribute (+0x00 constant value, +0x04 record index, +0x08 flag byte: bit 2 = animated, bit 1 = the resampled table),
+# xmm0 = the age in the table form (scaled by [0xBEAEE0] = -99.0 and truncated), xmm2 = the age in the key form (scaled by
+# [0xD2D898] = 60.0). Returns the value in xmm0 (and xmm3).
+# Table 0x20 + 16·index: word 0 = the float count of the key list, word 1 = the list's start in the pool. The key form reads
+# n = trunc(count / 2) pairs (time, value) from pool + 4·start: n <= 0 -> 0.0; n = 1 -> the first value; else the first key
+# whose time is above the scaled age (the scan is unrolled by four, then single steps) lerped from the key before it (from
+# (0, first value) for the first key), the last value when none is above.
+# Branches: flag bit 4 clear -> the constant (case flags 0); bit 2 set with bit 1 clear -> key form (the generated cases, flags
+# fixed at 4); bit 2 and bit 1 -> the table form (explicit cases, flags 6); count <= 1 words -> n <= 0 and n = 1 (explicit
+# cases); the unrolled scan and the single-step tail (counts 8..12 reach the unrolled loop; counts 2..6 the tail only).
+function: 0x00490ab0
+name: fn_00490ab0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x28, fields: [{name: f20, offset: 0x20, kind: ptr, to: table}, {name: f24, offset: 0x24, kind: ptr, to: pool}]}
+  - {name: eax, kind: in, size: 0x10, reg: eax, fields: [{name: value, offset: 0, kind: f32, default: 0.0}, {name: index, offset: 4, kind: int, min: 0, max: 0, edges: bounded, default: 0}, {name: flags, offset: 8, kind: int, min: 4, max: 4, edges: bounded, default: 4}]}
+  - {name: xmm0, kind: f32, reg: xmm0, default: 0.0}
+  - {name: xmm2, kind: f32, reg: xmm2, default: 0.0}
+  - {name: table, kind: heap, size: 0x40, fields: [{name: count, offset: 0, kind: int, min: -1, max: 14, edges: bounded, default: 0}, {name: start, offset: 4, kind: int, min: 0, max: 2, edges: bounded, default: 0}]}
+  - {name: pool, kind: heap, size: 0x1a0, fields: [{name: k0, offset: 0, kind: f32, default: 0.0}, {name: k1, offset: 4, kind: f32, default: 0.0}, {name: k2, offset: 8, kind: f32, default: 0.0}, {name: k3, offset: 12, kind: f32, default: 0.0}, {name: k4, offset: 16, kind: f32, default: 0.0}, {name: k5, offset: 20, kind: f32, default: 0.0}, {name: k6, offset: 24, kind: f32, default: 0.0}, {name: k7, offset: 28, kind: f32, default: 0.0}, {name: k8, offset: 32, kind: f32, default: 0.0}, {name: k9, offset: 36, kind: f32, default: 0.0}, {name: k10, offset: 40, kind: f32, default: 0.0}, {name: k11, offset: 44, kind: f32, default: 0.0}, {name: k12, offset: 48, kind: f32, default: 0.0}, {name: k13, offset: 52, kind: f32, default: 0.0}, {name: k14, offset: 56, kind: f32, default: 0.0}]}
+capture: [xmm0_lo32]
+cases:
+  - {eax: {flags: 0, value: 2.5}}
+  - {eax: {flags: 0, value: .nan}}
+  - {eax: {flags: 6}, table: {start: 0}, xmm0: 0.0}
+  - {eax: {flags: 6}, table: {start: 1}, xmm0: 0.5}
+  - {eax: {flags: 6}, table: {start: 2}, xmm0: 1.0}
+  - {table: {count: -1}, xmm2: 0.5}
+  - {table: {count: 0}, xmm2: 0.5}
+  - {table: {count: 1}, xmm2: 0.5}
+  - {table: {count: 2}, pool: {k0: 0.25, k1: 7.0}, xmm2: 0.1}
+  - {table: {count: 2}, pool: {k0: 0.25, k1: 7.0}, xmm2: 5.0}
+  - {table: {count: 3}, pool: {k0: 0.25, k1: 7.0}, xmm2: 0.0}
+  - {table: {count: 4}, pool: {k0: 0.5, k1: 1.0, k2: 1.5, k3: 3.0}, xmm2: 0.0}
+  - {table: {count: 4}, pool: {k0: 0.5, k1: 1.0, k2: 1.5, k3: 3.0}, xmm2: 0.01}
+  - {table: {count: 4}, pool: {k0: 0.5, k1: 1.0, k2: 1.5, k3: 3.0}, xmm2: 0.02}
+  - {table: {count: 4}, pool: {k0: 0.5, k1: 1.0, k2: 1.5, k3: 3.0}, xmm2: 1.0}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, xmm2: 0.0}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, xmm2: 0.03}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, xmm2: 0.05}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, xmm2: 0.07}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, xmm2: 0.09}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, xmm2: 0.11}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, xmm2: 0.5}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, xmm2: .inf}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: 10.0, k2: 2.0, k3: 20.0, k4: 3.0, k5: 30.0, k6: 4.0, k7: 40.0, k8: 5.0, k9: 50.0, k10: 6.0, k11: 60.0}, xmm2: .nan}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: .inf, k2: 2.0, k3: 20.0}, xmm2: 0.0}
+  - {table: {count: 12}, pool: {k0: 1.0, k1: .inf, k2: 2.0, k3: 20.0}, xmm2: 0.02}
+generate: {seed: 3, count: 160, edges: true}
