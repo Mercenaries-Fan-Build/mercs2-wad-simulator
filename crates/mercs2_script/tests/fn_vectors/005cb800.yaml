@@ -1,0 +1,55 @@
+# FUN_005CB800 (pc-v10, 0x5CB800..0x5CB87F, 128 bytes): the Lua binding `Net.SendEvent_JoinPOForceRequest`. When
+# [0xDFBD74] and [0xDFBD78] are both non-zero it calls 0x6C2930([0x1176158]) and pushes the boolean TRUE; otherwise it
+# pushes the boolean FALSE (nothing is called). It returns 1 (a refusal of 0x85D5D0 returns 0 with nothing pushed).
+#
+# Convention: cdecl, one stack argument L, `ret` pops 0.
+# PROVEN from the disassembly:
+#   0x5CB800  cmp [0xDFBD74],0 ; jz 0x5CB851 ; 0x5CB80A cmp [0xDFBD78],0 ; jz 0x5CB851     B1/B2 either byte zero
+#   0x5CB813  eax = [0x1176158] ; push eax ; call 0x6C2930                                  B3 both set: call, then true
+#   0x5CB851 (gates not both set)  call 0x85D5D0 ; [top] = 0 ; [top+4] = 1                  pushes FALSE
+# 0x6C2930 belongs to another area; stubbed: its argument is the word loaded from [0x1176158] (poked 0x01234560).
+function: 0x005cb800
+name: fn_005cb800
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x01176158, bytes: "60452301"}
+stubs:
+  - name: join_po
+    convention: stdcall
+    args:
+      - {name: obj}
+    returns: 0
+    at: 0x006c2930
+args:
+  - name: gate
+    kind: global
+    address: 0x00dfbd74
+    size: 8
+    fields:
+      - {name: b74, offset: 0, kind: u8, min: 0, max: 255}
+      - {name: b78, offset: 4, kind: u8, min: 0, max: 255}
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {gate: {b74: 0, b78: 0}}
+  - {gate: {b74: 1, b78: 0}}
+  - {gate: {b74: 0, b78: 1}}
+  - {gate: {b74: 1, b78: 1}}
+  - {gate: {b74: 255, b78: 255}}
+generate: {seed: 1, count: 2, edges: false}
