@@ -1,0 +1,47 @@
+# FUN_005DDFD0 (pc-v10, 0x5DDFD0..0x5DE008, 56 bytes): the Lua binding `Player.GetCurrentLocalPlayers`. It pushes the
+# float constant at [0xB9B664] (1.0) as a Lua number and returns 1 (`Player.GetCurrentLocalPlayers`, mercs2_script
+# bindings/player.rs). Same shape as FUN_005DDF90 (its spec, evidence/p2_player/dis_005ddfd0.txt).
+#
+# Convention: cdecl. One stack argument, the lua_State L. `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5DDFDC  call 0x85D5D0 (the stack check, eax = 1 slot); 0x5DDFE3 test eax,eax; jne 0x5DDFE7 (room)
+#   0x5DDFEA  xmm0 = [0xB9B664] (1.0f); L->top = [L+8]; [top] = xmm0; [top+4] = 3 (LUA_TNUMBER)
+#   0x5DDFFD  L->top += 8 ; eax = 1 ; ret
+#
+# Globals: [0xB9B664] = 1.0f. The dump (20261021_chris-jacobs-mid-mission.dmp) holds 00 00 80 3f there (dump-read), and
+# the spec poke sets it to that dumped value.
+#
+# Branches and the cases that reach them:
+#   B1 the stack check passes (room): pushed                        case 1 and generated
+#   B2 the stack check refuses: no push, `ret` with no value        NOT reached: needs the Lua stack over 0x800 slots; see
+#                                                                   FUN_005DDF90's spec. The port's binding always pushes.
+#
+# The lua_State block and the frame block are laid out as in FUN_005DDF90's spec.
+function: 0x005ddfd0
+name: fn_005ddfd0
+convention: cdecl
+fpu_cw: 0x027F
+poke:
+  - {address: 0x00b9b664, bytes: "0000803f"}
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 0x40}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+capture: [eax, "out:L", "out:ci", "out:stk"]
+cases:
+  - {}
+generate: {seed: 1, count: 8, edges: false}
