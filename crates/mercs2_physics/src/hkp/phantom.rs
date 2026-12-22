@@ -157,6 +157,50 @@ impl CachingShapePhantom {
         }
     }
 
+    /// The loop the broadcasts `0x8F9C80`, `0x8F9CC0` and `0x8F9D00` share: from the last `+0x8C` entry to the first, each entry
+    /// that is not null is a listener whose slot (`+8`, `+4`, `+0xC`) is called with the phantom; `call` stands for that call
+    /// and gets the entry. Then `eax = phantom + 0x8C` and a jump to `0x8F9BC0` ([`CachingShapePhantom::remove_null_listeners`]).
+    fn broadcast(&mut self, mut call: impl FnMut(u32)) {
+        for listener in self.phantom_listeners.iter().rev() {
+            if *listener != 0 {
+                call(*listener);
+            }
+        }
+        self.remove_null_listeners();
+    }
+
+    /// `0x8F9C80()` (`thiscall`, plain `ret`), the broadcast the world's removePhantom `0x8D66D0` makes: slot `+8` (removed
+    /// from world) of every listener in the `+0x8C` array, then the tail `0x8F9BC0`.
+    pub fn removed_from_world(&mut self, call: impl FnMut(u32)) {
+        self.broadcast(call);
+    }
+
+    /// `0x8F9CC0()` (`thiscall`, plain `ret`), the broadcast the world's addPhantom `0x8D7760` makes: slot `+4` (added to
+    /// world) of every listener in the `+0x8C` array, then the tail `0x8F9BC0`.
+    pub fn added_to_world(&mut self, call: impl FnMut(u32)) {
+        self.broadcast(call);
+    }
+
+    /// `0x8F9D00()` (`thiscall`, plain `ret`), the broadcast the phantom's setShape `0x8E7710` makes: slot `+0xC` (shape set)
+    /// of every listener in the `+0x8C` array, then the tail `0x8F9BC0`.
+    pub fn shape_set(&mut self, call: impl FnMut(u32)) {
+        self.broadcast(call);
+    }
+
+    /// The tail `0x8F9BC0` (`eax` = the array header): with a count of 0 it returns; otherwise it enters the SecuROM VM
+    /// (`0x24BBA90`, whose body is not readable) and what it does to the array is the removal of the null entries: from the
+    /// last index to the first, each entry that is 0 leaves, every later entry moving down one place and the count dropping by
+    /// one. The words after the new count keep the shifted values (the buffer's stale tail), which a `Vec` does not hold.
+    fn remove_null_listeners(&mut self) {
+        let mut i = self.phantom_listeners.len();
+        while i > 0 {
+            i -= 1;
+            if self.phantom_listeners[i] == 0 {
+                self.phantom_listeners.remove(i);
+            }
+        }
+    }
+
     /// `+0x08` ≠ 0.
     pub fn in_world(&self) -> bool {
         self.in_world
@@ -1137,5 +1181,173 @@ mod fn_vectors_proxy1 {
             assert_eq!(calls, order, "case {} the port's order", c.index);
         }
         assert!(skipped > 0 && called > 0 && none > 0, "rows: null entries skipped {skipped}, calls {called}, rows with none {none}");
+    }
+}
+
+/// The tests of the phantom broadcasts and their tail, added by the infill job `proxy2`.
+///
+/// The tail `0x8F9BC0` enters a SecuROM VM body the splice emulator runs through `slots: auto`; the first row of each file that
+/// enters it (a count of 1 or more) ends `fault` there (the stub's body differs from the file's bytes), so every file has exactly
+/// that one row ending `fault` and no other. The rows that returned are compared word for word.
+#[cfg(test)]
+mod fn_vectors_proxy2 {
+    use super::*;
+    use crate::hkp::shape::{CapsuleShape, Convex};
+    use mercs2_formats::fn_vectors::{Case, End, Vectors};
+
+    /// `mercs2_unpacked.exe`, the PC v1.0 image the vectors were run on.
+    const IMAGE_SHA256: &str = "8c179a99d7fad88bab288826db19a579b53512801d8e0d1c1a761bbc30ebc7ba";
+
+    fn word(b: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+    }
+
+    fn phantom() -> CachingShapePhantom {
+        let shape = RootShape::Convex(Convex::Capsule(CapsuleShape { radius: 0.4, vertex_a: [0.0, 1.4, 0.0, 0.4], vertex_b: [0.0, 0.4, 0.0, 0.4] }));
+        let identity: Transform = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        CachingShapePhantom::new(shape, &identity, 0)
+    }
+
+    /// The rows that returned, and the index of the one `fault` row, which must be the first row whose count word (`count_in`
+    /// of the first input) is 1 or more.
+    fn load(text: &'static str, function: &str, count_at: usize) -> Vec<Case> {
+        let v = Vectors::parse(text).expect("vectors file parses");
+        assert_eq!(v.header("function"), Some(function));
+        assert_eq!(v.header("image_sha256"), Some(IMAGE_SHA256));
+        let first_vm = v.cases.iter().find(|c| word(&c.inputs[0], count_at) >= 1).map(|c| c.index);
+        let faults: Vec<u32> = v.cases.iter().filter(|c| c.end == End::Fault).map(|c| c.index).collect();
+        assert_eq!(faults.len(), 1, "one fault row");
+        assert_eq!(Some(faults[0]), first_vm, "the fault row is the first that enters the VM");
+        let rows: Vec<Case> = v.cases.into_iter().filter(|c| c.end != End::Fault).collect();
+        for c in &rows {
+            assert_eq!(c.end, End::Returned, "case {}", c.index);
+        }
+        assert!(rows.len() > 20);
+        rows
+    }
+
+    fn same_words(got: &[u8], want: &[u8], what: &str, case: u32) {
+        assert_eq!(got.len(), want.len(), "case {case} {what} length");
+        for o in (0..want.len()).step_by(4) {
+            assert_eq!(word(got, o), word(want, o), "case {case} {what} word at {o:#x}");
+        }
+    }
+
+    /// The buffer the exe's tail leaves: the null entries removed from the last index to the first, each removal moving the later
+    /// words of the buffer down one place (the last word stays) and dropping the count. Returns the count.
+    fn shifted(buf: &mut [u32], mut count: usize) -> usize {
+        let mut i = count;
+        while i > 0 {
+            i -= 1;
+            if buf[i] == 0 {
+                for j in i..count - 1 {
+                    buf[j] = buf[j + 1];
+                }
+                count -= 1;
+            }
+        }
+        count
+    }
+
+    /// `0x8F9BC0` (`FUN_008f9bc0`), the tail: the count word and the entries, every word of the buffer compared, the words after the
+    /// new count against the shifted values.
+    #[test]
+    fn fn_008f9bc0_remove_null_listeners() {
+        let (mut removed, mut kept_all, mut empty) = (0, 0, 0);
+        for c in load(include_str!("../../tests/fn_vectors/008f9bc0.vec"), "0x008f9bc0", 4) {
+            // inputs: [0] = the array header (12), [1] = the 8 entries
+            let (arr, ents) = (&c.inputs[0], &c.inputs[1]);
+            let count = word(arr, 4) as usize;
+            let words: Vec<u32> = (0..8).map(|k| word(ents, 4 * k)).collect();
+            let mut p = phantom();
+            p.phantom_listeners = words[..count].to_vec();
+            p.remove_null_listeners();
+            let mut buf = words.clone();
+            let n = shifted(&mut buf, count);
+            assert_eq!(p.phantom_listeners.len(), n, "case {} count", c.index);
+            assert_eq!(&p.phantom_listeners[..], &buf[..n], "case {} entries", c.index);
+            let mut want_arr = arr.clone();
+            want_arr[4..8].copy_from_slice(&(p.phantom_listeners.len() as u32).to_le_bytes());
+            let mut want_ents = ents.clone();
+            for (k, w) in buf.iter().enumerate() {
+                want_ents[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            same_words(&c.outputs[0], &want_arr, "header", c.index);
+            same_words(&c.outputs[1], &want_ents, "entries", c.index);
+            removed += usize::from(n < count);
+            kept_all += usize::from(n == count && count > 0);
+            empty += usize::from(count == 0);
+        }
+        assert!(removed > 10 && kept_all > 0 && empty > 0, "rows: removing {removed}, none to remove {kept_all}, empty {empty}");
+    }
+
+    /// The three broadcasts: the listeners the port calls are the ones the exe called (each one's own slot appends the phantom to
+    /// its `+0x8C` array through `0x8F9E00`, so its count word is the number of calls it got), the shared array's first word is the
+    /// phantom's address once any call ran, and the phantom's own array comes out as the tail leaves it.
+    fn broadcast_rows(text: &'static str, function: &str, run: fn(&mut CachingShapePhantom, &mut Vec<u32>)) {
+        let (mut skipped, mut called, mut none, mut compacted) = (0, 0, 0, 0);
+        for c in load(text, function, 0x90) {
+            // inputs: [0] = the phantom block (0xA0), [1] = the entries (32), [2..6] = the four listener blocks, [6] = vtable, [7] = shared array
+            let (this, ents) = (&c.inputs[0], &c.inputs[1]);
+            let count = word(this, 0x90) as usize;
+            let words: Vec<u32> = (0..8).map(|k| word(ents, 4 * k)).collect();
+            let mut p = phantom();
+            p.phantom_listeners = words[..count].to_vec();
+            let mut calls = Vec::new();
+            run(&mut p, &mut calls);
+            for k in 0..4 {
+                let got = calls.iter().filter(|l| words[k] == **l).count() as u32;
+                let mut want = c.inputs[2 + k].clone();
+                // a listener the case nulled has no buffer (and its entry is a null word): nothing was called
+                if want.is_empty() {
+                    assert_eq!(got, 0, "case {} a null listener was called", c.index);
+                } else {
+                    want[0x90..0x94].copy_from_slice(&got.to_le_bytes());
+                }
+                same_words(&c.outputs[k], &want, &format!("listener {k}"), c.index);
+                called += got as usize;
+            }
+            skipped += words[..count].iter().filter(|l| **l == 0).count();
+            none += usize::from(calls.is_empty());
+            if calls.is_empty() {
+                assert_eq!(word(&c.outputs[4], 0), word(&c.inputs[7], 0), "case {} no call, the first word stays", c.index);
+            } else {
+                assert_ne!(word(&c.outputs[4], 0), word(&c.inputs[7], 0), "case {} the call wrote the phantom's address", c.index);
+            }
+            same_words(&c.outputs[4][4..], &c.inputs[7][4..], "shared array after word 0", c.index);
+            let order: Vec<u32> = words[..count].iter().rev().copied().filter(|l| *l != 0).collect();
+            assert_eq!(calls, order, "case {} the order of the calls", c.index);
+            let mut buf = words.clone();
+            let n = shifted(&mut buf, count);
+            assert_eq!(&p.phantom_listeners[..], &buf[..n], "case {} the array after the tail", c.index);
+            let mut want_this = this.clone();
+            want_this[0x90..0x94].copy_from_slice(&(n as u32).to_le_bytes());
+            same_words(&c.outputs[5], &want_this, "this", c.index);
+            let mut want_ents = ents.clone();
+            for (k, w) in buf.iter().enumerate() {
+                want_ents[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            same_words(&c.outputs[6], &want_ents, "entries", c.index);
+            compacted += usize::from(n < count);
+        }
+        assert!(skipped > 0 && called > 0 && none > 0 && compacted > 0, "rows: null entries {skipped}, calls {called}, rows with none {none}, compacted {compacted}");
+    }
+
+    /// `0x8F9C80` (`FUN_008f9c80`), `removed_from_world`: slot `+8`.
+    #[test]
+    fn fn_008f9c80_removed_from_world() {
+        broadcast_rows(include_str!("../../tests/fn_vectors/008f9c80.vec"), "0x008f9c80", |p, calls| p.removed_from_world(|l| calls.push(l)));
+    }
+
+    /// `0x8F9CC0` (`FUN_008f9cc0`), `added_to_world`: slot `+4`.
+    #[test]
+    fn fn_008f9cc0_added_to_world() {
+        broadcast_rows(include_str!("../../tests/fn_vectors/008f9cc0.vec"), "0x008f9cc0", |p, calls| p.added_to_world(|l| calls.push(l)));
+    }
+
+    /// `0x8F9D00` (`FUN_008f9d00`), `shape_set`: slot `+0xC`.
+    #[test]
+    fn fn_008f9d00_shape_set() {
+        broadcast_rows(include_str!("../../tests/fn_vectors/008f9d00.vec"), "0x008f9d00", |p, calls| p.shape_set(|l| calls.push(l)));
     }
 }
