@@ -1,0 +1,76 @@
+# FUN_005E5310 (pc-v10, 0x5E5310..0x5E53A3, 147 bytes): the Lua binding `Sys.SetAssetRequestMax` (luareg 0x00B98A78 Sys #16).
+# Porter's spec, signed by hand from the disassembly (mcp__corpus__ghidra_disassemble, image pc-v10), with ONE argument on the stack.
+# The resize 0x5A22E0 answers TRUE here (`005e5310_f.yaml`: false); `005e5310_n0.yaml` is the call with no argument.
+#
+# Convention: cdecl. One stack argument, the lua_State L (`mov esi,[esp+0xc]` after two pushes). `ret` pops 0.
+#
+# PROVEN from the disassembly:
+#   0x5E5326  call 0x59F820 (stdcall, 3 arguments): argument 1 read as a number, truncated by cvttss2si into an int; eax 1 on success.
+#   0x5E532B  eax < 1: lua_checkstack(1) (0x85D5D0), push nil, return 1.
+#   0x5E5359  edi = [0x1175F30] (the save manager); push n; call 0x5A22E0 (stdcall, one stack argument, edi the object): bl = al.
+#             lua_checkstack(1); push the boolean (bl != 0); return 1.
+#
+# 0x5A22E0 is the stub `resize` (recording its argument and edi): its body is the save manager's request-table resize, not run here.
+#
+# Branches and the cases that reach them:
+#   B1 a number: 0x5A22E0(n) called once, its answer pushed as a boolean    tag 3 cases (this file: true)
+#   B2 not a number (nil, boolean, ...): nil, nothing called                tag cases
+#   B3 no argument: nil                                                      `005e5310_n0.yaml`
+#   B4 a string argument (tag 4): NOT reached (strtod services). B5 lua_checkstack refuses: NOT reached (0x800 slots).
+function: 0x005e5310
+name: fn_005e5310
+convention: cdecl
+fpu_cw: 0x027F
+stubs:
+  - name: resize
+    convention: stdcall
+    args: [{name: n}, {name: mgr, reg: edi}]
+    returns: 1
+    at: 0x005A22E0
+args:
+  - name: L
+    kind: inout
+    size: 0x30
+    fields:
+      - {name: top, offset: 8, kind: ptr, to: stk, at: 8}
+      - {name: base, offset: 12, kind: ptr, to: stk}
+      - {name: ci, offset: 20, kind: ptr, to: ci}
+      - {name: stack_last, offset: 28, kind: ptr, to: stk, at: 0x100}
+  - name: ci
+    kind: heap
+    size: 0x10
+    fields:
+      - {name: frame_top, offset: 8, kind: int, default: 0}
+  - name: stk
+    kind: heap
+    size: 0x110
+    fields:
+      - {name: val, offset: 0, kind: f32}
+      - {name: tag, offset: 4, kind: int, default: 3, edges: none}
+  - name: mgr
+    kind: global
+    address: 0x01175F30
+    size: 4
+    fields:
+      - {name: p, offset: 0, kind: int, default: 0x12345670, edges: none}
+capture: [eax, "out:L", "out:stk", calls]
+cases:
+  - {}
+  - {stk: {val: 0x00000000}}
+  - {stk: {val: 0x3F800000}}
+  - {stk: {val: 0x42C80000}}
+  - {stk: {val: 0x447A0000}}
+  - {stk: {val: 0xBF800000}}
+  - {stk: {val: 0x4F000000}}
+  - {stk: {val: 0xCF000000}}
+  - {stk: {val: 0x7FC00000}}
+  - {stk: {val: 0x7F800000}}
+  - {stk: {val: 0x3F000000}}
+  - {stk: {val: 0x4B7FFFFF}}
+  - {stk: {val: 0x3F800000, tag: 0}}
+  - {stk: {val: 0x3F800000, tag: 1}}
+  - {stk: {val: 0x3F800000, tag: 2}}
+  - {stk: {val: 0x3F800000, tag: 5}}
+  - {stk: {val: 0x3F800000, tag: 6}}
+  - {stk: {val: 0x3F800000, tag: 7}}
+generate: {seed: 16, count: 8, edges: true}
