@@ -1,0 +1,104 @@
+name: the hibernation grid's radius walk, 0x517710 (FUN_00517710), no template (0x6654B0 answers 0)
+function: 0x00517710
+convention: cdecl
+pops: 0
+fpu_cw: 0x027F
+# No argument, no register input (cdecl, plain `ret`). Instructions read this session (ghidra_disassemble, pc-v10).
+# Reads: [0x179C7B0] the head array (one 0x1F0-byte block per cell), [0x179C7B6] / [0x179C7B8] the grid's columns and rows as words (the
+#   walk runs rows*cols blocks, 0x517710..0x517726), [0x1175DC4] minimum distance / k, [0x1175DC8] radius factor, [0xD1BF34] 1/k,
+#   [0x179C7E4] the static radius scale (0x3F99999A: the new-game capture's value, `RECORD_RADIUS_SCALE` in the port), [0xB92870] 100.0 (file bytes).
+# Per block (0x1F0 bytes): +0x00 u32 key[32], +0xA0 u32 [32] (the word at +0xA2+4j holds r14 in its low 14 bits), +0x1E0 u32 static mask,
+#   +0x1E4 i16 count, +0x1E8 next block (0 = end). The walk follows the chain of every head block (0x5179BE..0x5179CA).
+# Per entry j < count: key = [block+4j]; its distance is the u16 at +0 of its HibernationControl row (container 0x17BD178, fields at
+#   +0x08 flags, +0x20 size, +0x24 stride (i16), +0x26 shift (byte), +0x28 capacity, +0x2C multiplier, +0x34 key table, +0x38 chunk table):
+#   probe idx = (mult * key) mod size; step while table[idx] != key and != -1, idx = (idx + 1 - size) >> 31 & (idx + 1); row at
+#   chunks[idx >> shift] + (idx & (cap - 1)) * stride. Flags bit 3 SET: no template step (0x517795..0x5177D1); size 0 skips the probe (0x51779A / 0x51780E).
+#   Bit 3 CLEAR: a miss calls 0x6654B0(key) (the template) and probes again with its answer (0x517888..0x517911); 0 answer = no row.
+#   No row: d = [0xB92870] = 100.0 (0x51792A). Static bit (mask >> j & 1) clear: r = cvtt([0x1175DC8] * d), clamped at 0x3FFF (0x517957);
+#   set: m = (d <= min) ? min : d, m = (inv_k * d > m) ? m : inv_k * d, r = cvtt([0x179C7E4] * m) (0x517973..0x5179A0). The word's low 14
+#   bits become (r & 0x3FFF): `xor [ebx],dx` with (old ^ r) & 0x3FFF (0x517963..0x51796E, 0x5179A4..0x5179AB). Nothing else is written.
+# The key table is the fixed [0x100, 0x101, 0x102, -1] with multiplier 1 and size 4 (idx = key mod 4), capacity 4, shift 2, stride 0x10, one chunk;
+#   the one empty slot ends every probe. Keys 0x100..0x102 have a row; 0x103..0x105 miss (0x103 lands on the empty slot, the others walk to it).
+#   Explicit cases below set size 0 (the skip), a count of -1, and rows*cols 0.
+# Branches and the case that reaches each: bit 3 set / clear, hit, miss, static / non-static, the 0x3FFF clamp, count <= 0, next block:
+#   the generated cases; the explicit cases reach size 0 (cases 0-1), a count of -1 (case 2), rows*cols = 0 (case 3). NOT reached: a head
+#   block address of 0 (`jz 0x5179D0` at 0x517750: the spec cannot null a global pointer field) and the template answering non-zero (see the
+#   _tpl spec).
+stubs:
+  - name: template
+    convention: cdecl
+    args: [{name: key}]
+    returns: 0
+    at: 0x006654B0
+args:
+  - {name: g_grid, kind: global, address: 0x0179C7B0, size: 0x10, fields: [
+      {name: heads_p, offset: 0, kind: ptr, to: heads},
+      {name: dim, offset: 6, kind: u16, min: 2, max: 2, default: 2, edges: bounded},
+      {name: nrows, offset: 8, kind: u16, min: 1, max: 1, default: 1, edges: bounded}]}
+  - {name: g_scale, kind: global, address: 0x01175DC4, size: 8, fields: [
+      {name: min_distance, offset: 0, kind: f32, min: 0, max: 400, default: 50.0},
+      {name: radius_factor, offset: 4, kind: f32, min: 0, max: 4, default: 1.2}]}
+  - {name: g_invk, kind: global, address: 0x00D1BF34, size: 4, fields: [{name: inv_k, offset: 0, kind: f32, min: 0, max: 4, default: 1.0}]}
+  - {name: g_rs, kind: global, address: 0x0179C7E4, size: 4, fields: [{name: rec_scale, offset: 0, kind: f32, min: 1.2000000476837158, max: 1.2000000476837158, default: 1.2000000476837158}]}
+  - {name: g_flags, kind: global, address: 0x017BD180, size: 4, fields: [{name: flags, offset: 0, kind: int, min: 0, max: 15, default: 0, edges: bounded}]}
+  - {name: g_cont, kind: global, address: 0x017BD198, size: 0x1C, fields: [
+      {name: csize, offset: 0, kind: int, min: 4, max: 4, default: 4, edges: bounded},
+      {name: stride, offset: 4, kind: u16, min: 16, max: 16, default: 16, edges: bounded},
+      {name: shift, offset: 6, kind: u8, min: 2, max: 2, default: 2, edges: bounded},
+      {name: cap, offset: 8, kind: int, min: 4, max: 4, default: 4, edges: bounded},
+      {name: mult, offset: 0xC, kind: int, min: 1, max: 1, default: 1, edges: bounded},
+      {name: keys_p, offset: 0x14, kind: ptr, to: tbl},
+      {name: chunks_p, offset: 0x18, kind: ptr, to: chunks}]}
+  - {name: tbl, kind: heap, size: 16, fields: [
+      {name: t0, offset: 0, kind: int, min: 256, max: 256, default: 256, edges: bounded},
+      {name: t1, offset: 4, kind: int, min: 257, max: 257, default: 257, edges: bounded},
+      {name: t2, offset: 8, kind: int, min: 258, max: 258, default: 258, edges: bounded},
+      {name: t3, offset: 12, kind: int, min: -1, max: -1, default: -1, edges: bounded}]}
+  - {name: chunks, kind: heap, size: 4, fields: [{name: chunk0, offset: 0, kind: ptr, to: rowbuf}]}
+  - {name: rowbuf, kind: heap, size: 64, fields: [
+      {name: d0, offset: 0, kind: u16, default: 100},
+      {name: d1, offset: 16, kind: u16, default: 200},
+      {name: d2, offset: 32, kind: u16, default: 300},
+      {name: d3, offset: 48, kind: u16, default: 400}]}
+  - {name: heads, kind: heap, size: 992, fields: [
+      {name: a_k0, offset: 0x000, kind: int, min: 256, max: 261, default: 256, edges: bounded}, {name: a_k1, offset: 0x004, kind: int, min: 256, max: 261, default: 257, edges: bounded},
+      {name: a_k2, offset: 0x008, kind: int, min: 256, max: 261, default: 258, edges: bounded}, {name: a_k3, offset: 0x00C, kind: int, min: 256, max: 261, default: 259, edges: bounded},
+      {name: a_l0, offset: 0x0A0, kind: u16}, {name: a_h0, offset: 0x0A2, kind: u16}, {name: a_l1, offset: 0x0A4, kind: u16}, {name: a_h1, offset: 0x0A6, kind: u16},
+      {name: a_l2, offset: 0x0A8, kind: u16}, {name: a_h2, offset: 0x0AA, kind: u16}, {name: a_l3, offset: 0x0AC, kind: u16}, {name: a_h3, offset: 0x0AE, kind: u16},
+      {name: a_mask, offset: 0x1E0, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: a_cnt, offset: 0x1E4, kind: u16, min: 0, max: 4, default: 4, edges: bounded},
+      {name: a_next, offset: 0x1E8, kind: ptr, to: ov},
+      {name: b_k0, offset: 0x1F0, kind: int, min: 256, max: 261, default: 260, edges: bounded}, {name: b_k1, offset: 0x1F4, kind: int, min: 256, max: 261, default: 261, edges: bounded},
+      {name: b_k2, offset: 0x1F8, kind: int, min: 256, max: 261, default: 256, edges: bounded}, {name: b_k3, offset: 0x1FC, kind: int, min: 256, max: 261, default: 257, edges: bounded},
+      {name: b_l0, offset: 0x290, kind: u16}, {name: b_h0, offset: 0x292, kind: u16}, {name: b_l1, offset: 0x294, kind: u16}, {name: b_h1, offset: 0x296, kind: u16},
+      {name: b_l2, offset: 0x298, kind: u16}, {name: b_h2, offset: 0x29A, kind: u16}, {name: b_l3, offset: 0x29C, kind: u16}, {name: b_h3, offset: 0x29E, kind: u16},
+      {name: b_mask, offset: 0x3D0, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: b_cnt, offset: 0x3D4, kind: u16, min: 0, max: 4, default: 4, edges: bounded}]}
+  - {name: ov, kind: heap, size: 496, fields: [
+      {name: o_k0, offset: 0x00, kind: int, min: 256, max: 261, default: 258, edges: bounded}, {name: o_k1, offset: 0x04, kind: int, min: 256, max: 261, default: 259, edges: bounded},
+      {name: o_k2, offset: 0x08, kind: int, min: 256, max: 261, default: 260, edges: bounded}, {name: o_k3, offset: 0x0C, kind: int, min: 256, max: 261, default: 261, edges: bounded},
+      {name: o_l0, offset: 0xA0, kind: u16}, {name: o_h0, offset: 0xA2, kind: u16}, {name: o_l1, offset: 0xA4, kind: u16}, {name: o_h1, offset: 0xA6, kind: u16},
+      {name: o_l2, offset: 0xA8, kind: u16}, {name: o_h2, offset: 0xAA, kind: u16}, {name: o_l3, offset: 0xAC, kind: u16}, {name: o_h3, offset: 0xAE, kind: u16},
+      {name: o_mask, offset: 0x1E0, kind: int, min: 0, max: 15, default: 0, edges: bounded}, {name: o_cnt, offset: 0x1E4, kind: u16, min: 0, max: 4, default: 4, edges: bounded}]}
+capture: ["out:heads", "out:ov"]
+cases:
+  # size 0 in the container: every entry takes 100.0 (bit 3 set: no template step; bit 3 clear: the template stub answers 0).
+  - {g_flags: {flags: 8}, g_cont: {csize: 0}, heads: {a_cnt: 3, a_mask: 5, a_k0: 256, a_k1: 257, a_k2: 258, b_cnt: 1, b_k0: 260}, ov: {o_cnt: 2, o_mask: 2, o_k0: 256, o_k1: 259}}
+  - {g_flags: {flags: 0}, g_cont: {csize: 0}, heads: {a_cnt: 3, a_mask: 2, a_k0: 256, a_k1: 257, a_k2: 258, b_cnt: 1, b_k0: 260}, ov: {o_cnt: 2, o_mask: 1, o_k0: 256, o_k1: 259}}
+  # a count of -1 (0xFFFF as a word): the `jle` skips the block's entries and the chain still continues (0x5179BE).
+  - {g_flags: {flags: 8}, heads: {a_cnt: 65535, b_cnt: 65535}, ov: {o_cnt: 2, o_mask: 3, o_k0: 256, o_k1: 261}}
+  # rows*cols = 0 (the first `jle`, 0x517726): nothing is written.
+  - {g_grid: {nrows: 0}, heads: {a_cnt: 3, a_mask: 5, a_k0: 256, a_k1: 257, a_k2: 258}}
+  # the float globals' edges, with the default blocks (cell 0: keys 256..259, cell 1: 260 261 256 257, overflow 258..261; four entries each;
+  # the mask picks static entries): NaN, infinities, zero and a negative in each scale word.
+  - {g_scale: {min_distance: "nan"}, heads: {a_mask: 5, b_mask: 10}, ov: {o_mask: 6}}
+  - {g_scale: {min_distance: "inf"}, heads: {a_mask: 15, b_mask: 15}, ov: {o_mask: 15}}
+  - {g_scale: {min_distance: "-inf"}, heads: {a_mask: 15, b_mask: 15}, ov: {o_mask: 15}}
+  - {g_scale: {radius_factor: "nan"}, heads: {a_mask: 5, b_mask: 10}, ov: {o_mask: 6}}
+  - {g_scale: {radius_factor: "inf"}, heads: {a_mask: 5, b_mask: 10}, ov: {o_mask: 6}}
+  - {g_scale: {radius_factor: "-inf"}, heads: {a_mask: 5, b_mask: 10}, ov: {o_mask: 6}}
+  - {g_scale: {radius_factor: -3.0}, heads: {a_mask: 5, b_mask: 10}, ov: {o_mask: 6}}
+  - {g_scale: {radius_factor: 0.0}, heads: {a_mask: 5, b_mask: 10}, ov: {o_mask: 6}}
+  - {g_invk: {inv_k: "nan"}, heads: {a_mask: 15, b_mask: 15}, ov: {o_mask: 15}}
+  - {g_invk: {inv_k: "inf"}, heads: {a_mask: 15, b_mask: 15}, ov: {o_mask: 15}}
+  - {g_invk: {inv_k: 0.0}, heads: {a_mask: 15, b_mask: 15}, ov: {o_mask: 15}}
+  - {g_invk: {inv_k: -2.0}, heads: {a_mask: 15, b_mask: 15}, ov: {o_mask: 15}}
+generate: {seed: 517710, count: 100, edges: false}
