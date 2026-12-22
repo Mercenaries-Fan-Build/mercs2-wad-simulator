@@ -1,0 +1,44 @@
+# 0x004AA640: the terrain patch constructor (vtable 0xBACCF0), called by 0x4AA8A0. pc-v10 disassembly read 2026-12-22.
+# thiscall, ecx = this (0x220 bytes), eax = the patch index (copied to [this+0x1E4]), six stack words, `ret 0x18`:
+#   s0 (+4) = the owner object: [s0+0x28] points at a table of 60-byte patch rows (read at row*60 + 8..0x1C, +0x20..0x2C, +0x30..0x38);
+#   s1..s5 = the five TerrainFade floats in field order: global_start, global_end, detail_start, detail_end, detail_size.
+# It calls 0x46E3F0 (base constructor, runs as the exe's code), copies the row words to this+0x84..0xA8 and +0x210..0x218 (x87 FLD/FSTP),
+# ORs 0x34 into the word at this+0x10, then (SSE): this+0x1F0 = s1; +0x1F4 = s2; +0x1F8 = 1.0 / (s2 - s1); +0x200 = s3; +0x204 = s4;
+# +0x208 = 1.0 / (s4 - s3); +0x20C = 1.0 / s5; [this+0x1FC] is not written. Then registers the patch under the critical section 0x1174FFC
+# (0x873F20 with the list head [0x1176630] and priority 3). 1.0 is [0xB9B664] (poked as the exe's .rdata holds it).
+# The pokes are the values the spec drafter found 0x46E3F0 and 0x873F20 need (the list-head pointer and the four .rdata constants).
+# Branches: none depend on the inputs; every case runs the whole function (drafter: 85/85 instructions). The explicit cases are the
+# fade rows with equal start and end (division by zero), a zero size, and infinities; the seeded ones draw the floats at random.
+# Control word: the fade values are SSE (SUBSS / DIVSS); the x87 words of the row copies are exact moves.
+function: 0x004aa640
+name: terrain_patch_ctor
+convention: thiscall
+fpu_cw: 0x027F
+imports: auto
+libraries: [msvcr80.dll, d3dx9_36.dll]
+slots: auto
+allocator:
+  kind: bump
+  entries:
+    - {at: 0x0084AC20, op: alloc, size: "stack:0"}
+    - {at: 0x0088CB70, op: alloc, size: "stack:0", pops: 8}
+    - {at: 0x0088CBD0, op: free, ptr: "stack:0", pops: 12}
+poke: [{address: 0x01176630, bytes: "ec384501"}, {address: 0x00b984ac, bytes: "00004842"}, {address: 0x00b9b664, bytes: "0000803f"}, {address: 0x00b9c174, bytes: "00002041"}, {address: 0x00bea99c, bytes: "00000047"}, {address: 0x00beaee8, bytes: "000080c600008046"}, {address: 0x014538f0, bytes: "00000000"}, {address: 0x01453cf4, bytes: "00000000"}]
+args:
+  - {name: ecx, kind: this, size: 0x220}
+  - {name: eax, kind: int, reg: eax, default: 0, min: 0, max: 2, edges: bounded}
+  - {name: s0, kind: in, size: 0x100, fields: [{name: f4, offset: 4, kind: int, default: 0}, {name: f8, offset: 8, kind: int, default: 0}, {name: f28, offset: 40, kind: ptr, to: s0_28}]}
+  - {name: s1, kind: f32, default: 0.0}
+  - {name: s2, kind: f32, default: 0.0}
+  - {name: s3, kind: f32, default: 0.0}
+  - {name: s4, kind: f32, default: 0.0}
+  - {name: s5, kind: f32, default: 0.0}
+  - {name: s0_28, kind: heap, size: 0x200, fields: [{name: f8, offset: 8, kind: f32, default: 0.0, min: -10, max: 10}, {name: f30, offset: 48, kind: f32, default: 0.0, min: -10, max: 10}]}
+capture: [eax, "out:ecx"]
+cases:
+  - {}
+  - {s1: 100.0, s2: 150.0, s3: 15.0, s4: 20.0, s5: 2.0}
+  - {s1: 5.0, s2: 5.0, s3: 7.0, s4: 7.0, s5: 0.0}
+  - {s1: "inf", s2: "inf", s3: "-inf", s4: "inf", s5: "-0"}
+  - {s1: 1.0, s2: 1.0e30, s3: -1.0e30, s4: 1.0e30, s5: 1.0e-40}
+generate: {seed: 5, count: 120, edges: true}
