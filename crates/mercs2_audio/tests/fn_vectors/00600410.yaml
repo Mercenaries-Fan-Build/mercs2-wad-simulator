@@ -1,0 +1,44 @@
+name: source music, clear a playlist's count, 0x600410 (FUN_00600410)
+function: 0x00600410
+convention: cdecl
+fpu_cw: 0x027F
+# esi = the playlist hash, edx = M, the music system. No stack arguments, plain `ret`.
+# Reads the hash word [M+0xD3F4+0x30*i] of the 24 playlist records, in order, until one equals esi.
+# Writes [record+0x24] = 0 into it. Returns eax = the record's address, or 0x18 (24, the loop counter) when none matches.
+# The block M is at 0x01180000 in the image; the playlists are given as a global window [M+0xD3F4, +0x480): per record the
+#   hash (0..3, default 5 which esi never equals) and the count word at +0x24 (default 5, so the write of 0 shows).
+# Branches: a match at any slot 0..23 (the per-slot edges with the other hashes at 5) and no match (esi = 2 with no slot 2).
+args:
+  - {name: hash, kind: int, reg: esi, min: 0, max: 40, default: 41, edges: none}
+  - {name: m, kind: int, reg: edx, min: 0x01180000, max: 0x01180000, default: 0x01180000, edges: none}
+  - {name: pl, kind: global, address: 0x0118D3F4, size: 0x480, fields: [
+      {name: h00, offset: 0x000, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c00, offset: 0x024, kind: int, default: 5},
+      {name: h01, offset: 0x030, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c01, offset: 0x054, kind: int, default: 5},
+      {name: h02, offset: 0x060, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c02, offset: 0x084, kind: int, default: 5},
+      {name: h03, offset: 0x090, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c03, offset: 0x0B4, kind: int, default: 5},
+      {name: h04, offset: 0x0C0, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c04, offset: 0x0E4, kind: int, default: 5},
+      {name: h05, offset: 0x0F0, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c05, offset: 0x114, kind: int, default: 5},
+      {name: h06, offset: 0x120, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c06, offset: 0x144, kind: int, default: 5},
+      {name: h07, offset: 0x150, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c07, offset: 0x174, kind: int, default: 5},
+      {name: h08, offset: 0x180, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c08, offset: 0x1A4, kind: int, default: 5},
+      {name: h09, offset: 0x1B0, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c09, offset: 0x1D4, kind: int, default: 5},
+      {name: h10, offset: 0x1E0, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c10, offset: 0x204, kind: int, default: 5},
+      {name: h11, offset: 0x210, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c11, offset: 0x234, kind: int, default: 5},
+      {name: h12, offset: 0x240, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c12, offset: 0x264, kind: int, default: 5},
+      {name: h13, offset: 0x270, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c13, offset: 0x294, kind: int, default: 5},
+      {name: h14, offset: 0x2A0, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c14, offset: 0x2C4, kind: int, default: 5},
+      {name: h15, offset: 0x2D0, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c15, offset: 0x2F4, kind: int, default: 5},
+      {name: h16, offset: 0x300, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c16, offset: 0x324, kind: int, default: 5},
+      {name: h17, offset: 0x330, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c17, offset: 0x354, kind: int, default: 5},
+      {name: h18, offset: 0x360, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c18, offset: 0x384, kind: int, default: 5},
+      {name: h19, offset: 0x390, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c19, offset: 0x3B4, kind: int, default: 5},
+      {name: h20, offset: 0x3C0, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c20, offset: 0x3E4, kind: int, default: 5},
+      {name: h21, offset: 0x3F0, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c21, offset: 0x414, kind: int, default: 5},
+      {name: h22, offset: 0x420, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c22, offset: 0x444, kind: int, default: 5},
+      {name: h23, offset: 0x450, kind: int, min: 0, max: 40, default: 99, edges: none}, {name: c23, offset: 0x474, kind: int, default: 5}]}
+capture: [eax, "mem:0x0118D3F4:1152"]
+cases:
+  - {hash: 2}
+  - {hash: 5, pl: {h23: 5}}
+  - {hash: 1, pl: {h23: 1}}
+generate: {seed: 6263904, count: 100, edges: false}
