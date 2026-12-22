@@ -1,0 +1,35 @@
+# Written by hand: fn-spec cannot draft it (FUN_009f0ee0 calls through the object's vtable; the spec puts the interleaved
+# class's real vtable 0x00B6A9A0 in the image's read-only data, so the exe's own slot 7 = 0x9F0F80 runs).
+# Reads: ecx = the interleaved object: [+0x00] vtable, [+0x0C] duration f32, [+0x10] numTT, [+0x14] numFT, [+0x28] the
+# transform count, [+0x2C] the floats address, [+0x30] the float count; stack s0 = time f32, s1 = pointer to u16 track
+# indices, s2 = count, s3 = out floats (ret 0x10).
+# For each of the first `count` indices t (the exe unrolls by four, the same per element): t < 0 (bit 15 of the u16) or
+# t >= numFT (signed) skips; else out[i] = f32(v0 * w + v1 * frac) with v0 = floats[numFT * frame + t], v1 = floats[numFT *
+# frame + numFT + t], w = f32(1 - frac), (frame, frac) from FUN_009f0ee0 (x87 at the 53-bit control word).
+# Branches: the skip on a negative index (u16 0xFFFF in explicit case 1), the skip on t >= numFT (case 2), the four-at-a-time
+# part (count >= 4) and the tail (count % 4), count == 0 (case 0). Row ends `fault` where the floats are read outside the
+# 0x40-byte buffer (frame count from numTT == 0 and numFT == 0: both zero faults at 0x9F0F94).
+# numTT is 0 so the frame count is the float count over numFT; case 5 uses numTT = 2 (frames from the transform count).
+function: 0x009f0fd0
+name: fn_009f0fd0
+convention: thiscall
+fpu_cw: 0x027F
+args:
+  - {name: ecx, kind: this, size: 0x40, fields: [{name: vt, offset: 0, kind: int, default: 0x00b6a9a0, min: 0x00b6a9a0, max: 0x00b6a9a0, edges: none}, {name: dur, offset: 12, kind: f32, default: 2.0, min: 0.5, max: 4}, {name: ntt, offset: 16, kind: int, default: 0, min: 0, max: 0, edges: none}, {name: nft, offset: 20, kind: int, default: 3, min: 0, max: 4, edges: bounded}, {name: tc, offset: 40, kind: int, default: 0, min: 0, max: 0, edges: none}, {name: fp, offset: 44, kind: ptr, to: floats}, {name: fc, offset: 48, kind: int, default: 12, min: 0, max: 12, edges: bounded}]}
+  - {name: floats, kind: heap, size: 0x40, fields: [{name: v0, offset: 0, kind: f32, min: -4, max: 4}, {name: v1, offset: 4, kind: f32, min: -4, max: 4}, {name: v2, offset: 8, kind: f32, min: -4, max: 4}, {name: v3, offset: 12, kind: f32, min: -4, max: 4}, {name: v4, offset: 16, kind: f32, min: -4, max: 4}, {name: v5, offset: 20, kind: f32, min: -4, max: 4}, {name: v6, offset: 24, kind: f32, min: -4, max: 4}, {name: v7, offset: 28, kind: f32, min: -4, max: 4}, {name: v8, offset: 32, kind: f32, min: -4, max: 4}, {name: v9, offset: 36, kind: f32, min: -4, max: 4}, {name: v10, offset: 40, kind: f32, min: -4, max: 4}, {name: v11, offset: 44, kind: f32, min: -4, max: 4}]}
+  - {name: time, kind: f32, min: -1, max: 5, default: 1.0}
+  - {name: idx, kind: in, size: 0x10, fields: [{name: i0, offset: 0, kind: u16, min: 0, max: 5, default: 0}, {name: i1, offset: 2, kind: u16, min: 0, max: 5, default: 1}, {name: i2, offset: 4, kind: u16, min: 0, max: 5, default: 2}, {name: i3, offset: 6, kind: u16, min: 0, max: 5, default: 3}, {name: i4, offset: 8, kind: u16, min: 0, max: 5, default: 0}, {name: i5, offset: 10, kind: u16, min: 0, max: 5, default: 1}, {name: i6, offset: 12, kind: u16, min: 0, max: 5, default: 2}, {name: i7, offset: 14, kind: u16, min: 0, max: 5, default: 3}]}
+  - {name: count, kind: int, min: 0, max: 8, default: 0, edges: bounded}
+  - {name: out, kind: out, size: 0x20}
+capture: ["out:out"]
+cases:
+  - {}
+  - {idx: {i0: 65535, i2: 65534}, count: 8}
+  - {idx: {i0: 4, i1: 5, i2: 3}, count: 8}
+  - {count: 3}
+  - {count: 8}
+  - {ecx: {ntt: 2, tc: 6}, count: 8}
+  - {ecx: {nft: 0}, count: 8}
+  - {ecx: {nft: 1, fc: 12}, count: 8, time: 100.0}
+  - {count: 8, time: nan}
+generate: {seed: 31, count: 150, edges: true}
