@@ -8,8 +8,8 @@
 //! Ported: the weapon event queue `0x01271990` (handler `FUN_005FEF40`), the link-event queue `0x011CA560` (handler
 //! `FUN_005FE880`: a vehicle's engine starts and stops with its driver) and the orders they post, start and stop. The
 //! other queues and the orders 2 and 3 (toggle pause, stop all) are not, but the two handlers [`SoundTranslator::stance_cue`]
-//! (`FUN_005FCC00`, the transition queue's bit 7) and [`SoundTranslator::pair_link`] (`FUN_005FED10`) and the second queue
-//! `0x0122CEF8` the first posts to. Two posts come from outside the queues: an object with
+//! (`FUN_005FCC00`, the transition queue's bit 7) and [`SoundTranslator::pair_link`] (`FUN_005FED10`) are, with the posts
+//! into the second queue `0x0122CEF8` the first makes; that queue's cue records are not performed. Two posts come from outside the queues: an object with
 //! a `SoundEffect` row sounds when its activation completes and stops its endless cues when it is deactivated
 //! ([`SoundTranslator::created`], [`SoundTranslator::deactivated`]).
 //!
@@ -83,17 +83,18 @@ const WILDCARD: u32 = 0x27DE_7135;
 /// (`0x005FCC1E`; the stance census of `docs/reverse_engineer/human_character_controller_code_map.md` names it `Scuba`).
 const STANCE_SWIM: u32 = 0x614D_B965;
 const STANCE_SCUBA: u32 = 0x4BE8_214B;
-/// The actions the stance cue posts (`0x005FCC55`, `0x005FCCA4`, `0x005FCD2F`), as the hashes of `scuba_rise`, `scuba_dive` and
-/// `water_surface`: each name hashes to its word and fits the stance change it follows; the sound tables' action column is not read here.
-const ACTION_SCUBA_RISE: u32 = 0x61D2_DF79;
-const ACTION_SCUBA_DIVE: u32 = 0xDE62_6C54;
-const ACTION_WATER_SURFACE: u32 = 0x3CB0_298A;
-/// The cue the stance cue starts and stops through `0x00446340` (`0x005FCCDB`), as the hash of `underwater_ambience`, and the category
-/// word of that record (`0x005FCCC9`).
-const CUE_UNDERWATER_AMBIENCE: u32 = 0xF229_EF75;
-const CATEGORY_AMBIENT: u32 = 3;
-/// The cues the pair-link handler `0x005FED10` posts for its kinds 1, 2 and 3/4 (`0x005FED61`, `0x005FEDB5`, `0x005FEE52`). Their names
-/// are not known except the third, which is the hash of `trailer_attach`.
+/// The action the stance cue posts from scuba to Swim (`0x005FCC55`); matches `scuba_rise`, unconfirmed.
+const ACTION_SWIM_FROM_SCUBA: u32 = 0x61D2_DF79;
+/// The action the stance cue posts into scuba (`0x005FCCA4`); matches `scuba_dive`, unconfirmed.
+const ACTION_INTO_SCUBA: u32 = 0xDE62_6C54;
+/// The action the stance cue posts for any other change into or out of Swim (`0x005FCD2F`); matches `water_surface`, unconfirmed.
+const ACTION_SWIM_CHANGE: u32 = 0x3CB0_298A;
+/// The cue the stance cue starts and stops through `0x00446340` (`0x005FCCDB`); matches `underwater_ambience`, unconfirmed.
+const CUE_SCUBA: u32 = 0xF229_EF75;
+/// The category word of that record (`0x005FCCC9`).
+const CUE_SCUBA_CATEGORY: u32 = 3;
+/// The actions the pair-link handler `0x005FED10` posts for its kinds 1, 2 and 3/4 (`0x005FED61`, `0x005FEDB5`, `0x005FEE52`); the
+/// third matches `trailer_attach`, unconfirmed.
 const ACTION_LINK_KIND_1: u32 = 0x5988_4CB2;
 const ACTION_LINK_KIND_2: u32 = 0x1251_C0AD;
 const ACTION_LINK_KIND_3_4: u32 = 0x1361_1EE2;
@@ -170,8 +171,9 @@ struct Message {
 }
 
 /// One record of the queue `0x0122CEF8` (`FUN_00446340`, the slot body `0x00544226`), whose reader `FUN_0058C7C0` hands it to `FUN_005FD760`
-/// unchanged: a cue named by its own hash, not through the Sounds tables, on no object. 0x1C bytes: `{order, 0, category, 0, -1.0f, cue,
-/// byte}`; the three bytes after the last are what the caller's stack held and `FUN_005FD760` reads only the byte.
+/// unchanged: a cue named by its own hash, not through the Sounds tables. 0x1C bytes: `{order, object, category, 0, -1.0f, cue, byte}`;
+/// the three bytes after the last are what the caller's stack held and `FUN_005FD760` reads only the byte. Other posters put an object
+/// at `+0x04` (`0x005FDE9C`, `0x00600010`..`0x00600042`); the stance cue's records, the ones this type carries, hold 0 there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct CueMessage {
     order: Order,
@@ -309,12 +311,9 @@ pub struct SoundTranslator {
     overlaps: Overlaps,
     /// The cues started here that have not ended.
     playing: Vec<(u32, u32, CueHandle)>,
-    /// The queue `0x0122CEF8` the stance cue posts to (`FUN_00446340`): cues by their own hash, drained by [`Self::perform`] after the
-    /// Sounds-table messages and before the stops those asked for.
+    /// The queue `0x0122CEF8` the stance cue posts to (`FUN_00446340`): cues by their own hash. [`Self::perform`] empties it without
+    /// performing them.
     cue_messages: Vec<CueMessage>,
-    /// The cues [`Self::perform`] started from `cue_messages` on no object and not yet stopped: object 0's links in the sound player's
-    /// record (`FUN_00607510` mode 0 with object 0), whose first playing cue of a hash a stop record ends (`FUN_00603D20`).
-    ambient: Vec<(u32, CueHandle)>,
     own_layers_logged: bool,
     /// The engines by vehicle.
     engines: BTreeMap<u32, VehicleEngine>,
@@ -339,7 +338,6 @@ impl Default for SoundTranslator {
             overlaps: Overlaps::default(),
             playing: Vec::new(),
             cue_messages: Vec::new(),
-            ambient: Vec::new(),
             own_layers_logged: false,
             engines: BTreeMap::new(),
             bank_vehicle: 0,
@@ -595,29 +593,29 @@ impl SoundTranslator {
     /// `FUN_005FCC00`: one record of the transition queue (`0x0122ECE8`, the translator's bit 7, popped at `0x005FDBF1`), the swim and
     /// scuba stance change's cue. `stance` is the stance set (`+0x04`, the exe's `A`) and `old_stance` the one before (`+0x0C`, `B`):
     ///
-    /// - `A` Swim and `B` scuba: `scuba_rise` as `{start, guid, 8, wildcard, action, wildcard}`, then the record `{stop, no object, 3,
-    ///   underwater_ambience}` through `FUN_00446340`;
-    /// - `A` Swim, `B` anything else: `water_surface` only;
-    /// - `A` scuba (`B` anything): `scuba_dive`, then `{start, no object, 3, underwater_ambience}`;
-    /// - `A` neither and `B` Swim: `water_surface` only; anything else posts nothing.
+    /// - `A` Swim and `B` scuba: [`ACTION_SWIM_FROM_SCUBA`] as `{start, guid, 8, wildcard, action, wildcard}`, then the record
+    ///   `{stop, no object, 3, [`CUE_SCUBA`]}` through `FUN_00446340`;
+    /// - `A` Swim, `B` anything else: [`ACTION_SWIM_CHANGE`] only;
+    /// - `A` scuba (`B` anything): [`ACTION_INTO_SCUBA`], then `{start, no object, 3, [`CUE_SCUBA`]}`;
+    /// - `A` neither and `B` Swim: [`ACTION_SWIM_CHANGE`] only; anything else posts nothing.
     pub fn stance_cue(&mut self, t: &StateTransition) {
         let (a, b) = (t.stance, t.old_stance);
-        let (action, ambience) = if a == STANCE_SWIM {
+        let (action, scuba_cue) = if a == STANCE_SWIM {
             if b == STANCE_SCUBA {
-                (ACTION_SCUBA_RISE, Some(Order::Stop))
+                (ACTION_SWIM_FROM_SCUBA, Some(Order::Stop))
             } else {
-                (ACTION_WATER_SURFACE, None)
+                (ACTION_SWIM_CHANGE, None)
             }
         } else if a == STANCE_SCUBA {
-            (ACTION_SCUBA_DIVE, Some(Order::Start))
+            (ACTION_INTO_SCUBA, Some(Order::Start))
         } else if b == STANCE_SWIM {
-            (ACTION_WATER_SURFACE, None)
+            (ACTION_SWIM_CHANGE, None)
         } else {
             return;
         };
         self.post_as(Message { order: Order::Start, object: t.guid, category: Category::Clip, sound_set: WILDCARD, action, param: WILDCARD, value: None });
-        if let Some(order) = ambience {
-            self.post_cue(CueMessage { order, category: CATEGORY_AMBIENT, cue: CUE_UNDERWATER_AMBIENCE });
+        if let Some(order) = scuba_cue {
+            self.post_cue(CueMessage { order, category: CUE_SCUBA_CATEGORY, cue: CUE_SCUBA });
         }
     }
 
@@ -760,15 +758,15 @@ impl SoundTranslator {
                 }
             }
         }
-        // The second queue `0x0122CEF8` (`0x005FD5F0`'s second loop): the cues posted by their own hash come before the stops the
-        // overlap count asked for, which the loop above posts as it goes.
-        for m in std::mem::take(&mut self.cue_messages) {
-            self.perform_cue(m, audio);
+        // The second queue `0x0122CEF8` (`0x005FD5F0`'s second loop, its reader `0x0058C7C0`, each record to `FUN_005FD760`): the
+        // cues posted by their own hash come before the stops the overlap count asked for, which the loop above posts as it goes.
+        if let Some(m) = self.cue_messages.first() {
+            println!("[unported] 0x0058C7C0 {} cue record(s) of the queue 0x0122CEF8 dropped (first: {:?} cue 0x{:08X}, category {}): the sound player keeps no record for object 0, where 0x005FD760 starts and stops them", self.cue_messages.len(), m.order, m.cue, m.category);
+            self.cue_messages.clear();
         }
         for (object, cue) in over {
             audio.stop_object_cue(u64::from(object), cue);
         }
-        self.ambient.retain(|&(_, handle)| audio.cue_is_playing(handle));
         let overlaps = &mut self.overlaps;
         self.playing.retain(|&(object, cue, handle)| {
             let live = audio.cue_is_playing(handle);
@@ -777,28 +775,6 @@ impl SoundTranslator {
             }
             live
         });
-    }
-}
-
-impl SoundTranslator {
-    /// `FUN_005FD760` on one record of the second queue: order 0 starts the cue on no object (`FUN_00607510` mode 0 with object 0, which
-    /// plays it 2D) unless it is the tables' "no sound"; order 1 stops the first playing cue of that hash of that object's record. The
-    /// start's other gate, the answer of `0x024E6720` for the cue, is not read.
-    fn perform_cue(&mut self, m: CueMessage, audio: &mut AudioEngine) {
-        match m.order {
-            Order::Start if m.cue == NO_SOUND => {}
-            Order::Start => {
-                if let Ok(handle) = audio.cue_sound_on_object(0, None, m.cue) {
-                    self.ambient.push((m.cue, handle));
-                }
-            }
-            Order::Stop => {
-                if let Some(&(_, handle)) = self.ambient.iter().find(|&&(cue, handle)| cue == m.cue && audio.cue_is_playing(handle)) {
-                    audio.stop_sound(handle);
-                }
-            }
-            Order::StopEndless => {}
-        }
     }
 }
 
@@ -1207,9 +1183,9 @@ mod fn_vectors_w_sound {
             check_first_queue(c.index, &t, &c.outputs[1], &c.outputs[2], &c.outputs[3]);
             check_second_queue(c.index, &t, &c.outputs[4], &c.outputs[5], &c.outputs[6]);
             match t.messages.first().map(|m| m.action) {
-                Some(ACTION_SCUBA_RISE) => rise += 1,
-                Some(ACTION_WATER_SURFACE) => surface += 1,
-                Some(ACTION_SCUBA_DIVE) => dive += 1,
+                Some(ACTION_SWIM_FROM_SCUBA) => rise += 1,
+                Some(ACTION_SWIM_CHANGE) => surface += 1,
+                Some(ACTION_INTO_SCUBA) => dive += 1,
                 Some(other) => panic!("case {}: action 0x{other:08X}", c.index),
                 None => none += 1,
             }
@@ -1285,26 +1261,27 @@ mod fn_vectors_w_sound {
         assert_eq!(posted, [1, 1, 3], "kinds 1 and 2 once; kind 3 and kind 4 (twice)");
     }
 
-    /// The hashes the doc comments name hash from their names, and the stances from the census.
+    /// The stance constants are the hashes of the stance names.
     #[test]
-    fn the_named_hashes_are_the_hashes_of_their_names() {
+    fn the_stances_are_the_hashes_of_their_names() {
         use mercs2_formats::hash::pandemic_hash_m2 as h;
         assert_eq!(STANCE_SWIM, h("Swim"));
         assert_eq!(STANCE_SCUBA, h("scuba"));
-        assert_eq!(ACTION_SCUBA_RISE, h("scuba_rise"));
-        assert_eq!(ACTION_SCUBA_DIVE, h("scuba_dive"));
-        assert_eq!(ACTION_WATER_SURFACE, h("water_surface"));
-        assert_eq!(CUE_UNDERWATER_AMBIENCE, h("underwater_ambience"));
+    }
+
+    /// The candidate names the doc comments give as unconfirmed do hash to their words; that they are the exe's names is not shown.
+    #[test]
+    fn the_unconfirmed_candidate_names_match_their_words() {
+        use mercs2_formats::hash::pandemic_hash_m2 as h;
+        assert_eq!(ACTION_SWIM_FROM_SCUBA, h("scuba_rise"));
+        assert_eq!(ACTION_INTO_SCUBA, h("scuba_dive"));
+        assert_eq!(ACTION_SWIM_CHANGE, h("water_surface"));
+        assert_eq!(CUE_SCUBA, h("underwater_ambience"));
         assert_eq!(ACTION_LINK_KIND_3_4, h("trailer_attach"));
     }
 
-    // OPEN 0x00603D20: no test calls `perform` with a cue record, so what a start and a stop of the second queue do to the audio
-    // engine is untested. Read, not run: the exe's stop passes over a link whose cue is in state 2 or 3 (`0x00603DD0..0x00603DDD`) and
-    // walks on; `perform_cue` takes the first handle `cue_is_playing` answers for, which a released cue still fading is. Start,
-    // stop, start, stop inside the fade: the exe ends the second cue, the port calls `stop_sound` on the first again.
-
-    /// The stance cue's posts land on the translator's two queues with their orders, and a full second queue drops the post. The
-    /// sound player's side (`perform`) is not run here.
+    /// The stance cue's posts land on the translator's two queues with their orders, and a full second queue drops the post.
+    /// [`SoundTranslator::perform`] is not run here.
     #[test]
     fn the_stance_cue_posts_reach_the_translators_queues() {
         let mut t = SoundTranslator::default();
@@ -1313,13 +1290,13 @@ mod fn_vectors_w_sound {
         assert_eq!(
             t.cue_messages,
             [
-                CueMessage { order: Order::Start, category: CATEGORY_AMBIENT, cue: CUE_UNDERWATER_AMBIENCE },
-                CueMessage { order: Order::Stop, category: CATEGORY_AMBIENT, cue: CUE_UNDERWATER_AMBIENCE },
+                CueMessage { order: Order::Start, category: CUE_SCUBA_CATEGORY, cue: CUE_SCUBA },
+                CueMessage { order: Order::Stop, category: CUE_SCUBA_CATEGORY, cue: CUE_SCUBA },
             ]
         );
-        assert_eq!(t.messages.iter().map(|m| m.action).collect::<Vec<_>>(), [ACTION_SCUBA_DIVE, ACTION_SCUBA_RISE]);
+        assert_eq!(t.messages.iter().map(|m| m.action).collect::<Vec<_>>(), [ACTION_INTO_SCUBA, ACTION_SWIM_FROM_SCUBA]);
         for _ in 0..CUE_MESSAGES {
-            t.post_cue(CueMessage { order: Order::Start, category: CATEGORY_AMBIENT, cue: 1 });
+            t.post_cue(CueMessage { order: Order::Start, category: CUE_SCUBA_CATEGORY, cue: 1 });
         }
         assert_eq!(t.cue_messages.len(), CUE_MESSAGES, "a full queue drops the post");
     }
